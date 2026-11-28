@@ -486,6 +486,7 @@ export function onTidebreakerBasicAttack(
   target: UnitState,
   state: TidebreakerRuntimeState,
   armorPen = 0,
+  hadMarkOverride = false,
 ): TidebreakerBasicAttackOutcome {
   const liveHero = getLiveUnit(ctx, hero);
   const liveTarget = getLiveUnit(ctx, target);
@@ -503,14 +504,16 @@ export function onTidebreakerBasicAttack(
   const { damageMult } = getTidebreakerPassiveBonuses(liveHero);
 
   // 检查「裂浪」印记（SimWorld 在 handleUnitDeath 清理 statuses 之前调用 onHeroDamageDealt，
-  // 因此击杀带印记目标当帧也能触发回血与缩 Q 冷却）
+  // 且 hooks.ts 在装备被动补刀致死前快照 hadMarkOverride，确保击杀带印记目标当帧稳定回血与缩 Q 冷却）
   let markProcced = false;
   let markHealAmount = 0;
   let qCooldownReducedTicks = 0;
 
-  const hasMark = liveTarget.statuses.some(
-    (s) => s.kind === 'mark' && s.sourceId === liveHero.id && s.remainingTicks > 0,
-  );
+  const hasMark =
+    hadMarkOverride ||
+    liveTarget.statuses.some(
+      (s) => s.kind === 'mark' && s.sourceId === liveHero.id && s.remainingTicks > 0,
+    );
   if (hasMark) {
     markProcced = true;
     const rawHeal =

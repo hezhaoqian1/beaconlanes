@@ -562,9 +562,10 @@ export function createHeroSystem(): HeroSystem {
       heroLastCombatTick.set(hero.id, ctx.world.tick);
 
       // Snapshot target shield & pre-hit HP ratio before Lanternkeeper mark amp or hero procs alter target.
-      // Because SimWorld invokes onHeroDamageDealt after applyShieldAndHpDamage, reconstruct pre-hit HP when
-      // unshielded so heavy opening bursts on >70% HP elites/bosses still trigger ambush_edge accurately.
-      const targetHadShield = hasActiveShield(target);
+      // Only add `amount` back to reconstruct pre-hit HP when target had NO active shield prior to this hit;
+      // if this hit broke a shield, `amount` includes shield-absorbed damage and must not inflate HP ratio!
+      const wasTrackedShielded = itemPassivesState.knownShieldedTargets.has(target.id);
+      const targetHadShield = hasActiveShield(target) || wasTrackedShielded;
       const targetHpRatio =
         Number.isFinite(target.maxHp) && target.maxHp > 0
           ? (targetHadShield
@@ -615,36 +616,11 @@ export function createHeroSystem(): HeroSystem {
       const isTopLevelBasicAttack =
         internalSkillOrProcDepth === 0 &&
         (sourceKind === undefined || sourceKind === 'basic_attack');
+
+      // For Nightswallow basic attacks, apply feather mark BEFORE item procs so a lethal triple_volley/spellblade
+      // cannot skip the mark-on-kill W reset; wrap in itemProcDepth so Nightswallow's passive sub-hit never steals
+      // ambush_edge's 6s CD away from the outer basic attack.
       if (
-        isTopLevelBasicAttack &&
-        hero.heroId === 'windplume' &&
-        damageType === 'physical' &&
-        target.team !== hero.team
-      ) {
-        const state = getOrCreateWindplumeState(hero.id);
-        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
-        const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
-        internalSkillOrProcDepth += 1;
-        try {
-          onWindplumeBasicAttack(heroCtx, hero, target, state, armorPen, reactiveOpts);
-        } finally {
-          internalSkillOrProcDepth -= 1;
-        }
-      } else if (
-        isTopLevelBasicAttack &&
-        hero.heroId === 'tidebreaker' &&
-        damageType === 'physical' &&
-        target.team !== hero.team
-      ) {
-        const state = getOrCreateTidebreakerState(hero.id);
-        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
-        internalSkillOrProcDepth += 1;
-        try {
-          onTidebreakerBasicAttack(heroCtx, hero, target, state, armorPen);
-        } finally {
-          internalSkillOrProcDepth -= 1;
-        }
-      } else if (
         isTopLevelBasicAttack &&
         hero.heroId === 'nightswallow' &&
         damageType === 'physical' &&
@@ -653,30 +629,28 @@ export function createHeroSystem(): HeroSystem {
         const state = getOrCreateNightswallowState(hero.id);
         const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
+        itemProcDepth += 1;
         try {
           onNightswallowBasicAttack(heroCtx, hero, target, state, magicPen);
         } finally {
-          internalSkillOrProcDepth -= 1;
-        }
-      } else if (
-        isTopLevelBasicAttack &&
-        hero.heroId === 'lanternkeeper' &&
-        damageType === 'physical' &&
-        target.team !== hero.team
-      ) {
-        const state = getOrCreateLanternkeeperState(hero.id);
-        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
-        internalSkillOrProcDepth += 1;
-        lanternAmpDepth += 1;
-        try {
-          onLanternkeeperBasicAttack(heroCtx, hero, target, state, magicPen);
-        } finally {
-          lanternAmpDepth -= 1;
+          itemProcDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
       }
 
-      // Item passives on damage dealt (guarded so item procs never recurse or trigger hero basic-attack passives)
+      // Snapshot Tidebreaker's「裂浪」mark BEFORE item passives run so an item proc finishing off a marked target
+      // (which clears liveTarget.statuses on death) never strips Tidebreaker's on-hit heal & Q cooldown refund!
+      const hadTidebreakerMarkBeforeItems =
+        isTopLevelBasicAttack &&
+        hero.heroId === 'tidebreaker' &&
+        damageType === 'physical' &&
+        target.team !== hero.team &&
+        target.statuses.some(
+          (s) => s.kind === 'mark' && s.sourceId === hero.id && s.remainingTicks > 0,
+        );
+
+      // Item passives on damage dealt run BEFORE Windplume/Tidebreaker/Lanternkeeper sub-procs so the primary hit
+      // claims ambush_edge (6s CD) rather than a micro armor-pen delta or sub-proc, while guarded against recursion.
       if (
         itemProcDepth === 0 &&
         lanternAmpDepth === 0 &&
@@ -706,6 +680,60 @@ export function createHeroSystem(): HeroSystem {
           lanternAmpDepth -= 1;
           internalSkillOrProcDepth -= 1;
           itemProcDepth -= 1;
+        }
+      }
+
+      if (
+        isTopLevelBasicAttack &&
+        hero.heroId === 'windplume' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateWindplumeState(hero.id);
+        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        try {
+          onWindplumeBasicAttack(heroCtx, hero, target, state, armorPen, reactiveOpts);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (
+        isTopLevelBasicAttack &&
+        hero.heroId === 'tidebreaker' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateTidebreakerState(hero.id);
+        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        try {
+          onTidebreakerBasicAttack(
+            heroCtx,
+            hero,
+            target,
+            state,
+            armorPen,
+            hadTidebreakerMarkBeforeItems,
+          );
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (
+        isTopLevelBasicAttack &&
+        hero.heroId === 'lanternkeeper' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateLanternkeeperState(hero.id);
+        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        lanternAmpDepth += 1;
+        try {
+          onLanternkeeperBasicAttack(heroCtx, hero, target, state, magicPen);
+        } finally {
+          lanternAmpDepth -= 1;
+          internalSkillOrProcDepth -= 1;
         }
       }
     },

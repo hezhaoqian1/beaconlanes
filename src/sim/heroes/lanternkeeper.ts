@@ -285,27 +285,39 @@ function upsertMapTrackedStatus(
   magnitude: number,
 ): void {
   const existingId = map.get(unit.id);
+  let prevShieldMagnitude = 0;
+  let effectiveDuration = durationTicks;
   if (existingId) {
-    const existing = unit.statuses.find((s) => s.id === existingId && s.kind === kind);
+    const existingIdx = unit.statuses.findIndex((s) => s.id === existingId && s.kind === kind);
+    const existing = existingIdx >= 0 ? unit.statuses[existingIdx] : undefined;
     if (existing && existing.remainingTicks > 0) {
-      existing.remainingTicks = Math.max(existing.remainingTicks, durationTicks);
-      existing.magnitude = Math.max(existing.magnitude, magnitude);
       if (kind === 'shield') {
+        // 护盾刷新必须重走 ctx.applyStatus，确保烽火祝祷炉等代理钩子稳定施加增幅与攻速刷新，同时不堆叠旧盾
+        prevShieldMagnitude = existing.magnitude;
+        effectiveDuration = Math.max(existing.remainingTicks, durationTicks);
+        unit.statuses.splice(existingIdx, 1);
         recomputeShieldTotal(unit);
+      } else {
+        existing.remainingTicks = Math.max(existing.remainingTicks, durationTicks);
+        existing.magnitude = Math.max(existing.magnitude, magnitude);
+        return;
       }
-      return;
     }
   }
   const prevLen = unit.statuses.length;
   ctx.applyStatus(unit.id, {
     kind,
     sourceId,
-    remainingTicks: durationTicks,
+    remainingTicks: effectiveDuration,
     magnitude,
   });
   for (let i = unit.statuses.length - 1; i >= prevLen; i -= 1) {
     const added = unit.statuses[i];
     if (added && added.kind === kind && added.sourceId === sourceId) {
+      if (kind === 'shield' && prevShieldMagnitude > added.magnitude) {
+        added.magnitude = prevShieldMagnitude;
+        recomputeShieldTotal(unit);
+      }
       map.set(unit.id, added.id);
       return;
     }

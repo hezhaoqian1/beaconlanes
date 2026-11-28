@@ -45,7 +45,7 @@ export const WINDPLUME_W_RANGE_BONUS = 45;
 export const WINDPLUME_W_RANGE_BUFF_TICKS = 2 * SIM_TICK_RATE; // 2.0s
 
 // ── E「猎风印羽」常量 ───────────────────────────────────────────────
-export const WINDPLUME_E_BOSS_DAMAGE_CAPS: readonly number[] = Object.freeze([95, 145]);
+export const WINDPLUME_E_BOSS_DAMAGE_CAPS: readonly number[] = Object.freeze([80, 125]);
 export const WINDPLUME_E_SPECIAL_ARMOR_PEN: readonly number[] = Object.freeze([18, 28]);
 
 // ── R「长风贯岳」常量 ───────────────────────────────────────────────
@@ -510,7 +510,7 @@ export function onWindplumeBasicAttack(
       const pct = skillE.baseValues[rankIdx] ?? 0.04;
       let rawBonus = target.maxHp * pct;
       if (target.kind === 'boss' || target.kind === 'beast') {
-        const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 95;
+        const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 80;
         rawBonus = Math.min(rawBonus, cap);
       }
       const isSpecialTarget = target.flying || target.minionArchetype === 'siege';
@@ -538,7 +538,7 @@ export function onWindplumeBasicAttack(
               targetId: target.id,
               amount: penDelta,
               damageType: 'true',
-              sourceKind: 'skill',
+              sourceKind: 'other',
               originPos: { x: hero.pos.x, y: hero.pos.y },
             });
           }

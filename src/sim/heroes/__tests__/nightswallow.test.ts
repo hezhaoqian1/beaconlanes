@@ -18,6 +18,7 @@ import {
   NIGHTSWALLOW_MARK_KILL_MANA_RESTORE,
   NIGHTSWALLOW_OUT_OF_COMBAT_TICKS,
   NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
   NIGHTSWALLOW_R_LV12_STUN_TICKS,
   castNightswallowSkill,
@@ -26,6 +27,7 @@ import {
   createNightswallowRuntimeState,
   onNightswallowBasicAttack,
   onNightswallowDamageTaken,
+  resolveNightswallowRTarget,
   tickNightswallow,
 } from '../nightswallow';
 
@@ -522,24 +524,90 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     const frontShieldMinion = createEnemy(12, { x: 600, y: 900 }, { minionArchetype: 'shield', facing: Math.PI / 2, hp: 600, maxHp: 600, armor: 20 });
     const unrootedPreview = computeNightswallowRExecuteThreshold(hero, frontShieldMinion, 0, 0, true);
     const rootedPreview = computeNightswallowRExecuteThreshold(rootedHero, frontShieldMinion, 0, 0, true);
-    // Rooted hero stays at hero.pos (in front of shield minion -> takes 45% front shield mitigation)
+    // Rooted hero within melee attackRange + radius (40 <= 78 + 16) stays at hero.pos (in front of shield minion -> 45% front DR)
+    expect(rootedPreview.canCast).toBe(true);
+    expect(rootedPreview.blockedByRoot).toBe(false);
     expect(rootedPreview.blinkDest).toEqual(rootedHero.pos);
     expect(rootedPreview.totalExpectedDamage).toBeLessThan(unrootedPreview.totalExpectedDamage * 0.7);
 
-    // W「掠影步」explicit behind-enemy snap blink & reset-kill preview matches real cast 1:1
+    // P1-5: Rooted hero out of melee reach (> attackRange + target.radius) MUST report blockedByRoot=true, canCast=false, canExecute=false!
+    const farLowHpEnemy = createEnemy(14, { x: 600, y: 700 }, { hp: 100, maxHp: 600, armor: 0, magicResist: 0 });
+    const rootedFarPreview = computeNightswallowRExecuteThreshold(rootedHero, farLowHpEnemy, 0, 0, true);
+    expect(rootedFarPreview.inRange).toBe(true);
+    expect(rootedFarPreview.blockedByRoot).toBe(true);
+    expect(rootedFarPreview.canCast).toBe(false);
+    expect(rootedFarPreview.canExecute).toBe(false);
+    expect(rootedFarPreview.executeHpThreshold).toBeGreaterThan(200); // HP bar notch still visible
+    const hRootFar = createHarness([rootedHero, farLowHpEnemy]);
+    expect(
+      castNightswallowSkill(hRootFar.ctx, rootedHero, 'R', createNightswallowRuntimeState(), 0, 0, 0, farLowHpEnemy.pos, farLowHpEnemy.id),
+    ).toBe(false);
+
+    // Non-auto-aim R: aiming cursor on empty ground (> 80 + radius from all enemies) MUST NOT auto-lock an enemy inside 380px!
+    const heroRManual = createHeroUnit(6, { x: 600, y: 1150 });
+    const soloEnemy = createEnemy(16, { x: 600, y: 900 }, { hp: 200, maxHp: 600 });
+    const emptyCursor = { x: 600 + NIGHTSWALLOW_R_AIM_PICK_RADIUS + soloEnemy.radius + 60, y: 900 };
+    expect(resolveNightswallowRTarget(heroRManual, [soloEnemy], emptyCursor)).toBeUndefined();
+    const hNoAutoR = createHarness([heroRManual, soloEnemy]);
+    expect(
+      castNightswallowSkill(hNoAutoR.ctx, heroRManual, 'R', createNightswallowRuntimeState(), 0, 0, 0, emptyCursor),
+    ).toBe(false);
+    expect(soloEnemy.alive).toBe(true);
+    // Moving cursor within 80px reticle of soloEnemy locks & executes cleanly!
+    const aimedCursor = { x: 600 + 35, y: 900 };
+    expect(resolveNightswallowRTarget(heroRManual, [soloEnemy], aimedCursor)?.id).toBe(soloEnemy.id);
+    expect(
+      castNightswallowSkill(hNoAutoR.ctx, heroRManual, 'R', createNightswallowRuntimeState(), 0, 0, 0, aimedCursor),
+    ).toBe(true);
+    expect(soloEnemy.alive).toBe(false);
+
+    // Non-auto-aim W (F): aiming sideways to dodge 75px from an enemy lands at the EXACT aimed point (ZERO magnetic hijacking!)
+    const heroDodge = createHeroUnit(6, { x: 600, y: 1100 });
+    const bomberNearby = createEnemy(17, { x: 600, y: 940 }, { minionArchetype: 'bomber', facing: Math.PI / 2, hp: 500, maxHp: 500 });
+    const sidePoint = { x: 675, y: 960 }; // 77.6px away from bomber, in front-right (not behind, not marked)
+    const sidePreview = computeNightswallowWBlinkPreview(heroDodge, sidePoint, [bomberNearby], 0, 1200, 1800);
+    expect(sidePreview.canCast).toBe(true);
+    expect(sidePreview.blinkDest.x).toBeCloseTo(sidePoint.x, 3);
+    expect(sidePreview.blinkDest.y).toBeCloseTo(sidePoint.y, 3);
+    expect(sidePreview.triggersBurst).toBe(false);
+    expect(sidePreview.strikeTargetId).toBeNull();
+    const hDodge = createHarness([heroDodge, bomberNearby]);
+    expect(castNightswallowSkill(hDodge.ctx, heroDodge, 'W', createNightswallowRuntimeState(), 0, 0, 0, sidePoint)).toBe(true);
+    expect(heroDodge.pos.x).toBeCloseTo(sidePoint.x, 2);
+    expect(heroDodge.pos.y).toBeCloseTo(sidePoint.y, 2);
+    expect(bomberNearby.hp).toBe(500);
+
+    // Manual W (F) aimed behind a facing-south enemy lands at exact aimed behind-point, triggers backstab burst, and matches reset prediction 1:1!
     const heroW = createHeroUnit(6, { x: 600, y: 1120 });
     const victimW = createEnemy(15, { x: 600, y: 920 }, { hp: 200, maxHp: 600, facing: Math.PI / 2, magicResist: 20 });
-    const wPreview = computeNightswallowWBlinkPreview(heroW, { x: 600, y: 930 }, [victimW], 0, 1200, 1800);
+    const behindAim = { x: 600, y: 875 }; // player deliberately aims 45px north (behind south-facing victimW)
+    const wPreview = computeNightswallowWBlinkPreview(heroW, behindAim, [victimW], 0, 1200, 1800);
     expect(wPreview.canCast).toBe(true);
-    expect(wPreview.snappedTargetId).toBe(victimW.id);
-    expect(wPreview.blinkDest.y).toBeCloseTo(920 - (victimW.radius + heroW.radius + 10), 2);
+    expect(wPreview.blinkDest.x).toBeCloseTo(behindAim.x, 2);
+    expect(wPreview.blinkDest.y).toBeCloseTo(behindAim.y, 2);
+    expect(wPreview.strikeTargetId).toBe(victimW.id);
+    expect(wPreview.burstReason).toBe('backstab');
     expect(wPreview.triggersBurst).toBe(true);
     expect(wPreview.canKillForReset).toBe(true);
     const hW = createHarness([heroW, victimW]);
-    expect(castNightswallowSkill(hW.ctx, heroW, 'W', createNightswallowRuntimeState(), 0, 0, 0, { x: 600, y: 930 })).toBe(true);
+    expect(castNightswallowSkill(hW.ctx, heroW, 'W', createNightswallowRuntimeState(), 0, 0, 0, behindAim)).toBe(true);
+    expect(heroW.pos.x).toBeCloseTo(wPreview.blinkDest.x, 1);
     expect(heroW.pos.y).toBeCloseTo(wPreview.blinkDest.y, 1);
     expect(victimW.alive).toBe(false);
     expect(heroW.skillCooldownTicks!.W).toBe(0); // Reset prediction matched real W reset!
+
+    // M0 playable-bounds clamping parity on W preview
+    const bridgeClampedPreview = computeNightswallowWBlinkPreview(
+      heroW,
+      { x: 900, y: 875 },
+      [],
+      0,
+      1200,
+      1800,
+      undefined,
+      { minX: 462, maxX: 738, minY: 16, maxY: 1784 },
+    );
+    expect(bridgeClampedPreview.blinkDest.x).toBeLessThanOrEqual(738);
 
     // Rooted hero W preview reports blockedByRoot = true & canCast = false
     const rootedWPreview = computeNightswallowWBlinkPreview(rootedHero, { x: 600, y: 800 }, [victimW], 0, 1200, 1800);

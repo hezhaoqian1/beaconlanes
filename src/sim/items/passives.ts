@@ -8,6 +8,7 @@ import {
   type StatusEffectKind,
   type UnitState,
 } from '../contracts';
+import { STEADY_MARCH_SLOW_REDUCTION } from './stats';
 
 // ── 1. 破城重剑 breaker_greatsword (`siege_breaker`「破垒」) ──────────
 export const SIEGE_BREAKER_BONUS_DAMAGE_RATIO = 0.2;
@@ -15,8 +16,8 @@ export const SIEGE_BREAKER_BONUS_DAMAGE_RATIO = 0.2;
 // ── 2. 追风反曲弓 gale_recurve (`triple_volley`「连矢」) ────────────────
 export const TRIPLE_VOLLEY_HIT_INTERVAL = 3;
 export const TRIPLE_VOLLEY_CURRENT_HP_RATIO = 0.04;
-/** 避免高血首领 / 夜幕巨兽被百分比当前生命瞬融的合理单次上限。 */
-export const TRIPLE_VOLLEY_BOSS_DAMAGE_CAP = 110;
+/** 避免高血首领 / 夜幕巨兽被高攻速射手 6 秒百分比当前生命瞬融的单次上限。 */
+export const TRIPLE_VOLLEY_BOSS_DAMAGE_CAP = 85;
 
 // ── 3. 暗夜穿云刺 night_stiletto (`ambush_edge`「绝影」) ──────────────
 export const AMBUSH_EDGE_HP_THRESHOLD = 0.7;
@@ -38,14 +39,16 @@ export const SPELLBLADE_VERSE_COOLDOWN_TICKS =
 
 // ── 6. 烽火祝祷炉 beacon_censer (`ember_blessing`「薪火相传」) ────────
 export const EMBER_BLESSING_HEAL_SHIELD_BONUS = 0.22;
+/** 对防御塔护盾增幅减半（+11%），且攻速加成仅作用于友方英雄与小兵，防止灯语者护塔三叠超模。 */
+export const EMBER_BLESSING_TOWER_SHIELD_BONUS = 0.11;
 export const EMBER_BLESSING_ATTACK_SPEED_BUFF = 0.12;
 export const EMBER_BLESSING_DURATION_SECONDS = 3;
 export const EMBER_BLESSING_DURATION_TICKS =
   EMBER_BLESSING_DURATION_SECONDS * SIM_TICK_RATE;
 
 // ── 7. 烽垣重铠 fortress_cuirass (`iron_thorns`「铁壁反震」) ──────────
-export const IRON_THORNS_BASE_DAMAGE = 18;
-export const IRON_THORNS_MAX_HP_RATIO = 0.02;
+export const IRON_THORNS_BASE_DAMAGE = 14;
+export const IRON_THORNS_MAX_HP_RATIO = 0.015;
 export const IRON_THORNS_AS_SLOW_RATIO = 0.15;
 export const IRON_THORNS_AS_SLOW_DURATION_SECONDS = 2;
 export const IRON_THORNS_AS_SLOW_DURATION_TICKS =
@@ -69,6 +72,7 @@ export const LIFELINE_BASTION_COOLDOWN_TICKS =
 
 // ── 9. 坚韧战袍 warden_mantle (`unyielding_mend`「不屈」) ─────────────
 export const UNYIELDING_MEND_HEAL_HP_RATIO = 0.06;
+export const UNYIELDING_MEND_HEAVY_HIT_HP_RATIO = 0.12;
 export const UNYIELDING_MEND_COOLDOWN_SECONDS = 8;
 export const UNYIELDING_MEND_COOLDOWN_TICKS =
   UNYIELDING_MEND_COOLDOWN_SECONDS * SIM_TICK_RATE;
@@ -83,8 +87,8 @@ export const UNYIELDING_MEND_CC_KINDS: ReadonlySet<StatusEffectKind> = new Set<S
 // ── 10. 余烬暖心甲 ember_heart (`cinder_aura`「燃血」) ────────────────
 export const CINDER_AURA_RADIUS = 165;
 export const CINDER_AURA_INTERVAL_TICKS = SIM_TICK_RATE;
-export const CINDER_AURA_BASE_DPS = 12;
-export const CINDER_AURA_MAX_HP_RATIO = 0.015;
+export const CINDER_AURA_BASE_DPS = 10;
+export const CINDER_AURA_MAX_HP_RATIO = 0.01;
 
 // ── 11. 烽火传令号 beacon_horn (`rally_aura`「驰援光环」) ─────────────
 export const RALLY_AURA_ALLY_RADIUS = 320;
@@ -94,7 +98,7 @@ export const RALLY_AURA_TOWER_ATTACK_SPEED_BUFF = 0.12;
 export const RALLY_AURA_STATUS_DURATION_TICKS = 10;
 const MAX_HASTE_MAGNITUDE = 1.5;
 
-/** 仅由本模块（运行时战斗/光环钩子）驱动的 11 个成品装备唯一被动 ID。 */
+/** 由本模块（运行时战斗/光环/状态钩子）驱动的 12 个成品装备唯一被动 ID（11 件实战被动 + 磐步铁靴 `steady_march` 减速削弱）。 */
 export const RUNTIME_ITEM_PASSIVE_IDS: ReadonlySet<string> = new Set([
   'siege_breaker',
   'triple_volley',
@@ -107,6 +111,7 @@ export const RUNTIME_ITEM_PASSIVE_IDS: ReadonlySet<string> = new Set([
   'unyielding_mend',
   'cinder_aura',
   'rally_aura',
+  'steady_march',
 ]);
 
 /** 全部 16 件成品装备唯一被动 ID（5 件 stats.ts 属性被动 + 11 件 passives.ts 实战被动）。 */
@@ -133,10 +138,13 @@ export interface HeroItemPassiveState {
   lifelineShieldStatusId: string | null;
   unyieldingMendNextReadyTick: number;
   seenCcStatusIds: Set<string>;
+  seenSlowStatusIds: Set<string>;
   cinderNextPulseTick: number;
 }
 
 export interface AttackSpeedSlowEntry {
+  originalAs: number;
+  expectedReducedAs: number;
   appliedDelta: number;
   expiresTick: number;
 }
@@ -211,6 +219,7 @@ function createHeroItemPassiveState(): HeroItemPassiveState {
     lifelineShieldStatusId: null,
     unyieldingMendNextReadyTick: Number.NEGATIVE_INFINITY,
     seenCcStatusIds: new Set(),
+    seenSlowStatusIds: new Set(),
     cinderNextPulseTick: Number.NEGATIVE_INFINITY,
   };
 }
@@ -413,10 +422,15 @@ export function wrapContextWithItemPassives(
 
   const grantEmberBlessingAttackSpeed = (targetId: EntityId): void => {
     const liveTarget = ctx.getUnit(targetId);
-    if (!liveTarget || !isUnitLiving(liveTarget) || liveTarget.team !== hero.team) {
+    if (
+      !liveTarget ||
+      !isUnitLiving(liveTarget) ||
+      liveTarget.team !== hero.team ||
+      (liveTarget.kind !== 'hero' && liveTarget.kind !== 'minion')
+    ) {
       return;
     }
-    // 使用原始未包装 ctx 施加 attack_speed_buff，物理断绝任何递归可能
+    // 使用原始未包装 ctx 施加 attack_speed_buff，物理断绝任何递归可能（排除防御塔防三叠攻速超模）
     upsertTrackedMapStatus(
       ctx,
       liveTarget,
@@ -468,9 +482,13 @@ export function wrapContextWithItemPassives(
         Number.isFinite(effect.magnitude) &&
         effect.magnitude > 0
       ) {
+        const shieldBonus =
+          liveTarget.kind === 'tower'
+            ? EMBER_BLESSING_TOWER_SHIELD_BONUS
+            : EMBER_BLESSING_HEAL_SHIELD_BONUS;
         ctx.applyStatus(targetId, {
           ...effect,
-          magnitude: effect.magnitude * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS),
+          magnitude: effect.magnitude * (1 + shieldBonus),
         });
         grantEmberBlessingAttackSpeed(targetId);
         return;
@@ -509,6 +527,9 @@ export function onItemPassiveInventoryChanged(
   }
   if (!heroHasItemPassive(hero, 'unyielding_mend')) {
     heroState.seenCcStatusIds.clear();
+  }
+  if (!heroHasItemPassive(hero, 'steady_march')) {
+    heroState.seenSlowStatusIds.clear();
   }
 }
 
@@ -563,11 +584,13 @@ function tryTriggerLifelineBastion(
   );
 }
 
-/** 9. 坚韧战袍（`unyielding_mend`「不屈」）：受到敌方控制效果时回复 6% 最大生命值（冷却 8 秒）。 */
+/** 9. 坚韧战袍（`unyielding_mend`「不屈」）：受到敌方控制效果或单次 ≥12% 最大生命高额伤害时回复 6% 最大生命值（冷却 8 秒）。 */
 function tryTriggerUnyieldingMend(
   ctx: SimContext,
   hero: UnitState,
   state: ItemPassivesRuntimeState,
+  incomingDamage = 0,
+  source?: UnitState,
 ): void {
   if (!isUnitLiving(hero) || !heroHasItemPassive(hero, 'unyielding_mend')) {
     return;
@@ -610,7 +633,14 @@ function tryTriggerUnyieldingMend(
     unseenHostileCcIds.push(st.id);
   }
 
-  if (unseenHostileCcIds.length === 0) {
+  const maxHp = safeNonNegative(hero.maxHp);
+  const isHostileHeavyHit =
+    maxHp > 0 &&
+    Number.isFinite(incomingDamage) &&
+    incomingDamage >= maxHp * UNYIELDING_MEND_HEAVY_HIT_HP_RATIO &&
+    (!source || (source.id !== hero.id && source.team !== hero.team));
+
+  if (unseenHostileCcIds.length === 0 && !isHostileHeavyHit) {
     return;
   }
 
@@ -622,7 +652,6 @@ function tryTriggerUnyieldingMend(
     return;
   }
 
-  const maxHp = safeNonNegative(hero.maxHp);
   if (maxHp <= 0 || hero.hp >= maxHp) {
     return;
   }
@@ -634,7 +663,55 @@ function tryTriggerUnyieldingMend(
   ctx.applyHeal(hero.id, hero.id, maxHp * UNYIELDING_MEND_HEAL_HP_RATIO);
 }
 
-/** 10. 余烬暖心甲（`cinder_aura`「燃血」）：每秒对周围 165 码内敌军造成 12 + 1.5% 最大生命值持续魔伤。 */
+/** 12. 磐步铁靴（`steady_march`「稳行」）：实机接入 SimWorld 敌方 `slow` 状态，将减速幅度削弱 30%（按状态 ID 幂等防重复缩放）。 */
+function applySteadyMarchSlowReduction(
+  ctx: SimContext,
+  hero: UnitState,
+  state: ItemPassivesRuntimeState,
+): void {
+  if (!isUnitLiving(hero) || !heroHasItemPassive(hero, 'steady_march')) {
+    return;
+  }
+  const heroState = getOrCreateHeroState(state, hero.id);
+  if (heroState.seenSlowStatusIds.size > 0) {
+    const activeSlowIds = new Set<string>();
+    for (let i = 0; i < hero.statuses.length; i += 1) {
+      const st = hero.statuses[i];
+      if (st && st.kind === 'slow' && st.remainingTicks > 0) {
+        activeSlowIds.add(st.id);
+      }
+    }
+    for (const oldId of heroState.seenSlowStatusIds) {
+      if (!activeSlowIds.has(oldId)) {
+        heroState.seenSlowStatusIds.delete(oldId);
+      }
+    }
+  }
+
+  const slowFactor = 1 - STEADY_MARCH_SLOW_REDUCTION;
+  for (let i = 0; i < hero.statuses.length; i += 1) {
+    const st = hero.statuses[i];
+    if (!st || st.kind !== 'slow' || st.remainingTicks <= 0) {
+      continue;
+    }
+    if (heroState.seenSlowStatusIds.has(st.id)) {
+      continue;
+    }
+    if (st.sourceId === hero.id) {
+      continue;
+    }
+    const sourceUnit = ctx.getUnit(st.sourceId);
+    if (sourceUnit && sourceUnit.team === hero.team) {
+      continue;
+    }
+    heroState.seenSlowStatusIds.add(st.id);
+    if (Number.isFinite(st.magnitude) && st.magnitude > 0) {
+      st.magnitude = Math.max(0, st.magnitude * slowFactor);
+    }
+  }
+}
+
+/** 10. 余烬暖心甲（`cinder_aura`「燃血」）：每秒对周围 165 码内敌军造成 10 + 1% 最大生命值持续魔伤。 */
 function tickCinderAura(
   ctx: SimContext,
   hero: UnitState,
@@ -700,7 +777,7 @@ function tickRallyAura(
   const allies = ctx.getUnitsInRadius(hero.pos, RALLY_AURA_ALLY_RADIUS, hero.team);
   for (let i = 0; i < allies.length; i += 1) {
     const ally = ctx.getUnit(allies[i]!.id) ?? allies[i]!;
-    if (!isUnitLiving(ally) || ally.team !== hero.team) {
+    if (!isUnitLiving(ally) || ally.team !== hero.team || ally.id === hero.id) {
       continue;
     }
     if ((ally.kind === 'hero' || ally.kind === 'minion') && safeNonNegative(ally.moveSpeed) > 0) {
@@ -760,10 +837,13 @@ function maintainGlobalAttackSpeedSlows(
       continue;
     }
     if (nowTick >= entry.expiresTick) {
-      unit.attackSpeed = Math.max(
-        MIN_EFFECTIVE_ATTACK_SPEED_FLOOR,
-        unit.attackSpeed + entry.appliedDelta,
-      );
+      // 若攻击者在减速期间已通过 syncHeroUnitStats 重算恢复攻速，则不再盲加 appliedDelta 防止永久攻速膨胀
+      if (unit.attackSpeed <= entry.expectedReducedAs + 1e-4) {
+        unit.attackSpeed = Math.max(
+          MIN_EFFECTIVE_ATTACK_SPEED_FLOOR,
+          Math.min(entry.originalAs, unit.attackSpeed + entry.appliedDelta),
+        );
+      }
       state.attackSpeedSlows.delete(targetId);
     }
   }
@@ -810,6 +890,7 @@ export function onItemPassiveTick(
       heroState.spellbladeReady = false;
       heroState.cinderNextPulseTick = Number.NEGATIVE_INFINITY;
       heroState.seenCcStatusIds.clear();
+      heroState.seenSlowStatusIds.clear();
     }
     return;
   }
@@ -818,8 +899,11 @@ export function onItemPassiveTick(
     return;
   }
 
-  if (heroHasItemPassive(hero, 'siege_breaker')) {
+  if (heroHasItemPassive(hero, 'siege_breaker') || heroHasItemPassive(hero, 'ambush_edge')) {
     refreshKnownShieldedTargets(ctx, hero.team, state);
+  }
+  if (heroHasItemPassive(hero, 'steady_march')) {
+    applySteadyMarchSlowReduction(ctx, hero, state);
   }
   if (heroHasItemPassive(hero, 'lifeline_bastion')) {
     tryTriggerLifelineBastion(ctx, hero, state);
@@ -840,7 +924,7 @@ export function onItemPassiveTick(
  * - `shatter_resist`（破界星棱）：技能命中降低 15% 魔抗 3 秒（原地刷新不叠加）；
  * - `siege_breaker`（破城重剑）：对护盾/盾兵/攻城车额外 +20% 伤害；
  * - `ambush_edge`（暗夜穿云刺）：对 >70% 生命精英/首领/巨兽首击 +15% 伤害（冷却 6 秒）；
- * - `triple_volley`（追风反曲弓）：每第 3 次普攻附带目标 4% 当前生命额外物伤（首领/巨兽封顶 110）；
+ * - `triple_volley`（追风反曲弓）：每第 3 次普攻附带目标 4% 当前生命额外物伤（首领/巨兽封顶 85）；
  * - `spellblade_verse`（编年星典）：施放技能后下次普攻附带 25 + 25% 法强额外魔伤（冷却 2 秒）。
  */
 export function onItemPassiveDamageDealt(
@@ -867,8 +951,12 @@ export function onItemPassiveDamageDealt(
   const isBasicAttack = effectiveSourceKind === 'basic_attack';
   const isSkillHit = effectiveSourceKind === 'skill';
 
-  // 4. 破界星棱 (`shatter_resist`)：技能命中敌人 3 秒内降低其 15% 魔抗（原地刷新不叠加）
-  if (isSkillHit && isUnitLiving(target) && heroHasItemPassive(hero, 'shatter_resist')) {
+  // 4. 破界星棱 (`shatter_resist`)：技能及持续法伤（星火 W/R 陨坑、灯语者 E）命中敌人 3 秒内降低其 15% 魔抗（原地刷新不叠加）
+  if (
+    (isSkillHit || effectiveSourceKind === 'dot') &&
+    isUnitLiving(target) &&
+    heroHasItemPassive(hero, 'shatter_resist')
+  ) {
     const mrShred = safeNonNegative(target.magicResist) * SHATTER_RESIST_MR_SHRED_RATIO;
     if (mrShred > 0) {
       upsertTrackedMapStatus(
@@ -896,10 +984,6 @@ export function onItemPassiveDamageDealt(
     const isSiegeOrShieldMinion =
       target.minionArchetype === 'shield' || target.minionArchetype === 'siege';
 
-    if (!currentlyShielded && wasTrackedShielded) {
-      state.knownShieldedTargets.delete(target.id);
-    }
-
     if (hasShieldBonus || isSiegeOrShieldMinion) {
       ctx.applyDamage({
         sourceId: hero.id,
@@ -910,6 +994,11 @@ export function onItemPassiveDamageDealt(
         originPos,
       });
     }
+  }
+
+  // 若本击已击碎护盾，统一清理护盾缓存，避免同帧后续攻击误判仍有盾
+  if (!hasActiveShield(target) && state.knownShieldedTargets.has(target.id)) {
+    state.knownShieldedTargets.delete(target.id);
   }
 
   // 3. 暗夜穿云刺 (`ambush_edge`)：对生命值高于 70% 的精英或首领的首击额外造成 15% 伤害（冷却 6 秒）
@@ -947,7 +1036,7 @@ export function onItemPassiveDamageDealt(
     }
   }
 
-  // 2. 追风反曲弓 (`triple_volley`)：每第 3 次普攻附带目标 4% 当前生命值的额外物理伤害（首领/巨兽封顶 110）
+  // 2. 追风反曲弓 (`triple_volley`)：每第 3 次普攻附带目标 4% 当前生命值的额外物理伤害（首领/巨兽封顶 85）
   if (isBasicAttack && heroHasItemPassive(hero, 'triple_volley')) {
     const heroState = getOrCreateHeroState(state, hero.id);
     heroState.tripleVolleyHits += 1;
@@ -1043,6 +1132,8 @@ function applyNonStackingAttackSpeedSlow(
   }
   attacker.attackSpeed = reducedAs;
   state.attackSpeedSlows.set(attacker.id, {
+    originalAs: currentAs,
+    expectedReducedAs: reducedAs,
     appliedDelta,
     expiresTick,
   });
@@ -1050,9 +1141,10 @@ function applyNonStackingAttackSpeedSlow(
 
 /**
  * 承受伤害时的装备被动入口：
+ * - `steady_march`（磐步铁靴）：即时削弱同帧施加的敌方减速幅度 30%；
  * - `lifeline_bastion`（星磐卫盾）：生命值跌破 35% 生成 220 + 18% 最大生命护盾 4 秒（冷却 35 秒）；
- * - `unyielding_mend`（坚韧战袍）：即时补检受控回复 6% 最大生命（冷却 8 秒）；
- * - `iron_thorns`（烽垣重铠）：受近战伤害反震 18 + 2% 最大生命魔伤并降攻击者 15% 攻速 2 秒（非自身、短 CD 防循环）。
+ * - `unyielding_mend`（坚韧战袍）：即时补检受控或单次高伤（≥12% 最大生命）回复 6% 最大生命（冷却 8 秒）；
+ * - `iron_thorns`（烽垣重铠）：受近战伤害反震 14 + 1.5% 最大生命魔伤并降攻击者 15% 攻速 2 秒（非自身、短 CD 防循环）。
  */
 export function onItemPassiveDamageTaken(
   ctx: SimContext,
@@ -1071,14 +1163,19 @@ export function onItemPassiveDamageTaken(
     return;
   }
 
+  // 12. 磐步铁靴 (`steady_march`)：同帧补检减速削弱
+  if (heroHasItemPassive(hero, 'steady_march')) {
+    applySteadyMarchSlowReduction(ctx, hero, state);
+  }
+
   // 8. 星磐卫盾 (`lifeline_bastion`)：生命值跌破 35% 即时生成护盾
   if (heroHasItemPassive(hero, 'lifeline_bastion')) {
     tryTriggerLifelineBastion(ctx, hero, state);
   }
 
-  // 9. 坚韧战袍 (`unyielding_mend`)：即时补检同帧受控回复
+  // 9. 坚韧战袍 (`unyielding_mend`)：即时补检同帧受控或单次高额伤害回复
   if (heroHasItemPassive(hero, 'unyielding_mend')) {
-    tryTriggerUnyieldingMend(ctx, hero, state);
+    tryTriggerUnyieldingMend(ctx, hero, state, amount, source);
   }
 
   // 7. 烽垣重铠 (`iron_thorns`)：近战反伤 + 攻速降低
