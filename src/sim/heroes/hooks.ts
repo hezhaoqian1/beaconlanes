@@ -49,6 +49,15 @@ import {
   type NightswallowRuntimeState,
 } from './nightswallow';
 import {
+  castStarsparkSkill,
+  createStarsparkRuntimeState,
+  onStarsparkVictimDied,
+  snapshotStarsparkRuntime,
+  tickStarspark,
+  type StarsparkHudSnapshot,
+  type StarsparkRuntimeState,
+} from './starspark';
+import {
   castTidebreakerSkill,
   createTidebreakerRuntimeState,
   getTidebreakerStatOptions,
@@ -87,20 +96,32 @@ export interface HeroSystem {
   getIronwallSnapshot(heroId: EntityId): IronwallHudSnapshot;
   getTidebreakerSnapshot(heroId: EntityId, hero?: UnitState): TidebreakerHudSnapshot;
   getNightswallowSnapshot(heroId: EntityId, currentTick?: number): NightswallowHudSnapshot;
+  getStarsparkSnapshot(heroId: EntityId, currentTick?: number): StarsparkHudSnapshot;
   reset(): void;
 }
 
 /**
  * 创建可注入战场模拟器 (SimWorld) 的英雄模块实例。
- * 隔离运行态 Map，兼容 contracts.ts v1.2 的 sourceKind / onHeroDamageDealt / onHeroDamageTaken / displaceUnit / onHeroKill 生命周期。
+ * 隔离运行态 Map，兼容 contracts.ts v1.3 的 onMatchReset / sourceKind / originPos / onHeroDamageDealt / onHeroDamageTaken / displaceUnit / onHeroKill 生命周期。
  */
 export function createHeroSystem(): HeroSystem {
   const windplumeStates = new Map<EntityId, WindplumeRuntimeState>();
   const ironwallStates = new Map<EntityId, IronwallRuntimeState>();
   const tidebreakerStates = new Map<EntityId, TidebreakerRuntimeState>();
   const nightswallowStates = new Map<EntityId, NightswallowRuntimeState>();
+  const starsparkStates = new Map<EntityId, StarsparkRuntimeState>();
   const syncedHeroLevels = new Map<EntityId, number>();
   let internalSkillOrProcDepth = 0;
+
+  function resetAll(): void {
+    windplumeStates.clear();
+    ironwallStates.clear();
+    tidebreakerStates.clear();
+    nightswallowStates.clear();
+    starsparkStates.clear();
+    syncedHeroLevels.clear();
+    internalSkillOrProcDepth = 0;
+  }
 
   function getOrCreateWindplumeState(heroId: EntityId): WindplumeRuntimeState {
     let state = windplumeStates.get(heroId);
@@ -138,6 +159,15 @@ export function createHeroSystem(): HeroSystem {
     return state;
   }
 
+  function getOrCreateStarsparkState(heroId: EntityId): StarsparkRuntimeState {
+    let state = starsparkStates.get(heroId);
+    if (!state) {
+      state = createStarsparkRuntimeState();
+      starsparkStates.set(heroId, state);
+    }
+    return state;
+  }
+
   function getRuntimeStatOptions(hero: UnitState): ComputeHeroStatsOptions | undefined {
     if (hero.heroId === 'windplume') {
       return getWindplumeStatOptions(windplumeStates.get(hero.id));
@@ -171,6 +201,10 @@ export function createHeroSystem(): HeroSystem {
   }
 
   const hooks: HeroModuleHooks = {
+    onMatchReset() {
+      resetAll();
+    },
+
     getHeroDefinition(heroId) {
       return getContractHeroDefinition(heroId);
     },
@@ -236,6 +270,16 @@ export function createHeroSystem(): HeroSystem {
           internalSkillOrProcDepth -= 1;
         }
       }
+      if (hero.heroId === 'starspark') {
+        const state = getOrCreateStarsparkState(hero.id);
+        const { cdr, magicPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          return castStarsparkSkill(ctx, hero, slot, state, cdr, magicPen, targetPos);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
       return false;
     },
 
@@ -269,6 +313,14 @@ export function createHeroSystem(): HeroSystem {
       } else if (hero.heroId === 'nightswallow') {
         const state = getOrCreateNightswallowState(hero.id);
         tickNightswallow(ctx, hero, state);
+      } else if (hero.heroId === 'starspark') {
+        const state = getOrCreateStarsparkState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          tickStarspark(ctx, hero, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
       }
       if (!hero.isPlayer && hero.alive) {
         return decideCompanionCommands(ctx, hero);
@@ -372,6 +424,14 @@ export function createHeroSystem(): HeroSystem {
       if (hero.heroId === 'nightswallow' && isLastHit) {
         const state = getOrCreateNightswallowState(hero.id);
         onNightswallowKill(ctx, hero, victim, state);
+      } else if (hero.heroId === 'starspark') {
+        const state = getOrCreateStarsparkState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          onStarsparkVictimDied(ctx, hero, victim, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
       }
       if (isCanonicalHeroId(hero.heroId)) {
         syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
@@ -469,13 +529,12 @@ export function createHeroSystem(): HeroSystem {
       return snapshotNightswallowRuntime(nightswallowStates.get(heroId), currentTick);
     },
 
+    getStarsparkSnapshot(heroId, currentTick) {
+      return snapshotStarsparkRuntime(starsparkStates.get(heroId), currentTick);
+    },
+
     reset() {
-      windplumeStates.clear();
-      ironwallStates.clear();
-      tidebreakerStates.clear();
-      nightswallowStates.clear();
-      syncedHeroLevels.clear();
-      internalSkillOrProcDepth = 0;
+      resetAll();
     },
   };
 }
