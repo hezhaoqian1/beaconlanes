@@ -156,8 +156,8 @@ export function createMinion(
 
   if (team === 'ally') {
     if (archetype === 'ranged') {
-      const maxHp = (isThreeLane ? 98 : 105) * scale;
-      const attackDamage = (isThreeLane ? 14 : 15) * scale;
+      const maxHp = (isThreeLane ? 88 : 105) * scale;
+      const attackDamage = (isThreeLane ? 13 : 15) * scale;
       return {
         id,
         kind: 'minion',
@@ -174,8 +174,8 @@ export function createMinion(
         maxMana: 0,
         attackDamage,
         abilityPower: 0,
-        armor: isThreeLane ? 2 : 0,
-        magicResist: isThreeLane ? 2 : 0,
+        armor: 0,
+        magicResist: 0,
         attackSpeed: 0.85,
         attackRange: 200,
         moveSpeed: 82,
@@ -192,8 +192,8 @@ export function createMinion(
       };
     }
 
-    const meleeMaxHp = (isThreeLane ? 160 : 165) * scale;
-    const meleeDamage = (isThreeLane ? 12 : 13) * scale;
+    const meleeMaxHp = (isThreeLane ? 148 : 165) * scale;
+    const meleeDamage = (isThreeLane ? 11 : 13) * scale;
     return {
       id,
       kind: 'minion',
@@ -210,9 +210,9 @@ export function createMinion(
       maxMana: 0,
       attackDamage: meleeDamage,
       abilityPower: 0,
-      armor: isThreeLane ? 4 : 0,
-      magicResist: isThreeLane ? 4 : 0,
-      attackSpeed: isThreeLane ? 0.88 : 0.9,
+      armor: isThreeLane ? 2 : 0,
+      magicResist: isThreeLane ? 2 : 0,
+      attackSpeed: isThreeLane ? 0.86 : 0.9,
       attackRange: 38,
       moveSpeed: 84,
       attackCooldownTicks: 0,

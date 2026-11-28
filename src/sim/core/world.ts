@@ -75,9 +75,9 @@ const M0_MAX_WAVES = 5;
 const PREP_DURATION_TICKS = 4 * SIM_TICK_RATE; // 240 ticks (M0)
 const STANDARD_PREP_DURATION_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (M1 15s prep)
 const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks (M0)
-const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 16 * SIM_TICK_RATE; // 960 ticks (3-lane balanced tempo)
+const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 17 * SIM_TICK_RATE; // 1020 ticks (3-lane balanced tempo)
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
-const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = 11 * SIM_TICK_RATE; // 660 ticks
+const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = Math.round(10.5 * SIM_TICK_RATE); // 630 ticks
 const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
 const STANDARD_STARTING_GOLD = 500;
@@ -95,7 +95,7 @@ const WAYPOINT_REACH_EPS = 18;
 const WAYPOINT_ADVANCE_MAX_DIST = 135;
 const BEACON_DEFEND_RADIUS = 360;
 const MAX_ALLY_MINIONS_PER_LANE = 9;
-const STANDARD_MAX_ALLY_MINIONS_PER_LANE = 6;
+const STANDARD_MAX_ALLY_MINIONS_PER_LANE = 5;
 /** Forward vanguard hold band [320, 400] & rift exclusion (y < 250) in 3-lane mode so waves clash cleanly in open lane without rift spawn-camping or facing jitter. */
 const ALLY_VANGUARD_HOLD_Y = 400;
 const ALLY_VANGUARD_RETREAT_Y = 320;
@@ -265,6 +265,7 @@ export class SimWorld {
   private readonly activeLanes: readonly LaneId[];
   private readonly maxWaves: number;
   private readonly heroIds: readonly HeroId[];
+  private readonly waveLaneOffset: number;
 
   private nextEntityId: EntityId = 1;
   private nextStatusSeq = 1;
@@ -315,6 +316,7 @@ export class SimWorld {
   constructor(options: SimWorldOptions) {
     this.mode = options.mode;
     this.rng = createRng(options.seed);
+    this.waveLaneOffset = this.rng.seed % 3;
     this.hooks = options.hooks;
     this.hooks?.onMatchReset?.();
     this.activeLanes =
@@ -1603,7 +1605,7 @@ export class SimWorld {
       this.currentWavePlan = null;
       this.waveTotalSquads = M0_SQUADS_PER_WAVE;
     } else {
-      this.currentWavePlan = createStandardWavePlan(this.wave, this.rng);
+      this.currentWavePlan = createStandardWavePlan(this.wave, this.rng, this.waveLaneOffset);
       this.waveTotalSquads = this.currentWavePlan.totalSquads;
     }
     this.waveSquadsSpawned = 0;

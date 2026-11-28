@@ -59,13 +59,16 @@ describe('M1 standard three-lane battlefield', () => {
     const rng = createRng(777);
     const seenArchetypes = new Set<MinionArchetype>();
     const seenAffixes = new Set<EliteAffix>();
-    let asymmetricCount = 0;
+    const firstThreePrimaryLanes = new Set<LaneId>();
 
     for (let wave = 1; wave <= 20; wave++) {
-      const plan = createStandardWavePlan(wave, rng);
+      const plan = createStandardWavePlan(wave, rng, 1);
       expect(new Set([plan.primaryLane, plan.secondaryLane, plan.lightLane])).toEqual(
         new Set<LaneId>(['left', 'mid', 'right']),
       );
+      if (wave <= 3) {
+        firstThreePrimaryLanes.add(plan.primaryLane);
+      }
 
       let primaryTotal = 0;
       let secondaryTotal = 0;
@@ -81,13 +84,11 @@ describe('M1 standard three-lane battlefield', () => {
           }
         }
       }
+      expect(primaryTotal).toBeGreaterThan(secondaryTotal);
       expect(secondaryTotal).toBeGreaterThan(lightTotal);
-      if (primaryTotal > lightTotal) {
-        asymmetricCount += 1;
-      }
     }
 
-    expect(asymmetricCount).toBe(20);
+    expect(firstThreePrimaryLanes).toEqual(new Set<LaneId>(['left', 'mid', 'right']));
     expect(seenArchetypes).toEqual(
       new Set<MinionArchetype>([
         'melee',
@@ -589,6 +590,23 @@ describe('M1 standard three-lane battlefield', () => {
     const digestA = computeWorldDigest(worldA.getWorldView());
     const replayed = runReplay(replay, totalTicks, createHeroSystem().hooks);
     expect(computeWorldDigest(replayed.world.getWorldView())).toBe(digestA);
+
+    // 5. Negative and >= 2^32 seeds normalize identically via rng.seed so Wave 1 primary-lane rotation replays bit-identically
+    for (const edgeSeed of [-1, 2 ** 32]) {
+      const edgeWorld = new SimWorld({
+        seed: edgeSeed,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+        hooks: createHeroSystem().hooks,
+      });
+      edgeWorld.enqueueCommand({ type: 'start_wave_early' });
+      stepMany(edgeWorld, 180);
+      const edgeLog = edgeWorld.getReplayLog();
+      const edgeReplay = runReplay(edgeLog, edgeWorld.getWorldView().tick, createHeroSystem().hooks);
+      expect(computeWorldDigest(edgeReplay.world.getWorldView())).toBe(
+        computeWorldDigest(edgeWorld.getWorldView()),
+      );
+    }
   });
 
   it('keeps early 3-lane Waves 1-3 balanced: canonical enemy stats, no ally rift camping, real outer-tower pressure without Wave 1 wipe', () => {
@@ -627,9 +645,10 @@ describe('M1 standard three-lane battlefield', () => {
     expect(threeLaneRanged.attackDamage).toBe(24);
 
     let minAllyY = Infinity;
-    let maxEnemyYWave1 = 0;
+    const maxEnemyYWave1ByLane: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
     let wave1Cleared = false;
     let wave1OuterSurvivors = 0;
+    let wave1DamagedOuterCount = 0;
     let wave1TotalOuterDmg = 0;
     let wave3Cleared = false;
 
@@ -644,12 +663,12 @@ describe('M1 standard three-lane battlefield', () => {
 
       if (t % 10 === 0 && view.phase === 'wave') {
         for (const u of view.units) {
-          if (!u.alive || u.kind !== 'minion') continue;
+          if (!u.alive || u.kind !== 'minion' || u.lane === null) continue;
           if (u.team === 'ally' && u.pos.y < minAllyY) {
             minAllyY = u.pos.y;
           }
-          if (view.wave === 1 && u.team === 'enemy' && u.pos.y > maxEnemyYWave1) {
-            maxEnemyYWave1 = u.pos.y;
+          if (view.wave === 1 && u.team === 'enemy' && u.pos.y > maxEnemyYWave1ByLane[u.lane]) {
+            maxEnemyYWave1ByLane[u.lane] = u.pos.y;
           }
         }
       }
@@ -659,6 +678,7 @@ describe('M1 standard three-lane battlefield', () => {
         wave1Cleared = true;
         const outers = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
         wave1OuterSurvivors = outers.filter((tw) => tw.alive).length;
+        wave1DamagedOuterCount = outers.filter((tw) => tw.alive && tw.hp < tw.maxHp - 50).length;
         wave1TotalOuterDmg = outers.reduce((sum, tw) => sum + (tw.maxHp - tw.hp), 0);
       } else if (finishedWave && view.wave === 4) {
         wave3Cleared = true;
@@ -670,10 +690,13 @@ describe('M1 standard three-lane battlefield', () => {
     expect(wave3Cleared).toBe(true);
     // Ally minions never walk into the enemy Night Tide Rift mouth (y=140) to spawn-camp
     expect(minAllyY).toBeGreaterThanOrEqual(240);
-    // Wave 1 enemies push into contested outer-tower zone and deal genuine early pressure without wiping towers
-    expect(maxEnemyYWave1).toBeGreaterThanOrEqual(520);
+    // ALL THREE LANES face real Wave 1 outer-tower pressure without wiping any outer tower on Wave 1
+    expect(maxEnemyYWave1ByLane.left).toBeGreaterThanOrEqual(520);
+    expect(maxEnemyYWave1ByLane.mid).toBeGreaterThanOrEqual(520);
+    expect(maxEnemyYWave1ByLane.right).toBeGreaterThanOrEqual(520);
     expect(wave1OuterSurvivors).toBe(3);
-    expect(wave1TotalOuterDmg).toBeGreaterThan(150);
+    expect(wave1DamagedOuterCount).toBe(3);
+    expect(wave1TotalOuterDmg).toBeGreaterThan(400);
 
     // By end of Wave 3 with an AFK player, neglected outer towers take serious wear (not an effortless AFK stomp)
     const endOuters = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');

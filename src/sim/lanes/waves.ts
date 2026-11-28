@@ -23,13 +23,22 @@ const ALL_AFFIXES: readonly EliteAffix[] = ['frenzy', 'fortified', 'swift', 'spl
  * Every wave designates a heavy primary pressure lane, secondary lane, and light lane
  * with distinct unit compositions so the player faces real cross-lane rotation decisions.
  */
-export function createStandardWavePlan(wave: number, rng: SeededRng): WavePlan {
+export function createStandardWavePlan(
+  wave: number,
+  rng: SeededRng,
+  laneRotationOffset?: number,
+): WavePlan {
   const safeWave = Number.isFinite(wave) ? wave : 1;
   const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
   const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 14 ? 4 : 5;
 
-  // Deterministic asymmetric lane pressure rotation (seeded offset per match)
-  const primaryIdx = (clampedWave - 1 + rng.int(0, 2)) % 3;
+  // Deterministic asymmetric lane pressure rotation:
+  // when a per-match offset is supplied, every 3-wave cycle rotates primary pressure across all 3 lanes once.
+  const baseOffset =
+    laneRotationOffset !== undefined && Number.isFinite(laneRotationOffset)
+      ? ((Math.floor(laneRotationOffset) % 3) + 3) % 3
+      : rng.int(0, 2);
+  const primaryIdx = (clampedWave - 1 + baseOffset) % 3;
   const secondaryIdx = (primaryIdx + 1 + rng.int(0, 1)) % 3;
   const lightIdx = 3 - primaryIdx - secondaryIdx;
 
@@ -48,7 +57,8 @@ export function createStandardWavePlan(wave: number, rng: SeededRng): WavePlan {
     const secondaryEntries: MinionSpawnEntry[] = [];
     const lightEntries: MinionSpawnEntry[] = [];
 
-    // Core infantry pressure scaled smoothly across waves 1..20
+    // Core infantry pressure scaled smoothly across waves 1..20 so ALL 3 lanes create early pressure
+    // while strictly preserving asymmetric tiering (primary > secondary > light).
     const baseMelee = clampedWave <= 3 ? 3 : clampedWave <= 10 ? 4 : 5;
     const baseRanged = clampedWave <= 12 ? 2 : 3;
 
@@ -56,26 +66,26 @@ export function createStandardWavePlan(wave: number, rng: SeededRng): WavePlan {
     primaryEntries.push({ archetype: 'ranged', count: baseRanged });
 
     secondaryEntries.push({ archetype: 'melee', count: baseMelee });
-    secondaryEntries.push({ archetype: 'ranged', count: Math.max(1, baseRanged - 1) });
+    secondaryEntries.push({ archetype: 'ranged', count: baseRanged });
 
-    lightEntries.push({ archetype: 'melee', count: 2 });
-    lightEntries.push({ archetype: 'ranged', count: 1 });
+    lightEntries.push({ archetype: 'melee', count: 3 });
+    lightEntries.push({ archetype: 'ranged', count: clampedWave >= 3 && isFinal ? 2 : 1 });
 
-    // Wave 2+: Shield bearers anchor the frontline on primary lane
+    // Wave 2+: Shield bearers anchor the frontline on primary lane (and secondary lane: final squad Waves 2-5, first squad Wave 6+)
     if (clampedWave >= 2) {
       primaryEntries.push({ archetype: 'shield', count: clampedWave >= 10 ? 2 : 1 });
-      if (clampedWave >= 6 && isFirst) {
+      if (clampedWave >= 6 ? isFirst : isFinal) {
         secondaryEntries.push({ archetype: 'shield', count: 1 });
       }
     }
 
-    // Wave 3+: Siege engines target towers & Flying bats flank secondary lane
+    // Wave 3+: Siege engines target towers & Flying bats flank secondary/light lanes
     if (clampedWave >= 3) {
       if (isFirst || isFinal) {
         primaryEntries.push({ archetype: 'siege', count: clampedWave >= 13 ? 2 : 1 });
       }
       secondaryEntries.push({ archetype: 'flying', count: clampedWave >= 9 ? 2 : 1 });
-      if (clampedWave >= 8 && isFinal) {
+      if (isFinal) {
         lightEntries.push({ archetype: 'flying', count: 1 });
       }
     }
