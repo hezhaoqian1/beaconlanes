@@ -18,11 +18,13 @@ import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefield
 import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
 import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
+import type { SquadSelection } from '../ui/heroSelect.ts';
 
 interface BattleSceneInitData {
   seed?: number;
   mode?: 'm0_single_lane' | 'standard_three_lane';
   heroId?: HeroId;
+  squad?: SquadSelection;
 }
 
 interface MovementKeys {
@@ -140,6 +142,7 @@ export class BattleScene extends Phaser.Scene {
   private currentSeed = DEFAULT_SEED;
   private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
   private preferredHeroId: HeroId | undefined;
+  private selectedSquad: SquadSelection | undefined;
   private activeSkillAimMeta: Record<SkillSlot, SkillAimMeta> = { ...M0_SKILL_AIM_META };
   private latestView!: SimWorldView;
   private accumulator = 0;
@@ -170,7 +173,14 @@ export class BattleScene extends Phaser.Scene {
   init(data?: BattleSceneInitData): void {
     this.currentSeed = parseInitialSeed(data?.seed);
     this.currentMode = parseInitialMode(data?.mode);
-    this.preferredHeroId = parseInitialHeroId(data?.heroId);
+    this.selectedSquad = data?.squad
+      ? {
+          mainHeroId: data.squad.mainHeroId,
+          companionHeroIds: [data.squad.companionHeroIds[0], data.squad.companionHeroIds[1]],
+          companionLanes: [data.squad.companionLanes[0], data.squad.companionLanes[1]],
+        }
+      : undefined;
+    this.preferredHeroId = this.selectedSquad?.mainHeroId ?? parseInitialHeroId(data?.heroId);
   }
 
   create(): void {
@@ -217,6 +227,12 @@ export class BattleScene extends Phaser.Scene {
       onRestart: () => {
         this.restartBattle();
       },
+      onChangeSquad:
+        this.currentMode === 'standard_three_lane'
+          ? () => {
+              this.returnToHeroSelect();
+            }
+          : undefined,
       onSkillHover: (slot) => {
         this.hoveredSkill = slot;
       },
@@ -330,10 +346,17 @@ export class BattleScene extends Phaser.Scene {
 
     const useThreeLane = this.currentMode === 'standard_three_lane';
     const playerHeroId: HeroId =
-      this.preferredHeroId ?? (useThreeLane ? 'windplume' : 'temp_vanguard');
-    const companions = (['ironwall', 'starspark', 'tidebreaker'] as const)
-      .filter((id) => id !== playerHeroId)
-      .slice(0, 2);
+      this.selectedSquad && useThreeLane
+        ? this.selectedSquad.mainHeroId
+        : (this.preferredHeroId ?? (useThreeLane ? 'windplume' : 'temp_vanguard'));
+    const companions: readonly HeroId[] =
+      this.selectedSquad && useThreeLane
+        ? this.selectedSquad.companionHeroIds
+        : (['ironwall', 'starspark', 'tidebreaker'] as const)
+            .filter((id) => id !== playerHeroId)
+            .slice(0, 2);
+    const companionLanes: readonly LaneId[] | undefined =
+      this.selectedSquad && useThreeLane ? this.selectedSquad.companionLanes : undefined;
     const heroIds: readonly HeroId[] = useThreeLane
       ? [playerHeroId, ...companions]
       : [playerHeroId];
@@ -345,6 +368,7 @@ export class BattleScene extends Phaser.Scene {
       seed,
       mode: this.currentMode,
       heroIds,
+      ...(companionLanes ? { companionLanes } : {}),
       hooks: this.heroSystem?.hooks,
     });
     this.accumulator = 0;
@@ -409,6 +433,22 @@ export class BattleScene extends Phaser.Scene {
     this.startWorld(nextDeterministicSeed(this.currentSeed));
     this.battlefieldRenderer.render(this.latestView, [], 0, null);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
+  }
+
+  private returnToHeroSelect(): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    if (!this.scene.manager.keys['HeroSelectScene']) {
+      return;
+    }
+    const nextSeed = nextDeterministicSeed(this.currentSeed);
+    const initialSquad = this.selectedSquad;
+    this.scene.start('HeroSelectScene', {
+      forceShow: true,
+      seed: nextSeed,
+      ...(initialSquad ? { initialSquad } : {}),
+    });
   }
 
   private configureCameraBounds(): void {

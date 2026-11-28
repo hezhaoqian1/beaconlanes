@@ -995,4 +995,39 @@ describe('M1 standard three-lane battlefield', () => {
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.55);
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.7);
   });
+
+  it('spawns companion heroes on requested initial companionLanes and separates same-lane pairs cleanly', () => {
+    const heroSys = createHeroSystem();
+    const customWorld = new SimWorld({
+      seed: 5150,
+      mode: 'standard_three_lane',
+      heroIds: ['nightswallow', 'starspark', 'lanternkeeper'],
+      companionLanes: ['mid', 'left'],
+      hooks: heroSys.hooks,
+    });
+    const v1 = customWorld.getWorldView();
+    const companions1 = v1.units.filter((u) => u.kind === 'hero' && !u.isPlayer);
+    expect(companions1).toHaveLength(2);
+    expect(companions1[0].heroId).toBe('starspark');
+    expect(companions1[0].assignedLane).toBe('mid');
+    expect(companions1[0].pos.x).toBeGreaterThan(500);
+    expect(companions1[0].pos.x).toBeLessThan(700);
+    expect(companions1[1].heroId).toBe('lanternkeeper');
+    expect(companions1[1].assignedLane).toBe('left');
+    expect(companions1[1].pos.x).toBeLessThan(350);
+
+    // Duplicate lane assignment should offset the second companion horizontally so they never spawn stacked
+    const dupWorld = new SimWorld({
+      seed: 5151,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'lanternkeeper'],
+      companionLanes: ['right', 'right'],
+      hooks: heroSys.hooks,
+    });
+    const compsDup = dupWorld.getWorldView().units.filter((u) => u.kind === 'hero' && !u.isPlayer);
+    expect(compsDup).toHaveLength(2);
+    expect(compsDup[0].assignedLane).toBe('right');
+    expect(compsDup[1].assignedLane).toBe('right');
+    expect(Math.abs(compsDup[0].pos.x - compsDup[1].pos.x)).toBeGreaterThanOrEqual(20);
+  });
 });
