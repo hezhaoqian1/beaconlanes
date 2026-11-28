@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import {
   SIM_DT,
   type EntityId,
+  type HeroId,
+  type LaneId,
   type SimEvent,
   type SimWorldView,
   type SkillSlot,
@@ -9,12 +11,16 @@ import {
   type Vec2,
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
+import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
 import { SoundEngine } from '../audio/soundEngine.ts';
 import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefieldRenderer.ts';
-import { M0Hud } from '../render/m0Hud.ts';
+import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
+import type { ViewportRect } from '../render/laneAlerts.ts';
 
 interface BattleSceneInitData {
   seed?: number;
+  mode?: 'm0_single_lane' | 'standard_three_lane';
+  heroId?: HeroId;
 }
 
 interface MovementKeys {
@@ -44,6 +50,10 @@ const CAMERA_LERP_RATE = 8.5;
 const LOOKAHEAD_X = 48;
 const LOOKAHEAD_Y = 72;
 const CAST_PREVIEW_DURATION = 0.36;
+const THREE_LANE_DEFAULT_ZOOM = 0.86;
+const MIN_CAMERA_ZOOM = 0.7;
+const MAX_CAMERA_ZOOM = 1.08;
+const LANE_PEEK_DURATION = 1.65;
 
 const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
   Q: { range: 320, aoeRadius: 95, color: 0x4de0d0 },
@@ -51,6 +61,35 @@ const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
   E: { range: 220, aoeRadius: 90, color: 0xf2b84b },
   R: { range: 420, aoeRadius: 165, color: 0xffa630 },
 };
+
+const M0_DEFAULT_SKILL_CARDS: readonly SkillCardSpec[] = [
+  { slot: 'Q', name: '星弧斩', manaCost: 35, fallbackCooldownSec: 4.5, unlockLevel: 1 },
+  { slot: 'W', name: '烽火护壁', manaCost: 40, fallbackCooldownSec: 8, unlockLevel: 1 },
+  { slot: 'E', name: '踏星步', manaCost: 35, fallbackCooldownSec: 7, unlockLevel: 1 },
+  { slot: 'R', name: '炽垣星落', manaCost: 80, fallbackCooldownSec: 18, unlockLevel: 1 },
+];
+
+function parseInitialMode(initMode?: 'm0_single_lane' | 'standard_three_lane'): 'm0_single_lane' | 'standard_three_lane' {
+  if (initMode) return initMode;
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    const raw = new URLSearchParams(window.location.search).get('mode');
+    if (raw === 'm0' || raw === 'm0_single_lane') {
+      return 'm0_single_lane';
+    }
+  }
+  return 'standard_three_lane';
+}
+
+function parseInitialHeroId(initHeroId?: HeroId): HeroId | undefined {
+  if (initHeroId) return initHeroId;
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    const raw = new URLSearchParams(window.location.search).get('hero');
+    if (raw && raw.trim() !== '') {
+      return raw.trim();
+    }
+  }
+  return undefined;
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
@@ -84,17 +123,21 @@ function nextDeterministicSeed(seed: number): number {
 }
 
 /**
- * Playable M0 single-lane BattleScene for 《烽垣三路》 (Beacon Lanes).
- * Drives SimWorld strictly with a fixed 60Hz SIM_DT accumulator, renders via
- * BattlefieldRenderer + M0Hud, and synthesizes audio cues via SoundEngine.
+ * Playable BattleScene for 《烽垣三路》 (Beacon Lanes), supporting both three-lane standard
+ * mode and M0 single-lane mode. Drives SimWorld strictly with a fixed 60Hz SIM_DT accumulator,
+ * renders via BattlefieldRenderer + M0Hud, and synthesizes audio cues via SoundEngine.
  */
 export class BattleScene extends Phaser.Scene {
   private world!: SimWorld;
+  private heroSystem: HeroSystem | null = null;
   private battlefieldRenderer!: BattlefieldRenderer;
   private hud!: M0Hud;
   private soundEngine!: SoundEngine;
 
   private currentSeed = DEFAULT_SEED;
+  private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
+  private preferredHeroId: HeroId | undefined;
+  private activeSkillAimMeta: Record<SkillSlot, SkillAimMeta> = { ...M0_SKILL_AIM_META };
   private latestView!: SimWorldView;
   private accumulator = 0;
 
@@ -104,6 +147,9 @@ export class BattleScene extends Phaser.Scene {
 
   private camFocusX = 600;
   private camFocusY = 1360;
+  private cameraZoom = THREE_LANE_DEFAULT_ZOOM;
+  private lanePeekTarget: Vec2 | null = null;
+  private lanePeekTimer = 0;
   private readonly tempWorldPoint = new Phaser.Math.Vector2();
 
   private hoveredSkill: SkillSlot | null = null;
@@ -120,6 +166,8 @@ export class BattleScene extends Phaser.Scene {
 
   init(data?: BattleSceneInitData): void {
     this.currentSeed = parseInitialSeed(data?.seed);
+    this.currentMode = parseInitialMode(data?.mode);
+    this.preferredHeroId = parseInitialHeroId(data?.heroId);
   }
 
   create(): void {
@@ -132,6 +180,9 @@ export class BattleScene extends Phaser.Scene {
     this.activeCastPreviewTimer = 0;
     this.activeCastPreviewTarget = null;
     this.hasPointerMoved = false;
+    this.lanePeekTarget = null;
+    this.lanePeekTimer = 0;
+    this.cameraZoom = this.currentMode === 'standard_three_lane' ? THREE_LANE_DEFAULT_ZOOM : 1.0;
 
     this.soundEngine = new SoundEngine();
     this.battlefieldRenderer = new BattlefieldRenderer(this);
@@ -144,6 +195,12 @@ export class BattleScene extends Phaser.Scene {
       },
       onRepairTower: (towerId) => {
         this.requestRepairTower(towerId);
+      },
+      onRebuildTower: (towerId) => {
+        this.requestRebuildTower(towerId);
+      },
+      onFocusLane: (lane) => {
+        this.peekLane(lane);
       },
       onToggleMute: () => {
         this.toggleMute();
@@ -166,7 +223,7 @@ export class BattleScene extends Phaser.Scene {
 
     // Render opening snapshot immediately on frame 0
     this.battlefieldRenderer.render(this.latestView, [], 0, null);
-    this.hud.update(this.latestView, []);
+    this.hud.update(this.latestView, [], this.getCameraViewportRect());
   }
 
   update(_time: number, delta: number): void {
@@ -206,18 +263,42 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
+    if (this.lanePeekTimer > 0) {
+      this.lanePeekTimer = Math.max(0, this.lanePeekTimer - frameDt);
+      if (this.lanePeekTimer === 0) {
+        this.lanePeekTarget = null;
+      }
+    }
+
     this.updateCamera(frameDt);
 
     const aimPreview = this.buildAimPreview();
     this.battlefieldRenderer.render(this.latestView, tickEvents, frameDt, aimPreview);
-    this.hud.update(this.latestView, tickEvents);
+    this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
   }
 
   private startWorld(seed: number): void {
     this.currentSeed = seed;
+    this.heroSystem?.reset();
+
+    const useThreeLane = this.currentMode === 'standard_three_lane';
+    const playerHeroId: HeroId =
+      this.preferredHeroId ?? (useThreeLane ? 'windplume' : 'temp_vanguard');
+    const companions = (['ironwall', 'starspark', 'tidebreaker'] as const)
+      .filter((id) => id !== playerHeroId)
+      .slice(0, 2);
+    const heroIds: readonly HeroId[] = useThreeLane
+      ? [playerHeroId, ...companions]
+      : [playerHeroId];
+
+    const needsHeroHooks = heroIds.some((id) => id !== 'temp_vanguard');
+    this.heroSystem = needsHeroHooks ? createHeroSystem() : null;
+
     this.world = new SimWorld({
       seed,
-      mode: 'm0_single_lane',
+      mode: this.currentMode,
+      heroIds,
+      hooks: this.heroSystem?.hooks,
     });
     this.accumulator = 0;
     this.lastMoveX = 0;
@@ -227,10 +308,46 @@ export class BattleScene extends Phaser.Scene {
     this.activeCastPreviewTimer = 0;
     this.activeCastPreviewTarget = null;
     this.hasPointerMoved = false;
+    this.lanePeekTarget = null;
+    this.lanePeekTimer = 0;
+
+    this.syncHeroSkillMetadata(playerHeroId);
 
     this.latestView = this.world.getWorldView();
     this.configureCameraBounds();
     this.snapCameraToPlayerHero();
+  }
+
+  private syncHeroSkillMetadata(playerHeroId: HeroId): void {
+    const def = this.heroSystem?.hooks.getHeroDefinition?.(playerHeroId);
+    if (!def) {
+      this.activeSkillAimMeta = { ...M0_SKILL_AIM_META };
+      this.hud.setHeroSkills(M0_DEFAULT_SKILL_CARDS);
+      return;
+    }
+
+    const slots: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
+    const cards: SkillCardSpec[] = [];
+    const nextMeta = { ...M0_SKILL_AIM_META };
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const sk = def.skills[slot];
+      cards.push({
+        slot,
+        name: sk.name,
+        manaCost: sk.manaCosts[0] ?? 0,
+        fallbackCooldownSec: sk.cooldowns[0] ?? 6,
+        unlockLevel: sk.unlockLevel,
+      });
+      nextMeta[slot] = {
+        range: sk.range,
+        aoeRadius: sk.radius,
+        color: def.accentColor,
+        selfCast: sk.targetType === 'self',
+      };
+    }
+    this.activeSkillAimMeta = nextMeta;
+    this.hud.setHeroSkills(cards);
   }
 
   private restartBattle(): void {
@@ -242,20 +359,65 @@ export class BattleScene extends Phaser.Scene {
     this.hud.reset();
     this.startWorld(nextDeterministicSeed(this.currentSeed));
     this.battlefieldRenderer.render(this.latestView, [], 0, null);
-    this.hud.update(this.latestView, []);
+    this.hud.update(this.latestView, [], this.getCameraViewportRect());
   }
 
   private configureCameraBounds(): void {
     const cam = this.cameras.main;
     const view = this.latestView;
-    cam.setZoom(1.0);
+    cam.setZoom(this.cameraZoom);
 
-    // If map is narrower than viewport (e.g. 1200 < 1280), center horizontally so lane aligns cleanly
-    const boundsX = view.mapWidth < cam.width ? (view.mapWidth - cam.width) / 2 : 0;
-    const boundsW = Math.max(view.mapWidth, cam.width);
-    const boundsY = view.mapHeight < cam.height ? (view.mapHeight - cam.height) / 2 : 0;
-    const boundsH = Math.max(view.mapHeight, cam.height);
+    const visibleW = cam.width / Math.max(0.25, this.cameraZoom);
+    const visibleH = cam.height / Math.max(0.25, this.cameraZoom);
+    const boundsX = view.mapWidth < visibleW ? (view.mapWidth - visibleW) / 2 : 0;
+    const boundsW = Math.max(view.mapWidth, visibleW);
+    const boundsY = view.mapHeight < visibleH ? (view.mapHeight - visibleH) / 2 : 0;
+    const boundsH = Math.max(view.mapHeight, visibleH);
     cam.setBounds(boundsX, boundsY, boundsW, boundsH);
+  }
+
+  private getCameraViewportRect(): ViewportRect {
+    const cam = this.cameras.main;
+    const zoomX = cam.zoomX > 0 ? cam.zoomX : 1;
+    const zoomY = cam.zoomY > 0 ? cam.zoomY : 1;
+    const width = cam.width / zoomX;
+    const height = cam.height / zoomY;
+    const midX = cam.scrollX + cam.width * 0.5;
+    const midY = cam.scrollY + cam.height * 0.5;
+    return { x: midX - width * 0.5, y: midY - height * 0.5, width, height };
+  }
+
+  private peekLane(lane: LaneId): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.soundEngine.unlock();
+    // Focus on the furthest-down enemy in that lane, or its outermost living tower
+    let focus: Vec2 | null = null;
+    let deepestY = -Infinity;
+    for (let i = 0; i < this.latestView.units.length; i++) {
+      const u = this.latestView.units[i];
+      if (u.alive && u.team === 'enemy' && u.lane === lane && u.pos.y > deepestY) {
+        deepestY = u.pos.y;
+        focus = u.pos;
+      }
+    }
+    if (!focus) {
+      let minTowerY = Infinity;
+      for (let i = 0; i < this.latestView.units.length; i++) {
+        const u = this.latestView.units[i];
+        if (u.alive && u.kind === 'tower' && u.lane === lane && u.pos.y < minTowerY) {
+          minTowerY = u.pos.y;
+          focus = u.pos;
+        }
+      }
+    }
+    if (!focus) {
+      const pts = this.latestView.laneWaypoints[lane];
+      focus = pts[Math.floor(pts.length / 2)] ?? { x: 600, y: 900 };
+    }
+    this.lanePeekTarget = { x: focus.x, y: focus.y };
+    this.lanePeekTimer = LANE_PEEK_DURATION;
   }
 
   private snapCameraToPlayerHero(): void {
@@ -277,26 +439,29 @@ export class BattleScene extends Phaser.Scene {
     }
 
     const cam = this.cameras.main;
-    let lookX = 0;
-    let lookY = 0;
+    let targetX = hero.pos.x;
+    let targetY = hero.pos.y;
 
-    const pointer = this.input.activePointer;
-    if (
-      this.hasPointerMoved &&
-      pointer &&
-      pointer.x >= 0 &&
-      pointer.x <= cam.width &&
-      pointer.y >= 0 &&
-      pointer.y <= cam.height
-    ) {
-      const normX = clamp((pointer.x / Math.max(1, cam.width) - 0.5) * 2, -1, 1);
-      const normY = clamp((pointer.y / Math.max(1, cam.height) - 0.5) * 2, -1, 1);
-      lookX = normX * LOOKAHEAD_X;
-      lookY = normY * LOOKAHEAD_Y;
+    if (this.lanePeekTarget !== null && this.lanePeekTimer > 0) {
+      targetX = this.lanePeekTarget.x;
+      targetY = this.lanePeekTarget.y;
+    } else {
+      const pointer = this.input.activePointer;
+      if (
+        this.hasPointerMoved &&
+        pointer &&
+        pointer.x >= 0 &&
+        pointer.x <= cam.width &&
+        pointer.y >= 0 &&
+        pointer.y <= cam.height
+      ) {
+        const normX = clamp((pointer.x / Math.max(1, cam.width) - 0.5) * 2, -1, 1);
+        const normY = clamp((pointer.y / Math.max(1, cam.height) - 0.5) * 2, -1, 1);
+        targetX += normX * LOOKAHEAD_X;
+        targetY += normY * LOOKAHEAD_Y;
+      }
     }
 
-    const targetX = hero.pos.x + lookX;
-    const targetY = hero.pos.y + lookY;
     const alpha = 1 - Math.exp(-CAMERA_LERP_RATE * frameDt);
 
     this.camFocusX += (targetX - this.camFocusX) * alpha;
@@ -308,6 +473,7 @@ export class BattleScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.input.on('pointerdown', this.handlePointerDown, this);
     this.input.on('pointermove', this.handlePointerMove, this);
+    this.input.on('wheel', this.handleMouseWheel, this);
 
     const kb = this.input.keyboard;
     if (kb) {
@@ -375,6 +541,10 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private pushQuantizedMove(qx: number, qy: number): void {
+    if (qx !== 0 || qy !== 0) {
+      this.lanePeekTarget = null;
+      this.lanePeekTimer = 0;
+    }
     if (qx === this.lastMoveX && qy === this.lastMoveY) {
       return;
     }
@@ -385,6 +555,20 @@ export class BattleScene extends Phaser.Scene {
       heroId: this.latestView.playerHeroId,
       dir: { x: qx, y: qy },
     });
+  }
+
+  private handleMouseWheel(
+    _pointer: Phaser.Input.Pointer,
+    _currentlyOver: Phaser.GameObjects.GameObject[],
+    _deltaX: number,
+    deltaY: number,
+  ): void {
+    if (this.cleanedUp || this.currentMode !== 'standard_three_lane' || deltaY === 0) {
+      return;
+    }
+    const step = deltaY > 0 ? -0.05 : 0.05;
+    this.cameraZoom = clamp(this.cameraZoom + step, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
+    this.configureCameraBounds();
   }
 
   private handlePointerMove(): void {
@@ -477,7 +661,7 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
 
-    const aimMeta = M0_SKILL_AIM_META[slot];
+    const aimMeta = this.activeSkillAimMeta[slot];
     let targetPos: Vec2;
     let targetId: EntityId | undefined;
 
@@ -536,6 +720,16 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  private requestRebuildTower(towerId: EntityId): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.soundEngine.unlock();
+    if (this.latestView.phase === 'prep') {
+      this.world.enqueueCommand({ type: 'rebuild_tower', towerId });
+    }
+  }
+
   private toggleMute(): void {
     if (this.cleanedUp) {
       return;
@@ -553,7 +747,7 @@ export class BattleScene extends Phaser.Scene {
     }
 
     if (this.hoveredSkill !== null) {
-      const meta = M0_SKILL_AIM_META[this.hoveredSkill];
+      const meta = this.activeSkillAimMeta[this.hoveredSkill];
       const pointerPos = this.getPointerWorldPos(this.input.activePointer);
       const clampedTarget = meta.selfCast
         ? { x: hero.pos.x, y: hero.pos.y }
@@ -569,7 +763,7 @@ export class BattleScene extends Phaser.Scene {
     }
 
     if (this.activeCastPreviewSlot !== null && this.activeCastPreviewTimer > 0) {
-      const meta = M0_SKILL_AIM_META[this.activeCastPreviewSlot];
+      const meta = this.activeSkillAimMeta[this.activeCastPreviewSlot];
       const fade = clamp(this.activeCastPreviewTimer / CAST_PREVIEW_DURATION, 0, 1);
       return {
         origin: hero.pos,
@@ -668,6 +862,7 @@ export class BattleScene extends Phaser.Scene {
 
     this.input.off('pointerdown', this.handlePointerDown, this);
     this.input.off('pointermove', this.handlePointerMove, this);
+    this.input.off('wheel', this.handleMouseWheel, this);
     this.input.keyboard?.off('keydown', this.handleKeyDown, this);
     this.scale.off('resize', this.handleScaleResize, this);
 
