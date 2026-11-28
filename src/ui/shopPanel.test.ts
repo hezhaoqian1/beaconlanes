@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HERO_LIST } from '../data/heroes';
 import {
   BASIC_ITEMS,
+  FINISHED_ITEMS,
   ITEM_LIST,
   getUpgradesFromItem,
   type ItemId,
@@ -12,6 +13,7 @@ import { SimWorld } from '../sim/core/world';
 import { createHeroSystem } from '../sim/heroes/hooks';
 import { SELL_REFUND_PERCENT } from '../sim/items/shop';
 import {
+  IMPLEMENTED_ITEM_PASSIVE_IDS,
   SHOP_FILTERS,
   buildShopPanelViewModel,
   escapeHtml,
@@ -616,18 +618,15 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(hero3.attackSpeed).toBeCloseTo(baseAs, 5);
   });
 
-  it('truthfully flags the 5 live item passives vs upcoming passives', () => {
-    for (const liveId of [
-      'astral_amplify',
-      'blood_tide',
-      'rapid_march',
-      'star_stride',
-      'steady_march',
-    ]) {
-      expect(isItemPassiveImplemented(liveId)).toBe(true);
+  it('flags all 16 finished item passives as implemented and rejects unknown passive IDs', () => {
+    expect(FINISHED_ITEMS).toHaveLength(16);
+    expect(IMPLEMENTED_ITEM_PASSIVE_IDS.size).toBe(16);
+    for (const item of FINISHED_ITEMS) {
+      expect(typeof item.passiveId).toBe('string');
+      expect(isItemPassiveImplemented(item.passiveId)).toBe(true);
     }
-    expect(isItemPassiveImplemented('siege_breaker')).toBe(false);
-    expect(isItemPassiveImplemented('bulwark_aura')).toBe(false);
+    expect(isItemPassiveImplemented('unknown_passive')).toBe(false);
+    expect(isItemPassiveImplemented('')).toBe(false);
     expect(isItemPassiveImplemented(undefined)).toBe(false);
   });
 });

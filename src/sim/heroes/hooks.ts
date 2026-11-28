@@ -18,6 +18,19 @@ import {
 } from '../contracts';
 import { buyItem, sellItem } from '../items/shop';
 import {
+  createItemPassivesRuntimeState,
+  hasActiveShield,
+  hasAnyRuntimeItemPassive,
+  heroHasItemPassive,
+  onItemPassiveDamageDealt,
+  onItemPassiveDamageTaken,
+  onItemPassiveInventoryChanged,
+  onItemPassiveSkillCast,
+  onItemPassiveTick,
+  resetItemPassivesRuntimeState,
+  wrapContextWithItemPassives,
+} from '../items/passives';
+import {
   computeHeroStats,
   type ComputeHeroStatsOptions,
 } from '../items/stats';
@@ -129,7 +142,10 @@ export function createHeroSystem(): HeroSystem {
   const heroLastCombatTick = new Map<EntityId, number>();
   const heroLastOocTier = new Map<EntityId, number>();
   const heroLastBelowHalfHp = new Map<EntityId, boolean>();
+  const itemPassivesState = createItemPassivesRuntimeState();
   let internalSkillOrProcDepth = 0;
+  let skillCastDepth = 0;
+  let itemProcDepth = 0;
   let lanternAmpDepth = 0;
 
   function resetAll(): void {
@@ -143,7 +159,10 @@ export function createHeroSystem(): HeroSystem {
     heroLastCombatTick.clear();
     heroLastOocTier.clear();
     heroLastBelowHalfHp.clear();
+    resetItemPassivesRuntimeState(itemPassivesState);
     internalSkillOrProcDepth = 0;
+    skillCastDepth = 0;
+    itemProcDepth = 0;
     lanternAmpDepth = 0;
   }
 
@@ -274,7 +293,11 @@ export function createHeroSystem(): HeroSystem {
     magicPen: number;
   } {
     if (!isCanonicalHeroId(hero.heroId)) {
-      return { cdr: 0, armorPen: 0, magicPen: 0 };
+      return {
+        cdr: Number.isFinite(hero.cooldownReduction) ? Math.max(0, hero.cooldownReduction!) : 0,
+        armorPen: Number.isFinite(hero.armorPen) ? Math.max(0, hero.armorPen!) : 0,
+        magicPen: Number.isFinite(hero.magicPen) ? Math.max(0, hero.magicPen!) : 0,
+      };
     }
     const def = getHeroDefinition(hero.heroId);
     const stats = computeHeroStats(
@@ -311,44 +334,59 @@ export function createHeroSystem(): HeroSystem {
       targetId?: EntityId,
     ): boolean {
       const nowTick = ctx.world.tick;
+      const skillCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
+      let casted = false;
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
         const { cdr, armorPen } = getHeroComputedCombatCaps(hero, nowTick);
         const reactiveOpts = getBaseReactiveStatOptions(hero, nowTick);
         internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
         try {
-          return castWindplumeSkill(ctx, hero, slot, state, cdr, armorPen, targetPos, reactiveOpts);
+          casted = castWindplumeSkill(
+            skillCtx,
+            hero,
+            slot,
+            state,
+            cdr,
+            armorPen,
+            targetPos,
+            reactiveOpts,
+          );
         } finally {
+          skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
-      }
-      if (hero.heroId === 'ironwall') {
+      } else if (hero.heroId === 'ironwall') {
         const state = getOrCreateIronwallState(hero.id);
         const { cdr, armorPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
         try {
-          return castIronwallSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+          casted = castIronwallSkill(skillCtx, hero, slot, state, cdr, armorPen, targetPos);
         } finally {
+          skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
-      }
-      if (hero.heroId === 'tidebreaker') {
+      } else if (hero.heroId === 'tidebreaker') {
         const state = getOrCreateTidebreakerState(hero.id);
         const { cdr, armorPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
         try {
-          return castTidebreakerSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+          casted = castTidebreakerSkill(skillCtx, hero, slot, state, cdr, armorPen, targetPos);
         } finally {
+          skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
-      }
-      if (hero.heroId === 'nightswallow') {
+      } else if (hero.heroId === 'nightswallow') {
         const state = getOrCreateNightswallowState(hero.id);
         const { cdr, armorPen, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
         try {
-          return castNightswallowSkill(
-            ctx,
+          casted = castNightswallowSkill(
+            skillCtx,
             hero,
             slot,
             state,
@@ -359,26 +397,28 @@ export function createHeroSystem(): HeroSystem {
             targetId,
           );
         } finally {
+          skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
-      }
-      if (hero.heroId === 'starspark') {
+      } else if (hero.heroId === 'starspark') {
         const state = getOrCreateStarsparkState(hero.id);
         const { cdr, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
         try {
-          return castStarsparkSkill(ctx, hero, slot, state, cdr, magicPen, targetPos);
+          casted = castStarsparkSkill(skillCtx, hero, slot, state, cdr, magicPen, targetPos);
         } finally {
+          skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
-      }
-      if (hero.heroId === 'lanternkeeper') {
+      } else if (hero.heroId === 'lanternkeeper') {
         const state = getOrCreateLanternkeeperState(hero.id);
         const { cdr, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
         try {
-          return castLanternkeeperSkill(
-            ctx,
+          casted = castLanternkeeperSkill(
+            skillCtx,
             hero,
             slot,
             state,
@@ -388,10 +428,14 @@ export function createHeroSystem(): HeroSystem {
             targetId,
           );
         } finally {
+          skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
       }
-      return false;
+      if (casted) {
+        onItemPassiveSkillCast(skillCtx, hero, itemPassivesState);
+      }
+      return casted;
     },
 
     onHeroTick(ctx: SimContext, hero: UnitState): SimCommand[] | void {
@@ -437,14 +481,15 @@ export function createHeroSystem(): HeroSystem {
       const baseReactiveOpts = isCanonicalHeroId(hero.heroId)
         ? getBaseReactiveStatOptions(hero, nowTick)
         : undefined;
+      const tickCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
-        tickWindplume(ctx, hero, state, baseReactiveOpts);
+        tickWindplume(tickCtx, hero, state, baseReactiveOpts);
       } else if (hero.heroId === 'ironwall') {
         const state = getOrCreateIronwallState(hero.id);
         internalSkillOrProcDepth += 1;
         try {
-          tickIronwall(ctx, hero, state);
+          tickIronwall(tickCtx, hero, state);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -452,18 +497,18 @@ export function createHeroSystem(): HeroSystem {
         const state = getOrCreateTidebreakerState(hero.id);
         internalSkillOrProcDepth += 1;
         try {
-          tickTidebreaker(ctx, hero, state, baseReactiveOpts);
+          tickTidebreaker(tickCtx, hero, state, baseReactiveOpts);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       } else if (hero.heroId === 'nightswallow') {
         const state = getOrCreateNightswallowState(hero.id);
-        tickNightswallow(ctx, hero, state);
+        tickNightswallow(tickCtx, hero, state);
       } else if (hero.heroId === 'starspark') {
         const state = getOrCreateStarsparkState(hero.id);
         internalSkillOrProcDepth += 1;
         try {
-          tickStarspark(ctx, hero, state);
+          tickStarspark(tickCtx, hero, state);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -471,11 +516,32 @@ export function createHeroSystem(): HeroSystem {
         const state = getOrCreateLanternkeeperState(hero.id);
         internalSkillOrProcDepth += 1;
         try {
-          tickLanternkeeper(ctx, hero, state);
+          tickLanternkeeper(tickCtx, hero, state);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       }
+
+      if (
+        hasAnyRuntimeItemPassive(hero) ||
+        itemPassivesState.attackSpeedSlows.size > 0 ||
+        itemPassivesState.perHero.has(hero.id)
+      ) {
+        const magicPen = heroHasItemPassive(hero, 'cinder_aura')
+          ? getHeroComputedCombatCaps(hero, nowTick).magicPen
+          : 0;
+        itemProcDepth += 1;
+        internalSkillOrProcDepth += 1;
+        lanternAmpDepth += 1;
+        try {
+          onItemPassiveTick(tickCtx, hero, itemPassivesState, magicPen);
+        } finally {
+          lanternAmpDepth -= 1;
+          internalSkillOrProcDepth -= 1;
+          itemProcDepth -= 1;
+        }
+      }
+
       if (!hero.isPlayer && hero.alive) {
         return decideCompanionCommands(ctx, hero);
       }
@@ -495,11 +561,32 @@ export function createHeroSystem(): HeroSystem {
       }
       heroLastCombatTick.set(hero.id, ctx.world.tick);
 
+      // Snapshot target shield & pre-hit HP ratio before Lanternkeeper mark amp or hero procs alter target.
+      // Because SimWorld invokes onHeroDamageDealt after applyShieldAndHpDamage, reconstruct pre-hit HP when
+      // unshielded so heavy opening bursts on >70% HP elites/bosses still trigger ambush_edge accurately.
+      const targetHadShield = hasActiveShield(target);
+      const targetHpRatio =
+        Number.isFinite(target.maxHp) && target.maxHp > 0
+          ? (targetHadShield
+              ? Math.max(0, target.hp)
+              : Math.min(target.maxHp, Math.max(0, target.hp) + amount)) / target.maxHp
+          : 0;
+
+      const effectiveSourceKind: DamageSourceKind =
+        sourceKind !== undefined
+          ? sourceKind
+          : skillCastDepth > 0
+            ? 'skill'
+            : internalSkillOrProcDepth > 0
+              ? 'other'
+              : 'basic_attack';
+
       // Team-wide +8% damage amplification on enemies carrying Lanternkeeper's「守望余辉」mark.
       // Because `amount` is already post-mitigation `totalDealt`, emit the 8% amp as true damage
       // so it is never double-mitigated by target MR or Shield-minion front reduction!
       const targetAlreadyLanternMarked =
         lanternAmpDepth === 0 &&
+        itemProcDepth === 0 &&
         target.team !== hero.team &&
         target.alive &&
         target.hp > 0 &&
@@ -522,13 +609,14 @@ export function createHeroSystem(): HeroSystem {
         }
       }
 
-      // Ignore re-entrant damage originating from hero skills or on-hit procs
-      if (internalSkillOrProcDepth > 0) {
-        return;
-      }
-      const isBasicAttack = sourceKind === undefined || sourceKind === 'basic_attack';
+      const heroCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
+
+      // Hero basic-attack passives run only on non-reentrant basic attacks
+      const isTopLevelBasicAttack =
+        internalSkillOrProcDepth === 0 &&
+        (sourceKind === undefined || sourceKind === 'basic_attack');
       if (
-        isBasicAttack &&
+        isTopLevelBasicAttack &&
         hero.heroId === 'windplume' &&
         damageType === 'physical' &&
         target.team !== hero.team
@@ -538,12 +626,12 @@ export function createHeroSystem(): HeroSystem {
         const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
-          onWindplumeBasicAttack(ctx, hero, target, state, armorPen, reactiveOpts);
+          onWindplumeBasicAttack(heroCtx, hero, target, state, armorPen, reactiveOpts);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       } else if (
-        isBasicAttack &&
+        isTopLevelBasicAttack &&
         hero.heroId === 'tidebreaker' &&
         damageType === 'physical' &&
         target.team !== hero.team
@@ -552,12 +640,12 @@ export function createHeroSystem(): HeroSystem {
         const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
-          onTidebreakerBasicAttack(ctx, hero, target, state, armorPen);
+          onTidebreakerBasicAttack(heroCtx, hero, target, state, armorPen);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       } else if (
-        isBasicAttack &&
+        isTopLevelBasicAttack &&
         hero.heroId === 'nightswallow' &&
         damageType === 'physical' &&
         target.team !== hero.team
@@ -566,12 +654,12 @@ export function createHeroSystem(): HeroSystem {
         const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
-          onNightswallowBasicAttack(ctx, hero, target, state, magicPen);
+          onNightswallowBasicAttack(heroCtx, hero, target, state, magicPen);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       } else if (
-        isBasicAttack &&
+        isTopLevelBasicAttack &&
         hero.heroId === 'lanternkeeper' &&
         damageType === 'physical' &&
         target.team !== hero.team
@@ -581,10 +669,43 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         lanternAmpDepth += 1;
         try {
-          onLanternkeeperBasicAttack(ctx, hero, target, state, magicPen);
+          onLanternkeeperBasicAttack(heroCtx, hero, target, state, magicPen);
         } finally {
           lanternAmpDepth -= 1;
           internalSkillOrProcDepth -= 1;
+        }
+      }
+
+      // Item passives on damage dealt (guarded so item procs never recurse or trigger hero basic-attack passives)
+      if (
+        itemProcDepth === 0 &&
+        lanternAmpDepth === 0 &&
+        target.team !== hero.team &&
+        hasAnyRuntimeItemPassive(hero)
+      ) {
+        const { armorPen, magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        itemProcDepth += 1;
+        internalSkillOrProcDepth += 1;
+        lanternAmpDepth += 1;
+        try {
+          onItemPassiveDamageDealt(
+            heroCtx,
+            hero,
+            target,
+            amount,
+            effectiveSourceKind,
+            itemPassivesState,
+            {
+              armorPen,
+              magicPen,
+              targetHadShield,
+              targetHpRatio,
+            },
+          );
+        } finally {
+          lanternAmpDepth -= 1;
+          internalSkillOrProcDepth -= 1;
+          itemProcDepth -= 1;
         }
       }
     },
@@ -609,21 +730,44 @@ export function createHeroSystem(): HeroSystem {
         return;
       }
 
+      const takenCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
+
       if (hero.heroId === 'ironwall') {
         const state = getOrCreateIronwallState(hero.id);
         const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
-          onIronwallDamageTaken(ctx, hero, source, amount, state, armorPen);
+          onIronwallDamageTaken(takenCtx, hero, source, amount, state, armorPen);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       } else if (hero.heroId === 'tidebreaker') {
         const state = getOrCreateTidebreakerState(hero.id);
-        onTidebreakerDamageTaken(ctx, hero, source, amount, state);
+        onTidebreakerDamageTaken(takenCtx, hero, source, amount, state);
       } else if (hero.heroId === 'nightswallow') {
         const state = getOrCreateNightswallowState(hero.id);
-        onNightswallowDamageTaken(ctx, hero, amount, state);
+        onNightswallowDamageTaken(takenCtx, hero, amount, state);
+      }
+
+      if (hero.alive && hero.hp > 0 && hasAnyRuntimeItemPassive(hero)) {
+        const allowThornsReflect = itemProcDepth === 0;
+        const magicPen =
+          allowThornsReflect && heroHasItemPassive(hero, 'iron_thorns')
+            ? getHeroComputedCombatCaps(hero, ctx.world.tick).magicPen
+            : 0;
+        itemProcDepth += 1;
+        internalSkillOrProcDepth += 1;
+        lanternAmpDepth += 1;
+        try {
+          onItemPassiveDamageTaken(takenCtx, hero, source, amount, itemPassivesState, {
+            magicPen,
+            allowThornsReflect,
+          });
+        } finally {
+          lanternAmpDepth -= 1;
+          internalSkillOrProcDepth -= 1;
+          itemProcDepth -= 1;
+        }
       }
     },
 
@@ -674,6 +818,7 @@ export function createHeroSystem(): HeroSystem {
       }
       hero.items = [...res.economy.inventory];
       syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
+      onItemPassiveInventoryChanged(hero, itemPassivesState);
       heroLastOocTier.delete(hero.id);
       heroLastBelowHalfHp.delete(hero.id);
       return true;
@@ -700,6 +845,7 @@ export function createHeroSystem(): HeroSystem {
       }
       hero.items = [...res.economy.inventory];
       syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
+      onItemPassiveInventoryChanged(hero, itemPassivesState);
       heroLastOocTier.delete(hero.id);
       heroLastBelowHalfHp.delete(hero.id);
       return true;

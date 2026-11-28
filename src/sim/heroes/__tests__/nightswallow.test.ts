@@ -22,6 +22,7 @@ import {
   NIGHTSWALLOW_R_LV12_STUN_TICKS,
   castNightswallowSkill,
   computeNightswallowRExecuteThreshold,
+  computeNightswallowWBlinkPreview,
   createNightswallowRuntimeState,
   onNightswallowBasicAttack,
   onNightswallowDamageTaken,
@@ -524,5 +525,25 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     // Rooted hero stays at hero.pos (in front of shield minion -> takes 45% front shield mitigation)
     expect(rootedPreview.blinkDest).toEqual(rootedHero.pos);
     expect(rootedPreview.totalExpectedDamage).toBeLessThan(unrootedPreview.totalExpectedDamage * 0.7);
+
+    // W「掠影步」explicit behind-enemy snap blink & reset-kill preview matches real cast 1:1
+    const heroW = createHeroUnit(6, { x: 600, y: 1120 });
+    const victimW = createEnemy(15, { x: 600, y: 920 }, { hp: 200, maxHp: 600, facing: Math.PI / 2, magicResist: 20 });
+    const wPreview = computeNightswallowWBlinkPreview(heroW, { x: 600, y: 930 }, [victimW], 0, 1200, 1800);
+    expect(wPreview.canCast).toBe(true);
+    expect(wPreview.snappedTargetId).toBe(victimW.id);
+    expect(wPreview.blinkDest.y).toBeCloseTo(920 - (victimW.radius + heroW.radius + 10), 2);
+    expect(wPreview.triggersBurst).toBe(true);
+    expect(wPreview.canKillForReset).toBe(true);
+    const hW = createHarness([heroW, victimW]);
+    expect(castNightswallowSkill(hW.ctx, heroW, 'W', createNightswallowRuntimeState(), 0, 0, 0, { x: 600, y: 930 })).toBe(true);
+    expect(heroW.pos.y).toBeCloseTo(wPreview.blinkDest.y, 1);
+    expect(victimW.alive).toBe(false);
+    expect(heroW.skillCooldownTicks!.W).toBe(0); // Reset prediction matched real W reset!
+
+    // Rooted hero W preview reports blockedByRoot = true & canCast = false
+    const rootedWPreview = computeNightswallowWBlinkPreview(rootedHero, { x: 600, y: 800 }, [victimW], 0, 1200, 1800);
+    expect(rootedWPreview.canCast).toBe(false);
+    expect(rootedWPreview.blockedByRoot).toBe(true);
   });
 });
