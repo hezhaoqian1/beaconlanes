@@ -623,7 +623,7 @@ describe('SoundEngine', () => {
     expect(() => engine.dispose()).not.toThrow();
   });
 
-  it('wires master compressor + 0.25 master gain and synthesizes all 13 cue kinds cleanly', () => {
+  it('wires master compressor + 0.25 master gain and synthesizes all core cue kinds cleanly', () => {
     const fakeCtx = new FakeAudioContext();
     const engine = new SoundEngine({
       createAudioContext: () => fakeCtx as unknown as AudioContext,
@@ -1144,5 +1144,46 @@ describe('SoundEngine', () => {
         delete globalRef.window;
       }
     }
+  });
+
+  it('plans and synthesizes distinct audio cues for tower_rebuild_started and tower_rebuilt events', () => {
+    const startEvent: SimEvent = {
+      type: 'tower_rebuild_started',
+      tick: 600,
+      towerId: 2,
+      lane: 'left',
+      tier: 'outer',
+      wavesLeft: 2,
+      cost: 180,
+      pos: { x: 200, y: 660 },
+    };
+    const rebuiltEvent: SimEvent = {
+      type: 'tower_rebuilt',
+      tick: 1800,
+      towerId: 2,
+      lane: 'left',
+      tier: 'outer',
+      pos: { x: 200, y: 660 },
+    };
+    expect(planAudioCues([startEvent], PLAYER_ID).map((c) => c.kind)).toEqual([
+      'tower_rebuild_started',
+    ]);
+    expect(planAudioCues([rebuiltEvent], PLAYER_ID).map((c) => c.kind)).toEqual(['tower_rebuilt']);
+
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    fakeCtx.currentTime = 1.0;
+    engine.processEvents([startEvent], PLAYER_ID);
+    const oscAfterStart = fakeCtx.oscillators.length;
+    expect(oscAfterStart).toBeGreaterThanOrEqual(4);
+
+    fakeCtx.currentTime = 2.0;
+    engine.processEvents([rebuiltEvent], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAfterStart + 4);
+    engine.dispose();
   });
 });

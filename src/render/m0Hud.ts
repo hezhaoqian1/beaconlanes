@@ -297,6 +297,11 @@ const HUD_CSS = `
   background: linear-gradient(180deg, rgba(168, 118, 36, 0.45), rgba(102, 70, 22, 0.55));
   color: #fff2cc;
 }
+.bl-hud-btn.is-building {
+  border-color: rgba(110, 232, 255, 0.78);
+  background: linear-gradient(180deg, rgba(22, 66, 90, 0.88), rgba(13, 38, 56, 0.94));
+  color: #c2f7ff;
+}
 .bl-hud-btn.is-hidden,
 .bl-hud-root .is-hidden {
   display: none;
@@ -710,15 +715,40 @@ const HUD_CSS = `
 }
 .bl-hud-tower-cell {
   position: relative;
-  height: 15px;
+  appearance: none;
+  padding: 0;
+  font: inherit;
+  width: 100%;
+  height: 17px;
   border-radius: 4px;
   overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
   background: rgba(8, 12, 28, 0.9);
   border: 1px solid rgba(125, 148, 206, 0.25);
+  transition: transform 90ms ease, border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
+}
+.bl-hud-tower-cell:hover {
+  transform: translateY(-1px);
+  border-color: rgba(242, 184, 75, 0.72);
 }
 .bl-hud-tower-cell.is-ruined {
-  border-color: rgba(242, 184, 75, 0.45);
-  background: rgba(34, 24, 24, 0.85);
+  border-color: rgba(185, 146, 86, 0.5);
+  background: rgba(28, 20, 26, 0.88);
+}
+.bl-hud-tower-cell.is-rebuildable {
+  border-style: dashed;
+  border-color: rgba(246, 200, 92, 0.88);
+  background: rgba(66, 46, 15, 0.88);
+}
+.bl-hud-tower-cell.is-rebuildable.is-affordable {
+  border-color: #ffe08a;
+  box-shadow: 0 0 8px rgba(255, 204, 86, 0.52);
+}
+.bl-hud-tower-cell.is-building {
+  border-color: rgba(110, 234, 255, 0.9);
+  background: rgba(12, 34, 52, 0.92);
+  box-shadow: 0 0 7px rgba(84, 224, 255, 0.34);
 }
 .bl-hud-tower-cell.is-danger {
   border-color: rgba(255, 59, 92, 0.95);
@@ -734,6 +764,9 @@ const HUD_CSS = `
 }
 .bl-hud-tower-fill.is-low {
   background: linear-gradient(90deg, #d92b4c, #ff5e78);
+}
+.bl-hud-tower-fill.is-building {
+  background: linear-gradient(90deg, #249fc4, #70eeff 72%, #ffe28c);
 }
 .bl-hud-tower-cell-text {
   position: absolute;
@@ -834,10 +867,13 @@ interface SkillCardRefs {
 }
 
 interface TowerCellRefs {
-  cell: HTMLDivElement;
+  cell: HTMLButtonElement;
   fill: HTMLDivElement;
   text: HTMLDivElement;
+  towerId: EntityId | null;
+  canRebuildNow: boolean;
   lastText: string;
+  lastTitle: string;
   lastPct: number;
 }
 
@@ -915,6 +951,9 @@ export class M0Hud {
 
   private currentRepairTowerId: EntityId | null = null;
   private currentRebuildTowerId: EntityId | null = null;
+  private currentRebuildFocusLane: LaneId | null = null;
+  private lastRebuildBtnText = '';
+  private lastRebuildBtnTitle = '';
   private lastHeroBadgeKey = '';
   private lastAnnouncedPhaseKey = '';
   private bannerHideTimer: number | null = null;
@@ -1088,7 +1127,8 @@ export class M0Hud {
       const tierCells: Partial<Record<TowerTier, TowerCellRefs>> = {};
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const tier = TOWER_TIERS[t];
-        const cell = document.createElement('div');
+        const cell = document.createElement('button');
+        cell.type = 'button';
         cell.className = 'bl-hud-tower-cell';
         const fill = document.createElement('div');
         fill.className = 'bl-hud-tower-fill';
@@ -1098,7 +1138,25 @@ export class M0Hud {
         text.textContent = TIER_SHORT_LABELS[tier];
         cell.append(fill, text);
         row.append(cell);
-        tierCells[tier] = { cell, fill, text, lastText: TIER_SHORT_LABELS[tier], lastPct: 100 };
+        const cellRef: TowerCellRefs = {
+          cell,
+          fill,
+          text,
+          towerId: null,
+          canRebuildNow: false,
+          lastText: TIER_SHORT_LABELS[tier],
+          lastTitle: '',
+          lastPct: 100,
+        };
+        this.bindListener(cell, 'click', () => {
+          cell.blur();
+          if (cellRef.canRebuildNow && cellRef.towerId !== null) {
+            this.callbacks.onRebuildTower?.(cellRef.towerId);
+          } else {
+            this.callbacks.onFocusLane?.(lane);
+          }
+        });
+        tierCells[tier] = cellRef;
       }
 
       towerMatrixEl.append(row);
@@ -1139,6 +1197,8 @@ export class M0Hud {
       this.rebuildBtn.blur();
       if (this.currentRebuildTowerId !== null) {
         this.callbacks.onRebuildTower?.(this.currentRebuildTowerId);
+      } else if (this.currentRebuildFocusLane !== null) {
+        this.callbacks.onFocusLane?.(this.currentRebuildFocusLane);
       }
     });
 
@@ -1344,7 +1404,19 @@ export class M0Hud {
     this.lastAnnouncedPhaseKey = '';
     this.currentRepairTowerId = null;
     this.currentRebuildTowerId = null;
+    this.currentRebuildFocusLane = null;
+    this.lastRebuildBtnText = '';
+    this.lastRebuildBtnTitle = '';
+    this.minimapFrameSkip = 0;
     resetLaneAlertTracker(this.laneAlertTracker);
+    for (let l = 0; l < ALL_LANES.length; l++) {
+      const lane = ALL_LANES[l];
+      for (let t = 0; t < TOWER_TIERS.length; t++) {
+        const cellRef = this.towerCells[lane][TOWER_TIERS[t]];
+        cellRef.towerId = null;
+        cellRef.canRebuildNow = false;
+      }
+    }
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
       const slot = SKILL_SLOTS[i];
       this.prevCooldownTicks[slot] = 0;
@@ -1551,22 +1623,35 @@ export class M0Hud {
       this.beaconHpFillEl.classList.toggle('is-low', pct <= 35);
     }
 
-    // Update live tower HP matrix grouped by lane & tier
+    // Update live tower HP & rebuild matrix grouped by lane & tier
     let livingTowers = 0;
+    let ruinedAwaitingCount = 0;
+    let rebuildingCount = 0;
     this.towerByKey.clear();
     for (let i = 0; i < towers.length; i++) {
       const tw = towers[i];
-      if (tw.alive) livingTowers += 1;
+      if (tw.alive) {
+        livingTowers += 1;
+      } else if ((tw.towerRebuildWavesLeft ?? 0) > 0) {
+        rebuildingCount += 1;
+      } else {
+        ruinedAwaitingCount += 1;
+      }
       if (tw.lane && tw.towerTier) {
         this.towerByKey.set(`${tw.lane}:${tw.towerTier}`, tw);
       }
     }
-    const summaryText = `${livingTowers} / ${towers.length}`;
+    const summaryParts: string[] = [`${livingTowers}/${towers.length}`];
+    if (rebuildingCount > 0) summaryParts.push(`施工${rebuildingCount}`);
+    if (ruinedAwaitingCount > 0) summaryParts.push(`待建${ruinedAwaitingCount}`);
+    const summaryText = summaryParts.join(' · ');
     if (summaryText !== this.lastTowerSummaryText) {
       this.lastTowerSummaryText = summaryText;
       this.towerSummaryEl.textContent = summaryText;
     }
 
+    const canAffordRebuild = view.economy.gold >= this.rebuildCost;
+    const hasRebuildHandler = Boolean(this.callbacks.onRebuildTower);
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
       const active = view.activeLanes.includes(lane);
@@ -1579,15 +1664,20 @@ export class M0Hud {
         const refs = this.towerCells[lane][tier];
         const tw = this.towerByKey.get(`${lane}:${tier}`);
         if (!tw) {
+          refs.towerId = null;
+          refs.canRebuildNow = false;
           refs.cell.classList.add('is-hidden');
           continue;
         }
+        refs.towerId = tw.id;
         refs.cell.classList.remove('is-hidden');
         if (tw.alive) {
           const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
           const pct = Math.round(ratio * 100);
-          refs.cell.classList.remove('is-ruined');
+          refs.canRebuildNow = false;
+          refs.cell.classList.remove('is-ruined', 'is-rebuildable', 'is-affordable', 'is-building');
           refs.cell.classList.toggle('is-danger', laneDanger && ratio < 0.99);
+          refs.fill.classList.remove('is-building');
           if (pct !== refs.lastPct) {
             refs.lastPct = pct;
             refs.fill.style.width = `${pct}%`;
@@ -1600,18 +1690,63 @@ export class M0Hud {
             refs.lastText = nextText;
             refs.text.textContent = nextText;
           }
+          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${Math.ceil(tw.hp)}/${Math.ceil(tw.maxHp)}（点击查看该路）`;
+          if (nextTitle !== refs.lastTitle) {
+            refs.lastTitle = nextTitle;
+            refs.cell.title = nextTitle;
+          }
         } else {
           const wavesLeft = tw.towerRebuildWavesLeft ?? 0;
-          refs.cell.classList.add('is-ruined');
           refs.cell.classList.remove('is-danger');
-          if (refs.lastPct !== 0) {
-            refs.lastPct = 0;
-            refs.fill.style.width = '0%';
-          }
-          const nextText = wavesLeft > 0 ? `余${wavesLeft}波` : '可建';
-          if (nextText !== refs.lastText) {
-            refs.lastText = nextText;
-            refs.text.textContent = nextText;
+          refs.fill.classList.remove('is-warn', 'is-low');
+          if (wavesLeft > 0) {
+            // Paid and actively rebuilding — 2 waves to complete
+            const buildPct = wavesLeft >= 2 ? 25 : 65;
+            refs.canRebuildNow = false;
+            refs.cell.classList.remove('is-ruined', 'is-rebuildable', 'is-affordable');
+            refs.cell.classList.add('is-building');
+            refs.fill.classList.add('is-building');
+            if (refs.lastPct !== buildPct) {
+              refs.lastPct = buildPct;
+              refs.fill.style.width = `${buildPct}%`;
+            }
+            const nextText = `工·余${wavesLeft}波`;
+            if (nextText !== refs.lastText) {
+              refs.lastText = nextText;
+              refs.text.textContent = nextText;
+            }
+            const nextTitle = `${LANE_LABELS[lane]}${tw.name}重建施工中 · 再过 ${wavesLeft} 波自动完工（点击查看）`;
+            if (nextTitle !== refs.lastTitle) {
+              refs.lastTitle = nextTitle;
+              refs.cell.title = nextTitle;
+            }
+          } else {
+            // Destroyed and awaiting player commission in prep
+            const isPrep = view.phase === 'prep';
+            refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
+            refs.cell.classList.add('is-ruined');
+            refs.cell.classList.remove('is-building');
+            refs.cell.classList.toggle('is-rebuildable', isPrep);
+            refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
+            refs.fill.classList.remove('is-building');
+            if (refs.lastPct !== 0) {
+              refs.lastPct = 0;
+              refs.fill.style.width = '0%';
+            }
+            const nextText = isPrep ? (canAffordRebuild ? `建${this.rebuildCost}g` : `${this.rebuildCost}g`) : '已毁';
+            if (nextText !== refs.lastText) {
+              refs.lastText = nextText;
+              refs.text.textContent = nextText;
+            }
+            const nextTitle = isPrep
+              ? canAffordRebuild
+                ? `点击花费 ${this.rebuildCost}g 启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
+                : `需要 ${this.rebuildCost}g 在备战期启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
+              : `${LANE_LABELS[lane]}${tw.name}已摧毁 · 备战期可花费 ${this.rebuildCost}g 重建（2 波后完工）`;
+            if (nextTitle !== refs.lastTitle) {
+              refs.lastTitle = nextTitle;
+              refs.cell.title = nextTitle;
+            }
           }
         }
       }
@@ -1631,22 +1766,57 @@ export class M0Hud {
       this.repairBtn.classList.add('is-hidden');
     }
 
-    // Destroyed tower rebuild action button / 2-wave countdown badge
+    // Destroyed tower rebuild action button / active 2-wave construction tracker
+    const formatTowerTag = (tw: UnitState): string => {
+      const laneTag = tw.lane && view.activeLanes.length > 1 ? LANE_LABELS[tw.lane] : '';
+      return `${laneTag}${tw.name}`;
+    };
+    const setRebuildBtnCopy = (text: string, title: string): void => {
+      if (text !== this.lastRebuildBtnText) {
+        this.lastRebuildBtnText = text;
+        this.rebuildBtn.textContent = text;
+      }
+      if (title !== this.lastRebuildBtnTitle) {
+        this.lastRebuildBtnTitle = title;
+        this.rebuildBtn.title = title;
+      }
+    };
     if (rebuildReadyTower !== null && view.phase === 'prep') {
-      this.currentRebuildTowerId = rebuildReadyTower.id;
-      this.rebuildBtn.classList.remove('is-hidden');
+      this.currentRebuildTowerId = hasRebuildHandler ? rebuildReadyTower.id : null;
+      this.currentRebuildFocusLane = rebuildReadyTower.lane;
+      this.rebuildBtn.classList.remove('is-hidden', 'is-building');
       this.rebuildBtn.classList.add('is-primary');
-      this.rebuildBtn.disabled = view.economy.gold < this.rebuildCost;
-      this.rebuildBtn.textContent = `重建${rebuildReadyTower.name} ${this.rebuildCost}g`;
+      this.rebuildBtn.disabled = !canAffordRebuild || !hasRebuildHandler;
+      setRebuildBtnCopy(
+        `重建${formatTowerTag(rebuildReadyTower)} ${this.rebuildCost}g`,
+        `备战期花费 ${this.rebuildCost}g 启动重建，2 波后自动完工`,
+      );
     } else if (rebuildWaitingTower !== null && (view.phase === 'prep' || view.phase === 'wave')) {
       this.currentRebuildTowerId = null;
+      this.currentRebuildFocusLane = rebuildWaitingTower.lane;
       this.rebuildBtn.classList.remove('is-hidden', 'is-primary');
+      this.rebuildBtn.classList.add('is-building');
+      this.rebuildBtn.disabled = false;
+      const wavesLeft = rebuildWaitingTower.towerRebuildWavesLeft ?? 1;
+      setRebuildBtnCopy(
+        `${formatTowerTag(rebuildWaitingTower)}施工中 · 余${wavesLeft}波`,
+        `已付费施工中，再过 ${wavesLeft} 波自动完工（点击查看）`,
+      );
+    } else if (rebuildReadyTower !== null && view.phase === 'wave') {
+      this.currentRebuildTowerId = null;
+      this.currentRebuildFocusLane = rebuildReadyTower.lane;
+      this.rebuildBtn.classList.remove('is-hidden', 'is-primary', 'is-building');
       this.rebuildBtn.disabled = true;
-      this.rebuildBtn.textContent = `${rebuildWaitingTower.name}重建余${rebuildWaitingTower.towerRebuildWavesLeft ?? 1}波`;
+      setRebuildBtnCopy(
+        `${formatTowerTag(rebuildReadyTower)}已毁 · 备战${this.rebuildCost}g重建`,
+        `等待备战期花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
+      );
     } else {
       this.currentRebuildTowerId = null;
+      this.currentRebuildFocusLane = null;
       this.rebuildBtn.classList.add('is-hidden');
-      this.rebuildBtn.classList.remove('is-primary');
+      this.rebuildBtn.classList.remove('is-primary', 'is-building');
+      setRebuildBtnCopy('', '');
     }
   }
 
@@ -1801,12 +1971,69 @@ export class M0Hud {
   }
 
   private updatePhaseAnnouncements(view: SimWorldView, events: readonly SimEvent[]): void {
+    const tierNames: Readonly<Record<TowerTier, string>> = {
+      outer: '前哨塔',
+      wall: '城墙塔',
+      inner: '内城塔',
+    };
+    const towerLabel = (lane: LaneId, tier: TowerTier): string =>
+      view.activeLanes.length > 1 ? `${LANE_LABELS[lane]}${tierNames[tier]}` : tierNames[tier];
+
+    // Prioritize banners within a single tick: victory/defeat hides banner; else rebuilt > destroyed > started > phase_change
+    let phaseEvent: { phase: GamePhase; wave: number } | null = null;
+    const rebuiltLabels: string[] = [];
+    const destroyedLabels: string[] = [];
+    let startedEvent: { label: string; cost: number; wavesLeft: number } | null = null;
+
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'phase_change') {
-        this.announcePhase(ev.phase, ev.wave);
+        phaseEvent = { phase: ev.phase, wave: ev.wave };
+      } else if (ev.type === 'tower_rebuilt') {
+        rebuiltLabels.push(towerLabel(ev.lane, ev.tier));
       } else if (ev.type === 'tower_destroyed') {
-        this.showBanner('防御塔失守', '夜潮正逼近烽火台！', 2500);
+        destroyedLabels.push(towerLabel(ev.lane, ev.tier));
+      } else if (ev.type === 'tower_rebuild_started') {
+        startedEvent = {
+          label: towerLabel(ev.lane, ev.tier),
+          cost: ev.cost,
+          wavesLeft: ev.wavesLeft,
+        };
+      }
+    }
+
+    if (phaseEvent) {
+      if (phaseEvent.phase === 'victory' || phaseEvent.phase === 'defeat') {
+        this.lastAnnouncedPhaseKey = `${phaseEvent.phase}:${phaseEvent.wave}`;
+        this.hideBanner();
+        return;
+      }
+      this.lastAnnouncedPhaseKey = `${phaseEvent.phase}:${phaseEvent.wave}`;
+    }
+
+    if (rebuiltLabels.length > 0) {
+      this.showBanner(
+        `${rebuiltLabels.join('、')}重建完成！`,
+        `第 ${view.wave} 波防线重燃 · 满血恢复运转`,
+        3000,
+      );
+    } else if (destroyedLabels.length > 0) {
+      this.showBanner(
+        `${destroyedLabels.join('、')}失守`,
+        `备战期可花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
+        2800,
+      );
+    } else if (startedEvent !== null) {
+      this.showBanner(
+        `${startedEvent.label}开工重建`,
+        `已投入 ${startedEvent.cost}g · 再过 ${startedEvent.wavesLeft} 波自动完工`,
+        2800,
+      );
+    } else if (phaseEvent) {
+      if (phaseEvent.phase === 'wave') {
+        this.showBanner(`第 ${phaseEvent.wave} 波 · 夜潮来袭`, '守住防御塔与烽火台', 2600);
+      } else if (phaseEvent.phase === 'prep') {
+        this.showBanner(`第 ${phaseEvent.wave} 波 · 备战阶段`, '按 Space 可提前开启夜潮', 2400);
       }
     }
 
@@ -2047,11 +2274,38 @@ export class M0Hud {
         ctx.strokeStyle = '#fff1c9';
         ctx.lineWidth = 1;
         ctx.stroke();
-      } else {
-        ctx.strokeStyle = 'rgba(130, 108, 66, 0.7)';
-        ctx.lineWidth = 1.2;
+      } else if ((tw.towerRebuildWavesLeft ?? 0) > 0) {
+        // Under construction: bright cyan-gold pulsing ring + progress arc
+        const wavesLeft = tw.towerRebuildWavesLeft ?? 1;
+        const progressArc = wavesLeft >= 2 ? Math.PI * 0.65 : Math.PI * 1.4;
+        ctx.fillStyle = `rgba(92, 228, 255, ${(0.22 + pulse * 0.2).toFixed(2)})`;
         ctx.beginPath();
-        ctx.arc(tx, ty, 3.8, 0, Math.PI * 2);
+        ctx.arc(tx, ty, 5.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#70eeff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 4.4, -Math.PI / 2, -Math.PI / 2 + progressArc);
+        ctx.stroke();
+        ctx.fillStyle = '#ffe08a';
+        ctx.beginPath();
+        ctx.arc(tx, ty, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Ruined & awaiting prep commission
+        ctx.strokeStyle =
+          view.phase === 'prep'
+            ? `rgba(255, 212, 110, ${(0.58 + pulse * 0.35).toFixed(2)})`
+            : 'rgba(130, 108, 66, 0.72)';
+        ctx.lineWidth = view.phase === 'prep' ? 1.5 : 1.2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 4.1, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(tx - 2.1, ty - 2.1);
+        ctx.lineTo(tx + 2.1, ty + 2.1);
+        ctx.moveTo(tx + 2.1, ty - 2.1);
+        ctx.lineTo(tx - 2.1, ty + 2.1);
         ctx.stroke();
       }
     }

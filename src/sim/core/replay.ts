@@ -107,7 +107,7 @@ export function computeWorldDigest(view: SimWorldView): string {
             .join('|')
         : '';
     parts.push(
-      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${cd},[${statusSig}]`,
+      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerRebuildWavesLeft ?? 0},${cd},[${statusSig}]`,
     );
   }
 

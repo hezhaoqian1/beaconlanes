@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import type {
   EntityId,
+  GamePhase,
   HeroSilhouette,
   LaneId,
   MinionArchetype,
@@ -520,7 +521,7 @@ export class BattlefieldRenderer {
       this.drawBeaconUnit(beaconUnit);
     }
     for (let i = 0; i < towers.length; i++) {
-      this.drawTower(towers[i], aliveEnemies);
+      this.drawTower(towers[i], aliveEnemies, view.phase);
     }
     for (let i = 0; i < minions.length; i++) {
       const m = minions[i];
@@ -1292,36 +1293,97 @@ export class BattlefieldRenderer {
     this.syncUnitLabel(unit.id, x, y - r - 31, unit.name || '烽火台', '#ffe296');
   }
 
-  private drawTower(tower: UnitState, aliveEnemies: readonly UnitState[]): void {
+  private drawTower(tower: UnitState, aliveEnemies: readonly UnitState[], phase: GamePhase): void {
     const g = this.unitGraphics;
     const x = tower.pos.x;
     const y = tower.pos.y;
     const tierScale = tower.towerTier === 'inner' ? 1.16 : tower.towerTier === 'wall' ? 1.08 : 1.0;
     const r = Math.max(tower.radius * 1.32, 40) * tierScale;
     const t = this.elapsedTime;
+    const towerName = tower.name || '防御塔';
 
     if (!tower.alive) {
-      // Ruined bastion foundation
-      g.fillStyle(0x13192e, 0.95);
-      drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, true, false);
-      g.lineStyle(2, 0x574527, 0.75);
-      drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, false, true);
-      g.lineStyle(1.5, 0x353f61, 0.65);
-      g.lineBetween(x - r * 0.45, y - r * 0.35, x + r * 0.35, y + r * 0.42);
-      g.lineBetween(x + r * 0.3, y - r * 0.4, x - r * 0.35, y + r * 0.25);
+      const wavesLeft = tower.towerRebuildWavesLeft ?? 0;
+      const pulse = Math.sin(t * 4.2) * 0.5 + 0.5;
 
-      if (tower.towerRebuildWavesLeft !== undefined && tower.towerRebuildWavesLeft > 0) {
-        g.lineStyle(2, COLOR_AMBER_GOLD, 0.55);
-        drawDashedCircle(g, x, y, r + 8, 12, t * 0.6);
+      // Ground shadow & octagonal ruined stone foundation
+      g.fillStyle(0x040712, 0.5);
+      g.fillEllipse(x, y + r * 0.28, r * 2.2, r * 1.28);
+      g.fillStyle(0x13192e, 0.96);
+      drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, true, false);
+      g.lineStyle(2, wavesLeft > 0 ? 0x5cd8f5 : 0x5c492a, wavesLeft > 0 ? 0.9 : 0.78);
+      drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, false, true);
+
+      if (wavesLeft > 0) {
+        // Paid & actively under construction (2 waves -> 1 wave -> complete)
+        const stageProgress = wavesLeft >= 2 ? 0.28 : 0.68;
+        const gg = this.groundGraphics;
+        gg.fillStyle(0x3ad5f5, 0.08 + pulse * 0.05);
+        gg.fillCircle(x, y, r * 1.45);
+        gg.lineStyle(2.2, 0x70eeff, 0.78);
+        drawDashedCircle(gg, x, y, r + 10, 16, t * 0.75);
+
+        // 4 glowing brass-cyan construction scaffold posts at corners
+        for (let i = 0; i < 4; i++) {
+          const a = Math.PI / 4 + (Math.PI * i) / 2;
+          const sx = x + Math.cos(a) * (r * 0.86);
+          const sy = y + Math.sin(a) * (r * 0.86);
+          g.fillStyle(0x1c3d54, 0.98);
+          g.lineStyle(2, 0x70eeff, 0.95);
+          drawRegularPolygon(g, sx, sy, r * 0.26, 4, a, true, true);
+          g.fillStyle(COLOR_AMBER_GOLD, 0.88);
+          g.fillCircle(sx, sy, 3.2);
+        }
+
+        // Progress arc around the site (28% on 2 waves left, 68% on 1 wave left)
+        g.lineStyle(4, 0x70eeff, 0.95);
+        g.beginPath();
+        g.arc(x, y, r * 0.74, -Math.PI / 2, -Math.PI / 2 + TAU * stageProgress, false);
+        g.strokePath();
+
+        // Rising masonry core (higher & warmer when only 1 wave remains!)
+        const coreR = wavesLeft >= 2 ? r * 0.34 : r * 0.56;
+        g.fillStyle(wavesLeft >= 2 ? 0x20324a : 0x3a3228, 0.95);
+        drawRegularPolygon(g, x, y - (wavesLeft >= 2 ? 2 : 6), coreR, 8, Math.PI / 8, true, false);
+        g.lineStyle(2, COLOR_AMBER_GOLD, wavesLeft >= 2 ? 0.65 : 0.95);
+        drawRegularPolygon(g, x, y - (wavesLeft >= 2 ? 2 : 6), coreR, 8, Math.PI / 8, false, true);
+
+        // Overhead construction progress bar + crisp wave countdown label
+        const barY = y - r - 16;
+        this.drawOverheadBar(x, barY, 84, 7, stageProgress * 100, 100, 0, 0x62e8ff);
         this.syncUnitLabel(
           tower.id,
           x,
-          y - r - 14,
-          `重建还需 ${tower.towerRebuildWavesLeft} 波`,
-          '#d9be82',
+          barY - 12,
+          `${towerName}施工中 · 余${wavesLeft}波`,
+          '#94f4ff',
         );
       } else {
-        this.syncUnitLabel(tower.id, x, y - r - 14, '塔基（可重建）', '#b8c4e0');
+        // Destroyed rubble awaiting prep-phase 180g rebuild commission
+        g.lineStyle(1.8, 0x394466, 0.72);
+        g.lineBetween(x - r * 0.48, y - r * 0.36, x + r * 0.38, y + r * 0.42);
+        g.lineBetween(x + r * 0.34, y - r * 0.42, x - r * 0.38, y + r * 0.28);
+
+        if (phase === 'prep') {
+          const gg = this.groundGraphics;
+          gg.lineStyle(2.2, COLOR_AMBER_GOLD, 0.48 + pulse * 0.38);
+          drawDashedCircle(gg, x, y, r + 9, 14, t * 0.55);
+          this.syncUnitLabel(
+            tower.id,
+            x,
+            y - r - 16,
+            `${towerName}废墟 · 备战180g重建`,
+            '#ffe08a',
+          );
+        } else {
+          this.syncUnitLabel(
+            tower.id,
+            x,
+            y - r - 16,
+            `${towerName}已毁（备战可重建）`,
+            '#b8c4e0',
+          );
+        }
       }
       return;
     }
@@ -2253,6 +2315,59 @@ export class BattlefieldRenderer {
             duration: 0.7,
           });
           this.spawnFloatingText(ev.pos.x, ev.pos.y - 34, '防御塔失守!', '#ffb35c', 1.24, 1.3);
+          break;
+        }
+
+        case 'tower_rebuild_started': {
+          this.spawnEffect({
+            kind: 'ring',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 18,
+            endRadius: 112,
+            color: 0x62e8ff,
+            duration: 0.65,
+          });
+          this.spawnFloatingText(
+            ev.pos.x,
+            ev.pos.y - 84,
+            `开工重建 · ${ev.wavesLeft}波后完工`,
+            '#8cf4ff',
+            1.16,
+            1.35,
+          );
+          break;
+        }
+
+        case 'tower_rebuilt': {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 26,
+            endRadius: 120,
+            color: COLOR_AMBER_GOLD,
+            duration: 0.6,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: 145,
+            color: COLOR_WARM_IVORY,
+            duration: 0.72,
+          });
+          this.spawnFloatingText(ev.pos.x, ev.pos.y - 88, '防御塔重建完成!', '#ffe896', 1.28, 1.45);
           break;
         }
 

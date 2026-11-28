@@ -78,6 +78,7 @@ const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
 const TOWER_REPAIR_COST = 60;
 const TOWER_REPAIR_HEAL = 350;
+const TOWER_REBUILD_COST = 180;
 const TOWER_REBUILD_WAVES = 2;
 const TOWER_SURVIVAL_BONUS = 25;
 const MAX_WAVE_INTEREST = 25;
@@ -796,7 +797,14 @@ export class SimWorld {
       this.damageHookDepth += 1;
       try {
         if (source?.kind === 'hero') {
-          this.hooks?.onHeroDamageDealt?.(this.ctx, source, target, totalDealt, req.damageType);
+          this.hooks?.onHeroDamageDealt?.(
+            this.ctx,
+            source,
+            target,
+            totalDealt,
+            req.damageType,
+            req.sourceKind,
+          );
         }
 
         if (target.kind === 'hero') {
@@ -917,7 +925,7 @@ export class SimWorld {
     this.heroDamageCredit.delete(victim.id);
 
     if (victim.kind === 'tower') {
-      victim.towerRebuildWavesLeft = TOWER_REBUILD_WAVES;
+      victim.towerRebuildWavesLeft = 0;
       this.emitEvent({
         type: 'tower_destroyed',
         tick: this.tick,
@@ -1201,17 +1209,21 @@ export class SimWorld {
         ) {
           return;
         }
-        const cost = 180;
-        if (this.economy.gold < cost) {
+        if (this.economy.gold < TOWER_REBUILD_COST) {
           return;
         }
-        this.addGold(-cost, 'rebuild_tower');
-        tower.alive = true;
-        tower.hp = tower.maxHp;
-        tower.shield = 0;
-        tower.statuses = [];
-        tower.attackCooldownTicks = 0;
-        tower.towerRebuildWavesLeft = 0;
+        this.addGold(-TOWER_REBUILD_COST, 'rebuild_tower');
+        tower.towerRebuildWavesLeft = TOWER_REBUILD_WAVES;
+        this.emitEvent({
+          type: 'tower_rebuild_started',
+          tick: this.tick,
+          towerId: tower.id,
+          lane: tower.lane ?? 'mid',
+          tier: tower.towerTier ?? 'outer',
+          wavesLeft: TOWER_REBUILD_WAVES,
+          cost: TOWER_REBUILD_COST,
+          pos: cloneVec2(tower.pos),
+        });
         return;
       }
 
@@ -1913,6 +1925,7 @@ export class SimWorld {
         damageType: 'physical',
         ttlTicks: 90,
         color: 0x62f0d8,
+        sourceKind: 'basic_attack',
       });
     } else {
       this.applyDamage({
@@ -1920,6 +1933,7 @@ export class SimWorld {
         targetId: target.id,
         amount: hero.attackDamage,
         damageType: 'physical',
+        sourceKind: 'basic_attack',
       });
     }
 
@@ -2519,6 +2533,7 @@ export class SimWorld {
           targetId: targets[i].id,
           amount: proj.damage,
           damageType: proj.damageType,
+          ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
         });
       }
     } else {
@@ -2527,6 +2542,7 @@ export class SimWorld {
         targetId: hitUnit.id,
         amount: proj.damage,
         damageType: proj.damageType,
+        ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
       });
     }
   }
@@ -2682,7 +2698,23 @@ export class SimWorld {
         if (u.alive) {
           livingTowers += 1;
         } else if ((u.towerRebuildWavesLeft ?? 0) > 0) {
-          u.towerRebuildWavesLeft = (u.towerRebuildWavesLeft ?? 1) - 1;
+          const nextWavesLeft = (u.towerRebuildWavesLeft ?? 1) - 1;
+          u.towerRebuildWavesLeft = nextWavesLeft;
+          if (nextWavesLeft === 0) {
+            u.alive = true;
+            u.hp = u.maxHp;
+            u.shield = 0;
+            u.statuses = [];
+            u.attackCooldownTicks = 0;
+            this.emitEvent({
+              type: 'tower_rebuilt',
+              tick: this.tick,
+              towerId: u.id,
+              lane: u.lane ?? 'mid',
+              tier: u.towerTier ?? 'outer',
+              pos: cloneVec2(u.pos),
+            });
+          }
         }
       }
     }
