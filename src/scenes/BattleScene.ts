@@ -478,6 +478,7 @@ export class BattleScene extends Phaser.Scene {
     }
     this.lanePeekTarget = { x: focus.x, y: focus.y };
     this.lanePeekTimer = LANE_PEEK_DURATION;
+    this.hud.notifyOnboardingAction('focused_lane');
   }
 
   private snapCameraToPlayerHero(): void {
@@ -608,6 +609,7 @@ export class BattleScene extends Phaser.Scene {
     if (qx !== 0 || qy !== 0) {
       this.lanePeekTarget = null;
       this.lanePeekTimer = 0;
+      this.hud.notifyOnboardingAction('moved');
     }
     if (qx === this.lastMoveX && qy === this.lastMoveY) {
       return;
