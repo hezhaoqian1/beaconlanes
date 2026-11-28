@@ -1,0 +1,983 @@
+import { deepFreeze } from './deepFreeze';
+import { MAX_HERO_LEVEL } from './types';
+import type { HeroDefinition, HeroId, SkillSlot } from './types';
+
+/**
+ * 技能自动解锁/强化等级里程碑（1~15 级）：
+ * - Q / W：1 级 1 阶，4 级 2 阶，9 级 3 阶
+ * - E：2 级解锁 1 阶，9 级 2 阶
+ * - R：6 级解锁 1 阶，12 级 2 阶质变强化
+ */
+const SKILL_RANK_MILESTONES_RAW: Record<SkillSlot, readonly number[]> = {
+  Q: [1, 4, 9],
+  W: [1, 4, 9],
+  E: [2, 9],
+  R: [6, 12],
+};
+
+export const SKILL_RANK_MILESTONES: Readonly<Record<SkillSlot, readonly number[]>> =
+  deepFreeze(SKILL_RANK_MILESTONES_RAW);
+
+const HERO_DEFINITIONS: readonly HeroDefinition[] = [
+  {
+    id: 'ironwall',
+    name: '铁壁',
+    title: '磐石卫',
+    role: 'tank',
+    signatureColor: '#C89B54',
+    accentColor: '#F3D08A',
+    silhouette: 'shield',
+    summary: '稳守兵线的重盾铁壁，擅长顶盾聚怪、贴塔分担护盾并用大招将整波夜潮钉死在阵前。',
+    strengths: [
+      '群体嘲讽与大范围定身，能为塔与脆皮队友争取整段输出窗口',
+      '靠近防御塔施放玄甲壁垒可同步护塔，抗压守线容错率极高',
+      '受击叠层反震，面对人海波次越扛越稳',
+    ],
+    tradeoff: '移动速度偏慢、缺乏远程消耗与单体秒杀能力，跨路支援依赖提早转线。',
+    baseStats: {
+      maxHp: 760,
+      maxMana: 300,
+      hpRegen: 7.5,
+      manaRegen: 5.5,
+      attackDamage: 56,
+      abilityPower: 0,
+      armor: 36,
+      magicResist: 28,
+      attackSpeed: 0.78,
+      attackRange: 82,
+      moveSpeed: 178,
+      radius: 22,
+    },
+    growthStats: {
+      maxHp: 82,
+      maxMana: 24,
+      hpRegen: 0.7,
+      manaRegen: 0.4,
+      attackDamage: 4.2,
+      abilityPower: 0,
+      armor: 4.5,
+      magicResist: 2.6,
+      attackSpeed: 0.02,
+    },
+    passive: {
+      id: 'ironwall_passive',
+      name: '磐岩承压',
+      summary: '受伤害叠「岩契」（最多 10 层，每层 +2% 减伤）；满 10 层震出岩波伤害减速并清空获盾。',
+      detail:
+        '每次承受伤害叠加 1 层「岩契」（最多 10 层，每层提供 +2% 伤害减免，持续 5 秒）。叠满 10 层时立即震出半径 190 码的范围岩波，造成基于最大生命值的物理伤害并减速敌军 30% 持续 1.5 秒，随后清空层数并获得持续 4 秒的护盾。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'ironwall_q',
+        name: '裂垣震步',
+        targetType: 'direction',
+        summary: '顶盾短突进击退聚拢沿途敌人；命中不少于 3 名敌人返还 35% 冷却。',
+        detail:
+          '沿指定方向顶盾冲锋 260 码，对沿途敌人造成物理伤害并将其向终点击退聚拢。若单次冲锋命中至少 3 名敌人，立即返还 35% 冷却时间。',
+        whenToCast:
+          '敌方前排与攻城车分散推进，或需要把至少 3 名敌军撞聚到防御塔与队友范围技落点时。',
+        whenNotToCast:
+          '仅有 1~2 只残血杂兵时不要随意交 Q（拿不到 35% 减冷却且会暴露侧翼）。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [45, 50, 55],
+        cooldown: [9, 8, 7],
+        range: 260,
+        radius: 120,
+        width: 110,
+        damageType: 'physical',
+        baseValues: [75, 115, 160],
+        adRatio: 0.55,
+        hpRatio: 0.05,
+        upgradeNote: '1/4/9 级强化：提升冲锋震击伤害并缩短冷却时间。',
+      },
+      W: {
+        slot: 'W',
+        id: 'ironwall_w',
+        name: '玄甲壁垒',
+        targetType: 'self',
+        summary: '获最大生命值比例护盾与 3.5 秒减伤；260 码内有我方防御塔时同步为其套上 50% 等额护盾。',
+        detail:
+          '举盾张开玄甲壁垒，自身获得基础值外加 14% 最大生命值的护盾，并在 3.5 秒内获得 25% 伤害减免。若 260 码内存在我方防御塔，同时为最近的一座防御塔套上 50% 等额护盾。',
+        whenToCast:
+          '即将吃下自爆兵、首领重捶，或贴近残血防御塔 260 码内同步分担护盾时。',
+        whenNotToCast:
+          '清完波次或仅受零星远程兵消耗时不要早开，避免硬吃爆发时护盾进入冷却。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [55, 60, 65],
+        cooldown: [13, 11.5, 10],
+        range: 260,
+        radius: 260,
+        duration: [3.5, 3.5, 3.5],
+        baseValues: [130, 200, 280],
+        hpRatio: 0.14,
+        upgradeNote: '1/4/9 级强化：提高基础护盾厚度并缩短冷却时间。',
+      },
+      E: {
+        slot: 'E',
+        id: 'ironwall_e',
+        name: '战吼聚潮',
+        targetType: 'self',
+        summary: '范围嘲讽 2.0/2.8 秒强制敌军攻击自己，并削弱其护甲。',
+        detail:
+          '发出震慑战吼，对半径 220 码内敌军造成物理伤害，强制嘲讽 2.0/2.8 秒迫使其攻击自己，并在 4 秒内削弱目标 18%/28% 护甲。',
+        whenToCast:
+          '攻城车、迅捷精英绕过自己直扑防御塔，或队友脆皮被近身需要强拉仇恨时。',
+        whenNotToCast:
+          '敌军本就在攻击自己且周围无攻塔或切后排威胁时留住 E 应对突发漏兵。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [60, 70],
+        cooldown: [15, 13],
+        range: 220,
+        radius: 220,
+        duration: [2.0, 2.8],
+        damageType: 'physical',
+        baseValues: [65, 115],
+        hpRatio: 0.04,
+        upgradeNote: '2/9 级强化：延长嘲讽至 2.8 秒，提高战吼伤害与破甲幅度。',
+      },
+      R: {
+        slot: 'R',
+        id: 'ironwall_r',
+        name: '千钧封岳',
+        targetType: 'self',
+        summary: '大范围封印岩圈定身一整波敌军 3.0/3.8 秒并持续震伤；12 级结束时追加二次引爆。',
+        detail:
+          '重踏阵前升起半径 300 码的封印岩圈，将圈内整波敌军定身 3.0/3.8 秒并持续造成物理震伤。12 级（2 阶）时岩圈结束瞬间追加二次引爆震击，额外造成 50% 等额范围物理伤害与短暂减速。',
+        whenToCast:
+          '一整波密集夜潮（含分裂精英或首领）踏入防御塔火力网、准备接队友范围爆发连控时。',
+        whenNotToCast:
+          '零散先头部队刚露面或队友核心 AoE 均在冷却时不要急放。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [100, 110],
+        cooldown: [48, 40],
+        range: 300,
+        radius: 300,
+        duration: [3.0, 3.8],
+        damageType: 'physical',
+        baseValues: [180, 310],
+        adRatio: 0.6,
+        hpRatio: 0.1,
+        upgradeNote: '6/12 级强化：延长定身至 3.8 秒并提升震伤，12 级结束时追加二次引爆震击。',
+      },
+    },
+    recommendedItems: [
+      'steadfast_treads',
+      'fortress_cuirass',
+      'warden_mantle',
+      'bastion_aegis',
+    ],
+  },
+
+  {
+    id: 'tidebreaker',
+    name: '断潮客',
+    title: '逆浪孤锋',
+    role: 'fighter',
+    signatureColor: '#E67E22',
+    accentColor: '#FFBA7A',
+    silhouette: 'blade',
+    summary: '以血换攻的孤锋战士，越残血越凶悍，凭借蓄势反震吸血与贯路大招单人撕裂正面兵潮。',
+    strengths: [
+      '低血量时获得高额增伤与攻速，正面残血反打与单守一路能力突出',
+      '大招可直接击碎玄冥盾卫正面减伤并横扫整条兵线',
+      '锁刃可拉近精英与首领，兼具持续回血与技能循环',
+    ],
+    tradeoff: '高输出依赖压低自身血线，若架势时机失误或遭连续控制易被瞬秒。',
+    baseStats: {
+      maxHp: 660,
+      maxMana: 280,
+      hpRegen: 6.5,
+      manaRegen: 5.2,
+      attackDamage: 66,
+      abilityPower: 0,
+      armor: 28,
+      magicResist: 24,
+      attackSpeed: 0.9,
+      attackRange: 86,
+      moveSpeed: 194,
+      radius: 20,
+    },
+    growthStats: {
+      maxHp: 70,
+      maxMana: 22,
+      hpRegen: 0.55,
+      manaRegen: 0.38,
+      attackDamage: 5.4,
+      abilityPower: 0,
+      armor: 3.6,
+      magicResist: 2.2,
+      attackSpeed: 0.03,
+    },
+    passive: {
+      id: 'tidebreaker_passive',
+      name: '孤舟逆潮',
+      summary: '每损失 1% 最大生命值获 +0.6% 伤害与 +0.35% 攻速（上限 70% 已损血）。',
+      detail:
+        '陷入险境反而刀势愈烈：每损失 1% 最大生命值，获得 +0.6% 全伤害加成与 +0.35% 攻击速度；当已损生命值达到 70% 时触及上限（+42% 伤害、+24.5% 攻速）。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'tidebreaker_q',
+        name: '踏浪斩',
+        targetType: 'direction',
+        summary: '向前挥刃突进扇形斩击；命中后 3 秒内可零蓝耗释放二段「回潮斩」斩杀低血目标。',
+        detail:
+          '向前突进 250 码并挥出扇形横斩造成物理伤害。命中任意敌人后 3 秒内可零法力消耗释放二段「回潮斩」，回旋斩击周围并对 35% 生命值以下敌人造成额外 30% 斩杀伤害。',
+        whenToCast:
+          '切入残血兵群或精英身侧，确保一段命中以解锁零蓝耗二段回潮斩收割。',
+        whenNotToCast:
+          '一段必然挥空或前方堆满未引爆的自爆兵时不要盲目突进。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [40, 45, 50],
+        cooldown: [8, 7, 6],
+        range: 250,
+        radius: 135,
+        width: 130,
+        duration: [3, 3, 3],
+        damageType: 'physical',
+        baseValues: [80, 125, 175],
+        adRatio: 0.75,
+        upgradeNote: '1/4/9 级强化：提升踏浪斩与二段回潮斩伤害，缩短冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'tidebreaker_w',
+        name: '饮潮架势',
+        targetType: 'self',
+        summary: '1.5 秒蓄势减伤 35%，记录期间承受伤害的 40% 于结束时反震周围并等额回血。',
+        detail:
+          '摆出 1.5 秒饮潮架势获得 35% 伤害减免，同时记录期间承受伤害的 40%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
+        whenToCast:
+          '预判首领重击、自爆体爆炸或被精英集火前的 1.5 秒内开启，吃满蓄势反震回血。',
+        whenNotToCast:
+          '周围无人攻击自己或敌人已交完爆发技能时不要空开，白白浪费保命回血窗。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [45, 50, 55],
+        cooldown: [12, 10.5, 9],
+        range: 190,
+        radius: 190,
+        duration: [1.5, 1.5, 1.5],
+        damageType: 'physical',
+        baseValues: [70, 110, 155],
+        adRatio: 0.45,
+        upgradeNote: '1/4/9 级强化：提高基础反震伤害并缩短架势冷却。',
+      },
+      E: {
+        slot: 'E',
+        id: 'tidebreaker_e',
+        name: '断流锁刃',
+        targetType: 'direction',
+        summary: '直线掷刃穿透减速；命中精英/首领将其拉近并标记「裂浪」3 秒（普攻回血并缩减 Q 冷却）。',
+        detail:
+          '沿直线掷出锁刃穿透 380 码路径造成物理伤害并减速 30%/40%。若命中精英或首领单位，将其拉近至身前并附加 3 秒「裂浪」印记：普攻被标记目标时回复生命并缩短 Q 技能 1 秒冷却。',
+        whenToCast:
+          '精英、攻城车或漏网快兵准备绕过自己冲塔，需要拉近并借「裂浪」普攻回血刷 Q 时。',
+        whenNotToCast:
+          '普通步卒扎堆且目标已在近战范围内时留住 E，等高威胁精英露面再锁。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [55, 65],
+        cooldown: [13, 11],
+        range: 380,
+        width: 70,
+        duration: [3, 3],
+        damageType: 'physical',
+        baseValues: [85, 145],
+        adRatio: 0.65,
+        upgradeNote: '2/9 级强化：提升掷刃伤害与减速效果，缩短冷却。',
+      },
+      R: {
+        slot: 'R',
+        id: 'tidebreaker_r',
+        name: '沧海一断',
+        targetType: 'direction',
+        summary: '长直线宽幅潮刃横扫整条兵线，按已损血增伤并击碎盾兵正面减伤；12 级斩杀返还冷却。',
+        detail:
+          '挥出长 620 码、宽 165 码的潮刃巨斩横扫整条兵线，造成高额物理伤害并依据自身已损生命值比例最多额外增伤 45%，同时击碎玄冥盾卫的正面减伤。12 级（2 阶）每斩杀 1 名敌人返还 6% 大招冷却（上限 30%）。',
+        whenToCast:
+          '玄冥盾卫带队排成纵列强推，且自身压到半血以下吃满逆潮增伤与破盾收益时。',
+        whenNotToCast:
+          '满血且面前只有三两只散兵时不要挥霍大招，留给盾兵纵队或首领波。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [95, 105],
+        cooldown: [46, 38],
+        range: 620,
+        width: 165,
+        damageType: 'physical',
+        baseValues: [240, 390],
+        adRatio: 1.15,
+        upgradeNote: '6/12 级强化：大幅提升贯路伤害；12 级每斩杀敌人返还大招冷却（上限 30%）。',
+      },
+    },
+    recommendedItems: [
+      'strider_greaves',
+      'crimson_cleaver',
+      'ember_heart',
+      'breaker_greatsword',
+    ],
+  },
+
+  {
+    id: 'nightswallow',
+    name: '夜燕',
+    title: '掠影暗羽',
+    role: 'assassin',
+    signatureColor: '#38BDF8',
+    accentColor: '#A5F3FC',
+    silhouette: 'wing',
+    summary: '高机动单体斩杀刺客，专职切入拔除敌方幽烛祭司、自爆体与词缀精英，击杀刷新位移疾行脱身。',
+    strengths: [
+      '全队最高移速与可重置瞬步，三路游走救火响应极快',
+      '羽幕沉默可直接打断治疗兵施法与自爆兵引爆',
+      '大招锁定单体高额斩杀，处理高威胁精英与首领效率拔群',
+    ],
+    tradeoff: '身板脆弱且缺乏大规模清杂兵手段，技能落空或未触发击杀刷新时容易陷入被动。',
+    baseStats: {
+      maxHp: 550,
+      maxMana: 320,
+      hpRegen: 5.5,
+      manaRegen: 6.0,
+      attackDamage: 68,
+      abilityPower: 20,
+      armor: 22,
+      magicResist: 22,
+      attackSpeed: 0.96,
+      attackRange: 78,
+      moveSpeed: 208,
+      radius: 17,
+    },
+    growthStats: {
+      maxHp: 52,
+      maxMana: 24,
+      hpRegen: 0.45,
+      manaRegen: 0.45,
+      attackDamage: 5.6,
+      abilityPower: 2.5,
+      armor: 2.8,
+      magicResist: 2.2,
+      attackSpeed: 0.035,
+    },
+    passive: {
+      id: 'nightswallow_passive',
+      name: '衔羽破绽',
+      summary: '脱战 4 秒或位移后下次普攻/单体技能附加「衔羽」魔伤爆发；击杀印记目标重置 W 冷却并回蓝。',
+      detail:
+        '脱战 4 秒或施放任意位移后，下一次普攻或单体技能为目标附加「衔羽」印记并造成额外无视 30% 双抗的魔法爆发伤害。击杀带有「衔羽」印记的目标时，立即重置 W「掠影步」冷却并回复 35 点法力。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'nightswallow_q',
+        name: '双燕穿云',
+        targetType: 'point',
+        summary: '射出两柄交错飞刃于目标点交汇，单刃物理伤害，双刃交汇触发撕裂高伤与减速。',
+        detail:
+          '射出两柄弧线交错的飞刃于 360 码内目标点交汇：单刃造成物理伤害，处于半径 85 码交汇区的敌人触发双刃撕裂额外造成 65% 伤害并被减速 35% 持续 2 秒。',
+        whenToCast:
+          '把交汇落点精确压在后排幽烛祭司、蚀影弓手或精英身上触发双刃撕裂爆发。',
+        whenNotToCast:
+          '目标贴脸乱跑只能擦中单柄飞刃且需要留蓝打斩杀连招时。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [40, 45, 50],
+        cooldown: [7.5, 6.5, 5.5],
+        range: 360,
+        radius: 85,
+        width: 55,
+        duration: [2.0, 2.0, 2.0],
+        damageType: 'physical',
+        baseValues: [70, 108, 150],
+        adRatio: 0.7,
+        upgradeNote: '1/4/9 级强化：提升单刃与双刃交汇撕裂伤害，缩短冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'nightswallow_w',
+        name: '掠影步',
+        targetType: 'point',
+        summary: '瞬步至目标点或敌军背后，落地短时提升移速与攻速，背刺或带印记目标附带固定额外爆发。',
+        detail:
+          '瞬步至 320 码内目标点或敌军身后，落地后 2.5 秒内获得 +25% 移速与 +30% 攻速。若从背后攻击或命中带「衔羽」印记的目标，必定附带固定额外魔法爆发（零随机）。',
+        whenToCast:
+          '能瞬步到带「衔羽」印记的残血目标背后一击收割重置 W，或跨路救急时。',
+        whenNotToCast:
+          '往满血盾兵与步卒人堆里硬跳且无法触发击杀重置时，断档极易被集火秒杀。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [45, 45, 45],
+        cooldown: [11, 9.5, 8],
+        range: 320,
+        radius: 90,
+        duration: [2.5, 2.5, 2.5],
+        damageType: 'magic',
+        baseValues: [65, 105, 150],
+        adRatio: 0.5,
+        apRatio: 0.45,
+        upgradeNote: '1/4/9 级强化：提高背刺/印记固定爆发伤害并缩短瞬步冷却。',
+      },
+      E: {
+        slot: 'E',
+        id: 'nightswallow_e',
+        name: '暗羽幕',
+        targetType: 'self',
+        summary: '展开 1.5 秒星尘羽幕获高额闪避减伤与移速，并短暂沉默周围敌人（打断治疗兵与自爆兵）。',
+        detail:
+          '展开持续 1.5 秒的星尘羽幕，获得 55% 闪避减伤与 +30% 移速，同时震击半径 180 码内敌人造成魔法伤害并沉默 1.0/1.4 秒，可直接打断治疗兵施法与自爆兵引爆。',
+        whenToCast:
+          '幽烛祭司正在读条抬血、黯火自爆体贴近防御塔即将引爆，或切入后排后需要减伤脱身时。',
+        whenNotToCast:
+          '赶路或面对无施法与自爆威胁的普通近战兵时不要随便交 E。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [55, 60],
+        cooldown: [14, 12],
+        range: 180,
+        radius: 180,
+        duration: [1.5, 1.5],
+        damageType: 'magic',
+        baseValues: [60, 105],
+        apRatio: 0.5,
+        upgradeNote: '2/9 级强化：提高羽幕魔伤与沉默时长至 1.4 秒，缩短冷却。',
+      },
+      R: {
+        slot: 'R',
+        id: 'nightswallow_r',
+        name: '孤燕绝影',
+        targetType: 'enemy_unit',
+        summary: '锁定单体三段瞬影穿刺，末段按已损血斩杀，击杀获 2.5 秒脱身疾行；12 级附短晕与溢出溅射。',
+        detail:
+          '锁定 380 码内单体目标（专切精英、首领与治疗兵）发动三段瞬影穿刺，末段附加目标已损生命值 18%/24% 的物理斩杀伤害；完成击杀后获得 2.5 秒 +40% 移速脱身疾行。12 级（2 阶）附带 0.8 秒眩晕并将击杀溢出伤害溅射至 140 码内敌军。',
+        whenToCast:
+          '词缀精英、首领或关键治疗兵血量被压至 60% 以下，能吃满已损血斩杀并触发脱身疾行时。',
+        whenNotToCast:
+          '不要对满血玄冥盾卫或普通步卒交 R，会浪费整波唯一的定点斩杀牌。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [90, 100],
+        cooldown: [40, 34],
+        range: 380,
+        radius: 140,
+        duration: [2.5, 2.5],
+        damageType: 'physical',
+        baseValues: [260, 410],
+        adRatio: 1.25,
+        upgradeNote: '6/12 级强化：大幅提高三段斩杀伤害并缩短冷却，12 级附带短晕与溢出伤害溅射。',
+      },
+    },
+    recommendedItems: [
+      'strider_greaves',
+      'night_stiletto',
+      'breaker_greatsword',
+      'crimson_cleaver',
+    ],
+  },
+
+  {
+    id: 'starspark',
+    name: '星火术士',
+    title: '观星焚烬',
+    role: 'mage',
+    signatureColor: '#F5C443',
+    accentColor: '#FEF08A',
+    silhouette: 'star',
+    summary: '掌控星灼连锁与区域封锁的远程法师，擅长聚怪回蓝、焦土减速并以落点陨星清空密集夜潮。',
+    strengths: [
+      '3 层星灼殉爆连锁，面对密集人海与分裂词缀时清线效率冠绝全队',
+      '聚星折跃兼具聚怪与回蓝，完美衔接星弧与陨星爆发',
+      '陨星天坠兼具范围眩晕、满层灼烧与持续陨坑封路',
+    ],
+    tradeoff: '缺少位移保命手段且核心技能需预判延迟落点，被迅捷精英或夜蝠贴身时十分危险。',
+    baseStats: {
+      maxHp: 520,
+      maxMana: 420,
+      hpRegen: 4.8,
+      manaRegen: 7.5,
+      attackDamage: 48,
+      abilityPower: 42,
+      armor: 18,
+      magicResist: 24,
+      attackSpeed: 0.76,
+      attackRange: 275,
+      moveSpeed: 182,
+      radius: 18,
+    },
+    growthStats: {
+      maxHp: 48,
+      maxMana: 38,
+      hpRegen: 0.4,
+      manaRegen: 0.65,
+      attackDamage: 3.0,
+      abilityPower: 6.5,
+      armor: 2.4,
+      magicResist: 2.0,
+      attackSpeed: 0.018,
+    },
+    passive: {
+      id: 'starspark_passive',
+      name: '余烬星链',
+      summary: '技能命中施加 4 秒「星灼」（上限 3 层）；3 层目标死亡时连锁引爆范围魔伤并传播 1 层星灼。',
+      detail:
+        '任意技能命中敌人时施加持续 4 秒的「星灼」持续魔法伤害（上限 3 层）。携带 3 层「星灼」的目标阵亡时触发星链引爆，对半径 140 码内敌军造成范围魔法伤害并传播 1 层「星灼」。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'starspark_q',
+        name: '星弧爆裂',
+        targetType: 'point',
+        summary: '投掷压缩星核 0.25 秒后爆裂造成范围魔伤并叠 1 层星灼；命中已灼烧目标扩大爆炸半径。',
+        detail:
+          '向 380 码内目标点投掷压缩星核，0.25 秒后爆裂对半径 115 码内敌军造成魔法伤害并叠加 1 层「星灼」；若爆裂命中已处于「星灼」状态的敌人，爆炸半径扩大至 155 码。',
+        whenToCast:
+          '优先砸向已带「星灼」的密集敌群，利用扩大半径快速叠满 3 层触发连锁殉爆。',
+        whenNotToCast:
+          '敌兵高度分散、一发星核仅能擦中单只满血小兵且法力吃紧时。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [50, 58, 66],
+        cooldown: [6, 5.2, 4.5],
+        range: 380,
+        radius: 115,
+        damageType: 'magic',
+        baseValues: [85, 130, 185],
+        apRatio: 0.72,
+        upgradeNote: '1/4/9 级强化：提高星核爆裂魔法伤害并缩短冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'starspark_w',
+        name: '炽焰星轨',
+        targetType: 'direction',
+        summary: '铺设 4 秒星火焦土带，持续造成魔法伤害并减速 25%。',
+        detail:
+          '沿指定方向铺设长 400 码、宽 120 码的星火焦土带持续 4 秒，对踏入的敌军持续造成魔法伤害、叠加「星灼」并施加 25% 减速。',
+        whenToCast:
+          '沿兵线必经隘口或防御塔前纵向铺设，持续减速整条纵队并同时铺开灼烧层数。',
+        whenNotToCast:
+          '横向斜铺导致敌兵 1 秒就走出焦土带，或兵线即将清空时不要乱铺。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [65, 72, 80],
+        cooldown: [11, 10, 9],
+        range: 400,
+        width: 120,
+        duration: [4, 4, 4],
+        damageType: 'magic',
+        baseValues: [120, 185, 260],
+        apRatio: 0.85,
+        upgradeNote: '1/4/9 级强化：提高焦土带总魔法伤害并缩短冷却。',
+      },
+      E: {
+        slot: 'E',
+        id: 'starspark_e',
+        name: '聚星折跃',
+        targetType: 'point',
+        summary: '引力星涡将范围内敌军拉向中心并造成魔法伤害，每拉中一名回复法力（上限 5 名）。',
+        detail:
+          '在 360 码内目标点唤出半径 165 码的引力星涡，将范围内敌军牵引至中心并造成魔法伤害；每拉中 1 名敌人回复 14/20 点法力（上限 5 名）。',
+        whenToCast:
+          '能一次拉中 3~5 名敌军把散兵聚拢进焦土带或陨星落点，同时回蓝续航时。',
+        whenNotToCast:
+          '仅拉动 1 名敌人回蓝远不抵 70 点蓝耗时不要用 E 凑伤害。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [70, 75],
+        cooldown: [14, 12],
+        range: 360,
+        radius: 165,
+        damageType: 'magic',
+        baseValues: [90, 150],
+        apRatio: 0.6,
+        upgradeNote: '2/9 级强化：提升星涡魔伤与单目标回蓝量（14→20），缩短冷却。',
+      },
+      R: {
+        slot: 'R',
+        id: 'starspark_r',
+        name: '陨星天坠',
+        targetType: 'point',
+        summary: '0.85 秒预警后砸落巨型陨星，高额范围魔伤 + 1.2 秒眩晕 + 满层星灼并留 3 秒陨坑；12 级散落 3 颗小星陨。',
+        detail:
+          '在 460 码内目标点生成 0.85 秒星图预警后砸落巨型陨星，对半径 210 码内敌军造成高额范围魔法伤害与 1.2 秒眩晕，直接挂满 3 层「星灼」并留下持续 3 秒的灼烧陨坑。12 级（2 阶）额外向四周散落 3 颗小星陨造成二次轰炸。',
+        whenToCast:
+          '预判整波兵潮行进前方半个身位，或配合己方减速与定身控住高价值精英与首领时。',
+        whenNotToCast:
+          '敌方迅捷精英无减速正在高速冲刺，0.85 秒延迟极易砸空时不要强放。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [110, 125],
+        cooldown: [52, 44],
+        range: 460,
+        radius: 210,
+        duration: [3.0, 3.0],
+        damageType: 'magic',
+        baseValues: [280, 440],
+        apRatio: 1.15,
+        upgradeNote: '6/12 级强化：大幅提升陨星爆发并缩短冷却，12 级额外散落 3 颗小星陨。',
+      },
+    },
+    recommendedItems: [
+      'starstep_boots',
+      'chronicle_codex',
+      'astral_scepter',
+      'void_prism',
+    ],
+  },
+
+  {
+    id: 'windplume',
+    name: '风翎',
+    title: '长风猎羽',
+    role: 'marksman',
+    signatureColor: '#4ADE80',
+    accentColor: '#BBF7D0',
+    silhouette: 'bow',
+    summary: '依靠走位叠加风势的远程持续输出射手，兼具对飞行兵与攻城车的特化破甲及全路穿透狙杀能力。',
+    strengths: [
+      '全队最远基础射程与走 A 刷新风势机制，持续单体与穿线输出极强',
+      '猎风印羽附带百分比最大生命伤害与对空/对攻城车额外穿甲，专克重甲与飞行潮',
+      '大招可超远全路支援，跨距离清理飞行兵并铺设顺风加速带',
+    ],
+    tradeoff: '基础生命与双抗偏低，输出极度依赖持续走位拉扯与回风踏步的精准脱身。',
+    baseStats: {
+      maxHp: 510,
+      maxMana: 310,
+      hpRegen: 4.6,
+      manaRegen: 5.8,
+      attackDamage: 64,
+      abilityPower: 0,
+      armor: 20,
+      magicResist: 20,
+      attackSpeed: 0.98,
+      attackRange: 315,
+      moveSpeed: 188,
+      radius: 17,
+    },
+    growthStats: {
+      maxHp: 46,
+      maxMana: 25,
+      hpRegen: 0.38,
+      manaRegen: 0.42,
+      attackDamage: 5.8,
+      abilityPower: 0,
+      armor: 2.6,
+      magicResist: 1.8,
+      attackSpeed: 0.022,
+    },
+    passive: {
+      id: 'windplume_passive',
+      name: '顺风连弦',
+      summary: '命中叠「风势」（上限 6 层，每层 +6% 攻速 +3% 移速）；移动后普攻刷新层数且每第 4 箭射出穿透「贯风箭」。',
+      detail:
+        '普攻或技能命中叠加 1 层「风势」（上限 6 层，每层 +6% 攻速与 +3% 移速，持续 4 秒）。移动后衔接普攻可刷新全部层数时长，且每第 4 支普攻化为直线穿透的「贯风箭」造成额外物理伤害。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'windplume_q',
+        name: '疾羽齐射',
+        targetType: 'direction',
+        summary: '扇形齐射 5 支风羽箭造成物理伤害与轻微减速；多箭命中同一目标后续箭矢造成 35% 伤害。',
+        detail:
+          '向指定方向扇形齐射 5 支风羽箭，造成物理伤害并施加 20% 减速持续 1.5 秒。多支箭矢命中同一目标时，第 2 支起的后续箭矢造成 35% 伤害，兼顾远程清线与近身爆发首领。',
+        whenToCast:
+          '远距离扇形压低成排兵潮血线，或面对大体型首领与攻城车在安全中近距离吃满多箭爆发时。',
+        whenNotToCast:
+          '仅剩单只普通小兵且可用普攻刷新「顺风连弦」免费收掉时，不必耗蓝交 Q。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [45, 50, 55],
+        cooldown: [7.5, 6.5, 5.5],
+        range: 380,
+        width: 190,
+        duration: [1.5, 1.5, 1.5],
+        damageType: 'physical',
+        baseValues: [65, 100, 140],
+        adRatio: 0.6,
+        upgradeNote: '1/4/9 级强化：提高单箭基础物理伤害并缩短齐射冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'windplume_w',
+        name: '回风踏步',
+        targetType: 'direction',
+        summary: '轻盈滑步拉开距离，起点留下 2.5 秒气旋击退并减速近身敌人，自身 2 秒射程小幅提升。',
+        detail:
+          '沿指定方向轻盈滑步 240 码拉开身位，在起点留下持续 2.5 秒、半径 125 码的回风气旋击退近身敌人并造成伤害与 35% 减速，同时自身 2 秒内攻击射程提升 45 码。',
+        whenToCast:
+          '黯火自爆体、迅捷精英或夜蝠突脸贴身时反手滑步，用起点气旋击退减速并借射程加成反打。',
+        whenNotToCast:
+          '安全输出期不要拿 W 当纯伤害技能前跳贴脸，交掉唯一位移后极易被自爆兵秒杀。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [50, 50, 50],
+        cooldown: [13, 11.5, 10],
+        range: 240,
+        radius: 125,
+        duration: [2.5, 2.5, 2.5],
+        damageType: 'physical',
+        baseValues: [50, 80, 115],
+        adRatio: 0.4,
+        upgradeNote: '1/4/9 级强化：提高起点气旋伤害并缩短滑步保命冷却。',
+      },
+      E: {
+        slot: 'E',
+        id: 'windplume_e',
+        name: '猎风印羽',
+        targetType: 'self',
+        summary: '6 秒内普攻附带目标最大生命值百分比额外物理伤害（对首领有上限），对飞行兵和攻城车获额外护甲穿透。',
+        detail:
+          '张弓凝聚猎风印羽，6 秒内每次普攻额外附带目标 4%/6.5% 最大生命值的物理伤害（对首领单次上限 95/145），并针对夜蝠掠空者与破垣攻城车额外获得 +18/+28 固定护甲穿透。',
+        whenToCast:
+          '破垣攻城车、夜蝠掠空者、坚韧精英或首领进入射程，准备持续走 A 打满 6 秒破甲百分比输出时。',
+        whenNotToCast:
+          '面前只有脆皮步卒或正准备跨路赶路无法持续普攻时不要提前开 E。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [55, 65],
+        cooldown: [15, 13],
+        range: 315,
+        duration: [6, 6],
+        damageType: 'physical',
+        // 目标最大生命值百分比比例（4% / 6.5%）
+        baseValues: [0.04, 0.065],
+        upgradeNote: '2/9 级强化：提高百分比最大生命伤害（4%→6.5%）与对空/攻城车护甲穿透。',
+      },
+      R: {
+        slot: 'R',
+        id: 'windplume_r',
+        name: '长风贯岳',
+        targetType: 'direction',
+        summary: '超远全路穿透巨箭贯穿兵线造成高额物理伤害，对飞行兵与远距离目标 +20% 伤害；12 级留 4 秒顺风带。',
+        detail:
+          '射出射程 860 码、宽 115 码的穿透巨箭贯穿整条兵线造成高额物理伤害；对飞行兵及 450 码外远距离目标额外造成 +20% 伤害。12 级（2 阶）箭矢沿途留下持续 4 秒的顺风加速带，令友军获得 +25% 移速。',
+        whenToCast:
+          '敌军沿兵线排成纵列、大批夜蝠掠空者压境，或 450 码外远程支援另一路狙杀残血首领时。',
+        whenNotToCast:
+          '近身贴脸只为打 1~2 只残血杂兵时不要交 R（吃不到远距 +20% 加成且浪费 44 秒大招）。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [100, 110],
+        cooldown: [44, 36],
+        range: 860,
+        width: 115,
+        damageType: 'physical',
+        baseValues: [250, 410],
+        adRatio: 1.2,
+        upgradeNote: '6/12 级强化：大幅提升全路穿透巨箭伤害并缩短冷却；12 级沿途留下 4 秒友军加速顺风带。',
+      },
+    },
+    recommendedItems: [
+      'strider_greaves',
+      'gale_recurve',
+      'breaker_greatsword',
+      'night_stiletto',
+    ],
+  },
+
+  {
+    id: 'lanternkeeper',
+    name: '灯语者',
+    title: '烽垣守火',
+    role: 'support',
+    signatureColor: '#FFF3B0',
+    accentColor: '#FDBA74',
+    silhouette: 'lantern',
+    summary: '兼具保塔、治疗、加速与团队无敌的守望辅助，擅长在高压波次稳住防御塔血线并逆转首领爆发。',
+    strengths: [
+      '烽垣星盾可二选一保护英雄或大幅强化防御塔护盾与攻速，战略价值独特',
+      '不灭长明提供全图友方英雄驱散与无敌，是硬吃首领终结技的王牌底牌',
+      '引路风灯大幅加速跨路转线并间歇打断冲锋',
+    ],
+    tradeoff: '个人清线与单体击杀伤害偏低，独守高压一路时依赖防御塔火力配合。',
+    baseStats: {
+      maxHp: 560,
+      maxMana: 400,
+      hpRegen: 5.6,
+      manaRegen: 8.0,
+      attackDamage: 50,
+      abilityPower: 34,
+      armor: 22,
+      magicResist: 26,
+      attackSpeed: 0.82,
+      attackRange: 255,
+      moveSpeed: 186,
+      radius: 18,
+    },
+    growthStats: {
+      maxHp: 54,
+      maxMana: 36,
+      hpRegen: 0.48,
+      manaRegen: 0.68,
+      attackDamage: 3.2,
+      abilityPower: 5.2,
+      armor: 2.8,
+      magicResist: 2.4,
+      attackSpeed: 0.02,
+    },
+    passive: {
+      id: 'lanternkeeper_passive',
+      name: '守望余辉',
+      summary: '施加治疗或护盾时双方获 3 秒「余辉」（回蓝 + 移速），下次普攻附光尘魔伤并令友军对该目标增伤 8%。',
+      detail:
+        '每当施加治疗或护盾时，自身与受助目标获得 3 秒「余辉」（提升法力回复与 +15% 移速）；灯语者下一次普攻附带光尘魔法伤害并标记敌人 4 秒，令所有友军对该目标造成的伤害提高 8%。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'lanternkeeper_q',
+        name: '明灯甘露',
+        targetType: 'point',
+        summary: '抛出明灯照亮区域，治疗范围内友军英雄与小兵（低血目标 +30%）并伤害减速敌军。',
+        detail:
+          '向 380 码内目标点抛出明灯照亮半径 155 码区域，治疗范围内友方英雄与我方小兵（生命值低于 40% 的目标治疗量 +30%），同时对范围内敌军造成魔法伤害并减速 25% 持续 2 秒。',
+        whenToCast:
+          '我方英雄或兵线血量低于 40% 且与敌兵交火扎堆时，同时吃满 +30% 低血治疗与减速伤敌。',
+        whenNotToCast:
+          '友军满血且只是想远程消耗几只满血小兵时不要频繁交 Q 耗空法力。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [55, 62, 70],
+        cooldown: [8.5, 7.5, 6.5],
+        range: 380,
+        radius: 155,
+        duration: [2.0, 2.0, 2.0],
+        damageType: 'magic',
+        baseValues: [85, 130, 185],
+        apRatio: 0.62,
+        upgradeNote: '1/4/9 级强化：同步提升区域治疗与照耀魔伤，缩短冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'lanternkeeper_w',
+        name: '烽垣星盾',
+        targetType: 'ally_or_tower',
+        summary: '为友军英雄或我方防御塔施加 5 秒琥珀护盾；给塔护盾 +35% 且攻速 +20%，给英雄 +25% 移速。',
+        detail:
+          '为 400 码内一名友军英雄或我方防御塔施加持续 5 秒的琥珀护盾。若施放给防御塔，护盾值额外提高 35% 且防御塔攻速提升 20%；若施放给友军英雄，额外赋予 +25% 移速。',
+        whenToCast:
+          '防御塔遭攻城车与首领集火（吃满护盾 +35% 与塔攻速 +20%），或掩护残血主控英雄加速转线时。',
+        whenNotToCast:
+          '波次尾声无集火威胁时不要随手乱套，确保塔或队友被集火瞬间手里有盾。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [60, 68, 76],
+        cooldown: [11, 10, 9],
+        range: 400,
+        duration: [5.0, 5.0, 5.0],
+        baseValues: [135, 205, 290],
+        apRatio: 0.7,
+        upgradeNote: '1/4/9 级强化：提高基础护盾值并缩短冷却时间。',
+      },
+      E: {
+        slot: 'E',
+        id: 'lanternkeeper_e',
+        name: '引路风灯',
+        targetType: 'direction',
+        summary: '铺设 4 秒星灯通道，友军 +30% 移速与 +15% 攻速，敌军减速 30% 并间歇灼光打断冲锋。',
+        detail:
+          '沿指定方向铺设长 440 码、宽 140 码的星灯通道持续 4 秒：通道内友军获得 +30% 移速与 +15% 攻速，敌军被减速 30% 并每秒承受灼光魔法伤害且被打断冲锋。',
+        whenToCast:
+          '跨路支援、帮风翎与星火拉开风筝通道，或敌方高速兵冲塔需要沿路减速打断时。',
+        whenNotToCast:
+          '无人需要转线或拉扯、敌我已原地站桩贴身混战尾声时留作下一轮转线加速。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [65, 75],
+        cooldown: [14, 12],
+        range: 440,
+        width: 140,
+        duration: [4.0, 4.0],
+        damageType: 'magic',
+        baseValues: [75, 130],
+        apRatio: 0.45,
+        upgradeNote: '2/9 级强化：提升通道灼光伤害并缩短冷却时间。',
+      },
+      R: {
+        slot: 'R',
+        id: 'lanternkeeper_r',
+        name: '不灭长明',
+        targetType: 'self',
+        summary: '全体友方英雄获 2.2/2.8 秒无敌并立刻驱散控制，结束时按抵挡伤害比例回血；12 级附近防御塔同步获护盾减伤。',
+        detail:
+          '点亮长明主灯，使全图所有友方英雄立刻驱散控制并获得 2.2/2.8 秒无敌；无敌结束时依据基础值外加期间抵挡伤害的 35% 回复生命。12 级（2 阶）同步为 420 码内我方防御塔施加高额护盾与 3 秒 35% 减伤。',
+        whenToCast:
+          '首领终结技预警落地前、多只黯火自爆体贴脸或残血断潮客反打的 2 秒生死窗口按下。',
+        whenNotToCast:
+          '仅承受常规小兵消耗或无敌结束后无反打与撤退空间时不要提前交掉最长冷却王牌。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [110, 125],
+        cooldown: [56, 48],
+        range: 0,
+        radius: 420,
+        duration: [2.2, 2.8],
+        baseValues: [140, 230],
+        apRatio: 0.65,
+        upgradeNote: '6/12 级强化：延长全队无敌至 2.8 秒并提高结束回血，12 级附近防御塔同步获得高额护盾与短暂减伤。',
+      },
+    },
+    recommendedItems: [
+      'starstep_boots',
+      'beacon_censer',
+      'beacon_horn',
+      'astral_scepter',
+    ],
+  },
+];
+
+export const HERO_LIST: readonly HeroDefinition[] = deepFreeze(HERO_DEFINITIONS);
+
+export const HERO_MAP: Readonly<Record<HeroId, HeroDefinition>> = deepFreeze(
+  HERO_LIST.reduce(
+    (acc, hero) => {
+      acc[hero.id] = hero;
+      return acc;
+    },
+    {} as Record<HeroId, HeroDefinition>,
+  ),
+);
+
+export function getHeroDefinition(id: HeroId): HeroDefinition {
+  if (!Object.prototype.hasOwnProperty.call(HERO_MAP, id)) {
+    throw new Error(`Unknown hero id: ${String(id)}`);
+  }
+  return HERO_MAP[id];
+}
+
+/**
+ * 返回指定技能槽在给定英雄等级时的阶数（未解锁返回 0）。
+ */
+export function getHeroSkillRankAtLevel(slot: SkillSlot, level: number): number {
+  if (!Object.prototype.hasOwnProperty.call(SKILL_RANK_MILESTONES, slot)) {
+    throw new Error(`Unknown skill slot: ${String(slot)}`);
+  }
+  if (!Number.isFinite(level) || level < 1) {
+    return 0;
+  }
+  const effectiveLevel = Math.min(MAX_HERO_LEVEL, Math.floor(level));
+  const milestones = SKILL_RANK_MILESTONES[slot];
+  let rank = 0;
+  for (const unlockAt of milestones) {
+    if (effectiveLevel >= unlockAt) {
+      rank += 1;
+    }
+  }
+  return rank;
+}
+
+/**
+ * 返回指定技能槽在给定英雄等级时对应的技能数组下标（未解锁返回 -1）。
+ */
+export function getSkillRankIndex(slot: SkillSlot, level: number): number {
+  const rank = getHeroSkillRankAtLevel(slot, level);
+  return rank > 0 ? rank - 1 : -1;
+}
