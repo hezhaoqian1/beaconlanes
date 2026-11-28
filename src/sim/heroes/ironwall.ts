@@ -34,13 +34,13 @@ export const IRONWALL_PASSIVE_SHIELD_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ti
 // ── Q「裂垣震步」常量 ───────────────────────────────────────────────
 export const IRONWALL_Q_DASH_DISTANCE = 260;
 export const IRONWALL_Q_HALF_WIDTH = 55;
-export const IRONWALL_Q_END_RADIUS = 95;
+export const IRONWALL_Q_END_RADIUS = 120;
 export const IRONWALL_Q_GATHER_AHEAD = 32;
 export const IRONWALL_Q_PULL_RATIO = 0.65;
 export const IRONWALL_Q_PULL_MAX_DISTANCE = 110;
 export const IRONWALL_Q_REFUND_MIN_HITS = 3;
 export const IRONWALL_Q_REFUND_RATIO = 0.35;
-export const IRONWALL_Q_VFX_RADIUS = 110;
+export const IRONWALL_Q_VFX_RADIUS = 120;
 export const IRONWALL_Q_VFX_TICKS = 18;
 
 // ── W「玄甲壁垒」常量 ───────────────────────────────────────────────
@@ -376,6 +376,7 @@ function tickSealRings(
           amount: ring.pulseDamage,
           damageType: 'physical',
           armorPen: ring.armorPen,
+          sourceKind: 'dot',
         });
       }
     }
@@ -403,6 +404,8 @@ function tickSealRings(
             amount: ring.detonateDamage,
             damageType: 'physical',
             armorPen: ring.armorPen,
+            sourceKind: 'skill',
+            originPos: ring.center,
           });
           if (isUnitAlive(ctx, enemy)) {
             ctx.applyStatus(enemy.id, {
@@ -581,6 +584,8 @@ export function onIronwallDamageTaken(
         amount: shockwaveDamage,
         damageType: 'physical',
         armorPen,
+        sourceKind: 'skill',
+        originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
       });
       shockwaveHitIds.push(enemy.id);
       if (isUnitAlive(ctx, enemy)) {
@@ -692,6 +697,8 @@ export function castIronwallSkill(
             amount: qDamage,
             damageType: 'physical',
             armorPen,
+            sourceKind: 'skill',
+            originPos: startPos,
           });
           hitCount += 1;
 

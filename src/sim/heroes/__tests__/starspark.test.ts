@@ -288,7 +288,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(h.zones.some((z) => z.label === '星弧扩爆' && z.radius === STARSPARK_Q_EXPANDED_RADIUS)).toBe(true);
   });
 
-  it('W 炽焰星轨 lays a 400x120 scorched trail for 4s that pulses 8 times, slows 25%, and ramps 星灼 to 3 stacks without duplicating burn statuses', () => {
+  it('W 炽焰星轨 lays a 400x120 scorched trail for 4s that pulses 9 times, slows 25% without duplicating slow/burn statuses, and ramps 星灼 to 3 stacks', () => {
     const hero = createStarsparkUnit(4, { x: 600, y: 1300 });
     const inTrail = createEnemy(10, { x: 600, y: 1050 }, { hp: 3000, maxHp: 3000 });
     const outside = createEnemy(11, { x: 740, y: 1050 }, { hp: 3000, maxHp: 3000 });
@@ -302,11 +302,13 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     h.stepTicks(STARSPARK_W_PULSE_INTERVAL_TICKS * STARSPARK_W_TOTAL_PULSES, hero, state);
     const hits = h.damageLog.filter((d) => d.targetId === 10);
     expect(hits).toHaveLength(STARSPARK_W_TOTAL_PULSES);
+    expect(hits.every((d) => d.sourceKind === 'dot')).toBe(true);
     expect(h.damageLog.some((d) => d.targetId === 11)).toBe(false);
     const totalDealt = hits.reduce((sum, d) => sum + d.dealt, 0);
     expect(totalDealt).toBeCloseTo(185 + 0.85 * hero.abilityPower, 3);
     expect(state.burnTargets.get(10)?.stacks).toBe(STARSPARK_MAX_BURN_STACKS);
     expect(inTrail.statuses.filter((s) => s.kind === 'burn')).toHaveLength(1);
+    expect(inTrail.statuses.filter((s) => s.kind === 'slow')).toHaveLength(1);
   });
 
   it('E 聚星折跃 pulls minions (resisting boss/beast), refunds 14 (Lv2) / 20 (Lv9) mana per hit capped at 5 enemies', () => {

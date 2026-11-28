@@ -216,8 +216,13 @@ export function getWindplumeStatOptions(
 export function syncWindplumeDynamicStats(
   hero: UnitState,
   state: WindplumeRuntimeState,
+  extraStatOpts?: ComputeHeroStatsOptions,
 ): void {
-  syncHeroUnitStats(hero, getWindplumeStatOptions(state));
+  const wpOpts = getWindplumeStatOptions(state);
+  syncHeroUnitStats(
+    hero,
+    extraStatOpts || wpOpts ? { ...extraStatOpts, ...wpOpts } : undefined,
+  );
 }
 
 function ensureSkillCooldownRecord(hero: UnitState): Record<SkillSlot, number> {
@@ -402,6 +407,7 @@ export function tickWindplume(
   ctx: SimContext,
   hero: UnitState,
   state: WindplumeRuntimeState,
+  extraStatOpts?: ComputeHeroStatsOptions,
 ): void {
   // Persistent battlefield zones always tick down regardless of hero alive state
   tickPersistentZones(ctx, hero, state);
@@ -421,7 +427,7 @@ export function tickWindplume(
     state.eBuffTicks = 0;
     state.lastPos = null;
     if (hadRuntimeBuffs) {
-      syncWindplumeDynamicStats(hero, state);
+      syncWindplumeDynamicStats(hero, state, extraStatOpts);
     }
     return;
   }
@@ -452,8 +458,8 @@ export function tickWindplume(
     state.eBuffTicks -= 1;
   }
 
-  // Sync dynamic attackSpeed / moveSpeed / attackRange
-  syncWindplumeDynamicStats(hero, state);
+  // Sync dynamic attackSpeed / moveSpeed / attackRange (preserving global blood_tide / OOC boots options)
+  syncWindplumeDynamicStats(hero, state, extraStatOpts);
 }
 
 export interface WindplumeBasicAttackOutcome {
@@ -475,6 +481,7 @@ export function onWindplumeBasicAttack(
   target: UnitState,
   state: WindplumeRuntimeState,
   baseArmorPen: number = 0,
+  extraStatOpts?: ComputeHeroStatsOptions,
 ): WindplumeBasicAttackOutcome {
   if (!hero.alive || target.team === hero.team) {
     return {
@@ -494,27 +501,62 @@ export function onWindplumeBasicAttack(
 
   // E「猎风印羽」 bonus % max HP physical damage + anti-air / anti-siege flat armor pen
   let hunterBonusDamage = 0;
-  if (state.eBuffTicks > 0 && target.alive && target.hp > 0) {
+  let activeSpecialArmorPen = 0;
+  if (state.eBuffTicks > 0) {
     const skillE = getHeroDefinition('windplume').skills.E;
     const rankIdx = Math.min(state.eRankIndex, skillE.baseValues.length - 1);
-    const pct = skillE.baseValues[rankIdx] ?? 0.04;
-    let rawBonus = target.maxHp * pct;
-    if (target.kind === 'boss' || target.kind === 'beast') {
-      const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 95;
-      rawBonus = Math.min(rawBonus, cap);
-    }
-    const isSpecialTarget = target.flying || target.minionArchetype === 'siege';
-    const extraPen = isSpecialTarget
-      ? (WINDPLUME_E_SPECIAL_ARMOR_PEN[rankIdx] ?? 18)
-      : 0;
+    activeSpecialArmorPen = WINDPLUME_E_SPECIAL_ARMOR_PEN[rankIdx] ?? 18;
+    if (target.alive && target.hp > 0) {
+      const pct = skillE.baseValues[rankIdx] ?? 0.04;
+      let rawBonus = target.maxHp * pct;
+      if (target.kind === 'boss' || target.kind === 'beast') {
+        const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 95;
+        rawBonus = Math.min(rawBonus, cap);
+      }
+      const isSpecialTarget = target.flying || target.minionArchetype === 'siege';
+      const extraPen = isSpecialTarget ? activeSpecialArmorPen : 0;
 
-    hunterBonusDamage = ctx.applyDamage({
-      sourceId: hero.id,
-      targetId: target.id,
-      amount: rawBonus,
-      damageType: 'physical',
-      armorPen: baseArmorPen + extraPen,
-    });
+      // 补齐普攻本体对飞行/攻城目标吃到的额外护穿差额（避免普攻本体漏吃 E 护穿）
+      if (extraPen > 0 && Number.isFinite(target.armor) && target.armor > 0) {
+        const shred = target.statuses
+          .filter((s) => s.kind === 'armor_shred' && s.remainingTicks > 0)
+          .reduce((acc, s) => acc + s.magnitude, 0);
+        const effWithout = Math.max(0, target.armor - shred - baseArmorPen);
+        const effWith = Math.max(0, target.armor - shred - (baseArmorPen + extraPen));
+        if (effWithout > effWith) {
+          const dr = Math.min(
+            0.8,
+            target.statuses
+              .filter((s) => s.kind === 'damage_reduction' && s.remainingTicks > 0)
+              .reduce((acc, s) => acc + s.magnitude, 0),
+          );
+          const penDelta =
+            hero.attackDamage * (100 / (100 + effWith) - 100 / (100 + effWithout)) * (1 - dr);
+          if (penDelta > 0) {
+            ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: target.id,
+              amount: penDelta,
+              damageType: 'true',
+              sourceKind: 'skill',
+              originPos: { x: hero.pos.x, y: hero.pos.y },
+            });
+          }
+        }
+      }
+
+      if (target.alive && target.hp > 0) {
+        hunterBonusDamage = ctx.applyDamage({
+          sourceId: hero.id,
+          targetId: target.id,
+          amount: rawBonus,
+          damageType: 'physical',
+          armorPen: baseArmorPen + extraPen,
+          sourceKind: 'skill',
+          originPos: { x: hero.pos.x, y: hero.pos.y },
+        });
+      }
+    }
   }
 
   // Every 4th attack triggers「贯风箭」piercing line damage behind & through the shot axis
@@ -551,19 +593,25 @@ export function onWindplumeBasicAttack(
         proj.along <= pierceLength &&
         proj.perp <= enemy.radius + 18
       ) {
+        const enemySpecialPen =
+          activeSpecialArmorPen > 0 && (enemy.flying || enemy.minionArchetype === 'siege')
+            ? activeSpecialArmorPen
+            : 0;
         ctx.applyDamage({
           sourceId: hero.id,
           targetId: enemy.id,
           amount: pierceDamage,
           damageType: 'physical',
-          armorPen: baseArmorPen,
+          armorPen: baseArmorPen + enemySpecialPen,
+          sourceKind: 'skill',
+          originPos: { x: hero.pos.x, y: hero.pos.y },
         });
         piercingHitIds.push(enemy.id);
       }
     }
   }
 
-  syncWindplumeDynamicStats(hero, state);
+  syncWindplumeDynamicStats(hero, state, extraStatOpts);
 
   return {
     windStacks: state.windStacks,
@@ -585,6 +633,7 @@ export function castWindplumeSkill(
   cdr: number,
   armorPen: number,
   targetPos?: Vec2,
+  extraStatOpts?: ComputeHeroStatsOptions,
 ): boolean {
   const check = canCastSkill(hero, slot);
   if (!check.ok) {
@@ -675,7 +724,7 @@ export function castWindplumeSkill(
       if (anyHit) {
         addWindStacks(state, 1, false);
       }
-      syncWindplumeDynamicStats(hero, state);
+      syncWindplumeDynamicStats(hero, state, extraStatOpts);
       return true;
     }
 
@@ -728,6 +777,8 @@ export function castWindplumeSkill(
           amount: cycloneDamage,
           damageType: 'physical',
           armorPen,
+          sourceKind: 'skill',
+          originPos: origin,
         });
         if (!isUnitAlive(ctx, enemy)) {
           continue;
@@ -758,7 +809,7 @@ export function castWindplumeSkill(
       if (nearbyEnemies.length > 0) {
         addWindStacks(state, 1, actualDashDist >= WINDPLUME_KITE_MOVE_THRESHOLD);
       }
-      syncWindplumeDynamicStats(hero, state);
+      syncWindplumeDynamicStats(hero, state, extraStatOpts);
       return true;
     }
 
@@ -782,7 +833,7 @@ export function castWindplumeSkill(
         label: '猎风印羽',
       });
 
-      syncWindplumeDynamicStats(hero, state);
+      syncWindplumeDynamicStats(hero, state, extraStatOpts);
       return true;
     }
 
@@ -874,7 +925,7 @@ export function castWindplumeSkill(
         }
       }
 
-      syncWindplumeDynamicStats(hero, state);
+      syncWindplumeDynamicStats(hero, state, extraStatOpts);
       return true;
     }
   }

@@ -3,17 +3,18 @@ import {
   getContractItemDefinition,
 } from '../../data/contractsAdapter';
 import { getHeroDefinition } from '../../data/heroes';
-import type {
-  DamageSourceKind,
-  DamageType,
-  EntityId,
-  HeroModuleHooks,
-  ItemId,
-  SimCommand,
-  SimContext,
-  SkillSlot,
-  UnitState,
-  Vec2,
+import {
+  SIM_TICK_RATE,
+  type DamageSourceKind,
+  type DamageType,
+  type EntityId,
+  type HeroModuleHooks,
+  type ItemId,
+  type SimCommand,
+  type SimContext,
+  type SkillSlot,
+  type UnitState,
+  type Vec2,
 } from '../contracts';
 import { buyItem, sellItem } from '../items/shop';
 import {
@@ -37,6 +38,18 @@ import {
   type IronwallHudSnapshot,
   type IronwallRuntimeState,
 } from './ironwall';
+import {
+  LANTERNKEEPER_MARK_ALLY_DMG_AMP,
+  castLanternkeeperSkill,
+  createLanternkeeperRuntimeState,
+  isMarkedByLanternkeeper,
+  onLanternkeeperBasicAttack,
+  recordEternalBlockedDamage,
+  snapshotLanternkeeperRuntime,
+  tickLanternkeeper,
+  type LanternkeeperHudSnapshot,
+  type LanternkeeperRuntimeState,
+} from './lanternkeeper';
 import {
   castNightswallowSkill,
   createNightswallowRuntimeState,
@@ -97,6 +110,7 @@ export interface HeroSystem {
   getTidebreakerSnapshot(heroId: EntityId, hero?: UnitState): TidebreakerHudSnapshot;
   getNightswallowSnapshot(heroId: EntityId, currentTick?: number): NightswallowHudSnapshot;
   getStarsparkSnapshot(heroId: EntityId, currentTick?: number): StarsparkHudSnapshot;
+  getLanternkeeperSnapshot(heroId: EntityId, currentTick?: number): LanternkeeperHudSnapshot;
   reset(): void;
 }
 
@@ -110,8 +124,13 @@ export function createHeroSystem(): HeroSystem {
   const tidebreakerStates = new Map<EntityId, TidebreakerRuntimeState>();
   const nightswallowStates = new Map<EntityId, NightswallowRuntimeState>();
   const starsparkStates = new Map<EntityId, StarsparkRuntimeState>();
+  const lanternkeeperStates = new Map<EntityId, LanternkeeperRuntimeState>();
   const syncedHeroLevels = new Map<EntityId, number>();
+  const heroLastCombatTick = new Map<EntityId, number>();
+  const heroLastOocTier = new Map<EntityId, number>();
+  const heroLastBelowHalfHp = new Map<EntityId, boolean>();
   let internalSkillOrProcDepth = 0;
+  let lanternAmpDepth = 0;
 
   function resetAll(): void {
     windplumeStates.clear();
@@ -119,8 +138,13 @@ export function createHeroSystem(): HeroSystem {
     tidebreakerStates.clear();
     nightswallowStates.clear();
     starsparkStates.clear();
+    lanternkeeperStates.clear();
     syncedHeroLevels.clear();
+    heroLastCombatTick.clear();
+    heroLastOocTier.clear();
+    heroLastBelowHalfHp.clear();
     internalSkillOrProcDepth = 0;
+    lanternAmpDepth = 0;
   }
 
   function getOrCreateWindplumeState(heroId: EntityId): WindplumeRuntimeState {
@@ -168,17 +192,83 @@ export function createHeroSystem(): HeroSystem {
     return state;
   }
 
-  function getRuntimeStatOptions(hero: UnitState): ComputeHeroStatsOptions | undefined {
-    if (hero.heroId === 'windplume') {
-      return getWindplumeStatOptions(windplumeStates.get(hero.id));
+  function getOrCreateLanternkeeperState(heroId: EntityId): LanternkeeperRuntimeState {
+    let state = lanternkeeperStates.get(heroId);
+    if (!state) {
+      state = createLanternkeeperRuntimeState();
+      lanternkeeperStates.set(heroId, state);
     }
-    if (hero.heroId === 'tidebreaker') {
-      return getTidebreakerStatOptions(hero);
-    }
-    return undefined;
+    return state;
   }
 
-  function getHeroComputedCombatCaps(hero: UnitState): {
+  function hasAlliedLanternMark(ctx: SimContext, allyTeam: UnitState['team'], targetId: EntityId): boolean {
+    for (const [lkId, lkState] of lanternkeeperStates) {
+      if (!isMarkedByLanternkeeper(lkState, targetId, ctx.world.tick)) {
+        continue;
+      }
+      const lkUnit = ctx.getUnit(lkId);
+      if (!lkUnit || lkUnit.team === allyTeam) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const OUT_OF_COMBAT_GRACE_SECONDS = 2;
+
+  function getBaseReactiveStatOptions(
+    hero: UnitState,
+    currentTick?: number,
+  ): ComputeHeroStatsOptions {
+    const maxHp = Number.isFinite(hero.maxHp) && hero.maxHp > 0 ? hero.maxHp : 1;
+    const hp = Number.isFinite(hero.hp) ? Math.max(0, Math.min(maxHp, hero.hp)) : maxHp;
+    const currentHpRatio = hero.alive ? hp / maxHp : 1;
+    if (typeof currentTick !== 'number' || !Number.isFinite(currentTick)) {
+      return {
+        currentHpRatio,
+        outOfCombat: false,
+        outOfCombatSeconds: 0,
+      };
+    }
+    const lastCombat = heroLastCombatTick.get(hero.id);
+    const rawOocSeconds =
+      lastCombat === undefined ? 10 : Math.max(0, (currentTick - lastCombat) / SIM_TICK_RATE);
+    if (!hero.alive || rawOocSeconds < OUT_OF_COMBAT_GRACE_SECONDS) {
+      return {
+        currentHpRatio,
+        outOfCombat: false,
+        outOfCombatSeconds: 0,
+      };
+    }
+    return {
+      currentHpRatio,
+      outOfCombatSeconds: rawOocSeconds,
+    };
+  }
+
+  function getRuntimeStatOptions(
+    hero: UnitState,
+    currentTick?: number,
+  ): ComputeHeroStatsOptions {
+    let baseOpts: ComputeHeroStatsOptions = getBaseReactiveStatOptions(hero, currentTick);
+    if (hero.heroId === 'windplume') {
+      baseOpts = {
+        ...baseOpts,
+        ...getWindplumeStatOptions(windplumeStates.get(hero.id)),
+      };
+    } else if (hero.heroId === 'tidebreaker') {
+      baseOpts = {
+        ...baseOpts,
+        ...getTidebreakerStatOptions(hero),
+      };
+    }
+    return baseOpts;
+  }
+
+  function getHeroComputedCombatCaps(
+    hero: UnitState,
+    currentTick?: number,
+  ): {
     cdr: number;
     armorPen: number;
     magicPen: number;
@@ -191,7 +281,7 @@ export function createHeroSystem(): HeroSystem {
       def,
       sanitizeHeroLevel(hero.level),
       hero.items ?? [],
-      getRuntimeStatOptions(hero),
+      getRuntimeStatOptions(hero, currentTick),
     );
     return {
       cdr: stats.cdr,
@@ -220,19 +310,21 @@ export function createHeroSystem(): HeroSystem {
       targetPos?: Vec2,
       targetId?: EntityId,
     ): boolean {
+      const nowTick = ctx.world.tick;
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
-        const { cdr, armorPen } = getHeroComputedCombatCaps(hero);
+        const { cdr, armorPen } = getHeroComputedCombatCaps(hero, nowTick);
+        const reactiveOpts = getBaseReactiveStatOptions(hero, nowTick);
         internalSkillOrProcDepth += 1;
         try {
-          return castWindplumeSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+          return castWindplumeSkill(ctx, hero, slot, state, cdr, armorPen, targetPos, reactiveOpts);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
       }
       if (hero.heroId === 'ironwall') {
         const state = getOrCreateIronwallState(hero.id);
-        const { cdr, armorPen } = getHeroComputedCombatCaps(hero);
+        const { cdr, armorPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
         try {
           return castIronwallSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
@@ -242,7 +334,7 @@ export function createHeroSystem(): HeroSystem {
       }
       if (hero.heroId === 'tidebreaker') {
         const state = getOrCreateTidebreakerState(hero.id);
-        const { cdr, armorPen } = getHeroComputedCombatCaps(hero);
+        const { cdr, armorPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
         try {
           return castTidebreakerSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
@@ -252,7 +344,7 @@ export function createHeroSystem(): HeroSystem {
       }
       if (hero.heroId === 'nightswallow') {
         const state = getOrCreateNightswallowState(hero.id);
-        const { cdr, armorPen, magicPen } = getHeroComputedCombatCaps(hero);
+        const { cdr, armorPen, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
         try {
           return castNightswallowSkill(
@@ -272,10 +364,29 @@ export function createHeroSystem(): HeroSystem {
       }
       if (hero.heroId === 'starspark') {
         const state = getOrCreateStarsparkState(hero.id);
-        const { cdr, magicPen } = getHeroComputedCombatCaps(hero);
+        const { cdr, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
         internalSkillOrProcDepth += 1;
         try {
           return castStarsparkSkill(ctx, hero, slot, state, cdr, magicPen, targetPos);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
+      if (hero.heroId === 'lanternkeeper') {
+        const state = getOrCreateLanternkeeperState(hero.id);
+        const { cdr, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
+        internalSkillOrProcDepth += 1;
+        try {
+          return castLanternkeeperSkill(
+            ctx,
+            hero,
+            slot,
+            state,
+            cdr,
+            magicPen,
+            targetPos,
+            targetId,
+          );
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -284,16 +395,51 @@ export function createHeroSystem(): HeroSystem {
     },
 
     onHeroTick(ctx: SimContext, hero: UnitState): SimCommand[] | void {
+      const nowTick = ctx.world.tick;
+      const runtimeOpts = isCanonicalHeroId(hero.heroId)
+        ? getRuntimeStatOptions(hero, nowTick)
+        : undefined;
       if (isCanonicalHeroId(hero.heroId)) {
         const curLevel = sanitizeHeroLevel(hero.level);
-        if (syncedHeroLevels.get(hero.id) !== curLevel) {
-          syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
+        const lastCombat = heroLastCombatTick.get(hero.id);
+        const oocSeconds =
+          lastCombat === undefined ? 10 : Math.max(0, (nowTick - lastCombat) / SIM_TICK_RATE);
+        const oocTier =
+          !hero.alive || oocSeconds < OUT_OF_COMBAT_GRACE_SECONDS
+            ? 0
+            : oocSeconds >= 3
+              ? 2
+              : 1;
+        const isBelowHalf =
+          hero.alive && hero.maxHp > 0 && hero.hp / hero.maxHp < 0.5;
+        const hasReactiveItem = Boolean(
+          hero.items &&
+            hero.items.some(
+              (id) =>
+                id === 'crimson_cleaver' ||
+                id === 'strider_greaves' ||
+                id === 'starstep_boots' ||
+                id === 'steadfast_treads',
+            ),
+        );
+        const needsSync =
+          syncedHeroLevels.get(hero.id) !== curLevel ||
+          (hasReactiveItem &&
+            (heroLastOocTier.get(hero.id) !== oocTier ||
+              heroLastBelowHalfHp.get(hero.id) !== isBelowHalf));
+        if (needsSync) {
+          syncHeroUnitStats(hero, runtimeOpts);
           syncedHeroLevels.set(hero.id, curLevel);
+          heroLastOocTier.set(hero.id, oocTier);
+          heroLastBelowHalfHp.set(hero.id, isBelowHalf);
         }
       }
+      const baseReactiveOpts = isCanonicalHeroId(hero.heroId)
+        ? getBaseReactiveStatOptions(hero, nowTick)
+        : undefined;
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
-        tickWindplume(ctx, hero, state);
+        tickWindplume(ctx, hero, state, baseReactiveOpts);
       } else if (hero.heroId === 'ironwall') {
         const state = getOrCreateIronwallState(hero.id);
         internalSkillOrProcDepth += 1;
@@ -306,7 +452,7 @@ export function createHeroSystem(): HeroSystem {
         const state = getOrCreateTidebreakerState(hero.id);
         internalSkillOrProcDepth += 1;
         try {
-          tickTidebreaker(ctx, hero, state);
+          tickTidebreaker(ctx, hero, state, baseReactiveOpts);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -318,6 +464,14 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           tickStarspark(ctx, hero, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (hero.heroId === 'lanternkeeper') {
+        const state = getOrCreateLanternkeeperState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          tickLanternkeeper(ctx, hero, state);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -336,8 +490,40 @@ export function createHeroSystem(): HeroSystem {
       damageType: DamageType,
       sourceKind?: DamageSourceKind,
     ): void {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return;
+      }
+      heroLastCombatTick.set(hero.id, ctx.world.tick);
+
+      // Team-wide +8% damage amplification on enemies carrying Lanternkeeper's「守望余辉」mark.
+      // Because `amount` is already post-mitigation `totalDealt`, emit the 8% amp as true damage
+      // so it is never double-mitigated by target MR or Shield-minion front reduction!
+      const targetAlreadyLanternMarked =
+        lanternAmpDepth === 0 &&
+        target.team !== hero.team &&
+        target.alive &&
+        target.hp > 0 &&
+        hasAlliedLanternMark(ctx, hero.team, target.id);
+      if (targetAlreadyLanternMarked) {
+        lanternAmpDepth += 1;
+        internalSkillOrProcDepth += 1;
+        try {
+          ctx.applyDamage({
+            sourceId: hero.id,
+            targetId: target.id,
+            amount: amount * LANTERNKEEPER_MARK_ALLY_DMG_AMP,
+            damageType: 'true',
+            sourceKind: 'other',
+            originPos: { x: hero.pos.x, y: hero.pos.y },
+          });
+        } finally {
+          internalSkillOrProcDepth -= 1;
+          lanternAmpDepth -= 1;
+        }
+      }
+
       // Ignore re-entrant damage originating from hero skills or on-hit procs
-      if (internalSkillOrProcDepth > 0 || !Number.isFinite(amount) || amount <= 0) {
+      if (internalSkillOrProcDepth > 0) {
         return;
       }
       const isBasicAttack = sourceKind === undefined || sourceKind === 'basic_attack';
@@ -348,10 +534,11 @@ export function createHeroSystem(): HeroSystem {
         target.team !== hero.team
       ) {
         const state = getOrCreateWindplumeState(hero.id);
-        const { armorPen } = getHeroComputedCombatCaps(hero);
+        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
-          onWindplumeBasicAttack(ctx, hero, target, state, armorPen);
+          onWindplumeBasicAttack(ctx, hero, target, state, armorPen, reactiveOpts);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -362,7 +549,7 @@ export function createHeroSystem(): HeroSystem {
         target.team !== hero.team
       ) {
         const state = getOrCreateTidebreakerState(hero.id);
-        const { armorPen } = getHeroComputedCombatCaps(hero);
+        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
           onTidebreakerBasicAttack(ctx, hero, target, state, armorPen);
@@ -376,11 +563,27 @@ export function createHeroSystem(): HeroSystem {
         target.team !== hero.team
       ) {
         const state = getOrCreateNightswallowState(hero.id);
-        const { magicPen } = getHeroComputedCombatCaps(hero);
+        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
           onNightswallowBasicAttack(ctx, hero, target, state, magicPen);
         } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (
+        isBasicAttack &&
+        hero.heroId === 'lanternkeeper' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateLanternkeeperState(hero.id);
+        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        lanternAmpDepth += 1;
+        try {
+          onLanternkeeperBasicAttack(ctx, hero, target, state, magicPen);
+        } finally {
+          lanternAmpDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
       }
@@ -395,9 +598,20 @@ export function createHeroSystem(): HeroSystem {
       if (!Number.isFinite(amount) || amount <= 0) {
         return;
       }
+      heroLastCombatTick.set(hero.id, ctx.world.tick);
+
+      // Record blocked damage for any active Lanternkeeper R「不灭长明」invulnerability on this ally hero,
+      // and return early so invulnerable heroes do not double-dip on rock stacks or stance damage storage.
+      if (hero.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+        for (const lkState of lanternkeeperStates.values()) {
+          recordEternalBlockedDamage(lkState, hero.id, amount);
+        }
+        return;
+      }
+
       if (hero.heroId === 'ironwall') {
         const state = getOrCreateIronwallState(hero.id);
-        const { armorPen } = getHeroComputedCombatCaps(hero);
+        const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
           onIronwallDamageTaken(ctx, hero, source, amount, state, armorPen);
@@ -434,7 +648,7 @@ export function createHeroSystem(): HeroSystem {
         }
       }
       if (isCanonicalHeroId(hero.heroId)) {
-        syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
+        syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
         syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
       }
     },
@@ -459,7 +673,9 @@ export function createHeroSystem(): HeroSystem {
         ctx.addGold(-res.netCost, `buy_item:${itemId}`);
       }
       hero.items = [...res.economy.inventory];
-      syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
+      syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
+      heroLastOocTier.delete(hero.id);
+      heroLastBelowHalfHp.delete(hero.id);
       return true;
     },
 
@@ -483,7 +699,9 @@ export function createHeroSystem(): HeroSystem {
         ctx.addGold(res.refund, `sell_item:${res.soldItemId ?? slotIndex}`);
       }
       hero.items = [...res.economy.inventory];
-      syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
+      syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
+      heroLastOocTier.delete(hero.id);
+      heroLastBelowHalfHp.delete(hero.id);
       return true;
     },
   };
@@ -496,17 +714,18 @@ export function createHeroSystem(): HeroSystem {
         return undefined;
       }
       const state = getOrCreateWindplumeState(hero.id);
-      const { armorPen } = getHeroComputedCombatCaps(hero);
+      const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+      const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
       internalSkillOrProcDepth += 1;
       try {
-        return onWindplumeBasicAttack(ctx, hero, target, state, armorPen);
+        return onWindplumeBasicAttack(ctx, hero, target, state, armorPen, reactiveOpts);
       } finally {
         internalSkillOrProcDepth -= 1;
       }
     },
 
     grantXp(hero, xpAmount, ctx) {
-      const result = grantHeroXp(hero, xpAmount, ctx, getRuntimeStatOptions(hero));
+      const result = grantHeroXp(hero, xpAmount, ctx, getRuntimeStatOptions(hero, ctx?.world.tick));
       if (result.leveledUp && isCanonicalHeroId(hero.heroId)) {
         syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
       }
@@ -531,6 +750,10 @@ export function createHeroSystem(): HeroSystem {
 
     getStarsparkSnapshot(heroId, currentTick) {
       return snapshotStarsparkRuntime(starsparkStates.get(heroId), currentTick);
+    },
+
+    getLanternkeeperSnapshot(heroId, currentTick) {
+      return snapshotLanternkeeperRuntime(heroId, lanternkeeperStates.get(heroId), currentTick);
     },
 
     reset() {

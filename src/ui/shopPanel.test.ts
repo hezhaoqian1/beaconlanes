@@ -15,6 +15,7 @@ import {
   SHOP_FILTERS,
   buildShopPanelViewModel,
   escapeHtml,
+  isItemPassiveImplemented,
   renderItemIconSvg,
   sanitizeHexColor,
   type ShopFilter,
@@ -613,5 +614,20 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(hero3.items).toEqual([]);
     expect(hero3.attackDamage).toBeCloseTo(baseAd, 5);
     expect(hero3.attackSpeed).toBeCloseTo(baseAs, 5);
+  });
+
+  it('truthfully flags the 5 live item passives vs upcoming passives', () => {
+    for (const liveId of [
+      'astral_amplify',
+      'blood_tide',
+      'rapid_march',
+      'star_stride',
+      'steady_march',
+    ]) {
+      expect(isItemPassiveImplemented(liveId)).toBe(true);
+    }
+    expect(isItemPassiveImplemented('siege_breaker')).toBe(false);
+    expect(isItemPassiveImplemented('bulwark_aura')).toBe(false);
+    expect(isItemPassiveImplemented(undefined)).toBe(false);
   });
 });

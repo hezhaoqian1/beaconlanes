@@ -227,12 +227,72 @@ describe('SkillBar view model & procedural SVG icons', () => {
     expect(tbVm.slots[0]?.activeBuffSeconds).toBeCloseTo(2.4, 4);
     expect(tbVm.slots[1]?.activeBuffSeconds).toBeCloseTo(1.2, 4);
 
-    // Ironwall & Tidebreaker each have 5 distinct non-default procedural SVG skill glyphs
+    // All 6 heroes each have 5 distinct non-default procedural SVG skill glyphs
     const slots: readonly (SkillSlot | 'P')[] = ['P', 'Q', 'W', 'E', 'R'];
-    for (const heroId of ['ironwall', 'tidebreaker'] as const) {
-      const svgs = new Set(slots.map((s) => renderSkillGlyphSvg(heroId, s, '#C89B54')));
+    for (const hero of HERO_LIST) {
+      const svgs = new Set(slots.map((s) => renderSkillGlyphSvg(hero.id, s, hero.signatureColor)));
       expect(svgs.size).toBe(5);
     }
+
+    // Nightswallow, Starspark, and Lanternkeeper HUD snapshots bind cleanly to activeBuffSeconds
+    const nsVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'nightswallow', level: 6 }),
+      {
+        nightswallow: {
+          featherReady: true,
+          outOfCombatProgressRatio: 1,
+          activeMarkedCount: 1,
+          wBuffRemainingSeconds: 2.1,
+          eVeilRemainingSeconds: 1.3,
+          rEscapeRemainingSeconds: 2.0,
+          lastQDoubleHits: 2,
+          lastESilenceCount: 1,
+          wResetCount: 2,
+        },
+      },
+    )!;
+    expect(nsVm.nightswallow?.wResetCount).toBe(2);
+    expect(nsVm.slots[1]?.activeBuffSeconds).toBeCloseTo(2.1, 4);
+    expect(nsVm.slots[2]?.activeBuffSeconds).toBeCloseTo(1.3, 4);
+    expect(nsVm.slots[3]?.activeBuffSeconds).toBeCloseTo(2.0, 4);
+
+    const ssVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'starspark', level: 6 }),
+      {
+        starspark: {
+          burningEnemyCount: 3,
+          maxStackEnemyCount: 1,
+          pendingOrbCount: 0,
+          activeTrailCount: 1,
+          pendingMeteorCount: 1,
+          activeCraterCount: 0,
+          chainDetonationCount: 2,
+          lastQExpanded: true,
+          lastEManaRestored: 70,
+        },
+      },
+    )!;
+    expect(ssVm.starspark?.maxStackEnemyCount).toBe(1);
+    expect(ssVm.slots[1]?.activeBuffSeconds).toBeGreaterThan(0);
+    expect(ssVm.slots[3]?.activeBuffSeconds).toBeGreaterThan(0);
+
+    const lkVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'lanternkeeper', level: 6 }),
+      {
+        lanternkeeper: {
+          afterglowAttackReady: true,
+          afterglowActive: true,
+          markedEnemyCount: 1,
+          activePathCount: 1,
+          eternalInvulnActiveCount: 3,
+          lastWTargetKind: 'tower',
+          lastRCleanseCount: 2,
+        },
+      },
+    )!;
+    expect(lkVm.lanternkeeper?.eternalInvulnActiveCount).toBe(3);
+    expect(lkVm.slots[2]?.activeBuffSeconds).toBeGreaterThan(0);
+    expect(lkVm.slots[3]?.activeBuffSeconds).toBeGreaterThan(0);
 
     // CDR above 40% cap clamps strictly at 40% (8s * 0.6 = 4.8s), and q2Ready with 0s left still highlights Q
     const cappedVm = buildSkillBarViewModel(

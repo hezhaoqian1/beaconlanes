@@ -484,14 +484,23 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const sysLv2 = createHeroSystem();
     expect(sysLv2.hooks.onHeroSkillCast?.(harnessLv2.ctx, heroLv2, 'E')).toBe(true);
     sysLv2.onHeroBasicAttack(harnessLv2.ctx, heroLv2, flyingLv2);
-    expect(harnessLv2.damageRequests.find((r) => r.targetId === flyingLv2.id)?.amount).toBeCloseTo(40, 4);
-    expect(harnessLv2.damageRequests.find((r) => r.targetId === flyingLv2.id)?.armorPen).toBe(
-      WINDPLUME_E_SPECIAL_ARMOR_PEN[0],
+    const flyingLv2Phys = harnessLv2.damageRequests.find(
+      (r) => r.targetId === flyingLv2.id && r.damageType === 'physical',
     );
+    const flyingLv2PenComp = harnessLv2.damageRequests.find(
+      (r) => r.targetId === flyingLv2.id && r.damageType === 'true',
+    );
+    expect(flyingLv2Phys?.amount).toBeCloseTo(40, 4);
+    expect(flyingLv2Phys?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[0]);
+    // P1-2: basic-attack body also receives exact +18 flat armor pen compensation against flying targets
+    const expectedPenCompLv2 =
+      heroLv2.attackDamage * (100 / (100 + (30 - WINDPLUME_E_SPECIAL_ARMOR_PEN[0]!)) - 100 / (100 + 30));
+    expect(flyingLv2PenComp?.amount).toBeCloseTo(expectedPenCompLv2, 4);
     sysLv2.onHeroBasicAttack(harnessLv2.ctx, heroLv2, bossLv2);
-    expect(harnessLv2.damageRequests.find((r) => r.targetId === bossLv2.id)?.amount).toBe(
-      WINDPLUME_E_BOSS_DAMAGE_CAPS[0],
-    );
+    expect(
+      harnessLv2.damageRequests.find((r) => r.targetId === bossLv2.id && r.damageType === 'physical')
+        ?.amount,
+    ).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[0]);
 
     // Rank 2 (Lv9): 6.5% max HP, boss cap 145, +28 flat armor pen vs flying/siege
     const hero = makeWindplumeHero(1, { x: 600, y: 1200 }, 9);
@@ -521,18 +530,36 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(sys.getWindplumeSnapshot(hero.id).eBuffRemainingSeconds).toBeCloseTo(6, 1);
 
     sys.onHeroBasicAttack(harness.ctx, hero, flying);
-    const flyingReq = harness.damageRequests.find((r) => r.targetId === flying.id);
+    const flyingReq = harness.damageRequests.find(
+      (r) => r.targetId === flying.id && r.damageType === 'physical',
+    );
     expect(flyingReq?.amount).toBeCloseTo(65, 4);
     expect(flyingReq?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
+    expect(
+      harness.damageRequests.some((r) => r.targetId === flying.id && r.damageType === 'true' && r.amount > 0),
+    ).toBe(true);
 
     sys.onHeroBasicAttack(harness.ctx, hero, siege);
-    const siegeReq = harness.damageRequests.find((r) => r.targetId === siege.id);
+    const siegeReq = harness.damageRequests.find(
+      (r) => r.targetId === siege.id && r.damageType === 'physical',
+    );
     expect(siegeReq?.amount).toBeCloseTo(65, 4);
     expect(siegeReq?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
+    expect(
+      harness.damageRequests.some((r) => r.targetId === siege.id && r.damageType === 'true' && r.amount > 0),
+    ).toBe(true);
 
     sys.onHeroBasicAttack(harness.ctx, hero, boss);
-    const bossReq = harness.damageRequests.find((r) => r.targetId === boss.id);
+    const bossReq = harness.damageRequests.find(
+      (r) => r.targetId === boss.id && r.damageType === 'physical',
+    );
     expect(bossReq?.amount).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[1]);
+    // 4th shot piercing line against siege also carries E special armor pen (+28)
+    sys.onHeroBasicAttack(harness.ctx, hero, siege);
+    const pierceSiegeReqs = harness.damageRequests.filter(
+      (r) => r.targetId === siege.id && r.damageType === 'physical',
+    );
+    expect(pierceSiegeReqs.every((r) => r.armorPen === WINDPLUME_E_SPECIAL_ARMOR_PEN[1])).toBe(true);
   });
 
   it('R piercing lance deals +20% bonus vs flying or >450px targets and grants immediate Lv12 ally tailwind haste', () => {

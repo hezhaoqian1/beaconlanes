@@ -21,6 +21,7 @@ import {
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
   NIGHTSWALLOW_R_LV12_STUN_TICKS,
   castNightswallowSkill,
+  computeNightswallowRExecuteThreshold,
   createNightswallowRuntimeState,
   onNightswallowBasicAttack,
   onNightswallowDamageTaken,
@@ -382,8 +383,18 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     // Escape sprint + marked W reset
     expect(hero.statuses.some((s) => s.kind === 'haste' && s.magnitude === 0.4)).toBe(true);
     expect(hero.skillCooldownTicks!.W).toBe(0);
-    // With clamped mock applyDamage, nearby MUST STILL take true overkill splash!
+    // With clamped mock applyDamage, nearby MUST STILL take true overkill splash without double-armor!
     expect(nearby.hp).toBeLessThan(700);
+    const splashReq = h.damageLog.find((d) => d.targetId === nearby.id);
+    expect(splashReq?.damageType).toBe('true');
+
+    // Armored neighbor takes identical true-damage overkill splash (zero double armor reduction)
+    const heroArmoredSplash = createHeroUnit(12, { x: 600, y: 1100 });
+    const pri2 = createEnemy(40, { x: 600, y: 850 }, { hp: 520, maxHp: 1200, armor: 0, magicResist: 0 });
+    const tankNeighbor = createEnemy(41, { x: 680, y: 850 }, { hp: 700, maxHp: 700, armor: 150 });
+    const hArm = createHarness([heroArmoredSplash, pri2, tankNeighbor]);
+    castNightswallowSkill(hArm.ctx, heroArmoredSplash, 'R', createNightswallowRuntimeState(), 0, 0, 0, pri2.pos, pri2.id);
+    expect(700 - tankNeighbor.hp).toBeCloseTo(700 - nearby.hp, 3);
 
     // Also verify Strike 1 lethal kill produces non-zero overkill splash (not swallowed by clamped applyDamage)
     const heroS1 = createHeroUnit(12, { x: 600, y: 1100 });
@@ -468,5 +479,50 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     expect(hero.skillCooldownTicks!.W).toBe(0);
     expect(hero.mana).toBe(150 + NIGHTSWALLOW_MARK_KILL_MANA_RESTORE);
     expect(sys.getNightswallowSnapshot(hero.id, 500).wResetCount).toBe(2);
+  });
+
+  it('computeNightswallowRExecuteThreshold exposes explicit behind-target blinkDest and predictable lethal execute line', () => {
+    const hero = createHeroUnit(6, { x: 600, y: 1150 });
+    // Enemy facing south (+PI/2) -> behind target is strictly north (y < target.pos.y)
+    const target = createEnemy(10, { x: 600, y: 900 }, { hp: 800, maxHp: 800, armor: 30, magicResist: 25, facing: Math.PI / 2 });
+    const fullPreview = computeNightswallowRExecuteThreshold(hero, target, 0, 0, true);
+    expect(fullPreview.blinkDest.x).toBeCloseTo(600, 3);
+    expect(fullPreview.blinkDest.y).toBeCloseTo(900 - (target.radius + hero.radius + 8), 3);
+    expect(fullPreview.executeHpThreshold).toBeGreaterThan(250);
+    expect(fullPreview.executeHpThreshold).toBeLessThan(800);
+    expect(fullPreview.canExecute).toBe(false);
+
+    // Dropping HP just below executeHpThreshold flips canExecute to true, and actual R kills target!
+    target.hp = Math.floor(fullPreview.executeHpThreshold - 5);
+    const lethalPreview = computeNightswallowRExecuteThreshold(hero, target, 0, 0, true);
+    expect(lethalPreview.canExecute).toBe(true);
+    const h = createHarness([hero, target]);
+    expect(castNightswallowSkill(h.ctx, hero, 'R', createNightswallowRuntimeState(), 0, 0, 0, target.pos, target.id)).toBe(true);
+    expect(target.alive).toBe(false);
+    expect(hero.pos.y).toBeCloseTo(lethalPreview.blinkDest.y, 1);
+
+    // Shielded targets (both partial shield < preS3Dmg and heavy shield > preS3Dmg) strictly match canExecute === (hp <= executeHpThreshold)
+    const partialShielded = createEnemy(11, { x: 600, y: 900 }, { hp: Math.floor(fullPreview.executeHpThreshold - 5), maxHp: 800, shield: 150, armor: 30, magicResist: 25 });
+    const partialShieldPreview = computeNightswallowRExecuteThreshold(hero, partialShielded, 0, 0, true);
+    expect(partialShieldPreview.canExecute).toBe(false);
+    expect(partialShielded.hp).toBeGreaterThan(partialShieldPreview.executeHpThreshold);
+    partialShielded.hp = Math.floor(partialShieldPreview.executeHpThreshold - 1);
+    expect(computeNightswallowRExecuteThreshold(hero, partialShielded, 0, 0, true).canExecute).toBe(true);
+
+    const heavyShielded = createEnemy(13, { x: 600, y: 900 }, { hp: 300, maxHp: 800, shield: 450, armor: 30, magicResist: 25 });
+    const heavyShieldPreview = computeNightswallowRExecuteThreshold(hero, heavyShielded, 0, 0, true);
+    expect(heavyShieldPreview.canExecute).toBe(false);
+    expect(heavyShielded.hp).toBeGreaterThan(heavyShieldPreview.executeHpThreshold);
+    heavyShielded.hp = Math.floor(heavyShieldPreview.executeHpThreshold - 1);
+    expect(computeNightswallowRExecuteThreshold(hero, heavyShielded, 0, 0, true).canExecute).toBe(true);
+
+    const rootedHero = createHeroUnit(6, { x: 600, y: 940 });
+    rootedHero.statuses.push({ id: 'rt', kind: 'root', sourceId: 99, remainingTicks: 60, magnitude: 1 });
+    const frontShieldMinion = createEnemy(12, { x: 600, y: 900 }, { minionArchetype: 'shield', facing: Math.PI / 2, hp: 600, maxHp: 600, armor: 20 });
+    const unrootedPreview = computeNightswallowRExecuteThreshold(hero, frontShieldMinion, 0, 0, true);
+    const rootedPreview = computeNightswallowRExecuteThreshold(rootedHero, frontShieldMinion, 0, 0, true);
+    // Rooted hero stays at hero.pos (in front of shield minion -> takes 45% front shield mitigation)
+    expect(rootedPreview.blinkDest).toEqual(rootedHero.pos);
+    expect(rootedPreview.totalExpectedDamage).toBeLessThan(unrootedPreview.totalExpectedDamage * 0.7);
   });
 });

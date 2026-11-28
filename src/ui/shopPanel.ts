@@ -71,6 +71,19 @@ const SAFE_HEX_COLOR_RE =
   /^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
 const DEFAULT_ACCENT_COLOR = '#d8a24a';
 
+/** 当前已在 stats.ts / hooks.ts 中实装触发的成品装备被动 ID（其余成品属性已生效，特殊被动在后续批次接入） */
+export const IMPLEMENTED_ITEM_PASSIVE_IDS: ReadonlySet<string> = new Set([
+  'astral_amplify',
+  'blood_tide',
+  'rapid_march',
+  'star_stride',
+  'steady_march',
+]);
+
+export function isItemPassiveImplemented(passiveId?: string): boolean {
+  return typeof passiveId === 'string' && IMPLEMENTED_ITEM_PASSIVE_IDS.has(passiveId);
+}
+
 export interface ShopPanelInput {
   readonly heroId?: HeroId | (string & {}) | null;
   readonly gold: number;
@@ -1209,10 +1222,15 @@ function renderDetailPaneHtml(vm: ShopPanelViewModel): string {
     .map((label) => `<span class="bl-shop-stat-chip">${escapeHtml(label)}</span>`)
     .join('');
 
+  const passiveLive = isItemPassiveImplemented(item.passiveId);
+  const passiveStatusTag = passiveLive
+    ? '<span class="bl-shop-passive-status bl-shop-passive-status--live">实战生效</span>'
+    : '<span class="bl-shop-passive-status bl-shop-passive-status--planned">属性生效 · 特效待实装</span>';
   const passiveHtml =
     item.passiveName && item.passiveDesc
       ? `<div class="bl-shop-passive-box">
           <span class="bl-shop-passive-title">【${escapeHtml(item.passiveName)}】</span>
+          ${passiveStatusTag}
           <span>${escapeHtml(item.passiveDesc)}</span>
         </div>`
       : '';

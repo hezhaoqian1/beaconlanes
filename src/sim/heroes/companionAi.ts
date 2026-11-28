@@ -15,6 +15,12 @@ import { isCanonicalHeroId, sanitizeHeroLevel } from './leveling';
 
 // ── 随从 AI 确定性行为常量 ────────────────────────────────────────────
 const VISION_RADIUS = 460;
+const BEACON_EMERGENCY_RADIUS = 360;
+const THREE_LANE_TOWER_ENGAGE_AHEAD = 30; // 三路外塔正常守线：迎击外塔前 30px 以内进犯敌兵（保持第 1 波真实外塔压力）
+const THREE_LANE_TOWER_ANCHOR_OFFSET = 35; // 三路模式锚定在外塔前 35px（避免提前截停第 1 波兵线）
+const THREE_LANE_SELF_DEFENSE_RADIUS = 70;
+const THREE_LANE_STALLED_MIN_Y = 260; // 高于敌方裂隙禁区 (y=250)，用于前压清剿滞留的攻城/远程残兵
+const THREE_LANE_STALLED_MAX_VEL_Y = 35; // 敌兵向南推进速度低于 35px/s 视为滞留交战残兵
 const RETREAT_HP_RATIO = 0.28;
 const TOWER_ANCHOR_OFFSET = 90;
 const BEACON_ANCHOR_OFFSET = 130;
@@ -100,7 +106,6 @@ function isDashBlockedByRoot(hero: UnitState, slot: SkillSlot): boolean {
   return (
     (hero.heroId === 'ironwall' && slot === 'Q') ||
     (hero.heroId === 'windplume' && slot === 'W') ||
-    (hero.heroId === 'tidebreaker' && slot === 'Q') ||
     (hero.heroId === 'nightswallow' && slot === 'W')
   );
 }
@@ -252,7 +257,9 @@ function computeDefenseAnchor(
   }
 
   const baseUnit = frontTower ?? beacon;
-  const offset = frontTower ? TOWER_ANCHOR_OFFSET : BEACON_ANCHOR_OFFSET;
+  const towerOffset =
+    world.activeLanes.length > 1 ? THREE_LANE_TOWER_ANCHOR_OFFSET : TOWER_ANCHOR_OFFSET;
+  const offset = frontTower ? towerOffset : BEACON_ANCHOR_OFFSET;
 
   if (!baseUnit) {
     if (waypoints.length > 0) {
@@ -730,6 +737,360 @@ function findSupportAllyOrTowerTarget(
   return best;
 }
 
+function findBestClusterCenter(
+  heroPos: Vec2,
+  enemies: readonly UnitState[],
+  castRange: number,
+  clusterRadius: number,
+): { center: Vec2; count: number } | null {
+  let bestCount = 0;
+  let bestDist = Infinity;
+  let bestId = Infinity;
+  let bestCenter: Vec2 | null = null;
+
+  for (let i = 0; i < enemies.length; i += 1) {
+    const anchor = enemies[i]!;
+    const d = dist(heroPos, anchor.pos);
+    if (d > castRange) continue;
+    let count = 0;
+    let sumX = 0;
+    let sumY = 0;
+    for (let j = 0; j < enemies.length; j += 1) {
+      const other = enemies[j]!;
+      if (dist(anchor.pos, other.pos) <= clusterRadius) {
+        count += 1;
+        sumX += other.pos.x;
+        sumY += other.pos.y;
+      }
+    }
+    if (
+      count > bestCount ||
+      (count === bestCount && (d < bestDist || (d === bestDist && anchor.id < bestId)))
+    ) {
+      bestCount = count;
+      bestDist = d;
+      bestId = anchor.id;
+      bestCenter = { x: sumX / count, y: sumY / count };
+    }
+  }
+  return bestCenter ? { center: bestCenter, count: bestCount } : null;
+}
+
+/**
+ * 星火术士随从克制放招：严格遵守 heroes.ts 何时施放/何时留手规则，
+ * 不对 1~2 只散兵挥霍 E/W/Q 耗空法力或前期直接秒空整波，聚焦 >=3 敌聚团或攻塔/精英威胁。
+ */
+function decideStarsparkSkill(
+  hero: UnitState,
+  nearbyEnemies: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+): SimCommand | null {
+  const towerThreat = nearbyEnemies.some(
+    (e) => isThreateningStructure(e, allyStructures) || isEliteOrBoss(e),
+  );
+
+  // 1. R 陨星天坠：>= 4 敌聚集或精英/首领攻塔时投放（保留 20% 法力底线）
+  if (getReadySkill(hero, 'R', GENERIC_MANA_RESERVE_RATIO)) {
+    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
+    if (cluster && (cluster.count >= 4 || (cluster.count >= 2 && towerThreat))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+    }
+  }
+
+  // 2. E 聚星折跃：至少聚中 >= 3 名敌人回蓝续航（绝不拉 1~2 敌亏蓝）
+  if (getReadySkill(hero, 'E', 0.25)) {
+    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 360, 165);
+    if (cluster && cluster.count >= 3) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: cluster.center };
+    }
+  }
+
+  // 3. W 炽焰星轨：>= 3 敌压塔或攻塔纵队时沿路铺焦土
+  if (getReadySkill(hero, 'W', 0.3)) {
+    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
+    if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: cluster.center };
+    }
+  }
+
+  // 4. Q 星弧爆裂：>= 3 敌聚团或敌军贴塔/精英威胁时投放（留蓝不砸单兵）
+  if (getReadySkill(hero, 'Q', 0.35)) {
+    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 130);
+    if (cluster && (cluster.count >= 3 || (cluster.count >= 2 && towerThreat))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: cluster.center };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 灯语者随从技能决策：优先护塔/救残血队友与低血小兵兵线，关键时刻开 R 不灭长明。
+ */
+function decideLanternkeeperSkill(
+  hero: UnitState,
+  world: SimWorldView,
+  nearbyEnemies: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+): SimCommand | null {
+  // 1. R 不灭长明：全图任意存活友方英雄血量 < 35% 时立即急救（不要求灯语者本路有近敌）
+  if (getReadySkill(hero, 'R')) {
+    const criticalAllyHero = world.units.some(
+      (u) =>
+        u.alive &&
+        u.team === hero.team &&
+        u.kind === 'hero' &&
+        u.hp / Math.max(1, u.maxHp) < 0.35,
+    );
+    if (criticalAllyHero) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'R' };
+    }
+  }
+
+  // 2. W 烽垣星盾：优先套给受威胁/掉血防御塔或 < 80% 血的友方英雄
+  if (getReadySkill(hero, 'W', 0.2)) {
+    const shieldTarget = findSupportAllyOrTowerTarget(hero, world, 400);
+    if (
+      shieldTarget &&
+      (shieldTarget.hp < shieldTarget.maxHp * 0.85 ||
+        (shieldTarget.kind === 'tower' &&
+          nearbyEnemies.some((e) => isThreateningStructure(e, [shieldTarget]))))
+    ) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'W',
+        targetId: shieldTarget.id,
+        targetPos: { x: shieldTarget.pos.x, y: shieldTarget.pos.y },
+      };
+    }
+  }
+
+  // 3. Q 明灯甘露：380 码内有 <70% 血友方英雄、或 >=2 只 <55% 血友军小兵交战、或 >=3 敌压塔时施放
+  if (getReadySkill(hero, 'Q', 0.25)) {
+    let injuredAllyHero: UnitState | null = null;
+    let lowMinionSumX = 0;
+    let lowMinionSumY = 0;
+    let lowMinionCount = 0;
+    for (let i = 0; i < world.units.length; i += 1) {
+      const u = world.units[i]!;
+      if (!u.alive || u.hp <= 0 || u.team !== hero.team || dist(hero.pos, u.pos) > 380) {
+        continue;
+      }
+      const ratio = u.hp / Math.max(1, u.maxHp);
+      if (u.kind === 'hero' && ratio < 0.7) {
+        if (!injuredAllyHero || ratio < injuredAllyHero.hp / Math.max(1, injuredAllyHero.maxHp)) {
+          injuredAllyHero = u;
+        }
+      } else if (u.kind === 'minion' && ratio < 0.55) {
+        lowMinionCount += 1;
+        lowMinionSumX += u.pos.x;
+        lowMinionSumY += u.pos.y;
+      }
+    }
+    if (injuredAllyHero) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: injuredAllyHero.pos.x, y: injuredAllyHero.pos.y },
+      };
+    }
+    if (lowMinionCount >= 2 && nearbyEnemies.length > 0) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: lowMinionSumX / lowMinionCount, y: lowMinionSumY / lowMinionCount },
+      };
+    }
+    const enemyCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 155);
+    const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
+    if (enemyCluster && enemyCluster.count >= 3 && towerThreat) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: enemyCluster.center };
+    }
+  }
+
+  // 4. E 引路风灯：>= 3 敌推进或压塔时铺设减速打断通道
+  if (getReadySkill(hero, 'E', 0.25)) {
+    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 420, 140);
+    const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
+    if (cluster && (cluster.count >= 3 || towerThreat)) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: cluster.center };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 断潮客随从技能决策：严守低血增伤与破盾纵列策略，绝不满血空大，并放行免费二段 Q2。
+ */
+function decideTidebreakerSkill(
+  hero: UnitState,
+  hpRatio: number,
+  primaryTarget: UnitState,
+  nearbyEnemies: readonly UnitState[],
+): SimCommand | null {
+  // 1. R 沧海一断：仅在半血左右（<=72%）且面对盾兵/精英/首领或 >=3 敌纵列时施放，绝不满血空大
+  if (getReadySkill(hero, 'R', 0.15) && hpRatio <= 0.72) {
+    const highValueLine = nearbyEnemies.some(
+      (e) =>
+        (e.minionArchetype === 'shield' || isEliteOrBoss(e)) &&
+        dist(hero.pos, e.pos) <= 580,
+    );
+    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 560, 165);
+    if (highValueLine || (cluster && cluster.count >= 3)) {
+      const targetPos = cluster ? cluster.center : primaryTarget.pos;
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: targetPos.x, y: targetPos.y },
+      };
+    }
+  }
+
+  // 2. W 饮潮架势：血量 <75% 且 200 码内 >=2 敌近身交战时开启减伤反震回血
+  if (getReadySkill(hero, 'W', 0.2) && hpRatio < 0.75) {
+    const closeCount = nearbyEnemies.filter((e) => dist(hero.pos, e.pos) <= 200).length;
+    if (closeCount >= 2) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W' };
+    }
+  }
+
+  // 3. E 断流锁刃：优先拉精英/攻城车/首领/巨兽，或命中 >=2 敌减速
+  if (getReadySkill(hero, 'E', 0.2)) {
+    const pullPriority = nearbyEnemies.find(
+      (e) =>
+        (isEliteOrBoss(e) || e.minionArchetype === 'siege' || e.kind === 'beast') &&
+        dist(hero.pos, e.pos) <= 360,
+    );
+    if (pullPriority) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'E',
+        targetPos: { x: pullPriority.pos.x, y: pullPriority.pos.y },
+      };
+    }
+  }
+
+  // 4. Q 踏浪斩 / 二段回潮斩：定身时仅对 145 码内目标尝试挥出 Q2；非定身正常在 250 码内突进连斩
+  const rooted = hasActiveStatus(hero, 'root');
+  const qCd = hero.skillCooldownTicks?.Q ?? 0;
+  if (qCd <= 0 && !hasActiveStatus(hero, 'silence')) {
+    const nearExecute = nearbyEnemies.find(
+      (e) => dist(hero.pos, e.pos) <= 145 && e.hp / Math.max(1, e.maxHp) < 0.35,
+    );
+    if (rooted) {
+      if (nearExecute) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'Q' };
+      }
+    } else if (nearExecute || (getReadySkill(hero, 'Q', 0.15) && dist(hero.pos, primaryTarget.pos) <= 250)) {
+      const aim = nearExecute ?? primaryTarget;
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: aim.pos.x, y: aim.pos.y },
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 夜燕随从技能决策：E 专断治疗/自爆，R 定点斩杀高价值残血目标，W 优先收割残血触发重置。
+ */
+function decideNightswallowSkill(
+  hero: UnitState,
+  hpRatio: number,
+  primaryTarget: UnitState,
+  nearbyEnemies: readonly UnitState[],
+): SimCommand | null {
+  // 1. E 暗羽幕：180 码内存在幽烛祭司/黯火自爆体立刻沉默打断，或低血被围开 55% 减伤
+  if (getReadySkill(hero, 'E', 0.15)) {
+    const hasInterruptTarget = nearbyEnemies.some(
+      (e) =>
+        (e.minionArchetype === 'bomber' || e.minionArchetype === 'healer') &&
+        dist(hero.pos, e.pos) <= 180 + e.radius,
+    );
+    const crowdedLowHp =
+      hpRatio < 0.65 && nearbyEnemies.filter((e) => dist(hero.pos, e.pos) <= 180).length >= 2;
+    if (hasInterruptTarget || crowdedLowHp) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
+    }
+  }
+
+  // 2. R 孤燕绝影：锁定 380 码内高价值残血目标（<70% 血首领/精英/祭司/自爆体，或 <50% 血敌军）
+  if (getReadySkill(hero, 'R', 0.1)) {
+    const rooted = hasActiveStatus(hero, 'root');
+    const rCandidates = nearbyEnemies.filter((e) => {
+      const d = dist(hero.pos, e.pos);
+      if (d > 380 + e.radius) return false;
+      if (rooted && d > hero.attackRange + e.radius) return false;
+      const ratio = e.hp / Math.max(1, e.maxHp);
+      const isPriority =
+        isEliteOrBoss(e) ||
+        e.minionArchetype === 'healer' ||
+        e.minionArchetype === 'bomber';
+      return (isPriority && ratio <= 0.72) || ratio <= 0.5;
+    });
+    if (rCandidates.length > 0) {
+      rCandidates.sort((a, b) => a.hp / Math.max(1, a.maxHp) - b.hp / Math.max(1, b.maxHp) || a.id - b.id);
+      const target = rCandidates[0]!;
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetId: target.id,
+        targetPos: { x: target.pos.x, y: target.pos.y },
+      };
+    }
+  }
+
+  // 3. W 掠影步：优先瞬步斩杀 <55% 血目标刷重置，或健康血量切后排祭司/弓手
+  if (getReadySkill(hero, 'W', 0.2)) {
+    const resetTarget = nearbyEnemies.find(
+      (e) => dist(hero.pos, e.pos) <= 320 && e.hp / Math.max(1, e.maxHp) <= 0.55,
+    );
+    const backlineTarget =
+      hpRatio >= 0.55
+        ? nearbyEnemies.find(
+            (e) =>
+              dist(hero.pos, e.pos) <= 320 &&
+              (e.minionArchetype === 'healer' ||
+                e.minionArchetype === 'bomber' ||
+                e.minionArchetype === 'ranged'),
+          )
+        : undefined;
+    const wTarget = resetTarget ?? backlineTarget;
+    if (wTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'W',
+        targetId: wTarget.id,
+        targetPos: { x: wTarget.pos.x, y: wTarget.pos.y },
+      };
+    }
+  }
+
+  // 4. Q 双燕穿云：对 360 码内聚团或优先目标释放
+  if (getReadySkill(hero, 'Q', 0.2) && dist(hero.pos, primaryTarget.pos) <= 360) {
+    return {
+      type: 'cast_skill',
+      heroId: hero.id,
+      slot: 'Q',
+      targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+    };
+  }
+
+  return null;
+}
+
 function decideGenericSkill(
   hero: UnitState,
   world: SimWorldView,
@@ -845,25 +1206,88 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
     }
   }
 
-  const nearbyEnemies = getLivingHostilesInRadius(ctx, hero.pos, VISION_RADIUS, hero.team);
+  // 2.5 灯语者全局救急 R：不受本路无近敌或自身残血早退限制，只要全图任一存活友方英雄 <35% 血立即开 R
+  if (hero.heroId === 'lanternkeeper' && getReadySkill(hero, 'R')) {
+    const criticalAllyHero = world.units.some(
+      (u) =>
+        u.alive &&
+        u.team === hero.team &&
+        u.kind === 'hero' &&
+        u.hp / Math.max(1, u.maxHp) < 0.35,
+    );
+    if (criticalAllyHero) {
+      return [{ type: 'cast_skill', heroId: hero.id, slot: 'R' }];
+    }
+  }
+
+  const anchorPos = computeDefenseAnchor(world, lane, allyTowers, beacon);
+  const rawNearbyEnemies = getLivingHostilesInRadius(ctx, hero.pos, VISION_RADIUS, hero.team);
+  // 仅当三路模式且本路尚有存活防御塔时启用守塔栓绳：
+  // 正常迎击外塔前方 THREE_LANE_TOWER_ENGAGE_AHEAD 内的推进敌军；
+  // 若塔前无推进敌军、但有敌军在友军前哨带 (y >= 260) 滞留拉锯（|vel.y| < 35，如波尾残余攻城车/远程兵），主动前压清剿绝不发呆！
+  const hasLivingLaneTower = allyTowers.some((t) => t.lane === lane);
+  let frontLaneTowerY = Infinity;
+  for (let i = 0; i < allyTowers.length; i += 1) {
+    const t = allyTowers[i]!;
+    if (t.lane === lane && t.pos.y < frontLaneTowerY) {
+      frontLaneTowerY = t.pos.y;
+    }
+  }
+  const applyThreeLaneLeash = world.activeLanes.length > 1 && hasLivingLaneTower;
+  const minDefendY = applyThreeLaneLeash
+    ? frontLaneTowerY - THREE_LANE_TOWER_ENGAGE_AHEAD
+    : -Infinity;
+
+  let nearbyEnemies = applyThreeLaneLeash
+    ? rawNearbyEnemies.filter(
+        (enemy) =>
+          enemy.pos.y >= minDefendY ||
+          dist(hero.pos, enemy.pos) <= THREE_LANE_SELF_DEFENSE_RADIUS ||
+          isThreateningStructure(enemy, allyStructures),
+      )
+    : rawNearbyEnemies;
+
+  // 波尾滞留残敌兜底：塔前无敌军且本路全图仅余 <= 2 名滞留残兵（y >= 260 且 |vel.y| < 35）时，主动前压清剿绝不发呆拖波次
+  if (applyThreeLaneLeash && nearbyEnemies.length === 0 && rawNearbyEnemies.length > 0) {
+    let totalLaneEnemies = 0;
+    for (let i = 0; i < world.units.length; i += 1) {
+      const u = world.units[i]!;
+      if (u.alive && u.hp > 0 && u.team !== hero.team && u.lane === lane) {
+        totalLaneEnemies += 1;
+      }
+    }
+    if (totalLaneEnemies <= 2) {
+      const stalledLaneEnemies = rawNearbyEnemies.filter(
+        (enemy) =>
+          enemy.lane === lane &&
+          enemy.pos.y >= THREE_LANE_STALLED_MIN_Y &&
+          Math.abs(enemy.vel.y) < THREE_LANE_STALLED_MAX_VEL_Y,
+      );
+      if (stalledLaneEnemies.length > 0) {
+        nearbyEnemies = stalledLaneEnemies;
+      }
+    }
+  }
+
   const nearestEnemy = findNearestUnit(hero.pos, nearbyEnemies);
+  const nearestRawEnemy = findNearestUnit(hero.pos, rawNearbyEnemies);
   const hpRatio = hero.maxHp > 0 ? hero.hp / hero.maxHp : 1;
 
-  // 3. 残血回撤保护（HP < 28%）
+  // 3. 残血回撤保护（HP < 28%，以完整视野敌军为准防漏判近身威胁）
   if (hpRatio < RETREAT_HP_RATIO) {
     const commands: SimCommand[] = [];
-    const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestEnemy);
+    const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
     commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
 
-    if (nearbyEnemies.length > 0) {
+    if (rawNearbyEnemies.length > 0) {
       if (hero.heroId === 'ironwall' && getReadySkill(hero, 'W')) {
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
       } else if (hero.heroId === 'windplume' && getReadySkill(hero, 'W')) {
         const dashDir =
           retreatDir.x !== 0 || retreatDir.y !== 0
             ? retreatDir
-            : nearestEnemy
-              ? computeWindplumePeelDirection(hero.pos, nearestEnemy, beaconPos)
+            : nearestRawEnemy
+              ? computeWindplumePeelDirection(hero.pos, nearestRawEnemy, beaconPos)
               : { x: 0, y: 1 };
         commands.push({
           type: 'cast_skill',
@@ -874,14 +1298,77 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
             y: hero.pos.y + dashDir.y * WINDPLUME_W_DASH_DISTANCE,
           },
         });
+      } else if (hero.heroId === 'lanternkeeper') {
+        if (getReadySkill(hero, 'W')) {
+          commands.push({
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot: 'W',
+            targetId: hero.id,
+            targetPos: { x: hero.pos.x, y: hero.pos.y },
+          });
+        } else if (getReadySkill(hero, 'Q')) {
+          commands.push({
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot: 'Q',
+            targetPos: { x: hero.pos.x, y: hero.pos.y },
+          });
+        }
       }
     }
     return commands;
   }
 
-  // 4a. 视野内无敌军：前往防守锚点驻守（距离 <= 28px 停稳防抖动）
+  // 4a. 守线范围内无敌军：先检查烽火台 360 码受袭或同路漏兵越过身位，再回归防守锚点驻守
   if (nearbyEnemies.length === 0 || !nearestEnemy) {
-    const anchorPos = computeDefenseAnchor(world, lane, allyTowers, beacon);
+    if (beacon) {
+      const beaconThreats = getLivingHostilesInRadius(
+        ctx,
+        beacon.pos,
+        BEACON_EMERGENCY_RADIUS,
+        hero.team,
+      );
+      if (beaconThreats.length > 0) {
+        const urgentThreat = findNearestUnit(beacon.pos, beaconThreats)!;
+        return [
+          {
+            type: 'move',
+            heroId: hero.id,
+            dir: normalize(urgentThreat.pos.x - hero.pos.x, urgentThreat.pos.y - hero.pos.y),
+          },
+        ];
+      }
+    }
+    // 同路漏兵检测：若有本路敌军已越过己方身位向内城塔/烽火台推进，立即回追拦截
+    let leakedBackliner: UnitState | null = null;
+    for (let i = 0; i < world.units.length; i += 1) {
+      const u = world.units[i]!;
+      if (
+        u.alive &&
+        u.hp > 0 &&
+        u.team !== hero.team &&
+        u.lane === lane &&
+        u.pos.y > hero.pos.y + 80
+      ) {
+        if (
+          !leakedBackliner ||
+          u.pos.y > leakedBackliner.pos.y ||
+          (u.pos.y === leakedBackliner.pos.y && u.id < leakedBackliner.id)
+        ) {
+          leakedBackliner = u;
+        }
+      }
+    }
+    if (leakedBackliner) {
+      return [
+        {
+          type: 'move',
+          heroId: hero.id,
+          dir: normalize(leakedBackliner.pos.x - hero.pos.x, leakedBackliner.pos.y - hero.pos.y),
+        },
+      ];
+    }
     if (dist(hero.pos, anchorPos) <= ANCHOR_STOP_RADIUS) {
       return [{ type: 'move', heroId: hero.id, dir: zeroVec() }];
     }
@@ -973,6 +1460,14 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
       nearbyEnemies,
       beaconPos,
     );
+  } else if (hero.heroId === 'starspark') {
+    skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures);
+  } else if (hero.heroId === 'lanternkeeper') {
+    skillCmd = decideLanternkeeperSkill(hero, world, nearbyEnemies, allyStructures);
+  } else if (hero.heroId === 'tidebreaker') {
+    skillCmd = decideTidebreakerSkill(hero, hpRatio, primaryTarget, nearbyEnemies);
+  } else if (hero.heroId === 'nightswallow') {
+    skillCmd = decideNightswallowSkill(hero, hpRatio, primaryTarget, nearbyEnemies);
   } else {
     skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);
   }

@@ -527,4 +527,101 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(verifiedActiveTaunt).toBe(true);
     expect(verifiedGenericHero).toBe(true);
   });
+
+  it('triggers Lanternkeeper global <35% R without nearby enemies, Tidebreaker no-full-HP R, and Nightswallow E bomber silence & R execute', () => {
+    const heroSystem = createHeroSystem();
+    let checkedLanternGlobalR = false;
+    let checkedTidebreakerRules = false;
+    let checkedNightswallowRules = false;
+
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'lanternkeeper'],
+      hooks: createCompanionHooks(heroSystem, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedLanternGlobalR) return;
+          // Player Windplume is far across the map at <30% HP, and there are ZERO enemies near Lanternkeeper
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (player) {
+            player.hp = Math.round(player.maxHp * 0.25);
+            player.pos = { x: 200, y: 300 };
+          }
+          hero.pos = { x: 600, y: 1500 };
+          const cmds = decideCompanionCommands(ctx, hero);
+          expect(cmds.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
+          checkedLanternGlobalR = true;
+        },
+      }),
+    });
+    world.step();
+    expect(checkedLanternGlobalR).toBe(true);
+
+    // Tidebreaker companion: holds R at full HP, casts R when <=72% HP facing shield enemy
+    const tbSystem = createHeroSystem();
+    const tbWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'tidebreaker'],
+      hooks: createCompanionHooks(tbSystem, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedTidebreakerRules) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          if (!enemy) return;
+          const liveEnemy = ctx.getUnit(enemy.id);
+          if (!liveEnemy) return;
+          liveEnemy.minionArchetype = 'shield';
+          hero.pos = { x: liveEnemy.pos.x, y: liveEnemy.pos.y + 300 }; // outside Q(250) & E? inside E(360), put E on CD
+          hero.skillCooldownTicks = { Q: 60, W: 60, E: 60, R: 0 };
+          hero.hp = hero.maxHp; // Full HP -> must NOT waste R!
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(false);
+          hero.hp = Math.round(hero.maxHp * 0.6); // 60% HP vs shield enemy -> casts R!
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
+          checkedTidebreakerRules = true;
+        },
+      }),
+    });
+    tbWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedTidebreakerRules; i += 1) {
+      tbWorld.step();
+    }
+    expect(checkedTidebreakerRules).toBe(true);
+
+    // Nightswallow companion: E immediately silences nearby bomber, R executes low-HP priority enemy
+    const nsSystem = createHeroSystem();
+    const nsWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'nightswallow'],
+      hooks: createCompanionHooks(nsSystem, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedNightswallowRules) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          if (!enemy) return;
+          const liveEnemy = ctx.getUnit(enemy.id);
+          if (!liveEnemy) return;
+          liveEnemy.minionArchetype = 'bomber';
+          hero.pos = { x: liveEnemy.pos.x, y: liveEnemy.pos.y + 120 };
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+          // E silences nearby bomber first
+          const cmdsE = decideCompanionCommands(ctx, hero);
+          expect(cmdsE.some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+          // With E on CD and bomber at 55% HP -> R executes priority bomber
+          hero.skillCooldownTicks.E = 120;
+          liveEnemy.hp = Math.round(liveEnemy.maxHp * 0.55);
+          const cmdsR = decideCompanionCommands(ctx, hero);
+          expect(cmdsR.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
+          checkedNightswallowRules = true;
+        },
+      }),
+    });
+    nsWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedNightswallowRules; i += 1) {
+      nsWorld.step();
+    }
+    expect(checkedNightswallowRules).toBe(true);
+  });
 });

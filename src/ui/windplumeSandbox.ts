@@ -1,4 +1,5 @@
 import { getHeroDefinition } from '../data/heroes';
+import type { HeroId } from '../data/types';
 import {
   SIM_DT,
   type EntityId,
@@ -15,6 +16,26 @@ import {
   IRONWALL_Q_END_RADIUS,
   IRONWALL_Q_HALF_WIDTH,
   IRONWALL_W_TOWER_SHARE_RADIUS,
+  LANTERNKEEPER_E_HALF_WIDTH,
+  LANTERNKEEPER_E_RANGE,
+  LANTERNKEEPER_Q_RADIUS,
+  LANTERNKEEPER_Q_RANGE,
+  LANTERNKEEPER_R_TOWER_RADIUS,
+  LANTERNKEEPER_W_RANGE,
+  NIGHTSWALLOW_E_RADIUS,
+  NIGHTSWALLOW_Q_CONVERGE_RADIUS,
+  NIGHTSWALLOW_Q_RANGE,
+  NIGHTSWALLOW_R_RANGE,
+  NIGHTSWALLOW_R_SPLASH_RADIUS,
+  NIGHTSWALLOW_W_RANGE,
+  STARSPARK_E_RADIUS,
+  STARSPARK_E_RANGE,
+  STARSPARK_Q_BASE_RADIUS,
+  STARSPARK_Q_RANGE,
+  STARSPARK_R_RADIUS,
+  STARSPARK_R_RANGE,
+  STARSPARK_W_HALF_WIDTH,
+  STARSPARK_W_RANGE,
   TIDEBREAKER_E_RANGE,
   TIDEBREAKER_Q2_RADIUS,
   TIDEBREAKER_Q_DASH_DISTANCE,
@@ -23,6 +44,7 @@ import {
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
+  computeNightswallowRExecuteThreshold,
   createHeroSystem,
   getXpToNextLevel,
 } from '../sim/heroes';
@@ -32,7 +54,16 @@ import {
   mountSkillBar,
 } from './skillBar';
 
-type ShowcaseHeroId = 'windplume' | 'ironwall' | 'tidebreaker';
+type ShowcaseHeroId = HeroId;
+
+const ALL_SHOWCASE_HERO_IDS: readonly ShowcaseHeroId[] = [
+  'windplume',
+  'ironwall',
+  'tidebreaker',
+  'nightswallow',
+  'starspark',
+  'lanternkeeper',
+];
 
 /**
  * 与战场组 src/render/battlefieldRenderer.ts 完全对齐的「烽火与星图」色彩与剪影规范。
@@ -108,8 +139,8 @@ const castVfxList: SkillCastVfx[] = [];
 
 function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   const param = new URLSearchParams(window.location.search).get('hero');
-  if (param === 'ironwall' || param === 'tidebreaker' || param === 'windplume') {
-    return param;
+  if (ALL_SHOWCASE_HERO_IDS.includes(param as ShowcaseHeroId)) {
+    return param as ShowcaseHeroId;
   }
   return 'windplume';
 }
@@ -164,7 +195,7 @@ function syncHeaderActiveButtons(): void {
   if (brandTitle) {
     brandTitle.textContent = `烽垣三路 · ${heroDef.name}实战`;
   }
-  for (const id of ['windplume', 'ironwall', 'tidebreaker'] as const) {
+  for (const id of ALL_SHOWCASE_HERO_IDS) {
     document
       .getElementById(`btn-hero-${id}`)
       ?.classList.toggle('is-active', id === activeHeroId);
@@ -186,6 +217,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   lastMoveY = 0;
 
   let pendingStartLevel = level;
+  let nightswallowExecuteTargetPrimed = false;
   const buffedEnemyIds = new Set<EntityId>();
   const sandboxHooks = {
     ...heroSystem.hooks,
@@ -201,20 +233,50 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
         if (totalXp > 0) {
           heroSystem.grantXp(hero, totalXp, ctx);
         }
-        hero.hp = heroId === 'tidebreaker' ? Math.round(hero.maxHp * 0.45) : hero.maxHp;
+        hero.hp =
+          heroId === 'tidebreaker'
+            ? Math.round(hero.maxHp * 0.45)
+            : heroId === 'lanternkeeper'
+              ? Math.round(hero.maxHp * 0.65)
+              : hero.maxHp;
         hero.mana = hero.maxMana;
         pendingStartLevel = 1;
       }
-      // Give Ironwall/Tidebreaker wave-1 enemies slightly sturdier frontline HP so taunt & lane-cleave showcase clearly
+      // Give frontline/combo heroes sturdier wave-1 enemies so mechanics showcase clearly
       if (heroId !== 'windplume' && hero.isPlayer) {
+        const minHp = heroId === 'nightswallow' ? 680 : 480;
         for (const snap of ctx.world.units) {
           if (snap.alive && snap.team === 'enemy' && !buffedEnemyIds.has(snap.id)) {
             const live = ctx.getUnit(snap.id);
             if (live) {
-              live.maxHp = Math.max(live.maxHp, 480);
+              live.maxHp = Math.max(live.maxHp, minHp);
               live.hp = live.maxHp;
               live.armor = Math.max(live.armor, 20);
               buffedEnemyIds.add(live.id);
+            }
+          }
+        }
+        // For Nightswallow, once enemies are close inside R range, prime the closest enemy
+        // into the R execute zone (~44% HP) while keeping others high HP so the execute-line
+        // notch vs lethal lock-on contrast is immediately readable.
+        if (heroId === 'nightswallow' && !nightswallowExecuteTargetPrimed) {
+          const nearby = ctx.world.units
+            .filter(
+              (u) =>
+                u.alive &&
+                u.team === 'enemy' &&
+                Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= NIGHTSWALLOW_R_RANGE - 60,
+            )
+            .sort(
+              (a, b) =>
+                Math.hypot(a.pos.x - hero.pos.x, a.pos.y - hero.pos.y) -
+                Math.hypot(b.pos.x - hero.pos.x, b.pos.y - hero.pos.y),
+            );
+          if (nearby.length >= 2) {
+            const primary = ctx.getUnit(nearby[0]!.id);
+            if (primary) {
+              primary.hp = Math.round(primary.maxHp * 0.44);
+              nightswallowExecuteTargetPrimed = true;
             }
           }
         }
@@ -235,12 +297,9 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   const playerId = latestView.playerHeroId;
   const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
 
-  if (heroId === 'ironwall' && tower) {
-    // Position Ironwall diagonally ahead of the watchtower (~120px away, well inside 260px
-    // tower-shield share radius) so the dual hexagonal shields & '护塔分盾' tether beam do not
-    // overlap, and wait until 3+ enemies walk squarely inside E's 220px taunt pull radius.
+  if ((heroId === 'ironwall' || heroId === 'lanternkeeper') && tower) {
     const anchorX = tower.pos.x + 86;
-    const anchorY = tower.pos.y - 84;
+    const anchorY = tower.pos.y - (heroId === 'lanternkeeper' ? 110 : 84);
     for (let i = 0; i < 900; i += 1) {
       const view = simWorld.getWorldView();
       const h = view.units.find((u) => u.id === playerId);
@@ -258,9 +317,11 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
         } else {
           simWorld.enqueueCommand({ type: 'move', heroId: playerId, dir: { x: 0, y: 0 } });
         }
+        const checkRadius = heroId === 'lanternkeeper' ? 320 : 200;
         if (
           dist <= 18 &&
-          enemies.filter((e) => Math.hypot(e.pos.x - h.pos.x, e.pos.y - h.pos.y) <= 200).length >= 3
+          enemies.filter((e) => Math.hypot(e.pos.x - h.pos.x, e.pos.y - h.pos.y) <= checkRadius)
+            .length >= 3
         ) {
           break;
         }
@@ -268,11 +329,17 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
       simWorld.step();
     }
   } else {
-    // Windplume / Tidebreaker: advance northward cleanly until mid-lane clash
-    const engageDist = heroId === 'tidebreaker' ? 200 : 275;
-    const minEnemiesInLane = heroId === 'tidebreaker' ? 3 : 1;
+    const engageDist =
+      heroId === 'tidebreaker'
+        ? 200
+        : heroId === 'nightswallow'
+          ? 240
+          : heroId === 'starspark'
+            ? 290
+            : 275;
+    const minEnemiesInLane = heroId === 'windplume' ? 1 : 3;
     simWorld.enqueueCommand({ type: 'move', heroId: playerId, dir: { x: 0, y: -1 } });
-    for (let i = 0; i < 600; i += 1) {
+    for (let i = 0; i < 650; i += 1) {
       simWorld.step();
       const view = simWorld.getWorldView();
       const h = view.units.find((u) => u.id === playerId);
@@ -792,6 +859,401 @@ function drawTidebreakerShapePreview(
   ctx2d.restore();
 }
 
+function findNightswallowRTarget(hero: UnitState, worldTarget: Vec2): UnitState | null {
+  const enemies = latestView.units.filter(
+    (u) =>
+      u.alive &&
+      u.team !== hero.team &&
+      Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= NIGHTSWALLOW_R_RANGE + u.radius,
+  );
+  if (enemies.length === 0) return null;
+  enemies.sort((a, b) => {
+    const da = Math.hypot(a.pos.x - worldTarget.x, a.pos.y - worldTarget.y);
+    const db = Math.hypot(b.pos.x - worldTarget.x, b.pos.y - worldTarget.y);
+    return da - db || a.id - b.id;
+  });
+  return enemies[0] ?? null;
+}
+
+function drawNightswallowShapePreview(
+  hero: UnitState,
+  slot: SkillSlot,
+  aimDir: Vec2,
+  alphaScale: number,
+): void {
+  const worldTarget = screenToWorld(mouseScreen);
+  const dx = worldTarget.x - hero.pos.x;
+  const dy = worldTarget.y - hero.pos.y;
+  const rawDist = Math.hypot(dx, dy);
+  ctx2d.save();
+  switch (slot) {
+    case 'Q': {
+      const clampedDist = Math.min(NIGHTSWALLOW_Q_RANGE, rawDist > 1e-4 ? rawDist : 240);
+      const cx = hero.pos.x + aimDir.x * clampedDist;
+      const cy = hero.pos.y + aimDir.y * clampedDist;
+      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.82 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2;
+      ctx2d.beginPath();
+      ctx2d.moveTo(hero.pos.x, hero.pos.y);
+      ctx2d.quadraticCurveTo(
+        (hero.pos.x + cx) * 0.5 - aimDir.y * 55,
+        (hero.pos.y + cy) * 0.5 + aimDir.x * 55,
+        cx,
+        cy,
+      );
+      ctx2d.moveTo(hero.pos.x, hero.pos.y);
+      ctx2d.quadraticCurveTo(
+        (hero.pos.x + cx) * 0.5 + aimDir.y * 55,
+        (hero.pos.y + cy) * 0.5 - aimDir.x * 55,
+        cx,
+        cy,
+      );
+      ctx2d.stroke();
+      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, NIGHTSWALLOW_Q_CONVERGE_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.stroke();
+      break;
+    }
+    case 'W': {
+      const clampedDist = Math.min(NIGHTSWALLOW_W_RANGE, rawDist > 1e-4 ? rawDist : 220);
+      const destX = hero.pos.x + aimDir.x * clampedDist;
+      const destY = hero.pos.y + aimDir.y * clampedDist;
+      ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.setLineDash([7, 5]);
+      ctx2d.beginPath();
+      ctx2d.moveTo(hero.pos.x, hero.pos.y);
+      ctx2d.lineTo(destX, destY);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(destX, destY, 90, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.stroke();
+      break;
+    }
+    case 'E': {
+      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_E_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.5;
+      ctx2d.setLineDash([8, 5]);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      break;
+    }
+    case 'R': {
+      // 孤燕绝影：明确标出 380 码锁定范围（详细位移落点与斩杀线由 drawNightswallowExecuteOverlay 绘制在顶层）
+      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.06 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_R_RANGE, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.setLineDash([10, 6]);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      break;
+    }
+  }
+  ctx2d.restore();
+}
+
+function drawStarsparkShapePreview(
+  hero: UnitState,
+  slot: SkillSlot,
+  aimDir: Vec2,
+  alphaScale: number,
+): void {
+  const worldTarget = screenToWorld(mouseScreen);
+  const rawDist = Math.hypot(worldTarget.x - hero.pos.x, worldTarget.y - hero.pos.y);
+  const angle = Math.atan2(aimDir.y, aimDir.x);
+  ctx2d.save();
+  switch (slot) {
+    case 'Q': {
+      const d = Math.min(STARSPARK_Q_RANGE, rawDist > 1e-4 ? rawDist : 240);
+      const cx = hero.pos.x + aimDir.x * d;
+      const cy = hero.pos.y + aimDir.y * d;
+      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.15 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, STARSPARK_Q_BASE_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.stroke();
+      break;
+    }
+    case 'W': {
+      ctx2d.translate(hero.pos.x, hero.pos.y);
+      ctx2d.rotate(angle);
+      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.fillRect(0, -STARSPARK_W_HALF_WIDTH, STARSPARK_W_RANGE, STARSPARK_W_HALF_WIDTH * 2);
+      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2;
+      ctx2d.strokeRect(0, -STARSPARK_W_HALF_WIDTH, STARSPARK_W_RANGE, STARSPARK_W_HALF_WIDTH * 2);
+      break;
+    }
+    case 'E': {
+      const d = Math.min(STARSPARK_E_RANGE, rawDist > 1e-4 ? rawDist : 240);
+      const cx = hero.pos.x + aimDir.x * d;
+      const cy = hero.pos.y + aimDir.y * d;
+      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, STARSPARK_E_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.setLineDash([7, 5]);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      break;
+    }
+    case 'R': {
+      const d = Math.min(STARSPARK_R_RANGE, rawDist > 1e-4 ? rawDist : 280);
+      const cx = hero.pos.x + aimDir.x * d;
+      const cy = hero.pos.y + aimDir.y * d;
+      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, STARSPARK_R_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.95 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 3;
+      ctx2d.stroke();
+      drawFourPointStar(cx, cy, 28, 12, elapsedTime);
+      ctx2d.stroke();
+      break;
+    }
+  }
+  ctx2d.restore();
+}
+
+function drawLanternkeeperShapePreview(
+  hero: UnitState,
+  slot: SkillSlot,
+  aimDir: Vec2,
+  alphaScale: number,
+): void {
+  const worldTarget = screenToWorld(mouseScreen);
+  const rawDist = Math.hypot(worldTarget.x - hero.pos.x, worldTarget.y - hero.pos.y);
+  const angle = Math.atan2(aimDir.y, aimDir.x);
+  ctx2d.save();
+  switch (slot) {
+    case 'Q': {
+      const d = Math.min(LANTERNKEEPER_Q_RANGE, rawDist > 1e-4 ? rawDist : 220);
+      const cx = hero.pos.x + aimDir.x * d;
+      const cy = hero.pos.y + aimDir.y * d;
+      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, LANTERNKEEPER_Q_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.4;
+      ctx2d.stroke();
+      break;
+    }
+    case 'W': {
+      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.8 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_W_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      const tower = latestView.units.find(
+        (u) =>
+          u.alive &&
+          u.team === hero.team &&
+          u.kind === 'tower' &&
+          Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= LANTERNKEEPER_W_RANGE + u.radius,
+      );
+      if (tower) {
+        ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.94 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 3;
+        ctx2d.beginPath();
+        ctx2d.moveTo(hero.pos.x, hero.pos.y);
+        ctx2d.lineTo(tower.pos.x, tower.pos.y);
+        ctx2d.stroke();
+        drawRegularPoly(tower.pos.x, tower.pos.y, tower.radius + 14, 6, elapsedTime);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'E': {
+      ctx2d.translate(hero.pos.x, hero.pos.y);
+      ctx2d.rotate(angle);
+      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.fillRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
+      ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
+      break;
+    }
+    case 'R': {
+      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.1 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_R_TOWER_RADIUS, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.8;
+      ctx2d.stroke();
+      break;
+    }
+  }
+  ctx2d.restore();
+}
+
+/**
+ * 制作人 02:17 规范：夜燕 R「孤燕绝影」可预判斩杀线（血条刻度 + 可斩杀锁环）与明确瞬步位移落点。
+ */
+function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): void {
+  if (!hero.alive || hero.heroId !== 'nightswallow' || (hero.level ?? 1) < 6) {
+    return;
+  }
+  const nsSnap = heroSystem.getNightswallowSnapshot(hero.id, view.tick);
+  const worldTarget = screenToWorld(mouseScreen);
+  const lockedTarget = findNightswallowRTarget(hero, worldTarget);
+  const rReady = (hero.skillCooldownTicks?.R ?? 0) <= 0;
+
+  for (const enemy of view.units) {
+    if (!enemy.alive || enemy.team === hero.team) continue;
+    const dist = Math.hypot(enemy.pos.x - hero.pos.x, enemy.pos.y - hero.pos.y);
+    if (dist > NIGHTSWALLOW_R_RANGE + 200) continue;
+
+    const preview = computeNightswallowRExecuteThreshold(
+      hero,
+      enemy,
+      hero.armorPen ?? 0,
+      hero.magicPen ?? 0,
+      nsSnap.featherReady,
+    );
+    if (preview.executeHpThreshold <= 0) continue;
+
+    const barW = enemy.kind === 'boss' ? 76 : enemy.kind === 'hero' ? 58 : 28;
+    const barH = enemy.kind === 'hero' ? 6 : 4;
+    const bx = enemy.pos.x - barW * 0.5;
+    const by = enemy.pos.y - enemy.radius - (enemy.kind === 'hero' ? 22 : 12);
+    const threshRatio = Math.max(0, Math.min(1, preview.executeHpThreshold / Math.max(1, enemy.maxHp)));
+    const notchX = bx + barW * threshRatio;
+
+    ctx2d.save();
+    // 1) Crisp vertical execute-threshold notch on every enemy HP bar
+    if (preview.canExecute && dist <= NIGHTSWALLOW_R_RANGE + enemy.radius) {
+      const hpRatio = Math.max(0, Math.min(1, enemy.hp / Math.max(1, enemy.maxHp)));
+      ctx2d.fillStyle = rReady ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
+      ctx2d.fillRect(bx, by, barW * hpRatio, barH);
+    }
+    ctx2d.strokeStyle = COLOR_WARM_IVORY;
+    ctx2d.lineWidth = 2;
+    ctx2d.beginPath();
+    ctx2d.moveTo(notchX, by - 3);
+    ctx2d.lineTo(notchX, by + barH + 3);
+    ctx2d.stroke();
+
+    // 2) Pulsing lethal lock-on reticle & '可斩杀' callout for enemies inside execute threshold
+    if (preview.canExecute && dist <= NIGHTSWALLOW_R_RANGE + enemy.radius) {
+      const pulse = 1 + Math.sin(elapsedTime * 7) * 0.08;
+      ctx2d.strokeStyle = '#38bdf8';
+      ctx2d.lineWidth = 2.4;
+      drawRegularPoly(enemy.pos.x, enemy.pos.y, (enemy.radius + 10) * pulse, 4, Math.PI / 4);
+      ctx2d.stroke();
+
+      ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx2d.textAlign = 'center';
+      ctx2d.lineWidth = 3;
+      ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
+      const execBadge = `R可斩杀 (${Math.round(preview.totalExpectedDamage)})`;
+      ctx2d.strokeText(execBadge, enemy.pos.x, by - 16);
+      ctx2d.fillStyle = '#a5f3fc';
+      ctx2d.fillText(execBadge, enemy.pos.x, by - 16);
+    }
+    ctx2d.restore();
+  }
+
+  // 3) Explicit blink-behind destination marker & dash arrow for the active R target (always shown on R hover or when a lethal target is in range)
+  const shouldShowBlink =
+    lockedTarget !== null && (hoveredSkill === 'R' || rReady);
+  if (shouldShowBlink && lockedTarget) {
+    const preview = computeNightswallowRExecuteThreshold(
+      hero,
+      lockedTarget,
+      hero.armorPen ?? 0,
+      hero.magicPen ?? 0,
+      nsSnap.featherReady,
+    );
+    const { blinkDest } = preview;
+    const isStrong = hoveredSkill === 'R' || preview.canExecute;
+    const alpha = isStrong ? 0.95 : 0.62;
+
+    ctx2d.save();
+    // Dashed blink trajectory from hero -> blinkDest
+    ctx2d.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(2)})`;
+    ctx2d.lineWidth = isStrong ? 2.8 : 1.8;
+    ctx2d.setLineDash([8, 5]);
+    ctx2d.lineDashOffset = -elapsedTime * 65;
+    ctx2d.beginPath();
+    ctx2d.moveTo(hero.pos.x, hero.pos.y);
+    ctx2d.lineTo(blinkDest.x, blinkDest.y);
+    ctx2d.stroke();
+    ctx2d.setLineDash([]);
+
+    // Explicit blink destination ring + target-facing chevron
+    ctx2d.fillStyle = `rgba(56, 189, 248, ${(alpha * 0.22).toFixed(2)})`;
+    ctx2d.beginPath();
+    ctx2d.arc(blinkDest.x, blinkDest.y, hero.radius + 4, 0, Math.PI * 2);
+    ctx2d.fill();
+    ctx2d.strokeStyle = `rgba(165, 243, 252, ${alpha.toFixed(2)})`;
+    ctx2d.lineWidth = 2.4;
+    ctx2d.stroke();
+
+    const toTargetAng = Math.atan2(lockedTarget.pos.y - blinkDest.y, lockedTarget.pos.x - blinkDest.x);
+    ctx2d.save();
+    ctx2d.translate(blinkDest.x, blinkDest.y);
+    ctx2d.rotate(toTargetAng);
+    ctx2d.fillStyle = COLOR_WARM_IVORY;
+    ctx2d.beginPath();
+    ctx2d.moveTo(hero.radius + 11, 0);
+    ctx2d.lineTo(hero.radius + 2, -5);
+    ctx2d.lineTo(hero.radius + 2, 5);
+    ctx2d.closePath();
+    ctx2d.fill();
+    ctx2d.restore();
+
+    // Clear label for blink landing spot
+    ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx2d.textAlign = 'center';
+    ctx2d.lineWidth = 3;
+    ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
+    ctx2d.strokeText('R 位移落点', blinkDest.x, blinkDest.y - hero.radius - 10);
+    ctx2d.fillStyle = '#38bdf8';
+    ctx2d.fillText('R 位移落点', blinkDest.x, blinkDest.y - hero.radius - 10);
+
+    // Non-lethal execute threshold readout when hovering R on a healthy target
+    if (hoveredSkill === 'R' && !preview.canExecute) {
+      const readout = `斩杀线 ≤ ${Math.round(preview.executeHpThreshold)} HP`;
+      ctx2d.strokeText(readout, lockedTarget.pos.x, lockedTarget.pos.y - lockedTarget.radius - 28);
+      ctx2d.fillStyle = COLOR_AMBER_GOLD;
+      ctx2d.fillText(readout, lockedTarget.pos.x, lockedTarget.pos.y - lockedTarget.radius - 28);
+    }
+
+    // Lv12 140px overkill true-damage splash radius preview
+    if ((hero.level ?? 1) >= 12 && hoveredSkill === 'R') {
+      ctx2d.strokeStyle = 'rgba(165, 243, 252, 0.55)';
+      ctx2d.lineWidth = 1.6;
+      ctx2d.setLineDash([6, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(lockedTarget.pos.x, lockedTarget.pos.y, NIGHTSWALLOW_R_SPLASH_RADIUS, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+    }
+    ctx2d.restore();
+  }
+}
+
 function drawSkillShapePreview(
   hero: UnitState,
   heroId: ShowcaseHeroId,
@@ -806,6 +1268,18 @@ function drawSkillShapePreview(
   }
   if (heroId === 'tidebreaker') {
     drawTidebreakerShapePreview(hero, slot, aimDir, alphaScale, isQ2Override);
+    return;
+  }
+  if (heroId === 'nightswallow') {
+    drawNightswallowShapePreview(hero, slot, aimDir, alphaScale);
+    return;
+  }
+  if (heroId === 'starspark') {
+    drawStarsparkShapePreview(hero, slot, aimDir, alphaScale);
+    return;
+  }
+  if (heroId === 'lanternkeeper') {
+    drawLanternkeeperShapePreview(hero, slot, aimDir, alphaScale);
     return;
   }
 
@@ -1173,6 +1647,11 @@ function drawWorld(): void {
     drawUnit(u);
   }
 
+  // 5b. Nightswallow R explicit blink destination & enemy HP-bar execute threshold overlay
+  if (hero && activeHeroId === 'nightswallow') {
+    drawNightswallowExecuteOverlay(view, hero);
+  }
+
   // 6. Projectiles
   for (const p of view.projectiles) {
     drawProjectile(p);
@@ -1269,6 +1748,13 @@ function drawUnit(u: UnitState): void {
       drawRegularPoly(0, 0, r + 6, 6, -elapsedTime * 0.9);
       ctx2d.stroke();
     }
+    if (u.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+      ctx2d.strokeStyle = '#fff3b0';
+      ctx2d.lineWidth = 3.2;
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, r + 15, 0, Math.PI * 2);
+      ctx2d.stroke();
+    }
 
     ctx2d.rotate(u.facing);
     ctx2d.fillStyle = COLOR_WARM_IVORY;
@@ -1310,6 +1796,35 @@ function drawUnit(u: UnitState): void {
       ctx2d.beginPath();
       ctx2d.moveTo(-r * 0.7, r * 0.25);
       ctx2d.lineTo(r * 1.35, 0);
+      ctx2d.stroke();
+    } else if (u.silhouette === 'wing') {
+      // Nightswallow twin swept swallow-blade wings silhouette
+      ctx2d.fillStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx2d.strokeStyle = accent;
+      ctx2d.lineWidth = 2.6;
+      ctx2d.beginPath();
+      ctx2d.moveTo(r * 1.35, 0);
+      ctx2d.lineTo(-r * 0.5, -r * 1.05);
+      ctx2d.lineTo(-r * 0.1, 0);
+      ctx2d.lineTo(-r * 0.5, r * 1.05);
+      ctx2d.closePath();
+      ctx2d.fill();
+      ctx2d.stroke();
+    } else if (u.silhouette === 'star') {
+      // Starspark astrolabe 4-point star mage silhouette
+      ctx2d.fillStyle = 'rgba(245, 196, 67, 0.34)';
+      ctx2d.strokeStyle = accent;
+      ctx2d.lineWidth = 2.4;
+      drawFourPointStar(0, 0, r * 1.15, r * 0.46, 0);
+      ctx2d.fill();
+      ctx2d.stroke();
+    } else if (u.silhouette === 'lantern') {
+      // Lanternkeeper octagonal warm lantern silhouette
+      ctx2d.fillStyle = 'rgba(255, 243, 176, 0.34)';
+      ctx2d.strokeStyle = accent;
+      ctx2d.lineWidth = 2.4;
+      drawRegularPoly(0, 0, r * 0.96, 8, Math.PI / 8);
+      ctx2d.fill();
       ctx2d.stroke();
     } else {
       // Windplume recurve bow silhouette
@@ -1418,12 +1933,38 @@ function drawUnit(u: UnitState): void {
     ctx2d.fillRect(bx + barW - shieldW, by, shieldW, barH);
   }
 
-  // Crisp overhead status tag for taunted / rooted / marked enemies (instantly readable!)
+  // Crisp overhead status tag for CC / burn / hero-specific marks (never mislabel marks across heroes!)
   if (u.team === 'enemy') {
+    const isStunned = u.statuses.some((s) => s.kind === 'stun' && s.remainingTicks > 0);
+    const isSilenced = u.statuses.some((s) => s.kind === 'silence' && s.remainingTicks > 0);
     const isTaunted = u.statuses.some((s) => s.kind === 'taunt' && s.remainingTicks > 0);
     const isRooted = u.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0);
-    const isMarked = u.statuses.some((s) => s.kind === 'mark' && s.remainingTicks > 0);
-    const tag = isTaunted ? '嘲讽' : isRooted ? '定身' : isMarked ? '裂浪' : '';
+    const burnStatus = u.statuses.find((s) => s.kind === 'burn' && s.remainingTicks > 0);
+    const markStatus = u.statuses.find((s) => s.kind === 'mark' && s.remainingTicks > 0);
+
+    let markLabel = '';
+    if (markStatus) {
+      const markerHeroId =
+        latestView.units.find((unit) => unit.id === markStatus.sourceId)?.heroId ?? activeHeroId;
+      markLabel =
+        markerHeroId === 'nightswallow'
+          ? '衔羽'
+          : markerHeroId === 'lanternkeeper'
+            ? '余辉'
+            : '裂浪';
+    }
+
+    const tag = isStunned
+      ? '眩晕'
+      : isSilenced
+        ? '沉默'
+        : isTaunted
+          ? '嘲讽'
+          : isRooted
+            ? '定身'
+            : burnStatus
+              ? '星灼'
+              : markLabel;
     if (tag) {
       ctx2d.save();
       ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
@@ -1431,7 +1972,13 @@ function drawUnit(u: UnitState): void {
       ctx2d.lineWidth = 3;
       ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.95)';
       ctx2d.strokeText(tag, x, by - 4);
-      ctx2d.fillStyle = isTaunted ? COLOR_AMBER_GOLD : '#ffe494';
+      ctx2d.fillStyle = isSilenced
+        ? '#a5f3fc'
+        : isTaunted || isStunned
+          ? COLOR_AMBER_GOLD
+          : burnStatus
+            ? '#fef08a'
+            : '#ffe494';
       ctx2d.fillText(tag, x, by - 4);
       ctx2d.restore();
     }
@@ -1484,6 +2031,18 @@ function syncHud(): void {
     tidebreaker:
       hero && activeHeroId === 'tidebreaker'
         ? heroSystem.getTidebreakerSnapshot(hero.id, hero)
+        : undefined,
+    nightswallow:
+      hero && activeHeroId === 'nightswallow'
+        ? heroSystem.getNightswallowSnapshot(hero.id, latestView.tick)
+        : undefined,
+    starspark:
+      hero && activeHeroId === 'starspark'
+        ? heroSystem.getStarsparkSnapshot(hero.id, latestView.tick)
+        : undefined,
+    lanternkeeper:
+      hero && activeHeroId === 'lanternkeeper'
+        ? heroSystem.getLanternkeeperSnapshot(hero.id, latestView.tick)
         : undefined,
   });
   if (vm) {
@@ -1539,7 +2098,7 @@ window.addEventListener('mouseup', () => {
   mouseDown = false;
 });
 
-for (const heroId of ['windplume', 'ironwall', 'tidebreaker'] as const) {
+for (const heroId of ALL_SHOWCASE_HERO_IDS) {
   document.getElementById(`btn-hero-${heroId}`)?.addEventListener('click', (e) => {
     (e.currentTarget as HTMLButtonElement).blur();
     resetBattle(activeStartLevel, heroId);
@@ -1582,6 +2141,25 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     mouseScreen.y = target.pos.y - (camY - VIEW_H * 0.5);
     return { x: target.pos.x, y: target.pos.y };
   },
+  getNightswallowRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'nightswallow') return null;
+    const target = findNightswallowRTarget(hero, screenToWorld(mouseScreen));
+    if (!target) return null;
+    const nsSnap = heroSystem.getNightswallowSnapshot(hero.id, latestView.tick);
+    return {
+      targetId: target.id,
+      targetHp: target.hp,
+      targetMaxHp: target.maxHp,
+      ...computeNightswallowRExecuteThreshold(
+        hero,
+        target,
+        hero.armorPen ?? 0,
+        hero.magicPen ?? 0,
+        nsSnap.featherReady,
+      ),
+    };
+  },
   getState: () => {
     const hero = getHeroUnit(latestView);
     const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
@@ -1606,6 +2184,18 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
       tidebreaker:
         hero && activeHeroId === 'tidebreaker'
           ? heroSystem.getTidebreakerSnapshot(hero.id, hero)
+          : null,
+      nightswallow:
+        hero && activeHeroId === 'nightswallow'
+          ? heroSystem.getNightswallowSnapshot(hero.id, latestView.tick)
+          : null,
+      starspark:
+        hero && activeHeroId === 'starspark'
+          ? heroSystem.getStarsparkSnapshot(hero.id, latestView.tick)
+          : null,
+      lanternkeeper:
+        hero && activeHeroId === 'lanternkeeper'
+          ? heroSystem.getLanternkeeperSnapshot(hero.id, latestView.tick)
           : null,
       enemyCount: latestView.units.filter((u) => u.alive && u.team === 'enemy').length,
       zoneCount: latestView.zones.length,

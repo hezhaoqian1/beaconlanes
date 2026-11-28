@@ -6,7 +6,10 @@ import {
   type UnitState,
 } from '../sim/contracts';
 import type { IronwallHudSnapshot } from '../sim/heroes/ironwall';
+import type { LanternkeeperHudSnapshot } from '../sim/heroes/lanternkeeper';
 import { isCanonicalHeroId, sanitizeHeroLevel } from '../sim/heroes/leveling';
+import type { NightswallowHudSnapshot } from '../sim/heroes/nightswallow';
+import type { StarsparkHudSnapshot } from '../sim/heroes/starspark';
 import type { TidebreakerHudSnapshot } from '../sim/heroes/tidebreaker';
 import type { WindplumeHudSnapshot } from '../sim/heroes/windplume';
 import { computeEffectiveCooldown } from '../sim/items/stats';
@@ -17,6 +20,9 @@ export interface HeroHudSnapshots {
   readonly windplume?: WindplumeHudSnapshot;
   readonly ironwall?: IronwallHudSnapshot;
   readonly tidebreaker?: TidebreakerHudSnapshot;
+  readonly nightswallow?: NightswallowHudSnapshot;
+  readonly starspark?: StarsparkHudSnapshot;
+  readonly lanternkeeper?: LanternkeeperHudSnapshot;
 }
 
 export interface SkillSlotViewModel {
@@ -48,6 +54,9 @@ export interface SkillBarViewModel {
   readonly windplume?: WindplumeHudSnapshot;
   readonly ironwall?: IronwallHudSnapshot;
   readonly tidebreaker?: TidebreakerHudSnapshot;
+  readonly nightswallow?: NightswallowHudSnapshot;
+  readonly starspark?: StarsparkHudSnapshot;
+  readonly lanternkeeper?: LanternkeeperHudSnapshot;
 }
 
 export interface SkillBarActions {
@@ -105,6 +114,9 @@ export function buildSkillBarViewModel(
   const windplume = heroDef.id === 'windplume' ? snaps.windplume : undefined;
   const ironwall = heroDef.id === 'ironwall' ? snaps.ironwall : undefined;
   const tidebreaker = heroDef.id === 'tidebreaker' ? snaps.tidebreaker : undefined;
+  const nightswallow = heroDef.id === 'nightswallow' ? snaps.nightswallow : undefined;
+  const starspark = heroDef.id === 'starspark' ? snaps.starspark : undefined;
+  const lanternkeeper = heroDef.id === 'lanternkeeper' ? snaps.lanternkeeper : undefined;
 
   const slots: SkillSlotViewModel[] = SLOTS.map((slot) => {
     const def = heroDef.skills[slot];
@@ -134,6 +146,18 @@ export function buildSkillBarViewModel(
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(tidebreaker.q2RemainingSeconds));
       }
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(tidebreaker.stanceRemainingSeconds);
+    } else if (nightswallow) {
+      if (slot === 'W') activeBuffSeconds = finiteNonNegative(nightswallow.wBuffRemainingSeconds);
+      if (slot === 'E') activeBuffSeconds = finiteNonNegative(nightswallow.eVeilRemainingSeconds);
+      if (slot === 'R') activeBuffSeconds = finiteNonNegative(nightswallow.rEscapeRemainingSeconds);
+    } else if (starspark) {
+      if (slot === 'W' && starspark.activeTrailCount > 0) activeBuffSeconds = 1;
+      if (slot === 'R' && (starspark.pendingMeteorCount > 0 || starspark.activeCraterCount > 0)) {
+        activeBuffSeconds = 1;
+      }
+    } else if (lanternkeeper) {
+      if (slot === 'E' && lanternkeeper.activePathCount > 0) activeBuffSeconds = 1;
+      if (slot === 'R' && lanternkeeper.eternalInvulnActiveCount > 0) activeBuffSeconds = 1;
     }
 
     return {
@@ -166,6 +190,9 @@ export function buildSkillBarViewModel(
     ...(windplume ? { windplume } : {}),
     ...(ironwall ? { ironwall } : {}),
     ...(tidebreaker ? { tidebreaker } : {}),
+    ...(nightswallow ? { nightswallow } : {}),
+    ...(starspark ? { starspark } : {}),
+    ...(lanternkeeper ? { lanternkeeper } : {}),
   };
 }
 
@@ -574,6 +601,104 @@ export function mountSkillBar(
         tags.push(
           `<span class="bl-pill bl-pill--gold">斩杀 ${tb.lastRKillCount} · 返${tb.lastRRefundPercent}%CD</span>`,
         );
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.nightswallow) {
+      const ns = vm.nightswallow;
+      const litPips = ns.featherReady
+        ? 4
+        : Math.max(0, Math.min(4, Math.floor(ns.outOfCombatProgressRatio * 4)));
+      const pipsKey = `ns:${litPips}/4`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(litPips, 4);
+      }
+
+      const tags: string[] = [];
+      tags.push(
+        `<span class="bl-pill${ns.featherReady ? ' bl-pill--gold' : ''}">${ns.featherReady ? '衔羽就绪' : `脱战蓄羽 ${Math.round(ns.outOfCombatProgressRatio * 100)}%`}</span>`,
+      );
+      if (ns.activeMarkedCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">印记 ${ns.activeMarkedCount}</span>`);
+      }
+      if (ns.wBuffRemainingSeconds > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">掠影 ${ns.wBuffRemainingSeconds.toFixed(1)}s</span>`);
+      }
+      if (ns.eVeilRemainingSeconds > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">羽幕 ${ns.eVeilRemainingSeconds.toFixed(1)}s</span>`);
+      }
+      if (ns.rEscapeRemainingSeconds > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">脱身 ${ns.rEscapeRemainingSeconds.toFixed(1)}s</span>`);
+      }
+      if (ns.wResetCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">重置F ×${ns.wResetCount}</span>`);
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.starspark) {
+      const ss = vm.starspark;
+      const litPips =
+        ss.maxStackEnemyCount > 0 ? 3 : Math.max(0, Math.min(2, ss.burningEnemyCount));
+      const pipsKey = `ss:${litPips}/3`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(litPips, 3);
+      }
+
+      const tags: string[] = [];
+      tags.push(
+        `<span class="bl-pill${ss.burningEnemyCount > 0 ? ' bl-pill--gold' : ''}">星灼 ${ss.burningEnemyCount}敌</span>`,
+      );
+      if (ss.maxStackEnemyCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">满层殉爆 ${ss.maxStackEnemyCount}</span>`);
+      }
+      if (ss.activeTrailCount > 0) {
+        tags.push('<span class="bl-pill bl-pill--active">焦土星轨</span>');
+      }
+      if (ss.pendingMeteorCount > 0) {
+        tags.push('<span class="bl-pill bl-pill--gold">陨星预警</span>');
+      } else if (ss.activeCraterCount > 0) {
+        tags.push('<span class="bl-pill bl-pill--active">灼烧陨坑</span>');
+      }
+      if (ss.chainDetonationCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">星链 ×${ss.chainDetonationCount}</span>`);
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.lanternkeeper) {
+      const lk = vm.lanternkeeper;
+      const litPips = (lk.afterglowActive ? 1 : 0) + (lk.afterglowAttackReady ? 1 : 0);
+      const pipsKey = `lk:${litPips}/2`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(litPips, 2);
+      }
+
+      const tags: string[] = [];
+      tags.push(
+        `<span class="bl-pill${lk.afterglowAttackReady ? ' bl-pill--gold' : lk.afterglowActive ? ' bl-pill--active' : ''}">${lk.afterglowAttackReady ? '光尘普攻就绪' : lk.afterglowActive ? '余辉回蓝中' : '余辉待触发'}</span>`,
+      );
+      if (lk.markedEnemyCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">余辉增伤 ${lk.markedEnemyCount}敌</span>`);
+      }
+      if (lk.activePathCount > 0) {
+        tags.push('<span class="bl-pill bl-pill--active">引路风灯</span>');
+      }
+      if (lk.eternalInvulnActiveCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">长明无敌 ${lk.eternalInvulnActiveCount}人</span>`);
+      }
+      if (lk.lastWTargetKind === 'tower') {
+        tags.push('<span class="bl-pill bl-pill--active">星盾护塔</span>');
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {

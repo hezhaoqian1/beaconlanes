@@ -648,8 +648,9 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     expect(vampStacked.omnivamp).toBe(MAX_OMNIVAMP);
 
     const tenacityStacked = computeHeroStats(TEST_HERO, 1, [
-      'warden_mantle', // 0.35
-      'steadfast_treads', // 0.35 -> raw 0.70
+      'warden_mantle', // 0.25
+      'steadfast_treads', // 0.25
+      'steadfast_treads', // 0.25 -> raw 0.75 (capped at 0.60)
     ]);
     expect(tenacityStacked.tenacity).toBe(MAX_TENACITY);
 
@@ -762,7 +763,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     const slowedTreads = computeHeroStats(TEST_HERO, 1, ['steadfast_treads'], {
       moveSpeedMultiplier: 0.6, // 40% slow -> reduced by 30% -> 28% slow -> 0.72x
     });
-    expect(slowedTreads.moveSpeed).toBeCloseTo((330 + 55) * 0.72, 6);
+    expect(slowedTreads.moveSpeed).toBeCloseTo((330 + 50) * 0.72, 6);
 
     // Two starstep_boots double manaRegen and add +35 moveSpeed only once out of combat
     const twoStarstepsOoc = computeHeroStats(
