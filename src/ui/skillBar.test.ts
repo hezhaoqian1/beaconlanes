@@ -6,6 +6,8 @@ import {
   type SkillSlot,
   type UnitState,
 } from '../sim/contracts';
+import type { IronwallHudSnapshot } from '../sim/heroes/ironwall';
+import type { TidebreakerHudSnapshot } from '../sim/heroes/tidebreaker';
 import type { WindplumeHudSnapshot } from '../sim/heroes/windplume';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
 import {
@@ -162,5 +164,99 @@ describe('SkillBar view model & procedural SVG icons', () => {
     const injected = renderSkillGlyphSvg('windplume', 'Q', '"><script>alert(1)</script>');
     expect(injected).not.toContain('<script>');
     expect(injected).toContain('#d8a24a');
+  });
+
+  it('supports Ironwall shield/rock snapshots, Tidebreaker Q2 free recast, CDR-adjusted maxCooldownSeconds, and distinct SVGs', () => {
+    const iwSnap: IronwallHudSnapshot = {
+      rockStacks: 6,
+      maxRockStacks: 10,
+      rockDecayRemainingSeconds: 3.4,
+      passiveDrPercent: 12,
+      wFortifyRemainingSeconds: 2.8,
+      towerShieldShareActive: true,
+      lastSharedTowerId: 2,
+      lastQHitCount: 3,
+      lastQRefunded: true,
+      lastTauntCount: 4,
+      activeSealRings: 1,
+      shockwaveFlashRemainingSeconds: 0,
+    };
+    const iwVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 6,
+        shield: 320,
+        cooldownReduction: 0.2,
+      }),
+      { ironwall: iwSnap },
+    )!;
+    expect(iwVm.shield).toBe(320);
+    expect(iwVm.ironwall?.lastTauntCount).toBe(4);
+    expect(iwVm.windplume).toBeUndefined();
+    // Ironwall Lv6 Q base CD = 8s, with 20% CDR -> 6.4s
+    expect(iwVm.slots[0]?.maxCooldownSeconds).toBeCloseTo(6.4, 4);
+    expect(iwVm.slots[1]?.activeBuffSeconds).toBeCloseTo(2.8, 4);
+    expect(iwVm.slots[3]?.activeBuffSeconds).toBeGreaterThan(0);
+
+    const tbSnap: TidebreakerHudSnapshot = {
+      missingHpPercent: 60,
+      passiveDamageBonusPercent: 36,
+      passiveAttackSpeedBonusPercent: 21,
+      q2Ready: true,
+      q2RemainingSeconds: 2.4,
+      stanceRemainingSeconds: 1.2,
+      stanceStoredDamage: 140,
+      lastRKillCount: 3,
+      lastRRefundPercent: 18,
+    };
+    const tbVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: '断潮客',
+        silhouette: 'blade',
+        level: 6,
+        mana: 0,
+      }),
+      { tidebreaker: tbSnap },
+    )!;
+    // Q2 is zero-mana even when hero has 0 mana
+    expect(tbVm.slots[0]?.manaCost).toBe(0);
+    expect(tbVm.slots[0]?.hasEnoughMana).toBe(true);
+    expect(tbVm.slots[0]?.activeBuffSeconds).toBeCloseTo(2.4, 4);
+    expect(tbVm.slots[1]?.activeBuffSeconds).toBeCloseTo(1.2, 4);
+
+    // Ironwall & Tidebreaker each have 5 distinct non-default procedural SVG skill glyphs
+    const slots: readonly (SkillSlot | 'P')[] = ['P', 'Q', 'W', 'E', 'R'];
+    for (const heroId of ['ironwall', 'tidebreaker'] as const) {
+      const svgs = new Set(slots.map((s) => renderSkillGlyphSvg(heroId, s, '#C89B54')));
+      expect(svgs.size).toBe(5);
+    }
+
+    // CDR above 40% cap clamps strictly at 40% (8s * 0.6 = 4.8s), and q2Ready with 0s left still highlights Q
+    const cappedVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 6,
+        cooldownReduction: 0.9,
+      }),
+    )!;
+    expect(cappedVm.slots[0]?.maxCooldownSeconds).toBeCloseTo(4.8, 4);
+
+    const tbEdgeVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'tidebreaker', level: 6, mana: 0 }),
+      { tidebreaker: { ...tbSnap, q2Ready: true, q2RemainingSeconds: 0 } },
+    )!;
+    expect(tbEdgeVm.slots[0]?.activeBuffSeconds).toBeGreaterThan(0);
+
+    // Silhouette SVG rejects injected color payloads
+    const unsafeSilhouette = renderHeroSilhouetteSvg(
+      'shield',
+      '"><script>alert(1)</script>',
+      'javascript:evil()',
+    );
+    expect(unsafeSilhouette).not.toContain('<script>');
+    expect(unsafeSilhouette).not.toContain('javascript:');
   });
 });

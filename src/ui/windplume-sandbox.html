@@ -7,7 +7,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230b1024'/%3E%3Cpolygon points='16,3 28,16 16,29 4,16' fill='%234ade80' fill-opacity='0.35' stroke='%23d8a24a' stroke-width='2'/%3E%3C/svg%3E"
     />
-    <title>烽垣三路 · 风翎实战试玩与技能栏</title>
+    <title>烽垣三路 · 英雄实战试玩与技能栏（风翎 / 铁壁 / 断潮客）</title>
     <style>
       * {
         box-sizing: border-box;
@@ -46,23 +46,29 @@
       .brand {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
+        min-width: 0;
+        white-space: nowrap;
       }
       .brand strong {
         color: #f2b84b;
-        letter-spacing: 0.08em;
+        font-size: 14px;
+        letter-spacing: 0.05em;
+        white-space: nowrap;
       }
       .brand span {
-        font-size: 12px;
+        font-size: 11px;
         color: #9aa7c7;
+        white-space: nowrap;
       }
       .metrics {
         display: flex;
         align-items: center;
-        gap: 14px;
-        font-size: 13px;
+        gap: 12px;
+        font-size: 12px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
+        white-space: nowrap;
       }
       .metrics .gold {
         color: #f2b84b;
@@ -72,24 +78,33 @@
       }
       .controls {
         display: flex;
-        gap: 6px;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
       }
       .controls button {
-        padding: 4px 10px;
+        padding: 4px 8px;
         background: rgba(19, 28, 56, 0.95);
         color: #fff3d1;
         border: 1px solid rgba(216, 162, 74, 0.45);
         font-size: 12px;
+        white-space: nowrap;
         cursor: pointer;
       }
       .controls button:hover {
         border-color: #f2b84b;
         color: #fde68a;
       }
+      .controls button.is-active {
+        background: rgba(242, 184, 75, 0.24);
+        border-color: #f2b84b;
+        color: #fff3d1;
+      }
       .arena-wrap {
         position: relative;
         width: min(1140px, 100%);
         flex: 1;
+        min-height: 0;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -138,8 +153,8 @@
     <div class="stage">
       <header class="topbar">
         <div class="brand">
-          <strong>烽垣三路 · 风翎真实战斗接入</strong>
-          <span>SimWorld 60Hz 确定性内核 + 烽火与星图技能栏</span>
+          <strong id="brand-title">烽垣三路 · 多英雄实战</strong>
+          <span>SimWorld 60Hz</span>
         </div>
         <div class="metrics">
           <span id="wave-readout">第 1 / 5 波</span>
@@ -147,6 +162,9 @@
           <span id="beacon-readout" class="beacon">烽火台 2500 / 2500</span>
         </div>
         <div class="controls">
+          <button id="btn-hero-windplume" type="button">风翎</button>
+          <button id="btn-hero-ironwall" type="button">铁壁</button>
+          <button id="btn-hero-tidebreaker" type="button">断潮客</button>
           <button id="btn-lv1" type="button">Lv.1</button>
           <button id="btn-lv6" type="button">Lv.6 (解锁R)</button>
           <button id="btn-lv12" type="button">Lv.12 (满阶)</button>

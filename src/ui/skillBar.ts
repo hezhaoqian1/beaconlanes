@@ -5,10 +5,19 @@ import {
   type SimWorldView,
   type UnitState,
 } from '../sim/contracts';
+import type { IronwallHudSnapshot } from '../sim/heroes/ironwall';
 import { isCanonicalHeroId, sanitizeHeroLevel } from '../sim/heroes/leveling';
+import type { TidebreakerHudSnapshot } from '../sim/heroes/tidebreaker';
 import type { WindplumeHudSnapshot } from '../sim/heroes/windplume';
+import { computeEffectiveCooldown } from '../sim/items/stats';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
 import './skillBar.css';
+
+export interface HeroHudSnapshots {
+  readonly windplume?: WindplumeHudSnapshot;
+  readonly ironwall?: IronwallHudSnapshot;
+  readonly tidebreaker?: TidebreakerHudSnapshot;
+}
 
 export interface SkillSlotViewModel {
   readonly slot: SkillSlot;
@@ -29,6 +38,7 @@ export interface SkillBarViewModel {
   readonly level: number;
   readonly hp: number;
   readonly maxHp: number;
+  readonly shield: number;
   readonly mana: number;
   readonly maxMana: number;
   readonly xp: number;
@@ -36,6 +46,8 @@ export interface SkillBarViewModel {
   readonly alive: boolean;
   readonly slots: readonly SkillSlotViewModel[];
   readonly windplume?: WindplumeHudSnapshot;
+  readonly ironwall?: IronwallHudSnapshot;
+  readonly tidebreaker?: TidebreakerHudSnapshot;
 }
 
 export interface SkillBarActions {
@@ -65,9 +77,21 @@ function finiteNonNegative(val: number | undefined, fallback = 0): number {
   return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : fallback;
 }
 
+function normalizeSnapshots(
+  extra?: WindplumeHudSnapshot | HeroHudSnapshots,
+): HeroHudSnapshots {
+  if (!extra) {
+    return {};
+  }
+  if ('windStacks' in extra) {
+    return { windplume: extra };
+  }
+  return extra;
+}
+
 export function buildSkillBarViewModel(
   hero: UnitState,
-  windplume?: WindplumeHudSnapshot,
+  extra?: WindplumeHudSnapshot | HeroHudSnapshots,
 ): SkillBarViewModel | null {
   if (!isCanonicalHeroId(hero.heroId)) {
     return null;
@@ -76,24 +100,40 @@ export function buildSkillBarViewModel(
   const level = sanitizeHeroLevel(hero.level);
   const cooldowns = hero.skillCooldownTicks ?? { Q: 0, W: 0, E: 0, R: 0 };
   const safeMana = finiteNonNegative(hero.mana, 0);
+  const cdr = finiteNonNegative(hero.cooldownReduction, 0);
+  const snaps = normalizeSnapshots(extra);
+  const windplume = heroDef.id === 'windplume' ? snaps.windplume : undefined;
+  const ironwall = heroDef.id === 'ironwall' ? snaps.ironwall : undefined;
+  const tidebreaker = heroDef.id === 'tidebreaker' ? snaps.tidebreaker : undefined;
 
   const slots: SkillSlotViewModel[] = SLOTS.map((slot) => {
     const def = heroDef.skills[slot];
     const rankIdx = getSkillRankIndex(slot, level);
     const unlocked = rankIdx >= 0;
     const rank = unlocked ? rankIdx + 1 : 0;
-    const manaCost = unlocked ? (def.manaCost[rankIdx] ?? 0) : (def.manaCost[0] ?? 0);
-    const maxCooldownSeconds = Math.max(
-      0.01,
-      unlocked ? (def.cooldown[rankIdx] ?? 1) : (def.cooldown[0] ?? 1),
-    );
+    const isFreeQ2 = heroDef.id === 'tidebreaker' && slot === 'Q' && Boolean(tidebreaker?.q2Ready);
+    const manaCost = isFreeQ2
+      ? 0
+      : unlocked
+        ? (def.manaCost[rankIdx] ?? 0)
+        : (def.manaCost[0] ?? 0);
+    const baseCd = unlocked ? (def.cooldown[rankIdx] ?? 1) : (def.cooldown[0] ?? 1);
+    const maxCooldownSeconds = Math.max(0.01, computeEffectiveCooldown(baseCd, cdr));
     const cdTicks = finiteNonNegative(cooldowns[slot], 0);
     const cooldownSeconds = cdTicks / SIM_TICK_RATE;
 
     let activeBuffSeconds = 0;
-    if (heroDef.id === 'windplume' && windplume) {
+    if (windplume) {
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(windplume.wRangeBuffRemainingSeconds);
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(windplume.eBuffRemainingSeconds);
+    } else if (ironwall) {
+      if (slot === 'W') activeBuffSeconds = finiteNonNegative(ironwall.wFortifyRemainingSeconds);
+      if (slot === 'R' && ironwall.activeSealRings > 0) activeBuffSeconds = 1;
+    } else if (tidebreaker) {
+      if (slot === 'Q' && tidebreaker.q2Ready) {
+        activeBuffSeconds = Math.max(0.1, finiteNonNegative(tidebreaker.q2RemainingSeconds));
+      }
+      if (slot === 'W') activeBuffSeconds = finiteNonNegative(tidebreaker.stanceRemainingSeconds);
     }
 
     return {
@@ -116,6 +156,7 @@ export function buildSkillBarViewModel(
     level,
     hp: Math.round(finiteNonNegative(hero.hp, 0)),
     maxHp: Math.max(1, Math.round(finiteNonNegative(hero.maxHp, 1))),
+    shield: Math.round(finiteNonNegative(hero.shield, 0)),
     mana: Math.round(safeMana),
     maxMana: Math.max(1, Math.round(finiteNonNegative(hero.maxMana, 1))),
     xp: Math.round(finiteNonNegative(hero.xp, 0)),
@@ -123,18 +164,20 @@ export function buildSkillBarViewModel(
     alive: Boolean(hero.alive),
     slots,
     ...(windplume ? { windplume } : {}),
+    ...(ironwall ? { ironwall } : {}),
+    ...(tidebreaker ? { tidebreaker } : {}),
   };
 }
 
 export function buildPlayerSkillBarFromWorld(
   world: SimWorldView,
-  windplume?: WindplumeHudSnapshot,
+  extra?: WindplumeHudSnapshot | HeroHudSnapshots,
 ): SkillBarViewModel | null {
   const playerHero = world.units.find((u) => u.id === world.playerHeroId);
   if (!playerHero) {
     return null;
   }
-  return buildSkillBarViewModel(playerHero, windplume);
+  return buildSkillBarViewModel(playerHero, extra);
 }
 
 function escapeHtml(raw: string): string {
@@ -145,8 +188,16 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', '&quot;');
 }
 
+function buildStackPipsHtml(litCount: number, maxCount: number): string {
+  let html = '';
+  for (let i = 0; i < maxCount; i += 1) {
+    html += `<span class="bl-stack-pip${i < litCount ? ' bl-stack-pip--lit' : ''}"></span>`;
+  }
+  return html;
+}
+
 /**
- * 挂载最简版「烽火与星图」技能栏组件（零外部依赖，纯 DOM + 程序化 SVG，键位统一 Q/F/E/R）。
+ * 挂载「烽火与星图」技能栏组件（零外部依赖，纯 DOM + 程序化 SVG，键位统一 Q/F/E/R）。
  * 使用 aria-disabled 替代原生 button.disabled，确保未解锁/冷却/缺蓝技能始终可悬停查看战术提示且不卡死浮卡。
  */
 export function mountSkillBar(
@@ -172,6 +223,7 @@ export function mountSkillBar(
           </div>
           <div class="bl-bar-track">
             <div class="bl-bar-fill bl-bar-fill--hp" data-role="hp-fill" style="width:100%"></div>
+            <div class="bl-bar-shield" data-role="shield-fill" style="width:0%"></div>
             <div class="bl-bar-label"><span>生命</span><span data-role="hp-text">0 / 0</span></div>
           </div>
           <div class="bl-bar-track">
@@ -207,10 +259,12 @@ export function mountSkillBar(
   const heroNameEl = root.querySelector<HTMLElement>('[data-role="hero-name"]')!;
   const heroTitleEl = root.querySelector<HTMLElement>('[data-role="hero-title"]')!;
   const hpFillEl = root.querySelector<HTMLElement>('[data-role="hp-fill"]')!;
+  const shieldFillEl = root.querySelector<HTMLElement>('[data-role="shield-fill"]')!;
   const hpTextEl = root.querySelector<HTMLElement>('[data-role="hp-text"]')!;
   const manaFillEl = root.querySelector<HTMLElement>('[data-role="mana-fill"]')!;
   const manaTextEl = root.querySelector<HTMLElement>('[data-role="mana-text"]')!;
   const xpFillEl = root.querySelector<HTMLElement>('[data-role="xp-fill"]')!;
+  const passiveRowEl = root.querySelector<HTMLElement>('[data-role="passive-row"]')!;
   const passiveSvgEl = root.querySelector<HTMLElement>('[data-role="passive-svg"]')!;
   const passiveNameEl = root.querySelector<HTMLElement>('[data-role="passive-name"]')!;
   const stackPipsEl = root.querySelector<HTMLElement>('[data-role="stack-pips"]')!;
@@ -219,7 +273,7 @@ export function mountSkillBar(
 
   let lastVm: SkillBarViewModel | null = null;
   let renderedHeroId: HeroId | null = null;
-  let hoveredSlot: SkillSlot | null = null;
+  let hoveredTarget: SkillSlot | 'P' | null = null;
   let lastTooltipKey = '';
   let lastPipsKey = '';
   let lastTagsHtml = '';
@@ -239,14 +293,19 @@ export function mountSkillBar(
 
   const slotElements = new Map<SkillSlot, SlotEls>();
 
-  function setHovered(slot: SkillSlot | null): void {
-    if (hoveredSlot === slot && slot === null) {
+  function setHovered(target: SkillSlot | 'P' | null): void {
+    if (hoveredTarget === target && target === null) {
       return;
     }
-    hoveredSlot = slot;
-    actions.onHoverSkill?.(slot);
+    hoveredTarget = target;
+    actions.onHoverSkill?.(target === 'P' ? null : target);
     renderTooltip();
   }
+
+  passiveRowEl.addEventListener('mouseenter', () => setHovered('P'));
+  passiveRowEl.addEventListener('mouseleave', () => {
+    if (hoveredTarget === 'P') setHovered(null);
+  });
 
   for (const slot of SLOTS) {
     const keyLabel = SKILL_KEY_LABEL[slot];
@@ -292,11 +351,11 @@ export function mountSkillBar(
     });
     btn.addEventListener('mouseenter', () => setHovered(slot));
     btn.addEventListener('mouseleave', () => {
-      if (hoveredSlot === slot) setHovered(null);
+      if (hoveredTarget === slot) setHovered(null);
     });
     btn.addEventListener('focus', () => setHovered(slot));
     btn.addEventListener('blur', () => {
-      if (hoveredSlot === slot) setHovered(null);
+      if (hoveredTarget === slot) setHovered(null);
     });
 
     slotsRowEl.appendChild(btn);
@@ -304,20 +363,43 @@ export function mountSkillBar(
   }
 
   function renderTooltip(): void {
-    if (!hoveredSlot || !lastVm) {
+    if (!hoveredTarget || !lastVm) {
       if (lastTooltipKey !== '') {
         lastTooltipKey = '';
         tooltipEl.classList.remove('bl-tooltip--visible');
       }
       return;
     }
-    const slotVm = lastVm.slots.find((s) => s.slot === hoveredSlot);
+
+    if (hoveredTarget === 'P') {
+      const pKey = `${lastVm.heroDef.id}:P`;
+      if (pKey !== lastTooltipKey) {
+        lastTooltipKey = pKey;
+        tooltipEl.innerHTML = `
+          <div class="bl-tooltip-head">
+            <span class="bl-tooltip-title">[被动] ${escapeHtml(lastVm.heroDef.passive.name)}</span>
+            <span class="bl-tooltip-meta">${escapeHtml(lastVm.heroDef.name)} · ${escapeHtml(lastVm.heroDef.title)}</span>
+          </div>
+          <div class="bl-tooltip-summary">${escapeHtml(lastVm.heroDef.passive.detail)}</div>
+        `;
+      }
+      tooltipEl.classList.add('bl-tooltip--visible');
+      return;
+    }
+
+    const slotVm = lastVm.slots.find((s) => s.slot === hoveredTarget);
     if (!slotVm) {
       lastTooltipKey = '';
       tooltipEl.classList.remove('bl-tooltip--visible');
       return;
     }
-    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${slotVm.maxCooldownSeconds}`;
+    const displayName =
+      lastVm.heroDef.id === 'tidebreaker' &&
+      slotVm.slot === 'Q' &&
+      lastVm.tidebreaker?.q2Ready
+        ? '回潮斩'
+        : slotVm.def.name;
+    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${slotVm.maxCooldownSeconds.toFixed(1)}`;
     if (tooltipKey === lastTooltipKey) {
       tooltipEl.classList.add('bl-tooltip--visible');
       return;
@@ -331,7 +413,7 @@ export function mountSkillBar(
 
     tooltipEl.innerHTML = `
       <div class="bl-tooltip-head">
-        <span class="bl-tooltip-title">[${slotVm.keyLabel}] ${escapeHtml(slotVm.def.name)}</span>
+        <span class="bl-tooltip-title">[${slotVm.keyLabel}] ${escapeHtml(displayName)}</span>
         <span class="bl-tooltip-meta">${rankLabel} · 法力 ${slotVm.manaCost} · 冷却 ${cdText}</span>
       </div>
       <div class="bl-tooltip-summary">${escapeHtml(slotVm.def.summary)}</div>
@@ -355,6 +437,8 @@ export function mountSkillBar(
     if (renderedHeroId !== vm.heroDef.id) {
       renderedHeroId = vm.heroDef.id;
       lastTooltipKey = '';
+      lastPipsKey = '';
+      lastTagsHtml = '';
       shell.style.setProperty('--bl-hero-color', vm.heroDef.signatureColor);
       emblemSvgEl.innerHTML = renderHeroSilhouetteSvg(
         vm.heroDef.silhouette,
@@ -385,38 +469,39 @@ export function mountSkillBar(
 
     levelEl.textContent = `Lv.${vm.level}`;
     const hpPct = Math.min(100, Math.max(0, (vm.hp / vm.maxHp) * 100));
+    const shieldPct = Math.min(100, Math.max(0, (vm.shield / vm.maxHp) * 100));
     const manaPct = Math.min(100, Math.max(0, (vm.mana / vm.maxMana) * 100));
     const xpPct =
       vm.xpToNext > 0 ? Math.min(100, Math.max(0, (vm.xp / vm.xpToNext) * 100)) : 100;
 
     hpFillEl.style.width = `${hpPct.toFixed(1)}%`;
-    hpTextEl.textContent = `${vm.hp} / ${vm.maxHp}`;
+    shieldFillEl.style.display = vm.shield > 0 ? 'block' : 'none';
+    shieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
+    hpTextEl.textContent =
+      vm.shield > 0 ? `${vm.hp}+${vm.shield} / ${vm.maxHp}` : `${vm.hp} / ${vm.maxHp}`;
     manaFillEl.style.width = `${manaPct.toFixed(1)}%`;
     manaTextEl.textContent = `${vm.mana} / ${vm.maxMana}`;
     xpFillEl.style.width = `${xpPct.toFixed(1)}%`;
 
     if (vm.windplume) {
       const wp = vm.windplume;
-      const pipsKey = `${wp.windStacks}/${wp.maxWindStacks}`;
+      const pipsKey = `wp:${wp.windStacks}/${wp.maxWindStacks}`;
       if (pipsKey !== lastPipsKey) {
         lastPipsKey = pipsKey;
-        let pipsHtml = '';
-        for (let i = 0; i < wp.maxWindStacks; i += 1) {
-          pipsHtml += `<span class="bl-stack-pip${i < wp.windStacks ? ' bl-stack-pip--lit' : ''}"></span>`;
-        }
-        stackPipsEl.innerHTML = pipsHtml;
+        stackPipsEl.innerHTML = buildStackPipsHtml(wp.windStacks, wp.maxWindStacks);
       }
 
       const tags: string[] = [];
+      const timerSuffix =
+        wp.windStacks > 0 && wp.windRemainingSeconds > 0
+          ? `·${wp.windRemainingSeconds.toFixed(1)}s`
+          : '';
       tags.push(
-        `<span class="bl-pill${wp.windStacks > 0 ? ' bl-pill--active' : ''}">风势 ${wp.windStacks}/${wp.maxWindStacks}</span>`,
+        `<span class="bl-pill${wp.windStacks > 0 ? ' bl-pill--active' : ''}">风势 ${wp.windStacks}/${wp.maxWindStacks}${timerSuffix}</span>`,
       );
       tags.push(
-        `<span class="bl-pill${wp.nextShotIsPiercing ? ' bl-pill--gold' : ''}">${wp.nextShotIsPiercing ? '下箭·贯风穿透' : `贯风 ${wp.shotsUntilPiercing}箭`}</span>`,
+        `<span class="bl-pill${wp.nextShotIsPiercing ? ' bl-pill--gold' : ''}">${wp.nextShotIsPiercing ? '贯风就绪' : `贯风 ${wp.shotsUntilPiercing}箭`}</span>`,
       );
-      if (wp.kiteReady) {
-        tags.push('<span class="bl-pill bl-pill--active">走A就绪</span>');
-      }
       if (wp.eBuffRemainingSeconds > 0) {
         tags.push(
           `<span class="bl-pill bl-pill--gold">猎风 ${wp.eBuffRemainingSeconds.toFixed(1)}s</span>`,
@@ -424,7 +509,70 @@ export function mountSkillBar(
       }
       if (wp.wRangeBuffRemainingSeconds > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--active">射程+45 (${wp.wRangeBuffRemainingSeconds.toFixed(1)}s)</span>`,
+          `<span class="bl-pill bl-pill--active">射程+45</span>`,
+        );
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.ironwall) {
+      const iw = vm.ironwall;
+      const pipsKey = `iw:${iw.rockStacks}/${iw.maxRockStacks}`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(iw.rockStacks, iw.maxRockStacks);
+      }
+
+      const tags: string[] = [];
+      tags.push(
+        `<span class="bl-pill${iw.rockStacks > 0 ? ' bl-pill--gold' : ''}">岩契 ${iw.rockStacks}/${iw.maxRockStacks}${iw.passiveDrPercent > 0 ? ` (-${iw.passiveDrPercent}%伤)` : ''}</span>`,
+      );
+      if (iw.towerShieldShareActive) {
+        tags.push('<span class="bl-pill bl-pill--active">护塔分盾</span>');
+      } else if (iw.wFortifyRemainingSeconds > 0) {
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">玄甲 ${iw.wFortifyRemainingSeconds.toFixed(1)}s</span>`,
+        );
+      }
+      if (iw.lastTauntCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">嘲讽 ${iw.lastTauntCount}敌</span>`);
+      }
+      if (iw.activeSealRings > 0) {
+        tags.push('<span class="bl-pill bl-pill--active">封岳定身</span>');
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.tidebreaker) {
+      const tb = vm.tidebreaker;
+      const litPips = Math.max(0, Math.min(7, Math.floor(tb.missingHpPercent / 10)));
+      const pipsKey = `tb:${litPips}/7`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(litPips, 7);
+      }
+
+      const tags: string[] = [];
+      tags.push(
+        `<span class="bl-pill${tb.passiveDamageBonusPercent > 0 ? ' bl-pill--gold' : ''}">逆潮 +${tb.passiveDamageBonusPercent}%伤</span>`,
+      );
+      if (tb.q2Ready) {
+        tags.push(
+          `<span class="bl-pill bl-pill--active">二段回潮 ${tb.q2RemainingSeconds.toFixed(1)}s</span>`,
+        );
+      }
+      if (tb.stanceRemainingSeconds > 0) {
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">饮潮 ${tb.stanceRemainingSeconds.toFixed(1)}s (蓄${tb.stanceStoredDamage})</span>`,
+        );
+      }
+      if (tb.lastRKillCount > 0) {
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">斩杀 ${tb.lastRKillCount} · 返${tb.lastRRefundPercent}%CD</span>`,
         );
       }
       const nextTagsHtml = tags.join('');
@@ -466,6 +614,10 @@ export function mountSkillBar(
         slotVm.unlocked && !slotVm.hasEnoughMana,
       );
 
+      if (vm.heroDef.id === 'tidebreaker' && slotVm.slot === 'Q') {
+        els.nameEl.textContent = vm.tidebreaker?.q2Ready ? '回潮斩' : slotVm.def.name;
+      }
+
       const rankKey = slotVm.unlocked
         ? `${slotVm.rank}/${slotVm.maxRank}`
         : `L${slotVm.def.unlockLevel}`;
@@ -498,7 +650,7 @@ export function mountSkillBar(
       }
     }
 
-    if (hoveredSlot) {
+    if (hoveredTarget) {
       renderTooltip();
     }
   }
@@ -509,8 +661,8 @@ export function mountSkillBar(
       setHovered(slot);
     },
     destroy() {
-      if (hoveredSlot !== null) {
-        hoveredSlot = null;
+      if (hoveredTarget !== null) {
+        hoveredTarget = null;
         actions.onHoverSkill?.(null);
       }
       root.remove();
