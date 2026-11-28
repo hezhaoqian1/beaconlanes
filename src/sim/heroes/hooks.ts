@@ -37,6 +37,17 @@ import {
   type IronwallRuntimeState,
 } from './ironwall';
 import {
+  castTidebreakerSkill,
+  createTidebreakerRuntimeState,
+  getTidebreakerStatOptions,
+  onTidebreakerBasicAttack,
+  onTidebreakerDamageTaken,
+  snapshotTidebreakerRuntime,
+  tickTidebreaker,
+  type TidebreakerHudSnapshot,
+  type TidebreakerRuntimeState,
+} from './tidebreaker';
+import {
   castWindplumeSkill,
   createWindplumeRuntimeState,
   getWindplumeStatOptions,
@@ -62,6 +73,7 @@ export interface HeroSystem {
   ): GrantXpResult;
   getWindplumeSnapshot(heroId: EntityId): WindplumeHudSnapshot;
   getIronwallSnapshot(heroId: EntityId): IronwallHudSnapshot;
+  getTidebreakerSnapshot(heroId: EntityId, hero?: UnitState): TidebreakerHudSnapshot;
   reset(): void;
 }
 
@@ -72,6 +84,7 @@ export interface HeroSystem {
 export function createHeroSystem(): HeroSystem {
   const windplumeStates = new Map<EntityId, WindplumeRuntimeState>();
   const ironwallStates = new Map<EntityId, IronwallRuntimeState>();
+  const tidebreakerStates = new Map<EntityId, TidebreakerRuntimeState>();
   const syncedHeroLevels = new Map<EntityId, number>();
   let internalSkillOrProcDepth = 0;
 
@@ -93,9 +106,21 @@ export function createHeroSystem(): HeroSystem {
     return state;
   }
 
+  function getOrCreateTidebreakerState(heroId: EntityId): TidebreakerRuntimeState {
+    let state = tidebreakerStates.get(heroId);
+    if (!state) {
+      state = createTidebreakerRuntimeState();
+      tidebreakerStates.set(heroId, state);
+    }
+    return state;
+  }
+
   function getRuntimeStatOptions(hero: UnitState): ComputeHeroStatsOptions | undefined {
     if (hero.heroId === 'windplume') {
       return getWindplumeStatOptions(windplumeStates.get(hero.id));
+    }
+    if (hero.heroId === 'tidebreaker') {
+      return getTidebreakerStatOptions(hero);
     }
     return undefined;
   }
@@ -156,6 +181,16 @@ export function createHeroSystem(): HeroSystem {
           internalSkillOrProcDepth -= 1;
         }
       }
+      if (hero.heroId === 'tidebreaker') {
+        const state = getOrCreateTidebreakerState(hero.id);
+        const { cdr, armorPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          return castTidebreakerSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
       return false;
     },
 
@@ -175,6 +210,14 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           tickIronwall(ctx, hero, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (hero.heroId === 'tidebreaker') {
+        const state = getOrCreateTidebreakerState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          tickTidebreaker(ctx, hero, state);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -205,6 +248,19 @@ export function createHeroSystem(): HeroSystem {
         } finally {
           internalSkillOrProcDepth -= 1;
         }
+      } else if (
+        hero.heroId === 'tidebreaker' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateTidebreakerState(hero.id);
+        const { armorPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          onTidebreakerBasicAttack(ctx, hero, target, state, armorPen);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
       }
     },
 
@@ -226,6 +282,9 @@ export function createHeroSystem(): HeroSystem {
         } finally {
           internalSkillOrProcDepth -= 1;
         }
+      } else if (hero.heroId === 'tidebreaker') {
+        const state = getOrCreateTidebreakerState(hero.id);
+        onTidebreakerDamageTaken(ctx, hero, source, amount, state);
       }
     },
 
@@ -309,7 +368,7 @@ export function createHeroSystem(): HeroSystem {
 
     grantXp(hero, xpAmount, ctx) {
       const result = grantHeroXp(hero, xpAmount, ctx, getRuntimeStatOptions(hero));
-      if (isCanonicalHeroId(hero.heroId)) {
+      if (result.leveledUp && isCanonicalHeroId(hero.heroId)) {
         syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
       }
       return result;
@@ -323,9 +382,14 @@ export function createHeroSystem(): HeroSystem {
       return snapshotIronwallRuntime(ironwallStates.get(heroId));
     },
 
+    getTidebreakerSnapshot(heroId, hero) {
+      return snapshotTidebreakerRuntime(hero, tidebreakerStates.get(heroId));
+    },
+
     reset() {
       windplumeStates.clear();
       ironwallStates.clear();
+      tidebreakerStates.clear();
       syncedHeroLevels.clear();
       internalSkillOrProcDepth = 0;
     },
