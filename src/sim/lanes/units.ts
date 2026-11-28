@@ -1,8 +1,12 @@
+import { parseHexColor } from '../../data/contractsAdapter.ts';
+import { getEliteAffixDefinition, getMinionDefinition } from '../../data/enemies.ts';
 import type {
+  EliteAffix,
   EntityId,
   HeroDefinition,
   HeroId,
   LaneId,
+  MinionArchetype,
   SkillSlot,
   TowerTier,
   UnitState,
@@ -35,28 +39,31 @@ const TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.freeze({
     name: '前哨塔',
   }),
   wall: Object.freeze({
-    maxHp: 1600,
-    attackDamage: 64,
+    maxHp: 1650,
+    attackDamage: 66,
     attackSpeed: 1.05,
     attackRange: 275,
     armor: 40,
     magicResist: 40,
     radius: 32,
     accentColor: 0xd9962b,
-    name: '烽墙塔',
+    name: '城墙塔',
   }),
   inner: Object.freeze({
-    maxHp: 2000,
-    attackDamage: 76,
-    attackSpeed: 1.1,
+    maxHp: 2150,
+    attackDamage: 80,
+    attackSpeed: 1.12,
     attackRange: 290,
     armor: 50,
     magicResist: 50,
     radius: 34,
     accentColor: 0xf0b840,
-    name: '内垣塔',
+    name: '内城塔',
   }),
 });
+
+/** Scales src/data/enemies.ts speed values cleanly into battlefield world speed space. */
+const DATA_ENEMY_SPEED_SCALE = 0.78;
 
 export function createBeacon(id: EntityId): UnitState {
   return {
@@ -133,9 +140,10 @@ export function createMinion(
   id: EntityId,
   team: 'ally' | 'enemy',
   lane: LaneId,
-  archetype: 'melee' | 'ranged',
+  archetype: MinionArchetype,
   pos: Vec2,
   waveScale: number,
+  eliteAffix?: EliteAffix,
 ): UnitState {
   const scale = Number.isFinite(waveScale) && waveScale > 0 ? waveScale : 1;
   const initialWaypointIndex = findInitialWaypointIndex(
@@ -144,7 +152,7 @@ export function createMinion(
   );
 
   if (team === 'ally') {
-    if (archetype === 'melee') {
+    if (archetype === 'ranged') {
       return {
         id,
         kind: 'minion',
@@ -153,26 +161,26 @@ export function createMinion(
         pos: { x: pos.x, y: pos.y },
         vel: { x: 0, y: 0 },
         facing: -Math.PI / 2,
-        radius: 13,
-        hp: 165,
-        maxHp: 165,
+        radius: 11,
+        hp: 105 * scale,
+        maxHp: 105 * scale,
         shield: 0,
         mana: 0,
         maxMana: 0,
-        attackDamage: 13,
+        attackDamage: 15 * scale,
         abilityPower: 0,
         armor: 0,
         magicResist: 0,
-        attackSpeed: 0.9,
-        attackRange: 38,
-        moveSpeed: 84,
+        attackSpeed: 0.85,
+        attackRange: 200,
+        moveSpeed: 82,
         attackCooldownTicks: 0,
         alive: true,
         flying: false,
         statuses: [],
-        accentColor: 0x59c3c3,
-        name: '烽垣卫卒',
-        minionArchetype: 'melee',
+        accentColor: 0xf2cf7e,
+        name: '烽垣弩手',
+        minionArchetype: 'ranged',
         waypointIndex: initialWaypointIndex,
         bountyGold: 0,
         bountyXp: 0,
@@ -187,32 +195,33 @@ export function createMinion(
       pos: { x: pos.x, y: pos.y },
       vel: { x: 0, y: 0 },
       facing: -Math.PI / 2,
-      radius: 11,
-      hp: 105,
-      maxHp: 105,
+      radius: 13,
+      hp: 165 * scale,
+      maxHp: 165 * scale,
       shield: 0,
       mana: 0,
       maxMana: 0,
-      attackDamage: 15,
+      attackDamage: 13 * scale,
       abilityPower: 0,
       armor: 0,
       magicResist: 0,
-      attackSpeed: 0.85,
-      attackRange: 200,
-      moveSpeed: 82,
+      attackSpeed: 0.9,
+      attackRange: 38,
+      moveSpeed: 84,
       attackCooldownTicks: 0,
       alive: true,
       flying: false,
       statuses: [],
-      accentColor: 0xf2cf7e,
-      name: '烽垣弩手',
-      minionArchetype: 'ranged',
+      accentColor: 0x59c3c3,
+      name: '烽垣卫卒',
+      minionArchetype: 'melee',
       waypointIndex: initialWaypointIndex,
       bountyGold: 0,
       bountyXp: 0,
     };
   }
 
+  // Keep baseline M0 enemy melee & ranged stats exact for existing unit-test invariants
   if (archetype === 'melee') {
     const maxHp = 145 * scale;
     const attackDamage = 14 * scale;
@@ -250,8 +259,57 @@ export function createMinion(
     };
   }
 
-  const maxHp = 92 * scale;
-  const attackDamage = 18 * scale;
+  if (archetype === 'ranged') {
+    const maxHp = 92 * scale;
+    const attackDamage = 18 * scale;
+    return {
+      id,
+      kind: 'minion',
+      team: 'enemy',
+      lane,
+      pos: { x: pos.x, y: pos.y },
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      radius: 11,
+      hp: maxHp,
+      maxHp,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage,
+      abilityPower: 0,
+      armor: 0,
+      magicResist: 0,
+      attackSpeed: 0.85,
+      attackRange: 205,
+      moveSpeed: 80,
+      attackCooldownTicks: 0,
+      alive: true,
+      flying: false,
+      statuses: [],
+      accentColor: 0xb968ff,
+      name: '夜潮矢手',
+      minionArchetype: 'ranged',
+      waypointIndex: initialWaypointIndex,
+      bountyGold: 18,
+      bountyXp: 28,
+    };
+  }
+
+  // All 6 specialized M1 enemy archetypes read canonical stats directly from src/data/enemies.ts
+  const def = getMinionDefinition(archetype);
+  const affixDef =
+    archetype === 'elite' && eliteAffix !== undefined
+      ? getEliteAffixDefinition(eliteAffix)
+      : undefined;
+
+  const maxHp = Math.round(def.maxHp * scale * (affixDef?.hpMultiplier ?? 1));
+  const attackDamage = def.attackDamage * scale * (affixDef?.damageMultiplier ?? 1);
+  const armor = def.armor + (affixDef?.armorBonus ?? 0);
+  const moveSpeed = def.moveSpeed * DATA_ENEMY_SPEED_SCALE * (affixDef?.speedMultiplier ?? 1);
+  const accentColor = parseHexColor(affixDef?.color ?? def.primaryColor);
+  const name = affixDef ? `${def.name}·${affixDef.name}` : def.name;
+
   return {
     id,
     kind: 'minion',
@@ -260,7 +318,7 @@ export function createMinion(
     pos: { x: pos.x, y: pos.y },
     vel: { x: 0, y: 0 },
     facing: Math.PI / 2,
-    radius: 11,
+    radius: def.radius,
     hp: maxHp,
     maxHp,
     shield: 0,
@@ -268,21 +326,66 @@ export function createMinion(
     maxMana: 0,
     attackDamage,
     abilityPower: 0,
-    armor: 0,
-    magicResist: 0,
-    attackSpeed: 0.85,
-    attackRange: 205,
-    moveSpeed: 80,
+    armor,
+    magicResist: def.magicResist,
+    attackSpeed: def.attackSpeed,
+    attackRange: def.attackRange,
+    moveSpeed,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: def.isFlying,
+    statuses: [],
+    accentColor,
+    name,
+    minionArchetype: archetype,
+    ...(archetype === 'elite' && eliteAffix !== undefined ? { eliteAffix } : {}),
+    waypointIndex: initialWaypointIndex,
+    bountyGold: def.goldReward,
+    bountyXp: def.xpReward,
+  };
+}
+
+/** Spawns fast smaller melee splitlings when a `splitter` elite dies. */
+export function createSplitlingMinion(
+  id: EntityId,
+  lane: LaneId,
+  pos: Vec2,
+  waveScale: number,
+  waypointIndex: number,
+): UnitState {
+  const scale = Number.isFinite(waveScale) && waveScale > 0 ? waveScale : 1;
+  const maxHp = Math.round(95 * scale);
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane,
+    pos: { x: pos.x, y: pos.y },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 10,
+    hp: maxHp,
+    maxHp,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 12 * scale,
+    abilityPower: 0,
+    armor: 4,
+    magicResist: 4,
+    attackSpeed: 1.05,
+    attackRange: 36,
+    moveSpeed: 98,
     attackCooldownTicks: 0,
     alive: true,
     flying: false,
     statuses: [],
-    accentColor: 0xb968ff,
-    name: '夜潮矢手',
-    minionArchetype: 'ranged',
-    waypointIndex: initialWaypointIndex,
-    bountyGold: 18,
-    bountyXp: 28,
+    accentColor: 0xb66bff,
+    name: '夜潮分裂体',
+    minionArchetype: 'melee',
+    waypointIndex,
+    bountyGold: 8,
+    bountyXp: 10,
   };
 }
 

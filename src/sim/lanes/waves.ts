@@ -1,0 +1,131 @@
+import type { EliteAffix, LaneId, MinionArchetype, SeededRng } from '../contracts.ts';
+
+export interface MinionSpawnEntry {
+  readonly archetype: MinionArchetype;
+  readonly count: number;
+  readonly eliteAffix?: EliteAffix;
+}
+
+export interface WavePlan {
+  readonly wave: number;
+  readonly totalSquads: number;
+  readonly primaryLane: LaneId;
+  readonly secondaryLane: LaneId;
+  readonly lightLane: LaneId;
+  readonly squads: readonly Readonly<Record<LaneId, readonly MinionSpawnEntry[]>>[];
+}
+
+const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
+const ALL_AFFIXES: readonly EliteAffix[] = ['frenzy', 'fortified', 'swift', 'splitter'];
+
+/**
+ * Deterministic 20-wave asymmetric three-lane choreography.
+ * Every wave designates a heavy primary pressure lane, secondary lane, and light lane
+ * with distinct unit compositions so the player faces real cross-lane rotation decisions.
+ */
+export function createStandardWavePlan(wave: number, rng: SeededRng): WavePlan {
+  const safeWave = Number.isFinite(wave) ? wave : 1;
+  const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
+  const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 14 ? 4 : 5;
+
+  // Deterministic asymmetric lane pressure rotation (seeded offset per match)
+  const primaryIdx = (clampedWave - 1 + rng.int(0, 2)) % 3;
+  const secondaryIdx = (primaryIdx + 1 + rng.int(0, 1)) % 3;
+  const lightIdx = 3 - primaryIdx - secondaryIdx;
+
+  const primaryLane = ALL_LANES[primaryIdx];
+  const secondaryLane = ALL_LANES[secondaryIdx];
+  const lightLane = ALL_LANES[lightIdx];
+
+  const isMilestoneWave = clampedWave % 5 === 0;
+  const squads: Readonly<Record<LaneId, readonly MinionSpawnEntry[]>>[] = [];
+
+  for (let s = 0; s < totalSquads; s++) {
+    const isFirst = s === 0;
+    const isFinal = s === totalSquads - 1;
+
+    const primaryEntries: MinionSpawnEntry[] = [];
+    const secondaryEntries: MinionSpawnEntry[] = [];
+    const lightEntries: MinionSpawnEntry[] = [];
+
+    // Core infantry pressure scaled smoothly across waves 1..20
+    const baseMelee = clampedWave <= 3 ? 3 : clampedWave <= 10 ? 4 : 5;
+    const baseRanged = clampedWave <= 4 ? 2 : clampedWave <= 12 ? 2 : 3;
+
+    primaryEntries.push({ archetype: 'melee', count: baseMelee + 1 });
+    primaryEntries.push({ archetype: 'ranged', count: baseRanged });
+
+    secondaryEntries.push({ archetype: 'melee', count: Math.max(2, baseMelee - 1) });
+    secondaryEntries.push({ archetype: 'ranged', count: Math.max(1, baseRanged - 1) });
+
+    lightEntries.push({ archetype: 'melee', count: 2 });
+    lightEntries.push({ archetype: 'ranged', count: 1 });
+
+    // Wave 2+: Shield bearers anchor the frontline on primary lane
+    if (clampedWave >= 2) {
+      primaryEntries.push({ archetype: 'shield', count: clampedWave >= 10 ? 2 : 1 });
+      if (clampedWave >= 6 && isFirst) {
+        secondaryEntries.push({ archetype: 'shield', count: 1 });
+      }
+    }
+
+    // Wave 3+: Siege engines target towers & Flying bats flank secondary lane
+    if (clampedWave >= 3) {
+      if (isFirst || isFinal) {
+        primaryEntries.push({ archetype: 'siege', count: clampedWave >= 13 ? 2 : 1 });
+      }
+      secondaryEntries.push({ archetype: 'flying', count: clampedWave >= 9 ? 2 : 1 });
+      if (clampedWave >= 8 && isFinal) {
+        lightEntries.push({ archetype: 'flying', count: 1 });
+      }
+    }
+
+    // Wave 4+: Fast bombers pressure towers/heroes & Healer priests sustain pushes
+    if (clampedWave >= 4) {
+      if (s % 2 === 0) {
+        primaryEntries.push({ archetype: 'healer', count: 1 });
+      }
+      if (isFinal || (clampedWave >= 8 && s === 1)) {
+        secondaryEntries.push({ archetype: 'bomber', count: clampedWave >= 14 ? 2 : 1 });
+      }
+      if (clampedWave >= 11 && isFirst) {
+        primaryEntries.push({ archetype: 'bomber', count: 1 });
+      }
+    }
+
+    // Milestone waves (5/10/15/20) and late waves (7+): Elite commanders with deterministic affix
+    if (isMilestoneWave && (isFirst || isFinal)) {
+      const affix = rng.pick(ALL_AFFIXES);
+      primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: affix });
+    } else if (clampedWave >= 7 && isFinal) {
+      const affix = rng.pick(ALL_AFFIXES);
+      primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: affix });
+      if (clampedWave >= 15) {
+        secondaryEntries.push({
+          archetype: 'elite',
+          count: 1,
+          eliteAffix: rng.pick(ALL_AFFIXES),
+        });
+      }
+    }
+
+    const squad: Record<LaneId, readonly MinionSpawnEntry[]> = {
+      left: [],
+      mid: [],
+      right: [],
+    };
+    squad[primaryLane] = primaryEntries;
+    squad[secondaryLane] = secondaryEntries;
+    squad[lightLane] = lightEntries;
+    squads.push(squad);
+  }
+
+  return {
+    wave: clampedWave,
+    totalSquads,
+    primaryLane,
+    secondaryLane,
+    lightLane,
+    squads,
+  };
+}

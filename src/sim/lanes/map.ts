@@ -16,18 +16,18 @@ const MID_WAYPOINTS: readonly Vec2[] = Object.freeze([
 ]);
 
 const LEFT_WAYPOINTS: readonly Vec2[] = Object.freeze([
-  Object.freeze({ x: 220, y: 140 }),
-  Object.freeze({ x: 190, y: 600 }),
-  Object.freeze({ x: 200, y: 1160 }),
-  Object.freeze({ x: 390, y: 1480 }),
+  Object.freeze({ x: 200, y: 140 }),
+  Object.freeze({ x: 190, y: 580 }),
+  Object.freeze({ x: 200, y: 1060 }),
+  Object.freeze({ x: 360, y: 1410 }),
   Object.freeze({ x: 600, y: 1620 }),
 ]);
 
 const RIGHT_WAYPOINTS: readonly Vec2[] = Object.freeze([
-  Object.freeze({ x: 980, y: 140 }),
-  Object.freeze({ x: 1010, y: 600 }),
-  Object.freeze({ x: 1000, y: 1160 }),
-  Object.freeze({ x: 810, y: 1480 }),
+  Object.freeze({ x: 1000, y: 140 }),
+  Object.freeze({ x: 1010, y: 580 }),
+  Object.freeze({ x: 1000, y: 1060 }),
+  Object.freeze({ x: 840, y: 1410 }),
   Object.freeze({ x: 600, y: 1620 }),
 ]);
 
@@ -50,15 +50,21 @@ export const ALLY_MID_SPAWN: Readonly<Vec2> = Object.freeze({ x: 600, y: 1510 })
 export const ENEMY_MID_SPAWN: Readonly<Vec2> = Object.freeze({ x: 600, y: 140 });
 
 export const ALLY_LANE_SPAWNS: Readonly<Record<LaneId, Readonly<Vec2>>> = Object.freeze({
-  left: Object.freeze({ x: 430, y: 1500 }),
+  left: Object.freeze({ x: 435, y: 1500 }),
   mid: ALLY_MID_SPAWN,
-  right: Object.freeze({ x: 770, y: 1500 }),
+  right: Object.freeze({ x: 765, y: 1500 }),
 });
 
 export const ENEMY_LANE_SPAWNS: Readonly<Record<LaneId, Readonly<Vec2>>> = Object.freeze({
-  left: Object.freeze({ x: 220, y: 140 }),
+  left: Object.freeze({ x: 200, y: 140 }),
   mid: ENEMY_MID_SPAWN,
-  right: Object.freeze({ x: 980, y: 140 }),
+  right: Object.freeze({ x: 1000, y: 140 }),
+});
+
+export const COMPANION_LANE_POSTS: Readonly<Record<LaneId, Readonly<Vec2>>> = Object.freeze({
+  left: Object.freeze({ x: 225, y: 1120 }),
+  mid: Object.freeze({ x: 600, y: 1120 }),
+  right: Object.freeze({ x: 975, y: 1120 }),
 });
 
 export interface TowerPlacement {
@@ -67,10 +73,51 @@ export interface TowerPlacement {
   readonly pos: Readonly<Vec2>;
 }
 
+/**
+ * Full 9-tower layout for standard three-lane mode:
+ * 3 tiers per lane (outer 前哨塔, wall 城墙塔, inner 内城塔), progressively stronger closer to the Beacon.
+ */
 export const STANDARD_TOWER_PLACEMENTS: readonly TowerPlacement[] = Object.freeze([
-  Object.freeze({ lane: 'left', tier: 'outer', pos: Object.freeze({ x: 200, y: 1140 }) }),
-  Object.freeze({ lane: 'mid', tier: 'outer', pos: M0_TOWER_POS }),
-  Object.freeze({ lane: 'right', tier: 'outer', pos: Object.freeze({ x: 1000, y: 1140 }) }),
+  // Left wing
+  Object.freeze({ lane: 'left', tier: 'outer', pos: Object.freeze({ x: 192, y: 620 }) }),
+  Object.freeze({ lane: 'left', tier: 'wall', pos: Object.freeze({ x: 202, y: 1040 }) }),
+  Object.freeze({ lane: 'left', tier: 'inner', pos: Object.freeze({ x: 368, y: 1412 }) }),
+  // Mid lane
+  Object.freeze({ lane: 'mid', tier: 'outer', pos: Object.freeze({ x: 600, y: 620 }) }),
+  Object.freeze({ lane: 'mid', tier: 'wall', pos: Object.freeze({ x: 600, y: 1040 }) }),
+  Object.freeze({ lane: 'mid', tier: 'inner', pos: Object.freeze({ x: 600, y: 1430 }) }),
+  // Right wing
+  Object.freeze({ lane: 'right', tier: 'outer', pos: Object.freeze({ x: 1008, y: 620 }) }),
+  Object.freeze({ lane: 'right', tier: 'wall', pos: Object.freeze({ x: 998, y: 1040 }) }),
+  Object.freeze({ lane: 'right', tier: 'inner', pos: Object.freeze({ x: 832, y: 1412 }) }),
+]);
+
+export interface WoodlandLair {
+  readonly id: 'west_grove' | 'east_grove';
+  readonly pos: Readonly<Vec2>;
+  readonly radius: number;
+}
+
+/** Neutral woodland clearings between lanes (cross-lane paths + M2 Night Beast arenas). */
+export const WOODLAND_LAIRS: readonly WoodlandLair[] = Object.freeze([
+  Object.freeze({ id: 'west_grove', pos: Object.freeze({ x: 398, y: 830 }), radius: 74 }),
+  Object.freeze({ id: 'east_grove', pos: Object.freeze({ x: 802, y: 830 }), radius: 74 }),
+]);
+
+/** Cross-lane woodland footpaths connecting left <-> mid <-> right for hero rotation. */
+export const WOODLAND_CROSSINGS: readonly (readonly Vec2[])[] = Object.freeze([
+  Object.freeze([
+    Object.freeze({ x: 195, y: 830 }),
+    Object.freeze({ x: 398, y: 830 }),
+    Object.freeze({ x: 600, y: 830 }),
+    Object.freeze({ x: 802, y: 830 }),
+    Object.freeze({ x: 1005, y: 830 }),
+  ]),
+  Object.freeze([
+    Object.freeze({ x: 270, y: 1235 }),
+    Object.freeze({ x: 600, y: 1235 }),
+    Object.freeze({ x: 930, y: 1235 }),
+  ]),
 ]);
 
 function clampAxis(value: number, min: number, max: number): number {
@@ -149,7 +196,6 @@ export function findInitialWaypointIndex(pos: Vec2, waypoints: readonly Vec2[]):
     const dy = pos.y - cy;
     const dSq = dx * dx + dy * dy;
 
-    // <= breaks exact vertex ties in favor of the farther-forward segment
     if (dSq <= bestDistSq) {
       bestDistSq = dSq;
       bestSegment = i;

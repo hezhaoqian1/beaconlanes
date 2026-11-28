@@ -864,7 +864,7 @@ describe('SimWorld M0 single-lane simulation', () => {
     const v0 = threeLane.getWorldView();
     expect(v0.activeLanes).toEqual(['left', 'mid', 'right']);
     expect(v0.maxWaves).toBe(20);
-    expect(v0.units.filter((u) => u.kind === 'tower')).toHaveLength(3);
+    expect(v0.units.filter((u) => u.kind === 'tower')).toHaveLength(9);
     expect(v0.units.filter((u) => u.kind === 'hero')).toHaveLength(3);
 
     threeLane.enqueueCommand({ type: 'start_wave_early' });
