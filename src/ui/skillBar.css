@@ -1,0 +1,488 @@
+/* 《烽垣三路》原创 UI 风格：「烽火与星图」深靛夜空 + 黄铜琥珀星仪 */
+
+.bl-skillbar-root {
+  --bl-bg-deep: rgba(11, 16, 36, 0.94);
+  --bl-bg-card: rgba(19, 28, 56, 0.95);
+  --bl-brass: #d8a24a;
+  --bl-brass-soft: rgba(216, 162, 74, 0.42);
+  --bl-ivory: #fff3d1;
+  --bl-muted: #9aa7c7;
+  --bl-hp: #3de09a;
+  --bl-mana: #4ea8ff;
+  position: relative;
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: var(--bl-ivory);
+  user-select: none;
+  pointer-events: none;
+}
+
+.bl-skillbar-shell {
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  padding: 12px 16px;
+  background:
+    radial-gradient(circle at 12% 10%, rgba(216, 162, 74, 0.14), transparent 46%),
+    linear-gradient(180deg, rgba(18, 27, 56, 0.96) 0%, var(--bl-bg-deep) 100%);
+  border: 1px solid var(--bl-brass-soft);
+  box-shadow:
+    0 12px 32px rgba(3, 6, 18, 0.72),
+    inset 0 1px 0 rgba(255, 243, 209, 0.18);
+  clip-path: polygon(
+    12px 0,
+    calc(100% - 12px) 0,
+    100% 12px,
+    100% calc(100% - 12px),
+    calc(100% - 12px) 100%,
+    12px 100%,
+    0 calc(100% - 12px),
+    0 12px
+  );
+}
+
+/* 左侧：英雄星仪头像 + 血蓝条 + 等级 */
+.bl-hero-panel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 256px;
+  padding-right: 12px;
+  border-right: 1px solid rgba(216, 162, 74, 0.24);
+}
+
+.bl-hero-emblem-wrap {
+  position: relative;
+  width: 62px;
+  height: 62px;
+  flex-shrink: 0;
+}
+
+.bl-hero-emblem {
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.06), rgba(9, 14, 29, 0.96));
+  border: 1.5px solid var(--bl-hero-color, var(--bl-brass));
+  clip-path: polygon(25% 4%, 75% 4%, 98% 50%, 75% 96%, 25% 96%, 2% 50%);
+}
+
+.bl-hero-emblem svg {
+  width: 40px;
+  height: 40px;
+}
+
+.bl-level-badge {
+  position: absolute;
+  bottom: -4px;
+  right: -5px;
+  min-width: 34px;
+  padding: 1px 5px;
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 800;
+  text-align: center;
+  color: #0b1024;
+  background: linear-gradient(135deg, #fde68a, #d8a24a);
+  border: 1.5px solid #0b1024;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+  font-variant-numeric: tabular-nums;
+  z-index: 2;
+}
+
+.bl-hero-vitals {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bl-hero-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bl-hero-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.bl-hero-title {
+  font-size: 11px;
+  color: var(--bl-brass);
+  letter-spacing: 0.06em;
+}
+
+.bl-bar-track {
+  position: relative;
+  height: 15px;
+  background: rgba(6, 10, 24, 0.92);
+  border: 1px solid rgba(154, 167, 199, 0.25);
+  overflow: hidden;
+}
+
+.bl-bar-fill {
+  height: 100%;
+  transition: width 80ms linear;
+}
+
+.bl-bar-fill--hp {
+  background: linear-gradient(90deg, #1f9d63, var(--bl-hp));
+}
+
+.bl-bar-fill--mana {
+  background: linear-gradient(90deg, #2563eb, var(--bl-mana));
+}
+
+.bl-bar-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.bl-xp-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.bl-xp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #d8a24a, #fde68a);
+  transition: width 120ms ease-out;
+}
+
+/* 中右：被动风势条 + Q/F/E/R 技能槽（固定宽度防止走A标签跳动引起按钮横向位移） */
+.bl-skills-column {
+  width: 472px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bl-passive-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  background: rgba(9, 14, 29, 0.76);
+  border: 1px solid rgba(216, 162, 74, 0.22);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.bl-passive-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bl-passive-identity svg {
+  width: 20px;
+  height: 20px;
+}
+
+.bl-passive-name {
+  font-weight: 700;
+  color: var(--bl-hero-color, var(--bl-brass));
+}
+
+.bl-stack-pips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bl-stack-pip {
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.08);
+  transition: background 100ms ease, box-shadow 100ms ease;
+}
+
+.bl-stack-pip--lit {
+  background: #4ade80;
+  border-color: #bbf7d0;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.7);
+}
+
+.bl-status-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bl-pill {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid rgba(154, 167, 199, 0.3);
+  color: var(--bl-muted);
+  background: rgba(15, 23, 46, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-pill--active {
+  color: #062114;
+  background: #4ade80;
+  border-color: #bbf7d0;
+}
+
+.bl-pill--gold {
+  color: #1c1303;
+  background: #f2b84b;
+  border-color: #fff3d1;
+}
+
+.bl-slots-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.bl-skill-btn {
+  position: relative;
+  width: 100%;
+  padding: 8px 8px 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: var(--bl-bg-card);
+  border: 1.5px solid rgba(216, 162, 74, 0.42);
+  color: var(--bl-ivory);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 90ms ease, box-shadow 120ms ease;
+}
+
+.bl-skill-btn:hover:not([aria-disabled='true']) {
+  border-color: var(--bl-hero-color, #f2b84b);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+}
+
+.bl-skill-btn:active:not([aria-disabled='true']) {
+  transform: translateY(0);
+}
+
+.bl-skill-btn--unavailable {
+  cursor: not-allowed;
+}
+
+.bl-skill-btn--locked {
+  opacity: 0.48;
+  border-color: rgba(154, 167, 199, 0.22);
+  cursor: not-allowed;
+}
+
+.bl-skill-btn--oom {
+  border-color: rgba(78, 168, 255, 0.45);
+}
+
+.bl-skill-btn--cooldown {
+  border-color: rgba(154, 167, 199, 0.32);
+}
+
+.bl-skill-btn--buff-active {
+  border-color: #4ade80;
+  box-shadow: 0 0 14px rgba(74, 222, 128, 0.45);
+}
+
+.bl-skill-btn--ult {
+  border-color: rgba(242, 184, 75, 0.7);
+}
+
+.bl-skill-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-keycap {
+  padding: 1px 6px;
+  font-weight: 800;
+  color: #0b1024;
+  background: var(--bl-brass);
+}
+
+.bl-mana-tag {
+  color: #8fd3ff;
+  font-weight: 700;
+}
+
+.bl-mana-tag--short {
+  color: #ffaa5c;
+}
+
+.bl-skill-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+}
+
+.bl-skill-icon svg {
+  width: 32px;
+  height: 32px;
+}
+
+.bl-skill-name {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bl-rank-dots {
+  display: flex;
+  gap: 3px;
+  height: 6px;
+  align-items: center;
+}
+
+.bl-rank-dot {
+  width: 10px;
+  height: 3px;
+  background: rgba(154, 167, 199, 0.25);
+}
+
+.bl-rank-dot--filled {
+  background: var(--bl-brass);
+}
+
+.bl-rank-locked-text {
+  font-size: 10px;
+  color: var(--bl-muted);
+}
+
+.bl-cd-curtain {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 10, 22, 0.78);
+  pointer-events: none;
+}
+
+.bl-cd-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(216, 162, 74, 0.22);
+}
+
+.bl-cd-text {
+  position: relative;
+  font-size: 18px;
+  font-weight: 800;
+  color: #fff3d1;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+/* 战术提示浮卡：位于 clip-path 外层，完整展示「何时施放 / 何时留手」 */
+.bl-tooltip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 10px);
+  padding: 12px 14px;
+  background: rgba(11, 16, 36, 0.97);
+  border: 1.5px solid var(--bl-brass);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 243, 209, 0.18);
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.bl-tooltip--visible {
+  display: flex;
+}
+
+.bl-tooltip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid rgba(216, 162, 74, 0.25);
+  padding-bottom: 5px;
+}
+
+.bl-tooltip-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f2b84b;
+}
+
+.bl-tooltip-meta {
+  font-size: 11px;
+  color: var(--bl-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-tooltip-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--bl-ivory);
+}
+
+.bl-tooltip-tactics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.bl-tactic-box {
+  padding: 7px 9px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: rgba(19, 28, 56, 0.94);
+  border-left: 2.5px solid var(--bl-brass);
+}
+
+.bl-tactic-box--do {
+  border-left-color: #4ade80;
+}
+
+.bl-tactic-box--dont {
+  border-left-color: #f2b84b;
+}
+
+.bl-tactic-label {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.bl-tactic-box--do .bl-tactic-label {
+  color: #86efac;
+}
+
+.bl-tactic-box--dont .bl-tactic-label {
+  color: #fde68a;
+}
