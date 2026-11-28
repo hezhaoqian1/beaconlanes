@@ -33,9 +33,11 @@ import {
   LANTERNKEEPER_W_TOWER_AS_BUFF,
   LANTERNKEEPER_W_TOWER_SHIELD_MULT,
   castLanternkeeperSkill,
+  computeLanternkeeperWPreview,
   createLanternkeeperRuntimeState,
   onLanternkeeperBasicAttack,
   recordEternalBlockedDamage,
+  resolveLanternkeeperWTarget,
   tickLanternkeeper,
 } from '../lanternkeeper';
 
@@ -497,5 +499,47 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     onLanternkeeperBasicAttack(h.ctx, lantern, dying, st, 0);
     expect(h.damageLog.length).toBe(logLen);
     expect(st.markedEnemies.has(99)).toBe(true);
+  });
+
+  it('resolveLanternkeeperWTarget & computeLanternkeeperWPreview match W targeting 1:1 across cursor, explicit targetId, and lowest-HP fallback', () => {
+    const lantern = createHeroUnit(1, 'lanternkeeper', 6, { x: 600, y: 1200 });
+    const ally = createHeroUnit(2, 'windplume', 6, { x: 520, y: 1080 });
+    const tower = createTower(3, { x: 680, y: 1050 });
+    const farTower = createTower(4, { x: 600, y: 600 }); // > 400px out of W range
+    const enemy = createEnemy(10, { x: 680, y: 1020 });
+    ally.hp = ally.maxHp * 0.35;
+    tower.hp = tower.maxHp * 0.8;
+    const units = [lantern, ally, tower, farTower, enemy];
+
+    // 1) Cursor near tower picks tower with +35% shield & tower AS buff
+    const towerPreview = computeLanternkeeperWPreview(lantern, units, { x: 685, y: 1055 });
+    expect(towerPreview.targetId).toBe(tower.id);
+    expect(towerPreview.targetKind).toBe('tower');
+    expect(towerPreview.grantsTowerAsBuff).toBe(true);
+    expect(towerPreview.grantsHeroHaste).toBe(false);
+
+    // 2) Cursor near ally hero picks ally hero with standard shield & hero haste
+    const allyPreview = computeLanternkeeperWPreview(lantern, units, { x: 515, y: 1085 });
+    expect(allyPreview.targetId).toBe(ally.id);
+    expect(allyPreview.targetKind).toBe('hero');
+    expect(allyPreview.grantsHeroHaste).toBe(true);
+    expect(towerPreview.shieldAmount / allyPreview.shieldAmount).toBeCloseTo(
+      LANTERNKEEPER_W_TOWER_SHIELD_MULT,
+      4,
+    );
+
+    // 3) No targetPos (HUD smart-cast): picks lowest HP% ally/tower in range (ally at 35% HP)
+    expect(resolveLanternkeeperWTarget(lantern, units).id).toBe(ally.id);
+
+    // 4) Explicit targetId overrides cursor if in range, and out-of-range targetId falls back cleanly
+    expect(resolveLanternkeeperWTarget(lantern, units, { x: 515, y: 1085 }, tower.id).id).toBe(tower.id);
+    expect(resolveLanternkeeperWTarget(lantern, units, undefined, farTower.id).id).toBe(ally.id);
+
+    // 5) Actual castLanternkeeperSkill('W') matches computeLanternkeeperWPreview 1:1
+    const h = createHarness(units);
+    const st = createLanternkeeperRuntimeState();
+    expect(castLanternkeeperSkill(h.ctx, lantern, 'W', st, 0, 0, { x: 685, y: 1055 })).toBe(true);
+    expect(tower.shield).toBeCloseTo(towerPreview.shieldAmount, 3);
+    expect(ally.shield).toBe(0);
   });
 });

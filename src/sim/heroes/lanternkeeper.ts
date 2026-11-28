@@ -652,14 +652,28 @@ export function tickLanternkeeper(
   }
 }
 
-function resolveShieldTarget(
-  ctx: SimContext,
+export interface LanternkeeperWPreview {
+  readonly targetId: EntityId;
+  readonly targetKind: 'tower' | 'hero';
+  readonly shieldAmount: number;
+  readonly grantsTowerAsBuff: boolean;
+  readonly grantsHeroHaste: boolean;
+}
+
+/**
+ * 灯语者 W(F)「烽垣星盾」唯一事实源选敌逻辑（sim 实算与 UI 高亮预览共享）：
+ * 1) 若显式传入范围内存活友方英雄/防御塔 `targetId`，直接锁定；
+ * 2) 若传入鼠标坐标 `targetPos`，在 400 码范围内选距离鼠标最近的友方英雄/防御塔；
+ * 3) 否则默认选范围内当前生命百分比最低的友方防御塔或英雄，范围内无其他目标时回落至自身。
+ */
+export function resolveLanternkeeperWTarget(
   hero: UnitState,
+  units: readonly UnitState[],
   targetPos?: Vec2,
   targetId?: EntityId,
 ): UnitState {
   if (targetId !== undefined) {
-    const direct = ctx.getUnit(targetId);
+    const direct = units.find((u) => u.id === targetId);
     if (
       direct &&
       isUnitLiving(direct) &&
@@ -672,15 +686,14 @@ function resolveShieldTarget(
     }
   }
 
-  const candidates = ctx
-    .getUnitsInRadius(hero.pos, LANTERNKEEPER_W_RANGE + 48, hero.team)
-    .filter(
-      (u) =>
-        isUnitLiving(u) &&
-        (u.kind === 'hero' || u.kind === 'tower') &&
-        Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <=
-          LANTERNKEEPER_W_RANGE + u.radius,
-    );
+  const candidates = units.filter(
+    (u) =>
+      isUnitLiving(u) &&
+      u.team === hero.team &&
+      (u.kind === 'hero' || u.kind === 'tower') &&
+      Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <=
+        LANTERNKEEPER_W_RANGE + u.radius,
+  );
 
   if (candidates.length === 0) {
     return hero;
@@ -704,6 +717,48 @@ function resolveShieldTarget(
     return a.id - b.id;
   });
   return candidates[0]!;
+}
+
+/**
+ * 计算灯语者 W(F)「烽垣星盾」的实时护盾目标与数值预览（与 castLanternkeeperSkill('W') 1:1 对齐）。
+ */
+export function computeLanternkeeperWPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  targetId?: EntityId,
+): LanternkeeperWPreview {
+  const target = resolveLanternkeeperWTarget(hero, units, targetPos, targetId);
+  const def = getHeroDefinition('lanternkeeper');
+  const skill = def.skills.W;
+  const level = sanitizeHeroLevel(hero.level);
+  const rank = Math.max(1, getHeroSkillRankAtLevel('W', level));
+  const idx = clamp(rank - 1, 0, skill.maxRank - 1);
+  const baseShield = (skill.baseValues[idx] ?? 135) + (skill.apRatio ?? 0.7) * hero.abilityPower;
+  const isTower = target.kind === 'tower';
+  return {
+    targetId: target.id,
+    targetKind: isTower ? 'tower' : 'hero',
+    shieldAmount: isTower ? baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT : baseShield,
+    grantsTowerAsBuff: isTower,
+    grantsHeroHaste: !isTower,
+  };
+}
+
+function resolveShieldTarget(
+  ctx: SimContext,
+  hero: UnitState,
+  targetPos?: Vec2,
+  targetId?: EntityId,
+): UnitState {
+  const candidates = ctx.getUnitsInRadius(hero.pos, LANTERNKEEPER_W_RANGE + 48, hero.team);
+  if (targetId !== undefined) {
+    const direct = ctx.getUnit(targetId);
+    if (direct && !candidates.some((u) => u.id === direct.id)) {
+      candidates.push(direct);
+    }
+  }
+  return resolveLanternkeeperWTarget(hero, candidates, targetPos, targetId);
 }
 
 /**

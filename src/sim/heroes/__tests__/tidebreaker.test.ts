@@ -28,6 +28,7 @@ import {
   TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
   TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
   TIDEBREAKER_W_DR,
+  computeTidebreakerRPreview,
   computeTidebreakerRTargetMultiplier,
   getTidebreakerPassiveBonuses,
 } from '../tidebreaker';
@@ -588,5 +589,62 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(hero.attackSpeed).toBeCloseTo(fullHpAs, 4);
     expect(hero.attackDamage).toBeCloseTo(fullHpAd, 4);
     expect(hero.lifeSteal).toBeCloseTo(fullHpVamp, 4);
+  });
+
+  it('computeTidebreakerRPreview predicts hit order, 100%->55% falloff ladder, shield shatter, and Lv12 kill CD refund 1:1', () => {
+    const heroLv12 = makeTidebreaker(1, { x: 600, y: 1400 }, 12);
+    heroLv12.hp = heroLv12.maxHp * 0.5; // 50% missing HP
+    heroLv12.armorPen = 10;
+    const shieldFront = makeEnemy(50, { x: 600, y: 1290 }, {
+      minionArchetype: 'shield',
+      facing: Math.PI / 2,
+      hp: 400,
+      maxHp: 400,
+      shield: 250,
+      armor: 20,
+    });
+    const midEnemy = makeEnemy(40, { x: 600, y: 1180 }, { hp: 3000, maxHp: 3000, armor: 0 });
+    const farFragile = makeEnemy(30, { x: 600, y: 1060 }, { hp: 300, maxHp: 300, armor: 0 });
+    const outsideLane = makeEnemy(99, { x: 900, y: 1200 }, { hp: 200, maxHp: 200 });
+
+    // Default armorPen inherits hero.armorPen (10) when omitted
+    const preview = computeTidebreakerRPreview(
+      heroLv12,
+      [heroLv12, outsideLane, farFragile, midEnemy, shieldFront],
+      { x: 600, y: 700 },
+    );
+    expect(preview.canCast).toBe(true);
+    expect(preview.targets.map((t) => t.unitId)).toEqual([50, 40, 30]);
+    expect(preview.targets.map((t) => t.falloffMultiplier)).toEqual([1, 0.88, 0.76]);
+    expect(preview.targets[0]?.shattersShieldOrDr).toBe(true);
+    expect(preview.targets[0]?.willKill).toBe(true);
+    expect(preview.targets[1]?.willKill).toBe(false);
+    expect(preview.targets[2]?.willKill).toBe(true);
+    expect(preview.estimatedKills).toBe(2);
+    expect(preview.estimatedCdRefundPercent).toBe(12); // Lv12: 2 * 6% = 12%
+
+    // Cross-verify against live castTidebreakerSkill('R') (note harness does not simulate front shield DR, so check midEnemy dmg, kills & CD refund)
+    const castHarness = createHarness([heroLv12, outsideLane, farFragile, midEnemy, shieldFront]);
+    const castSys = createHeroSystem();
+    const midHpBefore = midEnemy.hp;
+    expect(castSys.hooks.onHeroSkillCast?.(castHarness.ctx, heroLv12, 'R', { x: 600, y: 700 })).toBe(true);
+    expect(midHpBefore - midEnemy.hp).toBeCloseTo(preview.targets[1]!.expectedDamage, 3);
+    expect(shieldFront.alive).toBe(false);
+    expect(midEnemy.alive).toBe(true);
+    expect(farFragile.alive).toBe(false);
+    const rSnap = castSys.getTidebreakerSnapshot(heroLv12.id, heroLv12);
+    expect(rSnap.lastRKillCount).toBe(preview.estimatedKills);
+    expect(rSnap.lastRRefundPercent).toBe(preview.estimatedCdRefundPercent);
+
+    // Dead hero reports canCast = false
+    const deadHero = { ...heroLv12, alive: false, hp: 0 };
+    expect(computeTidebreakerRPreview(deadHero, [deadHero, midEnemy], { x: 600, y: 700 }).canCast).toBe(false);
+
+    // Verify Lv6 (rank 1) reports 0% CD refund even when killing targets
+    const heroLv6 = makeTidebreaker(2, { x: 600, y: 1400 }, 6);
+    const freshFragile = makeEnemy(31, { x: 600, y: 1060 }, { hp: 300, maxHp: 300, armor: 0 });
+    const previewLv6 = computeTidebreakerRPreview(heroLv6, [heroLv6, freshFragile], { x: 600, y: 700 });
+    expect(previewLv6.estimatedKills).toBe(1);
+    expect(previewLv6.estimatedCdRefundPercent).toBe(0);
   });
 });

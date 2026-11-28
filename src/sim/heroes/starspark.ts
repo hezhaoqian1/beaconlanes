@@ -148,6 +148,20 @@ export interface StarsparkHudSnapshot {
   chainDetonationCount: number;
   lastQExpanded: boolean;
   lastEManaRestored: number;
+  /** 活跃「星灼」层数表（targetId -> 1..3），供渲染层绘制 1/2/3 层星灼点与 3 层 140 码殉爆圈 */
+  readonly burnStacksByTarget?: Readonly<Record<number, number>>;
+}
+
+export interface StarsparkQPreview {
+  readonly center: Vec2;
+  readonly baseRadius: number;
+  readonly effectiveRadius: number;
+  readonly willExpand: boolean;
+  readonly hitTargetIds: readonly EntityId[];
+  /** 命中后将达到 3 层「星灼」（具备 140 码「余烬星链」殉爆条件）的目标 ID */
+  readonly chainPrimedTargetIds: readonly EntityId[];
+  /** 命中范围内敌军结算后的预计星灼层数（1..3） */
+  readonly projectedStacksByTarget: Readonly<Record<number, number>>;
 }
 
 export function createStarsparkRuntimeState(): StarsparkRuntimeState {
@@ -181,6 +195,7 @@ export function snapshotStarsparkRuntime(
       chainDetonationCount: 0,
       lastQExpanded: false,
       lastEManaRestored: 0,
+      burnStacksByTarget: {},
     };
   }
   const refTick =
@@ -189,9 +204,11 @@ export function snapshotStarsparkRuntime(
       : state.lastKnownTick;
   let burningEnemyCount = 0;
   let maxStackEnemyCount = 0;
-  for (const entry of state.burnTargets.values()) {
+  const burnStacksByTarget: Record<number, number> = {};
+  for (const [targetId, entry] of state.burnTargets) {
     if (entry.expiresTick >= refTick && entry.stacks > 0) {
       burningEnemyCount += 1;
+      burnStacksByTarget[targetId] = entry.stacks;
       if (entry.stacks >= STARSPARK_MAX_BURN_STACKS) {
         maxStackEnemyCount += 1;
       }
@@ -207,6 +224,7 @@ export function snapshotStarsparkRuntime(
     chainDetonationCount: state.chainDetonationCount,
     lastQExpanded: state.lastQExpanded,
     lastEManaRestored: state.lastEManaRestored,
+    burnStacksByTarget,
   };
 }
 
@@ -308,6 +326,122 @@ function getBurnStacksForTarget(
     return 1;
   }
   return 0;
+}
+
+/**
+ * 星火术士地面指向技能唯一事实源落点解析（sim 实算与 UI 预览共享）：
+ * 1) 传入有效 `targetPos` 时按 `maxRange` 与地图边界裁剪；
+ * 2) 未传 `targetPos` 时优先锁定圆心距 `<= maxRange` 内最近存活敌军（与 `SimWorld.getUnitsInRadius(hero.pos, maxRange)` 100% 等价）；
+ * 3) 射程内无敌军时沿面朝方向取 `0.7 * maxRange`。
+ */
+export function resolveStarsparkAimPoint(
+  hero: UnitState,
+  units: readonly UnitState[],
+  maxRange: number,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  targetPos?: Vec2,
+): Vec2 {
+  if (isValidVec2(targetPos)) {
+    const clampedRange = clampPointInRange(hero.pos, targetPos, maxRange);
+    return clampToMap(clampedRange, mapWidth, mapHeight, 16);
+  }
+  const nearest = units
+    .filter(
+      (u) =>
+        isUnitLiving(u) &&
+        u.team !== hero.team &&
+        Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= maxRange,
+    )
+    .sort((a, b) => {
+      const da = Math.hypot(a.pos.x - hero.pos.x, a.pos.y - hero.pos.y);
+      const db = Math.hypot(b.pos.x - hero.pos.x, b.pos.y - hero.pos.y);
+      if (Math.abs(da - db) > 1e-4) return da - db;
+      return a.id - b.id;
+    })[0];
+  if (nearest) {
+    return clampToMap(nearest.pos, mapWidth, mapHeight, 16);
+  }
+  const dir = normalizeDir(0, 0, hero.facing);
+  return clampToMap(
+    {
+      x: hero.pos.x + dir.x * (maxRange * 0.7),
+      y: hero.pos.y + dir.y * (maxRange * 0.7),
+    },
+    mapWidth,
+    mapHeight,
+    16,
+  );
+}
+
+/**
+ * 计算星火术士 Q「星弧爆裂」的实时落点与扩爆预判（115 码 vs 命中已灼烧目标扩至 155 码，
+ * 以及命中后将达到 3 层「星灼」触发 140 码殉爆的目标列表），与 `resolveAimPoint` / `resolvePendingOrb` 1:1 对齐。
+ */
+export function computeStarsparkQPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  burnStacksByTarget?: Readonly<Record<number, number>>,
+): StarsparkQPreview {
+  const center = resolveStarsparkAimPoint(
+    hero,
+    units,
+    STARSPARK_Q_RANGE,
+    mapWidth,
+    mapHeight,
+    targetPos,
+  );
+
+  const getCurrentStacks = (u: UnitState): number => {
+    const fromSnap = burnStacksByTarget?.[u.id];
+    if (typeof fromSnap === 'number' && Number.isFinite(fromSnap) && fromSnap > 0) {
+      return clamp(Math.round(fromSnap), 0, STARSPARK_MAX_BURN_STACKS);
+    }
+    if (u.statuses.some((s) => s.kind === 'burn' && s.sourceId === hero.id && s.remainingTicks > 0)) {
+      return 1;
+    }
+    return 0;
+  };
+
+  const enemies = units.filter((u) => isUnitLiving(u) && u.team !== hero.team);
+  const willExpand = enemies.some(
+    (u) =>
+      Math.hypot(u.pos.x - center.x, u.pos.y - center.y) <= STARSPARK_Q_BASE_RADIUS + u.radius &&
+      getCurrentStacks(u) > 0,
+  );
+  const effectiveRadius = willExpand ? STARSPARK_Q_EXPANDED_RADIUS : STARSPARK_Q_BASE_RADIUS;
+
+  const hitTargets = enemies
+    .filter(
+      (u) => Math.hypot(u.pos.x - center.x, u.pos.y - center.y) <= effectiveRadius + u.radius,
+    )
+    .sort((a, b) => a.id - b.id);
+
+  const hitTargetIds: EntityId[] = [];
+  const chainPrimedTargetIds: EntityId[] = [];
+  const projectedStacksByTarget: Record<number, number> = {};
+
+  for (const enemy of hitTargets) {
+    hitTargetIds.push(enemy.id);
+    const projected = clamp(getCurrentStacks(enemy) + 1, 1, STARSPARK_MAX_BURN_STACKS);
+    projectedStacksByTarget[enemy.id] = projected;
+    if (projected >= STARSPARK_MAX_BURN_STACKS) {
+      chainPrimedTargetIds.push(enemy.id);
+    }
+  }
+
+  return {
+    center,
+    baseRadius: STARSPARK_Q_BASE_RADIUS,
+    effectiveRadius,
+    willExpand,
+    hitTargetIds,
+    chainPrimedTargetIds,
+    projectedStacksByTarget,
+  };
 }
 
 function applyStarBurnStacks(
@@ -885,31 +1019,14 @@ function resolveAimPoint(
   maxRange: number,
   targetPos?: Vec2,
 ): Vec2 {
-  if (isValidVec2(targetPos)) {
-    const clampedRange = clampPointInRange(hero.pos, targetPos, maxRange);
-    return clampToMap(clampedRange, ctx.world.mapWidth, ctx.world.mapHeight, 16);
-  }
-  const nearest = ctx
-    .getUnitsInRadius(hero.pos, maxRange)
-    .filter((u) => isUnitLiving(u) && u.team !== hero.team)
-    .sort((a, b) => {
-      const da = Math.hypot(a.pos.x - hero.pos.x, a.pos.y - hero.pos.y);
-      const db = Math.hypot(b.pos.x - hero.pos.x, b.pos.y - hero.pos.y);
-      if (Math.abs(da - db) > 1e-4) return da - db;
-      return a.id - b.id;
-    })[0];
-  if (nearest) {
-    return clampToMap(nearest.pos, ctx.world.mapWidth, ctx.world.mapHeight, 16);
-  }
-  const dir = normalizeDir(0, 0, hero.facing);
-  return clampToMap(
-    {
-      x: hero.pos.x + dir.x * (maxRange * 0.7),
-      y: hero.pos.y + dir.y * (maxRange * 0.7),
-    },
+  const candidates = isValidVec2(targetPos) ? [] : ctx.getUnitsInRadius(hero.pos, maxRange);
+  return resolveStarsparkAimPoint(
+    hero,
+    candidates,
+    maxRange,
     ctx.world.mapWidth,
     ctx.world.mapHeight,
-    16,
+    targetPos,
   );
 }
 
