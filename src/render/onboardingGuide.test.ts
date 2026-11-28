@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { SIM_TICK_RATE, type SimEvent, type SimWorldView, type UnitState } from '../sim/contracts.ts';
+import { SIM_TICK_RATE, type LaneId, type SimEvent, type SimWorldView, type UnitState } from '../sim/contracts.ts';
+import type { LaneAlertStatus } from './laneAlerts.ts';
 import {
   createOnboardingGuideState,
   dismissOnboardingGuide,
   evaluateOnboardingCard,
+  pickRecommendedSupportLane,
   recordOnboardingAction,
   resetOnboardingGuideState,
   setOnboardingCollapsed,
@@ -44,14 +46,15 @@ function makeMockHero(overrides: Partial<UnitState> = {}): UnitState {
   };
 }
 
-function makeMockTower(id: number, hp: number, maxHp = 1350): UnitState {
+function makeMockTower(id: number, lane: LaneId, hp: number, maxHp = 1350): UnitState {
+  const xByLane: Record<LaneId, number> = { left: 200, mid: 600, right: 1000 };
   return {
     id,
     kind: 'tower',
     team: 'ally',
-    lane: 'mid',
+    lane,
     towerTier: 'outer',
-    pos: { x: 600, y: 740 },
+    pos: { x: xByLane[lane], y: 740 },
     vel: { x: 0, y: 0 },
     facing: -Math.PI / 2,
     radius: 30,
@@ -76,6 +79,30 @@ function makeMockTower(id: number, hp: number, maxHp = 1350): UnitState {
   };
 }
 
+function makeMockAlerts(
+  overrides: Partial<Record<LaneId, Partial<LaneAlertStatus>>> = {},
+): Record<LaneId, LaneAlertStatus> {
+  const base = (lane: LaneId): LaneAlertStatus => ({
+    lane,
+    urgency: 'safe',
+    reason: '稳固',
+    enemyCount: 0,
+    allyCount: 0,
+    livingTowers: 3,
+    missingTowers: 0,
+    rebuildingTowers: 0,
+    minRebuildWavesLeft: 0,
+    breachedTier: null,
+    breachTowerPos: null,
+    isLeaking: false,
+    leakKind: 'none',
+    leakingEnemyCount: 0,
+    focusPos: { x: lane === 'left' ? 200 : lane === 'right' ? 1000 : 600, y: 740 },
+    ...overrides[lane],
+  });
+  return { left: base('left'), mid: base('mid'), right: base('right') };
+}
+
 function makeMockView(overrides: Partial<SimWorldView> = {}): SimWorldView {
   return {
     seed: 20261129,
@@ -90,7 +117,12 @@ function makeMockView(overrides: Partial<SimWorldView> = {}): SimWorldView {
     laneWaypoints: { left: [], mid: [], right: [] },
     beaconId: 1,
     playerHeroId: 10,
-    units: [makeMockHero(), makeMockTower(2, 1350)],
+    units: [
+      makeMockHero(),
+      makeMockTower(2, 'left', 1350),
+      makeMockTower(3, 'mid', 1350),
+      makeMockTower(4, 'right', 1350),
+    ],
     projectiles: [],
     zones: [],
     economy: { gold: 500, totalEarned: 500, lastWaveInterest: 0, kills: 0, lastHits: 0 },
@@ -98,30 +130,31 @@ function makeMockView(overrides: Partial<SimWorldView> = {}): SimWorldView {
   };
 }
 
-describe('Wave 1-3 unobtrusive onboarding guide state machine', () => {
-  it('teaches movement and skill casting cleanly on Wave 1 without economy numbers, and auto-completes from live events', () => {
+describe('Visual-first Wave 1-3 onboarding guide (W1 move+skill, W2 repair, W3 dynamic lane)', () => {
+  it('Wave 1 teaches ONLY movement and skill casting with Q/F HUD spotlight', () => {
     const state = createOnboardingGuideState();
     const hero = makeMockHero();
-    const view1 = makeMockView({ phase: 'prep', wave: 1, units: [hero, makeMockTower(2, 1350)] });
+    const w1Prep = makeMockView({ phase: 'prep', wave: 1, units: [hero] });
 
-    updateOnboardingFromWorld(state, view1, [], hero);
-    const card0 = evaluateOnboardingCard(state, view1, true);
-    expect(card0.visible).toBe(true);
-    expect(card0.stageWave).toBe(1);
-    expect(card0.progressText).toBe('0 / 3');
-    expect(card0.ctaAction).toBe('start_wave');
-    // Wave 1 focuses on movement & skill feel — no economy/stat jargon numbers
-    expect(card0.tacticalTip).not.toMatch(/500g|10%|5%|减伤/);
+    updateOnboardingFromWorld(state, w1Prep, [], hero);
+    const c0 = evaluateOnboardingCard(state, w1Prep);
+    expect(c0.visible).toBe(true);
+    expect(c0.stageWave).toBe(1);
+    expect(c0.steps).toHaveLength(2);
+    expect(c0.progressText).toBe('0 / 2');
+    expect(c0.spotlight).toBe('skills_qf');
+    expect(c0.ctaAction).toBe('start_wave');
 
-    // Moving > 45px auto-completes step 1
+    // Moving > 45px completes step 1 while Q/F spotlight remains active until a skill is cast
     const movedHero = makeMockHero({ pos: { x: 600, y: 1120 } });
-    updateOnboardingFromWorld(state, view1, [], movedHero);
-    const card1 = evaluateOnboardingCard(state, view1, true);
-    expect(card1.steps[0].completed).toBe(true);
+    updateOnboardingFromWorld(state, w1Prep, [], movedHero);
+    const c1 = evaluateOnboardingCard(state, w1Prep);
+    expect(c1.steps[0].completed).toBe(true);
+    expect(c1.steps[1].completed).toBe(false);
+    expect(c1.spotlight).toBe('skills_qf');
 
-    // Entering Wave 1 + casting Q + focusing lane completes all 3 Wave 1 steps
-    const wave1View = makeMockView({ phase: 'wave', wave: 1, tick: 120, units: [movedHero] });
-    recordOnboardingAction(state, 'focused_lane', 1);
+    // Casting Q completes step 2 and clears the Q/F spotlight
+    const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 120, units: [movedHero] });
     const castEv: SimEvent = {
       type: 'skill_cast',
       tick: 120,
@@ -129,110 +162,123 @@ describe('Wave 1-3 unobtrusive onboarding guide state machine', () => {
       slot: 'Q',
       pos: { x: 600, y: 1120 },
     };
-    updateOnboardingFromWorld(state, wave1View, [castEv], movedHero);
-    const card2 = evaluateOnboardingCard(state, wave1View, true);
-    expect(card2.steps[1].completed).toBe(true);
-    expect(card2.steps[2].completed).toBe(true);
-    expect(card2.progressText).toBe('3 / 3');
-    expect(card2.ctaAction).toBeNull();
+    updateOnboardingFromWorld(state, w1Wave, [castEv], movedHero);
+    const c2 = evaluateOnboardingCard(state, w1Wave);
+    expect(c2.progressText).toBe('2 / 2');
+    expect(c2.spotlight).toBeNull();
+    expect(c2.ctaAction).toBeNull();
   });
 
-  it('tracks Wave 2 buy_item: prefix + 5% interest copy + single-lane E check, Wave 3 tower repair, and Wave 4 auto-retire', () => {
+  it('Wave 2 teaches ONLY tower repair with repair-button spotlight & 1-click repair CTA', () => {
     const state = createOnboardingGuideState();
-    // Test real hooks.ts gold_change format (`buy_item:long_blade`) even when hero.items is empty (e.g. bought then sold)
-    const bareHero = makeMockHero({ pos: { x: 260, y: 900 }, items: [] });
-    const w2View = makeMockView({ phase: 'wave', wave: 2, tick: 2400, units: [bareHero] });
-    const buyEv: SimEvent = {
-      type: 'gold_change',
-      tick: 2390,
-      delta: -300,
-      total: 200,
-      reason: 'buy_item:long_blade',
-    };
-    const dmgEv: SimEvent = {
-      type: 'damage',
+    const hero = makeMockHero();
+    const w2View = makeMockView({
+      phase: 'wave',
+      wave: 2,
       tick: 2400,
-      sourceId: 10,
-      targetId: 99,
-      amount: 85,
-      damageType: 'physical',
-      blocked: 0,
-      pos: { x: 260, y: 800 },
-    };
-
-    updateOnboardingFromWorld(state, w2View, [buyEv, dmgEv], bareHero);
-    const w2Card = evaluateOnboardingCard(state, w2View, true);
-    expect(w2Card.stageWave).toBe(2);
-    expect(w2Card.tacticalTip).toContain('5%');
-    expect(w2Card.tacticalTip).toContain('25g');
-    expect(w2Card.progressText).toBe('3 / 3');
-    expect(w2Card.steps.every((s) => s.completed)).toBe(true);
-
-    // Single-lane W2 step 3 should require W2 skill cast (not auto-complete before casting)
-    const m0State = createOnboardingGuideState();
-    const m0W2 = makeMockView({ phase: 'wave', wave: 2, maxWaves: 5, activeLanes: ['mid'] });
-    expect(evaluateOnboardingCard(m0State, m0W2, false).steps[2].completed).toBe(false);
-    recordOnboardingAction(m0State, 'cast_skill', 2);
-    expect(evaluateOnboardingCard(m0State, m0W2, false).steps[2].completed).toBe(true);
-
-    // Wave 3 with damaged tower (< 72%) offers repair CTA during prep until repaired
-    const w3Prep = makeMockView({
-      phase: 'prep',
-      wave: 3,
-      tick: 4800,
-      units: [bareHero, makeMockTower(2, 600, 1350)],
+      units: [hero, makeMockTower(3, 'mid', 820, 1350)],
     });
-    updateOnboardingFromWorld(state, w3Prep, [], bareHero);
-    const w3CardDamaged = evaluateOnboardingCard(state, w3Prep, true);
-    expect(w3CardDamaged.stageWave).toBe(3);
-    expect(w3CardDamaged.steps[1].completed).toBe(false);
-    expect(w3CardDamaged.ctaAction).toBe('open_camp');
 
-    // Repair gold_change event marks W3 tower maintenance complete
+    // When all towers are still full HP, no repair spotlight yet
+    const fullCard = evaluateOnboardingCard(state, w2View, undefined, false, 60);
+    expect(fullCard.stageWave).toBe(2);
+    expect(fullCard.steps).toHaveLength(1);
+    expect(fullCard.spotlight).toBeNull();
+    expect(fullCard.ctaAction).toBeNull();
+
+    // Once a tower is damaged, spotlight lights up top-right repair button + offers 1-click CTA
+    const dmgCard = evaluateOnboardingCard(state, w2View, undefined, true, 60);
+    expect(dmgCard.spotlight).toBe('repair_btn');
+    expect(dmgCard.ctaAction).toBe('repair_tower');
+    expect(dmgCard.steps[0].completed).toBe(false);
+
+    // Repair gold_change event completes Wave 2 and clears spotlight
     updateOnboardingFromWorld(
       state,
-      w3Prep,
-      [{ type: 'gold_change', tick: 4810, delta: -60, total: 440, reason: 'repair_tower' }],
-      bareHero,
+      w2View,
+      [{ type: 'gold_change', tick: 2410, delta: -60, total: 440, reason: 'repair_tower' }],
+      hero,
     );
-    expect(evaluateOnboardingCard(state, w3Prep, true).steps[1].completed).toBe(true);
-
-    // Wave 4 displays dynamic maxWaves completion farewell for 5s (300 ticks), then auto-hides permanently
-    const w4Start = makeMockView({ phase: 'prep', wave: 4, maxWaves: 20, tick: 7200, units: [bareHero] });
-    updateOnboardingFromWorld(state, w4Start, [], bareHero);
-    const farewell = evaluateOnboardingCard(state, w4Start, true);
-    expect(farewell.visible).toBe(true);
-    expect(farewell.completedAll).toBe(true);
-    expect(farewell.title).toContain('20 波');
-    expect(farewell.tacticalTip).toContain('5%');
-
-    const w4Expired = makeMockView({
-      phase: 'wave',
-      wave: 4,
-      tick: 7200 + 5 * SIM_TICK_RATE,
-      units: [bareHero],
-    });
-    updateOnboardingFromWorld(state, w4Expired, [], bareHero);
-    expect(evaluateOnboardingCard(state, w4Expired, true).visible).toBe(false);
+    const doneCard = evaluateOnboardingCard(state, w2View, undefined, true, 60);
+    expect(doneCard.steps[0].completed).toBe(true);
+    expect(doneCard.progressText).toBe('1 / 1');
+    expect(doneCard.spotlight).toBeNull();
+    expect(doneCard.ctaAction).toBeNull();
   });
 
-  it('supports collapse, permanent dismiss, end-of-match hiding, and full reset on restart', () => {
+  it('Wave 3 dynamically points to the hottest lane with minimap-pill spotlight, and auto-retires at Wave 4', () => {
+    const state = createOnboardingGuideState();
+    const hero = makeMockHero({ pos: { x: 600, y: 1200 } });
+    const w3View = makeMockView({
+      phase: 'wave',
+      wave: 3,
+      tick: 4800,
+      units: [
+        hero,
+        makeMockTower(2, 'left', 1200, 1350),
+        makeMockTower(3, 'mid', 1100, 1350),
+        makeMockTower(4, 'right', 640, 1350),
+      ],
+    });
+    const alerts = makeMockAlerts({
+      right: { urgency: 'critical', reason: '前哨塔受袭' },
+    });
+
+    expect(pickRecommendedSupportLane(w3View, alerts).lane).toBe('right');
+    const c3 = evaluateOnboardingCard(state, w3View, alerts, true, 60);
+    expect(c3.stageWave).toBe(3);
+    expect(c3.title).toContain('右翼');
+    expect(c3.spotlight).toBe('lane_pill');
+    expect(c3.spotlightLane).toBe('right');
+    expect(c3.ctaAction).toBe('focus_lane');
+    expect(c3.ctaLane).toBe('right');
+
+    // Walking into the recommended right lane (x > 780) auto-completes Wave 3 and clears spotlight
+    const rotatedHero = makeMockHero({ pos: { x: 860, y: 920 } });
+    updateOnboardingFromWorld(state, w3View, [], rotatedHero, alerts);
+    const c3Done = evaluateOnboardingCard(state, w3View, alerts, true, 60);
+    expect(c3Done.steps[0].completed).toBe(true);
+    expect(c3Done.spotlight).toBeNull();
+    expect(c3Done.ctaAction).toBeNull();
+
+    // Wave 4 shows brief 4s farewell, then hides permanently
+    const w4Start = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [rotatedHero] });
+    updateOnboardingFromWorld(state, w4Start, [], rotatedHero, alerts);
+    const farewell = evaluateOnboardingCard(state, w4Start, alerts);
+    expect(farewell.visible).toBe(true);
+    expect(farewell.completedAll).toBe(true);
+    expect(farewell.spotlight).toBeNull();
+
+    const w4After = makeMockView({
+      phase: 'wave',
+      wave: 4,
+      tick: 7200 + 4 * SIM_TICK_RATE,
+      units: [rotatedHero],
+    });
+    updateOnboardingFromWorld(state, w4After, [], rotatedHero, alerts);
+    expect(evaluateOnboardingCard(state, w4After, alerts).visible).toBe(false);
+  });
+
+  it('supports collapse, dismiss, end-of-match hiding, and clean reset', () => {
     const state = createOnboardingGuideState();
     const view = makeMockView({ phase: 'prep', wave: 1 });
 
     setOnboardingCollapsed(state, true);
-    expect(evaluateOnboardingCard(state, view, true).collapsed).toBe(true);
-    expect(evaluateOnboardingCard(state, view, true).visible).toBe(true);
+    expect(evaluateOnboardingCard(state, view).collapsed).toBe(true);
+    expect(evaluateOnboardingCard(state, view).visible).toBe(true);
 
     dismissOnboardingGuide(state);
-    expect(evaluateOnboardingCard(state, view, true).visible).toBe(false);
+    expect(evaluateOnboardingCard(state, view).visible).toBe(false);
+    expect(evaluateOnboardingCard(state, view).spotlight).toBeNull();
 
+    recordOnboardingAction(state, 'focused_lane', 3);
     resetOnboardingGuideState(state);
-    const afterReset = evaluateOnboardingCard(state, view, true);
-    expect(afterReset.visible).toBe(true);
-    expect(afterReset.collapsed).toBe(false);
+    const fresh = evaluateOnboardingCard(state, view);
+    expect(fresh.visible).toBe(true);
+    expect(fresh.collapsed).toBe(false);
+    expect(fresh.spotlight).toBe('skills_qf');
 
     const defeatView = makeMockView({ phase: 'defeat', wave: 2 });
-    expect(evaluateOnboardingCard(state, defeatView, true).visible).toBe(false);
+    expect(evaluateOnboardingCard(state, defeatView).visible).toBe(false);
   });
 });

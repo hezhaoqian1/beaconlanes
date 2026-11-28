@@ -33,6 +33,7 @@ import {
   type OnboardingActionKind,
   type OnboardingCtaAction,
   type OnboardingGuideState,
+  type OnboardingSpotlightKind,
 } from './onboardingGuide.ts';
 
 export interface SkillCardSpec {
@@ -1026,20 +1027,33 @@ const HUD_CSS = `
   50% { transform: translateX(-50%) scale(1.04); }
 }
 
-/* Bottom-left unobtrusive Wave 1-3 onboarding card */
+/* Bottom-left compact visual-first Wave 1-3 onboarding card */
 .bl-hud-onboarding {
   position: absolute;
   left: 14px;
   bottom: 14px;
-  width: 312px;
+  width: 280px;
   z-index: 22;
-  padding: 9px 11px 10px;
+  padding: 8px 10px 9px;
   display: none;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   border-left: 3px solid #f2b84b;
   background: linear-gradient(160deg, rgba(16, 23, 50, 0.9), rgba(10, 15, 34, 0.9));
   transition: border-color 160ms ease, opacity 160ms ease;
+}
+/* Non-wobbling golden spotlight pulse on real HUD targets (Q/F, Repair, hottest Lane pill) */
+.is-guide-pulse {
+  border-color: #ffe07d !important;
+  animation: bl-guide-glow 1.15s ease-in-out infinite !important;
+}
+@keyframes bl-guide-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(255, 224, 125, 0.72), 0 0 12px rgba(242, 184, 75, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(255, 236, 158, 0.98), 0 0 24px rgba(255, 210, 88, 0.95);
+  }
 }
 .bl-hud-onboarding.is-visible {
   display: flex;
@@ -1127,11 +1141,6 @@ const HUD_CSS = `
   font-weight: 800;
   color: #fff2cf;
   letter-spacing: 0.02em;
-}
-.bl-hud-onboarding-tip {
-  font-size: 11px;
-  line-height: 1.42;
-  color: #b7c8eb;
 }
 .bl-hud-onboarding-steps {
   display: flex;
@@ -1329,13 +1338,14 @@ export class M0Hud {
   private readonly onboardingProgEl: HTMLSpanElement;
   private readonly onboardingCollapseBtn: HTMLButtonElement;
   private readonly onboardingTitleEl: HTMLDivElement;
-  private readonly onboardingTipEl: HTMLDivElement;
   private readonly onboardingStepsEl: HTMLDivElement;
   private readonly onboardingStepRows: OnboardingStepRowRefs[] = [];
   private readonly onboardingFootEl: HTMLDivElement;
   private readonly onboardingCtaBtn: HTMLButtonElement;
   private readonly onboardingState: OnboardingGuideState = createOnboardingGuideState();
   private currentOnboardingCta: OnboardingCtaAction | null = null;
+  private currentOnboardingCtaLane: LaneId | null = null;
+  private lastOnboardingSpotlightKey = '';
   private lastOnboardingKey = '';
   private lastObservedWave = 1;
 
@@ -1906,6 +1916,7 @@ export class M0Hud {
       dismissOnboardingGuide(this.onboardingState);
       this.lastOnboardingKey = '';
       this.onboardingEl.classList.remove('is-visible');
+      this.applyOnboardingSpotlight(null, null);
     });
     obCtrls.append(this.onboardingCollapseBtn, obDismissBtn);
     obHead.append(obBadgeWrap, obCtrls);
@@ -1914,12 +1925,10 @@ export class M0Hud {
     obBody.className = 'bl-hud-onboarding-body';
     this.onboardingTitleEl = document.createElement('div');
     this.onboardingTitleEl.className = 'bl-hud-onboarding-title';
-    this.onboardingTipEl = document.createElement('div');
-    this.onboardingTipEl.className = 'bl-hud-onboarding-tip';
 
     this.onboardingStepsEl = document.createElement('div');
     this.onboardingStepsEl.className = 'bl-hud-onboarding-steps';
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       const row = document.createElement('div');
       row.className = 'bl-hud-onboarding-step';
       const check = document.createElement('span');
@@ -1941,16 +1950,23 @@ export class M0Hud {
     this.onboardingCtaBtn.dataset.testid = 'onboarding-cta';
     this.bindListener(this.onboardingCtaBtn, 'click', () => {
       this.onboardingCtaBtn.blur();
-      if (this.currentOnboardingCta === 'open_camp') {
-        this.callbacks.onToggleCamp?.();
-      } else if (this.currentOnboardingCta === 'start_wave') {
+      if (this.currentOnboardingCta === 'start_wave') {
         this.callbacks.onStartWaveEarly();
+      } else if (
+        this.currentOnboardingCta === 'repair_tower' &&
+        this.currentRepairTowerId !== null
+      ) {
+        this.callbacks.onRepairTower(this.currentRepairTowerId);
+      } else if (
+        this.currentOnboardingCta === 'focus_lane' &&
+        this.currentOnboardingCtaLane !== null
+      ) {
+        this.callbacks.onFocusLane?.(this.currentOnboardingCtaLane);
       }
     });
     this.onboardingFootEl.append(this.onboardingCtaBtn);
     obBody.append(
       this.onboardingTitleEl,
-      this.onboardingTipEl,
       this.onboardingStepsEl,
       this.onboardingFootEl,
     );
@@ -2044,9 +2060,11 @@ export class M0Hud {
     this.root.classList.remove('has-breach-strip');
     resetOnboardingGuideState(this.onboardingState);
     this.currentOnboardingCta = null;
+    this.currentOnboardingCtaLane = null;
     this.lastOnboardingKey = '';
     this.lastObservedWave = 1;
     this.onboardingEl.classList.remove('is-visible', 'is-collapsed', 'is-complete');
+    this.applyOnboardingSpotlight(null, null);
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
   }
@@ -2071,9 +2089,6 @@ export class M0Hud {
     }
     this.campOpen = open;
     this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
-    if (open) {
-      recordOnboardingAction(this.onboardingState, 'opened_camp', this.lastObservedWave);
-    }
   }
 
   update(
@@ -2138,7 +2153,7 @@ export class M0Hud {
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
-    this.updateOnboardingCard(view, events, playerHero);
+    this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower !== null);
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
 
@@ -2882,25 +2897,54 @@ export class M0Hud {
     this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
   }
 
+  private applyOnboardingSpotlight(
+    spotlight: OnboardingSpotlightKind,
+    lane: LaneId | null,
+  ): void {
+    const key = `${spotlight ?? 'none'}:${lane ?? ''}`;
+    if (key === this.lastOnboardingSpotlightKey) {
+      return;
+    }
+    this.lastOnboardingSpotlightKey = key;
+
+    const pulseQf = spotlight === 'skills_qf';
+    this.skillCards.Q.button.classList.toggle('is-guide-pulse', pulseQf);
+    this.skillCards.W.button.classList.toggle('is-guide-pulse', pulseQf);
+    this.repairBtn.classList.toggle('is-guide-pulse', spotlight === 'repair_btn');
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const l = ALL_LANES[i];
+      this.lanePills[l].classList.toggle(
+        'is-guide-pulse',
+        spotlight === 'lane_pill' && lane === l,
+      );
+    }
+  }
+
   private updateOnboardingCard(
     view: SimWorldView,
     events: readonly SimEvent[],
     playerHero: UnitState | null,
+    alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
+    hasDamagedTower: boolean,
   ): void {
     this.lastObservedWave = view.wave;
-    updateOnboardingFromWorld(this.onboardingState, view, events, playerHero);
+    updateOnboardingFromWorld(this.onboardingState, view, events, playerHero, alerts);
     const vm = evaluateOnboardingCard(
       this.onboardingState,
       view,
-      Boolean(this.callbacks.onToggleCamp),
+      alerts,
+      hasDamagedTower,
+      this.repairCost,
     );
+
+    this.applyOnboardingSpotlight(vm.visible ? vm.spotlight : null, vm.spotlightLane);
 
     let stepKey = '';
     for (let i = 0; i < vm.steps.length; i++) {
       const s = vm.steps[i];
-      stepKey += `|${s.id}:${s.completed ? '1' : '0'}:${s.text}`;
+      stepKey += `|${s.id}:${s.completed ? '1' : '0'}:${s.text}:${s.keyHint ?? ''}`;
     }
-    const nextKey = `${vm.visible ? '1' : '0'}|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.tacticalTip}|${vm.progressText}|${vm.ctaLabel ?? ''}${stepKey}`;
+    const nextKey = `${vm.visible ? '1' : '0'}|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.progressText}|${vm.ctaLabel ?? ''}|${vm.ctaLane ?? ''}${stepKey}`;
     if (nextKey === this.lastOnboardingKey) {
       return;
     }
@@ -2909,6 +2953,7 @@ export class M0Hud {
     this.onboardingEl.classList.toggle('is-visible', vm.visible);
     if (!vm.visible) {
       this.currentOnboardingCta = null;
+      this.currentOnboardingCtaLane = null;
       return;
     }
 
@@ -2920,7 +2965,6 @@ export class M0Hud {
     this.onboardingCollapseBtn.textContent = vm.collapsed ? '展开' : '收起';
     this.onboardingCollapseBtn.classList.toggle('is-hidden', vm.completedAll);
     this.onboardingTitleEl.textContent = vm.title;
-    this.onboardingTipEl.textContent = vm.tacticalTip;
 
     this.onboardingStepsEl.classList.toggle('is-hidden', vm.steps.length === 0);
     for (let i = 0; i < this.onboardingStepRows.length; i++) {
@@ -2944,6 +2988,7 @@ export class M0Hud {
     }
 
     this.currentOnboardingCta = vm.ctaAction;
+    this.currentOnboardingCtaLane = vm.ctaLane;
     const hasCta = Boolean(vm.ctaLabel && vm.ctaAction);
     this.onboardingFootEl.classList.toggle('is-visible', hasCta);
     if (hasCta && vm.ctaLabel) {
