@@ -75,7 +75,7 @@ const M0_MAX_WAVES = 5;
 const PREP_DURATION_TICKS = 4 * SIM_TICK_RATE; // 240 ticks (M0)
 const STANDARD_PREP_DURATION_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (M1 15s prep)
 const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks (M0)
-const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 17 * SIM_TICK_RATE; // 1020 ticks (3-lane balanced tempo)
+const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (3-lane balanced tempo)
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
 const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = 10 * SIM_TICK_RATE; // 600 ticks
 const M0_SQUADS_PER_WAVE = 3;
@@ -362,6 +362,7 @@ export class SimWorld {
           placement.lane,
           placement.tier,
           placement.pos,
+          'standard_three_lane',
         );
         this.addUnit(tower);
       }
@@ -1556,7 +1557,7 @@ export class SimWorld {
   private getWaveScale(): number {
     return this.mode === 'm0_single_lane'
       ? 1 + (this.wave - 1) * 0.15
-      : 1.2 + (this.wave - 1) * 0.1;
+      : 1.18 + (this.wave - 1) * 0.075;
   }
 
   private detonateBomber(bomber: UnitState): void {
@@ -1631,7 +1632,7 @@ export class SimWorld {
 
   private spawnAllyWave(): void {
     const allyScale =
-      this.mode === 'm0_single_lane' ? 1 : 1 + Math.floor((this.wave - 1) / 3) * 0.14;
+      this.mode === 'm0_single_lane' ? 1 : 1 + (this.wave - 1) * 0.065;
     const maxAllyPerLane =
       this.mode === 'standard_three_lane'
         ? STANDARD_MAX_ALLY_MINIONS_PER_LANE

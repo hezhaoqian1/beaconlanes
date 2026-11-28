@@ -63,6 +63,42 @@ const TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.freeze({
   }),
 });
 
+const STANDARD_TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.freeze({
+  outer: Object.freeze({
+    maxHp: 1350,
+    attackDamage: 62,
+    attackSpeed: 1.04,
+    attackRange: 265,
+    armor: 32,
+    magicResist: 32,
+    radius: 30,
+    accentColor: 0xe8a838,
+    name: '前哨塔',
+  }),
+  wall: Object.freeze({
+    maxHp: 1900,
+    attackDamage: 78,
+    attackSpeed: 1.1,
+    attackRange: 280,
+    armor: 42,
+    magicResist: 42,
+    radius: 32,
+    accentColor: 0xd9962b,
+    name: '城墙塔',
+  }),
+  inner: Object.freeze({
+    maxHp: 2450,
+    attackDamage: 96,
+    attackSpeed: 1.16,
+    attackRange: 295,
+    armor: 52,
+    magicResist: 52,
+    radius: 34,
+    accentColor: 0xf0b840,
+    name: '内城塔',
+  }),
+});
+
 /** Scales src/data/enemies.ts speed values cleanly into battlefield world speed space. */
 const DATA_ENEMY_SPEED_SCALE = 0.78;
 
@@ -102,8 +138,9 @@ export function createTower(
   lane: LaneId,
   tier: TowerTier,
   pos: Vec2,
+  mode: 'm0_single_lane' | 'standard_three_lane' = 'm0_single_lane',
 ): UnitState {
-  const cfg = TOWER_CONFIGS[tier];
+  const cfg = mode === 'standard_three_lane' ? STANDARD_TOWER_CONFIGS[tier] : TOWER_CONFIGS[tier];
   return {
     id,
     kind: 'tower',

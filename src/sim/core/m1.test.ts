@@ -655,6 +655,14 @@ describe('M1 standard three-lane battlefield', () => {
     expect(threeLaneRanged.bountyGold).toBe(14);
     expect(threeLaneRanged.bountyXp).toBe(7);
 
+    // Verify standard_three_lane towers use calibrated mid-game fortress stats while M0 default stays 1200 HP
+    const stdOuters = world
+      .getWorldView()
+      .units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
+    expect(stdOuters.length).toBe(3);
+    expect(stdOuters[0].maxHp).toBe(1350);
+    expect(stdOuters[0].attackDamage).toBe(62);
+
     let minAllyY = Infinity;
     const maxEnemyYWave1ByLane: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
     const maxEnemyYWaves1To2ByLane: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
