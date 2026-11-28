@@ -71,13 +71,24 @@ const SAFE_HEX_COLOR_RE =
   /^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
 const DEFAULT_ACCENT_COLOR = '#d8a24a';
 
-/** 当前已在 stats.ts / hooks.ts 中实装触发的成品装备被动 ID（其余成品属性已生效，特殊被动在后续批次接入） */
+/** 全部 16 件 2 阶成品装备已在 stats.ts / passives.ts / hooks.ts 中实装触发的唯一被动 ID */
 export const IMPLEMENTED_ITEM_PASSIVE_IDS: ReadonlySet<string> = new Set([
-  'astral_amplify',
+  'siege_breaker',
+  'triple_volley',
   'blood_tide',
+  'ambush_edge',
+  'astral_amplify',
+  'shatter_resist',
+  'spellblade_verse',
+  'ember_blessing',
+  'iron_thorns',
+  'lifeline_bastion',
+  'unyielding_mend',
+  'cinder_aura',
   'rapid_march',
   'star_stride',
   'steady_march',
+  'rally_aura',
 ]);
 
 export function isItemPassiveImplemented(passiveId?: string): boolean {
