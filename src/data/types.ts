@@ -1,0 +1,264 @@
+/**
+ * Pure TypeScript domain types for Beacon Lanes (Hero Team scope).
+ * Shared core primitives and enums are re-exported directly from src/sim/contracts.ts
+ * so battlefield core, hero/item simulation, and UI share a single source of truth.
+ */
+
+import {
+  MAX_HERO_LEVEL,
+  MAX_ITEM_SLOTS,
+  SIM_DT,
+  SIM_TICK_RATE,
+  type DamageType,
+  type EliteAffix,
+  type EntityId,
+  type GamePhase,
+  type HeroRole,
+  type HeroSilhouette,
+  type ItemCategory,
+  type LaneId,
+  type MinionArchetype,
+  type SkillSlot,
+  type StatusEffectKind as ContractStatusEffectKind,
+  type Team,
+  type TowerTier,
+  type Vec2,
+} from '../sim/contracts';
+
+export { SIM_TICK_RATE, SIM_DT, MAX_HERO_LEVEL, MAX_ITEM_SLOTS };
+export const MAX_INVENTORY_SLOTS = MAX_ITEM_SLOTS;
+
+export type {
+  EntityId,
+  LaneId,
+  Team,
+  DamageType,
+  TowerTier,
+  Vec2,
+  HeroRole,
+  HeroSilhouette,
+  SkillSlot,
+  ItemCategory,
+  MinionArchetype,
+  EliteAffix,
+};
+
+export type WavePhase = GamePhase;
+
+export type HeroId =
+  | 'ironwall'
+  | 'tidebreaker'
+  | 'nightswallow'
+  | 'starspark'
+  | 'windplume'
+  | 'lanternkeeper';
+
+export type SkillTargetType =
+  | 'self'
+  | 'point'
+  | 'direction'
+  | 'enemy_unit'
+  | 'ally_or_tower';
+
+export type StatusEffectKind =
+  | ContractStatusEffectKind
+  | 'silence'
+  | 'damage_reduction'
+  | 'mark'
+  | 'armor_shred'
+  | 'mr_shred'
+  | 'attack_speed_buff';
+
+export type ItemTier = 1 | 2;
+
+export type BossId =
+  | 'boss_ironmaw'
+  | 'boss_duskweaver'
+  | 'boss_cinderhusk'
+  | 'boss_eclipse_sovereign';
+
+export interface HeroBaseStats {
+  readonly maxHp: number;
+  readonly maxMana: number;
+  readonly hpRegen: number;
+  readonly manaRegen: number;
+  readonly attackDamage: number;
+  readonly abilityPower: number;
+  readonly armor: number;
+  readonly magicResist: number;
+  readonly attackSpeed: number;
+  readonly attackRange: number;
+  readonly moveSpeed: number;
+  readonly radius: number;
+}
+
+export interface HeroGrowthStats {
+  readonly maxHp: number;
+  readonly maxMana: number;
+  readonly hpRegen: number;
+  readonly manaRegen: number;
+  readonly attackDamage: number;
+  readonly abilityPower: number;
+  readonly armor: number;
+  readonly magicResist: number;
+  readonly attackSpeed: number;
+}
+
+export interface PassiveDefinition {
+  readonly id: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly detail: string;
+}
+
+export interface SkillDefinition {
+  readonly slot: SkillSlot;
+  readonly id: string;
+  readonly name: string;
+  readonly targetType: SkillTargetType;
+  readonly summary: string;
+  readonly detail: string;
+  /** 明确说明该技能的最佳施放时机（战术收益最大化的场景） */
+  readonly whenToCast: string;
+  /** 明确说明该技能不应随意交出的场景（避免浪费冷却、法力或丧失关键保命/反制牌） */
+  readonly whenNotToCast: string;
+  readonly unlockLevel: number;
+  readonly maxRank: number;
+  readonly manaCost: readonly number[];
+  readonly cooldown: readonly number[];
+  readonly range: number;
+  readonly radius?: number;
+  readonly width?: number;
+  readonly duration?: readonly number[];
+  readonly damageType?: DamageType;
+  readonly baseValues: readonly number[];
+  readonly adRatio?: number;
+  readonly apRatio?: number;
+  readonly hpRatio?: number;
+  readonly upgradeNote: string;
+}
+
+export interface HeroDefinition {
+  readonly id: HeroId;
+  readonly name: string;
+  readonly title: string;
+  readonly role: HeroRole;
+  readonly signatureColor: string;
+  readonly accentColor: string;
+  readonly silhouette: HeroSilhouette;
+  readonly summary: string;
+  readonly strengths: readonly string[];
+  readonly tradeoff: string;
+  readonly baseStats: HeroBaseStats;
+  readonly growthStats: HeroGrowthStats;
+  readonly passive: PassiveDefinition;
+  readonly skills: Readonly<Record<SkillSlot, SkillDefinition>>;
+  readonly recommendedItems: readonly string[];
+}
+
+export interface ItemStats {
+  readonly maxHp?: number;
+  readonly maxMana?: number;
+  readonly hpRegen?: number;
+  readonly manaRegen?: number;
+  readonly attackDamage?: number;
+  readonly abilityPower?: number;
+  readonly armor?: number;
+  readonly magicResist?: number;
+  readonly attackSpeedPct?: number;
+  readonly moveSpeed?: number;
+  readonly cdr?: number;
+  readonly omnivamp?: number;
+  /** 固定护甲穿透（与 contracts.ts 单位约定一致） */
+  readonly armorPen?: number;
+  /** 固定法术穿透（与 contracts.ts 单位约定一致） */
+  readonly magicPen?: number;
+  readonly tenacity?: number;
+}
+
+export interface ItemDefinition {
+  readonly id: string;
+  readonly name: string;
+  readonly tier: ItemTier;
+  readonly category: ItemCategory;
+  readonly cost: number;
+  readonly recipe: readonly string[];
+  readonly combineCost: number;
+  readonly stats: ItemStats;
+  readonly passiveId?: string;
+  readonly passiveName?: string;
+  readonly passiveDesc?: string;
+  readonly iconShape: string;
+  readonly accentColor: string;
+}
+
+export interface EconomyState {
+  gold: number;
+  totalEarned: number;
+  totalSpent: number;
+  lastInterest: number;
+  inventory: string[];
+}
+
+export interface MinionArchetypeDefinition {
+  readonly archetype: MinionArchetype;
+  readonly name: string;
+  readonly silhouette: string;
+  readonly primaryColor: string;
+  readonly maxHp: number;
+  readonly attackDamage: number;
+  readonly armor: number;
+  readonly magicResist: number;
+  readonly attackSpeed: number;
+  readonly attackRange: number;
+  readonly moveSpeed: number;
+  readonly radius: number;
+  readonly goldReward: number;
+  readonly xpReward: number;
+  readonly isFlying: boolean;
+  readonly prioritizesTowers: boolean;
+  readonly frontDamageReduction?: number;
+  readonly explodeRadius?: number;
+  readonly explodeDamage?: number;
+  readonly healRadius?: number;
+  readonly healAmount?: number;
+  readonly healInterval?: number;
+  readonly description: string;
+}
+
+export interface EliteAffixDefinition {
+  readonly id: EliteAffix;
+  readonly name: string;
+  readonly color: string;
+  readonly description: string;
+  readonly hpMultiplier: number;
+  readonly damageMultiplier: number;
+  readonly speedMultiplier: number;
+  readonly armorBonus: number;
+  readonly splitCount?: number;
+}
+
+export interface BossDefinition {
+  readonly id: BossId;
+  readonly name: string;
+  readonly title: string;
+  readonly waveNumber: 5 | 10 | 15 | 20;
+  readonly primaryColor: string;
+  readonly maxHp: number;
+  readonly attackDamage: number;
+  readonly armor: number;
+  readonly magicResist: number;
+  readonly attackSpeed: number;
+  readonly attackRange: number;
+  readonly moveSpeed: number;
+  readonly radius: number;
+  readonly goldReward: number;
+  readonly xpReward: number;
+  readonly mechanicSummary: string;
+  readonly abilities: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly cooldown: number;
+    readonly description: string;
+  }[];
+}
