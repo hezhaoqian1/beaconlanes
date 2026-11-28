@@ -963,13 +963,16 @@ function drawNightswallowShapePreview(
       ctx2d.textAlign = 'center';
       ctx2d.lineWidth = 3;
       ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
-      const wLabel = wPreview.canKillForReset
-        ? `F 位移落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
-        : wPreview.triggersBurst
-          ? `F 位移落点 · 背刺爆发 (${Math.round(wPreview.totalExpectedDamage)})`
-          : 'F 位移落点';
+      const wLabel = wPreview.blockedByRoot
+        ? 'F 定身无法瞬步'
+        : wPreview.canKillForReset
+          ? `F 位移落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
+          : wPreview.triggersBurst
+            ? `F 位移落点 · 背刺爆发 (${Math.round(wPreview.totalExpectedDamage)})`
+            : 'F 位移落点';
       ctx2d.strokeText(wLabel, blinkDest.x, blinkDest.y - hero.radius - 10);
-      ctx2d.fillStyle = wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
+      ctx2d.fillStyle =
+        wPreview.blockedByRoot || wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
       ctx2d.fillText(wLabel, blinkDest.x, blinkDest.y - hero.radius - 10);
       break;
     }
@@ -1212,9 +1215,11 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     ctx2d.restore();
   }
 
-  // 3) Explicit blink-behind destination marker & dash arrow for the active R target (always shown on R hover or when a lethal target is in range)
+  // 3) Explicit blink-behind destination marker & dash arrow for the active R target
+  // Shown when hovering R or when idle with R ready; suppressed while hovering Q/F/E so F blink label never overlaps R blink label.
   const shouldShowBlink =
-    lockedTarget !== null && (hoveredSkill === 'R' || rReady);
+    lockedTarget !== null &&
+    (hoveredSkill === 'R' || (hoveredSkill === null && rReady));
   if (shouldShowBlink && lockedTarget) {
     const preview = computeNightswallowRExecuteThreshold(
       hero,
