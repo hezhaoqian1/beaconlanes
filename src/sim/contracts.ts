@@ -19,6 +19,26 @@ export const MAX_HERO_LEVEL = 15;
 export const MAX_ITEM_SLOTS = 6;
 export const TOTAL_WAVES = 20;
 
+/** Canonical XP required to advance from level `L` to `L + 1` (index 0 unused; Lv 15 = 0). */
+export const CANONICAL_HERO_XP_TO_NEXT: readonly number[] = Object.freeze([
+  0,
+  140,
+  200,
+  270,
+  350,
+  440,
+  540,
+  650,
+  770,
+  900,
+  1040,
+  1190,
+  1350,
+  1520,
+  1700,
+  0,
+]);
+
 export type EntityId = number;
 export type Tick = number;
 
@@ -451,6 +471,8 @@ export interface DamageRequest {
   armorPen?: number;
   magicPen?: number;
   sourceKind?: DamageSourceKind;
+  /** Optional world-space origin of the impact (projectile vector, zone center, pre-dash cast point) for directional checks like Shield front DR. */
+  originPos?: Vec2;
 }
 
 export interface SimContext {
@@ -471,6 +493,8 @@ export interface SimContext {
 }
 
 export interface HeroModuleHooks {
+  /** Optional match lifecycle hook called when a new SimWorld constructs, allowing stateful hook instances to reset cleanly before replay. */
+  onMatchReset?(): void;
   getHeroDefinition?(heroId: HeroId): HeroDefinition | undefined;
   getItemDefinition?(itemId: ItemId): ItemDefinition | undefined;
   onHeroSkillCast?(

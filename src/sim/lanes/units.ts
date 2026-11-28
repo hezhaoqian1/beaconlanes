@@ -1,16 +1,17 @@
 import { parseHexColor } from '../../data/contractsAdapter.ts';
 import { getEliteAffixDefinition, getMinionDefinition } from '../../data/enemies.ts';
-import type {
-  EliteAffix,
-  EntityId,
-  HeroDefinition,
-  HeroId,
-  LaneId,
-  MinionArchetype,
-  SkillSlot,
-  TowerTier,
-  UnitState,
-  Vec2,
+import {
+  CANONICAL_HERO_XP_TO_NEXT,
+  type EliteAffix,
+  type EntityId,
+  type HeroDefinition,
+  type HeroId,
+  type LaneId,
+  type MinionArchetype,
+  type SkillSlot,
+  type TowerTier,
+  type UnitState,
+  type Vec2,
 } from '../contracts.ts';
 import { BEACON_POS, findInitialWaypointIndex, getLaneWaypointsForTeam } from './map.ts';
 
@@ -433,7 +434,7 @@ export function createTempVanguardHero(
     isPlayer: true,
     level: 1,
     xp: 0,
-    xpToNext: 100,
+    xpToNext: CANONICAL_HERO_XP_TO_NEXT[1],
     skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
     skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
     items: [],
@@ -495,7 +496,7 @@ export function createHeroFromDefinition(
     isPlayer,
     level: 1,
     xp: 0,
-    xpToNext: 100,
+    xpToNext: CANONICAL_HERO_XP_TO_NEXT[1],
     skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
     skillRanks,
     items: [],

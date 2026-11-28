@@ -100,6 +100,10 @@ export function computeWorldDigest(view: SimWorldView): string {
     const cd = u.skillCooldownTicks
       ? `${u.skillCooldownTicks.Q}/${u.skillCooldownTicks.W}/${u.skillCooldownTicks.E}/${u.skillCooldownTicks.R}`
       : '';
+    const ranks = u.skillRanks
+      ? `${u.skillRanks.Q}/${u.skillRanks.W}/${u.skillRanks.E}/${u.skillRanks.R}`
+      : '';
+    const itemsSig = u.items && u.items.length > 0 ? u.items.join(',') : '';
     const statusSig =
       u.statuses.length > 0
         ? u.statuses
@@ -107,7 +111,7 @@ export function computeWorldDigest(view: SimWorldView): string {
             .join('|')
         : '';
     parts.push(
-      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerRebuildWavesLeft ?? 0},${cd},[${statusSig}]`,
+      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${quantize(u.attackDamage)},${quantize(u.abilityPower)},${quantize(u.attackRange)},${quantize(u.moveSpeed)},${quantize(u.attackSpeed)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerLevel ?? 0},${u.towerRebuildWavesLeft ?? 0},${u.assignedLane ?? ''},${cd},${ranks},(${itemsSig}),[${statusSig}]`,
     );
   }
 

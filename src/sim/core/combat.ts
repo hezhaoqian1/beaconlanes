@@ -12,6 +12,7 @@ const MAX_HASTE_FRACTION = 1.5;
 const MIN_MOVE_SPEED_MULT = 0.1;
 const MAX_MOVE_SPEED_MULT = 2.5;
 const MAX_ATTACK_SPEED_MULT = 3.0;
+const MAX_EFFECTIVE_ATTACK_SPEED = 3.0;
 const BURN_TICK_INTERVAL = 30;
 const SHIELD_EPSILON = 1e-9;
 
@@ -216,7 +217,7 @@ export function getEffectiveAttackSpeed(unit: UnitState): number {
   }
 
   const mult = Math.min(MAX_ATTACK_SPEED_MULT, 1 + bonus);
-  return unit.attackSpeed * mult;
+  return Math.min(MAX_EFFECTIVE_ATTACK_SPEED, unit.attackSpeed * mult);
 }
 
 export function tickUnitStatuses(
