@@ -68,6 +68,8 @@ export interface SimWorldOptions {
   seed: number;
   mode: 'm0_single_lane' | 'standard_three_lane';
   heroIds?: readonly HeroId[];
+  /** Optional initial lane assignments for companion heroes (index 0 -> heroIds[1], index 1 -> heroIds[2]). */
+  companionLanes?: readonly LaneId[];
   hooks?: HeroModuleHooks;
 }
 
@@ -445,26 +447,38 @@ export class SimWorld {
     }
 
     // 3. Spawn Heroes (first is player hero; any additional heroes are companions)
-    const companionLanes: readonly LaneId[] = ['left', 'right', 'mid'];
+    const defaultCompanionLanes: readonly LaneId[] = ['left', 'right', 'mid'];
+    const laneCompanionCounts: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
     let playerHeroId: EntityId = 0;
 
     for (let i = 0; i < this.heroIds.length; i++) {
       const heroId = this.heroIds[i];
       const isPlayer = i === 0;
+      const requestedLane = !isPlayer ? options.companionLanes?.[i - 1] : undefined;
       const assignedLane: LaneId = isPlayer
         ? 'mid'
         : this.mode === 'm0_single_lane'
           ? 'mid'
-          : companionLanes[(i - 1) % companionLanes.length];
-      const spawnPos = isPlayer
-        ? HERO_SPAWN_POS
-        : this.mode === 'standard_three_lane'
-          ? clampToPlayableBounds(COMPANION_LANE_POSTS[assignedLane], 18, this.mode)
-          : clampToPlayableBounds(
-              { x: HERO_SPAWN_POS.x + (i % 2 === 1 ? -90 : 90), y: HERO_SPAWN_POS.y + 20 },
-              18,
-              this.mode,
-            );
+          : requestedLane && this.activeLanes.includes(requestedLane)
+            ? requestedLane
+            : defaultCompanionLanes[(i - 1) % defaultCompanionLanes.length];
+
+      let spawnPos: Vec2;
+      if (isPlayer) {
+        spawnPos = HERO_SPAWN_POS;
+      } else if (this.mode === 'standard_three_lane') {
+        const sameLaneOrder = laneCompanionCounts[assignedLane];
+        laneCompanionCounts[assignedLane] += 1;
+        const post = COMPANION_LANE_POSTS[assignedLane];
+        const xOffset = sameLaneOrder === 0 ? 0 : sameLaneOrder % 2 === 1 ? 30 : -30;
+        spawnPos = clampToPlayableBounds({ x: post.x + xOffset, y: post.y }, 18, this.mode);
+      } else {
+        spawnPos = clampToPlayableBounds(
+          { x: HERO_SPAWN_POS.x + (i % 2 === 1 ? -90 : 90), y: HERO_SPAWN_POS.y + 20 },
+          18,
+          this.mode,
+        );
+      }
 
       const def = this.hooks?.getHeroDefinition?.(heroId);
       const hero = def

@@ -54,6 +54,7 @@ export interface M0HudCallbacks {
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
   onToggleMute: () => void;
   onRestart: () => void;
+  onChangeSquad?: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
 }
 
@@ -779,10 +780,35 @@ const HUD_CSS = `
   font-size: 11px;
   color: #8aa0cf;
 }
+.bl-hud-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .bl-hud-modal-restart {
   padding: 10px 22px;
   font-size: 15px;
   letter-spacing: 0.06em;
+}
+.bl-hud-squad-chip {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(242, 184, 75, 0.45);
+  border-radius: 5px;
+  background: rgba(24, 34, 68, 0.9);
+  color: #ffe39b;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  line-height: 1.4;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.bl-hud-squad-chip:hover {
+  border-color: #ffd778;
+  background: rgba(46, 62, 108, 0.95);
 }
 
 /* Minimap 3-lane urgency status pills */
@@ -1381,7 +1407,26 @@ export class M0Hud {
 
     const minimapTitle = document.createElement('div');
     minimapTitle.className = 'bl-hud-minimap-title';
-    minimapTitle.innerHTML = '<span>星图总览</span><span class="bl-hud-minimap-dot"></span>';
+    const minimapTitleLabel = document.createElement('span');
+    minimapTitleLabel.textContent = '星图总览';
+    minimapTitle.append(minimapTitleLabel);
+    if (this.callbacks.onChangeSquad) {
+      const changeSquadChip = document.createElement('button');
+      changeSquadChip.type = 'button';
+      changeSquadChip.className = 'bl-hud-squad-chip';
+      changeSquadChip.dataset.testid = 'hud-change-squad';
+      changeSquadChip.title = '返回出征编队重新选择 1 主控 + 2 随从';
+      changeSquadChip.textContent = '换阵容';
+      this.bindListener(changeSquadChip, 'click', () => {
+        changeSquadChip.blur();
+        this.callbacks.onChangeSquad?.();
+      });
+      minimapTitle.append(changeSquadChip);
+    } else {
+      const dot = document.createElement('span');
+      dot.className = 'bl-hud-minimap-dot';
+      minimapTitle.append(dot);
+    }
 
     this.minimapCanvas = document.createElement('canvas');
     this.minimapCanvas.className = 'bl-hud-minimap-canvas';
@@ -1787,6 +1832,9 @@ export class M0Hud {
     this.modalSeedEl = document.createElement('div');
     this.modalSeedEl.className = 'bl-hud-modal-seed';
 
+    const modalActions = document.createElement('div');
+    modalActions.className = 'bl-hud-modal-actions';
+
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'bl-hud-btn is-primary bl-hud-modal-restart';
@@ -1795,8 +1843,22 @@ export class M0Hud {
       restartBtn.blur();
       this.callbacks.onRestart();
     });
+    modalActions.append(restartBtn);
 
-    modal.append(this.modalTitleEl, this.modalSubEl, grid, this.modalSeedEl, restartBtn);
+    if (this.callbacks.onChangeSquad) {
+      const modalSquadBtn = document.createElement('button');
+      modalSquadBtn.type = 'button';
+      modalSquadBtn.className = 'bl-hud-btn bl-hud-modal-restart';
+      modalSquadBtn.dataset.testid = 'modal-change-squad';
+      modalSquadBtn.textContent = '更换阵容';
+      this.bindListener(modalSquadBtn, 'click', () => {
+        modalSquadBtn.blur();
+        this.callbacks.onChangeSquad?.();
+      });
+      modalActions.append(modalSquadBtn);
+    }
+
+    modal.append(this.modalTitleEl, this.modalSubEl, grid, this.modalSeedEl, modalActions);
     this.modalBackdropEl.append(modal);
 
     // --- Bottom-left unobtrusive Wave 1-3 onboarding card ---
