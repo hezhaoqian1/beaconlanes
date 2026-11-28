@@ -74,8 +74,10 @@ export interface SimWorldOptions {
 const M0_MAX_WAVES = 5;
 const PREP_DURATION_TICKS = 4 * SIM_TICK_RATE; // 240 ticks (M0)
 const STANDARD_PREP_DURATION_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (M1 15s prep)
-const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks
+const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks (M0)
+const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 17 * SIM_TICK_RATE; // 1020 ticks (3-lane balanced tempo)
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
+const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = Math.round(10.5 * SIM_TICK_RATE); // 630 ticks
 const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
 const STANDARD_STARTING_GOLD = 500;
@@ -93,6 +95,16 @@ const WAYPOINT_REACH_EPS = 18;
 const WAYPOINT_ADVANCE_MAX_DIST = 135;
 const BEACON_DEFEND_RADIUS = 360;
 const MAX_ALLY_MINIONS_PER_LANE = 9;
+const STANDARD_MAX_ALLY_MINIONS_PER_LANE = 5;
+/** Forward vanguard hold band [320, 400] & rift exclusion (y < 250) in 3-lane mode so waves clash cleanly in open lane without rift spawn-camping or facing jitter. */
+const ALLY_VANGUARD_HOLD_Y = 400;
+const ALLY_VANGUARD_RETREAT_Y = 320;
+const ALLY_RIFT_EXCLUSION_Y = 250;
+const STANDARD_WAVE1_VANGUARD_SPAWNS: Readonly<Record<LaneId, Readonly<Vec2>>> = Object.freeze({
+  left: Object.freeze({ x: 196, y: 840 }),
+  mid: Object.freeze({ x: 600, y: 840 }),
+  right: Object.freeze({ x: 1004, y: 840 }),
+});
 const ASSIST_WINDOW_TICKS = 5 * SIM_TICK_RATE; // 300 ticks
 const ZONE_DPS_INTERVAL_TICKS = 15;
 const MAX_CDR = 0.45;
@@ -253,6 +265,7 @@ export class SimWorld {
   private readonly activeLanes: readonly LaneId[];
   private readonly maxWaves: number;
   private readonly heroIds: readonly HeroId[];
+  private readonly waveLaneOffset: number;
 
   private nextEntityId: EntityId = 1;
   private nextStatusSeq = 1;
@@ -303,6 +316,7 @@ export class SimWorld {
   constructor(options: SimWorldOptions) {
     this.mode = options.mode;
     this.rng = createRng(options.seed);
+    this.waveLaneOffset = this.rng.seed % 3;
     this.hooks = options.hooks;
     this.hooks?.onMatchReset?.();
     this.activeLanes =
@@ -1591,17 +1605,24 @@ export class SimWorld {
       this.currentWavePlan = null;
       this.waveTotalSquads = M0_SQUADS_PER_WAVE;
     } else {
-      this.currentWavePlan = createStandardWavePlan(this.wave, this.rng);
+      this.currentWavePlan = createStandardWavePlan(this.wave, this.rng, this.waveLaneOffset);
       this.waveTotalSquads = this.currentWavePlan.totalSquads;
     }
     this.waveSquadsSpawned = 0;
 
-    this.spawnAllyWave();
+    this.spawnAllyWave(this.mode === 'standard_three_lane' && this.wave === 1);
     this.spawnEnemySquad();
 
-    this.nextAllyWaveTicks = ALLY_WAVE_INTERVAL_TICKS;
+    this.nextAllyWaveTicks =
+      this.mode === 'standard_three_lane'
+        ? STANDARD_ALLY_WAVE_INTERVAL_TICKS
+        : ALLY_WAVE_INTERVAL_TICKS;
+    const enemySquadInterval =
+      this.mode === 'standard_three_lane'
+        ? STANDARD_ENEMY_SQUAD_INTERVAL_TICKS
+        : ENEMY_SQUAD_INTERVAL_TICKS;
     this.nextEnemySquadTicks =
-      this.waveSquadsSpawned < this.waveTotalSquads ? ENEMY_SQUAD_INTERVAL_TICKS : 0;
+      this.waveSquadsSpawned < this.waveTotalSquads ? enemySquadInterval : 0;
     this.phaseRemainingTicks = this.nextEnemySquadTicks;
 
     this.emitEvent({
@@ -1613,9 +1634,13 @@ export class SimWorld {
     this.hooks?.onWavePhaseChange?.(this.ctx, 'wave', this.wave);
   }
 
-  private spawnAllyWave(): void {
+  private spawnAllyWave(useForwardVanguard = false): void {
     const allyScale =
       this.mode === 'm0_single_lane' ? 1 : 1 + Math.floor((this.wave - 1) / 3) * 0.14;
+    const maxAllyPerLane =
+      this.mode === 'standard_three_lane'
+        ? STANDARD_MAX_ALLY_MINIONS_PER_LANE
+        : MAX_ALLY_MINIONS_PER_LANE;
     for (let l = 0; l < this.activeLanes.length; l++) {
       const lane = this.activeLanes[l];
       let livingInLane = 0;
@@ -1625,10 +1650,10 @@ export class SimWorld {
           livingInLane += 1;
         }
       }
-      if (livingInLane >= MAX_ALLY_MINIONS_PER_LANE) {
+      if (livingInLane >= maxAllyPerLane) {
         continue;
       }
-      const base = ALLY_LANE_SPAWNS[lane];
+      const base = useForwardVanguard ? STANDARD_WAVE1_VANGUARD_SPAWNS[lane] : ALLY_LANE_SPAWNS[lane];
 
       // 2 melee + 1 ranged per lane in clear staggered rank formation
       for (let i = 0; i < 2; i++) {
@@ -1639,7 +1664,9 @@ export class SimWorld {
           13,
           this.mode,
         );
-        this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'melee', pos, allyScale));
+        this.addUnit(
+          createMinion(this.allocateId(), 'ally', lane, 'melee', pos, allyScale, undefined, this.mode),
+        );
       }
 
       const rangedPos = clampToPlayableBounds(
@@ -1647,7 +1674,9 @@ export class SimWorld {
         11,
         this.mode,
       );
-      this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'ranged', rangedPos, allyScale));
+      this.addUnit(
+        createMinion(this.allocateId(), 'ally', lane, 'ranged', rangedPos, allyScale, undefined, this.mode),
+      );
     }
   }
 
@@ -1698,6 +1727,7 @@ export class SimWorld {
               pos,
               waveScale,
               entry.eliteAffix,
+              this.mode,
             );
             this.addUnit(unit);
             if (entry.archetype === 'healer') {
@@ -1722,7 +1752,9 @@ export class SimWorld {
           13,
           this.mode,
         );
-        this.addUnit(createMinion(this.allocateId(), 'enemy', lane, 'melee', pos, waveScale));
+        this.addUnit(
+          createMinion(this.allocateId(), 'enemy', lane, 'melee', pos, waveScale, undefined, this.mode),
+        );
       }
 
       const rangedCount = this.rng.int(1, 2);
@@ -1737,7 +1769,9 @@ export class SimWorld {
           11,
           this.mode,
         );
-        this.addUnit(createMinion(this.allocateId(), 'enemy', lane, 'ranged', pos, waveScale));
+        this.addUnit(
+          createMinion(this.allocateId(), 'enemy', lane, 'ranged', pos, waveScale, undefined, this.mode),
+        );
       }
     }
   }
@@ -1755,10 +1789,19 @@ export class SimWorld {
       return;
     }
 
+    const allyWaveInterval =
+      this.mode === 'standard_three_lane'
+        ? STANDARD_ALLY_WAVE_INTERVAL_TICKS
+        : ALLY_WAVE_INTERVAL_TICKS;
+    const enemySquadInterval =
+      this.mode === 'standard_three_lane'
+        ? STANDARD_ENEMY_SQUAD_INTERVAL_TICKS
+        : ENEMY_SQUAD_INTERVAL_TICKS;
+
     this.nextAllyWaveTicks -= 1;
     if (this.nextAllyWaveTicks <= 0) {
       this.spawnAllyWave();
-      this.nextAllyWaveTicks = ALLY_WAVE_INTERVAL_TICKS;
+      this.nextAllyWaveTicks = allyWaveInterval;
     }
 
     if (this.waveSquadsSpawned < this.waveTotalSquads) {
@@ -1766,7 +1809,7 @@ export class SimWorld {
       if (this.nextEnemySquadTicks <= 0) {
         this.spawnEnemySquad();
         this.nextEnemySquadTicks =
-          this.waveSquadsSpawned < this.waveTotalSquads ? ENEMY_SQUAD_INTERVAL_TICKS : 0;
+          this.waveSquadsSpawned < this.waveTotalSquads ? enemySquadInterval : 0;
       }
       this.phaseRemainingTicks = this.nextEnemySquadTicks;
     } else {
@@ -2142,6 +2185,24 @@ export class SimWorld {
       }
       minion.waypointIndex = wpIndex;
 
+      // In 3-lane mode, ally minions hold the forward vanguard perimeter [320, 400] north of outer towers
+      // instead of marching into the enemy Night Tide Rift to spawn-camp between waves.
+      if (
+        this.mode === 'standard_three_lane' &&
+        minion.team === 'ally' &&
+        minion.pos.y <= ALLY_VANGUARD_HOLD_Y
+      ) {
+        if (minion.pos.y < ALLY_VANGUARD_RETREAT_Y) {
+          const laneX = ENEMY_LANE_SPAWNS[minion.lane ?? 'mid'].x;
+          const targetX = Math.max(laneX - 64, Math.min(laneX + 64, minion.pos.x));
+          this.moveUnitToward(minion, { x: targetX, y: ALLY_VANGUARD_HOLD_Y });
+        } else {
+          minion.vel = { x: 0, y: 0 };
+          minion.facing = -Math.PI / 2;
+        }
+        continue;
+      }
+
       const wp = waypoints[wpIndex];
       if (dist(minion.pos, wp) > 4) {
         this.moveUnitToward(minion, wp);
@@ -2346,6 +2407,18 @@ export class SimWorld {
       const other = this.units[i];
       if (!other.alive || !isHostile(minion.team, other.team)) {
         continue;
+      }
+      if (this.mode === 'standard_three_lane') {
+        if (minion.team === 'ally' && other.pos.y < ALLY_RIFT_EXCLUSION_Y) {
+          continue;
+        }
+        if (
+          minion.team === 'enemy' &&
+          minion.pos.y < ALLY_RIFT_EXCLUSION_Y &&
+          other.kind === 'minion'
+        ) {
+          continue;
+        }
       }
       const d = dist(minion.pos, other.pos);
       const isStructure = other.kind === 'tower' || other.kind === 'beacon';
