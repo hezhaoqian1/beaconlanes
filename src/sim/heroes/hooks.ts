@@ -4,6 +4,7 @@ import {
 } from '../../data/contractsAdapter';
 import { getHeroDefinition } from '../../data/heroes';
 import type {
+  DamageSourceKind,
   DamageType,
   EntityId,
   HeroModuleHooks,
@@ -36,6 +37,17 @@ import {
   type IronwallHudSnapshot,
   type IronwallRuntimeState,
 } from './ironwall';
+import {
+  castNightswallowSkill,
+  createNightswallowRuntimeState,
+  onNightswallowBasicAttack,
+  onNightswallowDamageTaken,
+  onNightswallowKill,
+  snapshotNightswallowRuntime,
+  tickNightswallow,
+  type NightswallowHudSnapshot,
+  type NightswallowRuntimeState,
+} from './nightswallow';
 import {
   castTidebreakerSkill,
   createTidebreakerRuntimeState,
@@ -74,17 +86,19 @@ export interface HeroSystem {
   getWindplumeSnapshot(heroId: EntityId): WindplumeHudSnapshot;
   getIronwallSnapshot(heroId: EntityId): IronwallHudSnapshot;
   getTidebreakerSnapshot(heroId: EntityId, hero?: UnitState): TidebreakerHudSnapshot;
+  getNightswallowSnapshot(heroId: EntityId, currentTick?: number): NightswallowHudSnapshot;
   reset(): void;
 }
 
 /**
  * 创建可注入战场模拟器 (SimWorld) 的英雄模块实例。
- * 隔离运行态 Map，兼容 contracts.ts v1.1 的 onHeroDamageDealt / onHeroDamageTaken / displaceUnit / onHeroKill 生命周期。
+ * 隔离运行态 Map，兼容 contracts.ts v1.2 的 sourceKind / onHeroDamageDealt / onHeroDamageTaken / displaceUnit / onHeroKill 生命周期。
  */
 export function createHeroSystem(): HeroSystem {
   const windplumeStates = new Map<EntityId, WindplumeRuntimeState>();
   const ironwallStates = new Map<EntityId, IronwallRuntimeState>();
   const tidebreakerStates = new Map<EntityId, TidebreakerRuntimeState>();
+  const nightswallowStates = new Map<EntityId, NightswallowRuntimeState>();
   const syncedHeroLevels = new Map<EntityId, number>();
   let internalSkillOrProcDepth = 0;
 
@@ -115,6 +129,15 @@ export function createHeroSystem(): HeroSystem {
     return state;
   }
 
+  function getOrCreateNightswallowState(heroId: EntityId): NightswallowRuntimeState {
+    let state = nightswallowStates.get(heroId);
+    if (!state) {
+      state = createNightswallowRuntimeState();
+      nightswallowStates.set(heroId, state);
+    }
+    return state;
+  }
+
   function getRuntimeStatOptions(hero: UnitState): ComputeHeroStatsOptions | undefined {
     if (hero.heroId === 'windplume') {
       return getWindplumeStatOptions(windplumeStates.get(hero.id));
@@ -128,9 +151,10 @@ export function createHeroSystem(): HeroSystem {
   function getHeroComputedCombatCaps(hero: UnitState): {
     cdr: number;
     armorPen: number;
+    magicPen: number;
   } {
     if (!isCanonicalHeroId(hero.heroId)) {
-      return { cdr: 0, armorPen: 0 };
+      return { cdr: 0, armorPen: 0, magicPen: 0 };
     }
     const def = getHeroDefinition(hero.heroId);
     const stats = computeHeroStats(
@@ -142,6 +166,7 @@ export function createHeroSystem(): HeroSystem {
     return {
       cdr: stats.cdr,
       armorPen: stats.armorPen,
+      magicPen: stats.magicPen,
     };
   }
 
@@ -159,7 +184,7 @@ export function createHeroSystem(): HeroSystem {
       hero: UnitState,
       slot: SkillSlot,
       targetPos?: Vec2,
-      _targetId?: EntityId,
+      targetId?: EntityId,
     ): boolean {
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
@@ -187,6 +212,26 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           return castTidebreakerSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
+      if (hero.heroId === 'nightswallow') {
+        const state = getOrCreateNightswallowState(hero.id);
+        const { cdr, armorPen, magicPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          return castNightswallowSkill(
+            ctx,
+            hero,
+            slot,
+            state,
+            cdr,
+            armorPen,
+            magicPen,
+            targetPos,
+            targetId,
+          );
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -221,6 +266,9 @@ export function createHeroSystem(): HeroSystem {
         } finally {
           internalSkillOrProcDepth -= 1;
         }
+      } else if (hero.heroId === 'nightswallow') {
+        const state = getOrCreateNightswallowState(hero.id);
+        tickNightswallow(ctx, hero, state);
       }
       if (!hero.isPlayer && hero.alive) {
         return decideCompanionCommands(ctx, hero);
@@ -234,12 +282,19 @@ export function createHeroSystem(): HeroSystem {
       target: UnitState,
       amount: number,
       damageType: DamageType,
+      sourceKind?: DamageSourceKind,
     ): void {
       // Ignore re-entrant damage originating from hero skills or on-hit procs
       if (internalSkillOrProcDepth > 0 || !Number.isFinite(amount) || amount <= 0) {
         return;
       }
-      if (hero.heroId === 'windplume' && damageType === 'physical' && target.team !== hero.team) {
+      const isBasicAttack = sourceKind === undefined || sourceKind === 'basic_attack';
+      if (
+        isBasicAttack &&
+        hero.heroId === 'windplume' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
         const state = getOrCreateWindplumeState(hero.id);
         const { armorPen } = getHeroComputedCombatCaps(hero);
         internalSkillOrProcDepth += 1;
@@ -249,6 +304,7 @@ export function createHeroSystem(): HeroSystem {
           internalSkillOrProcDepth -= 1;
         }
       } else if (
+        isBasicAttack &&
         hero.heroId === 'tidebreaker' &&
         damageType === 'physical' &&
         target.team !== hero.team
@@ -258,6 +314,20 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           onTidebreakerBasicAttack(ctx, hero, target, state, armorPen);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (
+        isBasicAttack &&
+        hero.heroId === 'nightswallow' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateNightswallowState(hero.id);
+        const { magicPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          onNightswallowBasicAttack(ctx, hero, target, state, magicPen);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -285,15 +355,24 @@ export function createHeroSystem(): HeroSystem {
       } else if (hero.heroId === 'tidebreaker') {
         const state = getOrCreateTidebreakerState(hero.id);
         onTidebreakerDamageTaken(ctx, hero, source, amount, state);
+      } else if (hero.heroId === 'nightswallow') {
+        const state = getOrCreateNightswallowState(hero.id);
+        onNightswallowDamageTaken(ctx, hero, amount, state);
       }
     },
 
     onHeroKill(
-      _ctx: SimContext,
+      ctx: SimContext,
       hero: UnitState,
+      victim: UnitState,
+      isLastHit: boolean,
     ): void {
       // SimWorld already awards XP in handleUnitDeath before calling onHeroKill;
-      // re-sync full milestone skillRanks & derived hero stats without double-granting XP.
+      // only the killing blow (isLastHit) triggers Nightswallow's marked-kill W reset + mana refund.
+      if (hero.heroId === 'nightswallow' && isLastHit) {
+        const state = getOrCreateNightswallowState(hero.id);
+        onNightswallowKill(ctx, hero, victim, state);
+      }
       if (isCanonicalHeroId(hero.heroId)) {
         syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
         syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
@@ -386,10 +465,15 @@ export function createHeroSystem(): HeroSystem {
       return snapshotTidebreakerRuntime(hero, tidebreakerStates.get(heroId));
     },
 
+    getNightswallowSnapshot(heroId, currentTick) {
+      return snapshotNightswallowRuntime(nightswallowStates.get(heroId), currentTick);
+    },
+
     reset() {
       windplumeStates.clear();
       ironwallStates.clear();
       tidebreakerStates.clear();
+      nightswallowStates.clear();
       syncedHeroLevels.clear();
       internalSkillOrProcDepth = 0;
     },

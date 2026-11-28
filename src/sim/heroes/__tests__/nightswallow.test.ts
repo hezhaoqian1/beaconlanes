@@ -1,0 +1,472 @@
+import { describe, expect, it } from 'vitest';
+import { getHeroDefinition } from '../../../data/heroes';
+import {
+  SIM_TICK_RATE,
+  type DamageRequest,
+  type EntityId,
+  type SeededRng,
+  type SimContext,
+  type SimEvent,
+  type StatusEffect,
+  type UnitState,
+  type Vec2,
+  type ZoneEffectState,
+} from '../../contracts';
+import { createHeroSystem } from '../hooks';
+import { syncHeroUnitStats } from '../leveling';
+import {
+  NIGHTSWALLOW_MARK_KILL_MANA_RESTORE,
+  NIGHTSWALLOW_OUT_OF_COMBAT_TICKS,
+  NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
+  NIGHTSWALLOW_R_LV12_STUN_TICKS,
+  castNightswallowSkill,
+  createNightswallowRuntimeState,
+  onNightswallowBasicAttack,
+  onNightswallowDamageTaken,
+  tickNightswallow,
+} from '../nightswallow';
+
+function createMockRng(): SeededRng {
+  return {
+    seed: 20261128,
+    next: () => 0.5,
+    int: (min) => min,
+    pick: (items) => items[0]!,
+    getState: () => 1,
+  };
+}
+
+function createHeroUnit(level = 6, pos: Vec2 = { x: 600, y: 1100 }): UnitState {
+  const def = getHeroDefinition('nightswallow');
+  const hero: UnitState = {
+    id: 1,
+    kind: 'hero',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: def.baseStats.radius,
+    hp: def.baseStats.maxHp,
+    maxHp: def.baseStats.maxHp,
+    shield: 0,
+    mana: def.baseStats.maxMana,
+    maxMana: def.baseStats.maxMana,
+    attackDamage: def.baseStats.attackDamage,
+    abilityPower: def.baseStats.abilityPower,
+    armor: def.baseStats.armor,
+    magicResist: def.baseStats.magicResist,
+    attackSpeed: def.baseStats.attackSpeed,
+    attackRange: def.baseStats.attackRange,
+    moveSpeed: def.baseStats.moveSpeed,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x38bdf8,
+    name: def.name,
+    heroId: 'nightswallow',
+    silhouette: 'wing',
+    isPlayer: true,
+    level,
+    xp: 0,
+    xpToNext: 140,
+    skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+    skillRanks: { Q: 1, W: 1, E: 0, R: 0 },
+    items: [],
+  };
+  syncHeroUnitStats(hero);
+  hero.hp = hero.maxHp;
+  hero.mana = hero.maxMana;
+  return hero;
+}
+
+function createEnemy(
+  id: EntityId,
+  pos: Vec2,
+  opts: Partial<UnitState> = {},
+): UnitState {
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 16,
+    hp: 600,
+    maxHp: 600,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 30,
+    abilityPower: 0,
+    armor: 20,
+    magicResist: 20,
+    attackSpeed: 0.9,
+    attackRange: 50,
+    moveSpeed: 100,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0xb85cff,
+    name: `敌兵${id}`,
+    minionArchetype: 'melee',
+    ...opts,
+  };
+}
+
+function createHarness(units: UnitState[]) {
+  let tick = 100;
+  let nextZoneId = 1;
+  let statusSeq = 1;
+  const events: SimEvent[] = [];
+  const zones: ZoneEffectState[] = [];
+  const damageLog: Array<DamageRequest & { dealt: number }> = [];
+
+  const ctx: SimContext = {
+    get world() {
+      return {
+        seed: 20261128,
+        tick,
+        phase: 'wave' as const,
+        wave: 3,
+        maxWaves: 20,
+        phaseRemainingTicks: 1000,
+        mapWidth: 1200,
+        mapHeight: 1800,
+        activeLanes: ['mid'] as const,
+        laneWaypoints: { left: [], mid: [], right: [] },
+        beaconId: 999,
+        playerHeroId: 1,
+        units,
+        projectiles: [],
+        zones,
+        economy: { gold: 500, totalEarned: 500, lastWaveInterest: 0, kills: 0, lastHits: 0 },
+      };
+    },
+    rng: createMockRng(),
+    applyDamage(req) {
+      const target = units.find((u) => u.id === req.targetId);
+      if (!target || !target.alive) return 0;
+      const dr = Math.min(
+        0.8,
+        target.statuses
+          .filter((s) => s.kind === 'damage_reduction' && s.remainingTicks > 0)
+          .reduce((acc, s) => acc + s.magnitude, 0),
+      );
+      const resist =
+        req.damageType === 'true'
+          ? 0
+          : req.damageType === 'magic'
+            ? Math.max(0, target.magicResist - (req.magicPen ?? 0))
+            : Math.max(0, target.armor - (req.armorPen ?? 0));
+      const mitigated = req.amount * (100 / (100 + resist)) * (1 - dr);
+      const absorbed = Math.min(target.shield, mitigated);
+      target.shield -= absorbed;
+      const hpLoss = Math.min(target.hp, mitigated - absorbed);
+      target.hp = Math.max(0, target.hp - hpLoss);
+      // Mirror real SimWorld: return clamped hpLoss + absorbed and clear statuses on death
+      const clampedDealt = hpLoss + absorbed;
+      if (target.hp <= 0) {
+        target.alive = false;
+        target.statuses = [];
+        target.shield = 0;
+      }
+      damageLog.push({ ...req, dealt: clampedDealt });
+      return clampedDealt;
+    },
+    applyHeal(_sourceId, targetId, amount) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return 0;
+      const before = target.hp;
+      target.hp = Math.min(target.maxHp, target.hp + amount);
+      return target.hp - before;
+    },
+    applyStatus(targetId, effect: Omit<StatusEffect, 'id'>) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return;
+      target.statuses.push({ ...effect, id: `st_${statusSeq++}` });
+      events.push({
+        type: 'status_applied',
+        tick,
+        targetId,
+        kind: effect.kind,
+        durationTicks: effect.remainingTicks,
+      });
+    },
+    displaceUnit(unitId, delta) {
+      const u = units.find((unit) => unit.id === unitId);
+      if (!u) return;
+      u.pos.x = Math.max(16, Math.min(1200 - 16, u.pos.x + delta.x));
+      u.pos.y = Math.max(16, Math.min(1800 - 16, u.pos.y + delta.y));
+    },
+    spawnProjectile() {
+      return 1;
+    },
+    spawnZone(spec) {
+      const id = nextZoneId++;
+      zones.push({ ...spec, id });
+      return id;
+    },
+    emitEvent(ev) {
+      events.push(ev);
+    },
+    getUnit(id) {
+      return units.find((u) => u.id === id);
+    },
+    getUnitsInRadius(pos, radius, team) {
+      return units.filter(
+        (u) =>
+          u.alive &&
+          (team === undefined || u.team === team) &&
+          Math.hypot(u.pos.x - pos.x, u.pos.y - pos.y) <= radius + u.radius,
+      );
+    },
+    addGold() {},
+  };
+
+  return {
+    ctx,
+    events,
+    zones,
+    damageLog,
+    setTick(t: number) {
+      tick = t;
+    },
+    stepTicks(n: number, hero: UnitState, state: ReturnType<typeof createNightswallowRuntimeState>) {
+      for (let i = 0; i < n; i += 1) {
+        tick += 1;
+        tickNightswallow(ctx, hero, state);
+      }
+    },
+  };
+}
+
+describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
+  it('arms passive after 4s out-of-combat, deals 30% MR-ignoring burst, and resets W + restores 35 mana on marked kill', () => {
+    const hero = createHeroUnit(6);
+    const enemy = createEnemy(10, { x: 600, y: 1050 }, { hp: 500, maxHp: 500, magicResist: 100 });
+    const h = createHarness([hero, enemy]);
+    const state = createNightswallowRuntimeState();
+
+    expect(state.featherReady).toBe(true);
+    const dealt = onNightswallowBasicAttack(h.ctx, hero, enemy, state, 10);
+    expect(dealt).toBeGreaterThan(0);
+    expect(state.featherReady).toBe(false);
+    expect(h.damageLog[0]?.magicPen).toBeCloseTo(40, 4);
+    expect(enemy.statuses.some((s) => s.kind === 'mark' && s.sourceId === hero.id)).toBe(true);
+
+    // Taking damage resets the 4s out-of-combat timer
+    h.stepTicks(NIGHTSWALLOW_OUT_OF_COMBAT_TICKS - 10, hero, state);
+    expect(state.featherReady).toBe(false);
+    onNightswallowDamageTaken(h.ctx, hero, 25, state);
+    h.stepTicks(100, hero, state);
+    expect(state.featherReady).toBe(false);
+
+    // Full 4s out of combat re-arms passive
+    h.stepTicks(NIGHTSWALLOW_OUT_OF_COMBAT_TICKS, hero, state);
+    expect(state.featherReady).toBe(true);
+
+    // Put W on cooldown & lower mana, then kill marked enemy -> W resets to 0 & +35 mana
+    hero.skillCooldownTicks!.W = 480;
+    hero.mana = 120;
+    enemy.hp = 20;
+    onNightswallowBasicAttack(h.ctx, hero, enemy, state, 0);
+    expect(enemy.alive).toBe(false);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+    expect(hero.mana).toBe(120 + NIGHTSWALLOW_MARK_KILL_MANA_RESTORE);
+    expect(state.wResetCount).toBe(1);
+  });
+
+  it('Q 双燕穿云 deals +65% double-blade convergence damage + 35% slow vs single-blade corridor damage', () => {
+    const hero = createHeroUnit(4, { x: 600, y: 1200 });
+    const corridorEnemy = createEnemy(10, { x: 600, y: 1060 }, { armor: 0, hp: 800, maxHp: 800 });
+    const convergeEnemy = createEnemy(11, { x: 600, y: 900 }, { armor: 0, hp: 800, maxHp: 800 });
+    const h = createHarness([hero, corridorEnemy, convergeEnemy]);
+    const state = createNightswallowRuntimeState();
+
+    expect(castNightswallowSkill(h.ctx, hero, 'Q', state, 0, 0, 0, { x: 600, y: 900 })).toBe(true);
+    expect(state.lastQDoubleHits).toBe(1);
+
+    const corridorDmg = h.damageLog.find((d) => d.targetId === 10)!.dealt;
+    const convergeDmg = h.damageLog.find((d) => d.targetId === 11)!.dealt;
+    expect(convergeDmg / corridorDmg).toBeCloseTo(1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO, 3);
+    expect(convergeEnemy.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.35)).toBe(true);
+    expect(corridorEnemy.statuses.some((s) => s.kind === 'slow')).toBe(false);
+  });
+
+  it('W 掠影步 is blocked while rooted, blinks behind target, refreshes buffs without stacking on reset chains, and resets W on lethal backstab', () => {
+    const hero = createHeroUnit(6, { x: 600, y: 1100 });
+    const enemy1 = createEnemy(10, { x: 600, y: 900 }, { facing: Math.PI / 2, hp: 180, maxHp: 600 });
+    const enemy2 = createEnemy(11, { x: 600, y: 740 }, { facing: Math.PI / 2, hp: 180, maxHp: 600 });
+    const h = createHarness([hero, enemy1, enemy2]);
+    const state = createNightswallowRuntimeState();
+    state.featherReady = false;
+
+    // Rooted -> blocked, zero mana/CD spent
+    hero.statuses.push({ id: 'r1', kind: 'root', sourceId: 10, remainingTicks: 60, magnitude: 1 });
+    expect(castNightswallowSkill(h.ctx, hero, 'W', state, 0, 0, 0, enemy1.pos, enemy1.id)).toBe(false);
+    expect(hero.mana).toBe(hero.maxMana);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+
+    // Clear root -> blink behind enemy1 and kill -> W resets immediately
+    hero.statuses = [];
+    const manaBefore = hero.mana;
+    expect(castNightswallowSkill(h.ctx, hero, 'W', state, 0, 0, 0, enemy1.pos, enemy1.id)).toBe(true);
+    expect(hero.pos.y).toBeLessThan(enemy1.pos.y);
+    expect(enemy1.alive).toBe(false);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+    expect(hero.mana).toBe(Math.min(hero.maxMana, manaBefore - 45 + NIGHTSWALLOW_MARK_KILL_MANA_RESTORE));
+
+    // Chain a second reset W onto enemy2 immediately -> haste & attack_speed_buff MUST NOT stack!
+    expect(castNightswallowSkill(h.ctx, hero, 'W', state, 0, 0, 0, enemy2.pos, enemy2.id)).toBe(true);
+    expect(enemy2.alive).toBe(false);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+    expect(state.wResetCount).toBe(2);
+    expect(hero.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
+    expect(hero.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
+  });
+
+  it('E 暗羽幕 grants 55% DR + 30% haste and silences nearby enemies for 1.0s (Lv2) / 1.4s (Lv9)', () => {
+    const heroLv2 = createHeroUnit(2, { x: 600, y: 1000 });
+    const bomber = createEnemy(10, { x: 640, y: 950 }, { minionArchetype: 'bomber' });
+    const farEnemy = createEnemy(11, { x: 600, y: 700 });
+    const h = createHarness([heroLv2, bomber, farEnemy]);
+    const state = createNightswallowRuntimeState();
+
+    expect(castNightswallowSkill(h.ctx, heroLv2, 'E', state, 0, 0, 0)).toBe(true);
+    expect(heroLv2.statuses.some((s) => s.kind === 'damage_reduction' && s.magnitude === 0.55)).toBe(true);
+    expect(heroLv2.statuses.some((s) => s.kind === 'haste' && s.magnitude === 0.3)).toBe(true);
+    expect(bomber.statuses.find((s) => s.kind === 'silence')?.remainingTicks).toBe(
+      Math.round(1.0 * SIM_TICK_RATE),
+    );
+    expect(farEnemy.statuses.some((s) => s.kind === 'silence')).toBe(false);
+
+    // Lv9 rank 2 -> 1.4s silence even if stale hero.skillRanks.E is 1
+    const heroLv9 = createHeroUnit(9, { x: 600, y: 1000 });
+    heroLv9.skillRanks!.E = 1; // intentionally stale to verify authoritative level rank lookup
+    const healer = createEnemy(12, { x: 620, y: 980 }, { minionArchetype: 'healer' });
+    const h2 = createHarness([heroLv9, healer]);
+    expect(castNightswallowSkill(h2.ctx, heroLv9, 'E', createNightswallowRuntimeState(), 0, 0, 0)).toBe(true);
+    expect(healer.statuses.find((s) => s.kind === 'silence')?.remainingTicks).toBe(
+      Math.round(1.4 * SIM_TICK_RATE),
+    );
+  });
+
+  it('R 孤燕绝影 computes true pre-hit overkill splash even with clamped applyDamage, applies Lv12 stun, and caps execute vs boss/beast', () => {
+    const hero = createHeroUnit(12, { x: 600, y: 1100 });
+    // Target survives passive + strikes 1 & 2, then dies on Strike 3 with real overkill > 0
+    const primary = createEnemy(10, { x: 600, y: 850 }, { hp: 520, maxHp: 1200, armor: 0, magicResist: 0 });
+    const nearby = createEnemy(11, { x: 680, y: 850 }, { hp: 700, maxHp: 700, armor: 0 });
+    const h = createHarness([hero, primary, nearby]);
+    const state = createNightswallowRuntimeState();
+
+    hero.skillCooldownTicks!.W = 300;
+    expect(castNightswallowSkill(h.ctx, hero, 'R', state, 0, 0, 0, primary.pos, primary.id)).toBe(true);
+
+    expect(primary.alive).toBe(false);
+    // Verify Lv12 stun event was emitted for 48 ticks (even though mock clears statuses on death)
+    expect(
+      h.events.some(
+        (ev) =>
+          ev.type === 'status_applied' &&
+          ev.targetId === primary.id &&
+          ev.kind === 'stun' &&
+          ev.durationTicks === NIGHTSWALLOW_R_LV12_STUN_TICKS,
+      ),
+    ).toBe(true);
+    // Escape sprint + marked W reset
+    expect(hero.statuses.some((s) => s.kind === 'haste' && s.magnitude === 0.4)).toBe(true);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+    // With clamped mock applyDamage, nearby MUST STILL take true overkill splash!
+    expect(nearby.hp).toBeLessThan(700);
+
+    // Also verify Strike 1 lethal kill produces non-zero overkill splash (not swallowed by clamped applyDamage)
+    const heroS1 = createHeroUnit(12, { x: 600, y: 1100 });
+    const fragilePrimary = createEnemy(30, { x: 600, y: 850 }, { hp: 230, maxHp: 600, armor: 0, magicResist: 0 });
+    const fragileNeighbor = createEnemy(31, { x: 660, y: 850 }, { hp: 700, maxHp: 700, armor: 0 });
+    const hS1 = createHarness([heroS1, fragilePrimary, fragileNeighbor]);
+    castNightswallowSkill(hS1.ctx, heroS1, 'R', createNightswallowRuntimeState(), 0, 0, 0, fragilePrimary.pos, fragilePrimary.id);
+    expect(fragilePrimary.alive).toBe(false);
+    expect(fragileNeighbor.hp).toBeLessThan(700);
+
+    // Boss & beast execute bonuses stay capped by NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[1]
+    for (const kind of ['boss', 'beast'] as const) {
+      const heroBig = createHeroUnit(12, { x: 600, y: 1100 });
+      const big = createEnemy(20, { x: 600, y: 900 }, { kind, hp: 1000, maxHp: 10000, armor: 0, magicResist: 0 });
+      const hBig = createHarness([heroBig, big]);
+      castNightswallowSkill(hBig.ctx, heroBig, 'R', createNightswallowRuntimeState(), 0, 0, 0, big.pos, big.id);
+      const strike3 = hBig.damageLog.filter((d) => d.damageType === 'physical')[2]!;
+      const baseStrike3 = (410 + 1.25 * heroBig.attackDamage) * 0.4;
+      expect(strike3.amount).toBeCloseTo(baseStrike3 + NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[1]!, 2);
+    }
+  });
+
+  it('hooks.onHeroKill only resets W on isLastHit=true, is idempotent, ignores skill damage in basic-attack hook, and cleans death/respawn state', () => {
+    const sys = createHeroSystem();
+    const hero = createHeroUnit(6);
+    const enemy = createEnemy(10, { x: 600, y: 1050 }, { hp: 900, maxHp: 900 });
+    const h = createHarness([hero, enemy]);
+
+    // Trigger basic attack via hooks.onHeroDamageDealt with explicit sourceKind: 'basic_attack'
+    sys.hooks.onHeroDamageDealt?.(h.ctx, hero, enemy, 68, 'physical', 'basic_attack');
+    expect(sys.getNightswallowSnapshot(hero.id).featherReady).toBe(false);
+    expect(sys.getNightswallowSnapshot(hero.id).activeMarkedCount).toBe(1);
+
+    // Non-basic-attack physical skill damage must NOT trigger basic-attack hook
+    const snapBefore = h.damageLog.length;
+    sys.hooks.onHeroDamageDealt?.(h.ctx, hero, enemy, 80, 'physical', 'skill');
+    expect(h.damageLog.length).toBe(snapBefore);
+
+    // Assist kill (isLastHit = false) must NOT reset W or refund mana!
+    hero.skillCooldownTicks!.W = 420;
+    hero.mana = 100;
+    sys.hooks.onHeroKill?.(h.ctx, hero, enemy, false);
+    expect(hero.skillCooldownTicks!.W).toBe(420);
+    expect(hero.mana).toBe(100);
+    expect(sys.getNightswallowSnapshot(hero.id).wResetCount).toBe(0);
+
+    // True last-hit kill (isLastHit = true) resets W once; duplicate callback is idempotent!
+    sys.hooks.onHeroKill?.(h.ctx, hero, enemy, true);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+    expect(hero.mana).toBe(100 + NIGHTSWALLOW_MARK_KILL_MANA_RESTORE);
+    expect(sys.getNightswallowSnapshot(hero.id).wResetCount).toBe(1);
+
+    hero.skillCooldownTicks!.W = 300;
+    sys.hooks.onHeroKill?.(h.ctx, hero, enemy, true);
+    expect(hero.skillCooldownTicks!.W).toBe(300);
+    expect(sys.getNightswallowSnapshot(hero.id).wResetCount).toBe(1);
+
+    // Death clears buffs & stale marks; respawn re-arms passive cleanly
+    hero.alive = false;
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    expect(sys.getNightswallowSnapshot(hero.id).activeMarkedCount).toBe(0);
+    hero.alive = true;
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    const afterRespawn = sys.getNightswallowSnapshot(hero.id);
+    expect(afterRespawn.featherReady).toBe(true);
+    expect(afterRespawn.activeMarkedCount).toBe(0);
+
+    // SimWorld lethal basic-attack timing regression:
+    // SimWorld sets target.hp = 0 (while target.alive === true) before onHeroDamageDealt -> handleUnitDeath -> onHeroKill.
+    // Passive must still refresh lastCombatTick, mark target without redundant 0-HP damage, and reset W on onHeroKill!
+    const dyingTarget = createEnemy(99, { x: 600, y: 1040 }, { hp: 0, maxHp: 300, alive: true });
+    hero.skillCooldownTicks!.W = 480;
+    hero.mana = 150;
+    const dmgCountBeforeLethal = h.damageLog.length;
+    h.setTick(500);
+    sys.hooks.onHeroDamageDealt?.(h.ctx, hero, dyingTarget, 90, 'physical', 'basic_attack');
+    expect(h.damageLog.length).toBe(dmgCountBeforeLethal); // no redundant damage call on 0-HP target
+    expect(sys.getNightswallowSnapshot(hero.id, 500).featherReady).toBe(false);
+    expect(sys.getNightswallowSnapshot(hero.id, 500).outOfCombatProgressRatio).toBe(0); // lastCombatTick refreshed to 500
+    dyingTarget.alive = false;
+    sys.hooks.onHeroKill?.(h.ctx, hero, dyingTarget, true);
+    expect(hero.skillCooldownTicks!.W).toBe(0);
+    expect(hero.mana).toBe(150 + NIGHTSWALLOW_MARK_KILL_MANA_RESTORE);
+    expect(sys.getNightswallowSnapshot(hero.id, 500).wResetCount).toBe(2);
+  });
+});
