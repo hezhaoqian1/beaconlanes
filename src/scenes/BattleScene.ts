@@ -437,7 +437,8 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     this.soundEngine.unlock();
-    // Focus on the furthest-down enemy in that lane, or its outermost living tower
+    // Focus on: (1) furthest-down enemy in that lane, (2) deepest destroyed tower gap,
+    // (3) outermost living tower, or (4) lane midpoint
     let focus: Vec2 | null = null;
     let deepestY = -Infinity;
     for (let i = 0; i < this.latestView.units.length; i++) {
@@ -445,6 +446,16 @@ export class BattleScene extends Phaser.Scene {
       if (u.alive && u.team === 'enemy' && u.lane === lane && u.pos.y > deepestY) {
         deepestY = u.pos.y;
         focus = u.pos;
+      }
+    }
+    if (!focus) {
+      let maxBreachY = -Infinity;
+      for (let i = 0; i < this.latestView.units.length; i++) {
+        const u = this.latestView.units[i];
+        if (!u.alive && u.kind === 'tower' && u.lane === lane && u.pos.y > maxBreachY) {
+          maxBreachY = u.pos.y;
+          focus = u.pos;
+        }
       }
     }
     if (!focus) {

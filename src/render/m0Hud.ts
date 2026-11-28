@@ -185,6 +185,7 @@ const HUD_CSS = `
   top: 14px;
   right: 14px;
   min-width: 274px;
+  max-width: 318px;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -557,6 +558,7 @@ const HUD_CSS = `
   left: 50%;
   transform: translate(-50%, -10px);
   pointer-events: none;
+  z-index: 27;
   padding: 7px 22px;
   border-radius: 999px;
   background: linear-gradient(90deg, rgba(11, 16, 36, 0.2), rgba(14, 22, 50, 0.92) 20%, rgba(14, 22, 50, 0.92) 80%, rgba(11, 16, 36, 0.2));
@@ -564,11 +566,19 @@ const HUD_CSS = `
   box-shadow: 0 10px 30px rgba(4, 7, 18, 0.65);
   text-align: center;
   opacity: 0;
-  transition: opacity 260ms ease, transform 260ms ease;
+  transition: opacity 260ms ease, transform 260ms ease, top 180ms ease;
+}
+.bl-hud-root.has-breach-strip .bl-hud-banner {
+  top: 58px;
 }
 .bl-hud-banner.is-visible {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+.bl-hud-banner.is-danger {
+  background: linear-gradient(90deg, rgba(42, 8, 20, 0.25), rgba(58, 12, 28, 0.95) 18%, rgba(58, 12, 28, 0.95) 82%, rgba(42, 8, 20, 0.25));
+  border-color: rgba(255, 59, 92, 0.92);
+  box-shadow: 0 0 22px rgba(255, 59, 92, 0.42), 0 10px 30px rgba(4, 7, 18, 0.72);
 }
 .bl-hud-banner-title {
   font-size: 22px;
@@ -577,11 +587,117 @@ const HUD_CSS = `
   color: #ffe399;
   text-shadow: 0 2px 10px rgba(242, 184, 75, 0.32);
 }
+.bl-hud-banner.is-danger .bl-hud-banner-title {
+  color: #ffd6de;
+  text-shadow: 0 2px 12px rgba(255, 59, 92, 0.58);
+}
 .bl-hud-banner-sub {
   margin-top: 2px;
   font-size: 12px;
   color: #c2d4f8;
   letter-spacing: 0.06em;
+}
+.bl-hud-banner.is-danger .bl-hud-banner-sub {
+  color: #ffbecb;
+}
+
+/* Persistent top-center tower breach & lane leak alert strip */
+.bl-hud-breach-strip {
+  position: absolute;
+  top: 14px;
+  left: 212px;
+  right: 344px;
+  z-index: 23;
+  display: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.bl-hud-breach-strip.is-visible {
+  display: flex;
+}
+.bl-hud-breach-chip {
+  pointer-events: auto;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(34, 24, 12, 0.92);
+  border: 1.5px solid rgba(246, 194, 78, 0.88);
+  color: #ffe08a;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.68);
+  backdrop-filter: blur(8px);
+  transition: transform 90ms ease, filter 120ms ease;
+}
+.bl-hud-breach-chip:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+}
+.bl-hud-breach-chip.is-visible {
+  display: inline-flex;
+}
+.bl-hud-breach-chip.is-rebuilding {
+  background: rgba(12, 34, 52, 0.92);
+  border-color: rgba(110, 234, 255, 0.86);
+  color: #b8f5ff;
+  box-shadow: 0 0 12px rgba(90, 224, 255, 0.28), 0 6px 18px rgba(4, 7, 18, 0.68);
+}
+.bl-hud-breach-chip.is-leaking {
+  background: linear-gradient(180deg, rgba(78, 12, 30, 0.96), rgba(46, 8, 20, 0.96));
+  border-color: #ff3b5c;
+  color: #ffe2e8;
+  box-shadow: 0 0 18px rgba(255, 59, 92, 0.62), 0 6px 20px rgba(4, 7, 18, 0.78);
+  animation: bl-breach-glow 0.92s ease-in-out infinite;
+}
+@keyframes bl-breach-glow {
+  0%, 100% {
+    box-shadow: 0 0 12px rgba(255, 59, 92, 0.48), 0 6px 20px rgba(4, 7, 18, 0.78);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 26px rgba(255, 59, 92, 0.92), 0 6px 20px rgba(4, 7, 18, 0.82);
+    filter: brightness(1.16);
+  }
+}
+.bl-hud-breach-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+  background: #f6c24e;
+  box-shadow: 0 0 8px rgba(246, 194, 78, 0.85);
+}
+.bl-hud-breach-chip.is-rebuilding .bl-hud-breach-dot {
+  background: #70eeff;
+  box-shadow: 0 0 8px rgba(112, 238, 255, 0.85);
+}
+.bl-hud-breach-chip.is-leaking .bl-hud-breach-dot {
+  background: #ff3b5c;
+  box-shadow: 0 0 10px rgba(255, 59, 92, 0.98);
+}
+.bl-hud-breach-main {
+  font-weight: 800;
+  white-space: nowrap;
+}
+.bl-hud-breach-sub {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.92;
+  white-space: nowrap;
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 232, 188, 0.28);
+}
+.bl-hud-breach-chip.is-leaking .bl-hud-breach-sub {
+  color: #ffb8c6;
+  border-left-color: rgba(255, 118, 144, 0.48);
 }
 
 /* Victory / Defeat modal */
@@ -714,6 +830,10 @@ const HUD_CSS = `
   color: #b5c8eb;
   font-weight: 600;
 }
+.bl-hud-tower-lane-tag.is-leaking {
+  color: #ff6b85;
+  font-weight: 800;
+}
 .bl-hud-tower-cell {
   position: relative;
   appearance: none;
@@ -754,6 +874,12 @@ const HUD_CSS = `
 .bl-hud-tower-cell.is-danger {
   border-color: rgba(255, 59, 92, 0.95);
   box-shadow: 0 0 8px rgba(255, 59, 92, 0.45);
+}
+.bl-hud-tower-cell.is-leaking {
+  border-color: #ff3b5c;
+  background: rgba(94, 16, 36, 0.92);
+  box-shadow: 0 0 9px rgba(255, 59, 92, 0.65);
+  animation: bl-danger-pulse 0.95s ease-in-out infinite;
 }
 .bl-hud-tower-fill {
   height: 100%;
@@ -885,6 +1011,25 @@ interface EdgeAlertRefs {
   lastKey: string;
 }
 
+interface BreachChipRefs {
+  button: HTMLButtonElement;
+  mainEl: HTMLSpanElement;
+  subEl: HTMLSpanElement;
+  lastKey: string;
+}
+
+const TIER_FULL_NAMES: Readonly<Record<TowerTier, string>> = {
+  outer: '前哨塔',
+  wall: '城墙塔',
+  inner: '内城塔',
+};
+
+const TIER_BREACH_SHORT: Readonly<Record<TowerTier, string>> = {
+  outer: '前哨缺口',
+  wall: '城墙缺口',
+  inner: '内城缺口',
+};
+
 /**
  * Clean DOM HUD overlay ("烽火与星图" original visual style).
  * Renders 3-lane minimap + lane urgency alerts, screen-edge offscreen warnings,
@@ -901,6 +1046,8 @@ export class M0Hud {
   private readonly lanePillWrap: HTMLDivElement;
   private readonly lanePills: Record<LaneId, HTMLButtonElement>;
   private readonly edgeAlerts: Record<LaneId, EdgeAlertRefs>;
+  private readonly breachStripEl: HTMLDivElement;
+  private readonly breachChips: Record<LaneId, BreachChipRefs>;
   private readonly laneAlertTracker: LaneAlertTracker = createLaneAlertTracker();
 
   private readonly waveLabelEl: HTMLSpanElement;
@@ -911,6 +1058,7 @@ export class M0Hud {
   private readonly beaconHpFillEl: HTMLDivElement;
   private readonly towerSummaryEl: HTMLSpanElement;
   private readonly towerRows: Record<LaneId, HTMLDivElement>;
+  private readonly towerLaneTags: Record<LaneId, HTMLSpanElement>;
   private readonly towerCells: Record<LaneId, Record<TowerTier, TowerCellRefs>>;
   private readonly towerByKey = new Map<string, UnitState>();
   private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
@@ -1061,6 +1209,35 @@ export class M0Hud {
     }
     this.edgeAlerts = edgePartial as Record<LaneId, EdgeAlertRefs>;
 
+    // --- Top-center persistent tower breach & lane leak alert strip ---
+    this.breachStripEl = document.createElement('div');
+    this.breachStripEl.className = 'bl-hud-breach-strip';
+    this.breachStripEl.dataset.testid = 'breach-strip';
+    const breachPartial: Partial<Record<LaneId, BreachChipRefs>> = {};
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'bl-hud-breach-chip';
+      chip.dataset.lane = lane;
+      chip.dataset.state = 'hidden';
+      const dot = document.createElement('span');
+      dot.className = 'bl-hud-breach-dot';
+      const mainEl = document.createElement('span');
+      mainEl.className = 'bl-hud-breach-main';
+      const subEl = document.createElement('span');
+      subEl.className = 'bl-hud-breach-sub';
+      chip.append(dot, mainEl, subEl);
+      this.swallowPointerDown(chip);
+      this.bindListener(chip, 'click', () => {
+        chip.blur();
+        this.callbacks.onFocusLane?.(lane);
+      });
+      this.breachStripEl.append(chip);
+      breachPartial[lane] = { button: chip, mainEl, subEl, lastKey: '' };
+    }
+    this.breachChips = breachPartial as Record<LaneId, BreachChipRefs>;
+
     // --- Top-right status & quick actions ---
     const topRight = document.createElement('div');
     topRight.className = 'bl-hud-panel bl-hud-topright';
@@ -1117,6 +1294,7 @@ export class M0Hud {
     towerMatrixEl.append(matrixHead);
 
     const towerRowsPartial: Partial<Record<LaneId, HTMLDivElement>> = {};
+    const towerLaneTagsPartial: Partial<Record<LaneId, HTMLSpanElement>> = {};
     const towerCellsPartial: Partial<Record<LaneId, Record<TowerTier, TowerCellRefs>>> = {};
     for (let i = 0; i < ALL_LANES.length; i++) {
       const lane = ALL_LANES[i];
@@ -1126,6 +1304,7 @@ export class M0Hud {
       laneTag.className = 'bl-hud-tower-lane-tag';
       laneTag.textContent = LANE_LABELS[lane];
       row.append(laneTag);
+      towerLaneTagsPartial[lane] = laneTag;
 
       const tierCells: Partial<Record<TowerTier, TowerCellRefs>> = {};
       for (let t = 0; t < TOWER_TIERS.length; t++) {
@@ -1167,6 +1346,7 @@ export class M0Hud {
       towerCellsPartial[lane] = tierCells as Record<TowerTier, TowerCellRefs>;
     }
     this.towerRows = towerRowsPartial as Record<LaneId, HTMLDivElement>;
+    this.towerLaneTags = towerLaneTagsPartial as Record<LaneId, HTMLSpanElement>;
     this.towerCells = towerCellsPartial as Record<LaneId, Record<TowerTier, TowerCellRefs>>;
 
     const actionsRow = document.createElement('div');
@@ -1387,6 +1567,7 @@ export class M0Hud {
 
     this.root.append(
       minimapWrap,
+      this.breachStripEl,
       topRight,
       this.edgeAlerts.left.button,
       this.edgeAlerts.mid.button,
@@ -1430,10 +1611,12 @@ export class M0Hud {
     resetLaneAlertTracker(this.laneAlertTracker);
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
+      this.towerLaneTags[lane].classList.remove('is-leaking');
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const cellRef = this.towerCells[lane][TOWER_TIERS[t]];
         cellRef.towerId = null;
         cellRef.canRebuildNow = false;
+        cellRef.cell.classList.remove('is-leaking');
       }
     }
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
@@ -1444,10 +1627,17 @@ export class M0Hud {
       );
     }
     for (let i = 0; i < ALL_LANES.length; i++) {
-      const edgeRef = this.edgeAlerts[ALL_LANES[i]];
+      const lane = ALL_LANES[i];
+      const edgeRef = this.edgeAlerts[lane];
       edgeRef.button.classList.remove('is-visible', 'is-critical');
       edgeRef.lastKey = '';
+      const chipRef = this.breachChips[lane];
+      chipRef.button.classList.remove('is-visible', 'is-leaking', 'is-rebuilding');
+      chipRef.button.dataset.state = 'hidden';
+      chipRef.lastKey = '';
     }
+    this.breachStripEl.classList.remove('is-visible');
+    this.root.classList.remove('has-breach-strip');
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
   }
@@ -1685,7 +1875,10 @@ export class M0Hud {
       this.towerRows[lane].classList.toggle('is-hidden', !active);
       if (!active) continue;
 
-      const laneDanger = alerts[lane].urgency === 'critical';
+      const laneStatus = alerts[lane];
+      const laneDanger = laneStatus.urgency === 'critical';
+      const laneLeaking = laneStatus.isLeaking;
+      this.towerLaneTags[lane].classList.toggle('is-leaking', laneLeaking);
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const tier = TOWER_TIERS[t];
         const refs = this.towerCells[lane][tier];
@@ -1694,6 +1887,7 @@ export class M0Hud {
           refs.towerId = null;
           refs.canRebuildNow = false;
           refs.cell.classList.add('is-hidden');
+          refs.cell.classList.remove('is-leaking');
           continue;
         }
         refs.towerId = tw.id;
@@ -1702,7 +1896,13 @@ export class M0Hud {
           const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
           const pct = Math.round(ratio * 100);
           refs.canRebuildNow = false;
-          refs.cell.classList.remove('is-ruined', 'is-rebuildable', 'is-affordable', 'is-building');
+          refs.cell.classList.remove(
+            'is-ruined',
+            'is-rebuildable',
+            'is-affordable',
+            'is-building',
+            'is-leaking',
+          );
           refs.cell.classList.toggle('is-danger', laneDanger && ratio < 0.99);
           refs.fill.classList.remove('is-building');
           if (pct !== refs.lastPct) {
@@ -1732,6 +1932,7 @@ export class M0Hud {
             refs.canRebuildNow = false;
             refs.cell.classList.remove('is-ruined', 'is-rebuildable', 'is-affordable');
             refs.cell.classList.add('is-building');
+            refs.cell.classList.toggle('is-leaking', laneLeaking && view.phase === 'wave');
             refs.fill.classList.add('is-building');
             if (refs.lastPct !== buildPct) {
               refs.lastPct = buildPct;
@@ -1742,7 +1943,9 @@ export class M0Hud {
               refs.lastText = nextText;
               refs.text.textContent = nextText;
             }
-            const nextTitle = `${LANE_LABELS[lane]}${tw.name}重建施工中 · 再过 ${wavesLeft} 波自动完工（点击查看）`;
+            const nextTitle = laneLeaking
+              ? `${LANE_LABELS[lane]}${tw.name}施工中且正在漏兵（${laneStatus.leakingEnemyCount}敌突破）！点击查看`
+              : `${LANE_LABELS[lane]}${tw.name}重建施工中 · 再过 ${wavesLeft} 波自动完工（点击查看）`;
             if (nextTitle !== refs.lastTitle) {
               refs.lastTitle = nextTitle;
               refs.cell.title = nextTitle;
@@ -1750,17 +1953,25 @@ export class M0Hud {
           } else {
             // Destroyed and awaiting player commission in prep
             const isPrep = view.phase === 'prep';
+            const isWaveLeaking = !isPrep && laneLeaking;
             refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
             refs.cell.classList.add('is-ruined');
             refs.cell.classList.remove('is-building');
             refs.cell.classList.toggle('is-rebuildable', isPrep);
             refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
+            refs.cell.classList.toggle('is-leaking', isWaveLeaking);
             refs.fill.classList.remove('is-building');
             if (refs.lastPct !== 0) {
               refs.lastPct = 0;
               refs.fill.style.width = '0%';
             }
-            const nextText = isPrep ? (canAffordRebuild ? `建${this.rebuildCost}g` : `${this.rebuildCost}g`) : '已毁';
+            const nextText = isPrep
+              ? canAffordRebuild
+                ? `建${this.rebuildCost}g`
+                : `${this.rebuildCost}g`
+              : isWaveLeaking
+                ? '漏兵!'
+                : '缺口';
             if (nextText !== refs.lastText) {
               refs.lastText = nextText;
               refs.text.textContent = nextText;
@@ -1769,7 +1980,9 @@ export class M0Hud {
               ? canAffordRebuild
                 ? `点击花费 ${this.rebuildCost}g 启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
                 : `需要 ${this.rebuildCost}g 在备战期启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
-              : `${LANE_LABELS[lane]}${tw.name}已摧毁 · 备战期可花费 ${this.rebuildCost}g 重建（2 波后完工）`;
+              : isWaveLeaking
+                ? `${LANE_LABELS[lane]}${tw.name}失守且正在漏兵（${laneStatus.leakingEnemyCount}敌突破）！点击查看该路`
+                : `${LANE_LABELS[lane]}${tw.name}已摧毁 · 防线出现缺口，备战期可花费 ${this.rebuildCost}g 重建`;
             if (nextTitle !== refs.lastTitle) {
               refs.lastTitle = nextTitle;
               refs.cell.title = nextTitle;
@@ -1857,6 +2070,7 @@ export class M0Hud {
     viewport: ViewportRect | null,
   ): void {
     const isMultiLane = view.activeLanes.length > 1;
+    const isPlaying = view.phase === 'wave' || view.phase === 'prep';
     this.lanePillWrap.classList.toggle('is-hidden', !isMultiLane);
 
     const arrowByLane: Record<LaneId, string> = {
@@ -1865,19 +2079,75 @@ export class M0Hud {
       right: '►',
     };
 
+    let anyBreachVisible = false;
+
     for (let i = 0; i < ALL_LANES.length; i++) {
       const lane = ALL_LANES[i];
       const status = alerts[lane];
       const pill = this.lanePills[lane];
       const active = view.activeLanes.includes(lane);
 
+      // 1. Top-center persistent breach & leak strip (visible whenever any active lane lost a tower)
+      const chipRef = this.breachChips[lane];
+      const showBreachChip = isPlaying && active && status.missingTowers > 0;
+      if (showBreachChip) {
+        anyBreachVisible = true;
+        const allRebuilding = status.rebuildingTowers === status.missingTowers;
+        const tierKey = status.breachedTier ?? 'outer';
+        const stateTag = status.isLeaking
+          ? 'leaking'
+          : allRebuilding
+            ? 'rebuilding'
+            : 'breach';
+        let mainText = '';
+        let subText = '';
+        if (status.isLeaking) {
+          mainText = `⚠ ${LANE_LABELS[lane]}漏兵`;
+          const breachLabel =
+            status.livingTowers === 0 ? '防线全破' : TIER_BREACH_SHORT[tierKey];
+          subText = `${breachLabel} · ${status.leakingEnemyCount}敌突破`;
+        } else if (allRebuilding) {
+          mainText = `⚒ ${LANE_LABELS[lane]}缺口施工`;
+          subText = `余${status.minRebuildWavesLeft}波 · 仍需协防`;
+        } else {
+          mainText = `△ ${LANE_LABELS[lane]}防线缺口`;
+          const lostSummary =
+            status.missingTowers >= 2
+              ? `失${status.missingTowers}塔`
+              : `${TIER_FULL_NAMES[tierKey]}已毁`;
+          subText =
+            view.phase === 'prep'
+              ? `${lostSummary} · 备战可重建`
+              : `${lostSummary} · 严防漏兵`;
+        }
+        const chipKey = `${stateTag}|${mainText}|${subText}`;
+        if (chipKey !== chipRef.lastKey) {
+          chipRef.lastKey = chipKey;
+          chipRef.button.dataset.state = stateTag;
+          chipRef.button.classList.add('is-visible');
+          chipRef.button.classList.toggle('is-leaking', stateTag === 'leaking');
+          chipRef.button.classList.toggle('is-rebuilding', stateTag === 'rebuilding');
+          chipRef.mainEl.textContent = mainText;
+          chipRef.subEl.textContent = subText;
+          chipRef.button.title = `点击立刻切镜查看${LANE_LABELS[lane]}缺口`;
+        }
+      } else if (chipRef.lastKey !== '') {
+        chipRef.lastKey = '';
+        chipRef.button.dataset.state = 'hidden';
+        chipRef.button.classList.remove('is-visible', 'is-leaking', 'is-rebuilding');
+      }
+
+      // 2. Top-left minimap 3-lane urgency pills
       if (isMultiLane && active) {
-        const tag =
-          status.urgency === 'critical'
+        const tag = status.isLeaking
+          ? '漏兵!'
+          : status.urgency === 'critical'
             ? '告急!'
-            : status.urgency === 'pressure'
-              ? '承压'
-              : '稳固';
+            : status.missingTowers > 0
+              ? '缺口'
+              : status.urgency === 'pressure'
+                ? '承压'
+                : '稳固';
         const pillText = `${LANE_LABELS[lane]} ${tag}`;
         if (pillText !== this.lastLanePillText[lane]) {
           this.lastLanePillText[lane] = pillText;
@@ -1887,29 +2157,41 @@ export class M0Hud {
         pill.classList.toggle('is-critical', status.urgency === 'critical');
       }
 
+      // 3. Screen-edge offscreen lane danger warnings (active enemies / leaking / critical)
       const edgeRef = this.edgeAlerts[lane];
+      const hasActionableOffscreenThreat =
+        status.isLeaking ||
+        status.urgency === 'critical' ||
+        (view.phase === 'wave' && status.urgency === 'pressure' && status.enemyCount > 0);
       const showEdge =
         isMultiLane &&
         active &&
-        (view.phase === 'wave' || view.phase === 'prep') &&
-        status.urgency !== 'safe' &&
+        isPlaying &&
+        hasActionableOffscreenThreat &&
         isPointOutsideViewport(status.focusPos, viewport);
 
       edgeRef.button.classList.toggle('is-visible', showEdge);
       edgeRef.button.classList.toggle('is-critical', showEdge && status.urgency === 'critical');
       if (showEdge) {
-        const title =
-          status.urgency === 'critical'
+        const title = status.isLeaking
+          ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}漏兵！`
+          : status.urgency === 'critical'
             ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}告急！`
             : `${arrowByLane[lane]} ${LANE_LABELS[lane]}承压`;
-        const nextKey = `${title}|${status.reason}`;
+        const sub = status.isLeaking
+          ? `${status.reason} (${status.leakingEnemyCount}敌)`
+          : status.reason;
+        const nextKey = `${title}|${sub}`;
         if (nextKey !== edgeRef.lastKey) {
           edgeRef.lastKey = nextKey;
           edgeRef.titleEl.textContent = title;
-          edgeRef.subEl.textContent = status.reason;
+          edgeRef.subEl.textContent = sub;
         }
       }
     }
+
+    this.breachStripEl.classList.toggle('is-visible', anyBreachVisible);
+    this.root.classList.toggle('has-breach-strip', anyBreachVisible);
   }
 
   private updateHeroPanel(hero: UnitState | null): void {
@@ -2050,9 +2332,10 @@ export class M0Hud {
       );
     } else if (destroyedLabels.length > 0) {
       this.showBanner(
-        `${destroyedLabels.join('、')}失守`,
-        `备战期可花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
-        2800,
+        `${destroyedLabels.join('、')}失守！防线缺口`,
+        `注意该路漏兵！备战期可花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
+        3400,
+        true,
       );
     } else if (startedEvent !== null) {
       this.showBanner(
@@ -2100,9 +2383,10 @@ export class M0Hud {
     }
   }
 
-  private showBanner(title: string, subtitle: string, durationMs: number): void {
+  private showBanner(title: string, subtitle: string, durationMs: number, danger = false): void {
     this.bannerTitleEl.textContent = title;
     this.bannerSubEl.textContent = subtitle;
+    this.bannerEl.classList.toggle('is-danger', danger);
     this.bannerEl.classList.add('is-visible');
 
     if (this.bannerHideTimer !== null) {
@@ -2119,7 +2403,7 @@ export class M0Hud {
       window.clearTimeout(this.bannerHideTimer);
       this.bannerHideTimer = null;
     }
-    this.bannerEl.classList.remove('is-visible');
+    this.bannerEl.classList.remove('is-visible', 'is-danger');
   }
 
   private updateEndModal(view: SimWorldView): void {
@@ -2253,6 +2537,49 @@ export class M0Hud {
       ctx.lineWidth = laneStatus.urgency === 'critical' ? 1.4 : 1;
       ctx.stroke();
 
+      // Animated southward crimson chevrons along an actively leaking breached lane
+      if (laneStatus.isLeaking) {
+        let totalLen = 0;
+        const segLens: number[] = [];
+        for (let p = 0; p < pts.length - 1; p++) {
+          const d = Math.hypot(pts[p + 1].x - pts[p].x, pts[p + 1].y - pts[p].y);
+          segLens.push(d);
+          totalLen += d;
+        }
+        if (totalLen > 1) {
+          ctx.strokeStyle = `rgba(255, 86, 118, ${(0.72 + pulse * 0.28).toFixed(2)})`;
+          ctx.lineWidth = 1.8;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          const flowOffset = (view.tick * 0.014) % 1;
+          for (let c = 0; c < 3; c++) {
+            const norm = 0.22 + ((c / 3 + flowOffset) % 1) * 0.7;
+            let dist = norm * totalLen;
+            let segIdx = 0;
+            while (segIdx < segLens.length - 1 && dist > segLens[segIdx]) {
+              dist -= segLens[segIdx];
+              segIdx += 1;
+            }
+            const segL = Math.max(1e-4, segLens[segIdx]);
+            const t = clamp(dist / segL, 0, 1);
+            const p0 = pts[segIdx];
+            const p1 = pts[segIdx + 1];
+            const wx = p0.x + (p1.x - p0.x) * t;
+            const wy = p0.y + (p1.y - p0.y) * t;
+            const cx = mapX(wx);
+            const cy = mapY(wy);
+            const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+            const wing = 4.2;
+            const spread = 2.38; // ~136 deg back-wings for crisp chevron pointing along ang
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(ang + spread) * wing, cy + Math.sin(ang + spread) * wing);
+            ctx.lineTo(cx, cy);
+            ctx.lineTo(cx + Math.cos(ang - spread) * wing, cy + Math.sin(ang - spread) * wing);
+            ctx.stroke();
+          }
+        }
+      }
+
       // Rift vortex marker at top waypoint (violet)
       const rx = mapX(pts[0].x);
       const ry = mapY(pts[0].y);
@@ -2265,9 +2592,12 @@ export class M0Hud {
       ctx.stroke();
     }
 
-    // Draw units in clear visual priority: minions -> towers -> beacon -> heroes
+    // Draw units in clear visual priority: batched minions -> boss/beast -> towers -> beacon -> heroes
     const towers: UnitState[] = [];
     const heroes: UnitState[] = [];
+    const majorUnits: UnitState[] = [];
+    const allyMinionCoords: number[] = [];
+    const enemyMinionCoords: number[] = [];
     let beacon: UnitState | null = null;
 
     for (let i = 0; i < view.units.length; i++) {
@@ -2287,22 +2617,37 @@ export class M0Hud {
       if (!u.alive) {
         continue;
       }
-      const ux = mapX(u.pos.x);
-      const uy = mapY(u.pos.y);
       if (u.kind === 'boss' || u.kind === 'beast') {
-        ctx.fillStyle = u.kind === 'beast' ? '#62e6c5' : '#e07aff';
-        ctx.beginPath();
-        ctx.arc(ux, uy, 4, 0, Math.PI * 2);
-        ctx.fill();
+        majorUnits.push(u);
+      } else if (u.team === 'ally') {
+        allyMinionCoords.push(mapX(u.pos.x), mapY(u.pos.y));
       } else {
-        ctx.fillStyle = u.team === 'ally' ? '#39d5bd' : '#c763ff';
-        ctx.beginPath();
-        ctx.arc(ux, uy, 2.2, 0, Math.PI * 2);
-        ctx.fill();
+        enemyMinionCoords.push(mapX(u.pos.x), mapY(u.pos.y));
       }
     }
 
-    // Towers (amber dot scaled by HP ratio)
+    // Two batched fillRect passes for minions (fast even at 300+ units)
+    if (allyMinionCoords.length > 0) {
+      ctx.fillStyle = '#39d5bd';
+      for (let i = 0; i < allyMinionCoords.length; i += 2) {
+        ctx.fillRect(allyMinionCoords[i] - 1.8, allyMinionCoords[i + 1] - 1.8, 3.6, 3.6);
+      }
+    }
+    if (enemyMinionCoords.length > 0) {
+      ctx.fillStyle = '#c763ff';
+      for (let i = 0; i < enemyMinionCoords.length; i += 2) {
+        ctx.fillRect(enemyMinionCoords[i] - 1.8, enemyMinionCoords[i + 1] - 1.8, 3.6, 3.6);
+      }
+    }
+    for (let i = 0; i < majorUnits.length; i++) {
+      const u = majorUnits[i];
+      ctx.fillStyle = u.kind === 'beast' ? '#62e6c5' : '#e07aff';
+      ctx.beginPath();
+      ctx.arc(mapX(u.pos.x), mapY(u.pos.y), 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Towers (amber dot scaled by HP ratio; crimson breach pulse when lane is leaking)
     for (let i = 0; i < towers.length; i++) {
       const tw = towers[i];
       const tx = mapX(tw.pos.x);
@@ -2317,39 +2662,49 @@ export class M0Hud {
         ctx.strokeStyle = '#fff1c9';
         ctx.lineWidth = 1;
         ctx.stroke();
-      } else if ((tw.towerRebuildWavesLeft ?? 0) > 0) {
-        // Under construction: bright cyan-gold pulsing ring + progress arc
-        const wavesLeft = tw.towerRebuildWavesLeft ?? 1;
-        const progressArc = wavesLeft >= 2 ? Math.PI * 0.65 : Math.PI * 1.4;
-        ctx.fillStyle = `rgba(92, 228, 255, ${(0.22 + pulse * 0.2).toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(tx, ty, 5.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#70eeff';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(tx, ty, 4.4, -Math.PI / 2, -Math.PI / 2 + progressArc);
-        ctx.stroke();
-        ctx.fillStyle = '#ffe08a';
-        ctx.beginPath();
-        ctx.arc(tx, ty, 1.8, 0, Math.PI * 2);
-        ctx.fill();
       } else {
-        // Ruined & awaiting prep commission
-        ctx.strokeStyle =
-          view.phase === 'prep'
-            ? `rgba(255, 212, 110, ${(0.58 + pulse * 0.35).toFixed(2)})`
-            : 'rgba(130, 108, 66, 0.72)';
-        ctx.lineWidth = view.phase === 'prep' ? 1.5 : 1.2;
-        ctx.beginPath();
-        ctx.arc(tx, ty, 4.1, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(tx - 2.1, ty - 2.1);
-        ctx.lineTo(tx + 2.1, ty + 2.1);
-        ctx.moveTo(tx + 2.1, ty - 2.1);
-        ctx.lineTo(tx - 2.1, ty + 2.1);
-        ctx.stroke();
+        const laneLeaking = tw.lane !== null && alerts[tw.lane].isLeaking;
+        if (laneLeaking) {
+          ctx.fillStyle = `rgba(255, 59, 92, ${(0.24 + pulse * 0.24).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 6.4 + pulse * 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if ((tw.towerRebuildWavesLeft ?? 0) > 0) {
+          // Under construction: bright cyan-gold pulsing ring + progress arc
+          const wavesLeft = tw.towerRebuildWavesLeft ?? 1;
+          const progressArc = wavesLeft >= 2 ? Math.PI * 0.65 : Math.PI * 1.4;
+          ctx.fillStyle = `rgba(92, 228, 255, ${(0.22 + pulse * 0.2).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 5.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = laneLeaking ? '#ff5e7a' : '#70eeff';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 4.4, -Math.PI / 2, -Math.PI / 2 + progressArc);
+          ctx.stroke();
+          ctx.fillStyle = '#ffe08a';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Ruined & awaiting prep commission (crimson X when leaking, warm gold X otherwise)
+          ctx.strokeStyle = laneLeaking
+            ? `rgba(255, 76, 108, ${(0.78 + pulse * 0.22).toFixed(2)})`
+            : view.phase === 'prep'
+              ? `rgba(255, 212, 110, ${(0.58 + pulse * 0.35).toFixed(2)})`
+              : 'rgba(218, 168, 86, 0.85)';
+          ctx.lineWidth = laneLeaking ? 1.8 : view.phase === 'prep' ? 1.5 : 1.3;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 4.3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(tx - 2.3, ty - 2.3);
+          ctx.lineTo(tx + 2.3, ty + 2.3);
+          ctx.moveTo(tx + 2.3, ty - 2.3);
+          ctx.lineTo(tx - 2.3, ty + 2.3);
+          ctx.stroke();
+        }
       }
     }
 

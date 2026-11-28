@@ -16,6 +16,8 @@ describe('laneAlerts tactical danger evaluation', () => {
     expect(prepAlerts.left.urgency).toBe('safe');
     expect(prepAlerts.mid.urgency).toBe('safe');
     expect(prepAlerts.right.urgency).toBe('safe');
+    expect(prepAlerts.left.missingTowers).toBe(0);
+    expect(prepAlerts.left.isLeaking).toBe(false);
 
     // Start wave and simulate left tower taking damage
     world.enqueueCommand({ type: 'start_wave_early' });
@@ -39,6 +41,7 @@ describe('laneAlerts tactical danger evaluation', () => {
     const afterHit = evaluateLaneAlerts(view, tracker);
     expect(afterHit.left.urgency).toBe('critical');
     expect(afterHit.left.reason).toContain('受袭');
+    expect(afterHit.left.isLeaking).toBe(false);
 
     // Simulate an enemy breaching into inner right lane without hitting any tower
     const rightEnemy = view.units.find((u) => u.alive && u.team === 'enemy' && u.lane === 'right');
@@ -52,6 +55,146 @@ describe('laneAlerts tactical danger evaluation', () => {
     const afterBreach = evaluateLaneAlerts(breachedView, createLaneAlertTracker());
     expect(afterBreach.right.urgency).toBe('critical');
     expect(afterBreach.right.reason).toBe('敌军逼近内城');
+    expect(afterBreach.right.isLeaking).toBe(false);
+  });
+
+  it('tracks destroyed tower breaches and flags leaking lanes when enemies cross the fallen gap', () => {
+    const world = new SimWorld({ seed: 505, mode: 'standard_three_lane' });
+    const prepView = world.getWorldView();
+    const leftOuter = prepView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    const leftWall = prepView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'wall',
+    )!;
+    const leftInner = prepView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'inner',
+    )!;
+
+    // 1. Quiet breach in prep: outer tower destroyed, no enemies yet -> pressure + breach metadata
+    const quietBreachView = {
+      ...prepView,
+      units: prepView.units.map((u) =>
+        u.id === leftOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+      ),
+    };
+    const quietAlerts = evaluateLaneAlerts(quietBreachView, createLaneAlertTracker());
+    expect(quietAlerts.left.urgency).toBe('pressure');
+    expect(quietAlerts.left.missingTowers).toBe(1);
+    expect(quietAlerts.left.livingTowers).toBe(2);
+    expect(quietAlerts.left.breachedTier).toBe('outer');
+    expect(quietAlerts.left.isLeaking).toBe(false);
+    expect(quietAlerts.left.leakingEnemyCount).toBe(0);
+    expect(quietAlerts.left.reason).toBe('前哨塔失守·防线缺口');
+    expect(quietAlerts.left.focusPos).toEqual(leftOuter.pos);
+    expect(quietAlerts.mid.urgency).toBe('safe');
+
+    // 2. Rebuilding breach (2 waves left, quiet) -> clear construction warning
+    const rebuildingView = {
+      ...prepView,
+      units: prepView.units.map((u) =>
+        u.id === leftOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 2 } : u,
+      ),
+    };
+    const rebuildingAlerts = evaluateLaneAlerts(rebuildingView, createLaneAlertTracker());
+    expect(rebuildingAlerts.left.urgency).toBe('pressure');
+    expect(rebuildingAlerts.left.rebuildingTowers).toBe(1);
+    expect(rebuildingAlerts.left.minRebuildWavesLeft).toBe(2);
+    expect(rebuildingAlerts.left.isLeaking).toBe(false);
+    expect(rebuildingAlerts.left.reason).toBe('缺口施工中·注意协防');
+
+    // 3. Wave active: enemies march past fallen outer tower gap -> critical + isLeaking = true
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+    const waveView = world.getWorldView();
+    const leftEnemies = waveView.units.filter(
+      (u) => u.alive && u.team === 'enemy' && u.lane === 'left',
+    );
+    expect(leftEnemies.length).toBeGreaterThanOrEqual(2);
+    const leakingIds = new Set(leftEnemies.slice(0, 2).map((u) => u.id));
+
+    const outerLeakView = {
+      ...waveView,
+      units: waveView.units.map((u) => {
+        if (u.id === leftOuter.id) {
+          return { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 };
+        }
+        if (leakingIds.has(u.id)) {
+          return { ...u, pos: { x: leftOuter.pos.x, y: leftOuter.pos.y + 60 } };
+        }
+        return u;
+      }),
+    };
+    const outerLeakAlerts = evaluateLaneAlerts(outerLeakView, createLaneAlertTracker());
+    expect(outerLeakAlerts.left.urgency).toBe('critical');
+    expect(outerLeakAlerts.left.isLeaking).toBe(true);
+    expect(outerLeakAlerts.left.leakingEnemyCount).toBe(2);
+    expect(outerLeakAlerts.left.breachedTier).toBe('outer');
+    expect(outerLeakAlerts.left.reason).toBe('前哨缺口·正在漏兵!');
+
+    // 4. Wall tower also falls -> deepest breached tier escalates to 'wall'
+    const wallLeakView = {
+      ...outerLeakView,
+      units: outerLeakView.units.map((u) =>
+        u.id === leftWall.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+      ),
+    };
+    const wallLeakAlerts = evaluateLaneAlerts(wallLeakView, createLaneAlertTracker());
+    expect(wallLeakAlerts.left.urgency).toBe('critical');
+    expect(wallLeakAlerts.left.missingTowers).toBe(2);
+    expect(wallLeakAlerts.left.breachedTier).toBe('wall');
+    expect(wallLeakAlerts.left.isLeaking).toBe(true);
+    expect(wallLeakAlerts.left.reason).toBe('城墙缺口·正在漏兵!');
+
+    // 5. All 3 towers down in left lane -> full lane collapse alert
+    const totalCollapseView = {
+      ...wallLeakView,
+      units: wallLeakView.units.map((u) =>
+        u.id === leftInner.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+      ),
+    };
+    const collapseAlerts = evaluateLaneAlerts(totalCollapseView, createLaneAlertTracker());
+    expect(collapseAlerts.left.urgency).toBe('critical');
+    expect(collapseAlerts.left.livingTowers).toBe(0);
+    expect(collapseAlerts.left.missingTowers).toBe(3);
+    expect(collapseAlerts.left.isLeaking).toBe(true);
+    expect(collapseAlerts.left.leakingEnemyCount).toBe(leftEnemies.length);
+    expect(collapseAlerts.left.reason).toBe('防线全破·正在漏兵!');
+
+    // 6. When outer tower is just destroyed and enemies have NOT yet crossed the gap,
+    // alert must report the fallen outer tower (NOT falsely blame the untouched wall tower!)
+    const freshFallTracker = createLaneAlertTracker();
+    const justFellView = {
+      ...waveView,
+      units: waveView.units.map((u) =>
+        u.id === leftOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+      ),
+    };
+    recordLaneAlertEvents(freshFallTracker, justFellView, [
+      {
+        type: 'damage',
+        tick: justFellView.tick,
+        sourceId: leftEnemies[0].id,
+        targetId: leftOuter.id,
+        amount: 999,
+        damageType: 'physical',
+        blocked: 0,
+        pos: leftOuter.pos,
+      },
+      {
+        type: 'tower_destroyed',
+        tick: justFellView.tick,
+        towerId: leftOuter.id,
+        lane: 'left',
+        tier: 'outer',
+        pos: leftOuter.pos,
+      },
+    ]);
+    const justFellAlerts = evaluateLaneAlerts(justFellView, freshFallTracker);
+    expect(justFellAlerts.left.urgency).toBe('critical');
+    expect(justFellAlerts.left.reason).toBe('前哨塔刚失守·快补防!');
+    expect(justFellAlerts.left.reason).not.toContain('城墙塔');
+    expect(justFellAlerts.left.focusPos.y).toBeLessThan(leftWall.pos.y - 100);
   });
 
   it('detects off-screen alert hotspots cleanly against camera viewport rect', () => {
@@ -60,6 +203,8 @@ describe('laneAlerts tactical danger evaluation', () => {
     expect(isPointOutsideViewport({ x: 80, y: 1000 }, viewport)).toBe(true);
     expect(isPointOutsideViewport({ x: 1150, y: 1000 }, viewport)).toBe(true);
     expect(isPointOutsideViewport({ x: 600, y: 300 }, viewport)).toBe(true);
-    expect(isPointOutsideViewport({ x: 600, y: 300 }, { x: 0, y: 0, width: 0, height: 0 })).toBe(false);
+    expect(isPointOutsideViewport({ x: 600, y: 300 }, { x: 0, y: 0, width: 0, height: 0 })).toBe(
+      false,
+    );
   });
 });

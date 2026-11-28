@@ -1305,14 +1305,59 @@ export class BattlefieldRenderer {
     if (!tower.alive) {
       const wavesLeft = tower.towerRebuildWavesLeft ?? 0;
       const pulse = Math.sin(t * 4.2) * 0.5 + 0.5;
+      const leakPulse = Math.sin(t * 7.2) * 0.5 + 0.5;
+
+      // Detect enemies actively leaking past this destroyed tower site
+      let leakingCount = 0;
+      if (tower.lane !== null) {
+        const leakLineY = y - 80;
+        for (let i = 0; i < aliveEnemies.length; i++) {
+          const e = aliveEnemies[i];
+          if (e.lane === tower.lane && e.pos.y >= leakLineY) {
+            leakingCount += 1;
+          }
+        }
+      }
+      const isLeakingPast = leakingCount > 0;
 
       // Ground shadow & octagonal ruined stone foundation
       g.fillStyle(0x040712, 0.5);
       g.fillEllipse(x, y + r * 0.28, r * 2.2, r * 1.28);
-      g.fillStyle(0x13192e, 0.96);
+      g.fillStyle(isLeakingPast ? 0x26111c : 0x13192e, 0.96);
       drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, true, false);
-      g.lineStyle(2, wavesLeft > 0 ? 0x5cd8f5 : 0x5c492a, wavesLeft > 0 ? 0.9 : 0.78);
+      const rimColor = isLeakingPast ? 0xff3b5c : wavesLeft > 0 ? 0x5cd8f5 : 0x6b532e;
+      g.lineStyle(isLeakingPast ? 2.8 : 2, rimColor, isLeakingPast ? 0.8 + leakPulse * 0.2 : wavesLeft > 0 ? 0.9 : 0.78);
       drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, false, true);
+
+      // Active breach-leak hazard ring + animated southward warning chevrons
+      if (isLeakingPast) {
+        const gg = this.groundGraphics;
+        gg.fillStyle(0xff3b5c, 0.1 + leakPulse * 0.08);
+        gg.fillCircle(x, y, r * 1.75);
+        gg.lineStyle(2.6, 0xff3b5c, 0.72 + leakPulse * 0.26);
+        drawDashedCircle(gg, x, y, r + 16, 16, -t * 1.15);
+
+        // Two southward-flowing crimson leak chevrons directly below the breached plinth
+        const chevronFlow = (t * 28) % 20;
+        for (let c = 0; c < 2; c++) {
+          const cy = y + r + 14 + c * 20 + chevronFlow;
+          const halfW = 16 - c * 2;
+          const depth = 10;
+          const alpha = (0.9 - c * 0.22) * (0.75 + leakPulse * 0.25);
+          gg.lineStyle(3.2, 0xff3b5c, alpha);
+          gg.beginPath();
+          gg.moveTo(x - halfW, cy - depth);
+          gg.lineTo(x, cy);
+          gg.lineTo(x + halfW, cy - depth);
+          gg.strokePath();
+          gg.lineStyle(1.4, 0xffb3c1, alpha * 0.9);
+          gg.beginPath();
+          gg.moveTo(x - halfW * 0.62, cy - depth * 0.62);
+          gg.lineTo(x, cy - 2);
+          gg.lineTo(x + halfW * 0.62, cy - depth * 0.62);
+          gg.strokePath();
+        }
+      }
 
       if (wavesLeft > 0) {
         // Paid & actively under construction (2 waves -> 1 wave -> complete)
@@ -1348,23 +1393,33 @@ export class BattlefieldRenderer {
         g.lineStyle(2, COLOR_AMBER_GOLD, wavesLeft >= 2 ? 0.65 : 0.95);
         drawRegularPolygon(g, x, y - (wavesLeft >= 2 ? 2 : 6), coreR, 8, Math.PI / 8, false, true);
 
-        // Overhead construction progress bar + crisp wave countdown label
+        // Overhead construction progress bar + crisp wave countdown / leak alert label
         const barY = y - r - 16;
         this.drawOverheadBar(x, barY, 84, 7, stageProgress * 100, 100, 0, 0x62e8ff);
         this.syncUnitLabel(
           tower.id,
           x,
           barY - 12,
-          `${towerName}施工中 · 余${wavesLeft}波`,
-          '#94f4ff',
+          isLeakingPast
+            ? `⚠ ${towerName}施工中 · 正在漏兵(${leakingCount}敌)!`
+            : `${towerName}施工中 · 余${wavesLeft}波`,
+          isLeakingPast ? '#ff99ac' : '#94f4ff',
         );
       } else {
         // Destroyed rubble awaiting prep-phase 180g rebuild commission
-        g.lineStyle(1.8, 0x394466, 0.72);
+        g.lineStyle(1.8, isLeakingPast ? 0xff5e7a : 0x394466, isLeakingPast ? 0.85 : 0.72);
         g.lineBetween(x - r * 0.48, y - r * 0.36, x + r * 0.38, y + r * 0.42);
         g.lineBetween(x + r * 0.34, y - r * 0.42, x - r * 0.38, y + r * 0.28);
 
-        if (phase === 'prep') {
+        if (isLeakingPast) {
+          this.syncUnitLabel(
+            tower.id,
+            x,
+            y - r - 16,
+            `⚠ ${towerName}失守 · 正在漏兵(${leakingCount}敌)!`,
+            '#ff99ac',
+          );
+        } else if (phase === 'prep') {
           const gg = this.groundGraphics;
           gg.lineStyle(2.2, COLOR_AMBER_GOLD, 0.48 + pulse * 0.38);
           drawDashedCircle(gg, x, y, r + 9, 14, t * 0.55);
@@ -1376,12 +1431,15 @@ export class BattlefieldRenderer {
             '#ffe08a',
           );
         } else {
+          const gg = this.groundGraphics;
+          gg.lineStyle(1.6, COLOR_AMBER_GOLD, 0.34 + pulse * 0.16);
+          drawDashedCircle(gg, x, y, r + 8, 12, t * 0.35);
           this.syncUnitLabel(
             tower.id,
             x,
             y - r - 16,
-            `${towerName}已毁（备战可重建）`,
-            '#b8c4e0',
+            `△ ${towerName}已毁 · 防线缺口`,
+            '#ffd782',
           );
         }
       }
