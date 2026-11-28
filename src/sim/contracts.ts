@@ -127,12 +127,16 @@ export interface HeroBaseStats {
   armorPen: number;
   magicPen: number;
   tenacity: number;
+  radius?: number;
 }
 
 export interface HeroGrowthStats {
   hpPerLevel: number;
   manaPerLevel: number;
   attackDamagePerLevel: number;
+  abilityPowerPerLevel?: number;
+  hpRegenPerLevel?: number;
+  manaRegenPerLevel?: number;
   armorPerLevel: number;
   magicResistPerLevel: number;
   attackSpeedPerLevel: number;
@@ -249,10 +253,16 @@ export interface UnitState {
   // Tower fields
   towerTier?: TowerTier;
   towerLevel?: number;
+  /**
+   * When `alive === false`: `0` (or undefined) means destroyed & awaiting a prep-phase
+   * `rebuild_tower` commission; `> 0` means under construction and auto-revives after that many waves.
+   */
   towerRebuildWavesLeft?: number;
   // Boss / Beast fields
   bossId?: string;
 }
+
+export type DamageSourceKind = 'basic_attack' | 'skill' | 'dot' | 'other';
 
 export interface ProjectileState {
   id: EntityId;
@@ -270,6 +280,7 @@ export interface ProjectileState {
   piercing?: boolean;
   aoeRadius?: number;
   hitIds?: EntityId[];
+  sourceKind?: DamageSourceKind;
 }
 
 export interface ZoneEffectState {
@@ -394,6 +405,24 @@ export type SimEvent =
       tier: TowerTier;
       pos: Vec2;
     }
+  | {
+      type: 'tower_rebuild_started';
+      tick: Tick;
+      towerId: EntityId;
+      lane: LaneId;
+      tier: TowerTier;
+      wavesLeft: number;
+      cost: number;
+      pos: Vec2;
+    }
+  | {
+      type: 'tower_rebuilt';
+      tick: Tick;
+      towerId: EntityId;
+      lane: LaneId;
+      tier: TowerTier;
+      pos: Vec2;
+    }
   | { type: 'phase_change'; tick: Tick; phase: GamePhase; wave: number }
   | { type: 'gold_change'; tick: Tick; delta: number; total: number; reason: string }
   | {
@@ -421,6 +450,7 @@ export interface DamageRequest {
   damageType: DamageType;
   armorPen?: number;
   magicPen?: number;
+  sourceKind?: DamageSourceKind;
 }
 
 export interface SimContext {
@@ -459,6 +489,7 @@ export interface HeroModuleHooks {
     target: UnitState,
     amount: number,
     damageType: DamageType,
+    sourceKind?: DamageSourceKind,
   ): void;
   onHeroDamageTaken?(
     ctx: SimContext,

@@ -982,11 +982,13 @@ describe('SimWorld M0 single-lane simulation', () => {
     expect(heroAfter.mana).toBeGreaterThanOrEqual(manaBefore);
   });
 
-  it('enforces the 2-wave rebuild cooldown on destroyed towers and frees skills when a taunter dies', () => {
+  it('runs the pay-in-prep 2-wave tower rebuild lifecycle and frees skills when a taunter dies', () => {
     let setupDone = false;
     let taunterId = 0;
     let killTaunterOnTick = -1;
     let wipeWaveOnTick = -1;
+    let drainGoldOnTick = -1;
+    let grantGoldOnTick = -1;
 
     const world = new SimWorld({
       seed: 912,
@@ -1014,7 +1016,6 @@ describe('SimWorld M0 single-lane simulation', () => {
                 magnitude: 1,
               });
               killTaunterOnTick = ctx.world.tick + 1;
-              ctx.addGold(500, 'test_grant');
             }
           } else if (killTaunterOnTick === ctx.world.tick && taunterId > 0) {
             killTaunterOnTick = -1;
@@ -1024,6 +1025,15 @@ describe('SimWorld M0 single-lane simulation', () => {
               amount: 99999,
               damageType: 'true',
             });
+          } else if (drainGoldOnTick === ctx.world.tick) {
+            drainGoldOnTick = -1;
+            const excess = ctx.world.economy.gold - 100;
+            if (excess > 0) {
+              ctx.addGold(-excess, 'test_drain');
+            }
+          } else if (grantGoldOnTick === ctx.world.tick) {
+            grantGoldOnTick = -1;
+            ctx.addGold(300, 'test_grant');
           } else if (wipeWaveOnTick === ctx.world.tick) {
             for (const u of ctx.world.units) {
               if (u.team === 'enemy' && u.alive) {
@@ -1043,40 +1053,146 @@ describe('SimWorld M0 single-lane simulation', () => {
     world.enqueueCommand({ type: 'start_wave_early' });
     world.step(); // tick 1: destroys tower & applies taunt
 
+    // 1) Destroyed tower awaits prep-phase payment (alive=false, towerRebuildWavesLeft=0)
     const towerAfterDestroy = world.getWorldView().units.find((u) => u.kind === 'tower')!;
     expect(towerAfterDestroy.alive).toBe(false);
-    expect(towerAfterDestroy.towerRebuildWavesLeft).toBe(2);
+    expect(towerAfterDestroy.towerRebuildWavesLeft).toBe(0);
 
-    // Next tick kills taunter; immediately after, skill cast must succeed despite taunt remainingTicks
+    // 2) Next tick kills taunter; immediately after, skill cast succeeds despite taunt remainingTicks
     world.step();
     const heroId = world.getWorldView().playerHeroId;
     world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
     const castEvents = world.step();
     expect(castEvents.some((e) => e.type === 'skill_cast' && e.slot === 'W')).toBe(true);
 
-    // Clear wave 1 -> enters wave 2 prep, rebuild cooldown decrements 2 -> 1 (still blocked)
+    // 3) Attempting rebuild_tower during wave phase must be rejected cleanly
+    const goldBeforeWaveAttempt = world.getWorldView().economy.gold;
+    world.enqueueCommand({ type: 'rebuild_tower', towerId: towerAfterDestroy.id });
+    world.step();
+    expect(world.getWorldView().economy.gold).toBe(goldBeforeWaveAttempt);
+    expect(world.getWorldView().units.find((u) => u.kind === 'tower')!.towerRebuildWavesLeft).toBe(0);
+
+    // 4) Clear wave 1 -> enters wave 2 prep; tower remains ruined (NOT auto-counting down before payment)
     stepMany(world, 1500);
     wipeWaveOnTick = world.getWorldView().tick + 1;
     stepMany(world, 3);
     expect(world.getWorldView().phase).toBe('prep');
     const towerWave2Prep = world.getWorldView().units.find((u) => u.kind === 'tower')!;
-    expect(towerWave2Prep.towerRebuildWavesLeft).toBe(1);
+    expect(towerWave2Prep.alive).toBe(false);
+    expect(towerWave2Prep.towerRebuildWavesLeft).toBe(0);
+
+    // Commissioning with insufficient gold (< 180g) must be rejected cleanly
+    drainGoldOnTick = world.getWorldView().tick + 1;
+    world.step();
+    const goldLow = world.getWorldView().economy.gold;
+    expect(goldLow).toBeLessThan(180);
+    world.enqueueCommand({ type: 'rebuild_tower', towerId: towerWave2Prep.id });
+    const lowGoldEvents = world.step();
+    expect(world.getWorldView().economy.gold).toBe(goldLow);
+    expect(lowGoldEvents.some((e) => e.type === 'tower_rebuild_started')).toBe(false);
+    expect(world.getWorldView().units.find((u) => u.kind === 'tower')!.towerRebuildWavesLeft).toBe(0);
+
+    // Grant gold and commission rebuild in wave 2 prep -> pays 180g, sets wavesLeft=2, emits tower_rebuild_started
+    grantGoldOnTick = world.getWorldView().tick + 1;
+    world.step();
+    const goldBeforeCommission = world.getWorldView().economy.gold;
+    world.enqueueCommand({ type: 'rebuild_tower', towerId: towerWave2Prep.id });
+    const commissionEvents = world.step();
+    expect(world.getWorldView().economy.gold).toBe(goldBeforeCommission - 180);
+    expect(
+      commissionEvents.some(
+        (e) => e.type === 'tower_rebuild_started' && e.towerId === towerWave2Prep.id && e.wavesLeft === 2 && e.cost === 180,
+      ),
+    ).toBe(true);
+    const towerBuilding2 = world.getWorldView().units.find((u) => u.kind === 'tower')!;
+    expect(towerBuilding2.alive).toBe(false);
+    expect(towerBuilding2.towerRebuildWavesLeft).toBe(2);
+
+    // 5) Re-issuing rebuild_tower while already under construction must NOT double-charge
+    const goldAfterCommission = world.getWorldView().economy.gold;
     world.enqueueCommand({ type: 'rebuild_tower', towerId: towerWave2Prep.id });
     world.step();
-    expect(world.getWorldView().units.find((u) => u.kind === 'tower')!.alive).toBe(false);
+    expect(world.getWorldView().economy.gold).toBe(goldAfterCommission);
+    expect(world.getWorldView().units.find((u) => u.kind === 'tower')!.towerRebuildWavesLeft).toBe(2);
 
-    // Start & clear wave 2 -> enters wave 3 prep, rebuild cooldown decrements 1 -> 0 (now succeeds!)
+    // 6) Start & clear wave 2 (1 wave elapsed) -> wavesLeft decrements 2 -> 1, still under construction
     world.enqueueCommand({ type: 'start_wave_early' });
     stepMany(world, 1500);
     wipeWaveOnTick = world.getWorldView().tick + 1;
     stepMany(world, 3);
     expect(world.getWorldView().phase).toBe('prep');
-    const towerWave3Prep = world.getWorldView().units.find((u) => u.kind === 'tower')!;
-    expect(towerWave3Prep.towerRebuildWavesLeft).toBe(0);
-    world.enqueueCommand({ type: 'rebuild_tower', towerId: towerWave3Prep.id });
-    world.step();
+    const towerBuilding1 = world.getWorldView().units.find((u) => u.kind === 'tower')!;
+    expect(towerBuilding1.alive).toBe(false);
+    expect(towerBuilding1.towerRebuildWavesLeft).toBe(1);
+
+    // 7) Start & clear wave 3 (2 waves elapsed!) -> wavesLeft 1 -> 0, auto-revives at full HP + emits tower_rebuilt
+    world.enqueueCommand({ type: 'start_wave_early' });
+    stepMany(world, 1500);
+    wipeWaveOnTick = world.getWorldView().tick + 1;
+    const clearWave3Events = stepMany(world, 3);
+    expect(world.getWorldView().phase).toBe('prep');
+    // Tower was still dead during wave 3, so it must NOT award tower_survival_bonus on wave 3 clear
+    expect(
+      clearWave3Events.some(
+        (e) => e.type === 'gold_change' && e.reason === 'tower_survival_bonus',
+      ),
+    ).toBe(false);
+    expect(
+      clearWave3Events.some(
+        (e) => e.type === 'tower_rebuilt' && e.towerId === towerWave2Prep.id,
+      ),
+    ).toBe(true);
     const rebuiltTower = world.getWorldView().units.find((u) => u.kind === 'tower')!;
     expect(rebuiltTower.alive).toBe(true);
     expect(rebuiltTower.hp).toBe(rebuiltTower.maxHp);
+    expect(rebuiltTower.towerRebuildWavesLeft).toBe(0);
+  });
+
+  it('forwards DamageSourceKind basic_attack on hero basic attacks and omits it on skill damage', () => {
+    const observed: Array<{ damageType: string; sourceKind: string | undefined }> = [];
+    let arranged = false;
+
+    const world = new SimWorld({
+      seed: 913,
+      mode: 'm0_single_lane',
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!arranged && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              arranged = true;
+              const liveEnemy = ctx.getUnit(enemy.id)!;
+              liveEnemy.pos = { x: hero.pos.x, y: hero.pos.y - 70 };
+              liveEnemy.hp = 5000;
+              liveEnemy.maxHp = 5000;
+              liveEnemy.moveSpeed = 0;
+              return [{ type: 'basic_attack', heroId: hero.id, targetId: liveEnemy.id }];
+            }
+          }
+          return undefined;
+        },
+        onHeroDamageDealt(_ctx, _hero, _target, _amount, damageType, sourceKind) {
+          observed.push({ damageType, sourceKind });
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    stepMany(world, 20);
+    expect(observed.some((entry) => entry.sourceKind === 'basic_attack')).toBe(true);
+
+    const beforeSkillCount = observed.length;
+    const view = world.getWorldView();
+    const hero = view.units.find((u) => u.id === view.playerHeroId)!;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: hero.id,
+      slot: 'Q',
+      targetPos: { x: hero.pos.x, y: hero.pos.y - 70 },
+    });
+    world.step();
+    const skillEntries = observed.slice(beforeSkillCount);
+    expect(skillEntries.length).toBeGreaterThan(0);
+    expect(skillEntries.every((entry) => entry.sourceKind !== 'basic_attack')).toBe(true);
   });
 });

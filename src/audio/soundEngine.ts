@@ -11,6 +11,8 @@ export type AudioCueKind =
   | 'kill'
   | 'level_up'
   | 'tower_destroyed'
+  | 'tower_rebuild_started'
+  | 'tower_rebuilt'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -53,6 +55,8 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   skill_r: 0.15,
   level_up: 0.4,
   tower_destroyed: 0.3,
+  tower_rebuild_started: 0.25,
+  tower_rebuilt: 0.35,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -172,6 +176,26 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
         kind: 'tower_destroyed',
         gain: 1.0,
         priority: 90,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
+    case 'tower_rebuild_started': {
+      return {
+        kind: 'tower_rebuild_started',
+        gain: 0.9,
+        priority: 76,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
+    case 'tower_rebuilt': {
+      return {
+        kind: 'tower_rebuilt',
+        gain: 1.0,
+        priority: 88,
         pitch: 1.0,
         tick: event.tick,
       };
@@ -616,6 +640,10 @@ export class SoundEngine {
           return this.playLevelUp(ctx, bus, t0, gain);
         case 'tower_destroyed':
           return this.playTowerDestroyed(ctx, bus, t0, gain);
+        case 'tower_rebuild_started':
+          return this.playTowerRebuildStarted(ctx, bus, t0, gain);
+        case 'tower_rebuilt':
+          return this.playTowerRebuilt(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -1169,6 +1197,75 @@ export class SoundEngine {
       });
     }
     return 1.05;
+  }
+
+  private playTowerRebuildStarted(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Crisp brass masonry anvil double-chime signaling rebuild construction started
+    const strikes = [
+      { delay: 0, freq: 392.0, dur: 0.24 },
+      { delay: 0.11, freq: 523.25, dur: 0.36 },
+    ];
+    for (let i = 0; i < strikes.length; i++) {
+      const s = strikes[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + s.delay,
+        duration: s.dur,
+        freqStart: s.freq,
+        peakGain: 0.2 * gain,
+        attack: 0.006,
+        filterType: 'lowpass',
+        filterFreqStart: 2400,
+        filterFreqEnd: 900,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + s.delay,
+        duration: s.dur * 0.85,
+        freqStart: s.freq * 2.0,
+        peakGain: 0.075 * gain,
+        attack: 0.004,
+      });
+    }
+    return 0.52;
+  }
+
+  private playTowerRebuilt(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Rising golden watchtower harmonic triad signaling rebuild completed
+    const risingBell = [440.0, 554.37, 659.25, 880.0];
+    for (let i = 0; i < risingBell.length; i++) {
+      const start = t0 + i * 0.085;
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start,
+        duration: 0.52,
+        freqStart: risingBell[i],
+        peakGain: (0.16 + i * 0.015) * gain,
+        attack: 0.008,
+        filterType: 'lowpass',
+        filterFreqStart: 2800,
+        filterFreqEnd: 1100,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start,
+        duration: 0.4,
+        freqStart: risingBell[i] * 2.0,
+        peakGain: 0.06 * gain,
+        attack: 0.006,
+      });
+    }
+    return 0.85;
   }
 
   private playWaveStart(
