@@ -11,6 +11,7 @@ import type {
   Vec2,
   ZoneEffectState,
 } from '../sim/contracts.ts';
+import { WOODLAND_CROSSINGS, WOODLAND_LAIRS } from '../sim/lanes/map.ts';
 
 export interface AimPreviewState {
   origin: Vec2;
@@ -781,6 +782,11 @@ export class BattlefieldRenderer {
     const isSingleLane = lanes.length === 1;
     const halfWidth = isSingleLane ? 155 : 92;
 
+    // In 3-lane mode, draw atmospheric woodland clearings & cross-lane footpaths BEFORE causeways
+    if (!isSingleLane) {
+      this.drawStaticWoodlands(g);
+    }
+
     for (let l = 0; l < lanes.length; l++) {
       const rawPts = view.laneWaypoints[lanes[l]];
       if (!rawPts || rawPts.length < 2) {
@@ -829,6 +835,67 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, true, false);
     g.lineStyle(1.5, COLOR_BRASS_BRIGHT, 0.65);
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, false, true);
+  }
+
+  private drawStaticWoodlands(g: Phaser.GameObjects.Graphics): void {
+    // Subtle cross-lane stone footpaths connecting left <-> mid <-> right for hero rotation
+    for (let c = 0; c < WOODLAND_CROSSINGS.length; c++) {
+      const path = WOODLAND_CROSSINGS[c];
+      for (let i = 0; i < path.length - 1; i++) {
+        const a = path[i];
+        const b = path[i + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 1) continue;
+        const nx = -dy / len;
+        const ny = dx / len;
+        g.fillStyle(0x131d36, 0.72);
+        this.fillRibbonQuad(g, a, b, nx, ny, 24);
+        g.lineStyle(1.2, COLOR_BRASS_DARK, 0.28);
+        g.lineBetween(a.x - nx * 24, a.y - ny * 24, b.x - nx * 24, b.y - ny * 24);
+        g.lineBetween(a.x + nx * 24, a.y + ny * 24, b.x + nx * 24, b.y + ny * 24);
+      }
+    }
+
+    // Woodland beast clearings + stylized dark star-pine groves flanking each clearing
+    for (let i = 0; i < WOODLAND_LAIRS.length; i++) {
+      const lair = WOODLAND_LAIRS[i];
+      const { x, y } = lair.pos;
+      const r = lair.radius;
+
+      // Recessed emerald-indigo woodland floor
+      g.fillStyle(0x102232, 0.88);
+      drawRegularPolygon(g, x, y, r + 18, 12, 0, true, false);
+      g.fillStyle(0x142c3b, 0.85);
+      drawRegularPolygon(g, x, y, r, 12, 0, true, false);
+      g.lineStyle(1.4, 0x3b7a78, 0.42);
+      drawRegularPolygon(g, x, y, r, 12, 0, false, true);
+      g.lineStyle(1, COLOR_BRASS_DARK, 0.35);
+      drawFourPointStar(g, x, y, r * 0.45, r * 0.14, 0, false, true);
+
+      // Stylized geometric star-pine silhouettes framing north & south edges of the grove
+      const groveOffsets: readonly [number, number, number][] = [
+        [-52, -92, 22],
+        [44, -98, 24],
+        [0, -118, 26],
+        [-58, 96, 23],
+        [52, 92, 21],
+        [2, 114, 25],
+      ];
+      for (let t = 0; t < groveOffsets.length; t++) {
+        const [ox, oy, tr] = groveOffsets[t];
+        const tx = x + ox;
+        const ty = y + oy;
+        g.fillStyle(0x07111e, 0.55);
+        g.fillEllipse(tx, ty + 7, tr * 1.9, tr * 1.1);
+        g.fillStyle(0x142c3b, 0.94);
+        g.lineStyle(1.2, 0x2c5c63, 0.65);
+        drawRegularPolygon(g, tx, ty, tr, 6, 0.25, true, true);
+        g.fillStyle(0x1d404f, 0.9);
+        drawRegularPolygon(g, tx, ty - 3, tr * 0.56, 6, 0.5, true, false);
+      }
+    }
   }
 
   private drawStaticCauseway(
@@ -1229,7 +1296,8 @@ export class BattlefieldRenderer {
     const g = this.unitGraphics;
     const x = tower.pos.x;
     const y = tower.pos.y;
-    const r = Math.max(tower.radius * 1.32, 40);
+    const tierScale = tower.towerTier === 'inner' ? 1.16 : tower.towerTier === 'wall' ? 1.08 : 1.0;
+    const r = Math.max(tower.radius * 1.32, 40) * tierScale;
     const t = this.elapsedTime;
 
     if (!tower.alive) {
@@ -1367,10 +1435,10 @@ export class BattlefieldRenderer {
     const archetype: MinionArchetype = unit.minionArchetype ?? 'melee';
     const r =
       archetype === 'melee'
-        ? Math.max(unit.radius * 1.45, 19)
+        ? Math.max(unit.radius * 1.72, 24)
         : archetype === 'ranged'
-          ? Math.max(unit.radius * 1.42, 17)
-          : Math.max(unit.radius * 1.32, 18);
+          ? Math.max(unit.radius * 1.68, 22)
+          : Math.max(unit.radius * 1.54, 24);
 
     // Ground shadow
     const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.34;
@@ -1638,7 +1706,7 @@ export class BattlefieldRenderer {
     const g = this.unitGraphics;
     const x = unit.pos.x;
     const y = unit.pos.y;
-    const r = Math.max(unit.radius * 1.48, 27);
+    const r = Math.max(unit.radius * 1.65, 31);
     const t = this.elapsedTime;
     const accent = unit.accentColor || COLOR_AMBER_GOLD;
 

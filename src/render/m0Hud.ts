@@ -7,21 +7,36 @@ import {
   type SimEvent,
   type SimWorldView,
   type SkillSlot,
+  type TowerTier,
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
+import { WOODLAND_CROSSINGS } from '../sim/lanes/map.ts';
+import {
+  createLaneAlertTracker,
+  evaluateLaneAlerts,
+  isPointOutsideViewport,
+  recordLaneAlertEvents,
+  resetLaneAlertTracker,
+  type LaneAlertStatus,
+  type LaneAlertTracker,
+  type ViewportRect,
+} from './laneAlerts.ts';
 
 export interface SkillCardSpec {
   slot: SkillSlot;
   name: string;
   manaCost: number;
   fallbackCooldownSec: number;
+  unlockLevel?: number;
 }
 
 export interface M0HudCallbacks {
   onCastSkill: (slot: SkillSlot) => void;
   onStartWaveEarly: () => void;
   onRepairTower: (towerId: EntityId) => void;
+  onRebuildTower?: (towerId: EntityId) => void;
+  onFocusLane?: (lane: LaneId) => void;
   onToggleMute: () => void;
   onRestart: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
@@ -31,11 +46,25 @@ export interface M0HudOptions {
   container?: HTMLElement | null;
   skills?: readonly SkillCardSpec[];
   repairCost?: number;
+  rebuildCost?: number;
 }
 
 const DEFAULT_REPAIR_COST = 60;
-const MINIMAP_CSS_W = 132;
-const MINIMAP_CSS_H = 196;
+const DEFAULT_REBUILD_COST = 180;
+const MINIMAP_CSS_W = 164;
+const MINIMAP_CSS_H = 224;
+const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
+const LANE_LABELS: Readonly<Record<LaneId, string>> = {
+  left: '左翼',
+  mid: '中路',
+  right: '右翼',
+};
+const TOWER_TIERS: readonly TowerTier[] = ['outer', 'wall', 'inner'];
+const TIER_SHORT_LABELS: Readonly<Record<TowerTier, string>> = {
+  outer: '前',
+  wall: '墙',
+  inner: '内',
+};
 
 const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
   { slot: 'Q', name: '星弧斩', manaCost: 35, fallbackCooldownSec: 4.5 },
@@ -268,7 +297,8 @@ const HUD_CSS = `
   background: linear-gradient(180deg, rgba(168, 118, 36, 0.45), rgba(102, 70, 22, 0.55));
   color: #fff2cc;
 }
-.bl-hud-btn.is-hidden {
+.bl-hud-btn.is-hidden,
+.bl-hud-root .is-hidden {
   display: none;
 }
 
@@ -618,26 +648,223 @@ const HUD_CSS = `
   font-size: 15px;
   letter-spacing: 0.06em;
 }
+
+/* Minimap 3-lane urgency status pills */
+.bl-hud-lane-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.bl-hud-lane-pill {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 3px 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(130, 154, 214, 0.25);
+  background: rgba(16, 24, 50, 0.82);
+  color: #a9c2e8;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.25;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+.bl-hud-lane-pill.is-pressure {
+  border-color: rgba(255, 190, 66, 0.8);
+  background: rgba(120, 78, 16, 0.42);
+  color: #ffe08a;
+}
+.bl-hud-lane-pill.is-critical {
+  border-color: rgba(255, 59, 92, 0.95);
+  background: rgba(145, 22, 46, 0.56);
+  color: #ffd3dc;
+  animation: bl-danger-pulse 1.05s ease-in-out infinite;
+}
+
+/* Live 3-lane tower health matrix inside top-right panel */
+.bl-hud-tower-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(15, 22, 48, 0.72);
+  border: 1px solid rgba(242, 184, 75, 0.22);
+}
+.bl-hud-tower-matrix-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #d8be84;
+}
+.bl-hud-tower-row {
+  display: grid;
+  grid-template-columns: 30px repeat(3, 1fr);
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+}
+.bl-hud-tower-lane-tag {
+  color: #b5c8eb;
+  font-weight: 600;
+}
+.bl-hud-tower-cell {
+  position: relative;
+  height: 15px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(8, 12, 28, 0.9);
+  border: 1px solid rgba(125, 148, 206, 0.25);
+}
+.bl-hud-tower-cell.is-ruined {
+  border-color: rgba(242, 184, 75, 0.45);
+  background: rgba(34, 24, 24, 0.85);
+}
+.bl-hud-tower-cell.is-danger {
+  border-color: rgba(255, 59, 92, 0.95);
+  box-shadow: 0 0 8px rgba(255, 59, 92, 0.45);
+}
+.bl-hud-tower-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2ec995, #56ebb5);
+  transition: width 120ms linear;
+}
+.bl-hud-tower-fill.is-warn {
+  background: linear-gradient(90deg, #d98e2b, #ffd066);
+}
+.bl-hud-tower-fill.is-low {
+  background: linear-gradient(90deg, #d92b4c, #ff5e78);
+}
+.bl-hud-tower-cell-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 700;
+  color: #fff6df;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+/* Screen-edge offscreen lane danger warnings */
+.bl-hud-edge-alert {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(14, 18, 40, 0.92);
+  border: 2px solid rgba(255, 190, 66, 0.9);
+  color: #ffe399;
+  box-shadow: 0 8px 24px rgba(4, 7, 18, 0.72);
+  z-index: 25;
+}
+.bl-hud-edge-alert.is-visible {
+  display: flex;
+}
+.bl-hud-edge-alert.is-critical {
+  border-color: #ff3b5c;
+  background: rgba(44, 10, 24, 0.94);
+  color: #ffe0e7;
+  box-shadow: 0 0 18px rgba(255, 59, 92, 0.55), 0 8px 24px rgba(4, 7, 18, 0.78);
+  animation: bl-danger-pulse 0.95s ease-in-out infinite;
+}
+.bl-hud-edge-alert.is-left {
+  left: 14px;
+  top: 52%;
+  transform: translateY(-50%);
+}
+.bl-hud-edge-alert.is-right {
+  right: 14px;
+  top: 52%;
+  transform: translateY(-50%);
+}
+.bl-hud-edge-alert.is-top {
+  top: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.bl-hud-edge-sub {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+@keyframes bl-danger-pulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scale(1.03);
+    filter: brightness(1.18);
+  }
+}
+.bl-hud-edge-alert.is-left.is-critical,
+.bl-hud-edge-alert.is-right.is-critical {
+  animation: bl-danger-pulse-y 0.95s ease-in-out infinite;
+}
+.bl-hud-edge-alert.is-top.is-critical {
+  animation: bl-danger-pulse-x 0.95s ease-in-out infinite;
+}
+@keyframes bl-danger-pulse-y {
+  0%, 100% { transform: translateY(-50%) scale(1); }
+  50% { transform: translateY(-50%) scale(1.04); }
+}
+@keyframes bl-danger-pulse-x {
+  0%, 100% { transform: translateX(-50%) scale(1); }
+  50% { transform: translateX(-50%) scale(1.04); }
+}
 `;
 
 interface SkillCardRefs {
   spec: SkillCardSpec;
   button: HTMLButtonElement;
+  manaBadge: HTMLSpanElement;
+  nameEl: HTMLDivElement;
   cdMask: HTMLDivElement;
   cdText: HTMLDivElement;
 }
 
+interface TowerCellRefs {
+  cell: HTMLDivElement;
+  fill: HTMLDivElement;
+  text: HTMLDivElement;
+  lastText: string;
+  lastPct: number;
+}
+
+interface EdgeAlertRefs {
+  button: HTMLButtonElement;
+  titleEl: HTMLSpanElement;
+  subEl: HTMLSpanElement;
+  lastKey: string;
+}
+
 /**
- * Clean DOM HUD overlay for M0 ("烽火与星图" original visual style).
- * Mounted inside #app with pointer-events passthrough on empty space.
+ * Clean DOM HUD overlay ("烽火与星图" original visual style).
+ * Renders 3-lane minimap + lane urgency alerts, screen-edge offscreen warnings,
+ * live tower health & rebuild UI, hero status plate, and Q/F/E/R skill bar.
  */
 export class M0Hud {
   private readonly callbacks: M0HudCallbacks;
   private readonly repairCost: number;
+  private readonly rebuildCost: number;
   private readonly root: HTMLDivElement;
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D | null;
   private readonly minimapDpr: number;
+  private readonly lanePillWrap: HTMLDivElement;
+  private readonly lanePills: Record<LaneId, HTMLButtonElement>;
+  private readonly edgeAlerts: Record<LaneId, EdgeAlertRefs>;
+  private readonly laneAlertTracker: LaneAlertTracker = createLaneAlertTracker();
 
   private readonly waveLabelEl: HTMLSpanElement;
   private readonly phasePillEl: HTMLSpanElement;
@@ -645,8 +872,15 @@ export class M0Hud {
   private readonly kdaEl: HTMLSpanElement;
   private readonly beaconHpTextEl: HTMLSpanElement;
   private readonly beaconHpFillEl: HTMLDivElement;
+  private readonly towerSummaryEl: HTMLSpanElement;
+  private readonly towerRows: Record<LaneId, HTMLDivElement>;
+  private readonly towerCells: Record<LaneId, Record<TowerTier, TowerCellRefs>>;
+  private readonly towerByKey = new Map<string, UnitState>();
+  private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
+  private lastTowerSummaryText = '';
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly repairBtn: HTMLButtonElement;
+  private readonly rebuildBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
 
   private readonly heroSvgHost: HTMLDivElement;
@@ -680,6 +914,7 @@ export class M0Hud {
   private readonly observedMaxCdTicks: Record<SkillSlot, number>;
 
   private currentRepairTowerId: EntityId | null = null;
+  private currentRebuildTowerId: EntityId | null = null;
   private lastHeroBadgeKey = '';
   private lastAnnouncedPhaseKey = '';
   private bannerHideTimer: number | null = null;
@@ -689,6 +924,7 @@ export class M0Hud {
   constructor(callbacks: M0HudCallbacks, options: M0HudOptions = {}) {
     this.callbacks = callbacks;
     this.repairCost = options.repairCost ?? DEFAULT_REPAIR_COST;
+    this.rebuildCost = options.rebuildCost ?? DEFAULT_REBUILD_COST;
 
     const skillsBySlot = new Map<SkillSlot, SkillCardSpec>();
     for (let i = 0; i < DEFAULT_SKILLS.length; i++) {
@@ -738,7 +974,50 @@ export class M0Hud {
     this.minimapCanvas.height = Math.round(MINIMAP_CSS_H * this.minimapDpr);
     this.minimapCtx = this.minimapCanvas.getContext('2d');
 
-    minimapWrap.append(minimapTitle, this.minimapCanvas);
+    this.lanePillWrap = document.createElement('div');
+    this.lanePillWrap.className = 'bl-hud-lane-pills';
+    const pillsPartial: Partial<Record<LaneId, HTMLButtonElement>> = {};
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'bl-hud-lane-pill';
+      pill.textContent = `${LANE_LABELS[lane]}\n稳固`;
+      this.bindListener(pill, 'click', () => {
+        pill.blur();
+        this.callbacks.onFocusLane?.(lane);
+      });
+      this.lanePillWrap.append(pill);
+      pillsPartial[lane] = pill;
+    }
+    this.lanePills = pillsPartial as Record<LaneId, HTMLButtonElement>;
+
+    minimapWrap.append(minimapTitle, this.minimapCanvas, this.lanePillWrap);
+
+    // --- Screen-edge offscreen lane danger warnings ---
+    const edgePartial: Partial<Record<LaneId, EdgeAlertRefs>> = {};
+    const edgeClass: Record<LaneId, string> = {
+      left: 'is-left',
+      mid: 'is-top',
+      right: 'is-right',
+    };
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const alertBtn = document.createElement('button');
+      alertBtn.type = 'button';
+      alertBtn.className = `bl-hud-edge-alert ${edgeClass[lane]}`;
+      const titleEl = document.createElement('span');
+      const subEl = document.createElement('span');
+      subEl.className = 'bl-hud-edge-sub';
+      alertBtn.append(titleEl, subEl);
+      this.swallowPointerDown(alertBtn);
+      this.bindListener(alertBtn, 'click', () => {
+        alertBtn.blur();
+        this.callbacks.onFocusLane?.(lane);
+      });
+      edgePartial[lane] = { button: alertBtn, titleEl, subEl, lastKey: '' };
+    }
+    this.edgeAlerts = edgePartial as Record<LaneId, EdgeAlertRefs>;
 
     // --- Top-right status & quick actions ---
     const topRight = document.createElement('div');
@@ -783,6 +1062,52 @@ export class M0Hud {
     beaconTrack.append(this.beaconHpFillEl);
     beaconBlock.append(beaconHead, beaconTrack);
 
+    // --- Live 3-lane Tower HP & Rebuild status matrix ---
+    const towerMatrixEl = document.createElement('div');
+    towerMatrixEl.className = 'bl-hud-tower-matrix';
+    const matrixHead = document.createElement('div');
+    matrixHead.className = 'bl-hud-tower-matrix-head';
+    const matrixTitle = document.createElement('span');
+    matrixTitle.textContent = '防线塔血';
+    this.towerSummaryEl = document.createElement('span');
+    this.towerSummaryEl.textContent = '9 / 9';
+    matrixHead.append(matrixTitle, this.towerSummaryEl);
+    towerMatrixEl.append(matrixHead);
+
+    const towerRowsPartial: Partial<Record<LaneId, HTMLDivElement>> = {};
+    const towerCellsPartial: Partial<Record<LaneId, Record<TowerTier, TowerCellRefs>>> = {};
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const row = document.createElement('div');
+      row.className = 'bl-hud-tower-row';
+      const laneTag = document.createElement('span');
+      laneTag.className = 'bl-hud-tower-lane-tag';
+      laneTag.textContent = LANE_LABELS[lane];
+      row.append(laneTag);
+
+      const tierCells: Partial<Record<TowerTier, TowerCellRefs>> = {};
+      for (let t = 0; t < TOWER_TIERS.length; t++) {
+        const tier = TOWER_TIERS[t];
+        const cell = document.createElement('div');
+        cell.className = 'bl-hud-tower-cell';
+        const fill = document.createElement('div');
+        fill.className = 'bl-hud-tower-fill';
+        fill.style.width = '100%';
+        const text = document.createElement('div');
+        text.className = 'bl-hud-tower-cell-text';
+        text.textContent = TIER_SHORT_LABELS[tier];
+        cell.append(fill, text);
+        row.append(cell);
+        tierCells[tier] = { cell, fill, text, lastText: TIER_SHORT_LABELS[tier], lastPct: 100 };
+      }
+
+      towerMatrixEl.append(row);
+      towerRowsPartial[lane] = row;
+      towerCellsPartial[lane] = tierCells as Record<TowerTier, TowerCellRefs>;
+    }
+    this.towerRows = towerRowsPartial as Record<LaneId, HTMLDivElement>;
+    this.towerCells = towerCellsPartial as Record<LaneId, Record<TowerTier, TowerCellRefs>>;
+
     const actionsRow = document.createElement('div');
     actionsRow.className = 'bl-hud-actions-row';
 
@@ -806,6 +1131,17 @@ export class M0Hud {
       }
     });
 
+    this.rebuildBtn = document.createElement('button');
+    this.rebuildBtn.type = 'button';
+    this.rebuildBtn.className = 'bl-hud-btn is-hidden';
+    this.rebuildBtn.textContent = `重建塔 ${this.rebuildCost}g`;
+    this.bindListener(this.rebuildBtn, 'click', () => {
+      this.rebuildBtn.blur();
+      if (this.currentRebuildTowerId !== null) {
+        this.callbacks.onRebuildTower?.(this.currentRebuildTowerId);
+      }
+    });
+
     this.muteBtn = document.createElement('button');
     this.muteBtn.type = 'button';
     this.muteBtn.className = 'bl-hud-btn';
@@ -815,8 +1151,8 @@ export class M0Hud {
       this.callbacks.onToggleMute();
     });
 
-    actionsRow.append(this.startWaveBtn, this.repairBtn, this.muteBtn);
-    topRight.append(waveRow, statsRow, beaconBlock, actionsRow);
+    actionsRow.append(this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
+    topRight.append(waveRow, statsRow, beaconBlock, towerMatrixEl, actionsRow);
 
     // --- Bottom-center hero status plate ---
     const heroPanel = document.createElement('div');
@@ -920,7 +1256,7 @@ export class M0Hud {
       });
 
       skillsRow.append(btn);
-      cardsBySlot[spec.slot] = { spec, button: btn, cdMask, cdText };
+      cardsBySlot[spec.slot] = { spec, button: btn, manaBadge, nameEl, cdMask, cdText };
     }
     this.skillCards = cardsBySlot as Record<SkillSlot, SkillCardRefs>;
 
@@ -975,6 +1311,9 @@ export class M0Hud {
     this.root.append(
       minimapWrap,
       topRight,
+      this.edgeAlerts.left.button,
+      this.edgeAlerts.mid.button,
+      this.edgeAlerts.right.button,
       heroPanel,
       skillsWrap,
       this.bannerEl,
@@ -983,18 +1322,40 @@ export class M0Hud {
     host.append(this.root);
   }
 
+  setHeroSkills(skills: readonly SkillCardSpec[]): void {
+    if (this.destroyed) {
+      return;
+    }
+    for (let i = 0; i < skills.length; i++) {
+      const spec = skills[i];
+      const refs = this.skillCards[spec.slot];
+      if (!refs) continue;
+      refs.spec = spec;
+      refs.nameEl.textContent = spec.name;
+      refs.manaBadge.textContent = `${spec.manaCost}`;
+      this.observedMaxCdTicks[spec.slot] = Math.round(spec.fallbackCooldownSec * SIM_TICK_RATE);
+    }
+  }
+
   reset(): void {
     if (this.destroyed) {
       return;
     }
     this.lastAnnouncedPhaseKey = '';
     this.currentRepairTowerId = null;
+    this.currentRebuildTowerId = null;
+    resetLaneAlertTracker(this.laneAlertTracker);
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
       const slot = SKILL_SLOTS[i];
       this.prevCooldownTicks[slot] = 0;
       this.observedMaxCdTicks[slot] = Math.round(
         this.skillCards[slot].spec.fallbackCooldownSec * SIM_TICK_RATE,
       );
+    }
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const edgeRef = this.edgeAlerts[ALL_LANES[i]];
+      edgeRef.button.classList.remove('is-visible', 'is-critical');
+      edgeRef.lastKey = '';
     }
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
@@ -1007,15 +1368,25 @@ export class M0Hud {
     this.muteBtn.textContent = muted ? '音效关 M' : '音效开 M';
   }
 
-  update(view: SimWorldView, events: readonly SimEvent[]): void {
+  update(
+    view: SimWorldView,
+    events: readonly SimEvent[],
+    viewport: ViewportRect | null = null,
+  ): void {
     if (this.destroyed) {
       return;
     }
+
+    recordLaneAlertEvents(this.laneAlertTracker, view, events);
+    const alerts = evaluateLaneAlerts(view, this.laneAlertTracker);
 
     let playerHero: UnitState | null = null;
     let beaconUnit: UnitState | null = null;
     let damagedTower: UnitState | null = null;
     let worstTowerRatio = 1;
+    let rebuildReadyTower: UnitState | null = null;
+    let rebuildWaitingTower: UnitState | null = null;
+    const towers: UnitState[] = [];
 
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
@@ -1024,16 +1395,39 @@ export class M0Hud {
       } else if (u.id === view.beaconId) {
         beaconUnit = u;
       }
-      if (u.kind === 'tower' && u.alive && u.maxHp > 0 && u.hp < u.maxHp - 0.5) {
-        const ratio = u.hp / u.maxHp;
-        if (ratio < worstTowerRatio) {
-          worstTowerRatio = ratio;
-          damagedTower = u;
+      if (u.kind === 'tower') {
+        towers.push(u);
+        if (u.alive && u.maxHp > 0 && u.hp < u.maxHp - 0.5) {
+          const ratio = u.hp / u.maxHp;
+          if (ratio < worstTowerRatio) {
+            worstTowerRatio = ratio;
+            damagedTower = u;
+          }
+        } else if (!u.alive) {
+          const wavesLeft = u.towerRebuildWavesLeft ?? 0;
+          if (wavesLeft <= 0 && rebuildReadyTower === null) {
+            rebuildReadyTower = u;
+          } else if (
+            wavesLeft > 0 &&
+            (rebuildWaitingTower === null ||
+              wavesLeft < (rebuildWaitingTower.towerRebuildWavesLeft ?? 99))
+          ) {
+            rebuildWaitingTower = u;
+          }
         }
       }
     }
 
-    this.updateTopRight(view, beaconUnit, damagedTower);
+    this.updateTopRight(
+      view,
+      beaconUnit,
+      damagedTower,
+      rebuildReadyTower,
+      rebuildWaitingTower,
+      towers,
+      alerts,
+    );
+    this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
     this.updatePhaseAnnouncements(view, events);
@@ -1042,7 +1436,7 @@ export class M0Hud {
     // Keep minimap silky at 60fps (throttle to 30fps only when 120+ units are active)
     this.minimapFrameSkip = (this.minimapFrameSkip + 1) % 2;
     if (view.units.length <= 120 || this.minimapFrameSkip === 0) {
-      this.drawMinimap(view);
+      this.drawMinimap(view, alerts, viewport);
     }
   }
 
@@ -1123,6 +1517,10 @@ export class M0Hud {
     view: SimWorldView,
     beacon: UnitState | null,
     damagedTower: UnitState | null,
+    rebuildReadyTower: UnitState | null,
+    rebuildWaitingTower: UnitState | null,
+    towers: readonly UnitState[],
+    alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
   ): void {
     this.waveLabelEl.textContent = `第 ${view.wave} / ${view.maxWaves} 波`;
 
@@ -1153,6 +1551,72 @@ export class M0Hud {
       this.beaconHpFillEl.classList.toggle('is-low', pct <= 35);
     }
 
+    // Update live tower HP matrix grouped by lane & tier
+    let livingTowers = 0;
+    this.towerByKey.clear();
+    for (let i = 0; i < towers.length; i++) {
+      const tw = towers[i];
+      if (tw.alive) livingTowers += 1;
+      if (tw.lane && tw.towerTier) {
+        this.towerByKey.set(`${tw.lane}:${tw.towerTier}`, tw);
+      }
+    }
+    const summaryText = `${livingTowers} / ${towers.length}`;
+    if (summaryText !== this.lastTowerSummaryText) {
+      this.lastTowerSummaryText = summaryText;
+      this.towerSummaryEl.textContent = summaryText;
+    }
+
+    for (let l = 0; l < ALL_LANES.length; l++) {
+      const lane = ALL_LANES[l];
+      const active = view.activeLanes.includes(lane);
+      this.towerRows[lane].classList.toggle('is-hidden', !active);
+      if (!active) continue;
+
+      const laneDanger = alerts[lane].urgency === 'critical';
+      for (let t = 0; t < TOWER_TIERS.length; t++) {
+        const tier = TOWER_TIERS[t];
+        const refs = this.towerCells[lane][tier];
+        const tw = this.towerByKey.get(`${lane}:${tier}`);
+        if (!tw) {
+          refs.cell.classList.add('is-hidden');
+          continue;
+        }
+        refs.cell.classList.remove('is-hidden');
+        if (tw.alive) {
+          const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
+          const pct = Math.round(ratio * 100);
+          refs.cell.classList.remove('is-ruined');
+          refs.cell.classList.toggle('is-danger', laneDanger && ratio < 0.99);
+          if (pct !== refs.lastPct) {
+            refs.lastPct = pct;
+            refs.fill.style.width = `${pct}%`;
+          }
+          refs.fill.classList.toggle('is-warn', ratio <= 0.6 && ratio > 0.3);
+          refs.fill.classList.toggle('is-low', ratio <= 0.3);
+          const nextText =
+            pct < 100 ? `${TIER_SHORT_LABELS[tier]} ${pct}%` : TIER_SHORT_LABELS[tier];
+          if (nextText !== refs.lastText) {
+            refs.lastText = nextText;
+            refs.text.textContent = nextText;
+          }
+        } else {
+          const wavesLeft = tw.towerRebuildWavesLeft ?? 0;
+          refs.cell.classList.add('is-ruined');
+          refs.cell.classList.remove('is-danger');
+          if (refs.lastPct !== 0) {
+            refs.lastPct = 0;
+            refs.fill.style.width = '0%';
+          }
+          const nextText = wavesLeft > 0 ? `余${wavesLeft}波` : '可建';
+          if (nextText !== refs.lastText) {
+            refs.lastText = nextText;
+            refs.text.textContent = nextText;
+          }
+        }
+      }
+    }
+
     // Quick [提前开波 Space] visible during prep
     this.startWaveBtn.classList.toggle('is-hidden', view.phase !== 'prep');
 
@@ -1161,10 +1625,89 @@ export class M0Hud {
       this.currentRepairTowerId = damagedTower.id;
       this.repairBtn.classList.remove('is-hidden');
       this.repairBtn.disabled = view.economy.gold < this.repairCost;
-      this.repairBtn.textContent = `修塔 ${this.repairCost}g`;
+      this.repairBtn.textContent = `修${damagedTower.name} ${this.repairCost}g`;
     } else {
       this.currentRepairTowerId = null;
       this.repairBtn.classList.add('is-hidden');
+    }
+
+    // Destroyed tower rebuild action button / 2-wave countdown badge
+    if (rebuildReadyTower !== null && view.phase === 'prep') {
+      this.currentRebuildTowerId = rebuildReadyTower.id;
+      this.rebuildBtn.classList.remove('is-hidden');
+      this.rebuildBtn.classList.add('is-primary');
+      this.rebuildBtn.disabled = view.economy.gold < this.rebuildCost;
+      this.rebuildBtn.textContent = `重建${rebuildReadyTower.name} ${this.rebuildCost}g`;
+    } else if (rebuildWaitingTower !== null && (view.phase === 'prep' || view.phase === 'wave')) {
+      this.currentRebuildTowerId = null;
+      this.rebuildBtn.classList.remove('is-hidden', 'is-primary');
+      this.rebuildBtn.disabled = true;
+      this.rebuildBtn.textContent = `${rebuildWaitingTower.name}重建余${rebuildWaitingTower.towerRebuildWavesLeft ?? 1}波`;
+    } else {
+      this.currentRebuildTowerId = null;
+      this.rebuildBtn.classList.add('is-hidden');
+      this.rebuildBtn.classList.remove('is-primary');
+    }
+  }
+
+  private updateLanePillsAndEdgeAlerts(
+    view: SimWorldView,
+    alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
+    viewport: ViewportRect | null,
+  ): void {
+    const isMultiLane = view.activeLanes.length > 1;
+    this.lanePillWrap.classList.toggle('is-hidden', !isMultiLane);
+
+    const arrowByLane: Record<LaneId, string> = {
+      left: '◄',
+      mid: '▲',
+      right: '►',
+    };
+
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const status = alerts[lane];
+      const pill = this.lanePills[lane];
+      const active = view.activeLanes.includes(lane);
+
+      if (isMultiLane && active) {
+        const tag =
+          status.urgency === 'critical'
+            ? '告急!'
+            : status.urgency === 'pressure'
+              ? '承压'
+              : '稳固';
+        const pillText = `${LANE_LABELS[lane]} ${tag}`;
+        if (pillText !== this.lastLanePillText[lane]) {
+          this.lastLanePillText[lane] = pillText;
+          pill.textContent = pillText;
+        }
+        pill.classList.toggle('is-pressure', status.urgency === 'pressure');
+        pill.classList.toggle('is-critical', status.urgency === 'critical');
+      }
+
+      const edgeRef = this.edgeAlerts[lane];
+      const showEdge =
+        isMultiLane &&
+        active &&
+        (view.phase === 'wave' || view.phase === 'prep') &&
+        status.urgency !== 'safe' &&
+        isPointOutsideViewport(status.focusPos, viewport);
+
+      edgeRef.button.classList.toggle('is-visible', showEdge);
+      edgeRef.button.classList.toggle('is-critical', showEdge && status.urgency === 'critical');
+      if (showEdge) {
+        const title =
+          status.urgency === 'critical'
+            ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}告急！`
+            : `${arrowByLane[lane]} ${LANE_LABELS[lane]}承压`;
+        const nextKey = `${title}|${status.reason}`;
+        if (nextKey !== edgeRef.lastKey) {
+          edgeRef.lastKey = nextKey;
+          edgeRef.titleEl.textContent = title;
+          edgeRef.subEl.textContent = status.reason;
+        }
+      }
     }
   }
 
@@ -1232,15 +1775,20 @@ export class M0Hud {
       }
       this.prevCooldownTicks[slot] = cdTicks;
 
+      const rank = hero?.skillRanks?.[slot] ?? 1;
+      const isLocked = rank <= 0;
       const onCd = cdTicks > 0;
       const insufficientMana = hero !== null && hero.mana < refs.spec.manaCost;
-      const isReady = canAct && !onCd && !insufficientMana;
+      const isReady = canAct && !isLocked && !onCd && !insufficientMana;
 
       refs.button.classList.toggle('is-ready', isReady);
-      refs.button.classList.toggle('is-cd', onCd);
-      refs.button.classList.toggle('is-oom', !onCd && insufficientMana);
+      refs.button.classList.toggle('is-cd', onCd || isLocked);
+      refs.button.classList.toggle('is-oom', !isLocked && !onCd && insufficientMana);
 
-      if (onCd) {
+      if (isLocked) {
+        refs.cdMask.style.height = '100%';
+        refs.cdText.textContent = refs.spec.unlockLevel ? `Lv.${refs.spec.unlockLevel}` : '未解锁';
+      } else if (onCd) {
         const cdSec = cdTicks / SIM_TICK_RATE;
         const pct = clamp((cdTicks / Math.max(1, this.observedMaxCdTicks[slot])) * 100, 0, 100);
         refs.cdMask.style.height = `${pct.toFixed(1)}%`;
@@ -1297,6 +1845,10 @@ export class M0Hud {
   }
 
   private hideBanner(): void {
+    if (this.bannerHideTimer !== null) {
+      window.clearTimeout(this.bannerHideTimer);
+      this.bannerHideTimer = null;
+    }
     this.bannerEl.classList.remove('is-visible');
   }
 
@@ -1321,7 +1873,11 @@ export class M0Hud {
     this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
   }
 
-  private drawMinimap(view: SimWorldView): void {
+  private drawMinimap(
+    view: SimWorldView,
+    alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
+    viewport: ViewportRect | null,
+  ): void {
     const ctx = this.minimapCtx;
     if (!ctx) {
       return;
@@ -1330,6 +1886,7 @@ export class M0Hud {
     const dpr = this.minimapDpr;
     const w = MINIMAP_CSS_W;
     const h = MINIMAP_CSS_H;
+    const pulse = Math.sin(view.tick * 0.16) * 0.5 + 0.5;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1358,12 +1915,50 @@ export class M0Hud {
     const mapX = (wx: number) => offsetX + wx * scale;
     const mapY = (wy: number) => offsetY + wy * scale;
 
-    // Active lanes + rifts
+    // Cross-lane woodland footpaths on 3-lane minimap
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
+    if (lanes.length > 1) {
+      ctx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
+      ctx.lineWidth = 2;
+      for (let c = 0; c < WOODLAND_CROSSINGS.length; c++) {
+        const path = WOODLAND_CROSSINGS[c];
+        ctx.beginPath();
+        for (let p = 0; p < path.length; p++) {
+          const px = mapX(path[p].x);
+          const py = mapY(path[p].y);
+          if (p === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Active lanes + danger highlight + rifts
     for (let i = 0; i < lanes.length; i++) {
-      const pts: readonly Vec2[] | undefined = view.laneWaypoints[lanes[i]];
+      const lane = lanes[i];
+      const pts: readonly Vec2[] | undefined = view.laneWaypoints[lane];
       if (!pts || pts.length < 2) {
         continue;
+      }
+      const laneStatus = alerts[lane];
+
+      // Underlay danger/pressure highlight glow along threatened lane
+      if (laneStatus.urgency !== 'safe') {
+        ctx.strokeStyle =
+          laneStatus.urgency === 'critical'
+            ? `rgba(255, 59, 92, ${(0.35 + pulse * 0.35).toFixed(2)})`
+            : `rgba(255, 190, 66, ${(0.24 + pulse * 0.24).toFixed(2)})`;
+        ctx.lineWidth = lanes.length > 1 ? 13 : 18;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let p = 0; p < pts.length; p++) {
+          const px = mapX(pts[p].x);
+          const py = mapY(pts[p].y);
+          if (p === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
       }
 
       // Stone causeway strip
@@ -1380,9 +1975,12 @@ export class M0Hud {
       }
       ctx.stroke();
 
-      // Hairline brass lane center
-      ctx.strokeStyle = 'rgba(200, 154, 69, 0.45)';
-      ctx.lineWidth = 1;
+      // Hairline brass lane center (or crimson if critical)
+      ctx.strokeStyle =
+        laneStatus.urgency === 'critical'
+          ? 'rgba(255, 110, 134, 0.85)'
+          : 'rgba(200, 154, 69, 0.45)';
+      ctx.lineWidth = laneStatus.urgency === 'critical' ? 1.4 : 1;
       ctx.stroke();
 
       // Rift vortex marker at top waypoint (violet)
@@ -1390,7 +1988,7 @@ export class M0Hud {
       const ry = mapY(pts[0].y);
       ctx.fillStyle = '#9d4dff';
       ctx.beginPath();
-      ctx.arc(rx, ry, 5.5, 0, Math.PI * 2);
+      ctx.arc(rx, ry, 5.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#dfc2ff';
       ctx.lineWidth = 1;
@@ -1495,6 +2093,38 @@ export class M0Hud {
         ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // Pulsing danger ripple markers on critical/pressure lane hotspots
+    for (let i = 0; i < lanes.length; i++) {
+      const status = alerts[lanes[i]];
+      if (status.urgency === 'safe') continue;
+      const fx = mapX(status.focusPos.x);
+      const fy = mapY(status.focusPos.y);
+      const ringR = 5 + pulse * 7;
+      ctx.strokeStyle =
+        status.urgency === 'critical'
+          ? `rgba(255, 59, 92, ${(0.95 - pulse * 0.45).toFixed(2)})`
+          : `rgba(255, 190, 66, ${(0.85 - pulse * 0.4).toFixed(2)})`;
+      ctx.lineWidth = status.urgency === 'critical' ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.arc(fx, fy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Current camera viewport box so player always knows where their screen sits on the 3-lane map
+    if (viewport && viewport.width > 0 && viewport.height > 0 && lanes.length > 1) {
+      const left = clamp(viewport.x, 0, view.mapWidth);
+      const right = clamp(viewport.x + viewport.width, 0, view.mapWidth);
+      const top = clamp(viewport.y, 0, view.mapHeight);
+      const bottom = clamp(viewport.y + viewport.height, 0, view.mapHeight);
+      const vx = mapX(left);
+      const vy = mapY(top);
+      const vw = Math.max(8, mapX(right) - vx);
+      const vh = Math.max(8, mapY(bottom) - vy);
+      ctx.strokeStyle = 'rgba(255, 243, 209, 0.58)';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(vx, vy, vw, vh);
     }
 
     ctx.restore();
