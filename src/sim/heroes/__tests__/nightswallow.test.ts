@@ -18,6 +18,7 @@ import {
   NIGHTSWALLOW_MARK_KILL_MANA_RESTORE,
   NIGHTSWALLOW_OUT_OF_COMBAT_TICKS,
   NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT,
   NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
   NIGHTSWALLOW_R_LV12_STUN_TICKS,
@@ -286,20 +287,24 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     expect(state.wResetCount).toBe(1);
   });
 
-  it('Q 双燕穿云 deals +65% double-blade convergence damage + 35% slow vs single-blade corridor damage', () => {
+  it('Q 双燕穿云 deals +65% double-blade convergence damage to primary target, 60% splash to secondary convergence targets, and single-blade corridor damage', () => {
     const hero = createHeroUnit(4, { x: 600, y: 1200 });
     const corridorEnemy = createEnemy(10, { x: 600, y: 1060 }, { armor: 0, hp: 800, maxHp: 800 });
-    const convergeEnemy = createEnemy(11, { x: 600, y: 900 }, { armor: 0, hp: 800, maxHp: 800 });
-    const h = createHarness([hero, corridorEnemy, convergeEnemy]);
+    const convergePrimary = createEnemy(11, { x: 600, y: 900 }, { armor: 0, hp: 800, maxHp: 800 });
+    const convergeSecondary = createEnemy(12, { x: 642, y: 900 }, { armor: 0, hp: 800, maxHp: 800 });
+    const h = createHarness([hero, corridorEnemy, convergePrimary, convergeSecondary]);
     const state = createNightswallowRuntimeState();
 
     expect(castNightswallowSkill(h.ctx, hero, 'Q', state, 0, 0, 0, { x: 600, y: 900 })).toBe(true);
-    expect(state.lastQDoubleHits).toBe(1);
+    expect(state.lastQDoubleHits).toBe(2);
 
     const corridorDmg = h.damageLog.find((d) => d.targetId === 10)!.dealt;
-    const convergeDmg = h.damageLog.find((d) => d.targetId === 11)!.dealt;
-    expect(convergeDmg / corridorDmg).toBeCloseTo(1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO, 3);
-    expect(convergeEnemy.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.35)).toBe(true);
+    const primaryDmg = h.damageLog.find((d) => d.targetId === 11)!.dealt;
+    const secondaryDmg = h.damageLog.find((d) => d.targetId === 12)!.dealt;
+    expect(primaryDmg / corridorDmg).toBeCloseTo(1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO, 3);
+    expect(secondaryDmg / primaryDmg).toBeCloseTo(NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT, 3);
+    expect(convergePrimary.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.35)).toBe(true);
+    expect(convergeSecondary.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.35)).toBe(true);
     expect(corridorEnemy.statuses.some((s) => s.kind === 'slow')).toBe(false);
   });
 

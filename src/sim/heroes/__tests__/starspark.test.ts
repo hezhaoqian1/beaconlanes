@@ -307,7 +307,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(hits.every((d) => d.sourceKind === 'dot')).toBe(true);
     expect(h.damageLog.some((d) => d.targetId === 11)).toBe(false);
     const totalDealt = hits.reduce((sum, d) => sum + d.dealt, 0);
-    expect(totalDealt).toBeCloseTo(185 + 0.85 * hero.abilityPower, 3);
+    expect(totalDealt).toBeCloseTo(165 + 0.72 * hero.abilityPower, 3);
     expect(state.burnTargets.get(10)?.stacks).toBe(STARSPARK_MAX_BURN_STACKS);
     expect(inTrail.statuses.filter((s) => s.kind === 'burn')).toHaveLength(1);
     expect(inTrail.statuses.filter((s) => s.kind === 'slow')).toHaveLength(1);
