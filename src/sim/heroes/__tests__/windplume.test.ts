@@ -469,7 +469,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
   });
 
   it('E hunter focus scales at Rank 1 (Lv2) & Rank 2 (Lv9) with boss caps and anti-flying/anti-siege flat armor pen', () => {
-    // Rank 1 (Lv2): 4% max HP, boss cap 95, +18 flat armor pen vs flying/siege
+    // Rank 1 (Lv2): 3.5% max HP, boss cap 70, +18 flat armor pen vs flying/siege
     const heroLv2 = makeWindplumeHero(1, { x: 600, y: 1200 }, 2);
     const flyingLv2 = makeEnemy(2, { x: 600, y: 1000 }, {
       flying: true,
@@ -494,7 +494,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const flyingLv2PenComp = harnessLv2.damageRequests.find(
       (r) => r.targetId === flyingLv2.id && r.damageType === 'true',
     );
-    expect(flyingLv2Phys?.amount).toBeCloseTo(40, 4);
+    expect(flyingLv2Phys?.amount).toBeCloseTo(35, 4);
     expect(flyingLv2Phys?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[0]);
     // P1-2: basic-attack body also receives exact +18 flat armor pen compensation against flying targets
     const expectedPenCompLv2 =
@@ -506,7 +506,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
         ?.amount,
     ).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[0]);
 
-    // Rank 2 (Lv9): 6.5% max HP, boss cap 145, +28 flat armor pen vs flying/siege
+    // Rank 2 (Lv9): 5.5% max HP, boss cap 105, +28 flat armor pen vs flying/siege
     const hero = makeWindplumeHero(1, { x: 600, y: 1200 }, 9);
     const flying = makeEnemy(2, { x: 600, y: 1000 }, {
       flying: true,
@@ -537,7 +537,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const flyingReq = harness.damageRequests.find(
       (r) => r.targetId === flying.id && r.damageType === 'physical',
     );
-    expect(flyingReq?.amount).toBeCloseTo(65, 4);
+    expect(flyingReq?.amount).toBeCloseTo(55, 4);
     expect(flyingReq?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
     expect(
       harness.damageRequests.some((r) => r.targetId === flying.id && r.damageType === 'true' && r.amount > 0),
@@ -547,7 +547,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const siegeReq = harness.damageRequests.find(
       (r) => r.targetId === siege.id && r.damageType === 'physical',
     );
-    expect(siegeReq?.amount).toBeCloseTo(65, 4);
+    expect(siegeReq?.amount).toBeCloseTo(55, 4);
     expect(siegeReq?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
     expect(
       harness.damageRequests.some((r) => r.targetId === siege.id && r.damageType === 'true' && r.amount > 0),

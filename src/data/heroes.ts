@@ -652,11 +652,11 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       maxMana: 310,
       hpRegen: 4.6,
       manaRegen: 5.8,
-      attackDamage: 64,
+      attackDamage: 56,
       abilityPower: 0,
       armor: 20,
       magicResist: 20,
-      attackSpeed: 0.98,
+      attackSpeed: 0.97,
       attackRange: 315,
       moveSpeed: 188,
       radius: 17,
@@ -666,18 +666,18 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       maxMana: 25,
       hpRegen: 0.38,
       manaRegen: 0.42,
-      attackDamage: 5.8,
+      attackDamage: 4.5,
       abilityPower: 0,
       armor: 2.6,
       magicResist: 1.8,
-      attackSpeed: 0.022,
+      attackSpeed: 0.018,
     },
     passive: {
       id: 'windplume_passive',
       name: '顺风连弦',
-      summary: '命中叠「风势」（上限 6 层，每层 +6% 攻速 +3% 移速）；移动后普攻刷新层数且每第 4 箭射出穿透「贯风箭」。',
+      summary: '命中叠「风势」（上限 6 层，每层 +4% 攻速 +3% 移速）；移动后普攻刷新层数且每第 4 箭射出穿透「贯风箭」。',
       detail:
-        '普攻或技能命中叠加 1 层「风势」（上限 6 层，每层 +6% 攻速与 +3% 移速，持续 4 秒）。移动后衔接普攻可刷新全部层数时长，且每第 4 支普攻化为直线穿透的「贯风箭」造成额外物理伤害。',
+        '普攻或技能命中叠加 1 层「风势」（上限 6 层，每层 +4% 攻速与 +3% 移速，持续 4 秒）。移动后衔接普攻可刷新全部层数时长，且每第 4 支普攻化为直线穿透的「贯风箭」造成额外物理伤害。',
     },
     skills: {
       Q: {
@@ -735,7 +735,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'self',
         summary: '6 秒内普攻附带目标最大生命值百分比额外物理伤害（对首领有上限），对飞行兵和攻城车获额外护甲穿透。',
         detail:
-          '张弓凝聚猎风印羽，6 秒内每次普攻额外附带目标 4%/6.5% 最大生命值的物理伤害（对首领单次上限 80/125），并针对夜蝠掠空者与破垣攻城车额外获得 +18/+28 固定护甲穿透。',
+          '张弓凝聚猎风印羽，6 秒内每次普攻额外附带目标 3.5%/5.5% 最大生命值的物理伤害（对首领单次上限 70/105），并针对夜蝠掠空者与破垣攻城车额外获得 +18/+28 固定护甲穿透。',
         whenToCast:
           '破垣攻城车、夜蝠掠空者、坚韧精英或首领进入射程，准备持续走 A 打满 6 秒破甲百分比输出时。',
         whenNotToCast:
@@ -743,13 +743,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 2,
         maxRank: 2,
         manaCost: [55, 65],
-        cooldown: [15, 13],
+        cooldown: [16, 14],
         range: 315,
         duration: [6, 6],
         damageType: 'physical',
-        // 目标最大生命值百分比比例（4% / 6.5%）
-        baseValues: [0.04, 0.065],
-        upgradeNote: '2/9 级强化：提高百分比最大生命伤害（4%→6.5%）与对空/攻城车护甲穿透。',
+        // 目标最大生命值百分比比例（3.5% / 5.5%）
+        baseValues: [0.035, 0.055],
+        upgradeNote: '2/9 级强化：提高百分比最大生命伤害（3.5%→5.5%）与对空/攻城车护甲穿透。',
       },
       R: {
         slot: 'R',
@@ -770,8 +770,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         range: 860,
         width: 115,
         damageType: 'physical',
-        baseValues: [250, 410],
-        adRatio: 1.2,
+        baseValues: [230, 370],
+        adRatio: 1.1,
         upgradeNote: '6/12 级强化：大幅提升全路穿透巨箭伤害并缩短冷却；12 级沿途留下 4 秒友军加速顺风带。',
       },
     },

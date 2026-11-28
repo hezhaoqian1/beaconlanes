@@ -18,12 +18,12 @@ import { sanitizeHeroLevel, syncHeroUnitStats } from './leveling';
 
 // ── 被动「顺风连弦」常量 ────────────────────────────────────────────
 export const WINDPLUME_MAX_STACKS = 6;
-export const WINDPLUME_STACK_AS_PER_STACK = 0.06;
+export const WINDPLUME_STACK_AS_PER_STACK = 0.04;
 export const WINDPLUME_STACK_MS_PER_STACK = 0.03;
 export const WINDPLUME_STACK_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_KITE_MOVE_THRESHOLD = 18;
 export const WINDPLUME_PIERCING_SHOT_INTERVAL = 4;
-export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.45;
+export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.35;
 
 // ── Q「疾羽齐射」常量 ───────────────────────────────────────────────
 export const WINDPLUME_Q_SPREAD_ANGLES_RAD: readonly number[] = Object.freeze([
@@ -45,7 +45,7 @@ export const WINDPLUME_W_RANGE_BONUS = 45;
 export const WINDPLUME_W_RANGE_BUFF_TICKS = 2 * SIM_TICK_RATE; // 2.0s
 
 // ── E「猎风印羽」常量 ───────────────────────────────────────────────
-export const WINDPLUME_E_BOSS_DAMAGE_CAPS: readonly number[] = Object.freeze([80, 125]);
+export const WINDPLUME_E_BOSS_DAMAGE_CAPS: readonly number[] = Object.freeze([70, 105]);
 export const WINDPLUME_E_SPECIAL_ARMOR_PEN: readonly number[] = Object.freeze([18, 28]);
 
 // ── R「长风贯岳」常量 ───────────────────────────────────────────────
