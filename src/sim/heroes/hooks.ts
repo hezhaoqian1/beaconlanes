@@ -26,6 +26,15 @@ import {
   type GrantXpResult,
 } from './leveling';
 import {
+  castIronwallSkill,
+  createIronwallRuntimeState,
+  onIronwallDamageTaken,
+  snapshotIronwallRuntime,
+  tickIronwall,
+  type IronwallHudSnapshot,
+  type IronwallRuntimeState,
+} from './ironwall';
+import {
   castWindplumeSkill,
   createWindplumeRuntimeState,
   getWindplumeStatOptions,
@@ -50,15 +59,18 @@ export interface HeroSystem {
     ctx?: Pick<SimContext, 'world' | 'emitEvent'>,
   ): GrantXpResult;
   getWindplumeSnapshot(heroId: EntityId): WindplumeHudSnapshot;
+  getIronwallSnapshot(heroId: EntityId): IronwallHudSnapshot;
   reset(): void;
 }
 
 /**
  * 创建可注入战场模拟器 (SimWorld) 的英雄模块实例。
- * 隔离运行态 Map，兼容 contracts.ts v1.1 的 onHeroDamageDealt / displaceUnit / onHeroKill 生命周期。
+ * 隔离运行态 Map，兼容 contracts.ts v1.1 的 onHeroDamageDealt / onHeroDamageTaken / displaceUnit / onHeroKill 生命周期。
  */
 export function createHeroSystem(): HeroSystem {
   const windplumeStates = new Map<EntityId, WindplumeRuntimeState>();
+  const ironwallStates = new Map<EntityId, IronwallRuntimeState>();
+  const syncedHeroLevels = new Map<EntityId, number>();
   let internalSkillOrProcDepth = 0;
 
   function getOrCreateWindplumeState(heroId: EntityId): WindplumeRuntimeState {
@@ -66,6 +78,15 @@ export function createHeroSystem(): HeroSystem {
     if (!state) {
       state = createWindplumeRuntimeState();
       windplumeStates.set(heroId, state);
+    }
+    return state;
+  }
+
+  function getOrCreateIronwallState(heroId: EntityId): IronwallRuntimeState {
+    let state = ironwallStates.get(heroId);
+    if (!state) {
+      state = createIronwallRuntimeState();
+      ironwallStates.set(heroId, state);
     }
     return state;
   }
@@ -111,6 +132,7 @@ export function createHeroSystem(): HeroSystem {
       hero: UnitState,
       slot: SkillSlot,
       targetPos?: Vec2,
+      _targetId?: EntityId,
     ): boolean {
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
@@ -122,13 +144,38 @@ export function createHeroSystem(): HeroSystem {
           internalSkillOrProcDepth -= 1;
         }
       }
+      if (hero.heroId === 'ironwall') {
+        const state = getOrCreateIronwallState(hero.id);
+        const { cdr, armorPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          return castIronwallSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
       return false;
     },
 
     onHeroTick(ctx: SimContext, hero: UnitState): void {
+      if (isCanonicalHeroId(hero.heroId)) {
+        const curLevel = sanitizeHeroLevel(hero.level);
+        if (syncedHeroLevels.get(hero.id) !== curLevel) {
+          syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
+          syncedHeroLevels.set(hero.id, curLevel);
+        }
+      }
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
         tickWindplume(ctx, hero, state);
+      } else if (hero.heroId === 'ironwall') {
+        const state = getOrCreateIronwallState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          tickIronwall(ctx, hero, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
       }
     },
 
@@ -149,6 +196,27 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           onWindplumeBasicAttack(ctx, hero, target, state, armorPen);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
+    },
+
+    onHeroDamageTaken(
+      ctx: SimContext,
+      hero: UnitState,
+      source: UnitState | undefined,
+      amount: number,
+    ): void {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return;
+      }
+      if (hero.heroId === 'ironwall') {
+        const state = getOrCreateIronwallState(hero.id);
+        const { armorPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          onIronwallDamageTaken(ctx, hero, source, amount, state, armorPen);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -240,8 +308,14 @@ export function createHeroSystem(): HeroSystem {
       return snapshotWindplumeRuntime(windplumeStates.get(heroId));
     },
 
+    getIronwallSnapshot(heroId) {
+      return snapshotIronwallRuntime(ironwallStates.get(heroId));
+    },
+
     reset() {
       windplumeStates.clear();
+      ironwallStates.clear();
+      syncedHeroLevels.clear();
       internalSkillOrProcDepth = 0;
     },
   };

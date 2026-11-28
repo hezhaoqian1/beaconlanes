@@ -55,8 +55,6 @@ export const WINDPLUME_R_TAILWIND_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_R_TAILWIND_HASTE = 0.25;
 
 interface ActiveCyclone {
-  pos: Vec2;
-  radius: number;
   remainingTicks: number;
 }
 
@@ -289,6 +287,28 @@ function commitSkillCostAndCooldown(
 function isUnitAlive(ctx: SimContext, unit: UnitState): boolean {
   const live = ctx.getUnit(unit.id) ?? unit;
   return live.alive && live.hp > 0;
+}
+
+function displaceUnitSafe(ctx: SimContext, unit: UnitState, delta: Vec2): void {
+  if (ctx.displaceUnit) {
+    ctx.displaceUnit(unit.id, delta);
+    return;
+  }
+  const live = ctx.getUnit(unit.id) ?? unit;
+  if (!live.alive || live.hp <= 0 || live.kind === 'tower' || live.kind === 'beacon') {
+    return;
+  }
+  const dx = Number.isFinite(delta.x) ? delta.x : 0;
+  const dy = Number.isFinite(delta.y) ? delta.y : 0;
+  const radius = Number.isFinite(live.radius) && live.radius > 0 ? live.radius : 0;
+  const minX = Math.min(radius, ctx.world.mapWidth / 2);
+  const maxX = Math.max(minX, ctx.world.mapWidth - radius);
+  const minY = Math.min(radius, ctx.world.mapHeight / 2);
+  const maxY = Math.max(minY, ctx.world.mapHeight - radius);
+  live.pos = {
+    x: Math.min(maxX, Math.max(minX, live.pos.x + dx)),
+    y: Math.min(maxY, Math.max(minY, live.pos.y + dy)),
+  };
 }
 
 function getLiveEnemies(ctx: SimContext, heroTeam: UnitState['team']): UnitState[] {
@@ -664,11 +684,12 @@ export function castWindplumeSkill(
       commitSkillCostAndCooldown(ctx, hero, 'W', manaCost, baseCd, cdr, targetPos);
 
       const origin: Vec2 = { x: hero.pos.x, y: hero.pos.y };
-      ctx.displaceUnit(hero.id, {
+      displaceUnitSafe(ctx, hero, {
         x: aimDir.x * WINDPLUME_W_DASH_DISTANCE,
         y: aimDir.y * WINDPLUME_W_DASH_DISTANCE,
       });
-      const dashTarget: Vec2 = { x: hero.pos.x, y: hero.pos.y };
+      const updatedHero = ctx.getUnit(hero.id) ?? hero;
+      const dashTarget: Vec2 = { x: updatedHero.pos.x, y: updatedHero.pos.y };
       const actualDashDist = Math.hypot(dashTarget.x - origin.x, dashTarget.y - origin.y);
       state.lastPos = { x: dashTarget.x, y: dashTarget.y };
       state.movedSinceLastAttack += actualDashDist;
@@ -693,8 +714,6 @@ export function castWindplumeSkill(
       });
 
       state.cyclones.push({
-        pos: origin,
-        radius: cycloneRadius,
         remainingTicks: cycloneTicks,
       });
 
@@ -729,7 +748,7 @@ export function castWindplumeSkill(
             pushLen > 1e-4
               ? { x: pushDx / pushLen, y: pushDy / pushLen }
               : { x: -aimDir.x, y: -aimDir.y };
-          ctx.displaceUnit(enemy.id, {
+          displaceUnitSafe(ctx, enemy, {
             x: pushDir.x * WINDPLUME_W_KNOCKBACK_DISTANCE,
             y: pushDir.y * WINDPLUME_W_KNOCKBACK_DISTANCE,
           });
