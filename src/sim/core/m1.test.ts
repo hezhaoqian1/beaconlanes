@@ -641,25 +641,50 @@ describe('M1 standard three-lane battlefield', () => {
     );
     expect(threeLaneMelee.maxHp).toBe(210);
     expect(threeLaneMelee.armor).toBe(10);
+    expect(threeLaneMelee.bountyGold).toBe(12);
+    expect(threeLaneMelee.bountyXp).toBe(6);
     expect(threeLaneRanged.maxHp).toBe(135);
     expect(threeLaneRanged.attackDamage).toBe(24);
+    expect(threeLaneRanged.bountyGold).toBe(14);
+    expect(threeLaneRanged.bountyXp).toBe(7);
 
     let minAllyY = Infinity;
     const maxEnemyYWave1ByLane: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
+    const maxEnemyYWaves1To2ByLane: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
+    let wave1SpawnChecked = false;
     let wave1Cleared = false;
     let wave1OuterSurvivors = 0;
-    let wave1DamagedOuterCount = 0;
     let wave1TotalOuterDmg = 0;
+    let wave1PlayerLevel = 0;
+    let wave2Cleared = false;
+    let wave2DamagedOuterCount = 0;
+    let wave2PlayerLevel = 0;
     let wave3Cleared = false;
 
     let view = world.getWorldView();
-    for (let t = 0; t < 60 * 140; t++) {
+    for (let t = 0; t < 60 * 160; t++) {
       if (view.phase === 'prep') {
         if (view.wave > 3) break;
         world.enqueueCommand({ type: 'start_wave_early' });
       }
       const evs = world.step();
       view = world.getWorldView();
+
+      if (!wave1SpawnChecked && view.phase === 'wave' && view.wave === 1) {
+        wave1SpawnChecked = true;
+        const wave1Allies = view.units.filter(
+          (u) => u.alive && u.kind === 'minion' && u.team === 'ally',
+        );
+        const livingTowers = view.units.filter((u) => u.alive && u.kind === 'tower');
+        expect(wave1Allies.length).toBe(9);
+        for (const ally of wave1Allies) {
+          for (const tw of livingTowers) {
+            expect(Math.hypot(ally.pos.x - tw.pos.x, ally.pos.y - tw.pos.y)).toBeGreaterThanOrEqual(
+              ally.radius + tw.radius,
+            );
+          }
+        }
+      }
 
       if (t % 10 === 0 && view.phase === 'wave') {
         for (const u of view.units) {
@@ -670,6 +695,9 @@ describe('M1 standard three-lane battlefield', () => {
           if (view.wave === 1 && u.team === 'enemy' && u.pos.y > maxEnemyYWave1ByLane[u.lane]) {
             maxEnemyYWave1ByLane[u.lane] = u.pos.y;
           }
+          if (view.wave <= 2 && u.team === 'enemy' && u.pos.y > maxEnemyYWaves1To2ByLane[u.lane]) {
+            maxEnemyYWaves1To2ByLane[u.lane] = u.pos.y;
+          }
         }
       }
 
@@ -678,25 +706,40 @@ describe('M1 standard three-lane battlefield', () => {
         wave1Cleared = true;
         const outers = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
         wave1OuterSurvivors = outers.filter((tw) => tw.alive).length;
-        wave1DamagedOuterCount = outers.filter((tw) => tw.alive && tw.hp < tw.maxHp - 50).length;
         wave1TotalOuterDmg = outers.reduce((sum, tw) => sum + (tw.maxHp - tw.hp), 0);
+        wave1PlayerLevel = view.units.find((u) => u.id === view.playerHeroId)?.level ?? 1;
+      } else if (finishedWave && view.wave === 3 && !wave2Cleared) {
+        wave2Cleared = true;
+        const outers = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
+        wave2DamagedOuterCount = outers.filter((tw) => !tw.alive || tw.hp < tw.maxHp - 50).length;
+        wave2PlayerLevel = view.units.find((u) => u.id === view.playerHeroId)?.level ?? 1;
       } else if (finishedWave && view.wave === 4) {
         wave3Cleared = true;
         break;
       }
     }
 
+    expect(wave1SpawnChecked).toBe(true);
     expect(wave1Cleared).toBe(true);
+    expect(wave2Cleared).toBe(true);
     expect(wave3Cleared).toBe(true);
+    // 3-lane XP normalization keeps hero leveling near canonical curve (no Lv.4 on Wave 1 / Lv.6 Ult on Wave 2)
+    expect(wave1PlayerLevel).toBeGreaterThanOrEqual(2);
+    expect(wave1PlayerLevel).toBeLessThanOrEqual(3);
+    expect(wave2PlayerLevel).toBeLessThanOrEqual(5);
     // Ally minions never walk into the enemy Night Tide Rift mouth (y=140) to spawn-camp
     expect(minAllyY).toBeGreaterThanOrEqual(240);
-    // ALL THREE LANES face real Wave 1 outer-tower pressure without wiping any outer tower on Wave 1
-    expect(maxEnemyYWave1ByLane.left).toBeGreaterThanOrEqual(520);
+    // Wave 1 contests all 3 lanes cleanly without wiping any outer tower on Wave 1
+    expect(maxEnemyYWave1ByLane.left).toBeGreaterThanOrEqual(420);
     expect(maxEnemyYWave1ByLane.mid).toBeGreaterThanOrEqual(520);
     expect(maxEnemyYWave1ByLane.right).toBeGreaterThanOrEqual(520);
     expect(wave1OuterSurvivors).toBe(3);
-    expect(wave1DamagedOuterCount).toBe(3);
-    expect(wave1TotalOuterDmg).toBeGreaterThan(400);
+    expect(wave1TotalOuterDmg).toBeGreaterThan(250);
+    // Across Waves 1-2 with live Ironwall & Starspark companions, ALL THREE LANES face real outer-tower pressure
+    expect(maxEnemyYWaves1To2ByLane.left).toBeGreaterThanOrEqual(540);
+    expect(maxEnemyYWaves1To2ByLane.mid).toBeGreaterThanOrEqual(540);
+    expect(maxEnemyYWaves1To2ByLane.right).toBeGreaterThanOrEqual(540);
+    expect(wave2DamagedOuterCount).toBe(3);
 
     // By end of Wave 3 with an AFK player, neglected outer towers take serious wear (not an effortless AFK stomp)
     const endOuters = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');

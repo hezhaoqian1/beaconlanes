@@ -317,6 +317,10 @@ export function createMinion(
   const moveSpeed = def.moveSpeed * DATA_ENEMY_SPEED_SCALE * (affixDef?.speedMultiplier ?? 1);
   const accentColor = parseHexColor(affixDef?.color ?? def.primaryColor);
   const name = affixDef ? `${def.name}·${affixDef.name}` : def.name;
+  // In 3-lane mode all 3 lanes feed global kill XP & gold to the squad; normalize per-minion
+  // rewards so hero leveling hits canonical milestones (Lv.2 W1 -> Lv.4 W3 -> Lv.6 W5 Boss).
+  const bountyGold = isThreeLane ? Math.max(1, Math.round(def.goldReward * 0.85)) : def.goldReward;
+  const bountyXp = isThreeLane ? Math.max(1, Math.round(def.xpReward / 3)) : def.xpReward;
 
   return {
     id,
@@ -348,8 +352,8 @@ export function createMinion(
     minionArchetype: archetype,
     ...(archetype === 'elite' && eliteAffix !== undefined ? { eliteAffix } : {}),
     waypointIndex: initialWaypointIndex,
-    bountyGold: def.goldReward,
-    bountyXp: def.xpReward,
+    bountyGold,
+    bountyXp,
   };
 }
 
@@ -392,8 +396,8 @@ export function createSplitlingMinion(
     name: '夜潮分裂体',
     minionArchetype: 'melee',
     waypointIndex,
-    bountyGold: 8,
-    bountyXp: 10,
+    bountyGold: 7,
+    bountyXp: 4,
   };
 }
 

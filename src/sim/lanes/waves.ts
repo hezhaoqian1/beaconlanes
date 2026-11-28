@@ -58,8 +58,8 @@ export function createStandardWavePlan(
     const lightEntries: MinionSpawnEntry[] = [];
 
     // Core infantry pressure scaled smoothly across waves 1..20 so ALL 3 lanes create early pressure
-    // while strictly preserving asymmetric tiering (primary > secondary > light).
-    const baseMelee = clampedWave <= 3 ? 3 : clampedWave <= 10 ? 4 : 5;
+    // even against two live-kit companion heroes, while preserving asymmetric tiering (primary > secondary > light).
+    const baseMelee = clampedWave <= 10 ? 4 : 5;
     const baseRanged = clampedWave <= 12 ? 2 : 3;
 
     primaryEntries.push({ archetype: 'melee', count: baseMelee + 1 });
@@ -69,13 +69,16 @@ export function createStandardWavePlan(
     secondaryEntries.push({ archetype: 'ranged', count: baseRanged });
 
     lightEntries.push({ archetype: 'melee', count: 3 });
-    lightEntries.push({ archetype: 'ranged', count: clampedWave >= 3 && isFinal ? 2 : 1 });
+    lightEntries.push({ archetype: 'ranged', count: 2 });
 
-    // Wave 2+: Shield bearers anchor the frontline on primary lane (and secondary lane: final squad Waves 2-5, first squad Wave 6+)
+    // Wave 2+: Shield bearers anchor the frontline on primary lane (secondary from Wave 2+, light final squad from Wave 4+)
     if (clampedWave >= 2) {
       primaryEntries.push({ archetype: 'shield', count: clampedWave >= 10 ? 2 : 1 });
       if (clampedWave >= 6 ? isFirst : isFinal) {
         secondaryEntries.push({ archetype: 'shield', count: 1 });
+      }
+      if (clampedWave >= 4 && isFinal) {
+        lightEntries.push({ archetype: 'shield', count: 1 });
       }
     }
 

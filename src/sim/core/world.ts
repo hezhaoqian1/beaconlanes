@@ -77,7 +77,7 @@ const STANDARD_PREP_DURATION_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (M1 15s pr
 const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks (M0)
 const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 17 * SIM_TICK_RATE; // 1020 ticks (3-lane balanced tempo)
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
-const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = Math.round(10.5 * SIM_TICK_RATE); // 630 ticks
+const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = 10 * SIM_TICK_RATE; // 600 ticks
 const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
 const STANDARD_STARTING_GOLD = 500;
@@ -101,9 +101,9 @@ const ALLY_VANGUARD_HOLD_Y = 400;
 const ALLY_VANGUARD_RETREAT_Y = 320;
 const ALLY_RIFT_EXCLUSION_Y = 250;
 const STANDARD_WAVE1_VANGUARD_SPAWNS: Readonly<Record<LaneId, Readonly<Vec2>>> = Object.freeze({
-  left: Object.freeze({ x: 196, y: 840 }),
-  mid: Object.freeze({ x: 600, y: 840 }),
-  right: Object.freeze({ x: 1004, y: 840 }),
+  left: Object.freeze({ x: 198, y: 950 }),
+  mid: Object.freeze({ x: 600, y: 950 }),
+  right: Object.freeze({ x: 1002, y: 950 }),
 });
 const ASSIST_WINDOW_TICKS = 5 * SIM_TICK_RATE; // 300 ticks
 const ZONE_DPS_INTERVAL_TICKS = 15;
@@ -1561,7 +1561,7 @@ export class SimWorld {
   private getWaveScale(): number {
     return this.mode === 'm0_single_lane'
       ? 1 + (this.wave - 1) * 0.15
-      : 1 + (this.wave - 1) * 0.14;
+      : 1.22 + (this.wave - 1) * 0.11;
   }
 
   private detonateBomber(bomber: UnitState): void {
