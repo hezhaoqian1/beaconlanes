@@ -1,5 +1,6 @@
 import { parseHexColor } from '../../data/contractsAdapter.ts';
 import { getEliteAffixDefinition, getMinionDefinition } from '../../data/enemies.ts';
+import type { BossDefinition } from '../../data/types.ts';
 import {
   CANONICAL_HERO_XP_TO_NEXT,
   type EliteAffix,
@@ -435,6 +436,48 @@ export function createSplitlingMinion(
     waypointIndex,
     bountyGold: 7,
     bountyXp: 4,
+  };
+}
+
+export function createBoss(
+  id: EntityId,
+  def: BossDefinition,
+  lane: LaneId,
+  pos: Vec2,
+): UnitState {
+  const waypoints = getLaneWaypointsForTeam(lane, 'enemy');
+  const waypointIndex = findInitialWaypointIndex(pos, waypoints);
+  return {
+    id,
+    kind: 'boss',
+    team: 'enemy',
+    lane,
+    pos: { x: pos.x, y: pos.y },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: def.radius,
+    hp: def.maxHp,
+    maxHp: def.maxHp,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: def.attackDamage,
+    abilityPower: 0,
+    armor: def.armor,
+    magicResist: def.magicResist,
+    attackSpeed: def.attackSpeed,
+    attackRange: def.attackRange,
+    moveSpeed: def.moveSpeed * DATA_ENEMY_SPEED_SCALE,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: parseHexColor(def.primaryColor),
+    name: def.name,
+    bossId: def.id,
+    waypointIndex,
+    bountyGold: def.goldReward,
+    bountyXp: def.xpReward,
   };
 }
 

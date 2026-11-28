@@ -43,8 +43,10 @@ import {
   MAP_WIDTH,
   STANDARD_TOWER_PLACEMENTS,
 } from '../lanes/map.ts';
+import { getBossForWave } from '../../data/enemies.ts';
 import {
   createBeacon,
+  createBoss,
   createHeroFromDefinition,
   createMinion,
   createSplitlingMinion,
@@ -52,6 +54,12 @@ import {
   createTower,
 } from '../lanes/units.ts';
 import { createStandardWavePlan, type WavePlan } from '../lanes/waves.ts';
+import {
+  createBossRuntimeState,
+  tickSingleBoss,
+  type BossHostContext,
+  type BossRuntimeState,
+} from './bosses.ts';
 import {
   applyShieldAndHpDamage,
   calculateMitigatedDamage,
@@ -303,6 +311,8 @@ export class SimWorld {
   private readonly healerCooldownTicks = new Map<EntityId, number>();
   private readonly detonatedBomberIds = new Set<EntityId>();
   private readonly companionHookControlledTick = new Map<EntityId, Tick>();
+  private readonly bossStates = new Map<EntityId, BossRuntimeState>();
+  private readonly bossHost: BossHostContext;
 
   private readonly economy: EconomyState = {
     gold: STARTING_GOLD,
@@ -422,6 +432,61 @@ export class SimWorld {
       getUnit: (id) => this.unitById.get(id),
       getUnitsInRadius: (pos, radius, team) => this.getUnitsInRadius(pos, radius, team),
       addGold: (delta, reason) => this.addGold(delta, reason),
+    };
+
+    this.bossHost = {
+      get tick(): Tick {
+        return self.tick;
+      },
+      rng: this.rng,
+      get units(): readonly UnitState[] {
+        return self.units;
+      },
+      laneWaypoints: LANE_WAYPOINTS,
+      getUnit: (id) => this.unitById.get(id),
+      getHostileUnitsInRadius: (pos, radius, team) =>
+        this.getHostileUnitsInRadius(pos, radius, team),
+      applyDamage: (req) => this.applyDamage(req),
+      applyStatus: (targetId, effect) => this.applyStatus(targetId, effect),
+      displaceUnit: (unitId, delta) => this.displaceUnit(unitId, delta),
+      spawnZone: (spec) => this.spawnZone(spec),
+      spawnBossProjectile: (boss, target, speed, color) => {
+        const dx = target.pos.x - boss.pos.x;
+        const dy = target.pos.y - boss.pos.y;
+        const d = Math.hypot(dx, dy);
+        this.spawnProjectile({
+          team: 'enemy',
+          sourceId: boss.id,
+          targetId: target.id,
+          pos: cloneVec2(boss.pos),
+          vel: {
+            x: d > 1e-6 ? (dx / d) * speed : 0,
+            y: d > 1e-6 ? (dy / d) * speed : speed,
+          },
+          speed,
+          radius: 8,
+          damage: boss.attackDamage,
+          damageType: 'magic',
+          ttlTicks: 90,
+          color,
+          sourceKind: 'basic_attack',
+        });
+      },
+      spawnLaneMinion: (lane, archetype, pos, affix) => {
+        const clamped = clampToPlayableBounds(pos, 16, this.mode);
+        const m = createMinion(
+          this.allocateId(),
+          'enemy',
+          lane,
+          archetype,
+          clamped,
+          this.getWaveScale(),
+          affix,
+          this.mode,
+        );
+        this.addUnit(m);
+      },
+      clampPos: (pos, radius) => clampToPlayableBounds(pos, radius, this.mode),
     };
 
     // 1. Spawn Beacon
@@ -572,6 +637,7 @@ export class SimWorld {
     this.updateDefaultCompanionAI();
     this.updateHeroes();
     this.updateMinions();
+    this.updateBosses();
     this.applyGroundUnitSeparation();
     this.updateTowers();
 
@@ -939,6 +1005,14 @@ export class SimWorld {
       return 0;
     }
 
+    // Eclipse Sovereign Crown Shatter vulnerability (+25% incoming damage for 2s)
+    if (target.kind === 'boss') {
+      const bState = this.bossStates.get(target.id);
+      if (bState && this.tick < bState.vulnerableUntilTick) {
+        incomingAmount *= 1.25;
+      }
+    }
+
     const mitigated = calculateMitigatedDamage(
       incomingAmount,
       req.damageType,
@@ -1033,6 +1107,20 @@ export class SimWorld {
     victim.shield = 0;
 
     if (victim.team === 'enemy') {
+      // Cancel active un-detonated windup telegraph zones if a boss is slain mid-cast
+      if (victim.kind === 'boss') {
+        const bState = this.bossStates.get(victim.id);
+        if (bState) {
+          bState.pendingTelegraphs.length = 0;
+        }
+        for (let z = 0; z < this.zones.length; z++) {
+          const zn = this.zones[z];
+          if (zn.sourceId === victim.id && !zn.dps && !zn.slowMagnitude) {
+            zn.remainingTicks = 0;
+          }
+        }
+      }
+
       // Bomber death detonation (suppressed by silence or if already detonated via melee attack)
       if (
         victim.minionArchetype === 'bomber' &&
@@ -1734,7 +1822,7 @@ export class SimWorld {
       return base;
     }
     const lateW = w - 6;
-    return base + lateW * 0.05 + lateW * lateW * 0.0052;
+    return base + lateW * 0.04 + lateW * lateW * 0.0036;
   }
 
   private detonateBomber(bomber: UnitState): void {
@@ -1909,6 +1997,23 @@ export class SimWorld {
               this.healerCooldownTicks.set(unit.id, Math.round(HEALER_INTERVAL_TICKS * 0.5));
             }
           }
+        }
+      }
+
+      // Milestone waves (5 / 10 / 15 / 20): spawn the canonical Night-Tide Boss on the primary lane on squad 0
+      if (squadIndex === 0) {
+        const bossDef = getBossForWave(this.wave);
+        if (bossDef) {
+          const bossLane = this.currentWavePlan.primaryLane;
+          const riftBase = ENEMY_LANE_SPAWNS[bossLane];
+          const bossPos = clampToPlayableBounds(
+            { x: riftBase.x, y: riftBase.y + 18 },
+            bossDef.radius,
+            this.mode,
+          );
+          const boss = createBoss(this.allocateId(), bossDef, bossLane, bossPos);
+          this.addUnit(boss);
+          this.bossStates.set(boss.id, createBossRuntimeState(bossDef.id));
         }
       }
       return;
@@ -3269,6 +3374,10 @@ export class SimWorld {
 
     for (let i = 0; i < this.zones.length; i++) {
       const zone = this.zones[i];
+      if (zone.remainingTicks <= 0) {
+        this.zoneCreatedTick.delete(zone.id);
+        continue;
+      }
       if (this.zoneCreatedTick.get(zone.id) === this.tick) {
         remaining.push(zone);
         continue;
@@ -3463,15 +3572,36 @@ export class SimWorld {
     this.hooks?.onWavePhaseChange?.(this.ctx, 'prep', this.wave);
   }
 
+  private updateBosses(): void {
+    if (this.bossStates.size === 0) {
+      return;
+    }
+    const bossCount = this.units.length;
+    for (let i = 0; i < bossCount; i++) {
+      const unit = this.units[i];
+      if (!unit.alive || unit.kind !== 'boss') {
+        continue;
+      }
+      const state = this.bossStates.get(unit.id);
+      if (!state) {
+        continue;
+      }
+      tickSingleBoss(unit, state, this.bossHost);
+    }
+  }
+
   private cleanupDeadMinions(): void {
     let write = 0;
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i];
-      if (!unit.alive && unit.kind === 'minion') {
+      if (!unit.alive && (unit.kind === 'minion' || unit.kind === 'boss')) {
         this.unitById.delete(unit.id);
         this.heroDamageCredit.delete(unit.id);
         this.healerCooldownTicks.delete(unit.id);
         this.detonatedBomberIds.delete(unit.id);
+        if (unit.kind === 'boss') {
+          this.bossStates.delete(unit.id);
+        }
         continue;
       }
       this.units[write++] = unit;
