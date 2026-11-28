@@ -209,14 +209,37 @@ describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => 
     }
 
     const tauntedIds = new Set(tauntedEnemies.map((u) => u.id));
+    // Track projectiles already in flight toward the tower BEFORE E was cast;
+    // taunting stops all NEW attacks on the tower without deleting arrows already mid-air.
+    const preTauntTowerProjIds = new Set(
+      viewAfterE.projectiles
+        .filter((p) => p.targetId === tower.id && tauntedIds.has(p.sourceId))
+        .map((p) => p.id),
+    );
     let tauntedHitsOnIronwall = 0;
-    let tauntedHitsOnTowerWhileTaunted = 0;
+    let newTowerProjectilesWhileTaunted = 0;
+    let tauntedMeleeHitsOnTowerWhileTaunted = 0;
 
-    // Step full 2.0s taunt window: taunted melee minions must peel off the tower and strike Ironwall,
-    // dealing ZERO hits to the tower while taunted
+    // Step full 2.0s taunt window: taunted enemies must peel off the tower and strike Ironwall,
+    // launching ZERO new melee or ranged attacks at the tower while taunted.
     for (let i = 0; i < 2 * SIM_TICK_RATE; i += 1) {
       const evs = world.step();
       const curView = world.getWorldView();
+      for (const proj of curView.projectiles) {
+        if (
+          proj.targetId === tower.id &&
+          tauntedIds.has(proj.sourceId) &&
+          !preTauntTowerProjIds.has(proj.id)
+        ) {
+          const srcUnit = curView.units.find((u) => u.id === proj.sourceId);
+          const stillTaunted = srcUnit?.statuses.some(
+            (s) => s.kind === 'taunt' && s.sourceId === heroId && s.remainingTicks > 0,
+          );
+          if (stillTaunted) {
+            newTowerProjectilesWhileTaunted += 1;
+          }
+        }
+      }
       for (const ev of evs) {
         if (ev.type === 'damage' && tauntedIds.has(ev.sourceId)) {
           const srcUnit = curView.units.find((u) => u.id === ev.sourceId);
@@ -225,15 +248,20 @@ describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => 
           );
           if (ev.targetId === heroId) {
             tauntedHitsOnIronwall += 1;
-          } else if (ev.targetId === tower.id && stillTaunted) {
-            tauntedHitsOnTowerWhileTaunted += 1;
+          } else if (
+            ev.targetId === tower.id &&
+            stillTaunted &&
+            srcUnit?.minionArchetype === 'melee'
+          ) {
+            tauntedMeleeHitsOnTowerWhileTaunted += 1;
           }
         }
       }
     }
 
     expect(tauntedHitsOnIronwall).toBeGreaterThanOrEqual(1);
-    expect(tauntedHitsOnTowerWhileTaunted).toBe(0);
+    expect(tauntedMeleeHitsOnTowerWhileTaunted).toBe(0);
+    expect(newTowerProjectilesWhileTaunted).toBe(0);
     expect(heroSystem.getIronwallSnapshot(heroId).rockStacks).toBeGreaterThanOrEqual(1);
 
     // Deterministic replay parity
