@@ -8,6 +8,7 @@ import type {
   EntityId,
   HeroModuleHooks,
   ItemId,
+  SimCommand,
   SimContext,
   SkillSlot,
   UnitState,
@@ -18,6 +19,7 @@ import {
   computeHeroStats,
   type ComputeHeroStatsOptions,
 } from '../items/stats';
+import { decideCompanionCommands } from './companionAi';
 import {
   grantHeroXp,
   isCanonicalHeroId,
@@ -157,7 +159,7 @@ export function createHeroSystem(): HeroSystem {
       return false;
     },
 
-    onHeroTick(ctx: SimContext, hero: UnitState): void {
+    onHeroTick(ctx: SimContext, hero: UnitState): SimCommand[] | void {
       if (isCanonicalHeroId(hero.heroId)) {
         const curLevel = sanitizeHeroLevel(hero.level);
         if (syncedHeroLevels.get(hero.id) !== curLevel) {
@@ -177,6 +179,10 @@ export function createHeroSystem(): HeroSystem {
           internalSkillOrProcDepth -= 1;
         }
       }
+      if (!hero.isPlayer && hero.alive) {
+        return decideCompanionCommands(ctx, hero);
+      }
+      return undefined;
     },
 
     onHeroDamageDealt(
@@ -231,6 +237,7 @@ export function createHeroSystem(): HeroSystem {
       // re-sync full milestone skillRanks & derived hero stats without double-granting XP.
       if (isCanonicalHeroId(hero.heroId)) {
         syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
+        syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
       }
     },
 
@@ -301,7 +308,11 @@ export function createHeroSystem(): HeroSystem {
     },
 
     grantXp(hero, xpAmount, ctx) {
-      return grantHeroXp(hero, xpAmount, ctx, getRuntimeStatOptions(hero));
+      const result = grantHeroXp(hero, xpAmount, ctx, getRuntimeStatOptions(hero));
+      if (isCanonicalHeroId(hero.heroId)) {
+        syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
+      }
+      return result;
     },
 
     getWindplumeSnapshot(heroId) {
