@@ -20,12 +20,12 @@ export const STARSPARK_ACCENT_COLOR = 0xfef08a;
 // ── 被动「余烬星链」常量 ────────────────────────────────────────────
 export const STARSPARK_MAX_BURN_STACKS = 3;
 export const STARSPARK_BURN_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
-export const STARSPARK_BURN_DPS_PER_STACK_BASE = 10;
-export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.1;
+export const STARSPARK_BURN_DPS_PER_STACK_BASE = 7;
+export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.08;
 export const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
-export const STARSPARK_CHAIN_BASE_DAMAGE = 55;
-export const STARSPARK_CHAIN_LEVEL_DAMAGE = 9;
-export const STARSPARK_CHAIN_AP_RATIO = 0.5;
+export const STARSPARK_CHAIN_BASE_DAMAGE = 44;
+export const STARSPARK_CHAIN_LEVEL_DAMAGE = 7;
+export const STARSPARK_CHAIN_AP_RATIO = 0.45;
 export const STARSPARK_CHAIN_VFX_TICKS = 20;
 export const STARSPARK_MAX_CHAIN_DEPTH = 6;
 
@@ -40,10 +40,10 @@ export const STARSPARK_Q_VFX_TICKS = 18;
 export const STARSPARK_W_RANGE = 400;
 export const STARSPARK_W_HALF_WIDTH = 60; // width 120 / 2
 export const STARSPARK_W_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
-export const STARSPARK_W_PULSE_INTERVAL_TICKS = 30; // 0.5s 跳一次（共 8 跳）
-export const STARSPARK_W_TOTAL_PULSES = 8;
+export const STARSPARK_W_PULSE_INTERVAL_TICKS = 30; // 0.5s 跳一次（t=0,30,...,240 共 9 跳覆盖全 4.0s）
+export const STARSPARK_W_TOTAL_PULSES = 9;
 export const STARSPARK_W_SLOW_MAGNITUDE = 0.25;
-export const STARSPARK_W_SLOW_TICKS = 36; // 0.6s 连续刷新
+export const STARSPARK_W_SLOW_TICKS = 36; // 0.6s 原地刷新不堆叠
 
 // ── E「聚星折跃」常量 ───────────────────────────────────────────────
 export const STARSPARK_E_RANGE = 360;
@@ -125,6 +125,7 @@ export interface StarsparkCrater {
 
 export interface StarsparkRuntimeState {
   burnTargets: Map<EntityId, StarsparkBurnEntry>;
+  wSlowStatusByTarget: Map<EntityId, string>;
   pendingOrbs: StarsparkPendingOrb[];
   trails: StarsparkTrail[];
   pendingMeteors: StarsparkPendingMeteor[];
@@ -152,6 +153,7 @@ export interface StarsparkHudSnapshot {
 export function createStarsparkRuntimeState(): StarsparkRuntimeState {
   return {
     burnTargets: new Map(),
+    wSlowStatusByTarget: new Map(),
     pendingOrbs: [],
     trails: [],
     pendingMeteors: [],
@@ -585,12 +587,30 @@ function pulseScorchedTrail(
     if (dist > STARSPARK_W_HALF_WIDTH + enemy.radius) {
       continue;
     }
-    ctx.applyStatus(enemy.id, {
-      kind: 'slow',
-      sourceId: hero.id,
-      remainingTicks: STARSPARK_W_SLOW_TICKS,
-      magnitude: STARSPARK_W_SLOW_MAGNITUDE,
-    });
+    // 原地刷新 W 焦土减速状态，避免 36-tick 窗口每 30 tick 叠出多条 slow
+    const prevSlowId = state.wSlowStatusByTarget.get(enemy.id);
+    const existingSlow = prevSlowId
+      ? enemy.statuses.find((s) => s.id === prevSlowId && s.kind === 'slow' && s.remainingTicks > 0)
+      : undefined;
+    if (existingSlow) {
+      existingSlow.remainingTicks = Math.max(existingSlow.remainingTicks, STARSPARK_W_SLOW_TICKS);
+      existingSlow.magnitude = Math.max(existingSlow.magnitude, STARSPARK_W_SLOW_MAGNITUDE);
+    } else {
+      const prevLen = enemy.statuses.length;
+      ctx.applyStatus(enemy.id, {
+        kind: 'slow',
+        sourceId: hero.id,
+        remainingTicks: STARSPARK_W_SLOW_TICKS,
+        magnitude: STARSPARK_W_SLOW_MAGNITUDE,
+      });
+      for (let k = enemy.statuses.length - 1; k >= prevLen; k -= 1) {
+        const added = enemy.statuses[k];
+        if (added && added.kind === 'slow' && added.sourceId === hero.id) {
+          state.wSlowStatusByTarget.set(enemy.id, added.id);
+          break;
+        }
+      }
+    }
     applyStarBurnStacks(
       ctx,
       hero.id,
@@ -608,8 +628,7 @@ function pulseScorchedTrail(
       amount: trail.damagePerPulse,
       damageType: 'magic',
       magicPen: trail.magicPen,
-      sourceKind: 'skill',
-      originPos: midPos,
+      sourceKind: 'dot',
     });
     if (!enemy.alive) {
       triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
@@ -845,8 +864,7 @@ export function tickStarspark(
           amount: crater.damagePerPulse,
           damageType: 'magic',
           magicPen: crater.magicPen,
-          sourceKind: 'skill',
-          originPos: crater.pos,
+          sourceKind: 'dot',
         });
         if (!enemy.alive) {
           triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);

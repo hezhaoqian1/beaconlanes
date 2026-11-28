@@ -4,5 +4,6 @@ export * from './ironwall';
 export * from './tidebreaker';
 export * from './nightswallow';
 export * from './starspark';
+export * from './lanternkeeper';
 export * from './companionAi';
 export * from './hooks';

@@ -44,7 +44,7 @@ export const TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS = SIM_TICK_RATE; // 1.0s
 
 export const TIDEBREAKER_R_RANGE = 620;
 export const TIDEBREAKER_R_HALF_WIDTH = 82.5; // width 165 / 2
-export const TIDEBREAKER_R_MAX_MISSING_BONUS = 0.45;
+export const TIDEBREAKER_R_MAX_MISSING_BONUS = 0.35; // 与被动相加叠加（满损血总计 1 + 0.42 + 0.35 = 1.77x，防双乘区爆炸）
 export const TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT = 0.12; // 每多命中 1 个目标衰减 12%
 export const TIDEBREAKER_R_MULTI_TARGET_MIN_MULT = 0.55; // 多目标伤害衰减下限 55%
 export const TIDEBREAKER_R_KILL_REFUND_PER_KILL = 0.06;
@@ -426,6 +426,8 @@ function fireStanceCounterBurst(
       amount: rawBurst,
       damageType: 'physical',
       armorPen: state.stanceArmorPen,
+      sourceKind: 'skill',
+      originPos: { x: hero.pos.x, y: hero.pos.y },
     });
   }
 
@@ -553,6 +555,7 @@ export function tickTidebreaker(
   ctx: SimContext,
   hero: UnitState,
   state: TidebreakerRuntimeState,
+  extraStatOpts?: ComputeHeroStatsOptions,
 ): void {
   const liveHero = getLiveUnit(ctx, hero);
   const currentTick = ctx.world.tick;
@@ -571,14 +574,14 @@ export function tickTidebreaker(
       state.stanceDrStatusId = null;
     }
     if (state.lastSyncedAsBonus !== -1 || state.lastSyncedBelowHalfHp !== null) {
-      syncHeroUnitStats(liveHero, getTidebreakerStatOptions(liveHero));
+      syncHeroUnitStats(liveHero, { ...extraStatOpts, ...getTidebreakerStatOptions(liveHero) });
       state.lastSyncedAsBonus = -1;
       state.lastSyncedBelowHalfHp = null;
     }
     return;
   }
 
-  // 同步被动「孤舟逆潮」低血攻速加成与 <50% 血装备被动（如赤潮饮血刃 blood_tide）
+  // 同步被动「孤舟逆潮」低血攻速加成与 <50% 血装备被动（如赤潮饮血刃 blood_tide）及脱战鞋履
   const { attackSpeedBonus } = getTidebreakerPassiveBonuses(liveHero);
   const maxHp = Number.isFinite(liveHero.maxHp) && liveHero.maxHp > 0 ? liveHero.maxHp : 1;
   const hpRatio = Number.isFinite(liveHero.hp) ? Math.max(0, Math.min(1, liveHero.hp / maxHp)) : 1;
@@ -587,7 +590,7 @@ export function tickTidebreaker(
     Math.abs(attackSpeedBonus - state.lastSyncedAsBonus) > 1e-4 ||
     belowHalfHp !== state.lastSyncedBelowHalfHp
   ) {
-    syncHeroUnitStats(liveHero, getTidebreakerStatOptions(liveHero));
+    syncHeroUnitStats(liveHero, { ...extraStatOpts, ...getTidebreakerStatOptions(liveHero) });
     state.lastSyncedAsBonus = attackSpeedBonus;
     state.lastSyncedBelowHalfHp = belowHalfHp;
   }
@@ -942,7 +945,7 @@ export function castTidebreakerSkill(
     }
 
     case 'R': {
-      // 沧海一断：620×165 宽幅贯路潮刃，按已损血额外增伤最高 +45%，击碎护盾与玄冥盾卫正面减伤；
+      // 沧海一断：620×165 宽幅贯路潮刃，按已损血额外增伤最高 +35%（与被动加法叠加），击碎护盾与玄冥盾卫正面减伤；
       // 沿波次方向多目标依次衰减 12%（下限 55%）；12 级击杀返 6% CD（上限 30%）
       if (isSkillOnCooldown(cds, 'R')) {
         return false;
@@ -984,13 +987,12 @@ export function castTidebreakerSkill(
         liveHero.team,
       );
 
-      const ultMissingMult =
-        1 +
+      const ultExtraMissingBonus =
         (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
+      // 被动低血增伤与大招额外低血增伤采用相加而非双乘区叠乘，防止残血破盾一击超模
       const baseUltDamage =
         ((skill.baseValues[rankIdx] ?? 240) + liveHero.attackDamage * (skill.adRatio ?? 1.15)) *
-        damageMult *
-        ultMissingMult;
+        (damageMult + ultExtraMissingBonus);
 
       const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];
       for (let i = 0; i < candidates.length; i += 1) {

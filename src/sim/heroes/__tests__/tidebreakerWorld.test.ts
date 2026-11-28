@@ -134,11 +134,12 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     expect(frontDot).toBeGreaterThanOrEqual(0.342);
     expect(shieldPreR.armor).toBe(0);
 
-    // 精确计算破盾后应有的全额物理大招伤害（若未抵消 45% 正面减伤则只有 55% ≈ 530，必然失败！）
+    // 精确计算破盾后应有的全额物理大招伤害（与被动孤舟逆潮加法叠加；若未抵消 45% 正面减伤则只有 55%，必然失败！）
     const { missingHpRatio, damageMult } = getTidebreakerPassiveBonuses(heroPreR);
-    const ultMissingMult =
-      1 + (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
-    const expectedFullUlt = (390 + 1.15 * heroPreR.attackDamage) * damageMult * ultMissingMult;
+    const ultExtraMissingBonus =
+      (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
+    const expectedFullUlt =
+      (390 + 1.15 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
 
     // 施放大招「沧海一断」横扫整条兵线（包含正面朝向断潮客的玄冥盾卫）
     world.enqueueCommand({

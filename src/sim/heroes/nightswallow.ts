@@ -74,6 +74,19 @@ export const NIGHTSWALLOW_R_LV12_STUN_TICKS = Math.round(0.8 * SIM_TICK_RATE); /
 export const NIGHTSWALLOW_R_VFX_TICKS = 26;
 
 const MAX_DAMAGE_REDUCTION_CAP = 0.8;
+const SHIELD_MINION_FRONT_REDUCTION = 0.45;
+const SHIELD_MINION_FRONT_COS_THRESHOLD = 0.342;
+
+export interface NightswallowRExecutePreview {
+  /** R 三段（含就绪被动与斩杀线）对该目标估算可造成的减免后总伤害 */
+  readonly totalExpectedDamage: number;
+  /** 目标当前有效血量（HP + 护盾）是否已落入 R 必斩杀线 */
+  readonly canExecute: boolean;
+  /** 仅针对该目标当前最大生命与抗性，单凭 R 即可必杀的血量阈值（供 HUD 血条斩杀线刻度展示） */
+  readonly executeHpThreshold: number;
+  /** 施放 R 后的明确瞬步落点（位于目标身后） */
+  readonly blinkDest: Vec2;
+}
 
 export interface NightswallowRuntimeState {
   /** 脱战 4 秒或位移后就绪的「衔羽破绽」强化标记 */
@@ -287,9 +300,23 @@ function upsertTrackedStatus(
   return fallback?.id ?? null;
 }
 
+function isHittingShieldFront(originPos: Vec2, defender: UnitState): boolean {
+  if (defender.minionArchetype !== 'shield') {
+    return false;
+  }
+  const dx = originPos.x - defender.pos.x;
+  const dy = originPos.y - defender.pos.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-5) {
+    return false;
+  }
+  const dot = (dx / len) * Math.cos(defender.facing) + (dy / len) * Math.sin(defender.facing);
+  return dot >= SHIELD_MINION_FRONT_COS_THRESHOLD;
+}
+
 /**
- * 与 SimWorld/combat.ts 一致的纯前置伤害减免估算（在目标 statuses 尚未因死亡清空前调用），
- * 用于精确计算 12 级 R「孤燕绝影」击杀溢出溅射伤害，避免被 applyDamage 的剩余生命截断吞掉。
+ * 与 SimWorld/combat.ts 一致的纯前置伤害减免估算（在目标 statuses 尚未因死亡清空前调用，含玄冥盾卫正面 45% 减伤），
+ * 用于精确计算 12 级 R「孤燕绝影」击杀溢出溅射伤害与玩家可预判的 R 斩杀线。
  */
 function estimateMitigatedDamage(
   amount: number,
@@ -297,6 +324,7 @@ function estimateMitigatedDamage(
   defender: UnitState,
   armorPen = 0,
   magicPen = 0,
+  originPos?: Vec2,
 ): number {
   if (!Number.isFinite(amount) || amount <= 0) {
     return 0;
@@ -327,7 +355,98 @@ function estimateMitigatedDamage(
   const baseDef = Number.isFinite(rawBaseDef) ? rawBaseDef : 0;
   const effDef = Math.max(0, baseDef - totalShred - flatPen);
   const clampedDr = Math.min(MAX_DAMAGE_REDUCTION_CAP, totalDr);
-  return Math.max(0, amount * (100 / (100 + effDef)) * (1 - clampedDr));
+  let mitigated = amount * (100 / (100 + effDef)) * (1 - clampedDr);
+  if (originPos && isHittingShieldFront(originPos, defender)) {
+    mitigated *= 1 - SHIELD_MINION_FRONT_REDUCTION;
+  }
+  return Math.max(0, mitigated);
+}
+
+/**
+ * 计算夜燕大招「孤燕绝影」对目标的明确瞬步落点与可预判斩杀线（供 HUD 血条斩杀刻度与实战预判展示）。
+ */
+export function computeNightswallowRExecuteThreshold(
+  hero: UnitState,
+  target: UnitState,
+  armorPen = 0,
+  magicPen = 0,
+  featherReady = true,
+): NightswallowRExecutePreview {
+  const def = getHeroDefinition('nightswallow');
+  const skill = def.skills.R;
+  const rank = getAuthoritativeSkillRank(hero, 'R');
+  const isRooted = hasRootStatus(hero);
+  const offset = target.radius + hero.radius + 8;
+  const blinkDest: Vec2 = isRooted
+    ? { x: hero.pos.x, y: hero.pos.y }
+    : {
+        x: target.pos.x - Math.cos(target.facing) * offset,
+        y: target.pos.y - Math.sin(target.facing) * offset,
+      };
+
+  if (rank <= 0) {
+    return { totalExpectedDamage: 0, canExecute: false, executeHpThreshold: 0, blinkDest };
+  }
+  const idx = clamp(rank - 1, 0, skill.maxRank - 1);
+  const totalBase = (skill.baseValues[idx] ?? 260) + (skill.adRatio ?? 1.25) * hero.attackDamage;
+  const strike1Amt = totalBase * 0.3;
+  const strike2Amt = totalBase * 0.3;
+  const strike3BaseAmt = totalBase * 0.4;
+  const executeRatio =
+    NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[idx] ?? NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[0]!;
+  const bossCap =
+    NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[idx] ?? NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[0]!;
+
+  // 模拟三段与被动的真实顺序估算当前血量下能否斩杀
+  const effectiveOrigin = blinkDest;
+  const passiveExpected =
+    featherReady || !isRooted
+      ? estimateMitigatedDamage(
+          computeFeatherPassiveDamage(hero),
+          'magic',
+          target,
+          0,
+          Math.max(0, magicPen) + Math.max(0, target.magicResist * NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO),
+          effectiveOrigin,
+        )
+      : 0;
+  const s1Expected = estimateMitigatedDamage(strike1Amt, 'physical', target, armorPen, 0, effectiveOrigin);
+  const s2Expected = estimateMitigatedDamage(strike2Amt, 'physical', target, armorPen, 0, effectiveOrigin);
+  const physFactor = estimateMitigatedDamage(1, 'physical', target, armorPen, 0, effectiveOrigin);
+
+  const hpLossBeforeS3 = Math.max(0, passiveExpected + s1Expected + s2Expected - target.shield);
+  const hpBeforeS3 = Math.max(0, target.hp - hpLossBeforeS3);
+  const missingBeforeS3 = Math.max(0, target.maxHp - hpBeforeS3);
+  let execBonus = missingBeforeS3 * executeRatio;
+  if (target.kind === 'boss' || target.kind === 'beast') {
+    execBonus = Math.min(execBonus, bossCap);
+  }
+  const s3Expected = (strike3BaseAmt + execBonus) * physFactor;
+  const totalExpectedDamage = passiveExpected + s1Expected + s2Expected + s3Expected;
+  const currentEffectiveHp = Math.max(0, target.hp) + Math.max(0, target.shield);
+  const canExecute = currentEffectiveHp > 0 && totalExpectedDamage >= currentEffectiveHp;
+
+  // 精确闭式解出含盾/含首领上限的斩杀血量阈值，确保与上方 canExecute 对任意 shield >= 0 严格等价
+  const shield = Math.max(0, Number.isFinite(target.shield) ? target.shield : 0);
+  const preS3Dmg = passiveExpected + s1Expected + s2Expected;
+  const s3BaseMit = strike3BaseAmt * physFactor;
+  const rf = executeRatio * physFactor;
+  const uncappedThreshold =
+    preS3Dmg >= shield
+      ? preS3Dmg - shield + (s3BaseMit + target.maxHp * rf) / (1 + rf)
+      : (preS3Dmg - shield + s3BaseMit + target.maxHp * rf) / (1 + rf);
+  const cappedThreshold =
+    target.kind === 'boss' || target.kind === 'beast'
+      ? Math.min(uncappedThreshold, preS3Dmg + s3BaseMit + bossCap * physFactor - shield)
+      : uncappedThreshold;
+  const executeHpThreshold = clamp(cappedThreshold, 0, target.maxHp);
+
+  return {
+    totalExpectedDamage,
+    canExecute,
+    executeHpThreshold,
+    blinkDest,
+  };
 }
 
 function distancePointToSegment(p: Vec2, a: Vec2, b: Vec2): { dist: number; t: number } {
@@ -435,7 +554,15 @@ function triggerFeatherPassiveProc(
   const ignoredMr = Math.max(0, target.magicResist * NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO);
   const totalMagicPen = Math.max(0, magicPen) + ignoredMr;
   const damage = computeFeatherPassiveDamage(hero);
-  const expectedMitigated = estimateMitigatedDamage(damage, 'magic', target, 0, totalMagicPen);
+  const originPos = { x: hero.pos.x, y: hero.pos.y };
+  const expectedMitigated = estimateMitigatedDamage(
+    damage,
+    'magic',
+    target,
+    0,
+    totalMagicPen,
+    originPos,
+  );
   const dealt = ctx.applyDamage({
     sourceId: hero.id,
     targetId: target.id,
@@ -443,6 +570,7 @@ function triggerFeatherPassiveProc(
     damageType: 'magic',
     magicPen: totalMagicPen,
     sourceKind: 'skill',
+    originPos,
   });
   return { dealt, expectedMitigated };
 }
@@ -1168,6 +1296,7 @@ export function castNightswallowSkill(
         }
 
         if (isUnitLiving(target)) {
+          const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
           const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
           const expectedMitigated = estimateMitigatedDamage(
             strike1Amt,
@@ -1175,6 +1304,7 @@ export function castNightswallowSkill(
             target,
             armorPen,
             0,
+            strikeOrigin,
           );
           ctx.applyDamage({
             sourceId: hero.id,
@@ -1183,6 +1313,7 @@ export function castNightswallowSkill(
             damageType: 'physical',
             armorPen,
             sourceKind: 'skill',
+            originPos: strikeOrigin,
           });
           if (!target.alive) {
             overkillDamage = Math.max(0, expectedMitigated - preStrikeHp);
@@ -1192,6 +1323,7 @@ export function castNightswallowSkill(
 
       // Strike 2
       if (isUnitLiving(target)) {
+        const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
         const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
         const expectedMitigated = estimateMitigatedDamage(
           strike2Amt,
@@ -1199,6 +1331,7 @@ export function castNightswallowSkill(
           target,
           armorPen,
           0,
+          strikeOrigin,
         );
         ctx.applyDamage({
           sourceId: hero.id,
@@ -1207,6 +1340,7 @@ export function castNightswallowSkill(
           damageType: 'physical',
           armorPen,
           sourceKind: 'skill',
+          originPos: strikeOrigin,
         });
         if (!target.alive) {
           overkillDamage = Math.max(0, expectedMitigated - preStrikeHp);
@@ -1215,6 +1349,7 @@ export function castNightswallowSkill(
 
       // Strike 3: finisher with missing-HP execute damage (capped vs boss & beast)
       if (isUnitLiving(target)) {
+        const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
         const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
         const missingHp = Math.max(0, target.maxHp - target.hp);
         let executeBonus = missingHp * executeRatio;
@@ -1228,6 +1363,7 @@ export function castNightswallowSkill(
           target,
           armorPen,
           0,
+          strikeOrigin,
         );
         ctx.applyDamage({
           sourceId: hero.id,
@@ -1236,6 +1372,7 @@ export function castNightswallowSkill(
           damageType: 'physical',
           armorPen,
           sourceKind: 'skill',
+          originPos: strikeOrigin,
         });
         if (!target.alive) {
           overkillDamage = Math.max(0, expectedMitigated - preStrikeHp);
@@ -1269,14 +1406,15 @@ export function castNightswallowSkill(
                   NIGHTSWALLOW_R_SPLASH_RADIUS + u.radius,
             )
             .sort((a, b) => a.id - b.id);
+          // overkillDamage 已在主目标上算完抗性与减伤，溅射改走真实伤害避免二次吃甲
           for (const splashEnemy of splashTargets) {
             ctx.applyDamage({
               sourceId: hero.id,
               targetId: splashEnemy.id,
               amount: overkillDamage,
-              damageType: 'physical',
-              armorPen,
+              damageType: 'true',
               sourceKind: 'skill',
+              originPos: targetDeathPos,
             });
             if (!splashEnemy.alive) {
               onNightswallowKill(ctx, hero, splashEnemy, state);
