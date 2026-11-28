@@ -20,12 +20,12 @@ export const STARSPARK_ACCENT_COLOR = 0xfef08a;
 // ── 被动「余烬星链」常量 ────────────────────────────────────────────
 export const STARSPARK_MAX_BURN_STACKS = 3;
 export const STARSPARK_BURN_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
-export const STARSPARK_BURN_DPS_PER_STACK_BASE = 7;
-export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.08;
+export const STARSPARK_BURN_DPS_PER_STACK_BASE = 6;
+export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.06;
 export const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
-export const STARSPARK_CHAIN_BASE_DAMAGE = 44;
-export const STARSPARK_CHAIN_LEVEL_DAMAGE = 7;
-export const STARSPARK_CHAIN_AP_RATIO = 0.45;
+export const STARSPARK_CHAIN_BASE_DAMAGE = 36;
+export const STARSPARK_CHAIN_LEVEL_DAMAGE = 6;
+export const STARSPARK_CHAIN_AP_RATIO = 0.36;
 export const STARSPARK_CHAIN_VFX_TICKS = 20;
 export const STARSPARK_MAX_CHAIN_DEPTH = 6;
 
@@ -61,13 +61,13 @@ export const STARSPARK_R_RADIUS = 210;
 export const STARSPARK_R_STUN_TICKS = Math.round(1.2 * SIM_TICK_RATE); // 1.2s = 72 ticks
 export const STARSPARK_R_CRATER_DURATION_TICKS = 3 * SIM_TICK_RATE; // 3.0s = 180 ticks
 export const STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS = 30;
-export const STARSPARK_R_CRATER_PULSE_BASE = 18;
-export const STARSPARK_R_CRATER_PULSE_AP_RATIO = 0.14;
+export const STARSPARK_R_CRATER_PULSE_BASE = 14;
+export const STARSPARK_R_CRATER_PULSE_AP_RATIO = 0.1;
 export const STARSPARK_R_MINI_METEOR_COUNT = 3;
 export const STARSPARK_R_MINI_METEOR_OFFSET = 145;
 export const STARSPARK_R_MINI_METEOR_RADIUS = 105;
 export const STARSPARK_R_MINI_METEOR_DELAY_TICKS = Math.round(0.45 * SIM_TICK_RATE); // 0.45s = 27 ticks
-export const STARSPARK_R_MINI_METEOR_DAMAGE_RATIO = 0.35;
+export const STARSPARK_R_MINI_METEOR_DAMAGE_RATIO = 0.28;
 
 export interface StarsparkBurnEntry {
   stacks: number;
@@ -1076,7 +1076,7 @@ export function castStarsparkSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'Q', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 85) + (skill.apRatio ?? 0.72) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 80) + (skill.apRatio ?? 0.6) * hero.abilityPower;
       state.pendingOrbs.push({
         pos: aimPoint,
         detonateTick: nowTick + STARSPARK_Q_DELAY_TICKS,
@@ -1127,7 +1127,7 @@ export function castStarsparkSkill(
         16,
       );
       const totalDamage =
-        (skill.baseValues[idx] ?? 120) + (skill.apRatio ?? 0.85) * hero.abilityPower;
+        (skill.baseValues[idx] ?? 110) + (skill.apRatio ?? 0.72) * hero.abilityPower;
       const trail: StarsparkTrail = {
         start: startPos,
         end: endPos,
@@ -1184,7 +1184,7 @@ export function castStarsparkSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'E', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 90) + (skill.apRatio ?? 0.6) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 80) + (skill.apRatio ?? 0.5) * hero.abilityPower;
       const enemies = ctx
         .getUnitsInRadius(vortexPos, STARSPARK_E_RADIUS + 48)
         .filter(
@@ -1276,7 +1276,7 @@ export function castStarsparkSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'R', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 280) + (skill.apRatio ?? 1.15) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 250) + (skill.apRatio ?? 0.92) * hero.abilityPower;
       state.pendingMeteors.push({
         pos: impactPos,
         impactTick: nowTick + STARSPARK_R_DELAY_TICKS,
