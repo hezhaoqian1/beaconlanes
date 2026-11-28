@@ -68,6 +68,7 @@ describe('M1 standard three-lane battlefield', () => {
       );
 
       let primaryTotal = 0;
+      let secondaryTotal = 0;
       let lightTotal = 0;
       for (const squad of plan.squads) {
         for (const lane of ['left', 'mid', 'right'] as const) {
@@ -75,10 +76,12 @@ describe('M1 standard three-lane battlefield', () => {
             seenArchetypes.add(entry.archetype);
             if (entry.eliteAffix) seenAffixes.add(entry.eliteAffix);
             if (lane === plan.primaryLane) primaryTotal += entry.count;
+            if (lane === plan.secondaryLane) secondaryTotal += entry.count;
             if (lane === plan.lightLane) lightTotal += entry.count;
           }
         }
       }
+      expect(secondaryTotal).toBeGreaterThan(lightTotal);
       if (primaryTotal > lightTotal) {
         asymmetricCount += 1;
       }
@@ -586,5 +589,241 @@ describe('M1 standard three-lane battlefield', () => {
     const digestA = computeWorldDigest(worldA.getWorldView());
     const replayed = runReplay(replay, totalTicks, createHeroSystem().hooks);
     expect(computeWorldDigest(replayed.world.getWorldView())).toBe(digestA);
+  });
+
+  it('keeps early 3-lane Waves 1-3 balanced: canonical enemy stats, no ally rift camping, real outer-tower pressure without Wave 1 wipe', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 2026,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: heroSys.hooks,
+    });
+
+    // Verify 3-lane enemy melee & ranged use canonical enemies.ts baseline (tougher than M0)
+    const threeLaneMelee = createMinion(
+      9001,
+      'enemy',
+      'mid',
+      'melee',
+      { x: 600, y: 200 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    const threeLaneRanged = createMinion(
+      9002,
+      'enemy',
+      'mid',
+      'ranged',
+      { x: 600, y: 200 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    expect(threeLaneMelee.maxHp).toBe(210);
+    expect(threeLaneMelee.armor).toBe(10);
+    expect(threeLaneRanged.maxHp).toBe(135);
+    expect(threeLaneRanged.attackDamage).toBe(24);
+
+    let minAllyY = Infinity;
+    let maxEnemyYWave1 = 0;
+    let wave1Cleared = false;
+    let wave1OuterSurvivors = 0;
+    let wave1TotalOuterDmg = 0;
+    let wave3Cleared = false;
+
+    let view = world.getWorldView();
+    for (let t = 0; t < 60 * 140; t++) {
+      if (view.phase === 'prep') {
+        if (view.wave > 3) break;
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      const evs = world.step();
+      view = world.getWorldView();
+
+      if (t % 10 === 0 && view.phase === 'wave') {
+        for (const u of view.units) {
+          if (!u.alive || u.kind !== 'minion') continue;
+          if (u.team === 'ally' && u.pos.y < minAllyY) {
+            minAllyY = u.pos.y;
+          }
+          if (view.wave === 1 && u.team === 'enemy' && u.pos.y > maxEnemyYWave1) {
+            maxEnemyYWave1 = u.pos.y;
+          }
+        }
+      }
+
+      const finishedWave = evs.some((e) => e.type === 'phase_change' && e.phase === 'prep');
+      if (finishedWave && view.wave === 2 && !wave1Cleared) {
+        wave1Cleared = true;
+        const outers = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
+        wave1OuterSurvivors = outers.filter((tw) => tw.alive).length;
+        wave1TotalOuterDmg = outers.reduce((sum, tw) => sum + (tw.maxHp - tw.hp), 0);
+      } else if (finishedWave && view.wave === 4) {
+        wave3Cleared = true;
+        break;
+      }
+    }
+
+    expect(wave1Cleared).toBe(true);
+    expect(wave3Cleared).toBe(true);
+    // Ally minions never walk into the enemy Night Tide Rift mouth (y=140) to spawn-camp
+    expect(minAllyY).toBeGreaterThanOrEqual(240);
+    // Wave 1 enemies push into contested outer-tower zone and deal genuine early pressure without wiping towers
+    expect(maxEnemyYWave1).toBeGreaterThanOrEqual(520);
+    expect(wave1OuterSurvivors).toBe(3);
+    expect(wave1TotalOuterDmg).toBeGreaterThan(150);
+
+    // By end of Wave 3 with an AFK player, neglected outer towers take serious wear (not an effortless AFK stomp)
+    const endOuters = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
+    const totalOuterDamageAfterW3 = endOuters.reduce(
+      (sum, tw) => sum + (tw.maxHp - (tw.alive ? tw.hp : 0)),
+      0,
+    );
+    expect(totalOuterDamageAfterW3).toBeGreaterThan(1000);
+  });
+
+  it('settles multi-rank ally vanguard without facing-flip jitter and prevents enemy backliners from sniping inside rift exclusion', () => {
+    // 1) Multi-rank ally vanguard stability: 6 stacked ally minions in a quiet lane settle inside [320, 400] facing north without oscillation
+    let vanguardIds: number[] = [];
+    let vanguardPlaced = false;
+    const holdWorld = new SimWorld({
+      seed: 9101,
+      mode: 'standard_three_lane',
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!vanguardPlaced && ctx.world.phase === 'wave') {
+            // Wipe enemies so wave clears cleanly into idle prep/hold state after 2 ally waves exist
+            const midAllies = ctx.world.units.filter(
+              (u) => u.alive && u.kind === 'minion' && u.team === 'ally' && u.lane === 'mid',
+            );
+            if (midAllies.length >= 6) {
+              vanguardPlaced = true;
+              vanguardIds = midAllies.slice(0, 6).map((u) => u.id);
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+                }
+              }
+              // Place 2 ranks of 3 allies right inside the vanguard hold band [320, 400]
+              vanguardIds.forEach((id, idx) => {
+                const live = ctx.getUnit(id)!;
+                const col = idx % 3;
+                const row = Math.floor(idx / 3);
+                live.pos = { x: 560 + col * 40, y: 345 + row * 34 };
+              });
+            } else {
+              // Pin one far enemy so second ally wave spawns
+              const leftEnemy = ctx.world.units.find(
+                (u) => u.alive && u.team === 'enemy' && u.lane === 'left',
+              );
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  if (leftEnemy && u.id === leftEnemy.id) {
+                    const live = ctx.getUnit(u.id)!;
+                    live.pos = { x: 180, y: 160 };
+                    live.moveSpeed = 0;
+                    live.hp = 99999;
+                    live.maxHp = 99999;
+                  } else {
+                    ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+                  }
+                }
+              }
+            }
+          }
+        },
+      },
+    });
+    holdWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 1200 && !vanguardPlaced; i++) {
+      holdWorld.step();
+    }
+    expect(vanguardPlaced).toBe(true);
+
+    // Let separation settle for 30 ticks, then verify zero facing flips across 60 ticks
+    stepMany(holdWorld, 30);
+    let facingFlipCount = 0;
+    for (let t = 0; t < 60; t++) {
+      holdWorld.step();
+      const v = holdWorld.getWorldView();
+      for (const id of vanguardIds) {
+        const u = v.units.find((c) => c.id === id)!;
+        expect(u.pos.y).toBeGreaterThanOrEqual(320);
+        expect(u.pos.y).toBeLessThanOrEqual(405);
+        if (Math.abs(u.facing - -Math.PI / 2) > 0.05) {
+          facingFlipCount += 1;
+        }
+      }
+    }
+    expect(facingFlipCount).toBe(0);
+
+    // 2) Symmetric rift exclusion: enemy ranged inside y < 250 must march out past y >= 250 before firing at vanguard allies
+    let snipeSetup = false;
+    let enemyRangedId = 0;
+    let allyTargetId = 0;
+    let firedInsideRift = false;
+    let firedAfterExit = false;
+
+    const riftWorld = new SimWorld({
+      seed: 9102,
+      mode: 'standard_three_lane',
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!snipeSetup && ctx.world.phase === 'wave') {
+            const enemyRanged = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === 'mid' && u.minionArchetype === 'ranged',
+            );
+            const allyMelee = ctx.world.units.find(
+              (u) => u.alive && u.team === 'ally' && u.lane === 'mid' && u.minionArchetype === 'melee',
+            );
+            if (enemyRanged && allyMelee) {
+              snipeSetup = true;
+              enemyRangedId = enemyRanged.id;
+              allyTargetId = allyMelee.id;
+              for (const u of ctx.world.units) {
+                if (u.kind === 'tower') ctx.getUnit(u.id)!.attackDamage = 0;
+                if (u.kind === 'hero') ctx.getUnit(u.id)!.pos = { x: 600, y: 1620 };
+                if (u.kind === 'minion' && u.id !== enemyRangedId && u.id !== allyTargetId) {
+                  ctx.getUnit(u.id)!.pos = { x: 1050, y: 1650 };
+                  ctx.getUnit(u.id)!.moveSpeed = 0;
+                }
+              }
+              const eLive = ctx.getUnit(enemyRangedId)!;
+              eLive.pos = { x: 600, y: 185 }; // Within 215px attack range of y=375, yet inside rift (y < 250)
+              eLive.attackCooldownTicks = 0;
+              eLive.waypointIndex = 1;
+              const aLive = ctx.getUnit(allyTargetId)!;
+              aLive.pos = { x: 600, y: 375 };
+              aLive.hp = 2000;
+              aLive.maxHp = 2000;
+            }
+          }
+          if (hero.isPlayer) {
+            hero.pos = { x: 600, y: 1620 };
+          }
+        },
+      },
+    });
+    riftWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 180; t++) {
+      riftWorld.step();
+      const v = riftWorld.getWorldView();
+      if (!snipeSetup) continue;
+      const e = v.units.find((u) => u.id === enemyRangedId);
+      const proj = v.projectiles.find((p) => p.sourceId === enemyRangedId);
+      if (e && proj) {
+        if (e.pos.y < 250) {
+          firedInsideRift = true;
+        } else {
+          firedAfterExit = true;
+          break;
+        }
+      }
+    }
+    expect(snipeSetup).toBe(true);
+    expect(firedInsideRift).toBe(false);
+    expect(firedAfterExit).toBe(true);
   });
 });

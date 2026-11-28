@@ -145,15 +145,19 @@ export function createMinion(
   pos: Vec2,
   waveScale: number,
   eliteAffix?: EliteAffix,
+  mode: 'm0_single_lane' | 'standard_three_lane' = 'm0_single_lane',
 ): UnitState {
   const scale = Number.isFinite(waveScale) && waveScale > 0 ? waveScale : 1;
   const initialWaypointIndex = findInitialWaypointIndex(
     pos,
     getLaneWaypointsForTeam(lane, team),
   );
+  const isThreeLane = mode === 'standard_three_lane';
 
   if (team === 'ally') {
     if (archetype === 'ranged') {
+      const maxHp = (isThreeLane ? 98 : 105) * scale;
+      const attackDamage = (isThreeLane ? 14 : 15) * scale;
       return {
         id,
         kind: 'minion',
@@ -163,15 +167,15 @@ export function createMinion(
         vel: { x: 0, y: 0 },
         facing: -Math.PI / 2,
         radius: 11,
-        hp: 105 * scale,
-        maxHp: 105 * scale,
+        hp: maxHp,
+        maxHp,
         shield: 0,
         mana: 0,
         maxMana: 0,
-        attackDamage: 15 * scale,
+        attackDamage,
         abilityPower: 0,
-        armor: 0,
-        magicResist: 0,
+        armor: isThreeLane ? 2 : 0,
+        magicResist: isThreeLane ? 2 : 0,
         attackSpeed: 0.85,
         attackRange: 200,
         moveSpeed: 82,
@@ -188,6 +192,8 @@ export function createMinion(
       };
     }
 
+    const meleeMaxHp = (isThreeLane ? 160 : 165) * scale;
+    const meleeDamage = (isThreeLane ? 12 : 13) * scale;
     return {
       id,
       kind: 'minion',
@@ -197,16 +203,16 @@ export function createMinion(
       vel: { x: 0, y: 0 },
       facing: -Math.PI / 2,
       radius: 13,
-      hp: 165 * scale,
-      maxHp: 165 * scale,
+      hp: meleeMaxHp,
+      maxHp: meleeMaxHp,
       shield: 0,
       mana: 0,
       maxMana: 0,
-      attackDamage: 13 * scale,
+      attackDamage: meleeDamage,
       abilityPower: 0,
-      armor: 0,
-      magicResist: 0,
-      attackSpeed: 0.9,
+      armor: isThreeLane ? 4 : 0,
+      magicResist: isThreeLane ? 4 : 0,
+      attackSpeed: isThreeLane ? 0.88 : 0.9,
       attackRange: 38,
       moveSpeed: 84,
       attackCooldownTicks: 0,
@@ -222,8 +228,9 @@ export function createMinion(
     };
   }
 
-  // Keep baseline M0 enemy melee & ranged stats exact for existing unit-test invariants
-  if (archetype === 'melee') {
+  // Keep baseline M0 enemy melee & ranged stats exact for existing unit-test invariants;
+  // in standard_three_lane, read all 8 archetypes cleanly from canonical src/data/enemies.ts.
+  if (!isThreeLane && archetype === 'melee') {
     const maxHp = 145 * scale;
     const attackDamage = 14 * scale;
     return {
@@ -260,7 +267,7 @@ export function createMinion(
     };
   }
 
-  if (archetype === 'ranged') {
+  if (!isThreeLane && archetype === 'ranged') {
     const maxHp = 92 * scale;
     const attackDamage = 18 * scale;
     return {
@@ -297,7 +304,7 @@ export function createMinion(
     };
   }
 
-  // All 6 specialized M1 enemy archetypes read canonical stats directly from src/data/enemies.ts
+  // Canonical M1 enemy archetypes read stats directly from src/data/enemies.ts
   const def = getMinionDefinition(archetype);
   const affixDef =
     archetype === 'elite' && eliteAffix !== undefined

@@ -50,12 +50,12 @@ export function createStandardWavePlan(wave: number, rng: SeededRng): WavePlan {
 
     // Core infantry pressure scaled smoothly across waves 1..20
     const baseMelee = clampedWave <= 3 ? 3 : clampedWave <= 10 ? 4 : 5;
-    const baseRanged = clampedWave <= 4 ? 2 : clampedWave <= 12 ? 2 : 3;
+    const baseRanged = clampedWave <= 12 ? 2 : 3;
 
     primaryEntries.push({ archetype: 'melee', count: baseMelee + 1 });
     primaryEntries.push({ archetype: 'ranged', count: baseRanged });
 
-    secondaryEntries.push({ archetype: 'melee', count: Math.max(2, baseMelee - 1) });
+    secondaryEntries.push({ archetype: 'melee', count: baseMelee });
     secondaryEntries.push({ archetype: 'ranged', count: Math.max(1, baseRanged - 1) });
 
     lightEntries.push({ archetype: 'melee', count: 2 });
