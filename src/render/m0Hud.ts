@@ -36,6 +36,7 @@ export interface M0HudCallbacks {
   onStartWaveEarly: () => void;
   onRepairTower: (towerId: EntityId) => void;
   onRebuildTower?: (towerId: EntityId) => void;
+  onToggleCamp?: () => void;
   onFocusLane?: (lane: LaneId) => void;
   onToggleMute: () => void;
   onRestart: () => void;
@@ -914,10 +915,12 @@ export class M0Hud {
   private readonly towerByKey = new Map<string, UnitState>();
   private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
   private lastTowerSummaryText = '';
+  private readonly campBtn: HTMLButtonElement;
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly repairBtn: HTMLButtonElement;
   private readonly rebuildBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private campOpen = false;
 
   private readonly heroSvgHost: HTMLDivElement;
   private readonly heroLvEl: HTMLDivElement;
@@ -1169,6 +1172,18 @@ export class M0Hud {
     const actionsRow = document.createElement('div');
     actionsRow.className = 'bl-hud-actions-row';
 
+    this.campBtn = document.createElement('button');
+    this.campBtn.type = 'button';
+    this.campBtn.className = this.callbacks.onToggleCamp
+      ? 'bl-hud-btn is-primary'
+      : 'bl-hud-btn is-hidden';
+    this.campBtn.textContent = '营市·修塔 B';
+    this.campBtn.title = '打开备战营市（买装备 / 修塔 / 升塔 / 重建）';
+    this.bindListener(this.campBtn, 'click', () => {
+      this.campBtn.blur();
+      this.callbacks.onToggleCamp?.();
+    });
+
     this.startWaveBtn = document.createElement('button');
     this.startWaveBtn.type = 'button';
     this.startWaveBtn.className = 'bl-hud-btn is-primary';
@@ -1211,7 +1226,7 @@ export class M0Hud {
       this.callbacks.onToggleMute();
     });
 
-    actionsRow.append(this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
+    actionsRow.append(this.campBtn, this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
     topRight.append(waveRow, statsRow, beaconBlock, towerMatrixEl, actionsRow);
 
     // --- Bottom-center hero status plate ---
@@ -1322,7 +1337,9 @@ export class M0Hud {
 
     const keyHint = document.createElement('div');
     keyHint.className = 'bl-hud-keyhint';
-    keyHint.textContent = 'WASD 移动 · 左键普攻 · Q / F / E / R 施法';
+    keyHint.textContent = this.callbacks.onToggleCamp
+      ? 'WASD 移动 · 左键普攻 · Q / F / E / R 施法 · B 营市'
+      : 'WASD 移动 · 左键普攻 · Q / F / E / R 施法';
     skillsWrap.append(skillsRow, keyHint);
 
     // --- Center phase announcement banner ---
@@ -1402,6 +1419,8 @@ export class M0Hud {
       return;
     }
     this.lastAnnouncedPhaseKey = '';
+    this.campOpen = false;
+    this.campBtn.textContent = '营市·修塔 B';
     this.currentRepairTowerId = null;
     this.currentRebuildTowerId = null;
     this.currentRebuildFocusLane = null;
@@ -1438,6 +1457,14 @@ export class M0Hud {
       return;
     }
     this.muteBtn.textContent = muted ? '音效关 M' : '音效开 M';
+  }
+
+  setCampOpen(open: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.campOpen = open;
+    this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
   }
 
   update(
@@ -1752,7 +1779,11 @@ export class M0Hud {
       }
     }
 
-    // Quick [提前开波 Space] visible during prep
+    // Quick [营市·修塔 B] & [提前开波 Space]
+    const showCampBtn =
+      Boolean(this.callbacks.onToggleCamp) && (view.phase === 'prep' || view.phase === 'wave');
+    this.campBtn.classList.toggle('is-hidden', !showCampBtn);
+    this.campBtn.classList.toggle('is-primary', view.phase === 'prep' && !this.campOpen);
     this.startWaveBtn.classList.toggle('is-hidden', view.phase !== 'prep');
 
     // Quick [修塔 60g] visible when a living tower is damaged
@@ -2033,7 +2064,13 @@ export class M0Hud {
       if (phaseEvent.phase === 'wave') {
         this.showBanner(`第 ${phaseEvent.wave} 波 · 夜潮来袭`, '守住防御塔与烽火台', 2600);
       } else if (phaseEvent.phase === 'prep') {
-        this.showBanner(`第 ${phaseEvent.wave} 波 · 备战阶段`, '按 Space 可提前开启夜潮', 2400);
+        this.showBanner(
+          `第 ${phaseEvent.wave} 波 · 备战阶段`,
+          this.callbacks.onToggleCamp
+            ? '按 B 打开营市买装备/修塔 · 按 Space 提前开波'
+            : '按 Space 可提前开启夜潮',
+          2600,
+        );
       }
     }
 
@@ -2053,7 +2090,13 @@ export class M0Hud {
     if (phase === 'wave') {
       this.showBanner(`第 ${wave} 波 · 夜潮来袭`, '守住防御塔与烽火台', 2600);
     } else if (phase === 'prep') {
-      this.showBanner(`第 ${wave} 波 · 备战阶段`, '按 Space 可提前开启夜潮', 2400);
+      this.showBanner(
+        `第 ${wave} 波 · 备战阶段`,
+        this.callbacks.onToggleCamp
+          ? '按 B 打开营市买装备/修塔 · 按 Space 提前开波'
+          : '按 Space 可提前开启夜潮',
+        2600,
+      );
     }
   }
 

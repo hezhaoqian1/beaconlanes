@@ -1,0 +1,1241 @@
+import type {
+  EntityId,
+  GamePhase,
+  LaneId,
+  SimWorldView,
+  TowerTier,
+  UnitState,
+} from '../sim/contracts.ts';
+import { SIM_TICK_RATE } from '../sim/contracts.ts';
+import type { ItemId } from '../data/items.ts';
+import {
+  buildShopPanelViewModel,
+  mountShopPanel,
+  type ShopFilter,
+  type ShopPanelHandle,
+} from '../ui/shopPanel.ts';
+
+export const CAMP_TOWER_REPAIR_COST = 60;
+export const CAMP_TOWER_REPAIR_HEAL = 350;
+export const CAMP_TOWER_REBUILD_COST = 180;
+export const CAMP_TOWER_MAX_LEVEL = 3;
+
+export function getTowerUpgradeCost(level: number): number | null {
+  if (!Number.isFinite(level) || level < 1 || level >= CAMP_TOWER_MAX_LEVEL) {
+    return null;
+  }
+  return 120 * Math.floor(level);
+}
+
+export interface TowerWorksCardViewModel {
+  readonly towerId: EntityId;
+  readonly lane: LaneId;
+  readonly tier: TowerTier;
+  readonly name: string;
+  readonly status: 'alive' | 'ruined' | 'rebuilding';
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly hpPct: number;
+  readonly level: number;
+  readonly wavesLeft: number;
+  readonly buildPct: number;
+  readonly repairCost: number;
+  readonly canRepair: boolean;
+  readonly upgradeCost: number | null;
+  readonly canUpgrade: boolean;
+  readonly rebuildCost: number;
+  readonly canRebuild: boolean;
+}
+
+export interface TowerWorksLaneGroup {
+  readonly lane: LaneId;
+  readonly label: string;
+  readonly towers: readonly TowerWorksCardViewModel[];
+}
+
+export interface TowerWorksViewModel {
+  readonly phase: GamePhase;
+  readonly gold: number;
+  readonly livingCount: number;
+  readonly totalCount: number;
+  readonly damagedCount: number;
+  readonly ruinedCount: number;
+  readonly rebuildingCount: number;
+  readonly lanes: readonly TowerWorksLaneGroup[];
+}
+
+export interface CompanionLaneRowViewModel {
+  readonly heroId: EntityId;
+  readonly name: string;
+  readonly assignedLane: LaneId;
+  readonly alive: boolean;
+  readonly accentHex: string;
+}
+
+export interface PrepCampCallbacks {
+  readonly onBuyItem: (itemId: ItemId) => void;
+  readonly onSellItem: (slotIndex: number) => void;
+  readonly onRepairTower: (towerId: EntityId) => void;
+  readonly onUpgradeTower: (towerId: EntityId) => void;
+  readonly onRebuildTower: (towerId: EntityId) => void;
+  readonly onAssignCompanionLane: (heroId: EntityId, lane: LaneId) => void;
+  readonly onStartWaveEarly: () => void;
+  readonly onOpenChange?: (open: boolean) => void;
+}
+
+const LANE_LABELS: Readonly<Record<LaneId, string>> = {
+  left: '左翼',
+  mid: '中路',
+  right: '右翼',
+};
+
+const TIER_ORDER: readonly TowerTier[] = ['outer', 'wall', 'inner'];
+
+const TIER_NAMES: Readonly<Record<TowerTier, string>> = {
+  outer: '前哨塔',
+  wall: '城墙塔',
+  inner: '内城塔',
+};
+
+const CAMP_STYLE_ID = 'beaconlanes-prep-camp-style';
+let activeCampCount = 0;
+
+function clamp(v: number, min: number, max: number): number {
+  if (v < min) return min;
+  if (v > max) return max;
+  return v;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toHexColor(color: number | undefined, fallback: string): string {
+  if (color === undefined || !Number.isFinite(color)) {
+    return fallback;
+  }
+  return `#${Math.max(0, Math.min(0xffffff, Math.floor(color)))
+    .toString(16)
+    .padStart(6, '0')}`;
+}
+
+export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewModel {
+  const gold = Math.floor(view.economy.gold);
+  const canMaintain = view.phase === 'prep' || view.phase === 'wave';
+  const isPrep = view.phase === 'prep';
+  const towersByLane = new Map<LaneId, UnitState[]>();
+
+  let livingCount = 0;
+  let totalCount = 0;
+  let damagedCount = 0;
+  let ruinedCount = 0;
+  let rebuildingCount = 0;
+
+  for (let i = 0; i < view.units.length; i++) {
+    const u = view.units[i];
+    if (u.kind !== 'tower' || u.team !== 'ally' || u.lane === null) {
+      continue;
+    }
+    totalCount += 1;
+    let bucket = towersByLane.get(u.lane);
+    if (!bucket) {
+      bucket = [];
+      towersByLane.set(u.lane, bucket);
+    }
+    bucket.push(u);
+
+    if (u.alive) {
+      livingCount += 1;
+      const visibleMaxHp = Math.max(1, Math.ceil(u.maxHp));
+      const visibleHp = Math.max(0, Math.ceil(u.hp));
+      if (visibleHp < visibleMaxHp) {
+        damagedCount += 1;
+      }
+    } else if ((u.towerRebuildWavesLeft ?? 0) > 0) {
+      rebuildingCount += 1;
+    } else {
+      ruinedCount += 1;
+    }
+  }
+
+  const lanes: TowerWorksLaneGroup[] = [];
+  for (let l = 0; l < view.activeLanes.length; l++) {
+    const lane = view.activeLanes[l];
+    const laneTowers = towersByLane.get(lane) ?? [];
+    const cards: TowerWorksCardViewModel[] = [];
+
+    for (let t = 0; t < TIER_ORDER.length; t++) {
+      const tier = TIER_ORDER[t];
+      const tw = laneTowers.find((candidate) => candidate.towerTier === tier);
+      if (!tw) {
+        continue;
+      }
+      const level = tw.towerLevel ?? 1;
+      const wavesLeft = tw.alive ? 0 : (tw.towerRebuildWavesLeft ?? 0);
+      const status: 'alive' | 'ruined' | 'rebuilding' = tw.alive
+        ? 'alive'
+        : wavesLeft > 0
+          ? 'rebuilding'
+          : 'ruined';
+      const maxHp = Math.max(1, Math.ceil(tw.maxHp));
+      const hp = tw.alive ? Math.max(0, Math.ceil(tw.hp)) : 0;
+      const hpPct = tw.alive ? Math.round(clamp((tw.hp / Math.max(1, tw.maxHp)) * 100, 0, 100)) : 0;
+      const buildPct = status === 'rebuilding' ? (wavesLeft >= 2 ? 28 : 68) : 0;
+      const upgradeCost = tw.alive ? getTowerUpgradeCost(level) : null;
+
+      cards.push({
+        towerId: tw.id,
+        lane,
+        tier,
+        name: tw.name || TIER_NAMES[tier],
+        status,
+        hp,
+        maxHp,
+        hpPct,
+        level,
+        wavesLeft,
+        buildPct,
+        repairCost: CAMP_TOWER_REPAIR_COST,
+        canRepair:
+          tw.alive &&
+          canMaintain &&
+          hp < maxHp &&
+          gold >= CAMP_TOWER_REPAIR_COST,
+        upgradeCost,
+        canUpgrade:
+          tw.alive &&
+          canMaintain &&
+          upgradeCost !== null &&
+          gold >= upgradeCost,
+        rebuildCost: CAMP_TOWER_REBUILD_COST,
+        canRebuild:
+          status === 'ruined' &&
+          isPrep &&
+          gold >= CAMP_TOWER_REBUILD_COST,
+      });
+    }
+
+    lanes.push({
+      lane,
+      label: LANE_LABELS[lane],
+      towers: cards,
+    });
+  }
+
+  return {
+    phase: view.phase,
+    gold,
+    livingCount,
+    totalCount,
+    damagedCount,
+    ruinedCount,
+    rebuildingCount,
+    lanes,
+  };
+}
+
+export function buildCompanionLaneViewModel(view: SimWorldView): CompanionLaneRowViewModel[] {
+  const rows: CompanionLaneRowViewModel[] = [];
+  for (let i = 0; i < view.units.length; i++) {
+    const u = view.units[i];
+    if (u.kind !== 'hero' || u.isPlayer || u.id === view.playerHeroId) {
+      continue;
+    }
+    rows.push({
+      heroId: u.id,
+      name: u.name || '随从英雄',
+      assignedLane: u.assignedLane ?? u.lane ?? 'mid',
+      alive: u.alive,
+      accentHex: toHexColor(u.accentColor, '#7fe0c8'),
+    });
+  }
+  return rows;
+}
+
+function createCampCrestSvg(): string {
+  return `<svg viewBox="0 0 36 36" width="24" height="24" aria-hidden="true">
+    <polygon points="18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5" fill="#182347" stroke="#f2b84b" stroke-width="2"/>
+    <circle cx="18" cy="18" r="8" fill="none" stroke="#ffd878" stroke-width="1.3" stroke-dasharray="3 2"/>
+    <polygon points="18,9 21,15 27,18 21,21 18,27 15,21 9,18 15,15" fill="#f5c356"/>
+    <circle cx="18" cy="18" r="2.2" fill="#fff7df"/>
+  </svg>`;
+}
+
+const CAMP_CSS = `
+.bl-camp-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 7px;
+  background: radial-gradient(circle at 50% 35%, rgba(16, 26, 58, 0.78), rgba(5, 8, 22, 0.88));
+  backdrop-filter: blur(6px);
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: #f4ead2;
+  user-select: none;
+  box-sizing: border-box;
+}
+.bl-camp-backdrop.is-open {
+  display: flex;
+}
+.bl-camp-backdrop *,
+.bl-camp-backdrop *::before,
+.bl-camp-backdrop *::after {
+  box-sizing: border-box;
+}
+.bl-camp-shell {
+  width: min(1248px, calc(100vw - 14px));
+  height: min(706px, calc(100vh - 14px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1.5px solid rgba(242, 184, 75, 0.62);
+  background: linear-gradient(180deg, rgba(12, 18, 40, 0.98), rgba(8, 12, 28, 0.99));
+  box-shadow: 0 22px 60px rgba(2, 5, 16, 0.86), inset 0 1px 0 rgba(255, 232, 174, 0.16);
+  overflow: hidden;
+}
+.bl-camp-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgba(242, 184, 75, 0.34);
+  background: linear-gradient(90deg, rgba(24, 34, 68, 0.94), rgba(14, 21, 46, 0.96));
+}
+.bl-camp-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.bl-camp-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #ffe29a;
+}
+.bl-camp-phase-badge {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.6);
+  background: rgba(242, 184, 75, 0.16);
+  color: #ffd97d;
+}
+.bl-camp-phase-badge.is-wave {
+  border-color: rgba(182, 114, 255, 0.65);
+  background: rgba(124, 52, 206, 0.28);
+  color: #e6c6ff;
+}
+.bl-camp-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bl-camp-btn {
+  appearance: none;
+  cursor: pointer;
+  border-radius: 7px;
+  border: 1px solid rgba(242, 184, 75, 0.52);
+  background: linear-gradient(180deg, rgba(35, 48, 86, 0.92), rgba(18, 26, 52, 0.94));
+  color: #f6e4bc;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 11px;
+  transition: transform 90ms ease, border-color 120ms ease, background 120ms ease;
+}
+.bl-camp-btn:hover:not(:disabled) {
+  border-color: #ffe08a;
+  background: linear-gradient(180deg, rgba(56, 72, 116, 0.96), rgba(28, 38, 72, 0.96));
+  transform: translateY(-1px);
+}
+.bl-camp-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+.bl-camp-btn.is-primary {
+  border-color: rgba(242, 184, 75, 0.88);
+  background: linear-gradient(180deg, rgba(176, 124, 38, 0.56), rgba(108, 74, 22, 0.66));
+  color: #fff3d1;
+}
+.bl-camp-btn.is-hidden {
+  display: none;
+}
+.bl-camp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 338px;
+  gap: 0;
+}
+.bl-camp-shop-col {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px;
+  border-right: 1px solid rgba(242, 184, 75, 0.28);
+  background: rgba(8, 12, 28, 0.65);
+}
+.bl-camp-shop-col .bl-shop-root {
+  height: 100%;
+}
+.bl-camp-shop-col .bl-shop-shell {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-width: 1px;
+  box-shadow: none;
+}
+.bl-camp-shop-col .bl-shop-header {
+  flex: 0 0 auto;
+  padding: 0 2px 7px;
+  gap: 8px;
+}
+.bl-camp-shop-col .bl-shop-status-banner {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+.bl-camp-shop-col .bl-shop-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  overflow: hidden;
+  padding: 0;
+  gap: 10px;
+}
+.bl-camp-shop-col .bl-shop-catalog-pane {
+  min-height: 0;
+  overflow: hidden;
+  gap: 7px;
+}
+.bl-camp-shop-col .bl-shop-catalog-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.bl-camp-shop-col .bl-shop-detail-pane {
+  min-height: 0;
+  max-height: 100%;
+  padding: 8px 10px;
+  gap: 6px;
+  overflow-y: auto;
+}
+.bl-camp-shop-col .bl-shop-detail-emblem {
+  width: 46px;
+  height: 46px;
+}
+.bl-camp-shop-col .bl-shop-detail-emblem svg {
+  width: 38px;
+  height: 38px;
+}
+.bl-camp-shop-col .bl-shop-passive-box {
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.bl-camp-shop-col .bl-shop-tree-section {
+  padding: 7px 8px;
+  gap: 4px;
+}
+.bl-camp-shop-col .bl-shop-tree-svg-wrap,
+.bl-camp-shop-col .bl-shop-tree-svg {
+  height: 46px;
+}
+.bl-camp-shop-col .bl-shop-comp-node {
+  padding: 6px 7px;
+  gap: 4px;
+}
+.bl-camp-shop-col .bl-shop-primary-cta {
+  padding: 6px 12px;
+}
+.bl-camp-shop-col .bl-shop-inventory-bar {
+  flex: 0 0 auto;
+  padding: 6px 0 0;
+  gap: 5px;
+}
+.bl-camp-shop-col .bl-shop-inv-slot {
+  min-height: 50px;
+  padding: 4px 5px;
+}
+.bl-camp-works-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(13, 20, 44, 0.95), rgba(9, 14, 32, 0.98));
+}
+.bl-camp-works-head {
+  flex: 0 0 auto;
+  padding: 7px 10px 6px;
+  border-bottom: 1px solid rgba(242, 184, 75, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bl-camp-works-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-camp-works-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffe094;
+  letter-spacing: 0.04em;
+}
+.bl-camp-works-summary {
+  font-size: 11px;
+  font-weight: 700;
+  color: #a9d5ff;
+}
+.bl-camp-works-legend {
+  font-size: 10px;
+  color: #9cb2db;
+}
+.bl-camp-works-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bl-camp-lane-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bl-camp-lane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 800;
+  color: #d8be84;
+  letter-spacing: 0.06em;
+  padding-bottom: 1px;
+  border-bottom: 1px dashed rgba(242, 184, 75, 0.2);
+}
+.bl-camp-tower-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(132, 156, 214, 0.24);
+  background: rgba(18, 27, 56, 0.78);
+}
+.bl-camp-tower-card.is-ruined {
+  border-style: dashed;
+  border-color: rgba(246, 198, 92, 0.7);
+  background: rgba(52, 34, 18, 0.65);
+}
+.bl-camp-tower-card.is-building {
+  border-color: rgba(110, 234, 255, 0.78);
+  background: rgba(14, 38, 56, 0.78);
+}
+.bl-camp-tower-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+.bl-camp-tower-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: #f6e7c4;
+}
+.bl-camp-lv-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0px 4px;
+  border-radius: 4px;
+  background: rgba(242, 184, 75, 0.16);
+  border: 1px solid rgba(242, 184, 75, 0.4);
+  color: #ffd87a;
+}
+.bl-camp-state-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0px 5px;
+  border-radius: 999px;
+}
+.bl-camp-state-pill.is-ruined {
+  background: rgba(246, 196, 86, 0.18);
+  border: 1px solid rgba(246, 196, 86, 0.6);
+  color: #ffe08a;
+}
+.bl-camp-state-pill.is-building {
+  background: rgba(92, 228, 255, 0.16);
+  border: 1px solid rgba(110, 234, 255, 0.68);
+  color: #96f4ff;
+}
+.bl-camp-tower-hp-text {
+  font-size: 10px;
+  color: #b7cae8;
+  font-variant-numeric: tabular-nums;
+}
+.bl-camp-bar-track {
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(7, 11, 24, 0.92);
+  border: 1px solid rgba(132, 156, 214, 0.22);
+}
+.bl-camp-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2cc793, #5beab8);
+  transition: width 120ms linear;
+}
+.bl-camp-bar-fill.is-warn {
+  background: linear-gradient(90deg, #d98e2b, #ffd066);
+}
+.bl-camp-bar-fill.is-low {
+  background: linear-gradient(90deg, #d92b4c, #ff5e78);
+}
+.bl-camp-bar-fill.is-building {
+  background: linear-gradient(90deg, #249fc4, #70eeff 72%, #ffe28c);
+}
+.bl-camp-tower-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.bl-camp-mini-btn {
+  flex: 1 1 0;
+  appearance: none;
+  cursor: pointer;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 184, 75, 0.48);
+  background: linear-gradient(180deg, rgba(36, 52, 92, 0.92), rgba(20, 30, 58, 0.95));
+  color: #f6e4bc;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 5px;
+  transition: border-color 100ms ease, background 100ms ease;
+}
+.bl-camp-mini-btn:hover:not(:disabled) {
+  border-color: #ffe08a;
+  background: linear-gradient(180deg, rgba(58, 76, 124, 0.96), rgba(32, 44, 82, 0.96));
+}
+.bl-camp-mini-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+.bl-camp-mini-btn.is-rebuild {
+  border-color: rgba(255, 210, 96, 0.88);
+  background: linear-gradient(180deg, rgba(172, 118, 34, 0.58), rgba(108, 72, 20, 0.68));
+  color: #fff3d1;
+}
+.bl-camp-build-note {
+  font-size: 11px;
+  color: #9beeff;
+  font-weight: 600;
+}
+.bl-camp-companions {
+  flex: 0 0 auto;
+  padding: 5px 9px 6px;
+  border-top: 1px solid rgba(242, 184, 75, 0.26);
+  background: rgba(11, 17, 38, 0.95);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bl-camp-companions.is-hidden {
+  display: none;
+}
+.bl-camp-companions-head {
+  font-size: 11px;
+  font-weight: 800;
+  color: #d8be84;
+  letter-spacing: 0.05em;
+}
+.bl-camp-companion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+.bl-camp-companion-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  color: #e4eefc;
+}
+.bl-camp-companion-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+}
+.bl-camp-lane-switch {
+  display: flex;
+  gap: 4px;
+}
+.bl-camp-lane-btn {
+  appearance: none;
+  cursor: pointer;
+  border-radius: 4px;
+  border: 1px solid rgba(132, 156, 214, 0.34);
+  background: rgba(20, 30, 62, 0.86);
+  color: #b7c8eb;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+}
+.bl-camp-lane-btn.is-active {
+  border-color: #f2b84b;
+  background: rgba(172, 120, 36, 0.42);
+  color: #fff2cc;
+}
+@media (max-width: 1020px) {
+  .bl-camp-body {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .bl-camp-shop-col {
+    border-right: none;
+    border-bottom: 1px solid rgba(242, 184, 75, 0.28);
+    overflow: visible;
+  }
+}
+`;
+
+/**
+ * Unified Prep-Phase Camp Market & Citadel Tower Works overlay ("烽火与星图" original style).
+ * Mounts Heroes Team's 2-to-1 Camp Shop alongside live 3-lane Tower Repair/Upgrade/Rebuild
+ * controls and companion lane assignment in one cohesive prep war-room.
+ */
+export class PrepCampOverlay {
+  private readonly callbacks: PrepCampCallbacks;
+  private readonly backdrop: HTMLDivElement;
+  private readonly phaseBadgeEl: HTMLSpanElement;
+  private readonly startWaveBtn: HTMLButtonElement;
+  private readonly worksSummaryEl: HTMLSpanElement;
+  private readonly worksScrollEl: HTMLDivElement;
+  private readonly companionsWrapEl: HTMLDivElement;
+  private readonly companionsListEl: HTMLDivElement;
+  private readonly shopHandle: ShopPanelHandle;
+  private readonly cleanupListeners: Array<() => void> = [];
+
+  private open = false;
+  private destroyed = false;
+  private pointerDownOnBackdrop = false;
+  private selectedFilter: ShopFilter = 'recommended';
+  private selectedItemId: ItemId | null = null;
+  private lastPhaseKey = '';
+  private lastShopKey = '';
+  private lastWorksKey = '';
+  private lastCompanionsKey = '';
+
+  constructor(callbacks: PrepCampCallbacks, mountTarget?: HTMLElement) {
+    this.callbacks = callbacks;
+    this.ensureStylesInjected();
+
+    const host = mountTarget ?? document.body;
+    this.backdrop = document.createElement('div');
+    this.backdrop.className = 'bl-camp-backdrop';
+    this.backdrop.setAttribute('role', 'dialog');
+    this.backdrop.setAttribute('aria-modal', 'true');
+    this.backdrop.setAttribute('aria-label', '烽垣备战营市与防线工坊');
+    this.swallowInputEvents(this.backdrop);
+
+    this.bindListener(this.backdrop, 'pointerdown', (ev) => {
+      this.pointerDownOnBackdrop = ev.target === this.backdrop;
+    });
+    this.bindListener(this.backdrop, 'click', (ev) => {
+      const shouldClose = this.pointerDownOnBackdrop && ev.target === this.backdrop;
+      this.pointerDownOnBackdrop = false;
+      if (shouldClose) {
+        this.setOpen(false);
+      }
+    });
+
+    const shell = document.createElement('div');
+    shell.className = 'bl-camp-shell';
+
+    // Top bar
+    const topBar = document.createElement('header');
+    topBar.className = 'bl-camp-topbar';
+
+    const brand = document.createElement('div');
+    brand.className = 'bl-camp-brand';
+    const crest = document.createElement('span');
+    crest.innerHTML = createCampCrestSvg();
+    const title = document.createElement('span');
+    title.className = 'bl-camp-title';
+    title.textContent = '烽垣备战营市';
+    this.phaseBadgeEl = document.createElement('span');
+    this.phaseBadgeEl.className = 'bl-camp-phase-badge';
+    this.phaseBadgeEl.textContent = '第 1 / 20 波 · 备战';
+    brand.append(crest, title, this.phaseBadgeEl);
+
+    const topActions = document.createElement('div');
+    topActions.className = 'bl-camp-top-actions';
+
+    this.startWaveBtn = document.createElement('button');
+    this.startWaveBtn.type = 'button';
+    this.startWaveBtn.className = 'bl-camp-btn is-primary';
+    this.startWaveBtn.textContent = '提前开波 Space';
+    this.bindListener(this.startWaveBtn, 'click', () => {
+      this.startWaveBtn.blur();
+      this.setOpen(false);
+      this.callbacks.onStartWaveEarly();
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'bl-camp-btn';
+    closeBtn.textContent = '关闭营市 B / Esc';
+    this.bindListener(closeBtn, 'click', () => {
+      closeBtn.blur();
+      this.setOpen(false);
+    });
+
+    topActions.append(this.startWaveBtn, closeBtn);
+    topBar.append(brand, topActions);
+
+    // Split body: Left = 2-to-1 Camp Shop, Right = Tower Works + Companion Lane Switch
+    const body = document.createElement('div');
+    body.className = 'bl-camp-body';
+
+    const shopCol = document.createElement('div');
+    shopCol.className = 'bl-camp-shop-col';
+    this.shopHandle = mountShopPanel(shopCol, {
+      onBuyItem: (itemId) => {
+        this.callbacks.onBuyItem(itemId);
+      },
+      onSellItem: (slotIndex) => {
+        this.callbacks.onSellItem(slotIndex);
+      },
+      onSelectItem: (itemId) => {
+        this.selectedItemId = itemId;
+      },
+      onFilterChange: (filter) => {
+        this.selectedFilter = filter;
+      },
+    });
+
+    const worksCol = document.createElement('aside');
+    worksCol.className = 'bl-camp-works-col';
+    worksCol.setAttribute('aria-label', '烽垣工坊防线修缮');
+
+    const worksHead = document.createElement('div');
+    worksHead.className = 'bl-camp-works-head';
+    const worksTitleRow = document.createElement('div');
+    worksTitleRow.className = 'bl-camp-works-title-row';
+    const worksTitle = document.createElement('span');
+    worksTitle.className = 'bl-camp-works-title';
+    worksTitle.textContent = '烽垣工坊 · 防线修缮';
+    this.worksSummaryEl = document.createElement('span');
+    this.worksSummaryEl.className = 'bl-camp-works-summary';
+    this.worksSummaryEl.textContent = '存活 9/9';
+    worksTitleRow.append(worksTitle, this.worksSummaryEl);
+    const worksLegend = document.createElement('div');
+    worksLegend.className = 'bl-camp-works-legend';
+    worksLegend.textContent = `修缮 ${CAMP_TOWER_REPAIR_COST}g(+${CAMP_TOWER_REPAIR_HEAL}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
+    worksHead.append(worksTitleRow, worksLegend);
+
+    this.worksScrollEl = document.createElement('div');
+    this.worksScrollEl.className = 'bl-camp-works-scroll';
+    this.bindListener(this.worksScrollEl, 'click', (ev) => {
+      this.handleWorksClick(ev);
+    });
+
+    this.companionsWrapEl = document.createElement('div');
+    this.companionsWrapEl.className = 'bl-camp-companions is-hidden';
+    const compHead = document.createElement('div');
+    compHead.className = 'bl-camp-companions-head';
+    compHead.textContent = '随从分路调度';
+    this.companionsListEl = document.createElement('div');
+    this.companionsListEl.style.display = 'flex';
+    this.companionsListEl.style.flexDirection = 'column';
+    this.companionsListEl.style.gap = '5px';
+    this.bindListener(this.companionsListEl, 'click', (ev) => {
+      this.handleCompanionClick(ev);
+    });
+    this.companionsWrapEl.append(compHead, this.companionsListEl);
+
+    worksCol.append(worksHead, this.worksScrollEl, this.companionsWrapEl);
+    body.append(shopCol, worksCol);
+    shell.append(topBar, body);
+    this.backdrop.append(shell);
+    host.append(this.backdrop);
+  }
+
+  isOpen(): boolean {
+    return this.open;
+  }
+
+  setOpen(nextOpen: boolean, view?: SimWorldView, shopEnabled = true): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (this.open === nextOpen) {
+      if (nextOpen && view) {
+        this.update(view, shopEnabled);
+      }
+      return;
+    }
+    this.open = nextOpen;
+    this.pointerDownOnBackdrop = false;
+    this.backdrop.classList.toggle('is-open', nextOpen);
+    this.callbacks.onOpenChange?.(nextOpen);
+    if (nextOpen && view) {
+      this.update(view, shopEnabled);
+    }
+  }
+
+  toggle(view?: SimWorldView, shopEnabled = true): boolean {
+    this.setOpen(!this.open, view, shopEnabled);
+    return this.open;
+  }
+
+  reset(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.selectedFilter = 'recommended';
+    this.selectedItemId = null;
+    this.lastPhaseKey = '';
+    this.lastShopKey = '';
+    this.lastWorksKey = '';
+    this.lastCompanionsKey = '';
+    this.setOpen(false);
+  }
+
+  update(view: SimWorldView, shopEnabled = true): void {
+    if (this.destroyed || !this.open) {
+      return;
+    }
+
+    // Close automatically on match end so victory/defeat modal is unobstructed
+    if (view.phase === 'victory' || view.phase === 'defeat') {
+      this.setOpen(false);
+      return;
+    }
+
+    const secLeft = Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE));
+    const phaseKey = `${view.wave}/${view.maxWaves}|${view.phase}|${view.phase === 'prep' ? secLeft : 0}|${shopEnabled ? 1 : 0}`;
+    if (phaseKey !== this.lastPhaseKey) {
+      this.lastPhaseKey = phaseKey;
+      const isPrep = view.phase === 'prep';
+      this.phaseBadgeEl.textContent = isPrep
+        ? shopEnabled
+          ? `第 ${view.wave} / ${view.maxWaves} 波 · 备战 ${secLeft}s`
+          : `第 ${view.wave} / ${view.maxWaves} 波 · 备战 ${secLeft}s（仅工坊防务）`
+        : `第 ${view.wave} / ${view.maxWaves} 波 · 夜潮激战（备战期可交易）`;
+      this.phaseBadgeEl.classList.toggle('is-wave', !isPrep);
+      this.startWaveBtn.classList.toggle('is-hidden', !isPrep);
+    }
+
+    // 1) Update Heroes Team's mounted 2-to-1 Camp Shop panel
+    const playerHero = view.units.find((u) => u.id === view.playerHeroId) ?? null;
+    const gold = Math.floor(view.economy.gold);
+    const inv = playerHero?.items ?? [];
+    const shopAccessible = view.phase === 'prep' && shopEnabled;
+    const shopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}`;
+    if (shopKey !== this.lastShopKey) {
+      let shopVm = buildShopPanelViewModel({
+        heroId: playerHero?.heroId ?? null,
+        gold,
+        inventory: inv,
+        selectedItemId: this.selectedItemId,
+        filter: this.selectedFilter,
+        shopAccessible,
+      });
+      // For non-canonical/M0 heroes without hero recommendations, switch cleanly to 'all' so the catalog is browseable
+      if (this.selectedFilter === 'recommended' && shopVm.heroId === null) {
+        this.selectedFilter = 'all';
+        shopVm = buildShopPanelViewModel({
+          heroId: null,
+          gold,
+          inventory: inv,
+          selectedItemId: this.selectedItemId,
+          filter: 'all',
+          shopAccessible,
+        });
+      }
+      this.selectedItemId = shopVm.selectedItemId;
+      this.lastShopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}`;
+      this.shopHandle.update(shopVm);
+    }
+
+    // 2) Update Tower Works panel (repair / upgrade / 2-wave rebuild)
+    const worksVm = buildTowerWorksViewModel(view);
+    const worksKey = this.computeWorksKey(worksVm);
+    if (worksKey !== this.lastWorksKey) {
+      this.lastWorksKey = worksKey;
+      this.renderTowerWorks(worksVm);
+    }
+
+    // 3) Update Companion Lane Switcher (multi-lane only)
+    const companions = buildCompanionLaneViewModel(view);
+    const showCompanions = view.activeLanes.length > 1 && companions.length > 0;
+    this.companionsWrapEl.classList.toggle('is-hidden', !showCompanions);
+    if (showCompanions) {
+      const compKey = `${view.activeLanes.join(',')}|${companions
+        .map((c) => `${c.heroId}:${c.name}:${c.accentHex}:${c.assignedLane}:${c.alive ? 1 : 0}`)
+        .join('|')}`;
+      if (compKey !== this.lastCompanionsKey) {
+        this.lastCompanionsKey = compKey;
+        this.renderCompanions(companions, view.activeLanes);
+      }
+    }
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.open = false;
+    this.shopHandle.destroy();
+
+    for (let i = 0; i < this.cleanupListeners.length; i++) {
+      this.cleanupListeners[i]();
+    }
+    this.cleanupListeners.length = 0;
+    this.backdrop.remove();
+
+    activeCampCount = Math.max(0, activeCampCount - 1);
+    if (activeCampCount === 0 && typeof document !== 'undefined') {
+      const styleEl = document.getElementById(CAMP_STYLE_ID);
+      if (styleEl) {
+        styleEl.remove();
+      }
+    }
+  }
+
+  private computeWorksKey(vm: TowerWorksViewModel): string {
+    const parts: string[] = [
+      `${vm.phase}|${vm.gold}|${vm.livingCount}/${vm.totalCount}|${vm.ruinedCount}|${vm.rebuildingCount}`,
+    ];
+    for (let l = 0; l < vm.lanes.length; l++) {
+      const grp = vm.lanes[l];
+      for (let t = 0; t < grp.towers.length; t++) {
+        const c = grp.towers[t];
+        parts.push(
+          `${c.towerId}:${c.status}:${c.hp}/${c.maxHp}:L${c.level}:W${c.wavesLeft}:${c.canRepair ? 1 : 0}${c.canUpgrade ? 1 : 0}${c.canRebuild ? 1 : 0}`,
+        );
+      }
+    }
+    return parts.join(';');
+  }
+
+  private renderTowerWorks(vm: TowerWorksViewModel): void {
+    const summaryParts: string[] = [`存活 ${vm.livingCount}/${vm.totalCount}`];
+    if (vm.rebuildingCount > 0) summaryParts.push(`施工 ${vm.rebuildingCount}`);
+    if (vm.ruinedCount > 0) summaryParts.push(`待建 ${vm.ruinedCount}`);
+    this.worksSummaryEl.textContent = summaryParts.join(' · ');
+
+    const htmlParts: string[] = [];
+    for (let l = 0; l < vm.lanes.length; l++) {
+      const grp = vm.lanes[l];
+      const cardsHtml: string[] = [];
+      for (let t = 0; t < grp.towers.length; t++) {
+        const c = grp.towers[t];
+        if (c.status === 'alive') {
+          const fillClass =
+            c.hpPct <= 30 ? ' is-low' : c.hpPct <= 60 ? ' is-warn' : '';
+          const repairLabel =
+            c.hp >= c.maxHp ? '满血' : `修缮 ${c.repairCost}g`;
+          const upgradeLabel =
+            c.upgradeCost !== null ? `加固 Lv.${c.level + 1} (${c.upgradeCost}g)` : '已满级';
+          cardsHtml.push(`
+            <div class="bl-camp-tower-card" data-testid="camp-tower-${c.lane}-${c.tier}">
+              <div class="bl-camp-tower-top">
+                <span class="bl-camp-tower-name-wrap">
+                  <span>${escapeHtml(c.name)}</span>
+                  <span class="bl-camp-lv-pill">Lv.${c.level}</span>
+                </span>
+                <span class="bl-camp-tower-hp-text">${c.hp} / ${c.maxHp}</span>
+              </div>
+              <div class="bl-camp-bar-track">
+                <div class="bl-camp-bar-fill${fillClass}" style="width:${c.hpPct}%"></div>
+              </div>
+              <div class="bl-camp-tower-actions">
+                <button type="button" class="bl-camp-mini-btn" data-works-action="repair" data-tower-id="${c.towerId}" ${c.canRepair ? '' : 'disabled'}>${repairLabel}</button>
+                <button type="button" class="bl-camp-mini-btn" data-works-action="upgrade" data-tower-id="${c.towerId}" ${c.canUpgrade ? '' : 'disabled'}>${upgradeLabel}</button>
+              </div>
+            </div>
+          `);
+        } else if (c.status === 'rebuilding') {
+          cardsHtml.push(`
+            <div class="bl-camp-tower-card is-building" data-testid="camp-tower-${c.lane}-${c.tier}">
+              <div class="bl-camp-tower-top">
+                <span class="bl-camp-tower-name-wrap">
+                  <span>${escapeHtml(c.name)}</span>
+                  <span class="bl-camp-state-pill is-building">施工中 · 余${c.wavesLeft}波</span>
+                </span>
+                <span class="bl-camp-tower-hp-text">${c.buildPct}%</span>
+              </div>
+              <div class="bl-camp-bar-track">
+                <div class="bl-camp-bar-fill is-building" style="width:${c.buildPct}%"></div>
+              </div>
+              <div class="bl-camp-build-note">已投入 ${c.rebuildCost}g · 再守 ${c.wavesLeft} 波自动满血完工</div>
+            </div>
+          `);
+        } else {
+          const rebuildLabel =
+            vm.phase === 'prep'
+              ? `开工重建 ${c.rebuildCost}g（2波完工）`
+              : `备战期可重建 ${c.rebuildCost}g`;
+          cardsHtml.push(`
+            <div class="bl-camp-tower-card is-ruined" data-testid="camp-tower-${c.lane}-${c.tier}">
+              <div class="bl-camp-tower-top">
+                <span class="bl-camp-tower-name-wrap">
+                  <span>${escapeHtml(c.name)}</span>
+                  <span class="bl-camp-state-pill is-ruined">已摧毁</span>
+                </span>
+                <span class="bl-camp-tower-hp-text">0 / ${c.maxHp}</span>
+              </div>
+              <div class="bl-camp-bar-track">
+                <div class="bl-camp-bar-fill" style="width:0%"></div>
+              </div>
+              <div class="bl-camp-tower-actions">
+                <button type="button" class="bl-camp-mini-btn is-rebuild" data-works-action="rebuild" data-tower-id="${c.towerId}" ${c.canRebuild ? '' : 'disabled'}>${rebuildLabel}</button>
+              </div>
+            </div>
+          `);
+        }
+      }
+
+      htmlParts.push(`
+        <section class="bl-camp-lane-group">
+          <div class="bl-camp-lane-header">
+            <span>${escapeHtml(grp.label)}防线</span>
+            <span>${grp.towers.filter((c) => c.status === 'alive').length} / ${grp.towers.length}</span>
+          </div>
+          ${cardsHtml.join('')}
+        </section>
+      `);
+    }
+
+    this.worksScrollEl.innerHTML = htmlParts.join('');
+  }
+
+  private renderCompanions(
+    companions: readonly CompanionLaneRowViewModel[],
+    activeLanes: readonly LaneId[],
+  ): void {
+    const rowsHtml = companions
+      .map((c) => {
+        const btns = activeLanes
+          .map((lane) => {
+            const activeClass = c.assignedLane === lane ? ' is-active' : '';
+            return `<button type="button" class="bl-camp-lane-btn${activeClass}" data-comp-hero="${c.heroId}" data-comp-lane="${lane}">${LANE_LABELS[lane]}</button>`;
+          })
+          .join('');
+        return `<div class="bl-camp-companion-row">
+          <span class="bl-camp-companion-name">
+            <span class="bl-camp-companion-dot" style="background:${c.accentHex}"></span>
+            <span>${escapeHtml(c.name)}${c.alive ? '' : '（重聚中）'}</span>
+          </span>
+          <span class="bl-camp-lane-switch">${btns}</span>
+        </div>`;
+      })
+      .join('');
+    this.companionsListEl.innerHTML = rowsHtml;
+  }
+
+  private handleWorksClick(ev: Event): void {
+    const target = ev.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const btn = target.closest<HTMLButtonElement>('button[data-works-action]');
+    if (!btn || btn.disabled) {
+      return;
+    }
+    btn.blur();
+    const towerId = Number(btn.dataset.towerId);
+    if (!Number.isInteger(towerId) || towerId <= 0) {
+      return;
+    }
+    const action = btn.dataset.worksAction;
+    if (action === 'repair') {
+      this.callbacks.onRepairTower(towerId);
+    } else if (action === 'upgrade') {
+      this.callbacks.onUpgradeTower(towerId);
+    } else if (action === 'rebuild') {
+      this.callbacks.onRebuildTower(towerId);
+    }
+  }
+
+  private handleCompanionClick(ev: Event): void {
+    const target = ev.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const btn = target.closest<HTMLButtonElement>('button[data-comp-hero]');
+    if (!btn) {
+      return;
+    }
+    btn.blur();
+    const heroId = Number(btn.dataset.compHero);
+    const lane = btn.dataset.compLane as LaneId | undefined;
+    if (!Number.isInteger(heroId) || heroId <= 0) {
+      return;
+    }
+    if (lane === 'left' || lane === 'mid' || lane === 'right') {
+      this.callbacks.onAssignCompanionLane(heroId, lane);
+    }
+  }
+
+  private ensureStylesInjected(): void {
+    activeCampCount += 1;
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (!document.getElementById(CAMP_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = CAMP_STYLE_ID;
+      style.textContent = CAMP_CSS;
+      document.head.append(style);
+    }
+  }
+
+  private bindListener<K extends keyof HTMLElementEventMap>(
+    el: HTMLElement,
+    type: K,
+    handler: (ev: HTMLElementEventMap[K]) => void,
+  ): void {
+    el.addEventListener(type, handler);
+    this.cleanupListeners.push(() => {
+      el.removeEventListener(type, handler);
+    });
+  }
+
+  private swallowInputEvents(el: HTMLElement): void {
+    const stop = (ev: Event) => {
+      ev.stopPropagation();
+    };
+    this.bindListener(el, 'pointerdown', stop);
+    this.bindListener(el, 'mousedown', stop);
+    this.bindListener(el, 'wheel', stop);
+  }
+}

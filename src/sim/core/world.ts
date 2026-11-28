@@ -78,6 +78,7 @@ const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
 const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
+const STANDARD_STARTING_GOLD = 500;
 const TOWER_REPAIR_COST = 60;
 const TOWER_REPAIR_HEAL = 350;
 const TOWER_REBUILD_COST = 180;
@@ -309,6 +310,10 @@ export class SimWorld {
     this.maxWaves = options.mode === 'm0_single_lane' ? M0_MAX_WAVES : TOTAL_WAVES;
     this.phaseRemainingTicks =
       options.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
+    const initialGold =
+      options.mode === 'm0_single_lane' ? STARTING_GOLD : STANDARD_STARTING_GOLD;
+    this.economy.gold = initialGold;
+    this.economy.totalEarned = initialGold;
     this.heroIds =
       options.heroIds && options.heroIds.length > 0
         ? [...options.heroIds]
