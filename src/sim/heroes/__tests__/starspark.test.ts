@@ -29,7 +29,9 @@ import {
   STARSPARK_W_PULSE_INTERVAL_TICKS,
   STARSPARK_W_TOTAL_PULSES,
   castStarsparkSkill,
+  computeStarsparkQPreview,
   createStarsparkRuntimeState,
+  snapshotStarsparkRuntime,
   tickStarspark,
 } from '../starspark';
 
@@ -480,5 +482,86 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     const afterReset = sys3.getStarsparkSnapshot(hero3.id);
     expect(afterReset.chainDetonationCount).toBe(0);
     expect(afterReset.burningEnemyCount).toBe(0);
+  });
+
+  it('computeStarsparkQPreview predicts 115px vs 155px burn expansion, hit targets, and 3-stack chain-primed enemies 1:1', () => {
+    const hero = createStarsparkUnit(6, { x: 600, y: 1200 });
+    const innerEnemy = createEnemy(10, { x: 600, y: 920 }, { hp: 2000, maxHp: 2000 });
+    const outerEnemy = createEnemy(11, { x: 745, y: 920 }, { hp: 2000, maxHp: 2000 }); // 145px away (>115, <=155+16)
+    const farEnemy = createEnemy(12, { x: 850, y: 920 }, { hp: 2000, maxHp: 2000 });
+    const units = [hero, innerEnemy, outerEnemy, farEnemy];
+
+    // 1) No burn yet -> stays at 115px base radius, only hits innerEnemy (projected 1 stack)
+    const basePreview = computeStarsparkQPreview(hero, units, { x: 600, y: 920 }, 1200, 1800, {});
+    expect(basePreview.willExpand).toBe(false);
+    expect(basePreview.effectiveRadius).toBe(STARSPARK_Q_BASE_RADIUS);
+    expect(basePreview.hitTargetIds).toEqual([10]);
+    expect(basePreview.chainPrimedTargetIds).toEqual([]);
+    expect(basePreview.projectedStacksByTarget[10]).toBe(1);
+
+    // 2) Inner enemy already at 2 stacks of 星灼 -> expands to 155px, catches outerEnemy, and flags innerEnemy as 3-stack chain-primed!
+    const expandedPreview = computeStarsparkQPreview(
+      hero,
+      units,
+      { x: 600, y: 920 },
+      1200,
+      1800,
+      { 10: 2 },
+    );
+    expect(expandedPreview.willExpand).toBe(true);
+    expect(expandedPreview.effectiveRadius).toBe(STARSPARK_Q_EXPANDED_RADIUS);
+    expect(expandedPreview.hitTargetIds).toEqual([10, 11]);
+    expect(expandedPreview.chainPrimedTargetIds).toEqual([10]);
+    expect(expandedPreview.projectedStacksByTarget[10]).toBe(3);
+    expect(expandedPreview.projectedStacksByTarget[11]).toBe(1);
+
+    // 3) Snapshot exposes live burnStacksByTarget map and closes the 2nd-cast expansion loop 1:1
+    const h = createHarness(units);
+    const st = createStarsparkRuntimeState();
+    expect(castStarsparkSkill(h.ctx, hero, 'Q', st, 0, 0, { x: 600, y: 920 })).toBe(true);
+    h.stepTicks(STARSPARK_Q_DELAY_TICKS, hero, st);
+    const snap = snapshotStarsparkRuntime(st, h.getTick());
+    expect(snap.burnStacksByTarget?.[10]).toBe(1);
+    expect(snap.burnStacksByTarget?.[11]).toBeUndefined();
+
+    // Enemy just beyond 380px center-range (390px, still < 380 + radius) MUST NOT be auto-locked when targetPos is omitted
+    const edgeOutEnemy = createEnemy(16, { x: 600, y: 810 }, { radius: 20, hp: 2000, maxHp: 2000 });
+    const edgeOutPreview = computeStarsparkQPreview(hero, [hero, edgeOutEnemy], undefined, 1200, 1800, {});
+    expect(edgeOutPreview.center.y).toBeCloseTo(1200 - 380 * 0.7, 3);
+
+    // 4) Undefined targetPos (HUD smart-cast) resolves to nearest enemy in 380px range 1:1 with castStarsparkSkill('Q')
+    const offAxisEnemy = createEnemy(15, { x: 780, y: 1180 }, { hp: 2000, maxHp: 2000 }); // 181px east of hero (off facing=-PI/2)
+    const offAxisPreview = computeStarsparkQPreview(
+      hero,
+      [hero, innerEnemy, outerEnemy, offAxisEnemy],
+      undefined,
+      1200,
+      1800,
+      snap.burnStacksByTarget,
+    );
+    expect(offAxisPreview.center).toEqual({ x: 780, y: 1180 });
+    expect(offAxisPreview.hitTargetIds).toContain(15);
+
+    // 2nd Q using live snap.burnStacksByTarget without targetPos auto-locks nearest burning innerEnemy & expands to 155px hitting outerEnemy(11)!
+    hero.skillCooldownTicks!.Q = 0;
+    const secondPreview = computeStarsparkQPreview(
+      hero,
+      units,
+      undefined,
+      1200,
+      1800,
+      snap.burnStacksByTarget,
+    );
+    expect(secondPreview.center).toEqual({ x: 600, y: 920 });
+    expect(secondPreview.willExpand).toBe(true);
+    expect(secondPreview.effectiveRadius).toBe(STARSPARK_Q_EXPANDED_RADIUS);
+    expect(secondPreview.hitTargetIds).toEqual([10, 11]);
+
+    expect(castStarsparkSkill(h.ctx, hero, 'Q', st, 0, 0, undefined)).toBe(true);
+    h.stepTicks(STARSPARK_Q_DELAY_TICKS, hero, st);
+    expect(st.lastQExpanded).toBe(true);
+    const snapAfterSecond = snapshotStarsparkRuntime(st, h.getTick());
+    expect(snapAfterSecond.burnStacksByTarget?.[10]).toBe(2);
+    expect(snapAfterSecond.burnStacksByTarget?.[11]).toBe(1);
   });
 });

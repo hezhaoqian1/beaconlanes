@@ -613,5 +613,72 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     const rootedWPreview = computeNightswallowWBlinkPreview(rootedHero, { x: 600, y: 800 }, [victimW], 0, 1200, 1800);
     expect(rootedWPreview.canCast).toBe(false);
     expect(rootedWPreview.blockedByRoot).toBe(true);
+
+    // P2 partial-shield & heavy-shield closed-form executeHpThreshold exactness check (0 < shield < preS3Dmg AND shield > preS3Dmg)
+    const heroShieldCheck = createHeroUnit(6, { x: 600, y: 1120 });
+    for (const testShield of [120, 600]) {
+      const probe = createEnemy(40, { x: 600, y: 920 }, {
+        hp: 400,
+        maxHp: 2000,
+        shield: testShield,
+        armor: 25,
+        magicResist: 20,
+      });
+      const baseEval = computeNightswallowRExecuteThreshold(heroShieldCheck, probe, 0, 0, true);
+      expect(baseEval.executeHpThreshold).toBeGreaterThan(10);
+      expect(baseEval.executeHpThreshold).toBeLessThan(probe.maxHp);
+
+      const justLethal = { ...probe, hp: baseEval.executeHpThreshold - 0.1 };
+      const justSurvive = { ...probe, hp: baseEval.executeHpThreshold + 0.1 };
+      expect(computeNightswallowRExecuteThreshold(heroShieldCheck, justLethal, 0, 0, true).canExecute).toBe(true);
+      expect(computeNightswallowRExecuteThreshold(heroShieldCheck, justSurvive, 0, 0, true).canExecute).toBe(false);
+
+      // Verify real castNightswallowSkill('R') kills at threshold - 0.5 and spares at threshold + 1.0
+      const killHero = createHeroUnit(6, { x: 600, y: 1120 });
+      const killVictim = createEnemy(41, { x: 600, y: 920 }, {
+        hp: baseEval.executeHpThreshold - 0.5,
+        maxHp: 2000,
+        shield: testShield,
+        armor: 25,
+        magicResist: 20,
+      });
+      const hKill = createHarness([killHero, killVictim]);
+      expect(
+        castNightswallowSkill(
+          hKill.ctx,
+          killHero,
+          'R',
+          createNightswallowRuntimeState(),
+          0,
+          0,
+          0,
+          killVictim.pos,
+        ),
+      ).toBe(true);
+      expect(killVictim.alive).toBe(false);
+
+      const liveHero = createHeroUnit(6, { x: 600, y: 1120 });
+      const liveVictim = createEnemy(42, { x: 600, y: 920 }, {
+        hp: baseEval.executeHpThreshold + 1.0,
+        maxHp: 2000,
+        shield: testShield,
+        armor: 25,
+        magicResist: 20,
+      });
+      const hLive = createHarness([liveHero, liveVictim]);
+      expect(
+        castNightswallowSkill(
+          hLive.ctx,
+          liveHero,
+          'R',
+          createNightswallowRuntimeState(),
+          0,
+          0,
+          0,
+          liveVictim.pos,
+        ),
+      ).toBe(true);
+      expect(liveVictim.alive).toBe(true);
+    }
   });
 });

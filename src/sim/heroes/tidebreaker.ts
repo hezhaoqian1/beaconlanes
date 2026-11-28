@@ -8,6 +8,7 @@ import {
   type UnitState,
   type Vec2,
 } from '../contracts';
+import { calculateMitigatedDamage } from '../core/combat';
 import {
   BLOOD_TIDE_HP_THRESHOLD,
   computeEffectiveCooldown,
@@ -369,6 +370,147 @@ function isHittingShieldFront(attackerPos: Vec2, target: UnitState): boolean {
   const dot =
     (toSrcX / len) * Math.cos(target.facing) + (toSrcY / len) * Math.sin(target.facing);
   return dot >= SHIELD_MINION_FRONT_COS_THRESHOLD;
+}
+
+export interface TidebreakerRPreviewTarget {
+  readonly unitId: EntityId;
+  readonly hitOrder: number;
+  readonly falloffMultiplier: number;
+  readonly expectedDamage: number;
+  readonly willKill: boolean;
+  readonly shattersShieldOrDr: boolean;
+}
+
+export interface TidebreakerRPreview {
+  readonly canCast: boolean;
+  readonly startPos: Vec2;
+  readonly endPos: Vec2;
+  readonly missingHpRatio: number;
+  readonly totalDamageMultiplier: number;
+  readonly targets: readonly TidebreakerRPreviewTarget[];
+  readonly estimatedKills: number;
+  readonly estimatedCdRefundPercent: number;
+}
+
+/**
+ * 计算断潮客 R「沧海一断」沿 620×165 通道的命中排序、多目标衰减阶梯（100%/88%/76%/64%/55%）、
+ * 已损血增伤倍率、破盾/破减伤标记及 12 级击杀返还冷却预估（与 `castTidebreakerSkill('R')` 1:1 对齐）。
+ */
+export function computeTidebreakerRPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  armorPen = hero.armorPen ?? 0,
+): TidebreakerRPreview {
+  const def = getHeroDefinition('tidebreaker');
+  const skill = def.skills.R;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('R', level);
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const startPos: Vec2 = { x: hero.pos.x, y: hero.pos.y };
+  const endPos: Vec2 = {
+    x: startPos.x + aimDir.x * TIDEBREAKER_R_RANGE,
+    y: startPos.y + aimDir.y * TIDEBREAKER_R_RANGE,
+  };
+  const { missingHpRatio, damageMult } = getTidebreakerPassiveBonuses(hero);
+  const ultExtraMissingBonus =
+    (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
+  const totalDamageMultiplier = damageMult + ultExtraMissingBonus;
+
+  if (rankIdx < 0) {
+    return {
+      canCast: false,
+      startPos,
+      endPos,
+      missingHpRatio,
+      totalDamageMultiplier,
+      targets: [],
+      estimatedKills: 0,
+      estimatedCdRefundPercent: 0,
+    };
+  }
+
+  const baseUltDamage =
+    ((skill.baseValues[rankIdx] ?? 240) + hero.attackDamage * (skill.adRatio ?? 1.15)) *
+    totalDamageMultiplier;
+
+  const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];
+  for (let i = 0; i < units.length; i += 1) {
+    const enemy = units[i]!;
+    if (!enemy.alive || enemy.hp <= 0 || enemy.team === hero.team) {
+      continue;
+    }
+    const { distSq, t } = pointToSegmentDistSq(enemy.pos, startPos, endPos);
+    const hitR = TIDEBREAKER_R_HALF_WIDTH + enemy.radius;
+    if (distSq <= hitR * hitR) {
+      targetsInCorridor.push({ unit: enemy, t });
+    }
+  }
+  targetsInCorridor.sort((a, b) => a.t - b.t || a.unit.id - b.unit.id);
+
+  const targets: TidebreakerRPreviewTarget[] = [];
+  let estimatedKills = 0;
+  for (let hitOrder = 0; hitOrder < targetsInCorridor.length; hitOrder += 1) {
+    const enemy = targetsInCorridor[hitOrder]!.unit;
+    const falloffMultiplier = computeTidebreakerRTargetMultiplier(hitOrder);
+    const perTargetDamage = baseUltDamage * falloffMultiplier;
+    const shattersShieldOrDr =
+      enemy.shield > 0 ||
+      enemy.statuses.some(
+        (s) => (s.kind === 'shield' || s.kind === 'damage_reduction') && s.remainingTicks > 0,
+      ) ||
+      isHittingShieldFront(startPos, enemy);
+    // R 结算前已击碎护盾、常规减伤及玄冥盾卫正面 45% 减伤，仅保留护甲与无敌判定
+    const shatteredView: UnitState = {
+      ...enemy,
+      shield: 0,
+      statuses: enemy.statuses.filter((s) => s.kind !== 'shield' && s.kind !== 'damage_reduction'),
+    };
+    const expectedDamage = calculateMitigatedDamage(
+      perTargetDamage,
+      'physical',
+      shatteredView,
+      armorPen,
+      0,
+    );
+    const willKill = expectedDamage >= enemy.hp && enemy.hp > 0;
+    if (willKill) {
+      estimatedKills += 1;
+    }
+    targets.push({
+      unitId: enemy.id,
+      hitOrder,
+      falloffMultiplier,
+      expectedDamage,
+      willKill,
+      shattersShieldOrDr,
+    });
+  }
+
+  const estimatedCdRefundPercent =
+    rankIdx >= 1 && estimatedKills > 0
+      ? Math.round(
+          Math.min(
+            TIDEBREAKER_R_MAX_KILL_REFUND,
+            estimatedKills * TIDEBREAKER_R_KILL_REFUND_PER_KILL,
+          ) * 100,
+        )
+      : 0;
+
+  return {
+    canCast:
+      hero.alive &&
+      hero.hp > 0 &&
+      !hasActiveStatus(hero, 'stun') &&
+      !hasActiveStatus(hero, 'silence'),
+    startPos,
+    endPos,
+    missingHpRatio,
+    totalDamageMultiplier,
+    targets,
+    estimatedKills,
+    estimatedCdRefundPercent,
+  };
 }
 
 function shatterTargetDefenses(target: UnitState): void {

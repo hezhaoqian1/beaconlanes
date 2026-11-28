@@ -30,6 +30,7 @@ import {
   NIGHTSWALLOW_R_SPLASH_RADIUS,
   NIGHTSWALLOW_W_RANGE,
   NIGHTSWALLOW_W_STRIKE_RADIUS,
+  STARSPARK_CHAIN_DETONATE_RADIUS,
   STARSPARK_E_RADIUS,
   STARSPARK_E_RANGE,
   STARSPARK_Q_BASE_RADIUS,
@@ -46,8 +47,11 @@ import {
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
+  computeLanternkeeperWPreview,
   computeNightswallowRExecuteThreshold,
   computeNightswallowWBlinkPreview,
+  computeStarsparkQPreview,
+  computeTidebreakerRPreview,
   createHeroSystem,
   getXpToNextLevel,
   resolveNightswallowRTarget,
@@ -540,20 +544,25 @@ function findNearestEnemyPos(hero: UnitState): Vec2 | null {
 function castSlot(slot: SkillSlot, source: 'keyboard' | 'hud' = 'keyboard'): void {
   const hero = getHeroUnit(latestView);
   if (!hero) return;
-  let worldTarget: Vec2;
+  let worldTarget: Vec2 | undefined;
   if (source === 'hud') {
-    const nearest = findNearestEnemyPos(hero);
-    if (activeHeroId === 'windplume' && slot === 'W' && nearest) {
-      // Windplume HUD [F] dashes AWAY from the nearest diver instead of into them
-      const dx = hero.pos.x - nearest.x;
-      const dy = hero.pos.y - nearest.y;
-      const len = Math.hypot(dx, dy);
-      worldTarget =
-        len > 1e-4
-          ? { x: hero.pos.x + (dx / len) * 240, y: hero.pos.y + (dy / len) * 240 }
-          : { x: hero.pos.x, y: hero.pos.y + 240 };
+    if (activeHeroId === 'lanternkeeper' && slot === 'W') {
+      // Lanternkeeper HUD [F] omits targetPos so resolveLanternkeeperWTarget picks the lowest-HP ally tower/hero
+      worldTarget = undefined;
     } else {
-      worldTarget = nearest ?? { x: hero.pos.x, y: hero.pos.y - 240 };
+      const nearest = findNearestEnemyPos(hero);
+      if (activeHeroId === 'windplume' && slot === 'W' && nearest) {
+        // Windplume HUD [F] dashes AWAY from the nearest diver instead of into them
+        const dx = hero.pos.x - nearest.x;
+        const dy = hero.pos.y - nearest.y;
+        const len = Math.hypot(dx, dy);
+        worldTarget =
+          len > 1e-4
+            ? { x: hero.pos.x + (dx / len) * 240, y: hero.pos.y + (dy / len) * 240 }
+            : { x: hero.pos.x, y: hero.pos.y + 240 };
+      } else {
+        worldTarget = nearest ?? { x: hero.pos.x, y: hero.pos.y - 240 };
+      }
     }
   } else {
     worldTarget = screenToWorld(mouseScreen);
@@ -562,7 +571,7 @@ function castSlot(slot: SkillSlot, source: 'keyboard' | 'hud' = 'keyboard'): voi
     type: 'cast_skill',
     heroId: hero.id,
     slot,
-    targetPos: worldTarget,
+    ...(worldTarget !== undefined ? { targetPos: worldTarget } : {}),
   });
 }
 
@@ -868,8 +877,8 @@ function getM0PlayBounds(view: SimWorldView): NightswallowPlayBounds {
   return {
     minX: 462,
     maxX: 738,
-    minY: 16,
-    maxY: Math.max(32, view.mapHeight - 16),
+    minY: 137,
+    maxY: Math.max(160, Math.min(view.mapHeight - 16, 1663)),
   };
 }
 
@@ -1037,16 +1046,51 @@ function drawStarsparkShapePreview(
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      const d = Math.min(STARSPARK_Q_RANGE, rawDist > 1e-4 ? rawDist : 240);
-      const cx = hero.pos.x + aimDir.x * d;
-      const cy = hero.pos.y + aimDir.y * d;
-      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.15 * alphaScale).toFixed(3)})`;
+      // Faint 380px cast reach ring around Starspark
+      ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.36 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
-      ctx2d.arc(cx, cy, STARSPARK_Q_BASE_RADIUS, 0, Math.PI * 2);
-      ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.arc(hero.pos.x, hero.pos.y, STARSPARK_Q_RANGE, 0, Math.PI * 2);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
+      const qPreview = computeStarsparkQPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        ssSnap.burnStacksByTarget,
+      );
+      const { center, effectiveRadius, willExpand } = qPreview;
+      if (willExpand) {
+        // Outer expanded 155px burn-synergy blast radius
+        ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.14 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(center.x, center.y, effectiveRadius, 0, Math.PI * 2);
+        ctx2d.fill();
+        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.6;
+        ctx2d.stroke();
+        // Inner 115px trigger reference ring (dashed)
+        ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.58 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
+        ctx2d.setLineDash([6, 5]);
+        ctx2d.beginPath();
+        ctx2d.arc(center.x, center.y, STARSPARK_Q_BASE_RADIUS, 0, Math.PI * 2);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+      } else {
+        ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.15 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(center.x, center.y, STARSPARK_Q_BASE_RADIUS, 0, Math.PI * 2);
+        ctx2d.fill();
+        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.2;
+        ctx2d.stroke();
+      }
       break;
     }
     case 'W': {
@@ -1118,28 +1162,28 @@ function drawLanternkeeperShapePreview(
       break;
     }
     case 'W': {
-      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.8 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.72 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_W_RANGE, 0, Math.PI * 2);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      const tower = latestView.units.find(
-        (u) =>
-          u.alive &&
-          u.team === hero.team &&
-          u.kind === 'tower' &&
-          Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= LANTERNKEEPER_W_RANGE + u.radius,
-      );
-      if (tower) {
-        ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.94 * alphaScale).toFixed(3)})`;
+      const wPreview = computeLanternkeeperWPreview(hero, latestView.units, worldTarget);
+      const wTarget = latestView.units.find((u) => u.id === wPreview.targetId && u.alive);
+      if (wTarget) {
+        const isTower = wPreview.targetKind === 'tower';
+        ctx2d.strokeStyle = isTower
+          ? `rgba(253, 186, 116, ${(0.96 * alphaScale).toFixed(3)})`
+          : `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 3;
-        ctx2d.beginPath();
-        ctx2d.moveTo(hero.pos.x, hero.pos.y);
-        ctx2d.lineTo(tower.pos.x, tower.pos.y);
-        ctx2d.stroke();
-        drawRegularPoly(tower.pos.x, tower.pos.y, tower.radius + 14, 6, elapsedTime);
+        if (wTarget.id !== hero.id) {
+          ctx2d.beginPath();
+          ctx2d.moveTo(hero.pos.x, hero.pos.y);
+          ctx2d.lineTo(wTarget.pos.x, wTarget.pos.y);
+          ctx2d.stroke();
+        }
+        drawRegularPoly(wTarget.pos.x, wTarget.pos.y, wTarget.radius + 14, 6, elapsedTime);
         ctx2d.stroke();
       }
       break;
@@ -1397,6 +1441,166 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     }
     ctx2d.restore();
   }
+}
+
+/**
+ * 星火术士顶层星灼层数点（1/2/3 层）与 3 层 140 码殉爆圈 + Q 115/155 扩爆标注。
+ */
+function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (!hero.alive || hero.heroId !== 'starspark') {
+    return;
+  }
+  const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, view.tick);
+  const stacksMap = ssSnap.burnStacksByTarget ?? {};
+  const worldTarget = screenToWorld(mouseScreen);
+  const qPreview =
+    hoveredSkill === 'Q'
+      ? computeStarsparkQPreview(
+          hero,
+          view.units,
+          worldTarget,
+          view.mapWidth,
+          view.mapHeight,
+          stacksMap,
+        )
+      : null;
+  const chainPrimedSet = new Set(qPreview?.chainPrimedTargetIds ?? []);
+
+  for (const enemy of view.units) {
+    if (!enemy.alive || enemy.team === hero.team) continue;
+    const stacks =
+      stacksMap[enemy.id] ??
+      (enemy.statuses.some((s) => s.kind === 'burn' && s.sourceId === hero.id && s.remainingTicks > 0)
+        ? 1
+        : 0);
+    const willPrimeChain = chainPrimedSet.has(enemy.id);
+    if (stacks <= 0 && !willPrimeChain) continue;
+
+    // 1/2/3 glowing amber diamond pips placed cleanly above enemy status text & HP bar
+    if (stacks > 0) {
+      const pipY = enemy.pos.y - enemy.radius - (enemy.kind === 'hero' ? 36 : 28);
+      const spacing = 9;
+      const startX = enemy.pos.x - spacing;
+      ctx2d.save();
+      for (let i = 0; i < 3; i += 1) {
+        const px = startX + i * spacing;
+        const lit = i < stacks;
+        ctx2d.fillStyle = lit ? (stacks >= 3 ? '#fef08a' : '#f5c443') : 'rgba(15, 23, 42, 0.78)';
+        ctx2d.strokeStyle = lit ? COLOR_WARM_IVORY : 'rgba(245, 196, 67, 0.45)';
+        ctx2d.lineWidth = 1.2;
+        ctx2d.beginPath();
+        ctx2d.moveTo(px, pipY - 3.6);
+        ctx2d.lineTo(px + 3.4, pipY);
+        ctx2d.lineTo(px, pipY + 3.6);
+        ctx2d.lineTo(px - 3.4, pipY);
+        ctx2d.closePath();
+        ctx2d.fill();
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+    }
+
+    // 140px chain-detonation ring for 3-stack enemies or Q-primed 3-stack targets
+    if (stacks >= 3 || willPrimeChain) {
+      ctx2d.save();
+      ctx2d.strokeStyle =
+        stacks >= 3 ? 'rgba(254, 240, 138, 0.72)' : 'rgba(245, 196, 67, 0.56)';
+      ctx2d.lineWidth = stacks >= 3 ? 2 : 1.5;
+      ctx2d.setLineDash([7, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(enemy.pos.x, enemy.pos.y, STARSPARK_CHAIN_DETONATE_RADIUS, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.restore();
+    }
+  }
+
+  if (qPreview) {
+    const label = qPreview.willExpand
+      ? qPreview.chainPrimedTargetIds.length > 0
+        ? `Q 扩爆 155 码 · 命中 ${qPreview.hitTargetIds.length} · 满3层殉爆`
+        : `Q 扩爆 155 码 · 命中 ${qPreview.hitTargetIds.length}`
+      : `Q 115 码 · 命中 ${qPreview.hitTargetIds.length}`;
+    drawOverlayPillLabel(
+      label,
+      qPreview.center.x,
+      qPreview.center.y - qPreview.effectiveRadius - 14,
+      qPreview.willExpand ? '#fef08a' : COLOR_AMBER_GOLD,
+      qPreview.willExpand ? 'rgba(254, 240, 138, 0.9)' : 'rgba(245, 196, 67, 0.82)',
+    );
+  }
+}
+
+/**
+ * 断潮客 R「沧海一断」顶层多目标衰减阶梯（100%/88%/76%/64%/55%）与 Lv12 击杀返 CD 预估。
+ */
+function drawTidebreakerPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (!hero.alive || hero.heroId !== 'tidebreaker' || hoveredSkill !== 'R') {
+    return;
+  }
+  const worldTarget = screenToWorld(mouseScreen);
+  const preview = computeTidebreakerRPreview(hero, view.units, worldTarget);
+  if (!preview.canCast) {
+    return;
+  }
+
+  const placedPills: Array<{ x: number; y: number }> = [];
+  for (const t of preview.targets) {
+    const enemy = view.units.find((u) => u.id === t.unitId && u.alive);
+    if (!enemy) continue;
+    const pct = Math.round(t.falloffMultiplier * 100);
+    const suffix = `${t.shattersShieldOrDr ? '·破盾' : ''}${t.willKill ? '·斩' : ''}`;
+    let pillY = enemy.pos.y - enemy.radius - 26;
+    while (placedPills.some((p) => Math.abs(p.x - enemy.pos.x) < 62 && Math.abs(p.y - pillY) < 20)) {
+      pillY -= 20;
+    }
+    placedPills.push({ x: enemy.pos.x, y: pillY });
+    drawOverlayPillLabel(
+      `#${t.hitOrder + 1} ${pct}%${suffix}`,
+      enemy.pos.x,
+      pillY,
+      t.willKill ? '#fff3d1' : '#ffba7a',
+      t.willKill ? 'rgba(242, 184, 75, 0.92)' : 'rgba(230, 126, 34, 0.85)',
+    );
+  }
+
+  const multStr = preview.totalDamageMultiplier.toFixed(2);
+  const refundStr =
+    preview.estimatedCdRefundPercent > 0 ? ` · 返CD ${preview.estimatedCdRefundPercent}%` : '';
+  drawOverlayPillLabel(
+    `R 增伤×${multStr} · 命中 ${preview.targets.length} · 预计斩杀 ${preview.estimatedKills}${refundStr}`,
+    hero.pos.x,
+    hero.pos.y - hero.radius - 34,
+    COLOR_WARM_IVORY,
+    'rgba(230, 126, 34, 0.9)',
+  );
+}
+
+/**
+ * 灯语者 F「烽垣星盾」顶层真实选定目标与盾量/塔攻速/移速标注。
+ */
+function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (!hero.alive || hero.heroId !== 'lanternkeeper' || hoveredSkill !== 'W') {
+    return;
+  }
+  const worldTarget = screenToWorld(mouseScreen);
+  const preview = computeLanternkeeperWPreview(hero, view.units, worldTarget);
+  const target = view.units.find((u) => u.id === preview.targetId && u.alive);
+  if (!target) {
+    return;
+  }
+  const shieldVal = Math.round(preview.shieldAmount);
+  const text =
+    preview.targetKind === 'tower'
+      ? `F 塔盾 +${shieldVal} · 塔攻速+20%`
+      : `F 友盾 +${shieldVal} · 移速+25%`;
+  drawOverlayPillLabel(
+    text,
+    target.pos.x,
+    target.pos.y - target.radius - 30,
+    preview.targetKind === 'tower' ? '#fff3b0' : COLOR_SHIELD_CYAN,
+    preview.targetKind === 'tower' ? 'rgba(253, 186, 116, 0.92)' : 'rgba(142, 242, 255, 0.88)',
+  );
 }
 
 function drawSkillShapePreview(
@@ -1792,9 +1996,17 @@ function drawWorld(): void {
     drawUnit(u);
   }
 
-  // 5b. Nightswallow R explicit blink destination & enemy HP-bar execute threshold overlay
-  if (hero && activeHeroId === 'nightswallow') {
-    drawNightswallowExecuteOverlay(view, hero);
+  // 5b. Hero-specific top-layer predictability overlays (drawn above units so text is never occluded)
+  if (hero) {
+    if (activeHeroId === 'nightswallow') {
+      drawNightswallowExecuteOverlay(view, hero);
+    } else if (activeHeroId === 'starspark') {
+      drawStarsparkPredictabilityOverlay(view, hero);
+    } else if (activeHeroId === 'tidebreaker') {
+      drawTidebreakerPredictabilityOverlay(view, hero);
+    } else if (activeHeroId === 'lanternkeeper') {
+      drawLanternkeeperPredictabilityOverlay(view, hero);
+    }
   }
 
   // 6. Projectiles
@@ -2290,6 +2502,36 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     mouseScreen.x = x - (camX - VIEW_W * 0.5);
     mouseScreen.y = y - (camY - VIEW_H * 0.5);
     return { x, y };
+  },
+  aimAtAllyTower: () => {
+    const tower = latestView.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+    if (!tower) return null;
+    mouseScreen.x = tower.pos.x - (camX - VIEW_W * 0.5);
+    mouseScreen.y = tower.pos.y - (camY - VIEW_H * 0.5);
+    return { x: tower.pos.x, y: tower.pos.y };
+  },
+  getStarsparkQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'starspark') return null;
+    const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
+    return computeStarsparkQPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      ssSnap.burnStacksByTarget,
+    );
+  },
+  getTidebreakerRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'tidebreaker') return null;
+    return computeTidebreakerRPreview(hero, latestView.units, screenToWorld(mouseScreen));
+  },
+  getLanternkeeperWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'lanternkeeper') return null;
+    return computeLanternkeeperWPreview(hero, latestView.units, screenToWorld(mouseScreen));
   },
   getNightswallowWPreview: () => {
     const hero = getHeroUnit(latestView);
