@@ -100,11 +100,6 @@ const STANDARD_MAX_ALLY_MINIONS_PER_LANE = 5;
 const ALLY_VANGUARD_HOLD_Y = 400;
 const ALLY_VANGUARD_RETREAT_Y = 320;
 const ALLY_RIFT_EXCLUSION_Y = 250;
-const STANDARD_WAVE1_VANGUARD_SPAWNS: Readonly<Record<LaneId, Readonly<Vec2>>> = Object.freeze({
-  left: Object.freeze({ x: 198, y: 950 }),
-  mid: Object.freeze({ x: 600, y: 950 }),
-  right: Object.freeze({ x: 1002, y: 950 }),
-});
 const ASSIST_WINDOW_TICKS = 5 * SIM_TICK_RATE; // 300 ticks
 const ZONE_DPS_INTERVAL_TICKS = 15;
 const MAX_CDR = 0.45;
@@ -1561,7 +1556,7 @@ export class SimWorld {
   private getWaveScale(): number {
     return this.mode === 'm0_single_lane'
       ? 1 + (this.wave - 1) * 0.15
-      : 1.22 + (this.wave - 1) * 0.11;
+      : 1.2 + (this.wave - 1) * 0.1;
   }
 
   private detonateBomber(bomber: UnitState): void {
@@ -1610,7 +1605,7 @@ export class SimWorld {
     }
     this.waveSquadsSpawned = 0;
 
-    this.spawnAllyWave(this.mode === 'standard_three_lane' && this.wave === 1);
+    this.spawnAllyWave();
     this.spawnEnemySquad();
 
     this.nextAllyWaveTicks =
@@ -1634,7 +1629,7 @@ export class SimWorld {
     this.hooks?.onWavePhaseChange?.(this.ctx, 'wave', this.wave);
   }
 
-  private spawnAllyWave(useForwardVanguard = false): void {
+  private spawnAllyWave(): void {
     const allyScale =
       this.mode === 'm0_single_lane' ? 1 : 1 + Math.floor((this.wave - 1) / 3) * 0.14;
     const maxAllyPerLane =
@@ -1653,7 +1648,7 @@ export class SimWorld {
       if (livingInLane >= maxAllyPerLane) {
         continue;
       }
-      const base = useForwardVanguard ? STANDARD_WAVE1_VANGUARD_SPAWNS[lane] : ALLY_LANE_SPAWNS[lane];
+      const base = ALLY_LANE_SPAWNS[lane];
 
       // 2 melee + 1 ranged per lane in clear staggered rank formation
       for (let i = 0; i < 2; i++) {

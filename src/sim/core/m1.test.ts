@@ -413,6 +413,13 @@ describe('M1 standard three-lane battlefield', () => {
               m1Id = g1.id;
               m2Id = g2.id;
               flyingId = fl.id;
+              // Place unrelated ally minions far away so g1/g2 separation measures clean marching push
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'ally' && u.kind === 'minion' && u.id !== allyMelee.id) {
+                  ctx.getUnit(u.id)!.pos = { x: 1050, y: 1650 };
+                }
+              }
+
               // Stack g1, g2, and flying unit on the EXACT same coordinates (600, 300)
               g1.pos = { x: 600, y: 300 };
               g2.pos = { x: 600, y: 300 };
@@ -654,6 +661,7 @@ describe('M1 standard three-lane battlefield', () => {
     let wave1SpawnChecked = false;
     let wave1Cleared = false;
     let wave1OuterSurvivors = 0;
+    let wave1DamagedOuterCount = 0;
     let wave1TotalOuterDmg = 0;
     let wave1PlayerLevel = 0;
     let wave2Cleared = false;
@@ -706,6 +714,7 @@ describe('M1 standard three-lane battlefield', () => {
         wave1Cleared = true;
         const outers = view.units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
         wave1OuterSurvivors = outers.filter((tw) => tw.alive).length;
+        wave1DamagedOuterCount = outers.filter((tw) => tw.alive && tw.hp < tw.maxHp - 15).length;
         wave1TotalOuterDmg = outers.reduce((sum, tw) => sum + (tw.maxHp - tw.hp), 0);
         wave1PlayerLevel = view.units.find((u) => u.id === view.playerHeroId)?.level ?? 1;
       } else if (finishedWave && view.wave === 3 && !wave2Cleared) {
@@ -729,11 +738,12 @@ describe('M1 standard three-lane battlefield', () => {
     expect(wave2PlayerLevel).toBeLessThanOrEqual(5);
     // Ally minions never walk into the enemy Night Tide Rift mouth (y=140) to spawn-camp
     expect(minAllyY).toBeGreaterThanOrEqual(240);
-    // Wave 1 contests all 3 lanes cleanly without wiping any outer tower on Wave 1
-    expect(maxEnemyYWave1ByLane.left).toBeGreaterThanOrEqual(420);
+    // Wave 1 immediately pressures ALL THREE outer towers (ranged/melee pushing past y=400 on every lane) without wiping any tower
+    expect(maxEnemyYWave1ByLane.left).toBeGreaterThanOrEqual(400);
     expect(maxEnemyYWave1ByLane.mid).toBeGreaterThanOrEqual(520);
-    expect(maxEnemyYWave1ByLane.right).toBeGreaterThanOrEqual(520);
+    expect(maxEnemyYWave1ByLane.right).toBeGreaterThanOrEqual(500);
     expect(wave1OuterSurvivors).toBe(3);
+    expect(wave1DamagedOuterCount).toBe(3);
     expect(wave1TotalOuterDmg).toBeGreaterThan(250);
     // Across Waves 1-2 with live Ironwall & Starspark companions, ALL THREE LANES face real outer-tower pressure
     expect(maxEnemyYWaves1To2ByLane.left).toBeGreaterThanOrEqual(540);
