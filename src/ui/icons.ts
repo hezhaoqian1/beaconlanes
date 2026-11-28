@@ -184,6 +184,122 @@ export function renderSkillGlyphSvg(
     }
   }
 
+  if (heroId === 'nightswallow') {
+    switch (slot) {
+      case 'P':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M7,27 C13,18 20,12 29,7 C26,16 21,23 12,28 Z" fill="${c}" fill-opacity="0.28" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>
+          <line x1="9" y1="26" x2="26" y2="10" stroke="#fff3d1" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="27" cy="9" r="2.2" fill="#fff3d1"/>
+        </svg>`;
+      case 'Q':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M5,26 C11,15 19,11 30,8" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M31,26 C25,15 17,11 6,8" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>
+          <polygon points="18,12 22,17 18,22 14,17" fill="#fff3d1"/>
+        </svg>`;
+      case 'W':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <polygon points="8,26 14,20 11,17 16,13" fill="none" stroke="${c}" stroke-width="1.7" stroke-opacity="0.6" stroke-dasharray="3 2"/>
+          <path d="M9,27 L27,9" fill="none" stroke="${c}" stroke-width="2.4" stroke-dasharray="5 3" stroke-linecap="round"/>
+          <polygon points="30,6 20,9 24,13 27,16" fill="${c}" stroke="#fff3d1" stroke-width="1"/>
+        </svg>`;
+      case 'E':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="12" fill="${c}" fill-opacity="0.14" stroke="${c}" stroke-width="2" stroke-dasharray="6 4"/>
+          <path d="M10,22 Q18,12 26,22" fill="none" stroke="${c}" stroke-width="2.2" stroke-linecap="round"/>
+          <line x1="11" y1="11" x2="25" y2="25" stroke="#fff3d1" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>`;
+      case 'R':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="12" fill="none" stroke="${c}" stroke-width="1.8" stroke-dasharray="8 4"/>
+          <line x1="6" y1="27" x2="27" y2="6" stroke="${c}" stroke-width="2.8" stroke-linecap="round"/>
+          <line x1="9" y1="30" x2="30" y2="9" stroke="#fff3d1" stroke-width="2" stroke-linecap="round"/>
+          <polygon points="18,13 23,18 18,23 13,18" fill="${c}" stroke="#fff3d1" stroke-width="1.2"/>
+        </svg>`;
+    }
+  }
+
+  if (heroId === 'starspark') {
+    switch (slot) {
+      case 'P':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="10" cy="24" r="3.5" fill="${c}"/>
+          <circle cx="26" cy="24" r="3.5" fill="${c}"/>
+          <polygon points="18,6 20.5,12 26.5,14.5 20.5,17 18,23 15.5,17 9.5,14.5 15.5,12" fill="${c}" fill-opacity="0.4" stroke="#fff3d1" stroke-width="1.3"/>
+          <line x1="12" y1="22" x2="16" y2="17" stroke="${c}" stroke-width="1.8"/>
+          <line x1="24" y1="22" x2="20" y2="17" stroke="${c}" stroke-width="1.8"/>
+        </svg>`;
+      case 'Q':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="11" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="1.8" stroke-dasharray="5 3"/>
+          <polygon points="18,7 21,15 29,18 21,21 18,29 15,21 7,18 15,15" fill="${c}" fill-opacity="0.45" stroke="${c}" stroke-width="1.8"/>
+          <circle cx="18" cy="18" r="3" fill="#fff3d1"/>
+        </svg>`;
+      case 'W':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M5,28 L29,8" stroke="${c}" stroke-width="8" stroke-opacity="0.22" stroke-linecap="round"/>
+          <path d="M6,27 L28,9" stroke="${c}" stroke-width="2.4" stroke-dasharray="6 4" stroke-linecap="round"/>
+          <polygon points="12,20 14,22 12,24 10,22" fill="#fff3d1"/>
+          <polygon points="20,14 22,16 20,18 18,16" fill="#fff3d1"/>
+          <polygon points="27,8 29,10 27,12 25,10" fill="#fff3d1"/>
+        </svg>`;
+      case 'E':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="12" fill="none" stroke="${c}" stroke-width="1.8" stroke-dasharray="5 4"/>
+          <circle cx="18" cy="18" r="4" fill="${c}"/>
+          <polygon points="18,4 21,10 15,10" fill="${c}"/>
+          <polygon points="18,32 21,26 15,26" fill="${c}"/>
+          <polygon points="4,18 10,15 10,21" fill="${c}"/>
+          <polygon points="32,18 26,15 26,21" fill="${c}"/>
+        </svg>`;
+      case 'R':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <ellipse cx="18" cy="27" rx="12" ry="4.5" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.8"/>
+          <path d="M27,5 L18,21" stroke="${c}" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="18" cy="21" r="6" fill="${c}" stroke="#fff3d1" stroke-width="1.6"/>
+          <line x1="22" y1="6" x2="15" y2="16" stroke="#fff3d1" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>`;
+    }
+  }
+
+  if (heroId === 'lanternkeeper') {
+    switch (slot) {
+      case 'P':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="12" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="1.8" stroke-dasharray="4 3"/>
+          <polygon points="18,9 25,16 23,26 13,26 11,16" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="2"/>
+          <circle cx="18" cy="18" r="3.2" fill="#fdba74"/>
+        </svg>`;
+      case 'Q':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="12" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="2"/>
+          <rect x="16" y="10" width="4" height="16" rx="1" fill="${c}"/>
+          <rect x="10" y="16" width="16" height="4" rx="1" fill="${c}"/>
+          <circle cx="18" cy="18" r="2.2" fill="#fdba74"/>
+        </svg>`;
+      case 'W':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <polygon points="18,4 30,10 28,24 18,32 8,24 6,10" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="2.2"/>
+          <polygon points="18,10 24,14 23,22 18,26 13,22 12,14" fill="#fdba74" fill-opacity="0.38" stroke="#fff3d1" stroke-width="1.4"/>
+          <circle cx="18" cy="18" r="2.8" fill="#fff3d1"/>
+        </svg>`;
+      case 'E':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <line x1="7" y1="29" x2="29" y2="7" stroke="${c}" stroke-width="7" stroke-opacity="0.18" stroke-linecap="round"/>
+          <polyline points="8,24 14,18 8,12" fill="none" stroke="${c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="16,24 22,18 16,12" fill="none" stroke="${c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="24,24 30,18 24,12" fill="none" stroke="#fdba74" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`;
+      case 'R':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="13" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="2"/>
+          <polygon points="18,5 21,14 30,18 21,22 18,31 15,22 6,18 15,14" fill="${c}" fill-opacity="0.45" stroke="#fff3d1" stroke-width="1.5"/>
+          <circle cx="18" cy="18" r="4" fill="#fff3d1"/>
+        </svg>`;
+    }
+  }
+
   return `<svg viewBox="0 0 36 36" aria-hidden="true">
     <polygon points="18,5 30,18 18,31 6,18" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="2"/>
     <circle cx="18" cy="18" r="4" fill="${c}"/>

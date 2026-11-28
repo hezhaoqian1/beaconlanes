@@ -617,6 +617,28 @@
   margin-right: 4px;
 }
 
+.bl-shop-passive-status {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+  border: 1px solid rgba(154, 167, 199, 0.35);
+}
+
+.bl-shop-passive-status--live {
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.65);
+  background: var(--bl-shop-emerald-soft);
+}
+
+.bl-shop-passive-status--planned {
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(30, 41, 59, 0.75);
+}
+
 /* 可视化 2 合 1 分叉连线合成路线图 */
 .bl-shop-tree-section {
   display: flex;
