@@ -31,10 +31,12 @@ export const NIGHTSWALLOW_MARK_KILL_MANA_RESTORE = 35;
 
 // ── Q「双燕穿云」常量 ───────────────────────────────────────────────
 export const NIGHTSWALLOW_Q_RANGE = 360;
-export const NIGHTSWALLOW_Q_CONVERGE_RADIUS = 85;
-/** 左右两柄弧线飞刃外展包络半宽（对应 heroes.ts 单刃 width=55 的双刃外侧覆盖带） */
-export const NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH = 55;
-export const NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO = 0.65; // 双刃交汇额外 +65%（总计 1.65x）
+export const NIGHTSWALLOW_Q_CONVERGE_RADIUS = 72;
+/** 左右两柄弧线飞刃外展包络半宽（对应 heroes.ts 单刃 width=46 的双刃外侧覆盖带） */
+export const NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH = 46;
+export const NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO = 0.65; // 双刃交汇核心目标额外 +65%（总计 1.65x）
+/** 交汇区第 2 名起副目标的溅射伤害系数，强化夜燕单体切杀定位、避免 Q 当群清法术用 */
+export const NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT = 0.6;
 export const NIGHTSWALLOW_Q_SLOW_MAGNITUDE = 0.35;
 export const NIGHTSWALLOW_Q_SLOW_TICKS = 2 * SIM_TICK_RATE; // 2.0s = 120 ticks
 export const NIGHTSWALLOW_Q_VFX_TICKS = 18;
@@ -44,7 +46,7 @@ export const NIGHTSWALLOW_W_RANGE = 320;
 export const NIGHTSWALLOW_W_STRIKE_RADIUS = 90;
 export const NIGHTSWALLOW_W_BUFF_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 2.5s = 150 ticks
 export const NIGHTSWALLOW_W_HASTE_MAGNITUDE = 0.25;
-export const NIGHTSWALLOW_W_AS_MAGNITUDE = 0.3;
+export const NIGHTSWALLOW_W_AS_MAGNITUDE = 0.22;
 export const NIGHTSWALLOW_W_BACKSTAB_DOT_THRESHOLD = -0.15;
 export const NIGHTSWALLOW_W_VFX_TICKS = 18;
 
@@ -1176,6 +1178,22 @@ export function castNightswallowSkill(
         .filter((u) => isUnitLiving(u) && u.team !== hero.team)
         .sort((a, b) => a.id - b.id);
 
+      let primaryConvergeId: EntityId | null = null;
+      let primaryConvergeDist = Number.POSITIVE_INFINITY;
+      for (const enemy of enemies) {
+        const d = Math.hypot(enemy.pos.x - aimPoint.x, enemy.pos.y - aimPoint.y);
+        if (d <= NIGHTSWALLOW_Q_CONVERGE_RADIUS + enemy.radius) {
+          if (
+            d < primaryConvergeDist - 1e-4 ||
+            (Math.abs(d - primaryConvergeDist) <= 1e-4 &&
+              (primaryConvergeId === null || enemy.id < primaryConvergeId))
+          ) {
+            primaryConvergeDist = d;
+            primaryConvergeId = enemy.id;
+          }
+        }
+      }
+
       let doubleHits = 0;
       for (const enemy of enemies) {
         const distToConverge = Math.hypot(enemy.pos.x - aimPoint.x, enemy.pos.y - aimPoint.y);
@@ -1197,10 +1215,16 @@ export function castNightswallowSkill(
           });
         }
 
+        const dmgAmount = inConverge
+          ? enemy.id === primaryConvergeId
+            ? doubleDamage
+            : doubleDamage * NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT
+          : baseDamage;
+
         ctx.applyDamage({
           sourceId: hero.id,
           targetId: enemy.id,
-          amount: inConverge ? doubleDamage : baseDamage,
+          amount: dmgAmount,
           damageType: 'physical',
           armorPen,
           sourceKind: 'skill',
@@ -1235,7 +1259,7 @@ export function castNightswallowSkill(
     }
 
     case 'W': {
-      // 掠影步（F）：定身禁放；瞬步至 320 码内目标点或敌军身后，获 2.5s +25% 移速 +30% 攻速，
+      // 掠影步（F）：定身禁放；瞬步至 320 码内目标点或敌军身后，获 2.5s +25% 移速 +22% 攻速，
       // 装填「衔羽破绽」，对背后或已带「衔羽」印记目标必定附带固定额外魔法爆发（零随机）。
       if (hasRootStatus(hero)) {
         return false;

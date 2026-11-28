@@ -346,11 +346,11 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       maxMana: 320,
       hpRegen: 5.5,
       manaRegen: 6.0,
-      attackDamage: 68,
+      attackDamage: 64,
       abilityPower: 20,
       armor: 22,
       magicResist: 22,
-      attackSpeed: 0.96,
+      attackSpeed: 0.9,
       attackRange: 78,
       moveSpeed: 208,
       radius: 17,
@@ -360,11 +360,11 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       maxMana: 24,
       hpRegen: 0.45,
       manaRegen: 0.45,
-      attackDamage: 5.6,
+      attackDamage: 5.0,
       abilityPower: 2.5,
       armor: 2.8,
       magicResist: 2.2,
-      attackSpeed: 0.035,
+      attackSpeed: 0.022,
     },
     passive: {
       id: 'nightswallow_passive',
@@ -379,9 +379,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'nightswallow_q',
         name: '双燕穿云',
         targetType: 'point',
-        summary: '射出两柄交错飞刃于目标点交汇，单刃物理伤害，双刃交汇触发撕裂高伤与减速。',
+        summary: '射出两柄交错飞刃于目标点交汇，单刃物理伤害，双刃交汇对核心目标触发撕裂高伤与减速。',
         detail:
-          '射出两柄弧线交错的飞刃于 360 码内目标点交汇：单刃造成物理伤害，处于半径 85 码交汇区的敌人触发双刃撕裂额外造成 65% 伤害并被减速 35% 持续 2 秒。',
+          '射出两柄弧线交错的飞刃于 360 码内目标点交汇：单刃造成物理伤害，处于半径 72 码交汇区的核心目标触发双刃撕裂额外造成 65% 伤害并被减速 35% 持续 2 秒（交汇区其余副目标承受 60% 溅射伤害）。',
         whenToCast:
           '把交汇落点精确压在后排幽烛祭司、蚀影弓手或精英身上触发双刃撕裂爆发。',
         whenNotToCast:
@@ -389,10 +389,10 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [40, 45, 50],
-        cooldown: [7.5, 6.5, 5.5],
+        cooldown: [8, 7, 6.2],
         range: 360,
-        radius: 85,
-        width: 55,
+        radius: 72,
+        width: 46,
         duration: [2.0, 2.0, 2.0],
         damageType: 'physical',
         baseValues: [70, 108, 150],
@@ -406,7 +406,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'point',
         summary: '手动瞬步至 320 码内指定落点，落地短时提升移速与攻速，落点 90 码内背刺或带印记目标触发固定爆发。',
         detail:
-          '严格瞬步至 320 码内玩家指向的精确落点（零磁吸劫持），落地后 2.5 秒内获得 +25% 移速与 +30% 攻速。若落点位于敌军背后或 90 码内存在带「衔羽」印记的目标，立即触发固定额外魔法爆发（零随机）。',
+          '严格瞬步至 320 码内玩家指向的精确落点（零磁吸劫持），落地后 2.5 秒内获得 +25% 移速与 +22% 攻速。若落点位于敌军背后或 90 码内存在带「衔羽」印记的目标，立即触发固定额外魔法爆发（零随机）。',
         whenToCast:
           '能瞬步到带「衔羽」印记的残血目标背后一击收割重置 F，或跨路救急时。',
         whenNotToCast:
