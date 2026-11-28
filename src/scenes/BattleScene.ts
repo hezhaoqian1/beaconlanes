@@ -208,6 +208,9 @@ export class BattleScene extends Phaser.Scene {
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
+      onLaneLeak: (_lane, _status) => {
+        this.soundEngine.triggerAlertCue('lane_leak', this.latestView.tick);
+      },
       onToggleMute: () => {
         this.toggleMute();
       },

@@ -5,6 +5,7 @@ import {
   evaluateLaneAlerts,
   isPointOutsideViewport,
   recordLaneAlertEvents,
+  resetLaneAlertTracker,
 } from './laneAlerts.ts';
 
 describe('laneAlerts tactical danger evaluation', () => {
@@ -195,6 +196,37 @@ describe('laneAlerts tactical danger evaluation', () => {
     expect(justFellAlerts.left.reason).toBe('前哨塔刚失守·快补防!');
     expect(justFellAlerts.left.reason).not.toContain('城墙塔');
     expect(justFellAlerts.left.focusPos.y).toBeLessThan(leftWall.pos.y - 100);
+
+    // 7. Post-rebuild recovery & explicit tracker reset clear breach/leak state completely
+    resetLaneAlertTracker(freshFallTracker);
+    const recoveredAlerts = evaluateLaneAlerts(prepView, freshFallTracker);
+    expect(recoveredAlerts.left.urgency).toBe('safe');
+    expect(recoveredAlerts.left.missingTowers).toBe(0);
+    expect(recoveredAlerts.left.isLeaking).toBe(false);
+    expect(recoveredAlerts.left.leakKind).toBe('none');
+
+    // 8. Bypass leak even when all 3 towers are still alive: enemy slips south of Inner Tower toward Beacon
+    const bypassEnemy = waveView.units.find(
+      (u) => u.alive && u.team === 'enemy' && u.lane === 'right',
+    )!;
+    const rightInner = waveView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'inner',
+    )!;
+    const bypassView = {
+      ...waveView,
+      units: waveView.units.map((u) =>
+        u.id === bypassEnemy.id
+          ? { ...u, pos: { x: rightInner.pos.x, y: rightInner.pos.y + 60 } }
+          : u,
+      ),
+    };
+    const bypassAlerts = evaluateLaneAlerts(bypassView, createLaneAlertTracker());
+    expect(bypassAlerts.right.urgency).toBe('critical');
+    expect(bypassAlerts.right.missingTowers).toBe(0);
+    expect(bypassAlerts.right.isLeaking).toBe(true);
+    expect(bypassAlerts.right.leakKind).toBe('bypass');
+    expect(bypassAlerts.right.leakingEnemyCount).toBe(1);
+    expect(bypassAlerts.right.reason).toBe('防线漏怪·直扑烽火台!');
   });
 
   it('detects off-screen alert hotspots cleanly against camera viewport rect', () => {

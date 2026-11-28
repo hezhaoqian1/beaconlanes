@@ -273,6 +273,11 @@ export class BattlefieldRenderer {
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
   private readonly trackedDetonationZones = new Map<EntityId, TrackedDetonationZone>();
   private readonly activeZoneIdsScratch = new Set<EntityId>();
+  private readonly laneLeakThresholdY: Record<LaneId, number> = {
+    left: Infinity,
+    mid: Infinity,
+    right: Infinity,
+  };
 
   private readonly scratchEnemies: UnitState[] = [];
   private readonly scratchTowers: UnitState[] = [];
@@ -516,6 +521,8 @@ export class BattlefieldRenderer {
       }
     }
 
+    this.computeLaneLeakThresholds(view.activeLanes, towers);
+
     this.seenLabelIdsScratch.clear();
     if (beaconUnit !== null) {
       this.drawBeaconUnit(beaconUnit);
@@ -529,6 +536,9 @@ export class BattlefieldRenderer {
         continue;
       }
       this.drawMinion(m, showAllMinionBars);
+      if (m.team === 'enemy' && m.lane !== null && m.pos.y >= this.laneLeakThresholdY[m.lane]) {
+        this.drawLeakingEnemyMarker(m);
+      }
     }
     for (let i = 0; i < elitesOrBosses.length; i++) {
       const b = elitesOrBosses[i];
@@ -536,6 +546,9 @@ export class BattlefieldRenderer {
         continue;
       }
       this.drawBossOrBeast(b);
+      if (b.team === 'enemy' && b.lane !== null && b.pos.y >= this.laneLeakThresholdY[b.lane]) {
+        this.drawLeakingEnemyMarker(b);
+      }
     }
     for (let i = 0; i < heroes.length; i++) {
       this.drawHero(heroes[i]);
@@ -1313,7 +1326,7 @@ export class BattlefieldRenderer {
         const leakLineY = y - 80;
         for (let i = 0; i < aliveEnemies.length; i++) {
           const e = aliveEnemies[i];
-          if (e.lane === tower.lane && e.pos.y >= leakLineY) {
+          if (e.team === 'enemy' && e.lane === tower.lane && e.pos.y >= leakLineY) {
             leakingCount += 1;
           }
         }
@@ -1325,16 +1338,16 @@ export class BattlefieldRenderer {
       g.fillEllipse(x, y + r * 0.28, r * 2.2, r * 1.28);
       g.fillStyle(isLeakingPast ? 0x26111c : 0x13192e, 0.96);
       drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, true, false);
-      const rimColor = isLeakingPast ? 0xff3b5c : wavesLeft > 0 ? 0x5cd8f5 : 0x6b532e;
+      const rimColor = isLeakingPast ? COLOR_DANGER_RED : wavesLeft > 0 ? 0x5cd8f5 : 0x6b532e;
       g.lineStyle(isLeakingPast ? 2.8 : 2, rimColor, isLeakingPast ? 0.8 + leakPulse * 0.2 : wavesLeft > 0 ? 0.9 : 0.78);
       drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, false, true);
 
       // Active breach-leak hazard ring + animated southward warning chevrons
       if (isLeakingPast) {
         const gg = this.groundGraphics;
-        gg.fillStyle(0xff3b5c, 0.1 + leakPulse * 0.08);
+        gg.fillStyle(COLOR_DANGER_RED, 0.1 + leakPulse * 0.08);
         gg.fillCircle(x, y, r * 1.75);
-        gg.lineStyle(2.6, 0xff3b5c, 0.72 + leakPulse * 0.26);
+        gg.lineStyle(2.6, COLOR_DANGER_RED, 0.72 + leakPulse * 0.26);
         drawDashedCircle(gg, x, y, r + 16, 16, -t * 1.15);
 
         // Two southward-flowing crimson leak chevrons directly below the breached plinth
@@ -1344,7 +1357,7 @@ export class BattlefieldRenderer {
           const halfW = 16 - c * 2;
           const depth = 10;
           const alpha = (0.9 - c * 0.22) * (0.75 + leakPulse * 0.25);
-          gg.lineStyle(3.2, 0xff3b5c, alpha);
+          gg.lineStyle(3.2, COLOR_DANGER_RED, alpha);
           gg.beginPath();
           gg.moveTo(x - halfW, cy - depth);
           gg.lineTo(x, cy);
@@ -1541,6 +1554,71 @@ export class BattlefieldRenderer {
     const barY = ty - r * 0.85 - 14;
     this.drawOverheadBar(x, barY, 84, 8, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
     this.syncUnitLabel(tower.id, x, barY - 12, tower.name || '防御塔', '#ffe399');
+  }
+
+  private computeLaneLeakThresholds(
+    activeLanes: readonly LaneId[],
+    towers: readonly UnitState[],
+  ): void {
+    const lanes: readonly LaneId[] = ['left', 'mid', 'right'];
+    for (let i = 0; i < lanes.length; i++) {
+      const lane = lanes[i];
+      if (!activeLanes.includes(lane)) {
+        this.laneLeakThresholdY[lane] = Infinity;
+        continue;
+      }
+      let living = 0;
+      let missing = 0;
+      let shallowestDestroyedY = Infinity;
+      let deepestLivingY = -Infinity;
+      for (let t = 0; t < towers.length; t++) {
+        const tw = towers[t];
+        if (tw.lane !== lane) continue;
+        if (tw.alive) {
+          living += 1;
+          if (tw.pos.y > deepestLivingY) {
+            deepestLivingY = tw.pos.y;
+          }
+        } else {
+          missing += 1;
+          if (tw.pos.y < shallowestDestroyedY) {
+            shallowestDestroyedY = tw.pos.y;
+          }
+        }
+      }
+      if (missing > 0) {
+        this.laneLeakThresholdY[lane] = living === 0 ? -Infinity : shallowestDestroyedY - 80;
+      } else if (living > 0 && deepestLivingY > -Infinity) {
+        this.laneLeakThresholdY[lane] = deepestLivingY + 40;
+      } else {
+        this.laneLeakThresholdY[lane] = Infinity;
+      }
+    }
+  }
+
+  private drawLeakingEnemyMarker(unit: UnitState): void {
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    const r = Math.max(unit.radius * 1.55, 22);
+    const pulse = Math.sin(this.elapsedTime * 8.0 + unit.id * 0.7) * 0.5 + 0.5;
+    const bob = Math.sin(this.elapsedTime * 6.0 + unit.id) * 2.5;
+
+    // Subtle danger-red ground target ring beneath the leaking enemy
+    const gg = this.groundGraphics;
+    gg.lineStyle(2.0, COLOR_DANGER_RED, 0.62 + pulse * 0.32);
+    drawRegularPolygon(gg, x, y + 3, r + 4 + pulse * 2.5, 12, this.elapsedTime * 0.8, false, true);
+
+    // Crisp crimson diamond + ivory '!' badge above the unit's HP bar (zero Phaser Text alloc)
+    const fx = this.fxGraphics;
+    const badgeY = y - r - 24 + bob;
+    fx.fillStyle(0x3a0918, 0.92);
+    drawRegularPolygon(fx, x, badgeY, 9.5, 4, 0, true, false);
+    fx.lineStyle(1.8, COLOR_DANGER_RED, 0.95);
+    drawRegularPolygon(fx, x, badgeY, 9.5, 4, 0, false, true);
+    fx.lineStyle(2.2, COLOR_WARM_IVORY, 0.98);
+    fx.lineBetween(x, badgeY - 4.4, x, badgeY + 0.8);
+    fx.fillStyle(COLOR_WARM_IVORY, 0.98);
+    fx.fillRect(x - 1.1, badgeY + 2.8, 2.2, 2.2);
   }
 
   private drawMinion(unit: UnitState, showBarAlways: boolean): void {

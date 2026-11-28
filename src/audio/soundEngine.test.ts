@@ -1186,4 +1186,37 @@ describe('SoundEngine', () => {
     expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAfterStart + 4);
     engine.dispose();
   });
+
+  it('triggers rate-limited lane_leak bronze watch-bell cue while honoring cooldown and mute', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    fakeCtx.currentTime = 1.0;
+    expect(engine.triggerAlertCue('lane_leak', 60)).toBe(true);
+    const oscAfterFirst = fakeCtx.oscillators.length;
+    expect(oscAfterFirst).toBeGreaterThanOrEqual(4);
+
+    // Within 5.5s cooldown -> must be suppressed (no alarm spam)
+    fakeCtx.currentTime = 3.2;
+    expect(engine.triggerAlertCue('lane_leak', 192)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterFirst);
+
+    // After 5.5s cooldown -> plays again
+    fakeCtx.currentTime = 7.0;
+    expect(engine.triggerAlertCue('lane_leak', 420)).toBe(true);
+    const oscAfterSecond = fakeCtx.oscillators.length;
+    expect(oscAfterSecond).toBeGreaterThan(oscAfterFirst);
+
+    // Muted -> suppressed
+    engine.setMuted(true);
+    fakeCtx.currentTime = 15.0;
+    expect(engine.triggerAlertCue('lane_leak', 900)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterSecond);
+
+    engine.dispose();
+    expect(engine.triggerAlertCue('lane_leak', 960)).toBe(false);
+  });
 });
