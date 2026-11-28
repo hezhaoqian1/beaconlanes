@@ -708,6 +708,8 @@ export function castWindplumeSkill(
             amount: arrowDamage,
             damageType: 'physical',
             armorPen,
+            sourceKind: 'skill',
+            originPos: { x: hero.pos.x, y: hero.pos.y },
           });
 
           if (priorHits === 0 && isUnitAlive(ctx, closestEnemy)) {
@@ -884,6 +886,8 @@ export function castWindplumeSkill(
             amount: finalDamage,
             damageType: 'physical',
             armorPen,
+            sourceKind: 'skill',
+            originPos: { x: hero.pos.x, y: hero.pos.y },
           });
           hitCount += 1;
         }

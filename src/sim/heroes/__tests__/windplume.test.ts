@@ -396,6 +396,10 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(harness.projectiles.every((p) => p.damage === 0)).toBe(true);
 
     expect(harness.damageRequests.length).toBeGreaterThanOrEqual(3);
+    for (const req of harness.damageRequests) {
+      expect(req.sourceKind).toBe('skill');
+      expect(req.originPos).toEqual({ x: hero.pos.x, y: hero.pos.y });
+    }
     const firstAmt = harness.damageRequests[0]?.amount ?? 0;
     const secondAmt = harness.damageRequests[1]?.amount ?? 0;
     expect(secondAmt).toBeCloseTo(firstAmt * 0.35, 5);
@@ -580,9 +584,16 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R', { x: 600, y: 600 })).toBe(true);
     expect(harness.projectiles.every((p) => p.damage === 0)).toBe(true);
 
-    const nearDmg = harness.damageRequests.find((r) => r.targetId === nearGround.id)?.amount ?? 0;
-    const farDmg = harness.damageRequests.find((r) => r.targetId === farGround.id)?.amount ?? 0;
-    const flyDmg = harness.damageRequests.find((r) => r.targetId === nearFlying.id)?.amount ?? 0;
+    const nearReq = harness.damageRequests.find((r) => r.targetId === nearGround.id);
+    const farReq = harness.damageRequests.find((r) => r.targetId === farGround.id);
+    const flyReq = harness.damageRequests.find((r) => r.targetId === nearFlying.id);
+    for (const req of [nearReq, farReq, flyReq]) {
+      expect(req?.sourceKind).toBe('skill');
+      expect(req?.originPos).toEqual({ x: hero.pos.x, y: hero.pos.y });
+    }
+    const nearDmg = nearReq?.amount ?? 0;
+    const farDmg = farReq?.amount ?? 0;
+    const flyDmg = flyReq?.amount ?? 0;
 
     expect(nearDmg).toBeGreaterThan(0);
     expect(farDmg).toBeCloseTo(nearDmg * 1.2, 4);

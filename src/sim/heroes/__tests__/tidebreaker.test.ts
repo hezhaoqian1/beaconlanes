@@ -269,11 +269,13 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     harness.advanceTick(sys, 1);
     expect(hero.attackSpeed).toBeCloseTo(baseAs * 1.175, 4);
 
-    // 普攻命中触发 onHeroDamageDealt：补出 +30% 额外物理伤
+    // 普攻命中触发 onHeroDamageDealt：补出 +30% 额外物理伤（标 sourceKind: 'other' 防双触发技能装备被动）
     const dmgBefore = harness.damageRequests.length;
     sys.hooks.onHeroDamageDealt?.(harness.ctx, hero, enemy, hero.attackDamage, 'physical');
     expect(harness.damageRequests.length).toBe(dmgBefore + 1);
     expect(harness.damageRequests[dmgBefore]?.amount).toBeCloseTo(hero.attackDamage * 0.3, 4);
+    expect(harness.damageRequests[dmgBefore]?.sourceKind).toBe('other');
+    expect(harness.damageRequests[dmgBefore]?.originPos).toEqual({ x: hero.pos.x, y: hero.pos.y });
 
     // 掉到 10% 血（已损 90%）：封顶在 70% 已损血（+42% 伤害、+24.5% 攻速）
     hero.hp = hero.maxHp * 0.1;
@@ -312,9 +314,18 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const harnessHit = createHarness([heroHit, healthyEnemy, lowHpEnemy]);
     const sysHit = createHeroSystem();
 
+    const q1StartPos = { x: heroHit.pos.x, y: heroHit.pos.y };
+    const reqBeforeQ1 = harnessHit.damageRequests.length;
     expect(sysHit.hooks.onHeroSkillCast?.(harnessHit.ctx, heroHit, 'Q', { x: 600, y: 800 })).toBe(true);
     expect(heroHit.skillCooldownTicks?.Q).toBe(0);
     expect(sysHit.getTidebreakerSnapshot(heroHit.id, heroHit).q2Ready).toBe(true);
+    const q1Reqs = harnessHit.damageRequests.slice(reqBeforeQ1);
+    expect(q1Reqs.length).toBeGreaterThanOrEqual(2);
+    for (const req of q1Reqs) {
+      expect(req.sourceKind).toBe('skill');
+      // Q1 必须以突进起点 startPos 为来源坐标，杜绝穿身位移到盾兵身后白嫖无视正面 45% 减伤
+      expect(req.originPos).toEqual(q1StartPos);
+    }
 
     // 清空蓝量并挂上 root：二段「回潮斩」零蓝耗且允许原地施放
     heroHit.mana = 0;
@@ -324,6 +335,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
       remainingTicks: 90,
       magnitude: 1,
     });
+    const q2CastPos = { x: heroHit.pos.x, y: heroHit.pos.y };
     const reqBeforeQ2 = harnessHit.damageRequests.length;
     expect(sysHit.hooks.onHeroSkillCast?.(harnessHit.ctx, heroHit, 'Q')).toBe(true);
     expect(heroHit.skillCooldownTicks?.Q).toBe(8 * SIM_TICK_RATE);
@@ -333,6 +345,10 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const dmgHealthy = q2Reqs.find((r) => r.targetId === healthyEnemy.id)!.amount;
     const dmgLow = q2Reqs.find((r) => r.targetId === lowHpEnemy.id)!.amount;
     expect(dmgLow / dmgHealthy).toBeCloseTo(1.3, 4);
+    for (const req of q2Reqs) {
+      expect(req.sourceKind).toBe('skill');
+      expect(req.originPos).toEqual(q2CastPos);
+    }
 
     // 3) Q2 窗口 3s 到期未施放：自动转入完整 Q 冷却
     const heroExpire = makeTidebreaker(20, { x: 600, y: 1200 }, 1);
@@ -411,7 +427,13 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const regularYBefore = regularMinion.pos.y;
     const eliteYBefore = elite.pos.y;
 
+    const eStartPos = { x: hero.pos.x, y: hero.pos.y };
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'E', { x: 600, y: 700 })).toBe(true);
+    expect(harness.damageRequests).toHaveLength(2);
+    for (const req of harness.damageRequests) {
+      expect(req.sourceKind).toBe('skill');
+      expect(req.originPos).toEqual(eStartPos);
+    }
 
     // 两者都受伤害并吃 40% 减速，但仅精英被拉近且挂上「裂浪」mark
     expect(regularMinion.pos.y).toBe(regularYBefore);

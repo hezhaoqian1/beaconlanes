@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getHeroDefinition } from '../../../data/heroes';
 import {
   SIM_TICK_RATE,
   type HeroModuleHooks,
@@ -205,5 +206,85 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
       computeWorldDigest(finalView),
     );
+  });
+
+  it('Q1 dashing THROUGH a front-facing shield minion uses startPos as originPos and respects 45% front DR in SimWorld', () => {
+    const heroSystem = createHeroSystem();
+    const setupOpts: WorldSetupOptions = {
+      targetLevel: 6,
+      makeFirstEnemyShieldFront: true,
+    };
+
+    const world = new SimWorld({
+      seed: 20261129,
+      mode: 'm0_single_lane',
+      heroIds: ['tidebreaker'],
+      hooks: createSetupHooks(heroSystem, setupOpts),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const heroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: -1 } });
+
+    // Walk within 130px south of the south-facing shield minion so a 250px northward Q1 dashes cleanly BEHIND it
+    let shieldId: number | null = null;
+    for (let i = 0; i < 8 * SIM_TICK_RATE; i += 1) {
+      world.step();
+      const v = world.getWorldView();
+      const hero = v.units.find((u) => u.id === heroId)!;
+      const shieldEnemy = v.units.find(
+        (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'shield',
+      );
+      if (shieldEnemy) {
+        const dy = hero.pos.y - shieldEnemy.pos.y;
+        if (dy > 60 && dy <= 140) {
+          shieldId = shieldEnemy.id;
+          break;
+        }
+      }
+    }
+    expect(shieldId).not.toBeNull();
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+    world.step();
+
+    const preQ1View = world.getWorldView();
+    const heroPreQ1 = preQ1View.units.find((u) => u.id === heroId)!;
+    const shieldPreQ1 = preQ1View.units.find((u) => u.id === shieldId)!;
+    expect(heroPreQ1.pos.y).toBeGreaterThan(shieldPreQ1.pos.y + 40);
+    expect(shieldPreQ1.armor).toBe(0);
+
+    // Expected raw Q1 Lv6 (rank index 1 from canonical heroes.ts definition) * passive damageMult
+    const { damageMult } = getTidebreakerPassiveBonuses(heroPreQ1);
+    const qSkill = getHeroDefinition('tidebreaker').skills.Q;
+    const rawQ1 =
+      ((qSkill.baseValues[1] ?? 125) + (qSkill.adRatio ?? 0.75) * heroPreQ1.attackDamage) *
+      damageMult;
+    const expectedFrontMitigated = rawQ1 * 0.55;
+
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId,
+      slot: 'Q',
+      targetPos: { x: shieldPreQ1.pos.x, y: shieldPreQ1.pos.y - 200 },
+    });
+    const q1Events = world.step();
+
+    const postQ1View = world.getWorldView();
+    const heroPostQ1 = postQ1View.units.find((u) => u.id === heroId)!;
+    const shieldPostQ1 = postQ1View.units.find((u) => u.id === shieldId)!;
+    // Confirm Tidebreaker physically dashed BEHIND (north of) the shield minion
+    expect(heroPostQ1.pos.y).toBeLessThan(shieldPostQ1.pos.y - 20);
+
+    const shieldDmg = q1Events.find(
+      (ev): ev is Extract<(typeof q1Events)[number], { type: 'damage' }> =>
+        ev.type === 'damage' &&
+        ev.sourceId === heroId &&
+        ev.targetId === shieldId &&
+        ev.damageType === 'physical',
+    );
+    expect(shieldDmg).toBeDefined();
+    // Because Q1 passes originPos = startPos (in front of the shield), 45% front DR applies (~55% raw, NOT 100%)
+    expect(shieldDmg!.amount).toBeGreaterThan(expectedFrontMitigated * 0.96);
+    expect(shieldDmg!.amount).toBeLessThan(expectedFrontMitigated * 1.04);
   });
 });

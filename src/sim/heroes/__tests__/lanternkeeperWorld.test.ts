@@ -9,13 +9,18 @@ import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
 import { getXpToNextLevel } from '../leveling';
+import { getHeroDefinition } from '../../../data/heroes';
 import {
+  LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
   LANTERNKEEPER_R_DURATION_TICKS,
   LANTERNKEEPER_W_TOWER_AS_BUFF,
 } from '../lanternkeeper';
 
 interface LanternWorldOptions {
   targetLevel: number;
+  injectInvulnBurstOnAlly?: {
+    trueDamage: number;
+  };
 }
 
 function createSetupHooks(
@@ -23,6 +28,7 @@ function createSetupHooks(
   options: LanternWorldOptions,
 ): HeroModuleHooks {
   let leveled = false;
+  let burstInjected = false;
 
   return {
     ...heroSystem.hooks,
@@ -37,6 +43,26 @@ function createSetupHooks(
           heroSystem.grantXp(hero, totalXp, ctx);
           hero.hp = Math.round(hero.maxHp * 0.5);
           hero.mana = hero.maxMana;
+        }
+      }
+      if (
+        options.injectInvulnBurstOnAlly &&
+        !burstInjected &&
+        !hero.isPlayer &&
+        hero.team === 'ally' &&
+        hero.statuses.some((s) => s.kind === 'invulnerable')
+      ) {
+        const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+        if (enemy) {
+          burstInjected = true;
+          hero.hp = 1;
+          ctx.applyDamage({
+            sourceId: enemy.id,
+            targetId: hero.id,
+            amount: options.injectInvulnBurstOnAlly.trueDamage,
+            damageType: 'true',
+            sourceKind: 'skill',
+          });
         }
       }
       return heroSystem.hooks.onHeroTick?.(ctx, hero);
@@ -132,6 +158,81 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
 
     const finalView = world.getWorldView();
     // Replay reusing the SAME heroSystem to prove contracts v1.3 onMatchReset!
+    const replayed = runReplay(
+      world.getReplayLog(),
+      finalView.tick,
+      createSetupHooks(heroSystem, setupOpts),
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(finalView),
+    );
+  });
+
+  it('converts invulnerable blocked damage into 35% end-of-R heal through real SimWorld callback without leaking HP', () => {
+    const heroSystem = createHeroSystem();
+    const blockedBurst = 400;
+    const setupOpts: LanternWorldOptions = {
+      targetLevel: 12,
+      injectInvulnBurstOnAlly: { trueDamage: blockedBurst },
+    };
+
+    const world = new SimWorld({
+      seed: 20261129,
+      mode: 'm0_single_lane',
+      heroIds: ['lanternkeeper', 'windplume'],
+      hooks: createSetupHooks(heroSystem, setupOpts),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const initView = world.getWorldView();
+    const lanternId = initView.playerHeroId;
+    const allyHeroId = initView.units.find(
+      (u) => u.kind === 'hero' && u.team === 'ally' && u.id !== lanternId,
+    )!.id;
+
+    // Advance until Wave 1 spawns at least one enemy unit
+    for (let i = 0; i < 3 * SIM_TICK_RATE; i += 1) {
+      world.step();
+      if (world.getWorldView().units.some((u) => u.alive && u.team === 'enemy')) {
+        break;
+      }
+    }
+
+    const preRHero = world.getWorldView().units.find((u) => u.id === lanternId)!;
+    const rSkill = getHeroDefinition('lanternkeeper').skills.R;
+    const expectedBaseHeal =
+      (rSkill.baseValues[1] ?? 220) + (rSkill.apRatio ?? 0.65) * preRHero.abilityPower;
+    const expectedEndHeal = expectedBaseHeal + blockedBurst * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
+
+    // Cast Lv12 R: grants 2.8s invulnerability; next tick injects 400 true damage from a real enemy
+    world.enqueueCommand({ type: 'cast_skill', heroId: lanternId, slot: 'R' });
+    world.step();
+    world.step();
+
+    // Ally hero must suffer 0 HP loss from the 400 true damage burst while invulnerable
+    const duringRAlly = world.getWorldView().units.find((u) => u.id === allyHeroId)!;
+    expect(duringRAlly.alive).toBe(true);
+    expect(duringRAlly.hp).toBeGreaterThanOrEqual(1);
+    expect(duringRAlly.statuses.some((s) => s.kind === 'invulnerable')).toBe(true);
+
+    // Step through R expiry and capture the end-of-R heal event onto the ally hero
+    let rEndHealEvent: { amount: number } | undefined;
+    for (let i = 0; i < LANTERNKEEPER_R_DURATION_TICKS[1]! + 10; i += 1) {
+      const evs = world.step();
+      const found = evs.find(
+        (ev): ev is Extract<(typeof evs)[number], { type: 'heal' }> =>
+          ev.type === 'heal' && ev.sourceId === lanternId && ev.targetId === allyHeroId,
+      );
+      if (found) {
+        rEndHealEvent = found;
+        break;
+      }
+    }
+
+    expect(rEndHealEvent).toBeDefined();
+    expect(rEndHealEvent!.amount).toBeCloseTo(expectedEndHeal, 1);
+
+    const finalView = world.getWorldView();
     const replayed = runReplay(
       world.getReplayLog(),
       finalView.tick,
