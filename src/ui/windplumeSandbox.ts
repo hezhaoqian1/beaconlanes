@@ -25,9 +25,11 @@ import {
   NIGHTSWALLOW_E_RADIUS,
   NIGHTSWALLOW_Q_CONVERGE_RADIUS,
   NIGHTSWALLOW_Q_RANGE,
+  NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_RANGE,
   NIGHTSWALLOW_R_SPLASH_RADIUS,
   NIGHTSWALLOW_W_RANGE,
+  NIGHTSWALLOW_W_STRIKE_RADIUS,
   STARSPARK_E_RADIUS,
   STARSPARK_E_RANGE,
   STARSPARK_Q_BASE_RADIUS,
@@ -48,6 +50,8 @@ import {
   computeNightswallowWBlinkPreview,
   createHeroSystem,
   getXpToNextLevel,
+  resolveNightswallowRTarget,
+  type NightswallowPlayBounds,
 } from '../sim/heroes';
 import {
   SKILL_KEY_LABEL,
@@ -860,20 +864,42 @@ function drawTidebreakerShapePreview(
   ctx2d.restore();
 }
 
+function getM0PlayBounds(view: SimWorldView): NightswallowPlayBounds {
+  return {
+    minX: 462,
+    maxX: 738,
+    minY: 16,
+    maxY: Math.max(32, view.mapHeight - 16),
+  };
+}
+
+function drawOverlayPillLabel(
+  text: string,
+  x: number,
+  y: number,
+  textColor: string,
+  borderColor: string,
+): void {
+  ctx2d.save();
+  ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx2d.textAlign = 'center';
+  ctx2d.textBaseline = 'middle';
+  const metrics = ctx2d.measureText(text);
+  const padX = 7;
+  const pillW = metrics.width + padX * 2;
+  const pillH = 18;
+  ctx2d.fillStyle = 'rgba(8, 13, 30, 0.92)';
+  ctx2d.fillRect(x - pillW * 0.5, y - pillH * 0.5, pillW, pillH);
+  ctx2d.strokeStyle = borderColor;
+  ctx2d.lineWidth = 1.2;
+  ctx2d.strokeRect(x - pillW * 0.5, y - pillH * 0.5, pillW, pillH);
+  ctx2d.fillStyle = textColor;
+  ctx2d.fillText(text, x, y + 0.5);
+  ctx2d.restore();
+}
+
 function findNightswallowRTarget(hero: UnitState, worldTarget: Vec2): UnitState | null {
-  const enemies = latestView.units.filter(
-    (u) =>
-      u.alive &&
-      u.team !== hero.team &&
-      Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= NIGHTSWALLOW_R_RANGE + u.radius,
-  );
-  if (enemies.length === 0) return null;
-  enemies.sort((a, b) => {
-    const da = Math.hypot(a.pos.x - worldTarget.x, a.pos.y - worldTarget.y);
-    const db = Math.hypot(b.pos.x - worldTarget.x, b.pos.y - worldTarget.y);
-    return da - db || a.id - b.id;
-  });
-  return enemies[0] ?? null;
+  return resolveNightswallowRTarget(hero, latestView.units, worldTarget) ?? null;
 }
 
 function drawNightswallowShapePreview(
@@ -925,6 +951,8 @@ function drawNightswallowShapePreview(
         hero.magicPen ?? 0,
         latestView.mapWidth,
         latestView.mapHeight,
+        undefined,
+        getM0PlayBounds(latestView),
       );
       const { blinkDest } = wPreview;
       // Outer 320px W blink range ring
@@ -934,8 +962,10 @@ function drawNightswallowShapePreview(
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_W_RANGE, 0, Math.PI * 2);
       ctx2d.stroke();
-      // Dashed trajectory to exact behind-enemy or point blink destination
-      ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
+      // Dashed trajectory to exact player-aimed blink destination (zero auto-snap)
+      ctx2d.strokeStyle = wPreview.blockedByRoot
+        ? `rgba(242, 184, 75, ${(0.85 * alphaScale).toFixed(3)})`
+        : `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.6;
       ctx2d.setLineDash([7, 5]);
       ctx2d.beginPath();
@@ -943,14 +973,20 @@ function drawNightswallowShapePreview(
       ctx2d.lineTo(blinkDest.x, blinkDest.y);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      // Explicit blink landing ring + strike radius
-      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.14 * alphaScale).toFixed(3)})`;
-      ctx2d.beginPath();
-      ctx2d.arc(blinkDest.x, blinkDest.y, 90, 0, Math.PI * 2);
-      ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.72 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.8;
-      ctx2d.stroke();
+      // Explicit blink landing ring + 90px backstab/mark strike zone
+      if (!wPreview.blockedByRoot) {
+        ctx2d.fillStyle = wPreview.triggersBurst
+          ? `rgba(242, 184, 75, ${(0.14 * alphaScale).toFixed(3)})`
+          : `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(blinkDest.x, blinkDest.y, NIGHTSWALLOW_W_STRIKE_RADIUS, 0, Math.PI * 2);
+        ctx2d.fill();
+        ctx2d.strokeStyle = wPreview.triggersBurst
+          ? `rgba(242, 184, 75, ${(0.82 * alphaScale).toFixed(3)})`
+          : `rgba(56, 189, 248, ${(0.7 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.stroke();
+      }
       ctx2d.fillStyle = `rgba(165, 243, 252, ${(0.28 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(blinkDest.x, blinkDest.y, hero.radius + 4, 0, Math.PI * 2);
@@ -958,22 +994,6 @@ function drawNightswallowShapePreview(
       ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
       ctx2d.stroke();
-
-      ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
-      ctx2d.textAlign = 'center';
-      ctx2d.lineWidth = 3;
-      ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
-      const wLabel = wPreview.blockedByRoot
-        ? 'F 定身无法瞬步'
-        : wPreview.canKillForReset
-          ? `F 位移落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
-          : wPreview.triggersBurst
-            ? `F 位移落点 · 背刺爆发 (${Math.round(wPreview.totalExpectedDamage)})`
-            : 'F 位移落点';
-      ctx2d.strokeText(wLabel, blinkDest.x, blinkDest.y - hero.radius - 10);
-      ctx2d.fillStyle =
-        wPreview.blockedByRoot || wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
-      ctx2d.fillText(wLabel, blinkDest.x, blinkDest.y - hero.radius - 10);
       break;
     }
     case 'E': {
@@ -1149,14 +1169,69 @@ function drawLanternkeeperShapePreview(
 }
 
 /**
- * 制作人 02:17 规范：夜燕 R「孤燕绝影」可预判斩杀线（血条刻度 + 可斩杀锁环）与明确瞬步位移落点。
+ * 夜燕可预判位移与斩杀线顶层叠加层（绘制在单位之上避免被敌兵遮挡文字）：
+ * 1) 敌军血条常驻 R 斩杀线刻度 + 真实可施放可斩杀锁环；
+ * 2) 悬停 F 时绘制零磁吸手动落点顶层胶囊标注与 90 码背刺/印记命中目标高亮；
+ * 3) 悬停 R 时绘制 80 码手动鼠标准星锁敌圈（未指中目标时明确提示非自动瞄准，指中目标时绘制 R 位移落点与定身提示）。
  */
 function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): void {
-  if (!hero.alive || hero.heroId !== 'nightswallow' || (hero.level ?? 1) < 6) {
+  if (!hero.alive || hero.heroId !== 'nightswallow') {
     return;
   }
-  const nsSnap = heroSystem.getNightswallowSnapshot(hero.id, view.tick);
   const worldTarget = screenToWorld(mouseScreen);
+  const playBounds = getM0PlayBounds(view);
+
+  // 0) Top-layer F「掠影步」manual blink label & eligible backstab/mark victim highlight (works from Lv.1!)
+  if (hoveredSkill === 'W') {
+    const wPreview = computeNightswallowWBlinkPreview(
+      hero,
+      worldTarget,
+      view.units,
+      hero.magicPen ?? 0,
+      view.mapWidth,
+      view.mapHeight,
+      undefined,
+      playBounds,
+    );
+    if (wPreview.strikeTargetId !== null) {
+      const victim = view.units.find((u) => u.id === wPreview.strikeTargetId && u.alive);
+      if (victim) {
+        ctx2d.save();
+        ctx2d.strokeStyle = wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
+        ctx2d.lineWidth = 2.4;
+        drawRegularPoly(victim.pos.x, victim.pos.y, victim.radius + 9, 4, Math.PI / 4);
+        ctx2d.stroke();
+        ctx2d.restore();
+      }
+    }
+    const burstTag = wPreview.burstReason === 'mark' ? '印记爆发' : '背刺爆发';
+    const wLabel = wPreview.blockedByRoot
+      ? 'F 定身无法瞬步'
+      : wPreview.canKillForReset
+        ? `F 落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
+        : wPreview.triggersBurst
+          ? `F 落点 · ${burstTag} (${Math.round(wPreview.totalExpectedDamage)})`
+          : 'F 手动位移落点';
+    const pillColor =
+      wPreview.blockedByRoot || wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
+    const borderColor =
+      wPreview.blockedByRoot || wPreview.canKillForReset
+        ? 'rgba(242, 184, 75, 0.85)'
+        : 'rgba(56, 189, 248, 0.85)';
+    drawOverlayPillLabel(
+      wLabel,
+      wPreview.blinkDest.x,
+      wPreview.blinkDest.y - hero.radius - 16,
+      pillColor,
+      borderColor,
+    );
+  }
+
+  if ((hero.level ?? 1) < 6) {
+    return;
+  }
+
+  const nsSnap = heroSystem.getNightswallowSnapshot(hero.id, view.tick);
   const lockedTarget = findNightswallowRTarget(hero, worldTarget);
   const rReady = (hero.skillCooldownTicks?.R ?? 0) <= 0;
 
@@ -1171,6 +1246,7 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       hero.armorPen ?? 0,
       hero.magicPen ?? 0,
       nsSnap.featherReady,
+      playBounds,
     );
     if (preview.executeHpThreshold <= 0) continue;
 
@@ -1182,8 +1258,8 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     const notchX = bx + barW * threshRatio;
 
     ctx2d.save();
-    // 1) Crisp vertical execute-threshold notch on every enemy HP bar
-    if (preview.canExecute && dist <= NIGHTSWALLOW_R_RANGE + enemy.radius) {
+    // 1) Crisp vertical execute-threshold notch on every enemy HP bar (even outside 380px for planning)
+    if (preview.canExecute) {
       const hpRatio = Math.max(0, Math.min(1, enemy.hp / Math.max(1, enemy.maxHp)));
       ctx2d.fillStyle = rReady ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
       ctx2d.fillRect(bx, by, barW * hpRatio, barH);
@@ -1195,8 +1271,8 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     ctx2d.lineTo(notchX, by + barH + 3);
     ctx2d.stroke();
 
-    // 2) Pulsing lethal lock-on reticle & '可斩杀' callout for enemies inside execute threshold
-    if (preview.canExecute && dist <= NIGHTSWALLOW_R_RANGE + enemy.radius) {
+    // 2) Pulsing lethal lock-on reticle & 'R可斩杀' callout ONLY when truly castable + lethal (zero false positive on root!)
+    if (preview.canExecute) {
       const pulse = 1 + Math.sin(elapsedTime * 7) * 0.08;
       ctx2d.strokeStyle = '#38bdf8';
       ctx2d.lineWidth = 2.4;
@@ -1215,8 +1291,29 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     ctx2d.restore();
   }
 
-  // 3) Explicit blink-behind destination marker & dash arrow for the active R target
-  // Shown when hovering R or when idle with R ready; suppressed while hovering Q/F/E so F blink label never overlaps R blink label.
+  // 2b) Explicit 80px manual cursor aim reticle while hovering R (proves manual targeting, NOT auto-aim!)
+  if (hoveredSkill === 'R') {
+    ctx2d.save();
+    ctx2d.strokeStyle = lockedTarget ? 'rgba(56, 189, 248, 0.9)' : 'rgba(242, 184, 75, 0.72)';
+    ctx2d.lineWidth = 1.6;
+    ctx2d.setLineDash([5, 4]);
+    ctx2d.beginPath();
+    ctx2d.arc(worldTarget.x, worldTarget.y, NIGHTSWALLOW_R_AIM_PICK_RADIUS, 0, Math.PI * 2);
+    ctx2d.stroke();
+    ctx2d.setLineDash([]);
+    ctx2d.restore();
+    if (!lockedTarget) {
+      drawOverlayPillLabel(
+        '将准星移至 380 码内目标',
+        worldTarget.x,
+        worldTarget.y - NIGHTSWALLOW_R_AIM_PICK_RADIUS - 14,
+        COLOR_AMBER_GOLD,
+        'rgba(242, 184, 75, 0.8)',
+      );
+    }
+  }
+
+  // 3) Explicit blink-behind destination marker & dash arrow for the cursor-locked R target
   const shouldShowBlink =
     lockedTarget !== null &&
     (hoveredSkill === 'R' || (hoveredSkill === null && rReady));
@@ -1227,64 +1324,69 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       hero.armorPen ?? 0,
       hero.magicPen ?? 0,
       nsSnap.featherReady,
+      playBounds,
     );
     const { blinkDest } = preview;
     const isStrong = hoveredSkill === 'R' || preview.canExecute;
     const alpha = isStrong ? 0.95 : 0.62;
 
     ctx2d.save();
-    // Dashed blink trajectory from hero -> blinkDest
-    ctx2d.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(2)})`;
-    ctx2d.lineWidth = isStrong ? 2.8 : 1.8;
-    ctx2d.setLineDash([8, 5]);
-    ctx2d.lineDashOffset = -elapsedTime * 65;
-    ctx2d.beginPath();
-    ctx2d.moveTo(hero.pos.x, hero.pos.y);
-    ctx2d.lineTo(blinkDest.x, blinkDest.y);
-    ctx2d.stroke();
-    ctx2d.setLineDash([]);
+    if (!preview.blockedByRoot) {
+      // Dashed blink trajectory from hero -> blinkDest
+      ctx2d.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(2)})`;
+      ctx2d.lineWidth = isStrong ? 2.8 : 1.8;
+      ctx2d.setLineDash([8, 5]);
+      ctx2d.lineDashOffset = -elapsedTime * 65;
+      ctx2d.beginPath();
+      ctx2d.moveTo(hero.pos.x, hero.pos.y);
+      ctx2d.lineTo(blinkDest.x, blinkDest.y);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-    // Explicit blink destination ring + target-facing chevron
-    ctx2d.fillStyle = `rgba(56, 189, 248, ${(alpha * 0.22).toFixed(2)})`;
-    ctx2d.beginPath();
-    ctx2d.arc(blinkDest.x, blinkDest.y, hero.radius + 4, 0, Math.PI * 2);
-    ctx2d.fill();
-    ctx2d.strokeStyle = `rgba(165, 243, 252, ${alpha.toFixed(2)})`;
-    ctx2d.lineWidth = 2.4;
-    ctx2d.stroke();
+      // Explicit blink destination ring + target-facing chevron
+      ctx2d.fillStyle = `rgba(56, 189, 248, ${(alpha * 0.22).toFixed(2)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(blinkDest.x, blinkDest.y, hero.radius + 4, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(165, 243, 252, ${alpha.toFixed(2)})`;
+      ctx2d.lineWidth = 2.4;
+      ctx2d.stroke();
 
-    const toTargetAng = Math.atan2(lockedTarget.pos.y - blinkDest.y, lockedTarget.pos.x - blinkDest.x);
-    ctx2d.save();
-    ctx2d.translate(blinkDest.x, blinkDest.y);
-    ctx2d.rotate(toTargetAng);
-    ctx2d.fillStyle = COLOR_WARM_IVORY;
-    ctx2d.beginPath();
-    ctx2d.moveTo(hero.radius + 11, 0);
-    ctx2d.lineTo(hero.radius + 2, -5);
-    ctx2d.lineTo(hero.radius + 2, 5);
-    ctx2d.closePath();
-    ctx2d.fill();
-    ctx2d.restore();
+      const toTargetAng = Math.atan2(lockedTarget.pos.y - blinkDest.y, lockedTarget.pos.x - blinkDest.x);
+      ctx2d.save();
+      ctx2d.translate(blinkDest.x, blinkDest.y);
+      ctx2d.rotate(toTargetAng);
+      ctx2d.fillStyle = COLOR_WARM_IVORY;
+      ctx2d.beginPath();
+      ctx2d.moveTo(hero.radius + 11, 0);
+      ctx2d.lineTo(hero.radius + 2, -5);
+      ctx2d.lineTo(hero.radius + 2, 5);
+      ctx2d.closePath();
+      ctx2d.fill();
+      ctx2d.restore();
+    }
 
-    // Clear label for blink landing spot
-    ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
-    ctx2d.textAlign = 'center';
-    ctx2d.lineWidth = 3;
-    ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
-    ctx2d.strokeText('R 位移落点', blinkDest.x, blinkDest.y - hero.radius - 10);
-    ctx2d.fillStyle = '#38bdf8';
-    ctx2d.fillText('R 位移落点', blinkDest.x, blinkDest.y - hero.radius - 10);
+    drawOverlayPillLabel(
+      preview.blockedByRoot ? 'R 定身无法瞬步' : 'R 位移落点',
+      blinkDest.x,
+      blinkDest.y - hero.radius - 16,
+      preview.blockedByRoot ? COLOR_AMBER_GOLD : '#a5f3fc',
+      preview.blockedByRoot ? 'rgba(242, 184, 75, 0.85)' : 'rgba(56, 189, 248, 0.85)',
+    );
 
     // Non-lethal execute threshold readout when hovering R on a healthy target
-    if (hoveredSkill === 'R' && !preview.canExecute) {
-      const readout = `斩杀线 ≤ ${Math.round(preview.executeHpThreshold)} HP`;
-      ctx2d.strokeText(readout, lockedTarget.pos.x, lockedTarget.pos.y - lockedTarget.radius - 28);
-      ctx2d.fillStyle = COLOR_AMBER_GOLD;
-      ctx2d.fillText(readout, lockedTarget.pos.x, lockedTarget.pos.y - lockedTarget.radius - 28);
+    if (hoveredSkill === 'R' && !preview.canExecute && !preview.blockedByRoot) {
+      drawOverlayPillLabel(
+        `斩杀线 ≤ ${Math.round(preview.executeHpThreshold)} HP`,
+        lockedTarget.pos.x,
+        lockedTarget.pos.y - lockedTarget.radius - 30,
+        COLOR_AMBER_GOLD,
+        'rgba(242, 184, 75, 0.82)',
+      );
     }
 
     // Lv12 140px overkill true-damage splash radius preview
-    if ((hero.level ?? 1) >= 12 && hoveredSkill === 'R') {
+    if ((hero.level ?? 1) >= 12 && hoveredSkill === 'R' && preview.canCast) {
       ctx2d.strokeStyle = 'rgba(165, 243, 252, 0.55)';
       ctx2d.lineWidth = 1.6;
       ctx2d.setLineDash([6, 6]);
@@ -2184,6 +2286,25 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     mouseScreen.y = target.pos.y - (camY - VIEW_H * 0.5);
     return { x: target.pos.x, y: target.pos.y };
   },
+  aimAtWorldPos: (x: number, y: number) => {
+    mouseScreen.x = x - (camX - VIEW_W * 0.5);
+    mouseScreen.y = y - (camY - VIEW_H * 0.5);
+    return { x, y };
+  },
+  getNightswallowWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'nightswallow') return null;
+    return computeNightswallowWBlinkPreview(
+      hero,
+      screenToWorld(mouseScreen),
+      latestView.units,
+      hero.magicPen ?? 0,
+      latestView.mapWidth,
+      latestView.mapHeight,
+      undefined,
+      getM0PlayBounds(latestView),
+    );
+  },
   getNightswallowRPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'nightswallow') return null;
@@ -2200,6 +2321,7 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
         hero.armorPen ?? 0,
         hero.magicPen ?? 0,
         nsSnap.featherReady,
+        getM0PlayBounds(latestView),
       ),
     };
   },
