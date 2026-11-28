@@ -430,8 +430,8 @@ export interface SimContext {
   applyHeal(sourceId: EntityId, targetId: EntityId, amount: number): number;
   /** Works on any living unit, including towers (e.g. shield, attack_speed_buff). */
   applyStatus(targetId: EntityId, effect: Omit<StatusEffect, 'id'>): void;
-  /** Displaces a unit by delta (clamped to valid map bounds) for dashes, knockbacks, and pulls. */
-  displaceUnit(unitId: EntityId, delta: Vec2): void;
+  /** Displaces a unit by delta (clamped to valid map bounds) for dashes, knockbacks, and pulls. Always provided by SimWorld. */
+  displaceUnit?(unitId: EntityId, delta: Vec2): void;
   spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId;
   spawnZone(spec: Omit<ZoneEffectState, 'id'>): EntityId;
   emitEvent(event: SimEvent): void;

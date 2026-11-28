@@ -750,7 +750,8 @@ describe('SimWorld M0 single-lane simulation', () => {
               const tw = ctx.world.units.find((u) => u.kind === 'tower')!;
               towerIdBefore = tw.id;
               towerPosBefore = { ...tw.pos };
-              ctx.displaceUnit(tw.id, { x: 100, y: 100 });
+              expect(ctx.displaceUnit).toBeDefined();
+              ctx.displaceUnit!(tw.id, { x: 100, y: 100 });
 
               // Silence hero for 5 ticks to verify cast_skill lockout
               ctx.applyStatus(hero.id, {
