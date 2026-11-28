@@ -9,6 +9,7 @@ import type {
 import { SIM_TICK_RATE } from '../sim/contracts.ts';
 
 export type LaneUrgency = 'safe' | 'pressure' | 'critical';
+export type LaneLeakKind = 'none' | 'breach' | 'bypass';
 
 export interface LaneAlertStatus {
   readonly lane: LaneId;
@@ -23,6 +24,7 @@ export interface LaneAlertStatus {
   readonly breachedTier: TowerTier | null;
   readonly breachTowerPos: Vec2 | null;
   readonly isLeaking: boolean;
+  readonly leakKind: LaneLeakKind;
   readonly leakingEnemyCount: number;
   readonly focusPos: Vec2;
 }
@@ -54,6 +56,7 @@ interface LaneAccumulator {
   rebuildingTowers: number;
   minRebuildWavesLeft: number;
   shallowestBreachY: number;
+  deepestLivingTowerY: number;
   deepestBreachRank: number;
   breachedTier: TowerTier | null;
   breachTowerPos: Vec2 | null;
@@ -67,6 +70,7 @@ const HIT_ALERT_WINDOW_TICKS = 3 * SIM_TICK_RATE; // 3s after tower/beacon takes
 const INNER_DANGER_Y = 1240;
 const MIDFIELD_PRESSURE_Y = 700;
 const BREACH_LEAK_MARGIN = 80;
+const BYPASS_TOWER_MARGIN = 40;
 
 const TIER_DEPTH_RANK: Readonly<Record<TowerTier, number>> = {
   outer: 1,
@@ -92,6 +96,7 @@ function createLaneAccumulator(): LaneAccumulator {
     rebuildingTowers: 0,
     minRebuildWavesLeft: 0,
     shallowestBreachY: Infinity,
+    deepestLivingTowerY: -Infinity,
     deepestBreachRank: 0,
     breachedTier: null,
     breachTowerPos: null,
@@ -126,6 +131,9 @@ export function recordLaneAlertEvents(
   view: SimWorldView,
   events: readonly SimEvent[],
 ): void {
+  if (tracker.indexedSeed !== null && tracker.indexedSeed !== view.seed) {
+    resetLaneAlertTracker(tracker);
+  }
   if (events.length === 0) {
     return;
   }
@@ -173,6 +181,10 @@ export function evaluateLaneAlerts(
   view: SimWorldView,
   tracker: LaneAlertTracker,
 ): Record<LaneId, LaneAlertStatus> {
+  if (tracker.indexedSeed !== null && tracker.indexedSeed !== view.seed) {
+    resetLaneAlertTracker(tracker);
+  }
+
   let playerHero: UnitState | null = null;
   let beacon: UnitState | null = null;
 
@@ -208,6 +220,9 @@ export function evaluateLaneAlerts(
         }
         if (!acc.frontTower || unit.pos.y < acc.frontTower.pos.y) {
           acc.frontTower = unit;
+        }
+        if (unit.pos.y > acc.deepestLivingTowerY) {
+          acc.deepestLivingTowerY = unit.pos.y;
         }
         if (unit.maxHp > 0 && unit.hp / unit.maxHp <= 0.5) {
           if (
@@ -256,7 +271,8 @@ export function evaluateLaneAlerts(
     }
   }
 
-  const beaconUnderAttack = view.tick - tracker.beaconHitTick <= HIT_ALERT_WINDOW_TICKS;
+  const beaconDelta = view.tick - tracker.beaconHitTick;
+  const beaconUnderAttack = beaconDelta >= 0 && beaconDelta <= HIT_ALERT_WINDOW_TICKS;
   const result = {} as Record<LaneId, LaneAlertStatus>;
 
   for (let i = 0; i < ALL_LANES.length; i++) {
@@ -269,30 +285,48 @@ export function evaluateLaneAlerts(
         ? waypoints[Math.floor(waypoints.length / 2)]
         : { x: view.mapWidth * 0.5, y: view.mapHeight * 0.5 };
 
-    // Count enemies actively leaking past a destroyed tower gap
+    // Count enemies actively leaking past a destroyed tower gap OR bypassing the deepest living tower
     let leakingEnemyCount = 0;
-    if (isActiveLane && acc.missingTowers > 0 && acc.enemyCount > 0) {
-      if (acc.livingTowers === 0) {
-        leakingEnemyCount = acc.enemyCount;
-      } else {
-        const leakThresholdY = acc.shallowestBreachY - BREACH_LEAK_MARGIN;
+    let leakKind: LaneLeakKind = 'none';
+    if (isActiveLane && acc.enemyCount > 0) {
+      if (acc.missingTowers > 0) {
+        if (acc.livingTowers === 0) {
+          leakingEnemyCount = acc.enemyCount;
+        } else {
+          const leakThresholdY = acc.shallowestBreachY - BREACH_LEAK_MARGIN;
+          for (let k = 0; k < acc.enemyYs.length; k++) {
+            if (acc.enemyYs[k] >= leakThresholdY) {
+              leakingEnemyCount += 1;
+            }
+          }
+        }
+        if (leakingEnemyCount > 0) {
+          leakKind = 'breach';
+        }
+      }
+      if (leakingEnemyCount === 0 && acc.livingTowers > 0 && acc.deepestLivingTowerY > -Infinity) {
+        const bypassThresholdY = acc.deepestLivingTowerY + BYPASS_TOWER_MARGIN;
         for (let k = 0; k < acc.enemyYs.length; k++) {
-          if (acc.enemyYs[k] >= leakThresholdY) {
+          if (acc.enemyYs[k] >= bypassThresholdY) {
             leakingEnemyCount += 1;
           }
+        }
+        if (leakingEnemyCount > 0) {
+          leakKind = 'bypass';
         }
       }
     }
     const isLeaking = leakingEnemyCount > 0;
 
-    const lastTowerHit = tracker.laneTowerHitTick.get(lane) ?? -99999;
+    const hitDelta = view.tick - (tracker.laneTowerHitTick.get(lane) ?? -99999);
     const towerUnderAttack =
-      acc.lastHitLivingTower !== null && view.tick - lastTowerHit <= HIT_ALERT_WINDOW_TICKS;
-    const lastTowerDestroyed = tracker.laneTowerDestroyedTick.get(lane) ?? -99999;
+      acc.lastHitLivingTower !== null && hitDelta >= 0 && hitDelta <= HIT_ALERT_WINDOW_TICKS;
+    const destroyedDelta = view.tick - (tracker.laneTowerDestroyedTick.get(lane) ?? -99999);
     const towerJustFell =
       isActiveLane &&
       acc.missingTowers > 0 &&
-      view.tick - lastTowerDestroyed <= HIT_ALERT_WINDOW_TICKS;
+      destroyedDelta >= 0 &&
+      destroyedDelta <= HIT_ALERT_WINDOW_TICKS;
     const playerNearLane =
       playerHero !== null &&
       playerHero.alive &&
@@ -313,7 +347,9 @@ export function evaluateLaneAlerts(
       focusPos = beacon.pos;
     } else if (isLeaking) {
       urgency = 'critical';
-      if (acc.livingTowers === 0) {
+      if (leakKind === 'bypass') {
+        reason = '防线漏怪·直扑烽火台!';
+      } else if (acc.livingTowers === 0) {
         reason = '防线全破·正在漏兵!';
       } else if (acc.breachedTier === 'inner') {
         reason = '内城缺口·正在漏兵!';
@@ -384,6 +420,7 @@ export function evaluateLaneAlerts(
         ? { x: acc.breachTowerPos.x, y: acc.breachTowerPos.y }
         : null,
       isLeaking,
+      leakKind,
       leakingEnemyCount,
       focusPos: { x: focusPos.x, y: focusPos.y },
     };

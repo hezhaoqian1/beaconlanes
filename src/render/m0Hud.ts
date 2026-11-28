@@ -38,6 +38,7 @@ export interface M0HudCallbacks {
   onRebuildTower?: (towerId: EntityId) => void;
   onToggleCamp?: () => void;
   onFocusLane?: (lane: LaneId) => void;
+  onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
   onToggleMute: () => void;
   onRestart: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
@@ -951,6 +952,9 @@ const HUD_CSS = `
   left: 50%;
   transform: translateX(-50%);
 }
+.bl-hud-root.has-breach-strip .bl-hud-edge-alert.is-top {
+  top: 88px;
+}
 .bl-hud-edge-sub {
   font-size: 11px;
   font-weight: 600;
@@ -1062,6 +1066,17 @@ export class M0Hud {
   private readonly towerCells: Record<LaneId, Record<TowerTier, TowerCellRefs>>;
   private readonly towerByKey = new Map<string, UnitState>();
   private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
+  private readonly prevLeakingByLane: Record<LaneId, boolean> = { left: false, mid: false, right: false };
+  private readonly lastLeakAlertTickByLane: Record<LaneId, number> = {
+    left: -99999,
+    mid: -99999,
+    right: -99999,
+  };
+  private readonly minimapTowers: UnitState[] = [];
+  private readonly minimapHeroes: UnitState[] = [];
+  private readonly minimapMajorUnits: UnitState[] = [];
+  private readonly minimapAllyCoords: number[] = [];
+  private readonly minimapEnemyCoords: number[] = [];
   private lastTowerSummaryText = '';
   private readonly campBtn: HTMLButtonElement;
   private readonly startWaveBtn: HTMLButtonElement;
@@ -1612,11 +1627,22 @@ export class M0Hud {
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
       this.towerLaneTags[lane].classList.remove('is-leaking');
+      this.lanePills[lane].classList.remove('is-pressure', 'is-critical');
+      this.lastLanePillText[lane] = '';
+      this.prevLeakingByLane[lane] = false;
+      this.lastLeakAlertTickByLane[lane] = -99999;
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const cellRef = this.towerCells[lane][TOWER_TIERS[t]];
         cellRef.towerId = null;
         cellRef.canRebuildNow = false;
-        cellRef.cell.classList.remove('is-leaking');
+        cellRef.cell.classList.remove(
+          'is-ruined',
+          'is-rebuildable',
+          'is-affordable',
+          'is-building',
+          'is-danger',
+          'is-leaking',
+        );
       }
     }
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
@@ -1746,6 +1772,11 @@ export class M0Hud {
     this.cleanupListeners.length = 0;
 
     this.root.remove();
+    this.minimapTowers.length = 0;
+    this.minimapHeroes.length = 0;
+    this.minimapMajorUnits.length = 0;
+    this.minimapAllyCoords.length = 0;
+    this.minimapEnemyCoords.length = 0;
 
     activeHudCount = Math.max(0, activeHudCount - 1);
     if (activeHudCount === 0 && typeof document !== 'undefined') {
@@ -2087,12 +2118,13 @@ export class M0Hud {
       const pill = this.lanePills[lane];
       const active = view.activeLanes.includes(lane);
 
-      // 1. Top-center persistent breach & leak strip (visible whenever any active lane lost a tower)
+      // 1. Top-center persistent breach & leak strip (visible on lost tower OR inner-bypass leak)
       const chipRef = this.breachChips[lane];
-      const showBreachChip = isPlaying && active && status.missingTowers > 0;
+      const showBreachChip = isPlaying && active && (status.missingTowers > 0 || status.isLeaking);
       if (showBreachChip) {
         anyBreachVisible = true;
-        const allRebuilding = status.rebuildingTowers === status.missingTowers;
+        const allRebuilding =
+          status.missingTowers > 0 && status.rebuildingTowers === status.missingTowers;
         const tierKey = status.breachedTier ?? 'outer';
         const stateTag = status.isLeaking
           ? 'leaking'
@@ -2102,10 +2134,15 @@ export class M0Hud {
         let mainText = '';
         let subText = '';
         if (status.isLeaking) {
-          mainText = `⚠ ${LANE_LABELS[lane]}漏兵`;
-          const breachLabel =
-            status.livingTowers === 0 ? '防线全破' : TIER_BREACH_SHORT[tierKey];
-          subText = `${breachLabel} · ${status.leakingEnemyCount}敌突破`;
+          if (status.leakKind === 'bypass') {
+            mainText = `⚠ ${LANE_LABELS[lane]}漏怪`;
+            subText = `突破内城 · ${status.leakingEnemyCount}敌直扑烽火台`;
+          } else {
+            mainText = `⚠ ${LANE_LABELS[lane]}漏兵`;
+            const breachLabel =
+              status.livingTowers === 0 ? '防线全破' : TIER_BREACH_SHORT[tierKey];
+            subText = `${breachLabel} · ${status.leakingEnemyCount}敌突破`;
+          }
         } else if (allRebuilding) {
           mainText = `⚒ ${LANE_LABELS[lane]}缺口施工`;
           subText = `余${status.minRebuildWavesLeft}波 · 仍需协防`;
@@ -2129,7 +2166,7 @@ export class M0Hud {
           chipRef.button.classList.toggle('is-rebuilding', stateTag === 'rebuilding');
           chipRef.mainEl.textContent = mainText;
           chipRef.subEl.textContent = subText;
-          chipRef.button.title = `点击立刻切镜查看${LANE_LABELS[lane]}缺口`;
+          chipRef.button.title = `点击立刻切镜查看${LANE_LABELS[lane]}漏怪/缺口`;
         }
       } else if (chipRef.lastKey !== '') {
         chipRef.lastKey = '';
@@ -2137,10 +2174,25 @@ export class M0Hud {
         chipRef.button.classList.remove('is-visible', 'is-leaking', 'is-rebuilding');
       }
 
+      // 1b. Notify audio cue when a lane starts leaking (or keeps leaking after 6s) during wave
+      if (active && view.phase === 'wave' && status.isLeaking) {
+        const wasLeaking = this.prevLeakingByLane[lane];
+        const ticksSinceAlert = view.tick - this.lastLeakAlertTickByLane[lane];
+        if (!wasLeaking || ticksSinceAlert < 0 || ticksSinceAlert >= 6 * SIM_TICK_RATE) {
+          this.lastLeakAlertTickByLane[lane] = view.tick;
+          this.callbacks.onLaneLeak?.(lane, status);
+        }
+        this.prevLeakingByLane[lane] = true;
+      } else {
+        this.prevLeakingByLane[lane] = false;
+      }
+
       // 2. Top-left minimap 3-lane urgency pills
       if (isMultiLane && active) {
         const tag = status.isLeaking
-          ? '漏兵!'
+          ? status.leakKind === 'bypass'
+            ? '漏怪!'
+            : '漏兵!'
           : status.urgency === 'critical'
             ? '告急!'
             : status.missingTowers > 0
@@ -2174,7 +2226,7 @@ export class M0Hud {
       edgeRef.button.classList.toggle('is-critical', showEdge && status.urgency === 'critical');
       if (showEdge) {
         const title = status.isLeaking
-          ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}漏兵！`
+          ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}${status.leakKind === 'bypass' ? '漏怪！' : '漏兵！'}`
           : status.urgency === 'critical'
             ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}告急！`
             : `${arrowByLane[lane]} ${LANE_LABELS[lane]}承压`;
@@ -2593,11 +2645,16 @@ export class M0Hud {
     }
 
     // Draw units in clear visual priority: batched minions -> boss/beast -> towers -> beacon -> heroes
-    const towers: UnitState[] = [];
-    const heroes: UnitState[] = [];
-    const majorUnits: UnitState[] = [];
-    const allyMinionCoords: number[] = [];
-    const enemyMinionCoords: number[] = [];
+    const towers = this.minimapTowers;
+    const heroes = this.minimapHeroes;
+    const majorUnits = this.minimapMajorUnits;
+    const allyMinionCoords = this.minimapAllyCoords;
+    const enemyMinionCoords = this.minimapEnemyCoords;
+    towers.length = 0;
+    heroes.length = 0;
+    majorUnits.length = 0;
+    allyMinionCoords.length = 0;
+    enemyMinionCoords.length = 0;
     let beacon: UnitState | null = null;
 
     for (let i = 0; i < view.units.length; i++) {

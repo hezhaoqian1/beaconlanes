@@ -13,6 +13,7 @@ export type AudioCueKind =
   | 'tower_destroyed'
   | 'tower_rebuild_started'
   | 'tower_rebuilt'
+  | 'lane_leak'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -57,6 +58,7 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   tower_destroyed: 0.3,
   tower_rebuild_started: 0.25,
   tower_rebuilt: 0.35,
+  lane_leak: 5.5,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -486,6 +488,47 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Triggers a rate-limited tactical alert cue (e.g. enemy leaking past a lane breach)
+   * while honoring mute state, per-kind cooldown, and hard voice caps.
+   */
+  triggerAlertCue(kind: 'lane_leak', tick = 0): boolean {
+    if (this.disposed || this.muted || !this.ctx || !this.masterInput || this.ctx.state !== 'running') {
+      return false;
+    }
+    const now =
+      Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
+        ? this.ctx.currentTime
+        : 0;
+    this.pruneEndedVoices(now);
+
+    const cooldown = CUE_COOLDOWN_SECONDS[kind];
+    const lastTime = this.lastPlayedAt.get(kind);
+    if (lastTime !== undefined && now >= lastTime && now - lastTime < cooldown) {
+      return false;
+    }
+    if (this.activeVoiceEnds.length >= HARD_VOICE_CAP) {
+      return false;
+    }
+
+    const duration = this.synthesizeCue(
+      {
+        kind,
+        gain: 0.9,
+        priority: 88,
+        pitch: 1.0,
+        tick,
+      },
+      now,
+    );
+    if (duration > 0) {
+      this.lastPlayedAt.set(kind, now);
+      this.activeVoiceEnds.push(now + duration);
+      return true;
+    }
+    return false;
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -644,6 +687,8 @@ export class SoundEngine {
           return this.playTowerRebuildStarted(ctx, bus, t0, gain);
         case 'tower_rebuilt':
           return this.playTowerRebuilt(ctx, bus, t0, gain);
+        case 'lane_leak':
+          return this.playLaneLeak(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -1266,6 +1311,43 @@ export class SoundEngine {
       });
     }
     return 0.85;
+  }
+
+  private playLaneLeak(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Urgent yet warm double-pulse bronze watch-bell chime (D5 -> A4) signaling leaking enemies
+    const pulses = [
+      { delay: 0, freq: 587.33, overtone: 880.0, dur: 0.28 },
+      { delay: 0.16, freq: 440.0, overtone: 659.25, dur: 0.38 },
+    ];
+    for (let i = 0; i < pulses.length; i++) {
+      const p = pulses[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + p.delay,
+        duration: p.dur,
+        freqStart: p.freq,
+        freqEnd: p.freq * 0.992,
+        peakGain: 0.2 * gain,
+        attack: 0.008,
+        filterType: 'lowpass',
+        filterFreqStart: 2200,
+        filterFreqEnd: 780,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + p.delay,
+        duration: p.dur * 0.85,
+        freqStart: p.overtone,
+        peakGain: 0.08 * gain,
+        attack: 0.006,
+      });
+    }
+    return 0.58;
   }
 
   private playWaveStart(
