@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230b1024'/%3E%3Cpolygon points='16,3 28,16 16,29 4,16' fill='%234ade80' fill-opacity='0.35' stroke='%23d8a24a' stroke-width='2'/%3E%3C/svg%3E"
+    />
+    <title>烽垣三路 · 风翎实战试玩与技能栏</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #060a17;
+        color: #fff3d1;
+        font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .stage {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 16px 14px;
+        gap: 8px;
+      }
+      .topbar {
+        width: min(1140px, 100%);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 14px;
+        background: rgba(11, 16, 36, 0.94);
+        border: 1px solid rgba(216, 162, 74, 0.42);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .brand strong {
+        color: #f2b84b;
+        letter-spacing: 0.08em;
+      }
+      .brand span {
+        font-size: 12px;
+        color: #9aa7c7;
+      }
+      .metrics {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        font-size: 13px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+      .metrics .gold {
+        color: #f2b84b;
+      }
+      .metrics .beacon {
+        color: #3de09a;
+      }
+      .controls {
+        display: flex;
+        gap: 6px;
+      }
+      .controls button {
+        padding: 4px 10px;
+        background: rgba(19, 28, 56, 0.95);
+        color: #fff3d1;
+        border: 1px solid rgba(216, 162, 74, 0.45);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .controls button:hover {
+        border-color: #f2b84b;
+        color: #fde68a;
+      }
+      .arena-wrap {
+        position: relative;
+        width: min(1140px, 100%);
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #arena {
+        aspect-ratio: 1140 / 560;
+        width: auto;
+        height: auto;
+        max-width: 100%;
+        max-height: min(550px, 100%);
+        border: 1px solid rgba(216, 162, 74, 0.36);
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+        cursor: crosshair;
+      }
+      #combat-banner {
+        position: absolute;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 5px 14px;
+        font-size: 12px;
+        color: #fde68a;
+        background: rgba(11, 16, 36, 0.9);
+        border: 1px solid rgba(216, 162, 74, 0.48);
+        pointer-events: none;
+      }
+      .hint-strip {
+        position: absolute;
+        bottom: 8px;
+        right: 12px;
+        font-size: 11px;
+        color: #9aa7c7;
+        background: rgba(11, 16, 36, 0.84);
+        padding: 3px 9px;
+        border: 1px solid rgba(154, 167, 199, 0.24);
+        pointer-events: none;
+      }
+      #skillbar-mount {
+        width: min(1140px, 100%);
+        display: flex;
+        justify-content: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <header class="topbar">
+        <div class="brand">
+          <strong>烽垣三路 · 风翎真实战斗接入</strong>
+          <span>SimWorld 60Hz 确定性内核 + 烽火与星图技能栏</span>
+        </div>
+        <div class="metrics">
+          <span id="wave-readout">第 1 / 5 波</span>
+          <span id="gold-readout" class="gold">金币 150</span>
+          <span id="beacon-readout" class="beacon">烽火台 2500 / 2500</span>
+        </div>
+        <div class="controls">
+          <button id="btn-lv1" type="button">Lv.1</button>
+          <button id="btn-lv6" type="button">Lv.6 (解锁R)</button>
+          <button id="btn-lv12" type="button">Lv.12 (满阶)</button>
+        </div>
+      </header>
+
+      <main class="arena-wrap">
+        <canvas id="arena"></canvas>
+        <div id="combat-banner">风翎备战中…</div>
+        <div class="hint-strip">WASD 走A移动 · 左键普攻 · Q / F / E / R 施法 · 悬停技能栏预览形状/范围与战术提示</div>
+      </main>
+
+      <footer id="skillbar-mount"></footer>
+    </div>
+    <script type="module" src="/src/ui/windplumeSandbox.ts"></script>
+  </body>
+</html>

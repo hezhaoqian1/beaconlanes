@@ -1,0 +1,917 @@
+import { describe, expect, it } from 'vitest';
+import { getHeroDefinition } from '../../../data/heroes';
+import {
+  SIM_TICK_RATE,
+  type DamageRequest,
+  type EntityId,
+  type ProjectileState,
+  type SimContext,
+  type SimEvent,
+  type SimWorldView,
+  type StatusEffect,
+  type UnitState,
+  type Vec2,
+  type ZoneEffectState,
+} from '../../contracts';
+import {
+  applyShieldAndHpDamage,
+  calculateMitigatedDamage,
+  recomputeUnitShield,
+  tickUnitStatuses,
+} from '../../core/combat';
+import { createRng } from '../../core/rng';
+import {
+  IRONWALL_ACCENT_COLOR,
+  IRONWALL_E_ARMOR_SHRED_RATIOS,
+  IRONWALL_E_ARMOR_SHRED_TICKS,
+  IRONWALL_MAX_ROCK_STACKS,
+  IRONWALL_PASSIVE_DECAY_TICKS,
+  IRONWALL_PASSIVE_DR_PER_STACK,
+  IRONWALL_PASSIVE_SHIELD_BASE,
+  IRONWALL_PASSIVE_SHIELD_HP_RATIO,
+  IRONWALL_PASSIVE_SHIELD_TICKS,
+  IRONWALL_PASSIVE_SHOCKWAVE_BASE,
+  IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO,
+  IRONWALL_PASSIVE_SHOCKWAVE_RADIUS,
+  IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS,
+  IRONWALL_PASSIVE_SLOW_MAGNITUDE,
+  IRONWALL_PASSIVE_SLOW_TICKS,
+  IRONWALL_Q_DASH_DISTANCE,
+  IRONWALL_Q_GATHER_AHEAD,
+  IRONWALL_Q_PULL_MAX_DISTANCE,
+  IRONWALL_Q_PULL_RATIO,
+  IRONWALL_Q_VFX_RADIUS,
+  IRONWALL_Q_VFX_TICKS,
+  IRONWALL_R_DETONATE_RATIO,
+  IRONWALL_R_DETONATE_SLOW_MAGNITUDE,
+  IRONWALL_R_DETONATE_SLOW_TICKS,
+  IRONWALL_R_DETONATE_VFX_TICKS,
+  IRONWALL_R_INITIAL_RATIO,
+  IRONWALL_R_PERIODIC_RATIO,
+  IRONWALL_SIGNATURE_COLOR,
+  IRONWALL_W_DAMAGE_REDUCTION,
+  IRONWALL_W_TOWER_SHIELD_RATIO,
+  createHeroSystem,
+  getXpToNextLevel,
+  syncHeroUnitStats,
+} from '../index';
+
+interface MockWorldHarness {
+  ctx: SimContext;
+  units: UnitState[];
+  projectiles: ProjectileState[];
+  zones: ZoneEffectState[];
+  events: SimEvent[];
+  damageRequests: DamageRequest[];
+  advanceTick: (ticks?: number) => void;
+}
+
+interface MockHarnessOptions {
+  omitDisplaceUnit?: boolean;
+  onDamageApplied?: (req: DamageRequest, target: UnitState, totalDealt: number) => void;
+}
+
+function makeIronwallHero(id: EntityId, pos: Vec2, level = 1): UnitState {
+  const def = getHeroDefinition('ironwall');
+  const hero: UnitState = {
+    id,
+    kind: 'hero',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: def.baseStats.radius,
+    hp: def.baseStats.maxHp,
+    maxHp: def.baseStats.maxHp,
+    shield: 0,
+    mana: def.baseStats.maxMana,
+    maxMana: def.baseStats.maxMana,
+    attackDamage: def.baseStats.attackDamage,
+    abilityPower: 0,
+    armor: def.baseStats.armor,
+    magicResist: def.baseStats.magicResist,
+    attackSpeed: def.baseStats.attackSpeed,
+    attackRange: def.baseStats.attackRange,
+    moveSpeed: def.baseStats.moveSpeed,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: IRONWALL_SIGNATURE_COLOR,
+    name: def.name,
+    heroId: 'ironwall',
+    silhouette: 'shield',
+    isPlayer: true,
+    level,
+    xp: 0,
+    xpToNext: getXpToNextLevel(level),
+    skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+    skillRanks: { Q: 1, W: 1, E: 0, R: 0 },
+    items: [],
+  };
+  syncHeroUnitStats(hero);
+  hero.hp = hero.maxHp;
+  hero.mana = hero.maxMana;
+  return hero;
+}
+
+function makeEnemy(
+  id: EntityId,
+  pos: Vec2,
+  overrides: Partial<UnitState> = {},
+): UnitState {
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 16,
+    hp: 1000,
+    maxHp: 1000,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 25,
+    abilityPower: 0,
+    armor: 30,
+    magicResist: 15,
+    attackSpeed: 1,
+    attackRange: 60,
+    moveSpeed: 110,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x5b3a82,
+    name: '夜潮步卒',
+    minionArchetype: 'melee',
+    bountyGold: 20,
+    bountyXp: 50,
+    ...overrides,
+  };
+}
+
+function makeAllyTower(
+  id: EntityId,
+  pos: Vec2,
+  overrides: Partial<UnitState> = {},
+): UnitState {
+  return {
+    id,
+    kind: 'tower',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: 28,
+    hp: 1800,
+    maxHp: 1800,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 90,
+    abilityPower: 0,
+    armor: 25,
+    magicResist: 25,
+    attackSpeed: 0.9,
+    attackRange: 300,
+    moveSpeed: 0,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0xf7b731,
+    name: '中路外塔',
+    towerTier: 'outer',
+    towerLevel: 1,
+    ...overrides,
+  };
+}
+
+function createMockHarness(
+  initialUnits: UnitState[],
+  options: MockHarnessOptions = {},
+): MockWorldHarness {
+  let tick = 0;
+  let nextId = 1000;
+  const units = initialUnits;
+  const projectiles: ProjectileState[] = [];
+  const zones: ZoneEffectState[] = [];
+  const events: SimEvent[] = [];
+  const damageRequests: DamageRequest[] = [];
+  const economy = {
+    gold: 1500,
+    totalEarned: 1500,
+    lastWaveInterest: 0,
+    kills: 0,
+    lastHits: 0,
+  };
+
+  const world: SimWorldView = {
+    seed: 42,
+    get tick() {
+      return tick;
+    },
+    phase: 'wave',
+    wave: 1,
+    maxWaves: 20,
+    phaseRemainingTicks: 3600,
+    mapWidth: 1200,
+    mapHeight: 1600,
+    activeLanes: ['left', 'mid', 'right'],
+    laneWaypoints: { left: [], mid: [], right: [] },
+    beaconId: 999,
+    playerHeroId: units[0]?.id ?? 1,
+    units,
+    projectiles,
+    zones,
+    economy,
+  };
+
+  const rng = createRng(42);
+
+  const ctx: SimContext = {
+    world,
+    rng,
+    applyDamage(req: DamageRequest): number {
+      damageRequests.push(req);
+      const target = units.find((u) => u.id === req.targetId);
+      if (!target || !target.alive || target.hp <= 0) return 0;
+      const mitigated = calculateMitigatedDamage(
+        req.amount,
+        req.damageType,
+        target,
+        req.armorPen ?? 0,
+        req.magicPen ?? 0,
+      );
+      if (mitigated <= 0) return 0;
+      const { hpDamage, shieldAbsorbed } = applyShieldAndHpDamage(target, mitigated);
+      const totalDealt = hpDamage + shieldAbsorbed;
+      options.onDamageApplied?.(req, target, totalDealt);
+      if (target.hp <= 0) {
+        target.alive = false;
+        target.statuses = [];
+        target.shield = 0;
+      }
+      return totalDealt;
+    },
+    applyHeal(_sourceId, targetId, amount) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return 0;
+      const before = target.hp;
+      target.hp = Math.min(target.maxHp, target.hp + amount);
+      return target.hp - before;
+    },
+    applyStatus(targetId, effect: Omit<StatusEffect, 'id'>) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return;
+      target.statuses.push({ ...effect, id: `st_${nextId++}` });
+      if (effect.kind === 'shield') {
+        recomputeUnitShield(target);
+      }
+    },
+    ...(options.omitDisplaceUnit
+      ? {}
+      : {
+          displaceUnit(unitId: EntityId, delta: Vec2) {
+            const unit = units.find((u) => u.id === unitId);
+            if (!unit || !unit.alive || unit.kind === 'tower' || unit.kind === 'beacon') {
+              return;
+            }
+            const minX = Math.min(unit.radius, world.mapWidth / 2);
+            const maxX = Math.max(minX, world.mapWidth - unit.radius);
+            const minY = Math.min(unit.radius, world.mapHeight / 2);
+            const maxY = Math.max(minY, world.mapHeight - unit.radius);
+            unit.pos = {
+              x: Math.min(maxX, Math.max(minX, unit.pos.x + delta.x)),
+              y: Math.min(maxY, Math.max(minY, unit.pos.y + delta.y)),
+            };
+          },
+        }),
+    spawnProjectile(spec) {
+      const id = nextId++;
+      projectiles.push({ ...spec, id });
+      return id;
+    },
+    spawnZone(spec) {
+      const id = nextId++;
+      zones.push({ ...spec, id });
+      return id;
+    },
+    emitEvent(ev) {
+      events.push(ev);
+    },
+    getUnit(id) {
+      return units.find((u) => u.id === id);
+    },
+    getUnitsInRadius(pos, radius, team) {
+      return units.filter(
+        (u) =>
+          u.alive &&
+          (team === undefined || u.team === team) &&
+          Math.hypot(u.pos.x - pos.x, u.pos.y - pos.y) <= radius,
+      );
+    },
+    addGold(delta, reason) {
+      economy.gold += delta;
+      if (delta > 0) economy.totalEarned += delta;
+      events.push({ type: 'gold_change', tick, delta, total: economy.gold, reason });
+    },
+  };
+
+  return {
+    ctx,
+    units,
+    projectiles,
+    zones,
+    events,
+    damageRequests,
+    advanceTick(ticks = 1) {
+      for (let i = 0; i < ticks; i += 1) {
+        tick += 1;
+        for (const u of units) {
+          if (!u.alive) continue;
+          if (u.skillCooldownTicks) {
+            for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+              if (u.skillCooldownTicks[slot] > 0) {
+                u.skillCooldownTicks[slot] -= 1;
+              }
+            }
+          }
+          if (u.statuses.length > 0) {
+            tickUnitStatuses(u);
+          }
+        }
+      }
+    },
+  };
+}
+
+describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks behavior', () => {
+  it('enforces level unlocks, mana/NaN/cooldown checks, root blocking Q, and reset()', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 1);
+    const enemy = makeEnemy(2, { x: 600, y: 1050 });
+    const harness = createMockHarness([hero, enemy]);
+    const sys = createHeroSystem();
+
+    // Level 1: E and R locked
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'E')).toBe(false);
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R')).toBe(false);
+
+    // Insufficient / NaN mana blocks cast cleanly
+    hero.mana = 10;
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', enemy.pos)).toBe(false);
+    hero.mana = Number.NaN;
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(false);
+    hero.mana = hero.maxMana;
+
+    // Root blocks Q without spending mana or cooldown, while W remains castable
+    hero.statuses.push({
+      id: 'root_1',
+      kind: 'root',
+      sourceId: enemy.id,
+      remainingTicks: 60,
+      magnitude: 1,
+    });
+    const manaBefore = hero.mana;
+    const posBefore = { ...hero.pos };
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', enemy.pos)).toBe(false);
+    expect(hero.mana).toBe(manaBefore);
+    expect(hero.skillCooldownTicks?.Q).toBe(0);
+    expect(hero.pos).toEqual(posBefore);
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    hero.statuses = [];
+    hero.skillCooldownTicks!.W = 0;
+
+    // Advance levels through milestones 2, 4, 6, 9, 12
+    const gainTo = (targetLevel: number) => {
+      let total = 0;
+      for (let lv = hero.level ?? 1; lv < targetLevel; lv += 1) {
+        total += getXpToNextLevel(lv);
+      }
+      return sys.grantXp(hero, total, harness.ctx);
+    };
+
+    expect(gainTo(2).newLevel).toBe(2);
+    expect(hero.skillRanks).toEqual({ Q: 1, W: 1, E: 1, R: 0 });
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'E')).toBe(true);
+
+    expect(gainTo(6).newLevel).toBe(6);
+    expect(hero.skillRanks).toEqual({ Q: 2, W: 2, E: 1, R: 1 });
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R')).toBe(true);
+    expect(sys.getIronwallSnapshot(hero.id).activeSealRings).toBe(1);
+
+    // reset() clears Ironwall state cleanly
+    sys.reset();
+    expect(sys.getIronwallSnapshot(hero.id)).toEqual({
+      rockStacks: 0,
+      maxRockStacks: IRONWALL_MAX_ROCK_STACKS,
+      rockDecayRemainingSeconds: 0,
+      passiveDrPercent: 0,
+      wFortifyRemainingSeconds: 0,
+      towerShieldShareActive: false,
+      lastSharedTowerId: null,
+      lastQHitCount: 0,
+      lastQRefunded: false,
+      lastTauntCount: 0,
+      activeSealRings: 0,
+      shockwaveFlashRemainingSeconds: 0,
+    });
+  });
+
+  it('passive refreshes single DR status in-place (1~9 stacks), preserves W 25% DR, fires 10-stack shockwave + shield without re-entrancy, and decays after 5s', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 4);
+    const nearSurvivor = makeEnemy(2, { x: 600, y: 1080 }, { hp: 1200, maxHp: 1200, armor: 0 });
+    const nearFragile = makeEnemy(3, { x: 660, y: 1200 }, { hp: 20, maxHp: 100, armor: 0 });
+    const outOfRange = makeEnemy(4, { x: 600, y: 980 }, { hp: 1000, maxHp: 1000, armor: 0 }); // dist 220 > 190
+    const sys = createHeroSystem();
+    let reflectedCount = 0;
+
+    const harness = createMockHarness([hero, nearSurvivor, nearFragile, outOfRange], {
+      onDamageApplied(req) {
+        // Simulate hostile thorns reflect during shockwave to verify zero re-entrancy
+        if (req.sourceId === hero.id && req.targetId === nearSurvivor.id) {
+          reflectedCount += 1;
+          sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 15, 'physical');
+        }
+      },
+    });
+
+    // Activate W first (25% DR) so we verify passive never overwrites or removes W's DR
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    const wDrStatus = hero.statuses.find((s) => s.kind === 'damage_reduction');
+    expect(wDrStatus?.magnitude).toBeCloseTo(IRONWALL_W_DAMAGE_REDUCTION, 6);
+
+    // Self-damage, zero damage, and lethal 0-HP hit must be ignored
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, hero, 50, 'physical');
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 0, 'physical');
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, Number.NaN, 'physical');
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(0);
+
+    const savedHp = hero.hp;
+    hero.hp = 0;
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 50, 'physical');
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(0);
+    hero.hp = savedHp;
+
+    // Hits 1..9: single passive DR status updated in-place; W DR untouched
+    let passiveDrId: string | undefined;
+    for (let hit = 1; hit <= 9; hit += 1) {
+      sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 20, 'physical');
+      const snap = sys.getIronwallSnapshot(hero.id);
+      expect(snap.rockStacks).toBe(hit);
+      expect(snap.passiveDrPercent).toBe(hit * 2);
+      expect(snap.rockDecayRemainingSeconds).toBeCloseTo(5.0, 2);
+
+      const drStatuses = hero.statuses.filter((s) => s.kind === 'damage_reduction');
+      expect(drStatuses).toHaveLength(2);
+      const passiveDr = drStatuses.find((s) => s.id !== wDrStatus!.id);
+      expect(passiveDr).toBeDefined();
+      if (hit === 1) {
+        passiveDrId = passiveDr!.id;
+      } else {
+        expect(passiveDr!.id).toBe(passiveDrId);
+      }
+      expect(passiveDr!.magnitude).toBeCloseTo(hit * IRONWALL_PASSIVE_DR_PER_STACK, 6);
+      expect(wDrStatus!.magnitude).toBeCloseTo(IRONWALL_W_DAMAGE_REDUCTION, 6);
+    }
+
+    // 10th hit: clears stacks & passive DR FIRST, emits shockwave + slow + visual zone + 4s shield, preserves W DR, blocks thorns re-entry
+    const shieldBefore = hero.shield;
+    const expectedShockDmg =
+      IRONWALL_PASSIVE_SHOCKWAVE_BASE + hero.maxHp * IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO;
+    const expectedPassiveShield =
+      IRONWALL_PASSIVE_SHIELD_BASE + hero.maxHp * IRONWALL_PASSIVE_SHIELD_HP_RATIO;
+
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 20, 'physical');
+    expect(reflectedCount).toBe(1);
+
+    const snapAfter = sys.getIronwallSnapshot(hero.id);
+    expect(snapAfter.rockStacks).toBe(0);
+    expect(snapAfter.passiveDrPercent).toBe(0);
+    expect(snapAfter.rockDecayRemainingSeconds).toBe(0);
+    expect(snapAfter.shockwaveFlashRemainingSeconds).toBeCloseTo(
+      IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS / SIM_TICK_RATE,
+      2,
+    );
+
+    // Passive DR removed, W 25% DR intact
+    const drStatusesAfter = hero.statuses.filter((s) => s.kind === 'damage_reduction');
+    expect(drStatusesAfter).toHaveLength(1);
+    expect(drStatusesAfter[0]?.id).toBe(wDrStatus!.id);
+
+    // Shockwave damaged nearSurvivor & killed nearFragile, ignored outOfRange
+    const survivorReq = harness.damageRequests.find((r) => r.targetId === nearSurvivor.id);
+    expect(survivorReq?.amount).toBeCloseTo(expectedShockDmg, 5);
+    expect(survivorReq?.damageType).toBe('physical');
+    expect(nearSurvivor.statuses.some(
+      (s) =>
+        s.kind === 'slow' &&
+        Math.abs(s.magnitude - IRONWALL_PASSIVE_SLOW_MAGNITUDE) < 1e-6 &&
+        s.remainingTicks === IRONWALL_PASSIVE_SLOW_TICKS,
+    )).toBe(true);
+    expect(nearFragile.alive).toBe(false);
+    expect(nearFragile.statuses).toHaveLength(0);
+    expect(harness.damageRequests.some((r) => r.targetId === outOfRange.id)).toBe(false);
+
+    // Visual zone check
+    const shockZone = harness.zones.find((z) => z.label === '磐岩承压');
+    expect(shockZone).toBeDefined();
+    expect(shockZone?.radius).toBe(IRONWALL_PASSIVE_SHOCKWAVE_RADIUS);
+    expect(shockZone?.remainingTicks).toBe(IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS);
+    expect(shockZone?.color).toBe(IRONWALL_SIGNATURE_COLOR);
+    expect(shockZone?.dps).toBeUndefined();
+    expect(shockZone?.detonateDamage).toBeUndefined();
+
+    // 4s shield granted on top of W shield
+    expect(hero.shield).toBeCloseTo(shieldBefore + expectedPassiveShield, 5);
+    expect(
+      hero.statuses.some(
+        (s) =>
+          s.kind === 'shield' &&
+          s.remainingTicks === IRONWALL_PASSIVE_SHIELD_TICKS &&
+          Math.abs(s.magnitude - expectedPassiveShield) < 1e-5,
+      ),
+    ).toBe(true);
+
+    // Build 3 stacks then wait 5s (300 ticks) -> stacks and passive DR clear cleanly
+    for (let i = 0; i < 3; i += 1) {
+      sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 20, 'physical');
+    }
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(3);
+
+    for (let t = 0; t < IRONWALL_PASSIVE_DECAY_TICKS; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, hero);
+    }
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(0);
+    expect(sys.getIronwallSnapshot(hero.id).passiveDrPercent).toBe(0);
+    expect(hero.statuses.filter((s) => s.kind === 'damage_reduction')).toHaveLength(0);
+    expect(sys.getIronwallSnapshot(hero.id).shockwaveFlashRemainingSeconds).toBe(0);
+  });
+
+  it('Q dashes 260px (including displaceUnit fallback), hits capsule + endpoint, pulls surviving non-structures, and refunds 35% CD on >=3 hits', () => {
+    // 1) Test fallback when ctx.displaceUnit is undefined AND <3 hits (no refund)
+    const heroFallback = makeIronwallHero(1, { x: 600, y: 1200 }, 1);
+    const pathEnemy = makeEnemy(2, { x: 640, y: 1080 }, { armor: 0 }); // perp=40 <= 55+16
+    const endEnemy = makeEnemy(3, { x: 685, y: 940 }, { armor: 0 }); // dist to end (600,940) = 85 <= 95
+    const enemyTower = makeEnemy(4, { x: 600, y: 950 }, { kind: 'tower', hp: 2000, maxHp: 2000 });
+    const harnessNoDisplace = createMockHarness([heroFallback, pathEnemy, endEnemy], {
+      omitDisplaceUnit: true,
+    });
+    const sys1 = createHeroSystem();
+
+    const startPos = { ...heroFallback.pos };
+    expect(
+      sys1.hooks.onHeroSkillCast?.(harnessNoDisplace.ctx, heroFallback, 'Q', { x: 600, y: 800 }),
+    ).toBe(true);
+
+    expect(heroFallback.pos.y).toBeCloseTo(startPos.y - IRONWALL_Q_DASH_DISTANCE, 4);
+    const castEv = harnessNoDisplace.events.find((e) => e.type === 'skill_cast' && e.slot === 'Q');
+    expect(castEv?.type === 'skill_cast' && castEv.pos).toEqual(startPos);
+    expect(castEv?.type === 'skill_cast' && castEv.targetPos).toEqual(heroFallback.pos);
+
+    const expectedQ1Dmg = 75 + 0.55 * heroFallback.attackDamage + 0.05 * heroFallback.maxHp;
+    expect(
+      harnessNoDisplace.damageRequests.find((r) => r.targetId === pathEnemy.id)?.amount,
+    ).toBeCloseTo(expectedQ1Dmg, 5);
+    expect(
+      harnessNoDisplace.damageRequests.find((r) => r.targetId === endEnemy.id)?.amount,
+    ).toBeCloseTo(expectedQ1Dmg, 5);
+
+    // Pull verified toward endPos + dir * 32 = (600, 908) by 65% capped at 110px
+    const gatherPoint = { x: 600, y: 940 - IRONWALL_Q_GATHER_AHEAD };
+    const distPathToGather = Math.hypot(640 - gatherPoint.x, 1080 - gatherPoint.y);
+    const expectedPullPath = Math.min(
+      IRONWALL_Q_PULL_MAX_DISTANCE,
+      distPathToGather * IRONWALL_Q_PULL_RATIO,
+    );
+    expect(
+      Math.hypot(pathEnemy.pos.x - 640, pathEnemy.pos.y - 1080),
+    ).toBeCloseTo(expectedPullPath, 4);
+
+    // 2 hits -> no refund (Lv1 CD = 9s = 540 ticks)
+    expect(heroFallback.skillCooldownTicks?.Q).toBe(9 * SIM_TICK_RATE);
+    expect(sys1.getIronwallSnapshot(heroFallback.id).lastQHitCount).toBe(2);
+    expect(sys1.getIronwallSnapshot(heroFallback.id).lastQRefunded).toBe(false);
+
+    const slamZone = harnessNoDisplace.zones.find((z) => z.label === '裂垣震步');
+    expect(slamZone?.radius).toBe(IRONWALL_Q_VFX_RADIUS);
+    expect(slamZone?.remainingTicks).toBe(IRONWALL_Q_VFX_TICKS);
+    expect(slamZone?.color).toBe(IRONWALL_SIGNATURE_COLOR);
+
+    // 2) Test >=3 hits at Lv9 (CD 7s = 420 ticks -> refunded to round(420 * 0.65) = 273 ticks),
+    // killed enemy & tower are NOT displaced
+    const heroLv9 = makeIronwallHero(10, { x: 600, y: 1200 }, 9);
+    const e1 = makeEnemy(11, { x: 620, y: 1100 }, { armor: 0 });
+    const e2 = makeEnemy(12, { x: 580, y: 1000 }, { hp: 20, maxHp: 100, armor: 0 });
+    const towerPosBefore = { ...enemyTower.pos };
+    const e2PosBefore = { ...e2.pos };
+    const harness3 = createMockHarness([heroLv9, e1, e2, enemyTower]);
+    const sys2 = createHeroSystem();
+
+    expect(
+      sys2.hooks.onHeroSkillCast?.(harness3.ctx, heroLv9, 'Q', { x: 600, y: 700 }),
+    ).toBe(true);
+    expect(sys2.getIronwallSnapshot(heroLv9.id).lastQHitCount).toBe(3);
+    expect(sys2.getIronwallSnapshot(heroLv9.id).lastQRefunded).toBe(true);
+    expect(heroLv9.skillCooldownTicks?.Q).toBe(Math.round(7 * SIM_TICK_RATE * 0.65));
+
+    // Tower & killed e2 must NOT move
+    expect(enemyTower.pos).toEqual(towerPosBefore);
+    expect(e2.alive).toBe(false);
+    expect(e2.pos).toEqual(e2PosBefore);
+  });
+
+  it('W grants self shield + non-stacking 25% DR, shares 50% shield with nearest living ally tower (smallest id tie-break), and clears share flag when no tower in range', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 9); // Rank 3: base 280 + 14% maxHp
+    const deadTower = makeAllyTower(2, { x: 600, y: 1150 }, { alive: false, hp: 0 });
+    const towerHighId = makeAllyTower(20, { x: 600, y: 1020 }); // dist 180
+    const towerLowId = makeAllyTower(10, { x: 600, y: 1380 }); // dist 180 (tie -> pick id 10)
+    const farTower = makeAllyTower(5, { x: 600, y: 900 }); // dist 300 > 260
+    const harness = createMockHarness([hero, deadTower, towerHighId, towerLowId, farTower]);
+    const sys = createHeroSystem();
+
+    const expectedShield = 280 + 0.14 * hero.maxHp;
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+
+    expect(hero.shield).toBeCloseTo(expectedShield, 5);
+    expect(towerLowId.shield).toBeCloseTo(expectedShield * IRONWALL_W_TOWER_SHIELD_RATIO, 5);
+    expect(towerHighId.shield).toBe(0);
+    expect(deadTower.shield).toBe(0);
+    expect(farTower.shield).toBe(0);
+
+    const snap = sys.getIronwallSnapshot(hero.id);
+    expect(snap.towerShieldShareActive).toBe(true);
+    expect(snap.lastSharedTowerId).toBe(towerLowId.id);
+    expect(snap.wFortifyRemainingSeconds).toBeCloseTo(3.5, 2);
+
+    // Re-casting W refreshes W's 25% DR in-place (never stacks two 25% DR entries)
+    hero.skillCooldownTicks!.W = 0;
+    hero.mana = hero.maxMana;
+    hero.pos = { x: 100, y: 100 }; // Far from all towers
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    const drStatuses = hero.statuses.filter((s) => s.kind === 'damage_reduction');
+    expect(drStatuses).toHaveLength(1);
+    expect(drStatuses[0]?.magnitude).toBeCloseTo(IRONWALL_W_DAMAGE_REDUCTION, 6);
+    expect(sys.getIronwallSnapshot(hero.id).towerShieldShareActive).toBe(false);
+    expect(sys.getIronwallSnapshot(hero.id).lastSharedTowerId).toBeNull();
+  });
+
+  it('E deals physical AoE, taunts surviving enemies (2.0s / 2.8s), and refreshes flat armor_shred (18% / 28%) in-place per sourceId without stacking', () => {
+    // Rank 1 (Lv2): 2.0s taunt, 18% armor shred
+    const heroLv2 = makeIronwallHero(1, { x: 600, y: 1200 }, 2);
+    const survivor = makeEnemy(2, { x: 600, y: 1080 }, { armor: 50, hp: 1000, maxHp: 1000 });
+    const fragile = makeEnemy(3, { x: 650, y: 1200 }, { armor: 0, hp: 20, maxHp: 100 });
+    const farEnemy = makeEnemy(4, { x: 600, y: 950 }, { armor: 50 }); // dist 250 > 220
+    // Pre-existing armor_shred from ANOTHER source must stay separate
+    survivor.statuses.push({
+      id: 'other_shred',
+      kind: 'armor_shred',
+      sourceId: 999,
+      remainingTicks: 120,
+      magnitude: 5,
+    });
+
+    const harness = createMockHarness([heroLv2, survivor, fragile, farEnemy]);
+    const sys = createHeroSystem();
+
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, heroLv2, 'E')).toBe(true);
+    expect(sys.getIronwallSnapshot(heroLv2.id).lastTauntCount).toBe(1);
+
+    const expectedE1Dmg = 65 + 0.04 * heroLv2.maxHp;
+    expect(harness.damageRequests.find((r) => r.targetId === survivor.id)?.amount).toBeCloseTo(
+      expectedE1Dmg,
+      5,
+    );
+    expect(harness.damageRequests.some((r) => r.targetId === farEnemy.id)).toBe(false);
+    expect(fragile.alive).toBe(false);
+    expect(fragile.statuses).toHaveLength(0);
+
+    const tauntStatus = survivor.statuses.find((s) => s.kind === 'taunt');
+    expect(tauntStatus?.sourceId).toBe(heroLv2.id);
+    expect(tauntStatus?.remainingTicks).toBe(2 * SIM_TICK_RATE);
+
+    const ownShreds1 = survivor.statuses.filter(
+      (s) => s.kind === 'armor_shred' && s.sourceId === heroLv2.id,
+    );
+    expect(ownShreds1).toHaveLength(1);
+    expect(ownShreds1[0]?.magnitude).toBeCloseTo(50 * IRONWALL_E_ARMOR_SHRED_RATIOS[0]!, 5);
+    expect(ownShreds1[0]?.remainingTicks).toBe(IRONWALL_E_ARMOR_SHRED_TICKS);
+
+    // Level up to Lv9 (Rank 2: 2.8s taunt, 28% armor shred) and re-cast E -> refreshes same armor_shred in-place!
+    let xpTo9 = 0;
+    for (let lv = 2; lv < 9; lv += 1) {
+      xpTo9 += getXpToNextLevel(lv);
+    }
+    sys.grantXp(heroLv2, xpTo9, harness.ctx);
+    heroLv2.skillCooldownTicks!.E = 0;
+    heroLv2.mana = heroLv2.maxMana;
+    harness.advanceTick(60);
+
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, heroLv2, 'E')).toBe(true);
+    const ownShreds2 = survivor.statuses.filter(
+      (s) => s.kind === 'armor_shred' && s.sourceId === heroLv2.id,
+    );
+    expect(ownShreds2).toHaveLength(1);
+    expect(ownShreds2[0]?.magnitude).toBeCloseTo(50 * IRONWALL_E_ARMOR_SHRED_RATIOS[1]!, 5);
+    expect(ownShreds2[0]?.remainingTicks).toBe(IRONWALL_E_ARMOR_SHRED_TICKS);
+    expect(survivor.statuses.some((s) => s.id === 'other_shred')).toBe(true);
+    expect(
+      survivor.statuses.some((s) => s.kind === 'taunt' && s.remainingTicks === Math.round(2.8 * SIM_TICK_RATE)),
+    ).toBe(true);
+  });
+
+  it('R deals 40% initial + root + pure visual zone + 60% periodic tremors; Lv12 adds 50% detonation + 35% slow + gold ring and finishes even after Ironwall dies', () => {
+    // 1) Rank 1 (Lv6): 180 ticks, 40% initial + 6x10% periodic = 100% totalDmg, NO detonation
+    const heroLv6 = makeIronwallHero(1, { x: 600, y: 1200 }, 6);
+    const bossLv6 = makeEnemy(2, { x: 600, y: 1020 }, { kind: 'boss', armor: 0, hp: 5000, maxHp: 5000 });
+    const harnessLv6 = createMockHarness([heroLv6, bossLv6]);
+    const sysLv6 = createHeroSystem();
+
+    const expectedTotalLv6 = 180 + 0.6 * heroLv6.attackDamage + 0.1 * heroLv6.maxHp;
+    expect(sysLv6.hooks.onHeroSkillCast?.(harnessLv6.ctx, heroLv6, 'R')).toBe(true);
+
+    const visualZoneLv6 = harnessLv6.zones.find((z) => z.label === '千钧封岳');
+    expect(visualZoneLv6).toBeDefined();
+    expect(visualZoneLv6?.color).toBe(IRONWALL_SIGNATURE_COLOR);
+    expect(visualZoneLv6?.dps).toBeUndefined();
+    expect(visualZoneLv6?.detonateDamage).toBeUndefined();
+    expect(visualZoneLv6?.slowMagnitude).toBeUndefined();
+    expect(bossLv6.statuses.some((s) => s.kind === 'root' && s.remainingTicks === 180)).toBe(true);
+
+    // Run full 180 ticks
+    for (let t = 0; t < 180; t += 1) {
+      harnessLv6.advanceTick(1);
+      sysLv6.hooks.onHeroTick?.(harnessLv6.ctx, heroLv6);
+    }
+
+    expect(sysLv6.getIronwallSnapshot(heroLv6.id).activeSealRings).toBe(0);
+    const lv6Reqs = harnessLv6.damageRequests.filter((r) => r.targetId === bossLv6.id);
+    // 1 initial + 6 periodic pulses = 7 damage requests
+    expect(lv6Reqs).toHaveLength(7);
+    expect(lv6Reqs[0]?.amount).toBeCloseTo(expectedTotalLv6 * IRONWALL_R_INITIAL_RATIO, 5);
+    const lv6Sum = lv6Reqs.reduce((acc, r) => acc + r.amount, 0);
+    expect(lv6Sum).toBeCloseTo(expectedTotalLv6 * (IRONWALL_R_INITIAL_RATIO + IRONWALL_R_PERIODIC_RATIO), 4);
+    expect(harnessLv6.zones.some((z) => z.label === '千钧引爆')).toBe(false);
+
+    // 2) Rank 2 (Lv12): 228 ticks, 40% initial + 7 periodic pulses (60%) + 50% detonation + 35% slow + gold visual ring,
+    // persisting even when Ironwall dies mid-duration!
+    const heroLv12 = makeIronwallHero(10, { x: 600, y: 1200 }, 12);
+    const bossLv12 = makeEnemy(11, { x: 600, y: 1020 }, { kind: 'boss', armor: 0, hp: 8000, maxHp: 8000 });
+    const harnessLv12 = createMockHarness([heroLv12, bossLv12]);
+    const sysLv12 = createHeroSystem();
+
+    // Build passive stacks & W DR before death so we verify death clears personal buffs while ring persists
+    sysLv12.hooks.onHeroSkillCast?.(harnessLv12.ctx, heroLv12, 'W');
+    sysLv12.hooks.onHeroDamageTaken?.(harnessLv12.ctx, heroLv12, bossLv12, 30, 'physical');
+    expect(sysLv12.getIronwallSnapshot(heroLv12.id).rockStacks).toBe(1);
+
+    const expectedTotalLv12 = 310 + 0.6 * heroLv12.attackDamage + 0.1 * heroLv12.maxHp;
+    expect(sysLv12.hooks.onHeroSkillCast?.(harnessLv12.ctx, heroLv12, 'R')).toBe(true);
+    expect(sysLv12.getIronwallSnapshot(heroLv12.id).activeSealRings).toBe(1);
+    expect(bossLv12.statuses.some((s) => s.kind === 'root' && s.remainingTicks === 228)).toBe(true);
+
+    // Tick 10 frames then kill Ironwall
+    for (let t = 0; t < 10; t += 1) {
+      harnessLv12.advanceTick(1);
+      sysLv12.hooks.onHeroTick?.(harnessLv12.ctx, heroLv12);
+    }
+    heroLv12.alive = false;
+    heroLv12.hp = 0;
+
+    // Tick remaining 218 frames while dead
+    for (let t = 0; t < 218; t += 1) {
+      harnessLv12.advanceTick(1);
+      sysLv12.hooks.onHeroTick?.(harnessLv12.ctx, heroLv12);
+      if (t === 0) {
+        // Personal passive & W fortify cleared immediately on death while R ring stays active
+        expect(sysLv12.getIronwallSnapshot(heroLv12.id).rockStacks).toBe(0);
+        expect(sysLv12.getIronwallSnapshot(heroLv12.id).wFortifyRemainingSeconds).toBe(0);
+        expect(heroLv12.statuses.filter((s) => s.kind === 'damage_reduction')).toHaveLength(0);
+        expect(sysLv12.getIronwallSnapshot(heroLv12.id).activeSealRings).toBe(1);
+      }
+    }
+
+    expect(sysLv12.getIronwallSnapshot(heroLv12.id).activeSealRings).toBe(0);
+
+    // 1 initial (40%) + 7 periodic pulses (60%) + 1 detonation (50%) = 9 damage requests = 150% totalDmg
+    const lv12Reqs = harnessLv12.damageRequests.filter((r) => r.targetId === bossLv12.id);
+    expect(lv12Reqs).toHaveLength(9);
+    expect(lv12Reqs[0]?.amount).toBeCloseTo(expectedTotalLv12 * IRONWALL_R_INITIAL_RATIO, 5);
+    expect(lv12Reqs[8]?.amount).toBeCloseTo(expectedTotalLv12 * IRONWALL_R_DETONATE_RATIO, 5);
+    const lv12Sum = lv12Reqs.reduce((acc, r) => acc + r.amount, 0);
+    expect(lv12Sum).toBeCloseTo(
+      expectedTotalLv12 * (IRONWALL_R_INITIAL_RATIO + IRONWALL_R_PERIODIC_RATIO + IRONWALL_R_DETONATE_RATIO),
+      4,
+    );
+
+    // Detonation applied 35% slow for 90 ticks + 22-tick gold visual zone
+    expect(
+      bossLv12.statuses.some(
+        (s) =>
+          s.kind === 'slow' &&
+          Math.abs(s.magnitude - IRONWALL_R_DETONATE_SLOW_MAGNITUDE) < 1e-6 &&
+          s.remainingTicks === IRONWALL_R_DETONATE_SLOW_TICKS,
+      ),
+    ).toBe(true);
+    const detonateZone = harnessLv12.zones.find((z) => z.label === '千钧引爆');
+    expect(detonateZone).toBeDefined();
+    expect(detonateZone?.color).toBe(IRONWALL_ACCENT_COLOR);
+    expect(detonateZone?.remainingTicks).toBe(IRONWALL_R_DETONATE_VFX_TICKS);
+  });
+
+  it('handles edge cases: tower shield depletion, item CDR/armorPen/HP scaling, and displaceUnit-omitted map clamping for Ironwall Q and Windplume W', () => {
+    // 1) Tower shield depletion flips towerShieldShareActive -> false before 210 ticks
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 1);
+    const tower = makeAllyTower(2, { x: 600, y: 1120 }, { armor: 0 });
+    const attacker = makeEnemy(3, { x: 600, y: 1080 });
+    const harness = createMockHarness([hero, tower, attacker]);
+    const sys = createHeroSystem();
+
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    expect(sys.getIronwallSnapshot(hero.id).towerShieldShareActive).toBe(true);
+    expect(tower.shield).toBeGreaterThan(0);
+
+    // Break tower shield completely with damage
+    harness.ctx.applyDamage({
+      sourceId: attacker.id,
+      targetId: tower.id,
+      amount: tower.shield + 10,
+      damageType: 'physical',
+    });
+    expect(tower.shield).toBe(0);
+    harness.advanceTick(1);
+    sys.hooks.onHeroTick?.(harness.ctx, hero);
+    expect(sys.getIronwallSnapshot(hero.id).towerShieldShareActive).toBe(false);
+
+    // 2) Item scaling: breaker_greatsword (+18 armorPen) + warden_mantle (+maxHp, +cdr)
+    const richHero = makeIronwallHero(10, { x: 600, y: 1200 }, 4);
+    const e1 = makeEnemy(11, { x: 600, y: 1100 }, { hp: 3000, maxHp: 3000 });
+    const e2 = makeEnemy(12, { x: 610, y: 1020 }, { hp: 3000, maxHp: 3000 });
+    const e3 = makeEnemy(13, { x: 590, y: 960 }, { hp: 3000, maxHp: 3000 });
+    const richHarness = createMockHarness([richHero, e1, e2, e3]);
+    richHarness.ctx.addGold(5000, 'test_budget');
+    const richSys = createHeroSystem();
+
+    const hpBeforeItem = richHero.maxHp;
+    expect(richSys.hooks.onBuyItem?.(richHarness.ctx, richHero, 'breaker_greatsword')).toBe(true);
+    expect(richSys.hooks.onBuyItem?.(richHarness.ctx, richHero, 'warden_mantle')).toBe(true);
+    expect(richHero.maxHp).toBeGreaterThan(hpBeforeItem);
+    expect(richHero.armorPen).toBe(18);
+    expect(richHero.cooldownReduction).toBeGreaterThan(0);
+
+    // Q hitting 3 enemies applies armorPen=18 and refunds 35% of CDR-adjusted cooldown
+    expect(richSys.hooks.onHeroSkillCast?.(richHarness.ctx, richHero, 'Q', { x: 600, y: 700 })).toBe(true);
+    const qReq = richHarness.damageRequests.find((r) => r.targetId === e1.id);
+    expect(qReq?.armorPen).toBe(18);
+    const expectedBaseCdTicks = Math.max(
+      1,
+      Math.round(8 * (1 - (richHero.cooldownReduction ?? 0)) * SIM_TICK_RATE),
+    );
+    expect(richHero.skillCooldownTicks?.Q).toBe(Math.max(1, Math.round(expectedBaseCdTicks * 0.65)));
+
+    // 3) displaceUnitSafe fallback when ctx.displaceUnit is undefined:
+    //    clamps Ironwall Q dash & pulled enemy near north map border, and Windplume W dash/knockback near south border
+    const edgeIronwall = makeIronwallHero(20, { x: 600, y: 40 }, 1);
+    const edgeEnemy = makeEnemy(21, { x: 600, y: 30 }, { radius: 16 });
+    const edgeBeacon = makeEnemy(22, { x: 620, y: 30 }, { kind: 'beacon', radius: 30 });
+    const edgeHarness = createMockHarness([edgeIronwall, edgeEnemy, edgeBeacon], {
+      omitDisplaceUnit: true,
+    });
+    const edgeSys = createHeroSystem();
+
+    expect(edgeSys.hooks.onHeroSkillCast?.(edgeHarness.ctx, edgeIronwall, 'Q', { x: 600, y: -200 })).toBe(true);
+    expect(edgeIronwall.pos.y).toBe(edgeIronwall.radius);
+    expect(edgeEnemy.pos.y).toBeGreaterThanOrEqual(edgeEnemy.radius);
+    expect(edgeBeacon.pos).toEqual({ x: 620, y: 30 });
+
+    const wpDef = getHeroDefinition('windplume');
+    const windplume: UnitState = {
+      ...makeIronwallHero(30, { x: 600, y: 1560 }, 1),
+      heroId: 'windplume',
+      name: wpDef.name,
+      silhouette: 'bow',
+      radius: wpDef.baseStats.radius,
+    };
+    syncHeroUnitStats(windplume);
+    windplume.hp = windplume.maxHp;
+    windplume.mana = windplume.maxMana;
+    const diver = makeEnemy(31, { x: 600, y: 1520 });
+    const enemyTower = makeEnemy(32, { x: 630, y: 1540 }, { kind: 'tower', hp: 2000, maxHp: 2000 });
+    const wpHarness = createMockHarness([windplume, diver, enemyTower], {
+      omitDisplaceUnit: true,
+    });
+    const wpSys = createHeroSystem();
+    const diverStartY = diver.pos.y;
+    expect(wpSys.hooks.onHeroSkillCast?.(wpHarness.ctx, windplume, 'W', { x: 600, y: 2000 })).toBe(true);
+    expect(windplume.pos.y).toBe(wpHarness.ctx.world.mapHeight - windplume.radius);
+    expect(diver.pos.y).toBeLessThan(diverStartY - 30);
+    expect(enemyTower.pos).toEqual({ x: 630, y: 1540 });
+  });
+});

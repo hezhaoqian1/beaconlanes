@@ -1,0 +1,116 @@
+import type { HeroId, HeroSilhouette, SkillSlot } from '../data/types';
+
+const SAFE_COLOR_RE = /^#[0-9A-Fa-f]{3,8}$/;
+
+function sanitizeSvgColor(raw: string, fallback = '#d8a24a'): string {
+  return SAFE_COLOR_RE.test(raw) ? raw : fallback;
+}
+
+/**
+ * 100% 程序化生成的原创几何 SVG 图形（"烽火与星图"美学，零外部素材文件）。
+ */
+export function renderHeroSilhouetteSvg(
+  silhouette: HeroSilhouette,
+  color: string,
+  accent: string,
+): string {
+  const c = sanitizeSvgColor(color, '#d8a24a');
+  const a = sanitizeSvgColor(accent, '#fff3d1');
+
+  switch (silhouette) {
+    case 'shield':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <polygon points="24,4 42,12 38,34 24,44 10,34 6,12" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="2.5"/>
+        <polygon points="24,11 35,16 32,31 24,37 16,31 13,16" fill="${a}" fill-opacity="0.28" stroke="${a}" stroke-width="1.5"/>
+        <line x1="24" y1="11" x2="24" y2="37" stroke="${a}" stroke-width="2"/>
+      </svg>`;
+    case 'blade':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M10,38 L35,8 L40,13 L18,40 Z" fill="${c}" fill-opacity="0.3" stroke="${c}" stroke-width="2.4"/>
+        <path d="M12,26 Q26,18 39,10" fill="none" stroke="${a}" stroke-width="2" stroke-linecap="round"/>
+        <line x1="8" y1="33" x2="18" y2="41" stroke="${a}" stroke-width="3" stroke-linecap="round"/>
+      </svg>`;
+    case 'wing':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <polygon points="24,6 42,20 28,24 38,40 24,31 10,40 20,24 6,20" fill="${c}" fill-opacity="0.25" stroke="${c}" stroke-width="2.2"/>
+        <polygon points="24,12 30,24 24,35 18,24" fill="${a}" fill-opacity="0.45"/>
+      </svg>`;
+    case 'star':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r="16" fill="none" stroke="${c}" stroke-width="1.8" stroke-dasharray="4 3"/>
+        <polygon points="24,5 28.5,19.5 43,24 28.5,28.5 24,43 19.5,28.5 5,24 19.5,19.5" fill="${c}" fill-opacity="0.32" stroke="${a}" stroke-width="1.8"/>
+        <circle cx="24" cy="24" r="4" fill="${a}"/>
+      </svg>`;
+    case 'bow':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M16,8 C34,12 34,36 16,40" fill="none" stroke="${c}" stroke-width="3" stroke-linecap="round"/>
+        <line x1="16" y1="8" x2="16" y2="40" stroke="${a}" stroke-width="1.4" stroke-dasharray="2 2"/>
+        <line x1="9" y1="24" x2="39" y2="24" stroke="${a}" stroke-width="2.4" stroke-linecap="round"/>
+        <polygon points="42,24 33,19 35,24 33,29" fill="${c}"/>
+        <path d="M12,20 L7,24 L12,28" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round"/>
+      </svg>`;
+    case 'lantern':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r="17" fill="${c}" fill-opacity="0.14" stroke="${a}" stroke-width="1.5" stroke-dasharray="5 3"/>
+        <polygon points="24,10 34,19 31,34 17,34 14,19" fill="${c}" fill-opacity="0.35" stroke="${c}" stroke-width="2.2"/>
+        <circle cx="24" cy="23" r="4.5" fill="${a}"/>
+        <line x1="24" y1="5" x2="24" y2="10" stroke="${a}" stroke-width="2.2"/>
+      </svg>`;
+  }
+}
+
+export function renderSkillGlyphSvg(
+  heroId: HeroId,
+  slot: SkillSlot | 'P',
+  color: string,
+): string {
+  const c = sanitizeSvgColor(color, '#d8a24a');
+
+  if (heroId === 'windplume') {
+    switch (slot) {
+      case 'P':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M5,23 C12,17 20,17 29,11" fill="none" stroke="${c}" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M7,28 C14,23 22,23 31,17" fill="none" stroke="${c}" stroke-width="1.6" stroke-opacity="0.7" stroke-linecap="round"/>
+          <polygon points="32,10 24,10 27,13 26,17" fill="${c}"/>
+        </svg>`;
+      case 'Q':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <line x1="6" y1="29" x2="18" y2="7" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>
+          <line x1="8" y1="29" x2="25" y2="11" stroke="${c}" stroke-width="2.2" stroke-linecap="round"/>
+          <line x1="10" y1="30" x2="30" y2="18" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>
+          <polygon points="18,5 15,10 20,9" fill="${c}"/>
+          <polygon points="27,9 21,11 25,15" fill="${c}"/>
+          <polygon points="32,18 26,16 28,21" fill="${c}"/>
+        </svg>`;
+      case 'W':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="14" cy="22" r="8" fill="none" stroke="${c}" stroke-width="2" stroke-dasharray="10 4"/>
+          <circle cx="14" cy="22" r="3.5" fill="none" stroke="${c}" stroke-width="1.5" stroke-opacity="0.7"/>
+          <path d="M18,16 L29,9" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>
+          <polygon points="31,7 24,8 28,13" fill="${c}"/>
+        </svg>`;
+      case 'E':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="10" fill="none" stroke="${c}" stroke-width="1.8"/>
+          <line x1="18" y1="4" x2="18" y2="11" stroke="${c}" stroke-width="2"/>
+          <line x1="18" y1="25" x2="18" y2="32" stroke="${c}" stroke-width="2"/>
+          <line x1="4" y1="18" x2="11" y2="18" stroke="${c}" stroke-width="2"/>
+          <line x1="25" y1="18" x2="32" y2="18" stroke="${c}" stroke-width="2"/>
+          <polygon points="18,13 22,18 18,23 14,18" fill="${c}"/>
+        </svg>`;
+      case 'R':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <line x1="4" y1="30" x2="31" y2="5" stroke="${c}" stroke-width="3" stroke-linecap="round"/>
+          <path d="M9,19 Q18,16 23,7" fill="none" stroke="${c}" stroke-width="1.5" stroke-opacity="0.75"/>
+          <path d="M13,29 Q22,23 30,14" fill="none" stroke="${c}" stroke-width="1.5" stroke-opacity="0.75"/>
+          <polygon points="33,3 23,6 28,11" fill="${c}"/>
+        </svg>`;
+    }
+  }
+
+  return `<svg viewBox="0 0 36 36" aria-hidden="true">
+    <polygon points="18,5 30,18 18,31 6,18" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="2"/>
+    <circle cx="18" cy="18" r="4" fill="${c}"/>
+  </svg>`;
+}

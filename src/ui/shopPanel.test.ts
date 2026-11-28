@@ -1,0 +1,617 @@
+import { describe, expect, it } from 'vitest';
+import { HERO_LIST } from '../data/heroes';
+import {
+  BASIC_ITEMS,
+  ITEM_LIST,
+  getUpgradesFromItem,
+  type ItemId,
+} from '../data/items';
+import { MAX_INVENTORY_SLOTS } from '../data/types';
+import type { HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
+import { SimWorld } from '../sim/core/world';
+import { createHeroSystem } from '../sim/heroes/hooks';
+import { SELL_REFUND_PERCENT } from '../sim/items/shop';
+import {
+  SHOP_FILTERS,
+  buildShopPanelViewModel,
+  escapeHtml,
+  renderItemIconSvg,
+  sanitizeHexColor,
+  type ShopFilter,
+} from './shopPanel';
+
+describe('ShopPanel view model & 2-to-1 crafting tree', () => {
+  it('computes 0 / 1 / 2 component net-cost deductions and recipeTree nodes accurately for distinct recipes', () => {
+    // 追风反曲弓：1150g = 精铁短刃(300) + 疾弦(300) + 合成费(550)
+    const vm0 = buildShopPanelViewModel({
+      gold: 1149,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+      filter: 'all',
+    });
+
+    expect(vm0.selectedItemId).toBe('gale_recurve');
+    expect(vm0.buildsInto).toEqual([]);
+    expect(vm0.recipeTree).not.toBeNull();
+    expect(vm0.recipeTree?.fullCost).toBe(1150);
+    expect(vm0.recipeTree?.combineCost).toBe(550);
+    expect(vm0.recipeTree?.netCost).toBe(1150);
+    expect(vm0.recipeTree?.savedGold).toBe(0);
+    expect(vm0.recipeTree?.ownedComponentCount).toBe(0);
+    expect(vm0.recipeTree?.consumedComponents).toEqual([]);
+    expect(vm0.recipeTree?.missingComponents).toEqual([
+      'iron_blade',
+      'swift_bowstring',
+    ]);
+    expect(vm0.recipeTree?.canAfford).toBe(false);
+    expect(vm0.recipeTree?.canBuy).toBe(false);
+    expect(vm0.recipeTree?.cannotBuyReason).toBe('insufficient_gold');
+    expect(vm0.recipeTree?.goldShortfall).toBe(1);
+    expect(vm0.recipeTree?.components[0]?.canQuickBuy).toBe(true);
+    expect(vm0.recipeTree?.components[1]?.canQuickBuy).toBe(true);
+
+    // 拥有 1 件基础件：折抵 300g，净价 850g
+    const vm1 = buildShopPanelViewModel({
+      gold: 850,
+      inventory: ['iron_blade'],
+      selectedItemId: 'gale_recurve',
+      filter: 'all',
+    });
+
+    expect(vm1.recipeTree?.netCost).toBe(850);
+    expect(vm1.recipeTree?.savedGold).toBe(300);
+    expect(vm1.recipeTree?.ownedComponentCount).toBe(1);
+    expect(vm1.recipeTree?.consumedComponents).toEqual(['iron_blade']);
+    expect(vm1.recipeTree?.missingComponents).toEqual(['swift_bowstring']);
+    expect(vm1.recipeTree?.canAfford).toBe(true);
+    expect(vm1.recipeTree?.canBuy).toBe(true);
+    expect(vm1.recipeTree?.components[0]).toMatchObject({
+      itemId: 'iron_blade',
+      owned: true,
+      matchedSlotIndex: 0,
+      canQuickBuy: false,
+    });
+    expect(vm1.recipeTree?.components[1]).toMatchObject({
+      itemId: 'swift_bowstring',
+      owned: false,
+      matchedSlotIndex: null,
+      canQuickBuy: true,
+      goldShortfall: 0,
+    });
+    expect(vm1.inventorySlots[0]?.isConsumedBySelected).toBe(true);
+    expect(vm1.inventorySlots[1]?.isConsumedBySelected).toBe(false);
+
+    // 拥有 2 件基础件：折抵 600g，净价等于合成费 550g
+    const vm2 = buildShopPanelViewModel({
+      gold: 550,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'gale_recurve',
+      filter: 'all',
+    });
+
+    expect(vm2.recipeTree?.netCost).toBe(550);
+    expect(vm2.recipeTree?.savedGold).toBe(600);
+    expect(vm2.recipeTree?.ownedComponentCount).toBe(2);
+    expect(vm2.recipeTree?.consumedComponents).toEqual([
+      'iron_blade',
+      'swift_bowstring',
+    ]);
+    expect(vm2.recipeTree?.missingComponents).toEqual([]);
+    expect(vm2.recipeTree?.canAfford).toBe(true);
+    expect(vm2.recipeTree?.canBuy).toBe(true);
+    expect(vm2.inventorySlots[0]?.isConsumedBySelected).toBe(true);
+    expect(vm2.inventorySlots[1]?.isConsumedBySelected).toBe(true);
+  });
+
+  it('handles duplicate-component recipes, full 6-slot crafting, and shop unavailability correctly', () => {
+    // 破城重剑：1200g = 精铁短刃(300) + 精铁短刃(300) + 合成费(600)
+    const oneBlade = buildShopPanelViewModel({
+      gold: 250,
+      inventory: ['iron_blade'],
+      selectedItemId: 'breaker_greatsword',
+    });
+
+    expect(oneBlade.recipeTree?.netCost).toBe(900);
+    expect(oneBlade.recipeTree?.savedGold).toBe(300);
+    expect(oneBlade.recipeTree?.consumedComponents).toEqual(['iron_blade']);
+    expect(oneBlade.recipeTree?.missingComponents).toEqual(['iron_blade']);
+    expect(oneBlade.recipeTree?.components[0]?.owned).toBe(true);
+    expect(oneBlade.recipeTree?.components[0]?.matchedSlotIndex).toBe(0);
+    expect(oneBlade.recipeTree?.components[1]?.owned).toBe(false);
+    expect(oneBlade.recipeTree?.components[1]?.canQuickBuy).toBe(false);
+    expect(oneBlade.recipeTree?.components[1]?.quickBuyReason).toBe(
+      'insufficient_gold',
+    );
+    expect(oneBlade.recipeTree?.components[1]?.goldShortfall).toBe(50);
+
+    // 背包里多于 2 把短刃时，仅消耗槽位 0 与 1，不误标记槽位 2
+    const threeBlades = buildShopPanelViewModel({
+      gold: 600,
+      inventory: ['iron_blade', 'iron_blade', 'iron_blade'],
+      selectedItemId: 'breaker_greatsword',
+    });
+    expect(threeBlades.recipeTree?.netCost).toBe(600);
+    expect(threeBlades.recipeTree?.savedGold).toBe(600);
+    expect(threeBlades.inventorySlots[0]?.isConsumedBySelected).toBe(true);
+    expect(threeBlades.inventorySlots[1]?.isConsumedBySelected).toBe(true);
+    expect(threeBlades.inventorySlots[2]?.isConsumedBySelected).toBe(false);
+
+    // 满 6 格背包：持有 1 把短刃时可直接买成品（消耗 1 占 1 仍为 6 格），但不能再单买第 2 把基础件
+    const fullBagWithComponent = buildShopPanelViewModel({
+      gold: 1000,
+      inventory: [
+        'iron_blade',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'breaker_greatsword',
+    });
+    expect(fullBagWithComponent.recipeTree?.canBuy).toBe(true);
+    expect(fullBagWithComponent.recipeTree?.resultingSlotCount).toBe(6);
+    expect(fullBagWithComponent.recipeTree?.components[1]?.canAfford).toBe(true);
+    expect(fullBagWithComponent.recipeTree?.components[1]?.canQuickBuy).toBe(
+      false,
+    );
+    expect(fullBagWithComponent.recipeTree?.components[1]?.quickBuyReason).toBe(
+      'inventory_full',
+    );
+
+    // 满 6 格且无部件时买成品应因背包已满被拒，但 canAfford 仍准确反映金币充足
+    const fullBagNoComponent = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: [
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'astral_scepter',
+    });
+    expect(fullBagNoComponent.recipeTree?.canAfford).toBe(true);
+    expect(fullBagNoComponent.recipeTree?.canBuy).toBe(false);
+    expect(fullBagNoComponent.recipeTree?.cannotBuyReason).toBe('inventory_full');
+
+    // 非营市可交易状态
+    const closedShop = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    expect(closedShop.shopAccessible).toBe(false);
+    expect(closedShop.selectedDetail.canAfford).toBe(true);
+    expect(closedShop.selectedDetail.canBuy).toBe(false);
+    expect(closedShop.selectedDetail.cannotBuyReason).toBe('shop_unavailable');
+  });
+
+  it('builds basic item buildsInto upgrade paths with accurate partner ownership & net cost', () => {
+    const vm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 700,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'iron_blade',
+    });
+
+    expect(vm.recipeTree).toBeNull();
+    expect(vm.selectedDetail.isBasic).toBe(true);
+    expect(vm.buildsInto).toHaveLength(getUpgradesFromItem('iron_blade').length);
+    expect(vm.buildsInto).toHaveLength(3);
+
+    const byId = new Map(vm.buildsInto.map((u) => [u.itemId, u]));
+    // 追风反曲弓：已有自身 + 已有搭档(疾弦) -> 净价 550，可买
+    expect(byId.get('gale_recurve')).toMatchObject({
+      isRecommended: true,
+      selfOwned: true,
+      partnerId: 'swift_bowstring',
+      partnerOwned: true,
+      netCost: 550,
+      savedGold: 600,
+      canAfford: true,
+      canBuy: true,
+    });
+    // 破城重剑（双相同基础件）：背包仅 1 把短刃，故另一半搭档件为未拥有，净价 900
+    expect(byId.get('breaker_greatsword')).toMatchObject({
+      isRecommended: true,
+      selfOwned: true,
+      partnerId: 'iron_blade',
+      partnerOwned: false,
+      netCost: 900,
+      savedGold: 300,
+      canAfford: false,
+      canBuy: false,
+    });
+    // 赤潮饮血刃：搭档(余烬利齿)未拥有 -> 净价 950
+    expect(byId.get('crimson_cleaver')).toMatchObject({
+      isRecommended: false,
+      selfOwned: true,
+      partnerId: 'ember_fang',
+      partnerOwned: false,
+      netCost: 950,
+      savedGold: 300,
+      canAfford: false,
+    });
+
+    // 推荐成品排在 buildsInto 前部
+    expect(vm.buildsInto[0]?.isRecommended).toBe(true);
+    expect(vm.buildsInto[1]?.isRecommended).toBe(true);
+    expect(vm.buildsInto[2]?.isRecommended).toBe(false);
+
+    // 拥有 2 把短刃时，破城重剑的另一半搭档件也标记为已拥有
+    const twoBlades = buildShopPanelViewModel({
+      gold: 650,
+      inventory: ['iron_blade', 'iron_blade'],
+      selectedItemId: 'iron_blade',
+    });
+    const breakerOption = twoBlades.buildsInto.find(
+      (u) => u.itemId === 'breaker_greatsword',
+    );
+    expect(breakerOption).toMatchObject({
+      selfOwned: true,
+      partnerId: 'iron_blade',
+      partnerOwned: true,
+      netCost: 600,
+      savedGold: 600,
+      canBuy: true,
+    });
+
+    // 全部 8 件基础装备均有至少 1 条可合成去向
+    for (const basic of BASIC_ITEMS) {
+      const basicVm = buildShopPanelViewModel({
+        gold: 500,
+        inventory: [],
+        selectedItemId: basic.id as ItemId,
+      });
+      expect(basicVm.buildsInto.length).toBe(
+        getUpgradesFromItem(basic.id).length,
+      );
+      expect(basicVm.buildsInto.length).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('filters hero recommended items accurately across all heroes and supports all category tabs', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildShopPanelViewModel({
+        heroId: hero.id,
+        gold: 500,
+        inventory: [],
+        filter: 'recommended',
+      });
+      expect(vm.heroId).toBe(hero.id);
+      expect(vm.heroName).toBe(hero.name);
+      expect(vm.recommendedItemIds).toEqual(hero.recommendedItems);
+      expect(vm.filteredItems.map((entry) => entry.itemId)).toEqual(
+        hero.recommendedItems,
+      );
+      expect(vm.filteredItems.every((entry) => entry.isRecommended)).toBe(true);
+      // 未指定 selectedItemId 时默认选中首个推荐成品
+      expect(vm.selectedItemId).toBe(hero.recommendedItems[0]);
+    }
+
+    // 确认不同英雄推荐互有区分（风翎 vs 星火术士 vs 铁壁）
+    const wpRec = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [],
+      filter: 'recommended',
+    });
+    const ssRec = buildShopPanelViewModel({
+      heroId: 'starspark',
+      gold: 500,
+      inventory: [],
+      filter: 'recommended',
+    });
+    const iwRec = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 500,
+      inventory: [],
+      filter: 'recommended',
+    });
+    expect(wpRec.filteredItems.map((e) => e.itemId)).toEqual([
+      'strider_greaves',
+      'gale_recurve',
+      'breaker_greatsword',
+      'night_stiletto',
+    ]);
+    expect(ssRec.filteredItems.map((e) => e.itemId)).toEqual([
+      'starstep_boots',
+      'chronicle_codex',
+      'astral_scepter',
+      'void_prism',
+    ]);
+    expect(iwRec.filteredItems.map((e) => e.itemId)).toEqual([
+      'steadfast_treads',
+      'fortress_cuirass',
+      'warden_mantle',
+      'bastion_aegis',
+    ]);
+
+    // 校验 7 个筛选标签完整性与全量覆盖
+    expect(SHOP_FILTERS.map((f) => f.id)).toEqual([
+      'all',
+      'recommended',
+      'basic',
+      'attack',
+      'magic',
+      'defense',
+      'utility',
+    ]);
+    const allVm = buildShopPanelViewModel({ gold: 500, inventory: [], filter: 'all' });
+    const basicVm = buildShopPanelViewModel({ gold: 500, inventory: [], filter: 'basic' });
+    const atkVm = buildShopPanelViewModel({ gold: 500, inventory: [], filter: 'attack' });
+    const magVm = buildShopPanelViewModel({ gold: 500, inventory: [], filter: 'magic' });
+    const defVm = buildShopPanelViewModel({ gold: 500, inventory: [], filter: 'defense' });
+    const utilVm = buildShopPanelViewModel({ gold: 500, inventory: [], filter: 'utility' });
+
+    expect(allVm.filteredItems).toHaveLength(24);
+    expect(basicVm.filteredItems).toHaveLength(8);
+    expect(basicVm.filteredItems.every((e) => e.isBasic)).toBe(true);
+    expect(
+      atkVm.filteredItems.length +
+        magVm.filteredItems.length +
+        defVm.filteredItems.length +
+        utilVm.filteredItems.length,
+    ).toBe(24);
+    // 机动鞋履可在「功能·机动」页签下访问
+    expect(utilVm.filteredItems.some((e) => e.itemId === 'wind_boots')).toBe(true);
+    expect(utilVm.filteredItems.some((e) => e.itemId === 'strider_greaves')).toBe(
+      true,
+    );
+  });
+
+  it('computes 0 / 165 / 500+ prep interest and sanitizes malformed or non-finite inputs', () => {
+    const at0 = buildShopPanelViewModel({ gold: 0, inventory: [] });
+    expect(at0.interest).toMatchObject({
+      currentGold: 0,
+      nextWaveInterest: 0,
+      maxInterest: 25,
+      isCapped: false,
+      nextThresholdGold: 100,
+      goldToNextStep: 100,
+      nextTierInterest: 5,
+      filledPips: 0,
+      totalPips: 5,
+      progressToNextStepPct: 0,
+    });
+
+    const at165 = buildShopPanelViewModel({ gold: 165, inventory: [] });
+    expect(at165.interest).toMatchObject({
+      currentGold: 165,
+      nextWaveInterest: 5,
+      isCapped: false,
+      nextThresholdGold: 200,
+      goldToNextStep: 35,
+      nextTierInterest: 10,
+      filledPips: 1,
+      progressToNextStepPct: 65,
+    });
+
+    const at499 = buildShopPanelViewModel({ gold: 499, inventory: [] });
+    expect(at499.interest).toMatchObject({
+      nextWaveInterest: 20,
+      isCapped: false,
+      nextThresholdGold: 500,
+      goldToNextStep: 1,
+      nextTierInterest: 25,
+      filledPips: 4,
+    });
+
+    const at500 = buildShopPanelViewModel({ gold: 500, inventory: [] });
+    expect(at500.interest).toMatchObject({
+      currentGold: 500,
+      nextWaveInterest: 25,
+      isCapped: true,
+      nextThresholdGold: null,
+      goldToNextStep: 0,
+      nextTierInterest: 25,
+      filledPips: 5,
+      progressToNextStepPct: 100,
+    });
+    expect(at500.interest.hintText).toContain('上限');
+    expect(at500.interest.hintText).toContain('25');
+
+    const at780 = buildShopPanelViewModel({ gold: 780, inventory: [] });
+    expect(at780.interest).toMatchObject({
+      currentGold: 780,
+      nextWaveInterest: 25,
+      isCapped: true,
+      nextThresholdGold: null,
+      goldToNextStep: 0,
+      filledPips: 5,
+    });
+
+    // 非法/非有限值清洗（NaN、负数、Infinity、原型链键、越界背包、非法筛选）
+    for (const badGold of [Number.NaN, -120, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const clean = buildShopPanelViewModel({
+        heroId: '__proto__',
+        gold: badGold,
+        inventory: ['toString', 'iron_blade', 'not_a_real_item', 'mana_bell'],
+        selectedItemId: 'constructor',
+        filter: 'malicious_tab' as ShopFilter,
+      });
+      expect(clean.gold).toBe(0);
+      expect(clean.heroId).toBeNull();
+      expect(clean.recommendedItemIds).toEqual([]);
+      expect(clean.filter).toBe('all');
+      expect(clean.inventory).toEqual(['iron_blade', 'mana_bell']);
+      expect(clean.usedSlots).toBe(2);
+      expect(clean.maxSlots).toBe(MAX_INVENTORY_SLOTS);
+      expect(clean.interest.nextWaveInterest).toBe(0);
+      expect(clean.interest.goldToNextStep).toBe(100);
+      expect(clean.selectedItemId).toBe('breaker_greatsword');
+    }
+
+    // 小数金币向下取整，保证门槛差额与利息完全一致
+    const fractional = buildShopPanelViewModel({ gold: 165.9, inventory: [] });
+    expect(fractional.gold).toBe(165);
+    expect(fractional.interest.goldToNextStep).toBe(35);
+
+    // 底部 6 格背包与 70% 出售返还金额校验
+    const bagVm = buildShopPanelViewModel({
+      gold: 400,
+      inventory: ['iron_blade', 'mana_bell', 'breaker_greatsword'],
+      selectedItemId: 'breaker_greatsword',
+    });
+    expect(bagVm.inventorySlots).toHaveLength(MAX_INVENTORY_SLOTS);
+    expect(bagVm.inventorySlots[0]).toMatchObject({
+      slotIndex: 0,
+      itemId: 'iron_blade',
+      sellValue: 210,
+      sellRefundPercent: SELL_REFUND_PERCENT,
+      isConsumedBySelected: true,
+    });
+    expect(bagVm.inventorySlots[1]).toMatchObject({
+      slotIndex: 1,
+      itemId: 'mana_bell',
+      sellValue: 196,
+      isConsumedBySelected: false,
+    });
+    expect(bagVm.inventorySlots[2]).toMatchObject({
+      slotIndex: 2,
+      itemId: 'breaker_greatsword',
+      sellValue: 840,
+      isSelected: true,
+    });
+    expect(bagVm.inventorySlots[3]?.item).toBeNull();
+    expect(bagVm.inventorySlots[3]?.sellValue).toBe(0);
+  });
+});
+
+describe('renderItemIconSvg & XSS sanitization', () => {
+  it('renders 24 distinct procedural bronze-astrolabe SVGs for all catalog items', () => {
+    const rendered = new Set<string>();
+    for (const item of ITEM_LIST) {
+      const svg = renderItemIconSvg(item.iconShape, item.accentColor, item.tier);
+      expect(svg).toContain('<svg');
+      expect(svg).toContain('</svg>');
+      expect(svg).toContain(item.accentColor);
+      if (item.tier === 2) {
+        expect(svg).toContain('stroke-dasharray');
+      }
+      rendered.add(svg);
+    }
+    expect(rendered.size).toBe(24);
+  });
+
+  it('rejects XSS payloads and malformed colors in renderItemIconSvg, sanitizeHexColor, and escapeHtml', () => {
+    const xssPayloads = [
+      '"><script>alert(1)</script>',
+      '" onload="alert(1)',
+      'javascript:alert(1)',
+      'url(#malicious)',
+      '#12345',
+      '#ZZZZZZ',
+      'red',
+      '',
+    ];
+
+    for (const payload of xssPayloads) {
+      expect(sanitizeHexColor(payload)).toBe('#d8a24a');
+      const svg = renderItemIconSvg('greatsword', payload, 2);
+      expect(svg).toContain('<svg');
+      expect(svg).toContain('#d8a24a');
+      expect(svg).not.toContain('<script');
+      expect(svg).not.toContain('onload=');
+      expect(svg).not.toContain('javascript:');
+      expect(svg).not.toContain('url(');
+    }
+
+    // 恶意 iconShape 不会插值进 SVG，退回安全几何星盘图腾
+    const badShapeSvg = renderItemIconSvg(
+      '<img src=x onerror=alert(1)>',
+      '#60A5FA',
+      1,
+    );
+    expect(badShapeSvg).toContain('<svg');
+    expect(badShapeSvg).toContain('#60A5FA');
+    expect(badShapeSvg).not.toContain('<img');
+    expect(badShapeSvg).not.toContain('onerror');
+
+    // escapeHtml 严格转义所有 HTML 关键字符
+    expect(escapeHtml(`<script>alert("x" & 'y')</script>`)).toBe(
+      '&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;',
+    );
+  });
+});
+
+describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
+  it('buys components, applies 2-to-1 net discount, crafts finished item boosting stats, and refunds 70% on sell', () => {
+    const heroSystem = createHeroSystem();
+    let grantedBudget = false;
+    const hooks: HeroModuleHooks = {
+      ...heroSystem.hooks,
+      onHeroTick(ctx: SimContext, hero: UnitState): void {
+        if (hero.isPlayer && !grantedBudget) {
+          grantedBudget = true;
+          ctx.addGold(1200, 'test_shop_budget');
+        }
+        heroSystem.hooks.onHeroTick?.(ctx, hero);
+      },
+    };
+
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume'],
+      hooks,
+    });
+    world.step();
+
+    const v0 = world.getWorldView();
+    const heroId = v0.playerHeroId;
+    const hero0 = v0.units.find((u) => u.id === heroId)!;
+    const baseAd = hero0.attackDamage;
+    const baseAs = hero0.attackSpeed;
+    expect(v0.economy.gold).toBe(1350);
+
+    // 1. 买基础件：精铁短刃 (300g) + 疾弦 (300g) -> 剩 750g
+    world.enqueueCommand({ type: 'buy_item', heroId, itemId: 'iron_blade' });
+    world.enqueueCommand({ type: 'buy_item', heroId, itemId: 'swift_bowstring' });
+    world.step();
+
+    const v1 = world.getWorldView();
+    const hero1 = v1.units.find((u) => u.id === heroId)!;
+    expect(v1.economy.gold).toBe(750);
+    expect(hero1.items).toEqual(['iron_blade', 'swift_bowstring']);
+
+    // 视图模型实时反映 2/2 部件已备齐、自动折抵 600g、净价 550g 且两格槽位标折抵
+    const vmPreCraft = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: v1.economy.gold,
+      inventory: hero1.items ?? [],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(vmPreCraft.recipeTree?.ownedComponentCount).toBe(2);
+    expect(vmPreCraft.recipeTree?.savedGold).toBe(600);
+    expect(vmPreCraft.recipeTree?.netCost).toBe(550);
+    expect(vmPreCraft.recipeTree?.canBuy).toBe(true);
+    expect(vmPreCraft.inventorySlots[0]?.isConsumedBySelected).toBe(true);
+    expect(vmPreCraft.inventorySlots[1]?.isConsumedBySelected).toBe(true);
+
+    // 2. 一键合成追风反曲弓：扣净价 550g -> 剩 200g，2 格部件合并为 1 格成品，属性跃升
+    world.enqueueCommand({ type: 'buy_item', heroId, itemId: 'gale_recurve' });
+    world.step();
+
+    const v2 = world.getWorldView();
+    const hero2 = v2.units.find((u) => u.id === heroId)!;
+    expect(v2.economy.gold).toBe(200);
+    expect(hero2.items).toEqual(['gale_recurve']);
+    expect(hero2.attackDamage).toBeGreaterThan(baseAd + 20);
+    expect(hero2.attackSpeed).toBeGreaterThan(baseAs + 0.3);
+
+    // 3. 出售成品：按 70% 原价返还 805g -> 持金 1005g，清空背包并回调基础属性
+    world.enqueueCommand({ type: 'sell_item', heroId, slotIndex: 0 });
+    world.step();
+
+    const v3 = world.getWorldView();
+    const hero3 = v3.units.find((u) => u.id === heroId)!;
+    expect(v3.economy.gold).toBe(1005);
+    expect(hero3.items).toEqual([]);
+    expect(hero3.attackDamage).toBeCloseTo(baseAd, 5);
+    expect(hero3.attackSpeed).toBeCloseTo(baseAs, 5);
+  });
+});

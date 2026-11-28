@@ -1,0 +1,583 @@
+import { describe, expect, it } from 'vitest';
+import {
+  SIM_TICK_RATE,
+  type EntityId,
+  type HeroModuleHooks,
+  type UnitState,
+  type Vec2,
+} from '../../contracts';
+import { computeWorldDigest, runReplay } from '../../core/replay';
+import { SimWorld } from '../../core/world';
+import {
+  IRONWALL_ACCENT_COLOR,
+  IRONWALL_E_ARMOR_SHRED_RATIOS,
+  IRONWALL_PASSIVE_SHOCKWAVE_RADIUS,
+  IRONWALL_R_DETONATE_SLOW_MAGNITUDE,
+  IRONWALL_SIGNATURE_COLOR,
+  IRONWALL_W_TOWER_SHIELD_RATIO,
+  createHeroSystem,
+  getXpToNextLevel,
+} from '../index';
+
+interface WorldTestHookOptions {
+  targetLevel: number;
+  /** Optional deterministic late-wave scaling for enemy minions (simulating Wave 12+ HP/armor in M0). */
+  scaleEnemies?: { maxHp: number; armor: number };
+}
+
+function withTestWorldSetup(
+  heroSystem: ReturnType<typeof createHeroSystem>,
+  options: WorldTestHookOptions,
+): HeroModuleHooks {
+  let levelApplied = false;
+  const scaledEnemyIds = new Set<EntityId>();
+
+  return {
+    ...heroSystem.hooks,
+    onHeroTick(ctx, hero: UnitState) {
+      if (!levelApplied && hero.isPlayer && options.targetLevel > 1) {
+        let totalXp = 0;
+        for (let lv = hero.level ?? 1; lv < options.targetLevel; lv += 1) {
+          totalXp += getXpToNextLevel(lv);
+        }
+        heroSystem.grantXp(hero, totalXp, ctx);
+        hero.hp = hero.maxHp;
+        hero.mana = hero.maxMana;
+        levelApplied = true;
+      }
+      if (options.scaleEnemies) {
+        for (const u of ctx.world.units) {
+          if (u.alive && u.team === 'enemy' && !scaledEnemyIds.has(u.id)) {
+            const live = ctx.getUnit(u.id);
+            if (live) {
+              live.maxHp = options.scaleEnemies.maxHp;
+              live.hp = options.scaleEnemies.maxHp;
+              live.armor = options.scaleEnemies.armor;
+              scaledEnemyIds.add(live.id);
+            }
+          }
+        }
+      }
+      return heroSystem.hooks.onHeroTick?.(ctx, hero);
+    },
+  };
+}
+
+function moveHeroTo(
+  world: SimWorld,
+  heroId: EntityId,
+  dest: Vec2,
+  stopDist = 14,
+  maxTicks = 12 * SIM_TICK_RATE,
+): boolean {
+  for (let i = 0; i < maxTicks; i += 1) {
+    const hero = world.getWorldView().units.find((u) => u.id === heroId);
+    if (!hero || !hero.alive) {
+      return false;
+    }
+    const dx = dest.x - hero.pos.x;
+    const dy = dest.y - hero.pos.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= stopDist) {
+      world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+      world.step();
+      return true;
+    }
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: dx / d, y: dy / d } });
+    world.step();
+  }
+  world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+  world.step();
+  return false;
+}
+
+function advanceUntilEnemyHitsTower(
+  world: SimWorld,
+  towerId: EntityId,
+  predicate?: (attacker: UnitState) => boolean,
+  maxTicks = 60 * SIM_TICK_RATE,
+): EntityId | null {
+  for (let i = 0; i < maxTicks; i += 1) {
+    const evs = world.step();
+    const view = world.getWorldView();
+    for (const ev of evs) {
+      if (ev.type === 'damage' && ev.targetId === towerId && ev.amount + ev.blocked > 0) {
+        const attacker = view.units.find((u) => u.id === ev.sourceId && u.alive);
+        if (attacker && (!predicate || predicate(attacker))) {
+          return attacker.id;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function advanceUntilEnemyWithin(
+  world: SimWorld,
+  heroId: EntityId,
+  maxDist: number,
+  maxTicks = 20 * SIM_TICK_RATE,
+): UnitState | null {
+  world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: -1 } });
+  for (let i = 0; i < maxTicks; i += 1) {
+    world.step();
+    const view = world.getWorldView();
+    const hero = view.units.find((u) => u.id === heroId);
+    if (!hero || !hero.alive) return null;
+    const close = view.units.find(
+      (u) =>
+        u.alive &&
+        u.team === 'enemy' &&
+        Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= maxDist,
+    );
+    if (close) {
+      world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+      world.step();
+      return close;
+    }
+  }
+  world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+  world.step();
+  return null;
+}
+
+describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => {
+  it('taunts tower-attacking enemy minions with E so they immediately switch aggro from tower onto Ironwall', () => {
+    const heroSystem = createHeroSystem();
+    const setupOpts: WorldTestHookOptions = {
+      targetLevel: 2, // Lv2 unlocks E
+      // Give M0 minions armored Wave-4 durability so tower-attacking melee minions survive E and prove taunt aggro-switch + armor_shred
+      scaleEnemies: { maxHp: 450, armor: 25 },
+    };
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: withTestWorldSetup(heroSystem, setupOpts),
+    });
+
+    const initialView = world.getWorldView();
+    const heroId = initialView.playerHeroId;
+    const hero0 = initialView.units.find((u) => u.id === heroId);
+    expect(hero0?.heroId).toBe('ironwall');
+    expect(hero0?.silhouette).toBe('shield');
+    expect(hero0?.name).toBe('铁壁');
+
+    const tower = initialView.units.find((u) => u.kind === 'tower' && u.team === 'ally')!;
+    expect(tower).toBeDefined();
+
+    // Wait 185px south of the tower (> MINION_AGGRO_RANGE from tower's north face) so enemy melee
+    // minions march into structure reach and attack the tower first instead of aggroing Ironwall early.
+    moveHeroTo(world, heroId, { x: tower.pos.x, y: tower.pos.y + 185 });
+    world.enqueueCommand({ type: 'start_wave_early' });
+
+    // Wait until a melee enemy minion actually strikes the tower directly
+    const attackerId = advanceUntilEnemyHitsTower(
+      world,
+      tower.id,
+      (u) => u.minionArchetype === 'melee' && u.hp > 150,
+    );
+    expect(attackerId).not.toBeNull();
+
+    // Step north to tower.y + 115 (~165px from north-side melee attackers: inside E 220px radius,
+    // yet much farther than the tower ~55px so without taunt they would keep hitting the tower!)
+    moveHeroTo(world, heroId, { x: tower.pos.x, y: tower.pos.y + 115 }, 12, 2 * SIM_TICK_RATE);
+
+    // Immediately cast E (战吼聚潮) on the tower-attacking enemy wave
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'E' });
+    const eEvents = world.step();
+    expect(eEvents.some((e) => e.type === 'skill_cast' && e.slot === 'E')).toBe(true);
+
+    const viewAfterE = world.getWorldView();
+    const tauntedEnemies = viewAfterE.units.filter(
+      (u) =>
+        u.alive &&
+        u.team === 'enemy' &&
+        u.statuses.some((s) => s.kind === 'taunt' && s.sourceId === heroId),
+    );
+    expect(tauntedEnemies.length).toBeGreaterThanOrEqual(1);
+    expect(tauntedEnemies.some((u) => u.id === attackerId)).toBe(true);
+    expect(heroSystem.getIronwallSnapshot(heroId).lastTauntCount).toBe(tauntedEnemies.length);
+
+    // Verify Rank-1 18% flat armor_shred (25 * 0.18 = 4.5) applied on taunted enemies
+    for (const enemy of tauntedEnemies) {
+      const shred = enemy.statuses.find(
+        (s) => s.kind === 'armor_shred' && s.sourceId === heroId,
+      );
+      expect(shred).toBeDefined();
+      expect(shred!.magnitude).toBeCloseTo(25 * IRONWALL_E_ARMOR_SHRED_RATIOS[0]!, 4);
+    }
+
+    const tauntedIds = new Set(tauntedEnemies.map((u) => u.id));
+    // Track projectiles already in flight toward the tower BEFORE E was cast;
+    // taunting stops all NEW attacks on the tower without deleting arrows already mid-air.
+    const preTauntTowerProjIds = new Set(
+      viewAfterE.projectiles
+        .filter((p) => p.targetId === tower.id && tauntedIds.has(p.sourceId))
+        .map((p) => p.id),
+    );
+    let tauntedHitsOnIronwall = 0;
+    let newTowerProjectilesWhileTaunted = 0;
+    let tauntedMeleeHitsOnTowerWhileTaunted = 0;
+
+    // Step full 2.0s taunt window: taunted enemies must peel off the tower and strike Ironwall,
+    // launching ZERO new melee or ranged attacks at the tower while taunted.
+    for (let i = 0; i < 2 * SIM_TICK_RATE; i += 1) {
+      const evs = world.step();
+      const curView = world.getWorldView();
+      for (const proj of curView.projectiles) {
+        if (
+          proj.targetId === tower.id &&
+          tauntedIds.has(proj.sourceId) &&
+          !preTauntTowerProjIds.has(proj.id)
+        ) {
+          const srcUnit = curView.units.find((u) => u.id === proj.sourceId);
+          const stillTaunted = srcUnit?.statuses.some(
+            (s) => s.kind === 'taunt' && s.sourceId === heroId && s.remainingTicks > 0,
+          );
+          if (stillTaunted) {
+            newTowerProjectilesWhileTaunted += 1;
+          }
+        }
+      }
+      for (const ev of evs) {
+        if (ev.type === 'damage' && tauntedIds.has(ev.sourceId)) {
+          const srcUnit = curView.units.find((u) => u.id === ev.sourceId);
+          const stillTaunted = srcUnit?.statuses.some(
+            (s) => s.kind === 'taunt' && s.sourceId === heroId && s.remainingTicks > 0,
+          );
+          if (ev.targetId === heroId) {
+            tauntedHitsOnIronwall += 1;
+          } else if (
+            ev.targetId === tower.id &&
+            stillTaunted &&
+            srcUnit?.minionArchetype === 'melee'
+          ) {
+            tauntedMeleeHitsOnTowerWhileTaunted += 1;
+          }
+        }
+      }
+    }
+
+    expect(tauntedHitsOnIronwall).toBeGreaterThanOrEqual(1);
+    expect(tauntedMeleeHitsOnTowerWhileTaunted).toBe(0);
+    expect(newTowerProjectilesWhileTaunted).toBe(0);
+    expect(heroSystem.getIronwallSnapshot(heroId).rockStacks).toBeGreaterThanOrEqual(1);
+
+    // Deterministic replay parity
+    const replayLog = world.getReplayLog();
+    const replaySystem = createHeroSystem();
+    const replayed = runReplay(
+      replayLog,
+      world.getWorldView().tick,
+      withTestWorldSetup(replaySystem, setupOpts),
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(world.getWorldView()),
+    );
+    expect(replaySystem.getIronwallSnapshot(heroId)).toEqual(
+      heroSystem.getIronwallSnapshot(heroId),
+    );
+  });
+
+  it('shares W shield with nearby friendly tower in SimWorld and absorbs real enemy tower damage', () => {
+    const heroSystem = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: withTestWorldSetup(heroSystem, { targetLevel: 1 }),
+    });
+
+    const initialView = world.getWorldView();
+    const heroId = initialView.playerHeroId;
+    const tower = initialView.units.find((u) => u.kind === 'tower' && u.team === 'ally')!;
+    expect(tower).toBeDefined();
+
+    // Stand 160px south of the tower (within W 260px share radius, out of enemy melee aggro)
+    moveHeroTo(world, heroId, { x: tower.pos.x, y: tower.pos.y + 160 });
+    world.enqueueCommand({ type: 'start_wave_early' });
+
+    const attackerId = advanceUntilEnemyHitsTower(world, tower.id);
+    expect(attackerId).not.toBeNull();
+
+    const heroBeforeW = world.getWorldView().units.find((u) => u.id === heroId)!;
+    const expectedSelfShield = 130 + 0.14 * heroBeforeW.maxHp;
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
+    const wEvents = world.step();
+    expect(wEvents.some((e) => e.type === 'skill_cast' && e.slot === 'W')).toBe(true);
+
+    const viewAfterW = world.getWorldView();
+    const heroAfterW = viewAfterW.units.find((u) => u.id === heroId)!;
+    const towerAfterW = viewAfterW.units.find((u) => u.id === tower.id)!;
+    expect(heroAfterW.shield).toBeCloseTo(expectedSelfShield, 3);
+    expect(towerAfterW.shield).toBeCloseTo(expectedSelfShield * IRONWALL_W_TOWER_SHIELD_RATIO, 3);
+    expect(heroSystem.getIronwallSnapshot(heroId).towerShieldShareActive).toBe(true);
+    expect(heroSystem.getIronwallSnapshot(heroId).lastSharedTowerId).toBe(tower.id);
+
+    let towerShieldBlocked = 0;
+    for (let i = 0; i < Math.round(3.0 * SIM_TICK_RATE); i += 1) {
+      const evs = world.step();
+      for (const ev of evs) {
+        if (ev.type === 'damage' && ev.targetId === tower.id && ev.blocked > 0) {
+          towerShieldBlocked += ev.blocked;
+        }
+      }
+      if (towerShieldBlocked > 0) {
+        break;
+      }
+    }
+    expect(towerShieldBlocked).toBeGreaterThan(0);
+  });
+
+  it('triggers passive 10-stack rock shockwave while shielded in real SimWorld with zero recursion', () => {
+    const heroSystem = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: withTestWorldSetup(heroSystem, { targetLevel: 4 }), // Lv4 rank-2 W shield for tanking 10 hits cleanly
+    });
+
+    const heroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'start_wave_early' });
+
+    const firstEnemy = advanceUntilEnemyWithin(world, heroId, 95);
+    expect(firstEnemy).not.toBeNull();
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
+    world.step();
+
+    let shieldedHitsTaken = 0;
+    let maxStacksObserved = 0;
+    let shockwaveTriggered = false;
+    let shockwaveDamageCount = 0;
+
+    for (let i = 0; i < 20 * SIM_TICK_RATE; i += 1) {
+      const viewBefore = world.getWorldView();
+      const heroBefore = viewBefore.units.find((u) => u.id === heroId)!;
+      if (!heroBefore.alive) break;
+
+      if (
+        heroBefore.skillCooldownTicks &&
+        heroBefore.skillCooldownTicks.W === 0 &&
+        heroBefore.mana >= 60
+      ) {
+        world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
+      }
+      const enemies = viewBefore.units.filter((u) => u.alive && u.team === 'enemy');
+      if (enemies.length > 0) {
+        let nearest = enemies[0]!;
+        let bestD = Math.hypot(
+          nearest.pos.x - heroBefore.pos.x,
+          nearest.pos.y - heroBefore.pos.y,
+        );
+        for (const e of enemies) {
+          const d = Math.hypot(e.pos.x - heroBefore.pos.x, e.pos.y - heroBefore.pos.y);
+          if (d < bestD) {
+            bestD = d;
+            nearest = e;
+          }
+        }
+        if (bestD > 65) {
+          const dx = nearest.pos.x - heroBefore.pos.x;
+          const dy = nearest.pos.y - heroBefore.pos.y;
+          world.enqueueCommand({ type: 'move', heroId, dir: { x: dx / bestD, y: dy / bestD } });
+        } else {
+          world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+        }
+      }
+
+      const evs = world.step();
+      const viewAfter = world.getWorldView();
+      const snap = heroSystem.getIronwallSnapshot(heroId);
+
+      for (const ev of evs) {
+        if (ev.type === 'damage' && ev.targetId === heroId && ev.blocked > 0) {
+          shieldedHitsTaken += 1;
+        }
+      }
+      if (snap.rockStacks > maxStacksObserved) {
+        maxStacksObserved = snap.rockStacks;
+      }
+
+      const shockZone = viewAfter.zones.find(
+        (z) =>
+          z.label === '磐岩承压' &&
+          z.radius === IRONWALL_PASSIVE_SHOCKWAVE_RADIUS &&
+          z.color === IRONWALL_SIGNATURE_COLOR,
+      );
+      if (shockZone) {
+        shockwaveTriggered = true;
+        shockwaveDamageCount = evs.filter(
+          (e) => e.type === 'damage' && e.sourceId === heroId,
+        ).length;
+        expect(snap.rockStacks).toBe(0);
+        expect(snap.passiveDrPercent).toBe(0);
+        expect(snap.shockwaveFlashRemainingSeconds).toBeGreaterThan(0);
+        const heroAfter = viewAfter.units.find((u) => u.id === heroId)!;
+        expect(heroAfter.shield).toBeGreaterThan(0);
+        break;
+      }
+    }
+
+    expect(shieldedHitsTaken).toBeGreaterThanOrEqual(1);
+    expect(maxStacksObserved).toBeGreaterThanOrEqual(8);
+    expect(shockwaveTriggered).toBe(true);
+    expect(shockwaveDamageCount).toBeGreaterThanOrEqual(1);
+
+    // Deterministic replay parity on pure unmodified Wave-1 SimWorld shockwave run
+    const replayLog = world.getReplayLog();
+    const replaySystem = createHeroSystem();
+    const replayed = runReplay(
+      replayLog,
+      world.getWorldView().tick,
+      withTestWorldSetup(replaySystem, { targetLevel: 4 }),
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(world.getWorldView()),
+    );
+    expect(replaySystem.getIronwallSnapshot(heroId)).toEqual(
+      heroSystem.getIronwallSnapshot(heroId),
+    );
+  });
+
+  it('executes Lv12 Q, E (28% armor_shred), and R (root, 7 periodic tremors, 50% gold detonation + 35% slow) in SimWorld with exact runReplay + computeWorldDigest parity', () => {
+    const heroSystem = createHeroSystem();
+    const setupOpts: WorldTestHookOptions = {
+      targetLevel: 12,
+      // Scale M0 Wave 1 minions to Wave-12-appropriate durability/armor so they survive Q + R's 40% burst & tremors through Lv12 detonation
+      scaleEnemies: { maxHp: 2200, armor: 40 },
+    };
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: withTestWorldSetup(heroSystem, setupOpts),
+    });
+
+    const heroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'start_wave_early' });
+
+    const enemy = advanceUntilEnemyWithin(world, heroId, 240);
+    expect(enemy).not.toBeNull();
+
+    // 1) Cast Q (裂垣震步) toward the enemy squad -> dash + gather + visual slam ring
+    const heroBeforeQ = world.getWorldView().units.find((u) => u.id === heroId)!;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId,
+      slot: 'Q',
+      targetPos: enemy!.pos,
+    });
+    const qEvents = world.step();
+    const heroAfterQ = world.getWorldView().units.find((u) => u.id === heroId)!;
+    expect(qEvents.some((e) => e.type === 'skill_cast' && e.slot === 'Q')).toBe(true);
+    expect(
+      Math.hypot(heroAfterQ.pos.x - heroBeforeQ.pos.x, heroAfterQ.pos.y - heroBeforeQ.pos.y),
+    ).toBeGreaterThan(150);
+    expect(world.getWorldView().zones.some((z) => z.label === '裂垣震步')).toBe(true);
+
+    // 2) Cast E (战吼聚潮) -> verify Rank-2 28% flat armor_shred (40 * 0.28 = 11.2) on armored enemies
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'E' });
+    const eEvents = world.step();
+    expect(eEvents.some((e) => e.type === 'skill_cast' && e.slot === 'E')).toBe(true);
+    const viewAfterE = world.getWorldView();
+    const shreddedEnemy = viewAfterE.units.find(
+      (u) =>
+        u.alive &&
+        u.team === 'enemy' &&
+        u.statuses.some((s) => s.kind === 'armor_shred' && s.sourceId === heroId),
+    );
+    expect(shreddedEnemy).toBeDefined();
+    const shredStatus = shreddedEnemy!.statuses.find(
+      (s) => s.kind === 'armor_shred' && s.sourceId === heroId,
+    )!;
+    expect(shredStatus.magnitude).toBeCloseTo(40 * IRONWALL_E_ARMOR_SHRED_RATIOS[1]!, 5);
+
+    // 3) Cast Lv12 R (千钧封岳) -> immediate 40% damage + root + pure visual ring
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R' });
+    const rCastEvents = world.step();
+    expect(rCastEvents.some((e) => e.type === 'skill_cast' && e.slot === 'R')).toBe(true);
+    expect(rCastEvents.some((e) => e.type === 'damage' && e.sourceId === heroId)).toBe(true);
+
+    const viewAfterR = world.getWorldView();
+    const sealZone = viewAfterR.zones.find((z) => z.label === '千钧封岳');
+    expect(sealZone).toBeDefined();
+    expect(sealZone?.color).toBe(IRONWALL_SIGNATURE_COLOR);
+    expect(sealZone?.dps).toBeUndefined();
+    expect(sealZone?.detonateDamage).toBeUndefined();
+    expect(heroSystem.getIronwallSnapshot(heroId).activeSealRings).toBe(1);
+
+    // Track rooted survivors to prove root freezes their movement in SimWorld
+    const rootedSnapshots = viewAfterR.units
+      .filter((u) => u.alive && u.team === 'enemy' && u.statuses.some((s) => s.kind === 'root'))
+      .map((u) => ({ id: u.id, pos: { ...u.pos } }));
+    expect(rootedSnapshots.length).toBeGreaterThanOrEqual(1);
+
+    // Step 25 ticks -> rooted survivors must remain pinned at exact coordinates
+    for (let i = 0; i < 25; i += 1) {
+      world.step();
+    }
+    const viewMidRoot = world.getWorldView();
+    let checkedStillRooted = 0;
+    for (const snap of rootedSnapshots) {
+      const u = viewMidRoot.units.find((unit) => unit.id === snap.id);
+      if (u && u.alive && u.statuses.some((s) => s.kind === 'root')) {
+        expect(u.pos.x).toBeCloseTo(snap.pos.x, 4);
+        expect(u.pos.y).toBeCloseTo(snap.pos.y, 4);
+        checkedStillRooted += 1;
+      }
+    }
+    expect(checkedStillRooted).toBeGreaterThanOrEqual(1);
+
+    // Step the remaining 203 ticks (total = 228 ticks = 3.8s) -> verify periodic tremors + exact Lv12 detonation + 35% slow + gold ring!
+    let detonateZoneTick: number | null = null;
+    let detonationDamageSeen = false;
+    let detonationSlowSeen = false;
+    for (let i = 0; i < 205; i += 1) {
+      const evs = world.step();
+      const curView = world.getWorldView();
+      const detZone = curView.zones.find(
+        (z) => z.label === '千钧引爆' && z.color === IRONWALL_ACCENT_COLOR,
+      );
+      if (detZone && detonateZoneTick === null) {
+        detonateZoneTick = curView.tick;
+        detonationDamageSeen = evs.some(
+          (e) => e.type === 'damage' && e.sourceId === heroId && e.amount > 0,
+        );
+        detonationSlowSeen = curView.units.some(
+          (u) =>
+            u.alive &&
+            u.team === 'enemy' &&
+            u.statuses.some(
+              (s) =>
+                s.kind === 'slow' &&
+                s.sourceId === heroId &&
+                Math.abs(s.magnitude - IRONWALL_R_DETONATE_SLOW_MAGNITUDE) < 1e-6,
+            ),
+        );
+      }
+    }
+
+    expect(detonateZoneTick).not.toBeNull();
+    expect(detonationDamageSeen).toBe(true);
+    expect(detonationSlowSeen).toBe(true);
+    expect(heroSystem.getIronwallSnapshot(heroId).activeSealRings).toBe(0);
+
+    // 4) Full-world deterministic replay parity check via runReplay + computeWorldDigest
+    const replayLog = world.getReplayLog();
+    const replaySystem = createHeroSystem();
+    const replayed = runReplay(
+      replayLog,
+      world.getWorldView().tick,
+      withTestWorldSetup(replaySystem, setupOpts),
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(world.getWorldView()),
+    );
+    expect(replaySystem.getIronwallSnapshot(heroId)).toEqual(
+      heroSystem.getIronwallSnapshot(heroId),
+    );
+  });
+});

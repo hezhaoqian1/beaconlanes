@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1024'/%3E%3Cpolygon points='16,4 28,16 16,28 4,16' fill='none' stroke='%23f2b84b' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23fff3d1'/%3E%3C/svg%3E"
+    />
+    <title>烽垣三路 · 营市与装备合成买卖实机演示</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background:
+          radial-gradient(circle at 18% 12%, rgba(216, 162, 74, 0.12), transparent 36%),
+          radial-gradient(circle at 84% 86%, rgba(96, 165, 250, 0.1), transparent 38%),
+          #080d1e;
+        color: #fff3d1;
+        font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .page {
+        max-width: 1260px;
+        margin: 0 auto;
+        padding: 12px 16px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 9px 14px;
+        background: rgba(13, 19, 41, 0.94);
+        border: 1px solid rgba(216, 162, 74, 0.34);
+      }
+      .brand {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+      }
+      .brand h1 {
+        margin: 0;
+        font-size: 15px;
+        letter-spacing: 0.08em;
+        color: #f2b84b;
+      }
+      .brand span {
+        font-size: 11.5px;
+        color: #9aa7c7;
+      }
+      .control-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+      .ctrl-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 4px;
+        background: rgba(8, 13, 30, 0.72);
+        border: 1px solid rgba(216, 162, 74, 0.22);
+      }
+      .ctrl-btn {
+        appearance: none;
+        background: rgba(24, 35, 68, 0.9);
+        color: #dce5fa;
+        border: 1px solid rgba(216, 162, 74, 0.32);
+        padding: 4px 9px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+        font-family: inherit;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+      .ctrl-btn:hover {
+        background: rgba(216, 162, 74, 0.2);
+        border-color: #f2b84b;
+        color: #fff3d1;
+      }
+      .ctrl-btn--active {
+        background: rgba(242, 184, 75, 0.24);
+        border-color: #f2b84b;
+        color: #fff3d1;
+      }
+      .ctrl-btn--gold {
+        border-color: rgba(242, 184, 75, 0.65);
+        color: #ffd97d;
+      }
+      .ctrl-btn--emerald {
+        border-color: rgba(74, 222, 128, 0.55);
+        color: #86efac;
+      }
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 268px;
+        gap: 12px;
+        align-items: start;
+      }
+      #shop-mount .bl-shop-shell {
+        max-width: none;
+      }
+      .sidebar {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .side-card {
+        background: linear-gradient(180deg, rgba(18, 27, 56, 0.96), rgba(11, 16, 36, 0.96));
+        border: 1px solid rgba(216, 162, 74, 0.34);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .side-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 7px;
+        border-bottom: 1px solid rgba(216, 162, 74, 0.2);
+      }
+      .hero-badge-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .hero-emblem {
+        width: 38px;
+        height: 38px;
+        display: grid;
+        place-items: center;
+        background: rgba(9, 14, 29, 0.92);
+        border: 1px solid rgba(216, 162, 74, 0.45);
+      }
+      .hero-emblem svg {
+        width: 30px;
+        height: 30px;
+      }
+      .hero-meta-name {
+        font-size: 14px;
+        font-weight: 800;
+        color: #fff3d1;
+      }
+      .hero-meta-sub {
+        font-size: 11px;
+        color: #9aa7c7;
+      }
+      .level-pill {
+        padding: 2px 7px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #f2b84b;
+        border: 1px solid rgba(242, 184, 75, 0.48);
+        background: rgba(9, 14, 29, 0.85);
+        font-variant-numeric: tabular-nums;
+      }
+      .stat-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        font-variant-numeric: tabular-nums;
+      }
+      .stat-cell {
+        padding: 5px 7px;
+        background: rgba(9, 14, 29, 0.82);
+        border: 1px solid rgba(216, 162, 74, 0.16);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .stat-cell--boosted {
+        border-color: rgba(74, 222, 128, 0.45);
+        background: rgba(14, 34, 42, 0.72);
+      }
+      .stat-label {
+        font-size: 10.5px;
+        color: #9aa7c7;
+      }
+      .stat-val-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 4px;
+      }
+      .stat-val {
+        font-size: 13px;
+        font-weight: 700;
+        color: #fff3d1;
+      }
+      .stat-delta {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #4ade80;
+      }
+      .side-title {
+        font-size: 12.5px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        color: #f2b84b;
+      }
+      .ledger-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+      .ledger-item {
+        padding: 6px 8px;
+        background: rgba(9, 14, 29, 0.85);
+        border-left: 2px solid rgba(216, 162, 74, 0.55);
+        font-size: 11.5px;
+        line-height: 1.4;
+        color: #d7e1f7;
+        font-variant-numeric: tabular-nums;
+      }
+      .ledger-item--craft {
+        border-left-color: #4ade80;
+      }
+      .ledger-item--sell {
+        border-left-color: #f2b84b;
+      }
+      .ledger-item--interest {
+        border-left-color: #60a5fa;
+      }
+      .ledger-empty {
+        font-size: 11.5px;
+        color: #8896b8;
+        padding: 4px 0;
+      }
+      @media (max-width: 1060px) {
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <h1>烽垣三路 · 营市与装备合成买卖</h1>
+          <span>真实 SimWorld + HeroModuleHooks 交易与属性实时生效</span>
+        </div>
+        <div class="control-row">
+          <div class="ctrl-group" id="hero-controls" aria-label="切换英雄"></div>
+          <div class="ctrl-group" id="level-controls" aria-label="切换等级">
+            <button type="button" class="ctrl-btn" data-level="1">Lv.1</button>
+            <button type="button" class="ctrl-btn ctrl-btn--active" data-level="6">Lv.6</button>
+            <button type="button" class="ctrl-btn" data-level="12">Lv.12</button>
+          </div>
+          <div class="ctrl-group" aria-label="经济测试操作">
+            <button type="button" class="ctrl-btn ctrl-btn--gold" id="btn-add-gold" data-testid="btn-add-gold">+500g</button>
+            <button type="button" class="ctrl-btn ctrl-btn--emerald" id="btn-settle-interest" data-testid="btn-settle-interest">结算利息</button>
+            <button type="button" class="ctrl-btn" id="btn-toggle-phase" data-testid="btn-toggle-phase">当前：备战期可买</button>
+            <button type="button" class="ctrl-btn" id="btn-reset" data-testid="btn-reset">重置</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <div id="shop-mount"></div>
+        <aside class="sidebar">
+          <section class="side-card" id="hero-stats-card" data-testid="hero-stats-card">
+            <div class="side-head">
+              <div class="hero-badge-row">
+                <div class="hero-emblem" id="hero-emblem"></div>
+                <div>
+                  <div class="hero-meta-name" id="hero-name"></div>
+                  <div class="hero-meta-sub" id="hero-sub"></div>
+                </div>
+              </div>
+              <span class="level-pill" id="hero-level-pill">Lv.6</span>
+            </div>
+            <div class="stat-grid" id="hero-stat-grid"></div>
+          </section>
+
+          <section class="side-card" data-testid="tx-ledger">
+            <div class="side-head">
+              <span class="side-title">实机交易流水</span>
+              <span class="hero-meta-sub" id="tx-count">0 笔</span>
+            </div>
+            <ul class="ledger-list" id="ledger-list">
+              <li class="ledger-empty">点击左侧基础件或成品「一键合成 / 出售」体验完整买卖流程。</li>
+            </ul>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="/src/ui/shopSandbox.ts"></script>
+  </body>
+</html>

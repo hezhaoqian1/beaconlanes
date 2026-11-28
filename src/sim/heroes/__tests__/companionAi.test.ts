@@ -1,0 +1,530 @@
+import { describe, expect, it } from 'vitest';
+import {
+  SIM_TICK_RATE,
+  type EntityId,
+  type HeroModuleHooks,
+  type SimContext,
+  type SimEvent,
+  type UnitState,
+} from '../../contracts';
+import { computeWorldDigest } from '../../core/replay';
+import { SimWorld } from '../../core/world';
+import { BEACON_POS, M0_TOWER_POS } from '../../lanes/map';
+import { decideCompanionCommands, resolveCompanionLane } from '../companionAi';
+import { createHeroSystem, getXpToNextLevel } from '../index';
+
+interface CompanionHarnessOptions {
+  companionStartLevel?: number;
+  onCompanionTickBeforeAi?: (ctx: SimContext, hero: UnitState) => void;
+}
+
+function createCompanionHooks(
+  heroSystem: ReturnType<typeof createHeroSystem>,
+  options?: CompanionHarnessOptions,
+): HeroModuleHooks {
+  const leveledCompanions = new Set<EntityId>();
+
+  return {
+    ...heroSystem.hooks,
+    onHeroTick(ctx, hero) {
+      if (!hero.isPlayer && !leveledCompanions.has(hero.id)) {
+        leveledCompanions.add(hero.id);
+        const startLevel = options?.companionStartLevel ?? 1;
+        if (startLevel > 1) {
+          let totalXp = 0;
+          for (let lv = hero.level ?? 1; lv < startLevel; lv += 1) {
+            totalXp += getXpToNextLevel(lv);
+          }
+          heroSystem.grantXp(hero, totalXp, ctx);
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+        }
+      }
+      if (!hero.isPlayer) {
+        options?.onCompanionTickBeforeAi?.(ctx, hero);
+      }
+      return heroSystem.hooks.onHeroTick?.(ctx, hero);
+    },
+  };
+}
+
+function getCompanion(world: SimWorld): UnitState {
+  const view = world.getWorldView();
+  const companion = view.units.find((u) => u.kind === 'hero' && !u.isPlayer);
+  if (!companion) {
+    throw new Error('Expected a companion hero in SimWorld');
+  }
+  return companion;
+}
+
+function dist(a: { x: number; y: number }, b: { x: number; y: number }): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+describe('companionAi — deterministic SimWorld companion hero AI', () => {
+  it('moves companion off spawn to defense anchor and actively engages incoming enemies', () => {
+    const heroSystem = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(heroSystem, { companionStartLevel: 2 }),
+    });
+
+    const spawnPos = { ...getCompanion(world).pos };
+    const expectedAnchor = { x: M0_TOWER_POS.x, y: M0_TOWER_POS.y - 90 };
+
+    // 备战期推进 3 秒：铁壁随从应主动离开出生点，站稳在中路塔前 90px 防守锚点
+    for (let i = 0; i < 3 * SIM_TICK_RATE; i += 1) {
+      world.step();
+    }
+    const atAnchor = getCompanion(world);
+    expect(dist(atAnchor.pos, spawnPos)).toBeGreaterThan(250);
+    expect(dist(atAnchor.pos, expectedAnchor)).toBeLessThanOrEqual(30);
+    expect(atAnchor.vel.x).toBe(0);
+    expect(atAnchor.vel.y).toBe(0);
+
+    // 提前开波并推进 15 秒：铁壁随从应主动迎击并产生真实伤害事件（玩家全程无输入）
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const companionId = atAnchor.id;
+    let companionDamageEvents = 0;
+    for (let i = 0; i < 15 * SIM_TICK_RATE; i += 1) {
+      const events = world.step();
+      for (const ev of events) {
+        if (ev.type === 'damage' && ev.sourceId === companionId && ev.amount > 0) {
+          companionDamageEvents += 1;
+        }
+      }
+    }
+    expect(companionDamageEvents).toBeGreaterThan(0);
+  });
+
+  it('falls back from invalid assignedLane ("left") to active "mid" lane in m0_single_lane', () => {
+    const heroSystem = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(heroSystem),
+    });
+
+    const initialView = world.getWorldView();
+    const companion0 = getCompanion(world);
+    expect(initialView.activeLanes).toEqual(['mid']);
+    expect(resolveCompanionLane(initialView, { ...companion0, assignedLane: 'left' })).toBe('mid');
+
+    // 显式再下发一次非法分路 left，验证依旧稳稳回退至 mid 塔前，不撞左边界
+    world.enqueueCommand({
+      type: 'assign_companion_lane',
+      heroId: companion0.id,
+      lane: 'left',
+    });
+
+    for (let i = 0; i < 3 * SIM_TICK_RATE; i += 1) {
+      world.step();
+    }
+
+    const companionAfter = getCompanion(world);
+    const midAnchor = { x: M0_TOWER_POS.x, y: M0_TOWER_POS.y - 90 };
+    expect(Math.abs(companionAfter.pos.x - M0_TOWER_POS.x)).toBeLessThanOrEqual(28);
+    expect(dist(companionAfter.pos, midAnchor)).toBeLessThanOrEqual(30);
+
+    // 对照三路模式：activeLanes 包含 left 时，分配到 left 应确实前往左路塔前
+    const threeLaneSystem = createHeroSystem();
+    const threeLaneWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(threeLaneSystem),
+    });
+    const leftCompanion0 = getCompanion(threeLaneWorld);
+    expect(resolveCompanionLane(threeLaneWorld.getWorldView(), leftCompanion0)).toBe('left');
+    for (let i = 0; i < 4 * SIM_TICK_RATE; i += 1) {
+      threeLaneWorld.step();
+    }
+    const leftCompanionAfter = getCompanion(threeLaneWorld);
+    expect(leftCompanionAfter.pos.x).toBeLessThan(350);
+  });
+
+  it('retreats low-HP (< 28%) companion toward ally beacon instead of charging into enemies', () => {
+    const heroSystem = createHeroSystem();
+    let triggeredLowHp = false;
+    let triggerPos: { x: number; y: number } | null = null;
+    let triggerBeaconDist = 0;
+
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(heroSystem, {
+        companionStartLevel: 2,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (triggeredLowHp) {
+            return;
+          }
+          const closeEnemy = ctx
+            .getUnitsInRadius(hero.pos, 320)
+            .find((u) => u.alive && u.team !== hero.team);
+          if (closeEnemy) {
+            hero.hp = hero.maxHp * 0.2;
+            triggeredLowHp = true;
+            triggerPos = { x: hero.pos.x, y: hero.pos.y };
+            triggerBeaconDist = dist(hero.pos, BEACON_POS);
+          }
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    let wCastDuringRetreat = false;
+    let ticksAfterTrigger = 0;
+    const companionId = getCompanion(world).id;
+
+    for (let i = 0; i < 16 * SIM_TICK_RATE; i += 1) {
+      const events = world.step();
+      if (triggeredLowHp) {
+        ticksAfterTrigger += 1;
+        if (events.some((ev) => ev.type === 'skill_cast' && ev.heroId === companionId && ev.slot === 'W')) {
+          wCastDuringRetreat = true;
+        }
+        if (ticksAfterTrigger >= Math.round(1.5 * SIM_TICK_RATE)) {
+          break;
+        }
+      }
+    }
+
+    expect(triggeredLowHp).toBe(true);
+    expect(triggerPos).not.toBeNull();
+
+    const companionAfter = getCompanion(world);
+    const beaconDistAfter = dist(companionAfter.pos, BEACON_POS);
+    // 残血后应向我方烽火台（更大 y）撤退并开启铁壁 W 护盾，而非向前送死
+    expect(companionAfter.alive).toBe(true);
+    expect(companionAfter.pos.y).toBeGreaterThan(triggerPos!.y + 80);
+    expect(beaconDistAfter).toBeLessThan(triggerBeaconDist - 80);
+    expect(wCastDuringRetreat).toBe(true);
+  });
+
+  it('auto-casts Ironwall E taunt & W shield on approaching enemies, and Windplume W backward dash when dove', () => {
+    // 4a. 铁壁随从自动释放 E 嘲讽与 W 护盾（强化本波敌兵血量/伤害以模拟中后期高压兵潮，避免被 Lv2 铁壁 Q 一击全秒）
+    const ironwallSystem = createHeroSystem();
+    const buffedEnemyIds = new Set<EntityId>();
+    const ironwallWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(ironwallSystem, {
+        companionStartLevel: 2,
+        onCompanionTickBeforeAi(ctx, hero) {
+          for (const snapshot of ctx.world.units) {
+            if (
+              snapshot.alive &&
+              snapshot.team !== hero.team &&
+              snapshot.kind === 'minion' &&
+              !buffedEnemyIds.has(snapshot.id)
+            ) {
+              const live = ctx.getUnit(snapshot.id);
+              if (live) {
+                live.maxHp = 520;
+                live.hp = 520;
+                live.attackDamage = 36;
+                buffedEnemyIds.add(live.id);
+              }
+            }
+          }
+        },
+      }),
+    });
+
+    const ironwallId = getCompanion(ironwallWorld).id;
+    ironwallWorld.enqueueCommand({ type: 'start_wave_early' });
+
+    let ironwallCastE = false;
+    let ironwallCastW = false;
+    let appliedTaunt = false;
+
+    for (let i = 0; i < 18 * SIM_TICK_RATE; i += 1) {
+      const events = ironwallWorld.step();
+      for (const ev of events) {
+        if (ev.type === 'skill_cast' && ev.heroId === ironwallId) {
+          if (ev.slot === 'E') ironwallCastE = true;
+          if (ev.slot === 'W') ironwallCastW = true;
+        }
+        if (ev.type === 'status_applied' && ev.kind === 'taunt') {
+          appliedTaunt = true;
+        }
+      }
+    }
+
+    expect(ironwallCastE).toBe(true);
+    expect(appliedTaunt).toBe(true);
+    expect(ironwallCastW).toBe(true);
+
+    // 4b. 风翎随从在敌军贴脸 (< 145px) 时向反方向自动释放 W 滑步拉开
+    const windplumeSystem = createHeroSystem();
+    let ambushInjected = false;
+    let preDashHeroPos: { x: number; y: number } | null = null;
+    let divingEnemyPos: { x: number; y: number } | null = null;
+
+    const windplumeWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'windplume'],
+      hooks: createCompanionHooks(windplumeSystem, {
+        companionStartLevel: 2,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (ambushInjected) {
+            return;
+          }
+          const enemy = ctx.world.units.find(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          if (enemy) {
+            // 将风翎摆到敌兵南侧 95px（贴脸 < 145px），验证其立即向反方向（正南）释放 W 滑步
+            hero.pos = { x: enemy.pos.x, y: enemy.pos.y + 95 };
+            preDashHeroPos = { x: hero.pos.x, y: hero.pos.y };
+            divingEnemyPos = { x: enemy.pos.x, y: enemy.pos.y };
+            ambushInjected = true;
+          }
+        },
+      }),
+    });
+
+    const windplumeId = getCompanion(windplumeWorld).id;
+    windplumeWorld.enqueueCommand({ type: 'start_wave_early' });
+
+    let windplumeCastW = false;
+    let postDashHeroPos: { x: number; y: number } | null = null;
+
+    for (let i = 0; i < 6 * SIM_TICK_RATE; i += 1) {
+      const events = windplumeWorld.step();
+      if (ambushInjected) {
+        if (events.some((ev) => ev.type === 'skill_cast' && ev.heroId === windplumeId && ev.slot === 'W')) {
+          windplumeCastW = true;
+          postDashHeroPos = { ...getCompanion(windplumeWorld).pos };
+          break;
+        }
+      }
+    }
+
+    expect(ambushInjected).toBe(true);
+    expect(windplumeCastW).toBe(true);
+    expect(preDashHeroPos).not.toBeNull();
+    expect(postDashHeroPos).not.toBeNull();
+    expect(divingEnemyPos).not.toBeNull();
+    // 风翎滑步方向应严格远离贴脸敌兵（向南增加 y 且拉大距离 > 150px）
+    expect(postDashHeroPos!.y).toBeGreaterThan(preDashHeroPos!.y + 150);
+    expect(dist(postDashHeroPos!, divingEnemyPos!)).toBeGreaterThan(
+      dist(preDashHeroPos!, divingEnemyPos!) + 150,
+    );
+    expect(
+      windplumeWorld.getWorldView().zones.some((z) => z.label === '回风气旋'),
+    ).toBe(true);
+  });
+
+  it('produces 100% identical world digests and event streams across two runs with the same seed', () => {
+    const runMatch = (): { digest: string; events: SimEvent[] } => {
+      const heroSystem = createHeroSystem();
+      const world = new SimWorld({
+        seed: 20261128,
+        mode: 'm0_single_lane',
+        heroIds: ['windplume', 'ironwall'],
+        hooks: createCompanionHooks(heroSystem, { companionStartLevel: 2 }),
+      });
+
+      world.enqueueCommand({ type: 'start_wave_early' });
+      const allEvents: SimEvent[] = [];
+      for (let i = 0; i < 15 * SIM_TICK_RATE; i += 1) {
+        allEvents.push(...world.step());
+      }
+      return {
+        digest: computeWorldDigest(world.getWorldView()),
+        events: allEvents,
+      };
+    };
+
+    const runA = runMatch();
+    const runB = runMatch();
+
+    expect(runA.digest).toBe(runB.digest);
+    expect(runA.events).toEqual(runB.events);
+  });
+
+  it('respects early-exit guards (player, dead, stun, active taunt) and silence / tower-destroyed fallback', () => {
+    const heroSystem = createHeroSystem();
+    let checkedGuards = false;
+
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          heroSystem.hooks.onHeroTick?.(ctx, hero);
+          if (hero.isPlayer) {
+            expect(decideCompanionCommands(ctx, hero)).toEqual([]);
+            return undefined;
+          }
+
+          if (!checkedGuards) {
+            checkedGuards = true;
+
+            // 1) 眩晕返回空数组
+            const stunned: UnitState = {
+              ...hero,
+              statuses: [
+                {
+                  id: 'st_stun',
+                  kind: 'stun',
+                  sourceId: 999,
+                  remainingTicks: 30,
+                  magnitude: 1,
+                },
+              ],
+            };
+            expect(decideCompanionCommands(ctx, stunned)).toEqual([]);
+
+            // 2) 死亡返回空数组
+            const dead: UnitState = { ...hero, alive: false, hp: 0 };
+            expect(decideCompanionCommands(ctx, dead)).toEqual([]);
+
+            // 3) 无效嘲讽（来源不存在）不阻断正常决策
+            const staleTaunt: UnitState = {
+              ...hero,
+              statuses: [
+                {
+                  id: 'st_stale_taunt',
+                  kind: 'taunt',
+                  sourceId: 999999,
+                  remainingTicks: 30,
+                  magnitude: 1,
+                },
+              ],
+            };
+            expect(decideCompanionCommands(ctx, staleTaunt).length).toBeGreaterThan(0);
+
+            // 4) 沉默时禁止发 cast_skill（残血铁壁仍只发 move，不发 W）
+            const silencedLowHp: UnitState = {
+              ...hero,
+              hp: hero.maxHp * 0.2,
+              statuses: [
+                {
+                  id: 'st_silence',
+                  kind: 'silence',
+                  sourceId: 999,
+                  remainingTicks: 30,
+                  magnitude: 1,
+                },
+              ],
+            };
+            const silencedCmds = decideCompanionCommands(ctx, silencedLowHp);
+            expect(silencedCmds.some((c) => c.type === 'move')).toBe(true);
+            expect(silencedCmds.some((c) => c.type === 'cast_skill')).toBe(false);
+          }
+
+          return decideCompanionCommands(ctx, hero);
+        },
+      },
+    });
+
+    world.step();
+    expect(checkedGuards).toBe(true);
+
+    // 5) 防御塔全毁后，锚点回退到烽火台前 130px（y = 1620 - 130 = 1490）
+    const fallbackSystem = createHeroSystem();
+    let destroyedMidTower = false;
+    const fallbackWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(fallbackSystem, {
+        onCompanionTickBeforeAi(ctx) {
+          if (destroyedMidTower) return;
+          const tower = ctx.world.units.find((u) => u.kind === 'tower' && u.alive);
+          if (tower) {
+            const liveTower = ctx.getUnit(tower.id);
+            if (liveTower) {
+              liveTower.alive = false;
+              liveTower.hp = 0;
+              destroyedMidTower = true;
+            }
+          }
+        },
+      }),
+    });
+
+    for (let i = 0; i < 3 * SIM_TICK_RATE; i += 1) {
+      fallbackWorld.step();
+    }
+    const beaconAnchor = { x: BEACON_POS.x, y: BEACON_POS.y - 130 };
+    expect(dist(getCompanion(fallbackWorld).pos, beaconAnchor)).toBeLessThanOrEqual(30);
+  });
+
+  it('supports active hostile taunt guard and generic canonical hero skill reserve (20% mana)', () => {
+    const heroSystem = createHeroSystem();
+    let verifiedActiveTaunt = false;
+    let verifiedGenericHero = false;
+
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'starspark'],
+      hooks: createCompanionHooks(heroSystem, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          const enemy = ctx.world.units.find(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          if (!enemy) {
+            return;
+          }
+
+          if (!verifiedActiveTaunt) {
+            const taunted: UnitState = {
+              ...hero,
+              statuses: [
+                {
+                  id: 'st_active_taunt',
+                  kind: 'taunt',
+                  sourceId: enemy.id,
+                  remainingTicks: 30,
+                  magnitude: 1,
+                },
+              ],
+            };
+            expect(decideCompanionCommands(ctx, taunted)).toEqual([]);
+            verifiedActiveTaunt = true;
+          }
+
+          if (!verifiedGenericHero) {
+            // 将星火术士移到敌兵射程内验证 20% 留蓝机制
+            const nearHero: UnitState = {
+              ...hero,
+              pos: { x: enemy.pos.x, y: enemy.pos.y + 220 },
+              mana: hero.maxMana * 0.22, // 扣蓝后将低于 20% 余量，不应施法
+            };
+            const lowManaCmds = decideCompanionCommands(ctx, nearHero);
+            expect(lowManaCmds.some((c) => c.type === 'cast_skill')).toBe(false);
+
+            const richManaHero: UnitState = {
+              ...nearHero,
+              mana: hero.maxMana, // 蓝量充足，应施放就绪技能
+            };
+            const richManaCmds = decideCompanionCommands(ctx, richManaHero);
+            expect(richManaCmds.some((c) => c.type === 'cast_skill')).toBe(true);
+            verifiedGenericHero = true;
+          }
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && (!verifiedActiveTaunt || !verifiedGenericHero); i += 1) {
+      world.step();
+    }
+
+    expect(verifiedActiveTaunt).toBe(true);
+    expect(verifiedGenericHero).toBe(true);
+  });
+});

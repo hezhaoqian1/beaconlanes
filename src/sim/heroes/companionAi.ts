@@ -1,0 +1,985 @@
+import { getHeroDefinition, getSkillRankIndex } from '../../data/heroes';
+import type { SkillDefinition } from '../../data/types';
+import type {
+  LaneId,
+  SimCommand,
+  SimContext,
+  SimWorldView,
+  SkillSlot,
+  StatusEffectKind,
+  Team,
+  UnitState,
+  Vec2,
+} from '../contracts';
+import { isCanonicalHeroId, sanitizeHeroLevel } from './leveling';
+
+// ── 随从 AI 确定性行为常量 ────────────────────────────────────────────
+const VISION_RADIUS = 460;
+const RETREAT_HP_RATIO = 0.28;
+const TOWER_ANCHOR_OFFSET = 90;
+const BEACON_ANCHOR_OFFSET = 130;
+const ANCHOR_STOP_RADIUS = 28;
+const BEACON_SAFE_STOP_RADIUS = 48;
+const RANGED_ATTACK_THRESHOLD = 140;
+const RANGED_KITE_RATIO = 0.55;
+const RANGED_APPROACH_RATIO = 0.9;
+const MELEE_STOP_RATIO = 0.85;
+const STRUCTURE_THREAT_BUFFER = 25;
+const GENERIC_MANA_RESERVE_RATIO = 0.2;
+
+// ── 铁壁技能决策常量 ──────────────────────────────────────────────────
+const IRONWALL_E_RADIUS = 220;
+const IRONWALL_E_TOWER_THREAT_RADIUS = 180;
+const IRONWALL_W_HP_THRESHOLD = 0.75;
+const IRONWALL_W_TOWER_RADIUS = 260;
+const IRONWALL_Q_MIN_DIST = 110;
+const IRONWALL_Q_MAX_DIST = 250;
+const IRONWALL_Q_CLUSTER_RADIUS = 140;
+const IRONWALL_R_RADIUS = 280;
+
+// ── 风翎技能决策常量 ──────────────────────────────────────────────────
+const WINDPLUME_W_PEEL_DISTANCE = 145;
+const WINDPLUME_W_DASH_DISTANCE = 240;
+const WINDPLUME_Q_CAST_RANGE = 350;
+const WINDPLUME_E_HIGH_HP_THRESHOLD = 320;
+const WINDPLUME_R_RANGE = 650;
+const WINDPLUME_R_HALF_WIDTH = 57.5;
+
+function zeroVec(): Vec2 {
+  return { x: 0, y: 0 };
+}
+
+function dist(a: Vec2, b: Vec2): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+function normalize(dx: number, dy: number): Vec2 {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || len <= 1e-6) {
+    return { x: 0, y: 0 };
+  }
+  return { x: dx / len, y: dy / len };
+}
+
+function effectiveAttackReach(attacker: UnitState, target: UnitState): number {
+  const range = Number.isFinite(attacker.attackRange) ? Math.max(0, attacker.attackRange) : 0;
+  const attackerRadius = Number.isFinite(attacker.radius) ? Math.max(0, attacker.radius) : 0;
+  const targetRadius = Number.isFinite(target.radius) ? Math.max(0, target.radius) : 0;
+  return Math.max(range, attackerRadius + targetRadius + 12);
+}
+
+function hasActiveStatus(unit: UnitState, kind: StatusEffectKind): boolean {
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const status = unit.statuses[i];
+    if (status && status.kind === kind && status.remainingTicks > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 与 SimWorld.getActiveHostileTaunter 保持一致：
+ * 取首个有效 taunt 状态并校验施法者存活且敌对。
+ */
+function hasActiveHostileTaunter(ctx: SimContext, hero: UnitState): boolean {
+  for (let i = 0; i < hero.statuses.length; i += 1) {
+    const status = hero.statuses[i];
+    if (status && status.kind === 'taunt' && status.remainingTicks > 0) {
+      const taunter = ctx.getUnit(status.sourceId);
+      return Boolean(taunter && taunter.alive && taunter.hp > 0 && taunter.team !== hero.team);
+    }
+  }
+  return false;
+}
+
+function isDashBlockedByRoot(hero: UnitState, slot: SkillSlot): boolean {
+  if (!hasActiveStatus(hero, 'root')) {
+    return false;
+  }
+  return (
+    (hero.heroId === 'ironwall' && slot === 'Q') ||
+    (hero.heroId === 'windplume' && slot === 'W') ||
+    (hero.heroId === 'tidebreaker' && slot === 'Q') ||
+    (hero.heroId === 'nightswallow' && slot === 'W')
+  );
+}
+
+/**
+ * 解析随从有效守线路线（防 m0_single_lane 非法分路回退）。
+ */
+export function resolveCompanionLane(world: SimWorldView, hero: UnitState): LaneId {
+  const preferred = hero.assignedLane ?? hero.lane;
+  if (preferred && world.activeLanes.includes(preferred)) {
+    return preferred;
+  }
+  return world.activeLanes[0] ?? 'mid';
+}
+
+interface PolylineProjection {
+  readonly segIdx: number;
+  readonly projPos: Vec2;
+  readonly distFromStart: number;
+}
+
+function projectOnPolyline(pos: Vec2, waypoints: readonly Vec2[]): PolylineProjection {
+  let bestSegIdx = 0;
+  let bestProj: Vec2 = waypoints[0] ?? pos;
+  let bestDistSq = Infinity;
+  let bestDistFromStart = 0;
+  let cumulative = 0;
+
+  for (let i = 0; i < waypoints.length - 1; i += 1) {
+    const a = waypoints[i];
+    const b = waypoints[i + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const segLenSq = abx * abx + aby * aby;
+    const segLen = Math.sqrt(segLenSq);
+    const t =
+      segLenSq <= 1e-8
+        ? 0
+        : Math.max(0, Math.min(1, ((pos.x - a.x) * abx + (pos.y - a.y) * aby) / segLenSq));
+    const px = a.x + abx * t;
+    const py = a.y + aby * t;
+    const dx = pos.x - px;
+    const dy = pos.y - py;
+    const dSq = dx * dx + dy * dy;
+
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestSegIdx = i;
+      bestProj = { x: px, y: py };
+      bestDistFromStart = cumulative + segLen * t;
+    }
+    cumulative += segLen;
+  }
+
+  return {
+    segIdx: bestSegIdx,
+    projPos: bestProj,
+    distFromStart: bestDistFromStart,
+  };
+}
+
+/**
+ * 沿路点折线朝敌方方向（索引 0 方向）前移 offset 像素。
+ */
+function stepAlongPolylineTowardStart(
+  waypoints: readonly Vec2[],
+  segIdx: number,
+  startPos: Vec2,
+  offset: number,
+): Vec2 {
+  let cur = startPos;
+  let remaining = offset;
+
+  for (let i = segIdx; i >= 0 && remaining > 1e-4; i -= 1) {
+    const vertex = waypoints[i];
+    const dx = vertex.x - cur.x;
+    const dy = vertex.y - cur.y;
+    const segDist = Math.hypot(dx, dy);
+    if (segDist <= 1e-6) {
+      cur = vertex;
+      continue;
+    }
+    if (segDist >= remaining) {
+      return {
+        x: cur.x + (dx / segDist) * remaining,
+        y: cur.y + (dy / segDist) * remaining,
+      };
+    }
+    remaining -= segDist;
+    cur = vertex;
+  }
+
+  return cur;
+}
+
+function clampToMap(pos: Vec2, world: SimWorldView): Vec2 {
+  const margin = 40;
+  return {
+    x: Math.max(margin, Math.min(world.mapWidth - margin, pos.x)),
+    y: Math.max(margin, Math.min(world.mapHeight - margin, pos.y)),
+  };
+}
+
+function findAllyBeacon(
+  ctx: SimContext,
+  world: SimWorldView,
+  team: Team,
+): UnitState | undefined {
+  const direct = ctx.getUnit(world.beaconId);
+  if (direct && direct.alive && direct.hp > 0 && direct.team === team) {
+    return direct;
+  }
+  for (let i = 0; i < world.units.length; i += 1) {
+    const unit = world.units[i];
+    if (unit.kind === 'beacon' && unit.team === team && unit.alive && unit.hp > 0) {
+      return unit;
+    }
+  }
+  return undefined;
+}
+
+function computeDefenseAnchor(
+  world: SimWorldView,
+  lane: LaneId,
+  allyTowers: readonly UnitState[],
+  beacon: UnitState | undefined,
+): Vec2 {
+  const waypoints = world.laneWaypoints[lane];
+  let frontTower: UnitState | null = null;
+  let frontTowerProgress = Infinity;
+
+  for (let i = 0; i < allyTowers.length; i += 1) {
+    const tower = allyTowers[i];
+    if (tower.lane !== lane) {
+      continue;
+    }
+    const progress =
+      waypoints.length >= 2
+        ? projectOnPolyline(tower.pos, waypoints).distFromStart
+        : tower.pos.y;
+    if (
+      frontTower === null ||
+      progress < frontTowerProgress ||
+      (progress === frontTowerProgress && tower.id < frontTower.id)
+    ) {
+      frontTower = tower;
+      frontTowerProgress = progress;
+    }
+  }
+
+  const baseUnit = frontTower ?? beacon;
+  const offset = frontTower ? TOWER_ANCHOR_OFFSET : BEACON_ANCHOR_OFFSET;
+
+  if (!baseUnit) {
+    if (waypoints.length > 0) {
+      const last = waypoints[waypoints.length - 1];
+      return clampToMap({ x: last.x, y: last.y - offset }, world);
+    }
+    return clampToMap({ x: world.mapWidth * 0.5, y: world.mapHeight - 220 }, world);
+  }
+
+  if (waypoints.length < 2) {
+    return clampToMap({ x: baseUnit.pos.x, y: baseUnit.pos.y - offset }, world);
+  }
+
+  const proj = projectOnPolyline(baseUnit.pos, waypoints);
+  const ahead = stepAlongPolylineTowardStart(waypoints, proj.segIdx, proj.projPos, offset);
+  return clampToMap(ahead, world);
+}
+
+function getLivingHostilesInRadius(
+  ctx: SimContext,
+  pos: Vec2,
+  radius: number,
+  heroTeam: Team,
+): UnitState[] {
+  const nearby = ctx.getUnitsInRadius(pos, radius);
+  const hostiles: UnitState[] = [];
+  for (let i = 0; i < nearby.length; i += 1) {
+    const unit = nearby[i];
+    if (unit.alive && unit.hp > 0 && unit.team !== heroTeam) {
+      hostiles.push(unit);
+    }
+  }
+  return hostiles;
+}
+
+function findNearestUnit(origin: Vec2, units: readonly UnitState[]): UnitState | null {
+  let best: UnitState | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < units.length; i += 1) {
+    const u = units[i];
+    const d = dist(origin, u.pos);
+    if (best === null || d < bestDist || (d === bestDist && u.id < best.id)) {
+      best = u;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+function isThreateningStructure(enemy: UnitState, structures: readonly UnitState[]): boolean {
+  for (let i = 0; i < structures.length; i += 1) {
+    const structure = structures[i];
+    const threatDist = effectiveAttackReach(enemy, structure) + STRUCTURE_THREAT_BUFFER;
+    if (dist(enemy.pos, structure.pos) <= threatDist) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isNearAnyStructure(
+  enemy: UnitState,
+  structures: readonly UnitState[],
+  radius: number,
+): boolean {
+  for (let i = 0; i < structures.length; i += 1) {
+    if (dist(enemy.pos, structures[i].pos) <= radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function selectPrimaryTarget(
+  hero: UnitState,
+  enemies: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+): UnitState | null {
+  let bestThreat: UnitState | null = null;
+  let bestThreatDist = Infinity;
+  let bestNearest: UnitState | null = null;
+  let bestNearestDist = Infinity;
+
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    const d = dist(hero.pos, enemy.pos);
+
+    if (
+      bestNearest === null ||
+      d < bestNearestDist ||
+      (d === bestNearestDist && enemy.id < bestNearest.id)
+    ) {
+      bestNearest = enemy;
+      bestNearestDist = d;
+    }
+
+    if (isThreateningStructure(enemy, allyStructures)) {
+      if (
+        bestThreat === null ||
+        d < bestThreatDist ||
+        (d === bestThreatDist && enemy.id < bestThreat.id)
+      ) {
+        bestThreat = enemy;
+        bestThreatDist = d;
+      }
+    }
+  }
+
+  return bestThreat ?? bestNearest;
+}
+
+function getReadySkill(
+  hero: UnitState,
+  slot: SkillSlot,
+  reserveManaRatio = 0,
+): SkillDefinition | null {
+  if (!isCanonicalHeroId(hero.heroId)) {
+    return null;
+  }
+  if (hasActiveStatus(hero, 'silence') || isDashBlockedByRoot(hero, slot)) {
+    return null;
+  }
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex(slot, level);
+  if (rankIdx < 0) {
+    return null;
+  }
+  const cd = hero.skillCooldownTicks?.[slot] ?? 0;
+  if (!Number.isFinite(cd) || cd > 0) {
+    return null;
+  }
+  const skill = getHeroDefinition(hero.heroId).skills[slot];
+  const manaCost = skill.manaCost[rankIdx] ?? 0;
+  const maxMana = Number.isFinite(hero.maxMana) && hero.maxMana > 0 ? hero.maxMana : 0;
+  const reserve = maxMana * reserveManaRatio;
+  if (!Number.isFinite(hero.mana) || hero.mana < manaCost || hero.mana - manaCost < reserve) {
+    return null;
+  }
+  return skill;
+}
+
+function computeRetreatDirection(
+  heroPos: Vec2,
+  beaconPos: Vec2,
+  nearestEnemy: UnitState | null,
+): Vec2 {
+  const distToBeacon = dist(heroPos, beaconPos);
+  const awayFromEnemy = nearestEnemy
+    ? normalize(heroPos.x - nearestEnemy.pos.x, heroPos.y - nearestEnemy.pos.y)
+    : zeroVec();
+
+  if (distToBeacon <= BEACON_SAFE_STOP_RADIUS) {
+    if (nearestEnemy && dist(heroPos, nearestEnemy.pos) <= 320) {
+      if (awayFromEnemy.x !== 0 || awayFromEnemy.y !== 0) {
+        return awayFromEnemy;
+      }
+      return { x: 0, y: 1 };
+    }
+    return zeroVec();
+  }
+
+  const toBeacon = normalize(beaconPos.x - heroPos.x, beaconPos.y - heroPos.y);
+  if (nearestEnemy && dist(heroPos, nearestEnemy.pos) <= 280) {
+    const blended = normalize(
+      toBeacon.x * 0.7 + awayFromEnemy.x * 0.3,
+      toBeacon.y * 0.7 + awayFromEnemy.y * 0.3,
+    );
+    if (blended.x !== 0 || blended.y !== 0) {
+      return blended;
+    }
+  }
+  return toBeacon;
+}
+
+function computeWindplumePeelDirection(
+  heroPos: Vec2,
+  nearestEnemy: UnitState,
+  beaconPos: Vec2,
+): Vec2 {
+  const away = normalize(heroPos.x - nearestEnemy.pos.x, heroPos.y - nearestEnemy.pos.y);
+  const toBeacon = normalize(beaconPos.x - heroPos.x, beaconPos.y - heroPos.y);
+
+  if (away.x === 0 && away.y === 0) {
+    return toBeacon.x !== 0 || toBeacon.y !== 0 ? toBeacon : { x: 0, y: 1 };
+  }
+
+  // 若远离方向与回防烽火台方向不冲突，轻微向安全后方修正，避免侧撞窄道边界
+  const dot = away.x * toBeacon.x + away.y * toBeacon.y;
+  if (dot >= 0 && (toBeacon.x !== 0 || toBeacon.y !== 0)) {
+    const blended = normalize(away.x * 0.75 + toBeacon.x * 0.25, away.y * 0.75 + toBeacon.y * 0.25);
+    if (blended.x !== 0 || blended.y !== 0) {
+      return blended;
+    }
+  }
+  return away;
+}
+
+function isEliteOrBoss(unit: UnitState): boolean {
+  return unit.kind === 'boss' || unit.minionArchetype === 'elite';
+}
+
+function isWindplumeEHighValueTarget(unit: UnitState): boolean {
+  return (
+    unit.kind === 'boss' ||
+    unit.flying ||
+    unit.minionArchetype === 'flying' ||
+    unit.minionArchetype === 'siege' ||
+    unit.minionArchetype === 'elite' ||
+    unit.maxHp >= WINDPLUME_E_HIGH_HP_THRESHOLD ||
+    unit.hp >= WINDPLUME_E_HIGH_HP_THRESHOLD
+  );
+}
+
+function decideIronwallSkill(
+  hero: UnitState,
+  hpRatio: number,
+  nearbyEnemies: readonly UnitState[],
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+): SimCommand | null {
+  // 1. R：半径 280 内有 >= 3 敌军时封岳定身
+  if (getReadySkill(hero, 'R')) {
+    let countInR = 0;
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      if (dist(hero.pos, nearbyEnemies[i].pos) <= IRONWALL_R_RADIUS) {
+        countInR += 1;
+      }
+    }
+    if (countInR >= 3) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'R' };
+    }
+  }
+
+  // 2. E：半径 220 内有 >= 2 敌军，或敌军贴塔 180 码内时嘲讽拉仇恨
+  if (getReadySkill(hero, 'E')) {
+    let countInE = 0;
+    let towerHuggerInE = false;
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const enemy = nearbyEnemies[i];
+      if (dist(hero.pos, enemy.pos) <= IRONWALL_E_RADIUS) {
+        countInE += 1;
+        if (isNearAnyStructure(enemy, allyStructures, IRONWALL_E_TOWER_THREAT_RADIUS)) {
+          towerHuggerInE = true;
+        }
+      }
+    }
+    if (countInE >= 2 || towerHuggerInE) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
+    }
+  }
+
+  // 3. W：自身血量 < 75%，或附近 260 码内我方防御塔受攻击/掉血时护盾分担
+  if (getReadySkill(hero, 'W')) {
+    let nearbyTowerNeedsShield = false;
+    for (let i = 0; i < allyTowers.length; i += 1) {
+      const tower = allyTowers[i];
+      if (dist(hero.pos, tower.pos) > IRONWALL_W_TOWER_RADIUS) {
+        continue;
+      }
+      if (tower.hp < tower.maxHp) {
+        nearbyTowerNeedsShield = true;
+        break;
+      }
+      for (let j = 0; j < nearbyEnemies.length; j += 1) {
+        if (isThreateningStructure(nearbyEnemies[j], [tower])) {
+          nearbyTowerNeedsShield = true;
+          break;
+        }
+      }
+      if (nearbyTowerNeedsShield) {
+        break;
+      }
+    }
+
+    if (hpRatio < IRONWALL_W_HP_THRESHOLD || nearbyTowerNeedsShield) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W' };
+    }
+  }
+
+  // 4. Q：距离敌群 110~250 码且有敌军聚集（>= 2 名）时顶盾冲锋聚怪
+  if (getReadySkill(hero, 'Q')) {
+    let bestAnchor: UnitState | null = null;
+    let bestClusterCount = 0;
+    let bestDist = Infinity;
+    let bestCenter: Vec2 | null = null;
+
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const candidate = nearbyEnemies[i];
+      const d = dist(hero.pos, candidate.pos);
+      if (d < IRONWALL_Q_MIN_DIST || d > IRONWALL_Q_MAX_DIST) {
+        continue;
+      }
+      let clusterCount = 0;
+      let sumX = 0;
+      let sumY = 0;
+      for (let j = 0; j < nearbyEnemies.length; j += 1) {
+        const other = nearbyEnemies[j];
+        if (dist(candidate.pos, other.pos) <= IRONWALL_Q_CLUSTER_RADIUS) {
+          clusterCount += 1;
+          sumX += other.pos.x;
+          sumY += other.pos.y;
+        }
+      }
+      if (
+        clusterCount >= 2 &&
+        (clusterCount > bestClusterCount ||
+          (clusterCount === bestClusterCount && d < bestDist) ||
+          (clusterCount === bestClusterCount &&
+            d === bestDist &&
+            bestAnchor !== null &&
+            candidate.id < bestAnchor.id))
+      ) {
+        bestAnchor = candidate;
+        bestClusterCount = clusterCount;
+        bestDist = d;
+        bestCenter = { x: sumX / clusterCount, y: sumY / clusterCount };
+      }
+    }
+
+    if (bestCenter) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: bestCenter,
+      };
+    }
+  }
+
+  return null;
+}
+
+function decideWindplumeSkill(
+  ctx: SimContext,
+  hero: UnitState,
+  primaryTarget: UnitState,
+  nearestEnemy: UnitState,
+  nearestDist: number,
+  nearbyEnemies: readonly UnitState[],
+  beaconPos: Vec2,
+): SimCommand | null {
+  // 1. W：敌军贴脸 < 145 码时向安全反方向滑步拉开
+  if (nearestDist < WINDPLUME_W_PEEL_DISTANCE && getReadySkill(hero, 'W')) {
+    const dashDir = computeWindplumePeelDirection(hero.pos, nearestEnemy, beaconPos);
+    return {
+      type: 'cast_skill',
+      heroId: hero.id,
+      slot: 'W',
+      targetPos: {
+        x: hero.pos.x + dashDir.x * WINDPLUME_W_DASH_DISTANCE,
+        y: hero.pos.y + dashDir.y * WINDPLUME_W_DASH_DISTANCE,
+      },
+    };
+  }
+
+  // 2. R：直线 650 码内有 >= 2 敌军或首领时释放穿透巨箭
+  if (getReadySkill(hero, 'R')) {
+    const rCandidates = getLivingHostilesInRadius(ctx, hero.pos, WINDPLUME_R_RANGE, hero.team);
+    let bestTarget: UnitState | null = null;
+    let bestHitsBoss = false;
+    let bestHits = 0;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < rCandidates.length; i += 1) {
+      const candidate = rCandidates[i];
+      const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
+      if (aimDir.x === 0 && aimDir.y === 0) {
+        continue;
+      }
+      let hits = 0;
+      let hitsBoss = false;
+      for (let j = 0; j < rCandidates.length; j += 1) {
+        const other = rCandidates[j];
+        const rx = other.pos.x - hero.pos.x;
+        const ry = other.pos.y - hero.pos.y;
+        const along = rx * aimDir.x + ry * aimDir.y;
+        const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
+        if (along >= 0 && along <= WINDPLUME_R_RANGE && perp <= WINDPLUME_R_HALF_WIDTH + other.radius) {
+          hits += 1;
+          if (other.kind === 'boss') {
+            hitsBoss = true;
+          }
+        }
+      }
+      if (hits < 2 && !hitsBoss) {
+        continue;
+      }
+      const d = dist(hero.pos, candidate.pos);
+      const better =
+        bestTarget === null ||
+        (hitsBoss && !bestHitsBoss) ||
+        (hitsBoss === bestHitsBoss && hits > bestHits) ||
+        (hitsBoss === bestHitsBoss && hits === bestHits && d < bestDist) ||
+        (hitsBoss === bestHitsBoss && hits === bestHits && d === bestDist && candidate.id < bestTarget.id);
+      if (better) {
+        bestTarget = candidate;
+        bestHitsBoss = hitsBoss;
+        bestHits = hits;
+        bestDist = d;
+      }
+    }
+
+    if (bestTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: bestTarget.pos.x, y: bestTarget.pos.y },
+      };
+    }
+  }
+
+  // 3. E：面对高血/攻城/飞行/首领目标且在射程内开启猎风印羽
+  if (getReadySkill(hero, 'E')) {
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const enemy = nearbyEnemies[i];
+      if (
+        isWindplumeEHighValueTarget(enemy) &&
+        dist(hero.pos, enemy.pos) <= effectiveAttackReach(hero, enemy)
+      ) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
+      }
+    }
+  }
+
+  // 4. Q：前方 350 码内有敌军时释放扇形齐射
+  if (getReadySkill(hero, 'Q')) {
+    const qTarget =
+      dist(hero.pos, primaryTarget.pos) <= WINDPLUME_Q_CAST_RANGE
+        ? primaryTarget
+        : nearestDist <= WINDPLUME_Q_CAST_RANGE
+          ? nearestEnemy
+          : null;
+    if (qTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: qTarget.pos.x, y: qTarget.pos.y },
+      };
+    }
+  }
+
+  return null;
+}
+
+function findSupportAllyOrTowerTarget(
+  hero: UnitState,
+  world: SimWorldView,
+  range: number,
+): UnitState | null {
+  let best: UnitState | null = null;
+  let bestRatio = Infinity;
+
+  for (let i = 0; i < world.units.length; i += 1) {
+    const unit = world.units[i];
+    if (
+      !unit.alive ||
+      unit.hp <= 0 ||
+      unit.team !== hero.team ||
+      (unit.kind !== 'hero' && unit.kind !== 'tower')
+    ) {
+      continue;
+    }
+    if (dist(hero.pos, unit.pos) > range) {
+      continue;
+    }
+    const ratio = unit.maxHp > 0 ? unit.hp / unit.maxHp : 1;
+    if (best === null || ratio < bestRatio || (ratio === bestRatio && unit.id < best.id)) {
+      best = unit;
+      bestRatio = ratio;
+    }
+  }
+
+  return best;
+}
+
+function decideGenericSkill(
+  hero: UnitState,
+  world: SimWorldView,
+  primaryTarget: UnitState,
+  nearbyEnemies: readonly UnitState[],
+): SimCommand | null {
+  if (!isCanonicalHeroId(hero.heroId)) {
+    return null;
+  }
+  const def = getHeroDefinition(hero.heroId);
+  const slotOrder: readonly SkillSlot[] =
+    def.role === 'support' ? ['R', 'W', 'E', 'Q'] : ['R', 'E', 'Q', 'W'];
+  const targetDist = dist(hero.pos, primaryTarget.pos);
+  const hasHighThreat = nearbyEnemies.length >= 2 || nearbyEnemies.some(isEliteOrBoss);
+
+  for (let i = 0; i < slotOrder.length; i += 1) {
+    const slot = slotOrder[i];
+    const skill = getReadySkill(hero, slot, GENERIC_MANA_RESERVE_RATIO);
+    if (!skill) {
+      continue;
+    }
+
+    if (slot === 'R' && !hasHighThreat) {
+      continue;
+    }
+
+    switch (skill.targetType) {
+      case 'ally_or_tower': {
+        const ally = findSupportAllyOrTowerTarget(hero, world, skill.range);
+        if (ally) {
+          return {
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot,
+            targetId: ally.id,
+            targetPos: { x: ally.pos.x, y: ally.pos.y },
+          };
+        }
+        break;
+      }
+
+      case 'self': {
+        const selfRange = skill.range > 0 ? skill.range : (skill.radius ?? 220);
+        if (targetDist <= selfRange || (slot === 'R' && skill.range === 0 && hasHighThreat)) {
+          return { type: 'cast_skill', heroId: hero.id, slot };
+        }
+        break;
+      }
+
+      case 'enemy_unit': {
+        if (targetDist <= skill.range) {
+          return {
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot,
+            targetId: primaryTarget.id,
+            targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+          };
+        }
+        break;
+      }
+
+      case 'point':
+      case 'direction': {
+        if (targetDist <= skill.range) {
+          return {
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot,
+            targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+          };
+        }
+        break;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 第一版确定性随从英雄 AI 决策入口。
+ * 仅处理存活非玩家英雄；完全无随机与无可变外部状态，保证同种子回放 100% 一致。
+ */
+export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCommand[] {
+  // 1. 早退条件：仅处理存活随从；眩晕或被有效嘲讽时返回空数组，不与 SimWorld 嘲讽位移冲突
+  if (hero.kind !== 'hero' || hero.isPlayer || !hero.alive || hero.hp <= 0) {
+    return [];
+  }
+  if (hasActiveStatus(hero, 'stun') || hasActiveHostileTaunter(ctx, hero)) {
+    return [];
+  }
+
+  const world = ctx.world;
+  const lane = resolveCompanionLane(world, hero);
+  const beacon = findAllyBeacon(ctx, world, hero.team);
+  const beaconPos: Vec2 = beacon
+    ? beacon.pos
+    : { x: world.mapWidth * 0.5, y: world.mapHeight - 180 };
+
+  const allyTowers: UnitState[] = [];
+  const allyStructures: UnitState[] = [];
+  for (let i = 0; i < world.units.length; i += 1) {
+    const unit = world.units[i];
+    if (!unit.alive || unit.hp <= 0 || unit.team !== hero.team) {
+      continue;
+    }
+    if (unit.kind === 'tower') {
+      allyTowers.push(unit);
+      allyStructures.push(unit);
+    } else if (unit.kind === 'beacon') {
+      allyStructures.push(unit);
+    }
+  }
+
+  const nearbyEnemies = getLivingHostilesInRadius(ctx, hero.pos, VISION_RADIUS, hero.team);
+  const nearestEnemy = findNearestUnit(hero.pos, nearbyEnemies);
+  const hpRatio = hero.maxHp > 0 ? hero.hp / hero.maxHp : 1;
+
+  // 3. 残血回撤保护（HP < 28%）
+  if (hpRatio < RETREAT_HP_RATIO) {
+    const commands: SimCommand[] = [];
+    const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestEnemy);
+    commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
+
+    if (nearbyEnemies.length > 0) {
+      if (hero.heroId === 'ironwall' && getReadySkill(hero, 'W')) {
+        commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
+      } else if (hero.heroId === 'windplume' && getReadySkill(hero, 'W')) {
+        const dashDir =
+          retreatDir.x !== 0 || retreatDir.y !== 0
+            ? retreatDir
+            : nearestEnemy
+              ? computeWindplumePeelDirection(hero.pos, nearestEnemy, beaconPos)
+              : { x: 0, y: 1 };
+        commands.push({
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'W',
+          targetPos: {
+            x: hero.pos.x + dashDir.x * WINDPLUME_W_DASH_DISTANCE,
+            y: hero.pos.y + dashDir.y * WINDPLUME_W_DASH_DISTANCE,
+          },
+        });
+      }
+    }
+    return commands;
+  }
+
+  // 4a. 视野内无敌军：前往防守锚点驻守（距离 <= 28px 停稳防抖动）
+  if (nearbyEnemies.length === 0 || !nearestEnemy) {
+    const anchorPos = computeDefenseAnchor(world, lane, allyTowers, beacon);
+    if (dist(hero.pos, anchorPos) <= ANCHOR_STOP_RADIUS) {
+      return [{ type: 'move', heroId: hero.id, dir: zeroVec() }];
+    }
+    return [
+      {
+        type: 'move',
+        heroId: hero.id,
+        dir: normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y),
+      },
+    ];
+  }
+
+  // 4b. 视野内有敌军：优先攻击威胁我方防御塔/烽火台的敌兵，其次最近敌军
+  const primaryTarget = selectPrimaryTarget(hero, nearbyEnemies, allyStructures) ?? nearestEnemy;
+  const nearestDist = dist(hero.pos, nearestEnemy.pos);
+  const targetDist = dist(hero.pos, primaryTarget.pos);
+  const attackReach = effectiveAttackReach(hero, primaryTarget);
+  const commands: SimCommand[] = [];
+
+  if (hero.attackRange > RANGED_ATTACK_THRESHOLD) {
+    // 远程/射手/法师/辅助风筝走位
+    if (nearestDist < hero.attackRange * RANGED_KITE_RATIO) {
+      const kiteDir = computeWindplumePeelDirection(hero.pos, nearestEnemy, beaconPos);
+      commands.push({ type: 'move', heroId: hero.id, dir: kiteDir });
+      if (targetDist <= attackReach) {
+        commands.push({
+          type: 'basic_attack',
+          heroId: hero.id,
+          targetId: primaryTarget.id,
+          targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+        });
+      }
+    } else if (targetDist > hero.attackRange * RANGED_APPROACH_RATIO) {
+      commands.push({
+        type: 'move',
+        heroId: hero.id,
+        dir: normalize(primaryTarget.pos.x - hero.pos.x, primaryTarget.pos.y - hero.pos.y),
+      });
+      if (targetDist <= attackReach) {
+        commands.push({
+          type: 'basic_attack',
+          heroId: hero.id,
+          targetId: primaryTarget.id,
+          targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+        });
+      }
+    } else {
+      commands.push({ type: 'move', heroId: hero.id, dir: zeroVec() });
+      commands.push({
+        type: 'basic_attack',
+        heroId: hero.id,
+        targetId: primaryTarget.id,
+        targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+      });
+    }
+  } else {
+    // 近战/坦克/战士/刺客贴身输出
+    const stopDist = Math.max(hero.radius + primaryTarget.radius + 8, hero.attackRange * MELEE_STOP_RATIO);
+    if (targetDist > stopDist) {
+      commands.push({
+        type: 'move',
+        heroId: hero.id,
+        dir: normalize(primaryTarget.pos.x - hero.pos.x, primaryTarget.pos.y - hero.pos.y),
+      });
+    } else {
+      commands.push({ type: 'move', heroId: hero.id, dir: zeroVec() });
+    }
+    if (targetDist <= attackReach) {
+      commands.push({
+        type: 'basic_attack',
+        heroId: hero.id,
+        targetId: primaryTarget.id,
+        targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+      });
+    }
+  }
+
+  // 5. 清晰克制的技能决策（单帧最多释放 1 个最高优先级技能）
+  let skillCmd: SimCommand | null = null;
+  if (hero.heroId === 'ironwall') {
+    skillCmd = decideIronwallSkill(hero, hpRatio, nearbyEnemies, allyTowers, allyStructures);
+  } else if (hero.heroId === 'windplume') {
+    skillCmd = decideWindplumeSkill(
+      ctx,
+      hero,
+      primaryTarget,
+      nearestEnemy,
+      nearestDist,
+      nearbyEnemies,
+      beaconPos,
+    );
+  } else {
+    skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);
+  }
+
+  if (skillCmd) {
+    commands.push(skillCmd);
+  }
+
+  return commands;
+}

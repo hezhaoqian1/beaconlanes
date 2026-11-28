@@ -198,6 +198,16 @@ function createMockHarness(initialUnits: UnitState[], startGold = 1500): MockWor
       if (!target || !target.alive) return;
       target.statuses.push({ ...effect, id: `st_${nextId++}` });
     },
+    displaceUnit(unitId, delta) {
+      const unit = units.find((u) => u.id === unitId);
+      if (!unit || !unit.alive || unit.kind === 'tower' || unit.kind === 'beacon') return;
+      const minX = Math.min(unit.radius, world.mapWidth / 2);
+      const maxX = Math.max(minX, world.mapWidth - unit.radius);
+      const minY = Math.min(unit.radius, world.mapHeight / 2);
+      const maxY = Math.max(minY, world.mapHeight - unit.radius);
+      unit.pos.x = Math.min(maxX, Math.max(minX, unit.pos.x + delta.x));
+      unit.pos.y = Math.min(maxY, Math.max(minY, unit.pos.y + delta.y));
+    },
     spawnProjectile(spec) {
       const id = nextId++;
       projectiles.push({ ...spec, id });
@@ -412,7 +422,32 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(fragile.alive).toBe(false);
     expect(fragile.pos.x).toBe(fragileStartX);
     expect(fragile.statuses).toHaveLength(0);
-    expect(harness.zones.some((z) => z.label === '回风气旋')).toBe(true);
+    const cycloneZone = harness.zones.find((z) => z.label === '回风气旋');
+    expect(cycloneZone?.slowMagnitude).toBeCloseTo(0.35, 5);
+
+    // Root blocks W dash cleanly
+    hero.skillCooldownTicks!.W = 0;
+    hero.mana = hero.maxMana;
+    hero.statuses.push({
+      id: 'root_1',
+      kind: 'root',
+      sourceId: 99,
+      remainingTicks: 60,
+      magnitude: 1,
+    });
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W', { x: 600, y: 900 })).toBe(false);
+    hero.statuses = [];
+
+    // W never knocks back tower/beacon structures
+    const enemyTower = makeEnemy(9, { x: hero.pos.x, y: hero.pos.y - 40 }, {
+      kind: 'tower',
+      hp: 2000,
+      maxHp: 2000,
+    });
+    harness.units.push(enemyTower);
+    const towerY = enemyTower.pos.y;
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W', { x: 600, y: 1500 })).toBe(true);
+    expect(enemyTower.pos.y).toBe(towerY);
 
     expect(hero.attackRange).toBeCloseTo(baseRange + WINDPLUME_W_RANGE_BONUS, 4);
     for (let t = 0; t < 2 * SIM_TICK_RATE; t += 1) {
@@ -526,11 +561,16 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(farDmg).toBeCloseTo(nearDmg * 1.2, 4);
     expect(flyDmg).toBeCloseTo(nearDmg * 1.2, 4);
 
-    // Immediate haste on cast (no 14-tick dead window)
+    // Immediate haste on cast, and ticking across multiple pulses NEVER stacks duplicate haste entries
     expect(sys.getWindplumeSnapshot(hero.id).activeTailwinds).toBe(1);
-    expect(ally.statuses.some((s) => s.kind === 'haste')).toBe(true);
+    expect(ally.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
+    for (let t = 0; t < 45; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, hero);
+    }
+    expect(ally.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
 
-    // Tailwind expires cleanly after 4.0s
+    // Tailwind expires cleanly after remaining duration
     for (let t = 0; t < 4 * SIM_TICK_RATE; t += 1) {
       harness.advanceTick(1);
       sys.hooks.onHeroTick?.(harness.ctx, hero);
@@ -553,9 +593,25 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(sys.hooks.onBuyItem?.(harness.ctx, hero, 'breaker_greatsword')).toBe(true);
     expect(hero.attackRange).toBeCloseTo(baseRange + WINDPLUME_W_RANGE_BONUS, 4);
 
-    sys.hooks.onHeroKill?.(harness.ctx, hero, enemy, true);
-    expect(hero.level).toBeGreaterThan(12);
+    // SimWorld grants XP before onHeroKill; grantXp preserves W range & onHeroKill never double-grants XP
+    sys.grantXp(hero, 3000, harness.ctx);
+    const levelAfterGrant = hero.level;
+    const xpAfterGrant = hero.xp;
+    expect(levelAfterGrant).toBeGreaterThan(12);
     expect(hero.attackRange).toBeCloseTo(baseRange + WINDPLUME_W_RANGE_BONUS, 4);
+    sys.hooks.onHeroKill?.(harness.ctx, hero, enemy, true);
+    expect(hero.level).toBe(levelAfterGrant);
+    expect(hero.xp).toBe(xpAfterGrant);
+    expect(hero.attackRange).toBeCloseTo(baseRange + WINDPLUME_W_RANGE_BONUS, 4);
+
+    // Verify all 7 derived combat stats from contracts.ts v1.1 synced onto UnitState
+    expect(hero.armorPen).toBe(18);
+    expect(hero.hpRegen).toBeGreaterThan(0);
+    expect(hero.manaRegen).toBeGreaterThan(0);
+    expect(hero.cooldownReduction).toBeGreaterThanOrEqual(0);
+    expect(hero.lifeSteal).toBeGreaterThanOrEqual(0);
+    expect(hero.magicPen).toBeGreaterThanOrEqual(0);
+    expect(hero.tenacity).toBeGreaterThanOrEqual(0);
 
     // Verify breaker_greatsword flat armor pen (+18) applies on skill cast
     enemy.pos.y = hero.pos.y - 180;
@@ -566,19 +622,31 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const lastDmg = harness.damageRequests[harness.damageRequests.length - 1];
     expect(lastDmg?.armorPen).toBe(18);
 
-    // Fractional sub-1 HP must NEVER be healed back up to 1 during 60Hz ticks (allows <60 DPS DoT kills)
+    // Fractional sub-1 HP & lethal 0 HP must NOT be healed back up to 1 during 60Hz ticks
     hero.hp = 0.5;
     sys.hooks.onHeroTick?.(harness.ctx, hero);
     expect(hero.hp).toBeCloseTo(0.5, 6);
-
-    // Hero dies -> personal buffs & attackCounter reset and synced; active W cyclone still expires cleanly
-    hero.alive = false;
     hero.hp = 0;
     sys.hooks.onHeroTick?.(harness.ctx, hero);
+    expect(hero.hp).toBe(0);
+
+    // Hero dies (even with NaN hp) -> personal buffs & attackCounter reset, dead NaN hp -> 0,
+    // AND active W cyclone stays alive (count === 1) before expiring while dead
+    hero.alive = false;
+    hero.hp = Number.NaN;
+    sys.hooks.onHeroTick?.(harness.ctx, hero);
+    expect(hero.hp).toBe(0);
     expect(hero.attackRange).toBeCloseTo(baseRange, 4);
     expect(sys.getWindplumeSnapshot(hero.id).windStacks).toBe(0);
     expect(sys.getWindplumeSnapshot(hero.id).shotsUntilPiercing).toBe(4);
+    expect(sys.getWindplumeSnapshot(hero.id).activeCyclones).toBe(1);
     expect(sys.onHeroBasicAttack(harness.ctx, hero, enemy)?.windStacks).toBe(0);
+
+    for (let t = 0; t < 3 * SIM_TICK_RATE; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, hero);
+    }
+    expect(sys.getWindplumeSnapshot(hero.id).activeCyclones).toBe(0);
 
     // Respawning at fountain far from death spot must NOT grant free kiteReady
     hero.alive = true;
@@ -587,12 +655,6 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     hero.pos.y = 100;
     sys.hooks.onHeroTick?.(harness.ctx, hero);
     expect(sys.getWindplumeSnapshot(hero.id).kiteReady).toBe(false);
-
-    for (let t = 0; t < 3 * SIM_TICK_RATE; t += 1) {
-      harness.advanceTick(1);
-      sys.hooks.onHeroTick?.(harness.ctx, hero);
-    }
-    expect(sys.getWindplumeSnapshot(hero.id).activeCyclones).toBe(0);
   });
 
   it('buys/crafts and sells items via HeroModuleHooks and updates hero stats immediately', () => {
