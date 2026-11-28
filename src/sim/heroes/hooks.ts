@@ -4,6 +4,7 @@ import {
 } from '../../data/contractsAdapter';
 import { getHeroDefinition } from '../../data/heroes';
 import type {
+  DamageType,
   EntityId,
   HeroModuleHooks,
   ItemId,
@@ -53,10 +54,12 @@ export interface HeroSystem {
 }
 
 /**
- * 创建可注入战场模拟器的英雄模块实例（隔离运行态，支持无头多局并发重放）。
+ * 创建可注入战场模拟器 (SimWorld) 的英雄模块实例。
+ * 隔离运行态 Map，兼容 contracts.ts v1.1 的 onHeroDamageDealt / displaceUnit / onHeroKill 生命周期。
  */
 export function createHeroSystem(): HeroSystem {
   const windplumeStates = new Map<EntityId, WindplumeRuntimeState>();
+  let internalSkillOrProcDepth = 0;
 
   function getOrCreateWindplumeState(heroId: EntityId): WindplumeRuntimeState {
     let state = windplumeStates.get(heroId);
@@ -112,7 +115,12 @@ export function createHeroSystem(): HeroSystem {
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
         const { cdr, armorPen } = getHeroComputedCombatCaps(hero);
-        return castWindplumeSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+        internalSkillOrProcDepth += 1;
+        try {
+          return castWindplumeSkill(ctx, hero, slot, state, cdr, armorPen, targetPos);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
       }
       return false;
     },
@@ -124,25 +132,49 @@ export function createHeroSystem(): HeroSystem {
       }
     },
 
-    onHeroKill(
+    onHeroDamageDealt(
       ctx: SimContext,
       hero: UnitState,
-      victim: UnitState,
+      target: UnitState,
+      amount: number,
+      damageType: DamageType,
     ): void {
-      const xpReward = victim.bountyXp ?? 0;
-      if (xpReward > 0) {
-        grantHeroXp(hero, xpReward, ctx, getRuntimeStatOptions(hero));
+      // Ignore re-entrant damage originating from hero skills or on-hit procs
+      if (internalSkillOrProcDepth > 0 || !Number.isFinite(amount) || amount <= 0) {
+        return;
+      }
+      if (hero.heroId === 'windplume' && damageType === 'physical' && target.team !== hero.team) {
+        const state = getOrCreateWindplumeState(hero.id);
+        const { armorPen } = getHeroComputedCombatCaps(hero);
+        internalSkillOrProcDepth += 1;
+        try {
+          onWindplumeBasicAttack(ctx, hero, target, state, armorPen);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      }
+    },
+
+    onHeroKill(
+      _ctx: SimContext,
+      hero: UnitState,
+    ): void {
+      // SimWorld already awards XP in handleUnitDeath before calling onHeroKill;
+      // re-sync full milestone skillRanks & derived hero stats without double-granting XP.
+      if (isCanonicalHeroId(hero.heroId)) {
+        syncHeroUnitStats(hero, getRuntimeStatOptions(hero));
       }
     },
 
     onBuyItem(ctx: SimContext, hero: UnitState, itemId: ItemId): boolean {
       const currentItems = hero.items ?? [];
+      const { economy } = ctx.world;
       const res = buyItem(
         {
-          gold: ctx.world.economy.gold,
-          totalEarned: ctx.world.economy.totalEarned,
+          gold: economy.gold,
+          totalEarned: economy.totalEarned,
           totalSpent: 0,
-          lastInterest: ctx.world.economy.lastWaveInterest,
+          lastInterest: economy.lastWaveInterest,
           inventory: [...currentItems],
         },
         itemId,
@@ -160,12 +192,13 @@ export function createHeroSystem(): HeroSystem {
 
     onSellItem(ctx: SimContext, hero: UnitState, slotIndex: number): boolean {
       const currentItems = hero.items ?? [];
+      const { economy } = ctx.world;
       const res = sellItem(
         {
-          gold: ctx.world.economy.gold,
-          totalEarned: ctx.world.economy.totalEarned,
+          gold: economy.gold,
+          totalEarned: economy.totalEarned,
           totalSpent: 0,
-          lastInterest: ctx.world.economy.lastWaveInterest,
+          lastInterest: economy.lastWaveInterest,
           inventory: [...currentItems],
         },
         slotIndex,
@@ -191,7 +224,12 @@ export function createHeroSystem(): HeroSystem {
       }
       const state = getOrCreateWindplumeState(hero.id);
       const { armorPen } = getHeroComputedCombatCaps(hero);
-      return onWindplumeBasicAttack(ctx, hero, target, state, armorPen);
+      internalSkillOrProcDepth += 1;
+      try {
+        return onWindplumeBasicAttack(ctx, hero, target, state, armorPen);
+      } finally {
+        internalSkillOrProcDepth -= 1;
+      }
     },
 
     grantXp(hero, xpAmount, ctx) {
@@ -204,6 +242,7 @@ export function createHeroSystem(): HeroSystem {
 
     reset() {
       windplumeStates.clear();
+      internalSkillOrProcDepth = 0;
     },
   };
 }

@@ -58,7 +58,6 @@ interface ActiveCyclone {
   pos: Vec2;
   radius: number;
   remainingTicks: number;
-  pulseCountdown: number;
 }
 
 interface ActiveTailwindCorridor {
@@ -178,17 +177,6 @@ function distanceToRay(
   return { along, perp };
 }
 
-function clampToMap(pos: Vec2, radius: number, mapWidth: number, mapHeight: number): Vec2 {
-  const minX = Math.min(radius, mapWidth / 2);
-  const maxX = Math.max(minX, mapWidth - radius);
-  const minY = Math.min(radius, mapHeight / 2);
-  const maxY = Math.max(minY, mapHeight - radius);
-  return {
-    x: Math.min(maxX, Math.max(minX, pos.x)),
-    y: Math.min(maxY, Math.max(minY, pos.y)),
-  };
-}
-
 /**
  * 叠加「风势」层数。仅在 0→1 起表或 refreshTimer === true（如走 A 普攻或有效滑步的 W 命中）时将时长刷新为 4s，
  * 避免原地站桩无限续期满层风势。
@@ -245,7 +233,14 @@ function canCastSkill(
   hero: UnitState,
   slot: SkillSlot,
 ): { ok: true; rankIdx: number; manaCost: number; baseCd: number } | { ok: false } {
-  if (!hero.alive) {
+  if (!hero.alive || hero.hp <= 0) {
+    return { ok: false };
+  }
+  // Root blocks movement/dash skills (W「回风踏步」), matching SimWorld's root semantics
+  if (
+    slot === 'W' &&
+    hero.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0)
+  ) {
     return { ok: false };
   }
   const level = sanitizeHeroLevel(hero.level);
@@ -291,8 +286,20 @@ function commitSkillCostAndCooldown(
   });
 }
 
+function isUnitAlive(ctx: SimContext, unit: UnitState): boolean {
+  const live = ctx.getUnit(unit.id) ?? unit;
+  return live.alive && live.hp > 0;
+}
+
 function getLiveEnemies(ctx: SimContext, heroTeam: UnitState['team']): UnitState[] {
-  return ctx.world.units.filter((u) => u.alive && u.team !== heroTeam);
+  const result: UnitState[] = [];
+  for (const snapshot of ctx.world.units) {
+    const live = ctx.getUnit(snapshot.id) ?? snapshot;
+    if (live.alive && live.hp > 0 && live.team !== heroTeam) {
+      result.push(live);
+    }
+  }
+  return result;
 }
 
 function applyTailwindHastePulse(
@@ -300,8 +307,13 @@ function applyTailwindHastePulse(
   hero: UnitState,
   corridor: ActiveTailwindCorridor,
 ): void {
-  for (const ally of ctx.world.units) {
-    if (!ally.alive || ally.team !== hero.team) continue;
+  const duration = Math.min(20, corridor.remainingTicks);
+  if (duration <= 0) {
+    return;
+  }
+  for (const snapshot of ctx.world.units) {
+    const ally = ctx.getUnit(snapshot.id) ?? snapshot;
+    if (!ally.alive || ally.hp <= 0 || ally.team !== hero.team) continue;
     if (ally.kind !== 'hero' && ally.kind !== 'minion') continue;
     const proj = distanceToRay(corridor.start, corridor.dir, ally.pos);
     if (
@@ -309,12 +321,23 @@ function applyTailwindHastePulse(
       proj.along <= corridor.length &&
       proj.perp <= corridor.halfWidth + ally.radius
     ) {
-      ctx.applyStatus(ally.id, {
-        kind: 'haste',
-        sourceId: hero.id,
-        remainingTicks: 30,
-        magnitude: WINDPLUME_R_TAILWIND_HASTE,
-      });
+      // Refresh in-place so haste never stacks additively past +25%
+      const existing = ally.statuses.find(
+        (s) =>
+          s.kind === 'haste' &&
+          s.sourceId === hero.id &&
+          s.magnitude === WINDPLUME_R_TAILWIND_HASTE,
+      );
+      if (existing) {
+        existing.remainingTicks = Math.max(existing.remainingTicks, duration);
+      } else {
+        ctx.applyStatus(ally.id, {
+          kind: 'haste',
+          sourceId: hero.id,
+          remainingTicks: duration,
+          magnitude: WINDPLUME_R_TAILWIND_HASTE,
+        });
+      }
     }
   }
 }
@@ -324,29 +347,14 @@ function tickPersistentZones(
   hero: UnitState,
   state: WindplumeRuntimeState,
 ): void {
-  // Active W origin cyclones continue ticking and expire even if Windplume dies
+  // Active W origin cyclones rely on ZoneEffectState.slowMagnitude inside SimWorld;
+  // track remainingTicks here solely for accurate HUD snapshots (zero duplicate status stacking).
   for (let i = state.cyclones.length - 1; i >= 0; i -= 1) {
     const cyclone = state.cyclones[i];
     if (!cyclone) continue;
     cyclone.remainingTicks -= 1;
     if (cyclone.remainingTicks <= 0) {
       state.cyclones.splice(i, 1);
-      continue;
-    }
-    cyclone.pulseCountdown -= 1;
-    if (cyclone.pulseCountdown <= 0) {
-      cyclone.pulseCountdown = 15; // refresh slow every 0.25s while alive
-      const enemies = ctx
-        .getUnitsInRadius(cyclone.pos, cyclone.radius)
-        .filter((u) => u.alive && u.team !== hero.team);
-      for (const enemy of enemies) {
-        ctx.applyStatus(enemy.id, {
-          kind: 'slow',
-          sourceId: hero.id,
-          remainingTicks: 30,
-          magnitude: WINDPLUME_W_SLOW_MAGNITUDE,
-        });
-      }
     }
   }
 
@@ -466,7 +474,7 @@ export function onWindplumeBasicAttack(
 
   // E「猎风印羽」 bonus % max HP physical damage + anti-air / anti-siege flat armor pen
   let hunterBonusDamage = 0;
-  if (state.eBuffTicks > 0 && target.alive) {
+  if (state.eBuffTicks > 0 && target.alive && target.hp > 0) {
     const skillE = getHeroDefinition('windplume').skills.E;
     const rankIdx = Math.min(state.eRankIndex, skillE.baseValues.length - 1);
     const pct = skillE.baseValues[rankIdx] ?? 0.04;
@@ -605,7 +613,7 @@ export function castWindplumeSkill(
         let closestEnemy: UnitState | null = null;
         let closestAlong = Number.POSITIVE_INFINITY;
         for (const enemy of enemies) {
-          if (!enemy.alive) continue;
+          if (!isUnitAlive(ctx, enemy)) continue;
           const proj = distanceToRay(hero.pos, rayDir, enemy.pos);
           if (
             proj.along >= 0 &&
@@ -633,7 +641,7 @@ export function castWindplumeSkill(
             armorPen,
           });
 
-          if (priorHits === 0 && closestEnemy.alive) {
+          if (priorHits === 0 && isUnitAlive(ctx, closestEnemy)) {
             ctx.applyStatus(closestEnemy.id, {
               kind: 'slow',
               sourceId: hero.id,
@@ -656,18 +664,12 @@ export function castWindplumeSkill(
       commitSkillCostAndCooldown(ctx, hero, 'W', manaCost, baseCd, cdr, targetPos);
 
       const origin: Vec2 = { x: hero.pos.x, y: hero.pos.y };
-      const dashTarget = clampToMap(
-        {
-          x: origin.x + aimDir.x * WINDPLUME_W_DASH_DISTANCE,
-          y: origin.y + aimDir.y * WINDPLUME_W_DASH_DISTANCE,
-        },
-        hero.radius,
-        ctx.world.mapWidth,
-        ctx.world.mapHeight,
-      );
+      ctx.displaceUnit(hero.id, {
+        x: aimDir.x * WINDPLUME_W_DASH_DISTANCE,
+        y: aimDir.y * WINDPLUME_W_DASH_DISTANCE,
+      });
+      const dashTarget: Vec2 = { x: hero.pos.x, y: hero.pos.y };
       const actualDashDist = Math.hypot(dashTarget.x - origin.x, dashTarget.y - origin.y);
-      hero.pos.x = dashTarget.x;
-      hero.pos.y = dashTarget.y;
       state.lastPos = { x: dashTarget.x, y: dashTarget.y };
       state.movedSinceLastAttack += actualDashDist;
       state.wRangeBuffTicks = WINDPLUME_W_RANGE_BUFF_TICKS;
@@ -686,6 +688,7 @@ export function castWindplumeSkill(
         totalTicks: cycloneTicks,
         color: 0x4ade80,
         isDangerToPlayer: false,
+        slowMagnitude: WINDPLUME_W_SLOW_MAGNITUDE,
         label: '回风气旋',
       });
 
@@ -693,7 +696,6 @@ export function castWindplumeSkill(
         pos: origin,
         radius: cycloneRadius,
         remainingTicks: cycloneTicks,
-        pulseCountdown: 15,
       });
 
       const nearbyEnemies = ctx
@@ -708,7 +710,7 @@ export function castWindplumeSkill(
           damageType: 'physical',
           armorPen,
         });
-        if (!enemy.alive) {
+        if (!isUnitAlive(ctx, enemy)) {
           continue;
         }
         ctx.applyStatus(enemy.id, {
@@ -718,25 +720,20 @@ export function castWindplumeSkill(
           magnitude: WINDPLUME_W_SLOW_MAGNITUDE,
         });
 
-        // Knock living enemy away from Windplume's dash destination so divers get peeled cleanly
-        const pushDx = enemy.pos.x - dashTarget.x;
-        const pushDy = enemy.pos.y - dashTarget.y;
-        const pushLen = Math.hypot(pushDx, pushDy);
-        const pushDir =
-          pushLen > 1e-4
-            ? { x: pushDx / pushLen, y: pushDy / pushLen }
-            : { x: -aimDir.x, y: -aimDir.y };
-        const pushed = clampToMap(
-          {
-            x: enemy.pos.x + pushDir.x * WINDPLUME_W_KNOCKBACK_DISTANCE,
-            y: enemy.pos.y + pushDir.y * WINDPLUME_W_KNOCKBACK_DISTANCE,
-          },
-          enemy.radius,
-          ctx.world.mapWidth,
-          ctx.world.mapHeight,
-        );
-        enemy.pos.x = pushed.x;
-        enemy.pos.y = pushed.y;
+        // Knock living non-structure enemy away from Windplume's dash destination so divers get peeled cleanly
+        if (enemy.kind !== 'tower' && enemy.kind !== 'beacon') {
+          const pushDx = enemy.pos.x - dashTarget.x;
+          const pushDy = enemy.pos.y - dashTarget.y;
+          const pushLen = Math.hypot(pushDx, pushDy);
+          const pushDir =
+            pushLen > 1e-4
+              ? { x: pushDx / pushLen, y: pushDy / pushLen }
+              : { x: -aimDir.x, y: -aimDir.y };
+          ctx.displaceUnit(enemy.id, {
+            x: pushDir.x * WINDPLUME_W_KNOCKBACK_DISTANCE,
+            y: pushDir.y * WINDPLUME_W_KNOCKBACK_DISTANCE,
+          });
+        }
       }
 
       if (nearbyEnemies.length > 0) {

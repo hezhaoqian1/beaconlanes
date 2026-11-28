@@ -87,19 +87,22 @@ export function syncHeroUnitStats(
     Number.isFinite(hero.maxMana) && hero.maxMana > 0 ? hero.maxMana : computed.maxMana;
   const hpGain = Math.max(0, computed.maxHp - prevMaxHp);
   const manaGain = Math.max(0, computed.maxMana - prevMaxMana);
-  const currentHp = Number.isFinite(hero.hp) ? hero.hp : computed.maxHp;
+  const currentHp = Number.isFinite(hero.hp) ? hero.hp : hero.alive ? computed.maxHp : 0;
   const currentMana = Number.isFinite(hero.mana) ? hero.mana : computed.maxMana;
 
   hero.maxHp = computed.maxHp;
   hero.maxMana = computed.maxMana;
   if (hero.alive) {
-    const baseHp = currentHp > 0 ? currentHp : 1;
-    hero.hp = Math.min(computed.maxHp, baseHp + hpGain);
+    // Preserve lethal 0 HP (SimWorld calls onHeroDamageTaken before handleUnitDeath sets alive=false)
+    // and preserve sub-1 fractional HP so <60 DPS DoTs can still kill.
+    hero.hp = currentHp > 0 ? Math.min(computed.maxHp, currentHp + hpGain) : 0;
   } else {
     hero.hp = Math.min(computed.maxHp, Math.max(0, currentHp));
   }
   hero.mana = Math.min(computed.maxMana, Math.max(0, currentMana + manaGain));
 
+  hero.hpRegen = computed.hpRegen;
+  hero.manaRegen = computed.manaRegen;
   hero.attackDamage = computed.attackDamage;
   hero.abilityPower = computed.abilityPower;
   hero.armor = computed.armor;
@@ -107,6 +110,11 @@ export function syncHeroUnitStats(
   hero.attackSpeed = computed.attackSpeed;
   hero.attackRange = computed.attackRange;
   hero.moveSpeed = computed.moveSpeed;
+  hero.cooldownReduction = computed.cdr;
+  hero.lifeSteal = computed.omnivamp;
+  hero.armorPen = computed.armorPen;
+  hero.magicPen = computed.magicPen;
+  hero.tenacity = computed.tenacity;
   hero.skillRanks = getSkillRanksForLevel(level);
   hero.xpToNext = getXpToNextLevel(level);
 
