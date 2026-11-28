@@ -1,0 +1,2267 @@
+import Phaser from 'phaser';
+import type {
+  EntityId,
+  HeroSilhouette,
+  LaneId,
+  MinionArchetype,
+  ProjectileState,
+  SimEvent,
+  SimWorldView,
+  UnitState,
+  Vec2,
+  ZoneEffectState,
+} from '../sim/contracts.ts';
+
+export interface AimPreviewState {
+  origin: Vec2;
+  range: number;
+  targetPos: Vec2;
+  aoeRadius?: number;
+  color?: number;
+  alpha?: number;
+}
+
+type TransientEffectKind = 'ring' | 'slash' | 'dash' | 'spark' | 'pillar';
+
+interface TransientEffect {
+  active: boolean;
+  kind: TransientEffectKind;
+  x: number;
+  y: number;
+  endX: number;
+  endY: number;
+  angle: number;
+  startRadius: number;
+  endRadius: number;
+  color: number;
+  age: number;
+  duration: number;
+}
+
+interface FloatingTextItem {
+  text: Phaser.GameObjects.Text;
+  active: boolean;
+  age: number;
+  duration: number;
+  startX: number;
+  startY: number;
+  driftX: number;
+  riseY: number;
+  baseScale: number;
+}
+
+interface TrackedDetonationZone {
+  x: number;
+  y: number;
+  radius: number;
+  color: number;
+  isDangerToPlayer: boolean;
+}
+
+const TAU = Math.PI * 2;
+const COLOR_NIGHT_SKY = 0x0b1024;
+const COLOR_CAUSEWAY = 0x17203d;
+const COLOR_CAUSEWAY_INNER = 0x1c284b;
+const COLOR_CAUSEWAY_TRENCH = 0x0d1328;
+const COLOR_BRASS_DARK = 0x80622d;
+const COLOR_BRASS_BRIGHT = 0xc89a45;
+const COLOR_AMBER_GOLD = 0xf2b84b;
+const COLOR_WARM_IVORY = 0xfff3d1;
+const COLOR_DANGER_RED = 0xff3b5c;
+
+const MAX_TRANSIENT_EFFECTS = 64;
+const FLOATING_TEXT_POOL_SIZE = 28;
+const CULL_PADDING = 160;
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function sanitizeNonDangerColor(color: number): number {
+  if (!Number.isFinite(color) || color < 0) {
+    return COLOR_AMBER_GOLD;
+  }
+  const c = Math.floor(color) & 0xffffff;
+  if (c === COLOR_DANGER_RED) {
+    return COLOR_AMBER_GOLD;
+  }
+  const r = (c >> 16) & 0xff;
+  const g = (c >> 8) & 0xff;
+  const b = c & 0xff;
+  if (r >= 180 && g <= 105 && b <= 115 && r - g >= 95 && r - b >= 85) {
+    return COLOR_AMBER_GOLD;
+  }
+  return c;
+}
+
+function hashStep(state: number): number {
+  let x = (state + 0x6d2b79f5) | 0;
+  x = Math.imul(x ^ (x >>> 15), x | 1);
+  x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+  return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+}
+
+function drawRegularPolygon(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  radius: number,
+  sides: number,
+  rotation: number,
+  fill: boolean,
+  stroke: boolean,
+): void {
+  g.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rotation + (TAU * i) / sides;
+    const px = cx + Math.cos(a) * radius;
+    const py = cy + Math.sin(a) * radius;
+    if (i === 0) {
+      g.moveTo(px, py);
+    } else {
+      g.lineTo(px, py);
+    }
+  }
+  g.closePath();
+  if (fill) {
+    g.fillPath();
+  }
+  if (stroke) {
+    g.strokePath();
+  }
+}
+
+function drawArcPoly(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  radius: number,
+  startAngle: number,
+  sweepAngle: number,
+  fullCircleSegments = 36,
+): void {
+  const absSweep = Math.abs(sweepAngle);
+  if (absSweep < 0.008 || radius <= 0.1) {
+    return;
+  }
+  const steps = Math.max(2, Math.ceil((absSweep / TAU) * fullCircleSegments));
+  g.beginPath();
+  for (let i = 0; i <= steps; i++) {
+    const a = startAngle + (sweepAngle * i) / steps;
+    const px = cx + Math.cos(a) * radius;
+    const py = cy + Math.sin(a) * radius;
+    if (i === 0) {
+      g.moveTo(px, py);
+    } else {
+      g.lineTo(px, py);
+    }
+  }
+  g.strokePath();
+}
+
+function drawDashedCircle(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  radius: number,
+  segments: number,
+  phaseOffset = 0,
+): void {
+  const step = TAU / segments;
+  const halfDash = step * 0.28;
+  for (let i = 0; i < segments; i++) {
+    const a0 = phaseOffset + i * step;
+    const a1 = a0 + halfDash;
+    const a2 = a0 + halfDash * 2;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius);
+    g.lineTo(cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius);
+    g.lineTo(cx + Math.cos(a2) * radius, cy + Math.sin(a2) * radius);
+    g.strokePath();
+  }
+}
+
+function drawFourPointStar(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  rotation: number,
+  fill: boolean,
+  stroke: boolean,
+): void {
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = rotation + (Math.PI * i) / 4;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) {
+      g.moveTo(px, py);
+    } else {
+      g.lineTo(px, py);
+    }
+  }
+  g.closePath();
+  if (fill) {
+    g.fillPath();
+  }
+  if (stroke) {
+    g.strokePath();
+  }
+}
+
+function drawRotatedQuad(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  fill: boolean,
+  stroke: boolean,
+): void {
+  g.beginPath();
+  g.moveTo(cx + x0 * cos - y0 * sin, cy + x0 * sin + y0 * cos);
+  g.lineTo(cx + x1 * cos - y1 * sin, cy + x1 * sin + y1 * cos);
+  g.lineTo(cx + x2 * cos - y2 * sin, cy + x2 * sin + y2 * cos);
+  g.lineTo(cx + x3 * cos - y3 * sin, cy + x3 * sin + y3 * cos);
+  g.closePath();
+  if (fill) {
+    g.fillPath();
+  }
+  if (stroke) {
+    g.strokePath();
+  }
+}
+
+/**
+ * 100% procedural Phaser 3 renderer for Beacon Lanes ("烽火与星图" theme).
+ * Renders strictly from read-only SimWorldView snapshots and per-tick SimEvents.
+ * Uses batched Graphics layers and a reusable floating-text pool to maintain 60fps at 300 units.
+ */
+export class BattlefieldRenderer {
+  private readonly scene: Phaser.Scene;
+  private readonly bgGraphics: Phaser.GameObjects.Graphics;
+  private readonly groundGraphics: Phaser.GameObjects.Graphics;
+  private readonly unitGraphics: Phaser.GameObjects.Graphics;
+  private readonly fxGraphics: Phaser.GameObjects.Graphics;
+
+  private readonly floatingTexts: FloatingTextItem[] = [];
+  private readonly effects: TransientEffect[] = [];
+  private readonly unitPositions = new Map<EntityId, Vec2>();
+  private readonly prevHeroPositions = new Map<EntityId, Vec2>();
+  private readonly heroFacings = new Map<EntityId, number>();
+  private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
+  private readonly trackedDetonationZones = new Map<EntityId, TrackedDetonationZone>();
+  private readonly activeZoneIdsScratch = new Set<EntityId>();
+
+  private readonly scratchEnemies: UnitState[] = [];
+  private readonly scratchTowers: UnitState[] = [];
+  private readonly scratchMinions: UnitState[] = [];
+  private readonly scratchBosses: UnitState[] = [];
+  private readonly scratchHeroes: UnitState[] = [];
+
+  private staticLayoutKey = '';
+  private elapsedTime = 0;
+  private floatSpawnCounter = 0;
+  private destroyed = false;
+
+  constructor(scene: Phaser.Scene) {
+    this.scene = scene;
+
+    this.bgGraphics = scene.add.graphics().setDepth(0);
+    this.groundGraphics = scene.add.graphics().setDepth(10);
+    this.unitGraphics = scene.add.graphics().setDepth(20);
+    this.fxGraphics = scene.add.graphics().setDepth(30);
+
+    for (let i = 0; i < MAX_TRANSIENT_EFFECTS; i++) {
+      this.effects.push({
+        active: false,
+        kind: 'ring',
+        x: 0,
+        y: 0,
+        endX: 0,
+        endY: 0,
+        angle: 0,
+        startRadius: 0,
+        endRadius: 0,
+        color: COLOR_AMBER_GOLD,
+        age: 0,
+        duration: 0.3,
+      });
+    }
+
+    for (let i = 0; i < FLOATING_TEXT_POOL_SIZE; i++) {
+      const text = scene.add
+        .text(0, 0, '', {
+          fontFamily: "'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#ffd966',
+          stroke: '#090d1f',
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5, 0.5)
+        .setDepth(40)
+        .setVisible(false);
+
+      this.floatingTexts.push({
+        text,
+        active: false,
+        age: 0,
+        duration: 0.85,
+        startX: 0,
+        startY: 0,
+        driftX: 0,
+        riseY: 36,
+        baseScale: 1,
+      });
+    }
+  }
+
+  reset(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.staticLayoutKey = '';
+    this.elapsedTime = 0;
+    this.unitPositions.clear();
+    this.prevHeroPositions.clear();
+    this.heroFacings.clear();
+    this.heroMaxRespawnTicks.clear();
+    this.trackedDetonationZones.clear();
+    this.activeZoneIdsScratch.clear();
+
+    for (let i = 0; i < this.effects.length; i++) {
+      this.effects[i].active = false;
+    }
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
+      item.active = false;
+      item.text.setVisible(false);
+    }
+
+    this.bgGraphics.clear();
+    this.groundGraphics.clear();
+    this.unitGraphics.clear();
+    this.fxGraphics.clear();
+  }
+
+  showTargetPulse(pos: Vec2, lockedUnit: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.spawnEffect({
+      kind: 'ring',
+      x: pos.x,
+      y: pos.y,
+      endX: pos.x,
+      endY: pos.y,
+      angle: 0,
+      startRadius: lockedUnit ? 26 : 16,
+      endRadius: lockedUnit ? 12 : 4,
+      color: lockedUnit ? COLOR_AMBER_GOLD : 0x5ce6d8,
+      duration: 0.24,
+    });
+  }
+
+  render(
+    view: SimWorldView,
+    events: readonly SimEvent[],
+    frameDt = 1 / 60,
+    aimPreview: AimPreviewState | null = null,
+  ): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    const dt = clamp(Number.isFinite(frameDt) ? frameDt : 1 / 60, 0, 0.1);
+    this.elapsedTime += dt;
+
+    // Cache unit positions & hero facing for event VFX lookups (e.g., level_up, E dash departure)
+    this.unitPositions.clear();
+    this.heroFacings.clear();
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      this.unitPositions.set(u.id, u.pos);
+      if (u.kind === 'hero') {
+        this.heroFacings.set(u.id, u.facing);
+      }
+    }
+
+    // Build static background once per layout/seed
+    const layoutKey = `${view.seed}:${view.mapWidth}x${view.mapHeight}:${view.activeLanes.join(',')}`;
+    if (layoutKey !== this.staticLayoutKey) {
+      this.staticLayoutKey = layoutKey;
+      this.drawStaticBackground(view);
+    }
+
+    // Detect delayed-detonation zones (e.g., R meteor) that expired since last frame and trigger impact burst
+    this.trackDetonatingZones(view.zones);
+
+    // Ingest per-tick events into pooled VFX and floating combat text
+    if (events.length > 0) {
+      this.ingestEvents(view, events);
+    }
+
+    // Update previous hero positions AFTER ingestEvents so E dash sees departure -> landing cleanly
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.kind === 'hero') {
+        const prev = this.prevHeroPositions.get(u.id);
+        if (prev) {
+          prev.x = u.pos.x;
+          prev.y = u.pos.y;
+        } else {
+          this.prevHeroPositions.set(u.id, { x: u.pos.x, y: u.pos.y });
+        }
+      }
+    }
+
+    this.groundGraphics.clear();
+    this.unitGraphics.clear();
+    this.fxGraphics.clear();
+
+    // Compute cull bounds directly from live camera scroll/size/zoom (never stale cam.worldView on frame 0/restart)
+    const cam = this.scene.cameras.main;
+    const zoomX = cam.zoomX > 0 ? cam.zoomX : 1;
+    const zoomY = cam.zoomY > 0 ? cam.zoomY : 1;
+    const displayW = cam.width / zoomX;
+    const displayH = cam.height / zoomY;
+    const camMidX = cam.scrollX + cam.width * 0.5;
+    const camMidY = cam.scrollY + cam.height * 0.5;
+    const minX = camMidX - displayW * 0.5 - CULL_PADDING;
+    const maxX = camMidX + displayW * 0.5 + CULL_PADDING;
+    const minY = camMidY - displayH * 0.5 - CULL_PADDING;
+    const maxY = camMidY + displayH * 0.5 + CULL_PADDING;
+
+    // 1. Dynamic ground layer: rifts, beacon aura, zones, aim preview
+    this.drawRiftVortices(view);
+    this.drawBeaconGroundAura(view);
+    this.drawZones(view.zones);
+    if (aimPreview !== null) {
+      this.drawAimPreview(aimPreview);
+    }
+
+    // 2. Dynamic units layer (grouped by semantic z-order for crisp visual hierarchy)
+    const showAllMinionBars = view.units.length <= 80;
+    const aliveEnemies = this.scratchEnemies;
+    const towers = this.scratchTowers;
+    const minions = this.scratchMinions;
+    const elitesOrBosses = this.scratchBosses;
+    const heroes = this.scratchHeroes;
+    aliveEnemies.length = 0;
+    towers.length = 0;
+    minions.length = 0;
+    elitesOrBosses.length = 0;
+    heroes.length = 0;
+    let beaconUnit: UnitState | null = null;
+
+    for (let i = 0; i < view.units.length; i++) {
+      const unit = view.units[i];
+      if (unit.alive && unit.team !== 'ally') {
+        aliveEnemies.push(unit);
+      }
+      switch (unit.kind) {
+        case 'beacon':
+          beaconUnit = unit;
+          break;
+        case 'tower':
+          towers.push(unit);
+          break;
+        case 'minion':
+          if (unit.alive) {
+            minions.push(unit);
+          }
+          break;
+        case 'boss':
+        case 'beast':
+          if (unit.alive) {
+            elitesOrBosses.push(unit);
+          }
+          break;
+        case 'hero':
+          heroes.push(unit);
+          break;
+      }
+    }
+
+    if (beaconUnit !== null) {
+      this.drawBeaconUnit(beaconUnit);
+    }
+    for (let i = 0; i < towers.length; i++) {
+      this.drawTower(towers[i], aliveEnemies);
+    }
+    for (let i = 0; i < minions.length; i++) {
+      const m = minions[i];
+      if (m.pos.x < minX || m.pos.x > maxX || m.pos.y < minY || m.pos.y > maxY) {
+        continue;
+      }
+      this.drawMinion(m, showAllMinionBars);
+    }
+    for (let i = 0; i < elitesOrBosses.length; i++) {
+      const b = elitesOrBosses[i];
+      if (b.pos.x < minX || b.pos.x > maxX || b.pos.y < minY || b.pos.y > maxY) {
+        continue;
+      }
+      this.drawBossOrBeast(b);
+    }
+    for (let i = 0; i < heroes.length; i++) {
+      this.drawHero(heroes[i]);
+    }
+
+    // 3. Projectiles + transient effects + floating combat numbers
+    this.drawProjectiles(view.projectiles, minX, maxX, minY, maxY);
+    this.updateAndDrawEffects(dt);
+    this.updateFloatingTexts(dt);
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+
+    this.bgGraphics.destroy();
+    this.groundGraphics.destroy();
+    this.unitGraphics.destroy();
+    this.fxGraphics.destroy();
+
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      this.floatingTexts[i].text.destroy();
+    }
+    this.floatingTexts.length = 0;
+    this.effects.length = 0;
+    this.unitPositions.clear();
+    this.prevHeroPositions.clear();
+    this.heroFacings.clear();
+    this.heroMaxRespawnTicks.clear();
+    this.trackedDetonationZones.clear();
+    this.activeZoneIdsScratch.clear();
+    this.scratchEnemies.length = 0;
+    this.scratchTowers.length = 0;
+    this.scratchMinions.length = 0;
+    this.scratchBosses.length = 0;
+    this.scratchHeroes.length = 0;
+  }
+
+  private trackDetonatingZones(zones: readonly ZoneEffectState[]): void {
+    this.activeZoneIdsScratch.clear();
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      const isDelayed =
+        (z.detonateDamage !== undefined && z.detonateDamage > 0) ||
+        (z.detonateRootTicks !== undefined && z.detonateRootTicks > 0);
+      if (!isDelayed) {
+        continue;
+      }
+      this.activeZoneIdsScratch.add(z.id);
+      const existing = this.trackedDetonationZones.get(z.id);
+      if (existing) {
+        existing.x = z.pos.x;
+        existing.y = z.pos.y;
+        existing.radius = z.radius;
+      } else {
+        this.trackedDetonationZones.set(z.id, {
+          x: z.pos.x,
+          y: z.pos.y,
+          radius: z.radius,
+          color: z.isDangerToPlayer ? COLOR_DANGER_RED : sanitizeNonDangerColor(z.color),
+          isDangerToPlayer: z.isDangerToPlayer,
+        });
+      }
+    }
+
+    for (const [id, info] of this.trackedDetonationZones.entries()) {
+      if (!this.activeZoneIdsScratch.has(id)) {
+        this.trackedDetonationZones.delete(id);
+        this.spawnEffect({
+          kind: 'pillar',
+          x: info.x,
+          y: info.y,
+          endX: info.x,
+          endY: info.y,
+          angle: 0,
+          startRadius: Math.max(24, info.radius * 0.25),
+          endRadius: info.radius * 1.06,
+          color: info.isDangerToPlayer ? COLOR_DANGER_RED : info.color,
+          duration: 0.42,
+        });
+        this.spawnEffect({
+          kind: 'ring',
+          x: info.x,
+          y: info.y,
+          endX: info.x,
+          endY: info.y,
+          angle: 0,
+          startRadius: info.radius * 0.5,
+          endRadius: info.radius * 1.15,
+          color: info.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY,
+          duration: 0.34,
+        });
+      }
+    }
+  }
+
+  private getBeaconPosition(view: SimWorldView): Vec2 {
+    const unitPos = this.unitPositions.get(view.beaconId);
+    if (unitPos) {
+      return unitPos;
+    }
+    const mid = view.laneWaypoints.mid;
+    if (mid.length > 0) {
+      return mid[mid.length - 1];
+    }
+    return { x: view.mapWidth * 0.5, y: Math.min(1620, view.mapHeight - 180) };
+  }
+
+  private getLaneRiftPositions(view: SimWorldView): Vec2[] {
+    const result: Vec2[] = [];
+    const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
+    for (let i = 0; i < lanes.length; i++) {
+      const pts = view.laneWaypoints[lanes[i]];
+      if (pts && pts.length > 0) {
+        result.push(pts[0]);
+      } else {
+        result.push({ x: view.mapWidth * 0.5, y: 140 });
+      }
+    }
+    return result;
+  }
+
+  private drawStaticBackground(view: SimWorldView): void {
+    const g = this.bgGraphics;
+    g.clear();
+
+    const w = view.mapWidth;
+    const h = view.mapHeight;
+    const padX = 720;
+    const padY = 420;
+    const midX = w * 0.5;
+    const midY = h * 0.5;
+    const beaconPos = this.getBeaconPosition(view);
+    const riftPositions = this.getLaneRiftPositions(view);
+
+    // Deep indigo night sky backdrop (padded so narrow M0 maps centered on wide screens have no seam)
+    g.fillStyle(COLOR_NIGHT_SKY, 1);
+    g.fillRect(-padX, -padY, w + padX * 2, h + padY * 2);
+
+    // Subtle deep-indigo twilight radial glow bands behind the star chart
+    g.fillStyle(0x101938, 0.42);
+    drawRegularPolygon(g, midX, midY, Math.max(w, h) * 0.42, 32, 0, true, false);
+    g.fillStyle(0x1a1333, 0.34);
+    for (let i = 0; i < riftPositions.length; i++) {
+      drawRegularPolygon(g, riftPositions[i].x, riftPositions[i].y, 240, 28, 0, true, false);
+    }
+    g.fillStyle(0x241d18, 0.3);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 260, 28, 0, true, false);
+
+    // Faint constellation star-chart grid
+    const gridSpacing = 160;
+    g.lineStyle(1, 0x223363, 0.16);
+    const startGridX = Math.floor(-padX / gridSpacing) * gridSpacing;
+    const endGridX = Math.ceil((w + padX) / gridSpacing) * gridSpacing;
+    for (let x = startGridX; x <= endGridX; x += gridSpacing) {
+      g.lineBetween(x, -padY, x, h + padY);
+    }
+    const startGridY = Math.floor(-padY / gridSpacing) * gridSpacing;
+    const endGridY = Math.ceil((h + padY) / gridSpacing) * gridSpacing;
+    for (let y = startGridY; y <= endGridY; y += gridSpacing) {
+      g.lineBetween(-padX, y, w + padX, y);
+    }
+
+    // Astrolabe rings and degree ticks across the sky
+    const astrolabeRadii = [210, 390, 610];
+    for (let i = 0; i < astrolabeRadii.length; i++) {
+      const r = astrolabeRadii[i];
+      g.lineStyle(1, 0x38508a, i === 1 ? 0.24 : 0.16);
+      drawRegularPolygon(g, midX, midY, r, 48, 0, false, true);
+      const tickCount = 24;
+      g.lineStyle(1, COLOR_BRASS_DARK, 0.18);
+      for (let t = 0; t < tickCount; t++) {
+        const a = (TAU * t) / tickCount;
+        const inner = r - (t % 3 === 0 ? 10 : 5);
+        g.lineBetween(
+          midX + Math.cos(a) * inner,
+          midY + Math.sin(a) * inner,
+          midX + Math.cos(a) * (r + 4),
+          midY + Math.sin(a) * (r + 4),
+        );
+      }
+    }
+
+    // Secondary astrolabe arcs framing the Beacon Citadel and Rift(s)
+    g.lineStyle(1.2, COLOR_BRASS_DARK, 0.28);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 138, 36, 0, false, true);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 206, 40, 0, false, true);
+    g.lineStyle(1, 0x5c3699, 0.25);
+    for (let i = 0; i < riftPositions.length; i++) {
+      drawRegularPolygon(g, riftPositions[i].x, riftPositions[i].y, 120, 32, 0, false, true);
+      drawRegularPolygon(g, riftPositions[i].x, riftPositions[i].y, 178, 36, 0, false, true);
+    }
+
+    // Deterministic procedural starfield + subtle flanking constellations (rect/diamond stars avoid 101-vert arcs)
+    const stars: Vec2[] = [];
+    const starCount = 220;
+    const baseSeed = (view.seed | 0) ^ 0x4b1c9d;
+    for (let i = 0; i < starCount; i++) {
+      const sx = -padX * 0.8 + hashStep(baseSeed + i * 3) * (w + padX * 1.6);
+      const sy = -padY * 0.6 + hashStep(baseSeed + i * 3 + 1) * (h + padY * 1.2);
+      const tier = hashStep(baseSeed + i * 3 + 2);
+      if (tier > 0.88) {
+        // Golden compass star with tiny 4-point sparkle
+        g.fillStyle(0xf5cf82, 0.78);
+        drawRegularPolygon(g, sx, sy, 2.6, 4, 0, true, false);
+        g.lineStyle(1, 0xf5cf82, 0.35);
+        g.lineBetween(sx - 6, sy, sx + 6, sy);
+        g.lineBetween(sx, sy - 6, sx, sy + 6);
+        stars.push({ x: sx, y: sy });
+      } else if (tier > 0.52) {
+        g.fillStyle(0xc6d8ff, 0.48);
+        g.fillRect(sx - 1.4, sy - 1.4, 2.8, 2.8);
+        stars.push({ x: sx, y: sy });
+      } else {
+        g.fillStyle(0x7e96cc, 0.3);
+        g.fillRect(sx - 1, sy - 1, 2, 2);
+      }
+    }
+
+    // Subtle constellation lines between moderately close major stars
+    g.lineStyle(1, 0x45609e, 0.18);
+    for (let i = 0; i < stars.length; i++) {
+      let links = 0;
+      for (let j = i + 1; j < stars.length && links < 2; j++) {
+        const dx = stars[j].x - stars[i].x;
+        const dy = stars[j].y - stars[i].y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > 4900 && distSq < 28900) {
+          g.lineBetween(stars[i].x, stars[i].y, stars[j].x, stars[j].y);
+          links++;
+        }
+      }
+    }
+
+    // Active lane causeway stone deck(s) with inlaid brass borders
+    const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
+    const isSingleLane = lanes.length === 1;
+    const halfWidth = isSingleLane ? 155 : 92;
+
+    for (let l = 0; l < lanes.length; l++) {
+      const rawPts = view.laneWaypoints[lanes[l]];
+      if (!rawPts || rawPts.length < 2) {
+        continue;
+      }
+      // For M0 single-lane, extend deck smoothly past Rift (y=104) and Beacon (y=1696) to cover full playable bounds
+      const pts: Vec2[] = rawPts.map((pt) => ({ x: pt.x, y: pt.y }));
+      if (isSingleLane) {
+        const first = pts[0];
+        const second = pts[1];
+        const dTop = Math.hypot(second.x - first.x, second.y - first.y);
+        if (dTop > 1) {
+          pts[0] = {
+            x: first.x - ((second.x - first.x) / dTop) * 36,
+            y: first.y - ((second.y - first.y) / dTop) * 36,
+          };
+        }
+        const last = pts[pts.length - 1];
+        const prev = pts[pts.length - 2];
+        const dBot = Math.hypot(last.x - prev.x, last.y - prev.y);
+        if (dBot > 1) {
+          pts[pts.length - 1] = {
+            x: last.x + ((last.x - prev.x) / dBot) * 76,
+            y: last.y + ((last.y - prev.y) / dBot) * 76,
+          };
+        }
+      }
+      this.drawStaticCauseway(g, pts, halfWidth, isSingleLane);
+    }
+
+    // Rift stone plinths
+    for (let i = 0; i < riftPositions.length; i++) {
+      const rp = riftPositions[i];
+      g.fillStyle(0x130b24, 0.95);
+      drawRegularPolygon(g, rp.x, rp.y, 82, 8, Math.PI / 8, true, false);
+      g.lineStyle(2, 0x5c3496, 0.7);
+      drawRegularPolygon(g, rp.x, rp.y, 82, 8, Math.PI / 8, false, true);
+    }
+
+    // Grand Beacon Citadel octagonal brass-stone terrace
+    g.fillStyle(0x181c33, 0.96);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 114, 8, Math.PI / 8, true, false);
+    g.lineStyle(2.5, COLOR_BRASS_DARK, 0.85);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 114, 8, Math.PI / 8, false, true);
+    g.fillStyle(0x21243c, 0.96);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, true, false);
+    g.lineStyle(1.5, COLOR_BRASS_BRIGHT, 0.65);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, false, true);
+  }
+
+  private drawStaticCauseway(
+    g: Phaser.GameObjects.Graphics,
+    waypoints: readonly Vec2[],
+    halfWidth: number,
+    drawEndCaps: boolean,
+  ): void {
+    const outerHalf = halfWidth + 11;
+    const innerHalf = halfWidth - 26;
+
+    interface CausewaySeg {
+      a: Vec2;
+      b: Vec2;
+      dx: number;
+      dy: number;
+      len: number;
+      nx: number;
+      ny: number;
+    }
+
+    const segments: CausewaySeg[] = [];
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const a = waypoints[i];
+      const b = waypoints[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) {
+        continue;
+      }
+      segments.push({ a, b, dx, dy, len, nx: -dy / len, ny: dx / len });
+    }
+    if (segments.length === 0) {
+      return;
+    }
+
+    // Collect only genuine non-collinear interior bends so straight lanes stay seamless
+    const bends: Vec2[] = [];
+    for (let i = 0; i < segments.length - 1; i++) {
+      const s0 = segments[i];
+      const s1 = segments[i + 1];
+      const dot = (s0.dx / s0.len) * (s1.dx / s1.len) + (s0.dy / s0.len) * (s1.dy / s1.len);
+      if (dot < 0.998) {
+        bends.push(s0.b);
+      }
+    }
+
+    // Pass 1A: Dark trench border + bend fillets
+    g.fillStyle(COLOR_CAUSEWAY_TRENCH, 0.95);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      this.fillRibbonQuad(g, seg.a, seg.b, seg.nx, seg.ny, outerHalf);
+    }
+    for (let i = 0; i < bends.length; i++) {
+      drawRegularPolygon(g, bends[i].x, bends[i].y, outerHalf, 20, 0, true, false);
+    }
+
+    // Pass 1B: Main stone deck + bend fillets
+    g.fillStyle(COLOR_CAUSEWAY, 1);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      this.fillRibbonQuad(g, seg.a, seg.b, seg.nx, seg.ny, halfWidth);
+    }
+    for (let i = 0; i < bends.length; i++) {
+      drawRegularPolygon(g, bends[i].x, bends[i].y, halfWidth, 20, 0, true, false);
+    }
+
+    // Pass 1C: Lighter inner stone runner + bend fillets
+    g.fillStyle(COLOR_CAUSEWAY_INNER, 0.72);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      this.fillRibbonQuad(g, seg.a, seg.b, seg.nx, seg.ny, innerHalf);
+    }
+    for (let i = 0; i < bends.length; i++) {
+      drawRegularPolygon(g, bends[i].x, bends[i].y, innerHalf, 20, 0, true, false);
+    }
+
+    // Pass 2: Stone slab seams, brass rivets, compass medallions, meridian, and inlaid brass curbs
+    for (let i = 0; i < segments.length; i++) {
+      const { a, b, dx, dy, len, nx, ny } = segments[i];
+
+      const slabStep = 56;
+      const count = Math.floor(len / slabStep);
+      for (let s = 1; s < count; s++) {
+        const t = (s * slabStep) / len;
+        const cx = a.x + dx * t;
+        const cy = a.y + dy * t;
+        g.lineStyle(1, 0x24345e, 0.45);
+        g.lineBetween(
+          cx - nx * (halfWidth - 6),
+          cy - ny * (halfWidth - 6),
+          cx + nx * (halfWidth - 6),
+          cy + ny * (halfWidth - 6),
+        );
+
+        if (s % 2 === 0) {
+          // Brass inlay rivets along both curbs
+          g.fillStyle(COLOR_BRASS_BRIGHT, 0.72);
+          const lx = cx - nx * (halfWidth - 4);
+          const ly = cy - ny * (halfWidth - 4);
+          const rx = cx + nx * (halfWidth - 4);
+          const ry = cy + ny * (halfWidth - 4);
+          g.fillRect(lx - 2, ly - 2, 4, 4);
+          g.fillRect(rx - 2, ry - 2, 4, 4);
+        }
+
+        if (s % 4 === 0) {
+          // Subtle compass diamond medallion on the stone centerline
+          g.lineStyle(1, COLOR_BRASS_DARK, 0.35);
+          drawRegularPolygon(g, cx, cy, 14, 4, 0, false, true);
+        }
+      }
+
+      // Center brass meridian line
+      g.lineStyle(1.2, COLOR_BRASS_DARK, 0.34);
+      g.lineBetween(a.x, a.y, b.x, b.y);
+
+      // Inlaid brass lane borders (#80622d)
+      g.lineStyle(3, COLOR_BRASS_DARK, 0.92);
+      g.lineBetween(a.x - nx * halfWidth, a.y - ny * halfWidth, b.x - nx * halfWidth, b.y - ny * halfWidth);
+      g.lineBetween(a.x + nx * halfWidth, a.y + ny * halfWidth, b.x + nx * halfWidth, b.y + ny * halfWidth);
+
+      // Delicate inner hairline brass trim
+      g.lineStyle(1, COLOR_BRASS_BRIGHT, 0.38);
+      g.lineBetween(
+        a.x - nx * (halfWidth - 8),
+        a.y - ny * (halfWidth - 8),
+        b.x - nx * (halfWidth - 8),
+        b.y - ny * (halfWidth - 8),
+      );
+      g.lineBetween(
+        a.x + nx * (halfWidth - 8),
+        a.y + ny * (halfWidth - 8),
+        b.x + nx * (halfWidth - 8),
+        b.y + ny * (halfWidth - 8),
+      );
+    }
+
+    // Brass end-cap sills on single-lane causeway so top and bottom edges feel framed
+    if (drawEndCaps) {
+      const first = segments[0];
+      const last = segments[segments.length - 1];
+      g.lineStyle(3, COLOR_BRASS_DARK, 0.92);
+      g.lineBetween(
+        first.a.x - first.nx * halfWidth,
+        first.a.y - first.ny * halfWidth,
+        first.a.x + first.nx * halfWidth,
+        first.a.y + first.ny * halfWidth,
+      );
+      g.lineBetween(
+        last.b.x - last.nx * halfWidth,
+        last.b.y - last.ny * halfWidth,
+        last.b.x + last.nx * halfWidth,
+        last.b.y + last.ny * halfWidth,
+      );
+    }
+  }
+
+  private fillRibbonQuad(
+    g: Phaser.GameObjects.Graphics,
+    a: Vec2,
+    b: Vec2,
+    nx: number,
+    ny: number,
+    halfW: number,
+  ): void {
+    g.beginPath();
+    g.moveTo(a.x - nx * halfW, a.y - ny * halfW);
+    g.lineTo(a.x + nx * halfW, a.y + ny * halfW);
+    g.lineTo(b.x + nx * halfW, b.y + ny * halfW);
+    g.lineTo(b.x - nx * halfW, b.y - ny * halfW);
+    g.closePath();
+    g.fillPath();
+  }
+
+  private drawRiftVortices(view: SimWorldView): void {
+    const g = this.groundGraphics;
+    const t = this.elapsedTime;
+    const rifts = this.getLaneRiftPositions(view);
+    const waveIntensity = view.phase === 'wave' ? 1 : 0.65;
+
+    for (let i = 0; i < rifts.length; i++) {
+      const p = rifts[i];
+      const pulse = Math.sin(t * 3.1 + i) * 0.5 + 0.5;
+
+      // Outer pulsing violet rings
+      g.fillStyle(0x280f4a, 0.32 * waveIntensity);
+      drawRegularPolygon(g, p.x, p.y, 64 + pulse * 10, 24, 0, true, false);
+
+      g.lineStyle(2, 0x8d42ff, (0.35 + pulse * 0.35) * waveIntensity);
+      drawRegularPolygon(g, p.x, p.y, 56 + pulse * 8, 28, 0, false, true);
+
+      // Counter-rotating arcane arcs
+      g.lineStyle(2.4, 0xb873ff, 0.72 * waveIntensity);
+      for (let arc = 0; arc < 3; arc++) {
+        const start = t * 1.35 + (TAU * arc) / 3;
+        drawArcPoly(g, p.x, p.y, 42, start, 1.15, 28);
+      }
+
+      g.lineStyle(1.8, 0x7c2fe0, 0.85);
+      for (let arc = 0; arc < 2; arc++) {
+        const start = -t * 1.9 + Math.PI * arc;
+        drawArcPoly(g, p.x, p.y, 28, start, 1.4, 24);
+      }
+
+      // Obsidian abyss center
+      g.fillStyle(0x110521, 0.98);
+      drawRegularPolygon(g, p.x, p.y, 24, 16, 0, true, false);
+      g.fillStyle(0xd8a3ff, 0.65 + pulse * 0.3);
+      drawFourPointStar(g, p.x, p.y, 14 + pulse * 3, 4, t * 0.9, true, false);
+
+      // Orbiting void shards
+      g.fillStyle(0xc880ff, 0.85);
+      for (let s = 0; s < 4; s++) {
+        const a = t * 1.6 + (TAU * s) / 4;
+        const sx = p.x + Math.cos(a) * 50;
+        const sy = p.y + Math.sin(a) * 50;
+        drawRegularPolygon(g, sx, sy, 4.2, 4, a, true, false);
+      }
+    }
+  }
+
+  private drawBeaconGroundAura(view: SimWorldView): void {
+    const g = this.groundGraphics;
+    const beaconPos = this.getBeaconPosition(view);
+    let hpRatio = 1;
+    for (let i = 0; i < view.units.length; i++) {
+      if (view.units[i].id === view.beaconId) {
+        const b = view.units[i];
+        hpRatio = b.maxHp > 0 ? clamp(b.hp / b.maxHp, 0, 1) : 0;
+        break;
+      }
+    }
+
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 2.4) * 0.5 + 0.5;
+    const glowColor = hpRatio > 0.35 ? COLOR_AMBER_GOLD : 0xff9b42;
+
+    g.fillStyle(glowColor, (0.08 + pulse * 0.05) * (0.4 + hpRatio * 0.6));
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 102 + pulse * 8, 28, 0, true, false);
+
+    g.lineStyle(1.6, glowColor, 0.34 + pulse * 0.22);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 76 + pulse * 4, 28, 0, false, true);
+
+    // Slowly rotating outer brass rune diamond
+    g.lineStyle(1.5, COLOR_BRASS_BRIGHT, 0.52);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35, false, true);
+    drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35 + Math.PI / 4, false, true);
+  }
+
+  private drawZones(zones: readonly ZoneEffectState[]): void {
+    const g = this.groundGraphics;
+    const t = this.elapsedTime;
+
+    for (let i = 0; i < zones.length; i++) {
+      const zone = zones[i];
+      const total = Math.max(1, zone.totalTicks);
+      const remainingRatio = clamp(zone.remainingTicks / total, 0, 1);
+      const progress = 1 - remainingRatio;
+      const isDelayedDetonation =
+        (zone.detonateDamage !== undefined && zone.detonateDamage > 0) ||
+        (zone.detonateRootTicks !== undefined && zone.detonateRootTicks > 0);
+
+      // STRICT ART RULE: Red outline (0xff3b5c) ONLY when zone.isDangerToPlayer === true!
+      const safeColor = zone.isDangerToPlayer
+        ? COLOR_DANGER_RED
+        : sanitizeNonDangerColor(zone.color);
+      const fillAlpha = isDelayedDetonation ? 0.12 + progress * 0.18 : 0.14;
+
+      g.fillStyle(safeColor, fillAlpha);
+      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 32, 0, true, false);
+
+      // Outer perimeter ring
+      g.lineStyle(zone.isDangerToPlayer ? 3 : 2, safeColor, zone.isDangerToPlayer ? 0.96 : 0.8);
+      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 32, 0, false, true);
+
+      if (zone.isDangerToPlayer) {
+        // Inner warning tick ring for dangerous enemy zones
+        g.lineStyle(1.5, COLOR_DANGER_RED, 0.65);
+        drawDashedCircle(g, zone.pos.x, zone.pos.y, Math.max(8, zone.radius - 7), 16, t * 1.4);
+      }
+
+      if (isDelayedDetonation) {
+        // Converging telegraph ring + sweeping progress arc for delayed impacts (e.g., R meteor)
+        const innerR = Math.max(6, zone.radius * remainingRatio);
+        g.lineStyle(2, safeColor, 0.85);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, innerR, 28, 0, false, true);
+
+        g.lineStyle(3.5, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.92);
+        drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 3, -Math.PI / 2, TAU * progress, 40);
+
+        // Center star reticle
+        g.lineStyle(1.5, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.78);
+        drawFourPointStar(g, zone.pos.x, zone.pos.y, 12, 4, t * 2.2, false, true);
+      } else {
+        // Persistent zone: remaining duration arc + subtle inner ring
+        g.lineStyle(2.5, safeColor, 0.9);
+        drawArcPoly(
+          g,
+          zone.pos.x,
+          zone.pos.y,
+          zone.radius + 2,
+          -Math.PI / 2,
+          TAU * remainingRatio,
+          36,
+        );
+
+        g.lineStyle(1, safeColor, 0.4);
+        drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius * 0.62, 12, -t * 0.8);
+      }
+    }
+  }
+
+  private drawAimPreview(preview: AimPreviewState): void {
+    const g = this.groundGraphics;
+    const color = sanitizeNonDangerColor(preview.color ?? COLOR_AMBER_GOLD);
+    const alpha = clamp(preview.alpha ?? 0.36, 0.08, 0.85);
+
+    if (preview.range > 0) {
+      g.fillStyle(color, alpha * 0.14);
+      drawRegularPolygon(g, preview.origin.x, preview.origin.y, preview.range, 36, 0, true, false);
+      g.lineStyle(1.5, color, alpha);
+      drawDashedCircle(g, preview.origin.x, preview.origin.y, preview.range, 36, this.elapsedTime * 0.4);
+    }
+
+    const tx = preview.targetPos.x;
+    const ty = preview.targetPos.y;
+    if (preview.aoeRadius !== undefined && preview.aoeRadius > 0) {
+      g.fillStyle(color, alpha * 0.28);
+      drawRegularPolygon(g, tx, ty, preview.aoeRadius, 28, 0, true, false);
+      g.lineStyle(1.8, color, alpha * 1.4);
+      drawRegularPolygon(g, tx, ty, preview.aoeRadius, 28, 0, false, true);
+    }
+
+    // Clean brass cursor reticle
+    g.lineStyle(1.4, COLOR_WARM_IVORY, Math.min(0.85, alpha * 1.6));
+    drawRegularPolygon(g, tx, ty, 10, 16, 0, false, true);
+    g.lineBetween(tx - 15, ty, tx - 6, ty);
+    g.lineBetween(tx + 6, ty, tx + 15, ty);
+    g.lineBetween(tx, ty - 15, tx, ty - 6);
+    g.lineBetween(tx, ty + 6, tx, ty + 15);
+  }
+
+  private drawBeaconUnit(unit: UnitState): void {
+    const g = this.unitGraphics;
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    const r = Math.max(unit.radius, 42);
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 3.4) * 0.5 + 0.5;
+    const hpRatio = unit.maxHp > 0 ? clamp(unit.hp / unit.maxHp, 0, 1) : 0;
+
+    // Ground shadow
+    g.fillStyle(0x050814, 0.55);
+    g.fillEllipse(x, y + r * 0.32, r * 2.25, r * 1.35);
+
+    // Outer brass citadel octagon
+    g.fillStyle(0x2c2218, 1);
+    drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, true, false);
+    g.lineStyle(3, COLOR_BRASS_BRIGHT, 0.95);
+    drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, false, true);
+
+    // Warm concentric fire rings
+    g.lineStyle(2.5, COLOR_AMBER_GOLD, 0.72 + pulse * 0.25);
+    g.strokeCircle(x, y, r * 0.74);
+    g.lineStyle(1.8, 0xffe08a, 0.65);
+    g.strokeCircle(x, y, r * 0.52);
+
+    // 4 corner brass pylons
+    g.fillStyle(COLOR_BRASS_BRIGHT, 0.95);
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (Math.PI * i) / 2;
+      g.fillCircle(x + Math.cos(a) * (r * 0.84), y + Math.sin(a) * (r * 0.84), 5);
+    }
+
+    // Rotating inner rune diamond & glowing beacon flame core
+    const flameColor = unit.alive ? (hpRatio > 0.3 ? COLOR_AMBER_GOLD : 0xff9b42) : 0x454e6b;
+    g.fillStyle(flameColor, unit.alive ? 0.92 : 0.45);
+    drawRegularPolygon(g, x, y, r * 0.42, 4, t * 0.75, true, false);
+    g.lineStyle(2, COLOR_WARM_IVORY, unit.alive ? 0.9 : 0.3);
+    drawRegularPolygon(g, x, y, r * 0.42, 4, t * 0.75, false, true);
+
+    if (unit.alive) {
+      g.fillStyle(COLOR_WARM_IVORY, 0.88 + pulse * 0.12);
+      drawFourPointStar(g, x, y, r * (0.28 + pulse * 0.04), r * 0.11, -t * 0.6, true, false);
+    }
+
+    // Overhead Beacon HP + Shield bar
+    this.drawOverheadBar(x, y - r - 18, 96, 8, unit.hp, unit.maxHp, unit.shield, 0xf2b84b);
+  }
+
+  private drawTower(tower: UnitState, aliveEnemies: readonly UnitState[]): void {
+    const g = this.unitGraphics;
+    const x = tower.pos.x;
+    const y = tower.pos.y;
+    const r = Math.max(tower.radius, 28);
+    const t = this.elapsedTime;
+
+    if (!tower.alive) {
+      // Ruined bastion foundation
+      g.fillStyle(0x13192e, 0.95);
+      drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, true, false);
+      g.lineStyle(2, 0x574527, 0.75);
+      drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, false, true);
+      g.lineStyle(1.5, 0x353f61, 0.65);
+      g.lineBetween(x - r * 0.45, y - r * 0.35, x + r * 0.35, y + r * 0.42);
+      g.lineBetween(x + r * 0.3, y - r * 0.4, x - r * 0.35, y + r * 0.25);
+
+      if (tower.towerRebuildWavesLeft !== undefined && tower.towerRebuildWavesLeft > 0) {
+        g.lineStyle(2, COLOR_AMBER_GOLD, 0.55);
+        drawDashedCircle(g, x, y, r + 8, 12, t * 0.6);
+      }
+      return;
+    }
+
+    // Check if active enemies are within range (+ buffer) to highlight attack range ring
+    const detectRange = tower.attackRange + 140;
+    const detectRangeSq = detectRange * detectRange;
+    let enemyNearby = false;
+    for (let i = 0; i < aliveEnemies.length; i++) {
+      const e = aliveEnemies[i];
+      const dx = e.pos.x - x;
+      const dy = e.pos.y - y;
+      if (dx * dx + dy * dy <= detectRangeSq) {
+        enemyNearby = true;
+        break;
+      }
+    }
+
+    // Dashed attack-range ring on ground layer so units render cleanly above it
+    if (tower.attackRange > 0) {
+      const gg = this.groundGraphics;
+      if (enemyNearby) {
+        gg.lineStyle(1.6, COLOR_AMBER_GOLD, 0.38);
+        drawDashedCircle(gg, x, y, tower.attackRange, 36, t * 0.18);
+      } else {
+        gg.lineStyle(1, COLOR_BRASS_DARK, 0.14);
+        drawDashedCircle(gg, x, y, tower.attackRange, 32, 0);
+      }
+    }
+
+    // Shadow
+    g.fillStyle(0x050814, 0.5);
+    g.fillEllipse(x, y + r * 0.34, r * 2.15, r * 1.25);
+
+    // Outer octagonal brass bastion
+    g.fillStyle(0x282119, 1);
+    drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, true, false);
+    g.lineStyle(2.6, COLOR_BRASS_BRIGHT, 0.95);
+    drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, false, true);
+
+    // Inner stone-brass deck
+    g.fillStyle(0x3a2e20, 1);
+    drawRegularPolygon(g, x, y, r * 0.72, 8, Math.PI / 8, true, false);
+    g.lineStyle(1.4, COLOR_AMBER_GOLD, 0.65);
+    g.strokeCircle(x, y, r * 0.56);
+
+    // Star-rune circle inside turret
+    g.lineStyle(1.2, 0xffe296, 0.58);
+    drawFourPointStar(g, x, y, r * 0.5, r * 0.22, t * 0.45, false, true);
+
+    // Glowing crystal core (pulses brighter when firing or enemy nearby)
+    const pulse = Math.sin(t * (enemyNearby ? 6 : 2.6)) * 0.5 + 0.5;
+    g.fillStyle(COLOR_AMBER_GOLD, 0.85 + pulse * 0.15);
+    g.fillCircle(x, y, r * (0.28 + pulse * 0.04));
+    g.fillStyle(COLOR_WARM_IVORY, 0.95);
+    g.fillCircle(x, y, r * 0.14);
+
+    // Shield aura if shielded
+    if (tower.shield > 0) {
+      g.lineStyle(2.4, 0x8ef2ff, 0.85);
+      g.strokeCircle(x, y, r + 6);
+    }
+
+    // Overhead HP + shield bar
+    this.drawOverheadBar(x, y - r - 14, 68, 7, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
+  }
+
+  private drawMinion(unit: UnitState, showBarAlways: boolean): void {
+    const g = this.unitGraphics;
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    const r = Math.max(unit.radius, 9);
+    const cos = Math.cos(unit.facing);
+    const sin = Math.sin(unit.facing);
+    const isAlly = unit.team === 'ally';
+    const archetype: MinionArchetype = unit.minionArchetype ?? 'melee';
+
+    // Shadow (slightly offset downward for flying units)
+    const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.35;
+    g.fillStyle(0x050814, unit.flying ? 0.32 : 0.44);
+    g.fillEllipse(x, y + shadowOffsetY, r * 1.8, r * 0.95);
+
+    if (archetype === 'melee') {
+      if (isAlly) {
+        // Ally melee: warm teal-brass chevron shield
+        g.fillStyle(0x28b5a2, 1);
+        g.lineStyle(1.8, 0xf2c86b, 0.95);
+        drawRotatedQuad(
+          g,
+          x,
+          y,
+          cos,
+          sin,
+          r * 1.15,
+          0,
+          -r * 0.35,
+          r * 0.96,
+          -r * 0.92,
+          0,
+          -r * 0.35,
+          -r * 0.96,
+          true,
+          true,
+        );
+        // Forward brass chevron ridge
+        g.lineStyle(1.6, COLOR_WARM_IVORY, 0.78);
+        g.beginPath();
+        g.moveTo(x + (-r * 0.15) * cos - r * 0.55 * sin, y + (-r * 0.15) * sin + r * 0.55 * cos);
+        g.lineTo(x + r * 0.65 * cos, y + r * 0.65 * sin);
+        g.lineTo(x + (-r * 0.15) * cos + r * 0.55 * sin, y + (-r * 0.15) * sin - r * 0.55 * cos);
+        g.strokePath();
+      } else {
+        // Enemy melee: sharp dark-violet diamond
+        g.fillStyle(0x4b1d82, 1);
+        g.lineStyle(1.8, 0xa864ff, 0.96);
+        drawRotatedQuad(
+          g,
+          x,
+          y,
+          cos,
+          sin,
+          r * 1.25,
+          0,
+          0,
+          r * 0.85,
+          -r * 1.1,
+          0,
+          0,
+          -r * 0.85,
+          true,
+          true,
+        );
+        g.fillStyle(0x220a42, 0.95);
+        g.fillCircle(x, y, r * 0.28);
+      }
+    } else if (archetype === 'ranged') {
+      if (isAlly) {
+        // Ally ranged: pale-amber pointed kite
+        g.fillStyle(0xf0c975, 1);
+        g.lineStyle(1.6, COLOR_WARM_IVORY, 0.92);
+        drawRotatedQuad(
+          g,
+          x,
+          y,
+          cos,
+          sin,
+          r * 1.32,
+          0,
+          -r * 0.2,
+          r * 0.72,
+          -r * 1.18,
+          0,
+          -r * 0.2,
+          -r * 0.72,
+          true,
+          true,
+        );
+        g.fillStyle(COLOR_WARM_IVORY, 0.92);
+        g.fillCircle(x + r * 0.25 * cos, y + r * 0.25 * sin, r * 0.24);
+      } else {
+        // Enemy ranged: magenta-purple crescent dart
+        g.fillStyle(0x8e247c, 1);
+        g.lineStyle(1.7, 0xe873ff, 0.96);
+        drawRotatedQuad(
+          g,
+          x,
+          y,
+          cos,
+          sin,
+          r * 1.35,
+          0,
+          -r * 0.88,
+          r * 0.92,
+          -r * 0.24,
+          0,
+          -r * 0.88,
+          -r * 0.92,
+          true,
+          true,
+        );
+        g.fillStyle(0xf5b3ff, 0.9);
+        g.fillCircle(x + r * 0.42 * cos, y + r * 0.42 * sin, r * 0.22);
+      }
+    } else if (archetype === 'siege') {
+      // Heavy hexagonal siege carriage
+      g.fillStyle(isAlly ? 0x2f7d76 : 0x3b1866, 1);
+      g.lineStyle(2.2, isAlly ? COLOR_AMBER_GOLD : 0xc16eff, 0.95);
+      drawRegularPolygon(g, x, y, r * 1.12, 6, unit.facing, true, true);
+      g.lineStyle(3, isAlly ? COLOR_WARM_IVORY : 0xe8a8ff, 0.9);
+      g.lineBetween(x, y, x + cos * r * 1.35, y + sin * r * 1.35);
+    } else if (archetype === 'flying') {
+      // Elevated twin-wing sky dart
+      g.fillStyle(isAlly ? 0x58d4c8 : 0x7a2ca8, 1);
+      g.lineStyle(1.7, isAlly ? COLOR_WARM_IVORY : 0xe399ff, 0.95);
+      drawRotatedQuad(
+        g,
+        x,
+        y - 4,
+        cos,
+        sin,
+        r * 1.3,
+        0,
+        -r * 0.5,
+        r * 1.25,
+        -r * 0.35,
+        0,
+        -r * 0.5,
+        -r * 1.25,
+        true,
+        true,
+      );
+    } else if (archetype === 'shield') {
+      // Armored shield-bearer with front bulwark arc
+      g.fillStyle(isAlly ? 0x26998a : 0x451c78, 1);
+      g.lineStyle(1.8, isAlly ? COLOR_AMBER_GOLD : 0xb170ff, 0.95);
+      g.fillCircle(x, y, r * 0.9);
+      g.strokeCircle(x, y, r * 0.9);
+      g.lineStyle(3.2, isAlly ? COLOR_WARM_IVORY : 0xdca8ff, 0.95);
+      g.beginPath();
+      g.arc(x, y, r * 1.12, unit.facing - 0.95, unit.facing + 0.95, false);
+      g.strokePath();
+    } else if (archetype === 'bomber') {
+      // Spiky volatile star core (pulsing violet-amber, never red outline)
+      const pulse = Math.sin(this.elapsedTime * 8 + unit.id) * 0.5 + 0.5;
+      g.fillStyle(0x6e1f94, 1);
+      g.lineStyle(1.8, 0xffb35c, 0.95);
+      drawFourPointStar(g, x, y, r * (1.2 + pulse * 0.12), r * 0.55, this.elapsedTime * 2, true, true);
+      g.fillStyle(0xffe19c, 0.92);
+      g.fillCircle(x, y, r * 0.32);
+    } else if (archetype === 'healer') {
+      // Medallion with glowing cross
+      g.fillStyle(isAlly ? 0x28997d : 0x5c238f, 1);
+      g.lineStyle(1.8, 0x8ef5c8, 0.92);
+      g.fillCircle(x, y, r * 0.95);
+      g.strokeCircle(x, y, r * 0.95);
+      g.lineStyle(2.4, 0xd8fff0, 0.95);
+      g.lineBetween(x - r * 0.45, y, x + r * 0.45, y);
+      g.lineBetween(x, y - r * 0.45, x, y + r * 0.45);
+    } else {
+      // Elite: larger faceted diamond + outer affix halo
+      const affixColor =
+        unit.eliteAffix === 'frenzy'
+          ? 0xffa64d
+          : unit.eliteAffix === 'fortified'
+            ? 0x70d6ff
+            : unit.eliteAffix === 'swift'
+              ? 0x7effb2
+              : 0xe37aff;
+      g.lineStyle(2, affixColor, 0.85);
+      drawRegularPolygon(g, x, y, r * 1.4, 6, this.elapsedTime * 0.8, false, true);
+      g.fillStyle(0x521d8c, 1);
+      g.lineStyle(2.2, affixColor, 0.98);
+      drawRegularPolygon(g, x, y, r * 1.1, 4, unit.facing, true, true);
+      g.fillStyle(COLOR_WARM_IVORY, 0.9);
+      g.fillCircle(x, y, r * 0.28);
+    }
+
+    if (unit.shield > 0) {
+      g.lineStyle(1.6, 0xffe494, 0.85);
+      g.strokeCircle(x, y, r + 3.5);
+    }
+
+    const isDamaged = unit.hp < unit.maxHp - 0.5 || unit.shield > 0;
+    const isPriority = archetype === 'elite' || archetype === 'siege';
+    if (showBarAlways || isDamaged || isPriority) {
+      const barColor = isAlly ? 0x3ed9b8 : 0xb85cff;
+      const barWidth = isPriority ? 34 : 24;
+      this.drawOverheadBar(x, y - r - 8, barWidth, 4, unit.hp, unit.maxHp, unit.shield, barColor);
+    }
+  }
+
+  private drawBossOrBeast(unit: UnitState): void {
+    const g = this.unitGraphics;
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    const r = Math.max(unit.radius, 28);
+    const t = this.elapsedTime;
+    const accent = unit.accentColor || (unit.kind === 'beast' ? 0x62e6c5 : 0xc85eff);
+
+    g.fillStyle(0x050814, 0.55);
+    g.fillEllipse(x, y + r * 0.36, r * 2.2, r * 1.25);
+
+    g.lineStyle(2, accent, 0.55);
+    drawDashedCircle(g, x, y, r + 10, 16, t * 0.7);
+
+    g.fillStyle(unit.kind === 'beast' ? 0x16333d : 0x2d104f, 1);
+    g.lineStyle(2.8, accent, 0.96);
+    drawRegularPolygon(g, x, y, r, 6, unit.facing, true, true);
+
+    g.fillStyle(accent, 0.85);
+    drawFourPointStar(g, x, y, r * 0.72, r * 0.28, -t * 0.8, true, false);
+    g.fillStyle(COLOR_WARM_IVORY, 0.95);
+    g.fillCircle(x, y, r * 0.24);
+
+    this.drawOverheadBar(
+      x,
+      y - r - 18,
+      82,
+      7,
+      unit.hp,
+      unit.maxHp,
+      unit.shield,
+      unit.kind === 'beast' ? 0x5be3c1 : 0xc966ff,
+    );
+  }
+
+  private drawHero(unit: UnitState): void {
+    const g = this.unitGraphics;
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    const r = Math.max(unit.radius, 18);
+    const t = this.elapsedTime;
+    const accent = unit.accentColor || COLOR_AMBER_GOLD;
+
+    if (!unit.alive) {
+      // Downed hero: ghostly translucent ring + respawn countdown arc
+      const respawnTicks = unit.respawnTicks ?? 0;
+      const prevPeak = this.heroMaxRespawnTicks.get(unit.id) ?? 0;
+      const maxRespawn = Math.max(prevPeak, respawnTicks, 360);
+      if (respawnTicks > prevPeak) {
+        this.heroMaxRespawnTicks.set(unit.id, respawnTicks);
+      }
+      const progress = respawnTicks > 0 ? clamp(1 - respawnTicks / maxRespawn, 0, 1) : 1;
+
+      g.fillStyle(accent, 0.12);
+      g.fillCircle(x, y, r + 6);
+      g.lineStyle(2, accent, 0.4);
+      g.strokeCircle(x, y, r + 6);
+      g.lineStyle(3, COLOR_WARM_IVORY, 0.88);
+      g.beginPath();
+      g.arc(x, y, r + 6, -Math.PI / 2, -Math.PI / 2 + TAU * progress, false);
+      g.strokePath();
+      return;
+    }
+
+    if (this.heroMaxRespawnTicks.has(unit.id)) {
+      this.heroMaxRespawnTicks.delete(unit.id);
+    }
+
+    const pulse = Math.sin(t * 3.6) * 0.5 + 0.5;
+    const cos = Math.cos(unit.facing);
+    const sin = Math.sin(unit.facing);
+
+    // Shadow
+    g.fillStyle(0x050814, 0.55);
+    g.fillEllipse(x, y + r * 0.42, r * 2.25, r * 1.25);
+
+    // Glowing ground aura
+    g.fillStyle(accent, 0.14 + pulse * 0.06);
+    g.fillCircle(x, y, r + 11 + pulse * 2);
+    g.lineStyle(unit.isPlayer ? 2 : 1.5, accent, unit.isPlayer ? 0.85 : 0.55);
+    g.strokeCircle(x, y, r + 8);
+
+    if (unit.isPlayer) {
+      // Crisp signature outer ring so player hero pops instantaneously in 300-unit chaos
+      g.lineStyle(1.4, COLOR_WARM_IVORY, 0.65 + pulse * 0.2);
+      drawDashedCircle(g, x, y, r + 13, 12, t * 0.55);
+    }
+
+    // Directional pointer chevron along facing vector
+    const ptrDist = r + 15;
+    const tipX = x + cos * (ptrDist + 7);
+    const tipY = y + sin * (ptrDist + 7);
+    const baseLeftX = x + cos * (ptrDist - 1) - sin * 6;
+    const baseLeftY = y + sin * (ptrDist - 1) + cos * 6;
+    const baseRightX = x + cos * (ptrDist - 1) + sin * 6;
+    const baseRightY = y + sin * (ptrDist - 1) - cos * 6;
+    g.fillStyle(COLOR_WARM_IVORY, 0.92);
+    g.fillTriangle(tipX, tipY, baseLeftX, baseLeftY, baseRightX, baseRightY);
+
+    // Status rings (root/stun/invulnerable/haste)
+    let hasControl = false;
+    let hasInvuln = false;
+    let hasHaste = false;
+    for (let i = 0; i < unit.statuses.length; i++) {
+      const k = unit.statuses[i].kind;
+      if (k === 'root' || k === 'stun') hasControl = true;
+      if (k === 'invulnerable') hasInvuln = true;
+      if (k === 'haste') hasHaste = true;
+    }
+    if (hasHaste) {
+      g.lineStyle(2, 0x7ef2ff, 0.72);
+      g.beginPath();
+      g.arc(x, y, r + 11, unit.facing + Math.PI - 0.8, unit.facing + Math.PI + 0.8, false);
+      g.strokePath();
+    }
+    if (hasControl) {
+      g.lineStyle(2.4, 0xc97aff, 0.9);
+      drawRegularPolygon(g, x, y, r + 7, 4, t * 2, false, true);
+    }
+    if (hasInvuln) {
+      g.lineStyle(2.8, COLOR_WARM_IVORY, 0.95);
+      g.strokeCircle(x, y, r + 10);
+    }
+
+    // Hero geometric silhouette + signature accentColor + crisp white-gold inner core
+    this.drawHeroSilhouette(g, unit.silhouette ?? 'blade', x, y, r, cos, sin, accent);
+
+    // Active shield barrier ring
+    if (unit.shield > 0) {
+      g.lineStyle(2.6, 0xffe494, 0.9);
+      drawRegularPolygon(g, x, y, r + 5, 6, t * 0.9, false, true);
+    }
+
+    // Overhead HP (+Shield) and Mana bars
+    const barW = 54;
+    const hpBarColor = unit.isPlayer ? 0x3de09a : unit.team === 'ally' ? 0x4cc9b0 : 0xb85cff;
+    const barY = y - r - 22;
+    this.drawOverheadBar(x, barY, barW, 6, unit.hp, unit.maxHp, unit.shield, hpBarColor);
+
+    if (unit.maxMana > 0) {
+      const manaRatio = clamp(unit.mana / unit.maxMana, 0, 1);
+      const left = x - barW * 0.5;
+      g.fillStyle(0x090f24, 0.9);
+      g.fillRect(left, barY + 7, barW, 3.5);
+      g.fillStyle(0x4ea8ff, 0.95);
+      g.fillRect(left + 0.5, barY + 7.5, Math.max(0, (barW - 1) * manaRatio), 2.5);
+    }
+
+    // Small gold level pip to the left of the overhead HP bar
+    if (unit.level !== undefined) {
+      const pipX = x - barW * 0.5 - 6;
+      const pipY = barY + 4;
+      g.fillStyle(0x161d38, 1);
+      g.fillCircle(pipX, pipY, 5.5);
+      g.lineStyle(1.4, COLOR_AMBER_GOLD, 0.95);
+      g.strokeCircle(pipX, pipY, 5.5);
+      g.fillStyle(COLOR_WARM_IVORY, 0.95);
+      g.fillCircle(pipX, pipY, 1.8);
+    }
+  }
+
+  private drawHeroSilhouette(
+    g: Phaser.GameObjects.Graphics,
+    silhouette: HeroSilhouette,
+    x: number,
+    y: number,
+    r: number,
+    cos: number,
+    sin: number,
+    accent: number,
+  ): void {
+    g.fillStyle(accent, 1);
+    g.lineStyle(2.2, COLOR_WARM_IVORY, 0.95);
+
+    switch (silhouette) {
+      case 'shield': {
+        // Broad octagonal-kite bastion shield
+        g.beginPath();
+        const pts: readonly [number, number][] = [
+          [r * 1.15, 0],
+          [r * 0.45, r * 0.95],
+          [-r * 0.72, r * 0.84],
+          [-r * 1.05, 0],
+          [-r * 0.72, -r * 0.84],
+          [r * 0.45, -r * 0.95],
+        ];
+        for (let i = 0; i < pts.length; i++) {
+          const lx = pts[i][0];
+          const ly = pts[i][1];
+          const px = x + lx * cos - ly * sin;
+          const py = y + lx * sin + ly * cos;
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+        break;
+      }
+
+      case 'wing': {
+        // Swept twin-pinion swallow wings
+        g.beginPath();
+        const pts: readonly [number, number][] = [
+          [r * 1.35, 0],
+          [-r * 0.15, r * 1.18],
+          [-r * 0.95, r * 0.9],
+          [-r * 0.35, 0],
+          [-r * 0.95, -r * 0.9],
+          [-r * 0.15, -r * 1.18],
+        ];
+        for (let i = 0; i < pts.length; i++) {
+          const lx = pts[i][0];
+          const ly = pts[i][1];
+          const px = x + lx * cos - ly * sin;
+          const py = y + lx * sin + ly * cos;
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+        break;
+      }
+
+      case 'star': {
+        // 4-point astral star crest
+        drawFourPointStar(g, x, y, r * 1.25, r * 0.52, Math.atan2(sin, cos), true, true);
+        break;
+      }
+
+      case 'bow': {
+        // Taut recurve bow arc + gleaming arrow head
+        g.fillStyle(0x162040, 0.95);
+        g.fillCircle(x, y, r * 0.72);
+        g.lineStyle(3.2, accent, 1);
+        g.beginPath();
+        g.arc(x - cos * r * 0.2, y - sin * r * 0.2, r * 1.05, Math.atan2(sin, cos) - 1.1, Math.atan2(sin, cos) + 1.1, false);
+        g.strokePath();
+        g.lineStyle(2.2, COLOR_WARM_IVORY, 0.96);
+        g.lineBetween(x - cos * r * 0.85, y - sin * r * 0.85, x + cos * r * 1.28, y + sin * r * 1.28);
+        break;
+      }
+
+      case 'lantern': {
+        // Hexagonal astral lantern with warm center bezel
+        drawRegularPolygon(g, x, y, r * 1.05, 6, Math.atan2(sin, cos), true, true);
+        g.lineStyle(1.4, COLOR_WARM_IVORY, 0.75);
+        drawRegularPolygon(g, x, y, r * 0.68, 6, Math.atan2(sin, cos) + Math.PI / 6, false, true);
+        break;
+      }
+
+      case 'blade':
+      default: {
+        // Bold twin-edged vanguard star-blade diamond
+        drawRotatedQuad(
+          g,
+          x,
+          y,
+          cos,
+          sin,
+          r * 1.32,
+          0,
+          -r * 0.12,
+          r * 0.92,
+          -r * 1.02,
+          0,
+          -r * 0.12,
+          -r * 0.92,
+          true,
+          true,
+        );
+        break;
+      }
+    }
+
+    // Crisp white-gold inner core shared by all hero silhouettes for instant legibility
+    g.fillStyle(0x0d1530, 0.75);
+    g.fillCircle(x, y, r * 0.42);
+    g.fillStyle(COLOR_WARM_IVORY, 0.96);
+    drawFourPointStar(g, x, y, r * 0.36, r * 0.15, Math.atan2(sin, cos), true, false);
+  }
+
+  private drawOverheadBar(
+    cx: number,
+    topY: number,
+    width: number,
+    height: number,
+    hp: number,
+    maxHp: number,
+    shield: number,
+    fillColor: number,
+  ): void {
+    const g = this.unitGraphics;
+    const left = cx - width * 0.5;
+    const safeMax = Math.max(1, maxHp);
+    const totalPool = Math.max(safeMax, hp + shield);
+    const hpRatio = clamp(hp / totalPool, 0, 1);
+    const shieldRatio = clamp(shield / totalPool, 0, 1);
+
+    // Dark recessed frame + thin brass-tinted outline
+    g.fillStyle(0x090d1f, 0.92);
+    g.fillRect(left - 1, topY - 1, width + 2, height + 2);
+
+    // HP segment
+    const hpWidth = width * hpRatio;
+    if (hpWidth > 0.5) {
+      g.fillStyle(fillColor, 0.96);
+      g.fillRect(left, topY, hpWidth, height);
+    }
+
+    // Shield segment appended immediately after HP
+    if (shieldRatio > 0.005) {
+      const shieldWidth = Math.min(width - hpWidth, width * shieldRatio);
+      g.fillStyle(0xffe596, 0.96);
+      g.fillRect(left + hpWidth, topY, Math.max(2, shieldWidth), height);
+    }
+
+    g.lineStyle(1, COLOR_BRASS_DARK, 0.55);
+    g.strokeRect(left - 1, topY - 1, width + 2, height + 2);
+  }
+
+  private drawProjectiles(
+    projectiles: readonly ProjectileState[],
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    const g = this.fxGraphics;
+
+    for (let i = 0; i < projectiles.length; i++) {
+      const p = projectiles[i];
+      const x = p.pos.x;
+      const y = p.pos.y;
+      if (x < minX || x > maxX || y < minY || y > maxY) {
+        continue;
+      }
+
+      const vx = p.vel.x;
+      const vy = p.vel.y;
+      const vLen = Math.hypot(vx, vy);
+      const r = Math.max(3, p.radius);
+
+      // Velocity trail line behind projectile
+      if (vLen > 0.01) {
+        const nx = vx / vLen;
+        const ny = vy / vLen;
+        const trailLen = clamp(vLen * 0.045, 14, p.piercing ? 42 : 30);
+        g.lineStyle(Math.max(2, r * 1.1), p.color, 0.42);
+        g.lineBetween(x - nx * trailLen, y - ny * trailLen, x, y);
+        g.lineStyle(Math.max(1.2, r * 0.5), COLOR_WARM_IVORY, 0.72);
+        g.lineBetween(x - nx * (trailLen * 0.55), y - ny * (trailLen * 0.55), x, y);
+      }
+
+      // Soft glow halo
+      g.fillStyle(p.color, 0.28);
+      g.fillCircle(x, y, r * 2.1);
+
+      // Core orb
+      g.fillStyle(p.color, 0.98);
+      g.fillCircle(x, y, r);
+
+      // Pinpoint hot center
+      g.fillStyle(0xffffff, 0.94);
+      g.fillCircle(x, y, Math.max(1.5, r * 0.45));
+    }
+  }
+
+  private ingestEvents(view: SimWorldView, events: readonly SimEvent[]): void {
+    const playerId = view.playerHeroId;
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      switch (ev.type) {
+        case 'skill_cast': {
+          const target = ev.targetPos ?? ev.pos;
+          const distToTarget = Math.hypot(target.x - ev.pos.x, target.y - ev.pos.y);
+          const angle =
+            distToTarget > 1e-3
+              ? Math.atan2(target.y - ev.pos.y, target.x - ev.pos.x)
+              : (this.heroFacings.get(ev.heroId) ?? 0);
+          if (ev.slot === 'Q') {
+            this.spawnEffect({
+              kind: 'slash',
+              x: target.x,
+              y: target.y,
+              endX: target.x,
+              endY: target.y,
+              angle,
+              startRadius: 28,
+              endRadius: 98,
+              color: 0x4de0d0,
+              duration: 0.28,
+            });
+          } else if (ev.slot === 'W') {
+            this.spawnEffect({
+              kind: 'ring',
+              x: ev.pos.x,
+              y: ev.pos.y,
+              endX: ev.pos.x,
+              endY: ev.pos.y,
+              angle: 0,
+              startRadius: 20,
+              endRadius: 96,
+              color: COLOR_AMBER_GOLD,
+              duration: 0.42,
+            });
+          } else if (ev.slot === 'E') {
+            const from = this.prevHeroPositions.get(ev.heroId) ?? ev.pos;
+            this.spawnEffect({
+              kind: 'dash',
+              x: from.x,
+              y: from.y,
+              endX: ev.pos.x,
+              endY: ev.pos.y,
+              angle: Math.atan2(ev.pos.y - from.y, ev.pos.x - from.x),
+              startRadius: 14,
+              endRadius: 24,
+              color: COLOR_AMBER_GOLD,
+              duration: 0.28,
+            });
+            this.spawnEffect({
+              kind: 'ring',
+              x: ev.pos.x,
+              y: ev.pos.y,
+              endX: ev.pos.x,
+              endY: ev.pos.y,
+              angle: 0,
+              startRadius: 18,
+              endRadius: 92,
+              color: COLOR_AMBER_GOLD,
+              duration: 0.32,
+            });
+          } else {
+            this.spawnEffect({
+              kind: 'pillar',
+              x: target.x,
+              y: target.y,
+              endX: target.x,
+              endY: target.y,
+              angle: 0,
+              startRadius: 28,
+              endRadius: 165,
+              color: 0xffa630,
+              duration: 0.48,
+            });
+          }
+          break;
+        }
+
+        case 'damage': {
+          const involvesPlayer = ev.sourceId === playerId || ev.targetId === playerId;
+          const bigHit = ev.amount >= 65;
+
+          if (involvesPlayer || bigHit) {
+            this.spawnEffect({
+              kind: 'spark',
+              x: ev.pos.x,
+              y: ev.pos.y,
+              endX: ev.pos.x,
+              endY: ev.pos.y,
+              angle: (ev.tick * 0.7 + ev.targetId) % TAU,
+              startRadius: 6,
+              endRadius: bigHit ? 32 : 20,
+              color:
+                ev.damageType === 'magic'
+                  ? 0x8fd3ff
+                  : ev.damageType === 'true'
+                    ? 0xffffff
+                    : COLOR_AMBER_GOLD,
+              duration: 0.2,
+            });
+
+            if (ev.amount >= 1) {
+              const rounded = Math.round(ev.amount);
+              const color =
+                ev.targetId === playerId
+                  ? '#ffaa5c'
+                  : ev.damageType === 'magic'
+                    ? '#93d8ff'
+                    : ev.damageType === 'true'
+                      ? '#ffffff'
+                      : '#ffe7bd';
+              this.spawnFloatingText(
+                ev.pos.x,
+                ev.pos.y - 18,
+                `-${rounded}`,
+                color,
+                bigHit ? 1.18 : 0.94,
+                0.72,
+              );
+            } else if (ev.blocked >= 1) {
+              this.spawnFloatingText(ev.pos.x, ev.pos.y - 18, '吸收', '#ffe594', 0.9, 0.65);
+            }
+          }
+          break;
+        }
+
+        case 'heal': {
+          if (ev.amount >= 10 || ev.targetId === playerId) {
+            this.spawnFloatingText(
+              ev.pos.x,
+              ev.pos.y - 20,
+              `+${Math.round(ev.amount)}`,
+              '#69f0ae',
+              0.94,
+              0.78,
+            );
+          }
+          break;
+        }
+
+        case 'kill': {
+          this.spawnEffect({
+            kind: 'ring',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 8,
+            endRadius: ev.victimKind === 'boss' || ev.victimKind === 'hero' ? 68 : 34,
+            color: ev.isLastHitByPlayer ? COLOR_AMBER_GOLD : 0xb36bff,
+            duration: 0.34,
+          });
+
+          if (ev.goldAwarded > 0) {
+            this.spawnFloatingText(
+              ev.pos.x,
+              ev.pos.y - 24,
+              `+${ev.goldAwarded}g`,
+              ev.isLastHitByPlayer ? '#ffd966' : '#d6c18b',
+              ev.isLastHitByPlayer ? 1.14 : 0.88,
+              0.98,
+            );
+          }
+          break;
+        }
+
+        case 'level_up': {
+          const heroPos = this.unitPositions.get(ev.heroId);
+          if (heroPos) {
+            this.spawnEffect({
+              kind: 'ring',
+              x: heroPos.x,
+              y: heroPos.y,
+              endX: heroPos.x,
+              endY: heroPos.y,
+              angle: 0,
+              startRadius: 16,
+              endRadius: 96,
+              color: 0xffe494,
+              duration: 0.65,
+            });
+            this.spawnFloatingText(
+              heroPos.x,
+              heroPos.y - 38,
+              `升级! Lv.${ev.newLevel}`,
+              '#fff0a8',
+              1.32,
+              1.25,
+            );
+          }
+          break;
+        }
+
+        case 'tower_destroyed': {
+          this.spawnEffect({
+            kind: 'ring',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: 135,
+            color: COLOR_AMBER_GOLD,
+            duration: 0.7,
+          });
+          this.spawnFloatingText(ev.pos.x, ev.pos.y - 34, '防御塔失守!', '#ffb35c', 1.24, 1.3);
+          break;
+        }
+
+        case 'phase_change':
+        case 'gold_change':
+        case 'status_applied':
+        case 'beast_slain':
+        case 'game_over':
+          break;
+      }
+    }
+  }
+
+  private spawnEffect(spec: Omit<TransientEffect, 'active' | 'age'>): void {
+    let slot = this.effects[0];
+    let oldestAge = -1;
+
+    for (let i = 0; i < this.effects.length; i++) {
+      const candidate = this.effects[i];
+      if (!candidate.active) {
+        slot = candidate;
+        break;
+      }
+      if (candidate.age > oldestAge) {
+        oldestAge = candidate.age;
+        slot = candidate;
+      }
+    }
+
+    slot.active = true;
+    slot.kind = spec.kind;
+    slot.x = spec.x;
+    slot.y = spec.y;
+    slot.endX = spec.endX;
+    slot.endY = spec.endY;
+    slot.angle = spec.angle;
+    slot.startRadius = spec.startRadius;
+    slot.endRadius = spec.endRadius;
+    slot.color = spec.color;
+    slot.age = 0;
+    slot.duration = Math.max(0.08, spec.duration);
+  }
+
+  private updateAndDrawEffects(dt: number): void {
+    const g = this.fxGraphics;
+
+    for (let i = 0; i < this.effects.length; i++) {
+      const fx = this.effects[i];
+      if (!fx.active) {
+        continue;
+      }
+
+      fx.age += dt;
+      if (fx.age >= fx.duration) {
+        fx.active = false;
+        continue;
+      }
+
+      const p = clamp(fx.age / fx.duration, 0, 1);
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const alpha = (1 - p) * 0.92;
+      const r = fx.startRadius + (fx.endRadius - fx.startRadius) * easeOut;
+
+      switch (fx.kind) {
+        case 'ring': {
+          g.lineStyle(3 * (1 - p * 0.5), fx.color, alpha);
+          g.strokeCircle(fx.x, fx.y, r);
+          g.lineStyle(1.4, COLOR_WARM_IVORY, alpha * 0.65);
+          g.strokeCircle(fx.x, fx.y, r * 0.72);
+          break;
+        }
+
+        case 'slash': {
+          // Wide glowing astral arc slash (Q skill)
+          const halfSpread = 0.85;
+          g.lineStyle(6 * (1 - p * 0.45), fx.color, alpha);
+          g.beginPath();
+          g.arc(fx.x, fx.y, r, fx.angle - halfSpread, fx.angle + halfSpread, false);
+          g.strokePath();
+
+          g.lineStyle(2.5, COLOR_WARM_IVORY, alpha * 0.9);
+          g.beginPath();
+          g.arc(fx.x, fx.y, r * 0.92, fx.angle - halfSpread * 0.75, fx.angle + halfSpread * 0.75, false);
+          g.strokePath();
+          break;
+        }
+
+        case 'dash': {
+          // Star-step blink line + departure ring (E skill)
+          g.lineStyle(4 * (1 - p * 0.5), fx.color, alpha * 0.85);
+          g.lineBetween(fx.x, fx.y, fx.endX, fx.endY);
+          g.lineStyle(2, COLOR_WARM_IVORY, alpha);
+          g.strokeCircle(fx.x, fx.y, r);
+          break;
+        }
+
+        case 'pillar': {
+          // Celestial meteor summon beacon ring (R cast)
+          g.lineStyle(3, fx.color, alpha);
+          g.strokeCircle(fx.x, fx.y, r);
+          g.lineStyle(2, COLOR_WARM_IVORY, alpha * 0.85);
+          drawFourPointStar(g, fx.x, fx.y, r * 0.5, r * 0.16, p * 2.4, false, true);
+          break;
+        }
+
+        case 'spark': {
+          g.lineStyle(2, fx.color, alpha);
+          for (let k = 0; k < 4; k++) {
+            const a = fx.angle + (Math.PI * k) / 2;
+            const inner = r * 0.35;
+            g.lineBetween(
+              fx.x + Math.cos(a) * inner,
+              fx.y + Math.sin(a) * inner,
+              fx.x + Math.cos(a) * r,
+              fx.y + Math.sin(a) * r,
+            );
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  private spawnFloatingText(
+    x: number,
+    y: number,
+    label: string,
+    color: string,
+    scale: number,
+    duration: number,
+  ): void {
+    if (this.floatingTexts.length === 0) {
+      return;
+    }
+
+    let slot = this.floatingTexts[0];
+    let oldestAge = -1;
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const candidate = this.floatingTexts[i];
+      if (!candidate.active) {
+        slot = candidate;
+        break;
+      }
+      if (candidate.age > oldestAge) {
+        oldestAge = candidate.age;
+        slot = candidate;
+      }
+    }
+
+    this.floatSpawnCounter = (this.floatSpawnCounter + 1) % 7;
+    const jitter = (this.floatSpawnCounter - 3) * 5.5;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = duration;
+    slot.startX = x + jitter;
+    slot.startY = y;
+    slot.driftX = jitter * 0.45;
+    slot.riseY = 38 + scale * 8;
+    slot.baseScale = scale;
+
+    slot.text
+      .setText(label)
+      .setColor(color)
+      .setPosition(slot.startX, slot.startY)
+      .setScale(scale * 1.18)
+      .setAlpha(1)
+      .setVisible(true);
+  }
+
+  private updateFloatingTexts(dt: number): void {
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
+      if (!item.active) {
+        continue;
+      }
+
+      item.age += dt;
+      if (item.age >= item.duration) {
+        item.active = false;
+        item.text.setVisible(false);
+        continue;
+      }
+
+      const p = clamp(item.age / item.duration, 0, 1);
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const popScale = p < 0.18 ? item.baseScale * (1.22 - (p / 0.18) * 0.22) : item.baseScale;
+      const alpha = p < 0.62 ? 1 : clamp(1 - (p - 0.62) / 0.38, 0, 1);
+
+      item.text
+        .setPosition(item.startX + item.driftX * easeOut, item.startY - item.riseY * easeOut)
+        .setScale(popScale)
+        .setAlpha(alpha);
+    }
+  }
+}

@@ -1,0 +1,1299 @@
+import type { EntityId, SimEvent, SkillSlot } from '../sim/contracts.ts';
+
+export type AudioCueKind =
+  | 'player_hit'
+  | 'unit_hit'
+  | 'skill_q'
+  | 'skill_w'
+  | 'skill_e'
+  | 'skill_r'
+  | 'last_hit'
+  | 'kill'
+  | 'level_up'
+  | 'tower_destroyed'
+  | 'wave_start'
+  | 'victory'
+  | 'defeat';
+
+export interface AudioCue {
+  kind: AudioCueKind;
+  /** Relative cue intensity in (0, 1] before master gain. */
+  gain: number;
+  /** Scheduling priority (higher survives per-frame polyphony capping). */
+  priority: number;
+  /** Deterministic pitch multiplier around 1.0 to keep repeated cues organic. */
+  pitch: number;
+  /** Simulation tick from the originating event. */
+  tick: number;
+}
+
+export interface SoundEngineOptions {
+  /** Master output gain in [0, 1]. Defaults to 0.25. */
+  masterVolume?: number;
+  /** Optional factory override (useful for tests without browser globals). */
+  createAudioContext?: () => AudioContext | null;
+}
+
+const DEFAULT_MASTER_VOLUME = 0.25;
+const MAX_CUES_PER_FRAME = 5;
+const SOFT_VOICE_CAP = 10;
+const HARD_VOICE_CAP = 14;
+const HIGH_PRIORITY_THRESHOLD = 75;
+const CRITICAL_PRIORITY_THRESHOLD = 100;
+const ENV_FLOOR = 0.0001;
+
+const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
+  unit_hit: 0.11,
+  player_hit: 0.065,
+  kill: 0.09,
+  last_hit: 0.08,
+  skill_q: 0.07,
+  skill_w: 0.08,
+  skill_e: 0.08,
+  skill_r: 0.15,
+  level_up: 0.4,
+  tower_destroyed: 0.3,
+  wave_start: 0.5,
+  victory: 1.0,
+  defeat: 1.0,
+};
+
+const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
+  Q: 'skill_q',
+  W: 'skill_w',
+  E: 'skill_e',
+  R: 'skill_r',
+};
+
+interface PlannedCandidate {
+  cue: AudioCue;
+  order: number;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function deterministicPitch(seedA: number, seedB: number, spread = 0.05): number {
+  const hash = Math.abs(((seedA * 73856093) ^ (seedB * 19349663)) | 0) % 101;
+  const normalized = (hash / 50) - 1; // [-1, 1]
+  return 1 + normalized * spread;
+}
+
+function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null {
+  switch (event.type) {
+    case 'damage': {
+      const amount = Number.isFinite(event.amount) ? event.amount : 0;
+      const blocked = Number.isFinite(event.blocked) ? event.blocked : 0;
+      if (amount <= 0 && blocked <= 0) {
+        return null;
+      }
+      const effectiveImpact = Math.max(0, amount) + Math.max(0, blocked) * 0.5;
+      const scale = clamp(0.55 + Math.log10(1 + effectiveImpact) * 0.22, 0.55, 1.0);
+      const isPlayerSource = event.sourceId === playerHeroId;
+      const isPlayerTarget = event.targetId === playerHeroId;
+
+      if (isPlayerSource || isPlayerTarget) {
+        return {
+          kind: 'player_hit',
+          gain: clamp(isPlayerSource ? scale : scale * 0.9, 0.4, 1.0),
+          priority: isPlayerSource ? 52 : 50,
+          pitch: deterministicPitch(event.tick, event.targetId, 0.06),
+          tick: event.tick,
+        };
+      }
+
+      return {
+        kind: 'unit_hit',
+        gain: clamp(scale * 0.48, 0.2, 0.55),
+        priority: 20,
+        pitch: deterministicPitch(event.tick, event.targetId + event.sourceId, 0.08),
+        tick: event.tick,
+      };
+    }
+
+    case 'skill_cast': {
+      const kind = SKILL_SLOT_TO_CUE[event.slot];
+      if (!kind) {
+        return null;
+      }
+      const isPlayer = event.heroId === playerHeroId;
+      const isUltimate = event.slot === 'R';
+      return {
+        kind,
+        gain: isPlayer ? 1.0 : isUltimate ? 0.58 : 0.42,
+        priority: isPlayer ? (isUltimate ? 75 : 65) : isUltimate ? 55 : 45,
+        pitch: deterministicPitch(event.tick, event.heroId, 0.03),
+        tick: event.tick,
+      };
+    }
+
+    case 'kill': {
+      if (event.isLastHitByPlayer) {
+        return {
+          kind: 'last_hit',
+          gain: 0.95,
+          priority: 70,
+          pitch: deterministicPitch(event.tick, event.victimId, 0.035),
+          tick: event.tick,
+        };
+      }
+      if (event.victimKind === 'tower' || event.victimKind === 'beacon') {
+        // Tower collapse is voiced by tower_destroyed; beacon collapse is voiced by game_over.
+        return null;
+      }
+      return {
+        kind: 'kill',
+        gain: event.victimKind === 'boss' || event.victimKind === 'hero' ? 0.72 : 0.45,
+        priority: event.victimKind === 'boss' || event.victimKind === 'hero' ? 48 : 40,
+        pitch: deterministicPitch(event.tick, event.victimId, 0.07),
+        tick: event.tick,
+      };
+    }
+
+    case 'level_up': {
+      if (event.heroId !== playerHeroId) {
+        return null;
+      }
+      return {
+        kind: 'level_up',
+        gain: 1.0,
+        priority: 80,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
+    case 'tower_destroyed': {
+      return {
+        kind: 'tower_destroyed',
+        gain: 1.0,
+        priority: 90,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
+    case 'phase_change': {
+      if (event.phase !== 'wave') {
+        return null;
+      }
+      return {
+        kind: 'wave_start',
+        gain: 1.0,
+        priority: 85,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
+    case 'game_over': {
+      return {
+        kind: event.result === 'victory' ? 'victory' : 'defeat',
+        gain: 1.0,
+        priority: 100,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
+    case 'heal':
+    case 'gold_change':
+    case 'status_applied':
+    case 'beast_slain':
+      return null;
+  }
+}
+
+function rankAudioCues(
+  events: readonly SimEvent[],
+  playerHeroId: EntityId,
+): AudioCue[] {
+  if (events.length === 0) {
+    return [];
+  }
+
+  const bestByKind = new Map<AudioCueKind, PlannedCandidate>();
+
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    if (!event) {
+      continue;
+    }
+    const cue = mapEventToCue(event, playerHeroId);
+    if (cue === null) {
+      continue;
+    }
+
+    const existing = bestByKind.get(cue.kind);
+    if (
+      existing === undefined ||
+      cue.priority > existing.cue.priority ||
+      (cue.priority === existing.cue.priority && cue.gain > existing.cue.gain)
+    ) {
+      bestByKind.set(cue.kind, { cue, order: existing?.order ?? i });
+    }
+  }
+
+  if (bestByKind.size === 0) {
+    return [];
+  }
+
+  const ranked = Array.from(bestByKind.values()).sort((a, b) => {
+    if (b.cue.priority !== a.cue.priority) {
+      return b.cue.priority - a.cue.priority;
+    }
+    if (b.cue.gain !== a.cue.gain) {
+      return b.cue.gain - a.cue.gain;
+    }
+    return a.order - b.order;
+  });
+
+  const result: AudioCue[] = new Array(ranked.length);
+  for (let i = 0; i < ranked.length; i++) {
+    result[i] = ranked[i].cue;
+  }
+  return result;
+}
+
+/**
+ * Pure planner translating a frame's simulation events into a bounded, prioritized list
+ * of audio cues. Deduplicates per cue kind so mass combat cannot clip or flood voices.
+ */
+export function planAudioCues(
+  events: readonly SimEvent[],
+  playerHeroId: EntityId,
+): AudioCue[] {
+  const ranked = rankAudioCues(events, playerHeroId);
+  return ranked.length > MAX_CUES_PER_FRAME
+    ? ranked.slice(0, MAX_CUES_PER_FRAME)
+    : ranked;
+}
+
+function defaultCreateAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const win = window as unknown as {
+    AudioContext?: typeof AudioContext;
+    webkitAudioContext?: typeof AudioContext;
+  };
+  const AudioCtx = win.AudioContext ?? win.webkitAudioContext;
+  if (typeof AudioCtx !== 'function') {
+    return null;
+  }
+  try {
+    return new AudioCtx();
+  } catch {
+    return null;
+  }
+}
+
+function createNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+  try {
+    const sampleRate = Math.max(8000, Math.floor(ctx.sampleRate || 44100));
+    const length = sampleRate; // 1 second of reusable white noise
+    const buffer = ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+    // Deterministic LCG so noise generation stays lightweight and repeatable.
+    let state = 0x51f15e51;
+    for (let i = 0; i < length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      data[i] = (state / 0x80000000) - 1;
+    }
+    return buffer;
+  } catch {
+    return null;
+  }
+}
+
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private masterInput: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+
+  private readonly masterVolume: number;
+  private readonly createAudioContextFn: () => AudioContext | null;
+
+  private muted = false;
+  private disposed = false;
+  private noiseOffsetCursor = 0;
+  private readonly lastPlayedAt = new Map<AudioCueKind, number>();
+  private readonly activeVoiceEnds: number[] = [];
+
+  constructor(options?: SoundEngineOptions) {
+    const rawMasterVolume = options?.masterVolume;
+    this.masterVolume =
+      rawMasterVolume !== undefined && Number.isFinite(rawMasterVolume)
+        ? clamp(rawMasterVolume, 0, 1)
+        : DEFAULT_MASTER_VOLUME;
+    this.createAudioContextFn =
+      options?.createAudioContext ?? defaultCreateAudioContext;
+  }
+
+  unlock(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (!this.ctx) {
+      this.initializeContext();
+    }
+    if (!this.ctx || this.ctx.state === 'closed') {
+      return;
+    }
+    if (this.ctx.state !== 'running') {
+      try {
+        const res = this.ctx.resume();
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore autoplay or environment errors gracefully.
+      }
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    const nextMuted = Boolean(muted);
+    if (nextMuted === this.muted) {
+      return;
+    }
+    this.muted = nextMuted;
+    if (this.disposed || !this.ctx || !this.masterGain || this.ctx.state === 'closed') {
+      return;
+    }
+    const target = this.muted ? 0 : this.masterVolume;
+    const gainParam = this.masterGain.gain;
+    const now =
+      Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
+        ? this.ctx.currentTime
+        : 0;
+
+    if (this.ctx.state !== 'running') {
+      try {
+        gainParam.cancelScheduledValues(0);
+        gainParam.setValueAtTime(target, now);
+      } catch {
+        // Fall through to intrinsic value update.
+      }
+      gainParam.value = target;
+      return;
+    }
+
+    try {
+      const paramWithHold = gainParam as AudioParam & {
+        cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      };
+      if (typeof paramWithHold.cancelAndHoldAtTime === 'function') {
+        paramWithHold.cancelAndHoldAtTime(now);
+      } else {
+        const currentVal = Number.isFinite(gainParam.value)
+          ? clamp(gainParam.value, 0, 1)
+          : this.muted
+            ? this.masterVolume
+            : 0;
+        gainParam.cancelScheduledValues(now);
+        gainParam.setValueAtTime(currentVal, now);
+      }
+      gainParam.linearRampToValueAtTime(target, now + 0.02);
+    } catch {
+      gainParam.value = target;
+    }
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  processEvents(events: readonly SimEvent[], playerHeroId: EntityId): void {
+    if (this.disposed || this.muted || events.length === 0) {
+      return;
+    }
+    if (!this.ctx || !this.masterInput || this.ctx.state !== 'running') {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) {
+      return;
+    }
+
+    // Rank all distinct cue kinds before cooldown filtering so on-cooldown cues do not
+    // starve eligible lower-priority cues, while still capping played cues per frame.
+    const cues = rankAudioCues(events, playerHeroId);
+    if (cues.length === 0) {
+      return;
+    }
+
+    this.pruneEndedVoices(now);
+
+    let playedThisFrame = 0;
+    for (let i = 0; i < cues.length; i++) {
+      if (playedThisFrame >= MAX_CUES_PER_FRAME) {
+        break;
+      }
+
+      const cue = cues[i];
+      const cooldown = CUE_COOLDOWN_SECONDS[cue.kind];
+      const lastTime = this.lastPlayedAt.get(cue.kind);
+      if (lastTime !== undefined && now >= lastTime && now - lastTime < cooldown) {
+        continue;
+      }
+
+      if (cue.priority < CRITICAL_PRIORITY_THRESHOLD) {
+        const cap =
+          cue.priority >= HIGH_PRIORITY_THRESHOLD ? HARD_VOICE_CAP : SOFT_VOICE_CAP;
+        if (this.activeVoiceEnds.length >= cap) {
+          continue;
+        }
+      }
+
+      const duration = this.synthesizeCue(cue, now);
+      if (duration > 0) {
+        this.lastPlayedAt.set(cue.kind, now);
+        this.activeVoiceEnds.push(now + duration);
+        playedThisFrame++;
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.lastPlayedAt.clear();
+    this.activeVoiceEnds.length = 0;
+    this.noiseBuffer = null;
+
+    try {
+      this.masterInput?.disconnect();
+    } catch {
+      // Ignore disconnect errors on teardown.
+    }
+    try {
+      this.compressor?.disconnect();
+    } catch {
+      // Ignore disconnect errors on teardown.
+    }
+    try {
+      this.masterGain?.disconnect();
+    } catch {
+      // Ignore disconnect errors on teardown.
+    }
+
+    const ctx = this.ctx;
+    this.masterInput = null;
+    this.compressor = null;
+    this.masterGain = null;
+    this.ctx = null;
+
+    if (ctx && ctx.state !== 'closed') {
+      try {
+        const res = ctx.close();
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  private initializeContext(): void {
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = this.createAudioContextFn();
+      if (!ctx) {
+        return;
+      }
+      const masterInput = ctx.createGain();
+      masterInput.gain.value = 1.0;
+
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = this.muted ? 0 : this.masterVolume;
+
+      let compressor: DynamicsCompressorNode | null = null;
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        try {
+          compressor = ctx.createDynamicsCompressor();
+          compressor.threshold.value = -14;
+          compressor.knee.value = 12;
+          compressor.ratio.value = 6;
+          compressor.attack.value = 0.005;
+          compressor.release.value = 0.15;
+
+          masterInput.connect(compressor);
+          compressor.connect(masterGain);
+        } catch {
+          try {
+            masterInput.disconnect();
+          } catch {
+            // Ignore partial disconnect error.
+          }
+          try {
+            compressor?.disconnect();
+          } catch {
+            // Ignore partial disconnect error.
+          }
+          compressor = null;
+          masterInput.connect(masterGain);
+        }
+      } else {
+        masterInput.connect(masterGain);
+      }
+
+      masterGain.connect(ctx.destination);
+
+      this.ctx = ctx;
+      this.masterInput = masterInput;
+      this.compressor = compressor;
+      this.masterGain = masterGain;
+      this.noiseBuffer = createNoiseBuffer(ctx);
+    } catch {
+      this.ctx = null;
+      this.masterInput = null;
+      this.compressor = null;
+      this.masterGain = null;
+      this.noiseBuffer = null;
+      if (ctx && ctx.state !== 'closed') {
+        try {
+          const res = ctx.close();
+          if (res && typeof res.catch === 'function') {
+            res.catch(() => {});
+          }
+        } catch {
+          // Ignore teardown error after partial init failure.
+        }
+      }
+    }
+  }
+
+  private pruneEndedVoices(now: number): void {
+    let write = 0;
+    for (let read = 0; read < this.activeVoiceEnds.length; read++) {
+      if (this.activeVoiceEnds[read] > now) {
+        this.activeVoiceEnds[write++] = this.activeVoiceEnds[read];
+      }
+    }
+    this.activeVoiceEnds.length = write;
+  }
+
+  private synthesizeCue(cue: AudioCue, t0: number): number {
+    const ctx = this.ctx;
+    const bus = this.masterInput;
+    if (!ctx || !bus) {
+      return 0;
+    }
+
+    const gain = clamp(cue.gain, 0.05, 1.0);
+    const pitch = clamp(cue.pitch, 0.5, 2.0);
+
+    try {
+      switch (cue.kind) {
+        case 'player_hit':
+          return this.playPlayerHit(ctx, bus, t0, gain, pitch);
+        case 'unit_hit':
+          return this.playUnitHit(ctx, bus, t0, gain, pitch);
+        case 'skill_q':
+          return this.playSkillQ(ctx, bus, t0, gain, pitch);
+        case 'skill_w':
+          return this.playSkillW(ctx, bus, t0, gain, pitch);
+        case 'skill_e':
+          return this.playSkillE(ctx, bus, t0, gain, pitch);
+        case 'skill_r':
+          return this.playSkillR(ctx, bus, t0, gain, pitch);
+        case 'last_hit':
+          return this.playLastHit(ctx, bus, t0, gain, pitch);
+        case 'kill':
+          return this.playKill(ctx, bus, t0, gain, pitch);
+        case 'level_up':
+          return this.playLevelUp(ctx, bus, t0, gain);
+        case 'tower_destroyed':
+          return this.playTowerDestroyed(ctx, bus, t0, gain);
+        case 'wave_start':
+          return this.playWaveStart(ctx, bus, t0, gain);
+        case 'victory':
+          return this.playVictory(ctx, bus, t0, gain);
+        case 'defeat':
+          return this.playDefeat(ctx, bus, t0, gain);
+      }
+    } catch {
+      return 0;
+    }
+  }
+
+  private getFrequencyBounds(ctx: AudioContext): { maxOsc: number; maxFilter: number } {
+    const sampleRate =
+      Number.isFinite(ctx.sampleRate) && ctx.sampleRate >= 8000 ? ctx.sampleRate : 44100;
+    const nyquist = sampleRate * 0.5;
+    return {
+      maxOsc: Math.min(20000, nyquist * 0.95),
+      maxFilter: Math.min(18000, nyquist * 0.9),
+    };
+  }
+
+  private scheduleTone(
+    ctx: AudioContext,
+    dest: AudioNode,
+    spec: {
+      type: OscillatorType;
+      startTime: number;
+      duration: number;
+      freqStart: number;
+      freqEnd?: number;
+      peakGain: number;
+      attack?: number;
+      hold?: number;
+      filterType?: BiquadFilterType;
+      filterFreqStart?: number;
+      filterFreqEnd?: number;
+      filterQ?: number;
+    },
+  ): void {
+    const { maxOsc, maxFilter } = this.getFrequencyBounds(ctx);
+    const start = Number.isFinite(spec.startTime) ? Math.max(0, spec.startTime) : 0;
+    const dur = clamp(spec.duration, 0.02, 10);
+    const end = start + dur;
+    const attack = clamp(spec.attack ?? 0.008, 0.002, dur * 0.6);
+    const hold = clamp(spec.hold ?? 0, 0, Math.max(0, dur - attack - 0.02));
+    const peak = clamp(spec.peakGain, ENV_FLOOR * 2, 1.0);
+    const fStart = clamp(spec.freqStart, 20, maxOsc);
+    const fEnd = spec.freqEnd !== undefined ? clamp(spec.freqEnd, 20, maxOsc) : fStart;
+
+    const osc = ctx.createOscillator();
+    osc.type = spec.type;
+    osc.frequency.setValueAtTime(fStart, start);
+    if (fEnd !== fStart) {
+      osc.frequency.exponentialRampToValueAtTime(fEnd, end);
+    }
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(ENV_FLOOR, start);
+    env.gain.linearRampToValueAtTime(peak, start + attack);
+    if (hold > 0) {
+      env.gain.setValueAtTime(peak, start + attack + hold);
+    }
+    env.gain.exponentialRampToValueAtTime(ENV_FLOOR, end);
+    env.gain.linearRampToValueAtTime(0, end + 0.008);
+
+    let filter: BiquadFilterNode | null = null;
+    if (spec.filterType && spec.filterFreqStart !== undefined) {
+      filter = ctx.createBiquadFilter();
+      filter.type = spec.filterType;
+      const cfStart = clamp(spec.filterFreqStart, 40, maxFilter);
+      filter.frequency.setValueAtTime(cfStart, start);
+      if (spec.filterFreqEnd !== undefined) {
+        const cfEnd = clamp(spec.filterFreqEnd, 40, maxFilter);
+        if (cfEnd !== cfStart) {
+          filter.frequency.exponentialRampToValueAtTime(cfEnd, end);
+        }
+      }
+      if (spec.filterQ !== undefined) {
+        filter.Q.setValueAtTime(clamp(spec.filterQ, 0.1, 10), start);
+      }
+      osc.connect(filter);
+      filter.connect(env);
+    } else {
+      osc.connect(env);
+    }
+
+    env.connect(dest);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        filter?.disconnect();
+        env.disconnect();
+      } catch {
+        // Ignore teardown disconnects.
+      }
+    };
+
+    osc.start(start);
+    osc.stop(end + 0.01);
+  }
+
+  private scheduleNoise(
+    ctx: AudioContext,
+    dest: AudioNode,
+    spec: {
+      startTime: number;
+      duration: number;
+      peakGain: number;
+      attack?: number;
+      filterType: BiquadFilterType;
+      freqStart: number;
+      freqEnd?: number;
+      q?: number;
+    },
+  ): void {
+    if (!this.noiseBuffer) {
+      return;
+    }
+
+    const { maxFilter } = this.getFrequencyBounds(ctx);
+    const start = Number.isFinite(spec.startTime) ? Math.max(0, spec.startTime) : 0;
+    const dur = clamp(spec.duration, 0.02, 10);
+    const end = start + dur;
+    const attack = clamp(spec.attack ?? 0.008, 0.002, dur * 0.6);
+    const peak = clamp(spec.peakGain, ENV_FLOOR * 2, 1.0);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = spec.filterType;
+    const cfStart = clamp(spec.freqStart, 40, maxFilter);
+    filter.frequency.setValueAtTime(cfStart, start);
+    if (spec.freqEnd !== undefined) {
+      const cfEnd = clamp(spec.freqEnd, 40, maxFilter);
+      if (cfEnd !== cfStart) {
+        filter.frequency.exponentialRampToValueAtTime(cfEnd, end);
+      }
+    }
+    filter.Q.setValueAtTime(clamp(spec.q ?? 1.2, 0.1, 10), start);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(ENV_FLOOR, start);
+    env.gain.linearRampToValueAtTime(peak, start + attack);
+    env.gain.exponentialRampToValueAtTime(ENV_FLOOR, end);
+    env.gain.linearRampToValueAtTime(0, end + 0.008);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(dest);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        env.disconnect();
+      } catch {
+        // Ignore teardown disconnects.
+      }
+    };
+
+    const bufferDuration =
+      Number.isFinite(this.noiseBuffer.duration) && this.noiseBuffer.duration > 0
+        ? this.noiseBuffer.duration
+        : 1;
+    const offset = (this.noiseOffsetCursor++ * 0.173) % bufferDuration;
+    src.start(start, offset);
+    src.stop(end + 0.01);
+  }
+
+  private playPlayerHit(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Focused soft percussive thump + crisp tap
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.085,
+      freqStart: 190 * pitch,
+      freqEnd: 66 * pitch,
+      peakGain: 0.26 * gain,
+      attack: 0.004,
+      filterType: 'lowpass',
+      filterFreqStart: 1200,
+      filterFreqEnd: 280,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.035,
+      peakGain: 0.1 * gain,
+      attack: 0.003,
+      filterType: 'bandpass',
+      freqStart: 1150 * pitch,
+      freqEnd: 600 * pitch,
+      q: 1.4,
+    });
+    return 0.095;
+  }
+
+  private playUnitHit(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Subtle, unobtrusive battlefield thump
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.075,
+      freqStart: 145 * pitch,
+      freqEnd: 56 * pitch,
+      peakGain: 0.14 * gain,
+      attack: 0.005,
+    });
+    return 0.085;
+  }
+
+  private playSkillQ(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Bright astral slash sweep
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.21,
+      freqStart: 540 * pitch,
+      freqEnd: 1480 * pitch,
+      peakGain: 0.21 * gain,
+      attack: 0.008,
+      filterType: 'lowpass',
+      filterFreqStart: 3600,
+      filterFreqEnd: 1200,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.02,
+      duration: 0.17,
+      freqStart: 1760 * pitch,
+      freqEnd: 1174.66 * pitch,
+      peakGain: 0.1 * gain,
+      attack: 0.008,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.15,
+      peakGain: 0.09 * gain,
+      attack: 0.01,
+      filterType: 'bandpass',
+      freqStart: 1600,
+      freqEnd: 4200,
+      q: 2.2,
+    });
+    return 0.23;
+  }
+
+  private playSkillW(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Warm brass shield chime (D4 + A4 + shimmering A5)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.42,
+      freqStart: 293.66 * pitch,
+      peakGain: 0.22 * gain,
+      attack: 0.012,
+      filterType: 'lowpass',
+      filterFreqStart: 1500,
+      filterFreqEnd: 620,
+      filterQ: 1.2,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.02,
+      duration: 0.36,
+      freqStart: 440.0 * pitch,
+      peakGain: 0.15 * gain,
+      attack: 0.012,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.035,
+      duration: 0.24,
+      freqStart: 880.0 * pitch,
+      peakGain: 0.08 * gain,
+      attack: 0.01,
+    });
+    return 0.44;
+  }
+
+  private playSkillE(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Airy star-step whoosh + octave starlight tail
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.24,
+      peakGain: 0.17 * gain,
+      attack: 0.03,
+      filterType: 'bandpass',
+      freqStart: 500,
+      freqEnd: 2400,
+      q: 1.8,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.015,
+      duration: 0.21,
+      freqStart: 587.33 * pitch,
+      freqEnd: 1174.66 * pitch,
+      peakGain: 0.12 * gain,
+      attack: 0.02,
+    });
+    return 0.26;
+  }
+
+  private playSkillR(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Deep resonant meteor bass + brass body + astral shimmer chord
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.85,
+      freqStart: 132 * pitch,
+      freqEnd: 42 * pitch,
+      peakGain: 0.34 * gain,
+      attack: 0.015,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.72,
+      freqStart: 73.42 * pitch,
+      freqEnd: 55.0 * pitch,
+      peakGain: 0.15 * gain,
+      attack: 0.02,
+      filterType: 'lowpass',
+      filterFreqStart: 680,
+      filterFreqEnd: 140,
+      filterQ: 2.0,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0 + 0.01,
+      duration: 0.36,
+      peakGain: 0.14 * gain,
+      attack: 0.012,
+      filterType: 'lowpass',
+      freqStart: 950,
+      freqEnd: 200,
+      q: 1.2,
+    });
+
+    const shimmerNotes = [587.33, 880.0, 1174.66, 1479.98];
+    for (let i = 0; i < shimmerNotes.length; i++) {
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + 0.06 + i * 0.03,
+        duration: 0.82 - i * 0.04,
+        freqStart: shimmerNotes[i] * pitch,
+        peakGain: 0.065 * gain,
+        attack: 0.07,
+      });
+    }
+    return 0.96;
+  }
+
+  private playLastHit(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Crisp golden coin harmonic double-chime (A5 -> D6)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.17,
+      freqStart: 880.0 * pitch,
+      peakGain: 0.2 * gain,
+      attack: 0.005,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.11,
+      freqStart: 1760.0 * pitch,
+      peakGain: 0.07 * gain,
+      attack: 0.004,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.065,
+      duration: 0.26,
+      freqStart: 1174.66 * pitch,
+      peakGain: 0.22 * gain,
+      attack: 0.005,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.065,
+      duration: 0.18,
+      freqStart: 2349.32 * pitch,
+      peakGain: 0.075 * gain,
+      attack: 0.004,
+    });
+    return 0.34;
+  }
+
+  private playKill(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Short low-pass burst + soft dark pop
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.15,
+      peakGain: 0.17 * gain,
+      attack: 0.006,
+      filterType: 'lowpass',
+      freqStart: 920 * pitch,
+      freqEnd: 190 * pitch,
+      q: 1.2,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.11,
+      freqStart: 160 * pitch,
+      freqEnd: 52 * pitch,
+      peakGain: 0.13 * gain,
+      attack: 0.005,
+    });
+    return 0.17;
+  }
+
+  private playLevelUp(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Ascending D major pentatonic brass arpeggio: D4, F#4, A4, B4, D5
+    const notes = [293.66, 369.99, 440.0, 493.88, 587.33];
+    const step = 0.075;
+    for (let i = 0; i < notes.length; i++) {
+      const isFinal = i === notes.length - 1;
+      const start = t0 + i * step;
+      const duration = isFinal ? 0.52 : 0.28;
+      this.scheduleTone(ctx, bus, {
+        type: 'sawtooth',
+        startTime: start,
+        duration,
+        freqStart: notes[i],
+        peakGain: (isFinal ? 0.16 : 0.12) * gain,
+        attack: 0.015,
+        filterType: 'lowpass',
+        filterFreqStart: isFinal ? 2000 : 1500,
+        filterFreqEnd: 720,
+        filterQ: 1.0,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start,
+        duration: duration * 0.9,
+        freqStart: notes[i] * 2,
+        peakGain: (isFinal ? 0.11 : 0.06) * gain,
+        attack: 0.012,
+      });
+    }
+    return step * (notes.length - 1) + 0.55;
+  }
+
+  private playTowerDestroyed(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Low stone rumble + falling bronze beacon chime
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.95,
+      peakGain: 0.24 * gain,
+      attack: 0.02,
+      filterType: 'lowpass',
+      freqStart: 480,
+      freqEnd: 85,
+      q: 1.4,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.82,
+      freqStart: 96,
+      freqEnd: 36,
+      peakGain: 0.28 * gain,
+      attack: 0.015,
+    });
+
+    const fallingBell = [587.33, 440.0, 293.66];
+    for (let i = 0; i < fallingBell.length; i++) {
+      const start = t0 + 0.06 + i * 0.17;
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start,
+        duration: 0.55,
+        freqStart: fallingBell[i],
+        freqEnd: fallingBell[i] * 0.985,
+        peakGain: (0.16 - i * 0.02) * gain,
+        attack: 0.01,
+        filterType: 'lowpass',
+        filterFreqStart: 1800,
+        filterFreqEnd: 500,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start,
+        duration: 0.38,
+        freqStart: fallingBell[i] * 2.01,
+        peakGain: 0.055 * gain,
+        attack: 0.008,
+      });
+    }
+    return 1.05;
+  }
+
+  private playWaveStart(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Deep brass war-horn fifth (D2 + A2 + warm D3 presence)
+    const hornVoices: ReadonlyArray<{
+      type: OscillatorType;
+      freq: number;
+      delay: number;
+      peak: number;
+      cutoffStart: number;
+      cutoffEnd: number;
+    }> = [
+      { type: 'sawtooth', freq: 73.42, delay: 0, peak: 0.16, cutoffStart: 320, cutoffEnd: 680 },
+      { type: 'sawtooth', freq: 73.85, delay: 0.01, peak: 0.12, cutoffStart: 300, cutoffEnd: 640 },
+      { type: 'sawtooth', freq: 110.0, delay: 0.05, peak: 0.15, cutoffStart: 360, cutoffEnd: 780 },
+      { type: 'triangle', freq: 146.83, delay: 0.02, peak: 0.14, cutoffStart: 500, cutoffEnd: 900 },
+    ];
+
+    for (let i = 0; i < hornVoices.length; i++) {
+      const v = hornVoices[i];
+      this.scheduleTone(ctx, bus, {
+        type: v.type,
+        startTime: t0 + v.delay,
+        duration: 1.2 - v.delay,
+        freqStart: v.freq,
+        peakGain: v.peak * gain,
+        attack: 0.2,
+        hold: 0.42,
+        filterType: 'lowpass',
+        filterFreqStart: v.cutoffStart,
+        filterFreqEnd: v.cutoffEnd,
+        filterQ: 1.5,
+      });
+    }
+    return 1.25;
+  }
+
+  private playVictory(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Triumphant radiant D-major brass + astral chord
+    const brassChord = [146.83, 293.66, 369.99, 440.0, 587.33];
+    for (let i = 0; i < brassChord.length; i++) {
+      const delay = i * 0.065;
+      this.scheduleTone(ctx, bus, {
+        type: i === 0 ? 'sawtooth' : 'triangle',
+        startTime: t0 + delay,
+        duration: 1.5 - delay,
+        freqStart: brassChord[i],
+        peakGain: (i === 0 ? 0.14 : 0.12) * gain,
+        attack: 0.09,
+        hold: 0.36,
+        filterType: 'lowpass',
+        filterFreqStart: 1600,
+        filterFreqEnd: 820,
+        filterQ: 1.0,
+      });
+    }
+    // Celestial high shimmer fifth (F#5 + A5)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.22,
+      duration: 1.35,
+      freqStart: 739.99,
+      peakGain: 0.08 * gain,
+      attack: 0.12,
+      hold: 0.25,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.28,
+      duration: 1.3,
+      freqStart: 880.0,
+      peakGain: 0.09 * gain,
+      attack: 0.14,
+      hold: 0.25,
+    });
+    return 1.62;
+  }
+
+  private playDefeat(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Somber D-minor low chord + descending muted chime (F4 -> E4 -> D4)
+    const minorBed = [146.83, 174.61, 220.0];
+    for (let i = 0; i < minorBed.length; i++) {
+      this.scheduleTone(ctx, bus, {
+        type: i === 0 ? 'sawtooth' : 'triangle',
+        startTime: t0 + i * 0.05,
+        duration: 1.5,
+        freqStart: minorBed[i],
+        freqEnd: minorBed[i] * 0.99,
+        peakGain: 0.12 * gain,
+        attack: 0.14,
+        hold: 0.32,
+        filterType: 'lowpass',
+        filterFreqStart: 760,
+        filterFreqEnd: 260,
+        filterQ: 1.0,
+      });
+    }
+
+    const sighNotes = [349.23, 329.63, 293.66]; // F4 -> E4 -> D4
+    for (let i = 0; i < sighNotes.length; i++) {
+      const start = t0 + 0.12 + i * 0.26;
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start,
+        duration: i === 2 ? 0.9 : 0.42,
+        freqStart: sighNotes[i],
+        peakGain: 0.11 * gain,
+        attack: 0.04,
+      });
+    }
+    return 1.62;
+  }
+}

@@ -1,0 +1,2353 @@
+import {
+  MAX_HERO_LEVEL,
+  SIM_DT,
+  SIM_TICK_RATE,
+  TOTAL_WAVES,
+  type DamageRequest,
+  type DamageType,
+  type EconomyState,
+  type EntityId,
+  type GamePhase,
+  type HeroId,
+  type HeroModuleHooks,
+  type LaneId,
+  type ProjectileState,
+  type ReplayFrame,
+  type ReplayLog,
+  type SeededRng,
+  type SimCommand,
+  type SimContext,
+  type SimEvent,
+  type SimWorldView,
+  type SkillSlot,
+  type StatusEffect,
+  type StatusEffectKind,
+  type Team,
+  type Tick,
+  type UnitState,
+  type Vec2,
+  type ZoneEffectState,
+} from '../contracts.ts';
+import {
+  ALLY_LANE_SPAWNS,
+  clampToPlayableBounds,
+  ENEMY_LANE_SPAWNS,
+  getLaneWaypointsForTeam,
+  HERO_SPAWN_POS,
+  LANE_WAYPOINTS,
+  M0_TOWER_POS,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  STANDARD_TOWER_PLACEMENTS,
+} from '../lanes/map.ts';
+import {
+  createBeacon,
+  createHeroFromDefinition,
+  createMinion,
+  createTempVanguardHero,
+  createTower,
+} from '../lanes/units.ts';
+import {
+  applyShieldAndHpDamage,
+  calculateMitigatedDamage,
+  getActiveTauntSourceId,
+  getEffectiveAttackSpeed,
+  getEffectiveMoveSpeed,
+  hasActiveStatus,
+  recomputeUnitShield,
+  tickUnitStatuses,
+} from './combat.ts';
+import { createRng } from './rng.ts';
+
+export interface SimWorldOptions {
+  seed: number;
+  mode: 'm0_single_lane' | 'standard_three_lane';
+  heroIds?: readonly HeroId[];
+  hooks?: HeroModuleHooks;
+}
+
+const M0_MAX_WAVES = 5;
+const PREP_DURATION_TICKS = 4 * SIM_TICK_RATE; // 240 ticks
+const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks
+const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
+const M0_SQUADS_PER_WAVE = 3;
+const STARTING_GOLD = 150;
+const TOWER_REPAIR_COST = 60;
+const TOWER_REPAIR_HEAL = 350;
+const TOWER_REBUILD_WAVES = 2;
+const TOWER_SURVIVAL_BONUS = 25;
+const MAX_WAVE_INTEREST = 25;
+const HERO_RESPAWN_TICKS = 6 * SIM_TICK_RATE; // 360 ticks
+const MINION_AGGRO_RANGE = 220;
+const TOWER_HERO_PROTECT_RANGE = 180;
+const WAYPOINT_REACH_EPS = 18;
+const ASSIST_WINDOW_TICKS = 5 * SIM_TICK_RATE; // 300 ticks
+const ZONE_DPS_INTERVAL_TICKS = 15;
+const MAX_CDR = 0.45;
+const MAX_TENACITY = 0.75;
+const MAX_DAMAGE_HOOK_DEPTH = 4;
+
+const HERO_BOLT_SPEED = 620;
+const RANGED_MINION_PROJ_SPEED = 420;
+const TOWER_PROJ_SPEED = 680;
+
+const CC_STATUS_KINDS: ReadonlySet<StatusEffectKind> = new Set<StatusEffectKind>([
+  'stun',
+  'root',
+  'slow',
+  'silence',
+  'taunt',
+]);
+
+function dist(a: Vec2, b: Vec2): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+/**
+ * Returns the earliest parameter t in [0, 1] along segment start -> end where
+ * a point enters the circle (center, hitRadius), or null if no intersection.
+ */
+function rayCircleEntryT(
+  center: Vec2,
+  hitRadius: number,
+  start: Vec2,
+  end: Vec2,
+): number | null {
+  const fx = start.x - center.x;
+  const fy = start.y - center.y;
+  const rSq = hitRadius * hitRadius;
+  const c = fx * fx + fy * fy - rSq;
+  if (c <= 0) {
+    return 0;
+  }
+
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const a = dx * dx + dy * dy;
+  if (a <= 1e-12) {
+    return null;
+  }
+
+  const b = fx * dx + fy * dy;
+  const disc = b * b - a * c;
+  if (disc < 0) {
+    return null;
+  }
+
+  const t = (-b - Math.sqrt(disc)) / a;
+  if (t >= 0 && t <= 1) {
+    return t;
+  }
+  return null;
+}
+
+function isHostile(a: Team, b: Team): boolean {
+  return a !== b;
+}
+
+function effectiveAttackReach(attacker: UnitState, target: UnitState): number {
+  return Math.max(attacker.attackRange, attacker.radius + target.radius + 12);
+}
+
+function cloneVec2(v: Vec2): Vec2 {
+  return { x: v.x, y: v.y };
+}
+
+function cloneCommand(cmd: SimCommand): SimCommand {
+  switch (cmd.type) {
+    case 'move':
+      return { type: 'move', heroId: cmd.heroId, dir: cloneVec2(cmd.dir) };
+    case 'cast_skill':
+      return {
+        type: 'cast_skill',
+        heroId: cmd.heroId,
+        slot: cmd.slot,
+        targetPos: cmd.targetPos ? cloneVec2(cmd.targetPos) : undefined,
+        targetId: cmd.targetId,
+      };
+    case 'basic_attack':
+      return {
+        type: 'basic_attack',
+        heroId: cmd.heroId,
+        targetId: cmd.targetId,
+        targetPos: cmd.targetPos ? cloneVec2(cmd.targetPos) : undefined,
+      };
+    case 'assign_companion_lane':
+      return { type: 'assign_companion_lane', heroId: cmd.heroId, lane: cmd.lane };
+    case 'buy_item':
+      return { type: 'buy_item', heroId: cmd.heroId, itemId: cmd.itemId };
+    case 'sell_item':
+      return { type: 'sell_item', heroId: cmd.heroId, slotIndex: cmd.slotIndex };
+    case 'repair_tower':
+      return { type: 'repair_tower', towerId: cmd.towerId };
+    case 'upgrade_tower':
+      return { type: 'upgrade_tower', towerId: cmd.towerId };
+    case 'rebuild_tower':
+      return { type: 'rebuild_tower', towerId: cmd.towerId };
+    case 'start_wave_early':
+      return { type: 'start_wave_early' };
+  }
+}
+
+function cloneUnit(unit: UnitState): UnitState {
+  const copy: UnitState = {
+    ...unit,
+    pos: cloneVec2(unit.pos),
+    vel: cloneVec2(unit.vel),
+    statuses: unit.statuses.map((s) => ({ ...s })),
+  };
+  if (unit.skillCooldownTicks) {
+    copy.skillCooldownTicks = { ...unit.skillCooldownTicks };
+  }
+  if (unit.skillRanks) {
+    copy.skillRanks = { ...unit.skillRanks };
+  }
+  if (unit.items) {
+    copy.items = [...unit.items];
+  }
+  return copy;
+}
+
+function cloneProjectile(proj: ProjectileState): ProjectileState {
+  return {
+    ...proj,
+    pos: cloneVec2(proj.pos),
+    vel: cloneVec2(proj.vel),
+    hitIds: proj.hitIds ? [...proj.hitIds] : undefined,
+  };
+}
+
+function cloneZone(zone: ZoneEffectState): ZoneEffectState {
+  return {
+    ...zone,
+    pos: cloneVec2(zone.pos),
+  };
+}
+
+export class SimWorld {
+  private readonly mode: 'm0_single_lane' | 'standard_three_lane';
+  private readonly rng: SeededRng;
+  private readonly hooks?: HeroModuleHooks;
+  private readonly activeLanes: readonly LaneId[];
+  private readonly maxWaves: number;
+  private readonly heroIds: readonly HeroId[];
+
+  private nextEntityId: EntityId = 1;
+  private nextStatusSeq = 1;
+  private tick: Tick = 0;
+  private phase: GamePhase = 'prep';
+  private wave = 1;
+  private phaseRemainingTicks = PREP_DURATION_TICKS;
+
+  private waveTotalSquads = 0;
+  private waveSquadsSpawned = 0;
+  private nextEnemySquadTicks = 0;
+  private nextAllyWaveTicks = 0;
+  private waveStartedThisTick = false;
+
+  private readonly beaconId: EntityId;
+  private readonly playerHeroId: EntityId;
+
+  private units: UnitState[] = [];
+  private readonly unitById = new Map<EntityId, UnitState>();
+  private projectiles: ProjectileState[] = [];
+  private readonly projectileLastTargetPos = new Map<EntityId, Vec2>();
+  private zones: ZoneEffectState[] = [];
+  private readonly zoneCreatedTick = new Map<EntityId, Tick>();
+
+  private readonly heroMoveDirs = new Map<EntityId, Vec2>();
+  private readonly heroBasicTargets = new Map<EntityId, EntityId>();
+  private readonly heroDamageCredit = new Map<EntityId, Map<EntityId, Tick>>();
+
+  private readonly economy: EconomyState = {
+    gold: STARTING_GOLD,
+    totalEarned: STARTING_GOLD,
+    lastWaveInterest: 0,
+    kills: 0,
+    lastHits: 0,
+  };
+
+  private pendingCommands: SimCommand[] = [];
+  private readonly replayFrames: ReplayFrame[] = [];
+  private tickEvents: SimEvent[] = [];
+  private damageHookDepth = 0;
+
+  private readonly ctx: SimContext;
+
+  constructor(options: SimWorldOptions) {
+    this.mode = options.mode;
+    this.rng = createRng(options.seed);
+    this.hooks = options.hooks;
+    this.activeLanes =
+      options.mode === 'm0_single_lane' ? ['mid'] : ['left', 'mid', 'right'];
+    this.maxWaves = options.mode === 'm0_single_lane' ? M0_MAX_WAVES : TOTAL_WAVES;
+    this.heroIds =
+      options.heroIds && options.heroIds.length > 0
+        ? [...options.heroIds]
+        : ['temp_vanguard'];
+
+    const self = this;
+    this.ctx = {
+      get world(): SimWorldView {
+        return self.getWorldView();
+      },
+      rng: this.rng,
+      applyDamage: (req) => this.applyDamage(req),
+      applyHeal: (sourceId, targetId, amount) => this.applyHeal(sourceId, targetId, amount),
+      applyStatus: (targetId, effect) => this.applyStatus(targetId, effect),
+      displaceUnit: (unitId, delta) => this.displaceUnit(unitId, delta),
+      spawnProjectile: (spec) => this.spawnProjectile(spec),
+      spawnZone: (spec) => this.spawnZone(spec),
+      emitEvent: (event) => this.emitEvent(event),
+      getUnit: (id) => this.unitById.get(id),
+      getUnitsInRadius: (pos, radius, team) => this.getUnitsInRadius(pos, radius, team),
+      addGold: (delta, reason) => this.addGold(delta, reason),
+    };
+
+    // 1. Spawn Beacon
+    const beacon = createBeacon(this.allocateId());
+    this.beaconId = beacon.id;
+    this.addUnit(beacon);
+
+    // 2. Spawn Towers
+    if (this.mode === 'm0_single_lane') {
+      const midTower = createTower(this.allocateId(), 'mid', 'outer', M0_TOWER_POS);
+      this.addUnit(midTower);
+    } else {
+      for (const placement of STANDARD_TOWER_PLACEMENTS) {
+        const tower = createTower(
+          this.allocateId(),
+          placement.lane,
+          placement.tier,
+          placement.pos,
+        );
+        this.addUnit(tower);
+      }
+    }
+
+    // 3. Spawn Heroes (first is player hero; any additional heroes are companions)
+    const companionLanes: readonly LaneId[] = ['left', 'right', 'mid'];
+    let playerHeroId: EntityId = 0;
+
+    for (let i = 0; i < this.heroIds.length; i++) {
+      const heroId = this.heroIds[i];
+      const isPlayer = i === 0;
+      const assignedLane: LaneId = isPlayer
+        ? 'mid'
+        : companionLanes[(i - 1) % companionLanes.length];
+      const spawnPos = isPlayer
+        ? HERO_SPAWN_POS
+        : clampToPlayableBounds(
+            { x: HERO_SPAWN_POS.x + (i % 2 === 1 ? -90 : 90), y: HERO_SPAWN_POS.y + 20 },
+            18,
+            this.mode,
+          );
+
+      const def = this.hooks?.getHeroDefinition?.(heroId);
+      const hero = def
+        ? createHeroFromDefinition(this.allocateId(), def, spawnPos, isPlayer, assignedLane)
+        : createTempVanguardHero(this.allocateId(), spawnPos, heroId);
+
+      if (!isPlayer) {
+        hero.isPlayer = false;
+        hero.assignedLane = assignedLane;
+        hero.lane = assignedLane;
+      }
+
+      this.addUnit(hero);
+      this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
+      if (isPlayer) {
+        playerHeroId = hero.id;
+      }
+    }
+
+    this.playerHeroId = playerHeroId;
+  }
+
+  enqueueCommand(cmd: SimCommand): void {
+    this.pendingCommands.push(cloneCommand(cmd));
+  }
+
+  step(): SimEvent[] {
+    this.tick += 1;
+    this.tickEvents = [];
+    this.waveStartedThisTick = false;
+
+    const commands = this.pendingCommands;
+    this.pendingCommands = [];
+
+    if (commands.length > 0) {
+      this.replayFrames.push({
+        tick: this.tick,
+        commands: commands.map(cloneCommand),
+      });
+    }
+
+    if (this.phase === 'victory' || this.phase === 'defeat') {
+      return [];
+    }
+
+    // 1. Cooldowns, regen, respawns, and statuses from prior tick
+    this.updateUnitTimersAndStatuses();
+
+    // 2. Process queued player/system commands
+    for (let i = 0; i < commands.length; i++) {
+      this.executeCommand(commands[i]);
+    }
+
+    // 3. Invoke hero tick hooks (e.g. passives, companion AI)
+    if (this.hooks?.onHeroTick) {
+      const heroes = this.units.filter((u) => u.kind === 'hero');
+      for (let i = 0; i < heroes.length; i++) {
+        const returned = this.hooks.onHeroTick(this.ctx, heroes[i]);
+        if (returned && returned.length > 0) {
+          for (let j = 0; j < returned.length; j++) {
+            this.executeCommand(returned[j]);
+          }
+        }
+      }
+    }
+
+    // Short-circuit before spawning/combat if Beacon was already destroyed during Steps 1-3
+    if (this.isBeaconDead()) {
+      this.checkWinLossAndWaveClear();
+      this.cleanupDeadMinions();
+      return this.tickEvents;
+    }
+
+    // 4. Advance prep/wave timers and spawn squads
+    this.updatePhaseAndSpawns();
+
+    // 5. Unit movement & combat AI
+    this.updateHeroes();
+    this.updateMinions();
+    this.updateTowers();
+
+    // 6. Projectiles & zone effects
+    this.updateProjectiles();
+    this.updateZones();
+
+    // 7. Win / loss check
+    this.checkWinLossAndWaveClear();
+
+    // 8. Prune dead minions to keep active unit list compact
+    this.cleanupDeadMinions();
+
+    return this.tickEvents;
+  }
+
+  private isBeaconDead(): boolean {
+    const beacon = this.unitById.get(this.beaconId);
+    return !beacon || !beacon.alive || beacon.hp <= 0;
+  }
+
+  getWorldView(): SimWorldView {
+    return {
+      seed: this.rng.seed,
+      tick: this.tick,
+      phase: this.phase,
+      wave: this.wave,
+      maxWaves: this.maxWaves,
+      phaseRemainingTicks: this.phaseRemainingTicks,
+      mapWidth: MAP_WIDTH,
+      mapHeight: MAP_HEIGHT,
+      activeLanes: [...this.activeLanes],
+      laneWaypoints: LANE_WAYPOINTS,
+      beaconId: this.beaconId,
+      playerHeroId: this.playerHeroId,
+      units: this.units.map(cloneUnit),
+      projectiles: this.projectiles.map(cloneProjectile),
+      zones: this.zones.map(cloneZone),
+      economy: { ...this.economy },
+    };
+  }
+
+  getReplayLog(): ReplayLog {
+    return {
+      seed: this.rng.seed,
+      mode: this.mode,
+      heroIds: [...this.heroIds],
+      frames: this.replayFrames.map((frame) => ({
+        tick: frame.tick,
+        commands: frame.commands.map(cloneCommand),
+      })),
+    };
+  }
+
+  private allocateId(): EntityId {
+    return this.nextEntityId++;
+  }
+
+  private addUnit(unit: UnitState): void {
+    this.units.push(unit);
+    this.unitById.set(unit.id, unit);
+  }
+
+  private emitEvent(event: SimEvent): void {
+    this.tickEvents.push(event);
+  }
+
+  private addGold(delta: number, reason: string): void {
+    if (!Number.isFinite(delta) || delta === 0) {
+      return;
+    }
+    const prev = this.economy.gold;
+    this.economy.gold = Math.max(0, prev + delta);
+    const actualDelta = this.economy.gold - prev;
+    if (actualDelta > 0) {
+      this.economy.totalEarned += actualDelta;
+    }
+    this.emitEvent({
+      type: 'gold_change',
+      tick: this.tick,
+      delta: actualDelta,
+      total: this.economy.gold,
+      reason,
+    });
+  }
+
+  private getUnitsInRadius(pos: Vec2, radius: number, team?: Team): UnitState[] {
+    if (
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      !Number.isFinite(radius) ||
+      radius < 0
+    ) {
+      return [];
+    }
+    const result: UnitState[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const unit = this.units[i];
+      if (!unit.alive) {
+        continue;
+      }
+      if (team !== undefined && unit.team !== team) {
+        continue;
+      }
+      if (dist(pos, unit.pos) <= radius) {
+        result.push(unit);
+      }
+    }
+    return result;
+  }
+
+  private getHostileUnitsInRadius(pos: Vec2, radius: number, attackerTeam: Team): UnitState[] {
+    if (
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      !Number.isFinite(radius) ||
+      radius < 0
+    ) {
+      return [];
+    }
+    const result: UnitState[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const unit = this.units[i];
+      if (!unit.alive || !isHostile(attackerTeam, unit.team)) {
+        continue;
+      }
+      if (dist(pos, unit.pos) <= radius) {
+        result.push(unit);
+      }
+    }
+    return result;
+  }
+
+  private applyHeal(sourceId: EntityId, targetId: EntityId, amount: number): number {
+    const target = this.unitById.get(targetId);
+    if (!target || !target.alive || !Number.isFinite(amount) || amount <= 0) {
+      return 0;
+    }
+    const missing = target.maxHp - target.hp;
+    if (missing <= 0) {
+      return 0;
+    }
+    const healed = Math.min(missing, amount);
+    target.hp += healed;
+    this.emitEvent({
+      type: 'heal',
+      tick: this.tick,
+      sourceId,
+      targetId,
+      amount: healed,
+      pos: cloneVec2(target.pos),
+    });
+    return healed;
+  }
+
+  private applyStatus(targetId: EntityId, effect: Omit<StatusEffect, 'id'>): void {
+    const target = this.unitById.get(targetId);
+    if (
+      !target ||
+      !target.alive ||
+      !Number.isFinite(effect.remainingTicks) ||
+      effect.remainingTicks <= 0 ||
+      !Number.isFinite(effect.magnitude)
+    ) {
+      return;
+    }
+    if (effect.kind === 'shield' && effect.magnitude <= 0) {
+      return;
+    }
+
+    const rawTenacity = target.tenacity ?? 0;
+    const tenacity = Number.isFinite(rawTenacity)
+      ? Math.max(0, Math.min(MAX_TENACITY, rawTenacity))
+      : 0;
+    const durationTicks = CC_STATUS_KINDS.has(effect.kind)
+      ? Math.max(1, Math.round(effect.remainingTicks * (1 - tenacity)))
+      : Math.max(1, Math.round(effect.remainingTicks));
+
+    const status: StatusEffect = {
+      ...effect,
+      id: `st_${this.nextStatusSeq++}`,
+      remainingTicks: durationTicks,
+    };
+
+    target.statuses.push(status);
+    if (status.kind === 'shield') {
+      recomputeUnitShield(target);
+    }
+
+    this.emitEvent({
+      type: 'status_applied',
+      tick: this.tick,
+      targetId,
+      kind: status.kind,
+      durationTicks,
+    });
+  }
+
+  private displaceUnit(unitId: EntityId, delta: Vec2): void {
+    const unit = this.unitById.get(unitId);
+    if (!unit || !unit.alive) {
+      return;
+    }
+    if (unit.kind === 'tower' || unit.kind === 'beacon') {
+      return;
+    }
+    const dx = Number.isFinite(delta.x) ? delta.x : 0;
+    const dy = Number.isFinite(delta.y) ? delta.y : 0;
+    unit.pos = clampToPlayableBounds(
+      { x: unit.pos.x + dx, y: unit.pos.y + dy },
+      unit.radius,
+      this.mode,
+    );
+  }
+
+  private spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId {
+    const id = this.allocateId();
+    const ttlTicks = Number.isFinite(spec.ttlTicks) ? Math.max(0, Math.floor(spec.ttlTicks)) : 0;
+    const speed = Number.isFinite(spec.speed) ? Math.max(0, spec.speed) : 0;
+    const radius = Number.isFinite(spec.radius) ? Math.max(0, spec.radius) : 0;
+    const velX = Number.isFinite(spec.vel.x) ? spec.vel.x : 0;
+    const velY = Number.isFinite(spec.vel.y) ? spec.vel.y : 0;
+    const proj: ProjectileState = {
+      ...spec,
+      id,
+      pos: cloneVec2(spec.pos),
+      vel: { x: velX, y: velY },
+      speed,
+      radius,
+      ttlTicks,
+      hitIds: spec.hitIds ? [...spec.hitIds] : [],
+    };
+    this.projectiles.push(proj);
+    if (proj.targetId !== null) {
+      const target = this.unitById.get(proj.targetId);
+      if (target) {
+        this.projectileLastTargetPos.set(id, cloneVec2(target.pos));
+      }
+    }
+    return id;
+  }
+
+  private spawnZone(spec: Omit<ZoneEffectState, 'id'>): EntityId {
+    const id = this.allocateId();
+    const remainingTicks = Number.isFinite(spec.remainingTicks)
+      ? Math.max(0, Math.floor(spec.remainingTicks))
+      : 0;
+    const totalTicks = Number.isFinite(spec.totalTicks)
+      ? Math.max(remainingTicks, Math.floor(spec.totalTicks))
+      : remainingTicks;
+    const zone: ZoneEffectState = {
+      ...spec,
+      id,
+      pos: cloneVec2(spec.pos),
+      remainingTicks,
+      totalTicks,
+    };
+    this.zones.push(zone);
+    this.zoneCreatedTick.set(id, this.tick);
+    return id;
+  }
+
+  private applyDamage(req: DamageRequest): number {
+    const target = this.unitById.get(req.targetId);
+    if (!target || !target.alive || target.hp <= 0) {
+      return 0;
+    }
+
+    const source = this.unitById.get(req.sourceId);
+    const armorPen = req.armorPen ?? source?.armorPen ?? 0;
+    const magicPen = req.magicPen ?? source?.magicPen ?? 0;
+
+    const mitigated = calculateMitigatedDamage(
+      req.amount,
+      req.damageType,
+      target,
+      armorPen,
+      magicPen,
+    );
+    if (mitigated <= 0) {
+      return 0;
+    }
+
+    const { hpDamage, shieldAbsorbed } = applyShieldAndHpDamage(target, mitigated);
+    const totalDealt = hpDamage + shieldAbsorbed;
+    if (totalDealt <= 0) {
+      return 0;
+    }
+
+    if (source?.kind === 'hero' && target.team === 'enemy') {
+      let credit = this.heroDamageCredit.get(target.id);
+      if (!credit) {
+        credit = new Map<EntityId, Tick>();
+        this.heroDamageCredit.set(target.id, credit);
+      }
+      credit.set(source.id, this.tick);
+    }
+
+    this.emitEvent({
+      type: 'damage',
+      tick: this.tick,
+      sourceId: req.sourceId,
+      targetId: target.id,
+      amount: hpDamage,
+      damageType: req.damageType,
+      blocked: shieldAbsorbed,
+      pos: cloneVec2(target.pos),
+    });
+
+    const rawLifeSteal = source?.lifeSteal ?? 0;
+    const lifeSteal = Number.isFinite(rawLifeSteal) ? Math.max(0, Math.min(1, rawLifeSteal)) : 0;
+    if (
+      source &&
+      source.alive &&
+      source.id !== target.id &&
+      req.damageType === 'physical' &&
+      lifeSteal > 0 &&
+      hpDamage > 0
+    ) {
+      this.applyHeal(source.id, source.id, hpDamage * lifeSteal);
+    }
+
+    if (this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH) {
+      this.damageHookDepth += 1;
+      try {
+        if (source?.kind === 'hero') {
+          this.hooks?.onHeroDamageDealt?.(this.ctx, source, target, totalDealt, req.damageType);
+        }
+
+        if (target.kind === 'hero') {
+          this.hooks?.onHeroDamageTaken?.(this.ctx, target, source, totalDealt, req.damageType);
+        }
+      } finally {
+        this.damageHookDepth -= 1;
+      }
+    }
+
+    if (target.hp <= 0 && target.alive) {
+      this.handleUnitDeath(target, req.sourceId, source);
+    }
+
+    return totalDealt;
+  }
+
+  private handleUnitDeath(
+    victim: UnitState,
+    killerId: EntityId,
+    killer: UnitState | undefined,
+  ): void {
+    victim.hp = 0;
+    victim.alive = false;
+    victim.vel = { x: 0, y: 0 };
+    victim.statuses = [];
+    victim.shield = 0;
+
+    if (victim.team === 'enemy') {
+      const isLastHitByPlayer = killer?.kind === 'hero' && killer.isPlayer === true;
+      const baseGold = victim.bountyGold ?? 0;
+      const goldAwarded = isLastHitByPlayer ? Math.round(baseGold * 1.5) : baseGold;
+      const xpAwarded = victim.bountyXp ?? 0;
+
+      this.economy.kills += 1;
+      if (isLastHitByPlayer) {
+        this.economy.lastHits += 1;
+      }
+
+      if (goldAwarded > 0) {
+        this.addGold(goldAwarded, isLastHitByPlayer ? 'last_hit' : 'kill');
+      }
+
+      if (xpAwarded > 0) {
+        for (let i = 0; i < this.units.length; i++) {
+          const unit = this.units[i];
+          if (unit.kind === 'hero' && unit.team === 'ally' && unit.alive) {
+            this.grantHeroXp(unit, xpAwarded);
+          }
+        }
+      }
+
+      this.emitEvent({
+        type: 'kill',
+        tick: this.tick,
+        killerId,
+        victimId: victim.id,
+        victimKind: victim.kind,
+        isLastHitByPlayer,
+        goldAwarded,
+        xpAwarded,
+        pos: cloneVec2(victim.pos),
+      });
+
+      if (this.hooks?.onHeroKill) {
+        if (killer?.kind === 'hero') {
+          this.hooks.onHeroKill(this.ctx, killer, victim, true);
+        }
+        const credit = this.heroDamageCredit.get(victim.id);
+        if (credit) {
+          for (const [assistHeroId, hitTick] of credit.entries()) {
+            if (assistHeroId === killer?.id) {
+              continue;
+            }
+            if (this.tick - hitTick > ASSIST_WINDOW_TICKS) {
+              continue;
+            }
+            const assistHero = this.unitById.get(assistHeroId);
+            if (assistHero && assistHero.kind === 'hero' && assistHero.alive) {
+              this.hooks.onHeroKill(this.ctx, assistHero, victim, false);
+            }
+          }
+        }
+      }
+
+      this.heroDamageCredit.delete(victim.id);
+      return;
+    }
+
+    this.heroDamageCredit.delete(victim.id);
+
+    if (victim.kind === 'tower') {
+      victim.towerRebuildWavesLeft = TOWER_REBUILD_WAVES;
+      this.emitEvent({
+        type: 'tower_destroyed',
+        tick: this.tick,
+        towerId: victim.id,
+        lane: victim.lane ?? 'mid',
+        tier: victim.towerTier ?? 'outer',
+        pos: cloneVec2(victim.pos),
+      });
+    } else if (victim.kind === 'hero') {
+      victim.respawnTicks = HERO_RESPAWN_TICKS;
+      this.heroBasicTargets.delete(victim.id);
+    }
+
+    this.emitEvent({
+      type: 'kill',
+      tick: this.tick,
+      killerId,
+      victimId: victim.id,
+      victimKind: victim.kind,
+      isLastHitByPlayer: false,
+      goldAwarded: 0,
+      xpAwarded: 0,
+      pos: cloneVec2(victim.pos),
+    });
+  }
+
+  private grantHeroXp(hero: UnitState, xpGain: number): void {
+    if (!Number.isFinite(xpGain) || xpGain <= 0) {
+      return;
+    }
+    const currentLevel = hero.level ?? 1;
+    if (currentLevel >= MAX_HERO_LEVEL) {
+      hero.xp = 0;
+      return;
+    }
+
+    hero.level = currentLevel;
+    hero.xp = (hero.xp ?? 0) + xpGain;
+    hero.xpToNext = hero.xpToNext ?? 100;
+
+    const def = hero.heroId ? this.hooks?.getHeroDefinition?.(hero.heroId) : undefined;
+
+    while (hero.level < MAX_HERO_LEVEL && hero.xp >= hero.xpToNext) {
+      hero.xp -= hero.xpToNext;
+      hero.level += 1;
+      hero.xpToNext = Math.round(100 + (hero.level - 1) * 55);
+
+      const hpGain = def ? def.growth.hpPerLevel : 72;
+      const manaGain = def ? def.growth.manaPerLevel : 28;
+      const adGain = def ? def.growth.attackDamagePerLevel : 5;
+      const armorGain = def ? def.growth.armorPerLevel : 3;
+      const mrGain = def ? def.growth.magicResistPerLevel : 2;
+      const asGain = def ? def.growth.attackSpeedPerLevel : 0.03;
+
+      hero.maxHp += hpGain;
+      hero.hp = Math.min(hero.maxHp, hero.hp + hpGain);
+      hero.maxMana += manaGain;
+      hero.mana = Math.min(hero.maxMana, hero.mana + manaGain);
+      hero.attackDamage += adGain;
+      hero.armor += armorGain;
+      hero.magicResist += mrGain;
+      hero.attackSpeed += asGain;
+
+      if (def && hero.skillRanks) {
+        const slots: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
+        for (const slot of slots) {
+          if (def.skills[slot].unlockLevel <= hero.level && hero.skillRanks[slot] === 0) {
+            hero.skillRanks[slot] = 1;
+          }
+        }
+      }
+
+      this.emitEvent({
+        type: 'level_up',
+        tick: this.tick,
+        heroId: hero.id,
+        newLevel: hero.level,
+      });
+    }
+
+    if (hero.level >= MAX_HERO_LEVEL) {
+      hero.xp = 0;
+    }
+  }
+
+  private updateUnitTimersAndStatuses(): void {
+    for (let i = 0; i < this.units.length; i++) {
+      const unit = this.units[i];
+      if (!unit.alive) {
+        if (unit.kind === 'hero') {
+          if (unit.skillCooldownTicks) {
+            if (unit.skillCooldownTicks.Q > 0) unit.skillCooldownTicks.Q -= 1;
+            if (unit.skillCooldownTicks.W > 0) unit.skillCooldownTicks.W -= 1;
+            if (unit.skillCooldownTicks.E > 0) unit.skillCooldownTicks.E -= 1;
+            if (unit.skillCooldownTicks.R > 0) unit.skillCooldownTicks.R -= 1;
+          }
+          if ((unit.respawnTicks ?? 0) > 0) {
+            unit.respawnTicks = (unit.respawnTicks ?? 1) - 1;
+            if (unit.respawnTicks <= 0) {
+              unit.respawnTicks = 0;
+              unit.alive = true;
+              unit.hp = unit.maxHp;
+              unit.mana = unit.maxMana;
+              unit.shield = 0;
+              unit.statuses = [];
+              unit.vel = { x: 0, y: 0 };
+              unit.attackCooldownTicks = 0;
+              unit.pos = cloneVec2(HERO_SPAWN_POS);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (unit.attackCooldownTicks > 0) {
+        unit.attackCooldownTicks -= 1;
+      }
+
+      if (unit.kind === 'hero') {
+        if (unit.skillCooldownTicks) {
+          if (unit.skillCooldownTicks.Q > 0) unit.skillCooldownTicks.Q -= 1;
+          if (unit.skillCooldownTicks.W > 0) unit.skillCooldownTicks.W -= 1;
+          if (unit.skillCooldownTicks.E > 0) unit.skillCooldownTicks.E -= 1;
+          if (unit.skillCooldownTicks.R > 0) unit.skillCooldownTicks.R -= 1;
+        }
+        if ((unit.hpRegen ?? 0) > 0 && unit.hp < unit.maxHp) {
+          unit.hp = Math.min(unit.maxHp, unit.hp + (unit.hpRegen ?? 0) * SIM_DT);
+        }
+        if ((unit.manaRegen ?? 0) > 0 && unit.mana < unit.maxMana) {
+          unit.mana = Math.min(unit.maxMana, unit.mana + (unit.manaRegen ?? 0) * SIM_DT);
+        }
+      }
+
+      if (unit.statuses.length > 0) {
+        tickUnitStatuses(unit, (sourceId, damage) => {
+          this.applyDamage({
+            sourceId,
+            targetId: unit.id,
+            amount: damage,
+            damageType: 'magic',
+          });
+        });
+      }
+    }
+  }
+
+  private executeCommand(cmd: SimCommand): void {
+    switch (cmd.type) {
+      case 'move': {
+        const hero = this.unitById.get(cmd.heroId);
+        if (!hero || hero.kind !== 'hero') {
+          return;
+        }
+        const len = Math.hypot(cmd.dir.x, cmd.dir.y);
+        if (!Number.isFinite(len) || len <= 1e-6) {
+          this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
+        } else {
+          this.heroMoveDirs.set(hero.id, { x: cmd.dir.x / len, y: cmd.dir.y / len });
+        }
+        return;
+      }
+
+      case 'basic_attack': {
+        const hero = this.unitById.get(cmd.heroId);
+        if (!hero || hero.kind !== 'hero' || !hero.alive) {
+          return;
+        }
+        if (cmd.targetId !== undefined) {
+          const explicit = this.unitById.get(cmd.targetId);
+          if (explicit && explicit.alive && isHostile(hero.team, explicit.team)) {
+            this.heroBasicTargets.set(hero.id, explicit.id);
+            return;
+          }
+          if (!cmd.targetPos) {
+            return;
+          }
+        }
+        const searchOrigin =
+          cmd.targetPos && Number.isFinite(cmd.targetPos.x) && Number.isFinite(cmd.targetPos.y)
+            ? cmd.targetPos
+            : hero.pos;
+        const acquired = this.findNearestHostile(
+          searchOrigin,
+          hero.attackRange + 80,
+          hero.team,
+        );
+        if (acquired) {
+          this.heroBasicTargets.set(hero.id, acquired.id);
+        }
+        return;
+      }
+
+      case 'cast_skill': {
+        const hero = this.unitById.get(cmd.heroId);
+        if (!hero || hero.kind !== 'hero' || !hero.alive) {
+          return;
+        }
+        if (
+          hasActiveStatus(hero, 'stun') ||
+          hasActiveStatus(hero, 'silence') ||
+          this.getActiveHostileTaunter(hero) !== null
+        ) {
+          return;
+        }
+        const validTargetPos =
+          cmd.targetPos && Number.isFinite(cmd.targetPos.x) && Number.isFinite(cmd.targetPos.y)
+            ? cmd.targetPos
+            : undefined;
+        if (this.hooks?.onHeroSkillCast) {
+          const handled = this.hooks.onHeroSkillCast(
+            this.ctx,
+            hero,
+            cmd.slot,
+            validTargetPos,
+            cmd.targetId,
+          );
+          if (handled || hero.heroId !== 'temp_vanguard') {
+            return;
+          }
+        }
+        this.castTempVanguardSkill(hero, cmd.slot, validTargetPos, cmd.targetId);
+        return;
+      }
+
+      case 'start_wave_early': {
+        if (this.phase === 'prep') {
+          this.startWave();
+        }
+        return;
+      }
+
+      case 'repair_tower': {
+        const tower = this.unitById.get(cmd.towerId);
+        if (
+          !tower ||
+          tower.kind !== 'tower' ||
+          tower.team !== 'ally' ||
+          !tower.alive ||
+          tower.hp >= tower.maxHp
+        ) {
+          return;
+        }
+        if (this.economy.gold < TOWER_REPAIR_COST) {
+          return;
+        }
+        this.addGold(-TOWER_REPAIR_COST, 'repair_tower');
+        this.applyHeal(tower.id, tower.id, TOWER_REPAIR_HEAL);
+        return;
+      }
+
+      case 'upgrade_tower': {
+        const tower = this.unitById.get(cmd.towerId);
+        if (!tower || tower.kind !== 'tower' || tower.team !== 'ally' || !tower.alive) {
+          return;
+        }
+        const level = tower.towerLevel ?? 1;
+        if (level >= 3) {
+          return;
+        }
+        const cost = 120 * level;
+        if (this.economy.gold < cost) {
+          return;
+        }
+        this.addGold(-cost, 'upgrade_tower');
+        tower.towerLevel = level + 1;
+        tower.maxHp += 300;
+        tower.hp = Math.min(tower.maxHp, tower.hp + 300);
+        tower.attackDamage += 15;
+        return;
+      }
+
+      case 'rebuild_tower': {
+        const tower = this.unitById.get(cmd.towerId);
+        if (
+          !tower ||
+          tower.kind !== 'tower' ||
+          tower.team !== 'ally' ||
+          tower.alive ||
+          this.phase !== 'prep' ||
+          (tower.towerRebuildWavesLeft ?? 0) > 0
+        ) {
+          return;
+        }
+        const cost = 180;
+        if (this.economy.gold < cost) {
+          return;
+        }
+        this.addGold(-cost, 'rebuild_tower');
+        tower.alive = true;
+        tower.hp = tower.maxHp;
+        tower.shield = 0;
+        tower.statuses = [];
+        tower.attackCooldownTicks = 0;
+        tower.towerRebuildWavesLeft = 0;
+        return;
+      }
+
+      case 'assign_companion_lane': {
+        const hero = this.unitById.get(cmd.heroId);
+        if (!hero || hero.kind !== 'hero' || hero.isPlayer) {
+          return;
+        }
+        hero.assignedLane = cmd.lane;
+        hero.lane = cmd.lane;
+        return;
+      }
+
+      case 'buy_item': {
+        const hero = this.unitById.get(cmd.heroId);
+        if (!hero || hero.kind !== 'hero') {
+          return;
+        }
+        this.hooks?.onBuyItem?.(this.ctx, hero, cmd.itemId);
+        return;
+      }
+
+      case 'sell_item': {
+        const hero = this.unitById.get(cmd.heroId);
+        if (!hero || hero.kind !== 'hero') {
+          return;
+        }
+        this.hooks?.onSellItem?.(this.ctx, hero, cmd.slotIndex);
+        return;
+      }
+    }
+  }
+
+  private resolveTargetPoint(
+    hero: UnitState,
+    maxRange: number,
+    defaultDist: number,
+    targetPos?: Vec2,
+    targetId?: EntityId,
+  ): Vec2 {
+    let raw: Vec2;
+    if (targetPos && Number.isFinite(targetPos.x) && Number.isFinite(targetPos.y)) {
+      raw = targetPos;
+    } else if (targetId !== undefined) {
+      const target = this.unitById.get(targetId);
+      if (target && target.alive) {
+        raw = target.pos;
+      } else {
+        raw = {
+          x: hero.pos.x + Math.cos(hero.facing) * defaultDist,
+          y: hero.pos.y + Math.sin(hero.facing) * defaultDist,
+        };
+      }
+    } else {
+      raw = {
+        x: hero.pos.x + Math.cos(hero.facing) * defaultDist,
+        y: hero.pos.y + Math.sin(hero.facing) * defaultDist,
+      };
+    }
+
+    const dx = raw.x - hero.pos.x;
+    const dy = raw.y - hero.pos.y;
+    const d = Math.hypot(dx, dy);
+    if (d > maxRange && d > 1e-6) {
+      const scale = maxRange / d;
+      return { x: hero.pos.x + dx * scale, y: hero.pos.y + dy * scale };
+    }
+    return { x: raw.x, y: raw.y };
+  }
+
+  private castTempVanguardSkill(
+    hero: UnitState,
+    slot: SkillSlot,
+    targetPos?: Vec2,
+    targetId?: EntityId,
+  ): void {
+    const rank = hero.skillRanks?.[slot] ?? 0;
+    if (rank <= 0) {
+      return;
+    }
+    if (!hero.skillCooldownTicks) {
+      hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    }
+    if (hero.skillCooldownTicks[slot] > 0) {
+      return;
+    }
+
+    const rawCdr = Number.isFinite(hero.cooldownReduction) ? hero.cooldownReduction! : 0;
+    const cdr = Math.max(0, Math.min(MAX_CDR, rawCdr));
+    const toCdTicks = (seconds: number): number =>
+      Math.max(1, Math.round(seconds * (1 - cdr) * SIM_TICK_RATE));
+
+    switch (slot) {
+      case 'Q': {
+        const manaCost = 35;
+        if (hero.mana < manaCost) return;
+
+        const point = clampToPlayableBounds(
+          this.resolveTargetPoint(hero, 320, 140, targetPos, targetId),
+          0,
+          this.mode,
+        );
+        hero.mana -= manaCost;
+        hero.skillCooldownTicks.Q = toCdTicks(4.5);
+
+        const dx = point.x - hero.pos.x;
+        const dy = point.y - hero.pos.y;
+        if (Math.hypot(dx, dy) > 1e-6) {
+          hero.facing = Math.atan2(dy, dx);
+        }
+
+        this.emitEvent({
+          type: 'skill_cast',
+          tick: this.tick,
+          heroId: hero.id,
+          slot: 'Q',
+          pos: cloneVec2(hero.pos),
+          targetPos: cloneVec2(point),
+        });
+
+        const damage = 95 + 0.8 * hero.abilityPower;
+        const victims = this.getHostileUnitsInRadius(point, 95, hero.team);
+        for (let i = 0; i < victims.length; i++) {
+          this.applyDamage({
+            sourceId: hero.id,
+            targetId: victims[i].id,
+            amount: damage,
+            damageType: 'magic',
+          });
+        }
+
+        this.spawnZone({
+          team: hero.team,
+          sourceId: hero.id,
+          pos: point,
+          radius: 95,
+          remainingTicks: 18,
+          totalTicks: 18,
+          color: 0x4de0d0,
+          isDangerToPlayer: false,
+          label: '星弧斩',
+        });
+        return;
+      }
+
+      case 'W': {
+        const manaCost = 40;
+        if (hero.mana < manaCost) return;
+
+        hero.mana -= manaCost;
+        hero.skillCooldownTicks.W = toCdTicks(8);
+
+        this.emitEvent({
+          type: 'skill_cast',
+          tick: this.tick,
+          heroId: hero.id,
+          slot: 'W',
+          pos: cloneVec2(hero.pos),
+        });
+
+        this.applyStatus(hero.id, {
+          kind: 'shield',
+          sourceId: hero.id,
+          remainingTicks: 180,
+          magnitude: 140,
+        });
+        this.applyStatus(hero.id, {
+          kind: 'haste',
+          sourceId: hero.id,
+          remainingTicks: 180,
+          magnitude: 0.25,
+        });
+        return;
+      }
+
+      case 'E': {
+        const manaCost = 35;
+        if (hero.mana < manaCost || hasActiveStatus(hero, 'root')) return;
+
+        const targetPoint = this.resolveTargetPoint(hero, 220, 220, targetPos, targetId);
+        const delta = {
+          x: targetPoint.x - hero.pos.x,
+          y: targetPoint.y - hero.pos.y,
+        };
+        if (Math.hypot(delta.x, delta.y) > 1e-6) {
+          hero.facing = Math.atan2(delta.y, delta.x);
+        }
+
+        hero.mana -= manaCost;
+        hero.skillCooldownTicks.E = toCdTicks(7);
+
+        this.displaceUnit(hero.id, delta);
+        const landingPos = cloneVec2(hero.pos);
+
+        this.emitEvent({
+          type: 'skill_cast',
+          tick: this.tick,
+          heroId: hero.id,
+          slot: 'E',
+          pos: landingPos,
+          targetPos: cloneVec2(landingPos),
+        });
+
+        const damage = 65 + 0.6 * hero.attackDamage;
+        const victims = this.getHostileUnitsInRadius(landingPos, 90, hero.team);
+        for (let i = 0; i < victims.length; i++) {
+          this.applyDamage({
+            sourceId: hero.id,
+            targetId: victims[i].id,
+            amount: damage,
+            damageType: 'physical',
+          });
+        }
+
+        this.spawnZone({
+          team: hero.team,
+          sourceId: hero.id,
+          pos: landingPos,
+          radius: 90,
+          remainingTicks: 14,
+          totalTicks: 14,
+          color: 0xf2b84b,
+          isDangerToPlayer: false,
+          label: '踏星步',
+        });
+        return;
+      }
+
+      case 'R': {
+        const manaCost = 80;
+        if (hero.mana < manaCost) return;
+
+        const point = clampToPlayableBounds(
+          this.resolveTargetPoint(hero, 420, 240, targetPos, targetId),
+          0,
+          this.mode,
+        );
+
+        hero.mana -= manaCost;
+        hero.skillCooldownTicks.R = toCdTicks(18);
+
+        const dx = point.x - hero.pos.x;
+        const dy = point.y - hero.pos.y;
+        if (Math.hypot(dx, dy) > 1e-6) {
+          hero.facing = Math.atan2(dy, dx);
+        }
+
+        this.spawnZone({
+          team: hero.team,
+          sourceId: hero.id,
+          pos: point,
+          radius: 165,
+          remainingTicks: 28,
+          totalTicks: 28,
+          color: 0xffa630,
+          isDangerToPlayer: false,
+          label: '炽垣星落',
+          detonateDamage: 240 + 1.1 * hero.abilityPower,
+          detonateRootTicks: 72,
+          damageType: 'magic',
+        });
+
+        this.emitEvent({
+          type: 'skill_cast',
+          tick: this.tick,
+          heroId: hero.id,
+          slot: 'R',
+          pos: cloneVec2(hero.pos),
+          targetPos: cloneVec2(point),
+        });
+        return;
+      }
+    }
+  }
+
+  private startWave(): void {
+    this.phase = 'wave';
+    this.waveStartedThisTick = true;
+    this.waveTotalSquads =
+      this.mode === 'm0_single_lane'
+        ? M0_SQUADS_PER_WAVE
+        : M0_SQUADS_PER_WAVE + Math.min(2, Math.floor((this.wave - 1) / 5));
+    this.waveSquadsSpawned = 0;
+
+    this.spawnAllyWave();
+    this.spawnEnemySquad();
+
+    this.nextAllyWaveTicks = ALLY_WAVE_INTERVAL_TICKS;
+    this.nextEnemySquadTicks =
+      this.waveSquadsSpawned < this.waveTotalSquads ? ENEMY_SQUAD_INTERVAL_TICKS : 0;
+    this.phaseRemainingTicks = this.nextEnemySquadTicks;
+
+    this.emitEvent({
+      type: 'phase_change',
+      tick: this.tick,
+      phase: 'wave',
+      wave: this.wave,
+    });
+    this.hooks?.onWavePhaseChange?.(this.ctx, 'wave', this.wave);
+  }
+
+  private spawnAllyWave(): void {
+    for (let l = 0; l < this.activeLanes.length; l++) {
+      const lane = this.activeLanes[l];
+      const base = ALLY_LANE_SPAWNS[lane];
+
+      // 2 melee + 1 ranged per lane
+      for (let i = 0; i < 2; i++) {
+        const offsetX = (i === 0 ? -24 : 24) + this.rng.int(-8, 8);
+        const offsetY = -12 + this.rng.int(-6, 6);
+        const pos = clampToPlayableBounds(
+          { x: base.x + offsetX, y: base.y + offsetY },
+          13,
+          this.mode,
+        );
+        this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'melee', pos, 1));
+      }
+
+      const rangedPos = clampToPlayableBounds(
+        { x: base.x + this.rng.int(-14, 14), y: base.y + 18 + this.rng.int(-5, 5) },
+        11,
+        this.mode,
+      );
+      this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'ranged', rangedPos, 1));
+    }
+  }
+
+  private spawnEnemySquad(): void {
+    this.waveSquadsSpawned += 1;
+    const waveScale = 1 + (this.wave - 1) * 0.15;
+
+    for (let l = 0; l < this.activeLanes.length; l++) {
+      const lane = this.activeLanes[l];
+      const base = ENEMY_LANE_SPAWNS[lane];
+
+      // 3 melee + 1~2 ranged
+      for (let i = 0; i < 3; i++) {
+        const spreadX = (i - 1) * 28 + this.rng.int(-10, 10);
+        const spreadY = 16 + this.rng.int(-6, 6);
+        const pos = clampToPlayableBounds(
+          { x: base.x + spreadX, y: base.y + spreadY },
+          13,
+          this.mode,
+        );
+        this.addUnit(createMinion(this.allocateId(), 'enemy', lane, 'melee', pos, waveScale));
+      }
+
+      const rangedCount = this.rng.int(1, 2);
+      for (let i = 0; i < rangedCount; i++) {
+        const spreadX =
+          rangedCount === 1
+            ? this.rng.int(-16, 16)
+            : (i === 0 ? -22 : 22) + this.rng.int(-8, 8);
+        const spreadY = -10 + this.rng.int(-5, 5);
+        const pos = clampToPlayableBounds(
+          { x: base.x + spreadX, y: base.y + spreadY },
+          11,
+          this.mode,
+        );
+        this.addUnit(createMinion(this.allocateId(), 'enemy', lane, 'ranged', pos, waveScale));
+      }
+    }
+  }
+
+  private updatePhaseAndSpawns(): void {
+    if (this.phase === 'prep') {
+      this.phaseRemainingTicks -= 1;
+      if (this.phaseRemainingTicks <= 0) {
+        this.startWave();
+      }
+      return;
+    }
+
+    if (this.phase !== 'wave' || this.waveStartedThisTick) {
+      return;
+    }
+
+    this.nextAllyWaveTicks -= 1;
+    if (this.nextAllyWaveTicks <= 0) {
+      this.spawnAllyWave();
+      this.nextAllyWaveTicks = ALLY_WAVE_INTERVAL_TICKS;
+    }
+
+    if (this.waveSquadsSpawned < this.waveTotalSquads) {
+      this.nextEnemySquadTicks -= 1;
+      if (this.nextEnemySquadTicks <= 0) {
+        this.spawnEnemySquad();
+        this.nextEnemySquadTicks =
+          this.waveSquadsSpawned < this.waveTotalSquads ? ENEMY_SQUAD_INTERVAL_TICKS : 0;
+      }
+      this.phaseRemainingTicks = this.nextEnemySquadTicks;
+    } else {
+      this.phaseRemainingTicks = 0;
+    }
+  }
+
+  private findNearestHostile(origin: Vec2, maxDist: number, team: Team): UnitState | null {
+    let best: UnitState | null = null;
+    let bestDist = maxDist;
+
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.alive || !isHostile(team, u.team)) {
+        continue;
+      }
+      const d = dist(origin, u.pos);
+      if (d <= bestDist && (best === null || d < bestDist || (d === bestDist && u.id < best.id))) {
+        best = u;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  private getActiveHostileTaunter(unit: UnitState): UnitState | null {
+    const tauntId = getActiveTauntSourceId(unit);
+    if (tauntId === null) {
+      return null;
+    }
+    const taunter = this.unitById.get(tauntId);
+    if (taunter && taunter.alive && isHostile(unit.team, taunter.team)) {
+      return taunter;
+    }
+    return null;
+  }
+
+  private updateHeroes(): void {
+    for (let i = 0; i < this.units.length; i++) {
+      const hero = this.units[i];
+      if (hero.kind !== 'hero' || !hero.alive) {
+        continue;
+      }
+
+      const taunter = this.getActiveHostileTaunter(hero);
+      let isMoving = false;
+
+      if (taunter) {
+        const reach = effectiveAttackReach(hero, taunter);
+        if (dist(hero.pos, taunter.pos) > reach) {
+          this.moveUnitToward(hero, taunter.pos);
+          isMoving = hero.vel.x !== 0 || hero.vel.y !== 0;
+        } else {
+          hero.vel = { x: 0, y: 0 };
+        }
+      } else {
+        const dir = this.heroMoveDirs.get(hero.id) ?? { x: 0, y: 0 };
+        const speed = getEffectiveMoveSpeed(hero);
+        isMoving = speed > 0 && (Math.abs(dir.x) > 1e-6 || Math.abs(dir.y) > 1e-6);
+
+        if (isMoving) {
+          hero.vel = { x: dir.x * speed, y: dir.y * speed };
+          hero.pos = clampToPlayableBounds(
+            { x: hero.pos.x + hero.vel.x * SIM_DT, y: hero.pos.y + hero.vel.y * SIM_DT },
+            hero.radius,
+            this.mode,
+          );
+          hero.facing = Math.atan2(dir.y, dir.x);
+        } else {
+          hero.vel = { x: 0, y: 0 };
+        }
+      }
+
+      if (hero.attackCooldownTicks > 0 || hasActiveStatus(hero, 'stun')) {
+        continue;
+      }
+
+      const target = this.acquireHeroAttackTarget(hero, taunter);
+      if (!target) {
+        continue;
+      }
+
+      if (!isMoving) {
+        hero.facing = Math.atan2(target.pos.y - hero.pos.y, target.pos.x - hero.pos.x);
+      }
+      this.performHeroBasicAttack(hero, target);
+    }
+  }
+
+  private acquireHeroAttackTarget(hero: UnitState, taunter: UnitState | null): UnitState | null {
+    // 1. Taunt override: while taunted by a living hostile unit, hero may ONLY attack that taunter
+    if (taunter) {
+      if (dist(hero.pos, taunter.pos) <= effectiveAttackReach(hero, taunter)) {
+        return taunter;
+      }
+      return null;
+    }
+
+    // 2. Explicit basic_attack target if alive and in range
+    const explicitId = this.heroBasicTargets.get(hero.id);
+    if (explicitId !== undefined) {
+      const explicit = this.unitById.get(explicitId);
+      if (!explicit || !explicit.alive || !isHostile(hero.team, explicit.team)) {
+        this.heroBasicTargets.delete(hero.id);
+      } else if (dist(hero.pos, explicit.pos) <= effectiveAttackReach(hero, explicit)) {
+        return explicit;
+      }
+    }
+
+    // 3. Auto-acquire nearest hostile in attackRange
+    let best: UnitState | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.alive || !isHostile(hero.team, u.team)) {
+        continue;
+      }
+      const d = dist(hero.pos, u.pos);
+      if (d <= effectiveAttackReach(hero, u)) {
+        if (best === null || d < bestDist || (d === bestDist && u.id < best.id)) {
+          best = u;
+          bestDist = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  private performHeroBasicAttack(hero: UnitState, target: UnitState): void {
+    const effAs = getEffectiveAttackSpeed(hero);
+    if (effAs <= 0) {
+      return;
+    }
+
+    if (hero.attackRange > 65) {
+      const dx = target.pos.x - hero.pos.x;
+      const dy = target.pos.y - hero.pos.y;
+      const d = Math.hypot(dx, dy);
+      const vx = d > 1e-6 ? (dx / d) * HERO_BOLT_SPEED : 0;
+      const vy = d > 1e-6 ? (dy / d) * HERO_BOLT_SPEED : -HERO_BOLT_SPEED;
+
+      this.spawnProjectile({
+        team: hero.team,
+        sourceId: hero.id,
+        targetId: target.id,
+        pos: cloneVec2(hero.pos),
+        vel: { x: vx, y: vy },
+        speed: HERO_BOLT_SPEED,
+        radius: 6,
+        damage: hero.attackDamage,
+        damageType: 'physical',
+        ttlTicks: 90,
+        color: 0x62f0d8,
+      });
+    } else {
+      this.applyDamage({
+        sourceId: hero.id,
+        targetId: target.id,
+        amount: hero.attackDamage,
+        damageType: 'physical',
+      });
+    }
+
+    hero.attackCooldownTicks = Math.max(1, Math.round(SIM_TICK_RATE / effAs));
+  }
+
+  private updateMinions(): void {
+    for (let i = 0; i < this.units.length; i++) {
+      const minion = this.units[i];
+      if (minion.kind !== 'minion' || !minion.alive) {
+        continue;
+      }
+
+      const target = this.acquireMinionTarget(minion);
+      if (target) {
+        const reach = effectiveAttackReach(minion, target);
+        const d = dist(minion.pos, target.pos);
+        if (d <= reach) {
+          minion.vel = { x: 0, y: 0 };
+          minion.facing = Math.atan2(target.pos.y - minion.pos.y, target.pos.x - minion.pos.x);
+          if (minion.attackCooldownTicks === 0 && !hasActiveStatus(minion, 'stun')) {
+            this.performMinionAttack(minion, target);
+          }
+          continue;
+        }
+        this.moveUnitToward(minion, target.pos);
+        continue;
+      }
+
+      const waypoints = getLaneWaypointsForTeam(minion.lane ?? 'mid', minion.team);
+      let wpIndex = minion.waypointIndex ?? 0;
+      while (wpIndex < waypoints.length - 1) {
+        const curWp = waypoints[wpIndex];
+        const nextWp = waypoints[wpIndex + 1];
+        const segDx = nextWp.x - curWp.x;
+        const segDy = nextWp.y - curWp.y;
+        const passedPlane =
+          (minion.pos.x - curWp.x) * segDx + (minion.pos.y - curWp.y) * segDy >= 0;
+        if (dist(minion.pos, curWp) <= WAYPOINT_REACH_EPS || passedPlane) {
+          wpIndex += 1;
+        } else {
+          break;
+        }
+      }
+      minion.waypointIndex = wpIndex;
+
+      const wp = waypoints[wpIndex];
+      if (dist(minion.pos, wp) > 4) {
+        this.moveUnitToward(minion, wp);
+      } else {
+        minion.vel = { x: 0, y: 0 };
+      }
+    }
+  }
+
+  private acquireMinionTarget(minion: UnitState): UnitState | null {
+    const tauntId = getActiveTauntSourceId(minion);
+    if (tauntId !== null) {
+      const taunter = this.unitById.get(tauntId);
+      if (taunter && taunter.alive && isHostile(minion.team, taunter.team)) {
+        return taunter;
+      }
+    }
+
+    let bestMobile: UnitState | null = null;
+    let bestMobileDist = Infinity;
+    let bestStructure: UnitState | null = null;
+    let bestStructureDist = Infinity;
+
+    for (let i = 0; i < this.units.length; i++) {
+      const other = this.units[i];
+      if (!other.alive || !isHostile(minion.team, other.team)) {
+        continue;
+      }
+      const d = dist(minion.pos, other.pos);
+      const aggroLimit = Math.max(MINION_AGGRO_RANGE, effectiveAttackReach(minion, other));
+      if (d > aggroLimit) {
+        continue;
+      }
+
+      if (other.kind === 'tower' || other.kind === 'beacon') {
+        if (
+          bestStructure === null ||
+          d < bestStructureDist ||
+          (d === bestStructureDist && other.id < bestStructure.id)
+        ) {
+          bestStructure = other;
+          bestStructureDist = d;
+        }
+      } else {
+        if (
+          bestMobile === null ||
+          d < bestMobileDist ||
+          (d === bestMobileDist && other.id < bestMobile.id)
+        ) {
+          bestMobile = other;
+          bestMobileDist = d;
+        }
+      }
+    }
+
+    if (bestMobile && bestStructure) {
+      // Prioritize opposing minions/heroes over structures when closer (or not yet in structure attack reach)
+      const inStructureReach = bestStructureDist <= effectiveAttackReach(minion, bestStructure);
+      if (bestMobileDist <= bestStructureDist || !inStructureReach) {
+        return bestMobile;
+      }
+      return bestStructure;
+    }
+
+    return bestMobile ?? bestStructure;
+  }
+
+  private performMinionAttack(minion: UnitState, target: UnitState): void {
+    const effAs = getEffectiveAttackSpeed(minion);
+    if (effAs <= 0) {
+      return;
+    }
+
+    if (minion.minionArchetype === 'ranged' || minion.attackRange > 60) {
+      const dx = target.pos.x - minion.pos.x;
+      const dy = target.pos.y - minion.pos.y;
+      const d = Math.hypot(dx, dy);
+      const vx = d > 1e-6 ? (dx / d) * RANGED_MINION_PROJ_SPEED : 0;
+      const vy = d > 1e-6 ? (dy / d) * RANGED_MINION_PROJ_SPEED : 0;
+
+      this.spawnProjectile({
+        team: minion.team,
+        sourceId: minion.id,
+        targetId: target.id,
+        pos: cloneVec2(minion.pos),
+        vel: { x: vx, y: vy },
+        speed: RANGED_MINION_PROJ_SPEED,
+        radius: 5,
+        damage: minion.attackDamage,
+        damageType: 'physical',
+        ttlTicks: 90,
+        color: minion.accentColor,
+      });
+    } else {
+      this.applyDamage({
+        sourceId: minion.id,
+        targetId: target.id,
+        amount: minion.attackDamage,
+        damageType: 'physical',
+      });
+    }
+
+    minion.attackCooldownTicks = Math.max(1, Math.round(SIM_TICK_RATE / effAs));
+  }
+
+  private moveUnitToward(unit: UnitState, dest: Vec2): void {
+    const speed = getEffectiveMoveSpeed(unit);
+    if (speed <= 0) {
+      unit.vel = { x: 0, y: 0 };
+      return;
+    }
+
+    const dx = dest.x - unit.pos.x;
+    const dy = dest.y - unit.pos.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= 1e-6) {
+      unit.vel = { x: 0, y: 0 };
+      return;
+    }
+
+    const nx = dx / d;
+    const ny = dy / d;
+    const step = Math.min(d, speed * SIM_DT);
+    unit.vel = { x: nx * speed, y: ny * speed };
+    unit.facing = Math.atan2(ny, nx);
+    unit.pos = clampToPlayableBounds(
+      { x: unit.pos.x + nx * step, y: unit.pos.y + ny * step },
+      unit.radius,
+      this.mode,
+    );
+  }
+
+  private updateTowers(): void {
+    const livingAllyHeroes = this.units.filter(
+      (u) => u.kind === 'hero' && u.team === 'ally' && u.alive,
+    );
+
+    for (let i = 0; i < this.units.length; i++) {
+      const tower = this.units[i];
+      if (tower.kind !== 'tower' || !tower.alive) {
+        continue;
+      }
+      if (tower.attackCooldownTicks > 0 || hasActiveStatus(tower, 'stun')) {
+        continue;
+      }
+
+      const target = this.acquireTowerTarget(tower, livingAllyHeroes);
+      if (!target) {
+        continue;
+      }
+
+      const effAs = getEffectiveAttackSpeed(tower);
+      if (effAs <= 0) {
+        continue;
+      }
+
+      const dx = target.pos.x - tower.pos.x;
+      const dy = target.pos.y - tower.pos.y;
+      const d = Math.hypot(dx, dy);
+      tower.facing = Math.atan2(dy, dx);
+
+      this.spawnProjectile({
+        team: tower.team,
+        sourceId: tower.id,
+        targetId: target.id,
+        pos: cloneVec2(tower.pos),
+        vel: {
+          x: d > 1e-6 ? (dx / d) * TOWER_PROJ_SPEED : 0,
+          y: d > 1e-6 ? (dy / d) * TOWER_PROJ_SPEED : -TOWER_PROJ_SPEED,
+        },
+        speed: TOWER_PROJ_SPEED,
+        radius: 7,
+        damage: tower.attackDamage,
+        damageType: 'physical',
+        ttlTicks: 90,
+        color: 0xf7b731,
+      });
+
+      tower.attackCooldownTicks = Math.max(1, Math.round(SIM_TICK_RATE / effAs));
+    }
+  }
+
+  private acquireTowerTarget(
+    tower: UnitState,
+    livingAllyHeroes: readonly UnitState[],
+  ): UnitState | null {
+    let bestPriority: UnitState | null = null;
+    let bestPriorityDist = Infinity;
+    let bestAny: UnitState | null = null;
+    let bestAnyDist = Infinity;
+
+    for (let i = 0; i < this.units.length; i++) {
+      const enemy = this.units[i];
+      if (!enemy.alive || !isHostile(tower.team, enemy.team)) {
+        continue;
+      }
+      const d = dist(tower.pos, enemy.pos);
+      if (d > tower.attackRange) {
+        continue;
+      }
+
+      if (
+        bestAny === null ||
+        d < bestAnyDist ||
+        (d === bestAnyDist && enemy.id < bestAny.id)
+      ) {
+        bestAny = enemy;
+        bestAnyDist = d;
+      }
+
+      let nearHero = false;
+      for (let h = 0; h < livingAllyHeroes.length; h++) {
+        if (dist(enemy.pos, livingAllyHeroes[h].pos) <= TOWER_HERO_PROTECT_RANGE) {
+          nearHero = true;
+          break;
+        }
+      }
+
+      if (
+        nearHero &&
+        (bestPriority === null ||
+          d < bestPriorityDist ||
+          (d === bestPriorityDist && enemy.id < bestPriority.id))
+      ) {
+        bestPriority = enemy;
+        bestPriorityDist = d;
+      }
+    }
+
+    return bestPriority ?? bestAny;
+  }
+
+  private updateProjectiles(): void {
+    const remaining: ProjectileState[] = [];
+    const initialCount = this.projectiles.length;
+
+    for (let i = 0; i < initialCount; i++) {
+      const proj = this.projectiles[i];
+      if (proj.ttlTicks <= 0) {
+        this.projectileLastTargetPos.delete(proj.id);
+        continue;
+      }
+
+      const stepDist = proj.speed * SIM_DT;
+
+      if (proj.targetId !== null) {
+        const target = this.unitById.get(proj.targetId);
+        if (target && target.alive) {
+          this.projectileLastTargetPos.set(proj.id, cloneVec2(target.pos));
+          const dx = target.pos.x - proj.pos.x;
+          const dy = target.pos.y - proj.pos.y;
+          const d = Math.hypot(dx, dy);
+          const hitDist = target.radius + proj.radius;
+
+          if (d <= hitDist || d <= stepDist + hitDist) {
+            proj.pos = cloneVec2(target.pos);
+            this.resolveProjectileImpact(proj, target);
+            this.projectileLastTargetPos.delete(proj.id);
+            continue;
+          }
+
+          const nx = dx / d;
+          const ny = dy / d;
+          proj.vel = { x: nx * proj.speed, y: ny * proj.speed };
+          proj.pos = {
+            x: proj.pos.x + nx * stepDist,
+            y: proj.pos.y + ny * stepDist,
+          };
+          proj.ttlTicks -= 1;
+          if (proj.ttlTicks > 0) {
+            remaining.push(proj);
+          } else {
+            this.projectileLastTargetPos.delete(proj.id);
+          }
+        } else {
+          // Target died in flight: fly to last known position and dissipate
+          const lastPos = this.projectileLastTargetPos.get(proj.id);
+          if (!lastPos) {
+            this.projectileLastTargetPos.delete(proj.id);
+            continue;
+          }
+          const dx = lastPos.x - proj.pos.x;
+          const dy = lastPos.y - proj.pos.y;
+          const d = Math.hypot(dx, dy);
+          if (d <= stepDist + proj.radius) {
+            this.projectileLastTargetPos.delete(proj.id);
+            continue;
+          }
+          const nx = dx / d;
+          const ny = dy / d;
+          proj.vel = { x: nx * proj.speed, y: ny * proj.speed };
+          proj.pos = {
+            x: proj.pos.x + nx * stepDist,
+            y: proj.pos.y + ny * stepDist,
+          };
+          proj.ttlTicks -= 1;
+          if (proj.ttlTicks > 0) {
+            remaining.push(proj);
+          } else {
+            this.projectileLastTargetPos.delete(proj.id);
+          }
+        }
+      } else {
+        // Linear skillshot
+        const prevPos = cloneVec2(proj.pos);
+        const nextPos = {
+          x: proj.pos.x + proj.vel.x * SIM_DT,
+          y: proj.pos.y + proj.vel.y * SIM_DT,
+        };
+        proj.pos = nextPos;
+
+        const hitIds = proj.hitIds ?? (proj.hitIds = []);
+        let consumed = false;
+        const unitCount = this.units.length;
+
+        if (proj.piercing) {
+          const hits: Array<{ unit: UnitState; tEnter: number }> = [];
+          for (let u = 0; u < unitCount; u++) {
+            const unit = this.units[u];
+            if (!unit.alive || !isHostile(proj.team, unit.team)) {
+              continue;
+            }
+            if (hitIds.includes(unit.id)) {
+              continue;
+            }
+            const tEnter = rayCircleEntryT(unit.pos, unit.radius + proj.radius, prevPos, nextPos);
+            if (tEnter !== null) {
+              hits.push({ unit, tEnter });
+            }
+          }
+          hits.sort((a, b) => a.tEnter - b.tEnter || a.unit.id - b.unit.id);
+          for (let h = 0; h < hits.length; h++) {
+            const unit = hits[h].unit;
+            if (!unit.alive) {
+              continue;
+            }
+            hitIds.push(unit.id);
+            this.resolveProjectileImpact(proj, unit);
+          }
+        } else {
+          // Non-piercing skillshot hits the unit whose hitbox is entered earliest along prevPos -> nextPos
+          let firstHit: UnitState | null = null;
+          let firstHitT = Infinity;
+          let firstHitDistSq = Infinity;
+          for (let u = 0; u < unitCount; u++) {
+            const unit = this.units[u];
+            if (!unit.alive || !isHostile(proj.team, unit.team)) {
+              continue;
+            }
+            if (hitIds.includes(unit.id)) {
+              continue;
+            }
+            const tEnter = rayCircleEntryT(unit.pos, unit.radius + proj.radius, prevPos, nextPos);
+            if (tEnter !== null) {
+              const dx = unit.pos.x - prevPos.x;
+              const dy = unit.pos.y - prevPos.y;
+              const dSq = dx * dx + dy * dy;
+              if (
+                firstHit === null ||
+                tEnter < firstHitT - 1e-9 ||
+                (Math.abs(tEnter - firstHitT) <= 1e-9 &&
+                  (dSq < firstHitDistSq || (dSq === firstHitDistSq && unit.id < firstHit.id)))
+              ) {
+                firstHit = unit;
+                firstHitT = tEnter;
+                firstHitDistSq = dSq;
+              }
+            }
+          }
+          if (firstHit) {
+            hitIds.push(firstHit.id);
+            this.resolveProjectileImpact(proj, firstHit);
+            consumed = true;
+          }
+        }
+
+        if (consumed) {
+          this.projectileLastTargetPos.delete(proj.id);
+          continue;
+        }
+
+        if (
+          proj.pos.x < -100 ||
+          proj.pos.x > MAP_WIDTH + 100 ||
+          proj.pos.y < -100 ||
+          proj.pos.y > MAP_HEIGHT + 100
+        ) {
+          this.projectileLastTargetPos.delete(proj.id);
+          continue;
+        }
+
+        proj.ttlTicks -= 1;
+        if (proj.ttlTicks > 0) {
+          remaining.push(proj);
+        } else {
+          this.projectileLastTargetPos.delete(proj.id);
+        }
+      }
+    }
+
+    // Preserve any new projectiles spawned by impact callbacks for the next tick
+    for (let i = initialCount; i < this.projectiles.length; i++) {
+      remaining.push(this.projectiles[i]);
+    }
+
+    this.projectiles = remaining;
+  }
+
+  private resolveProjectileImpact(proj: ProjectileState, hitUnit: UnitState): void {
+    if (proj.aoeRadius && proj.aoeRadius > 0) {
+      const center = hitUnit.pos;
+      const targets = this.getHostileUnitsInRadius(center, proj.aoeRadius, proj.team);
+      for (let i = 0; i < targets.length; i++) {
+        this.applyDamage({
+          sourceId: proj.sourceId,
+          targetId: targets[i].id,
+          amount: proj.damage,
+          damageType: proj.damageType,
+        });
+      }
+    } else {
+      this.applyDamage({
+        sourceId: proj.sourceId,
+        targetId: hitUnit.id,
+        amount: proj.damage,
+        damageType: proj.damageType,
+      });
+    }
+  }
+
+  private updateZones(): void {
+    const remaining: ZoneEffectState[] = [];
+
+    for (let i = 0; i < this.zones.length; i++) {
+      const zone = this.zones[i];
+      if (this.zoneCreatedTick.get(zone.id) === this.tick) {
+        remaining.push(zone);
+        continue;
+      }
+
+      zone.remainingTicks -= 1;
+      const elapsed = zone.totalTicks - zone.remainingTicks;
+      const dmgType: DamageType = zone.damageType ?? 'magic';
+
+      if (zone.remainingTicks > 0 && zone.slowMagnitude && zone.slowMagnitude > 0) {
+        const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
+        const slowDuration = Math.max(1, Math.min(4, zone.remainingTicks));
+        for (let u = 0; u < inside.length; u++) {
+          const target = inside[u];
+          const existing = target.statuses.find(
+            (s) =>
+              s.kind === 'slow' &&
+              s.sourceId === zone.sourceId &&
+              s.magnitude === zone.slowMagnitude &&
+              s.remainingTicks > 0,
+          );
+          if (existing) {
+            existing.remainingTicks = Math.max(existing.remainingTicks, slowDuration);
+          } else {
+            this.applyStatus(target.id, {
+              kind: 'slow',
+              sourceId: zone.sourceId,
+              remainingTicks: slowDuration,
+              magnitude: zone.slowMagnitude,
+            });
+          }
+        }
+      }
+
+      if (zone.dps && zone.dps > 0 && elapsed > 0 && elapsed % ZONE_DPS_INTERVAL_TICKS === 0) {
+        const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
+        const tickDamage = zone.dps * 0.25;
+        for (let u = 0; u < inside.length; u++) {
+          this.applyDamage({
+            sourceId: zone.sourceId,
+            targetId: inside[u].id,
+            amount: tickDamage,
+            damageType: dmgType,
+          });
+        }
+      }
+
+      if (zone.remainingTicks <= 0) {
+        if (
+          (zone.detonateDamage && zone.detonateDamage > 0) ||
+          (zone.detonateRootTicks && zone.detonateRootTicks > 0)
+        ) {
+          const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
+          for (let u = 0; u < inside.length; u++) {
+            const target = inside[u];
+            if (zone.detonateDamage && zone.detonateDamage > 0) {
+              this.applyDamage({
+                sourceId: zone.sourceId,
+                targetId: target.id,
+                amount: zone.detonateDamage,
+                damageType: dmgType,
+              });
+            }
+            if (target.alive && zone.detonateRootTicks && zone.detonateRootTicks > 0) {
+              this.applyStatus(target.id, {
+                kind: 'root',
+                sourceId: zone.sourceId,
+                remainingTicks: zone.detonateRootTicks,
+                magnitude: 1,
+              });
+            }
+          }
+        }
+        this.zoneCreatedTick.delete(zone.id);
+        continue;
+      }
+
+      remaining.push(zone);
+    }
+
+    this.zones = remaining;
+  }
+
+  private checkWinLossAndWaveClear(): void {
+    const beacon = this.unitById.get(this.beaconId);
+    if (!beacon || !beacon.alive || beacon.hp <= 0) {
+      this.phase = 'defeat';
+      this.phaseRemainingTicks = 0;
+      this.emitEvent({
+        type: 'phase_change',
+        tick: this.tick,
+        phase: 'defeat',
+        wave: this.wave,
+      });
+      this.emitEvent({
+        type: 'game_over',
+        tick: this.tick,
+        result: 'defeat',
+        wave: this.wave,
+      });
+      this.hooks?.onWavePhaseChange?.(this.ctx, 'defeat', this.wave);
+      return;
+    }
+
+    if (this.phase !== 'wave') {
+      return;
+    }
+    if (this.waveSquadsSpawned < this.waveTotalSquads) {
+      return;
+    }
+
+    for (let i = 0; i < this.units.length; i++) {
+      const unit = this.units[i];
+      if (unit.alive && unit.team === 'enemy') {
+        return;
+      }
+    }
+
+    // All enemy squads spawned and all enemy units defeated!
+    if (this.wave >= this.maxWaves) {
+      this.phase = 'victory';
+      this.phaseRemainingTicks = 0;
+      this.emitEvent({
+        type: 'phase_change',
+        tick: this.tick,
+        phase: 'victory',
+        wave: this.wave,
+      });
+      this.emitEvent({
+        type: 'game_over',
+        tick: this.tick,
+        result: 'victory',
+        wave: this.wave,
+      });
+      this.hooks?.onWavePhaseChange?.(this.ctx, 'victory', this.wave);
+      return;
+    }
+
+    const interest = Math.min(MAX_WAVE_INTEREST, Math.floor(this.economy.gold / 100) * 5);
+    let livingTowers = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.kind === 'tower' && u.team === 'ally') {
+        if (u.alive) {
+          livingTowers += 1;
+        } else if ((u.towerRebuildWavesLeft ?? 0) > 0) {
+          u.towerRebuildWavesLeft = (u.towerRebuildWavesLeft ?? 1) - 1;
+        }
+      }
+    }
+    const towerBonus = livingTowers * TOWER_SURVIVAL_BONUS;
+
+    this.economy.lastWaveInterest = interest;
+    if (interest > 0) {
+      this.addGold(interest, 'wave_interest');
+    }
+    if (towerBonus > 0) {
+      this.addGold(towerBonus, 'tower_survival_bonus');
+    }
+
+    this.wave += 1;
+    this.phase = 'prep';
+    this.phaseRemainingTicks = PREP_DURATION_TICKS;
+
+    this.emitEvent({
+      type: 'phase_change',
+      tick: this.tick,
+      phase: 'prep',
+      wave: this.wave,
+    });
+    this.hooks?.onWavePhaseChange?.(this.ctx, 'prep', this.wave);
+  }
+
+  private cleanupDeadMinions(): void {
+    let write = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      const unit = this.units[i];
+      if (!unit.alive && unit.kind === 'minion') {
+        this.unitById.delete(unit.id);
+        this.heroDamageCredit.delete(unit.id);
+        continue;
+      }
+      this.units[write++] = unit;
+    }
+    this.units.length = write;
+  }
+}
