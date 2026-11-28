@@ -1709,9 +1709,18 @@ export class SimWorld {
   }
 
   private getWaveScale(): number {
-    return this.mode === 'm0_single_lane'
-      ? 1 + (this.wave - 1) * 0.15
-      : 1.18 + (this.wave - 1) * 0.075;
+    if (this.mode === 'm0_single_lane') {
+      return 1 + (this.wave - 1) * 0.15;
+    }
+    const w = this.wave;
+    // W1-W6 stays smooth to preserve balanced early 3-lane pressure; W7-W20 ramps progressively
+    // against Lv10-15 heroes & live 16/16 finished item passives so late waves truly threaten inner towers & Beacon.
+    const base = 1.18 + (w - 1) * 0.075;
+    if (w <= 6) {
+      return base;
+    }
+    const lateW = w - 6;
+    return base + lateW * 0.05 + lateW * lateW * 0.0052;
   }
 
   private detonateBomber(bomber: UnitState): void {
@@ -1786,7 +1795,9 @@ export class SimWorld {
 
   private spawnAllyWave(): void {
     const allyScale =
-      this.mode === 'm0_single_lane' ? 1 : 1 + (this.wave - 1) * 0.065;
+      this.mode === 'm0_single_lane'
+        ? 1
+        : 1 + Math.min(this.wave - 1, 9) * 0.055 + Math.max(0, this.wave - 10) * 0.025;
     const maxAllyPerLane =
       this.mode === 'standard_three_lane'
         ? STANDARD_MAX_ALLY_MINIONS_PER_LANE

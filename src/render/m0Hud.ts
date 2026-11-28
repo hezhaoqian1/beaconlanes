@@ -22,6 +22,18 @@ import {
   type LaneAlertTracker,
   type ViewportRect,
 } from './laneAlerts.ts';
+import {
+  createOnboardingGuideState,
+  dismissOnboardingGuide,
+  evaluateOnboardingCard,
+  recordOnboardingAction,
+  resetOnboardingGuideState,
+  setOnboardingCollapsed,
+  updateOnboardingFromWorld,
+  type OnboardingActionKind,
+  type OnboardingCtaAction,
+  type OnboardingGuideState,
+} from './onboardingGuide.ts';
 
 export interface SkillCardSpec {
   slot: SkillSlot;
@@ -987,6 +999,181 @@ const HUD_CSS = `
   0%, 100% { transform: translateX(-50%) scale(1); }
   50% { transform: translateX(-50%) scale(1.04); }
 }
+
+/* Bottom-left unobtrusive Wave 1-3 onboarding card */
+.bl-hud-onboarding {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: 312px;
+  z-index: 22;
+  padding: 9px 11px 10px;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  border-left: 3px solid #f2b84b;
+  background: linear-gradient(160deg, rgba(16, 23, 50, 0.9), rgba(10, 15, 34, 0.9));
+  transition: border-color 160ms ease, opacity 160ms ease;
+}
+.bl-hud-onboarding.is-visible {
+  display: flex;
+}
+.bl-hud-onboarding.is-complete {
+  border-left-color: #3de09a;
+  border-color: rgba(61, 224, 154, 0.65);
+  box-shadow: 0 0 18px rgba(61, 224, 154, 0.24), 0 8px 24px rgba(4, 7, 18, 0.66);
+}
+.bl-hud-onboarding.is-collapsed {
+  width: auto;
+  padding: 6px 10px;
+  gap: 0;
+}
+.bl-hud-onboarding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-hud-onboarding-badge-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bl-hud-onboarding-badge {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #f6c963;
+  white-space: nowrap;
+}
+.bl-hud-onboarding.is-complete .bl-hud-onboarding-badge {
+  color: #6df0b5;
+}
+.bl-hud-onboarding-prog {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(242, 184, 75, 0.16);
+  border: 1px solid rgba(242, 184, 75, 0.42);
+  color: #ffe39b;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-onboarding.is-complete .bl-hud-onboarding-prog {
+  background: rgba(61, 224, 154, 0.18);
+  border-color: rgba(61, 224, 154, 0.55);
+  color: #8af7c4;
+}
+.bl-hud-onboarding-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bl-hud-onboarding-ctrl {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(242, 184, 75, 0.32);
+  border-radius: 5px;
+  background: rgba(20, 29, 60, 0.86);
+  color: #cdd8f2;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  line-height: 1.3;
+}
+.bl-hud-onboarding-ctrl:hover {
+  border-color: #ffd778;
+  color: #fff3d1;
+}
+.bl-hud-onboarding-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bl-hud-onboarding.is-collapsed .bl-hud-onboarding-body {
+  display: none;
+}
+.bl-hud-onboarding-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff2cf;
+  letter-spacing: 0.02em;
+}
+.bl-hud-onboarding-tip {
+  font-size: 11px;
+  line-height: 1.42;
+  color: #b7c8eb;
+}
+.bl-hud-onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 1px;
+}
+.bl-hud-onboarding-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(18, 26, 54, 0.78);
+  border: 1px solid rgba(242, 184, 75, 0.2);
+  font-size: 11px;
+  line-height: 1.32;
+  color: #eef4ff;
+}
+.bl-hud-onboarding-step.is-done {
+  background: rgba(15, 42, 38, 0.62);
+  border-color: rgba(61, 224, 154, 0.38);
+  color: #9be8c6;
+}
+.bl-hud-onboarding-check {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 184, 75, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  color: #f6c963;
+}
+.bl-hud-onboarding-step.is-done .bl-hud-onboarding-check {
+  background: rgba(61, 224, 154, 0.24);
+  border-color: #3de09a;
+  color: #6df0b5;
+}
+.bl-hud-onboarding-step-text {
+  flex: 1;
+  min-width: 0;
+}
+.bl-hud-onboarding-step.is-done .bl-hud-onboarding-step-text {
+  text-decoration: line-through;
+  text-decoration-color: rgba(109, 240, 181, 0.6);
+}
+.bl-hud-onboarding-key {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(242, 184, 75, 0.14);
+  border: 1px solid rgba(242, 184, 75, 0.35);
+  color: #ffd97a;
+}
+.bl-hud-onboarding-foot {
+  display: none;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+.bl-hud-onboarding-foot.is-visible {
+  display: flex;
+}
 `;
 
 interface SkillCardRefs {
@@ -1022,6 +1209,13 @@ interface BreachChipRefs {
   mainEl: HTMLSpanElement;
   subEl: HTMLSpanElement;
   lastKey: string;
+}
+
+interface OnboardingStepRowRefs {
+  row: HTMLDivElement;
+  check: HTMLSpanElement;
+  text: HTMLSpanElement;
+  keyEl: HTMLSpanElement;
 }
 
 const TIER_FULL_NAMES: Readonly<Record<TowerTier, string>> = {
@@ -1103,6 +1297,21 @@ export class M0Hud {
   private readonly bannerEl: HTMLDivElement;
   private readonly bannerTitleEl: HTMLDivElement;
   private readonly bannerSubEl: HTMLDivElement;
+
+  private readonly onboardingEl: HTMLElement;
+  private readonly onboardingBadgeEl: HTMLSpanElement;
+  private readonly onboardingProgEl: HTMLSpanElement;
+  private readonly onboardingCollapseBtn: HTMLButtonElement;
+  private readonly onboardingTitleEl: HTMLDivElement;
+  private readonly onboardingTipEl: HTMLDivElement;
+  private readonly onboardingStepsEl: HTMLDivElement;
+  private readonly onboardingStepRows: OnboardingStepRowRefs[] = [];
+  private readonly onboardingFootEl: HTMLDivElement;
+  private readonly onboardingCtaBtn: HTMLButtonElement;
+  private readonly onboardingState: OnboardingGuideState = createOnboardingGuideState();
+  private currentOnboardingCta: OnboardingCtaAction | null = null;
+  private lastOnboardingKey = '';
+  private lastObservedWave = 1;
 
   private readonly modalBackdropEl: HTMLDivElement;
   private readonly modalTitleEl: HTMLDivElement;
@@ -1590,6 +1799,101 @@ export class M0Hud {
     modal.append(this.modalTitleEl, this.modalSubEl, grid, this.modalSeedEl, restartBtn);
     this.modalBackdropEl.append(modal);
 
+    // --- Bottom-left unobtrusive Wave 1-3 onboarding card ---
+    this.onboardingEl = document.createElement('aside');
+    this.onboardingEl.className = 'bl-hud-panel bl-hud-onboarding';
+    this.onboardingEl.dataset.testid = 'onboarding-card';
+    this.onboardingEl.setAttribute('aria-label', '新兵前三波指引');
+    this.swallowPointerDown(this.onboardingEl);
+
+    const obHead = document.createElement('div');
+    obHead.className = 'bl-hud-onboarding-head';
+
+    const obBadgeWrap = document.createElement('div');
+    obBadgeWrap.className = 'bl-hud-onboarding-badge-wrap';
+    this.onboardingBadgeEl = document.createElement('span');
+    this.onboardingBadgeEl.className = 'bl-hud-onboarding-badge';
+    this.onboardingProgEl = document.createElement('span');
+    this.onboardingProgEl.className = 'bl-hud-onboarding-prog';
+    obBadgeWrap.append(this.onboardingBadgeEl, this.onboardingProgEl);
+
+    const obCtrls = document.createElement('div');
+    obCtrls.className = 'bl-hud-onboarding-ctrls';
+    this.onboardingCollapseBtn = document.createElement('button');
+    this.onboardingCollapseBtn.type = 'button';
+    this.onboardingCollapseBtn.className = 'bl-hud-onboarding-ctrl';
+    this.onboardingCollapseBtn.dataset.testid = 'onboarding-collapse';
+    this.onboardingCollapseBtn.textContent = '收起';
+    this.bindListener(this.onboardingCollapseBtn, 'click', () => {
+      this.onboardingCollapseBtn.blur();
+      const nextCollapsed = !this.onboardingState.collapsed;
+      setOnboardingCollapsed(this.onboardingState, nextCollapsed);
+      this.onboardingEl.classList.toggle('is-collapsed', nextCollapsed);
+      this.onboardingCollapseBtn.textContent = nextCollapsed ? '展开' : '收起';
+      this.lastOnboardingKey = '';
+    });
+
+    const obDismissBtn = document.createElement('button');
+    obDismissBtn.type = 'button';
+    obDismissBtn.className = 'bl-hud-onboarding-ctrl';
+    obDismissBtn.dataset.testid = 'onboarding-dismiss';
+    obDismissBtn.title = '跳过本局新兵指引';
+    obDismissBtn.textContent = '跳过';
+    this.bindListener(obDismissBtn, 'click', () => {
+      obDismissBtn.blur();
+      dismissOnboardingGuide(this.onboardingState);
+      this.lastOnboardingKey = '';
+      this.onboardingEl.classList.remove('is-visible');
+    });
+    obCtrls.append(this.onboardingCollapseBtn, obDismissBtn);
+    obHead.append(obBadgeWrap, obCtrls);
+
+    const obBody = document.createElement('div');
+    obBody.className = 'bl-hud-onboarding-body';
+    this.onboardingTitleEl = document.createElement('div');
+    this.onboardingTitleEl.className = 'bl-hud-onboarding-title';
+    this.onboardingTipEl = document.createElement('div');
+    this.onboardingTipEl.className = 'bl-hud-onboarding-tip';
+
+    this.onboardingStepsEl = document.createElement('div');
+    this.onboardingStepsEl.className = 'bl-hud-onboarding-steps';
+    for (let i = 0; i < 3; i++) {
+      const row = document.createElement('div');
+      row.className = 'bl-hud-onboarding-step';
+      const check = document.createElement('span');
+      check.className = 'bl-hud-onboarding-check';
+      const text = document.createElement('span');
+      text.className = 'bl-hud-onboarding-step-text';
+      const keyEl = document.createElement('span');
+      keyEl.className = 'bl-hud-onboarding-key';
+      row.append(check, text, keyEl);
+      this.onboardingStepsEl.append(row);
+      this.onboardingStepRows.push({ row, check, text, keyEl });
+    }
+
+    this.onboardingFootEl = document.createElement('div');
+    this.onboardingFootEl.className = 'bl-hud-onboarding-foot';
+    this.onboardingCtaBtn = document.createElement('button');
+    this.onboardingCtaBtn.type = 'button';
+    this.onboardingCtaBtn.className = 'bl-hud-btn is-primary';
+    this.onboardingCtaBtn.dataset.testid = 'onboarding-cta';
+    this.bindListener(this.onboardingCtaBtn, 'click', () => {
+      this.onboardingCtaBtn.blur();
+      if (this.currentOnboardingCta === 'open_camp') {
+        this.callbacks.onToggleCamp?.();
+      } else if (this.currentOnboardingCta === 'start_wave') {
+        this.callbacks.onStartWaveEarly();
+      }
+    });
+    this.onboardingFootEl.append(this.onboardingCtaBtn);
+    obBody.append(
+      this.onboardingTitleEl,
+      this.onboardingTipEl,
+      this.onboardingStepsEl,
+      this.onboardingFootEl,
+    );
+    this.onboardingEl.append(obHead, obBody);
+
     this.root.append(
       minimapWrap,
       this.breachStripEl,
@@ -1597,6 +1901,7 @@ export class M0Hud {
       this.edgeAlerts.left.button,
       this.edgeAlerts.mid.button,
       this.edgeAlerts.right.button,
+      this.onboardingEl,
       heroPanel,
       skillsWrap,
       this.bannerEl,
@@ -1675,8 +1980,20 @@ export class M0Hud {
     }
     this.breachStripEl.classList.remove('is-visible');
     this.root.classList.remove('has-breach-strip');
+    resetOnboardingGuideState(this.onboardingState);
+    this.currentOnboardingCta = null;
+    this.lastOnboardingKey = '';
+    this.lastObservedWave = 1;
+    this.onboardingEl.classList.remove('is-visible', 'is-collapsed', 'is-complete');
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
+  }
+
+  notifyOnboardingAction(action: OnboardingActionKind): void {
+    if (this.destroyed) {
+      return;
+    }
+    recordOnboardingAction(this.onboardingState, action, this.lastObservedWave);
   }
 
   setMuted(muted: boolean): void {
@@ -1692,6 +2009,9 @@ export class M0Hud {
     }
     this.campOpen = open;
     this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
+    if (open) {
+      recordOnboardingAction(this.onboardingState, 'opened_camp', this.lastObservedWave);
+    }
   }
 
   update(
@@ -1756,6 +2076,7 @@ export class M0Hud {
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
+    this.updateOnboardingCard(view, events, playerHero);
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
 
@@ -2497,6 +2818,75 @@ export class M0Hud {
     this.modalLastHitsEl.textContent = `${view.economy.lastHits}`;
     this.modalGoldEl.textContent = `${Math.floor(view.economy.totalEarned)}g`;
     this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
+  }
+
+  private updateOnboardingCard(
+    view: SimWorldView,
+    events: readonly SimEvent[],
+    playerHero: UnitState | null,
+  ): void {
+    this.lastObservedWave = view.wave;
+    updateOnboardingFromWorld(this.onboardingState, view, events, playerHero);
+    const vm = evaluateOnboardingCard(
+      this.onboardingState,
+      view,
+      Boolean(this.callbacks.onToggleCamp),
+    );
+
+    let stepKey = '';
+    for (let i = 0; i < vm.steps.length; i++) {
+      const s = vm.steps[i];
+      stepKey += `|${s.id}:${s.completed ? '1' : '0'}:${s.text}`;
+    }
+    const nextKey = `${vm.visible ? '1' : '0'}|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.tacticalTip}|${vm.progressText}|${vm.ctaLabel ?? ''}${stepKey}`;
+    if (nextKey === this.lastOnboardingKey) {
+      return;
+    }
+    this.lastOnboardingKey = nextKey;
+
+    this.onboardingEl.classList.toggle('is-visible', vm.visible);
+    if (!vm.visible) {
+      this.currentOnboardingCta = null;
+      return;
+    }
+
+    this.onboardingEl.dataset.stageWave = String(vm.stageWave);
+    this.onboardingEl.classList.toggle('is-collapsed', vm.collapsed);
+    this.onboardingEl.classList.toggle('is-complete', vm.completedAll);
+    this.onboardingBadgeEl.textContent = vm.badge;
+    this.onboardingProgEl.textContent = vm.progressText;
+    this.onboardingCollapseBtn.textContent = vm.collapsed ? '展开' : '收起';
+    this.onboardingCollapseBtn.classList.toggle('is-hidden', vm.completedAll);
+    this.onboardingTitleEl.textContent = vm.title;
+    this.onboardingTipEl.textContent = vm.tacticalTip;
+
+    this.onboardingStepsEl.classList.toggle('is-hidden', vm.steps.length === 0);
+    for (let i = 0; i < this.onboardingStepRows.length; i++) {
+      const rowRef = this.onboardingStepRows[i];
+      const step = vm.steps[i];
+      if (!step) {
+        rowRef.row.classList.add('is-hidden');
+        continue;
+      }
+      rowRef.row.classList.remove('is-hidden');
+      rowRef.row.classList.toggle('is-done', step.completed);
+      rowRef.row.dataset.testid = `onboarding-step-${step.id}`;
+      rowRef.check.textContent = step.completed ? '✓' : `${i + 1}`;
+      rowRef.text.textContent = step.text;
+      if (step.keyHint) {
+        rowRef.keyEl.textContent = step.keyHint;
+        rowRef.keyEl.classList.remove('is-hidden');
+      } else {
+        rowRef.keyEl.classList.add('is-hidden');
+      }
+    }
+
+    this.currentOnboardingCta = vm.ctaAction;
+    const hasCta = Boolean(vm.ctaLabel && vm.ctaAction);
+    this.onboardingFootEl.classList.toggle('is-visible', hasCta);
+    if (hasCta && vm.ctaLabel) {
+      this.onboardingCtaBtn.textContent = vm.ctaLabel;
+    }
   }
 
   private drawMinimap(
