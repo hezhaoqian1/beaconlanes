@@ -1,4 +1,11 @@
-import type { LaneId, SimEvent, SimWorldView, UnitState, Vec2 } from '../sim/contracts.ts';
+import type {
+  LaneId,
+  SimEvent,
+  SimWorldView,
+  TowerTier,
+  UnitState,
+  Vec2,
+} from '../sim/contracts.ts';
 import { SIM_TICK_RATE } from '../sim/contracts.ts';
 
 export type LaneUrgency = 'safe' | 'pressure' | 'critical';
@@ -10,6 +17,13 @@ export interface LaneAlertStatus {
   readonly enemyCount: number;
   readonly allyCount: number;
   readonly livingTowers: number;
+  readonly missingTowers: number;
+  readonly rebuildingTowers: number;
+  readonly minRebuildWavesLeft: number;
+  readonly breachedTier: TowerTier | null;
+  readonly breachTowerPos: Vec2 | null;
+  readonly isLeaking: boolean;
+  readonly leakingEnemyCount: number;
   readonly focusPos: Vec2;
 }
 
@@ -22,19 +36,76 @@ export interface ViewportRect {
 
 export interface LaneAlertTracker {
   readonly laneTowerHitTick: Map<LaneId, number>;
+  readonly laneLastHitTowerId: Map<LaneId, number>;
+  readonly laneTowerDestroyedTick: Map<LaneId, number>;
   readonly towerLaneById: Map<number, LaneId>;
   indexedSeed: number | null;
   beaconHitTick: number;
+}
+
+interface LaneAccumulator {
+  enemyCount: number;
+  allyCount: number;
+  deepestEnemyY: number;
+  deepestEnemyPos: Vec2 | null;
+  enemyYs: number[];
+  livingTowers: number;
+  missingTowers: number;
+  rebuildingTowers: number;
+  minRebuildWavesLeft: number;
+  shallowestBreachY: number;
+  deepestBreachRank: number;
+  breachedTier: TowerTier | null;
+  breachTowerPos: Vec2 | null;
+  damagedLowTower: UnitState | null;
+  frontTower: UnitState | null;
+  lastHitLivingTower: UnitState | null;
 }
 
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
 const HIT_ALERT_WINDOW_TICKS = 3 * SIM_TICK_RATE; // 3s after tower/beacon takes damage
 const INNER_DANGER_Y = 1240;
 const MIDFIELD_PRESSURE_Y = 700;
+const BREACH_LEAK_MARGIN = 80;
+
+const TIER_DEPTH_RANK: Readonly<Record<TowerTier, number>> = {
+  outer: 1,
+  wall: 2,
+  inner: 3,
+};
+
+const TIER_NAMES: Readonly<Record<TowerTier, string>> = {
+  outer: '前哨塔',
+  wall: '城墙塔',
+  inner: '内城塔',
+};
+
+function createLaneAccumulator(): LaneAccumulator {
+  return {
+    enemyCount: 0,
+    allyCount: 0,
+    deepestEnemyY: -Infinity,
+    deepestEnemyPos: null,
+    enemyYs: [],
+    livingTowers: 0,
+    missingTowers: 0,
+    rebuildingTowers: 0,
+    minRebuildWavesLeft: 0,
+    shallowestBreachY: Infinity,
+    deepestBreachRank: 0,
+    breachedTier: null,
+    breachTowerPos: null,
+    damagedLowTower: null,
+    frontTower: null,
+    lastHitLivingTower: null,
+  };
+}
 
 export function createLaneAlertTracker(): LaneAlertTracker {
   return {
     laneTowerHitTick: new Map<LaneId, number>(),
+    laneLastHitTowerId: new Map<LaneId, number>(),
+    laneTowerDestroyedTick: new Map<LaneId, number>(),
     towerLaneById: new Map<number, LaneId>(),
     indexedSeed: null,
     beaconHitTick: -99999,
@@ -43,6 +114,8 @@ export function createLaneAlertTracker(): LaneAlertTracker {
 
 export function resetLaneAlertTracker(tracker: LaneAlertTracker): void {
   tracker.laneTowerHitTick.clear();
+  tracker.laneLastHitTowerId.clear();
+  tracker.laneTowerDestroyedTick.clear();
   tracker.towerLaneById.clear();
   tracker.indexedSeed = null;
   tracker.beaconHitTick = -99999;
@@ -61,7 +134,10 @@ export function recordLaneAlertEvents(
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (ev.type === 'tower_destroyed') {
-      tracker.laneTowerHitTick.set(ev.lane, ev.tick);
+      tracker.laneTowerDestroyedTick.set(ev.lane, ev.tick);
+      if (tracker.laneLastHitTowerId.get(ev.lane) === ev.towerId) {
+        tracker.laneLastHitTowerId.delete(ev.lane);
+      }
       continue;
     }
     if (ev.type !== 'damage' || (ev.amount <= 0 && ev.blocked <= 0)) {
@@ -71,7 +147,10 @@ export function recordLaneAlertEvents(
       tracker.beaconHitTick = ev.tick;
       continue;
     }
-    if (!towersIndexedThisCall && (tracker.indexedSeed !== view.seed || tracker.towerLaneById.size === 0)) {
+    if (
+      !towersIndexedThisCall &&
+      (tracker.indexedSeed !== view.seed || tracker.towerLaneById.size === 0)
+    ) {
       tracker.towerLaneById.clear();
       for (let u = 0; u < view.units.length; u++) {
         const unit = view.units[u];
@@ -85,6 +164,7 @@ export function recordLaneAlertEvents(
     const towerLane = tracker.towerLaneById.get(ev.targetId);
     if (towerLane !== undefined) {
       tracker.laneTowerHitTick.set(towerLane, ev.tick);
+      tracker.laneLastHitTowerId.set(towerLane, ev.targetId);
     }
   }
 }
@@ -93,108 +173,218 @@ export function evaluateLaneAlerts(
   view: SimWorldView,
   tracker: LaneAlertTracker,
 ): Record<LaneId, LaneAlertStatus> {
-  const playerHero = view.units.find((u) => u.id === view.playerHeroId) ?? null;
-  const beacon = view.units.find((u) => u.id === view.beaconId) ?? null;
-  const beaconUnderAttack = view.tick - tracker.beaconHitTick <= HIT_ALERT_WINDOW_TICKS;
+  let playerHero: UnitState | null = null;
+  let beacon: UnitState | null = null;
 
+  const accByLane: Record<LaneId, LaneAccumulator> = {
+    left: createLaneAccumulator(),
+    mid: createLaneAccumulator(),
+    right: createLaneAccumulator(),
+  };
+
+  // Single pass over view.units to collect hero, beacon, towers (alive + ruined), and minions
+  for (let u = 0; u < view.units.length; u++) {
+    const unit = view.units[u];
+    if (unit.id === view.playerHeroId) {
+      playerHero = unit;
+    } else if (unit.id === view.beaconId) {
+      beacon = unit;
+    }
+
+    const lane = unit.lane;
+    if (lane === null) {
+      continue;
+    }
+    const acc = accByLane[lane];
+    if (!acc) {
+      continue;
+    }
+
+    if (unit.kind === 'tower') {
+      if (unit.alive) {
+        acc.livingTowers += 1;
+        if (tracker.laneLastHitTowerId.get(lane) === unit.id) {
+          acc.lastHitLivingTower = unit;
+        }
+        if (!acc.frontTower || unit.pos.y < acc.frontTower.pos.y) {
+          acc.frontTower = unit;
+        }
+        if (unit.maxHp > 0 && unit.hp / unit.maxHp <= 0.5) {
+          if (
+            !acc.damagedLowTower ||
+            unit.hp / unit.maxHp < acc.damagedLowTower.hp / acc.damagedLowTower.maxHp
+          ) {
+            acc.damagedLowTower = unit;
+          }
+        }
+      } else {
+        acc.missingTowers += 1;
+        const wavesLeft = unit.towerRebuildWavesLeft ?? 0;
+        if (wavesLeft > 0) {
+          acc.rebuildingTowers += 1;
+          if (acc.minRebuildWavesLeft === 0 || wavesLeft < acc.minRebuildWavesLeft) {
+            acc.minRebuildWavesLeft = wavesLeft;
+          }
+        }
+        if (unit.pos.y < acc.shallowestBreachY) {
+          acc.shallowestBreachY = unit.pos.y;
+        }
+        const tier: TowerTier = unit.towerTier ?? 'outer';
+        const rank = TIER_DEPTH_RANK[tier];
+        if (rank >= acc.deepestBreachRank) {
+          acc.deepestBreachRank = rank;
+          acc.breachedTier = tier;
+          acc.breachTowerPos = unit.pos;
+        }
+      }
+      continue;
+    }
+
+    if (!unit.alive) {
+      continue;
+    }
+
+    if (unit.team === 'enemy') {
+      acc.enemyCount += 1;
+      acc.enemyYs.push(unit.pos.y);
+      if (unit.pos.y > acc.deepestEnemyY) {
+        acc.deepestEnemyY = unit.pos.y;
+        acc.deepestEnemyPos = unit.pos;
+      }
+    } else if (unit.team === 'ally' && unit.kind === 'minion') {
+      acc.allyCount += 1;
+    }
+  }
+
+  const beaconUnderAttack = view.tick - tracker.beaconHitTick <= HIT_ALERT_WINDOW_TICKS;
   const result = {} as Record<LaneId, LaneAlertStatus>;
 
   for (let i = 0; i < ALL_LANES.length; i++) {
     const lane = ALL_LANES[i];
+    const acc = accByLane[lane];
+    const isActiveLane = view.activeLanes.includes(lane);
     const waypoints = view.laneWaypoints[lane];
     const defaultPos =
       waypoints && waypoints.length > 0
         ? waypoints[Math.floor(waypoints.length / 2)]
         : { x: view.mapWidth * 0.5, y: view.mapHeight * 0.5 };
 
-    let enemyCount = 0;
-    let allyCount = 0;
-    let deepestEnemyY = -Infinity;
-    let deepestEnemyPos: Vec2 | null = null;
-    let livingTowers = 0;
-    let damagedLowTower: UnitState | null = null;
-    let frontTower: UnitState | null = null;
-
-    for (let u = 0; u < view.units.length; u++) {
-      const unit = view.units[u];
-      if (!unit.alive) {
-        continue;
-      }
-      if (unit.kind === 'tower' && unit.lane === lane) {
-        livingTowers += 1;
-        if (!frontTower || unit.pos.y < frontTower.pos.y) {
-          frontTower = unit;
-        }
-        if (unit.maxHp > 0 && unit.hp / unit.maxHp <= 0.5) {
-          if (!damagedLowTower || unit.hp / unit.maxHp < damagedLowTower.hp / damagedLowTower.maxHp) {
-            damagedLowTower = unit;
+    // Count enemies actively leaking past a destroyed tower gap
+    let leakingEnemyCount = 0;
+    if (isActiveLane && acc.missingTowers > 0 && acc.enemyCount > 0) {
+      if (acc.livingTowers === 0) {
+        leakingEnemyCount = acc.enemyCount;
+      } else {
+        const leakThresholdY = acc.shallowestBreachY - BREACH_LEAK_MARGIN;
+        for (let k = 0; k < acc.enemyYs.length; k++) {
+          if (acc.enemyYs[k] >= leakThresholdY) {
+            leakingEnemyCount += 1;
           }
         }
-        continue;
-      }
-      if (unit.lane !== lane) {
-        continue;
-      }
-      if (unit.team === 'enemy') {
-        enemyCount += 1;
-        if (unit.pos.y > deepestEnemyY) {
-          deepestEnemyY = unit.pos.y;
-          deepestEnemyPos = unit.pos;
-        }
-      } else if (unit.team === 'ally' && unit.kind === 'minion') {
-        allyCount += 1;
       }
     }
+    const isLeaking = leakingEnemyCount > 0;
 
     const lastTowerHit = tracker.laneTowerHitTick.get(lane) ?? -99999;
-    const towerUnderAttack = view.tick - lastTowerHit <= HIT_ALERT_WINDOW_TICKS;
+    const towerUnderAttack =
+      acc.lastHitLivingTower !== null && view.tick - lastTowerHit <= HIT_ALERT_WINDOW_TICKS;
+    const lastTowerDestroyed = tracker.laneTowerDestroyedTick.get(lane) ?? -99999;
+    const towerJustFell =
+      isActiveLane &&
+      acc.missingTowers > 0 &&
+      view.tick - lastTowerDestroyed <= HIT_ALERT_WINDOW_TICKS;
     const playerNearLane =
       playerHero !== null &&
       playerHero.alive &&
-      deepestEnemyPos !== null &&
-      Math.hypot(playerHero.pos.x - deepestEnemyPos.x, playerHero.pos.y - deepestEnemyPos.y) <= 360;
+      acc.deepestEnemyPos !== null &&
+      Math.hypot(
+        playerHero.pos.x - acc.deepestEnemyPos.x,
+        playerHero.pos.y - acc.deepestEnemyPos.y,
+      ) <= 360;
 
     let urgency: LaneUrgency = 'safe';
     let reason = '稳固';
-    let focusPos: Vec2 = deepestEnemyPos ?? frontTower?.pos ?? defaultPos;
+    let focusPos: Vec2 =
+      acc.deepestEnemyPos ?? acc.breachTowerPos ?? acc.frontTower?.pos ?? defaultPos;
 
-    if (beaconUnderAttack && beacon && (lane === 'mid' || deepestEnemyY >= INNER_DANGER_Y)) {
+    if (beaconUnderAttack && beacon && (lane === 'mid' || acc.deepestEnemyY >= INNER_DANGER_Y)) {
       urgency = 'critical';
       reason = '烽火台受袭';
       focusPos = beacon.pos;
-    } else if (towerUnderAttack && enemyCount > 0) {
+    } else if (isLeaking) {
       urgency = 'critical';
-      reason = frontTower ? `${frontTower.name}受袭` : '防御塔受袭';
-      focusPos = frontTower?.pos ?? deepestEnemyPos ?? defaultPos;
-    } else if (deepestEnemyY >= INNER_DANGER_Y && enemyCount > 0) {
+      if (acc.livingTowers === 0) {
+        reason = '防线全破·正在漏兵!';
+      } else if (acc.breachedTier === 'inner') {
+        reason = '内城缺口·正在漏兵!';
+      } else if (acc.breachedTier === 'wall') {
+        reason = '城墙缺口·正在漏兵!';
+      } else {
+        reason = '前哨缺口·正在漏兵!';
+      }
+      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? defaultPos;
+    } else if (towerJustFell) {
+      urgency = 'critical';
+      reason = `${TIER_NAMES[acc.breachedTier ?? 'outer']}刚失守·快补防!`;
+      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? defaultPos;
+    } else if (towerUnderAttack && acc.lastHitLivingTower !== null && acc.enemyCount > 0) {
+      urgency = 'critical';
+      reason = `${acc.lastHitLivingTower.name}受袭`;
+      focusPos = acc.lastHitLivingTower.pos;
+    } else if (acc.deepestEnemyY >= INNER_DANGER_Y && acc.enemyCount > 0) {
       urgency = 'critical';
       reason = '敌军逼近内城';
-      focusPos = deepestEnemyPos ?? defaultPos;
-    } else if (damagedLowTower !== null && enemyCount >= 2 && deepestEnemyY >= damagedLowTower.pos.y - 320) {
+      focusPos = acc.deepestEnemyPos ?? defaultPos;
+    } else if (
+      acc.damagedLowTower !== null &&
+      acc.enemyCount >= 2 &&
+      acc.deepestEnemyY >= acc.damagedLowTower.pos.y - 320
+    ) {
       urgency = 'critical';
-      reason = `${damagedLowTower.name}危急`;
-      focusPos = damagedLowTower.pos;
-    } else if (livingTowers === 0 && enemyCount > 0 && view.activeLanes.includes(lane)) {
+      reason = `${acc.damagedLowTower.name}危急`;
+      focusPos = acc.damagedLowTower.pos;
+    } else if (acc.livingTowers === 0 && acc.enemyCount > 0 && isActiveLane) {
       urgency = 'critical';
       reason = '防线失守';
-      focusPos = deepestEnemyPos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? defaultPos;
+    } else if (isActiveLane && acc.missingTowers > 0) {
+      urgency = 'pressure';
+      if (acc.rebuildingTowers === acc.missingTowers) {
+        reason = '缺口施工中·注意协防';
+      } else if (acc.breachedTier === 'inner') {
+        reason = '内城塔失守·防线缺口';
+      } else if (acc.breachedTier === 'wall') {
+        reason = '城墙塔失守·防线缺口';
+      } else {
+        reason = '前哨塔失守·防线缺口';
+      }
+      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? defaultPos;
     } else if (
-      enemyCount > 0 &&
-      ((enemyCount - allyCount >= 2 && deepestEnemyY >= MIDFIELD_PRESSURE_Y) ||
-        (enemyCount >= 5 && !playerNearLane && deepestEnemyY >= 420))
+      acc.enemyCount > 0 &&
+      ((acc.enemyCount - acc.allyCount >= 2 && acc.deepestEnemyY >= MIDFIELD_PRESSURE_Y) ||
+        (acc.enemyCount >= 5 && !playerNearLane && acc.deepestEnemyY >= 420))
     ) {
       urgency = 'pressure';
       reason = '兵线承压';
-      focusPos = deepestEnemyPos ?? frontTower?.pos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? acc.frontTower?.pos ?? defaultPos;
     }
 
     result[lane] = {
       lane,
       urgency,
       reason,
-      enemyCount,
-      allyCount,
-      livingTowers,
+      enemyCount: acc.enemyCount,
+      allyCount: acc.allyCount,
+      livingTowers: acc.livingTowers,
+      missingTowers: acc.missingTowers,
+      rebuildingTowers: acc.rebuildingTowers,
+      minRebuildWavesLeft: acc.minRebuildWavesLeft,
+      breachedTier: acc.breachedTier,
+      breachTowerPos: acc.breachTowerPos
+        ? { x: acc.breachTowerPos.x, y: acc.breachTowerPos.y }
+        : null,
+      isLeaking,
+      leakingEnemyCount,
       focusPos: { x: focusPos.x, y: focusPos.y },
     };
   }
@@ -202,7 +392,11 @@ export function evaluateLaneAlerts(
   return result;
 }
 
-export function isPointOutsideViewport(pos: Vec2, viewport: ViewportRect | null, margin = 36): boolean {
+export function isPointOutsideViewport(
+  pos: Vec2,
+  viewport: ViewportRect | null,
+  margin = 36,
+): boolean {
   if (!viewport || viewport.width <= 0 || viewport.height <= 0) {
     return false;
   }
