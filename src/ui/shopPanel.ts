@@ -1,0 +1,1612 @@
+import { HERO_MAP } from '../data/heroes';
+import {
+  FINISHED_ITEMS,
+  ITEM_LIST,
+  getItemDefinition,
+  getUpgradesFromItem,
+  type ItemId,
+} from '../data/items';
+import {
+  MAX_INVENTORY_SLOTS,
+  type EconomyState,
+  type HeroDefinition,
+  type HeroId,
+  type ItemCategory,
+  type ItemDefinition,
+  type ItemStats,
+  type ItemTier,
+} from '../data/types';
+import {
+  INTEREST_PER_STEP,
+  INTEREST_STEP_GOLD,
+  MAX_INTEREST,
+  calculatePrepInterest,
+} from '../sim/items/economy';
+import {
+  SELL_REFUND_PERCENT,
+  getCraftingTreeView,
+  getItemSellValue,
+  quoteItemPurchase,
+  type PurchaseFailureReason,
+} from '../sim/items/shop';
+import './shopPanel.css';
+
+export type ShopFilter =
+  | 'all'
+  | 'recommended'
+  | 'basic'
+  | 'attack'
+  | 'magic'
+  | 'defense'
+  | 'utility';
+
+export interface ShopFilterMeta {
+  readonly id: ShopFilter;
+  readonly label: string;
+}
+
+export const SHOP_FILTERS: readonly ShopFilterMeta[] = Object.freeze([
+  { id: 'all', label: '全部' },
+  { id: 'recommended', label: '推荐' },
+  { id: 'basic', label: '基础件' },
+  { id: 'attack', label: '攻击' },
+  { id: 'magic', label: '法术' },
+  { id: 'defense', label: '防御' },
+  { id: 'utility', label: '功能·机动' },
+]);
+
+const VALID_SHOP_FILTER_SET: ReadonlySet<string> = new Set<ShopFilter>(
+  SHOP_FILTERS.map((entry) => entry.id),
+);
+
+const CATEGORY_LABELS: Readonly<Record<ItemCategory, string>> = Object.freeze({
+  attack: '攻击',
+  magic: '法术',
+  defense: '防御',
+  mobility: '机动',
+  utility: '功能',
+});
+
+const SAFE_HEX_COLOR_RE =
+  /^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
+const DEFAULT_ACCENT_COLOR = '#d8a24a';
+
+export interface ShopPanelInput {
+  readonly heroId?: HeroId | (string & {}) | null;
+  readonly gold: number;
+  readonly inventory: readonly (ItemId | (string & {}))[];
+  readonly selectedItemId?: ItemId | (string & {}) | null;
+  readonly filter?: ShopFilter;
+  readonly shopAccessible?: boolean;
+}
+
+export interface ShopInterestViewModel {
+  readonly currentGold: number;
+  readonly nextWaveInterest: number;
+  readonly maxInterest: number;
+  readonly stepGold: number;
+  readonly interestPerStep: number;
+  readonly isCapped: boolean;
+  readonly nextThresholdGold: number | null;
+  readonly goldToNextStep: number;
+  readonly nextTierInterest: number;
+  readonly filledPips: number;
+  readonly totalPips: number;
+  readonly progressToNextStepPct: number;
+  readonly hintText: string;
+}
+
+export interface ShopCatalogItemViewModel {
+  readonly item: ItemDefinition;
+  readonly itemId: ItemId;
+  readonly isBasic: boolean;
+  readonly isFinished: boolean;
+  readonly isRecommended: boolean;
+  readonly isSelected: boolean;
+  readonly ownedCount: number;
+  readonly fullCost: number;
+  readonly netCost: number;
+  readonly savedGold: number;
+  readonly consumedComponents: readonly ItemId[];
+  readonly missingComponents: readonly ItemId[];
+  readonly ownedComponentCount: number;
+  readonly totalComponentCount: number;
+  readonly canAfford: boolean;
+  readonly canBuy: boolean;
+  readonly cannotBuyReason?: PurchaseFailureReason;
+  readonly goldShortfall: number;
+  readonly resultingSlotCount: number;
+}
+
+export interface RecipeNodeViewModel {
+  readonly slotPosition: 0 | 1;
+  readonly item: ItemDefinition;
+  readonly itemId: ItemId;
+  readonly owned: boolean;
+  readonly matchedSlotIndex: number | null;
+  readonly cost: number;
+  readonly canAfford: boolean;
+  readonly canQuickBuy: boolean;
+  readonly quickBuyReason?: PurchaseFailureReason;
+  readonly goldShortfall: number;
+}
+
+export interface RecipeTreeViewModel {
+  readonly target: ItemDefinition;
+  readonly targetId: ItemId;
+  readonly components: readonly RecipeNodeViewModel[];
+  readonly ownedComponentCount: number;
+  readonly totalComponentCount: number;
+  readonly consumedComponents: readonly ItemId[];
+  readonly missingComponents: readonly ItemId[];
+  readonly combineCost: number;
+  readonly fullCost: number;
+  readonly netCost: number;
+  readonly savedGold: number;
+  readonly canAfford: boolean;
+  readonly canBuy: boolean;
+  readonly cannotBuyReason?: PurchaseFailureReason;
+  readonly goldShortfall: number;
+  readonly resultingSlotCount: number;
+}
+
+export interface BasicUpgradeOptionViewModel {
+  readonly item: ItemDefinition;
+  readonly itemId: ItemId;
+  readonly isRecommended: boolean;
+  readonly selfOwned: boolean;
+  readonly partnerItem: ItemDefinition;
+  readonly partnerId: ItemId;
+  readonly partnerOwned: boolean;
+  readonly combineCost: number;
+  readonly fullCost: number;
+  readonly netCost: number;
+  readonly savedGold: number;
+  readonly canAfford: boolean;
+  readonly canBuy: boolean;
+  readonly cannotBuyReason?: PurchaseFailureReason;
+}
+
+export interface SelectedItemDetailViewModel {
+  readonly item: ItemDefinition;
+  readonly itemId: ItemId;
+  readonly isBasic: boolean;
+  readonly isFinished: boolean;
+  readonly isRecommended: boolean;
+  readonly ownedCount: number;
+  readonly fullCost: number;
+  readonly netCost: number;
+  readonly savedGold: number;
+  readonly canAfford: boolean;
+  readonly canBuy: boolean;
+  readonly cannotBuyReason?: PurchaseFailureReason;
+  readonly goldShortfall: number;
+  readonly statLabels: readonly string[];
+  readonly recipeTree: RecipeTreeViewModel | null;
+  readonly buildsInto: readonly BasicUpgradeOptionViewModel[];
+}
+
+export interface InventorySlotViewModel {
+  readonly slotIndex: number;
+  readonly item: ItemDefinition | null;
+  readonly itemId: ItemId | null;
+  readonly sellValue: number;
+  readonly sellRefundPercent: number;
+  readonly isSelected: boolean;
+  readonly isConsumedBySelected: boolean;
+}
+
+export interface ShopPanelViewModel {
+  readonly heroId: HeroId | null;
+  readonly heroName: string | null;
+  readonly heroTitle: string | null;
+  readonly heroColor: string | null;
+  readonly gold: number;
+  readonly shopAccessible: boolean;
+  readonly filter: ShopFilter;
+  readonly inventory: readonly ItemId[];
+  readonly usedSlots: number;
+  readonly maxSlots: number;
+  readonly interest: ShopInterestViewModel;
+  readonly recommendedItemIds: readonly ItemId[];
+  readonly allItems: readonly ShopCatalogItemViewModel[];
+  readonly filteredItems: readonly ShopCatalogItemViewModel[];
+  readonly selectedItemId: ItemId;
+  readonly selectedDetail: SelectedItemDetailViewModel;
+  readonly recipeTree: RecipeTreeViewModel | null;
+  readonly buildsInto: readonly BasicUpgradeOptionViewModel[];
+  readonly inventorySlots: readonly InventorySlotViewModel[];
+}
+
+export interface ShopPanelActions {
+  readonly onBuyItem: (itemId: ItemId) => void;
+  readonly onSellItem: (slotIndex: number) => void;
+  readonly onSelectItem?: (itemId: ItemId) => void;
+  readonly onFilterChange?: (filter: ShopFilter) => void;
+  readonly onClose?: () => void;
+}
+
+export interface ShopPanelHandle {
+  update(vm: ShopPanelViewModel): void;
+  selectItem(itemId: ItemId): void;
+  setFilter(filter: ShopFilter): void;
+  destroy(): void;
+}
+
+export function escapeHtml(raw: string): string {
+  return String(raw ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export function sanitizeHexColor(
+  raw: string,
+  fallback: string = DEFAULT_ACCENT_COLOR,
+): string {
+  const safeFallback =
+    typeof fallback === 'string' && SAFE_HEX_COLOR_RE.test(fallback)
+      ? fallback
+      : DEFAULT_ACCENT_COLOR;
+  if (typeof raw !== 'string') {
+    return safeFallback;
+  }
+  return SAFE_HEX_COLOR_RE.test(raw) ? raw : safeFallback;
+}
+
+function sanitizeGold(raw: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  return Math.floor(raw);
+}
+
+function sanitizeFilter(raw: ShopFilter | string | undefined): ShopFilter {
+  if (typeof raw === 'string' && VALID_SHOP_FILTER_SET.has(raw)) {
+    return raw as ShopFilter;
+  }
+  return 'all';
+}
+
+function resolveHeroDefinition(
+  heroId: HeroId | string | null | undefined,
+): HeroDefinition | null {
+  if (typeof heroId !== 'string') {
+    return null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+    return null;
+  }
+  return HERO_MAP[heroId as HeroId];
+}
+
+function sanitizeInventory(
+  rawInventory: readonly (ItemId | string)[] | null | undefined,
+): ItemId[] {
+  if (!Array.isArray(rawInventory)) {
+    return [];
+  }
+  const clean: ItemId[] = [];
+  for (const entry of rawInventory) {
+    if (clean.length >= MAX_INVENTORY_SLOTS) {
+      break;
+    }
+    if (typeof entry === 'string' && getItemDefinition(entry) !== undefined) {
+      clean.push(entry as ItemId);
+    }
+  }
+  return clean;
+}
+
+function formatNumber(val: number): string {
+  if (!Number.isFinite(val)) {
+    return '0';
+  }
+  return Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, '');
+}
+
+function isPositiveFinite(val: number | undefined): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0;
+}
+
+export function formatItemStats(stats: ItemStats): readonly string[] {
+  if (!stats || typeof stats !== 'object') {
+    return [];
+  }
+  const labels: string[] = [];
+  if (isPositiveFinite(stats.attackDamage)) {
+    labels.push(`攻击 +${formatNumber(stats.attackDamage)}`);
+  }
+  if (isPositiveFinite(stats.abilityPower)) {
+    labels.push(`法强 +${formatNumber(stats.abilityPower)}`);
+  }
+  if (isPositiveFinite(stats.attackSpeedPct)) {
+    labels.push(`攻速 +${Math.round(stats.attackSpeedPct * 100)}%`);
+  }
+  if (isPositiveFinite(stats.maxHp)) {
+    labels.push(`生命 +${formatNumber(stats.maxHp)}`);
+  }
+  if (isPositiveFinite(stats.hpRegen)) {
+    labels.push(`生命回复 +${formatNumber(stats.hpRegen)}/秒`);
+  }
+  if (isPositiveFinite(stats.armor)) {
+    labels.push(`护甲 +${formatNumber(stats.armor)}`);
+  }
+  if (isPositiveFinite(stats.magicResist)) {
+    labels.push(`魔抗 +${formatNumber(stats.magicResist)}`);
+  }
+  if (isPositiveFinite(stats.maxMana)) {
+    labels.push(`法力 +${formatNumber(stats.maxMana)}`);
+  }
+  if (isPositiveFinite(stats.manaRegen)) {
+    labels.push(`法力回复 +${formatNumber(stats.manaRegen)}/秒`);
+  }
+  if (isPositiveFinite(stats.cdr)) {
+    labels.push(`冷却缩减 +${Math.round(stats.cdr * 100)}%`);
+  }
+  if (isPositiveFinite(stats.moveSpeed)) {
+    labels.push(`移速 +${formatNumber(stats.moveSpeed)}`);
+  }
+  if (isPositiveFinite(stats.omnivamp)) {
+    labels.push(`全能吸血 +${Math.round(stats.omnivamp * 100)}%`);
+  }
+  if (isPositiveFinite(stats.armorPen)) {
+    labels.push(`护甲穿透 +${formatNumber(stats.armorPen)}`);
+  }
+  if (isPositiveFinite(stats.magicPen)) {
+    labels.push(`法术穿透 +${formatNumber(stats.magicPen)}`);
+  }
+  if (isPositiveFinite(stats.tenacity)) {
+    labels.push(`韧性 +${Math.round(stats.tenacity * 100)}%`);
+  }
+  return labels;
+}
+
+function buildInterestViewModel(gold: number): ShopInterestViewModel {
+  const safeGold = sanitizeGold(gold);
+  const nextWaveInterest = calculatePrepInterest(safeGold);
+  const totalPips = Math.max(1, Math.floor(MAX_INTEREST / INTEREST_PER_STEP));
+  const filledPips = Math.min(
+    totalPips,
+    Math.floor(nextWaveInterest / INTEREST_PER_STEP),
+  );
+  const isCapped = nextWaveInterest >= MAX_INTEREST;
+  const nextThresholdGold = isCapped
+    ? null
+    : (Math.floor(safeGold / INTEREST_STEP_GOLD) + 1) * INTEREST_STEP_GOLD;
+  const goldToNextStep =
+    isCapped || nextThresholdGold === null
+      ? 0
+      : Math.max(0, nextThresholdGold - safeGold);
+  const nextTierInterest = isCapped
+    ? MAX_INTEREST
+    : Math.min(MAX_INTEREST, nextWaveInterest + INTEREST_PER_STEP);
+  const progressToNextStepPct = isCapped
+    ? 100
+    : Math.round(((safeGold % INTEREST_STEP_GOLD) / INTEREST_STEP_GOLD) * 100);
+  const hintText = isCapped
+    ? `已达上限（满 +${MAX_INTEREST}g）`
+    : `距 +${nextTierInterest}g（${nextThresholdGold}g）差 ${goldToNextStep}g`;
+
+  return {
+    currentGold: safeGold,
+    nextWaveInterest,
+    maxInterest: MAX_INTEREST,
+    stepGold: INTEREST_STEP_GOLD,
+    interestPerStep: INTEREST_PER_STEP,
+    isCapped,
+    nextThresholdGold,
+    goldToNextStep,
+    nextTierInterest,
+    filledPips,
+    totalPips,
+    progressToNextStepPct,
+    hintText,
+  };
+}
+
+function matchesShopFilter(
+  item: ItemDefinition,
+  filter: ShopFilter,
+  recommendedSet: ReadonlySet<string>,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'recommended':
+      return recommendedSet.has(item.id);
+    case 'basic':
+      return item.tier === 1;
+    case 'attack':
+      return item.category === 'attack';
+    case 'magic':
+      return item.category === 'magic';
+    case 'defense':
+      return item.category === 'defense';
+    case 'utility':
+      return item.category === 'utility' || item.category === 'mobility';
+  }
+}
+
+function buildRecipeTreeViewModel(
+  economy: EconomyState,
+  target: ItemDefinition,
+  shopAccessible: boolean,
+): RecipeTreeViewModel | null {
+  if (target.tier !== 2) {
+    return null;
+  }
+  const tree = getCraftingTreeView(economy, target.id, { shopAccessible });
+  if (!tree) {
+    return null;
+  }
+
+  const components: RecipeNodeViewModel[] = tree.components.map((comp, idx) => {
+    const slotPosition: 0 | 1 = idx === 0 ? 0 : 1;
+    if (comp.owned) {
+      return {
+        slotPosition,
+        item: comp.item,
+        itemId: comp.item.id as ItemId,
+        owned: true,
+        matchedSlotIndex: comp.matchedSlotIndex,
+        cost: comp.cost,
+        canAfford: true,
+        canQuickBuy: false,
+        goldShortfall: 0,
+      };
+    }
+
+    const compQuote = quoteItemPurchase(economy, comp.item.id, { shopAccessible });
+    return {
+      slotPosition,
+      item: comp.item,
+      itemId: comp.item.id as ItemId,
+      owned: false,
+      matchedSlotIndex: null,
+      cost: comp.cost,
+      canAfford: economy.gold >= compQuote.netCost,
+      canQuickBuy: compQuote.canBuy,
+      ...(compQuote.reason !== undefined
+        ? { quickBuyReason: compQuote.reason }
+        : {}),
+      goldShortfall: Math.max(0, compQuote.netCost - economy.gold),
+    };
+  });
+
+  const consumedComponents: ItemId[] = [];
+  const missingComponents: ItemId[] = [];
+  for (const node of components) {
+    if (node.owned) {
+      consumedComponents.push(node.itemId);
+    } else {
+      missingComponents.push(node.itemId);
+    }
+  }
+
+  const savedGold = Math.max(0, target.cost - tree.netCost);
+  const canAfford = economy.gold >= tree.netCost;
+  const goldShortfall = Math.max(0, tree.netCost - economy.gold);
+
+  return {
+    target,
+    targetId: target.id as ItemId,
+    components,
+    ownedComponentCount: tree.ownedCount,
+    totalComponentCount: tree.totalComponents,
+    consumedComponents,
+    missingComponents,
+    combineCost: tree.combineCost,
+    fullCost: target.cost,
+    netCost: tree.netCost,
+    savedGold,
+    canAfford,
+    canBuy: tree.canBuyNow,
+    ...(tree.reason !== undefined ? { cannotBuyReason: tree.reason } : {}),
+    goldShortfall,
+    resultingSlotCount: tree.resultingSlotCount,
+  };
+}
+
+function buildBasicUpgradesViewModel(
+  economy: EconomyState,
+  basicItem: ItemDefinition,
+  recommendedSet: ReadonlySet<string>,
+  shopAccessible: boolean,
+): readonly BasicUpgradeOptionViewModel[] {
+  if (basicItem.tier !== 1) {
+    return [];
+  }
+
+  const upgrades = getUpgradesFromItem(basicItem.id);
+  const options: BasicUpgradeOptionViewModel[] = [];
+
+  for (const finished of upgrades) {
+    const tree = getCraftingTreeView(economy, finished.id, { shopAccessible });
+    if (!tree || tree.components.length < 2) {
+      continue;
+    }
+
+    const selfIdx = tree.components.findIndex(
+      (comp) => comp.item.id === basicItem.id,
+    );
+    const resolvedSelfIdx = selfIdx >= 0 ? selfIdx : 0;
+    const partnerIdx = resolvedSelfIdx === 0 ? 1 : 0;
+    const selfComp = tree.components[resolvedSelfIdx]!;
+    const partnerComp = tree.components[partnerIdx]!;
+
+    options.push({
+      item: finished,
+      itemId: finished.id as ItemId,
+      isRecommended: recommendedSet.has(finished.id),
+      selfOwned: selfComp.owned,
+      partnerItem: partnerComp.item,
+      partnerId: partnerComp.item.id as ItemId,
+      partnerOwned: partnerComp.owned,
+      combineCost: tree.combineCost,
+      fullCost: finished.cost,
+      netCost: tree.netCost,
+      savedGold: Math.max(0, finished.cost - tree.netCost),
+      canAfford: economy.gold >= tree.netCost,
+      canBuy: tree.canBuyNow,
+      ...(tree.reason !== undefined ? { cannotBuyReason: tree.reason } : {}),
+    });
+  }
+
+  options.sort((a, b) => Number(b.isRecommended) - Number(a.isRecommended));
+  return options;
+}
+
+export function buildShopPanelViewModel(
+  input: ShopPanelInput,
+): ShopPanelViewModel {
+  const heroDef = resolveHeroDefinition(input.heroId);
+  const safeGold = sanitizeGold(input.gold);
+  const cleanInventory = sanitizeInventory(input.inventory);
+  const filter = sanitizeFilter(input.filter);
+  const shopAccessible = input.shopAccessible ?? true;
+
+  const economy: EconomyState = {
+    gold: safeGold,
+    totalEarned: safeGold,
+    totalSpent: 0,
+    lastInterest: 0,
+    inventory: [...cleanInventory],
+  };
+
+  const recommendedItemIds: ItemId[] = heroDef
+    ? heroDef.recommendedItems.filter(
+        (id): id is ItemId => getItemDefinition(id) !== undefined,
+      )
+    : [];
+  const recommendedSet = new Set<string>(recommendedItemIds);
+
+  const ownedCountMap = new Map<string, number>();
+  for (const invId of cleanInventory) {
+    ownedCountMap.set(invId, (ownedCountMap.get(invId) ?? 0) + 1);
+  }
+
+  const interest = buildInterestViewModel(safeGold);
+
+  // 先构建无选中标记的目录项以便决定默认选中件
+  const rawCatalogMap = new Map<ItemId, ShopCatalogItemViewModel>();
+  const allItemsDraft: ShopCatalogItemViewModel[] = ITEM_LIST.map((item) => {
+    const itemId = item.id as ItemId;
+    const consumedComponents: ItemId[] = [];
+    const missingComponents: ItemId[] = [];
+
+    let netCost: number;
+    let canBuy: boolean;
+    let cannotBuyReason: PurchaseFailureReason | undefined;
+    let resultingSlotCount: number;
+    let ownedComponentCount = 0;
+    let totalComponentCount = 0;
+
+    if (item.tier === 2) {
+      const tree = getCraftingTreeView(economy, itemId, { shopAccessible });
+      if (tree) {
+        netCost = tree.netCost;
+        canBuy = tree.canBuyNow;
+        cannotBuyReason = tree.reason;
+        resultingSlotCount = tree.resultingSlotCount;
+        ownedComponentCount = tree.ownedCount;
+        totalComponentCount = tree.totalComponents;
+        for (const comp of tree.components) {
+          if (comp.owned) {
+            consumedComponents.push(comp.item.id as ItemId);
+          } else {
+            missingComponents.push(comp.item.id as ItemId);
+          }
+        }
+      } else {
+        const quote = quoteItemPurchase(economy, itemId, { shopAccessible });
+        netCost = quote.netCost;
+        canBuy = quote.canBuy;
+        cannotBuyReason = quote.reason;
+        resultingSlotCount = quote.resultingSlotCount;
+      }
+    } else {
+      const quote = quoteItemPurchase(economy, itemId, { shopAccessible });
+      netCost = quote.netCost;
+      canBuy = quote.canBuy;
+      cannotBuyReason = quote.reason;
+      resultingSlotCount = quote.resultingSlotCount;
+    }
+
+    const savedGold = Math.max(0, item.cost - netCost);
+    const entry: ShopCatalogItemViewModel = {
+      item,
+      itemId,
+      isBasic: item.tier === 1,
+      isFinished: item.tier === 2,
+      isRecommended: recommendedSet.has(itemId),
+      isSelected: false,
+      ownedCount: ownedCountMap.get(itemId) ?? 0,
+      fullCost: item.cost,
+      netCost,
+      savedGold,
+      consumedComponents,
+      missingComponents,
+      ownedComponentCount,
+      totalComponentCount,
+      canAfford: safeGold >= netCost,
+      canBuy,
+      ...(cannotBuyReason !== undefined ? { cannotBuyReason } : {}),
+      goldShortfall: Math.max(0, netCost - safeGold),
+      resultingSlotCount,
+    };
+    rawCatalogMap.set(itemId, entry);
+    return entry;
+  });
+
+  // 过滤目录（推荐栏严格保持英雄推荐顺序）
+  const filteredDraft: ShopCatalogItemViewModel[] =
+    filter === 'recommended'
+      ? recommendedItemIds
+          .map((id) => rawCatalogMap.get(id))
+          .filter((entry): entry is ShopCatalogItemViewModel => entry !== undefined)
+      : allItemsDraft.filter((entry) =>
+          matchesShopFilter(entry.item, filter, recommendedSet),
+        );
+
+  // 确定当前选中装备（有效入参优先 -> 当前列表中按英雄推荐顺序的首件推荐成品 -> 当前列表首个成品 -> 当前列表首件 -> 兜底首件成品）
+  let selectedItemId: ItemId;
+  if (
+    typeof input.selectedItemId === 'string' &&
+    getItemDefinition(input.selectedItemId) !== undefined
+  ) {
+    selectedItemId = input.selectedItemId as ItemId;
+  } else {
+    const filteredIds = new Set<ItemId>(filteredDraft.map((entry) => entry.itemId));
+    let preferredRecommended: ShopCatalogItemViewModel | undefined;
+    for (const recId of recommendedItemIds) {
+      if (filteredIds.has(recId)) {
+        const candidate = rawCatalogMap.get(recId);
+        if (candidate?.isFinished) {
+          preferredRecommended = candidate;
+          break;
+        }
+      }
+    }
+    const preferred =
+      preferredRecommended ??
+      filteredDraft.find((entry) => entry.isFinished) ??
+      filteredDraft[0];
+    selectedItemId =
+      preferred?.itemId ?? (FINISHED_ITEMS[0]!.id as ItemId);
+  }
+
+  const allItems: ShopCatalogItemViewModel[] = allItemsDraft.map((entry) =>
+    entry.itemId === selectedItemId ? { ...entry, isSelected: true } : entry,
+  );
+  const filteredItems: ShopCatalogItemViewModel[] = filteredDraft.map((entry) =>
+    entry.itemId === selectedItemId ? { ...entry, isSelected: true } : entry,
+  );
+
+  const selectedEntry =
+    allItems.find((entry) => entry.itemId === selectedItemId) ?? allItems[0]!;
+  const selectedDef = selectedEntry.item;
+
+  const recipeTree = buildRecipeTreeViewModel(
+    economy,
+    selectedDef,
+    shopAccessible,
+  );
+  const buildsInto = buildBasicUpgradesViewModel(
+    economy,
+    selectedDef,
+    recommendedSet,
+    shopAccessible,
+  );
+
+  const selectedDetail: SelectedItemDetailViewModel = {
+    item: selectedDef,
+    itemId: selectedEntry.itemId,
+    isBasic: selectedEntry.isBasic,
+    isFinished: selectedEntry.isFinished,
+    isRecommended: selectedEntry.isRecommended,
+    ownedCount: selectedEntry.ownedCount,
+    fullCost: selectedEntry.fullCost,
+    netCost: selectedEntry.netCost,
+    savedGold: selectedEntry.savedGold,
+    canAfford: selectedEntry.canAfford,
+    canBuy: selectedEntry.canBuy,
+    ...(selectedEntry.cannotBuyReason !== undefined
+      ? { cannotBuyReason: selectedEntry.cannotBuyReason }
+      : {}),
+    goldShortfall: selectedEntry.goldShortfall,
+    statLabels: formatItemStats(selectedDef.stats),
+    recipeTree,
+    buildsInto,
+  };
+
+  const consumedSlotSet = new Set<number>();
+  if (recipeTree) {
+    for (const node of recipeTree.components) {
+      if (node.matchedSlotIndex !== null) {
+        consumedSlotSet.add(node.matchedSlotIndex);
+      }
+    }
+  }
+
+  const inventorySlots: InventorySlotViewModel[] = [];
+  for (let slotIndex = 0; slotIndex < MAX_INVENTORY_SLOTS; slotIndex += 1) {
+    const invId = cleanInventory[slotIndex];
+    const item = invId !== undefined ? getItemDefinition(invId) ?? null : null;
+    inventorySlots.push({
+      slotIndex,
+      item,
+      itemId: item ? (item.id as ItemId) : null,
+      sellValue: item ? getItemSellValue(item) : 0,
+      sellRefundPercent: SELL_REFUND_PERCENT,
+      isSelected: item !== null && item.id === selectedItemId,
+      isConsumedBySelected: consumedSlotSet.has(slotIndex),
+    });
+  }
+
+  return {
+    heroId: heroDef ? heroDef.id : null,
+    heroName: heroDef ? heroDef.name : null,
+    heroTitle: heroDef ? heroDef.title : null,
+    heroColor: heroDef ? sanitizeHexColor(heroDef.signatureColor) : null,
+    gold: safeGold,
+    shopAccessible,
+    filter,
+    inventory: cleanInventory,
+    usedSlots: cleanInventory.length,
+    maxSlots: MAX_INVENTORY_SLOTS,
+    interest,
+    recommendedItemIds,
+    allItems,
+    filteredItems,
+    selectedItemId,
+    selectedDetail,
+    recipeTree,
+    buildsInto,
+    inventorySlots,
+  };
+}
+
+function renderItemGlyphBody(shape: string, c: string): string {
+  switch (shape) {
+    case 'short_blade':
+      return `
+        <path d="M12,28 L27,10 L30,13 L16,30 Z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="1.9"/>
+        <line x1="15" y1="26" x2="27" y2="12" stroke="#fff3d1" stroke-width="1.2" stroke-linecap="round"/>
+        <line x1="10" y1="24" x2="17" y2="31" stroke="#d8a24a" stroke-width="2.4" stroke-linecap="round"/>
+        <line x1="9" y1="31" x2="13" y2="27" stroke="#c89a45" stroke-width="2.4" stroke-linecap="round"/>`;
+    case 'bowstring':
+      return `
+        <path d="M14,9 C28,13 28,27 14,31" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>
+        <line x1="14" y1="9" x2="14" y2="31" stroke="#fff3d1" stroke-width="1.4" stroke-dasharray="2 2"/>
+        <path d="M19,20 L31,20" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>
+        <polygon points="32,20 26,17 27.5,20 26,23" fill="#fff3d1"/>`;
+    case 'star_crystal':
+      return `
+        <polygon points="20,7 24,16 33,20 24,24 20,33 16,24 7,20 16,16" fill="${c}" fill-opacity="0.32" stroke="${c}" stroke-width="1.8"/>
+        <polygon points="20,12 22.5,18 28,20 22.5,22 20,28 17.5,22 12,20 17.5,18" fill="#fff3d1" fill-opacity="0.72"/>`;
+    case 'brass_bell':
+      return `
+        <path d="M14,24 C14,16 16,12 20,12 C24,12 26,16 26,24 L29,27 L11,27 Z" fill="${c}" fill-opacity="0.3" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <circle cx="20" cy="10" r="2" fill="none" stroke="#d8a24a" stroke-width="1.6"/>
+        <circle cx="20" cy="29.5" r="2.1" fill="#fff3d1"/>
+        <path d="M8,19 Q10,21 8,23 M32,19 Q30,21 32,23" fill="none" stroke="#fff3d1" stroke-width="1.2" stroke-linecap="round"/>`;
+    case 'oak_shield':
+      return `
+        <circle cx="20" cy="20" r="11" fill="${c}" fill-opacity="0.25" stroke="${c}" stroke-width="2.1"/>
+        <circle cx="20" cy="20" r="6.5" fill="none" stroke="#d8a24a" stroke-width="1.3" stroke-dasharray="3 2"/>
+        <circle cx="20" cy="20" r="2.8" fill="#fff3d1"/>`;
+    case 'plate_shard':
+      return `
+        <polygon points="12,11 28,11 31,20 24,30 16,30 9,20" fill="${c}" fill-opacity="0.3" stroke="${c}" stroke-width="2"/>
+        <line x1="11" y1="18" x2="29" y2="18" stroke="#fff3d1" stroke-width="1.3" stroke-opacity="0.8"/>
+        <line x1="13" y1="24" x2="27" y2="24" stroke="#d8a24a" stroke-width="1.3"/>
+        <circle cx="20" cy="14.5" r="1.4" fill="#fff3d1"/>`;
+    case 'wind_sandal':
+      return `
+        <path d="M11,26 L27,26 C30,26 31,23 28,21 L21,19 L18,12 L13,14 L15,21 L11,22 Z" fill="${c}" fill-opacity="0.32" stroke="${c}" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="M9,16 C12,14 14,14 17,12" fill="none" stroke="#fff3d1" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M8,20 C10,19 12,19 14,18" fill="none" stroke="#fff3d1" stroke-width="1.2" stroke-linecap="round"/>`;
+    case 'ember_fang':
+      return `
+        <path d="M13,11 C23,11 29,18 27,30 C22,25 18,22 13,20 Z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <path d="M17,14 C22,16 24,20 24,25" fill="none" stroke="#fff3d1" stroke-width="1.4" stroke-linecap="round"/>`;
+    case 'greatsword':
+      return `
+        <polygon points="20,6 24,11 23,26 17,26 16,11" fill="${c}" fill-opacity="0.38" stroke="${c}" stroke-width="1.9"/>
+        <line x1="20" y1="9" x2="20" y2="25" stroke="#fff3d1" stroke-width="1.4"/>
+        <polygon points="11,25 29,25 26,28 14,28" fill="#d8a24a"/>
+        <line x1="20" y1="28" x2="20" y2="33" stroke="#fff3d1" stroke-width="2.4" stroke-linecap="round"/>`;
+    case 'recurve_bow':
+      return `
+        <path d="M13,8 C22,11 23,16 27,20 C23,24 22,29 13,32" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>
+        <line x1="13" y1="8" x2="13" y2="32" stroke="#fff3d1" stroke-width="1.2" stroke-dasharray="2 2"/>
+        <line x1="9" y1="20" x2="31" y2="20" stroke="#fff3d1" stroke-width="1.8"/>
+        <polygon points="33,20 27,16.5 28.5,20 27,23.5" fill="${c}"/>`;
+    case 'crimson_blade':
+      return `
+        <path d="M12,28 C16,16 22,10 31,9 C29,18 24,25 16,30 Z" fill="${c}" fill-opacity="0.38" stroke="${c}" stroke-width="1.9"/>
+        <path d="M15,26 C19,19 23,14 28,12" fill="none" stroke="#fff3d1" stroke-width="1.3" stroke-linecap="round"/>
+        <line x1="10" y1="25" x2="17" y2="32" stroke="#d8a24a" stroke-width="2.4" stroke-linecap="round"/>`;
+    case 'stiletto':
+      return `
+        <polygon points="29,9 17,25 14,23 26,7" fill="${c}" fill-opacity="0.38" stroke="${c}" stroke-width="1.8"/>
+        <line x1="16" y1="24" x2="28" y2="9" stroke="#fff3d1" stroke-width="1.3"/>
+        <path d="M10,20 L19,29 M11,29 L16,24" stroke="#d8a24a" stroke-width="2.1" stroke-linecap="round"/>
+        <circle cx="29" cy="9" r="1.8" fill="#fff3d1"/>`;
+    case 'astral_scepter':
+      return `
+        <line x1="12" y1="31" x2="24" y2="17" stroke="#d8a24a" stroke-width="2.4" stroke-linecap="round"/>
+        <circle cx="25" cy="14" r="6.5" fill="none" stroke="${c}" stroke-width="1.6" stroke-dasharray="3 2"/>
+        <polygon points="25,8 26.8,12.2 31,14 26.8,15.8 25,20 23.2,15.8 19,14 23.2,12.2" fill="${c}" stroke="#fff3d1" stroke-width="0.9"/>`;
+    case 'void_prism':
+      return `
+        <polygon points="20,7 31,14 31,26 20,33 9,26 9,14" fill="${c}" fill-opacity="0.26" stroke="${c}" stroke-width="1.9"/>
+        <polygon points="20,12 27,24 13,24" fill="${c}" fill-opacity="0.45" stroke="#fff3d1" stroke-width="1.3"/>
+        <line x1="9" y1="20" x2="31" y2="20" stroke="#fff3d1" stroke-width="1" stroke-opacity="0.75"/>`;
+    case 'star_codex':
+      return `
+        <rect x="11" y="9" width="18" height="22" rx="1.5" fill="${c}" fill-opacity="0.3" stroke="${c}" stroke-width="1.9"/>
+        <line x1="15" y1="9" x2="15" y2="31" stroke="#d8a24a" stroke-width="1.8"/>
+        <polygon points="22,14 23.6,18.4 28,20 23.6,21.6 22,26 20.4,21.6 16,20 20.4,18.4" fill="#fff3d1"/>`;
+    case 'beacon_censer':
+      return `
+        <path d="M12,21 L28,21 L25,29 L15,29 Z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="1.8" stroke-linejoin="round"/>
+        <line x1="15" y1="29" x2="13" y2="32" stroke="#d8a24a" stroke-width="2" stroke-linecap="round"/>
+        <line x1="25" y1="29" x2="27" y2="32" stroke="#d8a24a" stroke-width="2" stroke-linecap="round"/>
+        <path d="M20,19 C17,15 19,11 20,8 C21,11 23,15 20,19 Z" fill="${c}" stroke="#fff3d1" stroke-width="1.1"/>
+        <circle cx="15" cy="14" r="1.4" fill="#fff3d1"/>
+        <circle cx="25" cy="14" r="1.4" fill="#fff3d1"/>`;
+    case 'fortress_cuirass':
+      return `
+        <polygon points="12,11 17,9 20,13 23,9 28,11 30,19 25,31 15,31 10,19" fill="${c}" fill-opacity="0.32" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <line x1="20" y1="13" x2="20" y2="30" stroke="#fff3d1" stroke-width="1.4"/>
+        <line x1="12" y1="19" x2="28" y2="19" stroke="#d8a24a" stroke-width="1.4"/>`;
+    case 'bastion_aegis':
+      return `
+        <polygon points="20,7 31,12 29,26 20,33 11,26 9,12" fill="${c}" fill-opacity="0.32" stroke="${c}" stroke-width="2"/>
+        <polygon points="20,12 26,15 25,24 20,28 15,24 14,15" fill="none" stroke="#fff3d1" stroke-width="1.2"/>
+        <circle cx="20" cy="20" r="2.6" fill="#fff3d1"/>`;
+    case 'warden_mantle':
+      return `
+        <path d="M14,10 L26,10 L31,29 L20,26 L9,29 Z" fill="${c}" fill-opacity="0.3" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <path d="M14,10 Q20,15 26,10" fill="none" stroke="#d8a24a" stroke-width="2"/>
+        <polygon points="20,15 23,19 20,23 17,19" fill="#fff3d1"/>`;
+    case 'ember_heart':
+      return `
+        <polygon points="12,11 28,11 30,21 20,32 10,21" fill="${c}" fill-opacity="0.26" stroke="${c}" stroke-width="1.9"/>
+        <polygon points="20,15 25,20 20,26 15,20" fill="${c}" stroke="#fff3d1" stroke-width="1.3"/>
+        <circle cx="20" cy="20" r="2.1" fill="#fff3d1"/>`;
+    case 'strider_greaves':
+      return `
+        <path d="M13,10 L21,10 L21,22 L30,24 L30,29 L13,29 Z" fill="${c}" fill-opacity="0.32" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <polyline points="23,12 27,15 23,18" fill="none" stroke="#fff3d1" stroke-width="1.6" stroke-linecap="round"/>
+        <line x1="13" y1="24" x2="21" y2="24" stroke="#d8a24a" stroke-width="1.6"/>`;
+    case 'starstep_boots':
+      return `
+        <path d="M13,11 L21,11 L21,21 L29,23 L28,28 L13,28 Z" fill="${c}" fill-opacity="0.32" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <polygon points="26,10 27.3,13.2 30.5,14.5 27.3,15.8 26,19 24.7,15.8 21.5,14.5 24.7,13.2" fill="#fff3d1"/>`;
+    case 'steadfast_treads':
+      return `
+        <path d="M12,11 L22,11 L22,22 L30,24 L30,29 L12,29 Z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>
+        <line x1="12" y1="16" x2="22" y2="16" stroke="#fff3d1" stroke-width="1.4"/>
+        <line x1="12" y1="21" x2="22" y2="21" stroke="#d8a24a" stroke-width="1.6"/>
+        <line x1="12" y1="26" x2="30" y2="26" stroke="#d8a24a" stroke-width="1.6"/>`;
+    case 'beacon_horn':
+      return `
+        <path d="M11,26 C15,26 20,23 25,14 L31,19 C25,27 18,30 11,29 Z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="1.9" stroke-linejoin="round"/>
+        <path d="M27,11 Q31,11 32,15" fill="none" stroke="#fff3d1" stroke-width="1.4" stroke-linecap="round"/>
+        <path d="M29,8 Q34,9 35,14" fill="none" stroke="#d8a24a" stroke-width="1.2" stroke-linecap="round"/>`;
+    default:
+      return `
+        <polygon points="20,8 31,20 20,32 9,20" fill="${c}" fill-opacity="0.28" stroke="${c}" stroke-width="1.9"/>
+        <circle cx="20" cy="20" r="3.5" fill="#fff3d1"/>`;
+  }
+}
+
+/**
+ * 100% 程序化生成的「烽火与星图」青铜星仪风格装备 SVG 图标（零外部素材、严格 hex 色值校验）。
+ */
+export function renderItemIconSvg(
+  iconShape: string,
+  accentColor: string,
+  tier: ItemTier = 1,
+): string {
+  const c = sanitizeHexColor(accentColor, DEFAULT_ACCENT_COLOR);
+  const isFinished = tier === 2;
+  const frameStroke = isFinished ? '#d8a24a' : '#80622d';
+  const starTicks = isFinished
+    ? `<circle cx="20" cy="20" r="16.5" fill="none" stroke="${c}" stroke-opacity="0.4" stroke-width="1" stroke-dasharray="3 3"/>
+       <polygon points="20,1.5 21.8,4 20,5.5 18.2,4" fill="#f2b84b"/>
+       <polygon points="20,38.5 21.8,36 20,34.5 18.2,36" fill="#f2b84b"/>`
+    : '';
+  const glyph = renderItemGlyphBody(iconShape, c);
+
+  return `<svg viewBox="0 0 40 40" aria-hidden="true">
+    <polygon points="9,3 31,3 37,9 37,31 31,37 9,37 3,31 3,9" fill="#0d142c" stroke="${frameStroke}" stroke-width="1.4"/>
+    ${starTicks}
+    ${glyph}
+  </svg>`;
+}
+
+function renderShopEmblemSvg(): string {
+  return `<svg viewBox="0 0 36 36" aria-hidden="true">
+    <circle cx="18" cy="18" r="13" fill="none" stroke="#d8a24a" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <polygon points="18,5 21.5,14.5 31,18 21.5,21.5 18,31 14.5,21.5 5,18 14.5,14.5" fill="#d8a24a" fill-opacity="0.28" stroke="#fff3d1" stroke-width="1.3"/>
+    <circle cx="18" cy="18" r="3" fill="#f2b84b"/>
+  </svg>`;
+}
+
+function renderCraftingTreeSvg(tree: RecipeTreeViewModel): string {
+  const leftOwned = tree.components[0]?.owned ?? false;
+  const rightOwned = tree.components[1]?.owned ?? false;
+  const leftColor = leftOwned ? '#4ade80' : '#c89a45';
+  const rightColor = rightOwned ? '#4ade80' : '#c89a45';
+  const stemColor =
+    leftOwned && rightOwned
+      ? '#4ade80'
+      : leftOwned || rightOwned
+        ? '#f2b84b'
+        : '#c89a45';
+
+  return `<svg class="bl-shop-tree-svg" viewBox="0 0 360 64" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M90,64 L90,42 L100,34 L180,34" fill="none" stroke="${leftColor}" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M270,64 L270,42 L260,34 L180,34" fill="none" stroke="${rightColor}" stroke-width="2.4" stroke-linejoin="round"/>
+    <line x1="180" y1="34" x2="180" y2="11" stroke="${stemColor}" stroke-width="2.6"/>
+    <polygon points="180,2 173,12 187,12" fill="${stemColor}"/>
+    <polygon points="90,57 94,61 90,64 86,61" fill="${leftColor}"/>
+    <polygon points="270,57 274,61 270,64 266,61" fill="${rightColor}"/>
+    <circle cx="180" cy="34" r="4.5" fill="#0b1024" stroke="${stemColor}" stroke-width="2"/>
+  </svg>`;
+}
+
+function describeFailureReason(
+  reason: PurchaseFailureReason | undefined,
+  goldShortfall: number,
+): string {
+  switch (reason) {
+    case 'shop_unavailable':
+      return '当前不可开启营市';
+    case 'inventory_full':
+      return `背包已满（${MAX_INVENTORY_SLOTS}/${MAX_INVENTORY_SLOTS}）`;
+    case 'insufficient_gold':
+      return goldShortfall > 0 ? `金币不足（还差 ${goldShortfall}g）` : '金币不足';
+    case 'unknown_item':
+      return '未知装备';
+    default:
+      return '暂不可购买';
+  }
+}
+
+function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
+  const classes = [
+    'bl-shop-item-card',
+    entry.isSelected ? 'bl-shop-item-card--selected' : '',
+    entry.canBuy ? 'bl-shop-item-card--affordable' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const pipsHtml = entry.isFinished
+    ? `<div class="bl-shop-comp-pips" title="已有合成部件 ${entry.ownedComponentCount}/${entry.totalComponentCount}">
+        <span class="bl-shop-comp-pip${entry.ownedComponentCount >= 1 ? ' bl-shop-comp-pip--owned' : ''}"></span>
+        <span class="bl-shop-comp-pip${entry.ownedComponentCount >= 2 ? ' bl-shop-comp-pip--owned' : ''}"></span>
+      </div>`
+    : '';
+
+  const recBadge = entry.isRecommended
+    ? '<span class="bl-shop-rec-star" title="当前英雄推荐">★推荐</span>'
+    : '';
+  const ownedBadge =
+    entry.ownedCount > 0
+      ? `<span class="bl-shop-owned-tag">已有×${entry.ownedCount}</span>`
+      : '';
+  const origPrice =
+    entry.savedGold > 0
+      ? `<span class="bl-shop-orig-price">${entry.fullCost}g</span>`
+      : '';
+
+  return `<button type="button" class="${classes}" data-action="select-item" data-item-id="${escapeHtml(entry.itemId)}" data-testid="shop-card-${escapeHtml(entry.itemId)}" aria-pressed="${entry.isSelected ? 'true' : 'false'}">
+    <div class="bl-shop-item-icon">${renderItemIconSvg(entry.item.iconShape, entry.item.accentColor, entry.item.tier)}</div>
+    <div class="bl-shop-item-body">
+      <div class="bl-shop-item-name-row">
+        <span class="bl-shop-item-name">${escapeHtml(entry.item.name)}</span>
+        ${recBadge}
+        ${ownedBadge}
+      </div>
+      <div class="bl-shop-item-price-row">
+        <div class="bl-shop-price-group">
+          <span class="bl-shop-net-price${entry.canAfford ? '' : ' bl-shop-net-price--short'}">${entry.netCost}g</span>
+          ${origPrice}
+        </div>
+        ${pipsHtml}
+      </div>
+    </div>
+  </button>`;
+}
+
+function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
+  const nodesHtml = tree.components
+    .map((node) => {
+      const nodeClasses = [
+        'bl-shop-comp-node',
+        node.owned
+          ? 'bl-shop-comp-node--owned'
+          : node.canQuickBuy
+            ? 'bl-shop-comp-node--missing-buyable'
+            : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const statusText = node.owned
+        ? `✓ 已拥有（槽${(node.matchedSlotIndex ?? 0) + 1} · 折抵 ${node.cost}g）`
+        : `未拥有 · 标价 ${node.cost}g`;
+      const statusClass = node.owned
+        ? 'bl-shop-comp-status bl-shop-comp-status--owned'
+        : 'bl-shop-comp-status bl-shop-comp-status--missing';
+
+      const mainAction = node.owned
+        ? `data-action="select-item" data-item-id="${escapeHtml(node.itemId)}"`
+        : `data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}"`;
+
+      const footerActions = node.owned
+        ? `<button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">查看其他合成去向</button>`
+        : `<button type="button" class="bl-shop-comp-quickbuy" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${
+            node.canQuickBuy
+              ? `快捷买单件 ${node.cost}g`
+              : escapeHtml(
+                  describeFailureReason(
+                    node.quickBuyReason,
+                    node.goldShortfall,
+                  ),
+                )
+          }</button>
+          <button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">去向</button>`;
+
+      return `<div class="${nodeClasses}" data-testid="recipe-node-${node.slotPosition}">
+        <button type="button" class="bl-shop-comp-main" ${mainAction}>
+          <div class="bl-shop-comp-icon">${renderItemIconSvg(node.item.iconShape, node.item.accentColor, node.item.tier)}</div>
+          <div class="bl-shop-comp-info">
+            <span class="bl-shop-comp-name">${escapeHtml(node.item.name)}</span>
+            <span class="${statusClass}">${escapeHtml(statusText)}</span>
+          </div>
+        </button>
+        <div class="bl-shop-comp-actions">${footerActions}</div>
+      </div>`;
+    })
+    .join('');
+
+  const compA = tree.components[0];
+  const compB = tree.components[1];
+  const formulaA = compA
+    ? `<span class="bl-shop-formula-chip${compA.owned ? ' bl-shop-formula-chip--owned' : ''}">${escapeHtml(compA.item.name)} ${compA.owned ? '✓' : `${compA.cost}g`}</span>`
+    : '';
+  const formulaB = compB
+    ? `<span class="bl-shop-formula-chip${compB.owned ? ' bl-shop-formula-chip--owned' : ''}">${escapeHtml(compB.item.name)} ${compB.owned ? '✓' : `${compB.cost}g`}</span>`
+    : '';
+  const savedLabel =
+    tree.savedGold > 0 ? `，已折抵 ${tree.savedGold}g` : '';
+
+  return `<div class="bl-shop-tree-section" data-testid="recipe-tree">
+    <div class="bl-shop-tree-label">
+      <span>2 合 1 合成路线图</span>
+      <span>已备齐 ${tree.ownedComponentCount} / ${tree.totalComponentCount} 部件</span>
+    </div>
+    <div class="bl-shop-tree-svg-wrap">
+      ${renderCraftingTreeSvg(tree)}
+      <div class="bl-shop-combine-pill">+ 合成费 ${tree.combineCost}g</div>
+    </div>
+    <div class="bl-shop-tree-nodes">${nodesHtml}</div>
+    <div class="bl-shop-formula-strip">
+      ${formulaA}
+      <span class="bl-shop-formula-op">+</span>
+      ${formulaB}
+      <span class="bl-shop-formula-op">+</span>
+      <span class="bl-shop-formula-chip">合成费 ${tree.combineCost}g</span>
+      <span class="bl-shop-formula-op">──▶</span>
+      <span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)}（净价 ${tree.netCost}g${savedLabel}）</span>
+    </div>
+  </div>`;
+}
+
+function renderBasicUpgradesSectionHtml(
+  buildsInto: readonly BasicUpgradeOptionViewModel[],
+): string {
+  const cardsHtml = buildsInto
+    .map((up) => {
+      const recStar = up.isRecommended
+        ? '<span class="bl-shop-rec-star">★推荐</span>'
+        : '';
+      const partnerClass = up.partnerOwned
+        ? 'bl-shop-partner-pill bl-shop-partner-pill--owned'
+        : 'bl-shop-partner-pill bl-shop-partner-pill--missing';
+      const partnerState = up.partnerOwned
+        ? '✓ 已拥有'
+        : `未拥有 ${up.partnerItem.cost}g`;
+      const savedText =
+        up.savedGold > 0
+          ? `<span class="bl-shop-badge bl-shop-badge--saved">折抵 ${up.savedGold}g</span>`
+          : '';
+
+      return `<button type="button" class="bl-shop-upgrade-card" data-action="select-item" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-card-${escapeHtml(up.itemId)}">
+        <div class="bl-shop-upgrade-icon">${renderItemIconSvg(up.item.iconShape, up.item.accentColor, up.item.tier)}</div>
+        <div class="bl-shop-upgrade-mid">
+          <div class="bl-shop-upgrade-title">
+            <span>${escapeHtml(up.item.name)}</span>
+            ${recStar}
+          </div>
+          <div class="bl-shop-upgrade-partner">
+            <span>搭档：${escapeHtml(up.partnerItem.name)}</span>
+            <span class="${partnerClass}">${partnerState}</span>
+            ${savedText}
+          </div>
+        </div>
+        <div class="bl-shop-upgrade-right">
+          <span class="bl-shop-net-price${up.canAfford ? '' : ' bl-shop-net-price--short'}">净价 ${up.netCost}g</span>
+          <span class="bl-shop-upgrade-cta">进入合成树 ›</span>
+        </div>
+      </button>`;
+    })
+    .join('');
+
+  return `<div class="bl-shop-upgrades-section" data-testid="builds-into">
+    <div class="bl-shop-tree-label">
+      <span>可合成去向（2 合 1 成品）</span>
+      <span>共 ${buildsInto.length} 条路线</span>
+    </div>
+    <div class="bl-shop-upgrades-list">${cardsHtml}</div>
+  </div>`;
+}
+
+function renderDetailPaneHtml(vm: ShopPanelViewModel): string {
+  const detail = vm.selectedDetail;
+  const item = detail.item;
+  const accent = sanitizeHexColor(item.accentColor);
+  const categoryLabel = CATEGORY_LABELS[item.category] ?? '装备';
+  const tierBadge = detail.isFinished
+    ? '<span class="bl-shop-badge bl-shop-badge--tier2">2阶 · 成品</span>'
+    : '<span class="bl-shop-badge">1阶 · 基础件</span>';
+  const recBadge = detail.isRecommended
+    ? '<span class="bl-shop-badge bl-shop-badge--rec">★ 英雄推荐</span>'
+    : '';
+  const savedBadge =
+    detail.savedGold > 0
+      ? `<span class="bl-shop-badge bl-shop-badge--saved">已折抵 ${detail.savedGold}g</span>`
+      : '';
+  const ownedBadge =
+    detail.ownedCount > 0
+      ? `<span class="bl-shop-badge">背包持有 ×${detail.ownedCount}</span>`
+      : '';
+  const origPrice =
+    detail.savedGold > 0
+      ? `<span class="bl-shop-orig-price">${detail.fullCost}g</span>`
+      : '';
+
+  const statsHtml = detail.statLabels
+    .map((label) => `<span class="bl-shop-stat-chip">${escapeHtml(label)}</span>`)
+    .join('');
+
+  const passiveHtml =
+    item.passiveName && item.passiveDesc
+      ? `<div class="bl-shop-passive-box">
+          <span class="bl-shop-passive-title">【${escapeHtml(item.passiveName)}】</span>
+          <span>${escapeHtml(item.passiveDesc)}</span>
+        </div>`
+      : '';
+
+  const middleSectionHtml = detail.recipeTree
+    ? renderFinishedRecipeSectionHtml(detail.recipeTree)
+    : renderBasicUpgradesSectionHtml(detail.buildsInto);
+
+  let primaryCtaLabel: string;
+  if (detail.canBuy) {
+    if (detail.isFinished && detail.savedGold > 0) {
+      primaryCtaLabel = `一键合成 · ${item.name}（净付 ${detail.netCost}g · 省 ${detail.savedGold}g）`;
+    } else if (detail.isFinished) {
+      primaryCtaLabel = `一键购买 · ${item.name}（${detail.netCost}g）`;
+    } else {
+      primaryCtaLabel = `快捷购买 · ${item.name}（${detail.netCost}g）`;
+    }
+  } else {
+    primaryCtaLabel = `${item.name} · ${describeFailureReason(
+      detail.cannotBuyReason,
+      detail.goldShortfall,
+    )}`;
+  }
+
+  return `
+    <div class="bl-shop-detail-head">
+      <div class="bl-shop-detail-emblem" style="--bl-item-accent:${accent}">
+        ${renderItemIconSvg(item.iconShape, item.accentColor, item.tier)}
+      </div>
+      <div class="bl-shop-detail-identity">
+        <div class="bl-shop-detail-title-row">
+          <span class="bl-shop-detail-name">${escapeHtml(item.name)}</span>
+          <div class="bl-shop-detail-price-box">
+            ${origPrice}
+            <span class="bl-shop-detail-net">${detail.netCost}g</span>
+          </div>
+        </div>
+        <div class="bl-shop-detail-badges">
+          ${tierBadge}
+          <span class="bl-shop-badge">${escapeHtml(categoryLabel)}</span>
+          ${recBadge}
+          ${savedBadge}
+          ${ownedBadge}
+        </div>
+      </div>
+    </div>
+    <div class="bl-shop-stats-row">${statsHtml}</div>
+    ${passiveHtml}
+    ${middleSectionHtml}
+    <button type="button" class="bl-shop-primary-cta" data-action="buy-item" data-item-id="${escapeHtml(detail.itemId)}" data-testid="shop-buy-cta" aria-disabled="${detail.canBuy ? 'false' : 'true'}">
+      ${escapeHtml(primaryCtaLabel)}
+    </button>
+  `;
+}
+
+/**
+ * 挂载「烽火与星图」营市与 2 合 1 装备合成树组件（纯 TypeScript + DOM + 程序化 SVG，零第三方依赖）。
+ */
+export function mountShopPanel(
+  container: HTMLElement,
+  actions: ShopPanelActions,
+): ShopPanelHandle {
+  const root = document.createElement('div');
+  root.className = 'bl-shop-root';
+  root.innerHTML = `
+    <section class="bl-shop-shell" data-testid="shop-panel" aria-label="烽垣营市与装备合成树">
+      <header class="bl-shop-header" data-role="header"></header>
+      <div class="bl-shop-status-banner" data-role="status-banner" style="display:none"></div>
+      <div class="bl-shop-main">
+        <div class="bl-shop-catalog-pane">
+          <div class="bl-shop-filters" data-role="filters" role="tablist" aria-label="装备分类筛选"></div>
+          <div class="bl-shop-catalog-scroll" data-role="catalog"></div>
+        </div>
+        <aside class="bl-shop-detail-pane" data-role="detail" aria-label="装备合成路线图"></aside>
+      </div>
+      <footer class="bl-shop-inventory-bar" data-role="inventory"></footer>
+    </section>
+  `;
+
+  container.appendChild(root);
+
+  const headerEl = root.querySelector<HTMLElement>('[data-role="header"]')!;
+  const statusBannerEl = root.querySelector<HTMLElement>(
+    '[data-role="status-banner"]',
+  )!;
+  const filtersEl = root.querySelector<HTMLElement>('[data-role="filters"]')!;
+  const catalogEl = root.querySelector<HTMLElement>('[data-role="catalog"]')!;
+  const detailEl = root.querySelector<HTMLElement>('[data-role="detail"]')!;
+  const inventoryEl = root.querySelector<HTMLElement>(
+    '[data-role="inventory"]',
+  )!;
+
+  let destroyed = false;
+  let currentVm: ShopPanelViewModel | null = null;
+  let lastHeaderKey = '';
+  let lastFiltersKey = '';
+  let lastCatalogKey = '';
+  let lastDetailKey = '';
+  let lastInventoryKey = '';
+
+  function render(vm: ShopPanelViewModel): void {
+    const headerKey = `${vm.heroId ?? ''}|${vm.gold}|${vm.interest.nextWaveInterest}|${vm.interest.goldToNextStep}|${Boolean(actions.onClose)}`;
+    if (headerKey !== lastHeaderKey) {
+      lastHeaderKey = headerKey;
+      const heroPill =
+        vm.heroName !== null
+          ? `<span class="bl-shop-hero-pill" style="--bl-shop-hero-accent:${sanitizeHexColor(vm.heroColor ?? DEFAULT_ACCENT_COLOR)}">${escapeHtml(vm.heroName)}${vm.heroTitle ? ` · ${escapeHtml(vm.heroTitle)}` : ''}</span>`
+          : '';
+
+      let pipsHtml = '';
+      for (let i = 0; i < vm.interest.totalPips; i += 1) {
+        pipsHtml += `<span class="bl-shop-interest-pip${i < vm.interest.filledPips ? ' bl-shop-interest-pip--lit' : ''}"></span>`;
+      }
+
+      const closeBtn = actions.onClose
+        ? '<button type="button" class="bl-shop-close-btn" data-action="close-shop" aria-label="关闭营市">关闭</button>'
+        : '';
+
+      headerEl.innerHTML = `
+        <div class="bl-shop-brand">
+          <div class="bl-shop-emblem">${renderShopEmblemSvg()}</div>
+          <div class="bl-shop-title-group">
+            <div class="bl-shop-title-row">
+              <span class="bl-shop-title">烽垣营市</span>
+              ${heroPill}
+            </div>
+            <span class="bl-shop-subtitle">2 合 1 星图锻造 · 已有基础件自动折抵净价</span>
+          </div>
+        </div>
+        <div class="bl-shop-economy-cluster">
+          <div class="bl-shop-gold-box" data-testid="shop-gold">
+            <span class="bl-shop-gold-label">持金</span>
+            <span class="bl-shop-gold-value">${vm.gold}g</span>
+          </div>
+          <div class="bl-shop-interest-box${vm.interest.isCapped ? ' bl-shop-interest-box--capped' : ''}" data-testid="shop-interest">
+            <div class="bl-shop-interest-top">
+              <span class="bl-shop-interest-rate">下波备战利息 +${vm.interest.nextWaveInterest}g / +${vm.interest.maxInterest}g</span>
+              <div class="bl-shop-interest-pips">${pipsHtml}</div>
+            </div>
+            <div class="bl-shop-interest-track">
+              <div class="bl-shop-interest-fill" style="width:${vm.interest.progressToNextStepPct}%"></div>
+            </div>
+            <div class="bl-shop-interest-meta">
+              <span>每满 ${vm.interest.stepGold}g 获 +${vm.interest.interestPerStep}g</span>
+              <span>${escapeHtml(vm.interest.hintText)}</span>
+            </div>
+          </div>
+          ${closeBtn}
+        </div>
+      `;
+    }
+
+    if (!vm.shopAccessible) {
+      statusBannerEl.style.display = 'block';
+      statusBannerEl.textContent =
+        '当前处于非营市可交易状态：仍可预览 2 合 1 合成路线与净价，但暂时不可买卖。';
+    } else {
+      statusBannerEl.style.display = 'none';
+    }
+
+    const filtersKey = `${vm.filter}|${vm.heroId ?? ''}`;
+    if (filtersKey !== lastFiltersKey) {
+      lastFiltersKey = filtersKey;
+      filtersEl.innerHTML = SHOP_FILTERS.map((entry) => {
+        const active = entry.id === vm.filter;
+        return `<button type="button" role="tab" class="bl-shop-filter-btn${active ? ' bl-shop-filter-btn--active' : ''}" data-action="set-filter" data-filter="${entry.id}" data-testid="shop-filter-${entry.id}" aria-selected="${active ? 'true' : 'false'}">${escapeHtml(entry.label)}</button>`;
+      }).join('');
+    }
+
+    const invKey = vm.inventory.join(',');
+    const catalogKey = `${vm.filter}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${vm.selectedItemId}|${invKey}`;
+    if (catalogKey !== lastCatalogKey) {
+      lastCatalogKey = catalogKey;
+      if (vm.filteredItems.length === 0) {
+        catalogEl.innerHTML = `
+          <div class="bl-shop-empty-state">
+            <span>当前筛选下暂无装备${vm.filter === 'recommended' && vm.heroId === null ? '（未指定英雄）' : ''}。</span>
+            <button type="button" class="bl-shop-filter-btn bl-shop-filter-btn--active" data-action="set-filter" data-filter="all">切换至全部装备</button>
+          </div>
+        `;
+      } else {
+        const finishedGroup = vm.filteredItems.filter((e) => e.isFinished);
+        const basicGroup = vm.filteredItems.filter((e) => e.isBasic);
+        const sections: string[] = [];
+        if (finishedGroup.length > 0) {
+          sections.push(`
+            <div>
+              <div class="bl-shop-group-title">
+                <span>成品装备（2 合 1）</span>
+                <span>${finishedGroup.length} 件</span>
+              </div>
+              <div class="bl-shop-grid">${finishedGroup.map(renderCatalogCardHtml).join('')}</div>
+            </div>
+          `);
+        }
+        if (basicGroup.length > 0) {
+          sections.push(`
+            <div>
+              <div class="bl-shop-group-title">
+                <span>基础部件（1 阶）</span>
+                <span>${basicGroup.length} 件</span>
+              </div>
+              <div class="bl-shop-grid">${basicGroup.map(renderCatalogCardHtml).join('')}</div>
+            </div>
+          `);
+        }
+        catalogEl.innerHTML = sections.join('');
+      }
+    }
+
+    const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
+    if (detailKey !== lastDetailKey) {
+      lastDetailKey = detailKey;
+      detailEl.innerHTML = renderDetailPaneHtml(vm);
+    }
+
+    const inventoryKey = `${invKey}|${vm.selectedItemId}|${vm.shopAccessible}`;
+    if (inventoryKey !== lastInventoryKey) {
+      lastInventoryKey = inventoryKey;
+      const slotsHtml = vm.inventorySlots
+        .map((slot) => {
+          if (!slot.item || !slot.itemId) {
+            return `<div class="bl-shop-inv-slot" data-testid="inv-slot-${slot.slotIndex}">
+              <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
+              <span class="bl-shop-inv-empty">空槽</span>
+            </div>`;
+          }
+
+          const slotClasses = [
+            'bl-shop-inv-slot',
+            'bl-shop-inv-slot--filled',
+            slot.isSelected ? 'bl-shop-inv-slot--selected' : '',
+            slot.isConsumedBySelected ? 'bl-shop-inv-slot--consumed' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const consumedBadge = slot.isConsumedBySelected
+            ? '<span class="bl-shop-inv-consumed-tag">折抵</span>'
+            : '';
+
+          return `<div class="${slotClasses}" data-testid="inv-slot-${slot.slotIndex}">
+            <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
+            ${consumedBadge}
+            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" title="查看 ${escapeHtml(slot.item.name)}">
+              <div class="bl-shop-inv-icon">${renderItemIconSvg(slot.item.iconShape, slot.item.accentColor, slot.item.tier)}</div>
+              <span class="bl-shop-inv-name">${escapeHtml(slot.item.name)}</span>
+            </button>
+            <button type="button" class="bl-shop-inv-sell-btn" data-action="sell-slot" data-slot-index="${slot.slotIndex}" data-testid="inv-sell-${slot.slotIndex}" aria-disabled="${vm.shopAccessible ? 'false' : 'true'}">出售 +${slot.sellValue}g</button>
+          </div>`;
+        })
+        .join('');
+
+      inventoryEl.innerHTML = `
+        <div class="bl-shop-inventory-head">
+          <span class="bl-shop-inventory-title">随身装备栏（${vm.usedSlots} / ${vm.maxSlots}）</span>
+          <span class="bl-shop-inventory-hint">点击装备查看合成路线 · 快捷出售按 ${SELL_REFUND_PERCENT}% 原价返还</span>
+        </div>
+        <div class="bl-shop-inventory-grid">${slotsHtml}</div>
+      `;
+    }
+  }
+
+  function selectItem(itemId: ItemId): void {
+    if (destroyed) {
+      return;
+    }
+    if (getItemDefinition(itemId) === undefined) {
+      return;
+    }
+    if (currentVm) {
+      currentVm = buildShopPanelViewModel({
+        heroId: currentVm.heroId,
+        gold: currentVm.gold,
+        inventory: currentVm.inventory,
+        selectedItemId: itemId,
+        filter: currentVm.filter,
+        shopAccessible: currentVm.shopAccessible,
+      });
+      render(currentVm);
+    }
+    actions.onSelectItem?.(itemId);
+  }
+
+  function setFilter(filter: ShopFilter): void {
+    if (destroyed) {
+      return;
+    }
+    const nextFilter = sanitizeFilter(filter);
+    if (currentVm) {
+      currentVm = buildShopPanelViewModel({
+        heroId: currentVm.heroId,
+        gold: currentVm.gold,
+        inventory: currentVm.inventory,
+        selectedItemId: currentVm.selectedItemId,
+        filter: nextFilter,
+        shopAccessible: currentVm.shopAccessible,
+      });
+      render(currentVm);
+    }
+    actions.onFilterChange?.(nextFilter);
+  }
+
+  function handleClick(event: Event): void {
+    if (destroyed) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const actionEl = target.closest<HTMLElement>('[data-action]');
+    if (!actionEl) {
+      return;
+    }
+
+    const action = actionEl.dataset.action;
+    switch (action) {
+      case 'set-filter': {
+        const filterVal = actionEl.dataset.filter;
+        if (filterVal) {
+          setFilter(sanitizeFilter(filterVal));
+        }
+        break;
+      }
+      case 'select-item': {
+        const itemId = actionEl.dataset.itemId;
+        if (itemId && getItemDefinition(itemId) !== undefined) {
+          selectItem(itemId as ItemId);
+        }
+        break;
+      }
+      case 'buy-item': {
+        if (!currentVm || !currentVm.selectedDetail.canBuy) {
+          return;
+        }
+        const itemId = actionEl.dataset.itemId;
+        if (itemId && itemId === currentVm.selectedDetail.itemId) {
+          actions.onBuyItem(itemId as ItemId);
+        }
+        break;
+      }
+      case 'quick-buy-component': {
+        if (!currentVm || !currentVm.recipeTree) {
+          return;
+        }
+        const slotPosRaw = Number(actionEl.dataset.slotPos);
+        const node = currentVm.recipeTree.components[slotPosRaw];
+        if (node && !node.owned && node.canQuickBuy) {
+          actions.onBuyItem(node.itemId);
+        }
+        break;
+      }
+      case 'sell-slot': {
+        if (!currentVm || !currentVm.shopAccessible) {
+          return;
+        }
+        const slotIndex = Number(actionEl.dataset.slotIndex);
+        if (
+          Number.isInteger(slotIndex) &&
+          slotIndex >= 0 &&
+          slotIndex < currentVm.inventorySlots.length &&
+          currentVm.inventorySlots[slotIndex]?.item !== null
+        ) {
+          actions.onSellItem(slotIndex);
+        }
+        break;
+      }
+      case 'close-shop': {
+        actions.onClose?.();
+        break;
+      }
+    }
+  }
+
+  root.addEventListener('click', handleClick);
+
+  return {
+    update(vm: ShopPanelViewModel): void {
+      if (destroyed) {
+        return;
+      }
+      currentVm = vm;
+      render(vm);
+    },
+    selectItem,
+    setFilter,
+    destroy(): void {
+      if (destroyed) {
+        return;
+      }
+      destroyed = true;
+      currentVm = null;
+      root.removeEventListener('click', handleClick);
+      root.remove();
+    },
+  };
+}

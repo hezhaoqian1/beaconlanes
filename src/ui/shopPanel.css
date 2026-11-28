@@ -1,0 +1,1135 @@
+/* 《烽垣三路》原创 UI 风格：「烽火与星图」营市与 2 合 1 装备合成树 */
+
+.bl-shop-root {
+  --bl-shop-bg-deep: rgba(11, 16, 36, 0.96);
+  --bl-shop-bg-panel: rgba(16, 24, 50, 0.94);
+  --bl-shop-bg-card: rgba(21, 31, 62, 0.94);
+  --bl-shop-bg-card-hover: rgba(28, 41, 80, 0.96);
+  --bl-shop-brass: #d8a24a;
+  --bl-shop-brass-bright: #f2b84b;
+  --bl-shop-brass-soft: rgba(216, 162, 74, 0.36);
+  --bl-shop-brass-faint: rgba(216, 162, 74, 0.16);
+  --bl-shop-ivory: #fff3d1;
+  --bl-shop-muted: #9aa7c7;
+  --bl-shop-emerald: #4ade80;
+  --bl-shop-emerald-soft: rgba(74, 222, 128, 0.18);
+  --bl-shop-amber: #ffaa5c;
+  --bl-shop-arcane: #60a5fa;
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: var(--bl-shop-ivory);
+  user-select: none;
+  box-sizing: border-box;
+}
+
+.bl-shop-root *,
+.bl-shop-root *::before,
+.bl-shop-root *::after {
+  box-sizing: border-box;
+}
+
+.bl-shop-shell {
+  position: relative;
+  width: 100%;
+  max-width: 980px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background:
+    radial-gradient(circle at 86% 8%, rgba(216, 162, 74, 0.14), transparent 44%),
+    radial-gradient(circle at 10% 92%, rgba(96, 165, 250, 0.1), transparent 42%),
+    linear-gradient(180deg, rgba(18, 27, 56, 0.97) 0%, var(--bl-shop-bg-deep) 100%);
+  border: 1px solid var(--bl-shop-brass-soft);
+  box-shadow:
+    0 16px 40px rgba(3, 6, 18, 0.78),
+    inset 0 1px 0 rgba(255, 243, 209, 0.16);
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0 calc(100% - 14px),
+    0 14px
+  );
+}
+
+/* 顶栏：营市徽标 + 英雄标识 + 金币与下波备战利息进度 */
+.bl-shop-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(216, 162, 74, 0.24);
+}
+
+.bl-shop-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bl-shop-emblem {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: rgba(9, 14, 29, 0.92);
+  border: 1px solid var(--bl-shop-brass);
+  clip-path: polygon(25% 4%, 75% 4%, 98% 50%, 75% 96%, 25% 96%, 2% 50%);
+}
+
+.bl-shop-emblem svg {
+  width: 24px;
+  height: 24px;
+}
+
+.bl-shop-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bl-shop-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bl-shop-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--bl-shop-ivory);
+}
+
+.bl-shop-subtitle {
+  font-size: 11px;
+  color: var(--bl-shop-muted);
+  letter-spacing: 0.04em;
+}
+
+.bl-shop-hero-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--bl-shop-hero-accent, var(--bl-shop-brass));
+  color: var(--bl-shop-hero-accent, var(--bl-shop-brass-bright));
+  background: rgba(9, 14, 29, 0.8);
+}
+
+.bl-shop-economy-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.bl-shop-gold-box {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 12px;
+  background: rgba(9, 14, 29, 0.88);
+  border: 1px solid rgba(242, 184, 75, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-gold-label {
+  font-size: 11px;
+  color: var(--bl-shop-muted);
+}
+
+.bl-shop-gold-value {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--bl-shop-brass-bright);
+  text-shadow: 0 0 10px rgba(242, 184, 75, 0.25);
+}
+
+.bl-shop-interest-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 224px;
+  padding: 5px 10px;
+  background: rgba(9, 14, 29, 0.84);
+  border: 1px solid rgba(216, 162, 74, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-interest-box--capped {
+  border-color: rgba(74, 222, 128, 0.55);
+  box-shadow: inset 0 0 12px rgba(74, 222, 128, 0.08);
+}
+
+.bl-shop-interest-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.bl-shop-interest-rate {
+  font-weight: 700;
+  color: var(--bl-shop-ivory);
+}
+
+.bl-shop-interest-pips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bl-shop-interest-pip {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  border: 1px solid rgba(216, 162, 74, 0.45);
+  background: rgba(216, 162, 74, 0.1);
+}
+
+.bl-shop-interest-pip--lit {
+  background: var(--bl-shop-brass-bright);
+  border-color: var(--bl-shop-ivory);
+  box-shadow: 0 0 6px rgba(242, 184, 75, 0.65);
+}
+
+.bl-shop-interest-box--capped .bl-shop-interest-pip--lit {
+  background: var(--bl-shop-emerald);
+  border-color: #bbf7d0;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
+}
+
+.bl-shop-interest-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--bl-shop-muted);
+}
+
+.bl-shop-interest-box--capped .bl-shop-interest-meta {
+  color: #86efac;
+  font-weight: 600;
+}
+
+.bl-shop-interest-track {
+  height: 3px;
+  width: 100%;
+  background: rgba(154, 167, 199, 0.18);
+  overflow: hidden;
+}
+
+.bl-shop-interest-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--bl-shop-brass), var(--bl-shop-brass-bright));
+  transition: width 140ms ease-out;
+}
+
+.bl-shop-interest-box--capped .bl-shop-interest-fill {
+  background: linear-gradient(90deg, #1f9d63, var(--bl-shop-emerald));
+}
+
+.bl-shop-close-btn {
+  padding: 6px 10px;
+  background: rgba(19, 28, 56, 0.9);
+  border: 1px solid rgba(216, 162, 74, 0.35);
+  color: var(--bl-shop-ivory);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.bl-shop-close-btn:hover {
+  border-color: var(--bl-shop-brass-bright);
+  background: rgba(30, 44, 84, 0.95);
+}
+
+.bl-shop-status-banner {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(216, 162, 74, 0.14);
+  border: 1px solid rgba(216, 162, 74, 0.45);
+}
+
+/* 主体双栏：左营市货架 / 右 2 合 1 合成路线图 */
+.bl-shop-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.96fr);
+  gap: 14px;
+  align-items: start;
+}
+
+/* 左侧货架区 */
+.bl-shop-catalog-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bl-shop-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bl-shop-filter-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bl-shop-muted);
+  background: rgba(11, 17, 37, 0.88);
+  border: 1px solid rgba(154, 167, 199, 0.24);
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease, background 110ms ease;
+}
+
+.bl-shop-filter-btn:hover {
+  color: var(--bl-shop-ivory);
+  border-color: rgba(216, 162, 74, 0.52);
+}
+
+.bl-shop-filter-btn--active {
+  color: #0b1024;
+  font-weight: 800;
+  background: linear-gradient(135deg, #fde68a, var(--bl-shop-brass));
+  border-color: var(--bl-shop-ivory);
+}
+
+.bl-shop-catalog-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 452px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(216, 162, 74, 0.45) rgba(9, 14, 29, 0.5);
+}
+
+.bl-shop-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--bl-shop-brass);
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(216, 162, 74, 0.18);
+  margin-bottom: 6px;
+}
+
+.bl-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bl-shop-item-card {
+  position: relative;
+  width: 100%;
+  padding: 8px 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  background: var(--bl-shop-bg-card);
+  border: 1px solid rgba(216, 162, 74, 0.24);
+  color: var(--bl-shop-ivory);
+  cursor: pointer;
+  transition: border-color 110ms ease, transform 90ms ease, background 110ms ease, box-shadow 110ms ease;
+}
+
+.bl-shop-item-card:hover {
+  background: var(--bl-shop-bg-card-hover);
+  border-color: rgba(242, 184, 75, 0.65);
+  transform: translateY(-1px);
+}
+
+.bl-shop-item-card--selected {
+  background: rgba(29, 43, 84, 0.98);
+  border-color: var(--bl-shop-brass-bright);
+  box-shadow:
+    0 0 0 1px rgba(242, 184, 75, 0.45),
+    0 6px 16px rgba(3, 6, 18, 0.55);
+}
+
+.bl-shop-item-card--affordable {
+  border-left: 3px solid var(--bl-shop-emerald);
+}
+
+.bl-shop-item-icon {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+
+.bl-shop-item-icon svg {
+  width: 38px;
+  height: 38px;
+}
+
+.bl-shop-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bl-shop-item-name-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bl-shop-item-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bl-shop-rec-star {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 0 4px;
+  color: #1c1303;
+  background: var(--bl-shop-brass-bright);
+}
+
+.bl-shop-owned-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 4px;
+  color: #062114;
+  background: var(--bl-shop-emerald);
+}
+
+.bl-shop-item-price-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-price-group {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.bl-shop-net-price {
+  font-weight: 800;
+  color: var(--bl-shop-brass-bright);
+}
+
+.bl-shop-net-price--short {
+  color: var(--bl-shop-amber);
+}
+
+.bl-shop-orig-price {
+  font-size: 10px;
+  color: var(--bl-shop-muted);
+  text-decoration: line-through;
+}
+
+.bl-shop-comp-pips {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.bl-shop-comp-pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid rgba(154, 167, 199, 0.45);
+  background: rgba(154, 167, 199, 0.12);
+}
+
+.bl-shop-comp-pip--owned {
+  background: var(--bl-shop-emerald);
+  border-color: #bbf7d0;
+  box-shadow: 0 0 5px rgba(74, 222, 128, 0.6);
+}
+
+.bl-shop-empty-state {
+  padding: 28px 16px;
+  text-align: center;
+  background: rgba(9, 14, 29, 0.72);
+  border: 1px dashed rgba(216, 162, 74, 0.3);
+  color: var(--bl-shop-muted);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 右侧：2 合 1 合成路线图详情面板 */
+.bl-shop-detail-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bl-shop-bg-panel);
+  border: 1px solid rgba(216, 162, 74, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 243, 209, 0.1);
+  min-width: 0;
+}
+
+.bl-shop-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.bl-shop-detail-emblem {
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle, rgba(255, 243, 209, 0.08), rgba(9, 14, 29, 0.96));
+  border: 1.5px solid var(--bl-item-accent, var(--bl-shop-brass));
+  clip-path: polygon(16% 0, 84% 0, 100% 16%, 100% 84%, 84% 100%, 16% 100%, 0 84%, 0 16%);
+}
+
+.bl-shop-detail-emblem svg {
+  width: 44px;
+  height: 44px;
+}
+
+.bl-shop-detail-identity {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bl-shop-detail-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bl-shop-detail-name {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.bl-shop-detail-price-box {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-detail-net {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--bl-shop-brass-bright);
+}
+
+.bl-shop-detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.bl-shop-badge {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid rgba(154, 167, 199, 0.3);
+  background: rgba(11, 17, 37, 0.85);
+  color: var(--bl-shop-muted);
+}
+
+.bl-shop-badge--tier2 {
+  border-color: rgba(242, 184, 75, 0.55);
+  color: var(--bl-shop-brass-bright);
+}
+
+.bl-shop-badge--saved {
+  border-color: rgba(74, 222, 128, 0.6);
+  background: var(--bl-shop-emerald-soft);
+  color: #86efac;
+}
+
+.bl-shop-badge--rec {
+  border-color: var(--bl-shop-ivory);
+  background: var(--bl-shop-brass-bright);
+  color: #1c1303;
+}
+
+.bl-shop-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.bl-shop-stat-chip {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bl-shop-ivory);
+  background: rgba(11, 17, 37, 0.86);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-passive-box {
+  padding: 7px 10px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--bl-shop-ivory);
+  background: rgba(9, 14, 29, 0.84);
+  border-left: 2.5px solid var(--bl-shop-brass-bright);
+}
+
+.bl-shop-passive-title {
+  font-weight: 800;
+  color: var(--bl-shop-brass-bright);
+  margin-right: 4px;
+}
+
+/* 可视化 2 合 1 分叉连线合成路线图 */
+.bl-shop-tree-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background:
+    radial-gradient(circle at 50% 18%, rgba(216, 162, 74, 0.08), transparent 62%),
+    rgba(9, 14, 29, 0.78);
+  border: 1px solid rgba(216, 162, 74, 0.26);
+}
+
+.bl-shop-tree-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--bl-shop-brass);
+  letter-spacing: 0.06em;
+}
+
+.bl-shop-tree-svg-wrap {
+  position: relative;
+  width: 100%;
+  height: 64px;
+}
+
+.bl-shop-tree-svg {
+  width: 100%;
+  height: 64px;
+  display: block;
+}
+
+.bl-shop-combine-pill {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  transform: translate(-50%, -50%);
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #1c1303;
+  background: linear-gradient(135deg, #fde68a, var(--bl-shop-brass));
+  border: 1px solid var(--bl-shop-ivory);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-tree-nodes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bl-shop-comp-node {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  background: var(--bl-shop-bg-card);
+  border: 1.5px solid rgba(216, 162, 74, 0.36);
+  transition: border-color 110ms ease, transform 90ms ease, background 110ms ease;
+}
+
+.bl-shop-comp-node--owned {
+  border-color: rgba(74, 222, 128, 0.75);
+  background: rgba(15, 36, 40, 0.85);
+}
+
+.bl-shop-comp-node--missing-buyable {
+  border-color: rgba(242, 184, 75, 0.65);
+}
+
+.bl-shop-comp-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bl-shop-comp-main[aria-disabled='true'] {
+  cursor: default;
+}
+
+.bl-shop-comp-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.bl-shop-comp-icon svg {
+  width: 34px;
+  height: 34px;
+}
+
+.bl-shop-comp-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bl-shop-comp-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bl-shop-comp-status {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-comp-status--owned {
+  color: #86efac;
+}
+
+.bl-shop-comp-status--missing {
+  color: var(--bl-shop-brass-bright);
+}
+
+.bl-shop-comp-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bl-shop-comp-quickbuy {
+  flex: 1;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0b1024;
+  background: linear-gradient(135deg, #fde68a, var(--bl-shop-brass));
+  border: 1px solid rgba(255, 243, 209, 0.7);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-comp-quickbuy:hover:not([aria-disabled='true']) {
+  filter: brightness(1.08);
+}
+
+.bl-shop-comp-quickbuy[aria-disabled='true'] {
+  color: var(--bl-shop-muted);
+  background: rgba(11, 17, 37, 0.85);
+  border-color: rgba(154, 167, 199, 0.25);
+  cursor: not-allowed;
+}
+
+.bl-shop-comp-inspect {
+  padding: 4px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--bl-shop-muted);
+  background: rgba(11, 17, 37, 0.85);
+  border: 1px solid rgba(154, 167, 199, 0.25);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bl-shop-comp-inspect:hover {
+  color: var(--bl-shop-ivory);
+  border-color: var(--bl-shop-brass);
+}
+
+.bl-shop-formula-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  background: rgba(14, 22, 46, 0.9);
+  border: 1px solid rgba(216, 162, 74, 0.2);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-formula-chip {
+  padding: 1px 6px;
+  background: rgba(21, 31, 62, 0.95);
+  border: 1px solid rgba(154, 167, 199, 0.26);
+  color: var(--bl-shop-ivory);
+}
+
+.bl-shop-formula-chip--owned {
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #86efac;
+}
+
+.bl-shop-formula-chip--result {
+  border-color: rgba(242, 184, 75, 0.65);
+  color: var(--bl-shop-brass-bright);
+  font-weight: 700;
+}
+
+.bl-shop-formula-op {
+  color: var(--bl-shop-brass);
+  font-weight: 800;
+}
+
+/* 基础件：可合成去向列表 */
+.bl-shop-upgrades-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: rgba(9, 14, 29, 0.78);
+  border: 1px solid rgba(216, 162, 74, 0.26);
+}
+
+.bl-shop-upgrades-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bl-shop-upgrade-card {
+  width: 100%;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  background: var(--bl-shop-bg-card);
+  border: 1px solid rgba(216, 162, 74, 0.28);
+  color: var(--bl-shop-ivory);
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease, transform 90ms ease;
+}
+
+.bl-shop-upgrade-card:hover {
+  background: var(--bl-shop-bg-card-hover);
+  border-color: var(--bl-shop-brass-bright);
+  transform: translateX(2px);
+}
+
+.bl-shop-upgrade-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.bl-shop-upgrade-icon svg {
+  width: 34px;
+  height: 34px;
+}
+
+.bl-shop-upgrade-mid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bl-shop-upgrade-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.bl-shop-upgrade-partner {
+  font-size: 11px;
+  color: var(--bl-shop-muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.bl-shop-partner-pill {
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid rgba(154, 167, 199, 0.3);
+}
+
+.bl-shop-partner-pill--owned {
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.65);
+  background: var(--bl-shop-emerald-soft);
+}
+
+.bl-shop-partner-pill--missing {
+  color: var(--bl-shop-amber);
+  border-color: rgba(255, 170, 92, 0.45);
+}
+
+.bl-shop-upgrade-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.bl-shop-upgrade-cta {
+  font-size: 10.5px;
+  color: var(--bl-shop-brass);
+  font-weight: 700;
+}
+
+/* 主购买按钮 */
+.bl-shop-primary-cta {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #0b1024;
+  background: linear-gradient(135deg, #fde68a 0%, #f2b84b 55%, #d8a24a 100%);
+  border: 1.5px solid var(--bl-shop-ivory);
+  box-shadow: 0 6px 18px rgba(216, 162, 74, 0.25);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: transform 90ms ease, filter 120ms ease, box-shadow 120ms ease;
+}
+
+.bl-shop-primary-cta:hover:not([aria-disabled='true']) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(242, 184, 75, 0.35);
+}
+
+.bl-shop-primary-cta:active:not([aria-disabled='true']) {
+  transform: translateY(0);
+}
+
+.bl-shop-primary-cta[aria-disabled='true'] {
+  color: var(--bl-shop-muted);
+  background: rgba(15, 23, 46, 0.92);
+  border-color: rgba(154, 167, 199, 0.3);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* 底部 6 格背包与 70% 快捷出售 */
+.bl-shop-inventory-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(216, 162, 74, 0.24);
+}
+
+.bl-shop-inventory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.bl-shop-inventory-title {
+  font-weight: 700;
+  color: var(--bl-shop-ivory);
+  letter-spacing: 0.04em;
+}
+
+.bl-shop-inventory-hint {
+  font-size: 11px;
+  color: var(--bl-shop-muted);
+}
+
+.bl-shop-inventory-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bl-shop-inv-slot {
+  position: relative;
+  min-height: 82px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  background: rgba(12, 19, 41, 0.92);
+  border: 1px solid rgba(154, 167, 199, 0.22);
+}
+
+.bl-shop-inv-slot--filled {
+  background: var(--bl-shop-bg-card);
+  border-color: rgba(216, 162, 74, 0.36);
+}
+
+.bl-shop-inv-slot--selected {
+  border-color: var(--bl-shop-brass-bright);
+  box-shadow: 0 0 0 1px rgba(242, 184, 75, 0.4);
+}
+
+.bl-shop-inv-slot--consumed {
+  border-color: var(--bl-shop-emerald);
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.28);
+}
+
+.bl-shop-inv-index {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--bl-shop-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-inv-consumed-tag {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  padding: 0 4px;
+  font-size: 9px;
+  font-weight: 800;
+  color: #062114;
+  background: var(--bl-shop-emerald);
+}
+
+.bl-shop-inv-select {
+  width: 100%;
+  padding: 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.bl-shop-inv-icon {
+  width: 32px;
+  height: 32px;
+}
+
+.bl-shop-inv-icon svg {
+  width: 32px;
+  height: 32px;
+}
+
+.bl-shop-inv-name {
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bl-shop-inv-sell-btn {
+  width: 100%;
+  padding: 2px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--bl-shop-amber);
+  background: rgba(11, 16, 36, 0.9);
+  border: 1px solid rgba(255, 170, 92, 0.42);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.bl-shop-inv-sell-btn:hover:not([aria-disabled='true']) {
+  color: #1c1303;
+  background: var(--bl-shop-amber);
+  border-color: var(--bl-shop-ivory);
+}
+
+.bl-shop-inv-sell-btn[aria-disabled='true'] {
+  color: var(--bl-shop-muted);
+  border-color: rgba(154, 167, 199, 0.22);
+  cursor: not-allowed;
+}
+
+.bl-shop-inv-empty {
+  margin: auto;
+  font-size: 11px;
+  color: rgba(154, 167, 199, 0.48);
+}
+
+/* 键盘焦点可见性 */
+.bl-shop-root button:focus-visible {
+  outline: 2px solid var(--bl-shop-brass-bright);
+  outline-offset: 1px;
+}
+
+@media (max-width: 820px) {
+  .bl-shop-main {
+    grid-template-columns: 1fr;
+  }
+
+  .bl-shop-inventory-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

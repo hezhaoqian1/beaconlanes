@@ -1,0 +1,453 @@
+import { HERO_LIST, getHeroDefinition } from '../data/heroes';
+import { getItemDefinition, type ItemId } from '../data/items';
+import type { HeroId } from '../data/types';
+import type { HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
+import { SimWorld } from '../sim/core/world';
+import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks';
+import { getXpToNextLevel } from '../sim/heroes/leveling';
+import { calculatePrepInterest } from '../sim/items/economy';
+import { getItemSellValue, quoteItemPurchase } from '../sim/items/shop';
+import { computeHeroStats } from '../sim/items/stats';
+import { renderHeroSilhouetteSvg } from './icons';
+import {
+  buildShopPanelViewModel,
+  escapeHtml,
+  mountShopPanel,
+  type ShopFilter,
+  type ShopPanelHandle,
+} from './shopPanel';
+
+interface LedgerEntry {
+  readonly kind: 'buy' | 'craft' | 'sell' | 'interest';
+  readonly text: string;
+}
+
+const INITIAL_SANDBOX_GOLD = 950;
+const MAX_LEDGER_ITEMS = 8;
+
+const shopMountEl = document.getElementById('shop-mount') as HTMLElement;
+const heroControlsEl = document.getElementById('hero-controls') as HTMLElement;
+const levelControlsEl = document.getElementById('level-controls') as HTMLElement;
+const btnAddGold = document.getElementById('btn-add-gold') as HTMLButtonElement;
+const btnSettleInterest = document.getElementById('btn-settle-interest') as HTMLButtonElement;
+const btnTogglePhase = document.getElementById('btn-toggle-phase') as HTMLButtonElement;
+const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
+const heroEmblemEl = document.getElementById('hero-emblem') as HTMLElement;
+const heroNameEl = document.getElementById('hero-name') as HTMLElement;
+const heroSubEl = document.getElementById('hero-sub') as HTMLElement;
+const heroLevelPillEl = document.getElementById('hero-level-pill') as HTMLElement;
+const heroStatGridEl = document.getElementById('hero-stat-grid') as HTMLElement;
+const ledgerListEl = document.getElementById('ledger-list') as HTMLElement;
+const txCountEl = document.getElementById('tx-count') as HTMLElement;
+
+let selectedHeroId: HeroId = 'windplume';
+let selectedLevel = 6;
+let selectedFilter: ShopFilter = 'recommended';
+let selectedItemId: ItemId | null = 'gale_recurve';
+let shopAccessible = true;
+let ledger: LedgerEntry[] = [];
+
+let heroSystem: HeroSystem;
+let simWorld: SimWorld;
+let pendingGoldDelta = 0;
+let pendingGoldReason = '';
+let pendingTargetLevel: number | null = null;
+let shopHandle: ShopPanelHandle;
+
+function createSandboxHooks(baseSystem: HeroSystem): HeroModuleHooks {
+  return {
+    ...baseSystem.hooks,
+    onHeroTick(ctx: SimContext, hero: UnitState): void {
+      if (hero.isPlayer) {
+        if (pendingTargetLevel !== null && (hero.level ?? 1) < pendingTargetLevel) {
+          let safety = 0;
+          while ((hero.level ?? 1) < pendingTargetLevel && safety < 20) {
+            const need = getXpToNextLevel(hero.level ?? 1);
+            if (need <= 0) break;
+            baseSystem.grantXp(hero, need, ctx);
+            safety += 1;
+          }
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          pendingTargetLevel = null;
+        }
+        if (pendingGoldDelta !== 0) {
+          const delta = pendingGoldDelta;
+          const reason = pendingGoldReason || 'sandbox_grant';
+          pendingGoldDelta = 0;
+          pendingGoldReason = '';
+          ctx.addGold(delta, reason);
+        }
+      }
+      baseSystem.hooks.onHeroTick?.(ctx, hero);
+    },
+  };
+}
+
+function initSession(heroId: HeroId, level: number): void {
+  selectedHeroId = heroId;
+  selectedLevel = level;
+  shopAccessible = true;
+  ledger = [];
+
+  const heroDef = getHeroDefinition(heroId);
+  selectedItemId = (heroDef.recommendedItems[0] as ItemId | undefined) ?? 'gale_recurve';
+  selectedFilter = 'recommended';
+
+  heroSystem = createHeroSystem();
+  simWorld = new SimWorld({
+    seed: 20261128,
+    mode: 'm0_single_lane',
+    heroIds: [heroId],
+    hooks: createSandboxHooks(heroSystem),
+  });
+
+  // Top up starting gold from SimWorld's 150g to 950g so user can test multi-step 2-to-1 crafting immediately
+  const initialView = simWorld.getWorldView();
+  pendingGoldDelta = Math.max(0, INITIAL_SANDBOX_GOLD - initialView.economy.gold);
+  pendingGoldReason = 'sandbox_starting_budget';
+  pendingTargetLevel = level > 1 ? level : null;
+  simWorld.step();
+
+  syncControlsUi();
+  renderAll();
+}
+
+function getPlayerHeroFromView(): {
+  hero: UnitState;
+  gold: number;
+  inventory: ItemId[];
+} {
+  const view = simWorld.getWorldView();
+  const hero = view.units.find((u) => u.id === view.playerHeroId)!;
+  return {
+    hero,
+    gold: Math.floor(view.economy.gold),
+    inventory: [...((hero.items ?? []) as ItemId[])],
+  };
+}
+
+function pushLedger(entry: LedgerEntry): void {
+  ledger = [entry, ...ledger].slice(0, MAX_LEDGER_ITEMS);
+}
+
+function handleBuyItem(itemId: ItemId): void {
+  if (!shopAccessible) {
+    return;
+  }
+  const before = getPlayerHeroFromView();
+  const quote = quoteItemPurchase(
+    {
+      gold: before.gold,
+      totalEarned: before.gold,
+      totalSpent: 0,
+      lastInterest: 0,
+      inventory: before.inventory,
+    },
+    itemId,
+  );
+  const itemDef = getItemDefinition(itemId);
+  if (!quote.canBuy || !itemDef) {
+    return;
+  }
+
+  simWorld.enqueueCommand({
+    type: 'buy_item',
+    heroId: before.hero.id,
+    itemId,
+  });
+  simWorld.step();
+
+  const after = getPlayerHeroFromView();
+  if (
+    after.gold !== before.gold ||
+    after.inventory.length !== before.inventory.length ||
+    after.inventory.join(',') !== before.inventory.join(',')
+  ) {
+    const saved = Math.max(0, itemDef.cost - quote.netCost);
+    if (itemDef.tier === 2 && saved > 0) {
+      const consumedNames = quote.consumedItemIds
+        .map((id) => getItemDefinition(id)?.name ?? id)
+        .join(' + ');
+      pushLedger({
+        kind: 'craft',
+        text: `合成「${itemDef.name}」：净付 ${quote.netCost}g（自动折抵 ${consumedNames} 省 ${saved}g）`,
+      });
+    } else {
+      pushLedger({
+        kind: itemDef.tier === 2 ? 'craft' : 'buy',
+        text: `购入「${itemDef.name}」：花费 ${quote.netCost}g（背包 ${after.inventory.length}/6）`,
+      });
+    }
+  }
+  renderAll();
+}
+
+function handleSellItem(slotIndex: number): void {
+  if (!shopAccessible) {
+    return;
+  }
+  const before = getPlayerHeroFromView();
+  const soldId = before.inventory[slotIndex];
+  const soldDef = soldId ? getItemDefinition(soldId) : undefined;
+  if (!soldId || !soldDef) {
+    return;
+  }
+
+  const refund = getItemSellValue(soldId);
+  simWorld.enqueueCommand({
+    type: 'sell_item',
+    heroId: before.hero.id,
+    slotIndex,
+  });
+  simWorld.step();
+
+  const after = getPlayerHeroFromView();
+  if (after.inventory.length !== before.inventory.length) {
+    pushLedger({
+      kind: 'sell',
+      text: `出售「${soldDef.name}」（槽 ${slotIndex + 1}）：返还 +${refund}g（70%）`,
+    });
+  }
+  renderAll();
+}
+
+function grantSandboxGold(amount: number, reason: string, ledgerText: string, kind: LedgerEntry['kind']): void {
+  pendingGoldDelta += amount;
+  pendingGoldReason = reason;
+  simWorld.step();
+  pushLedger({ kind, text: ledgerText });
+  renderAll();
+}
+
+function fmtStat(val: number, digits = 0): string {
+  if (!Number.isFinite(val)) return '0';
+  return digits === 0 ? String(Math.round(val)) : val.toFixed(digits);
+}
+
+function renderHeroStatsPanel(hero: UnitState): void {
+  const heroDef = getHeroDefinition(selectedHeroId);
+  const level = hero.level ?? selectedLevel;
+  const baseOnly = computeHeroStats(heroDef, level, []);
+
+  heroEmblemEl.innerHTML = renderHeroSilhouetteSvg(
+    heroDef.silhouette,
+    heroDef.signatureColor,
+    heroDef.accentColor,
+  );
+  heroNameEl.textContent = heroDef.name;
+  heroSubEl.textContent = `${heroDef.title} · 背包 ${(hero.items ?? []).length}/6`;
+  heroLevelPillEl.textContent = `Lv.${level}`;
+
+  const rows: Array<{
+    label: string;
+    value: string;
+    deltaText: string;
+  }> = [
+    {
+      label: '最大生命',
+      value: fmtStat(hero.maxHp),
+      deltaText:
+        hero.maxHp - baseOnly.maxHp >= 1 ? `+${fmtStat(hero.maxHp - baseOnly.maxHp)}` : '',
+    },
+    {
+      label: '最大法力',
+      value: fmtStat(hero.maxMana),
+      deltaText:
+        hero.maxMana - baseOnly.maxMana >= 1 ? `+${fmtStat(hero.maxMana - baseOnly.maxMana)}` : '',
+    },
+    {
+      label: '攻击力',
+      value: fmtStat(hero.attackDamage, 1),
+      deltaText:
+        hero.attackDamage - baseOnly.attackDamage >= 0.5
+          ? `+${fmtStat(hero.attackDamage - baseOnly.attackDamage, 1)}`
+          : '',
+    },
+    {
+      label: '法术强度',
+      value: fmtStat(hero.abilityPower, 1),
+      deltaText:
+        hero.abilityPower - baseOnly.abilityPower >= 0.5
+          ? `+${fmtStat(hero.abilityPower - baseOnly.abilityPower, 1)}`
+          : '',
+    },
+    {
+      label: '攻击速度',
+      value: `${fmtStat(hero.attackSpeed, 2)}/s`,
+      deltaText:
+        hero.attackSpeed - baseOnly.attackSpeed >= 0.02
+          ? `+${fmtStat(hero.attackSpeed - baseOnly.attackSpeed, 2)}`
+          : '',
+    },
+    {
+      label: '移动速度',
+      value: fmtStat(hero.moveSpeed),
+      deltaText:
+        hero.moveSpeed - baseOnly.moveSpeed >= 1
+          ? `+${fmtStat(hero.moveSpeed - baseOnly.moveSpeed)}`
+          : '',
+    },
+    {
+      label: '护甲 / 魔抗',
+      value: `${fmtStat(hero.armor)} / ${fmtStat(hero.magicResist)}`,
+      deltaText:
+        hero.armor - baseOnly.armor >= 1 || hero.magicResist - baseOnly.magicResist >= 1
+          ? `+${fmtStat(hero.armor - baseOnly.armor)}/+${fmtStat(hero.magicResist - baseOnly.magicResist)}`
+          : '',
+    },
+    {
+      label: '冷却缩减',
+      value: `${Math.round((hero.cooldownReduction ?? 0) * 100)}%`,
+      deltaText:
+        (hero.cooldownReduction ?? 0) > 0.005
+          ? `+${Math.round((hero.cooldownReduction ?? 0) * 100)}%`
+          : '',
+    },
+    {
+      label: '物穿 / 法穿',
+      value: `${fmtStat(hero.armorPen ?? 0)} / ${fmtStat(hero.magicPen ?? 0)}`,
+      deltaText:
+        (hero.armorPen ?? 0) > 0 || (hero.magicPen ?? 0) > 0
+          ? `+${fmtStat(hero.armorPen ?? 0)}/+${fmtStat(hero.magicPen ?? 0)}`
+          : '',
+    },
+    {
+      label: '吸血 / 韧性',
+      value: `${Math.round((hero.lifeSteal ?? 0) * 100)}% / ${Math.round((hero.tenacity ?? 0) * 100)}%`,
+      deltaText:
+        (hero.lifeSteal ?? 0) > 0.005 || (hero.tenacity ?? 0) > 0.005
+          ? '已激活'
+          : '',
+    },
+  ];
+
+  heroStatGridEl.innerHTML = rows
+    .map(
+      (row) => `<div class="stat-cell${row.deltaText ? ' stat-cell--boosted' : ''}">
+        <span class="stat-label">${escapeHtml(row.label)}</span>
+        <div class="stat-val-row">
+          <span class="stat-val">${escapeHtml(row.value)}</span>
+          ${row.deltaText ? `<span class="stat-delta">${escapeHtml(row.deltaText)}</span>` : ''}
+        </div>
+      </div>`,
+    )
+    .join('');
+}
+
+function renderLedger(): void {
+  txCountEl.textContent = `${ledger.length} 笔`;
+  if (ledger.length === 0) {
+    ledgerListEl.innerHTML =
+      '<li class="ledger-empty">点击左侧基础件或成品「一键合成 / 出售」体验完整买卖流程。</li>';
+    return;
+  }
+  ledgerListEl.innerHTML = ledger
+    .map(
+      (entry) =>
+        `<li class="ledger-item ledger-item--${entry.kind}">${escapeHtml(entry.text)}</li>`,
+    )
+    .join('');
+}
+
+function renderAll(): void {
+  const { hero, gold, inventory } = getPlayerHeroFromView();
+  const vm = buildShopPanelViewModel({
+    heroId: selectedHeroId,
+    gold,
+    inventory,
+    selectedItemId,
+    filter: selectedFilter,
+    shopAccessible,
+  });
+  selectedItemId = vm.selectedItemId;
+  shopHandle.update(vm);
+  renderHeroStatsPanel(hero);
+  renderLedger();
+
+  const interest = calculatePrepInterest(gold);
+  btnSettleInterest.textContent = `结算利息 (+${interest}g)`;
+  btnTogglePhase.textContent = shopAccessible ? '当前：备战期可买' : '当前：战斗期只读';
+  btnTogglePhase.classList.toggle('ctrl-btn--active', !shopAccessible);
+}
+
+function syncControlsUi(): void {
+  for (const btn of heroControlsEl.querySelectorAll<HTMLButtonElement>('[data-hero-id]')) {
+    btn.classList.toggle('ctrl-btn--active', btn.dataset.heroId === selectedHeroId);
+  }
+  for (const btn of levelControlsEl.querySelectorAll<HTMLButtonElement>('[data-level]')) {
+    btn.classList.toggle('ctrl-btn--active', Number(btn.dataset.level) === selectedLevel);
+  }
+}
+
+// Build hero switcher buttons
+heroControlsEl.innerHTML = HERO_LIST.map(
+  (h) =>
+    `<button type="button" class="ctrl-btn" data-hero-id="${escapeHtml(h.id)}" data-testid="hero-switch-${escapeHtml(h.id)}">${escapeHtml(h.name)}</button>`,
+).join('');
+
+heroControlsEl.addEventListener('click', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLButtonElement)) return;
+  const heroId = target.dataset.heroId as HeroId | undefined;
+  if (heroId) {
+    target.blur();
+    initSession(heroId, selectedLevel);
+  }
+});
+
+levelControlsEl.addEventListener('click', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLButtonElement)) return;
+  const level = Number(target.dataset.level);
+  if (Number.isInteger(level) && level >= 1 && level <= 15) {
+    target.blur();
+    initSession(selectedHeroId, level);
+  }
+});
+
+btnAddGold.addEventListener('click', () => {
+  btnAddGold.blur();
+  grantSandboxGold(500, 'sandbox_loot', '领取波次战利品：+500g', 'interest');
+});
+
+btnSettleInterest.addEventListener('click', () => {
+  btnSettleInterest.blur();
+  const { gold } = getPlayerHeroFromView();
+  const interest = calculatePrepInterest(gold);
+  if (interest <= 0) {
+    pushLedger({ kind: 'interest', text: `当前持金 ${gold}g 不足 100g，本波备战利息 +0g` });
+    renderLedger();
+    return;
+  }
+  grantSandboxGold(
+    interest,
+    'prep_interest',
+    `备战期利息结算（持金 ${gold}g）：+${interest}g`,
+    'interest',
+  );
+});
+
+btnTogglePhase.addEventListener('click', () => {
+  btnTogglePhase.blur();
+  shopAccessible = !shopAccessible;
+  renderAll();
+});
+
+btnReset.addEventListener('click', () => {
+  btnReset.blur();
+  initSession(selectedHeroId, selectedLevel);
+});
+
+shopHandle = mountShopPanel(shopMountEl, {
+  onBuyItem: handleBuyItem,
+  onSellItem: handleSellItem,
+  onSelectItem(itemId) {
+    selectedItemId = itemId;
+  },
+  onFilterChange(filter) {
+    selectedFilter = filter;
+  },
+});
+
+initSession(selectedHeroId, selectedLevel);
