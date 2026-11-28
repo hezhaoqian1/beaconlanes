@@ -208,7 +208,7 @@ export class BattleScene extends Phaser.Scene {
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
-      onLaneLeak: (_lane, _status) => {
+      onLaneLeak: () => {
         this.soundEngine.triggerAlertCue('lane_leak', this.latestView.tick);
       },
       onToggleMute: () => {
@@ -287,7 +287,7 @@ export class BattleScene extends Phaser.Scene {
     }
 
     if (steps > 0) {
-      this.latestView = this.world.getWorldView();
+      this.latestView = this.world.getReadOnlyWorldView();
     }
 
     if (tickEvents.length > 0) {
@@ -360,7 +360,7 @@ export class BattleScene extends Phaser.Scene {
 
     this.syncHeroSkillMetadata(playerHeroId);
 
-    this.latestView = this.world.getWorldView();
+    this.latestView = this.world.getReadOnlyWorldView();
     this.configureCameraBounds();
     this.snapCameraToPlayerHero();
   }
@@ -383,6 +383,7 @@ export class BattleScene extends Phaser.Scene {
         slot,
         name: sk.name,
         manaCost: sk.manaCosts[0] ?? 0,
+        manaCosts: sk.manaCosts,
         fallbackCooldownSec: sk.cooldowns[0] ?? 6,
         unlockLevel: sk.unlockLevel,
       });

@@ -496,10 +496,10 @@ export class SoundEngine {
     if (this.disposed || this.muted || !this.ctx || !this.masterInput || this.ctx.state !== 'running') {
       return false;
     }
-    const now =
-      Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
-        ? this.ctx.currentTime
-        : 0;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) {
+      return false;
+    }
     this.pruneEndedVoices(now);
 
     const cooldown = CUE_COOLDOWN_SECONDS[kind];

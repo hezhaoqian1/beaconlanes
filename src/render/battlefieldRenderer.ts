@@ -139,6 +139,56 @@ function drawRegularPolygon(
   }
 }
 
+function drawPolyEllipse(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  sides = 12,
+  fill = true,
+  stroke = false,
+): void {
+  const rx = width * 0.5;
+  const ry = height * 0.5;
+  g.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = (TAU * i) / sides;
+    const px = cx + Math.cos(a) * rx;
+    const py = cy + Math.sin(a) * ry;
+    if (i === 0) {
+      g.moveTo(px, py);
+    } else {
+      g.lineTo(px, py);
+    }
+  }
+  g.closePath();
+  if (fill) {
+    g.fillPath();
+  }
+  if (stroke) {
+    g.strokePath();
+  }
+}
+
+function updateTextContentAndColor(
+  textObj: Phaser.GameObjects.Text,
+  nextText: string,
+  nextColor: string,
+): void {
+  const colorChanged = textObj.style.color !== nextColor;
+  const textChanged = textObj.text !== nextText;
+  if (colorChanged && textChanged) {
+    // Mutate style color directly before setText so Phaser rasterizes the offscreen canvas ONCE.
+    textObj.style.color = nextColor;
+    textObj.setText(nextText);
+  } else if (colorChanged) {
+    textObj.setColor(nextColor);
+  } else if (textChanged) {
+    textObj.setText(nextText);
+  }
+}
+
 function drawArcPoly(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -434,9 +484,22 @@ export class BattlefieldRenderer {
     // Detect delayed-detonation zones (e.g., R meteor) that expired since last frame and trigger impact burst
     this.trackDetonatingZones(view.zones);
 
-    // Ingest per-tick events into pooled VFX and floating combat text
+    // Compute cull bounds directly from live camera scroll/size/zoom (never stale cam.worldView on frame 0/restart)
+    const cam = this.scene.cameras.main;
+    const zoomX = cam.zoomX > 0 ? cam.zoomX : 1;
+    const zoomY = cam.zoomY > 0 ? cam.zoomY : 1;
+    const displayW = cam.width / zoomX;
+    const displayH = cam.height / zoomY;
+    const camMidX = cam.scrollX + cam.width * 0.5;
+    const camMidY = cam.scrollY + cam.height * 0.5;
+    const minX = camMidX - displayW * 0.5 - CULL_PADDING;
+    const maxX = camMidX + displayW * 0.5 + CULL_PADDING;
+    const minY = camMidY - displayH * 0.5 - CULL_PADDING;
+    const maxY = camMidY + displayH * 0.5 + CULL_PADDING;
+
+    // Ingest per-tick events into pooled VFX and floating combat text (culling off-screen damage chatter)
     if (events.length > 0) {
-      this.ingestEvents(view, events);
+      this.ingestEvents(view, events, minX, maxX, minY, maxY);
     }
 
     // Update previous hero positions AFTER ingestEvents so E dash sees departure -> landing cleanly
@@ -457,23 +520,10 @@ export class BattlefieldRenderer {
     this.unitGraphics.clear();
     this.fxGraphics.clear();
 
-    // Compute cull bounds directly from live camera scroll/size/zoom (never stale cam.worldView on frame 0/restart)
-    const cam = this.scene.cameras.main;
-    const zoomX = cam.zoomX > 0 ? cam.zoomX : 1;
-    const zoomY = cam.zoomY > 0 ? cam.zoomY : 1;
-    const displayW = cam.width / zoomX;
-    const displayH = cam.height / zoomY;
-    const camMidX = cam.scrollX + cam.width * 0.5;
-    const camMidY = cam.scrollY + cam.height * 0.5;
-    const minX = camMidX - displayW * 0.5 - CULL_PADDING;
-    const maxX = camMidX + displayW * 0.5 + CULL_PADDING;
-    const minY = camMidY - displayH * 0.5 - CULL_PADDING;
-    const maxY = camMidY + displayH * 0.5 + CULL_PADDING;
-
     // 1. Dynamic ground layer: rifts, beacon aura, zones, aim preview
     this.drawRiftVortices(view);
     this.drawBeaconGroundAura(view);
-    this.drawZones(view.zones);
+    this.drawZones(view.zones, minX, maxX, minY, maxY);
     if (aimPreview !== null) {
       this.drawAimPreview(aimPreview);
     }
@@ -528,7 +578,17 @@ export class BattlefieldRenderer {
       this.drawBeaconUnit(beaconUnit);
     }
     for (let i = 0; i < towers.length; i++) {
-      this.drawTower(towers[i], aliveEnemies, view.phase);
+      const tw = towers[i];
+      const pad = Math.max(220, tw.attackRange + 40);
+      if (
+        tw.pos.x < minX - pad ||
+        tw.pos.x > maxX + pad ||
+        tw.pos.y < minY - pad ||
+        tw.pos.y > maxY + pad
+      ) {
+        continue;
+      }
+      this.drawTower(tw, aliveEnemies, view.phase);
     }
     for (let i = 0; i < minions.length; i++) {
       const m = minions[i];
@@ -557,7 +617,7 @@ export class BattlefieldRenderer {
 
     // 3. Projectiles + transient effects + floating combat numbers
     this.drawProjectiles(view.projectiles, minX, maxX, minY, maxY);
-    this.updateAndDrawEffects(dt);
+    this.updateAndDrawEffects(dt, minX, maxX, minY, maxY);
     this.updateFloatingTexts(dt);
   }
 
@@ -1161,12 +1221,27 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35 + Math.PI / 4, false, true);
   }
 
-  private drawZones(zones: readonly ZoneEffectState[]): void {
+  private drawZones(
+    zones: readonly ZoneEffectState[],
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     const g = this.groundGraphics;
     const t = this.elapsedTime;
 
     for (let i = 0; i < zones.length; i++) {
       const zone = zones[i];
+      const pad = zone.radius + 16;
+      if (
+        zone.pos.x < minX - pad ||
+        zone.pos.x > maxX + pad ||
+        zone.pos.y < minY - pad ||
+        zone.pos.y > maxY + pad
+      ) {
+        continue;
+      }
       const total = Math.max(1, zone.totalTicks);
       const remainingRatio = clamp(zone.remainingTicks / total, 0, 1);
       const progress = 1 - remainingRatio;
@@ -1395,9 +1470,7 @@ export class BattlefieldRenderer {
 
         // Progress arc around the site (28% on 2 waves left, 68% on 1 wave left)
         g.lineStyle(4, 0x70eeff, 0.95);
-        g.beginPath();
-        g.arc(x, y, r * 0.74, -Math.PI / 2, -Math.PI / 2 + TAU * stageProgress, false);
-        g.strokePath();
+        drawArcPoly(g, x, y, r * 0.74, -Math.PI / 2, TAU * stageProgress, 28);
 
         // Rising masonry core (higher & warmer when only 1 wave remains!)
         const coreR = wavesLeft >= 2 ? r * 0.34 : r * 0.56;
@@ -1587,7 +1660,12 @@ export class BattlefieldRenderer {
         }
       }
       if (missing > 0) {
-        this.laneLeakThresholdY[lane] = living === 0 ? -Infinity : shallowestDestroyedY - 80;
+        this.laneLeakThresholdY[lane] =
+          living === 0
+            ? -Infinity
+            : deepestLivingY > -Infinity
+              ? Math.min(shallowestDestroyedY - 80, deepestLivingY + 40)
+              : shallowestDestroyedY - 80;
       } else if (living > 0 && deepestLivingY > -Infinity) {
         this.laneLeakThresholdY[lane] = deepestLivingY + 40;
       } else {
@@ -1638,10 +1716,10 @@ export class BattlefieldRenderer {
           ? Math.max(unit.radius * 1.68, 22)
           : Math.max(unit.radius * 1.54, 24);
 
-    // Ground shadow
+    // Ground shadow (low-poly 10-gon ellipse instead of 32-pt Phaser fillEllipse)
     const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.34;
     g.fillStyle(0x050814, unit.flying ? 0.34 : 0.48);
-    g.fillEllipse(x, y + shadowOffsetY, r * 1.85, r * 0.95);
+    drawPolyEllipse(g, x, y + shadowOffsetY, r * 1.85, r * 0.95, 10, true, false);
 
     if (archetype === 'melee') {
       // Unmistakable armored frontline infantry: broad pauldrons + helmet + left heater shield + right blade
@@ -1652,10 +1730,8 @@ export class BattlefieldRenderer {
       // Broad armored shoulders (perpendicular to facing)
       g.fillStyle(bodyFill, 1);
       g.lineStyle(1.8, trimColor, 0.95);
-      g.fillCircle(x + px * r * 0.48, y + py * r * 0.48, r * 0.42);
-      g.strokeCircle(x + px * r * 0.48, y + py * r * 0.48, r * 0.42);
-      g.fillCircle(x - px * r * 0.48, y - py * r * 0.48, r * 0.42);
-      g.strokeCircle(x - px * r * 0.48, y - py * r * 0.48, r * 0.42);
+      drawRegularPolygon(g, x + px * r * 0.48, y + py * r * 0.48, r * 0.42, 10, 0, true, true);
+      drawRegularPolygon(g, x - px * r * 0.48, y - py * r * 0.48, r * 0.42, 10, 0, true, true);
 
       // Right-hand protruding melee sword / halberd blade
       const handRx = x - px * r * 0.52 + cos * r * 0.18;
@@ -1676,17 +1752,14 @@ export class BattlefieldRenderer {
       const shX = x + px * r * 0.36 + cos * r * 0.52;
       const shY = y + py * r * 0.36 + sin * r * 0.52;
       g.lineStyle(4.2, isAlly ? COLOR_AMBER_GOLD : 0xc280ff, 0.98);
-      g.beginPath();
-      g.arc(shX - cos * r * 0.38, shY - sin * r * 0.38, r * 0.78, unit.facing - 0.62, unit.facing + 0.85, false);
-      g.strokePath();
+      drawArcPoly(g, shX - cos * r * 0.38, shY - sin * r * 0.38, r * 0.78, unit.facing - 0.62, 1.47, 18);
 
       // Central armored helmet + visor crest
       g.fillStyle(isAlly ? 0x2fc2ad : 0x6229a8, 1);
-      g.fillCircle(x, y, r * 0.52);
       g.lineStyle(2, trimColor, 0.98);
-      g.strokeCircle(x, y, r * 0.52);
+      drawRegularPolygon(g, x, y, r * 0.52, 10, 0, true, true);
       g.fillStyle(bladeColor, 0.92);
-      g.fillCircle(x + cos * r * 0.22, y + sin * r * 0.22, r * 0.18);
+      drawRegularPolygon(g, x + cos * r * 0.22, y + sin * r * 0.22, r * 0.18, 6, 0, true, false);
     } else if (archetype === 'ranged') {
       // Unmistakable ranged silhouette: slim hooded cloak + wide forward crossbow (ally) or orb-staff (enemy)
       if (isAlly) {
@@ -1725,13 +1798,12 @@ export class BattlefieldRenderer {
         g.lineStyle(2.4, COLOR_WARM_IVORY, 0.98);
         g.lineBetween(x + cos * r * 0.1, y + sin * r * 0.1, x + cos * r * 1.25, y + sin * r * 1.25);
         g.fillStyle(0xffe07d, 1);
-        g.fillCircle(x + cos * r * 1.22, y + sin * r * 1.22, 3.2);
+        drawRegularPolygon(g, x + cos * r * 1.22, y + sin * r * 1.22, 3.2, 6, 0, true, false);
 
         // Hooded archer head
         g.fillStyle(0xf0c975, 1);
-        g.fillCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.42);
         g.lineStyle(1.6, COLOR_WARM_IVORY, 0.92);
-        g.strokeCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.42);
+        drawRegularPolygon(g, x - cos * r * 0.08, y - sin * r * 0.08, r * 0.42, 10, 0, true, true);
       } else {
         // Enemy ranged caster/archer: slender dark-magenta hooded mantle + forward floating arcane orb staff
         g.fillStyle(0x6e1b6e, 1);
@@ -1762,17 +1834,16 @@ export class BattlefieldRenderer {
         g.lineStyle(2.4, 0xc77dff, 0.92);
         g.lineBetween(staffBaseX, staffBaseY, orbX, orbY);
         g.fillStyle(0xe86bff, 0.38);
-        g.fillCircle(orbX, orbY, r * 0.46);
+        drawRegularPolygon(g, orbX, orbY, r * 0.46, 10, 0, true, false);
         g.fillStyle(0xffa8ff, 0.98);
-        g.fillCircle(orbX, orbY, r * 0.26);
+        drawRegularPolygon(g, orbX, orbY, r * 0.26, 8, 0, true, false);
         g.fillStyle(0xffffff, 0.96);
-        g.fillCircle(orbX, orbY, r * 0.12);
+        drawRegularPolygon(g, orbX, orbY, r * 0.12, 6, 0, true, false);
 
         // Hooded head
         g.fillStyle(0x9a2992, 1);
-        g.fillCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.4);
         g.lineStyle(1.6, 0xf7b8ff, 0.95);
-        g.strokeCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.4);
+        drawRegularPolygon(g, x - cos * r * 0.08, y - sin * r * 0.08, r * 0.4, 10, 0, true, true);
       }
     } else if (archetype === 'siege') {
       // Heavy wheeled siege battering carriage with cannon barrel
@@ -1782,7 +1853,7 @@ export class BattlefieldRenderer {
       g.lineStyle(4.5, isAlly ? COLOR_WARM_IVORY : 0xe8a8ff, 0.95);
       g.lineBetween(x, y, x + cos * r * 1.42, y + sin * r * 1.42);
       g.fillStyle(COLOR_AMBER_GOLD, 0.9);
-      g.fillCircle(x, y, r * 0.35);
+      drawRegularPolygon(g, x, y, r * 0.35, 8, 0, true, false);
     } else if (archetype === 'flying') {
       // Elevated twin-wing sky bat/dart
       const flap = Math.sin(this.elapsedTime * 12 + unit.id) * 0.15;
@@ -1809,12 +1880,9 @@ export class BattlefieldRenderer {
       // Heavy front-shield bulwark unit
       g.fillStyle(isAlly ? 0x26998a : 0x451c78, 1);
       g.lineStyle(2, isAlly ? COLOR_AMBER_GOLD : 0xb170ff, 0.95);
-      g.fillCircle(x, y, r * 0.9);
-      g.strokeCircle(x, y, r * 0.9);
+      drawRegularPolygon(g, x, y, r * 0.9, 12, 0, true, true);
       g.lineStyle(5, isAlly ? COLOR_WARM_IVORY : 0xdca8ff, 0.98);
-      g.beginPath();
-      g.arc(x, y, r * 1.16, unit.facing - 1.05, unit.facing + 1.05, false);
-      g.strokePath();
+      drawArcPoly(g, x, y, r * 1.16, unit.facing - 1.05, 2.1, 20);
     } else if (archetype === 'bomber') {
       // Spiky volatile star orb (violet-amber, never red outline)
       const pulse = Math.sin(this.elapsedTime * 9 + unit.id) * 0.5 + 0.5;
@@ -1822,13 +1890,12 @@ export class BattlefieldRenderer {
       g.lineStyle(2, 0xffb35c, 0.98);
       drawFourPointStar(g, x, y, r * (1.25 + pulse * 0.14), r * 0.58, this.elapsedTime * 2.2, true, true);
       g.fillStyle(0xffe19c, 0.96);
-      g.fillCircle(x, y, r * 0.36);
+      drawRegularPolygon(g, x, y, r * 0.36, 8, 0, true, false);
     } else if (archetype === 'healer') {
       // Robed priest with bright mint-green healing cross
       g.fillStyle(isAlly ? 0x28997d : 0x5c238f, 1);
       g.lineStyle(2, 0x8ef5c8, 0.95);
-      g.fillCircle(x, y, r * 0.95);
-      g.strokeCircle(x, y, r * 0.95);
+      drawRegularPolygon(g, x, y, r * 0.95, 12, 0, true, true);
       g.lineStyle(3, 0xd8fff0, 0.98);
       g.lineBetween(x - r * 0.48, y, x + r * 0.48, y);
       g.lineBetween(x, y - r * 0.48, x, y + r * 0.48);
@@ -1848,12 +1915,12 @@ export class BattlefieldRenderer {
       g.lineStyle(2.4, affixColor, 0.98);
       drawRegularPolygon(g, x, y, r * 1.12, 4, unit.facing, true, true);
       g.fillStyle(COLOR_WARM_IVORY, 0.95);
-      g.fillCircle(x, y, r * 0.32);
+      drawRegularPolygon(g, x, y, r * 0.32, 8, 0, true, false);
     }
 
     if (unit.shield > 0) {
       g.lineStyle(1.8, 0xffe494, 0.88);
-      g.strokeCircle(x, y, r + 4);
+      drawRegularPolygon(g, x, y, r + 4, 14, 0, false, true);
     }
 
     const isDamaged = unit.hp < unit.maxHp - 0.5 || unit.shield > 0;
@@ -2226,22 +2293,29 @@ export class BattlefieldRenderer {
         g.lineBetween(x - nx * (trailLen * 0.55), y - ny * (trailLen * 0.55), x, y);
       }
 
-      // Soft glow halo
+      // Soft glow halo + core orb + pinpoint center (low-poly polygons instead of 101-vert Earcut circles)
       g.fillStyle(p.color, 0.28);
-      g.fillCircle(x, y, r * 2.1);
+      drawRegularPolygon(g, x, y, r * 2.1, 10, 0, true, false);
 
-      // Core orb
       g.fillStyle(p.color, 0.98);
-      g.fillCircle(x, y, r);
+      drawRegularPolygon(g, x, y, r, 8, 0, true, false);
 
-      // Pinpoint hot center
       g.fillStyle(0xffffff, 0.94);
-      g.fillCircle(x, y, Math.max(1.5, r * 0.45));
+      drawRegularPolygon(g, x, y, Math.max(1.5, r * 0.45), 6, 0, true, false);
     }
   }
 
-  private ingestEvents(view: SimWorldView, events: readonly SimEvent[]): void {
+  private ingestEvents(
+    view: SimWorldView,
+    events: readonly SimEvent[],
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     const playerId = view.playerHeroId;
+    const isVisiblePos = (pos: Vec2): boolean =>
+      pos.x >= minX && pos.x <= maxX && pos.y >= minY && pos.y <= maxY;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -2326,7 +2400,7 @@ export class BattlefieldRenderer {
           const involvesPlayer = ev.sourceId === playerId || ev.targetId === playerId;
           const bigHit = ev.amount >= 65;
 
-          if (involvesPlayer || bigHit) {
+          if ((involvesPlayer || bigHit) && (involvesPlayer || isVisiblePos(ev.pos))) {
             this.spawnEffect({
               kind: 'spark',
               x: ev.pos.x,
@@ -2370,7 +2444,7 @@ export class BattlefieldRenderer {
         }
 
         case 'heal': {
-          if (ev.amount >= 10 || ev.targetId === playerId) {
+          if ((ev.amount >= 10 || ev.targetId === playerId) && (ev.targetId === playerId || isVisiblePos(ev.pos))) {
             this.spawnFloatingText(
               ev.pos.x,
               ev.pos.y - 20,
@@ -2384,28 +2458,30 @@ export class BattlefieldRenderer {
         }
 
         case 'kill': {
-          this.spawnEffect({
-            kind: 'ring',
-            x: ev.pos.x,
-            y: ev.pos.y,
-            endX: ev.pos.x,
-            endY: ev.pos.y,
-            angle: 0,
-            startRadius: 8,
-            endRadius: ev.victimKind === 'boss' || ev.victimKind === 'hero' ? 68 : 34,
-            color: ev.isLastHitByPlayer ? COLOR_AMBER_GOLD : 0xb36bff,
-            duration: 0.34,
-          });
+          if (ev.isLastHitByPlayer || isVisiblePos(ev.pos)) {
+            this.spawnEffect({
+              kind: 'ring',
+              x: ev.pos.x,
+              y: ev.pos.y,
+              endX: ev.pos.x,
+              endY: ev.pos.y,
+              angle: 0,
+              startRadius: 8,
+              endRadius: ev.victimKind === 'boss' || ev.victimKind === 'hero' ? 68 : 34,
+              color: ev.isLastHitByPlayer ? COLOR_AMBER_GOLD : 0xb36bff,
+              duration: 0.34,
+            });
 
-          if (ev.goldAwarded > 0) {
-            this.spawnFloatingText(
-              ev.pos.x,
-              ev.pos.y - 24,
-              `+${ev.goldAwarded}g`,
-              ev.isLastHitByPlayer ? '#ffd966' : '#d6c18b',
-              ev.isLastHitByPlayer ? 1.14 : 0.88,
-              0.98,
-            );
+            if (ev.goldAwarded > 0) {
+              this.spawnFloatingText(
+                ev.pos.x,
+                ev.pos.y - 24,
+                `+${ev.goldAwarded}g`,
+                ev.isLastHitByPlayer ? '#ffd966' : '#d6c18b',
+                ev.isLastHitByPlayer ? 1.14 : 0.88,
+                0.98,
+              );
+            }
           }
           break;
         }
@@ -2547,7 +2623,13 @@ export class BattlefieldRenderer {
     slot.duration = Math.max(0.08, spec.duration);
   }
 
-  private updateAndDrawEffects(dt: number): void {
+  private updateAndDrawEffects(
+    dt: number,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     const g = this.fxGraphics;
 
     for (let i = 0; i < this.effects.length; i++) {
@@ -2562,6 +2644,14 @@ export class BattlefieldRenderer {
         continue;
       }
 
+      const pad = Math.max(fx.startRadius, fx.endRadius) + 20;
+      if (
+        fx.kind !== 'dash' &&
+        (fx.x < minX - pad || fx.x > maxX + pad || fx.y < minY - pad || fx.y > maxY + pad)
+      ) {
+        continue;
+      }
+
       const p = clamp(fx.age / fx.duration, 0, 1);
       const easeOut = 1 - (1 - p) * (1 - p);
       const alpha = (1 - p) * 0.92;
@@ -2570,9 +2660,9 @@ export class BattlefieldRenderer {
       switch (fx.kind) {
         case 'ring': {
           g.lineStyle(3 * (1 - p * 0.5), fx.color, alpha);
-          g.strokeCircle(fx.x, fx.y, r);
+          drawRegularPolygon(g, fx.x, fx.y, r, 20, 0, false, true);
           g.lineStyle(1.4, COLOR_WARM_IVORY, alpha * 0.65);
-          g.strokeCircle(fx.x, fx.y, r * 0.72);
+          drawRegularPolygon(g, fx.x, fx.y, r * 0.72, 16, 0, false, true);
           break;
         }
 
@@ -2580,14 +2670,10 @@ export class BattlefieldRenderer {
           // Wide glowing astral arc slash (Q skill)
           const halfSpread = 0.85;
           g.lineStyle(6 * (1 - p * 0.45), fx.color, alpha);
-          g.beginPath();
-          g.arc(fx.x, fx.y, r, fx.angle - halfSpread, fx.angle + halfSpread, false);
-          g.strokePath();
+          drawArcPoly(g, fx.x, fx.y, r, fx.angle - halfSpread, halfSpread * 2, 24);
 
           g.lineStyle(2.5, COLOR_WARM_IVORY, alpha * 0.9);
-          g.beginPath();
-          g.arc(fx.x, fx.y, r * 0.92, fx.angle - halfSpread * 0.75, fx.angle + halfSpread * 0.75, false);
-          g.strokePath();
+          drawArcPoly(g, fx.x, fx.y, r * 0.92, fx.angle - halfSpread * 0.75, halfSpread * 1.5, 20);
           break;
         }
 
@@ -2596,14 +2682,14 @@ export class BattlefieldRenderer {
           g.lineStyle(4 * (1 - p * 0.5), fx.color, alpha * 0.85);
           g.lineBetween(fx.x, fx.y, fx.endX, fx.endY);
           g.lineStyle(2, COLOR_WARM_IVORY, alpha);
-          g.strokeCircle(fx.x, fx.y, r);
+          drawRegularPolygon(g, fx.x, fx.y, r, 16, 0, false, true);
           break;
         }
 
         case 'pillar': {
           // Celestial meteor summon beacon ring (R cast)
           g.lineStyle(3, fx.color, alpha);
-          g.strokeCircle(fx.x, fx.y, r);
+          drawRegularPolygon(g, fx.x, fx.y, r, 24, 0, false, true);
           g.lineStyle(2, COLOR_WARM_IVORY, alpha * 0.85);
           drawFourPointStar(g, fx.x, fx.y, r * 0.5, r * 0.16, p * 2.4, false, true);
           break;
@@ -2650,12 +2736,7 @@ export class BattlefieldRenderer {
         .setDepth(35);
       this.unitLabels.set(unitId, label);
     } else {
-      if (label.text !== textValue) {
-        label.setText(textValue);
-      }
-      if (label.style.color !== color) {
-        label.setColor(color);
-      }
+      updateTextContentAndColor(label, textValue, color);
       label.setPosition(x, y);
       label.setVisible(true);
     }
@@ -2694,14 +2775,8 @@ export class BattlefieldRenderer {
         item.startX = x;
         item.startY = y;
         item.baseScale = Math.max(item.baseScale, mergedScale);
-        if (item.text.style.color !== color) {
-          item.text.setColor(color);
-        }
-        item.text
-          .setText(`-${totalRounded}`)
-          .setScale(item.baseScale * 1.2)
-          .setAlpha(1)
-          .setVisible(true);
+        updateTextContentAndColor(item.text, `-${totalRounded}`, color);
+        item.text.setScale(item.baseScale * 1.2).setAlpha(1).setVisible(true);
         return;
       }
     }
@@ -2759,9 +2834,8 @@ export class BattlefieldRenderer {
     slot.mergeKind = null;
     slot.accumulatedAmount = 0;
 
+    updateTextContentAndColor(slot.text, label, color);
     slot.text
-      .setText(label)
-      .setColor(color)
       .setPosition(slot.startX, slot.startY)
       .setScale(scale * 1.18)
       .setAlpha(1)

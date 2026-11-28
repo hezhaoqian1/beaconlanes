@@ -115,6 +115,15 @@ const HEALER_BASE_AMOUNT = 68;
 const SEPARATION_SPACING_MULT = 1.4;
 const SEPARATION_COMBAT_SPACING_MULT = 1.18;
 const SEPARATION_MAX_PUSH = 0.85;
+const TARGET_GRID_CELL_SIZE = 120;
+const TARGET_GRID_MOVE_SLACK = 12; // Covers intra-tick minion movement (up to 720 px/s) across cell lines
+const TARGET_GRID_COLS = Math.ceil(MAP_WIDTH / TARGET_GRID_CELL_SIZE);
+const TARGET_GRID_ROWS = Math.ceil(MAP_HEIGHT / TARGET_GRID_CELL_SIZE);
+const TARGET_GRID_SIZE = TARGET_GRID_COLS * TARGET_GRID_ROWS;
+const SEP_GRID_CELL_SIZE = 64;
+const SEP_GRID_COLS = Math.ceil(MAP_WIDTH / SEP_GRID_CELL_SIZE);
+const SEP_GRID_ROWS = Math.ceil(MAP_HEIGHT / SEP_GRID_CELL_SIZE);
+const SEP_GRID_SIZE = SEP_GRID_COLS * SEP_GRID_ROWS;
 
 const HERO_BOLT_SPEED = 620;
 const RANGED_MINION_PROJ_SPEED = 420;
@@ -306,6 +315,54 @@ export class SimWorld {
   private tickEvents: SimEvent[] = [];
   private damageHookDepth = 0;
 
+  private readonly liveWorldView: {
+    readonly seed: number;
+    tick: Tick;
+    phase: GamePhase;
+    wave: number;
+    readonly maxWaves: number;
+    phaseRemainingTicks: number;
+    readonly mapWidth: number;
+    readonly mapHeight: number;
+    readonly activeLanes: readonly LaneId[];
+    readonly laneWaypoints: typeof LANE_WAYPOINTS;
+    beaconId: EntityId;
+    playerHeroId: EntityId;
+    units: readonly UnitState[];
+    projectiles: readonly ProjectileState[];
+    zones: readonly ZoneEffectState[];
+    readonly economy: EconomyState;
+  };
+
+  // Reusable zero-alloc spatial grids & per-tick scratch buffers (keeps 300-unit ticks < 1ms)
+  private readonly heroesScratch: UnitState[] = [];
+  private readonly livingAllyHeroesScratch: UnitState[] = [];
+  private readonly allyMobileGrid: UnitState[][] = Array.from(
+    { length: TARGET_GRID_SIZE },
+    () => [],
+  );
+  private readonly enemyMobileGrid: UnitState[][] = Array.from(
+    { length: TARGET_GRID_SIZE },
+    () => [],
+  );
+  private readonly dirtyAllyCells: number[] = [];
+  private readonly dirtyEnemyCells: number[] = [];
+  private readonly allyStructuresScratch: UnitState[] = [];
+  private readonly enemyStructuresScratch: UnitState[] = [];
+  private readonly neutralUnitsScratch: UnitState[] = [];
+  private maxAllyMobileRadius = 0;
+  private maxEnemyMobileRadius = 0;
+  private minionTargetGridActive = false;
+
+  private readonly sepGroundMinions: UnitState[] = [];
+  private readonly sepStructures: UnitState[] = [];
+  private readonly sepGrid: number[][] = Array.from({ length: SEP_GRID_SIZE }, () => []);
+  private readonly dirtySepCells: number[] = [];
+  private sepPushX = new Float64Array(64);
+  private sepPushY = new Float64Array(64);
+  private sepWeight = new Float64Array(64);
+  private sepTouchedStruct = new Uint8Array(64);
+
   private readonly ctx: SimContext;
 
   constructor(options: SimWorldOptions) {
@@ -328,10 +385,29 @@ export class SimWorld {
         ? [...options.heroIds]
         : ['temp_vanguard'];
 
+    this.liveWorldView = {
+      seed: this.rng.seed,
+      tick: this.tick,
+      phase: this.phase,
+      wave: this.wave,
+      maxWaves: this.maxWaves,
+      phaseRemainingTicks: this.phaseRemainingTicks,
+      mapWidth: MAP_WIDTH,
+      mapHeight: MAP_HEIGHT,
+      activeLanes: this.activeLanes,
+      laneWaypoints: LANE_WAYPOINTS,
+      beaconId: 0,
+      playerHeroId: 0,
+      units: this.units,
+      projectiles: this.projectiles,
+      zones: this.zones,
+      economy: this.economy,
+    };
+
     const self = this;
     this.ctx = {
       get world(): SimWorldView {
-        return self.getWorldView();
+        return self.getReadOnlyWorldView();
       },
       rng: this.rng,
       applyDamage: (req) => this.applyDamage(req),
@@ -409,6 +485,8 @@ export class SimWorld {
     }
 
     this.playerHeroId = playerHeroId;
+    this.liveWorldView.beaconId = this.beaconId;
+    this.liveWorldView.playerHeroId = this.playerHeroId;
   }
 
   enqueueCommand(cmd: SimCommand): void {
@@ -444,7 +522,14 @@ export class SimWorld {
 
     // 3. Invoke hero tick hooks (e.g. passives, companion AI)
     if (this.hooks?.onHeroTick) {
-      const heroes = this.units.filter((u) => u.kind === 'hero');
+      const heroes = this.heroesScratch;
+      heroes.length = 0;
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (u.kind === 'hero') {
+          heroes.push(u);
+        }
+      }
       for (let i = 0; i < heroes.length; i++) {
         const returned = this.hooks.onHeroTick(this.ctx, heroes[i]);
         if (returned && returned.length > 0) {
@@ -494,6 +579,22 @@ export class SimWorld {
     return !beacon || !beacon.alive || beacon.hp <= 0;
   }
 
+  /**
+   * Zero-clone live read-only view reused across ticks for hot readers (hero hooks,
+   * BattleScene renderer, HUD). Consumers MUST NOT mutate returned arrays or unit objects.
+   * For isolated snapshots across ticks or replay digests, use `getWorldView()`.
+   */
+  getReadOnlyWorldView(): SimWorldView {
+    this.liveWorldView.tick = this.tick;
+    this.liveWorldView.phase = this.phase;
+    this.liveWorldView.wave = this.wave;
+    this.liveWorldView.phaseRemainingTicks = this.phaseRemainingTicks;
+    this.liveWorldView.units = this.units;
+    this.liveWorldView.projectiles = this.projectiles;
+    this.liveWorldView.zones = this.zones;
+    return this.liveWorldView;
+  }
+
   getWorldView(): SimWorldView {
     return {
       seed: this.rng.seed,
@@ -534,6 +635,9 @@ export class SimWorld {
   private addUnit(unit: UnitState): void {
     this.units.push(unit);
     this.unitById.set(unit.id, unit);
+    if (this.minionTargetGridActive && unit.alive) {
+      this.insertUnitIntoTargetGrid(unit);
+    }
   }
 
   private emitEvent(event: SimEvent): void {
@@ -569,6 +673,9 @@ export class SimWorld {
       return [];
     }
     const result: UnitState[] = [];
+    const rSq = radius * radius;
+    const ox = pos.x;
+    const oy = pos.y;
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i];
       if (!unit.alive) {
@@ -577,7 +684,12 @@ export class SimWorld {
       if (team !== undefined && unit.team !== team) {
         continue;
       }
-      if (dist(pos, unit.pos) <= radius) {
+      const dx = unit.pos.x - ox;
+      const dy = unit.pos.y - oy;
+      if (dx > radius || dx < -radius || dy > radius || dy < -radius) {
+        continue;
+      }
+      if (dx * dx + dy * dy <= rSq) {
         result.push(unit);
       }
     }
@@ -594,12 +706,20 @@ export class SimWorld {
       return [];
     }
     const result: UnitState[] = [];
+    const rSq = radius * radius;
+    const ox = pos.x;
+    const oy = pos.y;
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i];
       if (!unit.alive || !isHostile(attackerTeam, unit.team)) {
         continue;
       }
-      if (dist(pos, unit.pos) <= radius) {
+      const dx = unit.pos.x - ox;
+      const dy = unit.pos.y - oy;
+      if (dx > radius || dx < -radius || dy > radius || dy < -radius) {
+        continue;
+      }
+      if (dx * dx + dy * dy <= rSq) {
         result.push(unit);
       }
     }
@@ -769,6 +889,40 @@ export class SimWorld {
           incomingAmount *= 1 - SHIELD_FRONT_REDUCTION;
         }
       }
+    }
+
+    // Invulnerable units negate all HP/shield damage, but ally heroes still notify
+    // onHeroDamageTaken with the post-mitigation blocked amount (e.g. Lanternkeeper R 35% end-heal).
+    if (hasActiveStatus(target, 'invulnerable')) {
+      if (
+        target.kind === 'hero' &&
+        this.hooks?.onHeroDamageTaken &&
+        this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH
+      ) {
+        const blockedMitigated = calculateMitigatedDamage(
+          incomingAmount,
+          req.damageType,
+          target,
+          armorPen,
+          magicPen,
+          true,
+        );
+        if (blockedMitigated > 0) {
+          this.damageHookDepth += 1;
+          try {
+            this.hooks.onHeroDamageTaken(
+              this.ctx,
+              target,
+              source,
+              blockedMitigated,
+              req.damageType,
+            );
+          } finally {
+            this.damageHookDepth -= 1;
+          }
+        }
+      }
+      return 0;
     }
 
     const mitigated = calculateMitigatedDamage(
@@ -1816,16 +1970,29 @@ export class SimWorld {
   private findNearestHostile(origin: Vec2, maxDist: number, team: Team): UnitState | null {
     let best: UnitState | null = null;
     let bestDist = maxDist;
+    let bestDistSq = maxDist * maxDist;
+    const ox = origin.x;
+    const oy = origin.y;
 
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
       if (!u.alive || !isHostile(team, u.team)) {
         continue;
       }
-      const d = dist(origin, u.pos);
+      const dx = u.pos.x - ox;
+      const dy = u.pos.y - oy;
+      if (dx > bestDist || dx < -bestDist || dy > bestDist || dy < -bestDist) {
+        continue;
+      }
+      const dSq = dx * dx + dy * dy;
+      if (dSq > bestDistSq) {
+        continue;
+      }
+      const d = Math.sqrt(dSq);
       if (d <= bestDist && (best === null || d < bestDist || (d === bestDist && u.id < best.id))) {
         best = u;
         bestDist = d;
+        bestDistSq = dSq;
       }
     }
     return best;
@@ -2095,7 +2262,81 @@ export class SimWorld {
     hero.attackCooldownTicks = Math.max(1, Math.round(SIM_TICK_RATE / effAs));
   }
 
+  private insertUnitIntoTargetGrid(u: UnitState): void {
+    if (u.kind === 'tower' || u.kind === 'beacon') {
+      if (u.team === 'ally') {
+        this.allyStructuresScratch.push(u);
+      } else if (u.team === 'enemy') {
+        this.enemyStructuresScratch.push(u);
+      } else {
+        this.neutralUnitsScratch.push(u);
+      }
+      return;
+    }
+    if (u.team === 'neutral') {
+      this.neutralUnitsScratch.push(u);
+      return;
+    }
+    const rawCx = Math.floor(u.pos.x / TARGET_GRID_CELL_SIZE);
+    const rawCy = Math.floor(u.pos.y / TARGET_GRID_CELL_SIZE);
+    const cx = rawCx >= 0 ? (rawCx < TARGET_GRID_COLS ? rawCx : TARGET_GRID_COLS - 1) : 0;
+    const cy = rawCy >= 0 ? (rawCy < TARGET_GRID_ROWS ? rawCy : TARGET_GRID_ROWS - 1) : 0;
+    const idx = cy * TARGET_GRID_COLS + cx;
+    if (u.team === 'ally') {
+      const bucket = this.allyMobileGrid[idx];
+      if (bucket.length === 0) {
+        this.dirtyAllyCells.push(idx);
+      }
+      bucket.push(u);
+      if (u.radius > this.maxAllyMobileRadius) {
+        this.maxAllyMobileRadius = u.radius;
+      }
+    } else {
+      const bucket = this.enemyMobileGrid[idx];
+      if (bucket.length === 0) {
+        this.dirtyEnemyCells.push(idx);
+      }
+      bucket.push(u);
+      if (u.radius > this.maxEnemyMobileRadius) {
+        this.maxEnemyMobileRadius = u.radius;
+      }
+    }
+  }
+
+  private rebuildMinionTargetGrid(): void {
+    for (let i = 0; i < this.dirtyAllyCells.length; i++) {
+      this.allyMobileGrid[this.dirtyAllyCells[i]].length = 0;
+    }
+    this.dirtyAllyCells.length = 0;
+    for (let i = 0; i < this.dirtyEnemyCells.length; i++) {
+      this.enemyMobileGrid[this.dirtyEnemyCells[i]].length = 0;
+    }
+    this.dirtyEnemyCells.length = 0;
+    this.allyStructuresScratch.length = 0;
+    this.enemyStructuresScratch.length = 0;
+    this.neutralUnitsScratch.length = 0;
+    this.maxAllyMobileRadius = 0;
+    this.maxEnemyMobileRadius = 0;
+
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.alive) {
+        this.insertUnitIntoTargetGrid(u);
+      }
+    }
+  }
+
   private updateMinions(): void {
+    this.rebuildMinionTargetGrid();
+    this.minionTargetGridActive = true;
+    try {
+      this.updateMinionsInner();
+    } finally {
+      this.minionTargetGridActive = false;
+    }
+  }
+
+  private updateMinionsInner(): void {
     for (let i = 0; i < this.units.length; i++) {
       const minion = this.units[i];
       if (minion.kind !== 'minion' || !minion.alive) {
@@ -2214,13 +2455,20 @@ export class SimWorld {
    * Flying units ignore ground separation cleanly.
    */
   private applyGroundUnitSeparation(): void {
-    const groundMinions: UnitState[] = [];
-    const structures: UnitState[] = [];
+    const groundMinions = this.sepGroundMinions;
+    const structures = this.sepStructures;
+    groundMinions.length = 0;
+    structures.length = 0;
+
+    let maxGroundRadius = 0;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
       if (!u.alive) continue;
       if (u.kind === 'minion' && !u.flying && getEffectiveMoveSpeed(u) > 0) {
         groundMinions.push(u);
+        if (u.radius > maxGroundRadius) {
+          maxGroundRadius = u.radius;
+        }
       } else if (u.kind === 'tower' || u.kind === 'beacon') {
         structures.push(u);
       }
@@ -2231,58 +2479,112 @@ export class SimWorld {
       return;
     }
 
-    const pushX = new Float64Array(n);
-    const pushY = new Float64Array(n);
-    const weight = new Float64Array(n);
+    if (this.sepPushX.length < n) {
+      let nextCap = this.sepPushX.length;
+      while (nextCap < n) nextCap *= 2;
+      this.sepPushX = new Float64Array(nextCap);
+      this.sepPushY = new Float64Array(nextCap);
+      this.sepWeight = new Float64Array(nextCap);
+      this.sepTouchedStruct = new Uint8Array(nextCap);
+    }
+
+    const pushX = this.sepPushX;
+    const pushY = this.sepPushY;
+    const weight = this.sepWeight;
+    const touchedStructure = this.sepTouchedStruct;
+
+    // Clear dirty separation cells from previous tick
+    for (let i = 0; i < this.dirtySepCells.length; i++) {
+      this.sepGrid[this.dirtySepCells[i]].length = 0;
+    }
+    this.dirtySepCells.length = 0;
+
     for (let i = 0; i < n; i++) {
       const u = groundMinions[i];
+      pushX[i] = 0;
+      pushY[i] = 0;
+      touchedStructure[i] = 0;
       // Engaged stationary attackers resist being bulldozed by crowds behind them
       const isEngaged = Math.abs(u.vel.x) <= 1e-4 && Math.abs(u.vel.y) <= 1e-4;
       weight[i] = isEngaged ? 0.2 : 1.0;
+
+      const rawCx = Math.floor(u.pos.x / SEP_GRID_CELL_SIZE);
+      const rawCy = Math.floor(u.pos.y / SEP_GRID_CELL_SIZE);
+      const cx = rawCx >= 0 ? (rawCx < SEP_GRID_COLS ? rawCx : SEP_GRID_COLS - 1) : 0;
+      const cy = rawCy >= 0 ? (rawCy < SEP_GRID_ROWS ? rawCy : SEP_GRID_ROWS - 1) : 0;
+      const cellIdx = cy * SEP_GRID_COLS + cx;
+      const bucket = this.sepGrid[cellIdx];
+      if (bucket.length === 0) {
+        this.dirtySepCells.push(cellIdx);
+      }
+      bucket.push(i);
     }
+
+    const maxPairSep = maxGroundRadius * 2 * SEPARATION_SPACING_MULT;
+    const cellSpan = Math.max(1, Math.ceil(maxPairSep / SEP_GRID_CELL_SIZE));
 
     for (let i = 0; i < n; i++) {
       const a = groundMinions[i];
-      for (let j = i + 1; j < n; j++) {
-        const b = groundMinions[j];
-        // Tighter spacing for engaged fighters; wider ranks while marching; contact spacing between opposing teams
-        const bothMoving = weight[i] > 0.5 && weight[j] > 0.5;
-        const spacingMult =
-          a.team === b.team
-            ? bothMoving
-              ? SEPARATION_SPACING_MULT
-              : SEPARATION_COMBAT_SPACING_MULT
-            : 1.0;
-        const minSep = (a.radius + b.radius) * spacingMult;
-        const dx = b.pos.x - a.pos.x;
-        const dy = b.pos.y - a.pos.y;
-        if (Math.abs(dx) >= minSep || Math.abs(dy) >= minSep) {
-          continue;
-        }
-        const dSq = dx * dx + dy * dy;
-        if (dSq >= minSep * minSep) {
-          continue;
-        }
+      const rawCx = Math.floor(a.pos.x / SEP_GRID_CELL_SIZE);
+      const rawCy = Math.floor(a.pos.y / SEP_GRID_CELL_SIZE);
+      const cx = rawCx >= 0 ? (rawCx < SEP_GRID_COLS ? rawCx : SEP_GRID_COLS - 1) : 0;
+      const cy = rawCy >= 0 ? (rawCy < SEP_GRID_ROWS ? rawCy : SEP_GRID_ROWS - 1) : 0;
 
-        let nx: number;
-        let ny: number;
-        let overlap: number;
-        if (dSq <= 1e-8) {
-          nx = a.id < b.id ? 1 : -1;
-          ny = 0;
-          overlap = minSep;
-        } else {
-          const d = Math.sqrt(dSq);
-          nx = dx / d;
-          ny = dy / d;
-          overlap = minSep - d;
-        }
+      const minCx = cx - cellSpan < 0 ? 0 : cx - cellSpan;
+      const maxCx = cx + cellSpan >= SEP_GRID_COLS ? SEP_GRID_COLS - 1 : cx + cellSpan;
+      const minCy = cy - cellSpan < 0 ? 0 : cy - cellSpan;
+      const maxCy = cy + cellSpan >= SEP_GRID_ROWS ? SEP_GRID_ROWS - 1 : cy + cellSpan;
 
-        const baseForce = Math.min(SEPARATION_MAX_PUSH, overlap * 0.28);
-        pushX[i] -= nx * baseForce * weight[i];
-        pushY[i] -= ny * baseForce * weight[i];
-        pushX[j] += nx * baseForce * weight[j];
-        pushY[j] += ny * baseForce * weight[j];
+      for (let gy = minCy; gy <= maxCy; gy++) {
+        const rowBase = gy * SEP_GRID_COLS;
+        for (let gx = minCx; gx <= maxCx; gx++) {
+          const bucket = this.sepGrid[rowBase + gx];
+          for (let k = 0; k < bucket.length; k++) {
+            const j = bucket[k];
+            if (j <= i) {
+              continue;
+            }
+            const b = groundMinions[j];
+            // Tighter spacing for engaged fighters; wider ranks while marching; contact spacing between opposing teams
+            const bothMoving = weight[i] > 0.5 && weight[j] > 0.5;
+            const spacingMult =
+              a.team === b.team
+                ? bothMoving
+                  ? SEPARATION_SPACING_MULT
+                  : SEPARATION_COMBAT_SPACING_MULT
+                : 1.0;
+            const minSep = (a.radius + b.radius) * spacingMult;
+            const dx = b.pos.x - a.pos.x;
+            const dy = b.pos.y - a.pos.y;
+            if (dx >= minSep || dx <= -minSep || dy >= minSep || dy <= -minSep) {
+              continue;
+            }
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= minSep * minSep) {
+              continue;
+            }
+
+            let nx: number;
+            let ny: number;
+            let overlap: number;
+            if (dSq <= 1e-8) {
+              nx = a.id < b.id ? 1 : -1;
+              ny = 0;
+              overlap = minSep;
+            } else {
+              const d = Math.sqrt(dSq);
+              nx = dx / d;
+              ny = dy / d;
+              overlap = minSep - d;
+            }
+
+            const baseForce = Math.min(SEPARATION_MAX_PUSH, overlap * 0.28);
+            pushX[i] -= nx * baseForce * weight[i];
+            pushY[i] -= ny * baseForce * weight[i];
+            pushX[j] += nx * baseForce * weight[j];
+            pushY[j] += ny * baseForce * weight[j];
+          }
+        }
       }
     }
 
@@ -2298,7 +2600,6 @@ export class SimWorld {
 
     // One-way soft push-out + tangential slide against living structures (towers & Beacon)
     // so minions neither clip inside structures nor get wedged head-on walking around a tower (e.g. when taunted)
-    const touchedStructure = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const u = groundMinions[i];
       const isMoving = weight[i] > 0.5;
@@ -2394,55 +2695,128 @@ export class SimWorld {
     }
 
     const prioritizesTowers = minion.minionArchetype === 'siege';
+    const isThreeLane = this.mode === 'standard_three_lane';
+    const mx = minion.pos.x;
+    const my = minion.pos.y;
+    const enemyInRift = isThreeLane && minion.team === 'enemy' && my < ALLY_RIFT_EXCLUSION_Y;
+
     let bestMobile: UnitState | null = null;
     let bestMobileDist = Infinity;
     let bestStructure: UnitState | null = null;
     let bestStructureDist = Infinity;
 
-    for (let i = 0; i < this.units.length; i++) {
-      const other = this.units[i];
+    // 1. Check nearby hostile mobile units via O(1) spatial hash grid cells
+    const hostileGrid = minion.team === 'ally' ? this.enemyMobileGrid : this.allyMobileGrid;
+    const maxHostileR =
+      minion.team === 'ally' ? this.maxEnemyMobileRadius : this.maxAllyMobileRadius;
+    const searchRadius =
+      Math.max(
+        MINION_AGGRO_RANGE,
+        minion.attackRange + minion.radius + maxHostileR + 12,
+      ) + TARGET_GRID_MOVE_SLACK;
+    const rawMinCx = Math.floor((mx - searchRadius) / TARGET_GRID_CELL_SIZE);
+    const rawMaxCx = Math.floor((mx + searchRadius) / TARGET_GRID_CELL_SIZE);
+    const rawMinCy = Math.floor((my - searchRadius) / TARGET_GRID_CELL_SIZE);
+    const rawMaxCy = Math.floor((my + searchRadius) / TARGET_GRID_CELL_SIZE);
+    const minCx = rawMinCx >= 0 ? (rawMinCx < TARGET_GRID_COLS ? rawMinCx : TARGET_GRID_COLS - 1) : 0;
+    const maxCx = rawMaxCx >= 0 ? (rawMaxCx < TARGET_GRID_COLS ? rawMaxCx : TARGET_GRID_COLS - 1) : 0;
+    const minCy = rawMinCy >= 0 ? (rawMinCy < TARGET_GRID_ROWS ? rawMinCy : TARGET_GRID_ROWS - 1) : 0;
+    const maxCy = rawMaxCy >= 0 ? (rawMaxCy < TARGET_GRID_ROWS ? rawMaxCy : TARGET_GRID_ROWS - 1) : 0;
+
+    for (let gy = minCy; gy <= maxCy; gy++) {
+      const rowBase = gy * TARGET_GRID_COLS;
+      for (let gx = minCx; gx <= maxCx; gx++) {
+        const bucket = hostileGrid[rowBase + gx];
+        for (let k = 0; k < bucket.length; k++) {
+          const other = bucket[k];
+          if (!other.alive) {
+            continue;
+          }
+          if (isThreeLane) {
+            if (minion.team === 'ally' && other.pos.y < ALLY_RIFT_EXCLUSION_Y) {
+              continue;
+            }
+            if (enemyInRift && other.kind === 'minion') {
+              continue;
+            }
+          }
+          const aggroLimit = Math.max(MINION_AGGRO_RANGE, effectiveAttackReach(minion, other));
+          const dx = other.pos.x - mx;
+          const dy = other.pos.y - my;
+          if (dx > aggroLimit || dx < -aggroLimit || dy > aggroLimit || dy < -aggroLimit) {
+            continue;
+          }
+          const dSq = dx * dx + dy * dy;
+          if (dSq > aggroLimit * aggroLimit) {
+            continue;
+          }
+          const d = Math.sqrt(dSq);
+          if (
+            bestMobile === null ||
+            d < bestMobileDist ||
+            (d === bestMobileDist && other.id < bestMobile.id)
+          ) {
+            bestMobile = other;
+            bestMobileDist = d;
+          }
+        }
+      }
+    }
+
+    // 2. Check any living neutral mobile targets (M2 Woodland Beasts, <= 2 units)
+    for (let i = 0; i < this.neutralUnitsScratch.length; i++) {
+      const other = this.neutralUnitsScratch[i];
       if (!other.alive || !isHostile(minion.team, other.team)) {
         continue;
       }
-      if (this.mode === 'standard_three_lane') {
-        if (minion.team === 'ally' && other.pos.y < ALLY_RIFT_EXCLUSION_Y) {
-          continue;
-        }
-        if (
-          minion.team === 'enemy' &&
-          minion.pos.y < ALLY_RIFT_EXCLUSION_Y &&
-          other.kind === 'minion'
-        ) {
-          continue;
-        }
-      }
-      const d = dist(minion.pos, other.pos);
-      const isStructure = other.kind === 'tower' || other.kind === 'beacon';
-      const baseAggro =
-        prioritizesTowers && isStructure ? SIEGE_TOWER_AGGRO_RANGE : MINION_AGGRO_RANGE;
-      const aggroLimit = Math.max(baseAggro, effectiveAttackReach(minion, other));
-      if (d > aggroLimit) {
+      const aggroLimit = Math.max(MINION_AGGRO_RANGE, effectiveAttackReach(minion, other));
+      const dx = other.pos.x - mx;
+      const dy = other.pos.y - my;
+      if (dx > aggroLimit || dx < -aggroLimit || dy > aggroLimit || dy < -aggroLimit) {
         continue;
       }
+      const dSq = dx * dx + dy * dy;
+      if (dSq > aggroLimit * aggroLimit) {
+        continue;
+      }
+      const d = Math.sqrt(dSq);
+      if (
+        bestMobile === null ||
+        d < bestMobileDist ||
+        (d === bestMobileDist && other.id < bestMobile.id)
+      ) {
+        bestMobile = other;
+        bestMobileDist = d;
+      }
+    }
 
-      if (isStructure) {
-        if (
-          bestStructure === null ||
-          d < bestStructureDist ||
-          (d === bestStructureDist && other.id < bestStructure.id)
-        ) {
-          bestStructure = other;
-          bestStructureDist = d;
-        }
-      } else {
-        if (
-          bestMobile === null ||
-          d < bestMobileDist ||
-          (d === bestMobileDist && other.id < bestMobile.id)
-        ) {
-          bestMobile = other;
-          bestMobileDist = d;
-        }
+    // 3. Check living hostile structures (towers & Beacon, at most 10 total)
+    const hostileStructures =
+      minion.team === 'ally' ? this.enemyStructuresScratch : this.allyStructuresScratch;
+    const baseStructAggro = prioritizesTowers ? SIEGE_TOWER_AGGRO_RANGE : MINION_AGGRO_RANGE;
+    for (let i = 0; i < hostileStructures.length; i++) {
+      const other = hostileStructures[i];
+      if (!other.alive) {
+        continue;
+      }
+      const aggroLimit = Math.max(baseStructAggro, effectiveAttackReach(minion, other));
+      const dx = other.pos.x - mx;
+      const dy = other.pos.y - my;
+      if (dx > aggroLimit || dx < -aggroLimit || dy > aggroLimit || dy < -aggroLimit) {
+        continue;
+      }
+      const dSq = dx * dx + dy * dy;
+      if (dSq > aggroLimit * aggroLimit) {
+        continue;
+      }
+      const d = Math.sqrt(dSq);
+      if (
+        bestStructure === null ||
+        d < bestStructureDist ||
+        (d === bestStructureDist && other.id < bestStructure.id)
+      ) {
+        bestStructure = other;
+        bestStructureDist = d;
       }
     }
 
@@ -2541,9 +2915,14 @@ export class SimWorld {
   }
 
   private updateTowers(): void {
-    const livingAllyHeroes = this.units.filter(
-      (u) => u.kind === 'hero' && u.team === 'ally' && u.alive,
-    );
+    const livingAllyHeroes = this.livingAllyHeroesScratch;
+    livingAllyHeroes.length = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.kind === 'hero' && u.team === 'ally' && u.alive) {
+        livingAllyHeroes.push(u);
+      }
+    }
 
     for (let i = 0; i < this.units.length; i++) {
       const tower = this.units[i];
@@ -2598,16 +2977,27 @@ export class SimWorld {
     let bestPriorityDist = Infinity;
     let bestAny: UnitState | null = null;
     let bestAnyDist = Infinity;
+    const tx = tower.pos.x;
+    const ty = tower.pos.y;
+    const range = tower.attackRange;
+    const rangeSq = range * range;
+    const protectSq = TOWER_HERO_PROTECT_RANGE * TOWER_HERO_PROTECT_RANGE;
 
     for (let i = 0; i < this.units.length; i++) {
       const enemy = this.units[i];
       if (!enemy.alive || !isHostile(tower.team, enemy.team)) {
         continue;
       }
-      const d = dist(tower.pos, enemy.pos);
-      if (d > tower.attackRange) {
+      const dx = enemy.pos.x - tx;
+      const dy = enemy.pos.y - ty;
+      if (dx > range || dx < -range || dy > range || dy < -range) {
         continue;
       }
+      const dSq = dx * dx + dy * dy;
+      if (dSq > rangeSq) {
+        continue;
+      }
+      const d = Math.sqrt(dSq);
 
       if (
         bestAny === null ||
@@ -2620,7 +3010,9 @@ export class SimWorld {
 
       let nearHero = false;
       for (let h = 0; h < livingAllyHeroes.length; h++) {
-        if (dist(enemy.pos, livingAllyHeroes[h].pos) <= TOWER_HERO_PROTECT_RANGE) {
+        const hx = enemy.pos.x - livingAllyHeroes[h].pos.x;
+        const hy = enemy.pos.y - livingAllyHeroes[h].pos.y;
+        if (hx * hx + hy * hy <= protectSq) {
           nearHero = true;
           break;
         }

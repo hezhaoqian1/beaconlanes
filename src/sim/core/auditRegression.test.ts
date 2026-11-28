@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { HeroModuleHooks, SimEvent } from '../contracts.ts';
+import { createHeroSystem } from '../heroes/hooks.ts';
+import { LANTERNKEEPER_R_DURATION_TICKS } from '../heroes/lanternkeeper.ts';
+import { getXpToNextLevel } from '../heroes/leveling.ts';
 import { BEACON_POS, HERO_SPAWN_POS } from '../lanes/map.ts';
 import { getEffectiveAttackSpeed } from './combat.ts';
-import { computeWorldDigest } from './replay.ts';
+import { computeWorldDigest, runReplay } from './replay.ts';
 import { SimWorld } from './world.ts';
 
 function stepMany(world: SimWorld, ticks: number): SimEvent[] {
@@ -743,5 +746,108 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
       .getWorldView()
       .units.filter((u) => u.alive && u.kind === 'minion' && u.team === 'ally' && u.lane === 'mid');
     expect(midAllies.length).toBeLessThanOrEqual(12);
+  });
+
+  it('[P0-2] forwards mitigated blocked damage to onHeroDamageTaken during invulnerable so Lanternkeeper R end-heal fires in live SimWorld', () => {
+    const heroSystem = createHeroSystem();
+    let setupDone = false;
+    let strikeDone = false;
+    let companionHpBeforeExpiry = 0;
+
+    const world = new SimWorld({
+      seed: 3017,
+      mode: 'm0_single_lane',
+      heroIds: ['lanternkeeper', 'ironwall'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !setupDone) {
+            setupDone = true;
+            let xp = 0;
+            for (let lv = hero.level ?? 1; lv < 6; lv++) xp += getXpToNextLevel(lv);
+            heroSystem.grantXp(hero, xp, ctx);
+            hero.mana = hero.maxMana;
+          }
+          if (!hero.isPlayer && setupDone && !strikeDone) {
+            const hasInvuln = hero.statuses.some(
+              (s) => s.kind === 'invulnerable' && s.remainingTicks > 0,
+            );
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (hasInvuln && enemy) {
+              strikeDone = true;
+              hero.hp = Math.round(hero.maxHp * 0.4);
+              hero.hpRegen = 0;
+              companionHpBeforeExpiry = hero.hp;
+              const dealtTrue = ctx.applyDamage({
+                sourceId: enemy.id,
+                targetId: hero.id,
+                amount: 400,
+                damageType: 'true',
+              });
+              // Also verify physical damage passes through armor mitigation when ignoreInvulnerable=true
+              const dealtPhys = ctx.applyDamage({
+                sourceId: enemy.id,
+                targetId: hero.id,
+                amount: 300,
+                damageType: 'physical',
+              });
+              expect(dealtTrue).toBe(0);
+              expect(dealtPhys).toBe(0);
+              expect(hero.hp).toBe(companionHpBeforeExpiry);
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+    const playerHeroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'cast_skill', heroId: playerHeroId, slot: 'R' });
+    stepMany(world, 5);
+    expect(strikeDone).toBe(true);
+
+    // Base Lv6 R end-heal is ~179; with 600 blocked damage * 35% (+210) total end-heal reaches ~389 HP!
+    const healEvents = stepMany(world, LANTERNKEEPER_R_DURATION_TICKS[0]! + 15).filter(
+      (ev) => ev.type === 'heal' && ev.sourceId === playerHeroId && ev.amount >= 150,
+    );
+    expect(healEvents.length).toBeGreaterThanOrEqual(1);
+    const totalEndHeal = healEvents.reduce(
+      (acc, ev) => acc + (ev.type === 'heal' ? ev.amount : 0),
+      0,
+    );
+    expect(totalEndHeal).toBeGreaterThanOrEqual(350);
+  });
+
+  it('[P0-1 / P1-1] reuses zero-clone live read-only view without breaking snapshot isolation and replays spatial-grid combat bit-identically', () => {
+    const heroSysA = createHeroSystem();
+    const worldA = new SimWorld({
+      seed: 3018,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: heroSysA.hooks,
+    });
+
+    const liveRef1 = worldA.getReadOnlyWorldView();
+    const snapBefore = worldA.getWorldView();
+    expect(liveRef1.tick).toBe(0);
+    expect(snapBefore.tick).toBe(0);
+
+    worldA.enqueueCommand({ type: 'start_wave_early' });
+    stepMany(worldA, 600);
+
+    const liveRef2 = worldA.getReadOnlyWorldView();
+    // Same reused object reference for zero-clone live reads, while prior snapshot stays frozen at tick 0!
+    expect(liveRef2).toBe(liveRef1);
+    expect(liveRef2.tick).toBe(600);
+    expect(snapBefore.tick).toBe(0);
+    expect(snapBefore.phase).toBe('prep');
+
+    // Exact deterministic replay parity with spatial grids active across 600 ticks of 3-lane combat
+    const replayed = runReplay(worldA.getReplayLog(), 600, createHeroSystem().hooks);
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(worldA.getWorldView()),
+    );
   });
 });

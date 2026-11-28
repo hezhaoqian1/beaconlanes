@@ -65,12 +65,13 @@ export function calculateMitigatedDamage(
   defender: UnitState,
   armorPen = 0,
   magicPen = 0,
+  ignoreInvulnerable = false,
 ): number {
   if (!Number.isFinite(amount) || amount <= 0) {
     return 0;
   }
 
-  if (hasActiveStatus(defender, 'invulnerable')) {
+  if (!ignoreInvulnerable && hasActiveStatus(defender, 'invulnerable')) {
     return 0;
   }
 

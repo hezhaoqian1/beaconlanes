@@ -27,6 +27,7 @@ export interface SkillCardSpec {
   slot: SkillSlot;
   name: string;
   manaCost: number;
+  manaCosts?: readonly number[];
   fallbackCooldownSec: number;
   unlockLevel?: number;
 }
@@ -995,6 +996,7 @@ interface SkillCardRefs {
   nameEl: HTMLDivElement;
   cdMask: HTMLDivElement;
   cdText: HTMLDivElement;
+  lastManaCost: number;
 }
 
 interface TowerCellRefs {
@@ -1526,7 +1528,15 @@ export class M0Hud {
       });
 
       skillsRow.append(btn);
-      cardsBySlot[spec.slot] = { spec, button: btn, manaBadge, nameEl, cdMask, cdText };
+      cardsBySlot[spec.slot] = {
+        spec,
+        button: btn,
+        manaBadge,
+        nameEl,
+        cdMask,
+        cdText,
+        lastManaCost: spec.manaCost,
+      };
     }
     this.skillCards = cardsBySlot as Record<SkillSlot, SkillCardRefs>;
 
@@ -1605,6 +1615,7 @@ export class M0Hud {
       if (!refs) continue;
       refs.spec = spec;
       refs.nameEl.textContent = spec.name;
+      refs.lastManaCost = spec.manaCost;
       refs.manaBadge.textContent = `${spec.manaCost}`;
       this.observedMaxCdTicks[spec.slot] = Math.round(spec.fallbackCooldownSec * SIM_TICK_RATE);
     }
@@ -2313,7 +2324,16 @@ export class M0Hud {
       const rank = hero?.skillRanks?.[slot] ?? 1;
       const isLocked = rank <= 0;
       const onCd = cdTicks > 0;
-      const insufficientMana = hero !== null && hero.mana < refs.spec.manaCost;
+      const costs = refs.spec.manaCosts;
+      const effectiveManaCost =
+        costs && costs.length > 0
+          ? costs[clamp(Math.max(1, rank) - 1, 0, costs.length - 1)]
+          : refs.spec.manaCost;
+      if (effectiveManaCost !== refs.lastManaCost) {
+        refs.lastManaCost = effectiveManaCost;
+        refs.manaBadge.textContent = `${effectiveManaCost}`;
+      }
+      const insufficientMana = hero !== null && hero.mana < effectiveManaCost;
       const isReady = canAct && !isLocked && !onCd && !insufficientMana;
 
       refs.button.classList.toggle('is-ready', isReady);
