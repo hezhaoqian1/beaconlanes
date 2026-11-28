@@ -542,6 +542,8 @@ export function onTidebreakerBasicAttack(
         amount: bonusRaw,
         damageType: 'physical',
         armorPen,
+        sourceKind: 'other',
+        originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
       });
     }
   }
@@ -692,6 +694,8 @@ export function castTidebreakerSkill(
             amount: dmg,
             damageType: 'physical',
             armorPen,
+            sourceKind: 'skill',
+            originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
           });
         }
 
@@ -769,6 +773,8 @@ export function castTidebreakerSkill(
             amount: slashDmg,
             damageType: 'physical',
             armorPen,
+            sourceKind: 'skill',
+            originPos: startPos,
           });
         }
       }
@@ -915,6 +921,8 @@ export function castTidebreakerSkill(
           amount: chainDmg,
           damageType: 'physical',
           armorPen,
+          sourceKind: 'skill',
+          originPos: startPos,
         });
         if (!isUnitAlive(ctx, enemy)) {
           continue;
