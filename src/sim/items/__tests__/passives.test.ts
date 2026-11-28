@@ -37,6 +37,7 @@ import {
   EMBER_BLESSING_ATTACK_SPEED_BUFF,
   EMBER_BLESSING_DURATION_TICKS,
   EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
   IRON_THORNS_AS_SLOW_DURATION_TICKS,
   IRON_THORNS_AS_SLOW_RATIO,
   IRON_THORNS_BASE_DAMAGE,
@@ -61,6 +62,7 @@ import {
   TRIPLE_VOLLEY_CURRENT_HP_RATIO,
   UNYIELDING_MEND_COOLDOWN_TICKS,
   UNYIELDING_MEND_HEAL_HP_RATIO,
+  UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
   createItemPassivesRuntimeState,
   wrapContextWithItemPassives,
 } from '../passives';
@@ -298,10 +300,11 @@ function createHarness(
 }
 
 describe('Item Passive Registry Alignment (16/16 finished items)', () => {
-  it('registers all 16 finished items from src/data/items.ts and exactly 11 runtime passives', () => {
+  it('registers all 16 finished items from src/data/items.ts and 12 runtime-hook passives (11 combat/aura + steady_march)', () => {
     expect(FINISHED_ITEMS).toHaveLength(16);
     expect(ALL_IMPLEMENTED_ITEM_PASSIVE_IDS.size).toBe(16);
-    expect(RUNTIME_ITEM_PASSIVE_IDS.size).toBe(11);
+    expect(RUNTIME_ITEM_PASSIVE_IDS.size).toBe(12);
+    expect(RUNTIME_ITEM_PASSIVE_IDS.has('steady_march')).toBe(true);
     for (const item of FINISHED_ITEMS) {
       expect(item.passiveId).toBeTruthy();
       expect(ALL_IMPLEMENTED_ITEM_PASSIVE_IDS.has(item.passiveId!)).toBe(true);
@@ -405,7 +408,7 @@ describe('1. siege_breaker — 破城重剑 (breaker_greatsword)', () => {
 });
 
 describe('2. triple_volley — 追风反曲弓 (gale_recurve)', () => {
-  it('procs 4% current HP physical damage on every 3rd basic attack, caps at 110 on bosses/beasts, ignores skills, unique non-stacking, and resets on death/match reset', () => {
+  it('procs 4% current HP physical damage on every 3rd basic attack, caps at 85 on bosses/beasts, ignores skills, unique non-stacking, and resets on death/match reset', () => {
     const sys = createHeroSystem();
     const hero = makeHero({ id: 1, heroId: 'starspark', items: ['gale_recurve', 'gale_recurve'] });
     const target = makeUnit({ id: 10, hp: 1000, maxHp: 1000 });
@@ -696,18 +699,35 @@ describe('6. ember_blessing — 烽火祝祷炉 (beacon_censer)', () => {
     expect(ally.shield).toBeCloseTo(200 * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS), 5);
     expect(ally.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
 
-    // Through hooks.ts: Lanternkeeper W on allied tower boosts shield +22% and adds 3s +12% AS alongside W's +20% AS
+    // Through hooks.ts: Lanternkeeper W on allied tower boosts shield by half (+11%) and does NOT stack censer AS on tower
     expect(sys.hooks.onHeroSkillCast?.(h.ctx, lk, 'W', tower.pos, tower.id)).toBe(true);
-    // Lv6 Lanternkeeper W rank 2 base 205 + 0.7 * 100 AP = 275; tower * 1.35 * 1.22
+    // Lv6 Lanternkeeper W rank 2 base 205 + 0.7 * 100 AP = 275; tower * 1.35 * 1.11
     const expectedTowerShield =
       (205 + 0.7 * lk.abilityPower) *
       LANTERNKEEPER_W_TOWER_SHIELD_MULT *
-      (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS);
+      (1 + EMBER_BLESSING_TOWER_SHIELD_BONUS);
     expect(tower.shield).toBeCloseTo(expectedTowerShield, 4);
     expect(getEffectiveAttackSpeed(tower)).toBeCloseTo(
-      1.0 * (1 + LANTERNKEEPER_W_TOWER_AS_BUFF + EMBER_BLESSING_ATTACK_SPEED_BUFF),
+      1.0 * (1 + LANTERNKEEPER_W_TOWER_AS_BUFF),
       5,
     );
+
+    // P0-4 regression: refreshing an active W shield on ally/tower still passes through ember_blessing (+22% / +11% & AS refresh!)
+    ally.statuses = [];
+    ally.shield = 0;
+    lk.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, lk, 'W', ally.pos, ally.id)).toBe(true);
+    const allyShieldFirst = (205 + 0.7 * lk.abilityPower) * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS);
+    expect(ally.shield).toBeCloseTo(allyShieldFirst, 4);
+    expect(ally.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
+    // Drop ally shield slightly and re-cast W while shield is still active -> must restore full +22% boosted value, NOT unboosted base, without stacking AS!
+    const wShieldSt = ally.statuses.find((s) => s.kind === 'shield' && s.sourceId === lk.id)!;
+    wShieldSt.magnitude = 100;
+    recomputeUnitShield(ally);
+    lk.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, lk, 'W', ally.pos, ally.id)).toBe(true);
+    expect(ally.shield).toBeCloseTo(allyShieldFirst, 4);
+    expect(ally.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
 
     // Dead hero returns unwrapped ctx -> no +22% boost
     lk.alive = false;
@@ -737,7 +757,7 @@ describe('6. ember_blessing — 烽火祝祷炉 (beacon_censer)', () => {
 });
 
 describe('7. iron_thorns — 烽垣重铠 (fortress_cuirass)', () => {
-  it('reflects 18 + 2% maxHp magic on melee hits with 15-tick ICD, slows attacker AS 15% for 2s & restores cleanly, ignores ranged/self & prevents dual-thorns loops', () => {
+  it('reflects 14 + 1.5% maxHp magic on melee hits with 15-tick ICD, slows attacker AS 15% for 2s & restores cleanly, ignores ranged/self & prevents dual-thorns loops', () => {
     const sys = createHeroSystem();
     const tank = makeHero({
       id: 1,
@@ -951,7 +971,7 @@ describe('9. unyielding_mend — 坚韧战袍 (warden_mantle)', () => {
 });
 
 describe('10. cinder_aura — 余烬暖心甲 (ember_heart)', () => {
-  it('deals 12 + 1.5% maxHp magic DoT every 60 ticks to nearby hostiles only, unique non-stacking, stops on death, resets cleanly', () => {
+  it('deals 10 + 1% maxHp magic DoT every 60 ticks to nearby hostiles only, unique non-stacking, stops on death, resets cleanly', () => {
     const sys = createHeroSystem();
     const hero = makeHero({
       id: 1,
@@ -1051,8 +1071,14 @@ describe('11. rally_aura — 烽火传令号 (beacon_horn)', () => {
 
     const h = createHarness([hornHero1, hornHero2, allyMinion, nearTower, farTower, enemy], sys.hooks);
 
+    // Solo hornHero1 tick first: bearer does NOT haste itself (P2-4), only nearby allies!
+    h.setTick(1);
+    sys.hooks.onHeroTick?.(h.ctx, hornHero1);
+    expect(hornHero1.statuses.filter((s) => s.kind === 'haste')).toHaveLength(0);
+    expect(hornHero2.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
+
     // Tick both beacon_horn wearers repeatedly -> in-place refresh, ZERO stacking!
-    for (let t = 1; t <= 5; t += 1) {
+    for (let t = 2; t <= 5; t += 1) {
       h.setTick(t);
       sys.hooks.onHeroTick?.(h.ctx, hornHero1);
       sys.hooks.onHeroTick?.(h.ctx, hornHero2);
@@ -1236,15 +1262,15 @@ describe('Real SimWorld end-to-end item passive integration & determinism', () =
     const run1 = runScenario();
     const run2 = runScenario();
 
-    // Lv1 Lanternkeeper W (135 base + 0.7 * AP) -> tower * 1.35 * 1.22, +32% AS (20% W + 12% Censer)
+    // Lv1 Lanternkeeper W (135 base + 0.7 * AP) -> tower * 1.35 * 1.11 (half censer shield bonus on towers, no 3rd AS stack on towers)
     expect(run1.towerShield).toBeCloseTo(
       (135 + 0.7 * run1.lkAp) *
         LANTERNKEEPER_W_TOWER_SHIELD_MULT *
-        (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS),
+        (1 + EMBER_BLESSING_TOWER_SHIELD_BONUS),
       4,
     );
     expect(run1.towerAs).toBeCloseTo(
-      1.0 * (1 + LANTERNKEEPER_W_TOWER_AS_BUFF + EMBER_BLESSING_ATTACK_SPEED_BUFF),
+      1.0 * (1 + LANTERNKEEPER_W_TOWER_AS_BUFF),
       5,
     );
     expect(run2).toEqual(run1);
@@ -1348,5 +1374,191 @@ describe('Real SimWorld end-to-end item passive integration & determinism', () =
 
     expect(sawMrShred).toBe(true);
     expect(sawSpellbladeMagicOnBasicWindow).toBe(true);
+  });
+});
+
+describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)', () => {
+  it('[P0-1] iron_thorns AS slow expiry never inflates attackSpeed if attacker stats were recomputed mid-slow', () => {
+    const sys = createHeroSystem();
+    const tank = makeHero({ id: 1, heroId: 'ironwall', pos: { x: 400, y: 400 }, items: ['fortress_cuirass'] });
+    const enemyHero = makeHero({
+      id: 12,
+      team: 'enemy',
+      heroId: 'tidebreaker',
+      pos: { x: 430, y: 400 },
+      attackRange: 86,
+      attackSpeed: 1.05,
+    });
+    const h = createHarness([tank, enemyHero], sys.hooks);
+    h.setTick(100);
+    sys.hooks.onHeroTick?.(h.ctx, tank);
+
+    h.ctx.applyDamage({ sourceId: enemyHero.id, targetId: tank.id, amount: 40, damageType: 'physical' });
+    expect(enemyHero.attackSpeed).toBeCloseTo(1.05 * (1 - IRON_THORNS_AS_SLOW_RATIO), 5);
+
+    // Simulate syncHeroUnitStats recomputing attacker's attackSpeed back to 1.05 mid-slow
+    enemyHero.attackSpeed = 1.05;
+    h.setTick(100 + IRON_THORNS_AS_SLOW_DURATION_TICKS);
+    sys.hooks.onHeroTick?.(h.ctx, tank);
+    // Must stay 1.05, NEVER inflate to 1.2075!
+    expect(enemyHero.attackSpeed).toBeCloseTo(1.05, 5);
+  });
+
+  it('[P0-2] steady_march reduces hostile slow status magnitude by 30% in live combat (idempotent across ticks)', () => {
+    const sys = createHeroSystem();
+    const tank = makeHero({ id: 1, heroId: 'ironwall', moveSpeed: 228, items: ['steadfast_treads'] });
+    const enemy = makeUnit({ id: 10, hp: 500, maxHp: 500 });
+    const h = createHarness([tank, enemy], sys.hooks);
+    h.setTick(10);
+
+    h.ctx.applyStatus(tank.id, {
+      kind: 'slow',
+      sourceId: enemy.id,
+      remainingTicks: 120,
+      magnitude: 0.3,
+    });
+    sys.hooks.onHeroTick?.(h.ctx, tank);
+    sys.hooks.onHeroTick?.(h.ctx, tank); // Repeated ticks must NOT shrink twice!
+    const slowSt = tank.statuses.find((s) => s.kind === 'slow')!;
+    expect(slowSt.magnitude).toBeCloseTo(0.21, 5);
+    expect(getEffectiveMoveSpeed(tank)).toBeCloseTo(tank.moveSpeed * (1 - 0.21), 3);
+  });
+
+  it('[P0-3] Windplume E primary basic attack claims ambush_edge (not penDelta), and shield-break at 50% HP never falsely triggers ambush_edge', () => {
+    const sys = createHeroSystem();
+    const wp = makeHero({
+      id: 1,
+      heroId: 'windplume',
+      level: 9,
+      attackDamage: 120,
+      items: ['night_stiletto'],
+    });
+    const flyingBoss = makeUnit({
+      id: 10,
+      kind: 'boss',
+      flying: true,
+      armor: 40,
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const shieldedHalfBoss = makeUnit({
+      id: 11,
+      kind: 'boss',
+      hp: 500,
+      maxHp: 1000,
+    });
+    const h = createHarness([wp, flyingBoss, shieldedHalfBoss], sys.hooks);
+    h.setTick(100);
+    // Activate Windplume E
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, wp, 'E')).toBe(true);
+    h.ctx.applyDamage({
+      sourceId: wp.id,
+      targetId: flyingBoss.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    // The ambush_edge proc (damageType: 'true', sourceKind: 'other') must be 15% of primary 100 (= 15), NOT 15% of tiny penDelta!
+    const ambushHit = h.damageLog.find(
+      (req) =>
+        req.targetId === flyingBoss.id &&
+        req.damageType === 'true' &&
+        req.sourceKind === 'other' &&
+        Math.abs(req.amount - 100 * AMBUSH_EDGE_BONUS_DAMAGE_RATIO) < 1e-4,
+    );
+    expect(ambushHit).toBeDefined();
+
+    // Shield-break test: 50% HP boss (500/1000) with 400 shield breaks shield on 450 hit -> must NOT trigger ambush_edge!
+    h.ctx.applyStatus(shieldedHalfBoss.id, {
+      kind: 'shield',
+      sourceId: shieldedHalfBoss.id,
+      remainingTicks: 180,
+      magnitude: 400,
+    });
+    h.setTick(100 + AMBUSH_EDGE_COOLDOWN_TICKS + 10);
+    sys.hooks.onHeroTick?.(h.ctx, wp); // populates knownShieldedTargets
+    const dmgBefore = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: wp.id,
+      targetId: shieldedHalfBoss.id,
+      amount: 450,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    expect(shieldedHalfBoss.shield).toBe(0);
+    expect(shieldedHalfBoss.hp).toBeCloseTo(450, 5);
+    expect(h.damageLog.length).toBe(dmgBefore + 1); // ZERO ambush_edge bonus damage!
+  });
+
+  it('[P1-1 & P1-3] shatter_resist procs on dot skills (Starspark W / Lanternkeeper E) and unyielding_mend procs on >=12% maxHp heavy hits', () => {
+    const sys = createHeroSystem();
+    const mage = makeHero({ id: 1, heroId: 'starspark', items: ['void_prism'] });
+    const tank = makeHero({ id: 2, heroId: 'ironwall', hp: 1000, maxHp: 1000, items: ['warden_mantle'] });
+    const boss = makeUnit({ id: 10, kind: 'boss', hp: 3000, maxHp: 3000, magicResist: 40 });
+    const h = createHarness([mage, tank, boss], sys.hooks);
+    h.setTick(50);
+    sys.hooks.onHeroTick?.(h.ctx, tank);
+    const maxHp = tank.maxHp;
+
+    // P1-1: dot damage from hero triggers void_prism mr_shred
+    h.ctx.applyDamage({
+      sourceId: mage.id,
+      targetId: boss.id,
+      amount: 40,
+      damageType: 'magic',
+      sourceKind: 'dot',
+    });
+    expect(boss.statuses.some((s) => s.kind === 'mr_shred' && s.remainingTicks === SHATTER_RESIST_DURATION_TICKS)).toBe(true);
+
+    // P1-3: small chip hit (< 12% maxHp) does NOT trigger unyielding_mend
+    tank.hp = maxHp;
+    const chipDmg = maxHp * (UNYIELDING_MEND_HEAVY_HIT_HP_RATIO * 0.5);
+    h.ctx.applyDamage({ sourceId: boss.id, targetId: tank.id, amount: chipDmg, damageType: 'true' });
+    expect(tank.hp).toBeCloseTo(maxHp - chipDmg, 4);
+
+    // Single heavy hit (>= 12% maxHp) immediately triggers 6% maxHp heal with 8s CD
+    const heavyDmg = maxHp * (UNYIELDING_MEND_HEAVY_HIT_HP_RATIO + 0.03);
+    const hpBeforeHeavy = tank.hp;
+    h.ctx.applyDamage({ sourceId: boss.id, targetId: tank.id, amount: heavyDmg, damageType: 'true' });
+    expect(tank.hp).toBeCloseTo(hpBeforeHeavy - heavyDmg + maxHp * UNYIELDING_MEND_HEAL_HP_RATIO, 4);
+  });
+
+  it('[DiffReviewer Blocking] Tidebreaker with breaker_greatsword finishing a marked siege minion still heals and refunds Q CD', () => {
+    const sys = createHeroSystem();
+    const tb = makeHero({
+      id: 1,
+      heroId: 'tidebreaker',
+      hp: 600,
+      maxHp: 1000,
+      attackDamage: 100,
+      skillCooldownTicks: { Q: 300, W: 0, E: 0, R: 0 },
+      items: ['breaker_greatsword'],
+    });
+    // 110 HP siege minion: basic attack deals 100 (leaves 10 HP), then siege_breaker +20% (=20 true) finishes it off!
+    const markedSiege = makeUnit({
+      id: 10,
+      minionArchetype: 'siege',
+      hp: 110,
+      maxHp: 600,
+    });
+    const h = createHarness([tb, markedSiege], sys.hooks);
+    h.ctx.applyStatus(markedSiege.id, {
+      kind: 'mark',
+      sourceId: tb.id,
+      remainingTicks: 180,
+      magnitude: 1,
+    });
+    h.setTick(50);
+    h.ctx.applyDamage({
+      sourceId: tb.id,
+      targetId: markedSiege.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(markedSiege.alive).toBe(false);
+    // Tidebreaker MUST still receive「裂浪」mark heal (> 600) AND 1s (60-tick) Q CD reduction (300 -> 240)!
+    expect(tb.hp).toBeGreaterThan(600);
+    expect(tb.skillCooldownTicks!.Q).toBe(240);
   });
 });
