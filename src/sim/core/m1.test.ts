@@ -989,8 +989,8 @@ describe('M1 standard three-lane battlefield', () => {
     const baseEnemyMelee = createMinion(99901, 'enemy', 'mid', 'melee', { x: 600, y: 500 }, 1, undefined, 'standard_three_lane');
     const baseAllyMelee = createMinion(99902, 'ally', 'mid', 'melee', { x: 600, y: 900 }, 1, undefined, 'standard_three_lane');
     expect(w1EnemyHp).toBe(Math.round(baseEnemyMelee.maxHp * 1.18));
-    // W15 enemy scale = 1.18 + 14*0.075 + 9*0.05 + 81*0.0052 = 3.1012
-    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(3.0);
+    // W15 enemy scale = 1.18 + 14*0.075 + 9*0.04 + 81*0.0036 = 2.8816 (calibrated alongside W5/10/15/20 Bosses)
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.8);
     // W15 ally scale = 1 + 9*0.055 + 5*0.025 = 1.62
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.55);
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.7);
