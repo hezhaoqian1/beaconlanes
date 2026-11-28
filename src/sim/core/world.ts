@@ -31,6 +31,7 @@ import {
 import {
   ALLY_LANE_SPAWNS,
   clampToPlayableBounds,
+  COMPANION_LANE_POSTS,
   ENEMY_LANE_SPAWNS,
   getLaneWaypointsForTeam,
   HERO_SPAWN_POS,
@@ -44,9 +45,11 @@ import {
   createBeacon,
   createHeroFromDefinition,
   createMinion,
+  createSplitlingMinion,
   createTempVanguardHero,
   createTower,
 } from '../lanes/units.ts';
+import { createStandardWavePlan, type WavePlan } from '../lanes/waves.ts';
 import {
   applyShieldAndHpDamage,
   calculateMitigatedDamage,
@@ -67,7 +70,8 @@ export interface SimWorldOptions {
 }
 
 const M0_MAX_WAVES = 5;
-const PREP_DURATION_TICKS = 4 * SIM_TICK_RATE; // 240 ticks
+const PREP_DURATION_TICKS = 4 * SIM_TICK_RATE; // 240 ticks (M0)
+const STANDARD_PREP_DURATION_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (M1 15s prep)
 const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
 const M0_SQUADS_PER_WAVE = 3;
@@ -79,6 +83,7 @@ const TOWER_SURVIVAL_BONUS = 25;
 const MAX_WAVE_INTEREST = 25;
 const HERO_RESPAWN_TICKS = 6 * SIM_TICK_RATE; // 360 ticks
 const MINION_AGGRO_RANGE = 220;
+const SIEGE_TOWER_AGGRO_RANGE = 320;
 const TOWER_HERO_PROTECT_RANGE = 180;
 const WAYPOINT_REACH_EPS = 18;
 const ASSIST_WINDOW_TICKS = 5 * SIM_TICK_RATE; // 300 ticks
@@ -86,6 +91,15 @@ const ZONE_DPS_INTERVAL_TICKS = 15;
 const MAX_CDR = 0.45;
 const MAX_TENACITY = 0.75;
 const MAX_DAMAGE_HOOK_DEPTH = 4;
+const SHIELD_FRONT_REDUCTION = 0.45;
+const SHIELD_FRONT_COS_THRESHOLD = 0.342; // cos(70 deg)
+const BOMBER_EXPLODE_RADIUS = 135;
+const BOMBER_BASE_EXPLODE_DAMAGE = 165;
+const HEALER_INTERVAL_TICKS = Math.round(4.2 * SIM_TICK_RATE); // 252 ticks
+const HEALER_RADIUS = 185;
+const HEALER_BASE_AMOUNT = 68;
+const SEPARATION_SPACING_MULT = 1.48;
+const SEPARATION_MAX_PUSH = 2.4;
 
 const HERO_BOLT_SPEED = 620;
 const RANGED_MINION_PROJ_SPEED = 420;
@@ -244,6 +258,7 @@ export class SimWorld {
   private nextEnemySquadTicks = 0;
   private nextAllyWaveTicks = 0;
   private waveStartedThisTick = false;
+  private currentWavePlan: WavePlan | null = null;
 
   private readonly beaconId: EntityId;
   private readonly playerHeroId: EntityId;
@@ -258,6 +273,9 @@ export class SimWorld {
   private readonly heroMoveDirs = new Map<EntityId, Vec2>();
   private readonly heroBasicTargets = new Map<EntityId, EntityId>();
   private readonly heroDamageCredit = new Map<EntityId, Map<EntityId, Tick>>();
+  private readonly healerCooldownTicks = new Map<EntityId, number>();
+  private readonly detonatedBomberIds = new Set<EntityId>();
+  private readonly companionHookControlledTick = new Map<EntityId, Tick>();
 
   private readonly economy: EconomyState = {
     gold: STARTING_GOLD,
@@ -281,6 +299,8 @@ export class SimWorld {
     this.activeLanes =
       options.mode === 'm0_single_lane' ? ['mid'] : ['left', 'mid', 'right'];
     this.maxWaves = options.mode === 'm0_single_lane' ? M0_MAX_WAVES : TOTAL_WAVES;
+    this.phaseRemainingTicks =
+      options.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
     this.heroIds =
       options.heroIds && options.heroIds.length > 0
         ? [...options.heroIds]
@@ -334,14 +354,18 @@ export class SimWorld {
       const isPlayer = i === 0;
       const assignedLane: LaneId = isPlayer
         ? 'mid'
-        : companionLanes[(i - 1) % companionLanes.length];
+        : this.mode === 'm0_single_lane'
+          ? 'mid'
+          : companionLanes[(i - 1) % companionLanes.length];
       const spawnPos = isPlayer
         ? HERO_SPAWN_POS
-        : clampToPlayableBounds(
-            { x: HERO_SPAWN_POS.x + (i % 2 === 1 ? -90 : 90), y: HERO_SPAWN_POS.y + 20 },
-            18,
-            this.mode,
-          );
+        : this.mode === 'standard_three_lane'
+          ? clampToPlayableBounds(COMPANION_LANE_POSTS[assignedLane], 18, this.mode)
+          : clampToPlayableBounds(
+              { x: HERO_SPAWN_POS.x + (i % 2 === 1 ? -90 : 90), y: HERO_SPAWN_POS.y + 20 },
+              18,
+              this.mode,
+            );
 
       const def = this.hooks?.getHeroDefinition?.(heroId);
       const hero = def
@@ -402,7 +426,11 @@ export class SimWorld {
         const returned = this.hooks.onHeroTick(this.ctx, heroes[i]);
         if (returned && returned.length > 0) {
           for (let j = 0; j < returned.length; j++) {
-            this.executeCommand(returned[j]);
+            const cmd = returned[j];
+            if (cmd.type === 'move') {
+              this.companionHookControlledTick.set(cmd.heroId, this.tick);
+            }
+            this.executeCommand(cmd);
           }
         }
       }
@@ -419,8 +447,10 @@ export class SimWorld {
     this.updatePhaseAndSpawns();
 
     // 5. Unit movement & combat AI
+    this.updateDefaultCompanionAI();
     this.updateHeroes();
     this.updateMinions();
+    this.applyGroundUnitSeparation();
     this.updateTowers();
 
     // 6. Projectiles & zone effects
@@ -692,8 +722,28 @@ export class SimWorld {
     const armorPen = req.armorPen ?? source?.armorPen ?? 0;
     const magicPen = req.magicPen ?? source?.magicPen ?? 0;
 
+    let incomingAmount = req.amount;
+    if (
+      target.minionArchetype === 'shield' &&
+      source &&
+      source.id !== target.id &&
+      req.damageType !== 'true'
+    ) {
+      const toSrcX = source.pos.x - target.pos.x;
+      const toSrcY = source.pos.y - target.pos.y;
+      const toSrcLen = Math.hypot(toSrcX, toSrcY);
+      if (toSrcLen > 1e-6) {
+        const dot =
+          (toSrcX / toSrcLen) * Math.cos(target.facing) +
+          (toSrcY / toSrcLen) * Math.sin(target.facing);
+        if (dot >= SHIELD_FRONT_COS_THRESHOLD) {
+          incomingAmount *= 1 - SHIELD_FRONT_REDUCTION;
+        }
+      }
+    }
+
     const mitigated = calculateMitigatedDamage(
-      req.amount,
+      incomingAmount,
       req.damageType,
       target,
       armorPen,
@@ -769,6 +819,7 @@ export class SimWorld {
     killerId: EntityId,
     killer: UnitState | undefined,
   ): void {
+    const wasSilenced = hasActiveStatus(victim, 'silence');
     victim.hp = 0;
     victim.alive = false;
     victim.vel = { x: 0, y: 0 };
@@ -776,6 +827,33 @@ export class SimWorld {
     victim.shield = 0;
 
     if (victim.team === 'enemy') {
+      // Bomber death detonation (suppressed by silence or if already detonated via melee attack)
+      if (
+        victim.minionArchetype === 'bomber' &&
+        !wasSilenced &&
+        !this.detonatedBomberIds.has(victim.id)
+      ) {
+        this.detonateBomber(victim);
+      }
+
+      // Splitter elite spawns 2 smaller melee splitlings continuing down the same lane
+      if (victim.minionArchetype === 'elite' && victim.eliteAffix === 'splitter') {
+        const waveScale = this.getWaveScale();
+        const lane = victim.lane ?? 'mid';
+        const wpIdx = victim.waypointIndex ?? 1;
+        const offsets = [-24, 24];
+        for (let i = 0; i < offsets.length; i++) {
+          const splitPos = clampToPlayableBounds(
+            { x: victim.pos.x + offsets[i], y: victim.pos.y + (i === 0 ? -8 : 8) },
+            10,
+            this.mode,
+          );
+          this.addUnit(
+            createSplitlingMinion(this.allocateId(), lane, splitPos, waveScale, wpIdx),
+          );
+        }
+      }
+
       const isLastHitByPlayer = killer?.kind === 'hero' && killer.isPlayer === true;
       const baseGold = victim.bountyGold ?? 0;
       const goldAwarded = isLastHitByPlayer ? Math.round(baseGold * 1.5) : baseGold;
@@ -1409,13 +1487,56 @@ export class SimWorld {
     }
   }
 
+  private getWaveScale(): number {
+    return this.mode === 'm0_single_lane'
+      ? 1 + (this.wave - 1) * 0.15
+      : 1 + (this.wave - 1) * 0.14;
+  }
+
+  private detonateBomber(bomber: UnitState): void {
+    if (this.detonatedBomberIds.has(bomber.id)) {
+      return;
+    }
+    this.detonatedBomberIds.add(bomber.id);
+
+    const blastDamage = BOMBER_BASE_EXPLODE_DAMAGE * this.getWaveScale();
+    this.spawnZone({
+      team: bomber.team,
+      sourceId: bomber.id,
+      pos: cloneVec2(bomber.pos),
+      radius: BOMBER_EXPLODE_RADIUS,
+      remainingTicks: 16,
+      totalTicks: 16,
+      color: 0xff3b5c,
+      isDangerToPlayer: true,
+      label: '黯火自爆',
+    });
+
+    const victims = this.getHostileUnitsInRadius(
+      bomber.pos,
+      BOMBER_EXPLODE_RADIUS,
+      bomber.team,
+    );
+    for (let i = 0; i < victims.length; i++) {
+      this.applyDamage({
+        sourceId: bomber.id,
+        targetId: victims[i].id,
+        amount: blastDamage,
+        damageType: 'magic',
+      });
+    }
+  }
+
   private startWave(): void {
     this.phase = 'wave';
     this.waveStartedThisTick = true;
-    this.waveTotalSquads =
-      this.mode === 'm0_single_lane'
-        ? M0_SQUADS_PER_WAVE
-        : M0_SQUADS_PER_WAVE + Math.min(2, Math.floor((this.wave - 1) / 5));
+    if (this.mode === 'm0_single_lane') {
+      this.currentWavePlan = null;
+      this.waveTotalSquads = M0_SQUADS_PER_WAVE;
+    } else {
+      this.currentWavePlan = createStandardWavePlan(this.wave, this.rng);
+      this.waveTotalSquads = this.currentWavePlan.totalSquads;
+    }
     this.waveSquadsSpawned = 0;
 
     this.spawnAllyWave();
@@ -1436,43 +1557,99 @@ export class SimWorld {
   }
 
   private spawnAllyWave(): void {
+    const allyScale =
+      this.mode === 'm0_single_lane' ? 1 : 1 + Math.floor((this.wave - 1) / 3) * 0.14;
     for (let l = 0; l < this.activeLanes.length; l++) {
       const lane = this.activeLanes[l];
       const base = ALLY_LANE_SPAWNS[lane];
 
-      // 2 melee + 1 ranged per lane
+      // 2 melee + 1 ranged per lane in clear staggered rank formation
       for (let i = 0; i < 2; i++) {
-        const offsetX = (i === 0 ? -24 : 24) + this.rng.int(-8, 8);
-        const offsetY = -12 + this.rng.int(-6, 6);
+        const offsetX = (i === 0 ? -36 : 36) + this.rng.int(-6, 6);
+        const offsetY = -16 + this.rng.int(-5, 5);
         const pos = clampToPlayableBounds(
           { x: base.x + offsetX, y: base.y + offsetY },
           13,
           this.mode,
         );
-        this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'melee', pos, 1));
+        this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'melee', pos, allyScale));
       }
 
       const rangedPos = clampToPlayableBounds(
-        { x: base.x + this.rng.int(-14, 14), y: base.y + 18 + this.rng.int(-5, 5) },
+        { x: base.x + this.rng.int(-16, 16), y: base.y + 24 + this.rng.int(-5, 5) },
         11,
         this.mode,
       );
-      this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'ranged', rangedPos, 1));
+      this.addUnit(createMinion(this.allocateId(), 'ally', lane, 'ranged', rangedPos, allyScale));
     }
   }
 
   private spawnEnemySquad(): void {
+    const squadIndex = this.waveSquadsSpawned;
     this.waveSquadsSpawned += 1;
-    const waveScale = 1 + (this.wave - 1) * 0.15;
+    const waveScale = this.getWaveScale();
+
+    if (this.mode === 'standard_three_lane' && this.currentWavePlan) {
+      const squadMap =
+        this.currentWavePlan.squads[
+          Math.min(squadIndex, this.currentWavePlan.squads.length - 1)
+        ];
+
+      for (let l = 0; l < this.activeLanes.length; l++) {
+        const lane = this.activeLanes[l];
+        const base = ENEMY_LANE_SPAWNS[lane];
+        const entries = squadMap[lane];
+        // Frontline archetypes (melee/shield/elite/bomber) lead south (larger Y); backline (ranged/siege/healer/flying) follow north
+        let frontCount = 0;
+        let backCount = 0;
+        for (let e = 0; e < entries.length; e++) {
+          const entry = entries[e];
+          const isBackline =
+            entry.archetype === 'ranged' ||
+            entry.archetype === 'siege' ||
+            entry.archetype === 'healer' ||
+            entry.archetype === 'flying';
+          for (let c = 0; c < entry.count; c++) {
+            const idx = isBackline ? backCount++ : frontCount++;
+            const col = idx % 3;
+            const row = Math.floor(idx / 3);
+            const spreadX = (col - 1) * 40 + this.rng.int(-6, 6);
+            const spreadY = isBackline
+              ? -12 - row * 30 + this.rng.int(-5, 5)
+              : 24 + row * 30 + this.rng.int(-5, 5);
+
+            const pos = clampToPlayableBounds(
+              { x: base.x + spreadX, y: base.y + spreadY },
+              16,
+              this.mode,
+            );
+            const unit = createMinion(
+              this.allocateId(),
+              'enemy',
+              lane,
+              entry.archetype,
+              pos,
+              waveScale,
+              entry.eliteAffix,
+            );
+            this.addUnit(unit);
+            if (entry.archetype === 'healer') {
+              this.healerCooldownTicks.set(unit.id, Math.round(HEALER_INTERVAL_TICKS * 0.5));
+            }
+          }
+        }
+      }
+      return;
+    }
 
     for (let l = 0; l < this.activeLanes.length; l++) {
       const lane = this.activeLanes[l];
       const base = ENEMY_LANE_SPAWNS[lane];
 
-      // 3 melee + 1~2 ranged
+      // 3 melee + 1~2 ranged in wider readable formation
       for (let i = 0; i < 3; i++) {
-        const spreadX = (i - 1) * 28 + this.rng.int(-10, 10);
-        const spreadY = 16 + this.rng.int(-6, 6);
+        const spreadX = (i - 1) * 40 + this.rng.int(-8, 8);
+        const spreadY = 20 + this.rng.int(-6, 6);
         const pos = clampToPlayableBounds(
           { x: base.x + spreadX, y: base.y + spreadY },
           13,
@@ -1485,9 +1662,9 @@ export class SimWorld {
       for (let i = 0; i < rangedCount; i++) {
         const spreadX =
           rangedCount === 1
-            ? this.rng.int(-16, 16)
-            : (i === 0 ? -22 : 22) + this.rng.int(-8, 8);
-        const spreadY = -10 + this.rng.int(-5, 5);
+            ? this.rng.int(-18, 18)
+            : (i === 0 ? -32 : 32) + this.rng.int(-6, 6);
+        const spreadY = -16 + this.rng.int(-5, 5);
         const pos = clampToPlayableBounds(
           { x: base.x + spreadX, y: base.y + spreadY },
           11,
@@ -1558,6 +1735,66 @@ export class SimWorld {
       return taunter;
     }
     return null;
+  }
+
+  private updateDefaultCompanionAI(): void {
+    for (let i = 0; i < this.units.length; i++) {
+      const hero = this.units[i];
+      if (hero.kind !== 'hero' || hero.isPlayer || !hero.alive) {
+        continue;
+      }
+      if (this.companionHookControlledTick.get(hero.id) === this.tick) {
+        continue;
+      }
+
+      const lane: LaneId = hero.assignedLane ?? 'mid';
+      // Find the furthest-down enemy on the companion's assigned lane
+      let threat: UnitState | null = null;
+      let maxThreatY = -Infinity;
+      for (let j = 0; j < this.units.length; j++) {
+        const u = this.units[j];
+        if (!u.alive || !isHostile(hero.team, u.team)) {
+          continue;
+        }
+        if (u.lane === lane && u.pos.y > maxThreatY) {
+          maxThreatY = u.pos.y;
+          threat = u;
+        }
+      }
+
+      // Guard post: just behind (under cover of) the outermost living tower in assigned lane, or fallback post
+      let guardPos: Vec2 = COMPANION_LANE_POSTS[lane];
+      let outermostTowerY = Infinity;
+      for (let j = 0; j < this.units.length; j++) {
+        const tw = this.units[j];
+        if (tw.kind === 'tower' && tw.alive && tw.lane === lane && tw.pos.y < outermostTowerY) {
+          outermostTowerY = tw.pos.y;
+          guardPos = { x: tw.pos.x, y: Math.min(tw.pos.y + 68, MAP_HEIGHT - 120) };
+        }
+      }
+
+      let dest: Vec2 = guardPos;
+      if (threat) {
+        const reach = effectiveAttackReach(hero, threat);
+        const d = dist(hero.pos, threat.pos);
+        if (d <= reach * 0.92) {
+          this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
+          continue;
+        }
+        if (threat.pos.y >= outermostTowerY - 240 || outermostTowerY === Infinity) {
+          dest = threat.pos;
+        }
+      }
+
+      const dx = dest.x - hero.pos.x;
+      const dy = dest.y - hero.pos.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 24) {
+        this.heroMoveDirs.set(hero.id, { x: dx / d, y: dy / d });
+      } else {
+        this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
+      }
+    }
   }
 
   private updateHeroes(): void {
@@ -1657,7 +1894,7 @@ export class SimWorld {
       return;
     }
 
-    if (hero.attackRange > 65) {
+    if (hero.attackRange > 110) {
       const dx = target.pos.x - hero.pos.x;
       const dy = target.pos.y - hero.pos.y;
       const d = Math.hypot(dx, dy);
@@ -1694,6 +1931,42 @@ export class SimWorld {
       const minion = this.units[i];
       if (minion.kind !== 'minion' || !minion.alive) {
         continue;
+      }
+
+      // Healer priest periodic AoE heal pulse
+      if (minion.minionArchetype === 'healer') {
+        const cd = (this.healerCooldownTicks.get(minion.id) ?? HEALER_INTERVAL_TICKS) - 1;
+        if (cd <= 0 && !hasActiveStatus(minion, 'stun') && !hasActiveStatus(minion, 'silence')) {
+          const healAmount = HEALER_BASE_AMOUNT * this.getWaveScale();
+          const allies = this.getUnitsInRadius(minion.pos, HEALER_RADIUS, minion.team);
+          let healedAny = false;
+          for (let a = 0; a < allies.length; a++) {
+            const ally = allies[a];
+            if (ally.alive && ally.hp < ally.maxHp - 0.5) {
+              const applied = this.applyHeal(minion.id, ally.id, healAmount);
+              if (applied > 0) {
+                healedAny = true;
+              }
+            }
+          }
+          if (healedAny) {
+            this.spawnZone({
+              team: minion.team,
+              sourceId: minion.id,
+              pos: cloneVec2(minion.pos),
+              radius: HEALER_RADIUS,
+              remainingTicks: 18,
+              totalTicks: 18,
+              color: 0x69f0ae,
+              isDangerToPlayer: false,
+            });
+            this.healerCooldownTicks.set(minion.id, HEALER_INTERVAL_TICKS);
+          } else {
+            this.healerCooldownTicks.set(minion.id, 30);
+          }
+        } else {
+          this.healerCooldownTicks.set(minion.id, Math.max(0, cd));
+        }
       }
 
       const target = this.acquireMinionTarget(minion);
@@ -1738,6 +2011,84 @@ export class SimWorld {
     }
   }
 
+  /**
+   * Deterministic soft lateral separation for ground minions so waves march and clash
+   * in readable ranks instead of overlapping on identical coordinates.
+   * Flying units ignore ground separation cleanly.
+   */
+  private applyGroundUnitSeparation(): void {
+    const groundMinions: UnitState[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.alive && u.kind === 'minion' && !u.flying && getEffectiveMoveSpeed(u) > 0) {
+        groundMinions.push(u);
+      }
+    }
+
+    const n = groundMinions.length;
+    if (n < 2) {
+      return;
+    }
+
+    const pushX = new Float64Array(n);
+    const pushY = new Float64Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const a = groundMinions[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = groundMinions[j];
+        // Wide spacing for same-team ranks; contact spacing for opposing teams so melee always stays in attack reach
+        const spacingMult = a.team === b.team ? SEPARATION_SPACING_MULT : 1.0;
+        const minSep = (a.radius + b.radius) * spacingMult;
+        const dx = b.pos.x - a.pos.x;
+        const dy = b.pos.y - a.pos.y;
+        if (Math.abs(dx) >= minSep || Math.abs(dy) >= minSep) {
+          continue;
+        }
+        const dSq = dx * dx + dy * dy;
+        if (dSq >= minSep * minSep) {
+          continue;
+        }
+
+        let nx: number;
+        let ny: number;
+        let overlap: number;
+        if (dSq <= 1e-8) {
+          nx = a.id < b.id ? 1 : -1;
+          ny = 0;
+          overlap = minSep;
+        } else {
+          const d = Math.sqrt(dSq);
+          nx = dx / d;
+          ny = dy / d;
+          overlap = minSep - d;
+        }
+
+        const force = Math.min(SEPARATION_MAX_PUSH, overlap * 0.28);
+        pushX[i] -= nx * force;
+        pushY[i] -= ny * force;
+        pushX[j] += nx * force;
+        pushY[j] += ny * force;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const px = pushX[i];
+      const py = pushY[i];
+      if (Math.abs(px) > 1e-5 || Math.abs(py) > 1e-5) {
+        const u = groundMinions[i];
+        const mag = Math.hypot(px, py);
+        const cap = Math.min(mag, SEPARATION_MAX_PUSH);
+        const scale = mag > 1e-6 ? cap / mag : 0;
+        u.pos = clampToPlayableBounds(
+          { x: u.pos.x + px * scale, y: u.pos.y + py * scale },
+          u.radius,
+          this.mode,
+        );
+      }
+    }
+  }
+
   private acquireMinionTarget(minion: UnitState): UnitState | null {
     const tauntId = getActiveTauntSourceId(minion);
     if (tauntId !== null) {
@@ -1747,6 +2098,7 @@ export class SimWorld {
       }
     }
 
+    const prioritizesTowers = minion.minionArchetype === 'siege';
     let bestMobile: UnitState | null = null;
     let bestMobileDist = Infinity;
     let bestStructure: UnitState | null = null;
@@ -1758,12 +2110,15 @@ export class SimWorld {
         continue;
       }
       const d = dist(minion.pos, other.pos);
-      const aggroLimit = Math.max(MINION_AGGRO_RANGE, effectiveAttackReach(minion, other));
+      const isStructure = other.kind === 'tower' || other.kind === 'beacon';
+      const baseAggro =
+        prioritizesTowers && isStructure ? SIEGE_TOWER_AGGRO_RANGE : MINION_AGGRO_RANGE;
+      const aggroLimit = Math.max(baseAggro, effectiveAttackReach(minion, other));
       if (d > aggroLimit) {
         continue;
       }
 
-      if (other.kind === 'tower' || other.kind === 'beacon') {
+      if (isStructure) {
         if (
           bestStructure === null ||
           d < bestStructureDist ||
@@ -1784,8 +2139,11 @@ export class SimWorld {
       }
     }
 
+    if (prioritizesTowers && bestStructure) {
+      return bestStructure;
+    }
+
     if (bestMobile && bestStructure) {
-      // Prioritize opposing minions/heroes over structures when closer (or not yet in structure attack reach)
       const inStructureReach = bestStructureDist <= effectiveAttackReach(minion, bestStructure);
       if (bestMobileDist <= bestStructureDist || !inStructureReach) {
         return bestMobile;
@@ -1802,7 +2160,21 @@ export class SimWorld {
       return;
     }
 
-    if (minion.minionArchetype === 'ranged' || minion.attackRange > 60) {
+    if (minion.minionArchetype === 'bomber' && !hasActiveStatus(minion, 'silence')) {
+      this.detonateBomber(minion);
+      if (minion.alive) {
+        this.handleUnitDeath(minion, minion.id, minion);
+      }
+      return;
+    }
+
+    if (
+      minion.minionArchetype === 'ranged' ||
+      minion.minionArchetype === 'siege' ||
+      minion.minionArchetype === 'flying' ||
+      minion.minionArchetype === 'healer' ||
+      minion.attackRange > 110
+    ) {
       const dx = target.pos.x - minion.pos.x;
       const dy = target.pos.y - minion.pos.y;
       const d = Math.hypot(dx, dy);
@@ -2326,7 +2698,8 @@ export class SimWorld {
 
     this.wave += 1;
     this.phase = 'prep';
-    this.phaseRemainingTicks = PREP_DURATION_TICKS;
+    this.phaseRemainingTicks =
+      this.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
 
     this.emitEvent({
       type: 'phase_change',
@@ -2344,6 +2717,8 @@ export class SimWorld {
       if (!unit.alive && unit.kind === 'minion') {
         this.unitById.delete(unit.id);
         this.heroDamageCredit.delete(unit.id);
+        this.healerCooldownTicks.delete(unit.id);
+        this.detonatedBomberIds.delete(unit.id);
         continue;
       }
       this.units[write++] = unit;

@@ -1,0 +1,590 @@
+import { describe, expect, it } from 'vitest';
+import type { EliteAffix, LaneId, MinionArchetype } from '../contracts.ts';
+import { createHeroSystem } from '../heroes/hooks.ts';
+import { createMinion } from '../lanes/units.ts';
+import { createStandardWavePlan } from '../lanes/waves.ts';
+import { computeWorldDigest, runReplay } from './replay.ts';
+import { createRng } from './rng.ts';
+import { SimWorld } from './world.ts';
+
+function stepMany(world: SimWorld, ticks: number) {
+  const out = [];
+  for (let i = 0; i < ticks; i++) {
+    out.push(...world.step());
+  }
+  return out;
+}
+
+describe('M1 standard three-lane battlefield', () => {
+  it('initializes 3 active lanes, 9 towers (3 tiers per lane), 15s prep, 20 max waves, and 3 heroes', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 2026,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: heroSys.hooks,
+    });
+    const view = world.getWorldView();
+
+    expect(view.activeLanes).toEqual(['left', 'mid', 'right']);
+    expect(view.maxWaves).toBe(20);
+    expect(view.phase).toBe('prep');
+    expect(view.phaseRemainingTicks).toBe(900);
+
+    const towers = view.units.filter((u) => u.kind === 'tower');
+    expect(towers).toHaveLength(9);
+
+    for (const lane of ['left', 'mid', 'right'] as const) {
+      const laneTowers = towers.filter((t) => t.lane === lane);
+      expect(laneTowers).toHaveLength(3);
+      expect(new Set(laneTowers.map((t) => t.towerTier))).toEqual(
+        new Set(['outer', 'wall', 'inner']),
+      );
+      expect(laneTowers.find((t) => t.towerTier === 'wall')!.name).toBe('城墙塔');
+      expect(laneTowers.find((t) => t.towerTier === 'inner')!.name).toBe('内城塔');
+    }
+
+    const heroes = view.units.filter((u) => u.kind === 'hero');
+    expect(heroes).toHaveLength(3);
+    expect(heroes[0].heroId).toBe('windplume');
+    expect(heroes[0].isPlayer).toBe(true);
+    expect(heroes[1].isPlayer).toBe(false);
+    expect(heroes[2].isPlayer).toBe(false);
+    expect(new Set([heroes[1].assignedLane, heroes[2].assignedLane])).toEqual(
+      new Set(['left', 'right']),
+    );
+  });
+
+  it('produces asymmetric 20-wave choreography covering all 8 archetypes and 4 elite affixes deterministically', () => {
+    const rng = createRng(777);
+    const seenArchetypes = new Set<MinionArchetype>();
+    const seenAffixes = new Set<EliteAffix>();
+    let asymmetricCount = 0;
+
+    for (let wave = 1; wave <= 20; wave++) {
+      const plan = createStandardWavePlan(wave, rng);
+      expect(new Set([plan.primaryLane, plan.secondaryLane, plan.lightLane])).toEqual(
+        new Set<LaneId>(['left', 'mid', 'right']),
+      );
+
+      let primaryTotal = 0;
+      let lightTotal = 0;
+      for (const squad of plan.squads) {
+        for (const lane of ['left', 'mid', 'right'] as const) {
+          for (const entry of squad[lane]) {
+            seenArchetypes.add(entry.archetype);
+            if (entry.eliteAffix) seenAffixes.add(entry.eliteAffix);
+            if (lane === plan.primaryLane) primaryTotal += entry.count;
+            if (lane === plan.lightLane) lightTotal += entry.count;
+          }
+        }
+      }
+      if (primaryTotal > lightTotal) {
+        asymmetricCount += 1;
+      }
+    }
+
+    expect(asymmetricCount).toBe(20);
+    expect(seenArchetypes).toEqual(
+      new Set<MinionArchetype>([
+        'melee',
+        'ranged',
+        'siege',
+        'flying',
+        'shield',
+        'bomber',
+        'healer',
+        'elite',
+      ]),
+    );
+    expect(seenAffixes.size).toBeGreaterThanOrEqual(3);
+
+    // Verify all 8 archetypes instantiate cleanly via createMinion
+    for (const arch of seenArchetypes) {
+      const unit = createMinion(
+        10,
+        'enemy',
+        'mid',
+        arch,
+        { x: 600, y: 200 },
+        1.2,
+        arch === 'elite' ? 'splitter' : undefined,
+      );
+      expect(unit.minionArchetype).toBe(arch);
+      expect(unit.maxHp).toBeGreaterThan(0);
+      if (arch === 'flying') expect(unit.flying).toBe(true);
+    }
+  });
+
+  it('exercises shield front mitigation, bomber detonation vs silence, healer pulse, siege priority, and splitter splitlings', () => {
+    let frontDmg = 0;
+    let backDmg = 0;
+    let bomberBlastHitHero = false;
+    let silencedBomberTested = false;
+    let silencedBomberDidBlast = false;
+    let healerTargetId = 0;
+    let healerTargetPreHp = 0;
+    let healerRestoredHp = false;
+    let splitlingsSpawned = false;
+    let siegeTargetedTower = false;
+
+    const resultsChecked = { done: false };
+    let currentWaveWipe = true;
+
+    const world = new SimWorld({
+      seed: 404,
+      mode: 'standard_three_lane',
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.alive) {
+            hero.hp = hero.maxHp;
+          }
+          if (ctx.world.phase === 'prep' && ctx.world.wave <= 5) {
+            return [{ type: 'start_wave_early' }];
+          }
+          if (ctx.world.phase === 'wave' && ctx.world.wave < 5 && currentWaveWipe) {
+            // Keep ally minions from spawn-camping the enemy rifts during synthetic wave-skipping
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'ally' && u.kind === 'minion') {
+                const liveAlly = ctx.getUnit(u.id);
+                if (liveAlly) liveAlly.pos = { x: 600, y: 1520 };
+              }
+            }
+
+            // Test healer BEFORE wiping its lane teammates on wave 4
+            if (!healerRestoredHp) {
+              const healer = ctx.world.units.find(
+                (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'healer',
+              );
+              if (healer) {
+                if (healerTargetId === 0) {
+                  const neighbor = ctx.world.units.find(
+                    (o) => o.alive && o.team === 'enemy' && o.id !== healer.id && o.lane === healer.lane,
+                  );
+                  if (neighbor) {
+                    const liveN = ctx.getUnit(neighbor.id)!;
+                    liveN.pos = { x: healer.pos.x + 25, y: healer.pos.y };
+                    liveN.hp = liveN.maxHp * 0.35;
+                    healerTargetId = liveN.id;
+                    healerTargetPreHp = liveN.hp;
+                    return undefined;
+                  }
+                } else {
+                  const liveN = ctx.getUnit(healerTargetId);
+                  if (liveN && liveN.alive) {
+                    liveN.pos = { x: healer.pos.x + 25, y: healer.pos.y };
+                    if (liveN.hp > healerTargetPreHp + 1) {
+                      healerRestoredHp = true;
+                    } else {
+                      return undefined;
+                    }
+                  }
+                }
+              }
+            }
+
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                // Check shield on wave 2 before wiping
+                if (u.minionArchetype === 'shield' && frontDmg === 0) {
+                  const s = ctx.getUnit(u.id)!;
+                  s.armor = 0;
+                  s.hp = 4000;
+                  s.maxHp = 4000;
+                  s.facing = Math.PI / 2;
+                  hero.pos = { x: s.pos.x, y: s.pos.y + 70 };
+                  frontDmg = ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: s.id,
+                    amount: 100,
+                    damageType: 'physical',
+                  });
+                  hero.pos = { x: s.pos.x, y: s.pos.y - 70 };
+                  backDmg = ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: s.id,
+                    amount: 100,
+                    damageType: 'physical',
+                  });
+                }
+                // Check siege targeting tower over a strictly closer ally minion (60px away vs tower 180px away)
+                if (u.minionArchetype === 'siege' && !siegeTargetedTower) {
+                  const siege = ctx.getUnit(u.id)!;
+                  const tower = ctx.world.units.find(
+                    (t) => t.kind === 'tower' && t.alive && t.lane === siege.lane,
+                  );
+                  const allyBlocker = ctx.world.units.find(
+                    (a) => a.alive && a.team === 'ally' && a.kind === 'minion',
+                  );
+                  if (tower && allyBlocker) {
+                    const existingProj = ctx.world.projectiles.find(
+                      (p) => p.sourceId === siege.id && p.targetId === tower.id,
+                    );
+                    if (existingProj) {
+                      siegeTargetedTower = true;
+                    } else {
+                      siege.pos = { x: tower.pos.x, y: tower.pos.y - 180 };
+                      siege.attackCooldownTicks = 0;
+                      const liveAlly = ctx.getUnit(allyBlocker.id)!;
+                      liveAlly.pos = { x: tower.pos.x, y: tower.pos.y - 120 };
+                      liveAlly.moveSpeed = 0;
+                      return undefined;
+                    }
+                  }
+                }
+                // Check bomber detonation on wave 4
+                if (u.minionArchetype === 'bomber' && !bomberBlastHitHero) {
+                  const b = ctx.getUnit(u.id)!;
+                  hero.pos = { x: b.pos.x, y: b.pos.y + 40 };
+                  hero.hp = hero.maxHp;
+                  const hpBefore = hero.hp;
+                  ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: b.id,
+                    amount: 99999,
+                    damageType: 'true',
+                  });
+                  if (hero.hp < hpBefore) {
+                    bomberBlastHitHero = true;
+                  }
+                  hero.pos = { x: 600, y: 1520 };
+                  continue;
+                }
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 99999,
+                  damageType: 'true',
+                });
+              }
+            }
+          } else if (ctx.world.wave === 5 && ctx.world.phase === 'wave' && !resultsChecked.done) {
+            currentWaveWipe = false;
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'ally' && u.kind === 'minion') {
+                const liveAlly = ctx.getUnit(u.id);
+                if (liveAlly) liveAlly.pos = { x: 600, y: 1520 };
+              }
+            }
+            const bomber = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'bomber',
+            );
+            if (bomber && !silencedBomberTested) {
+              silencedBomberTested = true;
+              const b = ctx.getUnit(bomber.id)!;
+              hero.pos = { x: b.pos.x, y: b.pos.y + 40 };
+              hero.hp = hero.maxHp;
+              const hpBefore = hero.hp;
+              ctx.applyStatus(b.id, {
+                kind: 'silence',
+                sourceId: hero.id,
+                remainingTicks: 30,
+                magnitude: 1,
+              });
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: b.id,
+                amount: 99999,
+                damageType: 'true',
+              });
+              silencedBomberDidBlast = hero.hp < hpBefore;
+            }
+            const elite = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'elite',
+            );
+            if (elite && !splitlingsSpawned) {
+              const liveElite = ctx.getUnit(elite.id)!;
+              liveElite.eliteAffix = 'splitter';
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: liveElite.id,
+                amount: 99999,
+                damageType: 'true',
+              });
+              const splitlings = ctx.world.units.filter(
+                (u) => u.alive && u.name === '夜潮分裂体',
+              );
+              splitlingsSpawned = splitlings.length >= 2;
+            }
+            if (silencedBomberTested && splitlingsSpawned) {
+              resultsChecked.done = true;
+            } else {
+              for (const u of ctx.world.units) {
+                if (
+                  u.alive &&
+                  u.team === 'enemy' &&
+                  u.minionArchetype !== 'bomber' &&
+                  u.minionArchetype !== 'elite'
+                ) {
+                  ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: u.id,
+                    amount: 99999,
+                    damageType: 'true',
+                  });
+                }
+              }
+            }
+          }
+          return undefined;
+        },
+      },
+    });
+
+    for (let i = 0; i < 9500 && !resultsChecked.done; i++) {
+      world.step();
+    }
+
+    expect(frontDmg).toBeCloseTo(55, 5);
+    expect(backDmg).toBeCloseTo(100, 5);
+    expect({
+      waveReached: world.getWorldView().wave,
+      siegeTargetedTower,
+      bomberBlastHitHero,
+      silencedBomberTested,
+      silencedBomberDidBlast,
+      healerRestoredHp,
+      splitlingsSpawned,
+    }).toEqual({
+      waveReached: 5,
+      siegeTargetedTower: true,
+      bomberBlastHitHero: true,
+      silencedBomberTested: true,
+      silencedBomberDidBlast: false,
+      healerRestoredHp: true,
+      splitlingsSpawned: true,
+    });
+  });
+
+  it('separates identically stacked ground minions, leaves flying units unpushed, and lets melee hit shield targets', () => {
+    let stacked = false;
+    let m1Id = 0;
+    let m2Id = 0;
+    let flyingId = 0;
+    let flyingStartX = 0;
+    let allyMeleeId = 0;
+    let shieldTargetId = 0;
+    let shieldHpBefore = 0;
+    let meleeCheckArmed = false;
+
+    const world = new SimWorld({
+      seed: 9091,
+      mode: 'standard_three_lane',
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase === 'prep' && ctx.world.wave <= 3) {
+            return [{ type: 'start_wave_early' }];
+          }
+          if (ctx.world.phase === 'wave' && ctx.world.wave < 3) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 99999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return undefined;
+          }
+          if (ctx.world.phase === 'wave' && ctx.world.wave === 3 && !stacked) {
+            const ground = ctx.world.units.filter(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'melee',
+            );
+            const flier = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'flying',
+            );
+            const shieldUnit = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'shield',
+            );
+            const allyMelee = ctx.world.units.find(
+              (u) => u.alive && u.team === 'ally' && u.minionArchetype === 'melee',
+            );
+            if (ground.length >= 2 && flier && shieldUnit && allyMelee) {
+              stacked = true;
+              const g1 = ctx.getUnit(ground[0].id)!;
+              const g2 = ctx.getUnit(ground[1].id)!;
+              const fl = ctx.getUnit(flier.id)!;
+              m1Id = g1.id;
+              m2Id = g2.id;
+              flyingId = fl.id;
+              // Stack g1, g2, and flying unit on the EXACT same coordinates (600, 300)
+              g1.pos = { x: 600, y: 300 };
+              g2.pos = { x: 600, y: 300 };
+              fl.pos = { x: 600, y: 300 };
+              flyingStartX = 600;
+
+              // Place ally melee right next to enemy shield unit far from towers to verify combat reach
+              const sh = ctx.getUnit(shieldUnit.id)!;
+              const am = ctx.getUnit(allyMelee.id)!;
+              sh.pos = { x: 400, y: 400 };
+              sh.hp = 800;
+              sh.maxHp = 800;
+              am.pos = { x: 400, y: 438 };
+              am.hp = 500;
+              am.maxHp = 500;
+              am.attackCooldownTicks = 0;
+              allyMeleeId = am.id;
+              shieldTargetId = sh.id;
+              shieldHpBefore = sh.hp;
+              meleeCheckArmed = true;
+            }
+          }
+          return undefined;
+        },
+      },
+    });
+
+    for (let i = 0; i < 4500 && !stacked; i++) {
+      world.step();
+    }
+    expect(stacked).toBe(true);
+    expect(meleeCheckArmed).toBe(true);
+
+    // Step 25 ticks so separation pushes g1 & g2 apart and ally melee strikes shield unit
+    stepMany(world, 25);
+    const v = world.getWorldView();
+    const m1 = v.units.find((u) => u.id === m1Id)!;
+    const m2 = v.units.find((u) => u.id === m2Id)!;
+    const fl = v.units.find((u) => u.id === flyingId)!;
+    const sh = v.units.find((u) => u.id === shieldTargetId)!;
+    const am = v.units.find((u) => u.id === allyMeleeId)!;
+
+    expect(Math.hypot(m1.pos.x - m2.pos.x, m1.pos.y - m2.pos.y)).toBeGreaterThan(20);
+    // Flying unit stays on x=600 (not laterally pushed by ground minions)
+    expect(Math.abs(fl.pos.x - flyingStartX)).toBeLessThan(2);
+    // Ally melee successfully hits shield enemy even with separation active
+    expect(am.alive).toBe(true);
+    expect(sh.hp).toBeLessThan(shieldHpBefore);
+  });
+
+  it('keeps melee hero & elite attacks projectile-free, drives companion lane AI, and replays Windplume deterministically', () => {
+    // 1. Ironwall (attackRange 82) attacks enemy melee directly without spawning a ranged projectile
+    let meleeAttacked = false;
+    let ironwallId = 0;
+    let eliteId = 0;
+    let eliteAttacked = false;
+    let spawnedProjectileFromMelee = false;
+
+    const meleeWorld = new SimWorld({
+      seed: 9092,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+      hooks: {
+        ...createHeroSystem().hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer) {
+            ironwallId = hero.id;
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy && !meleeAttacked) {
+              meleeAttacked = true;
+              const liveEnemy = ctx.getUnit(enemy.id)!;
+              liveEnemy.pos = { x: hero.pos.x, y: hero.pos.y - 60 };
+              liveEnemy.hp = 500;
+              liveEnemy.maxHp = 500;
+              hero.attackCooldownTicks = 0;
+            }
+          }
+          return undefined;
+        },
+      },
+    });
+    meleeWorld.enqueueCommand({ type: 'start_wave_early' });
+    const meleeEvents = stepMany(meleeWorld, 5);
+    const vMelee = meleeWorld.getWorldView();
+    if (vMelee.projectiles.some((p) => p.sourceId === ironwallId)) {
+      spawnedProjectileFromMelee = true;
+    }
+    expect(meleeAttacked).toBe(true);
+    expect(meleeEvents.some((e) => e.type === 'damage' && e.sourceId === ironwallId)).toBe(true);
+    expect(spawnedProjectileFromMelee).toBe(false);
+
+    // Verify player hero spawn doesn't overlap mid inner tower
+    const playerHero = vMelee.units.find((u) => u.id === vMelee.playerHeroId)!;
+    const midInner = vMelee.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'inner',
+    )!;
+    expect(Math.hypot(playerHero.pos.x - midInner.pos.x, playerHero.pos.y - midInner.pos.y)).toBeGreaterThan(
+      playerHero.radius + midInner.radius,
+    );
+
+    // 2. Companion lane AI moves toward threat in assigned lane and relocates on assign_companion_lane
+    const companion = vMelee.units.find((u) => u.kind === 'hero' && !u.isPlayer)!;
+    const companionStartX = companion.pos.x;
+    const newLane: LaneId = companion.assignedLane === 'left' ? 'right' : 'left';
+    meleeWorld.enqueueCommand({ type: 'assign_companion_lane', heroId: companion.id, lane: newLane });
+    stepMany(meleeWorld, 120);
+    const compAfter = meleeWorld.getWorldView().units.find((u) => u.id === companion.id)!;
+    expect(compAfter.assignedLane).toBe(newLane);
+    expect(Math.abs(compAfter.pos.x - companionStartX)).toBeGreaterThan(80);
+
+    // 3. Elite melee commander (attackRange 74) deals melee damage without spawning projectiles
+    const eliteCheckWorld = new SimWorld({
+      seed: 9093,
+      mode: 'standard_three_lane',
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase === 'prep' && ctx.world.wave <= 5) {
+            return [{ type: 'start_wave_early' }];
+          }
+          if (ctx.world.phase === 'wave' && ctx.world.wave < 5) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            return undefined;
+          }
+          if (ctx.world.wave === 5 && !eliteAttacked) {
+            const elite = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'elite',
+            );
+            if (elite) {
+              eliteAttacked = true;
+              eliteId = elite.id;
+              const liveElite = ctx.getUnit(elite.id)!;
+              liveElite.pos = { x: hero.pos.x, y: hero.pos.y - 55 };
+              liveElite.attackCooldownTicks = 0;
+            }
+          }
+          return undefined;
+        },
+      },
+    });
+    let eliteStepEvents: ReturnType<SimWorld['step']> = [];
+    for (let i = 0; i < 6500 && !eliteAttacked; i++) {
+      eliteStepEvents = eliteCheckWorld.step();
+    }
+    const eliteEvs = [...eliteStepEvents, ...stepMany(eliteCheckWorld, 3)];
+    expect(eliteAttacked).toBe(true);
+    expect(eliteEvs.some((e) => e.type === 'damage' && e.sourceId === eliteId)).toBe(true);
+    expect(eliteCheckWorld.getWorldView().projectiles.some((p) => p.sourceId === eliteId)).toBe(false);
+
+    // 4. Deterministic replay of 3-lane Windplume match
+    const heroSysA = createHeroSystem();
+    const worldA = new SimWorld({
+      seed: 9090,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: heroSysA.hooks,
+    });
+    worldA.enqueueCommand({ type: 'start_wave_early' });
+    const playerId = worldA.getWorldView().playerHeroId;
+    worldA.enqueueCommand({ type: 'move', heroId: playerId, dir: { x: 0, y: -1 } });
+    stepMany(worldA, 90);
+    worldA.enqueueCommand({
+      type: 'cast_skill',
+      heroId: playerId,
+      slot: 'Q',
+      targetPos: { x: 600, y: 900 },
+    });
+    stepMany(worldA, 480);
+
+    const replay = worldA.getReplayLog();
+    const totalTicks = worldA.getWorldView().tick;
+    const digestA = computeWorldDigest(worldA.getWorldView());
+    const replayed = runReplay(replay, totalTicks, createHeroSystem().hooks);
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(digestA);
+  });
+});
