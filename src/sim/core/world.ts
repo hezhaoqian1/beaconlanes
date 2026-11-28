@@ -1,4 +1,5 @@
 import {
+  CANONICAL_HERO_XP_TO_NEXT,
   MAX_HERO_LEVEL,
   SIM_DT,
   SIM_TICK_RATE,
@@ -30,6 +31,7 @@ import {
 } from '../contracts.ts';
 import {
   ALLY_LANE_SPAWNS,
+  BEACON_POS,
   clampToPlayableBounds,
   COMPANION_LANE_POSTS,
   ENEMY_LANE_SPAWNS,
@@ -87,6 +89,9 @@ const MINION_AGGRO_RANGE = 220;
 const SIEGE_TOWER_AGGRO_RANGE = 320;
 const TOWER_HERO_PROTECT_RANGE = 180;
 const WAYPOINT_REACH_EPS = 18;
+const WAYPOINT_ADVANCE_MAX_DIST = 135;
+const BEACON_DEFEND_RADIUS = 360;
+const MAX_ALLY_MINIONS_PER_LANE = 9;
 const ASSIST_WINDOW_TICKS = 5 * SIM_TICK_RATE; // 300 ticks
 const ZONE_DPS_INTERVAL_TICKS = 15;
 const MAX_CDR = 0.45;
@@ -99,8 +104,9 @@ const BOMBER_BASE_EXPLODE_DAMAGE = 165;
 const HEALER_INTERVAL_TICKS = Math.round(4.2 * SIM_TICK_RATE); // 252 ticks
 const HEALER_RADIUS = 185;
 const HEALER_BASE_AMOUNT = 68;
-const SEPARATION_SPACING_MULT = 1.48;
-const SEPARATION_MAX_PUSH = 2.4;
+const SEPARATION_SPACING_MULT = 1.4;
+const SEPARATION_COMBAT_SPACING_MULT = 1.18;
+const SEPARATION_MAX_PUSH = 0.85;
 
 const HERO_BOLT_SPEED = 620;
 const RANGED_MINION_PROJ_SPEED = 420;
@@ -297,6 +303,7 @@ export class SimWorld {
     this.mode = options.mode;
     this.rng = createRng(options.seed);
     this.hooks = options.hooks;
+    this.hooks?.onMatchReset?.();
     this.activeLanes =
       options.mode === 'm0_single_lane' ? ['mid'] : ['left', 'mid', 'right'];
     this.maxWaves = options.mode === 'm0_single_lane' ? M0_MAX_WAVES : TOTAL_WAVES;
@@ -525,7 +532,7 @@ export class SimWorld {
     const prev = this.economy.gold;
     this.economy.gold = Math.max(0, prev + delta);
     const actualDelta = this.economy.gold - prev;
-    if (actualDelta > 0) {
+    if (actualDelta > 0 && reason !== 'sell_item' && !reason.startsWith('sell_item:')) {
       this.economy.totalEarned += actualDelta;
     }
     this.emitEvent({
@@ -586,7 +593,7 @@ export class SimWorld {
 
   private applyHeal(sourceId: EntityId, targetId: EntityId, amount: number): number {
     const target = this.unitById.get(targetId);
-    if (!target || !target.alive || !Number.isFinite(amount) || amount <= 0) {
+    if (!target || !target.alive || target.hp <= 0 || !Number.isFinite(amount) || amount <= 0) {
       return 0;
     }
     const missing = target.maxHp - target.hp;
@@ -611,6 +618,7 @@ export class SimWorld {
     if (
       !target ||
       !target.alive ||
+      target.hp <= 0 ||
       !Number.isFinite(effect.remainingTicks) ||
       effect.remainingTicks <= 0 ||
       !Number.isFinite(effect.magnitude)
@@ -724,14 +732,19 @@ export class SimWorld {
     const magicPen = req.magicPen ?? source?.magicPen ?? 0;
 
     let incomingAmount = req.amount;
+    const directionalOrigin =
+      req.originPos && Number.isFinite(req.originPos.x) && Number.isFinite(req.originPos.y)
+        ? req.originPos
+        : source?.pos;
     if (
       target.minionArchetype === 'shield' &&
-      source &&
-      source.id !== target.id &&
-      req.damageType !== 'true'
+      req.sourceId !== target.id &&
+      req.damageType !== 'true' &&
+      req.sourceKind !== 'dot' &&
+      directionalOrigin
     ) {
-      const toSrcX = source.pos.x - target.pos.x;
-      const toSrcY = source.pos.y - target.pos.y;
+      const toSrcX = directionalOrigin.x - target.pos.x;
+      const toSrcY = directionalOrigin.y - target.pos.y;
       const toSrcLen = Math.hypot(toSrcX, toSrcY);
       if (toSrcLen > 1e-6) {
         const dot =
@@ -759,6 +772,7 @@ export class SimWorld {
     if (totalDealt <= 0) {
       return 0;
     }
+    const wasFatal = target.hp <= 0;
 
     if (source?.kind === 'hero' && target.team === 'enemy') {
       let credit = this.heroDamageCredit.get(target.id);
@@ -785,8 +799,9 @@ export class SimWorld {
     if (
       source &&
       source.alive &&
+      source.hp > 0 &&
       source.id !== target.id &&
-      req.damageType === 'physical' &&
+      req.damageType !== 'true' &&
       lifeSteal > 0 &&
       hpDamage > 0
     ) {
@@ -815,7 +830,7 @@ export class SimWorld {
       }
     }
 
-    if (target.hp <= 0 && target.alive) {
+    if ((wasFatal || target.hp <= 0) && target.alive) {
       this.handleUnitDeath(target, req.sourceId, source);
     }
 
@@ -862,14 +877,33 @@ export class SimWorld {
         }
       }
 
-      const isLastHitByPlayer = killer?.kind === 'hero' && killer.isPlayer === true;
-      const baseGold = victim.bountyGold ?? 0;
-      const goldAwarded = isLastHitByPlayer ? Math.round(baseGold * 1.5) : baseGold;
-      const xpAwarded = victim.bountyXp ?? 0;
+      const credit = this.heroDamageCredit.get(victim.id);
+      let hasRecentHeroCredit = false;
+      if (credit) {
+        for (const hitTick of credit.values()) {
+          if (this.tick - hitTick <= ASSIST_WINDOW_TICKS) {
+            hasRecentHeroCredit = true;
+            break;
+          }
+        }
+      }
 
-      this.economy.kills += 1;
-      if (isLastHitByPlayer) {
-        this.economy.lastHits += 1;
+      const isUnassistedSuicide = killerId === victim.id && !hasRecentHeroCredit;
+      const isLastHitByPlayer =
+        !isUnassistedSuicide && killer?.kind === 'hero' && killer.isPlayer === true;
+      const baseGold = victim.bountyGold ?? 0;
+      const goldAwarded = isUnassistedSuicide
+        ? 0
+        : isLastHitByPlayer
+          ? Math.round(baseGold * 1.5)
+          : baseGold;
+      const xpAwarded = isUnassistedSuicide ? 0 : (victim.bountyXp ?? 0);
+
+      if (!isUnassistedSuicide) {
+        this.economy.kills += 1;
+        if (isLastHitByPlayer) {
+          this.economy.lastHits += 1;
+        }
       }
 
       if (goldAwarded > 0) {
@@ -898,10 +932,9 @@ export class SimWorld {
       });
 
       if (this.hooks?.onHeroKill) {
-        if (killer?.kind === 'hero') {
+        if (killer?.kind === 'hero' && killer.alive) {
           this.hooks.onHeroKill(this.ctx, killer, victim, true);
         }
-        const credit = this.heroDamageCredit.get(victim.id);
         if (credit) {
           for (const [assistHeroId, hitTick] of credit.entries()) {
             if (assistHeroId === killer?.id) {
@@ -937,6 +970,7 @@ export class SimWorld {
     } else if (victim.kind === 'hero') {
       victim.respawnTicks = HERO_RESPAWN_TICKS;
       this.heroBasicTargets.delete(victim.id);
+      this.heroMoveDirs.set(victim.id, { x: 0, y: 0 });
     }
 
     this.emitEvent({
@@ -964,14 +998,15 @@ export class SimWorld {
 
     hero.level = currentLevel;
     hero.xp = (hero.xp ?? 0) + xpGain;
-    hero.xpToNext = hero.xpToNext ?? 100;
+    hero.xpToNext =
+      hero.xpToNext ?? CANONICAL_HERO_XP_TO_NEXT[currentLevel] ?? CANONICAL_HERO_XP_TO_NEXT[1];
 
     const def = hero.heroId ? this.hooks?.getHeroDefinition?.(hero.heroId) : undefined;
 
-    while (hero.level < MAX_HERO_LEVEL && hero.xp >= hero.xpToNext) {
+    while (hero.level < MAX_HERO_LEVEL && hero.xp >= hero.xpToNext && hero.xpToNext > 0) {
       hero.xp -= hero.xpToNext;
       hero.level += 1;
-      hero.xpToNext = Math.round(100 + (hero.level - 1) * 55);
+      hero.xpToNext = CANONICAL_HERO_XP_TO_NEXT[hero.level] ?? 0;
 
       const hpGain = def ? def.growth.hpPerLevel : 72;
       const manaGain = def ? def.growth.manaPerLevel : 28;
@@ -1033,7 +1068,8 @@ export class SimWorld {
               unit.statuses = [];
               unit.vel = { x: 0, y: 0 };
               unit.attackCooldownTicks = 0;
-              unit.pos = cloneVec2(HERO_SPAWN_POS);
+              unit.pos = this.getHeroRespawnPos(unit);
+              this.heroMoveDirs.set(unit.id, { x: 0, y: 0 });
             }
           }
         }
@@ -1066,6 +1102,7 @@ export class SimWorld {
             targetId: unit.id,
             amount: damage,
             damageType: 'magic',
+            sourceKind: 'dot',
           });
         });
       }
@@ -1230,6 +1267,9 @@ export class SimWorld {
       case 'assign_companion_lane': {
         const hero = this.unitById.get(cmd.heroId);
         if (!hero || hero.kind !== 'hero' || hero.isPlayer) {
+          return;
+        }
+        if (!this.activeLanes.includes(cmd.lane)) {
           return;
         }
         hero.assignedLane = cmd.lane;
@@ -1573,6 +1613,16 @@ export class SimWorld {
       this.mode === 'm0_single_lane' ? 1 : 1 + Math.floor((this.wave - 1) / 3) * 0.14;
     for (let l = 0; l < this.activeLanes.length; l++) {
       const lane = this.activeLanes[l];
+      let livingInLane = 0;
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (u.alive && u.kind === 'minion' && u.team === 'ally' && u.lane === lane) {
+          livingInLane += 1;
+        }
+      }
+      if (livingInLane >= MAX_ALLY_MINIONS_PER_LANE) {
+        continue;
+      }
       const base = ALLY_LANE_SPAWNS[lane];
 
       // 2 melee + 1 ranged per lane in clear staggered rank formation
@@ -1749,7 +1799,30 @@ export class SimWorld {
     return null;
   }
 
+  private getHeroRespawnPos(hero: UnitState): Vec2 {
+    if (hero.isPlayer || hero.id === this.playerHeroId) {
+      return cloneVec2(HERO_SPAWN_POS);
+    }
+    const lane: LaneId = hero.assignedLane ?? 'mid';
+    if (this.mode === 'standard_three_lane') {
+      const offsetByLane: Readonly<Record<LaneId, Vec2>> = {
+        left: { x: BEACON_POS.x - 95, y: BEACON_POS.y - 105 },
+        mid: { x: BEACON_POS.x, y: BEACON_POS.y - 140 },
+        right: { x: BEACON_POS.x + 95, y: BEACON_POS.y - 105 },
+      };
+      return clampToPlayableBounds(offsetByLane[lane], hero.radius, this.mode);
+    }
+    const side = hero.id % 2 === 0 ? -75 : 75;
+    return clampToPlayableBounds(
+      { x: HERO_SPAWN_POS.x + side, y: HERO_SPAWN_POS.y + 18 },
+      hero.radius,
+      this.mode,
+    );
+  }
+
   private updateDefaultCompanionAI(): void {
+    const beaconThreat = this.findNearestEnemyToPoint(BEACON_POS, BEACON_DEFEND_RADIUS);
+
     for (let i = 0; i < this.units.length; i++) {
       const hero = this.units[i];
       if (hero.kind !== 'hero' || hero.isPlayer || !hero.alive) {
@@ -1774,8 +1847,15 @@ export class SimWorld {
         }
       }
 
-      // Guard post: just behind (under cover of) the outermost living tower in assigned lane, or fallback post
-      let guardPos: Vec2 = COMPANION_LANE_POSTS[lane];
+      // Guard post: just behind outermost living tower in assigned lane, or Beacon-adjacent fallback when all lane towers fall
+      const beaconGuardPost: Vec2 =
+        lane === 'left'
+          ? { x: BEACON_POS.x - 95, y: BEACON_POS.y - 110 }
+          : lane === 'right'
+            ? { x: BEACON_POS.x + 95, y: BEACON_POS.y - 110 }
+            : { x: BEACON_POS.x, y: BEACON_POS.y - 130 };
+      let guardPos: Vec2 =
+        this.mode === 'standard_three_lane' ? beaconGuardPost : COMPANION_LANE_POSTS[lane];
       let outermostTowerY = Infinity;
       for (let j = 0; j < this.units.length; j++) {
         const tw = this.units[j];
@@ -1785,16 +1865,28 @@ export class SimWorld {
         }
       }
 
+      // Beacon emergency override: defend Beacon if any hostile is attacking/near it
+      const laneTowerThreatened =
+        threat !== null && outermostTowerY < Infinity && threat.pos.y >= outermostTowerY - 240;
+      const activeThreat =
+        beaconThreat !== null && (!laneTowerThreatened || outermostTowerY === Infinity)
+          ? beaconThreat
+          : threat;
+
       let dest: Vec2 = guardPos;
-      if (threat) {
-        const reach = effectiveAttackReach(hero, threat);
-        const d = dist(hero.pos, threat.pos);
+      if (activeThreat) {
+        const reach = effectiveAttackReach(hero, activeThreat);
+        const d = dist(hero.pos, activeThreat.pos);
         if (d <= reach * 0.92) {
           this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
           continue;
         }
-        if (threat.pos.y >= outermostTowerY - 240 || outermostTowerY === Infinity) {
-          dest = threat.pos;
+        if (
+          activeThreat === beaconThreat ||
+          activeThreat.pos.y >= outermostTowerY - 240 ||
+          outermostTowerY === Infinity
+        ) {
+          dest = activeThreat.pos;
         }
       }
 
@@ -1807,6 +1899,25 @@ export class SimWorld {
         this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
       }
     }
+  }
+
+  private findNearestEnemyToPoint(center: Vec2, radius: number): UnitState | null {
+    let best: UnitState | null = null;
+    let bestDSq = radius * radius;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.alive || u.team !== 'enemy') {
+        continue;
+      }
+      const dx = u.pos.x - center.x;
+      const dy = u.pos.y - center.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= bestDSq && (best === null || dSq < bestDSq || u.id < best.id)) {
+        bestDSq = dSq;
+        best = u;
+      }
+    }
+    return best;
   }
 
   private updateHeroes(): void {
@@ -1906,7 +2017,7 @@ export class SimWorld {
       return;
     }
 
-    if (hero.attackRange > 110) {
+    if (hero.attackRange > 130) {
       const dx = target.pos.x - hero.pos.x;
       const dy = target.pos.y - hero.pos.y;
       const d = Math.hypot(dx, dy);
@@ -2003,12 +2114,22 @@ export class SimWorld {
       let wpIndex = minion.waypointIndex ?? 0;
       while (wpIndex < waypoints.length - 1) {
         const curWp = waypoints[wpIndex];
-        const nextWp = waypoints[wpIndex + 1];
-        const segDx = nextWp.x - curWp.x;
-        const segDy = nextWp.y - curWp.y;
+        const dToCur = dist(minion.pos, curWp);
+        if (dToCur <= WAYPOINT_REACH_EPS) {
+          wpIndex += 1;
+          continue;
+        }
+        if (dToCur > WAYPOINT_ADVANCE_MAX_DIST) {
+          break;
+        }
+        // Only advance via crossing plane when near the corner, testing against the incoming segment (or outgoing at wp 0)
+        const refPrev = wpIndex > 0 ? waypoints[wpIndex - 1] : curWp;
+        const refNext = wpIndex > 0 ? curWp : waypoints[wpIndex + 1];
+        const segDx = refNext.x - refPrev.x;
+        const segDy = refNext.y - refPrev.y;
         const passedPlane =
           (minion.pos.x - curWp.x) * segDx + (minion.pos.y - curWp.y) * segDy >= 0;
-        if (dist(minion.pos, curWp) <= WAYPOINT_REACH_EPS || passedPlane) {
+        if (passedPlane) {
           wpIndex += 1;
         } else {
           break;
@@ -2032,27 +2153,44 @@ export class SimWorld {
    */
   private applyGroundUnitSeparation(): void {
     const groundMinions: UnitState[] = [];
+    const structures: UnitState[] = [];
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
-      if (u.alive && u.kind === 'minion' && !u.flying && getEffectiveMoveSpeed(u) > 0) {
+      if (!u.alive) continue;
+      if (u.kind === 'minion' && !u.flying && getEffectiveMoveSpeed(u) > 0) {
         groundMinions.push(u);
+      } else if (u.kind === 'tower' || u.kind === 'beacon') {
+        structures.push(u);
       }
     }
 
     const n = groundMinions.length;
-    if (n < 2) {
+    if (n === 0) {
       return;
     }
 
     const pushX = new Float64Array(n);
     const pushY = new Float64Array(n);
+    const weight = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const u = groundMinions[i];
+      // Engaged stationary attackers resist being bulldozed by crowds behind them
+      const isEngaged = Math.abs(u.vel.x) <= 1e-4 && Math.abs(u.vel.y) <= 1e-4;
+      weight[i] = isEngaged ? 0.2 : 1.0;
+    }
 
     for (let i = 0; i < n; i++) {
       const a = groundMinions[i];
       for (let j = i + 1; j < n; j++) {
         const b = groundMinions[j];
-        // Wide spacing for same-team ranks; contact spacing for opposing teams so melee always stays in attack reach
-        const spacingMult = a.team === b.team ? SEPARATION_SPACING_MULT : 1.0;
+        // Tighter spacing for engaged fighters; wider ranks while marching; contact spacing between opposing teams
+        const bothMoving = weight[i] > 0.5 && weight[j] > 0.5;
+        const spacingMult =
+          a.team === b.team
+            ? bothMoving
+              ? SEPARATION_SPACING_MULT
+              : SEPARATION_COMBAT_SPACING_MULT
+            : 1.0;
         const minSep = (a.radius + b.radius) * spacingMult;
         const dx = b.pos.x - a.pos.x;
         const dy = b.pos.y - a.pos.y;
@@ -2078,27 +2216,108 @@ export class SimWorld {
           overlap = minSep - d;
         }
 
-        const force = Math.min(SEPARATION_MAX_PUSH, overlap * 0.28);
-        pushX[i] -= nx * force;
-        pushY[i] -= ny * force;
-        pushX[j] += nx * force;
-        pushY[j] += ny * force;
+        const baseForce = Math.min(SEPARATION_MAX_PUSH, overlap * 0.28);
+        pushX[i] -= nx * baseForce * weight[i];
+        pushY[i] -= ny * baseForce * weight[i];
+        pushX[j] += nx * baseForce * weight[j];
+        pushY[j] += ny * baseForce * weight[j];
+      }
+    }
+
+    // Cap pure minion-vs-minion push at SEPARATION_MAX_PUSH before adding structure push-out/slide
+    for (let i = 0; i < n; i++) {
+      const mag = Math.hypot(pushX[i], pushY[i]);
+      if (mag > SEPARATION_MAX_PUSH) {
+        const s = SEPARATION_MAX_PUSH / mag;
+        pushX[i] *= s;
+        pushY[i] *= s;
+      }
+    }
+
+    // One-way soft push-out + tangential slide against living structures (towers & Beacon)
+    // so minions neither clip inside structures nor get wedged head-on walking around a tower (e.g. when taunted)
+    const touchedStructure = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const u = groundMinions[i];
+      const isMoving = weight[i] > 0.5;
+      for (let s = 0; s < structures.length; s++) {
+        const st = structures[s];
+        const minDist = st.radius + (isMoving ? 1 : u.radius * 0.45);
+        const dx = u.pos.x - st.pos.x;
+        const dy = u.pos.y - st.pos.y;
+        if (Math.abs(dx) >= minDist || Math.abs(dy) >= minDist) {
+          continue;
+        }
+        const dSq = dx * dx + dy * dy;
+        if (dSq >= minDist * minDist) {
+          continue;
+        }
+        touchedStructure[i] = 1;
+        const d = dSq > 1e-8 ? Math.sqrt(dSq) : 0;
+        const nx = d > 1e-6 ? dx / d : 0;
+        const ny = d > 1e-6 ? dy / d : -1;
+        const overlap = minDist - d;
+        const outForce = Math.min(2.2, overlap * 0.65);
+        pushX[i] += nx * outForce;
+        pushY[i] += ny * outForce;
+
+        if (isMoving) {
+          // Redirect only the inward-blocked portion of walking velocity along the circle tangent
+          const stepX = u.vel.x * SIM_DT;
+          const stepY = u.vel.y * SIM_DT;
+          const inwardDot = -(stepX * nx + stepY * ny);
+          if (inwardDot > 1e-4) {
+            const tx = -ny;
+            const ty = nx;
+            const cross = stepX * tx + stepY * ty;
+            const slideSign = Math.abs(cross) > 1e-4 ? (cross > 0 ? 1 : -1) : u.id % 2 === 0 ? 1 : -1;
+            const slideMag = Math.min(2.2, inwardDot);
+            pushX[i] += tx * slideSign * slideMag;
+            pushY[i] += ty * slideSign * slideMag;
+          }
+        }
       }
     }
 
     for (let i = 0; i < n; i++) {
       const px = pushX[i];
       const py = pushY[i];
-      if (Math.abs(px) > 1e-5 || Math.abs(py) > 1e-5) {
+      const hasPush = Math.abs(px) > 1e-5 || Math.abs(py) > 1e-5;
+      const hitStruct = touchedStructure[i] === 1;
+      if (hasPush || hitStruct) {
         const u = groundMinions[i];
-        const mag = Math.hypot(px, py);
-        const cap = Math.min(mag, SEPARATION_MAX_PUSH);
-        const scale = mag > 1e-6 ? cap / mag : 0;
-        u.pos = clampToPlayableBounds(
-          { x: u.pos.x + px * scale, y: u.pos.y + py * scale },
-          u.radius,
-          this.mode,
-        );
+        let nextPos: Vec2;
+        if (hasPush) {
+          const mag = Math.hypot(px, py);
+          const maxCap = hitStruct ? 2.2 : SEPARATION_MAX_PUSH;
+          const scale = mag > maxCap ? maxCap / mag : 1;
+          nextPos = clampToPlayableBounds(
+            { x: u.pos.x + px * scale, y: u.pos.y + py * scale },
+            u.radius,
+            this.mode,
+          );
+        } else {
+          nextPos = cloneVec2(u.pos);
+        }
+        // Hard floor: never end inside any living tower/beacon radius
+        for (let s = 0; s < structures.length; s++) {
+          const st = structures[s];
+          const dx = nextPos.x - st.pos.x;
+          const dy = nextPos.y - st.pos.y;
+          const minR = st.radius;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < minR * minR) {
+            const d = dSq > 1e-8 ? Math.sqrt(dSq) : 0;
+            const nx = d > 1e-6 ? dx / d : 0;
+            const ny = d > 1e-6 ? dy / d : -1;
+            nextPos = clampToPlayableBounds(
+              { x: st.pos.x + nx * minR, y: st.pos.y + ny * minR },
+              u.radius,
+              this.mode,
+            );
+          }
+        }
+        u.pos = nextPos;
       }
     }
   }
@@ -2524,16 +2743,22 @@ export class SimWorld {
   }
 
   private resolveProjectileImpact(proj: ProjectileState, hitUnit: UnitState): void {
+    const hasVel = Math.abs(proj.vel.x) > 1e-6 || Math.abs(proj.vel.y) > 1e-6;
+    const impactOrigin: Vec2 | undefined = hasVel
+      ? { x: hitUnit.pos.x - proj.vel.x, y: hitUnit.pos.y - proj.vel.y }
+      : undefined;
     if (proj.aoeRadius && proj.aoeRadius > 0) {
-      const center = hitUnit.pos;
+      const center = cloneVec2(hitUnit.pos);
       const targets = this.getHostileUnitsInRadius(center, proj.aoeRadius, proj.team);
       for (let i = 0; i < targets.length; i++) {
+        const origin = targets[i].id === hitUnit.id ? impactOrigin : center;
         this.applyDamage({
           sourceId: proj.sourceId,
           targetId: targets[i].id,
           amount: proj.damage,
           damageType: proj.damageType,
           ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
+          ...(origin !== undefined ? { originPos: origin } : {}),
         });
       }
     } else {
@@ -2543,6 +2768,7 @@ export class SimWorld {
         amount: proj.damage,
         damageType: proj.damageType,
         ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
+        ...(impactOrigin !== undefined ? { originPos: impactOrigin } : {}),
       });
     }
   }
@@ -2595,6 +2821,8 @@ export class SimWorld {
             targetId: inside[u].id,
             amount: tickDamage,
             damageType: dmgType,
+            sourceKind: 'skill',
+            originPos: zone.pos,
           });
         }
       }
@@ -2613,6 +2841,8 @@ export class SimWorld {
                 targetId: target.id,
                 amount: zone.detonateDamage,
                 damageType: dmgType,
+                sourceKind: 'skill',
+                originPos: zone.pos,
               });
             }
             if (target.alive && zone.detonateRootTicks && zone.detonateRootTicks > 0) {
