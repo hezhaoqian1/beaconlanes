@@ -12,6 +12,7 @@ import { getXpToNextLevel } from '../leveling';
 import {
   TIDEBREAKER_MAX_MISSING_HP_RATIO,
   TIDEBREAKER_R_MAX_MISSING_BONUS,
+  computeTidebreakerRTargetMultiplier,
   getTidebreakerPassiveBonuses,
 } from '../tidebreaker';
 
@@ -24,6 +25,7 @@ interface WorldSetupOptions {
 function createSetupHooks(
   heroSystem: ReturnType<typeof createHeroSystem>,
   options: WorldSetupOptions,
+  outIds?: { trailingId?: number },
 ): HeroModuleHooks {
   let leveled = false;
   let tweakedShield = false;
@@ -47,16 +49,29 @@ function createSetupHooks(
         }
       }
       if (options.makeFirstEnemyShieldFront && !tweakedShield && hero.isPlayer) {
-        const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
-        if (enemy) {
-          const live = ctx.getUnit(enemy.id);
-          if (live) {
-            live.minionArchetype = 'shield';
-            live.armor = 0;
-            live.maxHp = 2500;
-            live.hp = 2500;
+        const enemies = ctx.world.units.filter(
+          (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+        );
+        if (enemies.length >= 2 && enemies[0]!.pos.y >= 240) {
+          const liveShield = ctx.getUnit(enemies[0]!.id);
+          const liveTrailing = ctx.getUnit(enemies[1]!.id);
+          if (liveShield && liveTrailing) {
+            liveShield.minionArchetype = 'shield';
+            liveShield.armor = 0;
+            liveShield.maxHp = 2500;
+            liveShield.hp = 2500;
             // Face directly south toward Tidebreaker so SimWorld's 45% front-shield check triggers
-            live.facing = Math.PI / 2;
+            liveShield.facing = Math.PI / 2;
+
+            // Place a sturdy trailing enemy 95px behind the shield minion cleanly within m0 playable bounds
+            liveTrailing.armor = 0;
+            liveTrailing.maxHp = 2500;
+            liveTrailing.hp = 2500;
+            liveTrailing.pos.x = liveShield.pos.x;
+            liveTrailing.pos.y = liveShield.pos.y - 95;
+            if (outIds) {
+              outIds.trailingId = liveTrailing.id;
+            }
             tweakedShield = true;
           }
         }
@@ -75,11 +90,12 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
       makeFirstEnemyShieldFront: true,
     };
 
+    const outIds: { trailingId?: number } = {};
     const world = new SimWorld({
       seed: 20261128,
       mode: 'm0_single_lane',
       heroIds: ['tidebreaker'],
-      hooks: createSetupHooks(heroSystem, setupOpts),
+      hooks: createSetupHooks(heroSystem, setupOpts, outIds),
     });
 
     world.enqueueCommand({ type: 'start_wave_early' });
@@ -132,15 +148,27 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
       targetPos: { x: shieldPreR.pos.x, y: shieldPreR.pos.y },
     });
     const rEvents = world.step();
-    const shieldDmgEvent = rEvents.find(
-      (ev) => ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === shieldTargetId,
+    const rDamageEvents = rEvents.filter(
+      (ev): ev is Extract<(typeof rEvents)[number], { type: 'damage' }> =>
+        ev.type === 'damage' && ev.sourceId === heroId && ev.damageType === 'physical',
     );
+    const shieldDmgEvent = rDamageEvents.find((ev) => ev.targetId === shieldTargetId);
     expect(shieldDmgEvent).toBeDefined();
-    if (shieldDmgEvent && shieldDmgEvent.type === 'damage') {
+    if (shieldDmgEvent) {
       // 允许 1 帧回血微差（~0.2%），严格落在全额破盾伤区间而非 55% 减伤区间
       expect(shieldDmgEvent.amount).toBeGreaterThan(expectedFullUlt * 0.98);
       expect(shieldDmgEvent.amount).toBeLessThan(expectedFullUlt * 1.02);
     }
+    // 校验真实 SimWorld 纵列多目标伤害衰减：后排 2500 HP 目标按命中顺序准确吃对应衰减档（非满额）
+    expect(outIds.trailingId).toBeDefined();
+    expect(rDamageEvents.length).toBeGreaterThanOrEqual(2);
+    const trailingHitIndex = rDamageEvents.findIndex((ev) => ev.targetId === outIds.trailingId);
+    expect(trailingHitIndex).toBeGreaterThanOrEqual(1);
+    const trailingDmg = rDamageEvents[trailingHitIndex]!;
+    expect(trailingDmg.amount / shieldDmgEvent!.amount).toBeCloseTo(
+      computeTidebreakerRTargetMultiplier(trailingHitIndex),
+      2,
+    );
 
     // 接着施放 Q1 突进斩击该盾卫，验证实时解锁零蓝耗 Q2 并完成二段回潮斩
     const midView = world.getWorldView();

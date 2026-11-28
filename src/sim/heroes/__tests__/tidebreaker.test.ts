@@ -25,7 +25,10 @@ import { syncHeroUnitStats } from '../leveling';
 import {
   TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
   TIDEBREAKER_Q_DASH_DISTANCE,
+  TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
+  TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
   TIDEBREAKER_W_DR,
+  computeTidebreakerRTargetMultiplier,
   getTidebreakerPassiveBonuses,
 } from '../tidebreaker';
 
@@ -461,6 +464,62 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(snap.lastRKillCount).toBe(6);
     expect(snap.lastRRefundPercent).toBe(30);
     expect(hero.skillCooldownTicks?.R).toBe(Math.round(38 * SIM_TICK_RATE * 0.7));
+  });
+
+  it('R applies deterministic multi-target damage falloff along the lane sweep (100% -> 88% -> 76% -> 64% -> 55% floor)', () => {
+    expect(computeTidebreakerRTargetMultiplier(0)).toBe(1);
+    expect(computeTidebreakerRTargetMultiplier(1)).toBeCloseTo(
+      1 - TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
+      5,
+    );
+    expect(computeTidebreakerRTargetMultiplier(4)).toBeCloseTo(
+      TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
+      5,
+    );
+    expect(computeTidebreakerRTargetMultiplier(10)).toBeCloseTo(
+      TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
+      5,
+    );
+
+    const hero = makeTidebreaker(1, { x: 600, y: 1400 }, 6); // Lv6 -> R rank 1
+    // 6 名沿纵列排列的高血敌兵（特意采用递减 ID 50→10 检验按波次距离 t 排序而非 ID 排序，
+    // 并在 y=1060 处放等距双敌 21/20 且反序传入，同时锁定 a.unit.id - b.unit.id 平手决胜）
+    const enemySpecs: Array<{ id: number; pos: Vec2 }> = [
+      { id: 50, pos: { x: 600, y: 1300 } }, // hitOrder 0 -> 100%
+      { id: 40, pos: { x: 600, y: 1220 } }, // hitOrder 1 -> 88%
+      { id: 30, pos: { x: 600, y: 1140 } }, // hitOrder 2 -> 76%
+      { id: 21, pos: { x: 630, y: 1060 } }, // tied t with id=20 -> hitOrder 4 (55%)
+      { id: 20, pos: { x: 570, y: 1060 } }, // tied t with id=21, smaller id -> hitOrder 3 (64%)
+      { id: 10, pos: { x: 600, y: 980 } }, // hitOrder 5 -> 55% floor
+    ];
+    const enemies = enemySpecs.map((spec) =>
+      makeEnemy(spec.id, spec.pos, { hp: 3000, maxHp: 3000, armor: 0 }),
+    );
+    const harness = createHarness([hero, ...enemies]);
+    const sys = createHeroSystem();
+
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R', { x: 600, y: 700 })).toBe(true);
+    expect(harness.damageRequests).toHaveLength(6);
+
+    const firstAmt = harness.damageRequests[0]!.amount;
+    expect(firstAmt).toBeGreaterThan(0);
+
+    const expectedOrderIds = [50, 40, 30, 20, 21, 10];
+    const expectedMults = [1.0, 0.88, 0.76, 0.64, 0.55, 0.55];
+    for (let idx = 0; idx < expectedOrderIds.length; idx += 1) {
+      const req = harness.damageRequests[idx]!;
+      expect(req.targetId).toBe(expectedOrderIds[idx]);
+      expect(req.amount / firstAmt).toBeCloseTo(expectedMults[idx]!, 5);
+      expect(req.sourceKind).toBe('skill');
+      expect(req.originPos).toEqual({ x: 600, y: 1400 });
+    }
+    const byId = new Map(enemies.map((e) => [e.id, e]));
+    // 首目标受全额伤害，后排目标严格递减直至触及 55% 下限（含等距双敌 20 先于 21）
+    expect(byId.get(50)!.hp).toBeLessThan(byId.get(40)!.hp);
+    expect(byId.get(40)!.hp).toBeLessThan(byId.get(30)!.hp);
+    expect(byId.get(30)!.hp).toBeLessThan(byId.get(20)!.hp);
+    expect(byId.get(20)!.hp).toBeLessThan(byId.get(21)!.hp);
+    expect(byId.get(21)!.hp).toBeCloseTo(byId.get(10)!.hp, 5);
   });
 
   it('resets passive AS & blood_tide cleanly across death->full-HP respawn and toggles blood_tide across the 50% HP boundary', () => {

@@ -45,8 +45,24 @@ export const TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS = SIM_TICK_RATE; // 1.0s
 export const TIDEBREAKER_R_RANGE = 620;
 export const TIDEBREAKER_R_HALF_WIDTH = 82.5; // width 165 / 2
 export const TIDEBREAKER_R_MAX_MISSING_BONUS = 0.45;
+export const TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT = 0.12; // 每多命中 1 个目标衰减 12%
+export const TIDEBREAKER_R_MULTI_TARGET_MIN_MULT = 0.55; // 多目标伤害衰减下限 55%
 export const TIDEBREAKER_R_KILL_REFUND_PER_KILL = 0.06;
 export const TIDEBREAKER_R_MAX_KILL_REFUND = 0.3;
+
+/**
+ * 计算断潮客大招「沧海一断」沿兵线贯通命中第 hitIndex（0 起始）名敌人时的多目标伤害系数：
+ * 首个目标 100%，后续每个目标递减 12%，最低保留 55%。
+ */
+export function computeTidebreakerRTargetMultiplier(hitIndex: number): number {
+  if (!Number.isFinite(hitIndex) || hitIndex <= 0) {
+    return 1;
+  }
+  return Math.max(
+    TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
+    1 - Math.floor(hitIndex) * TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
+  );
+}
 
 // 与 SimWorld (src/sim/core/world.ts) 玄冥盾卫正面 45% 减伤判定对齐，供大招「沧海一断」真实破盾
 const SHIELD_MINION_FRONT_REDUCTION = 0.45;
@@ -926,7 +942,8 @@ export function castTidebreakerSkill(
     }
 
     case 'R': {
-      // 沧海一断：620×165 宽幅贯路潮刃，按已损血额外增伤最高 +45%，击碎护盾与玄冥盾卫正面减伤；12 级击杀返 6% CD（上限 30%）
+      // 沧海一断：620×165 宽幅贯路潮刃，按已损血额外增伤最高 +45%，击碎护盾与玄冥盾卫正面减伤；
+      // 沿波次方向多目标依次衰减 12%（下限 55%）；12 级击杀返 6% CD（上限 30%）
       if (isSkillOnCooldown(cds, 'R')) {
         return false;
       }
@@ -987,21 +1004,26 @@ export function castTidebreakerSkill(
       targetsInCorridor.sort((a, b) => a.t - b.t || a.unit.id - b.unit.id);
 
       let kills = 0;
+      let hitOrder = 0;
       for (let i = 0; i < targetsInCorridor.length; i += 1) {
         const enemy = targetsInCorridor[i]!.unit;
         if (!isUnitAlive(ctx, enemy)) {
           continue;
         }
         shatterTargetDefenses(enemy);
+        const perTargetDamage = baseUltDamage * computeTidebreakerRTargetMultiplier(hitOrder);
+        hitOrder += 1;
         const effectiveAmount = isHittingShieldFront(startPos, enemy)
-          ? baseUltDamage / (1 - SHIELD_MINION_FRONT_REDUCTION)
-          : baseUltDamage;
+          ? perTargetDamage / (1 - SHIELD_MINION_FRONT_REDUCTION)
+          : perTargetDamage;
         ctx.applyDamage({
           sourceId: liveHero.id,
           targetId: enemy.id,
           amount: effectiveAmount,
           damageType: 'physical',
           armorPen,
+          sourceKind: 'skill',
+          originPos: startPos,
         });
         if (!isUnitAlive(ctx, enemy)) {
           kills += 1;
