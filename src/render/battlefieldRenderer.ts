@@ -1247,7 +1247,8 @@ export class BattlefieldRenderer {
       const progress = 1 - remainingRatio;
       const isDelayedDetonation =
         (zone.detonateDamage !== undefined && zone.detonateDamage > 0) ||
-        (zone.detonateRootTicks !== undefined && zone.detonateRootTicks > 0);
+        (zone.detonateRootTicks !== undefined && zone.detonateRootTicks > 0) ||
+        (zone.isDangerToPlayer && !zone.dps && !zone.slowMagnitude && total >= 30);
 
       // STRICT ART RULE: Red outline (0xff3b5c) ONLY when zone.isDangerToPlayer === true!
       const safeColor = zone.isDangerToPlayer
@@ -1936,34 +1937,159 @@ export class BattlefieldRenderer {
     const g = this.unitGraphics;
     const x = unit.pos.x;
     const y = unit.pos.y;
-    const r = Math.max(unit.radius, 28);
+    const r = Math.max(unit.radius * 1.18, 34);
     const t = this.elapsedTime;
-    const accent = unit.accentColor || (unit.kind === 'beast' ? 0x62e6c5 : 0xc85eff);
+    const cos = Math.cos(unit.facing);
+    const sin = Math.sin(unit.facing);
+    const px = -sin;
+    const py = cos;
+    const pulse = Math.sin(t * 4.2) * 0.5 + 0.5;
+    const isBeast = unit.kind === 'beast';
+    const accent = isBeast ? 0x62e6c5 : unit.accentColor || 0xc85eff;
 
-    g.fillStyle(0x050814, 0.55);
-    g.fillEllipse(x, y + r * 0.36, r * 2.2, r * 1.25);
+    // Commanding drop shadow + threat aura pedestal
+    g.fillStyle(0x050814, 0.64);
+    drawPolyEllipse(g, x, y + r * 0.36, r * 2.48, r * 1.36, 16);
 
-    g.lineStyle(2, accent, 0.55);
-    drawDashedCircle(g, x, y, r + 10, 16, t * 0.7);
+    g.fillStyle(isBeast ? 0x26b89e : 0x6b1d8c, 0.16 + pulse * 0.08);
+    drawRegularPolygon(g, x, y, r + 14 + pulse * 3, 18, 0, true, false);
+    g.lineStyle(2.2, isBeast ? 0x62e6c5 : 0xd67aff, 0.72);
+    drawDashedCircle(g, x, y, r + 12, 18, t * 0.65);
 
-    g.fillStyle(unit.kind === 'beast' ? 0x16333d : 0x2d104f, 1);
-    g.lineStyle(2.8, accent, 0.96);
-    drawRegularPolygon(g, x, y, r, 6, unit.facing, true, true);
+    if (isBeast) {
+      g.fillStyle(0x16333d, 1);
+      g.lineStyle(2.8, accent, 0.96);
+      drawRegularPolygon(g, x, y, r, 6, unit.facing, true, true);
+      g.fillStyle(accent, 0.85);
+      drawFourPointStar(g, x, y, r * 0.72, r * 0.28, -t * 0.8, true, false);
+      g.fillStyle(COLOR_WARM_IVORY, 0.95);
+      drawRegularPolygon(g, x, y, r * 0.24, 10, 0, true, false);
+    } else if (unit.bossId === 'boss_ironmaw') {
+      // W5 裂垣铁颚: Heavy octagonal armored juggernaut + twin front siege mandibles + shoulder spikes
+      g.fillStyle(0x2d174a, 1);
+      g.lineStyle(3.2, 0xe08cff, 0.96);
+      drawRegularPolygon(g, x, y, r, 8, unit.facing + Math.PI / 8, true, true);
 
-    g.fillStyle(accent, 0.85);
-    drawFourPointStar(g, x, y, r * 0.72, r * 0.28, -t * 0.8, true, false);
-    g.fillStyle(COLOR_WARM_IVORY, 0.95);
-    g.fillCircle(x, y, r * 0.24);
+      // Twin armored shoulder plates
+      for (const side of [-1, 1]) {
+        const sx = x + px * side * r * 0.78 - cos * r * 0.14;
+        const sy = y + py * side * r * 0.78 - sin * r * 0.14;
+        g.fillStyle(0x46226e, 1);
+        g.lineStyle(2.2, COLOR_BRASS_BRIGHT, 0.94);
+        drawRegularPolygon(g, sx, sy, r * 0.36, 4, unit.facing + side * 0.4, true, true);
+      }
 
+      // Twin jagged forward siege mandibles
+      g.fillStyle(0xffe094, 0.96);
+      g.lineStyle(2, 0x3b175c, 0.95);
+      for (const side of [-1, 1]) {
+        const bx = x + cos * r * 0.62 + px * side * r * 0.42;
+        const by = y + sin * r * 0.62 + py * side * r * 0.42;
+        const tx = x + cos * r * 1.38 + px * side * r * 0.16;
+        const ty = y + sin * r * 1.38 + py * side * r * 0.16;
+        const ix = x + cos * r * 0.88 + px * side * r * 0.12;
+        const iy = y + sin * r * 0.88 + py * side * r * 0.12;
+        g.beginPath();
+        g.moveTo(bx, by);
+        g.lineTo(tx, ty);
+        g.lineTo(ix, iy);
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+      }
+
+      // Glowing violet-amber furnace core
+      g.fillStyle(0xd966ff, 0.9);
+      drawFourPointStar(g, x, y, r * 0.56, r * 0.24, t * 0.6, true, false);
+      g.fillStyle(COLOR_WARM_IVORY, 0.98);
+      drawRegularPolygon(g, x, y, r * 0.18, 8, 0, true, false);
+    } else if (unit.bossId === 'boss_duskweaver') {
+      // W10 暮影织潮者: Floating double astrolabe rings + hooded void weaver + 4 orbiting rift shards
+      g.lineStyle(2.2, 0xc77dff, 0.86);
+      drawRegularPolygon(g, x, y, r * 1.06, 20, t * 0.9, false, true);
+      g.fillStyle(0x28114d, 1);
+      g.lineStyle(2.8, 0xe899ff, 0.96);
+      drawRegularPolygon(g, x, y, r * 0.82, 6, -t * 0.5, true, true);
+      for (let i = 0; i < 4; i++) {
+        const a = t * 1.3 + (TAU * i) / 4;
+        const ox = x + Math.cos(a) * (r * 1.08);
+        const oy = y + Math.sin(a) * (r * 1.08);
+        g.fillStyle(0xf09cff, 0.95);
+        drawRegularPolygon(g, ox, oy, 6.5, 4, a, true, false);
+      }
+      g.fillStyle(0xb968ff, 0.92);
+      drawFourPointStar(g, x, y, r * 0.62, r * 0.2, t * 1.1, true, false);
+      g.fillStyle(COLOR_WARM_IVORY, 0.98);
+      drawRegularPolygon(g, x, y, r * 0.2, 8, 0, true, false);
+    } else if (unit.bossId === 'boss_cinderhusk') {
+      // W15 焚夜巨骸: Jagged volcanic obsidian titan + molten ember furnace + orbiting cinders
+      g.fillStyle(0x3a1238, 1);
+      g.lineStyle(3.2, 0xff7b9c, 0.95);
+      drawFourPointStar(g, x, y, r * 1.14, r * 0.74, unit.facing + Math.PI / 8, true, true);
+      g.fillStyle(0xff8c42, 0.92);
+      drawFourPointStar(g, x, y, r * 0.66, r * 0.3, -t * 1.1, true, false);
+      g.fillStyle(0xfff0c2, 0.98);
+      drawRegularPolygon(g, x, y, r * 0.24, 8, 0, true, false);
+      for (let i = 0; i < 5; i++) {
+        const a = -t * 1.6 + (TAU * i) / 5;
+        g.fillStyle(0xffa94d, 0.88);
+        drawRegularPolygon(g, x + Math.cos(a) * (r * 1.12), y + Math.sin(a) * (r * 1.12), 4.5, 4, a, true, false);
+      }
+    } else if (unit.bossId === 'boss_eclipse_sovereign') {
+      // W20 永夜蚀主: Towering crowned eclipse monarch + 3 orbiting dark-moon crescents + royal brass-violet halo
+      g.lineStyle(3, COLOR_AMBER_GOLD, 0.92);
+      drawRegularPolygon(g, x, y, r * 1.16, 24, t * 0.45, false, true);
+      g.fillStyle(0x1f0d45, 1);
+      g.lineStyle(3.2, 0xd88cff, 0.98);
+      drawRegularPolygon(g, x, y, r, 8, t * 0.3, true, true);
+      g.fillStyle(0x471a85, 0.96);
+      drawFourPointStar(g, x, y, r * 0.86, r * 0.36, -t * 0.6, true, false);
+      g.fillStyle(0xffe08a, 0.96);
+      drawFourPointStar(g, x, y, r * 0.46, r * 0.18, t * 0.9, true, false);
+      for (let i = 0; i < 3; i++) {
+        const a = t * 1.25 + (TAU * i) / 3;
+        const mx = x + Math.cos(a) * (r * 1.22);
+        const my = y + Math.sin(a) * (r * 1.22);
+        g.fillStyle(0xffd26a, 0.96);
+        g.lineStyle(1.6, 0x2d1058, 0.95);
+        drawRegularPolygon(g, mx, my, 8, 6, a, true, true);
+      }
+    } else {
+      g.fillStyle(0x2d104f, 1);
+      g.lineStyle(2.8, accent, 0.96);
+      drawRegularPolygon(g, x, y, r, 6, unit.facing, true, true);
+      g.fillStyle(accent, 0.85);
+      drawFourPointStar(g, x, y, r * 0.72, r * 0.28, -t * 0.8, true, false);
+      g.fillStyle(COLOR_WARM_IVORY, 0.95);
+      drawRegularPolygon(g, x, y, r * 0.24, 10, 0, true, false);
+    }
+
+    // Active boss shield barrier (Carapace / Umbral Aegis)
+    if (unit.shield > 0) {
+      g.lineStyle(3.2, 0xffe07d, 0.94);
+      drawRegularPolygon(g, x, y, r + 7, 20, -t * 0.8, false, true);
+      g.lineStyle(1.8, 0x8ef2ff, 0.75);
+      drawRegularPolygon(g, x, y, r + 11, 20, t * 0.6, false, true);
+    }
+
+    // Overhead HP + Shield bar + crisp Boss nameplate
+    const barY = y - r - 18;
     this.drawOverheadBar(
       x,
-      y - r - 18,
-      82,
-      7,
+      barY,
+      isBeast ? 82 : 98,
+      isBeast ? 7 : 8.5,
       unit.hp,
       unit.maxHp,
       unit.shield,
-      unit.kind === 'beast' ? 0x5be3c1 : 0xc966ff,
+      isBeast ? 0x5be3c1 : 0xd95eff,
+    );
+    this.syncUnitLabel(
+      unit.id,
+      x,
+      barY - 12,
+      unit.name || (isBeast ? '夜幕巨兽' : '夜潮首领'),
+      isBeast ? '#9bf5dd' : '#ffd8f0',
     );
   }
 

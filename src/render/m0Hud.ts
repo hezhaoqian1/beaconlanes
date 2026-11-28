@@ -585,7 +585,100 @@ const HUD_CSS = `
   transition: opacity 260ms ease, transform 260ms ease, top 180ms ease;
 }
 .bl-hud-root.has-breach-strip .bl-hud-banner {
-  top: 58px;
+  top: 56px;
+}
+.bl-hud-root.has-top-edge-alert .bl-hud-banner {
+  top: 62px;
+}
+.bl-hud-root.has-boss-bar .bl-hud-banner {
+  top: 74px;
+}
+.bl-hud-root.has-breach-strip.has-top-edge-alert .bl-hud-banner {
+  top: 102px;
+}
+.bl-hud-root.has-breach-strip.has-boss-bar .bl-hud-banner {
+  top: 116px;
+}
+.bl-hud-root.has-boss-bar.has-top-edge-alert .bl-hud-banner {
+  top: 122px;
+}
+.bl-hud-root.has-breach-strip.has-boss-bar.has-top-edge-alert .bl-hud-banner {
+  top: 162px;
+}
+
+/* Top-center milestone Boss HP bar (clickable to focus Boss lane) */
+.bl-hud-bossbar {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 392px;
+  max-width: calc(100vw - 570px);
+  z-index: 24;
+  padding: 7px 12px 8px;
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  border-color: rgba(214, 114, 255, 0.72);
+  background: linear-gradient(180deg, rgba(28, 12, 48, 0.92), rgba(14, 10, 32, 0.94));
+  box-shadow: 0 0 18px rgba(186, 72, 255, 0.34), 0 8px 24px rgba(4, 7, 18, 0.72);
+  transition: top 160ms ease, border-color 140ms ease;
+}
+.bl-hud-bossbar.is-visible {
+  display: flex;
+}
+.bl-hud-bossbar:hover {
+  border-color: #f4a4ff;
+}
+.bl-hud-root.has-breach-strip .bl-hud-bossbar {
+  top: 54px;
+}
+.bl-hud-bossbar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-hud-bossbar-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffe2f8;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bl-hud-bossbar-meta {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f3c66c;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-bossbar-track {
+  position: relative;
+  width: 100%;
+  height: 12px;
+  border-radius: 6px;
+  background: rgba(8, 6, 20, 0.94);
+  border: 1px solid rgba(220, 128, 255, 0.45);
+  overflow: hidden;
+}
+.bl-hud-bossbar-hp {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #9824c8 0%, #df4fff 58%, #ff6b9f 100%);
+  transition: width 70ms linear;
+}
+.bl-hud-bossbar-shield {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #f3cd6d 0%, #fff4cc 100%);
+  transition: left 70ms linear, width 70ms linear;
 }
 .bl-hud-banner.is-visible {
   opacity: 1;
@@ -988,12 +1081,19 @@ const HUD_CSS = `
   transform: translateY(-50%);
 }
 .bl-hud-edge-alert.is-top {
-  top: 74px;
+  top: 14px;
   left: 50%;
   transform: translateX(-50%);
+  transition: top 160ms ease;
 }
 .bl-hud-root.has-breach-strip .bl-hud-edge-alert.is-top {
-  top: 88px;
+  top: 54px;
+}
+.bl-hud-root.has-boss-bar .bl-hud-edge-alert.is-top {
+  top: 74px;
+}
+.bl-hud-root.has-breach-strip.has-boss-bar .bl-hud-edge-alert.is-top {
+  top: 114px;
 }
 .bl-hud-edge-sub {
   font-size: 11px;
@@ -1332,6 +1432,14 @@ export class M0Hud {
   private readonly bannerEl: HTMLDivElement;
   private readonly bannerTitleEl: HTMLDivElement;
   private readonly bannerSubEl: HTMLDivElement;
+
+  private readonly bossBarEl: HTMLButtonElement;
+  private readonly bossNameEl: HTMLSpanElement;
+  private readonly bossMetaEl: HTMLSpanElement;
+  private readonly bossHpFillEl: HTMLDivElement;
+  private readonly bossShieldFillEl: HTMLDivElement;
+  private currentBossLane: LaneId | null = null;
+  private lastBossBarKey = '';
 
   private readonly onboardingEl: HTMLElement;
   private readonly onboardingBadgeEl: HTMLSpanElement;
@@ -1972,9 +2080,42 @@ export class M0Hud {
     );
     this.onboardingEl.append(obHead, obBody);
 
+    // --- Top-center milestone Boss HP bar ---
+    this.bossBarEl = document.createElement('button');
+    this.bossBarEl.type = 'button';
+    this.bossBarEl.className = 'bl-hud-panel bl-hud-bossbar';
+    this.bossBarEl.dataset.testid = 'boss-hp-bar';
+    this.bossBarEl.title = '点击切镜聚焦首领所在分路';
+    this.swallowPointerDown(this.bossBarEl);
+
+    const bossHead = document.createElement('div');
+    bossHead.className = 'bl-hud-bossbar-head';
+    this.bossNameEl = document.createElement('span');
+    this.bossNameEl.className = 'bl-hud-bossbar-name';
+    this.bossMetaEl = document.createElement('span');
+    this.bossMetaEl.className = 'bl-hud-bossbar-meta';
+    bossHead.append(this.bossNameEl, this.bossMetaEl);
+
+    const bossTrack = document.createElement('div');
+    bossTrack.className = 'bl-hud-bossbar-track';
+    this.bossHpFillEl = document.createElement('div');
+    this.bossHpFillEl.className = 'bl-hud-bossbar-hp';
+    this.bossShieldFillEl = document.createElement('div');
+    this.bossShieldFillEl.className = 'bl-hud-bossbar-shield';
+    bossTrack.append(this.bossHpFillEl, this.bossShieldFillEl);
+    this.bossBarEl.append(bossHead, bossTrack);
+
+    this.bindListener(this.bossBarEl, 'click', () => {
+      this.bossBarEl.blur();
+      if (this.currentBossLane) {
+        this.callbacks.onFocusLane?.(this.currentBossLane);
+      }
+    });
+
     this.root.append(
       minimapWrap,
       this.breachStripEl,
+      this.bossBarEl,
       topRight,
       this.edgeAlerts.left.button,
       this.edgeAlerts.mid.button,
@@ -2057,7 +2198,10 @@ export class M0Hud {
       chipRef.lastKey = '';
     }
     this.breachStripEl.classList.remove('is-visible');
-    this.root.classList.remove('has-breach-strip');
+    this.root.classList.remove('has-breach-strip', 'has-boss-bar', 'has-top-edge-alert');
+    this.bossBarEl.classList.remove('is-visible');
+    this.currentBossLane = null;
+    this.lastBossBarKey = '';
     resetOnboardingGuideState(this.onboardingState);
     this.currentOnboardingCta = null;
     this.currentOnboardingCtaLane = null;
@@ -2105,6 +2249,7 @@ export class M0Hud {
 
     let playerHero: UnitState | null = null;
     let beaconUnit: UnitState | null = null;
+    let activeBoss: UnitState | null = null;
     let damagedTower: UnitState | null = null;
     let worstTowerRatio = 1;
     let rebuildReadyTower: UnitState | null = null;
@@ -2117,6 +2262,8 @@ export class M0Hud {
         playerHero = u;
       } else if (u.id === view.beaconId) {
         beaconUnit = u;
+      } else if (u.kind === 'boss' && u.alive && u.team === 'enemy' && activeBoss === null) {
+        activeBoss = u;
       }
       if (u.kind === 'tower') {
         towers.push(u);
@@ -2151,6 +2298,7 @@ export class M0Hud {
       alerts,
     );
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
+    this.updateBossBar(activeBoss);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
     this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower !== null);
@@ -2520,6 +2668,7 @@ export class M0Hud {
     };
 
     let anyBreachVisible = false;
+    let topEdgeAlertVisible = false;
 
     for (let i = 0; i < ALL_LANES.length; i++) {
       const lane = ALL_LANES[i];
@@ -2619,17 +2768,23 @@ export class M0Hud {
       }
 
       // 3. Screen-edge offscreen lane danger warnings (active enemies / leaking / critical)
+      // Suppress redundant top-center mid edge alert when top-center breach chip already announces mid lane.
       const edgeRef = this.edgeAlerts[lane];
       const hasActionableOffscreenThreat =
         status.isLeaking ||
         status.urgency === 'critical' ||
         (view.phase === 'wave' && status.urgency === 'pressure' && status.enemyCount > 0);
+      const duplicateTopBreach = lane === 'mid' && showBreachChip;
       const showEdge =
         isMultiLane &&
         active &&
         isPlaying &&
+        !duplicateTopBreach &&
         hasActionableOffscreenThreat &&
         isPointOutsideViewport(status.focusPos, viewport);
+      if (lane === 'mid' && showEdge) {
+        topEdgeAlertVisible = true;
+      }
 
       edgeRef.button.classList.toggle('is-visible', showEdge);
       edgeRef.button.classList.toggle('is-critical', showEdge && status.urgency === 'critical');
@@ -2653,6 +2808,7 @@ export class M0Hud {
 
     this.breachStripEl.classList.toggle('is-visible', anyBreachVisible);
     this.root.classList.toggle('has-breach-strip', anyBreachVisible);
+    this.root.classList.toggle('has-top-edge-alert', topEdgeAlertVisible);
   }
 
   private updateHeroPanel(hero: UnitState | null): void {
@@ -2874,6 +3030,43 @@ export class M0Hud {
       this.bannerHideTimer = null;
     }
     this.bannerEl.classList.remove('is-visible', 'is-danger');
+  }
+
+  private updateBossBar(boss: UnitState | null): void {
+    const visible = boss !== null && boss.alive;
+    if (!visible || !boss) {
+      if (this.lastBossBarKey !== 'hidden') {
+        this.lastBossBarKey = 'hidden';
+        this.currentBossLane = null;
+        this.bossBarEl.classList.remove('is-visible');
+        this.root.classList.remove('has-boss-bar');
+      }
+      return;
+    }
+
+    const hp = Math.max(0, Math.ceil(boss.hp));
+    const maxHp = Math.max(1, Math.ceil(boss.maxHp));
+    const shield = Math.max(0, Math.ceil(boss.shield));
+    const laneTag = boss.lane ? LANE_LABELS[boss.lane] : '全线';
+    const nextKey = `${boss.id}|${hp}|${maxHp}|${shield}|${laneTag}`;
+    if (nextKey === this.lastBossBarKey) {
+      return;
+    }
+    this.lastBossBarKey = nextKey;
+    this.currentBossLane = boss.lane ?? 'mid';
+
+    const totalPool = Math.max(maxHp, hp + shield);
+    const hpPct = clamp((hp / totalPool) * 100, 0, 100);
+    const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
+
+    this.bossBarEl.classList.add('is-visible');
+    this.root.classList.add('has-boss-bar');
+    this.bossNameEl.textContent = `首领 · ${boss.name}（${laneTag}）`;
+    this.bossMetaEl.textContent =
+      shield >= 1 ? `${hp} (+${shield}) / ${maxHp}` : `${hp} / ${maxHp}`;
+    this.bossHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
+    this.bossShieldFillEl.style.left = `${hpPct.toFixed(1)}%`;
+    this.bossShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
   }
 
   private updateEndModal(view: SimWorldView): void {
