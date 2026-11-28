@@ -48,6 +48,9 @@ interface FloatingTextItem {
   driftX: number;
   riseY: number;
   baseScale: number;
+  mergeTargetId: EntityId | null;
+  mergeKind: 'damage' | null;
+  accumulatedAmount: number;
 }
 
 interface TrackedDetonationZone {
@@ -71,6 +74,7 @@ const COLOR_DANGER_RED = 0xff3b5c;
 
 const MAX_TRANSIENT_EFFECTS = 64;
 const FLOATING_TEXT_POOL_SIZE = 28;
+const DAMAGE_MERGE_WINDOW_SEC = 0.38;
 const CULL_PADDING = 160;
 
 function clamp(value: number, min: number, max: number): number {
@@ -258,6 +262,8 @@ export class BattlefieldRenderer {
   private readonly fxGraphics: Phaser.GameObjects.Graphics;
 
   private readonly floatingTexts: FloatingTextItem[] = [];
+  private readonly unitLabels = new Map<EntityId, Phaser.GameObjects.Text>();
+  private readonly seenLabelIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitPositions = new Map<EntityId, Vec2>();
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
@@ -326,6 +332,9 @@ export class BattlefieldRenderer {
         driftX: 0,
         riseY: 36,
         baseScale: 1,
+        mergeTargetId: null,
+        mergeKind: null,
+        accumulatedAmount: 0,
       });
     }
   }
@@ -349,8 +358,16 @@ export class BattlefieldRenderer {
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const item = this.floatingTexts[i];
       item.active = false;
+      item.mergeTargetId = null;
+      item.mergeKind = null;
+      item.accumulatedAmount = 0;
       item.text.setVisible(false);
     }
+    for (const label of this.unitLabels.values()) {
+      label.destroy();
+    }
+    this.unitLabels.clear();
+    this.seenLabelIdsScratch.clear();
 
     this.bgGraphics.clear();
     this.groundGraphics.clear();
@@ -497,6 +514,7 @@ export class BattlefieldRenderer {
       }
     }
 
+    this.seenLabelIdsScratch.clear();
     if (beaconUnit !== null) {
       this.drawBeaconUnit(beaconUnit);
     }
@@ -520,6 +538,7 @@ export class BattlefieldRenderer {
     for (let i = 0; i < heroes.length; i++) {
       this.drawHero(heroes[i]);
     }
+    this.hideUnseenUnitLabels();
 
     // 3. Projectiles + transient effects + floating combat numbers
     this.drawProjectiles(view.projectiles, minX, maxX, minY, maxY);
@@ -542,6 +561,11 @@ export class BattlefieldRenderer {
       this.floatingTexts[i].text.destroy();
     }
     this.floatingTexts.length = 0;
+    for (const label of this.unitLabels.values()) {
+      label.destroy();
+    }
+    this.unitLabels.clear();
+    this.seenLabelIdsScratch.clear();
     this.effects.length = 0;
     this.unitPositions.clear();
     this.prevHeroPositions.clear();
@@ -1073,32 +1097,35 @@ export class BattlefieldRenderer {
       const safeColor = zone.isDangerToPlayer
         ? COLOR_DANGER_RED
         : sanitizeNonDangerColor(zone.color);
-      const fillAlpha = isDelayedDetonation ? 0.12 + progress * 0.18 : 0.14;
+      // Keep interior translucent so units inside stay completely readable; brighten edges instead
+      const fillAlpha = isDelayedDetonation ? 0.05 + progress * 0.06 : 0.06;
 
       g.fillStyle(safeColor, fillAlpha);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 32, 0, true, false);
+      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
 
-      // Outer perimeter ring
-      g.lineStyle(zone.isDangerToPlayer ? 3 : 2, safeColor, zone.isDangerToPlayer ? 0.96 : 0.8);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 32, 0, false, true);
+      // Luminous outer perimeter ring + crisp inner highlight
+      g.lineStyle(zone.isDangerToPlayer ? 3.5 : 3.2, safeColor, 0.96);
+      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
+      g.lineStyle(1.3, zone.isDangerToPlayer ? 0xff9bb0 : COLOR_WARM_IVORY, 0.72);
+      drawRegularPolygon(g, zone.pos.x, zone.pos.y, Math.max(4, zone.radius - 2.5), 36, 0, false, true);
 
       if (zone.isDangerToPlayer) {
         // Inner warning tick ring for dangerous enemy zones
-        g.lineStyle(1.5, COLOR_DANGER_RED, 0.65);
-        drawDashedCircle(g, zone.pos.x, zone.pos.y, Math.max(8, zone.radius - 7), 16, t * 1.4);
+        g.lineStyle(1.5, COLOR_DANGER_RED, 0.72);
+        drawDashedCircle(g, zone.pos.x, zone.pos.y, Math.max(8, zone.radius - 8), 16, t * 1.4);
       }
 
       if (isDelayedDetonation) {
         // Converging telegraph ring + sweeping progress arc for delayed impacts (e.g., R meteor)
-        const innerR = Math.max(6, zone.radius * remainingRatio);
-        g.lineStyle(2, safeColor, 0.85);
+        const innerR = Math.max(8, zone.radius * remainingRatio);
+        g.lineStyle(2.2, safeColor, 0.75);
         drawRegularPolygon(g, zone.pos.x, zone.pos.y, innerR, 28, 0, false, true);
 
-        g.lineStyle(3.5, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.92);
-        drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 3, -Math.PI / 2, TAU * progress, 40);
+        g.lineStyle(3.8, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.95);
+        drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 3.5, -Math.PI / 2, TAU * progress, 44);
 
-        // Center star reticle
-        g.lineStyle(1.5, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.78);
+        // Subtle center star reticle
+        g.lineStyle(1.4, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.62);
         drawFourPointStar(g, zone.pos.x, zone.pos.y, 12, 4, t * 2.2, false, true);
       } else {
         // Persistent zone: remaining duration arc + subtle inner ring
@@ -1193,15 +1220,16 @@ export class BattlefieldRenderer {
       drawFourPointStar(g, x, y, r * (0.28 + pulse * 0.04), r * 0.11, -t * 0.6, true, false);
     }
 
-    // Overhead Beacon HP + Shield bar
-    this.drawOverheadBar(x, y - r - 18, 96, 8, unit.hp, unit.maxHp, unit.shield, 0xf2b84b);
+    // Overhead Beacon HP + Shield bar + crisp structure label
+    this.drawOverheadBar(x, y - r - 18, 100, 8, unit.hp, unit.maxHp, unit.shield, 0xf2b84b);
+    this.syncUnitLabel(unit.id, x, y - r - 31, unit.name || '烽火台', '#ffe296');
   }
 
   private drawTower(tower: UnitState, aliveEnemies: readonly UnitState[]): void {
     const g = this.unitGraphics;
     const x = tower.pos.x;
     const y = tower.pos.y;
-    const r = Math.max(tower.radius, 28);
+    const r = Math.max(tower.radius * 1.32, 40);
     const t = this.elapsedTime;
 
     if (!tower.alive) {
@@ -1217,6 +1245,15 @@ export class BattlefieldRenderer {
       if (tower.towerRebuildWavesLeft !== undefined && tower.towerRebuildWavesLeft > 0) {
         g.lineStyle(2, COLOR_AMBER_GOLD, 0.55);
         drawDashedCircle(g, x, y, r + 8, 12, t * 0.6);
+        this.syncUnitLabel(
+          tower.id,
+          x,
+          y - r - 14,
+          `重建还需 ${tower.towerRebuildWavesLeft} 波`,
+          '#d9be82',
+        );
+      } else {
+        this.syncUnitLabel(tower.id, x, y - r - 14, '塔基（可重建）', '#b8c4e0');
       }
       return;
     }
@@ -1235,228 +1272,302 @@ export class BattlefieldRenderer {
       }
     }
 
-    // Dashed attack-range ring on ground layer so units render cleanly above it
+    // Ground warm lantern pool + dashed attack-range ring so the tower clearly anchors the lane
+    const gg = this.groundGraphics;
+    gg.fillStyle(COLOR_AMBER_GOLD, enemyNearby ? 0.11 : 0.07);
+    gg.fillCircle(x, y, r * 1.65);
     if (tower.attackRange > 0) {
-      const gg = this.groundGraphics;
       if (enemyNearby) {
-        gg.lineStyle(1.6, COLOR_AMBER_GOLD, 0.38);
+        gg.lineStyle(1.8, COLOR_AMBER_GOLD, 0.42);
         drawDashedCircle(gg, x, y, tower.attackRange, 36, t * 0.18);
       } else {
-        gg.lineStyle(1, COLOR_BRASS_DARK, 0.14);
+        gg.lineStyle(1.1, COLOR_BRASS_DARK, 0.18);
         drawDashedCircle(gg, x, y, tower.attackRange, 32, 0);
       }
     }
 
-    // Shadow
-    g.fillStyle(0x050814, 0.5);
-    g.fillEllipse(x, y + r * 0.34, r * 2.15, r * 1.25);
+    // Architectural drop shadow
+    g.fillStyle(0x040712, 0.62);
+    g.fillEllipse(x, y + r * 0.34, r * 2.45, r * 1.42);
 
-    // Outer octagonal brass bastion
-    g.fillStyle(0x282119, 1);
-    drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, true, false);
-    g.lineStyle(2.6, COLOR_BRASS_BRIGHT, 0.95);
-    drawRegularPolygon(g, x, y, r, 8, Math.PI / 8, false, true);
+    // 4 heavy diagonal corner buttress pillars (makes it unmistakably read as a fortress watchtower)
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (Math.PI * i) / 2;
+      const bx = x + Math.cos(a) * (r * 0.9);
+      const by = y + Math.sin(a) * (r * 0.9);
+      g.fillStyle(0x2a2420, 1);
+      g.lineStyle(2, COLOR_BRASS_BRIGHT, 0.95);
+      drawRegularPolygon(g, bx, by, r * 0.34, 4, a, true, true);
+      g.fillStyle(COLOR_AMBER_GOLD, 0.78);
+      g.fillCircle(bx, by, 3.2);
+    }
 
-    // Inner stone-brass deck
-    g.fillStyle(0x3a2e20, 1);
-    drawRegularPolygon(g, x, y, r * 0.72, 8, Math.PI / 8, true, false);
-    g.lineStyle(1.4, COLOR_AMBER_GOLD, 0.65);
-    g.strokeCircle(x, y, r * 0.56);
+    // Base stone-and-brass fortress plinth
+    g.fillStyle(0x232028, 1);
+    drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, true, false);
+    g.lineStyle(3, COLOR_BRASS_BRIGHT, 0.98);
+    drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, false, true);
 
-    // Star-rune circle inside turret
-    g.lineStyle(1.2, 0xffe296, 0.58);
-    drawFourPointStar(g, x, y, r * 0.5, r * 0.22, t * 0.45, false, true);
+    // Elevated central turret spire (shifted up by 9px for crisp top-down 3D tower height!)
+    const ty = y - 9;
+    g.fillStyle(0x0a0d1c, 0.72);
+    g.fillCircle(x, y + 1, r * 0.68);
 
-    // Glowing crystal core (pulses brighter when firing or enemy nearby)
-    const pulse = Math.sin(t * (enemyNearby ? 6 : 2.6)) * 0.5 + 0.5;
-    g.fillStyle(COLOR_AMBER_GOLD, 0.85 + pulse * 0.15);
-    g.fillCircle(x, y, r * (0.28 + pulse * 0.04));
-    g.fillStyle(COLOR_WARM_IVORY, 0.95);
-    g.fillCircle(x, y, r * 0.14);
+    // Turret stone wall cylinder + 4 brass support ribs
+    g.fillStyle(0x3a3228, 1);
+    g.fillCircle(x, ty, r * 0.66);
+    g.lineStyle(2.6, COLOR_AMBER_GOLD, 0.95);
+    g.strokeCircle(x, ty, r * 0.66);
+
+    // 8 crenellated brass battlements around the watchtower crown
+    g.fillStyle(COLOR_BRASS_BRIGHT, 0.98);
+    for (let i = 0; i < 8; i++) {
+      const a = (TAU * i) / 8 + Math.PI / 8;
+      const mx = x + Math.cos(a) * (r * 0.64);
+      const my = ty + Math.sin(a) * (r * 0.64);
+      drawRegularPolygon(g, mx, my, 4.6, 4, a, true, false);
+    }
+
+    // Inner recessed fire-brazier deck
+    g.fillStyle(0x1b1620, 1);
+    g.fillCircle(x, ty, r * 0.44);
+    g.lineStyle(1.4, 0xffe296, 0.75);
+    g.strokeCircle(x, ty, r * 0.44);
+
+    // Blazing amber beacon flame core at the turret summit
+    const pulse = Math.sin(t * (enemyNearby ? 6.5 : 3.0)) * 0.5 + 0.5;
+    g.fillStyle(COLOR_AMBER_GOLD, 0.35 + pulse * 0.2);
+    g.fillCircle(x, ty, r * (0.42 + pulse * 0.06));
+    g.fillStyle(0xffbe42, 0.96);
+    drawFourPointStar(g, x, ty, r * (0.38 + pulse * 0.05), r * 0.16, t * 0.7, true, false);
+    g.fillStyle(COLOR_WARM_IVORY, 0.98);
+    g.fillCircle(x, ty, r * 0.16);
 
     // Shield aura if shielded
     if (tower.shield > 0) {
-      g.lineStyle(2.4, 0x8ef2ff, 0.85);
-      g.strokeCircle(x, y, r + 6);
+      g.lineStyle(2.8, 0x8ef2ff, 0.9);
+      g.strokeCircle(x, ty, r * 0.96 + 6);
     }
 
-    // Overhead HP + shield bar
-    this.drawOverheadBar(x, y - r - 14, 68, 7, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
+    // Prominent HP bar + overhead tower nameplate
+    const barY = ty - r * 0.85 - 14;
+    this.drawOverheadBar(x, barY, 84, 8, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
+    this.syncUnitLabel(tower.id, x, barY - 12, tower.name || '防御塔', '#ffe399');
   }
 
   private drawMinion(unit: UnitState, showBarAlways: boolean): void {
     const g = this.unitGraphics;
     const x = unit.pos.x;
     const y = unit.pos.y;
-    const r = Math.max(unit.radius, 9);
     const cos = Math.cos(unit.facing);
     const sin = Math.sin(unit.facing);
+    const px = -sin;
+    const py = cos;
     const isAlly = unit.team === 'ally';
     const archetype: MinionArchetype = unit.minionArchetype ?? 'melee';
+    const r =
+      archetype === 'melee'
+        ? Math.max(unit.radius * 1.45, 19)
+        : archetype === 'ranged'
+          ? Math.max(unit.radius * 1.42, 17)
+          : Math.max(unit.radius * 1.32, 18);
 
-    // Shadow (slightly offset downward for flying units)
-    const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.35;
-    g.fillStyle(0x050814, unit.flying ? 0.32 : 0.44);
-    g.fillEllipse(x, y + shadowOffsetY, r * 1.8, r * 0.95);
+    // Ground shadow
+    const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.34;
+    g.fillStyle(0x050814, unit.flying ? 0.34 : 0.48);
+    g.fillEllipse(x, y + shadowOffsetY, r * 1.85, r * 0.95);
 
     if (archetype === 'melee') {
-      if (isAlly) {
-        // Ally melee: warm teal-brass chevron shield
-        g.fillStyle(0x28b5a2, 1);
-        g.lineStyle(1.8, 0xf2c86b, 0.95);
-        drawRotatedQuad(
-          g,
-          x,
-          y,
-          cos,
-          sin,
-          r * 1.15,
-          0,
-          -r * 0.35,
-          r * 0.96,
-          -r * 0.92,
-          0,
-          -r * 0.35,
-          -r * 0.96,
-          true,
-          true,
-        );
-        // Forward brass chevron ridge
-        g.lineStyle(1.6, COLOR_WARM_IVORY, 0.78);
-        g.beginPath();
-        g.moveTo(x + (-r * 0.15) * cos - r * 0.55 * sin, y + (-r * 0.15) * sin + r * 0.55 * cos);
-        g.lineTo(x + r * 0.65 * cos, y + r * 0.65 * sin);
-        g.lineTo(x + (-r * 0.15) * cos + r * 0.55 * sin, y + (-r * 0.15) * sin - r * 0.55 * cos);
-        g.strokePath();
-      } else {
-        // Enemy melee: sharp dark-violet diamond
-        g.fillStyle(0x4b1d82, 1);
-        g.lineStyle(1.8, 0xa864ff, 0.96);
-        drawRotatedQuad(
-          g,
-          x,
-          y,
-          cos,
-          sin,
-          r * 1.25,
-          0,
-          0,
-          r * 0.85,
-          -r * 1.1,
-          0,
-          0,
-          -r * 0.85,
-          true,
-          true,
-        );
-        g.fillStyle(0x220a42, 0.95);
-        g.fillCircle(x, y, r * 0.28);
-      }
+      // Unmistakable armored frontline infantry: broad pauldrons + helmet + left heater shield + right blade
+      const bodyFill = isAlly ? 0x1e8f82 : 0x461c78;
+      const trimColor = isAlly ? 0xf2c86b : 0xb36bff;
+      const bladeColor = isAlly ? COLOR_WARM_IVORY : 0xe3b0ff;
+
+      // Broad armored shoulders (perpendicular to facing)
+      g.fillStyle(bodyFill, 1);
+      g.lineStyle(1.8, trimColor, 0.95);
+      g.fillCircle(x + px * r * 0.48, y + py * r * 0.48, r * 0.42);
+      g.strokeCircle(x + px * r * 0.48, y + py * r * 0.48, r * 0.42);
+      g.fillCircle(x - px * r * 0.48, y - py * r * 0.48, r * 0.42);
+      g.strokeCircle(x - px * r * 0.48, y - py * r * 0.48, r * 0.42);
+
+      // Right-hand protruding melee sword / halberd blade
+      const handRx = x - px * r * 0.52 + cos * r * 0.18;
+      const handRy = y - py * r * 0.52 + sin * r * 0.18;
+      const tipRx = handRx + cos * r * 1.12;
+      const tipRy = handRy + sin * r * 1.12;
+      g.lineStyle(3.2, bladeColor, 0.96);
+      g.lineBetween(handRx, handRy, tipRx, tipRy);
+      g.lineStyle(2, trimColor, 0.95);
+      g.lineBetween(
+        handRx + cos * r * 0.24 - px * 4.5,
+        handRy + sin * r * 0.24 - py * 4.5,
+        handRx + cos * r * 0.24 + px * 4.5,
+        handRy + sin * r * 0.24 + py * 4.5,
+      );
+
+      // Left-front heavy curved heater shield (instant melee read)
+      const shX = x + px * r * 0.36 + cos * r * 0.52;
+      const shY = y + py * r * 0.36 + sin * r * 0.52;
+      g.lineStyle(4.2, isAlly ? COLOR_AMBER_GOLD : 0xc280ff, 0.98);
+      g.beginPath();
+      g.arc(shX - cos * r * 0.38, shY - sin * r * 0.38, r * 0.78, unit.facing - 0.62, unit.facing + 0.85, false);
+      g.strokePath();
+
+      // Central armored helmet + visor crest
+      g.fillStyle(isAlly ? 0x2fc2ad : 0x6229a8, 1);
+      g.fillCircle(x, y, r * 0.52);
+      g.lineStyle(2, trimColor, 0.98);
+      g.strokeCircle(x, y, r * 0.52);
+      g.fillStyle(bladeColor, 0.92);
+      g.fillCircle(x + cos * r * 0.22, y + sin * r * 0.22, r * 0.18);
     } else if (archetype === 'ranged') {
+      // Unmistakable ranged silhouette: slim hooded cloak + wide forward crossbow (ally) or orb-staff (enemy)
       if (isAlly) {
-        // Ally ranged: pale-amber pointed kite
+        // Slim golden-teal hooded cloak body
+        g.fillStyle(0x2c4b6e, 1);
+        g.lineStyle(1.8, 0xf2cf7e, 0.95);
+        drawRotatedQuad(
+          g,
+          x,
+          y,
+          cos,
+          sin,
+          r * 0.55,
+          0,
+          -r * 0.2,
+          r * 0.62,
+          -r * 0.95,
+          0,
+          -r * 0.2,
+          -r * 0.62,
+          true,
+          true,
+        );
+
+        // Prominent forward crossbow bow-arms (wide T-arc clearly distinct from melee shield!)
+        const bowX = x + cos * r * 0.72;
+        const bowY = y + sin * r * 0.72;
+        g.lineStyle(3.2, 0xf2c968, 0.98);
+        g.beginPath();
+        g.moveTo(bowX + px * r * 0.78 - cos * r * 0.25, bowY + py * r * 0.78 - sin * r * 0.25);
+        g.lineTo(bowX + cos * r * 0.12, bowY + sin * r * 0.12);
+        g.lineTo(bowX - px * r * 0.78 - cos * r * 0.25, bowY - py * r * 0.78 - sin * r * 0.25);
+        g.strokePath();
+
+        // Glowing loaded amber bolt shaft + arrowhead
+        g.lineStyle(2.4, COLOR_WARM_IVORY, 0.98);
+        g.lineBetween(x + cos * r * 0.1, y + sin * r * 0.1, x + cos * r * 1.25, y + sin * r * 1.25);
+        g.fillStyle(0xffe07d, 1);
+        g.fillCircle(x + cos * r * 1.22, y + sin * r * 1.22, 3.2);
+
+        // Hooded archer head
         g.fillStyle(0xf0c975, 1);
+        g.fillCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.42);
         g.lineStyle(1.6, COLOR_WARM_IVORY, 0.92);
-        drawRotatedQuad(
-          g,
-          x,
-          y,
-          cos,
-          sin,
-          r * 1.32,
-          0,
-          -r * 0.2,
-          r * 0.72,
-          -r * 1.18,
-          0,
-          -r * 0.2,
-          -r * 0.72,
-          true,
-          true,
-        );
-        g.fillStyle(COLOR_WARM_IVORY, 0.92);
-        g.fillCircle(x + r * 0.25 * cos, y + r * 0.25 * sin, r * 0.24);
+        g.strokeCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.42);
       } else {
-        // Enemy ranged: magenta-purple crescent dart
-        g.fillStyle(0x8e247c, 1);
-        g.lineStyle(1.7, 0xe873ff, 0.96);
+        // Enemy ranged caster/archer: slender dark-magenta hooded mantle + forward floating arcane orb staff
+        g.fillStyle(0x6e1b6e, 1);
+        g.lineStyle(1.8, 0xf085ff, 0.96);
         drawRotatedQuad(
           g,
           x,
           y,
           cos,
           sin,
-          r * 1.35,
+          r * 0.62,
           0,
-          -r * 0.88,
-          r * 0.92,
-          -r * 0.24,
+          -r * 0.25,
+          r * 0.58,
+          -r * 1.05,
           0,
-          -r * 0.88,
-          -r * 0.92,
+          -r * 0.25,
+          -r * 0.58,
           true,
           true,
         );
-        g.fillStyle(0xf5b3ff, 0.9);
-        g.fillCircle(x + r * 0.42 * cos, y + r * 0.42 * sin, r * 0.22);
+
+        // Long forward caster staff + bright glowing magenta focus orb
+        const staffBaseX = x - px * r * 0.32;
+        const staffBaseY = y - py * r * 0.32;
+        const orbX = x + cos * r * 1.08;
+        const orbY = y + sin * r * 1.08;
+        g.lineStyle(2.4, 0xc77dff, 0.92);
+        g.lineBetween(staffBaseX, staffBaseY, orbX, orbY);
+        g.fillStyle(0xe86bff, 0.38);
+        g.fillCircle(orbX, orbY, r * 0.46);
+        g.fillStyle(0xffa8ff, 0.98);
+        g.fillCircle(orbX, orbY, r * 0.26);
+        g.fillStyle(0xffffff, 0.96);
+        g.fillCircle(orbX, orbY, r * 0.12);
+
+        // Hooded head
+        g.fillStyle(0x9a2992, 1);
+        g.fillCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.4);
+        g.lineStyle(1.6, 0xf7b8ff, 0.95);
+        g.strokeCircle(x - cos * r * 0.08, y - sin * r * 0.08, r * 0.4);
       }
     } else if (archetype === 'siege') {
-      // Heavy hexagonal siege carriage
+      // Heavy wheeled siege battering carriage with cannon barrel
       g.fillStyle(isAlly ? 0x2f7d76 : 0x3b1866, 1);
-      g.lineStyle(2.2, isAlly ? COLOR_AMBER_GOLD : 0xc16eff, 0.95);
-      drawRegularPolygon(g, x, y, r * 1.12, 6, unit.facing, true, true);
-      g.lineStyle(3, isAlly ? COLOR_WARM_IVORY : 0xe8a8ff, 0.9);
-      g.lineBetween(x, y, x + cos * r * 1.35, y + sin * r * 1.35);
+      g.lineStyle(2.4, isAlly ? COLOR_AMBER_GOLD : 0xc16eff, 0.96);
+      drawRegularPolygon(g, x, y, r * 1.15, 6, unit.facing, true, true);
+      g.lineStyle(4.5, isAlly ? COLOR_WARM_IVORY : 0xe8a8ff, 0.95);
+      g.lineBetween(x, y, x + cos * r * 1.42, y + sin * r * 1.42);
+      g.fillStyle(COLOR_AMBER_GOLD, 0.9);
+      g.fillCircle(x, y, r * 0.35);
     } else if (archetype === 'flying') {
-      // Elevated twin-wing sky dart
+      // Elevated twin-wing sky bat/dart
+      const flap = Math.sin(this.elapsedTime * 12 + unit.id) * 0.15;
       g.fillStyle(isAlly ? 0x58d4c8 : 0x7a2ca8, 1);
-      g.lineStyle(1.7, isAlly ? COLOR_WARM_IVORY : 0xe399ff, 0.95);
+      g.lineStyle(1.9, isAlly ? COLOR_WARM_IVORY : 0xe399ff, 0.95);
       drawRotatedQuad(
         g,
         x,
-        y - 4,
+        y - 5,
         cos,
         sin,
-        r * 1.3,
+        r * 1.32,
         0,
-        -r * 0.5,
-        r * 1.25,
-        -r * 0.35,
+        -r * 0.45,
+        r * (1.35 + flap),
+        -r * 0.32,
         0,
-        -r * 0.5,
-        -r * 1.25,
+        -r * 0.45,
+        -r * (1.35 + flap),
         true,
         true,
       );
     } else if (archetype === 'shield') {
-      // Armored shield-bearer with front bulwark arc
+      // Heavy front-shield bulwark unit
       g.fillStyle(isAlly ? 0x26998a : 0x451c78, 1);
-      g.lineStyle(1.8, isAlly ? COLOR_AMBER_GOLD : 0xb170ff, 0.95);
+      g.lineStyle(2, isAlly ? COLOR_AMBER_GOLD : 0xb170ff, 0.95);
       g.fillCircle(x, y, r * 0.9);
       g.strokeCircle(x, y, r * 0.9);
-      g.lineStyle(3.2, isAlly ? COLOR_WARM_IVORY : 0xdca8ff, 0.95);
+      g.lineStyle(5, isAlly ? COLOR_WARM_IVORY : 0xdca8ff, 0.98);
       g.beginPath();
-      g.arc(x, y, r * 1.12, unit.facing - 0.95, unit.facing + 0.95, false);
+      g.arc(x, y, r * 1.16, unit.facing - 1.05, unit.facing + 1.05, false);
       g.strokePath();
     } else if (archetype === 'bomber') {
-      // Spiky volatile star core (pulsing violet-amber, never red outline)
-      const pulse = Math.sin(this.elapsedTime * 8 + unit.id) * 0.5 + 0.5;
-      g.fillStyle(0x6e1f94, 1);
-      g.lineStyle(1.8, 0xffb35c, 0.95);
-      drawFourPointStar(g, x, y, r * (1.2 + pulse * 0.12), r * 0.55, this.elapsedTime * 2, true, true);
-      g.fillStyle(0xffe19c, 0.92);
-      g.fillCircle(x, y, r * 0.32);
+      // Spiky volatile star orb (violet-amber, never red outline)
+      const pulse = Math.sin(this.elapsedTime * 9 + unit.id) * 0.5 + 0.5;
+      g.fillStyle(0x7c1f94, 1);
+      g.lineStyle(2, 0xffb35c, 0.98);
+      drawFourPointStar(g, x, y, r * (1.25 + pulse * 0.14), r * 0.58, this.elapsedTime * 2.2, true, true);
+      g.fillStyle(0xffe19c, 0.96);
+      g.fillCircle(x, y, r * 0.36);
     } else if (archetype === 'healer') {
-      // Medallion with glowing cross
+      // Robed priest with bright mint-green healing cross
       g.fillStyle(isAlly ? 0x28997d : 0x5c238f, 1);
-      g.lineStyle(1.8, 0x8ef5c8, 0.92);
+      g.lineStyle(2, 0x8ef5c8, 0.95);
       g.fillCircle(x, y, r * 0.95);
       g.strokeCircle(x, y, r * 0.95);
-      g.lineStyle(2.4, 0xd8fff0, 0.95);
-      g.lineBetween(x - r * 0.45, y, x + r * 0.45, y);
-      g.lineBetween(x, y - r * 0.45, x, y + r * 0.45);
+      g.lineStyle(3, 0xd8fff0, 0.98);
+      g.lineBetween(x - r * 0.48, y, x + r * 0.48, y);
+      g.lineBetween(x, y - r * 0.48, x, y + r * 0.48);
     } else {
-      // Elite: larger faceted diamond + outer affix halo
+      // Elite: larger crowned faceted commander + spinning affix hex
       const affixColor =
         unit.eliteAffix === 'frenzy'
           ? 0xffa64d
@@ -1465,26 +1576,26 @@ export class BattlefieldRenderer {
             : unit.eliteAffix === 'swift'
               ? 0x7effb2
               : 0xe37aff;
-      g.lineStyle(2, affixColor, 0.85);
-      drawRegularPolygon(g, x, y, r * 1.4, 6, this.elapsedTime * 0.8, false, true);
+      g.lineStyle(2.4, affixColor, 0.9);
+      drawRegularPolygon(g, x, y, r * 1.45, 6, this.elapsedTime * 0.8, false, true);
       g.fillStyle(0x521d8c, 1);
-      g.lineStyle(2.2, affixColor, 0.98);
-      drawRegularPolygon(g, x, y, r * 1.1, 4, unit.facing, true, true);
-      g.fillStyle(COLOR_WARM_IVORY, 0.9);
-      g.fillCircle(x, y, r * 0.28);
+      g.lineStyle(2.4, affixColor, 0.98);
+      drawRegularPolygon(g, x, y, r * 1.12, 4, unit.facing, true, true);
+      g.fillStyle(COLOR_WARM_IVORY, 0.95);
+      g.fillCircle(x, y, r * 0.32);
     }
 
     if (unit.shield > 0) {
-      g.lineStyle(1.6, 0xffe494, 0.85);
-      g.strokeCircle(x, y, r + 3.5);
+      g.lineStyle(1.8, 0xffe494, 0.88);
+      g.strokeCircle(x, y, r + 4);
     }
 
     const isDamaged = unit.hp < unit.maxHp - 0.5 || unit.shield > 0;
     const isPriority = archetype === 'elite' || archetype === 'siege';
     if (showBarAlways || isDamaged || isPriority) {
       const barColor = isAlly ? 0x3ed9b8 : 0xb85cff;
-      const barWidth = isPriority ? 34 : 24;
-      this.drawOverheadBar(x, y - r - 8, barWidth, 4, unit.hp, unit.maxHp, unit.shield, barColor);
+      const barWidth = isPriority ? 40 : 30;
+      this.drawOverheadBar(x, y - r - 9, barWidth, 4.5, unit.hp, unit.maxHp, unit.shield, barColor);
     }
   }
 
@@ -1527,7 +1638,7 @@ export class BattlefieldRenderer {
     const g = this.unitGraphics;
     const x = unit.pos.x;
     const y = unit.pos.y;
-    const r = Math.max(unit.radius, 18);
+    const r = Math.max(unit.radius * 1.48, 27);
     const t = this.elapsedTime;
     const accent = unit.accentColor || COLOR_AMBER_GOLD;
 
@@ -1561,31 +1672,19 @@ export class BattlefieldRenderer {
     const sin = Math.sin(unit.facing);
 
     // Shadow
-    g.fillStyle(0x050814, 0.55);
-    g.fillEllipse(x, y + r * 0.42, r * 2.25, r * 1.25);
+    g.fillStyle(0x050814, 0.58);
+    g.fillEllipse(x, y + r * 0.42, r * 2.2, r * 1.25);
 
-    // Glowing ground aura
+    // Commanding hero ground pedestal aura (instantly separates hero from all minions)
     g.fillStyle(accent, 0.14 + pulse * 0.06);
-    g.fillCircle(x, y, r + 11 + pulse * 2);
-    g.lineStyle(unit.isPlayer ? 2 : 1.5, accent, unit.isPlayer ? 0.85 : 0.55);
-    g.strokeCircle(x, y, r + 8);
+    g.fillCircle(x, y, r + 10 + pulse * 2);
+    g.lineStyle(unit.isPlayer ? 2.4 : 1.6, unit.isPlayer ? COLOR_AMBER_GOLD : accent, 0.9);
+    g.strokeCircle(x, y, r + 7);
 
     if (unit.isPlayer) {
-      // Crisp signature outer ring so player hero pops instantaneously in 300-unit chaos
-      g.lineStyle(1.4, COLOR_WARM_IVORY, 0.65 + pulse * 0.2);
-      drawDashedCircle(g, x, y, r + 13, 12, t * 0.55);
+      g.lineStyle(1.5, COLOR_WARM_IVORY, 0.68 + pulse * 0.2);
+      drawDashedCircle(g, x, y, r + 13, 14, t * 0.55);
     }
-
-    // Directional pointer chevron along facing vector
-    const ptrDist = r + 15;
-    const tipX = x + cos * (ptrDist + 7);
-    const tipY = y + sin * (ptrDist + 7);
-    const baseLeftX = x + cos * (ptrDist - 1) - sin * 6;
-    const baseLeftY = y + sin * (ptrDist - 1) + cos * 6;
-    const baseRightX = x + cos * (ptrDist - 1) + sin * 6;
-    const baseRightY = y + sin * (ptrDist - 1) - cos * 6;
-    g.fillStyle(COLOR_WARM_IVORY, 0.92);
-    g.fillTriangle(tipX, tipY, baseLeftX, baseLeftY, baseRightX, baseRightY);
 
     // Status rings (root/stun/invulnerable/haste)
     let hasControl = false;
@@ -1598,55 +1697,46 @@ export class BattlefieldRenderer {
       if (k === 'haste') hasHaste = true;
     }
     if (hasHaste) {
-      g.lineStyle(2, 0x7ef2ff, 0.72);
+      g.lineStyle(2.4, 0x7ef2ff, 0.78);
       g.beginPath();
-      g.arc(x, y, r + 11, unit.facing + Math.PI - 0.8, unit.facing + Math.PI + 0.8, false);
+      g.arc(x, y, r + 11, unit.facing + Math.PI - 0.85, unit.facing + Math.PI + 0.85, false);
       g.strokePath();
     }
     if (hasControl) {
-      g.lineStyle(2.4, 0xc97aff, 0.9);
-      drawRegularPolygon(g, x, y, r + 7, 4, t * 2, false, true);
+      g.lineStyle(2.6, 0xc97aff, 0.92);
+      drawRegularPolygon(g, x, y, r + 8, 4, t * 2, false, true);
     }
     if (hasInvuln) {
-      g.lineStyle(2.8, COLOR_WARM_IVORY, 0.95);
-      g.strokeCircle(x, y, r + 10);
+      g.lineStyle(3, COLOR_WARM_IVORY, 0.96);
+      g.strokeCircle(x, y, r + 11);
     }
 
-    // Hero geometric silhouette + signature accentColor + crisp white-gold inner core
+    // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
     this.drawHeroSilhouette(g, unit.silhouette ?? 'blade', x, y, r, cos, sin, accent);
 
     // Active shield barrier ring
     if (unit.shield > 0) {
-      g.lineStyle(2.6, 0xffe494, 0.9);
+      g.lineStyle(2.8, 0xffe494, 0.94);
       drawRegularPolygon(g, x, y, r + 5, 6, t * 0.9, false, true);
     }
 
-    // Overhead HP (+Shield) and Mana bars
-    const barW = 54;
+    // Wide overhead HP (+Shield), Mana bar, and crisp hero name label
+    const barW = 66;
     const hpBarColor = unit.isPlayer ? 0x3de09a : unit.team === 'ally' ? 0x4cc9b0 : 0xb85cff;
-    const barY = y - r - 22;
-    this.drawOverheadBar(x, barY, barW, 6, unit.hp, unit.maxHp, unit.shield, hpBarColor);
+    const barY = y - r - 24;
+    this.drawOverheadBar(x, barY, barW, 6.5, unit.hp, unit.maxHp, unit.shield, hpBarColor);
 
     if (unit.maxMana > 0) {
       const manaRatio = clamp(unit.mana / unit.maxMana, 0, 1);
       const left = x - barW * 0.5;
-      g.fillStyle(0x090f24, 0.9);
-      g.fillRect(left, barY + 7, barW, 3.5);
-      g.fillStyle(0x4ea8ff, 0.95);
-      g.fillRect(left + 0.5, barY + 7.5, Math.max(0, (barW - 1) * manaRatio), 2.5);
+      g.fillStyle(0x090f24, 0.92);
+      g.fillRect(left, barY + 7.5, barW, 3.8);
+      g.fillStyle(0x4ea8ff, 0.96);
+      g.fillRect(left + 0.5, barY + 8, Math.max(0, (barW - 1) * manaRatio), 2.8);
     }
 
-    // Small gold level pip to the left of the overhead HP bar
-    if (unit.level !== undefined) {
-      const pipX = x - barW * 0.5 - 6;
-      const pipY = barY + 4;
-      g.fillStyle(0x161d38, 1);
-      g.fillCircle(pipX, pipY, 5.5);
-      g.lineStyle(1.4, COLOR_AMBER_GOLD, 0.95);
-      g.strokeCircle(pipX, pipY, 5.5);
-      g.fillStyle(COLOR_WARM_IVORY, 0.95);
-      g.fillCircle(pipX, pipY, 1.8);
-    }
+    const labelText = unit.level !== undefined ? `${unit.name} Lv.${unit.level}` : unit.name;
+    this.syncUnitLabel(unit.id, x, barY - 11, labelText, unit.isPlayer ? '#fff4cf' : '#cde4ff');
   }
 
   private drawHeroSilhouette(
@@ -1659,116 +1749,140 @@ export class BattlefieldRenderer {
     sin: number,
     accent: number,
   ): void {
-    g.fillStyle(accent, 1);
-    g.lineStyle(2.2, COLOR_WARM_IVORY, 0.95);
+    const px = -sin;
+    const py = cos;
+    const facing = Math.atan2(sin, cos);
 
+    // Sweeping heroic rear cloak/cape (distinctly separates hero silhouettes from round/blocky minions)
+    g.fillStyle(0x162344, 0.96);
+    g.lineStyle(1.8, COLOR_AMBER_GOLD, 0.78);
+    drawRotatedQuad(
+      g,
+      x,
+      y,
+      cos,
+      sin,
+      -r * 0.1,
+      0,
+      -r * 0.45,
+      r * 0.85,
+      -r * 1.12,
+      0,
+      -r * 0.45,
+      -r * 0.85,
+      true,
+      true,
+    );
+
+    // Broad armored heroic shoulders (pauldrons)
+    g.fillStyle(accent, 0.95);
+    g.lineStyle(2, COLOR_WARM_IVORY, 0.92);
+    g.fillCircle(x + px * r * 0.55, y + py * r * 0.55, r * 0.38);
+    g.strokeCircle(x + px * r * 0.55, y + py * r * 0.55, r * 0.38);
+    g.fillCircle(x - px * r * 0.55, y - py * r * 0.55, r * 0.38);
+    g.strokeCircle(x - px * r * 0.55, y - py * r * 0.55, r * 0.38);
+
+    // Oversized class-defining weapon / emblem held forward
     switch (silhouette) {
       case 'shield': {
-        // Broad octagonal-kite bastion shield
-        g.beginPath();
-        const pts: readonly [number, number][] = [
-          [r * 1.15, 0],
-          [r * 0.45, r * 0.95],
-          [-r * 0.72, r * 0.84],
-          [-r * 1.05, 0],
-          [-r * 0.72, -r * 0.84],
-          [r * 0.45, -r * 0.95],
-        ];
-        for (let i = 0; i < pts.length; i++) {
-          const lx = pts[i][0];
-          const ly = pts[i][1];
-          const px = x + lx * cos - ly * sin;
-          const py = y + lx * sin + ly * cos;
-          if (i === 0) g.moveTo(px, py);
-          else g.lineTo(px, py);
-        }
-        g.closePath();
-        g.fillPath();
-        g.strokePath();
+        // Massive hexagonal bastion tower shield held in front
+        const sx = x + cos * r * 0.65;
+        const sy = y + sin * r * 0.65;
+        g.fillStyle(accent, 1);
+        g.lineStyle(2.8, COLOR_AMBER_GOLD, 0.98);
+        drawRegularPolygon(g, sx, sy, r * 0.62, 6, facing, true, true);
+        g.lineStyle(2, COLOR_WARM_IVORY, 0.9);
+        drawRegularPolygon(g, sx, sy, r * 0.34, 6, facing, false, true);
         break;
       }
 
       case 'wing': {
-        // Swept twin-pinion swallow wings
-        g.beginPath();
-        const pts: readonly [number, number][] = [
-          [r * 1.35, 0],
-          [-r * 0.15, r * 1.18],
-          [-r * 0.95, r * 0.9],
-          [-r * 0.35, 0],
-          [-r * 0.95, -r * 0.9],
-          [-r * 0.15, -r * 1.18],
-        ];
-        for (let i = 0; i < pts.length; i++) {
-          const lx = pts[i][0];
-          const ly = pts[i][1];
-          const px = x + lx * cos - ly * sin;
-          const py = y + lx * sin + ly * cos;
-          if (i === 0) g.moveTo(px, py);
-          else g.lineTo(px, py);
-        }
-        g.closePath();
-        g.fillPath();
-        g.strokePath();
+        // Twin swept assassin blades + swallowtail blades
+        g.lineStyle(3, accent, 0.98);
+        g.lineBetween(
+          x + px * r * 0.52,
+          y + py * r * 0.52,
+          x + px * r * 0.28 + cos * r * 1.38,
+          y + py * r * 0.28 + sin * r * 1.38,
+        );
+        g.lineBetween(
+          x - px * r * 0.52,
+          y - py * r * 0.52,
+          x - px * r * 0.28 + cos * r * 1.38,
+          y - py * r * 0.28 + sin * r * 1.38,
+        );
         break;
       }
 
       case 'star': {
-        // 4-point astral star crest
-        drawFourPointStar(g, x, y, r * 1.25, r * 0.52, Math.atan2(sin, cos), true, true);
+        // Floating astral scepter + glowing star orb ahead
+        const ox = x + cos * r * 1.15;
+        const oy = y + sin * r * 1.15;
+        g.lineStyle(2.4, COLOR_AMBER_GOLD, 0.9);
+        g.lineBetween(x, y, ox, oy);
+        g.fillStyle(accent, 0.45);
+        g.fillCircle(ox, oy, r * 0.44);
+        g.fillStyle(COLOR_WARM_IVORY, 0.98);
+        drawFourPointStar(g, ox, oy, r * 0.36, r * 0.14, this.elapsedTime * 2, true, false);
         break;
       }
 
       case 'bow': {
-        // Taut recurve bow arc + gleaming arrow head
-        g.fillStyle(0x162040, 0.95);
-        g.fillCircle(x, y, r * 0.72);
-        g.lineStyle(3.2, accent, 1);
+        // Drawn heroic recurve longbow + luminous arrow ahead
+        g.lineStyle(3.8, accent, 1);
         g.beginPath();
-        g.arc(x - cos * r * 0.2, y - sin * r * 0.2, r * 1.05, Math.atan2(sin, cos) - 1.1, Math.atan2(sin, cos) + 1.1, false);
+        g.arc(x + cos * r * 0.18, y + sin * r * 0.18, r * 0.96, facing - 1.05, facing + 1.05, false);
         g.strokePath();
-        g.lineStyle(2.2, COLOR_WARM_IVORY, 0.96);
-        g.lineBetween(x - cos * r * 0.85, y - sin * r * 0.85, x + cos * r * 1.28, y + sin * r * 1.28);
+        g.lineStyle(2.6, COLOR_WARM_IVORY, 0.98);
+        g.lineBetween(x - cos * r * 0.35, y - sin * r * 0.35, x + cos * r * 1.42, y + sin * r * 1.42);
         break;
       }
 
       case 'lantern': {
-        // Hexagonal astral lantern with warm center bezel
-        drawRegularPolygon(g, x, y, r * 1.05, 6, Math.atan2(sin, cos), true, true);
-        g.lineStyle(1.4, COLOR_WARM_IVORY, 0.75);
-        drawRegularPolygon(g, x, y, r * 0.68, 6, Math.atan2(sin, cos) + Math.PI / 6, false, true);
+        // Curved shepherd crook + hanging glowing amber lantern
+        const lx = x + cos * r * 1.08 + px * r * 0.24;
+        const ly = y + sin * r * 1.08 + py * r * 0.24;
+        g.lineStyle(2.6, COLOR_AMBER_GOLD, 0.95);
+        g.lineBetween(x + px * r * 0.36, y + py * r * 0.36, lx, ly);
+        g.fillStyle(COLOR_AMBER_GOLD, 0.95);
+        drawRegularPolygon(g, lx, ly, r * 0.36, 6, facing, true, false);
+        g.lineStyle(1.8, COLOR_WARM_IVORY, 0.95);
+        drawRegularPolygon(g, lx, ly, r * 0.36, 6, facing, false, true);
         break;
       }
 
       case 'blade':
       default: {
-        // Bold twin-edged vanguard star-blade diamond
-        drawRotatedQuad(
-          g,
-          x,
-          y,
-          cos,
-          sin,
-          r * 1.32,
-          0,
-          -r * 0.12,
-          r * 0.92,
-          -r * 1.02,
-          0,
-          -r * 0.12,
-          -r * 0.92,
-          true,
-          true,
+        // Gleaming double-edged vanguard astral halberd / greatsword projecting forward
+        const hiltX = x - px * r * 0.38 + cos * r * 0.18;
+        const hiltY = y - py * r * 0.38 + sin * r * 0.18;
+        const tipX = hiltX + cos * r * 1.42;
+        const tipY = hiltY + sin * r * 1.42;
+        g.lineStyle(5, accent, 0.95);
+        g.lineBetween(hiltX, hiltY, tipX, tipY);
+        g.lineStyle(2.2, COLOR_WARM_IVORY, 0.98);
+        g.lineBetween(hiltX + cos * r * 0.15, hiltY + sin * r * 0.15, tipX, tipY);
+        // Brass crossguard
+        g.lineStyle(3.2, COLOR_AMBER_GOLD, 0.98);
+        g.lineBetween(
+          hiltX + cos * r * 0.22 - px * 7,
+          hiltY + sin * r * 0.22 - py * 7,
+          hiltX + cos * r * 0.22 + px * 7,
+          hiltY + sin * r * 0.22 + py * 7,
         );
         break;
       }
     }
 
-    // Crisp white-gold inner core shared by all hero silhouettes for instant legibility
-    g.fillStyle(0x0d1530, 0.75);
-    g.fillCircle(x, y, r * 0.42);
-    g.fillStyle(COLOR_WARM_IVORY, 0.96);
-    drawFourPointStar(g, x, y, r * 0.36, r * 0.15, Math.atan2(sin, cos), true, false);
+    // Armored hero torso & glowing astral helm crown
+    g.fillStyle(0x13203d, 1);
+    g.fillCircle(x, y, r * 0.56);
+    g.lineStyle(2.6, COLOR_AMBER_GOLD, 0.98);
+    g.strokeCircle(x, y, r * 0.56);
+    g.fillStyle(accent, 1);
+    g.fillCircle(x, y, r * 0.38);
+    g.fillStyle(COLOR_WARM_IVORY, 0.98);
+    drawFourPointStar(g, x, y, r * 0.32, r * 0.13, facing, true, false);
   }
 
   private drawOverheadBar(
@@ -1799,11 +1913,14 @@ export class BattlefieldRenderer {
       g.fillRect(left, topY, hpWidth, height);
     }
 
-    // Shield segment appended immediately after HP
+    // Shield segment appended immediately after HP (clamped cleanly within bar width)
     if (shieldRatio > 0.005) {
-      const shieldWidth = Math.min(width - hpWidth, width * shieldRatio);
-      g.fillStyle(0xffe596, 0.96);
-      g.fillRect(left + hpWidth, topY, Math.max(2, shieldWidth), height);
+      const remainingW = Math.max(0, width - hpWidth);
+      const shieldWidth = Math.min(remainingW, Math.max(2, width * shieldRatio));
+      if (shieldWidth > 0.5) {
+        g.fillStyle(0xffe596, 0.96);
+        g.fillRect(left + hpWidth, topY, shieldWidth, height);
+      }
     }
 
     g.lineStyle(1, COLOR_BRASS_DARK, 0.55);
@@ -1963,7 +2080,6 @@ export class BattlefieldRenderer {
             });
 
             if (ev.amount >= 1) {
-              const rounded = Math.round(ev.amount);
               const color =
                 ev.targetId === playerId
                   ? '#ffaa5c'
@@ -1972,16 +2088,16 @@ export class BattlefieldRenderer {
                     : ev.damageType === 'true'
                       ? '#ffffff'
                       : '#ffe7bd';
-              this.spawnFloatingText(
+              this.spawnAggregatedDamageText(
+                ev.targetId,
                 ev.pos.x,
-                ev.pos.y - 18,
-                `-${rounded}`,
+                ev.pos.y - 24,
+                ev.amount,
                 color,
-                bigHit ? 1.18 : 0.94,
-                0.72,
+                bigHit,
               );
             } else if (ev.blocked >= 1) {
-              this.spawnFloatingText(ev.pos.x, ev.pos.y - 18, '吸收', '#ffe594', 0.9, 0.65);
+              this.spawnFloatingText(ev.pos.x, ev.pos.y - 22, '吸收', '#ffe594', 0.9, 0.65);
             }
           }
           break;
@@ -2192,6 +2308,97 @@ export class BattlefieldRenderer {
     }
   }
 
+  private syncUnitLabel(
+    unitId: EntityId,
+    x: number,
+    y: number,
+    textValue: string,
+    color: string,
+  ): void {
+    this.seenLabelIdsScratch.add(unitId);
+    let label = this.unitLabels.get(unitId);
+    if (!label) {
+      label = this.scene.add
+        .text(x, y, textValue, {
+          fontFamily: "'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color,
+          stroke: '#090d1f',
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5, 0.5)
+        .setDepth(35);
+      this.unitLabels.set(unitId, label);
+    } else {
+      if (label.text !== textValue) {
+        label.setText(textValue);
+      }
+      if (label.style.color !== color) {
+        label.setColor(color);
+      }
+      label.setPosition(x, y);
+      label.setVisible(true);
+    }
+  }
+
+  private hideUnseenUnitLabels(): void {
+    for (const [unitId, label] of this.unitLabels) {
+      if (!this.seenLabelIdsScratch.has(unitId)) {
+        label.setVisible(false);
+      }
+    }
+  }
+
+  private spawnAggregatedDamageText(
+    targetId: EntityId,
+    x: number,
+    y: number,
+    amount: number,
+    color: string,
+    bigHit: boolean,
+  ): void {
+    // Merge rapid hits on the same target within DAMAGE_MERGE_WINDOW_SEC into one clean number
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
+      if (
+        item.active &&
+        item.mergeKind === 'damage' &&
+        item.mergeTargetId === targetId &&
+        item.age <= DAMAGE_MERGE_WINDOW_SEC
+      ) {
+        item.accumulatedAmount += amount;
+        const totalRounded = Math.round(item.accumulatedAmount);
+        const mergedScale = clamp(0.98 + item.accumulatedAmount / 280, 0.98, 1.38);
+        item.age = Math.min(item.age, 0.06);
+        item.duration = 0.82;
+        item.startX = x;
+        item.startY = y;
+        item.baseScale = Math.max(item.baseScale, mergedScale);
+        if (item.text.style.color !== color) {
+          item.text.setColor(color);
+        }
+        item.text
+          .setText(`-${totalRounded}`)
+          .setScale(item.baseScale * 1.2)
+          .setAlpha(1)
+          .setVisible(true);
+        return;
+      }
+    }
+
+    const scale = bigHit ? 1.18 : 0.96;
+    const slot = this.spawnFloatingText(x, y, `-${Math.round(amount)}`, color, scale, 0.8);
+    if (slot) {
+      slot.mergeTargetId = targetId;
+      slot.mergeKind = 'damage';
+      slot.accumulatedAmount = amount;
+      slot.startX = x;
+      slot.driftX = 0;
+      slot.text.setPosition(x, y);
+    }
+  }
+
   private spawnFloatingText(
     x: number,
     y: number,
@@ -2199,9 +2406,9 @@ export class BattlefieldRenderer {
     color: string,
     scale: number,
     duration: number,
-  ): void {
+  ): FloatingTextItem | null {
     if (this.floatingTexts.length === 0) {
-      return;
+      return null;
     }
 
     let slot = this.floatingTexts[0];
@@ -2229,6 +2436,9 @@ export class BattlefieldRenderer {
     slot.driftX = jitter * 0.45;
     slot.riseY = 38 + scale * 8;
     slot.baseScale = scale;
+    slot.mergeTargetId = null;
+    slot.mergeKind = null;
+    slot.accumulatedAmount = 0;
 
     slot.text
       .setText(label)
@@ -2237,6 +2447,8 @@ export class BattlefieldRenderer {
       .setScale(scale * 1.18)
       .setAlpha(1)
       .setVisible(true);
+
+    return slot;
   }
 
   private updateFloatingTexts(dt: number): void {
@@ -2249,6 +2461,9 @@ export class BattlefieldRenderer {
       item.age += dt;
       if (item.age >= item.duration) {
         item.active = false;
+        item.mergeTargetId = null;
+        item.mergeKind = null;
+        item.accumulatedAmount = 0;
         item.text.setVisible(false);
         continue;
       }

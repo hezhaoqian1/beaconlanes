@@ -410,7 +410,7 @@ export class BattleScene extends Phaser.Scene {
 
     const worldPos = this.getPointerWorldPos(pointer);
     const enemy = this.findNearestEnemyNearPoint(worldPos, CLICK_ASSIST_PADDING);
-    this.battlefieldRenderer.showTargetPulse(worldPos, enemy !== null);
+    this.battlefieldRenderer.showTargetPulse(enemy ? enemy.pos : worldPos, enemy !== null);
 
     if (enemy) {
       this.world.enqueueCommand({
@@ -438,16 +438,9 @@ export class BattleScene extends Phaser.Scene {
       case 'Digit1':
         this.castSkill('Q', 'keyboard');
         break;
-      case 'Digit2':
       case 'KeyF':
+      case 'Digit2':
         this.castSkill('W', 'keyboard');
-        break;
-      case 'KeyW':
-        // Plain W is reserved for WASD upward movement to avoid burning W shield/mana on every step;
-        // Shift+W (along with 2, F, and HUD click) triggers W skill cleanly.
-        if (event.shiftKey) {
-          this.castSkill('W', 'keyboard');
-        }
         break;
       case 'KeyE':
       case 'Digit3':

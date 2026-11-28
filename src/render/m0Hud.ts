@@ -517,11 +517,11 @@ const HUD_CSS = `
 /* Center phase announcement banner */
 .bl-hud-banner {
   position: absolute;
-  top: 16%;
+  top: 14px;
   left: 50%;
   transform: translate(-50%, -10px);
   pointer-events: none;
-  padding: 10px 28px;
+  padding: 7px 22px;
   border-radius: 999px;
   background: linear-gradient(90deg, rgba(11, 16, 36, 0.2), rgba(14, 22, 50, 0.92) 20%, rgba(14, 22, 50, 0.92) 80%, rgba(11, 16, 36, 0.2));
   border: 1px solid rgba(242, 184, 75, 0.55);
@@ -890,7 +890,7 @@ export class M0Hud {
       topBar.className = 'bl-hud-skill-top';
       const keyBadge = document.createElement('span');
       keyBadge.className = 'bl-hud-skill-key';
-      keyBadge.textContent = spec.slot === 'W' ? 'W·F' : spec.slot;
+      keyBadge.textContent = spec.slot === 'W' ? 'F' : spec.slot;
       const manaBadge = document.createElement('span');
       manaBadge.className = 'bl-hud-skill-mana';
       manaBadge.textContent = `${spec.manaCost}`;
@@ -926,7 +926,7 @@ export class M0Hud {
 
     const keyHint = document.createElement('div');
     keyHint.className = 'bl-hud-keyhint';
-    keyHint.textContent = 'WASD 移动 · 左键普攻 · Q/F(2)/E/R 施法';
+    keyHint.textContent = 'WASD 移动 · 左键普攻 · Q / F / E / R 施法';
     skillsWrap.append(skillsRow, keyHint);
 
     // --- Center phase announcement banner ---
