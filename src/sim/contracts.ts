@@ -4,6 +4,13 @@
  *
  * Pure TypeScript only — ZERO Phaser, DOM, or non-deterministic runtime dependencies.
  * Notify D:\oss-labs\beaconlanes-board\SYNC.md before modifying this file.
+ *
+ * Unit conventions:
+ * - Distances/positions: pixels in world space; speeds: pixels/second.
+ * - Skill cooldowns: seconds; runtime countdowns (*Ticks): integer 60Hz ticks.
+ * - attackSpeed: attacks/second.
+ * - cooldownReduction, lifeSteal, tenacity, damage_reduction, slow, haste: 0..1 fractions.
+ * - armorPen, magicPen: flat penetration values.
  */
 
 export const SIM_TICK_RATE = 60;
@@ -14,7 +21,16 @@ export const TOTAL_WAVES = 20;
 
 export type EntityId = number;
 export type Tick = number;
-export type HeroId = string;
+
+export type CanonicalHeroId =
+  | 'ironwall'
+  | 'tidebreaker'
+  | 'nightswallow'
+  | 'starspark'
+  | 'windplume'
+  | 'lanternkeeper';
+
+export type HeroId = CanonicalHeroId | (string & {});
 export type ItemId = string;
 
 export interface Vec2 {
@@ -69,14 +85,20 @@ export type EliteAffix = 'frenzy' | 'fortified' | 'swift' | 'splitter';
 export type DamageType = 'physical' | 'magic' | 'true';
 
 export type StatusEffectKind =
-  | 'stun'
-  | 'root'
-  | 'slow'
   | 'taunt'
+  | 'root'
+  | 'stun'
+  | 'slow'
+  | 'silence'
   | 'shield'
-  | 'burn'
-  | 'haste'
+  | 'damage_reduction'
   | 'invulnerable'
+  | 'haste'
+  | 'burn'
+  | 'mark'
+  | 'armor_shred'
+  | 'mr_shred'
+  | 'attack_speed_buff'
   | 'beast_buff';
 
 export interface StatusEffect {
@@ -84,6 +106,7 @@ export interface StatusEffect {
   kind: StatusEffectKind;
   sourceId: EntityId;
   remainingTicks: number;
+  /** Semantic value: shield HP, slow/haste/DR/AS fraction (0..1), burn DPS, or flat shred. */
   magnitude: number;
 }
 
@@ -123,7 +146,9 @@ export interface SkillDefinition {
   targetType: SkillTargetType;
   range: number;
   radius?: number;
+  /** Cooldown in seconds per skill rank (index 0 = rank 1). */
   cooldowns: readonly number[];
+  /** Mana cost per skill rank (index 0 = rank 1). */
   manaCosts: readonly number[];
   unlockLevel: number;
 }
@@ -195,6 +220,14 @@ export interface UnitState {
   statuses: StatusEffect[];
   accentColor: number;
   name: string;
+  // Derived hero combat stats
+  hpRegen?: number;
+  manaRegen?: number;
+  cooldownReduction?: number;
+  lifeSteal?: number;
+  armorPen?: number;
+  magicPen?: number;
+  tenacity?: number;
   // Hero fields
   heroId?: HeroId;
   silhouette?: HeroSilhouette;
@@ -250,6 +283,13 @@ export interface ZoneEffectState {
   color: number;
   isDangerToPlayer: boolean;
   label?: string;
+  /** Optional periodic damage per second applied to opposing units inside the zone. */
+  dps?: number;
+  /** Optional one-shot burst damage dealt when the zone expires (e.g. meteor strike). */
+  detonateDamage?: number;
+  detonateRootTicks?: number;
+  damageType?: DamageType;
+  slowMagnitude?: number;
 }
 
 export interface LaneWaypointMap {
@@ -388,7 +428,10 @@ export interface SimContext {
   readonly rng: SeededRng;
   applyDamage(req: DamageRequest): number;
   applyHeal(sourceId: EntityId, targetId: EntityId, amount: number): number;
+  /** Works on any living unit, including towers (e.g. shield, attack_speed_buff). */
   applyStatus(targetId: EntityId, effect: Omit<StatusEffect, 'id'>): void;
+  /** Displaces a unit by delta (clamped to valid map bounds) for dashes, knockbacks, and pulls. */
+  displaceUnit(unitId: EntityId, delta: Vec2): void;
   spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId;
   spawnZone(spec: Omit<ZoneEffectState, 'id'>): EntityId;
   emitEvent(event: SimEvent): void;
@@ -407,8 +450,24 @@ export interface HeroModuleHooks {
     targetPos?: Vec2,
     targetId?: EntityId,
   ): boolean;
-  onHeroTick?(ctx: SimContext, hero: UnitState): void;
+  /** Runs once per 60Hz tick per hero; may return SimCommands (e.g. companion AI decisions). */
+  onHeroTick?(ctx: SimContext, hero: UnitState): SimCommand[] | void;
   onHeroKill?(ctx: SimContext, hero: UnitState, victim: UnitState, isLastHit: boolean): void;
+  onHeroDamageDealt?(
+    ctx: SimContext,
+    hero: UnitState,
+    target: UnitState,
+    amount: number,
+    damageType: DamageType,
+  ): void;
+  onHeroDamageTaken?(
+    ctx: SimContext,
+    hero: UnitState,
+    source: UnitState | undefined,
+    amount: number,
+    damageType: DamageType,
+  ): void;
+  onWavePhaseChange?(ctx: SimContext, phase: GamePhase, wave: number): void;
   onBuyItem?(ctx: SimContext, hero: UnitState, itemId: ItemId): boolean;
   onSellItem?(ctx: SimContext, hero: UnitState, slotIndex: number): boolean;
 }
