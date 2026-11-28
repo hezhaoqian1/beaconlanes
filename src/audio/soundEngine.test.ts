@@ -1,0 +1,1148 @@
+import { describe, expect, it } from 'vitest';
+import type { SimEvent, SkillSlot } from '../sim/contracts.ts';
+import {
+  planAudioCues,
+  SoundEngine,
+  type AudioCueKind,
+} from './soundEngine.ts';
+
+const PLAYER_ID = 101;
+const COMPANION_ID = 102;
+
+function makeDamageEvent(
+  overrides: Partial<Extract<SimEvent, { type: 'damage' }>> = {},
+): Extract<SimEvent, { type: 'damage' }> {
+  return {
+    type: 'damage',
+    tick: 10,
+    sourceId: 201,
+    targetId: 301,
+    amount: 45,
+    damageType: 'physical',
+    blocked: 0,
+    pos: { x: 400, y: 300 },
+    ...overrides,
+  };
+}
+
+function makeSkillEvent(
+  slot: SkillSlot,
+  heroId = PLAYER_ID,
+  tick = 20,
+): Extract<SimEvent, { type: 'skill_cast' }> {
+  return {
+    type: 'skill_cast',
+    tick,
+    heroId,
+    slot,
+    pos: { x: 400, y: 300 },
+  };
+}
+
+interface FakeAudioParamRecord {
+  op: 'set' | 'linear' | 'exp' | 'cancel' | 'hold';
+  value: number;
+  time: number;
+}
+
+class FakeAudioParam {
+  private intrinsicValue: number;
+  private readonly getCurrentTime: () => number;
+  private readonly maxAllowedValue: number | null;
+  private events: Array<{ op: 'set' | 'linear' | 'exp'; value: number; time: number }> = [];
+  readonly history: FakeAudioParamRecord[] = [];
+
+  constructor(
+    initial = 0,
+    getCurrentTime: () => number = () => 0,
+    maxAllowedValue: number | null = null,
+  ) {
+    this.intrinsicValue = initial;
+    this.getCurrentTime = getCurrentTime;
+    this.maxAllowedValue = maxAllowedValue;
+  }
+
+  get value(): number {
+    return this.getValueAt(this.getCurrentTime());
+  }
+
+  set value(v: number) {
+    if (!Number.isFinite(v)) {
+      throw new RangeError(`Non-finite AudioParam value: ${v}`);
+    }
+    this.validateBound(v);
+    this.intrinsicValue = v;
+  }
+
+  getValueAt(t: number): number {
+    let curVal = this.intrinsicValue;
+    let curTime = 0;
+    for (let i = 0; i < this.events.length; i++) {
+      const ev = this.events[i];
+      if (ev.time <= t) {
+        curVal = ev.value;
+        curTime = ev.time;
+      } else {
+        if (ev.op === 'linear' && ev.time > curTime) {
+          const frac = (t - curTime) / (ev.time - curTime);
+          return curVal + (ev.value - curVal) * frac;
+        }
+        if (ev.op === 'exp' && ev.time > curTime && curVal > 0 && ev.value > 0) {
+          const frac = (t - curTime) / (ev.time - curTime);
+          return curVal * Math.pow(ev.value / curVal, frac);
+        }
+        break;
+      }
+    }
+    return curVal;
+  }
+
+  private validateBound(value: number): void {
+    if (this.maxAllowedValue !== null && value > this.maxAllowedValue) {
+      throw new RangeError(
+        `AudioParam value ${value} exceeds maximum ${this.maxAllowedValue}`,
+      );
+    }
+  }
+
+  setValueAtTime(value: number, startTime: number): this {
+    if (!Number.isFinite(value) || !Number.isFinite(startTime)) {
+      throw new RangeError('Non-finite setValueAtTime argument');
+    }
+    this.validateBound(value);
+    this.events.push({ op: 'set', value, time: startTime });
+    this.events.sort((a, b) => a.time - b.time);
+    this.history.push({ op: 'set', value, time: startTime });
+    return this;
+  }
+
+  linearRampToValueAtTime(value: number, endTime: number): this {
+    if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
+      throw new RangeError('Non-finite linearRampToValueAtTime argument');
+    }
+    this.validateBound(value);
+    this.events.push({ op: 'linear', value, time: endTime });
+    this.events.sort((a, b) => a.time - b.time);
+    this.history.push({ op: 'linear', value, time: endTime });
+    return this;
+  }
+
+  exponentialRampToValueAtTime(value: number, endTime: number): this {
+    if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(endTime)) {
+      throw new RangeError(
+        `Invalid exponentialRampToValueAtTime(${value}, ${endTime})`,
+      );
+    }
+    this.validateBound(value);
+    this.events.push({ op: 'exp', value, time: endTime });
+    this.events.sort((a, b) => a.time - b.time);
+    this.history.push({ op: 'exp', value, time: endTime });
+    return this;
+  }
+
+  cancelScheduledValues(cancelTime: number): this {
+    if (!Number.isFinite(cancelTime)) {
+      throw new RangeError('Non-finite cancelScheduledValues argument');
+    }
+    this.events = this.events.filter((e) => e.time < cancelTime);
+    this.history.push({ op: 'cancel', value: this.value, time: cancelTime });
+    return this;
+  }
+
+  enableCancelAndHold(): void {
+    (
+      this as FakeAudioParam & {
+        cancelAndHoldAtTime?: (cancelTime: number) => FakeAudioParam;
+      }
+    ).cancelAndHoldAtTime = (cancelTime: number): FakeAudioParam => {
+      if (!Number.isFinite(cancelTime)) {
+        throw new RangeError('Non-finite cancelAndHoldAtTime argument');
+      }
+      const held = this.getValueAt(cancelTime);
+      this.events = this.events.filter((e) => e.time < cancelTime);
+      this.events.push({ op: 'set', value: held, time: cancelTime });
+      this.events.sort((a, b) => a.time - b.time);
+      this.history.push({ op: 'hold', value: held, time: cancelTime });
+      return this;
+    };
+  }
+}
+
+class FakeAudioNode {
+  connections: FakeAudioNode[] = [];
+  disconnected = false;
+
+  connect(dest: FakeAudioNode): FakeAudioNode {
+    this.connections.push(dest);
+    return dest;
+  }
+
+  disconnect(): void {
+    this.disconnected = true;
+    this.connections = [];
+  }
+}
+
+class FakeGainNode extends FakeAudioNode {
+  readonly gain: FakeAudioParam;
+
+  constructor(getCurrentTime: () => number, withCancelAndHold = false) {
+    super();
+    this.gain = new FakeAudioParam(1, getCurrentTime);
+    if (withCancelAndHold) {
+      this.gain.enableCancelAndHold();
+    }
+  }
+}
+
+class FakeCompressorNode extends FakeAudioNode {
+  readonly threshold: FakeAudioParam;
+  readonly knee: FakeAudioParam;
+  readonly ratio: FakeAudioParam;
+  readonly attack: FakeAudioParam;
+  readonly release: FakeAudioParam;
+
+  constructor(getCurrentTime: () => number) {
+    super();
+    this.threshold = new FakeAudioParam(-24, getCurrentTime);
+    this.knee = new FakeAudioParam(30, getCurrentTime);
+    this.ratio = new FakeAudioParam(12, getCurrentTime);
+    this.attack = new FakeAudioParam(0.003, getCurrentTime);
+    this.release = new FakeAudioParam(0.25, getCurrentTime);
+  }
+}
+
+class FakeBiquadFilterNode extends FakeAudioNode {
+  type: BiquadFilterType = 'lowpass';
+  readonly frequency: FakeAudioParam;
+  readonly Q: FakeAudioParam;
+
+  constructor(getCurrentTime: () => number, nyquist: number) {
+    super();
+    this.frequency = new FakeAudioParam(350, getCurrentTime, nyquist);
+    this.Q = new FakeAudioParam(1, getCurrentTime);
+  }
+}
+
+class FakeOscillatorNode extends FakeAudioNode {
+  type: OscillatorType = 'sine';
+  readonly frequency: FakeAudioParam;
+  onended: (() => void) | null = null;
+  startedAt: number | null = null;
+  stoppedAt: number | null = null;
+
+  constructor(getCurrentTime: () => number, nyquist: number) {
+    super();
+    this.frequency = new FakeAudioParam(440, getCurrentTime, nyquist);
+  }
+
+  start(when = 0): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid start(${when})`);
+    }
+    this.startedAt = when;
+  }
+
+  stop(when = 0): void {
+    if (!Number.isFinite(when) || (this.startedAt !== null && when < this.startedAt)) {
+      throw new RangeError(`Invalid stop(${when}) after start(${this.startedAt})`);
+    }
+    this.stoppedAt = when;
+  }
+}
+
+class FakeBufferSourceNode extends FakeAudioNode {
+  buffer: AudioBuffer | null = null;
+  loop = false;
+  onended: (() => void) | null = null;
+  startedAt: number | null = null;
+  startOffset: number | null = null;
+  stoppedAt: number | null = null;
+
+  start(when = 0, offset = 0): void {
+    if (!Number.isFinite(when) || when < 0 || !Number.isFinite(offset) || offset < 0) {
+      throw new RangeError(`Invalid start(${when}, ${offset})`);
+    }
+    this.startedAt = when;
+    this.startOffset = offset;
+  }
+
+  stop(when = 0): void {
+    if (!Number.isFinite(when) || (this.startedAt !== null && when < this.startedAt)) {
+      throw new RangeError(`Invalid stop(${when}) after start(${this.startedAt})`);
+    }
+    this.stoppedAt = when;
+  }
+}
+
+class FakeAudioContext {
+  state: AudioContextState | 'interrupted' = 'suspended';
+  currentTime = 0;
+  readonly sampleRate: number;
+  readonly destination = new FakeAudioNode();
+
+  readonly gains: FakeGainNode[] = [];
+  readonly compressors: FakeCompressorNode[] = [];
+  readonly filters: FakeBiquadFilterNode[] = [];
+  readonly oscillators: FakeOscillatorNode[] = [];
+  readonly bufferSources: FakeBufferSourceNode[] = [];
+  resumeCalls = 0;
+  closeCalls = 0;
+  autoRunOnResume = true;
+  rejectResume = false;
+  rejectClose = false;
+  throwOnCompressor = false;
+  withCancelAndHold = false;
+
+  constructor(sampleRate = 44100) {
+    this.sampleRate = sampleRate;
+  }
+
+  resume(): Promise<void> {
+    this.resumeCalls++;
+    if (this.rejectResume) {
+      return Promise.reject(new Error('Autoplay policy blocked resume'));
+    }
+    if (
+      this.autoRunOnResume &&
+      (this.state === 'suspended' || this.state === 'interrupted')
+    ) {
+      this.state = 'running';
+    }
+    return Promise.resolve();
+  }
+
+  close(): Promise<void> {
+    this.closeCalls++;
+    this.state = 'closed';
+    if (this.rejectClose) {
+      return Promise.reject(new Error('AudioContext close failed'));
+    }
+    return Promise.resolve();
+  }
+
+  createGain(): FakeGainNode {
+    const node = new FakeGainNode(() => this.currentTime, this.withCancelAndHold);
+    this.gains.push(node);
+    return node;
+  }
+
+  createDynamicsCompressor(): FakeCompressorNode {
+    if (this.throwOnCompressor) {
+      throw new Error('DynamicsCompressor unavailable');
+    }
+    const node = new FakeCompressorNode(() => this.currentTime);
+    this.compressors.push(node);
+    return node;
+  }
+
+  createBiquadFilter(): FakeBiquadFilterNode {
+    const node = new FakeBiquadFilterNode(
+      () => this.currentTime,
+      this.sampleRate * 0.5,
+    );
+    this.filters.push(node);
+    return node;
+  }
+
+  createOscillator(): FakeOscillatorNode {
+    const node = new FakeOscillatorNode(
+      () => this.currentTime,
+      this.sampleRate * 0.5,
+    );
+    this.oscillators.push(node);
+    return node;
+  }
+
+  createBufferSource(): FakeBufferSourceNode {
+    const node = new FakeBufferSourceNode();
+    this.bufferSources.push(node);
+    return node;
+  }
+
+  createBuffer(
+    _channels: number,
+    length: number,
+    sampleRate: number,
+  ): AudioBuffer {
+    const channelData = new Float32Array(length);
+    return {
+      length,
+      duration: length / sampleRate,
+      getChannelData: () => channelData,
+    } as unknown as AudioBuffer;
+  }
+}
+
+describe('planAudioCues (pure planner)', () => {
+  it('returns empty array for empty or non-audible event batches', () => {
+    expect(planAudioCues([], PLAYER_ID)).toEqual([]);
+    expect(
+      planAudioCues(
+        [
+          { type: 'heal', tick: 1, sourceId: PLAYER_ID, targetId: PLAYER_ID, amount: 30, pos: { x: 0, y: 0 } },
+          { type: 'gold_change', tick: 1, delta: 20, total: 120, reason: 'wave' },
+          { type: 'status_applied', tick: 1, targetId: PLAYER_ID, kind: 'shield', durationTicks: 120 },
+          { type: 'phase_change', tick: 1, phase: 'prep', wave: 1 },
+          makeDamageEvent({ amount: 0, blocked: 0 }),
+        ],
+        PLAYER_ID,
+      ),
+    ).toEqual([]);
+  });
+
+  it('emits last_hit for player last-hits and kill for non-player kills', () => {
+    const playerLastHit: SimEvent = {
+      type: 'kill',
+      tick: 50,
+      killerId: PLAYER_ID,
+      victimId: 501,
+      victimKind: 'minion',
+      isLastHitByPlayer: true,
+      goldAwarded: 24,
+      xpAwarded: 35,
+      pos: { x: 300, y: 300 },
+    };
+    const otherKill: SimEvent = {
+      type: 'kill',
+      tick: 50,
+      killerId: COMPANION_ID,
+      victimId: 502,
+      victimKind: 'minion',
+      isLastHitByPlayer: false,
+      goldAwarded: 0,
+      xpAwarded: 20,
+      pos: { x: 320, y: 300 },
+    };
+
+    const cues = planAudioCues([otherKill, playerLastHit], PLAYER_ID);
+    expect(cues.map((c) => c.kind)).toEqual(['last_hit', 'kill']);
+    expect(cues[0].priority).toBeGreaterThan(cues[1].priority);
+    expect(cues[0].gain).toBeGreaterThan(cues[1].gain);
+  });
+
+  it('maps Q, W, E, R skill_cast events to skill_q, skill_w, skill_e, skill_r', () => {
+    const events: SimEvent[] = [
+      makeSkillEvent('Q'),
+      makeSkillEvent('W'),
+      makeSkillEvent('E'),
+      makeSkillEvent('R'),
+    ];
+    const cues = planAudioCues(events, PLAYER_ID);
+    const kinds = cues.map((c) => c.kind);
+    expect(kinds).toHaveLength(4);
+    expect(new Set(kinds)).toEqual(
+      new Set<AudioCueKind>(['skill_q', 'skill_w', 'skill_e', 'skill_r']),
+    );
+    // Ultimate (R) should outrank basic skills.
+    expect(cues[0].kind).toBe('skill_r');
+  });
+
+  it('prioritizes player skills over companion skills of the same slot', () => {
+    const cues = planAudioCues(
+      [makeSkillEvent('Q', COMPANION_ID, 25), makeSkillEvent('Q', PLAYER_ID, 25)],
+      PLAYER_ID,
+    );
+    expect(cues).toHaveLength(1);
+    expect(cues[0].kind).toBe('skill_q');
+    expect(cues[0].gain).toBe(1.0);
+  });
+
+  it('emits wave_start on wave phase_change and ignores prep/end phase_change', () => {
+    const waveCues = planAudioCues(
+      [{ type: 'phase_change', tick: 120, phase: 'wave', wave: 3 }],
+      PLAYER_ID,
+    );
+    expect(waveCues.map((c) => c.kind)).toEqual(['wave_start']);
+
+    const nonWaveCues = planAudioCues(
+      [
+        { type: 'phase_change', tick: 120, phase: 'prep', wave: 4 },
+        { type: 'phase_change', tick: 121, phase: 'victory', wave: 20 },
+        { type: 'phase_change', tick: 122, phase: 'defeat', wave: 12 },
+      ],
+      PLAYER_ID,
+    );
+    expect(nonWaveCues).toEqual([]);
+  });
+
+  it('emits victory and defeat on game_over', () => {
+    const victoryCues = planAudioCues(
+      [{ type: 'game_over', tick: 5000, result: 'victory', wave: 20 }],
+      PLAYER_ID,
+    );
+    expect(victoryCues.map((c) => c.kind)).toEqual(['victory']);
+
+    const defeatCues = planAudioCues(
+      [{ type: 'game_over', tick: 2500, result: 'defeat', wave: 9 }],
+      PLAYER_ID,
+    );
+    expect(defeatCues.map((c) => c.kind)).toEqual(['defeat']);
+  });
+
+  it('emits level_up only for the player hero and emits tower_destroyed cleanly', () => {
+    const cues = planAudioCues(
+      [
+        { type: 'level_up', tick: 80, heroId: COMPANION_ID, newLevel: 3 },
+        { type: 'level_up', tick: 80, heroId: PLAYER_ID, newLevel: 4 },
+        {
+          type: 'tower_destroyed',
+          tick: 80,
+          towerId: 900,
+          lane: 'mid',
+          tier: 'outer',
+          pos: { x: 600, y: 400 },
+        },
+        {
+          type: 'kill',
+          tick: 80,
+          killerId: 999,
+          victimId: 900,
+          victimKind: 'tower',
+          isLastHitByPlayer: false,
+          goldAwarded: 0,
+          xpAwarded: 0,
+          pos: { x: 600, y: 400 },
+        },
+      ],
+      PLAYER_ID,
+    );
+
+    expect(cues.map((c) => c.kind)).toEqual(['tower_destroyed', 'level_up']);
+  });
+
+  it('bounds and prioritizes heavy spam of 50+ damage events', () => {
+    const spam: SimEvent[] = [];
+    for (let i = 0; i < 45; i++) {
+      spam.push(
+        makeDamageEvent({
+          tick: 300,
+          sourceId: 1000 + i,
+          targetId: 2000 + i,
+          amount: 15 + i,
+        }),
+      );
+    }
+    for (let i = 0; i < 5; i++) {
+      spam.push(
+        makeDamageEvent({
+          tick: 300,
+          sourceId: PLAYER_ID,
+          targetId: 2500 + i,
+          amount: 80 + i * 10,
+        }),
+      );
+    }
+
+    const cues = planAudioCues(spam, PLAYER_ID);
+    expect(cues.length).toBeGreaterThanOrEqual(1);
+    expect(cues.length).toBeLessThanOrEqual(5);
+    expect(cues.map((c) => c.kind)).toEqual(['player_hit', 'unit_hit']);
+    expect(cues[0].gain).toBeGreaterThan(cues[1].gain);
+  });
+
+  it('caps simultaneous distinct cue kinds per frame while preserving top priorities', () => {
+    const busyFrame: SimEvent[] = [
+      makeDamageEvent(),
+      makeDamageEvent({ sourceId: PLAYER_ID }),
+      {
+        type: 'kill',
+        tick: 400,
+        killerId: COMPANION_ID,
+        victimId: 510,
+        victimKind: 'minion',
+        isLastHitByPlayer: false,
+        goldAwarded: 0,
+        xpAwarded: 10,
+        pos: { x: 0, y: 0 },
+      },
+      makeSkillEvent('Q', PLAYER_ID, 400),
+      makeSkillEvent('W', PLAYER_ID, 400),
+      makeSkillEvent('E', PLAYER_ID, 400),
+      makeSkillEvent('R', PLAYER_ID, 400),
+      { type: 'level_up', tick: 400, heroId: PLAYER_ID, newLevel: 6 },
+      { type: 'phase_change', tick: 400, phase: 'wave', wave: 5 },
+      {
+        type: 'tower_destroyed',
+        tick: 400,
+        towerId: 88,
+        lane: 'left',
+        tier: 'wall',
+        pos: { x: 100, y: 200 },
+      },
+      { type: 'game_over', tick: 400, result: 'victory', wave: 20 },
+    ];
+
+    const cues = planAudioCues(busyFrame, PLAYER_ID);
+    expect(cues).toHaveLength(5);
+    expect(cues.map((c) => c.kind)).toEqual([
+      'victory',
+      'tower_destroyed',
+      'wave_start',
+      'level_up',
+      'skill_r',
+    ]);
+  });
+
+  it('is pure and deterministic for identical inputs', () => {
+    const events: SimEvent[] = [
+      makeDamageEvent({ sourceId: PLAYER_ID, tick: 77, targetId: 444 }),
+      makeSkillEvent('E', PLAYER_ID, 77),
+    ];
+    expect(planAudioCues(events, PLAYER_ID)).toEqual(
+      planAudioCues(events, PLAYER_ID),
+    );
+  });
+});
+
+describe('SoundEngine', () => {
+  it('gracefully handles mute toggle and Node environment (no window) without throwing', () => {
+    expect(typeof window).toBe('undefined');
+
+    const engine = new SoundEngine();
+    expect(engine.isMuted()).toBe(false);
+
+    engine.setMuted(true);
+    expect(engine.isMuted()).toBe(true);
+
+    engine.setMuted(false);
+    expect(engine.isMuted()).toBe(false);
+
+    expect(() => engine.unlock()).not.toThrow();
+    expect(() =>
+      engine.processEvents(
+        [
+          makeSkillEvent('R'),
+          { type: 'phase_change', tick: 10, phase: 'wave', wave: 1 },
+          { type: 'game_over', tick: 20, result: 'victory', wave: 20 },
+        ],
+        PLAYER_ID,
+      ),
+    ).not.toThrow();
+    expect(() => engine.dispose()).not.toThrow();
+    expect(() => engine.dispose()).not.toThrow();
+  });
+
+  it('wires master compressor + 0.25 master gain and synthesizes all 13 cue kinds cleanly', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+
+    engine.unlock();
+    expect(fakeCtx.resumeCalls).toBe(1);
+    expect(fakeCtx.state).toBe('running');
+    expect(fakeCtx.compressors).toHaveLength(1);
+    // masterInput (gain 1) -> compressor -> masterGain (gain 0.25) -> destination
+    expect(fakeCtx.gains[0].gain.value).toBe(1);
+    expect(fakeCtx.gains[1].gain.value).toBe(0.25);
+
+    const allCueEvents: SimEvent[] = [
+      makeDamageEvent({ sourceId: PLAYER_ID }),
+      makeDamageEvent({ sourceId: 500, targetId: 600 }),
+      makeSkillEvent('Q'),
+      makeSkillEvent('W'),
+      makeSkillEvent('E'),
+      makeSkillEvent('R'),
+      {
+        type: 'kill',
+        tick: 1,
+        killerId: PLAYER_ID,
+        victimId: 700,
+        victimKind: 'minion',
+        isLastHitByPlayer: true,
+        goldAwarded: 20,
+        xpAwarded: 20,
+        pos: { x: 0, y: 0 },
+      },
+      {
+        type: 'kill',
+        tick: 2,
+        killerId: COMPANION_ID,
+        victimId: 701,
+        victimKind: 'minion',
+        isLastHitByPlayer: false,
+        goldAwarded: 0,
+        xpAwarded: 15,
+        pos: { x: 0, y: 0 },
+      },
+      { type: 'level_up', tick: 3, heroId: PLAYER_ID, newLevel: 2 },
+      {
+        type: 'tower_destroyed',
+        tick: 4,
+        towerId: 800,
+        lane: 'mid',
+        tier: 'outer',
+        pos: { x: 0, y: 0 },
+      },
+      { type: 'phase_change', tick: 5, phase: 'wave', wave: 1 },
+      { type: 'game_over', tick: 6, result: 'victory', wave: 20 },
+      { type: 'game_over', tick: 7, result: 'defeat', wave: 10 },
+    ];
+
+    for (let i = 0; i < allCueEvents.length; i++) {
+      fakeCtx.currentTime = i * 2.0; // advance well past all cooldowns and durations
+      const oscBefore = fakeCtx.oscillators.length;
+      const noiseBefore = fakeCtx.bufferSources.length;
+
+      engine.processEvents([allCueEvents[i]], PLAYER_ID);
+
+      const createdCount =
+        (fakeCtx.oscillators.length - oscBefore) +
+        (fakeCtx.bufferSources.length - noiseBefore);
+      expect(createdCount).toBeGreaterThan(0);
+    }
+
+    engine.dispose();
+    expect(fakeCtx.closeCalls).toBe(1);
+    expect(fakeCtx.state).toBe('closed');
+  });
+
+  it('does not queue bursts when AudioContext is suspended or muted', () => {
+    const fakeCtx = new FakeAudioContext();
+    fakeCtx.autoRunOnResume = false; // remains suspended
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+
+    engine.unlock();
+    expect(fakeCtx.state).toBe('suspended');
+    engine.processEvents([makeSkillEvent('R')], PLAYER_ID);
+    expect(fakeCtx.oscillators).toHaveLength(0);
+
+    // Transition to running, then mute: muted engine ramps cleanly to 0 and skips synthesis.
+    fakeCtx.state = 'running';
+    fakeCtx.currentTime = 1.0;
+    engine.setMuted(true);
+    expect(fakeCtx.gains[1].gain.getValueAt(1.02)).toBe(0);
+    engine.processEvents([makeSkillEvent('R')], PLAYER_ID);
+    expect(fakeCtx.oscillators).toHaveLength(0);
+
+    // Unmute restores master volume to 0.25 over the anti-click ramp and allows synthesis.
+    fakeCtx.currentTime = 1.05;
+    engine.setMuted(false);
+    expect(fakeCtx.gains[1].gain.getValueAt(1.07)).toBe(0.25);
+    engine.processEvents([makeSkillEvent('Q')], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(0);
+
+    engine.dispose();
+  });
+
+  it('enforces per-cue cooldowns and voice polyphony caps across rapid 60Hz frames', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // First frame at t=0 triggers immediately (no false lockout at currentTime === 0).
+    fakeCtx.currentTime = 0;
+    engine.processEvents([makeDamageEvent()], PLAYER_ID);
+    const afterFirst = fakeCtx.oscillators.length;
+    expect(afterFirst).toBeGreaterThan(0);
+
+    // Next 5 frames within unit_hit cooldown (0.11s) should be throttled.
+    for (let f = 1; f <= 5; f++) {
+      fakeCtx.currentTime = f * (1 / 60);
+      engine.processEvents([makeDamageEvent({ tick: f })], PLAYER_ID);
+    }
+    expect(fakeCtx.oscillators.length).toBe(afterFirst);
+
+    // Once cooldown elapses, another hit is allowed.
+    fakeCtx.currentTime = 0.12;
+    engine.processEvents([makeDamageEvent({ tick: 20 })], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(afterFirst);
+
+    // After dispose, further calls are safe no-ops.
+    const countBeforeDispose = fakeCtx.oscillators.length;
+    engine.dispose();
+    fakeCtx.currentTime = 5.0;
+    engine.processEvents([makeSkillEvent('R')], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBe(countBeforeDispose);
+  });
+
+  it('caps polyphony under 300-unit sustained combat and honors mute-before-unlock', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+
+    // Mute before unlock must initialize masterGain at 0 when unlock runs.
+    engine.setMuted(true);
+    engine.unlock();
+    expect(fakeCtx.gains[1].gain.value).toBe(0);
+    engine.setMuted(false);
+    expect(fakeCtx.gains[1].gain.getValueAt(0.02)).toBe(0.25);
+
+    // Simulate 10 consecutive 60Hz frames of 300-unit combat spam.
+    const megaWave: SimEvent[] = [];
+    for (let i = 0; i < 300; i++) {
+      megaWave.push(
+        makeDamageEvent({
+          tick: i,
+          sourceId: i % 30 === 0 ? PLAYER_ID : 1000 + i,
+          targetId: 2000 + i,
+          amount: 25 + (i % 60),
+        }),
+      );
+    }
+
+    for (let frame = 0; frame < 10; frame++) {
+      fakeCtx.currentTime = frame * (1 / 60);
+      engine.processEvents(megaWave, PLAYER_ID);
+    }
+
+    // Over 10 frames (~0.16s) with 3000 raw damage events, node creation stays strictly small.
+    expect(fakeCtx.oscillators.length).toBeLessThan(15);
+    expect(fakeCtx.bufferSources.length).toBeLessThan(10);
+
+    // Degraded environments (throwing constructor, NaN damage, blocked-only hit) never throw.
+    const brokenEngine = new SoundEngine({
+      createAudioContext: () => {
+        throw new Error('Audio hardware unavailable');
+      },
+    });
+    expect(() => brokenEngine.unlock()).not.toThrow();
+    expect(() =>
+      brokenEngine.processEvents(
+        [
+          makeDamageEvent({ amount: Number.NaN, blocked: Number.POSITIVE_INFINITY }),
+          makeDamageEvent({ amount: 0, blocked: 40, sourceId: PLAYER_ID }),
+        ],
+        PLAYER_ID,
+      ),
+    ).not.toThrow();
+    expect(() => brokenEngine.dispose()).not.toThrow();
+
+    // Verify voice cleanup callbacks disconnect safely.
+    for (const osc of fakeCtx.oscillators) {
+      expect(() => osc.onended?.()).not.toThrow();
+      expect(osc.disconnected).toBe(true);
+    }
+
+    engine.dispose();
+  });
+
+  it('enforces soft cap (10), hard cap (14), and critical game_over breakthrough', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // Saturate soft voice cap (10 active overlapping long cues, min end = 0.85).
+    const fillerFrames: Array<{ t: number; events: SimEvent[] }> = [
+      {
+        t: 0.0,
+        events: [
+          { type: 'phase_change', tick: 1, phase: 'wave', wave: 1 },
+          { type: 'tower_destroyed', tick: 1, towerId: 1, lane: 'left', tier: 'outer', pos: { x: 0, y: 0 } },
+          { type: 'level_up', tick: 1, heroId: PLAYER_ID, newLevel: 2 },
+          makeSkillEvent('R', PLAYER_ID, 1),
+        ],
+      },
+      {
+        t: 0.2,
+        events: [makeSkillEvent('R', PLAYER_ID, 12)],
+      },
+      {
+        t: 0.36,
+        events: [
+          { type: 'tower_destroyed', tick: 21, towerId: 2, lane: 'mid', tier: 'outer', pos: { x: 0, y: 0 } },
+          makeSkillEvent('R', PLAYER_ID, 21),
+        ],
+      },
+      {
+        t: 0.55,
+        events: [
+          { type: 'phase_change', tick: 33, phase: 'wave', wave: 2 },
+          { type: 'level_up', tick: 33, heroId: PLAYER_ID, newLevel: 3 },
+          makeSkillEvent('R', PLAYER_ID, 33),
+        ],
+      },
+    ];
+
+    for (const frame of fillerFrames) {
+      fakeCtx.currentTime = frame.t;
+      engine.processEvents(frame.events, PLAYER_ID);
+    }
+
+    // At t = 0.60, 10 voices are active -> low-priority unit_hit must be skipped at soft cap.
+    fakeCtx.currentTime = 0.6;
+    const oscBeforeLow = fakeCtx.oscillators.length;
+    engine.processEvents([makeDamageEvent({ tick: 40 })], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeLow);
+
+    // High-priority tower_destroyed (90) and skill_r (75) break through soft cap (10 -> 12 active).
+    fakeCtx.currentTime = 0.71;
+    engine.processEvents(
+      [
+        { type: 'tower_destroyed', tick: 42, towerId: 3, lane: 'right', tier: 'outer', pos: { x: 0, y: 0 } },
+        makeSkillEvent('R', PLAYER_ID, 42),
+      ],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscBeforeLow);
+
+    // Push active voices up to HARD_VOICE_CAP = 14 (all 14 still active at t = 1.04, min end = 1.05).
+    fakeCtx.currentTime = 0.8;
+    engine.processEvents([{ type: 'game_over', tick: 48, result: 'defeat', wave: 10 }], PLAYER_ID);
+    fakeCtx.currentTime = 0.87;
+    engine.processEvents([makeSkillEvent('R', PLAYER_ID, 52)], PLAYER_ID);
+    fakeCtx.currentTime = 0.97;
+    engine.processEvents([{ type: 'level_up', tick: 58, heroId: PLAYER_ID, newLevel: 4 }], PLAYER_ID);
+    fakeCtx.currentTime = 1.03;
+    engine.processEvents(
+      [{ type: 'tower_destroyed', tick: 62, towerId: 4, lane: 'mid', tier: 'wall', pos: { x: 0, y: 0 } }],
+      PLAYER_ID,
+    );
+
+    // At t = 1.04, all 14 slots are occupied -> even skill_r (prio 75, off cooldown) is blocked.
+    fakeCtx.currentTime = 1.04;
+    const oscAtHardCap = fakeCtx.oscillators.length;
+    engine.processEvents([makeSkillEvent('R', PLAYER_ID, 63)], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBe(oscAtHardCap);
+
+    // Critical victory chord (prio 100) still breaks through so match-end audio is never dropped.
+    engine.processEvents(
+      [{ type: 'game_over', tick: 64, result: 'victory', wave: 20 }],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAtHardCap);
+
+    engine.dispose();
+  });
+
+  it('suppresses beacon kill pop alongside defeat and ignores malformed runtime skill slots', () => {
+    const defeatCues = planAudioCues(
+      [
+        {
+          type: 'kill',
+          tick: 900,
+          killerId: 999,
+          victimId: 1,
+          victimKind: 'beacon',
+          isLastHitByPlayer: false,
+          goldAwarded: 0,
+          xpAwarded: 0,
+          pos: { x: 640, y: 650 },
+        },
+        { type: 'phase_change', tick: 900, phase: 'defeat', wave: 8 },
+        { type: 'game_over', tick: 900, result: 'defeat', wave: 8 },
+      ],
+      PLAYER_ID,
+    );
+    expect(defeatCues.map((c) => c.kind)).toEqual(['defeat']);
+
+    const badSlotEvent: SimEvent = {
+      type: 'skill_cast',
+      tick: 12,
+      heroId: PLAYER_ID,
+      slot: 'INVALID' as unknown as SkillSlot,
+      pos: { x: 0, y: 0 },
+    };
+    expect(planAudioCues([badSlotEvent], PLAYER_ID)).toEqual([]);
+  });
+
+  it('handles repeated mute sync calls, rapid mid-ramp toggles, and suspend-unmute-resume cleanly', () => {
+    for (const withCancelAndHold of [false, true]) {
+      const fakeCtx = new FakeAudioContext();
+      fakeCtx.withCancelAndHold = withCancelAndHold;
+      const engine = new SoundEngine({
+        createAudioContext: () => fakeCtx as unknown as AudioContext,
+      });
+      engine.unlock();
+
+      // 1) Repeated setMuted(true) calls every 16ms frame must not restart/prevent fade-out.
+      for (let f = 0; f < 8; f++) {
+        fakeCtx.currentTime = 1.0 + f * 0.016;
+        engine.setMuted(true);
+      }
+      expect(fakeCtx.gains[1].gain.getValueAt(1.03)).toBe(0);
+
+      // 2) Unmute back to 0.25, then rapid mute -> 5ms -> unmute preserves continuous mid-ramp gain.
+      fakeCtx.currentTime = 2.0;
+      engine.setMuted(false);
+      expect(fakeCtx.gains[1].gain.getValueAt(2.02)).toBe(0.25);
+
+      fakeCtx.currentTime = 3.0;
+      engine.setMuted(true);
+      fakeCtx.currentTime = 3.005;
+      const midRampGain = fakeCtx.gains[1].gain.getValueAt(3.005); // 0.1875
+      expect(Math.abs(midRampGain - 0.1875)).toBeLessThan(1e-6);
+      engine.setMuted(false);
+      const gainRightAfterToggle = fakeCtx.gains[1].gain.getValueAt(3.005);
+      expect(Math.abs(gainRightAfterToggle - midRampGain)).toBeLessThan(1e-6);
+      expect(fakeCtx.gains[1].gain.getValueAt(3.025)).toBe(0.25);
+
+      // 3) Mute while running -> suspend mid-ramp -> unmute while suspended -> resume:
+      // stale fade-to-0 must be cancelled so gain remains 0.25 after resume.
+      fakeCtx.currentTime = 4.0;
+      engine.setMuted(true);
+      fakeCtx.currentTime = 4.005;
+      fakeCtx.state = 'suspended';
+      engine.setMuted(false);
+      fakeCtx.state = 'running';
+      expect(fakeCtx.gains[1].gain.getValueAt(4.05)).toBe(0.25);
+
+      engine.dispose();
+    }
+  });
+
+  it('does not starve eligible cues when top 5 higher-priority cues are on cooldown', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    const fiveHighCues: SimEvent[] = [
+      makeSkillEvent('R', PLAYER_ID, 1),
+      {
+        type: 'kill',
+        tick: 1,
+        killerId: PLAYER_ID,
+        victimId: 700,
+        victimKind: 'minion',
+        isLastHitByPlayer: true,
+        goldAwarded: 20,
+        xpAwarded: 20,
+        pos: { x: 0, y: 0 },
+      },
+      makeSkillEvent('Q', PLAYER_ID, 1),
+      makeSkillEvent('W', PLAYER_ID, 1),
+      makeSkillEvent('E', PLAYER_ID, 1),
+    ];
+
+    fakeCtx.currentTime = 0.0;
+    engine.processEvents(fiveHighCues, PLAYER_ID);
+    const oscAfterFrame1 = fakeCtx.oscillators.length;
+    expect(oscAfterFrame1).toBeGreaterThan(0);
+
+    // 16ms later: same 5 high-priority cues are all on cooldown, but player_hit is fresh.
+    fakeCtx.currentTime = 0.016;
+    engine.processEvents(
+      [...fiveHighCues, makeDamageEvent({ tick: 2, sourceId: PLAYER_ID })],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAfterFrame1);
+
+    engine.dispose();
+  });
+
+  it('respects Nyquist frequency limits on low sampleRate hardware and decorrelates noise bursts', () => {
+    const lowRateCtx = new FakeAudioContext(8000);
+    const engine = new SoundEngine({
+      createAudioContext: () => lowRateCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    const events: SimEvent[] = [
+      makeSkillEvent('Q'),
+      makeSkillEvent('E'),
+      makeSkillEvent('R'),
+      makeDamageEvent({ sourceId: PLAYER_ID }),
+      {
+        type: 'kill',
+        tick: 10,
+        killerId: PLAYER_ID,
+        victimId: 500,
+        victimKind: 'minion',
+        isLastHitByPlayer: true,
+        goldAwarded: 25,
+        xpAwarded: 30,
+        pos: { x: 0, y: 0 },
+      },
+      {
+        type: 'tower_destroyed',
+        tick: 11,
+        towerId: 80,
+        lane: 'mid',
+        tier: 'outer',
+        pos: { x: 0, y: 0 },
+      },
+    ];
+
+    for (let i = 0; i < events.length; i++) {
+      lowRateCtx.currentTime = i * 1.5;
+      const oscBefore = lowRateCtx.oscillators.length;
+      engine.processEvents([events[i]], PLAYER_ID);
+      expect(lowRateCtx.oscillators.length).toBeGreaterThan(oscBefore);
+    }
+
+    // All scheduled buffer sources must have started cleanly with distinct offsets (no comb-filtering).
+    expect(lowRateCtx.bufferSources.length).toBeGreaterThanOrEqual(4);
+    for (const src of lowRateCtx.bufferSources) {
+      expect(src.startedAt).not.toBe(null);
+      expect(src.stoppedAt).not.toBe(null);
+    }
+    const offsets = new Set(lowRateCtx.bufferSources.map((s) => s.startOffset));
+    expect(offsets.size).toBe(lowRateCtx.bufferSources.length);
+
+    engine.dispose();
+  });
+
+  it('recovers from interrupted state, throwing compressor, NaN options/time, rejected promises, and webkitAudioContext', () => {
+    // 1) iOS 'interrupted' state resumed by unlock(); NaN masterVolume falls back to 0.25;
+    //    throwing compressor falls back to direct masterInput -> masterGain.
+    const resilientCtx = new FakeAudioContext();
+    resilientCtx.throwOnCompressor = true;
+    const engine = new SoundEngine({
+      masterVolume: Number.NaN,
+      createAudioContext: () => resilientCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    expect(resilientCtx.compressors).toHaveLength(0);
+    expect(resilientCtx.gains[1].gain.value).toBe(0.25);
+
+    resilientCtx.state = 'interrupted';
+    const resumesBefore = resilientCtx.resumeCalls;
+    engine.unlock();
+    expect(resilientCtx.resumeCalls).toBe(resumesBefore + 1);
+    expect(resilientCtx.state).toBe('running');
+
+    // NaN or negative currentTime must be safely ignored (no cooldown bypass).
+    resilientCtx.currentTime = Number.NaN;
+    engine.processEvents([makeSkillEvent('Q')], PLAYER_ID);
+    resilientCtx.currentTime = -1;
+    engine.processEvents([makeSkillEvent('Q')], PLAYER_ID);
+    expect(resilientCtx.oscillators).toHaveLength(0);
+
+    // Valid currentTime plays cleanly even without compressor.
+    resilientCtx.currentTime = 0.5;
+    engine.processEvents([makeSkillEvent('Q')], PLAYER_ID);
+    expect(resilientCtx.oscillators.length).toBeGreaterThan(0);
+
+    // Rejected resume/close promises never cause unhandled rejections.
+    resilientCtx.rejectResume = true;
+    resilientCtx.rejectClose = true;
+    resilientCtx.state = 'suspended';
+    expect(() => engine.unlock()).not.toThrow();
+    expect(() => engine.dispose()).not.toThrow();
+
+    // 2) window.webkitAudioContext fallback when standard AudioContext is absent.
+    const webkitCtx = new FakeAudioContext();
+    const globalRef = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in globalRef;
+    const prevWindow = globalRef.window;
+    try {
+      globalRef.window = {
+        webkitAudioContext: function WebkitAudioCtx() {
+          return webkitCtx;
+        },
+      };
+      const webkitEngine = new SoundEngine();
+      webkitEngine.unlock();
+      expect(webkitCtx.state).toBe('running');
+      webkitEngine.processEvents([makeSkillEvent('W')], PLAYER_ID);
+      expect(webkitCtx.oscillators.length).toBeGreaterThan(0);
+      webkitEngine.dispose();
+    } finally {
+      if (hadWindow) {
+        globalRef.window = prevWindow;
+      } else {
+        delete globalRef.window;
+      }
+    }
+  });
+});

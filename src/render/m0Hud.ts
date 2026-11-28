@@ -1,0 +1,1502 @@
+import {
+  SIM_TICK_RATE,
+  type EntityId,
+  type GamePhase,
+  type HeroSilhouette,
+  type LaneId,
+  type SimEvent,
+  type SimWorldView,
+  type SkillSlot,
+  type UnitState,
+  type Vec2,
+} from '../sim/contracts.ts';
+
+export interface SkillCardSpec {
+  slot: SkillSlot;
+  name: string;
+  manaCost: number;
+  fallbackCooldownSec: number;
+}
+
+export interface M0HudCallbacks {
+  onCastSkill: (slot: SkillSlot) => void;
+  onStartWaveEarly: () => void;
+  onRepairTower: (towerId: EntityId) => void;
+  onToggleMute: () => void;
+  onRestart: () => void;
+  onSkillHover?: (slot: SkillSlot | null) => void;
+}
+
+export interface M0HudOptions {
+  container?: HTMLElement | null;
+  skills?: readonly SkillCardSpec[];
+  repairCost?: number;
+}
+
+const DEFAULT_REPAIR_COST = 60;
+const MINIMAP_CSS_W = 132;
+const MINIMAP_CSS_H = 196;
+
+const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
+  { slot: 'Q', name: '星弧斩', manaCost: 35, fallbackCooldownSec: 4.5 },
+  { slot: 'W', name: '烽火护壁', manaCost: 40, fallbackCooldownSec: 8 },
+  { slot: 'E', name: '踏星步', manaCost: 35, fallbackCooldownSec: 7 },
+  { slot: 'R', name: '炽垣星落', manaCost: 80, fallbackCooldownSec: 18 },
+];
+
+const SKILL_SLOTS: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
+
+const STYLE_ELEMENT_ID = 'bl-m0-hud-styles';
+let activeHudCount = 0;
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function toHexColor(colorNum: number, fallback = '#f2b84b'): string {
+  if (!Number.isFinite(colorNum) || colorNum < 0) {
+    return fallback;
+  }
+  const hex = Math.floor(colorNum & 0xffffff)
+    .toString(16)
+    .padStart(6, '0');
+  return `#${hex}`;
+}
+
+function createHeroSilhouetteSvg(silhouette: HeroSilhouette, accentHex: string): string {
+  let shape = '';
+  switch (silhouette) {
+    case 'shield':
+      shape = `<polygon points="24,4 40,12 37,33 24,44 11,33 8,12" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2"/>`;
+      break;
+    case 'wing':
+      shape = `<polygon points="24,4 44,24 38,40 24,30 10,40 4,24" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2"/>`;
+      break;
+    case 'star':
+      shape = `<polygon points="24,3 30,18 45,24 30,30 24,45 18,30 3,24 18,18" fill="${accentHex}" stroke="#fff3d1" stroke-width="2"/>`;
+      break;
+    case 'bow':
+      shape = `<path d="M13,8 Q38,24 13,40" fill="none" stroke="${accentHex}" stroke-width="4" stroke-linecap="round"/><line x1="12" y1="24" x2="41" y2="24" stroke="#fff3d1" stroke-width="2.4"/><polygon points="43,24 34,19 36,24 34,29" fill="#fff3d1"/>`;
+      break;
+    case 'lantern':
+      shape = `<polygon points="24,4 39,13 39,35 24,44 9,35 9,13" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2"/>`;
+      break;
+    case 'blade':
+    default:
+      shape = `<polygon points="24,3 39,22 24,45 9,22" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2"/>`;
+      break;
+  }
+  return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">
+    <circle cx="24" cy="24" r="22" fill="rgba(16,24,52,0.9)" stroke="rgba(242,184,75,0.55)" stroke-width="1.4"/>
+    ${shape}
+    <polygon points="24,15 28,24 24,33 20,24" fill="#fff5d9"/>
+  </svg>`;
+}
+
+const HUD_CSS = `
+.bl-hud-root {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  overflow: hidden;
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: #f5e8cc;
+  user-select: none;
+}
+.bl-hud-panel {
+  pointer-events: auto;
+  background: rgba(11, 16, 36, 0.84);
+  border: 1px solid rgba(242, 184, 75, 0.45);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(4, 7, 18, 0.62), inset 0 1px 0 rgba(255, 240, 200, 0.1);
+  backdrop-filter: blur(8px);
+}
+
+/* Top-left minimap */
+.bl-hud-minimap-wrap {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  padding: 7px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bl-hud-minimap-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #d8be84;
+}
+.bl-hud-minimap-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f2b84b;
+  box-shadow: 0 0 8px rgba(242, 184, 75, 0.85);
+}
+.bl-hud-minimap-canvas {
+  display: block;
+  width: ${MINIMAP_CSS_W}px;
+  height: ${MINIMAP_CSS_H}px;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 184, 75, 0.3);
+  background: #090e20;
+}
+
+/* Top-right status & action bar */
+.bl-hud-topright {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  min-width: 274px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bl-hud-wave-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.bl-hud-wave-label {
+  font-size: 15px;
+  font-weight: 700;
+  color: #f8e9c4;
+  letter-spacing: 0.04em;
+}
+.bl-hud-phase-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.55);
+  background: rgba(242, 184, 75, 0.14);
+  color: #ffd87d;
+}
+.bl-hud-phase-pill.is-wave {
+  border-color: rgba(182, 114, 255, 0.65);
+  background: rgba(124, 52, 206, 0.28);
+  color: #e4c2ff;
+}
+.bl-hud-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(20, 29, 60, 0.65);
+  border: 1px solid rgba(130, 154, 214, 0.18);
+}
+.bl-hud-stat-gold {
+  font-weight: 700;
+  color: #ffd56b;
+}
+.bl-hud-stat-kda {
+  color: #c2d4f8;
+}
+.bl-hud-beacon-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bl-hud-beacon-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #e4cfa0;
+}
+.bl-hud-bar-track {
+  position: relative;
+  width: 100%;
+  height: 9px;
+  border-radius: 5px;
+  background: rgba(7, 11, 26, 0.92);
+  border: 1px solid rgba(242, 184, 75, 0.28);
+  overflow: hidden;
+}
+.bl-hud-bar-fill {
+  height: 100%;
+  transition: width 80ms linear;
+}
+.bl-hud-beacon-fill {
+  background: linear-gradient(90deg, #cf8f2a 0%, #f5c356 65%, #fff0b8 100%);
+}
+.bl-hud-beacon-fill.is-low {
+  background: linear-gradient(90deg, #b8681f 0%, #ff9f43 100%);
+}
+.bl-hud-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bl-hud-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 184, 75, 0.5);
+  background: linear-gradient(180deg, rgba(35, 48, 86, 0.92), rgba(18, 26, 52, 0.94));
+  color: #f6e4bc;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 9px;
+  transition: transform 90ms ease, border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+}
+.bl-hud-btn:hover:not(:disabled) {
+  border-color: #ffd778;
+  background: linear-gradient(180deg, rgba(58, 72, 118, 0.95), rgba(28, 38, 74, 0.96));
+  transform: translateY(-1px);
+}
+.bl-hud-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+.bl-hud-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.44;
+  border-color: rgba(145, 160, 198, 0.28);
+}
+.bl-hud-btn.is-primary {
+  border-color: rgba(242, 184, 75, 0.82);
+  background: linear-gradient(180deg, rgba(168, 118, 36, 0.45), rgba(102, 70, 22, 0.55));
+  color: #fff2cc;
+}
+.bl-hud-btn.is-hidden {
+  display: none;
+}
+
+/* Bottom-center hero status plate */
+.bl-hud-hero {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: 344px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.bl-hud-hero-badge {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bl-hud-hero-lv {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 10px;
+  background: #141c38;
+  border: 1px solid #f2b84b;
+  color: #ffe399;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bl-hud-hero-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bl-hud-hero-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-hud-hero-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff0cc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bl-hud-hero-respawn {
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffd37a;
+}
+.bl-hud-xp-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(8, 12, 28, 0.9);
+  overflow: hidden;
+}
+.bl-hud-xp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b88732, #ffe08a);
+  transition: width 120ms ease;
+}
+.bl-hud-meter {
+  position: relative;
+  width: 100%;
+  height: 16px;
+  border-radius: 5px;
+  background: rgba(7, 11, 26, 0.92);
+  border: 1px solid rgba(242, 184, 75, 0.25);
+  overflow: hidden;
+}
+.bl-hud-meter-hp {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #1f9d78 0%, #3de09a 100%);
+  transition: width 70ms linear;
+}
+.bl-hud-meter-shield {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #f3cd6d 0%, #fff4cc 100%);
+  transition: left 70ms linear, width 70ms linear;
+}
+.bl-hud-meter-mana {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #2768c7 0%, #58b4ff 100%);
+  transition: width 70ms linear;
+}
+.bl-hud-meter-text {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f9f6ee;
+  text-shadow: 0 1px 2px rgba(4, 7, 18, 0.95);
+}
+
+/* Bottom-right skill cards + key hint */
+.bl-hud-skills-wrap {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.bl-hud-skills-row {
+  display: flex;
+  gap: 8px;
+}
+.bl-hud-skill-card {
+  position: relative;
+  pointer-events: auto;
+  cursor: pointer;
+  width: 78px;
+  height: 82px;
+  padding: 7px 6px 6px;
+  border-radius: 8px;
+  background: rgba(11, 16, 36, 0.88);
+  border: 1px solid rgba(242, 184, 75, 0.45);
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.58);
+  color: #f6e7c4;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  overflow: hidden;
+  transition: transform 90ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.bl-hud-skill-card.is-ready {
+  border-color: rgba(242, 184, 75, 0.82);
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 12px rgba(242, 184, 75, 0.22);
+}
+.bl-hud-skill-card.is-ready:hover {
+  transform: translateY(-2px);
+  border-color: #ffe399;
+}
+.bl-hud-skill-card.is-oom {
+  border-color: rgba(88, 166, 255, 0.45);
+}
+.bl-hud-skill-card.is-oom .bl-hud-skill-mana {
+  color: #82c6ff;
+}
+.bl-hud-skill-card.is-cd {
+  border-color: rgba(120, 138, 184, 0.35);
+}
+.bl-hud-skill-card.is-ult {
+  border-color: rgba(242, 184, 75, 0.92);
+}
+.bl-hud-skill-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 2;
+}
+.bl-hud-skill-key {
+  font-size: 12px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(242, 184, 75, 0.2);
+  border: 1px solid rgba(242, 184, 75, 0.52);
+  color: #ffe299;
+}
+.bl-hud-skill-mana {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7cc0ff;
+}
+.bl-hud-skill-name {
+  z-index: 2;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  color: #f9edd0;
+  line-height: 1.2;
+}
+.bl-hud-skill-cd-mask {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: rgba(6, 10, 24, 0.78);
+  border-top: 1px solid rgba(242, 184, 75, 0.5);
+  z-index: 3;
+  pointer-events: none;
+}
+.bl-hud-skill-cd-text {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 800;
+  color: #fff3d1;
+  text-shadow: 0 2px 6px rgba(4, 7, 18, 0.95);
+  pointer-events: none;
+}
+.bl-hud-skill-card.is-cd .bl-hud-skill-cd-text {
+  display: flex;
+}
+.bl-hud-keyhint {
+  pointer-events: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(11, 16, 36, 0.74);
+  border: 1px solid rgba(242, 184, 75, 0.26);
+  font-size: 11px;
+  color: #b7c8eb;
+  letter-spacing: 0.03em;
+}
+
+/* Center phase announcement banner */
+.bl-hud-banner {
+  position: absolute;
+  top: 16%;
+  left: 50%;
+  transform: translate(-50%, -10px);
+  pointer-events: none;
+  padding: 10px 28px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(11, 16, 36, 0.2), rgba(14, 22, 50, 0.92) 20%, rgba(14, 22, 50, 0.92) 80%, rgba(11, 16, 36, 0.2));
+  border: 1px solid rgba(242, 184, 75, 0.55);
+  box-shadow: 0 10px 30px rgba(4, 7, 18, 0.65);
+  text-align: center;
+  opacity: 0;
+  transition: opacity 260ms ease, transform 260ms ease;
+}
+.bl-hud-banner.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.bl-hud-banner-title {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #ffe399;
+  text-shadow: 0 2px 10px rgba(242, 184, 75, 0.32);
+}
+.bl-hud-banner-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #c2d4f8;
+  letter-spacing: 0.06em;
+}
+
+/* Victory / Defeat modal */
+.bl-hud-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 24, 0.68);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+  z-index: 30;
+}
+.bl-hud-modal-backdrop.is-open {
+  display: flex;
+}
+.bl-hud-modal {
+  width: 390px;
+  max-width: calc(100vw - 32px);
+  padding: 24px 26px 22px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.bl-hud-modal-title {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #ffe08a;
+}
+.bl-hud-modal-title.is-defeat {
+  color: #d6a4ff;
+}
+.bl-hud-modal-sub {
+  font-size: 13px;
+  color: #b7c8eb;
+}
+.bl-hud-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  text-align: left;
+}
+.bl-hud-modal-cell {
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: rgba(19, 28, 58, 0.78);
+  border: 1px solid rgba(242, 184, 75, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bl-hud-modal-cell-label {
+  font-size: 11px;
+  color: #9cb2df;
+}
+.bl-hud-modal-cell-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: #fff0c7;
+}
+.bl-hud-modal-seed {
+  font-size: 11px;
+  color: #8aa0cf;
+}
+.bl-hud-modal-restart {
+  padding: 10px 22px;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+`;
+
+interface SkillCardRefs {
+  spec: SkillCardSpec;
+  button: HTMLButtonElement;
+  cdMask: HTMLDivElement;
+  cdText: HTMLDivElement;
+}
+
+/**
+ * Clean DOM HUD overlay for M0 ("烽火与星图" original visual style).
+ * Mounted inside #app with pointer-events passthrough on empty space.
+ */
+export class M0Hud {
+  private readonly callbacks: M0HudCallbacks;
+  private readonly repairCost: number;
+  private readonly root: HTMLDivElement;
+  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly minimapCtx: CanvasRenderingContext2D | null;
+  private readonly minimapDpr: number;
+
+  private readonly waveLabelEl: HTMLSpanElement;
+  private readonly phasePillEl: HTMLSpanElement;
+  private readonly goldEl: HTMLSpanElement;
+  private readonly kdaEl: HTMLSpanElement;
+  private readonly beaconHpTextEl: HTMLSpanElement;
+  private readonly beaconHpFillEl: HTMLDivElement;
+  private readonly startWaveBtn: HTMLButtonElement;
+  private readonly repairBtn: HTMLButtonElement;
+  private readonly muteBtn: HTMLButtonElement;
+
+  private readonly heroSvgHost: HTMLDivElement;
+  private readonly heroLvEl: HTMLDivElement;
+  private readonly heroNameEl: HTMLSpanElement;
+  private readonly heroRespawnEl: HTMLSpanElement;
+  private readonly heroXpFillEl: HTMLDivElement;
+  private readonly heroHpFillEl: HTMLDivElement;
+  private readonly heroShieldFillEl: HTMLDivElement;
+  private readonly heroHpTextEl: HTMLDivElement;
+  private readonly heroManaFillEl: HTMLDivElement;
+  private readonly heroManaTextEl: HTMLDivElement;
+
+  private readonly skillCards: Record<SkillSlot, SkillCardRefs>;
+
+  private readonly bannerEl: HTMLDivElement;
+  private readonly bannerTitleEl: HTMLDivElement;
+  private readonly bannerSubEl: HTMLDivElement;
+
+  private readonly modalBackdropEl: HTMLDivElement;
+  private readonly modalTitleEl: HTMLDivElement;
+  private readonly modalSubEl: HTMLDivElement;
+  private readonly modalWaveEl: HTMLDivElement;
+  private readonly modalKillsEl: HTMLDivElement;
+  private readonly modalLastHitsEl: HTMLDivElement;
+  private readonly modalGoldEl: HTMLDivElement;
+  private readonly modalSeedEl: HTMLDivElement;
+
+  private readonly cleanupListeners: Array<() => void> = [];
+  private readonly prevCooldownTicks: Record<SkillSlot, number> = { Q: 0, W: 0, E: 0, R: 0 };
+  private readonly observedMaxCdTicks: Record<SkillSlot, number>;
+
+  private currentRepairTowerId: EntityId | null = null;
+  private lastHeroBadgeKey = '';
+  private lastAnnouncedPhaseKey = '';
+  private bannerHideTimer: number | null = null;
+  private minimapFrameSkip = 0;
+  private destroyed = false;
+
+  constructor(callbacks: M0HudCallbacks, options: M0HudOptions = {}) {
+    this.callbacks = callbacks;
+    this.repairCost = options.repairCost ?? DEFAULT_REPAIR_COST;
+
+    const skillsBySlot = new Map<SkillSlot, SkillCardSpec>();
+    for (let i = 0; i < DEFAULT_SKILLS.length; i++) {
+      skillsBySlot.set(DEFAULT_SKILLS[i].slot, DEFAULT_SKILLS[i]);
+    }
+    if (options.skills) {
+      for (let i = 0; i < options.skills.length; i++) {
+        skillsBySlot.set(options.skills[i].slot, options.skills[i]);
+      }
+    }
+    const skills: SkillCardSpec[] = SKILL_SLOTS.map(
+      (slot) => skillsBySlot.get(slot) ?? DEFAULT_SKILLS[0],
+    );
+    this.observedMaxCdTicks = {
+      Q: Math.round(skills[0].fallbackCooldownSec * SIM_TICK_RATE),
+      W: Math.round(skills[1].fallbackCooldownSec * SIM_TICK_RATE),
+      E: Math.round(skills[2].fallbackCooldownSec * SIM_TICK_RATE),
+      R: Math.round(skills[3].fallbackCooldownSec * SIM_TICK_RATE),
+    };
+
+    this.ensureStylesInjected();
+
+    const host = options.container ?? document.getElementById('app') ?? document.body;
+    if (host !== document.body && typeof window !== 'undefined') {
+      const computedPos = window.getComputedStyle(host).position;
+      if (computedPos === 'static') {
+        host.style.position = 'relative';
+      }
+    }
+
+    this.root = document.createElement('div');
+    this.root.className = 'bl-hud-root';
+
+    // --- Top-left minimap ---
+    const minimapWrap = document.createElement('div');
+    minimapWrap.className = 'bl-hud-panel bl-hud-minimap-wrap';
+    this.swallowPointerDown(minimapWrap);
+
+    const minimapTitle = document.createElement('div');
+    minimapTitle.className = 'bl-hud-minimap-title';
+    minimapTitle.innerHTML = '<span>星图总览</span><span class="bl-hud-minimap-dot"></span>';
+
+    this.minimapCanvas = document.createElement('canvas');
+    this.minimapCanvas.className = 'bl-hud-minimap-canvas';
+    this.minimapDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.minimapCanvas.width = Math.round(MINIMAP_CSS_W * this.minimapDpr);
+    this.minimapCanvas.height = Math.round(MINIMAP_CSS_H * this.minimapDpr);
+    this.minimapCtx = this.minimapCanvas.getContext('2d');
+
+    minimapWrap.append(minimapTitle, this.minimapCanvas);
+
+    // --- Top-right status & quick actions ---
+    const topRight = document.createElement('div');
+    topRight.className = 'bl-hud-panel bl-hud-topright';
+    this.swallowPointerDown(topRight);
+
+    const waveRow = document.createElement('div');
+    waveRow.className = 'bl-hud-wave-row';
+    this.waveLabelEl = document.createElement('span');
+    this.waveLabelEl.className = 'bl-hud-wave-label';
+    this.waveLabelEl.textContent = '第 1 / 5 波';
+    this.phasePillEl = document.createElement('span');
+    this.phasePillEl.className = 'bl-hud-phase-pill';
+    this.phasePillEl.textContent = '备战';
+    waveRow.append(this.waveLabelEl, this.phasePillEl);
+
+    const statsRow = document.createElement('div');
+    statsRow.className = 'bl-hud-stats-row';
+    this.goldEl = document.createElement('span');
+    this.goldEl.className = 'bl-hud-stat-gold';
+    this.goldEl.textContent = '金币 0';
+    this.kdaEl = document.createElement('span');
+    this.kdaEl.className = 'bl-hud-stat-kda';
+    this.kdaEl.textContent = '击杀 0 / 补刀 0';
+    statsRow.append(this.goldEl, this.kdaEl);
+
+    const beaconBlock = document.createElement('div');
+    beaconBlock.className = 'bl-hud-beacon-block';
+    const beaconHead = document.createElement('div');
+    beaconHead.className = 'bl-hud-beacon-head';
+    const beaconTitle = document.createElement('span');
+    beaconTitle.textContent = '烽火台';
+    this.beaconHpTextEl = document.createElement('span');
+    this.beaconHpTextEl.textContent = '2500 / 2500';
+    beaconHead.append(beaconTitle, this.beaconHpTextEl);
+
+    const beaconTrack = document.createElement('div');
+    beaconTrack.className = 'bl-hud-bar-track';
+    this.beaconHpFillEl = document.createElement('div');
+    this.beaconHpFillEl.className = 'bl-hud-bar-fill bl-hud-beacon-fill';
+    this.beaconHpFillEl.style.width = '100%';
+    beaconTrack.append(this.beaconHpFillEl);
+    beaconBlock.append(beaconHead, beaconTrack);
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'bl-hud-actions-row';
+
+    this.startWaveBtn = document.createElement('button');
+    this.startWaveBtn.type = 'button';
+    this.startWaveBtn.className = 'bl-hud-btn is-primary';
+    this.startWaveBtn.textContent = '提前开波 Space';
+    this.bindListener(this.startWaveBtn, 'click', () => {
+      this.startWaveBtn.blur();
+      this.callbacks.onStartWaveEarly();
+    });
+
+    this.repairBtn = document.createElement('button');
+    this.repairBtn.type = 'button';
+    this.repairBtn.className = 'bl-hud-btn is-hidden';
+    this.repairBtn.textContent = `修塔 ${this.repairCost}g`;
+    this.bindListener(this.repairBtn, 'click', () => {
+      this.repairBtn.blur();
+      if (this.currentRepairTowerId !== null) {
+        this.callbacks.onRepairTower(this.currentRepairTowerId);
+      }
+    });
+
+    this.muteBtn = document.createElement('button');
+    this.muteBtn.type = 'button';
+    this.muteBtn.className = 'bl-hud-btn';
+    this.muteBtn.textContent = '音效开 M';
+    this.bindListener(this.muteBtn, 'click', () => {
+      this.muteBtn.blur();
+      this.callbacks.onToggleMute();
+    });
+
+    actionsRow.append(this.startWaveBtn, this.repairBtn, this.muteBtn);
+    topRight.append(waveRow, statsRow, beaconBlock, actionsRow);
+
+    // --- Bottom-center hero status plate ---
+    const heroPanel = document.createElement('div');
+    heroPanel.className = 'bl-hud-panel bl-hud-hero';
+    this.swallowPointerDown(heroPanel);
+
+    const heroBadge = document.createElement('div');
+    heroBadge.className = 'bl-hud-hero-badge';
+    this.heroSvgHost = document.createElement('div');
+    this.heroLvEl = document.createElement('div');
+    this.heroLvEl.className = 'bl-hud-hero-lv';
+    this.heroLvEl.textContent = '1';
+    heroBadge.append(this.heroSvgHost, this.heroLvEl);
+
+    const heroBody = document.createElement('div');
+    heroBody.className = 'bl-hud-hero-body';
+
+    const heroTop = document.createElement('div');
+    heroTop.className = 'bl-hud-hero-top';
+    this.heroNameEl = document.createElement('span');
+    this.heroNameEl.className = 'bl-hud-hero-name';
+    this.heroNameEl.textContent = '巡垣先锋';
+    this.heroRespawnEl = document.createElement('span');
+    this.heroRespawnEl.className = 'bl-hud-hero-respawn';
+    heroTop.append(this.heroNameEl, this.heroRespawnEl);
+
+    const xpTrack = document.createElement('div');
+    xpTrack.className = 'bl-hud-xp-track';
+    this.heroXpFillEl = document.createElement('div');
+    this.heroXpFillEl.className = 'bl-hud-xp-fill';
+    this.heroXpFillEl.style.width = '0%';
+    xpTrack.append(this.heroXpFillEl);
+
+    const hpMeter = document.createElement('div');
+    hpMeter.className = 'bl-hud-meter';
+    this.heroHpFillEl = document.createElement('div');
+    this.heroHpFillEl.className = 'bl-hud-meter-hp';
+    this.heroShieldFillEl = document.createElement('div');
+    this.heroShieldFillEl.className = 'bl-hud-meter-shield';
+    this.heroHpTextEl = document.createElement('div');
+    this.heroHpTextEl.className = 'bl-hud-meter-text';
+    hpMeter.append(this.heroHpFillEl, this.heroShieldFillEl, this.heroHpTextEl);
+
+    const manaMeter = document.createElement('div');
+    manaMeter.className = 'bl-hud-meter';
+    this.heroManaFillEl = document.createElement('div');
+    this.heroManaFillEl.className = 'bl-hud-meter-mana';
+    this.heroManaTextEl = document.createElement('div');
+    this.heroManaTextEl.className = 'bl-hud-meter-text';
+    manaMeter.append(this.heroManaFillEl, this.heroManaTextEl);
+
+    heroBody.append(heroTop, xpTrack, hpMeter, manaMeter);
+    heroPanel.append(heroBadge, heroBody);
+
+    // --- Bottom-right skill cards + key hint ---
+    const skillsWrap = document.createElement('div');
+    skillsWrap.className = 'bl-hud-skills-wrap';
+
+    const skillsRow = document.createElement('div');
+    skillsRow.className = 'bl-hud-skills-row';
+
+    const cardsBySlot: Partial<Record<SkillSlot, SkillCardRefs>> = {};
+    for (let i = 0; i < skills.length; i++) {
+      const spec = skills[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bl-hud-skill-card is-ready${spec.slot === 'R' ? ' is-ult' : ''}`;
+      this.swallowPointerDown(btn);
+
+      const topBar = document.createElement('div');
+      topBar.className = 'bl-hud-skill-top';
+      const keyBadge = document.createElement('span');
+      keyBadge.className = 'bl-hud-skill-key';
+      keyBadge.textContent = spec.slot === 'W' ? 'W·F' : spec.slot;
+      const manaBadge = document.createElement('span');
+      manaBadge.className = 'bl-hud-skill-mana';
+      manaBadge.textContent = `${spec.manaCost}`;
+      topBar.append(keyBadge, manaBadge);
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'bl-hud-skill-name';
+      nameEl.textContent = spec.name;
+
+      const cdMask = document.createElement('div');
+      cdMask.className = 'bl-hud-skill-cd-mask';
+
+      const cdText = document.createElement('div');
+      cdText.className = 'bl-hud-skill-cd-text';
+
+      btn.append(topBar, nameEl, cdMask, cdText);
+
+      this.bindListener(btn, 'click', () => {
+        btn.blur();
+        this.callbacks.onCastSkill(spec.slot);
+      });
+      this.bindListener(btn, 'mouseenter', () => {
+        this.callbacks.onSkillHover?.(spec.slot);
+      });
+      this.bindListener(btn, 'mouseleave', () => {
+        this.callbacks.onSkillHover?.(null);
+      });
+
+      skillsRow.append(btn);
+      cardsBySlot[spec.slot] = { spec, button: btn, cdMask, cdText };
+    }
+    this.skillCards = cardsBySlot as Record<SkillSlot, SkillCardRefs>;
+
+    const keyHint = document.createElement('div');
+    keyHint.className = 'bl-hud-keyhint';
+    keyHint.textContent = 'WASD 移动 · 左键普攻 · Q/F(2)/E/R 施法';
+    skillsWrap.append(skillsRow, keyHint);
+
+    // --- Center phase announcement banner ---
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.className = 'bl-hud-banner';
+    this.bannerTitleEl = document.createElement('div');
+    this.bannerTitleEl.className = 'bl-hud-banner-title';
+    this.bannerSubEl = document.createElement('div');
+    this.bannerSubEl.className = 'bl-hud-banner-sub';
+    this.bannerEl.append(this.bannerTitleEl, this.bannerSubEl);
+
+    // --- Victory / Defeat modal ---
+    this.modalBackdropEl = document.createElement('div');
+    this.modalBackdropEl.className = 'bl-hud-modal-backdrop';
+    this.swallowPointerDown(this.modalBackdropEl);
+
+    const modal = document.createElement('div');
+    modal.className = 'bl-hud-panel bl-hud-modal';
+    this.modalTitleEl = document.createElement('div');
+    this.modalTitleEl.className = 'bl-hud-modal-title';
+    this.modalSubEl = document.createElement('div');
+    this.modalSubEl.className = 'bl-hud-modal-sub';
+
+    const grid = document.createElement('div');
+    grid.className = 'bl-hud-modal-grid';
+    this.modalWaveEl = this.createModalStatCell(grid, '波次');
+    this.modalKillsEl = this.createModalStatCell(grid, '击杀');
+    this.modalLastHitsEl = this.createModalStatCell(grid, '补刀');
+    this.modalGoldEl = this.createModalStatCell(grid, '总金币');
+
+    this.modalSeedEl = document.createElement('div');
+    this.modalSeedEl.className = 'bl-hud-modal-seed';
+
+    const restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
+    restartBtn.className = 'bl-hud-btn is-primary bl-hud-modal-restart';
+    restartBtn.textContent = '再来一局';
+    this.bindListener(restartBtn, 'click', () => {
+      restartBtn.blur();
+      this.callbacks.onRestart();
+    });
+
+    modal.append(this.modalTitleEl, this.modalSubEl, grid, this.modalSeedEl, restartBtn);
+    this.modalBackdropEl.append(modal);
+
+    this.root.append(
+      minimapWrap,
+      topRight,
+      heroPanel,
+      skillsWrap,
+      this.bannerEl,
+      this.modalBackdropEl,
+    );
+    host.append(this.root);
+  }
+
+  reset(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.lastAnnouncedPhaseKey = '';
+    this.currentRepairTowerId = null;
+    for (let i = 0; i < SKILL_SLOTS.length; i++) {
+      const slot = SKILL_SLOTS[i];
+      this.prevCooldownTicks[slot] = 0;
+      this.observedMaxCdTicks[slot] = Math.round(
+        this.skillCards[slot].spec.fallbackCooldownSec * SIM_TICK_RATE,
+      );
+    }
+    this.modalBackdropEl.classList.remove('is-open');
+    this.hideBanner();
+  }
+
+  setMuted(muted: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.muteBtn.textContent = muted ? '音效关 M' : '音效开 M';
+  }
+
+  update(view: SimWorldView, events: readonly SimEvent[]): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    let playerHero: UnitState | null = null;
+    let beaconUnit: UnitState | null = null;
+    let damagedTower: UnitState | null = null;
+    let worstTowerRatio = 1;
+
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.id === view.playerHeroId) {
+        playerHero = u;
+      } else if (u.id === view.beaconId) {
+        beaconUnit = u;
+      }
+      if (u.kind === 'tower' && u.alive && u.maxHp > 0 && u.hp < u.maxHp - 0.5) {
+        const ratio = u.hp / u.maxHp;
+        if (ratio < worstTowerRatio) {
+          worstTowerRatio = ratio;
+          damagedTower = u;
+        }
+      }
+    }
+
+    this.updateTopRight(view, beaconUnit, damagedTower);
+    this.updateHeroPanel(playerHero);
+    this.updateSkillCards(playerHero, view.phase);
+    this.updatePhaseAnnouncements(view, events);
+    this.updateEndModal(view);
+
+    // Keep minimap silky at 60fps (throttle to 30fps only when 120+ units are active)
+    this.minimapFrameSkip = (this.minimapFrameSkip + 1) % 2;
+    if (view.units.length <= 120 || this.minimapFrameSkip === 0) {
+      this.drawMinimap(view);
+    }
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+
+    if (this.bannerHideTimer !== null) {
+      window.clearTimeout(this.bannerHideTimer);
+      this.bannerHideTimer = null;
+    }
+
+    for (let i = 0; i < this.cleanupListeners.length; i++) {
+      this.cleanupListeners[i]();
+    }
+    this.cleanupListeners.length = 0;
+
+    this.root.remove();
+
+    activeHudCount = Math.max(0, activeHudCount - 1);
+    if (activeHudCount === 0 && typeof document !== 'undefined') {
+      const styleEl = document.getElementById(STYLE_ELEMENT_ID);
+      if (styleEl) {
+        styleEl.remove();
+      }
+    }
+  }
+
+  private ensureStylesInjected(): void {
+    activeHudCount += 1;
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (!document.getElementById(STYLE_ELEMENT_ID)) {
+      const style = document.createElement('style');
+      style.id = STYLE_ELEMENT_ID;
+      style.textContent = HUD_CSS;
+      document.head.append(style);
+    }
+  }
+
+  private bindListener<K extends keyof HTMLElementEventMap>(
+    el: HTMLElement,
+    type: K,
+    handler: (ev: HTMLElementEventMap[K]) => void,
+  ): void {
+    el.addEventListener(type, handler);
+    this.cleanupListeners.push(() => {
+      el.removeEventListener(type, handler);
+    });
+  }
+
+  private swallowPointerDown(el: HTMLElement): void {
+    const stop = (ev: Event) => {
+      ev.stopPropagation();
+    };
+    this.bindListener(el, 'pointerdown', stop);
+    this.bindListener(el, 'mousedown', stop);
+  }
+
+  private createModalStatCell(parent: HTMLElement, label: string): HTMLDivElement {
+    const cell = document.createElement('div');
+    cell.className = 'bl-hud-modal-cell';
+    const labelEl = document.createElement('div');
+    labelEl.className = 'bl-hud-modal-cell-label';
+    labelEl.textContent = label;
+    const valEl = document.createElement('div');
+    valEl.className = 'bl-hud-modal-cell-val';
+    valEl.textContent = '0';
+    cell.append(labelEl, valEl);
+    parent.append(cell);
+    return valEl;
+  }
+
+  private updateTopRight(
+    view: SimWorldView,
+    beacon: UnitState | null,
+    damagedTower: UnitState | null,
+  ): void {
+    this.waveLabelEl.textContent = `第 ${view.wave} / ${view.maxWaves} 波`;
+
+    const secLeft = Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE));
+    if (view.phase === 'prep') {
+      this.phasePillEl.textContent = `备战 ${secLeft}s`;
+      this.phasePillEl.classList.remove('is-wave');
+    } else if (view.phase === 'wave') {
+      this.phasePillEl.textContent = '夜潮来袭';
+      this.phasePillEl.classList.add('is-wave');
+    } else if (view.phase === 'victory') {
+      this.phasePillEl.textContent = '守垣凯旋';
+      this.phasePillEl.classList.remove('is-wave');
+    } else {
+      this.phasePillEl.textContent = '烽火熄灭';
+      this.phasePillEl.classList.add('is-wave');
+    }
+
+    this.goldEl.textContent = `金币 ${Math.floor(view.economy.gold)}`;
+    this.kdaEl.textContent = `击杀 ${view.economy.kills} / 补刀 ${view.economy.lastHits}`;
+
+    if (beacon) {
+      const hp = Math.max(0, Math.ceil(beacon.hp));
+      const maxHp = Math.max(1, Math.ceil(beacon.maxHp));
+      const pct = clamp((beacon.hp / maxHp) * 100, 0, 100);
+      this.beaconHpTextEl.textContent = `${hp} / ${maxHp}`;
+      this.beaconHpFillEl.style.width = `${pct.toFixed(1)}%`;
+      this.beaconHpFillEl.classList.toggle('is-low', pct <= 35);
+    }
+
+    // Quick [提前开波 Space] visible during prep
+    this.startWaveBtn.classList.toggle('is-hidden', view.phase !== 'prep');
+
+    // Quick [修塔 60g] visible when a living tower is damaged
+    if (damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave')) {
+      this.currentRepairTowerId = damagedTower.id;
+      this.repairBtn.classList.remove('is-hidden');
+      this.repairBtn.disabled = view.economy.gold < this.repairCost;
+      this.repairBtn.textContent = `修塔 ${this.repairCost}g`;
+    } else {
+      this.currentRepairTowerId = null;
+      this.repairBtn.classList.add('is-hidden');
+    }
+  }
+
+  private updateHeroPanel(hero: UnitState | null): void {
+    if (!hero) {
+      return;
+    }
+
+    const silhouette: HeroSilhouette = hero.silhouette ?? 'blade';
+    const accentHex = toHexColor(hero.accentColor, '#f2b84b');
+    const badgeKey = `${silhouette}:${accentHex}`;
+    if (badgeKey !== this.lastHeroBadgeKey) {
+      this.lastHeroBadgeKey = badgeKey;
+      this.heroSvgHost.innerHTML = createHeroSilhouetteSvg(silhouette, accentHex);
+    }
+
+    this.heroNameEl.textContent = hero.name || '巡垣先锋';
+    this.heroLvEl.textContent = `${hero.level ?? 1}`;
+
+    if (!hero.alive && hero.respawnTicks !== undefined && hero.respawnTicks > 0) {
+      const sec = Math.ceil(hero.respawnTicks / SIM_TICK_RATE);
+      this.heroRespawnEl.textContent = `重聚 ${sec}s`;
+    } else {
+      this.heroRespawnEl.textContent = `Lv.${hero.level ?? 1}`;
+    }
+
+    const xp = hero.xp ?? 0;
+    const xpToNext = hero.xpToNext ?? 100;
+    const xpPct = xpToNext > 0 ? clamp((xp / xpToNext) * 100, 0, 100) : 100;
+    this.heroXpFillEl.style.width = `${xpPct.toFixed(1)}%`;
+
+    const maxHp = Math.max(1, hero.maxHp);
+    const hp = Math.max(0, hero.hp);
+    const shield = Math.max(0, hero.shield);
+    const totalPool = Math.max(maxHp, hp + shield);
+    const hpPct = clamp((hp / totalPool) * 100, 0, 100);
+    const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
+
+    this.heroHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
+    this.heroShieldFillEl.style.left = `${hpPct.toFixed(1)}%`;
+    this.heroShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
+    this.heroHpTextEl.textContent =
+      shield >= 1
+        ? `${Math.ceil(hp)} (+${Math.ceil(shield)}) / ${Math.ceil(maxHp)}`
+        : `${Math.ceil(hp)} / ${Math.ceil(maxHp)}`;
+
+    const maxMana = Math.max(1, hero.maxMana);
+    const mana = Math.max(0, hero.mana);
+    const manaPct = clamp((mana / maxMana) * 100, 0, 100);
+    this.heroManaFillEl.style.width = `${manaPct.toFixed(1)}%`;
+    this.heroManaTextEl.textContent = `${Math.floor(mana)} / ${Math.floor(maxMana)}`;
+  }
+
+  private updateSkillCards(hero: UnitState | null, phase: GamePhase): void {
+    const canAct = hero !== null && hero.alive && (phase === 'prep' || phase === 'wave');
+
+    for (let i = 0; i < SKILL_SLOTS.length; i++) {
+      const slot = SKILL_SLOTS[i];
+      const refs = this.skillCards[slot];
+      const cdTicks = hero?.skillCooldownTicks?.[slot] ?? 0;
+      const prevTicks = this.prevCooldownTicks[slot];
+
+      if (cdTicks > prevTicks) {
+        this.observedMaxCdTicks[slot] = Math.max(cdTicks, 1);
+      }
+      this.prevCooldownTicks[slot] = cdTicks;
+
+      const onCd = cdTicks > 0;
+      const insufficientMana = hero !== null && hero.mana < refs.spec.manaCost;
+      const isReady = canAct && !onCd && !insufficientMana;
+
+      refs.button.classList.toggle('is-ready', isReady);
+      refs.button.classList.toggle('is-cd', onCd);
+      refs.button.classList.toggle('is-oom', !onCd && insufficientMana);
+
+      if (onCd) {
+        const cdSec = cdTicks / SIM_TICK_RATE;
+        const pct = clamp((cdTicks / Math.max(1, this.observedMaxCdTicks[slot])) * 100, 0, 100);
+        refs.cdMask.style.height = `${pct.toFixed(1)}%`;
+        refs.cdText.textContent = cdSec >= 1 ? `${Math.ceil(cdSec)}` : cdSec.toFixed(1);
+      } else {
+        refs.cdMask.style.height = '0%';
+        refs.cdText.textContent = '';
+      }
+    }
+  }
+
+  private updatePhaseAnnouncements(view: SimWorldView, events: readonly SimEvent[]): void {
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type === 'phase_change') {
+        this.announcePhase(ev.phase, ev.wave);
+      } else if (ev.type === 'tower_destroyed') {
+        this.showBanner('防御塔失守', '夜潮正逼近烽火台！', 2500);
+      }
+    }
+
+    // Show opening banner once on battle start
+    if (this.lastAnnouncedPhaseKey === '' && (view.phase === 'prep' || view.phase === 'wave')) {
+      this.announcePhase(view.phase, view.wave);
+    }
+  }
+
+  private announcePhase(phase: GamePhase, wave: number): void {
+    const key = `${phase}:${wave}`;
+    if (key === this.lastAnnouncedPhaseKey) {
+      return;
+    }
+    this.lastAnnouncedPhaseKey = key;
+
+    if (phase === 'wave') {
+      this.showBanner(`第 ${wave} 波 · 夜潮来袭`, '守住防御塔与烽火台', 2600);
+    } else if (phase === 'prep') {
+      this.showBanner(`第 ${wave} 波 · 备战阶段`, '按 Space 可提前开启夜潮', 2400);
+    }
+  }
+
+  private showBanner(title: string, subtitle: string, durationMs: number): void {
+    this.bannerTitleEl.textContent = title;
+    this.bannerSubEl.textContent = subtitle;
+    this.bannerEl.classList.add('is-visible');
+
+    if (this.bannerHideTimer !== null) {
+      window.clearTimeout(this.bannerHideTimer);
+    }
+    this.bannerHideTimer = window.setTimeout(() => {
+      this.bannerHideTimer = null;
+      this.hideBanner();
+    }, durationMs);
+  }
+
+  private hideBanner(): void {
+    this.bannerEl.classList.remove('is-visible');
+  }
+
+  private updateEndModal(view: SimWorldView): void {
+    const isEnded = view.phase === 'victory' || view.phase === 'defeat';
+    this.modalBackdropEl.classList.toggle('is-open', isEnded);
+    if (!isEnded) {
+      return;
+    }
+
+    const isVictory = view.phase === 'victory';
+    this.modalTitleEl.textContent = isVictory ? '守垣凯旋 · 胜利' : '烽火熄灭 · 败北';
+    this.modalTitleEl.classList.toggle('is-defeat', !isVictory);
+    this.modalSubEl.textContent = isVictory
+      ? `成功抵御全部 ${view.maxWaves} 波夜潮`
+      : `第 ${view.wave} 波防线未能守住`;
+
+    this.modalWaveEl.textContent = `${view.wave} / ${view.maxWaves}`;
+    this.modalKillsEl.textContent = `${view.economy.kills}`;
+    this.modalLastHitsEl.textContent = `${view.economy.lastHits}`;
+    this.modalGoldEl.textContent = `${Math.floor(view.economy.totalEarned)}g`;
+    this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
+  }
+
+  private drawMinimap(view: SimWorldView): void {
+    const ctx = this.minimapCtx;
+    if (!ctx) {
+      return;
+    }
+
+    const dpr = this.minimapDpr;
+    const w = MINIMAP_CSS_W;
+    const h = MINIMAP_CSS_H;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Night-sky background
+    ctx.fillStyle = '#090e20';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle astrolabe crosshairs
+    ctx.strokeStyle = 'rgba(56, 80, 138, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 6);
+    ctx.lineTo(w * 0.5, h - 6);
+    ctx.moveTo(6, h * 0.5);
+    ctx.lineTo(w - 6, h * 0.5);
+    ctx.stroke();
+
+    // Aspect-preserving map transform with padding
+    const pad = 10;
+    const safeMapW = Math.max(1, view.mapWidth);
+    const safeMapH = Math.max(1, view.mapHeight);
+    const scale = Math.min((w - pad * 2) / safeMapW, (h - pad * 2) / safeMapH);
+    const offsetX = (w - safeMapW * scale) * 0.5;
+    const offsetY = (h - safeMapH * scale) * 0.5;
+    const mapX = (wx: number) => offsetX + wx * scale;
+    const mapY = (wy: number) => offsetY + wy * scale;
+
+    // Active lanes + rifts
+    const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
+    for (let i = 0; i < lanes.length; i++) {
+      const pts: readonly Vec2[] | undefined = view.laneWaypoints[lanes[i]];
+      if (!pts || pts.length < 2) {
+        continue;
+      }
+
+      // Stone causeway strip
+      ctx.strokeStyle = '#24345c';
+      ctx.lineWidth = lanes.length > 1 ? 7 : 12;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let p = 0; p < pts.length; p++) {
+        const px = mapX(pts[p].x);
+        const py = mapY(pts[p].y);
+        if (p === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Hairline brass lane center
+      ctx.strokeStyle = 'rgba(200, 154, 69, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Rift vortex marker at top waypoint (violet)
+      const rx = mapX(pts[0].x);
+      const ry = mapY(pts[0].y);
+      ctx.fillStyle = '#9d4dff';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#dfc2ff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Draw units in clear visual priority: minions -> towers -> beacon -> heroes
+    const towers: UnitState[] = [];
+    const heroes: UnitState[] = [];
+    let beacon: UnitState | null = null;
+
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.kind === 'beacon') {
+        beacon = u;
+        continue;
+      }
+      if (u.kind === 'tower') {
+        towers.push(u);
+        continue;
+      }
+      if (u.kind === 'hero') {
+        heroes.push(u);
+        continue;
+      }
+      if (!u.alive) {
+        continue;
+      }
+      const ux = mapX(u.pos.x);
+      const uy = mapY(u.pos.y);
+      if (u.kind === 'boss' || u.kind === 'beast') {
+        ctx.fillStyle = u.kind === 'beast' ? '#62e6c5' : '#e07aff';
+        ctx.beginPath();
+        ctx.arc(ux, uy, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = u.team === 'ally' ? '#39d5bd' : '#c763ff';
+        ctx.beginPath();
+        ctx.arc(ux, uy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Towers (amber dot scaled by HP ratio)
+    for (let i = 0; i < towers.length; i++) {
+      const tw = towers[i];
+      const tx = mapX(tw.pos.x);
+      const ty = mapY(tw.pos.y);
+      if (tw.alive) {
+        const hpRatio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
+        const rad = 3.2 + hpRatio * 2.6;
+        ctx.fillStyle = '#f2b84b';
+        ctx.beginPath();
+        ctx.arc(tx, ty, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff1c9';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = 'rgba(130, 108, 66, 0.7)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 3.8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Beacon (gold square)
+    if (beacon) {
+      const bx = mapX(beacon.pos.x);
+      const by = mapY(beacon.pos.y);
+      ctx.fillStyle = beacon.alive ? '#ffd56b' : '#525b78';
+      ctx.fillRect(bx - 5.5, by - 5.5, 11, 11);
+      ctx.strokeStyle = '#fff5d9';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx - 5.5, by - 5.5, 11, 11);
+    }
+
+    // Heroes (player hero = bright cyan-white marker with halo)
+    for (let i = 0; i < heroes.length; i++) {
+      const hr = heroes[i];
+      if (!hr.alive) {
+        continue;
+      }
+      const hx = mapX(hr.pos.x);
+      const hy = mapY(hr.pos.y);
+      if (hr.isPlayer || hr.id === view.playerHeroId) {
+        ctx.fillStyle = 'rgba(130, 245, 255, 0.28)';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e6ffff';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#38e8ff';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = toHexColor(hr.accentColor, '#7fe0c8');
+        ctx.beginPath();
+        ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+}
