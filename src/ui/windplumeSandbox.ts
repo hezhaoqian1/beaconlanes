@@ -45,6 +45,7 @@ import {
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
   computeNightswallowRExecuteThreshold,
+  computeNightswallowWBlinkPreview,
   createHeroSystem,
   getXpToNextLevel,
 } from '../sim/heroes';
@@ -917,22 +918,59 @@ function drawNightswallowShapePreview(
       break;
     }
     case 'W': {
-      const clampedDist = Math.min(NIGHTSWALLOW_W_RANGE, rawDist > 1e-4 ? rawDist : 220);
-      const destX = hero.pos.x + aimDir.x * clampedDist;
-      const destY = hero.pos.y + aimDir.y * clampedDist;
-      ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.88 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      const wPreview = computeNightswallowWBlinkPreview(
+        hero,
+        worldTarget,
+        latestView.units,
+        hero.magicPen ?? 0,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      const { blinkDest } = wPreview;
+      // Outer 320px W blink range ring
+      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.45 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.6;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_W_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      // Dashed trajectory to exact behind-enemy or point blink destination
+      ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.6;
       ctx2d.setLineDash([7, 5]);
       ctx2d.beginPath();
       ctx2d.moveTo(hero.pos.x, hero.pos.y);
-      ctx2d.lineTo(destX, destY);
+      ctx2d.lineTo(blinkDest.x, blinkDest.y);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
+      // Explicit blink landing ring + strike radius
       ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(destX, destY, 90, 0, Math.PI * 2);
+      ctx2d.arc(blinkDest.x, blinkDest.y, 90, 0, Math.PI * 2);
       ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.72 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.8;
       ctx2d.stroke();
+      ctx2d.fillStyle = `rgba(165, 243, 252, ${(0.28 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(blinkDest.x, blinkDest.y, hero.radius + 4, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.stroke();
+
+      ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx2d.textAlign = 'center';
+      ctx2d.lineWidth = 3;
+      ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
+      const wLabel = wPreview.canKillForReset
+        ? `F 位移落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
+        : wPreview.triggersBurst
+          ? `F 位移落点 · 背刺爆发 (${Math.round(wPreview.totalExpectedDamage)})`
+          : 'F 位移落点';
+      ctx2d.strokeText(wLabel, blinkDest.x, blinkDest.y - hero.radius - 10);
+      ctx2d.fillStyle = wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
+      ctx2d.fillText(wLabel, blinkDest.x, blinkDest.y - hero.radius - 10);
       break;
     }
     case 'E': {

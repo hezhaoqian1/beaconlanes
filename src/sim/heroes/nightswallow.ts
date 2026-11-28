@@ -88,6 +88,23 @@ export interface NightswallowRExecutePreview {
   readonly blinkDest: Vec2;
 }
 
+export interface NightswallowWBlinkPreview {
+  /** 当前是否允许施放 F「掠影步」（非定身且已解锁） */
+  readonly canCast: boolean;
+  /** 是否因定身禁止瞬步 */
+  readonly blockedByRoot: boolean;
+  /** 施放 F 后的明确瞬步落点（含 320 码上限、敌后吸附与地图边界裁剪） */
+  readonly blinkDest: Vec2;
+  /** 若目标点 90 码内有敌军吸附，则为其 EntityId */
+  readonly snappedTargetId: EntityId | null;
+  /** 落地后是否触发背刺或印记固定魔法爆发（含被动「衔羽破绽」） */
+  readonly triggersBurst: boolean;
+  /** 触发爆发时估算造成的减免后总伤害 */
+  readonly totalExpectedDamage: number;
+  /** 本次 F 爆发是否足以直接击杀目标从而立即刷新 F 冷却 */
+  readonly canKillForReset: boolean;
+}
+
 export interface NightswallowRuntimeState {
   /** 脱战 4 秒或位移后就绪的「衔羽破绽」强化标记 */
   featherReady: boolean;
@@ -446,6 +463,175 @@ export function computeNightswallowRExecuteThreshold(
     canExecute,
     executeHpThreshold,
     blinkDest,
+  };
+}
+
+/**
+ * 计算夜燕 F「掠影步」的明确瞬步落点、敌后吸附与击杀重置斩杀预判（供 HUD 预览与单测与实算 1:1 对齐）。
+ */
+export function computeNightswallowWBlinkPreview(
+  hero: UnitState,
+  targetPos: Vec2 | undefined,
+  enemies: readonly UnitState[],
+  magicPen = 0,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  targetId?: EntityId,
+): NightswallowWBlinkPreview {
+  const def = getHeroDefinition('nightswallow');
+  const skill = def.skills.W;
+  const rank = getAuthoritativeSkillRank(hero, 'W');
+  const blockedByRoot = hasRootStatus(hero);
+  if (rank <= 0 || blockedByRoot) {
+    return {
+      canCast: false,
+      blockedByRoot,
+      blinkDest: { x: hero.pos.x, y: hero.pos.y },
+      snappedTargetId: null,
+      triggersBurst: false,
+      totalExpectedDamage: 0,
+      canKillForReset: false,
+    };
+  }
+
+  const fallbackDir = normalizeDir(0, 0, hero.facing);
+  let desiredPoint: Vec2;
+  if (isValidVec2(targetPos)) {
+    const dx = targetPos.x - hero.pos.x;
+    const dy = targetPos.y - hero.pos.y;
+    const d = Math.hypot(dx, dy);
+    desiredPoint =
+      d > NIGHTSWALLOW_W_RANGE
+        ? {
+            x: hero.pos.x + (dx / d) * NIGHTSWALLOW_W_RANGE,
+            y: hero.pos.y + (dy / d) * NIGHTSWALLOW_W_RANGE,
+          }
+        : { x: targetPos.x, y: targetPos.y };
+  } else {
+    desiredPoint = {
+      x: hero.pos.x + fallbackDir.x * NIGHTSWALLOW_W_RANGE,
+      y: hero.pos.y + fallbackDir.y * NIGHTSWALLOW_W_RANGE,
+    };
+  }
+
+  const livingEnemies = enemies.filter((u) => isUnitLiving(u) && u.team !== hero.team);
+  let strikeTarget: UnitState | undefined;
+  if (targetId !== undefined) {
+    const direct = livingEnemies.find(
+      (u) =>
+        u.id === targetId &&
+        Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= NIGHTSWALLOW_W_RANGE + u.radius,
+    );
+    if (direct) {
+      strikeTarget = direct;
+    }
+  }
+  if (!strikeTarget) {
+    const nearDesired = livingEnemies
+      .filter(
+        (u) =>
+          Math.hypot(u.pos.x - desiredPoint.x, u.pos.y - desiredPoint.y) <=
+          NIGHTSWALLOW_W_STRIKE_RADIUS,
+      )
+      .sort((a, b) => {
+        const da = Math.hypot(a.pos.x - desiredPoint.x, a.pos.y - desiredPoint.y);
+        const db = Math.hypot(b.pos.x - desiredPoint.x, b.pos.y - desiredPoint.y);
+        if (Math.abs(da - db) > 1e-4) return da - db;
+        return a.id - b.id;
+      })[0];
+    if (nearDesired) {
+      strikeTarget = nearDesired;
+    }
+  }
+
+  let rawDest = desiredPoint;
+  if (strikeTarget) {
+    const offset = strikeTarget.radius + hero.radius + 10;
+    const behindPoint: Vec2 = {
+      x: strikeTarget.pos.x - Math.cos(strikeTarget.facing) * offset,
+      y: strikeTarget.pos.y - Math.sin(strikeTarget.facing) * offset,
+    };
+    const bdx = behindPoint.x - hero.pos.x;
+    const bdy = behindPoint.y - hero.pos.y;
+    const bDist = Math.hypot(bdx, bdy);
+    rawDest =
+      bDist > NIGHTSWALLOW_W_RANGE
+        ? {
+            x: hero.pos.x + (bdx / bDist) * NIGHTSWALLOW_W_RANGE,
+            y: hero.pos.y + (bdy / bDist) * NIGHTSWALLOW_W_RANGE,
+          }
+        : behindPoint;
+  }
+
+  const pad = Math.max(12, hero.radius);
+  const blinkDest: Vec2 = {
+    x: clamp(rawDest.x, pad, Math.max(pad, mapWidth - pad)),
+    y: clamp(rawDest.y, pad, Math.max(pad, mapHeight - pad)),
+  };
+
+  if (!strikeTarget) {
+    return {
+      canCast: true,
+      blockedByRoot: false,
+      blinkDest,
+      snappedTargetId: null,
+      triggersBurst: false,
+      totalExpectedDamage: 0,
+      canKillForReset: false,
+    };
+  }
+
+  const inStrikeRange =
+    Math.hypot(strikeTarget.pos.x - blinkDest.x, strikeTarget.pos.y - blinkDest.y) <=
+    NIGHTSWALLOW_W_STRIKE_RADIUS + strikeTarget.radius;
+  const wasMarked = strikeTarget.statuses.some(
+    (s) => s.kind === 'mark' && s.sourceId === hero.id && s.remainingTicks > 0,
+  );
+  const triggersBurst = inStrikeRange && (wasMarked || isHeroBehindTarget(blinkDest, strikeTarget));
+  if (!triggersBurst) {
+    return {
+      canCast: true,
+      blockedByRoot: false,
+      blinkDest,
+      snappedTargetId: strikeTarget.id,
+      triggersBurst: false,
+      totalExpectedDamage: 0,
+      canKillForReset: false,
+    };
+  }
+
+  const idx = clamp(rank - 1, 0, skill.maxRank - 1);
+  const ignoredMr = Math.max(0, strikeTarget.magicResist * NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO);
+  const passiveExpected = estimateMitigatedDamage(
+    computeFeatherPassiveDamage(hero),
+    'magic',
+    strikeTarget,
+    0,
+    Math.max(0, magicPen) + ignoredMr,
+    blinkDest,
+  );
+  const bonusBurst =
+    (skill.baseValues[idx] ?? 65) +
+    (skill.adRatio ?? 0.5) * hero.attackDamage +
+    (skill.apRatio ?? 0.45) * hero.abilityPower;
+  const burstExpected = estimateMitigatedDamage(
+    bonusBurst,
+    'magic',
+    strikeTarget,
+    0,
+    Math.max(0, magicPen),
+    blinkDest,
+  );
+  const totalExpectedDamage = passiveExpected + burstExpected;
+  const effectiveHp = Math.max(0, strikeTarget.hp) + Math.max(0, strikeTarget.shield);
+  return {
+    canCast: true,
+    blockedByRoot: false,
+    blinkDest,
+    snappedTargetId: strikeTarget.id,
+    triggersBurst: true,
+    totalExpectedDamage,
+    canKillForReset: effectiveHp > 0 && totalExpectedDamage >= effectiveHp,
   };
 }
 
@@ -1108,6 +1294,7 @@ export function castNightswallowSkill(
               damageType: 'magic',
               magicPen,
               sourceKind: 'skill',
+              originPos: { x: hero.pos.x, y: hero.pos.y },
             });
           }
           if (!strikeTarget.alive) {
