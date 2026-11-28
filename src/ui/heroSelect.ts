@@ -1,0 +1,1807 @@
+import { HERO_LIST, HERO_MAP } from '../data/heroes';
+import { getItemDefinition, type ItemId } from '../data/items';
+import type {
+  HeroDefinition,
+  HeroId,
+  HeroRole,
+  ItemDefinition,
+  LaneId,
+  PassiveDefinition,
+  SkillDefinition,
+  SkillSlot,
+} from '../data/types';
+import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
+import {
+  escapeHtml,
+  formatItemStats,
+  renderItemIconSvg,
+  sanitizeHexColor,
+} from './shopPanel';
+import { SKILL_KEY_LABEL } from './skillBar';
+import './heroSelect.css';
+
+export { escapeHtml, sanitizeHexColor };
+
+export type SquadSlot = 'main' | 'companion1' | 'companion2';
+export type CompanionIndex = 0 | 1;
+export type InspectedSkillSlot = 'P' | SkillSlot;
+export type SquadPresetId =
+  | 'balanced_lanes'
+  | 'fortress_sustain'
+  | 'dual_carry_roam';
+
+export type CoverageDimensionId =
+  | 'frontline'
+  | 'dps'
+  | 'waveclear'
+  | 'control'
+  | 'sustain';
+
+export type CoverageGrade = 'complete' | 'balanced' | 'warning';
+
+export interface SquadSelection {
+  readonly mainHeroId: HeroId;
+  readonly companionHeroIds: readonly [HeroId, HeroId];
+  readonly companionLanes: readonly [LaneId, LaneId];
+}
+
+export interface HeroSelectInput {
+  readonly mainHeroId?: HeroId | (string & {}) | null;
+  readonly companionHeroIds?: readonly (HeroId | (string & {}) | null | undefined)[] | null;
+  readonly companionLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null;
+  readonly inspectedHeroId?: HeroId | (string & {}) | null;
+}
+
+export interface SquadPreset {
+  readonly id: SquadPresetId;
+  readonly name: string;
+  readonly tagline: string;
+  readonly mainHeroId: HeroId;
+  readonly companionHeroIds: readonly [HeroId, HeroId];
+  readonly companionLanes: readonly [LaneId, LaneId];
+}
+
+export interface LaneOption {
+  readonly id: LaneId;
+  readonly label: string;
+}
+
+export interface CoverageDimensionMeta {
+  readonly id: CoverageDimensionId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly roles: readonly HeroRole[];
+  readonly missingHint: string;
+}
+
+export interface CoverageDimensionViewModel {
+  readonly id: CoverageDimensionId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly roles: readonly HeroRole[];
+  readonly covered: boolean;
+  readonly coveredByHeroIds: readonly HeroId[];
+  readonly coveredByHeroNames: readonly string[];
+  readonly missingHint: string | null;
+}
+
+export interface SquadCoverageViewModel {
+  readonly dimensions: readonly CoverageDimensionViewModel[];
+  readonly coveredCount: number;
+  readonly totalCount: number;
+  readonly scorePercent: number;
+  readonly grade: CoverageGrade;
+  readonly summaryText: string;
+  readonly missingDimensions: readonly CoverageDimensionViewModel[];
+  readonly warnings: readonly string[];
+}
+
+export interface HeroRosterCardViewModel {
+  readonly hero: HeroDefinition;
+  readonly heroId: HeroId;
+  readonly roleLabel: string;
+  readonly signatureColor: string;
+  readonly accentColor: string;
+  readonly assignedSlot: SquadSlot | null;
+  readonly assignedLane: LaneId | null;
+  readonly slotBadgeText: string | null;
+  readonly isInspected: boolean;
+}
+
+export interface HeroSkillViewModel {
+  readonly slot: SkillSlot;
+  readonly keyLabel: 'Q' | 'F' | 'E' | 'R';
+  readonly def: SkillDefinition;
+  readonly manaCostShort: string;
+  readonly manaCostFull: string;
+  readonly cooldownShort: string;
+  readonly cooldownFull: string;
+  readonly rangeLabel: string;
+  readonly unlockLabel: string;
+}
+
+export interface RecommendedRecipeComponent {
+  readonly itemId: ItemId;
+  readonly name: string;
+  readonly cost: number;
+}
+
+export interface HeroRecommendedItemViewModel {
+  readonly itemId: ItemId;
+  readonly item: ItemDefinition;
+  readonly accentColor: string;
+  readonly components: readonly RecommendedRecipeComponent[];
+  readonly combineCost: number;
+  readonly totalCost: number;
+  readonly routeText: string;
+  readonly statLabels: readonly string[];
+  readonly statSummary: string;
+}
+
+export interface InspectedHeroViewModel {
+  readonly hero: HeroDefinition;
+  readonly heroId: HeroId;
+  readonly roleLabel: string;
+  readonly signatureColor: string;
+  readonly accentColor: string;
+  readonly assignedSlot: SquadSlot | null;
+  readonly assignedLane: LaneId | null;
+  readonly slotLabel: string;
+  readonly passive: PassiveDefinition;
+  readonly skills: readonly HeroSkillViewModel[];
+  readonly recommendedItems: readonly HeroRecommendedItemViewModel[];
+}
+
+export interface SquadMemberViewModel {
+  readonly slot: SquadSlot;
+  readonly slotTitle: string;
+  readonly companionIndex: CompanionIndex | null;
+  readonly lane: LaneId | null;
+  readonly laneLabel: string;
+  readonly hero: HeroDefinition;
+  readonly heroId: HeroId;
+  readonly roleLabel: string;
+  readonly signatureColor: string;
+  readonly accentColor: string;
+  readonly isInspected: boolean;
+}
+
+export interface HeroSelectViewModel {
+  readonly mainHeroId: HeroId;
+  readonly companionHeroIds: readonly [HeroId, HeroId];
+  readonly companionLanes: readonly [LaneId, LaneId];
+  readonly inspectedHeroId: HeroId;
+  readonly selection: SquadSelection;
+  readonly activePresetId: SquadPresetId | null;
+  readonly roster: readonly HeroRosterCardViewModel[];
+  readonly inspectedHero: InspectedHeroViewModel;
+  readonly squadMembers: readonly [
+    SquadMemberViewModel,
+    SquadMemberViewModel,
+    SquadMemberViewModel,
+  ];
+  readonly hasDuplicateCompanionLane: boolean;
+  readonly laneDeployNote: string;
+  readonly coverage: SquadCoverageViewModel;
+  readonly presets: readonly SquadPreset[];
+}
+
+export interface HeroSelectActions {
+  readonly onConfirm: (selection: SquadSelection) => void;
+  readonly onSelectionChange?: (
+    selection: SquadSelection,
+    vm: HeroSelectViewModel,
+  ) => void;
+  readonly onInspectHero?: (heroId: HeroId) => void;
+  readonly onApplyPreset?: (
+    presetId: SquadPresetId,
+    selection: SquadSelection,
+  ) => void;
+}
+
+export interface HeroSelectHandle {
+  update(vm: HeroSelectViewModel): void;
+  getViewModel(): HeroSelectViewModel;
+  getSelection(): SquadSelection;
+  getInspectedSkillSlot(): InspectedSkillSlot;
+  inspectHero(heroId: HeroId): void;
+  inspectSkill(slot: InspectedSkillSlot): void;
+  assignHero(heroId: HeroId, slot: SquadSlot): void;
+  setCompanionLane(companionIndex: CompanionIndex, lane: LaneId): void;
+  applyPreset(presetId: SquadPresetId): void;
+  confirm(): SquadSelection;
+  destroy(): void;
+}
+
+const DEFAULT_BRASS_COLOR = '#d8a24a';
+const DEFAULT_IVORY_COLOR = '#fff3d1';
+
+export const DEFAULT_MAIN_HERO_ID: HeroId = 'windplume';
+export const DEFAULT_COMPANION_HERO_IDS: readonly [HeroId, HeroId] =
+  Object.freeze(['ironwall', 'starspark'] as const);
+export const DEFAULT_COMPANION_LANES: readonly [LaneId, LaneId] =
+  Object.freeze(['left', 'right'] as const);
+
+const FALLBACK_HERO_ORDER: readonly HeroId[] = Object.freeze([
+  'windplume',
+  'ironwall',
+  'starspark',
+  'tidebreaker',
+  'nightswallow',
+  'lanternkeeper',
+]);
+
+const COMPANION_FALLBACK_ORDER: readonly HeroId[] = Object.freeze([
+  'ironwall',
+  'starspark',
+  'windplume',
+  'tidebreaker',
+  'nightswallow',
+  'lanternkeeper',
+]);
+
+const ACTIVE_SKILL_SLOTS: readonly SkillSlot[] = Object.freeze([
+  'Q',
+  'W',
+  'E',
+  'R',
+]);
+
+const SKILL_TAB_ORDER: readonly InspectedSkillSlot[] = Object.freeze([
+  'P',
+  'Q',
+  'W',
+  'E',
+  'R',
+]);
+
+const VALID_SKILL_TAB_SET: ReadonlySet<string> = new Set<InspectedSkillSlot>(
+  SKILL_TAB_ORDER,
+);
+
+export const LANE_OPTIONS: readonly LaneOption[] = Object.freeze([
+  Object.freeze({ id: 'left', label: '左路' }),
+  Object.freeze({ id: 'mid', label: '中路' }),
+  Object.freeze({ id: 'right', label: '右路' }),
+]);
+
+export const LANE_LABELS: Readonly<Record<LaneId, string>> = Object.freeze({
+  left: '左路',
+  mid: '中路',
+  right: '右路',
+});
+
+const VALID_LANE_SET: ReadonlySet<string> = new Set<LaneId>([
+  'left',
+  'mid',
+  'right',
+]);
+
+export const ROLE_LABELS: Readonly<Record<HeroRole, string>> = Object.freeze({
+  tank: '坦克',
+  fighter: '战士',
+  assassin: '刺客',
+  mage: '法师',
+  marksman: '射手',
+  support: '辅助',
+});
+
+export const COVERAGE_DIMENSIONS: readonly CoverageDimensionMeta[] =
+  Object.freeze([
+    Object.freeze({
+      id: 'frontline',
+      label: '前排承伤',
+      shortLabel: '前排',
+      roles: Object.freeze(['tank', 'fighter'] as const),
+      missingHint: '缺少前排承伤：建议随从编入铁壁或断潮客',
+    }),
+    Object.freeze({
+      id: 'dps',
+      label: '持续/爆发输出',
+      shortLabel: '输出',
+      roles: Object.freeze(['marksman', 'assassin', 'mage'] as const),
+      missingHint: '缺少持续/爆发输出：建议编入风翎、夜燕或星火术士',
+    }),
+    Object.freeze({
+      id: 'waveclear',
+      label: '群体清潮',
+      shortLabel: '清潮',
+      roles: Object.freeze(['mage', 'fighter', 'marksman'] as const),
+      missingHint: '缺少群体清潮：建议随从编入星火术士、断潮客或风翎',
+    }),
+    Object.freeze({
+      id: 'control',
+      label: '打断控制',
+      shortLabel: '控制',
+      roles: Object.freeze(['tank', 'assassin', 'mage', 'support'] as const),
+      missingHint: '缺少打断控制：建议随从编入铁壁、夜燕、星火术士或灯语者',
+    }),
+    Object.freeze({
+      id: 'sustain',
+      label: '保塔续航',
+      shortLabel: '续航',
+      roles: Object.freeze(['support', 'tank'] as const),
+      missingHint: '缺少保塔续航：建议随从编入灯语者或铁壁',
+    }),
+  ]);
+
+export const SQUAD_PRESETS: readonly SquadPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'balanced_lanes',
+    name: '稳健三路守线',
+    tagline: '五维完备 · 远程主控配前排清潮',
+    mainHeroId: 'windplume',
+    companionHeroIds: Object.freeze(['ironwall', 'starspark'] as const),
+    companionLanes: Object.freeze(['left', 'right'] as const),
+  }),
+  Object.freeze({
+    id: 'fortress_sustain',
+    name: '高压护塔持久',
+    tagline: '双前排抗压 · 守火护塔硬吃首领波',
+    mainHeroId: 'tidebreaker',
+    companionHeroIds: Object.freeze(['ironwall', 'lanternkeeper'] as const),
+    companionLanes: Object.freeze(['left', 'right'] as const),
+  }),
+  Object.freeze({
+    id: 'dual_carry_roam',
+    name: '双核游走斩首',
+    tagline: '高机动定点斩杀 · 星火清潮保续航',
+    mainHeroId: 'nightswallow',
+    companionHeroIds: Object.freeze(['starspark', 'lanternkeeper'] as const),
+    companionLanes: Object.freeze(['left', 'right'] as const),
+  }),
+]);
+
+function isCanonicalHero(raw: unknown): raw is HeroId {
+  return (
+    typeof raw === 'string' && Object.prototype.hasOwnProperty.call(HERO_MAP, raw)
+  );
+}
+
+function isValidLane(raw: unknown): raw is LaneId {
+  return typeof raw === 'string' && VALID_LANE_SET.has(raw);
+}
+
+function sanitizeSkillTab(raw: unknown): InspectedSkillSlot {
+  if (raw === 'F') {
+    return 'W';
+  }
+  if (typeof raw === 'string' && VALID_SKILL_TAB_SET.has(raw)) {
+    return raw as InspectedSkillSlot;
+  }
+  return 'Q';
+}
+
+function safeSlotClass(slot: SquadSlot | null | undefined): SquadSlot | null {
+  if (slot === 'main' || slot === 'companion1' || slot === 'companion2') {
+    return slot;
+  }
+  return null;
+}
+
+function cloneSelection(selection: SquadSelection): SquadSelection {
+  return {
+    mainHeroId: selection.mainHeroId,
+    companionHeroIds: [
+      selection.companionHeroIds[0],
+      selection.companionHeroIds[1],
+    ],
+    companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
+  };
+}
+
+function areSelectionsEqual(a: SquadSelection, b: SquadSelection): boolean {
+  return (
+    a.mainHeroId === b.mainHeroId &&
+    a.companionHeroIds[0] === b.companionHeroIds[0] &&
+    a.companionHeroIds[1] === b.companionHeroIds[1] &&
+    a.companionLanes[0] === b.companionLanes[0] &&
+    a.companionLanes[1] === b.companionLanes[1]
+  );
+}
+
+function formatCompactNumber(val: number): string {
+  if (!Number.isFinite(val)) {
+    return '0';
+  }
+  return Number.isInteger(val)
+    ? String(val)
+    : val.toFixed(1).replace(/\.0$/, '');
+}
+
+function formatSeries(values: readonly number[], suffix = ''): string {
+  if (values.length === 0) {
+    return `0${suffix}`;
+  }
+  const allEqual = values.every((v) => v === values[0]);
+  if (allEqual) {
+    return `${formatCompactNumber(values[0]!)}${suffix}`;
+  }
+  return `${values.map(formatCompactNumber).join('/')}${suffix}`;
+}
+
+/**
+ * 清洗并去重任意合法/脏编队入参，始终保证输出 3 名互不重复的规范英雄与 2 条合法随从分路。
+ */
+export function sanitizeSquadSelection(
+  input?: Pick<
+    HeroSelectInput,
+    'mainHeroId' | 'companionHeroIds' | 'companionLanes'
+  >,
+): SquadSelection {
+  const mainHeroId: HeroId = isCanonicalHero(input?.mainHeroId)
+    ? input.mainHeroId
+    : DEFAULT_MAIN_HERO_ID;
+
+  const used = new Set<HeroId>([mainHeroId]);
+  const rawCompanions = Array.isArray(input?.companionHeroIds)
+    ? input.companionHeroIds
+    : [];
+
+  // 第一轮：优先保留各随从槽位中本身合法且不重复的英雄，避免误移动另一槽位的合法配置
+  const resolved: [HeroId | null, HeroId | null] = [null, null];
+  for (let i = 0; i < 2; i += 1) {
+    const candidate = rawCompanions[i];
+    if (isCanonicalHero(candidate) && !used.has(candidate)) {
+      resolved[i] = candidate;
+      used.add(candidate);
+    }
+  }
+
+  // 第二轮：按默认推荐池顺序为缺失或重复槽位补齐互不重复的规范英雄
+  for (let i = 0; i < 2; i += 1) {
+    if (resolved[i] !== null) {
+      continue;
+    }
+    const nextHero =
+      COMPANION_FALLBACK_ORDER.find((id) => !used.has(id)) ??
+      FALLBACK_HERO_ORDER.find((id) => !used.has(id)) ??
+      HERO_LIST[0]!.id;
+    resolved[i] = nextHero;
+    used.add(nextHero);
+  }
+
+  const rawLanes = Array.isArray(input?.companionLanes)
+    ? input.companionLanes
+    : [];
+  const rawLane0 = rawLanes[0];
+  const rawLane1 = rawLanes[1];
+  const valid0 = isValidLane(rawLane0);
+  const valid1 = isValidLane(rawLane1);
+  let lane0: LaneId;
+  let lane1: LaneId;
+  if (valid0 && valid1) {
+    lane0 = rawLane0;
+    lane1 = rawLane1;
+  } else if (valid0) {
+    lane0 = rawLane0;
+    lane1 = lane0 === 'right' ? 'left' : 'right';
+  } else if (valid1) {
+    lane1 = rawLane1;
+    lane0 = lane1 === 'left' ? 'right' : 'left';
+  } else {
+    lane0 = DEFAULT_COMPANION_LANES[0];
+    lane1 = DEFAULT_COMPANION_LANES[1];
+  }
+
+  return {
+    mainHeroId,
+    companionHeroIds: [resolved[0]!, resolved[1]!],
+    companionLanes: [lane0, lane1],
+  };
+}
+
+/**
+ * 将指定英雄编入主控 / 随从1 / 随从2；若该英雄已在另一槽位则自动互换位置，绝不重复。
+ */
+export function assignHeroToSlot(
+  selection: SquadSelection,
+  heroId: HeroId | (string & {}),
+  targetSlot: SquadSlot,
+): SquadSelection {
+  const clean = sanitizeSquadSelection(selection);
+  if (!isCanonicalHero(heroId)) {
+    return clean;
+  }
+
+  const main = clean.mainHeroId;
+  const [comp1, comp2] = clean.companionHeroIds;
+  const lanes: readonly [LaneId, LaneId] = [
+    clean.companionLanes[0],
+    clean.companionLanes[1],
+  ];
+
+  switch (targetSlot) {
+    case 'main': {
+      if (heroId === main) {
+        return clean;
+      }
+      if (heroId === comp1) {
+        return {
+          mainHeroId: comp1,
+          companionHeroIds: [main, comp2],
+          companionLanes: lanes,
+        };
+      }
+      if (heroId === comp2) {
+        return {
+          mainHeroId: comp2,
+          companionHeroIds: [comp1, main],
+          companionLanes: lanes,
+        };
+      }
+      return {
+        mainHeroId: heroId,
+        companionHeroIds: [comp1, comp2],
+        companionLanes: lanes,
+      };
+    }
+    case 'companion1': {
+      if (heroId === comp1) {
+        return clean;
+      }
+      if (heroId === main) {
+        return {
+          mainHeroId: comp1,
+          companionHeroIds: [main, comp2],
+          companionLanes: lanes,
+        };
+      }
+      if (heroId === comp2) {
+        return {
+          mainHeroId: main,
+          companionHeroIds: [comp2, comp1],
+          companionLanes: lanes,
+        };
+      }
+      return {
+        mainHeroId: main,
+        companionHeroIds: [heroId, comp2],
+        companionLanes: lanes,
+      };
+    }
+    case 'companion2': {
+      if (heroId === comp2) {
+        return clean;
+      }
+      if (heroId === main) {
+        return {
+          mainHeroId: comp2,
+          companionHeroIds: [comp1, main],
+          companionLanes: lanes,
+        };
+      }
+      if (heroId === comp1) {
+        return {
+          mainHeroId: main,
+          companionHeroIds: [comp2, comp1],
+          companionLanes: lanes,
+        };
+      }
+      return {
+        mainHeroId: main,
+        companionHeroIds: [comp1, heroId],
+        companionLanes: lanes,
+      };
+    }
+    default:
+      return clean;
+  }
+}
+
+/**
+ * 调整指定随从（0 = 随从1，1 = 随从2）的开局防守分路（左/中/右路）。
+ */
+export function setCompanionLane(
+  selection: SquadSelection,
+  companionIndex: CompanionIndex,
+  lane: LaneId | (string & {}),
+): SquadSelection {
+  const clean = sanitizeSquadSelection(selection);
+  if (
+    (companionIndex !== 0 && companionIndex !== 1) ||
+    !isValidLane(lane)
+  ) {
+    return clean;
+  }
+  const nextLanes: [LaneId, LaneId] = [
+    clean.companionLanes[0],
+    clean.companionLanes[1],
+  ];
+  if (companionIndex === 0) {
+    nextLanes[0] = lane;
+  } else {
+    nextLanes[1] = lane;
+  }
+  return {
+    mainHeroId: clean.mainHeroId,
+    companionHeroIds: [clean.companionHeroIds[0], clean.companionHeroIds[1]],
+    companionLanes: nextLanes,
+  };
+}
+
+/**
+ * 根据预设 ID 生成对应的推荐 3 人编队配置；未知 ID 返回 null。
+ */
+export function applySquadPreset(
+  presetId: SquadPresetId | (string & {}),
+): SquadSelection | null {
+  const preset = SQUAD_PRESETS.find((entry) => entry.id === presetId);
+  if (!preset) {
+    return null;
+  }
+  return {
+    mainHeroId: preset.mainHeroId,
+    companionHeroIds: [preset.companionHeroIds[0], preset.companionHeroIds[1]],
+    companionLanes: [preset.companionLanes[0], preset.companionLanes[1]],
+  };
+}
+
+/**
+ * 评估当前 3 人编队对 5 大职责维度的覆盖情况，输出覆率评分与缺失告警提示。
+ */
+export function analyzeSquadCoverage(
+  heroIds: readonly (HeroId | (string & {}))[],
+): SquadCoverageViewModel {
+  const safeIds = Array.isArray(heroIds) ? heroIds : [];
+  const uniqueHeroes: HeroDefinition[] = [];
+  const seen = new Set<HeroId>();
+  for (const rawId of safeIds) {
+    if (isCanonicalHero(rawId) && !seen.has(rawId)) {
+      seen.add(rawId);
+      uniqueHeroes.push(HERO_MAP[rawId]);
+    }
+  }
+
+  const dimensions: CoverageDimensionViewModel[] = COVERAGE_DIMENSIONS.map(
+    (meta) => {
+      const roleSet = new Set<HeroRole>(meta.roles);
+      const matched = uniqueHeroes.filter((hero) => roleSet.has(hero.role));
+      const covered = matched.length > 0;
+      return {
+        id: meta.id,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        roles: meta.roles,
+        covered,
+        coveredByHeroIds: matched.map((h) => h.id),
+        coveredByHeroNames: matched.map((h) => h.name),
+        missingHint: covered ? null : meta.missingHint,
+      };
+    },
+  );
+
+  const missingDimensions = dimensions.filter((d) => !d.covered);
+  const warnings = missingDimensions
+    .map((d) => d.missingHint)
+    .filter((hint): hint is string => hint !== null);
+  const totalCount = dimensions.length;
+  const coveredCount = totalCount - missingDimensions.length;
+  const scorePercent =
+    totalCount > 0 ? Math.round((coveredCount / totalCount) * 100) : 0;
+
+  let grade: CoverageGrade;
+  let summaryText: string;
+  if (coveredCount === totalCount) {
+    grade = 'complete';
+    summaryText = '五维职责完备 · 三路守垣攻守均衡';
+  } else if (coveredCount === totalCount - 1) {
+    grade = 'balanced';
+    summaryText = warnings[0] ?? '阵容存在单项职责空缺';
+  } else {
+    grade = 'warning';
+    summaryText = warnings.join('；');
+  }
+
+  return {
+    dimensions,
+    coveredCount,
+    totalCount,
+    scorePercent,
+    grade,
+    summaryText,
+    missingDimensions,
+    warnings,
+  };
+}
+
+/**
+ * 构建单个英雄的 4 件核心推荐成品出装及一行「基础件A + 基础件B + 合成费」路线。
+ */
+export function buildHeroRecommendedItems(
+  heroDef: HeroDefinition,
+): readonly HeroRecommendedItemViewModel[] {
+  const results: HeroRecommendedItemViewModel[] = [];
+  for (const rawId of heroDef.recommendedItems) {
+    const item = getItemDefinition(rawId);
+    if (!item) {
+      continue;
+    }
+    const components: RecommendedRecipeComponent[] = [];
+    for (const compId of item.recipe) {
+      const compDef = getItemDefinition(compId);
+      if (compDef) {
+        components.push({
+          itemId: compDef.id as ItemId,
+          name: compDef.name,
+          cost: compDef.cost,
+        });
+      }
+    }
+
+    const routeParts = components.map(
+      (comp) => `${comp.name}(${comp.cost})`,
+    );
+    if (item.combineCost > 0) {
+      routeParts.push(`合成费 ${item.combineCost}g`);
+    }
+    const routeText =
+      routeParts.length > 0 ? routeParts.join(' + ') : `直购 ${item.cost}g`;
+
+    const statLabels = formatItemStats(item.stats);
+    const statSummary = statLabels.slice(0, 3).join(' · ');
+
+    results.push({
+      itemId: item.id as ItemId,
+      item,
+      accentColor: sanitizeHexColor(item.accentColor, DEFAULT_BRASS_COLOR),
+      components,
+      combineCost: item.combineCost,
+      totalCost: item.cost,
+      routeText,
+      statLabels,
+      statSummary,
+    });
+  }
+  return results;
+}
+
+function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[] {
+  return ACTIVE_SKILL_SLOTS.map((slot) => {
+    const def = heroDef.skills[slot];
+    const keyLabel = SKILL_KEY_LABEL[slot];
+    const firstMana = def.manaCost[0] ?? 0;
+    const firstCd = def.cooldown[0] ?? 0;
+    const rangeLabel =
+      def.range > 0
+        ? `射程 ${def.range}`
+        : def.radius && def.radius > 0
+          ? `全图友军 · 塔圈 ${def.radius}`
+          : '全图生效';
+    const unlockLabel =
+      slot === 'R'
+        ? `Lv.${def.unlockLevel} 大招`
+        : def.unlockLevel > 1
+          ? `Lv.${def.unlockLevel} 解锁`
+          : '开局可用';
+
+    return {
+      slot,
+      keyLabel,
+      def,
+      manaCostShort: `${formatCompactNumber(firstMana)}蓝`,
+      manaCostFull: formatSeries(def.manaCost),
+      cooldownShort: `${formatCompactNumber(firstCd)}s`,
+      cooldownFull: formatSeries(def.cooldown, 's'),
+      rangeLabel,
+      unlockLabel,
+    };
+  });
+}
+
+function resolveMatchingPresetId(
+  selection: SquadSelection,
+): SquadPresetId | null {
+  for (const preset of SQUAD_PRESETS) {
+    if (
+      preset.mainHeroId === selection.mainHeroId &&
+      preset.companionHeroIds[0] === selection.companionHeroIds[0] &&
+      preset.companionHeroIds[1] === selection.companionHeroIds[1] &&
+      preset.companionLanes[0] === selection.companionLanes[0] &&
+      preset.companionLanes[1] === selection.companionLanes[1]
+    ) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
+function describeSlotAssignment(
+  slot: SquadSlot | null,
+  lane: LaneId | null,
+): string | null {
+  if (slot === 'main') {
+    return '主控';
+  }
+  if (slot === 'companion1') {
+    return `随从1·${LANE_LABELS[lane ?? 'left']}`;
+  }
+  if (slot === 'companion2') {
+    return `随从2·${LANE_LABELS[lane ?? 'right']}`;
+  }
+  return null;
+}
+
+/**
+ * 构建「1 主控 + 2 随从」英雄选择与开局编队完整 ViewModel（纯函数，无 DOM 依赖）。
+ */
+export function buildHeroSelectViewModel(
+  input: HeroSelectInput = {},
+): HeroSelectViewModel {
+  const selection = sanitizeSquadSelection(input);
+  const { mainHeroId, companionHeroIds, companionLanes } = selection;
+  const inspectedHeroId: HeroId = isCanonicalHero(input?.inspectedHeroId)
+    ? input.inspectedHeroId
+    : mainHeroId;
+
+  function findSlotForHero(heroId: HeroId): {
+    slot: SquadSlot | null;
+    lane: LaneId | null;
+  } {
+    if (heroId === mainHeroId) {
+      return { slot: 'main', lane: null };
+    }
+    if (heroId === companionHeroIds[0]) {
+      return { slot: 'companion1', lane: companionLanes[0] };
+    }
+    if (heroId === companionHeroIds[1]) {
+      return { slot: 'companion2', lane: companionLanes[1] };
+    }
+    return { slot: null, lane: null };
+  }
+
+  const roster: HeroRosterCardViewModel[] = HERO_LIST.map((hero) => {
+    const { slot, lane } = findSlotForHero(hero.id);
+    return {
+      hero,
+      heroId: hero.id,
+      roleLabel: ROLE_LABELS[hero.role],
+      signatureColor: sanitizeHexColor(hero.signatureColor, DEFAULT_BRASS_COLOR),
+      accentColor: sanitizeHexColor(hero.accentColor, DEFAULT_IVORY_COLOR),
+      assignedSlot: slot,
+      assignedLane: lane,
+      slotBadgeText: describeSlotAssignment(slot, lane),
+      isInspected: hero.id === inspectedHeroId,
+    };
+  });
+
+  const inspectedDef = HERO_MAP[inspectedHeroId];
+  const inspectedAssignment = findSlotForHero(inspectedHeroId);
+  const inspectedHero: InspectedHeroViewModel = {
+    hero: inspectedDef,
+    heroId: inspectedDef.id,
+    roleLabel: ROLE_LABELS[inspectedDef.role],
+    signatureColor: sanitizeHexColor(
+      inspectedDef.signatureColor,
+      DEFAULT_BRASS_COLOR,
+    ),
+    accentColor: sanitizeHexColor(inspectedDef.accentColor, DEFAULT_IVORY_COLOR),
+    assignedSlot: inspectedAssignment.slot,
+    assignedLane: inspectedAssignment.lane,
+    slotLabel:
+      describeSlotAssignment(
+        inspectedAssignment.slot,
+        inspectedAssignment.lane,
+      ) ?? '未编入阵容',
+    passive: inspectedDef.passive,
+    skills: buildHeroSkills(inspectedDef),
+    recommendedItems: buildHeroRecommendedItems(inspectedDef),
+  };
+
+  const mainDef = HERO_MAP[mainHeroId];
+  const comp1Def = HERO_MAP[companionHeroIds[0]];
+  const comp2Def = HERO_MAP[companionHeroIds[1]];
+
+  const squadMembers: readonly [
+    SquadMemberViewModel,
+    SquadMemberViewModel,
+    SquadMemberViewModel,
+  ] = [
+    {
+      slot: 'main',
+      slotTitle: '主控英雄',
+      companionIndex: null,
+      lane: null,
+      laneLabel: '全路游走',
+      hero: mainDef,
+      heroId: mainDef.id,
+      roleLabel: ROLE_LABELS[mainDef.role],
+      signatureColor: sanitizeHexColor(
+        mainDef.signatureColor,
+        DEFAULT_BRASS_COLOR,
+      ),
+      accentColor: sanitizeHexColor(mainDef.accentColor, DEFAULT_IVORY_COLOR),
+      isInspected: mainDef.id === inspectedHeroId,
+    },
+    {
+      slot: 'companion1',
+      slotTitle: '随从 1',
+      companionIndex: 0,
+      lane: companionLanes[0],
+      laneLabel: LANE_LABELS[companionLanes[0]],
+      hero: comp1Def,
+      heroId: comp1Def.id,
+      roleLabel: ROLE_LABELS[comp1Def.role],
+      signatureColor: sanitizeHexColor(
+        comp1Def.signatureColor,
+        DEFAULT_BRASS_COLOR,
+      ),
+      accentColor: sanitizeHexColor(comp1Def.accentColor, DEFAULT_IVORY_COLOR),
+      isInspected: comp1Def.id === inspectedHeroId,
+    },
+    {
+      slot: 'companion2',
+      slotTitle: '随从 2',
+      companionIndex: 1,
+      lane: companionLanes[1],
+      laneLabel: LANE_LABELS[companionLanes[1]],
+      hero: comp2Def,
+      heroId: comp2Def.id,
+      roleLabel: ROLE_LABELS[comp2Def.role],
+      signatureColor: sanitizeHexColor(
+        comp2Def.signatureColor,
+        DEFAULT_BRASS_COLOR,
+      ),
+      accentColor: sanitizeHexColor(comp2Def.accentColor, DEFAULT_IVORY_COLOR),
+      isInspected: comp2Def.id === inspectedHeroId,
+    },
+  ];
+
+  const hasDuplicateCompanionLane = companionLanes[0] === companionLanes[1];
+  const laneDeployNote = hasDuplicateCompanionLane
+    ? `双随从同守${LANE_LABELS[companionLanes[0]]} · 其余两路需主控留意`
+    : `${mainDef.name}主控 · ${comp1Def.name}(${LANE_LABELS[companionLanes[0]]}) · ${comp2Def.name}(${LANE_LABELS[companionLanes[1]]})`;
+
+  const coverage = analyzeSquadCoverage([
+    mainHeroId,
+    companionHeroIds[0],
+    companionHeroIds[1],
+  ]);
+
+  return {
+    mainHeroId,
+    companionHeroIds,
+    companionLanes,
+    inspectedHeroId,
+    selection,
+    activePresetId: resolveMatchingPresetId(selection),
+    roster,
+    inspectedHero,
+    squadMembers,
+    hasDuplicateCompanionLane,
+    laneDeployNote,
+    coverage,
+    presets: SQUAD_PRESETS,
+  };
+}
+
+function renderAstrolabeEmblemSvg(): string {
+  return `<svg viewBox="0 0 36 36" aria-hidden="true">
+    <circle cx="18" cy="18" r="14" fill="none" stroke="#d8a24a" stroke-width="1.4" stroke-dasharray="4 3"/>
+    <polygon points="18,4 21.5,14.5 32,18 21.5,21.5 18,32 14.5,21.5 4,18 14.5,14.5" fill="#d8a24a" fill-opacity="0.26" stroke="#fff3d1" stroke-width="1.3"/>
+    <circle cx="18" cy="18" r="3" fill="#f2b84b"/>
+  </svg>`;
+}
+
+export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
+  const activePreset = vm.presets.find((p) => p.id === vm.activePresetId);
+  const presetTag = activePreset
+    ? `<span class="bl-hs-header-pill bl-hs-header-pill--gold">预设：${escapeHtml(activePreset.name)}</span>`
+    : '<span class="bl-hs-header-pill">自定义编队</span>';
+
+  return `
+    <div class="bl-hs-brand">
+      <div class="bl-hs-brand-emblem">${renderAstrolabeEmblemSvg()}</div>
+      <div class="bl-hs-brand-copy">
+        <div class="bl-hs-brand-row">
+          <h1 class="bl-hs-title">烽垣三路 · 出征编队</h1>
+          ${presetTag}
+        </div>
+        <span class="bl-hs-subtitle">1 主控 + 2 随从三路联防 · 点选英雄检视战术档案与 2 合 1 出装路线</span>
+      </div>
+    </div>
+    <div class="bl-hs-header-meta">
+      <span class="bl-hs-key-hint">实战技能键位 <strong>Q / F / E / R</strong></span>
+      <span class="bl-hs-squad-pill">${escapeHtml(vm.laneDeployNote)}</span>
+    </div>
+  `;
+}
+
+export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
+  const cardsHtml = vm.roster
+    .map((entry) => {
+      const sig = sanitizeHexColor(entry.signatureColor, DEFAULT_BRASS_COLOR);
+      const acc = sanitizeHexColor(entry.accentColor, DEFAULT_IVORY_COLOR);
+      const slotClass = safeSlotClass(entry.assignedSlot);
+      const cardClasses = [
+        'bl-hs-card',
+        entry.isInspected ? 'bl-hs-card--inspected' : '',
+        slotClass ? `bl-hs-card--${slotClass}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const slotBadgeClass = slotClass
+        ? `bl-hs-slot-badge bl-hs-slot-badge--${slotClass}`
+        : 'bl-hs-slot-badge bl-hs-slot-badge--bench';
+      const slotBadgeText = entry.slotBadgeText ?? '待命';
+
+      const mainActive = slotClass === 'main';
+      const c1Active = slotClass === 'companion1';
+      const c2Active = slotClass === 'companion2';
+
+      const statLine = `生${entry.hero.baseStats.maxHp} · 射${entry.hero.baseStats.attackRange} · 速${entry.hero.baseStats.moveSpeed}`;
+
+      return `<article class="${cardClasses}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="hero-card-${escapeHtml(entry.heroId)}">
+        <button type="button" class="bl-hs-card-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="inspect-hero-${escapeHtml(entry.heroId)}" aria-pressed="${entry.isInspected ? 'true' : 'false'}">
+          <div class="bl-hs-card-top">
+            <span class="bl-hs-role-tag">${escapeHtml(entry.roleLabel)}</span>
+            <span class="${slotBadgeClass}" data-testid="hero-slot-badge-${escapeHtml(entry.heroId)}">${escapeHtml(slotBadgeText)}</span>
+          </div>
+          <div class="bl-hs-card-mid">
+            <div class="bl-hs-card-emblem">${renderHeroSilhouetteSvg(entry.hero.silhouette, sig, acc)}</div>
+            <div class="bl-hs-card-id">
+              <div class="bl-hs-card-name-row">
+                <span class="bl-hs-card-name">${escapeHtml(entry.hero.name)}</span>
+                <span class="bl-hs-card-title">${escapeHtml(entry.hero.title)}</span>
+              </div>
+              <span class="bl-hs-card-stats">${escapeHtml(statLine)}</span>
+            </div>
+          </div>
+          <p class="bl-hs-card-summary">${escapeHtml(entry.hero.summary)}</p>
+        </button>
+        <div class="bl-hs-card-actions" role="group" aria-label="${escapeHtml(entry.hero.name)}编队槽位">
+          <button type="button" class="bl-hs-assign-btn${mainActive ? ' bl-hs-assign-btn--active-main' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-slot="main" data-testid="assign-${escapeHtml(entry.heroId)}-main" aria-pressed="${mainActive ? 'true' : 'false'}">主控</button>
+          <button type="button" class="bl-hs-assign-btn${c1Active ? ' bl-hs-assign-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-slot="companion1" data-testid="assign-${escapeHtml(entry.heroId)}-companion1" aria-pressed="${c1Active ? 'true' : 'false'}">随从1</button>
+          <button type="button" class="bl-hs-assign-btn${c2Active ? ' bl-hs-assign-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-slot="companion2" data-testid="assign-${escapeHtml(entry.heroId)}-companion2" aria-pressed="${c2Active ? 'true' : 'false'}">随从2</button>
+        </div>
+      </article>`;
+    })
+    .join('');
+
+  return `
+    <div class="bl-hs-section-head">
+      <span class="bl-hs-section-title">烽垣英雄名册（6 位）</span>
+      <span class="bl-hs-section-note">点击卡片检视档案 · 槽位重复自动互换</span>
+    </div>
+    <div class="bl-hs-roster-grid" data-testid="hero-roster-grid">${cardsHtml}</div>
+  `;
+}
+
+export function renderInspectedDossierHtml(
+  vm: HeroSelectViewModel,
+  inspectedSkillSlot: InspectedSkillSlot = 'Q',
+): string {
+  const detail = vm.inspectedHero;
+  const hero = detail.hero;
+  const sig = sanitizeHexColor(detail.signatureColor, DEFAULT_BRASS_COLOR);
+  const acc = sanitizeHexColor(detail.accentColor, DEFAULT_IVORY_COLOR);
+  const activeTab = sanitizeSkillTab(inspectedSkillSlot);
+  const assignedSlotClass = safeSlotClass(detail.assignedSlot);
+
+  const mainActive = assignedSlotClass === 'main';
+  const c1Active = assignedSlotClass === 'companion1';
+  const c2Active = assignedSlotClass === 'companion2';
+
+  const statItems: readonly { readonly label: string; readonly value: string }[] = [
+    { label: '生命', value: String(hero.baseStats.maxHp) },
+    { label: '法力', value: String(hero.baseStats.maxMana) },
+    {
+      label: hero.baseStats.abilityPower > 0 ? '攻/法' : '攻击',
+      value:
+        hero.baseStats.abilityPower > 0
+          ? `${hero.baseStats.attackDamage}/${hero.baseStats.abilityPower}`
+          : String(hero.baseStats.attackDamage),
+    },
+    { label: '双抗', value: `${hero.baseStats.armor}/${hero.baseStats.magicResist}` },
+    { label: '射程', value: String(hero.baseStats.attackRange) },
+    { label: '移速', value: String(hero.baseStats.moveSpeed) },
+  ];
+
+  const statsStripHtml = statItems
+    .map(
+      (s) =>
+        `<span class="bl-hs-stat-pill"><em>${escapeHtml(s.label)}</em> ${escapeHtml(s.value)}</span>`,
+    )
+    .join('');
+
+  const strengthsHtml = hero.strengths
+    .map((line) => `<li>${escapeHtml(line)}</li>`)
+    .join('');
+
+  // 被动 + Q / F / E / R 全部 5 枚独立 SVG 技能卡
+  const passiveTabSelected = activeTab === 'P';
+  const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel">
+    <div class="bl-hs-skill-tab-top">
+      <span class="bl-hs-keycap bl-hs-keycap--passive">被动</span>
+      <span class="bl-hs-skill-cost">常驻机制</span>
+    </div>
+    <div class="bl-hs-skill-tab-body">
+      <span class="bl-hs-skill-svg">${renderSkillGlyphSvg(hero.id, 'P', sig)}</span>
+      <div class="bl-hs-skill-tab-meta">
+        <span class="bl-hs-skill-tab-name">${escapeHtml(detail.passive.name)}</span>
+        <span class="bl-hs-skill-tab-sub">天生被动</span>
+      </div>
+    </div>
+  </button>`;
+
+  const activeTabsHtml = detail.skills
+    .map((sk) => {
+      const selected = activeTab === sk.slot;
+      const isUlt = sk.slot === 'R';
+      const iconColor = isUlt ? '#f2b84b' : sig;
+      const safeSlot = escapeHtml(sk.slot);
+      const safeKey = escapeHtml(sk.keyLabel);
+      return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel">
+        <div class="bl-hs-skill-tab-top">
+          <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
+          <span class="bl-hs-skill-cost">${escapeHtml(sk.manaCostShort)} · ${escapeHtml(sk.cooldownShort)}</span>
+        </div>
+        <div class="bl-hs-skill-tab-body">
+          <span class="bl-hs-skill-svg">${renderSkillGlyphSvg(hero.id, sk.slot, iconColor)}</span>
+          <div class="bl-hs-skill-tab-meta">
+            <span class="bl-hs-skill-tab-name">${escapeHtml(sk.def.name)}</span>
+            <span class="bl-hs-skill-tab-sub">${escapeHtml(sk.unlockLabel)}</span>
+          </div>
+        </div>
+      </button>`;
+    })
+    .join('');
+
+  let skillDetailHtml: string;
+  if (activeTab === 'P') {
+    skillDetailHtml = `
+      <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-P" data-testid="skill-detail-panel">
+        <div class="bl-hs-skill-detail-head">
+          <span class="bl-hs-skill-detail-title">[被动] ${escapeHtml(detail.passive.name)}</span>
+          <span class="bl-hs-skill-detail-meta">英雄专属被动 · 无需法力与冷却</span>
+        </div>
+        <p class="bl-hs-skill-detail-summary">${escapeHtml(detail.passive.summary)}</p>
+        <div class="bl-hs-tactics-grid">
+          <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
+            <span class="bl-hs-tactic-label">机制详述</span>
+            <p>${escapeHtml(detail.passive.detail)}</p>
+          </div>
+          <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
+            <span class="bl-hs-tactic-label">编队配合注意</span>
+            <p>${escapeHtml(hero.tradeoff)}</p>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    const focusedSkill =
+      detail.skills.find((sk) => sk.slot === activeTab) ?? detail.skills[0]!;
+    const safeFocusedSlot = escapeHtml(focusedSkill.slot);
+    const safeFocusedKey = escapeHtml(focusedSkill.keyLabel);
+    skillDetailHtml = `
+      <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-${safeFocusedSlot}" data-testid="skill-detail-panel">
+        <div class="bl-hs-skill-detail-head">
+          <span class="bl-hs-skill-detail-title">[${safeFocusedKey}] ${escapeHtml(focusedSkill.def.name)}</span>
+          <span class="bl-hs-skill-detail-meta">法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
+        </div>
+        <p class="bl-hs-skill-detail-summary">${escapeHtml(focusedSkill.def.summary)}</p>
+        <div class="bl-hs-tactics-grid">
+          <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
+            <span class="bl-hs-tactic-label">何时施放</span>
+            <p>${escapeHtml(focusedSkill.def.whenToCast)}</p>
+          </div>
+          <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
+            <span class="bl-hs-tactic-label">何时留手</span>
+            <p>${escapeHtml(focusedSkill.def.whenNotToCast)}</p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const itemsHtml = detail.recommendedItems
+    .map((rec) => {
+      const passiveTooltip =
+        rec.item.passiveName && rec.item.passiveDesc
+          ? `【${rec.item.passiveName}】${rec.item.passiveDesc}`
+          : '';
+      const fullTitle = [rec.item.name, rec.statLabels.join(' · '), passiveTooltip]
+        .filter(Boolean)
+        .join(' | ');
+
+      const routeParts = [
+        ...rec.components.map(
+          (comp) =>
+            `<span class="bl-hs-route-comp">${escapeHtml(comp.name)}<em>${formatCompactNumber(comp.cost)}</em></span>`,
+        ),
+        ...(rec.combineCost > 0
+          ? [
+              `<span class="bl-hs-route-fee">合成费 ${formatCompactNumber(rec.combineCost)}g</span>`,
+            ]
+          : []),
+      ];
+      const routeChipsHtml =
+        routeParts.length > 0
+          ? routeParts.join('<span class="bl-hs-route-plus">+</span>')
+          : `<span class="bl-hs-route-fee">直购 ${formatCompactNumber(rec.totalCost)}g</span>`;
+
+      return `<div class="bl-hs-item-card" title="${escapeHtml(fullTitle)}" data-testid="rec-item-${escapeHtml(rec.itemId)}">
+        <div class="bl-hs-item-icon">${renderItemIconSvg(rec.item.iconShape, rec.accentColor, rec.item.tier)}</div>
+        <div class="bl-hs-item-body">
+          <div class="bl-hs-item-top">
+            <span class="bl-hs-item-name">${escapeHtml(rec.item.name)}</span>
+            <span class="bl-hs-item-stats">${escapeHtml(rec.statSummary)}</span>
+            <span class="bl-hs-item-cost">${formatCompactNumber(rec.totalCost)}g</span>
+          </div>
+          <div class="bl-hs-item-route" data-testid="rec-item-route-${escapeHtml(rec.itemId)}">${routeChipsHtml}</div>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  return `
+    <div class="bl-hs-dossier-head" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}">
+      <div class="bl-hs-dossier-emblem">${renderHeroSilhouetteSvg(hero.silhouette, sig, acc)}</div>
+      <div class="bl-hs-dossier-meta">
+        <div class="bl-hs-dossier-top-row">
+          <div class="bl-hs-dossier-title-row">
+            <h2 class="bl-hs-dossier-name">${escapeHtml(hero.name)}</h2>
+            <span class="bl-hs-dossier-title">${escapeHtml(hero.title)}</span>
+            <span class="bl-hs-role-tag bl-hs-role-tag--dossier">${escapeHtml(detail.roleLabel)}</span>
+            <span class="bl-hs-slot-badge ${assignedSlotClass ? `bl-hs-slot-badge--${assignedSlotClass}` : 'bl-hs-slot-badge--bench'}">${escapeHtml(detail.slotLabel)}</span>
+          </div>
+          <div class="bl-hs-dossier-actions" role="group" aria-label="快速编入当前检视英雄">
+            <button type="button" class="bl-hs-dossier-btn${mainActive ? ' bl-hs-dossier-btn--active-main' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(detail.heroId)}" data-slot="main" data-testid="dossier-assign-main" aria-pressed="${mainActive ? 'true' : 'false'}">${mainActive ? '已为主控' : '设为主控'}</button>
+            <button type="button" class="bl-hs-dossier-btn${c1Active ? ' bl-hs-dossier-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(detail.heroId)}" data-slot="companion1" data-testid="dossier-assign-companion1" aria-pressed="${c1Active ? 'true' : 'false'}">${c1Active ? '已在随从1' : '编入随从1'}</button>
+            <button type="button" class="bl-hs-dossier-btn${c2Active ? ' bl-hs-dossier-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(detail.heroId)}" data-slot="companion2" data-testid="dossier-assign-companion2" aria-pressed="${c2Active ? 'true' : 'false'}">${c2Active ? '已在随从2' : '编入随从2'}</button>
+          </div>
+        </div>
+        <p class="bl-hs-dossier-summary">${escapeHtml(hero.summary)}</p>
+        <div class="bl-hs-stats-strip">${statsStripHtml}</div>
+      </div>
+    </div>
+
+    <div class="bl-hs-profile-grid">
+      <div class="bl-hs-profile-box bl-hs-profile-box--strengths">
+        <span class="bl-hs-profile-label">核心优势</span>
+        <ul class="bl-hs-strength-list">${strengthsHtml}</ul>
+      </div>
+      <div class="bl-hs-profile-box bl-hs-profile-box--tradeoff">
+        <span class="bl-hs-profile-label">短板与注意</span>
+        <p class="bl-hs-tradeoff-text">${escapeHtml(hero.tradeoff)}</p>
+      </div>
+    </div>
+
+    <div class="bl-hs-skills-block">
+      <div class="bl-hs-section-head">
+        <span class="bl-hs-section-title">技能档案（被动 + Q / F / E / R）</span>
+        <span class="bl-hs-section-note">点击任意技能切换「何时施放 / 何时留手」战术解析</span>
+      </div>
+      <div class="bl-hs-skill-tabs" role="tablist" aria-label="英雄技能详情">
+        ${passiveTabHtml}
+        ${activeTabsHtml}
+      </div>
+      ${skillDetailHtml}
+    </div>
+
+    <div class="bl-hs-items-block">
+      <div class="bl-hs-section-head">
+        <span class="bl-hs-section-title">推荐 4 件核心成品出装</span>
+        <span class="bl-hs-section-note">基础件 A + 基础件 B + 合成费（悬停查看被动特效）</span>
+      </div>
+      <div class="bl-hs-items-grid" data-testid="recommended-items-grid">${itemsHtml}</div>
+    </div>
+  `;
+}
+
+export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
+  const presetsHtml = vm.presets
+    .map((preset) => {
+      const active = vm.activePresetId === preset.id;
+      return `<button type="button" class="bl-hs-preset-btn${active ? ' bl-hs-preset-btn--active' : ''}" data-action="apply-preset" data-preset-id="${escapeHtml(preset.id)}" data-testid="preset-${escapeHtml(preset.id)}" title="${escapeHtml(preset.tagline)}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(preset.name)}</button>`;
+    })
+    .join('');
+
+  const coverageLightsHtml = vm.coverage.dimensions
+    .map((dim) => {
+      const tooltip = dim.covered
+        ? `${dim.label}：已由 ${dim.coveredByHeroNames.join('、')} 覆盖`
+        : (dim.missingHint ?? `${dim.label}：未覆盖`);
+      return `<span class="bl-hs-cov-chip${dim.covered ? ' bl-hs-cov-chip--ok' : ' bl-hs-cov-chip--miss'}" title="${escapeHtml(tooltip)}" data-testid="coverage-dim-${escapeHtml(dim.id)}">
+        <i class="bl-hs-cov-pip" aria-hidden="true"></i>${escapeHtml(dim.shortLabel)}
+      </span>`;
+    })
+    .join('');
+
+  const covScoreClass =
+    vm.coverage.grade === 'complete'
+      ? 'bl-hs-cov-score bl-hs-cov-score--ok'
+      : 'bl-hs-cov-score bl-hs-cov-score--warn';
+  const covHintClass =
+    vm.coverage.grade === 'complete'
+      ? 'bl-hs-cov-hint bl-hs-cov-hint--ok'
+      : 'bl-hs-cov-hint bl-hs-cov-hint--warn';
+
+  const [mainMember, comp1Member, comp2Member] = vm.squadMembers;
+
+  function renderMemberCard(member: SquadMemberViewModel): string {
+    const sig = sanitizeHexColor(member.signatureColor, DEFAULT_BRASS_COLOR);
+    const acc = sanitizeHexColor(member.accentColor, DEFAULT_IVORY_COLOR);
+    const slotClass = safeSlotClass(member.slot) ?? 'main';
+    const compIdx =
+      member.companionIndex === 0 || member.companionIndex === 1
+        ? member.companionIndex
+        : null;
+    const laneBtnsHtml =
+      compIdx !== null
+        ? `<div class="bl-hs-lane-group" role="group" aria-label="${escapeHtml(member.slotTitle)}分路选择">
+          ${LANE_OPTIONS.map((opt) => {
+            const selected = member.lane === opt.id;
+            const safeOptId = escapeHtml(opt.id);
+            return `<button type="button" class="bl-hs-lane-btn${selected ? ' bl-hs-lane-btn--active' : ''}" data-action="set-lane" data-companion-index="${compIdx}" data-lane="${safeOptId}" data-testid="lane-comp${compIdx + 1}-${safeOptId}" aria-pressed="${selected ? 'true' : 'false'}">${escapeHtml(opt.label)}</button>`;
+          }).join('')}
+        </div>`
+        : '<span class="bl-hs-main-lane-tag">全路游走</span>';
+
+    return `<div class="bl-hs-member-card bl-hs-member-card--${slotClass}${member.isInspected ? ' bl-hs-member-card--inspected' : ''}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-testid="squad-slot-${slotClass}">
+      <button type="button" class="bl-hs-member-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(member.heroId)}" data-testid="squad-inspect-${slotClass}" title="检视 ${escapeHtml(member.hero.name)} 战术档案">
+        <div class="bl-hs-member-emblem">${renderHeroSilhouetteSvg(member.hero.silhouette, sig, acc)}</div>
+        <div class="bl-hs-member-info">
+          <span class="bl-hs-member-slot">${escapeHtml(member.slotTitle)} · ${escapeHtml(member.roleLabel)}</span>
+          <span class="bl-hs-member-name">${escapeHtml(member.hero.name)}</span>
+        </div>
+      </button>
+      ${laneBtnsHtml}
+    </div>`;
+  }
+
+  return `
+    <div class="bl-hs-footer-top">
+      <div class="bl-hs-presets-bar" role="group" aria-label="一键推荐编队预设">
+        <span class="bl-hs-footer-label">一键预设</span>
+        ${presetsHtml}
+      </div>
+      <div class="bl-hs-coverage-bar" data-testid="squad-coverage">
+        <span class="${covScoreClass}" data-testid="coverage-score">职责覆率 ${vm.coverage.coveredCount}/${vm.coverage.totalCount}</span>
+        <div class="bl-hs-cov-lights">${coverageLightsHtml}</div>
+        <span class="${covHintClass}" title="${escapeHtml(vm.coverage.summaryText)}" data-testid="coverage-hint">${escapeHtml(vm.coverage.summaryText)}</span>
+      </div>
+    </div>
+
+    <div class="bl-hs-footer-main">
+      ${renderMemberCard(mainMember)}
+      ${renderMemberCard(comp1Member)}
+      ${renderMemberCard(comp2Member)}
+      <div class="bl-hs-confirm-wrap">
+        <button type="button" class="bl-hs-confirm-btn" data-action="confirm-squad" data-testid="hero-select-confirm">
+          <span class="bl-hs-confirm-label">确认编队 · 登垣出战</span>
+          <span class="bl-hs-confirm-sub${vm.hasDuplicateCompanionLane ? ' bl-hs-confirm-sub--warn' : ''}">${escapeHtml(vm.laneDeployNote)}</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * 渲染完整英雄选择界面 HTML（供挂载器与纯 Node 单元测试验证转义/色值/键帽安全）。
+ */
+export function renderHeroSelectHtml(
+  vm: HeroSelectViewModel,
+  inspectedSkillSlot: InspectedSkillSlot = 'Q',
+): string {
+  return `
+    <section class="bl-hs-shell" data-testid="hero-select-shell" aria-label="烽垣三路英雄选择与开局编队">
+      <header class="bl-hs-header" data-role="header">${renderHeroSelectHeaderHtml(vm)}</header>
+      <div class="bl-hs-body">
+        <section class="bl-hs-roster-pane" data-role="roster" aria-label="6 名英雄名册">${renderRosterPaneHtml(vm)}</section>
+        <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案">${renderInspectedDossierHtml(vm, inspectedSkillSlot)}</aside>
+      </div>
+      <footer class="bl-hs-footer" data-role="footer" aria-label="出征编队与分路配置">${renderSquadFooterHtml(vm)}</footer>
+    </section>
+  `;
+}
+
+/**
+ * 挂载「烽火与星图」1 主控 + 2 随从英雄选择与开局编队组件（零第三方依赖，纯 TypeScript + DOM + 程序化 SVG）。
+ */
+export function mountHeroSelect(
+  container: HTMLElement,
+  actions: HeroSelectActions,
+  initialInput: HeroSelectInput = {},
+): HeroSelectHandle {
+  const root = document.createElement('div');
+  root.className = 'bl-hs-root';
+  root.innerHTML = `
+    <section class="bl-hs-shell" data-testid="hero-select-shell" aria-label="烽垣三路英雄选择与开局编队">
+      <header class="bl-hs-header" data-role="header"></header>
+      <div class="bl-hs-body">
+        <section class="bl-hs-roster-pane" data-role="roster" aria-label="6 名英雄名册"></section>
+        <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案"></aside>
+      </div>
+      <footer class="bl-hs-footer" data-role="footer" aria-label="出征编队与分路配置"></footer>
+    </section>
+  `;
+  container.appendChild(root);
+
+  const headerEl = root.querySelector<HTMLElement>('[data-role="header"]')!;
+  const rosterEl = root.querySelector<HTMLElement>('[data-role="roster"]')!;
+  const dossierEl = root.querySelector<HTMLElement>('[data-role="dossier"]')!;
+  const footerEl = root.querySelector<HTMLElement>('[data-role="footer"]')!;
+
+  let destroyed = false;
+  let currentVm: HeroSelectViewModel = buildHeroSelectViewModel(initialInput);
+  let inspectedSkillSlot: InspectedSkillSlot = 'Q';
+  let isKeyboardMode = false;
+  let pendingFocusTestId: string | null = null;
+
+  let lastHeaderKey = '';
+  let lastRosterKey = '';
+  let lastDossierKey = '';
+  let lastFooterKey = '';
+
+  function matchesFocusVisible(el: HTMLElement): boolean {
+    try {
+      return typeof el.matches === 'function' && el.matches(':focus-visible');
+    } catch {
+      return false;
+    }
+  }
+
+  function captureKeyboardFocusTestId(): string | null {
+    if (pendingFocusTestId !== null) {
+      const targetId = pendingFocusTestId;
+      pendingFocusTestId = null;
+      return targetId;
+    }
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !root.contains(active)) {
+      return null;
+    }
+    if (!isKeyboardMode && !matchesFocusVisible(active)) {
+      return null;
+    }
+    return active.dataset.testid ?? null;
+  }
+
+  function restoreKeyboardFocus(testId: string | null): void {
+    if (!testId) {
+      return;
+    }
+    const candidates = root.querySelectorAll<HTMLElement>('[data-testid]');
+    for (const candidate of candidates) {
+      if (candidate.dataset.testid === testId) {
+        if (document.activeElement !== candidate) {
+          candidate.focus({ preventScroll: true });
+        }
+        break;
+      }
+    }
+  }
+
+  function render(vm: HeroSelectViewModel): void {
+    const focusTestId = captureKeyboardFocusTestId();
+    const squadKey = `${vm.mainHeroId}|${vm.companionHeroIds[0]}:${vm.companionLanes[0]}|${vm.companionHeroIds[1]}:${vm.companionLanes[1]}`;
+
+    const headerKey = `${squadKey}|${vm.activePresetId ?? ''}`;
+    if (headerKey !== lastHeaderKey) {
+      lastHeaderKey = headerKey;
+      headerEl.innerHTML = renderHeroSelectHeaderHtml(vm);
+    }
+
+    const rosterKey = `${squadKey}|${vm.inspectedHeroId}`;
+    if (rosterKey !== lastRosterKey) {
+      lastRosterKey = rosterKey;
+      rosterEl.innerHTML = renderRosterPaneHtml(vm);
+    }
+
+    const dossierKey = `${squadKey}|${vm.inspectedHeroId}|${inspectedSkillSlot}`;
+    if (dossierKey !== lastDossierKey) {
+      lastDossierKey = dossierKey;
+      dossierEl.innerHTML = renderInspectedDossierHtml(vm, inspectedSkillSlot);
+    }
+
+    const footerKey = `${squadKey}|${vm.inspectedHeroId}|${vm.activePresetId ?? ''}`;
+    if (footerKey !== lastFooterKey) {
+      lastFooterKey = footerKey;
+      footerEl.innerHTML = renderSquadFooterHtml(vm);
+    }
+
+    restoreKeyboardFocus(focusTestId);
+  }
+
+  function inspectHero(heroId: HeroId): void {
+    if (destroyed || !isCanonicalHero(heroId)) {
+      return;
+    }
+    if (currentVm.inspectedHeroId === heroId) {
+      return;
+    }
+    inspectedSkillSlot = 'Q';
+    currentVm = buildHeroSelectViewModel({
+      mainHeroId: currentVm.mainHeroId,
+      companionHeroIds: currentVm.companionHeroIds,
+      companionLanes: currentVm.companionLanes,
+      inspectedHeroId: heroId,
+    });
+    render(currentVm);
+    actions.onInspectHero?.(heroId);
+  }
+
+  function inspectSkill(slot: InspectedSkillSlot): void {
+    if (destroyed) {
+      return;
+    }
+    const nextSlot = sanitizeSkillTab(slot);
+    if (nextSlot === inspectedSkillSlot) {
+      if (pendingFocusTestId !== null) {
+        const targetId = pendingFocusTestId;
+        pendingFocusTestId = null;
+        restoreKeyboardFocus(targetId);
+      }
+      return;
+    }
+    inspectedSkillSlot = nextSlot;
+    render(currentVm);
+  }
+
+  function assignHero(heroId: HeroId, slot: SquadSlot): void {
+    if (
+      destroyed ||
+      !isCanonicalHero(heroId) ||
+      safeSlotClass(slot) === null
+    ) {
+      return;
+    }
+    const nextSelection = assignHeroToSlot(currentVm.selection, heroId, slot);
+    const selectionChanged = !areSelectionsEqual(
+      currentVm.selection,
+      nextSelection,
+    );
+    const heroChanged = currentVm.inspectedHeroId !== heroId;
+    if (!selectionChanged && !heroChanged) {
+      return;
+    }
+    if (heroChanged) {
+      inspectedSkillSlot = 'Q';
+    }
+    currentVm = buildHeroSelectViewModel({
+      ...nextSelection,
+      inspectedHeroId: heroId,
+    });
+    render(currentVm);
+    if (heroChanged) {
+      actions.onInspectHero?.(heroId);
+    }
+    if (selectionChanged) {
+      actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+    }
+  }
+
+  function updateCompanionLane(
+    companionIndex: CompanionIndex,
+    lane: LaneId,
+  ): void {
+    if (
+      destroyed ||
+      (companionIndex !== 0 && companionIndex !== 1) ||
+      !isValidLane(lane)
+    ) {
+      return;
+    }
+    const nextSelection = setCompanionLane(
+      currentVm.selection,
+      companionIndex,
+      lane,
+    );
+    if (areSelectionsEqual(currentVm.selection, nextSelection)) {
+      return;
+    }
+    currentVm = buildHeroSelectViewModel({
+      ...nextSelection,
+      inspectedHeroId: currentVm.inspectedHeroId,
+    });
+    render(currentVm);
+    actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+  }
+
+  function applyPreset(presetId: SquadPresetId): void {
+    if (destroyed) {
+      return;
+    }
+    const nextSelection = applySquadPreset(presetId);
+    if (!nextSelection) {
+      return;
+    }
+    const selectionChanged = !areSelectionsEqual(
+      currentVm.selection,
+      nextSelection,
+    );
+    const heroChanged = currentVm.inspectedHeroId !== nextSelection.mainHeroId;
+    const skillChanged = inspectedSkillSlot !== 'Q';
+    inspectedSkillSlot = 'Q';
+    if (selectionChanged || heroChanged || skillChanged) {
+      currentVm = buildHeroSelectViewModel({
+        ...nextSelection,
+        inspectedHeroId: nextSelection.mainHeroId,
+      });
+      render(currentVm);
+    }
+    actions.onApplyPreset?.(presetId, cloneSelection(currentVm.selection));
+    if (heroChanged) {
+      actions.onInspectHero?.(currentVm.inspectedHeroId);
+    }
+    if (selectionChanged) {
+      actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+    }
+  }
+
+  function confirm(): SquadSelection {
+    const confirmed = cloneSelection(currentVm.selection);
+    if (!destroyed) {
+      actions.onConfirm(confirmed);
+    }
+    return confirmed;
+  }
+
+  function handlePointerDown(): void {
+    isKeyboardMode = false;
+  }
+
+  function handleKeyDown(event: Event): void {
+    if (destroyed) {
+      return;
+    }
+    const keyEvent = event as KeyboardEvent;
+    const key = keyEvent.key;
+    if (
+      key === 'Tab' ||
+      key === 'Enter' ||
+      key === ' ' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowDown' ||
+      key === 'Home' ||
+      key === 'End'
+    ) {
+      isKeyboardMode = true;
+    }
+
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const tabEl = target.closest<HTMLElement>(
+      '[role="tab"][data-action="inspect-skill"]',
+    );
+    if (!tabEl) {
+      return;
+    }
+    const currentTabSlot = sanitizeSkillTab(tabEl.dataset.skillSlot);
+    const currentIdx = SKILL_TAB_ORDER.indexOf(currentTabSlot);
+    if (currentIdx < 0) {
+      return;
+    }
+
+    let nextIdx = -1;
+    if (key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % SKILL_TAB_ORDER.length;
+    } else if (key === 'ArrowLeft') {
+      nextIdx =
+        (currentIdx - 1 + SKILL_TAB_ORDER.length) % SKILL_TAB_ORDER.length;
+    } else if (key === 'Home') {
+      nextIdx = 0;
+    } else if (key === 'End') {
+      nextIdx = SKILL_TAB_ORDER.length - 1;
+    }
+
+    if (nextIdx >= 0) {
+      keyEvent.preventDefault();
+      const nextSlot = SKILL_TAB_ORDER[nextIdx]!;
+      pendingFocusTestId = `skill-tab-${nextSlot}`;
+      inspectSkill(nextSlot);
+    }
+  }
+
+  function handleClick(event: Event): void {
+    if (destroyed) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const actionEl = target.closest<HTMLElement>('[data-action]');
+    if (!actionEl) {
+      return;
+    }
+
+    const action = actionEl.dataset.action;
+    switch (action) {
+      case 'inspect-hero': {
+        const heroId = actionEl.dataset.heroId;
+        if (heroId && isCanonicalHero(heroId)) {
+          inspectHero(heroId);
+        }
+        break;
+      }
+      case 'inspect-skill': {
+        const slot = actionEl.dataset.skillSlot;
+        if (slot) {
+          inspectSkill(sanitizeSkillTab(slot));
+        }
+        break;
+      }
+      case 'assign-hero': {
+        const heroId = actionEl.dataset.heroId;
+        const slot = actionEl.dataset.slot;
+        if (
+          heroId &&
+          isCanonicalHero(heroId) &&
+          (slot === 'main' || slot === 'companion1' || slot === 'companion2')
+        ) {
+          assignHero(heroId, slot);
+        }
+        break;
+      }
+      case 'set-lane': {
+        const idxRaw = Number(actionEl.dataset.companionIndex);
+        const lane = actionEl.dataset.lane;
+        if ((idxRaw === 0 || idxRaw === 1) && isValidLane(lane)) {
+          updateCompanionLane(idxRaw, lane);
+        }
+        break;
+      }
+      case 'apply-preset': {
+        const presetId = actionEl.dataset.presetId;
+        if (presetId && SQUAD_PRESETS.some((p) => p.id === presetId)) {
+          applyPreset(presetId as SquadPresetId);
+        }
+        break;
+      }
+      case 'confirm-squad': {
+        confirm();
+        break;
+      }
+    }
+  }
+
+  root.addEventListener('pointerdown', handlePointerDown);
+  root.addEventListener('keydown', handleKeyDown);
+  root.addEventListener('click', handleClick);
+  render(currentVm);
+
+  return {
+    update(vm: HeroSelectViewModel): void {
+      if (destroyed) {
+        return;
+      }
+      if (vm.inspectedHeroId !== currentVm.inspectedHeroId) {
+        inspectedSkillSlot = 'Q';
+      }
+      currentVm = vm;
+      render(currentVm);
+    },
+    getViewModel(): HeroSelectViewModel {
+      return currentVm;
+    },
+    getSelection(): SquadSelection {
+      return cloneSelection(currentVm.selection);
+    },
+    getInspectedSkillSlot(): InspectedSkillSlot {
+      return inspectedSkillSlot;
+    },
+    inspectHero,
+    inspectSkill,
+    assignHero,
+    setCompanionLane: updateCompanionLane,
+    applyPreset,
+    confirm,
+    destroy(): void {
+      if (destroyed) {
+        return;
+      }
+      destroyed = true;
+      root.removeEventListener('pointerdown', handlePointerDown);
+      root.removeEventListener('keydown', handleKeyDown);
+      root.removeEventListener('click', handleClick);
+      root.remove();
+    },
+  };
+}

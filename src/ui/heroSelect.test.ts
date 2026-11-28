@@ -1,0 +1,983 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { HERO_LIST, HERO_MAP } from '../data/heroes';
+import type { HeroId, LaneId } from '../data/types';
+import {
+  DEFAULT_COMPANION_HERO_IDS,
+  DEFAULT_COMPANION_LANES,
+  DEFAULT_MAIN_HERO_ID,
+  SQUAD_PRESETS,
+  analyzeSquadCoverage,
+  applySquadPreset,
+  assignHeroToSlot,
+  buildHeroRecommendedItems,
+  buildHeroSelectViewModel,
+  escapeHtml,
+  mountHeroSelect,
+  renderHeroSelectHeaderHtml,
+  renderHeroSelectHtml,
+  renderInspectedDossierHtml,
+  renderRosterPaneHtml,
+  renderSquadFooterHtml,
+  sanitizeHexColor,
+  sanitizeSquadSelection,
+  setCompanionLane,
+  type CompanionIndex,
+  type HeroSelectInput,
+  type HeroSelectViewModel,
+  type InspectedSkillSlot,
+  type SquadSelection,
+  type SquadSlot,
+} from './heroSelect';
+
+const FORBIDDEN_DANGER_RED = `#${'ff3b5c'}`;
+
+describe('HeroSelect ViewModel sanitization & deduplication', () => {
+  it('defaults to windplume + [ironwall, starspark] on [left, right] matching balanced_lanes preset', () => {
+    const vm = buildHeroSelectViewModel();
+
+    expect(vm.mainHeroId).toBe(DEFAULT_MAIN_HERO_ID);
+    expect(vm.mainHeroId).toBe('windplume');
+    expect(vm.companionHeroIds).toEqual(DEFAULT_COMPANION_HERO_IDS);
+    expect(vm.companionHeroIds).toEqual(['ironwall', 'starspark']);
+    expect(vm.companionLanes).toEqual(DEFAULT_COMPANION_LANES);
+    expect(vm.companionLanes).toEqual(['left', 'right']);
+    expect(vm.inspectedHeroId).toBe('windplume');
+    expect(vm.activePresetId).toBe('balanced_lanes');
+    expect(vm.roster).toHaveLength(6);
+    expect(vm.squadMembers.map((m) => m.heroId)).toEqual([
+      'windplume',
+      'ironwall',
+      'starspark',
+    ]);
+    expect(vm.hasDuplicateCompanionLane).toBe(false);
+  });
+
+  it('deduplicates duplicate heroes and sanitizes dirty / prototype-pollution inputs into 3 unique canonical heroes', () => {
+    // 全部填同一名英雄 -> 自动去重补齐 3 名互不重复的规范英雄
+    const allSame = buildHeroSelectViewModel({
+      mainHeroId: 'ironwall',
+      companionHeroIds: ['ironwall', 'ironwall'],
+      companionLanes: ['mid', 'mid'],
+    });
+    expect(allSame.mainHeroId).toBe('ironwall');
+    expect(new Set([allSame.mainHeroId, ...allSame.companionHeroIds]).size).toBe(3);
+    expect(allSame.companionLanes).toEqual(['mid', 'mid']);
+    expect(allSame.hasDuplicateCompanionLane).toBe(true);
+
+    // 随从 1 与主控冲突但随从 2 合法 -> 保留随从 2 原槽位英雄，仅重分配随从 1
+    const preserveSlot2 = sanitizeSquadSelection({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['windplume', 'ironwall'],
+      companionLanes: ['left', 'right'],
+    });
+    expect(preserveSlot2.mainHeroId).toBe('windplume');
+    expect(preserveSlot2.companionHeroIds[1]).toBe('ironwall');
+    expect(preserveSlot2.companionHeroIds[0]).not.toBe('windplume');
+    expect(preserveSlot2.companionHeroIds[0]).not.toBe('ironwall');
+
+    // 随从 1 与随从 2 互为重复 -> 保留随从 1，补齐随从 2
+    const dupCompanions = sanitizeSquadSelection({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['tidebreaker', 'tidebreaker'],
+    });
+    expect(dupCompanions.mainHeroId).toBe('windplume');
+    expect(dupCompanions.companionHeroIds[0]).toBe('tidebreaker');
+    expect(dupCompanions.companionHeroIds[1]).not.toBe('tidebreaker');
+    expect(dupCompanions.companionHeroIds[1]).not.toBe('windplume');
+
+    // 原型链键 / 非法字符串 / 空值 / XSS 字符串全部消毒回规范英雄与分路
+    const dirty = buildHeroSelectViewModel({
+      mainHeroId: '__proto__',
+      companionHeroIds: ['constructor', '<script>alert(1)</script>'],
+      companionLanes: ['top', 'toString'],
+      inspectedHeroId: 'valueOf',
+    });
+    expect(dirty.mainHeroId).toBe('windplume');
+    expect(dirty.companionHeroIds).toEqual(['ironwall', 'starspark']);
+    expect(dirty.companionLanes).toEqual(['left', 'right']);
+    expect(dirty.inspectedHeroId).toBe('windplume');
+  });
+
+  it('respects valid inspectedHeroId independently from squad selection', () => {
+    const vm = buildHeroSelectViewModel({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['ironwall', 'starspark'],
+      inspectedHeroId: 'lanternkeeper',
+    });
+    expect(vm.inspectedHeroId).toBe('lanternkeeper');
+    expect(vm.inspectedHero.heroId).toBe('lanternkeeper');
+    expect(vm.inspectedHero.assignedSlot).toBeNull();
+    expect(vm.inspectedHero.slotLabel).toBe('未编入阵容');
+    expect(
+      vm.roster.find((c) => c.heroId === 'lanternkeeper')?.isInspected,
+    ).toBe(true);
+    expect(vm.roster.find((c) => c.heroId === 'windplume')?.isInspected).toBe(
+      false,
+    );
+  });
+});
+
+describe('HeroSelect slot assignment swap & companion lane switching', () => {
+  const baseSelection: SquadSelection = {
+    mainHeroId: 'windplume',
+    companionHeroIds: ['ironwall', 'starspark'],
+    companionLanes: ['left', 'right'],
+  };
+
+  it('swaps positions cleanly without duplicates when assigning a hero already in another slot', () => {
+    // 随从1 -> 主控（主控与随从1互换）
+    const c1ToMain = assignHeroToSlot(baseSelection, 'ironwall', 'main');
+    expect(c1ToMain).toEqual({
+      mainHeroId: 'ironwall',
+      companionHeroIds: ['windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+
+    // 随从2 -> 主控（主控与随从2互换）
+    const c2ToMain = assignHeroToSlot(baseSelection, 'starspark', 'main');
+    expect(c2ToMain).toEqual({
+      mainHeroId: 'starspark',
+      companionHeroIds: ['ironwall', 'windplume'],
+      companionLanes: ['left', 'right'],
+    });
+
+    // 主控 -> 随从1（主控与随从1互换）
+    const mainToC1 = assignHeroToSlot(baseSelection, 'windplume', 'companion1');
+    expect(mainToC1).toEqual({
+      mainHeroId: 'ironwall',
+      companionHeroIds: ['windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+
+    // 主控 -> 随从2（主控与随从2互换）
+    const mainToC2 = assignHeroToSlot(baseSelection, 'windplume', 'companion2');
+    expect(mainToC2).toEqual({
+      mainHeroId: 'starspark',
+      companionHeroIds: ['ironwall', 'windplume'],
+      companionLanes: ['left', 'right'],
+    });
+
+    // 随从1 <-> 随从2 互换
+    const c1ToC2 = assignHeroToSlot(baseSelection, 'ironwall', 'companion2');
+    expect(c1ToC2).toEqual({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['starspark', 'ironwall'],
+      companionLanes: ['left', 'right'],
+    });
+
+    const c2ToC1 = assignHeroToSlot(baseSelection, 'starspark', 'companion1');
+    expect(c2ToC1).toEqual(c1ToC2);
+
+    // 替补英雄编入主控/随从 -> 直接替换目标槽位
+    const benchToMain = assignHeroToSlot(baseSelection, 'tidebreaker', 'main');
+    expect(benchToMain.mainHeroId).toBe('tidebreaker');
+    expect(benchToMain.companionHeroIds).toEqual(['ironwall', 'starspark']);
+
+    const benchToC2 = assignHeroToSlot(
+      baseSelection,
+      'lanternkeeper',
+      'companion2',
+    );
+    expect(benchToC2.mainHeroId).toBe('windplume');
+    expect(benchToC2.companionHeroIds).toEqual(['ironwall', 'lanternkeeper']);
+
+    // 非法英雄 ID 忽略不破坏阵容
+    const badAssign = assignHeroToSlot(baseSelection, '__proto__', 'main');
+    expect(badAssign).toEqual(baseSelection);
+
+    // 穷举全部 6 英雄 × 3 槽位，始终保持 3 名互不重复的规范英雄
+    const slots: readonly SquadSlot[] = ['main', 'companion1', 'companion2'];
+    for (const hero of HERO_LIST) {
+      for (const slot of slots) {
+        const next = assignHeroToSlot(baseSelection, hero.id, slot);
+        const ids = [next.mainHeroId, ...next.companionHeroIds];
+        expect(new Set(ids).size).toBe(3);
+        expect(ids.every((id) => Object.prototype.hasOwnProperty.call(HERO_MAP, id))).toBe(true);
+      }
+    }
+  });
+
+  it('switches companion 1 & companion 2 lanes independently and rejects invalid lanes', () => {
+    const comp1Mid = setCompanionLane(baseSelection, 0, 'mid');
+    expect(comp1Mid.companionLanes).toEqual(['mid', 'right']);
+
+    const comp2Left = setCompanionLane(comp1Mid, 1, 'left');
+    expect(comp2Left.companionLanes).toEqual(['mid', 'left']);
+
+    // 切换分路后不再匹配预设的默认左右分路
+    const vmCustomLane = buildHeroSelectViewModel(comp1Mid);
+    expect(vmCustomLane.activePresetId).toBeNull();
+    expect(
+      vmCustomLane.roster.find((c) => c.heroId === 'ironwall')?.slotBadgeText,
+    ).toBe('随从1·中路');
+
+    // 双随从同路给出提醒标记
+    const sameLane = setCompanionLane(baseSelection, 1, 'left');
+    const vmSameLane = buildHeroSelectViewModel(sameLane);
+    expect(vmSameLane.hasDuplicateCompanionLane).toBe(true);
+    expect(vmSameLane.laneDeployNote).toContain('双随从同守左路');
+
+    // 非法分路被安全忽略
+    const badLane = setCompanionLane(
+      baseSelection,
+      0,
+      'top' as unknown as LaneId,
+    );
+    expect(badLane.companionLanes).toEqual(['left', 'right']);
+  });
+});
+
+describe('HeroSelect 3 squad presets & 5-dimension coverage analysis', () => {
+  it('defines the 3 canonical recommended squad presets accurately and applies them cleanly', () => {
+    expect(SQUAD_PRESETS).toHaveLength(3);
+    expect(SQUAD_PRESETS.map((p) => p.name)).toEqual([
+      '稳健三路守线',
+      '高压护塔持久',
+      '双核游走斩首',
+    ]);
+
+    const p1 = applySquadPreset('balanced_lanes');
+    expect(p1).toEqual({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+
+    const p2 = applySquadPreset('fortress_sustain');
+    expect(p2).toEqual({
+      mainHeroId: 'tidebreaker',
+      companionHeroIds: ['ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+    });
+
+    const p3 = applySquadPreset('dual_carry_roam');
+    expect(p3).toEqual({
+      mainHeroId: 'nightswallow',
+      companionHeroIds: ['starspark', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+    });
+
+    expect(applySquadPreset('__proto__')).toBeNull();
+    expect(applySquadPreset('nonexistent')).toBeNull();
+
+    // 应用预设后 ViewModel 自动点亮对应预设 ID
+    const vm2 = buildHeroSelectViewModel(p2!);
+    expect(vm2.activePresetId).toBe('fortress_sustain');
+    const vm3 = buildHeroSelectViewModel(p3!);
+    expect(vm3.activePresetId).toBe('dual_carry_roam');
+  });
+
+  it('evaluates 5-dimension role coverage scores and emits actionable missing-role warnings', () => {
+    // 1. 稳健三路守线：风翎(marksman) + 铁壁(tank) + 星火术士(mage) -> 5/5 满覆盖
+    const covBalanced = analyzeSquadCoverage([
+      'windplume',
+      'ironwall',
+      'starspark',
+    ]);
+    expect(covBalanced.coveredCount).toBe(5);
+    expect(covBalanced.totalCount).toBe(5);
+    expect(covBalanced.scorePercent).toBe(100);
+    expect(covBalanced.grade).toBe('complete');
+    expect(covBalanced.warnings).toEqual([]);
+
+    // 2. 双核游走斩首：夜燕(assassin) + 星火术士(mage) + 灯语者(support) -> 缺前排承伤
+    const covNoFrontline = analyzeSquadCoverage([
+      'nightswallow',
+      'starspark',
+      'lanternkeeper',
+    ]);
+    expect(covNoFrontline.coveredCount).toBe(4);
+    expect(covNoFrontline.scorePercent).toBe(80);
+    expect(covNoFrontline.grade).toBe('balanced');
+    expect(covNoFrontline.missingDimensions.map((d) => d.id)).toEqual([
+      'frontline',
+    ]);
+    expect(covNoFrontline.warnings[0]).toBe(
+      '缺少前排承伤：建议随从编入铁壁或断潮客',
+    );
+
+    // 3. 高压护塔持久：断潮客(fighter) + 铁壁(tank) + 灯语者(support) -> 缺持续/爆发输出
+    const covNoDps = analyzeSquadCoverage([
+      'tidebreaker',
+      'ironwall',
+      'lanternkeeper',
+    ]);
+    expect(covNoDps.coveredCount).toBe(4);
+    expect(covNoDps.missingDimensions.map((d) => d.id)).toEqual(['dps']);
+    expect(covNoDps.warnings[0]).toContain('缺少持续/爆发输出');
+
+    // 4. 缺保塔续航：断潮客 + 风翎 + 夜燕
+    const covNoSustain = analyzeSquadCoverage([
+      'tidebreaker',
+      'windplume',
+      'nightswallow',
+    ]);
+    expect(covNoSustain.coveredCount).toBe(4);
+    expect(covNoSustain.missingDimensions.map((d) => d.id)).toEqual([
+      'sustain',
+    ]);
+    expect(covNoSustain.warnings[0]).toContain('缺少保塔续航');
+
+    // 5. 缺群体清潮：铁壁 + 夜燕 + 灯语者
+    const covNoWaveclear = analyzeSquadCoverage([
+      'ironwall',
+      'nightswallow',
+      'lanternkeeper',
+    ]);
+    expect(covNoWaveclear.coveredCount).toBe(4);
+    expect(covNoWaveclear.missingDimensions.map((d) => d.id)).toEqual([
+      'waveclear',
+    ]);
+    expect(covNoWaveclear.warnings[0]).toContain('缺少群体清潮');
+
+    // 6. 仅传入无控制无续航组合时触发多维告警（grade === 'warning'）
+    const covMultiMiss = analyzeSquadCoverage(['windplume', 'tidebreaker']);
+    expect(covMultiMiss.coveredCount).toBe(3);
+    expect(covMultiMiss.grade).toBe('warning');
+    expect(covMultiMiss.missingDimensions.map((d) => d.id)).toEqual([
+      'control',
+      'sustain',
+    ]);
+    expect(covMultiMiss.warnings).toHaveLength(2);
+  });
+});
+
+describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safety', () => {
+  it('loads 4 core finished recommended items with accurate 2-to-1 component + combine fee routes for all 6 heroes', () => {
+    for (const hero of HERO_LIST) {
+      const items = buildHeroRecommendedItems(hero);
+      expect(items).toHaveLength(4);
+      for (const rec of items) {
+        expect(rec.item.tier).toBe(2);
+        expect(rec.components).toHaveLength(2);
+        const sumCost =
+          rec.components[0]!.cost + rec.components[1]!.cost + rec.combineCost;
+        expect(sumCost).toBe(rec.totalCost);
+        expect(rec.routeText).toContain(rec.components[0]!.name);
+        expect(rec.routeText).toContain(rec.components[1]!.name);
+        expect(rec.routeText).toContain(`合成费 ${rec.combineCost}g`);
+      }
+
+      // 技能键帽严格为 Q / F / E / R（绝不出现 W）
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      expect(vm.inspectedHero.skills.map((s) => s.keyLabel)).toEqual([
+        'Q',
+        'F',
+        'E',
+        'R',
+      ]);
+    }
+
+    // 风翎 4 件推荐出装明细校验（含双相同基础件 破城重剑）
+    const wpItems = buildHeroRecommendedItems(HERO_MAP.windplume);
+    expect(wpItems.map((i) => i.itemId)).toEqual([
+      'strider_greaves',
+      'gale_recurve',
+      'breaker_greatsword',
+      'night_stiletto',
+    ]);
+    expect(wpItems[1]?.routeText).toBe('精铁短刃(300) + 疾弦(300) + 合成费 550g');
+    expect(wpItems[2]?.routeText).toBe('精铁短刃(300) + 精铁短刃(300) + 合成费 600g');
+  });
+
+  it('renders Q/F/E/R keycaps, 5 skill SVGs, 4 item SVGs, dual tactics, and zero forbidden red across markup and CSS', () => {
+    const vm = buildHeroSelectViewModel({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['ironwall', 'starspark'],
+      inspectedHeroId: 'windplume',
+    });
+
+    const htmlQ = renderHeroSelectHtml(vm, 'Q');
+    const htmlW = renderHeroSelectHtml(vm, 'W');
+    const htmlP = renderHeroSelectHtml(vm, 'P');
+
+    // 键帽显示 Q / F / E / R，选 W 槽时标题显示 [F] 而非 [W]
+    expect(htmlQ).toContain('>[Q]');
+    expect(htmlW).toContain('>[F] 回风踏步<');
+    expect(htmlW).not.toContain('>[W]');
+    expect(htmlQ).toContain('何时施放');
+    expect(htmlQ).toContain('何时留手');
+    expect(htmlP).toContain('[被动] 顺风连弦');
+
+    // 全部 6 张名册卡、5 枚技能 tab、4 件推荐装、3 套预设、5 维覆率灯均存在
+    for (const hero of HERO_LIST) {
+      expect(htmlQ).toContain(`data-testid="hero-card-${hero.id}"`);
+    }
+    for (const slot of ['P', 'Q', 'W', 'E', 'R']) {
+      expect(htmlQ).toContain(`data-testid="skill-tab-${slot}"`);
+    }
+    for (const rec of vm.inspectedHero.recommendedItems) {
+      expect(htmlQ).toContain(`data-testid="rec-item-${rec.itemId}"`);
+      expect(htmlQ).toContain(`合成费 ${rec.combineCost}g`);
+    }
+    for (const preset of SQUAD_PRESETS) {
+      expect(htmlQ).toContain(`data-testid="preset-${preset.id}"`);
+    }
+
+    // 严禁危险红出现在渲染 HTML、CSS 与沙盒页中，且零外部 http/https CDN
+    const cssText = readFileSync(
+      new URL('./heroSelect.css', import.meta.url),
+      'utf8',
+    );
+    const sandboxHtml = readFileSync(
+      new URL('./hero-select-sandbox.html', import.meta.url),
+      'utf8',
+    );
+    for (const artifact of [htmlQ, htmlW, htmlP, cssText, sandboxHtml]) {
+      const normalized = artifact
+        .toLowerCase()
+        .replaceAll('http://www.w3.org/2000/svg', '');
+      expect(normalized).not.toContain(FORBIDDEN_DANGER_RED);
+      expect(normalized).not.toContain('https://');
+      expect(normalized).not.toContain('http://');
+    }
+  });
+
+  it('escapes XSS payloads in text and rejects malicious colors in all render functions', () => {
+    const xss = `"><script>alert(1)</script><img src=x onerror=alert(2)>`;
+    const badColor = `javascript:alert(1);" onload="alert(1)`;
+
+    expect(escapeHtml(xss)).not.toContain('<script');
+    expect(escapeHtml(xss)).not.toContain('<img');
+    expect(sanitizeHexColor(badColor)).toBe('#d8a24a');
+
+    const base = buildHeroSelectViewModel();
+    const evilHero = {
+      ...base.inspectedHero.hero,
+      name: xss,
+      title: xss,
+      summary: xss,
+      strengths: [xss],
+      tradeoff: xss,
+      signatureColor: badColor,
+      accentColor: badColor,
+      passive: {
+        ...base.inspectedHero.passive,
+        name: xss,
+        summary: xss,
+        detail: xss,
+      },
+    };
+    const evilSkills = base.inspectedHero.skills.map((sk) => ({
+      ...sk,
+      def: {
+        ...sk.def,
+        name: xss,
+        summary: xss,
+        whenToCast: xss,
+        whenNotToCast: xss,
+      },
+    }));
+    const evilItems = base.inspectedHero.recommendedItems.map((rec) => ({
+      ...rec,
+      accentColor: badColor,
+      item: {
+        ...rec.item,
+        name: xss,
+        accentColor: badColor,
+        passiveName: xss,
+        passiveDesc: xss,
+      },
+      components: rec.components.map((comp) => ({
+        ...comp,
+        name: xss,
+      })),
+    }));
+
+    const evilVm: HeroSelectViewModel = {
+      ...base,
+      laneDeployNote: xss,
+      roster: base.roster.map((card, idx) =>
+        idx === 0
+          ? {
+              ...card,
+              hero: evilHero,
+              signatureColor: badColor,
+              accentColor: badColor,
+              slotBadgeText: xss,
+            }
+          : card,
+      ),
+      inspectedHero: {
+        ...base.inspectedHero,
+        hero: evilHero,
+        signatureColor: badColor,
+        accentColor: badColor,
+        slotLabel: xss,
+        passive: evilHero.passive,
+        skills: evilSkills,
+        recommendedItems: evilItems,
+      },
+      coverage: {
+        ...base.coverage,
+        summaryText: xss,
+        warnings: [xss],
+      },
+      squadMembers: [
+        {
+          ...base.squadMembers[0],
+          hero: evilHero,
+          signatureColor: badColor,
+          accentColor: badColor,
+        },
+        base.squadMembers[1],
+        base.squadMembers[2],
+      ],
+    };
+
+    const renderedParts = [
+      renderHeroSelectHeaderHtml(evilVm),
+      renderRosterPaneHtml(evilVm),
+      renderInspectedDossierHtml(evilVm, 'Q'),
+      renderInspectedDossierHtml(evilVm, 'P'),
+      renderSquadFooterHtml(evilVm),
+      renderHeroSelectHtml(evilVm, 'W'),
+    ];
+
+    for (const markup of renderedParts) {
+      expect(markup).not.toContain('<script');
+      expect(markup).not.toContain('<img');
+      expect(markup).not.toContain('onload=');
+      expect(markup).not.toContain('javascript:');
+      expect(markup).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+      expect(markup).toContain('#d8a24a');
+    }
+
+    // 确认 HeroId 类型边界
+    const validIds: readonly HeroId[] = HERO_LIST.map((h) => h.id);
+    expect(validIds).toHaveLength(6);
+  });
+
+  it('survives null/dirty inputs, avoids accidental duplicate fallback lanes, supports F skill alias, and blocks tampered slot/keyLabel XSS', () => {
+    // null 入参不抛异常
+    const fromNull = buildHeroSelectViewModel(null as unknown as HeroSelectInput);
+    expect(fromNull.mainHeroId).toBe('windplume');
+    expect(fromNull.companionHeroIds).toEqual(['ironwall', 'starspark']);
+    expect(fromNull.inspectedHeroId).toBe('windplume');
+
+    const emptyCov = analyzeSquadCoverage(null as unknown as HeroId[]);
+    expect(emptyCov.coveredCount).toBe(0);
+    expect(emptyCov.grade).toBe('warning');
+    expect(emptyCov.warnings).toHaveLength(5);
+
+    // 真实 3 人全脆皮组合触发双维缺失（3/5）
+    const tripleCarry = analyzeSquadCoverage([
+      'windplume',
+      'starspark',
+      'nightswallow',
+    ]);
+    expect(tripleCarry.coveredCount).toBe(3);
+    expect(tripleCarry.grade).toBe('warning');
+    expect(tripleCarry.missingDimensions.map((d) => d.id)).toEqual([
+      'frontline',
+      'sustain',
+    ]);
+
+    // 单侧分路缺失或非法时，兜底分路自动避开另一随从分路，避免无意制造双随从同路
+    expect(
+      sanitizeSquadSelection({
+        companionLanes: ['right', 'invalid_lane'],
+      }).companionLanes,
+    ).toEqual(['right', 'left']);
+    expect(
+      sanitizeSquadSelection({
+        companionLanes: ['invalid_lane', 'left'],
+      }).companionLanes,
+    ).toEqual(['right', 'left']);
+    expect(
+      sanitizeSquadSelection({
+        companionLanes: ['mid', undefined],
+      }).companionLanes,
+    ).toEqual(['mid', 'right']);
+
+    // assignHeroToSlot / setCompanionLane 遇到脏槽位或非法随从下标安全返回原编队
+    const baseSel = sanitizeSquadSelection();
+    expect(
+      assignHeroToSlot(baseSel, 'tidebreaker', 'invalid_slot' as SquadSlot),
+    ).toEqual(baseSel);
+    expect(
+      setCompanionLane(baseSel, 2 as unknown as CompanionIndex, 'mid'),
+    ).toEqual(baseSel);
+    expect(
+      setCompanionLane(baseSel, -1 as unknown as CompanionIndex, 'mid'),
+    ).toEqual(baseSel);
+
+    // 'F' 别名映射到 W 技能槽，且展示键帽仍为 [F]
+    const htmlF = renderInspectedDossierHtml(
+      fromNull,
+      'F' as unknown as InspectedSkillSlot,
+    );
+    expect(htmlF).toContain('>[F] 回风踏步<');
+    expect(htmlF).toContain('role="tabpanel"');
+
+    // 被篡改的 slot / keyLabel 不会注入未转义属性
+    const xss = `" onclick="alert(1)"><script>x</script>`;
+    const tamperedVm: HeroSelectViewModel = {
+      ...fromNull,
+      roster: fromNull.roster.map((card, i) =>
+        i === 0 ? { ...card, assignedSlot: xss as unknown as SquadSlot } : card,
+      ),
+      inspectedHero: {
+        ...fromNull.inspectedHero,
+        assignedSlot: xss as unknown as SquadSlot,
+        skills: fromNull.inspectedHero.skills.map((sk, i) =>
+          i === 0
+            ? { ...sk, keyLabel: xss as unknown as 'Q' }
+            : sk,
+        ),
+      },
+      squadMembers: [
+        { ...fromNull.squadMembers[0], slot: xss as unknown as SquadSlot },
+        fromNull.squadMembers[1],
+        fromNull.squadMembers[2],
+      ],
+    };
+    const tamperedMarkup = renderHeroSelectHtml(tamperedVm, 'Q');
+    expect(tamperedMarkup).not.toContain('onclick="alert(1)"');
+    expect(tamperedMarkup).not.toContain('<script>');
+  });
+});
+
+/**
+ * 轻量纯 Node DOM 桩（零第三方依赖），用于真机验证 mountHeroSelect 的
+ * 点击委托、槽位互换、分路切换、预设切换、技能 Tab 键盘导航、焦点保持与 destroy 清理。
+ */
+class StubElement {
+  readonly tagName: string;
+  className = '';
+  readonly dataset: Record<string, string> = {};
+  readonly attributes: Record<string, string> = {};
+  children: StubElement[] = [];
+  parent: StubElement | null = null;
+  private _innerHTML = '';
+  private readonly listeners = new Map<string, Set<(event: Event) => void>>();
+  private readonly doc: StubDocument;
+  focusVisible = false;
+
+  constructor(tagName: string, doc: StubDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.doc = doc;
+  }
+
+  get innerHTML(): string {
+    return this._innerHTML;
+  }
+
+  set innerHTML(html: string) {
+    // 模拟浏览器：若当前聚焦节点位于将被替换的子树内，清空 activeElement
+    if (this.doc.activeElement && this.contains(this.doc.activeElement) && this.doc.activeElement !== this) {
+      this.doc.activeElement = null;
+    }
+    this._innerHTML = html;
+    this.children = [];
+    this.parseMarkupIntoChildren(html);
+  }
+
+  private parseMarkupIntoChildren(html: string): void {
+    const tagRe = /<(section|header|footer|aside|div|article|button)\b([^>]*)>/gi;
+    let match: RegExpExecArray | null = tagRe.exec(html);
+    while (match !== null) {
+      const tag = match[1]!;
+      const attrText = match[2] ?? '';
+      const child = new StubElement(tag, this.doc);
+      const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+      let attrMatch: RegExpExecArray | null = attrRe.exec(attrText);
+      while (attrMatch !== null) {
+        const name = attrMatch[1]!;
+        const value = attrMatch[2]!;
+        child.attributes[name] = value;
+        if (name === 'class') {
+          child.className = value;
+        } else if (name.startsWith('data-')) {
+          const camelKey = name
+            .slice(5)
+            .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+          child.dataset[camelKey] = value;
+        }
+        attrMatch = attrRe.exec(attrText);
+      }
+      child.parent = this;
+      this.children.push(child);
+      match = tagRe.exec(html);
+    }
+  }
+
+  appendChild(child: StubElement): StubElement {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove(): void {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+    }
+  }
+
+  contains(node: StubElement | null): boolean {
+    if (!node) return false;
+    if (node === this) return true;
+    for (const child of this.children) {
+      if (child.contains(node)) return true;
+    }
+    return false;
+  }
+
+  matches(selector: string): boolean {
+    if (selector === ':focus-visible') {
+      return this.focusVisible;
+    }
+    if (selector === '[data-action]') {
+      return typeof this.dataset.action === 'string';
+    }
+    if (selector === '[data-testid]') {
+      return typeof this.dataset.testid === 'string';
+    }
+    if (selector === '[role="tab"][data-action="inspect-skill"]') {
+      return (
+        this.attributes.role === 'tab' &&
+        this.dataset.action === 'inspect-skill'
+      );
+    }
+    const roleMatch = /^\[data-role="([^"]+)"\]$/.exec(selector);
+    if (roleMatch) {
+      return this.dataset.role === roleMatch[1];
+    }
+    const testIdMatch = /^\[data-testid="([^"]+)"\]$/.exec(selector);
+    if (testIdMatch) {
+      return this.dataset.testid === testIdMatch[1];
+    }
+    return false;
+  }
+
+  closest(selector: string): StubElement | null {
+    let cursor: StubElement | null = this;
+    while (cursor) {
+      if (cursor.matches(selector)) {
+        return cursor;
+      }
+      cursor = cursor.parent;
+    }
+    return null;
+  }
+
+  querySelector(selector: string): StubElement | null {
+    for (const child of this.children) {
+      if (child.matches(selector)) {
+        return child;
+      }
+      const nested = child.querySelector(selector);
+      if (nested) {
+        return nested;
+      }
+    }
+    return null;
+  }
+
+  querySelectorAll(selector: string): StubElement[] {
+    const found: StubElement[] = [];
+    for (const child of this.children) {
+      if (child.matches(selector)) {
+        found.push(child);
+      }
+      found.push(...child.querySelectorAll(selector));
+    }
+    return found;
+  }
+
+  focus(): void {
+    this.doc.activeElement = this;
+  }
+
+  addEventListener(type: string, fn: (event: Event) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: (event: Event) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatch(type: string, event: Record<string, unknown>): void {
+    const handlers = this.listeners.get(type);
+    if (!handlers) return;
+    for (const fn of [...handlers]) {
+      fn(event as unknown as Event);
+    }
+  }
+}
+
+class StubDocument {
+  activeElement: StubElement | null = null;
+  createElement(tag: string): StubElement {
+    return new StubElement(tag, this);
+  }
+}
+
+function withStubDom(run: (doc: StubDocument, container: StubElement) => void): void {
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g.document;
+  const prevEl = g.Element;
+  const prevHtmlEl = g.HTMLElement;
+  const doc = new StubDocument();
+  g.document = doc;
+  g.Element = StubElement;
+  g.HTMLElement = StubElement;
+  try {
+    const container = doc.createElement('div');
+    run(doc, container);
+  } finally {
+    g.document = prevDoc;
+    g.Element = prevEl;
+    g.HTMLElement = prevHtmlEl;
+  }
+}
+
+describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callbacks', () => {
+  it('handles click delegation for inspect, swap, lane toggle, presets, skill tabs, confirm, no-op suppression, and destroy', () => {
+    withStubDom((doc, container) => {
+      const onConfirm = vi.fn();
+      const onSelectionChange = vi.fn();
+      const onInspectHero = vi.fn();
+      const onApplyPreset = vi.fn();
+
+      const handle = mountHeroSelect(container as unknown as HTMLElement, {
+        onConfirm,
+        onSelectionChange,
+        onInspectHero,
+        onApplyPreset,
+      });
+
+      const root = container.children[0]!;
+      const clickByTestId = (testId: string): void => {
+        const el = root.querySelector(`[data-testid="${testId}"]`);
+        expect(el).not.toBeNull();
+        root.dispatch('pointerdown', { target: el });
+        root.dispatch('click', { target: el });
+      };
+
+      // 初始为默认编队；重复点击已检视/已占槽按钮不触发多余回调
+      clickByTestId('inspect-hero-windplume');
+      clickByTestId('assign-windplume-main');
+      clickByTestId('lane-comp1-left');
+      expect(onInspectHero).not.toHaveBeenCalled();
+      expect(onSelectionChange).not.toHaveBeenCalled();
+
+      // 点击名册检视夜燕 -> 更新右侧详情并触发 onInspectHero
+      clickByTestId('inspect-hero-nightswallow');
+      expect(handle.getViewModel().inspectedHeroId).toBe('nightswallow');
+      expect(onInspectHero).toHaveBeenCalledTimes(1);
+      expect(onInspectHero).toHaveBeenLastCalledWith('nightswallow');
+
+      // 点击技能卡切换至 F (W 槽) 与被动 (P)
+      clickByTestId('skill-tab-W');
+      expect(handle.getInspectedSkillSlot()).toBe('W');
+      clickByTestId('skill-tab-P');
+      expect(handle.getInspectedSkillSlot()).toBe('P');
+
+      // 在名册点击铁壁「设为主控」-> 铁壁与风翎自动互换，不重复，重置技能 tab 至 Q
+      clickByTestId('assign-ironwall-main');
+      expect(handle.getSelection()).toEqual({
+        mainHeroId: 'ironwall',
+        companionHeroIds: ['windplume', 'starspark'],
+        companionLanes: ['left', 'right'],
+      });
+      expect(handle.getInspectedSkillSlot()).toBe('Q');
+      expect(onSelectionChange).toHaveBeenCalledTimes(1);
+
+      // getSelection 返回独立副本，外部修改不污染内部状态
+      const snap = handle.getSelection();
+      (snap.companionLanes as unknown as LaneId[])[0] = 'mid';
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+
+      // 调整随从 2 分路为左路（触发双随从同路提醒）
+      clickByTestId('lane-comp2-left');
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'left']);
+      expect(handle.getViewModel().hasDuplicateCompanionLane).toBe(true);
+      expect(onSelectionChange).toHaveBeenCalledTimes(2);
+
+      // 一键套用「双核游走斩首」预设
+      clickByTestId('preset-dual_carry_roam');
+      expect(handle.getSelection()).toEqual({
+        mainHeroId: 'nightswallow',
+        companionHeroIds: ['starspark', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+      });
+      expect(handle.getViewModel().coverage.warnings[0]).toBe(
+        '缺少前排承伤：建议随从编入铁壁或断潮客',
+      );
+      expect(onApplyPreset).toHaveBeenCalledTimes(1);
+
+      // 点击「确认编队 · 登垣出战」触发 onConfirm
+      clickByTestId('hero-select-confirm');
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(onConfirm).toHaveBeenLastCalledWith({
+        mainHeroId: 'nightswallow',
+        companionHeroIds: ['starspark', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+      });
+
+      // 键盘焦点恢复：在底部随从卡片按 Enter 检视随从1（星火术士）后焦点不丢失
+      const comp1FooterBtn = root.querySelector(
+        '[data-testid="squad-inspect-companion1"]',
+      )!;
+      expect(comp1FooterBtn).not.toBeNull();
+      comp1FooterBtn.focusVisible = true;
+      comp1FooterBtn.focus();
+      root.dispatch('keydown', {
+        target: comp1FooterBtn,
+        key: 'Enter',
+        preventDefault: vi.fn(),
+      });
+      root.dispatch('click', { target: comp1FooterBtn });
+      expect(handle.getViewModel().inspectedHeroId).toBe('starspark');
+      expect(doc.activeElement?.dataset.testid).toBe(
+        'squad-inspect-companion1',
+      );
+
+      // 技能 tablist 键盘 ArrowRight / ArrowLeft / Home / End 导航并同步移动焦点
+      const tabQ = root.querySelector('[data-testid="skill-tab-Q"]')!;
+      tabQ.focusVisible = true;
+      tabQ.focus();
+      const preventDefault = vi.fn();
+      root.dispatch('keydown', {
+        target: tabQ,
+        key: 'ArrowRight',
+        preventDefault,
+      });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(handle.getInspectedSkillSlot()).toBe('W');
+      expect(doc.activeElement?.dataset.testid).toBe('skill-tab-W');
+
+      const tabW = root.querySelector('[data-testid="skill-tab-W"]')!;
+      root.dispatch('keydown', {
+        target: tabW,
+        key: 'End',
+        preventDefault,
+      });
+      expect(handle.getInspectedSkillSlot()).toBe('R');
+      expect(doc.activeElement?.dataset.testid).toBe('skill-tab-R');
+
+      const tabR = root.querySelector('[data-testid="skill-tab-R"]')!;
+      root.dispatch('keydown', {
+        target: tabR,
+        key: 'Home',
+        preventDefault,
+      });
+      expect(handle.getInspectedSkillSlot()).toBe('P');
+      expect(doc.activeElement?.dataset.testid).toBe('skill-tab-P');
+
+      // destroy 后移除节点并忽略后续事件与 API 回调
+      handle.destroy();
+      expect(container.children).toHaveLength(0);
+      handle.confirm();
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+    });
+  });
+});
