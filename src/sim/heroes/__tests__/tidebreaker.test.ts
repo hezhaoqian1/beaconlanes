@@ -273,26 +273,26 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
       attackSpeedBonus: 0,
     });
 
-    // 掉到 50% 血：+30% 伤害、+17.5% 攻速
+    // 掉到 50% 血：+25% 伤害、+14% 攻速
     hero.hp = hero.maxHp * 0.5;
     harness.advanceTick(sys, 1);
-    expect(hero.attackSpeed).toBeCloseTo(baseAs * 1.175, 4);
+    expect(hero.attackSpeed).toBeCloseTo(baseAs * 1.14, 4);
 
-    // 普攻命中触发 onHeroDamageDealt：补出 +30% 额外物理伤（标 sourceKind: 'other' 防双触发技能装备被动）
+    // 普攻命中触发 onHeroDamageDealt：补出 +25% 额外物理伤（标 sourceKind: 'other' 防双触发技能装备被动）
     const dmgBefore = harness.damageRequests.length;
     sys.hooks.onHeroDamageDealt?.(harness.ctx, hero, enemy, hero.attackDamage, 'physical');
     expect(harness.damageRequests.length).toBe(dmgBefore + 1);
-    expect(harness.damageRequests[dmgBefore]?.amount).toBeCloseTo(hero.attackDamage * 0.3, 4);
+    expect(harness.damageRequests[dmgBefore]?.amount).toBeCloseTo(hero.attackDamage * 0.25, 4);
     expect(harness.damageRequests[dmgBefore]?.sourceKind).toBe('other');
     expect(harness.damageRequests[dmgBefore]?.originPos).toEqual({ x: hero.pos.x, y: hero.pos.y });
 
-    // 掉到 10% 血（已损 90%）：封顶在 70% 已损血（+42% 伤害、+24.5% 攻速）
+    // 掉到 10% 血（已损 90%）：封顶在 70% 已损血（+35% 伤害、+19.6% 攻速）
     hero.hp = hero.maxHp * 0.1;
     harness.advanceTick(sys, 1);
     const capped = getTidebreakerPassiveBonuses(hero);
     expect(capped.missingHpRatio).toBeCloseTo(0.7, 5);
-    expect(capped.damageMult).toBeCloseTo(1.42, 5);
-    expect(hero.attackSpeed).toBeCloseTo(baseAs * 1.245, 4);
+    expect(capped.damageMult).toBeCloseTo(1.35, 5);
+    expect(hero.attackSpeed).toBeCloseTo(baseAs * 1.196, 4);
   });
 
   it('Q1 whiffs directly into full CD; Q1 hit opens zero-mana Q2 execute (even while rooted) and expires cleanly', () => {
@@ -313,7 +313,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
     expect(sysWhiff.hooks.onHeroSkillCast?.(harnessWhiff.ctx, heroWhiff, 'Q', { x: 600, y: 800 })).toBe(true);
     expect(heroWhiff.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_DASH_DISTANCE, 4);
-    expect(heroWhiff.skillCooldownTicks?.Q).toBe(Math.round(8.5 * SIM_TICK_RATE));
+    expect(heroWhiff.skillCooldownTicks?.Q).toBe(Math.round(9 * SIM_TICK_RATE));
     expect(sysWhiff.getTidebreakerSnapshot(heroWhiff.id, heroWhiff).q2Ready).toBe(false);
 
     // 2) Q1 命中敌军：解锁 3s 零蓝耗二段「回潮斩」，对 <35% 血目标造成 +30% 斩杀伤，定身期间仍可原地释放
@@ -347,7 +347,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const q2CastPos = { x: heroHit.pos.x, y: heroHit.pos.y };
     const reqBeforeQ2 = harnessHit.damageRequests.length;
     expect(sysHit.hooks.onHeroSkillCast?.(harnessHit.ctx, heroHit, 'Q')).toBe(true);
-    expect(heroHit.skillCooldownTicks?.Q).toBe(Math.round(8.5 * SIM_TICK_RATE));
+    expect(heroHit.skillCooldownTicks?.Q).toBe(Math.round(9 * SIM_TICK_RATE));
     expect(sysHit.getTidebreakerSnapshot(heroHit.id, heroHit).q2Ready).toBe(false);
 
     const q2Reqs = harnessHit.damageRequests.slice(reqBeforeQ2);
@@ -368,7 +368,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(heroExpire.skillCooldownTicks?.Q).toBe(0);
     harnessExpire.advanceTick(sysExpire, 3 * SIM_TICK_RATE);
     expect(sysExpire.getTidebreakerSnapshot(heroExpire.id, heroExpire).q2Ready).toBe(false);
-    expect(heroExpire.skillCooldownTicks?.Q).toBe(Math.round(8.5 * SIM_TICK_RATE));
+    expect(heroExpire.skillCooldownTicks?.Q).toBe(Math.round(9 * SIM_TICK_RATE));
   });
 
   it('Q1 scales dash distance smoothly by cursor distance [80, 250] so close-range Q2 and melee connect without losing manual 250px full dash', () => {
@@ -416,7 +416,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(passHero.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_DASH_DISTANCE, 4);
   });
 
-  it('W stance grants single 30% DR, records 30% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
+  it('W stance grants single 30% DR, records 24% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
     const hero = makeTidebreaker(1, { x: 600, y: 1100 }, 1);
     const nearEnemy = makeEnemy(2, { x: 600, y: 980 }, { hp: 2000, maxHp: 2000 });
     const farEnemy = makeEnemy(3, { x: 600, y: 860 }, { hp: 2000, maxHp: 2000 });
@@ -429,12 +429,12 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(drStatuses).toHaveLength(1);
     expect(drStatuses[0]?.magnitude).toBeCloseTo(TIDEBREAKER_W_DR, 5);
 
-    // 蓄势期间受到 300 伤害 -> 记录 30% = 90
+    // 蓄势期间受到 300 伤害 -> 记录 24% = 72
     const expectedStored = Math.round(300 * TIDEBREAKER_W_RECORD_RATIO);
     sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearEnemy, 300, 'physical');
     expect(sys.getTidebreakerSnapshot(hero.id, hero).stanceStoredDamage).toBe(expectedStored);
 
-    // 推进 1.5s（90 ticks）到期引爆反震与等额 90 回血
+    // 推进 1.5s（90 ticks）到期引爆反震与等额 72 回血
     const hpBeforeExpiry = hero.hp;
     const preBurstDmgMult = getTidebreakerPassiveBonuses(hero).damageMult;
     const dmgBefore = harness.damageRequests.length;
@@ -443,7 +443,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const burstReqs = harness.damageRequests.slice(dmgBefore);
     expect(burstReqs.some((r) => r.targetId === nearEnemy.id)).toBe(true);
     expect(burstReqs.some((r) => r.targetId === farEnemy.id)).toBe(false);
-    const expectedBurst = (70 + 0.45 * hero.attackDamage + expectedStored) * preBurstDmgMult;
+    const expectedBurst = (65 + 0.45 * hero.attackDamage + expectedStored) * preBurstDmgMult;
     expect(burstReqs[0]?.amount).toBeCloseTo(expectedBurst, 3);
     expect(hero.hp - hpBeforeExpiry).toBeCloseTo(expectedStored, 4);
 
@@ -511,11 +511,11 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
   it('R sweeps 620x165 lane, shatters shields & DR, scales with missing HP, and refunds up to 30% CD at Lv12', () => {
     const hero = makeTidebreaker(1, { x: 600, y: 1400 }, 12); // Lv12 -> R rank 2 (38s CD)
-    hero.hp = hero.maxHp * 0.3; // 70% 已损血吃满被动 +42% 与 R 额外 +45%
+    hero.hp = hero.maxHp * 0.3; // 70% 已损血吃满被动 +35% 与 R 额外 +30%
 
     // 6 只排成纵列的敌军（第 1 只带 400 护盾 + 50% 减伤）
     const enemies = Array.from({ length: 6 }, (_, idx) =>
-      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 500, maxHp: 500 }),
+      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 420, maxHp: 420 }),
     );
     const harness = createHarness([hero, ...enemies]);
     const sys = createHeroSystem();
@@ -624,10 +624,10 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(hero.attackDamage).toBeCloseTo(fullHpAd + 10, 4);
     expect(hero.lifeSteal).toBeCloseTo(fullHpVamp + 0.08, 4);
 
-    // 2) 压到 20% 残血吃满 +24.5% 攻速 + blood_tide，随后阵亡并满血复活 -> 首帧攻速/AD/吸血完全归位满血基线
+    // 2) 压到 20% 残血吃满 +19.6% 攻速 + blood_tide，随后阵亡并满血复活 -> 首帧攻速/AD/吸血完全归位满血基线
     hero.hp = hero.maxHp * 0.2;
     harness.advanceTick(sys, 1);
-    expect(hero.attackSpeed).toBeGreaterThan(fullHpAs * 1.2);
+    expect(hero.attackSpeed).toBeGreaterThan(fullHpAs * 1.15);
     expect(hero.attackDamage).toBeCloseTo(fullHpAd + 10, 4);
 
     hero.hp = 0;

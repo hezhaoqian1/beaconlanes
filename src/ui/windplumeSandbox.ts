@@ -933,8 +933,9 @@ function drawNightswallowShapePreview(
   slot: SkillSlot,
   aimDir: Vec2,
   alphaScale: number,
+  targetPosOverride?: Vec2,
 ): void {
-  const worldTarget = screenToWorld(mouseScreen);
+  const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
   ctx2d.save();
   switch (slot) {
     case 'Q': {
@@ -965,7 +966,7 @@ function drawNightswallowShapePreview(
       ctx2d.fill();
       ctx2d.stroke();
 
-      // 区分 1.65× 核心交汇主目标与 60% 溅射副目标（与 castNightswallowSkill('Q') 1:1 对齐）
+      // 地面层仅绘高亮锁定环；「核心 1.65× / 溅射 60%」文字胶囊在 Step 5b 顶层叠加绘制，杜绝被敌军血条遮挡
       if (qPreview.primaryConvergeTargetId !== null) {
         const primary = latestView.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
         if (primary) {
@@ -974,10 +975,6 @@ function drawNightswallowShapePreview(
           ctx2d.beginPath();
           ctx2d.arc(primary.pos.x, primary.pos.y, primary.radius + 7, 0, Math.PI * 2);
           ctx2d.stroke();
-          ctx2d.fillStyle = `rgba(224, 242, 254, ${(0.96 * alphaScale).toFixed(3)})`;
-          ctx2d.font = 'bold 11px system-ui, sans-serif';
-          ctx2d.textAlign = 'center';
-          ctx2d.fillText('核心 1.65×', primary.pos.x, primary.pos.y - primary.radius - 12);
         }
       }
       if (qPreview.secondaryConvergeTargetIds.length > 0) {
@@ -990,10 +987,6 @@ function drawNightswallowShapePreview(
           ctx2d.beginPath();
           ctx2d.arc(sec.pos.x, sec.pos.y, sec.radius + 5, 0, Math.PI * 2);
           ctx2d.stroke();
-          ctx2d.fillStyle = `rgba(203, 213, 225, ${(0.85 * alphaScale).toFixed(3)})`;
-          ctx2d.font = '10px system-ui, sans-serif';
-          ctx2d.textAlign = 'center';
-          ctx2d.fillText('溅射 60%', sec.pos.x, sec.pos.y - sec.radius - 10);
         }
         ctx2d.setLineDash([]);
       }
@@ -1086,8 +1079,9 @@ function drawStarsparkShapePreview(
   slot: SkillSlot,
   aimDir: Vec2,
   alphaScale: number,
+  targetPosOverride?: Vec2,
 ): void {
-  const worldTarget = screenToWorld(mouseScreen);
+  const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
   const rawDist = Math.hypot(worldTarget.x - hero.pos.x, worldTarget.y - hero.pos.y);
   const angle = Math.atan2(aimDir.y, aimDir.x);
   ctx2d.save();
@@ -1189,8 +1183,9 @@ function drawLanternkeeperShapePreview(
   slot: SkillSlot,
   aimDir: Vec2,
   alphaScale: number,
+  targetPosOverride?: Vec2,
 ): void {
-  const worldTarget = screenToWorld(mouseScreen);
+  const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
   const rawDist = Math.hypot(worldTarget.x - hero.pos.x, worldTarget.y - hero.pos.y);
   const angle = Math.atan2(aimDir.y, aimDir.x);
   ctx2d.save();
@@ -1318,6 +1313,34 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     );
   }
 
+  // 0b) Top-layer Q convergence target pills (unlocked at Lv.1; drawn above unit HP bars so text is never occluded)
+  if (hoveredSkill === 'Q') {
+    const qPreview = computeNightswallowQPreview(hero, view.units, worldTarget);
+    if (qPreview.primaryConvergeTargetId !== null) {
+      const primary = view.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
+      if (primary) {
+        drawOverlayPillLabel(
+          '核心 1.65×',
+          primary.pos.x,
+          primary.pos.y - primary.radius - 28,
+          '#e0f2fe',
+          'rgba(56, 189, 248, 0.9)',
+        );
+      }
+    }
+    for (const secId of qPreview.secondaryConvergeTargetIds) {
+      const sec = view.units.find((u) => u.id === secId);
+      if (!sec) continue;
+      drawOverlayPillLabel(
+        '溅射 60%',
+        sec.pos.x,
+        sec.pos.y - sec.radius - 28,
+        '#cbd5e1',
+        'rgba(148, 163, 184, 0.8)',
+      );
+    }
+  }
+
   if ((hero.level ?? 1) < 6) {
     return;
   }
@@ -1341,10 +1364,25 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     );
     if (preview.executeHpThreshold <= 0) continue;
 
-    const barW = enemy.kind === 'boss' ? 76 : enemy.kind === 'hero' ? 58 : 28;
-    const barH = enemy.kind === 'hero' ? 6 : 4;
+    const barW =
+      enemy.kind === 'boss'
+        ? 76
+        : enemy.kind === 'beast'
+          ? 68
+          : enemy.kind === 'hero'
+            ? 58
+            : 28;
+    const barH =
+      enemy.kind === 'hero' || enemy.kind === 'boss' || enemy.kind === 'beast' ? 6 : 4;
     const bx = enemy.pos.x - barW * 0.5;
-    const by = enemy.pos.y - enemy.radius - (enemy.kind === 'hero' ? 22 : 12);
+    const by =
+      enemy.pos.y -
+      enemy.radius -
+      (enemy.kind === 'hero'
+        ? 22
+        : enemy.kind === 'boss' || enemy.kind === 'beast'
+          ? 18
+          : 12);
     const threshRatio = Math.max(0, Math.min(1, preview.executeHpThreshold / Math.max(1, enemy.maxHp)));
     const notchX = bx + barW * threshRatio;
 
@@ -1668,15 +1706,15 @@ function drawSkillShapePreview(
     return;
   }
   if (heroId === 'nightswallow') {
-    drawNightswallowShapePreview(hero, slot, aimDir, alphaScale);
+    drawNightswallowShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
     return;
   }
   if (heroId === 'starspark') {
-    drawStarsparkShapePreview(hero, slot, aimDir, alphaScale);
+    drawStarsparkShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
     return;
   }
   if (heroId === 'lanternkeeper') {
-    drawLanternkeeperShapePreview(hero, slot, aimDir, alphaScale);
+    drawLanternkeeperShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
     return;
   }
 
@@ -2318,10 +2356,33 @@ function drawUnit(u: UnitState): void {
   ctx2d.restore();
 
   // Overhead HP + Shield bar
-  const barW = u.kind === 'beacon' ? 92 : u.kind === 'tower' ? 76 : u.kind === 'hero' ? 58 : 28;
-  const barH = u.kind === 'hero' || u.kind === 'tower' || u.kind === 'beacon' ? 6 : 4;
+  const barW =
+    u.kind === 'beacon'
+      ? 92
+      : u.kind === 'tower' || u.kind === 'boss'
+        ? 76
+        : u.kind === 'beast'
+          ? 68
+          : u.kind === 'hero'
+            ? 58
+            : 28;
+  const barH =
+    u.kind === 'hero' ||
+    u.kind === 'tower' ||
+    u.kind === 'beacon' ||
+    u.kind === 'boss' ||
+    u.kind === 'beast'
+      ? 6
+      : 4;
   const bx = x - barW * 0.5;
-  const by = y - r - (u.kind === 'hero' ? 22 : u.kind === 'tower' ? 18 : 12);
+  const by =
+    y -
+    r -
+    (u.kind === 'hero'
+      ? 22
+      : u.kind === 'tower' || u.kind === 'boss' || u.kind === 'beast'
+        ? 18
+        : 12);
   ctx2d.fillStyle = 'rgba(9, 13, 31, 0.92)';
   ctx2d.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
   const hpRatio = Math.max(0, Math.min(1, u.hp / Math.max(1, u.maxHp)));

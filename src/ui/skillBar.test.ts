@@ -400,16 +400,25 @@ describe('SkillBar view model & procedural SVG icons', () => {
     expect(qXssHtml).not.toContain('<img');
     expect(qXssHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
 
-    // 边界：非有限冷却值不会拼出 NaNs
-    const nanCdVm: SkillBarViewModel = {
-      ...wpVm,
-      slots: wpVm.slots.map((s) =>
-        s.slot === 'E' ? { ...s, maxCooldownSeconds: Number.NaN } : s,
-      ),
+    // 边界：非有限冷却值、负蓝耗/负阶位/NaN 最大阶位与异常 keyLabel 均严格净化转义
+    const malformedSlot = {
+      ...wpVm.slots[0]!,
+      slot: 'X' as unknown as SkillSlot,
+      keyLabel: '<img src=x onerror=alert(1)>' as unknown as 'Q',
+      rank: -3,
+      maxRank: Number.NaN,
+      manaCost: -15,
+      maxCooldownSeconds: Number.NaN,
     };
-    const nanCdHtml = renderSkillBarTooltipHtml(nanCdVm, 'E');
-    expect(nanCdHtml).toContain('冷却 0s');
-    expect(nanCdHtml).not.toContain('NaN');
+    const malformedVm: SkillBarViewModel = {
+      ...wpVm,
+      slots: [malformedSlot, ...wpVm.slots.slice(1)],
+    };
+    const malformedHtml = renderSkillBarTooltipHtml(malformedVm, 'X' as unknown as SkillSlot);
+    expect(malformedHtml).toContain('0/0 阶 · 法力 0 · 冷却 0s');
+    expect(malformedHtml).not.toContain('<img');
+    expect(malformedHtml).not.toContain('NaN');
+    expect(malformedHtml).not.toContain('-15');
   });
 });
 

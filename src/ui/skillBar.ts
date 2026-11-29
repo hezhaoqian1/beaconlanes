@@ -256,9 +256,13 @@ export function renderSkillBarTooltipHtml(
       : slotVm.def.name;
   const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
   const cdText = `${safeMaxCd.toFixed(1).replace(/\.0$/, '')}s`;
+  const safeRank = Math.round(finiteNonNegative(slotVm.rank, 0));
+  const safeMaxRank = Math.round(finiteNonNegative(slotVm.maxRank, 0));
+  const safeUnlockLevel = Math.round(finiteNonNegative(slotVm.def.unlockLevel, 1));
+  const safeManaCost = Math.round(finiteNonNegative(slotVm.manaCost, 0));
   const rankLabel = slotVm.unlocked
-    ? `${slotVm.rank}/${slotVm.maxRank} 阶`
-    : `Lv.${slotVm.def.unlockLevel} 解锁`;
+    ? `${safeRank}/${safeMaxRank} 阶`
+    : `Lv.${safeUnlockLevel} 解锁`;
   const detailText =
     (slotVm.def.detail ?? '').trim() || slotVm.def.summary;
   const upgradeNoteText = (slotVm.def.upgradeNote ?? '').trim();
@@ -269,12 +273,12 @@ export function renderSkillBarTooltipHtml(
         <span class="bl-tooltip-upgrade-text">${escapeHtml(upgradeNoteText)}</span>
       </div>`
     : '';
-  const keyLabel = SKILL_KEY_LABEL[slotVm.slot] ?? slotVm.keyLabel;
+  const keyLabel = escapeHtml(SKILL_KEY_LABEL[slotVm.slot] ?? slotVm.keyLabel ?? '');
 
   return `
     <div class="bl-tooltip-head">
       <span class="bl-tooltip-title">[${keyLabel}] ${escapeHtml(displayName)}</span>
-      <span class="bl-tooltip-meta">${rankLabel} · 法力 ${slotVm.manaCost} · 冷却 ${cdText}</span>
+      <span class="bl-tooltip-meta">${rankLabel} · 法力 ${safeManaCost} · 冷却 ${cdText}</span>
     </div>
     <div class="bl-tooltip-summary">${escapeHtml(detailText)}</div>
     ${upgradeHtml}
@@ -777,7 +781,7 @@ export function mountSkillBar(
         slotVm.activeBuffSeconds > 0,
       );
 
-      els.manaEl.textContent = `${slotVm.manaCost}`;
+      els.manaEl.textContent = `${Math.round(finiteNonNegative(slotVm.manaCost, 0))}`;
       els.manaEl.classList.toggle(
         'bl-mana-tag--short',
         slotVm.unlocked && !slotVm.hasEnoughMana,
