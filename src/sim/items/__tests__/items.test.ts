@@ -1270,4 +1270,112 @@ describe('Economy, Prep Interest & Gold Rewards', () => {
     ]);
     expect(threeCodices.cdr).toBe(MAX_CDR);
   });
+
+  it('[Shop Validation · 防御品类] verifies exact buy/sell/full-slot duplicate-plate crafting and tenacity/omnivamp caps for all 6 defense items', () => {
+    const defenseItems = getItemsByCategory('defense');
+    expect(defenseItems.map((i) => i.id)).toEqual([
+      'oak_buckler',
+      'bronze_plate',
+      'fortress_cuirass',
+      'bastion_aegis',
+      'warden_mantle',
+      'ember_heart',
+    ]);
+
+    for (const item of defenseItems) {
+      expect(getItemSellValue(item.id)).toBe(Math.floor(item.cost * 0.7));
+
+      if (item.tier === 2) {
+        const bought = buyItem(createEconomyState(2000), item.id);
+        expect(bought.ok).toBe(true);
+        expect(bought.netCost).toBe(item.cost);
+        expect(bought.economy.inventory).toEqual([item.id]);
+        const sold = sellItem(bought.economy, 0);
+        expect(sold.ok).toBe(true);
+        expect(sold.refund).toBe(Math.floor(item.cost * 0.7));
+        expect(sold.economy.inventory).toEqual([]);
+
+        // Full 6-slot bag with 1 matching component crafts in-place (6 -> 6 slots)
+        const craftedOne = buyItem(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              item.recipe[0]!,
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+            ],
+          },
+          item.id,
+        );
+        expect(craftedOne.ok).toBe(true);
+        expect(craftedOne.economy.inventory).toHaveLength(6);
+        expect(craftedOne.consumedSlots).toEqual([0]);
+        expect(craftedOne.netCost).toBe(
+          item.cost - (getItemDefinition(item.recipe[0]!)?.cost ?? 0),
+        );
+
+        // Full 6-slot bag with both components (including duplicate bronze_plate + bronze_plate) shrinks 6 -> 5 slots
+        const craftedTwo = buyItem(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              item.recipe[0]!,
+              item.recipe[1]!,
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+            ],
+          },
+          item.id,
+        );
+        expect(craftedTwo.ok).toBe(true);
+        expect(craftedTwo.economy.inventory).toHaveLength(5);
+        expect(craftedTwo.consumedSlots).toEqual([0, 1]);
+        expect(craftedTwo.netCost).toBe(item.combineCost);
+
+        // Full 6-slot bag with 0 matching components rejected with inventory_full
+        const blocked = quoteItemPurchase(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+              'iron_blade',
+            ],
+          },
+          item.id,
+        );
+        expect(blocked.canBuy).toBe(false);
+        expect(blocked.reason).toBe('inventory_full');
+      }
+    }
+
+    // Defense stat caps:
+    // - 3x warden_mantle: tenacity caps at MAX_TENACITY (0.60), not 0.75
+    const threeMantles = computeHeroStats(TEST_HERO, 1, [
+      'warden_mantle',
+      'warden_mantle',
+      'warden_mantle',
+    ]);
+    expect(threeMantles.tenacity).toBe(MAX_TENACITY);
+    expect(threeMantles.cdr).toBeCloseTo(0.3, 6);
+
+    // - 5x ember_heart + crimson_cleaver: omnivamp caps at MAX_OMNIVAMP (0.50), not 0.51
+    const maxVampDefense = computeHeroStats(TEST_HERO, 1, [
+      'ember_heart',
+      'ember_heart',
+      'ember_heart',
+      'ember_heart',
+      'ember_heart',
+      'crimson_cleaver',
+    ]);
+    expect(maxVampDefense.omnivamp).toBe(MAX_OMNIVAMP);
+  });
 });

@@ -1211,4 +1211,192 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(prismCardHtml).toContain('bl-shop-item-card--affordable');
     expect(prismCardHtml).not.toContain('bl-shop-owned-tag--warn');
   });
+
+  it('[Shop Validation · 防御品类] validates all 6 defense items: catalog filter, hero defaults, duplicate-plate bastion_aegis, 5-upgrade oak_buckler, and owned amber consistency', () => {
+    // 1. 防御分类精确覆盖 2 件基础件 + 4 件成品 = 6 件；铁壁默认选中烽垣重铠，断潮客默认选中余烬暖心甲
+    const ironwallDefVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'defense',
+      heroId: 'ironwall',
+    });
+    expect(ironwallDefVm.filteredItems.map((entry) => entry.itemId)).toEqual([
+      'oak_buckler',
+      'bronze_plate',
+      'fortress_cuirass',
+      'bastion_aegis',
+      'warden_mantle',
+      'ember_heart',
+    ]);
+    expect(ironwallDefVm.selectedItemId).toBe('fortress_cuirass');
+    expect(
+      ironwallDefVm.filteredItems
+        .filter((e) => e.isRecommended)
+        .map((e) => e.itemId),
+    ).toEqual(['fortress_cuirass', 'bastion_aegis', 'warden_mantle']);
+
+    const tidebreakerDefVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'defense',
+      heroId: 'tidebreaker',
+    });
+    expect(tidebreakerDefVm.selectedItemId).toBe('ember_heart');
+    expect(
+      tidebreakerDefVm.filteredItems
+        .filter((e) => e.isRecommended)
+        .map((e) => e.itemId),
+    ).toEqual(['ember_heart']);
+
+    // 2. 逐件校验全部 4 件防御成品的 0/1/2 散件折抵（含星磐卫盾双青铜甲片同散件配方）、属性胶囊、进度 title 与重复持有琥珀警告
+    const defenseFinishedSpecs: readonly {
+      id: ItemId;
+      recipe: readonly [ItemId, ItemId];
+      fullCost: number;
+      combineCost: number;
+      firstDiscount: number;
+      secondDiscount: number;
+      expectedStatLabel: string;
+    }[] = [
+      {
+        id: 'fortress_cuirass',
+        recipe: ['oak_buckler', 'bronze_plate'],
+        fullCost: 1150,
+        combineCost: 530,
+        firstDiscount: 300,
+        secondDiscount: 620,
+        expectedStatLabel: '护甲 +42',
+      },
+      {
+        id: 'bastion_aegis',
+        recipe: ['bronze_plate', 'bronze_plate'],
+        fullCost: 1200,
+        combineCost: 560,
+        firstDiscount: 320,
+        secondDiscount: 640,
+        expectedStatLabel: '魔抗 +45',
+      },
+      {
+        id: 'warden_mantle',
+        recipe: ['oak_buckler', 'mana_bell'],
+        fullCost: 1050,
+        combineCost: 470,
+        firstDiscount: 300,
+        secondDiscount: 580,
+        expectedStatLabel: '韧性 +25%',
+      },
+      {
+        id: 'ember_heart',
+        recipe: ['oak_buckler', 'ember_fang'],
+        fullCost: 1150,
+        combineCost: 500,
+        firstDiscount: 300,
+        secondDiscount: 650,
+        expectedStatLabel: '生命 +360',
+      },
+    ];
+
+    for (const spec of defenseFinishedSpecs) {
+      const vm0 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [],
+        filter: 'defense',
+        selectedItemId: spec.id,
+      });
+      expect(vm0.recipeTree?.fullCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.combineCost).toBe(spec.combineCost);
+      expect(vm0.recipeTree?.netCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.savedGold).toBe(0);
+      const html0 = renderShopDetailHtml(vm0);
+      expect(html0).toContain('bl-shop-passive-status--live');
+      expect(html0).toContain(spec.expectedStatLabel);
+      expect(html0).toContain('class="bl-shop-tree-progress" title="已备齐 0/2');
+
+      const vm1 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.recipe[0]],
+        filter: 'defense',
+        selectedItemId: spec.id,
+      });
+      expect(vm1.recipeTree?.ownedComponentCount).toBe(1);
+      expect(vm1.recipeTree?.savedGold).toBe(spec.firstDiscount);
+      expect(vm1.recipeTree?.netCost).toBe(spec.fullCost - spec.firstDiscount);
+      expect(vm1.recipeTree?.components[0]?.owned).toBe(true);
+      expect(vm1.recipeTree?.components[1]?.owned).toBe(false);
+
+      const vm2 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [...spec.recipe],
+        filter: 'defense',
+        selectedItemId: spec.id,
+      });
+      expect(vm2.recipeTree?.ownedComponentCount).toBe(2);
+      expect(vm2.recipeTree?.savedGold).toBe(spec.secondDiscount);
+      expect(vm2.recipeTree?.netCost).toBe(spec.combineCost);
+      expect(vm2.recipeTree?.components.every((c) => c.owned)).toBe(true);
+
+      const vmOwned = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.id],
+        filter: 'defense',
+        selectedItemId: spec.id,
+      });
+      const ownedHtml = renderShopDetailHtml(vmOwned);
+      expect(ownedHtml).toContain('bl-shop-passive-status--warn');
+      expect(ownedHtml).not.toContain('bl-shop-passive-status--live');
+      expect(ownedHtml).toContain('data-testid="shop-dup-warning"');
+      expect(ownedHtml).toContain(`避免白亏 ${spec.combineCost}g 合成费`);
+    }
+
+    // 3. 基础防御件升级去向：玄木圆盾覆盖全部 5 件成品（铁壁推荐排前），青铜甲片覆盖 3 件且双甲片星磐卫盾单件折抵精确
+    const bucklerVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['fortress_cuirass', 'oak_buckler'],
+      filter: 'defense',
+      selectedItemId: 'oak_buckler',
+      heroId: 'ironwall',
+    });
+    expect(bucklerVm.buildsInto.map((u) => u.itemId).sort()).toEqual([
+      'beacon_censer',
+      'beacon_horn',
+      'ember_heart',
+      'fortress_cuirass',
+      'warden_mantle',
+    ]);
+    expect(bucklerVm.buildsInto.slice(0, 2).every((u) => u.isRecommended)).toBe(true);
+    const bucklerById = new Map(bucklerVm.buildsInto.map((u) => [u.itemId, u]));
+    expect(bucklerById.get('fortress_cuirass')?.ownedCount).toBe(1);
+    expect(bucklerById.get('warden_mantle')?.ownedCount).toBe(0);
+
+    const plateVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['bastion_aegis', 'bronze_plate'],
+      filter: 'defense',
+      selectedItemId: 'bronze_plate',
+      heroId: 'ironwall',
+    });
+    const plateById = new Map(plateVm.buildsInto.map((u) => [u.itemId, u]));
+    expect([...plateById.keys()].sort()).toEqual([
+      'bastion_aegis',
+      'fortress_cuirass',
+      'steadfast_treads',
+    ]);
+    expect(plateById.get('bastion_aegis')?.ownedCount).toBe(1);
+    expect(plateById.get('bastion_aegis')?.selfOwned).toBe(true);
+    expect(plateById.get('bastion_aegis')?.partnerOwned).toBe(false);
+    expect(plateById.get('bastion_aegis')?.netCost).toBe(880);
+
+    // 4. 左侧目录卡：已持有星磐卫盾关绿框切琥珀标，未持有烽垣重铠亮绿框
+    const aegisCardHtml = renderCatalogCardHtml(
+      plateVm.filteredItems.find((e) => e.itemId === 'bastion_aegis')!,
+    );
+    expect(aegisCardHtml).not.toContain('bl-shop-item-card--affordable');
+    expect(aegisCardHtml).toContain('bl-shop-owned-tag--warn');
+
+    const cuirassCardHtml = renderCatalogCardHtml(
+      plateVm.filteredItems.find((e) => e.itemId === 'fortress_cuirass')!,
+    );
+    expect(cuirassCardHtml).toContain('bl-shop-item-card--affordable');
+    expect(cuirassCardHtml).not.toContain('bl-shop-owned-tag--warn');
+  });
 });
