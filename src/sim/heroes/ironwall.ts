@@ -19,7 +19,7 @@ export const IRONWALL_ACCENT_COLOR = 0xf3d08a;
 
 // ── 被动「磐岩承压」常量 ────────────────────────────────────────────
 export const IRONWALL_MAX_ROCK_STACKS = 10;
-export const IRONWALL_PASSIVE_DR_PER_STACK = 0.02;
+export const IRONWALL_PASSIVE_DR_PER_STACK = 0.01;
 export const IRONWALL_PASSIVE_DECAY_TICKS = 5 * SIM_TICK_RATE; // 5.0s = 300 ticks
 export const IRONWALL_PASSIVE_SHOCKWAVE_RADIUS = 190;
 export const IRONWALL_PASSIVE_SHOCKWAVE_BASE = 40;
@@ -27,8 +27,8 @@ export const IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO = 0.045;
 export const IRONWALL_PASSIVE_SLOW_MAGNITUDE = 0.3;
 export const IRONWALL_PASSIVE_SLOW_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 1.5s = 90 ticks
 export const IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS = 20;
-export const IRONWALL_PASSIVE_SHIELD_BASE = 60;
-export const IRONWALL_PASSIVE_SHIELD_HP_RATIO = 0.075;
+export const IRONWALL_PASSIVE_SHIELD_BASE = 50;
+export const IRONWALL_PASSIVE_SHIELD_HP_RATIO = 0.06;
 export const IRONWALL_PASSIVE_SHIELD_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
 
 // ── Q「裂垣震步」常量 ───────────────────────────────────────────────
@@ -44,7 +44,7 @@ export const IRONWALL_Q_VFX_RADIUS = 120;
 export const IRONWALL_Q_VFX_TICKS = 18;
 
 // ── W「玄甲壁垒」常量 ───────────────────────────────────────────────
-export const IRONWALL_W_DAMAGE_REDUCTION = 0.25;
+export const IRONWALL_W_DAMAGE_REDUCTION = 0.16;
 export const IRONWALL_W_TOWER_SHARE_RADIUS = 260;
 export const IRONWALL_W_TOWER_SHIELD_RATIO = 0.5;
 export const IRONWALL_W_VFX_TICKS = 24;
@@ -96,7 +96,7 @@ export interface IronwallHudSnapshot {
   readonly rockStacks: number;
   readonly maxRockStacks: number;
   readonly rockDecayRemainingSeconds: number;
-  /** 当前「岩契」提供的被动减伤百分比（0~18，对应 0%~18%）。 */
+  /** 当前「岩契」提供的被动减伤百分比（0~9，对应 0%~9%）。 */
   readonly passiveDrPercent: number;
   readonly wFortifyRemainingSeconds: number;
   readonly towerShieldShareActive: boolean;
@@ -494,7 +494,7 @@ export function tickIronwall(
 }
 
 /**
- * 铁壁被动「磐岩承压」：承受有效伤害叠 1 层「岩契」（1~9 层每层 +2% 减伤原地刷新）；
+ * 铁壁被动「磐岩承压」：承受有效伤害叠 1 层「岩契」（1~9 层每层 +1% 减伤原地刷新）；
  * 满 10 层先清层移除被动减伤再震出 190 码物理岩波 + 30% 减速 1.5s，最后获 4s 护盾。
  */
 export function onIronwallDamageTaken(
@@ -750,7 +750,7 @@ export function castIronwallSkill(
     }
 
     case 'W': {
-      // 玄甲壁垒：自身获护盾 + 25% 减伤（210 ticks）；260 码内最近存活我方防御塔同步获 50% 等额护盾
+      // 玄甲壁垒：自身获护盾 + 16% 减伤（210 ticks）；260 码内最近存活我方防御塔同步获 50% 等额护盾
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       ensureSkillCooldownRecord(liveHero).W = baseCdTicks;
 
@@ -766,7 +766,7 @@ export function castIronwallSkill(
         (skill.duration?.[rankIdx] ?? 3.5) * SIM_TICK_RATE,
       );
       const shieldAmount =
-        (skill.baseValues[rankIdx] ?? 110) + maxHp * (skill.hpRatio ?? 0.11);
+        (skill.baseValues[rankIdx] ?? 100) + maxHp * (skill.hpRatio ?? 0.095);
 
       ctx.applyStatus(liveHero.id, {
         kind: 'shield',
