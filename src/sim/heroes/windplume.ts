@@ -19,12 +19,12 @@ import { sanitizeHeroLevel, syncHeroUnitStats } from './leveling';
 
 // ── 被动「顺风连弦」常量 ────────────────────────────────────────────
 export const WINDPLUME_MAX_STACKS = 6;
-export const WINDPLUME_STACK_AS_PER_STACK = 0.04;
+export const WINDPLUME_STACK_AS_PER_STACK = 0.035;
 export const WINDPLUME_STACK_MS_PER_STACK = 0.03;
 export const WINDPLUME_STACK_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_KITE_MOVE_THRESHOLD = 18;
 export const WINDPLUME_PIERCING_SHOT_INTERVAL = 4;
-export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.25;
+export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.2;
 
 // ── Q「疾羽齐射」常量 ───────────────────────────────────────────────
 export const WINDPLUME_Q_SPREAD_ANGLES_RAD: readonly number[] = Object.freeze([
@@ -656,7 +656,7 @@ export function castWindplumeSkill(
       commitSkillCostAndCooldown(ctx, hero, 'Q', manaCost, baseCd, cdr, targetPos);
 
       const baseArrowDmg =
-        (skill.baseValues[rankIdx] ?? 60) + hero.attackDamage * (skill.adRatio ?? 0.54);
+        (skill.baseValues[rankIdx] ?? 54) + hero.attackDamage * (skill.adRatio ?? 0.48);
       const slowTicks = Math.round((skill.duration?.[rankIdx] ?? 1.5) * SIM_TICK_RATE);
       const range = skill.range;
       const enemies = getLiveEnemies(ctx, hero);
@@ -855,7 +855,7 @@ export function castWindplumeSkill(
       const range = skill.range;
       const halfWidth = (skill.width ?? 115) / 2;
       const baseUltDmg =
-        (skill.baseValues[rankIdx] ?? 210) + hero.attackDamage * (skill.adRatio ?? 1.0);
+        (skill.baseValues[rankIdx] ?? 190) + hero.attackDamage * (skill.adRatio ?? 0.9);
 
       // Visual piercing lance projectile
       ctx.spawnProjectile({
