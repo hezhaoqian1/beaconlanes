@@ -341,7 +341,7 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     expect(hero.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
   });
 
-  it('E 暗羽幕 grants 55% DR + 30% haste and silences nearby enemies for 1.0s (Lv2) / 1.4s (Lv9)', () => {
+  it('E 暗羽幕 grants 55% DR + 30% haste and silences nearby enemies for 1.6s (Lv2) / 2.2s (Lv9)', () => {
     const heroLv2 = createHeroUnit(2, { x: 600, y: 1000 });
     const bomber = createEnemy(10, { x: 640, y: 950 }, { minionArchetype: 'bomber' });
     const farEnemy = createEnemy(11, { x: 600, y: 700 });
@@ -352,18 +352,18 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     expect(heroLv2.statuses.some((s) => s.kind === 'damage_reduction' && s.magnitude === 0.55)).toBe(true);
     expect(heroLv2.statuses.some((s) => s.kind === 'haste' && s.magnitude === 0.3)).toBe(true);
     expect(bomber.statuses.find((s) => s.kind === 'silence')?.remainingTicks).toBe(
-      Math.round(1.0 * SIM_TICK_RATE),
+      Math.round(1.6 * SIM_TICK_RATE),
     );
     expect(farEnemy.statuses.some((s) => s.kind === 'silence')).toBe(false);
 
-    // Lv9 rank 2 -> 1.4s silence even if stale hero.skillRanks.E is 1
+    // Lv9 rank 2 -> 2.2s silence even if stale hero.skillRanks.E is 1
     const heroLv9 = createHeroUnit(9, { x: 600, y: 1000 });
     heroLv9.skillRanks!.E = 1; // intentionally stale to verify authoritative level rank lookup
     const healer = createEnemy(12, { x: 620, y: 980 }, { minionArchetype: 'healer' });
     const h2 = createHarness([heroLv9, healer]);
     expect(castNightswallowSkill(h2.ctx, heroLv9, 'E', createNightswallowRuntimeState(), 0, 0, 0)).toBe(true);
     expect(healer.statuses.find((s) => s.kind === 'silence')?.remainingTicks).toBe(
-      Math.round(1.4 * SIM_TICK_RATE),
+      Math.round(2.2 * SIM_TICK_RATE),
     );
   });
 

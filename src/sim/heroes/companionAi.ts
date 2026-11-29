@@ -1095,6 +1095,27 @@ function decideTidebreakerSkill(
 /**
  * 夜燕随从技能决策：E 专断自爆/治疗与残血分裂精英裂解，R/W/Q 优先收割已沉默分裂精英与残血目标。
  */
+function hasActiveUnsilencedSplitterForHero(
+  hero: UnitState,
+  world: SimWorldView,
+  lane: LaneId,
+): boolean {
+  for (let i = 0; i < world.units.length; i += 1) {
+    const u = world.units[i]!;
+    if (
+      u.alive &&
+      u.hp > 0 &&
+      u.team !== hero.team &&
+      u.eliteAffix === 'splitter' &&
+      !hasActiveStatus(u, 'silence') &&
+      (u.lane === lane || dist(hero.pos, u.pos) <= 650)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function decideNightswallowSkill(
   hero: UnitState,
   world: SimWorldView,
@@ -1106,57 +1127,51 @@ function decideNightswallowSkill(
   const silencedSplitter = nearbyEnemies.find(
     (e) => e.eliteAffix === 'splitter' && hasActiveStatus(e, 'silence'),
   );
+  // 高优打断（分裂精英/自爆兵）不留法力底线，避免 80~105 蓝时被 15% 保留线卡住错过沉默窗口
+  const eInterruptReady = getReadySkill(hero, 'E', 0) !== null;
   const eReady = getReadySkill(hero, 'E', 0.15) !== null;
 
-  // 本路是否存在尚未进入斩杀沉默窗的健康分裂精英（全路感知，避免提前挥霍 E）
-  let laneHealthySplitter = false;
-  for (let i = 0; i < world.units.length; i += 1) {
-    const u = world.units[i]!;
-    if (
-      u.alive &&
-      u.hp > 0 &&
-      u.team !== hero.team &&
-      u.lane === lane &&
-      u.eliteAffix === 'splitter' &&
-      !hasActiveStatus(u, 'silence') &&
-      u.hp / Math.max(1, u.maxHp) > 0.45
-    ) {
-      laneHealthySplitter = true;
-      break;
-    }
-  }
+  // 本路或 650 码内是否存在任何未沉默分裂精英（不限血线，避免提前挥霍 E 导致斩杀窗冷却）
+  const hasActiveUnsilencedSplitter = hasActiveUnsilencedSplitterForHero(hero, world, lane);
 
-  // 1. E 暗羽幕：180 码内存在 <=45% 血未沉默分裂精英或自爆/治疗兵立刻沉默打断，或低血被围开 55% 减伤
-  if (eReady) {
+  // 1. E 暗羽幕：180 码内存在 <=34% 血未沉默分裂精英（精准落入 1.6s/2.2s 沉默斩杀窗）或自爆兵立刻沉默打断（不留法力底线）；
+  // 场上有未沉默分裂精英时严格留手，仅 <18% 濒死交 E 保命
+  if (eInterruptReady) {
     const hasLowHpSplitter = nearbyEnemies.some(
       (e) =>
         e.eliteAffix === 'splitter' &&
         !hasActiveStatus(e, 'silence') &&
-        e.hp / Math.max(1, e.maxHp) <= 0.45 &&
+        e.hp / Math.max(1, e.maxHp) <= 0.34 &&
         dist(hero.pos, e.pos) <= 180 + e.radius,
     );
-    const hasInterruptTarget = nearbyEnemies.some(
-      (e) =>
-        (e.minionArchetype === 'bomber' ||
-          (!laneHealthySplitter && e.minionArchetype === 'healer')) &&
-        dist(hero.pos, e.pos) <= 180 + e.radius,
+    const hasBomberInE = nearbyEnemies.some(
+      (e) => e.minionArchetype === 'bomber' && dist(hero.pos, e.pos) <= 180 + e.radius,
     );
-    const crowdedThreshold = laneHealthySplitter ? 0.35 : 0.65;
+    if (hasLowHpSplitter || hasBomberInE) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
+    }
+  }
+  if (eReady) {
+    const hasHealerInE =
+      !hasActiveUnsilencedSplitter &&
+      nearbyEnemies.some(
+        (e) => e.minionArchetype === 'healer' && dist(hero.pos, e.pos) <= 180 + e.radius,
+      );
+    const crowdedThreshold = hasActiveUnsilencedSplitter ? 0.18 : 0.65;
     const crowdedLowHp =
       hpRatio < crowdedThreshold &&
       nearbyEnemies.filter((e) => dist(hero.pos, e.pos) <= 180).length >= 2;
-    if (hasLowHpSplitter || hasInterruptTarget || crowdedLowHp) {
+    if (hasHealerInE || crowdedLowHp) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
     }
   }
 
-  // 若 E 就绪且 180~360 码内有 <=45% 血未沉默分裂精英，暂缓远距 W/Q/R 抢杀，等走近 180 码先 E 沉默再斩杀
+  // 若 E 就绪且 360 码内有 <=42% 血未沉默分裂精英，暂缓 Q/W/R 抢杀，避免在沉默触发前直接将其打死裂解
   const holdBurstForSplitterSilence = (u: UnitState): boolean =>
-    eReady &&
+    eInterruptReady &&
     u.eliteAffix === 'splitter' &&
     !hasActiveStatus(u, 'silence') &&
-    u.hp / Math.max(1, u.maxHp) <= 0.45 &&
-    dist(hero.pos, u.pos) > 180 + u.radius;
+    u.hp / Math.max(1, u.maxHp) <= 0.42;
 
   // 2. R 孤燕绝影：锁定 380 码内高价值残血目标（已沉默分裂精英最优先，其次 <72% 血首领/精英/祭司/自爆体或 <50% 血敌军）
   if (getReadySkill(hero, 'R', 0.1)) {
@@ -1429,12 +1444,61 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
   const hpRatio = hero.maxHp > 0 ? hero.hp / hero.maxHp : 1;
 
   // 3. 残血回撤保护（HP < 28%，以完整视野敌军为准防漏判近身威胁）
-  if (hpRatio < RETREAT_HP_RATIO) {
+  const nightswallowFinishingSilencedSplitter =
+    hero.heroId === 'nightswallow' &&
+    hpRatio >= 0.16 &&
+    hasActiveStatus(hero, 'damage_reduction') &&
+    rawNearbyEnemies.some(
+      (e) =>
+        e.eliteAffix === 'splitter' &&
+        hasActiveStatus(e, 'silence') &&
+        e.hp / Math.max(1, e.maxHp) <= 0.36 &&
+        dist(hero.pos, e.pos) <= 360,
+    );
+  if (hpRatio < RETREAT_HP_RATIO && !nightswallowFinishingSilencedSplitter) {
+    // 夜燕特化反制：若 E 就绪（附 55% 减伤 + 30% 加速）且视野内（<=520 码）有 <=34% 血未沉默分裂精英、自身血量 >=16%，
+    // 优先前压 180 码内交 E 沉默打断裂解（借 55% 减伤与加速安全补刀/脱身），而非白白弃线让分裂精英裂成两只满速尖刃
+    if (hero.heroId === 'nightswallow' && hpRatio >= 0.16 && getReadySkill(hero, 'E', 0) !== null) {
+      const dyingSplitter = rawNearbyEnemies.find(
+        (e) =>
+          e.eliteAffix === 'splitter' &&
+          !hasActiveStatus(e, 'silence') &&
+          e.hp / Math.max(1, e.maxHp) <= 0.34,
+      );
+      if (dyingSplitter) {
+        const dSp = dist(hero.pos, dyingSplitter.pos);
+        if (dSp <= 180 + dyingSplitter.radius) {
+          const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
+          return [
+            { type: 'move', heroId: hero.id, dir: retreatDir },
+            { type: 'cast_skill', heroId: hero.id, slot: 'E' },
+          ];
+        }
+        return [
+          {
+            type: 'move',
+            heroId: hero.id,
+            dir: normalize(dyingSplitter.pos.x - hero.pos.x, dyingSplitter.pos.y - hero.pos.y),
+          },
+        ];
+      }
+    }
+
     const commands: SimCommand[] = [];
-    const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
+    // 若已撤到距最近敌军 > 360px 的安全距离：跨路途中平滑归位至安全防守锚点，已在安全锚点则原地回血不再空跑至 y=1580
+    const safeFromAllEnemies = !nearestRawEnemy || dist(hero.pos, nearestRawEnemy.pos) > 360;
+    const anchorSafe =
+      safeFromAllEnemies &&
+      dist(hero.pos, anchorPos) > 140 &&
+      !rawNearbyEnemies.some((e) => dist(anchorPos, e.pos) <= 360);
+    const retreatDir = safeFromAllEnemies
+      ? anchorSafe
+        ? normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y)
+        : zeroVec()
+      : computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
     commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
 
-    if (rawNearbyEnemies.length > 0) {
+    if (rawNearbyEnemies.length > 0 && !safeFromAllEnemies) {
       if (hero.heroId === 'ironwall' && getReadySkill(hero, 'W')) {
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
       } else if (hero.heroId === 'windplume' && getReadySkill(hero, 'W')) {
@@ -1473,9 +1537,25 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
       } else if (hero.heroId === 'tidebreaker' && getReadySkill(hero, 'W')) {
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
       } else if (hero.heroId === 'nightswallow') {
-        if (getReadySkill(hero, 'E')) {
+        const hasActiveSplitter = hasActiveUnsilencedSplitterForHero(hero, world, lane);
+        const lowHpSplitterInE = rawNearbyEnemies.some(
+          (e) =>
+            e.eliteAffix === 'splitter' &&
+            !hasActiveStatus(e, 'silence') &&
+            e.hp / Math.max(1, e.maxHp) <= 0.34 &&
+            dist(hero.pos, e.pos) <= 180 + e.radius,
+        );
+        const closePursuer = nearestRawEnemy !== null && dist(hero.pos, nearestRawEnemy.pos) <= 220;
+        // 场上有未沉默分裂精英且尚未进入 180 码斩杀沉默窗时，优先用 W 瞬步拉扯脱身（仅在追兵贴近 <=220px 时交位移，避免把自己甩出战线 600px）、保留 E 留给分裂打断
+        const preferWEscapeToSaveE =
+          hasActiveSplitter && !lowHpSplitterInE && closePursuer && getReadySkill(hero, 'W') !== null;
+        if (
+          !preferWEscapeToSaveE &&
+          getReadySkill(hero, 'E') &&
+          (!hasActiveSplitter || lowHpSplitterInE || hpRatio < 0.16)
+        ) {
           commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'E' });
-        } else if (getReadySkill(hero, 'W')) {
+        } else if (closePursuer && getReadySkill(hero, 'W')) {
           const escapeDir =
             retreatDir.x !== 0 || retreatDir.y !== 0
               ? retreatDir

@@ -431,7 +431,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'self',
         summary: '展开 1.5 秒星尘羽幕获高额闪避减伤与移速，并短暂沉默周围敌人（打断治疗、自爆与分裂精英裂解）。',
         detail:
-          '展开持续 1.5 秒的星尘羽幕，获得 55% 闪避减伤与 +30% 移速，同时震击半径 180 码内敌人造成魔法伤害并沉默 1.0/1.4 秒，可直接打断治疗兵施法、自爆兵引爆与分裂精英阵亡裂解。',
+          '展开持续 1.5 秒的星尘羽幕，获得 55% 闪避减伤与 +30% 移速，同时震击半径 180 码内敌人造成魔法伤害并沉默 1.6/2.2 秒，可直接打断治疗兵施法、自爆兵引爆与分裂精英阵亡裂解。',
         whenToCast:
           '分裂精英残血即将阵亡裂解、幽烛祭司正在读条抬血、黯火自爆体贴近防御塔即将引爆，或切入后排后需要减伤脱身时。',
         whenNotToCast:
@@ -446,7 +446,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         damageType: 'magic',
         baseValues: [60, 105],
         apRatio: 0.5,
-        upgradeNote: '2/9 级强化：提高羽幕魔伤与沉默时长至 1.4 秒，缩短冷却。',
+        upgradeNote: '2/9 级强化：提高羽幕魔伤与沉默时长至 2.2 秒，缩短冷却。',
       },
       R: {
         slot: 'R',

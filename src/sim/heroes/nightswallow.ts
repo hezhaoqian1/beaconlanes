@@ -57,8 +57,8 @@ export const NIGHTSWALLOW_E_DURATION_TICKS = Math.round(1.5 * SIM_TICK_RATE); //
 export const NIGHTSWALLOW_E_DR_MAGNITUDE = 0.55;
 export const NIGHTSWALLOW_E_HASTE_MAGNITUDE = 0.3;
 export const NIGHTSWALLOW_E_SILENCE_TICKS: readonly number[] = Object.freeze([
-  Math.round(1.0 * SIM_TICK_RATE), // 1阶：1.0s = 60 ticks
-  Math.round(1.4 * SIM_TICK_RATE), // 2阶：1.4s = 84 ticks
+  Math.round(1.6 * SIM_TICK_RATE), // 1阶：1.6s = 96 ticks（略长于 1.5s 羽幕，给足打断分裂精英/自爆兵的清晰反制窗）
+  Math.round(2.2 * SIM_TICK_RATE), // 2阶：2.2s = 132 ticks
 ]);
 export const NIGHTSWALLOW_E_VFX_TICKS = 24;
 
