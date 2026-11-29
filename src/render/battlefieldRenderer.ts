@@ -324,6 +324,7 @@ export class BattlefieldRenderer {
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
   private readonly trackedDetonationZones = new Map<EntityId, TrackedDetonationZone>();
   private readonly activeZoneIdsScratch = new Set<EntityId>();
+  private readonly seenSplitZoneIds = new Set<EntityId>();
   private readonly laneLeakThresholdY: Record<LaneId, number> = {
     left: Infinity,
     mid: Infinity,
@@ -426,6 +427,7 @@ export class BattlefieldRenderer {
     }
     this.unitLabels.clear();
     this.seenLabelIdsScratch.clear();
+    this.seenSplitZoneIds.clear();
 
     this.bgGraphics.clear();
     this.groundGraphics.clear();
@@ -642,6 +644,7 @@ export class BattlefieldRenderer {
     }
     this.unitLabels.clear();
     this.seenLabelIdsScratch.clear();
+    this.seenSplitZoneIds.clear();
     this.effects.length = 0;
     this.unitPositions.clear();
     this.prevHeroPositions.clear();
@@ -1243,6 +1246,43 @@ export class BattlefieldRenderer {
       ) {
         continue;
       }
+      // Trigger one-shot cleavage burst rings & callout text when a Splitter Elite cleaves or is interrupted
+      if (
+        (zone.label === '夜隙裂解' || zone.label === '裂解打断') &&
+        !this.seenSplitZoneIds.has(zone.id)
+      ) {
+        this.seenSplitZoneIds.add(zone.id);
+        if (zone.label === '夜隙裂解') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x - 16,
+            y: zone.pos.y,
+            endX: zone.pos.x - 28,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 10,
+            endRadius: 52,
+            color: 0xe680ff,
+            duration: 0.36,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x + 16,
+            y: zone.pos.y,
+            endX: zone.pos.x + 28,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 10,
+            endRadius: 52,
+            color: 0xf4a6ff,
+            duration: 0.36,
+          });
+          this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解 ×2!', '#f4a8ff', 1.12, 1.05);
+        } else {
+          this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解打断!', '#c7d2ff', 1.05, 0.95);
+        }
+      }
+
       const total = Math.max(1, zone.totalTicks);
       const remainingRatio = clamp(zone.remainingTicks / total, 0, 1);
       const progress = 1 - remainingRatio;
@@ -1300,6 +1340,21 @@ export class BattlefieldRenderer {
 
         g.lineStyle(1, safeColor, 0.4);
         drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius * 0.62, 12, -t * 0.8);
+      }
+    }
+
+    if (this.seenSplitZoneIds.size > 0) {
+      for (const id of this.seenSplitZoneIds) {
+        let stillActive = false;
+        for (let i = 0; i < zones.length; i++) {
+          if (zones[i].id === id) {
+            stillActive = true;
+            break;
+          }
+        }
+        if (!stillActive) {
+          this.seenSplitZoneIds.delete(id);
+        }
       }
     }
   }
@@ -1731,7 +1786,30 @@ export class BattlefieldRenderer {
     g.fillStyle(0x050814, unit.flying ? 0.34 : 0.48);
     drawPolyEllipse(g, x, y + shadowOffsetY, r * 1.85, r * 0.95, 10, true, false);
 
-    if (archetype === 'melee') {
+    if (archetype === 'melee' && !isAlly && unit.name === '夜潮分裂体') {
+      // Agile violet-magenta twin-prong splitling dart (distinct from bulky armored melee infantry)
+      g.fillStyle(0x7c22ad, 1);
+      g.lineStyle(2, 0xf29eff, 0.98);
+      drawRotatedQuad(
+        g,
+        x,
+        y,
+        cos,
+        sin,
+        r * 1.45,
+        0,
+        -r * 0.45,
+        r * 0.88,
+        -r * 0.92,
+        0,
+        -r * 0.45,
+        -r * 0.88,
+        true,
+        true,
+      );
+      g.fillStyle(0xffe8ff, 0.96);
+      drawRegularPolygon(g, x + cos * r * 0.16, y + sin * r * 0.16, r * 0.34, 4, unit.facing, true, false);
+    } else if (archetype === 'melee') {
       // Unmistakable armored frontline infantry: broad pauldrons + helmet + left heater shield + right blade
       const bodyFill = isAlly ? 0x1e8f82 : 0x461c78;
       const trimColor = isAlly ? 0xf2c86b : 0xb36bff;
@@ -1909,6 +1987,30 @@ export class BattlefieldRenderer {
       g.lineStyle(3, 0xd8fff0, 0.98);
       g.lineBetween(x - r * 0.48, y, x + r * 0.48, y);
       g.lineBetween(x, y - r * 0.48, x, y + r * 0.48);
+    } else if (unit.eliteAffix === 'splitter') {
+      // Phase-2 Splitting Elite: cracked dual-lobe shell + pulsing center cleavage seam + twin glowing nuclei
+      const pulse = Math.sin(this.elapsedTime * 7.5 + unit.id) * 0.5 + 0.5;
+      const spread = r * (0.42 + pulse * 0.1);
+      g.lineStyle(2.4, 0xeb80ff, 0.92);
+      drawRegularPolygon(g, x, y, r * 1.48, 6, this.elapsedTime * 0.95, false, true);
+      // Dual flanking lobes ready to cleave apart
+      for (const side of [-1, 1]) {
+        const lx = x + px * side * spread;
+        const ly = y + py * side * spread;
+        g.fillStyle(0x5b1d96, 1);
+        g.lineStyle(2.2, 0xf29eff, 0.98);
+        drawRegularPolygon(g, lx, ly, r * 0.72, 4, unit.facing, true, true);
+        g.fillStyle(0xffdeff, 0.96);
+        drawRegularPolygon(g, lx, ly, r * 0.24, 6, 0, true, false);
+      }
+      // Luminous center cleavage seam line
+      g.lineStyle(2.4, 0xffe494, 0.88 + pulse * 0.12);
+      g.lineBetween(
+        x - cos * r * 0.95,
+        y - sin * r * 0.95,
+        x + cos * r * 0.95,
+        y + sin * r * 0.95,
+      );
     } else {
       // Elite: larger crowned faceted commander + spinning affix hex
       const affixColor =
