@@ -734,4 +734,183 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     for (let i = 0; i < 4 * SIM_TICK_RATE && !nsChecked; i += 1) nsWorld.step();
     expect(nsChecked).toBe(true);
   });
+
+  it('[Audit P1-1 & P1-2] <28% retreat has zero 360px boundary oscillation, never charges a besieged anchor, and multi-splitter Nightswallow casts E/W on the nearest in-range splitter', () => {
+    // 1) P1-1a: 360px boundary oscillation regression in standard_three_lane where mid outer anchor is (600, 585)
+    // (435px north of pursuer at (600, 1020), so anchor itself is >360px from pursuer -> old code reversed 81x in 2s!)
+    const oscSys = createHeroSystem();
+    let oscStarted = false;
+    let oscTicks = 0;
+    let lastNonZeroSignY = 0;
+    let dirReversals = 0;
+    let pursuerId = -1;
+    let finalHeroY = 0;
+    let blockedBySegmentDirY: number | null = null;
+    let clearPathDirY: number | null = null;
+
+    const oscWorld = new SimWorld({
+      seed: 9201,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'starspark'],
+      companionLanes: ['mid'],
+      hooks: createCompanionHooks(oscSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (!oscStarted) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team);
+            if (enemies.length < 1) return;
+            const pursuer = ctx.getUnit(enemies[0]!.id)!;
+            pursuerId = pursuer.id;
+            for (const u of enemies.slice(1)) {
+              const live = ctx.getUnit(u.id);
+              if (live) { live.alive = false; live.hp = 0; }
+            }
+            // Place high-HP pursuer at (600, 1020) so mid tower anchor (600, 585) is 435px away (>360px),
+            // and place <28% companion at (600, 1365) (345px south of pursuer) so retreating crosses y=1380 (360px)!
+            pursuer.pos = { x: 600, y: 1020 };
+            pursuer.maxHp = 50000;
+            pursuer.hp = 50000;
+            pursuer.moveSpeed = 0;
+            hero.pos = { x: 600, y: 1365 };
+            hero.hp = Math.round(hero.maxHp * 0.2);
+            oscStarted = true;
+          }
+          if (oscStarted && oscTicks < 120) {
+            hero.hp = Math.round(hero.maxHp * 0.2); // hold <28% throughout 2s check
+            const pursuer = ctx.getUnit(pursuerId);
+            if (pursuer) {
+              pursuer.pos = { x: 600, y: 1020 };
+              pursuer.hp = pursuer.maxHp;
+            }
+            const cmds = decideCompanionCommands(ctx, hero);
+            const moveCmd = cmds.find((c) => c.type === 'move');
+            if (moveCmd && moveCmd.type === 'move' && Math.abs(moveCmd.dir.y) > 0.05) {
+              const sign = moveCmd.dir.y > 0 ? 1 : -1;
+              if (lastNonZeroSignY !== 0 && sign !== lastNonZeroSignY) {
+                dirReversals += 1;
+              }
+              lastNonZeroSignY = sign;
+            }
+            oscTicks += 1;
+            if (oscTicks === 120) {
+              finalHeroY = hero.pos.y;
+              // Beyond 450px hysteresis band (y=1480 -> 460px south of pursuer), pursuer still blocks segment to (600, 585) -> hold!
+              hero.pos = { x: 600, y: 1480 };
+              const segBlockedCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'move');
+              blockedBySegmentDirY = segBlockedCmd && segBlockedCmd.type === 'move' ? segBlockedCmd.dir.y : null;
+              // Move pursuer far off the return segment (x=100) -> hero cleanly returns north to safe anchor!
+              if (pursuer) pursuer.pos = { x: 100, y: 1020 };
+              const clearCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'move');
+              clearPathDirY = clearCmd && clearCmd.type === 'move' ? clearCmd.dir.y : null;
+            }
+          }
+        },
+      }),
+    });
+    oscWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && oscTicks < 120; i += 1) oscWorld.step();
+    expect(oscStarted).toBe(true);
+    expect(oscTicks).toBe(120);
+    expect(lastNonZeroSignY).toBe(1);
+    expect(finalHeroY).toBeGreaterThan(1380);
+    expect(dirReversals).toBe(0);
+    expect(blockedBySegmentDirY).toBe(0);
+    expect(clearPathDirY).toBeLessThan(-0.5);
+
+    // 2) P1-1b: <28% hero 480px south of an enemy besieging outer tower anchor (>460px vision) must NOT charge north
+    const anchorSys = createHeroSystem();
+    let checkedAnchorSiege = false;
+    const anchorWorld = new SimWorld({
+      seed: 9202,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'starspark'],
+      hooks: createCompanionHooks(anchorSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedAnchorSiege) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team);
+          const outerTower = ctx.world.units.find((u) => u.alive && u.team === hero.team && u.kind === 'tower');
+          if (!enemy || !outerTower) return;
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team !== hero.team && u.id !== enemy.id) {
+              const live = ctx.getUnit(u.id);
+              if (live) { live.alive = false; live.hp = 0; }
+            }
+          }
+          const besieger = ctx.getUnit(enemy.id)!;
+          besieger.pos = { x: outerTower.pos.x, y: outerTower.pos.y - 60 }; // right on the defense anchor!
+          hero.pos = { x: besieger.pos.x, y: besieger.pos.y + 480 }; // outside 460px VISION_RADIUS
+          hero.hp = Math.round(hero.maxHp * 0.2);
+          const cmds = decideCompanionCommands(ctx, hero);
+          const moveCmd = cmds.find((c) => c.type === 'move');
+          expect(moveCmd && moveCmd.type === 'move' ? moveCmd.dir.y : 0).toBe(0);
+          checkedAnchorSiege = true;
+        },
+      }),
+    });
+    anchorWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedAnchorSiege; i += 1) anchorWorld.step();
+    expect(checkedAnchorSiege).toBe(true);
+
+    // 3) P1-2: Multi-splitter Nightswallow casts E on near dying splitter (even when far splitter has lower ID)
+    // and casts W on near silenced splitter (even when far silenced splitter is out of W 320px range & has lower ID)
+    const multiSys = createHeroSystem();
+    let checkedMultiSplitter = false;
+    const multiWorld = new SimWorld({
+      seed: 9203,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'nightswallow'],
+      hooks: createCompanionHooks(multiSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedMultiSplitter) return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team);
+          if (enemies.length < 2) return;
+          for (const u of enemies.slice(2)) {
+            const live = ctx.getUnit(u.id);
+            if (live) { live.alive = false; live.hp = 0; }
+          }
+          const spFar = ctx.getUnit(enemies[0]!.id)!; // lower ID / earlier in array
+          const spNear = ctx.getUnit(enemies[1]!.id)!; // higher ID / later in array
+          for (const sp of [spFar, spNear]) {
+            sp.minionArchetype = 'elite';
+            sp.eliteAffix = 'splitter';
+            sp.maxHp = 1000;
+            sp.hp = 250; // 25% <= 34%
+            sp.statuses = [];
+          }
+          hero.pos = { x: 600, y: 1000 };
+          spFar.pos = { x: 600, y: 660 }; // 340px away (outside E 180px & outside W 320px)
+          spNear.pos = { x: 600, y: 890 }; // 110px away (inside E 180px & W 320px)
+          hero.hp = Math.round(hero.maxHp * 0.22); // <28% retreat path
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+
+          // Retreat dying-splitter interrupt MUST cast E immediately on spNear!
+          const cmdsRetreatE = decideCompanionCommands(ctx, hero);
+          expect(cmdsRetreatE.some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+
+          // 80% HP with two silenced splitters (spFar @ 350px, spNear @ 130px): MUST cast W targeting spNear!
+          spFar.pos = { x: 600, y: 650 };
+          spNear.pos = { x: 600, y: 870 };
+          spFar.hp = 600;
+          spNear.hp = 600;
+          ctx.applyStatus(spFar.id, { kind: 'silence', sourceId: hero.id, remainingTicks: 120, magnitude: 1 });
+          ctx.applyStatus(spNear.id, { kind: 'silence', sourceId: hero.id, remainingTicks: 120, magnitude: 1 });
+          hero.hp = Math.round(hero.maxHp * 0.8);
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 300, R: 300 };
+          const cmdsW = decideCompanionCommands(ctx, hero);
+          const wCast = cmdsW.find((c) => c.type === 'cast_skill' && c.slot === 'W');
+          expect(wCast).toBeDefined();
+          if (wCast && wCast.type === 'cast_skill') {
+            expect(wCast.targetId).toBe(spNear.id);
+          }
+          checkedMultiSplitter = true;
+        },
+      }),
+    });
+    multiWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedMultiSplitter; i += 1) multiWorld.step();
+    expect(checkedMultiSplitter).toBe(true);
+  });
 });

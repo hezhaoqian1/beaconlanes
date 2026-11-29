@@ -324,12 +324,12 @@ describe('SkillBar view model & procedural SVG icons', () => {
   });
 
   it('renders active skill tooltip with full detail, upgradeNote, Q/F/E/R keycaps, and XSS escaping', () => {
-    // 风翎 E：展示具体百分比 3.5%/5.5%、首领上限 70/105 与阶位强化说明
+    // 风翎 E：展示具体百分比 3.0%/4.5%、统一上限 60/85 与阶位强化说明
     const wpVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
     const wpETooltip = renderSkillBarTooltipHtml(wpVm, 'E');
     expect(wpETooltip).toContain('[E] 猎风印羽');
-    expect(wpETooltip).toContain('3.5%/5.5%');
-    expect(wpETooltip).toContain('70/105');
+    expect(wpETooltip).toContain('3.0%/4.5%');
+    expect(wpETooltip).toContain('60/85');
     expect(wpETooltip).toContain('阶位强化');
     expect(wpETooltip).toContain(wpVm.heroDef.skills.E.upgradeNote);
     expect(wpETooltip).toContain('何时施放');

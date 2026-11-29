@@ -24,7 +24,7 @@ export const WINDPLUME_STACK_MS_PER_STACK = 0.03;
 export const WINDPLUME_STACK_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_KITE_MOVE_THRESHOLD = 18;
 export const WINDPLUME_PIERCING_SHOT_INTERVAL = 4;
-export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.35;
+export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.25;
 
 // ── Q「疾羽齐射」常量 ───────────────────────────────────────────────
 export const WINDPLUME_Q_SPREAD_ANGLES_RAD: readonly number[] = Object.freeze([
@@ -46,7 +46,8 @@ export const WINDPLUME_W_RANGE_BONUS = 45;
 export const WINDPLUME_W_RANGE_BUFF_TICKS = 2 * SIM_TICK_RATE; // 2.0s
 
 // ── E「猎风印羽」常量 ───────────────────────────────────────────────
-export const WINDPLUME_E_BOSS_DAMAGE_CAPS: readonly number[] = Object.freeze([70, 105]);
+// 保留既有导出名以兼容调用方，单次上限对所有高血目标（精英、攻城车、首领、巨兽）统一生效
+export const WINDPLUME_E_BOSS_DAMAGE_CAPS: readonly number[] = Object.freeze([60, 85]);
 export const WINDPLUME_E_SPECIAL_ARMOR_PEN: readonly number[] = Object.freeze([18, 28]);
 
 // ── R「长风贯岳」常量 ───────────────────────────────────────────────
@@ -479,7 +480,7 @@ export interface WindplumeBasicAttackOutcome {
 /**
  * 风翎普攻命中后触发：
  * - 被动「顺风连弦」：命中叠加风势，仅在起表或移动走 A (≥18 码) 后刷新全部层数至 4 秒；每第 4 箭射出穿透「贯风箭」
- * - E「猎风印羽」激活时：附带目标最大生命值百分比物理伤（首领上限）与对空/攻城车额外固定穿甲
+ * - E「猎风印羽」激活时：附带目标最大生命值百分比物理伤（单次上限 60/85 统一生效）与对空/攻城车额外固定穿甲
  */
 export function onWindplumeBasicAttack(
   ctx: SimContext,
@@ -513,12 +514,9 @@ export function onWindplumeBasicAttack(
     const rankIdx = Math.min(state.eRankIndex, skillE.baseValues.length - 1);
     activeSpecialArmorPen = WINDPLUME_E_SPECIAL_ARMOR_PEN[rankIdx] ?? 18;
     if (target.alive && target.hp > 0) {
-      const pct = skillE.baseValues[rankIdx] ?? 0.035;
-      let rawBonus = target.maxHp * pct;
-      if (target.kind === 'boss' || target.kind === 'beast') {
-        const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 70;
-        rawBonus = Math.min(rawBonus, cap);
-      }
+      const pct = skillE.baseValues[rankIdx] ?? 0.03;
+      const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 60;
+      const rawBonus = Math.min(target.maxHp * pct, cap);
       const isSpecialTarget = target.flying || target.minionArchetype === 'siege';
       const extraPen = isSpecialTarget ? activeSpecialArmorPen : 0;
 
@@ -658,7 +656,7 @@ export function castWindplumeSkill(
       commitSkillCostAndCooldown(ctx, hero, 'Q', manaCost, baseCd, cdr, targetPos);
 
       const baseArrowDmg =
-        (skill.baseValues[rankIdx] ?? 65) + hero.attackDamage * (skill.adRatio ?? 0.6);
+        (skill.baseValues[rankIdx] ?? 60) + hero.attackDamage * (skill.adRatio ?? 0.54);
       const slowTicks = Math.round((skill.duration?.[rankIdx] ?? 1.5) * SIM_TICK_RATE);
       const range = skill.range;
       const enemies = getLiveEnemies(ctx, hero);
@@ -857,7 +855,7 @@ export function castWindplumeSkill(
       const range = skill.range;
       const halfWidth = (skill.width ?? 115) / 2;
       const baseUltDmg =
-        (skill.baseValues[rankIdx] ?? 230) + hero.attackDamage * (skill.adRatio ?? 1.1);
+        (skill.baseValues[rankIdx] ?? 210) + hero.attackDamage * (skill.adRatio ?? 1.0);
 
       // Visual piercing lance projectile
       ctx.spawnProjectile({

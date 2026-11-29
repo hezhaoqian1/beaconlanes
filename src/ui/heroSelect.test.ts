@@ -435,12 +435,12 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
   });
 
   it('renders full skill detail and tier upgradeNote highlights across all 6 heroes with fallback and XSS safety', () => {
-    // 风翎 E：包含关键数值 3.5%/5.5%、首领上限 70/105 与阶位强化
+    // 风翎 E：包含关键数值 3.0%/4.5%、统一上限 60/85 与阶位强化
     const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
     const wpEHtml = renderInspectedDossierHtml(wpVm, 'E');
     expect(wpEHtml).toContain('data-testid="skill-detail-text"');
-    expect(wpEHtml).toContain('3.5%/5.5%');
-    expect(wpEHtml).toContain('70/105');
+    expect(wpEHtml).toContain('3.0%/4.5%');
+    expect(wpEHtml).toContain('60/85');
     expect(wpEHtml).toContain('data-testid="skill-detail-upgrade"');
     expect(wpEHtml).toContain('阶位强化');
     expect(wpEHtml).toContain(HERO_MAP.windplume.skills.E.upgradeNote);

@@ -583,8 +583,9 @@ export function createHeroSystem(): HeroSystem {
               : 'basic_attack';
 
       // Team-wide +8% damage amplification on enemies carrying Lanternkeeper's「守望余辉」mark.
-      // Because `amount` is already post-mitigation `totalDealt`, emit the 8% amp as true damage
-      // so it is never double-mitigated by target MR or Shield-minion front reduction!
+      // Because `amount` is already post-mitigation `totalDealt` (already including `beast_buff` 1.18x),
+      // emit the 8% amp as true damage divided by active beastBuffDivisor so SimWorld.applyDamage
+      // never double-multiplies `beast_buff` (1.18^2) or double-mitigates by target MR/front DR.
       const targetAlreadyLanternMarked =
         lanternAmpDepth === 0 &&
         itemProcDepth === 0 &&
@@ -593,13 +594,18 @@ export function createHeroSystem(): HeroSystem {
         target.hp > 0 &&
         hasAlliedLanternMark(ctx, hero.team, target.id);
       if (targetAlreadyLanternMarked) {
+        const beastBuffDivisor = hero.statuses.some(
+          (s) => s.kind === 'beast_buff' && s.remainingTicks > 0,
+        )
+          ? 1.18
+          : 1;
         lanternAmpDepth += 1;
         internalSkillOrProcDepth += 1;
         try {
           ctx.applyDamage({
             sourceId: hero.id,
             targetId: target.id,
-            amount: amount * LANTERNKEEPER_MARK_ALLY_DMG_AMP,
+            amount: (amount * LANTERNKEEPER_MARK_ALLY_DMG_AMP) / beastBuffDivisor,
             damageType: 'true',
             sourceKind: 'other',
             originPos: { x: hero.pos.x, y: hero.pos.y },

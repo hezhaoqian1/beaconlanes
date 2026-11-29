@@ -468,8 +468,8 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(hero.pos.y).toBeLessThanOrEqual(harness.ctx.world.mapHeight - hero.radius);
   });
 
-  it('E hunter focus scales at Rank 1 (Lv2) & Rank 2 (Lv9) with boss caps and anti-flying/anti-siege flat armor pen', () => {
-    // Rank 1 (Lv2): 3.5% max HP, boss cap 70, +18 flat armor pen vs flying/siege
+  it('E hunter focus scales at Rank 1 (Lv2) & Rank 2 (Lv9) with universal high-HP caps and anti-flying/anti-siege flat armor pen', () => {
+    // Rank 1 (Lv2): 3.0% max HP, universal cap 60, +18 flat armor pen vs flying/siege
     const heroLv2 = makeWindplumeHero(1, { x: 600, y: 1200 }, 2);
     const flyingLv2 = makeEnemy(2, { x: 600, y: 1000 }, {
       flying: true,
@@ -494,7 +494,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const flyingLv2PenComp = harnessLv2.damageRequests.find(
       (r) => r.targetId === flyingLv2.id && r.damageType === 'true',
     );
-    expect(flyingLv2Phys?.amount).toBeCloseTo(35, 4);
+    expect(flyingLv2Phys?.amount).toBeCloseTo(30, 4);
     expect(flyingLv2Phys?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[0]);
     // P1-2: basic-attack body also receives exact +18 flat armor pen compensation against flying targets
     const expectedPenCompLv2 =
@@ -506,7 +506,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
         ?.amount,
     ).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[0]);
 
-    // Rank 2 (Lv9): 5.5% max HP, boss cap 105, +28 flat armor pen vs flying/siege
+    // Rank 2 (Lv9): 4.5% max HP, universal cap 85 (applies to bosses AND high-HP non-boss elites), +28 flat armor pen vs flying/siege
     const hero = makeWindplumeHero(1, { x: 600, y: 1200 }, 9);
     const flying = makeEnemy(2, { x: 600, y: 1000 }, {
       flying: true,
@@ -527,7 +527,14 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
       maxHp: 10000,
       armor: 30,
     });
-    const harness = createMockHarness([hero, flying, siege, boss]);
+    const lateElite = makeEnemy(5, { x: 680, y: 1000 }, {
+      kind: 'minion',
+      minionArchetype: 'elite',
+      hp: 3200,
+      maxHp: 3200,
+      armor: 35,
+    });
+    const harness = createMockHarness([hero, flying, siege, boss, lateElite]);
     const sys = createHeroSystem();
 
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'E')).toBe(true);
@@ -537,7 +544,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const flyingReq = harness.damageRequests.find(
       (r) => r.targetId === flying.id && r.damageType === 'physical',
     );
-    expect(flyingReq?.amount).toBeCloseTo(55, 4);
+    expect(flyingReq?.amount).toBeCloseTo(45, 4);
     expect(flyingReq?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
     expect(
       harness.damageRequests.some((r) => r.targetId === flying.id && r.damageType === 'true' && r.amount > 0),
@@ -547,7 +554,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     const siegeReq = harness.damageRequests.find(
       (r) => r.targetId === siege.id && r.damageType === 'physical',
     );
-    expect(siegeReq?.amount).toBeCloseTo(55, 4);
+    expect(siegeReq?.amount).toBeCloseTo(45, 4);
     expect(siegeReq?.armorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
     expect(
       harness.damageRequests.some((r) => r.targetId === siege.id && r.damageType === 'true' && r.amount > 0),
@@ -558,12 +565,20 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
       (r) => r.targetId === boss.id && r.damageType === 'physical',
     );
     expect(bossReq?.amount).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[1]);
+
     // 4th shot piercing line against siege also carries E special armor pen (+28)
     sys.onHeroBasicAttack(harness.ctx, hero, siege);
     const pierceSiegeReqs = harness.damageRequests.filter(
       (r) => r.targetId === siege.id && r.damageType === 'physical',
     );
     expect(pierceSiegeReqs.every((r) => r.armorPen === WINDPLUME_E_SPECIAL_ARMOR_PEN[1])).toBe(true);
+
+    // Non-boss late-wave elite (3200 HP -> uncapped 144) must also respect the 85 per-hit cap
+    sys.onHeroBasicAttack(harness.ctx, hero, lateElite);
+    const eliteReq = harness.damageRequests.find(
+      (r) => r.targetId === lateElite.id && r.damageType === 'physical',
+    );
+    expect(eliteReq?.amount).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[1]);
   });
 
   it('R piercing lance deals +20% bonus vs flying or >450px targets and grants immediate Lv12 ally tailwind haste', () => {

@@ -11,11 +11,14 @@ import type {
   UnitState,
   Vec2,
 } from '../contracts';
+import { isDormantNeutralBeast } from './beastGuard';
 import { isCanonicalHeroId, sanitizeHeroLevel } from './leveling';
 
 // ── 随从 AI 确定性行为常量 ────────────────────────────────────────────
 const VISION_RADIUS = 460;
 const BEACON_EMERGENCY_RADIUS = 360;
+const RETREAT_SAFE_HOLD_RADIUS = 360;
+const RETREAT_ANCHOR_RETURN_RADIUS = 450;
 const THREE_LANE_TOWER_ENGAGE_AHEAD = 30; // 三路外塔正常守线：迎击外塔前 30px 以内进犯敌兵（保持第 1 波真实外塔压力）
 const THREE_LANE_TOWER_ANCHOR_OFFSET = 35; // 三路模式锚定在外塔前 35px（避免提前截停第 1 波兵线）
 const THREE_LANE_SELF_DEFENSE_RADIUS = 70;
@@ -57,6 +60,17 @@ function zeroVec(): Vec2 {
 
 function dist(a: Vec2, b: Vec2): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+function distancePointToSegment(p: Vec2, a: Vec2, b: Vec2): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-8) {
+    return dist(p, a);
+  }
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / lenSq));
+  return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t));
 }
 
 function normalize(dx: number, dy: number): Vec2 {
@@ -1000,10 +1014,11 @@ function decideTidebreakerSkill(
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
 ): SimCommand | null {
-  // 1. R 沧海一断：半血左右（<=72%）面对盾兵/精英/首领或 >=3 敌纵列时施放，或直面举盾首领时立即破盾（其余场景绝不满血空大）
+  // 1. R 沧海一断：半血左右（<=72%）面对盾兵/精英/首领或 >=3 敌纵列时施放，或直面举盾首领/巨兽时立即破盾（其余场景绝不满血空大）
   if (getReadySkill(hero, 'R', 0.15)) {
     const shieldedBoss = nearbyEnemies.find(
-      (e) => e.kind === 'boss' && e.shield > 0 && dist(hero.pos, e.pos) <= 580,
+      (e) =>
+        (e.kind === 'boss' || e.kind === 'beast') && e.shield > 0 && dist(hero.pos, e.pos) <= 580,
     );
     if (shieldedBoss) {
       return {
@@ -1124,9 +1139,30 @@ function decideNightswallowSkill(
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
 ): SimCommand | null {
-  const silencedSplitter = nearbyEnemies.find(
+  const silencedSplitters = nearbyEnemies.filter(
     (e) => e.eliteAffix === 'splitter' && hasActiveStatus(e, 'silence'),
   );
+  const pickSilencedSplitterInRange = (maxRange: number): UnitState | undefined => {
+    let best: UnitState | undefined;
+    let bestRatio = Infinity;
+    let bestDist = Infinity;
+    for (let i = 0; i < silencedSplitters.length; i += 1) {
+      const e = silencedSplitters[i]!;
+      const d = dist(hero.pos, e.pos);
+      if (d > maxRange) continue;
+      const ratio = e.hp / Math.max(1, e.maxHp);
+      if (
+        best === undefined ||
+        ratio < bestRatio - 1e-6 ||
+        (Math.abs(ratio - bestRatio) <= 1e-6 && (d < bestDist || (d === bestDist && e.id < best.id)))
+      ) {
+        best = e;
+        bestRatio = ratio;
+        bestDist = d;
+      }
+    }
+    return best;
+  };
   // 高优打断（分裂精英/自爆兵）不留法力底线，避免 80~105 蓝时被 15% 保留线卡住错过沉默窗口
   const eInterruptReady = getReadySkill(hero, 'E', 0) !== null;
   const eReady = getReadySkill(hero, 'E', 0.15) !== null;
@@ -1208,10 +1244,7 @@ function decideNightswallowSkill(
 
   // 3. W 掠影步：优先收割已沉默分裂精英或 <55% 血目标刷重置，或健康血量切后排祭司/弓手
   if (getReadySkill(hero, 'W', 0.2)) {
-    const silencedSplitterInW =
-      silencedSplitter && dist(hero.pos, silencedSplitter.pos) <= 320
-        ? silencedSplitter
-        : undefined;
+    const silencedSplitterInW = pickSilencedSplitterInRange(320);
     const resetTarget = nearbyEnemies.find(
       (e) =>
         !holdBurstForSplitterSilence(e) &&
@@ -1241,10 +1274,7 @@ function decideNightswallowSkill(
   }
 
   // 4. Q 双燕穿云：优先补刀已沉默分裂精英，其次 360 码内主目标
-  const qTarget =
-    silencedSplitter && dist(hero.pos, silencedSplitter.pos) <= 360
-      ? silencedSplitter
-      : primaryTarget;
+  const qTarget = pickSilencedSplitterInRange(360) ?? primaryTarget;
   if (
     getReadySkill(hero, 'Q', 0.2) &&
     !holdBurstForSplitterSilence(qTarget) &&
@@ -1456,41 +1486,58 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
         dist(hero.pos, e.pos) <= 360,
     );
   if (hpRatio < RETREAT_HP_RATIO && !nightswallowFinishingSilencedSplitter) {
-    // 夜燕特化反制：若 E 就绪（附 55% 减伤 + 30% 加速）且视野内（<=520 码）有 <=34% 血未沉默分裂精英、自身血量 >=16%，
-    // 优先前压 180 码内交 E 沉默打断裂解（借 55% 减伤与加速安全补刀/脱身），而非白白弃线让分裂精英裂成两只满速尖刃
+    // 夜燕特化反制：若 E 就绪（附 55% 减伤 + 30% 加速）且视野内（<=460 码）有 <=34% 血未沉默分裂精英、自身血量 >=16%，
+    // 优先选中已在 180 码 E 范围内（或最近）的残血分裂精英交 E 沉默打断裂解，而非因数组顺序被远处目标卡住
     if (hero.heroId === 'nightswallow' && hpRatio >= 0.16 && getReadySkill(hero, 'E', 0) !== null) {
-      const dyingSplitter = rawNearbyEnemies.find(
+      const dyingSplitters = rawNearbyEnemies.filter(
         (e) =>
           e.eliteAffix === 'splitter' &&
           !hasActiveStatus(e, 'silence') &&
           e.hp / Math.max(1, e.maxHp) <= 0.34,
       );
-      if (dyingSplitter) {
-        const dSp = dist(hero.pos, dyingSplitter.pos);
-        if (dSp <= 180 + dyingSplitter.radius) {
-          const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
+      if (dyingSplitters.length > 0) {
+        const dyingInERange = dyingSplitters.filter((e) => dist(hero.pos, e.pos) <= 180 + e.radius);
+        const dyingSplitter =
+          findNearestUnit(hero.pos, dyingInERange) ?? findNearestUnit(hero.pos, dyingSplitters);
+        if (dyingSplitter) {
+          const dSp = dist(hero.pos, dyingSplitter.pos);
+          if (dSp <= 180 + dyingSplitter.radius) {
+            const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
+            return [
+              { type: 'move', heroId: hero.id, dir: retreatDir },
+              { type: 'cast_skill', heroId: hero.id, slot: 'E' },
+            ];
+          }
           return [
-            { type: 'move', heroId: hero.id, dir: retreatDir },
-            { type: 'cast_skill', heroId: hero.id, slot: 'E' },
+            {
+              type: 'move',
+              heroId: hero.id,
+              dir: normalize(dyingSplitter.pos.x - hero.pos.x, dyingSplitter.pos.y - hero.pos.y),
+            },
           ];
         }
-        return [
-          {
-            type: 'move',
-            heroId: hero.id,
-            dir: normalize(dyingSplitter.pos.x - hero.pos.x, dyingSplitter.pos.y - hero.pos.y),
-          },
-        ];
       }
     }
 
     const commands: SimCommand[] = [];
-    // 若已撤到距最近敌军 > 360px 的安全距离：跨路途中平滑归位至安全防守锚点，已在安全锚点则原地回血不再空跑至 y=1580
-    const safeFromAllEnemies = !nearestRawEnemy || dist(hero.pos, nearestRawEnemy.pos) > 360;
+    // 滞回区间防 360px 边界往返抖动：<=360px 撤离，(360, 450] 原地安全回血不折返；
+    // 仅当距最近敌军 >450px、锚点周围 360px 确无活敌、且回归路径上无敌军挡路时平滑归位至安全防守锚点
+    const nearestRawDist = nearestRawEnemy ? dist(hero.pos, nearestRawEnemy.pos) : Infinity;
+    const safeFromAllEnemies = nearestRawDist > RETREAT_SAFE_HOLD_RADIUS;
     const anchorSafe =
-      safeFromAllEnemies &&
+      nearestRawDist > RETREAT_ANCHOR_RETURN_RADIUS &&
       dist(hero.pos, anchorPos) > 140 &&
-      !rawNearbyEnemies.some((e) => dist(anchorPos, e.pos) <= 360);
+      getLivingHostilesInRadius(ctx, anchorPos, RETREAT_SAFE_HOLD_RADIUS, hero.team).every((e) =>
+        isDormantNeutralBeast(e),
+      ) &&
+      !world.units.some(
+        (u) =>
+          u.alive &&
+          u.hp > 0 &&
+          u.team !== hero.team &&
+          !isDormantNeutralBeast(u) &&
+          distancePointToSegment(u.pos, hero.pos, anchorPos) <= RETREAT_SAFE_HOLD_RADIUS,
+      );
     const retreatDir = safeFromAllEnemies
       ? anchorSafe
         ? normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y)
@@ -1538,22 +1585,12 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
       } else if (hero.heroId === 'nightswallow') {
         const hasActiveSplitter = hasActiveUnsilencedSplitterForHero(hero, world, lane);
-        const lowHpSplitterInE = rawNearbyEnemies.some(
-          (e) =>
-            e.eliteAffix === 'splitter' &&
-            !hasActiveStatus(e, 'silence') &&
-            e.hp / Math.max(1, e.maxHp) <= 0.34 &&
-            dist(hero.pos, e.pos) <= 180 + e.radius,
-        );
         const closePursuer = nearestRawEnemy !== null && dist(hero.pos, nearestRawEnemy.pos) <= 220;
-        // 场上有未沉默分裂精英且尚未进入 180 码斩杀沉默窗时，优先用 W 瞬步拉扯脱身（仅在追兵贴近 <=220px 时交位移，避免把自己甩出战线 600px）、保留 E 留给分裂打断
+        // 濒死 (<16%) 或场上无未沉默分裂精英时交 E（55% 减伤+加速）保命；
+        // 场上有未沉默分裂精英且血量 >=16% 时，优先用 W 瞬步拉扯（仅追兵 <=220px）以保留 E 给分裂打断
         const preferWEscapeToSaveE =
-          hasActiveSplitter && !lowHpSplitterInE && closePursuer && getReadySkill(hero, 'W') !== null;
-        if (
-          !preferWEscapeToSaveE &&
-          getReadySkill(hero, 'E') &&
-          (!hasActiveSplitter || lowHpSplitterInE || hpRatio < 0.16)
-        ) {
+          hasActiveSplitter && hpRatio >= 0.16 && closePursuer && getReadySkill(hero, 'W') !== null;
+        if (!preferWEscapeToSaveE && getReadySkill(hero, 'E') && (!hasActiveSplitter || hpRatio < 0.16)) {
           commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'E' });
         } else if (closePursuer && getReadySkill(hero, 'W')) {
           const escapeDir =
