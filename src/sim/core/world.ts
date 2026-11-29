@@ -69,6 +69,8 @@ import {
   BEAST_BUFF_HP_REGEN_PER_SEC,
   BEAST_BUFF_MAGNITUDE,
   BEAST_BUFF_MANA_REGEN_PER_SEC,
+  BEAST_LEASH_ATTACKER_RADIUS,
+  BEAST_LEASH_PROXIMITY_RADIUS,
   BEAST_LEASH_SELF_RADIUS,
   createBeastRuntimeState,
   getBeastForWave,
@@ -1173,6 +1175,55 @@ export class SimWorld {
       return 0;
     }
 
+    // Woodland Night Beast leash protection:
+    // 1) Returning beasts resetting to their lair ignore damage and never re-aggro mid-reset.
+    // 2) Dormant/disengaged beasts negate out-of-leash (>345px) ranged poke/DoT when no ally hero
+    //    is contesting inside the woodland clearing, preventing 2-tick oscillation cheese-kills.
+    if (target.kind === 'beast') {
+      const beastState = this.beastStates.get(target.id);
+      if (beastState) {
+        if (beastState.returning) {
+          return 0;
+        }
+        if (!beastState.engaged) {
+          const selfDx = target.pos.x - beastState.lairPos.x;
+          const selfDy = target.pos.y - beastState.lairPos.y;
+          if (selfDx * selfDx + selfDy * selfDy > BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS) {
+            return 0;
+          }
+          const attackerPos = source?.pos ?? req.originPos;
+          let attackerInLeash = false;
+          if (attackerPos && Number.isFinite(attackerPos.x) && Number.isFinite(attackerPos.y)) {
+            const adx = attackerPos.x - beastState.lairPos.x;
+            const ady = attackerPos.y - beastState.lairPos.y;
+            attackerInLeash =
+              adx * adx + ady * ady <= BEAST_LEASH_ATTACKER_RADIUS * BEAST_LEASH_ATTACKER_RADIUS;
+          }
+          if (!attackerInLeash) {
+            let allyInClearing = false;
+            const proxSq = BEAST_LEASH_PROXIMITY_RADIUS * BEAST_LEASH_PROXIMITY_RADIUS;
+            for (let i = 0; i < this.units.length; i++) {
+              const u = this.units[i];
+              if (u.alive && u.kind === 'hero' && u.team === 'ally') {
+                const hdx = u.pos.x - beastState.lairPos.x;
+                const hdy = u.pos.y - beastState.lairPos.y;
+                if (hdx * hdx + hdy * hdy <= proxSq) {
+                  allyInClearing = true;
+                  break;
+                }
+              }
+            }
+            if (!allyInClearing) {
+              return 0;
+            }
+          }
+          if (source?.team === 'ally') {
+            beastState.engaged = true;
+          }
+        }
+      }
+    }
+
     // Teamwide Woodland Night Beast blessing (+18% outgoing damage for 60s)
     if (source && hasActiveStatus(source, 'beast_buff')) {
       incomingAmount *= BEAST_BUFF_DAMAGE_MULT;
@@ -1199,18 +1250,6 @@ export class SimWorld {
       this.tick < (this.towerHexUntilTick.get(target.id) ?? 0)
     ) {
       incomingAmount *= SPIRE_HEX_DAMAGE_AMP;
-    }
-
-    // Provoke dormant Woodland Night Beast when damaged by an ally (never re-aggro while returning or outside leash)
-    if (target.kind === 'beast' && source?.team === 'ally') {
-      const beastState = this.beastStates.get(target.id);
-      if (beastState && !beastState.returning) {
-        const ldx = target.pos.x - beastState.lairPos.x;
-        const ldy = target.pos.y - beastState.lairPos.y;
-        if (ldx * ldx + ldy * ldy <= BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS) {
-          beastState.engaged = true;
-        }
-      }
     }
 
     const mitigated = calculateMitigatedDamage(

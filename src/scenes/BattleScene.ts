@@ -8,6 +8,7 @@ import {
   type SimEvent,
   type SimWorldView,
   type SkillSlot,
+  type SkillTargetType,
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
@@ -42,7 +43,8 @@ interface SkillAimMeta {
   range: number;
   aoeRadius?: number;
   color: number;
-  selfCast?: boolean;
+  targetType: SkillTargetType;
+  disengageAwayFromEnemy?: boolean;
 }
 
 const DEFAULT_SEED = 20261128;
@@ -60,10 +62,10 @@ const MAX_CAMERA_ZOOM = 1.08;
 const LANE_PEEK_DURATION = 1.65;
 
 const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
-  Q: { range: 320, aoeRadius: 95, color: 0x4de0d0 },
-  W: { range: 96, color: 0xf2b84b, selfCast: true },
-  E: { range: 220, aoeRadius: 90, color: 0xf2b84b },
-  R: { range: 420, aoeRadius: 165, color: 0xffa630 },
+  Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, targetType: 'direction' },
+  W: { range: 96, color: 0xf2b84b, targetType: 'self' },
+  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, targetType: 'direction' },
+  R: { range: 420, aoeRadius: 165, color: 0xffa630, targetType: 'point' },
 };
 
 const M0_DEFAULT_SKILL_CARDS: readonly SkillCardSpec[] = [
@@ -150,6 +152,7 @@ export class BattleScene extends Phaser.Scene {
   private moveKeys: MovementKeys | null = null;
   private lastMoveX = 0;
   private lastMoveY = 0;
+  private prevPlayerHeroAlive = true;
 
   private camFocusX = 600;
   private camFocusY = 860;
@@ -188,6 +191,7 @@ export class BattleScene extends Phaser.Scene {
     this.accumulator = 0;
     this.lastMoveX = 0;
     this.lastMoveY = 0;
+    this.prevPlayerHeroAlive = true;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -292,6 +296,13 @@ export class BattleScene extends Phaser.Scene {
     const frameDt = Math.min(Math.max(delta, 0) / 1000, MAX_FRAME_DT);
     this.accumulator += frameDt;
 
+    const playerAliveBeforeStep = this.findPlayerHero(this.latestView)?.alive ?? false;
+    if (playerAliveBeforeStep !== this.prevPlayerHeroAlive) {
+      this.prevPlayerHeroAlive = playerAliveBeforeStep;
+      this.lastMoveX = 0;
+      this.lastMoveY = 0;
+    }
+
     this.syncMovementInput();
 
     const tickEvents: SimEvent[] = [];
@@ -307,6 +318,16 @@ export class BattleScene extends Phaser.Scene {
 
     if (steps > 0) {
       this.latestView = this.world.getReadOnlyWorldView();
+      const playerAliveAfterStep = this.findPlayerHero(this.latestView)?.alive ?? false;
+      if (playerAliveAfterStep !== this.prevPlayerHeroAlive) {
+        this.prevPlayerHeroAlive = playerAliveAfterStep;
+        this.lastMoveX = 0;
+        this.lastMoveY = 0;
+        if (playerAliveAfterStep) {
+          // Immediately re-enqueue held movement keys on respawn frame so player never stalls at spawn
+          this.syncMovementInput();
+        }
+      }
     }
 
     if (tickEvents.length > 0) {
@@ -377,6 +398,7 @@ export class BattleScene extends Phaser.Scene {
     this.accumulator = 0;
     this.lastMoveX = 0;
     this.lastMoveY = 0;
+    this.prevPlayerHeroAlive = true;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -418,7 +440,8 @@ export class BattleScene extends Phaser.Scene {
         range: sk.range,
         aoeRadius: sk.radius,
         color: def.accentColor,
-        selfCast: sk.targetType === 'self',
+        targetType: sk.targetType,
+        disengageAwayFromEnemy: sk.id === 'windplume_w',
       };
     }
     this.activeSkillAimMeta = nextMeta;
@@ -809,42 +832,93 @@ export class BattleScene extends Phaser.Scene {
     }
 
     const aimMeta = this.activeSkillAimMeta[slot];
-    let targetPos: Vec2;
+    const useAutoTarget = source === 'hud' || !this.hasPointerMoved;
+    let targetPos: Vec2 | undefined;
     let targetId: EntityId | undefined;
+    let previewTargetPos: Vec2 = { x: hero.pos.x, y: hero.pos.y };
 
-    if (aimMeta.selfCast) {
+    if (aimMeta.targetType === 'self') {
       targetPos = { x: hero.pos.x, y: hero.pos.y };
-    } else if (source === 'hud' || !this.hasPointerMoved) {
-      // Smart targeting when clicking a bottom-right HUD button so pointer location doesn't misfire
-      const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
-      if (nearestEnemy) {
-        targetPos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
-        targetId = nearestEnemy.id;
+      previewTargetPos = targetPos;
+    } else if (aimMeta.targetType === 'ally_or_tower') {
+      if (useAutoTarget) {
+        // Omit targetPos & targetId so ally-shield skills (e.g. Lanternkeeper W) run smart lowest-HP% selection
+        targetPos = undefined;
+        targetId = undefined;
+        previewTargetPos = { x: hero.pos.x, y: hero.pos.y };
       } else {
-        targetPos = {
-          x: clamp(hero.pos.x + Math.cos(hero.facing) * Math.min(aimMeta.range, 220), 0, this.latestView.mapWidth),
-          y: clamp(hero.pos.y + Math.sin(hero.facing) * Math.min(aimMeta.range, 220), 0, this.latestView.mapHeight),
-        };
+        const ptrPos = this.getPointerWorldPos(this.input.activePointer);
+        targetPos = ptrPos;
+        const allyUnderCursor = this.findNearestAllyOrTowerNearPoint(ptrPos, CLICK_ASSIST_PADDING);
+        if (allyUnderCursor) {
+          targetId = allyUnderCursor.id;
+          previewTargetPos = { x: allyUnderCursor.pos.x, y: allyUnderCursor.pos.y };
+        } else {
+          previewTargetPos = ptrPos;
+        }
       }
+    } else if (aimMeta.targetType === 'unit') {
+      if (useAutoTarget) {
+        const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
+        if (nearestEnemy) {
+          targetPos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
+          targetId = nearestEnemy.id;
+        } else {
+          targetPos = this.buildFacingFallbackTarget(hero, aimMeta.range);
+        }
+      } else {
+        targetPos = this.getPointerWorldPos(this.input.activePointer);
+        const enemyUnderCursor = this.findNearestEnemyNearPoint(targetPos, CLICK_ASSIST_PADDING);
+        if (enemyUnderCursor) {
+          targetId = enemyUnderCursor.id;
+        }
+      }
+      previewTargetPos = targetPos;
     } else {
-      targetPos = this.getPointerWorldPos(this.input.activePointer);
-      const enemyUnderCursor = this.findNearestEnemyNearPoint(targetPos, CLICK_ASSIST_PADDING);
-      if (enemyUnderCursor) {
-        targetId = enemyUnderCursor.id;
+      // 'point' or 'direction': keyboard casts strictly honor cursor targetPos (zero enemy magnet hijack!)
+      if (useAutoTarget) {
+        const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
+        if (aimMeta.disengageAwayFromEnemy && nearestEnemy) {
+          const awayDx = hero.pos.x - nearestEnemy.pos.x;
+          const awayDy = hero.pos.y - nearestEnemy.pos.y;
+          const awayDist = Math.hypot(awayDx, awayDy);
+          const dirX = awayDist > 1e-4 ? awayDx / awayDist : Math.cos(hero.facing);
+          const dirY = awayDist > 1e-4 ? awayDy / awayDist : Math.sin(hero.facing);
+          const dashDist = Math.max(120, Math.min(aimMeta.range, 260));
+          targetPos = {
+            x: clamp(hero.pos.x + dirX * dashDist, 0, this.latestView.mapWidth),
+            y: clamp(hero.pos.y + dirY * dashDist, 0, this.latestView.mapHeight),
+          };
+        } else if (nearestEnemy) {
+          targetPos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
+        } else {
+          targetPos = this.buildFacingFallbackTarget(hero, aimMeta.range);
+        }
+      } else {
+        targetPos = this.getPointerWorldPos(this.input.activePointer);
       }
+      previewTargetPos = targetPos;
     }
 
     this.world.enqueueCommand({
       type: 'cast_skill',
       heroId: hero.id,
       slot,
-      targetPos,
+      ...(targetPos !== undefined ? { targetPos } : {}),
       ...(targetId !== undefined ? { targetId } : {}),
     });
 
     this.activeCastPreviewSlot = slot;
     this.activeCastPreviewTimer = CAST_PREVIEW_DURATION;
-    this.activeCastPreviewTarget = this.clampToSkillRange(hero.pos, targetPos, aimMeta.range);
+    this.activeCastPreviewTarget = this.clampToSkillRange(hero.pos, previewTargetPos, aimMeta.range);
+  }
+
+  private buildFacingFallbackTarget(hero: UnitState, range: number): Vec2 {
+    const dist = Math.min(range, 220);
+    return {
+      x: clamp(hero.pos.x + Math.cos(hero.facing) * dist, 0, this.latestView.mapWidth),
+      y: clamp(hero.pos.y + Math.sin(hero.facing) * dist, 0, this.latestView.mapHeight),
+    };
   }
 
   private requestStartWaveEarly(): void {
@@ -963,9 +1037,10 @@ export class BattleScene extends Phaser.Scene {
     if (this.hoveredSkill !== null) {
       const meta = this.activeSkillAimMeta[this.hoveredSkill];
       const pointerPos = this.getPointerWorldPos(this.input.activePointer);
-      const clampedTarget = meta.selfCast
-        ? { x: hero.pos.x, y: hero.pos.y }
-        : this.clampToSkillRange(hero.pos, pointerPos, meta.range);
+      const clampedTarget =
+        meta.targetType === 'self'
+          ? { x: hero.pos.x, y: hero.pos.y }
+          : this.clampToSkillRange(hero.pos, pointerPos, meta.range);
       return {
         origin: hero.pos,
         range: meta.range,
@@ -1021,6 +1096,30 @@ export class BattleScene extends Phaser.Scene {
       }
     }
     return null;
+  }
+
+  private findNearestAllyOrTowerNearPoint(point: Vec2, padding: number): UnitState | null {
+    let best: UnitState | null = null;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < this.latestView.units.length; i++) {
+      const u = this.latestView.units[i];
+      if (!u.alive || u.team !== 'ally' || (u.kind !== 'hero' && u.kind !== 'tower')) {
+        continue;
+      }
+      const dx = u.pos.x - point.x;
+      const dy = u.pos.y - point.y;
+      const distSq = dx * dx + dy * dy;
+      const maxR = u.radius + padding;
+      if (
+        distSq <= maxR * maxR &&
+        (best === null || distSq < bestDistSq || (distSq === bestDistSq && u.id < best.id))
+      ) {
+        bestDistSq = distSq;
+        best = u;
+      }
+    }
+    return best;
   }
 
   private findNearestEnemyNearPoint(point: Vec2, padding: number): UnitState | null {
