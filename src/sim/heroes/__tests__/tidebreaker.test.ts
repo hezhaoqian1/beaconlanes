@@ -25,12 +25,14 @@ import { syncHeroUnitStats } from '../leveling';
 import {
   TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
   TIDEBREAKER_Q_DASH_DISTANCE,
+  TIDEBREAKER_Q_MIN_DASH_DISTANCE,
   TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
   TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
   TIDEBREAKER_W_DR,
   computeTidebreakerRPreview,
   computeTidebreakerRTargetMultiplier,
   getTidebreakerPassiveBonuses,
+  resolveTidebreakerQDashDistance,
 } from '../tidebreaker';
 
 function makeTidebreaker(id: EntityId, pos: Vec2, level = 1): UnitState {
@@ -361,6 +363,51 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     harnessExpire.advanceTick(sysExpire, 3 * SIM_TICK_RATE);
     expect(sysExpire.getTidebreakerSnapshot(heroExpire.id, heroExpire).q2Ready).toBe(false);
     expect(heroExpire.skillCooldownTicks?.Q).toBe(8 * SIM_TICK_RATE);
+  });
+
+  it('Q1 scales dash distance smoothly by cursor distance [80, 250] so close-range Q2 and melee connect without losing manual 250px full dash', () => {
+    const refHero = makeTidebreaker(100, { x: 600, y: 1200 }, 6);
+    expect(resolveTidebreakerQDashDistance(refHero, undefined)).toBe(TIDEBREAKER_Q_DASH_DISTANCE);
+    expect(resolveTidebreakerQDashDistance(refHero, { x: 600, y: 800 })).toBe(
+      TIDEBREAKER_Q_DASH_DISTANCE,
+    );
+    expect(resolveTidebreakerQDashDistance(refHero, { x: 600, y: 1050 })).toBeCloseTo(150, 5);
+    expect(resolveTidebreakerQDashDistance(refHero, { x: 600, y: 1155 })).toBe(
+      TIDEBREAKER_Q_MIN_DASH_DISTANCE,
+    );
+    expect(resolveTidebreakerQDashDistance(refHero, { x: 600, y: 1200 })).toBe(
+      TIDEBREAKER_Q_MIN_DASH_DISTANCE,
+    );
+    expect(resolveTidebreakerQDashDistance(refHero, { x: Number.NaN, y: 1000 })).toBe(
+      TIDEBREAKER_Q_DASH_DISTANCE,
+    );
+
+    // 1) 近身拼刀（敌军在北侧 55 码处）：鼠标指敌释放 Q1 突进 80 码停在目标身侧 25 码处，二段 Q2 与 86 码近战普攻均稳命中
+    const meleeHero = makeTidebreaker(101, { x: 600, y: 1200 }, 6);
+    const meleeBoss = makeEnemy(102, { x: 600, y: 1145 }, { kind: 'boss', hp: 5000, maxHp: 5000, radius: 36 });
+    const hMelee = createHarness([meleeHero, meleeBoss]);
+    const sMelee = createHeroSystem();
+
+    expect(
+      sMelee.hooks.onHeroSkillCast?.(hMelee.ctx, meleeHero, 'Q', { x: meleeBoss.pos.x, y: meleeBoss.pos.y }),
+    ).toBe(true);
+    expect(meleeHero.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_MIN_DASH_DISTANCE, 4);
+    expect(Math.hypot(meleeBoss.pos.x - meleeHero.pos.x, meleeBoss.pos.y - meleeHero.pos.y)).toBeLessThanOrEqual(
+      meleeHero.attackRange,
+    );
+    expect(sMelee.getTidebreakerSnapshot(meleeHero.id, meleeHero).q2Ready).toBe(true);
+
+    const reqBeforeQ2 = hMelee.damageRequests.length;
+    expect(sMelee.hooks.onHeroSkillCast?.(hMelee.ctx, meleeHero, 'Q')).toBe(true);
+    expect(hMelee.damageRequests.slice(reqBeforeQ2).some((r) => r.targetId === meleeBoss.id)).toBe(true);
+
+    // 2) 手动远指穿阵（无自动吸附）：敌军仍在 55 码处，但光标指在 300 码外 -> 仍完整突进 250 码
+    const passHero = makeTidebreaker(103, { x: 600, y: 1200 }, 6);
+    const passTarget = makeEnemy(104, { x: 600, y: 1145 }, { hp: 5000, maxHp: 5000 });
+    const hPass = createHarness([passHero, passTarget]);
+    const sPass = createHeroSystem();
+    expect(sPass.hooks.onHeroSkillCast?.(hPass.ctx, passHero, 'Q', { x: 600, y: 900 })).toBe(true);
+    expect(passHero.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_DASH_DISTANCE, 4);
   });
 
   it('W stance grants single 35% DR, records 40% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
