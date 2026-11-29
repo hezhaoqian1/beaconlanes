@@ -51,10 +51,13 @@ import {
   createBoss,
   createHeroFromDefinition,
   createMinion,
+  createRiftCallerMinion,
+  createRiftWispMinion,
   createSpireHexerMinion,
   createSplitlingMinion,
   createTempVanguardHero,
   createTower,
+  isRiftCaller,
   isSpireHexer,
 } from '../lanes/units.ts';
 import { createStandardWavePlan, type WavePlan } from '../lanes/waves.ts';
@@ -149,6 +152,14 @@ export const SPIRE_HEX_INTERRUPT_COOLDOWN_TICKS = 6 * SIM_TICK_RATE; // 360 tick
 export const SPIRE_HEX_INITIAL_DELAY_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 90 ticks
 export const SPIRE_HEX_AS_SLOW_MULT = 0.65;
 export const SPIRE_HEX_DAMAGE_AMP = 1.25;
+export const RIFT_CALLER_INITIAL_DELAY_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 150 ticks
+export const RIFT_CALLER_CHANNEL_TICKS = Math.round(1.2 * SIM_TICK_RATE); // 72 ticks
+export const RIFT_CALLER_COOLDOWN_TICKS = Math.round(7.5 * SIM_TICK_RATE); // 450 ticks
+export const RIFT_CALLER_INTERRUPT_COOLDOWN_TICKS = Math.round(5.0 * SIM_TICK_RATE); // 300 ticks
+export const RIFT_CALLER_SUMMON_COUNT = 2;
+export const RIFT_CALLER_MAX_ACTIVE_SUMMONS = 4;
+export const RIFT_CALLER_ENGAGE_MIN_Y = 300;
+const RIFT_CALLER_PORTAL_OFFSET_Y = 48;
 const SEPARATION_SPACING_MULT = 1.4;
 const SEPARATION_COMBAT_SPACING_MULT = 1.18;
 const SEPARATION_MAX_PUSH = 0.85;
@@ -350,6 +361,13 @@ export class SimWorld {
     { targetTowerId: EntityId; remainingTicks: number; zoneId: EntityId }
   >();
   private readonly towerHexUntilTick = new Map<EntityId, Tick>();
+  private readonly callerCooldownTicks = new Map<EntityId, number>();
+  private readonly callerChannels = new Map<
+    EntityId,
+    { remainingTicks: number; zoneId: EntityId; portalPos: Vec2 }
+  >();
+  private readonly callerLiveWispCounts = new Map<EntityId, number>();
+  private readonly wispOwnerById = new Map<EntityId, EntityId>();
   private readonly detonatedBomberIds = new Set<EntityId>();
   private readonly companionHookControlledTick = new Map<EntityId, Tick>();
   private readonly bossStates = new Map<EntityId, BossRuntimeState>();
@@ -1305,6 +1323,36 @@ export class SimWorld {
         });
       }
 
+      // Cancel active Rift Caller summon channel if slain mid-ritual
+      const activeCallerChannel = this.callerChannels.get(victim.id);
+      if (activeCallerChannel) {
+        this.callerChannels.delete(victim.id);
+        this.cancelZoneById(activeCallerChannel.zoneId);
+        this.spawnZone({
+          team: 'enemy',
+          sourceId: victim.id,
+          pos: cloneVec2(victim.pos),
+          radius: 46,
+          remainingTicks: 22,
+          totalTicks: 22,
+          color: 0x70e4ff,
+          isDangerToPlayer: false,
+          label: '唤潮打断',
+        });
+      }
+
+      // Maintain O(1) per-caller live wisp count when a summoned Rift Wisp falls
+      const wispOwnerId = this.wispOwnerById.get(victim.id);
+      if (wispOwnerId !== undefined) {
+        this.wispOwnerById.delete(victim.id);
+        const prevCount = this.callerLiveWispCounts.get(wispOwnerId) ?? 0;
+        if (prevCount <= 1) {
+          this.callerLiveWispCounts.delete(wispOwnerId);
+        } else {
+          this.callerLiveWispCounts.set(wispOwnerId, prevCount - 1);
+        }
+      }
+
       // Bomber death detonation (suppressed by silence or if already detonated via melee attack)
       if (
         victim.minionArchetype === 'bomber' &&
@@ -2252,19 +2300,23 @@ export class SimWorld {
             const unit =
               entry.variant === 'spire_hexer'
                 ? createSpireHexerMinion(this.allocateId(), lane, pos, waveScale, this.mode)
-                : createMinion(
-                    this.allocateId(),
-                    'enemy',
-                    lane,
-                    entry.archetype,
-                    pos,
-                    waveScale,
-                    entry.eliteAffix,
-                    this.mode,
-                  );
+                : entry.variant === 'rift_caller'
+                  ? createRiftCallerMinion(this.allocateId(), lane, pos, waveScale, this.mode)
+                  : createMinion(
+                      this.allocateId(),
+                      'enemy',
+                      lane,
+                      entry.archetype,
+                      pos,
+                      waveScale,
+                      entry.eliteAffix,
+                      this.mode,
+                    );
             this.addUnit(unit);
             if (entry.variant === 'spire_hexer') {
               this.hexerCooldownTicks.set(unit.id, SPIRE_HEX_INITIAL_DELAY_TICKS);
+            } else if (entry.variant === 'rift_caller') {
+              this.callerCooldownTicks.set(unit.id, RIFT_CALLER_INITIAL_DELAY_TICKS);
             } else if (entry.archetype === 'healer') {
               this.healerCooldownTicks.set(unit.id, Math.round(HEALER_INTERVAL_TICKS * 0.5));
             }
@@ -2825,6 +2877,11 @@ export class SimWorld {
       // Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`): channels a 1.5s danger-red siphon beam onto nearby towers
       if (isSpireHexer(minion)) {
         if (this.updateSpireHexer(minion)) {
+          continue;
+        }
+      } else if (isRiftCaller(minion)) {
+        // Phase-3b Summoner (`夜隙唤潮者`): periodically opens a 1.2s danger-red rift portal to summon Rift Wisps
+        if (this.updateRiftCaller(minion)) {
           continue;
         }
       } else if (minion.minionArchetype === 'healer') {
@@ -4088,6 +4145,136 @@ export class SimWorld {
     return true;
   }
 
+  /**
+   * Drives a Phase-3b Summoner — Rift Caller (`夜隙唤潮者`).
+   * Returns `true` when the Caller is actively channeling its summoning portal this tick.
+   */
+  private updateRiftCaller(caller: UnitState): boolean {
+    const channel = this.callerChannels.get(caller.id);
+    if (channel) {
+      const interruptedByCc =
+        hasActiveStatus(caller, 'stun') ||
+        hasActiveStatus(caller, 'silence') ||
+        hasActiveStatus(caller, 'taunt');
+      const brokenPortalLink = dist(caller.pos, channel.portalPos) > 220;
+      if (interruptedByCc || brokenPortalLink) {
+        this.cancelZoneById(channel.zoneId);
+        this.callerChannels.delete(caller.id);
+        this.callerCooldownTicks.set(caller.id, RIFT_CALLER_INTERRUPT_COOLDOWN_TICKS);
+        this.spawnZone({
+          team: 'enemy',
+          sourceId: caller.id,
+          pos: cloneVec2(caller.pos),
+          radius: 46,
+          remainingTicks: 24,
+          totalTicks: 24,
+          color: 0x70e4ff,
+          isDangerToPlayer: false,
+          label: '唤潮打断',
+        });
+        return false;
+      }
+
+      caller.vel = { x: 0, y: 0 };
+      caller.facing = Math.atan2(
+        channel.portalPos.y - caller.pos.y,
+        channel.portalPos.x - caller.pos.x,
+      );
+      channel.remainingTicks -= 1;
+
+      if (channel.remainingTicks <= 0) {
+        this.cancelZoneById(channel.zoneId);
+        this.callerChannels.delete(caller.id);
+        this.callerCooldownTicks.set(caller.id, RIFT_CALLER_COOLDOWN_TICKS);
+
+        const currentLive = this.callerLiveWispCounts.get(caller.id) ?? 0;
+        const available = Math.max(0, RIFT_CALLER_MAX_ACTIVE_SUMMONS - currentLive);
+        const toSpawn = Math.min(RIFT_CALLER_SUMMON_COUNT, available);
+
+        if (toSpawn > 0) {
+          const waveScale = this.getWaveScale();
+          const lane = caller.lane ?? 'mid';
+          const wpIdx = caller.waypointIndex ?? 1;
+          this.spawnZone({
+            team: 'enemy',
+            sourceId: caller.id,
+            pos: cloneVec2(channel.portalPos),
+            radius: 56,
+            remainingTicks: 24,
+            totalTicks: 24,
+            color: 0x9c6bff,
+            isDangerToPlayer: false,
+            label: '夜隙唤潮',
+          });
+          for (let i = 0; i < toSpawn; i++) {
+            const frac = toSpawn === 1 ? 0 : (i / (toSpawn - 1)) * 2 - 1;
+            const wispPos = clampToPlayableBounds(
+              {
+                x: channel.portalPos.x + frac * 24,
+                y: channel.portalPos.y + (i % 2 === 0 ? -6 : 6),
+              },
+              10,
+              this.mode,
+            );
+            const wisp = createRiftWispMinion(
+              this.allocateId(),
+              lane,
+              wispPos,
+              waveScale,
+              wpIdx,
+            );
+            this.addUnit(wisp);
+            this.wispOwnerById.set(wisp.id, caller.id);
+          }
+          this.callerLiveWispCounts.set(caller.id, currentLive + toSpawn);
+        }
+      }
+      return true;
+    }
+
+    const cd = (this.callerCooldownTicks.get(caller.id) ?? 0) - 1;
+    if (cd > 0) {
+      this.callerCooldownTicks.set(caller.id, cd);
+      return false;
+    }
+    this.callerCooldownTicks.set(caller.id, 0);
+
+    if (
+      caller.pos.y < RIFT_CALLER_ENGAGE_MIN_Y ||
+      (this.callerLiveWispCounts.get(caller.id) ?? 0) >= RIFT_CALLER_MAX_ACTIVE_SUMMONS ||
+      hasActiveStatus(caller, 'stun') ||
+      hasActiveStatus(caller, 'silence') ||
+      hasActiveStatus(caller, 'taunt')
+    ) {
+      return false;
+    }
+
+    const portalPos = clampToPlayableBounds(
+      { x: caller.pos.x, y: caller.pos.y + RIFT_CALLER_PORTAL_OFFSET_Y },
+      24,
+      this.mode,
+    );
+    const zoneId = this.spawnZone({
+      team: 'enemy',
+      sourceId: caller.id,
+      pos: portalPos,
+      radius: 48,
+      remainingTicks: RIFT_CALLER_CHANNEL_TICKS + 2,
+      totalTicks: RIFT_CALLER_CHANNEL_TICKS,
+      color: 0xff3b5c,
+      isDangerToPlayer: true,
+      label: '唤潮裂隙',
+    });
+    this.callerChannels.set(caller.id, {
+      remainingTicks: RIFT_CALLER_CHANNEL_TICKS,
+      zoneId,
+      portalPos,
+    });
+    caller.vel = { x: 0, y: 0 };
+    caller.facing = Math.atan2(portalPos.y - caller.pos.y, portalPos.x - caller.pos.x);
+    return true;
+  }
+
   private cancelUnitWindupZones(sourceId: EntityId): void {
     for (let z = 0; z < this.zones.length; z++) {
       const zn = this.zones[z];
@@ -4163,6 +4350,10 @@ export class SimWorld {
         this.healerCooldownTicks.delete(unit.id);
         this.hexerCooldownTicks.delete(unit.id);
         this.hexerChannels.delete(unit.id);
+        this.callerCooldownTicks.delete(unit.id);
+        this.callerChannels.delete(unit.id);
+        this.callerLiveWispCounts.delete(unit.id);
+        this.wispOwnerById.delete(unit.id);
         this.detonatedBomberIds.delete(unit.id);
         if (unit.kind === 'boss') {
           this.bossStates.delete(unit.id);

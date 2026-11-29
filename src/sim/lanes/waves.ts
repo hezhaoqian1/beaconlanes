@@ -5,7 +5,7 @@ export interface MinionSpawnEntry {
   readonly count: number;
   readonly eliteAffix?: EliteAffix;
   /** Optional Phase-3 tactical enemy variant without altering shared MinionArchetype contract. */
-  readonly variant?: 'spire_hexer';
+  readonly variant?: 'spire_hexer' | 'rift_caller';
 }
 
 export interface WavePlan {
@@ -139,6 +139,15 @@ export function createStandardWavePlan(
       primaryEntries.push({ archetype: 'healer', count: 1, variant: 'spire_hexer' });
       if (clampedWave >= 12) {
         secondaryEntries.push({ archetype: 'healer', count: 1, variant: 'spire_hexer' });
+      }
+    }
+
+    // Phase-3b Summoner — Rift Caller (`夜隙唤潮者`): guaranteed Wave 8 debut on primary lane opening squad,
+    // escalating to secondary lane opening squad from Wave 14+ (W1-W7 strictly untouched).
+    if (clampedWave >= 8 && isFirst) {
+      primaryEntries.push({ archetype: 'healer', count: 1, variant: 'rift_caller' });
+      if (clampedWave >= 14) {
+        secondaryEntries.push({ archetype: 'healer', count: 1, variant: 'rift_caller' });
       }
     }
 

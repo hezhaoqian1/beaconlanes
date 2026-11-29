@@ -420,9 +420,20 @@ export function createMinion(
 
 /** Canonical name for Phase-3 Spire-Hexer tactical enemy (zero contracts churn). */
 export const SPIRE_HEXER_NAME = '夜潮蚀塔使';
+/** Canonical names for Phase-3b Summoner tactical enemy & summoned wisp (zero contracts churn). */
+export const RIFT_CALLER_NAME = '夜隙唤潮者';
+export const RIFT_WISP_NAME = '夜隙幼影';
 
 export function isSpireHexer(unit: UnitState): boolean {
   return unit.kind === 'minion' && unit.team === 'enemy' && unit.name === SPIRE_HEXER_NAME;
+}
+
+export function isRiftCaller(unit: UnitState): boolean {
+  return unit.kind === 'minion' && unit.team === 'enemy' && unit.name === RIFT_CALLER_NAME;
+}
+
+export function isRiftWisp(unit: UnitState): boolean {
+  return unit.kind === 'minion' && unit.team === 'enemy' && unit.name === RIFT_WISP_NAME;
 }
 
 /** Spawns fast smaller melee splitlings when a `splitter` elite dies. */
@@ -517,6 +528,104 @@ export function createSpireHexerMinion(
     waypointIndex: initialWaypointIndex,
     bountyGold: isThreeLane ? 31 : 36,
     bountyXp: isThreeLane ? 13 : 40,
+  };
+}
+
+/**
+ * Spawns a Phase-3b tactical Rift Caller (`夜隙唤潮者`).
+ * Backline summoner that periodically channels a 1.2s danger-red rift portal
+ * to summon 2 agile Rift Wisps (capped at 4 live wisps per caller) unless interrupted.
+ */
+export function createRiftCallerMinion(
+  id: EntityId,
+  lane: LaneId,
+  pos: Vec2,
+  waveScale: number,
+  mode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane',
+): UnitState {
+  const scale = Number.isFinite(waveScale) && waveScale > 0 ? waveScale : 1;
+  const isThreeLane = mode === 'standard_three_lane';
+  const waypoints = getLaneWaypointsForTeam(lane, 'enemy');
+  const initialWaypointIndex = findInitialWaypointIndex(pos, waypoints);
+  const maxHp = Math.round(285 * scale);
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane,
+    pos: { x: pos.x, y: pos.y },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 16,
+    hp: maxHp,
+    maxHp,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 18 * scale,
+    abilityPower: 0,
+    armor: 12,
+    magicResist: 24,
+    attackSpeed: 0.8,
+    attackRange: 235,
+    moveSpeed: 92 * DATA_ENEMY_SPEED_SCALE,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x7c4dff,
+    name: RIFT_CALLER_NAME,
+    minionArchetype: 'healer',
+    waypointIndex: initialWaypointIndex,
+    bountyGold: isThreeLane ? 38 : 44,
+    bountyXp: isThreeLane ? 16 : 48,
+  };
+}
+
+/**
+ * Spawns a summoned Rift Wisp (`夜隙幼影`).
+ * Grants 0 gold / 0 XP to prevent infinite farming exploits and never recursively summons.
+ */
+export function createRiftWispMinion(
+  id: EntityId,
+  lane: LaneId,
+  pos: Vec2,
+  waveScale: number,
+  waypointIndex: number,
+): UnitState {
+  const scale = Number.isFinite(waveScale) && waveScale > 0 ? waveScale : 1;
+  const maxHp = Math.round(78 * scale);
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane,
+    pos: { x: pos.x, y: pos.y },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 9,
+    hp: maxHp,
+    maxHp,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 11 * scale,
+    abilityPower: 0,
+    armor: 2,
+    magicResist: 4,
+    attackSpeed: 1.2,
+    attackRange: 34,
+    moveSpeed: 112,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0xb388ff,
+    name: RIFT_WISP_NAME,
+    minionArchetype: 'melee',
+    waypointIndex,
+    bountyGold: 0,
+    bountyXp: 0,
   };
 }
 
