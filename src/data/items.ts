@@ -463,7 +463,7 @@ const FINISHED_ITEM_DEFINITIONS: readonly ItemDefinition[] = [
     },
     passiveId: 'rally_aura',
     passiveName: '驰援光环',
-    passiveDesc: '唯一被动：周围友军移速 +20；位于防御塔 260 码内时提升该塔 12% 攻速。',
+    passiveDesc: '唯一被动：周围友军移速 +20；位于防御塔 260 码内时提升该塔 12% 攻速（行风草履派生移速与鞋履取最高值，不叠加）。',
     iconShape: 'beacon_horn',
     accentColor: '#FBBF24',
   },
@@ -508,4 +508,18 @@ export function getUpgradesFromItem(basicId: string): readonly ItemDefinition[] 
     return [];
   }
   return FINISHED_ITEMS.filter((item) => item.recipe.includes(basicId));
+}
+
+/**
+ * 判定装备是否属于「行风草履」派生鞋履移速体系（含 `wind_boots`、全部 `mobility` 鞋履与 `beacon_horn`）。
+ * 该体系装备的平铺移速在角色属性汇总时统一取最高值，杜绝多鞋 / 多传令号移速超模。
+ */
+export function isBootMoveSpeedItem(
+  item: Pick<ItemDefinition, 'id' | 'category' | 'recipe'>,
+): boolean {
+  return (
+    item.category === 'mobility' ||
+    item.id === 'wind_boots' ||
+    item.recipe.includes('wind_boots')
+  );
 }

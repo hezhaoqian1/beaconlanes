@@ -830,7 +830,7 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(upgradingBootHtml).not.toContain('data-testid="shop-mobility-warning"');
     expect(upgradingBootHtml).not.toContain('data-testid="shop-dup-warning"');
 
-    //    - 已持有奔雷行军靴时查看另一双成靴（踏星法履）-> 踏星法履被动本身未持有保持实战生效，同时弹出多双鞋履移速不叠加提示
+    //    - 已持有奔雷行军靴时查看另一双成靴（踏星法履）-> 踏星法履被动本身未持有保持实战生效，同时弹出移速不叠加提示
     const secondDifferentBootVm = buildShopPanelViewModel({
       gold: 1500,
       inventory: ['strider_greaves'],
@@ -840,9 +840,9 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(secondDifferentBootHtml).toContain('bl-shop-passive-status--live');
     expect(secondDifferentBootHtml).toContain('data-testid="shop-mobility-warning"');
     expect(secondDifferentBootHtml).toContain('奔雷行军靴');
-    expect(secondDifferentBootHtml).toContain('多双鞋履的平铺移速与脱战移速均取最高值，不叠加');
+    expect(secondDifferentBootHtml).toContain('鞋履与烽火传令号的平铺移速及脱战移速均取最高值，不叠加');
 
-    //    - 已持有奔雷行军靴时查看非鞋履移速装（烽火传令号，category: utility）-> 无鞋履不叠加误报
+    //    - 已持有奔雷行军靴时查看同属行风草履派生的烽火传令号 -> 弹出移速不叠加提示（不再放任双移速装误导）
     const hornWithBootVm = buildShopPanelViewModel({
       gold: 1500,
       inventory: ['strider_greaves'],
@@ -850,7 +850,39 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     });
     const hornWithBootHtml = renderShopDetailHtml(hornWithBootVm);
     expect(hornWithBootHtml).toContain('bl-shop-passive-status--live');
-    expect(hornWithBootHtml).not.toContain('data-testid="shop-mobility-warning"');
+    expect(hornWithBootHtml).toContain('data-testid="shop-mobility-warning"');
+    expect(hornWithBootHtml).toContain('奔雷行军靴');
+
+    //    - 持有行风草履并升级烽火传令号（行风草履将被消耗）-> 无多余移速警告，保持绿标实战生效
+    const upgradingHornVm = buildShopPanelViewModel({
+      gold: 1200,
+      inventory: ['wind_boots'],
+      selectedItemId: 'beacon_horn',
+    });
+    const upgradingHornHtml = renderShopDetailHtml(upgradingHornVm);
+    expect(upgradingHornHtml).toContain('bl-shop-passive-status--live');
+    expect(upgradingHornHtml).not.toContain('data-testid="shop-mobility-warning"');
+    expect(upgradingHornHtml).not.toContain('data-testid="shop-dup-warning"');
+
+    //    - 已持有烽火传令号再重复看烽火传令号 -> 警告明确指出行风草履派生移速与唯一被动均不叠加
+    const dupHornVm = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: ['beacon_horn'],
+      selectedItemId: 'beacon_horn',
+    });
+    const dupHornHtml = renderShopDetailHtml(dupHornVm);
+    expect(dupHornHtml).toContain('data-testid="shop-dup-warning"');
+    expect(dupHornHtml).toContain('行风草履派生移速与唯一被动');
+
+    //    - 已持有奔雷行军靴时查看非鞋履派生移速装（追风反曲弓，+15 MS）-> 无鞋履不叠加误报
+    const recurveWithBootVm = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: ['strider_greaves'],
+      selectedItemId: 'gale_recurve',
+    });
+    const recurveWithBootHtml = renderShopDetailHtml(recurveWithBootVm);
+    expect(recurveWithBootHtml).toContain('bl-shop-passive-status--live');
+    expect(recurveWithBootHtml).not.toContain('data-testid="shop-mobility-warning"');
 
     //    - 已持有行风草履时再看行风草履 -> 弹出多双鞋履移速不叠加提示
     const dupWindBootsVm = buildShopPanelViewModel({

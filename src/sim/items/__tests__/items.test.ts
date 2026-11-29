@@ -8,6 +8,7 @@ import {
   getItemDefinition,
   getItemsByCategory,
   getUpgradesFromItem,
+  isBootMoveSpeedItem,
 } from '../../../data/items';
 import type { HeroDefinition, ItemCategory } from '../../../data/types';
 import {
@@ -840,7 +841,9 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     );
     expect(allThreeSlowed.moveSpeed).toBeCloseTo((330 + 65) * 0.72, 6);
 
-    // Nightswallow exploit regression: 3 finished boots + beacon_horn OOC must be 373 MS, NEVER 553 MS
+    // Nightswallow exploit regression:
+    // - 3 finished boots + beacon_horn OOC must be 318 MS (max(65,60,50,55) + max(45,35,35)), NEVER 373 or 553 MS
+    // - 6x beacon_horn must cap flat boot-lineage MS at +55 (263 MS), NEVER 538 MS!
     const nightswallow = HERO_LIST.find((h) => h.id === 'nightswallow')!;
     const nsExploitStats = computeHeroStats(
       nightswallow,
@@ -848,39 +851,55 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       ['strider_greaves', 'starstep_boots', 'steadfast_treads', 'beacon_horn'],
       { outOfCombat: true },
     );
-    // 208 base + max(65, 60, 50) + 55 (beacon_horn, category: utility) + max(45, 35, 35) = 373
-    expect(nsExploitStats.moveSpeed).toBe(208 + 65 + 55 + 45);
-    expect(nsExploitStats.moveSpeed).toBe(373);
+    expect(nsExploitStats.moveSpeed).toBe(208 + 65 + 45);
+    expect(nsExploitStats.moveSpeed).toBe(318);
 
-    // 3. Non-mobility MS items (beacon_horn +55, gale_recurve +15) stack normally with 1 boot
+    const nsSixHorns = computeHeroStats(
+      nightswallow,
+      15,
+      ['beacon_horn', 'beacon_horn', 'beacon_horn', 'beacon_horn', 'beacon_horn', 'beacon_horn'],
+      { outOfCombat: false },
+    );
+    expect(nsSixHorns.moveSpeed).toBe(208 + 55);
+    expect(nsSixHorns.moveSpeed).toBe(263);
+    expect(isBootMoveSpeedItem(getItemDefinition('beacon_horn')!)).toBe(true);
+    expect(isBootMoveSpeedItem(getItemDefinition('gale_recurve')!)).toBe(false);
+
+    // 3. Non-boot MS items (gale_recurve +15) stack normally with 1 boot or beacon_horn,
+    //    while boot + beacon_horn take unique-max flat MS (max(65, 55) = 65)
     const bootPlusNonMobilityInCombat = computeHeroStats(
       TEST_HERO,
       1,
       ['strider_greaves', 'beacon_horn', 'gale_recurve'],
       { outOfCombat: false },
     );
-    expect(bootPlusNonMobilityInCombat.moveSpeed).toBe(330 + 65 + 55 + 15);
+    expect(bootPlusNonMobilityInCombat.moveSpeed).toBe(330 + 65 + 15);
     const bootPlusNonMobilityOoc = computeHeroStats(
       TEST_HERO,
       1,
       ['strider_greaves', 'beacon_horn', 'gale_recurve'],
       { outOfCombat: true },
     );
-    expect(bootPlusNonMobilityOoc.moveSpeed).toBe(330 + 65 + 55 + 15 + 45);
+    expect(bootPlusNonMobilityOoc.moveSpeed).toBe(330 + 65 + 15 + 45);
+    expect(
+      computeHeroStats(TEST_HERO, 1, ['beacon_horn', 'gale_recurve'], {
+        outOfCombat: false,
+      }).moveSpeed,
+    ).toBe(330 + 55 + 15);
 
-    // 4. All 6 heroes' 4-item recommended builds remain 100% bit-identical (zero stat drift)
+    // 4. All 6 heroes' 4-item recommended builds obey unique-max boot-lineage moveSpeed
     expect(HERO_LIST).toHaveLength(6);
     const expectedRecommendedMoveSpeeds: Record<
       string,
       { readonly inCombat: number; readonly ooc: number }
     > = {
-      // base + boot + non-mobility MS (+ OOC boot passive)
+      // base + unique-max boot-lineage MS + non-boot MS (+ OOC boot passive)
       ironwall: { inCombat: 178 + 50, ooc: 178 + 50 + 35 },
       tidebreaker: { inCombat: 194 + 65, ooc: 194 + 65 + 45 },
       nightswallow: { inCombat: 208 + 65, ooc: 208 + 65 + 45 },
       starspark: { inCombat: 182 + 60, ooc: 182 + 60 + 35 },
       windplume: { inCombat: 188 + 65 + 15, ooc: 188 + 65 + 15 + 45 },
-      lanternkeeper: { inCombat: 186 + 60 + 55, ooc: 186 + 60 + 55 + 35 },
+      lanternkeeper: { inCombat: 186 + 60, ooc: 186 + 60 + 35 },
     };
 
     for (const hero of HERO_LIST) {

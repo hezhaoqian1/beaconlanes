@@ -1,4 +1,4 @@
-import { getItemDefinition } from '../../data/items';
+import { getItemDefinition, isBootMoveSpeedItem } from '../../data/items';
 import {
   MAX_HERO_LEVEL,
   type DamageType,
@@ -143,7 +143,7 @@ export function computeHeroStats(
     if (!item) {
       continue;
     }
-    if (item.category === 'mobility') {
+    if (isBootMoveSpeedItem(item)) {
       applyItemStats(item.stats, false);
       bestMobilityMoveSpeed = Math.max(
         bestMobilityMoveSpeed,

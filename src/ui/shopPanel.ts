@@ -4,6 +4,7 @@ import {
   ITEM_LIST,
   getItemDefinition,
   getUpgradesFromItem,
+  isBootMoveSpeedItem,
   type ItemId,
 } from '../data/items';
 import {
@@ -1332,13 +1333,14 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     ? renderFinishedRecipeSectionHtml(detail.recipeTree)
     : renderBasicUpgradesSectionHtml(item, detail.buildsInto);
 
+  const isSelectedBootMoveSpeed = isBootMoveSpeedItem(item);
   const otherOwnedMobilityNames: string[] = [];
-  if (item.category === 'mobility' && !isDuplicateFinished) {
+  if (isSelectedBootMoveSpeed && !isDuplicateFinished) {
     const seenMobility = new Set<string>();
     for (const slot of vm.inventorySlots) {
       if (
         slot.item &&
-        slot.item.category === 'mobility' &&
+        isBootMoveSpeedItem(slot.item) &&
         !slot.isConsumedBySelected &&
         !seenMobility.has(slot.item.id)
       ) {
@@ -1351,16 +1353,15 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
   let purchaseWarningHtml = '';
   if (isDuplicateFinished) {
     const passiveLabel = item.passiveName ? `【${item.passiveName}】` : '';
-    const duplicateMsg =
-      item.category === 'mobility'
-        ? `已持有 ${item.name}：再次购买仅叠加非移速基础属性，鞋履移速与唯一被动${passiveLabel}均不叠加（避免白亏 ${item.combineCost}g 合成费）。`
-        : `已持有 ${item.name}：再次购买仅叠加基础属性，唯一被动${passiveLabel}不会重复生效（避免白亏 ${item.combineCost}g 合成费）。`;
+    const duplicateMsg = isSelectedBootMoveSpeed
+      ? `已持有 ${item.name}：再次购买仅叠加非移速基础属性，行风草履派生移速与唯一被动${passiveLabel}均不叠加（避免白亏 ${item.combineCost}g 合成费）。`
+      : `已持有 ${item.name}：再次购买仅叠加基础属性，唯一被动${passiveLabel}不会重复生效（避免白亏 ${item.combineCost}g 合成费）。`;
     purchaseWarningHtml = `<div class="bl-shop-dup-warning" data-testid="shop-dup-warning" role="note">${escapeHtml(duplicateMsg)}</div>`;
   } else if (otherOwnedMobilityNames.length > 0) {
     const mobilityNamesText = otherOwnedMobilityNames.join('、');
     const mobilityMsg = detail.isFinished
-      ? `背包已有鞋履（${mobilityNamesText}）：多双鞋履的平铺移速与脱战移速均取最高值，不叠加。`
-      : `背包已有鞋履（${mobilityNamesText}）：多双鞋履移速仅取最高值，不叠加。`;
+      ? `背包已有鞋履移速装（${mobilityNamesText}）：鞋履与烽火传令号的平铺移速及脱战移速均取最高值，不叠加。`
+      : `背包已有鞋履移速装（${mobilityNamesText}）：鞋履与烽火传令号移速仅取最高值，不叠加。`;
     purchaseWarningHtml = `<div class="bl-shop-dup-warning" data-testid="shop-mobility-warning" role="note">${escapeHtml(mobilityMsg)}</div>`;
   }
 
