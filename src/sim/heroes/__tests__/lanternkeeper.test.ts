@@ -312,15 +312,15 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(criticalAlly.statuses.some((s) => s.kind === 'haste' && s.magnitude === LANTERNKEEPER_AFTERGLOW_HASTE)).toBe(true);
   });
 
-  it('W 烽垣星盾 grants +35% shield & +20% AS to towers vs base shield & +25% haste to ally heroes (non-stacking)', () => {
+  it('W 烽垣星盾 grants +25% shield & +20% AS to towers vs base shield & +25% haste to ally heroes (non-stacking)', () => {
     const hero = createHeroUnit(1, 'lanternkeeper', 4, { x: 600, y: 1100 });
     const ally = createHeroUnit(2, 'windplume', 4, { x: 650, y: 1100 });
     const tower = createTower(3, { x: 600, y: 950 });
     const h = createHarness([hero, ally, tower]);
     const state = createLanternkeeperRuntimeState();
 
-    const baseShield = 205 + 0.7 * hero.abilityPower;
-    // Target tower -> +35% shield & +20% attack_speed_buff
+    const baseShield = 185 + 0.55 * hero.abilityPower;
+    // Target tower -> +25% shield & +20% attack_speed_buff
     expect(castLanternkeeperSkill(h.ctx, hero, 'W', state, 0, 0, tower.pos, tower.id)).toBe(true);
     expect(tower.shield).toBeCloseTo(baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT, 3);
     expect(tower.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === LANTERNKEEPER_W_TOWER_AS_BUFF)).toBe(true);
@@ -396,7 +396,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(farAlly.statuses.some((s) => s.kind === 'haste')).toBe(true);
     expect(farAlly.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks === LANTERNKEEPER_R_DURATION_TICKS[1])).toBe(true);
 
-    // Lv12 nearby tower within 420px received high shield + 35% DR; far tower did not
+    // Lv12 nearby tower within 420px received high shield + 25% DR; far tower did not
     const expectedTowerShield =
       LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE + LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * hero.abilityPower;
     expect(nearTower.shield).toBeCloseTo(expectedTowerShield, 3);
@@ -407,7 +407,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     recordEternalBlockedDamage(state, farAlly.id, 400);
     const hpBeforeExpiry = farAlly.hp;
     h.stepTicks(LANTERNKEEPER_R_DURATION_TICKS[1]!, hero, state);
-    const expectedEndHeal = 230 + 0.65 * hero.abilityPower + 400 * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
+    const expectedEndHeal = 195 + 0.55 * hero.abilityPower + 400 * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
     expect(farAlly.hp - hpBeforeExpiry).toBeCloseTo(
       Math.min(farAlly.maxHp - hpBeforeExpiry, expectedEndHeal),
       2,
@@ -457,7 +457,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
       h.advanceTick(1);
       sys.hooks.onHeroTick?.(h.ctx, lantern);
     }
-    const baseRHeal = 140 + 0.65 * lantern.abilityPower;
+    const baseRHeal = 120 + 0.55 * lantern.abilityPower;
     expect(windplume.hp - hpBeforeRHeal).toBeGreaterThan(baseRHeal + 100);
 
     // P1-5 & DiffReviewer regressions:
@@ -511,7 +511,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     tower.hp = tower.maxHp * 0.8;
     const units = [lantern, ally, tower, farTower, enemy];
 
-    // 1) Cursor near tower picks tower with +35% shield & tower AS buff
+    // 1) Cursor near tower picks tower with +25% shield & tower AS buff
     const towerPreview = computeLanternkeeperWPreview(lantern, units, { x: 685, y: 1055 });
     expect(towerPreview.targetId).toBe(tower.id);
     expect(towerPreview.targetKind).toBe('tower');

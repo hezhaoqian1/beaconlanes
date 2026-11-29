@@ -22,13 +22,13 @@ export const IRONWALL_MAX_ROCK_STACKS = 10;
 export const IRONWALL_PASSIVE_DR_PER_STACK = 0.02;
 export const IRONWALL_PASSIVE_DECAY_TICKS = 5 * SIM_TICK_RATE; // 5.0s = 300 ticks
 export const IRONWALL_PASSIVE_SHOCKWAVE_RADIUS = 190;
-export const IRONWALL_PASSIVE_SHOCKWAVE_BASE = 60;
-export const IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO = 0.08;
+export const IRONWALL_PASSIVE_SHOCKWAVE_BASE = 40;
+export const IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO = 0.045;
 export const IRONWALL_PASSIVE_SLOW_MAGNITUDE = 0.3;
 export const IRONWALL_PASSIVE_SLOW_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 1.5s = 90 ticks
 export const IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS = 20;
-export const IRONWALL_PASSIVE_SHIELD_BASE = 80;
-export const IRONWALL_PASSIVE_SHIELD_HP_RATIO = 0.1;
+export const IRONWALL_PASSIVE_SHIELD_BASE = 60;
+export const IRONWALL_PASSIVE_SHIELD_HP_RATIO = 0.075;
 export const IRONWALL_PASSIVE_SHIELD_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
 
 // ── Q「裂垣震步」常量 ───────────────────────────────────────────────
@@ -675,9 +675,9 @@ export function castIronwallSkill(
 
       const halfWidth = (skill.width ?? IRONWALL_Q_HALF_WIDTH * 2) / 2;
       const qDamage =
-        (skill.baseValues[rankIdx] ?? 75) +
-        attackDamage * (skill.adRatio ?? 0.55) +
-        maxHp * (skill.hpRatio ?? 0.05);
+        (skill.baseValues[rankIdx] ?? 60) +
+        attackDamage * (skill.adRatio ?? 0.45) +
+        maxHp * (skill.hpRatio ?? 0.035);
       const gatherPoint: Vec2 = {
         x: endPos.x + aimDir.x * IRONWALL_Q_GATHER_AHEAD,
         y: endPos.y + aimDir.y * IRONWALL_Q_GATHER_AHEAD,
@@ -766,7 +766,7 @@ export function castIronwallSkill(
         (skill.duration?.[rankIdx] ?? 3.5) * SIM_TICK_RATE,
       );
       const shieldAmount =
-        (skill.baseValues[rankIdx] ?? 130) + maxHp * (skill.hpRatio ?? 0.14);
+        (skill.baseValues[rankIdx] ?? 110) + maxHp * (skill.hpRatio ?? 0.11);
 
       ctx.applyStatus(liveHero.id, {
         kind: 'shield',
@@ -884,7 +884,7 @@ export function castIronwallSkill(
 
       const warcryRadius = skill.radius ?? 220;
       const warcryDamage =
-        (skill.baseValues[rankIdx] ?? 65) + maxHp * (skill.hpRatio ?? 0.04);
+        (skill.baseValues[rankIdx] ?? 50) + maxHp * (skill.hpRatio ?? 0.025);
       const tauntTicks = Math.round((skill.duration?.[rankIdx] ?? 2.0) * SIM_TICK_RATE);
       const shredRatio =
         IRONWALL_E_ARMOR_SHRED_RATIOS[
@@ -919,6 +919,8 @@ export function castIronwallSkill(
           amount: warcryDamage,
           damageType: 'physical',
           armorPen,
+          sourceKind: 'skill',
+          originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
         });
 
         const liveEnemy = ctx.getUnit(enemy.id) ?? enemy;
@@ -984,9 +986,9 @@ export function castIronwallSkill(
         (skill.duration?.[rankIdx] ?? 3.0) * SIM_TICK_RATE,
       );
       const totalDmg =
-        (skill.baseValues[rankIdx] ?? 180) +
-        attackDamage * (skill.adRatio ?? 0.6) +
-        maxHp * (skill.hpRatio ?? 0.1);
+        (skill.baseValues[rankIdx] ?? 140) +
+        attackDamage * (skill.adRatio ?? 0.45) +
+        maxHp * (skill.hpRatio ?? 0.065);
       const initialDamage = totalDmg * IRONWALL_R_INITIAL_RATIO;
 
       const enemies = getHostileUnitsInRadius(ctx, center, ringRadius, liveHero.team);
@@ -998,6 +1000,8 @@ export function castIronwallSkill(
           amount: initialDamage,
           damageType: 'physical',
           armorPen,
+          sourceKind: 'skill',
+          originPos: center,
         });
         const liveEnemy = ctx.getUnit(enemy.id) ?? enemy;
         if (
