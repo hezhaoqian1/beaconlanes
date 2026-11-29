@@ -13,6 +13,7 @@ import {
   type Vec2,
 } from '../contracts';
 import { computeEffectiveCooldown } from '../items/stats';
+import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel } from './leveling';
 
 // ── 掠影暗羽·夜燕主题色 ──────────────────────────────────────────────
@@ -80,6 +81,13 @@ export const NIGHTSWALLOW_R_VFX_TICKS = 26;
 const MAX_DAMAGE_REDUCTION_CAP = 0.8;
 const SHIELD_MINION_FRONT_REDUCTION = 0.45;
 const SHIELD_MINION_FRONT_COS_THRESHOLD = 0.342;
+const BEAST_BUFF_DAMAGE_MULT = 1.18;
+
+function getBeastBuffDamageMult(hero: Pick<UnitState, 'statuses'>): number {
+  return hero.statuses.some((s) => s.kind === 'beast_buff' && s.remainingTicks > 0)
+    ? BEAST_BUFF_DAMAGE_MULT
+    : 1;
+}
 
 export interface NightswallowPlayBounds {
   readonly minX: number;
@@ -525,12 +533,13 @@ export function computeNightswallowRExecuteThreshold(
   const bossCap =
     NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[idx] ?? NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[0]!;
 
-  // 模拟三段与被动的真实顺序估算当前血量下能否斩杀
+  // 模拟三段与被动的真实顺序估算当前血量下能否斩杀（同步计入 M2.2 星林夜佑 +18% 增伤）
+  const beastMult = getBeastBuffDamageMult(hero);
   const effectiveOrigin = blinkDest;
   const passiveExpected =
     featherReady || !isRooted
       ? estimateMitigatedDamage(
-          computeFeatherPassiveDamage(hero),
+          computeFeatherPassiveDamage(hero) * beastMult,
           'magic',
           target,
           0,
@@ -538,9 +547,9 @@ export function computeNightswallowRExecuteThreshold(
           effectiveOrigin,
         )
       : 0;
-  const s1Expected = estimateMitigatedDamage(strike1Amt, 'physical', target, armorPen, 0, effectiveOrigin);
-  const s2Expected = estimateMitigatedDamage(strike2Amt, 'physical', target, armorPen, 0, effectiveOrigin);
-  const physFactor = estimateMitigatedDamage(1, 'physical', target, armorPen, 0, effectiveOrigin);
+  const s1Expected = estimateMitigatedDamage(strike1Amt * beastMult, 'physical', target, armorPen, 0, effectiveOrigin);
+  const s2Expected = estimateMitigatedDamage(strike2Amt * beastMult, 'physical', target, armorPen, 0, effectiveOrigin);
+  const physFactor = estimateMitigatedDamage(1, 'physical', target, armorPen, 0, effectiveOrigin) * beastMult;
 
   const hpLossBeforeS3 = Math.max(0, passiveExpected + s1Expected + s2Expected - target.shield);
   const hpBeforeS3 = Math.max(0, target.hp - hpLossBeforeS3);
@@ -739,11 +748,12 @@ export function computeNightswallowWBlinkPreview(
     };
   }
 
+  const beastMult = getBeastBuffDamageMult(hero);
   const { target: strikeTarget, reason: burstReason } = strikeHit;
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
   const ignoredMr = Math.max(0, strikeTarget.magicResist * NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO);
   const passiveExpected = estimateMitigatedDamage(
-    computeFeatherPassiveDamage(hero),
+    computeFeatherPassiveDamage(hero) * beastMult,
     'magic',
     strikeTarget,
     0,
@@ -755,7 +765,7 @@ export function computeNightswallowWBlinkPreview(
     (skill.adRatio ?? 0.5) * hero.attackDamage +
     (skill.apRatio ?? 0.45) * hero.abilityPower;
   const burstExpected = estimateMitigatedDamage(
-    bonusBurst,
+    bonusBurst * beastMult,
     'magic',
     strikeTarget,
     0,
@@ -774,6 +784,68 @@ export function computeNightswallowWBlinkPreview(
     triggersBurst: true,
     totalExpectedDamage,
     canKillForReset: effectiveHp > 0 && totalExpectedDamage >= effectiveHp,
+  };
+}
+
+export interface NightswallowQPreview {
+  readonly aimPoint: Vec2;
+  /** 交汇点 72 码内吃满 1.65× 双刃爆发的核心主目标 ID（距离交汇点最近，同距取小 ID）。 */
+  readonly primaryConvergeTargetId: EntityId | null;
+  /** 交汇点 72 码内仅受 60% 溅射衰减的副目标 ID 列表。 */
+  readonly secondaryConvergeTargetIds: readonly EntityId[];
+}
+
+/**
+ * 计算夜燕 Q「双燕穿云」在悬停交汇点处的主/副交汇目标（与 castNightswallowSkill('Q') 1:1 对齐）。
+ */
+export function computeNightswallowQPreview(
+  hero: Pick<UnitState, 'pos' | 'team' | 'facing'>,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+): NightswallowQPreview {
+  const dirFallback = normalizeDir(Math.cos(hero.facing), Math.sin(hero.facing), hero.facing);
+  let aimPoint: Vec2;
+  if (isValidVec2(targetPos)) {
+    const dx = targetPos.x - hero.pos.x;
+    const dy = targetPos.y - hero.pos.y;
+    const d = Math.hypot(dx, dy);
+    aimPoint =
+      d > NIGHTSWALLOW_Q_RANGE
+        ? {
+            x: hero.pos.x + (dx / d) * NIGHTSWALLOW_Q_RANGE,
+            y: hero.pos.y + (dy / d) * NIGHTSWALLOW_Q_RANGE,
+          }
+        : { x: targetPos.x, y: targetPos.y };
+  } else {
+    aimPoint = {
+      x: hero.pos.x + dirFallback.x * (NIGHTSWALLOW_Q_RANGE * 0.75),
+      y: hero.pos.y + dirFallback.y * (NIGHTSWALLOW_Q_RANGE * 0.75),
+    };
+  }
+
+  let primaryId: EntityId | null = null;
+  let primaryDist = Number.POSITIVE_INFINITY;
+  const inConvergeIds: EntityId[] = [];
+  for (let i = 0; i < units.length; i += 1) {
+    const u = units[i]!;
+    if (!isUnitLiving(u) || u.team === hero.team) continue;
+    const d = Math.hypot(u.pos.x - aimPoint.x, u.pos.y - aimPoint.y);
+    if (d <= NIGHTSWALLOW_Q_CONVERGE_RADIUS + u.radius) {
+      inConvergeIds.push(u.id);
+      if (
+        d < primaryDist - 1e-4 ||
+        (Math.abs(d - primaryDist) <= 1e-4 && (primaryId === null || u.id < primaryId))
+      ) {
+        primaryDist = d;
+        primaryId = u.id;
+      }
+    }
+  }
+  inConvergeIds.sort((a, b) => a - b);
+  return {
+    aimPoint,
+    primaryConvergeTargetId: primaryId,
+    secondaryConvergeTargetIds: inConvergeIds.filter((id) => id !== primaryId),
   };
 }
 
@@ -884,7 +956,7 @@ function triggerFeatherPassiveProc(
   const damage = computeFeatherPassiveDamage(hero);
   const originPos = { x: hero.pos.x, y: hero.pos.y };
   const expectedMitigated = estimateMitigatedDamage(
-    damage,
+    damage * getBeastBuffDamageMult(hero),
     'magic',
     target,
     0,
@@ -1175,7 +1247,7 @@ export function castNightswallowSkill(
         48;
       const enemies = ctx
         .getUnitsInRadius(searchCenter, searchRadius)
-        .filter((u) => isUnitLiving(u) && u.team !== hero.team)
+        .filter((u) => isUnitLiving(u) && u.team !== hero.team && !shouldSkipDormantNeutralBeast(hero, u))
         .sort((a, b) => a.id - b.id);
 
       let primaryConvergeId: EntityId | null = null;
@@ -1332,7 +1404,15 @@ export function castNightswallowSkill(
 
       const landingEnemies = ctx
         .getUnitsInRadius(hero.pos, NIGHTSWALLOW_W_STRIKE_RADIUS + 48)
-        .filter((u) => isUnitLiving(u) && u.team !== hero.team);
+        .filter(
+          (u) =>
+            isUnitLiving(u) &&
+            u.team !== hero.team &&
+            !shouldSkipDormantNeutralBeast(hero, u, {
+              isSelfCenteredAoe: true,
+              originPos: hero.pos,
+            }),
+        );
       const strikeHit = findWLandingBurstTarget(
         hero,
         hero.pos,
@@ -1464,6 +1544,7 @@ export function castNightswallowSkill(
           (u) =>
             isUnitLiving(u) &&
             u.team !== hero.team &&
+            !shouldSkipDormantNeutralBeast(hero, u, { isSelfCenteredAoe: true, originPos: hero.pos }) &&
             Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <=
               NIGHTSWALLOW_E_RADIUS + u.radius,
         )
@@ -1572,6 +1653,7 @@ export function castNightswallowSkill(
         NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[idx] ?? NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[0]!;
 
       let overkillDamage = 0;
+      const rBeastMult = getBeastBuffDamageMult(hero);
 
       // Strike 1 + guaranteed「衔羽破绽」proc if ready (marks target before lethal check)
       if (isUnitLiving(target)) {
@@ -1589,7 +1671,7 @@ export function castNightswallowSkill(
           const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
           const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
           const expectedMitigated = estimateMitigatedDamage(
-            strike1Amt,
+            strike1Amt * rBeastMult,
             'physical',
             target,
             armorPen,
@@ -1616,7 +1698,7 @@ export function castNightswallowSkill(
         const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
         const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
         const expectedMitigated = estimateMitigatedDamage(
-          strike2Amt,
+          strike2Amt * rBeastMult,
           'physical',
           target,
           armorPen,
@@ -1648,7 +1730,7 @@ export function castNightswallowSkill(
         }
         const strike3Total = strike3BaseAmt + executeBonus;
         const expectedMitigated = estimateMitigatedDamage(
-          strike3Total,
+          strike3Total * rBeastMult,
           'physical',
           target,
           armorPen,
@@ -1692,16 +1774,19 @@ export function castNightswallowSkill(
                 isUnitLiving(u) &&
                 u.team !== hero.team &&
                 u.id !== target.id &&
+                !shouldSkipDormantNeutralBeast(hero, u, { isPassiveAura: true }) &&
                 Math.hypot(u.pos.x - targetDeathPos.x, u.pos.y - targetDeathPos.y) <=
                   NIGHTSWALLOW_R_SPLASH_RADIUS + u.radius,
             )
             .sort((a, b) => a.id - b.id);
-          // overkillDamage 已在主目标上算完抗性与减伤，溅射改走真实伤害避免二次吃甲
+          // overkillDamage 已在主目标上算完抗性、减伤与星林夜佑增伤，溅射改走真实伤害避免二次吃甲，
+          // 且除以 rBeastMult 抵消 SimWorld.applyDamage 对 true 伤害再次乘以 BEAST_BUFF_DAMAGE_MULT（防止 1.18² 叠加）
+          const splashAmount = rBeastMult > 0 ? overkillDamage / rBeastMult : overkillDamage;
           for (const splashEnemy of splashTargets) {
             ctx.applyDamage({
               sourceId: hero.id,
               targetId: splashEnemy.id,
-              amount: overkillDamage,
+              amount: splashAmount,
               damageType: 'true',
               sourceKind: 'skill',
               originPos: targetDeathPos,
