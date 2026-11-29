@@ -1,6 +1,15 @@
 import Phaser from 'phaser';
 import type { HeroId } from '../sim/contracts.ts';
 import {
+  MILESTONE_BADGES,
+  computeDailyChallengeSeed,
+  formatDailyDateKey,
+  getDailyFeaturedSquad,
+  isValidDailyDateKey,
+  loadProfile,
+  type CareerProfile,
+} from '../sim/core/persistence.ts';
+import {
   mountHeroSelect,
   type HeroSelectHandle,
   type HeroSelectInput,
@@ -11,7 +20,10 @@ export interface HeroSelectSceneInitData {
   forceShow?: boolean;
   initialSquad?: SquadSelection;
   seed?: number;
+  dailyChallengeDateKey?: string;
 }
+
+type RunLaunchMode = 'standard' | 'daily';
 
 const STYLE_ELEMENT_ID = 'bl-hero-select-scene-styles';
 
@@ -23,8 +35,8 @@ const OVERLAY_CSS = `
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 6px 10px;
-  overflow-y: auto;
+  padding: 4px 10px;
+  overflow: hidden;
   background:
     radial-gradient(circle at 22% 16%, rgba(77, 224, 208, 0.12), transparent 44%),
     radial-gradient(circle at 82% 84%, rgba(242, 184, 75, 0.14), transparent 48%),
@@ -32,8 +44,145 @@ const OVERLAY_CSS = `
 }
 .bl-hs-scene-stage {
   width: min(1248px, 100%);
-  max-height: 100%;
   margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+  transform-origin: center center;
+}
+.bl-hs-m3-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(216, 162, 74, 0.36);
+  background: linear-gradient(90deg, rgba(16, 23, 49, 0.94), rgba(11, 16, 36, 0.95));
+  box-shadow: 0 6px 20px rgba(3, 6, 16, 0.45), inset 0 1px 0 rgba(255, 236, 184, 0.12);
+  color: #e6eefc;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.bl-hs-m3-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bl-hs-m3-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(7, 11, 25, 0.85);
+  border: 1px solid rgba(132, 158, 214, 0.28);
+}
+.bl-hs-m3-mode-btn {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 10px;
+  background: transparent;
+  color: #a9bee6;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.bl-hs-m3-mode-btn:hover {
+  color: #fff0c7;
+}
+.bl-hs-m3-mode-btn.is-active {
+  background: rgba(242, 184, 75, 0.2);
+  border-color: rgba(242, 184, 75, 0.72);
+  color: #ffe399;
+}
+.bl-hs-m3-daily-meta {
+  font-size: 11px;
+  color: #c2d4f4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bl-hs-m3-daily-status {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.48);
+  background: rgba(242, 184, 75, 0.14);
+  color: #ffe49c;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hs-m3-daily-status.is-cleared {
+  border-color: rgba(61, 224, 154, 0.68);
+  background: rgba(61, 224, 154, 0.16);
+  color: #8af7c4;
+}
+.bl-hs-m3-quick-btn {
+  cursor: pointer;
+  border: 1px solid rgba(246, 200, 92, 0.78);
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: linear-gradient(135deg, rgba(168, 114, 26, 0.85), rgba(112, 74, 18, 0.92));
+  color: #fff6db;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  transition: filter 120ms ease, transform 90ms ease;
+}
+.bl-hs-m3-quick-btn:hover {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+.bl-hs-m3-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.bl-hs-m3-career {
+  font-size: 12px;
+  font-weight: 600;
+  color: #c6d7f7;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hs-m3-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bl-hs-m3-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  border: 1px solid rgba(120, 142, 194, 0.3);
+  background: rgba(14, 20, 42, 0.82);
+  color: rgba(142, 164, 210, 0.45);
+  user-select: none;
+}
+.bl-hs-m3-badge.is-unlocked {
+  border-color: rgba(246, 200, 92, 0.88);
+  background: linear-gradient(145deg, rgba(96, 68, 20, 0.92), rgba(38, 48, 86, 0.94));
+  color: #ffe599;
+  box-shadow: 0 0 8px rgba(242, 184, 75, 0.34);
+}
+.bl-hs-m3-badge-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f2c96b;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hs-m3-select-host {
+  width: 100%;
 }
 `;
 
@@ -41,18 +190,36 @@ function ensureOverlayStyles(): void {
   if (typeof document === 'undefined') {
     return;
   }
-  if (!document.getElementById(STYLE_ELEMENT_ID)) {
+  const existing = document.getElementById(STYLE_ELEMENT_ID);
+  if (!existing) {
     const style = document.createElement('style');
     style.id = STYLE_ELEMENT_ID;
     style.textContent = OVERLAY_CSS;
     document.head.append(style);
+  } else if (existing.textContent !== OVERLAY_CSS) {
+    existing.textContent = OVERLAY_CSS;
   }
+}
+
+function parseDailyDateKeyFromQuery(): string | null {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
+    return null;
+  }
+  const raw = new URLSearchParams(window.location.search).get('daily')?.trim();
+  if (!raw) {
+    return null;
+  }
+  if (raw === '1' || raw === 'true') {
+    return formatDailyDateKey();
+  }
+  return isValidDailyDateKey(raw) ? raw : null;
 }
 
 function shouldSkipHeroSelectByQuery(): {
   skip: boolean;
   mode?: 'm0_single_lane' | 'standard_three_lane';
   heroId?: HeroId;
+  dailyChallengeDateKey?: string;
 } {
   if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
     return { skip: false };
@@ -64,11 +231,13 @@ function shouldSkipHeroSelectByQuery(): {
   }
   const rawHero = params.get('hero')?.trim();
   const autostart = params.get('autostart');
+  const queryDailyKey = parseDailyDateKeyFromQuery();
   if (autostart === '1' || autostart === 'true' || (rawHero && rawHero.length > 0)) {
     return {
       skip: true,
       mode: 'standard_three_lane',
       ...(rawHero ? { heroId: rawHero } : {}),
+      ...(queryDailyKey ? { dailyChallengeDateKey: queryDailyKey } : {}),
     };
   }
   return { skip: false };
@@ -76,15 +245,20 @@ function shouldSkipHeroSelectByQuery(): {
 
 /**
  * Opening 1-main + 2-companion Hero Select & lane-deployment scene for 《烽垣三路》.
- * Mounts the shared Heroes-Team `mountHeroSelect` UI in a centered viewport overlay and
- * hands the confirmed `SquadSelection` straight into `BattleScene`.
- * Respects direct-launch query params (`?mode=m0`, `?hero=...`, `?autostart=1`) so
+ * Mounts the Battlefield M3 Daily Challenge & Career Archive bar above the shared
+ * Heroes-Team `mountHeroSelect` UI, handing confirmed runs straight into `BattleScene`.
+ * Respects direct-launch query params (`?mode=m0`, `?hero=...`, `?autostart=1`, `?daily=1`) so
  * automated tests and quick-launch URLs continue jumping directly into battle.
  */
 export class HeroSelectScene extends Phaser.Scene {
   private backdropEl: HTMLDivElement | null = null;
+  private stageEl: HTMLDivElement | null = null;
   private heroSelectHandle: HeroSelectHandle | null = null;
   private initData: HeroSelectSceneInitData = {};
+  private runMode: RunLaunchMode = 'standard';
+  private todayDateKey = formatDailyDateKey();
+  private todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
+  private cleanupListeners: Array<() => void> = [];
   private cleanedUp = false;
 
   constructor() {
@@ -97,6 +271,7 @@ export class HeroSelectScene extends Phaser.Scene {
 
   create(): void {
     this.cleanedUp = false;
+    this.cleanupListeners = [];
 
     if (!this.initData.forceShow) {
       const bypass = shouldSkipHeroSelectByQuery();
@@ -105,10 +280,22 @@ export class HeroSelectScene extends Phaser.Scene {
           mode: bypass.mode,
           heroId: bypass.heroId,
           seed: this.initData.seed,
+          ...(bypass.dailyChallengeDateKey
+            ? { dailyChallengeDateKey: bypass.dailyChallengeDateKey }
+            : {}),
         });
         return;
       }
     }
+
+    const validInitDailyKey =
+      this.initData.dailyChallengeDateKey && isValidDailyDateKey(this.initData.dailyChallengeDateKey)
+        ? this.initData.dailyChallengeDateKey
+        : null;
+    const queryDailyKey = !this.initData.forceShow ? parseDailyDateKeyFromQuery() : null;
+    this.todayDateKey = validInitDailyKey ?? queryDailyKey ?? formatDailyDateKey();
+    this.todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
+    this.runMode = validInitDailyKey !== null || queryDailyKey !== null ? 'daily' : 'standard';
 
     this.cameras.main.setBackgroundColor('#090d1f');
     this.drawBackdropAstrolabe();
@@ -121,9 +308,18 @@ export class HeroSelectScene extends Phaser.Scene {
 
     const stage = document.createElement('div');
     stage.className = 'bl-hs-scene-stage';
+
+    const profile = loadProfile();
+    const m3Bar = this.buildCareerAndDailyBar(profile);
+
+    const heroSelectHost = document.createElement('div');
+    heroSelectHost.className = 'bl-hs-m3-select-host';
+
+    stage.append(m3Bar, heroSelectHost);
     backdrop.append(stage);
     document.body.append(backdrop);
     this.backdropEl = backdrop;
+    this.stageEl = stage;
 
     const initialInput: HeroSelectInput = this.initData.initialSquad
       ? {
@@ -135,17 +331,199 @@ export class HeroSelectScene extends Phaser.Scene {
       : {};
 
     this.heroSelectHandle = mountHeroSelect(
-      stage,
+      heroSelectHost,
       {
         onConfirm: (selection) => {
-          this.launchBattle(selection);
+          this.launchBattle(selection, this.runMode);
+        },
+        onSelectionChange: () => {
+          this.fitStageToViewport();
+        },
+        onInspectHero: () => {
+          this.fitStageToViewport();
+        },
+        onApplyPreset: () => {
+          this.fitStageToViewport();
         },
       },
       initialInput,
     );
 
+    const onResize = (): void => {
+      this.fitStageToViewport();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onResize);
+      this.fitStageToViewport();
+      const rafId = window.requestAnimationFrame(onResize);
+      this.cleanupListeners.push(() => {
+        window.removeEventListener('resize', onResize);
+        window.cancelAnimationFrame(rafId);
+      });
+    }
+
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
+  }
+
+  private fitStageToViewport(): void {
+    if (this.cleanedUp || !this.stageEl || !this.backdropEl || typeof window === 'undefined') {
+      return;
+    }
+    this.stageEl.style.transform = '';
+    this.stageEl.style.margin = 'auto';
+    this.backdropEl.style.alignItems = 'center';
+    const naturalW = this.stageEl.scrollWidth || this.stageEl.offsetWidth;
+    const naturalH = this.stageEl.scrollHeight || this.stageEl.offsetHeight;
+    if (naturalW <= 0 || naturalH <= 0) {
+      return;
+    }
+    const availW = Math.max(320, window.innerWidth - 16);
+    const availH = Math.max(320, window.innerHeight - 10);
+    const scale = Math.min(1, availW / naturalW, availH / naturalH);
+    if (scale < 0.999) {
+      this.backdropEl.style.alignItems = 'flex-start';
+      const scaledH = naturalH * scale;
+      const topGap = Math.max(4, Math.floor((window.innerHeight - scaledH) * 0.5) - 4);
+      this.stageEl.style.margin = `${topGap}px auto 0`;
+      this.stageEl.style.transformOrigin = 'top center';
+      this.stageEl.style.transform = `scale(${scale.toFixed(4)})`;
+    }
+  }
+
+  private buildCareerAndDailyBar(profile: CareerProfile): HTMLDivElement {
+    const bar = document.createElement('div');
+    bar.className = 'bl-hs-m3-bar';
+    bar.dataset.testid = 'm3-career-bar';
+
+    const left = document.createElement('div');
+    left.className = 'bl-hs-m3-left';
+
+    const toggle = document.createElement('div');
+    toggle.className = 'bl-hs-m3-toggle';
+    toggle.setAttribute('role', 'tablist');
+    toggle.setAttribute('aria-label', '出征模式切换');
+
+    const standardBtn = document.createElement('button');
+    standardBtn.type = 'button';
+    standardBtn.className = 'bl-hs-m3-mode-btn';
+    standardBtn.dataset.testid = 'mode-standard-btn';
+    standardBtn.textContent = '常规出征';
+
+    const dailyBtn = document.createElement('button');
+    dailyBtn.type = 'button';
+    dailyBtn.className = 'bl-hs-m3-mode-btn';
+    dailyBtn.dataset.testid = 'mode-daily-btn';
+    dailyBtn.textContent = `☀ 每日挑战 · ${this.todayDateKey}`;
+
+    const syncToggleUi = (): void => {
+      standardBtn.classList.toggle('is-active', this.runMode === 'standard');
+      dailyBtn.classList.toggle('is-active', this.runMode === 'daily');
+      standardBtn.setAttribute('aria-selected', String(this.runMode === 'standard'));
+      dailyBtn.setAttribute('aria-selected', String(this.runMode === 'daily'));
+    };
+
+    const onSelectStandard = (): void => {
+      this.runMode = 'standard';
+      syncToggleUi();
+    };
+    const onSelectDaily = (): void => {
+      this.runMode = 'daily';
+      syncToggleUi();
+    };
+    standardBtn.addEventListener('click', onSelectStandard);
+    dailyBtn.addEventListener('click', onSelectDaily);
+    this.cleanupListeners.push(() => {
+      standardBtn.removeEventListener('click', onSelectStandard);
+      dailyBtn.removeEventListener('click', onSelectDaily);
+    });
+    syncToggleUi();
+    toggle.append(standardBtn, dailyBtn);
+
+    const featured = getDailyFeaturedSquad(this.todayDateKey);
+    const dailyRecord = profile.dailyRecords[this.todayDateKey];
+
+    const dailyMeta = document.createElement('div');
+    dailyMeta.className = 'bl-hs-m3-daily-meta';
+
+    const statusPill = document.createElement('span');
+    statusPill.className = dailyRecord?.cleared
+      ? 'bl-hs-m3-daily-status is-cleared'
+      : 'bl-hs-m3-daily-status';
+    statusPill.dataset.testid = 'daily-status-pill';
+    if (dailyRecord?.cleared) {
+      statusPill.textContent = `今日已通关（${dailyRecord.attempts}次）`;
+    } else if (dailyRecord) {
+      statusPill.textContent = `今日最高 W${dailyRecord.bestWave}`;
+    } else {
+      statusPill.textContent = `固定种子 #${this.todayDailySeed}`;
+    }
+
+    const featuredText = document.createElement('span');
+    featuredText.textContent = `推荐：${featured.title}`;
+    dailyMeta.append(statusPill, featuredText);
+
+    const quickDailyBtn = document.createElement('button');
+    quickDailyBtn.type = 'button';
+    quickDailyBtn.className = 'bl-hs-m3-quick-btn';
+    quickDailyBtn.dataset.testid = 'daily-quick-launch';
+    quickDailyBtn.title = `使用当日固定种子 #${this.todayDailySeed} 与推荐阵容「${featured.title}」立即出征`;
+    quickDailyBtn.textContent = '今日每日挑战出征';
+    const onQuickDaily = (): void => {
+      this.launchBattle(
+        {
+          mainHeroId: featured.mainHeroId,
+          companionHeroIds: [featured.companionHeroIds[0], featured.companionHeroIds[1]],
+          companionLanes: [featured.companionLanes[0], featured.companionLanes[1]],
+        },
+        'daily',
+      );
+    };
+    quickDailyBtn.addEventListener('click', onQuickDaily);
+    this.cleanupListeners.push(() => {
+      quickDailyBtn.removeEventListener('click', onQuickDaily);
+    });
+
+    left.append(toggle, dailyMeta, quickDailyBtn);
+
+    const right = document.createElement('div');
+    right.className = 'bl-hs-m3-right';
+
+    const careerText = document.createElement('span');
+    careerText.className = 'bl-hs-m3-career';
+    careerText.dataset.testid = 'career-summary-text';
+    if (profile.totalRuns === 0) {
+      careerText.textContent = '守垣档案：新兵首次出征';
+    } else {
+      const bestLabel = profile.bestWave > 0 ? `最高 W${profile.bestWave}` : '待破波次';
+      careerText.textContent = `守垣档案：出征 ${profile.totalRuns} · 胜 ${profile.totalWins} · ${bestLabel}`;
+    }
+
+    const badgesStrip = document.createElement('div');
+    badgesStrip.className = 'bl-hs-m3-badges';
+    badgesStrip.dataset.testid = 'career-badges-strip';
+    const unlockedSet = new Set(profile.unlockedBadges);
+    for (let i = 0; i < MILESTONE_BADGES.length; i++) {
+      const badge = MILESTONE_BADGES[i];
+      const unlocked = unlockedSet.has(badge.id);
+      const badgeEl = document.createElement('span');
+      badgeEl.className = unlocked ? 'bl-hs-m3-badge is-unlocked' : 'bl-hs-m3-badge';
+      badgeEl.dataset.badgeId = badge.id;
+      badgeEl.dataset.unlocked = unlocked ? '1' : '0';
+      badgeEl.textContent = badge.symbol;
+      badgeEl.title = `【${badge.name}】${badge.desc}（${unlocked ? '已解锁' : '未解锁'}）`;
+      badgesStrip.append(badgeEl);
+    }
+
+    const badgeCount = document.createElement('span');
+    badgeCount.className = 'bl-hs-m3-badge-count';
+    badgeCount.dataset.testid = 'career-badge-count';
+    badgeCount.textContent = `${profile.unlockedBadges.length}/${MILESTONE_BADGES.length}`;
+    badgesStrip.append(badgeCount);
+
+    right.append(careerText, badgesStrip);
+    bar.append(left, right);
+    return bar;
   }
 
   private drawBackdropAstrolabe(): void {
@@ -158,7 +536,7 @@ export class HeroSelectScene extends Phaser.Scene {
     g.strokeCircle(cx, cy, 520);
   }
 
-  private launchBattle(selection: SquadSelection): void {
+  private launchBattle(selection: SquadSelection, mode: RunLaunchMode): void {
     if (this.cleanedUp) {
       return;
     }
@@ -167,11 +545,15 @@ export class HeroSelectScene extends Phaser.Scene {
       companionHeroIds: [selection.companionHeroIds[0], selection.companionHeroIds[1]],
       companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
     };
+    const isDaily = mode === 'daily';
+    const seed = isDaily ? this.todayDailySeed : this.initData.seed;
+    const dailyChallengeDateKey = isDaily ? this.todayDateKey : null;
     this.cleanup();
     this.scene.start('BattleScene', {
       mode: 'standard_three_lane',
-      seed: this.initData.seed,
+      seed,
       squad: confirmed,
+      dailyChallengeDateKey,
     });
   }
 
@@ -180,9 +562,14 @@ export class HeroSelectScene extends Phaser.Scene {
       return;
     }
     this.cleanedUp = true;
+    for (let i = 0; i < this.cleanupListeners.length; i++) {
+      this.cleanupListeners[i]();
+    }
+    this.cleanupListeners = [];
     this.heroSelectHandle?.destroy();
     this.heroSelectHandle = null;
     this.backdropEl?.remove();
     this.backdropEl = null;
+    this.stageEl = null;
   }
 }

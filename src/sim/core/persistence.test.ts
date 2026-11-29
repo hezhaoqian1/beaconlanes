@@ -1,0 +1,265 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DAILY_FEATURED_SQUADS,
+  MAX_DAILY_RECORDS,
+  MILESTONE_BADGES,
+  PROFILE_STORAGE_KEY,
+  computeDailyChallengeSeed,
+  createEmptyProfile,
+  formatDailyDateKey,
+  getDailyFeaturedSquad,
+  isValidDailyDateKey,
+  loadProfile,
+  recordAndSaveMatch,
+  recordMatchResult,
+  saveProfile,
+  type MatchRecordInput,
+  type StorageLike,
+} from './persistence.ts';
+
+function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
+  const store = new Map<string, string>();
+  return {
+    store,
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+  };
+}
+
+function makeMatchInput(overrides: Partial<MatchRecordInput> = {}): MatchRecordInput {
+  return {
+    mode: 'standard_three_lane',
+    victory: false,
+    wave: 4,
+    maxWaves: 20,
+    kills: 42,
+    lastHits: 18,
+    totalGold: 950,
+    beaconHp: 0,
+    beaconMaxHp: 2500,
+    mainHeroId: 'windplume',
+    beastsSlain: 0,
+    seed: 20261130,
+    nowIso: '2026-11-30T06:30:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
+  it('computes deterministic non-zero daily seeds that differ across consecutive calendar days', () => {
+    const s1 = computeDailyChallengeSeed('2026-11-30');
+    const s1Again = computeDailyChallengeSeed('2026-11-30');
+    const s2 = computeDailyChallengeSeed('2026-12-01');
+    const s3 = computeDailyChallengeSeed('2026-12-02');
+
+    expect(s1).toBe(s1Again);
+    expect(s1).toBeGreaterThan(0);
+    expect(Number.isInteger(s1)).toBe(true);
+    expect(s1).not.toBe(s2);
+    expect(s2).not.toBe(s3);
+    expect(s1).not.toBe(s3);
+
+    const featured = getDailyFeaturedSquad('2026-11-30');
+    expect(DAILY_FEATURED_SQUADS).toContainEqual(featured);
+    expect(getDailyFeaturedSquad('2026-11-30')).toEqual(featured);
+  });
+
+  it('formats and validates calendar YYYY-MM-DD daily keys strictly', () => {
+    const localDate = new Date(2026, 10, 30, 6, 45, 0); // 2026-11-30 local
+    expect(formatDailyDateKey(localDate)).toBe('2026-11-30');
+    expect(isValidDailyDateKey('2026-11-30')).toBe(true);
+    expect(isValidDailyDateKey('2026-02-29')).toBe(false);
+    expect(isValidDailyDateKey('2024-02-29')).toBe(true);
+    expect(isValidDailyDateKey('2026-13-01')).toBe(false);
+    expect(isValidDailyDateKey('not-a-date')).toBe(false);
+  });
+
+  it('safely recovers from missing, corrupted, wrong-version, or throwing storage', () => {
+    const mem = createMemoryStorage();
+    expect(loadProfile(mem)).toEqual(createEmptyProfile());
+
+    mem.setItem(PROFILE_STORAGE_KEY, '{corrupted json');
+    expect(loadProfile(mem)).toEqual(createEmptyProfile());
+
+    mem.setItem(PROFILE_STORAGE_KEY, JSON.stringify({ version: 99, totalRuns: 10 }));
+    expect(loadProfile(mem)).toEqual(createEmptyProfile());
+
+    mem.setItem(
+      PROFILE_STORAGE_KEY,
+      '{"version":1,"totalRuns":3,"totalWins":99,"bestWave":-5,"totalKills":null,"unlockedBadges":["first_sortie","nonexistent_badge","first_sortie"],"heroStats":{"__proto__":{"runs":9,"wins":9,"bestWave":20,"totalKills":999},"constructor":{"runs":2},"prototype":{"runs":2},"windplume":{"runs":2,"wins":1,"bestWave":12,"totalKills":88}}}',
+    );
+    const sanitized = loadProfile(mem);
+    expect(sanitized.totalRuns).toBe(3);
+    expect(sanitized.totalWins).toBe(3);
+    expect(sanitized.bestWave).toBe(0);
+    expect(sanitized.totalKills).toBe(0);
+    expect(sanitized.unlockedBadges).toEqual(['first_sortie']);
+    expect(Object.prototype.hasOwnProperty.call(sanitized.heroStats, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(sanitized.heroStats, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(sanitized.heroStats, 'prototype')).toBe(false);
+    expect(Object.getPrototypeOf(sanitized.heroStats)).toBe(Object.prototype);
+    expect(sanitized.heroStats.windplume).toEqual({
+      runs: 2,
+      wins: 1,
+      bestWave: 12,
+      totalKills: 88,
+    });
+
+    const throwingStorage: StorageLike = {
+      getItem() {
+        throw new Error('SecurityError');
+      },
+      setItem() {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    expect(loadProfile(throwingStorage)).toEqual(createEmptyProfile());
+    expect(saveProfile(createEmptyProfile(), throwingStorage)).toBe(false);
+  });
+
+  it('unlocks milestone badges progressively without duplicates and enforces boss wave thresholds', () => {
+    // 1. Defeat on Wave 5 (Ironmaw not yet defeated -> only first_sortie)
+    const r1 = recordMatchResult(createEmptyProfile(), makeMatchInput({ wave: 5, victory: false }));
+    expect(r1.newlyUnlockedBadges.map((b) => b.id)).toEqual(['first_sortie']);
+    expect(r1.isNewBestWave).toBe(true);
+    expect(r1.profile.bestWave).toBe(5);
+
+    // 2. Reach Wave 11 & slay a Woodland Night Beast -> ironmaw_slayer + duskweaver_slayer + beast_hunter
+    const r2 = recordMatchResult(
+      r1.profile,
+      makeMatchInput({ wave: 11, victory: false, beastsSlain: 1, kills: 120 }),
+    );
+    expect(r2.newlyUnlockedBadges.map((b) => b.id)).toEqual([
+      'ironmaw_slayer',
+      'duskweaver_slayer',
+      'beast_hunter',
+    ]);
+    expect(r2.profile.totalBeastsSlain).toBe(1);
+    expect(r2.profile.heroStats.windplume).toEqual({
+      runs: 2,
+      wins: 0,
+      bestWave: 11,
+      totalKills: 162,
+    });
+
+    // 3. Full flawless 20-wave Daily Challenge victory -> remaining 4 badges, total 8/8!
+    const r3 = recordMatchResult(
+      r2.profile,
+      makeMatchInput({
+        wave: 20,
+        maxWaves: 20,
+        victory: true,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        mainHeroId: 'ironwall',
+        dailyDateKey: '2026-11-30',
+        seed: computeDailyChallengeSeed('2026-11-30'),
+        kills: 380,
+      }),
+    );
+    expect(r3.newlyUnlockedBadges.map((b) => b.id)).toEqual([
+      'cinderhusk_slayer',
+      'beacon_victor',
+      'flawless_beacon',
+      'daily_victor',
+    ]);
+    expect(r3.profile.unlockedBadges).toHaveLength(MILESTONE_BADGES.length);
+    expect(r3.dailyJustCleared).toBe(true);
+    expect(r3.dailyCleared).toBe(true);
+
+    // 4. Repeat daily clear -> no duplicate newly unlocked badges and dailyJustCleared is false
+    const r4 = recordMatchResult(
+      r3.profile,
+      makeMatchInput({
+        wave: 20,
+        maxWaves: 20,
+        victory: true,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        mainHeroId: 'ironwall',
+        dailyDateKey: '2026-11-30',
+        seed: computeDailyChallengeSeed('2026-11-30'),
+        kills: 410,
+      }),
+    );
+    expect(r4.newlyUnlockedBadges).toEqual([]);
+    expect(r4.dailyJustCleared).toBe(false);
+    expect(r4.dailyCleared).toBe(true);
+    expect(r4.profile.dailyRecords['2026-11-30'].attempts).toBe(2);
+    expect(r4.profile.dailyRecords['2026-11-30'].bestKills).toBe(410);
+    expect(r4.profile.dailyRecords['2026-11-30'].bestHeroId).toBe('ironwall');
+
+    // 5. Subsequent W20 defeat with even higher kills must NOT overwrite cleared winning bestHeroId
+    const r5 = recordMatchResult(
+      r4.profile,
+      makeMatchInput({
+        wave: 20,
+        maxWaves: 20,
+        victory: false,
+        beaconHp: 0,
+        beaconMaxHp: 2500,
+        mainHeroId: 'starspark',
+        dailyDateKey: '2026-11-30',
+        seed: computeDailyChallengeSeed('2026-11-30'),
+        kills: 550,
+      }),
+    );
+    expect(r5.profile.dailyRecords['2026-11-30'].cleared).toBe(true);
+    expect(r5.profile.dailyRecords['2026-11-30'].bestKills).toBe(550);
+    expect(r5.profile.dailyRecords['2026-11-30'].bestHeroId).toBe('ironwall');
+  });
+
+  it('does not let 5-wave M0 debug victory award 20-wave/boss/daily badges or skew standard stats', () => {
+    const res = recordMatchResult(
+      createEmptyProfile(),
+      makeMatchInput({
+        mode: 'm0_single_lane',
+        victory: true,
+        wave: 5,
+        maxWaves: 5,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        dailyDateKey: '2026-11-30',
+      }),
+    );
+    expect(res.newlyUnlockedBadges.map((b) => b.id)).toEqual(['first_sortie']);
+    expect(res.dailyDateKey).toBeNull();
+    expect(res.dailyCleared).toBe(false);
+    expect(res.profile.totalRuns).toBe(1);
+    expect(res.profile.totalWins).toBe(0);
+    expect(res.profile.bestWave).toBe(0);
+    expect(res.profile.dailyRecords['2026-11-30']).toBeUndefined();
+  });
+
+  it('persists profile across reload and trims daily records to MAX_DAILY_RECORDS', () => {
+    const mem = createMemoryStorage();
+    for (let day = 1; day <= MAX_DAILY_RECORDS + 5; day++) {
+      const month = day <= 30 ? '11' : '12';
+      const dom = String(day <= 30 ? day : day - 30).padStart(2, '0');
+      const dateKey = `2026-${month}-${dom}`;
+      recordAndSaveMatch(
+        makeMatchInput({
+          wave: Math.min(20, day),
+          dailyDateKey: dateKey,
+          seed: computeDailyChallengeSeed(dateKey),
+        }),
+        mem,
+      );
+    }
+
+    const reloaded = loadProfile(mem);
+    const savedKeys = Object.keys(reloaded.dailyRecords);
+    expect(savedKeys).toHaveLength(MAX_DAILY_RECORDS);
+    expect(reloaded.dailyRecords['2026-12-05']).toBeDefined();
+    expect(reloaded.dailyRecords['2026-11-01']).toBeUndefined();
+    expect(reloaded.totalRuns).toBe(MAX_DAILY_RECORDS + 5);
+    expect(reloaded.bestWave).toBe(20);
+  });
+});
