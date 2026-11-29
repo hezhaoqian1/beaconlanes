@@ -702,9 +702,9 @@ describe('6. ember_blessing — 烽火祝祷炉 (beacon_censer)', () => {
 
     // Through hooks.ts: Lanternkeeper W on allied tower boosts shield by half (+11%) and does NOT stack censer AS on tower
     expect(sys.hooks.onHeroSkillCast?.(h.ctx, lk, 'W', tower.pos, tower.id)).toBe(true);
-    // Lv6 Lanternkeeper W rank 2 base 185 + 0.55 * 100 AP = 240; tower * 1.25 * 1.11
+    // Lv6 Lanternkeeper W rank 2 base 165 + 0.48 * 100 AP = 213; tower * 1.25 * 1.11
     const expectedTowerShield =
-      (185 + 0.55 * lk.abilityPower) *
+      (165 + 0.48 * lk.abilityPower) *
       LANTERNKEEPER_W_TOWER_SHIELD_MULT *
       (1 + EMBER_BLESSING_TOWER_SHIELD_BONUS);
     expect(tower.shield).toBeCloseTo(expectedTowerShield, 4);
@@ -718,7 +718,7 @@ describe('6. ember_blessing — 烽火祝祷炉 (beacon_censer)', () => {
     ally.shield = 0;
     lk.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
     expect(sys.hooks.onHeroSkillCast?.(h.ctx, lk, 'W', ally.pos, ally.id)).toBe(true);
-    const allyShieldFirst = (185 + 0.55 * lk.abilityPower) * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS);
+    const allyShieldFirst = (165 + 0.48 * lk.abilityPower) * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS);
     expect(ally.shield).toBeCloseTo(allyShieldFirst, 4);
     expect(ally.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
     // Drop ally shield slightly and re-cast W while shield is still active -> must restore full +22% boosted value, NOT unboosted base, without stacking AS!
@@ -1263,9 +1263,9 @@ describe('Real SimWorld end-to-end item passive integration & determinism', () =
     const run1 = runScenario();
     const run2 = runScenario();
 
-    // Lv1 Lanternkeeper W (125 base + 0.55 * AP) -> tower * 1.25 * 1.11 (half censer shield bonus on towers, no 3rd AS stack on towers)
+    // Lv1 Lanternkeeper W (110 base + 0.48 * AP) -> tower * 1.25 * 1.11 (half censer shield bonus on towers, no 3rd AS stack on towers)
     expect(run1.towerShield).toBeCloseTo(
-      (125 + 0.55 * run1.lkAp) *
+      (110 + 0.48 * run1.lkAp) *
         LANTERNKEEPER_W_TOWER_SHIELD_MULT *
         (1 + EMBER_BLESSING_TOWER_SHIELD_BONUS),
       4,

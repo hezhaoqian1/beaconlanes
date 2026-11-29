@@ -106,7 +106,7 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     const heroPreW = world.getWorldView().units.find((u) => u.id === heroId)!;
     const wSkill = getHeroDefinition('lanternkeeper').skills.W;
     const expectedWTowerShield =
-      ((wSkill.baseValues[2] ?? 250) + (wSkill.apRatio ?? 0.55) * heroPreW.abilityPower) *
+      ((wSkill.baseValues[2] ?? 220) + (wSkill.apRatio ?? 0.48) * heroPreW.abilityPower) *
       LANTERNKEEPER_W_TOWER_SHIELD_MULT;
     world.enqueueCommand({
       type: 'cast_skill',
@@ -212,7 +212,7 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     const preRHero = world.getWorldView().units.find((u) => u.id === lanternId)!;
     const rSkill = getHeroDefinition('lanternkeeper').skills.R;
     const expectedBaseHeal =
-      (rSkill.baseValues[1] ?? 195) + (rSkill.apRatio ?? 0.55) * preRHero.abilityPower;
+      (rSkill.baseValues[1] ?? 165) + (rSkill.apRatio ?? 0.55) * preRHero.abilityPower;
     const expectedEndHeal = expectedBaseHeal + blockedBurst * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
 
     // Cast Lv12 R: grants 2.4s invulnerability; next tick injects 400 true damage from a real enemy
