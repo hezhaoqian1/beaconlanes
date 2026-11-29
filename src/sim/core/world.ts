@@ -2031,7 +2031,7 @@ export class SimWorld {
       return base;
     }
     const lateW = w - 6;
-    return base + lateW * 0.04 + lateW * lateW * 0.0036;
+    return base + lateW * 0.016 + lateW * lateW * 0.0012;
   }
 
   private detonateBomber(bomber: UnitState): void {
@@ -2108,7 +2108,7 @@ export class SimWorld {
     const allyScale =
       this.mode === 'm0_single_lane'
         ? 1
-        : 1 + Math.min(this.wave - 1, 9) * 0.055 + Math.max(0, this.wave - 10) * 0.025;
+        : 1 + Math.min(this.wave - 1, 9) * 0.055 + Math.max(0, this.wave - 10) * 0.042;
     const maxAllyPerLane =
       this.mode === 'standard_three_lane'
         ? STANDARD_MAX_ALLY_MINIONS_PER_LANE

@@ -78,8 +78,8 @@ const STANDARD_TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.
     name: '前哨塔',
   }),
   wall: Object.freeze({
-    maxHp: 1900,
-    attackDamage: 78,
+    maxHp: 2100,
+    attackDamage: 94,
     attackSpeed: 1.1,
     attackRange: 280,
     armor: 42,
@@ -89,8 +89,8 @@ const STANDARD_TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.
     name: '城墙塔',
   }),
   inner: Object.freeze({
-    maxHp: 2450,
-    attackDamage: 96,
+    maxHp: 2800,
+    attackDamage: 122,
     attackSpeed: 1.16,
     attackRange: 295,
     armor: 52,

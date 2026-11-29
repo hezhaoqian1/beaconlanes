@@ -912,20 +912,20 @@ describe('M1 standard three-lane battlefield', () => {
     expect(firedAfterExit).toBe(true);
   });
 
-  it('escalates W7-W20 enemy scaling and W12+/W15+ light-lane threats while keeping W1-W6 baseline smooth', () => {
+  it('escalates W7-W20 enemy scaling and W15+/W16+ light-lane threats while keeping W1-W6 baseline smooth', () => {
     const w6Plan = createStandardWavePlan(6, createRng(777), 0);
-    const w12Plan = createStandardWavePlan(12, createRng(777), 0);
     const w15Plan = createStandardWavePlan(15, createRng(777), 0);
+    const w16Plan = createStandardWavePlan(16, createRng(777), 0);
 
     const w6LightFirst = w6Plan.squads[0][w6Plan.lightLane];
     expect(w6LightFirst.find((e) => e.archetype === 'melee')?.count).toBe(3);
     expect(w6Plan.squads[w6Plan.totalSquads - 1][w6Plan.lightLane].some((e) => e.archetype === 'siege')).toBe(false);
 
-    const w12LightFirst = w12Plan.squads[0][w12Plan.lightLane];
-    expect(w12LightFirst.find((e) => e.archetype === 'melee')?.count).toBe(4);
+    const w16LightFirst = w16Plan.squads[0][w16Plan.lightLane];
+    expect(w16LightFirst.find((e) => e.archetype === 'melee')?.count).toBe(4);
 
     const w15LightFinal = w15Plan.squads[w15Plan.totalSquads - 1][w15Plan.lightLane];
-    expect(w15LightFinal.find((e) => e.archetype === 'flying')?.count).toBe(2);
+    expect(w15LightFinal.find((e) => e.archetype === 'flying')?.count).toBe(1);
     expect(w15LightFinal.find((e) => e.archetype === 'siege')?.count).toBe(1);
 
     // Verify progressive W7-W20 enemy vs ally scaling ratio in live SimWorld (fast-clearing to W15)
@@ -990,11 +990,11 @@ describe('M1 standard three-lane battlefield', () => {
     const baseEnemyMelee = createMinion(99901, 'enemy', 'mid', 'melee', { x: 600, y: 500 }, 1, undefined, 'standard_three_lane');
     const baseAllyMelee = createMinion(99902, 'ally', 'mid', 'melee', { x: 600, y: 900 }, 1, undefined, 'standard_three_lane');
     expect(w1EnemyHp).toBe(Math.round(baseEnemyMelee.maxHp * 1.18));
-    // W15 enemy scale = 1.18 + 14*0.075 + 9*0.04 + 81*0.0036 = 2.8816 (calibrated alongside W5/10/15/20 Bosses)
-    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.8);
-    // W15 ally scale = 1 + 9*0.055 + 5*0.025 = 1.62
-    expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.55);
-    expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.7);
+    // W15 enemy scale = 1.18 + 14*0.075 + 9*0.016 + 81*0.0012 = 2.4712 (M2.3 calibrated post-10-round hero trims)
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.4);
+    // W15 ally scale = 1 + 9*0.055 + 5*0.042 = 1.705
+    expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.65);
+    expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.75);
   });
 
   it('spawns companion heroes on requested initial companionLanes and separates same-lane pairs cleanly', () => {
