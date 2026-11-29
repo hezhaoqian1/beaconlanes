@@ -17,7 +17,11 @@ import {
   renderItemIconSvg,
   sanitizeHexColor,
 } from './shopPanel';
-import { SKILL_KEY_LABEL } from './skillBar';
+import {
+  SKILL_KEY_LABEL,
+  formatSkillFormula,
+  type SkillFormulaTone,
+} from './skillBar';
 import './heroSelect.css';
 
 export { escapeHtml, sanitizeHexColor };
@@ -118,6 +122,8 @@ export interface HeroSkillViewModel {
   readonly cooldownFull: string;
   readonly rangeLabel: string;
   readonly unlockLabel: string;
+  readonly formulaText: string;
+  readonly formulaTone: SkillFormulaTone;
 }
 
 export interface RecommendedRecipeComponent {
@@ -775,6 +781,8 @@ function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[]
           ? `Lv.${def.unlockLevel} 解锁`
           : '开局可用';
 
+    const formula = formatSkillFormula(def);
+
     return {
       slot,
       keyLabel,
@@ -785,6 +793,8 @@ function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[]
       cooldownFull: formatSeries(def.cooldown, 's'),
       rangeLabel,
       unlockLabel,
+      formulaText: formula.formulaText,
+      formulaTone: formula.tone,
     };
   });
 }
@@ -1132,7 +1142,11 @@ export function renderInspectedDossierHtml(
       const iconColor = isUlt ? '#f2b84b' : sig;
       const safeSlot = escapeHtml(sk.slot);
       const safeKey = escapeHtml(SKILL_KEY_LABEL[sk.slot] ?? sk.keyLabel);
-      return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel">
+      const tabFormula = formatSkillFormula(sk.def);
+      const titleAttr = tabFormula.formulaText
+        ? ` title="${escapeHtml(tabFormula.formulaText)}"`
+        : '';
+      return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel"${titleAttr}>
         <div class="bl-hs-skill-tab-top">
           <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
           <span class="bl-hs-skill-cost">${escapeHtml(sk.manaCostShort)} · ${escapeHtml(sk.cooldownShort)}</span>
@@ -1182,6 +1196,13 @@ export function renderInspectedDossierHtml(
       (focusedSkill.def.detail ?? '').trim() || focusedSkill.def.summary;
     const upgradeNoteText = (focusedSkill.def.upgradeNote ?? '').trim();
     const isUlt = focusedSkill.slot === 'R';
+    const formula = formatSkillFormula(focusedSkill.def);
+    const formulaHtml = formula.formulaText
+      ? `<div class="bl-hs-skill-formula bl-hs-skill-formula--${formula.tone}" data-role="skill-formula" data-testid="skill-detail-formula">
+          <span class="bl-hs-skill-formula-tag">数值公式</span>
+          <span class="bl-hs-skill-formula-text">${escapeHtml(formula.formulaText)}</span>
+        </div>`
+      : '';
     const upgradeHtml = upgradeNoteText
       ? `<div class="bl-hs-skill-upgrade${isUlt ? ' bl-hs-skill-upgrade--ult' : ''}" data-testid="skill-detail-upgrade">
           <span class="bl-hs-skill-upgrade-tag">${isUlt ? '阶位亮点' : '阶位强化'}</span>
@@ -1194,6 +1215,7 @@ export function renderInspectedDossierHtml(
           <span class="bl-hs-skill-detail-title">[${safeFocusedKey}] ${escapeHtml(focusedSkill.def.name)}</span>
           <span class="bl-hs-skill-detail-meta">法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
         </div>
+        ${formulaHtml}
         <p class="bl-hs-skill-detail-summary" data-testid="skill-detail-text">${escapeHtml(detailText)}</p>
         ${upgradeHtml}
         <div class="bl-hs-tactics-grid">

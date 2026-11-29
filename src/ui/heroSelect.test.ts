@@ -29,6 +29,7 @@ import {
   type SquadSelection,
   type SquadSlot,
 } from './heroSelect';
+import { formatSkillFormula } from './skillBar';
 
 const FORBIDDEN_DANGER_RED = `#${'ff3b5c'}`;
 
@@ -529,6 +530,73 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     expect(wKeyGuard).toContain('>[F] 回风踏步<');
     expect(wKeyGuard).not.toContain('>[W]');
     expect(wKeyGuard).not.toContain('data-key-label="W"');
+  });
+
+  it('renders clear data-driven skill formulas across all 6 heroes and 24 active skills with zero NaN or bare decimals', () => {
+    // 全部 6 名英雄 × 4 主动技能 = 24 张技能卡片均渲染 data-role="skill-formula" 且无 NaN / 裸小数 0.03
+    let checkedCount = 0;
+    for (const hero of HERO_LIST) {
+      const heroVm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      expect(heroVm.inspectedHero.skills).toHaveLength(4);
+
+      for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+        const skillVm = heroVm.inspectedHero.skills.find((s) => s.slot === slot)!;
+        const expectedFormula = formatSkillFormula(hero.skills[slot]);
+        expect(skillVm.formulaText).toBe(expectedFormula.formulaText);
+        expect(skillVm.formulaText.length).toBeGreaterThan(0);
+
+        const html = renderInspectedDossierHtml(heroVm, slot);
+        expect(html).toContain('data-role="skill-formula"');
+        expect(html).toContain(expectedFormula.formulaText);
+        expect(html).not.toContain('NaN');
+        expect(html).not.toContain('0.03');
+        expect(html).not.toContain('0.045');
+        expect(html).not.toContain('>[W]');
+        checkedCount += 1;
+      }
+
+      // 被动技能卡不误渲染主动数值公式条
+      const passiveHtml = renderInspectedDossierHtml(heroVm, 'P');
+      expect(passiveHtml).not.toContain('data-role="skill-formula"');
+    }
+    expect(checkedCount).toBe(24);
+
+    // 关键语义逐项精确核验（覆盖护盾、治疗、基础回复、百分比附伤、混伤与物理/魔法）
+    const iwVm = buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' });
+    expect(renderInspectedDossierHtml(iwVm, 'Q')).toContain(
+      '物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命',
+    );
+    expect(renderInspectedDossierHtml(iwVm, 'W')).toContain(
+      '护盾：75 / 115 / 155 + 6.5% 最大生命',
+    );
+    expect(renderInspectedDossierHtml(iwVm, 'R')).toContain(
+      '物理伤害：120 / 195 + 38% 攻击 + 5.5% 最大生命',
+    );
+
+    const nsVm = buildHeroSelectViewModel({ inspectedHeroId: 'nightswallow' });
+    expect(renderInspectedDossierHtml(nsVm, 'W')).toContain(
+      '魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强',
+    );
+    expect(renderInspectedDossierHtml(nsVm, 'E')).toContain(
+      '魔法伤害：60 / 105 + 50% 法强',
+    );
+
+    const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
+    const wpEHtml = renderInspectedDossierHtml(wpVm, 'E');
+    expect(wpEHtml).toContain('附伤：3% / 4.5% 目标最大生命');
+    expect(wpEHtml).toContain('3.0%/4.5%');
+    expect(wpEHtml).not.toContain('0.03');
+
+    const lkVm = buildHeroSelectViewModel({ inspectedHeroId: 'lanternkeeper' });
+    expect(renderInspectedDossierHtml(lkVm, 'Q')).toContain(
+      '治疗：72 / 108 / 148 + 46% 法强',
+    );
+    expect(renderInspectedDossierHtml(lkVm, 'W')).toContain(
+      '护盾：110 / 165 / 220 + 48% 法强',
+    );
+    expect(renderInspectedDossierHtml(lkVm, 'R')).toContain(
+      '基础回复：120 / 165 + 55% 法强',
+    );
   });
 
   it('escapes XSS payloads in text and rejects malicious colors in all render functions', () => {

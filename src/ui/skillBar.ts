@@ -39,6 +39,27 @@ export interface SkillSlotViewModel {
   readonly activeBuffSeconds: number;
 }
 
+export type SkillFormulaKind = 'damage' | 'shield' | 'heal' | 'percent_hp' | 'utility';
+export type SkillFormulaTone = 'physical' | 'magic' | 'true' | 'shield' | 'heal' | 'utility';
+
+export interface SkillFormulaLiveStats {
+  readonly rank: number;
+  readonly unlocked: boolean;
+  readonly attackDamage: number;
+  readonly abilityPower: number;
+  readonly maxHp: number;
+}
+
+export interface SkillFormulaDisplay {
+  readonly kind: SkillFormulaKind;
+  readonly tone: SkillFormulaTone;
+  readonly label: string;
+  readonly expression: string;
+  readonly formulaText: string;
+  readonly estimateText: string | null;
+  readonly estimateValue: number | null;
+}
+
 export interface SkillBarViewModel {
   readonly heroDef: HeroDefinition;
   readonly level: number;
@@ -47,6 +68,8 @@ export interface SkillBarViewModel {
   readonly shield: number;
   readonly mana: number;
   readonly maxMana: number;
+  readonly attackDamage?: number;
+  readonly abilityPower?: number;
   readonly xp: number;
   readonly xpToNext: number;
   readonly alive: boolean;
@@ -84,6 +107,194 @@ export const SKILL_KEY_LABEL: Readonly<Record<SkillSlot, 'Q' | 'F' | 'E' | 'R'>>
 
 function finiteNonNegative(val: number | undefined, fallback = 0): number {
   return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : fallback;
+}
+
+function formatFormulaNumber(val: number): string {
+  const rounded = Math.round(val * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(Number(rounded.toFixed(2)));
+}
+
+function formatPercentRatio(ratio: number): string {
+  const pct = Math.round(ratio * 10000) / 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
+}
+
+/**
+ * 纯函数数据驱动的技能数值公式格式化器：
+ * 直接读取 SkillDefinition 的 baseValues / adRatio / apRatio / hpRatio / damageType，
+ * 零硬编码英雄数值，精确适配物理/魔法/真实伤害、护盾、治疗、基础回复与目标最大生命百分比附伤；
+ * 传入 liveStats 时额外计算当前阶位实时估算值（物理/魔法伤害标注税前）。
+ */
+export function formatSkillFormula(
+  def: SkillDefinition,
+  liveStats?: SkillFormulaLiveStats,
+): SkillFormulaDisplay {
+  const rawBaseValues = Array.isArray(def.baseValues) ? def.baseValues : [];
+  const validValues = rawBaseValues.filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+  );
+  const adRatio =
+    typeof def.adRatio === 'number' && Number.isFinite(def.adRatio) && def.adRatio > 0
+      ? def.adRatio
+      : 0;
+  const apRatio =
+    typeof def.apRatio === 'number' && Number.isFinite(def.apRatio) && def.apRatio > 0
+      ? def.apRatio
+      : 0;
+  const hpRatio =
+    typeof def.hpRatio === 'number' && Number.isFinite(def.hpRatio) && def.hpRatio > 0
+      ? def.hpRatio
+      : 0;
+
+  const isPercentBase =
+    validValues.length > 0 && validValues.every((v) => v > 0 && v < 1);
+  const descText = `${def.summary ?? ''} ${def.detail ?? ''}`;
+
+  let kind: SkillFormulaKind;
+  let tone: SkillFormulaTone;
+  let label: string;
+
+  if (isPercentBase) {
+    kind = 'percent_hp';
+    tone =
+      def.damageType === 'magic'
+        ? 'magic'
+        : def.damageType === 'true'
+          ? 'true'
+          : 'physical';
+    label = '附伤';
+  } else if (/(?:^|[，。；,\s])治疗(?!兵)/.test(descText)) {
+    kind = 'heal';
+    tone = 'heal';
+    label = '治疗';
+  } else if (!def.damageType) {
+    if (/(回复生命|回血)/.test(descText)) {
+      kind = 'heal';
+      tone = 'heal';
+      label = '基础回复';
+    } else if (/护盾/.test(descText)) {
+      kind = 'shield';
+      tone = 'shield';
+      label = '护盾';
+    } else {
+      kind = 'utility';
+      tone = 'utility';
+      label = '效果';
+    }
+  } else if (def.damageType === 'physical') {
+    kind = 'damage';
+    tone = 'physical';
+    label = '物理伤害';
+  } else if (def.damageType === 'magic') {
+    kind = 'damage';
+    tone = 'magic';
+    label = '魔法伤害';
+  } else if (def.damageType === 'true') {
+    kind = 'damage';
+    tone = 'true';
+    label = '真实伤害';
+  } else {
+    kind = 'utility';
+    tone = 'utility';
+    label = '效果';
+  }
+
+  const ratioParts: string[] = [];
+  if (adRatio > 0) {
+    ratioParts.push(`${formatPercentRatio(adRatio)} 攻击`);
+  }
+  if (apRatio > 0) {
+    ratioParts.push(`${formatPercentRatio(apRatio)} 法强`);
+  }
+  if (hpRatio > 0) {
+    ratioParts.push(`${formatPercentRatio(hpRatio)} 最大生命`);
+  }
+
+  let expression = '';
+  if (isPercentBase) {
+    const pctSeries = validValues.map(formatPercentRatio).join(' / ');
+    expression = [`${pctSeries} 目标最大生命`, ...ratioParts].join(' + ');
+  } else {
+    const basePart =
+      validValues.length > 0 ? validValues.map(formatFormulaNumber).join(' / ') : '';
+    expression = [basePart, ...ratioParts].filter(Boolean).join(' + ');
+  }
+
+  const formulaText = expression ? `${label}：${expression}` : '';
+
+  let estimateText: string | null = null;
+  let estimateValue: number | null = null;
+  if (liveStats && expression) {
+    const safeRank = Math.round(finiteNonNegative(liveStats.rank, 0));
+    const isUnlocked = Boolean(liveStats.unlocked) && safeRank > 0;
+    const rankIdx =
+      validValues.length > 0
+        ? Math.max(0, Math.min(validValues.length - 1, isUnlocked ? safeRank - 1 : 0))
+        : 0;
+    const displayRank = isUnlocked ? rankIdx + 1 : 1;
+
+    if (isPercentBase) {
+      const pctRatio = validValues[rankIdx] ?? 0;
+      estimateValue = Math.round(pctRatio * 10000) / 100;
+      const pctStr = formatPercentRatio(pctRatio);
+      estimateText = isUnlocked
+        ? `当前 ${displayRank} 阶 ${pctStr} 目标最大生命`
+        : `1 阶 ${pctStr} 目标最大生命`;
+    } else {
+      const baseVal = validValues[rankIdx] ?? 0;
+      const safeAd = finiteNonNegative(liveStats.attackDamage, 0);
+      const safeAp = finiteNonNegative(liveStats.abilityPower, 0);
+      const safeHp = finiteNonNegative(liveStats.maxHp, 0);
+      const total = Math.round(
+        baseVal + safeAd * adRatio + safeAp * apRatio + safeHp * hpRatio,
+      );
+      estimateValue = total;
+      const preMitSuffix =
+        kind === 'damage' && (tone === 'physical' || tone === 'magic')
+          ? '（税前）'
+          : '';
+      estimateText = isUnlocked
+        ? `当前 ${displayRank} 阶约 ${total}${preMitSuffix}`
+        : `1 阶预计约 ${total}${preMitSuffix}`;
+    }
+  }
+
+  return {
+    kind,
+    tone,
+    label,
+    expression,
+    formulaText,
+    estimateText,
+    estimateValue,
+  };
+}
+
+function resolveLiveHeroStats(vm: SkillBarViewModel): {
+  attackDamage: number;
+  abilityPower: number;
+  maxHp: number;
+} {
+  const levelOffset = Math.max(0, sanitizeHeroLevel(vm.level) - 1);
+  const fallbackAd = finiteNonNegative(
+    vm.heroDef.baseStats.attackDamage + levelOffset * vm.heroDef.growthStats.attackDamage,
+    0,
+  );
+  const fallbackAp = finiteNonNegative(
+    vm.heroDef.baseStats.abilityPower + levelOffset * vm.heroDef.growthStats.abilityPower,
+    0,
+  );
+  return {
+    attackDamage:
+      vm.attackDamage === undefined
+        ? fallbackAd
+        : finiteNonNegative(vm.attackDamage, 0),
+    abilityPower:
+      vm.abilityPower === undefined
+        ? fallbackAp
+        : finiteNonNegative(vm.abilityPower, 0),
+    maxHp: finiteNonNegative(vm.maxHp, 0),
+  };
 }
 
 function normalizeSnapshots(
@@ -183,6 +394,8 @@ export function buildSkillBarViewModel(
     shield: Math.round(finiteNonNegative(hero.shield, 0)),
     mana: Math.round(safeMana),
     maxMana: Math.max(1, Math.round(finiteNonNegative(hero.maxMana, 1))),
+    attackDamage: finiteNonNegative(hero.attackDamage, 0),
+    abilityPower: finiteNonNegative(hero.abilityPower, 0),
     xp: Math.round(finiteNonNegative(hero.xp, 0)),
     xpToNext: Math.round(finiteNonNegative(hero.xpToNext, 0)),
     alive: Boolean(hero.alive),
@@ -274,12 +487,29 @@ export function renderSkillBarTooltipHtml(
       </div>`
     : '';
   const keyLabel = escapeHtml(SKILL_KEY_LABEL[slotVm.slot] ?? slotVm.keyLabel ?? '');
+  const liveStats = resolveLiveHeroStats(vm);
+  const formula = formatSkillFormula(slotVm.def, {
+    rank: safeRank,
+    unlocked: slotVm.unlocked,
+    ...liveStats,
+  });
+  const formulaHtml = formula.formulaText
+    ? `<div class="bl-tooltip-formula bl-tooltip-formula--${formula.tone}" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(formula.formulaText)}</span>
+        ${
+          formula.estimateText
+            ? `<span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(formula.estimateText)}</span>`
+            : ''
+        }
+      </div>`
+    : '';
 
   return `
     <div class="bl-tooltip-head">
       <span class="bl-tooltip-title">[${keyLabel}] ${escapeHtml(displayName)}</span>
       <span class="bl-tooltip-meta">${rankLabel} · 法力 ${safeManaCost} · 冷却 ${cdText}</span>
     </div>
+    ${formulaHtml}
     <div class="bl-tooltip-summary">${escapeHtml(detailText)}</div>
     ${upgradeHtml}
     <div class="bl-tooltip-tactics">
@@ -322,7 +552,7 @@ export function mountSkillBar(
           </div>
           <div class="bl-bar-track">
             <div class="bl-bar-fill bl-bar-fill--hp" data-role="hp-fill" style="width:100%"></div>
-            <div class="bl-bar-shield" data-role="shield-fill" style="width:0%"></div>
+            <div class="bl-bar-shield" data-role="shield-fill" style="left:0%;width:0%"></div>
             <div class="bl-bar-label"><span>生命</span><span data-role="hp-text">0 / 0</span></div>
           </div>
           <div class="bl-bar-track">
@@ -493,7 +723,13 @@ export function mountSkillBar(
         ? '回潮斩'
         : slotVm.def.name;
     const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
-    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${safeMaxCd.toFixed(1)}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
+    const liveStats = resolveLiveHeroStats(lastVm);
+    const formula = formatSkillFormula(slotVm.def, {
+      rank: Math.round(finiteNonNegative(slotVm.rank, 0)),
+      unlocked: slotVm.unlocked,
+      ...liveStats,
+    });
+    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${safeMaxCd.toFixed(1)}:${formula.formulaText}:${formula.estimateText ?? ''}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
     if (tooltipKey === lastTooltipKey) {
       tooltipEl.classList.add('bl-tooltip--visible');
       return;
@@ -541,17 +777,24 @@ export function mountSkillBar(
     }
 
     levelEl.textContent = `Lv.${vm.level}`;
-    const hpPct = Math.min(100, Math.max(0, (vm.hp / vm.maxHp) * 100));
-    const shieldPct = Math.min(100, Math.max(0, (vm.shield / vm.maxHp) * 100));
-    const manaPct = Math.min(100, Math.max(0, (vm.mana / vm.maxMana) * 100));
+    const safeMaxHp = Math.max(1, finiteNonNegative(vm.maxHp, 1));
+    const safeHp = finiteNonNegative(vm.hp, 0);
+    const safeShield = finiteNonNegative(vm.shield, 0);
+    const safeMaxMana = Math.max(1, finiteNonNegative(vm.maxMana, 1));
+    const safeMana = finiteNonNegative(vm.mana, 0);
+    const hpPct = Math.min(100, Math.max(0, (safeHp / safeMaxHp) * 100));
+    const shieldPct = Math.min(100, Math.max(0, (safeShield / safeMaxHp) * 100));
+    const shieldLeftPct = Math.max(0, Math.min(hpPct, 100 - shieldPct));
+    const manaPct = Math.min(100, Math.max(0, (safeMana / safeMaxMana) * 100));
     const xpPct =
       vm.xpToNext > 0 ? Math.min(100, Math.max(0, (vm.xp / vm.xpToNext) * 100)) : 100;
 
     hpFillEl.style.width = `${hpPct.toFixed(1)}%`;
-    shieldFillEl.style.display = vm.shield > 0 ? 'block' : 'none';
+    shieldFillEl.style.display = safeShield > 0 ? 'block' : 'none';
+    shieldFillEl.style.left = `${shieldLeftPct.toFixed(1)}%`;
     shieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
     hpTextEl.textContent =
-      vm.shield > 0 ? `${vm.hp}+${vm.shield} / ${vm.maxHp}` : `${vm.hp} / ${vm.maxHp}`;
+      safeShield > 0 ? `${vm.hp}+${vm.shield} / ${vm.maxHp}` : `${vm.hp} / ${vm.maxHp}`;
     manaFillEl.style.width = `${manaPct.toFixed(1)}%`;
     manaTextEl.textContent = `${vm.mana} / ${vm.maxMana}`;
     xpFillEl.style.width = `${xpPct.toFixed(1)}%`;

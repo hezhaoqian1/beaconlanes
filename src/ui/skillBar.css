@@ -139,11 +139,11 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 0;
+  left: 0;
   background: linear-gradient(90deg, rgba(64, 186, 212, 0.72), rgba(216, 162, 74, 0.85));
   border-left: 1.5px solid #fff3d1;
   pointer-events: none;
-  transition: width 80ms linear;
+  transition: left 80ms linear, width 80ms linear;
 }
 
 .bl-bar-fill--mana {
@@ -464,6 +464,72 @@
   font-size: 11px;
   color: var(--bl-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.bl-tooltip-formula {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  background: rgba(19, 28, 56, 0.92);
+  border: 1px solid rgba(216, 162, 74, 0.34);
+  border-left: 3px solid var(--bl-brass);
+}
+
+.bl-tooltip-formula--physical {
+  border-left-color: #f5b971;
+  background: rgba(56, 36, 16, 0.42);
+}
+
+.bl-tooltip-formula--magic {
+  border-left-color: #60a5fa;
+  background: rgba(24, 42, 78, 0.56);
+}
+
+.bl-tooltip-formula--shield {
+  border-left-color: #40bad4;
+  background: rgba(16, 52, 68, 0.52);
+}
+
+.bl-tooltip-formula--heal {
+  border-left-color: #4ade80;
+  background: rgba(16, 54, 38, 0.5);
+}
+
+.bl-tooltip-formula-main {
+  font-weight: 700;
+  color: var(--bl-ivory);
+}
+
+.bl-tooltip-formula--physical .bl-tooltip-formula-main {
+  color: #ffd7a6;
+}
+
+.bl-tooltip-formula--magic .bl-tooltip-formula-main {
+  color: #bfdbfe;
+}
+
+.bl-tooltip-formula--shield .bl-tooltip-formula-main {
+  color: #a5f3fc;
+}
+
+.bl-tooltip-formula--heal .bl-tooltip-formula-main {
+  color: #bbf7d0;
+}
+
+.bl-tooltip-formula-est {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(216, 162, 74, 0.16);
+  border: 1px solid rgba(216, 162, 74, 0.42);
+  white-space: nowrap;
 }
 
 .bl-tooltip-summary {

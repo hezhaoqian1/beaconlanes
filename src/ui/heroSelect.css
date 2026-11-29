@@ -786,6 +786,87 @@
   white-space: nowrap;
 }
 
+.bl-hs-skill-formula {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  line-height: 1.32;
+  font-variant-numeric: tabular-nums;
+  color: var(--bl-hs-ivory);
+  background: rgba(19, 28, 56, 0.9);
+  border: 1px solid rgba(216, 162, 74, 0.32);
+  border-left: 2.5px solid var(--bl-hs-brass);
+}
+
+.bl-hs-skill-formula--physical {
+  border-left-color: #f5b971;
+  background: rgba(56, 36, 16, 0.42);
+}
+
+.bl-hs-skill-formula--magic {
+  border-left-color: #60a5fa;
+  background: rgba(24, 42, 78, 0.56);
+}
+
+.bl-hs-skill-formula--shield {
+  border-left-color: #40bad4;
+  background: rgba(16, 52, 68, 0.52);
+}
+
+.bl-hs-skill-formula--heal {
+  border-left-color: #4ade80;
+  background: rgba(16, 54, 38, 0.5);
+}
+
+.bl-hs-skill-formula-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #0b1024;
+  background: var(--bl-hs-brass);
+  white-space: nowrap;
+}
+
+.bl-hs-skill-formula--physical .bl-hs-skill-formula-tag {
+  background: #f5b971;
+}
+
+.bl-hs-skill-formula--magic .bl-hs-skill-formula-tag {
+  background: #7dd3fc;
+}
+
+.bl-hs-skill-formula--shield .bl-hs-skill-formula-tag {
+  background: #67e8f9;
+}
+
+.bl-hs-skill-formula--heal .bl-hs-skill-formula-tag {
+  background: #4ade80;
+}
+
+.bl-hs-skill-formula-text {
+  min-width: 0;
+  font-weight: 700;
+}
+
+.bl-hs-skill-formula--physical .bl-hs-skill-formula-text {
+  color: #ffd7a6;
+}
+
+.bl-hs-skill-formula--magic .bl-hs-skill-formula-text {
+  color: #bfdbfe;
+}
+
+.bl-hs-skill-formula--shield .bl-hs-skill-formula-text {
+  color: #a5f3fc;
+}
+
+.bl-hs-skill-formula--heal .bl-hs-skill-formula-text {
+  color: #bbf7d0;
+}
+
 .bl-hs-skill-detail-summary {
   margin: 0;
   font-size: 10.5px;

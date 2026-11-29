@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { HERO_LIST } from '../data/heroes';
+import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import {
   SIM_TICK_RATE,
   type SimWorldView,
@@ -14,6 +15,7 @@ import {
   SKILL_KEY_LABEL,
   buildPlayerSkillBarFromWorld,
   buildSkillBarViewModel,
+  formatSkillFormula,
   mountSkillBar,
   renderSkillBarTooltipHtml,
   type SkillBarViewModel,
@@ -420,6 +422,145 @@ describe('SkillBar view model & procedural SVG icons', () => {
     expect(malformedHtml).not.toContain('NaN');
     expect(malformedHtml).not.toContain('-15');
   });
+
+  it('renders transparent data-driven skill formulas with live estimates for physical, magic, shield, heal, and percent max-HP skills', () => {
+    // 铁壁：W 护盾实时最大生命估算 + Q/R 攻击+最大生命混伤
+    const iwVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 6,
+        maxHp: 990,
+        hp: 990,
+        attackDamage: 77,
+        abilityPower: 0,
+      }),
+    )!;
+    expect(iwVm.attackDamage).toBe(77);
+    expect(iwVm.abilityPower).toBe(0);
+
+    const iwWTooltip = renderSkillBarTooltipHtml(iwVm, 'W');
+    expect(iwWTooltip).toContain('data-role="tooltip-formula"');
+    expect(iwWTooltip).toContain('护盾：75 / 115 / 155 + 6.5% 最大生命');
+    expect(iwWTooltip).toContain('当前 2 阶约 179');
+    expect(iwWTooltip).toContain('6.5% 最大生命值');
+
+    const iwQTooltip = renderSkillBarTooltipHtml(iwVm, 'Q');
+    expect(iwQTooltip).toContain('物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命');
+    expect(iwQTooltip).toContain('当前 2 阶约 139（税前）');
+
+    const iwRTooltip = renderSkillBarTooltipHtml(iwVm, 'R');
+    expect(iwRTooltip).toContain('物理伤害：120 / 195 + 38% 攻击 + 5.5% 最大生命');
+    expect(iwRTooltip).toContain('当前 1 阶约 204（税前）');
+
+    // 夜燕：W 攻击 + 法强混伤魔法爆发、E 法强魔法伤害
+    const nsVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'nightswallow',
+        level: 4,
+        attackDamage: 100,
+        abilityPower: 40,
+      }),
+    )!;
+    const nsWTooltip = renderSkillBarTooltipHtml(nsVm, 'W');
+    expect(nsWTooltip).toContain('魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强');
+    expect(nsWTooltip).toContain('当前 2 阶约 140（税前）');
+
+    const nsETooltip = renderSkillBarTooltipHtml(nsVm, 'E');
+    expect(nsETooltip).toContain('魔法伤害：60 / 105 + 50% 法强');
+    expect(nsETooltip).toContain('当前 1 阶约 80（税前）');
+
+    // 风翎 E：baseValues [0.03, 0.045] 格式化为百分比附伤，绝不打印裸小数 0.03 / 0.045
+    const wpLv9Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
+    const wpETooltip = renderSkillBarTooltipHtml(wpLv9Vm, 'E');
+    expect(wpETooltip).toContain('data-role="tooltip-formula"');
+    expect(wpETooltip).toContain('附伤：3% / 4.5% 目标最大生命');
+    expect(wpETooltip).toContain('当前 2 阶 4.5% 目标最大生命');
+    expect(wpETooltip).toContain('3.0%/4.5%');
+    expect(wpETooltip).not.toContain('0.03');
+    expect(wpETooltip).not.toContain('0.045');
+
+    const wpLv1Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 1 }))!;
+    const wpLockedETooltip = renderSkillBarTooltipHtml(wpLv1Vm, 'E');
+    expect(wpLockedETooltip).toContain('附伤：3% / 4.5% 目标最大生命');
+    expect(wpLockedETooltip).toContain('1 阶 3% 目标最大生命');
+    expect(wpLockedETooltip).not.toContain('0.03');
+
+    // 灯语者：Q 治疗、W 护盾、R 基础回复、E 魔法伤害
+    const lkVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        level: 6,
+        abilityPower: 100,
+      }),
+    )!;
+    const lkQTooltip = renderSkillBarTooltipHtml(lkVm, 'Q');
+    expect(lkQTooltip).toContain('治疗：72 / 108 / 148 + 46% 法强');
+    expect(lkQTooltip).toContain('当前 2 阶约 154');
+
+    const lkWTooltip = renderSkillBarTooltipHtml(lkVm, 'W');
+    expect(lkWTooltip).toContain('护盾：110 / 165 / 220 + 48% 法强');
+    expect(lkWTooltip).toContain('当前 2 阶约 213');
+
+    const lkRTooltip = renderSkillBarTooltipHtml(lkVm, 'R');
+    expect(lkRTooltip).toContain('基础回复：120 / 165 + 55% 法强');
+    expect(lkRTooltip).toContain('当前 1 阶约 175');
+
+    const lkETooltip = renderSkillBarTooltipHtml(lkVm, 'E');
+    expect(lkETooltip).toContain('魔法伤害：75 / 130 + 45% 法强');
+    expect(lkETooltip).toContain('当前 1 阶约 120（税前）');
+
+    // 遍历全部 6 英雄 × 4 主动技能：每张浮卡均渲染数值公式，零 NaN、零裸小数 0.03
+    for (const hero of HERO_LIST) {
+      const vm = buildSkillBarViewModel(
+        makeHeroUnit({
+          heroId: hero.id,
+          level: 12,
+          maxHp: hero.baseStats.maxHp + 11 * hero.growthStats.maxHp,
+          attackDamage: hero.baseStats.attackDamage + 11 * hero.growthStats.attackDamage,
+          abilityPower: hero.baseStats.abilityPower + 11 * hero.growthStats.abilityPower,
+        }),
+      )!;
+      for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+        const html = renderSkillBarTooltipHtml(vm, slot);
+        const formula = formatSkillFormula(hero.skills[slot]);
+        expect(formula.formulaText.length).toBeGreaterThan(0);
+        expect(html).toContain('data-role="tooltip-formula"');
+        expect(html).toContain(formula.formulaText);
+        expect(html).not.toContain('NaN');
+        expect(html).not.toContain('0.03');
+        expect(html).not.toContain('0.045');
+      }
+    }
+
+    // 向后兼容：省略 attackDamage / abilityPower 的旧构造 SkillBarViewModel 与非有限数值均安全估算
+    const { attackDamage: _omittedAd, abilityPower: _omittedAp, ...legacyVm } = nsVm;
+    const legacyWTooltip = renderSkillBarTooltipHtml(legacyVm, 'W');
+    expect(legacyWTooltip).toContain('魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强');
+    expect(legacyWTooltip).not.toContain('NaN');
+
+    const nanStatsVm: SkillBarViewModel = {
+      ...iwVm,
+      maxHp: Number.NaN,
+      attackDamage: Number.NaN,
+      abilityPower: Number.POSITIVE_INFINITY,
+    };
+    const nanTooltip = renderSkillBarTooltipHtml(nanStatsVm, 'Q');
+    expect(nanTooltip).toContain('物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命');
+    expect(nanTooltip).toContain('当前 2 阶约 80（税前）');
+    expect(nanTooltip).not.toContain('NaN');
+
+    // 纯函数校验：星火术士 R 魔法公式
+    const ssRFormula = formatSkillFormula(HERO_MAP.starspark.skills.R, {
+      rank: 2,
+      unlocked: true,
+      attackDamage: 90,
+      abilityPower: 200,
+      maxHp: 1100,
+    });
+    expect(ssRFormula.formulaText).toBe('魔法伤害：195 / 290 + 72% 法强');
+    expect(ssRFormula.estimateValue).toBe(434);
+    expect(ssRFormula.estimateText).toBe('当前 2 阶约 434（税前）');
+  });
 });
 
 class SkillBarStubClassList {
@@ -666,6 +807,74 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
 
       handle.destroy();
       expect(container.children).toHaveLength(0);
+    });
+  });
+
+  it('anchors shield bar dynamically to HP bar right edge when low HP and clamps cleanly on overflow, plus invalidates tooltip estimate on stat changes', () => {
+    // CSS 回归守卫：.bl-bar-shield 严禁保留 right: 0，且必须含 left 80ms linear 过渡
+    const cssText = readFileSync(new URL('./skillBar.css', import.meta.url), 'utf8');
+    const shieldRuleMatch = /\.bl-bar-shield\s*\{([^}]*)\}/.exec(cssText);
+    expect(shieldRuleMatch).not.toBeNull();
+    const shieldRuleBody = shieldRuleMatch![1]!;
+    expect(shieldRuleBody).not.toMatch(/\bright\s*:\s*0/);
+    expect(shieldRuleBody).toContain('left 80ms linear');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const hpFillEl = root.querySelector('[data-role="hp-fill"]')!;
+      const shieldFillEl = root.querySelector('[data-role="shield-fill"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      // 残血 40% 血 + 20% 盾 -> 护盾无缝紧贴血条右端 left = 40.0%, width = 20.0%
+      const lowHpVm = buildSkillBarViewModel(
+        makeHeroUnit({
+          heroId: 'ironwall',
+          level: 6,
+          hp: 400,
+          maxHp: 1000,
+          shield: 200,
+        }),
+      )!;
+      handle.update(lowHpVm);
+      expect(hpFillEl.style.width).toBe('40.0%');
+      expect(shieldFillEl.style.display).toBe('block');
+      expect(shieldFillEl.style.left).toBe('40.0%');
+      expect(shieldFillEl.style.width).toBe('20.0%');
+
+      // 满血/高血溢出 90% 血 + 25% 盾 -> 自动贴右对齐不越界 left = 75.0%, width = 25.0%
+      handle.update({ ...lowHpVm, hp: 900, maxHp: 1000, shield: 250 });
+      expect(hpFillEl.style.width).toBe('90.0%');
+      expect(shieldFillEl.style.display).toBe('block');
+      expect(shieldFillEl.style.left).toBe('75.0%');
+      expect(shieldFillEl.style.width).toBe('25.0%');
+
+      // 满血 100% + 15% 盾 -> left = 85.0%, width = 15.0%
+      handle.update({ ...lowHpVm, hp: 1000, maxHp: 1000, shield: 150 });
+      expect(shieldFillEl.style.left).toBe('85.0%');
+      expect(shieldFillEl.style.width).toBe('15.0%');
+
+      // 超额大盾（>= 100% 最大生命） -> 夹紧在 left = 0.0%, width = 100.0%
+      handle.update({ ...lowHpVm, hp: 500, maxHp: 1000, shield: 1200 });
+      expect(shieldFillEl.style.left).toBe('0.0%');
+      expect(shieldFillEl.style.width).toBe('100.0%');
+
+      // 护盾耗尽隐藏
+      handle.update({ ...lowHpVm, hp: 500, maxHp: 1000, shield: 0 });
+      expect(shieldFillEl.style.display).toBe('none');
+
+      // 悬停铁壁 W 时最大生命变化应立即刷新浮卡估算值（115 + 990*0.065=179 -> 115 + 1300*0.065=200）
+      handle.update({ ...lowHpVm, maxHp: 990, hp: 990 });
+      handle.setTooltipSlot('W');
+      expect(tooltipEl.innerHTML).toContain('护盾：75 / 115 / 155 + 6.5% 最大生命');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 179');
+
+      handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 200');
+
+      handle.destroy();
     });
   });
 });
