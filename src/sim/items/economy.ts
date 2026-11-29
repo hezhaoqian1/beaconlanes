@@ -7,6 +7,12 @@ export const MAX_INTEREST = 25;
 export const LAST_HIT_BONUS_PERCENT = 35;
 export const LAST_HIT_BONUS_RATE = LAST_HIT_BONUS_PERCENT / 100;
 export const BEAST_BOUNTY_GOLD = 220;
+/** M2.2 第 6/12/18 波林地夜幕巨兽三档赏金（与 src/sim/core/beasts.ts 保持一致）。 */
+export const BEAST_BOUNTY_BY_WAVE: Readonly<Record<6 | 12 | 18, number>> = Object.freeze({
+  6: 180,
+  12: 280,
+  18: 400,
+});
 
 export const TOWER_BONUS_BASE_PER_TOWER = 6;
 export const TOWER_BONUS_PER_WAVE_STEP = 2;

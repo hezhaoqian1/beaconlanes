@@ -225,7 +225,7 @@ const ELITE_AFFIX_DEFINITIONS: readonly EliteAffixDefinition[] = [
     id: 'splitter',
     name: '分裂',
     color: '#7E3AA6',
-    description: '阵亡时躯壳沿夜隙裂解，立刻分裂出 2 只小型夜潮分裂体继续推进，极度考验范围清线能力。',
+    description: '阵亡时躯壳沿夜隙裂解，立刻分裂出 2 只小型夜潮分裂体继续推进；在沉默状态下击杀可直接打断裂解（如夜燕 E「暗羽幕」）。',
     hpMultiplier: 1.1,
     damageMultiplier: 1.0,
     speedMultiplier: 1.0,
@@ -398,7 +398,7 @@ const BOSS_DEFINITIONS: readonly BossDefinition[] = [
         name: '永夜敕令',
         cooldown: 16,
         description:
-          '令战场全部存活夜潮单位获得 5 秒 +25% 移速与 +20% 攻击力，并在身侧召唤 1 名携带随机词缀的夜潮精锐。',
+          '令战场全部存活夜潮单位获得 5 秒 +25% 移速与 +20% 攻速，并在身侧召唤 1 名携带随机词缀的夜潮精锐。',
       },
       {
         id: 'eclipse_umbral_aegis',

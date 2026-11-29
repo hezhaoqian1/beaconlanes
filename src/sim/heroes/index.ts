@@ -1,3 +1,4 @@
+export * from './beastGuard';
 export * from './leveling';
 export * from './windplume';
 export * from './ironwall';

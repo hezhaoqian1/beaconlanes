@@ -8,6 +8,7 @@ import {
   type StatusEffectKind,
   type UnitState,
 } from '../contracts';
+import { shouldSkipDormantNeutralBeast } from '../heroes/beastGuard';
 import { STEADY_MARCH_SLOW_REDUCTION } from './stats';
 
 // ── 1. 破城重剑 breaker_greatsword (`siege_breaker`「破垒」) ──────────
@@ -139,6 +140,7 @@ export interface HeroItemPassiveState {
   unyieldingMendNextReadyTick: number;
   seenCcStatusIds: Set<string>;
   seenSlowStatusIds: Set<string>;
+  steadyMarchCompHasteStatusId: string | null;
   cinderNextPulseTick: number;
 }
 
@@ -220,6 +222,7 @@ function createHeroItemPassiveState(): HeroItemPassiveState {
     unyieldingMendNextReadyTick: Number.NEGATIVE_INFINITY,
     seenCcStatusIds: new Set(),
     seenSlowStatusIds: new Set(),
+    steadyMarchCompHasteStatusId: null,
     cinderNextPulseTick: Number.NEGATIVE_INFINITY,
   };
 }
@@ -530,6 +533,10 @@ export function onItemPassiveInventoryChanged(
   }
   if (!heroHasItemPassive(hero, 'steady_march')) {
     heroState.seenSlowStatusIds.clear();
+    if (heroState.steadyMarchCompHasteStatusId) {
+      removeTrackedStatusById(hero, heroState.steadyMarchCompHasteStatusId);
+      heroState.steadyMarchCompHasteStatusId = null;
+    }
   }
 }
 
@@ -663,17 +670,30 @@ function tryTriggerUnyieldingMend(
   ctx.applyHeal(hero.id, hero.id, maxHp * UNYIELDING_MEND_HEAL_HP_RATIO);
 }
 
-/** 12. 磐步铁靴（`steady_march`「稳行」）：实机接入 SimWorld 敌方 `slow` 状态，将减速幅度削弱 30%（按状态 ID 幂等防重复缩放）。 */
+const ZONE_REFRESH_SLOW_MAX_TICKS = 4;
+const STEADY_MARCH_MAX_ZONE_SLOW_CLAMP = 0.85;
+
+function removeTrackedStatusById(unit: UnitState, statusId: string | null): void {
+  if (!statusId) return;
+  const idx = unit.statuses.findIndex((s) => s.id === statusId);
+  if (idx >= 0) {
+    unit.statuses.splice(idx, 1);
+  }
+}
+
+/**
+ * 12. 磐步铁靴（`steady_march`「稳行」）：
+ * - 对常规敌方 `slow`（`remainingTicks > 4`）按状态 ID 幂等将减速幅度削弱 30%；
+ * - 对区域每帧刷新型短时 `slow`（`remainingTicks <= 4`，与 `world.ts:updateZones` 精确 `magnitude` 去重协同）
+ *   不原地改写 `st.magnitude`（杜绝每帧重复新建减速状态及误触坚韧战袍），改由唯一追踪 `haste` 精确抵消 30% 减速幅度。
+ */
 function applySteadyMarchSlowReduction(
   ctx: SimContext,
   hero: UnitState,
   state: ItemPassivesRuntimeState,
 ): void {
-  if (!isUnitLiving(hero) || !heroHasItemPassive(hero, 'steady_march')) {
-    return;
-  }
-  const heroState = getOrCreateHeroState(state, hero.id);
-  if (heroState.seenSlowStatusIds.size > 0) {
+  const activeHeroState = getOrCreateHeroState(state, hero.id);
+  if (activeHeroState.seenSlowStatusIds.size > 0) {
     const activeSlowIds = new Set<string>();
     for (let i = 0; i < hero.statuses.length; i += 1) {
       const st = hero.statuses[i];
@@ -681,20 +701,20 @@ function applySteadyMarchSlowReduction(
         activeSlowIds.add(st.id);
       }
     }
-    for (const oldId of heroState.seenSlowStatusIds) {
+    for (const oldId of activeHeroState.seenSlowStatusIds) {
       if (!activeSlowIds.has(oldId)) {
-        heroState.seenSlowStatusIds.delete(oldId);
+        activeHeroState.seenSlowStatusIds.delete(oldId);
       }
     }
   }
 
   const slowFactor = 1 - STEADY_MARCH_SLOW_REDUCTION;
+  let maxScaledNormalSlow = 0;
+  let maxUnscaledZoneSlow = 0;
+
   for (let i = 0; i < hero.statuses.length; i += 1) {
     const st = hero.statuses[i];
     if (!st || st.kind !== 'slow' || st.remainingTicks <= 0) {
-      continue;
-    }
-    if (heroState.seenSlowStatusIds.has(st.id)) {
       continue;
     }
     if (st.sourceId === hero.id) {
@@ -704,10 +724,62 @@ function applySteadyMarchSlowReduction(
     if (sourceUnit && sourceUnit.team === hero.team) {
       continue;
     }
-    heroState.seenSlowStatusIds.add(st.id);
-    if (Number.isFinite(st.magnitude) && st.magnitude > 0) {
-      st.magnitude = Math.max(0, st.magnitude * slowFactor);
+    const mag = Number.isFinite(st.magnitude) && st.magnitude > 0 ? st.magnitude : 0;
+    if (mag <= 0) {
+      continue;
     }
+
+    if (activeHeroState.seenSlowStatusIds.has(st.id)) {
+      if (mag > maxScaledNormalSlow) {
+        maxScaledNormalSlow = mag;
+      }
+      continue;
+    }
+
+    if (st.remainingTicks <= ZONE_REFRESH_SLOW_MAX_TICKS) {
+      // 区域每帧刷新短减速：保持原 magnitude 完整不破坏 world.ts 去重，记录后以等效 haste 抵消 30%
+      if (mag > maxUnscaledZoneSlow) {
+        maxUnscaledZoneSlow = mag;
+      }
+      continue;
+    }
+
+    activeHeroState.seenSlowStatusIds.add(st.id);
+    st.magnitude = Math.max(0, mag * slowFactor);
+    if (st.magnitude > maxScaledNormalSlow) {
+      maxScaledNormalSlow = st.magnitude;
+    }
+  }
+
+  const clampedZoneSlow = Math.min(STEADY_MARCH_MAX_ZONE_SLOW_CLAMP, maxUnscaledZoneSlow);
+  const desiredSlow = Math.max(maxScaledNormalSlow, clampedZoneSlow * slowFactor);
+  if (clampedZoneSlow > desiredSlow + 1e-6) {
+    const compHaste = (clampedZoneSlow - desiredSlow) / (1 - clampedZoneSlow);
+    const existing = activeHeroState.steadyMarchCompHasteStatusId
+      ? hero.statuses.find(
+          (s) =>
+            s.id === activeHeroState.steadyMarchCompHasteStatusId &&
+            s.kind === 'haste' &&
+            s.remainingTicks > 0,
+        )
+      : undefined;
+    if (existing) {
+      existing.magnitude = compHaste;
+      existing.remainingTicks = Math.max(existing.remainingTicks, 2);
+    } else {
+      const beforeLen = hero.statuses.length;
+      ctx.applyStatus(hero.id, {
+        kind: 'haste',
+        sourceId: hero.id,
+        remainingTicks: 2,
+        magnitude: compHaste,
+      });
+      const added = hero.statuses.length > beforeLen ? hero.statuses[hero.statuses.length - 1] : undefined;
+      activeHeroState.steadyMarchCompHasteStatusId = added?.kind === 'haste' ? added.id : null;
+    }
+  } else if (activeHeroState.steadyMarchCompHasteStatusId) {
+    removeTrackedStatusById(hero, activeHeroState.steadyMarchCompHasteStatusId);
+    activeHeroState.steadyMarchCompHasteStatusId = null;
   }
 }
 
@@ -731,7 +803,11 @@ function tickCinderAura(
   const enemies: UnitState[] = [];
   for (let i = 0; i < nearby.length; i += 1) {
     const candidate = ctx.getUnit(nearby[i]!.id) ?? nearby[i]!;
-    if (isUnitLiving(candidate) && candidate.team !== hero.team) {
+    if (
+      isUnitLiving(candidate) &&
+      candidate.team !== hero.team &&
+      !shouldSkipDormantNeutralBeast(hero, candidate, { isPassiveAura: true })
+    ) {
       enemies.push(candidate);
     }
   }
@@ -891,6 +967,10 @@ export function onItemPassiveTick(
       heroState.cinderNextPulseTick = Number.NEGATIVE_INFINITY;
       heroState.seenCcStatusIds.clear();
       heroState.seenSlowStatusIds.clear();
+      if (heroState.steadyMarchCompHasteStatusId) {
+        removeTrackedStatusById(hero, heroState.steadyMarchCompHasteStatusId);
+        heroState.steadyMarchCompHasteStatusId = null;
+      }
     }
     return;
   }

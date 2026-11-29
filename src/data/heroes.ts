@@ -49,13 +49,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       radius: 22,
     },
     growthStats: {
-      maxHp: 66,
+      maxHp: 72,
       maxMana: 24,
       hpRegen: 0.7,
       manaRegen: 0.4,
       attackDamage: 4.2,
       abilityPower: 0,
-      armor: 3.4,
+      armor: 3.7,
       magicResist: 2.0,
       attackSpeed: 0.02,
     },
@@ -203,14 +203,14 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       radius: 20,
     },
     growthStats: {
-      maxHp: 70,
+      maxHp: 62,
       maxMana: 22,
       hpRegen: 0.55,
       manaRegen: 0.38,
       attackDamage: 5.4,
       abilityPower: 0,
-      armor: 3.6,
-      magicResist: 2.2,
+      armor: 3.0,
+      magicResist: 1.9,
       attackSpeed: 0.03,
     },
     passive: {
@@ -299,9 +299,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'tidebreaker_r',
         name: '沧海一断',
         targetType: 'direction',
-        summary: '长直线宽幅潮刃横扫整条兵线，按已损血增伤并击碎盾兵正面减伤（多目标依次衰减至最低 55%）；12 级斩杀返还冷却。',
+        summary: '长直线宽幅潮刃横扫整条兵线，按已损血增伤并破盾（对首领/巨兽削盾 35% 上限 320/480，多目标衰减至 55%）；12 级斩杀返冷却。',
         detail:
-          '挥出长 620 码、宽 165 码的潮刃巨斩横扫整条兵线，造成高额物理伤害并依据自身已损生命值比例最多额外增伤 35%（与「孤舟逆潮」加法叠加），同时击碎玄冥盾卫的正面减伤；命中多个目标时沿波次方向依次衰减 12%（最低保留 55% 伤害）。12 级（2 阶）每斩杀 1 名敌人返还 6% 大招冷却（上限 30%）。',
+          '挥出长 620 码、宽 165 码的潮刃巨斩横扫整条兵线，造成高额物理伤害并依据自身已损生命值比例最多额外增伤 35%（与「孤舟逆潮」加法叠加）；对常规及玄冥盾卫目标击碎护盾与减伤，对首领与夜幕巨兽按当前护盾 35% 削盾（上限 320/480）且不清除机制减伤；命中多个目标时沿波次方向依次衰减 12%（最低保留 55% 伤害）。12 级（2 阶）每斩杀 1 名敌人返还 6% 大招冷却（上限 30%）。',
         whenToCast:
           '玄冥盾卫带队排成纵列强推，且自身压到半血以下吃满逆潮增伤与破盾收益时。',
         whenNotToCast:
@@ -429,11 +429,11 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'nightswallow_e',
         name: '暗羽幕',
         targetType: 'self',
-        summary: '展开 1.5 秒星尘羽幕获高额闪避减伤与移速，并短暂沉默周围敌人（打断治疗兵与自爆兵）。',
+        summary: '展开 1.5 秒星尘羽幕获高额闪避减伤与移速，并短暂沉默周围敌人（打断治疗、自爆与分裂精英裂解）。',
         detail:
-          '展开持续 1.5 秒的星尘羽幕，获得 55% 闪避减伤与 +30% 移速，同时震击半径 180 码内敌人造成魔法伤害并沉默 1.0/1.4 秒，可直接打断治疗兵施法与自爆兵引爆。',
+          '展开持续 1.5 秒的星尘羽幕，获得 55% 闪避减伤与 +30% 移速，同时震击半径 180 码内敌人造成魔法伤害并沉默 1.0/1.4 秒，可直接打断治疗兵施法、自爆兵引爆与分裂精英阵亡裂解。',
         whenToCast:
-          '幽烛祭司正在读条抬血、黯火自爆体贴近防御塔即将引爆，或切入后排后需要减伤脱身时。',
+          '分裂精英残血即将阵亡裂解、幽烛祭司正在读条抬血、黯火自爆体贴近防御塔即将引爆，或切入后排后需要减伤脱身时。',
         whenNotToCast:
           '赶路或面对无施法与自爆威胁的普通近战兵时不要随便交 E。',
         unlockLevel: 2,
