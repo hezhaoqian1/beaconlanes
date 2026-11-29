@@ -52,8 +52,8 @@ export function resolveTidebreakerQDashDistance(
   );
 }
 
-export const TIDEBREAKER_W_DR = 0.3;
-export const TIDEBREAKER_W_RECORD_RATIO = 0.24;
+export const TIDEBREAKER_W_DR = 0.25;
+export const TIDEBREAKER_W_RECORD_RATIO = 0.2;
 export const TIDEBREAKER_W_MAX_STORED_HP_RATIO = 0.6;
 export const TIDEBREAKER_W_BURST_RADIUS = 190;
 
@@ -63,8 +63,8 @@ export const TIDEBREAKER_E_SLOW_BY_RANK: readonly number[] = Object.freeze([0.3,
 export const TIDEBREAKER_E_SLOW_TICKS = 2 * SIM_TICK_RATE; // 120 ticks
 export const TIDEBREAKER_E_MARK_TICKS = 3 * SIM_TICK_RATE; // 180 ticks
 export const TIDEBREAKER_E_PULL_MAX_DISTANCE = 200;
-export const TIDEBREAKER_E_MARK_HEAL_BASE = 12;
-export const TIDEBREAKER_E_MARK_HEAL_HP_RATIO = 0.015;
+export const TIDEBREAKER_E_MARK_HEAL_BASE = 8;
+export const TIDEBREAKER_E_MARK_HEAL_HP_RATIO = 0.012;
 export const TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS = Math.round(0.6 * SIM_TICK_RATE); // 0.6s = 36 ticks
 
 export const TIDEBREAKER_R_RANGE = 620;
@@ -667,7 +667,7 @@ function fireStanceCounterBurst(
 
   const { damageMult } = getTidebreakerPassiveBonuses(hero);
   const rawBurst =
-    ((wSkill.baseValues[rankIdx] ?? 65) + hero.attackDamage * (wSkill.adRatio ?? 0.45) + stored) *
+    ((wSkill.baseValues[rankIdx] ?? 58) + hero.attackDamage * (wSkill.adRatio ?? 0.4) + stored) *
     damageMult;
 
   const enemies = queryHostilesInRadius(ctx, hero.pos, TIDEBREAKER_W_BURST_RADIUS, hero, {
@@ -946,7 +946,7 @@ export function castTidebreakerSkill(
         });
 
         const baseSlash =
-          ((skill.baseValues[q2RankIdx] ?? 65) + liveHero.attackDamage * (skill.adRatio ?? 0.58)) *
+          ((skill.baseValues[q2RankIdx] ?? 60) + liveHero.attackDamage * (skill.adRatio ?? 0.54)) *
           damageMult;
         const targets = queryHostilesInRadius(ctx, liveHero.pos, TIDEBREAKER_Q2_RADIUS, liveHero, {
           isSelfCenteredAoe: true,
@@ -996,7 +996,7 @@ export function castTidebreakerSkill(
         return false;
       }
 
-      const baseCd = skill.cooldown[rankIdx] ?? 8.5;
+      const baseCd = skill.cooldown[rankIdx] ?? 9.5;
       const cdTicks = computeCdTicks(baseCd, cdr);
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       liveHero.facing = Math.atan2(aimDir.y, aimDir.x);
@@ -1028,7 +1028,7 @@ export function castTidebreakerSkill(
         40;
       const candidates = queryHostilesInRadius(ctx, midPos, searchRadius, liveHero);
       const slashDmg =
-        ((skill.baseValues[rankIdx] ?? 65) + liveHero.attackDamage * (skill.adRatio ?? 0.58)) *
+        ((skill.baseValues[rankIdx] ?? 60) + liveHero.attackDamage * (skill.adRatio ?? 0.54)) *
         damageMult;
 
       let hitCount = 0;
@@ -1077,7 +1077,7 @@ export function castTidebreakerSkill(
     }
 
     case 'W': {
-      // 饮潮架势（F 键）：1.5 秒 30% 减伤蓄势，记录 30% 承伤，到期反震 190 码并等额回血
+      // 饮潮架势（F 键）：1.5 秒 25% 减伤蓄势，记录 20% 承伤，到期反震 190 码并等额回血
       if (isSkillOnCooldown(cds, 'W')) {
         return false;
       }
@@ -1086,7 +1086,7 @@ export function castTidebreakerSkill(
         return false;
       }
 
-      const baseCd = skill.cooldown[rankIdx] ?? 13;
+      const baseCd = skill.cooldown[rankIdx] ?? 14.5;
       const durationTicks = Math.round((skill.duration?.[rankIdx] ?? 1.5) * SIM_TICK_RATE);
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       cds.W = computeCdTicks(baseCd, cdr);
@@ -1130,7 +1130,7 @@ export function castTidebreakerSkill(
         return false;
       }
 
-      const baseCd = skill.cooldown[rankIdx] ?? 13;
+      const baseCd = skill.cooldown[rankIdx] ?? 14;
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       cds.E = computeCdTicks(baseCd, cdr);
       liveHero.facing = Math.atan2(aimDir.y, aimDir.x);
