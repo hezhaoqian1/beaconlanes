@@ -1983,11 +1983,18 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       children: ScrollStubElement[] = [];
       parent: ScrollStubElement | null = null;
       listeners = new Map<string, ((ev: Event) => void)[]>();
+      focused = false;
       private readonly roleEls = new Map<string, ScrollStubElement>();
+      private readonly selectorChildren = new Map<string, ScrollStubElement>();
       private catalogCards: ScrollStubElement[] = [];
+      private filterTabs: ScrollStubElement[] = [];
+      private invSlots: ScrollStubElement[] = [];
 
       constructor(tagName: string) {
         this.tagName = tagName.toUpperCase();
+      }
+      focus(): void {
+        this.focused = true;
       }
       get innerHTML(): string {
         return this._innerHTML;
@@ -1996,6 +2003,8 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
         this._innerHTML = val;
         this.innerHTMLSetCount += 1;
         this.catalogCards = [];
+        this.filterTabs = [];
+        this.invSlots = [];
         const cardRe =
           /<button[^>]*class="([^"]*)"[^>]*data-catalog-card="1"[^>]*data-item-id="([^"]+)"[^>]*aria-pressed="(true|false)"/g;
         let match: RegExpExecArray | null;
@@ -2007,6 +2016,34 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
           card.dataset = { action: 'select-item', catalogCard: '1', itemId: match[2]! };
           card.attrs['aria-pressed'] = match[3]!;
           this.catalogCards.push(card);
+        }
+        const tabRe =
+          /<button[^>]*class="([^"]*)"[^>]*data-filter-tab="1"[^>]*data-filter="([^"]+)"[^>]*aria-selected="(true|false)"[^>]*tabindex="([^"]+)"/g;
+        while ((match = tabRe.exec(val)) !== null) {
+          const tab = new ScrollStubElement('button');
+          for (const c of match[1]!.split(/\s+/).filter(Boolean)) {
+            tab.classes.add(c);
+          }
+          tab.dataset = { action: 'set-filter', filterTab: '1', filter: match[2]! };
+          tab.attrs['aria-selected'] = match[3]!;
+          tab.attrs['tabindex'] = match[4]!;
+          this.filterTabs.push(tab);
+        }
+        const slotRe =
+          /<div class="([^"]*)" data-slot-index="(\d+)"[\s\S]*?class="bl-shop-inv-consumed-tag" aria-hidden="(true|false)"[\s\S]*?class="bl-shop-inv-select"[^>]*aria-pressed="(true|false)"/g;
+        while ((match = slotRe.exec(val)) !== null) {
+          const slot = new ScrollStubElement('div');
+          for (const c of match[1]!.split(/\s+/).filter(Boolean)) {
+            slot.classes.add(c);
+          }
+          slot.dataset = { slotIndex: match[2]! };
+          const consumedTag = new ScrollStubElement('span');
+          consumedTag.attrs['aria-hidden'] = match[3]!;
+          const selectBtn = new ScrollStubElement('button');
+          selectBtn.attrs['aria-pressed'] = match[4]!;
+          slot.selectorChildren.set('.bl-shop-inv-consumed-tag', consumedTag);
+          slot.selectorChildren.set('.bl-shop-inv-select', selectBtn);
+          this.invSlots.push(slot);
         }
       }
       setAttribute(name: string, value: string): void {
@@ -2036,6 +2073,8 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
         );
       }
       querySelector(selector: string): ScrollStubElement | null {
+        const directChild = this.selectorChildren.get(selector);
+        if (directChild) return directChild;
         const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
         if (!m) return null;
         const role = m[1]!;
@@ -2050,6 +2089,12 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
         if (selector === '[data-catalog-card="1"]') {
           return this.catalogCards;
         }
+        if (selector === '[data-filter-tab="1"]') {
+          return this.filterTabs;
+        }
+        if (selector === '.bl-shop-inv-slot[data-slot-index]') {
+          return this.invSlots;
+        }
         return [];
       }
       closest(selector: string): ScrollStubElement | null {
@@ -2058,8 +2103,8 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
         }
         return null;
       }
-      dispatchEvent(type: string, target: ScrollStubElement): void {
-        const ev = { target } as unknown as Event;
+      dispatchEvent(type: string, target: ScrollStubElement, extra?: Record<string, unknown>): void {
+        const ev = { target, ...extra } as unknown as Event;
         for (const fn of this.listeners.get(type) ?? []) {
           fn(ev);
         }
@@ -2080,8 +2125,10 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
         onSellItem: () => {},
       });
       const root = container.children[0]!;
+      const filtersEl = root.querySelector('[data-role="filters"]')!;
       const catalogEl = root.querySelector('[data-role="catalog"]')!;
       const detailEl = root.querySelector('[data-role="detail"]')!;
+      const inventoryEl = root.querySelector('[data-role="inventory"]')!;
 
       handle.update(bootsAndHornVm);
 
@@ -2146,17 +2193,37 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       expect(catalogEl.scrollTop).toBe(180);
       expect(detailEl.scrollTop).toBe(95);
 
-      // 同页签仅切换选中件时，就地切换选中态与 aria-pressed，绝不重刷 catalogEl.innerHTML（保障跨浏览器双击与键盘焦点连续）
+      // 同页签仅切换选中件时，就地切换目录与随身装备栏选中/折抵态，绝不重刷 catalogEl / inventoryEl 的 innerHTML
       const catalogBuildsBeforeSelect = catalogEl.innerHTMLSetCount;
+      const invBuildsBeforeSelect = inventoryEl.innerHTMLSetCount;
       const cardsBeforeSelect = catalogEl.querySelectorAll('[data-catalog-card="1"]');
       const censerCardBefore = cardsBeforeSelect.find((c) => c.dataset.itemId === 'beacon_censer')!;
       const bucklerCardBefore = cardsBeforeSelect.find((c) => c.dataset.itemId === 'oak_buckler')!;
+      const slot0Before = inventoryEl.querySelectorAll('.bl-shop-inv-slot[data-slot-index]')[0]!;
       expect(censerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(true);
       expect(censerCardBefore.attrs['aria-pressed']).toBe('true');
       expect(bucklerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(false);
+      expect(slot0Before.classList.contains('bl-shop-inv-slot--consumed')).toBe(false);
+      expect(slot0Before.querySelector('.bl-shop-inv-consumed-tag')!.attrs['aria-hidden']).toBe('true');
+
+      // 选中奔雷行军靴 -> 槽 1 行风草履就地亮起「折抵」且 inventoryEl 零重绘
+      handle.selectItem('strider_greaves');
+      expect(catalogEl.innerHTMLSetCount).toBe(catalogBuildsBeforeSelect);
+      expect(inventoryEl.innerHTMLSetCount).toBe(invBuildsBeforeSelect);
+      expect(slot0Before.classList.contains('bl-shop-inv-slot--consumed')).toBe(true);
+      expect(slot0Before.querySelector('.bl-shop-inv-consumed-tag')!.attrs['aria-hidden']).toBe('false');
+      expect(slot0Before.querySelector('.bl-shop-inv-select')!.attrs['aria-pressed']).toBe('false');
+
+      // 选中行风草履 -> 槽 1 就地切换 selected + aria-pressed="true" 并取消 consumed
+      handle.selectItem('wind_boots');
+      expect(inventoryEl.innerHTMLSetCount).toBe(invBuildsBeforeSelect);
+      expect(slot0Before.classList.contains('bl-shop-inv-slot--selected')).toBe(true);
+      expect(slot0Before.classList.contains('bl-shop-inv-slot--consumed')).toBe(false);
+      expect(slot0Before.querySelector('.bl-shop-inv-select')!.attrs['aria-pressed']).toBe('true');
 
       handle.selectItem('oak_buckler');
       expect(catalogEl.innerHTMLSetCount).toBe(catalogBuildsBeforeSelect);
+      expect(inventoryEl.innerHTMLSetCount).toBe(invBuildsBeforeSelect);
       expect(censerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(false);
       expect(censerCardBefore.attrs['aria-pressed']).toBe('false');
       expect(bucklerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(true);
@@ -2164,22 +2231,99 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       expect(catalogEl.scrollTop).toBe(180);
       expect(detailEl.scrollTop).toBe(0);
 
-      // 切换至 defense 时 oak_buckler 仍在目标页签中：目录重渲染并归零滚动，详情保留当前滚动位置
+      // 页签栏仅首次渲染 1 次，后续切页就地更新 active / aria-selected / tabindex，并支持 WAI-ARIA 方向键与 Home/End 切换聚焦
+      expect(filtersEl.innerHTMLSetCount).toBe(1);
       detailEl.scrollTop = 64;
       handle.setFilter('defense');
+      expect(filtersEl.innerHTMLSetCount).toBe(1);
       expect(catalogEl.innerHTMLSetCount).toBe(catalogBuildsBeforeSelect + 1);
       expect(catalogEl.scrollTop).toBe(0);
       expect(detailEl.scrollTop).toBe(64);
 
+      const filterTabs = filtersEl.querySelectorAll('[data-filter-tab="1"]');
+      const defenseTab = filterTabs.find((t) => t.dataset.filter === 'defense')!;
+      const utilityTab = filterTabs.find((t) => t.dataset.filter === 'utility')!;
+      const allTab = filterTabs.find((t) => t.dataset.filter === 'all')!;
+      expect(defenseTab.classList.contains('bl-shop-filter-btn--active')).toBe(true);
+      expect(defenseTab.attrs['aria-selected']).toBe('true');
+      expect(defenseTab.attrs['tabindex']).toBe('0');
+      expect(utilityTab.attrs['tabindex']).toBe('-1');
+
+      // ArrowRight: defense -> utility，移动焦点并阻断默认滚动；忽略 Space/b 等游戏全局键
+      let prevented = 0;
+      root.dispatchEvent('keydown', defenseTab, {
+        key: ' ',
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(prevented).toBe(0);
+      expect(defenseTab.attrs['aria-selected']).toBe('true');
+
+      root.dispatchEvent('keydown', defenseTab, {
+        key: 'ArrowRight',
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(prevented).toBe(1);
+      expect(filtersEl.innerHTMLSetCount).toBe(1);
+      expect(utilityTab.classList.contains('bl-shop-filter-btn--active')).toBe(true);
+      expect(utilityTab.attrs['aria-selected']).toBe('true');
+      expect(utilityTab.attrs['tabindex']).toBe('0');
+      expect(utilityTab.focused).toBe(true);
+
+      // ArrowRight 末尾回环：utility -> all；End 直达 utility；Home 直达 all
+      root.dispatchEvent('keydown', utilityTab, {
+        key: 'ArrowRight',
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(allTab.attrs['aria-selected']).toBe('true');
+      expect(allTab.focused).toBe(true);
+
+      utilityTab.focused = false;
+      root.dispatchEvent('keydown', allTab, {
+        key: 'ArrowLeft',
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(utilityTab.attrs['aria-selected']).toBe('true');
+      expect(utilityTab.focused).toBe(true);
+
+      allTab.focused = false;
+      root.dispatchEvent('keydown', utilityTab, {
+        key: 'Home',
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(allTab.attrs['aria-selected']).toBe('true');
+      expect(allTab.focused).toBe(true);
+
+      utilityTab.focused = false;
+      root.dispatchEvent('keydown', allTab, {
+        key: 'End',
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(utilityTab.attrs['aria-selected']).toBe('true');
+      expect(utilityTab.focused).toBe(true);
+
       // 切换至 magic 时自动切换选品至 astral_scepter：目录与详情滚动均归零
       catalogEl.scrollTop = 120;
       handle.setFilter('magic');
+      expect(filtersEl.innerHTMLSetCount).toBe(1);
       expect(catalogEl.scrollTop).toBe(0);
       expect(detailEl.scrollTop).toBe(0);
 
       handle.destroy();
       expect(root.listeners.get('click') ?? []).toHaveLength(0);
       expect(root.listeners.get('dblclick') ?? []).toHaveLength(0);
+      expect(root.listeners.get('keydown') ?? []).toHaveLength(0);
     } finally {
       if (prevDocument === undefined) {
         delete (globalThis as Record<string, unknown>).document;
