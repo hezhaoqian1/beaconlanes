@@ -36,8 +36,8 @@ export const NIGHTSWALLOW_Q_CONVERGE_RADIUS = 72;
 /** 左右两柄弧线飞刃外展包络半宽（对应 heroes.ts 单刃 width=46 的双刃外侧覆盖带） */
 export const NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH = 46;
 export const NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO = 0.65; // 双刃交汇核心目标额外 +65%（总计 1.65x）
-/** 交汇区第 2 名起副目标的溅射伤害系数，强化夜燕单体切杀定位、避免 Q 当群清法术用 */
-export const NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT = 0.5;
+/** 交汇区第 2 名起副目标相对单刃基础伤的保底倍率（1.0× 单刃保底，杜绝交汇副目标低于单刃走廊伤害，同时严守单体爆发定位） */
+export const NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT = 1;
 export const NIGHTSWALLOW_Q_SLOW_MAGNITUDE = 0.35;
 export const NIGHTSWALLOW_Q_SLOW_TICKS = 2 * SIM_TICK_RATE; // 2.0s = 120 ticks
 export const NIGHTSWALLOW_Q_VFX_TICKS = 18;
@@ -791,7 +791,7 @@ export interface NightswallowQPreview {
   readonly aimPoint: Vec2;
   /** 交汇点 72 码内吃满 1.65× 双刃爆发的核心主目标 ID（距离交汇点最近，同距取小 ID）。 */
   readonly primaryConvergeTargetId: EntityId | null;
-  /** 交汇点 72 码内仅受 60% 溅射衰减的副目标 ID 列表。 */
+  /** 交汇点 72 码内承受单刃保底伤害（1.0×）并同享 35% 减速的副目标 ID 列表。 */
   readonly secondaryConvergeTargetIds: readonly EntityId[];
 }
 
@@ -1279,7 +1279,7 @@ export function castNightswallowSkill(
         const dmgAmount = inConverge
           ? enemy.id === primaryConvergeId
             ? doubleDamage
-            : doubleDamage * NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT
+            : baseDamage * NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT
           : baseDamage;
 
         ctx.applyDamage({

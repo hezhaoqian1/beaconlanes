@@ -39,6 +39,10 @@ const GENERIC_MANA_RESERVE_RATIO = 0.2;
 const ALLY_DANGER_ENEMY_RADIUS = 420;
 const SPIRE_HEXER_TOWER_THREAT_RADIUS = 340;
 const RIFT_CALLER_LEASH_ENGAGE_DIST = 260;
+const STARSPARK_R_DELAY_TICKS = 51; // 对齐 starspark.ts 0.85s 陨星落地延迟
+// Core 预警区带 +2 帧余量（zone.remainingTicks === channel.remainingTicks + 2），且 Step 3 施法早于 Step 5 读条递减 (+1 帧)，
+// 故仅当 zone.remainingTicks >= 51 + 3 = 54 时，陨星落地挂眩晕才能抢在读条完成前至少 1 帧生效
+const STARSPARK_R_MIN_CHANNEL_ZONE_TICKS = STARSPARK_R_DELAY_TICKS + 3;
 const TIDEBREAKER_E_LINE_RANGE = 360;
 const TIDEBREAKER_E_LINE_HALF_WIDTH = 35;
 
@@ -48,6 +52,11 @@ const ACTIVE_CHANNEL_ZONE_LABELS: ReadonlySet<string> = new Set([
   SPIRE_HEX_CHANNEL_LABEL,
   RIFT_CALLER_CHANNEL_LABEL,
 ]);
+
+interface ActiveChannelerZoneInfo {
+  readonly label: string;
+  readonly remainingTicks: number;
+}
 
 export interface CompanionAiOptions {
   /** 断潮客是否处于二段「回潮斩」免费窗口内（0 蓝且无视定身，由 HeroSystem 运行态传入） */
@@ -369,8 +378,8 @@ function isNearAnyStructure(
 function getActiveChannelerZones(
   world: SimWorldView,
   heroTeam: Team,
-): ReadonlyMap<EntityId, string> {
-  const bySource = new Map<EntityId, string>();
+): ReadonlyMap<EntityId, ActiveChannelerZoneInfo> {
+  const bySource = new Map<EntityId, ActiveChannelerZoneInfo>();
   for (let i = 0; i < world.zones.length; i += 1) {
     const zone = world.zones[i]!;
     if (
@@ -379,7 +388,17 @@ function getActiveChannelerZones(
       zone.label &&
       ACTIVE_CHANNEL_ZONE_LABELS.has(zone.label)
     ) {
-      bySource.set(zone.sourceId, zone.label);
+      const prev = bySource.get(zone.sourceId);
+      if (
+        !prev ||
+        (zone.label === SPIRE_HEX_CHANNEL_LABEL && prev.label !== SPIRE_HEX_CHANNEL_LABEL) ||
+        (zone.label === prev.label && zone.remainingTicks > prev.remainingTicks)
+      ) {
+        bySource.set(zone.sourceId, {
+          label: zone.label,
+          remainingTicks: zone.remainingTicks,
+        });
+      }
     }
   }
   return bySource;
@@ -388,12 +407,12 @@ function getActiveChannelerZones(
 function isTowerUnderThreat(
   tower: UnitState,
   nearbyEnemies: readonly UnitState[],
-  activeChannelerZones: ReadonlyMap<EntityId, string>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): boolean {
   for (let i = 0; i < nearbyEnemies.length; i += 1) {
     const enemy = nearbyEnemies[i]!;
     const hexingTower =
-      activeChannelerZones.get(enemy.id) === SPIRE_HEX_CHANNEL_LABEL &&
+      activeChannelerZones.get(enemy.id)?.label === SPIRE_HEX_CHANNEL_LABEL &&
       dist(enemy.pos, tower.pos) <= SPIRE_HEXER_TOWER_THREAT_RADIUS;
     if (
       isThreateningStructure(enemy, [tower]) ||
@@ -601,7 +620,7 @@ function decideIronwallSkill(
   allyTowers: readonly UnitState[],
   allyStructures: readonly UnitState[],
   activeChannelerIds: ReadonlySet<EntityId>,
-  activeChannelerZones: ReadonlyMap<EntityId, string>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
   // 1. R：半径 280 内有 >= 3 敌军，或有首领/已激怒巨兽时封岳定身
   if (getReadySkill(hero, 'R')) {
@@ -947,31 +966,62 @@ function decideStarsparkSkill(
   hero: UnitState,
   nearbyEnemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
-  activeChannelerIds: ReadonlySet<EntityId>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
   const towerThreat = nearbyEnemies.some(
     (e) => isThreateningStructure(e, allyStructures) || isEliteOrBoss(e),
   );
-  const channelerTarget = nearbyEnemies.find(
-    (e) => activeChannelerIds.has(e.id) && dist(hero.pos, e.pos) <= 460,
-  );
+  // 陨星天坠需在读条完成前落地挂眩晕：要求预警区剩余 >= STARSPARK_R_MIN_CHANNEL_ZONE_TICKS (54 tick = 51 落地 + 2 预警余量 + 1 帧序)，
+  // 多读条怪同框时确定性优先打断「蚀塔咏唱」，同类别取更近/更小 ID
+  let channelerTarget: UnitState | null = null;
+  let channelerIsSpireHex = false;
+  let channelerDist = Infinity;
+  for (let i = 0; i < nearbyEnemies.length; i += 1) {
+    const e = nearbyEnemies[i]!;
+    const info = activeChannelerZones.get(e.id);
+    if (!info || info.remainingTicks < STARSPARK_R_MIN_CHANNEL_ZONE_TICKS) {
+      continue;
+    }
+    const d = dist(hero.pos, e.pos);
+    if (d > 460) {
+      continue;
+    }
+    const isSpireHex = info.label === SPIRE_HEX_CHANNEL_LABEL;
+    if (
+      channelerTarget === null ||
+      (isSpireHex && !channelerIsSpireHex) ||
+      (isSpireHex === channelerIsSpireHex &&
+        (d < channelerDist || (d === channelerDist && e.id < channelerTarget.id)))
+    ) {
+      channelerTarget = e;
+      channelerIsSpireHex = isSpireHex;
+      channelerDist = d;
+    }
+  }
   const majorTarget = nearbyEnemies.find(
     (e) => (e.kind === 'boss' || e.kind === 'beast') && dist(hero.pos, e.pos) <= 460,
   );
 
-  // 1. R 陨星天坠：>= 4 敌聚集、精英/首领攻塔、打断活跃读条敌人，或面对单体首领/已激怒巨兽时投放（保留 20% 法力底线）
+  // 1. R 陨星天坠：优先及时打断可来得及落地的活跃读条怪（可兼顾聚团时取聚团中心），其次 >=4 敌聚集、精英/首领攻塔或单体首领/巨兽（保留 20% 法力底线）
   if (getReadySkill(hero, 'R', GENERIC_MANA_RESERVE_RATIO)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
-    if (cluster && (cluster.count >= 4 || (cluster.count >= 2 && towerThreat))) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
-    }
     if (channelerTarget) {
+      if (
+        cluster &&
+        (cluster.count >= 4 || (cluster.count >= 2 && towerThreat)) &&
+        dist(cluster.center, channelerTarget.pos) <= 210 + channelerTarget.radius
+      ) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+      }
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'R',
         targetPos: { x: channelerTarget.pos.x, y: channelerTarget.pos.y },
       };
+    }
+    if (cluster && (cluster.count >= 4 || (cluster.count >= 2 && towerThreat))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
     }
     if (majorTarget) {
       return {
@@ -1034,7 +1084,7 @@ function decideLanternkeeperSkill(
   world: SimWorldView,
   nearbyEnemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
-  activeChannelerZones: ReadonlyMap<EntityId, string>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
   // 1. W 烽垣星盾：仅筛选受威胁防御塔（攻塔/贴塔/蚀塔咏唱）或 <85% 血的友方英雄，避免无威胁残血塔遮蔽受伤队友
   if (getReadySkill(hero, 'W', 0.2)) {
@@ -1625,8 +1675,8 @@ export function decideCompanionCommands(
         ) {
           return true;
         }
-        const channelLabel = activeChannelerZones.get(enemy.id);
-        if (!channelLabel || enemy.pos.y < THREE_LANE_STALLED_MIN_Y) {
+        const channelInfo = activeChannelerZones.get(enemy.id);
+        if (!channelInfo || enemy.pos.y < THREE_LANE_STALLED_MIN_Y) {
           return false;
         }
         // 严守本路职责：仅放行本路读条怪或已贴近 260px 内（如内城合流区）的活跃读条怪，防止边路随从跨林区抛塔追邻路
@@ -1635,9 +1685,11 @@ export function decideCompanionCommands(
         if (!inOwnLaneOrClose) {
           return false;
         }
-        if (channelLabel === SPIRE_HEX_CHANNEL_LABEL) {
+        if (channelInfo.label === SPIRE_HEX_CHANNEL_LABEL) {
           return true;
         }
+        // 夜隙唤潮者首轮在敌方裂隙边缘 y≈319 读条（距 y=585 随从 265.6px），保留 260px 守塔栓绳避免远程随从越区秒断首波召唤机制（对齐 riftCaller.test.ts）；
+        // 一旦推进至随从或外塔 260px 内立即放行打断
         return (
           dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST ||
           enemy.pos.y >= frontLaneTowerY - RIFT_CALLER_LEASH_ENGAGE_DIST
@@ -1963,7 +2015,7 @@ export function decideCompanionCommands(
       activeChannelerIds,
     );
   } else if (hero.heroId === 'starspark') {
-    skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures, activeChannelerIds);
+    skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures, activeChannelerZones);
   } else if (hero.heroId === 'lanternkeeper') {
     skillCmd = decideLanternkeeperSkill(
       hero,

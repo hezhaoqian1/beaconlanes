@@ -289,7 +289,7 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     expect(state.wResetCount).toBe(1);
   });
 
-  it('Q 双燕穿云 deals +65% double-blade convergence damage to primary target, 60% splash to secondary convergence targets, and single-blade corridor damage', () => {
+  it('Q 双燕穿云 deals +65% double-blade convergence damage to primary target and 1.0x single-blade floor damage (never inverted below corridor) + slow to secondary convergence targets', () => {
     const hero = createHeroUnit(4, { x: 600, y: 1200 });
     const corridorEnemy = createEnemy(10, { x: 600, y: 1060 }, { armor: 0, hp: 800, maxHp: 800 });
     const convergePrimary = createEnemy(11, { x: 600, y: 900 }, { armor: 0, hp: 800, maxHp: 800 });
@@ -304,7 +304,9 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     const primaryDmg = h.damageLog.find((d) => d.targetId === 11)!.dealt;
     const secondaryDmg = h.damageLog.find((d) => d.targetId === 12)!.dealt;
     expect(primaryDmg / corridorDmg).toBeCloseTo(1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO, 3);
-    expect(secondaryDmg / primaryDmg).toBeCloseTo(NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT, 3);
+    expect(secondaryDmg / corridorDmg).toBeCloseTo(NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT, 3);
+    expect(secondaryDmg).toBeGreaterThanOrEqual(corridorDmg - 1e-6);
+    expect(secondaryDmg).toBeLessThan(primaryDmg);
     expect(convergePrimary.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.35)).toBe(true);
     expect(convergeSecondary.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.35)).toBe(true);
     expect(corridorEnemy.statuses.some((s) => s.kind === 'slow')).toBe(false);
@@ -690,7 +692,7 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     }
   });
 
-  it('[Audit P1-7 & P2-10] R/W previews include M2.2 beast_buff +18% and computeNightswallowQPreview separates 1.65x primary vs 60% secondary convergence targets', () => {
+  it('[Audit P1-7 & P2-10] R/W previews include M2.2 beast_buff +18% and computeNightswallowQPreview separates 1.65x primary vs 1.0x single-blade floor secondary convergence targets', () => {
     const hero = createHeroUnit(12, { x: 600, y: 1120 });
     const target = createEnemy(10, { x: 600, y: 920 }, { hp: 900, maxHp: 2000, armor: 30, magicResist: 20 });
     const buffedHero: UnitState = {
@@ -715,7 +717,7 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     const wBuffed = computeNightswallowWBlinkPreview(buffedHero, wAim, [target], 0, 1200, 1800);
     expect(wBuffed.totalExpectedDamage).toBeCloseTo(wBase.totalExpectedDamage * 1.18, 2);
 
-    // Q preview separates closest primary target (1.65x) vs other convergence targets (60% splash)
+    // Q preview separates closest primary target (1.65x) vs other convergence targets (1.0x single-blade floor)
     const primaryTarget = createEnemy(20, { x: 605, y: 905 });
     const secondaryTarget = createEnemy(21, { x: 645, y: 900 });
     const outTarget = createEnemy(22, { x: 750, y: 900 });

@@ -1333,7 +1333,7 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       const sec = view.units.find((u) => u.id === secId);
       if (!sec) continue;
       drawOverlayPillLabel(
-        `溅射 ${Math.round(NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT * 100)}%`,
+        `单刃 ${NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT.toFixed(1)}×`,
         sec.pos.x,
         sec.pos.y - sec.radius - 28,
         '#cbd5e1',

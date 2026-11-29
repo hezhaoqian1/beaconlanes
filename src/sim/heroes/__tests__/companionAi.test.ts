@@ -1278,4 +1278,164 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedLanternW; i += 1) lkWorld.step();
     expect(checkedLanternW).toBe(true);
   });
+
+  it('[Audit2 P1-1] Starspark skips wasting R on late-stage channels (<=53 zone ticks), prioritizes Spire-Hexer over Rift Caller, aims directly at interruptible channelers (>=54) past off-target tower clusters, and uses cluster center when it also covers the channeler', () => {
+    let checkedStarsparkR = false;
+    const ssSys = createHeroSystem();
+    const ssWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'starspark'],
+      hooks: createCompanionHooks(ssSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedStarsparkR) return;
+          const enemies = ctx.world.units.filter(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          const tower = ctx.world.units.find(
+            (u) => u.alive && u.team === hero.team && u.kind === 'tower',
+          );
+          if (enemies.length < 3 || !tower) return;
+
+          const liveTower = ctx.getUnit(tower.id)!;
+          const channeler = ctx.getUnit(enemies[0]!.id)!;
+          const m1 = ctx.getUnit(enemies[1]!.id)!;
+          const m2 = ctx.getUnit(enemies[2]!.id)!;
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team !== hero.team &&
+              u.id !== channeler.id &&
+              u.id !== m1.id &&
+              u.id !== m2.id
+            ) {
+              const other = ctx.getUnit(u.id);
+              if (other) {
+                other.alive = false;
+                other.hp = 0;
+              }
+            }
+          }
+
+          hero.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 40 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 60, W: 60, E: 60, R: 0 };
+
+          // 1) Boundary check: 53 zone ticks (= 51 real channel ticks, lands 1 tick AFTER completion) -> MUST NOT waste R
+          channeler.name = '夜潮蚀塔使';
+          channeler.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 300 };
+          m1.alive = false;
+          m1.hp = 0;
+          m2.alive = false;
+          m2.hp = 0;
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: channeler.id,
+            pos: { x: channeler.pos.x, y: channeler.pos.y },
+            radius: 75,
+            remainingTicks: 53,
+            totalTicks: 92,
+            color: 0xff3b30,
+            label: '蚀塔咏唱',
+            isDangerToPlayer: true,
+          });
+          const lateCmds = decideCompanionCommands(ctx, hero);
+          expect(lateCmds.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(false);
+
+          // 2) Boundary check: 54 zone ticks (= 52 real channel ticks, lands 1 tick BEFORE completion) +
+          //    GENUINELY tower-threatening 2-minion cluster (57px & 60px <= 80px from tower -> towerThreat === true,
+          //    cluster center ~275px > 223px away from channeler): R MUST aim at channeler instead of getting pulled off-target!
+          m1.alive = true;
+          m1.hp = m1.maxHp;
+          m2.alive = true;
+          m2.hp = m2.maxHp;
+          m1.pos = { x: liveTower.pos.x + 45, y: liveTower.pos.y - 35 };
+          m2.pos = { x: liveTower.pos.x + 55, y: liveTower.pos.y - 25 };
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: channeler.id,
+            pos: { x: channeler.pos.x, y: channeler.pos.y },
+            radius: 75,
+            remainingTicks: 54,
+            totalTicks: 92,
+            color: 0xff3b30,
+            label: '蚀塔咏唱',
+            isDangerToPlayer: true,
+          });
+          const earlyCmds = decideCompanionCommands(ctx, hero);
+          const rCmd = earlyCmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          expect(rCmd).toBeDefined();
+          if (rCmd && rCmd.type === 'cast_skill' && rCmd.targetPos) {
+            expect(rCmd.targetPos.x).toBeCloseTo(channeler.pos.x, 1);
+            expect(rCmd.targetPos.y).toBeCloseTo(channeler.pos.y, 1);
+          }
+
+          // 3) Positive cluster-cover case: move channeler to y - 160 so the 3-unit cluster center covers channeler + m1 + m2
+          //    -> R takes cluster center (not raw channeler.pos) to hit all 3 AND interrupt channeler!
+          channeler.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 160 };
+          const coverCmds = decideCompanionCommands(ctx, hero);
+          const coverR = coverCmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          expect(coverR).toBeDefined();
+          if (coverR && coverR.type === 'cast_skill' && coverR.targetPos) {
+            expect(
+              Math.hypot(
+                coverR.targetPos.x - channeler.pos.x,
+                coverR.targetPos.y - channeler.pos.y,
+              ),
+            ).toBeLessThanOrEqual(210 + channeler.radius);
+            expect(
+              Math.hypot(coverR.targetPos.x - m1.pos.x, coverR.targetPos.y - m1.pos.y),
+            ).toBeLessThanOrEqual(210 + m1.radius);
+          }
+
+          // 4) Multi-channeler deterministic tie-break: Spire-Hexer (`蚀塔咏唱`, higher ID m2) takes priority over Rift Caller (`唤潮裂隙`, lower ID channeler)
+          m1.alive = false;
+          m1.hp = 0;
+          channeler.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 300 };
+          m2.pos = { x: liveTower.pos.x + 120, y: liveTower.pos.y - 300 };
+          for (const z of ctx.world.zones) {
+            if (z.sourceId === channeler.id) {
+              (z as { remainingTicks: number }).remainingTicks = 0;
+            }
+          }
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: channeler.id,
+            pos: { x: channeler.pos.x, y: channeler.pos.y },
+            radius: 75,
+            remainingTicks: 65,
+            totalTicks: 74,
+            color: 0xff3b30,
+            label: '唤潮裂隙',
+            isDangerToPlayer: true,
+          });
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: m2.id,
+            pos: { x: m2.pos.x, y: m2.pos.y },
+            radius: 75,
+            remainingTicks: 65,
+            totalTicks: 92,
+            color: 0xff3b30,
+            label: '蚀塔咏唱',
+            isDangerToPlayer: true,
+          });
+          const tieCmds = decideCompanionCommands(ctx, hero);
+          const tieR = tieCmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          expect(tieR).toBeDefined();
+          if (tieR && tieR.type === 'cast_skill' && tieR.targetPos) {
+            expect(tieR.targetPos.x).toBeCloseTo(m2.pos.x, 1);
+            expect(tieR.targetPos.y).toBeCloseTo(m2.pos.y, 1);
+          }
+
+          checkedStarsparkR = true;
+        },
+      }),
+    });
+    ssWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedStarsparkR; i += 1) ssWorld.step();
+    expect(checkedStarsparkR).toBe(true);
+  });
 });
