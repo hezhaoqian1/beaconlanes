@@ -157,6 +157,7 @@ describe('Item Catalog (24 original items)', () => {
       expect(finished.passiveId).toBeTruthy();
       expect(finished.passiveName).toBeTruthy();
       expect(finished.passiveDesc).toBeTruthy();
+      expect(finished.passiveDesc).toContain('唯一被动');
       if (finished.passiveId) {
         passiveIds.add(finished.passiveId);
       }
@@ -737,6 +738,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     expect(outOfCombatBoots.moveSpeed - inCombatBoots.moveSpeed).toBe(45);
 
     // outOfCombatSeconds respects rapid_march 3s delay while star_stride/steady_march activate immediately
+    // Multi-boot flat MS (max(65, 60) = 65) and OOC boot MS (max(45, 35) = 45) are unique-max, never stacked!
     const earlyOoc = computeHeroStats(
       TEST_HERO,
       1,
@@ -755,10 +757,11 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       ['strider_greaves', 'starstep_boots'],
       { outOfCombat: false, outOfCombatSeconds: 10 },
     );
-    expect(earlyOoc.moveSpeed).toBe(330 + 65 + 60 + 35); // star_stride active, rapid_march not yet
+    expect(earlyOoc.moveSpeed).toBe(330 + 65 + 35); // max flat 65 + star_stride 35 (rapid_march not yet ready)
     expect(earlyOoc.manaRegen).toBeCloseTo((4 + 3.5) * 2, 6);
-    expect(readyOoc.moveSpeed).toBe(330 + 65 + 60 + 35 + 45); // both active at 3s
-    expect(forcedInCombat.moveSpeed).toBe(330 + 65 + 60); // explicit outOfCombat:false wins
+    expect(readyOoc.moveSpeed).toBe(330 + 65 + 45); // max flat 65 + max OOC (45 vs 35) = 45
+    expect(readyOoc.manaRegen).toBeCloseTo((4 + 3.5) * 2, 6); // star_stride 2x OOC mana regen preserved
+    expect(forcedInCombat.moveSpeed).toBe(330 + 65); // explicit outOfCombat:false wins, unique-max flat MS
     expect(forcedInCombat.manaRegen).toBeCloseTo(4 + 3.5, 6);
 
     const slowedTreads = computeHeroStats(TEST_HERO, 1, ['steadfast_treads'], {
@@ -766,7 +769,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     });
     expect(slowedTreads.moveSpeed).toBeCloseTo((330 + 50) * 0.72, 6);
 
-    // Two starstep_boots double manaRegen and add +35 moveSpeed only once out of combat
+    // Two starstep_boots double manaRegen, take unique-max flat MS (+60) and OOC MS (+35) only once
     const twoStarstepsOoc = computeHeroStats(
       TEST_HERO,
       1,
@@ -774,7 +777,134 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       { outOfCombat: true },
     );
     expect(twoStarstepsOoc.manaRegen).toBeCloseTo((4 + 3.5 + 3.5) * 2, 6);
-    expect(twoStarstepsOoc.moveSpeed).toBe(330 + 60 + 60 + 35);
+    expect(twoStarstepsOoc.moveSpeed).toBe(330 + 60 + 35);
+  });
+
+  it('[P1-4a] enforces unique-max mobility boot MS & OOC boot MS while preserving non-mobility MS stacking and all 6 hero recommended builds', () => {
+    // 1. Two basic wind_boots (+35 each) take max (+35), never stack to +70
+    const oneWindBoot = computeHeroStats(TEST_HERO, 1, ['wind_boots']);
+    const twoWindBoots = computeHeroStats(TEST_HERO, 1, [
+      'wind_boots',
+      'wind_boots',
+    ]);
+    expect(oneWindBoot.moveSpeed).toBe(330 + 35);
+    expect(twoWindBoots.moveSpeed).toBe(330 + 35);
+
+    // Basic boot + finished boot takes the higher boot flat MS (+65 / +50)
+    expect(
+      computeHeroStats(TEST_HERO, 1, ['wind_boots', 'strider_greaves'], {
+        outOfCombat: false,
+      }).moveSpeed,
+    ).toBe(330 + 65);
+    expect(
+      computeHeroStats(TEST_HERO, 1, ['steadfast_treads', 'wind_boots'], {
+        outOfCombat: false,
+      }).moveSpeed,
+    ).toBe(330 + 50);
+
+    // 2. All 3 finished boots (strider +65/+45, starstep +60/+35, steadfast +50/+35):
+    //    strictly unique-max flat MS (+65) and unique-max OOC MS (+35 before 3s, +45 at >=3s),
+    //    while preserving star_stride 2x OOC manaRegen and steady_march slow reduction
+    const allThreeInCombat = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['strider_greaves', 'starstep_boots', 'steadfast_treads'],
+      { outOfCombat: false },
+    );
+    expect(allThreeInCombat.moveSpeed).toBe(330 + 65);
+    expect(allThreeInCombat.manaRegen).toBeCloseTo(4 + 3.5, 6);
+
+    const allThreeEarlyOoc = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['strider_greaves', 'starstep_boots', 'steadfast_treads'],
+      { outOfCombatSeconds: 1.5 },
+    );
+    expect(allThreeEarlyOoc.moveSpeed).toBe(330 + 65 + 35);
+    expect(allThreeEarlyOoc.manaRegen).toBeCloseTo((4 + 3.5) * 2, 6);
+
+    const allThreeReadyOoc = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['strider_greaves', 'starstep_boots', 'steadfast_treads'],
+      { outOfCombat: true },
+    );
+    expect(allThreeReadyOoc.moveSpeed).toBe(330 + 65 + 45);
+    expect(allThreeReadyOoc.manaRegen).toBeCloseTo((4 + 3.5) * 2, 6);
+
+    const allThreeSlowed = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['strider_greaves', 'starstep_boots', 'steadfast_treads'],
+      { outOfCombat: false, moveSpeedMultiplier: 0.6 },
+    );
+    expect(allThreeSlowed.moveSpeed).toBeCloseTo((330 + 65) * 0.72, 6);
+
+    // Nightswallow exploit regression: 3 finished boots + beacon_horn OOC must be 373 MS, NEVER 553 MS
+    const nightswallow = HERO_LIST.find((h) => h.id === 'nightswallow')!;
+    const nsExploitStats = computeHeroStats(
+      nightswallow,
+      15,
+      ['strider_greaves', 'starstep_boots', 'steadfast_treads', 'beacon_horn'],
+      { outOfCombat: true },
+    );
+    // 208 base + max(65, 60, 50) + 55 (beacon_horn, category: utility) + max(45, 35, 35) = 373
+    expect(nsExploitStats.moveSpeed).toBe(208 + 65 + 55 + 45);
+    expect(nsExploitStats.moveSpeed).toBe(373);
+
+    // 3. Non-mobility MS items (beacon_horn +55, gale_recurve +15) stack normally with 1 boot
+    const bootPlusNonMobilityInCombat = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['strider_greaves', 'beacon_horn', 'gale_recurve'],
+      { outOfCombat: false },
+    );
+    expect(bootPlusNonMobilityInCombat.moveSpeed).toBe(330 + 65 + 55 + 15);
+    const bootPlusNonMobilityOoc = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['strider_greaves', 'beacon_horn', 'gale_recurve'],
+      { outOfCombat: true },
+    );
+    expect(bootPlusNonMobilityOoc.moveSpeed).toBe(330 + 65 + 55 + 15 + 45);
+
+    // 4. All 6 heroes' 4-item recommended builds remain 100% bit-identical (zero stat drift)
+    expect(HERO_LIST).toHaveLength(6);
+    const expectedRecommendedMoveSpeeds: Record<
+      string,
+      { readonly inCombat: number; readonly ooc: number }
+    > = {
+      // base + boot + non-mobility MS (+ OOC boot passive)
+      ironwall: { inCombat: 178 + 50, ooc: 178 + 50 + 35 },
+      tidebreaker: { inCombat: 194 + 65, ooc: 194 + 65 + 45 },
+      nightswallow: { inCombat: 208 + 65, ooc: 208 + 65 + 45 },
+      starspark: { inCombat: 182 + 60, ooc: 182 + 60 + 35 },
+      windplume: { inCombat: 188 + 65 + 15, ooc: 188 + 65 + 15 + 45 },
+      lanternkeeper: { inCombat: 186 + 60 + 55, ooc: 186 + 60 + 55 + 35 },
+    };
+
+    for (const hero of HERO_LIST) {
+      const mobilityItems = hero.recommendedItems.filter(
+        (id) => getItemDefinition(id)?.category === 'mobility',
+      );
+      expect(mobilityItems).toHaveLength(1);
+
+      const expectedMs = expectedRecommendedMoveSpeeds[hero.id]!;
+      const inCombat = computeHeroStats(hero, 15, hero.recommendedItems, {
+        outOfCombat: false,
+      });
+      const ooc = computeHeroStats(hero, 15, hero.recommendedItems, {
+        outOfCombat: true,
+      });
+      expect(inCombat.moveSpeed).toBe(expectedMs.inCombat);
+      expect(ooc.moveSpeed).toBe(expectedMs.ooc);
+      // Verify manaRegen doubling for starstep_boots recommended heroes (starspark & lanternkeeper)
+      if (hero.recommendedItems.includes('starstep_boots')) {
+        expect(ooc.manaRegen).toBeCloseTo(inCombat.manaRegen * 2, 8);
+      } else {
+        expect(ooc.manaRegen).toBe(inCombat.manaRegen);
+      }
+    }
   });
 
   it('computes effective cooldowns and mitigated physical/magic/true damage accurately', () => {

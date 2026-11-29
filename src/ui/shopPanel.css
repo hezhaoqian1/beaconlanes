@@ -604,6 +604,12 @@
   color: #1c1303;
 }
 
+.bl-shop-badge--owned-warn {
+  border-color: rgba(255, 170, 92, 0.72);
+  background: rgba(255, 170, 92, 0.16);
+  color: #ffd09b;
+}
+
 .bl-shop-stats-row {
   display: flex;
   flex-wrap: wrap;
@@ -629,10 +635,28 @@
   border-left: 2.5px solid var(--bl-shop-brass-bright);
 }
 
+.bl-shop-passive-box--warn {
+  background: rgba(45, 28, 14, 0.76);
+  border: 1px solid rgba(255, 170, 92, 0.32);
+  border-left: 2.5px solid var(--bl-shop-amber);
+}
+
 .bl-shop-passive-title {
   font-weight: 800;
   color: var(--bl-shop-brass-bright);
   margin-right: 4px;
+}
+
+.bl-shop-passive-unique {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+  color: #fde68a;
+  border: 1px solid rgba(242, 184, 75, 0.5);
+  background: rgba(216, 162, 74, 0.14);
 }
 
 .bl-shop-passive-status {
@@ -651,10 +675,26 @@
   background: var(--bl-shop-emerald-soft);
 }
 
+.bl-shop-passive-status--warn {
+  color: #ffd09b;
+  border-color: rgba(255, 170, 92, 0.78);
+  background: rgba(255, 170, 92, 0.2);
+}
+
 .bl-shop-passive-status--planned {
   color: #cbd5e1;
   border-color: rgba(148, 163, 184, 0.45);
   background: rgba(30, 41, 59, 0.75);
+}
+
+.bl-shop-dup-warning {
+  padding: 6px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: #ffd8ad;
+  background: rgba(255, 170, 92, 0.14);
+  border: 1px solid rgba(255, 170, 92, 0.58);
 }
 
 /* 可视化 2 合 1 分叉连线合成路线图 */
@@ -910,6 +950,11 @@
   font-weight: 700;
 }
 
+.bl-shop-formula-chip--missing {
+  border-color: rgba(255, 170, 92, 0.42);
+  color: #ffd8ad;
+}
+
 .bl-shop-formula-orig {
   opacity: 0.72;
   font-weight: 500;
@@ -1076,6 +1121,13 @@
 
 .bl-shop-primary-cta:active:not([aria-disabled='true']) {
   transform: translateY(0);
+}
+
+.bl-shop-primary-cta--warn:not([aria-disabled='true']) {
+  color: #1f1103;
+  background: linear-gradient(135deg, #ffd29d 0%, var(--bl-shop-amber) 58%, #d97706 100%);
+  border-color: #ffe8cc;
+  box-shadow: 0 4px 14px rgba(255, 170, 92, 0.26);
 }
 
 .bl-shop-primary-cta[aria-disabled='true'] {

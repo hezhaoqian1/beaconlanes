@@ -747,4 +747,118 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       'class="bl-shop-partner-pill bl-shop-partner-pill--missing">精铁短刃 300g<',
     );
   });
+
+  it('[P1-4b] switches finished passive badge from live green to amber warning when owned, warns on duplicate buys & extra boots, and keeps recipe clarity', () => {
+    // 1. 全部 16 件成品：未持有时均亮绿色「实战生效」并标「唯一被动」；已持有（ownedCount >= 1）时切换为琥珀警告且不再误亮 --live
+    for (const finished of FINISHED_ITEMS) {
+      const unownedVm = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [],
+        selectedItemId: finished.id as ItemId,
+      });
+      const unownedHtml = renderShopDetailHtml(unownedVm);
+      expect(unownedHtml).toContain(
+        '<span class="bl-shop-passive-unique">唯一被动</span>',
+      );
+      expect(unownedHtml).toContain(
+        '<span class="bl-shop-passive-status bl-shop-passive-status--live">实战生效</span>',
+      );
+      expect(unownedHtml).not.toContain('bl-shop-passive-status--warn');
+      expect(unownedHtml).not.toContain('已持有 · 唯一被动不叠加');
+      expect(unownedHtml).not.toContain('data-testid="shop-dup-warning"');
+      expect(unownedHtml).not.toContain('bl-shop-primary-cta--warn');
+
+      const ownedVm = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [finished.id as ItemId],
+        selectedItemId: finished.id as ItemId,
+      });
+      const ownedHtml = renderShopDetailHtml(ownedVm);
+      expect(ownedHtml).toContain(
+        '<span class="bl-shop-passive-status bl-shop-passive-status--warn">已持有 · 唯一被动不叠加</span>',
+      );
+      expect(ownedHtml).not.toContain('bl-shop-passive-status--live');
+      expect(ownedHtml).not.toContain('>实战生效<');
+      expect(ownedHtml).toContain('bl-shop-passive-box--warn');
+      expect(ownedHtml).toContain('bl-shop-badge--owned-warn');
+      expect(ownedHtml).toContain('data-testid="shop-dup-warning"');
+      expect(ownedHtml).toContain(`${finished.combineCost}g 合成费`);
+      expect(ownedHtml).toContain('bl-shop-primary-cta--warn');
+      expect(ownedHtml).toContain('仍要重复购买');
+      expect(ownedHtml).toContain('唯一被动不叠加');
+    }
+
+    // 2. 已持有成品且同时持有散件可折抵合成时，主按钮清晰标出「仍要重复合成」与差价提示
+    const ownedWithCompVm = buildShopPanelViewModel({
+      gold: 1000,
+      inventory: ['breaker_greatsword', 'iron_blade'],
+      selectedItemId: 'breaker_greatsword',
+    });
+    const ownedWithCompHtml = renderShopDetailHtml(ownedWithCompVm);
+    expect(ownedWithCompHtml).toContain(
+      '<span class="bl-shop-passive-status bl-shop-passive-status--warn">已持有 · 唯一被动不叠加</span>',
+    );
+    expect(ownedWithCompHtml).toContain(
+      '仍要重复合成 · 破城重剑（实付差价 900g · 唯一被动不叠加）',
+    );
+    expect(ownedWithCompHtml).toContain('已备齐 1/2 · 实付差价 900g（已抵 300g · 含缺件直购）');
+    expect(ownedWithCompHtml).toContain('bl-shop-formula-chip--missing');
+
+    // 3. 已持有成品但金币不足（不可买）时，同样不得误亮绿色 --live，必须显示琥珀警告
+    const ownedBrokeVm = buildShopPanelViewModel({
+      gold: 100,
+      inventory: ['astral_scepter'],
+      selectedItemId: 'astral_scepter',
+    });
+    const ownedBrokeHtml = renderShopDetailHtml(ownedBrokeVm);
+    expect(ownedBrokeHtml).toContain(
+      '<span class="bl-shop-passive-status bl-shop-passive-status--warn">已持有 · 唯一被动不叠加</span>',
+    );
+    expect(ownedBrokeHtml).not.toContain('bl-shop-passive-status--live');
+    expect(ownedBrokeHtml).toContain('data-testid="shop-dup-warning"');
+
+    // 4. 鞋履移速唯一取最高规则提示：
+    //    - 持有风履并查看奔雷行军靴（风履将被消耗升级）-> 无多余鞋履警告，保持绿标实战生效
+    const upgradingBootVm = buildShopPanelViewModel({
+      gold: 1000,
+      inventory: ['wind_boots'],
+      selectedItemId: 'strider_greaves',
+    });
+    const upgradingBootHtml = renderShopDetailHtml(upgradingBootVm);
+    expect(upgradingBootHtml).toContain('bl-shop-passive-status--live');
+    expect(upgradingBootHtml).not.toContain('data-testid="shop-mobility-warning"');
+    expect(upgradingBootHtml).not.toContain('data-testid="shop-dup-warning"');
+
+    //    - 已持有奔雷行军靴时查看另一双成靴（踏星法履）-> 踏星法履被动本身未持有保持实战生效，同时弹出多双鞋履移速不叠加提示
+    const secondDifferentBootVm = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: ['strider_greaves'],
+      selectedItemId: 'starstep_boots',
+    });
+    const secondDifferentBootHtml = renderShopDetailHtml(secondDifferentBootVm);
+    expect(secondDifferentBootHtml).toContain('bl-shop-passive-status--live');
+    expect(secondDifferentBootHtml).toContain('data-testid="shop-mobility-warning"');
+    expect(secondDifferentBootHtml).toContain('奔雷行军靴');
+    expect(secondDifferentBootHtml).toContain('多双鞋履的平铺移速与脱战移速均取最高值，不叠加');
+
+    //    - 已持有奔雷行军靴时查看非鞋履移速装（烽火传令号，category: utility）-> 无鞋履不叠加误报
+    const hornWithBootVm = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: ['strider_greaves'],
+      selectedItemId: 'beacon_horn',
+    });
+    const hornWithBootHtml = renderShopDetailHtml(hornWithBootVm);
+    expect(hornWithBootHtml).toContain('bl-shop-passive-status--live');
+    expect(hornWithBootHtml).not.toContain('data-testid="shop-mobility-warning"');
+
+    //    - 已持有行风草履时再看行风草履 -> 弹出多双鞋履移速不叠加提示
+    const dupWindBootsVm = buildShopPanelViewModel({
+      gold: 500,
+      inventory: ['wind_boots'],
+      selectedItemId: 'wind_boots',
+    });
+    const dupWindBootsHtml = renderShopDetailHtml(dupWindBootsVm);
+    expect(dupWindBootsHtml).toContain('data-testid="shop-mobility-warning"');
+    expect(dupWindBootsHtml).toContain('行风草履');
+  });
 });

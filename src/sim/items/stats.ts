@@ -113,7 +113,10 @@ export function computeHeroStats(
 
   const activePassives = new Set<string>();
 
-  const applyItemStats = (stats: ItemStats): void => {
+  const applyItemStats = (
+    stats: ItemStats,
+    includeMoveSpeed: boolean = true,
+  ): void => {
     maxHp += finiteOrZero(stats.maxHp);
     maxMana += finiteOrZero(stats.maxMana);
     hpRegen += finiteOrZero(stats.hpRegen);
@@ -123,7 +126,9 @@ export function computeHeroStats(
     armor += finiteOrZero(stats.armor);
     magicResist += finiteOrZero(stats.magicResist);
     bonusAttackSpeedPct += finiteOrZero(stats.attackSpeedPct);
-    moveSpeed += finiteOrZero(stats.moveSpeed);
+    if (includeMoveSpeed) {
+      moveSpeed += finiteOrZero(stats.moveSpeed);
+    }
     cdr += finiteOrZero(stats.cdr);
     omnivamp += finiteOrZero(stats.omnivamp);
     armorPen += finiteOrZero(stats.armorPen);
@@ -131,19 +136,31 @@ export function computeHeroStats(
     tenacity += finiteOrZero(stats.tenacity);
   };
 
+  let bestMobilityMoveSpeed = 0;
+
   for (const itemId of inventoryIds) {
     const item = getItemDefinition(itemId);
     if (!item) {
       continue;
     }
-    applyItemStats(item.stats);
+    if (item.category === 'mobility') {
+      applyItemStats(item.stats, false);
+      bestMobilityMoveSpeed = Math.max(
+        bestMobilityMoveSpeed,
+        finiteOrZero(item.stats.moveSpeed),
+      );
+    } else {
+      applyItemStats(item.stats, true);
+    }
     if (item.passiveId) {
       activePassives.add(item.passiveId);
     }
   }
 
+  moveSpeed += bestMobilityMoveSpeed;
+
   if (options?.bonusStats) {
-    applyItemStats(options.bonusStats);
+    applyItemStats(options.bonusStats, true);
   }
   attackRange += finiteOrZero(options?.bonusAttackRange);
 
@@ -175,18 +192,29 @@ export function computeHeroStats(
         ? oocSeconds >= RAPID_MARCH_OUT_OF_COMBAT_SECONDS
         : options?.outOfCombat === true;
 
+  let oocBootMoveSpeedBonus = 0;
   if (isRapidMarchReady && activePassives.has('rapid_march')) {
-    moveSpeed += RAPID_MARCH_BONUS_MOVE_SPEED;
+    oocBootMoveSpeedBonus = Math.max(
+      oocBootMoveSpeedBonus,
+      RAPID_MARCH_BONUS_MOVE_SPEED,
+    );
   }
   if (isOutOfCombat) {
     if (activePassives.has('star_stride')) {
-      moveSpeed += STAR_STRIDE_BONUS_MOVE_SPEED;
+      oocBootMoveSpeedBonus = Math.max(
+        oocBootMoveSpeedBonus,
+        STAR_STRIDE_BONUS_MOVE_SPEED,
+      );
       manaRegen = Math.max(0, manaRegen) * 2;
     }
     if (activePassives.has('steady_march')) {
-      moveSpeed += STEADY_MARCH_BONUS_MOVE_SPEED;
+      oocBootMoveSpeedBonus = Math.max(
+        oocBootMoveSpeedBonus,
+        STEADY_MARCH_BONUS_MOVE_SPEED,
+      );
     }
   }
+  moveSpeed += oocBootMoveSpeedBonus;
 
   if (activePassives.has('astral_amplify')) {
     abilityPower = Math.max(0, abilityPower) * ASTRAL_AMPLIFY_MULTIPLIER;

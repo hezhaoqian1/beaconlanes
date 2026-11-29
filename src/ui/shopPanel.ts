@@ -1064,7 +1064,7 @@ function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
     : '';
   const ownedBadge =
     entry.ownedCount > 0
-      ? `<span class="bl-shop-owned-tag">已有×${entry.ownedCount}</span>`
+      ? `<span class="bl-shop-owned-tag"${entry.isFinished ? ' title="已持有（唯一被动不叠加）"' : ''}>已有×${entry.ownedCount}</span>`
       : '';
   const origPrice =
     entry.savedGold > 0
@@ -1152,7 +1152,7 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
     if (node.owned) {
       return `<span class="bl-shop-formula-chip bl-shop-formula-chip--owned">✓ ${escapeHtml(node.item.name)} <s class="bl-shop-formula-orig">${node.cost}g</s></span>`;
     }
-    return `<span class="bl-shop-formula-chip">${escapeHtml(node.item.name)} ${node.cost}g</span>`;
+    return `<span class="bl-shop-formula-chip bl-shop-formula-chip--missing">${escapeHtml(node.item.name)} ${node.cost}g</span>`;
   };
 
   const formulaParts = [
@@ -1164,8 +1164,10 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
   );
   const progressSummary =
     tree.savedGold > 0
-      ? `<span class="bl-shop-tree-progress bl-shop-tree-progress--active">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g</span>`
-      : `<span class="bl-shop-tree-progress">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g</span>`;
+      ? tree.missingComponents.length > 0
+        ? `<span class="bl-shop-tree-progress bl-shop-tree-progress--active">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g · 含缺件直购）</span>`
+        : `<span class="bl-shop-tree-progress bl-shop-tree-progress--active">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g）</span>`
+      : `<span class="bl-shop-tree-progress">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g（缺件可单买或直购）</span>`;
   const resultChipHtml =
     tree.savedGold > 0
       ? `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} · 实付 ${tree.netCost}g<em class="bl-shop-formula-saved">（已抵 ${tree.savedGold}g）</em></span>`
@@ -1268,9 +1270,12 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     detail.savedGold > 0
       ? `<span class="bl-shop-badge bl-shop-badge--saved">已折抵 ${detail.savedGold}g</span>`
       : '';
+  const isDuplicateFinished = detail.isFinished && detail.ownedCount >= 1;
   const ownedBadge =
     detail.ownedCount > 0
-      ? `<span class="bl-shop-badge">背包持有 ×${detail.ownedCount}</span>`
+      ? isDuplicateFinished
+        ? `<span class="bl-shop-badge bl-shop-badge--owned-warn">背包持有 ×${detail.ownedCount} · 唯一被动不叠加</span>`
+        : `<span class="bl-shop-badge">背包持有 ×${detail.ownedCount}</span>`
       : '';
   const origPrice =
     detail.savedGold > 0
@@ -1286,15 +1291,28 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     .join('');
 
   const passiveLive = isItemPassiveImplemented(item.passiveId);
-  const passiveStatusTag = passiveLive
-    ? '<span class="bl-shop-passive-status bl-shop-passive-status--live">实战生效</span>'
-    : '<span class="bl-shop-passive-status bl-shop-passive-status--planned">属性生效 · 特效待实装</span>';
+  const passiveStatusTag = isDuplicateFinished
+    ? '<span class="bl-shop-passive-status bl-shop-passive-status--warn">已持有 · 唯一被动不叠加</span>'
+    : passiveLive
+      ? '<span class="bl-shop-passive-status bl-shop-passive-status--live">实战生效</span>'
+      : '<span class="bl-shop-passive-status bl-shop-passive-status--planned">属性生效 · 特效待实装</span>';
+  const passiveUniqueTag =
+    detail.isFinished && !isDuplicateFinished
+      ? '<span class="bl-shop-passive-unique">唯一被动</span>'
+      : '';
+  const passiveBodyDesc = item.passiveDesc
+    ? item.passiveDesc.replace(/^唯一被动[:：]\s*/, '')
+    : '';
+  const passiveBoxClass = isDuplicateFinished
+    ? 'bl-shop-passive-box bl-shop-passive-box--warn'
+    : 'bl-shop-passive-box';
   const passiveHtml =
     item.passiveName && item.passiveDesc
-      ? `<div class="bl-shop-passive-box">
+      ? `<div class="${passiveBoxClass}">
           <span class="bl-shop-passive-title">【${escapeHtml(item.passiveName)}】</span>
+          ${passiveUniqueTag}
           ${passiveStatusTag}
-          <span>${escapeHtml(item.passiveDesc)}</span>
+          <span>${escapeHtml(passiveBodyDesc)}</span>
         </div>`
       : '';
 
@@ -1302,9 +1320,45 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     ? renderFinishedRecipeSectionHtml(detail.recipeTree)
     : renderBasicUpgradesSectionHtml(item, detail.buildsInto);
 
+  const otherOwnedMobilityNames: string[] = [];
+  if (item.category === 'mobility' && !isDuplicateFinished) {
+    const seenMobility = new Set<string>();
+    for (const slot of vm.inventorySlots) {
+      if (
+        slot.item &&
+        slot.item.category === 'mobility' &&
+        !slot.isConsumedBySelected &&
+        !seenMobility.has(slot.item.id)
+      ) {
+        seenMobility.add(slot.item.id);
+        otherOwnedMobilityNames.push(slot.item.name);
+      }
+    }
+  }
+
+  let purchaseWarningHtml = '';
+  if (isDuplicateFinished) {
+    const passiveLabel = item.passiveName ? `【${item.passiveName}】` : '';
+    const duplicateMsg =
+      item.category === 'mobility'
+        ? `已持有 ${item.name}：再次购买仅叠加非移速基础属性，鞋履移速与唯一被动${passiveLabel}均不叠加（避免白亏 ${item.combineCost}g 合成费）。`
+        : `已持有 ${item.name}：再次购买仅叠加基础属性，唯一被动${passiveLabel}不会重复生效（避免白亏 ${item.combineCost}g 合成费）。`;
+    purchaseWarningHtml = `<div class="bl-shop-dup-warning" data-testid="shop-dup-warning" role="note">${escapeHtml(duplicateMsg)}</div>`;
+  } else if (otherOwnedMobilityNames.length > 0) {
+    const mobilityNamesText = otherOwnedMobilityNames.join('、');
+    const mobilityMsg = detail.isFinished
+      ? `背包已有鞋履（${mobilityNamesText}）：多双鞋履的平铺移速与脱战移速均取最高值，不叠加。`
+      : `背包已有鞋履（${mobilityNamesText}）：多双鞋履移速仅取最高值，不叠加。`;
+    purchaseWarningHtml = `<div class="bl-shop-dup-warning" data-testid="shop-mobility-warning" role="note">${escapeHtml(mobilityMsg)}</div>`;
+  }
+
   let primaryCtaLabel: string;
   if (detail.canBuy) {
-    if (detail.isFinished && detail.savedGold > 0) {
+    if (isDuplicateFinished && detail.savedGold > 0) {
+      primaryCtaLabel = `仍要重复合成 · ${item.name}（实付差价 ${detail.netCost}g · 唯一被动不叠加）`;
+    } else if (isDuplicateFinished) {
+      primaryCtaLabel = `仍要重复购买 · ${item.name}（${detail.netCost}g · 唯一被动不叠加）`;
+    } else if (detail.isFinished && detail.savedGold > 0) {
       primaryCtaLabel = `一键合成 · ${item.name}（实付差价 ${detail.netCost}g · 已抵 ${detail.savedGold}g）`;
     } else if (detail.isFinished) {
       primaryCtaLabel = `一键购买 · ${item.name}（${detail.netCost}g）`;
@@ -1324,6 +1378,11 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
       detail.goldShortfall,
     )}`;
   }
+
+  const primaryCtaClass =
+    detail.canBuy && isDuplicateFinished
+      ? 'bl-shop-primary-cta bl-shop-primary-cta--warn'
+      : 'bl-shop-primary-cta';
 
   return `
     <div class="bl-shop-detail-head">
@@ -1351,7 +1410,8 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     <div class="bl-shop-stats-row">${statsHtml}</div>
     ${passiveHtml}
     ${middleSectionHtml}
-    <button type="button" class="bl-shop-primary-cta" data-action="buy-item" data-item-id="${escapeHtml(detail.itemId)}" data-testid="shop-buy-cta" aria-disabled="${detail.canBuy ? 'false' : 'true'}">
+    ${purchaseWarningHtml}
+    <button type="button" class="${primaryCtaClass}" data-action="buy-item" data-item-id="${escapeHtml(detail.itemId)}" data-testid="shop-buy-cta" aria-disabled="${detail.canBuy ? 'false' : 'true'}">
       ${escapeHtml(primaryCtaLabel)}
     </button>
   `;
