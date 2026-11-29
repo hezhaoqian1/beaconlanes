@@ -216,9 +216,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     passive: {
       id: 'tidebreaker_passive',
       name: '孤舟逆潮',
-      summary: '每损失 1% 最大生命值获 +0.6% 伤害与 +0.35% 攻速（上限 70% 已损血）。',
+      summary: '每损失 1% 最大生命值获 +0.5% 伤害与 +0.28% 攻速（上限 70% 已损血）。',
       detail:
-        '陷入险境反而刀势愈烈：每损失 1% 最大生命值，获得 +0.6% 全伤害加成与 +0.35% 攻击速度；当已损生命值达到 70% 时触及上限（+42% 伤害、+24.5% 攻速）。',
+        '陷入险境反而刀势愈烈：每损失 1% 最大生命值，获得 +0.5% 全伤害加成与 +0.28% 攻击速度；当已损生命值达到 70% 时触及上限（+35% 伤害、+19.6% 攻速）。',
     },
     skills: {
       Q: {
@@ -236,14 +236,14 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [40, 45, 50],
-        cooldown: [8.5, 7.5, 6.5],
+        cooldown: [9, 8, 7],
         range: 250,
         radius: 135,
         width: 130,
         duration: [3, 3, 3],
         damageType: 'physical',
-        baseValues: [70, 108, 150],
-        adRatio: 0.65,
+        baseValues: [65, 98, 138],
+        adRatio: 0.58,
         upgradeNote: '1/4/9 级强化：提升踏浪斩与二段回潮斩伤害，缩短冷却。',
       },
       W: {
@@ -251,9 +251,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'tidebreaker_w',
         name: '饮潮架势',
         targetType: 'self',
-        summary: '1.5 秒蓄势减伤 30%，记录期间承受伤害的 30% 于结束时反震周围并等额回血。',
+        summary: '1.5 秒蓄势减伤 30%，记录期间承受伤害的 24% 于结束时反震周围并等额回血。',
         detail:
-          '摆出 1.5 秒饮潮架势获得 30% 伤害减免，同时记录期间承受伤害的 30%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
+          '摆出 1.5 秒饮潮架势获得 30% 伤害减免，同时记录期间承受伤害的 24%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
         whenToCast:
           '预判首领重击、自爆体爆炸或被精英集火前的 1.5 秒内开启，吃满蓄势反震回血。',
         whenNotToCast:
@@ -261,12 +261,12 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [45, 50, 55],
-        cooldown: [13, 11.5, 10],
+        cooldown: [14, 12.5, 11],
         range: 190,
         radius: 190,
         duration: [1.5, 1.5, 1.5],
         damageType: 'physical',
-        baseValues: [70, 110, 155],
+        baseValues: [65, 100, 140],
         adRatio: 0.45,
         upgradeNote: '1/4/9 级强化：提高基础反震伤害并缩短架势冷却。',
       },
@@ -285,7 +285,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 2,
         maxRank: 2,
         manaCost: [55, 65],
-        cooldown: [13, 11],
+        cooldown: [14, 12],
         range: 380,
         width: 70,
         duration: [3, 3],
@@ -301,7 +301,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'direction',
         summary: '长直线宽幅潮刃横扫整条兵线，按已损血增伤并破盾（对首领/巨兽削盾 35% 上限 320/480，多目标衰减至 55%）；12 级斩杀返冷却。',
         detail:
-          '挥出长 620 码、宽 165 码的潮刃巨斩横扫整条兵线，造成高额物理伤害并依据自身已损生命值比例最多额外增伤 35%（与「孤舟逆潮」加法叠加）；对常规及玄冥盾卫目标击碎护盾与减伤，对首领与夜幕巨兽按当前护盾 35% 削盾（上限 320/480）且不清除机制减伤；命中多个目标时沿波次方向依次衰减 12%（最低保留 55% 伤害）。12 级（2 阶）每斩杀 1 名敌人返还 6% 大招冷却（上限 30%）。',
+          '挥出长 620 码、宽 165 码的潮刃巨斩横扫整条兵线，造成高额物理伤害并依据自身已损生命值比例最多额外增伤 30%（与「孤舟逆潮」加法叠加）；对常规及玄冥盾卫目标击碎护盾与减伤，对首领与夜幕巨兽按当前护盾 35% 削盾（上限 320/480）且不清除机制减伤；命中多个目标时沿波次方向依次衰减 12%（最低保留 55% 伤害）。12 级（2 阶）每斩杀 1 名敌人返还 6% 大招冷却（上限 30%）。',
         whenToCast:
           '玄冥盾卫带队排成纵列强推，且自身压到半血以下吃满逆潮增伤与破盾收益时。',
         whenNotToCast:
@@ -313,8 +313,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         range: 620,
         width: 165,
         damageType: 'physical',
-        baseValues: [240, 390],
-        adRatio: 1.15,
+        baseValues: [220, 360],
+        adRatio: 1.05,
         upgradeNote: '6/12 级强化：大幅提升贯路伤害；12 级每斩杀敌人返还大招冷却（上限 30%）。',
       },
     },

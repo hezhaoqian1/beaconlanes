@@ -19,8 +19,8 @@ import { sanitizeHeroLevel, syncHeroUnitStats } from './leveling';
 
 // ── 断潮客（逆浪孤锋）核心机制常量（严格对齐 src/data/heroes.ts） ──────────
 export const TIDEBREAKER_MAX_MISSING_HP_RATIO = 0.7;
-export const TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO = 0.6; // 满层 +42% 全伤害
-export const TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO = 0.35; // 满层 +24.5% 攻速
+export const TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO = 0.5; // 满层 +35% 全伤害
+export const TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO = 0.28; // 满层 +19.6% 攻速
 
 export const TIDEBREAKER_Q_MIN_DASH_DISTANCE = 80;
 export const TIDEBREAKER_Q_DASH_DISTANCE = 250;
@@ -53,7 +53,7 @@ export function resolveTidebreakerQDashDistance(
 }
 
 export const TIDEBREAKER_W_DR = 0.3;
-export const TIDEBREAKER_W_RECORD_RATIO = 0.3;
+export const TIDEBREAKER_W_RECORD_RATIO = 0.24;
 export const TIDEBREAKER_W_MAX_STORED_HP_RATIO = 0.6;
 export const TIDEBREAKER_W_BURST_RADIUS = 190;
 
@@ -63,13 +63,13 @@ export const TIDEBREAKER_E_SLOW_BY_RANK: readonly number[] = Object.freeze([0.3,
 export const TIDEBREAKER_E_SLOW_TICKS = 2 * SIM_TICK_RATE; // 120 ticks
 export const TIDEBREAKER_E_MARK_TICKS = 3 * SIM_TICK_RATE; // 180 ticks
 export const TIDEBREAKER_E_PULL_MAX_DISTANCE = 200;
-export const TIDEBREAKER_E_MARK_HEAL_BASE = 16;
-export const TIDEBREAKER_E_MARK_HEAL_HP_RATIO = 0.02;
+export const TIDEBREAKER_E_MARK_HEAL_BASE = 12;
+export const TIDEBREAKER_E_MARK_HEAL_HP_RATIO = 0.015;
 export const TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS = Math.round(0.6 * SIM_TICK_RATE); // 0.6s = 36 ticks
 
 export const TIDEBREAKER_R_RANGE = 620;
 export const TIDEBREAKER_R_HALF_WIDTH = 82.5; // width 165 / 2
-export const TIDEBREAKER_R_MAX_MISSING_BONUS = 0.35; // 与被动相加叠加（满损血总计 1 + 0.42 + 0.35 = 1.77x，防双乘区爆炸）
+export const TIDEBREAKER_R_MAX_MISSING_BONUS = 0.3; // 与被动相加叠加（满损血总计 1 + 0.35 + 0.30 = 1.65x，防双乘区爆炸）
 export const TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT = 0.12; // 每多命中 1 个目标衰减 12%
 export const TIDEBREAKER_R_MULTI_TARGET_MIN_MULT = 0.55; // 多目标伤害衰减下限 55%
 export const TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO = 0.35; // 对首领/夜幕巨兽按当前护盾 35% 削盾（不直接清空机制减伤）
@@ -462,7 +462,7 @@ export function computeTidebreakerRPreview(
 
   const beastBuffMult = hasActiveStatus(hero, 'beast_buff') ? BEAST_BUFF_DAMAGE_MULT : 1;
   const baseUltDamage =
-    ((skill.baseValues[rankIdx] ?? 240) + hero.attackDamage * (skill.adRatio ?? 1.15)) *
+    ((skill.baseValues[rankIdx] ?? 220) + hero.attackDamage * (skill.adRatio ?? 1.05)) *
     totalDamageMultiplier *
     beastBuffMult;
 
@@ -667,7 +667,7 @@ function fireStanceCounterBurst(
 
   const { damageMult } = getTidebreakerPassiveBonuses(hero);
   const rawBurst =
-    ((wSkill.baseValues[rankIdx] ?? 70) + hero.attackDamage * (wSkill.adRatio ?? 0.45) + stored) *
+    ((wSkill.baseValues[rankIdx] ?? 65) + hero.attackDamage * (wSkill.adRatio ?? 0.45) + stored) *
     damageMult;
 
   const enemies = queryHostilesInRadius(ctx, hero.pos, TIDEBREAKER_W_BURST_RADIUS, hero, {
@@ -946,7 +946,7 @@ export function castTidebreakerSkill(
         });
 
         const baseSlash =
-          ((skill.baseValues[q2RankIdx] ?? 70) + liveHero.attackDamage * (skill.adRatio ?? 0.65)) *
+          ((skill.baseValues[q2RankIdx] ?? 65) + liveHero.attackDamage * (skill.adRatio ?? 0.58)) *
           damageMult;
         const targets = queryHostilesInRadius(ctx, liveHero.pos, TIDEBREAKER_Q2_RADIUS, liveHero, {
           isSelfCenteredAoe: true,
@@ -1028,7 +1028,7 @@ export function castTidebreakerSkill(
         40;
       const candidates = queryHostilesInRadius(ctx, midPos, searchRadius, liveHero);
       const slashDmg =
-        ((skill.baseValues[rankIdx] ?? 70) + liveHero.attackDamage * (skill.adRatio ?? 0.65)) *
+        ((skill.baseValues[rankIdx] ?? 65) + liveHero.attackDamage * (skill.adRatio ?? 0.58)) *
         damageMult;
 
       let hitCount = 0;
@@ -1274,7 +1274,7 @@ export function castTidebreakerSkill(
         (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
       // 被动低血增伤与大招额外低血增伤采用相加而非双乘区叠乘，防止残血破盾一击超模
       const baseUltDamage =
-        ((skill.baseValues[rankIdx] ?? 240) + liveHero.attackDamage * (skill.adRatio ?? 1.15)) *
+        ((skill.baseValues[rankIdx] ?? 220) + liveHero.attackDamage * (skill.adRatio ?? 1.05)) *
         (damageMult + ultExtraMissingBonus);
 
       const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];
