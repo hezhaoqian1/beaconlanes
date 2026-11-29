@@ -899,14 +899,16 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       nightswallow: { inCombat: 208 + 65, ooc: 208 + 65 + 45 },
       starspark: { inCombat: 182 + 60, ooc: 182 + 60 + 35 },
       windplume: { inCombat: 188 + 65 + 15, ooc: 188 + 65 + 15 + 45 },
-      lanternkeeper: { inCombat: 186 + 60, ooc: 186 + 60 + 35 },
+      lanternkeeper: { inCombat: 186 + 55, ooc: 186 + 55 },
     };
 
     for (const hero of HERO_LIST) {
-      const mobilityItems = hero.recommendedItems.filter(
-        (id) => getItemDefinition(id)?.category === 'mobility',
-      );
-      expect(mobilityItems).toHaveLength(1);
+      // Every hero's recommended build must carry exactly ONE boot-lineage moveSpeed item (zero wasted MS / shop warning conflict)
+      const bootLineageItems = hero.recommendedItems.filter((id) => {
+        const def = getItemDefinition(id);
+        return def !== undefined && isBootMoveSpeedItem(def);
+      });
+      expect(bootLineageItems).toHaveLength(1);
 
       const expectedMs = expectedRecommendedMoveSpeeds[hero.id]!;
       const inCombat = computeHeroStats(hero, 15, hero.recommendedItems, {
@@ -917,7 +919,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       });
       expect(inCombat.moveSpeed).toBe(expectedMs.inCombat);
       expect(ooc.moveSpeed).toBe(expectedMs.ooc);
-      // Verify manaRegen doubling for starstep_boots recommended heroes (starspark & lanternkeeper)
+      // Verify manaRegen doubling for starstep_boots recommended heroes (starspark)
       if (hero.recommendedItems.includes('starstep_boots')) {
         expect(ooc.manaRegen).toBeCloseTo(inCombat.manaRegen * 2, 8);
       } else {

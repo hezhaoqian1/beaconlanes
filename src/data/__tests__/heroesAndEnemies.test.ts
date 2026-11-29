@@ -214,9 +214,9 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         passiveName: '守望余辉',
         skillNames: { Q: '明灯甘露', W: '烽垣星盾', E: '引路风灯', R: '不灭长明' },
         recommendedItems: [
-          'starstep_boots',
-          'beacon_censer',
           'beacon_horn',
+          'beacon_censer',
+          'chronicle_codex',
           'astral_scepter',
         ],
       },
