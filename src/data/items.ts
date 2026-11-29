@@ -380,7 +380,7 @@ const FINISHED_ITEM_DEFINITIONS: readonly ItemDefinition[] = [
     stats: {
       maxHp: 360,
       attackDamage: 20,
-      omnivamp: 0.14,
+      omnivamp: 0.08,
     },
     passiveId: 'cinder_aura',
     passiveName: '燃血',

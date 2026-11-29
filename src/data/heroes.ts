@@ -236,14 +236,14 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [40, 45, 50],
-        cooldown: [8, 7, 6],
+        cooldown: [8.5, 7.5, 6.5],
         range: 250,
         radius: 135,
         width: 130,
         duration: [3, 3, 3],
         damageType: 'physical',
-        baseValues: [80, 125, 175],
-        adRatio: 0.75,
+        baseValues: [70, 108, 150],
+        adRatio: 0.65,
         upgradeNote: '1/4/9 级强化：提升踏浪斩与二段回潮斩伤害，缩短冷却。',
       },
       W: {
@@ -251,9 +251,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'tidebreaker_w',
         name: '饮潮架势',
         targetType: 'self',
-        summary: '1.5 秒蓄势减伤 35%，记录期间承受伤害的 40% 于结束时反震周围并等额回血。',
+        summary: '1.5 秒蓄势减伤 30%，记录期间承受伤害的 30% 于结束时反震周围并等额回血。',
         detail:
-          '摆出 1.5 秒饮潮架势获得 35% 伤害减免，同时记录期间承受伤害的 40%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
+          '摆出 1.5 秒饮潮架势获得 30% 伤害减免，同时记录期间承受伤害的 30%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
         whenToCast:
           '预判首领重击、自爆体爆炸或被精英集火前的 1.5 秒内开启，吃满蓄势反震回血。',
         whenNotToCast:
@@ -261,7 +261,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [45, 50, 55],
-        cooldown: [12, 10.5, 9],
+        cooldown: [13, 11.5, 10],
         range: 190,
         radius: 190,
         duration: [1.5, 1.5, 1.5],
@@ -277,7 +277,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'direction',
         summary: '直线掷刃穿透减速；命中精英/首领/攻城车/夜幕巨兽将其拉近并标记「裂浪」3 秒（普攻回血并缩减 Q 冷却）。',
         detail:
-          '沿直线掷出锁刃穿透 380 码路径造成物理伤害并减速 30%/40%。若命中精英、首领、攻城车或夜幕巨兽，将其拉近至身前并附加 3 秒「裂浪」印记：普攻被标记目标时回复生命并缩短 Q 技能 1 秒冷却。',
+          '沿直线掷出锁刃穿透 380 码路径造成物理伤害并减速 30%/40%。若命中精英、首领、攻城车或夜幕巨兽，将其拉近至身前并附加 3 秒「裂浪」印记：普攻被标记目标时回复生命并缩短 Q 技能 0.6 秒冷却。',
         whenToCast:
           '精英、攻城车或漏网快兵准备绕过自己冲塔，需要拉近并借「裂浪」普攻回血刷 Q 时。',
         whenNotToCast:

@@ -26,6 +26,7 @@ import {
   LANTERNKEEPER_W_TOWER_AS_BUFF,
   LANTERNKEEPER_W_TOWER_SHIELD_MULT,
 } from '../../heroes/lanternkeeper';
+import { TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS } from '../../heroes/tidebreaker';
 import {
   ALL_IMPLEMENTED_ITEM_PASSIVE_IDS,
   AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
@@ -1557,8 +1558,8 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
       sourceKind: 'basic_attack',
     });
     expect(markedSiege.alive).toBe(false);
-    // Tidebreaker MUST still receive「裂浪」mark heal (> 600) AND 1s (60-tick) Q CD reduction (300 -> 240)!
+    // Tidebreaker MUST still receive「裂浪」mark heal (> 600) AND 0.6s (36-tick) Q CD reduction (300 -> 264)!
     expect(tb.hp).toBeGreaterThan(600);
-    expect(tb.skillCooldownTicks!.Q).toBe(240);
+    expect(tb.skillCooldownTicks!.Q).toBe(300 - TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS);
   });
 });

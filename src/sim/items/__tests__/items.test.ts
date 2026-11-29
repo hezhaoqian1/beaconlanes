@@ -643,7 +643,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       'crimson_cleaver', // 0.16
       'crimson_cleaver', // 0.16
       'crimson_cleaver', // 0.16
-      'ember_heart', // 0.14 -> raw 0.62
+      'ember_heart', // 0.08 -> raw 0.56
     ]);
     expect(vampStacked.omnivamp).toBe(MAX_OMNIVAMP);
 

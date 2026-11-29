@@ -257,7 +257,7 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     const { damageMult } = getTidebreakerPassiveBonuses(heroPreQ1);
     const qSkill = getHeroDefinition('tidebreaker').skills.Q;
     const rawQ1 =
-      ((qSkill.baseValues[1] ?? 125) + (qSkill.adRatio ?? 0.75) * heroPreQ1.attackDamage) *
+      ((qSkill.baseValues[1] ?? 108) + (qSkill.adRatio ?? 0.65) * heroPreQ1.attackDamage) *
       damageMult;
     const expectedFrontMitigated = rawQ1 * 0.55;
 

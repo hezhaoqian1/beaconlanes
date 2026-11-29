@@ -23,12 +23,15 @@ import { createRng } from '../../core/rng';
 import { createHeroSystem } from '../hooks';
 import { syncHeroUnitStats } from '../leveling';
 import {
+  TIDEBREAKER_E_MARK_HEAL_BASE,
+  TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
   TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
   TIDEBREAKER_Q_DASH_DISTANCE,
   TIDEBREAKER_Q_MIN_DASH_DISTANCE,
   TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
   TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
   TIDEBREAKER_W_DR,
+  TIDEBREAKER_W_RECORD_RATIO,
   computeTidebreakerRPreview,
   computeTidebreakerRTargetMultiplier,
   getTidebreakerPassiveBonuses,
@@ -307,7 +310,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
     expect(sysWhiff.hooks.onHeroSkillCast?.(harnessWhiff.ctx, heroWhiff, 'Q', { x: 600, y: 800 })).toBe(true);
     expect(heroWhiff.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_DASH_DISTANCE, 4);
-    expect(heroWhiff.skillCooldownTicks?.Q).toBe(8 * SIM_TICK_RATE);
+    expect(heroWhiff.skillCooldownTicks?.Q).toBe(Math.round(8.5 * SIM_TICK_RATE));
     expect(sysWhiff.getTidebreakerSnapshot(heroWhiff.id, heroWhiff).q2Ready).toBe(false);
 
     // 2) Q1 命中敌军：解锁 3s 零蓝耗二段「回潮斩」，对 <35% 血目标造成 +30% 斩杀伤，定身期间仍可原地释放
@@ -341,7 +344,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const q2CastPos = { x: heroHit.pos.x, y: heroHit.pos.y };
     const reqBeforeQ2 = harnessHit.damageRequests.length;
     expect(sysHit.hooks.onHeroSkillCast?.(harnessHit.ctx, heroHit, 'Q')).toBe(true);
-    expect(heroHit.skillCooldownTicks?.Q).toBe(8 * SIM_TICK_RATE);
+    expect(heroHit.skillCooldownTicks?.Q).toBe(Math.round(8.5 * SIM_TICK_RATE));
     expect(sysHit.getTidebreakerSnapshot(heroHit.id, heroHit).q2Ready).toBe(false);
 
     const q2Reqs = harnessHit.damageRequests.slice(reqBeforeQ2);
@@ -362,7 +365,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(heroExpire.skillCooldownTicks?.Q).toBe(0);
     harnessExpire.advanceTick(sysExpire, 3 * SIM_TICK_RATE);
     expect(sysExpire.getTidebreakerSnapshot(heroExpire.id, heroExpire).q2Ready).toBe(false);
-    expect(heroExpire.skillCooldownTicks?.Q).toBe(8 * SIM_TICK_RATE);
+    expect(heroExpire.skillCooldownTicks?.Q).toBe(Math.round(8.5 * SIM_TICK_RATE));
   });
 
   it('Q1 scales dash distance smoothly by cursor distance [80, 250] so close-range Q2 and melee connect without losing manual 250px full dash', () => {
@@ -410,7 +413,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(passHero.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_DASH_DISTANCE, 4);
   });
 
-  it('W stance grants single 35% DR, records 40% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
+  it('W stance grants single 30% DR, records 30% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
     const hero = makeTidebreaker(1, { x: 600, y: 1100 }, 1);
     const nearEnemy = makeEnemy(2, { x: 600, y: 980 }, { hp: 2000, maxHp: 2000 });
     const farEnemy = makeEnemy(3, { x: 600, y: 860 }, { hp: 2000, maxHp: 2000 });
@@ -423,11 +426,12 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(drStatuses).toHaveLength(1);
     expect(drStatuses[0]?.magnitude).toBeCloseTo(TIDEBREAKER_W_DR, 5);
 
-    // 蓄势期间受到 300 伤害 -> 记录 40% = 120
+    // 蓄势期间受到 300 伤害 -> 记录 30% = 90
+    const expectedStored = Math.round(300 * TIDEBREAKER_W_RECORD_RATIO);
     sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearEnemy, 300, 'physical');
-    expect(sys.getTidebreakerSnapshot(hero.id, hero).stanceStoredDamage).toBe(120);
+    expect(sys.getTidebreakerSnapshot(hero.id, hero).stanceStoredDamage).toBe(expectedStored);
 
-    // 推进 1.5s（90 ticks）到期引爆反震与等额 120 回血
+    // 推进 1.5s（90 ticks）到期引爆反震与等额 90 回血
     const hpBeforeExpiry = hero.hp;
     const preBurstDmgMult = getTidebreakerPassiveBonuses(hero).damageMult;
     const dmgBefore = harness.damageRequests.length;
@@ -436,9 +440,9 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const burstReqs = harness.damageRequests.slice(dmgBefore);
     expect(burstReqs.some((r) => r.targetId === nearEnemy.id)).toBe(true);
     expect(burstReqs.some((r) => r.targetId === farEnemy.id)).toBe(false);
-    const expectedBurst = (70 + 0.45 * hero.attackDamage + 120) * preBurstDmgMult;
+    const expectedBurst = (70 + 0.45 * hero.attackDamage + expectedStored) * preBurstDmgMult;
     expect(burstReqs[0]?.amount).toBeCloseTo(expectedBurst, 3);
-    expect(hero.hp - hpBeforeExpiry).toBeCloseTo(120, 4);
+    expect(hero.hp - hpBeforeExpiry).toBeCloseTo(expectedStored, 4);
 
     // 校验 60% 最大生命值存储上限，避免极端爆发蓄出失控伤害
     const capHero = makeTidebreaker(30, { x: 600, y: 1100 }, 1);
@@ -465,7 +469,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(h2.heals).toHaveLength(0);
   });
 
-  it('E pierces & slows all enemies, pulls & marks elite/boss/siege, and basic attacks on marked targets heal & reduce Q CD by 1s', () => {
+  it('E pierces & slows all enemies, pulls & marks elite/boss/siege, and basic attacks on marked targets heal & reduce Q CD by 0.6s', () => {
     const hero = makeTidebreaker(1, { x: 600, y: 1200 }, 9); // Lv9 -> E rank 2 (40% slow)
     const regularMinion = makeEnemy(2, { x: 600, y: 1050 }, { minionArchetype: 'melee', hp: 1200, maxHp: 1200 });
     const elite = makeEnemy(3, { x: 600, y: 900 }, { minionArchetype: 'elite', hp: 2000, maxHp: 2000 });
@@ -491,12 +495,14 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(elite.pos.y).toBeGreaterThan(eliteYBefore + 100);
     expect(elite.statuses.some((s) => s.kind === 'mark' && s.sourceId === hero.id)).toBe(true);
 
-    // 普攻带「裂浪」印记的精英：回血且缩减 Q 冷却 60 ticks (1.0s)
+    // 普攻带「裂浪」印记的精英：回血且缩减 Q 冷却 36 ticks (0.6s)
     hero.hp = hero.maxHp - 300;
     hero.skillCooldownTicks!.Q = 240;
     const hpBefore = hero.hp;
+    const expectedMarkHeal =
+      TIDEBREAKER_E_MARK_HEAL_BASE + hero.maxHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO;
     sys.hooks.onHeroDamageDealt?.(harness.ctx, hero, elite, hero.attackDamage, 'physical');
-    expect(hero.hp).toBeGreaterThan(hpBefore + 50);
+    expect(hero.hp - hpBefore).toBeCloseTo(expectedMarkHeal, 4);
     expect(hero.skillCooldownTicks!.Q).toBe(240 - TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS);
   });
 
