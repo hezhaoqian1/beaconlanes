@@ -418,6 +418,13 @@ export function createMinion(
   };
 }
 
+/** Canonical name for Phase-3 Spire-Hexer tactical enemy (zero contracts churn). */
+export const SPIRE_HEXER_NAME = '夜潮蚀塔使';
+
+export function isSpireHexer(unit: UnitState): boolean {
+  return unit.kind === 'minion' && unit.team === 'enemy' && unit.name === SPIRE_HEXER_NAME;
+}
+
 /** Spawns fast smaller melee splitlings when a `splitter` elite dies. */
 export function createSplitlingMinion(
   id: EntityId,
@@ -459,6 +466,57 @@ export function createSplitlingMinion(
     waypointIndex,
     bountyGold: 7,
     bountyXp: 4,
+  };
+}
+
+/**
+ * Spawns a Phase-3 tactical Rift Spire-Hexer (`夜潮蚀塔使`).
+ * Backline caster that channels a 1.5s danger-red siphon beam onto nearby towers
+ * to inflict Tower Hex (-35% AS, +25% incoming enemy damage for 4s) unless interrupted.
+ */
+export function createSpireHexerMinion(
+  id: EntityId,
+  lane: LaneId,
+  pos: Vec2,
+  waveScale: number,
+  mode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane',
+): UnitState {
+  const scale = Number.isFinite(waveScale) && waveScale > 0 ? waveScale : 1;
+  const isThreeLane = mode === 'standard_three_lane';
+  const waypoints = getLaneWaypointsForTeam(lane, 'enemy');
+  const initialWaypointIndex = findInitialWaypointIndex(pos, waypoints);
+  const maxHp = Math.round(235 * scale);
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane,
+    pos: { x: pos.x, y: pos.y },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 15,
+    hp: maxHp,
+    maxHp,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 20 * scale,
+    abilityPower: 0,
+    armor: 10,
+    magicResist: 22,
+    attackSpeed: 0.85,
+    attackRange: 230,
+    moveSpeed: 98 * DATA_ENEMY_SPEED_SCALE,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x9b4dff,
+    name: SPIRE_HEXER_NAME,
+    minionArchetype: 'healer',
+    waypointIndex: initialWaypointIndex,
+    bountyGold: isThreeLane ? 31 : 36,
+    bountyXp: isThreeLane ? 13 : 40,
   };
 }
 

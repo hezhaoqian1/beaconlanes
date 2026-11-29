@@ -14,6 +14,7 @@ import {
   type ZoneEffectState,
 } from '../sim/contracts.ts';
 import { WOODLAND_CROSSINGS, WOODLAND_LAIRS } from '../sim/lanes/map.ts';
+import { isSpireHexer } from '../sim/lanes/units.ts';
 
 export interface AimPreviewState {
   origin: Vec2;
@@ -1266,7 +1267,8 @@ export class BattlefieldRenderer {
 
     for (let i = 0; i < zones.length; i++) {
       const zone = zones[i];
-      const pad = zone.radius + 16;
+      const isHexChannelZone = zone.label === '蚀塔咏唱';
+      const pad = isHexChannelZone ? Math.max(zone.radius + 16, 420) : zone.radius + 16;
       if (
         zone.pos.x < minX - pad ||
         zone.pos.x > maxX + pad ||
@@ -1275,9 +1277,12 @@ export class BattlefieldRenderer {
       ) {
         continue;
       }
-      // Trigger one-shot cleavage burst rings & callout text when a Splitter Elite cleaves or is interrupted
+      // Trigger one-shot burst rings & callout text for Phase-2 Splitter & Phase-3 Spire-Hexer events
       if (
-        (zone.label === '夜隙裂解' || zone.label === '裂解打断') &&
+        (zone.label === '夜隙裂解' ||
+          zone.label === '裂解打断' ||
+          zone.label === '蚀塔打断' ||
+          zone.label === '塔基蚀弱') &&
         !this.seenSplitZoneIds.has(zone.id)
       ) {
         this.seenSplitZoneIds.add(zone.id);
@@ -1307,8 +1312,36 @@ export class BattlefieldRenderer {
             duration: 0.36,
           });
           this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解 ×2!', '#f4a8ff', 1.12, 1.05, true);
-        } else {
+        } else if (zone.label === '裂解打断') {
           this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解打断!', '#c7d2ff', 1.05, 0.95, true);
+        } else if (zone.label === '蚀塔打断') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 12,
+            endRadius: 62,
+            color: 0x70e4ff,
+            duration: 0.34,
+          });
+          this.spawnFloatingText(zone.pos.x, zone.pos.y - 36, '蚀塔打断!', '#8ef2ff', 1.08, 0.95, true);
+        } else {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: zone.radius + 26,
+            color: 0xb970ff,
+            duration: 0.42,
+          });
+          this.spawnFloatingText(zone.pos.x, zone.pos.y - 54, '塔基蚀弱!', '#dfb0ff', 1.1, 1.05, true);
         }
       }
 
@@ -1340,6 +1373,41 @@ export class BattlefieldRenderer {
         // Inner warning tick ring for dangerous enemy zones
         g.lineStyle(1.5, COLOR_DANGER_RED, 0.72);
         drawDashedCircle(g, zone.pos.x, zone.pos.y, Math.max(8, zone.radius - 8), 16, t * 1.4);
+
+        // Phase-3 Spire-Hexer danger-red siphon tether beam connecting caster -> targeted tower
+        if (isHexChannelZone) {
+          const casterPos = this.unitPositions.get(zone.sourceId);
+          if (casterPos) {
+            const fg = this.fxGraphics;
+            const beamPulse = Math.sin(t * 14 + zone.id) * 0.5 + 0.5;
+            const tx = zone.pos.x;
+            const ty = zone.pos.y - 9;
+            // Pulsing danger-red focus ring around channeling Hexer so player spots who to interrupt
+            fg.lineStyle(2.6, COLOR_DANGER_RED, 0.75 + beamPulse * 0.25);
+            drawDashedCircle(fg, casterPos.x, casterPos.y, 28, 12, -t * 2.2);
+            // Outer glow beam + luminous inner danger-red tether
+            fg.lineStyle(6.5, COLOR_DANGER_RED, 0.34 + beamPulse * 0.22);
+            fg.lineBetween(casterPos.x, casterPos.y, tx, ty);
+            fg.lineStyle(2.4, 0xffc2ce, 0.94);
+            fg.lineBetween(casterPos.x, casterPos.y, tx, ty);
+            // 3 animated energy beads flowing from Hexer toward the targeted tower
+            for (let b = 0; b < 3; b++) {
+              const frac = (t * 1.35 + b / 3) % 1;
+              const bx = casterPos.x + (tx - casterPos.x) * frac;
+              const by = casterPos.y + (ty - casterPos.y) * frac;
+              fg.fillStyle(COLOR_DANGER_RED, 0.95);
+              drawRegularPolygon(fg, bx, by, 5.2, 4, t * 4, true, false);
+              fg.fillStyle(0xffe0e6, 0.96);
+              drawRegularPolygon(fg, bx, by, 2.3, 4, t * 4, true, false);
+            }
+          }
+        }
+      } else if (zone.label === '塔基蚀弱') {
+        // Rotating dark-violet 6-point fracture sigil on hexed tower (-35% AS / +25% dmg taken)
+        g.lineStyle(2.2, 0xd49eff, 0.86);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius * 0.86, 6, t * 0.85, false, true);
+        g.lineStyle(1.6, 0x9b4dff, 0.78);
+        drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius + 7, 14, -t * 1.15);
       }
 
       if (isDelayedDetonation) {
@@ -1966,13 +2034,16 @@ export class BattlefieldRenderer {
     const isAlly = unit.team === 'ally';
     const archetype: MinionArchetype = unit.minionArchetype ?? 'melee';
     const isSplitling = archetype === 'melee' && !isAlly && unit.name === '夜潮分裂体';
+    const isHexer = isSpireHexer(unit);
     const r = isSplitling
       ? Math.max(unit.radius * 1.65, 17)
-      : archetype === 'melee'
-        ? Math.max(unit.radius * 1.72, 24)
-        : archetype === 'ranged'
-          ? Math.max(unit.radius * 1.68, 22)
-          : Math.max(unit.radius * 1.54, 24);
+      : isHexer
+        ? Math.max(unit.radius * 1.62, 24)
+        : archetype === 'melee'
+          ? Math.max(unit.radius * 1.72, 24)
+          : archetype === 'ranged'
+            ? Math.max(unit.radius * 1.68, 22)
+            : Math.max(unit.radius * 1.54, 24);
 
     // Ground shadow (low-poly 10-gon ellipse instead of 32-pt Phaser fillEllipse)
     const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.34;
@@ -2172,6 +2243,25 @@ export class BattlefieldRenderer {
       drawFourPointStar(g, x, y, r * (1.25 + pulse * 0.14), r * 0.58, this.elapsedTime * 2.2, true, true);
       g.fillStyle(0xffe19c, 0.96);
       drawRegularPolygon(g, x, y, r * 0.36, 8, 0, true, false);
+    } else if (isHexer) {
+      // Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`): obsidian crystal prism + 3 orbiting amethyst shards + glowing core
+      const orbitT = this.elapsedTime * 2.4 + unit.id * 0.7;
+      g.lineStyle(1.8, 0xb870ff, 0.78);
+      drawRegularPolygon(g, x, y, r * 1.24, 6, -this.elapsedTime * 0.9, false, true);
+      g.fillStyle(0x3b136e, 1);
+      g.lineStyle(2.3, 0xd48cff, 0.98);
+      drawRegularPolygon(g, x, y, r * 0.98, 4, unit.facing + Math.PI / 4, true, true);
+      g.fillStyle(0xf2d4ff, 0.96);
+      drawRegularPolygon(g, x, y, r * 0.34, 4, orbitT, true, false);
+      // 3 orbiting dark-violet hex shards
+      for (let s = 0; s < 3; s++) {
+        const a = orbitT + (TAU * s) / 3;
+        const sx = x + Math.cos(a) * (r * 1.32);
+        const sy = y + Math.sin(a) * (r * 1.32);
+        g.fillStyle(0x9b4dff, 0.95);
+        g.lineStyle(1.4, 0xf2d4ff, 0.92);
+        drawRegularPolygon(g, sx, sy, 4.4, 4, a, true, true);
+      }
     } else if (archetype === 'healer') {
       // Robed priest with bright mint-green healing cross
       g.fillStyle(isAlly ? 0x28997d : 0x5c238f, 1);
@@ -2229,9 +2319,9 @@ export class BattlefieldRenderer {
     }
 
     const isDamaged = unit.hp < unit.maxHp - 0.5 || unit.shield > 0;
-    const isPriority = archetype === 'elite' || archetype === 'siege';
+    const isPriority = archetype === 'elite' || archetype === 'siege' || isHexer;
     if (showBarAlways || isDamaged || isPriority) {
-      const barColor = isAlly ? 0x3ed9b8 : 0xb85cff;
+      const barColor = isAlly ? 0x3ed9b8 : isHexer ? 0xd48cff : 0xb85cff;
       const barWidth = isPriority ? 40 : 30;
       this.drawOverheadBar(x, y - r - 9, barWidth, 4.5, unit.hp, unit.maxHp, unit.shield, barColor);
     }

@@ -4,6 +4,8 @@ export interface MinionSpawnEntry {
   readonly archetype: MinionArchetype;
   readonly count: number;
   readonly eliteAffix?: EliteAffix;
+  /** Optional Phase-3 tactical enemy variant without altering shared MinionArchetype contract. */
+  readonly variant?: 'spire_hexer';
 }
 
 export interface WavePlan {
@@ -128,6 +130,15 @@ export function createStandardWavePlan(
           count: 1,
           eliteAffix: rng.pick(ALL_AFFIXES),
         });
+      }
+    }
+
+    // Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`): guaranteed Wave 7 debut on primary lane final squad,
+    // escalating to secondary lane final squad from Wave 12+ (W1-W6 strictly untouched).
+    if (clampedWave >= 7 && isFinal) {
+      primaryEntries.push({ archetype: 'healer', count: 1, variant: 'spire_hexer' });
+      if (clampedWave >= 12) {
+        secondaryEntries.push({ archetype: 'healer', count: 1, variant: 'spire_hexer' });
       }
     }
 

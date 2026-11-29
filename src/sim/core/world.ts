@@ -51,9 +51,11 @@ import {
   createBoss,
   createHeroFromDefinition,
   createMinion,
+  createSpireHexerMinion,
   createSplitlingMinion,
   createTempVanguardHero,
   createTower,
+  isSpireHexer,
 } from '../lanes/units.ts';
 import { createStandardWavePlan, type WavePlan } from '../lanes/waves.ts';
 import {
@@ -138,6 +140,15 @@ const BOMBER_BASE_EXPLODE_DAMAGE = 165;
 const HEALER_INTERVAL_TICKS = Math.round(4.2 * SIM_TICK_RATE); // 252 ticks
 const HEALER_RADIUS = 185;
 const HEALER_BASE_AMOUNT = 68;
+export const SPIRE_HEX_CAST_RANGE = 320;
+export const SPIRE_HEX_TETHER_BREAK_RANGE = 400;
+export const SPIRE_HEX_CHANNEL_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 90 ticks
+export const SPIRE_HEX_DEBUFF_TICKS = 4 * SIM_TICK_RATE; // 240 ticks
+export const SPIRE_HEX_COOLDOWN_TICKS = 9 * SIM_TICK_RATE; // 540 ticks
+export const SPIRE_HEX_INTERRUPT_COOLDOWN_TICKS = 6 * SIM_TICK_RATE; // 360 ticks
+export const SPIRE_HEX_INITIAL_DELAY_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 90 ticks
+export const SPIRE_HEX_AS_SLOW_MULT = 0.65;
+export const SPIRE_HEX_DAMAGE_AMP = 1.25;
 const SEPARATION_SPACING_MULT = 1.4;
 const SEPARATION_COMBAT_SPACING_MULT = 1.18;
 const SEPARATION_MAX_PUSH = 0.85;
@@ -333,6 +344,12 @@ export class SimWorld {
   private readonly heroBasicTargets = new Map<EntityId, EntityId>();
   private readonly heroDamageCredit = new Map<EntityId, Map<EntityId, Tick>>();
   private readonly healerCooldownTicks = new Map<EntityId, number>();
+  private readonly hexerCooldownTicks = new Map<EntityId, number>();
+  private readonly hexerChannels = new Map<
+    EntityId,
+    { targetTowerId: EntityId; remainingTicks: number; zoneId: EntityId }
+  >();
+  private readonly towerHexUntilTick = new Map<EntityId, Tick>();
   private readonly detonatedBomberIds = new Set<EntityId>();
   private readonly companionHookControlledTick = new Map<EntityId, Tick>();
   private readonly bossStates = new Map<EntityId, BossRuntimeState>();
@@ -1140,6 +1157,15 @@ export class SimWorld {
       }
     }
 
+    // Phase-3 Spire-Hexer Tower Hex vulnerability (+25% incoming enemy damage for 4s)
+    if (
+      target.kind === 'tower' &&
+      source?.team === 'enemy' &&
+      this.tick < (this.towerHexUntilTick.get(target.id) ?? 0)
+    ) {
+      incomingAmount *= SPIRE_HEX_DAMAGE_AMP;
+    }
+
     // Provoke dormant Woodland Night Beast when damaged by an ally (never re-aggro while returning or outside leash)
     if (target.kind === 'beast' && source?.team === 'ally') {
       const beastState = this.beastStates.get(target.id);
@@ -1259,6 +1285,24 @@ export class SimWorld {
           beastState.pendingTelegraphs.length = 0;
         }
         this.cancelUnitWindupZones(victim.id);
+      }
+
+      // Cancel active Spire-Hexer channel cleanly if slain mid-cast (rewarding assassination/snipe)
+      const activeHexChannel = this.hexerChannels.get(victim.id);
+      if (activeHexChannel) {
+        this.hexerChannels.delete(victim.id);
+        this.cancelZoneById(activeHexChannel.zoneId);
+        this.spawnZone({
+          team: 'enemy',
+          sourceId: victim.id,
+          pos: cloneVec2(victim.pos),
+          radius: 46,
+          remainingTicks: 22,
+          totalTicks: 22,
+          color: 0x70e4ff,
+          isDangerToPlayer: false,
+          label: '蚀塔打断',
+        });
       }
 
       // Bomber death detonation (suppressed by silence or if already detonated via melee attack)
@@ -1431,6 +1475,20 @@ export class SimWorld {
 
     if (victim.kind === 'tower') {
       victim.towerRebuildWavesLeft = 0;
+      this.towerHexUntilTick.delete(victim.id);
+      for (let z = 0; z < this.zones.length; z++) {
+        const zn = this.zones[z];
+        if (zn.sourceId === victim.id && zn.label === '塔基蚀弱') {
+          zn.remainingTicks = 0;
+        }
+      }
+      for (const [hexerId, ch] of this.hexerChannels.entries()) {
+        if (ch.targetTowerId === victim.id) {
+          this.cancelZoneById(ch.zoneId);
+          this.hexerChannels.delete(hexerId);
+          this.hexerCooldownTicks.set(hexerId, 30);
+        }
+      }
       this.emitEvent({
         type: 'tower_destroyed',
         tick: this.tick,
@@ -2191,18 +2249,23 @@ export class SimWorld {
               16,
               this.mode,
             );
-            const unit = createMinion(
-              this.allocateId(),
-              'enemy',
-              lane,
-              entry.archetype,
-              pos,
-              waveScale,
-              entry.eliteAffix,
-              this.mode,
-            );
+            const unit =
+              entry.variant === 'spire_hexer'
+                ? createSpireHexerMinion(this.allocateId(), lane, pos, waveScale, this.mode)
+                : createMinion(
+                    this.allocateId(),
+                    'enemy',
+                    lane,
+                    entry.archetype,
+                    pos,
+                    waveScale,
+                    entry.eliteAffix,
+                    this.mode,
+                  );
             this.addUnit(unit);
-            if (entry.archetype === 'healer') {
+            if (entry.variant === 'spire_hexer') {
+              this.hexerCooldownTicks.set(unit.id, SPIRE_HEX_INITIAL_DELAY_TICKS);
+            } else if (entry.archetype === 'healer') {
               this.healerCooldownTicks.set(unit.id, Math.round(HEALER_INTERVAL_TICKS * 0.5));
             }
           }
@@ -2759,8 +2822,13 @@ export class SimWorld {
         continue;
       }
 
-      // Healer priest periodic AoE heal pulse
-      if (minion.minionArchetype === 'healer') {
+      // Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`): channels a 1.5s danger-red siphon beam onto nearby towers
+      if (isSpireHexer(minion)) {
+        if (this.updateSpireHexer(minion)) {
+          continue;
+        }
+      } else if (minion.minionArchetype === 'healer') {
+        // Healer priest periodic AoE heal pulse
         const cd = (this.healerCooldownTicks.get(minion.id) ?? HEALER_INTERVAL_TICKS) - 1;
         if (cd <= 0 && !hasActiveStatus(minion, 'stun') && !hasActiveStatus(minion, 'silence')) {
           const healAmount = HEALER_BASE_AMOUNT * this.getWaveScale();
@@ -3354,9 +3422,12 @@ export class SimWorld {
         continue;
       }
 
-      const effAs = getEffectiveAttackSpeed(tower);
+      let effAs = getEffectiveAttackSpeed(tower);
       if (effAs <= 0) {
         continue;
+      }
+      if (this.tick < (this.towerHexUntilTick.get(tower.id) ?? 0)) {
+        effAs *= SPIRE_HEX_AS_SLOW_MULT;
       }
 
       const dx = target.pos.x - tower.pos.x;
@@ -3822,6 +3893,7 @@ export class SimWorld {
             u.shield = 0;
             u.statuses = [];
             u.attackCooldownTicks = 0;
+            this.towerHexUntilTick.delete(u.id);
             const remainingBeastTicks = this.teamBeastBuffUntilTick - this.tick;
             if (remainingBeastTicks > 0) {
               this.applyOrRefreshBeastBuff(u, remainingBeastTicks);
@@ -3860,6 +3932,160 @@ export class SimWorld {
       wave: this.wave,
     });
     this.hooks?.onWavePhaseChange?.(this.ctx, 'prep', this.wave);
+  }
+
+  private cancelZoneById(zoneId: EntityId): void {
+    for (let z = 0; z < this.zones.length; z++) {
+      if (this.zones[z].id === zoneId) {
+        this.zones[z].remainingTicks = 0;
+        return;
+      }
+    }
+  }
+
+  private applyOrRefreshTowerHexZone(tower: UnitState): void {
+    for (let z = 0; z < this.zones.length; z++) {
+      const zn = this.zones[z];
+      if (zn.sourceId === tower.id && zn.label === '塔基蚀弱' && zn.remainingTicks > 0) {
+        zn.remainingTicks = SPIRE_HEX_DEBUFF_TICKS;
+        zn.totalTicks = SPIRE_HEX_DEBUFF_TICKS;
+        return;
+      }
+    }
+    this.spawnZone({
+      team: 'enemy',
+      sourceId: tower.id,
+      pos: cloneVec2(tower.pos),
+      radius: tower.radius + 22,
+      remainingTicks: SPIRE_HEX_DEBUFF_TICKS,
+      totalTicks: SPIRE_HEX_DEBUFF_TICKS,
+      color: 0x9b4dff,
+      isDangerToPlayer: false,
+      label: '塔基蚀弱',
+    });
+  }
+
+  /**
+   * Drives a Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`).
+   * Returns `true` when the Hexer is actively channeling this tick (suppresses movement & basic attack).
+   */
+  private updateSpireHexer(hexer: UnitState): boolean {
+    const channel = this.hexerChannels.get(hexer.id);
+    if (channel) {
+      const tower = this.unitById.get(channel.targetTowerId);
+      if (!tower || !tower.alive) {
+        this.cancelZoneById(channel.zoneId);
+        this.hexerChannels.delete(hexer.id);
+        this.hexerCooldownTicks.set(hexer.id, 30);
+        return false;
+      }
+
+      const interruptedByCc =
+        hasActiveStatus(hexer, 'stun') ||
+        hasActiveStatus(hexer, 'silence') ||
+        hasActiveStatus(hexer, 'taunt');
+      const brokenTether = dist(hexer.pos, tower.pos) > SPIRE_HEX_TETHER_BREAK_RANGE;
+
+      if (interruptedByCc || brokenTether) {
+        this.cancelZoneById(channel.zoneId);
+        this.hexerChannels.delete(hexer.id);
+        this.hexerCooldownTicks.set(hexer.id, SPIRE_HEX_INTERRUPT_COOLDOWN_TICKS);
+        this.spawnZone({
+          team: 'enemy',
+          sourceId: hexer.id,
+          pos: cloneVec2(hexer.pos),
+          radius: 44,
+          remainingTicks: 24,
+          totalTicks: 24,
+          color: 0x70e4ff,
+          isDangerToPlayer: false,
+          label: '蚀塔打断',
+        });
+        return false;
+      }
+
+      hexer.vel = { x: 0, y: 0 };
+      hexer.facing = Math.atan2(tower.pos.y - hexer.pos.y, tower.pos.x - hexer.pos.x);
+      channel.remainingTicks -= 1;
+
+      if (channel.remainingTicks <= 0) {
+        this.cancelZoneById(channel.zoneId);
+        this.hexerChannels.delete(hexer.id);
+        this.hexerCooldownTicks.set(hexer.id, SPIRE_HEX_COOLDOWN_TICKS);
+        const prevUntil = this.towerHexUntilTick.get(tower.id) ?? 0;
+        const nextUntil = this.tick + SPIRE_HEX_DEBUFF_TICKS;
+        this.towerHexUntilTick.set(tower.id, nextUntil > prevUntil ? nextUntil : prevUntil);
+        this.applyOrRefreshTowerHexZone(tower);
+      }
+      return true;
+    }
+
+    const cd = (this.hexerCooldownTicks.get(hexer.id) ?? 0) - 1;
+    if (cd > 0) {
+      this.hexerCooldownTicks.set(hexer.id, cd);
+      return false;
+    }
+    this.hexerCooldownTicks.set(hexer.id, 0);
+
+    if (
+      hasActiveStatus(hexer, 'stun') ||
+      hasActiveStatus(hexer, 'silence') ||
+      hasActiveStatus(hexer, 'taunt')
+    ) {
+      return false;
+    }
+
+    // Find closest living friendly tower within cast range (strictly preferring the Hexer's own lane)
+    const maxRangeSq = SPIRE_HEX_CAST_RANGE * SPIRE_HEX_CAST_RANGE;
+    let bestTower: UnitState | null = null;
+    let bestSameLane = false;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.allyStructuresScratch.length; i++) {
+      const s = this.allyStructuresScratch[i];
+      if (!s.alive || s.kind !== 'tower') {
+        continue;
+      }
+      const dx = s.pos.x - hexer.pos.x;
+      const dy = s.pos.y - hexer.pos.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > maxRangeSq) {
+        continue;
+      }
+      const sameLane = s.lane === hexer.lane;
+      if (
+        !bestTower ||
+        (sameLane && !bestSameLane) ||
+        (sameLane === bestSameLane && dSq < bestDistSq)
+      ) {
+        bestTower = s;
+        bestSameLane = sameLane;
+        bestDistSq = dSq;
+      }
+    }
+
+    if (!bestTower) {
+      return false;
+    }
+
+    const zoneId = this.spawnZone({
+      team: 'enemy',
+      sourceId: hexer.id,
+      pos: cloneVec2(bestTower.pos),
+      radius: bestTower.radius + 24,
+      remainingTicks: SPIRE_HEX_CHANNEL_TICKS + 2,
+      totalTicks: SPIRE_HEX_CHANNEL_TICKS,
+      color: 0xff3b5c,
+      isDangerToPlayer: true,
+      label: '蚀塔咏唱',
+    });
+    this.hexerChannels.set(hexer.id, {
+      targetTowerId: bestTower.id,
+      remainingTicks: SPIRE_HEX_CHANNEL_TICKS,
+      zoneId,
+    });
+    hexer.vel = { x: 0, y: 0 };
+    hexer.facing = Math.atan2(bestTower.pos.y - hexer.pos.y, bestTower.pos.x - hexer.pos.x);
+    return true;
   }
 
   private cancelUnitWindupZones(sourceId: EntityId): void {
@@ -3935,6 +4161,8 @@ export class SimWorld {
         this.unitById.delete(unit.id);
         this.heroDamageCredit.delete(unit.id);
         this.healerCooldownTicks.delete(unit.id);
+        this.hexerCooldownTicks.delete(unit.id);
+        this.hexerChannels.delete(unit.id);
         this.detonatedBomberIds.delete(unit.id);
         if (unit.kind === 'boss') {
           this.bossStates.delete(unit.id);
