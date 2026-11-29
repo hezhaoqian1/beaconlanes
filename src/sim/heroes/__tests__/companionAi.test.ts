@@ -624,4 +624,105 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     }
     expect(checkedNightswallowRules).toBe(true);
   });
+
+  it('[Audit P1-3 & P1-4] companions actively cast skills vs solo Boss (Starspark/Ironwall/Tidebreaker), Nightswallow silences low-HP Splitter, and <28% retreat uses Tidebreaker W & Nightswallow E/W', () => {
+    // 1) Solo Boss test for Starspark, Ironwall, Tidebreaker
+    for (const heroId of ['starspark', 'ironwall', 'tidebreaker'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      const world = new SimWorld({
+        seed: 20261128,
+        mode: 'm0_single_lane',
+        heroIds: ['windplume', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 12,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked) return;
+            const firstEnemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team);
+            if (!firstEnemy) return;
+            // Remove all other enemies so ONLY a solo shielded Boss remains!
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team !== hero.team && u.id !== firstEnemy.id) {
+                const live = ctx.getUnit(u.id);
+                if (live) { live.alive = false; live.hp = 0; }
+              }
+            }
+            const boss = ctx.getUnit(firstEnemy.id)!;
+            boss.kind = 'boss';
+            boss.minionArchetype = undefined;
+            boss.maxHp = 15200;
+            boss.hp = 15200;
+            boss.shield = 1600;
+            hero.pos = { x: boss.pos.x, y: boss.pos.y + 150 };
+            hero.hp = hero.maxHp; // Full HP
+            hero.mana = hero.maxMana;
+            hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+
+            const cmdsR = decideCompanionCommands(ctx, hero);
+            expect(cmdsR.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
+
+            if (heroId === 'starspark') {
+              hero.skillCooldownTicks.R = 300;
+              expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+              hero.skillCooldownTicks.W = 300;
+              expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'Q')).toBe(true);
+            } else if (heroId === 'ironwall') {
+              hero.skillCooldownTicks.R = 300;
+              expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+            } else if (heroId === 'tidebreaker') {
+              // 60% HP vs solo Boss -> casts W parry even with 1 enemy!
+              hero.hp = Math.round(hero.maxHp * 0.6);
+              hero.skillCooldownTicks.R = 300;
+              expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+              // <28% HP retreat -> casts W defensively!
+              hero.hp = Math.round(hero.maxHp * 0.2);
+              expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+            }
+            checked = true;
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 4 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+    }
+
+    // 2) Nightswallow silences low-HP Splitter Elite and casts E/W during <28% retreat
+    const nsSys = createHeroSystem();
+    let nsChecked = false;
+    const nsWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'nightswallow'],
+      hooks: createCompanionHooks(nsSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (nsChecked) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team);
+          if (!enemy) return;
+          const splitter = ctx.getUnit(enemy.id)!;
+          splitter.minionArchetype = 'elite';
+          splitter.eliteAffix = 'splitter';
+          splitter.maxHp = 1000;
+          splitter.hp = 350; // 35% <= 45% -> silence!
+          hero.pos = { x: splitter.pos.x, y: splitter.pos.y + 120 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+
+          // <28% HP retreat: casts E first, then W blink if E on CD
+          hero.hp = Math.round(hero.maxHp * 0.2);
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+          hero.skillCooldownTicks.E = 300;
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+          nsChecked = true;
+        },
+      }),
+    });
+    nsWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !nsChecked; i += 1) nsWorld.step();
+    expect(nsChecked).toBe(true);
+  });
 });
