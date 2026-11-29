@@ -13,7 +13,9 @@ import { getHeroDefinition } from '../../../data/heroes';
 import {
   LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
   LANTERNKEEPER_R_DURATION_TICKS,
+  LANTERNKEEPER_R_LV12_TOWER_DR,
   LANTERNKEEPER_W_TOWER_AS_BUFF,
+  LANTERNKEEPER_W_TOWER_SHIELD_MULT,
 } from '../lanternkeeper';
 
 interface LanternWorldOptions {
@@ -100,7 +102,12 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
     world.step();
 
-    // 1) Cast W「烽垣星盾」onto the watchtower -> real SimWorld tower gains +35% shield AND +20% attack_speed_buff!
+    // 1) Cast W「烽垣星盾」onto the watchtower -> real SimWorld tower gains +25% shield AND +20% attack_speed_buff!
+    const heroPreW = world.getWorldView().units.find((u) => u.id === heroId)!;
+    const wSkill = getHeroDefinition('lanternkeeper').skills.W;
+    const expectedWTowerShield =
+      ((wSkill.baseValues[2] ?? 250) + (wSkill.apRatio ?? 0.55) * heroPreW.abilityPower) *
+      LANTERNKEEPER_W_TOWER_SHIELD_MULT;
     world.enqueueCommand({
       type: 'cast_skill',
       heroId,
@@ -112,7 +119,7 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
 
     const afterW = world.getWorldView();
     const shieldedTower = afterW.units.find((u) => u.id === tower.id)!;
-    expect(shieldedTower.shield).toBeGreaterThan(400);
+    expect(shieldedTower.shield).toBeCloseTo(expectedWTowerShield, 2);
     expect(
       shieldedTower.statuses.some(
         (s) => s.kind === 'attack_speed_buff' && s.magnitude === LANTERNKEEPER_W_TOWER_AS_BUFF,
@@ -139,7 +146,7 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     const heroAfterQ = world.getWorldView().units.find((u) => u.id === heroId)!;
     expect(heroAfterQ.hp).toBeGreaterThan(heroBeforeQ.hp);
 
-    // 3) Cast Lv12 R「不灭长明」-> all ally heroes get invulnerable, nearby tower gets 35% DR + shield, and end heal fires after 2.8s!
+    // 3) Cast Lv12 R「不灭长明」-> all ally heroes get invulnerable, nearby tower gets 25% DR + shield, and end heal fires after 2.4s!
     world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R' });
     world.step();
     const afterR = world.getWorldView();
@@ -149,9 +156,13 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
       expect(ah.statuses.some((s) => s.kind === 'invulnerable')).toBe(true);
     }
     const towerAfterR = afterR.units.find((u) => u.id === tower.id)!;
-    expect(towerAfterR.statuses.some((s) => s.kind === 'damage_reduction' && s.magnitude === 0.35)).toBe(true);
+    expect(
+      towerAfterR.statuses.some(
+        (s) => s.kind === 'damage_reduction' && s.magnitude === LANTERNKEEPER_R_LV12_TOWER_DR,
+      ),
+    ).toBe(true);
 
-    // Step past 2.8s invulnerability expiry so R end-heal triggers cleanly
+    // Step past 2.4s invulnerability expiry so R end-heal triggers cleanly
     for (let i = 0; i < LANTERNKEEPER_R_DURATION_TICKS[1]! + 10; i += 1) {
       world.step();
     }
@@ -201,10 +212,10 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     const preRHero = world.getWorldView().units.find((u) => u.id === lanternId)!;
     const rSkill = getHeroDefinition('lanternkeeper').skills.R;
     const expectedBaseHeal =
-      (rSkill.baseValues[1] ?? 220) + (rSkill.apRatio ?? 0.65) * preRHero.abilityPower;
+      (rSkill.baseValues[1] ?? 195) + (rSkill.apRatio ?? 0.55) * preRHero.abilityPower;
     const expectedEndHeal = expectedBaseHeal + blockedBurst * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
 
-    // Cast Lv12 R: grants 2.8s invulnerability; next tick injects 400 true damage from a real enemy
+    // Cast Lv12 R: grants 2.4s invulnerability; next tick injects 400 true damage from a real enemy
     world.enqueueCommand({ type: 'cast_skill', heroId: lanternId, slot: 'R' });
     world.step();
     world.step();

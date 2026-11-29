@@ -545,7 +545,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(lanternkeeper.skills.W.targetType).toBe('ally_or_tower');
     expect(lanternkeeper.skills.E.targetType).toBe('direction');
     expect(lanternkeeper.skills.R.targetType).toBe('self');
-    expect(lanternkeeper.skills.R.duration).toEqual([2.2, 2.8]);
+    expect(lanternkeeper.skills.R.duration).toEqual([2.0, 2.4]);
   });
 
   it('computes exact skill ranks and array indices across milestones 1/2/4/6/9/12 and edge cases', () => {
