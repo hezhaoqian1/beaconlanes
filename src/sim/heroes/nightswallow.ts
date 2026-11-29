@@ -796,6 +796,39 @@ export interface NightswallowQPreview {
 }
 
 /**
+ * 统一解析夜燕 Q「双燕穿云」落点（预览与实算共用，确保鼠标重合自身坐标时同样前投 0.65×射程）。
+ */
+function resolveNightswallowQAimPoint(
+  hero: Pick<UnitState, 'pos' | 'facing'>,
+  targetPos?: Vec2,
+): Vec2 {
+  if (isValidVec2(targetPos)) {
+    const dx = targetPos.x - hero.pos.x;
+    const dy = targetPos.y - hero.pos.y;
+    const d = Math.hypot(dx, dy);
+    if (d > NIGHTSWALLOW_Q_RANGE) {
+      return {
+        x: hero.pos.x + (dx / d) * NIGHTSWALLOW_Q_RANGE,
+        y: hero.pos.y + (dy / d) * NIGHTSWALLOW_Q_RANGE,
+      };
+    }
+    if (d > 1e-4) {
+      return { x: targetPos.x, y: targetPos.y };
+    }
+    const dirFallback = normalizeDir(0, 0, hero.facing);
+    return {
+      x: hero.pos.x + dirFallback.x * (NIGHTSWALLOW_Q_RANGE * 0.65),
+      y: hero.pos.y + dirFallback.y * (NIGHTSWALLOW_Q_RANGE * 0.65),
+    };
+  }
+  const dirFallback = normalizeDir(0, 0, hero.facing);
+  return {
+    x: hero.pos.x + dirFallback.x * (NIGHTSWALLOW_Q_RANGE * 0.75),
+    y: hero.pos.y + dirFallback.y * (NIGHTSWALLOW_Q_RANGE * 0.75),
+  };
+}
+
+/**
  * 计算夜燕 Q「双燕穿云」在悬停交汇点处的主/副交汇目标（与 castNightswallowSkill('Q') 1:1 对齐）。
  */
 export function computeNightswallowQPreview(
@@ -803,25 +836,7 @@ export function computeNightswallowQPreview(
   units: readonly UnitState[],
   targetPos?: Vec2,
 ): NightswallowQPreview {
-  const dirFallback = normalizeDir(Math.cos(hero.facing), Math.sin(hero.facing), hero.facing);
-  let aimPoint: Vec2;
-  if (isValidVec2(targetPos)) {
-    const dx = targetPos.x - hero.pos.x;
-    const dy = targetPos.y - hero.pos.y;
-    const d = Math.hypot(dx, dy);
-    aimPoint =
-      d > NIGHTSWALLOW_Q_RANGE
-        ? {
-            x: hero.pos.x + (dx / d) * NIGHTSWALLOW_Q_RANGE,
-            y: hero.pos.y + (dy / d) * NIGHTSWALLOW_Q_RANGE,
-          }
-        : { x: targetPos.x, y: targetPos.y };
-  } else {
-    aimPoint = {
-      x: hero.pos.x + dirFallback.x * (NIGHTSWALLOW_Q_RANGE * 0.75),
-      y: hero.pos.y + dirFallback.y * (NIGHTSWALLOW_Q_RANGE * 0.75),
-    };
-  }
+  const aimPoint = resolveNightswallowQAimPoint(hero, targetPos);
 
   let primaryId: EntityId | null = null;
   let primaryDist = Number.POSITIVE_INFINITY;
@@ -1199,34 +1214,8 @@ export function castNightswallowSkill(
 
   switch (slot) {
     case 'Q': {
-      // 双燕穿云：两柄交错飞刃于 360 码内目标点交汇，交汇区 85 码 +65% 撕裂伤与 35% 减速 2 秒
-      let aimPoint: Vec2;
-      if (safeTargetPos) {
-        const dx = safeTargetPos.x - hero.pos.x;
-        const dy = safeTargetPos.y - hero.pos.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist > NIGHTSWALLOW_Q_RANGE) {
-          aimPoint = {
-            x: hero.pos.x + (dx / dist) * NIGHTSWALLOW_Q_RANGE,
-            y: hero.pos.y + (dy / dist) * NIGHTSWALLOW_Q_RANGE,
-          };
-        } else if (dist > 1e-4) {
-          aimPoint = { x: safeTargetPos.x, y: safeTargetPos.y };
-        } else {
-          const dirFallback = normalizeDir(0, 0, hero.facing);
-          aimPoint = {
-            x: hero.pos.x + dirFallback.x * (NIGHTSWALLOW_Q_RANGE * 0.65),
-            y: hero.pos.y + dirFallback.y * (NIGHTSWALLOW_Q_RANGE * 0.65),
-          };
-        }
-      } else {
-        // 无鼠标坐标时沿朝向施放，绝不自动锁敌
-        const dirFallback = normalizeDir(0, 0, hero.facing);
-        aimPoint = {
-          x: hero.pos.x + dirFallback.x * (NIGHTSWALLOW_Q_RANGE * 0.75),
-          y: hero.pos.y + dirFallback.y * (NIGHTSWALLOW_Q_RANGE * 0.75),
-        };
-      }
+      // 双燕穿云：两柄交错飞刃于 360 码内目标点交汇，交汇区 72 码 +65% 撕裂伤与 35% 减速 2 秒
+      const aimPoint = resolveNightswallowQAimPoint(hero, safeTargetPos);
 
       const dir = normalizeDir(aimPoint.x - hero.pos.x, aimPoint.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(dir.y, dir.x);
@@ -1509,7 +1498,7 @@ export function castNightswallowSkill(
     }
 
     case 'E': {
-      // 暗羽幕：1.5s 55% 闪避减伤 + 30% 移速，震击 180 码内敌军造成魔伤并沉默 1.0/1.4 秒
+      // 暗羽幕：1.5s 55% 闪避减伤 + 30% 移速，震击 180 码内敌军造成魔伤并沉默 1.6/2.2 秒
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'E', cdTicks);
       state.eVeilRemainingTicks = NIGHTSWALLOW_E_DURATION_TICKS;

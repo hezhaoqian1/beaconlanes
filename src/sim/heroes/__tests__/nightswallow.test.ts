@@ -18,6 +18,7 @@ import {
   NIGHTSWALLOW_MARK_KILL_MANA_RESTORE,
   NIGHTSWALLOW_OUT_OF_COMBAT_TICKS,
   NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  NIGHTSWALLOW_Q_RANGE,
   NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT,
   NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
@@ -720,6 +721,11 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     const qPrev = computeNightswallowQPreview(hero, [primaryTarget, secondaryTarget, outTarget], { x: 600, y: 900 });
     expect(qPrev.primaryConvergeTargetId).toBe(20);
     expect(qPrev.secondaryConvergeTargetIds).toEqual([21]);
+
+    // [Audit P2-1] Self-position Q hover matches castNightswallowSkill('Q') forward 0.65 * range fallback (0px drift)
+    const selfQPrev = computeNightswallowQPreview(hero, [primaryTarget], { x: hero.pos.x, y: hero.pos.y });
+    expect(selfQPrev.aimPoint.x).toBeCloseTo(hero.pos.x, 3);
+    expect(selfQPrev.aimPoint.y).toBeCloseTo(hero.pos.y - NIGHTSWALLOW_Q_RANGE * 0.65, 3);
 
     // [DiffReviewer Blocking #3] Companion Nightswallow W retreat blink landing behind a dormant neutral beast must NOT provoke or damage it
     const compNs: UnitState = { ...createHeroUnit(6, { x: 400, y: 650 }), id: 77, isPlayer: false };
