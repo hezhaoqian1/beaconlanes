@@ -46,6 +46,8 @@ const ALLY_WAYPOINTS: LaneWaypointMap = Object.freeze({
 export const BEACON_POS: Readonly<Vec2> = Object.freeze({ x: 600, y: 1620 });
 export const M0_TOWER_POS: Readonly<Vec2> = Object.freeze({ x: 600, y: 1140 });
 export const HERO_SPAWN_POS: Readonly<Vec2> = Object.freeze({ x: 600, y: 1360 });
+/** Frontline opening spawn for standard three-lane mode: frames all 3 outer towers & woodland crossing on Frame 0. */
+export const STANDARD_HERO_SPAWN_POS: Readonly<Vec2> = Object.freeze({ x: 600, y: 860 });
 export const ALLY_MID_SPAWN: Readonly<Vec2> = Object.freeze({ x: 600, y: 1510 });
 export const ENEMY_MID_SPAWN: Readonly<Vec2> = Object.freeze({ x: 600, y: 140 });
 

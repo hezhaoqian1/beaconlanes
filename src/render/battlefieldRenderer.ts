@@ -613,8 +613,16 @@ export class BattlefieldRenderer {
         this.drawLeakingEnemyMarker(b);
       }
     }
+    let playerHero: UnitState | null = null;
     for (let i = 0; i < heroes.length; i++) {
-      this.drawHero(heroes[i]);
+      const h = heroes[i];
+      if (h.isPlayer || h.id === view.playerHeroId) {
+        playerHero = h;
+      }
+      this.drawHero(h);
+    }
+    if (playerHero !== null) {
+      this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
     }
     this.hideUnseenUnitLabels();
 
@@ -1762,6 +1770,168 @@ export class BattlefieldRenderer {
     fx.lineBetween(x, badgeY - 4.4, x, badgeY + 0.8);
     fx.fillStyle(COLOR_WARM_IVORY, 0.98);
     fx.fillRect(x - 1.1, badgeY + 2.8, 2.2, 2.2);
+  }
+
+  /**
+   * Diegetic Star-Compass chevron orbiting the player hero in 3-lane wave combat,
+   * pointing toward the highest-priority distant (>260px) threat:
+   * 1) Active leaking enemy (danger red #ff3b5c),
+   * 2) Live Milestone Boss (violet-gold 0xf2a8ff),
+   * 3) Damaged ally tower (<78% HP) actively under enemy siege (amber-gold 0xffe07d).
+   */
+  private drawPlayerCrisisCompass(
+    view: SimWorldView,
+    playerHero: UnitState,
+    towers: readonly UnitState[],
+    aliveHostiles: readonly UnitState[],
+    elitesOrBosses: readonly UnitState[],
+  ): void {
+    if (!playerHero.alive || view.phase !== 'wave' || view.activeLanes.length <= 1) {
+      return;
+    }
+
+    const hx = playerHero.pos.x;
+    const hy = playerHero.pos.y;
+    const minDistSq = 260 * 260;
+
+    let targetX = 0;
+    let targetY = 0;
+    let found = false;
+    let accentColor = COLOR_AMBER_GOLD;
+
+    // Priority 1: nearest distant actively leaking enemy (imminent danger)
+    let bestLeakDistSq = Infinity;
+    for (let i = 0; i < aliveHostiles.length; i++) {
+      const e = aliveHostiles[i];
+      if (!e.alive || e.team !== 'enemy' || e.lane === null) {
+        continue;
+      }
+      if (e.pos.y < this.laneLeakThresholdY[e.lane]) {
+        continue;
+      }
+      const dx = e.pos.x - hx;
+      const dy = e.pos.y - hy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > minDistSq && dSq < bestLeakDistSq) {
+        bestLeakDistSq = dSq;
+        targetX = e.pos.x;
+        targetY = e.pos.y;
+        found = true;
+        accentColor = COLOR_DANGER_RED;
+      }
+    }
+
+    // Priority 2: nearest distant live Milestone Boss
+    if (!found) {
+      let bestBossDistSq = Infinity;
+      for (let i = 0; i < elitesOrBosses.length; i++) {
+        const b = elitesOrBosses[i];
+        if (!b.alive || b.kind !== 'boss' || b.team !== 'enemy') {
+          continue;
+        }
+        const dx = b.pos.x - hx;
+        const dy = b.pos.y - hy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > minDistSq && dSq < bestBossDistSq) {
+          bestBossDistSq = dSq;
+          targetX = b.pos.x;
+          targetY = b.pos.y;
+          found = true;
+          accentColor = 0xf2a8ff;
+        }
+      }
+    }
+
+    // Priority 3: most injured distant living ally tower (<78% HP) actively under enemy siege
+    if (!found) {
+      let worstTowerRatio = 0.78;
+      const siegeRadiusSq = 280 * 280;
+      for (let i = 0; i < towers.length; i++) {
+        const tw = towers[i];
+        if (!tw.alive || tw.maxHp <= 0) {
+          continue;
+        }
+        const ratio = tw.hp / tw.maxHp;
+        if (ratio >= worstTowerRatio) {
+          continue;
+        }
+        const dx = tw.pos.x - hx;
+        const dy = tw.pos.y - hy;
+        if (dx * dx + dy * dy <= minDistSq) {
+          continue;
+        }
+        let underFire = false;
+        for (let j = 0; j < aliveHostiles.length; j++) {
+          const e = aliveHostiles[j];
+          if (!e.alive || e.team !== 'enemy') {
+            continue;
+          }
+          const edx = e.pos.x - tw.pos.x;
+          const edy = e.pos.y - tw.pos.y;
+          if (edx * edx + edy * edy <= siegeRadiusSq) {
+            underFire = true;
+            break;
+          }
+        }
+        if (underFire) {
+          worstTowerRatio = ratio;
+          targetX = tw.pos.x;
+          targetY = tw.pos.y;
+          found = true;
+          accentColor = 0xffe07d;
+        }
+      }
+    }
+
+    if (!found) {
+      return;
+    }
+
+    const angle = Math.atan2(targetY - hy, targetX - hx);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const px = -sin;
+    const py = cos;
+    const pulse = Math.sin(this.elapsedTime * 7.2) * 0.5 + 0.5;
+    const orbitR = Math.max(playerHero.radius * 1.45, 24) + 32 + pulse * 4.5;
+
+    const tipX = hx + cos * (orbitR + 13);
+    const tipY = hy + sin * (orbitR + 13);
+    const baseX = hx + cos * (orbitR - 4);
+    const baseY = hy + sin * (orbitR - 4);
+    const notchX = hx + cos * (orbitR + 1);
+    const notchY = hy + sin * (orbitR + 1);
+    const wing = 10.5;
+
+    const fx = this.fxGraphics;
+    // Crisp subtle star-arc segment anchoring the chevron on the hero's compass ring
+    fx.lineStyle(2.0, accentColor, 0.44 + pulse * 0.26);
+    fx.beginPath();
+    fx.arc(hx, hy, orbitR - 4.5, angle - 0.45, angle + 0.45, false);
+    fx.strokePath();
+
+    // Deep night backing + glowing compass arrowhead pointing directly toward the crisis
+    fx.fillStyle(0x0b1024, 0.88);
+    fx.beginPath();
+    fx.moveTo(tipX + cos * 2, tipY + sin * 2);
+    fx.lineTo(baseX + px * (wing + 2), baseY + py * (wing + 2));
+    fx.lineTo(notchX - cos * 1.5, notchY - sin * 1.5);
+    fx.lineTo(baseX - px * (wing + 2), baseY - py * (wing + 2));
+    fx.closePath();
+    fx.fillPath();
+
+    fx.fillStyle(accentColor, 0.86 + pulse * 0.14);
+    fx.beginPath();
+    fx.moveTo(tipX, tipY);
+    fx.lineTo(baseX + px * wing, baseY + py * wing);
+    fx.lineTo(notchX, notchY);
+    fx.lineTo(baseX - px * wing, baseY - py * wing);
+    fx.closePath();
+    fx.fillPath();
+
+    // Warm ivory needle highlight along arrow spine for instant contrast over any terrain
+    fx.lineStyle(1.8, COLOR_WARM_IVORY, 0.92);
+    fx.lineBetween(notchX + cos * 1.2, notchY + sin * 1.2, tipX - cos * 2.0, tipY - sin * 2.0);
   }
 
   private drawMinion(unit: UnitState, showBarAlways: boolean): void {

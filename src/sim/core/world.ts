@@ -41,6 +41,7 @@ import {
   M0_TOWER_POS,
   MAP_HEIGHT,
   MAP_WIDTH,
+  STANDARD_HERO_SPAWN_POS,
   STANDARD_TOWER_PLACEMENTS,
 } from '../lanes/map.ts';
 import { getBossForWave, getEliteAffixDefinition } from '../../data/enemies.ts';
@@ -613,7 +614,8 @@ export class SimWorld {
 
       let spawnPos: Vec2;
       if (isPlayer) {
-        spawnPos = HERO_SPAWN_POS;
+        spawnPos =
+          this.mode === 'standard_three_lane' ? STANDARD_HERO_SPAWN_POS : HERO_SPAWN_POS;
       } else if (this.mode === 'standard_three_lane') {
         const sameLaneOrder = laneCompanionCounts[assignedLane];
         laneCompanionCounts[assignedLane] += 1;
@@ -2349,9 +2351,56 @@ export class SimWorld {
     return null;
   }
 
+  private hasLivingEnemyWithin(point: Vec2, radius: number): boolean {
+    const rSq = radius * radius;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.alive || u.team !== 'enemy') {
+        continue;
+      }
+      const dx = u.pos.x - point.x;
+      const dy = u.pos.y - point.y;
+      if (dx * dx + dy * dy <= rSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private getHeroRespawnPos(hero: UnitState): Vec2 {
     if (hero.isPlayer || hero.id === this.playerHeroId) {
-      return cloneVec2(HERO_SPAWN_POS);
+      if (this.mode !== 'standard_three_lane') {
+        return cloneVec2(HERO_SPAWN_POS);
+      }
+      // Smart frontline respawn: behind the outermost living Mid tower that has no enemy crowding it
+      const midTierOffsets: ReadonlyArray<{ tier: 'outer' | 'wall' | 'inner'; southOffset: number }> = [
+        { tier: 'outer', southOffset: 180 },
+        { tier: 'wall', southOffset: 140 },
+        { tier: 'inner', southOffset: 70 },
+      ];
+      for (let t = 0; t < midTierOffsets.length; t++) {
+        const entry = midTierOffsets[t];
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i];
+          if (u.kind !== 'tower' || !u.alive || u.lane !== 'mid' || u.towerTier !== entry.tier) {
+            continue;
+          }
+          const candidate = clampToPlayableBounds(
+            { x: u.pos.x, y: u.pos.y + entry.southOffset },
+            hero.radius,
+            this.mode,
+          );
+          if (!this.hasLivingEnemyWithin(candidate, 240)) {
+            return candidate;
+          }
+          break;
+        }
+      }
+      return clampToPlayableBounds(
+        { x: BEACON_POS.x, y: BEACON_POS.y - 110 },
+        hero.radius,
+        this.mode,
+      );
     }
     const lane: LaneId = hero.assignedLane ?? 'mid';
     if (this.mode === 'standard_three_lane') {

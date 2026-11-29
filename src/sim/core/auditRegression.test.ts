@@ -3,7 +3,7 @@ import type { HeroModuleHooks, SimEvent } from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
 import { LANTERNKEEPER_R_DURATION_TICKS } from '../heroes/lanternkeeper.ts';
 import { getXpToNextLevel } from '../heroes/leveling.ts';
-import { BEACON_POS, HERO_SPAWN_POS } from '../lanes/map.ts';
+import { BEACON_POS } from '../lanes/map.ts';
 import { getEffectiveAttackSpeed } from './combat.ts';
 import { computeWorldDigest, runReplay } from './replay.ts';
 import { SimWorld } from './world.ts';
@@ -574,14 +574,21 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     // Step right to the exact respawn tick (die at tick 5 + 360 respawnTicks = tick 365)
     stepMany(deathWorld, 365);
     const compAtRespawn = deathWorld.getWorldView().units.find((u) => u.id === comp3Id)!;
+    const playerAtRespawn = deathWorld.getWorldView().units.find((u) => u.id === playerId)!;
     expect(compAtRespawn.alive).toBe(true);
-    // Companion must respawn at its own lane offset (>100px away, not 4px AI step from HERO_SPAWN_POS!)
-    expect(Math.hypot(compAtRespawn.pos.x - HERO_SPAWN_POS.x, compAtRespawn.pos.y - HERO_SPAWN_POS.y)).toBeGreaterThan(100);
+    expect(playerAtRespawn.alive).toBe(true);
+    // Companion must respawn at its own lane offset (>100px away from player respawn, not stacked)
+    expect(
+      Math.hypot(
+        compAtRespawn.pos.x - playerAtRespawn.pos.x,
+        compAtRespawn.pos.y - playerAtRespawn.pos.y,
+      ),
+    ).toBeGreaterThan(100);
 
-    // Step 10 more ticks: player moveDir must have been cleared on death (stays at HERO_SPAWN_POS)
+    // Step 10 more ticks: player moveDir must have been cleared on death (zero post-respawn drift)
     stepMany(deathWorld, 10);
     const playerAfterRespawn = deathWorld.getWorldView().units.find((u) => u.id === playerId)!;
-    expect(playerAfterRespawn.pos.y).toBeCloseTo(HERO_SPAWN_POS.y, 1);
+    expect(playerAfterRespawn.pos.y).toBeCloseTo(playerAtRespawn.pos.y, 1);
   });
 
   it('[P2-1] blocks corpse resurrection via applyHeal and bogus status_applied during lethal applyDamage hooks', () => {

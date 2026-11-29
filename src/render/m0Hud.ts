@@ -1520,6 +1520,8 @@ export class M0Hud {
   private readonly observedMaxCdTicks: Record<SkillSlot, number>;
 
   private currentRepairTowerId: EntityId | null = null;
+  private lastRepairBtnText = '';
+  private lastRepairBtnTitle = '';
   private currentRebuildTowerId: EntityId | null = null;
   private currentRebuildFocusLane: LaneId | null = null;
   private lastRebuildBtnText = '';
@@ -2217,6 +2219,8 @@ export class M0Hud {
     this.campOpen = false;
     this.campBtn.textContent = '营市·修塔 B';
     this.currentRepairTowerId = null;
+    this.lastRepairBtnText = '';
+    this.lastRepairBtnTitle = '';
     this.currentRebuildTowerId = null;
     this.currentRebuildFocusLane = null;
     this.lastRebuildBtnText = '';
@@ -2667,22 +2671,34 @@ export class M0Hud {
     this.campBtn.classList.toggle('is-primary', view.phase === 'prep' && !this.campOpen);
     this.startWaveBtn.classList.toggle('is-hidden', view.phase !== 'prep');
 
-    // Quick [修塔 60g] visible when a living tower is damaged
+    const formatTowerTag = (tw: UnitState): string => {
+      const laneTag = tw.lane && view.activeLanes.length > 1 ? LANE_LABELS[tw.lane] : '';
+      return `${laneTag}${tw.name}`;
+    };
+
+    // Quick [修XX塔 60g] visible when a living tower is damaged
     if (damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave')) {
       this.currentRepairTowerId = damagedTower.id;
       this.repairBtn.classList.remove('is-hidden');
       this.repairBtn.disabled = view.economy.gold < this.repairCost;
-      this.repairBtn.textContent = `修${damagedTower.name} ${this.repairCost}g`;
+      const tag = formatTowerTag(damagedTower);
+      const hpPct = Math.max(1, Math.round((damagedTower.hp / Math.max(1, damagedTower.maxHp)) * 100));
+      const nextText = `修${tag} ${this.repairCost}g`;
+      const nextTitle = `花费 ${this.repairCost}g 紧急修缮${tag}（当前 ${hpPct}% 耐久）`;
+      if (nextText !== this.lastRepairBtnText) {
+        this.lastRepairBtnText = nextText;
+        this.repairBtn.textContent = nextText;
+      }
+      if (nextTitle !== this.lastRepairBtnTitle) {
+        this.lastRepairBtnTitle = nextTitle;
+        this.repairBtn.title = nextTitle;
+      }
     } else {
       this.currentRepairTowerId = null;
       this.repairBtn.classList.add('is-hidden');
     }
 
     // Destroyed tower rebuild action button / active 2-wave construction tracker
-    const formatTowerTag = (tw: UnitState): string => {
-      const laneTag = tw.lane && view.activeLanes.length > 1 ? LANE_LABELS[tw.lane] : '';
-      return `${laneTag}${tw.name}`;
-    };
     const setRebuildBtnCopy = (text: string, title: string): void => {
       if (text !== this.lastRebuildBtnText) {
         this.lastRebuildBtnText = text;

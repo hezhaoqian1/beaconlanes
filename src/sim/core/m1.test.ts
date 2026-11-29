@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EliteAffix, LaneId, MinionArchetype } from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
+import { BEACON_POS, STANDARD_HERO_SPAWN_POS } from '../lanes/map.ts';
 import { createMinion } from '../lanes/units.ts';
 import { createStandardWavePlan } from '../lanes/waves.ts';
 import { computeWorldDigest, runReplay } from './replay.ts';
@@ -1029,5 +1030,100 @@ describe('M1 standard three-lane battlefield', () => {
     expect(compsDup[0].assignedLane).toBe('right');
     expect(compsDup[1].assignedLane).toBe('right');
     expect(Math.abs(compsDup[0].pos.x - compsDup[1].pos.x)).toBeGreaterThanOrEqual(20);
+  });
+
+  it('spawns player at STANDARD_HERO_SPAWN_POS and smart-respawns behind the outermost safe Mid tower', () => {
+    // 1) Initial spawn frames the frontline (STANDARD_HERO_SPAWN_POS = 600, 860) and safe respawn lands behind Mid Outer (600, 800)
+    let killedPhase1 = false;
+    const world1 = new SimWorld({
+      seed: 5201,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !killedPhase1 && ctx.world.tick >= 2) {
+            killedPhase1 = true;
+            ctx.applyDamage({ sourceId: hero.id, targetId: hero.id, amount: 99999, damageType: 'true' });
+          }
+        },
+      },
+    });
+    const initView = world1.getWorldView();
+    const initPlayer = initView.units.find((u) => u.id === initView.playerHeroId)!;
+    expect(initPlayer.pos).toEqual(STANDARD_HERO_SPAWN_POS);
+
+    stepMany(world1, 365);
+    const respawnSafe = world1.getWorldView().units.find((u) => u.id === initView.playerHeroId)!;
+    expect(respawnSafe.alive).toBe(true);
+    expect(respawnSafe.pos.x).toBeCloseTo(600, 1);
+    expect(respawnSafe.pos.y).toBeCloseTo(800, 1);
+
+    // 2) If an enemy is crowding Mid Outer's respawn point (within 240px), fall back safely behind Mid Wall (600, 1180)
+    let killedPhase2 = false;
+    let movedEnemy = false;
+    const world2 = new SimWorld({
+      seed: 5202,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase === 'prep') {
+            return [{ type: 'start_wave_early' }];
+          }
+          if (hero.isPlayer && !killedPhase2 && ctx.world.tick >= 120) {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              killedPhase2 = true;
+              ctx.applyDamage({ sourceId: hero.id, targetId: hero.id, amount: 99999, damageType: 'true' });
+            }
+          }
+          // Right before respawn tick, keep an enemy right on top of (600, 800) to force Wall fallback
+          if (hero.isPlayer && killedPhase2 && !movedEnemy && ctx.world.tick >= 475) {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              movedEnemy = true;
+              ctx.getUnit(enemy.id)!.pos = { x: 600, y: 800 };
+              ctx.getUnit(enemy.id)!.hp = 99999;
+              ctx.getUnit(enemy.id)!.maxHp = 99999;
+            }
+          }
+          return undefined;
+        },
+      },
+    });
+    stepMany(world2, 485);
+    const v2 = world2.getWorldView();
+    const respawnFallbackWall = v2.units.find((u) => u.id === v2.playerHeroId)!;
+    expect(movedEnemy).toBe(true);
+    expect(respawnFallbackWall.alive).toBe(true);
+    expect(respawnFallbackWall.pos.y).toBeGreaterThanOrEqual(1160);
+    expect(respawnFallbackWall.pos.y).toBeLessThanOrEqual(1200);
+
+    // 3) When all Mid towers are destroyed, fall back safely above the Beacon (600, 1510)
+    let clearedMidAndKilled = false;
+    const world3 = new SimWorld({
+      seed: 5203,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !clearedMidAndKilled && ctx.world.tick >= 2) {
+            clearedMidAndKilled = true;
+            for (const u of ctx.world.units) {
+              if (u.kind === 'tower' && u.lane === 'mid' && u.alive) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            ctx.applyDamage({ sourceId: hero.id, targetId: hero.id, amount: 99999, damageType: 'true' });
+          }
+        },
+      },
+    });
+    stepMany(world3, 365);
+    const v3 = world3.getWorldView();
+    const respawnFallbackBeacon = v3.units.find((u) => u.id === v3.playerHeroId)!;
+    expect(respawnFallbackBeacon.alive).toBe(true);
+    expect(respawnFallbackBeacon.pos.x).toBeCloseTo(BEACON_POS.x, 1);
+    expect(respawnFallbackBeacon.pos.y).toBeCloseTo(BEACON_POS.y - 110, 1);
   });
 });

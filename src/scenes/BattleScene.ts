@@ -152,7 +152,7 @@ export class BattleScene extends Phaser.Scene {
   private lastMoveY = 0;
 
   private camFocusX = 600;
-  private camFocusY = 1360;
+  private camFocusY = 860;
   private cameraZoom = THREE_LANE_DEFAULT_ZOOM;
   private lanePeekTarget: Vec2 | null = null;
   private lanePeekTimer = 0;
