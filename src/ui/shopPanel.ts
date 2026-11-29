@@ -1521,17 +1521,15 @@ export function renderShopInventoryBarHtml(vm: ShopPanelViewModel): string {
       ]
         .filter(Boolean)
         .join(' ');
-      const consumedBadge = slot.isConsumedBySelected
-        ? '<span class="bl-shop-inv-consumed-tag">折抵</span>'
-        : '';
+      const consumedBadge = `<span class="bl-shop-inv-consumed-tag" aria-hidden="${slot.isConsumedBySelected ? 'false' : 'true'}">折抵</span>`;
       const sellTitle = vm.shopAccessible
         ? `出售 ${slot.item.name}（返还 ${slot.sellValue}g）`
         : '当前不可开启营市（战斗中仅可预览）';
 
-      return `<div class="${slotClasses}" data-testid="inv-slot-${slot.slotIndex}">
+      return `<div class="${slotClasses}" data-slot-index="${slot.slotIndex}" data-testid="inv-slot-${slot.slotIndex}">
             <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
             ${consumedBadge}
-            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" title="查看 ${escapeHtml(slot.item.name)}">
+            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" title="查看 ${escapeHtml(slot.item.name)}" aria-pressed="${slot.isSelected ? 'true' : 'false'}">
               <div class="bl-shop-inv-icon">${renderItemIconSvg(slot.item.iconShape, slot.item.accentColor, slot.item.tier)}</div>
               <span class="bl-shop-inv-name">${escapeHtml(slot.item.name)}</span>
             </button>
@@ -1612,11 +1610,13 @@ export function mountShopPanel(
   let destroyed = false;
   let currentVm: ShopPanelViewModel | null = null;
   let lastHeaderKey = '';
-  let lastFiltersKey = '';
+  let filtersRendered = false;
+  let lastFilterTab: ShopFilter | null = null;
   let lastCatalogContentKey = '';
   let lastCatalogSelectedId: ItemId | null = null;
   let lastDetailKey = '';
-  let lastInventoryKey = '';
+  let lastInventoryContentKey = '';
+  let lastInventorySelectedId: ItemId | null = null;
   let lastRenderedFilter: ShopFilter | null = null;
   let lastRenderedSelectedItemId: ItemId | null = null;
 
@@ -1680,13 +1680,25 @@ export function mountShopPanel(
       statusBannerEl.style.display = 'none';
     }
 
-    const filtersKey = `${vm.filter}|${vm.heroId ?? ''}`;
-    if (filtersKey !== lastFiltersKey) {
-      lastFiltersKey = filtersKey;
+    if (!filtersRendered) {
+      filtersRendered = true;
+      lastFilterTab = vm.filter;
       filtersEl.innerHTML = SHOP_FILTERS.map((entry) => {
         const active = entry.id === vm.filter;
-        return `<button type="button" role="tab" class="bl-shop-filter-btn${active ? ' bl-shop-filter-btn--active' : ''}" data-action="set-filter" data-filter="${entry.id}" data-testid="shop-filter-${entry.id}" aria-selected="${active ? 'true' : 'false'}">${escapeHtml(entry.label)}</button>`;
+        return `<button type="button" role="tab" class="bl-shop-filter-btn${active ? ' bl-shop-filter-btn--active' : ''}" data-action="set-filter" data-filter-tab="1" data-filter="${entry.id}" data-testid="shop-filter-${entry.id}" aria-selected="${active ? 'true' : 'false'}" tabindex="${active ? '0' : '-1'}">${escapeHtml(entry.label)}</button>`;
       }).join('');
+    } else if (lastFilterTab !== vm.filter) {
+      lastFilterTab = vm.filter;
+      if (typeof filtersEl.querySelectorAll === 'function') {
+        const tabs = filtersEl.querySelectorAll<HTMLElement>('[data-filter-tab="1"]');
+        for (let i = 0; i < tabs.length; i += 1) {
+          const tab = tabs[i]!;
+          const active = tab.dataset.filter === vm.filter;
+          tab.classList?.toggle('bl-shop-filter-btn--active', active);
+          tab.setAttribute?.('aria-selected', active ? 'true' : 'false');
+          tab.setAttribute?.('tabindex', active ? '0' : '-1');
+        }
+      }
     }
 
     const invKey = vm.inventory.join(',');
@@ -1756,10 +1768,30 @@ export function mountShopPanel(
       }
     }
 
-    const inventoryKey = `${invKey}|${vm.selectedItemId}|${vm.shopAccessible}`;
-    if (inventoryKey !== lastInventoryKey) {
-      lastInventoryKey = inventoryKey;
+    const inventoryContentKey = `${invKey}|${vm.shopAccessible}`;
+    if (inventoryContentKey !== lastInventoryContentKey) {
+      lastInventoryContentKey = inventoryContentKey;
+      lastInventorySelectedId = vm.selectedItemId;
       inventoryEl.innerHTML = renderShopInventoryBarHtml(vm);
+    } else if (lastInventorySelectedId !== vm.selectedItemId) {
+      lastInventorySelectedId = vm.selectedItemId;
+      if (typeof inventoryEl.querySelectorAll === 'function') {
+        const slotEls = inventoryEl.querySelectorAll<HTMLElement>('.bl-shop-inv-slot[data-slot-index]');
+        for (let i = 0; i < slotEls.length; i += 1) {
+          const slotEl = slotEls[i]!;
+          const slotIndex = Number(slotEl.dataset.slotIndex);
+          const slotVm = vm.inventorySlots[slotIndex];
+          if (!slotVm || !slotVm.item) {
+            continue;
+          }
+          slotEl.classList?.toggle('bl-shop-inv-slot--selected', slotVm.isSelected);
+          slotEl.classList?.toggle('bl-shop-inv-slot--consumed', slotVm.isConsumedBySelected);
+          const consumedTag = slotEl.querySelector?.<HTMLElement>('.bl-shop-inv-consumed-tag');
+          consumedTag?.setAttribute?.('aria-hidden', slotVm.isConsumedBySelected ? 'false' : 'true');
+          const selectBtn = slotEl.querySelector?.<HTMLElement>('.bl-shop-inv-select');
+          selectBtn?.setAttribute?.('aria-pressed', slotVm.isSelected ? 'true' : 'false');
+        }
+      }
     }
   }
 
@@ -1909,8 +1941,59 @@ export function mountShopPanel(
     }
   }
 
+  function handleKeyDown(event: Event): void {
+    if (destroyed) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const actionEl = target.closest<HTMLElement>('[data-action]');
+    if (
+      !actionEl ||
+      actionEl.dataset.action !== 'set-filter' ||
+      actionEl.dataset.filterTab !== '1'
+    ) {
+      return;
+    }
+    const currentFilter = actionEl.dataset.filter;
+    const currentIdx = SHOP_FILTERS.findIndex((entry) => entry.id === currentFilter);
+    if (currentIdx < 0) {
+      return;
+    }
+    const key = (event as KeyboardEvent).key;
+    let nextIdx = -1;
+    if (key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % SHOP_FILTERS.length;
+    } else if (key === 'ArrowLeft') {
+      nextIdx = (currentIdx - 1 + SHOP_FILTERS.length) % SHOP_FILTERS.length;
+    } else if (key === 'Home') {
+      nextIdx = 0;
+    } else if (key === 'End') {
+      nextIdx = SHOP_FILTERS.length - 1;
+    } else {
+      return;
+    }
+
+    (event as KeyboardEvent).preventDefault?.();
+    const nextFilter = SHOP_FILTERS[nextIdx]!.id;
+    setFilter(nextFilter);
+    if (typeof filtersEl.querySelectorAll === 'function') {
+      const tabs = filtersEl.querySelectorAll<HTMLElement>('[data-filter-tab="1"]');
+      for (let i = 0; i < tabs.length; i += 1) {
+        const tab = tabs[i]!;
+        if (tab.dataset.filter === nextFilter) {
+          tab.focus?.();
+          break;
+        }
+      }
+    }
+  }
+
   root.addEventListener('click', handleClick);
   root.addEventListener('dblclick', handleDoubleClick);
+  root.addEventListener('keydown', handleKeyDown);
 
   return {
     update(vm: ShopPanelViewModel): void {
@@ -1930,6 +2013,7 @@ export function mountShopPanel(
       currentVm = null;
       root.removeEventListener('click', handleClick);
       root.removeEventListener('dblclick', handleDoubleClick);
+      root.removeEventListener('keydown', handleKeyDown);
       root.remove();
     },
   };
