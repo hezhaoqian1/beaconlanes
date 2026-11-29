@@ -101,6 +101,19 @@ const STANDARD_TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.
   }),
 });
 
+/**
+ * Single-lane balance fortification for standard three-lane mode:
+ * Right Wing (consistently the leakiest flank with highest W1-3 pressure & Beacon damage)
+ * receives a modest tower-only boost while Left, Mid, and M0 remain untouched.
+ */
+const STANDARD_TOWER_LANE_MODIFIERS: Readonly<
+  Record<LaneId, { readonly hpMult: number; readonly damageMult: number; readonly attackSpeedMult: number }>
+> = Object.freeze({
+  left: Object.freeze({ hpMult: 1, damageMult: 1, attackSpeedMult: 1 }),
+  mid: Object.freeze({ hpMult: 1, damageMult: 1, attackSpeedMult: 1 }),
+  right: Object.freeze({ hpMult: 1.16, damageMult: 1.2, attackSpeedMult: 1.1 }),
+});
+
 /** Scales src/data/enemies.ts speed values cleanly into battlefield world speed space. */
 const DATA_ENEMY_SPEED_SCALE = 0.78;
 
@@ -142,7 +155,14 @@ export function createTower(
   pos: Vec2,
   mode: 'm0_single_lane' | 'standard_three_lane' = 'm0_single_lane',
 ): UnitState {
-  const cfg = mode === 'standard_three_lane' ? STANDARD_TOWER_CONFIGS[tier] : TOWER_CONFIGS[tier];
+  const isThreeLane = mode === 'standard_three_lane';
+  const cfg = isThreeLane ? STANDARD_TOWER_CONFIGS[tier] : TOWER_CONFIGS[tier];
+  const laneMod = isThreeLane ? STANDARD_TOWER_LANE_MODIFIERS[lane] : null;
+  const maxHp = laneMod ? Math.round(cfg.maxHp * laneMod.hpMult) : cfg.maxHp;
+  const attackDamage = laneMod ? Math.round(cfg.attackDamage * laneMod.damageMult) : cfg.attackDamage;
+  const attackSpeed = laneMod
+    ? Number((cfg.attackSpeed * laneMod.attackSpeedMult).toFixed(3))
+    : cfg.attackSpeed;
   return {
     id,
     kind: 'tower',
@@ -152,16 +172,16 @@ export function createTower(
     vel: { x: 0, y: 0 },
     facing: -Math.PI / 2,
     radius: cfg.radius,
-    hp: cfg.maxHp,
-    maxHp: cfg.maxHp,
+    hp: maxHp,
+    maxHp,
     shield: 0,
     mana: 0,
     maxMana: 0,
-    attackDamage: cfg.attackDamage,
+    attackDamage,
     abilityPower: 0,
     armor: cfg.armor,
     magicResist: cfg.magicResist,
-    attackSpeed: cfg.attackSpeed,
+    attackSpeed,
     attackRange: cfg.attackRange,
     moveSpeed: 0,
     attackCooldownTicks: 0,

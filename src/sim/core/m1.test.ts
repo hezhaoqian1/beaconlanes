@@ -1126,4 +1126,23 @@ describe('M1 standard three-lane battlefield', () => {
     expect(respawnFallbackBeacon.pos.x).toBeCloseTo(BEACON_POS.x, 1);
     expect(respawnFallbackBeacon.pos.y).toBeCloseTo(BEACON_POS.y - 110, 1);
   });
+
+  it('fortifies only Right Wing towers in standard_three_lane while leaving Left, Mid, and M0 towers unmodified', () => {
+    const world = new SimWorld({
+      seed: 5301,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const towers = world.getWorldView().units.filter((u) => u.kind === 'tower');
+    const leftOuter = towers.find((t) => t.lane === 'left' && t.towerTier === 'outer')!;
+    const midOuter = towers.find((t) => t.lane === 'mid' && t.towerTier === 'outer')!;
+    const rightOuter = towers.find((t) => t.lane === 'right' && t.towerTier === 'outer')!;
+
+    expect(leftOuter.maxHp).toBe(midOuter.maxHp);
+    expect(leftOuter.attackDamage).toBe(midOuter.attackDamage);
+    expect(leftOuter.attackSpeed).toBe(midOuter.attackSpeed);
+    expect(rightOuter.maxHp).toBe(Math.round(midOuter.maxHp * 1.16));
+    expect(rightOuter.attackDamage).toBe(Math.round(midOuter.attackDamage * 1.2));
+    expect(rightOuter.attackSpeed).toBeGreaterThan(midOuter.attackSpeed);
+  });
 });
