@@ -428,7 +428,7 @@
   transform: translateX(-50%);
   width: min(560px, 100%);
   bottom: calc(100% + 10px);
-  padding: 12px 14px;
+  padding: 10px 13px;
   background: rgba(11, 16, 36, 0.97);
   border: 1.5px solid var(--bl-brass);
   box-shadow:
@@ -436,7 +436,7 @@
     inset 0 1px 0 rgba(255, 243, 209, 0.18);
   display: none;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   pointer-events: none;
   z-index: 30;
 }
@@ -468,8 +468,43 @@
 
 .bl-tooltip-summary {
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.44;
   color: var(--bl-ivory);
+}
+
+.bl-tooltip-upgrade {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #f3dfb9;
+  background: rgba(216, 162, 74, 0.1);
+  border: 1px solid rgba(216, 162, 74, 0.28);
+}
+
+.bl-tooltip-upgrade--ult {
+  background: rgba(242, 184, 75, 0.14);
+  border-color: rgba(242, 184, 75, 0.5);
+}
+
+.bl-tooltip-upgrade-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #161003;
+  background: var(--bl-brass);
+  white-space: nowrap;
+}
+
+.bl-tooltip-upgrade--ult .bl-tooltip-upgrade-tag {
+  background: linear-gradient(135deg, #fde68a, #f2b84b);
+}
+
+.bl-tooltip-upgrade-text {
+  min-width: 0;
 }
 
 .bl-tooltip-tactics {

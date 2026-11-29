@@ -1131,7 +1131,7 @@ export function renderInspectedDossierHtml(
       const isUlt = sk.slot === 'R';
       const iconColor = isUlt ? '#f2b84b' : sig;
       const safeSlot = escapeHtml(sk.slot);
-      const safeKey = escapeHtml(sk.keyLabel);
+      const safeKey = escapeHtml(SKILL_KEY_LABEL[sk.slot] ?? sk.keyLabel);
       return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel">
         <div class="bl-hs-skill-tab-top">
           <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
@@ -1150,6 +1150,8 @@ export function renderInspectedDossierHtml(
 
   let skillDetailHtml: string;
   if (activeTab === 'P') {
+    const passiveDetailText =
+      (detail.passive.detail ?? '').trim() || detail.passive.summary;
     skillDetailHtml = `
       <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-P" data-testid="skill-detail-panel">
         <div class="bl-hs-skill-detail-head">
@@ -1160,7 +1162,7 @@ export function renderInspectedDossierHtml(
         <div class="bl-hs-tactics-grid">
           <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
             <span class="bl-hs-tactic-label">机制详述</span>
-            <p>${escapeHtml(detail.passive.detail)}</p>
+            <p>${escapeHtml(passiveDetailText)}</p>
           </div>
           <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
             <span class="bl-hs-tactic-label">编队配合注意</span>
@@ -1173,14 +1175,27 @@ export function renderInspectedDossierHtml(
     const focusedSkill =
       detail.skills.find((sk) => sk.slot === activeTab) ?? detail.skills[0]!;
     const safeFocusedSlot = escapeHtml(focusedSkill.slot);
-    const safeFocusedKey = escapeHtml(focusedSkill.keyLabel);
+    const safeFocusedKey = escapeHtml(
+      SKILL_KEY_LABEL[focusedSkill.slot] ?? focusedSkill.keyLabel,
+    );
+    const detailText =
+      (focusedSkill.def.detail ?? '').trim() || focusedSkill.def.summary;
+    const upgradeNoteText = (focusedSkill.def.upgradeNote ?? '').trim();
+    const isUlt = focusedSkill.slot === 'R';
+    const upgradeHtml = upgradeNoteText
+      ? `<div class="bl-hs-skill-upgrade${isUlt ? ' bl-hs-skill-upgrade--ult' : ''}" data-testid="skill-detail-upgrade">
+          <span class="bl-hs-skill-upgrade-tag">${isUlt ? '阶位亮点' : '阶位强化'}</span>
+          <span class="bl-hs-skill-upgrade-text">${escapeHtml(upgradeNoteText)}</span>
+        </div>`
+      : '';
     skillDetailHtml = `
       <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-${safeFocusedSlot}" data-testid="skill-detail-panel">
         <div class="bl-hs-skill-detail-head">
           <span class="bl-hs-skill-detail-title">[${safeFocusedKey}] ${escapeHtml(focusedSkill.def.name)}</span>
           <span class="bl-hs-skill-detail-meta">法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
         </div>
-        <p class="bl-hs-skill-detail-summary">${escapeHtml(focusedSkill.def.summary)}</p>
+        <p class="bl-hs-skill-detail-summary" data-testid="skill-detail-text">${escapeHtml(detailText)}</p>
+        ${upgradeHtml}
         <div class="bl-hs-tactics-grid">
           <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
             <span class="bl-hs-tactic-label">何时施放</span>

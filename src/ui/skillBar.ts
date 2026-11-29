@@ -208,11 +208,12 @@ export function buildPlayerSkillBarFromWorld(
 }
 
 function escapeHtml(raw: string): string {
-  return raw
+  return String(raw ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 function buildStackPipsHtml(litCount: number, maxCount: number): string {
@@ -221,6 +222,73 @@ function buildStackPipsHtml(litCount: number, maxCount: number): string {
     html += `<span class="bl-stack-pip${i < litCount ? ' bl-stack-pip--lit' : ''}"></span>`;
   }
   return html;
+}
+
+/**
+ * 渲染技能栏悬停战术提示浮卡 HTML（纯函数，主动技能展示完整 detail + 阶位强化要点，键位严格 Q/F/E/R）。
+ */
+export function renderSkillBarTooltipHtml(
+  vm: SkillBarViewModel,
+  target: SkillSlot | 'P',
+): string {
+  if (target === 'P') {
+    const passiveDetail =
+      (vm.heroDef.passive.detail ?? '').trim() || vm.heroDef.passive.summary;
+    return `
+      <div class="bl-tooltip-head">
+        <span class="bl-tooltip-title">[被动] ${escapeHtml(vm.heroDef.passive.name)}</span>
+        <span class="bl-tooltip-meta">${escapeHtml(vm.heroDef.name)} · ${escapeHtml(vm.heroDef.title)}</span>
+      </div>
+      <div class="bl-tooltip-summary">${escapeHtml(passiveDetail)}</div>
+    `;
+  }
+
+  const slotVm = vm.slots.find((s) => s.slot === target);
+  if (!slotVm) {
+    return '';
+  }
+
+  const displayName =
+    vm.heroDef.id === 'tidebreaker' &&
+    slotVm.slot === 'Q' &&
+    vm.tidebreaker?.q2Ready
+      ? '回潮斩'
+      : slotVm.def.name;
+  const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
+  const cdText = `${safeMaxCd.toFixed(1).replace(/\.0$/, '')}s`;
+  const rankLabel = slotVm.unlocked
+    ? `${slotVm.rank}/${slotVm.maxRank} 阶`
+    : `Lv.${slotVm.def.unlockLevel} 解锁`;
+  const detailText =
+    (slotVm.def.detail ?? '').trim() || slotVm.def.summary;
+  const upgradeNoteText = (slotVm.def.upgradeNote ?? '').trim();
+  const isUlt = slotVm.slot === 'R';
+  const upgradeHtml = upgradeNoteText
+    ? `<div class="bl-tooltip-upgrade${isUlt ? ' bl-tooltip-upgrade--ult' : ''}" data-role="tooltip-upgrade">
+        <span class="bl-tooltip-upgrade-tag">${isUlt ? '阶位亮点' : '阶位强化'}</span>
+        <span class="bl-tooltip-upgrade-text">${escapeHtml(upgradeNoteText)}</span>
+      </div>`
+    : '';
+  const keyLabel = SKILL_KEY_LABEL[slotVm.slot] ?? slotVm.keyLabel;
+
+  return `
+    <div class="bl-tooltip-head">
+      <span class="bl-tooltip-title">[${keyLabel}] ${escapeHtml(displayName)}</span>
+      <span class="bl-tooltip-meta">${rankLabel} · 法力 ${slotVm.manaCost} · 冷却 ${cdText}</span>
+    </div>
+    <div class="bl-tooltip-summary">${escapeHtml(detailText)}</div>
+    ${upgradeHtml}
+    <div class="bl-tooltip-tactics">
+      <div class="bl-tactic-box bl-tactic-box--do">
+        <span class="bl-tactic-label">何时施放</span>
+        ${escapeHtml(slotVm.def.whenToCast)}
+      </div>
+      <div class="bl-tactic-box bl-tactic-box--dont">
+        <span class="bl-tactic-label">何时留手</span>
+        ${escapeHtml(slotVm.def.whenNotToCast)}
+      </div>
+    </div>
+  `;
 }
 
 /**
@@ -399,16 +467,10 @@ export function mountSkillBar(
     }
 
     if (hoveredTarget === 'P') {
-      const pKey = `${lastVm.heroDef.id}:P`;
+      const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}`;
       if (pKey !== lastTooltipKey) {
         lastTooltipKey = pKey;
-        tooltipEl.innerHTML = `
-          <div class="bl-tooltip-head">
-            <span class="bl-tooltip-title">[被动] ${escapeHtml(lastVm.heroDef.passive.name)}</span>
-            <span class="bl-tooltip-meta">${escapeHtml(lastVm.heroDef.name)} · ${escapeHtml(lastVm.heroDef.title)}</span>
-          </div>
-          <div class="bl-tooltip-summary">${escapeHtml(lastVm.heroDef.passive.detail)}</div>
-        `;
+        tooltipEl.innerHTML = renderSkillBarTooltipHtml(lastVm, 'P');
       }
       tooltipEl.classList.add('bl-tooltip--visible');
       return;
@@ -426,35 +488,15 @@ export function mountSkillBar(
       lastVm.tidebreaker?.q2Ready
         ? '回潮斩'
         : slotVm.def.name;
-    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${slotVm.maxCooldownSeconds.toFixed(1)}`;
+    const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
+    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${safeMaxCd.toFixed(1)}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
     if (tooltipKey === lastTooltipKey) {
       tooltipEl.classList.add('bl-tooltip--visible');
       return;
     }
     lastTooltipKey = tooltipKey;
 
-    const cdText = `${slotVm.maxCooldownSeconds.toFixed(1).replace(/\.0$/, '')}s`;
-    const rankLabel = slotVm.unlocked
-      ? `${slotVm.rank}/${slotVm.maxRank} 阶`
-      : `Lv.${slotVm.def.unlockLevel} 解锁`;
-
-    tooltipEl.innerHTML = `
-      <div class="bl-tooltip-head">
-        <span class="bl-tooltip-title">[${slotVm.keyLabel}] ${escapeHtml(displayName)}</span>
-        <span class="bl-tooltip-meta">${rankLabel} · 法力 ${slotVm.manaCost} · 冷却 ${cdText}</span>
-      </div>
-      <div class="bl-tooltip-summary">${escapeHtml(slotVm.def.summary)}</div>
-      <div class="bl-tooltip-tactics">
-        <div class="bl-tactic-box bl-tactic-box--do">
-          <span class="bl-tactic-label">何时施放</span>
-          ${escapeHtml(slotVm.def.whenToCast)}
-        </div>
-        <div class="bl-tactic-box bl-tactic-box--dont">
-          <span class="bl-tactic-label">何时留手</span>
-          ${escapeHtml(slotVm.def.whenNotToCast)}
-        </div>
-      </div>
-    `;
+    tooltipEl.innerHTML = renderSkillBarTooltipHtml(lastVm, hoveredTarget);
     tooltipEl.classList.add('bl-tooltip--visible');
   }
 
@@ -558,9 +600,11 @@ export function mountSkillBar(
       );
       if (iw.towerShieldShareActive) {
         tags.push('<span class="bl-pill bl-pill--active">护塔分盾</span>');
-      } else if (iw.wFortifyRemainingSeconds > 0) {
+      }
+      const wFortifySec = finiteNonNegative(iw.wFortifyRemainingSeconds);
+      if (wFortifySec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--gold">玄甲 ${iw.wFortifyRemainingSeconds.toFixed(1)}s</span>`,
+          `<span class="bl-pill bl-pill--gold">玄甲 ${Math.max(0.1, wFortifySec).toFixed(1)}s</span>`,
         );
       }
       if (iw.lastTauntCount > 0) {

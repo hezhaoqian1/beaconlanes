@@ -14,6 +14,9 @@ import {
   SKILL_KEY_LABEL,
   buildPlayerSkillBarFromWorld,
   buildSkillBarViewModel,
+  mountSkillBar,
+  renderSkillBarTooltipHtml,
+  type SkillBarViewModel,
 } from './skillBar';
 
 function makeHeroUnit(overrides: Partial<UnitState> = {}): UnitState {
@@ -171,7 +174,7 @@ describe('SkillBar view model & procedural SVG icons', () => {
       rockStacks: 6,
       maxRockStacks: 10,
       rockDecayRemainingSeconds: 3.4,
-      passiveDrPercent: 12,
+      passiveDrPercent: 6,
       wFortifyRemainingSeconds: 2.8,
       towerShieldShareActive: true,
       lastSharedTowerId: 2,
@@ -318,5 +321,342 @@ describe('SkillBar view model & procedural SVG icons', () => {
     );
     expect(unsafeSilhouette).not.toContain('<script>');
     expect(unsafeSilhouette).not.toContain('javascript:');
+  });
+
+  it('renders active skill tooltip with full detail, upgradeNote, Q/F/E/R keycaps, and XSS escaping', () => {
+    // 风翎 E：展示具体百分比 3.5%/5.5%、首领上限 70/105 与阶位强化说明
+    const wpVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
+    const wpETooltip = renderSkillBarTooltipHtml(wpVm, 'E');
+    expect(wpETooltip).toContain('[E] 猎风印羽');
+    expect(wpETooltip).toContain('3.5%/5.5%');
+    expect(wpETooltip).toContain('70/105');
+    expect(wpETooltip).toContain('阶位强化');
+    expect(wpETooltip).toContain(wpVm.heroDef.skills.E.upgradeNote);
+    expect(wpETooltip).toContain('何时施放');
+    expect(wpETooltip).toContain('何时留手');
+
+    // 夜燕 R：展示已损血斩杀 18%/24%、首领上限 420/620、12 级眩晕溅射与「阶位亮点」
+    const nsVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'nightswallow', level: 12 }))!;
+    const nsRTooltip = renderSkillBarTooltipHtml(nsVm, 'R');
+    expect(nsRTooltip).toContain('[R] 孤燕绝影');
+    expect(nsRTooltip).toContain('18%/24%');
+    expect(nsRTooltip).toContain('420/620');
+    expect(nsRTooltip).toContain('0.8 秒眩晕');
+    expect(nsRTooltip).toContain('阶位亮点');
+    expect(nsRTooltip).toContain('bl-tooltip-upgrade--ult');
+    expect(nsRTooltip).toContain(nsVm.heroDef.skills.R.upgradeNote);
+
+    // 全部 6 名英雄 × 4 主动技能均完整渲染 detail 与 upgradeNote，且二技能严格显示 [F] 绝无 [W]
+    for (const hero of HERO_LIST) {
+      const vm = buildSkillBarViewModel(makeHeroUnit({ heroId: hero.id, level: 12 }))!;
+      for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+        const html = renderSkillBarTooltipHtml(vm, slot);
+        const def = hero.skills[slot];
+        expect(html).toContain(def.detail);
+        expect(html).toContain(def.upgradeNote);
+        expect(html).toContain(`[${SKILL_KEY_LABEL[slot]}]`);
+        expect(html).not.toContain('[W]');
+      }
+      const passiveHtml = renderSkillBarTooltipHtml(vm, 'P');
+      expect(passiveHtml).toContain(hero.passive.detail);
+    }
+
+    // 边界：detail 为空时回退 summary；upgradeNote 为空时省略阶位区块；XSS 载荷严格转义
+    const xss = `"><script>alert(1)</script><img src=x onerror=alert(2)>`;
+    const fallbackVm: SkillBarViewModel = {
+      ...wpVm,
+      slots: wpVm.slots.map((s) =>
+        s.slot === 'W'
+          ? {
+              ...s,
+              def: {
+                ...s.def,
+                detail: '   ',
+                summary: '兜底简要说明',
+                upgradeNote: '',
+              },
+            }
+          : s.slot === 'Q'
+            ? {
+                ...s,
+                def: {
+                  ...s.def,
+                  detail: xss,
+                  upgradeNote: xss,
+                  whenToCast: xss,
+                  whenNotToCast: xss,
+                },
+              }
+            : s,
+      ),
+    };
+    const wFallbackHtml = renderSkillBarTooltipHtml(fallbackVm, 'W');
+    expect(wFallbackHtml).toContain('[F] 回风踏步');
+    expect(wFallbackHtml).toContain('兜底简要说明');
+    expect(wFallbackHtml).not.toContain('bl-tooltip-upgrade');
+
+    const qXssHtml = renderSkillBarTooltipHtml(fallbackVm, 'Q');
+    expect(qXssHtml).not.toContain('<script');
+    expect(qXssHtml).not.toContain('<img');
+    expect(qXssHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+
+    // 边界：非有限冷却值不会拼出 NaNs
+    const nanCdVm: SkillBarViewModel = {
+      ...wpVm,
+      slots: wpVm.slots.map((s) =>
+        s.slot === 'E' ? { ...s, maxCooldownSeconds: Number.NaN } : s,
+      ),
+    };
+    const nanCdHtml = renderSkillBarTooltipHtml(nanCdVm, 'E');
+    expect(nanCdHtml).toContain('冷却 0s');
+    expect(nanCdHtml).not.toContain('NaN');
+  });
+});
+
+class SkillBarStubClassList {
+  private readonly set = new Set<string>();
+  add(...tokens: string[]): void {
+    for (const t of tokens) {
+      if (t) this.set.add(t);
+    }
+  }
+  remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    if (force === undefined) {
+      if (this.set.has(token)) {
+        this.set.delete(token);
+        return false;
+      }
+      this.set.add(token);
+      return true;
+    }
+    if (force) {
+      this.set.add(token);
+      return true;
+    }
+    this.set.delete(token);
+    return false;
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class SkillBarStubElement {
+  readonly tagName: string;
+  className = '';
+  type = '';
+  textContent = '';
+  readonly dataset: Record<string, string> = {};
+  readonly attributes: Record<string, string> = {};
+  readonly classList = new SkillBarStubClassList();
+  readonly style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+    {} as Record<string, string>,
+    {
+      setProperty(this: Record<string, string>, k: string, v: string): void {
+        this[k] = v;
+      },
+    },
+  );
+  children: SkillBarStubElement[] = [];
+  parent: SkillBarStubElement | null = null;
+  private _innerHTML = '';
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  get innerHTML(): string {
+    return this._innerHTML;
+  }
+
+  set innerHTML(html: string) {
+    this._innerHTML = html;
+    this.children = [];
+    const tagRe = /<(div|span|button)\b([^>]*)>/gi;
+    let match: RegExpExecArray | null = tagRe.exec(html);
+    while (match !== null) {
+      const child = new SkillBarStubElement(match[1]!);
+      const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+      let attrMatch: RegExpExecArray | null = attrRe.exec(match[2] ?? '');
+      while (attrMatch !== null) {
+        const name = attrMatch[1]!;
+        const value = attrMatch[2]!;
+        child.attributes[name] = value;
+        if (name === 'class') {
+          child.className = value;
+          for (const cls of value.split(/\s+/)) child.classList.add(cls);
+        } else if (name.startsWith('data-')) {
+          const camelKey = name
+            .slice(5)
+            .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+          child.dataset[camelKey] = value;
+        }
+        attrMatch = attrRe.exec(match[2] ?? '');
+      }
+      child.parent = this;
+      this.children.push(child);
+      match = tagRe.exec(html);
+    }
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
+  }
+
+  appendChild(child: SkillBarStubElement): SkillBarStubElement {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove(): void {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+    }
+  }
+
+  addEventListener(): void {}
+  blur(): void {}
+
+  matches(selector: string): boolean {
+    const roleMatch = /^\[data-role="([^"]+)"\]$/.exec(selector);
+    if (roleMatch) return this.dataset.role === roleMatch[1];
+    const testIdMatch = /^\[data-testid="([^"]+)"\]$/.exec(selector);
+    if (testIdMatch) return this.dataset.testid === testIdMatch[1];
+    return false;
+  }
+
+  querySelector(selector: string): SkillBarStubElement | null {
+    for (const child of this.children) {
+      if (child.matches(selector)) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  }
+}
+
+function withSkillBarStubDom(run: (container: SkillBarStubElement) => void): void {
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g.document;
+  g.document = {
+    createElement(tag: string): SkillBarStubElement {
+      return new SkillBarStubElement(tag);
+    },
+  };
+  try {
+    run(new SkillBarStubElement('div'));
+  } finally {
+    g.document = prevDoc;
+  }
+}
+
+describe('mountSkillBar DOM status pills & tooltip rendering', () => {
+  it('renders Ironwall tower shield share and fortify countdown pills simultaneously without masking', () => {
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      const iwSnap: IronwallHudSnapshot = {
+        rockStacks: 6,
+        maxRockStacks: 10,
+        rockDecayRemainingSeconds: 3.4,
+        passiveDrPercent: 6,
+        wFortifyRemainingSeconds: 2.8,
+        towerShieldShareActive: true,
+        lastSharedTowerId: 2,
+        lastQHitCount: 3,
+        lastQRefunded: true,
+        lastTauntCount: 4,
+        activeSealRings: 1,
+        shockwaveFlashRemainingSeconds: 0,
+      };
+      const iwVm = buildSkillBarViewModel(
+        makeHeroUnit({
+          heroId: 'ironwall',
+          name: '铁壁',
+          silhouette: 'shield',
+          level: 6,
+          shield: 320,
+        }),
+        { ironwall: iwSnap },
+      )!;
+
+      handle.update(iwVm);
+      expect(statusTagsEl.innerHTML).toContain('岩契 6/10 (-6%伤)');
+      expect(statusTagsEl.innerHTML).toContain('护塔分盾');
+      expect(statusTagsEl.innerHTML).toContain('玄甲 2.8s');
+      expect(statusTagsEl.innerHTML).toContain('嘲讽 4敌');
+      expect(statusTagsEl.innerHTML).toContain('封岳定身');
+
+      // 仅护塔分盾（玄甲倒计时为 0）与仅玄甲（未护塔）各自独立显示，且非有限倒计时安全过滤
+      handle.update({
+        ...iwVm,
+        ironwall: { ...iwSnap, wFortifyRemainingSeconds: 0, towerShieldShareActive: true },
+      });
+      expect(statusTagsEl.innerHTML).toContain('护塔分盾');
+      expect(statusTagsEl.innerHTML).not.toContain('玄甲');
+
+      handle.update({
+        ...iwVm,
+        ironwall: { ...iwSnap, wFortifyRemainingSeconds: 3.5, towerShieldShareActive: false },
+      });
+      expect(statusTagsEl.innerHTML).not.toContain('护塔分盾');
+      expect(statusTagsEl.innerHTML).toContain('玄甲 3.5s');
+
+      handle.update({
+        ...iwVm,
+        ironwall: { ...iwSnap, wFortifyRemainingSeconds: 0.02, towerShieldShareActive: true },
+      });
+      expect(statusTagsEl.innerHTML).toContain('护塔分盾');
+      expect(statusTagsEl.innerHTML).toContain('玄甲 0.1s');
+      expect(statusTagsEl.innerHTML).not.toContain('玄甲 0.0s');
+
+      handle.update({
+        ...iwVm,
+        ironwall: { ...iwSnap, wFortifyRemainingSeconds: Number.NaN, towerShieldShareActive: true },
+      });
+      expect(statusTagsEl.innerHTML).toContain('护塔分盾');
+      expect(statusTagsEl.innerHTML).not.toContain('玄甲');
+
+      // 悬停 F(W 槽) 技能浮卡展示玄甲壁垒完整 detail 与 upgradeNote，键帽显示 [F]
+      handle.setTooltipSlot('W');
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
+      expect(tooltipEl.innerHTML).toContain('[F] 玄甲壁垒');
+      expect(tooltipEl.innerHTML).not.toContain('[W]');
+      expect(tooltipEl.innerHTML).toContain('9.5% 最大生命值');
+      expect(tooltipEl.innerHTML).toContain('16% 伤害减免');
+      expect(tooltipEl.innerHTML).toContain(iwVm.heroDef.skills.W.upgradeNote);
+
+      // 悬停中若 detail/upgradeNote 更新，浮卡缓存应立即失效重绘
+      handle.update({
+        ...iwVm,
+        slots: iwVm.slots.map((s) =>
+          s.slot === 'W'
+            ? {
+                ...s,
+                def: {
+                  ...s.def,
+                  detail: '更新后玄甲详述',
+                  upgradeNote: '更新后阶位说明',
+                },
+              }
+            : s,
+        ),
+      });
+      expect(tooltipEl.innerHTML).toContain('更新后玄甲详述');
+      expect(tooltipEl.innerHTML).toContain('更新后阶位说明');
+
+      handle.destroy();
+      expect(container.children).toHaveLength(0);
+    });
   });
 });

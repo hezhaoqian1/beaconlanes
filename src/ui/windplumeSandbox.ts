@@ -24,7 +24,6 @@ import {
   LANTERNKEEPER_W_RANGE,
   NIGHTSWALLOW_E_RADIUS,
   NIGHTSWALLOW_Q_CONVERGE_RADIUS,
-  NIGHTSWALLOW_Q_RANGE,
   NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_RANGE,
   NIGHTSWALLOW_R_SPLASH_RADIUS,
@@ -48,6 +47,7 @@ import {
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
   computeLanternkeeperWPreview,
+  computeNightswallowQPreview,
   computeNightswallowRExecuteThreshold,
   computeNightswallowWBlinkPreview,
   computeStarsparkQPreview,
@@ -935,15 +935,12 @@ function drawNightswallowShapePreview(
   alphaScale: number,
 ): void {
   const worldTarget = screenToWorld(mouseScreen);
-  const dx = worldTarget.x - hero.pos.x;
-  const dy = worldTarget.y - hero.pos.y;
-  const rawDist = Math.hypot(dx, dy);
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      const clampedDist = Math.min(NIGHTSWALLOW_Q_RANGE, rawDist > 1e-4 ? rawDist : 240);
-      const cx = hero.pos.x + aimDir.x * clampedDist;
-      const cy = hero.pos.y + aimDir.y * clampedDist;
+      const qPreview = computeNightswallowQPreview(hero, latestView.units, worldTarget);
+      const cx = qPreview.aimPoint.x;
+      const cy = qPreview.aimPoint.y;
       ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.82 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.beginPath();
@@ -967,6 +964,39 @@ function drawNightswallowShapePreview(
       ctx2d.arc(cx, cy, NIGHTSWALLOW_Q_CONVERGE_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.stroke();
+
+      // 区分 1.65× 核心交汇主目标与 60% 溅射副目标（与 castNightswallowSkill('Q') 1:1 对齐）
+      if (qPreview.primaryConvergeTargetId !== null) {
+        const primary = latestView.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
+        if (primary) {
+          ctx2d.strokeStyle = `rgba(125, 211, 252, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.4;
+          ctx2d.beginPath();
+          ctx2d.arc(primary.pos.x, primary.pos.y, primary.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+          ctx2d.fillStyle = `rgba(224, 242, 254, ${(0.96 * alphaScale).toFixed(3)})`;
+          ctx2d.font = 'bold 11px system-ui, sans-serif';
+          ctx2d.textAlign = 'center';
+          ctx2d.fillText('核心 1.65×', primary.pos.x, primary.pos.y - primary.radius - 12);
+        }
+      }
+      if (qPreview.secondaryConvergeTargetIds.length > 0) {
+        ctx2d.setLineDash([4, 3]);
+        ctx2d.strokeStyle = `rgba(148, 163, 184, ${(0.78 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
+        for (const secId of qPreview.secondaryConvergeTargetIds) {
+          const sec = latestView.units.find((u) => u.id === secId);
+          if (!sec) continue;
+          ctx2d.beginPath();
+          ctx2d.arc(sec.pos.x, sec.pos.y, sec.radius + 5, 0, Math.PI * 2);
+          ctx2d.stroke();
+          ctx2d.fillStyle = `rgba(203, 213, 225, ${(0.85 * alphaScale).toFixed(3)})`;
+          ctx2d.font = '10px system-ui, sans-serif';
+          ctx2d.textAlign = 'center';
+          ctx2d.fillText('溅射 60%', sec.pos.x, sec.pos.y - sec.radius - 10);
+        }
+        ctx2d.setLineDash([]);
+      }
       break;
     }
     case 'W': {

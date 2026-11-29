@@ -1024,6 +1024,24 @@ function describeFailureReason(
   }
 }
 
+function describeCompactFailureReason(
+  reason: PurchaseFailureReason | undefined,
+  goldShortfall: number,
+): string {
+  switch (reason) {
+    case 'shop_unavailable':
+      return '营市未开';
+    case 'inventory_full':
+      return '背包已满';
+    case 'insufficient_gold':
+      return goldShortfall > 0 ? `还差 ${goldShortfall}g` : '金币不足';
+    case 'unknown_item':
+      return '未知装备';
+    default:
+      return '不可购买';
+  }
+}
+
 function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
   const classes = [
     'bl-shop-item-card',
@@ -1035,6 +1053,7 @@ function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
 
   const pipsHtml = entry.isFinished
     ? `<div class="bl-shop-comp-pips" title="已有合成部件 ${entry.ownedComponentCount}/${entry.totalComponentCount}">
+        ${entry.ownedComponentCount > 0 ? `<span class="bl-shop-comp-count">${entry.ownedComponentCount}/${entry.totalComponentCount}</span>` : ''}
         <span class="bl-shop-comp-pip${entry.ownedComponentCount >= 1 ? ' bl-shop-comp-pip--owned' : ''}"></span>
         <span class="bl-shop-comp-pip${entry.ownedComponentCount >= 2 ? ' bl-shop-comp-pip--owned' : ''}"></span>
       </div>`
@@ -1085,9 +1104,14 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         .filter(Boolean)
         .join(' ');
 
+      const nameBadge = node.owned
+        ? '<span class="bl-shop-comp-owned-badge">✓ 已拥有</span>'
+        : `<span class="bl-shop-comp-cost-badge">${node.cost}g</span>`;
       const statusText = node.owned
-        ? `✓ 已拥有（槽${(node.matchedSlotIndex ?? 0) + 1} · 折抵 ${node.cost}g）`
-        : `未拥有 · 标价 ${node.cost}g`;
+        ? node.matchedSlotIndex !== null
+          ? `槽${node.matchedSlotIndex + 1} · 已折抵 ${node.cost}g`
+          : `已拥有 · 已折抵 ${node.cost}g`
+        : `未拥有 · 需补 ${node.cost}g`;
       const statusClass = node.owned
         ? 'bl-shop-comp-status bl-shop-comp-status--owned'
         : 'bl-shop-comp-status bl-shop-comp-status--missing';
@@ -1096,25 +1120,26 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         ? `data-action="select-item" data-item-id="${escapeHtml(node.itemId)}"`
         : `data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}"`;
 
+      const quickBuyFullReason = node.canQuickBuy
+        ? `快捷购买 ${node.item.name}（${node.cost}g）`
+        : describeFailureReason(node.quickBuyReason, node.goldShortfall);
+      const quickBuyLabel = node.canQuickBuy
+        ? `快捷买单件 ${node.cost}g`
+        : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
+
       const footerActions = node.owned
         ? `<button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">查看其他合成去向</button>`
-        : `<button type="button" class="bl-shop-comp-quickbuy" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${
-            node.canQuickBuy
-              ? `快捷买单件 ${node.cost}g`
-              : escapeHtml(
-                  describeFailureReason(
-                    node.quickBuyReason,
-                    node.goldShortfall,
-                  ),
-                )
-          }</button>
+        : `<button type="button" class="bl-shop-comp-quickbuy" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" title="${escapeHtml(quickBuyFullReason)}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${escapeHtml(quickBuyLabel)}</button>
           <button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">去向</button>`;
 
       return `<div class="${nodeClasses}" data-testid="recipe-node-${node.slotPosition}">
         <button type="button" class="bl-shop-comp-main" ${mainAction}>
           <div class="bl-shop-comp-icon">${renderItemIconSvg(node.item.iconShape, node.item.accentColor, node.item.tier)}</div>
           <div class="bl-shop-comp-info">
-            <span class="bl-shop-comp-name">${escapeHtml(node.item.name)}</span>
+            <div class="bl-shop-comp-name-row">
+              <span class="bl-shop-comp-name">${escapeHtml(node.item.name)}</span>
+              ${nameBadge}
+            </div>
             <span class="${statusClass}">${escapeHtml(statusText)}</span>
           </div>
         </button>
@@ -1123,40 +1148,49 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
     })
     .join('');
 
-  const compA = tree.components[0];
-  const compB = tree.components[1];
-  const formulaA = compA
-    ? `<span class="bl-shop-formula-chip${compA.owned ? ' bl-shop-formula-chip--owned' : ''}">${escapeHtml(compA.item.name)} ${compA.owned ? '✓' : `${compA.cost}g`}</span>`
-    : '';
-  const formulaB = compB
-    ? `<span class="bl-shop-formula-chip${compB.owned ? ' bl-shop-formula-chip--owned' : ''}">${escapeHtml(compB.item.name)} ${compB.owned ? '✓' : `${compB.cost}g`}</span>`
-    : '';
-  const savedLabel =
-    tree.savedGold > 0 ? `，已折抵 ${tree.savedGold}g` : '';
+  const renderFormulaComp = (node: RecipeNodeViewModel): string => {
+    if (node.owned) {
+      return `<span class="bl-shop-formula-chip bl-shop-formula-chip--owned">✓ ${escapeHtml(node.item.name)} <s class="bl-shop-formula-orig">${node.cost}g</s></span>`;
+    }
+    return `<span class="bl-shop-formula-chip">${escapeHtml(node.item.name)} ${node.cost}g</span>`;
+  };
+
+  const formulaParts = [
+    ...tree.components.map(renderFormulaComp),
+    `<span class="bl-shop-formula-chip bl-shop-formula-chip--fee">合成差价 ${tree.combineCost}g</span>`,
+  ];
+  const formulaLeftHtml = formulaParts.join(
+    '<span class="bl-shop-formula-op">+</span>',
+  );
+  const progressSummary =
+    tree.savedGold > 0
+      ? `<span class="bl-shop-tree-progress bl-shop-tree-progress--active">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g</span>`
+      : `<span class="bl-shop-tree-progress">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g</span>`;
+  const resultChipHtml =
+    tree.savedGold > 0
+      ? `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} · 实付 ${tree.netCost}g<em class="bl-shop-formula-saved">（已抵 ${tree.savedGold}g）</em></span>`
+      : `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} ${tree.fullCost}g</span>`;
 
   return `<div class="bl-shop-tree-section" data-testid="recipe-tree">
     <div class="bl-shop-tree-label">
       <span>2 合 1 合成路线图</span>
-      <span>已备齐 ${tree.ownedComponentCount} / ${tree.totalComponentCount} 部件</span>
+      ${progressSummary}
     </div>
     <div class="bl-shop-tree-svg-wrap">
       ${renderCraftingTreeSvg(tree)}
-      <div class="bl-shop-combine-pill">+ 合成费 ${tree.combineCost}g</div>
+      <div class="bl-shop-combine-pill">+ 合成差价 ${tree.combineCost}g</div>
     </div>
     <div class="bl-shop-tree-nodes">${nodesHtml}</div>
-    <div class="bl-shop-formula-strip">
-      ${formulaA}
-      <span class="bl-shop-formula-op">+</span>
-      ${formulaB}
-      <span class="bl-shop-formula-op">+</span>
-      <span class="bl-shop-formula-chip">合成费 ${tree.combineCost}g</span>
-      <span class="bl-shop-formula-op">──▶</span>
-      <span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)}（净价 ${tree.netCost}g${savedLabel}）</span>
+    <div class="bl-shop-formula-strip" data-testid="recipe-formula">
+      ${formulaLeftHtml}
+      <span class="bl-shop-formula-op">=</span>
+      ${resultChipHtml}
     </div>
   </div>`;
 }
 
 function renderBasicUpgradesSectionHtml(
+  selectedItem: ItemDefinition,
   buildsInto: readonly BasicUpgradeOptionViewModel[],
 ): string {
   const cardsHtml = buildsInto
@@ -1164,16 +1198,22 @@ function renderBasicUpgradesSectionHtml(
       const recStar = up.isRecommended
         ? '<span class="bl-shop-rec-star">★推荐</span>'
         : '';
-      const partnerClass = up.partnerOwned
-        ? 'bl-shop-partner-pill bl-shop-partner-pill--owned'
-        : 'bl-shop-partner-pill bl-shop-partner-pill--missing';
-      const partnerState = up.partnerOwned
-        ? '✓ 已拥有'
-        : `未拥有 ${up.partnerItem.cost}g`;
+      const selfChip = up.selfOwned
+        ? `<span class="bl-shop-partner-pill bl-shop-partner-pill--owned">✓ ${escapeHtml(selectedItem.name)}</span>`
+        : `<span class="bl-shop-partner-pill bl-shop-partner-pill--missing">${escapeHtml(selectedItem.name)} ${selectedItem.cost}g</span>`;
+      const partnerChip = up.partnerOwned
+        ? `<span class="bl-shop-partner-pill bl-shop-partner-pill--owned">✓ ${escapeHtml(up.partnerItem.name)}</span>`
+        : `<span class="bl-shop-partner-pill bl-shop-partner-pill--missing">${escapeHtml(up.partnerItem.name)} ${up.partnerItem.cost}g</span>`;
       const savedText =
         up.savedGold > 0
-          ? `<span class="bl-shop-badge bl-shop-badge--saved">折抵 ${up.savedGold}g</span>`
+          ? `<span class="bl-shop-badge bl-shop-badge--saved">已抵 ${up.savedGold}g</span>`
           : '';
+      const origPrice =
+        up.savedGold > 0
+          ? `<span class="bl-shop-orig-price">${up.fullCost}g</span>`
+          : '';
+      const payPriceLabel =
+        up.savedGold > 0 ? `实付 ${up.netCost}g` : `${up.fullCost}g`;
 
       return `<button type="button" class="bl-shop-upgrade-card" data-action="select-item" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-card-${escapeHtml(up.itemId)}">
         <div class="bl-shop-upgrade-icon">${renderItemIconSvg(up.item.iconShape, up.item.accentColor, up.item.tier)}</div>
@@ -1181,15 +1221,20 @@ function renderBasicUpgradesSectionHtml(
           <div class="bl-shop-upgrade-title">
             <span>${escapeHtml(up.item.name)}</span>
             ${recStar}
+            ${savedText}
           </div>
           <div class="bl-shop-upgrade-partner">
-            <span>搭档：${escapeHtml(up.partnerItem.name)}</span>
-            <span class="${partnerClass}">${partnerState}</span>
-            ${savedText}
+            ${selfChip}
+            <span class="bl-shop-formula-op">+</span>
+            ${partnerChip}
+            <span class="bl-shop-partner-fee">+ 差价 ${up.combineCost}g</span>
           </div>
         </div>
         <div class="bl-shop-upgrade-right">
-          <span class="bl-shop-net-price${up.canAfford ? '' : ' bl-shop-net-price--short'}">净价 ${up.netCost}g</span>
+          <div class="bl-shop-price-group">
+            ${origPrice}
+            <span class="bl-shop-net-price${up.canAfford ? '' : ' bl-shop-net-price--short'}">${payPriceLabel}</span>
+          </div>
           <span class="bl-shop-upgrade-cta">进入合成树 ›</span>
         </div>
       </button>`;
@@ -1205,7 +1250,10 @@ function renderBasicUpgradesSectionHtml(
   </div>`;
 }
 
-function renderDetailPaneHtml(vm: ShopPanelViewModel): string {
+/**
+ * 渲染营市右侧装备详情与 2 合 1 合成路线区 HTML（纯函数，便于单元测试直接校验合成公式与高亮）。
+ */
+export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
   const detail = vm.selectedDetail;
   const item = detail.item;
   const accent = sanitizeHexColor(item.accentColor);
@@ -1228,6 +1276,10 @@ function renderDetailPaneHtml(vm: ShopPanelViewModel): string {
     detail.savedGold > 0
       ? `<span class="bl-shop-orig-price">${detail.fullCost}g</span>`
       : '';
+  const payTag =
+    detail.savedGold > 0
+      ? '<span class="bl-shop-detail-pay-tag">实付</span>'
+      : '';
 
   const statsHtml = detail.statLabels
     .map((label) => `<span class="bl-shop-stat-chip">${escapeHtml(label)}</span>`)
@@ -1248,17 +1300,24 @@ function renderDetailPaneHtml(vm: ShopPanelViewModel): string {
 
   const middleSectionHtml = detail.recipeTree
     ? renderFinishedRecipeSectionHtml(detail.recipeTree)
-    : renderBasicUpgradesSectionHtml(detail.buildsInto);
+    : renderBasicUpgradesSectionHtml(item, detail.buildsInto);
 
   let primaryCtaLabel: string;
   if (detail.canBuy) {
     if (detail.isFinished && detail.savedGold > 0) {
-      primaryCtaLabel = `一键合成 · ${item.name}（净付 ${detail.netCost}g · 省 ${detail.savedGold}g）`;
+      primaryCtaLabel = `一键合成 · ${item.name}（实付差价 ${detail.netCost}g · 已抵 ${detail.savedGold}g）`;
     } else if (detail.isFinished) {
       primaryCtaLabel = `一键购买 · ${item.name}（${detail.netCost}g）`;
     } else {
       primaryCtaLabel = `快捷购买 · ${item.name}（${detail.netCost}g）`;
     }
+  } else if (
+    detail.isFinished &&
+    detail.savedGold > 0 &&
+    detail.cannotBuyReason === 'insufficient_gold' &&
+    detail.goldShortfall > 0
+  ) {
+    primaryCtaLabel = `${item.name} · 实付差价 ${detail.netCost}g（还差 ${detail.goldShortfall}g）`;
   } else {
     primaryCtaLabel = `${item.name} · ${describeFailureReason(
       detail.cannotBuyReason,
@@ -1276,6 +1335,7 @@ function renderDetailPaneHtml(vm: ShopPanelViewModel): string {
           <span class="bl-shop-detail-name">${escapeHtml(item.name)}</span>
           <div class="bl-shop-detail-price-box">
             ${origPrice}
+            ${payTag}
             <span class="bl-shop-detail-net">${detail.netCost}g</span>
           </div>
         </div>
@@ -1455,7 +1515,7 @@ export function mountShopPanel(
     const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
     if (detailKey !== lastDetailKey) {
       lastDetailKey = detailKey;
-      detailEl.innerHTML = renderDetailPaneHtml(vm);
+      detailEl.innerHTML = renderShopDetailHtml(vm);
     }
 
     const inventoryKey = `${invKey}|${vm.selectedItemId}|${vm.shopAccessible}`;
