@@ -21,12 +21,35 @@ export const TIDEBREAKER_MAX_MISSING_HP_RATIO = 0.7;
 export const TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO = 0.6; // 满层 +42% 全伤害
 export const TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO = 0.35; // 满层 +24.5% 攻速
 
+export const TIDEBREAKER_Q_MIN_DASH_DISTANCE = 80;
 export const TIDEBREAKER_Q_DASH_DISTANCE = 250;
 export const TIDEBREAKER_Q_CAPSULE_HALF_WIDTH = 65; // width 130 / 2
 export const TIDEBREAKER_Q_END_RADIUS = 135;
 export const TIDEBREAKER_Q2_RADIUS = 145;
 export const TIDEBREAKER_Q2_EXECUTE_HP_RATIO = 0.35;
 export const TIDEBREAKER_Q2_EXECUTE_MULT = 1.3;
+
+/**
+ * 计算断潮客 Q1「踏浪斩」受光标距离控制的实际突进距离（[80, 250] 码）：
+ * - 未传 targetPos 时按朝向满距突进 250 码；
+ * - 传入合法 targetPos 时按目标距离截断在 [80, 250] 码之间，近身拼刀不再强行穿飞 190 码导致二段回潮斩与近战普攻双双空挥。
+ */
+export function resolveTidebreakerQDashDistance(
+  hero: UnitState,
+  targetPos?: Vec2,
+): number {
+  if (!targetPos || !Number.isFinite(targetPos.x) || !Number.isFinite(targetPos.y)) {
+    return TIDEBREAKER_Q_DASH_DISTANCE;
+  }
+  const rawDist = Math.hypot(targetPos.x - hero.pos.x, targetPos.y - hero.pos.y);
+  if (!Number.isFinite(rawDist)) {
+    return TIDEBREAKER_Q_DASH_DISTANCE;
+  }
+  return Math.max(
+    TIDEBREAKER_Q_MIN_DASH_DISTANCE,
+    Math.min(TIDEBREAKER_Q_DASH_DISTANCE, rawDist),
+  );
+}
 
 export const TIDEBREAKER_W_DR = 0.35;
 export const TIDEBREAKER_W_RECORD_RATIO = 0.4;
@@ -855,7 +878,7 @@ export function castTidebreakerSkill(
         return true;
       }
 
-      // 一段「踏浪斩」：被定身阻断；耗蓝突进 250 码横斩；命中 >=1 敌开启 3 秒零蓝耗二段窗口
+      // 一段「踏浪斩」：被定身阻断；耗蓝按光标距离突进 80~250 码横斩；命中 >=1 敌开启 3 秒零蓝耗二段窗口
       if (hasActiveStatus(liveHero, 'root')) {
         return false;
       }
@@ -873,9 +896,10 @@ export function castTidebreakerSkill(
       liveHero.facing = Math.atan2(aimDir.y, aimDir.x);
 
       const startPos: Vec2 = { x: liveHero.pos.x, y: liveHero.pos.y };
+      const dashDist = resolveTidebreakerQDashDistance(liveHero, targetPos);
       displaceUnitSafe(ctx, liveHero, {
-        x: aimDir.x * TIDEBREAKER_Q_DASH_DISTANCE,
-        y: aimDir.y * TIDEBREAKER_Q_DASH_DISTANCE,
+        x: aimDir.x * dashDist,
+        y: aimDir.y * dashDist,
       });
       const endPos: Vec2 = { x: liveHero.pos.x, y: liveHero.pos.y };
 

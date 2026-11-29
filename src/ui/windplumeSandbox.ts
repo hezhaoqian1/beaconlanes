@@ -55,6 +55,7 @@ import {
   createHeroSystem,
   getXpToNextLevel,
   resolveNightswallowRTarget,
+  resolveTidebreakerQDashDistance,
   type NightswallowPlayBounds,
 } from '../sim/heroes';
 import {
@@ -113,6 +114,7 @@ interface SkillCastVfx {
   age: number;
   duration: number;
   isQ2?: boolean;
+  targetPos?: Vec2;
 }
 
 const canvas = document.getElementById('arena') as HTMLCanvasElement;
@@ -436,6 +438,7 @@ function ingestEvents(events: readonly SimEvent[]): void {
           age: 0,
           duration: ev.slot === 'R' ? 0.75 : ev.slot === 'Q' ? 0.45 : 0.48,
           isQ2,
+          targetPos: ev.targetPos ? { x: ev.targetPos.x, y: ev.targetPos.y } : undefined,
         });
         break;
       }
@@ -780,6 +783,7 @@ function drawTidebreakerShapePreview(
   aimDir: Vec2,
   alphaScale: number,
   isQ2Override?: boolean,
+  targetPosOverride?: Vec2,
 ): void {
   const angle = Math.atan2(aimDir.y, aimDir.x);
   const tbSnap = heroSystem.getTidebreakerSnapshot(hero.id, hero);
@@ -810,16 +814,29 @@ function drawTidebreakerShapePreview(
           }
         }
       } else {
-        // 一段踏浪斩：250×130 突进横斩
+        // 一段踏浪斩：悬停按光标距离动态收放 80~250 码；施法残影严格取 startPos -> endPos 真实位移长度（贴墙钳位不探出墙外）
+        const dashDist = targetPosOverride
+          ? Math.hypot(targetPosOverride.x - hero.pos.x, targetPosOverride.y - hero.pos.y)
+          : resolveTidebreakerQDashDistance(hero, screenToWorld(mouseScreen));
+        if (!targetPosOverride) {
+          ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.32 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.4;
+          ctx2d.setLineDash([8, 6]);
+          ctx2d.beginPath();
+          ctx2d.arc(hero.pos.x, hero.pos.y, TIDEBREAKER_Q_DASH_DISTANCE, 0, Math.PI * 2);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+        }
+
         ctx2d.translate(hero.pos.x, hero.pos.y);
         ctx2d.rotate(angle);
         ctx2d.fillStyle = `rgba(230, 126, 34, ${(0.14 * alphaScale).toFixed(3)})`;
-        ctx2d.fillRect(0, -65, TIDEBREAKER_Q_DASH_DISTANCE, 130);
+        ctx2d.fillRect(0, -65, dashDist, 130);
         ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.9 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 2.2;
-        ctx2d.strokeRect(0, -65, TIDEBREAKER_Q_DASH_DISTANCE, 130);
+        ctx2d.strokeRect(0, -65, dashDist, 130);
         ctx2d.beginPath();
-        ctx2d.arc(TIDEBREAKER_Q_DASH_DISTANCE, 0, 135, -Math.PI * 0.55, Math.PI * 0.55);
+        ctx2d.arc(dashDist, 0, 135, -Math.PI * 0.55, Math.PI * 0.55);
         ctx2d.stroke();
       }
       break;
@@ -1610,13 +1627,14 @@ function drawSkillShapePreview(
   aimDir: Vec2,
   alphaScale: number,
   isQ2Override?: boolean,
+  targetPosOverride?: Vec2,
 ): void {
   if (heroId === 'ironwall') {
     drawIronwallShapePreview(hero, slot, aimDir, alphaScale);
     return;
   }
   if (heroId === 'tidebreaker') {
-    drawTidebreakerShapePreview(hero, slot, aimDir, alphaScale, isQ2Override);
+    drawTidebreakerShapePreview(hero, slot, aimDir, alphaScale, isQ2Override, targetPosOverride);
     return;
   }
   if (heroId === 'nightswallow') {
@@ -1958,7 +1976,7 @@ function drawWorld(): void {
     const fade = 1 - fx.age / fx.duration;
     const ghostHero = hero ? { ...hero, pos: fx.origin } : undefined;
     if (ghostHero) {
-      drawSkillShapePreview(ghostHero, fx.heroId, fx.slot, fx.aimDir, fade, fx.isQ2);
+      drawSkillShapePreview(ghostHero, fx.heroId, fx.slot, fx.aimDir, fade, fx.isQ2, fx.targetPos);
       if (fx.slot === 'R' && (fx.heroId === 'windplume' || fx.heroId === 'tidebreaker')) {
         const ultRange =
           fx.heroId === 'tidebreaker'
