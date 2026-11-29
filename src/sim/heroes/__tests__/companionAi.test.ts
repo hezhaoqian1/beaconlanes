@@ -1438,4 +1438,105 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedStarsparkR; i += 1) ssWorld.step();
     expect(checkedStarsparkR).toBe(true);
   });
+
+  it('[BF-Sync P2] Lanternkeeper global emergency R always pairs with move across anchor/retreat/combat branches so SimWorld default companion AI never hijacks her for 1 tick', () => {
+    const lkSys = createHeroSystem();
+    let checkedBranches = false;
+    let castTick = -1;
+    let lkHeroId = -1;
+
+    const lkWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'lanternkeeper'],
+      hooks: createCompanionHooks(lkSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedBranches || ctx.world.phase !== 'wave') return;
+          const enemy = ctx.world.units.find(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          const allyTowers = ctx.world.units.filter(
+            (u) => u.alive && u.team === hero.team && u.kind === 'tower',
+          );
+          const tower = allyTowers.reduce<UnitState | undefined>(
+            (front, t) => (!front || t.pos.y < front.pos.y ? t : front),
+            undefined,
+          );
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (!enemy || !tower || !player) return;
+
+          const liveEnemy = ctx.getUnit(enemy.id)!;
+          lkHeroId = hero.id;
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+
+          // 1) Retreat branch (Lanternkeeper herself <35% HP & chased by nearby enemy):
+          //    must emit retreat move + cast_skill(R) (prioritized over W/Q, max 1 cast_skill)
+          hero.hp = Math.round(hero.maxHp * 0.25);
+          hero.pos = { x: tower.pos.x, y: tower.pos.y };
+          liveEnemy.pos = { x: tower.pos.x, y: tower.pos.y - 120 };
+          player.hp = player.maxHp;
+          const retreatCmds = decideCompanionCommands(ctx, hero);
+          const retreatMove = retreatCmds.find((c) => c.type === 'move');
+          const retreatSkills = retreatCmds.filter((c) => c.type === 'cast_skill');
+          expect(retreatMove).toBeDefined();
+          if (retreatMove && retreatMove.type === 'move') {
+            expect(retreatMove.dir.y).toBeGreaterThan(0);
+          }
+          expect(retreatSkills).toHaveLength(1);
+          expect(retreatSkills[0]).toMatchObject({ type: 'cast_skill', slot: 'R' });
+
+          // 2) Combat branch (Lanternkeeper full HP with nearby enemy, player dying near enemy):
+          //    must emit move + cast_skill(R) and max 1 cast_skill
+          hero.hp = hero.maxHp;
+          player.hp = Math.round(player.maxHp * 0.25);
+          player.pos = { x: liveEnemy.pos.x, y: liveEnemy.pos.y + 80 };
+          const combatCmds = decideCompanionCommands(ctx, hero);
+          const combatSkills = combatCmds.filter((c) => c.type === 'cast_skill');
+          expect(combatCmds.some((c) => c.type === 'move')).toBe(true);
+          expect(combatSkills).toHaveLength(1);
+          expect(combatSkills[0]).toMatchObject({ type: 'cast_skill', slot: 'R' });
+
+          // 3) Anchor-hold branch (0 nearby enemies within 460px, player dying far north near enemy):
+          //    must emit stationary anchor move + cast_skill(R) AND prevent SimWorld default AI from pulling her north
+          hero.pos = { x: tower.pos.x, y: tower.pos.y - 90 };
+          hero.vel = { x: 0, y: 0 };
+          liveEnemy.pos = { x: tower.pos.x, y: tower.pos.y - 620 };
+          player.pos = { x: liveEnemy.pos.x, y: liveEnemy.pos.y + 80 };
+          player.hp = Math.round(player.maxHp * 0.25);
+
+          const anchorCmds = decideCompanionCommands(ctx, hero);
+          const anchorMove = anchorCmds.find((c) => c.type === 'move');
+          const anchorSkills = anchorCmds.filter((c) => c.type === 'cast_skill');
+          expect(anchorMove).toMatchObject({
+            type: 'move',
+            heroId: hero.id,
+            dir: { x: 0, y: 0 },
+          });
+          expect(anchorSkills).toHaveLength(1);
+          expect(anchorSkills[0]).toMatchObject({ type: 'cast_skill', slot: 'R' });
+
+          castTick = ctx.world.tick;
+          checkedBranches = true;
+        },
+      }),
+    });
+
+    lkWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedBranches; i += 1) {
+      lkWorld.step();
+    }
+    expect(checkedBranches).toBe(true);
+    expect(castTick).toBeGreaterThanOrEqual(0);
+
+    // Inspect world immediately after the tick where Lanternkeeper cast global R at her anchor:
+    // R must have fired (cooldown > 0) AND her velocity must remain 0 (no 1-tick hijack by default companion AI!)
+    const viewAfterCast = lkWorld.getReadOnlyWorldView();
+    const lkAfter = viewAfterCast.units.find((u) => u.id === lkHeroId);
+    expect(lkAfter).toBeDefined();
+    expect((lkAfter?.skillCooldownTicks?.R ?? 0)).toBeGreaterThan(0);
+    expect(lkAfter?.vel.x).toBe(0);
+    expect(lkAfter?.vel.y).toBe(0);
+  });
 });

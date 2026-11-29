@@ -1629,7 +1629,10 @@ export function decideCompanionCommands(
     }
   }
 
-  // 2.5 灯语者全局救急 R：仅在战斗波次（phase === 'wave'）且全图任一存活友方英雄 <35% 血并正处于真实交战/灼烧/危险区威胁时立即开 R
+  // 2.5 灯语者全局救急 R：仅在战斗波次（phase === 'wave'）且全图任一存活友方英雄 <35% 血并正处于真实交战/灼烧/危险区威胁时立即开 R。
+  // 注意：不可早退只返回 cast_skill（否则 SimWorld 不会登记 companionHookControlledTick，默认随从 AI 会接管 1 帧移动方向），
+  // 改为记录最高优先级全局技能指令并走正常撤退/守锚/风筝走位流程，保证该帧稳定附带 move 指令。
+  let urgentGlobalSkillCmd: SimCommand | null = null;
   if (hero.heroId === 'lanternkeeper' && getReadySkill(hero, 'R')) {
     const criticalAllyHero = world.units.some(
       (u) =>
@@ -1640,7 +1643,7 @@ export function decideCompanionCommands(
         isAllyHeroInActiveDanger(u, world),
     );
     if (criticalAllyHero) {
-      return [{ type: 'cast_skill', heroId: hero.id, slot: 'R' }];
+      urgentGlobalSkillCmd = { type: 'cast_skill', heroId: hero.id, slot: 'R' };
     }
   }
 
@@ -1795,7 +1798,9 @@ export function decideCompanionCommands(
       : computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
     commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
 
-    if (rawNearbyEnemies.length > 0 && !safeFromAllEnemies) {
+    if (urgentGlobalSkillCmd) {
+      commands.push(urgentGlobalSkillCmd);
+    } else if (rawNearbyEnemies.length > 0 && !safeFromAllEnemies) {
       if (hero.heroId === 'ironwall' && getReadySkill(hero, 'W')) {
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
       } else if (hero.heroId === 'windplume' && getReadySkill(hero, 'W')) {
@@ -1875,13 +1880,12 @@ export function decideCompanionCommands(
       );
       if (beaconThreats.length > 0) {
         const urgentThreat = findNearestUnit(beacon.pos, beaconThreats)!;
-        return [
-          {
-            type: 'move',
-            heroId: hero.id,
-            dir: normalize(urgentThreat.pos.x - hero.pos.x, urgentThreat.pos.y - hero.pos.y),
-          },
-        ];
+        const moveCmd: SimCommand = {
+          type: 'move',
+          heroId: hero.id,
+          dir: normalize(urgentThreat.pos.x - hero.pos.x, urgentThreat.pos.y - hero.pos.y),
+        };
+        return urgentGlobalSkillCmd ? [moveCmd, urgentGlobalSkillCmd] : [moveCmd];
       }
     }
     // 同路漏兵检测：若有本路敌军已越过己方身位向内城塔/烽火台推进，立即回追拦截
@@ -1905,24 +1909,22 @@ export function decideCompanionCommands(
       }
     }
     if (leakedBackliner) {
-      return [
-        {
-          type: 'move',
-          heroId: hero.id,
-          dir: normalize(leakedBackliner.pos.x - hero.pos.x, leakedBackliner.pos.y - hero.pos.y),
-        },
-      ];
-    }
-    if (dist(hero.pos, anchorPos) <= ANCHOR_STOP_RADIUS) {
-      return [{ type: 'move', heroId: hero.id, dir: zeroVec() }];
-    }
-    return [
-      {
+      const moveCmd: SimCommand = {
         type: 'move',
         heroId: hero.id,
-        dir: normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y),
-      },
-    ];
+        dir: normalize(leakedBackliner.pos.x - hero.pos.x, leakedBackliner.pos.y - hero.pos.y),
+      };
+      return urgentGlobalSkillCmd ? [moveCmd, urgentGlobalSkillCmd] : [moveCmd];
+    }
+    const anchorMoveCmd: SimCommand =
+      dist(hero.pos, anchorPos) <= ANCHOR_STOP_RADIUS
+        ? { type: 'move', heroId: hero.id, dir: zeroVec() }
+        : {
+            type: 'move',
+            heroId: hero.id,
+            dir: normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y),
+          };
+    return urgentGlobalSkillCmd ? [anchorMoveCmd, urgentGlobalSkillCmd] : [anchorMoveCmd];
   }
 
   // 4b. 视野内有敌军：优先攻击活跃读条敌人与威胁我方防御塔/烽火台的敌兵，其次最近敌军
@@ -1992,58 +1994,60 @@ export function decideCompanionCommands(
   }
 
   // 5. 清晰克制的技能决策（单帧最多释放 1 个最高优先级技能）
-  let skillCmd: SimCommand | null = null;
-  if (hero.heroId === 'ironwall') {
-    skillCmd = decideIronwallSkill(
-      hero,
-      hpRatio,
-      nearbyEnemies,
-      allyTowers,
-      allyStructures,
-      activeChannelerIds,
-      activeChannelerZones,
-    );
-  } else if (hero.heroId === 'windplume') {
-    skillCmd = decideWindplumeSkill(
-      ctx,
-      hero,
-      primaryTarget,
-      nearestEnemy,
-      nearestDist,
-      nearbyEnemies,
-      beaconPos,
-      activeChannelerIds,
-    );
-  } else if (hero.heroId === 'starspark') {
-    skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures, activeChannelerZones);
-  } else if (hero.heroId === 'lanternkeeper') {
-    skillCmd = decideLanternkeeperSkill(
-      hero,
-      world,
-      nearbyEnemies,
-      allyStructures,
-      activeChannelerZones,
-    );
-  } else if (hero.heroId === 'tidebreaker') {
-    skillCmd = decideTidebreakerSkill(
-      hero,
-      hpRatio,
-      primaryTarget,
-      nearbyEnemies,
-      options?.tidebreakerQ2Ready ?? false,
-    );
-  } else if (hero.heroId === 'nightswallow') {
-    skillCmd = decideNightswallowSkill(
-      hero,
-      world,
-      lane,
-      hpRatio,
-      primaryTarget,
-      nearbyEnemies,
-      activeChannelerIds,
-    );
-  } else {
-    skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);
+  let skillCmd: SimCommand | null = urgentGlobalSkillCmd;
+  if (!skillCmd) {
+    if (hero.heroId === 'ironwall') {
+      skillCmd = decideIronwallSkill(
+        hero,
+        hpRatio,
+        nearbyEnemies,
+        allyTowers,
+        allyStructures,
+        activeChannelerIds,
+        activeChannelerZones,
+      );
+    } else if (hero.heroId === 'windplume') {
+      skillCmd = decideWindplumeSkill(
+        ctx,
+        hero,
+        primaryTarget,
+        nearestEnemy,
+        nearestDist,
+        nearbyEnemies,
+        beaconPos,
+        activeChannelerIds,
+      );
+    } else if (hero.heroId === 'starspark') {
+      skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures, activeChannelerZones);
+    } else if (hero.heroId === 'lanternkeeper') {
+      skillCmd = decideLanternkeeperSkill(
+        hero,
+        world,
+        nearbyEnemies,
+        allyStructures,
+        activeChannelerZones,
+      );
+    } else if (hero.heroId === 'tidebreaker') {
+      skillCmd = decideTidebreakerSkill(
+        hero,
+        hpRatio,
+        primaryTarget,
+        nearbyEnemies,
+        options?.tidebreakerQ2Ready ?? false,
+      );
+    } else if (hero.heroId === 'nightswallow') {
+      skillCmd = decideNightswallowSkill(
+        hero,
+        world,
+        lane,
+        hpRatio,
+        primaryTarget,
+        nearbyEnemies,
+        activeChannelerIds,
+      );
+    } else {
+      skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);
+    }
   }
 
   if (skillCmd) {
