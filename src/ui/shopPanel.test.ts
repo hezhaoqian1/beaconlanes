@@ -1399,4 +1399,230 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(cuirassCardHtml).toContain('bl-shop-item-card--affordable');
     expect(cuirassCardHtml).not.toContain('bl-shop-owned-tag--warn');
   });
+
+  it('[Shop Validation · 功能·机动品类] validates all 8 utility/mobility items, 24/24 full-catalog partition, reverse horn->boot warning, and 4-upgrade basic trees', () => {
+    // 1. 功能·机动页签精确覆盖 3 件基础件 + 5 件成品 = 8 件；四大品类（攻击6+法术4+防御6+功能机动8）无重叠完整划分全库 24 件装备
+    const lanternUtilVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'utility',
+      heroId: 'lanternkeeper',
+    });
+    const utilIds = lanternUtilVm.filteredItems.map((e) => e.itemId);
+    expect(utilIds).toEqual([
+      'mana_bell',
+      'wind_boots',
+      'ember_fang',
+      'beacon_censer',
+      'strider_greaves',
+      'starstep_boots',
+      'steadfast_treads',
+      'beacon_horn',
+    ]);
+    // 灯语者推荐出装去双鞋后，功能·机动页签默认选中烽火传令号，推荐仅含祝祷炉与传令号
+    expect(lanternUtilVm.selectedItemId).toBe('beacon_horn');
+    expect(
+      lanternUtilVm.filteredItems
+        .filter((e) => e.isRecommended)
+        .map((e) => e.itemId),
+    ).toEqual(['beacon_censer', 'beacon_horn']);
+
+    const partitionedIds = (['attack', 'magic', 'defense', 'utility'] as const).flatMap(
+      (f) =>
+        buildShopPanelViewModel({ gold: 2000, inventory: [], filter: f }).filteredItems.map(
+          (e) => e.itemId,
+        ),
+    );
+    expect(partitionedIds).toHaveLength(ITEM_LIST.length);
+    expect(new Set(partitionedIds).size).toBe(ITEM_LIST.length);
+
+    // 2. 逐件校验全部 5 件功能·机动作成品的 0/1/2 折抵、属性胶囊、进度 title 与重复持有琥珀警告
+    const utilityFinishedSpecs: readonly {
+      id: ItemId;
+      recipe: readonly [ItemId, ItemId];
+      fullCost: number;
+      combineCost: number;
+      firstDiscount: number;
+      secondDiscount: number;
+      expectedStatLabel: string;
+    }[] = [
+      {
+        id: 'beacon_censer',
+        recipe: ['mana_bell', 'oak_buckler'],
+        fullCost: 1050,
+        combineCost: 470,
+        firstDiscount: 280,
+        secondDiscount: 580,
+        expectedStatLabel: '法力回复 +4.8/秒',
+      },
+      {
+        id: 'strider_greaves',
+        recipe: ['wind_boots', 'swift_bowstring'],
+        fullCost: 1000,
+        combineCost: 440,
+        firstDiscount: 260,
+        secondDiscount: 560,
+        expectedStatLabel: '移速 +65',
+      },
+      {
+        id: 'starstep_boots',
+        recipe: ['wind_boots', 'mana_bell'],
+        fullCost: 1000,
+        combineCost: 460,
+        firstDiscount: 260,
+        secondDiscount: 540,
+        expectedStatLabel: '冷却缩减 +15%',
+      },
+      {
+        id: 'steadfast_treads',
+        recipe: ['wind_boots', 'bronze_plate'],
+        fullCost: 1000,
+        combineCost: 420,
+        firstDiscount: 260,
+        secondDiscount: 580,
+        expectedStatLabel: '韧性 +25%',
+      },
+      {
+        id: 'beacon_horn',
+        recipe: ['wind_boots', 'oak_buckler'],
+        fullCost: 1050,
+        combineCost: 490,
+        firstDiscount: 260,
+        secondDiscount: 560,
+        expectedStatLabel: '移速 +55',
+      },
+    ];
+
+    for (const spec of utilityFinishedSpecs) {
+      const vm0 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [],
+        filter: 'utility',
+        selectedItemId: spec.id,
+      });
+      expect(vm0.recipeTree?.fullCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.combineCost).toBe(spec.combineCost);
+      expect(vm0.recipeTree?.netCost).toBe(spec.fullCost);
+      const html0 = renderShopDetailHtml(vm0);
+      expect(html0).toContain('bl-shop-passive-status--live');
+      expect(html0).toContain(spec.expectedStatLabel);
+      expect(html0).toContain('class="bl-shop-tree-progress" title="已备齐 0/2');
+
+      const vm1 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.recipe[0]],
+        filter: 'utility',
+        selectedItemId: spec.id,
+      });
+      expect(vm1.recipeTree?.ownedComponentCount).toBe(1);
+      expect(vm1.recipeTree?.savedGold).toBe(spec.firstDiscount);
+      expect(vm1.recipeTree?.netCost).toBe(spec.fullCost - spec.firstDiscount);
+
+      const vm2 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [...spec.recipe],
+        filter: 'utility',
+        selectedItemId: spec.id,
+      });
+      expect(vm2.recipeTree?.ownedComponentCount).toBe(2);
+      expect(vm2.recipeTree?.savedGold).toBe(spec.secondDiscount);
+      expect(vm2.recipeTree?.netCost).toBe(spec.combineCost);
+
+      const vmOwned = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.id],
+        filter: 'utility',
+        selectedItemId: spec.id,
+      });
+      const ownedHtml = renderShopDetailHtml(vmOwned);
+      expect(ownedHtml).toContain('bl-shop-passive-status--warn');
+      expect(ownedHtml).not.toContain('bl-shop-passive-status--live');
+      expect(ownedHtml).toContain('data-testid="shop-dup-warning"');
+      expect(ownedHtml).toContain(`避免白亏 ${spec.combineCost}g 合成费`);
+    }
+
+    // 3. 反向对称跨鞋告警：已持有烽火传令号查看任意成靴（踏星法履/奔雷/磐步）均弹 shop-mobility-warning；查看非移速功能装烽火祝祷炉无误报
+    for (const bootId of ['strider_greaves', 'starstep_boots', 'steadfast_treads'] as const) {
+      const reverseVm = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: ['beacon_horn'],
+        filter: 'utility',
+        selectedItemId: bootId,
+        heroId: 'lanternkeeper',
+      });
+      const reverseHtml = renderShopDetailHtml(reverseVm);
+      expect(reverseHtml).toContain('data-testid="shop-mobility-warning"');
+      expect(reverseHtml).toContain('烽火传令号');
+    }
+    const censerWithHornVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['beacon_horn'],
+      filter: 'utility',
+      selectedItemId: 'beacon_censer',
+      heroId: 'lanternkeeper',
+    });
+    const censerWithHornHtml = renderShopDetailHtml(censerWithHornVm);
+    expect(censerWithHornHtml).toContain('bl-shop-passive-status--live');
+    expect(censerWithHornHtml).not.toContain('data-testid="shop-mobility-warning"');
+
+    // 4. 全部 3 件功能·机动基础件各覆盖 4 条升级去向，且已持有成品正确显示琥珀已有标
+    const bellVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['beacon_censer', 'mana_bell'],
+      filter: 'utility',
+      selectedItemId: 'mana_bell',
+      heroId: 'lanternkeeper',
+    });
+    expect(bellVm.buildsInto.map((u) => u.itemId).sort()).toEqual([
+      'beacon_censer',
+      'chronicle_codex',
+      'starstep_boots',
+      'warden_mantle',
+    ]);
+    expect(
+      bellVm.buildsInto.find((u) => u.itemId === 'beacon_censer')?.ownedCount,
+    ).toBe(1);
+
+    const bootsVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['beacon_horn'],
+      filter: 'utility',
+      selectedItemId: 'wind_boots',
+      heroId: 'lanternkeeper',
+    });
+    expect(bootsVm.buildsInto.map((u) => u.itemId).sort()).toEqual([
+      'beacon_horn',
+      'starstep_boots',
+      'steadfast_treads',
+      'strider_greaves',
+    ]);
+    expect(bootsVm.buildsInto[0]?.itemId).toBe('beacon_horn');
+
+    const fangVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'utility',
+      selectedItemId: 'ember_fang',
+      heroId: 'nightswallow',
+    });
+    expect(fangVm.buildsInto.map((u) => u.itemId).sort()).toEqual([
+      'crimson_cleaver',
+      'ember_heart',
+      'night_stiletto',
+      'void_prism',
+    ]);
+
+    // 目录卡已持有烽火传令号关闭绿框切琥珀标，未持有烽火祝祷炉保持绿框
+    const hornCardHtml = renderCatalogCardHtml(
+      bootsVm.filteredItems.find((e) => e.itemId === 'beacon_horn')!,
+    );
+    expect(hornCardHtml).not.toContain('bl-shop-item-card--affordable');
+    expect(hornCardHtml).toContain('bl-shop-owned-tag--warn');
+
+    const censerCardHtml = renderCatalogCardHtml(
+      bootsVm.filteredItems.find((e) => e.itemId === 'beacon_censer')!,
+    );
+    expect(censerCardHtml).toContain('bl-shop-item-card--affordable');
+    expect(censerCardHtml).not.toContain('bl-shop-owned-tag--warn');
+  });
 });

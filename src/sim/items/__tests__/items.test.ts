@@ -1378,4 +1378,117 @@ describe('Economy, Prep Interest & Gold Rewards', () => {
     ]);
     expect(maxVampDefense.omnivamp).toBe(MAX_OMNIVAMP);
   });
+
+  it('[Shop Validation · 功能·机动品类] verifies exact buy/sell/full-slot crafting and CDR/tenacity/MS caps for all 8 utility & mobility items', () => {
+    const utilityAndMobility = [
+      ...getItemsByCategory('utility'),
+      ...getItemsByCategory('mobility'),
+    ];
+    expect(utilityAndMobility.map((i) => i.id).sort()).toEqual([
+      'beacon_censer',
+      'beacon_horn',
+      'ember_fang',
+      'mana_bell',
+      'starstep_boots',
+      'steadfast_treads',
+      'strider_greaves',
+      'wind_boots',
+    ]);
+
+    for (const item of utilityAndMobility) {
+      const expectedSellRefund = Math.floor((item.cost * 70) / 100);
+      expect(getItemSellValue(item.id)).toBe(expectedSellRefund);
+
+      if (item.tier === 2) {
+        const bought = buyItem(createEconomyState(2000), item.id);
+        expect(bought.ok).toBe(true);
+        expect(bought.netCost).toBe(item.cost);
+        expect(bought.economy.inventory).toEqual([item.id]);
+        const sold = sellItem(bought.economy, 0);
+        expect(sold.ok).toBe(true);
+        expect(sold.refund).toBe(expectedSellRefund);
+        expect(sold.economy.inventory).toEqual([]);
+
+        // Full 6-slot bag with 1 matching component (star_shard never appears in utility/mobility recipes) crafts 6 -> 6
+        const craftedOne = buyItem(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              item.recipe[0]!,
+              'star_shard',
+              'star_shard',
+              'star_shard',
+              'star_shard',
+              'star_shard',
+            ],
+          },
+          item.id,
+        );
+        expect(craftedOne.ok).toBe(true);
+        expect(craftedOne.economy.inventory).toHaveLength(6);
+        expect(craftedOne.consumedSlots).toEqual([0]);
+        expect(craftedOne.netCost).toBe(
+          item.cost - (getItemDefinition(item.recipe[0]!)?.cost ?? 0),
+        );
+
+        // Full 6-slot bag with both components shrinks 6 -> 5 slots
+        const craftedTwo = buyItem(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              item.recipe[0]!,
+              item.recipe[1]!,
+              'star_shard',
+              'star_shard',
+              'star_shard',
+              'star_shard',
+            ],
+          },
+          item.id,
+        );
+        expect(craftedTwo.ok).toBe(true);
+        expect(craftedTwo.economy.inventory).toHaveLength(5);
+        expect(craftedTwo.consumedSlots).toEqual([0, 1]);
+        expect(craftedTwo.netCost).toBe(item.combineCost);
+
+        // Full 6-slot bag with 0 matching components cleanly rejected
+        const blocked = quoteItemPurchase(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              'star_shard',
+              'star_shard',
+              'star_shard',
+              'star_shard',
+              'star_shard',
+              'star_shard',
+            ],
+          },
+          item.id,
+        );
+        expect(blocked.canBuy).toBe(false);
+        expect(blocked.reason).toBe('inventory_full');
+      }
+    }
+
+    // Utility & mobility cap checks:
+    // - 3x beacon_censer caps CDR at MAX_CDR (0.40), not 0.48
+    const threeCensers = computeHeroStats(TEST_HERO, 1, [
+      'beacon_censer',
+      'beacon_censer',
+      'beacon_censer',
+    ]);
+    expect(threeCensers.cdr).toBe(MAX_CDR);
+    expect(threeCensers.maxHp).toBe(TEST_HERO.baseStats.maxHp + 900);
+
+    // - 3x steadfast_treads caps tenacity at MAX_TENACITY (0.60) and boot MS at +50
+    const threeTreads = computeHeroStats(
+      TEST_HERO,
+      1,
+      ['steadfast_treads', 'steadfast_treads', 'steadfast_treads'],
+      { outOfCombat: true },
+    );
+    expect(threeTreads.tenacity).toBe(MAX_TENACITY);
+    expect(threeTreads.moveSpeed).toBe(TEST_HERO.baseStats.moveSpeed + 50 + 35);
+  });
 });
