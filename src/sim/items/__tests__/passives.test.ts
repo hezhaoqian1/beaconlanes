@@ -1477,7 +1477,7 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
       magnitude: 400,
     });
     h.setTick(100 + AMBUSH_EDGE_COOLDOWN_TICKS + 10);
-    sys.hooks.onHeroTick?.(h.ctx, wp); // populates knownShieldedTargets
+    sys.hooks.onHeroTick?.(h.ctx, wp); // populates knownShieldAmounts
     const dmgBefore = h.damageLog.length;
     h.ctx.applyDamage({
       sourceId: wp.id,
@@ -1563,7 +1563,7 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
     expect(tb.skillCooldownTicks!.Q).toBe(300 - TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS);
   });
 
-  it('[Audit P1-5] steady_march reduces zone-refreshed slow (<=4 ticks) by 30% via compensating haste without breaking world.ts deduplication (1 slow ID, not 237)', () => {
+  it('[Audit P1-5] steady_march reduces zone-refreshed slow in-place by 30% without breaking world.ts ID deduplication (1 slow ID, not 237)', () => {
     const heroSys = createHeroSystem();
     const seenSlowIds = new Set<string>();
     let speedInsideZone = 0;
@@ -1730,5 +1730,188 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
     const hpBefore3rd = lateElite.hp;
     h.ctx.applyDamage({ sourceId: adc.id, targetId: lateElite.id, amount: 10, damageType: 'physical', sourceKind: 'basic_attack' });
     expect(hpBefore3rd - lateElite.hp).toBeCloseTo(10 + TRIPLE_VOLLEY_BOSS_DAMAGE_CAP, 5);
+  });
+
+  it('[Audit2 P1-3 & P2-6] steady_march scales zone slows in-place with exact multiplicative haste/heavy-slow math, and ambush_edge accurately reconstructs pre-hit HP across shield breaks & multi-hero same-tick focus fire', () => {
+    // 1) Audit2 P1-3: steady_march in S=0.50 slow zone + H=0.40 haste + beast_buff (+0.22) => exact (1 - 0.35) * (1 + 0.62) = 1.053
+    //    AND heavy S=0.85 slow zone + H=0.40 haste => exact (1 - 0.595) * 1.40 = 0.567 (no MAX_HASTE_FRACTION 1.5 cap loss)
+    const runZoneHasteCase = (slowMag: number, includeBeastBuff: boolean) => {
+      const heroSys = createHeroSystem();
+      const seenSlowIds = new Set<string>();
+      let speedWithHaste = 0;
+      let baseSpeed = 0;
+      let zoneSpawned = false;
+
+      const world = new SimWorld({
+        seed: 9203,
+        mode: 'm0_single_lane',
+        heroIds: ['ironwall'],
+        hooks: {
+          ...heroSys.hooks,
+          onHeroTick(ctx, hero) {
+            if (hero.isPlayer && !zoneSpawned && ctx.world.phase === 'wave') {
+              zoneSpawned = true;
+              hero.items = ['steadfast_treads', 'warden_mantle'];
+              heroSys.hooks.onHeroTick?.(ctx, hero);
+              baseSpeed = hero.moveSpeed;
+              ctx.spawnZone({
+                team: 'enemy',
+                sourceId: 8888,
+                pos: { x: hero.pos.x, y: hero.pos.y },
+                radius: 200,
+                remainingTicks: 2 * SIM_TICK_RATE,
+                totalTicks: 2 * SIM_TICK_RATE,
+                color: 0x7c3aed,
+                isDangerToPlayer: true,
+                slowMagnitude: slowMag,
+                label: '深寒减速测试',
+              });
+              ctx.applyStatus(hero.id, {
+                kind: 'haste',
+                sourceId: hero.id,
+                remainingTicks: 2 * SIM_TICK_RATE,
+                magnitude: 0.4,
+              });
+              if (includeBeastBuff) {
+                ctx.applyStatus(hero.id, {
+                  kind: 'beast_buff',
+                  sourceId: hero.id,
+                  remainingTicks: 2 * SIM_TICK_RATE,
+                  magnitude: 0.22,
+                });
+              }
+              return undefined;
+            }
+            return heroSys.hooks.onHeroTick?.(ctx, hero);
+          },
+        },
+      });
+
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let t = 0; t < 2 * SIM_TICK_RATE; t += 1) {
+        world.step();
+        const v = world.getReadOnlyWorldView();
+        const iw = v.units.find((u) => u.id === v.playerHeroId)!;
+        for (const st of iw.statuses) {
+          if (st.kind === 'slow' && st.sourceId === 8888) {
+            seenSlowIds.add(st.id);
+          }
+        }
+        if (zoneSpawned && t === Math.round(1.0 * SIM_TICK_RATE)) {
+          speedWithHaste = getEffectiveMoveSpeed(iw);
+          // Zero synthetic compensating haste statuses injected by steady_march!
+          expect(iw.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
+        }
+      }
+      return { seenSlowIds: seenSlowIds.size, baseSpeed, speedWithHaste };
+    };
+
+    const res50 = runZoneHasteCase(0.5, true);
+    expect(res50.seenSlowIds).toBe(1);
+    // Exact (1 - 0.50 * 0.7) * (1 + 0.40 + 0.22) = 0.65 * 1.62 = 1.053 (old compHaste bug gave 0.960)
+    expect(res50.speedWithHaste).toBeCloseTo(res50.baseSpeed * (1 - 0.5 * 0.7) * (1 + 0.4 + 0.22), 2);
+
+    const res85 = runZoneHasteCase(0.85, false);
+    expect(res85.seenSlowIds).toBe(1);
+    // Exact (1 - 0.85 * 0.7) * (1 + 0.40) = 0.405 * 1.40 = 0.567 (old compHaste hit 1.5 cap -> 0.375)
+    expect(res85.speedWithHaste).toBeCloseTo(res85.baseSpeed * (1 - 0.85 * 0.7) * (1 + 0.4), 2);
+
+    // 2) Audit2 P2-6: ambush_edge pre-hit HP ratio reconstruction across thin-shield bursts & multi-hero focus fire
+    const sys = createHeroSystem();
+    const allyNoItems = makeHero({ id: 1, heroId: 'ironwall', items: [] });
+    const assassin = makeHero({ id: 2, heroId: 'nightswallow', items: ['night_stiletto'] });
+    const fullBossThinShield = makeUnit({ id: 10, kind: 'boss', hp: 2000, maxHp: 2000, armor: 0, magicResist: 0 });
+    const lowBossThickShield = makeUnit({ id: 11, kind: 'boss', hp: 1300, maxHp: 2000, armor: 0, magicResist: 0 });
+    const focusBoss = makeUnit({ id: 12, kind: 'boss', hp: 1500, maxHp: 2000, armor: 0, magicResist: 0 });
+    const h = createHarness(
+      [allyNoItems, assassin, fullBossThinShield, lowBossThickShield, focusBoss],
+      sys.hooks,
+    );
+
+    h.ctx.applyStatus(fullBossThinShield.id, {
+      kind: 'shield',
+      sourceId: fullBossThinShield.id,
+      remainingTicks: 180,
+      magnitude: 100,
+    });
+    h.ctx.applyStatus(lowBossThickShield.id, {
+      kind: 'shield',
+      sourceId: lowBossThickShield.id,
+      remainingTicks: 180,
+      magnitude: 500,
+    });
+    h.ctx.applyStatus(focusBoss.id, {
+      kind: 'shield',
+      sourceId: focusBoss.id,
+      remainingTicks: 180,
+      magnitude: 300,
+    });
+
+    // 2a) Full-HP boss (2000/2000) with 100 shield hit by 750 burst (leaves shield=0, hp=1350 = 67.5%):
+    //     pre-hit HP was 100% > 70% -> ambush_edge MUST trigger (+15% of 750 = 112.5 true dmg)!
+    h.setTick(50);
+    sys.hooks.onHeroTick?.(h.ctx, assassin);
+    const before2a = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: assassin.id,
+      targetId: fullBossThinShield.id,
+      amount: 750,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    const proc2a = h.damageLog.slice(before2a).find(
+      (req) =>
+        req.targetId === fullBossThinShield.id &&
+        req.damageType === 'true' &&
+        req.sourceKind === 'other',
+    );
+    expect(proc2a).toBeDefined();
+    expect(proc2a!.amount).toBeCloseTo(750 * AMBUSH_EDGE_BONUS_DAMAGE_RATIO, 4);
+
+    // 2b) 65% HP boss (1300/2000) with 500 shield hit by 300 (shield remains 200, hp=1300):
+    //     MUST NOT trigger ambush_edge!
+    h.setTick(50 + AMBUSH_EDGE_COOLDOWN_TICKS + 5);
+    sys.hooks.onHeroTick?.(h.ctx, assassin);
+    const before2b = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: assassin.id,
+      targetId: lowBossThickShield.id,
+      amount: 300,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    expect(lowBossThickShield.shield).toBeCloseTo(200, 4);
+    expect(h.damageLog.length).toBe(before2b + 1); // ZERO ambush_edge proc
+
+    // 2c) Same-tick multi-hero focus fire on 75% HP boss (1500/2000) with 300 shield:
+    //     Ally (no item passives) hits for 200 (shield 300 -> 100), then same tick assassin hits for 250
+    //     (breaks remaining 100 shield + 150 HP -> hp=1350 = 67.5%): pre-hit HP was 1500 (75% > 70%) -> MUST trigger!
+    h.setTick(50 + AMBUSH_EDGE_COOLDOWN_TICKS * 2 + 10);
+    sys.hooks.onHeroTick?.(h.ctx, assassin);
+    h.ctx.applyDamage({
+      sourceId: allyNoItems.id,
+      targetId: focusBoss.id,
+      amount: 200,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    expect(focusBoss.shield).toBeCloseTo(100, 4);
+    const before2c = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: assassin.id,
+      targetId: focusBoss.id,
+      amount: 250,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    expect(focusBoss.shield).toBe(0);
+    const proc2c = h.damageLog.slice(before2c).find(
+      (req) =>
+        req.targetId === focusBoss.id &&
+        req.damageType === 'true' &&
+        req.sourceKind === 'other',
+    );
+    expect(proc2c).toBeDefined();
+    expect(proc2c!.amount).toBeCloseTo(250 * AMBUSH_EDGE_BONUS_DAMAGE_RATIO, 4);
   });
 });

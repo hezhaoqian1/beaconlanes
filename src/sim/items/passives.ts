@@ -142,7 +142,6 @@ export interface HeroItemPassiveState {
   unyieldingMendNextReadyTick: number;
   seenCcStatusIds: Set<string>;
   seenSlowStatusIds: Set<string>;
-  steadyMarchCompHasteStatusId: string | null;
   cinderNextPulseTick: number;
 }
 
@@ -165,8 +164,8 @@ export interface ItemPassivesRuntimeState {
   readonly rallyAllyHasteStatusByTarget: Map<EntityId, string>;
   /** 全局非叠加防御塔攻速光环状态 ID 追踪（`rally_aura`）。 */
   readonly rallyTowerAsStatusByTarget: Map<EntityId, string>;
-  /** 上一帧仍持有护盾的敌方单位集合，确保击破护盾当击仍触发 `siege_breaker`。 */
-  readonly knownShieldedTargets: Set<EntityId>;
+  /** 上次快照时仍持有护盾的敌方单位护盾总量，确保击破护盾当击准确触发 `siege_breaker` 并精确反推 `ambush_edge` 受击前血量。 */
+  readonly knownShieldAmounts: Map<EntityId, number>;
   lastGlobalMaintenanceTick: number;
   lastShieldScanTick: number;
 }
@@ -194,7 +193,7 @@ export function createItemPassivesRuntimeState(): ItemPassivesRuntimeState {
     attackSpeedSlows: new Map(),
     rallyAllyHasteStatusByTarget: new Map(),
     rallyTowerAsStatusByTarget: new Map(),
-    knownShieldedTargets: new Set(),
+    knownShieldAmounts: new Map(),
     lastGlobalMaintenanceTick: Number.NEGATIVE_INFINITY,
     lastShieldScanTick: Number.NEGATIVE_INFINITY,
   };
@@ -207,7 +206,7 @@ export function resetItemPassivesRuntimeState(state: ItemPassivesRuntimeState): 
   state.attackSpeedSlows.clear();
   state.rallyAllyHasteStatusByTarget.clear();
   state.rallyTowerAsStatusByTarget.clear();
-  state.knownShieldedTargets.clear();
+  state.knownShieldAmounts.clear();
   state.lastGlobalMaintenanceTick = Number.NEGATIVE_INFINITY;
   state.lastShieldScanTick = Number.NEGATIVE_INFINITY;
 }
@@ -224,7 +223,6 @@ function createHeroItemPassiveState(): HeroItemPassiveState {
     unyieldingMendNextReadyTick: Number.NEGATIVE_INFINITY,
     seenCcStatusIds: new Set(),
     seenSlowStatusIds: new Set(),
-    steadyMarchCompHasteStatusId: null,
     cinderNextPulseTick: Number.NEGATIVE_INFINITY,
   };
 }
@@ -249,10 +247,8 @@ function safeNonNegative(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-export function hasActiveShield(unit: Pick<UnitState, 'shield' | 'statuses'>): boolean {
-  if (Number.isFinite(unit.shield) && unit.shield > 0) {
-    return true;
-  }
+export function getTotalShieldAmount(unit: Pick<UnitState, 'shield' | 'statuses'>): number {
+  let statusSum = 0;
   for (let i = 0; i < unit.statuses.length; i += 1) {
     const st = unit.statuses[i];
     if (
@@ -262,10 +258,42 @@ export function hasActiveShield(unit: Pick<UnitState, 'shield' | 'statuses'>): b
       Number.isFinite(st.magnitude) &&
       st.magnitude > 0
     ) {
-      return true;
+      statusSum += st.magnitude;
     }
   }
-  return false;
+  const cachedShield = Number.isFinite(unit.shield) && unit.shield > 0 ? unit.shield : 0;
+  return Math.max(statusSum, cachedShield);
+}
+
+export function hasActiveShield(unit: Pick<UnitState, 'shield' | 'statuses'>): boolean {
+  return getTotalShieldAmount(unit) > 0;
+}
+
+/**
+ * 根据受击前缓存护盾量、受击后剩余护盾与总伤害 `damageAmount`（`hpDamage + shieldAbsorbed`），
+ * 精确反推目标受击前生命值比例（严格对齐 `applyShieldAndHpDamage` 先扣盾后扣血规则）：
+ * - 若受击后仍有护盾（`curShield > 0`），说明本击全部被护盾吸收，损血为 0，直接返回 `curHp / maxHp`；
+ * - 若护盾被击破或本无护盾（`curShield === 0`），实际生命损血为 `max(0, damageAmount - prevTrackedShield)`，
+ *   既避免残血破盾虚高血线误触发 `ambush_edge`，又确保满血带薄盾首领吃爆发破盾时正确触发。
+ */
+export function estimatePreHitTargetHpRatio(
+  target: Pick<UnitState, 'hp' | 'maxHp' | 'shield' | 'statuses'>,
+  damageAmount: number,
+  prevTrackedShield: number,
+): number {
+  const maxHp = safeNonNegative(target.maxHp);
+  if (maxHp <= 0) {
+    return 0;
+  }
+  const curHp = safeNonNegative(target.hp);
+  const curShield = getTotalShieldAmount(target);
+  if (curShield > 0) {
+    return Math.min(1, curHp / maxHp);
+  }
+  const safePrevShield = safeNonNegative(prevTrackedShield);
+  const safeAmount = safeNonNegative(damageAmount);
+  const hpLost = Math.max(0, safeAmount - safePrevShield);
+  return Math.min(1, (curHp + hpLost) / maxHp);
 }
 
 /** 检查英雄是否持有指定唯一装备被动（同名装备多件只按单件生效）。 */
@@ -535,10 +563,6 @@ export function onItemPassiveInventoryChanged(
   }
   if (!heroHasItemPassive(hero, 'steady_march')) {
     heroState.seenSlowStatusIds.clear();
-    if (heroState.steadyMarchCompHasteStatusId) {
-      removeTrackedStatusById(hero, heroState.steadyMarchCompHasteStatusId);
-      heroState.steadyMarchCompHasteStatusId = null;
-    }
   }
 }
 
@@ -672,22 +696,11 @@ function tryTriggerUnyieldingMend(
   ctx.applyHeal(hero.id, hero.id, maxHp * UNYIELDING_MEND_HEAL_HP_RATIO);
 }
 
-const ZONE_REFRESH_SLOW_MAX_TICKS = 4;
-const STEADY_MARCH_MAX_ZONE_SLOW_CLAMP = 0.85;
-
-function removeTrackedStatusById(unit: UnitState, statusId: string | null): void {
-  if (!statusId) return;
-  const idx = unit.statuses.findIndex((s) => s.id === statusId);
-  if (idx >= 0) {
-    unit.statuses.splice(idx, 1);
-  }
-}
-
 /**
  * 12. 磐步铁靴（`steady_march`「稳行」）：
- * - 对常规敌方 `slow`（`remainingTicks > 4`）按状态 ID 幂等将减速幅度削弱 30%；
- * - 对区域每帧刷新型短时 `slow`（`remainingTicks <= 4`，与 `world.ts:updateZones` 精确 `magnitude` 去重协同）
- *   不原地改写 `st.magnitude`（杜绝每帧重复新建减速状态及误触坚韧战袍），改由唯一追踪 `haste` 精确抵消 30% 减速幅度。
+ * 对所有未观测过的敌方 `slow`（含 `world.ts:updateZones` 按状态 ID 追踪去重的区域减速）
+ * 按状态 ID 原地幂等削弱 30% 减速幅度，确保与任意加速 / 星林夜佑叠加时严格遵循
+ * `(1 - 0.7S) × (1 + H)`，不触发加速上限封顶且不破坏区域状态去重。
  */
 function applySteadyMarchSlowReduction(
   ctx: SimContext,
@@ -711,8 +724,6 @@ function applySteadyMarchSlowReduction(
   }
 
   const slowFactor = 1 - STEADY_MARCH_SLOW_REDUCTION;
-  let maxScaledNormalSlow = 0;
-  let maxUnscaledZoneSlow = 0;
 
   for (let i = 0; i < hero.statuses.length; i += 1) {
     const st = hero.statuses[i];
@@ -730,58 +741,12 @@ function applySteadyMarchSlowReduction(
     if (mag <= 0) {
       continue;
     }
-
     if (activeHeroState.seenSlowStatusIds.has(st.id)) {
-      if (mag > maxScaledNormalSlow) {
-        maxScaledNormalSlow = mag;
-      }
-      continue;
-    }
-
-    if (st.remainingTicks <= ZONE_REFRESH_SLOW_MAX_TICKS) {
-      // 区域每帧刷新短减速：保持原 magnitude 完整不破坏 world.ts 去重，记录后以等效 haste 抵消 30%
-      if (mag > maxUnscaledZoneSlow) {
-        maxUnscaledZoneSlow = mag;
-      }
       continue;
     }
 
     activeHeroState.seenSlowStatusIds.add(st.id);
     st.magnitude = Math.max(0, mag * slowFactor);
-    if (st.magnitude > maxScaledNormalSlow) {
-      maxScaledNormalSlow = st.magnitude;
-    }
-  }
-
-  const clampedZoneSlow = Math.min(STEADY_MARCH_MAX_ZONE_SLOW_CLAMP, maxUnscaledZoneSlow);
-  const desiredSlow = Math.max(maxScaledNormalSlow, clampedZoneSlow * slowFactor);
-  if (clampedZoneSlow > desiredSlow + 1e-6) {
-    const compHaste = (clampedZoneSlow - desiredSlow) / (1 - clampedZoneSlow);
-    const existing = activeHeroState.steadyMarchCompHasteStatusId
-      ? hero.statuses.find(
-          (s) =>
-            s.id === activeHeroState.steadyMarchCompHasteStatusId &&
-            s.kind === 'haste' &&
-            s.remainingTicks > 0,
-        )
-      : undefined;
-    if (existing) {
-      existing.magnitude = compHaste;
-      existing.remainingTicks = Math.max(existing.remainingTicks, 2);
-    } else {
-      const beforeLen = hero.statuses.length;
-      ctx.applyStatus(hero.id, {
-        kind: 'haste',
-        sourceId: hero.id,
-        remainingTicks: 2,
-        magnitude: compHaste,
-      });
-      const added = hero.statuses.length > beforeLen ? hero.statuses[hero.statuses.length - 1] : undefined;
-      activeHeroState.steadyMarchCompHasteStatusId = added?.kind === 'haste' ? added.id : null;
-    }
-  } else if (activeHeroState.steadyMarchCompHasteStatusId) {
-    removeTrackedStatusById(hero, activeHeroState.steadyMarchCompHasteStatusId);
-    activeHeroState.steadyMarchCompHasteStatusId = null;
   }
 }
 
@@ -937,12 +902,15 @@ function refreshKnownShieldedTargets(
     return;
   }
   state.lastShieldScanTick = nowTick;
-  state.knownShieldedTargets.clear();
+  state.knownShieldAmounts.clear();
   const units = ctx.world.units;
   for (let i = 0; i < units.length; i += 1) {
     const u = ctx.getUnit(units[i]!.id) ?? units[i]!;
-    if (isUnitLiving(u) && u.team !== heroTeam && hasActiveShield(u)) {
-      state.knownShieldedTargets.add(u.id);
+    if (isUnitLiving(u) && u.team !== heroTeam) {
+      const shieldAmount = getTotalShieldAmount(u);
+      if (shieldAmount > 0) {
+        state.knownShieldAmounts.set(u.id, shieldAmount);
+      }
     }
   }
 }
@@ -969,10 +937,6 @@ export function onItemPassiveTick(
       heroState.cinderNextPulseTick = Number.NEGATIVE_INFINITY;
       heroState.seenCcStatusIds.clear();
       heroState.seenSlowStatusIds.clear();
-      if (heroState.steadyMarchCompHasteStatusId) {
-        removeTrackedStatusById(hero, heroState.steadyMarchCompHasteStatusId);
-        heroState.steadyMarchCompHasteStatusId = null;
-      }
     }
     return;
   }
@@ -1061,16 +1025,23 @@ export function onItemPassiveDamageDealt(
     ? BEAST_BUFF_DAMAGE_MULT
     : 1;
 
+  const prevTrackedShield = state.knownShieldAmounts.get(target.id) ?? 0;
+  const curShieldAfterHit = getTotalShieldAmount(target);
+  // 命中后立即刷新护盾缓存，兼容同帧多段连击（夜燕 R / 风翎 Q）及多英雄集火
+  if (curShieldAfterHit > 0) {
+    state.knownShieldAmounts.set(target.id, curShieldAfterHit);
+  } else {
+    state.knownShieldAmounts.delete(target.id);
+  }
+
   // 1. 破城重剑 (`siege_breaker`)：对护盾、盾兵和攻城车额外造成 20% 伤害
   if (
     effectiveSourceKind !== 'other' &&
     isUnitLiving(target) &&
     heroHasItemPassive(hero, 'siege_breaker')
   ) {
-    const currentlyShielded = hasActiveShield(target);
-    const wasTrackedShielded = state.knownShieldedTargets.has(target.id);
     const hasShieldBonus =
-      currentlyShielded || options.targetHadShield === true || wasTrackedShielded;
+      curShieldAfterHit > 0 || options.targetHadShield === true || prevTrackedShield > 0;
     const isSiegeOrShieldMinion =
       target.minionArchetype === 'shield' || target.minionArchetype === 'siege';
 
@@ -1086,11 +1057,6 @@ export function onItemPassiveDamageDealt(
     }
   }
 
-  // 若本击已击碎护盾，统一清理护盾缓存，避免同帧后续攻击误判仍有盾
-  if (!hasActiveShield(target) && state.knownShieldedTargets.has(target.id)) {
-    state.knownShieldedTargets.delete(target.id);
-  }
-
   // 3. 暗夜穿云刺 (`ambush_edge`)：对生命值高于 70% 的精英或首领的首击额外造成 15% 伤害（冷却 6 秒）
   if (
     (isBasicAttack || isSkillHit) &&
@@ -1102,15 +1068,10 @@ export function onItemPassiveDamageDealt(
       target.kind === 'boss' ||
       target.kind === 'beast';
     if (isPriorityTarget) {
-      const maxHp = safeNonNegative(target.maxHp);
       const hpRatio =
         options.targetHpRatio !== undefined
           ? options.targetHpRatio
-          : maxHp > 0
-            ? (hasActiveShield(target)
-                ? safeNonNegative(target.hp)
-                : Math.min(maxHp, safeNonNegative(target.hp) + amount)) / maxHp
-            : 0;
+          : estimatePreHitTargetHpRatio(target, amount, prevTrackedShield);
       const heroState = getOrCreateHeroState(state, hero.id);
       if (hpRatio > AMBUSH_EDGE_HP_THRESHOLD && nowTick >= heroState.ambushNextReadyTick) {
         heroState.ambushNextReadyTick = nowTick + AMBUSH_EDGE_COOLDOWN_TICKS;

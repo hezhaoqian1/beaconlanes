@@ -19,7 +19,8 @@ import {
 import { buyItem, sellItem } from '../items/shop';
 import {
   createItemPassivesRuntimeState,
-  hasActiveShield,
+  estimatePreHitTargetHpRatio,
+  getTotalShieldAmount,
   hasAnyRuntimeItemPassive,
   heroHasItemPassive,
   onItemPassiveDamageDealt,
@@ -566,16 +567,19 @@ export function createHeroSystem(): HeroSystem {
       heroLastCombatTick.set(hero.id, ctx.world.tick);
 
       // Snapshot target shield & pre-hit HP ratio before Lanternkeeper mark amp or hero procs alter target.
-      // Only add `amount` back to reconstruct pre-hit HP when target had NO active shield prior to this hit;
-      // if this hit broke a shield, `amount` includes shield-absorbed damage and must not inflate HP ratio!
-      const wasTrackedShielded = itemPassivesState.knownShieldedTargets.has(target.id);
-      const targetHadShield = hasActiveShield(target) || wasTrackedShielded;
-      const targetHpRatio =
-        Number.isFinite(target.maxHp) && target.maxHp > 0
-          ? (targetHadShield
-              ? Math.max(0, target.hp)
-              : Math.min(target.maxHp, Math.max(0, target.hp) + amount)) / target.maxHp
-          : 0;
+      // Using tracked pre-hit shield amount reconstructs exact HP damage (`max(0, amount - prevShield)` when broken,
+      // `0` when shield still remains), fixing both thin-shield burst misfires and low-HP shield-break inflation.
+      const prevTrackedShield = itemPassivesState.knownShieldAmounts.get(target.id) ?? 0;
+      const curTargetShield = getTotalShieldAmount(target);
+      const targetHadShield = curTargetShield > 0 || prevTrackedShield > 0;
+      const targetHpRatio = estimatePreHitTargetHpRatio(target, amount, prevTrackedShield);
+      if (target.team !== hero.team) {
+        if (curTargetShield > 0) {
+          itemPassivesState.knownShieldAmounts.set(target.id, curTargetShield);
+        } else {
+          itemPassivesState.knownShieldAmounts.delete(target.id);
+        }
+      }
 
       const effectiveSourceKind: DamageSourceKind =
         sourceKind !== undefined
