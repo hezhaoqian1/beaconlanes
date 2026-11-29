@@ -102,14 +102,15 @@ const STANDARD_TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.
 });
 
 /**
- * Single-lane balance fortification for standard three-lane mode:
- * Right Wing (consistently the leakiest flank with highest W1-3 pressure & Beacon damage)
- * receives a modest tower-only boost while Left, Mid, and M0 remain untouched.
+ * Single-lane tower balance modifiers for standard three-lane mode:
+ * - Right Wing: fortified for ranged mage/support companion leak resistance (aeae9f6).
+ * - Left Wing: modest fortification to curb repeated late-game tower losses (7.61 avg vs Right 4.61).
+ * - Mid Lane & M0 single-lane remain strictly at baseline 1.0.
  */
 const STANDARD_TOWER_LANE_MODIFIERS: Readonly<
   Record<LaneId, { readonly hpMult: number; readonly damageMult: number; readonly attackSpeedMult: number }>
 > = Object.freeze({
-  left: Object.freeze({ hpMult: 1, damageMult: 1, attackSpeedMult: 1 }),
+  left: Object.freeze({ hpMult: 1.14, damageMult: 1.18, attackSpeedMult: 1.08 }),
   mid: Object.freeze({ hpMult: 1, damageMult: 1, attackSpeedMult: 1 }),
   right: Object.freeze({ hpMult: 1.16, damageMult: 1.2, attackSpeedMult: 1.1 }),
 });
