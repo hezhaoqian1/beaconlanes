@@ -641,8 +641,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
       expect(tooltipEl.innerHTML).toContain('[F] 玄甲壁垒');
       expect(tooltipEl.innerHTML).not.toContain('[W]');
-      expect(tooltipEl.innerHTML).toContain('9.5% 最大生命值');
-      expect(tooltipEl.innerHTML).toContain('16% 伤害减免');
+      expect(tooltipEl.innerHTML).toContain('7.5% 最大生命值');
+      expect(tooltipEl.innerHTML).toContain('12% 伤害减免');
       expect(tooltipEl.innerHTML).toContain(iwVm.heroDef.skills.W.upgradeNote);
 
       // 悬停中若 detail/upgradeNote 更新，浮卡缓存应立即失效重绘

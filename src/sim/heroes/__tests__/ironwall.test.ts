@@ -628,8 +628,8 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(e2.pos).toEqual(e2PosBefore);
   });
 
-  it('W grants self shield + non-stacking 16% DR, shares 50% shield with nearest living ally tower (smallest id tie-break), and clears share flag when no tower in range', () => {
-    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 9); // Rank 3: base 200 + 9.5% maxHp
+  it('W grants self shield + non-stacking 12% DR, shares 50% shield with nearest living ally tower (smallest id tie-break), and clears share flag when no tower in range', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 9); // Rank 3: base 175 + 7.5% maxHp
     const deadTower = makeAllyTower(2, { x: 600, y: 1150 }, { alive: false, hp: 0 });
     const towerHighId = makeAllyTower(20, { x: 600, y: 1020 }); // dist 180
     const towerLowId = makeAllyTower(10, { x: 600, y: 1380 }); // dist 180 (tie -> pick id 10)
@@ -637,7 +637,8 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     const harness = createMockHarness([hero, deadTower, towerHighId, towerLowId, farTower]);
     const sys = createHeroSystem();
 
-    const expectedShield = 200 + 0.095 * hero.maxHp;
+    const wDef = getHeroDefinition('ironwall').skills.W;
+    const expectedShield = (wDef.baseValues[2] ?? 175) + (wDef.hpRatio ?? 0.075) * hero.maxHp;
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
 
     expect(hero.shield).toBeCloseTo(expectedShield, 5);
@@ -651,7 +652,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(snap.lastSharedTowerId).toBe(towerLowId.id);
     expect(snap.wFortifyRemainingSeconds).toBeCloseTo(3.5, 2);
 
-    // Re-casting W refreshes W's 16% DR in-place (never stacks two 16% DR entries)
+    // Re-casting W refreshes W's 12% DR in-place (never stacks two 12% DR entries)
     hero.skillCooldownTicks!.W = 0;
     hero.mana = hero.maxMana;
     hero.pos = { x: 100, y: 100 }; // Far from all towers
