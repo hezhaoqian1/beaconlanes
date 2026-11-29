@@ -520,7 +520,7 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     partialShielded.hp = Math.floor(partialShieldPreview.executeHpThreshold - 1);
     expect(computeNightswallowRExecuteThreshold(hero, partialShielded, 0, 0, true).canExecute).toBe(true);
 
-    const heavyShielded = createEnemy(13, { x: 600, y: 900 }, { hp: 300, maxHp: 800, shield: 450, armor: 30, magicResist: 25 });
+    const heavyShielded = createEnemy(13, { x: 600, y: 900 }, { hp: 300, maxHp: 800, shield: 360, armor: 30, magicResist: 25 });
     const heavyShieldPreview = computeNightswallowRExecuteThreshold(hero, heavyShielded, 0, 0, true);
     expect(heavyShieldPreview.canExecute).toBe(false);
     expect(heavyShielded.hp).toBeGreaterThan(heavyShieldPreview.executeHpThreshold);
