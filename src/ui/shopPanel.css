@@ -459,6 +459,14 @@
   gap: 3px;
 }
 
+.bl-shop-comp-count {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #86efac;
+  margin-right: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
 .bl-shop-comp-pip {
   width: 7px;
   height: 7px;
@@ -496,6 +504,8 @@
   border: 1px solid rgba(216, 162, 74, 0.32);
   box-shadow: inset 0 1px 0 rgba(255, 243, 209, 0.1);
   min-width: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(216, 162, 74, 0.45) rgba(9, 14, 29, 0.5);
 }
 
 .bl-shop-detail-head {
@@ -546,6 +556,14 @@
   align-items: baseline;
   gap: 5px;
   font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-detail-pay-tag {
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #062114;
+  background: var(--bl-shop-emerald);
 }
 
 .bl-shop-detail-net {
@@ -655,10 +673,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 11px;
   font-weight: 700;
   color: var(--bl-shop-brass);
   letter-spacing: 0.06em;
+}
+
+.bl-shop-tree-progress {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--bl-shop-muted);
+}
+
+.bl-shop-tree-progress--active {
+  color: #86efac;
 }
 
 .bl-shop-tree-svg-wrap {
@@ -707,8 +736,9 @@
 }
 
 .bl-shop-comp-node--owned {
-  border-color: rgba(74, 222, 128, 0.75);
-  background: rgba(15, 36, 40, 0.85);
+  border-color: rgba(74, 222, 128, 0.85);
+  background: rgba(15, 38, 42, 0.9);
+  box-shadow: inset 0 0 0 1px rgba(74, 222, 128, 0.24);
 }
 
 .bl-shop-comp-node--missing-buyable {
@@ -718,7 +748,7 @@
 .bl-shop-comp-main {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   padding: 0;
   background: transparent;
@@ -733,14 +763,14 @@
 }
 
 .bl-shop-comp-icon {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
 }
 
 .bl-shop-comp-icon svg {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
 }
 
 .bl-shop-comp-info {
@@ -751,12 +781,42 @@
   gap: 2px;
 }
 
+.bl-shop-comp-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
 .bl-shop-comp-name {
   font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.bl-shop-comp-owned-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #062114;
+  background: var(--bl-shop-emerald);
+  white-space: nowrap;
+}
+
+.bl-shop-comp-cost-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--bl-shop-brass-bright);
+  background: rgba(216, 162, 74, 0.14);
+  border: 1px solid rgba(216, 162, 74, 0.35);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .bl-shop-comp-status {
@@ -782,6 +842,7 @@
 
 .bl-shop-comp-quickbuy {
   flex: 1;
+  min-width: 0;
   padding: 4px 6px;
   font-size: 11px;
   font-weight: 700;
@@ -789,6 +850,9 @@
   background: linear-gradient(135deg, #fde68a, var(--bl-shop-brass));
   border: 1px solid rgba(255, 243, 209, 0.7);
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 
@@ -823,31 +887,51 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  font-size: 11px;
-  line-height: 1.4;
+  gap: 3px 4px;
+  padding: 4px 7px;
+  font-size: 10.5px;
+  line-height: 1.32;
   background: rgba(14, 22, 46, 0.9);
   border: 1px solid rgba(216, 162, 74, 0.2);
   font-variant-numeric: tabular-nums;
 }
 
 .bl-shop-formula-chip {
-  padding: 1px 6px;
+  padding: 1px 5px;
   background: rgba(21, 31, 62, 0.95);
   border: 1px solid rgba(154, 167, 199, 0.26);
   color: var(--bl-shop-ivory);
 }
 
 .bl-shop-formula-chip--owned {
-  border-color: rgba(74, 222, 128, 0.65);
+  border-color: rgba(74, 222, 128, 0.75);
+  background: var(--bl-shop-emerald-soft);
   color: #86efac;
+  font-weight: 700;
+}
+
+.bl-shop-formula-orig {
+  opacity: 0.72;
+  font-weight: 500;
+  margin-left: 2px;
+}
+
+.bl-shop-formula-chip--fee {
+  border-color: rgba(216, 162, 74, 0.45);
+  color: #fde68a;
 }
 
 .bl-shop-formula-chip--result {
-  border-color: rgba(242, 184, 75, 0.65);
+  border-color: rgba(242, 184, 75, 0.7);
+  background: rgba(216, 162, 74, 0.14);
   color: var(--bl-shop-brass-bright);
+  font-weight: 800;
+}
+
+.bl-shop-formula-saved {
+  font-style: normal;
   font-weight: 700;
+  color: #86efac;
 }
 
 .bl-shop-formula-op {
@@ -943,6 +1027,14 @@
 .bl-shop-partner-pill--missing {
   color: var(--bl-shop-amber);
   border-color: rgba(255, 170, 92, 0.45);
+}
+
+.bl-shop-partner-fee {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .bl-shop-upgrade-right {

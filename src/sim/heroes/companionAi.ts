@@ -458,12 +458,13 @@ function computeWindplumePeelDirection(
 }
 
 function isEliteOrBoss(unit: UnitState): boolean {
-  return unit.kind === 'boss' || unit.minionArchetype === 'elite';
+  return unit.kind === 'boss' || unit.kind === 'beast' || unit.minionArchetype === 'elite';
 }
 
 function isWindplumeEHighValueTarget(unit: UnitState): boolean {
   return (
     unit.kind === 'boss' ||
+    unit.kind === 'beast' ||
     unit.flying ||
     unit.minionArchetype === 'flying' ||
     unit.minionArchetype === 'siege' ||
@@ -480,33 +481,42 @@ function decideIronwallSkill(
   allyTowers: readonly UnitState[],
   allyStructures: readonly UnitState[],
 ): SimCommand | null {
-  // 1. R：半径 280 内有 >= 3 敌军时封岳定身
+  // 1. R：半径 280 内有 >= 3 敌军，或有首领/已激怒巨兽时封岳定身
   if (getReadySkill(hero, 'R')) {
     let countInR = 0;
+    let majorInR = false;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
-      if (dist(hero.pos, nearbyEnemies[i].pos) <= IRONWALL_R_RADIUS) {
+      const enemy = nearbyEnemies[i]!;
+      if (dist(hero.pos, enemy.pos) <= IRONWALL_R_RADIUS) {
         countInR += 1;
+        if (enemy.kind === 'boss' || enemy.kind === 'beast') {
+          majorInR = true;
+        }
       }
     }
-    if (countInR >= 3) {
+    if (countInR >= 3 || majorInR) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'R' };
     }
   }
 
-  // 2. E：半径 220 内有 >= 2 敌军，或敌军贴塔 180 码内时嘲讽拉仇恨
+  // 2. E：半径 220 内有 >= 2 敌军、首领/巨兽近身（提供团队破甲）或敌军贴塔 180 码内时嘲讽拉仇恨
   if (getReadySkill(hero, 'E')) {
     let countInE = 0;
     let towerHuggerInE = false;
+    let majorInE = false;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
-      const enemy = nearbyEnemies[i];
+      const enemy = nearbyEnemies[i]!;
       if (dist(hero.pos, enemy.pos) <= IRONWALL_E_RADIUS) {
         countInE += 1;
+        if (enemy.kind === 'boss' || enemy.kind === 'beast') {
+          majorInE = true;
+        }
         if (isNearAnyStructure(enemy, allyStructures, IRONWALL_E_TOWER_THREAT_RADIUS)) {
           towerHuggerInE = true;
         }
       }
     }
-    if (countInE >= 2 || towerHuggerInE) {
+    if (countInE >= 2 || towerHuggerInE || majorInE) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
     }
   }
@@ -541,13 +551,14 @@ function decideIronwallSkill(
 
   // 4. Q：距离敌群 110~250 码且有敌军聚集（>= 2 名）时顶盾冲锋聚怪
   if (getReadySkill(hero, 'Q')) {
+    const qAnchors = selectClusterAnchors(hero.pos, nearbyEnemies, MAX_CLUSTER_ANCHORS);
     let bestAnchor: UnitState | null = null;
     let bestClusterCount = 0;
     let bestDist = Infinity;
     let bestCenter: Vec2 | null = null;
 
-    for (let i = 0; i < nearbyEnemies.length; i += 1) {
-      const candidate = nearbyEnemies[i];
+    for (let i = 0; i < qAnchors.length; i += 1) {
+      const candidate = qAnchors[i]!;
       const d = dist(hero.pos, candidate.pos);
       if (d < IRONWALL_Q_MIN_DIST || d > IRONWALL_Q_MAX_DIST) {
         continue;
@@ -556,7 +567,7 @@ function decideIronwallSkill(
       let sumX = 0;
       let sumY = 0;
       for (let j = 0; j < nearbyEnemies.length; j += 1) {
-        const other = nearbyEnemies[j];
+        const other = nearbyEnemies[j]!;
         if (dist(candidate.pos, other.pos) <= IRONWALL_Q_CLUSTER_RADIUS) {
           clusterCount += 1;
           sumX += other.pos.x;
@@ -618,13 +629,14 @@ function decideWindplumeSkill(
   // 2. R：直线 650 码内有 >= 2 敌军或首领时释放穿透巨箭
   if (getReadySkill(hero, 'R')) {
     const rCandidates = getLivingHostilesInRadius(ctx, hero.pos, WINDPLUME_R_RANGE, hero.team);
+    const rAnchors = selectClusterAnchors(hero.pos, rCandidates, MAX_CLUSTER_ANCHORS);
     let bestTarget: UnitState | null = null;
     let bestHitsBoss = false;
     let bestHits = 0;
     let bestDist = Infinity;
 
-    for (let i = 0; i < rCandidates.length; i += 1) {
-      const candidate = rCandidates[i];
+    for (let i = 0; i < rAnchors.length; i += 1) {
+      const candidate = rAnchors[i]!;
       const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
       if (aimDir.x === 0 && aimDir.y === 0) {
         continue;
@@ -639,7 +651,7 @@ function decideWindplumeSkill(
         const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
         if (along >= 0 && along <= WINDPLUME_R_RANGE && perp <= WINDPLUME_R_HALF_WIDTH + other.radius) {
           hits += 1;
-          if (other.kind === 'boss') {
+          if (other.kind === 'boss' || other.kind === 'beast') {
             hitsBoss = true;
           }
         }
@@ -737,19 +749,48 @@ function findSupportAllyOrTowerTarget(
   return best;
 }
 
+const MAX_CLUSTER_ANCHORS = 32;
+
+/**
+ * 限制 O(M²) 聚团/穿透枚举的外层锚点数上限（常规波次 <= 32 时零开销原样返回；
+ * 极端 200+ 单位混战时优先保留 Boss/巨兽/精英与最近敌军，将复杂度收敛至 O(32·M) 且严格确定性）。
+ */
+function selectClusterAnchors(
+  heroPos: Vec2,
+  enemies: readonly UnitState[],
+  maxCount: number,
+): readonly UnitState[] {
+  if (enemies.length <= maxCount) {
+    return enemies;
+  }
+  const scored = enemies.map((u) => ({
+    u,
+    priority:
+      u.kind === 'boss' || u.kind === 'beast'
+        ? 0
+        : isEliteOrBoss(u)
+          ? 1
+          : 2,
+    d: dist(heroPos, u.pos),
+  }));
+  scored.sort((a, b) => a.priority - b.priority || a.d - b.d || a.u.id - b.u.id);
+  return scored.slice(0, maxCount).map((entry) => entry.u);
+}
+
 function findBestClusterCenter(
   heroPos: Vec2,
   enemies: readonly UnitState[],
   castRange: number,
   clusterRadius: number,
 ): { center: Vec2; count: number } | null {
+  const anchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
   let bestCount = 0;
   let bestDist = Infinity;
   let bestId = Infinity;
   let bestCenter: Vec2 | null = null;
 
-  for (let i = 0; i < enemies.length; i += 1) {
-    const anchor = enemies[i]!;
+  for (let i = 0; i < anchors.length; i += 1) {
+    const anchor = anchors[i]!;
     const d = dist(heroPos, anchor.pos);
     if (d > castRange) continue;
     let count = 0;
@@ -788,12 +829,23 @@ function decideStarsparkSkill(
   const towerThreat = nearbyEnemies.some(
     (e) => isThreateningStructure(e, allyStructures) || isEliteOrBoss(e),
   );
+  const majorTarget = nearbyEnemies.find(
+    (e) => (e.kind === 'boss' || e.kind === 'beast') && dist(hero.pos, e.pos) <= 460,
+  );
 
-  // 1. R 陨星天坠：>= 4 敌聚集或精英/首领攻塔时投放（保留 20% 法力底线）
+  // 1. R 陨星天坠：>= 4 敌聚集、精英/首领攻塔，或面对单体首领/已激怒巨兽时投放（保留 20% 法力底线）
   if (getReadySkill(hero, 'R', GENERIC_MANA_RESERVE_RATIO)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
     if (cluster && (cluster.count >= 4 || (cluster.count >= 2 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+    }
+    if (majorTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: majorTarget.pos.x, y: majorTarget.pos.y },
+      };
     }
   }
 
@@ -805,19 +857,35 @@ function decideStarsparkSkill(
     }
   }
 
-  // 3. W 炽焰星轨：>= 3 敌压塔或攻塔纵队时沿路铺焦土
+  // 3. W 炽焰星轨：>= 3 敌压塔/攻塔纵队，或 380 码内单体首领/巨兽持续灼烧叠层时铺焦土
   if (getReadySkill(hero, 'W', 0.3)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
     if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: cluster.center };
     }
+    if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'W',
+        targetPos: { x: majorTarget.pos.x, y: majorTarget.pos.y },
+      };
+    }
   }
 
-  // 4. Q 星弧爆裂：>= 3 敌聚团或敌军贴塔/精英威胁时投放（留蓝不砸单兵）
+  // 4. Q 星弧爆裂：>= 3 敌聚团、敌军贴塔/精英威胁，或 380 码内单体首领/巨兽时投放（留蓝不砸单只普通小兵）
   if (getReadySkill(hero, 'Q', 0.35)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 130);
     if (cluster && (cluster.count >= 3 || (cluster.count >= 2 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: cluster.center };
+    }
+    if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: majorTarget.pos.x, y: majorTarget.pos.y },
+      };
     }
   }
 
@@ -932,29 +1000,52 @@ function decideTidebreakerSkill(
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
 ): SimCommand | null {
-  // 1. R 沧海一断：仅在半血左右（<=72%）且面对盾兵/精英/首领或 >=3 敌纵列时施放，绝不满血空大
-  if (getReadySkill(hero, 'R', 0.15) && hpRatio <= 0.72) {
-    const highValueLine = nearbyEnemies.some(
-      (e) =>
-        (e.minionArchetype === 'shield' || isEliteOrBoss(e)) &&
-        dist(hero.pos, e.pos) <= 580,
+  // 1. R 沧海一断：半血左右（<=72%）面对盾兵/精英/首领或 >=3 敌纵列时施放，或直面举盾首领时立即破盾（其余场景绝不满血空大）
+  if (getReadySkill(hero, 'R', 0.15)) {
+    const shieldedBoss = nearbyEnemies.find(
+      (e) => e.kind === 'boss' && e.shield > 0 && dist(hero.pos, e.pos) <= 580,
     );
-    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 560, 165);
-    if (highValueLine || (cluster && cluster.count >= 3)) {
-      const targetPos = cluster ? cluster.center : primaryTarget.pos;
+    if (shieldedBoss) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'R',
-        targetPos: { x: targetPos.x, y: targetPos.y },
+        targetPos: { x: shieldedBoss.pos.x, y: shieldedBoss.pos.y },
       };
+    }
+    if (hpRatio <= 0.72) {
+      const highValueLine = nearbyEnemies.some(
+        (e) =>
+          (e.minionArchetype === 'shield' || isEliteOrBoss(e)) &&
+          dist(hero.pos, e.pos) <= 580,
+      );
+      const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 560, 165);
+      if (highValueLine || (cluster && cluster.count >= 3)) {
+        const targetPos = cluster ? cluster.center : primaryTarget.pos;
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'R',
+          targetPos: { x: targetPos.x, y: targetPos.y },
+        };
+      }
     }
   }
 
-  // 2. W 饮潮架势：血量 <75% 且 200 码内 >=2 敌近身交战时开启减伤反震回血
+  // 2. W 饮潮架势：血量 <75% 且 200 码内有 >=2 敌或首领/巨兽近身交战时开启减伤反震回血
   if (getReadySkill(hero, 'W', 0.2) && hpRatio < 0.75) {
-    const closeCount = nearbyEnemies.filter((e) => dist(hero.pos, e.pos) <= 200).length;
-    if (closeCount >= 2) {
+    let closeCount = 0;
+    let closeMajor = false;
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const e = nearbyEnemies[i]!;
+      if (dist(hero.pos, e.pos) <= 200) {
+        closeCount += 1;
+        if (e.kind === 'boss' || e.kind === 'beast') {
+          closeMajor = true;
+        }
+      }
+    }
+    if (closeCount >= 2 || closeMajor) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W' };
     }
   }
@@ -963,7 +1054,7 @@ function decideTidebreakerSkill(
   if (getReadySkill(hero, 'E', 0.2)) {
     const pullPriority = nearbyEnemies.find(
       (e) =>
-        (isEliteOrBoss(e) || e.minionArchetype === 'siege' || e.kind === 'beast') &&
+        (isEliteOrBoss(e) || e.minionArchetype === 'siege') &&
         dist(hero.pos, e.pos) <= 360,
     );
     if (pullPriority) {
@@ -1002,32 +1093,76 @@ function decideTidebreakerSkill(
 }
 
 /**
- * 夜燕随从技能决策：E 专断治疗/自爆，R 定点斩杀高价值残血目标，W 优先收割残血触发重置。
+ * 夜燕随从技能决策：E 专断自爆/治疗与残血分裂精英裂解，R/W/Q 优先收割已沉默分裂精英与残血目标。
  */
 function decideNightswallowSkill(
   hero: UnitState,
+  world: SimWorldView,
+  lane: LaneId,
   hpRatio: number,
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
 ): SimCommand | null {
-  // 1. E 暗羽幕：180 码内存在幽烛祭司/黯火自爆体立刻沉默打断，或低血被围开 55% 减伤
-  if (getReadySkill(hero, 'E', 0.15)) {
-    const hasInterruptTarget = nearbyEnemies.some(
+  const silencedSplitter = nearbyEnemies.find(
+    (e) => e.eliteAffix === 'splitter' && hasActiveStatus(e, 'silence'),
+  );
+  const eReady = getReadySkill(hero, 'E', 0.15) !== null;
+
+  // 本路是否存在尚未进入斩杀沉默窗的健康分裂精英（全路感知，避免提前挥霍 E）
+  let laneHealthySplitter = false;
+  for (let i = 0; i < world.units.length; i += 1) {
+    const u = world.units[i]!;
+    if (
+      u.alive &&
+      u.hp > 0 &&
+      u.team !== hero.team &&
+      u.lane === lane &&
+      u.eliteAffix === 'splitter' &&
+      !hasActiveStatus(u, 'silence') &&
+      u.hp / Math.max(1, u.maxHp) > 0.45
+    ) {
+      laneHealthySplitter = true;
+      break;
+    }
+  }
+
+  // 1. E 暗羽幕：180 码内存在 <=45% 血未沉默分裂精英或自爆/治疗兵立刻沉默打断，或低血被围开 55% 减伤
+  if (eReady) {
+    const hasLowHpSplitter = nearbyEnemies.some(
       (e) =>
-        (e.minionArchetype === 'bomber' || e.minionArchetype === 'healer') &&
+        e.eliteAffix === 'splitter' &&
+        !hasActiveStatus(e, 'silence') &&
+        e.hp / Math.max(1, e.maxHp) <= 0.45 &&
         dist(hero.pos, e.pos) <= 180 + e.radius,
     );
+    const hasInterruptTarget = nearbyEnemies.some(
+      (e) =>
+        (e.minionArchetype === 'bomber' ||
+          (!laneHealthySplitter && e.minionArchetype === 'healer')) &&
+        dist(hero.pos, e.pos) <= 180 + e.radius,
+    );
+    const crowdedThreshold = laneHealthySplitter ? 0.35 : 0.65;
     const crowdedLowHp =
-      hpRatio < 0.65 && nearbyEnemies.filter((e) => dist(hero.pos, e.pos) <= 180).length >= 2;
-    if (hasInterruptTarget || crowdedLowHp) {
+      hpRatio < crowdedThreshold &&
+      nearbyEnemies.filter((e) => dist(hero.pos, e.pos) <= 180).length >= 2;
+    if (hasLowHpSplitter || hasInterruptTarget || crowdedLowHp) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
     }
   }
 
-  // 2. R 孤燕绝影：锁定 380 码内高价值残血目标（<70% 血首领/精英/祭司/自爆体，或 <50% 血敌军）
+  // 若 E 就绪且 180~360 码内有 <=45% 血未沉默分裂精英，暂缓远距 W/Q/R 抢杀，等走近 180 码先 E 沉默再斩杀
+  const holdBurstForSplitterSilence = (u: UnitState): boolean =>
+    eReady &&
+    u.eliteAffix === 'splitter' &&
+    !hasActiveStatus(u, 'silence') &&
+    u.hp / Math.max(1, u.maxHp) <= 0.45 &&
+    dist(hero.pos, u.pos) > 180 + u.radius;
+
+  // 2. R 孤燕绝影：锁定 380 码内高价值残血目标（已沉默分裂精英最优先，其次 <72% 血首领/精英/祭司/自爆体或 <50% 血敌军）
   if (getReadySkill(hero, 'R', 0.1)) {
     const rooted = hasActiveStatus(hero, 'root');
     const rCandidates = nearbyEnemies.filter((e) => {
+      if (holdBurstForSplitterSilence(e)) return false;
       const d = dist(hero.pos, e.pos);
       if (d > 380 + e.radius) return false;
       if (rooted && d > hero.attackRange + e.radius) return false;
@@ -1039,7 +1174,12 @@ function decideNightswallowSkill(
       return (isPriority && ratio <= 0.72) || ratio <= 0.5;
     });
     if (rCandidates.length > 0) {
-      rCandidates.sort((a, b) => a.hp / Math.max(1, a.maxHp) - b.hp / Math.max(1, b.maxHp) || a.id - b.id);
+      rCandidates.sort((a, b) => {
+        const aSilSplit = a.eliteAffix === 'splitter' && hasActiveStatus(a, 'silence') ? 0 : 1;
+        const bSilSplit = b.eliteAffix === 'splitter' && hasActiveStatus(b, 'silence') ? 0 : 1;
+        if (aSilSplit !== bSilSplit) return aSilSplit - bSilSplit;
+        return a.hp / Math.max(1, a.maxHp) - b.hp / Math.max(1, b.maxHp) || a.id - b.id;
+      });
       const target = rCandidates[0]!;
       return {
         type: 'cast_skill',
@@ -1051,10 +1191,17 @@ function decideNightswallowSkill(
     }
   }
 
-  // 3. W 掠影步：优先瞬步斩杀 <55% 血目标刷重置，或健康血量切后排祭司/弓手
+  // 3. W 掠影步：优先收割已沉默分裂精英或 <55% 血目标刷重置，或健康血量切后排祭司/弓手
   if (getReadySkill(hero, 'W', 0.2)) {
+    const silencedSplitterInW =
+      silencedSplitter && dist(hero.pos, silencedSplitter.pos) <= 320
+        ? silencedSplitter
+        : undefined;
     const resetTarget = nearbyEnemies.find(
-      (e) => dist(hero.pos, e.pos) <= 320 && e.hp / Math.max(1, e.maxHp) <= 0.55,
+      (e) =>
+        !holdBurstForSplitterSilence(e) &&
+        dist(hero.pos, e.pos) <= 320 &&
+        e.hp / Math.max(1, e.maxHp) <= 0.55,
     );
     const backlineTarget =
       hpRatio >= 0.55
@@ -1066,7 +1213,7 @@ function decideNightswallowSkill(
                 e.minionArchetype === 'ranged'),
           )
         : undefined;
-    const wTarget = resetTarget ?? backlineTarget;
+    const wTarget = silencedSplitterInW ?? resetTarget ?? backlineTarget;
     if (wTarget) {
       return {
         type: 'cast_skill',
@@ -1078,13 +1225,21 @@ function decideNightswallowSkill(
     }
   }
 
-  // 4. Q 双燕穿云：对 360 码内聚团或优先目标释放
-  if (getReadySkill(hero, 'Q', 0.2) && dist(hero.pos, primaryTarget.pos) <= 360) {
+  // 4. Q 双燕穿云：优先补刀已沉默分裂精英，其次 360 码内主目标
+  const qTarget =
+    silencedSplitter && dist(hero.pos, silencedSplitter.pos) <= 360
+      ? silencedSplitter
+      : primaryTarget;
+  if (
+    getReadySkill(hero, 'Q', 0.2) &&
+    !holdBurstForSplitterSilence(qTarget) &&
+    dist(hero.pos, qTarget.pos) <= 360
+  ) {
     return {
       type: 'cast_skill',
       heroId: hero.id,
       slot: 'Q',
-      targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+      targetPos: { x: qTarget.pos.x, y: qTarget.pos.y },
     };
   }
 
@@ -1315,6 +1470,28 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
             targetPos: { x: hero.pos.x, y: hero.pos.y },
           });
         }
+      } else if (hero.heroId === 'tidebreaker' && getReadySkill(hero, 'W')) {
+        commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
+      } else if (hero.heroId === 'nightswallow') {
+        if (getReadySkill(hero, 'E')) {
+          commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'E' });
+        } else if (getReadySkill(hero, 'W')) {
+          const escapeDir =
+            retreatDir.x !== 0 || retreatDir.y !== 0
+              ? retreatDir
+              : nearestRawEnemy
+                ? computeWindplumePeelDirection(hero.pos, nearestRawEnemy, beaconPos)
+                : { x: 0, y: 1 };
+          commands.push({
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot: 'W',
+            targetPos: {
+              x: hero.pos.x + escapeDir.x * 320,
+              y: hero.pos.y + escapeDir.y * 320,
+            },
+          });
+        }
       }
     }
     return commands;
@@ -1467,7 +1644,7 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
   } else if (hero.heroId === 'tidebreaker') {
     skillCmd = decideTidebreakerSkill(hero, hpRatio, primaryTarget, nearbyEnemies);
   } else if (hero.heroId === 'nightswallow') {
-    skillCmd = decideNightswallowSkill(hero, hpRatio, primaryTarget, nearbyEnemies);
+    skillCmd = decideNightswallowSkill(hero, world, lane, hpRatio, primaryTarget, nearbyEnemies);
   } else {
     skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);
   }

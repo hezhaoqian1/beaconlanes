@@ -14,6 +14,7 @@ import {
   computeEffectiveCooldown,
   type ComputeHeroStatsOptions,
 } from '../items/stats';
+import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel, syncHeroUnitStats } from './leveling';
 
 // ── 被动「顺风连弦」常量 ────────────────────────────────────────────
@@ -316,11 +317,16 @@ function displaceUnitSafe(ctx: SimContext, unit: UnitState, delta: Vec2): void {
   };
 }
 
-function getLiveEnemies(ctx: SimContext, heroTeam: UnitState['team']): UnitState[] {
+function getLiveEnemies(ctx: SimContext, caster: UnitState): UnitState[] {
   const result: UnitState[] = [];
   for (const snapshot of ctx.world.units) {
     const live = ctx.getUnit(snapshot.id) ?? snapshot;
-    if (live.alive && live.hp > 0 && live.team !== heroTeam) {
+    if (
+      live.alive &&
+      live.hp > 0 &&
+      live.team !== caster.team &&
+      !shouldSkipDormantNeutralBeast(caster, live)
+    ) {
       result.push(live);
     }
   }
@@ -507,10 +513,10 @@ export function onWindplumeBasicAttack(
     const rankIdx = Math.min(state.eRankIndex, skillE.baseValues.length - 1);
     activeSpecialArmorPen = WINDPLUME_E_SPECIAL_ARMOR_PEN[rankIdx] ?? 18;
     if (target.alive && target.hp > 0) {
-      const pct = skillE.baseValues[rankIdx] ?? 0.04;
+      const pct = skillE.baseValues[rankIdx] ?? 0.035;
       let rawBonus = target.maxHp * pct;
       if (target.kind === 'boss' || target.kind === 'beast') {
-        const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 80;
+        const cap = WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] ?? 70;
         rawBonus = Math.min(rawBonus, cap);
       }
       const isSpecialTarget = target.flying || target.minionArchetype === 'siege';
@@ -585,7 +591,7 @@ export function onWindplumeBasicAttack(
       piercing: true,
     });
 
-    const enemies = getLiveEnemies(ctx, hero.team);
+    const enemies = getLiveEnemies(ctx, hero);
     for (const enemy of enemies) {
       const proj = distanceToRay(hero.pos, dir, enemy.pos);
       if (
@@ -655,7 +661,7 @@ export function castWindplumeSkill(
         (skill.baseValues[rankIdx] ?? 65) + hero.attackDamage * (skill.adRatio ?? 0.6);
       const slowTicks = Math.round((skill.duration?.[rankIdx] ?? 1.5) * SIM_TICK_RATE);
       const range = skill.range;
-      const enemies = getLiveEnemies(ctx, hero.team);
+      const enemies = getLiveEnemies(ctx, hero);
       const hitsPerTarget = new Map<EntityId, number>();
       let anyHit = false;
 
@@ -770,7 +776,12 @@ export function castWindplumeSkill(
 
       const nearbyEnemies = ctx
         .getUnitsInRadius(origin, cycloneRadius)
-        .filter((u) => u.alive && u.team !== hero.team);
+        .filter(
+          (u) =>
+            u.alive &&
+            u.team !== hero.team &&
+            !shouldSkipDormantNeutralBeast(hero, u, { isSelfCenteredAoe: true, originPos: origin }),
+        );
 
       for (const enemy of nearbyEnemies) {
         ctx.applyDamage({
@@ -846,7 +857,7 @@ export function castWindplumeSkill(
       const range = skill.range;
       const halfWidth = (skill.width ?? 115) / 2;
       const baseUltDmg =
-        (skill.baseValues[rankIdx] ?? 250) + hero.attackDamage * (skill.adRatio ?? 1.2);
+        (skill.baseValues[rankIdx] ?? 230) + hero.attackDamage * (skill.adRatio ?? 1.1);
 
       // Visual piercing lance projectile
       ctx.spawnProjectile({
@@ -864,7 +875,7 @@ export function castWindplumeSkill(
         piercing: true,
       });
 
-      const enemies = getLiveEnemies(ctx, hero.team);
+      const enemies = getLiveEnemies(ctx, hero);
       let hitCount = 0;
 
       for (const enemy of enemies) {

@@ -434,6 +434,103 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     }
   });
 
+  it('renders full skill detail and tier upgradeNote highlights across all 6 heroes with fallback and XSS safety', () => {
+    // 风翎 E：包含关键数值 3.5%/5.5%、首领上限 70/105 与阶位强化
+    const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
+    const wpEHtml = renderInspectedDossierHtml(wpVm, 'E');
+    expect(wpEHtml).toContain('data-testid="skill-detail-text"');
+    expect(wpEHtml).toContain('3.5%/5.5%');
+    expect(wpEHtml).toContain('70/105');
+    expect(wpEHtml).toContain('data-testid="skill-detail-upgrade"');
+    expect(wpEHtml).toContain('阶位强化');
+    expect(wpEHtml).toContain(HERO_MAP.windplume.skills.E.upgradeNote);
+
+    // 夜燕 R：包含 18%/24% 斩杀、12 级眩晕溅射与「阶位亮点」强调样式
+    const nsVm = buildHeroSelectViewModel({ inspectedHeroId: 'nightswallow' });
+    const nsRHtml = renderInspectedDossierHtml(nsVm, 'R');
+    expect(nsRHtml).toContain('18%/24%');
+    expect(nsRHtml).toContain('420/620');
+    expect(nsRHtml).toContain('0.8 秒眩晕');
+    expect(nsRHtml).toContain('阶位亮点');
+    expect(nsRHtml).toContain('bl-hs-skill-upgrade--ult');
+    expect(nsRHtml).toContain(HERO_MAP.nightswallow.skills.R.upgradeNote);
+
+    // 全部 6 英雄 × 4 主动技能均完整渲染 detail 与 upgradeNote，且二技能严格显示 [F]
+    for (const hero of HERO_LIST) {
+      const heroVm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+        const html = renderInspectedDossierHtml(heroVm, slot);
+        expect(html).toContain(hero.skills[slot].detail);
+        expect(html).toContain(hero.skills[slot].upgradeNote);
+        expect(html).not.toContain('>[W]');
+      }
+    }
+
+    // 边界：detail 空白回退 summary，upgradeNote 为空省略阶位条，且 detail/upgradeNote XSS 严格转义
+    const xss = `"><script>alert(1)</script><img src=x onerror=alert(2)>`;
+    const edgeVm: HeroSelectViewModel = {
+      ...wpVm,
+      inspectedHero: {
+        ...wpVm.inspectedHero,
+        skills: wpVm.inspectedHero.skills.map((sk) =>
+          sk.slot === 'W'
+            ? {
+                ...sk,
+                def: {
+                  ...sk.def,
+                  detail: '  ',
+                  summary: '回退摘要说明',
+                  upgradeNote: '',
+                },
+              }
+            : sk.slot === 'Q'
+              ? {
+                  ...sk,
+                  def: {
+                    ...sk.def,
+                    detail: xss,
+                    upgradeNote: xss,
+                  },
+                }
+              : sk,
+        ),
+      },
+    };
+    const wFallback = renderInspectedDossierHtml(edgeVm, 'W');
+    expect(wFallback).toContain('>[F] 回风踏步<');
+    expect(wFallback).toContain('回退摘要说明');
+    expect(wFallback).not.toContain('data-testid="skill-detail-upgrade"');
+
+    const qXss = renderInspectedDossierHtml(edgeVm, 'Q');
+    expect(qXss).not.toContain('<script');
+    expect(qXss).not.toContain('<img');
+    expect(qXss).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+
+    // 边界：被动 detail 为空时回退 summary；即便视图模型里 W 槽 keyLabel 被篡改，界面仍严格显示 F
+    const passiveAndKeyVm: HeroSelectViewModel = {
+      ...wpVm,
+      inspectedHero: {
+        ...wpVm.inspectedHero,
+        passive: {
+          ...wpVm.inspectedHero.passive,
+          detail: '   ',
+          summary: '被动兜底摘要',
+        },
+        skills: wpVm.inspectedHero.skills.map((sk) =>
+          sk.slot === 'W'
+            ? { ...sk, keyLabel: 'W' as unknown as 'F' }
+            : sk,
+        ),
+      },
+    };
+    const pFallback = renderInspectedDossierHtml(passiveAndKeyVm, 'P');
+    expect(pFallback).toContain('被动兜底摘要');
+    const wKeyGuard = renderInspectedDossierHtml(passiveAndKeyVm, 'W');
+    expect(wKeyGuard).toContain('>[F] 回风踏步<');
+    expect(wKeyGuard).not.toContain('>[W]');
+    expect(wKeyGuard).not.toContain('data-key-label="W"');
+  });
+
   it('escapes XSS payloads in text and rejects malicious colors in all render functions', () => {
     const xss = `"><script>alert(1)</script><img src=x onerror=alert(2)>`;
     const badColor = `javascript:alert(1);" onload="alert(1)`;

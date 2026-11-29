@@ -9,6 +9,7 @@ import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
 import { getXpToNextLevel } from '../leveling';
+import { computeNightswallowRExecuteThreshold } from '../nightswallow';
 
 interface NightswallowWorldOptions {
   targetLevel: number;
@@ -211,5 +212,77 @@ describe('Nightswallow (掠影暗羽·夜燕) real SimWorld M1 integration', () 
     expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
       computeWorldDigest(finalView),
     );
+  });
+
+  it('[DiffReviewer Blocking #2] Lv12 R overkill splash with beast_buff does not double-multiply 1.18^2 in real SimWorld', () => {
+    const heroSystem = createHeroSystem();
+    let tested = false;
+    let expectedOverkill = 0;
+    let actualSplashDamage = 0;
+
+    const world = new SimWorld({
+      seed: 20261129,
+      mode: 'm0_single_lane',
+      heroIds: ['nightswallow'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !tested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            if (enemies.length >= 2) {
+              tested = true;
+              while ((hero.level ?? 1) < 12) {
+                heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              hero.hp = hero.maxHp;
+              hero.mana = hero.maxMana;
+              // Grant M2.2 beast_buff (+18% outgoing damage in SimWorld.applyDamage)
+              ctx.applyStatus(hero.id, {
+                kind: 'beast_buff',
+                sourceId: hero.id,
+                remainingTicks: 600,
+                magnitude: 1,
+              });
+
+              const victim = ctx.getUnit(enemies[0]!.id)!;
+              const neighbor = ctx.getUnit(enemies[1]!.id)!;
+              // Victim at 700/1200 HP (0 armor/MR): Passive (~223) + S1 (~198) + S2 (~198) = ~619 leaves ~81 HP,
+              // then S3 finisher (~527 with 1.18x beast_buff) kills with exact overkill = totalExpectedDamage - 700!
+              victim.maxHp = 1200;
+              victim.hp = 700;
+              victim.shield = 0;
+              victim.armor = 0;
+              victim.magicResist = 0;
+
+              neighbor.maxHp = 2000;
+              neighbor.hp = 2000;
+              neighbor.shield = 0;
+              neighbor.armor = 0;
+              neighbor.magicResist = 0;
+              neighbor.pos = { x: victim.pos.x + 60, y: victim.pos.y };
+
+              hero.pos = { x: victim.pos.x, y: victim.pos.y + 100 };
+              const preview = computeNightswallowRExecuteThreshold(hero, victim, 0, 0, true);
+              expectedOverkill = preview.totalExpectedDamage - 700;
+
+              const preNeighborHp = neighbor.hp;
+              const ok = heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', victim.pos, victim.id);
+              expect(ok).toBe(true);
+              expect(victim.alive).toBe(false);
+              actualSplashDamage = preNeighborHp - neighbor.hp;
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 200 && !tested; t += 1) {
+      world.step();
+    }
+    expect(tested).toBe(true);
+    expect(expectedOverkill).toBeGreaterThan(200);
+    // Exact 1x beast_buff overkill splash (if SimWorld double-multiplied by 1.18^2, this would exceed expectedOverkill by +18%!)
+    expect(actualSplashDamage).toBeCloseTo(expectedOverkill, 1);
   });
 });

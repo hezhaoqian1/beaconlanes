@@ -1562,4 +1562,68 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
     expect(tb.hp).toBeGreaterThan(600);
     expect(tb.skillCooldownTicks!.Q).toBe(300 - TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS);
   });
+
+  it('[Audit P1-5] steady_march reduces zone-refreshed slow (<=4 ticks) by 30% via compensating haste without breaking world.ts deduplication (1 slow ID, not 237)', () => {
+    const heroSys = createHeroSystem();
+    const seenSlowIds = new Set<string>();
+    let speedInsideZone = 0;
+    let baseSpeedOutside = 0;
+    let zoneSpawned = false;
+
+    const world = new SimWorld({
+      seed: 9105,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !zoneSpawned && ctx.world.phase === 'wave') {
+            zoneSpawned = true;
+            hero.items = ['steadfast_treads'];
+            heroSys.hooks.onHeroTick?.(ctx, hero);
+            baseSpeedOutside = hero.moveSpeed;
+            // Spawn a 3-second hostile Boss-style slow zone (0.35 slowMagnitude) centered on Ironwall
+            ctx.spawnZone({
+              team: 'enemy',
+              sourceId: 9999,
+              pos: { x: hero.pos.x, y: hero.pos.y },
+              radius: 200,
+              remainingTicks: 3 * SIM_TICK_RATE,
+              totalTicks: 3 * SIM_TICK_RATE,
+              color: 0x7c3aed,
+              isDangerToPlayer: true,
+              slowMagnitude: 0.35,
+              label: '暮影织网测试',
+            });
+            return undefined;
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 4 * SIM_TICK_RATE; t += 1) {
+      world.step();
+      const v = world.getReadOnlyWorldView();
+      const iw = v.units.find((u) => u.id === v.playerHeroId)!;
+      for (const st of iw.statuses) {
+        if (st.kind === 'slow' && st.sourceId === 9999) {
+          seenSlowIds.add(st.id);
+        }
+      }
+      if (zoneSpawned && t === Math.round(1.5 * SIM_TICK_RATE)) {
+        speedInsideZone = getEffectiveMoveSpeed(iw);
+      }
+    }
+
+    expect(zoneSpawned).toBe(true);
+    // Deduplication preserved: exactly 1 slow status ID minted over 3 seconds (not ~180!)
+    expect(seenSlowIds.size).toBe(1);
+    // Exact 30% slow reduction: 0.35 * 0.7 = 0.245 -> effective speed = base * 0.755
+    expect(speedInsideZone).toBeCloseTo(baseSpeedOutside * (1 - 0.35 * 0.7), 2);
+    // After zone expires, compensating haste is cleaned up
+    const iwEnd = world.getWorldView().units.find((u) => u.id === world.getWorldView().playerHeroId)!;
+    expect(getEffectiveMoveSpeed(iwEnd)).toBeCloseTo(baseSpeedOutside, 2);
+  });
 });

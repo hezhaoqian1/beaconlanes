@@ -11,6 +11,7 @@ import {
   type Vec2,
 } from '../contracts';
 import { computeEffectiveCooldown } from '../items/stats';
+import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel } from './leveling';
 
 // ── 磐石卫·铁壁主题色 ──────────────────────────────────────────────
@@ -87,6 +88,7 @@ export interface IronwallRuntimeState {
   lastQHitCount: number;
   lastQRefunded: boolean;
   lastTauntCount: number;
+  tauntRemainingTicks: number;
   shockwaveFlashTicks: number;
   inShockwave: boolean;
   sealRings: ActiveSealRing[];
@@ -128,6 +130,7 @@ export function createIronwallRuntimeState(): IronwallRuntimeState {
     lastQHitCount: 0,
     lastQRefunded: false,
     lastTauntCount: 0,
+    tauntRemainingTicks: 0,
     shockwaveFlashTicks: 0,
     inShockwave: false,
     sealRings: [],
@@ -228,11 +231,20 @@ function displaceUnitSafe(ctx: SimContext, unit: UnitState, delta: Vec2): void {
   };
 }
 
-function getLiveEnemies(ctx: SimContext, heroTeam: UnitState['team']): UnitState[] {
+function getLiveEnemies(
+  ctx: SimContext,
+  caster: UnitState,
+  options?: { readonly isSelfCenteredAoe?: boolean; readonly originPos?: Vec2 },
+): UnitState[] {
   const result: UnitState[] = [];
   for (const snapshot of ctx.world.units) {
     const live = ctx.getUnit(snapshot.id) ?? snapshot;
-    if (live.alive && live.hp > 0 && live.team !== heroTeam) {
+    if (
+      live.alive &&
+      live.hp > 0 &&
+      live.team !== caster.team &&
+      !shouldSkipDormantNeutralBeast(caster, live, options)
+    ) {
       result.push(live);
     }
   }
@@ -243,13 +255,19 @@ function getHostileUnitsInRadius(
   ctx: SimContext,
   center: Vec2,
   radius: number,
-  heroTeam: UnitState['team'],
+  caster: UnitState,
+  options?: { readonly isSelfCenteredAoe?: boolean; readonly originPos?: Vec2 },
 ): UnitState[] {
   const result: UnitState[] = [];
   const nearby = ctx.getUnitsInRadius(center, radius);
   for (const unit of nearby) {
     const live = ctx.getUnit(unit.id) ?? unit;
-    if (live.alive && live.hp > 0 && live.team !== heroTeam) {
+    if (
+      live.alive &&
+      live.hp > 0 &&
+      live.team !== caster.team &&
+      !shouldSkipDormantNeutralBeast(caster, live, options)
+    ) {
       result.push(live);
     }
   }
@@ -367,7 +385,10 @@ function tickSealRings(
 
     if (ring.pulseCountdown <= 0) {
       ring.pulseCountdown = IRONWALL_R_PULSE_INTERVAL_TICKS;
-      const enemies = getHostileUnitsInRadius(ctx, ring.center, ring.radius, hero.team);
+      const enemies = getHostileUnitsInRadius(ctx, ring.center, ring.radius, hero, {
+        isSelfCenteredAoe: true,
+        originPos: ring.center,
+      });
       for (const enemy of enemies) {
         if (!isUnitAlive(ctx, enemy)) continue;
         ctx.applyDamage({
@@ -395,7 +416,10 @@ function tickSealRings(
           label: '千钧引爆',
         });
 
-        const enemies = getHostileUnitsInRadius(ctx, ring.center, ring.radius, hero.team);
+        const enemies = getHostileUnitsInRadius(ctx, ring.center, ring.radius, hero, {
+        isSelfCenteredAoe: true,
+        originPos: ring.center,
+      });
         for (const enemy of enemies) {
           if (!isUnitAlive(ctx, enemy)) continue;
           ctx.applyDamage({
@@ -439,6 +463,14 @@ export function tickIronwall(
     state.shockwaveFlashTicks -= 1;
   }
 
+  if (state.tauntRemainingTicks > 0) {
+    state.tauntRemainingTicks -= 1;
+    if (state.tauntRemainingTicks <= 0) {
+      state.tauntRemainingTicks = 0;
+      state.lastTauntCount = 0;
+    }
+  }
+
   if (state.towerShieldShareTicks > 0) {
     state.towerShieldShareTicks -= 1;
     if (state.lastSharedTowerId !== null) {
@@ -468,6 +500,8 @@ export function tickIronwall(
     removeStatusById(liveHero, state.passiveDrStatusId);
     removeStatusById(liveHero, state.wDrStatusId);
     state.rockStacks = 0;
+    state.tauntRemainingTicks = 0;
+    state.lastTauntCount = 0;
     state.rockDecayTicks = 0;
     state.passiveDrStatusId = null;
     state.wFortifyTicks = 0;
@@ -573,7 +607,8 @@ export function onIronwallDamageTaken(
       ctx,
       liveHero.pos,
       IRONWALL_PASSIVE_SHOCKWAVE_RADIUS,
-      liveHero.team,
+      liveHero,
+      { isSelfCenteredAoe: true, originPos: liveHero.pos },
     );
 
     for (const enemy of enemies) {
@@ -683,7 +718,7 @@ export function castIronwallSkill(
         y: endPos.y + aimDir.y * IRONWALL_Q_GATHER_AHEAD,
       };
 
-      const enemies = getLiveEnemies(ctx, liveHero.team);
+      const enemies = getLiveEnemies(ctx, liveHero);
       let hitCount = 0;
 
       for (const enemy of enemies) {
@@ -907,7 +942,8 @@ export function castIronwallSkill(
         ctx,
         liveHero.pos,
         warcryRadius,
-        liveHero.team,
+        liveHero,
+        { isSelfCenteredAoe: true, originPos: liveHero.pos },
       );
       let tauntCount = 0;
 
@@ -964,6 +1000,7 @@ export function castIronwallSkill(
       }
 
       state.lastTauntCount = tauntCount;
+      state.tauntRemainingTicks = tauntCount > 0 ? tauntTicks : 0;
       return true;
     }
 
@@ -991,7 +1028,10 @@ export function castIronwallSkill(
         maxHp * (skill.hpRatio ?? 0.065);
       const initialDamage = totalDmg * IRONWALL_R_INITIAL_RATIO;
 
-      const enemies = getHostileUnitsInRadius(ctx, center, ringRadius, liveHero.team);
+      const enemies = getHostileUnitsInRadius(ctx, center, ringRadius, liveHero, {
+        isSelfCenteredAoe: true,
+        originPos: center,
+      });
       for (const enemy of enemies) {
         if (!isUnitAlive(ctx, enemy)) continue;
         ctx.applyDamage({

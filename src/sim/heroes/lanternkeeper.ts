@@ -11,7 +11,13 @@ import {
   type UnitState,
   type Vec2,
 } from '../contracts';
+import {
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  heroHasItemPassive,
+} from '../items/passives';
 import { computeEffectiveCooldown } from '../items/stats';
+import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel } from './leveling';
 
 // ── 灯语者（提灯守夜）主题色（与 src/data/heroes.ts:791-792 严格一致） ──
@@ -122,6 +128,7 @@ export interface LanternkeeperRuntimeState {
   paths: LanternPathInstance[];
   eternalBuffs: LanternEternalBuff[];
   lastWTargetKind: 'tower' | 'hero' | null;
+  lastWTargetExpiresTick: number;
   lastRCleanseCount: number;
   lastKnownTick: number;
   wasDead: boolean;
@@ -152,6 +159,7 @@ export function createLanternkeeperRuntimeState(): LanternkeeperRuntimeState {
     paths: [],
     eternalBuffs: [],
     lastWTargetKind: null,
+    lastWTargetExpiresTick: -1,
     lastRCleanseCount: 0,
     lastKnownTick: 0,
     wasDead: false,
@@ -514,7 +522,10 @@ function applyLanternPathAura(
         LANTERNKEEPER_E_ALLY_AS,
       );
     } else {
-      // 涵盖 enemy 与 neutral 夜幕巨兽，与其余 5 英雄敌对判定一致
+      if (shouldSkipDormantNeutralBeast(hero, unit)) {
+        continue;
+      }
+      // 涵盖 enemy 与已激怒的 neutral 夜幕巨兽，与其余 5 英雄敌对判定一致
       upsertMapTrackedStatus(
         ctx,
         unit,
@@ -543,7 +554,12 @@ function pulseLanternPathDamage(
     48;
   const enemies = ctx
     .getUnitsInRadius(midPos, searchRadius)
-    .filter((u) => isUnitLiving(u) && u.team !== hero.team)
+    .filter(
+      (u) =>
+        isUnitLiving(u) &&
+        u.team !== hero.team &&
+        !shouldSkipDormantNeutralBeast(hero, u),
+    )
     .sort((a, b) => a.id - b.id);
 
   for (const enemy of enemies) {
@@ -595,6 +611,11 @@ export function tickLanternkeeper(
   } else if (state.wasDead) {
     state.wasDead = false;
     state.afterglowUnits.clear();
+  }
+
+  if (state.lastWTargetKind !== null && state.lastWTargetExpiresTick >= 0 && nowTick >= state.lastWTargetExpiresTick) {
+    state.lastWTargetKind = null;
+    state.lastWTargetExpiresTick = -1;
   }
 
   // 1) Afterglow mana regeneration tick (+6 mana/s for affected living heroes)
@@ -736,10 +757,14 @@ export function computeLanternkeeperWPreview(
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
   const baseShield = (skill.baseValues[idx] ?? 125) + (skill.apRatio ?? 0.55) * hero.abilityPower;
   const isTower = target.kind === 'tower';
+  const rawShield = isTower ? baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT : baseShield;
+  const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
+    ? 1 + (isTower ? EMBER_BLESSING_TOWER_SHIELD_BONUS : EMBER_BLESSING_HEAL_SHIELD_BONUS)
+    : 1;
   return {
     targetId: target.id,
     targetKind: isTower ? 'tower' : 'hero',
-    shieldAmount: isTower ? baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT : baseShield,
+    shieldAmount: rawShield * emberAmp,
     grantsTowerAsBuff: isTower,
     grantsHeroHaste: !isTower,
   };
@@ -850,7 +875,7 @@ export function castLanternkeeperSkill(
           const healAmt = isLowHp ? basePower * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT : basePower;
           ctx.applyHeal(hero.id, u.id, healAmt);
           triggerAfterglowOnAid(ctx, hero, u, state);
-        } else if (u.team !== hero.team) {
+        } else if (u.team !== hero.team && !shouldSkipDormantNeutralBeast(hero, u)) {
           ctx.applyStatus(u.id, {
             kind: 'slow',
             sourceId: hero.id,
@@ -921,6 +946,7 @@ export function castLanternkeeperSkill(
           LANTERNKEEPER_W_TOWER_AS_BUFF,
         );
         state.lastWTargetKind = 'tower';
+        state.lastWTargetExpiresTick = nowTick + LANTERNKEEPER_W_DURATION_TICKS;
       } else {
         upsertMapTrackedStatus(
           ctx,
@@ -941,6 +967,7 @@ export function castLanternkeeperSkill(
           LANTERNKEEPER_W_HERO_HASTE,
         );
         state.lastWTargetKind = 'hero';
+        state.lastWTargetExpiresTick = nowTick + LANTERNKEEPER_W_DURATION_TICKS;
       }
 
       triggerAfterglowOnAid(ctx, hero, target, state);

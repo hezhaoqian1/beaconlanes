@@ -28,6 +28,9 @@ import {
   TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
   TIDEBREAKER_Q_DASH_DISTANCE,
   TIDEBREAKER_Q_MIN_DASH_DISTANCE,
+  TIDEBREAKER_R_BANNER_TICKS,
+  TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS,
+  TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO,
   TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
   TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
   TIDEBREAKER_W_DR,
@@ -699,5 +702,46 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const previewLv6 = computeTidebreakerRPreview(heroLv6, [heroLv6, freshFragile], { x: 600, y: 700 });
     expect(previewLv6.estimatedKills).toBe(1);
     expect(previewLv6.estimatedCdRefundPercent).toBe(0);
+  });
+
+  it('[Audit P0-1 & P1-7 & P2-8] R caps Boss/Beast shield shred (35% / 320·480) without stripping Boss DR, previews beast_buff +18%, and expires R kill banner', () => {
+    // 1) W20-style Boss with 1,600 Umbral Aegis shield + 25% DR: Lv12 R shreds capped 480 shield and preserves DR
+    const heroLv12 = makeTidebreaker(1, { x: 600, y: 1400 }, 12);
+    const boss = makeEnemy(50, { x: 600, y: 1120 }, { kind: 'boss', hp: 15200, maxHp: 15200, armor: 40 });
+    const harness = createHarness([heroLv12, boss]);
+    const sys = createHeroSystem();
+    harness.ctx.applyStatus(boss.id, { kind: 'shield', sourceId: boss.id, remainingTicks: 300, magnitude: 1600 });
+    harness.ctx.applyStatus(boss.id, { kind: 'damage_reduction', sourceId: boss.id, remainingTicks: 300, magnitude: 0.25 });
+
+    const previewBase = computeTidebreakerRPreview(heroLv12, [heroLv12, boss], boss.pos);
+    expect(previewBase.targets[0]?.shattersShieldOrDr).toBe(true);
+    expect(previewBase.targets[0]?.willKill).toBe(false);
+
+    // beast_buff (+18%) must lift R preview expectedDamage by exact 1.18x
+    const buffedHero: UnitState = {
+      ...heroLv12,
+      statuses: [{ id: 'bb_1', kind: 'beast_buff', sourceId: 99, remainingTicks: 600, magnitude: 1 }],
+    };
+    const previewBuffed = computeTidebreakerRPreview(buffedHero, [buffedHero, boss], boss.pos);
+    expect(previewBuffed.targets[0]!.expectedDamage).toBeCloseTo(previewBase.targets[0]!.expectedDamage * 1.18, 3);
+
+    // Live cast: Boss shield drops by capped 480 + R damage (must NOT wipe 1,600 shield or strip DR)
+    const expectedShred = Math.min(1600 * TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO, TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS[1]!);
+    expect(expectedShred).toBe(480);
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, heroLv12, 'R', boss.pos)).toBe(true);
+    expect(boss.statuses.some((s) => s.kind === 'damage_reduction' && s.magnitude === 0.25)).toBe(true);
+    expect(boss.shield).toBeGreaterThan(500);
+    expect(boss.hp).toBe(15200);
+
+    // 2) R kill banner expires cleanly after TIDEBREAKER_R_BANNER_TICKS (no permanent ghost pill)
+    const heroBanner = makeTidebreaker(2, { x: 600, y: 1400 }, 12);
+    const fragile = makeEnemy(60, { x: 600, y: 1120 }, { hp: 200, maxHp: 200, armor: 0 });
+    const h2 = createHarness([heroBanner, fragile]);
+    const sys2 = createHeroSystem();
+    expect(sys2.hooks.onHeroSkillCast?.(h2.ctx, heroBanner, 'R', fragile.pos)).toBe(true);
+    expect(sys2.getTidebreakerSnapshot(heroBanner.id, heroBanner).lastRKillCount).toBe(1);
+    h2.advanceTick(sys2, TIDEBREAKER_R_BANNER_TICKS + 1);
+    expect(sys2.getTidebreakerSnapshot(heroBanner.id, heroBanner).lastRKillCount).toBe(0);
+    expect(sys2.getTidebreakerSnapshot(heroBanner.id, heroBanner).lastRRefundPercent).toBe(0);
   });
 });

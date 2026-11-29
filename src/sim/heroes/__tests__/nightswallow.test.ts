@@ -23,6 +23,7 @@ import {
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
   NIGHTSWALLOW_R_LV12_STUN_TICKS,
   castNightswallowSkill,
+  computeNightswallowQPreview,
   computeNightswallowRExecuteThreshold,
   computeNightswallowWBlinkPreview,
   createNightswallowRuntimeState,
@@ -685,5 +686,48 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
       ).toBe(true);
       expect(liveVictim.alive).toBe(true);
     }
+  });
+
+  it('[Audit P1-7 & P2-10] R/W previews include M2.2 beast_buff +18% and computeNightswallowQPreview separates 1.65x primary vs 60% secondary convergence targets', () => {
+    const hero = createHeroUnit(12, { x: 600, y: 1120 });
+    const target = createEnemy(10, { x: 600, y: 920 }, { hp: 900, maxHp: 2000, armor: 30, magicResist: 20 });
+    const buffedHero: UnitState = {
+      ...hero,
+      statuses: [{ id: 'bb_ns', kind: 'beast_buff', sourceId: 99, remainingTicks: 600, magnitude: 1 }],
+    };
+
+    const rBase = computeNightswallowRExecuteThreshold(hero, target, 0, 0, true);
+    const rBuffed = computeNightswallowRExecuteThreshold(buffedHero, target, 0, 0, true);
+    // Passive + S1 + S2 each get +18%, which also deepens missing HP before S3 execute (> 1.18x total)
+    expect(rBuffed.totalExpectedDamage).toBeGreaterThan(rBase.totalExpectedDamage * 1.18);
+    expect(rBuffed.executeHpThreshold).toBeGreaterThan(rBase.executeHpThreshold);
+
+    // Against a boss already past the execute cap, every hit scales linearly by exact 1.18x
+    const cappedBoss = createEnemy(11, { x: 600, y: 920 }, { kind: 'boss', hp: 1800, maxHp: 12000, armor: 40, magicResist: 30 });
+    const bossBase = computeNightswallowRExecuteThreshold(hero, cappedBoss, 0, 0, true);
+    const bossBuffed = computeNightswallowRExecuteThreshold(buffedHero, cappedBoss, 0, 0, true);
+    expect(bossBuffed.totalExpectedDamage).toBeCloseTo(bossBase.totalExpectedDamage * 1.18, 2);
+
+    const wAim = { x: 600, y: 880 }; // behind south-facing target -> triggers backstab
+    const wBase = computeNightswallowWBlinkPreview(hero, wAim, [target], 0, 1200, 1800);
+    const wBuffed = computeNightswallowWBlinkPreview(buffedHero, wAim, [target], 0, 1200, 1800);
+    expect(wBuffed.totalExpectedDamage).toBeCloseTo(wBase.totalExpectedDamage * 1.18, 2);
+
+    // Q preview separates closest primary target (1.65x) vs other convergence targets (60% splash)
+    const primaryTarget = createEnemy(20, { x: 605, y: 905 });
+    const secondaryTarget = createEnemy(21, { x: 645, y: 900 });
+    const outTarget = createEnemy(22, { x: 750, y: 900 });
+    const qPrev = computeNightswallowQPreview(hero, [primaryTarget, secondaryTarget, outTarget], { x: 600, y: 900 });
+    expect(qPrev.primaryConvergeTargetId).toBe(20);
+    expect(qPrev.secondaryConvergeTargetIds).toEqual([21]);
+
+    // [DiffReviewer Blocking #3] Companion Nightswallow W retreat blink landing behind a dormant neutral beast must NOT provoke or damage it
+    const compNs: UnitState = { ...createHeroUnit(6, { x: 400, y: 650 }), id: 77, isPlayer: false };
+    const dormantBeast = createEnemy(88, { x: 400, y: 830 }, { kind: 'beast', team: 'neutral', hp: 4000, maxHp: 4000, facing: Math.PI / 2 });
+    const hBeast = createHarness([compNs, dormantBeast]);
+    const compState = createNightswallowRuntimeState();
+    expect(castNightswallowSkill(hBeast.ctx, compNs, 'W', compState, 0, 0, 0, { x: 400, y: 790 })).toBe(true);
+    expect(dormantBeast.hp).toBe(4000);
+    expect(dormantBeast.statuses.length).toBe(0);
   });
 });

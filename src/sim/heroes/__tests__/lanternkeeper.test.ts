@@ -29,6 +29,7 @@ import {
   LANTERNKEEPER_R_LV12_TOWER_DR,
   LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO,
   LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE,
+  LANTERNKEEPER_W_DURATION_TICKS,
   LANTERNKEEPER_W_HERO_HASTE,
   LANTERNKEEPER_W_TOWER_AS_BUFF,
   LANTERNKEEPER_W_TOWER_SHIELD_MULT,
@@ -541,5 +542,53 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(castLanternkeeperSkill(h.ctx, lantern, 'W', st, 0, 0, { x: 685, y: 1055 })).toBe(true);
     expect(tower.shield).toBeCloseTo(towerPreview.shieldAmount, 3);
     expect(ally.shield).toBe(0);
+
+    // 6) [Audit P1-7 & P2-8] beacon_censer amplifies computeLanternkeeperWPreview (+11% tower / +22% hero), and lastWTargetKind expires after 4s
+    const censerLantern: UnitState = { ...lantern, items: ['beacon_censer'] };
+    const censerTowerPrev = computeLanternkeeperWPreview(censerLantern, units, { x: 685, y: 1055 });
+    const censerAllyPrev = computeLanternkeeperWPreview(censerLantern, units, { x: 515, y: 1085 });
+    expect(censerTowerPrev.shieldAmount).toBeCloseTo(towerPreview.shieldAmount * 1.11, 3);
+    expect(censerAllyPrev.shieldAmount).toBeCloseTo(allyPreview.shieldAmount * 1.22, 3);
+
+    expect(st.lastWTargetKind).toBe('tower');
+    h.advanceTick(LANTERNKEEPER_W_DURATION_TICKS);
+    tickLanternkeeper(h.ctx, lantern, st);
+    expect(st.lastWTargetKind).toBeNull();
+
+    // 7) [DiffReviewer Blocking #1] Companion Lanternkeeper E aura & pulse skip dormant neutral Woodland Beast
+    const compLantern = createHeroUnit(99, 'lanternkeeper', 6, { x: 400, y: 950 });
+    const dormantBeast: UnitState = {
+      id: 999,
+      kind: 'beast',
+      team: 'neutral',
+      lane: 'mid',
+      pos: { x: 400, y: 830 },
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      hp: 4000,
+      maxHp: 4000,
+      mana: 0,
+      maxMana: 0,
+      shield: 0,
+      attackDamage: 90,
+      abilityPower: 0,
+      armor: 30,
+      magicResist: 25,
+      attackSpeed: 0.8,
+      attackRange: 100,
+      moveSpeed: 140,
+      radius: 28,
+      alive: true,
+      flying: false,
+      accentColor: 0x34d399,
+      name: '幽林角兽',
+      attackCooldownTicks: 0,
+      statuses: [],
+    };
+    const hBeast = createHarness([compLantern, dormantBeast]);
+    const compSt = createLanternkeeperRuntimeState();
+    expect(castLanternkeeperSkill(hBeast.ctx, compLantern, 'E', compSt, 0, 0, { x: 400, y: 720 })).toBe(true);
+    expect(dormantBeast.hp).toBe(4000);
+    expect(dormantBeast.statuses.some((s) => s.kind === 'slow')).toBe(false);
   });
 });

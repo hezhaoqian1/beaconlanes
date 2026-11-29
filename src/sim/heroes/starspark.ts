@@ -11,6 +11,7 @@ import {
   type Vec2,
 } from '../contracts';
 import { computeEffectiveCooldown } from '../items/stats';
+import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel } from './leveling';
 
 // ── 观星焚烬·星火术士主题色 ──────────────────────────────────────────
@@ -351,6 +352,7 @@ export function resolveStarsparkAimPoint(
       (u) =>
         isUnitLiving(u) &&
         u.team !== hero.team &&
+        !shouldSkipDormantNeutralBeast(hero, u, { isSelfCenteredAoe: true }) &&
         Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= maxRange,
     )
     .sort((a, b) => {
@@ -547,6 +549,7 @@ function triggerStarChainDetonation(
           isUnitLiving(u) &&
           u.team !== hero.team &&
           u.id !== victimId &&
+          !shouldSkipDormantNeutralBeast(hero, u, { isPassiveAura: true }) &&
           Math.hypot(u.pos.x - deathPos.x, u.pos.y - deathPos.y) <=
             STARSPARK_CHAIN_DETONATE_RADIUS + u.radius,
       )
@@ -638,6 +641,7 @@ function resolvePendingOrb(
       (u) =>
         isUnitLiving(u) &&
         u.team !== hero.team &&
+        !shouldSkipDormantNeutralBeast(hero, u) &&
         Math.hypot(u.pos.x - orb.pos.x, u.pos.y - orb.pos.y) <=
           STARSPARK_Q_BASE_RADIUS + u.radius,
     );
@@ -654,6 +658,7 @@ function resolvePendingOrb(
       (u) =>
         isUnitLiving(u) &&
         u.team !== hero.team &&
+        !shouldSkipDormantNeutralBeast(hero, u) &&
         Math.hypot(u.pos.x - orb.pos.x, u.pos.y - orb.pos.y) <= effectiveRadius + u.radius,
     )
     .sort((a, b) => a.id - b.id);
@@ -707,7 +712,7 @@ function pulseScorchedTrail(
     48;
   const enemies = ctx
     .getUnitsInRadius(midPos, searchRadius)
-    .filter((u) => isUnitLiving(u) && u.team !== hero.team)
+    .filter((u) => isUnitLiving(u) && u.team !== hero.team && !shouldSkipDormantNeutralBeast(hero, u))
     .sort((a, b) => a.id - b.id);
 
   // Add a fresh burn stack on every other pulse (0, 2, 4, 6 -> ramps smoothly 1->2->3); refresh every pulse
@@ -782,6 +787,7 @@ function resolveMeteorImpact(
       (u) =>
         isUnitLiving(u) &&
         u.team !== hero.team &&
+        !shouldSkipDormantNeutralBeast(hero, u) &&
         Math.hypot(u.pos.x - meteor.pos.x, u.pos.y - meteor.pos.y) <= meteor.radius + u.radius,
     )
     .sort((a, b) => a.id - b.id);
@@ -974,6 +980,7 @@ export function tickStarspark(
           (u) =>
             isUnitLiving(u) &&
             u.team !== hero.team &&
+            !shouldSkipDormantNeutralBeast(hero, u) &&
             Math.hypot(u.pos.x - crater.pos.x, u.pos.y - crater.pos.y) <= crater.radius + u.radius,
         )
         .sort((a, b) => a.id - b.id);
@@ -1191,6 +1198,7 @@ export function castStarsparkSkill(
           (u) =>
             isUnitLiving(u) &&
             u.team !== hero.team &&
+            !shouldSkipDormantNeutralBeast(hero, u) &&
             Math.hypot(u.pos.x - vortexPos.x, u.pos.y - vortexPos.y) <=
               STARSPARK_E_RADIUS + u.radius,
         )

@@ -19,6 +19,7 @@ import {
   escapeHtml,
   isItemPassiveImplemented,
   renderItemIconSvg,
+  renderShopDetailHtml,
   sanitizeHexColor,
   type ShopFilter,
 } from './shopPanel';
@@ -628,5 +629,122 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(isItemPassiveImplemented('unknown_passive')).toBe(false);
     expect(isItemPassiveImplemented('')).toBe(false);
     expect(isItemPassiveImplemented(undefined)).toBe(false);
+  });
+
+  it('renders clear A + B + combine-fee = finished item equations, owned checkmarks, and net payable difference in detail HTML', () => {
+    // 0 件已有部件：展示完整 精铁短刃 300g + 疾弦 300g + 合成差价 550g = 追风反曲弓 1150g
+    const vm0 = buildShopPanelViewModel({
+      gold: 1200,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+    });
+    const html0 = renderShopDetailHtml(vm0);
+    expect(html0).toContain('data-testid="recipe-formula"');
+    expect(html0).toContain('精铁短刃 300g');
+    expect(html0).toContain('疾弦 300g');
+    expect(html0).toContain('合成差价 550g');
+    expect(html0).toContain('>=');
+    expect(html0).toContain('追风反曲弓 1150g');
+    expect(html0).not.toContain('bl-shop-comp-owned-badge');
+
+    // 1 件已有部件：已拥有小件高亮打勾 + 删除线原价 + 实付差价 850g（已抵 300g）
+    const vm1 = buildShopPanelViewModel({
+      gold: 900,
+      inventory: ['iron_blade'],
+      selectedItemId: 'gale_recurve',
+    });
+    const html1 = renderShopDetailHtml(vm1);
+    expect(html1).toContain('bl-shop-comp-node--owned');
+    expect(html1).toContain('✓ 已拥有');
+    expect(html1).toContain('槽1 · 已折抵 300g');
+    expect(html1).toContain('✓ 精铁短刃 <s class="bl-shop-formula-orig">300g</s>');
+    expect(html1).toContain('疾弦 300g');
+    expect(html1).toContain('实付 850g');
+    expect(html1).toContain('已抵 300g');
+    expect(html1).toContain('实付差价 850g');
+    expect(html1).toContain('bl-shop-detail-pay-tag');
+
+    // 2 件全齐：两个小件均打勾高亮，实付差价等于合成差价 550g
+    const vm2 = buildShopPanelViewModel({
+      gold: 600,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'gale_recurve',
+    });
+    const html2 = renderShopDetailHtml(vm2);
+    expect(html2).toContain('✓ 精铁短刃 <s class="bl-shop-formula-orig">300g</s>');
+    expect(html2).toContain('✓ 疾弦 <s class="bl-shop-formula-orig">300g</s>');
+    expect(html2).toContain('已备齐 2/2 · 实付差价 550g');
+    expect(html2).toContain('实付 550g');
+    expect(html2).toContain('已抵 600g');
+
+    // 双相同小件配方（破城重剑）仅持 1 把短刃时：仅槽 0 打勾高亮，槽 1 标未拥有需补 300g
+    const dupVm = buildShopPanelViewModel({
+      gold: 900,
+      inventory: ['iron_blade'],
+      selectedItemId: 'breaker_greatsword',
+    });
+    const dupHtml = renderShopDetailHtml(dupVm);
+    expect(dupHtml).toContain('✓ 精铁短刃 <s class="bl-shop-formula-orig">300g</s>');
+    expect(dupHtml).toContain('未拥有 · 需补 300g');
+    expect(dupHtml).toContain('合成差价 600g');
+    expect(dupHtml).toContain('实付 900g');
+
+    // 基础件视角（buildsInto）：同时标出本件打勾、搭档打勾/标价、合成差价与实付价
+    const basicVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 700,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'iron_blade',
+    });
+    const basicHtml = renderShopDetailHtml(basicVm);
+    expect(basicHtml).toContain('data-testid="builds-into"');
+    expect(basicHtml).toContain('✓ 精铁短刃');
+    expect(basicHtml).toContain('✓ 疾弦');
+    expect(basicHtml).toContain('+ 差价 550g');
+    expect(basicHtml).toContain('实付 550g');
+    expect(basicHtml).toContain('余烬利齿 350g');
+    expect(basicHtml).toContain('+ 差价 600g');
+    expect(basicHtml).toContain('实付 950g');
+
+    // 低金币场景：单件快捷按钮用紧凑「还差 Xg」（完整原因在 title），主按钮显式标出「实付差价 Xg（还差 Yg）」
+    const lowGoldVm = buildShopPanelViewModel({
+      gold: 150,
+      inventory: ['iron_blade'],
+      selectedItemId: 'breaker_greatsword',
+    });
+    const lowGoldHtml = renderShopDetailHtml(lowGoldVm);
+    expect(lowGoldHtml).toContain('title="金币不足（还差 150g）"');
+    expect(lowGoldHtml).toContain('>还差 150g</button>');
+    expect(lowGoldHtml).toContain('破城重剑 · 实付差价 900g（还差 750g）');
+
+    // 边界：已拥有部件若 matchedSlotIndex 为 null，不误标为「槽1」
+    const nullSlotVm = {
+      ...vm1,
+      selectedDetail: {
+        ...vm1.selectedDetail,
+        recipeTree: vm1.selectedDetail.recipeTree
+          ? {
+              ...vm1.selectedDetail.recipeTree,
+              components: vm1.selectedDetail.recipeTree.components.map((c) =>
+                c.owned ? { ...c, matchedSlotIndex: null } : c,
+              ),
+            }
+          : null,
+      },
+    };
+    const nullSlotHtml = renderShopDetailHtml(nullSlotVm);
+    expect(nullSlotHtml).toContain('已拥有 · 已折抵 300g');
+    expect(nullSlotHtml).not.toContain('槽1 · 已折抵');
+
+    // 未持有基础件视角：本件与搭档件未拥有样式一致
+    const unownedBasicVm = buildShopPanelViewModel({
+      gold: 500,
+      inventory: [],
+      selectedItemId: 'iron_blade',
+    });
+    const unownedBasicHtml = renderShopDetailHtml(unownedBasicVm);
+    expect(unownedBasicHtml).toContain(
+      'class="bl-shop-partner-pill bl-shop-partner-pill--missing">精铁短刃 300g<',
+    );
   });
 });
