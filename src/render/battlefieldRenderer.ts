@@ -1774,8 +1774,10 @@ export class BattlefieldRenderer {
     const py = cos;
     const isAlly = unit.team === 'ally';
     const archetype: MinionArchetype = unit.minionArchetype ?? 'melee';
-    const r =
-      archetype === 'melee'
+    const isSplitling = archetype === 'melee' && !isAlly && unit.name === '夜潮分裂体';
+    const r = isSplitling
+      ? Math.max(unit.radius * 1.65, 17)
+      : archetype === 'melee'
         ? Math.max(unit.radius * 1.72, 24)
         : archetype === 'ranged'
           ? Math.max(unit.radius * 1.68, 22)
@@ -1786,7 +1788,7 @@ export class BattlefieldRenderer {
     g.fillStyle(0x050814, unit.flying ? 0.34 : 0.48);
     drawPolyEllipse(g, x, y + shadowOffsetY, r * 1.85, r * 0.95, 10, true, false);
 
-    if (archetype === 'melee' && !isAlly && unit.name === '夜潮分裂体') {
+    if (isSplitling) {
       // Agile violet-magenta twin-prong splitling dart (distinct from bulky armored melee infantry)
       g.fillStyle(0x7c22ad, 1);
       g.lineStyle(2, 0xf29eff, 0.98);
