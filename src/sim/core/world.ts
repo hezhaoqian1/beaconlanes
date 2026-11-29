@@ -32,9 +32,11 @@ import {
 import {
   ALLY_LANE_SPAWNS,
   BEACON_POS,
+  clampPosInPlace,
   clampToPlayableBounds,
   COMPANION_LANE_POSTS,
   ENEMY_LANE_SPAWNS,
+  findInitialWaypointIndex,
   getLaneWaypointsForTeam,
   HERO_SPAWN_POS,
   LANE_WAYPOINTS,
@@ -348,8 +350,10 @@ export class SimWorld {
   private readonly unitById = new Map<EntityId, UnitState>();
   private projectiles: ProjectileState[] = [];
   private readonly projectileLastTargetPos = new Map<EntityId, Vec2>();
+  private readonly projPrevPosScratch: Vec2 = { x: 0, y: 0 };
   private zones: ZoneEffectState[] = [];
   private readonly zoneCreatedTick = new Map<EntityId, Tick>();
+  private readonly zoneSlowStatusByZone = new Map<EntityId, Map<EntityId, string>>();
 
   private readonly heroMoveDirs = new Map<EntityId, Vec2>();
   private readonly heroBasicTargets = new Map<EntityId, EntityId>();
@@ -973,7 +977,11 @@ export class SimWorld {
     return healed;
   }
 
-  private applyStatus(targetId: EntityId, effect: Omit<StatusEffect, 'id'>): void {
+  private applyStatus(
+    targetId: EntityId,
+    effect: Omit<StatusEffect, 'id'>,
+    minDurationTicks = 1,
+  ): StatusEffect | null {
     const target = this.unitById.get(targetId);
     if (
       !target ||
@@ -983,10 +991,10 @@ export class SimWorld {
       effect.remainingTicks <= 0 ||
       !Number.isFinite(effect.magnitude)
     ) {
-      return;
+      return null;
     }
     if (effect.kind === 'shield' && effect.magnitude <= 0) {
-      return;
+      return null;
     }
 
     const rawTenacity = target.tenacity ?? 0;
@@ -994,7 +1002,7 @@ export class SimWorld {
       ? Math.max(0, Math.min(MAX_TENACITY, rawTenacity))
       : 0;
     const durationTicks = CC_STATUS_KINDS.has(effect.kind)
-      ? Math.max(1, Math.round(effect.remainingTicks * (1 - tenacity)))
+      ? Math.max(minDurationTicks, Math.round(effect.remainingTicks * (1 - tenacity)))
       : Math.max(1, Math.round(effect.remainingTicks));
 
     const status: StatusEffect = {
@@ -1015,6 +1023,7 @@ export class SimWorld {
       kind: status.kind,
       durationTicks,
     });
+    return status;
   }
 
   private displaceUnit(unitId: EntityId, delta: Vec2): void {
@@ -1043,7 +1052,9 @@ export class SimWorld {
         }
       }
     }
-    unit.pos = clampToPlayableBounds({ x: nextX, y: nextY }, unit.radius, this.mode);
+    unit.pos.x = nextX;
+    unit.pos.y = nextY;
+    clampPosInPlace(unit.pos, unit.radius, this.mode);
   }
 
   private spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId {
@@ -1093,7 +1104,7 @@ export class SimWorld {
     return id;
   }
 
-  private applyDamage(req: DamageRequest): number {
+  private applyDamage(req: DamageRequest, fallbackSourceTeam?: Team): number {
     const target = this.unitById.get(req.targetId);
     if (!target || !target.alive || target.hp <= 0) {
       return 0;
@@ -1167,8 +1178,13 @@ export class SimWorld {
       incomingAmount *= BEAST_BUFF_DAMAGE_MULT;
     }
 
-    // Eclipse Sovereign Crown Shatter vulnerability (+25% incoming damage for 2s)
-    if (target.kind === 'boss') {
+    // Eclipse Sovereign Crown Shatter vulnerability (+25% incoming damage for 2s).
+    // Skip re-entrant post-hit `other` true damage inside onHeroDamageDealt because its
+    // base `totalDealt` already received the +25% vulnerability multiplier.
+    if (
+      target.kind === 'boss' &&
+      !(this.damageHookDepth > 0 && req.damageType === 'true' && req.sourceKind === 'other')
+    ) {
       const bState = this.bossStates.get(target.id);
       if (bState && this.tick < bState.vulnerableUntilTick) {
         incomingAmount *= 1.25;
@@ -1176,9 +1192,10 @@ export class SimWorld {
     }
 
     // Phase-3 Spire-Hexer Tower Hex vulnerability (+25% incoming enemy damage for 4s)
+    const effectiveSourceTeam = source?.team ?? fallbackSourceTeam;
     if (
       target.kind === 'tower' &&
-      source?.team === 'enemy' &&
+      effectiveSourceTeam === 'enemy' &&
       this.tick < (this.towerHexUntilTick.get(target.id) ?? 0)
     ) {
       incomingAmount *= SPIRE_HEX_DAMAGE_AMP;
@@ -1285,9 +1302,13 @@ export class SimWorld {
     const wasSilenced = hasActiveStatus(victim, 'silence');
     victim.hp = 0;
     victim.alive = false;
-    victim.vel = { x: 0, y: 0 };
+    victim.vel.x = 0;
+    victim.vel.y = 0;
     victim.statuses = [];
     victim.shield = 0;
+    for (const tracked of this.zoneSlowStatusByZone.values()) {
+      tracked.delete(victim.id);
+    }
 
     if (victim.team === 'enemy' || victim.kind === 'beast') {
       // Cancel active un-detonated windup telegraph zones if a boss or beast is slain mid-cast
@@ -1381,6 +1402,7 @@ export class SimWorld {
           const waveScale = this.getWaveScale();
           const lane = victim.lane ?? 'mid';
           const wpIdx = victim.waypointIndex ?? 1;
+          const laneWaypoints = getLaneWaypointsForTeam(lane, 'enemy');
           this.spawnZone({
             team: 'enemy',
             sourceId: victim.id,
@@ -1402,12 +1424,16 @@ export class SimWorld {
               10,
               this.mode,
             );
+            const splitWpIdx = Math.max(
+              wpIdx,
+              findInitialWaypointIndex(splitPos, laneWaypoints),
+            );
             const splitling = createSplitlingMinion(
               this.allocateId(),
               lane,
               splitPos,
               waveScale,
-              wpIdx,
+              splitWpIdx,
             );
             this.addUnit(splitling);
             this.applyStatus(splitling.id, {
@@ -2682,15 +2708,15 @@ export class SimWorld {
         isMoving = speed > 0 && (Math.abs(dir.x) > 1e-6 || Math.abs(dir.y) > 1e-6);
 
         if (isMoving) {
-          hero.vel = { x: dir.x * speed, y: dir.y * speed };
-          hero.pos = clampToPlayableBounds(
-            { x: hero.pos.x + hero.vel.x * SIM_DT, y: hero.pos.y + hero.vel.y * SIM_DT },
-            hero.radius,
-            this.mode,
-          );
+          hero.vel.x = dir.x * speed;
+          hero.vel.y = dir.y * speed;
+          hero.pos.x += hero.vel.x * SIM_DT;
+          hero.pos.y += hero.vel.y * SIM_DT;
+          clampPosInPlace(hero.pos, hero.radius, this.mode);
           hero.facing = Math.atan2(dir.y, dir.x);
         } else {
-          hero.vel = { x: 0, y: 0 };
+          hero.vel.x = 0;
+          hero.vel.y = 0;
         }
       }
 
@@ -2866,12 +2892,75 @@ export class SimWorld {
     }
   }
 
+  private isNearForwardLaneCorridor(
+    pos: Vec2,
+    waypoints: readonly Vec2[],
+    fromIndex: number,
+  ): boolean {
+    const maxDistSq = WAYPOINT_ADVANCE_MAX_DIST * WAYPOINT_ADVANCE_MAX_DIST;
+    for (let k = fromIndex; k < waypoints.length - 1; k++) {
+      const a = waypoints[k];
+      const b = waypoints[k + 1];
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const abLenSq = abx * abx + aby * aby;
+      const t =
+        abLenSq <= 1e-12
+          ? 0
+          : Math.max(0, Math.min(1, ((pos.x - a.x) * abx + (pos.y - a.y) * aby) / abLenSq));
+      const cx = a.x + abx * t;
+      const cy = a.y + aby * t;
+      const dx = pos.x - cx;
+      const dy = pos.y - cy;
+      if (dx * dx + dy * dy <= maxDistSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private advanceMinionWaypointIndex(minion: UnitState, waypoints: readonly Vec2[]): number {
+    let wpIndex = minion.waypointIndex ?? 0;
+    while (wpIndex < waypoints.length - 1) {
+      const curWp = waypoints[wpIndex];
+      const dToCur = dist(minion.pos, curWp);
+      if (dToCur <= WAYPOINT_REACH_EPS) {
+        wpIndex += 1;
+        continue;
+      }
+      // Test crossing plane against incoming segment (or outgoing at wp 0).
+      // Allow advancement either near the corner (<= 135px) OR anywhere inside a forward
+      // lane-segment corridor so kiting/chasing past a waypoint never triggers a 180° north U-turn,
+      // while laterally off-lane units (e.g. pulled east past left wall tower) still return to wp[2].
+      const refPrev = wpIndex > 0 ? waypoints[wpIndex - 1] : curWp;
+      const refNext = wpIndex > 0 ? curWp : waypoints[wpIndex + 1];
+      const segDx = refNext.x - refPrev.x;
+      const segDy = refNext.y - refPrev.y;
+      const passedPlane =
+        (minion.pos.x - curWp.x) * segDx + (minion.pos.y - curWp.y) * segDy >= 0;
+      if (
+        passedPlane &&
+        (dToCur <= WAYPOINT_ADVANCE_MAX_DIST ||
+          this.isNearForwardLaneCorridor(minion.pos, waypoints, wpIndex))
+      ) {
+        wpIndex += 1;
+      } else {
+        break;
+      }
+    }
+    minion.waypointIndex = wpIndex;
+    return wpIndex;
+  }
+
   private updateMinionsInner(): void {
     for (let i = 0; i < this.units.length; i++) {
       const minion = this.units[i];
       if (minion.kind !== 'minion' || !minion.alive) {
         continue;
       }
+
+      const waypoints = getLaneWaypointsForTeam(minion.lane ?? 'mid', minion.team);
+      const wpIndex = this.advanceMinionWaypointIndex(minion, waypoints);
 
       // Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`): channels a 1.5s danger-red siphon beam onto nearby towers
       if (isSpireHexer(minion)) {
@@ -2924,7 +3013,8 @@ export class SimWorld {
         const reach = effectiveAttackReach(minion, target);
         const d = dist(minion.pos, target.pos);
         if (d <= reach) {
-          minion.vel = { x: 0, y: 0 };
+          minion.vel.x = 0;
+          minion.vel.y = 0;
           minion.facing = Math.atan2(target.pos.y - minion.pos.y, target.pos.x - minion.pos.x);
           if (minion.attackCooldownTicks === 0 && !hasActiveStatus(minion, 'stun')) {
             this.performMinionAttack(minion, target);
@@ -2934,33 +3024,6 @@ export class SimWorld {
         this.moveUnitToward(minion, target.pos);
         continue;
       }
-
-      const waypoints = getLaneWaypointsForTeam(minion.lane ?? 'mid', minion.team);
-      let wpIndex = minion.waypointIndex ?? 0;
-      while (wpIndex < waypoints.length - 1) {
-        const curWp = waypoints[wpIndex];
-        const dToCur = dist(minion.pos, curWp);
-        if (dToCur <= WAYPOINT_REACH_EPS) {
-          wpIndex += 1;
-          continue;
-        }
-        if (dToCur > WAYPOINT_ADVANCE_MAX_DIST) {
-          break;
-        }
-        // Only advance via crossing plane when near the corner, testing against the incoming segment (or outgoing at wp 0)
-        const refPrev = wpIndex > 0 ? waypoints[wpIndex - 1] : curWp;
-        const refNext = wpIndex > 0 ? curWp : waypoints[wpIndex + 1];
-        const segDx = refNext.x - refPrev.x;
-        const segDy = refNext.y - refPrev.y;
-        const passedPlane =
-          (minion.pos.x - curWp.x) * segDx + (minion.pos.y - curWp.y) * segDy >= 0;
-        if (passedPlane) {
-          wpIndex += 1;
-        } else {
-          break;
-        }
-      }
-      minion.waypointIndex = wpIndex;
 
       // In 3-lane mode, ally minions hold the forward vanguard perimeter [320, 400] north of outer towers
       // instead of marching into the enemy Night Tide Rift to spawn-camp between waves.
@@ -2974,7 +3037,8 @@ export class SimWorld {
           const targetX = Math.max(laneX - 64, Math.min(laneX + 64, minion.pos.x));
           this.moveUnitToward(minion, { x: targetX, y: ALLY_VANGUARD_HOLD_Y });
         } else {
-          minion.vel = { x: 0, y: 0 };
+          minion.vel.x = 0;
+          minion.vel.y = 0;
           minion.facing = -Math.PI / 2;
         }
         continue;
@@ -2984,7 +3048,8 @@ export class SimWorld {
       if (dist(minion.pos, wp) > 4) {
         this.moveUnitToward(minion, wp);
       } else {
-        minion.vel = { x: 0, y: 0 };
+        minion.vel.x = 0;
+        minion.vel.y = 0;
       }
     }
   }
@@ -3189,38 +3254,30 @@ export class SimWorld {
       const hitStruct = touchedStructure[i] === 1;
       if (hasPush || hitStruct) {
         const u = groundMinions[i];
-        let nextPos: Vec2;
         if (hasPush) {
           const mag = Math.hypot(px, py);
           const maxCap = hitStruct ? 2.2 : SEPARATION_MAX_PUSH;
           const scale = mag > maxCap ? maxCap / mag : 1;
-          nextPos = clampToPlayableBounds(
-            { x: u.pos.x + px * scale, y: u.pos.y + py * scale },
-            u.radius,
-            this.mode,
-          );
-        } else {
-          nextPos = cloneVec2(u.pos);
+          u.pos.x += px * scale;
+          u.pos.y += py * scale;
+          clampPosInPlace(u.pos, u.radius, this.mode);
         }
         // Hard floor: never end inside any living tower/beacon radius
         for (let s = 0; s < structures.length; s++) {
           const st = structures[s];
-          const dx = nextPos.x - st.pos.x;
-          const dy = nextPos.y - st.pos.y;
+          const dx = u.pos.x - st.pos.x;
+          const dy = u.pos.y - st.pos.y;
           const minR = st.radius;
           const dSq = dx * dx + dy * dy;
           if (dSq < minR * minR) {
             const d = dSq > 1e-8 ? Math.sqrt(dSq) : 0;
             const nx = d > 1e-6 ? dx / d : 0;
             const ny = d > 1e-6 ? dy / d : -1;
-            nextPos = clampToPlayableBounds(
-              { x: st.pos.x + nx * minR, y: st.pos.y + ny * minR },
-              u.radius,
-              this.mode,
-            );
+            u.pos.x = st.pos.x + nx * minR;
+            u.pos.y = st.pos.y + ny * minR;
+            clampPosInPlace(u.pos, u.radius, this.mode);
           }
         }
-        u.pos = nextPos;
       }
     }
   }
@@ -3430,7 +3487,8 @@ export class SimWorld {
   private moveUnitToward(unit: UnitState, dest: Vec2): void {
     const speed = getEffectiveMoveSpeed(unit);
     if (speed <= 0) {
-      unit.vel = { x: 0, y: 0 };
+      unit.vel.x = 0;
+      unit.vel.y = 0;
       return;
     }
 
@@ -3438,20 +3496,20 @@ export class SimWorld {
     const dy = dest.y - unit.pos.y;
     const d = Math.hypot(dx, dy);
     if (d <= 1e-6) {
-      unit.vel = { x: 0, y: 0 };
+      unit.vel.x = 0;
+      unit.vel.y = 0;
       return;
     }
 
     const nx = dx / d;
     const ny = dy / d;
     const step = Math.min(d, speed * SIM_DT);
-    unit.vel = { x: nx * speed, y: ny * speed };
+    unit.vel.x = nx * speed;
+    unit.vel.y = ny * speed;
     unit.facing = Math.atan2(ny, nx);
-    unit.pos = clampToPlayableBounds(
-      { x: unit.pos.x + nx * step, y: unit.pos.y + ny * step },
-      unit.radius,
-      this.mode,
-    );
+    unit.pos.x += nx * step;
+    unit.pos.y += ny * step;
+    clampPosInPlace(unit.pos, unit.radius, this.mode);
   }
 
   private updateTowers(): void {
@@ -3591,14 +3649,21 @@ export class SimWorld {
       if (proj.targetId !== null) {
         const target = this.unitById.get(proj.targetId);
         if (target && target.alive) {
-          this.projectileLastTargetPos.set(proj.id, cloneVec2(target.pos));
+          const cachedLast = this.projectileLastTargetPos.get(proj.id);
+          if (cachedLast) {
+            cachedLast.x = target.pos.x;
+            cachedLast.y = target.pos.y;
+          } else {
+            this.projectileLastTargetPos.set(proj.id, cloneVec2(target.pos));
+          }
           const dx = target.pos.x - proj.pos.x;
           const dy = target.pos.y - proj.pos.y;
           const d = Math.hypot(dx, dy);
           const hitDist = target.radius + proj.radius;
 
           if (d <= hitDist || d <= stepDist + hitDist) {
-            proj.pos = cloneVec2(target.pos);
+            proj.pos.x = target.pos.x;
+            proj.pos.y = target.pos.y;
             this.resolveProjectileImpact(proj, target);
             this.projectileLastTargetPos.delete(proj.id);
             continue;
@@ -3606,11 +3671,10 @@ export class SimWorld {
 
           const nx = dx / d;
           const ny = dy / d;
-          proj.vel = { x: nx * proj.speed, y: ny * proj.speed };
-          proj.pos = {
-            x: proj.pos.x + nx * stepDist,
-            y: proj.pos.y + ny * stepDist,
-          };
+          proj.vel.x = nx * proj.speed;
+          proj.vel.y = ny * proj.speed;
+          proj.pos.x += nx * stepDist;
+          proj.pos.y += ny * stepDist;
           proj.ttlTicks -= 1;
           if (proj.ttlTicks > 0) {
             remaining.push(proj);
@@ -3633,11 +3697,10 @@ export class SimWorld {
           }
           const nx = dx / d;
           const ny = dy / d;
-          proj.vel = { x: nx * proj.speed, y: ny * proj.speed };
-          proj.pos = {
-            x: proj.pos.x + nx * stepDist,
-            y: proj.pos.y + ny * stepDist,
-          };
+          proj.vel.x = nx * proj.speed;
+          proj.vel.y = ny * proj.speed;
+          proj.pos.x += nx * stepDist;
+          proj.pos.y += ny * stepDist;
           proj.ttlTicks -= 1;
           if (proj.ttlTicks > 0) {
             remaining.push(proj);
@@ -3647,12 +3710,12 @@ export class SimWorld {
         }
       } else {
         // Linear skillshot
-        const prevPos = cloneVec2(proj.pos);
-        const nextPos = {
-          x: proj.pos.x + proj.vel.x * SIM_DT,
-          y: proj.pos.y + proj.vel.y * SIM_DT,
-        };
-        proj.pos = nextPos;
+        const prevPos = this.projPrevPosScratch;
+        prevPos.x = proj.pos.x;
+        prevPos.y = proj.pos.y;
+        proj.pos.x += proj.vel.x * SIM_DT;
+        proj.pos.y += proj.vel.y * SIM_DT;
+        const nextPos = proj.pos;
 
         const hitIds = proj.hitIds ?? (proj.hitIds = []);
         let consumed = false;
@@ -3761,24 +3824,30 @@ export class SimWorld {
       const targets = this.getHostileUnitsInRadius(center, proj.aoeRadius, proj.team);
       for (let i = 0; i < targets.length; i++) {
         const origin = targets[i].id === hitUnit.id ? impactOrigin : center;
-        this.applyDamage({
+        this.applyDamage(
+          {
+            sourceId: proj.sourceId,
+            targetId: targets[i].id,
+            amount: proj.damage,
+            damageType: proj.damageType,
+            ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
+            ...(origin !== undefined ? { originPos: origin } : {}),
+          },
+          proj.team,
+        );
+      }
+    } else {
+      this.applyDamage(
+        {
           sourceId: proj.sourceId,
-          targetId: targets[i].id,
+          targetId: hitUnit.id,
           amount: proj.damage,
           damageType: proj.damageType,
           ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
-          ...(origin !== undefined ? { originPos: origin } : {}),
-        });
-      }
-    } else {
-      this.applyDamage({
-        sourceId: proj.sourceId,
-        targetId: hitUnit.id,
-        amount: proj.damage,
-        damageType: proj.damageType,
-        ...(proj.sourceKind !== undefined ? { sourceKind: proj.sourceKind } : {}),
-        ...(impactOrigin !== undefined ? { originPos: impactOrigin } : {}),
-      });
+          ...(impactOrigin !== undefined ? { originPos: impactOrigin } : {}),
+        },
+        proj.team,
+      );
     }
   }
 
@@ -3789,6 +3858,7 @@ export class SimWorld {
       const zone = this.zones[i];
       if (zone.remainingTicks <= 0) {
         this.zoneCreatedTick.delete(zone.id);
+        this.zoneSlowStatusByZone.delete(zone.id);
         continue;
       }
       if (this.zoneCreatedTick.get(zone.id) === this.tick) {
@@ -3803,24 +3873,52 @@ export class SimWorld {
       if (zone.remainingTicks > 0 && zone.slowMagnitude && zone.slowMagnitude > 0) {
         const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
         const slowDuration = Math.max(1, Math.min(4, zone.remainingTicks));
+        const minZoneSlowTicks = zone.remainingTicks >= 2 ? 2 : 1;
+        let trackedMap = this.zoneSlowStatusByZone.get(zone.id);
+        if (!trackedMap) {
+          trackedMap = new Map<EntityId, string>();
+          this.zoneSlowStatusByZone.set(zone.id, trackedMap);
+        }
         for (let u = 0; u < inside.length; u++) {
           const target = inside[u];
-          const existing = target.statuses.find(
-            (s) =>
-              s.kind === 'slow' &&
-              s.sourceId === zone.sourceId &&
-              s.magnitude === zone.slowMagnitude &&
-              s.remainingTicks > 0,
-          );
+          if (target.kind === 'tower' || target.kind === 'beacon') {
+            continue;
+          }
+          const trackedStatusId = trackedMap.get(target.id);
+          let existing: StatusEffect | undefined;
+          if (trackedStatusId !== undefined) {
+            for (let sIdx = 0; sIdx < target.statuses.length; sIdx++) {
+              const st = target.statuses[sIdx];
+              if (st.id === trackedStatusId && st.remainingTicks > 0) {
+                existing = st;
+                break;
+              }
+            }
+          }
           if (existing) {
-            existing.remainingTicks = Math.max(existing.remainingTicks, slowDuration);
+            const rawTenacity = target.tenacity ?? 0;
+            const tenacity = Number.isFinite(rawTenacity)
+              ? Math.max(0, Math.min(MAX_TENACITY, rawTenacity))
+              : 0;
+            const refreshTicks = Math.max(
+              minZoneSlowTicks,
+              Math.round(slowDuration * (1 - tenacity)),
+            );
+            existing.remainingTicks = Math.max(existing.remainingTicks, refreshTicks);
           } else {
-            this.applyStatus(target.id, {
-              kind: 'slow',
-              sourceId: zone.sourceId,
-              remainingTicks: slowDuration,
-              magnitude: zone.slowMagnitude,
-            });
+            const created = this.applyStatus(
+              target.id,
+              {
+                kind: 'slow',
+                sourceId: zone.sourceId,
+                remainingTicks: slowDuration,
+                magnitude: zone.slowMagnitude,
+              },
+              minZoneSlowTicks,
+            );
+            if (created) {
+              trackedMap.set(target.id, created.id);
+            }
           }
         }
       }
@@ -3829,14 +3927,17 @@ export class SimWorld {
         const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
         const tickDamage = zone.dps * 0.25;
         for (let u = 0; u < inside.length; u++) {
-          this.applyDamage({
-            sourceId: zone.sourceId,
-            targetId: inside[u].id,
-            amount: tickDamage,
-            damageType: dmgType,
-            sourceKind: 'skill',
-            originPos: zone.pos,
-          });
+          this.applyDamage(
+            {
+              sourceId: zone.sourceId,
+              targetId: inside[u].id,
+              amount: tickDamage,
+              damageType: dmgType,
+              sourceKind: 'skill',
+              originPos: zone.pos,
+            },
+            zone.team,
+          );
         }
       }
 
@@ -3849,14 +3950,17 @@ export class SimWorld {
           for (let u = 0; u < inside.length; u++) {
             const target = inside[u];
             if (zone.detonateDamage && zone.detonateDamage > 0) {
-              this.applyDamage({
-                sourceId: zone.sourceId,
-                targetId: target.id,
-                amount: zone.detonateDamage,
-                damageType: dmgType,
-                sourceKind: 'skill',
-                originPos: zone.pos,
-              });
+              this.applyDamage(
+                {
+                  sourceId: zone.sourceId,
+                  targetId: target.id,
+                  amount: zone.detonateDamage,
+                  damageType: dmgType,
+                  sourceKind: 'skill',
+                  originPos: zone.pos,
+                },
+                zone.team,
+              );
             }
             if (target.alive && zone.detonateRootTicks && zone.detonateRootTicks > 0) {
               this.applyStatus(target.id, {
@@ -3869,6 +3973,7 @@ export class SimWorld {
           }
         }
         this.zoneCreatedTick.delete(zone.id);
+        this.zoneSlowStatusByZone.delete(zone.id);
         continue;
       }
 
@@ -3991,6 +4096,7 @@ export class SimWorld {
   }
 
   private cancelZoneById(zoneId: EntityId): void {
+    this.zoneSlowStatusByZone.delete(zoneId);
     for (let z = 0; z < this.zones.length; z++) {
       if (this.zones[z].id === zoneId) {
         this.zones[z].remainingTicks = 0;
@@ -4039,7 +4145,7 @@ export class SimWorld {
       const interruptedByCc =
         hasActiveStatus(hexer, 'stun') ||
         hasActiveStatus(hexer, 'silence') ||
-        hasActiveStatus(hexer, 'taunt');
+        this.getActiveHostileTaunter(hexer) !== null;
       const brokenTether = dist(hexer.pos, tower.pos) > SPIRE_HEX_TETHER_BREAK_RANGE;
 
       if (interruptedByCc || brokenTether) {
@@ -4060,7 +4166,8 @@ export class SimWorld {
         return false;
       }
 
-      hexer.vel = { x: 0, y: 0 };
+      hexer.vel.x = 0;
+      hexer.vel.y = 0;
       hexer.facing = Math.atan2(tower.pos.y - hexer.pos.y, tower.pos.x - hexer.pos.x);
       channel.remainingTicks -= 1;
 
@@ -4086,7 +4193,7 @@ export class SimWorld {
     if (
       hasActiveStatus(hexer, 'stun') ||
       hasActiveStatus(hexer, 'silence') ||
-      hasActiveStatus(hexer, 'taunt')
+      this.getActiveHostileTaunter(hexer) !== null
     ) {
       return false;
     }
@@ -4139,7 +4246,8 @@ export class SimWorld {
       remainingTicks: SPIRE_HEX_CHANNEL_TICKS,
       zoneId,
     });
-    hexer.vel = { x: 0, y: 0 };
+    hexer.vel.x = 0;
+    hexer.vel.y = 0;
     hexer.facing = Math.atan2(bestTower.pos.y - hexer.pos.y, bestTower.pos.x - hexer.pos.x);
     return true;
   }
@@ -4154,7 +4262,7 @@ export class SimWorld {
       const interruptedByCc =
         hasActiveStatus(caller, 'stun') ||
         hasActiveStatus(caller, 'silence') ||
-        hasActiveStatus(caller, 'taunt');
+        this.getActiveHostileTaunter(caller) !== null;
       const brokenPortalLink = dist(caller.pos, channel.portalPos) > 220;
       if (interruptedByCc || brokenPortalLink) {
         this.cancelZoneById(channel.zoneId);
@@ -4174,7 +4282,8 @@ export class SimWorld {
         return false;
       }
 
-      caller.vel = { x: 0, y: 0 };
+      caller.vel.x = 0;
+      caller.vel.y = 0;
       caller.facing = Math.atan2(
         channel.portalPos.y - caller.pos.y,
         channel.portalPos.x - caller.pos.x,
@@ -4194,6 +4303,7 @@ export class SimWorld {
           const waveScale = this.getWaveScale();
           const lane = caller.lane ?? 'mid';
           const wpIdx = caller.waypointIndex ?? 1;
+          const laneWaypoints = getLaneWaypointsForTeam(lane, 'enemy');
           this.spawnZone({
             team: 'enemy',
             sourceId: caller.id,
@@ -4215,12 +4325,13 @@ export class SimWorld {
               10,
               this.mode,
             );
+            const wispWpIdx = Math.max(wpIdx, findInitialWaypointIndex(wispPos, laneWaypoints));
             const wisp = createRiftWispMinion(
               this.allocateId(),
               lane,
               wispPos,
               waveScale,
-              wpIdx,
+              wispWpIdx,
             );
             this.addUnit(wisp);
             this.wispOwnerById.set(wisp.id, caller.id);
@@ -4243,7 +4354,7 @@ export class SimWorld {
       (this.callerLiveWispCounts.get(caller.id) ?? 0) >= RIFT_CALLER_MAX_ACTIVE_SUMMONS ||
       hasActiveStatus(caller, 'stun') ||
       hasActiveStatus(caller, 'silence') ||
-      hasActiveStatus(caller, 'taunt')
+      this.getActiveHostileTaunter(caller) !== null
     ) {
       return false;
     }
@@ -4269,7 +4380,8 @@ export class SimWorld {
       zoneId,
       portalPos,
     });
-    caller.vel = { x: 0, y: 0 };
+    caller.vel.x = 0;
+    caller.vel.y = 0;
     caller.facing = Math.atan2(portalPos.y - caller.pos.y, portalPos.x - caller.pos.x);
     return true;
   }
@@ -4354,6 +4466,9 @@ export class SimWorld {
         this.callerLiveWispCounts.delete(unit.id);
         this.wispOwnerById.delete(unit.id);
         this.detonatedBomberIds.delete(unit.id);
+        for (const tracked of this.zoneSlowStatusByZone.values()) {
+          tracked.delete(unit.id);
+        }
         if (unit.kind === 'boss') {
           this.bossStates.delete(unit.id);
         } else if (unit.kind === 'beast') {

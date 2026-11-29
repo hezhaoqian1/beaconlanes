@@ -225,11 +225,22 @@ export function tickUnitStatuses(
   unit: UnitState,
   onBurnTick?: (sourceId: EntityId, damage: number) => void,
 ): void {
-  const burnTicks: Array<{ sourceId: EntityId; damage: number }> = [];
+  const statuses = unit.statuses;
+  const len = statuses.length;
+  if (len === 0) {
+    if (unit.shield !== 0) {
+      unit.shield = 0;
+    }
+    return;
+  }
 
-  for (let i = 0; i < unit.statuses.length; i++) {
-    const status = unit.statuses[i];
+  let burnTicks: Array<{ sourceId: EntityId; damage: number }> | null = null;
+  let needsCompact = false;
+
+  for (let i = 0; i < len; i++) {
+    const status = statuses[i];
     if (status.remainingTicks <= 0) {
+      needsCompact = true;
       continue;
     }
     status.remainingTicks -= 1;
@@ -241,6 +252,9 @@ export function tickUnitStatuses(
         Number.isFinite(status.magnitude) &&
         status.magnitude > 0
       ) {
+        if (!burnTicks) {
+          burnTicks = [];
+        }
         burnTicks.push({
           sourceId: status.sourceId,
           damage: status.magnitude * 0.5,
@@ -250,19 +264,32 @@ export function tickUnitStatuses(
         burnElapsedTicks.delete(status);
       }
     }
+    if (
+      status.remainingTicks <= 0 ||
+      (status.kind === 'shield' &&
+        (!Number.isFinite(status.magnitude) || status.magnitude <= SHIELD_EPSILON))
+    ) {
+      needsCompact = true;
+    }
   }
 
-  if (unit.statuses.length > 0) {
-    unit.statuses = unit.statuses.filter(
-      (s) =>
+  if (needsCompact) {
+    let writeIdx = 0;
+    for (let i = 0; i < statuses.length; i++) {
+      const s = statuses[i];
+      if (
         s.remainingTicks > 0 &&
-        !(s.kind === 'shield' && (!Number.isFinite(s.magnitude) || s.magnitude <= SHIELD_EPSILON)),
-    );
+        !(s.kind === 'shield' && (!Number.isFinite(s.magnitude) || s.magnitude <= SHIELD_EPSILON))
+      ) {
+        statuses[writeIdx++] = s;
+      }
+    }
+    statuses.length = writeIdx;
   }
 
   recomputeUnitShield(unit);
 
-  if (onBurnTick && burnTicks.length > 0) {
+  if (onBurnTick && burnTicks !== null) {
     for (let i = 0; i < burnTicks.length; i++) {
       if (!unit.alive) {
         break;

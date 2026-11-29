@@ -15,6 +15,10 @@ import { SimWorld } from '../../src/sim/core/world.ts';
 import { createHeroSystem } from '../../src/sim/heroes/hooks.ts';
 import { quoteItemPurchase } from '../../src/sim/items/index.ts';
 
+const TOWER_REBUILD_COST = 180;
+const TOWER_REPAIR_COST = 60;
+const MAX_PREP_ACTION_TICKS = 8;
+
 export const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
 export const DEFAULT_SEEDS: readonly number[] = [20261128, 20261129, 20261130];
 
@@ -270,6 +274,8 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   let playerDeaths = 0;
   let beastsSlain = 0;
   let bossesSlain = 0;
+  let lastPrepWave = -1;
+  let prepActionTicksThisWave = 0;
 
   for (let tick = 0; tick < maxTicks; tick++) {
     const v = world.getReadOnlyWorldView();
@@ -336,15 +342,24 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     }
 
     if (v.phase === 'prep') {
-      if (autoRebuild && v.economy.gold >= 340) {
+      if (v.wave !== lastPrepWave) {
+        lastPrepWave = v.wave;
+        prepActionTicksThisWave = 0;
+      }
+      let remainingGold = v.economy.gold;
+      let issuedPrepAction = false;
+
+      if (autoRebuild && remainingGold >= 340) {
         const ruined = v.units.find(
           (u) => u.kind === 'tower' && !u.alive && (u.towerRebuildWavesLeft ?? 0) === 0,
         );
         if (ruined) {
           world.enqueueCommand({ type: 'rebuild_tower', towerId: ruined.id });
+          remainingGold -= TOWER_REBUILD_COST;
+          issuedPrepAction = true;
         }
       }
-      if (autoRepair && v.economy.gold >= 160) {
+      if (autoRepair && remainingGold >= 160) {
         let worstTower: UnitState | null = null;
         let worstRatio = 0.75;
         for (let i = 0; i < v.units.length; i++) {
@@ -359,19 +374,26 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
         }
         if (worstTower) {
           world.enqueueCommand({ type: 'repair_tower', towerId: worstTower.id });
+          remainingGold -= TOWER_REPAIR_COST;
+          issuedPrepAction = true;
         }
       }
       if (player) {
         const nextItem = pickNextRecommendedPurchase(
           player.heroId ?? preset.heroIds[0],
           player.items ?? [],
-          v.economy.gold,
+          remainingGold,
         );
         if (nextItem) {
           world.enqueueCommand({ type: 'buy_item', heroId: player.id, itemId: nextItem });
+          issuedPrepAction = true;
         }
       }
-      world.enqueueCommand({ type: 'start_wave_early' });
+      if (!issuedPrepAction || prepActionTicksThisWave >= MAX_PREP_ACTION_TICKS) {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      } else {
+        prepActionTicksThisWave += 1;
+      }
     } else if (v.phase === 'wave' && tick % 10 === 0 && player && player.alive) {
       let target: UnitState | null = null;
 

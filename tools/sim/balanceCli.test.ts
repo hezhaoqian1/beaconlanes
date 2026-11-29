@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { SimCommand } from '../../src/sim/contracts.ts';
+import { SimWorld } from '../../src/sim/core/world.ts';
 import {
   ALL_HERO_PRESETS,
   BALANCE_PRESETS,
@@ -67,5 +69,42 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(text).toContain('Beacon Lanes Headless Balance Summary (2 matches)');
     expect(text).toContain('3-Lane Pressure Avg');
     expect(text).toContain('balanced_lanes');
+  });
+
+  it('[Audit2 BUG-8] defers start_wave_early when prep issues shop/tower spending commands so gold stays synced across actions', () => {
+    const prepCmdsByTick = new Map<number, SimCommand[]>();
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      const v = this.getReadOnlyWorldView();
+      if (v.phase === 'prep') {
+        const list = prepCmdsByTick.get(v.tick) ?? [];
+        list.push(cmd);
+        prepCmdsByTick.set(v.tick, list);
+      }
+      return origEnqueue.call(this, cmd);
+    });
+
+    try {
+      runHeadlessMatch({ preset: BALANCE_PRESETS[0], seed: 20261128, maxWaves: 3 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    let sawSpendingTick = false;
+    for (const cmds of prepCmdsByTick.values()) {
+      const hasSpending = cmds.some(
+        (c) =>
+          c.type === 'buy_item' || c.type === 'repair_tower' || c.type === 'rebuild_tower',
+      );
+      if (hasSpending) {
+        sawSpendingTick = true;
+        // Must NOT fire start_wave_early on the exact same tick before gold/inventory update!
+        expect(cmds.some((c) => c.type === 'start_wave_early')).toBe(false);
+      }
+    }
+    expect(sawSpendingTick).toBe(true);
   });
 });

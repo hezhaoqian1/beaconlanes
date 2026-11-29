@@ -112,7 +112,7 @@ export function computeWorldDigest(view: SimWorldView): string {
             .join('|')
         : '';
     parts.push(
-      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${quantize(u.attackDamage)},${quantize(u.abilityPower)},${quantize(u.attackRange)},${quantize(u.moveSpeed)},${quantize(u.attackSpeed)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerLevel ?? 0},${u.towerRebuildWavesLeft ?? 0},${u.assignedLane ?? ''},${cd},${ranks},(${itemsSig}),[${statusSig}]`,
+      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${quantize(u.attackDamage)},${quantize(u.abilityPower)},${quantize(u.armor)},${quantize(u.magicResist)},${quantize(u.attackRange)},${quantize(u.moveSpeed)},${quantize(u.attackSpeed)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerLevel ?? 0},${u.towerRebuildWavesLeft ?? 0},${u.lane ?? ''},${u.waypointIndex ?? -1},${u.minionArchetype ?? ''},${u.eliteAffix ?? ''},${u.name},${u.assignedLane ?? ''},${cd},${ranks},(${itemsSig}),[${statusSig}]`,
     );
   }
 
@@ -128,7 +128,7 @@ export function computeWorldDigest(view: SimWorldView): string {
   for (let i = 0; i < sortedZones.length; i++) {
     const z = sortedZones[i];
     parts.push(
-      `z:${z.id},${z.sourceId},${quantize(z.pos.x)},${quantize(z.pos.y)},${quantize(z.dps ?? 0)},${quantize(z.detonateDamage ?? 0)},${z.remainingTicks}`,
+      `z:${z.id},${z.sourceId},${quantize(z.pos.x)},${quantize(z.pos.y)},${quantize(z.radius)},${quantize(z.dps ?? 0)},${quantize(z.detonateDamage ?? 0)},${quantize(z.slowMagnitude ?? 0)},${z.detonateRootTicks ?? 0},${z.isDangerToPlayer ? 1 : 0},${z.label ?? ''},${z.remainingTicks}`,
     );
   }
 
