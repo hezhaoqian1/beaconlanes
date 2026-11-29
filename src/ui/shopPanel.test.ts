@@ -1894,6 +1894,55 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'gale_recurve')).toBe(false);
     expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'beacon_censer')).toBe(true);
 
+    // 2b. 移速冲突主按钮视觉与文案一致：持有行风草履+烽火传令号合成奔雷行军靴（实付差价）-> 琥珀警告按钮「仍要合成 · 移速不叠加」；
+    //     持有奔雷行军靴直购踏星法履 -> 琥珀警告按钮「仍要购买 · 移速不叠加」；无冲突升级行风草履 -> 保持常规主色「一键合成」
+    const conflictCraftHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        heroId: 'lanternkeeper',
+        gold: 2000,
+        inventory: ['wind_boots', 'beacon_horn'],
+        filter: 'utility',
+        selectedItemId: 'strider_greaves',
+      }),
+    );
+    expect(conflictCraftHtml).toContain('bl-shop-primary-cta--warn');
+    expect(conflictCraftHtml).toContain('仍要合成 · 奔雷行军靴（实付差价 740g · 移速不叠加）');
+
+    const conflictBuyHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        heroId: 'lanternkeeper',
+        gold: 2000,
+        inventory: ['strider_greaves'],
+        filter: 'utility',
+        selectedItemId: 'starstep_boots',
+      }),
+    );
+    expect(conflictBuyHtml).toContain('bl-shop-primary-cta--warn');
+    expect(conflictBuyHtml).toContain('仍要购买 · 踏星法履（1000g · 移速不叠加）');
+
+    const conflictBrokeHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        heroId: 'lanternkeeper',
+        gold: 100,
+        inventory: ['strider_greaves'],
+        filter: 'utility',
+        selectedItemId: 'starstep_boots',
+      }),
+    );
+    expect(conflictBrokeHtml).not.toContain('bl-shop-primary-cta--warn');
+
+    const cleanUpgradeHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 2000,
+        inventory: ['wind_boots'],
+        filter: 'utility',
+        selectedItemId: 'strider_greaves',
+      }),
+    );
+    expect(cleanUpgradeHtml).not.toContain('bl-shop-primary-cta--warn');
+    expect(cleanUpgradeHtml).toContain('一键合成 · 奔雷行军靴（实付差价 740g · 已抵 260g）');
+
     // 3. 合成树散件主区域补齐悬停 title 提示（已拥有/不可购均清晰说明原因）
     const lockedTreeVm = buildShopPanelViewModel({
       heroId: 'windplume',
@@ -1911,18 +1960,57 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     class ScrollStubElement {
       tagName: string;
       className = '';
-      innerHTML = '';
+      private _innerHTML = '';
+      innerHTMLSetCount = 0;
       textContent = '';
       scrollTop = 0;
       style: Record<string, string> = {};
       dataset: Record<string, string> = {};
+      attrs: Record<string, string> = {};
+      classes = new Set<string>();
+      classList = {
+        toggle: (cls: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(cls);
+          if (next) {
+            this.classes.add(cls);
+          } else {
+            this.classes.delete(cls);
+          }
+          return next;
+        },
+        contains: (cls: string) => this.classes.has(cls),
+      };
       children: ScrollStubElement[] = [];
       parent: ScrollStubElement | null = null;
       listeners = new Map<string, ((ev: Event) => void)[]>();
       private readonly roleEls = new Map<string, ScrollStubElement>();
+      private catalogCards: ScrollStubElement[] = [];
 
       constructor(tagName: string) {
         this.tagName = tagName.toUpperCase();
+      }
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this._innerHTML = val;
+        this.innerHTMLSetCount += 1;
+        this.catalogCards = [];
+        const cardRe =
+          /<button[^>]*class="([^"]*)"[^>]*data-catalog-card="1"[^>]*data-item-id="([^"]+)"[^>]*aria-pressed="(true|false)"/g;
+        let match: RegExpExecArray | null;
+        while ((match = cardRe.exec(val)) !== null) {
+          const card = new ScrollStubElement('button');
+          for (const c of match[1]!.split(/\s+/).filter(Boolean)) {
+            card.classes.add(c);
+          }
+          card.dataset = { action: 'select-item', catalogCard: '1', itemId: match[2]! };
+          card.attrs['aria-pressed'] = match[3]!;
+          this.catalogCards.push(card);
+        }
+      }
+      setAttribute(name: string, value: string): void {
+        this.attrs[name] = value;
       }
       appendChild(child: ScrollStubElement): ScrollStubElement {
         child.parent = this;
@@ -1957,6 +2045,12 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
           this.roleEls.set(role, el);
         }
         return el;
+      }
+      querySelectorAll(selector: string): ScrollStubElement[] {
+        if (selector === '[data-catalog-card="1"]') {
+          return this.catalogCards;
+        }
+        return [];
       }
       closest(selector: string): ScrollStubElement | null {
         if (selector === '[data-action]' && this.dataset.action) {
@@ -2052,13 +2146,28 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       expect(catalogEl.scrollTop).toBe(180);
       expect(detailEl.scrollTop).toBe(95);
 
+      // 同页签仅切换选中件时，就地切换选中态与 aria-pressed，绝不重刷 catalogEl.innerHTML（保障跨浏览器双击与键盘焦点连续）
+      const catalogBuildsBeforeSelect = catalogEl.innerHTMLSetCount;
+      const cardsBeforeSelect = catalogEl.querySelectorAll('[data-catalog-card="1"]');
+      const censerCardBefore = cardsBeforeSelect.find((c) => c.dataset.itemId === 'beacon_censer')!;
+      const bucklerCardBefore = cardsBeforeSelect.find((c) => c.dataset.itemId === 'oak_buckler')!;
+      expect(censerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(true);
+      expect(censerCardBefore.attrs['aria-pressed']).toBe('true');
+      expect(bucklerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(false);
+
       handle.selectItem('oak_buckler');
+      expect(catalogEl.innerHTMLSetCount).toBe(catalogBuildsBeforeSelect);
+      expect(censerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(false);
+      expect(censerCardBefore.attrs['aria-pressed']).toBe('false');
+      expect(bucklerCardBefore.classList.contains('bl-shop-item-card--selected')).toBe(true);
+      expect(bucklerCardBefore.attrs['aria-pressed']).toBe('true');
       expect(catalogEl.scrollTop).toBe(180);
       expect(detailEl.scrollTop).toBe(0);
 
-      // 切换至 defense 时 oak_buckler 仍在目标页签中：目录滚动归零，详情保留当前滚动位置
+      // 切换至 defense 时 oak_buckler 仍在目标页签中：目录重渲染并归零滚动，详情保留当前滚动位置
       detailEl.scrollTop = 64;
       handle.setFilter('defense');
+      expect(catalogEl.innerHTMLSetCount).toBe(catalogBuildsBeforeSelect + 1);
       expect(catalogEl.scrollTop).toBe(0);
       expect(detailEl.scrollTop).toBe(64);
 

@@ -1418,6 +1418,7 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
       ? getConflictingBootMoveSpeedNames(vm.inventory, item, consumedSlotSet)
       : [];
 
+  const hasMobilityConflict = otherOwnedMobilityNames.length > 0;
   let purchaseWarningHtml = '';
   if (isDuplicateFinished) {
     const passiveLabel = item.passiveName ? `【${item.passiveName}】` : '';
@@ -1425,7 +1426,7 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
       ? `已持有 ${item.name}：再次购买仅叠加非移速基础属性，行风草履派生移速与唯一被动${passiveLabel}均不叠加（避免白亏 ${item.combineCost}g 合成费）。`
       : `已持有 ${item.name}：再次购买仅叠加基础属性，唯一被动${passiveLabel}不会重复生效（避免白亏 ${item.combineCost}g 合成费）。`;
     purchaseWarningHtml = `<div class="bl-shop-dup-warning" data-testid="shop-dup-warning" role="note">${escapeHtml(duplicateMsg)}</div>`;
-  } else if (otherOwnedMobilityNames.length > 0) {
+  } else if (hasMobilityConflict) {
     const mobilityNamesText = otherOwnedMobilityNames.join('、');
     const mobilityMsg = detail.isFinished
       ? `背包已有鞋履移速装（${mobilityNamesText}）：鞋履与烽火传令号的平铺移速及脱战移速均取最高值，不叠加。`
@@ -1439,6 +1440,10 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
       primaryCtaLabel = `仍要重复合成 · ${item.name}（实付差价 ${detail.netCost}g · 唯一被动不叠加）`;
     } else if (isDuplicateFinished) {
       primaryCtaLabel = `仍要重复购买 · ${item.name}（${detail.netCost}g · 唯一被动不叠加）`;
+    } else if (hasMobilityConflict && detail.isFinished && detail.savedGold > 0) {
+      primaryCtaLabel = `仍要合成 · ${item.name}（实付差价 ${detail.netCost}g · 移速不叠加）`;
+    } else if (hasMobilityConflict) {
+      primaryCtaLabel = `仍要购买 · ${item.name}（${detail.netCost}g · 移速不叠加）`;
     } else if (detail.isFinished && detail.savedGold > 0) {
       primaryCtaLabel = `一键合成 · ${item.name}（实付差价 ${detail.netCost}g · 已抵 ${detail.savedGold}g）`;
     } else if (detail.isFinished) {
@@ -1461,7 +1466,7 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
   }
 
   const primaryCtaClass =
-    detail.canBuy && isDuplicateFinished
+    detail.canBuy && (isDuplicateFinished || hasMobilityConflict)
       ? 'bl-shop-primary-cta bl-shop-primary-cta--warn'
       : 'bl-shop-primary-cta';
 
@@ -1608,7 +1613,8 @@ export function mountShopPanel(
   let currentVm: ShopPanelViewModel | null = null;
   let lastHeaderKey = '';
   let lastFiltersKey = '';
-  let lastCatalogKey = '';
+  let lastCatalogContentKey = '';
+  let lastCatalogSelectedId: ItemId | null = null;
   let lastDetailKey = '';
   let lastInventoryKey = '';
   let lastRenderedFilter: ShopFilter | null = null;
@@ -1684,9 +1690,10 @@ export function mountShopPanel(
     }
 
     const invKey = vm.inventory.join(',');
-    const catalogKey = `${vm.filter}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${vm.selectedItemId}|${invKey}`;
-    if (catalogKey !== lastCatalogKey) {
-      lastCatalogKey = catalogKey;
+    const catalogContentKey = `${vm.filter}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
+    if (catalogContentKey !== lastCatalogContentKey) {
+      lastCatalogContentKey = catalogContentKey;
+      lastCatalogSelectedId = vm.selectedItemId;
       if (vm.filteredItems.length === 0) {
         catalogEl.innerHTML = `
           <div class="bl-shop-empty-state">
@@ -1725,6 +1732,17 @@ export function mountShopPanel(
       if (lastRenderedFilter !== vm.filter) {
         lastRenderedFilter = vm.filter;
         catalogEl.scrollTop = 0;
+      }
+    } else if (lastCatalogSelectedId !== vm.selectedItemId) {
+      lastCatalogSelectedId = vm.selectedItemId;
+      if (typeof catalogEl.querySelectorAll === 'function') {
+        const cards = catalogEl.querySelectorAll<HTMLElement>('[data-catalog-card="1"]');
+        for (let i = 0; i < cards.length; i += 1) {
+          const card = cards[i]!;
+          const isSelected = card.dataset.itemId === vm.selectedItemId;
+          card.classList?.toggle('bl-shop-item-card--selected', isSelected);
+          card.setAttribute?.('aria-pressed', isSelected ? 'true' : 'false');
+        }
       }
     }
 
