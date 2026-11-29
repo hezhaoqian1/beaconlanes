@@ -26,7 +26,7 @@ export const NIGHTSWALLOW_MARK_DURATION_TICKS = Math.round(4.5 * SIM_TICK_RATE);
 export const NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO = 0.3;
 export const NIGHTSWALLOW_PASSIVE_BASE_DAMAGE = 35;
 export const NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE = 8;
-export const NIGHTSWALLOW_PASSIVE_AD_RATIO = 0.35;
+export const NIGHTSWALLOW_PASSIVE_AD_RATIO = 0.28;
 export const NIGHTSWALLOW_PASSIVE_AP_RATIO = 0.35;
 export const NIGHTSWALLOW_MARK_KILL_MANA_RESTORE = 35;
 
@@ -37,7 +37,7 @@ export const NIGHTSWALLOW_Q_CONVERGE_RADIUS = 72;
 export const NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH = 46;
 export const NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO = 0.65; // 双刃交汇核心目标额外 +65%（总计 1.65x）
 /** 交汇区第 2 名起副目标的溅射伤害系数，强化夜燕单体切杀定位、避免 Q 当群清法术用 */
-export const NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT = 0.6;
+export const NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT = 0.5;
 export const NIGHTSWALLOW_Q_SLOW_MAGNITUDE = 0.35;
 export const NIGHTSWALLOW_Q_SLOW_TICKS = 2 * SIM_TICK_RATE; // 2.0s = 120 ticks
 export const NIGHTSWALLOW_Q_VFX_TICKS = 18;
@@ -524,7 +524,7 @@ export function computeNightswallowRExecuteThreshold(
     };
   }
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const totalBase = (skill.baseValues[idx] ?? 260) + (skill.adRatio ?? 1.25) * hero.attackDamage;
+  const totalBase = (skill.baseValues[idx] ?? 240) + (skill.adRatio ?? 1.12) * hero.attackDamage;
   const strike1Amt = totalBase * 0.3;
   const strike2Amt = totalBase * 0.3;
   const strike3BaseAmt = totalBase * 0.4;
@@ -761,8 +761,8 @@ export function computeNightswallowWBlinkPreview(
     blinkDest,
   );
   const bonusBurst =
-    (skill.baseValues[idx] ?? 65) +
-    (skill.adRatio ?? 0.5) * hero.attackDamage +
+    (skill.baseValues[idx] ?? 60) +
+    (skill.adRatio ?? 0.42) * hero.attackDamage +
     (skill.apRatio ?? 0.45) * hero.abilityPower;
   const burstExpected = estimateMitigatedDamage(
     bonusBurst * beastMult,
@@ -1223,7 +1223,7 @@ export function castNightswallowSkill(
       setSkillCooldown(hero, 'Q', cdTicks);
       state.lastCombatTick = ctx.world.tick;
 
-      const baseDamage = (skill.baseValues[idx] ?? 70) + (skill.adRatio ?? 0.7) * hero.attackDamage;
+      const baseDamage = (skill.baseValues[idx] ?? 65) + (skill.adRatio ?? 0.62) * hero.attackDamage;
       const doubleDamage = baseDamage * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO);
 
       const searchCenter: Vec2 = {
@@ -1457,8 +1457,8 @@ export function castNightswallowSkill(
         triggerFeatherPassiveProc(ctx, hero, strikeTarget, state, magicPen);
         if (isUnitLiving(strikeTarget)) {
           const bonusBurst =
-            (skill.baseValues[idx] ?? 65) +
-            (skill.adRatio ?? 0.5) * hero.attackDamage +
+            (skill.baseValues[idx] ?? 60) +
+            (skill.adRatio ?? 0.42) * hero.attackDamage +
             (skill.apRatio ?? 0.45) * hero.abilityPower;
           ctx.applyDamage({
             sourceId: hero.id,
@@ -1632,7 +1632,7 @@ export function castNightswallowSkill(
         });
       }
 
-      const totalBase = (skill.baseValues[idx] ?? 260) + (skill.adRatio ?? 1.25) * hero.attackDamage;
+      const totalBase = (skill.baseValues[idx] ?? 240) + (skill.adRatio ?? 1.12) * hero.attackDamage;
       const strike1Amt = totalBase * 0.3;
       const strike2Amt = totalBase * 0.3;
       const strike3BaseAmt = totalBase * 0.4;

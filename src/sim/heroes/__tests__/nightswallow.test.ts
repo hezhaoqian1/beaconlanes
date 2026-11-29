@@ -422,7 +422,8 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
       const hBig = createHarness([heroBig, big]);
       castNightswallowSkill(hBig.ctx, heroBig, 'R', createNightswallowRuntimeState(), 0, 0, 0, big.pos, big.id);
       const strike3 = hBig.damageLog.filter((d) => d.damageType === 'physical')[2]!;
-      const baseStrike3 = (410 + 1.25 * heroBig.attackDamage) * 0.4;
+      const rDef = getHeroDefinition('nightswallow').skills.R;
+      const baseStrike3 = ((rDef.baseValues[1] ?? 370) + (rDef.adRatio ?? 1.12) * heroBig.attackDamage) * 0.4;
       expect(strike3.amount).toBeCloseTo(baseStrike3 + NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS[1]!, 2);
     }
   });
