@@ -13,6 +13,7 @@ export type AudioCueKind =
   | 'tower_destroyed'
   | 'tower_rebuild_started'
   | 'tower_rebuilt'
+  | 'beast_slain'
   | 'lane_leak'
   | 'wave_start'
   | 'victory'
@@ -58,6 +59,7 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   tower_destroyed: 0.3,
   tower_rebuild_started: 0.25,
   tower_rebuilt: 0.35,
+  beast_slain: 0.4,
   lane_leak: 5.5,
   wave_start: 0.5,
   victory: 1.0,
@@ -226,10 +228,19 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
       };
     }
 
+    case 'beast_slain': {
+      return {
+        kind: 'beast_slain',
+        gain: 1.0,
+        priority: 92,
+        pitch: 1.0,
+        tick: event.tick,
+      };
+    }
+
     case 'heal':
     case 'gold_change':
     case 'status_applied':
-    case 'beast_slain':
       return null;
   }
 }
@@ -687,6 +698,8 @@ export class SoundEngine {
           return this.playTowerRebuildStarted(ctx, bus, t0, gain);
         case 'tower_rebuilt':
           return this.playTowerRebuilt(ctx, bus, t0, gain);
+        case 'beast_slain':
+          return this.playBeastSlain(ctx, bus, t0, gain);
         case 'lane_leak':
           return this.playLaneLeak(ctx, bus, t0, gain);
         case 'wave_start':
@@ -1311,6 +1324,39 @@ export class SoundEngine {
       });
     }
     return 0.85;
+  }
+
+  private playBeastSlain(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Shimmering emerald-horn pentatonic chord celebrating 60s teamwide Woodland Beast blessing
+    const chord = [392.0, 493.88, 587.33, 783.99];
+    for (let i = 0; i < chord.length; i++) {
+      const start = t0 + i * 0.065;
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start,
+        duration: 0.62,
+        freqStart: chord[i],
+        peakGain: (0.17 + i * 0.015) * gain,
+        attack: 0.01,
+        filterType: 'lowpass',
+        filterFreqStart: 3200,
+        filterFreqEnd: 1200,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start + 0.02,
+        duration: 0.5,
+        freqStart: chord[i] * 1.5,
+        peakGain: 0.065 * gain,
+        attack: 0.012,
+      });
+    }
+    return 0.92;
   }
 
   private playLaneLeak(

@@ -1219,4 +1219,26 @@ describe('SoundEngine', () => {
     engine.dispose();
     expect(engine.triggerAlertCue('lane_leak', 960)).toBe(false);
   });
+
+  it('plans and synthesizes a celebratory chord on beast_slain', () => {
+    const slainEvent: SimEvent = {
+      type: 'beast_slain',
+      tick: 3600,
+      buffDurationTicks: 3600,
+      pos: { x: 398, y: 830 },
+    };
+    const cues = planAudioCues([slainEvent], PLAYER_ID);
+    expect(cues.map((c) => c.kind)).toEqual(['beast_slain']);
+    expect(cues[0].priority).toBeGreaterThanOrEqual(90);
+
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    fakeCtx.currentTime = 2.0;
+    engine.processEvents([slainEvent], PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBeGreaterThanOrEqual(8);
+    engine.dispose();
+  });
 });

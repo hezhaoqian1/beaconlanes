@@ -1,16 +1,17 @@
 import Phaser from 'phaser';
-import type {
-  EntityId,
-  GamePhase,
-  HeroSilhouette,
-  LaneId,
-  MinionArchetype,
-  ProjectileState,
-  SimEvent,
-  SimWorldView,
-  UnitState,
-  Vec2,
-  ZoneEffectState,
+import {
+  SIM_TICK_RATE,
+  type EntityId,
+  type GamePhase,
+  type HeroSilhouette,
+  type LaneId,
+  type MinionArchetype,
+  type ProjectileState,
+  type SimEvent,
+  type SimWorldView,
+  type UnitState,
+  type Vec2,
+  type ZoneEffectState,
 } from '../sim/contracts.ts';
 import { WOODLAND_CROSSINGS, WOODLAND_LAIRS } from '../sim/lanes/map.ts';
 
@@ -1623,6 +1624,14 @@ export class BattlefieldRenderer {
       g.lineStyle(2.8, 0x8ef2ff, 0.9);
       g.strokeCircle(x, ty, r * 0.96 + 6);
     }
+    // Teamwide Woodland Night Beast blessing halo on buffed ally towers
+    for (let s = 0; s < tower.statuses.length; s++) {
+      if (tower.statuses[s].kind === 'beast_buff' && tower.statuses[s].remainingTicks > 0) {
+        g.lineStyle(2.2, 0x62e6c5, 0.78 + pulse * 0.18);
+        drawDashedCircle(g, x, ty, r * 0.96 + 11, 16, -t * 0.85);
+        break;
+      }
+    }
 
     // Prominent HP bar + overhead tower nameplate
     const barY = ty - r * 0.85 - 14;
@@ -1957,13 +1966,73 @@ export class BattlefieldRenderer {
     drawDashedCircle(g, x, y, r + 12, 18, t * 0.65);
 
     if (isBeast) {
-      g.fillStyle(0x16333d, 1);
-      g.lineStyle(2.8, accent, 0.96);
-      drawRegularPolygon(g, x, y, r, 6, unit.facing, true, true);
-      g.fillStyle(accent, 0.85);
-      drawFourPointStar(g, x, y, r * 0.72, r * 0.28, -t * 0.8, true, false);
-      g.fillStyle(COLOR_WARM_IVORY, 0.95);
-      drawRegularPolygon(g, x, y, r * 0.24, 10, 0, true, false);
+      if (unit.bossId === 'beast_gloom_stag') {
+        // W6 幽林角兽: Sleek obsidian-emerald diamond body + twin branching crystal antlers + turquoise star core
+        g.fillStyle(0x12303a, 1);
+        g.lineStyle(2.8, 0x62e6c5, 0.96);
+        drawRegularPolygon(g, x, y, r * 0.92, 4, unit.facing, true, true);
+        // Twin branching crystal antlers sweeping forward-outward
+        g.lineStyle(3.2, 0x9cf7e1, 0.95);
+        for (const side of [-1, 1]) {
+          const ax0 = x + cos * r * 0.25 + px * side * r * 0.36;
+          const ay0 = y + sin * r * 0.25 + py * side * r * 0.36;
+          const ax1 = x + cos * r * 0.85 + px * side * r * 0.86;
+          const ay1 = y + sin * r * 0.85 + py * side * r * 0.86;
+          const ax2 = x + cos * r * 1.32 + px * side * r * 0.56;
+          const ay2 = y + sin * r * 1.32 + py * side * r * 0.56;
+          const ax3 = x + cos * r * 0.96 + px * side * r * 1.16;
+          const ay3 = y + sin * r * 0.96 + py * side * r * 1.16;
+          g.lineBetween(ax0, ay0, ax1, ay1);
+          g.lineBetween(ax1, ay1, ax2, ay2);
+          g.lineBetween(ax1, ay1, ax3, ay3);
+        }
+        g.fillStyle(0x52e0ba, 0.9);
+        drawFourPointStar(g, x, y, r * 0.62, r * 0.24, -t * 0.9, true, false);
+        g.fillStyle(COLOR_WARM_IVORY, 0.98);
+        drawRegularPolygon(g, x, y, r * 0.2, 8, 0, true, false);
+      } else if (unit.bossId === 'beast_moss_ursine') {
+        // W12 苍苔夜熊: Heavy hexagonal moss-stone hulk + twin shoulder boulders + glowing jade claw crest
+        g.fillStyle(0x163830, 1);
+        g.lineStyle(3.2, 0x4fd9a8, 0.96);
+        drawRegularPolygon(g, x, y, r, 6, unit.facing + Math.PI / 6, true, true);
+        for (const side of [-1, 1]) {
+          const sx = x + px * side * r * 0.72 + cos * r * 0.08;
+          const sy = y + py * side * r * 0.72 + sin * r * 0.08;
+          g.fillStyle(0x225245, 1);
+          g.lineStyle(2.2, 0x9cf7d8, 0.92);
+          drawRegularPolygon(g, sx, sy, r * 0.4, 5, unit.facing + side * 0.35, true, true);
+        }
+        g.fillStyle(0x7ff5cc, 0.9);
+        drawFourPointStar(g, x, y, r * 0.58, r * 0.26, t * 0.75, true, false);
+        g.fillStyle(COLOR_AMBER_GOLD, 0.96);
+        drawRegularPolygon(g, x, y, r * 0.2, 8, 0, true, false);
+      } else if (unit.bossId === 'beast_astral_wyrm') {
+        // W18 蚀星古龙: Sweeping dual crescent astral wings + horned drake crest + 3 orbiting emerald star orbs
+        g.fillStyle(0x102b38, 1);
+        g.lineStyle(3.2, 0x7ef5dc, 0.98);
+        drawFourPointStar(g, x, y, r * 1.24, r * 0.62, unit.facing + Math.PI / 4, true, true);
+        g.fillStyle(0x1b4754, 1);
+        g.lineStyle(2.4, COLOR_AMBER_GOLD, 0.94);
+        drawRegularPolygon(g, x, y, r * 0.76, 8, -t * 0.5, true, true);
+        g.fillStyle(0x98ffe8, 0.94);
+        drawFourPointStar(g, x, y, r * 0.52, r * 0.2, t * 1.0, true, false);
+        for (let i = 0; i < 3; i++) {
+          const a = t * 1.45 + (TAU * i) / 3;
+          const ox = x + Math.cos(a) * (r * 1.18);
+          const oy = y + Math.sin(a) * (r * 1.18);
+          g.fillStyle(0x7ef5dc, 0.96);
+          g.lineStyle(1.4, COLOR_WARM_IVORY, 0.9);
+          drawRegularPolygon(g, ox, oy, 6.2, 4, a, true, true);
+        }
+      } else {
+        g.fillStyle(0x16333d, 1);
+        g.lineStyle(2.8, accent, 0.96);
+        drawRegularPolygon(g, x, y, r, 6, unit.facing, true, true);
+        g.fillStyle(accent, 0.85);
+        drawFourPointStar(g, x, y, r * 0.72, r * 0.28, -t * 0.8, true, false);
+        g.fillStyle(COLOR_WARM_IVORY, 0.95);
+        drawRegularPolygon(g, x, y, r * 0.24, 10, 0, true, false);
+      }
     } else if (unit.bossId === 'boss_ironmaw') {
       // W5 裂垣铁颚: Heavy octagonal armored juggernaut + twin front siege mandibles + shoulder spikes
       g.fillStyle(0x2d174a, 1);
@@ -2145,15 +2214,23 @@ export class BattlefieldRenderer {
       drawDashedCircle(g, x, y, r + 13, 14, t * 0.55);
     }
 
-    // Status rings (root/stun/invulnerable/haste)
+    // Status rings (root/stun/invulnerable/haste/beast_buff)
     let hasControl = false;
     let hasInvuln = false;
     let hasHaste = false;
+    let hasBeastBuff = false;
     for (let i = 0; i < unit.statuses.length; i++) {
-      const k = unit.statuses[i].kind;
+      const st = unit.statuses[i];
+      if (st.remainingTicks <= 0) continue;
+      const k = st.kind;
       if (k === 'root' || k === 'stun') hasControl = true;
       if (k === 'invulnerable') hasInvuln = true;
       if (k === 'haste') hasHaste = true;
+      if (k === 'beast_buff') hasBeastBuff = true;
+    }
+    if (hasBeastBuff) {
+      g.lineStyle(2.4, 0x62e6c5, 0.82 + pulse * 0.16);
+      drawDashedCircle(g, x, y, r + 15, 16, -t * 1.1);
     }
     if (hasHaste) {
       g.lineStyle(2.4, 0x7ef2ff, 0.78);
@@ -2709,10 +2786,46 @@ export class BattlefieldRenderer {
           break;
         }
 
+        case 'beast_slain': {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 30,
+            endRadius: 155,
+            color: 0x62e6c5,
+            duration: 0.72,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: ev.pos.x,
+            y: ev.pos.y,
+            endX: ev.pos.x,
+            endY: ev.pos.y,
+            angle: 0,
+            startRadius: 24,
+            endRadius: 185,
+            color: COLOR_AMBER_GOLD,
+            duration: 0.85,
+          });
+          const sec = Math.max(1, Math.round(ev.buffDurationTicks / SIM_TICK_RATE));
+          this.spawnFloatingText(
+            ev.pos.x,
+            ev.pos.y - 68,
+            `星林夜佑 · 全队增益 ${sec}s!`,
+            '#8cf7dc',
+            1.32,
+            1.65,
+          );
+          break;
+        }
+
         case 'phase_change':
         case 'gold_change':
         case 'status_applied':
-        case 'beast_slain':
         case 'game_over':
           break;
       }
