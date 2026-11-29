@@ -178,6 +178,7 @@ export interface BasicUpgradeOptionViewModel {
   readonly item: ItemDefinition;
   readonly itemId: ItemId;
   readonly isRecommended: boolean;
+  readonly ownedCount: number;
   readonly selfOwned: boolean;
   readonly partnerItem: ItemDefinition;
   readonly partnerId: ItemId;
@@ -538,6 +539,7 @@ function buildBasicUpgradesViewModel(
   economy: EconomyState,
   basicItem: ItemDefinition,
   recommendedSet: ReadonlySet<string>,
+  ownedCountMap: ReadonlyMap<string, number>,
   shopAccessible: boolean,
 ): readonly BasicUpgradeOptionViewModel[] {
   if (basicItem.tier !== 1) {
@@ -565,6 +567,7 @@ function buildBasicUpgradesViewModel(
       item: finished,
       itemId: finished.id as ItemId,
       isRecommended: recommendedSet.has(finished.id),
+      ownedCount: ownedCountMap.get(finished.id) ?? 0,
       selfOwned: selfComp.owned,
       partnerItem: partnerComp.item,
       partnerId: partnerComp.item.id as ItemId,
@@ -742,6 +745,7 @@ export function buildShopPanelViewModel(
     economy,
     selectedDef,
     recommendedSet,
+    ownedCountMap,
     shopAccessible,
   );
 
@@ -1042,11 +1046,12 @@ function describeCompactFailureReason(
   }
 }
 
-function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
+export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
+  const isDuplicateOwnedFinished = entry.isFinished && entry.ownedCount >= 1;
   const classes = [
     'bl-shop-item-card',
     entry.isSelected ? 'bl-shop-item-card--selected' : '',
-    entry.canBuy ? 'bl-shop-item-card--affordable' : '',
+    entry.canBuy && !isDuplicateOwnedFinished ? 'bl-shop-item-card--affordable' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -1064,7 +1069,9 @@ function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
     : '';
   const ownedBadge =
     entry.ownedCount > 0
-      ? `<span class="bl-shop-owned-tag"${entry.isFinished ? ' title="已持有（唯一被动不叠加）"' : ''}>已有×${entry.ownedCount}</span>`
+      ? isDuplicateOwnedFinished
+        ? `<span class="bl-shop-owned-tag bl-shop-owned-tag--warn" title="已持有（唯一被动不叠加）">已有×${entry.ownedCount}</span>`
+        : `<span class="bl-shop-owned-tag">已有×${entry.ownedCount}</span>`
       : '';
   const origPrice =
     entry.savedGold > 0
@@ -1175,7 +1182,7 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
 
   return `<div class="bl-shop-tree-section" data-testid="recipe-tree">
     <div class="bl-shop-tree-label">
-      <span>2 合 1 合成路线图</span>
+      <span class="bl-shop-tree-title">2合1 路线</span>
       ${progressSummary}
     </div>
     <div class="bl-shop-tree-svg-wrap">
@@ -1200,6 +1207,10 @@ function renderBasicUpgradesSectionHtml(
       const recStar = up.isRecommended
         ? '<span class="bl-shop-rec-star">★推荐</span>'
         : '';
+      const ownedWarnBadge =
+        up.ownedCount > 0
+          ? `<span class="bl-shop-badge bl-shop-badge--owned-warn" title="已持有（唯一被动不叠加）">已有×${up.ownedCount}</span>`
+          : '';
       const selfChip = up.selfOwned
         ? `<span class="bl-shop-partner-pill bl-shop-partner-pill--owned">✓ ${escapeHtml(selectedItem.name)}</span>`
         : `<span class="bl-shop-partner-pill bl-shop-partner-pill--missing">${escapeHtml(selectedItem.name)} ${selectedItem.cost}g</span>`;
@@ -1223,6 +1234,7 @@ function renderBasicUpgradesSectionHtml(
           <div class="bl-shop-upgrade-title">
             <span>${escapeHtml(up.item.name)}</span>
             ${recStar}
+            ${ownedWarnBadge}
             ${savedText}
           </div>
           <div class="bl-shop-upgrade-partner">

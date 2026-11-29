@@ -18,6 +18,7 @@ import {
   buildShopPanelViewModel,
   escapeHtml,
   isItemPassiveImplemented,
+  renderCatalogCardHtml,
   renderItemIconSvg,
   renderShopDetailHtml,
   sanitizeHexColor,
@@ -860,5 +861,157 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     const dupWindBootsHtml = renderShopDetailHtml(dupWindBootsVm);
     expect(dupWindBootsHtml).toContain('data-testid="shop-mobility-warning"');
     expect(dupWindBootsHtml).toContain('行风草履');
+  });
+
+  it('[Shop Validation · 攻击品类] validates all 6 attack items: catalog filter, 2-to-1 recipes, basic upgrade owned badges, and duplicate-owned amber consistency', () => {
+    // 1. 攻击分类精确覆盖 2 件基础件 + 4 件成品 = 6 件
+    const attackTabVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'attack',
+      heroId: 'windplume',
+    });
+    const attackIds = attackTabVm.filteredItems.map((entry) => entry.itemId);
+    expect(attackIds).toEqual([
+      'iron_blade',
+      'swift_bowstring',
+      'breaker_greatsword',
+      'gale_recurve',
+      'crimson_cleaver',
+      'night_stiletto',
+    ]);
+
+    // 2. 逐件校验全部 4 件攻击成品在 0/1/2 散件与已持有状态下的价格、折抵、被动标与重复购买警示
+    const attackFinishedSpecs: readonly {
+      id: ItemId;
+      recipe: readonly [ItemId, ItemId];
+      fullCost: number;
+      combineCost: number;
+      firstDiscount: number;
+      secondDiscount: number;
+    }[] = [
+      {
+        id: 'breaker_greatsword',
+        recipe: ['iron_blade', 'iron_blade'],
+        fullCost: 1200,
+        combineCost: 600,
+        firstDiscount: 300,
+        secondDiscount: 600,
+      },
+      {
+        id: 'gale_recurve',
+        recipe: ['iron_blade', 'swift_bowstring'],
+        fullCost: 1150,
+        combineCost: 550,
+        firstDiscount: 300,
+        secondDiscount: 600,
+      },
+      {
+        id: 'crimson_cleaver',
+        recipe: ['iron_blade', 'ember_fang'],
+        fullCost: 1250,
+        combineCost: 600,
+        firstDiscount: 300,
+        secondDiscount: 650,
+      },
+      {
+        id: 'night_stiletto',
+        recipe: ['swift_bowstring', 'ember_fang'],
+        fullCost: 1200,
+        combineCost: 550,
+        firstDiscount: 300,
+        secondDiscount: 650,
+      },
+    ];
+
+    for (const spec of attackFinishedSpecs) {
+      const vm0 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [],
+        filter: 'attack',
+        selectedItemId: spec.id,
+      });
+      expect(vm0.recipeTree?.fullCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.combineCost).toBe(spec.combineCost);
+      expect(vm0.recipeTree?.netCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.savedGold).toBe(0);
+      expect(renderShopDetailHtml(vm0)).toContain('bl-shop-passive-status--live');
+
+      const vm1 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.recipe[0]],
+        filter: 'attack',
+        selectedItemId: spec.id,
+      });
+      expect(vm1.recipeTree?.ownedComponentCount).toBe(1);
+      expect(vm1.recipeTree?.savedGold).toBe(spec.firstDiscount);
+      expect(vm1.recipeTree?.netCost).toBe(spec.fullCost - spec.firstDiscount);
+
+      const vm2 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [...spec.recipe],
+        filter: 'attack',
+        selectedItemId: spec.id,
+      });
+      expect(vm2.recipeTree?.ownedComponentCount).toBe(2);
+      expect(vm2.recipeTree?.savedGold).toBe(spec.secondDiscount);
+      expect(vm2.recipeTree?.netCost).toBe(spec.combineCost);
+
+      // 已持有该攻击成品时：右侧切琥珀警告 + 零 --live；点击基础件查看去向时升级卡亦显琥珀已有标记
+      const vmOwned = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.id],
+        filter: 'attack',
+        selectedItemId: spec.id,
+      });
+      const ownedHtml = renderShopDetailHtml(vmOwned);
+      expect(ownedHtml).toContain('bl-shop-passive-status--warn');
+      expect(ownedHtml).not.toContain('bl-shop-passive-status--live');
+      expect(ownedHtml).toContain('data-testid="shop-dup-warning"');
+      expect(ownedHtml).toContain(`避免白亏 ${spec.combineCost}g 合成费`);
+    }
+
+    // 3. 基础攻击件「精铁短刃」的升级去向列表在已持有破城重剑/追风反曲弓时，升级卡显示琥珀已有标记且未持有项不误标
+    const ironBladeWithOwnedVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['breaker_greatsword', 'gale_recurve', 'iron_blade'],
+      filter: 'attack',
+      selectedItemId: 'iron_blade',
+    });
+    const upgradeById = new Map(
+      ironBladeWithOwnedVm.buildsInto.map((u) => [u.itemId, u]),
+    );
+    expect(upgradeById.get('breaker_greatsword')?.ownedCount).toBe(1);
+    expect(upgradeById.get('gale_recurve')?.ownedCount).toBe(1);
+    expect(upgradeById.get('crimson_cleaver')?.ownedCount).toBe(0);
+    const ironBladeDetailHtml = renderShopDetailHtml(ironBladeWithOwnedVm);
+    expect(ironBladeDetailHtml).toContain('bl-shop-badge--owned-warn');
+    expect(ironBladeDetailHtml).toContain('已有×1');
+
+    // 4. 左侧目录卡对已持有攻击成品使用琥珀已有标并关闭绿框诱购高亮；基础件仍保持正常绿标
+    const catalogVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['gale_recurve', 'iron_blade'],
+      filter: 'attack',
+      selectedItemId: 'gale_recurve',
+      heroId: 'windplume',
+    });
+    const galeEntry = catalogVm.filteredItems.find((e) => e.itemId === 'gale_recurve')!;
+    const galeCardHtml = renderCatalogCardHtml(galeEntry);
+    expect(galeCardHtml).not.toContain('bl-shop-item-card--affordable');
+    expect(galeCardHtml).toContain('bl-shop-owned-tag--warn');
+    expect(galeCardHtml).toContain('已有×1');
+
+    const bladeEntry = catalogVm.filteredItems.find((e) => e.itemId === 'iron_blade')!;
+    const bladeCardHtml = renderCatalogCardHtml(bladeEntry);
+    expect(bladeCardHtml).not.toContain('bl-shop-owned-tag--warn');
+    expect(bladeCardHtml).toContain('bl-shop-owned-tag');
+    expect(bladeCardHtml).toContain('已有×1');
+
+    // 未持有但买得起的攻击成品仍亮绿框诱购提示
+    const breakerEntry = catalogVm.filteredItems.find((e) => e.itemId === 'breaker_greatsword')!;
+    const breakerCardHtml = renderCatalogCardHtml(breakerEntry);
+    expect(breakerCardHtml).toContain('bl-shop-item-card--affordable');
+    expect(breakerCardHtml).not.toContain('bl-shop-owned-tag--warn');
   });
 });

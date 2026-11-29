@@ -1077,4 +1077,70 @@ describe('Economy, Prep Interest & Gold Rewards', () => {
     expect(stats.attackDamage).toBe(58 + 3 * 4 + 24);
     expect(stats.moveSpeed).toBe(330 + 15);
   });
+
+  it('[Shop Validation · 攻击品类] verifies exact buy/sell/full-slot crafting math for all 6 attack items', () => {
+    const attackItems = getItemsByCategory('attack');
+    expect(attackItems.map((i) => i.id)).toEqual([
+      'iron_blade',
+      'swift_bowstring',
+      'breaker_greatsword',
+      'gale_recurve',
+      'crimson_cleaver',
+      'night_stiletto',
+    ]);
+
+    for (const item of attackItems) {
+      // Exact 70% sell refund check
+      expect(getItemSellValue(item.id)).toBe(Math.floor(item.cost * 0.7));
+
+      if (item.tier === 2) {
+        // 0-component direct buy + sell back exact gold delta
+        const eco0 = createEconomyState(2000);
+        const bought = buyItem(eco0, item.id);
+        expect(bought.ok).toBe(true);
+        expect(bought.netCost).toBe(item.cost);
+        expect(bought.economy.inventory).toEqual([item.id]);
+        const sold = sellItem(bought.economy, 0);
+        expect(sold.ok).toBe(true);
+        expect(sold.refund).toBe(Math.floor(item.cost * 0.7));
+        expect(sold.economy.inventory).toEqual([]);
+
+        // Full 6-slot bag with 1 matching component: can still craft (consumes 1, adds 1 => stays 6 slots)
+        const fullWithOne = {
+          ...createEconomyState(2000),
+          inventory: [
+            item.recipe[0]!,
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+          ],
+        };
+        const craftedFromFull = buyItem(fullWithOne, item.id);
+        expect(craftedFromFull.ok).toBe(true);
+        expect(craftedFromFull.economy.inventory).toHaveLength(6);
+        expect(craftedFromFull.consumedSlots).toEqual([0]);
+        expect(craftedFromFull.netCost).toBe(
+          item.cost - (getItemDefinition(item.recipe[0]!)?.cost ?? 0),
+        );
+
+        // Full 6-slot bag with 0 matching components: rejected cleanly with inventory_full
+        const fullNoMatch = {
+          ...createEconomyState(2000),
+          inventory: [
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+          ],
+        };
+        const blocked = quoteItemPurchase(fullNoMatch, item.id);
+        expect(blocked.canBuy).toBe(false);
+        expect(blocked.reason).toBe('inventory_full');
+      }
+    }
+  });
 });
