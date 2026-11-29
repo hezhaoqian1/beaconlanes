@@ -656,13 +656,14 @@ describe('M1 standard three-lane battlefield', () => {
     expect(threeLaneRanged.bountyGold).toBe(14);
     expect(threeLaneRanged.bountyXp).toBe(7);
 
-    // Verify standard_three_lane towers use calibrated mid-game fortress stats while M0 default stays 1200 HP
+    // Verify standard_three_lane baseline Mid outer tower stats while M0 default stays 1200 HP
     const stdOuters = world
       .getWorldView()
       .units.filter((u) => u.kind === 'tower' && u.towerTier === 'outer');
     expect(stdOuters.length).toBe(3);
-    expect(stdOuters[0].maxHp).toBe(1350);
-    expect(stdOuters[0].attackDamage).toBe(62);
+    const stdMidOuter = stdOuters.find((t) => t.lane === 'mid')!;
+    expect(stdMidOuter.maxHp).toBe(1350);
+    expect(stdMidOuter.attackDamage).toBe(62);
 
     let minAllyY = Infinity;
     const maxEnemyYWave1ByLane: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
@@ -1127,7 +1128,7 @@ describe('M1 standard three-lane battlefield', () => {
     expect(respawnFallbackBeacon.pos.y).toBeCloseTo(BEACON_POS.y - 110, 1);
   });
 
-  it('fortifies only Right Wing towers in standard_three_lane while leaving Left, Mid, and M0 towers unmodified', () => {
+  it('applies calibrated flank tower modifiers (Left & Right) in standard_three_lane while keeping Mid and M0 towers at baseline', () => {
     const world = new SimWorld({
       seed: 5301,
       mode: 'standard_three_lane',
@@ -1138,11 +1139,17 @@ describe('M1 standard three-lane battlefield', () => {
     const midOuter = towers.find((t) => t.lane === 'mid' && t.towerTier === 'outer')!;
     const rightOuter = towers.find((t) => t.lane === 'right' && t.towerTier === 'outer')!;
 
-    expect(leftOuter.maxHp).toBe(midOuter.maxHp);
-    expect(leftOuter.attackDamage).toBe(midOuter.attackDamage);
-    expect(leftOuter.attackSpeed).toBe(midOuter.attackSpeed);
+    expect(leftOuter.maxHp).toBe(Math.round(midOuter.maxHp * 1.14));
+    expect(leftOuter.attackDamage).toBe(Math.round(midOuter.attackDamage * 1.18));
+    expect(leftOuter.attackSpeed).toBeGreaterThan(midOuter.attackSpeed);
     expect(rightOuter.maxHp).toBe(Math.round(midOuter.maxHp * 1.16));
     expect(rightOuter.attackDamage).toBe(Math.round(midOuter.attackDamage * 1.2));
     expect(rightOuter.attackSpeed).toBeGreaterThan(midOuter.attackSpeed);
+
+    // M0 single-lane remains strictly unmodified at baseline 1200 HP / 54 AD
+    const m0World = new SimWorld({ seed: 5302, mode: 'm0_single_lane' });
+    const m0Tower = m0World.getWorldView().units.find((u) => u.kind === 'tower')!;
+    expect(m0Tower.maxHp).toBe(1200);
+    expect(m0Tower.attackDamage).toBe(54);
   });
 });
