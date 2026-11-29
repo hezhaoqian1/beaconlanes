@@ -580,4 +580,113 @@ describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => 
       heroSystem.getIronwallSnapshot(heroId),
     );
   });
+
+  it('[Audit P0-2 & P2-8] Ironwall E/R and ember_heart aura do not pull dormant neutral Woodland Beasts across lanes, and lastTauntCount expires after taunt ends', () => {
+    const heroSystem = createHeroSystem();
+    let placedAndTested = false;
+    let placedTick = -1;
+    let tauntTested = false;
+    let peakTauntCount = 0;
+    let beastId = -1;
+    let beastMaxHp = 0;
+
+    const world = new SimWorld({
+      seed: 6606,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'ironwall'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            return undefined;
+          }
+          if (!placeAndTestDormantBeast(ctx)) return heroSystem.hooks.onHeroTick?.(ctx, hero);
+          // Hold Ironwall at 155px from beast for 75 ticks (> 1.0s) so ember_heart pulses twice next to the dormant beast before teleporting to test E taunt expiry!
+          if (hero.isPlayer && placedAndTested && !tauntTested && ctx.world.tick >= placedTick + 75) {
+            const realEnemy = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+            );
+            if (realEnemy) {
+              tauntTested = true;
+              hero.pos = { x: realEnemy.pos.x, y: realEnemy.pos.y + 60 };
+              hero.mana = hero.maxMana;
+              if (hero.skillCooldownTicks) hero.skillCooldownTicks.E = 0;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E');
+              peakTauntCount = heroSystem.getIronwallSnapshot(hero.id).lastTauntCount;
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    function placeAndTestDormantBeast(ctx: Parameters<NonNullable<typeof heroSystem.hooks.onHeroTick>>[0]): boolean {
+      if (placedAndTested) return true;
+      if (ctx.world.wave !== 6 || ctx.world.phase !== 'wave') return false;
+      const beast = ctx.world.units.find((u) => u.alive && u.kind === 'beast' && u.team === 'neutral');
+      if (!beast) return false;
+      placedAndTested = true;
+      placedTick = ctx.world.tick;
+      beastId = beast.id;
+      beastMaxHp = beast.maxHp;
+
+      const player = ctx.getUnit(ctx.world.playerHeroId)!;
+      while ((player.level ?? 1) < 6) {
+        heroSystem.grantXp(player, getXpToNextLevel(player.level ?? 1), ctx);
+      }
+      player.items = ['ember_heart'];
+      player.hp = player.maxHp;
+      player.mana = player.maxMana;
+      // Stand 155px from beast (> 115px lair proximity, inside 165px ember_heart & 220px E & 300px R!)
+      player.pos = { x: beast.pos.x - 155, y: beast.pos.y };
+
+      // Cast player E (220px) & R (300px) -> must skip dormant neutral beast!
+      heroSystem.hooks.onHeroSkillCast?.(ctx, player, 'E');
+      heroSystem.hooks.onHeroSkillCast?.(ctx, player, 'R');
+
+      // Companion Ironwall standing 200px away on side lane casting R -> must also skip dormant neutral beast!
+      const comp = ctx.world.units.find((u) => u.kind === 'hero' && !u.isPlayer && u.heroId === 'ironwall');
+      if (comp) {
+        const liveComp = ctx.getUnit(comp.id)!;
+        while ((liveComp.level ?? 1) < 6) {
+          heroSystem.grantXp(liveComp, getXpToNextLevel(liveComp.level ?? 1), ctx);
+        }
+        liveComp.pos = { x: beast.pos.x + 200, y: beast.pos.y };
+        liveComp.mana = liveComp.maxMana;
+        heroSystem.hooks.onHeroSkillCast?.(ctx, liveComp, 'R');
+      }
+      return true;
+    }
+
+    for (let t = 0; t < 35000; t += 1) {
+      const v = world.getReadOnlyWorldView();
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+      if (placedAndTested) {
+        // Step 4 full seconds (240 ticks): 75 ticks next to beast (2 ember_heart pulses) + >120 ticks for Lv6 2.0s E taunt to expire!
+        for (let k = 0; k < 4 * SIM_TICK_RATE; k += 1) {
+          world.step();
+        }
+        break;
+      }
+    }
+
+    expect(placedAndTested).toBe(true);
+    expect(tauntTested).toBe(true);
+    expect(peakTauntCount).toBeGreaterThanOrEqual(1);
+    const beastAfter = world.getWorldView().units.find((u) => u.id === beastId)!;
+    expect(beastAfter.alive).toBe(true);
+    expect(beastAfter.hp).toBe(beastMaxHp);
+    expect(beastAfter.statuses.some((s) => s.kind === 'taunt' || s.kind === 'root')).toBe(false);
+
+    // Verify lastTauntCount actually rose >= 1 on real enemy and expired cleanly to 0 after taunt duration ends
+    const iwId = world.getWorldView().playerHeroId;
+    const snapExpired = heroSystem.getIronwallSnapshot(iwId);
+    expect(snapExpired.lastTauntCount).toBe(0);
+  });
 });
