@@ -991,8 +991,9 @@ describe('M1 standard three-lane battlefield', () => {
     const baseEnemyMelee = createMinion(99901, 'enemy', 'mid', 'melee', { x: 600, y: 500 }, 1, undefined, 'standard_three_lane');
     const baseAllyMelee = createMinion(99902, 'ally', 'mid', 'melee', { x: 600, y: 900 }, 1, undefined, 'standard_three_lane');
     expect(w1EnemyHp).toBe(Math.round(baseEnemyMelee.maxHp * 1.18));
-    // W15 enemy scale = 1.18 + 14*0.075 + 9*0.016 + 81*0.0012 = 2.4712 (M2.3 calibrated post-10-round hero trims)
-    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.4);
+    // W15 enemy scale = 1.555 + 9*0.056 + 81*0.0005 = 2.0995 (recalibrated post-Round-22 hero trims & Phase 3 enemies)
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.05);
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.15);
     // W15 ally scale = 1 + 9*0.055 + 5*0.042 = 1.705
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.65);
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.75);

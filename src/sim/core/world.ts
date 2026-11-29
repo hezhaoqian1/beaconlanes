@@ -2130,14 +2130,13 @@ export class SimWorld {
       return 1 + (this.wave - 1) * 0.15;
     }
     const w = this.wave;
-    // W1-W6 stays smooth to preserve balanced early 3-lane pressure; W7-W20 ramps progressively
-    // against Lv10-15 heroes & live 16/16 finished item passives so late waves truly threaten inner towers & Beacon.
-    const base = 1.18 + (w - 1) * 0.075;
+    // W1-W6 stays smooth to preserve balanced early 3-lane pressure (W6 = 1.555);
+    // W7-W20 ramps progressively calibrated to post-Round-22 hero/item balance + Phase 3 Spire-Hexer & Rift Caller.
     if (w <= 6) {
-      return base;
+      return 1.18 + (w - 1) * 0.075;
     }
     const lateW = w - 6;
-    return base + lateW * 0.016 + lateW * lateW * 0.0012;
+    return 1.555 + lateW * 0.056 + lateW * lateW * 0.0005;
   }
 
   private detonateBomber(bomber: UnitState): void {
