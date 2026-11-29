@@ -16,6 +16,7 @@ import {
   IMPLEMENTED_ITEM_PASSIVE_IDS,
   SHOP_FILTERS,
   buildShopPanelViewModel,
+  canQuickBuyCatalogEntry,
   escapeHtml,
   isItemPassiveImplemented,
   mountShopPanel,
@@ -1834,6 +1835,242 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
 
       handle.destroy();
       expect(container.children).toHaveLength(0);
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+      if (prevElement === undefined) {
+        delete (globalThis as Record<string, unknown>).Element;
+      } else {
+        (globalThis as Record<string, unknown>).Element = prevElement;
+      }
+    }
+  });
+
+  it('[Shop Closeout] guards double-click quick-buy against duplicate passives & boot conflicts and resets catalog/detail scroll on tab & item changes', () => {
+    // 1. 升级已有行风草履为奔雷行军靴或烽火传令号不冲突，可安全双击快购并带可购高亮与提示
+    const upgradeBootsVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: ['wind_boots'],
+      filter: 'utility',
+      selectedItemId: 'gale_recurve',
+    });
+    const striderUpEntry = upgradeBootsVm.allItems.find((e) => e.itemId === 'strider_greaves')!;
+    const hornUpEntry = upgradeBootsVm.allItems.find((e) => e.itemId === 'beacon_horn')!;
+    const secondSandalsEntry = upgradeBootsVm.allItems.find((e) => e.itemId === 'wind_boots')!;
+    expect(striderUpEntry.hasMobilityConflict).toBe(false);
+    expect(hornUpEntry.hasMobilityConflict).toBe(false);
+    expect(secondSandalsEntry.hasMobilityConflict).toBe(true);
+    expect(canQuickBuyCatalogEntry(upgradeBootsVm, 'strider_greaves')).toBe(true);
+    expect(canQuickBuyCatalogEntry(upgradeBootsVm, 'beacon_horn')).toBe(true);
+    expect(canQuickBuyCatalogEntry(upgradeBootsVm, 'wind_boots')).toBe(false);
+
+    const striderCardHtml = renderCatalogCardHtml(striderUpEntry);
+    expect(striderCardHtml).toContain('data-catalog-card="1"');
+    expect(striderCardHtml).toContain('bl-shop-item-card--affordable');
+    expect(striderCardHtml).toContain('双击快捷合成 奔雷行军靴（740g）');
+
+    const secondSandalsHtml = renderCatalogCardHtml(secondSandalsEntry);
+    expect(secondSandalsHtml).not.toContain('bl-shop-item-card--affordable');
+    expect(secondSandalsHtml).toContain('背包已有鞋履移速装（移速不叠加，请于右侧详情确认）');
+
+    // 2. 同时持有行风草履 + 烽火传令号时，升级奔雷行军靴仍会与传令号移速冲突，必须禁用双击快购
+    const bootsAndHornVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 2000,
+      inventory: ['wind_boots', 'beacon_horn', 'gale_recurve'],
+      filter: 'all',
+      selectedItemId: 'beacon_censer',
+    });
+    expect(
+      bootsAndHornVm.allItems.find((e) => e.itemId === 'strider_greaves')!.hasMobilityConflict,
+    ).toBe(true);
+    expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'strider_greaves')).toBe(false);
+    expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'starstep_boots')).toBe(false);
+    expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'beacon_horn')).toBe(false);
+    expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'gale_recurve')).toBe(false);
+    expect(canQuickBuyCatalogEntry(bootsAndHornVm, 'beacon_censer')).toBe(true);
+
+    // 3. 合成树散件主区域补齐悬停 title 提示（已拥有/不可购均清晰说明原因）
+    const lockedTreeVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 200,
+      inventory: ['iron_blade'],
+      filter: 'attack',
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    const lockedTreeHtml = renderShopDetailHtml(lockedTreeVm);
+    expect(lockedTreeHtml).toContain('title="查看 精铁短刃 的其他合成去向"');
+    expect(lockedTreeHtml).toContain('title="当前不可开启营市"');
+
+    // 4. mountShopPanel DOM 交互验证：双击目录卡安全快购 + 拦截冲突/重复/非目录元素/战斗锁 + 切页/切装备重置滚动 + destroy 清理监听
+    class ScrollStubElement {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: ScrollStubElement[] = [];
+      parent: ScrollStubElement | null = null;
+      listeners = new Map<string, ((ev: Event) => void)[]>();
+      private readonly roleEls = new Map<string, ScrollStubElement>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      appendChild(child: ScrollStubElement): ScrollStubElement {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {
+        if (this.parent) {
+          this.parent.children = this.parent.children.filter((c) => c !== this);
+          this.parent = null;
+        }
+      }
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      querySelector(selector: string): ScrollStubElement | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new ScrollStubElement('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      closest(selector: string): ScrollStubElement | null {
+        if (selector === '[data-action]' && this.dataset.action) {
+          return this;
+        }
+        return null;
+      }
+      dispatchEvent(type: string, target: ScrollStubElement): void {
+        const ev = { target } as unknown as Event;
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn(ev);
+        }
+      }
+    }
+
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const prevElement = (globalThis as Record<string, unknown>).Element;
+    (globalThis as Record<string, unknown>).Element = ScrollStubElement;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => new ScrollStubElement(tag),
+    };
+    try {
+      const container = new ScrollStubElement('div');
+      const boughtIds: string[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: (id) => boughtIds.push(id),
+        onSellItem: () => {},
+      });
+      const root = container.children[0]!;
+      const catalogEl = root.querySelector('[data-role="catalog"]')!;
+      const detailEl = root.querySelector('[data-role="detail"]')!;
+
+      handle.update(bootsAndHornVm);
+
+      // 安全双击可购且无冲突成品 -> 触发 onBuyItem
+      const safeCard = new ScrollStubElement('button');
+      safeCard.dataset = {
+        action: 'select-item',
+        catalogCard: '1',
+        itemId: 'beacon_censer',
+      };
+      root.dispatchEvent('dblclick', safeCard);
+      expect(boughtIds).toEqual(['beacon_censer']);
+
+      // 双击已持有成品、移速冲突鞋履、非目录槽位按钮均被严格拦截
+      boughtIds.length = 0;
+      const dupCard = new ScrollStubElement('button');
+      dupCard.dataset = {
+        action: 'select-item',
+        catalogCard: '1',
+        itemId: 'gale_recurve',
+      };
+      const conflictBootCard = new ScrollStubElement('button');
+      conflictBootCard.dataset = {
+        action: 'select-item',
+        catalogCard: '1',
+        itemId: 'strider_greaves',
+      };
+      const invSlotBtn = new ScrollStubElement('button');
+      invSlotBtn.dataset = {
+        action: 'select-item',
+        itemId: 'beacon_censer',
+      };
+      root.dispatchEvent('dblclick', dupCard);
+      root.dispatchEvent('dblclick', conflictBootCard);
+      root.dispatchEvent('dblclick', invSlotBtn);
+      expect(boughtIds).toEqual([]);
+
+      // 战斗期锁定（shopAccessible: false）下双击目录卡也被拦截
+      handle.update(lockedTreeVm);
+      const lockedCard = new ScrollStubElement('button');
+      lockedCard.dataset = {
+        action: 'select-item',
+        catalogCard: '1',
+        itemId: 'iron_blade',
+      };
+      root.dispatchEvent('dblclick', lockedCard);
+      expect(boughtIds).toEqual([]);
+
+      // 同页签同选中件仅金币变化时不重置滚动位置；切换页签重置目录滚动，切换选中件重置详情滚动
+      handle.update(bootsAndHornVm);
+      catalogEl.scrollTop = 180;
+      detailEl.scrollTop = 95;
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'lanternkeeper',
+          gold: 2100,
+          inventory: ['wind_boots', 'beacon_horn', 'gale_recurve'],
+          filter: 'all',
+          selectedItemId: 'beacon_censer',
+        }),
+      );
+      expect(catalogEl.scrollTop).toBe(180);
+      expect(detailEl.scrollTop).toBe(95);
+
+      handle.selectItem('oak_buckler');
+      expect(catalogEl.scrollTop).toBe(180);
+      expect(detailEl.scrollTop).toBe(0);
+
+      // 切换至 defense 时 oak_buckler 仍在目标页签中：目录滚动归零，详情保留当前滚动位置
+      detailEl.scrollTop = 64;
+      handle.setFilter('defense');
+      expect(catalogEl.scrollTop).toBe(0);
+      expect(detailEl.scrollTop).toBe(64);
+
+      // 切换至 magic 时自动切换选品至 astral_scepter：目录与详情滚动均归零
+      catalogEl.scrollTop = 120;
+      handle.setFilter('magic');
+      expect(catalogEl.scrollTop).toBe(0);
+      expect(detailEl.scrollTop).toBe(0);
+
+      handle.destroy();
+      expect(root.listeners.get('click') ?? []).toHaveLength(0);
+      expect(root.listeners.get('dblclick') ?? []).toHaveLength(0);
     } finally {
       if (prevDocument === undefined) {
         delete (globalThis as Record<string, unknown>).document;

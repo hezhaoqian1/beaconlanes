@@ -138,6 +138,7 @@ export interface ShopCatalogItemViewModel {
   readonly totalComponentCount: number;
   readonly canAfford: boolean;
   readonly canBuy: boolean;
+  readonly hasMobilityConflict: boolean;
   readonly cannotBuyReason?: PurchaseFailureReason;
   readonly goldShortfall: number;
   readonly resultingSlotCount: number;
@@ -456,6 +457,50 @@ function matchesShopFilter(
   }
 }
 
+function getConflictingBootMoveSpeedNames(
+  inventory: readonly ItemId[],
+  item: ItemDefinition,
+  consumedSlotSet: ReadonlySet<number>,
+): readonly string[] {
+  if (!isBootMoveSpeedItem(item)) {
+    return [];
+  }
+  const names: string[] = [];
+  const seenIds = new Set<string>();
+  for (let slotIndex = 0; slotIndex < inventory.length; slotIndex += 1) {
+    if (consumedSlotSet.has(slotIndex)) {
+      continue;
+    }
+    const slotId = inventory[slotIndex];
+    const slotDef = slotId !== undefined ? getItemDefinition(slotId) : undefined;
+    if (slotDef && isBootMoveSpeedItem(slotDef) && !seenIds.has(slotDef.id)) {
+      seenIds.add(slotDef.id);
+      names.push(slotDef.name);
+    }
+  }
+  return names;
+}
+
+export function canQuickBuyCatalogEntry(
+  vm: Pick<ShopPanelViewModel, 'shopAccessible' | 'allItems'>,
+  itemId: string,
+): boolean {
+  if (!vm.shopAccessible) {
+    return false;
+  }
+  const entry = vm.allItems.find((item) => item.itemId === itemId);
+  if (!entry || !entry.canBuy) {
+    return false;
+  }
+  if (entry.isFinished && entry.ownedCount >= 1) {
+    return false;
+  }
+  if (entry.hasMobilityConflict) {
+    return false;
+  }
+  return true;
+}
+
 function buildRecipeTreeViewModel(
   economy: EconomyState,
   target: ItemDefinition,
@@ -631,6 +676,7 @@ export function buildShopPanelViewModel(
     let resultingSlotCount: number;
     let ownedComponentCount = 0;
     let totalComponentCount = 0;
+    const entryConsumedSlots = new Set<number>();
 
     if (item.tier === 2) {
       const tree = getCraftingTreeView(economy, itemId, { shopAccessible });
@@ -644,6 +690,9 @@ export function buildShopPanelViewModel(
         for (const comp of tree.components) {
           if (comp.owned) {
             consumedComponents.push(comp.item.id as ItemId);
+            if (comp.matchedSlotIndex !== null) {
+              entryConsumedSlots.add(comp.matchedSlotIndex);
+            }
           } else {
             missingComponents.push(comp.item.id as ItemId);
           }
@@ -654,6 +703,9 @@ export function buildShopPanelViewModel(
         canBuy = quote.canBuy;
         cannotBuyReason = quote.reason;
         resultingSlotCount = quote.resultingSlotCount;
+        for (const slotIdx of quote.consumedSlots) {
+          entryConsumedSlots.add(slotIdx);
+        }
       }
     } else {
       const quote = quoteItemPurchase(economy, itemId, { shopAccessible });
@@ -664,6 +716,8 @@ export function buildShopPanelViewModel(
     }
 
     const savedGold = Math.max(0, item.cost - netCost);
+    const hasMobilityConflict =
+      getConflictingBootMoveSpeedNames(cleanInventory, item, entryConsumedSlots).length > 0;
     const entry: ShopCatalogItemViewModel = {
       item,
       itemId,
@@ -681,6 +735,7 @@ export function buildShopPanelViewModel(
       totalComponentCount,
       canAfford: safeGold >= netCost,
       canBuy,
+      hasMobilityConflict,
       ...(cannotBuyReason !== undefined ? { cannotBuyReason } : {}),
       goldShortfall: Math.max(0, netCost - safeGold),
       resultingSlotCount,
@@ -1049,13 +1104,22 @@ function describeCompactFailureReason(
 
 export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
   const isDuplicateOwnedFinished = entry.isFinished && entry.ownedCount >= 1;
+  const canSafeQuickBuy =
+    entry.canBuy && !isDuplicateOwnedFinished && !entry.hasMobilityConflict;
   const classes = [
     'bl-shop-item-card',
     entry.isSelected ? 'bl-shop-item-card--selected' : '',
-    entry.canBuy && !isDuplicateOwnedFinished ? 'bl-shop-item-card--affordable' : '',
+    canSafeQuickBuy ? 'bl-shop-item-card--affordable' : '',
   ]
     .filter(Boolean)
     .join(' ');
+  const cardTitle = canSafeQuickBuy
+    ? `点击查看 · 双击快捷${entry.isFinished && entry.savedGold > 0 ? '合成' : '购买'} ${entry.item.name}（${entry.netCost}g）`
+    : isDuplicateOwnedFinished
+      ? `已持有 ${entry.item.name}（唯一被动不叠加，请于右侧详情确认）`
+      : entry.hasMobilityConflict
+        ? `背包已有鞋履移速装（移速不叠加，请于右侧详情确认）`
+        : `点击查看 ${entry.item.name} 合成路线`;
 
   const pipsHtml = entry.isFinished
     ? `<div class="bl-shop-comp-pips" title="已有合成部件 ${entry.ownedComponentCount}/${entry.totalComponentCount}">
@@ -1079,7 +1143,7 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
       ? `<span class="bl-shop-orig-price">${entry.fullCost}g</span>`
       : '';
 
-  return `<button type="button" class="${classes}" data-action="select-item" data-item-id="${escapeHtml(entry.itemId)}" data-testid="shop-card-${escapeHtml(entry.itemId)}" aria-pressed="${entry.isSelected ? 'true' : 'false'}">
+  return `<button type="button" class="${classes}" data-action="select-item" data-catalog-card="1" data-item-id="${escapeHtml(entry.itemId)}" data-testid="shop-card-${escapeHtml(entry.itemId)}" title="${escapeHtml(cardTitle)}" aria-pressed="${entry.isSelected ? 'true' : 'false'}">
     <div class="bl-shop-item-icon">${renderItemIconSvg(entry.item.iconShape, entry.item.accentColor, entry.item.tier)}</div>
     <div class="bl-shop-item-body">
       <div class="bl-shop-item-name-row">
@@ -1140,8 +1204,12 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         : `<button type="button" class="bl-shop-comp-quickbuy" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" title="${escapeHtml(quickBuyFullReason)}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${escapeHtml(quickBuyLabel)}</button>
           <button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">去向</button>`;
 
+      const mainTitle = node.owned
+        ? `查看 ${node.item.name} 的其他合成去向`
+        : quickBuyFullReason;
+
       return `<div class="${nodeClasses}" data-testid="recipe-node-${node.slotPosition}">
-        <button type="button" class="bl-shop-comp-main" ${mainAction}>
+        <button type="button" class="bl-shop-comp-main" ${mainAction} title="${escapeHtml(mainTitle)}">
           <div class="bl-shop-comp-icon">${renderItemIconSvg(node.item.iconShape, node.item.accentColor, node.item.tier)}</div>
           <div class="bl-shop-comp-info">
             <div class="bl-shop-comp-name-row">
@@ -1339,21 +1407,16 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     : renderBasicUpgradesSectionHtml(item, detail.buildsInto);
 
   const isSelectedBootMoveSpeed = isBootMoveSpeedItem(item);
-  const otherOwnedMobilityNames: string[] = [];
-  if (isSelectedBootMoveSpeed && !isDuplicateFinished) {
-    const seenMobility = new Set<string>();
-    for (const slot of vm.inventorySlots) {
-      if (
-        slot.item &&
-        isBootMoveSpeedItem(slot.item) &&
-        !slot.isConsumedBySelected &&
-        !seenMobility.has(slot.item.id)
-      ) {
-        seenMobility.add(slot.item.id);
-        otherOwnedMobilityNames.push(slot.item.name);
-      }
+  const consumedSlotSet = new Set<number>();
+  for (const slot of vm.inventorySlots) {
+    if (slot.isConsumedBySelected) {
+      consumedSlotSet.add(slot.slotIndex);
     }
   }
+  const otherOwnedMobilityNames =
+    isSelectedBootMoveSpeed && !isDuplicateFinished
+      ? getConflictingBootMoveSpeedNames(vm.inventory, item, consumedSlotSet)
+      : [];
 
   let purchaseWarningHtml = '';
   if (isDuplicateFinished) {
@@ -1548,6 +1611,8 @@ export function mountShopPanel(
   let lastCatalogKey = '';
   let lastDetailKey = '';
   let lastInventoryKey = '';
+  let lastRenderedFilter: ShopFilter | null = null;
+  let lastRenderedSelectedItemId: ItemId | null = null;
 
   function render(vm: ShopPanelViewModel): void {
     const headerKey = `${vm.heroId ?? ''}|${vm.gold}|${vm.interest.nextWaveInterest}|${vm.interest.goldToNextStep}|${Boolean(actions.onClose)}`;
@@ -1575,7 +1640,7 @@ export function mountShopPanel(
               <span class="bl-shop-title">烽垣营市</span>
               ${heroPill}
             </div>
-            <span class="bl-shop-subtitle">2 合 1 星图锻造 · 已有基础件自动折抵净价</span>
+            <span class="bl-shop-subtitle">2 合 1 星图锻造 · 已有基础件自动折抵净价 · 双击快捷购入</span>
           </div>
         </div>
         <div class="bl-shop-economy-cluster">
@@ -1657,12 +1722,20 @@ export function mountShopPanel(
         }
         catalogEl.innerHTML = sections.join('');
       }
+      if (lastRenderedFilter !== vm.filter) {
+        lastRenderedFilter = vm.filter;
+        catalogEl.scrollTop = 0;
+      }
     }
 
     const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
     if (detailKey !== lastDetailKey) {
       lastDetailKey = detailKey;
       detailEl.innerHTML = renderShopDetailHtml(vm);
+      if (lastRenderedSelectedItemId !== vm.selectedItemId) {
+        lastRenderedSelectedItemId = vm.selectedItemId;
+        detailEl.scrollTop = 0;
+      }
     }
 
     const inventoryKey = `${invKey}|${vm.selectedItemId}|${vm.shopAccessible}`;
@@ -1796,7 +1869,30 @@ export function mountShopPanel(
     }
   }
 
+  function handleDoubleClick(event: Event): void {
+    if (destroyed || !currentVm) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const actionEl = target.closest<HTMLElement>('[data-action]');
+    if (
+      !actionEl ||
+      actionEl.dataset.action !== 'select-item' ||
+      actionEl.dataset.catalogCard !== '1'
+    ) {
+      return;
+    }
+    const itemId = actionEl.dataset.itemId;
+    if (itemId && canQuickBuyCatalogEntry(currentVm, itemId)) {
+      actions.onBuyItem(itemId as ItemId);
+    }
+  }
+
   root.addEventListener('click', handleClick);
+  root.addEventListener('dblclick', handleDoubleClick);
 
   return {
     update(vm: ShopPanelViewModel): void {
@@ -1815,6 +1911,7 @@ export function mountShopPanel(
       destroyed = true;
       currentVm = null;
       root.removeEventListener('click', handleClick);
+      root.removeEventListener('dblclick', handleDoubleClick);
       root.remove();
     },
   };

@@ -618,12 +618,12 @@
 .bl-shop-stats-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .bl-shop-stat-chip {
-  padding: 2px 7px;
-  font-size: 11px;
+  padding: 1px 6px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--bl-shop-ivory);
   background: rgba(11, 17, 37, 0.86);
@@ -693,10 +693,11 @@
 }
 
 .bl-shop-dup-warning {
-  padding: 5px 8px;
-  font-size: 10.5px;
+  flex-shrink: 0;
+  padding: 4px 7px;
+  font-size: 10px;
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.32;
   color: #ffd8ad;
   background: rgba(255, 170, 92, 0.14);
   border: 1px solid rgba(255, 170, 92, 0.58);
@@ -1000,26 +1001,36 @@
 
 /* 基础件：可合成去向列表 */
 .bl-shop-upgrades-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
+  gap: 4px;
+  padding: 6px 8px;
   background: rgba(9, 14, 29, 0.78);
   border: 1px solid rgba(216, 162, 74, 0.26);
 }
 
 .bl-shop-upgrades-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(216, 162, 74, 0.45) rgba(9, 14, 29, 0.5);
 }
 
 .bl-shop-upgrade-card {
+  flex-shrink: 0;
   width: 100%;
-  padding: 8px 10px;
+  padding: 5px 7px;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   text-align: left;
   background: var(--bl-shop-bg-card);
   border: 1px solid rgba(216, 162, 74, 0.28);
@@ -1035,14 +1046,14 @@
 }
 
 .bl-shop-upgrade-icon {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
 }
 
 .bl-shop-upgrade-icon svg {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
 }
 
 .bl-shop-upgrade-mid {
@@ -1050,31 +1061,35 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .bl-shop-upgrade-title {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
   font-weight: 700;
+  line-height: 1.2;
 }
 
 .bl-shop-upgrade-partner {
-  font-size: 11px;
+  font-size: 9.5px;
   color: var(--bl-shop-muted);
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   flex-wrap: wrap;
+  line-height: 1.25;
 }
 
 .bl-shop-partner-pill {
-  padding: 0 5px;
-  font-size: 10.5px;
+  padding: 0 3.5px;
+  font-size: 9.5px;
   font-weight: 700;
   border: 1px solid rgba(154, 167, 199, 0.3);
+  white-space: nowrap;
 }
 
 .bl-shop-partner-pill--owned {
@@ -1089,7 +1104,7 @@
 }
 
 .bl-shop-partner-fee {
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #fde68a;
   font-variant-numeric: tabular-nums;
@@ -1100,19 +1115,23 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 2px;
+  gap: 1px;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
 .bl-shop-upgrade-cta {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--bl-shop-brass);
   font-weight: 700;
 }
 
 /* 主购买按钮 */
 .bl-shop-primary-cta {
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   width: 100%;
   padding: 8px 12px;
   font-size: 12.5px;
@@ -1188,13 +1207,13 @@
 
 .bl-shop-inv-slot {
   position: relative;
-  min-height: 82px;
-  padding: 6px;
+  min-height: 68px;
+  padding: 5px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 2px;
   background: rgba(12, 19, 41, 0.92);
   border: 1px solid rgba(154, 167, 199, 0.22);
 }
@@ -1237,11 +1256,11 @@
 
 .bl-shop-inv-select {
   width: 100%;
-  padding: 2px 0 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   background: transparent;
   border: none;
   color: inherit;
@@ -1249,19 +1268,20 @@
 }
 
 .bl-shop-inv-icon {
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
 }
 
 .bl-shop-inv-icon svg {
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
 }
 
 .bl-shop-inv-name {
   max-width: 100%;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1269,9 +1289,10 @@
 
 .bl-shop-inv-sell-btn {
   width: 100%;
-  padding: 2px 4px;
-  font-size: 10.5px;
+  padding: 1px 4px;
+  font-size: 10px;
   font-weight: 700;
+  line-height: 1.25;
   color: var(--bl-shop-amber);
   background: rgba(11, 16, 36, 0.9);
   border: 1px solid rgba(255, 170, 92, 0.42);
