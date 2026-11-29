@@ -45,8 +45,8 @@ export const BEAST_BUFF_MANA_REGEN_PER_SEC = 6;
 
 const DANGER_RED = 0xff3b5c;
 const BEAST_LAIR_PROVOKE_RADIUS = 100; // Strictly inside woodland clearing (lanes are ~198px away)
-const BEAST_LEASH_PROXIMITY_RADIUS = 200; // Passive proximity leash strictly inside the woodland clearing
-const BEAST_LEASH_ATTACKER_RADIUS = 345; // Extended leash for ranged heroes actively damaging the Beast
+export const BEAST_LEASH_PROXIMITY_RADIUS = 200; // Passive proximity leash strictly inside the woodland clearing
+export const BEAST_LEASH_ATTACKER_RADIUS = 345; // Extended leash for ranged heroes actively damaging the Beast
 const BEAST_LEASH_CREDIT_WINDOW_TICKS = 4 * SIM_TICK_RATE;
 export const BEAST_LEASH_SELF_RADIUS = 245;
 const BEAST_LEASH_HOME_EPS = 8;
@@ -610,13 +610,20 @@ export function tickSingleBeast(
   const target = findBeastTarget(beast, state, host);
   if (!target || selfLeashDistSq > maxSelfSq) {
     state.engaged = false;
-    state.returning = true;
+    const homeDist = Math.hypot(state.lairPos.x - beast.pos.x, state.lairPos.y - beast.pos.y);
+    state.returning = homeDist > BEAST_LEASH_HOME_EPS;
     state.pendingTelegraphs.length = 0;
     host.cancelWindupZones(beast.id);
-    if (!hasActiveStatus(beast, 'stun') && !hasActiveStatus(beast, 'root')) {
+    if (homeDist > BEAST_LEASH_HOME_EPS && !hasActiveStatus(beast, 'stun') && !hasActiveStatus(beast, 'root')) {
       moveBeastToward(beast, state.lairPos, state.lairPos, false, host);
     } else {
       beast.vel = { x: 0, y: 0 };
+    }
+    if (beast.hp < beast.maxHp) {
+      beast.hp = Math.min(
+        beast.maxHp,
+        beast.hp + beast.maxHp * BEAST_IDLE_REGEN_FRACTION_PER_SEC * SIM_DT,
+      );
     }
     return;
   }

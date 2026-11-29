@@ -1906,4 +1906,150 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     expect(computeWorldDigest(mutatedZoneDanger)).not.toBe(digestBase);
     expect(computeWorldDigest(mutatedZoneSlow)).not.toBe(digestBase);
   });
+
+  it('[Audit3 BF-R3-1] prevents ranged out-of-leash (>345px) cheese damage & 2-tick oscillation on Woodland Night Beasts', () => {
+    const heroSys = createHeroSystem();
+    let lairPos = { x: 398, y: 830 };
+    let beastId = 0;
+    let beastMaxHp = 0;
+    let minBeastHpOutOfLeash = Infinity;
+    let castCount = 0;
+    let phase: 'skip' | 'cheese_poke' | 'engage_then_retreat' = 'skip';
+    let engagedDamagedHp = 0;
+    let phase2Casts = 0;
+    let retreatStartTick = -1;
+
+    const world = new SimWorld({
+      seed: 4301,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return undefined;
+          if (ctx.world.wave < 6) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return undefined;
+          }
+
+          if (!hero.isPlayer) {
+            // Keep companions out of the woodland clearing so only Starspark interacts with the Beast
+            hero.pos.x = 600;
+            hero.pos.y = 1540;
+            return undefined;
+          }
+
+          // Clear lane enemies so Starspark stays untouched at full HP and full mana
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team === 'enemy') {
+              ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+            }
+          }
+
+          const beast = ctx.world.units.find((u) => u.kind === 'beast' && u.alive);
+          if (!beast) return undefined;
+
+          if (beastId === 0) {
+            beastId = beast.id;
+            beastMaxHp = beast.maxHp;
+            lairPos = { x: beast.pos.x, y: beast.pos.y };
+            phase = 'cheese_poke';
+          }
+
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) {
+            hero.skillCooldownTicks.Q = 0;
+            hero.skillCooldownTicks.W = 0;
+          }
+
+          if (phase === 'cheese_poke') {
+            // Stand 390px from lair (> 345px BEAST_LEASH_ATTACKER_RADIUS, inside Starspark Q 495px & W 400px!)
+            const dirX = lairPos.x < 600 ? 1 : -1;
+            hero.pos.x = lairPos.x + dirX * 390;
+            hero.pos.y = lairPos.y;
+            if (ctx.world.tick % 20 === 0) {
+              castCount += 1;
+              return [
+                {
+                  type: 'cast_skill',
+                  heroId: hero.id,
+                  slot: castCount % 2 === 1 ? 'Q' : 'W',
+                  targetPos: { x: beast.pos.x, y: beast.pos.y },
+                },
+              ];
+            }
+          } else if (phase === 'engage_then_retreat') {
+            const dirX = lairPos.x < 600 ? 1 : -1;
+            if (engagedDamagedHp === 0) {
+              // Step INSIDE 345px leash (260px), cast 2 Qs to deal >150 dmg + apply 4s burn, then retreat
+              hero.pos.x = lairPos.x + dirX * 260;
+              hero.pos.y = lairPos.y;
+              heroSys.hooks.onHeroTick?.(ctx, hero);
+              if (beast.hp <= beast.maxHp - 150) {
+                engagedDamagedHp = beast.hp;
+                retreatStartTick = ctx.world.tick;
+                hero.pos.x = lairPos.x + dirX * 395;
+                hero.pos.y = lairPos.y;
+                return undefined;
+              }
+              if (phase2Casts < 2 && ctx.world.tick % 15 === 0) {
+                phase2Casts += 1;
+                return [
+                  {
+                    type: 'cast_skill',
+                    heroId: hero.id,
+                    slot: 'Q',
+                    targetPos: { x: beast.pos.x, y: beast.pos.y },
+                  },
+                ];
+              }
+              return undefined;
+            }
+            // Retreat past 345px leash (395px) while Starspark 4s burn is still ticking
+            hero.pos.x = lairPos.x + dirX * 395;
+            hero.pos.y = lairPos.y;
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 90000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 6 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+
+    // Phase 1: 180 ticks of Starspark Q/W poking from 390px (> 345px leash)
+    for (let t = 0; t < 180; t++) {
+      world.step();
+      const b = world.getReadOnlyWorldView().units.find((u) => u.id === beastId);
+      if (b && b.hp < minBeastHpOutOfLeash) {
+        minBeastHpOutOfLeash = b.hp;
+      }
+    }
+
+    expect(beastId).toBeGreaterThan(0);
+    expect(castCount).toBeGreaterThanOrEqual(6);
+    // Out-of-leash ranged poking must NOT whittle down or cheese-kill the dormant Beast!
+    expect(minBeastHpOutOfLeash).toBeCloseTo(beastMaxHp, 1);
+
+    // Phase 2: Legitimate engage inside 260px deals damage, then retreating to 395px lets Beast cleanly heal back
+    phase = 'engage_then_retreat';
+    for (let t = 0; t < 240; t++) {
+      world.step();
+    }
+    const beastAfterRetreat = world.getReadOnlyWorldView().units.find((u) => u.id === beastId)!;
+    expect(engagedDamagedHp).toBeGreaterThan(0);
+    expect(engagedDamagedHp).toBeLessThan(beastMaxHp - 20);
+    expect(retreatStartTick).toBeGreaterThan(0);
+    expect(beastAfterRetreat.hp).toBeGreaterThan(engagedDamagedHp + 100);
+  });
 });
