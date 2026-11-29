@@ -320,7 +320,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     const h = createHarness([hero, ally, tower]);
     const state = createLanternkeeperRuntimeState();
 
-    const baseShield = 185 + 0.55 * hero.abilityPower;
+    const baseShield = 165 + 0.48 * hero.abilityPower;
     // Target tower -> +25% shield & +20% attack_speed_buff
     expect(castLanternkeeperSkill(h.ctx, hero, 'W', state, 0, 0, tower.pos, tower.id)).toBe(true);
     expect(tower.shield).toBeCloseTo(baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT, 3);
@@ -408,7 +408,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     recordEternalBlockedDamage(state, farAlly.id, 400);
     const hpBeforeExpiry = farAlly.hp;
     h.stepTicks(LANTERNKEEPER_R_DURATION_TICKS[1]!, hero, state);
-    const expectedEndHeal = 195 + 0.55 * hero.abilityPower + 400 * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
+    const expectedEndHeal = 165 + 0.55 * hero.abilityPower + 400 * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
     expect(farAlly.hp - hpBeforeExpiry).toBeCloseTo(
       Math.min(farAlly.maxHp - hpBeforeExpiry, expectedEndHeal),
       2,
