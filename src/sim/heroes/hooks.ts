@@ -543,7 +543,11 @@ export function createHeroSystem(): HeroSystem {
       }
 
       if (!hero.isPlayer && hero.alive) {
-        return decideCompanionCommands(ctx, hero);
+        const tidebreakerQ2Ready =
+          hero.heroId === 'tidebreaker'
+            ? (tidebreakerStates.get(hero.id)?.q2WindowTicks ?? 0) > 0
+            : false;
+        return decideCompanionCommands(ctx, hero, { tidebreakerQ2Ready });
       }
       return undefined;
     },

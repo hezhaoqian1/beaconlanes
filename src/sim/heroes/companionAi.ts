@@ -1,6 +1,7 @@
 import { getHeroDefinition, getSkillRankIndex } from '../../data/heroes';
 import type { SkillDefinition } from '../../data/types';
 import type {
+  EntityId,
   LaneId,
   SimCommand,
   SimContext,
@@ -35,6 +36,23 @@ const RANGED_APPROACH_RATIO = 0.9;
 const MELEE_STOP_RATIO = 0.85;
 const STRUCTURE_THREAT_BUFFER = 25;
 const GENERIC_MANA_RESERVE_RATIO = 0.2;
+const ALLY_DANGER_ENEMY_RADIUS = 420;
+const SPIRE_HEXER_TOWER_THREAT_RADIUS = 340;
+const RIFT_CALLER_LEASH_ENGAGE_DIST = 260;
+const TIDEBREAKER_E_LINE_RANGE = 360;
+const TIDEBREAKER_E_LINE_HALF_WIDTH = 35;
+
+const SPIRE_HEX_CHANNEL_LABEL = '蚀塔咏唱';
+const RIFT_CALLER_CHANNEL_LABEL = '唤潮裂隙';
+const ACTIVE_CHANNEL_ZONE_LABELS: ReadonlySet<string> = new Set([
+  SPIRE_HEX_CHANNEL_LABEL,
+  RIFT_CALLER_CHANNEL_LABEL,
+]);
+
+export interface CompanionAiOptions {
+  /** 断潮客是否处于二段「回潮斩」免费窗口内（0 蓝且无视定身，由 HeroSystem 运行态传入） */
+  readonly tidebreakerQ2Ready?: boolean;
+}
 
 // ── 铁壁技能决策常量 ──────────────────────────────────────────────────
 const IRONWALL_E_RADIUS = 220;
@@ -119,6 +137,7 @@ function isDashBlockedByRoot(hero: UnitState, slot: SkillSlot): boolean {
   }
   return (
     (hero.heroId === 'ironwall' && slot === 'Q') ||
+    (hero.heroId === 'tidebreaker' && slot === 'Q') ||
     (hero.heroId === 'windplume' && slot === 'W') ||
     (hero.heroId === 'nightswallow' && slot === 'W')
   );
@@ -347,11 +366,87 @@ function isNearAnyStructure(
   return false;
 }
 
+function getActiveChannelerZones(
+  world: SimWorldView,
+  heroTeam: Team,
+): ReadonlyMap<EntityId, string> {
+  const bySource = new Map<EntityId, string>();
+  for (let i = 0; i < world.zones.length; i += 1) {
+    const zone = world.zones[i]!;
+    if (
+      zone.remainingTicks > 0 &&
+      zone.team !== heroTeam &&
+      zone.label &&
+      ACTIVE_CHANNEL_ZONE_LABELS.has(zone.label)
+    ) {
+      bySource.set(zone.sourceId, zone.label);
+    }
+  }
+  return bySource;
+}
+
+function isTowerUnderThreat(
+  tower: UnitState,
+  nearbyEnemies: readonly UnitState[],
+  activeChannelerZones: ReadonlyMap<EntityId, string>,
+): boolean {
+  for (let i = 0; i < nearbyEnemies.length; i += 1) {
+    const enemy = nearbyEnemies[i]!;
+    const hexingTower =
+      activeChannelerZones.get(enemy.id) === SPIRE_HEX_CHANNEL_LABEL &&
+      dist(enemy.pos, tower.pos) <= SPIRE_HEXER_TOWER_THREAT_RADIUS;
+    if (
+      isThreateningStructure(enemy, [tower]) ||
+      dist(enemy.pos, tower.pos) <= IRONWALL_E_TOWER_THREAT_RADIUS ||
+      hexingTower
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllyHeroInActiveDanger(ally: UnitState, world: SimWorldView): boolean {
+  if (world.phase !== 'wave') {
+    return false;
+  }
+  if (hasActiveStatus(ally, 'burn')) {
+    return true;
+  }
+  for (let i = 0; i < world.units.length; i += 1) {
+    const u = world.units[i]!;
+    if (
+      u.alive &&
+      u.hp > 0 &&
+      u.team !== ally.team &&
+      !isDormantNeutralBeast(u) &&
+      dist(ally.pos, u.pos) <= ALLY_DANGER_ENEMY_RADIUS
+    ) {
+      return true;
+    }
+  }
+  for (let i = 0; i < world.zones.length; i += 1) {
+    const z = world.zones[i]!;
+    if (
+      z.remainingTicks > 0 &&
+      z.team !== ally.team &&
+      z.isDangerToPlayer &&
+      dist(ally.pos, z.pos) <= z.radius + ally.radius + 32
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function selectPrimaryTarget(
   hero: UnitState,
   enemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
 ): UnitState | null {
+  let bestChanneler: UnitState | null = null;
+  let bestChannelerDist = Infinity;
   let bestThreat: UnitState | null = null;
   let bestThreatDist = Infinity;
   let bestNearest: UnitState | null = null;
@@ -370,6 +465,17 @@ function selectPrimaryTarget(
       bestNearestDist = d;
     }
 
+    if (activeChannelerIds.has(enemy.id)) {
+      if (
+        bestChanneler === null ||
+        d < bestChannelerDist ||
+        (d === bestChannelerDist && enemy.id < bestChanneler.id)
+      ) {
+        bestChanneler = enemy;
+        bestChannelerDist = d;
+      }
+    }
+
     if (isThreateningStructure(enemy, allyStructures)) {
       if (
         bestThreat === null ||
@@ -382,7 +488,7 @@ function selectPrimaryTarget(
     }
   }
 
-  return bestThreat ?? bestNearest;
+  return bestChanneler ?? bestThreat ?? bestNearest;
 }
 
 function getReadySkill(
@@ -494,6 +600,8 @@ function decideIronwallSkill(
   nearbyEnemies: readonly UnitState[],
   allyTowers: readonly UnitState[],
   allyStructures: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
+  activeChannelerZones: ReadonlyMap<EntityId, string>,
 ): SimCommand | null {
   // 1. R：半径 280 内有 >= 3 敌军，或有首领/已激怒巨兽时封岳定身
   if (getReadySkill(hero, 'R')) {
@@ -513,11 +621,12 @@ function decideIronwallSkill(
     }
   }
 
-  // 2. E：半径 220 内有 >= 2 敌军、首领/巨兽近身（提供团队破甲）或敌军贴塔 180 码内时嘲讽拉仇恨
+  // 2. E：半径 220 内有 >= 2 敌军、首领/巨兽近身、活跃读条敌人（蚀塔使/唤潮者）或敌军贴塔 180 码内时嘲讽打断/拉仇恨
   if (getReadySkill(hero, 'E')) {
     let countInE = 0;
     let towerHuggerInE = false;
     let majorInE = false;
+    let channelerInE = false;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
       const enemy = nearbyEnemies[i]!;
       if (dist(hero.pos, enemy.pos) <= IRONWALL_E_RADIUS) {
@@ -525,35 +634,29 @@ function decideIronwallSkill(
         if (enemy.kind === 'boss' || enemy.kind === 'beast') {
           majorInE = true;
         }
+        if (activeChannelerIds.has(enemy.id)) {
+          channelerInE = true;
+        }
         if (isNearAnyStructure(enemy, allyStructures, IRONWALL_E_TOWER_THREAT_RADIUS)) {
           towerHuggerInE = true;
         }
       }
     }
-    if (countInE >= 2 || towerHuggerInE || majorInE) {
+    if (countInE >= 2 || towerHuggerInE || majorInE || channelerInE) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
     }
   }
 
-  // 3. W：自身血量 < 75%，或附近 260 码内我方防御塔受攻击/掉血时护盾分担
+  // 3. W：自身血量 < 75%，或附近 260 码内我方防御塔正在受敌军威胁（攻塔/贴塔/蚀塔咏唱）时护盾分担
   if (getReadySkill(hero, 'W')) {
     let nearbyTowerNeedsShield = false;
     for (let i = 0; i < allyTowers.length; i += 1) {
-      const tower = allyTowers[i];
+      const tower = allyTowers[i]!;
       if (dist(hero.pos, tower.pos) > IRONWALL_W_TOWER_RADIUS) {
         continue;
       }
-      if (tower.hp < tower.maxHp) {
+      if (isTowerUnderThreat(tower, nearbyEnemies, activeChannelerZones)) {
         nearbyTowerNeedsShield = true;
-        break;
-      }
-      for (let j = 0; j < nearbyEnemies.length; j += 1) {
-        if (isThreateningStructure(nearbyEnemies[j], [tower])) {
-          nearbyTowerNeedsShield = true;
-          break;
-        }
-      }
-      if (nearbyTowerNeedsShield) {
         break;
       }
     }
@@ -625,6 +728,7 @@ function decideWindplumeSkill(
   nearestDist: number,
   nearbyEnemies: readonly UnitState[],
   beaconPos: Vec2,
+  activeChannelerIds: ReadonlySet<EntityId>,
 ): SimCommand | null {
   // 1. W：敌军贴脸 < 145 码时向安全反方向滑步拉开
   if (nearestDist < WINDPLUME_W_PEEL_DISTANCE && getReadySkill(hero, 'W')) {
@@ -640,12 +744,12 @@ function decideWindplumeSkill(
     };
   }
 
-  // 2. R：直线 650 码内有 >= 2 敌军或首领时释放穿透巨箭
+  // 2. R：直线 650 码内有 >= 2 敌军、首领或活跃读条敌人（蚀塔使/唤潮者）时释放穿透巨箭
   if (getReadySkill(hero, 'R')) {
     const rCandidates = getLivingHostilesInRadius(ctx, hero.pos, WINDPLUME_R_RANGE, hero.team);
     const rAnchors = selectClusterAnchors(hero.pos, rCandidates, MAX_CLUSTER_ANCHORS);
     let bestTarget: UnitState | null = null;
-    let bestHitsBoss = false;
+    let bestHitsPriority = false;
     let bestHits = 0;
     let bestDist = Infinity;
 
@@ -656,33 +760,33 @@ function decideWindplumeSkill(
         continue;
       }
       let hits = 0;
-      let hitsBoss = false;
+      let hitsPriority = false;
       for (let j = 0; j < rCandidates.length; j += 1) {
-        const other = rCandidates[j];
+        const other = rCandidates[j]!;
         const rx = other.pos.x - hero.pos.x;
         const ry = other.pos.y - hero.pos.y;
         const along = rx * aimDir.x + ry * aimDir.y;
         const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
         if (along >= 0 && along <= WINDPLUME_R_RANGE && perp <= WINDPLUME_R_HALF_WIDTH + other.radius) {
           hits += 1;
-          if (other.kind === 'boss' || other.kind === 'beast') {
-            hitsBoss = true;
+          if (other.kind === 'boss' || other.kind === 'beast' || activeChannelerIds.has(other.id)) {
+            hitsPriority = true;
           }
         }
       }
-      if (hits < 2 && !hitsBoss) {
+      if (hits < 2 && !hitsPriority) {
         continue;
       }
       const d = dist(hero.pos, candidate.pos);
       const better =
         bestTarget === null ||
-        (hitsBoss && !bestHitsBoss) ||
-        (hitsBoss === bestHitsBoss && hits > bestHits) ||
-        (hitsBoss === bestHitsBoss && hits === bestHits && d < bestDist) ||
-        (hitsBoss === bestHitsBoss && hits === bestHits && d === bestDist && candidate.id < bestTarget.id);
+        (hitsPriority && !bestHitsPriority) ||
+        (hitsPriority === bestHitsPriority && hits > bestHits) ||
+        (hitsPriority === bestHitsPriority && hits === bestHits && d < bestDist) ||
+        (hitsPriority === bestHitsPriority && hits === bestHits && d === bestDist && candidate.id < bestTarget.id);
       if (better) {
         bestTarget = candidate;
-        bestHitsBoss = hitsBoss;
+        bestHitsPriority = hitsPriority;
         bestHits = hits;
         bestDist = d;
       }
@@ -736,12 +840,13 @@ function findSupportAllyOrTowerTarget(
   hero: UnitState,
   world: SimWorldView,
   range: number,
+  filter?: (unit: UnitState) => boolean,
 ): UnitState | null {
   let best: UnitState | null = null;
   let bestRatio = Infinity;
 
   for (let i = 0; i < world.units.length; i += 1) {
-    const unit = world.units[i];
+    const unit = world.units[i]!;
     if (
       !unit.alive ||
       unit.hp <= 0 ||
@@ -751,6 +856,9 @@ function findSupportAllyOrTowerTarget(
       continue;
     }
     if (dist(hero.pos, unit.pos) > range) {
+      continue;
+    }
+    if (filter && !filter(unit)) {
       continue;
     }
     const ratio = unit.maxHp > 0 ? unit.hp / unit.maxHp : 1;
@@ -839,19 +947,31 @@ function decideStarsparkSkill(
   hero: UnitState,
   nearbyEnemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
 ): SimCommand | null {
   const towerThreat = nearbyEnemies.some(
     (e) => isThreateningStructure(e, allyStructures) || isEliteOrBoss(e),
+  );
+  const channelerTarget = nearbyEnemies.find(
+    (e) => activeChannelerIds.has(e.id) && dist(hero.pos, e.pos) <= 460,
   );
   const majorTarget = nearbyEnemies.find(
     (e) => (e.kind === 'boss' || e.kind === 'beast') && dist(hero.pos, e.pos) <= 460,
   );
 
-  // 1. R 陨星天坠：>= 4 敌聚集、精英/首领攻塔，或面对单体首领/已激怒巨兽时投放（保留 20% 法力底线）
+  // 1. R 陨星天坠：>= 4 敌聚集、精英/首领攻塔、打断活跃读条敌人，或面对单体首领/已激怒巨兽时投放（保留 20% 法力底线）
   if (getReadySkill(hero, 'R', GENERIC_MANA_RESERVE_RATIO)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
     if (cluster && (cluster.count >= 4 || (cluster.count >= 2 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+    }
+    if (channelerTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: channelerTarget.pos.x, y: channelerTarget.pos.y },
+      };
     }
     if (majorTarget) {
       return {
@@ -907,37 +1027,23 @@ function decideStarsparkSkill(
 }
 
 /**
- * 灯语者随从技能决策：优先护塔/救残血队友与低血小兵兵线，关键时刻开 R 不灭长明。
+ * 灯语者随从技能决策：优先护塔/救残血队友与低血小兵兵线（全局急救 R 已在入口阶段按波次与真实受险校验优先判定）。
  */
 function decideLanternkeeperSkill(
   hero: UnitState,
   world: SimWorldView,
   nearbyEnemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
+  activeChannelerZones: ReadonlyMap<EntityId, string>,
 ): SimCommand | null {
-  // 1. R 不灭长明：全图任意存活友方英雄血量 < 35% 时立即急救（不要求灯语者本路有近敌）
-  if (getReadySkill(hero, 'R')) {
-    const criticalAllyHero = world.units.some(
-      (u) =>
-        u.alive &&
-        u.team === hero.team &&
-        u.kind === 'hero' &&
-        u.hp / Math.max(1, u.maxHp) < 0.35,
-    );
-    if (criticalAllyHero) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'R' };
-    }
-  }
-
-  // 2. W 烽垣星盾：优先套给受威胁/掉血防御塔或 < 80% 血的友方英雄
+  // 1. W 烽垣星盾：仅筛选受威胁防御塔（攻塔/贴塔/蚀塔咏唱）或 <85% 血的友方英雄，避免无威胁残血塔遮蔽受伤队友
   if (getReadySkill(hero, 'W', 0.2)) {
-    const shieldTarget = findSupportAllyOrTowerTarget(hero, world, 400);
-    if (
-      shieldTarget &&
-      (shieldTarget.hp < shieldTarget.maxHp * 0.85 ||
-        (shieldTarget.kind === 'tower' &&
-          nearbyEnemies.some((e) => isThreateningStructure(e, [shieldTarget]))))
-    ) {
+    const shieldTarget = findSupportAllyOrTowerTarget(hero, world, 400, (unit) =>
+      unit.kind === 'tower'
+        ? isTowerUnderThreat(unit, nearbyEnemies, activeChannelerZones)
+        : unit.hp < unit.maxHp * 0.85,
+    );
+    if (shieldTarget) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
@@ -948,7 +1054,7 @@ function decideLanternkeeperSkill(
     }
   }
 
-  // 3. Q 明灯甘露：380 码内有 <70% 血友方英雄、或 >=2 只 <55% 血友军小兵交战、或 >=3 敌压塔时施放
+  // 2. Q 明灯甘露：380 码内有 <70% 血友方英雄、或 >=2 只 <55% 血友军小兵交战、或 >=3 敌压塔时施放
   if (getReadySkill(hero, 'Q', 0.25)) {
     let injuredAllyHero: UnitState | null = null;
     let lowMinionSumX = 0;
@@ -993,7 +1099,7 @@ function decideLanternkeeperSkill(
     }
   }
 
-  // 4. E 引路风灯：>= 3 敌推进或压塔时铺设减速打断通道
+  // 3. E 引路风灯：>= 3 敌推进或压塔时铺设减速打断通道
   if (getReadySkill(hero, 'E', 0.25)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 420, 140);
     const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
@@ -1013,6 +1119,7 @@ function decideTidebreakerSkill(
   hpRatio: number,
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
+  tidebreakerQ2Ready: boolean,
 ): SimCommand | null {
   // 1. R 沧海一断：半血左右（<=72%）面对盾兵/精英/首领或 >=3 敌纵列时施放，或直面举盾首领/巨兽时立即破盾（其余场景绝不满血空大）
   if (getReadySkill(hero, 'R', 0.15)) {
@@ -1065,12 +1172,12 @@ function decideTidebreakerSkill(
     }
   }
 
-  // 3. E 断流锁刃：优先拉精英/攻城车/首领/巨兽，或命中 >=2 敌减速
+  // 3. E 断流锁刃：优先拉精英/攻城车/首领/巨兽，其次直线命中 >=2 敌减速清线
   if (getReadySkill(hero, 'E', 0.2)) {
     const pullPriority = nearbyEnemies.find(
       (e) =>
         (isEliteOrBoss(e) || e.minionArchetype === 'siege') &&
-        dist(hero.pos, e.pos) <= 360,
+        dist(hero.pos, e.pos) <= TIDEBREAKER_E_LINE_RANGE,
     );
     if (pullPriority) {
       return {
@@ -1080,26 +1187,75 @@ function decideTidebreakerSkill(
         targetPos: { x: pullPriority.pos.x, y: pullPriority.pos.y },
       };
     }
+
+    const eAnchors = selectClusterAnchors(hero.pos, nearbyEnemies, MAX_CLUSTER_ANCHORS);
+    let bestLineTarget: UnitState | null = null;
+    let bestLineHits = 0;
+    let bestLineDist = Infinity;
+    for (let i = 0; i < eAnchors.length; i += 1) {
+      const candidate = eAnchors[i]!;
+      const d = dist(hero.pos, candidate.pos);
+      if (d > TIDEBREAKER_E_LINE_RANGE) continue;
+      const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
+      if (aimDir.x === 0 && aimDir.y === 0) continue;
+      let hits = 0;
+      for (let j = 0; j < nearbyEnemies.length; j += 1) {
+        const other = nearbyEnemies[j]!;
+        const rx = other.pos.x - hero.pos.x;
+        const ry = other.pos.y - hero.pos.y;
+        const along = rx * aimDir.x + ry * aimDir.y;
+        const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
+        if (
+          along >= 0 &&
+          along <= TIDEBREAKER_E_LINE_RANGE &&
+          perp <= TIDEBREAKER_E_LINE_HALF_WIDTH + other.radius
+        ) {
+          hits += 1;
+        }
+      }
+      if (
+        hits >= 2 &&
+        (hits > bestLineHits ||
+          (hits === bestLineHits &&
+            (d < bestLineDist ||
+              (d === bestLineDist && bestLineTarget !== null && candidate.id < bestLineTarget.id))))
+      ) {
+        bestLineTarget = candidate;
+        bestLineHits = hits;
+        bestLineDist = d;
+      }
+    }
+    if (bestLineTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'E',
+        targetPos: { x: bestLineTarget.pos.x, y: bestLineTarget.pos.y },
+      };
+    }
   }
 
-  // 4. Q 踏浪斩 / 二段回潮斩：定身时仅对 145 码内目标尝试挥出 Q2；非定身正常在 250 码内突进连斩
-  const rooted = hasActiveStatus(hero, 'root');
-  const qCd = hero.skillCooldownTicks?.Q ?? 0;
-  if (qCd <= 0 && !hasActiveStatus(hero, 'silence')) {
-    const nearExecute = nearbyEnemies.find(
-      (e) => dist(hero.pos, e.pos) <= 145 && e.hp / Math.max(1, e.maxHp) < 0.35,
-    );
-    if (rooted) {
-      if (nearExecute) {
-        return { type: 'cast_skill', heroId: hero.id, slot: 'Q' };
+  // 4. Q 踏浪斩 / 二段回潮斩：处于 Q2 免费窗口时 0 蓝且无视定身，145 码内有敌即挥出；非 Q2 严守留蓝与定身拦截
+  if (!hasActiveStatus(hero, 'silence')) {
+    if (tidebreakerQ2Ready) {
+      const q2Target =
+        nearbyEnemies.find(
+          (e) => dist(hero.pos, e.pos) <= 145 && e.hp / Math.max(1, e.maxHp) < 0.35,
+        ) ?? nearbyEnemies.find((e) => dist(hero.pos, e.pos) <= 145);
+      if (q2Target) {
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'Q',
+          targetPos: { x: q2Target.pos.x, y: q2Target.pos.y },
+        };
       }
-    } else if (nearExecute || (getReadySkill(hero, 'Q', 0.15) && dist(hero.pos, primaryTarget.pos) <= 250)) {
-      const aim = nearExecute ?? primaryTarget;
+    } else if (getReadySkill(hero, 'Q', 0.15) && dist(hero.pos, primaryTarget.pos) <= 250) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'Q',
-        targetPos: { x: aim.pos.x, y: aim.pos.y },
+        targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
       };
     }
   }
@@ -1138,6 +1294,7 @@ function decideNightswallowSkill(
   hpRatio: number,
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
 ): SimCommand | null {
   const silencedSplitters = nearbyEnemies.filter(
     (e) => e.eliteAffix === 'splitter' && hasActiveStatus(e, 'silence'),
@@ -1170,8 +1327,8 @@ function decideNightswallowSkill(
   // 本路或 650 码内是否存在任何未沉默分裂精英（不限血线，避免提前挥霍 E 导致斩杀窗冷却）
   const hasActiveUnsilencedSplitter = hasActiveUnsilencedSplitterForHero(hero, world, lane);
 
-  // 1. E 暗羽幕：180 码内存在 <=34% 血未沉默分裂精英（精准落入 1.6s/2.2s 沉默斩杀窗）或自爆兵立刻沉默打断（不留法力底线）；
-  // 场上有未沉默分裂精英时严格留手，仅 <18% 濒死交 E 保命
+  // 1. E 暗羽幕：180 码内存在 <=34% 血未沉默分裂精英、自爆兵或正在读条的蚀塔使/唤潮者时立刻沉默打断（不留法力底线）；
+  // 场上有未沉默分裂精英时常规保命仍严格留手，仅 <18% 濒死交 E 保命
   if (eInterruptReady) {
     const hasLowHpSplitter = nearbyEnemies.some(
       (e) =>
@@ -1183,7 +1340,13 @@ function decideNightswallowSkill(
     const hasBomberInE = nearbyEnemies.some(
       (e) => e.minionArchetype === 'bomber' && dist(hero.pos, e.pos) <= 180 + e.radius,
     );
-    if (hasLowHpSplitter || hasBomberInE) {
+    const hasChannelerInE = nearbyEnemies.some(
+      (e) =>
+        activeChannelerIds.has(e.id) &&
+        !hasActiveStatus(e, 'silence') &&
+        dist(hero.pos, e.pos) <= 180 + e.radius,
+    );
+    if (hasLowHpSplitter || hasBomberInE || hasChannelerInE) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
     }
   }
@@ -1222,13 +1385,16 @@ function decideNightswallowSkill(
         isEliteOrBoss(e) ||
         e.minionArchetype === 'healer' ||
         e.minionArchetype === 'bomber';
-      return (isPriority && ratio <= 0.72) || ratio <= 0.5;
+      return activeChannelerIds.has(e.id) || (isPriority && ratio <= 0.72) || ratio <= 0.5;
     });
     if (rCandidates.length > 0) {
       rCandidates.sort((a, b) => {
         const aSilSplit = a.eliteAffix === 'splitter' && hasActiveStatus(a, 'silence') ? 0 : 1;
         const bSilSplit = b.eliteAffix === 'splitter' && hasActiveStatus(b, 'silence') ? 0 : 1;
         if (aSilSplit !== bSilSplit) return aSilSplit - bSilSplit;
+        const aChanneler = activeChannelerIds.has(a.id) ? 0 : 1;
+        const bChanneler = activeChannelerIds.has(b.id) ? 0 : 1;
+        if (aChanneler !== bChanneler) return aChanneler - bChanneler;
         return a.hp / Math.max(1, a.maxHp) - b.hp / Math.max(1, b.maxHp) || a.id - b.id;
       });
       const target = rCandidates[0]!;
@@ -1242,8 +1408,11 @@ function decideNightswallowSkill(
     }
   }
 
-  // 3. W 掠影步：优先收割已沉默分裂精英或 <55% 血目标刷重置，或健康血量切后排祭司/弓手
+  // 3. W 掠影步：优先切入打断读条敌人/收割已沉默分裂精英或 <55% 血目标刷重置，或健康血量切后排祭司/弓手
   if (getReadySkill(hero, 'W', 0.2)) {
+    const channelerInW = nearbyEnemies.find(
+      (e) => activeChannelerIds.has(e.id) && dist(hero.pos, e.pos) <= 320,
+    );
     const silencedSplitterInW = pickSilencedSplitterInRange(320);
     const resetTarget = nearbyEnemies.find(
       (e) =>
@@ -1261,7 +1430,7 @@ function decideNightswallowSkill(
                 e.minionArchetype === 'ranged'),
           )
         : undefined;
-    const wTarget = silencedSplitterInW ?? resetTarget ?? backlineTarget;
+    const wTarget = channelerInW ?? silencedSplitterInW ?? resetTarget ?? backlineTarget;
     if (wTarget) {
       return {
         type: 'cast_skill',
@@ -1375,7 +1544,11 @@ function decideGenericSkill(
  * 第一版确定性随从英雄 AI 决策入口。
  * 仅处理存活非玩家英雄；完全无随机与无可变外部状态，保证同种子回放 100% 一致。
  */
-export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCommand[] {
+export function decideCompanionCommands(
+  ctx: SimContext,
+  hero: UnitState,
+  options?: CompanionAiOptions,
+): SimCommand[] {
   // 1. 早退条件：仅处理存活随从；眩晕或被有效嘲讽时返回空数组，不与 SimWorld 嘲讽位移冲突
   if (hero.kind !== 'hero' || hero.isPlayer || !hero.alive || hero.hp <= 0) {
     return [];
@@ -1406,24 +1579,29 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
     }
   }
 
-  // 2.5 灯语者全局救急 R：不受本路无近敌或自身残血早退限制，只要全图任一存活友方英雄 <35% 血立即开 R
+  // 2.5 灯语者全局救急 R：仅在战斗波次（phase === 'wave'）且全图任一存活友方英雄 <35% 血并正处于真实交战/灼烧/危险区威胁时立即开 R
   if (hero.heroId === 'lanternkeeper' && getReadySkill(hero, 'R')) {
     const criticalAllyHero = world.units.some(
       (u) =>
         u.alive &&
         u.team === hero.team &&
         u.kind === 'hero' &&
-        u.hp / Math.max(1, u.maxHp) < 0.35,
+        u.hp / Math.max(1, u.maxHp) < 0.35 &&
+        isAllyHeroInActiveDanger(u, world),
     );
     if (criticalAllyHero) {
       return [{ type: 'cast_skill', heroId: hero.id, slot: 'R' }];
     }
   }
 
+  const activeChannelerZones = getActiveChannelerZones(world, hero.team);
+  const activeChannelerIds: ReadonlySet<EntityId> = new Set(activeChannelerZones.keys());
   const anchorPos = computeDefenseAnchor(world, lane, allyTowers, beacon);
   const rawNearbyEnemies = getLivingHostilesInRadius(ctx, hero.pos, VISION_RADIUS, hero.team);
   // 仅当三路模式且本路尚有存活防御塔时启用守塔栓绳：
   // 正常迎击外塔前方 THREE_LANE_TOWER_ENGAGE_AHEAD 内的推进敌军；
+  // 对正在咏唱「蚀塔咏唱」直袭本路外塔的夜潮蚀塔使立即放行打断（y >= 260），
+  // 对正在咏唱「唤潮裂隙」的夜隙唤潮者在踏入 260px 交战区后立即放行打断；
   // 若塔前无推进敌军、但有敌军在友军前哨带 (y >= 260) 滞留拉锯（|vel.y| < 35，如波尾残余攻城车/远程兵），主动前压清剿绝不发呆！
   const hasLivingLaneTower = allyTowers.some((t) => t.lane === lane);
   let frontLaneTowerY = Infinity;
@@ -1439,12 +1617,32 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
     : -Infinity;
 
   let nearbyEnemies = applyThreeLaneLeash
-    ? rawNearbyEnemies.filter(
-        (enemy) =>
+    ? rawNearbyEnemies.filter((enemy) => {
+        if (
           enemy.pos.y >= minDefendY ||
           dist(hero.pos, enemy.pos) <= THREE_LANE_SELF_DEFENSE_RADIUS ||
-          isThreateningStructure(enemy, allyStructures),
-      )
+          isThreateningStructure(enemy, allyStructures)
+        ) {
+          return true;
+        }
+        const channelLabel = activeChannelerZones.get(enemy.id);
+        if (!channelLabel || enemy.pos.y < THREE_LANE_STALLED_MIN_Y) {
+          return false;
+        }
+        // 严守本路职责：仅放行本路读条怪或已贴近 260px 内（如内城合流区）的活跃读条怪，防止边路随从跨林区抛塔追邻路
+        const inOwnLaneOrClose =
+          enemy.lane === lane || dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST;
+        if (!inOwnLaneOrClose) {
+          return false;
+        }
+        if (channelLabel === SPIRE_HEX_CHANNEL_LABEL) {
+          return true;
+        }
+        return (
+          dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST ||
+          enemy.pos.y >= frontLaneTowerY - RIFT_CALLER_LEASH_ENGAGE_DIST
+        );
+      })
     : rawNearbyEnemies;
 
   // 波尾滞留残敌兜底：塔前无敌军且本路全图仅余 <= 2 名滞留残兵（y >= 260 且 |vel.y| < 35）时，主动前压清剿绝不发呆拖波次
@@ -1675,8 +1873,9 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
     ];
   }
 
-  // 4b. 视野内有敌军：优先攻击威胁我方防御塔/烽火台的敌兵，其次最近敌军
-  const primaryTarget = selectPrimaryTarget(hero, nearbyEnemies, allyStructures) ?? nearestEnemy;
+  // 4b. 视野内有敌军：优先攻击活跃读条敌人与威胁我方防御塔/烽火台的敌兵，其次最近敌军
+  const primaryTarget =
+    selectPrimaryTarget(hero, nearbyEnemies, allyStructures, activeChannelerIds) ?? nearestEnemy;
   const nearestDist = dist(hero.pos, nearestEnemy.pos);
   const targetDist = dist(hero.pos, primaryTarget.pos);
   const attackReach = effectiveAttackReach(hero, primaryTarget);
@@ -1743,7 +1942,15 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
   // 5. 清晰克制的技能决策（单帧最多释放 1 个最高优先级技能）
   let skillCmd: SimCommand | null = null;
   if (hero.heroId === 'ironwall') {
-    skillCmd = decideIronwallSkill(hero, hpRatio, nearbyEnemies, allyTowers, allyStructures);
+    skillCmd = decideIronwallSkill(
+      hero,
+      hpRatio,
+      nearbyEnemies,
+      allyTowers,
+      allyStructures,
+      activeChannelerIds,
+      activeChannelerZones,
+    );
   } else if (hero.heroId === 'windplume') {
     skillCmd = decideWindplumeSkill(
       ctx,
@@ -1753,15 +1960,36 @@ export function decideCompanionCommands(ctx: SimContext, hero: UnitState): SimCo
       nearestDist,
       nearbyEnemies,
       beaconPos,
+      activeChannelerIds,
     );
   } else if (hero.heroId === 'starspark') {
-    skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures);
+    skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures, activeChannelerIds);
   } else if (hero.heroId === 'lanternkeeper') {
-    skillCmd = decideLanternkeeperSkill(hero, world, nearbyEnemies, allyStructures);
+    skillCmd = decideLanternkeeperSkill(
+      hero,
+      world,
+      nearbyEnemies,
+      allyStructures,
+      activeChannelerZones,
+    );
   } else if (hero.heroId === 'tidebreaker') {
-    skillCmd = decideTidebreakerSkill(hero, hpRatio, primaryTarget, nearbyEnemies);
+    skillCmd = decideTidebreakerSkill(
+      hero,
+      hpRatio,
+      primaryTarget,
+      nearbyEnemies,
+      options?.tidebreakerQ2Ready ?? false,
+    );
   } else if (hero.heroId === 'nightswallow') {
-    skillCmd = decideNightswallowSkill(hero, world, lane, hpRatio, primaryTarget, nearbyEnemies);
+    skillCmd = decideNightswallowSkill(
+      hero,
+      world,
+      lane,
+      hpRatio,
+      primaryTarget,
+      nearbyEnemies,
+      activeChannelerIds,
+    );
   } else {
     skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);
   }

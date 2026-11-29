@@ -528,8 +528,10 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(verifiedGenericHero).toBe(true);
   });
 
-  it('triggers Lanternkeeper global <35% R without nearby enemies, Tidebreaker no-full-HP R, and Nightswallow E bomber silence & R execute', () => {
+  it('triggers Lanternkeeper global <35% R only in active wave danger (not in prep or safe OOC), Tidebreaker no-full-HP R, and Nightswallow E bomber silence & R execute', () => {
     const heroSystem = createHeroSystem();
+    let checkedPrepNoWaste = false;
+    let checkedWaveSafeNoWaste = false;
     let checkedLanternGlobalR = false;
     let checkedTidebreakerRules = false;
     let checkedNightswallowRules = false;
@@ -541,14 +543,35 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
       hooks: createCompanionHooks(heroSystem, {
         companionStartLevel: 6,
         onCompanionTickBeforeAi(ctx, hero) {
-          if (checkedLanternGlobalR) return;
-          // Player Windplume is far across the map at <30% HP, and there are ZERO enemies near Lanternkeeper
           const player = ctx.getUnit(ctx.world.playerHeroId);
-          if (player) {
+          if (!player) return;
+          if (ctx.world.phase === 'prep' && !checkedPrepNoWaste) {
+            // Prep phase (0 enemies on map): MUST NOT waste 56s-CD global R!
             player.hp = Math.round(player.maxHp * 0.25);
             player.pos = { x: 200, y: 300 };
+            hero.pos = { x: 600, y: 1500 };
+            expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(false);
+            checkedPrepNoWaste = true;
+            return;
           }
-          hero.pos = { x: 600, y: 1500 };
+          if (ctx.world.phase !== 'wave' || checkedLanternGlobalR) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          if (!enemy) return;
+          const liveEnemy = ctx.getUnit(enemy.id)!;
+
+          // Wave phase, low-HP player safely far from all enemies -> still hold R
+          if (!checkedWaveSafeNoWaste) {
+            player.hp = Math.round(player.maxHp * 0.25);
+            player.pos = { x: 100, y: 1650 };
+            hero.pos = { x: 600, y: 1650 };
+            expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(false);
+            checkedWaveSafeNoWaste = true;
+          }
+
+          // Wave phase, low-HP player actively in danger near an enemy while Lanternkeeper is 1200px away with 0 nearby enemies -> cast R!
+          player.hp = Math.round(player.maxHp * 0.25);
+          player.pos = { x: liveEnemy.pos.x, y: liveEnemy.pos.y + 120 };
+          hero.pos = { x: 600, y: 1650 };
           const cmds = decideCompanionCommands(ctx, hero);
           expect(cmds.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
           checkedLanternGlobalR = true;
@@ -556,6 +579,12 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
       }),
     });
     world.step();
+    expect(checkedPrepNoWaste).toBe(true);
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedLanternGlobalR; i += 1) {
+      world.step();
+    }
+    expect(checkedWaveSafeNoWaste).toBe(true);
     expect(checkedLanternGlobalR).toBe(true);
 
     // Tidebreaker companion: holds R at full HP, casts R when <=72% HP facing shield enemy
@@ -912,5 +941,341 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     multiWorld.enqueueCommand({ type: 'start_wave_early' });
     for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedMultiSplitter; i += 1) multiWorld.step();
     expect(checkedMultiSplitter).toBe(true);
+  });
+
+  it('[Audit P0-1 & P1-3] engages & interrupts channeling Spire-Hexer/Rift Caller past three-lane leash, fixes Tidebreaker Q2/E, and stops Ironwall W waste on unthreatened scratched towers', () => {
+    // 1) P0-1: Three-lane leash MUST admit channeling Spire-Hexer (y=300 < minDefendY=590) and interrupt via Starspark R / Ironwall E / Nightswallow E / Windplume R
+    let checkedThreeLaneChannelers = false;
+    const chSys = createHeroSystem();
+    const chWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: createCompanionHooks(chSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedThreeLaneChannelers || hero.heroId !== 'starspark') return;
+          const lane = hero.assignedLane ?? 'right';
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.lane === lane);
+          if (enemies.length < 3) return;
+          const outerTower = ctx.world.units.find(
+            (u) => u.alive && u.team === hero.team && u.kind === 'tower' && u.lane === lane,
+          );
+          if (!outerTower) return;
+
+          // Keep >=3 enemies in lane so stalled-wave fallback (totalLaneEnemies <= 2) cannot mask the leash bug
+          const channeler = ctx.getUnit(enemies[0]!.id)!;
+          channeler.name = '夜潮蚀塔使';
+          channeler.minionArchetype = 'healer';
+          channeler.attackRange = 230;
+          channeler.pos = { x: outerTower.pos.x, y: 300 }; // 320px north of outer tower (y=620)
+          channeler.hp = channeler.maxHp;
+
+          const filler1 = ctx.getUnit(enemies[1]!.id)!;
+          const filler2 = ctx.getUnit(enemies[2]!.id)!;
+          filler1.pos = { x: outerTower.pos.x - 40, y: 200 };
+          filler2.pos = { x: outerTower.pos.x + 40, y: 200 };
+
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: channeler.id,
+            pos: { x: channeler.pos.x, y: channeler.pos.y },
+            radius: 75,
+            remainingTicks: 90,
+            totalTicks: 90,
+            color: 0xff3b30,
+            label: '蚀塔咏唱',
+            isDangerToPlayer: true,
+          });
+
+          // Starspark stands at 3-lane defense anchor (y=585, 285px south of channeler): MUST engage & cast R at channeler!
+          hero.pos = { x: outerTower.pos.x, y: outerTower.pos.y - 35 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+          const spCmds = decideCompanionCommands(ctx, hero);
+          const spR = spCmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          expect(spR).toBeDefined();
+          if (spR && spR.type === 'cast_skill') {
+            expect(spR.targetPos).toEqual({ x: channeler.pos.x, y: channeler.pos.y });
+          }
+
+          // Ironwall within 220px of solo channeling Spire-Hexer -> MUST cast E taunt to interrupt!
+          const iwHero: UnitState = {
+            ...hero,
+            id: hero.id + 1000,
+            heroId: 'ironwall',
+            attackRange: 82,
+            pos: { x: channeler.pos.x, y: channeler.pos.y + 180 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 300 },
+          };
+          expect(decideCompanionCommands(ctx, iwHero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+
+          // Nightswallow within 180px of channeling enemy even while an unsilenced splitter exists -> MUST cast E silence!
+          filler1.minionArchetype = 'elite';
+          filler1.eliteAffix = 'splitter';
+          filler1.pos = { x: outerTower.pos.x - 40, y: 500 };
+          const nsHero: UnitState = {
+            ...hero,
+            id: hero.id + 2000,
+            heroId: 'nightswallow',
+            attackRange: 78,
+            pos: { x: channeler.pos.x, y: channeler.pos.y + 140 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 300 },
+          };
+          expect(decideCompanionCommands(ctx, nsHero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+
+          // Windplume at 3-lane anchor (285px south) with filler1 moved out of beam width -> purely tests solo hitsPriority R!
+          filler1.pos = { x: outerTower.pos.x - 140, y: 200 };
+          const wpHero: UnitState = {
+            ...hero,
+            id: hero.id + 3000,
+            heroId: 'windplume',
+            attackRange: 315,
+            pos: { x: outerTower.pos.x, y: outerTower.pos.y - 35 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+          };
+          expect(decideCompanionCommands(ctx, wpHero).some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
+
+          // Phase 3b Rift Caller (`唤潮裂隙`) at y=340: 280px north of outer tower (> 260 isThreateningStructure),
+          // 245px north of hero at y=585 (<= 260 RIFT_CALLER_LEASH_ENGAGE_DIST) -> purely exercises Rift Caller leash branch!
+          const caller = ctx.getUnit(enemies[2]!.id)!;
+          caller.name = '夜隙唤潮者';
+          caller.minionArchetype = 'healer';
+          caller.attackRange = 235;
+          caller.pos = { x: outerTower.pos.x, y: 340 };
+          channeler.alive = false;
+          channeler.hp = 0;
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: caller.id,
+            pos: { x: caller.pos.x, y: caller.pos.y },
+            radius: 64,
+            remainingTicks: 72,
+            totalTicks: 72,
+            color: 0xff3b30,
+            label: '唤潮裂隙',
+            isDangerToPlayer: true,
+          });
+          const callerSpCmds = decideCompanionCommands(ctx, hero);
+          const callerR = callerSpCmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          expect(callerR).toBeDefined();
+          if (callerR && callerR.type === 'cast_skill') {
+            expect(callerR.targetPos).toEqual({ x: caller.pos.x, y: caller.pos.y });
+          }
+
+          // Cross-lane guard: revive Spire-Hexer (`蚀塔咏唱`) in adjacent `mid` lane at (600, 305) — 315px north of mid tower (> 255 threat reach)
+          // and 444px from right-lane hero at (1008, 480) (<= 460 vision, > 260 close radius) -> strictly exercises inOwnLaneOrClose!
+          caller.alive = false;
+          caller.hp = 0;
+          channeler.alive = true;
+          channeler.hp = channeler.maxHp;
+          channeler.lane = 'mid';
+          channeler.attackRange = 230;
+          channeler.pos = { x: 600, y: 305 };
+          hero.pos = { x: outerTower.pos.x, y: 480 };
+          const crossLaneCmds = decideCompanionCommands(ctx, hero);
+          expect(crossLaneCmds.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(false);
+
+          checkedThreeLaneChannelers = true;
+        },
+      }),
+    });
+    chWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checkedThreeLaneChannelers; i += 1) chWorld.step();
+    expect(checkedThreeLaneChannelers).toBe(true);
+
+    // 2) P1-3b: Tidebreaker Q2 free cast at 0 mana & while rooted, no OOM/rooted Q1 spam, and E >=2 regular-minion line slow
+    let checkedTidebreakerAudit = false;
+    const tbSys = createHeroSystem();
+    const tbWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'tidebreaker'],
+      hooks: createCompanionHooks(tbSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedTidebreakerAudit) return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          if (enemies.length < 2) return;
+          for (const u of enemies.slice(2)) {
+            const live = ctx.getUnit(u.id);
+            if (live) { live.alive = false; live.hp = 0; }
+          }
+          const e1 = ctx.getUnit(enemies[0]!.id)!;
+          const e2 = ctx.getUnit(enemies[1]!.id)!;
+          e1.minionArchetype = 'melee';
+          e2.minionArchetype = 'melee';
+          e1.pos = { x: 600, y: 1000 };
+          e2.pos = { x: 600, y: 920 };
+          hero.pos = { x: 600, y: 1110 };
+          hero.hp = hero.maxHp;
+
+          // Regular minions lined up (no elite/siege): E casts line slow!
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 60, W: 60, E: 0, R: 300 };
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
+
+          // 2a) OOM + unrooted with tidebreakerQ2Ready = false (even with <35% HP target nearby) -> MUST NOT spam impossible Q1!
+          e1.hp = Math.round(e1.maxHp * 0.25);
+          hero.mana = 0;
+          hero.skillCooldownTicks = { Q: 0, W: 60, E: 60, R: 300 };
+          expect(
+            decideCompanionCommands(ctx, hero, { tidebreakerQ2Ready: false }).some(
+              (c) => c.type === 'cast_skill' && c.slot === 'Q',
+            ),
+          ).toBe(false);
+
+          // 2b) Full mana + rooted with tidebreakerQ2Ready = false -> MUST NOT spam impossible dash Q1 while rooted!
+          const fullManaRootedHero: UnitState = {
+            ...hero,
+            mana: hero.maxMana,
+            statuses: [{ id: 'st_root', kind: 'root', sourceId: e1.id, remainingTicks: 60, magnitude: 1 }],
+          };
+          expect(
+            decideCompanionCommands(ctx, fullManaRootedHero, { tidebreakerQ2Ready: false }).some(
+              (c) => c.type === 'cast_skill' && c.slot === 'Q',
+            ),
+          ).toBe(false);
+
+          // 2c) OOM + rooted with tidebreakerQ2Ready = true -> MUST fire free zero-mana Q2 even on full-HP target in 145px!
+          e1.hp = e1.maxHp;
+          const oomRootedHero: UnitState = {
+            ...fullManaRootedHero,
+            mana: 0,
+          };
+          expect(
+            decideCompanionCommands(ctx, oomRootedHero, { tidebreakerQ2Ready: true }).some(
+              (c) => c.type === 'cast_skill' && c.slot === 'Q',
+            ),
+          ).toBe(true);
+
+          checkedTidebreakerAudit = true;
+        },
+      }),
+    });
+    tbWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedTidebreakerAudit; i += 1) tbWorld.step();
+    expect(checkedTidebreakerAudit).toBe(true);
+
+    // 3) P1-3c: Ironwall MUST NOT waste W on a 1-HP-scratched tower with zero threat, and MUST cast W once tower is threatened
+    let checkedIronwallW = false;
+    const iwSys = createHeroSystem();
+    const iwWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: createCompanionHooks(iwSys, {
+        companionStartLevel: 2,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedIronwallW) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          const tower = ctx.world.units.find((u) => u.alive && u.team === hero.team && u.kind === 'tower');
+          if (!enemy || !tower) return;
+          const liveEnemy = ctx.getUnit(enemy.id)!;
+          const liveTower = ctx.getUnit(tower.id)!;
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team !== hero.team && u.id !== liveEnemy.id) {
+              const other = ctx.getUnit(u.id);
+              if (other) { other.alive = false; other.hp = 0; }
+            }
+          }
+          // Scratch tower by 1 HP, place lone melee enemy 340px away (not threatening tower), Ironwall full HP near tower
+          liveTower.hp = liveTower.maxHp - 1;
+          liveEnemy.minionArchetype = 'melee';
+          liveEnemy.attackRange = 45;
+          liveEnemy.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 340 };
+          hero.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 60 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 60, W: 0, E: 60, R: 300 };
+
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(false);
+
+          // Move enemy to threaten tower -> Ironwall immediately casts W to share 50% tower shield!
+          liveEnemy.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 90 };
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+          checkedIronwallW = true;
+        },
+      }),
+    });
+    iwWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedIronwallW; i += 1) iwWorld.step();
+    expect(checkedIronwallW).toBe(true);
+
+    // 4) P1-3a: Lanternkeeper W guard — unthreatened low-HP tower MUST NOT trigger W or shadow an injured ally hero, while a hexed tower DOES receive W!
+    let checkedLanternW = false;
+    const lkSys = createHeroSystem();
+    const lkWorld = new SimWorld({
+      seed: 20261128,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'lanternkeeper'],
+      hooks: createCompanionHooks(lkSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedLanternW) return;
+          const enemy = ctx.world.units.find((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          const tower = ctx.world.units.find((u) => u.alive && u.team === hero.team && u.kind === 'tower');
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (!enemy || !tower || !player) return;
+          const liveEnemy = ctx.getUnit(enemy.id)!;
+          const liveTower = ctx.getUnit(tower.id)!;
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team !== hero.team && u.id !== liveEnemy.id) {
+              const other = ctx.getUnit(u.id);
+              if (other) { other.alive = false; other.hp = 0; }
+            }
+          }
+
+          // Unthreatened 50%-HP tower + full-HP allies, enemy 340px away not channeling -> NO W!
+          liveTower.hp = Math.round(liveTower.maxHp * 0.5);
+          liveEnemy.minionArchetype = 'melee';
+          liveEnemy.attackRange = 45;
+          liveEnemy.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 340 };
+          hero.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 60 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          player.pos = { x: liveTower.pos.x + 80, y: liveTower.pos.y - 60 };
+          player.hp = player.maxHp;
+          hero.skillCooldownTicks = { Q: 60, W: 0, E: 60, R: 300 };
+          expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(false);
+
+          // Unthreatened 50%-HP tower + 65%-HP ally hero -> MUST NOT be shadowed by tower; MUST shield injured hero!
+          player.hp = Math.round(player.maxHp * 0.65);
+          const heroShieldCmds = decideCompanionCommands(ctx, hero);
+          const heroW = heroShieldCmds.find((c) => c.type === 'cast_skill' && c.slot === 'W');
+          expect(heroW).toBeDefined();
+          if (heroW && heroW.type === 'cast_skill') {
+            expect(heroW.targetId).toBe(player.id);
+          }
+
+          // Full-HP allies + Spire-Hexer channeling `蚀塔咏唱` 300px north of tower -> MUST shield the hexed tower!
+          player.hp = player.maxHp;
+          liveEnemy.name = '夜潮蚀塔使';
+          liveEnemy.pos = { x: liveTower.pos.x, y: liveTower.pos.y - 300 };
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: liveEnemy.id,
+            pos: { x: liveEnemy.pos.x, y: liveEnemy.pos.y },
+            radius: 75,
+            remainingTicks: 90,
+            totalTicks: 90,
+            color: 0xff3b30,
+            label: '蚀塔咏唱',
+            isDangerToPlayer: true,
+          });
+          const towerShieldCmds = decideCompanionCommands(ctx, hero);
+          const towerW = towerShieldCmds.find((c) => c.type === 'cast_skill' && c.slot === 'W');
+          expect(towerW).toBeDefined();
+          if (towerW && towerW.type === 'cast_skill') {
+            expect(towerW.targetId).toBe(liveTower.id);
+          }
+          checkedLanternW = true;
+        },
+      }),
+    });
+    lkWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedLanternW; i += 1) lkWorld.step();
+    expect(checkedLanternW).toBe(true);
   });
 });
