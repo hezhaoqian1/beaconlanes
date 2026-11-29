@@ -1,6 +1,7 @@
 import { parseHexColor } from '../../data/contractsAdapter.ts';
 import { getEliteAffixDefinition, getMinionDefinition } from '../../data/enemies.ts';
 import type { BossDefinition } from '../../data/types.ts';
+import type { BeastDefinition } from '../core/beasts.ts';
 import {
   CANONICAL_HERO_XP_TO_NEXT,
   type EliteAffix,
@@ -478,6 +479,44 @@ export function createBoss(
     waypointIndex,
     bountyGold: def.goldReward,
     bountyXp: def.xpReward,
+  };
+}
+
+export function createBeast(
+  id: EntityId,
+  def: BeastDefinition,
+  pos: Vec2,
+): UnitState {
+  return {
+    id,
+    kind: 'beast',
+    team: 'neutral',
+    lane: null,
+    pos: { x: pos.x, y: pos.y },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: def.radius,
+    hp: def.maxHp,
+    maxHp: def.maxHp,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: def.attackDamage,
+    abilityPower: 0,
+    armor: def.armor,
+    magicResist: def.magicResist,
+    attackSpeed: def.attackSpeed,
+    attackRange: def.attackRange,
+    moveSpeed: def.moveSpeed * DATA_ENEMY_SPEED_SCALE,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: def.accentColor,
+    name: def.name,
+    bossId: def.id,
+    bountyGold: def.bountyGold,
+    bountyXp: def.bountyXp,
   };
 }
 

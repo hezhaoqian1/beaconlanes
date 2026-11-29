@@ -46,6 +46,7 @@ import {
 import { getBossForWave } from '../../data/enemies.ts';
 import {
   createBeacon,
+  createBeast,
   createBoss,
   createHeroFromDefinition,
   createMinion,
@@ -54,6 +55,19 @@ import {
   createTower,
 } from '../lanes/units.ts';
 import { createStandardWavePlan, type WavePlan } from '../lanes/waves.ts';
+import {
+  BEAST_BUFF_DAMAGE_MULT,
+  BEAST_BUFF_DURATION_TICKS,
+  BEAST_BUFF_HP_REGEN_PER_SEC,
+  BEAST_BUFF_MAGNITUDE,
+  BEAST_BUFF_MANA_REGEN_PER_SEC,
+  createBeastRuntimeState,
+  getBeastForWave,
+  pickBeastLair,
+  tickSingleBeast,
+  type BeastHostContext,
+  type BeastRuntimeState,
+} from './beasts.ts';
 import {
   createBossRuntimeState,
   tickSingleBoss,
@@ -190,7 +204,14 @@ function rayCircleEntryT(
 }
 
 function isHostile(a: Team, b: Team): boolean {
-  return a !== b;
+  if (a === b) {
+    return false;
+  }
+  // Neutral woodland beasts are contested solely by ally heroes; Night-Tide enemies ignore them.
+  if ((a === 'enemy' && b === 'neutral') || (a === 'neutral' && b === 'enemy')) {
+    return false;
+  }
+  return true;
 }
 
 function effectiveAttackReach(attacker: UnitState, target: UnitState): number {
@@ -313,6 +334,10 @@ export class SimWorld {
   private readonly companionHookControlledTick = new Map<EntityId, Tick>();
   private readonly bossStates = new Map<EntityId, BossRuntimeState>();
   private readonly bossHost: BossHostContext;
+  private readonly beastStates = new Map<EntityId, BeastRuntimeState>();
+  private readonly beastHost: BeastHostContext;
+  private teamBeastBuffUntilTick: Tick = 0;
+  private activeCompanionTickHeroId: EntityId | null = null;
 
   private readonly economy: EconomyState = {
     gold: STARTING_GOLD,
@@ -489,6 +514,64 @@ export class SimWorld {
       clampPos: (pos, radius) => clampToPlayableBounds(pos, radius, this.mode),
     };
 
+    this.beastHost = {
+      get tick(): Tick {
+        return self.tick;
+      },
+      get units(): readonly UnitState[] {
+        return self.units;
+      },
+      getUnit: (id) => this.unitById.get(id),
+      getAllyHeroesInRadius: (pos, radius) => {
+        const res: UnitState[] = [];
+        const rSq = radius * radius;
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i];
+          if (!u.alive || u.team !== 'ally' || u.kind !== 'hero') {
+            continue;
+          }
+          const dx = u.pos.x - pos.x;
+          const dy = u.pos.y - pos.y;
+          if (dx * dx + dy * dy <= rSq) {
+            res.push(u);
+          }
+        }
+        return res;
+      },
+      hasRecentHeroDamageCredit: (beastId, heroId, windowTicks) => {
+        const hitTick = this.heroDamageCredit.get(beastId)?.get(heroId);
+        return hitTick !== undefined && this.tick - hitTick <= windowTicks;
+      },
+      applyDamage: (req) => this.applyDamage(req),
+      applyStatus: (targetId, effect) => this.applyStatus(targetId, effect),
+      displaceUnit: (unitId, delta) => this.displaceUnit(unitId, delta),
+      spawnZone: (spec) => this.spawnZone(spec),
+      cancelWindupZones: (sourceId) => this.cancelUnitWindupZones(sourceId),
+      spawnBeastProjectile: (beast, target, speed, color) => {
+        const dx = target.pos.x - beast.pos.x;
+        const dy = target.pos.y - beast.pos.y;
+        const d = Math.hypot(dx, dy);
+        this.spawnProjectile({
+          team: 'neutral',
+          sourceId: beast.id,
+          targetId: target.id,
+          pos: cloneVec2(beast.pos),
+          vel: {
+            x: d > 1e-6 ? (dx / d) * speed : 0,
+            y: d > 1e-6 ? (dy / d) * speed : speed,
+          },
+          speed,
+          radius: 7,
+          damage: beast.attackDamage,
+          damageType: 'magic',
+          ttlTicks: 90,
+          color,
+          sourceKind: 'basic_attack',
+        });
+      },
+      clampPos: (pos, radius) => clampToPlayableBounds(pos, radius, this.mode),
+    };
+
     // 1. Spawn Beacon
     const beacon = createBeacon(this.allocateId());
     this.beaconId = beacon.id;
@@ -610,7 +693,14 @@ export class SimWorld {
         }
       }
       for (let i = 0; i < heroes.length; i++) {
-        const returned = this.hooks.onHeroTick(this.ctx, heroes[i]);
+        const hero = heroes[i];
+        this.activeCompanionTickHeroId = hero.isPlayer ? null : hero.id;
+        let returned: SimCommand[] | void;
+        try {
+          returned = this.hooks.onHeroTick(this.ctx, hero);
+        } finally {
+          this.activeCompanionTickHeroId = null;
+        }
         if (returned && returned.length > 0) {
           for (let j = 0; j < returned.length; j++) {
             const cmd = returned[j];
@@ -638,6 +728,7 @@ export class SimWorld {
     this.updateHeroes();
     this.updateMinions();
     this.updateBosses();
+    this.updateBeasts();
     this.applyGroundUnitSeparation();
     this.updateTowers();
 
@@ -762,6 +853,14 @@ export class SimWorld {
         continue;
       }
       if (team !== undefined && unit.team !== team) {
+        continue;
+      }
+      // Keep lane companions from spontaneously wandering into unprovoked woodland beast camps.
+      if (
+        this.activeCompanionTickHeroId !== null &&
+        unit.kind === 'beast' &&
+        !this.beastStates.get(unit.id)?.engaged
+      ) {
         continue;
       }
       const dx = unit.pos.x - ox;
@@ -1005,11 +1104,24 @@ export class SimWorld {
       return 0;
     }
 
+    // Teamwide Woodland Night Beast blessing (+18% outgoing damage for 60s)
+    if (source && hasActiveStatus(source, 'beast_buff')) {
+      incomingAmount *= BEAST_BUFF_DAMAGE_MULT;
+    }
+
     // Eclipse Sovereign Crown Shatter vulnerability (+25% incoming damage for 2s)
     if (target.kind === 'boss') {
       const bState = this.bossStates.get(target.id);
       if (bState && this.tick < bState.vulnerableUntilTick) {
         incomingAmount *= 1.25;
+      }
+    }
+
+    // Provoke dormant Woodland Night Beast when damaged by an ally
+    if (target.kind === 'beast' && source?.team === 'ally') {
+      const beastState = this.beastStates.get(target.id);
+      if (beastState) {
+        beastState.engaged = true;
       }
     }
 
@@ -1031,7 +1143,7 @@ export class SimWorld {
     }
     const wasFatal = target.hp <= 0;
 
-    if (source?.kind === 'hero' && target.team === 'enemy') {
+    if (source?.kind === 'hero' && (target.team === 'enemy' || target.kind === 'beast')) {
       let credit = this.heroDamageCredit.get(target.id);
       if (!credit) {
         credit = new Map<EntityId, Tick>();
@@ -1106,19 +1218,20 @@ export class SimWorld {
     victim.statuses = [];
     victim.shield = 0;
 
-    if (victim.team === 'enemy') {
-      // Cancel active un-detonated windup telegraph zones if a boss is slain mid-cast
+    if (victim.team === 'enemy' || victim.kind === 'beast') {
+      // Cancel active un-detonated windup telegraph zones if a boss or beast is slain mid-cast
       if (victim.kind === 'boss') {
         const bState = this.bossStates.get(victim.id);
         if (bState) {
           bState.pendingTelegraphs.length = 0;
         }
-        for (let z = 0; z < this.zones.length; z++) {
-          const zn = this.zones[z];
-          if (zn.sourceId === victim.id && !zn.dps && !zn.slowMagnitude) {
-            zn.remainingTicks = 0;
-          }
+        this.cancelUnitWindupZones(victim.id);
+      } else if (victim.kind === 'beast') {
+        const beastState = this.beastStates.get(victim.id);
+        if (beastState) {
+          beastState.pendingTelegraphs.length = 0;
         }
+        this.cancelUnitWindupZones(victim.id);
       }
 
       // Bomber death detonation (suppressed by silence or if already detonated via melee attack)
@@ -1201,6 +1314,27 @@ export class SimWorld {
         xpAwarded,
         pos: cloneVec2(victim.pos),
       });
+
+      // Slaying a Woodland Night Beast grants a 60s teamwide「星林夜佑」buff to all living ally heroes & towers
+      if (victim.kind === 'beast' && !isUnassistedSuicide) {
+        this.teamBeastBuffUntilTick = this.tick + BEAST_BUFF_DURATION_TICKS;
+        for (let i = 0; i < this.units.length; i++) {
+          const unit = this.units[i];
+          if (
+            unit.alive &&
+            unit.team === 'ally' &&
+            (unit.kind === 'hero' || unit.kind === 'tower')
+          ) {
+            this.applyOrRefreshBeastBuff(unit, BEAST_BUFF_DURATION_TICKS);
+          }
+        }
+        this.emitEvent({
+          type: 'beast_slain',
+          tick: this.tick,
+          buffDurationTicks: BEAST_BUFF_DURATION_TICKS,
+          pos: cloneVec2(victim.pos),
+        });
+      }
 
       if (this.hooks?.onHeroKill) {
         if (killer?.kind === 'hero' && killer.alive) {
@@ -1341,6 +1475,10 @@ export class SimWorld {
               unit.attackCooldownTicks = 0;
               unit.pos = this.getHeroRespawnPos(unit);
               this.heroMoveDirs.set(unit.id, { x: 0, y: 0 });
+              const remainingBeastTicks = this.teamBeastBuffUntilTick - this.tick;
+              if (remainingBeastTicks > 0) {
+                this.applyOrRefreshBeastBuff(unit, remainingBeastTicks);
+              }
             }
           }
         }
@@ -1358,11 +1496,15 @@ export class SimWorld {
           if (unit.skillCooldownTicks.E > 0) unit.skillCooldownTicks.E -= 1;
           if (unit.skillCooldownTicks.R > 0) unit.skillCooldownTicks.R -= 1;
         }
-        if ((unit.hpRegen ?? 0) > 0 && unit.hp < unit.maxHp) {
-          unit.hp = Math.min(unit.maxHp, unit.hp + (unit.hpRegen ?? 0) * SIM_DT);
+        const hasBeastBuff = hasActiveStatus(unit, 'beast_buff');
+        const hpRegenRate = (unit.hpRegen ?? 0) + (hasBeastBuff ? BEAST_BUFF_HP_REGEN_PER_SEC : 0);
+        if (hpRegenRate > 0 && unit.hp < unit.maxHp) {
+          unit.hp = Math.min(unit.maxHp, unit.hp + hpRegenRate * SIM_DT);
         }
-        if ((unit.manaRegen ?? 0) > 0 && unit.mana < unit.maxMana) {
-          unit.mana = Math.min(unit.maxMana, unit.mana + (unit.manaRegen ?? 0) * SIM_DT);
+        const manaRegenRate =
+          (unit.manaRegen ?? 0) + (hasBeastBuff ? BEAST_BUFF_MANA_REGEN_PER_SEC : 0);
+        if (manaRegenRate > 0 && unit.mana < unit.maxMana) {
+          unit.mana = Math.min(unit.maxMana, unit.mana + manaRegenRate * SIM_DT);
         }
       }
 
@@ -2015,6 +2157,28 @@ export class SimWorld {
           this.addUnit(boss);
           this.bossStates.set(boss.id, createBossRuntimeState(bossDef.id));
         }
+
+        // Woodland Night Beasts (Waves 6 / 12 / 18): spawn optional neutral boss in west/east woodland lair
+        const beastDef = getBeastForWave(this.wave);
+        if (beastDef) {
+          // Despawn any unslain older Beast cleanly before spawning the new tier
+          for (let b = 0; b < this.units.length; b++) {
+            const old = this.units[b];
+            if (old.alive && old.kind === 'beast') {
+              old.alive = false;
+              old.hp = 0;
+              old.vel = { x: 0, y: 0 };
+              old.statuses = [];
+              old.shield = 0;
+              this.cancelUnitWindupZones(old.id);
+              this.beastStates.delete(old.id);
+            }
+          }
+          const lair = pickBeastLair(this.rng.seed, this.wave);
+          const beast = createBeast(this.allocateId(), beastDef, lair.pos);
+          this.addUnit(beast);
+          this.beastStates.set(beast.id, createBeastRuntimeState(beastDef.id, lair));
+        }
       }
       return;
     }
@@ -2119,6 +2283,11 @@ export class SimWorld {
         continue;
       }
       const d = Math.sqrt(dSq);
+      // Never accidentally pull a dormant woodland beast on a broad lane ground-click;
+      // require clicking directly near the beast (or passing explicit targetId).
+      if (u.kind === 'beast' && !this.beastStates.get(u.id)?.engaged && d > u.radius + 56) {
+        continue;
+      }
       if (d <= bestDist && (best === null || d < bestDist || (d === bestDist && u.id < best.id))) {
         best = u;
         bestDist = d;
@@ -2333,12 +2502,15 @@ export class SimWorld {
       }
     }
 
-    // 3. Auto-acquire nearest hostile in attackRange
+    // 3. Auto-acquire nearest hostile in attackRange (never auto-pull a dormant neutral beast from a lane)
     let best: UnitState | null = null;
     let bestDist = Infinity;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
       if (!u.alive || !isHostile(hero.team, u.team)) {
+        continue;
+      }
+      if (u.kind === 'beast' && !this.beastStates.get(u.id)?.engaged) {
         continue;
       }
       const d = dist(hero.pos, u.pos);
@@ -2893,10 +3065,10 @@ export class SimWorld {
       }
     }
 
-    // 2. Check any living neutral mobile targets (M2 Woodland Beasts, <= 2 units)
+    // 2. Check any living neutral mobile targets (skip woodland beasts: minions stay strictly on lanes)
     for (let i = 0; i < this.neutralUnitsScratch.length; i++) {
       const other = this.neutralUnitsScratch[i];
-      if (!other.alive || !isHostile(minion.team, other.team)) {
+      if (!other.alive || other.kind === 'beast' || !isHostile(minion.team, other.team)) {
         continue;
       }
       const aggroLimit = Math.max(MINION_AGGRO_RANGE, effectiveAttackReach(minion, other));
@@ -3115,7 +3287,7 @@ export class SimWorld {
 
     for (let i = 0; i < this.units.length; i++) {
       const enemy = this.units[i];
-      if (!enemy.alive || !isHostile(tower.team, enemy.team)) {
+      if (!enemy.alive || enemy.kind === 'beast' || !isHostile(tower.team, enemy.team)) {
         continue;
       }
       const dx = enemy.pos.x - tx;
@@ -3536,6 +3708,10 @@ export class SimWorld {
             u.shield = 0;
             u.statuses = [];
             u.attackCooldownTicks = 0;
+            const remainingBeastTicks = this.teamBeastBuffUntilTick - this.tick;
+            if (remainingBeastTicks > 0) {
+              this.applyOrRefreshBeastBuff(u, remainingBeastTicks);
+            }
             this.emitEvent({
               type: 'tower_rebuilt',
               tick: this.tick,
@@ -3572,6 +3748,35 @@ export class SimWorld {
     this.hooks?.onWavePhaseChange?.(this.ctx, 'prep', this.wave);
   }
 
+  private cancelUnitWindupZones(sourceId: EntityId): void {
+    for (let z = 0; z < this.zones.length; z++) {
+      const zn = this.zones[z];
+      if (zn.sourceId === sourceId && !zn.dps && !zn.slowMagnitude) {
+        zn.remainingTicks = 0;
+      }
+    }
+  }
+
+  private applyOrRefreshBeastBuff(unit: UnitState, durationTicks: number): void {
+    if (!unit.alive || durationTicks <= 0) {
+      return;
+    }
+    for (let i = 0; i < unit.statuses.length; i++) {
+      const st = unit.statuses[i];
+      if (st.kind === 'beast_buff') {
+        st.remainingTicks = Math.max(st.remainingTicks, durationTicks);
+        st.magnitude = Math.max(st.magnitude, BEAST_BUFF_MAGNITUDE);
+        return;
+      }
+    }
+    this.applyStatus(unit.id, {
+      kind: 'beast_buff',
+      sourceId: unit.id,
+      remainingTicks: durationTicks,
+      magnitude: BEAST_BUFF_MAGNITUDE,
+    });
+  }
+
   private updateBosses(): void {
     if (this.bossStates.size === 0) {
       return;
@@ -3590,17 +3795,37 @@ export class SimWorld {
     }
   }
 
+  private updateBeasts(): void {
+    if (this.beastStates.size === 0) {
+      return;
+    }
+    const unitCount = this.units.length;
+    for (let i = 0; i < unitCount; i++) {
+      const unit = this.units[i];
+      if (!unit.alive || unit.kind !== 'beast') {
+        continue;
+      }
+      const state = this.beastStates.get(unit.id);
+      if (!state) {
+        continue;
+      }
+      tickSingleBeast(unit, state, this.beastHost);
+    }
+  }
+
   private cleanupDeadMinions(): void {
     let write = 0;
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i];
-      if (!unit.alive && (unit.kind === 'minion' || unit.kind === 'boss')) {
+      if (!unit.alive && (unit.kind === 'minion' || unit.kind === 'boss' || unit.kind === 'beast')) {
         this.unitById.delete(unit.id);
         this.heroDamageCredit.delete(unit.id);
         this.healerCooldownTicks.delete(unit.id);
         this.detonatedBomberIds.delete(unit.id);
         if (unit.kind === 'boss') {
           this.bossStates.delete(unit.id);
+        } else if (unit.kind === 'beast') {
+          this.beastStates.delete(unit.id);
         }
         continue;
       }

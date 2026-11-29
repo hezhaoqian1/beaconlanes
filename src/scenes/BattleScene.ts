@@ -218,6 +218,9 @@ export class BattleScene extends Phaser.Scene {
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
+      onFocusPoint: (pos) => {
+        this.peekPoint(pos);
+      },
       onLaneLeak: () => {
         this.soundEngine.triggerAlertCue('lane_leak', this.latestView.tick);
       },
@@ -519,6 +522,18 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTarget = { x: focus.x, y: focus.y };
     this.lanePeekTimer = LANE_PEEK_DURATION;
     this.hud.notifyOnboardingAction('focused_lane');
+  }
+
+  private peekPoint(pos: Vec2): void {
+    if (this.cleanedUp || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.lanePeekTarget = {
+      x: clamp(pos.x, 0, this.latestView.mapWidth),
+      y: clamp(pos.y, 0, this.latestView.mapHeight),
+    };
+    this.lanePeekTimer = LANE_PEEK_DURATION;
   }
 
   private snapCameraToPlayerHero(): void {
@@ -1014,7 +1029,7 @@ export class BattleScene extends Phaser.Scene {
 
     for (let i = 0; i < this.latestView.units.length; i++) {
       const u = this.latestView.units[i];
-      if (!u.alive || u.team !== 'enemy') {
+      if (!u.alive || u.team === 'ally') {
         continue;
       }
       const dx = u.pos.x - point.x;
@@ -1030,23 +1045,36 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private findNearestEnemyToHero(hero: UnitState, maxDist: number): UnitState | null {
-    let best: UnitState | null = null;
-    let bestDistSq = maxDist * maxDist;
+    let bestEnemy: UnitState | null = null;
+    let bestEnemyDistSq = maxDist * maxDist;
+    let bestBeast: UnitState | null = null;
+    const beastCloseMax = Math.min(maxDist, 190);
+    const beastCloseMaxSq = beastCloseMax * beastCloseMax;
+    let bestBeastDistSq = maxDist * maxDist;
 
     for (let i = 0; i < this.latestView.units.length; i++) {
       const u = this.latestView.units[i];
-      if (!u.alive || u.team !== 'enemy') {
+      if (!u.alive || u.team === 'ally') {
         continue;
       }
       const dx = u.pos.x - hero.pos.x;
       const dy = u.pos.y - hero.pos.y;
       const distSq = dx * dx + dy * dy;
-      if (distSq < bestDistSq) {
-        bestDistSq = distSq;
-        best = u;
+      if (u.team === 'enemy') {
+        if (distSq < bestEnemyDistSq) {
+          bestEnemyDistSq = distSq;
+          bestEnemy = u;
+        }
+      } else if (u.kind === 'beast') {
+        const isAlreadyDamaged = u.maxHp > 0 && u.hp < u.maxHp - 0.5;
+        const allowedSq = isAlreadyDamaged ? bestBeastDistSq : Math.min(bestBeastDistSq, beastCloseMaxSq);
+        if (distSq < allowedSq) {
+          bestBeastDistSq = distSq;
+          bestBeast = u;
+        }
       }
     }
-    return best;
+    return bestEnemy ?? bestBeast;
   }
 
   private cleanup(): void {

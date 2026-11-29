@@ -52,6 +52,7 @@ export interface M0HudCallbacks {
   onRebuildTower?: (towerId: EntityId) => void;
   onToggleCamp?: () => void;
   onFocusLane?: (lane: LaneId) => void;
+  onFocusPoint?: (pos: Vec2) => void;
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
   onToggleMute: () => void;
   onRestart: () => void;
@@ -1041,6 +1042,48 @@ const HUD_CSS = `
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
+/* Woodland Night Beast live indicator & 60s teamwide buff countdown chip */
+.bl-hud-beast-chip {
+  pointer-events: auto;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(98, 230, 197, 0.72);
+  background: linear-gradient(90deg, rgba(12, 46, 54, 0.92), rgba(14, 34, 52, 0.92));
+  color: #a6fae4;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 0 12px rgba(98, 230, 197, 0.25);
+  transition: border-color 140ms ease, filter 120ms ease;
+}
+.bl-hud-beast-chip:hover {
+  border-color: #aefce8;
+  filter: brightness(1.1);
+}
+.bl-hud-beast-chip.is-visible {
+  display: flex;
+}
+.bl-hud-beast-chip.is-buff {
+  cursor: default;
+  border-color: rgba(242, 206, 98, 0.88);
+  background: linear-gradient(90deg, rgba(16, 56, 52, 0.94), rgba(52, 42, 16, 0.94));
+  color: #ffe99e;
+  box-shadow: 0 0 14px rgba(98, 230, 197, 0.34), inset 0 1px 0 rgba(255, 240, 190, 0.16);
+}
+.bl-hud-beast-meta {
+  font-size: 10px;
+  font-weight: 800;
+  color: #ffe494;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Screen-edge offscreen lane danger warnings */
 .bl-hud-edge-alert {
   position: absolute;
@@ -1441,6 +1484,12 @@ export class M0Hud {
   private currentBossLane: LaneId | null = null;
   private lastBossBarKey = '';
 
+  private readonly beastChipEl: HTMLButtonElement;
+  private readonly beastChipLabelEl: HTMLSpanElement;
+  private readonly beastChipMetaEl: HTMLSpanElement;
+  private currentBeastPos: Vec2 | null = null;
+  private lastBeastChipKey = '';
+
   private readonly onboardingEl: HTMLElement;
   private readonly onboardingBadgeEl: HTMLSpanElement;
   private readonly onboardingProgEl: HTMLSpanElement;
@@ -1795,8 +1844,23 @@ export class M0Hud {
       this.callbacks.onToggleMute();
     });
 
+    this.beastChipEl = document.createElement('button');
+    this.beastChipEl.type = 'button';
+    this.beastChipEl.className = 'bl-hud-beast-chip';
+    this.beastChipEl.dataset.testid = 'beast-status-chip';
+    this.beastChipLabelEl = document.createElement('span');
+    this.beastChipMetaEl = document.createElement('span');
+    this.beastChipMetaEl.className = 'bl-hud-beast-meta';
+    this.beastChipEl.append(this.beastChipLabelEl, this.beastChipMetaEl);
+    this.bindListener(this.beastChipEl, 'click', () => {
+      this.beastChipEl.blur();
+      if (this.currentBeastPos) {
+        this.callbacks.onFocusPoint?.(this.currentBeastPos);
+      }
+    });
+
     actionsRow.append(this.campBtn, this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
-    topRight.append(waveRow, statsRow, beaconBlock, towerMatrixEl, actionsRow);
+    topRight.append(waveRow, statsRow, beaconBlock, towerMatrixEl, this.beastChipEl, actionsRow);
 
     // --- Bottom-center hero status plate ---
     const heroPanel = document.createElement('div');
@@ -2202,6 +2266,9 @@ export class M0Hud {
     this.bossBarEl.classList.remove('is-visible');
     this.currentBossLane = null;
     this.lastBossBarKey = '';
+    this.beastChipEl.classList.remove('is-visible', 'is-buff');
+    this.currentBeastPos = null;
+    this.lastBeastChipKey = '';
     resetOnboardingGuideState(this.onboardingState);
     this.currentOnboardingCta = null;
     this.currentOnboardingCtaLane = null;
@@ -2250,6 +2317,8 @@ export class M0Hud {
     let playerHero: UnitState | null = null;
     let beaconUnit: UnitState | null = null;
     let activeBoss: UnitState | null = null;
+    let activeBeast: UnitState | null = null;
+    let maxBeastBuffTicks = 0;
     let damagedTower: UnitState | null = null;
     let worstTowerRatio = 1;
     let rebuildReadyTower: UnitState | null = null;
@@ -2264,6 +2333,16 @@ export class M0Hud {
         beaconUnit = u;
       } else if (u.kind === 'boss' && u.alive && u.team === 'enemy' && activeBoss === null) {
         activeBoss = u;
+      } else if (u.kind === 'beast' && u.alive && activeBeast === null) {
+        activeBeast = u;
+      }
+      if (u.alive && u.team === 'ally' && (u.kind === 'hero' || u.kind === 'tower')) {
+        for (let s = 0; s < u.statuses.length; s++) {
+          const st = u.statuses[s];
+          if (st.kind === 'beast_buff' && st.remainingTicks > maxBeastBuffTicks) {
+            maxBeastBuffTicks = st.remainingTicks;
+          }
+        }
       }
       if (u.kind === 'tower') {
         towers.push(u);
@@ -2299,6 +2378,7 @@ export class M0Hud {
     );
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
     this.updateBossBar(activeBoss);
+    this.updateBeastChip(activeBeast, maxBeastBuffTicks, view.phase);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
     this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower !== null);
@@ -2918,8 +2998,9 @@ export class M0Hud {
     const towerLabel = (lane: LaneId, tier: TowerTier): string =>
       view.activeLanes.length > 1 ? `${LANE_LABELS[lane]}${tierNames[tier]}` : tierNames[tier];
 
-    // Prioritize banners within a single tick: victory/defeat hides banner; else rebuilt > destroyed > started > phase_change
+    // Prioritize banners within a single tick: victory/defeat hides banner; else beast_slain > rebuilt > destroyed > started > phase_change
     let phaseEvent: { phase: GamePhase; wave: number } | null = null;
+    let beastSlainSec = 0;
     const rebuiltLabels: string[] = [];
     const destroyedLabels: string[] = [];
     let startedEvent: { label: string; cost: number; wavesLeft: number } | null = null;
@@ -2928,6 +3009,8 @@ export class M0Hud {
       const ev = events[i];
       if (ev.type === 'phase_change') {
         phaseEvent = { phase: ev.phase, wave: ev.wave };
+      } else if (ev.type === 'beast_slain') {
+        beastSlainSec = Math.max(1, Math.round(ev.buffDurationTicks / SIM_TICK_RATE));
       } else if (ev.type === 'tower_rebuilt') {
         rebuiltLabels.push(towerLabel(ev.lane, ev.tier));
       } else if (ev.type === 'tower_destroyed') {
@@ -2950,7 +3033,14 @@ export class M0Hud {
       this.lastAnnouncedPhaseKey = `${phaseEvent.phase}:${phaseEvent.wave}`;
     }
 
-    if (rebuiltLabels.length > 0) {
+    if (beastSlainSec > 0) {
+      this.lastAnnouncedPhaseKey = `${view.phase}:${view.wave}`;
+      this.showBanner(
+        '夜幕巨兽已斩杀！',
+        `全队获得「星林夜佑」${beastSlainSec} 秒 · +18% 伤害 / +22% 攻速与移速`,
+        3400,
+      );
+    } else if (rebuiltLabels.length > 0) {
       this.showBanner(
         `${rebuiltLabels.join('、')}重建完成！`,
         `第 ${view.wave} 波防线重燃 · 满血恢复运转`,
@@ -3067,6 +3157,54 @@ export class M0Hud {
     this.bossHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
     this.bossShieldFillEl.style.left = `${hpPct.toFixed(1)}%`;
     this.bossShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
+  }
+
+  private updateBeastChip(
+    beast: UnitState | null,
+    buffRemainingTicks: number,
+    phase: GamePhase,
+  ): void {
+    const isPlaying = phase === 'prep' || phase === 'wave';
+
+    if (!isPlaying || (buffRemainingTicks <= 0 && (!beast || !beast.alive))) {
+      if (this.lastBeastChipKey !== 'hidden') {
+        this.lastBeastChipKey = 'hidden';
+        this.currentBeastPos = null;
+        this.beastChipEl.classList.remove('is-visible', 'is-buff');
+      }
+      return;
+    }
+
+    if (buffRemainingTicks > 0) {
+      const sec = Math.max(1, Math.ceil(buffRemainingTicks / SIM_TICK_RATE));
+      const hasBeast = beast !== null && beast.alive;
+      const nextKey = `buff|${sec}|${hasBeast ? beast.id : 0}`;
+      if (nextKey !== this.lastBeastChipKey) {
+        this.lastBeastChipKey = nextKey;
+        this.currentBeastPos = hasBeast ? { x: beast.pos.x, y: beast.pos.y } : null;
+        this.beastChipEl.classList.add('is-visible', 'is-buff');
+        this.beastChipLabelEl.textContent = '✦ 星林夜佑 +18%伤/+22%攻速';
+        this.beastChipMetaEl.textContent = `${sec}s`;
+        this.beastChipEl.title = '击杀林地夜幕巨兽获得的全队 60 秒增益（英雄与防御塔同时生效）';
+      }
+      return;
+    }
+
+    // Alive neutral Woodland Night Beast waiting to be hunted
+    const liveBeast = beast!;
+    const hpPct =
+      liveBeast.maxHp > 0 ? Math.max(1, Math.round((liveBeast.hp / liveBeast.maxHp) * 100)) : 100;
+    const groveLabel = liveBeast.pos.x < 600 ? '西林' : '东林';
+    const nextKey = `beast|${liveBeast.id}|${hpPct}|${groveLabel}`;
+    this.currentBeastPos = { x: liveBeast.pos.x, y: liveBeast.pos.y };
+    if (nextKey !== this.lastBeastChipKey) {
+      this.lastBeastChipKey = nextKey;
+      this.beastChipEl.classList.add('is-visible');
+      this.beastChipEl.classList.remove('is-buff');
+      this.beastChipLabelEl.textContent = `✦ ${liveBeast.name}（${groveLabel}）`;
+      this.beastChipMetaEl.textContent = `HP ${hpPct}% · 切镜`;
+      this.beastChipEl.title = `点击切镜查看${groveLabel}中立夜幕巨兽（击杀给全队 60s 星林夜佑）`;
+    }
   }
 
   private updateEndModal(view: SimWorldView): void {
@@ -3408,9 +3546,18 @@ export class M0Hud {
     }
     for (let i = 0; i < majorUnits.length; i++) {
       const u = majorUnits[i];
+      const mx = mapX(u.pos.x);
+      const my = mapY(u.pos.y);
+      if (u.kind === 'beast') {
+        ctx.strokeStyle = `rgba(98, 230, 197, ${(0.85 - pulse * 0.4).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(mx, my, 5.5 + pulse * 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.fillStyle = u.kind === 'beast' ? '#62e6c5' : '#e07aff';
       ctx.beginPath();
-      ctx.arc(mapX(u.pos.x), mapY(u.pos.y), 4, 0, Math.PI * 2);
+      ctx.arc(mx, my, 4, 0, Math.PI * 2);
       ctx.fill();
     }
 
