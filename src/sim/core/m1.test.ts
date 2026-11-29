@@ -1146,9 +1146,9 @@ describe('M1 standard three-lane battlefield', () => {
     expect(leftOuter.maxHp).toBe(Math.round(1350 * 1.14));
     expect(leftOuter.attackDamage).toBe(Math.round(62 * 1.18));
     expect(leftOuter.attackSpeed).toBe(Number((1.04 * 1.08).toFixed(3)));
-    expect(rightOuter.maxHp).toBe(Math.round(1350 * 1.16));
-    expect(rightOuter.attackDamage).toBe(Math.round(62 * 1.2));
-    expect(rightOuter.attackSpeed).toBe(Number((1.04 * 1.1).toFixed(3)));
+    expect(rightOuter.maxHp).toBe(Math.round(1350 * 1.3));
+    expect(rightOuter.attackDamage).toBe(Math.round(62 * 1.44));
+    expect(rightOuter.attackSpeed).toBe(Number((1.04 * 1.22).toFixed(3)));
     expect(midOuter.attackSpeed).toBeLessThan(leftOuter.attackSpeed);
     expect(leftOuter.attackSpeed).toBeLessThan(rightOuter.attackSpeed);
 
