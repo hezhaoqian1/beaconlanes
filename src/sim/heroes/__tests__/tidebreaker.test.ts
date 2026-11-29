@@ -613,7 +613,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const harness = createHarness([hero]);
     const sys = createHeroSystem();
 
-    // 1) 微小跨过 50% 血阈值（50.005% -> 49.995%）：即便攻速差 < 1e-4，仍立即激活 blood_tide (+10 AD, +8% 全能吸血)
+    // 1) 微小跨过 50% 血阈值（50.005% -> 49.995%）：即便攻速差 < 1e-4，仍立即激活 blood_tide (+10 AD, +5% 全能吸血)
     hero.hp = hero.maxHp * 0.50005;
     harness.advanceTick(sys, 1);
     expect(hero.attackDamage).toBeCloseTo(fullHpAd, 4);
@@ -622,7 +622,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     hero.hp = hero.maxHp * 0.49995;
     harness.advanceTick(sys, 1);
     expect(hero.attackDamage).toBeCloseTo(fullHpAd + 10, 4);
-    expect(hero.lifeSteal).toBeCloseTo(fullHpVamp + 0.08, 4);
+    expect(hero.lifeSteal).toBeCloseTo(fullHpVamp + 0.05, 4);
 
     // 2) 压到 20% 残血吃满 +19.6% 攻速 + blood_tide，随后阵亡并满血复活 -> 首帧攻速/AD/吸血完全归位满血基线
     hero.hp = hero.maxHp * 0.2;
