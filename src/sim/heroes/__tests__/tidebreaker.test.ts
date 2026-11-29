@@ -510,12 +510,12 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
   });
 
   it('R sweeps 620x165 lane, shatters shields & DR, scales with missing HP, and refunds up to 30% CD at Lv12', () => {
-    const hero = makeTidebreaker(1, { x: 600, y: 1400 }, 12); // Lv12 -> R rank 2 (38s CD)
+    const hero = makeTidebreaker(1, { x: 600, y: 1400 }, 12); // Lv12 -> R rank 2 (40s CD)
     hero.hp = hero.maxHp * 0.3; // 70% 已损血吃满被动 +35% 与 R 额外 +30%
 
     // 6 只排成纵列的敌军（第 1 只带 400 护盾 + 50% 减伤）
     const enemies = Array.from({ length: 6 }, (_, idx) =>
-      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 420, maxHp: 420 }),
+      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 360, maxHp: 360 }),
     );
     const harness = createHarness([hero, ...enemies]);
     const sys = createHeroSystem();
@@ -542,7 +542,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const snap = sys.getTidebreakerSnapshot(hero.id, hero);
     expect(snap.lastRKillCount).toBe(6);
     expect(snap.lastRRefundPercent).toBe(30);
-    expect(hero.skillCooldownTicks?.R).toBe(Math.round(38 * SIM_TICK_RATE * 0.7));
+    expect(hero.skillCooldownTicks?.R).toBe(Math.round(40 * SIM_TICK_RATE * 0.7));
   });
 
   it('R applies deterministic multi-target damage falloff along the lane sweep (100% -> 88% -> 76% -> 64% -> 55% floor)', () => {
@@ -698,7 +698,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
     // Verify Lv6 (rank 1) reports 0% CD refund even when killing targets
     const heroLv6 = makeTidebreaker(2, { x: 600, y: 1400 }, 6);
-    const freshFragile = makeEnemy(31, { x: 600, y: 1060 }, { hp: 300, maxHp: 300, armor: 0 });
+    const freshFragile = makeEnemy(31, { x: 600, y: 1060 }, { hp: 250, maxHp: 250, armor: 0 });
     const previewLv6 = computeTidebreakerRPreview(heroLv6, [heroLv6, freshFragile], { x: 600, y: 700 });
     expect(previewLv6.estimatedKills).toBe(1);
     expect(previewLv6.estimatedCdRefundPercent).toBe(0);

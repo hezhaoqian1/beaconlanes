@@ -462,7 +462,7 @@ export function computeTidebreakerRPreview(
 
   const beastBuffMult = hasActiveStatus(hero, 'beast_buff') ? BEAST_BUFF_DAMAGE_MULT : 1;
   const baseUltDamage =
-    ((skill.baseValues[rankIdx] ?? 220) + hero.attackDamage * (skill.adRatio ?? 1.05)) *
+    ((skill.baseValues[rankIdx] ?? 195) + hero.attackDamage * (skill.adRatio ?? 0.92)) *
     totalDamageMultiplier *
     beastBuffMult;
 
@@ -1130,7 +1130,7 @@ export function castTidebreakerSkill(
         return false;
       }
 
-      const baseCd = skill.cooldown[rankIdx] ?? 14;
+      const baseCd = skill.cooldown[rankIdx] ?? 15;
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       cds.E = computeCdTicks(baseCd, cdr);
       liveHero.facing = Math.atan2(aimDir.y, aimDir.x);
@@ -1176,7 +1176,7 @@ export function castTidebreakerSkill(
         liveHero,
       );
       const chainDmg =
-        ((skill.baseValues[rankIdx] ?? 85) + liveHero.attackDamage * (skill.adRatio ?? 0.65)) *
+        ((skill.baseValues[rankIdx] ?? 72) + liveHero.attackDamage * (skill.adRatio ?? 0.56)) *
         damageMult;
       const slowMag = TIDEBREAKER_E_SLOW_BY_RANK[rankIdx] ?? 0.3;
 
@@ -1228,7 +1228,7 @@ export function castTidebreakerSkill(
     }
 
     case 'R': {
-      // 沧海一断：620×165 宽幅贯路潮刃，按已损血额外增伤最高 +35%（与被动加法叠加），击碎护盾与玄冥盾卫正面减伤；
+      // 沧海一断：620×165 宽幅贯路潮刃，按已损血额外增伤最高 +30%（与被动加法叠加），击碎护盾与玄冥盾卫正面减伤；
       // 沿波次方向多目标依次衰减 12%（下限 55%）；12 级击杀返 6% CD（上限 30%）
       if (isSkillOnCooldown(cds, 'R')) {
         return false;
@@ -1238,7 +1238,7 @@ export function castTidebreakerSkill(
         return false;
       }
 
-      const baseCd = skill.cooldown[rankIdx] ?? 46;
+      const baseCd = skill.cooldown[rankIdx] ?? 48;
       const baseCdTicks = computeCdTicks(baseCd, cdr);
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       cds.R = baseCdTicks;
@@ -1274,7 +1274,7 @@ export function castTidebreakerSkill(
         (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
       // 被动低血增伤与大招额外低血增伤采用相加而非双乘区叠乘，防止残血破盾一击超模
       const baseUltDamage =
-        ((skill.baseValues[rankIdx] ?? 220) + liveHero.attackDamage * (skill.adRatio ?? 1.05)) *
+        ((skill.baseValues[rankIdx] ?? 195) + liveHero.attackDamage * (skill.adRatio ?? 0.92)) *
         (damageMult + ultExtraMissingBonus);
 
       const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];

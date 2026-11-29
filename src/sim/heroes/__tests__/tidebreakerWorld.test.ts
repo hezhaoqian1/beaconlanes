@@ -87,7 +87,7 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     const heroSystem = createHeroSystem();
     const setupOpts: WorldSetupOptions = {
       targetLevel: 12,
-      lowHpRatio: 0.4, // 60% 已损血 -> 被动 +36% 伤害 +21% 攻速
+      lowHpRatio: 0.4, // 60% 已损血 -> 被动 +30% 伤害 +16.8% 攻速
       makeFirstEnemyShieldFront: true,
     };
 
@@ -140,7 +140,7 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     const ultExtraMissingBonus =
       (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
     const expectedFullUlt =
-      (360 + 1.05 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
+      (315 + 0.92 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
 
     // 施放大招「沧海一断」横扫整条兵线（包含正面朝向断潮客的玄冥盾卫）
     world.enqueueCommand({
