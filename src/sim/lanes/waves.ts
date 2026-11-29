@@ -69,7 +69,7 @@ export function createStandardWavePlan(
     secondaryEntries.push({ archetype: 'melee', count: baseMelee });
     secondaryEntries.push({ archetype: 'ranged', count: baseRanged + openingRangedBonus });
 
-    lightEntries.push({ archetype: 'melee', count: clampedWave >= 12 ? 4 : 3 });
+    lightEntries.push({ archetype: 'melee', count: clampedWave >= 16 ? 4 : 3 });
     lightEntries.push({ archetype: 'ranged', count: 2 + openingRangedBonus });
 
     // Wave 2+: Shield bearers anchor the frontline on primary lane (secondary from Wave 3+, light final squad from Wave 4+)
@@ -92,7 +92,7 @@ export function createStandardWavePlan(
         secondaryEntries.push({ archetype: 'flying', count: clampedWave >= 9 ? 2 : 1 });
       }
       if (isFinal) {
-        lightEntries.push({ archetype: 'flying', count: clampedWave >= 15 ? 2 : 1 });
+        lightEntries.push({ archetype: 'flying', count: 1 });
         if (clampedWave >= 15) {
           lightEntries.push({ archetype: 'siege', count: 1 });
         }
@@ -105,7 +105,7 @@ export function createStandardWavePlan(
         primaryEntries.push({ archetype: 'healer', count: 1 });
       }
       if (isFinal || (clampedWave >= 8 && s === 1)) {
-        secondaryEntries.push({ archetype: 'bomber', count: clampedWave >= 14 ? 2 : 1 });
+        secondaryEntries.push({ archetype: 'bomber', count: 1 });
       }
       if (clampedWave >= 11 && isFirst) {
         primaryEntries.push({ archetype: 'bomber', count: 1 });
