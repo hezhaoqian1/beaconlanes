@@ -704,7 +704,7 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
           splitter.minionArchetype = 'elite';
           splitter.eliteAffix = 'splitter';
           splitter.maxHp = 1000;
-          splitter.hp = 350; // 35% <= 45% -> silence!
+          splitter.hp = 300; // 30% <= 34% -> silence!
           hero.pos = { x: splitter.pos.x, y: splitter.pos.y + 120 };
           hero.hp = hero.maxHp;
           hero.mana = hero.maxMana;
@@ -712,11 +712,20 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
 
           expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
 
-          // <28% HP retreat: casts E first, then W blink if E on CD
+          // <28% HP retreat with low-HP Splitter in E range: casts E first to silence it, then W blink if E on CD
           hero.hp = Math.round(hero.maxHp * 0.2);
           expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
           hero.skillCooldownTicks.E = 300;
           expect(decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+
+          // [Round 9] <28% HP retreat when Splitter is still healthy (70% HP): saves E and blinks out with W first!
+          splitter.hp = 700;
+          hero.skillCooldownTicks.E = 0;
+          hero.skillCooldownTicks.W = 0;
+          hero.hp = Math.round(hero.maxHp * 0.22);
+          const saveECmds = decideCompanionCommands(ctx, hero);
+          expect(saveECmds.some((c) => c.type === 'cast_skill' && c.slot === 'W')).toBe(true);
+          expect(saveECmds.some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(false);
           nsChecked = true;
         },
       }),
