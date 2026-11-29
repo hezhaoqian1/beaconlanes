@@ -13,11 +13,13 @@ import { STEADY_MARCH_SLOW_REDUCTION } from './stats';
 
 // ── 1. 破城重剑 breaker_greatsword (`siege_breaker`「破垒」) ──────────
 export const SIEGE_BREAKER_BONUS_DAMAGE_RATIO = 0.2;
+/** 与核心层 `BEAST_BUFF_DAMAGE_MULT`（beasts.ts）对齐，用于抵消后置比例真伤被 `SimWorld.applyDamage` 二次乘算。 */
+const BEAST_BUFF_DAMAGE_MULT = 1.18;
 
 // ── 2. 追风反曲弓 gale_recurve (`triple_volley`「连矢」) ────────────────
 export const TRIPLE_VOLLEY_HIT_INTERVAL = 3;
 export const TRIPLE_VOLLEY_CURRENT_HP_RATIO = 0.04;
-/** 避免高血首领 / 夜幕巨兽被高攻速射手 6 秒百分比当前生命瞬融的单次上限。 */
+/** 避免高血精英、攻城车、首领与夜幕巨兽被高攻速射手百分比当前生命瞬融的统一单次上限（保留既有导出名兼容）。 */
 export const TRIPLE_VOLLEY_BOSS_DAMAGE_CAP = 85;
 
 // ── 3. 暗夜穿云刺 night_stiletto (`ambush_edge`「绝影」) ──────────────
@@ -1051,6 +1053,14 @@ export function onItemPassiveDamageDealt(
     }
   }
 
+  // amount 已经由 SimWorld.applyDamage 吃过一次星林夜佑 (×1.18)，
+  // 后置比例真伤需除以 beastBuffDivisor 抵消 applyDamage 对 true 伤害的二次乘算（防 1.18² 叠加）。
+  const beastBuffDivisor = hero.statuses.some(
+    (s) => s.kind === 'beast_buff' && s.remainingTicks > 0,
+  )
+    ? BEAST_BUFF_DAMAGE_MULT
+    : 1;
+
   // 1. 破城重剑 (`siege_breaker`)：对护盾、盾兵和攻城车额外造成 20% 伤害
   if (
     effectiveSourceKind !== 'other' &&
@@ -1068,7 +1078,7 @@ export function onItemPassiveDamageDealt(
       ctx.applyDamage({
         sourceId: hero.id,
         targetId: target.id,
-        amount: amount * SIEGE_BREAKER_BONUS_DAMAGE_RATIO,
+        amount: (amount * SIEGE_BREAKER_BONUS_DAMAGE_RATIO) / beastBuffDivisor,
         damageType: 'true',
         sourceKind: 'other',
         originPos,
@@ -1107,7 +1117,7 @@ export function onItemPassiveDamageDealt(
         ctx.applyDamage({
           sourceId: hero.id,
           targetId: target.id,
-          amount: amount * AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
+          amount: (amount * AMBUSH_EDGE_BONUS_DAMAGE_RATIO) / beastBuffDivisor,
           damageType: 'true',
           sourceKind: 'other',
           originPos,
@@ -1116,17 +1126,17 @@ export function onItemPassiveDamageDealt(
     }
   }
 
-  // 2. 追风反曲弓 (`triple_volley`)：每第 3 次普攻附带目标 4% 当前生命值的额外物理伤害（首领/巨兽封顶 85）
+  // 2. 追风反曲弓 (`triple_volley`)：每第 3 次普攻附带目标 4% 当前生命值的额外物理伤害（全目标统一单次上限 85）
   if (isBasicAttack && heroHasItemPassive(hero, 'triple_volley')) {
     const heroState = getOrCreateHeroState(state, hero.id);
     heroState.tripleVolleyHits += 1;
     if (heroState.tripleVolleyHits >= TRIPLE_VOLLEY_HIT_INTERVAL) {
       heroState.tripleVolleyHits = 0;
       if (isUnitLiving(target)) {
-        let bonusPhysical = safeNonNegative(target.hp) * TRIPLE_VOLLEY_CURRENT_HP_RATIO;
-        if (target.kind === 'boss' || target.kind === 'beast') {
-          bonusPhysical = Math.min(bonusPhysical, TRIPLE_VOLLEY_BOSS_DAMAGE_CAP);
-        }
+        const bonusPhysical = Math.min(
+          safeNonNegative(target.hp) * TRIPLE_VOLLEY_CURRENT_HP_RATIO,
+          TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
+        );
         if (bonusPhysical > 0) {
           ctx.applyDamage({
             sourceId: hero.id,

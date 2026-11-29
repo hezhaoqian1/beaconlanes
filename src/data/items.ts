@@ -189,7 +189,7 @@ const FINISHED_ITEM_DEFINITIONS: readonly ItemDefinition[] = [
     },
     passiveId: 'triple_volley',
     passiveName: '连矢',
-    passiveDesc: '每第 3 次普攻附带目标 4% 当前生命值的额外物理伤害（对首领/巨兽单次上限 85）。',
+    passiveDesc: '每第 3 次普攻附带目标 4% 当前生命值的额外物理伤害（单次上限 85）。',
     iconShape: 'recurve_bow',
     accentColor: '#F59E0B',
   },

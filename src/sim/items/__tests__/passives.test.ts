@@ -1626,4 +1626,109 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
     const iwEnd = world.getWorldView().units.find((u) => u.id === world.getWorldView().playerHeroId)!;
     expect(getEffectiveMoveSpeed(iwEnd)).toBeCloseTo(baseSpeedOutside, 2);
   });
+
+  it('[Audit P0-1 & P1-3] post-hit true-damage amps (siege_breaker/ambush_edge/lantern mark) do not double-multiply beast_buff (1.18^2) in SimWorld, and triple_volley caps high-HP non-boss elites at 85', () => {
+    const heroSys = createHeroSystem();
+    let tested = false;
+    let baseHitDealt = 0;
+    let totalHpAndShieldDelta = 0;
+
+    const world = new SimWorld({
+      seed: 9106,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'lanternkeeper'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !tested && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            const lk = ctx.world.units.find((u) => u.alive && u.heroId === 'lanternkeeper');
+            if (enemy && lk) {
+              tested = true;
+              const liveEnemy = ctx.getUnit(enemy.id)!;
+              liveEnemy.kind = 'boss';
+              liveEnemy.maxHp = 10000;
+              liveEnemy.hp = 10000;
+              liveEnemy.armor = 0;
+              liveEnemy.magicResist = 0;
+              liveEnemy.statuses = [];
+              // Trigger Lanternkeeper's REAL passive mark (+8%) via W shield on ally -> empowered AA on boss
+              const liveLk = ctx.getUnit(lk.id)!;
+              liveLk.pos = { x: hero.pos.x + 20, y: hero.pos.y };
+              liveLk.mana = liveLk.maxMana;
+              heroSys.hooks.onHeroSkillCast?.(ctx, liveLk, 'W', hero.pos, hero.id);
+              ctx.applyDamage({
+                sourceId: liveLk.id,
+                targetId: liveEnemy.id,
+                amount: 1,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: liveLk.pos.x, y: liveLk.pos.y },
+              });
+              // Restore boss to full 10000 HP + 500 shield while keeping Lanternkeeper's runtime mark active
+              liveEnemy.hp = 10000;
+              ctx.applyStatus(liveEnemy.id, {
+                kind: 'shield',
+                sourceId: liveEnemy.id,
+                remainingTicks: 300,
+                magnitude: 500,
+              });
+              // Give Windplume breaker_greatsword (+20%) + night_stiletto (+15%) + active beast_buff (1.18x)
+              hero.items = ['breaker_greatsword', 'night_stiletto'];
+              ctx.applyStatus(hero.id, {
+                kind: 'beast_buff',
+                sourceId: hero.id,
+                remainingTicks: 300,
+                magnitude: 0.18,
+              });
+              heroSys.hooks.onHeroTick?.(ctx, hero);
+
+              const poolBefore = liveEnemy.hp + liveEnemy.shield;
+              baseHitDealt = ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: liveEnemy.id,
+                amount: 100,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              const poolAfter = liveEnemy.hp + liveEnemy.shield;
+              totalHpAndShieldDelta = poolBefore - poolAfter;
+            }
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !tested; t += 1) {
+      world.step();
+    }
+
+    expect(tested).toBe(true);
+    // Base hit includes ONE 1.18x beast_buff (= 118.0)
+    expect(baseHitDealt).toBeCloseTo(118, 3);
+    // Combined post-hit true-damage amps MUST be exact +43% (8% + 20% + 15%) of 118 = 50.74 -> total 168.74,
+    // NOT 118 * 0.43 * 1.18 = 59.87 (-> 177.87 double-multiplied)!
+    expect(totalHpAndShieldDelta).toBeCloseTo(118 * (1 + 0.08 + 0.2 + 0.15), 2);
+
+    // P1-3: triple_volley 85 cap applies uniformly to high-HP non-boss late-wave elites (3800 HP * 4% = 152 -> capped 85)
+    const sys = createHeroSystem();
+    const adc = makeHero({ id: 1, heroId: 'starspark', items: ['gale_recurve'] });
+    const lateElite = makeUnit({
+      id: 20,
+      kind: 'minion',
+      minionArchetype: 'elite',
+      hp: 3800,
+      maxHp: 3800,
+      armor: 0,
+    });
+    const h = createHarness([adc, lateElite], sys.hooks);
+    h.ctx.applyDamage({ sourceId: adc.id, targetId: lateElite.id, amount: 10, damageType: 'physical', sourceKind: 'basic_attack' });
+    h.ctx.applyDamage({ sourceId: adc.id, targetId: lateElite.id, amount: 10, damageType: 'physical', sourceKind: 'basic_attack' });
+    const hpBefore3rd = lateElite.hp;
+    h.ctx.applyDamage({ sourceId: adc.id, targetId: lateElite.id, amount: 10, damageType: 'physical', sourceKind: 'basic_attack' });
+    expect(hpBefore3rd - lateElite.hp).toBeCloseTo(10 + TRIPLE_VOLLEY_BOSS_DAMAGE_CAP, 5);
+  });
 });
