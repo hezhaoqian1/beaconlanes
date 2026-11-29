@@ -112,8 +112,11 @@ export function createStandardWavePlan(
       }
     }
 
-    // Milestone waves (5/10/15/20) and late waves (7+): Elite commanders with deterministic affix
-    if (isMilestoneWave && (isFirst || isFinal)) {
+    // Wave 4 guaranteed Phase-2 Splitting Elite debut on primary lane final squad;
+    // Milestone waves (5/10/15/20) and late waves (7+): Elite commanders with deterministic affix.
+    if (clampedWave === 4 && isFinal) {
+      primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: 'splitter' });
+    } else if (isMilestoneWave && (isFirst || isFinal)) {
       const affix = rng.pick(ALL_AFFIXES);
       primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: affix });
     } else if (clampedWave >= 7 && isFinal) {

@@ -43,7 +43,7 @@ import {
   MAP_WIDTH,
   STANDARD_TOWER_PLACEMENTS,
 } from '../lanes/map.ts';
-import { getBossForWave } from '../../data/enemies.ts';
+import { getBossForWave, getEliteAffixDefinition } from '../../data/enemies.ts';
 import {
   createBeacon,
   createBeast,
@@ -1243,21 +1243,61 @@ export class SimWorld {
         this.detonateBomber(victim);
       }
 
-      // Splitter elite spawns 2 smaller melee splitlings continuing down the same lane
+      // Splitter elite cleaves into agile splitlings on death (suppressed if slain while silenced)
       if (victim.minionArchetype === 'elite' && victim.eliteAffix === 'splitter') {
-        const waveScale = this.getWaveScale();
-        const lane = victim.lane ?? 'mid';
-        const wpIdx = victim.waypointIndex ?? 1;
-        const offsets = [-24, 24];
-        for (let i = 0; i < offsets.length; i++) {
-          const splitPos = clampToPlayableBounds(
-            { x: victim.pos.x + offsets[i], y: victim.pos.y + (i === 0 ? -8 : 8) },
-            10,
-            this.mode,
-          );
-          this.addUnit(
-            createSplitlingMinion(this.allocateId(), lane, splitPos, waveScale, wpIdx),
-          );
+        if (wasSilenced) {
+          this.spawnZone({
+            team: 'enemy',
+            sourceId: victim.id,
+            pos: cloneVec2(victim.pos),
+            radius: 46,
+            remainingTicks: 16,
+            totalTicks: 16,
+            color: 0xa68eff,
+            isDangerToPlayer: false,
+            label: '裂解打断',
+          });
+        } else {
+          const splitCount = Math.max(1, getEliteAffixDefinition('splitter').splitCount ?? 2);
+          const waveScale = this.getWaveScale();
+          const lane = victim.lane ?? 'mid';
+          const wpIdx = victim.waypointIndex ?? 1;
+          this.spawnZone({
+            team: 'enemy',
+            sourceId: victim.id,
+            pos: cloneVec2(victim.pos),
+            radius: 68,
+            remainingTicks: 22,
+            totalTicks: 22,
+            color: 0xe680ff,
+            isDangerToPlayer: false,
+            label: '夜隙裂解',
+          });
+          for (let i = 0; i < splitCount; i++) {
+            const frac = splitCount === 1 ? 0 : (i / (splitCount - 1)) * 2 - 1;
+            const splitPos = clampToPlayableBounds(
+              {
+                x: victim.pos.x + frac * 28,
+                y: victim.pos.y + (i % 2 === 0 ? -8 : 8),
+              },
+              10,
+              this.mode,
+            );
+            const splitling = createSplitlingMinion(
+              this.allocateId(),
+              lane,
+              splitPos,
+              waveScale,
+              wpIdx,
+            );
+            this.addUnit(splitling);
+            this.applyStatus(splitling.id, {
+              kind: 'haste',
+              sourceId: victim.id,
+              remainingTicks: 2 * SIM_TICK_RATE,
+              magnitude: 0.3,
+            });
+          }
         }
       }
 
