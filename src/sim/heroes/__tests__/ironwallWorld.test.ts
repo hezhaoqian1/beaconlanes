@@ -302,7 +302,7 @@ describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => 
     expect(attackerId).not.toBeNull();
 
     const heroBeforeW = world.getWorldView().units.find((u) => u.id === heroId)!;
-    const expectedSelfShield = 130 + 0.14 * heroBeforeW.maxHp;
+    const expectedSelfShield = 110 + 0.11 * heroBeforeW.maxHp;
     world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
     const wEvents = world.step();
     expect(wEvents.some((e) => e.type === 'skill_cast' && e.slot === 'W')).toBe(true);

@@ -87,9 +87,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 120,
         width: 110,
         damageType: 'physical',
-        baseValues: [75, 115, 160],
-        adRatio: 0.55,
-        hpRatio: 0.05,
+        baseValues: [60, 90, 125],
+        adRatio: 0.45,
+        hpRatio: 0.035,
         upgradeNote: '1/4/9 级强化：提升冲锋震击伤害并缩短冷却时间。',
       },
       W: {
@@ -99,7 +99,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'self',
         summary: '获最大生命值比例护盾与 3.5 秒减伤；260 码内有我方防御塔时同步为其套上 50% 等额护盾。',
         detail:
-          '举盾张开玄甲壁垒，自身获得基础值外加 14% 最大生命值的护盾，并在 3.5 秒内获得 25% 伤害减免。若 260 码内存在我方防御塔，同时为最近的一座防御塔套上 50% 等额护盾。',
+          '举盾张开玄甲壁垒，自身获得基础值外加 11% 最大生命值的护盾，并在 3.5 秒内获得 25% 伤害减免。若 260 码内存在我方防御塔，同时为最近的一座防御塔套上 50% 等额护盾。',
         whenToCast:
           '即将吃下自爆兵、首领重捶，或贴近残血防御塔 260 码内同步分担护盾时。',
         whenNotToCast:
@@ -111,8 +111,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         range: 260,
         radius: 260,
         duration: [3.5, 3.5, 3.5],
-        baseValues: [130, 200, 280],
-        hpRatio: 0.14,
+        baseValues: [110, 170, 230],
+        hpRatio: 0.11,
         upgradeNote: '1/4/9 级强化：提高基础护盾厚度并缩短冷却时间。',
       },
       E: {
@@ -135,8 +135,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 220,
         duration: [2.0, 2.8],
         damageType: 'physical',
-        baseValues: [65, 115],
-        hpRatio: 0.04,
+        baseValues: [50, 85],
+        hpRatio: 0.025,
         upgradeNote: '2/9 级强化：延长嘲讽至 2.8 秒，提高战吼伤害与破甲幅度。',
       },
       R: {
@@ -159,9 +159,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 300,
         duration: [3.0, 3.8],
         damageType: 'physical',
-        baseValues: [180, 310],
-        adRatio: 0.6,
-        hpRatio: 0.1,
+        baseValues: [140, 230],
+        adRatio: 0.45,
+        hpRatio: 0.065,
         upgradeNote: '6/12 级强化：延长定身至 3.8 秒并提升震伤，12 级结束时追加二次引爆震击。',
       },
     },
