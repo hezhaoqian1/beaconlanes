@@ -5,13 +5,38 @@ import {
   type SimWorldView,
   type UnitState,
 } from '../sim/contracts';
-import type { IronwallHudSnapshot } from '../sim/heroes/ironwall';
-import type { LanternkeeperHudSnapshot } from '../sim/heroes/lanternkeeper';
+import {
+  IRONWALL_R_DETONATE_RATIO,
+  IRONWALL_R_INITIAL_RATIO,
+  IRONWALL_R_PERIODIC_RATIO,
+  type IronwallHudSnapshot,
+} from '../sim/heroes/ironwall';
+import {
+  LANTERNKEEPER_E_TOTAL_PULSES,
+  LANTERNKEEPER_Q_DAMAGE_RATIO,
+  LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
+  type LanternkeeperHudSnapshot,
+} from '../sim/heroes/lanternkeeper';
 import { isCanonicalHeroId, sanitizeHeroLevel } from '../sim/heroes/leveling';
-import type { NightswallowHudSnapshot } from '../sim/heroes/nightswallow';
-import type { StarsparkHudSnapshot } from '../sim/heroes/starspark';
-import type { TidebreakerHudSnapshot } from '../sim/heroes/tidebreaker';
-import type { WindplumeHudSnapshot } from '../sim/heroes/windplume';
+import {
+  NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  type NightswallowHudSnapshot,
+} from '../sim/heroes/nightswallow';
+import {
+  STARSPARK_W_TOTAL_PULSES,
+  type StarsparkHudSnapshot,
+} from '../sim/heroes/starspark';
+import {
+  TIDEBREAKER_MAX_MISSING_HP_RATIO,
+  TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
+  TIDEBREAKER_R_MAX_MISSING_BONUS,
+  type TidebreakerHudSnapshot,
+} from '../sim/heroes/tidebreaker';
+import {
+  WINDPLUME_Q_REPEAT_HIT_MULT,
+  WINDPLUME_Q_SPREAD_ANGLES_RAD,
+  type WindplumeHudSnapshot,
+} from '../sim/heroes/windplume';
 import { computeEffectiveCooldown } from '../sim/items/stats';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
 import './skillBar.css';
@@ -48,6 +73,12 @@ export interface SkillFormulaLiveStats {
   readonly attackDamage: number;
   readonly abilityPower: number;
   readonly maxHp: number;
+  /** 当前生命值（用于断潮客「逆潮」低血增伤与大招残血加成实时估算） */
+  readonly hp?: number;
+  /** 英雄是否存活（断潮客阵亡时与实机一致，不计低血增伤） */
+  readonly alive?: boolean;
+  /** 断潮客 W「饮潮架势」当前已蓄存反震伤害 */
+  readonly stanceStoredDamage?: number;
 }
 
 export interface SkillFormulaDisplay {
@@ -119,11 +150,76 @@ function formatPercentRatio(ratio: number): string {
   return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
 }
 
+function getSkillFormulaClarificationSuffix(skillId: string): string {
+  switch (skillId) {
+    case 'windplume_q': {
+      const arrows = WINDPLUME_Q_SPREAD_ANGLES_RAD.length;
+      const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
+      return `（单箭 · ${arrows}箭贴脸最高 ${maxMult}×）`;
+    }
+    case 'ironwall_r':
+      return `（${formatPercentRatio(IRONWALL_R_INITIAL_RATIO)}瞬发+${formatPercentRatio(IRONWALL_R_PERIODIC_RATIO)}震伤 · 12级+${formatPercentRatio(IRONWALL_R_DETONATE_RATIO)}二爆）`;
+    case 'nightswallow_q':
+      return `（单刃 · 交汇主目标 ${formatFormulaNumber(1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO)}×）`;
+    case 'starspark_w':
+      return `（4秒${STARSPARK_W_TOTAL_PULSES}跳总伤）`;
+    case 'lanternkeeper_q': {
+      const lowHpBonus = formatPercentRatio(LANTERNKEEPER_Q_LOW_HP_HEAL_MULT - 1);
+      const dmgRatio = formatPercentRatio(LANTERNKEEPER_Q_DAMAGE_RATIO);
+      return `（低血治疗+${lowHpBonus} · 对敌${dmgRatio}魔伤）`;
+    }
+    case 'lanternkeeper_e':
+      return `（4秒${LANTERNKEEPER_E_TOTAL_PULSES}跳总伤）`;
+    default:
+      return '';
+  }
+}
+
+function resolveTidebreakerLiveModifiers(
+  skillId: string,
+  liveStats: SkillFormulaLiveStats,
+  isUnlocked: boolean,
+): {
+  readonly mult: number;
+  readonly passiveBonusPct: number;
+  readonly ultBonusPct: number;
+  readonly extraFlat: number;
+} {
+  if (!isUnlocked || !skillId.startsWith('tidebreaker_') || liveStats.alive === false) {
+    return { mult: 1, passiveBonusPct: 0, ultBonusPct: 0, extraFlat: 0 };
+  }
+  const safeMaxHp = finiteNonNegative(liveStats.maxHp, 0);
+  let passiveBonus = 0;
+  let ultExtraBonus = 0;
+  if (liveStats.hp !== undefined && safeMaxHp > 0) {
+    const safeHp = Math.min(safeMaxHp, finiteNonNegative(liveStats.hp, safeMaxHp));
+    const rawMissing = (safeMaxHp - safeHp) / safeMaxHp;
+    const missingHpRatio = Math.max(
+      0,
+      Math.min(TIDEBREAKER_MAX_MISSING_HP_RATIO, rawMissing),
+    );
+    passiveBonus = missingHpRatio * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO;
+    if (skillId === 'tidebreaker_r') {
+      ultExtraBonus =
+        (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) *
+        TIDEBREAKER_R_MAX_MISSING_BONUS;
+    }
+  }
+  const extraFlat =
+    skillId === 'tidebreaker_w' ? finiteNonNegative(liveStats.stanceStoredDamage, 0) : 0;
+  return {
+    mult: 1 + passiveBonus + ultExtraBonus,
+    passiveBonusPct: Math.round(passiveBonus * 100),
+    ultBonusPct: Math.round(ultExtraBonus * 100),
+    extraFlat,
+  };
+}
+
 /**
  * 纯函数数据驱动的技能数值公式格式化器：
  * 直接读取 SkillDefinition 的 baseValues / adRatio / apRatio / hpRatio / damageType，
  * 零硬编码英雄数值，精确适配物理/魔法/真实伤害、护盾、治疗、基础回复与目标最大生命百分比附伤；
- * 传入 liveStats 时额外计算当前阶位实时估算值（物理/魔法伤害标注税前）。
+ * 对多段/持续/双效技能补充实机口径说明，传入 liveStats 时精确计算实时估算值（含断潮客低血「逆潮」/大招加成与灯语者 Q 对敌伤害）。
  */
 export function formatSkillFormula(
   def: SkillDefinition,
@@ -220,7 +316,8 @@ export function formatSkillFormula(
     expression = [basePart, ...ratioParts].filter(Boolean).join(' + ');
   }
 
-  const formulaText = expression ? `${label}：${expression}` : '';
+  const clarificationSuffix = getSkillFormulaClarificationSuffix(def.id);
+  const formulaText = expression ? `${label}：${expression}${clarificationSuffix}` : '';
 
   let estimateText: string | null = null;
   let estimateValue: number | null = null;
@@ -245,17 +342,32 @@ export function formatSkillFormula(
       const safeAd = finiteNonNegative(liveStats.attackDamage, 0);
       const safeAp = finiteNonNegative(liveStats.abilityPower, 0);
       const safeHp = finiteNonNegative(liveStats.maxHp, 0);
-      const total = Math.round(
-        baseVal + safeAd * adRatio + safeAp * apRatio + safeHp * hpRatio,
-      );
+      const tbMods = resolveTidebreakerLiveModifiers(def.id, liveStats, isUnlocked);
+      const rawSubtotal =
+        baseVal + safeAd * adRatio + safeAp * apRatio + safeHp * hpRatio + tbMods.extraFlat;
+      const total = Math.round(rawSubtotal * tbMods.mult);
       estimateValue = total;
-      const preMitSuffix =
-        kind === 'damage' && (tone === 'physical' || tone === 'magic')
-          ? '（税前）'
-          : '';
+
+      const noteParts: string[] = [];
+      if (kind === 'damage' && (tone === 'physical' || tone === 'magic')) {
+        noteParts.push('税前');
+      }
+      if (def.id === 'lanternkeeper_q') {
+        const enemyDmg = Math.round(rawSubtotal * LANTERNKEEPER_Q_DAMAGE_RATIO);
+        noteParts.push(`对敌 ${enemyDmg} 税前魔伤`);
+      }
+      if (tbMods.extraFlat > 0) {
+        noteParts.push(`含蓄伤 +${Math.round(tbMods.extraFlat)}`);
+      }
+      if (tbMods.passiveBonusPct > 0 && tbMods.ultBonusPct > 0) {
+        noteParts.push(`含逆潮 +${tbMods.passiveBonusPct}% & 残血 +${tbMods.ultBonusPct}%`);
+      } else if (tbMods.passiveBonusPct > 0) {
+        noteParts.push(`含逆潮 +${tbMods.passiveBonusPct}%`);
+      }
+      const noteSuffix = noteParts.length > 0 ? `（${noteParts.join(' · ')}）` : '';
       estimateText = isUnlocked
-        ? `当前 ${displayRank} 阶约 ${total}${preMitSuffix}`
-        : `1 阶预计约 ${total}${preMitSuffix}`;
+        ? `当前 ${displayRank} 阶约 ${total}${noteSuffix}`
+        : `1 阶预计约 ${total}${noteSuffix}`;
     }
   }
 
@@ -274,6 +386,9 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
   attackDamage: number;
   abilityPower: number;
   maxHp: number;
+  hp: number;
+  alive: boolean;
+  stanceStoredDamage: number;
 } {
   const levelOffset = Math.max(0, sanitizeHeroLevel(vm.level) - 1);
   const fallbackAd = finiteNonNegative(
@@ -284,6 +399,8 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
     vm.heroDef.baseStats.abilityPower + levelOffset * vm.heroDef.growthStats.abilityPower,
     0,
   );
+  const maxHp = finiteNonNegative(vm.maxHp, 0);
+  const hp = Math.min(maxHp, finiteNonNegative(vm.hp, maxHp));
   return {
     attackDamage:
       vm.attackDamage === undefined
@@ -293,7 +410,10 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
       vm.abilityPower === undefined
         ? fallbackAp
         : finiteNonNegative(vm.abilityPower, 0),
-    maxHp: finiteNonNegative(vm.maxHp, 0),
+    maxHp,
+    hp,
+    alive: Boolean(vm.alive),
+    stanceStoredDamage: finiteNonNegative(vm.tidebreaker?.stanceStoredDamage, 0),
   };
 }
 
@@ -552,7 +672,7 @@ export function mountSkillBar(
           </div>
           <div class="bl-bar-track">
             <div class="bl-bar-fill bl-bar-fill--hp" data-role="hp-fill" style="width:100%"></div>
-            <div class="bl-bar-shield" data-role="shield-fill" style="left:0%;width:0%"></div>
+            <div class="bl-bar-shield" data-role="shield-fill" style="display:none;left:0%;width:0%"></div>
             <div class="bl-bar-label"><span>生命</span><span data-role="hp-text">0 / 0</span></div>
           </div>
           <div class="bl-bar-track">

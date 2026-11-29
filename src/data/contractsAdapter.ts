@@ -33,12 +33,52 @@ function mapSkillTargetType(targetType: SkillTargetType): ContractSkillTargetTyp
   return targetType === 'enemy_unit' ? 'unit' : targetType;
 }
 
+function formatContractPercent(ratio: number): string {
+  const pct = Math.round(ratio * 10000) / 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
+}
+
+function formatContractSkillFormula(skill: SkillDefinition): string {
+  const values = Array.isArray(skill.baseValues)
+    ? skill.baseValues.filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+      )
+    : [];
+  const isPercentBase = values.length > 0 && values.every((v) => v > 0 && v < 1);
+  const parts: string[] = [];
+  if (isPercentBase) {
+    parts.push(`${values.map(formatContractPercent).join('/')}目标最大生命`);
+  } else if (values.length > 0) {
+    parts.push(
+      values
+        .map((v) => {
+          const rounded = Math.round(v * 100) / 100;
+          return Number.isInteger(rounded) ? String(rounded) : String(Number(rounded.toFixed(2)));
+        })
+        .join('/'),
+    );
+  }
+  if (typeof skill.adRatio === 'number' && Number.isFinite(skill.adRatio) && skill.adRatio > 0) {
+    parts.push(`${formatContractPercent(skill.adRatio)}攻击`);
+  }
+  if (typeof skill.apRatio === 'number' && Number.isFinite(skill.apRatio) && skill.apRatio > 0) {
+    parts.push(`${formatContractPercent(skill.apRatio)}法强`);
+  }
+  if (typeof skill.hpRatio === 'number' && Number.isFinite(skill.hpRatio) && skill.hpRatio > 0) {
+    parts.push(`${formatContractPercent(skill.hpRatio)}最大生命`);
+  }
+  return parts.join('+');
+}
+
 function toContractSkillDefinition(skill: SkillDefinition): ContractSkillDefinition {
+  const formula = formatContractSkillFormula(skill);
+  const formulaSegment = formula ? `［数值：${formula}］` : '';
+  const upgradeSegment = skill.upgradeNote ? ` 阶位：${skill.upgradeNote}` : '';
   const base: ContractSkillDefinition = {
     slot: skill.slot,
     id: skill.id,
     name: skill.name,
-    description: `${skill.summary}（何时施放：${skill.whenToCast}；何时留手：${skill.whenNotToCast}）`,
+    description: `${skill.summary}${formulaSegment}${upgradeSegment}（何时施放：${skill.whenToCast}；何时留手：${skill.whenNotToCast}）`,
     targetType: mapSkillTargetType(skill.targetType),
     range: skill.range,
     cooldowns: [...skill.cooldown],
@@ -143,7 +183,7 @@ export function toContractItemDefinition(item: ItemDefinition): ContractItemDefi
   }
   if (item.passiveDesc !== undefined) {
     contractItem.passiveDesc = item.passiveName
-      ? `${item.passiveName}：${item.passiveDesc}`
+      ? `【${item.passiveName}】${item.passiveDesc}`
       : item.passiveDesc;
   }
 

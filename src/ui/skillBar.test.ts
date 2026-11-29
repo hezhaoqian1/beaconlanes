@@ -828,6 +828,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       const shieldFillEl = root.querySelector('[data-role="shield-fill"]')!;
       const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
 
+      // [Audit2 P1-5] 挂载初态（尚未调用 update 前）护盾条必须 display:none，杜绝 1.5px 亮色左边框伪影
+      expect(shieldFillEl.attributes.style).toContain('display:none');
+
       // 残血 40% 血 + 20% 盾 -> 护盾无缝紧贴血条右端 left = 40.0%, width = 20.0%
       const lowHpVm = buildSkillBarViewModel(
         makeHeroUnit({
@@ -873,6 +876,74 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
 
       handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
       expect(tooltipEl.innerHTML).toContain('当前 2 阶约 200');
+
+      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 451 而非 273，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
+      const tbLowHpVm = buildSkillBarViewModel(
+        makeHeroUnit({
+          heroId: 'tidebreaker',
+          level: 6,
+          hp: 279,
+          maxHp: 930,
+          attackDamage: 85,
+          alive: true,
+        }),
+        {
+          tidebreaker: {
+            missingHpPercent: 70,
+            passiveDamageBonusPercent: 35,
+            passiveAttackSpeedBonusPercent: 19.6,
+            q2Ready: false,
+            q2RemainingSeconds: 0,
+            stanceRemainingSeconds: 1.0,
+            stanceStoredDamage: 140,
+            lastRKillCount: 0,
+            lastRRefundPercent: 0,
+          },
+        },
+      )!;
+      handle.update(tbLowHpVm);
+      handle.setTooltipSlot('R');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 451（税前 · 含逆潮 +35% &amp; 残血 +30%）');
+
+      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 273
+      handle.update({ ...tbLowHpVm, hp: 930 });
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 273（税前）');
+      expect(tooltipEl.innerHTML).not.toContain('含逆潮');
+
+      // 阵亡（alive: false, hp: 0）不误加残血增伤
+      handle.update({ ...tbLowHpVm, hp: 0, alive: false });
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 273（税前）');
+      expect(tooltipEl.innerHTML).not.toContain('含逆潮');
+
+      // 断潮客 W 残血 + 蓄伤 140：2 阶 (90 + 85*0.4 + 140) * 1.35 = 264 * 1.35 = 356.4 -> 356
+      handle.update(tbLowHpVm);
+      handle.setTooltipSlot('W');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 356（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
+
+      // 灯语者 Q 双效（治疗 + 72% 对敌魔伤）与多段/持续/二爆技能口径
+      const lkQFormula = formatSkillFormula(HERO_MAP.lanternkeeper.skills.Q, {
+        rank: 2,
+        unlocked: true,
+        attackDamage: 60,
+        abilityPower: 100,
+        maxHp: 800,
+      });
+      expect(lkQFormula.formulaText).toBe(
+        '治疗：72 / 108 / 148 + 46% 法强（低血治疗+30% · 对敌72%魔伤）',
+      );
+      expect(lkQFormula.estimateText).toBe('当前 2 阶约 154（对敌 111 税前魔伤）');
+
+      expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
+        '（单箭 · 5箭贴脸最高 2.4×）',
+      );
+      expect(formatSkillFormula(HERO_MAP.ironwall.skills.R).formulaText).toContain(
+        '（40%瞬发+60%震伤 · 12级+50%二爆）',
+      );
+      expect(formatSkillFormula(HERO_MAP.nightswallow.skills.Q).formulaText).toContain(
+        '（单刃 · 交汇主目标 1.65×）',
+      );
+      expect(formatSkillFormula(HERO_MAP.starspark.skills.W).formulaText).toContain('（4秒9跳总伤）');
+      expect(formatSkillFormula(HERO_MAP.lanternkeeper.skills.E).formulaText).toContain('（4秒5跳总伤）');
 
       handle.destroy();
     });

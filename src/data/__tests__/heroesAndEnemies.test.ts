@@ -640,6 +640,13 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expect(contractHero?.skills.R.manaCosts).toEqual(hero.skills.R.manaCost);
       expect(contractHero?.skills.Q.description).toContain('何时施放');
       expect(contractHero?.skills.Q.description).toContain('何时留手');
+      for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+        const desc = contractHero?.skills[slot].description ?? '';
+        expect(desc).toContain('［数值：');
+        expect(desc).toContain('阶位：');
+        expect(desc).not.toContain('0.03');
+        expect(desc).not.toContain('0.045');
+      }
     }
     expect(getContractHeroDefinition('nightswallow')?.skills.R.targetType).toBe('unit');
     expect(getContractHeroDefinition('unknown_hero')).toBeUndefined();
@@ -655,7 +662,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         expect(contractItem?.recipe).toBeUndefined();
       } else {
         expect(contractItem?.recipe).toEqual(item.recipe);
-        expect(contractItem?.passiveDesc).toContain(item.passiveName ?? '');
+        expect(contractItem?.passiveDesc).toContain(`【${item.passiveName ?? ''}】`);
+        expect(contractItem?.passiveDesc).not.toContain('：唯一被动：');
       }
       if (item.stats.attackSpeedPct !== undefined) {
         expect(contractItem?.stats.attackSpeed).toBe(item.stats.attackSpeedPct);
