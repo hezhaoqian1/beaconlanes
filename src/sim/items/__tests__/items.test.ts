@@ -1164,4 +1164,110 @@ describe('Economy, Prep Interest & Gold Rewards', () => {
       }
     }
   });
+
+  it('[Shop Validation · 法术品类] verifies exact buy/sell/full-slot duplicate-shard crafting and unique passive/cap math for all 4 magic items', () => {
+    const magicItems = getItemsByCategory('magic');
+    expect(magicItems.map((i) => i.id)).toEqual([
+      'star_shard',
+      'astral_scepter',
+      'void_prism',
+      'chronicle_codex',
+    ]);
+
+    for (const item of magicItems) {
+      expect(getItemSellValue(item.id)).toBe(Math.floor(item.cost * 0.7));
+
+      if (item.tier === 2) {
+        // 0-component direct buy & 70% sell refund
+        const bought = buyItem(createEconomyState(2000), item.id);
+        expect(bought.ok).toBe(true);
+        expect(bought.netCost).toBe(item.cost);
+        expect(bought.economy.inventory).toEqual([item.id]);
+        const sold = sellItem(bought.economy, 0);
+        expect(sold.ok).toBe(true);
+        expect(sold.refund).toBe(Math.floor(item.cost * 0.7));
+        expect(sold.economy.inventory).toEqual([]);
+
+        // Full 6-slot bag with 1 matching component crafts in-place (6 -> 6 slots)
+        const fullWithOne = {
+          ...createEconomyState(2000),
+          inventory: [
+            item.recipe[0]!,
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+          ],
+        };
+        const craftedOne = buyItem(fullWithOne, item.id);
+        expect(craftedOne.ok).toBe(true);
+        expect(craftedOne.economy.inventory).toHaveLength(6);
+        expect(craftedOne.consumedSlots).toEqual([0]);
+        expect(craftedOne.netCost).toBe(
+          item.cost - (getItemDefinition(item.recipe[0]!)?.cost ?? 0),
+        );
+
+        // Full 6-slot bag with both components (including duplicate star_shard + star_shard) shrinks 6 -> 5 slots
+        const fullWithTwo = {
+          ...createEconomyState(2000),
+          inventory: [
+            item.recipe[0]!,
+            item.recipe[1]!,
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+          ],
+        };
+        const craftedTwo = buyItem(fullWithTwo, item.id);
+        expect(craftedTwo.ok).toBe(true);
+        expect(craftedTwo.economy.inventory).toHaveLength(5);
+        expect(craftedTwo.consumedSlots).toEqual([0, 1]);
+        expect(craftedTwo.netCost).toBe(item.combineCost);
+
+        // Full 6-slot bag with 0 matching components is cleanly blocked
+        const blocked = quoteItemPurchase(
+          {
+            ...createEconomyState(2000),
+            inventory: [
+              'oak_buckler',
+              'oak_buckler',
+              'oak_buckler',
+              'oak_buckler',
+              'oak_buckler',
+              'oak_buckler',
+            ],
+          },
+          item.id,
+        );
+        expect(blocked.canBuy).toBe(false);
+        expect(blocked.reason).toBe('inventory_full');
+      }
+    }
+
+    // Magic stat caps & unique astral_amplify non-stacking check:
+    // - 2x astral_scepter: flat AP stacks (+144), unique astral_amplify multiplies ONCE (x1.18, never x1.18^2)
+    const twoScepters = computeHeroStats(TEST_HERO, 1, ['astral_scepter', 'astral_scepter']);
+    expect(twoScepters.abilityPower).toBeCloseTo(
+      (TEST_HERO.baseStats.abilityPower + 72 * 2) * ASTRAL_AMPLIFY_MULTIPLIER,
+      6,
+    );
+    // - 4x void_prism: magicPen caps at MAX_MAGIC_PEN (60), not 80
+    const fourPrisms = computeHeroStats(TEST_HERO, 1, [
+      'void_prism',
+      'void_prism',
+      'void_prism',
+      'void_prism',
+    ]);
+    expect(fourPrisms.magicPen).toBe(MAX_MAGIC_PEN);
+    expect(fourPrisms.omnivamp).toBeCloseTo(0.4, 6);
+    // - 3x chronicle_codex: CDR caps at MAX_CDR (0.40), not 0.54
+    const threeCodices = computeHeroStats(TEST_HERO, 1, [
+      'chronicle_codex',
+      'chronicle_codex',
+      'chronicle_codex',
+    ]);
+    expect(threeCodices.cdr).toBe(MAX_CDR);
+  });
 });

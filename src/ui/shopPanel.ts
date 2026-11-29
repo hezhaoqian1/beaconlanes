@@ -1170,12 +1170,17 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
   const formulaLeftHtml = formulaParts.join(
     '<span class="bl-shop-formula-op">+</span>',
   );
-  const progressSummary =
+  const progressSummaryText =
     tree.savedGold > 0
       ? tree.missingComponents.length > 0
-        ? `<span class="bl-shop-tree-progress bl-shop-tree-progress--active">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g · 含缺件直购）</span>`
-        : `<span class="bl-shop-tree-progress bl-shop-tree-progress--active">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g）</span>`
-      : `<span class="bl-shop-tree-progress">已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g（缺件可单买或直购）</span>`;
+        ? `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g · 含缺件直购）`
+        : `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g）`
+      : `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g（缺件可单买或直购）`;
+  const progressSummaryClass =
+    tree.savedGold > 0
+      ? 'bl-shop-tree-progress bl-shop-tree-progress--active'
+      : 'bl-shop-tree-progress';
+  const progressSummary = `<span class="${progressSummaryClass}" title="${escapeHtml(progressSummaryText)}">${escapeHtml(progressSummaryText)}</span>`;
   const resultChipHtml =
     tree.savedGold > 0
       ? `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} · 实付 ${tree.netCost}g<em class="bl-shop-formula-saved">（已抵 ${tree.savedGold}g）</em></span>`

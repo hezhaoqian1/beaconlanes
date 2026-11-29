@@ -1046,4 +1046,169 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(breakerCardHtml).toContain('bl-shop-item-card--affordable');
     expect(breakerCardHtml).not.toContain('bl-shop-owned-tag--warn');
   });
+
+  it('[Shop Validation · 法术品类] validates all 4 magic items: catalog filter, recommended defaults, duplicate-shard astral_scepter 0/1/2 discounts, progress tooltip, and owned amber consistency', () => {
+    // 1. 法术分类精确覆盖 1 件基础件 + 3 件成品 = 4 件；星火术士与灯语者默认按推荐顺序选中编年星典
+    const starsparkMagicVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'magic',
+      heroId: 'starspark',
+    });
+    expect(starsparkMagicVm.filteredItems.map((entry) => entry.itemId)).toEqual([
+      'star_shard',
+      'astral_scepter',
+      'void_prism',
+      'chronicle_codex',
+    ]);
+    expect(starsparkMagicVm.selectedItemId).toBe('chronicle_codex');
+    expect(
+      starsparkMagicVm.filteredItems
+        .filter((e) => e.isRecommended)
+        .map((e) => e.itemId),
+    ).toEqual(['astral_scepter', 'void_prism', 'chronicle_codex']);
+
+    const lanternMagicVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      filter: 'magic',
+      heroId: 'lanternkeeper',
+    });
+    expect(lanternMagicVm.selectedItemId).toBe('chronicle_codex');
+    expect(
+      lanternMagicVm.filteredItems
+        .filter((e) => e.isRecommended)
+        .map((e) => e.itemId),
+    ).toEqual(['astral_scepter', 'chronicle_codex']);
+
+    // 2. 逐件校验全部 3 件法术成品在 0/1/2 散件（含星图权杖双星尘碎晶同散件配方）与已持有态的折抵、title 提示与琥珀警告
+    const magicFinishedSpecs: readonly {
+      id: ItemId;
+      recipe: readonly [ItemId, ItemId];
+      fullCost: number;
+      combineCost: number;
+      firstDiscount: number;
+      secondDiscount: number;
+      expectedStatLabel: string;
+    }[] = [
+      {
+        id: 'astral_scepter',
+        recipe: ['star_shard', 'star_shard'],
+        fullCost: 1250,
+        combineCost: 650,
+        firstDiscount: 300,
+        secondDiscount: 600,
+        expectedStatLabel: '法强 +72',
+      },
+      {
+        id: 'void_prism',
+        recipe: ['star_shard', 'ember_fang'],
+        fullCost: 1200,
+        combineCost: 550,
+        firstDiscount: 300,
+        secondDiscount: 650,
+        expectedStatLabel: '法术穿透 +20',
+      },
+      {
+        id: 'chronicle_codex',
+        recipe: ['star_shard', 'mana_bell'],
+        fullCost: 1100,
+        combineCost: 520,
+        firstDiscount: 300,
+        secondDiscount: 580,
+        expectedStatLabel: '冷却缩减 +18%',
+      },
+    ];
+
+    for (const spec of magicFinishedSpecs) {
+      const vm0 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [],
+        filter: 'magic',
+        selectedItemId: spec.id,
+      });
+      expect(vm0.recipeTree?.fullCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.combineCost).toBe(spec.combineCost);
+      expect(vm0.recipeTree?.netCost).toBe(spec.fullCost);
+      expect(vm0.recipeTree?.savedGold).toBe(0);
+      const html0 = renderShopDetailHtml(vm0);
+      expect(html0).toContain('bl-shop-passive-status--live');
+      expect(html0).toContain(spec.expectedStatLabel);
+      expect(html0).toContain('class="bl-shop-tree-progress" title="已备齐 0/2');
+
+      const vm1 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.recipe[0]],
+        filter: 'magic',
+        selectedItemId: spec.id,
+      });
+      expect(vm1.recipeTree?.ownedComponentCount).toBe(1);
+      expect(vm1.recipeTree?.savedGold).toBe(spec.firstDiscount);
+      expect(vm1.recipeTree?.netCost).toBe(spec.fullCost - spec.firstDiscount);
+      expect(vm1.recipeTree?.components[0]?.owned).toBe(true);
+      expect(vm1.recipeTree?.components[1]?.owned).toBe(false);
+      expect(renderShopDetailHtml(vm1)).toContain(
+        `title="已备齐 1/2 · 实付差价 ${spec.fullCost - spec.firstDiscount}g（已抵 ${spec.firstDiscount}g · 含缺件直购）"`,
+      );
+
+      const vm2 = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [...spec.recipe],
+        filter: 'magic',
+        selectedItemId: spec.id,
+      });
+      expect(vm2.recipeTree?.ownedComponentCount).toBe(2);
+      expect(vm2.recipeTree?.savedGold).toBe(spec.secondDiscount);
+      expect(vm2.recipeTree?.netCost).toBe(spec.combineCost);
+      expect(vm2.recipeTree?.components.every((c) => c.owned)).toBe(true);
+
+      const vmOwned = buildShopPanelViewModel({
+        gold: 2000,
+        inventory: [spec.id],
+        filter: 'magic',
+        selectedItemId: spec.id,
+      });
+      const ownedHtml = renderShopDetailHtml(vmOwned);
+      expect(ownedHtml).toContain('bl-shop-passive-status--warn');
+      expect(ownedHtml).not.toContain('bl-shop-passive-status--live');
+      expect(ownedHtml).toContain('data-testid="shop-dup-warning"');
+      expect(ownedHtml).toContain(`避免白亏 ${spec.combineCost}g 合成费`);
+    }
+
+    // 3. 基础件「星尘碎晶」升级去向列表精确覆盖 3 件法术成品，同散件星图权杖仅 1 枚星尘碎晶时 selfOwned=true 且 partnerOwned=false
+    const shardUpgradeVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['astral_scepter', 'star_shard'],
+      filter: 'magic',
+      selectedItemId: 'star_shard',
+      heroId: 'starspark',
+    });
+    const magicUpgradeById = new Map(
+      shardUpgradeVm.buildsInto.map((u) => [u.itemId, u]),
+    );
+    expect([...magicUpgradeById.keys()].sort()).toEqual([
+      'astral_scepter',
+      'chronicle_codex',
+      'void_prism',
+    ]);
+    expect(magicUpgradeById.get('astral_scepter')?.ownedCount).toBe(1);
+    expect(magicUpgradeById.get('astral_scepter')?.selfOwned).toBe(true);
+    expect(magicUpgradeById.get('astral_scepter')?.partnerOwned).toBe(false);
+    expect(magicUpgradeById.get('astral_scepter')?.netCost).toBe(950);
+    expect(magicUpgradeById.get('void_prism')?.ownedCount).toBe(0);
+    expect(magicUpgradeById.get('chronicle_codex')?.ownedCount).toBe(0);
+
+    // 4. 左侧目录卡：已持有星图权杖切琥珀标并关绿框诱购，未持有破界星棱与基础星尘碎晶状态正确
+    const astralEntry = shardUpgradeVm.filteredItems.find(
+      (e) => e.itemId === 'astral_scepter',
+    )!;
+    const astralCardHtml = renderCatalogCardHtml(astralEntry);
+    expect(astralCardHtml).not.toContain('bl-shop-item-card--affordable');
+    expect(astralCardHtml).toContain('bl-shop-owned-tag--warn');
+
+    const prismEntry = shardUpgradeVm.filteredItems.find((e) => e.itemId === 'void_prism')!;
+    const prismCardHtml = renderCatalogCardHtml(prismEntry);
+    expect(prismCardHtml).toContain('bl-shop-item-card--affordable');
+    expect(prismCardHtml).not.toContain('bl-shop-owned-tag--warn');
+  });
 });
