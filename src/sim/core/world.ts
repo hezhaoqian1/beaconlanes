@@ -62,6 +62,7 @@ import {
   BEAST_BUFF_HP_REGEN_PER_SEC,
   BEAST_BUFF_MAGNITUDE,
   BEAST_BUFF_MANA_REGEN_PER_SEC,
+  BEAST_LEASH_SELF_RADIUS,
   createBeastRuntimeState,
   getBeastForWave,
   pickBeastLair,
@@ -301,6 +302,7 @@ export class SimWorld {
   private readonly activeLanes: readonly LaneId[];
   private readonly maxWaves: number;
   private readonly heroIds: readonly HeroId[];
+  private readonly initialCompanionLanes?: readonly LaneId[];
   private readonly waveLaneOffset: number;
 
   private nextEntityId: EntityId = 1;
@@ -422,6 +424,10 @@ export class SimWorld {
       options.heroIds && options.heroIds.length > 0
         ? [...options.heroIds]
         : ['temp_vanguard'];
+    this.initialCompanionLanes =
+      options.companionLanes && options.companionLanes.length > 0
+        ? [...options.companionLanes]
+        : undefined;
 
     this.liveWorldView = {
       seed: this.rng.seed,
@@ -794,6 +800,9 @@ export class SimWorld {
       seed: this.rng.seed,
       mode: this.mode,
       heroIds: [...this.heroIds],
+      ...(this.initialCompanionLanes
+        ? { companionLanes: [...this.initialCompanionLanes] }
+        : {}),
       frames: this.replayFrames.map((frame) => ({
         tick: frame.tick,
         commands: frame.commands.map(cloneCommand),
@@ -983,11 +992,23 @@ export class SimWorld {
     }
     const dx = Number.isFinite(delta.x) ? delta.x : 0;
     const dy = Number.isFinite(delta.y) ? delta.y : 0;
-    unit.pos = clampToPlayableBounds(
-      { x: unit.pos.x + dx, y: unit.pos.y + dy },
-      unit.radius,
-      this.mode,
-    );
+    let nextX = unit.pos.x + dx;
+    let nextY = unit.pos.y + dy;
+    // Prevent knockback/pull skills from dragging a Woodland Night Beast out of its lair leash radius
+    if (unit.kind === 'beast') {
+      const beastState = this.beastStates.get(unit.id);
+      if (beastState) {
+        const ldx = nextX - beastState.lairPos.x;
+        const ldy = nextY - beastState.lairPos.y;
+        const ld = Math.hypot(ldx, ldy);
+        const maxSelf = BEAST_LEASH_SELF_RADIUS - 10;
+        if (ld > maxSelf && ld > 1e-4) {
+          nextX = beastState.lairPos.x + (ldx / ld) * maxSelf;
+          nextY = beastState.lairPos.y + (ldy / ld) * maxSelf;
+        }
+      }
+    }
+    unit.pos = clampToPlayableBounds({ x: nextX, y: nextY }, unit.radius, this.mode);
   }
 
   private spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId {
@@ -1119,11 +1140,15 @@ export class SimWorld {
       }
     }
 
-    // Provoke dormant Woodland Night Beast when damaged by an ally
+    // Provoke dormant Woodland Night Beast when damaged by an ally (never re-aggro while returning or outside leash)
     if (target.kind === 'beast' && source?.team === 'ally') {
       const beastState = this.beastStates.get(target.id);
-      if (beastState) {
-        beastState.engaged = true;
+      if (beastState && !beastState.returning) {
+        const ldx = target.pos.x - beastState.lairPos.x;
+        const ldy = target.pos.y - beastState.lairPos.y;
+        if (ldx * ldx + ldy * ldy <= BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS) {
+          beastState.engaged = true;
+        }
       }
     }
 

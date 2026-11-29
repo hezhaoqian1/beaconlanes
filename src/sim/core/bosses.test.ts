@@ -129,6 +129,7 @@ describe('M2.1 Milestone Bosses (Waves 5 / 10 / 15 / 20)', () => {
     let bossUnitId = 0;
     let damagedTo70 = false;
     let sawAegis = false;
+    let shatterBreakTick = -1;
     let shatteredAegis = false;
     let preShatterHit = 0;
     let postShatterHit = 0;
@@ -186,18 +187,16 @@ describe('M2.1 Milestone Bosses (Waves 5 / 10 / 15 / 20)', () => {
               amount: boss.shield + 100,
               damageType: 'true',
             });
-          } else if (sawAegis && !shatteredAegis && boss.shield <= 0.5) {
-            // Wait 1 tick for updateBosses to detect shield break and apply vulnerableUntilTick
-            const hasShred = boss.statuses.some((s) => s.kind === 'armor_shred');
-            if (hasShred) {
-              shatteredAegis = true;
-              postShatterHit = ctx.applyDamage({
-                sourceId: hero.id,
-                targetId: boss.id,
-                amount: 200,
-                damageType: 'true',
-              });
-            }
+            shatterBreakTick = ctx.world.tick;
+          } else if (sawAegis && !shatteredAegis && shatterBreakTick >= 0 && ctx.world.tick >= shatterBreakTick + 1) {
+            // 1 full tick after shield break so Step 5 updateBosses has applied vulnerableUntilTick
+            shatteredAegis = true;
+            postShatterHit = ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: boss.id,
+              amount: 200,
+              damageType: 'true',
+            });
           }
         },
       },

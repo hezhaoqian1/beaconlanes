@@ -102,7 +102,7 @@ function acquireBossTarget(boss: UnitState, host: BossHostContext): UnitState | 
   let bestStructureDist = Infinity;
   let bestUnit: UnitState | null = null;
   let bestUnitDist = Infinity;
-  const reachPad = Math.max(BOSS_AGGRO_RANGE, boss.attackRange + boss.radius + 90);
+  const reachPad = Math.max(BOSS_AGGRO_RANGE, boss.attackRange + 90);
 
   for (let i = 0; i < host.units.length; i++) {
     const u = host.units[i];
@@ -110,7 +110,7 @@ function acquireBossTarget(boss: UnitState, host: BossHostContext): UnitState | 
       continue;
     }
     const d = Math.hypot(u.pos.x - boss.pos.x, u.pos.y - boss.pos.y);
-    const maxDist = Math.max(reachPad, boss.attackRange + boss.radius + u.radius + 20);
+    const maxDist = Math.max(reachPad, getBossEffectiveReach(boss, u) + 20);
     if (d > maxDist) {
       continue;
     }
@@ -126,13 +126,44 @@ function acquireBossTarget(boss: UnitState, host: BossHostContext): UnitState | 
   }
 
   // Ironmaw (W5 siege boss) prioritizes towers within reach; other bosses prioritize nearest unit/hero then tower
-  if (boss.bossId === 'boss_ironmaw' && bestStructure && bestStructureDist <= boss.attackRange + boss.radius + bestStructure.radius + 95) {
+  if (
+    boss.bossId === 'boss_ironmaw' &&
+    bestStructure &&
+    bestStructureDist <= getBossEffectiveReach(boss, bestStructure) + 95
+  ) {
     return bestStructure;
   }
-  if (bestUnit && bestUnitDist <= boss.attackRange + boss.radius + bestUnit.radius + 70) {
+  if (bestUnit && bestUnitDist <= getBossEffectiveReach(boss, bestUnit) + 70) {
     return bestUnit;
   }
   return bestStructure ?? bestUnit;
+}
+
+function getBossEffectiveReach(boss: UnitState, target: UnitState): number {
+  return Math.max(boss.attackRange, boss.radius + target.radius + 12);
+}
+
+function advanceBossWaypointIndex(boss: UnitState, wps: readonly Vec2[]): number {
+  let idx = Math.max(0, Math.min(wps.length - 1, boss.waypointIndex ?? 1));
+  while (idx < wps.length - 1) {
+    const curWp = wps[idx];
+    if (distSq(boss.pos, curWp) <= BOSS_WAYPOINT_EPS * BOSS_WAYPOINT_EPS) {
+      idx += 1;
+      continue;
+    }
+    const refPrev = idx > 0 ? wps[idx - 1] : curWp;
+    const refNext = idx > 0 ? curWp : wps[idx + 1];
+    const segDx = refNext.x - refPrev.x;
+    const segDy = refNext.y - refPrev.y;
+    const passedPlane = (boss.pos.x - curWp.x) * segDx + (boss.pos.y - curWp.y) * segDy >= 0;
+    if (passedPlane) {
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  boss.waypointIndex = idx;
+  return idx;
 }
 
 function advanceBossMovement(
@@ -140,6 +171,10 @@ function advanceBossMovement(
   target: UnitState | null,
   host: BossHostContext,
 ): void {
+  const lane: LaneId = boss.lane ?? 'mid';
+  const wps = host.laneWaypoints[lane];
+  const wpIdx = wps && wps.length > 0 ? advanceBossWaypointIndex(boss, wps) : 0;
+
   const canMove = !hasActiveStatus(boss, 'stun') && !hasActiveStatus(boss, 'root');
   if (!canMove) {
     boss.vel.x = 0;
@@ -157,7 +192,7 @@ function advanceBossMovement(
   let dest: Vec2 | null = null;
   if (target) {
     const d = Math.hypot(target.pos.x - boss.pos.x, target.pos.y - boss.pos.y);
-    const reach = boss.attackRange + boss.radius + target.radius;
+    const reach = getBossEffectiveReach(boss, target);
     if (d <= reach) {
       boss.vel.x = 0;
       boss.vel.y = 0;
@@ -165,17 +200,8 @@ function advanceBossMovement(
       return;
     }
     dest = target.pos;
-  } else {
-    const lane: LaneId = boss.lane ?? 'mid';
-    const wps = host.laneWaypoints[lane];
-    if (wps && wps.length > 0) {
-      let idx = Math.max(0, Math.min(wps.length - 1, boss.waypointIndex ?? 1));
-      while (idx < wps.length - 1 && distSq(boss.pos, wps[idx]) <= BOSS_WAYPOINT_EPS * BOSS_WAYPOINT_EPS) {
-        idx += 1;
-      }
-      boss.waypointIndex = idx;
-      dest = wps[idx];
-    }
+  } else if (wps && wps.length > 0) {
+    dest = wps[wpIdx];
   }
 
   if (!dest) {
@@ -374,20 +400,19 @@ function updateBossPassivePhaseStates(
   if (boss.bossId === 'boss_eclipse_sovereign') {
     if (state.aegisActive) {
       if (boss.shield <= 0.5) {
-        // Crown Shattered! Sovereign takes +25% bonus damage for 2s
+        // Crown Shattered! Sovereign takes exact +25% bonus damage for 2s (no duplicate armor/mr shred)
         state.aegisActive = false;
         state.vulnerableUntilTick = host.tick + 2 * SIM_TICK_RATE;
-        host.applyStatus(boss.id, {
-          kind: 'armor_shred',
+        host.spawnZone({
+          team: 'enemy',
           sourceId: boss.id,
-          remainingTicks: 2 * SIM_TICK_RATE,
-          magnitude: 18,
-        });
-        host.applyStatus(boss.id, {
-          kind: 'mr_shred',
-          sourceId: boss.id,
-          remainingTicks: 2 * SIM_TICK_RATE,
-          magnitude: 18,
+          pos: { x: boss.pos.x, y: boss.pos.y },
+          radius: 78,
+          remainingTicks: 24,
+          totalTicks: 24,
+          color: 0xffd966,
+          isDangerToPlayer: false,
+          label: '冠冕碎裂',
         });
       } else if (host.tick >= state.aegisEndTick) {
         state.aegisActive = false;
@@ -772,7 +797,7 @@ export function tickSingleBoss(
     boss.attackCooldownTicks <= 0
   ) {
     const d = Math.hypot(target.pos.x - boss.pos.x, target.pos.y - boss.pos.y);
-    const reach = boss.attackRange + boss.radius + target.radius;
+    const reach = getBossEffectiveReach(boss, target);
     if (d <= reach) {
       boss.facing = Math.atan2(target.pos.y - boss.pos.y, target.pos.x - boss.pos.x);
       if (boss.attackRange >= 150) {

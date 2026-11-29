@@ -1,4 +1,4 @@
-import Phaser from 'phaser';
+import type Phaser from 'phaser';
 import {
   SIM_TICK_RATE,
   type EntityId,
@@ -54,6 +54,9 @@ interface FloatingTextItem {
   mergeTargetId: EntityId | null;
   mergeKind: 'damage' | null;
   accumulatedAmount: number;
+  pendingText: string;
+  pendingColor: string;
+  dirty: boolean;
 }
 
 interface TrackedDetonationZone {
@@ -77,6 +80,7 @@ const COLOR_DANGER_RED = 0xff3b5c;
 
 const MAX_TRANSIENT_EFFECTS = 64;
 const FLOATING_TEXT_POOL_SIZE = 28;
+const MAX_FLOAT_TEXT_SPAWNS_PER_FRAME = 10;
 const DAMAGE_MERGE_WINDOW_SEC = 0.38;
 const CULL_PADDING = 160;
 
@@ -319,6 +323,7 @@ export class BattlefieldRenderer {
   private readonly seenLabelIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitPositions = new Map<EntityId, Vec2>();
+  private readonly allyUnitIds = new Set<EntityId>();
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
   private readonly heroFacings = new Map<EntityId, number>();
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
@@ -340,6 +345,8 @@ export class BattlefieldRenderer {
   private staticLayoutKey = '';
   private elapsedTime = 0;
   private floatSpawnCounter = 0;
+  private floatSpawnsThisFrame = 0;
+  private urgentOverwriteCursor = 0;
   private destroyed = false;
 
   constructor(scene: Phaser.Scene) {
@@ -394,6 +401,9 @@ export class BattlefieldRenderer {
         mergeTargetId: null,
         mergeKind: null,
         accumulatedAmount: 0,
+        pendingText: '',
+        pendingColor: '#ffd966',
+        dirty: false,
       });
     }
   }
@@ -404,7 +414,10 @@ export class BattlefieldRenderer {
     }
     this.staticLayoutKey = '';
     this.elapsedTime = 0;
+    this.floatSpawnsThisFrame = 0;
+    this.urgentOverwriteCursor = 0;
     this.unitPositions.clear();
+    this.allyUnitIds.clear();
     this.prevHeroPositions.clear();
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
@@ -420,6 +433,8 @@ export class BattlefieldRenderer {
       item.mergeTargetId = null;
       item.mergeKind = null;
       item.accumulatedAmount = 0;
+      item.pendingText = '';
+      item.dirty = false;
       item.text.setVisible(false);
     }
     for (const label of this.unitLabels.values()) {
@@ -465,13 +480,18 @@ export class BattlefieldRenderer {
 
     const dt = clamp(Number.isFinite(frameDt) ? frameDt : 1 / 60, 0, 0.1);
     this.elapsedTime += dt;
+    this.floatSpawnsThisFrame = 0;
 
-    // Cache unit positions & hero facing for event VFX lookups (e.g., level_up, E dash departure)
+    // Cache unit positions, ally membership & hero facing for event VFX lookups
     this.unitPositions.clear();
+    this.allyUnitIds.clear();
     this.heroFacings.clear();
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       this.unitPositions.set(u.id, u.pos);
+      if (u.team === 'ally') {
+        this.allyUnitIds.add(u.id);
+      }
       if (u.kind === 'hero') {
         this.heroFacings.set(u.id, u.facing);
       }
@@ -655,6 +675,7 @@ export class BattlefieldRenderer {
     this.seenSplitZoneIds.clear();
     this.effects.length = 0;
     this.unitPositions.clear();
+    this.allyUnitIds.clear();
     this.prevHeroPositions.clear();
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
@@ -1285,9 +1306,9 @@ export class BattlefieldRenderer {
             color: 0xf4a6ff,
             duration: 0.36,
           });
-          this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解 ×2!', '#f4a8ff', 1.12, 1.05);
+          this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解 ×2!', '#f4a8ff', 1.12, 1.05, true);
         } else {
-          this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解打断!', '#c7d2ff', 1.05, 0.95);
+          this.spawnFloatingText(zone.pos.x, zone.pos.y - 34, '裂解打断!', '#c7d2ff', 1.05, 0.95, true);
         }
       }
 
@@ -1848,7 +1869,7 @@ export class BattlefieldRenderer {
       const siegeRadiusSq = 280 * 280;
       for (let i = 0; i < towers.length; i++) {
         const tw = towers[i];
-        if (!tw.alive || tw.maxHp <= 0) {
+        if (!tw.alive || tw.team !== 'ally' || tw.maxHp <= 0) {
           continue;
         }
         const ratio = tw.hp / tw.maxHp;
@@ -2912,16 +2933,27 @@ export class BattlefieldRenderer {
                 ev.amount,
                 color,
                 bigHit,
+                involvesPlayer,
               );
             } else if (ev.blocked >= 1) {
-              this.spawnFloatingText(ev.pos.x, ev.pos.y - 22, '吸收', '#ffe594', 0.9, 0.65);
+              this.spawnFloatingText(
+                ev.pos.x,
+                ev.pos.y - 22,
+                '吸收',
+                '#ffe594',
+                0.9,
+                0.65,
+                involvesPlayer,
+              );
             }
           }
           break;
         }
 
         case 'heal': {
-          if ((ev.amount >= 10 || ev.targetId === playerId) && (ev.targetId === playerId || isVisiblePos(ev.pos))) {
+          const isPlayerHeal = ev.targetId === playerId;
+          const isAllyHeal = isPlayerHeal || this.allyUnitIds.has(ev.targetId);
+          if (isAllyHeal && (isPlayerHeal || (ev.amount >= 10 && isVisiblePos(ev.pos)))) {
             this.spawnFloatingText(
               ev.pos.x,
               ev.pos.y - 20,
@@ -2929,6 +2961,7 @@ export class BattlefieldRenderer {
               '#69f0ae',
               0.94,
               0.78,
+              isPlayerHeal,
             );
           }
           break;
@@ -2957,6 +2990,7 @@ export class BattlefieldRenderer {
                 ev.isLastHitByPlayer ? '#ffd966' : '#d6c18b',
                 ev.isLastHitByPlayer ? 1.14 : 0.88,
                 0.98,
+                ev.isLastHitByPlayer || ev.victimKind === 'boss' || ev.victimKind === 'beast',
               );
             }
           }
@@ -2985,6 +3019,7 @@ export class BattlefieldRenderer {
               '#fff0a8',
               1.32,
               1.25,
+              true,
             );
           }
           break;
@@ -3003,7 +3038,7 @@ export class BattlefieldRenderer {
             color: COLOR_AMBER_GOLD,
             duration: 0.7,
           });
-          this.spawnFloatingText(ev.pos.x, ev.pos.y - 34, '防御塔失守!', '#ffb35c', 1.24, 1.3);
+          this.spawnFloatingText(ev.pos.x, ev.pos.y - 34, '防御塔失守!', '#ffb35c', 1.24, 1.3, true);
           break;
         }
 
@@ -3027,6 +3062,7 @@ export class BattlefieldRenderer {
             '#8cf4ff',
             1.16,
             1.35,
+            true,
           );
           break;
         }
@@ -3056,7 +3092,7 @@ export class BattlefieldRenderer {
             color: COLOR_WARM_IVORY,
             duration: 0.72,
           });
-          this.spawnFloatingText(ev.pos.x, ev.pos.y - 88, '防御塔重建完成!', '#ffe896', 1.28, 1.45);
+          this.spawnFloatingText(ev.pos.x, ev.pos.y - 88, '防御塔重建完成!', '#ffe896', 1.28, 1.45, true);
           break;
         }
 
@@ -3093,6 +3129,7 @@ export class BattlefieldRenderer {
             '#8cf7dc',
             1.32,
             1.65,
+            true,
           );
           break;
         }
@@ -3270,8 +3307,9 @@ export class BattlefieldRenderer {
     amount: number,
     color: string,
     bigHit: boolean,
+    urgent = false,
   ): void {
-    // Merge rapid hits on the same target within DAMAGE_MERGE_WINDOW_SEC into one clean number
+    // Merge rapid hits on the same target within DAMAGE_MERGE_WINDOW_SEC into one clean number (deferred rasterize)
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const item = this.floatingTexts[i];
       if (
@@ -3288,21 +3326,21 @@ export class BattlefieldRenderer {
         item.startX = x;
         item.startY = y;
         item.baseScale = Math.max(item.baseScale, mergedScale);
-        updateTextContentAndColor(item.text, `-${totalRounded}`, color);
-        item.text.setScale(item.baseScale * 1.2).setAlpha(1).setVisible(true);
+        item.pendingText = `-${totalRounded}`;
+        item.pendingColor = color;
+        item.dirty = true;
         return;
       }
     }
 
     const scale = bigHit ? 1.18 : 0.96;
-    const slot = this.spawnFloatingText(x, y, `-${Math.round(amount)}`, color, scale, 0.8);
+    const slot = this.spawnFloatingText(x, y, `-${Math.round(amount)}`, color, scale, 0.8, urgent);
     if (slot) {
       slot.mergeTargetId = targetId;
       slot.mergeKind = 'damage';
       slot.accumulatedAmount = amount;
       slot.startX = x;
       slot.driftX = 0;
-      slot.text.setPosition(x, y);
     }
   }
 
@@ -3313,25 +3351,39 @@ export class BattlefieldRenderer {
     color: string,
     scale: number,
     duration: number,
+    urgent = false,
   ): FloatingTextItem | null {
     if (this.floatingTexts.length === 0) {
       return null;
     }
+    if (!urgent && this.floatSpawnsThisFrame >= MAX_FLOAT_TEXT_SPAWNS_PER_FRAME) {
+      return null;
+    }
 
-    let slot = this.floatingTexts[0];
-    let oldestAge = -1;
+    let slot: FloatingTextItem | null = null;
+    let oldestAge = 0;
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const candidate = this.floatingTexts[i];
       if (!candidate.active) {
         slot = candidate;
         break;
       }
+      // Strictly > 0 so fresh slots created in this same frame are never overwritten in a slot-0 storm
       if (candidate.age > oldestAge) {
         oldestAge = candidate.age;
         slot = candidate;
       }
     }
 
+    if (slot === null) {
+      if (!urgent) {
+        return null;
+      }
+      slot = this.floatingTexts[this.urgentOverwriteCursor];
+      this.urgentOverwriteCursor = (this.urgentOverwriteCursor + 1) % this.floatingTexts.length;
+    }
+
+    this.floatSpawnsThisFrame += 1;
     this.floatSpawnCounter = (this.floatSpawnCounter + 1) % 7;
     const jitter = (this.floatSpawnCounter - 3) * 5.5;
 
@@ -3346,13 +3398,9 @@ export class BattlefieldRenderer {
     slot.mergeTargetId = null;
     slot.mergeKind = null;
     slot.accumulatedAmount = 0;
-
-    updateTextContentAndColor(slot.text, label, color);
-    slot.text
-      .setPosition(slot.startX, slot.startY)
-      .setScale(scale * 1.18)
-      .setAlpha(1)
-      .setVisible(true);
+    slot.pendingText = label;
+    slot.pendingColor = color;
+    slot.dirty = true;
 
     return slot;
   }
@@ -3370,8 +3418,16 @@ export class BattlefieldRenderer {
         item.mergeTargetId = null;
         item.mergeKind = null;
         item.accumulatedAmount = 0;
+        item.pendingText = '';
+        item.dirty = false;
         item.text.setVisible(false);
         continue;
+      }
+
+      // Flush text & color at most ONCE per slot per frame to prevent WebGL texImage2D storms
+      if (item.dirty) {
+        updateTextContentAndColor(item.text, item.pendingText, item.pendingColor);
+        item.dirty = false;
       }
 
       const p = clamp(item.age / item.duration, 0, 1);
@@ -3382,7 +3438,8 @@ export class BattlefieldRenderer {
       item.text
         .setPosition(item.startX + item.driftX * easeOut, item.startY - item.riseY * easeOut)
         .setScale(popScale)
-        .setAlpha(alpha);
+        .setAlpha(alpha)
+        .setVisible(true);
     }
   }
 }

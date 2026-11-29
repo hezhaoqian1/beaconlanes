@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { HeroModuleHooks, SimEvent } from '../contracts.ts';
+import { SIM_TICK_RATE, type HeroModuleHooks, type SimEvent } from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
 import { LANTERNKEEPER_R_DURATION_TICKS } from '../heroes/lanternkeeper.ts';
 import { getXpToNextLevel } from '../heroes/leveling.ts';
-import { BEACON_POS } from '../lanes/map.ts';
+import { BEACON_POS, WOODLAND_LAIRS } from '../lanes/map.ts';
 import { getEffectiveAttackSpeed } from './combat.ts';
 import { computeWorldDigest, runReplay } from './replay.ts';
 import { SimWorld } from './world.ts';
@@ -856,5 +856,324 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
       computeWorldDigest(worldA.getWorldView()),
     );
+  });
+
+  it('[Audit BUG-1] preserves custom companionLanes in ReplayLog and replays bit-identically from tick 0', () => {
+    const world = new SimWorld({
+      seed: 4101,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['right', 'left'],
+      hooks: createHeroSystem().hooks,
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    stepMany(world, 240);
+
+    const log = world.getReplayLog();
+    const replayed = runReplay(log, 240, createHeroSystem().hooks);
+    const origView = world.getWorldView();
+    const repView = replayed.world.getWorldView();
+
+    const origIronwall = origView.units.find((u) => u.heroId === 'ironwall')!;
+    const repIronwall = repView.units.find((u) => u.heroId === 'ironwall')!;
+    expect(origIronwall.assignedLane).toBe('right');
+    expect(repIronwall.assignedLane).toBe('right');
+    expect(computeWorldDigest(repView)).toBe(computeWorldDigest(origView));
+  });
+
+  it('[Audit BUG-2] clamps beast displacement inside lair leash and prevents permanent engaged-leash deadlock when outside lair', () => {
+    const westLair = WOODLAND_LAIRS[0].pos;
+    let readyToTest = false;
+    let testedClamp = false;
+    let distAfterClamp = 0;
+    let forcedOutside = false;
+    let distStartOutside = 0;
+
+    const world = new SimWorld({
+      seed: 4102,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          if (!readyToTest) return;
+          const beast = ctx.world.units.find((u) => u.kind === 'beast' && u.alive);
+          if (!beast) return;
+          const beastRef = ctx.getUnit(beast.id)!;
+
+          // 1) displaceUnit must never drag a neutral Beast past its lair leash radius (245px)
+          if (!testedClamp) {
+            testedClamp = true;
+            ctx.displaceUnit?.(beast.id, { x: 400, y: 0 });
+            distAfterClamp = Math.hypot(beastRef.pos.x - westLair.x, beastRef.pos.y - westLair.y);
+            // 2) Even if somehow placed outside 245px while hero continuously hits it nearby, it MUST return home!
+            beastRef.pos.x = westLair.x + 270;
+            beastRef.pos.y = westLair.y;
+            distStartOutside = 270;
+            forcedOutside = true;
+          }
+
+          if (forcedOutside) {
+            // Stand 50px away from the beast and poke it every tick (used to trigger infinite engage<->leash freeze!)
+            hero.pos.x = beastRef.pos.x + 50;
+            hero.pos.y = beastRef.pos.y;
+            ctx.applyDamage({ sourceId: hero.id, targetId: beast.id, amount: 2, damageType: 'true' });
+          }
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 60000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 6 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    readyToTest = true;
+    stepMany(world, 90);
+
+    const beastAfter = world.getWorldView().units.find((u) => u.kind === 'beast' && u.alive)!;
+    const distAfterReturn = Math.hypot(beastAfter.pos.x - westLair.x, beastAfter.pos.y - westLair.y);
+    expect(testedClamp).toBe(true);
+    expect(distAfterClamp).toBeLessThanOrEqual(240);
+    expect(distStartOutside).toBe(270);
+    // Beast must actively walk back toward its lair (not stand frozen at 270px!)
+    expect(distAfterReturn).toBeLessThan(180);
+  });
+
+  it('[Audit BUG-3] computes Boss effective attack reach via max() so Wave 10 Duskweaver cannot outrange Mid Outer Tower', () => {
+    let setupDone = false;
+    let towerId = 0;
+    let towerInitialHp = 0;
+    let bossId = 0;
+    let bossInitialHp = 0;
+    let distWhenBossHitTower = Infinity;
+
+    const world = new SimWorld({
+      seed: 4103,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 10) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return;
+          }
+          // Park all heroes safely near Beacon so only Mid Outer Tower and Duskweaver fight
+          hero.pos.x = 600;
+          hero.pos.y = 1540;
+          if (!hero.isPlayer) return;
+
+          const boss = ctx.world.units.find((u) => u.kind === 'boss' && u.alive);
+          const midOuter = ctx.world.units.find(
+            (u) => u.kind === 'tower' && u.alive && u.lane === 'mid' && u.towerTier === 'outer',
+          );
+          if (!boss || !midOuter) return;
+
+          // Clear non-boss minions so Duskweaver faces Mid Outer Tower cleanly
+          for (const u of ctx.world.units) {
+            if (u.alive && u.kind === 'minion') {
+              ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+            }
+          }
+
+          if (!setupDone) {
+            setupDone = true;
+            towerId = midOuter.id;
+            towerInitialHp = midOuter.hp;
+            bossId = boss.id;
+            bossInitialHp = boss.hp;
+            const bossRef = ctx.getUnit(boss.id)!;
+            bossRef.pos.x = midOuter.pos.x;
+            bossRef.pos.y = midOuter.pos.y - 315;
+            bossRef.waypointIndex = 1;
+          } else if (midOuter.hp < towerInitialHp && !Number.isFinite(distWhenBossHitTower)) {
+            distWhenBossHitTower = Math.hypot(
+              boss.pos.x - midOuter.pos.x,
+              boss.pos.y - midOuter.pos.y,
+            );
+          }
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 90000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 10 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    stepMany(world, 6 * SIM_TICK_RATE);
+
+    const viewAfter = world.getWorldView();
+    const bossAfter = viewAfter.units.find((u) => u.id === bossId)!;
+    const towerAfter = viewAfter.units.find((u) => u.id === towerId)!;
+    expect(setupDone).toBe(true);
+    expect(towerAfter.hp).toBeLessThan(towerInitialHp);
+    // Duskweaver (attackRange 240) must stop within <=242px so Mid Outer Tower (range 265) retaliates!
+    expect(distWhenBossHitTower).toBeLessThanOrEqual(245);
+    expect(bossAfter.hp).toBeLessThan(bossInitialHp);
+  });
+
+  it('[Audit BUG-4] applies exact +25% Crown Shatter amplification on physical & magic damage (no double armor/mr shred stack)', () => {
+    let prePhys = 0;
+    let preMagic = 0;
+    let postPhys = 0;
+    let postMagic = 0;
+    let sawAegis = false;
+    let shatterTick = -1;
+    let measuredPost = false;
+    let hadExtraShred = false;
+
+    const world = new SimWorld({
+      seed: 4104,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 20) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          const boss = ctx.world.units.find((u) => u.kind === 'boss' && u.alive);
+          if (!boss) return;
+          const bossRef = ctx.getUnit(boss.id)!;
+          bossRef.pos.x = 120;
+          bossRef.pos.y = 420;
+          hero.pos.x = 600;
+          hero.pos.y = 1480;
+
+          if (prePhys === 0) {
+            prePhys = ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: 400, damageType: 'physical' });
+            preMagic = ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: 400, damageType: 'magic' });
+            // Drop below 70% HP to trigger 1600 Umbral Aegis
+            ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: boss.maxHp * 0.35, damageType: 'true' });
+          } else if (!sawAegis && boss.shield >= 1200) {
+            sawAegis = true;
+            // Shatter the shield
+            ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: boss.shield + 50, damageType: 'true' });
+            shatterTick = ctx.world.tick;
+          } else if (shatterTick >= 0 && !measuredPost && ctx.world.tick >= shatterTick + 1) {
+            measuredPost = true;
+            hadExtraShred = boss.statuses.some((s) => s.kind === 'armor_shred' || s.kind === 'mr_shred');
+            postPhys = ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: 400, damageType: 'physical' });
+            postMagic = ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: 400, damageType: 'magic' });
+          }
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 150000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 20 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    for (let t = 0; t < 5 * SIM_TICK_RATE && !measuredPost; t++) {
+      world.step();
+    }
+
+    expect(measuredPost).toBe(true);
+    expect(hadExtraShred).toBe(false);
+    expect(postPhys / prePhys).toBeCloseTo(1.25, 2);
+    expect(postMagic / preMagic).toBeCloseTo(1.25, 2);
+  });
+
+  it('[Audit BUG-6] advances Boss waypointIndex across lane plane without 180-degree north U-turn when offset past waypoint', () => {
+    let positioned = false;
+    let bossId = 0;
+    let minYAfterReposition = Infinity;
+
+    const world = new SimWorld({
+      seed: 4106,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 5) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return;
+          }
+          // Move all heroes & minions away so boss navigates purely by lane waypoints
+          hero.pos.x = 600;
+          hero.pos.y = 1560;
+          if (!hero.isPlayer) return;
+
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              (u.kind === 'minion' ||
+                (u.kind === 'tower' &&
+                  u.lane === 'mid' &&
+                  (u.towerTier === 'outer' || u.towerTier === 'wall')))
+            ) {
+              ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+            }
+          }
+          const boss = ctx.world.units.find((u) => u.kind === 'boss' && u.alive);
+          if (!boss) return;
+          if (!positioned) {
+            positioned = true;
+            bossId = boss.id;
+            const bossRef = ctx.getUnit(boss.id)!;
+            // Place Ironmaw 40px off Mid centerline AND 260px south of wp[1]=(600, 560) with stale waypointIndex=1
+            bossRef.lane = 'mid';
+            bossRef.pos.x = 640;
+            bossRef.pos.y = 820;
+            bossRef.waypointIndex = 1;
+          }
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 60000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 5 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    for (let t = 0; t < 30; t++) {
+      world.step();
+      if (positioned) {
+        const b = world.getReadOnlyWorldView().units.find((u) => u.id === bossId)!;
+        if (b.pos.y < minYAfterReposition) {
+          minYAfterReposition = b.pos.y;
+        }
+      }
+    }
+
+    const bossAfter = world.getWorldView().units.find((u) => u.id === bossId)!;
+    expect(positioned).toBe(true);
+    // Boss must advance south toward wp[2]=(600, 1120) and NEVER U-turn north below y=820!
+    expect(minYAfterReposition).toBeGreaterThanOrEqual(819.5);
+    expect(bossAfter.pos.y).toBeGreaterThan(830);
+    expect(bossAfter.waypointIndex).toBeGreaterThanOrEqual(2);
   });
 });

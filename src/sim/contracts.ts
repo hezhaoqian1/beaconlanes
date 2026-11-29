@@ -375,6 +375,8 @@ export interface ReplayLog {
   seed: number;
   mode: 'm0_single_lane' | 'standard_three_lane';
   heroIds: readonly HeroId[];
+  /** Optional initial companion lane assignments (standard_three_lane custom squads). */
+  companionLanes?: readonly LaneId[];
   frames: ReplayFrame[];
 }
 

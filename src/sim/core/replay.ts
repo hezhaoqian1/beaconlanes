@@ -17,6 +17,7 @@ export function runReplay(
     seed: replay.seed,
     mode: replay.mode,
     heroIds: replay.heroIds,
+    ...(replay.companionLanes ? { companionLanes: replay.companionLanes } : {}),
     hooks,
   });
 

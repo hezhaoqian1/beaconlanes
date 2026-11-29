@@ -48,7 +48,7 @@ const BEAST_LAIR_PROVOKE_RADIUS = 100; // Strictly inside woodland clearing (lan
 const BEAST_LEASH_PROXIMITY_RADIUS = 200; // Passive proximity leash strictly inside the woodland clearing
 const BEAST_LEASH_ATTACKER_RADIUS = 345; // Extended leash for ranged heroes actively damaging the Beast
 const BEAST_LEASH_CREDIT_WINDOW_TICKS = 4 * SIM_TICK_RATE;
-const BEAST_LEASH_SELF_RADIUS = 245;
+export const BEAST_LEASH_SELF_RADIUS = 245;
 const BEAST_LEASH_HOME_EPS = 8;
 const BEAST_IDLE_REGEN_FRACTION_PER_SEC = 0.06;
 const BEAST_PROJ_SPEED = 520;
@@ -141,6 +141,8 @@ export interface BeastRuntimeState {
   readonly lairId: 'west_grove' | 'east_grove';
   readonly lairPos: Vec2;
   engaged: boolean;
+  /** True after breaking leash or being forced outside lair; blocks re-aggro until back home. */
+  returning: boolean;
   cooldown1Ticks: number;
   cooldown2Ticks: number;
   readonly pendingTelegraphs: BeastPendingTelegraph[];
@@ -170,6 +172,7 @@ export function createBeastRuntimeState(
     lairId: lair.id,
     lairPos: { x: lair.pos.x, y: lair.pos.y },
     engaged: false,
+    returning: false,
     cooldown1Ticks: Math.round(2.5 * SIM_TICK_RATE),
     cooldown2Ticks: Math.round(5.0 * SIM_TICK_RATE),
     pendingTelegraphs: [],
@@ -542,8 +545,19 @@ export function tickSingleBeast(
     return;
   }
 
-  // 1. Check proximity provocation if dormant (tight woodland lair radius)
-  if (!state.engaged) {
+  const selfLeashDistSq = distSq(beast.pos, state.lairPos);
+  const maxSelfSq = BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS;
+  if (selfLeashDistSq > maxSelfSq) {
+    if (state.engaged) {
+      state.engaged = false;
+      state.pendingTelegraphs.length = 0;
+      host.cancelWindupZones(beast.id);
+    }
+    state.returning = true;
+  }
+
+  // 1. Check proximity provocation if dormant and NOT returning home from a leash break
+  if (!state.engaged && !state.returning) {
     const provokeSq = BEAST_LAIR_PROVOKE_RADIUS * BEAST_LAIR_PROVOKE_RADIUS;
     const tauntId = getActiveTauntSourceId(beast);
     if (tauntId !== null) {
@@ -569,8 +583,17 @@ export function tickSingleBeast(
   // 2. Dormant / leash return behavior
   if (!state.engaged) {
     const homeDist = Math.hypot(state.lairPos.x - beast.pos.x, state.lairPos.y - beast.pos.y);
+    if (homeDist <= BEAST_LEASH_HOME_EPS) {
+      state.returning = false;
+    }
     if (homeDist > BEAST_LEASH_HOME_EPS && !hasActiveStatus(beast, 'stun') && !hasActiveStatus(beast, 'root')) {
       moveBeastToward(beast, state.lairPos, state.lairPos, false, host);
+      if (state.returning && beast.hp < beast.maxHp) {
+        beast.hp = Math.min(
+          beast.maxHp,
+          beast.hp + beast.maxHp * BEAST_IDLE_REGEN_FRACTION_PER_SEC * SIM_DT,
+        );
+      }
     } else {
       beast.vel = { x: 0, y: 0 };
       if (beast.hp < beast.maxHp) {
@@ -584,13 +607,17 @@ export function tickSingleBeast(
   }
 
   // 3. Engaged leash validation
-  const selfLeashDist = Math.hypot(beast.pos.x - state.lairPos.x, beast.pos.y - state.lairPos.y);
   const target = findBeastTarget(beast, state, host);
-  if (!target || selfLeashDist > BEAST_LEASH_SELF_RADIUS) {
+  if (!target || selfLeashDistSq > maxSelfSq) {
     state.engaged = false;
+    state.returning = true;
     state.pendingTelegraphs.length = 0;
     host.cancelWindupZones(beast.id);
-    beast.vel = { x: 0, y: 0 };
+    if (!hasActiveStatus(beast, 'stun') && !hasActiveStatus(beast, 'root')) {
+      moveBeastToward(beast, state.lairPos, state.lairPos, false, host);
+    } else {
+      beast.vel = { x: 0, y: 0 };
+    }
     return;
   }
 
