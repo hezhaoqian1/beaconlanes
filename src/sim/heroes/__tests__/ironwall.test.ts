@@ -424,7 +424,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     });
   });
 
-  it('passive refreshes single DR status in-place (1~9 stacks), preserves W 25% DR, fires 10-stack shockwave + shield without re-entrancy, and decays after 5s', () => {
+  it('passive refreshes single DR status in-place (1~9 stacks), preserves W 16% DR, fires 10-stack shockwave + shield without re-entrancy, and decays after 5s', () => {
     const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 4);
     const nearSurvivor = makeEnemy(2, { x: 600, y: 1080 }, { hp: 1200, maxHp: 1200, armor: 0 });
     const nearFragile = makeEnemy(3, { x: 660, y: 1200 }, { hp: 20, maxHp: 100, armor: 0 });
@@ -442,7 +442,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
       },
     });
 
-    // Activate W first (25% DR) so we verify passive never overwrites or removes W's DR
+    // Activate W first (16% DR) so we verify passive never overwrites or removes W's DR
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
     const wDrStatus = hero.statuses.find((s) => s.kind === 'damage_reduction');
     expect(wDrStatus?.magnitude).toBeCloseTo(IRONWALL_W_DAMAGE_REDUCTION, 6);
@@ -465,7 +465,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
       sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearSurvivor, 20, 'physical');
       const snap = sys.getIronwallSnapshot(hero.id);
       expect(snap.rockStacks).toBe(hit);
-      expect(snap.passiveDrPercent).toBe(hit * 2);
+      expect(snap.passiveDrPercent).toBe(hit);
       expect(snap.rockDecayRemainingSeconds).toBeCloseTo(5.0, 2);
 
       const drStatuses = hero.statuses.filter((s) => s.kind === 'damage_reduction');
@@ -500,7 +500,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
       2,
     );
 
-    // Passive DR removed, W 25% DR intact
+    // Passive DR removed, W 16% DR intact
     const drStatusesAfter = hero.statuses.filter((s) => s.kind === 'damage_reduction');
     expect(drStatusesAfter).toHaveLength(1);
     expect(drStatusesAfter[0]?.id).toBe(wDrStatus!.id);
@@ -628,8 +628,8 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(e2.pos).toEqual(e2PosBefore);
   });
 
-  it('W grants self shield + non-stacking 25% DR, shares 50% shield with nearest living ally tower (smallest id tie-break), and clears share flag when no tower in range', () => {
-    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 9); // Rank 3: base 230 + 11% maxHp
+  it('W grants self shield + non-stacking 16% DR, shares 50% shield with nearest living ally tower (smallest id tie-break), and clears share flag when no tower in range', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 9); // Rank 3: base 200 + 9.5% maxHp
     const deadTower = makeAllyTower(2, { x: 600, y: 1150 }, { alive: false, hp: 0 });
     const towerHighId = makeAllyTower(20, { x: 600, y: 1020 }); // dist 180
     const towerLowId = makeAllyTower(10, { x: 600, y: 1380 }); // dist 180 (tie -> pick id 10)
@@ -637,7 +637,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     const harness = createMockHarness([hero, deadTower, towerHighId, towerLowId, farTower]);
     const sys = createHeroSystem();
 
-    const expectedShield = 230 + 0.11 * hero.maxHp;
+    const expectedShield = 200 + 0.095 * hero.maxHp;
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
 
     expect(hero.shield).toBeCloseTo(expectedShield, 5);
@@ -651,7 +651,7 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(snap.lastSharedTowerId).toBe(towerLowId.id);
     expect(snap.wFortifyRemainingSeconds).toBeCloseTo(3.5, 2);
 
-    // Re-casting W refreshes W's 25% DR in-place (never stacks two 25% DR entries)
+    // Re-casting W refreshes W's 16% DR in-place (never stacks two 16% DR entries)
     hero.skillCooldownTicks!.W = 0;
     hero.mana = hero.maxMana;
     hero.pos = { x: 100, y: 100 }; // Far from all towers
