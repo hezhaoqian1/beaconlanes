@@ -330,7 +330,12 @@ function getLivingHostilesInRadius(
   const hostiles: UnitState[] = [];
   for (let i = 0; i < nearby.length; i += 1) {
     const unit = nearby[i];
-    if (unit.alive && unit.hp > 0 && unit.team !== heroTeam) {
+    if (
+      unit.alive &&
+      unit.hp > 0 &&
+      unit.team !== heroTeam &&
+      !isDormantNeutralBeast(unit)
+    ) {
       hostiles.push(unit);
     }
   }
@@ -1665,16 +1670,49 @@ export function decideCompanionCommands(
     }
   }
   const applyThreeLaneLeash = world.activeLanes.length > 1 && hasLivingLaneTower;
+  const ownLaneStructures = applyThreeLaneLeash
+    ? allyStructures.filter((s) => s.kind === 'beacon' || s.lane === lane)
+    : allyStructures;
   const minDefendY = applyThreeLaneLeash
     ? frontLaneTowerY - THREE_LANE_TOWER_ENGAGE_AHEAD
     : -Infinity;
 
+  // 三路守线纪律：本路尚有推进/攻塔/咏唱「蚀塔咏唱」的敌军时严守本路，绝不抛弃本路防御塔；
+  // 仅当本路当前无威胁时，才允许支援距本路锚点 <=460px 静凸区内的邻路攻塔敌军（杜绝边界往返抖动与左↔右跨翼换路）。
+  const hasOwnLanePushThreat =
+    applyThreeLaneLeash &&
+    world.units.some(
+      (enemy) =>
+        enemy.alive &&
+        enemy.hp > 0 &&
+        enemy.team !== hero.team &&
+        !isDormantNeutralBeast(enemy) &&
+        enemy.lane === lane &&
+        (enemy.pos.y >= minDefendY ||
+          isThreateningStructure(enemy, ownLaneStructures) ||
+          activeChannelerZones.get(enemy.id)?.label === SPIRE_HEX_CHANNEL_LABEL),
+    );
+  const canHelpAdjacentLane = applyThreeLaneLeash && !hasOwnLanePushThreat;
+
   let nearbyEnemies = applyThreeLaneLeash
     ? rawNearbyEnemies.filter((enemy) => {
         if (
-          enemy.pos.y >= minDefendY ||
           dist(hero.pos, enemy.pos) <= THREE_LANE_SELF_DEFENSE_RADIUS ||
-          isThreateningStructure(enemy, allyStructures)
+          (beacon !== undefined && dist(enemy.pos, beacon.pos) <= BEACON_EMERGENCY_RADIUS) ||
+          isThreateningStructure(enemy, ownLaneStructures)
+        ) {
+          return true;
+        }
+        const isOwnLaneEnemy = enemy.lane === lane || enemy.lane == null;
+        if (isOwnLaneEnemy && enemy.pos.y >= minDefendY) {
+          return true;
+        }
+        if (
+          canHelpAdjacentLane &&
+          !(lane === 'left' && enemy.lane === 'right') &&
+          !(lane === 'right' && enemy.lane === 'left') &&
+          dist(enemy.pos, anchorPos) <= VISION_RADIUS &&
+          (isThreateningStructure(enemy, allyStructures) || enemy.pos.y >= minDefendY)
         ) {
           return true;
         }
@@ -1780,9 +1818,7 @@ export function decideCompanionCommands(
     const anchorSafe =
       nearestRawDist > RETREAT_ANCHOR_RETURN_RADIUS &&
       dist(hero.pos, anchorPos) > 140 &&
-      getLivingHostilesInRadius(ctx, anchorPos, RETREAT_SAFE_HOLD_RADIUS, hero.team).every((e) =>
-        isDormantNeutralBeast(e),
-      ) &&
+      getLivingHostilesInRadius(ctx, anchorPos, RETREAT_SAFE_HOLD_RADIUS, hero.team).length === 0 &&
       !world.units.some(
         (u) =>
           u.alive &&
@@ -1929,7 +1965,7 @@ export function decideCompanionCommands(
 
   // 4b. 视野内有敌军：优先攻击活跃读条敌人与威胁我方防御塔/烽火台的敌兵，其次最近敌军
   const primaryTarget =
-    selectPrimaryTarget(hero, nearbyEnemies, allyStructures, activeChannelerIds) ?? nearestEnemy;
+    selectPrimaryTarget(hero, nearbyEnemies, ownLaneStructures, activeChannelerIds) ?? nearestEnemy;
   const nearestDist = dist(hero.pos, nearestEnemy.pos);
   const targetDist = dist(hero.pos, primaryTarget.pos);
   const attackReach = effectiveAttackReach(hero, primaryTarget);
