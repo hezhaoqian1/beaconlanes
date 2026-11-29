@@ -12,6 +12,7 @@ import {
   type Vec2,
 } from '../sim/contracts.ts';
 import { WOODLAND_CROSSINGS } from '../sim/lanes/map.ts';
+import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
   createLaneAlertTracker,
   evaluateLaneAlerts,
@@ -875,6 +876,76 @@ const HUD_CSS = `
   font-size: 11px;
   color: #8aa0cf;
 }
+.bl-hud-mode-badge {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(246, 200, 92, 0.72);
+  background: linear-gradient(90deg, rgba(64, 45, 14, 0.88), rgba(28, 34, 68, 0.9));
+  color: #ffe399;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 178, 0.16);
+}
+.bl-hud-mode-badge.is-visible {
+  display: flex;
+}
+.bl-hud-modal-progress {
+  display: none;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: rgba(14, 21, 46, 0.86);
+  border: 1px solid rgba(242, 184, 75, 0.32);
+  text-align: left;
+}
+.bl-hud-modal-progress.is-visible {
+  display: flex;
+}
+.bl-hud-modal-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bl-hud-modal-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 200, 92, 0.65);
+  background: rgba(242, 184, 75, 0.16);
+  color: #ffe59e;
+}
+.bl-hud-modal-pill.is-emerald {
+  border-color: rgba(61, 224, 154, 0.72);
+  background: rgba(61, 224, 154, 0.16);
+  color: #8bf7c7;
+}
+.bl-hud-modal-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.bl-hud-modal-badge-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 184, 75, 0.6);
+  background: linear-gradient(135deg, rgba(66, 48, 16, 0.82), rgba(26, 36, 70, 0.9));
+  color: #ffeaad;
+}
+.bl-hud-modal-career {
+  font-size: 11px;
+  color: #aac0ea;
+  font-variant-numeric: tabular-nums;
+}
 .bl-hud-modal-actions {
   display: flex;
   align-items: center;
@@ -1518,7 +1589,12 @@ export class M0Hud {
   private readonly modalKillsEl: HTMLDivElement;
   private readonly modalLastHitsEl: HTMLDivElement;
   private readonly modalGoldEl: HTMLDivElement;
+  private readonly modalProgressEl: HTMLDivElement;
+  private readonly modalHighlightsEl: HTMLDivElement;
+  private readonly modalBadgesEl: HTMLDivElement;
+  private readonly modalCareerEl: HTMLDivElement;
   private readonly modalSeedEl: HTMLDivElement;
+  private readonly modeBadgeEl: HTMLDivElement;
 
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly prevCooldownTicks: Record<SkillSlot, number> = { Q: 0, W: 0, E: 0, R: 0 };
@@ -1705,6 +1781,10 @@ export class M0Hud {
     topRight.className = 'bl-hud-panel bl-hud-topright';
     this.swallowPointerDown(topRight);
 
+    this.modeBadgeEl = document.createElement('div');
+    this.modeBadgeEl.className = 'bl-hud-mode-badge';
+    this.modeBadgeEl.dataset.testid = 'hud-mode-badge';
+
     const waveRow = document.createElement('div');
     waveRow.className = 'bl-hud-wave-row';
     this.waveLabelEl = document.createElement('span');
@@ -1884,7 +1964,15 @@ export class M0Hud {
     });
 
     actionsRow.append(this.campBtn, this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
-    topRight.append(waveRow, statsRow, beaconBlock, towerMatrixEl, this.beastChipEl, actionsRow);
+    topRight.append(
+      this.modeBadgeEl,
+      waveRow,
+      statsRow,
+      beaconBlock,
+      towerMatrixEl,
+      this.beastChipEl,
+      actionsRow,
+    );
 
     // --- Bottom-center hero status plate ---
     const heroPanel = document.createElement('div');
@@ -2040,6 +2128,17 @@ export class M0Hud {
     this.modalLastHitsEl = this.createModalStatCell(grid, '补刀');
     this.modalGoldEl = this.createModalStatCell(grid, '总金币');
 
+    this.modalProgressEl = document.createElement('div');
+    this.modalProgressEl.className = 'bl-hud-modal-progress';
+    this.modalProgressEl.dataset.testid = 'modal-progress';
+    this.modalHighlightsEl = document.createElement('div');
+    this.modalHighlightsEl.className = 'bl-hud-modal-highlights';
+    this.modalBadgesEl = document.createElement('div');
+    this.modalBadgesEl.className = 'bl-hud-modal-badges';
+    this.modalCareerEl = document.createElement('div');
+    this.modalCareerEl.className = 'bl-hud-modal-career';
+    this.modalProgressEl.append(this.modalHighlightsEl, this.modalBadgesEl, this.modalCareerEl);
+
     this.modalSeedEl = document.createElement('div');
     this.modalSeedEl.className = 'bl-hud-modal-seed';
 
@@ -2069,7 +2168,14 @@ export class M0Hud {
       modalActions.append(modalSquadBtn);
     }
 
-    modal.append(this.modalTitleEl, this.modalSubEl, grid, this.modalSeedEl, modalActions);
+    modal.append(
+      this.modalTitleEl,
+      this.modalSubEl,
+      grid,
+      this.modalProgressEl,
+      this.modalSeedEl,
+      modalActions,
+    );
     this.modalBackdropEl.append(modal);
 
     // --- Bottom-left unobtrusive Wave 1-3 onboarding card ---
@@ -2307,8 +2413,82 @@ export class M0Hud {
     this.lastObservedWave = 1;
     this.onboardingEl.classList.remove('is-visible', 'is-collapsed', 'is-complete');
     this.applyOnboardingSpotlight(null, null);
+    this.setRunModeBadge(null);
+    this.setSettlementSummary(null);
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
+  }
+
+  setRunModeBadge(label: string | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (!label) {
+      this.modeBadgeEl.textContent = '';
+      this.modeBadgeEl.classList.remove('is-visible');
+      return;
+    }
+    this.modeBadgeEl.textContent = label;
+    this.modeBadgeEl.classList.add('is-visible');
+  }
+
+  setSettlementSummary(outcome: MatchRecordOutcome | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.modalHighlightsEl.textContent = '';
+    this.modalBadgesEl.textContent = '';
+    this.modalCareerEl.textContent = '';
+
+    if (!outcome) {
+      this.modalProgressEl.classList.remove('is-visible');
+      return;
+    }
+
+    const addPill = (text: string, emerald = false): void => {
+      const pill = document.createElement('span');
+      pill.className = emerald ? 'bl-hud-modal-pill is-emerald' : 'bl-hud-modal-pill';
+      pill.textContent = text;
+      this.modalHighlightsEl.append(pill);
+    };
+
+    if (outcome.dailyDateKey) {
+      if (outcome.dailyJustCleared) {
+        addPill(`☀ 每日挑战 ${outcome.dailyDateKey} 首通！`, true);
+      } else if (outcome.dailyCleared) {
+        addPill(`☀ 每日挑战 ${outcome.dailyDateKey} 已通关`, true);
+      } else {
+        addPill(`☀ 每日挑战 ${outcome.dailyDateKey} · 最高第 ${outcome.dailyBestWave} 波`);
+      }
+    }
+    if (outcome.isNewBestWave) {
+      addPill(`✦ 生涯新纪录 · 第 ${outcome.profile.bestWave} 波`);
+    }
+    this.modalHighlightsEl.style.display =
+      this.modalHighlightsEl.childElementCount > 0 ? 'flex' : 'none';
+
+    if (outcome.newlyUnlockedBadges.length > 0) {
+      const prefix = document.createElement('span');
+      prefix.className = 'bl-hud-modal-career';
+      prefix.textContent = '新解锁勋章：';
+      this.modalBadgesEl.append(prefix);
+      for (let i = 0; i < outcome.newlyUnlockedBadges.length; i++) {
+        const badge = outcome.newlyUnlockedBadges[i];
+        const chip = document.createElement('span');
+        chip.className = 'bl-hud-modal-badge-chip';
+        chip.title = badge.desc;
+        chip.textContent = `${badge.symbol} ${badge.name}`;
+        this.modalBadgesEl.append(chip);
+      }
+      this.modalBadgesEl.style.display = 'flex';
+    } else {
+      this.modalBadgesEl.style.display = 'none';
+    }
+
+    const bestWaveText =
+      outcome.profile.bestWave > 0 ? `最高第 ${outcome.profile.bestWave} 波` : '待创纪录';
+    this.modalCareerEl.textContent = `守垣档案已保存 · 出征 ${outcome.profile.totalRuns} 局 · 胜 ${outcome.profile.totalWins} 场 · ${bestWaveText} · 勋章 ${outcome.profile.unlockedBadges.length}/${MILESTONE_BADGES.length}`;
+    this.modalProgressEl.classList.add('is-visible');
   }
 
   notifyOnboardingAction(action: OnboardingActionKind): void {

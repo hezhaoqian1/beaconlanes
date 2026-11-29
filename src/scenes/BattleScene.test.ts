@@ -9,6 +9,12 @@ import {
   type Vec2,
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
+import {
+  computeDailyChallengeSeed,
+  loadProfile,
+  type MatchRecordOutcome,
+  type StorageLike,
+} from '../sim/core/persistence.ts';
 import { createHeroSystem } from '../sim/heroes/hooks.ts';
 
 vi.mock('phaser', () => ({
@@ -105,15 +111,20 @@ function createSceneHarness(
   };
   internal.hud = {
     setHeroSkills: () => {},
+    setRunModeBadge: () => {},
+    setSettlementSummary: () => {},
     notifyOnboardingAction: () => {},
+    reset: () => {},
     update: () => {},
   };
   internal.prepCamp = {
     isOpen: () => false,
     setOpen: () => {},
+    reset: () => {},
     update: () => {},
   };
   internal.battlefieldRenderer = {
+    reset: () => {},
     render: () => {},
   };
   internal.cameras = {
@@ -379,5 +390,122 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     const wpAfterHudW = getPlayer(wpHarness.world.getReadOnlyWorldView());
     // Enemy is NORTH (y=760); Windplume W HUD peel must dash SOUTH (y > 950), NOT NORTH into enemy!
     expect(wpAfterHudW.pos.y).toBeGreaterThan(950);
+  });
+
+  it('[M3] locks Daily Challenge seed across init/restart and persists match outcome exactly once on match end', () => {
+    const store = new Map<string, string>();
+    const memoryStorage: StorageLike = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+    };
+    const dateKey = '2026-11-30';
+    const expectedDailySeed = computeDailyChallengeSeed(dateKey);
+
+    let destroyBeacon = false;
+    const harness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      expectedDailySeed,
+      (ctx, hero) => {
+        if (hero.isPlayer && destroyBeacon) {
+          destroyBeacon = false;
+          const beacon = ctx.world.units.find((u) => u.id === ctx.world.beaconId);
+          if (beacon && beacon.alive) {
+            ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: beacon.id,
+              amount: beacon.maxHp + 9999,
+              damageType: 'true',
+            });
+          }
+        }
+      },
+    );
+
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const recordedOutcomes: Array<MatchRecordOutcome | null> = [];
+    const modeBadges: Array<string | null> = [];
+    internal.profileStorage = memoryStorage;
+    internal.dailyChallengeDateKey = dateKey;
+    internal.currentSeed = expectedDailySeed;
+    internal.currentMode = 'standard_three_lane';
+    internal.hud = {
+      setHeroSkills: () => {},
+      setRunModeBadge: (label: string | null) => {
+        modeBadges.push(label);
+      },
+      setSettlementSummary: (outcome: MatchRecordOutcome | null) => {
+        recordedOutcomes.push(outcome);
+      },
+      notifyOnboardingAction: () => {},
+      reset: () => {},
+      update: () => {},
+    };
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomX = 0.86;
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomY = 0.86;
+
+    // Trigger defeat by destroying beacon and step multiple frames — match must be recorded ONCE
+    destroyBeacon = true;
+    for (let i = 0; i < 8; i++) {
+      harness.updateFrame(17);
+    }
+
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('defeat');
+    expect(recordedOutcomes).toHaveLength(1);
+    expect(recordedOutcomes[0]?.dailyDateKey).toBe(dateKey);
+    expect(recordedOutcomes[0]?.newlyUnlockedBadges.map((b) => b.id)).toContain('first_sortie');
+
+    const saved = loadProfile(memoryStorage);
+    expect(saved.totalRuns).toBe(1);
+    expect(saved.dailyRecords[dateKey]?.attempts).toBe(1);
+    expect(saved.dailyRecords[dateKey]?.seed).toBe(expectedDailySeed);
+
+    // Retry inside Daily Challenge must preserve the exact same daily seed (not increment seed)
+    (internal.restartBattle as () => void).call(harness.scene);
+    expect(internal.currentSeed).toBe(expectedDailySeed);
+    expect(modeBadges[modeBadges.length - 1]).toContain(dateKey);
+
+    // init() with dailyChallengeDateKey overrides any arbitrary passed seed with daily seed
+    const freshScene = new BattleScene();
+    freshScene.init({
+      mode: 'standard_three_lane',
+      seed: 12345,
+      dailyChallengeDateKey: dateKey,
+    });
+    expect((freshScene as unknown as Record<string, unknown>).currentSeed).toBe(expectedDailySeed);
+
+    // Explicit dailyChallengeDateKey: null (switching back to Standard from ?daily=1 URL) must NOT be hijacked by URL query
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    try {
+      (globalThis as Record<string, unknown>).window = { location: { search: '?daily=2026-11-30' } };
+
+      const standardFromDailyUrl = new BattleScene();
+      standardFromDailyUrl.init({
+        mode: 'standard_three_lane',
+        seed: 54321,
+        dailyChallengeDateKey: null,
+      });
+      const stdInternal = standardFromDailyUrl as unknown as Record<string, unknown>;
+      expect(stdInternal.dailyChallengeDateKey).toBeNull();
+      expect(stdInternal.currentSeed).toBe(54321);
+
+      const directFromDailyUrl = new BattleScene();
+      directFromDailyUrl.init({
+        mode: 'standard_three_lane',
+        seed: 54321,
+      });
+      const dirInternal = directFromDailyUrl as unknown as Record<string, unknown>;
+      expect(dirInternal.dailyChallengeDateKey).toBe('2026-11-30');
+      expect(dirInternal.currentSeed).toBe(computeDailyChallengeSeed('2026-11-30'));
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+    }
   });
 });

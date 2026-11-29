@@ -13,6 +13,13 @@ import {
   type Vec2,
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
+import {
+  computeDailyChallengeSeed,
+  formatDailyDateKey,
+  isValidDailyDateKey,
+  recordAndSaveMatch,
+  type StorageLike,
+} from '../sim/core/persistence.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
 import { SoundEngine } from '../audio/soundEngine.ts';
 import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefieldRenderer.ts';
@@ -21,11 +28,12 @@ import type { ViewportRect } from '../render/laneAlerts.ts';
 import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
 
-interface BattleSceneInitData {
+export interface BattleSceneInitData {
   seed?: number;
   mode?: 'm0_single_lane' | 'standard_three_lane';
   heroId?: HeroId;
   squad?: SquadSelection;
+  dailyChallengeDateKey?: string | null;
 }
 
 interface MovementKeys {
@@ -97,6 +105,28 @@ function parseInitialHeroId(initHeroId?: HeroId): HeroId | undefined {
   return undefined;
 }
 
+function parseInitialDailyDateKey(
+  initDateKey: string | null | undefined,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+): string | null {
+  if (mode !== 'standard_three_lane' || initDateKey === null) {
+    return null;
+  }
+  if (typeof initDateKey === 'string') {
+    return isValidDailyDateKey(initDateKey) ? initDateKey : null;
+  }
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    const raw = new URLSearchParams(window.location.search).get('daily');
+    if (raw === '1' || raw === 'true') {
+      return formatDailyDateKey();
+    }
+    if (raw && isValidDailyDateKey(raw)) {
+      return raw;
+    }
+  }
+  return null;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
   if (value > max) return max;
@@ -143,11 +173,15 @@ export class BattleScene extends Phaser.Scene {
 
   private currentSeed = DEFAULT_SEED;
   private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
+  private dailyChallengeDateKey: string | null = null;
   private preferredHeroId: HeroId | undefined;
   private selectedSquad: SquadSelection | undefined;
   private activeSkillAimMeta: Record<SkillSlot, SkillAimMeta> = { ...M0_SKILL_AIM_META };
   private latestView!: SimWorldView;
   private accumulator = 0;
+  private matchRecorded = false;
+  private beastsSlainThisMatch = 0;
+  private profileStorage: StorageLike | null | undefined = undefined;
 
   private moveKeys: MovementKeys | null = null;
   private lastMoveX = 0;
@@ -174,8 +208,14 @@ export class BattleScene extends Phaser.Scene {
   }
 
   init(data?: BattleSceneInitData): void {
-    this.currentSeed = parseInitialSeed(data?.seed);
     this.currentMode = parseInitialMode(data?.mode);
+    this.dailyChallengeDateKey = parseInitialDailyDateKey(
+      data?.dailyChallengeDateKey,
+      this.currentMode,
+    );
+    this.currentSeed = this.dailyChallengeDateKey
+      ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
+      : parseInitialSeed(data?.seed);
     this.selectedSquad = data?.squad
       ? {
           mainHeroId: data.squad.mainHeroId,
@@ -332,13 +372,23 @@ export class BattleScene extends Phaser.Scene {
 
     if (tickEvents.length > 0) {
       this.soundEngine.processEvents(tickEvents, this.latestView.playerHeroId);
+      let closedCamp = false;
       for (let i = 0; i < tickEvents.length; i++) {
         const ev = tickEvents[i];
-        if (ev.type === 'phase_change' && ev.phase === 'wave' && this.prepCamp.isOpen()) {
+        if (ev.type === 'beast_slain') {
+          this.beastsSlainThisMatch += 1;
+        } else if (!closedCamp && ev.type === 'phase_change' && ev.phase === 'wave' && this.prepCamp.isOpen()) {
           this.prepCamp.setOpen(false);
-          break;
+          closedCamp = true;
         }
       }
+    }
+
+    if (
+      !this.matchRecorded &&
+      (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')
+    ) {
+      this.recordCompletedMatch(this.latestView);
     }
 
     if (this.activeCastPreviewTimer > 0) {
@@ -396,6 +446,8 @@ export class BattleScene extends Phaser.Scene {
       hooks: this.heroSystem?.hooks,
     });
     this.accumulator = 0;
+    this.matchRecorded = false;
+    this.beastsSlainThisMatch = 0;
     this.lastMoveX = 0;
     this.lastMoveY = 0;
     this.prevPlayerHeroAlive = true;
@@ -408,10 +460,51 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTimer = 0;
 
     this.syncHeroSkillMetadata(playerHeroId);
+    this.hud.setRunModeBadge(
+      this.dailyChallengeDateKey ? `☀ 每日挑战 · ${this.dailyChallengeDateKey}` : null,
+    );
+    this.hud.setSettlementSummary(null);
 
     this.latestView = this.world.getReadOnlyWorldView();
     this.configureCameraBounds();
     this.snapCameraToPlayerHero();
+  }
+
+  private recordCompletedMatch(view: SimWorldView): void {
+    this.matchRecorded = true;
+    let beaconHp = 0;
+    let beaconMaxHp = 2500;
+    let mainHeroId: HeroId = this.preferredHeroId ?? 'windplume';
+
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.id === view.beaconId) {
+        beaconHp = u.hp;
+        beaconMaxHp = u.maxHp;
+      } else if (u.id === view.playerHeroId && u.heroId) {
+        mainHeroId = u.heroId;
+      }
+    }
+
+    const outcome = recordAndSaveMatch(
+      {
+        mode: this.currentMode,
+        victory: view.phase === 'victory',
+        wave: view.wave,
+        maxWaves: view.maxWaves,
+        kills: view.economy.kills,
+        lastHits: view.economy.lastHits,
+        totalGold: Math.floor(view.economy.totalEarned),
+        beaconHp,
+        beaconMaxHp,
+        mainHeroId,
+        beastsSlain: this.beastsSlainThisMatch,
+        seed: view.seed,
+        dailyDateKey: this.dailyChallengeDateKey,
+      },
+      this.profileStorage,
+    );
+    this.hud.setSettlementSummary(outcome);
   }
 
   private syncHeroSkillMetadata(playerHeroId: HeroId): void {
@@ -456,7 +549,10 @@ export class BattleScene extends Phaser.Scene {
     this.battlefieldRenderer.reset();
     this.hud.reset();
     this.prepCamp.reset();
-    this.startWorld(nextDeterministicSeed(this.currentSeed));
+    const retrySeed = this.dailyChallengeDateKey
+      ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
+      : nextDeterministicSeed(this.currentSeed);
+    this.startWorld(retrySeed);
     this.battlefieldRenderer.render(this.latestView, [], 0, null);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
   }
@@ -468,12 +564,17 @@ export class BattleScene extends Phaser.Scene {
     if (!this.scene.manager.keys['HeroSelectScene']) {
       return;
     }
-    const nextSeed = nextDeterministicSeed(this.currentSeed);
+    const nextSeed = this.dailyChallengeDateKey
+      ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
+      : nextDeterministicSeed(this.currentSeed);
     const initialSquad = this.selectedSquad;
     this.scene.start('HeroSelectScene', {
       forceShow: true,
       seed: nextSeed,
       ...(initialSquad ? { initialSquad } : {}),
+      ...(this.dailyChallengeDateKey
+        ? { dailyChallengeDateKey: this.dailyChallengeDateKey }
+        : {}),
     });
   }
 
