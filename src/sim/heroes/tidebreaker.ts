@@ -14,6 +14,7 @@ import {
   computeEffectiveCooldown,
   type ComputeHeroStatsOptions,
 } from '../items/stats';
+import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel, syncHeroUnitStats } from './leveling';
 
 // ── 断潮客（逆浪孤锋）核心机制常量（严格对齐 src/data/heroes.ts） ──────────
@@ -71,8 +72,12 @@ export const TIDEBREAKER_R_HALF_WIDTH = 82.5; // width 165 / 2
 export const TIDEBREAKER_R_MAX_MISSING_BONUS = 0.35; // 与被动相加叠加（满损血总计 1 + 0.42 + 0.35 = 1.77x，防双乘区爆炸）
 export const TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT = 0.12; // 每多命中 1 个目标衰减 12%
 export const TIDEBREAKER_R_MULTI_TARGET_MIN_MULT = 0.55; // 多目标伤害衰减下限 55%
+export const TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO = 0.35; // 对首领/夜幕巨兽按当前护盾 35% 削盾（不直接清空机制减伤）
+export const TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS: readonly number[] = Object.freeze([320, 480]);
 export const TIDEBREAKER_R_KILL_REFUND_PER_KILL = 0.06;
 export const TIDEBREAKER_R_MAX_KILL_REFUND = 0.3;
+export const TIDEBREAKER_R_BANNER_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks（大招斩杀返 CD 状态胶囊过期时长）
+const BEAST_BUFF_DAMAGE_MULT = 1.18;
 
 /**
  * 计算断潮客大招「沧海一断」沿兵线贯通命中第 hitIndex（0 起始）名敌人时的多目标伤害系数：
@@ -113,6 +118,7 @@ export interface TidebreakerRuntimeState {
   lastSyncedBelowHalfHp: boolean | null;
   lastRKillCount: number;
   lastRRefundPct: number;
+  lastRBannerTicks: number;
 }
 
 export interface TidebreakerHudSnapshot {
@@ -150,6 +156,7 @@ export function createTidebreakerRuntimeState(): TidebreakerRuntimeState {
     lastSyncedBelowHalfHp: null,
     lastRKillCount: 0,
     lastRRefundPct: 0,
+    lastRBannerTicks: 0,
   };
 }
 
@@ -453,9 +460,11 @@ export function computeTidebreakerRPreview(
     };
   }
 
+  const beastBuffMult = hasActiveStatus(hero, 'beast_buff') ? BEAST_BUFF_DAMAGE_MULT : 1;
   const baseUltDamage =
     ((skill.baseValues[rankIdx] ?? 240) + hero.attackDamage * (skill.adRatio ?? 1.15)) *
-    totalDamageMultiplier;
+    totalDamageMultiplier *
+    beastBuffMult;
 
   const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];
   for (let i = 0; i < units.length; i += 1) {
@@ -477,26 +486,52 @@ export function computeTidebreakerRPreview(
     const enemy = targetsInCorridor[hitOrder]!.unit;
     const falloffMultiplier = computeTidebreakerRTargetMultiplier(hitOrder);
     const perTargetDamage = baseUltDamage * falloffMultiplier;
-    const shattersShieldOrDr =
-      enemy.shield > 0 ||
-      enemy.statuses.some(
-        (s) => (s.kind === 'shield' || s.kind === 'damage_reduction') && s.remainingTicks > 0,
-      ) ||
-      isHittingShieldFront(startPos, enemy);
-    // R 结算前已击碎护盾、常规减伤及玄冥盾卫正面 45% 减伤，仅保留护甲与无敌判定
-    const shatteredView: UnitState = {
-      ...enemy,
-      shield: 0,
-      statuses: enemy.statuses.filter((s) => s.kind !== 'shield' && s.kind !== 'damage_reduction'),
-    };
+    const isMajor = enemy.kind === 'boss' || enemy.kind === 'beast';
+    const shattersShieldOrDr = isMajor
+      ? enemy.shield > 0 || enemy.statuses.some((s) => s.kind === 'shield' && s.remainingTicks > 0)
+      : enemy.shield > 0 ||
+        enemy.statuses.some(
+          (s) => (s.kind === 'shield' || s.kind === 'damage_reduction') && s.remainingTicks > 0,
+        ) ||
+        isHittingShieldFront(startPos, enemy);
+
+    // 与 shatterTargetDefenses 1:1 对齐：
+    // 普通/盾卫目标击碎全部护盾与常规减伤；首领/夜幕巨兽按 35%（上限 320/480）削盾并保留机制减伤
+    let remainingShield = 0;
+    let previewView: UnitState;
+    if (isMajor) {
+      const cap =
+        TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS[
+          Math.min(rankIdx, TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS.length - 1)
+        ] ?? 480;
+      let statusShieldSum = 0;
+      for (const s of enemy.statuses) {
+        if (s.kind === 'shield' && s.remainingTicks > 0 && Number.isFinite(s.magnitude) && s.magnitude > 0) {
+          statusShieldSum += s.magnitude;
+        }
+      }
+      const curShield = Math.max(statusShieldSum, Number.isFinite(enemy.shield) ? enemy.shield : 0);
+      const shred = Math.min(curShield * TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO, cap);
+      remainingShield = Math.max(0, curShield - shred);
+      previewView = {
+        ...enemy,
+        shield: remainingShield,
+      };
+    } else {
+      previewView = {
+        ...enemy,
+        shield: 0,
+        statuses: enemy.statuses.filter((s) => s.kind !== 'shield' && s.kind !== 'damage_reduction'),
+      };
+    }
     const expectedDamage = calculateMitigatedDamage(
       perTargetDamage,
       'physical',
-      shatteredView,
+      previewView,
       armorPen,
       0,
     );
-    const willKill = expectedDamage >= enemy.hp && enemy.hp > 0;
+    const willKill = expectedDamage >= enemy.hp + remainingShield && enemy.hp > 0;
     if (willKill) {
       estimatedKills += 1;
     }
@@ -536,7 +571,49 @@ export function computeTidebreakerRPreview(
   };
 }
 
-function shatterTargetDefenses(target: UnitState): void {
+function shatterTargetDefenses(target: UnitState, rankIdx: number): void {
+  // 对首领/夜幕巨兽封顶削盾（按当前护盾 35%、上限 320/480）且不清除机制性减伤，防止单发 R 白嫖终末首领 1,600 护盾与破冠易伤
+  if (target.kind === 'boss' || target.kind === 'beast') {
+    const cap =
+      TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS[
+        Math.min(Math.max(0, rankIdx), TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS.length - 1)
+      ] ?? 480;
+    const statusShieldSum = target.statuses.reduce(
+      (acc, s) =>
+        s && s.kind === 'shield' && s.remainingTicks > 0 && Number.isFinite(s.magnitude) && s.magnitude > 0
+          ? acc + s.magnitude
+          : acc,
+      0,
+    );
+    const curShield = Math.max(
+      statusShieldSum,
+      Number.isFinite(target.shield) && target.shield > 0 ? target.shield : 0,
+    );
+    if (curShield <= 0) {
+      return;
+    }
+    let shredRemaining = Math.min(curShield * TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO, cap);
+    let newStatusShieldSum = 0;
+    for (let i = target.statuses.length - 1; i >= 0; i -= 1) {
+      const s = target.statuses[i];
+      if (!s || s.kind !== 'shield' || s.remainingTicks <= 0 || !Number.isFinite(s.magnitude) || s.magnitude <= 0) {
+        continue;
+      }
+      if (shredRemaining > 0) {
+        const take = Math.min(s.magnitude, shredRemaining);
+        s.magnitude -= take;
+        shredRemaining -= take;
+      }
+      if (s.magnitude <= 1e-6) {
+        target.statuses.splice(i, 1);
+      } else {
+        newStatusShieldSum += s.magnitude;
+      }
+    }
+    target.shield = statusShieldSum > 0 ? newStatusShieldSum : Math.max(0, curShield - Math.min(curShield * TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO, cap));
+    return;
+  }
+
   let changed = false;
   for (let i = target.statuses.length - 1; i >= 0; i -= 1) {
     const s = target.statuses[i];
@@ -550,12 +627,23 @@ function shatterTargetDefenses(target: UnitState): void {
   }
 }
 
-function queryHostilesInRadius(ctx: SimContext, center: Vec2, radius: number, team: UnitState['team']): UnitState[] {
+function queryHostilesInRadius(
+  ctx: SimContext,
+  center: Vec2,
+  radius: number,
+  caster: UnitState,
+  options?: { readonly isSelfCenteredAoe?: boolean; readonly originPos?: Vec2 },
+): UnitState[] {
   const raw = ctx.getUnitsInRadius(center, radius);
   const enemies: UnitState[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const candidate = getLiveUnit(ctx, raw[i]!);
-    if (candidate.alive && candidate.hp > 0 && candidate.team !== team) {
+    if (
+      candidate.alive &&
+      candidate.hp > 0 &&
+      candidate.team !== caster.team &&
+      !shouldSkipDormantNeutralBeast(caster, candidate, options)
+    ) {
       enemies.push(candidate);
     }
   }
@@ -582,7 +670,10 @@ function fireStanceCounterBurst(
     ((wSkill.baseValues[rankIdx] ?? 70) + hero.attackDamage * (wSkill.adRatio ?? 0.45) + stored) *
     damageMult;
 
-  const enemies = queryHostilesInRadius(ctx, hero.pos, TIDEBREAKER_W_BURST_RADIUS, hero.team);
+  const enemies = queryHostilesInRadius(ctx, hero.pos, TIDEBREAKER_W_BURST_RADIUS, hero, {
+    isSelfCenteredAoe: true,
+    originPos: hero.pos,
+  });
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i]!;
     ctx.applyDamage({
@@ -748,7 +839,19 @@ export function tickTidebreaker(
       state.lastSyncedAsBonus = -1;
       state.lastSyncedBelowHalfHp = null;
     }
+    state.lastRBannerTicks = 0;
+    state.lastRKillCount = 0;
+    state.lastRRefundPct = 0;
     return;
+  }
+
+  if (state.lastRBannerTicks > 0) {
+    state.lastRBannerTicks -= 1;
+    if (state.lastRBannerTicks <= 0) {
+      state.lastRBannerTicks = 0;
+      state.lastRKillCount = 0;
+      state.lastRRefundPct = 0;
+    }
   }
 
   // 同步被动「孤舟逆潮」低血攻速加成与 <50% 血装备被动（如赤潮饮血刃 blood_tide）及脱战鞋履
@@ -845,7 +948,10 @@ export function castTidebreakerSkill(
         const baseSlash =
           ((skill.baseValues[q2RankIdx] ?? 70) + liveHero.attackDamage * (skill.adRatio ?? 0.65)) *
           damageMult;
-        const targets = queryHostilesInRadius(ctx, liveHero.pos, TIDEBREAKER_Q2_RADIUS, liveHero.team);
+        const targets = queryHostilesInRadius(ctx, liveHero.pos, TIDEBREAKER_Q2_RADIUS, liveHero, {
+          isSelfCenteredAoe: true,
+          originPos: liveHero.pos,
+        });
         for (let i = 0; i < targets.length; i += 1) {
           const enemy = targets[i]!;
           const hpRatio = enemy.hp / Math.max(1, enemy.maxHp);
@@ -920,7 +1026,7 @@ export function castTidebreakerSkill(
         Math.hypot(endPos.x - startPos.x, endPos.y - startPos.y) * 0.5 +
         TIDEBREAKER_Q_END_RADIUS +
         40;
-      const candidates = queryHostilesInRadius(ctx, midPos, searchRadius, liveHero.team);
+      const candidates = queryHostilesInRadius(ctx, midPos, searchRadius, liveHero);
       const slashDmg =
         ((skill.baseValues[rankIdx] ?? 70) + liveHero.attackDamage * (skill.adRatio ?? 0.65)) *
         damageMult;
@@ -1067,7 +1173,7 @@ export function castTidebreakerSkill(
         ctx,
         midPos,
         TIDEBREAKER_E_RANGE * 0.5 + TIDEBREAKER_E_HALF_WIDTH + 40,
-        liveHero.team,
+        liveHero,
       );
       const chainDmg =
         ((skill.baseValues[rankIdx] ?? 85) + liveHero.attackDamage * (skill.adRatio ?? 0.65)) *
@@ -1161,7 +1267,7 @@ export function castTidebreakerSkill(
         ctx,
         midPos,
         TIDEBREAKER_R_RANGE * 0.5 + TIDEBREAKER_R_HALF_WIDTH + 45,
-        liveHero.team,
+        liveHero,
       );
 
       const ultExtraMissingBonus =
@@ -1189,7 +1295,7 @@ export function castTidebreakerSkill(
         if (!isUnitAlive(ctx, enemy)) {
           continue;
         }
-        shatterTargetDefenses(enemy);
+        shatterTargetDefenses(enemy, rankIdx);
         const perTargetDamage = baseUltDamage * computeTidebreakerRTargetMultiplier(hitOrder);
         hitOrder += 1;
         const effectiveAmount = isHittingShieldFront(startPos, enemy)
@@ -1219,6 +1325,7 @@ export function castTidebreakerSkill(
         cds.R = Math.max(1, Math.round(baseCdTicks * (1 - refundFraction)));
       }
       state.lastRRefundPct = refundFraction;
+      state.lastRBannerTicks = kills > 0 ? TIDEBREAKER_R_BANNER_TICKS : 0;
 
       // 沿 620 码兵线铺开 3 段半透明潮刃光域
       for (const distAlong of [140, 320, 500]) {
