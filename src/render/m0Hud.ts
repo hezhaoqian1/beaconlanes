@@ -1362,6 +1362,11 @@ interface SkillCardRefs {
   cdMask: HTMLDivElement;
   cdText: HTMLDivElement;
   lastManaCost: number;
+  lastReady: boolean | null;
+  lastOnCdOrLocked: boolean | null;
+  lastOom: boolean | null;
+  lastCdMaskHeight: string;
+  lastCdText: string;
 }
 
 interface TowerCellRefs {
@@ -1527,6 +1532,23 @@ export class M0Hud {
   private lastRebuildBtnText = '';
   private lastRebuildBtnTitle = '';
   private lastHeroBadgeKey = '';
+  private lastWaveLabel = '';
+  private lastPhaseText = '';
+  private lastPhaseIsWave: boolean | null = null;
+  private lastGoldText = '';
+  private lastKdaText = '';
+  private lastBeaconHpText = '';
+  private lastBeaconHpWidth = '';
+  private lastBeaconLow: boolean | null = null;
+  private lastHeroName = '';
+  private lastHeroLv = '';
+  private lastHeroRespawn = '';
+  private lastHeroXpWidth = '';
+  private lastHeroHpWidth = '';
+  private lastHeroShieldWidth = '';
+  private lastHeroHpText = '';
+  private lastHeroManaWidth = '';
+  private lastHeroManaText = '';
   private lastAnnouncedPhaseKey = '';
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
@@ -1974,6 +1996,11 @@ export class M0Hud {
         cdMask,
         cdText,
         lastManaCost: spec.manaCost,
+        lastReady: null,
+        lastOnCdOrLocked: null,
+        lastOom: null,
+        lastCdMaskHeight: '',
+        lastCdText: '',
       };
     }
     this.skillCards = cardsBySlot as Record<SkillSlot, SkillCardRefs>;
@@ -2483,33 +2510,67 @@ export class M0Hud {
     towers: readonly UnitState[],
     alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
   ): void {
-    this.waveLabelEl.textContent = `第 ${view.wave} / ${view.maxWaves} 波`;
-
-    const secLeft = Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE));
-    if (view.phase === 'prep') {
-      this.phasePillEl.textContent = `备战 ${secLeft}s`;
-      this.phasePillEl.classList.remove('is-wave');
-    } else if (view.phase === 'wave') {
-      this.phasePillEl.textContent = '夜潮来袭';
-      this.phasePillEl.classList.add('is-wave');
-    } else if (view.phase === 'victory') {
-      this.phasePillEl.textContent = '守垣凯旋';
-      this.phasePillEl.classList.remove('is-wave');
-    } else {
-      this.phasePillEl.textContent = '烽火熄灭';
-      this.phasePillEl.classList.add('is-wave');
+    const waveLabel = `第 ${view.wave} / ${view.maxWaves} 波`;
+    if (waveLabel !== this.lastWaveLabel) {
+      this.lastWaveLabel = waveLabel;
+      this.waveLabelEl.textContent = waveLabel;
     }
 
-    this.goldEl.textContent = `金币 ${Math.floor(view.economy.gold)}`;
-    this.kdaEl.textContent = `击杀 ${view.economy.kills} / 补刀 ${view.economy.lastHits}`;
+    const secLeft = Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE));
+    let phaseText: string;
+    let phaseIsWave: boolean;
+    if (view.phase === 'prep') {
+      phaseText = `备战 ${secLeft}s`;
+      phaseIsWave = false;
+    } else if (view.phase === 'wave') {
+      phaseText = '夜潮来袭';
+      phaseIsWave = true;
+    } else if (view.phase === 'victory') {
+      phaseText = '守垣凯旋';
+      phaseIsWave = false;
+    } else {
+      phaseText = '烽火熄灭';
+      phaseIsWave = true;
+    }
+    if (phaseText !== this.lastPhaseText) {
+      this.lastPhaseText = phaseText;
+      this.phasePillEl.textContent = phaseText;
+    }
+    if (phaseIsWave !== this.lastPhaseIsWave) {
+      this.lastPhaseIsWave = phaseIsWave;
+      this.phasePillEl.classList.toggle('is-wave', phaseIsWave);
+    }
+
+    const goldText = `金币 ${Math.floor(view.economy.gold)}`;
+    if (goldText !== this.lastGoldText) {
+      this.lastGoldText = goldText;
+      this.goldEl.textContent = goldText;
+    }
+    const kdaText = `击杀 ${view.economy.kills} / 补刀 ${view.economy.lastHits}`;
+    if (kdaText !== this.lastKdaText) {
+      this.lastKdaText = kdaText;
+      this.kdaEl.textContent = kdaText;
+    }
 
     if (beacon) {
       const hp = Math.max(0, Math.ceil(beacon.hp));
       const maxHp = Math.max(1, Math.ceil(beacon.maxHp));
       const pct = clamp((beacon.hp / maxHp) * 100, 0, 100);
-      this.beaconHpTextEl.textContent = `${hp} / ${maxHp}`;
-      this.beaconHpFillEl.style.width = `${pct.toFixed(1)}%`;
-      this.beaconHpFillEl.classList.toggle('is-low', pct <= 35);
+      const hpText = `${hp} / ${maxHp}`;
+      if (hpText !== this.lastBeaconHpText) {
+        this.lastBeaconHpText = hpText;
+        this.beaconHpTextEl.textContent = hpText;
+      }
+      const hpWidth = `${pct.toFixed(1)}%`;
+      if (hpWidth !== this.lastBeaconHpWidth) {
+        this.lastBeaconHpWidth = hpWidth;
+        this.beaconHpFillEl.style.width = hpWidth;
+      }
+      const isLow = pct <= 35;
+      if (isLow !== this.lastBeaconLow) {
+        this.lastBeaconLow = isLow;
+        this.beaconHpFillEl.classList.toggle('is-low', isLow);
+      }
     }
 
     // Update live tower HP & rebuild matrix grouped by lane & tier
@@ -2920,20 +2981,34 @@ export class M0Hud {
       this.heroSvgHost.innerHTML = createHeroSilhouetteSvg(silhouette, accentHex);
     }
 
-    this.heroNameEl.textContent = hero.name || '巡垣先锋';
-    this.heroLvEl.textContent = `${hero.level ?? 1}`;
+    const heroName = hero.name || '巡垣先锋';
+    if (heroName !== this.lastHeroName) {
+      this.lastHeroName = heroName;
+      this.heroNameEl.textContent = heroName;
+    }
+    const heroLv = `${hero.level ?? 1}`;
+    if (heroLv !== this.lastHeroLv) {
+      this.lastHeroLv = heroLv;
+      this.heroLvEl.textContent = heroLv;
+    }
 
-    if (!hero.alive && hero.respawnTicks !== undefined && hero.respawnTicks > 0) {
-      const sec = Math.ceil(hero.respawnTicks / SIM_TICK_RATE);
-      this.heroRespawnEl.textContent = `重聚 ${sec}s`;
-    } else {
-      this.heroRespawnEl.textContent = `Lv.${hero.level ?? 1}`;
+    const respawnText =
+      !hero.alive && hero.respawnTicks !== undefined && hero.respawnTicks > 0
+        ? `重聚 ${Math.ceil(hero.respawnTicks / SIM_TICK_RATE)}s`
+        : `Lv.${hero.level ?? 1}`;
+    if (respawnText !== this.lastHeroRespawn) {
+      this.lastHeroRespawn = respawnText;
+      this.heroRespawnEl.textContent = respawnText;
     }
 
     const xp = hero.xp ?? 0;
     const xpToNext = hero.xpToNext ?? 100;
     const xpPct = xpToNext > 0 ? clamp((xp / xpToNext) * 100, 0, 100) : 100;
-    this.heroXpFillEl.style.width = `${xpPct.toFixed(1)}%`;
+    const xpWidth = `${xpPct.toFixed(1)}%`;
+    if (xpWidth !== this.lastHeroXpWidth) {
+      this.lastHeroXpWidth = xpWidth;
+      this.heroXpFillEl.style.width = xpWidth;
+    }
 
     const maxHp = Math.max(1, hero.maxHp);
     const hp = Math.max(0, hero.hp);
@@ -2942,19 +3017,39 @@ export class M0Hud {
     const hpPct = clamp((hp / totalPool) * 100, 0, 100);
     const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
 
-    this.heroHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
-    this.heroShieldFillEl.style.left = `${hpPct.toFixed(1)}%`;
-    this.heroShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
-    this.heroHpTextEl.textContent =
+    const hpWidth = `${hpPct.toFixed(1)}%`;
+    if (hpWidth !== this.lastHeroHpWidth) {
+      this.lastHeroHpWidth = hpWidth;
+      this.heroHpFillEl.style.width = hpWidth;
+      this.heroShieldFillEl.style.left = hpWidth;
+    }
+    const shieldWidth = `${shieldPct.toFixed(1)}%`;
+    if (shieldWidth !== this.lastHeroShieldWidth) {
+      this.lastHeroShieldWidth = shieldWidth;
+      this.heroShieldFillEl.style.width = shieldWidth;
+    }
+    const hpText =
       shield >= 1
         ? `${Math.ceil(hp)} (+${Math.ceil(shield)}) / ${Math.ceil(maxHp)}`
         : `${Math.ceil(hp)} / ${Math.ceil(maxHp)}`;
+    if (hpText !== this.lastHeroHpText) {
+      this.lastHeroHpText = hpText;
+      this.heroHpTextEl.textContent = hpText;
+    }
 
     const maxMana = Math.max(1, hero.maxMana);
     const mana = Math.max(0, hero.mana);
     const manaPct = clamp((mana / maxMana) * 100, 0, 100);
-    this.heroManaFillEl.style.width = `${manaPct.toFixed(1)}%`;
-    this.heroManaTextEl.textContent = `${Math.floor(mana)} / ${Math.floor(maxMana)}`;
+    const manaWidth = `${manaPct.toFixed(1)}%`;
+    if (manaWidth !== this.lastHeroManaWidth) {
+      this.lastHeroManaWidth = manaWidth;
+      this.heroManaFillEl.style.width = manaWidth;
+    }
+    const manaText = `${Math.floor(mana)} / ${Math.floor(maxMana)}`;
+    if (manaText !== this.lastHeroManaText) {
+      this.lastHeroManaText = manaText;
+      this.heroManaTextEl.textContent = manaText;
+    }
   }
 
   private updateSkillCards(hero: UnitState | null, phase: GamePhase): void {
@@ -2985,22 +3080,43 @@ export class M0Hud {
       }
       const insufficientMana = hero !== null && hero.mana < effectiveManaCost;
       const isReady = canAct && !isLocked && !onCd && !insufficientMana;
+      const onCdOrLocked = onCd || isLocked;
+      const isOom = !isLocked && !onCd && insufficientMana;
 
-      refs.button.classList.toggle('is-ready', isReady);
-      refs.button.classList.toggle('is-cd', onCd || isLocked);
-      refs.button.classList.toggle('is-oom', !isLocked && !onCd && insufficientMana);
+      if (isReady !== refs.lastReady) {
+        refs.lastReady = isReady;
+        refs.button.classList.toggle('is-ready', isReady);
+      }
+      if (onCdOrLocked !== refs.lastOnCdOrLocked) {
+        refs.lastOnCdOrLocked = onCdOrLocked;
+        refs.button.classList.toggle('is-cd', onCdOrLocked);
+      }
+      if (isOom !== refs.lastOom) {
+        refs.lastOom = isOom;
+        refs.button.classList.toggle('is-oom', isOom);
+      }
 
+      let nextMaskHeight: string;
+      let nextCdText: string;
       if (isLocked) {
-        refs.cdMask.style.height = '100%';
-        refs.cdText.textContent = refs.spec.unlockLevel ? `Lv.${refs.spec.unlockLevel}` : '未解锁';
+        nextMaskHeight = '100%';
+        nextCdText = refs.spec.unlockLevel ? `Lv.${refs.spec.unlockLevel}` : '未解锁';
       } else if (onCd) {
         const cdSec = cdTicks / SIM_TICK_RATE;
         const pct = clamp((cdTicks / Math.max(1, this.observedMaxCdTicks[slot])) * 100, 0, 100);
-        refs.cdMask.style.height = `${pct.toFixed(1)}%`;
-        refs.cdText.textContent = cdSec >= 1 ? `${Math.ceil(cdSec)}` : cdSec.toFixed(1);
+        nextMaskHeight = `${pct.toFixed(1)}%`;
+        nextCdText = cdSec >= 1 ? `${Math.ceil(cdSec)}` : cdSec.toFixed(1);
       } else {
-        refs.cdMask.style.height = '0%';
-        refs.cdText.textContent = '';
+        nextMaskHeight = '0%';
+        nextCdText = '';
+      }
+      if (nextMaskHeight !== refs.lastCdMaskHeight) {
+        refs.lastCdMaskHeight = nextMaskHeight;
+        refs.cdMask.style.height = nextMaskHeight;
+      }
+      if (nextCdText !== refs.lastCdText) {
+        refs.lastCdText = nextCdText;
+        refs.cdText.textContent = nextCdText;
       }
     }
   }

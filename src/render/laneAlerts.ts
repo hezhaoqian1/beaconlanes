@@ -84,6 +84,11 @@ const TIER_NAMES: Readonly<Record<TowerTier, string>> = {
   inner: '内城塔',
 };
 
+const trackerScratchByInstance = new WeakMap<
+  LaneAlertTracker,
+  Record<LaneId, LaneAccumulator>
+>();
+
 function createLaneAccumulator(): LaneAccumulator {
   return {
     enemyCount: 0,
@@ -104,6 +109,43 @@ function createLaneAccumulator(): LaneAccumulator {
     frontTower: null,
     lastHitLivingTower: null,
   };
+}
+
+function resetLaneAccumulator(acc: LaneAccumulator): void {
+  acc.enemyCount = 0;
+  acc.allyCount = 0;
+  acc.deepestEnemyY = -Infinity;
+  acc.deepestEnemyPos = null;
+  acc.enemyYs.length = 0;
+  acc.livingTowers = 0;
+  acc.missingTowers = 0;
+  acc.rebuildingTowers = 0;
+  acc.minRebuildWavesLeft = 0;
+  acc.shallowestBreachY = Infinity;
+  acc.deepestLivingTowerY = -Infinity;
+  acc.deepestBreachRank = 0;
+  acc.breachedTier = null;
+  acc.breachTowerPos = null;
+  acc.damagedLowTower = null;
+  acc.frontTower = null;
+  acc.lastHitLivingTower = null;
+}
+
+function acquireScratchAccumulators(tracker: LaneAlertTracker): Record<LaneId, LaneAccumulator> {
+  let accByLane = trackerScratchByInstance.get(tracker);
+  if (!accByLane) {
+    accByLane = {
+      left: createLaneAccumulator(),
+      mid: createLaneAccumulator(),
+      right: createLaneAccumulator(),
+    };
+    trackerScratchByInstance.set(tracker, accByLane);
+  } else {
+    resetLaneAccumulator(accByLane.left);
+    resetLaneAccumulator(accByLane.mid);
+    resetLaneAccumulator(accByLane.right);
+  }
+  return accByLane;
 }
 
 export function createLaneAlertTracker(): LaneAlertTracker {
@@ -188,11 +230,7 @@ export function evaluateLaneAlerts(
   let playerHero: UnitState | null = null;
   let beacon: UnitState | null = null;
 
-  const accByLane: Record<LaneId, LaneAccumulator> = {
-    left: createLaneAccumulator(),
-    mid: createLaneAccumulator(),
-    right: createLaneAccumulator(),
-  };
+  const accByLane = acquireScratchAccumulators(tracker);
 
   // Single pass over view.units to collect hero, beacon, towers (alive + ruined), and minions
   for (let u = 0; u < view.units.length; u++) {

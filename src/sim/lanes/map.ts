@@ -138,26 +138,34 @@ export function clampToPlayableBounds(
   radius: number,
   mode: 'm0_single_lane' | 'standard_three_lane',
 ): Vec2 {
+  const out: Vec2 = { x: pos.x, y: pos.y };
+  return clampPosInPlace(out, radius, mode);
+}
+
+/** In-place playable-bounds clamp for zero-allocation hot movement/separation loops. */
+export function clampPosInPlace(
+  pos: Vec2,
+  radius: number,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+): Vec2 {
   const r = Number.isFinite(radius) ? Math.max(0, radius) : 0;
   if (mode === 'm0_single_lane') {
     const minX = 600 - LANE_HALF_WIDTH + r;
     const maxX = 600 + LANE_HALF_WIDTH - r;
     const minY = M0_MIN_Y + r;
     const maxY = M0_MAX_Y - r;
-    return {
-      x: clampAxis(pos.x, minX, maxX),
-      y: clampAxis(pos.y, minY, maxY),
-    };
+    pos.x = clampAxis(pos.x, minX, maxX);
+    pos.y = clampAxis(pos.y, minY, maxY);
+    return pos;
   }
 
   const minX = THREE_LANE_MARGIN + r;
   const maxX = MAP_WIDTH - THREE_LANE_MARGIN - r;
   const minY = THREE_LANE_MARGIN + r;
   const maxY = MAP_HEIGHT - THREE_LANE_MARGIN - r;
-  return {
-    x: clampAxis(pos.x, minX, maxX),
-    y: clampAxis(pos.y, minY, maxY),
-  };
+  pos.x = clampAxis(pos.x, minX, maxX);
+  pos.y = clampAxis(pos.y, minY, maxY);
+  return pos;
 }
 
 export function getLaneWaypointsForTeam(lane: LaneId, team: Team): readonly Vec2[] {
