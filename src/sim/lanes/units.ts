@@ -104,14 +104,15 @@ const STANDARD_TOWER_CONFIGS: Readonly<Record<TowerTier, TowerConfig>> = Object.
 /**
  * Single-lane tower balance modifiers for standard three-lane mode:
  * - Right Wing: fortified for ranged mage/support companion leak resistance (aeae9f6).
- * - Left Wing: modest fortification to curb repeated late-game tower losses (7.61 avg vs Right 4.61).
- * - Mid Lane & M0 single-lane remain strictly at baseline 1.0.
+ * - Left Wing: modest fortification to curb repeated late-game tower losses (bc6e7b9).
+ * - Mid Lane: calibrated slightly below Left Wing after hero Rounds 13-15 trims to cut Mid direct Beacon leaks and stabilize player roam.
+ * - M0 single-lane remains strictly unmodified at TOWER_CONFIGS baseline (1200 HP / 54 AD).
  */
 const STANDARD_TOWER_LANE_MODIFIERS: Readonly<
   Record<LaneId, { readonly hpMult: number; readonly damageMult: number; readonly attackSpeedMult: number }>
 > = Object.freeze({
   left: Object.freeze({ hpMult: 1.14, damageMult: 1.18, attackSpeedMult: 1.08 }),
-  mid: Object.freeze({ hpMult: 1, damageMult: 1, attackSpeedMult: 1 }),
+  mid: Object.freeze({ hpMult: 1.12, damageMult: 1.16, attackSpeedMult: 1.06 }),
   right: Object.freeze({ hpMult: 1.16, damageMult: 1.2, attackSpeedMult: 1.1 }),
 });
 
