@@ -534,7 +534,7 @@ export function createSpireHexerMinion(
 /**
  * Spawns a Phase-3b tactical Rift Caller (`夜隙唤潮者`).
  * Backline summoner that periodically channels a 1.2s danger-red rift portal
- * to summon 2 agile Rift Wisps (capped at 4 live wisps per caller) unless interrupted.
+ * to summon 2 agile Rift Wisps (capped at 2 live wisps per caller) unless interrupted.
  */
 export function createRiftCallerMinion(
   id: EntityId,

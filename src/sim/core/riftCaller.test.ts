@@ -59,7 +59,7 @@ function makeWaveSkippingHooks(stopAtWave: number) {
 }
 
 describe('Phase 3b Summoner — Rift Caller (`夜隙唤潮者`) & Rift Wisps (`夜隙幼影`)', () => {
-  it('debuts on Wave 8 primary opening squad, escalates at Wave 14+, and leaves Waves 1-7 untouched', () => {
+  it('debuts on Wave 8 primary opening squad, appears on even waves W8-W20 primary lane only, and leaves Waves 1-7 untouched', () => {
     for (const seed of [1001, 20261128, 20261129, 99999]) {
       for (let w = 1; w <= 7; w++) {
         const earlyPlan = createStandardWavePlan(w, createRng(seed), seed % 3);
@@ -71,19 +71,29 @@ describe('Phase 3b Summoner — Rift Caller (`夜隙唤潮者`) & Rift Wisps (`�
         expect(hasAnyCaller).toBe(false);
       }
 
-      const w8Plan = createStandardWavePlan(8, createRng(seed), seed % 3);
-      expect(w8Plan.squads[0][w8Plan.primaryLane].some((e) => e.variant === 'rift_caller')).toBe(
-        true,
-      );
+      for (const evenWave of [8, 10, 12, 14, 16, 18, 20]) {
+        const plan = createStandardWavePlan(evenWave, createRng(seed), seed % 3);
+        expect(plan.squads[0][plan.primaryLane].some((e) => e.variant === 'rift_caller')).toBe(
+          true,
+        );
+        expect(plan.squads[0][plan.secondaryLane].some((e) => e.variant === 'rift_caller')).toBe(
+          false,
+        );
+      }
 
-      const w14Plan = createStandardWavePlan(14, createRng(seed), seed % 3);
-      expect(
-        w14Plan.squads[0][w14Plan.secondaryLane].some((e) => e.variant === 'rift_caller'),
-      ).toBe(true);
+      for (const oddWave of [9, 11, 15, 19]) {
+        const plan = createStandardWavePlan(oddWave, createRng(seed), seed % 3);
+        const hasAnyCaller = plan.squads.some((sq) =>
+          (['left', 'mid', 'right'] as const).some((lane) =>
+            sq[lane].some((e) => e.variant === 'rift_caller'),
+          ),
+        );
+        expect(hasAnyCaller).toBe(false);
+      }
     }
   });
 
-  it('channels a 1.2s danger-red portal, summons zero-bounty wisps up to cap 4, resumes when wisps die, and never heals allies', () => {
+  it('channels a 1.2s danger-red portal, summons zero-bounty wisps up to cap 2, resumes when wisps die, and never heals allies', () => {
     let callerId = 0;
     let callerLane: string | null = null;
     let damagedAllyId = 0;

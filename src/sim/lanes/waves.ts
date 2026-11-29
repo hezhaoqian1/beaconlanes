@@ -143,12 +143,9 @@ export function createStandardWavePlan(
     }
 
     // Phase-3b Summoner — Rift Caller (`夜隙唤潮者`): guaranteed Wave 8 debut on primary lane opening squad,
-    // escalating to secondary lane opening squad from Wave 14+ (W1-W7 strictly untouched).
-    if (clampedWave >= 8 && isFirst) {
+    // appearing on even waves (W8/10/12/14/16/18/20) on primary lane only to keep late-game swarm count readable.
+    if (clampedWave >= 8 && clampedWave % 2 === 0 && isFirst) {
       primaryEntries.push({ archetype: 'healer', count: 1, variant: 'rift_caller' });
-      if (clampedWave >= 14) {
-        secondaryEntries.push({ archetype: 'healer', count: 1, variant: 'rift_caller' });
-      }
     }
 
     const squad: Record<LaneId, readonly MinionSpawnEntry[]> = {
