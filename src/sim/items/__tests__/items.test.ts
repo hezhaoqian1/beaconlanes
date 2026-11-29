@@ -640,10 +640,11 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     expect(penStacked.magicPen).toBe(MAX_MAGIC_PEN);
 
     const vampStacked = computeHeroStats(TEST_HERO, 1, [
-      'crimson_cleaver', // 0.16
-      'crimson_cleaver', // 0.16
-      'crimson_cleaver', // 0.16
-      'ember_heart', // 0.08 -> raw 0.56
+      'crimson_cleaver', // 0.11
+      'crimson_cleaver', // 0.11
+      'crimson_cleaver', // 0.11
+      'crimson_cleaver', // 0.11
+      'ember_heart', // 0.08 -> raw 0.52 (capped at 0.50)
     ]);
     expect(vampStacked.omnivamp).toBe(MAX_OMNIVAMP);
 
@@ -709,16 +710,16 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     );
     expect(
       twoCleaversLowHp.omnivamp - twoCleaversHealthy.omnivamp,
-    ).toBeCloseTo(0.08, 6);
+    ).toBeCloseTo(0.05, 6);
 
-    // blood_tide +0.08 omnivamp still respects MAX_OMNIVAMP cap (3 cleavers = 0.48 + 0.08 -> 0.50)
-    const threeCleaversLowHp = computeHeroStats(
+    // blood_tide +0.05 omnivamp still respects MAX_OMNIVAMP cap (5 cleavers = 0.55 + 0.05 -> 0.50)
+    const fiveCleaversLowHp = computeHeroStats(
       TEST_HERO,
       1,
-      ['crimson_cleaver', 'crimson_cleaver', 'crimson_cleaver'],
+      ['crimson_cleaver', 'crimson_cleaver', 'crimson_cleaver', 'crimson_cleaver', 'crimson_cleaver'],
       { currentHpRatio: 0.3 },
     );
-    expect(threeCleaversLowHp.omnivamp).toBe(MAX_OMNIVAMP);
+    expect(fiveCleaversLowHp.omnivamp).toBe(MAX_OMNIVAMP);
 
     // Out-of-combat boot passives & slow reduction from steady_march
     const inCombatBoots = computeHeroStats(

@@ -203,11 +203,11 @@ const FINISHED_ITEM_DEFINITIONS: readonly ItemDefinition[] = [
     combineCost: 600,
     stats: {
       attackDamage: 42,
-      omnivamp: 0.16,
+      omnivamp: 0.11,
     },
     passiveId: 'blood_tide',
     passiveName: '浴潮',
-    passiveDesc: '生命值低于 50% 时，额外获得 +8% 全能吸血与 +10 攻击力。',
+    passiveDesc: '生命值低于 50% 时，额外获得 +5% 全能吸血与 +10 攻击力。',
     iconShape: 'crimson_blade',
     accentColor: '#BE6B8A',
   },
