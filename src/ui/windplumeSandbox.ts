@@ -24,6 +24,7 @@ import {
   LANTERNKEEPER_W_RANGE,
   NIGHTSWALLOW_E_RADIUS,
   NIGHTSWALLOW_Q_CONVERGE_RADIUS,
+  NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT,
   NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_RANGE,
   NIGHTSWALLOW_R_SPLASH_RADIUS,
@@ -966,7 +967,7 @@ function drawNightswallowShapePreview(
       ctx2d.fill();
       ctx2d.stroke();
 
-      // 地面层仅绘高亮锁定环；「核心 1.65× / 溅射 60%」文字胶囊在 Step 5b 顶层叠加绘制，杜绝被敌军血条遮挡
+      // 地面层仅绘高亮锁定环；「核心 1.65× / 溅射」文字胶囊在 Step 5b 顶层叠加绘制，杜绝被敌军血条遮挡
       if (qPreview.primaryConvergeTargetId !== null) {
         const primary = latestView.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
         if (primary) {
@@ -1332,7 +1333,7 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       const sec = view.units.find((u) => u.id === secId);
       if (!sec) continue;
       drawOverlayPillLabel(
-        '溅射 60%',
+        `溅射 ${Math.round(NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT * 100)}%`,
         sec.pos.x,
         sec.pos.y - sec.radius - 28,
         '#cbd5e1',
