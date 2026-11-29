@@ -1435,6 +1435,75 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
   `;
 }
 
+export function renderShopInventoryBarHtml(vm: ShopPanelViewModel): string {
+  const slotsHtml = vm.inventorySlots
+    .map((slot) => {
+      if (!slot.item || !slot.itemId) {
+        return `<div class="bl-shop-inv-slot" data-testid="inv-slot-${slot.slotIndex}">
+              <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
+              <span class="bl-shop-inv-empty">空槽</span>
+            </div>`;
+      }
+
+      const slotClasses = [
+        'bl-shop-inv-slot',
+        'bl-shop-inv-slot--filled',
+        slot.isSelected ? 'bl-shop-inv-slot--selected' : '',
+        slot.isConsumedBySelected ? 'bl-shop-inv-slot--consumed' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const consumedBadge = slot.isConsumedBySelected
+        ? '<span class="bl-shop-inv-consumed-tag">折抵</span>'
+        : '';
+      const sellTitle = vm.shopAccessible
+        ? `出售 ${slot.item.name}（返还 ${slot.sellValue}g）`
+        : '当前不可开启营市（战斗中仅可预览）';
+
+      return `<div class="${slotClasses}" data-testid="inv-slot-${slot.slotIndex}">
+            <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
+            ${consumedBadge}
+            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" title="查看 ${escapeHtml(slot.item.name)}">
+              <div class="bl-shop-inv-icon">${renderItemIconSvg(slot.item.iconShape, slot.item.accentColor, slot.item.tier)}</div>
+              <span class="bl-shop-inv-name">${escapeHtml(slot.item.name)}</span>
+            </button>
+            <button type="button" class="bl-shop-inv-sell-btn" data-action="sell-slot" data-slot-index="${slot.slotIndex}" data-testid="inv-sell-${slot.slotIndex}" title="${escapeHtml(sellTitle)}" aria-disabled="${vm.shopAccessible ? 'false' : 'true'}">出售 +${slot.sellValue}g</button>
+          </div>`;
+    })
+    .join('');
+
+  const inventoryHint = vm.shopAccessible
+    ? `点击装备查看合成路线 · 快捷出售按 ${SELL_REFUND_PERCENT}% 原价返还`
+    : `点击装备预览合成路线 · 备战期可按 ${SELL_REFUND_PERCENT}% 原价快捷出售`;
+
+  return `
+        <div class="bl-shop-inventory-head">
+          <span class="bl-shop-inventory-title">随身装备栏（${vm.usedSlots} / ${vm.maxSlots}）</span>
+          <span class="bl-shop-inventory-hint">${inventoryHint}</span>
+        </div>
+        <div class="bl-shop-inventory-grid">${slotsHtml}</div>
+      `;
+}
+
+/**
+ * 计算切换分类页签后的选中装备：
+ * 若原选中件仍在目标页签中则无缝保留，否则交由 buildShopPanelViewModel 自动聚焦目标页签的首选推荐/成品/基础件，
+ * 避免切换分类后右侧详情滞留旧页签无关装备。
+ */
+export function resolveShopSelectionForFilter(
+  vm: Pick<ShopPanelViewModel, 'selectedItemId' | 'recommendedItemIds'>,
+  nextFilter: ShopFilter,
+): ItemId | undefined {
+  const prevDef = getItemDefinition(vm.selectedItemId);
+  if (!prevDef) {
+    return undefined;
+  }
+  const recommendedSet = new Set<string>(vm.recommendedItemIds);
+  return matchesShopFilter(prevDef, nextFilter, recommendedSet)
+    ? vm.selectedItemId
+    : undefined;
+}
+
 /**
  * 挂载「烽火与星图」营市与 2 合 1 装备合成树组件（纯 TypeScript + DOM + 程序化 SVG，零第三方依赖）。
  */
@@ -1599,46 +1668,7 @@ export function mountShopPanel(
     const inventoryKey = `${invKey}|${vm.selectedItemId}|${vm.shopAccessible}`;
     if (inventoryKey !== lastInventoryKey) {
       lastInventoryKey = inventoryKey;
-      const slotsHtml = vm.inventorySlots
-        .map((slot) => {
-          if (!slot.item || !slot.itemId) {
-            return `<div class="bl-shop-inv-slot" data-testid="inv-slot-${slot.slotIndex}">
-              <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
-              <span class="bl-shop-inv-empty">空槽</span>
-            </div>`;
-          }
-
-          const slotClasses = [
-            'bl-shop-inv-slot',
-            'bl-shop-inv-slot--filled',
-            slot.isSelected ? 'bl-shop-inv-slot--selected' : '',
-            slot.isConsumedBySelected ? 'bl-shop-inv-slot--consumed' : '',
-          ]
-            .filter(Boolean)
-            .join(' ');
-          const consumedBadge = slot.isConsumedBySelected
-            ? '<span class="bl-shop-inv-consumed-tag">折抵</span>'
-            : '';
-
-          return `<div class="${slotClasses}" data-testid="inv-slot-${slot.slotIndex}">
-            <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
-            ${consumedBadge}
-            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" title="查看 ${escapeHtml(slot.item.name)}">
-              <div class="bl-shop-inv-icon">${renderItemIconSvg(slot.item.iconShape, slot.item.accentColor, slot.item.tier)}</div>
-              <span class="bl-shop-inv-name">${escapeHtml(slot.item.name)}</span>
-            </button>
-            <button type="button" class="bl-shop-inv-sell-btn" data-action="sell-slot" data-slot-index="${slot.slotIndex}" data-testid="inv-sell-${slot.slotIndex}" aria-disabled="${vm.shopAccessible ? 'false' : 'true'}">出售 +${slot.sellValue}g</button>
-          </div>`;
-        })
-        .join('');
-
-      inventoryEl.innerHTML = `
-        <div class="bl-shop-inventory-head">
-          <span class="bl-shop-inventory-title">随身装备栏（${vm.usedSlots} / ${vm.maxSlots}）</span>
-          <span class="bl-shop-inventory-hint">点击装备查看合成路线 · 快捷出售按 ${SELL_REFUND_PERCENT}% 原价返还</span>
-        </div>
-        <div class="bl-shop-inventory-grid">${slotsHtml}</div>
-      `;
+      inventoryEl.innerHTML = renderShopInventoryBarHtml(vm);
     }
   }
 
@@ -1668,16 +1698,28 @@ export function mountShopPanel(
       return;
     }
     const nextFilter = sanitizeFilter(filter);
+    let autoSelectedItemId: ItemId | null = null;
     if (currentVm) {
+      const prevSelectedId = currentVm.selectedItemId;
+      const preservedId = resolveShopSelectionForFilter(currentVm, nextFilter);
       currentVm = buildShopPanelViewModel({
         heroId: currentVm.heroId,
         gold: currentVm.gold,
         inventory: currentVm.inventory,
-        selectedItemId: currentVm.selectedItemId,
+        ...(preservedId !== undefined ? { selectedItemId: preservedId } : {}),
         filter: nextFilter,
         shopAccessible: currentVm.shopAccessible,
       });
+      if (
+        currentVm.filteredItems.length > 0 &&
+        currentVm.selectedItemId !== prevSelectedId
+      ) {
+        autoSelectedItemId = currentVm.selectedItemId;
+      }
       render(currentVm);
+    }
+    if (autoSelectedItemId !== null) {
+      actions.onSelectItem?.(autoSelectedItemId);
     }
     actions.onFilterChange?.(nextFilter);
   }

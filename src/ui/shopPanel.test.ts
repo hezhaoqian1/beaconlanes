@@ -18,9 +18,12 @@ import {
   buildShopPanelViewModel,
   escapeHtml,
   isItemPassiveImplemented,
+  mountShopPanel,
   renderCatalogCardHtml,
   renderItemIconSvg,
   renderShopDetailHtml,
+  renderShopInventoryBarHtml,
+  resolveShopSelectionForFilter,
   sanitizeHexColor,
   type ShopFilter,
 } from './shopPanel';
@@ -1624,5 +1627,224 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     );
     expect(censerCardHtml).toContain('bl-shop-item-card--affordable');
     expect(censerCardHtml).not.toContain('bl-shop-owned-tag--warn');
+  });
+
+  it('[Shop Closeout] validates all 6 hero recommended paths with zero warnings, tab auto-selection sync, and wave-combat lockout across detail/inventory/mountShopPanel', () => {
+    // 1. 全 6 英雄 4 件推荐出装顺序走查：按推荐顺序逐件购入全程零 shop-mobility-warning、零 shop-dup-warning
+    for (const hero of HERO_LIST) {
+      const recBag: ItemId[] = [];
+      for (const nextRecId of hero.recommendedItems) {
+        const vm = buildShopPanelViewModel({
+          gold: 2000,
+          inventory: recBag,
+          filter: 'recommended',
+          heroId: hero.id,
+          selectedItemId: nextRecId as ItemId,
+        });
+        expect(vm.filteredItems.map((e) => e.itemId)).toEqual(hero.recommendedItems);
+        const detailHtml = renderShopDetailHtml(vm);
+        expect(detailHtml).toContain('bl-shop-passive-status--live');
+        expect(detailHtml).not.toContain('data-testid="shop-mobility-warning"');
+        expect(detailHtml).not.toContain('data-testid="shop-dup-warning"');
+        recBag.push(nextRecId as ItemId);
+      }
+    }
+
+    // 2. resolveShopSelectionForFilter：切换跨分类页签自动清空旧选中以聚焦目标页签，同分类则无缝保留
+    const iwAttackVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [],
+      heroId: 'ironwall',
+      filter: 'attack',
+      selectedItemId: 'gale_recurve',
+    });
+    expect(resolveShopSelectionForFilter(iwAttackVm, 'attack')).toBe('gale_recurve');
+    expect(resolveShopSelectionForFilter(iwAttackVm, 'all')).toBe('gale_recurve');
+    expect(resolveShopSelectionForFilter(iwAttackVm, 'defense')).toBeUndefined();
+    expect(resolveShopSelectionForFilter(iwAttackVm, 'basic')).toBeUndefined();
+    expect(resolveShopSelectionForFilter(iwAttackVm, 'recommended')).toBeUndefined();
+
+    // 3. 备战可买 vs 战斗锁定（shopAccessible: false）的随身装备栏提示与禁用态
+    const openInvVm = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: ['breaker_greatsword', 'iron_blade'],
+      heroId: 'windplume',
+      filter: 'recommended',
+      selectedItemId: 'breaker_greatsword',
+      shopAccessible: true,
+    });
+    const openInvHtml = renderShopInventoryBarHtml(openInvVm);
+    expect(openInvHtml).toContain('点击装备查看合成路线 · 快捷出售按 70% 原价返还');
+    expect(openInvHtml).toContain('title="出售 破城重剑（返还 840g）"');
+    expect(openInvHtml).toContain('aria-disabled="false"');
+
+    const lockedVm = buildShopPanelViewModel({
+      gold: 1500,
+      inventory: ['breaker_greatsword', 'iron_blade'],
+      heroId: 'windplume',
+      filter: 'recommended',
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    const lockedInvHtml = renderShopInventoryBarHtml(lockedVm);
+    expect(lockedInvHtml).toContain('点击装备预览合成路线 · 备战期可按 70% 原价快捷出售');
+    expect(lockedInvHtml).toContain('title="当前不可开启营市（战斗中仅可预览）"');
+    expect(lockedInvHtml).toContain('aria-disabled="true"');
+    const lockedDetailHtml = renderShopDetailHtml(lockedVm);
+    expect(lockedDetailHtml).toContain('data-testid="shop-buy-cta" aria-disabled="true"');
+    expect(lockedDetailHtml).toContain('当前不可开启营市');
+    expect(lockedDetailHtml).toContain('营市未开');
+
+    // 4. mountShopPanel 轻量 DOM 交互测试：验证 setFilter 自动选品回调顺序（onSelectItem 先于 onFilterChange）与战斗锁定拦截买卖
+    class StubElement {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: StubElement[] = [];
+      parent: StubElement | null = null;
+      listeners = new Map<string, ((ev: Event) => void)[]>();
+      private readonly roleEls = new Map<string, StubElement>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      appendChild(child: StubElement): StubElement {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {
+        if (this.parent) {
+          this.parent.children = this.parent.children.filter((c) => c !== this);
+          this.parent = null;
+        }
+      }
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      querySelector(selector: string): StubElement | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new StubElement('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      closest(selector: string): StubElement | null {
+        if (selector === '[data-action]' && this.dataset.action) {
+          return this;
+        }
+        return null;
+      }
+      dispatchClick(target: StubElement): void {
+        const ev = { target } as unknown as Event;
+        for (const fn of this.listeners.get('click') ?? []) {
+          fn(ev);
+        }
+      }
+    }
+
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const prevElement = (globalThis as Record<string, unknown>).Element;
+    (globalThis as Record<string, unknown>).Element = StubElement;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => new StubElement(tag),
+    };
+    try {
+      const container = new StubElement('div');
+      const callLog: string[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: (id) => callLog.push(`buy:${id}`),
+        onSellItem: (slot) => callLog.push(`sell:${slot}`),
+        onSelectItem: (id) => callLog.push(`select:${id}`),
+        onFilterChange: (f) => callLog.push(`filter:${f}`),
+      });
+
+      const root = container.children[0]!;
+      handle.update(iwAttackVm);
+
+      // 切换 attack(gale_recurve) -> defense(ironwall)：必须先回调 onSelectItem('fortress_cuirass') 再回调 onFilterChange('defense')
+      handle.setFilter('defense');
+      expect(callLog).toEqual(['select:fortress_cuirass', 'filter:defense']);
+
+      // 切换 defense(fortress_cuirass) -> all：原选中件仍在目标页签中，无缝保留且不冗余触发 onSelectItem
+      callLog.length = 0;
+      handle.setFilter('all');
+      expect(callLog).toEqual(['filter:all']);
+
+      // 切换 all(fortress_cuirass) -> basic：自动选基础件首项 iron_blade
+      callLog.length = 0;
+      handle.setFilter('basic');
+      expect(callLog).toEqual(['select:iron_blade', 'filter:basic']);
+
+      // 切换至空推荐页签（heroId: null）安全降级，不误触发 onSelectItem
+      callLog.length = 0;
+      handle.update(
+        buildShopPanelViewModel({
+          gold: 1000,
+          inventory: [],
+          heroId: null,
+          filter: 'all',
+          selectedItemId: 'iron_blade',
+        }),
+      );
+      handle.setFilter('recommended');
+      expect(callLog).toEqual(['filter:recommended']);
+
+      // 战斗锁定（shopAccessible: false）下点击购买、快购散件、出售均被严格拦截，仅允许选品预览
+      callLog.length = 0;
+      handle.update(lockedVm);
+      const buyBtn = new StubElement('button');
+      buyBtn.dataset = { action: 'buy-item', itemId: 'gale_recurve' };
+      const quickBuyBtn = new StubElement('button');
+      quickBuyBtn.dataset = { action: 'quick-buy-component', itemId: 'swift_bowstring', slotPos: '1' };
+      const sellBtn = new StubElement('button');
+      sellBtn.dataset = { action: 'sell-slot', slotIndex: '0' };
+      const selectBtn = new StubElement('button');
+      selectBtn.dataset = { action: 'select-item', itemId: 'night_stiletto' };
+
+      root.dispatchClick(buyBtn);
+      root.dispatchClick(quickBuyBtn);
+      root.dispatchClick(sellBtn);
+      expect(callLog).toEqual([]);
+
+      root.dispatchClick(selectBtn);
+      expect(callLog).toEqual(['select:night_stiletto']);
+
+      // 恢复备战可买态后，点击出售正常触发
+      callLog.length = 0;
+      handle.update(openInvVm);
+      root.dispatchClick(sellBtn);
+      expect(callLog).toEqual(['sell:0']);
+
+      handle.destroy();
+      expect(container.children).toHaveLength(0);
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+      if (prevElement === undefined) {
+        delete (globalThis as Record<string, unknown>).Element;
+      } else {
+        (globalThis as Record<string, unknown>).Element = prevElement;
+      }
+    }
   });
 });
