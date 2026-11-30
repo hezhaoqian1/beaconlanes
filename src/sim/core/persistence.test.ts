@@ -216,7 +216,7 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
     expect(r5.profile.dailyRecords['2026-11-30'].bestHeroId).toBe('ironwall');
   });
 
-  it('does not let 5-wave M0 debug victory award 20-wave/boss/daily badges or skew standard stats', () => {
+  it('[Audit4 R4-BUG-3] keeps M0 debug runs completely isolated from 3-lane career stats and uses canonical boss names', () => {
     const res = recordMatchResult(
       createEmptyProfile(),
       makeMatchInput({
@@ -224,18 +224,43 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
         victory: true,
         wave: 5,
         maxWaves: 5,
+        kills: 40,
+        beastsSlain: 1,
         beaconHp: 2500,
         beaconMaxHp: 2500,
         dailyDateKey: '2026-11-30',
       }),
     );
-    expect(res.newlyUnlockedBadges.map((b) => b.id)).toEqual(['first_sortie']);
+    expect(res.newlyUnlockedBadges).toEqual([]);
     expect(res.dailyDateKey).toBeNull();
     expect(res.dailyCleared).toBe(false);
-    expect(res.profile.totalRuns).toBe(1);
+    expect(res.profile.totalRuns).toBe(0);
     expect(res.profile.totalWins).toBe(0);
+    expect(res.profile.totalKills).toBe(0);
+    expect(res.profile.totalBeastsSlain).toBe(0);
     expect(res.profile.bestWave).toBe(0);
+    expect(res.profile.unlockedBadges).toEqual([]);
     expect(res.profile.dailyRecords['2026-11-30']).toBeUndefined();
+
+    // recordAndSaveMatch on M0 debug must NOT trigger any storage writes
+    let setCalls = 0;
+    const spyStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        setCalls += 1;
+      },
+    };
+    recordAndSaveMatch(
+      makeMatchInput({ mode: 'm0_single_lane', victory: true, wave: 5, maxWaves: 5 }),
+      spyStorage,
+    );
+    expect(setCalls).toBe(0);
+
+    // Canonical boss names in milestone badge descriptions match src/data/enemies.ts
+    const badgeDescById = new Map(MILESTONE_BADGES.map((b) => [b.id, b.desc]));
+    expect(badgeDescById.get('ironmaw_slayer')).toContain('裂垣铁颚');
+    expect(badgeDescById.get('duskweaver_slayer')).toContain('暮影织潮者');
+    expect(badgeDescById.get('cinderhusk_slayer')).toContain('焚夜巨骸');
   });
 
   it('persists profile across reload and trims daily records to MAX_DAILY_RECORDS', () => {

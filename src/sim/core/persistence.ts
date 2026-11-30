@@ -31,19 +31,19 @@ export const MILESTONE_BADGES: readonly MilestoneBadgeDefinition[] = Object.free
   {
     id: 'ironmaw_slayer',
     name: '破铁颚',
-    desc: '三路守垣中击退第 5 波首领铁颚攻城兽',
+    desc: '三路守垣中击退第 5 波首领裂垣铁颚',
     symbol: '⚔',
   },
   {
     id: 'duskweaver_slayer',
     name: '断暮影',
-    desc: '三路守垣中击退第 10 波首领暮织灵巫',
+    desc: '三路守垣中击退第 10 波首领暮影织潮者',
     symbol: '◈',
   },
   {
     id: 'cinderhusk_slayer',
     name: '熄焚夜',
-    desc: '三路守垣中击退第 15 波首领焚壳巨像',
+    desc: '三路守垣中击退第 15 波首领焚夜巨骸',
     symbol: '✹',
   },
   {
@@ -469,23 +469,34 @@ export function recordMatchResult(
   input: MatchRecordInput,
 ): MatchRecordOutcome {
   const isStandard = input.mode === 'standard_three_lane';
+  // Keep M0 single-lane debug mode completely isolated from 3-lane career stats, win rate, and badges
+  if (!isStandard) {
+    return {
+      profile: current,
+      newlyUnlockedBadges: [],
+      isNewBestWave: false,
+      previousBestWave: current.bestWave,
+      dailyDateKey: null,
+      dailyJustCleared: false,
+      dailyCleared: false,
+      dailyBestWave: 0,
+    };
+  }
   const maxWaves = Math.max(1, clampNonNegInt(input.maxWaves, 999));
   const waveReached = Math.max(1, Math.min(maxWaves, clampNonNegInt(input.wave, 999) || 1));
   const kills = clampNonNegInt(input.kills);
   const beastsSlain = clampNonNegInt(input.beastsSlain);
   const validDailyKey =
-    isStandard && input.dailyDateKey && isValidDailyDateKey(input.dailyDateKey)
-      ? input.dailyDateKey
-      : null;
+    input.dailyDateKey && isValidDailyDateKey(input.dailyDateKey) ? input.dailyDateKey : null;
 
   const previousBestWave = current.bestWave;
-  const nextBestWave = isStandard ? Math.max(previousBestWave, waveReached) : previousBestWave;
-  const isNewBestWave = isStandard && waveReached > previousBestWave;
+  const nextBestWave = Math.max(previousBestWave, waveReached);
+  const isNewBestWave = waveReached > previousBestWave;
 
-  // Update per-hero career record (standard three-lane runs only so M0 debug doesn't skew stats)
+  // Update per-hero career record (standard three-lane runs only)
   const nextHeroStats: Record<string, HeroCareerStats> = { ...current.heroStats };
   const safeMainHeroId = typeof input.mainHeroId === 'string' ? input.mainHeroId.trim() : '';
-  if (isStandard && isSafeRecordKey(safeMainHeroId)) {
+  if (isSafeRecordKey(safeMainHeroId)) {
     const prev = nextHeroStats[safeMainHeroId] ?? {
       runs: 0,
       wins: 0,
@@ -565,7 +576,7 @@ export function recordMatchResult(
   const nextProfile: CareerProfile = {
     version: PROFILE_SCHEMA_VERSION,
     totalRuns: current.totalRuns + 1,
-    totalWins: current.totalWins + (isStandard && input.victory ? 1 : 0),
+    totalWins: current.totalWins + (input.victory ? 1 : 0),
     bestWave: nextBestWave,
     totalKills: current.totalKills + kills,
     totalBeastsSlain: current.totalBeastsSlain + beastsSlain,
@@ -596,6 +607,8 @@ export function recordAndSaveMatch(
 ): MatchRecordOutcome {
   const current = loadProfile(storage);
   const outcome = recordMatchResult(current, input);
-  saveProfile(outcome.profile, storage);
+  if (outcome.profile !== current) {
+    saveProfile(outcome.profile, storage);
+  }
   return outcome;
 }

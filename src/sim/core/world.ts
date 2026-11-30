@@ -979,6 +979,58 @@ export class SimWorld {
     return healed;
   }
 
+  private canHostileAffectBeast(
+    beast: UnitState,
+    source: UnitState | undefined,
+    originPos: Vec2 | undefined,
+    engageOnSuccess: boolean,
+  ): boolean {
+    const beastState = this.beastStates.get(beast.id);
+    if (!beastState) {
+      return true;
+    }
+    if (beastState.returning) {
+      return false;
+    }
+    if (!beastState.engaged) {
+      const selfDx = beast.pos.x - beastState.lairPos.x;
+      const selfDy = beast.pos.y - beastState.lairPos.y;
+      if (selfDx * selfDx + selfDy * selfDy > BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS) {
+        return false;
+      }
+      const attackerPos = source?.pos ?? originPos;
+      let attackerInLeash = false;
+      if (attackerPos && Number.isFinite(attackerPos.x) && Number.isFinite(attackerPos.y)) {
+        const adx = attackerPos.x - beastState.lairPos.x;
+        const ady = attackerPos.y - beastState.lairPos.y;
+        attackerInLeash =
+          adx * adx + ady * ady <= BEAST_LEASH_ATTACKER_RADIUS * BEAST_LEASH_ATTACKER_RADIUS;
+      }
+      if (!attackerInLeash) {
+        let allyInClearing = false;
+        const proxSq = BEAST_LEASH_PROXIMITY_RADIUS * BEAST_LEASH_PROXIMITY_RADIUS;
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i];
+          if (u.alive && u.kind === 'hero' && u.team === 'ally') {
+            const hdx = u.pos.x - beastState.lairPos.x;
+            const hdy = u.pos.y - beastState.lairPos.y;
+            if (hdx * hdx + hdy * hdy <= proxSq) {
+              allyInClearing = true;
+              break;
+            }
+          }
+        }
+        if (!allyInClearing) {
+          return false;
+        }
+      }
+      if (engageOnSuccess && source?.team === 'ally') {
+        beastState.engaged = true;
+      }
+    }
+    return true;
+  }
+
   private applyStatus(
     targetId: EntityId,
     effect: Omit<StatusEffect, 'id'>,
@@ -997,6 +1049,20 @@ export class SimWorld {
     }
     if (effect.kind === 'shield' && effect.magnitude <= 0) {
       return null;
+    }
+
+    // Woodland Night Beast leash protection for hostile statuses (blocks out-of-leash debuffs & returning CC)
+    if (target.kind === 'beast') {
+      const source = effect.sourceId !== undefined ? this.unitById.get(effect.sourceId) : undefined;
+      const isBeneficial =
+        effect.kind === 'shield' ||
+        effect.kind === 'haste' ||
+        effect.kind === 'invulnerable' ||
+        effect.kind === 'beast_buff';
+      const isHostile = source ? source.team !== target.team : !isBeneficial;
+      if (isHostile && !this.canHostileAffectBeast(target, source, undefined, false)) {
+        return null;
+      }
     }
 
     const rawTenacity = target.tenacity ?? 0;
@@ -1040,18 +1106,19 @@ export class SimWorld {
     const dy = Number.isFinite(delta.y) ? delta.y : 0;
     let nextX = unit.pos.x + dx;
     let nextY = unit.pos.y + dy;
-    // Prevent knockback/pull skills from dragging a Woodland Night Beast out of its lair leash radius
+    // Prevent knockback/pull skills from pulling dormant/returning Beasts or dragging engaged Beasts outside leash
     if (unit.kind === 'beast') {
       const beastState = this.beastStates.get(unit.id);
-      if (beastState) {
-        const ldx = nextX - beastState.lairPos.x;
-        const ldy = nextY - beastState.lairPos.y;
-        const ld = Math.hypot(ldx, ldy);
-        const maxSelf = BEAST_LEASH_SELF_RADIUS - 10;
-        if (ld > maxSelf && ld > 1e-4) {
-          nextX = beastState.lairPos.x + (ldx / ld) * maxSelf;
-          nextY = beastState.lairPos.y + (ldy / ld) * maxSelf;
-        }
+      if (!beastState || !beastState.engaged || beastState.returning) {
+        return;
+      }
+      const ldx = nextX - beastState.lairPos.x;
+      const ldy = nextY - beastState.lairPos.y;
+      const ld = Math.hypot(ldx, ldy);
+      const maxSelf = BEAST_LEASH_SELF_RADIUS - 10;
+      if (ld > maxSelf && ld > 1e-4) {
+        nextX = beastState.lairPos.x + (ldx / ld) * maxSelf;
+        nextY = beastState.lairPos.y + (ldy / ld) * maxSelf;
       }
     }
     unit.pos.x = nextX;
@@ -1179,49 +1246,8 @@ export class SimWorld {
     // 1) Returning beasts resetting to their lair ignore damage and never re-aggro mid-reset.
     // 2) Dormant/disengaged beasts negate out-of-leash (>345px) ranged poke/DoT when no ally hero
     //    is contesting inside the woodland clearing, preventing 2-tick oscillation cheese-kills.
-    if (target.kind === 'beast') {
-      const beastState = this.beastStates.get(target.id);
-      if (beastState) {
-        if (beastState.returning) {
-          return 0;
-        }
-        if (!beastState.engaged) {
-          const selfDx = target.pos.x - beastState.lairPos.x;
-          const selfDy = target.pos.y - beastState.lairPos.y;
-          if (selfDx * selfDx + selfDy * selfDy > BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS) {
-            return 0;
-          }
-          const attackerPos = source?.pos ?? req.originPos;
-          let attackerInLeash = false;
-          if (attackerPos && Number.isFinite(attackerPos.x) && Number.isFinite(attackerPos.y)) {
-            const adx = attackerPos.x - beastState.lairPos.x;
-            const ady = attackerPos.y - beastState.lairPos.y;
-            attackerInLeash =
-              adx * adx + ady * ady <= BEAST_LEASH_ATTACKER_RADIUS * BEAST_LEASH_ATTACKER_RADIUS;
-          }
-          if (!attackerInLeash) {
-            let allyInClearing = false;
-            const proxSq = BEAST_LEASH_PROXIMITY_RADIUS * BEAST_LEASH_PROXIMITY_RADIUS;
-            for (let i = 0; i < this.units.length; i++) {
-              const u = this.units[i];
-              if (u.alive && u.kind === 'hero' && u.team === 'ally') {
-                const hdx = u.pos.x - beastState.lairPos.x;
-                const hdy = u.pos.y - beastState.lairPos.y;
-                if (hdx * hdx + hdy * hdy <= proxSq) {
-                  allyInClearing = true;
-                  break;
-                }
-              }
-            }
-            if (!allyInClearing) {
-              return 0;
-            }
-          }
-          if (source?.team === 'ally') {
-            beastState.engaged = true;
-          }
-        }
-      }
+    if (target.kind === 'beast' && !this.canHostileAffectBeast(target, source, req.originPos, true)) {
+      return 0;
     }
 
     // Teamwide Woodland Night Beast blessing (+18% outgoing damage for 60s)
