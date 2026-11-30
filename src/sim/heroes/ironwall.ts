@@ -28,8 +28,8 @@ export const IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO = 0.035;
 export const IRONWALL_PASSIVE_SLOW_MAGNITUDE = 0.3;
 export const IRONWALL_PASSIVE_SLOW_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 1.5s = 90 ticks
 export const IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS = 20;
-export const IRONWALL_PASSIVE_SHIELD_BASE = 32;
-export const IRONWALL_PASSIVE_SHIELD_HP_RATIO = 0.035;
+export const IRONWALL_PASSIVE_SHIELD_BASE = 28;
+export const IRONWALL_PASSIVE_SHIELD_HP_RATIO = 0.03;
 export const IRONWALL_PASSIVE_SHIELD_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
 
 // ── Q「裂垣震步」常量 ───────────────────────────────────────────────
@@ -47,7 +47,7 @@ export const IRONWALL_Q_VFX_TICKS = 18;
 // ── W「玄甲壁垒」常量 ───────────────────────────────────────────────
 export const IRONWALL_W_DAMAGE_REDUCTION = 0.12;
 export const IRONWALL_W_TOWER_SHARE_RADIUS = 260;
-export const IRONWALL_W_TOWER_SHIELD_RATIO = 0.5;
+export const IRONWALL_W_TOWER_SHIELD_RATIO = 0.4;
 export const IRONWALL_W_VFX_TICKS = 24;
 
 // ── E「战吼聚潮」常量 ───────────────────────────────────────────────
@@ -787,7 +787,7 @@ export function castIronwallSkill(
     }
 
     case 'W': {
-      // 玄甲壁垒：自身获护盾 + 12% 减伤（210 ticks）；260 码内最近存活我方防御塔同步获 50% 等额护盾
+      // 玄甲壁垒：自身获护盾 + 12% 减伤（210 ticks）；260 码内最近存活我方防御塔同步获 40% 等额护盾
       liveHero.mana = Math.max(0, liveHero.mana - manaCost);
       ensureSkillCooldownRecord(liveHero).W = baseCdTicks;
 
@@ -803,7 +803,7 @@ export function castIronwallSkill(
         (skill.duration?.[rankIdx] ?? 3.5) * SIM_TICK_RATE,
       );
       const shieldAmount =
-        (skill.baseValues[rankIdx] ?? 75) + maxHp * (skill.hpRatio ?? 0.065);
+        (skill.baseValues[rankIdx] ?? 70) + maxHp * (skill.hpRatio ?? 0.06);
 
       ctx.applyStatus(liveHero.id, {
         kind: 'shield',

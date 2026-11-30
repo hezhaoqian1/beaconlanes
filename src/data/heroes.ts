@@ -97,9 +97,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'ironwall_w',
         name: '玄甲壁垒',
         targetType: 'self',
-        summary: '获最大生命值比例护盾与 3.5 秒减伤；260 码内有我方防御塔时同步为其套上 50% 等额护盾。',
+        summary: '获最大生命值比例护盾与 3.5 秒减伤；260 码内有我方防御塔时同步为其套上 40% 等额护盾。',
         detail:
-          '举盾张开玄甲壁垒，自身获得基础值外加 6.5% 最大生命值的护盾，并在 3.5 秒内获得 12% 伤害减免。若 260 码内存在我方防御塔，同时为最近的一座防御塔套上 50% 等额护盾。',
+          '举盾张开玄甲壁垒，自身获得基础值外加 6% 最大生命值的护盾，并在 3.5 秒内获得 12% 伤害减免。若 260 码内存在我方防御塔，同时为最近的一座防御塔套上 40% 等额护盾。',
         whenToCast:
           '即将吃下自爆兵、首领重捶，或贴近残血防御塔 260 码内同步分担护盾时。',
         whenNotToCast:
@@ -111,8 +111,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         range: 260,
         radius: 260,
         duration: [3.5, 3.5, 3.5],
-        baseValues: [75, 115, 155],
-        hpRatio: 0.065,
+        baseValues: [70, 106, 142],
+        hpRatio: 0.06,
         upgradeNote: '1/4/9 级强化：提高基础护盾厚度并缩短冷却时间。',
       },
       E: {
@@ -191,7 +191,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     baseStats: {
       maxHp: 645,
       maxMana: 280,
-      hpRegen: 6.0,
+      hpRegen: 5.2,
       manaRegen: 5.2,
       attackDamage: 62,
       abilityPower: 0,
@@ -205,7 +205,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     growthStats: {
       maxHp: 57,
       maxMana: 22,
-      hpRegen: 0.5,
+      hpRegen: 0.42,
       manaRegen: 0.38,
       attackDamage: 4.6,
       abilityPower: 0,
@@ -242,8 +242,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         width: 130,
         duration: [3, 3, 3],
         damageType: 'physical',
-        baseValues: [60, 90, 126],
-        adRatio: 0.54,
+        baseValues: [55, 82, 114],
+        adRatio: 0.5,
         upgradeNote: '1/4/9 级强化：提升踏浪斩与二段回潮斩伤害，缩短冷却。',
       },
       W: {
@@ -251,9 +251,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'tidebreaker_w',
         name: '饮潮架势',
         targetType: 'self',
-        summary: '1.5 秒蓄势减伤 25%，记录期间承受伤害的 20% 于结束时反震周围并等额回血。',
+        summary: '1.5 秒蓄势减伤 22%，记录期间承受伤害的 17% 于结束时反震周围并等额回血。',
         detail:
-          '摆出 1.5 秒饮潮架势获得 25% 伤害减免，同时记录期间承受伤害的 20%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
+          '摆出 1.5 秒饮潮架势获得 22% 伤害减免，同时记录期间承受伤害的 17%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
         whenToCast:
           '预判首领重击、自爆体爆炸或被精英集火前的 1.5 秒内开启，吃满蓄势反震回血。',
         whenNotToCast:
@@ -261,7 +261,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [45, 50, 55],
-        cooldown: [14.5, 13, 11.5],
+        cooldown: [15.5, 14, 12.5],
         range: 190,
         radius: 190,
         duration: [1.5, 1.5, 1.5],
@@ -313,8 +313,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         range: 620,
         width: 165,
         damageType: 'physical',
-        baseValues: [195, 315],
-        adRatio: 0.92,
+        baseValues: [180, 290],
+        adRatio: 0.85,
         upgradeNote: '6/12 级强化：大幅提升贯路伤害；12 级每斩杀敌人返还大招冷却（上限 30%）。',
       },
     },
@@ -648,9 +648,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     ],
     tradeoff: '基础生命与双抗偏低，输出极度依赖持续走位拉扯与回风踏步的精准脱身。',
     baseStats: {
-      maxHp: 510,
+      maxHp: 540,
       maxMana: 310,
-      hpRegen: 4.6,
+      hpRegen: 5.2,
       manaRegen: 5.8,
       attackDamage: 56,
       abilityPower: 0,
@@ -662,15 +662,15 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       radius: 17,
     },
     growthStats: {
-      maxHp: 46,
+      maxHp: 50,
       maxMana: 25,
-      hpRegen: 0.38,
+      hpRegen: 0.42,
       manaRegen: 0.42,
-      attackDamage: 3.5,
+      attackDamage: 4.3,
       abilityPower: 0,
       armor: 2.6,
       magicResist: 1.8,
-      attackSpeed: 0.011,
+      attackSpeed: 0.015,
     },
     passive: {
       id: 'windplume_passive',
@@ -700,8 +700,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         width: 190,
         duration: [1.5, 1.5, 1.5],
         damageType: 'physical',
-        baseValues: [54, 84, 116],
-        adRatio: 0.48,
+        baseValues: [60, 92, 128],
+        adRatio: 0.52,
         upgradeNote: '1/4/9 级强化：提高单箭基础物理伤害并缩短齐射冷却。',
       },
       W: {
@@ -719,7 +719,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [50, 50, 50],
-        cooldown: [13, 11.5, 10],
+        cooldown: [12, 10.5, 9],
         range: 240,
         radius: 125,
         duration: [2.5, 2.5, 2.5],
@@ -851,8 +851,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 155,
         duration: [2.0, 2.0, 2.0],
         damageType: 'magic',
-        baseValues: [72, 108, 148],
-        apRatio: 0.46,
+        baseValues: [64, 96, 132],
+        apRatio: 0.42,
         upgradeNote: '1/4/9 级强化：同步提升区域治疗与照耀魔伤，缩短冷却。',
       },
       W: {
@@ -860,11 +860,11 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'lanternkeeper_w',
         name: '烽垣星盾',
         targetType: 'ally_or_tower',
-        summary: '为友军英雄或我方防御塔施加 4 秒琥珀护盾；给塔护盾 +25% 且攻速 +20%，给英雄 +25% 移速。',
+        summary: '为友军英雄或我方防御塔施加 4 秒琥珀护盾；给塔护盾 +18% 且攻速 +20%，给英雄 +25% 移速。',
         detail:
-          '为 400 码内一名友军英雄或我方防御塔施加持续 4 秒的琥珀护盾。若施放给防御塔，护盾值额外提高 25% 且防御塔攻速提升 20%；若施放给友军英雄，额外赋予 +25% 移速。',
+          '为 400 码内一名友军英雄或我方防御塔施加持续 4 秒的琥珀护盾。若施放给防御塔，护盾值额外提高 18% 且防御塔攻速提升 20%；若施放给友军英雄，额外赋予 +25% 移速。',
         whenToCast:
-          '防御塔遭攻城车与首领集火（吃满护盾 +25% 与塔攻速 +20%），或掩护残血主控英雄加速转线时。',
+          '防御塔遭攻城车与首领集火（吃满护盾 +18% 与塔攻速 +20%），或掩护残血主控英雄加速转线时。',
         whenNotToCast:
           '波次尾声无集火威胁时不要随手乱套，确保塔或队友被集火瞬间手里有盾。',
         unlockLevel: 1,
@@ -873,8 +873,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         cooldown: [14, 13, 12.2],
         range: 400,
         duration: [4.0, 4.0, 4.0],
-        baseValues: [110, 165, 220],
-        apRatio: 0.48,
+        baseValues: [98, 146, 195],
+        apRatio: 0.44,
         upgradeNote: '1/4/9 级强化：提高基础护盾值并缩短冷却时间。',
       },
       E: {
@@ -908,7 +908,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'self',
         summary: '全体友方英雄获 2.0/2.4 秒无敌并立刻驱散控制，结束时按抵挡伤害比例回血；12 级附近防御塔同步获护盾减伤。',
         detail:
-          '点亮长明主灯，使全图所有友方英雄立刻驱散控制并获得 2.0/2.4 秒无敌；无敌结束时依据基础值外加期间抵挡伤害的 35% 回复生命。12 级（2 阶）同步为 420 码内我方防御塔施加高额护盾与 3 秒 25% 减伤。',
+          '点亮长明主灯，使全图所有友方英雄立刻驱散控制并获得 2.0/2.4 秒无敌；无敌结束时依据基础值外加期间抵挡伤害的 32% 回复生命。12 级（2 阶）同步为 420 码内我方防御塔施加高额护盾与 3 秒 25% 减伤。',
         whenToCast:
           '首领终结技预警落地前、多只黯火自爆体贴脸或残血断潮客反打的 2 秒生死窗口按下。',
         whenNotToCast:

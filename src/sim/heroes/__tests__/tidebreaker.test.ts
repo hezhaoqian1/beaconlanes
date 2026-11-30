@@ -515,7 +515,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
     // 6 只排成纵列的敌军（第 1 只带 400 护盾 + 50% 减伤）
     const enemies = Array.from({ length: 6 }, (_, idx) =>
-      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 360, maxHp: 360 }),
+      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 330, maxHp: 330 }),
     );
     const harness = createHarness([hero, ...enemies]);
     const sys = createHeroSystem();

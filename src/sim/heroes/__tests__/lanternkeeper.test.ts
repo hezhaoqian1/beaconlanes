@@ -313,15 +313,15 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(criticalAlly.statuses.some((s) => s.kind === 'haste' && s.magnitude === LANTERNKEEPER_AFTERGLOW_HASTE)).toBe(true);
   });
 
-  it('W 烽垣星盾 grants +25% shield & +20% AS to towers vs base shield & +25% haste to ally heroes (non-stacking)', () => {
+  it('W 烽垣星盾 grants +18% shield & +20% AS to towers vs base shield & +25% haste to ally heroes (non-stacking)', () => {
     const hero = createHeroUnit(1, 'lanternkeeper', 4, { x: 600, y: 1100 });
     const ally = createHeroUnit(2, 'windplume', 4, { x: 650, y: 1100 });
     const tower = createTower(3, { x: 600, y: 950 });
     const h = createHarness([hero, ally, tower]);
     const state = createLanternkeeperRuntimeState();
 
-    const baseShield = 165 + 0.48 * hero.abilityPower;
-    // Target tower -> +25% shield & +20% attack_speed_buff
+    const baseShield = 146 + 0.44 * hero.abilityPower;
+    // Target tower -> +18% shield & +20% attack_speed_buff
     expect(castLanternkeeperSkill(h.ctx, hero, 'W', state, 0, 0, tower.pos, tower.id)).toBe(true);
     expect(tower.shield).toBeCloseTo(baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT, 3);
     expect(tower.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === LANTERNKEEPER_W_TOWER_AS_BUFF)).toBe(true);

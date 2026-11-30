@@ -440,9 +440,9 @@ describe('SkillBar view model & procedural SVG icons', () => {
 
     const iwWTooltip = renderSkillBarTooltipHtml(iwVm, 'W');
     expect(iwWTooltip).toContain('data-role="tooltip-formula"');
-    expect(iwWTooltip).toContain('护盾：75 / 115 / 155 + 6.5% 最大生命');
-    expect(iwWTooltip).toContain('当前 2 阶约 179');
-    expect(iwWTooltip).toContain('6.5% 最大生命值');
+    expect(iwWTooltip).toContain('护盾：70 / 106 / 142 + 6% 最大生命');
+    expect(iwWTooltip).toContain('当前 2 阶约 165');
+    expect(iwWTooltip).toContain('6% 最大生命值');
 
     const iwQTooltip = renderSkillBarTooltipHtml(iwVm, 'Q');
     expect(iwQTooltip).toContain('物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命');
@@ -494,12 +494,12 @@ describe('SkillBar view model & procedural SVG icons', () => {
       }),
     )!;
     const lkQTooltip = renderSkillBarTooltipHtml(lkVm, 'Q');
-    expect(lkQTooltip).toContain('治疗：72 / 108 / 148 + 46% 法强');
-    expect(lkQTooltip).toContain('当前 2 阶约 154');
+    expect(lkQTooltip).toContain('治疗：64 / 96 / 132 + 42% 法强');
+    expect(lkQTooltip).toContain('当前 2 阶约 138');
 
     const lkWTooltip = renderSkillBarTooltipHtml(lkVm, 'W');
-    expect(lkWTooltip).toContain('护盾：110 / 165 / 220 + 48% 法强');
-    expect(lkWTooltip).toContain('当前 2 阶约 213');
+    expect(lkWTooltip).toContain('护盾：98 / 146 / 195 + 44% 法强');
+    expect(lkWTooltip).toContain('当前 2 阶约 190');
 
     const lkRTooltip = renderSkillBarTooltipHtml(lkVm, 'R');
     expect(lkRTooltip).toContain('基础回复：120 / 165 + 55% 法强');
@@ -782,7 +782,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
       expect(tooltipEl.innerHTML).toContain('[F] 玄甲壁垒');
       expect(tooltipEl.innerHTML).not.toContain('[W]');
-      expect(tooltipEl.innerHTML).toContain('6.5% 最大生命值');
+      expect(tooltipEl.innerHTML).toContain('6% 最大生命值');
       expect(tooltipEl.innerHTML).toContain('12% 伤害减免');
       expect(tooltipEl.innerHTML).toContain(iwVm.heroDef.skills.W.upgradeNote);
 
@@ -868,16 +868,16 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...lowHpVm, hp: 500, maxHp: 1000, shield: 0 });
       expect(shieldFillEl.style.display).toBe('none');
 
-      // 悬停铁壁 W 时最大生命变化应立即刷新浮卡估算值（115 + 990*0.065=179 -> 115 + 1300*0.065=200）
+      // 悬停铁壁 W 时最大生命变化应立即刷新浮卡估算值（106 + 990*0.06=165 -> 106 + 1300*0.06=184）
       handle.update({ ...lowHpVm, maxHp: 990, hp: 990 });
       handle.setTooltipSlot('W');
-      expect(tooltipEl.innerHTML).toContain('护盾：75 / 115 / 155 + 6.5% 最大生命');
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 179');
+      expect(tooltipEl.innerHTML).toContain('护盾：70 / 106 / 142 + 6% 最大生命');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 165');
 
       handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 200');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 184');
 
-      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 451 而非 273，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
+      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 416 而非 252，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
       const tbLowHpVm = buildSkillBarViewModel(
         makeHeroUnit({
           heroId: 'tidebreaker',
@@ -903,16 +903,16 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       )!;
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('R');
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 451（税前 · 含逆潮 +35% &amp; 残血 +30%）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 416（税前 · 含逆潮 +35% &amp; 残血 +30%）');
 
-      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 273
+      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 252
       handle.update({ ...tbLowHpVm, hp: 930 });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 273（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
       // 阵亡（alive: false, hp: 0）不误加残血增伤
       handle.update({ ...tbLowHpVm, hp: 0, alive: false });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 273（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
       // 断潮客 W 残血 + 蓄伤 140：2 阶 (90 + 85*0.4 + 140) * 1.35 = 264 * 1.35 = 356.4 -> 356
@@ -929,9 +929,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         maxHp: 800,
       });
       expect(lkQFormula.formulaText).toBe(
-        '治疗：72 / 108 / 148 + 46% 法强（低血治疗+30% · 对敌72%魔伤）',
+        '治疗：64 / 96 / 132 + 42% 法强（低血治疗+30% · 对敌72%魔伤）',
       );
-      expect(lkQFormula.estimateText).toBe('当前 2 阶约 154（对敌 111 税前魔伤）');
+      expect(lkQFormula.estimateText).toBe('当前 2 阶约 138（对敌 99 税前魔伤）');
 
       expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
         '（单箭 · 5箭贴脸最高 2.4×）',
@@ -978,8 +978,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(tbQ2Html).toContain('[Q] 回潮斩');
     expect(tbQ2Html).toContain('免费二段 · 窗口 2.4s');
     expect(tbQ2Html).not.toContain('冷却 ');
-    // 2 阶 base 90 + 100 * 0.54 = 144；<35% 血斩杀 = round(144 * 1.3) = 187
-    expect(tbQ2Html).toContain('当前 2 阶约 144（税前 · &lt;35%血斩杀约 187）');
+    // 2 阶 base 82 + 100 * 0.50 = 132；<35% 血斩杀 = round(132 * 1.3) = 172
+    expect(tbQ2Html).toContain('当前 2 阶约 132（税前 · &lt;35%血斩杀约 172）');
 
     // 2) 风翎 E「猎风印羽」公式明确标注单次上限 60/85 与对空/攻城车 +18/+28 穿甲
     const wpLv9Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;

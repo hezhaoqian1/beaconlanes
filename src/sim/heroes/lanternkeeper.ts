@@ -47,7 +47,7 @@ export const LANTERNKEEPER_Q_VFX_TICKS = 24;
 // ── W「烽垣星盾」（键位 F）常量 ─────────────────────────────────────
 export const LANTERNKEEPER_W_RANGE = 400;
 export const LANTERNKEEPER_W_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks（满 CDR 覆盖率约 55%，防止永动）
-export const LANTERNKEEPER_W_TOWER_SHIELD_MULT = 1.25; // 给塔护盾 +25%
+export const LANTERNKEEPER_W_TOWER_SHIELD_MULT = 1.18; // 给塔护盾 +18%
 export const LANTERNKEEPER_W_TOWER_AS_BUFF = 0.2; // 给塔攻速 +20%
 export const LANTERNKEEPER_W_HERO_HASTE = 0.25; // 给英雄移速 +25%
 export const LANTERNKEEPER_W_VFX_TICKS = 24;
@@ -70,9 +70,9 @@ export const LANTERNKEEPER_R_DURATION_TICKS: readonly number[] = Object.freeze([
   Math.round(2.0 * SIM_TICK_RATE), // 1阶 (Lv6): 2.0s = 120 ticks
   Math.round(2.4 * SIM_TICK_RATE), // 2阶 (Lv12): 2.4s = 144 ticks
 ]);
-export const LANTERNKEEPER_R_BLOCKED_HEAL_RATIO = 0.35;
+export const LANTERNKEEPER_R_BLOCKED_HEAL_RATIO = 0.32;
 export const LANTERNKEEPER_R_TOWER_RADIUS = 420;
-export const LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE = 240;
+export const LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE = 210;
 export const LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO = 0.52;
 export const LANTERNKEEPER_R_LV12_TOWER_SHIELD_TICKS = 5 * SIM_TICK_RATE;
 export const LANTERNKEEPER_R_LV12_TOWER_DR = 0.25;
@@ -774,7 +774,7 @@ export function computeLanternkeeperWPreview(
   const level = sanitizeHeroLevel(hero.level);
   const rank = Math.max(1, getHeroSkillRankAtLevel('W', level));
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const baseShield = (skill.baseValues[idx] ?? 110) + (skill.apRatio ?? 0.48) * hero.abilityPower;
+  const baseShield = (skill.baseValues[idx] ?? 98) + (skill.apRatio ?? 0.44) * hero.abilityPower;
   const isTower = target.kind === 'tower';
   const rawShield = isTower ? baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT : baseShield;
   const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
@@ -872,7 +872,7 @@ export function castLanternkeeperSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'Q', cdTicks);
 
-      const basePower = (skill.baseValues[idx] ?? 72) + (skill.apRatio ?? 0.46) * hero.abilityPower;
+      const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.42) * hero.abilityPower;
       const enemyDamage = basePower * LANTERNKEEPER_Q_DAMAGE_RATIO;
 
       const units = ctx
@@ -938,14 +938,14 @@ export function castLanternkeeperSkill(
     }
 
     case 'W': {
-      // 烽垣星盾（F）：400 码内友军英雄或我方防御塔 4 秒琥珀护盾；给塔护盾 +25% 且攻速 +20%，给英雄移速 +25%
+      // 烽垣星盾（F）：400 码内友军英雄或我方防御塔 4 秒琥珀护盾；给塔护盾 +18% 且攻速 +20%，给英雄移速 +25%
       const target = resolveShieldTarget(ctx, hero, targetPos, targetId);
       const dir = normalizeDir(target.pos.x - hero.pos.x, target.pos.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(dir.y, dir.x);
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'W', cdTicks);
 
-      const baseShield = (skill.baseValues[idx] ?? 110) + (skill.apRatio ?? 0.48) * hero.abilityPower;
+      const baseShield = (skill.baseValues[idx] ?? 98) + (skill.apRatio ?? 0.44) * hero.abilityPower;
       if (target.kind === 'tower') {
         const towerShield = baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT;
         upsertMapTrackedStatus(

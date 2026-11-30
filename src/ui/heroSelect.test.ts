@@ -568,7 +568,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       '物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命',
     );
     expect(renderInspectedDossierHtml(iwVm, 'W')).toContain(
-      '护盾：75 / 115 / 155 + 6.5% 最大生命',
+      '护盾：70 / 106 / 142 + 6% 最大生命',
     );
     expect(renderInspectedDossierHtml(iwVm, 'R')).toContain(
       '物理伤害：120 / 195 + 38% 攻击 + 5.5% 最大生命',
@@ -590,10 +590,10 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
 
     const lkVm = buildHeroSelectViewModel({ inspectedHeroId: 'lanternkeeper' });
     expect(renderInspectedDossierHtml(lkVm, 'Q')).toContain(
-      '治疗：72 / 108 / 148 + 46% 法强',
+      '治疗：64 / 96 / 132 + 42% 法强',
     );
     expect(renderInspectedDossierHtml(lkVm, 'W')).toContain(
-      '护盾：110 / 165 / 220 + 48% 法强',
+      '护盾：98 / 146 / 195 + 44% 法强',
     );
     expect(renderInspectedDossierHtml(lkVm, 'R')).toContain(
       '基础回复：120 / 165 + 55% 法强',
