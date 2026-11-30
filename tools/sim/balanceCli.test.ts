@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { HERO_MAP } from '../../src/data/heroes.ts';
 import type { SimCommand } from '../../src/sim/contracts.ts';
 import { SimWorld } from '../../src/sim/core/world.ts';
 import {
   ALL_HERO_PRESETS,
   BALANCE_PRESETS,
+  buildBotSkillCastCommand,
   formatBalanceSummary,
   parseCliArgs,
   runBalanceBatch,
@@ -106,5 +108,55 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
       }
     }
     expect(sawSpendingTick).toBe(true);
+  });
+
+  it('builds SkillTargetType-faithful player bot skill commands (Lanternkeeper W ally_or_tower, Ironwall W self, Windplume W disengage away, Nightswallow R unit, Starspark W direction)', () => {
+    const player = { id: 10, pos: { x: 600, y: 860 } };
+    const enemyNorth = { id: 99, pos: { x: 600, y: 740 } };
+
+    // Lanternkeeper W (`ally_or_tower`): MUST omit both hostile targetId AND targetPos so smart lowest-HP% ally/tower shield triggers
+    const lkW = buildBotSkillCastCommand(player, enemyNorth, 'W', HERO_MAP.lanternkeeper.skills.W);
+    expect(lkW.targetId).toBeUndefined();
+    expect(lkW.targetPos).toBeUndefined();
+
+    // Ironwall W (`self`): omits hostile targetId and keeps self position
+    const iwW = buildBotSkillCastCommand(player, enemyNorth, 'W', HERO_MAP.ironwall.skills.W);
+    expect(iwW.targetId).toBeUndefined();
+    expect(iwW.targetPos).toEqual(player.pos);
+
+    // Windplume W (`windplume_w` disengage): MUST aim AWAY (south, y > player.y) from north enemy
+    const wpW = buildBotSkillCastCommand(player, enemyNorth, 'W', HERO_MAP.windplume.skills.W);
+    expect(wpW.targetId).toBeUndefined();
+    expect(wpW.targetPos!.y).toBeGreaterThan(player.pos.y + 100);
+
+    // Nightswallow R (`enemy_unit`): MUST keep enemy targetId
+    const nsR = buildBotSkillCastCommand(player, enemyNorth, 'R', HERO_MAP.nightswallow.skills.R);
+    expect(nsR.targetId).toBe(enemyNorth.id);
+
+    // Starspark W (`direction`): MUST omit hostile targetId and target enemy position
+    const ssW = buildBotSkillCastCommand(player, enemyNorth, 'W', HERO_MAP.starspark.skills.W);
+    expect(ssW.targetId).toBeUndefined();
+    expect(ssW.targetPos).toEqual(enemyNorth.pos);
+
+    // Live main_lanternkeeper Wave 1-3 run: W cast commands omit both targetId and targetPos
+    const lkWCasts: Array<Extract<SimCommand, { type: 'cast_skill' }>> = [];
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      if (cmd.type === 'cast_skill' && cmd.slot === 'W') {
+        lkWCasts.push(cmd);
+      }
+      return origEnqueue.call(this, cmd);
+    });
+    try {
+      const lkPreset = ALL_HERO_PRESETS.find((p) => p.id === 'main_lanternkeeper')!;
+      runHeadlessMatch({ preset: lkPreset, seed: 20261128, maxWaves: 3 });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lkWCasts.length).toBeGreaterThan(0);
+    expect(lkWCasts.every((c) => c.targetId === undefined && c.targetPos === undefined)).toBe(true);
   });
 });
