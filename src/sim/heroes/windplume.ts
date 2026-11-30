@@ -25,6 +25,8 @@ export const WINDPLUME_STACK_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_KITE_MOVE_THRESHOLD = 18;
 export const WINDPLUME_PIERCING_SHOT_INTERVAL = 4;
 export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.2;
+export const WINDPLUME_PIERCE_VFX_TICKS = 14;
+export const WINDPLUME_PIERCE_FLASH_TICKS = Math.round(1.8 * SIM_TICK_RATE); // 1.8s = 108 ticks
 
 // ── Q「疾羽齐射」常量 ───────────────────────────────────────────────
 export const WINDPLUME_Q_SPREAD_ANGLES_RAD: readonly number[] = Object.freeze([
@@ -55,6 +57,8 @@ export const WINDPLUME_R_LONG_RANGE_THRESHOLD = 450;
 export const WINDPLUME_R_BONUS_MULT = 1.2;
 export const WINDPLUME_R_TAILWIND_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_R_TAILWIND_HASTE = 0.25;
+export const WINDPLUME_R_SNIPE_VFX_TICKS = 18;
+export const WINDPLUME_R_SNIPE_FLASH_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 2.5s = 150 ticks
 
 interface ActiveCyclone {
   remainingTicks: number;
@@ -78,6 +82,11 @@ export interface WindplumeRuntimeState {
   wRangeBuffTicks: number;
   eBuffTicks: number;
   eRankIndex: number;
+  lastPierceHitCount: number;
+  pierceFlashTicks: number;
+  lastRHitCount: number;
+  lastRBonusHitCount: number;
+  rSummaryFlashTicks: number;
   cyclones: ActiveCyclone[];
   tailwinds: ActiveTailwindCorridor[];
 }
@@ -93,6 +102,24 @@ export interface WindplumeHudSnapshot {
   readonly eBuffRemainingSeconds: number;
   readonly activeCyclones: number;
   readonly activeTailwinds: number;
+  /** 距离下一次走 A 刷新风势阈值（18 码）的位移进度 0~1。 */
+  readonly kiteMoveProgressRatio?: number;
+  /** 当前「风势」提供的攻速百分比（0~21，每层 +3.5%）。 */
+  readonly bonusAttackSpeedPercent?: number;
+  /** 当前「风势」提供的移速百分比（0~18，每层 +3%）。 */
+  readonly bonusMoveSpeedPercent?: number;
+  /** 最近一次第 4 箭「贯风箭」穿透命中的敌军数量（闪耀期内有效）。 */
+  readonly lastPierceHitCount?: number;
+  /** 第 4 箭「贯风箭」射出后的简洁反馈剩余秒数。 */
+  readonly pierceFlashRemainingSeconds?: number;
+  /** 当前 12 级 R「顺风加速带」最长剩余秒数（无生效风带时为 0）。 */
+  readonly tailwindRemainingSeconds?: number;
+  /** 最近一次 R「长风贯岳」穿透命中总数（闪耀期内有效）。 */
+  readonly lastRHitCount?: number;
+  /** 最近一次 R 触发对空/远距（>=450 码）+20% 狙击加成的目标数。 */
+  readonly lastRBonusHitCount?: number;
+  /** 最近一次 R 贯通战报剩余秒数。 */
+  readonly rSummaryFlashRemainingSeconds?: number;
 }
 
 export function createWindplumeRuntimeState(): WindplumeRuntimeState {
@@ -105,6 +132,11 @@ export function createWindplumeRuntimeState(): WindplumeRuntimeState {
     wRangeBuffTicks: 0,
     eBuffTicks: 0,
     eRankIndex: 0,
+    lastPierceHitCount: 0,
+    pierceFlashTicks: 0,
+    lastRHitCount: 0,
+    lastRBonusHitCount: 0,
+    rSummaryFlashTicks: 0,
     cyclones: [],
     tailwinds: [],
   };
@@ -125,10 +157,28 @@ export function snapshotWindplumeRuntime(
       eBuffRemainingSeconds: 0,
       activeCyclones: 0,
       activeTailwinds: 0,
+      kiteMoveProgressRatio: 0,
+      bonusAttackSpeedPercent: 0,
+      bonusMoveSpeedPercent: 0,
+      lastPierceHitCount: 0,
+      pierceFlashRemainingSeconds: 0,
+      tailwindRemainingSeconds: 0,
+      lastRHitCount: 0,
+      lastRBonusHitCount: 0,
+      rSummaryFlashRemainingSeconds: 0,
     };
   }
   const mod = state.attackCounter % WINDPLUME_PIERCING_SHOT_INTERVAL;
   const shotsUntilPiercing = WINDPLUME_PIERCING_SHOT_INTERVAL - mod;
+  let maxTailwindTicks = 0;
+  for (const corridor of state.tailwinds) {
+    if (corridor.remainingTicks > maxTailwindTicks) {
+      maxTailwindTicks = corridor.remainingTicks;
+    }
+  }
+  const kiteMoveProgressRatio = Number(
+    Math.max(0, Math.min(1, state.movedSinceLastAttack / WINDPLUME_KITE_MOVE_THRESHOLD)).toFixed(2),
+  );
   return {
     windStacks: state.windStacks,
     maxWindStacks: WINDPLUME_MAX_STACKS,
@@ -140,6 +190,16 @@ export function snapshotWindplumeRuntime(
     eBuffRemainingSeconds: Number((state.eBuffTicks / SIM_TICK_RATE).toFixed(2)),
     activeCyclones: state.cyclones.length,
     activeTailwinds: state.tailwinds.length,
+    kiteMoveProgressRatio,
+    bonusAttackSpeedPercent:
+      Math.round(state.windStacks * WINDPLUME_STACK_AS_PER_STACK * 1000) / 10,
+    bonusMoveSpeedPercent: Math.round(state.windStacks * WINDPLUME_STACK_MS_PER_STACK * 100),
+    lastPierceHitCount: state.pierceFlashTicks > 0 ? state.lastPierceHitCount : 0,
+    pierceFlashRemainingSeconds: Number((state.pierceFlashTicks / SIM_TICK_RATE).toFixed(2)),
+    tailwindRemainingSeconds: Number((maxTailwindTicks / SIM_TICK_RATE).toFixed(2)),
+    lastRHitCount: state.rSummaryFlashTicks > 0 ? state.lastRHitCount : 0,
+    lastRBonusHitCount: state.rSummaryFlashTicks > 0 ? state.lastRBonusHitCount : 0,
+    rSummaryFlashRemainingSeconds: Number((state.rSummaryFlashTicks / SIM_TICK_RATE).toFixed(2)),
   };
 }
 
@@ -419,6 +479,14 @@ export function tickWindplume(
   // Persistent battlefield zones always tick down regardless of hero alive state
   tickPersistentZones(ctx, hero, state);
 
+  if (state.rSummaryFlashTicks > 0) {
+    state.rSummaryFlashTicks -= 1;
+    if (state.rSummaryFlashTicks === 0) {
+      state.lastRHitCount = 0;
+      state.lastRBonusHitCount = 0;
+    }
+  }
+
   if (!hero.alive) {
     const hadRuntimeBuffs =
       state.windStacks > 0 ||
@@ -432,11 +500,20 @@ export function tickWindplume(
     state.attackCounter = 0;
     state.wRangeBuffTicks = 0;
     state.eBuffTicks = 0;
+    state.lastPierceHitCount = 0;
+    state.pierceFlashTicks = 0;
     state.lastPos = null;
     if (hadRuntimeBuffs) {
       syncWindplumeDynamicStats(hero, state, extraStatOpts);
     }
     return;
+  }
+
+  if (state.pierceFlashTicks > 0) {
+    state.pierceFlashTicks -= 1;
+    if (state.pierceFlashTicks === 0) {
+      state.lastPierceHitCount = 0;
+    }
   }
 
   // Track kiting movement since last basic attack
@@ -590,6 +667,7 @@ export function onWindplumeBasicAttack(
     });
 
     const enemies = getLiveEnemies(ctx, hero);
+    let pierceDealtCount = 0;
     for (const enemy of enemies) {
       const proj = distanceToRay(hero.pos, dir, enemy.pos);
       if (
@@ -601,7 +679,7 @@ export function onWindplumeBasicAttack(
           activeSpecialArmorPen > 0 && (enemy.flying || enemy.minionArchetype === 'siege')
             ? activeSpecialArmorPen
             : 0;
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: hero.id,
           targetId: enemy.id,
           amount: pierceDamage,
@@ -610,9 +688,29 @@ export function onWindplumeBasicAttack(
           sourceKind: 'skill',
           originPos: { x: hero.pos.x, y: hero.pos.y },
         });
+        if (dealt > 0) {
+          pierceDealtCount += 1;
+        }
         piercingHitIds.push(enemy.id);
       }
     }
+
+    state.lastPierceHitCount = pierceDealtCount;
+    state.pierceFlashTicks = WINDPLUME_PIERCE_FLASH_TICKS;
+    ctx.spawnZone({
+      team: hero.team,
+      sourceId: hero.id,
+      pos: {
+        x: hero.pos.x + dir.x * (pierceLength * 0.45),
+        y: hero.pos.y + dir.y * (pierceLength * 0.45),
+      },
+      radius: 42,
+      remainingTicks: WINDPLUME_PIERCE_VFX_TICKS,
+      totalTicks: WINDPLUME_PIERCE_VFX_TICKS,
+      color: 0x6ee7b7,
+      isDangerToPlayer: false,
+      label: '贯风穿刺',
+    });
   }
 
   syncWindplumeDynamicStats(hero, state, extraStatOpts);
@@ -882,6 +980,9 @@ export function castWindplumeSkill(
 
       const enemies = getLiveEnemies(ctx, hero);
       let hitCount = 0;
+      let bonusHitCount = 0;
+      let furthestBonusPos: Vec2 | null = null;
+      let furthestBonusAlong = -1;
 
       for (const enemy of enemies) {
         const proj = distanceToRay(hero.pos, aimDir, enemy.pos);
@@ -907,12 +1008,39 @@ export function castWindplumeSkill(
           });
           if (dealt > 0) {
             hitCount += 1;
+            if (isBonusTarget) {
+              bonusHitCount += 1;
+              if (proj.along > furthestBonusAlong) {
+                furthestBonusAlong = proj.along;
+                furthestBonusPos = { x: enemy.pos.x, y: enemy.pos.y };
+              }
+            }
           }
         }
       }
 
       if (hitCount > 0) {
         addWindStacks(state, 1, false);
+        state.lastRHitCount = hitCount;
+        state.lastRBonusHitCount = bonusHitCount;
+        state.rSummaryFlashTicks = WINDPLUME_R_SNIPE_FLASH_TICKS;
+        if (bonusHitCount > 0 && furthestBonusPos) {
+          ctx.spawnZone({
+            team: hero.team,
+            sourceId: hero.id,
+            pos: furthestBonusPos,
+            radius: 64,
+            remainingTicks: WINDPLUME_R_SNIPE_VFX_TICKS,
+            totalTicks: WINDPLUME_R_SNIPE_VFX_TICKS,
+            color: 0xbbf7d0,
+            isDangerToPlayer: false,
+            label: '长风远狙',
+          });
+        }
+      } else {
+        state.lastRHitCount = 0;
+        state.lastRBonusHitCount = 0;
+        state.rSummaryFlashTicks = 0;
       }
 
       // Rank 2 (Level 12): 4s tailwind corridor boosting ally move speed by +25% immediately
@@ -951,4 +1079,511 @@ export function castWindplumeSkill(
       return true;
     }
   }
+}
+
+// ── 风翎技能 1:1 战术预览助手（与 castWindplumeSkill 共享精确判定口径） ──
+
+export interface WindplumePlayBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+export interface WindplumeQTargetHitPreview {
+  readonly targetId: EntityId;
+  readonly arrowCount: number;
+  readonly expectedDamage: number;
+  readonly multiplier: number;
+}
+
+export interface WindplumeQPreview {
+  readonly origin: Vec2;
+  readonly aimDir: Vec2;
+  readonly range: number;
+  readonly rayDirs: readonly Vec2[];
+  readonly targetHits: readonly WindplumeQTargetHitPreview[];
+  readonly maxArrowsOnSingleTarget: number;
+  readonly totalTargetIds: readonly EntityId[];
+  readonly singleArrowDamage: number;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface WindplumeWKnockbackPreview {
+  readonly targetId: EntityId;
+  readonly fromPos: Vec2;
+  readonly toPos: Vec2;
+}
+
+export interface WindplumeWPreview {
+  readonly startPos: Vec2;
+  readonly endPos: Vec2;
+  readonly aimDir: Vec2;
+  readonly actualDashDist: number;
+  readonly cycloneRadius: number;
+  readonly boostedAttackRange: number;
+  readonly cycloneHitTargetIds: readonly EntityId[];
+  readonly knockbackPreviews: readonly WindplumeWKnockbackPreview[];
+  readonly expectedDamage: number;
+  readonly willRefreshWindStacks: boolean;
+  readonly blockedByRoot: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface WindplumeEPreview {
+  readonly attackRange: number;
+  readonly inRangeTargetIds: readonly EntityId[];
+  readonly specialPenTargetIds: readonly EntityId[];
+  readonly highHpCapTargetIds: readonly EntityId[];
+  readonly percentMaxHpRatio: number;
+  readonly perHitCap: number;
+  readonly specialArmorPen: number;
+  readonly durationSeconds: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface WindplumeRPreview {
+  readonly origin: Vec2;
+  readonly aimDir: Vec2;
+  readonly range: number;
+  readonly halfWidth: number;
+  readonly longRangeThreshold: number;
+  readonly hitTargetIds: readonly EntityId[];
+  readonly bonusTargetIds: readonly EntityId[];
+  readonly tailwindAllyIds: readonly EntityId[];
+  readonly baseDamage: number;
+  readonly bonusDamage: number;
+  readonly createsTailwind: boolean;
+  readonly tailwindDurationSeconds: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+function safeNonNegative(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function hasInvulnerableStatus(unit: UnitState): boolean {
+  return unit.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0);
+}
+
+function hasRootStatus(unit: UnitState): boolean {
+  return unit.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0);
+}
+
+function hasControlLock(unit: UnitState): boolean {
+  return unit.statuses.some(
+    (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
+  );
+}
+
+function clampPosToBounds(
+  pos: Vec2,
+  radius: number,
+  mapWidth: number,
+  mapHeight: number,
+  playBounds?: WindplumePlayBounds,
+): Vec2 {
+  const safeR = safeNonNegative(radius);
+  const safeW = Number.isFinite(mapWidth) && mapWidth > 0 ? mapWidth : 1200;
+  const safeH = Number.isFinite(mapHeight) && mapHeight > 0 ? mapHeight : 1800;
+  let minX = Math.min(safeR, safeW / 2);
+  let maxX = Math.max(minX, safeW - safeR);
+  let minY = Math.min(safeR, safeH / 2);
+  let maxY = Math.max(minY, safeH - safeR);
+  if (
+    playBounds &&
+    Number.isFinite(playBounds.minX) &&
+    Number.isFinite(playBounds.maxX) &&
+    Number.isFinite(playBounds.minY) &&
+    Number.isFinite(playBounds.maxY)
+  ) {
+    const bMinX = playBounds.minX + safeR;
+    const bMaxX = playBounds.maxX - safeR;
+    const bMinY = playBounds.minY + safeR;
+    const bMaxY = playBounds.maxY - safeR;
+    minX = bMinX <= bMaxX ? bMinX : (playBounds.minX + playBounds.maxX) * 0.5;
+    maxX = bMinX <= bMaxX ? bMaxX : minX;
+    minY = bMinY <= bMaxY ? bMinY : (playBounds.minY + playBounds.maxY) * 0.5;
+    maxY = bMinY <= bMaxY ? bMaxY : minY;
+  }
+  const safeX = Number.isFinite(pos.x) ? pos.x : (minX + maxX) * 0.5;
+  const safeY = Number.isFinite(pos.y) ? pos.y : (minY + maxY) * 0.5;
+  return {
+    x: Math.min(maxX, Math.max(minX, safeX)),
+    y: Math.min(maxY, Math.max(minY, safeY)),
+  };
+}
+
+/**
+ * 计算风翎 Q「疾羽齐射」5 箭扇面命中、多箭贴脸衰减倍率与预计伤预览（与实算 1:1 对齐）。
+ */
+export function computeWindplumeQPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+): WindplumeQPreview {
+  const def = getHeroDefinition('windplume');
+  const skill = def.skills.Q;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('Q', level);
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && rankIdx >= 0 && !blockedByControl;
+
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
+  const origin: Vec2 = originValid ? { x: hero.pos.x, y: hero.pos.y } : { x: 0, y: 0 };
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const range = skill.range;
+  const singleArrowDamage =
+    (skill.baseValues[effectiveIdx] ?? 60) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.52);
+
+  const rayDirs = WINDPLUME_Q_SPREAD_ANGLES_RAD.map((offset) => rotateDir(aimDir, offset));
+  const hitsPerTarget = new Map<EntityId, number>();
+
+  if (originValid) {
+    const candidates = units.filter(
+      (u) =>
+        u.alive &&
+        u.hp > 0 &&
+        u.team !== hero.team &&
+        Number.isFinite(u.pos.x) &&
+        Number.isFinite(u.pos.y) &&
+        !shouldSkipDormantNeutralBeast(hero, u),
+    );
+    for (const rayDir of rayDirs) {
+      let closestEnemy: UnitState | null = null;
+      let closestAlong = Number.POSITIVE_INFINITY;
+      for (const enemy of candidates) {
+        const proj = distanceToRay(origin, rayDir, enemy.pos);
+        if (
+          Number.isFinite(proj.along) &&
+          Number.isFinite(proj.perp) &&
+          proj.along >= 0 &&
+          proj.along <= range &&
+          proj.perp <= safeNonNegative(enemy.radius) + WINDPLUME_Q_ARROW_HALF_WIDTH &&
+          proj.along < closestAlong
+        ) {
+          closestAlong = proj.along;
+          closestEnemy = enemy;
+        }
+      }
+      // Match castWindplumeSkill('Q') 1:1: non-piercing arrows stop on the closest hostile (even invulnerable)
+      if (closestEnemy && !hasInvulnerableStatus(closestEnemy)) {
+        hitsPerTarget.set(closestEnemy.id, (hitsPerTarget.get(closestEnemy.id) ?? 0) + 1);
+      }
+    }
+  }
+
+  const targetHits: WindplumeQTargetHitPreview[] = [];
+  let maxArrowsOnSingleTarget = 0;
+  for (const [targetId, arrowCount] of hitsPerTarget.entries()) {
+    if (arrowCount > maxArrowsOnSingleTarget) {
+      maxArrowsOnSingleTarget = arrowCount;
+    }
+    const multiplier = Number((1 + (arrowCount - 1) * WINDPLUME_Q_REPEAT_HIT_MULT).toFixed(2));
+    targetHits.push({
+      targetId,
+      arrowCount,
+      expectedDamage: singleArrowDamage * multiplier,
+      multiplier,
+    });
+  }
+  targetHits.sort((a, b) => a.targetId - b.targetId);
+
+  return {
+    origin,
+    aimDir,
+    range,
+    rayDirs,
+    targetHits,
+    maxArrowsOnSingleTarget,
+    totalTargetIds: targetHits.map((t) => t.targetId),
+    singleArrowDamage,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算风翎 W(F)「回风踏步」240 码滑步落点（含 playBounds 裁剪）、125 码气旋击退与 +45 射程预览（与实算 1:1 对齐）。
+ */
+export function computeWindplumeWPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  playBounds?: WindplumePlayBounds,
+): WindplumeWPreview {
+  const def = getHeroDefinition('windplume');
+  const skill = def.skills.W;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('W', level);
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByRoot = hasRootStatus(hero);
+  const blockedByControl = hasControlLock(hero);
+  const canCast =
+    hero.alive && hero.hp > 0 && rankIdx >= 0 && !blockedByRoot && !blockedByControl;
+
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
+  const startPos = clampPosToBounds(hero.pos, hero.radius, mapWidth, mapHeight, playBounds);
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const endPos = clampPosToBounds(
+    {
+      x: startPos.x + aimDir.x * WINDPLUME_W_DASH_DISTANCE,
+      y: startPos.y + aimDir.y * WINDPLUME_W_DASH_DISTANCE,
+    },
+    hero.radius,
+    mapWidth,
+    mapHeight,
+    playBounds,
+  );
+  const actualDashDist = Math.hypot(endPos.x - startPos.x, endPos.y - startPos.y);
+  const cycloneRadius = skill.radius ?? 125;
+  const cycloneRadiusSq = cycloneRadius * cycloneRadius;
+  const expectedDamage =
+    (skill.baseValues[effectiveIdx] ?? 50) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.4);
+  const boostedAttackRange = safeNonNegative(hero.attackRange) + WINDPLUME_W_RANGE_BONUS;
+
+  const cycloneHitTargetIds: EntityId[] = [];
+  const knockbackPreviews: WindplumeWKnockbackPreview[] = [];
+
+  if (originValid) {
+    for (const enemy of units) {
+      if (
+        !enemy.alive ||
+        enemy.hp <= 0 ||
+        enemy.team === hero.team ||
+        hasInvulnerableStatus(enemy) ||
+        shouldSkipDormantNeutralBeast(hero, enemy, {
+          isSelfCenteredAoe: true,
+          originPos: hero.pos,
+        })
+      ) {
+        continue;
+      }
+      const dx = enemy.pos.x - hero.pos.x;
+      const dy = enemy.pos.y - hero.pos.y;
+      const distSq = dx * dx + dy * dy;
+      if (!Number.isFinite(distSq) || distSq > cycloneRadiusSq) {
+        continue;
+      }
+      cycloneHitTargetIds.push(enemy.id);
+      if (enemy.kind !== 'tower' && enemy.kind !== 'beacon') {
+        const pushDx = enemy.pos.x - endPos.x;
+        const pushDy = enemy.pos.y - endPos.y;
+        const pushLen = Math.hypot(pushDx, pushDy);
+        const pushDir =
+          pushLen > 1e-4
+            ? { x: pushDx / pushLen, y: pushDy / pushLen }
+            : { x: -aimDir.x, y: -aimDir.y };
+        const toPos = clampPosToBounds(
+          {
+            x: enemy.pos.x + pushDir.x * WINDPLUME_W_KNOCKBACK_DISTANCE,
+            y: enemy.pos.y + pushDir.y * WINDPLUME_W_KNOCKBACK_DISTANCE,
+          },
+          enemy.radius,
+          mapWidth,
+          mapHeight,
+          playBounds,
+        );
+        knockbackPreviews.push({
+          targetId: enemy.id,
+          fromPos: { x: enemy.pos.x, y: enemy.pos.y },
+          toPos,
+        });
+      }
+    }
+  }
+
+  cycloneHitTargetIds.sort((a, b) => a - b);
+  knockbackPreviews.sort((a, b) => a.targetId - b.targetId);
+
+  return {
+    startPos,
+    endPos,
+    aimDir,
+    actualDashDist,
+    cycloneRadius,
+    boostedAttackRange,
+    cycloneHitTargetIds,
+    knockbackPreviews,
+    expectedDamage,
+    willRefreshWindStacks:
+      cycloneHitTargetIds.length > 0 && actualDashDist >= WINDPLUME_KITE_MOVE_THRESHOLD,
+    blockedByRoot,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算风翎 E「猎风印羽」射程内特化破甲目标（飞行/攻城车）与满额高血目标预览（与实算 1:1 对齐）。
+ */
+export function computeWindplumeEPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+): WindplumeEPreview {
+  const def = getHeroDefinition('windplume');
+  const skill = def.skills.E;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('E', level);
+  const unlocked = rankIdx >= 0;
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && unlocked && !blockedByControl;
+
+  const attackRange = safeNonNegative(hero.attackRange) || (skill.range ?? 315);
+  const percentMaxHpRatio = skill.baseValues[effectiveIdx] ?? 0.03;
+  const perHitCap = WINDPLUME_E_BOSS_DAMAGE_CAPS[effectiveIdx] ?? 60;
+  const specialArmorPen = WINDPLUME_E_SPECIAL_ARMOR_PEN[effectiveIdx] ?? 18;
+  const durationSeconds = skill.duration?.[effectiveIdx] ?? 6;
+
+  const inRangeTargetIds: EntityId[] = [];
+  const specialPenTargetIds: EntityId[] = [];
+  const highHpCapTargetIds: EntityId[] = [];
+
+  if (Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y)) {
+    for (const enemy of units) {
+      if (
+        !enemy.alive ||
+        enemy.hp <= 0 ||
+        enemy.team === hero.team ||
+        hasInvulnerableStatus(enemy) ||
+        shouldSkipDormantNeutralBeast(hero, enemy, {
+          isSelfCenteredAoe: true,
+          originPos: hero.pos,
+        })
+      ) {
+        continue;
+      }
+      const dx = enemy.pos.x - hero.pos.x;
+      const dy = enemy.pos.y - hero.pos.y;
+      const distSq = dx * dx + dy * dy;
+      const reach = Math.max(
+        attackRange,
+        safeNonNegative(hero.radius) + safeNonNegative(enemy.radius) + 12,
+      );
+      if (!Number.isFinite(distSq) || distSq > reach * reach) {
+        continue;
+      }
+      inRangeTargetIds.push(enemy.id);
+      if (enemy.flying || enemy.minionArchetype === 'siege') {
+        specialPenTargetIds.push(enemy.id);
+      }
+      if (safeNonNegative(enemy.maxHp) * percentMaxHpRatio >= perHitCap) {
+        highHpCapTargetIds.push(enemy.id);
+      }
+    }
+  }
+
+  inRangeTargetIds.sort((a, b) => a - b);
+  specialPenTargetIds.sort((a, b) => a - b);
+  highHpCapTargetIds.sort((a, b) => a - b);
+
+  return {
+    attackRange,
+    inRangeTargetIds,
+    specialPenTargetIds,
+    highHpCapTargetIds,
+    percentMaxHpRatio,
+    perHitCap,
+    specialArmorPen,
+    durationSeconds,
+    unlocked,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算风翎 R「长风贯岳」860×115 穿透走廊、对空/远距（>=450 码）+20% 狙击目标及 12 级顺风带友军预览（与实算 1:1 对齐）。
+ */
+export function computeWindplumeRPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+): WindplumeRPreview {
+  const def = getHeroDefinition('windplume');
+  const skill = def.skills.R;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('R', level);
+  const unlocked = rankIdx >= 0;
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && unlocked && !blockedByControl;
+
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
+  const origin: Vec2 = originValid ? { x: hero.pos.x, y: hero.pos.y } : { x: 0, y: 0 };
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const range = skill.range;
+  const halfWidth = (skill.width ?? 115) / 2;
+  const baseDamage =
+    (skill.baseValues[effectiveIdx] ?? 190) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.9);
+  const bonusDamage = baseDamage * WINDPLUME_R_BONUS_MULT;
+  const createsTailwind = rankIdx >= 1;
+
+  const hitTargetIds: EntityId[] = [];
+  const bonusTargetIds: EntityId[] = [];
+  const tailwindAllyIds: EntityId[] = [];
+
+  if (originValid) {
+    for (const u of units) {
+      if (!u.alive || u.hp <= 0 || !Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
+        continue;
+      }
+      const proj = distanceToRay(origin, aimDir, u.pos);
+      if (
+        !Number.isFinite(proj.along) ||
+        !Number.isFinite(proj.perp) ||
+        proj.along < 0 ||
+        proj.along > range ||
+        proj.perp > halfWidth + safeNonNegative(u.radius)
+      ) {
+        continue;
+      }
+      if (u.team !== hero.team) {
+        if (hasInvulnerableStatus(u) || shouldSkipDormantNeutralBeast(hero, u)) {
+          continue;
+        }
+        hitTargetIds.push(u.id);
+        if (u.flying || proj.along >= WINDPLUME_R_LONG_RANGE_THRESHOLD) {
+          bonusTargetIds.push(u.id);
+        }
+      } else if (createsTailwind && (u.kind === 'hero' || u.kind === 'minion')) {
+        tailwindAllyIds.push(u.id);
+      }
+    }
+  }
+
+  hitTargetIds.sort((a, b) => a - b);
+  bonusTargetIds.sort((a, b) => a - b);
+  tailwindAllyIds.sort((a, b) => a - b);
+
+  return {
+    origin,
+    aimDir,
+    range,
+    halfWidth,
+    longRangeThreshold: WINDPLUME_R_LONG_RANGE_THRESHOLD,
+    hitTargetIds,
+    bonusTargetIds,
+    tailwindAllyIds,
+    baseDamage,
+    bonusDamage,
+    createsTailwind,
+    tailwindDurationSeconds: createsTailwind ? WINDPLUME_R_TAILWIND_TICKS / SIM_TICK_RATE : 0,
+    unlocked,
+    blockedByControl,
+    canCast,
+  };
 }
