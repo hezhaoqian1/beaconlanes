@@ -1285,19 +1285,20 @@ const HUD_CSS = `
   50% { transform: translateX(-50%) scale(1.04); }
 }
 
-/* Bottom-left compact visual-first Wave 1-3 onboarding card */
+/* Bottom-left ultra-slim contextual Wave 1-3 micro-prompt strip (just-in-time, zero text walls) */
 .bl-hud-onboarding {
   position: absolute;
   left: 14px;
   bottom: 14px;
-  width: 280px;
+  min-width: 232px;
+  max-width: 320px;
   z-index: 22;
-  padding: 8px 10px 9px;
+  padding: 7px 10px 8px;
   display: none;
   flex-direction: column;
   gap: 5px;
   border-left: 3px solid #f2b84b;
-  background: linear-gradient(160deg, rgba(16, 23, 50, 0.9), rgba(10, 15, 34, 0.9));
+  background: linear-gradient(160deg, rgba(14, 20, 44, 0.92), rgba(9, 13, 30, 0.9));
   transition: border-color 160ms ease, opacity 160ms ease;
 }
 /* Non-wobbling golden spotlight pulse on real HUD targets (Q/F, Repair, hottest Lane pill) */
@@ -1418,26 +1419,28 @@ const HUD_CSS = `
 .bl-hud-onboarding-step {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 7px;
+  gap: 7px;
+  padding: 5px 8px;
   border-radius: 6px;
   background: rgba(18, 26, 54, 0.78);
-  border: 1px solid rgba(242, 184, 75, 0.2);
-  font-size: 11px;
-  line-height: 1.32;
-  color: #eef4ff;
+  border: 1px solid rgba(242, 184, 75, 0.24);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #fff3d6;
+  white-space: nowrap;
 }
 .bl-hud-onboarding-step.is-done {
-  background: rgba(15, 42, 38, 0.62);
-  border-color: rgba(61, 224, 154, 0.38);
+  background: rgba(15, 42, 38, 0.68);
+  border-color: rgba(61, 224, 154, 0.45);
   color: #9be8c6;
 }
 .bl-hud-onboarding-check {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 15px;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
   border-radius: 50%;
-  border: 1px solid rgba(242, 184, 75, 0.65);
+  border: 1.5px solid rgba(242, 184, 75, 0.78);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1446,7 +1449,7 @@ const HUD_CSS = `
   color: #f6c963;
 }
 .bl-hud-onboarding-step.is-done .bl-hud-onboarding-check {
-  background: rgba(61, 224, 154, 0.24);
+  background: rgba(61, 224, 154, 0.26);
   border-color: #3de09a;
   color: #6df0b5;
 }
@@ -1454,19 +1457,15 @@ const HUD_CSS = `
   flex: 1;
   min-width: 0;
 }
-.bl-hud-onboarding-step.is-done .bl-hud-onboarding-step-text {
-  text-decoration: line-through;
-  text-decoration-color: rgba(109, 240, 181, 0.6);
-}
 .bl-hud-onboarding-key {
   flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 5px;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(242, 184, 75, 0.14);
-  border: 1px solid rgba(242, 184, 75, 0.35);
-  color: #ffd97a;
+  background: rgba(242, 184, 75, 0.18);
+  border: 1px solid rgba(242, 184, 75, 0.45);
+  color: #ffe08a;
 }
 .bl-hud-onboarding-foot {
   display: none;
@@ -2361,8 +2360,6 @@ export class M0Hud {
       this.onboardingCtaBtn.blur();
       if (this.currentOnboardingCta === 'start_wave') {
         this.callbacks.onStartWaveEarly();
-      } else if (this.currentOnboardingCta === 'open_camp') {
-        this.callbacks.onToggleCamp?.();
       } else if (
         this.currentOnboardingCta === 'repair_tower' &&
         this.currentRepairTowerId !== null
@@ -3571,9 +3568,7 @@ export class M0Hud {
       } else if (phaseEvent.phase === 'prep') {
         this.showBanner(
           `第 ${phaseEvent.wave} 波 · 备战阶段`,
-          this.callbacks.onToggleCamp
-            ? '按 B 打开营市买装备/修塔 · 按 Space 提前开波'
-            : '按 Space 可提前开启夜潮',
+          this.getPrepBannerSubtitle(phaseEvent.wave),
           2600,
         );
       }
@@ -3583,6 +3578,20 @@ export class M0Hud {
     if (this.lastAnnouncedPhaseKey === '' && (view.phase === 'prep' || view.phase === 'wave')) {
       this.announcePhase(view.phase, view.wave);
     }
+  }
+
+  private getPrepBannerSubtitle(wave: number): string {
+    if (!this.onboardingState.dismissed) {
+      if (wave <= 1) {
+        return 'WASD 移至前哨 · 按 Space 提前开波';
+      }
+      if (wave === 2) {
+        return '塔掉血可点右上修塔 · 按 Space 提前开波';
+      }
+    }
+    return this.callbacks.onToggleCamp
+      ? '按 B 打开营市买装备/修塔 · 按 Space 提前开波'
+      : '按 Space 可提前开启夜潮';
   }
 
   private announcePhase(phase: GamePhase, wave: number): void {
@@ -3597,9 +3606,7 @@ export class M0Hud {
     } else if (phase === 'prep') {
       this.showBanner(
         `第 ${wave} 波 · 备战阶段`,
-        this.callbacks.onToggleCamp
-          ? '按 B 打开营市买装备/修塔 · 按 Space 提前开波'
-          : '按 Space 可提前开启夜潮',
+        this.getPrepBannerSubtitle(wave),
         2600,
       );
     }
@@ -3790,7 +3797,6 @@ export class M0Hud {
     const pulseQf = spotlight === 'skills_qf';
     this.skillCards.Q.button.classList.toggle('is-guide-pulse', pulseQf);
     this.skillCards.W.button.classList.toggle('is-guide-pulse', pulseQf);
-    this.campBtn.classList.toggle('is-guide-pulse', spotlight === 'shop_btn');
     this.repairBtn.classList.toggle('is-guide-pulse', spotlight === 'repair_btn');
     for (let i = 0; i < ALL_LANES.length; i++) {
       const l = ALL_LANES[i];
@@ -3816,12 +3822,11 @@ export class M0Hud {
       alerts,
       damagedTower !== null,
       this.repairCost,
-      Boolean(this.callbacks.onToggleCamp),
       damagedTower ? damagedTower.pos : null,
     );
 
     this.currentOnboardingWorldCue = vm.visible ? vm.worldCue : null;
-    if (vm.completedAll && view.wave >= 4) {
+    if (vm.completedAll && view.wave >= 3) {
       this.notifyOnboardingCompleteOnce();
     }
 
@@ -3852,6 +3857,9 @@ export class M0Hud {
     this.onboardingProgEl.textContent = vm.progressText;
     this.onboardingCollapseBtn.textContent = vm.collapsed ? '展开' : '收起';
     this.onboardingCollapseBtn.classList.toggle('is-hidden', vm.completedAll);
+    // Avoid duplicate copy: only display standalone title when no single-row step pill is shown
+    const showStandaloneTitle = vm.steps.length === 0;
+    this.onboardingTitleEl.classList.toggle('is-hidden', !showStandaloneTitle);
     this.onboardingTitleEl.textContent = vm.title;
     const hasSub = Boolean(vm.subtitle);
     this.onboardingSubEl.classList.toggle('is-visible', hasSub);
@@ -3868,7 +3876,7 @@ export class M0Hud {
       rowRef.row.classList.remove('is-hidden');
       rowRef.row.classList.toggle('is-done', step.completed);
       rowRef.row.dataset.testid = `onboarding-step-${step.id}`;
-      rowRef.check.textContent = step.completed ? '✓' : `${i + 1}`;
+      rowRef.check.textContent = step.completed ? '✓' : '▸';
       rowRef.text.textContent = step.text;
       if (step.keyHint) {
         rowRef.keyEl.textContent = step.keyHint;

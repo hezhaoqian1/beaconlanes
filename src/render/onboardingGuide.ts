@@ -10,25 +10,21 @@ import type { StorageLike } from '../sim/core/persistence.ts';
 import type { LaneAlertStatus } from './laneAlerts.ts';
 
 export const ONBOARDING_STORAGE_KEY = 'beaconlanes:onboarding:v1';
-const CAMP_STARTER_ITEM_MIN_GOLD = 260;
 
 export type OnboardingActionKind =
   | 'moved'
   | 'cast_skill'
-  | 'bought_item'
   | 'repaired_tower'
   | 'focused_lane';
 
 export type OnboardingSpotlightKind =
   | 'skills_qf'
-  | 'shop_btn'
   | 'repair_btn'
   | 'lane_pill'
   | null;
 
 export type OnboardingCtaAction =
   | 'start_wave'
-  | 'open_camp'
   | 'repair_tower'
   | 'focus_lane';
 
@@ -69,16 +65,19 @@ export interface OnboardingGuideState {
   collapsed: boolean;
   movedHero: boolean;
   castSkillW1: boolean;
-  boughtItemW2: boolean;
+  w1DoneTick: number | null;
   repairedTowerW2: boolean;
+  w2DoneTick: number | null;
   peekedLaneW3: boolean;
   supportedLaneW3: boolean;
+  w3DoneTick: number | null;
   w3StartLane: LaneId | null;
   spawnPos: { x: number; y: number } | null;
   completedBannerStartTick: number | null;
 }
 
-const COMPLETION_BANNER_TICKS = 4 * SIM_TICK_RATE; // 4s farewell once Wave 3 clears
+const STEP_TOAST_TICKS = Math.round(2.4 * SIM_TICK_RATE); // 2.4s green confirmation then auto-hide
+const COMPLETION_BANNER_TICKS = 3 * SIM_TICK_RATE; // 3.0s brief graduation pill
 const MOVE_DETECT_DIST_SQ = 45 * 45;
 const COLOR_GUIDE_CYAN = 0x5ce6d8;
 const COLOR_GUIDE_AMBER = 0xf2b84b;
@@ -143,10 +142,12 @@ export function createOnboardingGuideState(): OnboardingGuideState {
     collapsed: false,
     movedHero: false,
     castSkillW1: false,
-    boughtItemW2: false,
+    w1DoneTick: null,
     repairedTowerW2: false,
+    w2DoneTick: null,
     peekedLaneW3: false,
     supportedLaneW3: false,
+    w3DoneTick: null,
     w3StartLane: null,
     spawnPos: null,
     completedBannerStartTick: null,
@@ -158,10 +159,12 @@ export function resetOnboardingGuideState(state: OnboardingGuideState): void {
   state.collapsed = false;
   state.movedHero = false;
   state.castSkillW1 = false;
-  state.boughtItemW2 = false;
+  state.w1DoneTick = null;
   state.repairedTowerW2 = false;
+  state.w2DoneTick = null;
   state.peekedLaneW3 = false;
   state.supportedLaneW3 = false;
+  state.w3DoneTick = null;
   state.w3StartLane = null;
   state.spawnPos = null;
   state.completedBannerStartTick = null;
@@ -192,12 +195,12 @@ export function recordOnboardingAction(
         state.castSkillW1 = true;
       }
       break;
-    case 'bought_item':
-      state.boughtItemW2 = true;
-      break;
     case 'repaired_tower':
       // Credit tower repair/upgrade/rebuild even if the player learned it early during Wave 1
       state.repairedTowerW2 = true;
+      if (wave < 2 && state.w2DoneTick === null) {
+        state.w2DoneTick = -STEP_TOAST_TICKS;
+      }
       break;
     case 'focused_lane':
       if (wave >= 3) {
@@ -215,10 +218,13 @@ export interface RecommendedLaneSummary {
 /**
  * Picks the single hottest lane on Wave 3 so players immediately know where to rotate
  * without reading any manual (leaking > critical > pressure > lowest tower HP > Right default).
+ * Optionally prefers a lane other than `excludeLane` when not actively leaking so Wave 3
+ * consistently teaches genuine cross-lane rotation.
  */
 export function pickRecommendedSupportLane(
   view: SimWorldView,
   alerts?: Readonly<Record<LaneId, LaneAlertStatus>>,
+  excludeLane: LaneId | null = null,
 ): RecommendedLaneSummary {
   if (view.activeLanes.length <= 1) {
     return { lane: 'mid', reasonTag: '守住中路' };
@@ -242,12 +248,12 @@ export function pickRecommendedSupportLane(
     }
   }
 
-  let bestLane: LaneId = 'right'; // Empirically heaviest wing when all 3 lanes start equal
-  let bestScore = -1;
-  let bestReason = '右翼偏紧';
+  let bestLane: LaneId = excludeLane === 'right' ? 'left' : 'right';
+  let bestScore = -Infinity;
+  let bestReason = `${LANE_LABELS[bestLane]}偏紧`;
 
-  // Tie-break order: right -> mid -> left (matches empirically heaviest lane order)
-  const tieOrder: readonly LaneId[] = ['right', 'mid', 'left'];
+  // Tie-break order: right -> left -> mid (wings first when teaching cross-lane support)
+  const tieOrder: readonly LaneId[] = ['right', 'left', 'mid'];
   for (let i = 0; i < tieOrder.length; i++) {
     const lane = tieOrder[i];
     if (!view.activeLanes.includes(lane)) {
@@ -271,6 +277,11 @@ export function pickRecommendedSupportLane(
     const destroyed = destroyedByLane[lane];
     const minRatio = minHpRatioByLane[lane];
     score += destroyed * 140 + (1 - minRatio) * 180;
+
+    if (excludeLane === lane && !st?.isLeaking) {
+      // Gently steer player toward another lane so Wave 3 teaches real cross-lane rotation
+      score -= 220;
+    }
 
     if (!st?.isLeaking && st?.urgency !== 'critical' && minRatio < 0.99 && minRatio > 0) {
       reason = `塔血 ${Math.round(minRatio * 100)}%`;
@@ -351,10 +362,6 @@ export function updateOnboardingFromWorld(
       }
     }
 
-    if (!state.boughtItemW2 && playerHero.items && playerHero.items.length > 0) {
-      state.boughtItemW2 = true;
-    }
-
     if (wave < 3 || (wave === 3 && view.phase === 'prep')) {
       state.w3StartLane = getHeroLaneZone(playerHero);
     } else if (
@@ -364,10 +371,8 @@ export function updateOnboardingFromWorld(
       view.activeLanes.length > 1
     ) {
       const heroZone = getHeroLaneZone(playerHero);
-      const rec = pickRecommendedSupportLane(view, alerts);
-      // Do not silently auto-complete Wave 3 on tick 0 just because the player stayed in the same
-      // lane from Wave 2 / Wave 3 Prep; require rotating into a different hot lane (or casting a skill in it).
-      if (heroZone === rec.lane && rec.lane !== state.w3StartLane) {
+      // Require rotating into another lane (never auto-complete on tick 0 in the same lane from W2)
+      if (heroZone !== null && heroZone !== state.w3StartLane) {
         state.peekedLaneW3 = true;
         state.supportedLaneW3 = true;
       }
@@ -384,7 +389,7 @@ export function updateOnboardingFromWorld(
           state.peekedLaneW3 = true;
           state.supportedLaneW3 = true;
         } else if (playerHero && !state.supportedLaneW3) {
-          const rec = pickRecommendedSupportLane(view, alerts);
+          const rec = pickRecommendedSupportLane(view, alerts, state.w3StartLane);
           if (isHeroInLane(playerHero, rec.lane)) {
             state.peekedLaneW3 = true;
             state.supportedLaneW3 = true;
@@ -392,9 +397,7 @@ export function updateOnboardingFromWorld(
         }
       }
     } else if (ev.type === 'gold_change') {
-      if (ev.reason === 'buy_item' || ev.reason.startsWith('buy_item:')) {
-        state.boughtItemW2 = true;
-      } else if (
+      if (
         ev.reason === 'repair_tower' ||
         ev.reason === 'upgrade_tower' ||
         ev.reason === 'rebuild_tower'
@@ -406,9 +409,44 @@ export function updateOnboardingFromWorld(
     }
   }
 
+  if (wave <= 1 && state.movedHero && state.castSkillW1 && state.w1DoneTick === null) {
+    state.w1DoneTick = view.tick;
+  }
+  if (state.repairedTowerW2 && state.w2DoneTick === null) {
+    // Only flash the Wave 2 repair toast if repaired during Wave 2; pre-W2 repairs stay silently credited
+    state.w2DoneTick = wave === 2 ? view.tick : -STEP_TOAST_TICKS;
+  }
+  if (wave === 3 && state.supportedLaneW3 && state.w3DoneTick === null) {
+    state.w3DoneTick = view.tick;
+  }
+
   if (wave >= 4 && state.completedBannerStartTick === null) {
     state.completedBannerStartTick = view.tick;
   }
+}
+
+function makeHiddenCard(
+  state: OnboardingGuideState,
+  stageWave: 1 | 2 | 3 | 4,
+  completedAll: boolean,
+): OnboardingCardViewModel {
+  return {
+    visible: false,
+    collapsed: state.collapsed,
+    completedAll,
+    stageWave,
+    badge: '',
+    title: '',
+    subtitle: null,
+    progressText: '',
+    steps: [],
+    ctaLabel: null,
+    ctaAction: null,
+    ctaLane: null,
+    spotlight: null,
+    spotlightLane: null,
+    worldCue: null,
+  };
 }
 
 export function evaluateOnboardingCard(
@@ -417,63 +455,34 @@ export function evaluateOnboardingCard(
   alerts?: Readonly<Record<LaneId, LaneAlertStatus>>,
   hasDamagedTower = false,
   repairCost = 60,
-  hasCampShop = false,
   damagedTowerPos: Readonly<Vec2> | null = null,
 ): OnboardingCardViewModel {
+  const clampedStage = (view.wave >= 4 ? 4 : Math.max(1, Math.min(3, view.wave))) as 1 | 2 | 3 | 4;
   if (state.dismissed || view.phase === 'victory' || view.phase === 'defeat') {
-    return {
-      visible: false,
-      collapsed: state.collapsed,
-      completedAll: view.wave >= 4,
-      stageWave: view.wave >= 4 ? 4 : (Math.max(1, Math.min(3, view.wave)) as 1 | 2 | 3),
-      badge: '',
-      title: '',
-      subtitle: null,
-      progressText: '',
-      steps: [],
-      ctaLabel: null,
-      ctaAction: null,
-      ctaLane: null,
-      spotlight: null,
-      spotlightLane: null,
-      worldCue: null,
-    };
+    return makeHiddenCard(state, clampedStage, view.wave >= 4 || state.supportedLaneW3);
   }
 
   const isThreeLane = view.activeLanes.length > 1;
   const isPrep = view.phase === 'prep';
   const wave = view.wave;
 
+  // Wave 4+: auto-retire permanently (skip duplicate toast if Wave 3 already celebrated)
   if (wave >= 4) {
+    if (state.w3DoneTick !== null) {
+      return makeHiddenCard(state, 4, true);
+    }
     const startTick = state.completedBannerStartTick ?? view.tick;
-    const elapsed = view.tick - startTick;
-    if (elapsed >= COMPLETION_BANNER_TICKS) {
-      return {
-        visible: false,
-        collapsed: false,
-        completedAll: true,
-        stageWave: 4,
-        badge: '上手完成',
-        title: `迎战 ${view.maxWaves} 波夜潮`,
-        subtitle: null,
-        progressText: '完成',
-        steps: [],
-        ctaLabel: null,
-        ctaAction: null,
-        ctaLane: null,
-        spotlight: null,
-        spotlightLane: null,
-        worldCue: null,
-      };
+    if (view.tick - startTick >= COMPLETION_BANNER_TICKS) {
+      return makeHiddenCard(state, 4, true);
     }
     return {
       visible: true,
       collapsed: false,
       completedAll: true,
       stageWave: 4,
-      badge: '上手完成 · 3/3',
-      title: `自由迎战 ${view.maxWaves} 波夜潮！`,
-      subtitle: isThreeLane ? '提示：每 5 波首领强攻 · 第 6 / 12 / 18 波林地刷新夜幕巨兽' : null,
+      badge: '引导完成',
+      title: `自由迎战 ${view.maxWaves} 波夜潮`,
+      subtitle: null,
       progressText: '✓',
       steps: [],
       ctaLabel: null,
@@ -485,161 +494,150 @@ export function evaluateOnboardingCard(
     };
   }
 
-  // Wave 1: movement (WASD) + casting skills (Q/F), spotlighting Q/F cards + frontline world arrow
+  // Wave 1: ONLY movement -> then skill casting (progressive step-by-step, zero text walls)
   if (wave <= 1) {
-    const step1Done = state.movedHero;
-    const step2Done = state.castSkillW1;
-    const steps: OnboardingStepViewModel[] = [
-      {
-        id: 'w1_move',
-        text: 'WASD 移动走位，前往前哨线迎敌',
-        keyHint: 'WASD',
-        completed: step1Done,
-      },
-      {
-        id: 'w1_skill',
-        text: '左键普攻 · 按 Q / F 施放技能',
-        keyHint: 'Q / F',
-        completed: step2Done,
-      },
-    ];
-    const doneCount = (step1Done ? 1 : 0) + (step2Done ? 1 : 0);
-    const needFrontlineCue = !state.collapsed && (!step1Done || !step2Done);
+    const moved = state.movedHero;
+    const cast = state.castSkillW1;
 
+    if (moved && cast) {
+      const doneTick = state.w1DoneTick ?? view.tick;
+      if (view.tick - doneTick >= STEP_TOAST_TICKS) {
+        return makeHiddenCard(state, 1, false);
+      }
+      return {
+        visible: true,
+        collapsed: false,
+        completedAll: true,
+        stageWave: 1,
+        badge: '1/3 · 操作',
+        title: '走位与技能已掌握',
+        subtitle: null,
+        progressText: '✓',
+        steps: [
+          {
+            id: 'w1_done',
+            text: '走位与技能已掌握',
+            completed: true,
+          },
+        ],
+        ctaLabel: null,
+        ctaAction: null,
+        ctaLane: null,
+        spotlight: null,
+        spotlightLane: null,
+        worldCue: null,
+      };
+    }
+
+    // Step 1a: haven't moved yet -> ONLY teach movement + cyan frontline world arrow (no Q/F yet!)
+    if (!moved) {
+      return {
+        visible: true,
+        collapsed: state.collapsed,
+        completedAll: false,
+        stageWave: 1,
+        badge: '1/3 · 走位',
+        title: 'WASD 移至前哨线',
+        subtitle: null,
+        progressText: '1 / 2',
+        steps: [
+          {
+            id: 'w1_move',
+            text: 'WASD 移至前哨线',
+            keyHint: 'WASD',
+            completed: false,
+          },
+        ],
+        ctaLabel: null,
+        ctaAction: null,
+        ctaLane: null,
+        spotlight: null,
+        spotlightLane: null,
+        worldCue: !state.collapsed
+          ? {
+              kind: 'frontline',
+              targetPos: pickWave1FrontlineTarget(view, isThreeLane),
+              lane: 'mid',
+              color: COLOR_GUIDE_CYAN,
+            }
+          : null,
+      };
+    }
+
+    // Step 1b: player moved -> immediately switch to skill casting + spotlight Q/F cards
     return {
       visible: true,
       collapsed: state.collapsed,
       completedAll: false,
       stageWave: 1,
-      badge: '第 1/3 波 · 操作',
-      title: step1Done && step2Done ? '基础操作已掌握！' : '先走位，再放技能',
+      badge: '1/3 · 技能',
+      title: '按 Q / F 施放技能',
       subtitle: null,
-      progressText: `${doneCount} / 2`,
-      steps,
-      ctaLabel: isPrep ? '开波迎敌 Space' : null,
+      progressText: '2 / 2',
+      steps: [
+        {
+          id: 'w1_skill',
+          text: '按 Q / F 施放技能',
+          keyHint: 'Q / F',
+          completed: false,
+        },
+      ],
+      ctaLabel: isPrep ? '开波 Space' : null,
       ctaAction: isPrep ? 'start_wave' : null,
       ctaLane: null,
-      spotlight: !step2Done ? 'skills_qf' : null,
+      spotlight: 'skills_qf',
       spotlightLane: null,
-      worldCue: needFrontlineCue
-        ? {
-            kind: 'frontline',
-            targetPos: pickWave1FrontlineTarget(view, isThreeLane),
-            lane: 'mid',
-            color: COLOR_GUIDE_CYAN,
-          }
-        : null,
+      worldCue:
+        !state.collapsed && !isPrep
+          ? {
+              kind: 'frontline',
+              targetPos: pickWave1FrontlineTarget(view, isThreeLane),
+              lane: 'mid',
+              color: COLOR_GUIDE_CYAN,
+            }
+          : null,
     };
   }
 
-  // Wave 2: Camp Shop starter purchase (when camp enabled) + Tower Repair
+  // Wave 2: ONLY Tower Repair — stay completely quiet until a tower actually takes damage!
   if (wave === 2) {
-    const repairDone = state.repairedTowerW2;
-    const shopDone = state.boughtItemW2;
-    const canAffordRepair = view.economy.gold >= repairCost;
-    const canRepairNow = !repairDone && hasDamagedTower && canAffordRepair;
-    const canShopNow =
-      hasCampShop && isThreeLane && !shopDone && isPrep && view.economy.gold >= CAMP_STARTER_ITEM_MIN_GOLD;
-
-    if (hasCampShop && isThreeLane) {
-      const steps: OnboardingStepViewModel[] = [
-        {
-          id: 'w2_shop',
-          text: shopDone
-            ? '首件装备已入手！每波备战期可按 B 补装'
-            : isPrep
-              ? '按 B 进营市买 1 件基础装提升战力'
-              : '下波备战期按 B 进营市买基础装',
-          keyHint: shopDone ? '已买装' : 'B 营市',
-          completed: shopDone,
-        },
-        {
-          id: 'w2_repair',
-          text: repairDone
-            ? '修塔学会了！塔掉血随时点右上修缮'
-            : hasDamagedTower
-              ? '点右上亮框「修塔」给掉血塔回血'
-              : '等前哨塔掉血后，点右上「修塔」回血',
-          keyHint: repairDone ? '已学会' : `${repairCost}g`,
-          completed: repairDone,
-        },
-      ];
-      const doneCount = (shopDone ? 1 : 0) + (repairDone ? 1 : 0);
-
-      // Show only one HUD spotlight at a time so the screen stays calm & readable
-      let spotlight: OnboardingSpotlightKind = null;
-      let ctaLabel: string | null = null;
-      let ctaAction: OnboardingCtaAction | null = null;
-
-      if (canShopNow) {
-        spotlight = 'shop_btn';
-        ctaLabel = '打开营市买装 B';
-        ctaAction = 'open_camp';
-      } else if (canRepairNow) {
-        spotlight = 'repair_btn';
-        ctaLabel = `立即修塔 ${repairCost}g`;
-        ctaAction = 'repair_tower';
-      } else if (!repairDone && hasDamagedTower) {
-        spotlight = 'repair_btn';
+    if (state.repairedTowerW2) {
+      if (state.w2DoneTick === null || view.tick - state.w2DoneTick >= STEP_TOAST_TICKS) {
+        return makeHiddenCard(state, 2, false);
       }
-
-      const title =
-        doneCount === 2
-          ? '补装与修塔都学会了！'
-          : canShopNow
-            ? '备战期进营市买首件装备'
-            : repairDone
-              ? isPrep
-                ? '攒够金币进营市买首件装备'
-                : '下波备战期按 B 买首件装备'
-              : hasDamagedTower
-                ? '塔掉血了，点右上修塔'
-                : '留意塔血，准备修塔';
-
-      const worldCue: OnboardingWorldCue | null =
-        !state.collapsed && !repairDone && hasDamagedTower && damagedTowerPos
-          ? {
-              kind: 'repair_tower',
-              targetPos: { x: damagedTowerPos.x, y: damagedTowerPos.y },
-              lane: null,
-              color: COLOR_GUIDE_AMBER,
-            }
-          : null;
-
       return {
         visible: true,
-        collapsed: state.collapsed,
-        completedAll: false,
+        collapsed: false,
+        completedAll: true,
         stageWave: 2,
-        badge: '第 2/3 波 · 补装修塔',
-        title,
+        badge: '2/3 · 修塔',
+        title: '防御塔已修缮',
         subtitle: null,
-        progressText: `${doneCount} / 2`,
-        steps,
-        ctaLabel,
-        ctaAction,
+        progressText: '✓',
+        steps: [
+          {
+            id: 'w2_repair',
+            text: '防御塔已修缮',
+            completed: true,
+          },
+        ],
+        ctaLabel: null,
+        ctaAction: null,
         ctaLane: null,
-        spotlight,
+        spotlight: null,
         spotlightLane: null,
-        worldCue,
+        worldCue: null,
       };
     }
 
-    const steps: OnboardingStepViewModel[] = [
-      {
-        id: 'w2_repair',
-        text: repairDone
-          ? '修塔学会了！塔掉血随时点右上修缮'
-          : hasDamagedTower
-            ? '点右上亮框「修塔」给掉血塔回血'
-            : '等前哨塔掉血后，点右上「修塔」回血',
-        keyHint: repairDone ? '已学会' : `${repairCost}g`,
-        completed: repairDone,
-      },
-    ];
+    // Just-in-time: do NOT nag if every tower is still at full HP
+    if (!hasDamagedTower) {
+      return makeHiddenCard(state, 2, false);
+    }
 
+    const canRepairNow = view.economy.gold >= repairCost;
     const worldCue: OnboardingWorldCue | null =
-      !state.collapsed && !repairDone && hasDamagedTower && damagedTowerPos
+      !state.collapsed && damagedTowerPos
         ? {
             kind: 'repair_tower',
             targetPos: { x: damagedTowerPos.x, y: damagedTowerPos.y },
@@ -653,42 +651,55 @@ export function evaluateOnboardingCard(
       collapsed: state.collapsed,
       completedAll: false,
       stageWave: 2,
-      badge: '第 2/3 波 · 修塔',
-      title: repairDone ? '防线已修缮！' : hasDamagedTower ? '塔掉血了，点右上修塔' : '留意塔血，准备修塔',
+      badge: '2/3 · 修塔',
+      title: '塔掉血了 · 点右上修塔',
       subtitle: null,
-      progressText: repairDone ? '1 / 1' : '0 / 1',
-      steps,
-      ctaLabel: canRepairNow ? `立即修塔 ${repairCost}g` : null,
+      progressText: '1 / 1',
+      steps: [
+        {
+          id: 'w2_repair',
+          text: '塔掉血了 · 点右上修塔',
+          keyHint: `${repairCost}g`,
+          completed: false,
+        },
+      ],
+      ctaLabel: canRepairNow ? `修塔 ${repairCost}g` : null,
       ctaAction: canRepairNow ? 'repair_tower' : null,
       ctaLane: null,
-      spotlight: !repairDone && hasDamagedTower ? 'repair_btn' : null,
+      spotlight: 'repair_btn',
       spotlightLane: null,
       worldCue,
     };
   }
 
-  // Wave 3: Dynamic 3-lane support guidance with in-world directional chevron + minimap pill spotlight
+  // Wave 3: ONLY Cross-Lane Support — stay quiet in Prep, appear right when Wave 3 combat starts!
   if (isThreeLane && isPrep && !state.supportedLaneW3) {
-    const steps: OnboardingStepViewModel[] = [
-      {
-        id: 'w3_lane',
-        text: '第 3 波起三路并攻，开波后留意左上亮红/黄分路并穿林支援',
-        keyHint: 'Space 开波',
-        completed: false,
-      },
-    ];
+    return makeHiddenCard(state, 3, false);
+  }
+
+  if (state.supportedLaneW3) {
+    const doneTick = state.w3DoneTick ?? view.tick;
+    if (view.tick - doneTick >= COMPLETION_BANNER_TICKS) {
+      return makeHiddenCard(state, 3, true);
+    }
     return {
       visible: true,
-      collapsed: state.collapsed,
-      completedAll: false,
+      collapsed: false,
+      completedAll: true,
       stageWave: 3,
-      badge: '第 3/3 波 · 支援',
-      title: '三路攻势将至，准备随时换路支援',
+      badge: '3/3 · 完成',
+      title: '新手引导完成',
       subtitle: null,
-      progressText: '0 / 1',
-      steps,
-      ctaLabel: '开波迎敌 Space',
-      ctaAction: 'start_wave',
+      progressText: '✓',
+      steps: [
+        {
+          id: 'w3_lane',
+          text: '新手引导完成',
+          completed: true,
+        },
+      ],
+      ctaLabel: null,
+      ctaAction: null,
       ctaLane: null,
       spotlight: null,
       spotlightLane: null,
@@ -696,82 +707,71 @@ export function evaluateOnboardingCard(
     };
   }
 
-  const rec = pickRecommendedSupportLane(view, alerts);
+  const rec = pickRecommendedSupportLane(view, alerts, state.w3StartLane);
   const laneName = LANE_LABELS[rec.lane];
   const arrow = LANE_DIR_ARROWS[rec.lane];
   const peeked = state.peekedLaneW3;
-  const arrived = state.supportedLaneW3;
   const focusPos = alerts?.[rec.lane]?.focusPos ?? LANE_FALLBACK_POS[rec.lane];
-  // Guide the player across the woodland crossing toward the lane's defense front rather than the top rift
+  // Guide across the woodland crossing toward the lane's defense front rather than the top rift
   const cuePos: Vec2 = {
     x: focusPos.x,
     y: Math.max(focusPos.y, 680),
   };
 
   if (isThreeLane) {
-    const steps: OnboardingStepViewModel[] = [
-      {
-        id: 'w3_lane',
-        text: arrived
-          ? `已驰援${laneName}！以后哪路亮红/黄就去哪路`
-          : peeked
-            ? `已察看${laneName}！沿金色箭头穿林地赶去支援`
-            : `${laneName}最吃紧（${rec.reasonTag}），点左上亮框切镜或直接穿林支援`,
-        keyHint: `${arrow} ${laneName}`,
-        completed: arrived,
-      },
-    ];
-
+    const prompt = peeked
+      ? `沿箭头去${laneName}支援`
+      : `${laneName}承压 · 换路支援`;
     return {
       visible: true,
       collapsed: state.collapsed,
       completedAll: false,
       stageWave: 3,
-      badge: '第 3/3 波 · 支援',
-      title: arrived
-        ? `已驰援${laneName}！`
-        : peeked
-          ? `${arrow} 沿箭头前往${laneName}！`
-          : `${arrow} 去${laneName}支援！`,
+      badge: '3/3 · 支援',
+      title: prompt,
       subtitle: null,
-      progressText: arrived ? '1 / 1' : '0 / 1',
-      steps,
-      ctaLabel: !arrived ? `看${laneName}防线 ${arrow}` : null,
-      ctaAction: !arrived ? 'focus_lane' : null,
-      ctaLane: !arrived ? rec.lane : null,
-      spotlight: !arrived ? 'lane_pill' : null,
-      spotlightLane: !arrived ? rec.lane : null,
-      worldCue:
-        !state.collapsed && !arrived
-          ? {
-              kind: 'support_lane',
-              targetPos: cuePos,
-              lane: rec.lane,
-              color: COLOR_GUIDE_AMBER,
-            }
-          : null,
+      progressText: peeked ? '2 / 2' : '1 / 2',
+      steps: [
+        {
+          id: 'w3_lane',
+          text: prompt,
+          keyHint: `${arrow} ${laneName}`,
+          completed: false,
+        },
+      ],
+      ctaLabel: !peeked ? `看${laneName} ${arrow}` : null,
+      ctaAction: !peeked ? 'focus_lane' : null,
+      ctaLane: !peeked ? rec.lane : null,
+      spotlight: 'lane_pill',
+      spotlightLane: rec.lane,
+      worldCue: !state.collapsed
+        ? {
+            kind: 'support_lane',
+            targetPos: cuePos,
+            lane: rec.lane,
+            color: COLOR_GUIDE_AMBER,
+          }
+        : null,
     };
   }
-
-  const steps: OnboardingStepViewModel[] = [
-    {
-      id: 'w3_lane',
-      text: '守住中路前线，用技能拦住攻城兵',
-      keyHint: '中路',
-      completed: arrived,
-    },
-  ];
 
   return {
     visible: true,
     collapsed: state.collapsed,
     completedAll: false,
     stageWave: 3,
-    badge: '第 3/3 波 · 支援',
-    title: '守住中路前线',
+    badge: '3/3 · 防守',
+    title: '用技能守住中路前线',
     subtitle: null,
-    progressText: arrived ? '1 / 1' : '0 / 1',
-    steps,
+    progressText: '1 / 1',
+    steps: [
+      {
+        id: 'w3_lane',
+        text: '用技能守住中路前线',
+        keyHint: '中路',
+        completed: false,
+      },
+    ],
     ctaLabel: null,
     ctaAction: null,
     ctaLane: null,

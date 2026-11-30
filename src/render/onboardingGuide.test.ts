@@ -133,30 +133,37 @@ function makeMockView(overrides: Partial<SimWorldView> = {}): SimWorldView {
   };
 }
 
-describe('Visual-first Wave 1-3 onboarding guide (W1 move+skill, W2 repair, W3 dynamic lane)', () => {
-  it('Wave 1 teaches ONLY movement and skill casting with Q/F HUD spotlight', () => {
+describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2 repair only, W3 cross-lane support)', () => {
+  it('Wave 1 reveals movement first, then switches to Q/F skill casting, then auto-hides after brief confirmation', () => {
     const state = createOnboardingGuideState();
     const hero = makeMockHero();
-    const w1Prep = makeMockView({ phase: 'prep', wave: 1, units: [hero] });
+    const w1Prep = makeMockView({ phase: 'prep', wave: 1, tick: 0, units: [hero] });
 
+    // Step 1a: ONLY movement prompt + cyan frontline world cue, NO Q/F spotlight yet
     updateOnboardingFromWorld(state, w1Prep, [], hero);
     const c0 = evaluateOnboardingCard(state, w1Prep);
     expect(c0.visible).toBe(true);
     expect(c0.stageWave).toBe(1);
-    expect(c0.steps).toHaveLength(2);
-    expect(c0.progressText).toBe('0 / 2');
-    expect(c0.spotlight).toBe('skills_qf');
-    expect(c0.ctaAction).toBe('start_wave');
+    expect(c0.steps).toHaveLength(1);
+    expect(c0.steps[0].id).toBe('w1_move');
+    expect(c0.progressText).toBe('1 / 2');
+    expect(c0.spotlight).toBeNull();
+    expect(c0.ctaAction).toBeNull();
+    expect(c0.worldCue?.kind).toBe('frontline');
+    expect(c0.worldCue?.targetPos).toEqual({ x: 600, y: 560 });
 
-    // Moving > 45px completes step 1 while Q/F spotlight remains active until a skill is cast
+    // Moving > 45px immediately transitions to Step 1b: Q/F casting + Q/F HUD spotlight
     const movedHero = makeMockHero({ pos: { x: 600, y: 1120 } });
     updateOnboardingFromWorld(state, w1Prep, [], movedHero);
     const c1 = evaluateOnboardingCard(state, w1Prep);
-    expect(c1.steps[0].completed).toBe(true);
-    expect(c1.steps[1].completed).toBe(false);
+    expect(c1.visible).toBe(true);
+    expect(c1.steps).toHaveLength(1);
+    expect(c1.steps[0].id).toBe('w1_skill');
+    expect(c1.progressText).toBe('2 / 2');
     expect(c1.spotlight).toBe('skills_qf');
+    expect(c1.ctaAction).toBe('start_wave');
 
-    // Casting Q completes step 2 and clears the Q/F spotlight
+    // Casting Q completes Wave 1 -> brief green toast, clears Q/F spotlight, then auto-hides
     const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 120, units: [movedHero] });
     const castEv: SimEvent = {
       type: 'skill_cast',
@@ -167,12 +174,17 @@ describe('Visual-first Wave 1-3 onboarding guide (W1 move+skill, W2 repair, W3 d
     };
     updateOnboardingFromWorld(state, w1Wave, [castEv], movedHero);
     const c2 = evaluateOnboardingCard(state, w1Wave);
-    expect(c2.progressText).toBe('2 / 2');
+    expect(c2.visible).toBe(true);
+    expect(c2.progressText).toBe('✓');
     expect(c2.spotlight).toBeNull();
     expect(c2.ctaAction).toBeNull();
+    expect(c2.worldCue).toBeNull();
+
+    const w1Later = makeMockView({ phase: 'wave', wave: 1, tick: 120 + 3 * SIM_TICK_RATE, units: [movedHero] });
+    expect(evaluateOnboardingCard(state, w1Later).visible).toBe(false);
   });
 
-  it('Wave 2 teaches ONLY tower repair with repair-button spotlight & 1-click repair CTA', () => {
+  it('Wave 2 stays silent until a tower takes damage, teaches ONLY tower repair, then auto-hides', () => {
     const state = createOnboardingGuideState();
     const hero = makeMockHero();
     const w2View = makeMockView({
@@ -182,93 +194,166 @@ describe('Visual-first Wave 1-3 onboarding guide (W1 move+skill, W2 repair, W3 d
       units: [hero, makeMockTower(3, 'mid', 820, 1350)],
     });
 
-    // When all towers are still full HP, no repair spotlight yet
+    // When all towers are full HP, stays completely hidden (just-in-time, zero nagging)
     const fullCard = evaluateOnboardingCard(state, w2View, undefined, false, 60);
-    expect(fullCard.stageWave).toBe(2);
-    expect(fullCard.steps).toHaveLength(1);
+    expect(fullCard.visible).toBe(false);
     expect(fullCard.spotlight).toBeNull();
-    expect(fullCard.ctaAction).toBeNull();
 
-    // Once a tower is damaged, spotlight lights up top-right repair button + offers 1-click CTA
-    const dmgCard = evaluateOnboardingCard(state, w2View, undefined, true, 60);
+    // Once a tower is damaged, immediately pops repair-only prompt + repair spotlight + tower halo
+    const dmgCard = evaluateOnboardingCard(
+      state,
+      w2View,
+      undefined,
+      true,
+      60,
+      { x: 600, y: 740 },
+    );
+    expect(dmgCard.visible).toBe(true);
+    expect(dmgCard.stageWave).toBe(2);
+    expect(dmgCard.steps).toHaveLength(1);
+    expect(dmgCard.steps[0].id).toBe('w2_repair');
     expect(dmgCard.spotlight).toBe('repair_btn');
     expect(dmgCard.ctaAction).toBe('repair_tower');
-    expect(dmgCard.steps[0].completed).toBe(false);
+    expect(dmgCard.worldCue?.kind).toBe('repair_tower');
+    expect(dmgCard.worldCue?.targetPos).toEqual({ x: 600, y: 740 });
 
-    // Repair gold_change event completes Wave 2 and clears spotlight
+    // Repair gold_change completes Wave 2 with brief green confirmation, then auto-hides
     updateOnboardingFromWorld(
       state,
       w2View,
       [{ type: 'gold_change', tick: 2410, delta: -60, total: 440, reason: 'repair_tower' }],
       hero,
     );
-    const doneCard = evaluateOnboardingCard(state, w2View, undefined, true, 60);
-    expect(doneCard.steps[0].completed).toBe(true);
-    expect(doneCard.progressText).toBe('1 / 1');
+    const doneCard = evaluateOnboardingCard(state, w2View, undefined, true, 60, { x: 600, y: 740 });
+    expect(doneCard.visible).toBe(true);
+    expect(doneCard.progressText).toBe('✓');
     expect(doneCard.spotlight).toBeNull();
     expect(doneCard.ctaAction).toBeNull();
+    expect(doneCard.worldCue).toBeNull();
+
+    const w2After = makeMockView({ phase: 'wave', wave: 2, tick: 2400 + 3 * SIM_TICK_RATE, units: [hero] });
+    expect(evaluateOnboardingCard(state, w2After, undefined, true, 60).visible).toBe(false);
+
+    // Early Wave 1 repair stays silently credited even after updateOnboardingFromWorld runs on Wave 2 tick 0
+    const earlyState = createOnboardingGuideState();
+    const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 300 });
+    updateOnboardingFromWorld(
+      earlyState,
+      w1Wave,
+      [{ type: 'gold_change', tick: 300, delta: -60, total: 440, reason: 'repair_tower' }],
+      hero,
+    );
+    updateOnboardingFromWorld(earlyState, w2View, [], hero);
+    expect(evaluateOnboardingCard(earlyState, w2View, undefined, true, 60).visible).toBe(false);
   });
 
-  it('Wave 3 dynamically points to the hottest lane with minimap-pill spotlight, and auto-retires at Wave 4', () => {
+  it('Wave 3 stays silent in Prep, triggers cross-lane support on Wave 3 combat, updates on peek, and retires cleanly', () => {
     const state = createOnboardingGuideState();
-    const hero = makeMockHero({ pos: { x: 600, y: 1200 } });
-    const w3View = makeMockView({
+    const midHero = makeMockHero({ pos: { x: 600, y: 880 } });
+
+    // Wave 3 Prep stays quiet (just-in-time) while recording starting lane ('mid')
+    const w3Prep = makeMockView({
+      phase: 'prep',
+      wave: 3,
+      tick: 4600,
+      units: [midHero, makeMockTower(3, 'mid', 900, 1350), makeMockTower(4, 'right', 640, 1350)],
+    });
+    updateOnboardingFromWorld(state, w3Prep, [], midHero);
+    expect(evaluateOnboardingCard(state, w3Prep, undefined, true, 60).visible).toBe(false);
+
+    // Wave 3 Wave starts -> recommends another lane ('right') and does NOT auto-complete in Mid
+    const w3Wave = makeMockView({
       phase: 'wave',
       wave: 3,
       tick: 4800,
       units: [
-        hero,
+        midHero,
         makeMockTower(2, 'left', 1200, 1350),
         makeMockTower(3, 'mid', 1100, 1350),
         makeMockTower(4, 'right', 640, 1350),
       ],
     });
     const alerts = makeMockAlerts({
-      right: { urgency: 'critical', reason: '前哨塔受袭' },
+      right: { urgency: 'critical', reason: '前哨塔受袭', focusPos: { x: 1000, y: 740 } },
     });
 
-    expect(pickRecommendedSupportLane(w3View, alerts).lane).toBe('right');
-    const c3 = evaluateOnboardingCard(state, w3View, alerts, true, 60);
+    expect(pickRecommendedSupportLane(w3Wave, alerts, 'mid').lane).toBe('right');
+    updateOnboardingFromWorld(state, w3Wave, [], midHero, alerts);
+    const c3 = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
+    expect(c3.visible).toBe(true);
     expect(c3.stageWave).toBe(3);
     expect(c3.title).toContain('右翼');
+    expect(c3.progressText).toBe('1 / 2');
     expect(c3.spotlight).toBe('lane_pill');
     expect(c3.spotlightLane).toBe('right');
     expect(c3.ctaAction).toBe('focus_lane');
     expect(c3.ctaLane).toBe('right');
+    expect(c3.worldCue?.kind).toBe('support_lane');
 
-    // Walking into the recommended right lane (x > 780) auto-completes Wave 3 and clears spotlight
-    const rotatedHero = makeMockHero({ pos: { x: 860, y: 920 } });
-    updateOnboardingFromWorld(state, w3View, [], rotatedHero, alerts);
-    const c3Done = evaluateOnboardingCard(state, w3View, alerts, true, 60);
-    expect(c3Done.steps[0].completed).toBe(true);
+    // Peeking camera at Right Lane flips to step 2/2 and keeps golden arrow until hero arrives
+    recordOnboardingAction(state, 'focused_lane', 3);
+    const peeked = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
+    expect(peeked.visible).toBe(true);
+    expect(peeked.progressText).toBe('2 / 2');
+    expect(peeked.ctaAction).toBeNull();
+    expect(peeked.worldCue?.kind).toBe('support_lane');
+    expect(peeked.worldCue?.lane).toBe('right');
+
+    // Walking into Right Lane completes Wave 3 -> brief 3s celebration, then hides permanently (no W4 duplicate)
+    const rotatedHero = makeMockHero({ pos: { x: 860, y: 840 } });
+    updateOnboardingFromWorld(state, w3Wave, [], rotatedHero, alerts);
+    const c3Done = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
+    expect(c3Done.visible).toBe(true);
+    expect(c3Done.completedAll).toBe(true);
+    expect(c3Done.progressText).toBe('✓');
     expect(c3Done.spotlight).toBeNull();
-    expect(c3Done.ctaAction).toBeNull();
+    expect(c3Done.worldCue).toBeNull();
 
-    // Wave 4 shows brief 4s farewell, then hides permanently
-    const w4Start = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [rotatedHero] });
-    updateOnboardingFromWorld(state, w4Start, [], rotatedHero, alerts);
-    const farewell = evaluateOnboardingCard(state, w4Start, alerts);
+    const w3Later = makeMockView({ phase: 'wave', wave: 3, tick: 4800 + 3 * SIM_TICK_RATE, units: [rotatedHero] });
+    expect(evaluateOnboardingCard(state, w3Later, alerts).visible).toBe(false);
+
+    const w4AfterW3Done = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [rotatedHero] });
+    updateOnboardingFromWorld(state, w4AfterW3Done, [], rotatedHero, alerts);
+    expect(evaluateOnboardingCard(state, w4AfterW3Done, alerts).visible).toBe(false);
+
+    // If starting lane ('mid') itself is critical on Wave 3 tick 0, must NOT silently auto-complete until hero casts a skill defending it
+    const midCritState = createOnboardingGuideState();
+    const midCritAlerts = makeMockAlerts({
+      mid: { urgency: 'critical', reason: '前哨塔受袭', focusPos: { x: 600, y: 740 } },
+    });
+    updateOnboardingFromWorld(midCritState, w3Prep, [], midHero, midCritAlerts);
+    updateOnboardingFromWorld(midCritState, w3Wave, [], midHero, midCritAlerts);
+    const midCritTick0 = evaluateOnboardingCard(midCritState, w3Wave, midCritAlerts, true, 60);
+    expect(midCritTick0.visible).toBe(true);
+    expect(midCritTick0.completedAll).toBe(false);
+    updateOnboardingFromWorld(
+      midCritState,
+      w3Wave,
+      [{ type: 'skill_cast', tick: 4810, heroId: 10, slot: 'Q', pos: { x: 600, y: 880 } }],
+      midHero,
+      midCritAlerts,
+    );
+    expect(evaluateOnboardingCard(midCritState, w3Wave, midCritAlerts, true, 60).completedAll).toBe(true);
+
+    // If Wave 3 was NOT completed before Wave 4, Wave 4 still shows brief 3s farewell then hides
+    const skippedW3State = createOnboardingGuideState();
+    const w4Start = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [midHero] });
+    updateOnboardingFromWorld(skippedW3State, w4Start, [], midHero, alerts);
+    const farewell = evaluateOnboardingCard(skippedW3State, w4Start, alerts);
     expect(farewell.visible).toBe(true);
     expect(farewell.completedAll).toBe(true);
-    expect(farewell.spotlight).toBeNull();
-
-    const w4After = makeMockView({
-      phase: 'wave',
-      wave: 4,
-      tick: 7200 + 4 * SIM_TICK_RATE,
-      units: [rotatedHero],
-    });
-    updateOnboardingFromWorld(state, w4After, [], rotatedHero, alerts);
-    expect(evaluateOnboardingCard(state, w4After, alerts).visible).toBe(false);
+    const w4After = makeMockView({ phase: 'wave', wave: 4, tick: 7200 + 3 * SIM_TICK_RATE, units: [midHero] });
+    expect(evaluateOnboardingCard(skippedW3State, w4After, alerts).visible).toBe(false);
   });
 
-  it('supports collapse, dismiss, end-of-match hiding, and clean reset', () => {
+  it('supports collapse, dismiss, end-of-match hiding, clean reset, and safe storage persistence', () => {
     const state = createOnboardingGuideState();
     const view = makeMockView({ phase: 'prep', wave: 1 });
 
     setOnboardingCollapsed(state, true);
     expect(evaluateOnboardingCard(state, view).collapsed).toBe(true);
     expect(evaluateOnboardingCard(state, view).visible).toBe(true);
+    expect(evaluateOnboardingCard(state, view).worldCue).toBeNull();
 
     dismissOnboardingGuide(state);
     expect(evaluateOnboardingCard(state, view).visible).toBe(false);
@@ -279,176 +364,11 @@ describe('Visual-first Wave 1-3 onboarding guide (W1 move+skill, W2 repair, W3 d
     const fresh = evaluateOnboardingCard(state, view);
     expect(fresh.visible).toBe(true);
     expect(fresh.collapsed).toBe(false);
-    expect(fresh.spotlight).toBe('skills_qf');
+    expect(fresh.steps[0].id).toBe('w1_move');
 
     const defeatView = makeMockView({ phase: 'defeat', wave: 2 });
     expect(evaluateOnboardingCard(state, defeatView).visible).toBe(false);
-  });
 
-  it('Wave 2 with Camp Shop guides starter item purchase in Prep, credits early W1 actions, and emits damaged-tower worldCue', () => {
-    const state = createOnboardingGuideState();
-    const hero = makeMockHero({ items: [] });
-    const w2Prep = makeMockView({
-      phase: 'prep',
-      wave: 2,
-      tick: 1800,
-      units: [hero, makeMockTower(3, 'mid', 900, 1350)],
-      economy: { gold: 420, totalEarned: 620, lastWaveInterest: 15, kills: 12, lastHits: 6 },
-    });
-
-    // In Wave 2 Prep with >= 260g and 0 items: spotlights Camp Shop first (single calm HUD spotlight)
-    const prepShopCard = evaluateOnboardingCard(
-      state,
-      w2Prep,
-      undefined,
-      true,
-      60,
-      true,
-      { x: 600, y: 740 },
-    );
-    expect(prepShopCard.steps).toHaveLength(2);
-    expect(prepShopCard.progressText).toBe('0 / 2');
-    expect(prepShopCard.spotlight).toBe('shop_btn');
-    expect(prepShopCard.ctaAction).toBe('open_camp');
-    expect(prepShopCard.worldCue?.kind).toBe('repair_tower');
-    expect(prepShopCard.worldCue?.targetPos).toEqual({ x: 600, y: 740 });
-
-    // Buying an item via real HeroSystem prefixed reason ('buy_item:iron_blade') credits step 1
-    // even if hero.items snapshot is still empty, transitioning spotlight + CTA to Tower Repair
-    updateOnboardingFromWorld(
-      state,
-      w2Prep,
-      [{ type: 'gold_change', tick: 1810, delta: -300, total: 120, reason: 'buy_item:iron_blade' }],
-      makeMockHero({ items: [] }),
-    );
-    const afterBuyCard = evaluateOnboardingCard(
-      state,
-      w2Prep,
-      undefined,
-      true,
-      60,
-      true,
-      { x: 600, y: 740 },
-    );
-    expect(afterBuyCard.steps[0].completed).toBe(true);
-    expect(afterBuyCard.steps[1].completed).toBe(false);
-    expect(afterBuyCard.progressText).toBe('1 / 2');
-    expect(afterBuyCard.spotlight).toBe('repair_btn');
-    expect(afterBuyCard.ctaAction).toBe('repair_tower');
-
-    // When repair is already done in Wave 2 combat while shop is still undone, title guides next-prep shop (never contradicts completed repair)
-    const repairFirstState = createOnboardingGuideState();
-    const w2Combat = makeMockView({
-      phase: 'wave',
-      wave: 2,
-      tick: 2400,
-      units: [makeMockHero({ items: [] }), makeMockTower(3, 'mid', 900, 1350)],
-    });
-    updateOnboardingFromWorld(
-      repairFirstState,
-      w2Combat,
-      [{ type: 'gold_change', tick: 2400, delta: -60, total: 360, reason: 'repair_tower' }],
-      makeMockHero({ items: [] }),
-    );
-    const repairFirstCard = evaluateOnboardingCard(
-      repairFirstState,
-      w2Combat,
-      undefined,
-      true,
-      60,
-      true,
-      { x: 600, y: 740 },
-    );
-    expect(repairFirstCard.steps[0].completed).toBe(false);
-    expect(repairFirstCard.steps[1].completed).toBe(true);
-    expect(repairFirstCard.title).toBe('下波备战期按 B 买首件装备');
-    expect(repairFirstCard.worldCue).toBeNull();
-
-    // Early Wave 1 item purchase & Wave 1 tower repair also carry credit into Wave 2 cleanly
-    const earlyState = createOnboardingGuideState();
-    const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 300 });
-    updateOnboardingFromWorld(
-      earlyState,
-      w1Wave,
-      [
-        { type: 'gold_change', tick: 300, delta: -300, total: 200, reason: 'buy_item:steel_blade' },
-        { type: 'gold_change', tick: 300, delta: -60, total: 140, reason: 'repair_tower' },
-      ],
-      makeMockHero({ items: ['steel_blade'] }),
-    );
-    const w2Credited = evaluateOnboardingCard(earlyState, w2Prep, undefined, true, 60, true, { x: 600, y: 740 });
-    expect(w2Credited.progressText).toBe('2 / 2');
-    expect(w2Credited.spotlight).toBeNull();
-    expect(w2Credited.worldCue).toBeNull();
-
-    // Wave 1 Prep frontline cue points ahead of Mid Outer Tower (300px from spawn) so orbiting chevron renders on Frame 0
-    const freshW1 = createOnboardingGuideState();
-    const w1PrepView = makeMockView({ phase: 'prep', wave: 1, tick: 0 });
-    const w1PrepCard = evaluateOnboardingCard(freshW1, w1PrepView, undefined, false, 60, true);
-    expect(w1PrepCard.worldCue?.kind).toBe('frontline');
-    expect(w1PrepCard.worldCue?.targetPos).toEqual({ x: 600, y: 560 });
-  });
-
-  it('Wave 3 keeps in-world directional arrow active after camera peek until hero arrives, and persists completion safely', () => {
-    const state = createOnboardingGuideState();
-    const hero = makeMockHero({ pos: { x: 600, y: 1200 } });
-    const w3View = makeMockView({
-      phase: 'wave',
-      wave: 3,
-      tick: 5000,
-      units: [hero, makeMockTower(4, 'right', 640, 1350)],
-    });
-    const alerts = makeMockAlerts({
-      right: { urgency: 'critical', reason: '前哨塔受袭', focusPos: { x: 1000, y: 740 } },
-    });
-
-    // Standing in Mid during Wave 3 Prep OR on tick 0 of Wave 3 (same lane as W2) must NOT prematurely auto-complete Wave 3
-    const w3Prep = makeMockView({
-      phase: 'prep',
-      wave: 3,
-      tick: 4600,
-      units: [makeMockHero({ pos: { x: 600, y: 880 } }), makeMockTower(3, 'mid', 900, 1350)],
-    });
-    updateOnboardingFromWorld(state, w3Prep, [], makeMockHero({ pos: { x: 600, y: 880 } }));
-    const prepCard = evaluateOnboardingCard(state, w3Prep, undefined, true, 60, true);
-    expect(prepCard.steps[0].completed).toBe(false);
-    expect(prepCard.ctaAction).toBe('start_wave');
-    expect(prepCard.worldCue).toBeNull();
-
-    const w3MidStart = makeMockView({
-      phase: 'wave',
-      wave: 3,
-      tick: 4900,
-      units: [makeMockHero({ pos: { x: 600, y: 880 } }), makeMockTower(3, 'mid', 900, 1350)],
-    });
-    updateOnboardingFromWorld(state, w3MidStart, [], makeMockHero({ pos: { x: 600, y: 880 } }));
-    expect(evaluateOnboardingCard(state, w3MidStart, undefined, true, 60, true).steps[0].completed).toBe(false);
-
-    // Peeking camera at Right Lane updates instruction text but keeps worldCue arrow guiding hero there
-    recordOnboardingAction(state, 'focused_lane', 3);
-    const peekedCard = evaluateOnboardingCard(state, w3View, alerts, true, 60, true);
-    expect(peekedCard.steps[0].completed).toBe(false);
-    expect(peekedCard.title).toContain('右翼');
-    expect(peekedCard.worldCue?.kind).toBe('support_lane');
-    expect(peekedCard.worldCue?.lane).toBe('right');
-    expect(peekedCard.worldCue?.targetPos).toEqual({ x: 1000, y: 740 });
-
-    // Physically arriving in Right Lane completes Wave 3 and clears worldCue
-    const arrivedHero = makeMockHero({ pos: { x: 860, y: 840 } });
-    updateOnboardingFromWorld(state, w3View, [], arrivedHero, alerts);
-    const arrivedCard = evaluateOnboardingCard(state, w3View, alerts, true, 60, true);
-    expect(arrivedCard.steps[0].completed).toBe(true);
-    expect(arrivedCard.worldCue).toBeNull();
-
-    // Wave 4 graduation includes Boss/Beast milestone subtitle
-    const w4View = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [arrivedHero] });
-    updateOnboardingFromWorld(state, w4View, [], arrivedHero, alerts);
-    const w4Card = evaluateOnboardingCard(state, w4View, alerts);
-    expect(w4Card.completedAll).toBe(true);
-    expect(w4Card.subtitle).toContain('首领');
-    expect(w4Card.subtitle).toContain('夜幕巨兽');
-
-    // Persistence helpers handle normal storage and throwing storage cleanly
     const map = new Map<string, string>();
     const memStorage = {
       getItem: (k: string) => map.get(k) ?? null,
