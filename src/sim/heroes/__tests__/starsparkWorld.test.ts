@@ -171,4 +171,216 @@ describe('Starspark (观星焚烬·星火术士) real SimWorld M1 integration', 
       computeWorldDigest(finalView),
     );
   });
+
+  it('[R4-CROSS-1] blocks E mana refund and Q/W/E/R burn cache on out-of-leash (>345px) dormant beast while keeping 2->3 lethal chain detonation intact', () => {
+    const heroSystem = createHeroSystem();
+    let beastTested = false;
+    let beastId = -1;
+    let beastMaxHp = 0;
+    let manaBeforeE = 0;
+    let manaAfterE = 0;
+    let eManaRestored = -1;
+    let burnCountAfterE = -1;
+    let qExpandedAfterQ = true;
+    let burnCountAfterQ = -1;
+    let burnCountAfterW = -1;
+    let burnCountAfterR = -1;
+    let phaseStep = 0;
+    let stepStartTick = -1;
+
+    const world = new SimWorld({
+      seed: 6611,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            return undefined;
+          }
+          if (hero.isPlayer && ctx.world.wave === 6 && ctx.world.phase === 'wave') {
+            // Keep all lane enemies cleared and companions far away so only the dormant beast is in range
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              } else if (u.alive && u.kind === 'hero' && !u.isPlayer) {
+                const liveComp = ctx.getUnit(u.id);
+                if (liveComp) {
+                  liveComp.pos = { x: 100, y: 1200 };
+                }
+              }
+            }
+            const beast = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'beast' && u.team === 'neutral',
+            );
+            if (!beast) {
+              return heroSystem.hooks.onHeroTick?.(ctx, hero);
+            }
+
+            if (phaseStep === 0) {
+              while ((hero.level ?? 1) < 6) {
+                heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              beastId = beast.id;
+              beastMaxHp = beast.maxHp;
+              // Stand 370px east/west of lair (> 345px beast leash, inside E 360+165, Q 380+115, W 400+60, R 460+210!)
+              const dirSign = beast.pos.x > ctx.world.mapWidth * 0.5 ? -1 : 1;
+              hero.pos = { x: beast.pos.x + dirSign * 370, y: beast.pos.y };
+              hero.hp = hero.maxHp;
+              hero.mana = hero.maxMana;
+              manaBeforeE = hero.mana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E', { x: beast.pos.x, y: beast.pos.y });
+              manaAfterE = hero.mana;
+              const snapE = heroSystem.getStarsparkSnapshot(hero.id, ctx.world.tick);
+              eManaRestored = snapE.lastEManaRestored;
+              burnCountAfterE = snapE.burningEnemyCount;
+
+              // Cast Q & W onto the dormant beast from 370px (W pulses immediately + again at +30 ticks)
+              hero.mana = hero.maxMana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: beast.pos.x, y: beast.pos.y });
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'W', { x: beast.pos.x, y: beast.pos.y });
+              phaseStep = 1;
+              stepStartTick = ctx.world.tick;
+            } else if (phaseStep === 1 && ctx.world.tick >= stepStartTick + 34) {
+              const snapQW = heroSystem.getStarsparkSnapshot(hero.id, ctx.world.tick);
+              qExpandedAfterQ = snapQW.lastQExpanded;
+              burnCountAfterQ = snapQW.burningEnemyCount;
+              burnCountAfterW = snapQW.burningEnemyCount;
+
+              // Cast R onto the dormant beast from 370px (wait past meteor impact + first crater pulse at +30 ticks)
+              hero.mana = hero.maxMana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', { x: beast.pos.x, y: beast.pos.y });
+              phaseStep = 2;
+              stepStartTick = ctx.world.tick;
+            } else if (phaseStep === 2 && ctx.world.tick >= stepStartTick + STARSPARK_R_DELAY_TICKS + 35) {
+              const snapR = heroSystem.getStarsparkSnapshot(hero.id, ctx.world.tick);
+              burnCountAfterR = snapR.burningEnemyCount;
+              beastTested = true;
+              phaseStep = 3;
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let t = 0; t < 35000; t += 1) {
+      const v = world.getReadOnlyWorldView();
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+      if (beastTested) break;
+    }
+
+    expect(beastTested).toBe(true);
+    const liveBeast = world.getWorldView().units.find((u) => u.id === beastId)!;
+    expect(liveBeast.alive).toBe(true);
+    expect(liveBeast.hp).toBe(beastMaxHp);
+    expect(liveBeast.statuses.filter((s) => s.kind === 'burn' || s.kind === 'slow' || s.kind === 'stun')).toHaveLength(0);
+    // E spent mana with ZERO refund and ZERO burn cache across E/Q/W/R
+    expect(manaAfterE).toBeLessThan(manaBeforeE);
+    expect(eManaRestored).toBe(0);
+    expect(burnCountAfterE).toBe(0);
+    expect(qExpandedAfterQ).toBe(false);
+    expect(burnCountAfterQ).toBe(0);
+    expect(burnCountAfterW).toBe(0);
+    expect(burnCountAfterR).toBe(0);
+
+    // Also verify real SimWorld 2-stack -> 3-stack lethal Q killing blow still triggers 「余烬星链」 EXACTLY ONCE
+    const lethalSystem = createHeroSystem();
+    let lethalSetupDone = false;
+    let targetId = -1;
+    let neighborId = -1;
+    let neighborHpBeforeQ = 0;
+
+    const lethalWorld = new SimWorld({
+      seed: 6612,
+      mode: 'm0_single_lane',
+      heroIds: ['starspark'],
+      hooks: {
+        ...lethalSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !lethalSetupDone) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length >= 2) {
+              const liveTarget = ctx.getUnit(enemies[0]!.id)!;
+              const liveNeighbor = ctx.getUnit(enemies[1]!.id)!;
+              while ((hero.level ?? 1) < 6) {
+                lethalSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              // Clear extra enemies so only target + clean neighbor exist, and hold Starspark outside 275px auto-attack range (320px <= 360px E / 380px Q)
+              for (const u of enemies.slice(2)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+              const testX = ctx.world.mapWidth * 0.5;
+              const testY = 300; // Far north of ally towers & ally minions
+              liveTarget.pos = { x: testX, y: testY };
+              hero.pos = { x: testX, y: testY + 320 };
+              hero.mana = hero.maxMana;
+              liveTarget.maxHp = 2000;
+              liveTarget.hp = 2000;
+              liveTarget.magicResist = 0;
+              // Keep neighbor far OUTSIDE E's 165px vortex while stacking 2 burns on target so neighbor stays unburned!
+              liveNeighbor.pos = { x: testX + 260, y: testY };
+              liveNeighbor.maxHp = 2000;
+              liveNeighbor.hp = 2000;
+              liveNeighbor.magicResist = 0;
+              targetId = liveTarget.id;
+              neighborId = liveNeighbor.id;
+
+              // Apply 2 stacks via E x2 ONLY onto target, then set HP so target survives 0.25s DoT (~5 dmg) and dies strictly to Lv6 Q (~131 dmg) on 2 -> 3!
+              lethalSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E', { x: liveTarget.pos.x, y: liveTarget.pos.y });
+              hero.mana = hero.maxMana;
+              if (hero.skillCooldownTicks) hero.skillCooldownTicks.E = 0;
+              lethalSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E', { x: liveTarget.pos.x, y: liveTarget.pos.y });
+              liveTarget.hp = 95;
+              // Now bring clean, unburned neighbor 95px east of target (<=140px chain radius) while offsetting Q orb 100px west of target
+              // (so neighbor is 195px > 155px+radius from Q orb -> ONLY hit by 「余烬星链」 splash!)
+              const orbTarget = { x: liveTarget.pos.x - 100, y: liveTarget.pos.y };
+              liveNeighbor.pos = { x: liveTarget.pos.x + 95, y: liveTarget.pos.y };
+              expect(liveNeighbor.statuses.some((s) => s.kind === 'burn')).toBe(false);
+              neighborHpBeforeQ = liveNeighbor.hp;
+              hero.mana = hero.maxMana;
+              lethalSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', orbTarget);
+              lethalSetupDone = true;
+            }
+          }
+          return lethalSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    lethalWorld.enqueueCommand({ type: 'start_wave_early' });
+    let aliveBeforeQDetonate = false;
+    for (let i = 0; i < 6 * SIM_TICK_RATE; i += 1) {
+      lethalWorld.step();
+      if (lethalSetupDone) {
+        for (let k = 0; k < STARSPARK_Q_DELAY_TICKS - 1; k += 1) {
+          lethalWorld.step();
+        }
+        const preDet = lethalWorld.getWorldView().units.find((u) => u.id === targetId);
+        aliveBeforeQDetonate = Boolean(preDet && preDet.alive && preDet.hp > 0);
+        for (let k = 0; k < 5; k += 1) {
+          lethalWorld.step();
+        }
+        break;
+      }
+    }
+
+    expect(lethalSetupDone).toBe(true);
+    expect(aliveBeforeQDetonate).toBe(true);
+    const lethalView = lethalWorld.getWorldView();
+    const deadTarget = lethalView.units.find((u) => u.id === targetId);
+    const hitNeighbor = lethalView.units.find((u) => u.id === neighborId)!;
+    const lethalSnap = lethalSystem.getStarsparkSnapshot(lethalView.playerHeroId, lethalView.tick);
+    expect(!deadTarget || !deadTarget.alive).toBe(true);
+    // Exactly 1 chain detonation on 2->3 lethal Q blow, splashing onto the previously unburned neighbor 95px away (outside Q radius)!
+    expect(lethalSnap.chainDetonationCount).toBe(1);
+    expect(hitNeighbor.hp).toBeLessThan(neighborHpBeforeQ);
+    expect(hitNeighbor.statuses.some((s) => s.kind === 'burn')).toBe(true);
+  });
 });

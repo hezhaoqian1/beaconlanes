@@ -689,4 +689,101 @@ describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => 
     const snapExpired = heroSystem.getIronwallSnapshot(iwId);
     expect(snapExpired.lastTauntCount).toBe(0);
   });
+
+  it('[R4-CROSS-1] excludes zero-damage invulnerable/returning targets from Ironwall Q 3-hit CD refund, Q gather pull, and E lastTauntCount/shred', () => {
+    const heroSystem = createHeroSystem();
+    let tested = false;
+    let qHitCount = -1;
+    let qRefunded = true;
+    let invulnPosBeforeQ: Array<{ x: number; y: number }> = [];
+    let invulnPosAfterQ: Array<{ x: number; y: number }> = [];
+    let eTauntCount = -1;
+    let invulnHostileStatusesAfterE = -1;
+
+    const world = new SimWorld({
+      seed: 6631,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !tested) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length >= 3) {
+              while ((hero.level ?? 1) < 2) {
+                heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              const realTarget = ctx.getUnit(enemies[0]!.id)!;
+              const invuln1 = ctx.getUnit(enemies[1]!.id)!;
+              const invuln2 = ctx.getUnit(enemies[2]!.id)!;
+              for (const u of enemies.slice(3)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+
+              // Place all 3 tightly along Ironwall's northward Q corridor & E warcry radius
+              const baseX = hero.pos.x;
+              const baseY = hero.pos.y - 90;
+              realTarget.pos = { x: baseX, y: baseY };
+              realTarget.maxHp = 2000;
+              realTarget.hp = 2000;
+              invuln1.pos = { x: baseX - 24, y: baseY - 20 };
+              invuln2.pos = { x: baseX + 24, y: baseY - 20 };
+              for (const inv of [invuln1, invuln2]) {
+                ctx.applyStatus(inv.id, {
+                  kind: 'invulnerable',
+                  sourceId: inv.id,
+                  remainingTicks: 180,
+                  magnitude: 1,
+                });
+              }
+
+              invulnPosBeforeQ = [
+                { x: invuln1.pos.x, y: invuln1.pos.y },
+                { x: invuln2.pos.x, y: invuln2.pos.y },
+              ];
+              hero.mana = hero.maxMana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: baseX, y: baseY - 120 });
+              const snapQ = heroSystem.getIronwallSnapshot(hero.id);
+              qHitCount = snapQ.lastQHitCount;
+              qRefunded = snapQ.lastQRefunded;
+              invulnPosAfterQ = [
+                { x: invuln1.pos.x, y: invuln1.pos.y },
+                { x: invuln2.pos.x, y: invuln2.pos.y },
+              ];
+
+              // Now cast E right next to all 3 -> only the 1 non-invulnerable target should be counted & taunted/shredded!
+              hero.pos = { x: baseX, y: baseY };
+              hero.mana = hero.maxMana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E');
+              eTauntCount = heroSystem.getIronwallSnapshot(hero.id).lastTauntCount;
+              invulnHostileStatusesAfterE = [invuln1, invuln2].reduce(
+                (acc, u) =>
+                  acc +
+                  u.statuses.filter((s) => s.kind === 'taunt' || s.kind === 'armor_shred').length,
+                0,
+              );
+              tested = true;
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE; i += 1) {
+      world.step();
+      if (tested) break;
+    }
+
+    expect(tested).toBe(true);
+    expect(qHitCount).toBe(1);
+    expect(qRefunded).toBe(false);
+    expect(invulnPosAfterQ[0]!.x).toBeCloseTo(invulnPosBeforeQ[0]!.x, 3);
+    expect(invulnPosAfterQ[0]!.y).toBeCloseTo(invulnPosBeforeQ[0]!.y, 3);
+    expect(invulnPosAfterQ[1]!.x).toBeCloseTo(invulnPosBeforeQ[1]!.x, 3);
+    expect(invulnPosAfterQ[1]!.y).toBeCloseTo(invulnPosBeforeQ[1]!.y, 3);
+    expect(eTauntCount).toBe(1);
+    expect(invulnHostileStatusesAfterE).toBe(0);
+  });
 });

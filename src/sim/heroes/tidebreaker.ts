@@ -1038,8 +1038,7 @@ export function castTidebreakerSkill(
         const capRad = TIDEBREAKER_Q_CAPSULE_HALF_WIDTH + enemy.radius;
         const endDist = Math.hypot(enemy.pos.x - endPos.x, enemy.pos.y - endPos.y);
         if (distSq <= capRad * capRad || endDist <= TIDEBREAKER_Q_END_RADIUS + enemy.radius) {
-          hitCount += 1;
-          ctx.applyDamage({
+          const dealt = ctx.applyDamage({
             sourceId: liveHero.id,
             targetId: enemy.id,
             amount: slashDmg,
@@ -1048,6 +1047,9 @@ export function castTidebreakerSkill(
             sourceKind: 'skill',
             originPos: startPos,
           });
+          if (dealt > 0) {
+            hitCount += 1;
+          }
         }
       }
 
@@ -1187,7 +1189,7 @@ export function castTidebreakerSkill(
         if (distSq > hitR * hitR) {
           continue;
         }
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: liveHero.id,
           targetId: enemy.id,
           amount: chainDmg,
@@ -1196,7 +1198,7 @@ export function castTidebreakerSkill(
           sourceKind: 'skill',
           originPos: startPos,
         });
-        if (!isUnitAlive(ctx, enemy)) {
+        if (dealt <= 0 || !isUnitAlive(ctx, enemy)) {
           continue;
         }
         ctx.applyStatus(enemy.id, {
@@ -1292,16 +1294,18 @@ export function castTidebreakerSkill(
       let hitOrder = 0;
       for (let i = 0; i < targetsInCorridor.length; i += 1) {
         const enemy = targetsInCorridor[i]!.unit;
-        if (!isUnitAlive(ctx, enemy)) {
+        if (!isUnitAlive(ctx, enemy) || hasActiveStatus(enemy, 'invulnerable')) {
           continue;
         }
+        const isBeast = enemy.kind === 'beast';
+        const prevShield = isBeast ? enemy.shield : 0;
+        const prevStatuses = isBeast ? enemy.statuses.map((s) => ({ ...s })) : null;
         shatterTargetDefenses(enemy, rankIdx);
         const perTargetDamage = baseUltDamage * computeTidebreakerRTargetMultiplier(hitOrder);
-        hitOrder += 1;
         const effectiveAmount = isHittingShieldFront(startPos, enemy)
           ? perTargetDamage / (1 - SHIELD_MINION_FRONT_REDUCTION)
           : perTargetDamage;
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: liveHero.id,
           targetId: enemy.id,
           amount: effectiveAmount,
@@ -1310,6 +1314,14 @@ export function castTidebreakerSkill(
           sourceKind: 'skill',
           originPos: startPos,
         });
+        if (dealt <= 0) {
+          if (isBeast && prevStatuses) {
+            enemy.shield = prevShield;
+            enemy.statuses = prevStatuses;
+          }
+          continue;
+        }
+        hitOrder += 1;
         if (!isUnitAlive(ctx, enemy)) {
           kills += 1;
         }

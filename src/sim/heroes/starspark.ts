@@ -4,6 +4,7 @@ import {
 } from '../../data/heroes';
 import {
   SIM_TICK_RATE,
+  type DamageRequest,
   type EntityId,
   type SimContext,
   type SkillSlot,
@@ -569,33 +570,26 @@ function triggerStarChainDetonation(
 
     const cascadeDeaths: Array<{ id: EntityId; pos: Vec2 }> = [];
     for (const enemy of nearbyEnemies) {
-      if (!isUnitLiving(enemy)) {
-        continue;
-      }
-      // Spread 1 stack of 星灼 first so if this splash kills a 2-stack enemy it reaches 3 stacks and chains!
-      applyStarBurnStacks(
+      commitStarsparkHit(
         ctx,
-        hero.id,
+        hero,
         enemy,
         state,
+        {
+          sourceId: hero.id,
+          targetId: enemy.id,
+          amount: chainDamage,
+          damageType: 'magic',
+          magicPen: liveEntry.magicPen,
+          sourceKind: 'skill',
+          originPos: deathPos,
+        },
         1,
         liveEntry.heroLevel,
         liveEntry.heroAp,
         liveEntry.magicPen,
+        cascadeDeaths,
       );
-      const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
-      ctx.applyDamage({
-        sourceId: hero.id,
-        targetId: enemy.id,
-        amount: chainDamage,
-        damageType: 'magic',
-        magicPen: liveEntry.magicPen,
-        sourceKind: 'skill',
-        originPos: deathPos,
-      });
-      if (!enemy.alive && state.burnTargets.has(enemy.id)) {
-        cascadeDeaths.push({ id: enemy.id, pos: enemyPos });
-      }
     }
 
     for (const dead of cascadeDeaths) {
@@ -605,6 +599,60 @@ function triggerStarChainDetonation(
   } finally {
     state.activeChainDepth -= 1;
   }
+}
+
+/**
+ * 统一以 `ctx.applyDamage(...) > 0` 为前提结算星火技能命中后的「星灼」叠层与 3 层致死连锁殉爆，
+ * 避免 345px 外休眠夜幕巨兽、归巢无敌巨兽或无敌单位在零伤害时写入本地灼烧缓存或计入命中回蓝。
+ */
+function commitStarsparkHit(
+  ctx: SimContext,
+  hero: UnitState,
+  enemy: UnitState,
+  state: StarsparkRuntimeState,
+  damageReq: DamageRequest,
+  addStacks: number,
+  heroLevel: number,
+  heroAp: number,
+  magicPen: number,
+  deferCascade?: Array<{ id: EntityId; pos: Vec2 }>,
+): boolean {
+  if (!isUnitLiving(enemy)) {
+    return false;
+  }
+  const nowTick = ctx.world.tick;
+  const prevStacks = getBurnStacksForTarget(state, enemy, hero.id, nowTick);
+  const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
+  const dealt = ctx.applyDamage(damageReq);
+  if (dealt <= 0) {
+    return false;
+  }
+  if (isUnitLiving(enemy)) {
+    applyStarBurnStacks(ctx, hero.id, enemy, state, addStacks, heroLevel, heroAp, magicPen);
+    return true;
+  }
+  const finalStacks = clamp(prevStacks + Math.max(0, addStacks), 1, STARSPARK_MAX_BURN_STACKS);
+  if (prevStacks < STARSPARK_MAX_BURN_STACKS && finalStacks >= STARSPARK_MAX_BURN_STACKS) {
+    state.burnTargets.set(enemy.id, {
+      stacks: finalStacks,
+      expiresTick: nowTick + STARSPARK_BURN_DURATION_TICKS,
+      lastPos: enemyPos,
+      burnStatusId: null,
+      magicPen,
+      heroLevel,
+      heroAp,
+    });
+  } else if (finalStacks < STARSPARK_MAX_BURN_STACKS) {
+    state.burnTargets.delete(enemy.id);
+  }
+  if (state.burnTargets.has(enemy.id)) {
+    if (deferCascade) {
+      deferCascade.push({ id: enemy.id, pos: enemyPos });
+    } else {
+      triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
+    }
+  }
+  return true;
 }
 
 /**
@@ -664,23 +712,25 @@ function resolvePendingOrb(
     .sort((a, b) => a.id - b.id);
 
   for (const enemy of targets) {
-    if (!isUnitLiving(enemy)) {
-      continue;
-    }
-    applyStarBurnStacks(ctx, hero.id, enemy, state, 1, orb.heroLevel, orb.heroAp, orb.magicPen);
-    const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
-    ctx.applyDamage({
-      sourceId: hero.id,
-      targetId: enemy.id,
-      amount: orb.damage,
-      damageType: 'magic',
-      magicPen: orb.magicPen,
-      sourceKind: 'skill',
-      originPos: orb.pos,
-    });
-    if (!enemy.alive) {
-      triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
-    }
+    commitStarsparkHit(
+      ctx,
+      hero,
+      enemy,
+      state,
+      {
+        sourceId: hero.id,
+        targetId: enemy.id,
+        amount: orb.damage,
+        damageType: 'magic',
+        magicPen: orb.magicPen,
+        sourceKind: 'skill',
+        originPos: orb.pos,
+      },
+      1,
+      orb.heroLevel,
+      orb.heroAp,
+      orb.magicPen,
+    );
   }
 
   ctx.spawnZone({
@@ -726,6 +776,27 @@ function pulseScorchedTrail(
     if (dist > STARSPARK_W_HALF_WIDTH + enemy.radius) {
       continue;
     }
+    const hit = commitStarsparkHit(
+      ctx,
+      hero,
+      enemy,
+      state,
+      {
+        sourceId: hero.id,
+        targetId: enemy.id,
+        amount: trail.damagePerPulse,
+        damageType: 'magic',
+        magicPen: trail.magicPen,
+        sourceKind: 'dot',
+      },
+      addStackThisPulse,
+      trail.heroLevel,
+      trail.heroAp,
+      trail.magicPen,
+    );
+    if (!hit || !isUnitLiving(enemy)) {
+      continue;
+    }
     // 原地刷新 W 焦土减速状态，避免 36-tick 窗口每 30 tick 叠出多条 slow
     const prevSlowId = state.wSlowStatusByTarget.get(enemy.id);
     const existingSlow = prevSlowId
@@ -750,28 +821,6 @@ function pulseScorchedTrail(
         }
       }
     }
-    applyStarBurnStacks(
-      ctx,
-      hero.id,
-      enemy,
-      state,
-      addStackThisPulse,
-      trail.heroLevel,
-      trail.heroAp,
-      trail.magicPen,
-    );
-    const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
-    ctx.applyDamage({
-      sourceId: hero.id,
-      targetId: enemy.id,
-      amount: trail.damagePerPulse,
-      damageType: 'magic',
-      magicPen: trail.magicPen,
-      sourceKind: 'dot',
-    });
-    if (!enemy.alive) {
-      triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
-    }
   }
 }
 
@@ -793,39 +842,32 @@ function resolveMeteorImpact(
     .sort((a, b) => a.id - b.id);
 
   for (const enemy of targets) {
-    if (!isUnitLiving(enemy)) {
-      continue;
-    }
-    if (meteor.isPrimary) {
+    const hit = commitStarsparkHit(
+      ctx,
+      hero,
+      enemy,
+      state,
+      {
+        sourceId: hero.id,
+        targetId: enemy.id,
+        amount: meteor.damage,
+        damageType: 'magic',
+        magicPen: meteor.magicPen,
+        sourceKind: 'skill',
+        originPos: meteor.pos,
+      },
+      meteor.isPrimary ? STARSPARK_MAX_BURN_STACKS : 1,
+      meteor.heroLevel,
+      meteor.heroAp,
+      meteor.magicPen,
+    );
+    if (hit && meteor.isPrimary && isUnitLiving(enemy)) {
       ctx.applyStatus(enemy.id, {
         kind: 'stun',
         sourceId: hero.id,
         remainingTicks: STARSPARK_R_STUN_TICKS,
         magnitude: 1,
       });
-    }
-    applyStarBurnStacks(
-      ctx,
-      hero.id,
-      enemy,
-      state,
-      meteor.isPrimary ? STARSPARK_MAX_BURN_STACKS : 1,
-      meteor.heroLevel,
-      meteor.heroAp,
-      meteor.magicPen,
-    );
-    const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
-    ctx.applyDamage({
-      sourceId: hero.id,
-      targetId: enemy.id,
-      amount: meteor.damage,
-      damageType: 'magic',
-      magicPen: meteor.magicPen,
-      sourceKind: 'skill',
-      originPos: meteor.pos,
-    });
-    if (!enemy.alive) {
-      triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
     }
   }
 
@@ -985,31 +1027,24 @@ export function tickStarspark(
         )
         .sort((a, b) => a.id - b.id);
       for (const enemy of enemies) {
-        if (!isUnitLiving(enemy)) {
-          continue;
-        }
-        applyStarBurnStacks(
+        commitStarsparkHit(
           ctx,
-          hero.id,
+          hero,
           enemy,
           state,
+          {
+            sourceId: hero.id,
+            targetId: enemy.id,
+            amount: crater.damagePerPulse,
+            damageType: 'magic',
+            magicPen: crater.magicPen,
+            sourceKind: 'dot',
+          },
           0, // refresh duration while standing inside crater
           crater.heroLevel,
           crater.heroAp,
           crater.magicPen,
         );
-        const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
-        ctx.applyDamage({
-          sourceId: hero.id,
-          targetId: enemy.id,
-          amount: crater.damagePerPulse,
-          damageType: 'magic',
-          magicPen: crater.magicPen,
-          sourceKind: 'dot',
-        });
-        if (!enemy.alive) {
-          triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
-        }
       }
       crater.pulsesRemaining -= 1;
       crater.nextPulseTick += STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS;
@@ -1225,26 +1260,35 @@ export function castStarsparkSkill(
         }
       }
 
-      // Pass 2: apply 星灼 + magic damage (skipping any enemy already slain by a synchronous chain mid-loop)
+      // Pass 2: apply magic damage first and only count hits/burn/mana when damage lands (> 0),
+      // while still crediting vortex targets slain mid-loop by an earlier synchronous chain detonation.
       let hitCount = 0;
       for (const enemy of enemies) {
-        hitCount += 1;
         if (!isUnitLiving(enemy)) {
+          hitCount += 1;
           continue;
         }
-        applyStarBurnStacks(ctx, hero.id, enemy, state, 1, level, hero.abilityPower, magicPen);
-        const enemyPos = { x: enemy.pos.x, y: enemy.pos.y };
-        ctx.applyDamage({
-          sourceId: hero.id,
-          targetId: enemy.id,
-          amount: damage,
-          damageType: 'magic',
+        const hit = commitStarsparkHit(
+          ctx,
+          hero,
+          enemy,
+          state,
+          {
+            sourceId: hero.id,
+            targetId: enemy.id,
+            amount: damage,
+            damageType: 'magic',
+            magicPen,
+            sourceKind: 'skill',
+            originPos: vortexPos,
+          },
+          1,
+          level,
+          hero.abilityPower,
           magicPen,
-          sourceKind: 'skill',
-          originPos: vortexPos,
-        });
-        if (!enemy.alive) {
-          triggerStarChainDetonation(ctx, hero, enemy.id, enemyPos, state);
+        );
+        if (hit) {
+          hitCount += 1;
         }
       }
 

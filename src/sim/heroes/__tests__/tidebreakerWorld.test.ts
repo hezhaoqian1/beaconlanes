@@ -287,4 +287,160 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     expect(shieldDmg!.amount).toBeGreaterThan(expectedFrontMitigated * 0.96);
     expect(shieldDmg!.amount).toBeLessThan(expectedFrontMitigated * 1.04);
   });
+
+  it('[R4-CROSS-1] blocks E mark/slow/pull and R falloff theft on out-of-leash (>345px) dormant beast, and blocks Q2 unlock on zero-damage invulnerable target', () => {
+    const heroSystem = createHeroSystem();
+    let beastTested = false;
+    let beastId = -1;
+    let beastMaxHp = 0;
+    let beastInitialPos = { x: 0, y: 0 };
+    let trailingEnemyId = -1;
+    let trailingExpectedFullR = 0;
+    let trailingActualRDamage = 0;
+
+    const world = new SimWorld({
+      seed: 6621,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'ironwall', 'windplume'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            return undefined;
+          }
+          if (hero.isPlayer && ctx.world.wave === 6 && ctx.world.phase === 'wave' && !beastTested) {
+            const beast = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'beast' && u.team === 'neutral',
+            );
+            const enemyMinion = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+            );
+            if (!beast || !enemyMinion) {
+              return heroSystem.hooks.onHeroTick?.(ctx, hero);
+            }
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy' && u.id !== enemyMinion.id) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              } else if (u.alive && u.kind === 'hero' && !u.isPlayer) {
+                const liveComp = ctx.getUnit(u.id);
+                if (liveComp) liveComp.pos = { x: 100, y: 1200 };
+              }
+            }
+            while ((hero.level ?? 1) < 6) {
+              heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+            }
+            beastId = beast.id;
+            beastMaxHp = beast.maxHp;
+            beastInitialPos = { x: beast.pos.x, y: beast.pos.y };
+
+            // Stand 355px horizontally from lair (> 345px beast leash, cleanly inside E 380px & R 620px!)
+            const dirSign = beast.pos.x > ctx.world.mapWidth * 0.5 ? -1 : 1;
+            hero.pos = { x: beast.pos.x + dirSign * 355, y: beast.pos.y };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+
+            // Place trailing minion 90px BEHIND the dormant beast along the same R line (445px from Tidebreaker)
+            const liveTrailing = ctx.getUnit(enemyMinion.id)!;
+            liveTrailing.pos = { x: beast.pos.x - dirSign * 90, y: beast.pos.y };
+            liveTrailing.armor = 0;
+            liveTrailing.maxHp = 3000;
+            liveTrailing.hp = 3000;
+            trailingEnemyId = liveTrailing.id;
+
+            // 1) Cast E directly onto the dormant beast at 355px -> must NOT damage, slow, pull, or mark!
+            heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E', { x: beast.pos.x, y: beast.pos.y });
+
+            // 2) Cast R right through the dormant beast into the trailing minion -> beast untouched AND minion takes full 100% hitOrder=0 damage!
+            const { missingHpRatio, damageMult } = getTidebreakerPassiveBonuses(hero);
+            const ultExtra =
+              (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
+            const rDef = getHeroDefinition('tidebreaker').skills.R;
+            trailingExpectedFullR =
+              ((rDef.baseValues[0] ?? 195) + (rDef.adRatio ?? 0.92) * hero.attackDamage) *
+              (damageMult + ultExtra);
+
+            hero.mana = hero.maxMana;
+            const hpBeforeR = liveTrailing.hp;
+            heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', { x: liveTrailing.pos.x, y: liveTrailing.pos.y });
+            trailingActualRDamage = hpBeforeR - liveTrailing.hp;
+            beastTested = true;
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let t = 0; t < 35000; t += 1) {
+      const v = world.getReadOnlyWorldView();
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+      if (beastTested) break;
+    }
+
+    expect(beastTested).toBe(true);
+    const liveBeast = world.getWorldView().units.find((u) => u.id === beastId)!;
+    expect(liveBeast.alive).toBe(true);
+    expect(liveBeast.hp).toBe(beastMaxHp);
+    expect(liveBeast.pos.x).toBeCloseTo(beastInitialPos.x, 3);
+    expect(liveBeast.pos.y).toBeCloseTo(beastInitialPos.y, 3);
+    expect(liveBeast.statuses.filter((s) => s.kind === 'slow' || s.kind === 'mark')).toHaveLength(0);
+    // Trailing enemy took 100% hitOrder=0 R damage (NOT 88% hitOrder=1 falloff!)
+    expect(trailingEnemyId).toBeGreaterThan(0);
+    expect(trailingActualRDamage).toBeGreaterThan(trailingExpectedFullR * 0.98);
+    expect(trailingActualRDamage).toBeLessThan(trailingExpectedFullR * 1.02);
+
+    // 3) Q1 hitting ONLY a zero-damage invulnerable target (same dealt === 0 path as returning beast) must NOT unlock Q2!
+    const q1System = createHeroSystem();
+    let q1Checked = false;
+    let q2ReadyAfterZeroHit = true;
+    let qCdAfterZeroHit = 0;
+
+    const q1World = new SimWorld({
+      seed: 6622,
+      mode: 'm0_single_lane',
+      heroIds: ['tidebreaker'],
+      hooks: {
+        ...q1System.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !q1Checked) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length >= 1) {
+              const target = ctx.getUnit(enemies[0]!.id)!;
+              for (const u of enemies.slice(1)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+              hero.pos = { x: target.pos.x, y: target.pos.y + 80 };
+              hero.mana = hero.maxMana;
+              ctx.applyStatus(target.id, {
+                kind: 'invulnerable',
+                sourceId: target.id,
+                remainingTicks: 120,
+                magnitude: 1,
+              });
+              q1System.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: target.pos.x, y: target.pos.y });
+              q2ReadyAfterZeroHit = q1System.getTidebreakerSnapshot(hero.id, hero).q2Ready;
+              qCdAfterZeroHit = hero.skillCooldownTicks?.Q ?? 0;
+              q1Checked = true;
+            }
+          }
+          return q1System.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    q1World.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE; i += 1) {
+      q1World.step();
+      if (q1Checked) break;
+    }
+
+    expect(q1Checked).toBe(true);
+    expect(q2ReadyAfterZeroHit).toBe(false);
+    expect(qCdAfterZeroHit).toBeGreaterThan(0);
+  });
 });

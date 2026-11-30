@@ -422,7 +422,7 @@ function tickSealRings(
       });
         for (const enemy of enemies) {
           if (!isUnitAlive(ctx, enemy)) continue;
-          ctx.applyDamage({
+          const dealt = ctx.applyDamage({
             sourceId: hero.id,
             targetId: enemy.id,
             amount: ring.detonateDamage,
@@ -431,7 +431,7 @@ function tickSealRings(
             sourceKind: 'skill',
             originPos: ring.center,
           });
-          if (isUnitAlive(ctx, enemy)) {
+          if (dealt > 0 && isUnitAlive(ctx, enemy)) {
             ctx.applyStatus(enemy.id, {
               kind: 'slow',
               sourceId: hero.id,
@@ -613,7 +613,7 @@ export function onIronwallDamageTaken(
 
     for (const enemy of enemies) {
       if (!isUnitAlive(ctx, enemy)) continue;
-      ctx.applyDamage({
+      const dealt = ctx.applyDamage({
         sourceId: liveHero.id,
         targetId: enemy.id,
         amount: shockwaveDamage,
@@ -622,6 +622,7 @@ export function onIronwallDamageTaken(
         sourceKind: 'skill',
         originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
       });
+      if (dealt <= 0) continue;
       shockwaveHitIds.push(enemy.id);
       if (isUnitAlive(ctx, enemy)) {
         ctx.applyStatus(enemy.id, {
@@ -726,7 +727,7 @@ export function castIronwallSkill(
         const segDist = distanceToSegment(startPos, endPos, enemy.pos);
         const endDist = Math.hypot(enemy.pos.x - endPos.x, enemy.pos.y - endPos.y);
         if (segDist <= halfWidth + enemy.radius || endDist <= IRONWALL_Q_END_RADIUS) {
-          ctx.applyDamage({
+          const dealt = ctx.applyDamage({
             sourceId: liveHero.id,
             targetId: enemy.id,
             amount: qDamage,
@@ -735,6 +736,7 @@ export function castIronwallSkill(
             sourceKind: 'skill',
             originPos: startPos,
           });
+          if (dealt <= 0) continue;
           hitCount += 1;
 
           if (
@@ -949,7 +951,7 @@ export function castIronwallSkill(
 
       for (const enemy of enemies) {
         if (!isUnitAlive(ctx, enemy)) continue;
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: liveHero.id,
           targetId: enemy.id,
           amount: warcryDamage,
@@ -958,6 +960,7 @@ export function castIronwallSkill(
           sourceKind: 'skill',
           originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
         });
+        if (dealt <= 0) continue;
 
         const liveEnemy = ctx.getUnit(enemy.id) ?? enemy;
         if (!liveEnemy.alive || liveEnemy.hp <= 0) {
@@ -1034,7 +1037,7 @@ export function castIronwallSkill(
       });
       for (const enemy of enemies) {
         if (!isUnitAlive(ctx, enemy)) continue;
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: liveHero.id,
           targetId: enemy.id,
           amount: initialDamage,
@@ -1043,6 +1046,7 @@ export function castIronwallSkill(
           sourceKind: 'skill',
           originPos: center,
         });
+        if (dealt <= 0) continue;
         const liveEnemy = ctx.getUnit(enemy.id) ?? enemy;
         if (
           liveEnemy.alive &&
