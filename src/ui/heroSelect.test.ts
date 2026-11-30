@@ -568,7 +568,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       '物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命',
     );
     expect(renderInspectedDossierHtml(iwVm, 'W')).toContain(
-      '护盾：75 / 115 / 155 + 6.5% 最大生命',
+      '护盾：70 / 106 / 142 + 6% 最大生命',
     );
     expect(renderInspectedDossierHtml(iwVm, 'R')).toContain(
       '物理伤害：120 / 195 + 38% 攻击 + 5.5% 最大生命',

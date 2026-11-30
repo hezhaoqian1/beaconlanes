@@ -440,9 +440,9 @@ describe('SkillBar view model & procedural SVG icons', () => {
 
     const iwWTooltip = renderSkillBarTooltipHtml(iwVm, 'W');
     expect(iwWTooltip).toContain('data-role="tooltip-formula"');
-    expect(iwWTooltip).toContain('护盾：75 / 115 / 155 + 6.5% 最大生命');
-    expect(iwWTooltip).toContain('当前 2 阶约 179');
-    expect(iwWTooltip).toContain('6.5% 最大生命值');
+    expect(iwWTooltip).toContain('护盾：70 / 106 / 142 + 6% 最大生命');
+    expect(iwWTooltip).toContain('当前 2 阶约 165');
+    expect(iwWTooltip).toContain('6% 最大生命值');
 
     const iwQTooltip = renderSkillBarTooltipHtml(iwVm, 'Q');
     expect(iwQTooltip).toContain('物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命');
@@ -782,7 +782,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
       expect(tooltipEl.innerHTML).toContain('[F] 玄甲壁垒');
       expect(tooltipEl.innerHTML).not.toContain('[W]');
-      expect(tooltipEl.innerHTML).toContain('6.5% 最大生命值');
+      expect(tooltipEl.innerHTML).toContain('6% 最大生命值');
       expect(tooltipEl.innerHTML).toContain('12% 伤害减免');
       expect(tooltipEl.innerHTML).toContain(iwVm.heroDef.skills.W.upgradeNote);
 
@@ -868,14 +868,14 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...lowHpVm, hp: 500, maxHp: 1000, shield: 0 });
       expect(shieldFillEl.style.display).toBe('none');
 
-      // 悬停铁壁 W 时最大生命变化应立即刷新浮卡估算值（115 + 990*0.065=179 -> 115 + 1300*0.065=200）
+      // 悬停铁壁 W 时最大生命变化应立即刷新浮卡估算值（106 + 990*0.06=165 -> 106 + 1300*0.06=184）
       handle.update({ ...lowHpVm, maxHp: 990, hp: 990 });
       handle.setTooltipSlot('W');
-      expect(tooltipEl.innerHTML).toContain('护盾：75 / 115 / 155 + 6.5% 最大生命');
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 179');
+      expect(tooltipEl.innerHTML).toContain('护盾：70 / 106 / 142 + 6% 最大生命');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 165');
 
       handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 200');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 184');
 
       // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 451 而非 273，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
       const tbLowHpVm = buildSkillBarViewModel(
