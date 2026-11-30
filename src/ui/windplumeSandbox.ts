@@ -2,6 +2,7 @@ import { getHeroDefinition } from '../data/heroes';
 import type { HeroId } from '../data/types';
 import {
   SIM_DT,
+  SIM_TICK_RATE,
   type EntityId,
   type ProjectileState,
   type SimEvent,
@@ -33,7 +34,11 @@ import {
   NIGHTSWALLOW_W_STRIKE_RADIUS,
   STARSPARK_CHAIN_DETONATE_RADIUS,
   STARSPARK_Q_BASE_RADIUS,
+  STARSPARK_Q_EXPANDED_RADIUS,
   STARSPARK_Q_RANGE,
+  STARSPARK_R_CRATER_DURATION_TICKS,
+  STARSPARK_R_STUN_TICKS,
+  STARSPARK_W_DURATION_TICKS,
   TIDEBREAKER_Q_CAPSULE_HALF_WIDTH,
   TIDEBREAKER_Q_DASH_DISTANCE,
   TIDEBREAKER_Q_END_RADIUS,
@@ -1040,18 +1045,24 @@ function ingestEvents(events: readonly SimEvent[]): void {
           const ssSnap = heroSystem.getStarsparkSnapshot(playerId, latestView.tick);
           if (ev.slot === 'Q') {
             playStarsparkCue('q_cast');
-            showBanner('✦ 星弧爆裂！0.25s 聚能引爆 · 命中星灼扩至 155 码 ✦');
+            showBanner(
+              `✦ 星弧爆裂！0.25s 聚能引爆 · 命中星灼扩至 ${STARSPARK_Q_EXPANDED_RADIUS} 码 ✦`,
+            );
           } else if (ev.slot === 'W') {
             playStarsparkCue('w_trail');
-            showBanner('✦ 炽焰星轨！铺设 4s 焦土减速叠星灼 ✦');
+            const trailSec = Math.round((STARSPARK_W_DURATION_TICKS / SIM_TICK_RATE) * 10) / 10;
+            showBanner(`✦ 炽焰星轨！铺设 ${trailSec}s 焦土减速叠星灼 ✦`);
           } else if (ev.slot === 'E') {
             playStarsparkCue('e_vortex');
             const manaNote = ssSnap.lastEManaRestored > 0 ? ` · 回复 +${ssSnap.lastEManaRestored} 蓝` : '';
             showBanner(`✦ 聚星折跃！引力聚怪叠星灼${manaNote} ✦`);
           } else if (ev.slot === 'R') {
             playStarsparkCue('r_telegraph');
+            const stunSec = Math.round((STARSPARK_R_STUN_TICKS / SIM_TICK_RATE) * 100) / 100;
             const lv12Note = (hero?.level ?? 1) >= 12 ? ' · 12级+3颗小星陨' : '';
-            showBanner(`✦ 陨星天坠！0.85s 星图预警 · 眩晕 1.2s + 满层星灼${lv12Note} ✦`);
+            showBanner(
+              `✦ 陨星天坠！0.85s 星图预警 · 眩晕 ${stunSec}s + 满层星灼${lv12Note} ✦`,
+            );
           }
         } else if (activeHeroId === 'tidebreaker') {
           const tbSnap = heroSystem.getTidebreakerSnapshot(playerId, hero);
@@ -1445,7 +1456,9 @@ function stepSimulation(): void {
       } else if (z.label === '陨星焦坑') {
         seenStarsparkZoneIds.add(z.id);
         playStarsparkCue('r_impact');
-        showBanner('✦ 陨星坠击！眩晕 1.2s · 3s 焦坑持续灼烧 ✦');
+        const stunSec = Math.round((STARSPARK_R_STUN_TICKS / SIM_TICK_RATE) * 100) / 100;
+        const craterSec = Math.round((STARSPARK_R_CRATER_DURATION_TICKS / SIM_TICK_RATE) * 10) / 10;
+        showBanner(`✦ 陨星坠击！眩晕 ${stunSec}s · ${craterSec}s 焦坑持续灼烧 ✦`);
       } else if (z.label === '余烬星链') {
         seenStarsparkZoneIds.add(z.id);
         playStarsparkCue('chain_detonate');
@@ -3026,7 +3039,7 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
 }
 
 /**
- * 星火术士顶层星灼层数点（1/2/3 层）与 3 层 140 码殉爆圈 + Q 115/155 扩爆标注。
+ * 星火术士顶层星灼层数点（1/2/3 层）与 3 层 140 码殉爆圈 + Q 115/140 扩爆标注。
  */
 function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
   if (!hero.alive || hero.heroId !== 'starspark') {
@@ -3103,9 +3116,9 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
   if (qPreview) {
     const label = qPreview.willExpand
       ? qPreview.chainPrimedTargetIds.length > 0
-        ? `Q 扩爆 155 码 · 命中 ${qPreview.hitTargetIds.length} · 满3层殉爆`
-        : `Q 扩爆 155 码 · 命中 ${qPreview.hitTargetIds.length}`
-      : `Q 115 码 · 命中 ${qPreview.hitTargetIds.length}`;
+        ? `Q 扩爆 ${STARSPARK_Q_EXPANDED_RADIUS} 码 · 命中 ${qPreview.hitTargetIds.length} · 满3层殉爆`
+        : `Q 扩爆 ${STARSPARK_Q_EXPANDED_RADIUS} 码 · 命中 ${qPreview.hitTargetIds.length}`
+      : `Q ${STARSPARK_Q_BASE_RADIUS} 码 · 命中 ${qPreview.hitTargetIds.length}`;
     drawOverlayPillLabel(
       label,
       qPreview.center.x,
@@ -4077,7 +4090,7 @@ function drawSkillShapePreview(
       break;
     }
     case 'R': {
-      // 长风贯岳：1:1 860×115 穿透走廊 + 450 码远狙 +20% 分界线 + 目标/远狙钻锁 + 12 级顺风带流线
+      // 长风贯岳：1:1 860×140 穿透走廊 + 450 码远狙 +20% 分界线 + 目标/远狙钻锁 + 12 级顺风带流线
       const rPrev = computeWindplumeRPreview(hero, latestView.units, worldTarget);
       const ang = Math.atan2(rPrev.aimDir.y, rPrev.aimDir.x);
       const bonusSet = new Set(rPrev.bonusTargetIds);
