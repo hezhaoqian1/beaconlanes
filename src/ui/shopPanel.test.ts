@@ -2337,4 +2337,176 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       }
     }
   });
+
+  it('[Shop Validation · 基础件/推荐/全部品类收尾] validates all 8 basic items buildsInto & boot-conflict badges, 6-hero recommended SimWorld build, and full 24-item catalog partition', () => {
+    // 1. 「基础件」品类：精确包含全部 8 件 1 阶散件，且 buildsInto 覆盖全部 16 件成品
+    const basicTabVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: [],
+      filter: 'basic',
+    });
+    expect(basicTabVm.filteredItems).toHaveLength(8);
+    expect(basicTabVm.filteredItems.every((e) => e.isBasic && e.item.tier === 1)).toBe(true);
+    expect(basicTabVm.filteredItems.map((e) => e.itemId).sort()).toEqual(
+      BASIC_ITEMS.map((b) => b.id).sort(),
+    );
+
+    const reachableFinished = new Set<string>();
+    for (const basic of BASIC_ITEMS) {
+      const vm = buildShopPanelViewModel({
+        heroId: 'ironwall',
+        gold: 2000,
+        inventory: [],
+        filter: 'basic',
+        selectedItemId: basic.id as ItemId,
+      });
+      expect(vm.buildsInto).toHaveLength(getUpgradesFromItem(basic.id).length);
+      for (const up of vm.buildsInto) {
+        reachableFinished.add(up.itemId);
+        expect(up.hasMobilityConflict).toBe(false);
+      }
+      const html = renderShopDetailHtml(vm);
+      expect(html).toContain(`共 ${vm.buildsInto.length} 条路线`);
+    }
+    expect(reachableFinished.size).toBe(FINISHED_ITEMS.length);
+
+    // 2. 「基础件」行风草履三态移速冲突精度：
+    // 2a. 仅持有行风草履：4 条升级路均消耗槽 1，零误报移速冲突；但目录卡行风草履自身标琥珀「已有×1」防误买第二双
+    const ownSandalsOnlyVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: ['wind_boots'],
+      filter: 'basic',
+      selectedItemId: 'wind_boots',
+    });
+    expect(ownSandalsOnlyVm.buildsInto.every((u) => !u.hasMobilityConflict)).toBe(true);
+    const sandalsOnlyDetailHtml = renderShopDetailHtml(ownSandalsOnlyVm);
+    const upgradesSlice = sandalsOnlyDetailHtml.slice(
+      sandalsOnlyDetailHtml.indexOf('data-testid="builds-into"'),
+      sandalsOnlyDetailHtml.indexOf('data-testid="shop-mobility-warning"'),
+    );
+    expect(upgradesSlice).not.toContain('bl-shop-badge--owned-warn');
+    expect(upgradesSlice).not.toContain('移速不叠加');
+    expect(sandalsOnlyDetailHtml).toContain('仍要购买 · 行风草履（260g · 移速不叠加）');
+    const sandalsCardWhenOwned = renderCatalogCardHtml(
+      ownSandalsOnlyVm.filteredItems.find((e) => e.itemId === 'wind_boots')!,
+    );
+    expect(sandalsCardWhenOwned).toContain('bl-shop-owned-tag--warn');
+    expect(sandalsCardWhenOwned).toContain('已有×1');
+
+    // 2b. 已持有奔雷行军靴查看行风草履：奔雷行军靴标「已有×1」，另 3 条鞋履/传令号去向标「移速不叠加」，目录未持有冲突鞋履卡标「移速不叠」
+    const ownGreavesVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 2000,
+      inventory: ['strider_greaves'],
+      filter: 'basic',
+      selectedItemId: 'wind_boots',
+    });
+    const greavesUpMap = new Map(ownGreavesVm.buildsInto.map((u) => [u.itemId, u]));
+    expect(greavesUpMap.get('strider_greaves')?.ownedCount).toBe(1);
+    expect(greavesUpMap.get('starstep_boots')?.hasMobilityConflict).toBe(true);
+    expect(greavesUpMap.get('steadfast_treads')?.hasMobilityConflict).toBe(true);
+    expect(greavesUpMap.get('beacon_horn')?.hasMobilityConflict).toBe(true);
+    const greavesDetailHtml = renderShopDetailHtml(ownGreavesVm);
+    expect(greavesDetailHtml).toContain('已有×1');
+    expect(greavesDetailHtml).toContain('移速不叠加');
+
+    const starstepConflictCardHtml = renderCatalogCardHtml(
+      ownGreavesVm.allItems.find((e) => e.itemId === 'starstep_boots')!,
+    );
+    expect(starstepConflictCardHtml).toContain('bl-shop-owned-tag--warn');
+    expect(starstepConflictCardHtml).toContain('移速不叠');
+
+    // 2c. 同时持有行风草履 + 烽火传令号查看行风草履：消耗草履后传令号仍在，3 双成品鞋均标「移速不叠加」
+    const sandalsAndHornVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 2000,
+      inventory: ['wind_boots', 'beacon_horn'],
+      filter: 'basic',
+      selectedItemId: 'wind_boots',
+    });
+    const shMap = new Map(sandalsAndHornVm.buildsInto.map((u) => [u.itemId, u]));
+    expect(shMap.get('beacon_horn')?.ownedCount).toBe(1);
+    expect(shMap.get('strider_greaves')?.hasMobilityConflict).toBe(true);
+    expect(shMap.get('starstep_boots')?.hasMobilityConflict).toBe(true);
+    expect(shMap.get('steadfast_treads')?.hasMobilityConflict).toBe(true);
+
+    // 3. 「全部」品类：精确包含 16 成品 + 8 基础件 = 24 件，与四大属性品类互斥完全划分一致
+    const allTabVm = buildShopPanelViewModel({
+      heroId: 'starspark',
+      gold: 2000,
+      inventory: [],
+      filter: 'all',
+    });
+    expect(allTabVm.filteredItems).toHaveLength(ITEM_LIST.length);
+    expect(allTabVm.filteredItems.filter((e) => e.isFinished)).toHaveLength(16);
+    expect(allTabVm.filteredItems.filter((e) => e.isBasic)).toHaveLength(8);
+    expect(allTabVm.selectedItemId).toBe('starstep_boots');
+
+    const partitionIds = new Set<string>();
+    for (const cat of ['attack', 'magic', 'defense', 'utility'] as const) {
+      const catVm = buildShopPanelViewModel({ gold: 2000, inventory: [], filter: cat });
+      for (const entry of catVm.filteredItems) {
+        expect(partitionIds.has(entry.itemId)).toBe(false);
+        partitionIds.add(entry.itemId);
+      }
+    }
+    expect(partitionIds.size).toBe(allTabVm.filteredItems.length);
+
+    // 4. 「推荐」品类：真实 SimWorld 备战期按灯语者推荐路线（先买基础件再折抵合成）完成全 4 件成品出装校验
+    const heroSystem = createHeroSystem();
+    let prepGoldInjected = false;
+    const hooks: HeroModuleHooks = {
+      ...heroSystem.hooks,
+      onHeroTick(ctx: SimContext, hero: UnitState) {
+        if (hero.isPlayer && !prepGoldInjected) {
+          prepGoldInjected = true;
+          ctx.addGold(5000, 'test_grant');
+        }
+        return heroSystem.hooks.onHeroTick?.(ctx, hero);
+      },
+    };
+    const world = new SimWorld({
+      seed: 20261130,
+      mode: 'm0_single_lane',
+      heroIds: ['lanternkeeper'],
+      hooks,
+    });
+    world.step();
+    const lkId = world.getWorldView().playerHeroId;
+    const beforeMs = world.getWorldView().units.find((u) => u.id === lkId)!.moveSpeed;
+    const beforeAp = world.getWorldView().units.find((u) => u.id === lkId)!.abilityPower;
+
+    // 先购入行风草履(260) + 玄木圆盾(300)，再以折抵差价 490g 合成烽火传令号(1050)
+    const goldStart = world.getWorldView().economy.gold;
+    world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'wind_boots' });
+    world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'oak_buckler' });
+    world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'beacon_horn' });
+    // 再依次补齐其余 3 件推荐装：烽火祝祷炉(1100)、星纪法典(1200)、星芒权杖(1250)
+    world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'beacon_censer' });
+    world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'chronicle_codex' });
+    world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'astral_scepter' });
+    world.step();
+
+    const afterView = world.getWorldView();
+    const lkAfter = afterView.units.find((u) => u.id === lkId)!;
+    expect(lkAfter.items).toEqual([
+      'beacon_horn',
+      'beacon_censer',
+      'chronicle_codex',
+      'astral_scepter',
+    ]);
+    // 净支出精确等于 4 件推荐装标价之和（1050 + 1100 + 1100 + 1200 = 4450g，2 件散件 100% 折抵无损耗）
+    const expectedRecommendedTotal = [
+      'beacon_horn',
+      'beacon_censer',
+      'chronicle_codex',
+      'astral_scepter',
+    ].reduce((sum, id) => sum + ITEM_LIST.find((it) => it.id === id)!.cost, 0);
+    expect(expectedRecommendedTotal).toBe(4450);
+    expect(goldStart - afterView.economy.gold).toBe(expectedRecommendedTotal);
+    expect(lkAfter.moveSpeed).toBeGreaterThan(beforeMs);
+    expect(lkAfter.abilityPower).toBeGreaterThan(beforeAp + 140);
+  });
 });

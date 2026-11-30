@@ -191,6 +191,7 @@ export interface BasicUpgradeOptionViewModel {
   readonly savedGold: number;
   readonly canAfford: boolean;
   readonly canBuy: boolean;
+  readonly hasMobilityConflict: boolean;
   readonly cannotBuyReason?: PurchaseFailureReason;
 }
 
@@ -608,6 +609,18 @@ function buildBasicUpgradesViewModel(
     const partnerIdx = resolvedSelfIdx === 0 ? 1 : 0;
     const selfComp = tree.components[resolvedSelfIdx]!;
     const partnerComp = tree.components[partnerIdx]!;
+    const upgradeConsumedSlots = new Set<number>();
+    for (const comp of tree.components) {
+      if (comp.owned && comp.matchedSlotIndex !== null) {
+        upgradeConsumedSlots.add(comp.matchedSlotIndex);
+      }
+    }
+    const hasMobilityConflict =
+      getConflictingBootMoveSpeedNames(
+        economy.inventory as readonly ItemId[],
+        finished,
+        upgradeConsumedSlots,
+      ).length > 0;
 
     options.push({
       item: finished,
@@ -624,6 +637,7 @@ function buildBasicUpgradesViewModel(
       savedGold: Math.max(0, finished.cost - tree.netCost),
       canAfford: economy.gold >= tree.netCost,
       canBuy: tree.canBuyNow,
+      hasMobilityConflict,
       ...(tree.reason !== undefined ? { cannotBuyReason: tree.reason } : {}),
     });
   }
@@ -1136,8 +1150,12 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
     entry.ownedCount > 0
       ? isDuplicateOwnedFinished
         ? `<span class="bl-shop-owned-tag bl-shop-owned-tag--warn" title="已持有（唯一被动不叠加）">已有×${entry.ownedCount}</span>`
-        : `<span class="bl-shop-owned-tag">已有×${entry.ownedCount}</span>`
-      : '';
+        : entry.hasMobilityConflict
+          ? `<span class="bl-shop-owned-tag bl-shop-owned-tag--warn" title="已有×${entry.ownedCount} · 与背包鞋履/传令号移速不叠加">已有×${entry.ownedCount}</span>`
+          : `<span class="bl-shop-owned-tag">已有×${entry.ownedCount}</span>`
+      : entry.hasMobilityConflict
+        ? '<span class="bl-shop-owned-tag bl-shop-owned-tag--warn" title="与背包已有鞋履/传令号移速不叠加">移速不叠</span>'
+        : '';
   const origPrice =
     entry.savedGold > 0
       ? `<span class="bl-shop-orig-price">${entry.fullCost}g</span>`
@@ -1284,7 +1302,9 @@ function renderBasicUpgradesSectionHtml(
       const ownedWarnBadge =
         up.ownedCount > 0
           ? `<span class="bl-shop-badge bl-shop-badge--owned-warn" title="已持有（唯一被动不叠加）">已有×${up.ownedCount}</span>`
-          : '';
+          : up.hasMobilityConflict
+            ? '<span class="bl-shop-badge bl-shop-badge--owned-warn" title="与背包已有鞋履/传令号移速不叠加">移速不叠加</span>'
+            : '';
       const selfChip = up.selfOwned
         ? `<span class="bl-shop-partner-pill bl-shop-partner-pill--owned">✓ ${escapeHtml(selectedItem.name)}</span>`
         : `<span class="bl-shop-partner-pill bl-shop-partner-pill--missing">${escapeHtml(selectedItem.name)} ${selectedItem.cost}g</span>`;
