@@ -112,6 +112,7 @@ function createSceneHarness(
   internal.hud = {
     setHeroSkills: () => {},
     setRunModeBadge: () => {},
+    setMatchCounters: () => {},
     setSettlementSummary: () => {},
     notifyOnboardingAction: () => {},
     reset: () => {},
@@ -435,6 +436,7 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
       setRunModeBadge: (label: string | null) => {
         modeBadges.push(label);
       },
+      setMatchCounters: () => {},
       setSettlementSummary: (outcome: MatchRecordOutcome | null) => {
         recordedOutcomes.push(outcome);
       },
