@@ -557,9 +557,13 @@ describe('SkillBar view model & procedural SVG icons', () => {
       abilityPower: 200,
       maxHp: 1100,
     });
-    expect(ssRFormula.formulaText).toBe('魔法伤害：195 / 290 + 72% 法强');
+    expect(ssRFormula.formulaText).toBe(
+      '魔法伤害：195 / 290 + 72% 法强（0.85s预警 · 210码1.2s眩晕+3s陨坑 · 12级+3颗小星陨）',
+    );
     expect(ssRFormula.estimateValue).toBe(434);
-    expect(ssRFormula.estimateText).toBe('当前 2 阶约 434（税前）');
+    expect(ssRFormula.estimateText).toBe(
+      '当前 2 阶约 434（税前 · 陨坑总伤约 156 · 12级小星陨各约 95）',
+    );
   });
 });
 
@@ -1383,6 +1387,109 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(statusTagsEl.innerHTML).not.toContain('贯风就绪');
       expect(statusTagsEl.innerHTML).not.toContain('贯风穿刺');
       expect(statusTagsEl.innerHTML).not.toContain('顺风带');
+
+      handle.destroy();
+    });
+  });
+
+  it('renders Starspark passive live formula, Q/W/E/R clarifications, live W/R countdown highlights, and E-refund / meteor / chain HUD pills', () => {
+    const ssLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'starspark',
+        name: '星火术士',
+        silhouette: 'star',
+        level: 12,
+        attackDamage: 80,
+        abilityPower: 200,
+      }),
+      {
+        starspark: {
+          burningEnemyCount: 5,
+          maxStackEnemyCount: 3,
+          pendingOrbCount: 1,
+          activeTrailCount: 1,
+          pendingMeteorCount: 1,
+          activeCraterCount: 0,
+          chainDetonationCount: 4,
+          lastQExpanded: true,
+          lastEManaRestored: 80,
+          lastChainDetonationCount: 2,
+          chainFlashRemainingSeconds: 1.8,
+          activeMeteorCountdownSeconds: 0.65,
+          activeTrailRemainingSeconds: 3.2,
+          activeCraterRemainingSeconds: 0,
+          eRefundFlashRemainingSeconds: 1.5,
+        },
+      },
+    )!;
+
+    // W trail & R pending meteor countdown highlights
+    expect(ssLv12Vm.slots[1]?.activeBuffSeconds).toBeCloseTo(3.2, 3);
+    expect(ssLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(0.65, 3);
+
+    // Passive「余烬星链」formula: 3-stack DPS = 15 + 0.135*200 = 42/s; chain = 32 + 72 + 52 = 156
+    const pHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'P');
+    expect(pHtml).toContain('3层星灼每秒：15 + 13.5% 法强（4s） · 140码殉爆：32 + 6×等级 + 26% 法强');
+    expect(pHtml).toContain('当前 Lv.12 满层约 42/s · 殉爆约 156（税前）');
+
+    // Q/W/E/R clarifications & live estimates
+    const qHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'Q');
+    expect(qHtml).toContain('（0.25s延迟 · 115码 / 命中星灼扩至155码）');
+    // W: 178 + 0.56*200 = 290; per pulse = round(290/9) = 32
+    const wHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'W');
+    expect(wHtml).toContain('（4秒9跳总伤）');
+    expect(wHtml).toContain('当前 3 阶约 290（税前 · 每跳约 32 · 25%减速）');
+    // E: 116 + 0.44*200 = 204; max 5-hit refund = 100
+    const eHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'E');
+    expect(eHtml).toContain('（165码聚怪 · 每敌回14/20蓝，上限5敌）');
+    expect(eHtml).toContain('当前 2 阶约 204（税前 · 满5敌回蓝 +100）');
+    // R: 290 + 0.72*200 = 434; crater = (12 + 0.07*200)*6 = 156; mini = round(434*0.22) = 95
+    const rHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'R');
+    expect(rHtml).toContain('（0.85s预警 · 210码1.2s眩晕+3s陨坑 · 12级+3颗小星陨）');
+    expect(rHtml).toContain('当前 2 阶约 434（税前 · 陨坑总伤约 156 · 12级小星陨各约 95）');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(ssLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('星灼 5敌');
+      expect(statusTagsEl.innerHTML).toContain('满层殉爆 3');
+      expect(statusTagsEl.innerHTML).toContain('焦土星轨 3.2s');
+      expect(statusTagsEl.innerHTML).toContain('聚星回蓝 +80');
+      expect(statusTagsEl.innerHTML).toContain('陨星预警 0.7s');
+      expect(statusTagsEl.innerHTML).toContain('余烬连锁 ×2!');
+
+      // Passive tooltip refreshes immediately when AP rises (200 -> 300 => burn 56/s, chain 182)
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 42/s · 殉爆约 156（税前）');
+      handle.update({ ...ssLv12Vm, abilityPower: 300 });
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 56/s · 殉爆约 182（税前）');
+
+      // Crater active + 0.1s floor + chain flash expired falls back to total chain count
+      handle.update({
+        ...ssLv12Vm,
+        starspark: {
+          ...ssLv12Vm.starspark!,
+          activeTrailRemainingSeconds: 0.02,
+          pendingMeteorCount: 0,
+          activeMeteorCountdownSeconds: 0,
+          activeCraterCount: 1,
+          activeCraterRemainingSeconds: 0.03,
+          eRefundFlashRemainingSeconds: 0,
+          chainFlashRemainingSeconds: 0,
+          lastChainDetonationCount: 0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('焦土星轨 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('灼烧陨坑 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('星链 ×4');
+      expect(statusTagsEl.innerHTML).not.toContain('聚星回蓝');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
 
       handle.destroy();
     });

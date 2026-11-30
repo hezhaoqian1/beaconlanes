@@ -69,6 +69,31 @@ import {
   type NightswallowHudSnapshot,
 } from '../sim/heroes/nightswallow';
 import {
+  STARSPARK_BURN_DPS_PER_STACK_AP_RATIO,
+  STARSPARK_BURN_DPS_PER_STACK_BASE,
+  STARSPARK_BURN_DURATION_TICKS,
+  STARSPARK_CHAIN_AP_RATIO,
+  STARSPARK_CHAIN_BASE_DAMAGE,
+  STARSPARK_CHAIN_DETONATE_RADIUS,
+  STARSPARK_CHAIN_LEVEL_DAMAGE,
+  STARSPARK_E_MANA_MAX_TARGETS,
+  STARSPARK_E_MANA_PER_HIT,
+  STARSPARK_E_RADIUS,
+  STARSPARK_MAX_BURN_STACKS,
+  STARSPARK_Q_BASE_RADIUS,
+  STARSPARK_Q_DELAY_TICKS,
+  STARSPARK_Q_EXPANDED_RADIUS,
+  STARSPARK_R_CRATER_DURATION_TICKS,
+  STARSPARK_R_CRATER_PULSE_AP_RATIO,
+  STARSPARK_R_CRATER_PULSE_BASE,
+  STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS,
+  STARSPARK_R_DELAY_TICKS,
+  STARSPARK_R_MINI_METEOR_COUNT,
+  STARSPARK_R_MINI_METEOR_DAMAGE_RATIO,
+  STARSPARK_R_RADIUS,
+  STARSPARK_R_STUN_TICKS,
+  STARSPARK_W_DURATION_TICKS,
+  STARSPARK_W_SLOW_MAGNITUDE,
   STARSPARK_W_TOTAL_PULSES,
   type StarsparkHudSnapshot,
 } from '../sim/heroes/starspark';
@@ -273,8 +298,24 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const caps = NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS.map(formatFormulaNumber).join('/');
       return `（三段总伤 · +${execPcts}已损血斩杀，首领上限 ${caps} · 12级 ${NIGHTSWALLOW_R_SPLASH_RADIUS}码溢出真伤）`;
     }
-    case 'starspark_w':
-      return `（4秒${STARSPARK_W_TOTAL_PULSES}跳总伤）`;
+    case 'starspark_q': {
+      const delaySec = formatFormulaNumber(STARSPARK_Q_DELAY_TICKS / SIM_TICK_RATE);
+      return `（${delaySec}s延迟 · ${STARSPARK_Q_BASE_RADIUS}码 / 命中星灼扩至${STARSPARK_Q_EXPANDED_RADIUS}码）`;
+    }
+    case 'starspark_w': {
+      const durSec = formatFormulaNumber(STARSPARK_W_DURATION_TICKS / SIM_TICK_RATE);
+      return `（${durSec}秒${STARSPARK_W_TOTAL_PULSES}跳总伤）`;
+    }
+    case 'starspark_e': {
+      const manas = STARSPARK_E_MANA_PER_HIT.map(formatFormulaNumber).join('/');
+      return `（${STARSPARK_E_RADIUS}码聚怪 · 每敌回${manas}蓝，上限${STARSPARK_E_MANA_MAX_TARGETS}敌）`;
+    }
+    case 'starspark_r': {
+      const delaySec = formatFormulaNumber(STARSPARK_R_DELAY_TICKS / SIM_TICK_RATE);
+      const stunSec = formatFormulaNumber(STARSPARK_R_STUN_TICKS / SIM_TICK_RATE);
+      const craterSec = formatFormulaNumber(STARSPARK_R_CRATER_DURATION_TICKS / SIM_TICK_RATE);
+      return `（${delaySec}s预警 · ${STARSPARK_R_RADIUS}码${stunSec}s眩晕+${craterSec}s陨坑 · 12级+${STARSPARK_R_MINI_METEOR_COUNT}颗小星陨）`;
+    }
     case 'lanternkeeper_q': {
       const lowHpBonus = formatPercentRatio(LANTERNKEEPER_Q_LOW_HP_HEAL_MULT - 1);
       const dmgRatio = formatPercentRatio(LANTERNKEEPER_Q_DAMAGE_RATIO);
@@ -530,6 +571,30 @@ export function formatSkillFormula(
           NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[0]!;
         noteParts.push(`+${formatPercentRatio(execRatio)}已损血斩杀`);
       }
+      if (def.id === 'starspark_w') {
+        noteParts.push(`每跳约 ${Math.round(rawSubtotal / STARSPARK_W_TOTAL_PULSES)}`);
+        noteParts.push(`${formatPercentRatio(STARSPARK_W_SLOW_MAGNITUDE)}减速`);
+      }
+      if (def.id === 'starspark_e') {
+        const manaPerHit =
+          STARSPARK_E_MANA_PER_HIT[Math.min(rankIdx, STARSPARK_E_MANA_PER_HIT.length - 1)] ??
+          STARSPARK_E_MANA_PER_HIT[0]!;
+        noteParts.push(`满${STARSPARK_E_MANA_MAX_TARGETS}敌回蓝 +${manaPerHit * STARSPARK_E_MANA_MAX_TARGETS}`);
+      }
+      if (def.id === 'starspark_r') {
+        const craterPulses = Math.floor(
+          STARSPARK_R_CRATER_DURATION_TICKS / STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS,
+        );
+        const craterTotal =
+          (STARSPARK_R_CRATER_PULSE_BASE + STARSPARK_R_CRATER_PULSE_AP_RATIO * safeAp) *
+          craterPulses;
+        noteParts.push(`陨坑总伤约 ${Math.round(craterTotal)}`);
+        if (rankIdx >= 1) {
+          noteParts.push(
+            `12级小星陨各约 ${Math.round(rawSubtotal * STARSPARK_R_MINI_METEOR_DAMAGE_RATIO)}`,
+          );
+        }
+      }
       if (def.id === 'lanternkeeper_q') {
         const lowHpHeal = Math.round(rawSubtotal * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT);
         const enemyDmg = Math.round(rawSubtotal * LANTERNKEEPER_Q_DAMAGE_RATIO);
@@ -693,9 +758,24 @@ export function buildSkillBarViewModel(
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(nightswallow.eVeilRemainingSeconds);
       if (slot === 'R') activeBuffSeconds = finiteNonNegative(nightswallow.rEscapeRemainingSeconds);
     } else if (starspark) {
-      if (slot === 'W' && starspark.activeTrailCount > 0) activeBuffSeconds = 1;
-      if (slot === 'R' && (starspark.pendingMeteorCount > 0 || starspark.activeCraterCount > 0)) {
-        activeBuffSeconds = 1;
+      if (slot === 'W' && starspark.activeTrailCount > 0) {
+        activeBuffSeconds = Math.max(
+          0.1,
+          finiteNonNegative(starspark.activeTrailRemainingSeconds, 1),
+        );
+      }
+      if (slot === 'R') {
+        if (starspark.pendingMeteorCount > 0) {
+          activeBuffSeconds = Math.max(
+            0.1,
+            finiteNonNegative(starspark.activeMeteorCountdownSeconds, 1),
+          );
+        } else if (starspark.activeCraterCount > 0) {
+          activeBuffSeconds = Math.max(
+            0.1,
+            finiteNonNegative(starspark.activeCraterRemainingSeconds, 1),
+          );
+        }
       }
     } else if (lanternkeeper) {
       if (slot === 'W') {
@@ -842,6 +922,23 @@ export function renderSkillBarTooltipHtml(
       const passiveFormulaMain = `第${WINDPLUME_PIERCING_SHOT_INTERVAL}箭贯风：${formatPercentRatio(WINDPLUME_PIERCING_SHOT_AD_RATIO)} 攻击穿透物理伤害（每层风势+${stackAsPct}攻速/+${stackMsPct}移速 · 上限${WINDPLUME_MAX_STACKS}层 ${stackDurSec}s · 走位≥${WINDPLUME_KITE_MOVE_THRESHOLD}码普攻刷新）`;
       const passiveEstimateText = `当前贯风约 ${pierceEst}（税前） · 满层 +${maxAsPct}攻速/+${maxMsPct}移速`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'starspark') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const maxBurnBase = STARSPARK_BURN_DPS_PER_STACK_BASE * STARSPARK_MAX_BURN_STACKS;
+      const maxBurnAp = STARSPARK_BURN_DPS_PER_STACK_AP_RATIO * STARSPARK_MAX_BURN_STACKS;
+      const burnDurSec = formatFormulaNumber(STARSPARK_BURN_DURATION_TICKS / SIM_TICK_RATE);
+      const burn3Dps = Math.round(maxBurnBase + maxBurnAp * liveStats.abilityPower);
+      const chainEst = Math.round(
+        STARSPARK_CHAIN_BASE_DAMAGE +
+          STARSPARK_CHAIN_LEVEL_DAMAGE * liveStats.level +
+          STARSPARK_CHAIN_AP_RATIO * liveStats.abilityPower,
+      );
+      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${maxBurnBase} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${STARSPARK_CHAIN_BASE_DAMAGE} + ${STARSPARK_CHAIN_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
+      const passiveEstimateText = `当前 Lv.${liveStats.level} 满层约 ${burn3Dps}/s · 殉爆约 ${chainEst}（税前）`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
         <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
       </div>`;
@@ -1110,7 +1207,8 @@ export function mountSkillBar(
         lastVm.heroDef.id === 'nightswallow' ||
         lastVm.heroDef.id === 'lanternkeeper' ||
         lastVm.heroDef.id === 'ironwall' ||
-        lastVm.heroDef.id === 'windplume'
+        lastVm.heroDef.id === 'windplume' ||
+        lastVm.heroDef.id === 'starspark'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
               return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}`;
@@ -1428,14 +1526,29 @@ export function mountSkillBar(
         tags.push(`<span class="bl-pill bl-pill--active">满层殉爆 ${ss.maxStackEnemyCount}</span>`);
       }
       if (ss.activeTrailCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--active">焦土星轨</span>');
+        const trailSec = finiteNonNegative(ss.activeTrailRemainingSeconds, 0);
+        const trailPart = trailSec > 0 ? ` ${Math.max(0.1, trailSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">焦土星轨${trailPart}</span>`);
+      }
+      const eRefundSec = finiteNonNegative(ss.eRefundFlashRemainingSeconds, 0);
+      const eRestored = Math.round(finiteNonNegative(ss.lastEManaRestored, 0));
+      if (eRefundSec > 0 && eRestored > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">聚星回蓝 +${eRestored}</span>`);
       }
       if (ss.pendingMeteorCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--gold">陨星预警</span>');
+        const meteorSec = finiteNonNegative(ss.activeMeteorCountdownSeconds, 0);
+        const meteorPart = meteorSec > 0 ? ` ${Math.max(0.1, meteorSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--gold">陨星预警${meteorPart}</span>`);
       } else if (ss.activeCraterCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--active">灼烧陨坑</span>');
+        const craterSec = finiteNonNegative(ss.activeCraterRemainingSeconds, 0);
+        const craterPart = craterSec > 0 ? ` ${Math.max(0.1, craterSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">灼烧陨坑${craterPart}</span>`);
       }
-      if (ss.chainDetonationCount > 0) {
+      const chainFlashSec = finiteNonNegative(ss.chainFlashRemainingSeconds, 0);
+      const recentChain = Math.round(finiteNonNegative(ss.lastChainDetonationCount, 0));
+      if (chainFlashSec > 0 && recentChain > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">余烬连锁 ×${recentChain}!</span>`);
+      } else if (ss.chainDetonationCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">星链 ×${ss.chainDetonationCount}</span>`);
       }
       const nextTagsHtml = tags.join('');

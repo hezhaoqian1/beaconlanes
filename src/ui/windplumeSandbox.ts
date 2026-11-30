@@ -32,14 +32,8 @@ import {
   NIGHTSWALLOW_W_RANGE,
   NIGHTSWALLOW_W_STRIKE_RADIUS,
   STARSPARK_CHAIN_DETONATE_RADIUS,
-  STARSPARK_E_RADIUS,
-  STARSPARK_E_RANGE,
   STARSPARK_Q_BASE_RADIUS,
   STARSPARK_Q_RANGE,
-  STARSPARK_R_RADIUS,
-  STARSPARK_R_RANGE,
-  STARSPARK_W_HALF_WIDTH,
-  STARSPARK_W_RANGE,
   TIDEBREAKER_E_RANGE,
   TIDEBREAKER_Q2_RADIUS,
   TIDEBREAKER_Q_DASH_DISTANCE,
@@ -60,7 +54,10 @@ import {
   computeNightswallowRExecuteThreshold,
   computeNightswallowRSplashTargets,
   computeNightswallowWBlinkPreview,
+  computeStarsparkEPreview,
   computeStarsparkQPreview,
+  computeStarsparkRPreview,
+  computeStarsparkWPreview,
   computeTidebreakerRPreview,
   computeWindplumeEPreview,
   computeWindplumeQPreview,
@@ -419,6 +416,86 @@ function playWindplumeCue(kind: WindplumeCueKind): void {
   }
 }
 
+type StarsparkCueKind =
+  | 'q_cast'
+  | 'q_expand'
+  | 'w_trail'
+  | 'e_vortex'
+  | 'r_telegraph'
+  | 'r_impact'
+  | 'chain_detonate';
+
+const seenStarsparkZoneIds = new Set<number>();
+const starsparkCueLog: Array<{ kind: StarsparkCueKind; tick: number }> = [];
+
+function playStarsparkCue(kind: StarsparkCueKind): void {
+  const tick = latestView ? latestView.tick : 0;
+  starsparkCueLog.push({ kind, tick });
+  if (starsparkCueLog.length > 48) {
+    starsparkCueLog.shift();
+  }
+  try {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!lanternAudioCtx) {
+      lanternAudioCtx = new AudioCtor();
+    }
+    if (lanternAudioCtx.state === 'suspended') {
+      void lanternAudioCtx.resume().catch(() => {});
+    }
+    const ac = lanternAudioCtx;
+    const now = ac.currentTime;
+    const playTone = (
+      startFreq: number,
+      endFreq: number,
+      delay: number,
+      dur: number,
+      peakGain: number,
+      type: OscillatorType = 'sine',
+    ) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(40, startFreq), now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + delay + dur);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.linearRampToValueAtTime(peakGain, now + delay + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (kind === 'q_cast') {
+      playTone(520, 780, 0, 0.16, 0.075, 'triangle');
+    } else if (kind === 'q_expand') {
+      playTone(659.25, 1046.5, 0, 0.22, 0.09, 'triangle');
+      playTone(1318.5, 1568, 0.03, 0.2, 0.06, 'sine');
+    } else if (kind === 'w_trail') {
+      playTone(320, 560, 0, 0.28, 0.08, 'sawtooth');
+      playTone(640, 480, 0.03, 0.26, 0.05, 'sine');
+    } else if (kind === 'e_vortex') {
+      playTone(740, 310, 0, 0.26, 0.085, 'triangle');
+      playTone(880, 1174.66, 0.06, 0.22, 0.065, 'sine');
+    } else if (kind === 'r_telegraph') {
+      playTone(293.66, 587.33, 0, 0.45, 0.09, 'sine');
+      playTone(440, 880, 0.04, 0.42, 0.07, 'triangle');
+    } else if (kind === 'r_impact') {
+      playTone(130, 42, 0, 0.52, 0.15, 'triangle');
+      playTone(392, 196, 0.02, 0.45, 0.09, 'sawtooth');
+      playTone(784, 1174.66, 0.05, 0.42, 0.07, 'sine');
+    } else if (kind === 'chain_detonate') {
+      playTone(880, 1318.5, 0, 0.24, 0.09, 'triangle');
+      playTone(1318.5, 1760, 0.04, 0.28, 0.075, 'sine');
+    }
+  } catch {
+    // Graceful no-op in headless/restricted audio environments
+  }
+}
+
 function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   const param = new URLSearchParams(window.location.search).get('hero');
   if (ALL_SHOWCASE_HERO_IDS.includes(param as ShowcaseHeroId)) {
@@ -506,6 +583,8 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   ironwallShakeAge = 99;
   seenWindplumeZoneIds.clear();
   windplumeCueLog.length = 0;
+  seenStarsparkZoneIds.clear();
+  starsparkCueLog.length = 0;
   lastMoveX = 0;
   lastMoveY = 0;
 
@@ -593,11 +672,13 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
         const minHp =
           (heroId === 'ironwall' || heroId === 'windplume') && level >= 12
             ? 1800
-            : heroId === 'windplume'
-              ? 640
-              : heroId === 'nightswallow'
-                ? 680
-                : 480;
+            : heroId === 'starspark' && level >= 12
+              ? 880
+              : heroId === 'windplume'
+                ? 640
+                : heroId === 'nightswallow'
+                  ? 680
+                  : 480;
         for (const snap of ctx.world.units) {
           if (snap.alive && snap.team === 'enemy' && !buffedEnemyIds.has(snap.id)) {
             const live = ctx.getUnit(snap.id);
@@ -863,6 +944,23 @@ function ingestEvents(events: readonly SimEvent[]): void {
             const bonusNote = bonusHits > 0 ? ` · 远狙+20% ×${bonusHits}` : '';
             const twNote = wpSnap.activeTailwinds > 0 ? ' · 铺设顺风带' : '';
             showBanner(`✦ 长风贯岳！贯穿 ${hits} 敌${bonusNote}${twNote} ✦`);
+          }
+        } else if (activeHeroId === 'starspark') {
+          const ssSnap = heroSystem.getStarsparkSnapshot(playerId, latestView.tick);
+          if (ev.slot === 'Q') {
+            playStarsparkCue('q_cast');
+            showBanner('✦ 星弧爆裂！0.25s 聚能引爆 · 命中星灼扩至 155 码 ✦');
+          } else if (ev.slot === 'W') {
+            playStarsparkCue('w_trail');
+            showBanner('✦ 炽焰星轨！铺设 4s 焦土减速叠星灼 ✦');
+          } else if (ev.slot === 'E') {
+            playStarsparkCue('e_vortex');
+            const manaNote = ssSnap.lastEManaRestored > 0 ? ` · 回复 +${ssSnap.lastEManaRestored} 蓝` : '';
+            showBanner(`✦ 聚星折跃！引力聚怪叠星灼${manaNote} ✦`);
+          } else if (ev.slot === 'R') {
+            playStarsparkCue('r_telegraph');
+            const lv12Note = (hero?.level ?? 1) >= 12 ? ' · 12级+3颗小星陨' : '';
+            showBanner(`✦ 陨星天坠！0.85s 星图预警 · 眩晕 1.2s + 满层星灼${lv12Note} ✦`);
           }
         } else {
           showBanner(`${heroDef.name}施放 [${key}] ${isQ2 ? '回潮斩' : def.name}`);
@@ -1206,6 +1304,33 @@ function stepSimulation(): void {
           age: 0,
           duration: 1.15,
           scale: 1.18,
+        });
+      }
+    }
+  } else if (activeHeroId === 'starspark') {
+    for (const z of latestView.zones) {
+      if (seenStarsparkZoneIds.has(z.id)) continue;
+      if (z.label === '星弧扩爆') {
+        seenStarsparkZoneIds.add(z.id);
+        playStarsparkCue('q_expand');
+      } else if (z.label === '陨星焦坑') {
+        seenStarsparkZoneIds.add(z.id);
+        playStarsparkCue('r_impact');
+        showBanner('✦ 陨星坠击！眩晕 1.2s · 3s 焦坑持续灼烧 ✦');
+      } else if (z.label === '余烬星链') {
+        seenStarsparkZoneIds.add(z.id);
+        playStarsparkCue('chain_detonate');
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 50,
+          amount: 1,
+          label: '★ 余烬连锁!',
+          color: '#fef08a',
+          age: 0,
+          duration: 1.25,
+          scale: 1.28,
         });
       }
     }
@@ -1819,13 +1944,16 @@ function drawNightswallowShapePreview(
 function drawStarsparkShapePreview(
   hero: UnitState,
   slot: SkillSlot,
-  aimDir: Vec2,
+  _aimDir: Vec2,
   alphaScale: number,
   targetPosOverride?: Vec2,
 ): void {
   const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
-  const rawDist = Math.hypot(worldTarget.x - hero.pos.x, worldTarget.y - hero.pos.y);
-  const angle = Math.atan2(aimDir.y, aimDir.x);
+  const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
+  const unitMap = new Map<EntityId, UnitState>();
+  for (const u of latestView.units) {
+    if (u.alive) unitMap.set(u.id, u);
+  }
   ctx2d.save();
   switch (slot) {
     case 'Q': {
@@ -1838,7 +1966,6 @@ function drawStarsparkShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
       const qPreview = computeStarsparkQPreview(
         hero,
         latestView.units,
@@ -1849,7 +1976,6 @@ function drawStarsparkShapePreview(
       );
       const { center, effectiveRadius, willExpand } = qPreview;
       if (willExpand) {
-        // Outer expanded 155px burn-synergy blast radius
         ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.14 * alphaScale).toFixed(3)})`;
         ctx2d.beginPath();
         ctx2d.arc(center.x, center.y, effectiveRadius, 0, Math.PI * 2);
@@ -1857,7 +1983,6 @@ function drawStarsparkShapePreview(
         ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 2.6;
         ctx2d.stroke();
-        // Inner 115px trigger reference ring (dashed)
         ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.58 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 1.4;
         ctx2d.setLineDash([6, 5]);
@@ -1877,43 +2002,157 @@ function drawStarsparkShapePreview(
       break;
     }
     case 'W': {
-      ctx2d.translate(hero.pos.x, hero.pos.y);
-      ctx2d.rotate(angle);
+      // 炽焰星轨（F）：1:1 400×120 焦土走廊（直接传入 worldTarget，与顶层胶囊、调试桥接及实算 1:1 对齐）
+      const wPrev = computeStarsparkWPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        ssSnap.burnStacksByTarget,
+      );
+      const trailLen = Math.hypot(
+        wPrev.endPos.x - wPrev.startPos.x,
+        wPrev.endPos.y - wPrev.startPos.y,
+      );
+      const ang =
+        trailLen > 1e-4
+          ? Math.atan2(wPrev.endPos.y - wPrev.startPos.y, wPrev.endPos.x - wPrev.startPos.x)
+          : Math.atan2(wPrev.aimDir.y, wPrev.aimDir.x);
+      ctx2d.save();
+      ctx2d.translate(wPrev.startPos.x, wPrev.startPos.y);
+      ctx2d.rotate(ang);
       ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.14 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(0, -STARSPARK_W_HALF_WIDTH, STARSPARK_W_RANGE, STARSPARK_W_HALF_WIDTH * 2);
-      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.88 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2;
-      ctx2d.strokeRect(0, -STARSPARK_W_HALF_WIDTH, STARSPARK_W_RANGE, STARSPARK_W_HALF_WIDTH * 2);
+      ctx2d.fillRect(0, -wPrev.halfWidth, trailLen, wPrev.halfWidth * 2);
+      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeRect(0, -wPrev.halfWidth, trailLen, wPrev.halfWidth * 2);
+      ctx2d.restore();
+
+      const maxBurnSet = new Set(wPrev.willReachMaxBurnTargetIds);
+      for (const tid of wPrev.hitTargetIds) {
+        const enemy = unitMap.get(tid);
+        if (!enemy) continue;
+        const hitsMax = maxBurnSet.has(tid);
+        ctx2d.strokeStyle = hitsMax
+          ? `rgba(254, 240, 138, ${(0.96 * alphaScale).toFixed(3)})`
+          : `rgba(245, 196, 67, ${(0.82 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = hitsMax ? 2.4 : 1.7;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + (hitsMax ? 7 : 5), 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
       break;
     }
     case 'E': {
-      const d = Math.min(STARSPARK_E_RANGE, rawDist > 1e-4 ? rawDist : 240);
-      const cx = hero.pos.x + aimDir.x * d;
-      const cy = hero.pos.y + aimDir.y * d;
+      // 聚星折跃：1:1 360 码施法圈 + 165 码引力星涡 + 拉怪虚线落点箭头
+      const ePrev = computeStarsparkEPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        getM0PlayBounds(latestView),
+        ssSnap.burnStacksByTarget,
+      );
+      ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.34 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, ePrev.range, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
       ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(cx, cy, STARSPARK_E_RADIUS, 0, Math.PI * 2);
+      ctx2d.arc(ePrev.center.x, ePrev.center.y, ePrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
       ctx2d.setLineDash([7, 5]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
+
+      for (const pull of ePrev.pullPreviews) {
+        const pdx = pull.toPos.x - pull.fromPos.x;
+        const pdy = pull.toPos.y - pull.fromPos.y;
+        if (Math.hypot(pdx, pdy) < 6) continue;
+        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.84 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.setLineDash([5, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        const pAng = Math.atan2(pdy, pdx);
+        ctx2d.save();
+        ctx2d.translate(pull.toPos.x, pull.toPos.y);
+        ctx2d.rotate(pAng);
+        ctx2d.fillStyle = `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.moveTo(5, 0);
+        ctx2d.lineTo(-4, -3.5);
+        ctx2d.lineTo(-4, 3.5);
+        ctx2d.closePath();
+        ctx2d.fill();
+        ctx2d.restore();
+      }
       break;
     }
     case 'R': {
-      const d = Math.min(STARSPARK_R_RANGE, rawDist > 1e-4 ? rawDist : 280);
-      const cx = hero.pos.x + aimDir.x * d;
-      const cy = hero.pos.y + aimDir.y * d;
+      // 陨星天坠：1:1 460 码施法圈 + 210 码主陨星 + 12 级 3 颗确定性小星陨（0°/120°/240°）
+      const rPrev = computeStarsparkRPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        ssSnap.burnStacksByTarget,
+      );
+      ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.34 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.range, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      // Lv12 3 deterministic mini-meteors drawn first beneath primary impact
+      for (const mini of rPrev.miniMeteors) {
+        ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.08 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(mini.pos.x, mini.pos.y, mini.radius, 0, Math.PI * 2);
+        ctx2d.fill();
+        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.78 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.setLineDash([6, 5]);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+      }
+
       ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.16 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(cx, cy, STARSPARK_R_RADIUS, 0, Math.PI * 2);
+      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.primaryRadius, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.95 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 3;
       ctx2d.stroke();
-      drawFourPointStar(cx, cy, 28, 12, elapsedTime);
+      drawFourPointStar(rPrev.center.x, rPrev.center.y, 28, 12, elapsedTime);
       ctx2d.stroke();
+
+      const primedSet = new Set(rPrev.chainPrimedTargetIds);
+      for (const tid of rPrev.totalUniqueHitTargetIds) {
+        const enemy = unitMap.get(tid);
+        if (!enemy) continue;
+        const isPrimed = primedSet.has(tid);
+        ctx2d.strokeStyle = isPrimed
+          ? `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(245, 196, 67, ${(0.82 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isPrimed ? 2.4 : 1.7;
+        drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + (isPrimed ? 8 : 5), 4, Math.PI / 4);
+        ctx2d.stroke();
+      }
       break;
     }
   }
@@ -2551,6 +2790,9 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
     }
   }
 
+  const clampPillY = (rawY: number): number =>
+    Math.max(camY - VIEW_H * 0.5 + 94, Math.min(camY - VIEW_H * 0.5 + 192, rawY));
+
   if (qPreview) {
     const label = qPreview.willExpand
       ? qPreview.chainPrimedTargetIds.length > 0
@@ -2560,9 +2802,78 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
     drawOverlayPillLabel(
       label,
       qPreview.center.x,
-      qPreview.center.y - qPreview.effectiveRadius - 14,
+      clampPillY(qPreview.center.y - qPreview.effectiveRadius - 14),
       qPreview.willExpand ? '#fef08a' : COLOR_AMBER_GOLD,
-      qPreview.willExpand ? 'rgba(254, 240, 138, 0.9)' : 'rgba(245, 196, 67, 0.82)',
+      qPreview.willExpand ? 'rgba(254, 240, 138, 0.92)' : 'rgba(245, 196, 67, 0.85)',
+    );
+  } else if (hoveredSkill === 'W') {
+    const wPrev = computeStarsparkWPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      stacksMap,
+    );
+    const burnNote =
+      wPrev.willReachMaxBurnTargetIds.length > 0
+        ? ` · 满3层×${wPrev.willReachMaxBurnTargetIds.length}`
+        : '';
+    const label = wPrev.blockedByControl
+      ? '受控中 · 无法施放'
+      : `焦土星轨 · 命中 ${wPrev.hitTargetIds.length}敌 · ${wPrev.slowPercent}%减速${burnNote}`;
+    drawOverlayPillLabel(
+      label,
+      (wPrev.startPos.x + wPrev.endPos.x) * 0.5,
+      clampPillY((wPrev.startPos.y + wPrev.endPos.y) * 0.5 - 24),
+      wPrev.blockedByControl ? '#fca5a5' : '#fef08a',
+      wPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(245, 196, 67, 0.92)',
+    );
+  } else if (hoveredSkill === 'E') {
+    const ePrev = computeStarsparkEPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      getM0PlayBounds(view),
+      stacksMap,
+    );
+    const label = !ePrev.unlocked
+      ? 'E 2级解锁'
+      : ePrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `聚星折跃 · 拉聚 ${ePrev.pullPreviews.length}敌 · 回蓝 +${ePrev.expectedManaRefund}`;
+    drawOverlayPillLabel(
+      label,
+      ePrev.center.x,
+      clampPillY(ePrev.center.y - ePrev.radius + 16),
+      ePrev.expectedManaRefund > 0 ? '#fef08a' : COLOR_AMBER_GOLD,
+      ePrev.expectedManaRefund > 0 ? 'rgba(254, 240, 138, 0.95)' : 'rgba(245, 196, 67, 0.88)',
+    );
+  } else if (hoveredSkill === 'R') {
+    const rPrev = computeStarsparkRPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      stacksMap,
+    );
+    const miniNote = rPrev.spawnsMiniMeteors ? ' · 含3小星陨' : '';
+    const primedNote =
+      rPrev.chainPrimedTargetIds.length > 0 ? ` · 满3层×${rPrev.chainPrimedTargetIds.length}` : '';
+    const label = !rPrev.unlocked
+      ? 'R 6级解锁'
+      : rPrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `陨星天坠 · 命中 ${rPrev.totalUniqueHitTargetIds.length}敌${miniNote}${primedNote}`;
+    drawOverlayPillLabel(
+      label,
+      rPrev.center.x,
+      clampPillY(rPrev.center.y - rPrev.primaryRadius + 24),
+      '#fff3b0',
+      'rgba(254, 240, 138, 0.95)',
     );
   }
 }
@@ -3763,6 +4074,63 @@ function drawWorld(): void {
       continue;
     }
 
+    if (z.label === '陨星预警' || z.label === '小星陨预警') {
+      // Shrinking celestial astrolabe countdown ring converging to center before impact
+      const isPrimary = z.label === '陨星预警';
+      const innerR = Math.max(8, z.radius * ratio);
+      ctx2d.globalAlpha = 0.12 + (1 - ratio) * 0.14;
+      ctx2d.fillStyle = isPrimary ? '#f5c443' : '#fef08a';
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = 0.92;
+      ctx2d.strokeStyle = isPrimary ? '#fff3b0' : '#fef08a';
+      ctx2d.lineWidth = isPrimary ? 3.2 : 2.2;
+      ctx2d.setLineDash([10, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius, elapsedTime * 1.4, elapsedTime * 1.4 + Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      // Converging inner countdown ring + rotating 4-point star
+      ctx2d.strokeStyle = '#fef08a';
+      ctx2d.lineWidth = isPrimary ? 2.6 : 1.8;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, innerR, 0, Math.PI * 2);
+      ctx2d.stroke();
+      drawFourPointStar(z.pos.x, z.pos.y, isPrimary ? 26 : 15, isPrimary ? 10 : 6, -elapsedTime * 2.4);
+      ctx2d.stroke();
+      ctx2d.restore();
+      continue;
+    }
+
+    if (z.label === '陨星焦坑' || z.label === '余烬星链') {
+      const isChain = z.label === '余烬星链';
+      const curR = isChain ? z.radius * (0.45 + 0.65 * (1 - ratio)) : z.radius;
+      const grad = ctx2d.createRadialGradient(z.pos.x, z.pos.y, curR * 0.1, z.pos.x, z.pos.y, curR);
+      grad.addColorStop(0, `rgba(255, 243, 176, ${(0.3 * ratio).toFixed(3)})`);
+      grad.addColorStop(0.65, `rgba(245, 196, 67, ${(0.2 * ratio).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(245, 196, 67, 0)');
+      ctx2d.fillStyle = grad;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = Math.max(0.28, ratio * 0.94);
+      ctx2d.strokeStyle = isChain ? '#fff3b0' : '#f5c443';
+      ctx2d.lineWidth = isChain ? 3.4 * ratio + 1 : 2.8;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      ctx2d.stroke();
+      if (isChain) {
+        drawFourPointStar(z.pos.x, z.pos.y, curR * 0.78, curR * 0.24, Math.PI / 4);
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+      continue;
+    }
+
     ctx2d.globalAlpha = Math.max(0.08, ratio * 0.16);
     ctx2d.fillStyle = hex;
     ctx2d.beginPath();
@@ -4486,6 +4854,47 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
       ssSnap.burnStacksByTarget,
     );
   },
+  getStarsparkWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'starspark') return null;
+    const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
+    return computeStarsparkWPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      ssSnap.burnStacksByTarget,
+    );
+  },
+  getStarsparkEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'starspark') return null;
+    const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
+    return computeStarsparkEPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      getM0PlayBounds(latestView),
+      ssSnap.burnStacksByTarget,
+    );
+  },
+  getStarsparkRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'starspark') return null;
+    const ssSnap = heroSystem.getStarsparkSnapshot(hero.id, latestView.tick);
+    return computeStarsparkRPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      ssSnap.burnStacksByTarget,
+    );
+  },
+  getStarsparkCueLog: () => starsparkCueLog.map((c) => ({ ...c })),
   getTidebreakerRPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'tidebreaker') return null;
