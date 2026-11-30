@@ -2518,7 +2518,7 @@ export class M0Hud {
       chipRef.button.dataset.state = 'hidden';
       chipRef.lastKey = '';
     }
-    this.breachStripEl.classList.remove('is-visible');
+    this.breachStripEl.classList.remove('is-visible', 'is-compact');
     this.root.classList.remove('has-breach-strip', 'has-boss-bar', 'has-top-edge-alert');
     this.bossBarEl.classList.remove('is-visible');
     this.currentBossLane = null;
@@ -3853,13 +3853,19 @@ export class M0Hud {
   ): void {
     this.lastObservedWave = view.wave;
     updateOnboardingFromWorld(this.onboardingState, view, events, playerHero, alerts);
+    // Only trigger the Wave 2 repair tutorial when a tower has meaningful damage (>=100 HP or <=92%),
+    // so a tiny stray-shot scratch never baits a new player into spending 60g prematurely.
+    const meaningfulTowerDamage =
+      damagedTower !== null &&
+      (damagedTower.maxHp - damagedTower.hp >= 100 ||
+        (damagedTower.maxHp > 0 && damagedTower.hp <= damagedTower.maxHp * 0.92));
     const vm = evaluateOnboardingCard(
       this.onboardingState,
       view,
       alerts,
-      damagedTower !== null,
+      meaningfulTowerDamage,
       this.repairCost,
-      damagedTower ? damagedTower.pos : null,
+      meaningfulTowerDamage && damagedTower ? damagedTower.pos : null,
     );
 
     this.currentOnboardingWorldCue = vm.visible ? vm.worldCue : null;

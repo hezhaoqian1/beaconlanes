@@ -134,7 +134,7 @@ function makeMockView(overrides: Partial<SimWorldView> = {}): SimWorldView {
 }
 
 describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2 repair only, W3 cross-lane support)', () => {
-  it('Wave 1 reveals movement first, then switches to Q/F skill casting, then auto-hides after brief confirmation', () => {
+  it('Wave 1 reveals movement first, prompts Space in Prep (no empty-air Q/F), lights Q/F once Wave starts, then auto-hides', () => {
     const state = createOnboardingGuideState();
     const hero = makeMockHero();
     const w1Prep = makeMockView({ phase: 'prep', wave: 1, tick: 0, units: [hero] });
@@ -152,25 +152,49 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(c0.worldCue?.kind).toBe('frontline');
     expect(c0.worldCue?.targetPos).toEqual({ x: 600, y: 560 });
 
-    // Moving > 45px immediately transitions to Step 1b: Q/F casting + Q/F HUD spotlight
-    const movedHero = makeMockHero({ pos: { x: 600, y: 1120 } });
-    updateOnboardingFromWorld(state, w1Prep, [], movedHero);
-    const c1 = evaluateOnboardingCard(state, w1Prep);
-    expect(c1.visible).toBe(true);
-    expect(c1.steps).toHaveLength(1);
-    expect(c1.steps[0].id).toBe('w1_skill');
-    expect(c1.progressText).toBe('2 / 2');
-    expect(c1.spotlight).toBe('skills_qf');
-    expect(c1.ctaAction).toBe('start_wave');
+    // Tiny 47px twitch (< 90px) keeps Step 1a active so player actually walks toward frontline
+    const twitchHero = makeMockHero({ pos: { x: 600, y: 1153 } });
+    updateOnboardingFromWorld(state, w1Prep, [], twitchHero);
+    expect(evaluateOnboardingCard(state, w1Prep).steps[0].id).toBe('w1_move');
 
-    // Casting Q completes Wave 1 -> brief green toast, clears Q/F spotlight, then auto-hides
-    const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 120, units: [movedHero] });
-    const castEv: SimEvent = {
+    // Purposeful move (>= 90px) during Prep switches to "已就位 · 按 Space 开波" (no premature Q/F glow on 0 enemies!)
+    const movedHero = makeMockHero({ pos: { x: 600, y: 1100 } });
+    updateOnboardingFromWorld(state, w1Prep, [], movedHero);
+    const c1Prep = evaluateOnboardingCard(state, w1Prep);
+    expect(c1Prep.visible).toBe(true);
+    expect(c1Prep.steps).toHaveLength(1);
+    expect(c1Prep.steps[0].id).toBe('w1_start');
+    expect(c1Prep.spotlight).toBeNull();
+    expect(c1Prep.ctaAction).toBe('start_wave');
+
+    // Air-casting Q during Prep does NOT prematurely complete the combat skill prompt
+    const prepCastEv: SimEvent = {
       type: 'skill_cast',
-      tick: 120,
+      tick: 60,
       heroId: 10,
       slot: 'Q',
-      pos: { x: 600, y: 1120 },
+      pos: { x: 600, y: 1100 },
+    };
+    updateOnboardingFromWorld(state, w1Prep, [prepCastEv], movedHero);
+    expect(state.castSkillW1).toBe(false);
+
+    // Once Wave 1 combat begins -> immediately switches to Q/F skill cast + spotlights Q/F cards
+    const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 120, units: [movedHero] });
+    updateOnboardingFromWorld(state, w1Wave, [], movedHero);
+    const c1Wave = evaluateOnboardingCard(state, w1Wave);
+    expect(c1Wave.visible).toBe(true);
+    expect(c1Wave.steps[0].id).toBe('w1_skill');
+    expect(c1Wave.progressText).toBe('2 / 2');
+    expect(c1Wave.spotlight).toBe('skills_qf');
+    expect(c1Wave.ctaAction).toBeNull();
+
+    // Casting Q in real Wave 1 combat completes Wave 1 -> brief green toast, clears Q/F spotlight, then auto-hides
+    const castEv: SimEvent = {
+      type: 'skill_cast',
+      tick: 150,
+      heroId: 10,
+      slot: 'Q',
+      pos: { x: 600, y: 1100 },
     };
     updateOnboardingFromWorld(state, w1Wave, [castEv], movedHero);
     const c2 = evaluateOnboardingCard(state, w1Wave);
@@ -184,7 +208,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(evaluateOnboardingCard(state, w1Later).visible).toBe(false);
   });
 
-  it('Wave 2 stays silent until a tower takes damage, teaches ONLY tower repair, then auto-hides', () => {
+  it('Wave 2 stays silent until a tower takes damage AND player can afford repair, then auto-hides', () => {
     const state = createOnboardingGuideState();
     const hero = makeMockHero();
     const w2View = makeMockView({
@@ -199,7 +223,14 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(fullCard.visible).toBe(false);
     expect(fullCard.spotlight).toBeNull();
 
-    // Once a tower is damaged, immediately pops repair-only prompt + repair spotlight + tower halo
+    // When tower is damaged but player has < 60g, stays hidden (never spotlight a disabled repair button)
+    const brokeW2View = makeMockView({
+      ...w2View,
+      economy: { ...w2View.economy, gold: 40 },
+    });
+    expect(evaluateOnboardingCard(state, brokeW2View, undefined, true, 60, { x: 600, y: 740 }).visible).toBe(false);
+
+    // Once a tower is damaged AND affordable, pops repair-only prompt + repair spotlight + tower halo
     const dmgCard = evaluateOnboardingCard(
       state,
       w2View,
@@ -247,7 +278,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(evaluateOnboardingCard(earlyState, w2View, undefined, true, 60).visible).toBe(false);
   });
 
-  it('Wave 3 stays silent in Prep, triggers cross-lane support on Wave 3 combat, updates on peek, and retires cleanly', () => {
+  it('Wave 3 settles after spawn, locks target lane without flip-flop, rejects calm opposite lane, and retires cleanly', () => {
     const state = createOnboardingGuideState();
     const midHero = makeMockHero({ pos: { x: 600, y: 880 } });
 
@@ -261,8 +292,8 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     updateOnboardingFromWorld(state, w3Prep, [], midHero);
     expect(evaluateOnboardingCard(state, w3Prep, undefined, true, 60).visible).toBe(false);
 
-    // Wave 3 Wave starts -> recommends another lane ('right') and does NOT auto-complete in Mid
-    const w3Wave = makeMockView({
+    // Wave 3 tick 0 stays quiet briefly (0.8s settle) so tick-0 spawn bursts don't cause immediate flip-flop
+    const w3WaveTick0 = makeMockView({
       phase: 'wave',
       wave: 3,
       tick: 4800,
@@ -277,18 +308,60 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
       right: { urgency: 'critical', reason: '前哨塔受袭', focusPos: { x: 1000, y: 740 } },
     });
 
-    expect(pickRecommendedSupportLane(w3Wave, alerts, 'mid').lane).toBe('right');
+    expect(pickRecommendedSupportLane(w3WaveTick0, alerts, 'mid').lane).toBe('right');
+    updateOnboardingFromWorld(state, w3WaveTick0, [], midHero, alerts);
+    expect(evaluateOnboardingCard(state, w3WaveTick0, alerts, true, 60).visible).toBe(false);
+
+    // After 0.8s settle (tick 4860) with Right critical -> locks 'right' and displays exact '右翼告急'
+    const w3Wave = { ...w3WaveTick0, tick: 4860 };
     updateOnboardingFromWorld(state, w3Wave, [], midHero, alerts);
     const c3 = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
     expect(c3.visible).toBe(true);
     expect(c3.stageWave).toBe(3);
-    expect(c3.title).toContain('右翼');
+    expect(c3.title).toContain('右翼告急');
     expect(c3.progressText).toBe('1 / 2');
     expect(c3.spotlight).toBe('lane_pill');
     expect(c3.spotlightLane).toBe('right');
     expect(c3.ctaAction).toBe('focus_lane');
     expect(c3.ctaLane).toBe('right');
     expect(c3.worldCue?.kind).toBe('support_lane');
+
+    // Non-leaking pressure shift to Left must NOT flip-flop locked target away from Right,
+    // and when the locked lane cools down to 'safe' it stays visible (monotonic) without contradicting '稳固' with '承压'
+    const leftPressureAlerts = makeMockAlerts({
+      left: { urgency: 'pressure', reason: '兵线承压', focusPos: { x: 200, y: 740 } },
+      right: { urgency: 'safe', reason: '稳固', focusPos: { x: 1000, y: 740 } },
+    });
+    updateOnboardingFromWorld(state, { ...w3Wave, tick: 4890 }, [], midHero, leftPressureAlerts);
+    const cooledCard = evaluateOnboardingCard(
+      state,
+      { ...w3Wave, tick: 4890 },
+      leftPressureAlerts,
+      true,
+      60,
+    );
+    expect(cooledCard.visible).toBe(true);
+    expect(cooledCard.spotlightLane).toBe('right');
+    expect(cooledCard.title).toContain('右翼');
+    expect(cooledCard.title).not.toContain('承压');
+
+    // Even if ALL lanes cool briefly to 'safe' before 3.0s, locked Wave 3 prompt never flickers off
+    const allSafeAlerts = makeMockAlerts();
+    const allSafeCard = evaluateOnboardingCard(
+      state,
+      { ...w3Wave, tick: 4895 },
+      allSafeAlerts,
+      true,
+      60,
+    );
+    expect(allSafeCard.visible).toBe(true);
+    expect(allSafeCard.spotlightLane).toBe('right');
+    expect(allSafeCard.title).not.toContain('承压');
+
+    // Wandering into calm Left lane (while Right is critical) must NOT falsely complete the Wave 3 guide
+    const wrongCalmHero = makeMockHero({ pos: { x: 260, y: 840 } });
+    updateOnboardingFromWorld(state, { ...w3Wave, tick: 4900 }, [], wrongCalmHero, alerts);
+    expect(state.supportedLaneW3).toBe(false);
 
     // Peeking camera at Right Lane flips to step 2/2 and keeps golden arrow until hero arrives
     recordOnboardingAction(state, 'focused_lane', 3);
@@ -301,39 +374,41 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
 
     // Walking into Right Lane completes Wave 3 -> brief 3s celebration, then hides permanently (no W4 duplicate)
     const rotatedHero = makeMockHero({ pos: { x: 860, y: 840 } });
-    updateOnboardingFromWorld(state, w3Wave, [], rotatedHero, alerts);
-    const c3Done = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
+    updateOnboardingFromWorld(state, { ...w3Wave, tick: 4920 }, [], rotatedHero, alerts);
+    const c3Done = evaluateOnboardingCard(state, { ...w3Wave, tick: 4920 }, alerts, true, 60);
     expect(c3Done.visible).toBe(true);
     expect(c3Done.completedAll).toBe(true);
     expect(c3Done.progressText).toBe('✓');
     expect(c3Done.spotlight).toBeNull();
     expect(c3Done.worldCue).toBeNull();
 
-    const w3Later = makeMockView({ phase: 'wave', wave: 3, tick: 4800 + 3 * SIM_TICK_RATE, units: [rotatedHero] });
+    const w3Later = makeMockView({ phase: 'wave', wave: 3, tick: 4920 + 3 * SIM_TICK_RATE, units: [rotatedHero] });
     expect(evaluateOnboardingCard(state, w3Later, alerts).visible).toBe(false);
 
     const w4AfterW3Done = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [rotatedHero] });
     updateOnboardingFromWorld(state, w4AfterW3Done, [], rotatedHero, alerts);
     expect(evaluateOnboardingCard(state, w4AfterW3Done, alerts).visible).toBe(false);
 
-    // If starting lane ('mid') itself is critical on Wave 3 tick 0, must NOT silently auto-complete until hero casts a skill defending it
+    // If starting lane ('mid') itself is critical on Wave 3, must NOT auto-complete until hero casts a skill defending it
     const midCritState = createOnboardingGuideState();
     const midCritAlerts = makeMockAlerts({
       mid: { urgency: 'critical', reason: '前哨塔受袭', focusPos: { x: 600, y: 740 } },
     });
     updateOnboardingFromWorld(midCritState, w3Prep, [], midHero, midCritAlerts);
-    updateOnboardingFromWorld(midCritState, w3Wave, [], midHero, midCritAlerts);
-    const midCritTick0 = evaluateOnboardingCard(midCritState, w3Wave, midCritAlerts, true, 60);
-    expect(midCritTick0.visible).toBe(true);
-    expect(midCritTick0.completedAll).toBe(false);
+    updateOnboardingFromWorld(midCritState, w3WaveTick0, [], midHero, midCritAlerts);
+    const w3Fallback = { ...w3WaveTick0, tick: 4800 + 3 * SIM_TICK_RATE };
+    updateOnboardingFromWorld(midCritState, w3Fallback, [], midHero, midCritAlerts);
+    const midCritCard = evaluateOnboardingCard(midCritState, w3Fallback, midCritAlerts, true, 60);
+    expect(midCritCard.visible).toBe(true);
+    expect(midCritCard.completedAll).toBe(false);
     updateOnboardingFromWorld(
       midCritState,
-      w3Wave,
-      [{ type: 'skill_cast', tick: 4810, heroId: 10, slot: 'Q', pos: { x: 600, y: 880 } }],
+      w3Fallback,
+      [{ type: 'skill_cast', tick: 4990, heroId: 10, slot: 'Q', pos: { x: 600, y: 880 } }],
       midHero,
       midCritAlerts,
     );
-    expect(evaluateOnboardingCard(midCritState, w3Wave, midCritAlerts, true, 60).completedAll).toBe(true);
+    expect(evaluateOnboardingCard(midCritState, w3Fallback, midCritAlerts, true, 60).completedAll).toBe(true);
 
     // [Audit6 R6-BUG-3] Starting Wave 3 Prep south of y=1020 (Mid Wall/Inner Tower / Respawn) must NOT auto-complete when walking north along Mid Lane
     const southState = createOnboardingGuideState();
@@ -341,7 +416,9 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     const southW3Prep = makeMockView({ phase: 'prep', wave: 3, tick: 4600, units: [southHeroPrep] });
     updateOnboardingFromWorld(southState, southW3Prep, [], southHeroPrep, alerts);
     const northMidHero = makeMockHero({ pos: { x: 600, y: 980 } });
-    const southW3Wave = makeMockView({ phase: 'wave', wave: 3, tick: 4800, units: [northMidHero] });
+    const southW3Wave0 = makeMockView({ phase: 'wave', wave: 3, tick: 4800, units: [northMidHero] });
+    updateOnboardingFromWorld(southState, southW3Wave0, [], northMidHero, alerts);
+    const southW3Wave = { ...southW3Wave0, tick: 4860 };
     updateOnboardingFromWorld(southState, southW3Wave, [], northMidHero, alerts);
     expect(southState.supportedLaneW3).toBe(false);
     expect(evaluateOnboardingCard(southState, southW3Wave, alerts, true, 60).visible).toBe(true);

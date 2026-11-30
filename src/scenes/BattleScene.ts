@@ -898,7 +898,6 @@ export class BattleScene extends Phaser.Scene {
     if (qx !== 0 || qy !== 0) {
       this.lanePeekTarget = null;
       this.lanePeekTimer = 0;
-      this.hud.notifyOnboardingAction('moved');
     }
     if (qx === this.lastMoveX && qy === this.lastMoveY) {
       return;

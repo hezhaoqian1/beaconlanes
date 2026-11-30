@@ -632,5 +632,18 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(lkHarness.world.getReadOnlyWorldView().zones.some((z) => z.label === '长明庇护')).toBe(
       true,
     );
+
+    // 5) 1-frame W tap must NOT prematurely fire notifyOnboardingAction('moved') (must rely on real 90px displacement)
+    const moveActions: string[] = [];
+    const mvHarness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 46023);
+    const mvInternal = mvHarness.scene as unknown as {
+      hud: { notifyOnboardingAction: (action: string) => void };
+    };
+    mvInternal.hud.notifyOnboardingAction = (action: string) => {
+      moveActions.push(action);
+    };
+    mvHarness.keys.w.isDown = true;
+    mvHarness.updateFrame(17);
+    expect(moveActions).not.toContain('moved');
   });
 });
