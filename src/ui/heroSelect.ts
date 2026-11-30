@@ -1078,6 +1078,86 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
   `;
 }
 
+/**
+ * 渲染聚焦技能（被动 P 或 Q / F / E / R）的数值公式、详述、阶位强化与「何时施放 / 何时留手」面板 HTML。
+ */
+export function renderSkillDetailHtml(
+  detail: InspectedHeroViewModel,
+  inspectedSkillSlot: InspectedSkillSlot = 'Q',
+): string {
+  const hero = detail.hero;
+  const activeTab = sanitizeSkillTab(inspectedSkillSlot);
+
+  if (activeTab === 'P') {
+    const passiveDetailText =
+      (detail.passive.detail ?? '').trim() || detail.passive.summary;
+    return `
+      <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-P" data-testid="skill-detail-panel">
+        <div class="bl-hs-skill-detail-head">
+          <span class="bl-hs-skill-detail-title">[被动] ${escapeHtml(detail.passive.name)}</span>
+          <span class="bl-hs-skill-detail-meta">英雄专属被动 · 无需法力与冷却</span>
+        </div>
+        <p class="bl-hs-skill-detail-summary">${escapeHtml(detail.passive.summary)}</p>
+        <div class="bl-hs-tactics-grid">
+          <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
+            <span class="bl-hs-tactic-label">机制详述</span>
+            <p>${escapeHtml(passiveDetailText)}</p>
+          </div>
+          <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
+            <span class="bl-hs-tactic-label">编队配合注意</span>
+            <p>${escapeHtml(hero.tradeoff)}</p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const focusedSkill =
+    detail.skills.find((sk) => sk.slot === activeTab) ?? detail.skills[0]!;
+  const safeFocusedSlot = escapeHtml(focusedSkill.slot);
+  const safeFocusedKey = escapeHtml(
+    SKILL_KEY_LABEL[focusedSkill.slot] ?? focusedSkill.keyLabel,
+  );
+  const detailText =
+    (focusedSkill.def.detail ?? '').trim() || focusedSkill.def.summary;
+  const upgradeNoteText = (focusedSkill.def.upgradeNote ?? '').trim();
+  const isUlt = focusedSkill.slot === 'R';
+  const formula = formatSkillFormula(focusedSkill.def);
+  const formulaHtml = formula.formulaText
+    ? `<div class="bl-hs-skill-formula bl-hs-skill-formula--${formula.tone}" data-role="skill-formula" data-testid="skill-detail-formula">
+        <span class="bl-hs-skill-formula-tag">数值公式</span>
+        <span class="bl-hs-skill-formula-text">${escapeHtml(formula.formulaText)}</span>
+      </div>`
+    : '';
+  const upgradeHtml = upgradeNoteText
+    ? `<div class="bl-hs-skill-upgrade${isUlt ? ' bl-hs-skill-upgrade--ult' : ''}" data-testid="skill-detail-upgrade">
+        <span class="bl-hs-skill-upgrade-tag">${isUlt ? '阶位亮点' : '阶位强化'}</span>
+        <span class="bl-hs-skill-upgrade-text">${escapeHtml(upgradeNoteText)}</span>
+      </div>`
+    : '';
+  return `
+    <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-${safeFocusedSlot}" data-testid="skill-detail-panel">
+      <div class="bl-hs-skill-detail-head">
+        <span class="bl-hs-skill-detail-title">[${safeFocusedKey}] ${escapeHtml(focusedSkill.def.name)}</span>
+        <span class="bl-hs-skill-detail-meta">法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
+      </div>
+      ${formulaHtml}
+      <p class="bl-hs-skill-detail-summary" data-testid="skill-detail-text">${escapeHtml(detailText)}</p>
+      ${upgradeHtml}
+      <div class="bl-hs-tactics-grid">
+        <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
+          <span class="bl-hs-tactic-label">何时施放</span>
+          <p>${escapeHtml(focusedSkill.def.whenToCast)}</p>
+        </div>
+        <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
+          <span class="bl-hs-tactic-label">何时留手</span>
+          <p>${escapeHtml(focusedSkill.def.whenNotToCast)}</p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 export function renderInspectedDossierHtml(
   vm: HeroSelectViewModel,
   inspectedSkillSlot: InspectedSkillSlot = 'Q',
@@ -1119,9 +1199,9 @@ export function renderInspectedDossierHtml(
     .map((line) => `<li>${escapeHtml(line)}</li>`)
     .join('');
 
-  // 被动 + Q / F / E / R 全部 5 枚独立 SVG 技能卡
+  // 被动 + Q / F / E / R 全部 5 枚独立 SVG 技能卡（WAI-ARIA roving tabindex）
   const passiveTabSelected = activeTab === 'P';
-  const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel">
+  const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" tabindex="${passiveTabSelected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel">
     <div class="bl-hs-skill-tab-top">
       <span class="bl-hs-keycap bl-hs-keycap--passive">被动</span>
       <span class="bl-hs-skill-cost">常驻机制</span>
@@ -1146,7 +1226,7 @@ export function renderInspectedDossierHtml(
       const titleAttr = tabFormula.formulaText
         ? ` title="${escapeHtml(tabFormula.formulaText)}"`
         : '';
-      return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" aria-controls="bl-hs-skill-tabpanel"${titleAttr}>
+      return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" tabindex="${selected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel"${titleAttr}>
         <div class="bl-hs-skill-tab-top">
           <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
           <span class="bl-hs-skill-cost">${escapeHtml(sk.manaCostShort)} · ${escapeHtml(sk.cooldownShort)}</span>
@@ -1162,75 +1242,7 @@ export function renderInspectedDossierHtml(
     })
     .join('');
 
-  let skillDetailHtml: string;
-  if (activeTab === 'P') {
-    const passiveDetailText =
-      (detail.passive.detail ?? '').trim() || detail.passive.summary;
-    skillDetailHtml = `
-      <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-P" data-testid="skill-detail-panel">
-        <div class="bl-hs-skill-detail-head">
-          <span class="bl-hs-skill-detail-title">[被动] ${escapeHtml(detail.passive.name)}</span>
-          <span class="bl-hs-skill-detail-meta">英雄专属被动 · 无需法力与冷却</span>
-        </div>
-        <p class="bl-hs-skill-detail-summary">${escapeHtml(detail.passive.summary)}</p>
-        <div class="bl-hs-tactics-grid">
-          <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
-            <span class="bl-hs-tactic-label">机制详述</span>
-            <p>${escapeHtml(passiveDetailText)}</p>
-          </div>
-          <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
-            <span class="bl-hs-tactic-label">编队配合注意</span>
-            <p>${escapeHtml(hero.tradeoff)}</p>
-          </div>
-        </div>
-      </div>
-    `;
-  } else {
-    const focusedSkill =
-      detail.skills.find((sk) => sk.slot === activeTab) ?? detail.skills[0]!;
-    const safeFocusedSlot = escapeHtml(focusedSkill.slot);
-    const safeFocusedKey = escapeHtml(
-      SKILL_KEY_LABEL[focusedSkill.slot] ?? focusedSkill.keyLabel,
-    );
-    const detailText =
-      (focusedSkill.def.detail ?? '').trim() || focusedSkill.def.summary;
-    const upgradeNoteText = (focusedSkill.def.upgradeNote ?? '').trim();
-    const isUlt = focusedSkill.slot === 'R';
-    const formula = formatSkillFormula(focusedSkill.def);
-    const formulaHtml = formula.formulaText
-      ? `<div class="bl-hs-skill-formula bl-hs-skill-formula--${formula.tone}" data-role="skill-formula" data-testid="skill-detail-formula">
-          <span class="bl-hs-skill-formula-tag">数值公式</span>
-          <span class="bl-hs-skill-formula-text">${escapeHtml(formula.formulaText)}</span>
-        </div>`
-      : '';
-    const upgradeHtml = upgradeNoteText
-      ? `<div class="bl-hs-skill-upgrade${isUlt ? ' bl-hs-skill-upgrade--ult' : ''}" data-testid="skill-detail-upgrade">
-          <span class="bl-hs-skill-upgrade-tag">${isUlt ? '阶位亮点' : '阶位强化'}</span>
-          <span class="bl-hs-skill-upgrade-text">${escapeHtml(upgradeNoteText)}</span>
-        </div>`
-      : '';
-    skillDetailHtml = `
-      <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-${safeFocusedSlot}" data-testid="skill-detail-panel">
-        <div class="bl-hs-skill-detail-head">
-          <span class="bl-hs-skill-detail-title">[${safeFocusedKey}] ${escapeHtml(focusedSkill.def.name)}</span>
-          <span class="bl-hs-skill-detail-meta">法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
-        </div>
-        ${formulaHtml}
-        <p class="bl-hs-skill-detail-summary" data-testid="skill-detail-text">${escapeHtml(detailText)}</p>
-        ${upgradeHtml}
-        <div class="bl-hs-tactics-grid">
-          <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
-            <span class="bl-hs-tactic-label">何时施放</span>
-            <p>${escapeHtml(focusedSkill.def.whenToCast)}</p>
-          </div>
-          <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
-            <span class="bl-hs-tactic-label">何时留手</span>
-            <p>${escapeHtml(focusedSkill.def.whenNotToCast)}</p>
-          </div>
-        </div>
-      </div>
-    `;
-  }
+  const skillDetailHtml = renderSkillDetailHtml(detail, activeTab);
 
   const itemsHtml = detail.recommendedItems
     .map((rec) => {
@@ -1314,7 +1326,7 @@ export function renderInspectedDossierHtml(
         ${passiveTabHtml}
         ${activeTabsHtml}
       </div>
-      ${skillDetailHtml}
+      <div class="bl-hs-skill-detail-host" data-role="skill-detail-host">${skillDetailHtml}</div>
     </div>
 
     <div class="bl-hs-items-block">
@@ -1376,7 +1388,7 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
         </div>`
         : '<span class="bl-hs-main-lane-tag">全路游走</span>';
 
-    return `<div class="bl-hs-member-card bl-hs-member-card--${slotClass}${member.isInspected ? ' bl-hs-member-card--inspected' : ''}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-testid="squad-slot-${slotClass}">
+    return `<div class="bl-hs-member-card bl-hs-member-card--${slotClass}${member.isInspected ? ' bl-hs-member-card--inspected' : ''}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-hero-id="${escapeHtml(member.heroId)}" data-testid="squad-slot-${slotClass}">
       <button type="button" class="bl-hs-member-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(member.heroId)}" data-testid="squad-inspect-${slotClass}" title="检视 ${escapeHtml(member.hero.name)} 战术档案">
         <div class="bl-hs-member-emblem">${renderHeroSilhouetteSvg(member.hero.silhouette, sig, acc)}</div>
         <div class="bl-hs-member-info">
@@ -1468,9 +1480,70 @@ export function mountHeroSelect(
   let pendingFocusTestId: string | null = null;
 
   let lastHeaderKey = '';
-  let lastRosterKey = '';
-  let lastDossierKey = '';
-  let lastFooterKey = '';
+  let lastRosterContentKey = '';
+  let lastRosterInspectedId: HeroId | null = null;
+  let lastDossierContentKey = '';
+  let lastDossierSkillSlot: InspectedSkillSlot | null = null;
+  let lastFooterContentKey = '';
+  let lastFooterInspectedId: HeroId | null = null;
+
+  function syncRosterInspectedInPlace(heroId: HeroId): void {
+    const cards = rosterEl.querySelectorAll<HTMLElement>('.bl-hs-card');
+    for (const card of cards) {
+      card.classList.toggle(
+        'bl-hs-card--inspected',
+        card.dataset.heroId === heroId,
+      );
+    }
+    const inspectBtns = rosterEl.querySelectorAll<HTMLElement>(
+      '[data-action="inspect-hero"]',
+    );
+    for (const btn of inspectBtns) {
+      btn.setAttribute(
+        'aria-pressed',
+        btn.dataset.heroId === heroId ? 'true' : 'false',
+      );
+    }
+  }
+
+  function syncDossierSkillInPlace(
+    vm: HeroSelectViewModel,
+    slot: InspectedSkillSlot,
+  ): void {
+    const detailHost = dossierEl.querySelector<HTMLElement>(
+      '[data-role="skill-detail-host"]',
+    );
+    if (!detailHost) {
+      dossierEl.innerHTML = renderInspectedDossierHtml(vm, slot);
+      return;
+    }
+    const tabs = dossierEl.querySelectorAll<HTMLElement>(
+      '[role="tab"][data-action="inspect-skill"]',
+    );
+    for (const tab of tabs) {
+      const isSelected = sanitizeSkillTab(tab.dataset.skillSlot) === slot;
+      tab.classList.toggle('bl-hs-skill-tab--active', isSelected);
+      tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      tab.setAttribute('tabindex', isSelected ? '0' : '-1');
+    }
+    detailHost.innerHTML = renderSkillDetailHtml(vm.inspectedHero, slot);
+    const panel = detailHost.querySelector<HTMLElement>(
+      '[data-testid="skill-detail-panel"]',
+    );
+    if (panel) {
+      panel.scrollTop = 0;
+    }
+  }
+
+  function syncFooterInspectedInPlace(heroId: HeroId): void {
+    const cards = footerEl.querySelectorAll<HTMLElement>('.bl-hs-member-card');
+    for (const card of cards) {
+      card.classList.toggle(
+        'bl-hs-member-card--inspected',
+        card.dataset.heroId === heroId,
+      );
+    }
+  }
 
   function matchesFocusVisible(el: HTMLElement): boolean {
     try {
@@ -1521,22 +1594,33 @@ export function mountHeroSelect(
       headerEl.innerHTML = renderHeroSelectHeaderHtml(vm);
     }
 
-    const rosterKey = `${squadKey}|${vm.inspectedHeroId}`;
-    if (rosterKey !== lastRosterKey) {
-      lastRosterKey = rosterKey;
+    if (squadKey !== lastRosterContentKey) {
+      lastRosterContentKey = squadKey;
+      lastRosterInspectedId = vm.inspectedHeroId;
       rosterEl.innerHTML = renderRosterPaneHtml(vm);
+    } else if (vm.inspectedHeroId !== lastRosterInspectedId) {
+      lastRosterInspectedId = vm.inspectedHeroId;
+      syncRosterInspectedInPlace(vm.inspectedHeroId);
     }
 
-    const dossierKey = `${squadKey}|${vm.inspectedHeroId}|${inspectedSkillSlot}`;
-    if (dossierKey !== lastDossierKey) {
-      lastDossierKey = dossierKey;
+    const dossierContentKey = `${squadKey}|${vm.inspectedHeroId}`;
+    if (dossierContentKey !== lastDossierContentKey) {
+      lastDossierContentKey = dossierContentKey;
+      lastDossierSkillSlot = inspectedSkillSlot;
       dossierEl.innerHTML = renderInspectedDossierHtml(vm, inspectedSkillSlot);
+    } else if (inspectedSkillSlot !== lastDossierSkillSlot) {
+      lastDossierSkillSlot = inspectedSkillSlot;
+      syncDossierSkillInPlace(vm, inspectedSkillSlot);
     }
 
-    const footerKey = `${squadKey}|${vm.inspectedHeroId}|${vm.activePresetId ?? ''}`;
-    if (footerKey !== lastFooterKey) {
-      lastFooterKey = footerKey;
+    const footerContentKey = `${squadKey}|${vm.activePresetId ?? ''}`;
+    if (footerContentKey !== lastFooterContentKey) {
+      lastFooterContentKey = footerContentKey;
+      lastFooterInspectedId = vm.inspectedHeroId;
       footerEl.innerHTML = renderSquadFooterHtml(vm);
+    } else if (vm.inspectedHeroId !== lastFooterInspectedId) {
+      lastFooterInspectedId = vm.inspectedHeroId;
+      syncFooterInspectedInPlace(vm.inspectedHeroId);
     }
 
     restoreKeyboardFocus(focusTestId);

@@ -18,6 +18,7 @@ import {
   renderHeroSelectHtml,
   renderInspectedDossierHtml,
   renderRosterPaneHtml,
+  renderSkillDetailHtml,
   renderSquadFooterHtml,
   sanitizeHexColor,
   sanitizeSquadSelection,
@@ -811,6 +812,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
 class StubElement {
   readonly tagName: string;
   className = '';
+  scrollTop = 0;
   readonly dataset: Record<string, string> = {};
   readonly attributes: Record<string, string> = {};
   children: StubElement[] = [];
@@ -820,9 +822,59 @@ class StubElement {
   private readonly doc: StubDocument;
   focusVisible = false;
 
+  readonly classList = {
+    contains: (token: string): boolean => {
+      return this.className.split(/\s+/).filter(Boolean).includes(token);
+    },
+    add: (...tokens: string[]): void => {
+      const current = new Set(this.className.split(/\s+/).filter(Boolean));
+      for (const token of tokens) {
+        if (token) current.add(token);
+      }
+      this.className = [...current].join(' ');
+      this.attributes.class = this.className;
+    },
+    remove: (...tokens: string[]): void => {
+      const drop = new Set(tokens);
+      const next = this.className
+        .split(/\s+/)
+        .filter((t) => Boolean(t) && !drop.has(t));
+      this.className = next.join(' ');
+      this.attributes.class = this.className;
+    },
+    toggle: (token: string, force?: boolean): boolean => {
+      const has = this.classList.contains(token);
+      const shouldHave = force === undefined ? !has : Boolean(force);
+      if (shouldHave) {
+        this.classList.add(token);
+      } else {
+        this.classList.remove(token);
+      }
+      return shouldHave;
+    },
+  };
+
   constructor(tagName: string, doc: StubDocument) {
     this.tagName = tagName.toUpperCase();
     this.doc = doc;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
+    if (name === 'class') {
+      this.className = value;
+    } else if (name.startsWith('data-')) {
+      const camelKey = name
+        .slice(5)
+        .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      this.dataset[camelKey] = value;
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name)
+      ? this.attributes[name]!
+      : null;
   }
 
   get innerHTML(): string {
@@ -840,30 +892,35 @@ class StubElement {
   }
 
   private parseMarkupIntoChildren(html: string): void {
-    const tagRe = /<(section|header|footer|aside|div|article|button)\b([^>]*)>/gi;
+    const tagRe = /<(\/?)(section|header|footer|aside|div|article|button)\b([^>]*)>/gi;
+    const stack: StubElement[] = [this];
     let match: RegExpExecArray | null = tagRe.exec(html);
     while (match !== null) {
-      const tag = match[1]!;
-      const attrText = match[2] ?? '';
-      const child = new StubElement(tag, this.doc);
-      const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
-      let attrMatch: RegExpExecArray | null = attrRe.exec(attrText);
-      while (attrMatch !== null) {
-        const name = attrMatch[1]!;
-        const value = attrMatch[2]!;
-        child.attributes[name] = value;
-        if (name === 'class') {
-          child.className = value;
-        } else if (name.startsWith('data-')) {
-          const camelKey = name
-            .slice(5)
-            .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-          child.dataset[camelKey] = value;
+      const isClosing = match[1] === '/';
+      const tag = match[2]!.toUpperCase();
+      const attrText = match[3] ?? '';
+      if (isClosing) {
+        for (let i = stack.length - 1; i >= 1; i -= 1) {
+          if (stack[i]!.tagName === tag) {
+            stack.length = i;
+            break;
+          }
         }
-        attrMatch = attrRe.exec(attrText);
+      } else {
+        const parent = stack[stack.length - 1]!;
+        const child = new StubElement(tag, this.doc);
+        const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+        let attrMatch: RegExpExecArray | null = attrRe.exec(attrText);
+        while (attrMatch !== null) {
+          child.setAttribute(attrMatch[1]!, attrMatch[2]!);
+          attrMatch = attrRe.exec(attrText);
+        }
+        child.parent = parent;
+        parent.children.push(child);
+        if (!attrText.trim().endsWith('/')) {
+          stack.push(child);
+        }
       }
-      child.parent = this;
-      this.children.push(child);
       match = tagRe.exec(html);
     }
   }
@@ -905,6 +962,14 @@ class StubElement {
         this.attributes.role === 'tab' &&
         this.dataset.action === 'inspect-skill'
       );
+    }
+    const classMatch = /^\.([a-zA-Z0-9_-]+)$/.exec(selector);
+    if (classMatch) {
+      return this.classList.contains(classMatch[1]!);
+    }
+    const actionMatch = /^\[data-action="([^"]+)"\]$/.exec(selector);
+    if (actionMatch) {
+      return this.dataset.action === actionMatch[1];
     }
     const roleMatch = /^\[data-role="([^"]+)"\]$/.exec(selector);
     if (roleMatch) {
@@ -1143,6 +1208,115 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       expect(container.children).toHaveLength(0);
       handle.confirm();
       expect(onConfirm).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('updates roster, footer, and skill tabs in-place with zero DOM churn and WAI-ARIA roving tabindex', () => {
+    withStubDom((doc, container) => {
+      const handle = mountHeroSelect(container as unknown as HTMLElement, {
+        onConfirm: vi.fn(),
+      });
+      const root = container.children[0]!;
+
+      // 初始 Q 技能 tab 为唯一 tabindex="0"，其余 P/W/E/R 均为 tabindex="-1"
+      const tabRefs = {
+        P: root.querySelector('[data-testid="skill-tab-P"]')!,
+        Q: root.querySelector('[data-testid="skill-tab-Q"]')!,
+        W: root.querySelector('[data-testid="skill-tab-W"]')!,
+        E: root.querySelector('[data-testid="skill-tab-E"]')!,
+        R: root.querySelector('[data-testid="skill-tab-R"]')!,
+      };
+      const firstRecItem = root.querySelector('[data-testid="rec-item-strider_greaves"]')!;
+      expect(tabRefs.Q.getAttribute('tabindex')).toBe('0');
+      expect(tabRefs.Q.getAttribute('aria-selected')).toBe('true');
+      for (const slot of ['P', 'W', 'E', 'R'] as const) {
+        expect(tabRefs[slot].getAttribute('tabindex')).toBe('-1');
+        expect(tabRefs[slot].getAttribute('aria-selected')).toBe('false');
+      }
+
+      // 模拟技能详情框已向下滚动，切换技能 tab 时仅替换 skill-detail-host，不重刷 5 个 tab 与 4 件推荐装节点
+      const initialPanel = root.querySelector('[data-testid="skill-detail-panel"]')!;
+      initialPanel.scrollTop = 48;
+
+      tabRefs.Q.focusVisible = true;
+      tabRefs.Q.focus();
+      root.dispatch('keydown', {
+        target: tabRefs.Q,
+        key: 'ArrowRight',
+        preventDefault: vi.fn(),
+      });
+      expect(handle.getInspectedSkillSlot()).toBe('W');
+      // 同一 DOM 节点引用零重建
+      expect(root.querySelector('[data-testid="skill-tab-P"]')).toBe(tabRefs.P);
+      expect(root.querySelector('[data-testid="skill-tab-Q"]')).toBe(tabRefs.Q);
+      expect(root.querySelector('[data-testid="skill-tab-W"]')).toBe(tabRefs.W);
+      expect(root.querySelector('[data-testid="skill-tab-E"]')).toBe(tabRefs.E);
+      expect(root.querySelector('[data-testid="skill-tab-R"]')).toBe(tabRefs.R);
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).toBe(
+        firstRecItem,
+      );
+      // roving tabindex / aria-selected / active class 就地同步
+      expect(tabRefs.W.getAttribute('tabindex')).toBe('0');
+      expect(tabRefs.W.getAttribute('aria-selected')).toBe('true');
+      expect(tabRefs.W.classList.contains('bl-hs-skill-tab--active')).toBe(true);
+      expect(tabRefs.Q.getAttribute('tabindex')).toBe('-1');
+      expect(tabRefs.Q.getAttribute('aria-selected')).toBe('false');
+      expect(tabRefs.Q.classList.contains('bl-hs-skill-tab--active')).toBe(false);
+      expect(doc.activeElement).toBe(tabRefs.W);
+
+      const updatedPanels = root.querySelectorAll('[data-testid="skill-detail-panel"]');
+      expect(updatedPanels).toHaveLength(1);
+      expect(updatedPanels[0]!.scrollTop).toBe(0);
+      expect(updatedPanels[0]!.attributes['aria-labelledby']).toBe('bl-hs-tab-W');
+
+      // 捕获名册 6 张卡片与底部 3 张出征卡节点引用：切换检视英雄时名册与底部零 innerHTML 重建
+      const wpCard = root.querySelector('[data-testid="hero-card-windplume"]')!;
+      const iwCard = root.querySelector('[data-testid="hero-card-ironwall"]')!;
+      const wpInspectBtn = root.querySelector('[data-testid="inspect-hero-windplume"]')!;
+      const iwInspectBtn = root.querySelector('[data-testid="inspect-hero-ironwall"]')!;
+      const mainFooterCard = root.querySelector('[data-testid="squad-slot-main"]')!;
+      const comp1FooterCard = root.querySelector('[data-testid="squad-slot-companion1"]')!;
+
+      expect(wpCard.classList.contains('bl-hs-card--inspected')).toBe(true);
+      expect(iwCard.classList.contains('bl-hs-card--inspected')).toBe(false);
+      expect(mainFooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(true);
+      expect(comp1FooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(false);
+
+      iwInspectBtn.focusVisible = true;
+      iwInspectBtn.focus();
+      root.dispatch('click', { target: iwInspectBtn });
+
+      expect(handle.getViewModel().inspectedHeroId).toBe('ironwall');
+      expect(handle.getInspectedSkillSlot()).toBe('Q');
+      // 名册与底部均保持原 DOM 节点引用不变
+      expect(root.querySelector('[data-testid="hero-card-windplume"]')).toBe(wpCard);
+      expect(root.querySelector('[data-testid="hero-card-ironwall"]')).toBe(iwCard);
+      expect(root.querySelector('[data-testid="inspect-hero-ironwall"]')).toBe(iwInspectBtn);
+      expect(root.querySelector('[data-testid="squad-slot-main"]')).toBe(mainFooterCard);
+      expect(root.querySelector('[data-testid="squad-slot-companion1"]')).toBe(comp1FooterCard);
+      // 聚焦态与 aria-pressed / 高亮类就地翻转
+      expect(wpCard.classList.contains('bl-hs-card--inspected')).toBe(false);
+      expect(wpInspectBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(iwCard.classList.contains('bl-hs-card--inspected')).toBe(true);
+      expect(iwInspectBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(mainFooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(false);
+      expect(comp1FooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(true);
+      expect(doc.activeElement).toBe(iwInspectBtn);
+
+      // 切换至未上阵英雄（夜燕）时底部 3 卡均取消 inspected 高亮
+      handle.inspectHero('nightswallow');
+      expect(mainFooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(false);
+      expect(comp1FooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(false);
+
+      // 直接验证 renderSkillDetailHtml 独立导出契约
+      const detailHtml = renderSkillDetailHtml(
+        handle.getViewModel().inspectedHero,
+        'R',
+      );
+      expect(detailHtml).toContain('>[R] 孤燕绝影<');
+      expect(detailHtml).toContain('18%/24%');
+
+      handle.destroy();
     });
   });
 });
