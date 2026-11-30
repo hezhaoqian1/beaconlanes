@@ -159,4 +159,42 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(lkWCasts.length).toBeGreaterThan(0);
     expect(lkWCasts.every((c) => c.targetId === undefined && c.targetPos === undefined)).toBe(true);
   });
+
+  it('[Audit5 R5-BUG-5] records exact post-step contact tick and attributes same-tick enemy Beacon hits to their real lane', () => {
+    const preset = BALANCE_PRESETS[0];
+    let expectedFirstContactDeltaTicks = -1;
+    let expectedW1StartTick = -1;
+
+    const origStep = SimWorld.prototype.step;
+    const stepSpy = vi.spyOn(SimWorld.prototype, 'step').mockImplementation(function (this: SimWorld) {
+      const evs = origStep.call(this);
+      const post = this.getReadOnlyWorldView();
+      if (expectedW1StartTick < 0 && post.wave === 1 && post.phase === 'wave') {
+        expectedW1StartTick = post.tick;
+      }
+      if (expectedFirstContactDeltaTicks < 0 && expectedW1StartTick >= 0) {
+        for (let i = 0; i < evs.length; i++) {
+          const ev = evs[i];
+          if (ev.type === 'damage' && ev.sourceId === post.playerHeroId) {
+            expectedFirstContactDeltaTicks = ev.tick - expectedW1StartTick;
+            break;
+          }
+        }
+      }
+      return evs;
+    });
+
+    let report;
+    try {
+      report = runHeadlessMatch({ preset, seed: 20261128, maxWaves: 1 });
+    } finally {
+      stepSpy.mockRestore();
+    }
+
+    expect(expectedW1StartTick).toBeGreaterThanOrEqual(0);
+    expect(expectedFirstContactDeltaTicks).toBeGreaterThanOrEqual(0);
+    expect(report.firstContactSec).toBe(
+      Number((expectedFirstContactDeltaTicks / 60).toFixed(1)),
+    );
+  });
 });

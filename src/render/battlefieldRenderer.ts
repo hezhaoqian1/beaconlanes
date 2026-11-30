@@ -3070,7 +3070,8 @@ export class BattlefieldRenderer {
         }
 
         case 'damage': {
-          const involvesPlayer = ev.sourceId === playerId || ev.targetId === playerId;
+          const isPlayerTarget = ev.targetId === playerId;
+          const involvesPlayer = ev.sourceId === playerId || isPlayerTarget;
           const bigHit = ev.amount >= 65;
 
           if ((involvesPlayer || bigHit) && (involvesPlayer || isVisiblePos(ev.pos))) {
@@ -3094,13 +3095,15 @@ export class BattlefieldRenderer {
 
             if (ev.amount >= 1) {
               const color =
-                ev.targetId === playerId
+                isPlayerTarget
                   ? '#ffaa5c'
                   : ev.damageType === 'magic'
                     ? '#93d8ff'
                     : ev.damageType === 'true'
                       ? '#ffffff'
                       : '#ffe7bd';
+              // Only incoming damage on the player hero bypasses the per-frame float cap;
+              // outgoing player AoE hits stay budgeted so dense waves never burst all 28 Text textures.
               this.spawnAggregatedDamageText(
                 ev.targetId,
                 ev.pos.x,
@@ -3108,7 +3111,7 @@ export class BattlefieldRenderer {
                 ev.amount,
                 color,
                 bigHit,
-                involvesPlayer,
+                isPlayerTarget,
               );
             } else if (ev.blocked >= 1) {
               this.spawnFloatingText(
@@ -3118,7 +3121,7 @@ export class BattlefieldRenderer {
                 '#ffe594',
                 0.9,
                 0.65,
-                involvesPlayer,
+                isPlayerTarget,
               );
             }
           }
@@ -3165,7 +3168,7 @@ export class BattlefieldRenderer {
                 ev.isLastHitByPlayer ? '#ffd966' : '#d6c18b',
                 ev.isLastHitByPlayer ? 1.14 : 0.88,
                 0.98,
-                ev.isLastHitByPlayer || ev.victimKind === 'boss' || ev.victimKind === 'beast',
+                ev.victimKind === 'boss' || ev.victimKind === 'beast',
               );
             }
           }
