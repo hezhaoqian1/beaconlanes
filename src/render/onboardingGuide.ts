@@ -72,13 +72,17 @@ export interface OnboardingGuideState {
   supportedLaneW3: boolean;
   w3DoneTick: number | null;
   w3StartLane: LaneId | null;
+  w3WaveStartTick: number | null;
+  w3TargetLane: LaneId | null;
   spawnPos: { x: number; y: number } | null;
   completedBannerStartTick: number | null;
 }
 
 const STEP_TOAST_TICKS = Math.round(2.4 * SIM_TICK_RATE); // 2.4s green confirmation then auto-hide
 const COMPLETION_BANNER_TICKS = 3 * SIM_TICK_RATE; // 3.0s brief graduation pill
-const MOVE_DETECT_DIST_SQ = 45 * 45;
+const MOVE_DETECT_DIST_SQ = 90 * 90; // purposeful ~0.5s move toward frontline (not a 0.25s twitch)
+const W3_PRESSURE_SETTLE_TICKS = Math.round(0.8 * SIM_TICK_RATE); // 0.8s settle after W3 wave spawn
+const W3_FALLBACK_SHOW_TICKS = 3 * SIM_TICK_RATE; // 3.0s fallback if all wings start calm
 const COLOR_GUIDE_CYAN = 0x5ce6d8;
 const COLOR_GUIDE_AMBER = 0xf2b84b;
 const LANE_LABELS: Readonly<Record<LaneId, string>> = {
@@ -149,6 +153,8 @@ export function createOnboardingGuideState(): OnboardingGuideState {
     supportedLaneW3: false,
     w3DoneTick: null,
     w3StartLane: null,
+    w3WaveStartTick: null,
+    w3TargetLane: null,
     spawnPos: null,
     completedBannerStartTick: null,
   };
@@ -166,6 +172,8 @@ export function resetOnboardingGuideState(state: OnboardingGuideState): void {
   state.supportedLaneW3 = false;
   state.w3DoneTick = null;
   state.w3StartLane = null;
+  state.w3WaveStartTick = null;
+  state.w3TargetLane = null;
   state.spawnPos = null;
   state.completedBannerStartTick = null;
 }
@@ -341,6 +349,47 @@ function pickWave1FrontlineTarget(view: SimWorldView, isThreeLane: boolean): Rea
   return isThreeLane ? { x: 600, y: 560 } : { x: 600, y: 980 };
 }
 
+function isLaneHotForSupport(status: LaneAlertStatus | undefined): boolean {
+  if (!status) {
+    return false;
+  }
+  return (
+    status.isLeaking ||
+    status.urgency === 'critical' ||
+    status.urgency === 'pressure' ||
+    status.missingTowers > 0
+  );
+}
+
+function isWave3PromptReady(
+  state: OnboardingGuideState,
+  view: SimWorldView,
+  originLane: LaneId,
+  alerts?: Readonly<Record<LaneId, LaneAlertStatus>>,
+): boolean {
+  if (state.w3TargetLane !== null) {
+    // Strictly monotonic reveal: once locked & shown, never flicker hidden if a lane cools briefly
+    return true;
+  }
+  if (state.w3WaveStartTick === null) {
+    return true;
+  }
+  const elapsed = Math.max(0, view.tick - state.w3WaveStartTick);
+  if (elapsed >= W3_FALLBACK_SHOW_TICKS) {
+    return true;
+  }
+  if (elapsed < W3_PRESSURE_SETTLE_TICKS) {
+    return false;
+  }
+  for (let i = 0; i < view.activeLanes.length; i++) {
+    const lane = view.activeLanes[i];
+    if (lane !== originLane && isLaneHotForSupport(alerts?.[lane])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function updateOnboardingFromWorld(
   state: OnboardingGuideState,
   view: SimWorldView,
@@ -350,6 +399,33 @@ export function updateOnboardingFromWorld(
 ): void {
   const wave = view.wave;
   const playerId = view.playerHeroId;
+  const originLane = state.w3StartLane ?? 'mid';
+
+  if (wave === 3 && view.phase === 'wave' && state.w3WaveStartTick === null) {
+    state.w3WaveStartTick = view.tick;
+  }
+
+  // Lock the Wave 3 recommended support lane once prompt timing settles (only overriding on a true
+  // emergency leak on another lane) so the arrow & CTA never flip-flop mid-wave.
+  if (
+    wave === 3 &&
+    view.phase === 'wave' &&
+    !state.supportedLaneW3 &&
+    view.activeLanes.length > 1 &&
+    isWave3PromptReady(state, view, originLane, alerts)
+  ) {
+    if (state.w3TargetLane === null) {
+      state.w3TargetLane = pickRecommendedSupportLane(view, alerts, originLane).lane;
+    } else if (alerts && !alerts[state.w3TargetLane]?.isLeaking) {
+      for (let i = 0; i < view.activeLanes.length; i++) {
+        const lane = view.activeLanes[i];
+        if (lane !== originLane && alerts[lane]?.isLeaking) {
+          state.w3TargetLane = lane;
+          break;
+        }
+      }
+    }
+  }
 
   if (playerHero) {
     if (state.spawnPos === null) {
@@ -373,9 +449,14 @@ export function updateOnboardingFromWorld(
       view.activeLanes.length > 1
     ) {
       const heroZone = getHeroLaneZone(playerHero);
-      const originLane = state.w3StartLane ?? 'mid';
-      // Require rotating into another lane (never auto-complete on tick 0 in the same lane from W2)
-      if (heroZone !== null && heroZone !== originLane) {
+      const targetLane = state.w3TargetLane ?? pickRecommendedSupportLane(view, alerts, originLane).lane;
+      // Complete when arriving at the guided target lane (or another actively pressured/leaking wing),
+      // never when staying in the starting lane or wandering into a calm opposite lane while a wing leaks.
+      if (
+        heroZone !== null &&
+        heroZone !== originLane &&
+        (heroZone === targetLane || isLaneHotForSupport(alerts?.[heroZone]))
+      ) {
         state.peekedLaneW3 = true;
         state.supportedLaneW3 = true;
       }
@@ -385,15 +466,17 @@ export function updateOnboardingFromWorld(
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (ev.type === 'skill_cast' && ev.heroId === playerId) {
-      if (wave <= 1) {
+      if (wave <= 1 && view.phase === 'wave') {
+        // Credit Wave 1 skill cast in real combat (never on empty air during Prep)
         state.castSkillW1 = true;
       } else if (wave === 3 && view.phase === 'wave') {
         if (view.activeLanes.length <= 1) {
           state.peekedLaneW3 = true;
           state.supportedLaneW3 = true;
         } else if (playerHero && !state.supportedLaneW3) {
-          const rec = pickRecommendedSupportLane(view, alerts, state.w3StartLane);
-          if (isHeroInLane(playerHero, rec.lane)) {
+          const targetLane =
+            state.w3TargetLane ?? pickRecommendedSupportLane(view, alerts, originLane).lane;
+          if (isHeroInLane(playerHero, targetLane)) {
             state.peekedLaneW3 = true;
             state.supportedLaneW3 = true;
           }
@@ -567,7 +650,35 @@ export function evaluateOnboardingCard(
       };
     }
 
-    // Step 1b: player moved -> immediately switch to skill casting + spotlight Q/F cards
+    // Step 1b-prep: hero reached position during Prep -> prompt starting Wave 1 first (never waste Q/F on empty air!)
+    if (isPrep) {
+      return {
+        visible: true,
+        collapsed: state.collapsed,
+        completedAll: false,
+        stageWave: 1,
+        badge: '1/3 · 开波',
+        title: '已就位 · 按 Space 开波',
+        subtitle: null,
+        progressText: '1 / 2',
+        steps: [
+          {
+            id: 'w1_start',
+            text: '已就位 · 按 Space 开波',
+            keyHint: 'Space',
+            completed: false,
+          },
+        ],
+        ctaLabel: '开波 Space',
+        ctaAction: 'start_wave',
+        ctaLane: null,
+        spotlight: null,
+        spotlightLane: null,
+        worldCue: null,
+      };
+    }
+
+    // Step 1b-wave: enemies are live -> spotlight Q/F skill cards for real combat cast
     return {
       visible: true,
       collapsed: state.collapsed,
@@ -585,24 +696,23 @@ export function evaluateOnboardingCard(
           completed: false,
         },
       ],
-      ctaLabel: isPrep ? '开波 Space' : null,
-      ctaAction: isPrep ? 'start_wave' : null,
+      ctaLabel: null,
+      ctaAction: null,
       ctaLane: null,
       spotlight: 'skills_qf',
       spotlightLane: null,
-      worldCue:
-        !state.collapsed && !isPrep
-          ? {
-              kind: 'frontline',
-              targetPos: pickWave1FrontlineTarget(view, isThreeLane),
-              lane: 'mid',
-              color: COLOR_GUIDE_CYAN,
-            }
-          : null,
+      worldCue: !state.collapsed
+        ? {
+            kind: 'frontline',
+            targetPos: pickWave1FrontlineTarget(view, isThreeLane),
+            lane: 'mid',
+            color: COLOR_GUIDE_CYAN,
+          }
+        : null,
     };
   }
 
-  // Wave 2: ONLY Tower Repair — stay completely quiet until a tower actually takes damage!
+  // Wave 2: ONLY Tower Repair — stay completely quiet until a tower is meaningfully hurt AND repair is affordable!
   if (wave === 2) {
     if (state.repairedTowerW2) {
       if (state.w2DoneTick === null || view.tick - state.w2DoneTick >= STEP_TOAST_TICKS) {
@@ -633,12 +743,12 @@ export function evaluateOnboardingCard(
       };
     }
 
-    // Just-in-time: do NOT nag if every tower is still at full HP
-    if (!hasDamagedTower) {
+    // Just-in-time: do NOT nag if every tower is healthy OR the player cannot afford repair yet
+    const canRepairNow = view.economy.gold >= repairCost;
+    if (!hasDamagedTower || !canRepairNow) {
       return makeHiddenCard(state, 2, false);
     }
 
-    const canRepairNow = view.economy.gold >= repairCost;
     const worldCue: OnboardingWorldCue | null =
       !state.collapsed && damagedTowerPos
         ? {
@@ -666,8 +776,8 @@ export function evaluateOnboardingCard(
           completed: false,
         },
       ],
-      ctaLabel: canRepairNow ? `修塔 ${repairCost}g` : null,
-      ctaAction: canRepairNow ? 'repair_tower' : null,
+      ctaLabel: `修塔 ${repairCost}g`,
+      ctaAction: 'repair_tower',
       ctaLane: null,
       spotlight: 'repair_btn',
       spotlightLane: null,
@@ -675,7 +785,7 @@ export function evaluateOnboardingCard(
     };
   }
 
-  // Wave 3: ONLY Cross-Lane Support — stay quiet in Prep, appear right when Wave 3 combat starts!
+  // Wave 3: ONLY Cross-Lane Support — stay quiet in Prep, appear once real lane pressure settles!
   if (isThreeLane && isPrep && !state.supportedLaneW3) {
     return makeHiddenCard(state, 3, false);
   }
@@ -710,11 +820,18 @@ export function evaluateOnboardingCard(
     };
   }
 
-  const rec = pickRecommendedSupportLane(view, alerts, state.w3StartLane);
-  const laneName = LANE_LABELS[rec.lane];
-  const arrow = LANE_DIR_ARROWS[rec.lane];
+  const originLane = state.w3StartLane ?? 'mid';
+  if (isThreeLane && !isWave3PromptReady(state, view, originLane, alerts)) {
+    return makeHiddenCard(state, 3, false);
+  }
+
+  const targetLane =
+    state.w3TargetLane ?? pickRecommendedSupportLane(view, alerts, originLane).lane;
+  const laneName = LANE_LABELS[targetLane];
+  const arrow = LANE_DIR_ARROWS[targetLane];
   const peeked = state.peekedLaneW3;
-  const focusPos = alerts?.[rec.lane]?.focusPos ?? LANE_FALLBACK_POS[rec.lane];
+  const targetAlert = alerts?.[targetLane];
+  const focusPos = targetAlert?.focusPos ?? LANE_FALLBACK_POS[targetLane];
   // Guide across the woodland crossing toward the lane's defense front rather than the top rift
   const cuePos: Vec2 = {
     x: focusPos.x,
@@ -722,9 +839,20 @@ export function evaluateOnboardingCard(
   };
 
   if (isThreeLane) {
+    const statusWord = targetAlert?.isLeaking
+      ? '漏兵'
+      : targetAlert?.urgency === 'critical'
+        ? '告急'
+        : (targetAlert?.missingTowers ?? 0) > 0
+          ? '缺口'
+          : targetAlert?.urgency === 'pressure'
+            ? '承压'
+            : null;
     const prompt = peeked
       ? `沿箭头去${laneName}支援`
-      : `${laneName}承压 · 换路支援`;
+      : statusWord !== null
+        ? `${laneName}${statusWord} · 换路支援`
+        : `前往${laneName} · 换路支援`;
     return {
       visible: true,
       collapsed: state.collapsed,
@@ -744,14 +872,14 @@ export function evaluateOnboardingCard(
       ],
       ctaLabel: !peeked ? `看${laneName} ${arrow}` : null,
       ctaAction: !peeked ? 'focus_lane' : null,
-      ctaLane: !peeked ? rec.lane : null,
+      ctaLane: !peeked ? targetLane : null,
       spotlight: 'lane_pill',
-      spotlightLane: rec.lane,
+      spotlightLane: targetLane,
       worldCue: !state.collapsed
         ? {
             kind: 'support_lane',
             targetPos: cuePos,
-            lane: rec.lane,
+            lane: targetLane,
             color: COLOR_GUIDE_AMBER,
           }
         : null,

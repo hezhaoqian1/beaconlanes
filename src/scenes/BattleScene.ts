@@ -21,7 +21,7 @@ import {
   type StorageLike,
 } from '../sim/core/persistence.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
-import { SoundEngine, syncSanctuaryZoneAudio } from '../audio/soundEngine.ts';
+import { SoundEngine, syncHeroZoneAudio } from '../audio/soundEngine.ts';
 import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefieldRenderer.ts';
 import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
@@ -407,7 +407,7 @@ export class BattleScene extends Phaser.Scene {
       steps += 1;
     }
 
-    let sanctuaryCastHeroId: EntityId | null = null;
+    let bespokeUltHeroId: EntityId | null = null;
     if (steps > 0) {
       this.latestView = this.world.getReadOnlyWorldView();
       const playerAliveAfterStep = this.findPlayerHero(this.latestView)?.alive ?? false;
@@ -420,7 +420,7 @@ export class BattleScene extends Phaser.Scene {
           this.syncMovementInput();
         }
       }
-      sanctuaryCastHeroId = syncSanctuaryZoneAudio(
+      bespokeUltHeroId = syncHeroZoneAudio(
         this.latestView.zones,
         this.latestView.tick,
         this.seenAudioZoneIds,
@@ -430,13 +430,13 @@ export class BattleScene extends Phaser.Scene {
 
     if (tickEvents.length > 0) {
       const soundEvents =
-        sanctuaryCastHeroId !== null
+        bespokeUltHeroId !== null
           ? tickEvents.filter(
               (ev) =>
                 !(
                   ev.type === 'skill_cast' &&
                   ev.slot === 'R' &&
-                  ev.heroId === sanctuaryCastHeroId
+                  ev.heroId === bespokeUltHeroId
                 ),
             )
           : tickEvents;
@@ -898,7 +898,6 @@ export class BattleScene extends Phaser.Scene {
     if (qx !== 0 || qy !== 0) {
       this.lanePeekTarget = null;
       this.lanePeekTimer = 0;
-      this.hud.notifyOnboardingAction('moved');
     }
     if (qx === this.lastMoveX && qy === this.lastMoveY) {
       return;

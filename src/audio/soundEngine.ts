@@ -19,6 +19,11 @@ export type AudioCueKind =
   | 'sanctuary_deflect'
   | 'sanctuary_clutch_save'
   | 'sanctuary_bloom'
+  | 'ironwall_q_refund'
+  | 'ironwall_rock_wave'
+  | 'ironwall_r_cast'
+  | 'ironwall_r_tremor'
+  | 'ironwall_r_detonate'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -28,7 +33,12 @@ export type AlertAudioCueKind =
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
   | 'sanctuary_clutch_save'
-  | 'sanctuary_bloom';
+  | 'sanctuary_bloom'
+  | 'ironwall_q_refund'
+  | 'ironwall_rock_wave'
+  | 'ironwall_r_cast'
+  | 'ironwall_r_tremor'
+  | 'ironwall_r_detonate';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -76,6 +86,11 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   sanctuary_deflect: 0.18,
   sanctuary_clutch_save: 0.25,
   sanctuary_bloom: 0.3,
+  ironwall_q_refund: 0.22,
+  ironwall_rock_wave: 0.28,
+  ironwall_r_cast: 0.3,
+  ironwall_r_tremor: 0.24,
+  ironwall_r_detonate: 0.3,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -87,6 +102,11 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   sanctuary_deflect: { gain: 0.85, priority: 74 },
   sanctuary_clutch_save: { gain: 0.98, priority: 94 },
   sanctuary_bloom: { gain: 0.92, priority: 88 },
+  ironwall_q_refund: { gain: 0.88, priority: 80 },
+  ironwall_rock_wave: { gain: 0.9, priority: 78 },
+  ironwall_r_cast: { gain: 0.96, priority: 90 },
+  ironwall_r_tremor: { gain: 0.78, priority: 72 },
+  ironwall_r_detonate: { gain: 0.98, priority: 94 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -735,6 +755,16 @@ export class SoundEngine {
           return this.playSanctuaryClutchSave(ctx, bus, t0, gain);
         case 'sanctuary_bloom':
           return this.playSanctuaryBloom(ctx, bus, t0, gain);
+        case 'ironwall_q_refund':
+          return this.playIronwallQRefund(ctx, bus, t0, gain);
+        case 'ironwall_rock_wave':
+          return this.playIronwallRockWave(ctx, bus, t0, gain);
+        case 'ironwall_r_cast':
+          return this.playIronwallRCast(ctx, bus, t0, gain);
+        case 'ironwall_r_tremor':
+          return this.playIronwallRTremor(ctx, bus, t0, gain);
+        case 'ironwall_r_detonate':
+          return this.playIronwallRDetonate(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -1739,15 +1769,219 @@ export class SoundEngine {
     });
     return 0.95;
   }
+
+  private playIronwallQRefund(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Ironwall Q 3+ enemy CD refund ("裂垣返冷"): crisp rising bronze anvil chime (392Hz -> 587Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.24,
+      freqStart: 392.0,
+      freqEnd: 587.33,
+      peakGain: 0.18 * gain,
+      attack: 0.006,
+      filterType: 'lowpass',
+      filterFreqStart: 2400,
+      filterFreqEnd: 1200,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.045,
+      duration: 0.24,
+      freqStart: 587.33,
+      freqEnd: 1174.66,
+      peakGain: 0.13 * gain,
+      attack: 0.005,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.04,
+      peakGain: 0.07 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 2200,
+      freqEnd: 3400,
+      q: 2.0,
+    });
+    return 0.3;
+  }
+
+  private playIronwallRockWave(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Ironwall 10-stack Passive ("磐岩承压"): heavy stone-fissure bass drop (96Hz -> 38Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.36,
+      freqStart: 96.0,
+      freqEnd: 38.0,
+      peakGain: 0.24 * gain,
+      attack: 0.008,
+      hold: 0.04,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.28,
+      freqStart: 146.83,
+      freqEnd: 65.41,
+      peakGain: 0.13 * gain,
+      attack: 0.008,
+      filterType: 'lowpass',
+      filterFreqStart: 620,
+      filterFreqEnd: 180,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.24,
+      peakGain: 0.15 * gain,
+      attack: 0.005,
+      filterType: 'lowpass',
+      freqStart: 420,
+      freqEnd: 110,
+      q: 1.4,
+    });
+    return 0.4;
+  }
+
+  private playIronwallRCast(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Ironwall R Beat 1 ("千钧封岳"): tectonic earth stomp (86Hz -> 32Hz) + bronze stone chord (E3 + B3)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.62,
+      freqStart: 86.0,
+      freqEnd: 32.0,
+      peakGain: 0.26 * gain,
+      attack: 0.01,
+      hold: 0.09,
+    });
+    const stoneChord = [
+      { freq: 164.81, delay: 0.015, level: 0.15, dur: 0.84 }, // E3
+      { freq: 246.94, delay: 0.035, level: 0.14, dur: 0.82 }, // B3
+      { freq: 329.63, delay: 0.055, level: 0.1, dur: 0.78 }, // E4
+    ];
+    for (let i = 0; i < stoneChord.length; i++) {
+      const n = stoneChord[i];
+      this.scheduleTone(ctx, bus, {
+        type: i === 2 ? 'sine' : 'triangle',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.018,
+        hold: 0.16,
+        filterType: i < 2 ? 'lowpass' : undefined,
+        filterFreqStart: i < 2 ? 1200 : undefined,
+        filterFreqEnd: i < 2 ? 420 : undefined,
+      });
+    }
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.32,
+      peakGain: 0.16 * gain,
+      attack: 0.006,
+      filterType: 'lowpass',
+      freqStart: 540,
+      freqEnd: 120,
+      q: 1.2,
+    });
+    return 0.9;
+  }
+
+  private playIronwallRTremor(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Ironwall R Beat 2 ("千钧震波"): rhythmic 0.50s seismic pulse (92Hz -> 46Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.21,
+      freqStart: 92.0,
+      freqEnd: 46.0,
+      peakGain: 0.18 * gain,
+      attack: 0.006,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.13,
+      peakGain: 0.09 * gain,
+      attack: 0.004,
+      filterType: 'bandpass',
+      freqStart: 320,
+      freqEnd: 140,
+      q: 1.5,
+    });
+    return 0.24;
+  }
+
+  private playIronwallRDetonate(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Ironwall R Beat 3 ("千钧引爆"): Lv12 expiry heavy bronze harmonic chord (110 + 220 + 330 + 440Hz) + shatter burst
+    const bronzeChord = [
+      { freq: 110.0, type: 'sawtooth' as const, delay: 0, level: 0.16, dur: 0.84 },
+      { freq: 220.0, type: 'triangle' as const, delay: 0.014, level: 0.14, dur: 0.8 },
+      { freq: 330.0, type: 'triangle' as const, delay: 0.028, level: 0.12, dur: 0.76 },
+      { freq: 440.0, type: 'sine' as const, delay: 0.042, level: 0.11, dur: 0.72 },
+    ];
+    for (let i = 0; i < bronzeChord.length; i++) {
+      const n = bronzeChord[i];
+      this.scheduleTone(ctx, bus, {
+        type: n.type,
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.012,
+        hold: 0.14,
+        filterType: n.type !== 'sine' ? 'lowpass' : undefined,
+        filterFreqStart: n.type !== 'sine' ? 1600 : undefined,
+        filterFreqEnd: n.type !== 'sine' ? 480 : undefined,
+      });
+    }
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.34,
+      peakGain: 0.18 * gain,
+      attack: 0.005,
+      filterType: 'lowpass',
+      freqStart: 760,
+      freqEnd: 130,
+      q: 1.1,
+    });
+    return 0.88;
+  }
 }
 
 /**
- * Inspects active SimWorld zones for unseen Lanternkeeper 3-beat "不灭长明" R markers
- * (`长明庇护`, `长明抵挡`, `绝境救下`, `长明绽放`), plays corresponding rate-limited Web Audio
- * cues, prunes expired zone IDs, and returns the caster hero ID if `sanctuary_cast` played
- * so BattleScene can suppress the generic `skill_r` cue for that cast without harmonic clash.
+ * Inspects active SimWorld zones for unseen hero climax markers (Lanternkeeper 3-beat "不灭长明"
+ * and Ironwall heavy-tank Q/Passive/R 3-beat zones), plays rate-limited bespoke Web Audio cues,
+ * prunes expired zone IDs, and returns the caster hero ID if a bespoke R-cast cue played
+ * (`sanctuary_cast` or `ironwall_r_cast`) so BattleScene suppresses the generic D-major `skill_r`
+ * without harmonic clash.
  */
-export function syncSanctuaryZoneAudio(
+export function syncHeroZoneAudio(
   zones: readonly ZoneEffectState[],
   tick: number,
   seenZoneIds: Set<EntityId>,
@@ -1757,26 +1991,54 @@ export function syncSanctuaryZoneAudio(
   let hasDeflect = false;
   let hasClutchSave = false;
   let hasBloom = false;
+  let hasIronwallQRefund = false;
+  let hasIronwallRockWave = false;
+  let ironwallRCastHeroId: EntityId | null = null;
+  let hasIronwallRTremor = false;
+  let hasIronwallRDetonate = false;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
     if (zone.remainingTicks <= 0 || seenZoneIds.has(zone.id)) {
       continue;
     }
-    if (zone.label === '长明庇护') {
-      seenZoneIds.add(zone.id);
-      if (sanctuaryCastHeroId === null) {
-        sanctuaryCastHeroId = zone.sourceId;
-      }
-    } else if (zone.label === '长明抵挡') {
-      seenZoneIds.add(zone.id);
-      hasDeflect = true;
-    } else if (zone.label === '绝境救下') {
-      seenZoneIds.add(zone.id);
-      hasClutchSave = true;
-    } else if (zone.label === '长明绽放') {
-      seenZoneIds.add(zone.id);
-      hasBloom = true;
+    switch (zone.label) {
+      case '长明庇护':
+        seenZoneIds.add(zone.id);
+        if (sanctuaryCastHeroId === null) sanctuaryCastHeroId = zone.sourceId;
+        break;
+      case '长明抵挡':
+        seenZoneIds.add(zone.id);
+        hasDeflect = true;
+        break;
+      case '绝境救下':
+        seenZoneIds.add(zone.id);
+        hasClutchSave = true;
+        break;
+      case '长明绽放':
+        seenZoneIds.add(zone.id);
+        hasBloom = true;
+        break;
+      case '裂垣返冷':
+        seenZoneIds.add(zone.id);
+        hasIronwallQRefund = true;
+        break;
+      case '磐岩承压':
+        seenZoneIds.add(zone.id);
+        hasIronwallRockWave = true;
+        break;
+      case '千钧封岳':
+        seenZoneIds.add(zone.id);
+        if (ironwallRCastHeroId === null) ironwallRCastHeroId = zone.sourceId;
+        break;
+      case '千钧震波':
+        seenZoneIds.add(zone.id);
+        hasIronwallRTremor = true;
+        break;
+      case '千钧引爆':
+        seenZoneIds.add(zone.id);
+        hasIronwallRDetonate = true;
+        break;
     }
   }
 
@@ -1802,16 +2064,41 @@ export function syncSanctuaryZoneAudio(
   if (hasClutchSave) {
     engine.triggerAlertCue('sanctuary_clutch_save', tick);
   }
-  let playedCast = false;
-  if (sanctuaryCastHeroId !== null) {
-    playedCast = engine.triggerAlertCue('sanctuary_cast', tick);
+  if (hasIronwallRDetonate) {
+    engine.triggerAlertCue('ironwall_r_detonate', tick);
+  }
+  let playedUltimateHeroId: EntityId | null = null;
+  if (sanctuaryCastHeroId !== null && engine.triggerAlertCue('sanctuary_cast', tick)) {
+    playedUltimateHeroId = sanctuaryCastHeroId;
+  }
+  if (ironwallRCastHeroId !== null && engine.triggerAlertCue('ironwall_r_cast', tick)) {
+    playedUltimateHeroId = playedUltimateHeroId ?? ironwallRCastHeroId;
   }
   if (hasBloom) {
     engine.triggerAlertCue('sanctuary_bloom', tick);
   }
+  if (hasIronwallQRefund) {
+    engine.triggerAlertCue('ironwall_q_refund', tick);
+  }
+  if (hasIronwallRockWave) {
+    engine.triggerAlertCue('ironwall_rock_wave', tick);
+  }
   if (hasDeflect) {
     engine.triggerAlertCue('sanctuary_deflect', tick);
   }
+  if (hasIronwallRTremor) {
+    engine.triggerAlertCue('ironwall_r_tremor', tick);
+  }
 
-  return playedCast ? sanctuaryCastHeroId : null;
+  return playedUltimateHeroId;
+}
+
+/** Backwards-compatible alias for Lanternkeeper sanctuary zone audio sync. */
+export function syncSanctuaryZoneAudio(
+  zones: readonly ZoneEffectState[],
+  tick: number,
+  seenZoneIds: Set<EntityId>,
+  engine: Partial<Pick<SoundEngine, 'triggerAlertCue'>> | null | undefined,
+): EntityId | null {
+  return syncHeroZoneAudio(zones, tick, seenZoneIds, engine);
 }
