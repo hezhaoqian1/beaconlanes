@@ -40,18 +40,27 @@ import {
   IRONWALL_Q_GATHER_AHEAD,
   IRONWALL_Q_PULL_MAX_DISTANCE,
   IRONWALL_Q_PULL_RATIO,
+  IRONWALL_Q_REFUND_FLASH_TICKS,
+  IRONWALL_Q_REFUND_VFX_TICKS,
   IRONWALL_Q_VFX_RADIUS,
   IRONWALL_Q_VFX_TICKS,
+  IRONWALL_R_DETONATE_FLASH_TICKS,
   IRONWALL_R_DETONATE_RATIO,
   IRONWALL_R_DETONATE_SLOW_MAGNITUDE,
   IRONWALL_R_DETONATE_SLOW_TICKS,
   IRONWALL_R_DETONATE_VFX_TICKS,
   IRONWALL_R_INITIAL_RATIO,
   IRONWALL_R_PERIODIC_RATIO,
+  IRONWALL_R_TREMOR_VFX_TICKS,
   IRONWALL_SIGNATURE_COLOR,
   IRONWALL_W_DAMAGE_REDUCTION,
   IRONWALL_W_TOWER_SHIELD_RATIO,
+  computeIronwallEPreview,
+  computeIronwallQPreview,
+  computeIronwallRPreview,
+  computeIronwallWPreview,
   createHeroSystem,
+  findNearestShareableAllyTower,
   getXpToNextLevel,
   syncHeroUnitStats,
 } from '../index';
@@ -421,6 +430,16 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
       lastTauntCount: 0,
       activeSealRings: 0,
       shockwaveFlashRemainingSeconds: 0,
+      tauntRemainingSeconds: 0,
+      towerShieldShareRemainingSeconds: 0,
+      lastSharedTowerShieldAmount: 0,
+      qRefundFlashRemainingSeconds: 0,
+      sealRingRemainingSeconds: 0,
+      sealRingTotalDurationSeconds: 0,
+      sealRingDetonatesOnExpire: false,
+      sealRingRootedCount: 0,
+      rDetonateFlashRemainingSeconds: 0,
+      lastRDetonateHitCount: 0,
     });
   });
 
@@ -916,5 +935,183 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(windplume.pos.y).toBe(wpHarness.ctx.world.mapHeight - windplume.radius);
     expect(diver.pos.y).toBeLessThan(diverStartY - 30);
     expect(enemyTower.pos).toEqual({ x: 630, y: 1540 });
+  });
+
+  it('computes 1:1 tactical previews (Q/W/E/R) honoring root/control locks, playBounds, invulnerable & dormant beasts, tower tie-break, and emits 3-beat telemetry zones', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 12);
+    const towerA = makeAllyTower(20, { x: 600, y: 1020 }); // dist 180
+    const towerB = makeAllyTower(10, { x: 600, y: 1380 }); // dist 180 -> smaller id 10 wins
+    const siege = makeEnemy(2, { x: 620, y: 1120 }, { minionArchetype: 'siege', hp: 2000, maxHp: 2000, armor: 30 });
+    const splitter = makeEnemy(3, { x: 580, y: 1050 }, { minionArchetype: 'elite', eliteAffix: 'splitter', hp: 2000, maxHp: 2000, armor: 30 });
+    const melee = makeEnemy(4, { x: 600, y: 1180 }, { minionArchetype: 'melee', hp: 2000, maxHp: 2000, armor: 30 });
+    const invulnEnemy = makeEnemy(5, { x: 600, y: 1100 }, {
+      hp: 2000,
+      maxHp: 2000,
+      statuses: [{ id: 'inv_1', kind: 'invulnerable', sourceId: 5, remainingTicks: 300, magnitude: 1 }],
+    });
+    const dormantBeast = makeEnemy(6, { x: 760, y: 1200 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const farEnemy = makeEnemy(7, { x: 600, y: 700 }, { hp: 2000, maxHp: 2000 }); // dist 500 > 300 (even from y=1060: 360 > 300)
+    const units = [hero, towerA, towerB, siege, splitter, melee, invulnEnemy, dormantBeast, farEnemy];
+
+    // 1) Q preview: excludes invuln, matches 3 real targets -> willRefundCd=true & playBounds clamping;
+    //    aiming east toward dormant beast: player can engage it, companion skips it (1:1 with beastGuard)
+    const qPrev = computeIronwallQPreview(hero, units, { x: 600, y: 700 }, 1200, 1800, {
+      minX: 480,
+      maxX: 720,
+      minY: 1000,
+      maxY: 1660,
+    });
+    expect(qPrev.canCast).toBe(true);
+    expect(qPrev.blockedByRoot).toBe(false);
+    expect(qPrev.endPos.y).toBe(1000 + hero.radius); // clamped by playBounds.minY + radius
+    expect(qPrev.hitTargetIds).toEqual([2, 3, 4]);
+    expect(qPrev.willRefundCd).toBe(true);
+    expect(qPrev.hitsNeededForRefund).toBe(0);
+    expect(qPrev.pullPreviews).toHaveLength(3);
+    expect(
+      computeIronwallQPreview(hero, units, dormantBeast.pos).hitTargetIds,
+    ).toContain(dormantBeast.id);
+    const companionHero = { ...hero, isPlayer: false };
+    expect(
+      computeIronwallQPreview(companionHero, units, dormantBeast.pos).hitTargetIds,
+    ).not.toContain(dormantBeast.id);
+
+    // Rooted hero: Q preview reports blockedByRoot & canCast=false, W/E/R still allowed
+    hero.statuses.push({ id: 'rt_1', kind: 'root', sourceId: 2, remainingTicks: 60, magnitude: 1 });
+    const qRooted = computeIronwallQPreview(hero, units, { x: 600, y: 700 });
+    expect(qRooted.blockedByRoot).toBe(true);
+    expect(qRooted.canCast).toBe(false);
+    expect(computeIronwallWPreview(hero, units).canCast).toBe(true);
+    hero.statuses = [];
+
+    // 2) W preview: picks towerB (id 10) on equal distance tie-break & exact 40% shared shield
+    const wPrev = computeIronwallWPreview(hero, units);
+    expect(wPrev.canCast).toBe(true);
+    expect(wPrev.sharedTowerId).toBe(towerB.id);
+    expect(wPrev.damageReductionPercent).toBe(Math.round(IRONWALL_W_DAMAGE_REDUCTION * 100));
+    expect(wPrev.sharedTowerShield).toBeCloseTo(wPrev.selfShield * IRONWALL_W_TOWER_SHIELD_RATIO, 5);
+
+    // 3) E preview: 220px radius excludes invuln & dormant beast; siege+splitter flagged priority while mid-lane melee is not (until near towerA)
+    const ePrev = computeIronwallEPreview(hero, units);
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.unlocked).toBe(true);
+    expect(ePrev.tauntTargetIds).toEqual([2, 3, 4]);
+    expect(ePrev.priorityTargetIds).toEqual([2, 3]);
+    expect(ePrev.tauntDurationSeconds).toBeCloseTo(2.8, 3);
+    expect(ePrev.armorShredPercent).toBe(28);
+    const towerAttackerMelee = { ...melee, pos: { x: 600, y: 1030 } };
+    expect(
+      computeIronwallEPreview(hero, [hero, towerA, towerAttackerMelee]).priorityTargetIds,
+    ).toEqual([melee.id]);
+
+    // 4) R preview: 300px radius, Lv12 detonatesOnExpire=true, excludes invuln & dormant beast & farEnemy
+    const rPrev = computeIronwallRPreview(hero, units);
+    expect(rPrev.canCast).toBe(true);
+    expect(rPrev.detonatesOnExpire).toBe(true);
+    expect(rPrev.rootTargetIds).toEqual([2, 3, 4]);
+    expect(rPrev.durationSeconds).toBeCloseTo(3.8, 3);
+    expect(rPrev.detonateDamage).toBeCloseTo(
+      (rPrev.initialDamage / IRONWALL_R_INITIAL_RATIO) * IRONWALL_R_DETONATE_RATIO,
+      4,
+    );
+
+    // Lv6 R preview: detonatesOnExpire=false, detonateDamage=0
+    const heroLv6 = makeIronwallHero(99, { x: 600, y: 1200 }, 6);
+    const rPrevLv6 = computeIronwallRPreview(heroLv6, units);
+    expect(rPrevLv6.detonatesOnExpire).toBe(false);
+    expect(rPrevLv6.detonateDamage).toBe(0);
+
+    // 5) Live telemetry & deterministic Beat 2 zones ('裂垣返冷' & 7x '千钧震波' & '千钧引爆')
+    const harness = createMockHarness(units);
+    const sys = createHeroSystem();
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    const snapW = sys.getIronwallSnapshot(hero.id);
+    expect(snapW.lastSharedTowerId).toBe(towerB.id);
+    expect(snapW.lastSharedTowerShieldAmount).toBe(Math.round(wPrev.sharedTowerShield));
+    expect(snapW.towerShieldShareRemainingSeconds).toBeCloseTo(3.5, 2);
+
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', { x: 600, y: 700 })).toBe(true);
+    const snapQ = sys.getIronwallSnapshot(hero.id);
+    expect(snapQ.lastQHitCount).toBe(3);
+    expect(snapQ.lastQRefunded).toBe(true);
+    expect(snapQ.qRefundFlashRemainingSeconds).toBeCloseTo(
+      IRONWALL_Q_REFUND_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+    const qRefundZone = harness.zones.find((z) => z.label === '裂垣返冷');
+    expect(qRefundZone).toBeDefined();
+    expect(qRefundZone?.remainingTicks).toBe(IRONWALL_Q_REFUND_VFX_TICKS);
+    expect(qRefundZone?.color).toBe(IRONWALL_ACCENT_COLOR);
+    expect(qRefundZone?.dps).toBeUndefined();
+    expect(qRefundZone?.detonateDamage).toBeUndefined();
+    expect(qRefundZone?.slowMagnitude).toBeUndefined();
+
+    // Move hero back to center of enemies & cast Lv12 R -> 7 '千钧震波' Beat 2 zones + 1 '千钧引爆' Beat 3 zone
+    hero.pos = { x: 600, y: 1060 };
+    hero.mana = hero.maxMana;
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R')).toBe(true);
+    const snapRStart = sys.getIronwallSnapshot(hero.id);
+    expect(snapRStart.sealRingDetonatesOnExpire).toBe(true);
+    expect(snapRStart.sealRingTotalDurationSeconds).toBeCloseTo(3.8, 2);
+    expect(snapRStart.sealRingRootedCount).toBe(3);
+
+    for (let t = 0; t < 228; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, hero);
+    }
+
+    const tremorZones = harness.zones.filter((z) => z.label === '千钧震波');
+    expect(tremorZones).toHaveLength(7);
+    expect(tremorZones[0]?.remainingTicks).toBe(IRONWALL_R_TREMOR_VFX_TICKS);
+    expect(tremorZones[0]?.dps).toBeUndefined();
+    expect(tremorZones[0]?.detonateDamage).toBeUndefined();
+    expect(tremorZones[0]?.slowMagnitude).toBeUndefined();
+    const snapREnd = sys.getIronwallSnapshot(hero.id);
+    expect(snapREnd.activeSealRings).toBe(0);
+    expect(snapREnd.lastRDetonateHitCount).toBe(3);
+    expect(snapREnd.rDetonateFlashRemainingSeconds).toBeCloseTo(
+      IRONWALL_R_DETONATE_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+
+    // 6) Defensive boundary guards: NaN/negative shareRadius, NaN coordinates, stun/silence control lock, Lv1 locked E/R
+    expect(findNearestShareableAllyTower(hero, units, Number.NaN)).toBeNull();
+    expect(findNearestShareableAllyTower(hero, units, -50)).toBeNull();
+    const nanEnemy = makeEnemy(88, { x: Number.NaN, y: Number.NaN }, { hp: 1000, maxHp: 1000 });
+    expect(computeIronwallQPreview(hero, [hero, nanEnemy], { x: 600, y: 800 }).hitTargetIds).toEqual([]);
+    expect(computeIronwallEPreview(hero, [hero, nanEnemy]).tauntTargetIds).toEqual([]);
+    expect(computeIronwallRPreview(hero, [hero, nanEnemy]).totalTargetIds).toEqual([]);
+
+    const nanHero = makeIronwallHero(89, { x: Number.NaN, y: Number.NaN }, 12);
+    const nanQ = computeIronwallQPreview(nanHero, [nanHero, melee], { x: 600, y: 800 });
+    expect(Number.isFinite(nanQ.endPos.x)).toBe(true);
+    expect(Number.isFinite(nanQ.endPos.y)).toBe(true);
+    expect(computeIronwallWPreview(nanHero, [nanHero, towerA]).sharedTowerId).toBeNull();
+    expect(computeIronwallEPreview(nanHero, [nanHero, melee]).tauntTargetIds).toEqual([]);
+    expect(computeIronwallRPreview(nanHero, [nanHero, melee]).totalTargetIds).toEqual([]);
+
+    const stunnedHero = makeIronwallHero(90, { x: 600, y: 1200 }, 12);
+    stunnedHero.statuses.push({ id: 'st_stun', kind: 'stun', sourceId: 2, remainingTicks: 40, magnitude: 1 });
+    expect(computeIronwallQPreview(stunnedHero, units).blockedByControl).toBe(true);
+    expect(computeIronwallQPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeIronwallWPreview(stunnedHero, units).blockedByControl).toBe(true);
+    expect(computeIronwallWPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeIronwallEPreview(stunnedHero, units).blockedByControl).toBe(true);
+    expect(computeIronwallEPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeIronwallRPreview(stunnedHero, units).blockedByControl).toBe(true);
+    expect(computeIronwallRPreview(stunnedHero, units).canCast).toBe(false);
+
+    const lv1Hero = makeIronwallHero(91, { x: 600, y: 1200 }, 1);
+    const lv1E = computeIronwallEPreview(lv1Hero, units);
+    const lv1R = computeIronwallRPreview(lv1Hero, units);
+    expect(lv1E.unlocked).toBe(false);
+    expect(lv1E.canCast).toBe(false);
+    expect(lv1R.unlocked).toBe(false);
+    expect(lv1R.canCast).toBe(false);
   });
 });

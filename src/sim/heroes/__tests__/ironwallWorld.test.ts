@@ -15,6 +15,10 @@ import {
   IRONWALL_R_DETONATE_SLOW_MAGNITUDE,
   IRONWALL_SIGNATURE_COLOR,
   IRONWALL_W_TOWER_SHIELD_RATIO,
+  computeIronwallEPreview,
+  computeIronwallQPreview,
+  computeIronwallRPreview,
+  computeIronwallWPreview,
   createHeroSystem,
   getXpToNextLevel,
 } from '../index';
@@ -785,5 +789,153 @@ describe('Ironwall (磐石卫·铁壁) real SimWorld battle integration', () => 
     expect(invulnPosAfterQ[1]!.y).toBeCloseTo(invulnPosBeforeQ[1]!.y, 3);
     expect(eTauntCount).toBe(1);
     expect(invulnHostileStatusesAfterE).toBe(0);
+  });
+
+  it('matches Q/W/E/R 1:1 tactical previews with live SimWorld execution and drives deterministic 3-beat Lv12 R zones with exact replay parity', () => {
+    const heroSystem = createHeroSystem();
+    const setupOpts: WorldTestHookOptions = {
+      targetLevel: 12,
+      scaleEnemies: { maxHp: 2600, armor: 35 },
+    };
+    const world = new SimWorld({
+      seed: 20261130,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: withTestWorldSetup(heroSystem, setupOpts),
+    });
+
+    const initialView = world.getWorldView();
+    const heroId = initialView.playerHeroId;
+    const tower = initialView.units.find((u) => u.kind === 'tower' && u.team === 'ally')!;
+    moveHeroTo(world, heroId, { x: tower.pos.x, y: tower.pos.y - 110 });
+    world.enqueueCommand({ type: 'start_wave_early' });
+
+    // Wait until at least 3 enemy minions converge near Ironwall inside Q/R reach
+    let converged = false;
+    for (let i = 0; i < 30 * SIM_TICK_RATE; i += 1) {
+      world.step();
+      const v = world.getWorldView();
+      const h = v.units.find((u) => u.id === heroId)!;
+      const nearby = v.units.filter(
+        (u) =>
+          u.alive &&
+          u.team === 'enemy' &&
+          Math.hypot(u.pos.x - h.pos.x, u.pos.y - h.pos.y) <= 210,
+      );
+      if (nearby.length >= 3) {
+        converged = true;
+        break;
+      }
+    }
+    expect(converged).toBe(true);
+
+    // 1) W preview vs live W tower-shield share
+    const viewBeforeW = world.getWorldView();
+    const heroBeforeW = viewBeforeW.units.find((u) => u.id === heroId)!;
+    const wPrev = computeIronwallWPreview(heroBeforeW, viewBeforeW.units);
+    expect(wPrev.canCast).toBe(true);
+    expect(wPrev.sharedTowerId).toBe(tower.id);
+    expect(wPrev.sharedTowerShield).toBeCloseTo(
+      wPrev.selfShield * IRONWALL_W_TOWER_SHIELD_RATIO,
+      4,
+    );
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
+    world.step();
+    const snapW = heroSystem.getIronwallSnapshot(heroId);
+    expect(snapW.towerShieldShareActive).toBe(true);
+    expect(snapW.lastSharedTowerId).toBe(wPrev.sharedTowerId);
+    expect(snapW.lastSharedTowerShieldAmount).toBe(Math.round(wPrev.sharedTowerShield));
+    expect(snapW.towerShieldShareRemainingSeconds).toBeGreaterThan(3.0);
+
+    // 2) Q preview vs live Q (>=3 hits -> gold '裂垣返冷' zone + qRefundFlashRemainingSeconds)
+    const viewBeforeQ = world.getWorldView();
+    const heroBeforeQ = viewBeforeQ.units.find((u) => u.id === heroId)!;
+    const aimTarget = { x: heroBeforeQ.pos.x, y: heroBeforeQ.pos.y - 240 };
+    const qPrev = computeIronwallQPreview(
+      heroBeforeQ,
+      viewBeforeQ.units,
+      aimTarget,
+      viewBeforeQ.mapWidth,
+      viewBeforeQ.mapHeight,
+    );
+    expect(qPrev.canCast).toBe(true);
+    expect(qPrev.hitTargetIds.length).toBeGreaterThanOrEqual(3);
+    expect(qPrev.willRefundCd).toBe(true);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'Q', targetPos: aimTarget });
+    world.step();
+    const viewAfterQ = world.getWorldView();
+    const snapQ = heroSystem.getIronwallSnapshot(heroId);
+    expect(snapQ.lastQHitCount).toBe(qPrev.hitTargetIds.length);
+    expect(snapQ.lastQRefunded).toBe(true);
+    expect(snapQ.qRefundFlashRemainingSeconds).toBeGreaterThan(2.0);
+    expect(viewAfterQ.zones.some((z) => z.label === '裂垣返冷')).toBe(true);
+
+    // 3) E preview vs live E taunt count & countdown
+    const viewBeforeE = world.getWorldView();
+    const heroBeforeE = viewBeforeE.units.find((u) => u.id === heroId)!;
+    const ePrev = computeIronwallEPreview(heroBeforeE, viewBeforeE.units);
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.tauntTargetIds.length).toBeGreaterThanOrEqual(1);
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'E' });
+    world.step();
+    const snapE = heroSystem.getIronwallSnapshot(heroId);
+    expect(snapE.lastTauntCount).toBe(ePrev.tauntTargetIds.length);
+    expect(snapE.tauntRemainingSeconds).toBeGreaterThan(2.5);
+
+    // 4) R preview vs live 3-beat R lifecycle: '千钧封岳' -> 7x '千钧震波' -> '千钧引爆'
+    const viewBeforeR = world.getWorldView();
+    const heroBeforeR = viewBeforeR.units.find((u) => u.id === heroId)!;
+    const rPrev = computeIronwallRPreview(heroBeforeR, viewBeforeR.units);
+    expect(rPrev.canCast).toBe(true);
+    expect(rPrev.detonatesOnExpire).toBe(true);
+    expect(rPrev.rootTargetIds.length).toBeGreaterThanOrEqual(1);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R' });
+    world.step();
+    const snapR0 = heroSystem.getIronwallSnapshot(heroId);
+    expect(snapR0.activeSealRings).toBe(1);
+    expect(snapR0.sealRingRootedCount).toBe(rPrev.rootTargetIds.length);
+    expect(snapR0.sealRingDetonatesOnExpire).toBe(true);
+    expect(snapR0.sealRingTotalDurationSeconds).toBeCloseTo(3.8, 2);
+
+    const seenTremorZoneIds = new Set<number>();
+    let detonateSeen = false;
+    let peakDetonateHits = 0;
+    for (let t = 0; t < 232; t += 1) {
+      world.step();
+      const curView = world.getWorldView();
+      for (const z of curView.zones) {
+        if (z.label === '千钧震波') {
+          seenTremorZoneIds.add(z.id);
+        }
+        if (z.label === '千钧引爆') {
+          detonateSeen = true;
+          const snapDet = heroSystem.getIronwallSnapshot(heroId);
+          peakDetonateHits = Math.max(peakDetonateHits, snapDet.lastRDetonateHitCount ?? 0);
+        }
+      }
+    }
+
+    expect(seenTremorZoneIds.size).toBe(7);
+    expect(detonateSeen).toBe(true);
+    expect(peakDetonateHits).toBeGreaterThanOrEqual(1);
+    expect(heroSystem.getIronwallSnapshot(heroId).rDetonateFlashRemainingSeconds).toBeGreaterThan(2.5);
+
+    // Deterministic replay digest + snapshot parity
+    const replayLog = world.getReplayLog();
+    const replaySystem = createHeroSystem();
+    const replayed = runReplay(
+      replayLog,
+      world.getWorldView().tick,
+      withTestWorldSetup(replaySystem, setupOpts),
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(world.getWorldView()),
+    );
+    expect(replaySystem.getIronwallSnapshot(heroId)).toEqual(
+      heroSystem.getIronwallSnapshot(heroId),
+    );
   });
 });

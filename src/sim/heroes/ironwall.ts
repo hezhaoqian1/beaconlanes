@@ -43,6 +43,8 @@ export const IRONWALL_Q_REFUND_MIN_HITS = 3;
 export const IRONWALL_Q_REFUND_RATIO = 0.35;
 export const IRONWALL_Q_VFX_RADIUS = 120;
 export const IRONWALL_Q_VFX_TICKS = 18;
+export const IRONWALL_Q_REFUND_VFX_TICKS = 16;
+export const IRONWALL_Q_REFUND_FLASH_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 2.5s = 150 ticks
 
 // ── W「玄甲壁垒」常量 ───────────────────────────────────────────────
 export const IRONWALL_W_DAMAGE_REDUCTION = 0.12;
@@ -59,15 +61,19 @@ export const IRONWALL_E_VFX_TICKS = 20;
 export const IRONWALL_R_INITIAL_RATIO = 0.4;
 export const IRONWALL_R_PERIODIC_RATIO = 0.6;
 export const IRONWALL_R_PULSE_INTERVAL_TICKS = 30;
+export const IRONWALL_R_TREMOR_VFX_TICKS = 12;
 export const IRONWALL_R_DETONATE_RATIO = 0.5;
 export const IRONWALL_R_DETONATE_SLOW_MAGNITUDE = 0.35;
 export const IRONWALL_R_DETONATE_SLOW_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 1.5s = 90 ticks
 export const IRONWALL_R_DETONATE_VFX_TICKS = 22;
+export const IRONWALL_R_DETONATE_FLASH_TICKS = Math.round(3.0 * SIM_TICK_RATE); // 3.0s = 180 ticks
 
 interface ActiveSealRing {
   center: Vec2;
   radius: number;
   remainingTicks: number;
+  totalTicks: number;
+  rootedCount: number;
   createdTick: number;
   pulseCountdown: number;
   pulseDamage: number;
@@ -84,12 +90,16 @@ export interface IronwallRuntimeState {
   wDrStatusId: string | null;
   towerShieldShareTicks: number;
   lastSharedTowerId: EntityId | null;
+  lastSharedTowerShieldAmount: number;
   sharedTowerShieldStatusId: string | null;
   lastQHitCount: number;
   lastQRefunded: boolean;
+  qRefundFlashTicks: number;
   lastTauntCount: number;
   tauntRemainingTicks: number;
   shockwaveFlashTicks: number;
+  rDetonateFlashTicks: number;
+  lastRDetonateHitCount: number;
   inShockwave: boolean;
   sealRings: ActiveSealRing[];
 }
@@ -108,6 +118,26 @@ export interface IronwallHudSnapshot {
   readonly lastTauntCount: number;
   readonly activeSealRings: number;
   readonly shockwaveFlashRemainingSeconds: number;
+  /** E「战吼聚潮」当前剩余嘲讽秒数（无生效嘲讽时为 0）。 */
+  readonly tauntRemainingSeconds?: number;
+  /** F「玄甲壁垒」护塔分盾剩余秒数（塔盾耗尽或未分盾时为 0）。 */
+  readonly towerShieldShareRemainingSeconds?: number;
+  /** F「玄甲壁垒」当前生效中的护塔分盾量（未分盾时为 0）。 */
+  readonly lastSharedTowerShieldAmount?: number;
+  /** Q「裂垣震步」命中 >=3 敌触发 -35% CD 返还后的庆祝闪耀剩余秒数。 */
+  readonly qRefundFlashRemainingSeconds?: number;
+  /** 当前 R「千钧封岳」封印岩圈剩余秒数（无生效岩圈时为 0）。 */
+  readonly sealRingRemainingSeconds?: number;
+  /** 当前 R「千钧封岳」本阶总持续秒数（3.0 或 3.8 秒；无生效岩圈时为 0）。 */
+  readonly sealRingTotalDurationSeconds?: number;
+  /** 当前 R 封印岩圈结束时是否会触发 12 级「千钧引爆」。 */
+  readonly sealRingDetonatesOnExpire?: boolean;
+  /** 当前 R 封印岩圈开阵瞬间定身命中的敌军数量。 */
+  readonly sealRingRootedCount?: number;
+  /** 12 级 R「千钧引爆」结束战报闪耀剩余秒数。 */
+  readonly rDetonateFlashRemainingSeconds?: number;
+  /** 最近一次 12 级 R「千钧引爆」命中的敌军数量。 */
+  readonly lastRDetonateHitCount?: number;
 }
 
 export interface IronwallDamageTakenOutcome {
@@ -126,12 +156,16 @@ export function createIronwallRuntimeState(): IronwallRuntimeState {
     wDrStatusId: null,
     towerShieldShareTicks: 0,
     lastSharedTowerId: null,
+    lastSharedTowerShieldAmount: 0,
     sharedTowerShieldStatusId: null,
     lastQHitCount: 0,
     lastQRefunded: false,
+    qRefundFlashTicks: 0,
     lastTauntCount: 0,
     tauntRemainingTicks: 0,
     shockwaveFlashTicks: 0,
+    rDetonateFlashTicks: 0,
+    lastRDetonateHitCount: 0,
     inShockwave: false,
     sealRings: [],
   };
@@ -154,8 +188,32 @@ export function snapshotIronwallRuntime(
       lastTauntCount: 0,
       activeSealRings: 0,
       shockwaveFlashRemainingSeconds: 0,
+      tauntRemainingSeconds: 0,
+      towerShieldShareRemainingSeconds: 0,
+      lastSharedTowerShieldAmount: 0,
+      qRefundFlashRemainingSeconds: 0,
+      sealRingRemainingSeconds: 0,
+      sealRingTotalDurationSeconds: 0,
+      sealRingDetonatesOnExpire: false,
+      sealRingRootedCount: 0,
+      rDetonateFlashRemainingSeconds: 0,
+      lastRDetonateHitCount: 0,
     };
   }
+
+  let primaryRing: ActiveSealRing | null = null;
+  for (const ring of state.sealRings) {
+    if (
+      primaryRing === null ||
+      ring.remainingTicks > primaryRing.remainingTicks ||
+      (ring.remainingTicks === primaryRing.remainingTicks &&
+        ring.detonateOnExpire &&
+        !primaryRing.detonateOnExpire)
+    ) {
+      primaryRing = ring;
+    }
+  }
+
   return {
     rockStacks: state.rockStacks,
     maxRockStacks: IRONWALL_MAX_ROCK_STACKS,
@@ -171,6 +229,25 @@ export function snapshotIronwallRuntime(
     shockwaveFlashRemainingSeconds: Number(
       (state.shockwaveFlashTicks / SIM_TICK_RATE).toFixed(2),
     ),
+    tauntRemainingSeconds: Number((state.tauntRemainingTicks / SIM_TICK_RATE).toFixed(2)),
+    towerShieldShareRemainingSeconds: Number(
+      (state.towerShieldShareTicks / SIM_TICK_RATE).toFixed(2),
+    ),
+    lastSharedTowerShieldAmount:
+      state.towerShieldShareTicks > 0 ? state.lastSharedTowerShieldAmount : 0,
+    qRefundFlashRemainingSeconds: Number((state.qRefundFlashTicks / SIM_TICK_RATE).toFixed(2)),
+    sealRingRemainingSeconds: primaryRing
+      ? Number((primaryRing.remainingTicks / SIM_TICK_RATE).toFixed(2))
+      : 0,
+    sealRingTotalDurationSeconds: primaryRing
+      ? Number((primaryRing.totalTicks / SIM_TICK_RATE).toFixed(2))
+      : 0,
+    sealRingDetonatesOnExpire: primaryRing ? primaryRing.detonateOnExpire : false,
+    sealRingRootedCount: primaryRing ? primaryRing.rootedCount : 0,
+    rDetonateFlashRemainingSeconds: Number(
+      (state.rDetonateFlashTicks / SIM_TICK_RATE).toFixed(2),
+    ),
+    lastRDetonateHitCount: state.rDetonateFlashTicks > 0 ? state.lastRDetonateHitCount : 0,
   };
 }
 
@@ -400,6 +477,20 @@ function tickSealRings(
           sourceKind: 'dot',
         });
       }
+      // Beat 2 seismic tremor pulse visual (skipped only on the exact Lv12 detonation tick)
+      if (ring.remainingTicks > 0 || !ring.detonateOnExpire) {
+        ctx.spawnZone({
+          team: hero.team,
+          sourceId: hero.id,
+          pos: { x: ring.center.x, y: ring.center.y },
+          radius: ring.radius,
+          remainingTicks: IRONWALL_R_TREMOR_VFX_TICKS,
+          totalTicks: IRONWALL_R_TREMOR_VFX_TICKS,
+          color: IRONWALL_SIGNATURE_COLOR,
+          isDangerToPlayer: false,
+          label: '千钧震波',
+        });
+      }
     }
 
     if (ring.remainingTicks <= 0) {
@@ -417,9 +508,10 @@ function tickSealRings(
         });
 
         const enemies = getHostileUnitsInRadius(ctx, ring.center, ring.radius, hero, {
-        isSelfCenteredAoe: true,
-        originPos: ring.center,
-      });
+          isSelfCenteredAoe: true,
+          originPos: ring.center,
+        });
+        let detonateHitCount = 0;
         for (const enemy of enemies) {
           if (!isUnitAlive(ctx, enemy)) continue;
           const dealt = ctx.applyDamage({
@@ -431,15 +523,20 @@ function tickSealRings(
             sourceKind: 'skill',
             originPos: ring.center,
           });
-          if (dealt > 0 && isUnitAlive(ctx, enemy)) {
-            ctx.applyStatus(enemy.id, {
-              kind: 'slow',
-              sourceId: hero.id,
-              remainingTicks: IRONWALL_R_DETONATE_SLOW_TICKS,
-              magnitude: IRONWALL_R_DETONATE_SLOW_MAGNITUDE,
-            });
+          if (dealt > 0) {
+            detonateHitCount += 1;
+            if (isUnitAlive(ctx, enemy)) {
+              ctx.applyStatus(enemy.id, {
+                kind: 'slow',
+                sourceId: hero.id,
+                remainingTicks: IRONWALL_R_DETONATE_SLOW_TICKS,
+                magnitude: IRONWALL_R_DETONATE_SLOW_MAGNITUDE,
+              });
+            }
           }
         }
+        state.lastRDetonateHitCount = detonateHitCount;
+        state.rDetonateFlashTicks = IRONWALL_R_DETONATE_FLASH_TICKS;
       }
       state.sealRings.splice(i, 1);
     }
@@ -456,11 +553,23 @@ export function tickIronwall(
 ): void {
   const liveHero = ctx.getUnit(hero.id) ?? hero;
 
+  // Decrement prior detonation flash BEFORE advancing seal rings so a fresh detonation starts at exact full duration
+  if (state.rDetonateFlashTicks > 0) {
+    state.rDetonateFlashTicks -= 1;
+    if (state.rDetonateFlashTicks === 0) {
+      state.lastRDetonateHitCount = 0;
+    }
+  }
+
   // Persistent R seal rings always advance regardless of hero alive state
   tickSealRings(ctx, liveHero, state);
 
   if (state.shockwaveFlashTicks > 0) {
     state.shockwaveFlashTicks -= 1;
+  }
+
+  if (state.qRefundFlashTicks > 0) {
+    state.qRefundFlashTicks -= 1;
   }
 
   if (state.tauntRemainingTicks > 0) {
@@ -477,6 +586,7 @@ export function tickIronwall(
       const tower = ctx.getUnit(state.lastSharedTowerId);
       if (!tower || !tower.alive || tower.hp <= 0) {
         state.towerShieldShareTicks = 0;
+        state.lastSharedTowerShieldAmount = 0;
         state.sharedTowerShieldStatusId = null;
       } else if (
         state.sharedTowerShieldStatusId !== null &&
@@ -488,10 +598,15 @@ export function tickIronwall(
         )
       ) {
         state.towerShieldShareTicks = 0;
+        state.lastSharedTowerShieldAmount = 0;
         state.sharedTowerShieldStatusId = null;
+      } else if (state.sharedTowerShieldStatusId === null && tower.shield <= 0) {
+        state.towerShieldShareTicks = 0;
+        state.lastSharedTowerShieldAmount = 0;
       }
     }
     if (state.towerShieldShareTicks === 0) {
+      state.lastSharedTowerShieldAmount = 0;
       state.sharedTowerShieldStatusId = null;
     }
   }
@@ -502,6 +617,7 @@ export function tickIronwall(
     state.rockStacks = 0;
     state.tauntRemainingTicks = 0;
     state.lastTauntCount = 0;
+    state.qRefundFlashTicks = 0;
     state.rockDecayTicks = 0;
     state.passiveDrStatusId = null;
     state.wFortifyTicks = 0;
@@ -767,6 +883,9 @@ export function castIronwallSkill(
           1,
           Math.round(baseCdTicks * (1 - IRONWALL_Q_REFUND_RATIO)),
         );
+        state.qRefundFlashTicks = IRONWALL_Q_REFUND_FLASH_TICKS;
+      } else {
+        state.qRefundFlashTicks = 0;
       }
       state.lastQHitCount = hitCount;
       state.lastQRefunded = refunded;
@@ -782,6 +901,20 @@ export function castIronwallSkill(
         isDangerToPlayer: false,
         label: '裂垣震步',
       });
+
+      if (refunded) {
+        ctx.spawnZone({
+          team: liveHero.team,
+          sourceId: liveHero.id,
+          pos: { x: endPos.x, y: endPos.y },
+          radius: IRONWALL_Q_VFX_RADIUS + 18,
+          remainingTicks: IRONWALL_Q_REFUND_VFX_TICKS,
+          totalTicks: IRONWALL_Q_REFUND_VFX_TICKS,
+          color: IRONWALL_ACCENT_COLOR,
+          isDangerToPlayer: false,
+          label: '裂垣返冷',
+        });
+      }
 
       return true;
     }
@@ -835,35 +968,11 @@ export function castIronwallSkill(
 
       const shareRadius = skill.radius ?? IRONWALL_W_TOWER_SHARE_RADIUS;
       const nearbyAllies = ctx.getUnitsInRadius(liveHero.pos, shareRadius, liveHero.team);
-      let nearestTower: UnitState | null = null;
-      let nearestDist = Number.POSITIVE_INFINITY;
-
-      for (const candidate of nearbyAllies) {
-        const liveTower = ctx.getUnit(candidate.id) ?? candidate;
-        if (
-          liveTower.kind !== 'tower' ||
-          liveTower.team !== liveHero.team ||
-          !liveTower.alive ||
-          liveTower.hp <= 0
-        ) {
-          continue;
-        }
-        const d = Math.hypot(
-          liveTower.pos.x - liveHero.pos.x,
-          liveTower.pos.y - liveHero.pos.y,
-        );
-        if (d > shareRadius) {
-          continue;
-        }
-        if (
-          nearestTower === null ||
-          d < nearestDist ||
-          (d === nearestDist && liveTower.id < nearestTower.id)
-        ) {
-          nearestTower = liveTower;
-          nearestDist = d;
-        }
-      }
+      const nearestTower = findNearestShareableAllyTower(
+        liveHero,
+        nearbyAllies.map((candidate) => ctx.getUnit(candidate.id) ?? candidate),
+        shareRadius,
+      );
 
       if (nearestTower) {
         const sharedShield = shieldAmount * IRONWALL_W_TOWER_SHIELD_RATIO;
@@ -884,6 +993,7 @@ export function castIronwallSkill(
         }
         state.towerShieldShareTicks = durationTicks;
         state.lastSharedTowerId = nearestTower.id;
+        state.lastSharedTowerShieldAmount = Math.round(sharedShield);
         state.sharedTowerShieldStatusId = createdShieldId;
 
         ctx.spawnZone({
@@ -900,6 +1010,7 @@ export function castIronwallSkill(
       } else {
         state.towerShieldShareTicks = 0;
         state.lastSharedTowerId = null;
+        state.lastSharedTowerShieldAmount = 0;
         state.sharedTowerShieldStatusId = null;
       }
 
@@ -1035,6 +1146,7 @@ export function castIronwallSkill(
         isSelfCenteredAoe: true,
         originPos: center,
       });
+      let rootedCount = 0;
       for (const enemy of enemies) {
         if (!isUnitAlive(ctx, enemy)) continue;
         const dealt = ctx.applyDamage({
@@ -1060,6 +1172,7 @@ export function castIronwallSkill(
             remainingTicks: durationTicks,
             magnitude: 1,
           });
+          rootedCount += 1;
         }
       }
 
@@ -1084,6 +1197,8 @@ export function castIronwallSkill(
         center: { x: center.x, y: center.y },
         radius: ringRadius,
         remainingTicks: durationTicks,
+        totalTicks: durationTicks,
+        rootedCount,
         createdTick: ctx.world.tick,
         pulseCountdown: IRONWALL_R_PULSE_INTERVAL_TICKS,
         pulseDamage: (totalDmg * IRONWALL_R_PERIODIC_RATIO) / pulseCount,
@@ -1095,4 +1210,486 @@ export function castIronwallSkill(
       return true;
     }
   }
+}
+
+// ── 铁壁技能 1:1 战术预览助手（与 castIronwallSkill 共享唯一事实源） ──
+
+export interface IronwallPlayBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+export interface IronwallQPullPreview {
+  readonly targetId: EntityId;
+  readonly fromPos: Vec2;
+  readonly toPos: Vec2;
+}
+
+export interface IronwallQPreview {
+  readonly startPos: Vec2;
+  readonly endPos: Vec2;
+  readonly gatherPoint: Vec2;
+  readonly aimDir: Vec2;
+  readonly hitTargetIds: readonly EntityId[];
+  readonly pullPreviews: readonly IronwallQPullPreview[];
+  readonly willRefundCd: boolean;
+  readonly hitsNeededForRefund: number;
+  readonly expectedDamage: number;
+  readonly blockedByRoot: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface IronwallWPreview {
+  readonly selfShield: number;
+  readonly damageReductionPercent: number;
+  readonly durationSeconds: number;
+  readonly shareRadius: number;
+  readonly sharedTowerId: EntityId | null;
+  readonly sharedTowerPos: Vec2 | null;
+  readonly sharedTowerShield: number;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface IronwallEPreview {
+  readonly radius: number;
+  readonly tauntTargetIds: readonly EntityId[];
+  readonly priorityTargetIds: readonly EntityId[];
+  readonly tauntDurationSeconds: number;
+  readonly armorShredPercent: number;
+  readonly expectedDamage: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface IronwallRPreview {
+  readonly radius: number;
+  readonly rootTargetIds: readonly EntityId[];
+  readonly totalTargetIds: readonly EntityId[];
+  readonly durationSeconds: number;
+  readonly initialDamage: number;
+  readonly periodicTotalDamage: number;
+  readonly detonatesOnExpire: boolean;
+  readonly detonateDamage: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+function hasInvulnerableStatus(unit: UnitState): boolean {
+  return unit.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0);
+}
+
+function hasRootStatus(unit: UnitState): boolean {
+  return unit.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0);
+}
+
+function hasControlLock(unit: UnitState): boolean {
+  return unit.statuses.some(
+    (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
+  );
+}
+
+function clampPosToBounds(
+  pos: Vec2,
+  radius: number,
+  mapWidth: number,
+  mapHeight: number,
+  playBounds?: IronwallPlayBounds,
+): Vec2 {
+  const safeR = safeNonNegative(radius);
+  const safeW = Number.isFinite(mapWidth) && mapWidth > 0 ? mapWidth : 1200;
+  const safeH = Number.isFinite(mapHeight) && mapHeight > 0 ? mapHeight : 1800;
+  let minX = Math.min(safeR, safeW / 2);
+  let maxX = Math.max(minX, safeW - safeR);
+  let minY = Math.min(safeR, safeH / 2);
+  let maxY = Math.max(minY, safeH - safeR);
+  if (
+    playBounds &&
+    Number.isFinite(playBounds.minX) &&
+    Number.isFinite(playBounds.maxX) &&
+    Number.isFinite(playBounds.minY) &&
+    Number.isFinite(playBounds.maxY)
+  ) {
+    const bMinX = playBounds.minX + safeR;
+    const bMaxX = playBounds.maxX - safeR;
+    const bMinY = playBounds.minY + safeR;
+    const bMaxY = playBounds.maxY - safeR;
+    minX = bMinX <= bMaxX ? bMinX : (playBounds.minX + playBounds.maxX) * 0.5;
+    maxX = bMinX <= bMaxX ? bMaxX : minX;
+    minY = bMinY <= bMaxY ? bMinY : (playBounds.minY + playBounds.maxY) * 0.5;
+    maxY = bMinY <= bMaxY ? bMaxY : minY;
+  }
+  const safeX = Number.isFinite(pos.x) ? pos.x : (minX + maxX) * 0.5;
+  const safeY = Number.isFinite(pos.y) ? pos.y : (minY + maxY) * 0.5;
+  return {
+    x: Math.min(maxX, Math.max(minX, safeX)),
+    y: Math.min(maxY, Math.max(minY, safeY)),
+  };
+}
+
+/**
+ * 在 shareRadius 内寻找铁壁 W「玄甲壁垒」应分担护盾的最近存活我方防御塔（距离相同取较小 ID）。
+ * castIronwallSkill('W') 与 computeIronwallWPreview 共享此函数，保证 1:1 一致。
+ */
+export function findNearestShareableAllyTower(
+  hero: UnitState,
+  units: readonly UnitState[],
+  shareRadius = IRONWALL_W_TOWER_SHARE_RADIUS,
+): UnitState | null {
+  if (
+    !Number.isFinite(shareRadius) ||
+    shareRadius < 0 ||
+    !Number.isFinite(hero.pos.x) ||
+    !Number.isFinite(hero.pos.y)
+  ) {
+    return null;
+  }
+  let nearestTower: UnitState | null = null;
+  let nearestDistSq = Number.POSITIVE_INFINITY;
+  const maxDistSq = shareRadius * shareRadius;
+
+  for (const candidate of units) {
+    if (
+      candidate.kind !== 'tower' ||
+      candidate.team !== hero.team ||
+      !candidate.alive ||
+      candidate.hp <= 0
+    ) {
+      continue;
+    }
+    const dx = candidate.pos.x - hero.pos.x;
+    const dy = candidate.pos.y - hero.pos.y;
+    const distSq = dx * dx + dy * dy;
+    if (!Number.isFinite(distSq) || distSq > maxDistSq) {
+      continue;
+    }
+    if (
+      nearestTower === null ||
+      distSq < nearestDistSq ||
+      (distSq === nearestDistSq && candidate.id < nearestTower.id)
+    ) {
+      nearestTower = candidate;
+      nearestDistSq = distSq;
+    }
+  }
+  return nearestTower;
+}
+
+/**
+ * 计算铁壁 Q「裂垣震步」冲锋落点、聚拢位移预览及 ≥3 敌返 35% 冷却判定（与实算 1:1 对齐）。
+ */
+export function computeIronwallQPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  playBounds?: IronwallPlayBounds,
+): IronwallQPreview {
+  const def = getHeroDefinition('ironwall');
+  const skill = def.skills.Q;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('Q', level);
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByRoot = hasRootStatus(hero);
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && rankIdx >= 0 && !blockedByRoot && !blockedByControl;
+
+  const startPos: Vec2 = { x: hero.pos.x, y: hero.pos.y };
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const dashDist = skill.range || IRONWALL_Q_DASH_DISTANCE;
+  const endPos = clampPosToBounds(
+    { x: startPos.x + aimDir.x * dashDist, y: startPos.y + aimDir.y * dashDist },
+    hero.radius,
+    mapWidth,
+    mapHeight,
+    playBounds,
+  );
+  const gatherPoint: Vec2 = {
+    x: endPos.x + aimDir.x * IRONWALL_Q_GATHER_AHEAD,
+    y: endPos.y + aimDir.y * IRONWALL_Q_GATHER_AHEAD,
+  };
+
+  const halfWidth = (skill.width ?? IRONWALL_Q_HALF_WIDTH * 2) / 2;
+  const expectedDamage =
+    (skill.baseValues[effectiveIdx] ?? 54) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.38) +
+    safeNonNegative(hero.maxHp) * (skill.hpRatio ?? 0.03);
+
+  const hitTargetIds: EntityId[] = [];
+  const pullPreviews: IronwallQPullPreview[] = [];
+
+  for (const enemy of units) {
+    if (
+      !enemy.alive ||
+      enemy.hp <= 0 ||
+      enemy.team === hero.team ||
+      hasInvulnerableStatus(enemy) ||
+      shouldSkipDormantNeutralBeast(hero, enemy)
+    ) {
+      continue;
+    }
+    const segDist = distanceToSegment(startPos, endPos, enemy.pos);
+    const endDist = Math.hypot(enemy.pos.x - endPos.x, enemy.pos.y - endPos.y);
+    if (!Number.isFinite(segDist) || !Number.isFinite(endDist)) {
+      continue;
+    }
+    if (segDist <= halfWidth + enemy.radius || endDist <= IRONWALL_Q_END_RADIUS) {
+      hitTargetIds.push(enemy.id);
+      if (enemy.kind !== 'tower' && enemy.kind !== 'beacon') {
+        const dx = gatherPoint.x - enemy.pos.x;
+        const dy = gatherPoint.y - enemy.pos.y;
+        const d = Math.hypot(dx, dy);
+        let toPos: Vec2 = { x: enemy.pos.x, y: enemy.pos.y };
+        if (d > 1e-4) {
+          const pullDist = Math.min(IRONWALL_Q_PULL_MAX_DISTANCE, d * IRONWALL_Q_PULL_RATIO);
+          toPos = clampPosToBounds(
+            {
+              x: enemy.pos.x + (dx / d) * pullDist,
+              y: enemy.pos.y + (dy / d) * pullDist,
+            },
+            enemy.radius,
+            mapWidth,
+            mapHeight,
+            playBounds,
+          );
+        }
+        pullPreviews.push({
+          targetId: enemy.id,
+          fromPos: { x: enemy.pos.x, y: enemy.pos.y },
+          toPos,
+        });
+      }
+    }
+  }
+
+  hitTargetIds.sort((a, b) => a - b);
+  pullPreviews.sort((a, b) => a.targetId - b.targetId);
+  const willRefundCd = hitTargetIds.length >= IRONWALL_Q_REFUND_MIN_HITS;
+  const hitsNeededForRefund = Math.max(0, IRONWALL_Q_REFUND_MIN_HITS - hitTargetIds.length);
+
+  return {
+    startPos,
+    endPos,
+    gatherPoint,
+    aimDir,
+    hitTargetIds,
+    pullPreviews,
+    willRefundCd,
+    hitsNeededForRefund,
+    expectedDamage,
+    blockedByRoot,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算铁壁 W(F)「玄甲壁垒」自身护盾与 260 码内最近友塔 40% 分盾预览（与实算 1:1 对齐）。
+ */
+export function computeIronwallWPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+): IronwallWPreview {
+  const def = getHeroDefinition('ironwall');
+  const skill = def.skills.W;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('W', level);
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && rankIdx >= 0 && !blockedByControl;
+
+  const shareRadius = skill.radius ?? IRONWALL_W_TOWER_SHARE_RADIUS;
+  const selfShield =
+    (skill.baseValues[effectiveIdx] ?? 70) +
+    safeNonNegative(hero.maxHp) * (skill.hpRatio ?? 0.06);
+  const nearestTower = findNearestShareableAllyTower(hero, units, shareRadius);
+  const sharedTowerShield = nearestTower ? selfShield * IRONWALL_W_TOWER_SHIELD_RATIO : 0;
+
+  return {
+    selfShield,
+    damageReductionPercent: Math.round(IRONWALL_W_DAMAGE_REDUCTION * 100),
+    durationSeconds: skill.duration?.[effectiveIdx] ?? 3.5,
+    shareRadius,
+    sharedTowerId: nearestTower ? nearestTower.id : null,
+    sharedTowerPos: nearestTower
+      ? { x: nearestTower.pos.x, y: nearestTower.pos.y }
+      : null,
+    sharedTowerShield,
+    blockedByControl,
+    canCast,
+  };
+}
+
+function isIronwallPriorityTauntTarget(
+  enemy: UnitState,
+  allyTowers: readonly UnitState[],
+): boolean {
+  if (
+    enemy.kind === 'boss' ||
+    enemy.minionArchetype === 'siege' ||
+    enemy.minionArchetype === 'bomber' ||
+    enemy.minionArchetype === 'elite' ||
+    enemy.eliteAffix === 'splitter'
+  ) {
+    return true;
+  }
+  for (const tower of allyTowers) {
+    const reach = tower.radius + safeNonNegative(enemy.attackRange) + 55;
+    const dx = enemy.pos.x - tower.pos.x;
+    const dy = enemy.pos.y - tower.pos.y;
+    if (dx * dx + dy * dy <= reach * reach) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 计算铁壁 E「战吼聚潮」220 码嘲讽目标、高危攻塔/咏唱优先目标与破甲预览（与实算 1:1 对齐）。
+ */
+export function computeIronwallEPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+): IronwallEPreview {
+  const def = getHeroDefinition('ironwall');
+  const skill = def.skills.E;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('E', level);
+  const unlocked = rankIdx >= 0;
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && unlocked && !blockedByControl;
+
+  const radius = skill.radius ?? 220;
+  const radiusSq = radius * radius;
+  const expectedDamage =
+    (skill.baseValues[effectiveIdx] ?? 42) +
+    safeNonNegative(hero.maxHp) * (skill.hpRatio ?? 0.02);
+  const tauntDurationSeconds = skill.duration?.[effectiveIdx] ?? 2.0;
+  const shredRatio =
+    IRONWALL_E_ARMOR_SHRED_RATIOS[
+      Math.min(effectiveIdx, IRONWALL_E_ARMOR_SHRED_RATIOS.length - 1)
+    ] ?? 0.18;
+
+  const allyTowers = units.filter(
+    (u) => u.alive && u.hp > 0 && u.team === hero.team && u.kind === 'tower',
+  );
+
+  const tauntTargetIds: EntityId[] = [];
+  const priorityTargetIds: EntityId[] = [];
+  for (const enemy of units) {
+    if (
+      !enemy.alive ||
+      enemy.hp <= 0 ||
+      enemy.team === hero.team ||
+      enemy.kind === 'tower' ||
+      enemy.kind === 'beacon' ||
+      hasInvulnerableStatus(enemy) ||
+      shouldSkipDormantNeutralBeast(hero, enemy, {
+        isSelfCenteredAoe: true,
+        originPos: hero.pos,
+      })
+    ) {
+      continue;
+    }
+    const dx = enemy.pos.x - hero.pos.x;
+    const dy = enemy.pos.y - hero.pos.y;
+    const distSq = dx * dx + dy * dy;
+    if (!Number.isFinite(distSq) || distSq > radiusSq) {
+      continue;
+    }
+    tauntTargetIds.push(enemy.id);
+    if (isIronwallPriorityTauntTarget(enemy, allyTowers)) {
+      priorityTargetIds.push(enemy.id);
+    }
+  }
+  tauntTargetIds.sort((a, b) => a - b);
+  priorityTargetIds.sort((a, b) => a - b);
+
+  return {
+    radius,
+    tauntTargetIds,
+    priorityTargetIds,
+    tauntDurationSeconds,
+    armorShredPercent: Math.round(shredRatio * 100),
+    expectedDamage,
+    unlocked,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算铁壁 R「千钧封岳」300 码封印岩圈定身目标与三拍（瞬发/震波/12 级引爆）伤害预览（与实算 1:1 对齐）。
+ */
+export function computeIronwallRPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+): IronwallRPreview {
+  const def = getHeroDefinition('ironwall');
+  const skill = def.skills.R;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('R', level);
+  const unlocked = rankIdx >= 0;
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const blockedByControl = hasControlLock(hero);
+  const canCast = hero.alive && hero.hp > 0 && unlocked && !blockedByControl;
+
+  const radius = skill.radius ?? 300;
+  const radiusSq = radius * radius;
+  const durationSeconds = skill.duration?.[effectiveIdx] ?? 3.0;
+  const totalDmg =
+    (skill.baseValues[effectiveIdx] ?? 120) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.38) +
+    safeNonNegative(hero.maxHp) * (skill.hpRatio ?? 0.055);
+  const detonatesOnExpire = rankIdx >= 1;
+
+  const rootTargetIds: EntityId[] = [];
+  const totalTargetIds: EntityId[] = [];
+  for (const enemy of units) {
+    if (
+      !enemy.alive ||
+      enemy.hp <= 0 ||
+      enemy.team === hero.team ||
+      hasInvulnerableStatus(enemy) ||
+      shouldSkipDormantNeutralBeast(hero, enemy, {
+        isSelfCenteredAoe: true,
+        originPos: hero.pos,
+      })
+    ) {
+      continue;
+    }
+    const dx = enemy.pos.x - hero.pos.x;
+    const dy = enemy.pos.y - hero.pos.y;
+    const distSq = dx * dx + dy * dy;
+    if (!Number.isFinite(distSq) || distSq > radiusSq) {
+      continue;
+    }
+    totalTargetIds.push(enemy.id);
+    if (enemy.kind !== 'tower' && enemy.kind !== 'beacon') {
+      rootTargetIds.push(enemy.id);
+    }
+  }
+  rootTargetIds.sort((a, b) => a - b);
+  totalTargetIds.sort((a, b) => a - b);
+
+  return {
+    radius,
+    rootTargetIds,
+    totalTargetIds,
+    durationSeconds,
+    initialDamage: totalDmg * IRONWALL_R_INITIAL_RATIO,
+    periodicTotalDamage: totalDmg * IRONWALL_R_PERIODIC_RATIO,
+    detonatesOnExpire,
+    detonateDamage: detonatesOnExpire ? totalDmg * IRONWALL_R_DETONATE_RATIO : 0,
+    unlocked,
+    blockedByControl,
+    canCast,
+  };
 }
