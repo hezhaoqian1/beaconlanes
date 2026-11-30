@@ -121,6 +121,12 @@ export interface ShopInterestViewModel {
   readonly hintText: string;
 }
 
+export interface CatalogComponentSummary {
+  readonly itemId: ItemId;
+  readonly name: string;
+  readonly owned: boolean;
+}
+
 export interface ShopCatalogItemViewModel {
   readonly item: ItemDefinition;
   readonly itemId: ItemId;
@@ -128,12 +134,15 @@ export interface ShopCatalogItemViewModel {
   readonly isFinished: boolean;
   readonly isRecommended: boolean;
   readonly isSelected: boolean;
+  readonly isUpgradeTargetForSelected: boolean;
+  readonly isComponentOfSelected: boolean;
   readonly ownedCount: number;
   readonly fullCost: number;
   readonly netCost: number;
   readonly savedGold: number;
   readonly consumedComponents: readonly ItemId[];
   readonly missingComponents: readonly ItemId[];
+  readonly componentSummary?: readonly CatalogComponentSummary[];
   readonly ownedComponentCount: number;
   readonly totalComponentCount: number;
   readonly canAfford: boolean;
@@ -193,8 +202,10 @@ export interface BasicUpgradeOptionViewModel {
   readonly savedGold: number;
   readonly canAfford: boolean;
   readonly canBuy: boolean;
+  readonly canQuickCraft: boolean;
   readonly hasMobilityConflict: boolean;
   readonly cannotBuyReason?: PurchaseFailureReason;
+  readonly goldShortfall: number;
 }
 
 export interface SelectedItemDetailViewModel {
@@ -633,11 +644,16 @@ function buildBasicUpgradesViewModel(
         upgradeConsumedSlots,
       ).length > 0;
 
+    const ownedCount = ownedCountMap.get(finished.id) ?? 0;
+    const goldShortfall = Math.max(0, tree.netCost - economy.gold);
+    const canQuickCraft =
+      tree.canBuyNow && ownedCount === 0 && !hasMobilityConflict;
+
     options.push({
       item: finished,
       itemId: finished.id as ItemId,
       isRecommended: recommendedSet.has(finished.id),
-      ownedCount: ownedCountMap.get(finished.id) ?? 0,
+      ownedCount,
       selfOwned: selfComp.owned,
       partnerItem: partnerComp.item,
       partnerId: partnerComp.item.id as ItemId,
@@ -648,8 +664,10 @@ function buildBasicUpgradesViewModel(
       savedGold: Math.max(0, finished.cost - tree.netCost),
       canAfford: economy.gold >= tree.netCost,
       canBuy: tree.canBuyNow,
+      canQuickCraft,
       hasMobilityConflict,
       ...(tree.reason !== undefined ? { cannotBuyReason: tree.reason } : {}),
+      goldShortfall,
     });
   }
 
@@ -694,6 +712,7 @@ export function buildShopPanelViewModel(
     const itemId = item.id as ItemId;
     const consumedComponents: ItemId[] = [];
     const missingComponents: ItemId[] = [];
+    const componentSummary: CatalogComponentSummary[] = [];
 
     let netCost: number;
     let canBuy: boolean;
@@ -713,6 +732,11 @@ export function buildShopPanelViewModel(
         ownedComponentCount = tree.ownedCount;
         totalComponentCount = tree.totalComponents;
         for (const comp of tree.components) {
+          componentSummary.push({
+            itemId: comp.item.id as ItemId,
+            name: comp.item.name,
+            owned: comp.owned,
+          });
           if (comp.owned) {
             consumedComponents.push(comp.item.id as ItemId);
             if (comp.matchedSlotIndex !== null) {
@@ -750,12 +774,15 @@ export function buildShopPanelViewModel(
       isFinished: item.tier === 2,
       isRecommended: recommendedSet.has(itemId),
       isSelected: false,
+      isUpgradeTargetForSelected: false,
+      isComponentOfSelected: false,
       ownedCount: ownedCountMap.get(itemId) ?? 0,
       fullCost: item.cost,
       netCost,
       savedGold,
       consumedComponents,
       missingComponents,
+      ...(componentSummary.length > 0 ? { componentSummary } : {}),
       ownedComponentCount,
       totalComponentCount,
       canAfford: safeGold >= netCost,
@@ -806,11 +833,47 @@ export function buildShopPanelViewModel(
       preferred?.itemId ?? (FINISHED_ITEMS[0]!.id as ItemId);
   }
 
-  const allItems: ShopCatalogItemViewModel[] = allItemsDraft.map((entry) =>
-    entry.itemId === selectedItemId ? { ...entry, isSelected: true } : entry,
+  const selectedDraft =
+    rawCatalogMap.get(selectedItemId) ?? allItemsDraft[0]!;
+  const upgradeTargetIdSet = new Set<ItemId>(
+    selectedDraft.isBasic
+      ? getUpgradesFromItem(selectedDraft.itemId).map((u) => u.id as ItemId)
+      : [],
   );
-  const filteredItems: ShopCatalogItemViewModel[] = filteredDraft.map((entry) =>
-    entry.itemId === selectedItemId ? { ...entry, isSelected: true } : entry,
+  const selectedComponentIdSet = new Set<ItemId>(
+    selectedDraft.isFinished
+      ? (selectedDraft.item.recipe as readonly ItemId[])
+      : [],
+  );
+
+  const decorateCatalogEntry = (
+    entry: ShopCatalogItemViewModel,
+  ): ShopCatalogItemViewModel => {
+    const isSelected = entry.itemId === selectedItemId;
+    const isUpgradeTargetForSelected =
+      entry.isFinished && upgradeTargetIdSet.has(entry.itemId);
+    const isComponentOfSelected =
+      entry.isBasic && selectedComponentIdSet.has(entry.itemId);
+    if (
+      !isSelected &&
+      !isUpgradeTargetForSelected &&
+      !isComponentOfSelected
+    ) {
+      return entry;
+    }
+    return {
+      ...entry,
+      isSelected,
+      isUpgradeTargetForSelected,
+      isComponentOfSelected,
+    };
+  };
+
+  const allItems: ShopCatalogItemViewModel[] = allItemsDraft.map(
+    decorateCatalogEntry,
+  );
+  const filteredItems: ShopCatalogItemViewModel[] = filteredDraft.map(
+    decorateCatalogEntry,
   );
 
   const selectedEntry =
@@ -1131,10 +1194,14 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
   const isDuplicateOwnedFinished = entry.isFinished && entry.ownedCount >= 1;
   const canSafeQuickBuy =
     entry.canBuy && !isDuplicateOwnedFinished && !entry.hasMobilityConflict;
+  const isUpgradeLink = Boolean(entry.isUpgradeTargetForSelected);
+  const isCompLink = Boolean(entry.isComponentOfSelected);
   const classes = [
     'bl-shop-item-card',
     entry.isSelected ? 'bl-shop-item-card--selected' : '',
     canSafeQuickBuy ? 'bl-shop-item-card--affordable' : '',
+    isUpgradeLink ? 'bl-shop-item-card--upgrade-link' : '',
+    isCompLink ? 'bl-shop-item-card--comp-link' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -1167,6 +1234,37 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
       : entry.hasMobilityConflict
         ? '<span class="bl-shop-owned-tag bl-shop-owned-tag--warn" title="与背包已有鞋履/传令号移速不叠加">移速不叠</span>'
         : '';
+  const linkBadgeClasses = [
+    'bl-shop-link-badge',
+    isUpgradeLink ? 'bl-shop-link-badge--upgrade' : '',
+    isCompLink ? 'bl-shop-link-badge--comp' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const linkBadgeText = isUpgradeLink
+    ? '可合成'
+    : isCompLink
+      ? '所需散件'
+      : '';
+  const linkBadge = `<span class="${linkBadgeClasses}" data-link-badge="1" aria-hidden="${isUpgradeLink || isCompLink ? 'false' : 'true'}">${linkBadgeText}</span>`;
+
+  const recipeSummary =
+    entry.isFinished &&
+    entry.componentSummary &&
+    entry.componentSummary.length > 0
+      ? entry.componentSummary
+      : null;
+  const recipeRowHtml = recipeSummary
+    ? `<div class="bl-shop-item-recipe" data-testid="card-recipe-${escapeHtml(entry.itemId)}" title="${escapeHtml(
+        `合成配方：${recipeSummary.map((c) => `${c.owned ? '✓' : ''}${c.name}`).join(' + ')}`,
+      )}">${recipeSummary
+        .map(
+          (comp) =>
+            `<span class="bl-shop-item-recipe-comp${comp.owned ? ' bl-shop-item-recipe-comp--owned' : ' bl-shop-item-recipe-comp--missing'}">${comp.owned ? '✓' : ''}${escapeHtml(comp.name)}</span>`,
+        )
+        .join('<span class="bl-shop-item-recipe-sep"> + </span>')}</div>`
+    : '';
+
   const origPrice =
     entry.savedGold > 0
       ? `<span class="bl-shop-orig-price">${entry.fullCost}g</span>`
@@ -1179,7 +1277,9 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
         <span class="bl-shop-item-name">${escapeHtml(entry.item.name)}</span>
         ${recBadge}
         ${ownedBadge}
+        ${linkBadge}
       </div>
+      ${recipeRowHtml}
       <div class="bl-shop-item-price-row">
         <div class="bl-shop-price-group">
           <span class="bl-shop-net-price${entry.canAfford ? '' : ' bl-shop-net-price--short'}">${entry.netCost}g</span>
@@ -1343,30 +1443,70 @@ function renderBasicUpgradesSectionHtml(
       const payPriceLabel =
         up.savedGold > 0 ? `实付 ${up.netCost}g` : `${up.fullCost}g`;
 
-      return `<button type="button" class="bl-shop-upgrade-card" data-action="select-item" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-card-${escapeHtml(up.itemId)}">
-        <div class="bl-shop-upgrade-icon">${renderItemIconSvg(up.item.iconShape, up.item.accentColor, up.item.tier)}</div>
-        <div class="bl-shop-upgrade-mid">
-          <div class="bl-shop-upgrade-title">
-            <span>${escapeHtml(up.item.name)}</span>
-            ${recStar}
-            ${ownedWarnBadge}
-            ${savedText}
+      const canQuickCraft =
+        up.canBuy && up.ownedCount === 0 && !up.hasMobilityConflict;
+      let rightActionHtml: string;
+      if (canQuickCraft) {
+        const quickCraftLabel =
+          up.savedGold > 0
+            ? `一键合成 ${up.netCost}g`
+            : `直购 ${up.netCost}g`;
+        const quickCraftTitle =
+          up.savedGold > 0
+            ? `一键合成 ${up.item.name}（实付差价 ${up.netCost}g · 已抵 ${up.savedGold}g）`
+            : `直接购买 ${up.item.name}（${up.netCost}g）`;
+        const quickCraftClass =
+          up.savedGold > 0
+            ? 'bl-shop-upgrade-buy'
+            : 'bl-shop-upgrade-buy bl-shop-upgrade-buy--direct';
+        rightActionHtml = `<button type="button" class="${quickCraftClass}" data-action="quick-craft-upgrade" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-quick-craft-${escapeHtml(up.itemId)}" title="${escapeHtml(quickCraftTitle)}">${escapeHtml(quickCraftLabel)}</button>`;
+      } else {
+        let statusLabel: string;
+        let statusWarn = false;
+        if (up.ownedCount > 0) {
+          statusLabel = '已有';
+          statusWarn = true;
+        } else if (up.hasMobilityConflict) {
+          statusLabel = '移速不叠';
+          statusWarn = true;
+        } else if (up.cannotBuyReason === 'shop_unavailable') {
+          statusLabel = '营市未开';
+        } else if (up.cannotBuyReason === 'inventory_full') {
+          statusLabel = '背包已满';
+        } else if (up.goldShortfall > 0) {
+          statusLabel = `差 ${up.goldShortfall}g`;
+        } else {
+          statusLabel = '进入合成树 ›';
+        }
+        rightActionHtml = `<span class="bl-shop-upgrade-status${statusWarn ? ' bl-shop-upgrade-status--warn' : ''}" data-testid="upgrade-status-${escapeHtml(up.itemId)}">${escapeHtml(statusLabel)}</span>`;
+      }
+
+      return `<div class="bl-shop-upgrade-card${canQuickCraft ? ' bl-shop-upgrade-card--craftable' : ''}">
+        <button type="button" class="bl-shop-upgrade-main" data-action="select-item" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-card-${escapeHtml(up.itemId)}" title="查看 ${escapeHtml(up.item.name)} 合成路线">
+          <div class="bl-shop-upgrade-icon">${renderItemIconSvg(up.item.iconShape, up.item.accentColor, up.item.tier)}</div>
+          <div class="bl-shop-upgrade-mid">
+            <div class="bl-shop-upgrade-title">
+              <span>${escapeHtml(up.item.name)}</span>
+              ${recStar}
+              ${ownedWarnBadge}
+              ${savedText}
+            </div>
+            <div class="bl-shop-upgrade-partner">
+              ${selfChip}
+              <span class="bl-shop-formula-op">+</span>
+              ${partnerChip}
+              <span class="bl-shop-partner-fee">+ 差价 ${up.combineCost}g</span>
+            </div>
           </div>
-          <div class="bl-shop-upgrade-partner">
-            ${selfChip}
-            <span class="bl-shop-formula-op">+</span>
-            ${partnerChip}
-            <span class="bl-shop-partner-fee">+ 差价 ${up.combineCost}g</span>
-          </div>
-        </div>
+        </button>
         <div class="bl-shop-upgrade-right">
           <div class="bl-shop-price-group">
             ${origPrice}
             <span class="bl-shop-net-price${up.canAfford ? '' : ' bl-shop-net-price--short'}">${payPriceLabel}</span>
           </div>
-          <span class="bl-shop-upgrade-cta">进入合成树 ›</span>
+          ${rightActionHtml}
         </div>
-      </button>`;
+      </div>`;
     })
     .join('');
 
@@ -1789,12 +1929,35 @@ export function mountShopPanel(
     } else if (lastCatalogSelectedId !== vm.selectedItemId) {
       lastCatalogSelectedId = vm.selectedItemId;
       if (typeof catalogEl.querySelectorAll === 'function') {
+        const entryById = new Map<string, ShopCatalogItemViewModel>(
+          vm.filteredItems.map((entry) => [entry.itemId, entry]),
+        );
         const cards = catalogEl.querySelectorAll<HTMLElement>('[data-catalog-card="1"]');
         for (let i = 0; i < cards.length; i += 1) {
           const card = cards[i]!;
-          const isSelected = card.dataset.itemId === vm.selectedItemId;
+          const itemId = card.dataset.itemId;
+          const entryVm = itemId !== undefined ? entryById.get(itemId) : undefined;
+          const isSelected = itemId === vm.selectedItemId;
+          const isUpgradeLink = Boolean(entryVm?.isUpgradeTargetForSelected);
+          const isCompLink = Boolean(entryVm?.isComponentOfSelected);
           card.classList?.toggle('bl-shop-item-card--selected', isSelected);
+          card.classList?.toggle('bl-shop-item-card--upgrade-link', isUpgradeLink);
+          card.classList?.toggle('bl-shop-item-card--comp-link', isCompLink);
           card.setAttribute?.('aria-pressed', isSelected ? 'true' : 'false');
+          const linkBadge = card.querySelector?.<HTMLElement>('[data-link-badge="1"]');
+          if (linkBadge) {
+            linkBadge.classList?.toggle('bl-shop-link-badge--upgrade', isUpgradeLink);
+            linkBadge.classList?.toggle('bl-shop-link-badge--comp', isCompLink);
+            linkBadge.setAttribute?.(
+              'aria-hidden',
+              isUpgradeLink || isCompLink ? 'false' : 'true',
+            );
+            linkBadge.textContent = isUpgradeLink
+              ? '可合成'
+              : isCompLink
+                ? '所需散件'
+                : '';
+          }
         }
       }
     }
@@ -1935,6 +2098,25 @@ export function mountShopPanel(
         const node = currentVm.recipeTree.components[slotPosRaw];
         if (node && !node.owned && node.canQuickBuy) {
           actions.onBuyItem(node.itemId);
+        }
+        break;
+      }
+      case 'quick-craft-upgrade': {
+        if (!currentVm || !currentVm.shopAccessible) {
+          return;
+        }
+        const itemId = actionEl.dataset.itemId;
+        if (!itemId) {
+          return;
+        }
+        const upgrade = currentVm.buildsInto.find((u) => u.itemId === itemId);
+        if (
+          upgrade &&
+          upgrade.canBuy &&
+          upgrade.ownedCount === 0 &&
+          !upgrade.hasMobilityConflict
+        ) {
+          actions.onBuyItem(upgrade.itemId);
         }
         break;
       }

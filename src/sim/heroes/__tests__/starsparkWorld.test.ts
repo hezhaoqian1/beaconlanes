@@ -11,8 +11,13 @@ import { createHeroSystem } from '../hooks';
 import { getXpToNextLevel } from '../leveling';
 import {
   STARSPARK_Q_DELAY_TICKS,
+  STARSPARK_R_CRATER_DURATION_TICKS,
   STARSPARK_R_DELAY_TICKS,
   STARSPARK_R_MINI_METEOR_DELAY_TICKS,
+  STARSPARK_W_DURATION_TICKS,
+  computeStarsparkEPreview,
+  computeStarsparkRPreview,
+  computeStarsparkWPreview,
 } from '../starspark';
 
 interface StarsparkWorldOptions {
@@ -382,5 +387,215 @@ describe('Starspark (观星焚烬·星火术士) real SimWorld M1 integration', 
     expect(lethalSnap.chainDetonationCount).toBe(1);
     expect(hitNeighbor.hp).toBeLessThan(neighborHpBeforeQ);
     expect(hitNeighbor.statuses.some((s) => s.kind === 'burn')).toBe(true);
+  });
+
+  it('aligns computeStarsparkW/E/RPreview 1:1 with live SimWorld casts and ticks down telemetry countdowns deterministically', () => {
+    const heroSystem = createHeroSystem();
+    const setupOpts: StarsparkWorldOptions = { targetLevel: 12 };
+    const m0PlayBounds = { minX: 445, maxX: 755, minY: 120, maxY: 1680 };
+
+    const world = new SimWorld({
+      seed: 20261130,
+      mode: 'm0_single_lane',
+      heroIds: ['starspark'],
+      hooks: createSetupHooks(heroSystem, setupOpts),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const heroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: -1 } });
+
+    let clusterCenter: { x: number; y: number } | null = null;
+    for (let i = 0; i < 6 * SIM_TICK_RATE; i += 1) {
+      world.step();
+      const v = world.getWorldView();
+      const hero = v.units.find((u) => u.id === heroId)!;
+      const nearEnemies = v.units.filter(
+        (u) =>
+          u.alive &&
+          u.team === 'enemy' &&
+          Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= 320,
+      );
+      if (nearEnemies.length >= 3) {
+        clusterCenter = {
+          x: nearEnemies.reduce((s, u) => s + u.pos.x, 0) / nearEnemies.length,
+          y: nearEnemies.reduce((s, u) => s + u.pos.y, 0) / nearEnemies.length,
+        };
+        break;
+      }
+    }
+    expect(clusterCenter).not.toBeNull();
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+    world.step();
+
+    // 1) W preview vs live W cast: corridor hit targets & activeTrailRemainingSeconds countdown
+    //    (Casting W first also spends 80 mana so subsequent E refund is never clipped by maxMana!)
+    const viewBeforeW = world.getWorldView();
+    const heroBeforeW = viewBeforeW.units.find((u) => u.id === heroId)!;
+    const snapBeforeW = heroSystem.getStarsparkSnapshot(heroId, viewBeforeW.tick);
+    const wTarget = clusterCenter!;
+    const wPrev = computeStarsparkWPreview(
+      heroBeforeW,
+      viewBeforeW.units,
+      wTarget,
+      viewBeforeW.mapWidth,
+      viewBeforeW.mapHeight,
+      snapBeforeW.burnStacksByTarget,
+    );
+    expect(wPrev.canCast).toBe(true);
+    expect(wPrev.hitTargetIds.length).toBeGreaterThanOrEqual(2);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W', targetPos: wTarget });
+    world.step();
+    const viewAfterW = world.getWorldView();
+    const snapAfterW = heroSystem.getStarsparkSnapshot(heroId, viewAfterW.tick);
+    expect(snapAfterW.activeTrailCount).toBe(1);
+    expect(snapAfterW.activeTrailRemainingSeconds).toBeGreaterThan(3.8);
+    let verifiedWCount = 0;
+    for (const id of wPrev.hitTargetIds) {
+      const unitAfterW = viewAfterW.units.find((u) => u.id === id);
+      if (unitAfterW && unitAfterW.alive) {
+        expect(unitAfterW.statuses.some((s) => s.kind === 'slow')).toBe(true);
+        expect(snapAfterW.burnStacksByTarget?.[id]).toBeGreaterThanOrEqual(1);
+        verifiedWCount += 1;
+      }
+    }
+    expect(verifiedWCount).toBeGreaterThanOrEqual(2);
+
+    // 2) E preview vs live E cast: hit targets, pull destinations, exact mana refund & eRefundFlashRemainingSeconds
+    const heroBeforeE = viewAfterW.units.find((u) => u.id === heroId)!;
+    const ePrev = computeStarsparkEPreview(
+      heroBeforeE,
+      viewAfterW.units,
+      clusterCenter!,
+      viewAfterW.mapWidth,
+      viewAfterW.mapHeight,
+      m0PlayBounds,
+      snapAfterW.burnStacksByTarget,
+    );
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.hitTargetIds.length).toBeGreaterThanOrEqual(2);
+    expect(ePrev.pullPreviews.length).toBeGreaterThanOrEqual(2);
+    expect(ePrev.expectedManaRefund).toBeGreaterThan(0);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'E', targetPos: clusterCenter! });
+    world.step();
+    const viewAfterE = world.getWorldView();
+    const snapAfterE = heroSystem.getStarsparkSnapshot(heroId, viewAfterE.tick);
+    expect(snapAfterE.lastEManaRestored).toBe(ePrev.expectedManaRefund);
+    expect(snapAfterE.eRefundFlashRemainingSeconds).toBeGreaterThan(2.0);
+    let verifiedEHitCount = 0;
+    for (const id of ePrev.hitTargetIds) {
+      const unitAfterE = viewAfterE.units.find((u) => u.id === id);
+      if (unitAfterE && unitAfterE.alive) {
+        expect(snapAfterE.burnStacksByTarget?.[id]).toBeGreaterThanOrEqual(1);
+        verifiedEHitCount += 1;
+      }
+    }
+    expect(verifiedEHitCount).toBeGreaterThanOrEqual(2);
+    let verifiedEPullCount = 0;
+    for (const pull of ePrev.pullPreviews) {
+      const pulledUnit = viewAfterE.units.find((u) => u.id === pull.targetId);
+      if (pulledUnit && pulledUnit.alive) {
+        // Account for 1 tick of minion steering/separation after instant E displacement
+        expect(
+          Math.hypot(pulledUnit.pos.x - pull.toPos.x, pulledUnit.pos.y - pull.toPos.y),
+        ).toBeLessThan(12);
+        verifiedEPullCount += 1;
+      }
+    }
+    expect(verifiedEPullCount).toBeGreaterThanOrEqual(2);
+
+    // Step 60 ticks (1s) and verify trail countdown ticks down by ~1s
+    for (let i = 0; i < SIM_TICK_RATE; i += 1) {
+      world.step();
+    }
+    const snapMidTrail = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
+    expect(snapMidTrail.activeTrailRemainingSeconds).toBeLessThan(3.2);
+    expect(snapMidTrail.activeTrailRemainingSeconds).toBeGreaterThan(2.7);
+
+    // 3) R preview (Lv12) vs live R cast: meteor countdown -> impact crater timer -> chain flash -> expiry
+    const viewBeforeR = world.getWorldView();
+    const heroBeforeR = viewBeforeR.units.find((u) => u.id === heroId)!;
+    const liveEnemies = viewBeforeR.units.filter((u) => u.alive && u.team === 'enemy');
+    const rTarget = liveEnemies[0]
+      ? { x: liveEnemies[0].pos.x, y: liveEnemies[0].pos.y + 30 }
+      : clusterCenter!;
+    const snapBeforeR = heroSystem.getStarsparkSnapshot(heroId, viewBeforeR.tick);
+    const rPrev = computeStarsparkRPreview(
+      heroBeforeR,
+      viewBeforeR.units,
+      rTarget,
+      viewBeforeR.mapWidth,
+      viewBeforeR.mapHeight,
+      snapBeforeR.burnStacksByTarget,
+    );
+    expect(rPrev.canCast).toBe(true);
+    expect(rPrev.spawnsMiniMeteors).toBe(true);
+    expect(rPrev.miniMeteors).toHaveLength(3);
+    expect(rPrev.primaryHitTargetIds.length).toBeGreaterThanOrEqual(1);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R', targetPos: rTarget });
+    world.step();
+    const snapRStart = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
+    expect(snapRStart.activeMeteorCountdownSeconds).toBeGreaterThan(0.75);
+    expect(snapRStart.activeMeteorCountdownSeconds).toBeLessThanOrEqual(0.85);
+
+    // Advance to primary meteor impact tick
+    let peakCraterSec = 0;
+    let peakChainFlash = 0;
+    let peakLastChains = 0;
+    for (let i = 0; i < STARSPARK_R_DELAY_TICKS + 2; i += 1) {
+      world.step();
+      const s = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
+      if ((s.activeCraterRemainingSeconds ?? 0) > peakCraterSec) {
+        peakCraterSec = s.activeCraterRemainingSeconds ?? 0;
+      }
+      if ((s.chainFlashRemainingSeconds ?? 0) > peakChainFlash) {
+        peakChainFlash = s.chainFlashRemainingSeconds ?? 0;
+      }
+      if ((s.lastChainDetonationCount ?? 0) > peakLastChains) {
+        peakLastChains = s.lastChainDetonationCount ?? 0;
+      }
+    }
+    const snapPostImpact = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
+    expect(snapPostImpact.activeMeteorCountdownSeconds).toBe(0);
+    expect(peakCraterSec).toBeGreaterThan(2.8);
+
+    // Advance past remaining trail, mini-meteors, and crater duration -> all timers tick cleanly to 0
+    const finishTicks = Math.max(
+      STARSPARK_W_DURATION_TICKS,
+      STARSPARK_R_CRATER_DURATION_TICKS + STARSPARK_R_MINI_METEOR_DELAY_TICKS + 20,
+    );
+    for (let i = 0; i < finishTicks; i += 1) {
+      world.step();
+      const s = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
+      if ((s.chainFlashRemainingSeconds ?? 0) > peakChainFlash) {
+        peakChainFlash = s.chainFlashRemainingSeconds ?? 0;
+      }
+      if ((s.lastChainDetonationCount ?? 0) > peakLastChains) {
+        peakLastChains = s.lastChainDetonationCount ?? 0;
+      }
+    }
+    const finalView = world.getWorldView();
+    const finalSnap = heroSystem.getStarsparkSnapshot(heroId, finalView.tick);
+    expect(finalSnap.activeTrailRemainingSeconds).toBe(0);
+    expect(finalSnap.activeMeteorCountdownSeconds).toBe(0);
+    expect(finalSnap.activeCraterRemainingSeconds).toBe(0);
+    expect(finalSnap.chainDetonationCount).toBeGreaterThanOrEqual(1);
+    expect(peakChainFlash).toBeGreaterThan(2.0);
+    expect(peakLastChains).toBeGreaterThanOrEqual(1);
+
+    // 4) Full replay digest + Starspark snapshot determinism parity
+    const replaySystem = createHeroSystem();
+    const replayed = runReplay(
+      world.getReplayLog(),
+      finalView.tick,
+      createSetupHooks(replaySystem, setupOpts),
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(finalView),
+    );
+    expect(replaySystem.getStarsparkSnapshot(heroId, finalView.tick)).toEqual(finalSnap);
   });
 });

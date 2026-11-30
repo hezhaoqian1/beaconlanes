@@ -69,22 +69,83 @@ import {
   type NightswallowHudSnapshot,
 } from '../sim/heroes/nightswallow';
 import {
+  STARSPARK_BURN_DPS_PER_STACK_AP_RATIO,
+  STARSPARK_BURN_DPS_PER_STACK_BASE,
+  STARSPARK_BURN_DURATION_TICKS,
+  STARSPARK_CHAIN_AP_RATIO,
+  STARSPARK_CHAIN_BASE_DAMAGE,
+  STARSPARK_CHAIN_DETONATE_RADIUS,
+  STARSPARK_CHAIN_LEVEL_DAMAGE,
+  STARSPARK_E_MANA_MAX_TARGETS,
+  STARSPARK_E_MANA_PER_HIT,
+  STARSPARK_E_RADIUS,
+  STARSPARK_MAX_BURN_STACKS,
+  STARSPARK_Q_BASE_RADIUS,
+  STARSPARK_Q_DELAY_TICKS,
+  STARSPARK_Q_EXPANDED_RADIUS,
+  STARSPARK_R_CRATER_DURATION_TICKS,
+  STARSPARK_R_CRATER_PULSE_AP_RATIO,
+  STARSPARK_R_CRATER_PULSE_BASE,
+  STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS,
+  STARSPARK_R_DELAY_TICKS,
+  STARSPARK_R_MINI_METEOR_COUNT,
+  STARSPARK_R_MINI_METEOR_DAMAGE_RATIO,
+  STARSPARK_R_RADIUS,
+  STARSPARK_R_STUN_TICKS,
+  STARSPARK_W_DURATION_TICKS,
+  STARSPARK_W_SLOW_MAGNITUDE,
   STARSPARK_W_TOTAL_PULSES,
   type StarsparkHudSnapshot,
 } from '../sim/heroes/starspark';
 import {
+  TIDEBREAKER_E_MARK_HEAL_BASE,
+  TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
+  TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
+  TIDEBREAKER_E_MARK_TICKS,
+  TIDEBREAKER_E_RANGE,
+  TIDEBREAKER_E_SLOW_BY_RANK,
   TIDEBREAKER_MAX_MISSING_HP_RATIO,
+  TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO,
   TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
   TIDEBREAKER_Q2_EXECUTE_HP_RATIO,
   TIDEBREAKER_Q2_EXECUTE_MULT,
+  TIDEBREAKER_Q2_RADIUS,
+  TIDEBREAKER_Q_DASH_DISTANCE,
+  TIDEBREAKER_Q_MIN_DASH_DISTANCE,
+  TIDEBREAKER_R_KILL_REFUND_PER_KILL,
+  TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS,
+  TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO,
+  TIDEBREAKER_R_MAX_KILL_REFUND,
   TIDEBREAKER_R_MAX_MISSING_BONUS,
+  TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
+  TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
+  TIDEBREAKER_R_RANGE,
+  TIDEBREAKER_W_BURST_RADIUS,
+  TIDEBREAKER_W_DR,
+  TIDEBREAKER_W_MAX_STORED_HP_RATIO,
+  TIDEBREAKER_W_RECORD_RATIO,
   type TidebreakerHudSnapshot,
 } from '../sim/heroes/tidebreaker';
 import {
   WINDPLUME_E_BOSS_DAMAGE_CAPS,
   WINDPLUME_E_SPECIAL_ARMOR_PEN,
+  WINDPLUME_KITE_MOVE_THRESHOLD,
+  WINDPLUME_MAX_STACKS,
+  WINDPLUME_PIERCING_SHOT_AD_RATIO,
+  WINDPLUME_PIERCING_SHOT_INTERVAL,
   WINDPLUME_Q_REPEAT_HIT_MULT,
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
+  WINDPLUME_R_BONUS_MULT,
+  WINDPLUME_R_LONG_RANGE_THRESHOLD,
+  WINDPLUME_R_TAILWIND_HASTE,
+  WINDPLUME_R_TAILWIND_TICKS,
+  WINDPLUME_STACK_AS_PER_STACK,
+  WINDPLUME_STACK_DURATION_TICKS,
+  WINDPLUME_STACK_MS_PER_STACK,
+  WINDPLUME_W_DASH_DISTANCE,
+  WINDPLUME_W_RANGE_BONUS,
+  WINDPLUME_W_RANGE_BUFF_TICKS,
+  WINDPLUME_W_SLOW_MAGNITUDE,
   type WindplumeHudSnapshot,
 } from '../sim/heroes/windplume';
 import { computeEffectiveCooldown } from '../sim/items/stats';
@@ -211,10 +272,21 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
       return `（单箭 · ${arrows}箭贴脸最高 ${maxMult}×）`;
     }
+    case 'windplume_w': {
+      const slowPct = formatPercentRatio(WINDPLUME_W_SLOW_MAGNITUDE);
+      const rangeSec = formatFormulaNumber(WINDPLUME_W_RANGE_BUFF_TICKS / SIM_TICK_RATE);
+      return `（滑步${WINDPLUME_W_DASH_DISTANCE}码 · 气旋${slowPct}减速击退 · ${rangeSec}s射程+${WINDPLUME_W_RANGE_BONUS}）`;
+    }
     case 'windplume_e': {
       const caps = WINDPLUME_E_BOSS_DAMAGE_CAPS.map(formatFormulaNumber).join('/');
       const pens = WINDPLUME_E_SPECIAL_ARMOR_PEN.map((p) => `+${formatFormulaNumber(p)}`).join('/');
       return `（单次上限 ${caps} · 对空/攻城车 ${pens} 穿甲）`;
+    }
+    case 'windplume_r': {
+      const bonusPct = formatPercentRatio(WINDPLUME_R_BONUS_MULT - 1);
+      const twSec = formatFormulaNumber(WINDPLUME_R_TAILWIND_TICKS / SIM_TICK_RATE);
+      const twHaste = formatPercentRatio(WINDPLUME_R_TAILWIND_HASTE);
+      return `（${formatFormulaNumber(def.range)}码贯通 · 对空/${WINDPLUME_R_LONG_RANGE_THRESHOLD}码外+${bonusPct} · 12级${twSec}s顺风+${twHaste}移速）`;
     }
     case 'ironwall_q':
       return `（${IRONWALL_Q_DASH_DISTANCE}码顶盾聚拢 · 命中≥${IRONWALL_Q_REFUND_MIN_HITS}敌返${formatPercentRatio(IRONWALL_Q_REFUND_RATIO)}冷却）`;
@@ -247,8 +319,24 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const caps = NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS.map(formatFormulaNumber).join('/');
       return `（三段总伤 · +${execPcts}已损血斩杀，首领上限 ${caps} · 12级 ${NIGHTSWALLOW_R_SPLASH_RADIUS}码溢出真伤）`;
     }
-    case 'starspark_w':
-      return `（4秒${STARSPARK_W_TOTAL_PULSES}跳总伤）`;
+    case 'starspark_q': {
+      const delaySec = formatFormulaNumber(STARSPARK_Q_DELAY_TICKS / SIM_TICK_RATE);
+      return `（${delaySec}s延迟 · ${STARSPARK_Q_BASE_RADIUS}码 / 命中星灼扩至${STARSPARK_Q_EXPANDED_RADIUS}码）`;
+    }
+    case 'starspark_w': {
+      const durSec = formatFormulaNumber(STARSPARK_W_DURATION_TICKS / SIM_TICK_RATE);
+      return `（${durSec}秒${STARSPARK_W_TOTAL_PULSES}跳总伤）`;
+    }
+    case 'starspark_e': {
+      const manas = STARSPARK_E_MANA_PER_HIT.map(formatFormulaNumber).join('/');
+      return `（${STARSPARK_E_RADIUS}码聚怪 · 每敌回${manas}蓝，上限${STARSPARK_E_MANA_MAX_TARGETS}敌）`;
+    }
+    case 'starspark_r': {
+      const delaySec = formatFormulaNumber(STARSPARK_R_DELAY_TICKS / SIM_TICK_RATE);
+      const stunSec = formatFormulaNumber(STARSPARK_R_STUN_TICKS / SIM_TICK_RATE);
+      const craterSec = formatFormulaNumber(STARSPARK_R_CRATER_DURATION_TICKS / SIM_TICK_RATE);
+      return `（${delaySec}s预警 · ${STARSPARK_R_RADIUS}码${stunSec}s眩晕+${craterSec}s陨坑 · 12级+${STARSPARK_R_MINI_METEOR_COUNT}颗小星陨）`;
+    }
     case 'lanternkeeper_q': {
       const lowHpBonus = formatPercentRatio(LANTERNKEEPER_Q_LOW_HP_HEAL_MULT - 1);
       const dmgRatio = formatPercentRatio(LANTERNKEEPER_Q_DAMAGE_RATIO);
@@ -274,6 +362,32 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const blockedPct = formatPercentRatio(LANTERNKEEPER_R_BLOCKED_HEAL_RATIO);
       const towerDr = formatPercentRatio(LANTERNKEEPER_R_LV12_TOWER_DR);
       return `（全图友军 ${durs}s无敌+驱散 · 结束回血+${blockedPct}抵挡伤害 · 12级 ${LANTERNKEEPER_R_TOWER_RADIUS}码护塔+${towerDr}减伤）`;
+    }
+    case 'tidebreaker_q': {
+      const execHp = formatPercentRatio(TIDEBREAKER_Q2_EXECUTE_HP_RATIO);
+      const execBonus = formatPercentRatio(TIDEBREAKER_Q2_EXECUTE_MULT - 1);
+      return `（一段${TIDEBREAKER_Q_MIN_DASH_DISTANCE}~${TIDEBREAKER_Q_DASH_DISTANCE}码突进 · 免费二段${TIDEBREAKER_Q2_RADIUS}码环斩，低于${execHp}血+${execBonus}斩杀）`;
+    }
+    case 'tidebreaker_w': {
+      const drPct = formatPercentRatio(TIDEBREAKER_W_DR);
+      const recPct = formatPercentRatio(TIDEBREAKER_W_RECORD_RATIO);
+      const capPct = formatPercentRatio(TIDEBREAKER_W_MAX_STORED_HP_RATIO);
+      return `（${drPct}减伤 · 蓄伤${recPct}上限${capPct}生命 · ${TIDEBREAKER_W_BURST_RADIUS}码反震+等额回血）`;
+    }
+    case 'tidebreaker_e': {
+      const slows = TIDEBREAKER_E_SLOW_BY_RANK.map(formatPercentRatio).join('/');
+      const markSec = formatFormulaNumber(TIDEBREAKER_E_MARK_TICKS / SIM_TICK_RATE);
+      const qRedSec = formatFormulaNumber(TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS / SIM_TICK_RATE);
+      return `（${TIDEBREAKER_E_RANGE}码穿透${slows}减速 · 拉近精英/攻城并${markSec}s裂浪印记减Q冷${qRedSec}s）`;
+    }
+    case 'tidebreaker_r': {
+      const decayPct = formatPercentRatio(TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT);
+      const minPct = formatPercentRatio(TIDEBREAKER_R_MULTI_TARGET_MIN_MULT);
+      const shredPct = formatPercentRatio(TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO);
+      const caps = TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS.map(formatFormulaNumber).join('/');
+      const killPct = formatPercentRatio(TIDEBREAKER_R_KILL_REFUND_PER_KILL);
+      const maxRefundPct = formatPercentRatio(TIDEBREAKER_R_MAX_KILL_REFUND);
+      return `（${TIDEBREAKER_R_RANGE}码破盾贯通 · 多目标每敌-${decayPct}下限${minPct} · 首领削盾${shredPct}上限${caps} · 12级每斩返${killPct}冷上限${maxRefundPct}）`;
     }
     default:
       return '';
@@ -459,6 +573,13 @@ export function formatSkillFormula(
       if (kind === 'damage' && (tone === 'physical' || tone === 'magic')) {
         noteParts.push('税前');
       }
+      if (def.id === 'windplume_q') {
+        const maxMult = 1 + (WINDPLUME_Q_SPREAD_ANGLES_RAD.length - 1) * WINDPLUME_Q_REPEAT_HIT_MULT;
+        noteParts.push(`贴脸满箭约 ${Math.round(rawSubtotal * maxMult)}`);
+      }
+      if (def.id === 'windplume_r') {
+        noteParts.push(`远距/对空约 ${Math.round(rawSubtotal * WINDPLUME_R_BONUS_MULT)}`);
+      }
       if (def.id === 'ironwall_w') {
         const sharedTowerShield = Math.round(rawSubtotal * IRONWALL_W_TOWER_SHIELD_RATIO);
         noteParts.push(`护塔分盾约 ${sharedTowerShield}`);
@@ -497,6 +618,30 @@ export function formatSkillFormula(
           NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[0]!;
         noteParts.push(`+${formatPercentRatio(execRatio)}已损血斩杀`);
       }
+      if (def.id === 'starspark_w') {
+        noteParts.push(`每跳约 ${Math.round(rawSubtotal / STARSPARK_W_TOTAL_PULSES)}`);
+        noteParts.push(`${formatPercentRatio(STARSPARK_W_SLOW_MAGNITUDE)}减速`);
+      }
+      if (def.id === 'starspark_e') {
+        const manaPerHit =
+          STARSPARK_E_MANA_PER_HIT[Math.min(rankIdx, STARSPARK_E_MANA_PER_HIT.length - 1)] ??
+          STARSPARK_E_MANA_PER_HIT[0]!;
+        noteParts.push(`满${STARSPARK_E_MANA_MAX_TARGETS}敌回蓝 +${manaPerHit * STARSPARK_E_MANA_MAX_TARGETS}`);
+      }
+      if (def.id === 'starspark_r') {
+        const craterPulses = Math.floor(
+          STARSPARK_R_CRATER_DURATION_TICKS / STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS,
+        );
+        const craterTotal =
+          (STARSPARK_R_CRATER_PULSE_BASE + STARSPARK_R_CRATER_PULSE_AP_RATIO * safeAp) *
+          craterPulses;
+        noteParts.push(`陨坑总伤约 ${Math.round(craterTotal)}`);
+        if (rankIdx >= 1) {
+          noteParts.push(
+            `12级小星陨各约 ${Math.round(rawSubtotal * STARSPARK_R_MINI_METEOR_DAMAGE_RATIO)}`,
+          );
+        }
+      }
       if (def.id === 'lanternkeeper_q') {
         const lowHpHeal = Math.round(rawSubtotal * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT);
         const enemyDmg = Math.round(rawSubtotal * LANTERNKEEPER_Q_DAMAGE_RATIO);
@@ -513,6 +658,12 @@ export function formatSkillFormula(
             SIM_TICK_RATE,
         );
         noteParts.push(`${durSec}s全队无敌`);
+      }
+      if (def.id === 'tidebreaker_e') {
+        const markHeal = Math.round(
+          TIDEBREAKER_E_MARK_HEAL_BASE + safeHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
+        );
+        noteParts.push(`裂浪回血约 +${markHeal}/击`);
       }
       if (tbMods.extraFlat > 0) {
         noteParts.push(`含蓄伤 +${Math.round(tbMods.extraFlat)}`);
@@ -635,6 +786,12 @@ export function buildSkillBarViewModel(
     if (windplume) {
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(windplume.wRangeBuffRemainingSeconds);
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(windplume.eBuffRemainingSeconds);
+      if (slot === 'R' && windplume.activeTailwinds > 0) {
+        activeBuffSeconds = Math.max(
+          0.1,
+          finiteNonNegative(windplume.tailwindRemainingSeconds, 1),
+        );
+      }
     } else if (ironwall) {
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(ironwall.wFortifyRemainingSeconds);
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(ironwall.tauntRemainingSeconds);
@@ -654,9 +811,24 @@ export function buildSkillBarViewModel(
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(nightswallow.eVeilRemainingSeconds);
       if (slot === 'R') activeBuffSeconds = finiteNonNegative(nightswallow.rEscapeRemainingSeconds);
     } else if (starspark) {
-      if (slot === 'W' && starspark.activeTrailCount > 0) activeBuffSeconds = 1;
-      if (slot === 'R' && (starspark.pendingMeteorCount > 0 || starspark.activeCraterCount > 0)) {
-        activeBuffSeconds = 1;
+      if (slot === 'W' && starspark.activeTrailCount > 0) {
+        activeBuffSeconds = Math.max(
+          0.1,
+          finiteNonNegative(starspark.activeTrailRemainingSeconds, 1),
+        );
+      }
+      if (slot === 'R') {
+        if (starspark.pendingMeteorCount > 0) {
+          activeBuffSeconds = Math.max(
+            0.1,
+            finiteNonNegative(starspark.activeMeteorCountdownSeconds, 1),
+          );
+        } else if (starspark.activeCraterCount > 0) {
+          activeBuffSeconds = Math.max(
+            0.1,
+            finiteNonNegative(starspark.activeCraterRemainingSeconds, 1),
+          );
+        }
       }
     } else if (lanternkeeper) {
       if (slot === 'W') {
@@ -788,6 +960,67 @@ export function renderSkillBarTooltipHtml(
       const slowSec = formatFormulaNumber(IRONWALL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
       const passiveFormulaMain = `满${IRONWALL_MAX_ROCK_STACKS}层岩波：${IRONWALL_PASSIVE_SHOCKWAVE_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO)} 最大生命（${IRONWALL_PASSIVE_SHOCKWAVE_RADIUS}码+${slowPct}减速${slowSec}s · 附盾 ${IRONWALL_PASSIVE_SHIELD_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHIELD_HP_RATIO)} 最大生命 · 每层岩契+${drPerStack}减伤）`;
       const passiveEstimateText = `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'windplume') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const pierceEst = Math.round(liveStats.attackDamage * WINDPLUME_PIERCING_SHOT_AD_RATIO);
+      const stackAsPct = formatPercentRatio(WINDPLUME_STACK_AS_PER_STACK);
+      const stackMsPct = formatPercentRatio(WINDPLUME_STACK_MS_PER_STACK);
+      const maxAsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_AS_PER_STACK);
+      const maxMsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_MS_PER_STACK);
+      const stackDurSec = formatFormulaNumber(WINDPLUME_STACK_DURATION_TICKS / SIM_TICK_RATE);
+      const passiveFormulaMain = `第${WINDPLUME_PIERCING_SHOT_INTERVAL}箭贯风：${formatPercentRatio(WINDPLUME_PIERCING_SHOT_AD_RATIO)} 攻击穿透物理伤害（每层风势+${stackAsPct}攻速/+${stackMsPct}移速 · 上限${WINDPLUME_MAX_STACKS}层 ${stackDurSec}s · 走位≥${WINDPLUME_KITE_MOVE_THRESHOLD}码普攻刷新）`;
+      const passiveEstimateText = `当前贯风约 ${pierceEst}（税前） · 满层 +${maxAsPct}攻速/+${maxMsPct}移速`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'starspark') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const maxBurnBase = STARSPARK_BURN_DPS_PER_STACK_BASE * STARSPARK_MAX_BURN_STACKS;
+      const maxBurnAp = STARSPARK_BURN_DPS_PER_STACK_AP_RATIO * STARSPARK_MAX_BURN_STACKS;
+      const burnDurSec = formatFormulaNumber(STARSPARK_BURN_DURATION_TICKS / SIM_TICK_RATE);
+      const burn3Dps = Math.round(maxBurnBase + maxBurnAp * liveStats.abilityPower);
+      const chainEst = Math.round(
+        STARSPARK_CHAIN_BASE_DAMAGE +
+          STARSPARK_CHAIN_LEVEL_DAMAGE * liveStats.level +
+          STARSPARK_CHAIN_AP_RATIO * liveStats.abilityPower,
+      );
+      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${maxBurnBase} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${STARSPARK_CHAIN_BASE_DAMAGE} + ${STARSPARK_CHAIN_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
+      const passiveEstimateText = `当前 Lv.${liveStats.level} 满层约 ${burn3Dps}/s · 殉爆约 ${chainEst}（税前）`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'tidebreaker') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const missingRatio =
+        liveStats.alive && liveStats.maxHp > 0
+          ? Math.max(
+              0,
+              Math.min(
+                TIDEBREAKER_MAX_MISSING_HP_RATIO,
+                (liveStats.maxHp - liveStats.hp) / liveStats.maxHp,
+              ),
+            )
+          : 0;
+      const curMissingPct = Math.round(missingRatio * 100);
+      const curDmgPct = Math.round(missingRatio * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 100);
+      const curAsPct = Math.round(missingRatio * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 1000) / 10;
+      const stepDmgPct = formatPercentRatio(TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 0.1);
+      const stepAsPct = formatPercentRatio(TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 0.1);
+      const maxMissingPct = formatPercentRatio(TIDEBREAKER_MAX_MISSING_HP_RATIO);
+      const maxDmgPct = formatPercentRatio(
+        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
+      );
+      const maxAsPct = formatPercentRatio(
+        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO,
+      );
+      const passiveFormulaMain = `每损10%血：+${stepDmgPct}全伤 / +${stepAsPct}攻速（上限${maxMissingPct}损血：+${maxDmgPct}伤/+${maxAsPct}攻速）`;
+      const passiveEstimateText = `当前已损 ${curMissingPct}% 血 · +${curDmgPct}%伤 / +${formatFormulaNumber(curAsPct)}%攻速`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
         <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
@@ -1056,10 +1289,13 @@ export function mountSkillBar(
       const pLiveSuffix =
         lastVm.heroDef.id === 'nightswallow' ||
         lastVm.heroDef.id === 'lanternkeeper' ||
-        lastVm.heroDef.id === 'ironwall'
+        lastVm.heroDef.id === 'ironwall' ||
+        lastVm.heroDef.id === 'windplume' ||
+        lastVm.heroDef.id === 'starspark' ||
+        lastVm.heroDef.id === 'tidebreaker'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
-              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}`;
+              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}:${s.hp.toFixed(0)}:${s.alive ? 1 : 0}`;
             })()
           : '';
       const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}${pLiveSuffix}`;
@@ -1172,24 +1408,44 @@ export function mountSkillBar(
       }
 
       const tags: string[] = [];
+      const windSec = finiteNonNegative(wp.windRemainingSeconds, 0);
       const timerSuffix =
-        wp.windStacks > 0 && wp.windRemainingSeconds > 0
-          ? `·${wp.windRemainingSeconds.toFixed(1)}s`
-          : '';
+        wp.windStacks > 0 && windSec > 0 ? `·${Math.max(0.1, windSec).toFixed(1)}s` : '';
+      const kiteSuffix = wp.windStacks > 0 && wp.kiteReady ? '·走A续风' : '';
       tags.push(
-        `<span class="bl-pill${wp.windStacks > 0 ? ' bl-pill--active' : ''}">风势 ${wp.windStacks}/${wp.maxWindStacks}${timerSuffix}</span>`,
+        `<span class="bl-pill${wp.windStacks > 0 ? ' bl-pill--active' : ''}">风势 ${wp.windStacks}/${wp.maxWindStacks}${timerSuffix}${kiteSuffix}</span>`,
       );
       tags.push(
         `<span class="bl-pill${wp.nextShotIsPiercing ? ' bl-pill--gold' : ''}">${wp.nextShotIsPiercing ? '贯风就绪' : `贯风 ${wp.shotsUntilPiercing}箭`}</span>`,
       );
-      if (wp.eBuffRemainingSeconds > 0) {
+      const pierceFlashSec = finiteNonNegative(wp.pierceFlashRemainingSeconds, 0);
+      const pierceHits = Math.round(finiteNonNegative(wp.lastPierceHitCount, 0));
+      if (pierceFlashSec > 0 && pierceHits > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">贯风穿刺 ${pierceHits}敌</span>`);
+      }
+      const eBuffSec = finiteNonNegative(wp.eBuffRemainingSeconds, 0);
+      if (eBuffSec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--gold">猎风 ${wp.eBuffRemainingSeconds.toFixed(1)}s</span>`,
+          `<span class="bl-pill bl-pill--gold">猎风 ${Math.max(0.1, eBuffSec).toFixed(1)}s</span>`,
         );
       }
-      if (wp.wRangeBuffRemainingSeconds > 0) {
+      const wRangeSec = finiteNonNegative(wp.wRangeBuffRemainingSeconds, 0);
+      if (wRangeSec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--active">射程+45</span>`,
+          `<span class="bl-pill bl-pill--active">射程+${WINDPLUME_W_RANGE_BONUS} · ${Math.max(0.1, wRangeSec).toFixed(1)}s</span>`,
+        );
+      }
+      if (wp.activeTailwinds > 0) {
+        const twSec = finiteNonNegative(wp.tailwindRemainingSeconds, 0);
+        const twPart = twSec > 0 ? ` ${Math.max(0.1, twSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">顺风带${twPart}</span>`);
+      }
+      const rSummarySec = finiteNonNegative(wp.rSummaryFlashRemainingSeconds, 0);
+      const rHits = Math.round(finiteNonNegative(wp.lastRHitCount, 0));
+      if (rSummarySec > 0 && rHits > 0) {
+        const rBonus = Math.round(finiteNonNegative(wp.lastRBonusHitCount, 0));
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">贯岳 ${rHits}敌${rBonus > 0 ? ` · 远狙${rBonus}` : ''}</span>`,
         );
       }
       const nextTagsHtml = tags.join('');
@@ -1259,7 +1515,10 @@ export function mountSkillBar(
       }
     } else if (vm.tidebreaker) {
       const tb = vm.tidebreaker;
-      const litPips = Math.max(0, Math.min(7, Math.floor(tb.missingHpPercent / 10)));
+      const litPips = Math.max(
+        0,
+        Math.min(7, Math.floor(finiteNonNegative(tb.missingHpPercent, 0) / 10)),
+      );
       const pipsKey = `tb:${litPips}/7`;
       if (pipsKey !== lastPipsKey) {
         lastPipsKey = pipsKey;
@@ -1267,8 +1526,11 @@ export function mountSkillBar(
       }
 
       const tags: string[] = [];
+      const dmgBonus = Math.round(finiteNonNegative(tb.passiveDamageBonusPercent, 0));
+      const asBonus = finiteNonNegative(tb.passiveAttackSpeedBonusPercent, 0);
+      const asSuffix = asBonus > 0 ? `/+${formatFormulaNumber(asBonus)}%攻速` : '';
       tags.push(
-        `<span class="bl-pill${tb.passiveDamageBonusPercent > 0 ? ' bl-pill--gold' : ''}">逆潮 +${tb.passiveDamageBonusPercent}%伤</span>`,
+        `<span class="bl-pill${dmgBonus > 0 ? ' bl-pill--gold' : ''}">逆潮 +${dmgBonus}%伤${asSuffix}</span>`,
       );
       if (tb.q2Ready) {
         const q2Sec = Math.max(0.1, finiteNonNegative(tb.q2RemainingSeconds, 0));
@@ -1276,15 +1538,36 @@ export function mountSkillBar(
           `<span class="bl-pill bl-pill--active">二段回潮 ${q2Sec.toFixed(1)}s</span>`,
         );
       }
-      if (tb.stanceRemainingSeconds > 0) {
+      const q2ExecFlashSec = finiteNonNegative(tb.q2ExecuteFlashRemainingSeconds, 0);
+      const q2ExecCount = Math.round(finiteNonNegative(tb.lastQ2ExecuteCount, 0));
+      if (q2ExecFlashSec > 0 && q2ExecCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">破浪斩杀 ${q2ExecCount}敌!</span>`);
+      }
+      const stanceSec = finiteNonNegative(tb.stanceRemainingSeconds, 0);
+      const wCounterFlashSec = finiteNonNegative(tb.wCounterFlashRemainingSeconds, 0);
+      const wCounterHits = Math.round(finiteNonNegative(tb.lastWCounterHitCount, 0));
+      const wCounterHeal = Math.round(finiteNonNegative(tb.lastWCounterHeal, 0));
+      if (stanceSec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--gold">饮潮 ${tb.stanceRemainingSeconds.toFixed(1)}s (蓄${tb.stanceStoredDamage})</span>`,
+          `<span class="bl-pill bl-pill--gold">饮潮 ${Math.max(0.1, stanceSec).toFixed(1)}s (蓄${Math.round(finiteNonNegative(tb.stanceStoredDamage, 0))})</span>`,
+        );
+      } else if (wCounterFlashSec > 0 && (wCounterHits > 0 || wCounterHeal > 0)) {
+        const healPart = wCounterHeal > 0 ? `·回+${wCounterHeal}` : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--active">饮潮反震 ${wCounterHits}敌${healPart}</span>`,
         );
       }
-      if (tb.lastRKillCount > 0) {
+      const rKills = Math.round(finiteNonNegative(tb.lastRKillCount, 0));
+      const rRefundPct = Math.round(finiteNonNegative(tb.lastRRefundPercent, 0));
+      const rFlashSec = finiteNonNegative(tb.rSummaryFlashRemainingSeconds, 0);
+      const rShatters = Math.round(finiteNonNegative(tb.lastRShieldShatterCount, 0));
+      if (rKills > 0) {
+        const shatterPart = rFlashSec > 0 && rShatters > 0 ? ` · 破盾 ${rShatters}` : '';
         tags.push(
-          `<span class="bl-pill bl-pill--gold">斩杀 ${tb.lastRKillCount} · 返${tb.lastRRefundPercent}%CD</span>`,
+          `<span class="bl-pill bl-pill--gold">斩杀 ${rKills} · 返${rRefundPct}%CD${shatterPart}</span>`,
         );
+      } else if (rFlashSec > 0 && rShatters > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">沧海破盾 ${rShatters}敌!</span>`);
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {
@@ -1354,14 +1637,29 @@ export function mountSkillBar(
         tags.push(`<span class="bl-pill bl-pill--active">满层殉爆 ${ss.maxStackEnemyCount}</span>`);
       }
       if (ss.activeTrailCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--active">焦土星轨</span>');
+        const trailSec = finiteNonNegative(ss.activeTrailRemainingSeconds, 0);
+        const trailPart = trailSec > 0 ? ` ${Math.max(0.1, trailSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">焦土星轨${trailPart}</span>`);
+      }
+      const eRefundSec = finiteNonNegative(ss.eRefundFlashRemainingSeconds, 0);
+      const eRestored = Math.round(finiteNonNegative(ss.lastEManaRestored, 0));
+      if (eRefundSec > 0 && eRestored > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">聚星回蓝 +${eRestored}</span>`);
       }
       if (ss.pendingMeteorCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--gold">陨星预警</span>');
+        const meteorSec = finiteNonNegative(ss.activeMeteorCountdownSeconds, 0);
+        const meteorPart = meteorSec > 0 ? ` ${Math.max(0.1, meteorSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--gold">陨星预警${meteorPart}</span>`);
       } else if (ss.activeCraterCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--active">灼烧陨坑</span>');
+        const craterSec = finiteNonNegative(ss.activeCraterRemainingSeconds, 0);
+        const craterPart = craterSec > 0 ? ` ${Math.max(0.1, craterSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">灼烧陨坑${craterPart}</span>`);
       }
-      if (ss.chainDetonationCount > 0) {
+      const chainFlashSec = finiteNonNegative(ss.chainFlashRemainingSeconds, 0);
+      const recentChain = Math.round(finiteNonNegative(ss.lastChainDetonationCount, 0));
+      if (chainFlashSec > 0 && recentChain > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">余烬连锁 ×${recentChain}!</span>`);
+      } else if (ss.chainDetonationCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">星链 ×${ss.chainDetonationCount}</span>`);
       }
       const nextTagsHtml = tags.join('');

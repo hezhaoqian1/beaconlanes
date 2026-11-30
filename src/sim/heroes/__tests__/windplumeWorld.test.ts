@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { SIM_TICK_RATE, type HeroModuleHooks, type UnitState } from '../../contracts';
 import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
-import { createHeroSystem, getXpToNextLevel } from '../index';
+import {
+  computeWindplumeEPreview,
+  computeWindplumeQPreview,
+  computeWindplumeRPreview,
+  computeWindplumeWPreview,
+  createHeroSystem,
+  getXpToNextLevel,
+} from '../index';
 
 function withStartLevel(
   heroSystem: ReturnType<typeof createHeroSystem>,
@@ -291,5 +298,153 @@ describe('Windplume real SimWorld battle integration', () => {
     expect(invulnSlowsAfterW).toBe(0);
     expect(invulnPosAfter.x).toBeCloseTo(invulnPosBefore.x, 3);
     expect(invulnPosAfter.y).toBeCloseTo(invulnPosBefore.y, 3);
+  });
+
+  it('matches Q/W/E/R 1:1 previews with live SimWorld execution and drives deterministic 4th-shot pierce + Lv12 R snipe zones with exact replay parity', () => {
+    const heroSystem = createHeroSystem();
+    let scaled = false;
+    const hooks: HeroModuleHooks = {
+      ...heroSystem.hooks,
+      onHeroTick(ctx, hero) {
+        if (!scaled && hero.isPlayer) {
+          for (let lv = hero.level ?? 1; lv < 12; lv += 1) {
+            heroSystem.grantXp(hero, getXpToNextLevel(lv), ctx);
+          }
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          scaled = true;
+        }
+        for (const u of ctx.world.units) {
+          if (u.alive && u.team === 'enemy' && u.maxHp < 1800) {
+            const live = ctx.getUnit(u.id);
+            if (live) {
+              live.maxHp = 1800;
+              live.hp = 1800;
+            }
+          }
+        }
+        return heroSystem.hooks.onHeroTick?.(ctx, hero);
+      },
+    };
+    const world = new SimWorld({
+      seed: 20261130,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume'],
+      hooks,
+    });
+
+    const heroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const enemyPos = advanceUntilEnemyWithin(world, heroId, 260, 18 * SIM_TICK_RATE);
+    expect(enemyPos).not.toBeNull();
+
+    // 1) Fire 4 basic attacks (with kite steps) until 4th-shot '贯风穿刺' zone triggers
+    let pierceZoneSeen = false;
+    let peakPierceHits = 0;
+    for (let i = 0; i < 6 * SIM_TICK_RATE; i += 1) {
+      const v = world.getWorldView();
+      const h = v.units.find((u) => u.id === heroId)!;
+      const target = v.units.find(
+        (u) => u.alive && u.team === 'enemy' && Math.hypot(u.pos.x - h.pos.x, u.pos.y - h.pos.y) <= h.attackRange,
+      );
+      if (target) {
+        world.enqueueCommand({ type: 'basic_attack', heroId, targetPos: target.pos });
+      }
+      world.step();
+      const after = world.getWorldView();
+      if (after.zones.some((z) => z.label === '贯风穿刺')) {
+        pierceZoneSeen = true;
+        peakPierceHits = Math.max(peakPierceHits, heroSystem.getWindplumeSnapshot(heroId).lastPierceHitCount ?? 0);
+        break;
+      }
+    }
+    expect(pierceZoneSeen).toBe(true);
+    expect(peakPierceHits).toBeGreaterThanOrEqual(1);
+
+    // 2) Q, E, W, R 1:1 previews vs live casts (retreat south with W first so enemies sit at >=450px for R snipe!)
+    const viewBeforeW = world.getWorldView();
+    const heroBeforeW = viewBeforeW.units.find((u) => u.id === heroId)!;
+    const wTarget = { x: heroBeforeW.pos.x, y: heroBeforeW.pos.y + 260 };
+    const wPrev = computeWindplumeWPreview(
+      heroBeforeW,
+      viewBeforeW.units,
+      wTarget,
+      viewBeforeW.mapWidth,
+      viewBeforeW.mapHeight,
+    );
+    expect(wPrev.canCast).toBe(true);
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W', targetPos: wTarget });
+    world.step();
+    const heroAfterW = world.getWorldView().units.find((u) => u.id === heroId)!;
+    expect(heroAfterW.pos.y).toBeCloseTo(wPrev.endPos.y, 1);
+
+    // Step briefly south if needed so at least one living lane enemy sits >= 450px ahead for unconditional Lv12 R snipe verification
+    for (let s = 0; s < 2 * SIM_TICK_RATE; s += 1) {
+      const vCheck = world.getWorldView();
+      const hCheck = vCheck.units.find((u) => u.id === heroId)!;
+      const aimCheck = { x: hCheck.pos.x, y: hCheck.pos.y - 600 };
+      if (computeWindplumeRPreview(hCheck, vCheck.units, aimCheck).bonusTargetIds.length >= 1) {
+        break;
+      }
+      world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 1 } });
+      world.step();
+    }
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+    world.step();
+
+    const viewBeforeR = world.getWorldView();
+    const heroBeforeR = viewBeforeR.units.find((u) => u.id === heroId)!;
+    const aimNorth = { x: heroBeforeR.pos.x, y: heroBeforeR.pos.y - 600 };
+    const qPrev = computeWindplumeQPreview(heroBeforeR, viewBeforeR.units, aimNorth);
+    const ePrev = computeWindplumeEPreview(heroBeforeR, viewBeforeR.units);
+    const rPrev = computeWindplumeRPreview(heroBeforeR, viewBeforeR.units, aimNorth);
+    expect(qPrev.canCast).toBe(true);
+    expect(ePrev.canCast).toBe(true);
+    expect(rPrev.canCast).toBe(true);
+    expect(rPrev.hitTargetIds.length).toBeGreaterThanOrEqual(1);
+    expect(rPrev.bonusTargetIds.length).toBeGreaterThanOrEqual(1);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R', targetPos: aimNorth });
+    world.step();
+    const viewAfterR = world.getWorldView();
+    const snapR = heroSystem.getWindplumeSnapshot(heroId);
+    expect(snapR.lastRHitCount).toBe(rPrev.hitTargetIds.length);
+    expect(snapR.lastRBonusHitCount).toBe(rPrev.bonusTargetIds.length);
+    expect(snapR.tailwindRemainingSeconds).toBeGreaterThan(3.5);
+    expect(viewAfterR.zones.some((z) => z.label === '长风远狙')).toBe(true);
+
+    // 3) Deterministic replay digest + snapshot parity
+    const replayLog = world.getReplayLog();
+    const replaySystem = createHeroSystem();
+    let replayScaled = false;
+    const replayed = runReplay(replayLog, viewAfterR.tick, {
+      ...replaySystem.hooks,
+      onHeroTick(ctx, hero) {
+        if (!replayScaled && hero.isPlayer) {
+          for (let lv = hero.level ?? 1; lv < 12; lv += 1) {
+            replaySystem.grantXp(hero, getXpToNextLevel(lv), ctx);
+          }
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          replayScaled = true;
+        }
+        for (const u of ctx.world.units) {
+          if (u.alive && u.team === 'enemy' && u.maxHp < 1800) {
+            const live = ctx.getUnit(u.id);
+            if (live) {
+              live.maxHp = 1800;
+              live.hp = 1800;
+            }
+          }
+        }
+        return replaySystem.hooks.onHeroTick?.(ctx, hero);
+      },
+    });
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(viewAfterR),
+    );
+    expect(replaySystem.getWindplumeSnapshot(heroId)).toEqual(
+      heroSystem.getWindplumeSnapshot(heroId),
+    );
   });
 });

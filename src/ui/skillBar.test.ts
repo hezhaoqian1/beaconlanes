@@ -557,9 +557,13 @@ describe('SkillBar view model & procedural SVG icons', () => {
       abilityPower: 200,
       maxHp: 1100,
     });
-    expect(ssRFormula.formulaText).toBe('魔法伤害：195 / 290 + 72% 法强');
+    expect(ssRFormula.formulaText).toBe(
+      '魔法伤害：195 / 290 + 72% 法强（0.85s预警 · 210码1.2s眩晕+3s陨坑 · 12级+3颗小星陨）',
+    );
     expect(ssRFormula.estimateValue).toBe(434);
-    expect(ssRFormula.estimateText).toBe('当前 2 阶约 434（税前）');
+    expect(ssRFormula.estimateText).toBe(
+      '当前 2 阶约 434（税前 · 陨坑总伤约 156 · 12级小星陨各约 78）',
+    );
   });
 });
 
@@ -979,7 +983,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
       expect(tooltipEl.innerHTML).toContain('当前 2 阶约 184');
 
-      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 416 而非 252，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
+      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 393 而非 238，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
       const tbLowHpVm = buildSkillBarViewModel(
         makeHeroUnit({
           heroId: 'tidebreaker',
@@ -1005,22 +1009,22 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       )!;
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('R');
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 416（税前 · 含逆潮 +35% &amp; 残血 +30%）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 393（税前 · 含逆潮 +35% &amp; 残血 +30%）');
 
-      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 252
+      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 238
       handle.update({ ...tbLowHpVm, hp: 930 });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 238（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
       // 阵亡（alive: false, hp: 0）不误加残血增伤
       handle.update({ ...tbLowHpVm, hp: 0, alive: false });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 238（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
-      // 断潮客 W 残血 + 蓄伤 140：2 阶 (90 + 85*0.4 + 140) * 1.35 = 264 * 1.35 = 356.4 -> 356
+      // 断潮客 W 残血 + 蓄伤 140：2 阶 (82 + 85*0.39 + 140) * 1.35 = 255.15 * 1.35 = 344.45 -> 344
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('W');
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 356（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 344（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
 
       // 灯语者 Q 双效（治疗 + 72% 对敌魔伤）与多段/持续/二爆技能口径
       const lkQFormula = formatSkillFormula(HERO_MAP.lanternkeeper.skills.Q, {
@@ -1082,8 +1086,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(tbQ2Html).toContain('[Q] 回潮斩');
     expect(tbQ2Html).toContain('免费二段 · 窗口 2.4s');
     expect(tbQ2Html).not.toContain('冷却 ');
-    // 2 阶 base 82 + 100 * 0.50 = 132；<35% 血斩杀 = round(132 * 1.3) = 172
-    expect(tbQ2Html).toContain('当前 2 阶约 132（税前 · &lt;35%血斩杀约 172）');
+    // 2 阶 base 75 + 100 * 0.45 = 120；<35% 血斩杀 = round(120 * 1.3) = 156
+    expect(tbQ2Html).toContain('当前 2 阶约 120（税前 · &lt;35%血斩杀约 156）');
 
     // 2) 风翎 E「猎风印羽」公式明确标注单次上限 60/85 与对空/攻城车 +18/+28 穿甲
     const wpLv9Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
@@ -1270,6 +1274,323 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...lkActiveVm, abilityPower: 200 });
       // 28 + 60 + 60 = 148
       expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 148（税前）');
+
+      handle.destroy();
+    });
+  });
+
+  it('renders Windplume passive live formula, Q/W/E/R clarifications, tailwind R highlight, and restrained 4th-arrow / pierce / snipe HUD pills', () => {
+    const wpLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'windplume',
+        name: '风翎',
+        silhouette: 'bow',
+        level: 12,
+        attackDamage: 120,
+        abilityPower: 0,
+      }),
+      {
+        windplume: {
+          windStacks: 6,
+          maxWindStacks: 6,
+          windRemainingSeconds: 3.4,
+          kiteReady: true,
+          kiteMoveProgressRatio: 1,
+          bonusAttackSpeedPercent: 21,
+          bonusMoveSpeedPercent: 18,
+          shotsUntilPiercing: 1,
+          nextShotIsPiercing: true,
+          lastPierceHitCount: 3,
+          pierceFlashRemainingSeconds: 1.4,
+          wRangeBuffRemainingSeconds: 0.02,
+          eBuffRemainingSeconds: 4.2,
+          activeCyclones: 1,
+          activeTailwinds: 1,
+          tailwindRemainingSeconds: 3.6,
+          lastRHitCount: 5,
+          lastRBonusHitCount: 2,
+          rSummaryFlashRemainingSeconds: 2.5,
+        },
+      },
+    )!;
+
+    // W / E / R independent activeBuffSeconds
+    expect(wpLv12Vm.slots[1]?.activeBuffSeconds).toBeCloseTo(0.02, 3);
+    expect(wpLv12Vm.slots[2]?.activeBuffSeconds).toBeCloseTo(4.2, 3);
+    expect(wpLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(3.6, 3);
+
+    // Passive「顺风连弦」formula bar: 120 * 0.32 = 38.4 -> 38
+    const pHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'P');
+    expect(pHtml).toContain('第4箭贯风：32% 攻击穿透物理伤害');
+    expect(pHtml).toContain('每层风势+3.5%攻速/+3%移速 · 上限6层 4s · 走位≥18码普攻刷新');
+    expect(pHtml).toContain('当前贯风约 38（税前） · 满层 +21%攻速/+18%移速');
+
+    // Q: 150 + 0.58 * 120 = 219.6 -> 220; 5-arrow max = 219.6 * 2.4 = 527.04 -> 527
+    const qHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'Q');
+    expect(qHtml).toContain('（单箭 · 5箭贴脸最高 2.4×）');
+    expect(qHtml).toContain('当前 3 阶约 220（税前 · 贴脸满箭约 527）');
+
+    // W(F): 130 + 0.4 * 120 = 178
+    const wHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'W');
+    expect(wHtml).toContain('（滑步240码 · 气旋35%减速击退 · 2s射程+45）');
+    expect(wHtml).toContain('当前 3 阶约 178（税前）');
+
+    // R: 335 + 0.9 * 120 = 443; +20% bonus = 531.6 -> 532
+    const rHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'R');
+    expect(rHtml).toContain('（860码贯通 · 对空/450码外+20% · 12级4s顺风+25%移速）');
+    expect(rHtml).toContain('当前 2 阶约 443（税前 · 远距/对空约 532）');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(wpLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('风势 6/6·3.4s·走A续风');
+      expect(statusTagsEl.innerHTML).toContain('贯风就绪');
+      expect(statusTagsEl.innerHTML).toContain('贯风穿刺 3敌');
+      expect(statusTagsEl.innerHTML).toContain('猎风 4.2s');
+      expect(statusTagsEl.innerHTML).toContain('射程+45 · 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('顺风带 3.6s');
+      expect(statusTagsEl.innerHTML).toContain('贯岳 5敌 · 远狙2');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      // Passive tooltip refreshes live when attackDamage rises (120 -> 200 => 38 -> 64)
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 38（税前）');
+      handle.update({ ...wpLv12Vm, attackDamage: 200 });
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 64（税前）');
+
+      // When not piercing ready and no active flashes, falls back to restrained shot counter
+      handle.update({
+        ...wpLv12Vm,
+        windplume: {
+          ...wpLv12Vm.windplume!,
+          windStacks: 2,
+          windRemainingSeconds: 0.02,
+          kiteReady: false,
+          shotsUntilPiercing: 3,
+          nextShotIsPiercing: false,
+          pierceFlashRemainingSeconds: 0,
+          wRangeBuffRemainingSeconds: 0,
+          eBuffRemainingSeconds: 0,
+          activeTailwinds: 0,
+          tailwindRemainingSeconds: 0,
+          rSummaryFlashRemainingSeconds: 0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('风势 2/6·0.1s');
+      expect(statusTagsEl.innerHTML).toContain('贯风 3箭');
+      expect(statusTagsEl.innerHTML).not.toContain('贯风就绪');
+      expect(statusTagsEl.innerHTML).not.toContain('贯风穿刺');
+      expect(statusTagsEl.innerHTML).not.toContain('顺风带');
+
+      handle.destroy();
+    });
+  });
+
+  it('renders Starspark passive live formula, Q/W/E/R clarifications, live W/R countdown highlights, and E-refund / meteor / chain HUD pills', () => {
+    const ssLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'starspark',
+        name: '星火术士',
+        silhouette: 'star',
+        level: 12,
+        attackDamage: 80,
+        abilityPower: 200,
+      }),
+      {
+        starspark: {
+          burningEnemyCount: 5,
+          maxStackEnemyCount: 3,
+          pendingOrbCount: 1,
+          activeTrailCount: 1,
+          pendingMeteorCount: 1,
+          activeCraterCount: 0,
+          chainDetonationCount: 4,
+          lastQExpanded: true,
+          lastEManaRestored: 80,
+          lastChainDetonationCount: 2,
+          chainFlashRemainingSeconds: 1.8,
+          activeMeteorCountdownSeconds: 0.65,
+          activeTrailRemainingSeconds: 3.2,
+          activeCraterRemainingSeconds: 0,
+          eRefundFlashRemainingSeconds: 1.5,
+        },
+      },
+    )!;
+
+    // W trail & R pending meteor countdown highlights
+    expect(ssLv12Vm.slots[1]?.activeBuffSeconds).toBeCloseTo(3.2, 3);
+    expect(ssLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(0.65, 3);
+
+    // Passive「余烬星链」formula: 3-stack DPS = 15 + 0.135*200 = 42/s; chain = 24 + 54 + 40 = 118
+    const pHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'P');
+    expect(pHtml).toContain('3层星灼每秒：15 + 13.5% 法强（4s） · 140码殉爆：24 + 4.5×等级 + 20% 法强');
+    expect(pHtml).toContain('当前 Lv.12 满层约 42/s · 殉爆约 118（税前）');
+
+    // Q/W/E/R clarifications & live estimates
+    const qHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'Q');
+    expect(qHtml).toContain('（0.25s延迟 · 115码 / 命中星灼扩至155码）');
+    // W: 170 + 0.52*200 = 274; per pulse = round(274/9) = 30
+    const wHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'W');
+    expect(wHtml).toContain('（4秒9跳总伤）');
+    expect(wHtml).toContain('当前 3 阶约 274（税前 · 每跳约 30 · 25%减速）');
+    // E: 116 + 0.44*200 = 204; max 5-hit refund = 100
+    const eHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'E');
+    expect(eHtml).toContain('（165码聚怪 · 每敌回14/20蓝，上限5敌）');
+    expect(eHtml).toContain('当前 2 阶约 204（税前 · 满5敌回蓝 +100）');
+    // R: 290 + 0.72*200 = 434; crater = (12 + 0.07*200)*6 = 156; mini = round(434*0.18) = 78
+    const rHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'R');
+    expect(rHtml).toContain('（0.85s预警 · 210码1.2s眩晕+3s陨坑 · 12级+3颗小星陨）');
+    expect(rHtml).toContain('当前 2 阶约 434（税前 · 陨坑总伤约 156 · 12级小星陨各约 78）');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(ssLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('星灼 5敌');
+      expect(statusTagsEl.innerHTML).toContain('满层殉爆 3');
+      expect(statusTagsEl.innerHTML).toContain('焦土星轨 3.2s');
+      expect(statusTagsEl.innerHTML).toContain('聚星回蓝 +80');
+      expect(statusTagsEl.innerHTML).toContain('陨星预警 0.7s');
+      expect(statusTagsEl.innerHTML).toContain('余烬连锁 ×2!');
+
+      // Passive tooltip refreshes immediately when AP rises (200 -> 300 => burn 56/s, chain 138)
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 42/s · 殉爆约 118（税前）');
+      handle.update({ ...ssLv12Vm, abilityPower: 300 });
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 56/s · 殉爆约 138（税前）');
+
+      // Crater active + 0.1s floor + chain flash expired falls back to total chain count
+      handle.update({
+        ...ssLv12Vm,
+        starspark: {
+          ...ssLv12Vm.starspark!,
+          activeTrailRemainingSeconds: 0.02,
+          pendingMeteorCount: 0,
+          activeMeteorCountdownSeconds: 0,
+          activeCraterCount: 1,
+          activeCraterRemainingSeconds: 0.03,
+          eRefundFlashRemainingSeconds: 0,
+          chainFlashRemainingSeconds: 0,
+          lastChainDetonationCount: 0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('焦土星轨 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('灼烧陨坑 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('星链 ×4');
+      expect(statusTagsEl.innerHTML).not.toContain('聚星回蓝');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      handle.destroy();
+    });
+  });
+
+  it('renders Tidebreaker passive live formula with HP/alive refresh, Q/W/E/R clarifications, and Q2/W/R payoff HUD pills', () => {
+    const tbLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: '断潮客',
+        silhouette: 'blade',
+        level: 12,
+        hp: 700,
+        maxHp: 2000,
+        attackDamage: 120,
+        alive: true,
+      }),
+      {
+        tidebreaker: {
+          missingHpPercent: 65,
+          passiveDamageBonusPercent: 33,
+          passiveAttackSpeedBonusPercent: 18.2,
+          q2Ready: true,
+          q2RemainingSeconds: 2.3,
+          stanceRemainingSeconds: 1.1,
+          stanceStoredDamage: 185,
+          lastRKillCount: 2,
+          lastRRefundPercent: 12,
+          lastQ2ExecuteCount: 2,
+          q2ExecuteFlashRemainingSeconds: 1.8,
+          lastWCounterHitCount: 0,
+          lastWCounterHeal: 0,
+          wCounterFlashRemainingSeconds: 0,
+          lastRShieldShatterCount: 3,
+          rSummaryFlashRemainingSeconds: 3.1,
+        },
+      },
+    )!;
+
+    // Passive「孤舟逆潮」at 65% missing HP (1300/2000): +33% dmg (round(0.65*50)=33), +18.2% AS
+    const pHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'P');
+    expect(pHtml).toContain('每损10%血：+5%全伤 / +2.8%攻速（上限70%损血：+35%伤/+19.6%攻速）');
+    expect(pHtml).toContain('当前已损 65% 血 · +33%伤 / +18.2%攻速');
+
+    // Q/W/E/R clarifications & E live mark heal estimate (6 + 2000*0.008 = 22)
+    const qHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'Q');
+    expect(qHtml).toContain('（一段80~250码突进 · 免费二段145码环斩，低于35%血+30%斩杀）');
+    const wHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'W');
+    expect(wHtml).toContain('（20%减伤 · 蓄伤14%上限60%生命 · 190码反震+等额回血）');
+    const eHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'E');
+    expect(eHtml).toContain('（380码穿透30%/40%减速 · 拉近精英/攻城并3s裂浪印记减Q冷0.6s）');
+    expect(eHtml).toContain('裂浪回血约 +22/击');
+    const rHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'R');
+    expect(rHtml).toContain(
+      '（620码破盾贯通 · 多目标每敌-12%下限55% · 首领削盾35%上限320/480 · 12级每斩返6%冷上限30%）',
+    );
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(tbLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('逆潮 +33%伤/+18.2%攻速');
+      expect(statusTagsEl.innerHTML).toContain('二段回潮 2.3s');
+      expect(statusTagsEl.innerHTML).toContain('破浪斩杀 2敌!');
+      expect(statusTagsEl.innerHTML).toContain('饮潮 1.1s (蓄185)');
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2 · 返12%CD · 破盾 3');
+
+      // Passive tooltip immediately refreshes on HP change & death (alive: false -> 0%)
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前已损 65% 血 · +33%伤 / +18.2%攻速');
+      handle.update({ ...tbLv12Vm, hp: 2000 });
+      expect(tooltipEl.innerHTML).toContain('当前已损 0% 血 · +0%伤 / +0%攻速');
+      handle.update({ ...tbLv12Vm, hp: 0, alive: false });
+      expect(tooltipEl.innerHTML).toContain('当前已损 0% 血 · +0%伤 / +0%攻速');
+
+      // W stance expired -> counter burst flash pill; R shatter-only pill (0 kills); 0.1s floor
+      handle.update({
+        ...tbLv12Vm,
+        tidebreaker: {
+          ...tbLv12Vm.tidebreaker!,
+          q2RemainingSeconds: 0.02,
+          stanceRemainingSeconds: 0,
+          stanceStoredDamage: 0,
+          lastWCounterHitCount: 4,
+          lastWCounterHeal: 210,
+          wCounterFlashRemainingSeconds: 1.6,
+          lastRKillCount: 0,
+          lastRRefundPercent: 0,
+          lastRShieldShatterCount: 2,
+          rSummaryFlashRemainingSeconds: 2.0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('二段回潮 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('饮潮反震 4敌·回+210');
+      expect(statusTagsEl.innerHTML).toContain('沧海破盾 2敌!');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
 
       handle.destroy();
     });

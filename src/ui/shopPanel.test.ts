@@ -2562,4 +2562,651 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(cleanNode0).toContain('快捷买单件 260g');
     expect(cleanNode0).not.toContain('移速不叠');
   });
+
+  it('[Crafting Clarity 1] renders compact 2-component recipe subtitle with live 0/2, 1/2, 2/2 and duplicate-component ownership ticks on finished catalog cards', () => {
+    // 1. 0/2 散件：所有 16 件成品均有 2 项 componentSummary；所有 8 件基础件不含 recipe 副行
+    const vm0 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: [],
+      filter: 'all',
+      selectedItemId: 'gale_recurve',
+    });
+    for (const entry of vm0.allItems) {
+      const cardHtml = renderCatalogCardHtml(entry);
+      if (entry.isFinished) {
+        expect(entry.componentSummary).toHaveLength(2);
+        expect(cardHtml).toContain(`data-testid="card-recipe-${entry.itemId}"`);
+        expect(cardHtml).toContain('class="bl-shop-item-recipe"');
+      } else {
+        expect(entry.componentSummary).toBeUndefined();
+        expect(cardHtml).not.toContain('class="bl-shop-item-recipe"');
+      }
+    }
+
+    const gale0 = vm0.allItems.find((e) => e.itemId === 'gale_recurve')!;
+    expect(gale0.componentSummary).toEqual([
+      { itemId: 'iron_blade', name: '精铁短刃', owned: false },
+      { itemId: 'swift_bowstring', name: '疾弦', owned: false },
+    ]);
+    const gale0Html = renderCatalogCardHtml(gale0);
+    expect(gale0Html).toContain(
+      '<span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--missing">精铁短刃</span>',
+    );
+    expect(gale0Html).toContain(
+      '<span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--missing">疾弦</span>',
+    );
+    expect(gale0Html).not.toContain('bl-shop-item-recipe-comp--owned');
+    expect(gale0Html).not.toContain('✓精铁短刃');
+
+    // 2. 1/2 散件（持有精铁短刃）：追风反曲弓显示 ✓精铁短刃(--owned) + 疾弦(--missing)；双相同散件破城重剑仅第 1 槽打勾
+    const vm1 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: ['iron_blade'],
+      filter: 'all',
+      selectedItemId: 'gale_recurve',
+    });
+    const gale1 = vm1.allItems.find((e) => e.itemId === 'gale_recurve')!;
+    expect(gale1.componentSummary).toEqual([
+      { itemId: 'iron_blade', name: '精铁短刃', owned: true },
+      { itemId: 'swift_bowstring', name: '疾弦', owned: false },
+    ]);
+    const gale1Html = renderCatalogCardHtml(gale1);
+    expect(gale1Html).toContain(
+      '<span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--owned">✓精铁短刃</span><span class="bl-shop-item-recipe-sep"> + </span><span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--missing">疾弦</span>',
+    );
+
+    const breaker1 = vm1.allItems.find((e) => e.itemId === 'breaker_greatsword')!;
+    expect(breaker1.componentSummary).toEqual([
+      { itemId: 'iron_blade', name: '精铁短刃', owned: true },
+      { itemId: 'iron_blade', name: '精铁短刃', owned: false },
+    ]);
+    const breaker1Html = renderCatalogCardHtml(breaker1);
+    expect(breaker1Html).toContain(
+      '<span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--owned">✓精铁短刃</span><span class="bl-shop-item-recipe-sep"> + </span><span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--missing">精铁短刃</span>',
+    );
+
+    // 3. 2/2 散件全齐：两件均亮翠绿打勾
+    const vm2 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      filter: 'all',
+      selectedItemId: 'gale_recurve',
+    });
+    const gale2 = vm2.allItems.find((e) => e.itemId === 'gale_recurve')!;
+    expect(gale2.componentSummary).toEqual([
+      { itemId: 'iron_blade', name: '精铁短刃', owned: true },
+      { itemId: 'swift_bowstring', name: '疾弦', owned: true },
+    ]);
+    const gale2Html = renderCatalogCardHtml(gale2);
+    expect(gale2Html).toContain(
+      '<span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--owned">✓精铁短刃</span><span class="bl-shop-item-recipe-sep"> + </span><span class="bl-shop-item-recipe-comp bl-shop-item-recipe-comp--owned">✓疾弦</span>',
+    );
+    expect(gale2Html).not.toContain('bl-shop-item-recipe-comp--missing');
+
+    // 4. 向后兼容：若外部传入无 componentSummary 的目录项，安全跳过副行不崩溃
+    const { componentSummary: _omitted, ...legacyEntry } = gale2;
+    const legacyHtml = renderCatalogCardHtml(legacyEntry);
+    expect(legacyHtml).toContain('追风反曲弓');
+    expect(legacyHtml).not.toContain('class="bl-shop-item-recipe"');
+  });
+
+  it('[Crafting Clarity 2] highlights two-way catalog links (upgrade targets when basic selected, components when finished selected) and updates in-place on selection without catalog redraw', () => {
+    // 1. 选中 1 阶基础件「精铁短刃」：精确亮出 3 件可合成大件（isUpgradeTargetForSelected）
+    const basicSelectedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: ['iron_blade'],
+      filter: 'all',
+      selectedItemId: 'iron_blade',
+    });
+    const upgradeTargets = basicSelectedVm.allItems
+      .filter((e) => e.isUpgradeTargetForSelected)
+      .map((e) => e.itemId)
+      .sort();
+    expect(upgradeTargets).toEqual([
+      'breaker_greatsword',
+      'crimson_cleaver',
+      'gale_recurve',
+    ]);
+    expect(basicSelectedVm.allItems.some((e) => e.isComponentOfSelected)).toBe(false);
+
+    const linkedGaleHtml = renderCatalogCardHtml(
+      basicSelectedVm.allItems.find((e) => e.itemId === 'gale_recurve')!,
+    );
+    expect(linkedGaleHtml).toContain('bl-shop-item-card--upgrade-link');
+    expect(linkedGaleHtml).toContain('bl-shop-link-badge--upgrade');
+    expect(linkedGaleHtml).toContain('aria-hidden="false">可合成</span>');
+    expect(linkedGaleHtml).not.toContain('所需散件');
+
+    const unrelatedScepterHtml = renderCatalogCardHtml(
+      basicSelectedVm.allItems.find((e) => e.itemId === 'astral_scepter')!,
+    );
+    expect(unrelatedScepterHtml).not.toContain('bl-shop-item-card--upgrade-link');
+    expect(unrelatedScepterHtml).not.toContain('bl-shop-item-card--comp-link');
+    expect(unrelatedScepterHtml).not.toContain('可合成');
+    expect(unrelatedScepterHtml).not.toContain('所需散件');
+
+    // 2. 选中 2 阶成品「追风反曲弓」：精确亮出 2 件所需散件（isComponentOfSelected）
+    const finishedSelectedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: ['iron_blade'],
+      filter: 'all',
+      selectedItemId: 'gale_recurve',
+    });
+    const compLinks = finishedSelectedVm.allItems
+      .filter((e) => e.isComponentOfSelected)
+      .map((e) => e.itemId)
+      .sort();
+    expect(compLinks).toEqual(['iron_blade', 'swift_bowstring']);
+    expect(
+      finishedSelectedVm.allItems.some((e) => e.isUpgradeTargetForSelected),
+    ).toBe(false);
+
+    const linkedBladeHtml = renderCatalogCardHtml(
+      finishedSelectedVm.allItems.find((e) => e.itemId === 'iron_blade')!,
+    );
+    expect(linkedBladeHtml).toContain('bl-shop-item-card--comp-link');
+    expect(linkedBladeHtml).toContain('bl-shop-link-badge--comp');
+    expect(linkedBladeHtml).toContain('aria-hidden="false">所需散件</span>');
+    expect(linkedBladeHtml).not.toContain('可合成');
+
+    const unrelatedBellHtml = renderCatalogCardHtml(
+      finishedSelectedVm.allItems.find((e) => e.itemId === 'mana_bell')!,
+    );
+    expect(unrelatedBellHtml).not.toContain('bl-shop-item-card--comp-link');
+    expect(unrelatedBellHtml).not.toContain('所需散件');
+
+    // 3. 双相同散件成品「破城重剑」：精确亮出「精铁短刃」
+    const dupRecipeVm = buildShopPanelViewModel({
+      gold: 1200,
+      inventory: [],
+      filter: 'all',
+      selectedItemId: 'breaker_greatsword',
+    });
+    expect(
+      dupRecipeVm.allItems
+        .filter((e) => e.isComponentOfSelected)
+        .map((e) => e.itemId),
+    ).toEqual(['iron_blade']);
+
+    // 4. mountShopPanel 真实就地 DOM 切换校验（含从底部 6 格背包点击基础件 -> 零 catalogEl.innerHTML 重绘同步亮出/切换双向关联徽标）
+    class LinkStubElement {
+      tagName: string;
+      className = '';
+      private _innerHTML = '';
+      innerHTMLSetCount = 0;
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      attrs: Record<string, string> = {};
+      classes = new Set<string>();
+      classList = {
+        toggle: (cls: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(cls);
+          if (next) this.classes.add(cls);
+          else this.classes.delete(cls);
+          return next;
+        },
+        contains: (cls: string) => this.classes.has(cls),
+      };
+      children: LinkStubElement[] = [];
+      parent: LinkStubElement | null = null;
+      listeners = new Map<string, ((ev: Event) => void)[]>();
+      private readonly roleEls = new Map<string, LinkStubElement>();
+      private readonly selectorChildren = new Map<string, LinkStubElement>();
+      private catalogCards: LinkStubElement[] = [];
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this._innerHTML = val;
+        this.innerHTMLSetCount += 1;
+        this.catalogCards = [];
+        const cardRe =
+          /<button[^>]*class="([^"]*)"[^>]*data-catalog-card="1"[^>]*data-item-id="([^"]+)"[^>]*aria-pressed="(true|false)"[^>]*>([\s\S]*?)<\/button>/g;
+        let match: RegExpExecArray | null;
+        while ((match = cardRe.exec(val)) !== null) {
+          const card = new LinkStubElement('button');
+          for (const c of match[1]!.split(/\s+/).filter(Boolean)) {
+            card.classes.add(c);
+          }
+          card.dataset = { action: 'select-item', catalogCard: '1', itemId: match[2]! };
+          card.attrs['aria-pressed'] = match[3]!;
+          const badgeMatch =
+            /<span class="([^"]*)" data-link-badge="1" aria-hidden="(true|false)">([^<]*)<\/span>/.exec(
+              match[4]!,
+            );
+          if (badgeMatch) {
+            const badge = new LinkStubElement('span');
+            for (const c of badgeMatch[1]!.split(/\s+/).filter(Boolean)) {
+              badge.classes.add(c);
+            }
+            badge.attrs['aria-hidden'] = badgeMatch[2]!;
+            badge.textContent = badgeMatch[3]!;
+            card.selectorChildren.set('[data-link-badge="1"]', badge);
+          }
+          this.catalogCards.push(card);
+        }
+      }
+      setAttribute(name: string, value: string): void {
+        this.attrs[name] = value;
+      }
+      appendChild(child: LinkStubElement): LinkStubElement {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {
+        if (this.parent) {
+          this.parent.children = this.parent.children.filter((c) => c !== this);
+          this.parent = null;
+        }
+      }
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      querySelector(selector: string): LinkStubElement | null {
+        const direct = this.selectorChildren.get(selector);
+        if (direct) return direct;
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new LinkStubElement('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      querySelectorAll(selector: string): LinkStubElement[] {
+        if (selector === '[data-catalog-card="1"]') {
+          return this.catalogCards;
+        }
+        return [];
+      }
+      closest(selector: string): LinkStubElement | null {
+        if (selector === '[data-action]' && this.dataset.action) {
+          return this;
+        }
+        return null;
+      }
+      dispatchClick(target: LinkStubElement): void {
+        const ev = { target } as unknown as Event;
+        for (const fn of this.listeners.get('click') ?? []) {
+          fn(ev);
+        }
+      }
+    }
+
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const prevElement = (globalThis as Record<string, unknown>).Element;
+    (globalThis as Record<string, unknown>).Element = LinkStubElement;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => new LinkStubElement(tag),
+    };
+    try {
+      const container = new LinkStubElement('div');
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+      });
+      const root = container.children[0]!;
+      const catalogEl = root.querySelector('[data-role="catalog"]')!;
+
+      // 初始选中成品「追风反曲弓」：精铁短刃、疾弦亮「所需散件」
+      handle.update(finishedSelectedVm);
+      const initialBuilds = catalogEl.innerHTMLSetCount;
+      const cards = catalogEl.querySelectorAll('[data-catalog-card="1"]');
+      const bladeCard = cards.find((c) => c.dataset.itemId === 'iron_blade')!;
+      const bowCard = cards.find((c) => c.dataset.itemId === 'swift_bowstring')!;
+      const galeCard = cards.find((c) => c.dataset.itemId === 'gale_recurve')!;
+      const breakerCard = cards.find((c) => c.dataset.itemId === 'breaker_greatsword')!;
+      const scepterCard = cards.find((c) => c.dataset.itemId === 'astral_scepter')!;
+
+      expect(bladeCard.classList.contains('bl-shop-item-card--comp-link')).toBe(true);
+      expect(bladeCard.querySelector('[data-link-badge="1"]')!.textContent).toBe('所需散件');
+      expect(bowCard.classList.contains('bl-shop-item-card--comp-link')).toBe(true);
+      expect(galeCard.classList.contains('bl-shop-item-card--upgrade-link')).toBe(false);
+
+      // 模拟点击底部 6 格背包里的「精铁短刃」-> 零重绘就地切为：追风反曲弓 & 破城重剑亮「可合成」，精铁短刃/疾弦取消「所需散件」
+      const backpackBladeBtn = new LinkStubElement('button');
+      backpackBladeBtn.dataset = { action: 'select-item', itemId: 'iron_blade' };
+      root.dispatchClick(backpackBladeBtn);
+
+      expect(catalogEl.innerHTMLSetCount).toBe(initialBuilds);
+      expect(bladeCard.classList.contains('bl-shop-item-card--selected')).toBe(true);
+      expect(bladeCard.classList.contains('bl-shop-item-card--comp-link')).toBe(false);
+      expect(bladeCard.querySelector('[data-link-badge="1"]')!.textContent).toBe('');
+      expect(bladeCard.querySelector('[data-link-badge="1"]')!.attrs['aria-hidden']).toBe('true');
+      expect(bowCard.classList.contains('bl-shop-item-card--comp-link')).toBe(false);
+
+      expect(galeCard.classList.contains('bl-shop-item-card--upgrade-link')).toBe(true);
+      expect(galeCard.querySelector('[data-link-badge="1"]')!.textContent).toBe('可合成');
+      expect(galeCard.querySelector('[data-link-badge="1"]')!.attrs['aria-hidden']).toBe('false');
+      expect(breakerCard.classList.contains('bl-shop-item-card--upgrade-link')).toBe(true);
+      expect(breakerCard.querySelector('[data-link-badge="1"]')!.textContent).toBe('可合成');
+      expect(scepterCard.classList.contains('bl-shop-item-card--upgrade-link')).toBe(false);
+      expect(scepterCard.querySelector('[data-link-badge="1"]')!.textContent).toBe('');
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+      if (prevElement === undefined) {
+        delete (globalThis as Record<string, unknown>).Element;
+      } else {
+        (globalThis as Record<string, unknown>).Element = prevElement;
+      }
+    }
+  });
+
+  it('[Crafting Clarity 3] supports direct one-click quick-craft-upgrade inside buildsInto cards with valid non-nested buttons and duplicate/mobility/combat safety guards', () => {
+    // 1. 持有精铁短刃 + 疾弦、持金 700g：
+    //    - 追风反曲弓（实付 550g，savedGold 600g）：可一键合成「一键合成 550g」
+    //    - 破城重剑（实付 900g，差 200g）：无快合按钮，显安全状态标「差 200g」
+    //    - 赤潮饮血刃（实付 950g，差 250g）：无快合按钮，显安全状态标「差 250g」
+    const craftVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 700,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'iron_blade',
+    });
+    const craftById = new Map(craftVm.buildsInto.map((u) => [u.itemId, u]));
+    expect(craftById.get('gale_recurve')?.canQuickCraft).toBe(true);
+    expect(craftById.get('gale_recurve')?.goldShortfall).toBe(0);
+    expect(craftById.get('breaker_greatsword')?.canQuickCraft).toBe(false);
+    expect(craftById.get('breaker_greatsword')?.goldShortfall).toBe(200);
+    expect(craftById.get('crimson_cleaver')?.canQuickCraft).toBe(false);
+    expect(craftById.get('crimson_cleaver')?.goldShortfall).toBe(250);
+
+    const craftHtml = renderShopDetailHtml(craftVm);
+    // 校验合法非嵌套结构：外层是 <div class="bl-shop-upgrade-card...">，不含 button 套 button
+    expect(craftHtml).toContain('<div class="bl-shop-upgrade-card bl-shop-upgrade-card--craftable">');
+    expect(craftHtml).toContain(
+      'class="bl-shop-upgrade-main" data-action="select-item" data-item-id="gale_recurve" data-testid="upgrade-card-gale_recurve"',
+    );
+    expect(craftHtml).toContain(
+      'data-action="quick-craft-upgrade" data-item-id="gale_recurve" data-testid="upgrade-quick-craft-gale_recurve"',
+    );
+    expect(craftHtml).toContain('>一键合成 550g</button>');
+    expect(craftHtml).not.toContain('data-testid="upgrade-quick-craft-breaker_greatsword"');
+    expect(craftHtml).toContain('data-testid="upgrade-status-breaker_greatsword">差 200g</span>');
+    expect(craftHtml).toContain('data-testid="upgrade-status-crimson_cleaver">差 250g</span>');
+    // 确认任何 <button ...>...</button> 内都不存在嵌套 <button
+    const buttonBodies = [...craftHtml.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)];
+    expect(buttonBodies.length).toBeGreaterThan(0);
+    for (const match of buttonBodies) {
+      expect(match[1]).not.toContain('<button');
+    }
+
+    // 2. 0 散件直购场景（savedGold === 0 且金币充足）：展示「直购 ${netCost}g」
+    const directBuyVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: [],
+      selectedItemId: 'iron_blade',
+    });
+    const directHtml = renderShopDetailHtml(directBuyVm);
+    expect(directHtml).toContain(
+      'data-testid="upgrade-quick-craft-gale_recurve"',
+    );
+    expect(directHtml).toContain('>直购 1150g</button>');
+    expect(directHtml).toContain('bl-shop-upgrade-buy--direct');
+
+    // 3. 安全护栏：已持有成品（重复被动）标「已有」无快合按钮；已有成靴看行风草履时冲突鞋履标「移速不叠」无快合按钮
+    const dupGuardVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: ['gale_recurve', 'iron_blade'],
+      selectedItemId: 'iron_blade',
+    });
+    expect(
+      dupGuardVm.buildsInto.find((u) => u.itemId === 'gale_recurve')?.canQuickCraft,
+    ).toBe(false);
+    expect(
+      dupGuardVm.buildsInto.find((u) => u.itemId === 'breaker_greatsword')?.canQuickCraft,
+    ).toBe(true);
+    const dupGuardHtml = renderShopDetailHtml(dupGuardVm);
+    expect(dupGuardHtml).not.toContain('data-testid="upgrade-quick-craft-gale_recurve"');
+    expect(dupGuardHtml).toContain('data-testid="upgrade-status-gale_recurve">已有</span>');
+    expect(dupGuardHtml).toContain('data-testid="upgrade-quick-craft-breaker_greatsword"');
+    expect(dupGuardHtml).toContain('>一键合成 900g</button>');
+
+    const bootConflictVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 2000,
+      inventory: ['strider_greaves'],
+      selectedItemId: 'wind_boots',
+    });
+    expect(bootConflictVm.buildsInto.every((u) => !u.canQuickCraft)).toBe(true);
+    const bootConflictHtml = renderShopDetailHtml(bootConflictVm);
+    expect(bootConflictHtml).not.toContain('data-action="quick-craft-upgrade"');
+    expect(bootConflictHtml).toContain('data-testid="upgrade-status-strider_greaves">已有</span>');
+    expect(bootConflictHtml).toContain('data-testid="upgrade-status-starstep_boots">移速不叠</span>');
+    expect(bootConflictHtml).toContain('data-testid="upgrade-status-beacon_horn">移速不叠</span>');
+
+    // 仅持有行风草履时（升级消耗自身，无移速冲突）：全部 4 条路线允许安全一键合成
+    const cleanBootUpVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: ['wind_boots'],
+      selectedItemId: 'wind_boots',
+    });
+    expect(cleanBootUpVm.buildsInto.every((u) => u.canQuickCraft)).toBe(true);
+    const cleanBootUpHtml = renderShopDetailHtml(cleanBootUpVm);
+    expect(cleanBootUpHtml).toContain('data-testid="upgrade-quick-craft-strider_greaves"');
+    expect(cleanBootUpHtml).toContain('>一键合成 740g</button>');
+
+    // 4. 满 6 格背包（无散件）与战斗期锁定均禁用快合按钮
+    const fullBagVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: [
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'iron_blade',
+    });
+    expect(fullBagVm.buildsInto.every((u) => !u.canQuickCraft)).toBe(true);
+    expect(renderShopDetailHtml(fullBagVm)).toContain(
+      'data-testid="upgrade-status-gale_recurve">背包已满</span>',
+    );
+
+    const lockedVm = buildShopPanelViewModel({
+      gold: 2000,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'iron_blade',
+      shopAccessible: false,
+    });
+    expect(lockedVm.buildsInto.every((u) => !u.canQuickCraft)).toBe(true);
+    expect(renderShopDetailHtml(lockedVm)).toContain(
+      'data-testid="upgrade-status-gale_recurve">营市未开</span>',
+    );
+
+    // 5. mountShopPanel DOM 点击事件分派：一键合成直调 onBuyItem，主卡点击走 onSelectItem，非法/冲突/重复/锁定点击严格拦截
+    class CraftStubElement {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: CraftStubElement[] = [];
+      parent: CraftStubElement | null = null;
+      listeners = new Map<string, ((ev: Event) => void)[]>();
+      private readonly roleEls = new Map<string, CraftStubElement>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      appendChild(child: CraftStubElement): CraftStubElement {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {
+        if (this.parent) {
+          this.parent.children = this.parent.children.filter((c) => c !== this);
+          this.parent = null;
+        }
+      }
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      querySelector(selector: string): CraftStubElement | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new CraftStubElement('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      closest(selector: string): CraftStubElement | null {
+        if (selector === '[data-action]' && this.dataset.action) {
+          return this;
+        }
+        return null;
+      }
+      dispatchClick(target: CraftStubElement): void {
+        const ev = { target } as unknown as Event;
+        for (const fn of this.listeners.get('click') ?? []) {
+          fn(ev);
+        }
+      }
+    }
+
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const prevElement = (globalThis as Record<string, unknown>).Element;
+    (globalThis as Record<string, unknown>).Element = CraftStubElement;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => new CraftStubElement(tag),
+    };
+    try {
+      const container = new CraftStubElement('div');
+      const events: string[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: (id) => events.push(`buy:${id}`),
+        onSellItem: () => {},
+        onSelectItem: (id) => events.push(`select:${id}`),
+      });
+      const root = container.children[0]!;
+
+      // 安全一键合成：点击 quick-craft-upgrade 直接触发 onBuyItem('gale_recurve')
+      handle.update(craftVm);
+      const quickCraftGale = new CraftStubElement('button');
+      quickCraftGale.dataset = {
+        action: 'quick-craft-upgrade',
+        itemId: 'gale_recurve',
+      };
+      root.dispatchClick(quickCraftGale);
+      expect(events).toEqual(['buy:gale_recurve']);
+
+      // 点击金币不足项或非当前 buildsInto 项：拦截
+      events.length = 0;
+      const unaffordableCraft = new CraftStubElement('button');
+      unaffordableCraft.dataset = {
+        action: 'quick-craft-upgrade',
+        itemId: 'breaker_greatsword',
+      };
+      const unrelatedCraft = new CraftStubElement('button');
+      unrelatedCraft.dataset = {
+        action: 'quick-craft-upgrade',
+        itemId: 'astral_scepter',
+      };
+      root.dispatchClick(unaffordableCraft);
+      root.dispatchClick(unrelatedCraft);
+      expect(events).toEqual([]);
+
+      // 点击主卡片区域：只切换选中，不触发购买
+      const inspectBreaker = new CraftStubElement('button');
+      inspectBreaker.dataset = {
+        action: 'select-item',
+        itemId: 'breaker_greatsword',
+      };
+      root.dispatchClick(inspectBreaker);
+      expect(events).toEqual(['select:breaker_greatsword']);
+
+      // 重复成品护栏：已持有 gale_recurve 时强制拦截 quick-craft-upgrade
+      events.length = 0;
+      handle.update(dupGuardVm);
+      root.dispatchClick(quickCraftGale);
+      expect(events).toEqual([]);
+      // 未持有破城重剑可正常触发一键合成
+      root.dispatchClick(unaffordableCraft);
+      expect(events).toEqual(['buy:breaker_greatsword']);
+
+      // 移速冲突护栏：已有奔雷行军靴时强制拦截踏星法履与奔雷行军靴 quick-craft-upgrade
+      events.length = 0;
+      handle.update(bootConflictVm);
+      const conflictStarstep = new CraftStubElement('button');
+      conflictStarstep.dataset = {
+        action: 'quick-craft-upgrade',
+        itemId: 'starstep_boots',
+      };
+      const dupGreaves = new CraftStubElement('button');
+      dupGreaves.dataset = {
+        action: 'quick-craft-upgrade',
+        itemId: 'strider_greaves',
+      };
+      root.dispatchClick(conflictStarstep);
+      root.dispatchClick(dupGreaves);
+      expect(events).toEqual([]);
+
+      // 战斗锁定护栏：shopAccessible: false 强制拦截
+      events.length = 0;
+      handle.update(lockedVm);
+      root.dispatchClick(quickCraftGale);
+      expect(events).toEqual([]);
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+      if (prevElement === undefined) {
+        delete (globalThis as Record<string, unknown>).Element;
+      } else {
+        (globalThis as Record<string, unknown>).Element = prevElement;
+      }
+    }
+  });
 });

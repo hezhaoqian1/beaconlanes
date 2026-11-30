@@ -12,8 +12,15 @@ import { createHeroSystem } from '../hooks';
 import { getXpToNextLevel } from '../leveling';
 import {
   TIDEBREAKER_MAX_MISSING_HP_RATIO,
+  TIDEBREAKER_Q2_EXECUTE_VFX_TICKS,
   TIDEBREAKER_R_MAX_MISSING_BONUS,
+  TIDEBREAKER_R_SHATTER_VFX_TICKS,
+  TIDEBREAKER_W_COUNTER_FLASH_TICKS,
+  computeTidebreakerEPreview,
+  computeTidebreakerQPreview,
+  computeTidebreakerRPreview,
   computeTidebreakerRTargetMultiplier,
+  computeTidebreakerWPreview,
   getTidebreakerPassiveBonuses,
 } from '../tidebreaker';
 
@@ -140,7 +147,7 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     const ultExtraMissingBonus =
       (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
     const expectedFullUlt =
-      (290 + 0.85 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
+      (270 + 0.8 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
 
     // 施放大招「沧海一断」横扫整条兵线（包含正面朝向断潮客的玄冥盾卫）
     world.enqueueCommand({
@@ -442,5 +449,239 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     expect(q1Checked).toBe(true);
     expect(q2ReadyAfterZeroHit).toBe(false);
     expect(qCdAfterZeroHit).toBeGreaterThan(0);
+  });
+
+  it('matches 1:1 Q1/Q2/W/E/R previews against live SimWorld casts, emits 破浪斩杀 & 断潮破盾 zones, and preserves deterministic replay parity', () => {
+    const createPreviewWorldHooks = (
+      heroSystem: ReturnType<typeof createHeroSystem>,
+      idsOut?: { shieldId?: number; eliteId?: number; lowExecId?: number },
+    ): HeroModuleHooks => {
+      let leveled = false;
+      let formedPack = false;
+      return {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !leveled) {
+            leveled = true;
+            for (let lv = hero.level ?? 1; lv < 12; lv += 1) {
+              heroSystem.grantXp(hero, getXpToNextLevel(lv), ctx);
+            }
+            hero.hp = hero.maxHp * 0.55;
+            hero.mana = hero.maxMana;
+          }
+          if (hero.isPlayer && !formedPack) {
+            const enemies = ctx.world.units.filter(
+              (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+            );
+            if (enemies.length >= 3 && enemies[0]!.pos.y >= 260) {
+              const liveShield = ctx.getUnit(enemies[0]!.id);
+              const liveElite = ctx.getUnit(enemies[1]!.id);
+              const liveLowExec = ctx.getUnit(enemies[2]!.id);
+              if (liveShield && liveElite && liveLowExec) {
+                liveShield.minionArchetype = 'shield';
+                liveShield.armor = 0;
+                liveShield.maxHp = 2600;
+                liveShield.hp = 2600;
+                liveShield.facing = Math.PI / 2;
+
+                liveElite.minionArchetype = 'elite';
+                liveElite.armor = 0;
+                liveElite.maxHp = 2800;
+                liveElite.hp = 2800;
+                liveElite.pos.x = liveShield.pos.x;
+                liveElite.pos.y = liveShield.pos.y - 80;
+
+                liveLowExec.armor = 0;
+                liveLowExec.maxHp = 4000;
+                liveLowExec.hp = 1200; // 30% HP < 35% execute threshold (survives E + Q1 so Q2 executes it)
+                liveLowExec.pos.x = liveShield.pos.x + 28;
+                liveLowExec.pos.y = liveShield.pos.y + 18;
+
+                if (idsOut) {
+                  idsOut.shieldId = liveShield.id;
+                  idsOut.eliteId = liveElite.id;
+                  idsOut.lowExecId = liveLowExec.id;
+                }
+                formedPack = true;
+              }
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      };
+    };
+
+    const ids: { shieldId?: number; eliteId?: number; lowExecId?: number } = {};
+    const heroSystem = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261130,
+      mode: 'm0_single_lane',
+      heroIds: ['tidebreaker'],
+      hooks: createPreviewWorldHooks(heroSystem, ids),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const heroId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: -1 } });
+
+    let inEngagementRange = false;
+    for (let i = 0; i < 8 * SIM_TICK_RATE; i += 1) {
+      world.step();
+      if (ids.shieldId !== undefined && ids.eliteId !== undefined && ids.lowExecId !== undefined) {
+        const v = world.getWorldView();
+        const hero = v.units.find((u) => u.id === heroId)!;
+        const elite = v.units.find((u) => u.id === ids.eliteId);
+        if (elite && Math.hypot(elite.pos.x - hero.pos.x, elite.pos.y - hero.pos.y) <= 300) {
+          inEngagementRange = true;
+          break;
+        }
+      }
+    }
+    expect(inEngagementRange).toBe(true);
+    world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+    world.step();
+
+    // 1) E preview vs live E cast (elite pull & mark 1:1 parity)
+    const viewBeforeE = world.getWorldView();
+    const heroBeforeE = viewBeforeE.units.find((u) => u.id === heroId)!;
+    const eliteBeforeE = viewBeforeE.units.find((u) => u.id === ids.eliteId)!;
+    const ePrev = computeTidebreakerEPreview(
+      heroBeforeE,
+      viewBeforeE.units,
+      eliteBeforeE.pos,
+      viewBeforeE.mapWidth,
+      viewBeforeE.mapHeight,
+    );
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.pullAndMarkTargetIds).toContain(ids.eliteId);
+    const elitePullPrev = ePrev.pullPreviews.find((p) => p.targetId === ids.eliteId);
+    expect(elitePullPrev).toBeDefined();
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'E', targetPos: eliteBeforeE.pos });
+    world.step();
+    const viewAfterE = world.getWorldView();
+    const eliteAfterE = viewAfterE.units.find((u) => u.id === ids.eliteId)!;
+    // Allow 1-tick post-pull lane step (~0.8px) while confirming exact pull parity
+    expect(Math.abs(eliteAfterE.pos.y - elitePullPrev!.toPos.y)).toBeLessThanOrEqual(2);
+    expect(eliteAfterE.statuses.some((s) => s.kind === 'mark' && s.sourceId === heroId)).toBe(true);
+
+    // 2) Q1 preview vs live Q1 dash + Q2 unlock
+    const heroBeforeQ1 = viewAfterE.units.find((u) => u.id === heroId)!;
+    const lowExecBeforeQ1 = viewAfterE.units.find((u) => u.id === ids.lowExecId)!;
+    const q1Prev = computeTidebreakerQPreview(
+      heroBeforeQ1,
+      viewAfterE.units,
+      false,
+      lowExecBeforeQ1.pos,
+      viewAfterE.mapWidth,
+      viewAfterE.mapHeight,
+    );
+    expect(q1Prev.canCast).toBe(true);
+    expect(q1Prev.isQ2).toBe(false);
+    expect(q1Prev.hitTargetIds.length).toBeGreaterThanOrEqual(1);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'Q', targetPos: lowExecBeforeQ1.pos });
+    world.step();
+    const viewAfterQ1 = world.getWorldView();
+    const heroAfterQ1 = viewAfterQ1.units.find((u) => u.id === heroId)!;
+    expect(heroAfterQ1.pos.x).toBeCloseTo(q1Prev.endPos.x, 0);
+    expect(heroAfterQ1.pos.y).toBeCloseTo(q1Prev.endPos.y, 0);
+    expect(heroSystem.getTidebreakerSnapshot(heroId, heroAfterQ1).q2Ready).toBe(true);
+
+    // 3) Q2 preview vs live Q2 + pure-visual '破浪斩杀' zone & telemetry
+    const q2Prev = computeTidebreakerQPreview(
+      heroAfterQ1,
+      viewAfterQ1.units,
+      true,
+      undefined,
+      viewAfterQ1.mapWidth,
+      viewAfterQ1.mapHeight,
+    );
+    expect(q2Prev.isQ2).toBe(true);
+    expect(q2Prev.canCast).toBe(true);
+    expect(q2Prev.executeTargetIds).toContain(ids.lowExecId);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'Q' });
+    world.step();
+    const viewAfterQ2 = world.getWorldView();
+    const heroAfterQ2 = viewAfterQ2.units.find((u) => u.id === heroId)!;
+    const execZone = viewAfterQ2.zones.find((z) => z.label === '破浪斩杀');
+    expect(execZone).toBeDefined();
+    expect(execZone?.totalTicks).toBe(TIDEBREAKER_Q2_EXECUTE_VFX_TICKS);
+    expect(execZone?.color).toBe(0xf2b84b);
+    expect(execZone?.dps).toBeUndefined();
+    expect(execZone?.slowMagnitude).toBeUndefined();
+    const snapQ2 = heroSystem.getTidebreakerSnapshot(heroId, heroAfterQ2);
+    expect(snapQ2.lastQ2ExecuteCount).toBe(q2Prev.executeTargetIds.length);
+    expect(snapQ2.q2ExecuteFlashRemainingSeconds).toBeGreaterThan(2.0);
+
+    // 4) R preview vs live R + pure-visual '断潮破盾' zone & telemetry
+    const shieldBeforeR = viewAfterQ2.units.find((u) => u.id === ids.shieldId)!;
+    const rPrev = computeTidebreakerRPreview(heroAfterQ2, viewAfterQ2.units, shieldBeforeR.pos);
+    expect(rPrev.canCast).toBe(true);
+    const predictedShatterCount = rPrev.targets.filter((t) => t.shattersShieldOrDr).length;
+    expect(predictedShatterCount).toBeGreaterThanOrEqual(1);
+
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R', targetPos: shieldBeforeR.pos });
+    world.step();
+    const viewAfterR = world.getWorldView();
+    const heroAfterR = viewAfterR.units.find((u) => u.id === heroId)!;
+    const shatterZone = viewAfterR.zones.find((z) => z.label === '断潮破盾');
+    expect(shatterZone).toBeDefined();
+    expect(shatterZone?.totalTicks).toBe(TIDEBREAKER_R_SHATTER_VFX_TICKS);
+    expect(shatterZone?.color).toBe(0xffba7a);
+    expect(shatterZone?.dps).toBeUndefined();
+    expect(shatterZone?.slowMagnitude).toBeUndefined();
+    const snapR = heroSystem.getTidebreakerSnapshot(heroId, heroAfterR);
+    expect(snapR.lastRShieldShatterCount).toBe(predictedShatterCount);
+    expect(snapR.rSummaryFlashRemainingSeconds).toBeGreaterThan(3.5);
+
+    // 5) W stance preview vs live counter burst expiry (full flash duration on trigger tick!)
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
+    world.step();
+    let wBurstVerified = false;
+    let lastWPreviewHitCount = 0;
+    for (let t = 0; t < 2 * SIM_TICK_RATE; t += 1) {
+      const preStepView = world.getWorldView();
+      const preStepHero = preStepView.units.find((u) => u.id === heroId)!;
+      const preStepSnap = heroSystem.getTidebreakerSnapshot(heroId, preStepHero);
+      const wPrev = computeTidebreakerWPreview(
+        preStepHero,
+        preStepView.units,
+        preStepSnap.stanceStoredDamage,
+      );
+      lastWPreviewHitCount = wPrev.hitTargetIds.length;
+      world.step();
+      const postStepView = world.getWorldView();
+      if (postStepView.zones.some((z) => z.label === '饮潮反震')) {
+        const postStepHero = postStepView.units.find((u) => u.id === heroId)!;
+        const postStepSnap = heroSystem.getTidebreakerSnapshot(heroId, postStepHero);
+        expect(lastWPreviewHitCount).toBeGreaterThanOrEqual(1);
+        expect(postStepSnap.lastWCounterHitCount).toBe(lastWPreviewHitCount);
+        expect(postStepSnap.wCounterFlashRemainingSeconds).toBeCloseTo(
+          TIDEBREAKER_W_COUNTER_FLASH_TICKS / SIM_TICK_RATE,
+          2,
+        );
+        wBurstVerified = true;
+        break;
+      }
+    }
+    expect(wBurstVerified).toBe(true);
+
+    // 6) Deterministic replay digest + Tidebreaker HUD snapshot parity
+    const finalView = world.getWorldView();
+    const finalHero = finalView.units.find((u) => u.id === heroId)!;
+    const replaySystem = createHeroSystem();
+    const replayed = runReplay(
+      world.getReplayLog(),
+      finalView.tick,
+      createPreviewWorldHooks(replaySystem),
+    );
+    const replayedView = replayed.world.getWorldView();
+    const replayedHero = replayedView.units.find((u) => u.id === heroId)!;
+    expect(computeWorldDigest(replayedView)).toBe(computeWorldDigest(finalView));
+    expect(replaySystem.getTidebreakerSnapshot(heroId, replayedHero)).toEqual(
+      heroSystem.getTidebreakerSnapshot(heroId, finalHero),
+    );
   });
 });

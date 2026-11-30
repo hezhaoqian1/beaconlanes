@@ -18,8 +18,17 @@ import {
   WINDPLUME_E_BOSS_DAMAGE_CAPS,
   WINDPLUME_E_SPECIAL_ARMOR_PEN,
   WINDPLUME_MAX_STACKS,
+  WINDPLUME_PIERCE_FLASH_TICKS,
+  WINDPLUME_PIERCE_VFX_TICKS,
+  WINDPLUME_R_BONUS_MULT,
+  WINDPLUME_R_SNIPE_FLASH_TICKS,
+  WINDPLUME_R_SNIPE_VFX_TICKS,
   WINDPLUME_W_DASH_DISTANCE,
   WINDPLUME_W_RANGE_BONUS,
+  computeWindplumeEPreview,
+  computeWindplumeQPreview,
+  computeWindplumeRPreview,
+  computeWindplumeWPreview,
   createHeroSystem,
   getXpToNextLevel,
   syncHeroUnitStats,
@@ -172,6 +181,9 @@ function createMockHarness(initialUnits: UnitState[], startGold = 1500): MockWor
       damageRequests.push(req);
       const target = units.find((u) => u.id === req.targetId);
       if (!target || !target.alive) return 0;
+      if (target.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+        return 0;
+      }
       const armor =
         req.damageType === 'physical'
           ? Math.max(0, target.armor - (req.armorPen ?? 0))
@@ -730,5 +742,174 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(harness.economy.gold).toBe(855);
     expect(hero.items).toEqual([]);
     expect(hero.attackDamage).toBeCloseTo(baseAd, 4);
+  });
+
+  it('computes 1:1 tactical previews (Q/W/E/R), emits pure-visual pierce & R-snipe telemetry zones, and guards NaN/root/control/invuln/beast boundaries', () => {
+    const hero = makeWindplumeHero(1, { x: 600, y: 1200 }, 12);
+    const allyHero = makeWindplumeHero(10, { x: 600, y: 1020 }, 6);
+    const closeBoss = makeEnemy(2, { x: 600, y: 1120 }, {
+      kind: 'boss',
+      radius: 44,
+      hp: 4000,
+      maxHp: 4000,
+      armor: 20,
+    });
+    const nearFlying = makeEnemy(3, { x: 635, y: 950 }, {
+      flying: true,
+      minionArchetype: 'flying',
+      hp: 1500,
+      maxHp: 1500,
+      armor: 20,
+    });
+    const nearSiege = makeEnemy(4, { x: 565, y: 970 }, {
+      minionArchetype: 'siege',
+      hp: 2500,
+      maxHp: 2500,
+      armor: 30,
+    });
+    const farSniperTarget = makeEnemy(5, { x: 600, y: 650 }, {
+      hp: 2000,
+      maxHp: 2000,
+      armor: 20,
+    }); // dist 550 >= 450 -> R bonus
+    const invulnEnemy = makeEnemy(6, { x: 600, y: 1080 }, {
+      hp: 1000,
+      maxHp: 1000,
+      statuses: [{ id: 'inv_wp', kind: 'invulnerable', sourceId: 6, remainingTicks: 180, magnitude: 1 }],
+    });
+    const dormantBeast = makeEnemy(7, { x: 780, y: 1200 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    }); // dist 180 > 115 lair proximity -> skipped by self-centered E/W
+    const units = [hero, allyHero, closeBoss, nearFlying, nearSiege, farSniperTarget, invulnEnemy, dormantBeast];
+
+    // 1) Q preview: multi-arrow shotgun on closeBoss, excludes invulnerable, and blocks center rays behind an invulnerable frontliner
+    const qPrev = computeWindplumeQPreview(hero, units, closeBoss.pos);
+    expect(qPrev.canCast).toBe(true);
+    expect(qPrev.rayDirs).toHaveLength(5);
+    expect(qPrev.maxArrowsOnSingleTarget).toBeGreaterThanOrEqual(3);
+    expect(qPrev.totalTargetIds).toContain(closeBoss.id);
+    expect(qPrev.totalTargetIds).not.toContain(invulnEnemy.id);
+
+    const invulnBlocker = makeEnemy(60, { x: 600, y: 1120 }, {
+      radius: 40,
+      statuses: [{ id: 'inv_blk', kind: 'invulnerable', sourceId: 60, remainingTicks: 180, magnitude: 1 }],
+    });
+    const behindBlocker = makeEnemy(61, { x: 600, y: 980 }, { radius: 16 });
+    const qBlockedPrev = computeWindplumeQPreview(hero, [hero, invulnBlocker, behindBlocker], behindBlocker.pos);
+    expect(qBlockedPrev.totalTargetIds).toEqual([]);
+
+    // 2) W preview: playBounds clamping, cyclone hits closeBoss (dist 80 <= 125) & excludes invuln/dormantBeast, root blocks W
+    const wPrev = computeWindplumeWPreview(hero, units, { x: 600, y: 1700 }, 1200, 1800, {
+      minX: 460,
+      maxX: 740,
+      minY: 137,
+      maxY: 1380,
+    });
+    expect(wPrev.canCast).toBe(true);
+    expect(wPrev.blockedByRoot).toBe(false);
+    expect(wPrev.endPos.y).toBe(1380 - hero.radius);
+    expect(wPrev.boostedAttackRange).toBeCloseTo(hero.attackRange + WINDPLUME_W_RANGE_BONUS, 4);
+    expect(wPrev.cycloneHitTargetIds).toEqual([closeBoss.id]);
+    expect(wPrev.knockbackPreviews).toHaveLength(1);
+    expect(wPrev.willRefreshWindStacks).toBe(true);
+
+    hero.statuses.push({ id: 'rt_wp', kind: 'root', sourceId: 2, remainingTicks: 60, magnitude: 1 });
+    const wRooted = computeWindplumeWPreview(hero, units, { x: 600, y: 1500 });
+    expect(wRooted.blockedByRoot).toBe(true);
+    expect(wRooted.canCast).toBe(false);
+    hero.statuses = [];
+
+    // 3) E preview: effectiveAttackReach (315px) includes closeBoss/nearFlying/nearSiege, excludes farSniperTarget/invuln/dormantBeast
+    const ePrev = computeWindplumeEPreview(hero, units);
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.unlocked).toBe(true);
+    expect(ePrev.inRangeTargetIds).toEqual([closeBoss.id, nearFlying.id, nearSiege.id]);
+    expect(ePrev.specialPenTargetIds).toEqual([nearFlying.id, nearSiege.id]);
+    expect(ePrev.highHpCapTargetIds).toEqual([closeBoss.id, nearSiege.id]);
+    expect(ePrev.specialArmorPen).toBe(WINDPLUME_E_SPECIAL_ARMOR_PEN[1]);
+    expect(ePrev.perHitCap).toBe(WINDPLUME_E_BOSS_DAMAGE_CAPS[1]);
+
+    // 4) R preview: Lv12 hits corridor targets, tags flying + >=450px bonus targets & allyHero tailwind
+    const rPrev = computeWindplumeRPreview(hero, units, { x: 600, y: 500 });
+    expect(rPrev.canCast).toBe(true);
+    expect(rPrev.createsTailwind).toBe(true);
+    expect(rPrev.hitTargetIds).toEqual([closeBoss.id, nearFlying.id, nearSiege.id, farSniperTarget.id]);
+    expect(rPrev.bonusTargetIds).toEqual([nearFlying.id, farSniperTarget.id]);
+    expect(rPrev.tailwindAllyIds).toEqual([hero.id, allyHero.id]);
+    expect(rPrev.bonusDamage).toBeCloseTo(rPrev.baseDamage * WINDPLUME_R_BONUS_MULT, 4);
+
+    const lv6Hero = makeWindplumeHero(90, { x: 600, y: 1200 }, 6);
+    const rPrevLv6 = computeWindplumeRPreview(lv6Hero, units, { x: 600, y: 500 });
+    expect(rPrevLv6.createsTailwind).toBe(false);
+    expect(rPrevLv6.tailwindAllyIds).toEqual([]);
+
+    // 5) Live 4th-shot '贯风穿刺' & R '长风远狙' pure-visual zones + snapshot telemetry
+    const harness = createMockHarness(units);
+    const sys = createHeroSystem();
+    for (let i = 0; i < 4; i += 1) {
+      sys.onHeroBasicAttack(harness.ctx, hero, closeBoss);
+    }
+    const pierceZone = harness.zones.find((z) => z.label === '贯风穿刺');
+    expect(pierceZone).toBeDefined();
+    expect(pierceZone?.remainingTicks).toBe(WINDPLUME_PIERCE_VFX_TICKS);
+    expect(pierceZone?.dps).toBeUndefined();
+    expect(pierceZone?.detonateDamage).toBeUndefined();
+    expect(pierceZone?.slowMagnitude).toBeUndefined();
+
+    const snapPierce = sys.getWindplumeSnapshot(hero.id);
+    expect(snapPierce.lastPierceHitCount).toBeGreaterThanOrEqual(1);
+    expect(snapPierce.pierceFlashRemainingSeconds).toBeCloseTo(
+      WINDPLUME_PIERCE_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+    expect(snapPierce.bonusAttackSpeedPercent).toBeGreaterThan(0);
+    expect(snapPierce.bonusMoveSpeedPercent).toBeGreaterThan(0);
+
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R', { x: 600, y: 500 })).toBe(true);
+    const snipeZone = harness.zones.find((z) => z.label === '长风远狙');
+    expect(snipeZone).toBeDefined();
+    expect(snipeZone?.remainingTicks).toBe(WINDPLUME_R_SNIPE_VFX_TICKS);
+    expect(snipeZone?.dps).toBeUndefined();
+    expect(snipeZone?.detonateDamage).toBeUndefined();
+    expect(snipeZone?.slowMagnitude).toBeUndefined();
+    const snapR = sys.getWindplumeSnapshot(hero.id);
+    expect(snapR.lastRHitCount).toBe(4);
+    expect(snapR.lastRBonusHitCount).toBe(2);
+    expect(snapR.rSummaryFlashRemainingSeconds).toBeCloseTo(
+      WINDPLUME_R_SNIPE_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+    expect(snapR.tailwindRemainingSeconds).toBeCloseTo(4.0, 2);
+
+    // 6) Defensive guards: NaN coords, stun control lock, Lv1 locked E/R
+    const nanEnemy = makeEnemy(88, { x: Number.NaN, y: Number.NaN });
+    expect(computeWindplumeQPreview(hero, [hero, nanEnemy], { x: 600, y: 900 }).totalTargetIds).toEqual([]);
+    expect(computeWindplumeWPreview(hero, [hero, nanEnemy], { x: 600, y: 1500 }).cycloneHitTargetIds).toEqual([]);
+    expect(computeWindplumeEPreview(hero, [hero, nanEnemy]).inRangeTargetIds).toEqual([]);
+    expect(computeWindplumeRPreview(hero, [hero, nanEnemy], { x: 600, y: 500 }).hitTargetIds).toEqual([]);
+
+    const nanHero = makeWindplumeHero(89, { x: Number.NaN, y: Number.NaN }, 12);
+    const nanW = computeWindplumeWPreview(nanHero, [nanHero, closeBoss], { x: 600, y: 1500 });
+    expect(Number.isFinite(nanW.endPos.x)).toBe(true);
+    expect(Number.isFinite(nanW.endPos.y)).toBe(true);
+    expect(computeWindplumeQPreview(nanHero, [nanHero, closeBoss]).totalTargetIds).toEqual([]);
+    expect(computeWindplumeEPreview(nanHero, [nanHero, closeBoss]).inRangeTargetIds).toEqual([]);
+    expect(computeWindplumeRPreview(nanHero, [nanHero, closeBoss]).hitTargetIds).toEqual([]);
+
+    const stunnedHero = makeWindplumeHero(91, { x: 600, y: 1200 }, 12);
+    stunnedHero.statuses.push({ id: 'st_wp', kind: 'stun', sourceId: 2, remainingTicks: 30, magnitude: 1 });
+    expect(computeWindplumeQPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeWindplumeWPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeWindplumeEPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeWindplumeRPreview(stunnedHero, units).canCast).toBe(false);
+
+    const lv1Hero = makeWindplumeHero(92, { x: 600, y: 1200 }, 1);
+    expect(computeWindplumeEPreview(lv1Hero, units).unlocked).toBe(false);
+    expect(computeWindplumeEPreview(lv1Hero, units).canCast).toBe(false);
+    expect(computeWindplumeRPreview(lv1Hero, units).unlocked).toBe(false);
+    expect(computeWindplumeRPreview(lv1Hero, units).canCast).toBe(false);
   });
 });
