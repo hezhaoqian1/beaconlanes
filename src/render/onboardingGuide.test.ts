@@ -241,6 +241,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     );
     expect(dmgCard.visible).toBe(true);
     expect(dmgCard.stageWave).toBe(2);
+    expect(dmgCard.title).toBe('塔掉血 · 点此修塔');
     expect(dmgCard.steps).toHaveLength(1);
     expect(dmgCard.steps[0].id).toBe('w2_repair');
     expect(dmgCard.spotlight).toBe('repair_btn');
@@ -248,7 +249,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(dmgCard.worldCue?.kind).toBe('repair_tower');
     expect(dmgCard.worldCue?.targetPos).toEqual({ x: 600, y: 740 });
 
-    // Repair gold_change completes Wave 2 with brief green confirmation, then auto-hides
+    // Repair gold_change completes Wave 2 with brief 1.8s green confirmation, then auto-hides
     updateOnboardingFromWorld(
       state,
       w2View,
@@ -262,7 +263,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(doneCard.ctaAction).toBeNull();
     expect(doneCard.worldCue).toBeNull();
 
-    const w2After = makeMockView({ phase: 'wave', wave: 2, tick: 2400 + 3 * SIM_TICK_RATE, units: [hero] });
+    const w2After = makeMockView({ phase: 'wave', wave: 2, tick: 2400 + Math.round(1.9 * SIM_TICK_RATE), units: [hero] });
     expect(evaluateOnboardingCard(state, w2After, undefined, true, 60).visible).toBe(false);
 
     // Early Wave 1 repair stays silently credited even after updateOnboardingFromWorld runs on Wave 2 tick 0
@@ -318,7 +319,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     const c3 = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
     expect(c3.visible).toBe(true);
     expect(c3.stageWave).toBe(3);
-    expect(c3.title).toContain('右翼告急');
+    expect(c3.title).toBe('右翼告急 · 去支援');
     expect(c3.progressText).toBe('1 / 2');
     expect(c3.spotlight).toBe('lane_pill');
     expect(c3.spotlightLane).toBe('right');
@@ -342,7 +343,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     );
     expect(cooledCard.visible).toBe(true);
     expect(cooledCard.spotlightLane).toBe('right');
-    expect(cooledCard.title).toContain('右翼');
+    expect(cooledCard.title).toBe('去右翼支援');
     expect(cooledCard.title).not.toContain('承压');
 
     // Even if ALL lanes cool briefly to 'safe' before 3.0s, locked Wave 3 prompt never flickers off
@@ -367,12 +368,13 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     recordOnboardingAction(state, 'focused_lane', 3);
     const peeked = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
     expect(peeked.visible).toBe(true);
+    expect(peeked.title).toBe('跟箭头去右翼');
     expect(peeked.progressText).toBe('2 / 2');
     expect(peeked.ctaAction).toBeNull();
     expect(peeked.worldCue?.kind).toBe('support_lane');
     expect(peeked.worldCue?.lane).toBe('right');
 
-    // Walking into Right Lane completes Wave 3 -> brief 3s celebration, then hides permanently (no W4 duplicate)
+    // Walking into Right Lane completes Wave 3 -> brief 2.2s celebration, then hides permanently (no W4 duplicate)
     const rotatedHero = makeMockHero({ pos: { x: 860, y: 840 } });
     updateOnboardingFromWorld(state, { ...w3Wave, tick: 4920 }, [], rotatedHero, alerts);
     const c3Done = evaluateOnboardingCard(state, { ...w3Wave, tick: 4920 }, alerts, true, 60);
@@ -382,7 +384,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(c3Done.spotlight).toBeNull();
     expect(c3Done.worldCue).toBeNull();
 
-    const w3Later = makeMockView({ phase: 'wave', wave: 3, tick: 4920 + 3 * SIM_TICK_RATE, units: [rotatedHero] });
+    const w3Later = makeMockView({ phase: 'wave', wave: 3, tick: 4920 + Math.round(2.3 * SIM_TICK_RATE), units: [rotatedHero] });
     expect(evaluateOnboardingCard(state, w3Later, alerts).visible).toBe(false);
 
     const w4AfterW3Done = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [rotatedHero] });

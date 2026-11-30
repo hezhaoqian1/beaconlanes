@@ -78,8 +78,8 @@ export interface OnboardingGuideState {
   completedBannerStartTick: number | null;
 }
 
-const STEP_TOAST_TICKS = Math.round(2.4 * SIM_TICK_RATE); // 2.4s green confirmation then auto-hide
-const COMPLETION_BANNER_TICKS = 3 * SIM_TICK_RATE; // 3.0s brief graduation pill
+const STEP_TOAST_TICKS = Math.round(1.8 * SIM_TICK_RATE); // 1.8s green confirmation then auto-hide
+const COMPLETION_BANNER_TICKS = Math.round(2.2 * SIM_TICK_RATE); // 2.2s brief graduation pill
 const MOVE_DETECT_DIST_SQ = 90 * 90; // purposeful ~0.5s move toward frontline (not a 0.25s twitch)
 const W3_PRESSURE_SETTLE_TICKS = Math.round(0.8 * SIM_TICK_RATE); // 0.8s settle after W3 wave spawn
 const W3_FALLBACK_SHOW_TICKS = 3 * SIM_TICK_RATE; // 3.0s fallback if all wings start calm
@@ -567,7 +567,7 @@ export function evaluateOnboardingCard(
       completedAll: true,
       stageWave: 4,
       badge: '引导完成',
-      title: `自由迎战 ${view.maxWaves} 波夜潮`,
+      title: `迎战 ${view.maxWaves} 波夜潮`,
       subtitle: null,
       progressText: '✓',
       steps: [],
@@ -765,13 +765,13 @@ export function evaluateOnboardingCard(
       completedAll: false,
       stageWave: 2,
       badge: '2/3 · 修塔',
-      title: '塔掉血了 · 点右上修塔',
+      title: '塔掉血 · 点此修塔',
       subtitle: null,
       progressText: '1 / 1',
       steps: [
         {
           id: 'w2_repair',
-          text: '塔掉血了 · 点右上修塔',
+          text: '塔掉血 · 点此修塔',
           keyHint: `${repairCost}g`,
           completed: false,
         },
@@ -849,10 +849,10 @@ export function evaluateOnboardingCard(
             ? '承压'
             : null;
     const prompt = peeked
-      ? `沿箭头去${laneName}支援`
+      ? `跟箭头去${laneName}`
       : statusWord !== null
-        ? `${laneName}${statusWord} · 换路支援`
-        : `前往${laneName} · 换路支援`;
+        ? `${laneName}${statusWord} · 去支援`
+        : `去${laneName}支援`;
     return {
       visible: true,
       collapsed: state.collapsed,
@@ -892,13 +892,13 @@ export function evaluateOnboardingCard(
     completedAll: false,
     stageWave: 3,
     badge: '3/3 · 防守',
-    title: '用技能守住中路前线',
+    title: '守住中路前线',
     subtitle: null,
     progressText: '1 / 1',
     steps: [
       {
         id: 'w3_lane',
-        text: '用技能守住中路前线',
+        text: '守住中路前线',
         keyHint: '中路',
         completed: false,
       },
