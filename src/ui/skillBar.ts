@@ -29,10 +29,14 @@ import {
 import {
   TIDEBREAKER_MAX_MISSING_HP_RATIO,
   TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
+  TIDEBREAKER_Q2_EXECUTE_HP_RATIO,
+  TIDEBREAKER_Q2_EXECUTE_MULT,
   TIDEBREAKER_R_MAX_MISSING_BONUS,
   type TidebreakerHudSnapshot,
 } from '../sim/heroes/tidebreaker';
 import {
+  WINDPLUME_E_BOSS_DAMAGE_CAPS,
+  WINDPLUME_E_SPECIAL_ARMOR_PEN,
   WINDPLUME_Q_REPEAT_HIT_MULT,
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   type WindplumeHudSnapshot,
@@ -79,6 +83,8 @@ export interface SkillFormulaLiveStats {
   readonly alive?: boolean;
   /** 断潮客 W「饮潮架势」当前已蓄存反震伤害 */
   readonly stanceStoredDamage?: number;
+  /** 断潮客是否处于二段「回潮斩」免费窗口（显示 <35% 血 +30% 斩杀估算） */
+  readonly tidebreakerQ2Ready?: boolean;
 }
 
 export interface SkillFormulaDisplay {
@@ -156,6 +162,11 @@ function getSkillFormulaClarificationSuffix(skillId: string): string {
       const arrows = WINDPLUME_Q_SPREAD_ANGLES_RAD.length;
       const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
       return `（单箭 · ${arrows}箭贴脸最高 ${maxMult}×）`;
+    }
+    case 'windplume_e': {
+      const caps = WINDPLUME_E_BOSS_DAMAGE_CAPS.map(formatFormulaNumber).join('/');
+      const pens = WINDPLUME_E_SPECIAL_ARMOR_PEN.map((p) => `+${formatFormulaNumber(p)}`).join('/');
+      return `（单次上限 ${caps} · 对空/攻城车 ${pens} 穿甲）`;
     }
     case 'ironwall_r':
       return `（${formatPercentRatio(IRONWALL_R_INITIAL_RATIO)}瞬发+${formatPercentRatio(IRONWALL_R_PERIODIC_RATIO)}震伤 · 12级+${formatPercentRatio(IRONWALL_R_DETONATE_RATIO)}二爆）`;
@@ -334,9 +345,11 @@ export function formatSkillFormula(
       const pctRatio = validValues[rankIdx] ?? 0;
       estimateValue = Math.round(pctRatio * 10000) / 100;
       const pctStr = formatPercentRatio(pctRatio);
+      const capVal = def.id === 'windplume_e' ? WINDPLUME_E_BOSS_DAMAGE_CAPS[rankIdx] : undefined;
+      const capSuffix = capVal !== undefined ? `（单次上限 ${formatFormulaNumber(capVal)}）` : '';
       estimateText = isUnlocked
-        ? `当前 ${displayRank} 阶 ${pctStr} 目标最大生命`
-        : `1 阶 ${pctStr} 目标最大生命`;
+        ? `当前 ${displayRank} 阶 ${pctStr} 目标最大生命${capSuffix}`
+        : `1 阶 ${pctStr} 目标最大生命${capSuffix}`;
     } else {
       const baseVal = validValues[rankIdx] ?? 0;
       const safeAd = finiteNonNegative(liveStats.attackDamage, 0);
@@ -363,6 +376,11 @@ export function formatSkillFormula(
         noteParts.push(`含逆潮 +${tbMods.passiveBonusPct}% & 残血 +${tbMods.ultBonusPct}%`);
       } else if (tbMods.passiveBonusPct > 0) {
         noteParts.push(`含逆潮 +${tbMods.passiveBonusPct}%`);
+      }
+      if (def.id === 'tidebreaker_q' && liveStats.tidebreakerQ2Ready) {
+        const executeTotal = Math.round(rawSubtotal * tbMods.mult * TIDEBREAKER_Q2_EXECUTE_MULT);
+        const executeThresholdPct = formatPercentRatio(TIDEBREAKER_Q2_EXECUTE_HP_RATIO);
+        noteParts.push(`<${executeThresholdPct}血斩杀约 ${executeTotal}`);
       }
       const noteSuffix = noteParts.length > 0 ? `（${noteParts.join(' · ')}）` : '';
       estimateText = isUnlocked
@@ -581,14 +599,15 @@ export function renderSkillBarTooltipHtml(
     return '';
   }
 
-  const displayName =
+  const isTidebreakerQ2 =
     vm.heroDef.id === 'tidebreaker' &&
     slotVm.slot === 'Q' &&
-    vm.tidebreaker?.q2Ready
-      ? '回潮斩'
-      : slotVm.def.name;
+    Boolean(vm.tidebreaker?.q2Ready);
+  const displayName = isTidebreakerQ2 ? '回潮斩' : slotVm.def.name;
   const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
   const cdText = `${safeMaxCd.toFixed(1).replace(/\.0$/, '')}s`;
+  const safeQ2Remaining = finiteNonNegative(vm.tidebreaker?.q2RemainingSeconds, 0);
+  const q2RemainingText = `${safeQ2Remaining.toFixed(1).replace(/\.0$/, '')}s`;
   const safeRank = Math.round(finiteNonNegative(slotVm.rank, 0));
   const safeMaxRank = Math.round(finiteNonNegative(slotVm.maxRank, 0));
   const safeUnlockLevel = Math.round(finiteNonNegative(slotVm.def.unlockLevel, 1));
@@ -596,6 +615,9 @@ export function renderSkillBarTooltipHtml(
   const rankLabel = slotVm.unlocked
     ? `${safeRank}/${safeMaxRank} 阶`
     : `Lv.${safeUnlockLevel} 解锁`;
+  const metaTail = isTidebreakerQ2
+    ? `免费二段 · 窗口 ${q2RemainingText}`
+    : `法力 ${safeManaCost} · 冷却 ${cdText}`;
   const detailText =
     (slotVm.def.detail ?? '').trim() || slotVm.def.summary;
   const upgradeNoteText = (slotVm.def.upgradeNote ?? '').trim();
@@ -612,6 +634,7 @@ export function renderSkillBarTooltipHtml(
     rank: safeRank,
     unlocked: slotVm.unlocked,
     ...liveStats,
+    tidebreakerQ2Ready: isTidebreakerQ2,
   });
   const formulaHtml = formula.formulaText
     ? `<div class="bl-tooltip-formula bl-tooltip-formula--${formula.tone}" data-role="tooltip-formula">
@@ -627,7 +650,7 @@ export function renderSkillBarTooltipHtml(
   return `
     <div class="bl-tooltip-head">
       <span class="bl-tooltip-title">[${keyLabel}] ${escapeHtml(displayName)}</span>
-      <span class="bl-tooltip-meta">${rankLabel} · 法力 ${safeManaCost} · 冷却 ${cdText}</span>
+      <span class="bl-tooltip-meta">${rankLabel} · ${metaTail}</span>
     </div>
     ${formulaHtml}
     <div class="bl-tooltip-summary">${escapeHtml(detailText)}</div>
@@ -836,20 +859,23 @@ export function mountSkillBar(
       tooltipEl.classList.remove('bl-tooltip--visible');
       return;
     }
-    const displayName =
+    const isTidebreakerQ2 =
       lastVm.heroDef.id === 'tidebreaker' &&
       slotVm.slot === 'Q' &&
-      lastVm.tidebreaker?.q2Ready
-        ? '回潮斩'
-        : slotVm.def.name;
+      Boolean(lastVm.tidebreaker?.q2Ready);
+    const displayName = isTidebreakerQ2 ? '回潮斩' : slotVm.def.name;
     const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
+    const q2RemKey = isTidebreakerQ2
+      ? `q2:${finiteNonNegative(lastVm.tidebreaker?.q2RemainingSeconds, 0).toFixed(1)}`
+      : safeMaxCd.toFixed(1);
     const liveStats = resolveLiveHeroStats(lastVm);
     const formula = formatSkillFormula(slotVm.def, {
       rank: Math.round(finiteNonNegative(slotVm.rank, 0)),
       unlocked: slotVm.unlocked,
       ...liveStats,
+      tidebreakerQ2Ready: isTidebreakerQ2,
     });
-    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${safeMaxCd.toFixed(1)}:${formula.formulaText}:${formula.estimateText ?? ''}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
+    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${q2RemKey}:${formula.formulaText}:${formula.estimateText ?? ''}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
     if (tooltipKey === lastTooltipKey) {
       tooltipEl.classList.add('bl-tooltip--visible');
       return;

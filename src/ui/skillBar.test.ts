@@ -948,4 +948,43 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('[Audit-6b] renders Tidebreaker Q2 free-window meta & <35% execute estimate and Windplume E damage cap / special armor-pen clarification', () => {
+    // 1) 断潮客 Q2「回潮斩」免费二段窗口：不误标「冷却 9.5s」，精确展示剩余窗口与 <35% 血 +30% 斩杀估算
+    const tbQ2Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        level: 6,
+        hp: 930,
+        maxHp: 930,
+        attackDamage: 100,
+        skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+      }),
+      {
+        tidebreaker: {
+          missingHpPercent: 0,
+          passiveDamageBonusPercent: 0,
+          passiveAttackSpeedBonusPercent: 0,
+          q2Ready: true,
+          q2RemainingSeconds: 2.4,
+          stanceRemainingSeconds: 0,
+          stanceStoredDamage: 0,
+          lastRKillCount: 0,
+          lastRRefundPercent: 0,
+        },
+      },
+    )!;
+    const tbQ2Html = renderSkillBarTooltipHtml(tbQ2Vm, 'Q');
+    expect(tbQ2Html).toContain('[Q] 回潮斩');
+    expect(tbQ2Html).toContain('免费二段 · 窗口 2.4s');
+    expect(tbQ2Html).not.toContain('冷却 ');
+    // 2 阶 base 90 + 100 * 0.54 = 144；<35% 血斩杀 = round(144 * 1.3) = 187
+    expect(tbQ2Html).toContain('当前 2 阶约 144（税前 · &lt;35%血斩杀约 187）');
+
+    // 2) 风翎 E「猎风印羽」公式明确标注单次上限 60/85 与对空/攻城车 +18/+28 穿甲
+    const wpLv9Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
+    const wpEHtml = renderSkillBarTooltipHtml(wpLv9Vm, 'E');
+    expect(wpEHtml).toContain('附伤：3% / 4.5% 目标最大生命（单次上限 60/85 · 对空/攻城车 +18/+28 穿甲）');
+    expect(wpEHtml).toContain('当前 2 阶 4.5% 目标最大生命（单次上限 85）');
+  });
 });

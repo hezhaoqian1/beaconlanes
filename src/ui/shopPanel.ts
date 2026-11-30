@@ -153,6 +153,8 @@ export interface RecipeNodeViewModel {
   readonly cost: number;
   readonly canAfford: boolean;
   readonly canQuickBuy: boolean;
+  readonly hasMobilityConflict: boolean;
+  readonly mobilityConflictNames: readonly string[];
   readonly quickBuyReason?: PurchaseFailureReason;
   readonly goldShortfall: number;
 }
@@ -459,7 +461,7 @@ function matchesShopFilter(
 }
 
 function getConflictingBootMoveSpeedNames(
-  inventory: readonly ItemId[],
+  inventory: readonly string[],
   item: ItemDefinition,
   consumedSlotSet: ReadonlySet<number>,
 ): readonly string[] {
@@ -527,11 +529,18 @@ function buildRecipeTreeViewModel(
         cost: comp.cost,
         canAfford: true,
         canQuickBuy: false,
+        hasMobilityConflict: false,
+        mobilityConflictNames: [],
         goldShortfall: 0,
       };
     }
 
     const compQuote = quoteItemPurchase(economy, comp.item.id, { shopAccessible });
+    const mobilityConflictNames = getConflictingBootMoveSpeedNames(
+      economy.inventory,
+      comp.item,
+      new Set(),
+    );
     return {
       slotPosition,
       item: comp.item,
@@ -541,6 +550,8 @@ function buildRecipeTreeViewModel(
       cost: comp.cost,
       canAfford: economy.gold >= compQuote.netCost,
       canQuickBuy: compQuote.canBuy,
+      hasMobilityConflict: mobilityConflictNames.length > 0,
+      mobilityConflictNames,
       ...(compQuote.reason !== undefined
         ? { quickBuyReason: compQuote.reason }
         : {}),
@@ -1201,25 +1212,35 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         ? node.matchedSlotIndex !== null
           ? `槽${node.matchedSlotIndex + 1} · 已折抵 ${node.cost}g`
           : `已拥有 · 已折抵 ${node.cost}g`
-        : `未拥有 · 需补 ${node.cost}g`;
+        : node.hasMobilityConflict
+          ? `移速不叠 · 已有${node.mobilityConflictNames[0] ?? '鞋履'}`
+          : `未拥有 · 需补 ${node.cost}g`;
       const statusClass = node.owned
         ? 'bl-shop-comp-status bl-shop-comp-status--owned'
         : 'bl-shop-comp-status bl-shop-comp-status--missing';
 
       const mainAction = node.owned
         ? `data-action="select-item" data-item-id="${escapeHtml(node.itemId)}"`
-        : `data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}"`;
+        : `data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" data-mobility-conflict="${node.hasMobilityConflict ? '1' : '0'}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}"`;
 
       const quickBuyFullReason = node.canQuickBuy
-        ? `快捷购买 ${node.item.name}（${node.cost}g）`
+        ? node.hasMobilityConflict
+          ? `移速不叠加：已持有 ${node.mobilityConflictNames.join('、')}，重复购入 ${node.item.name}（${node.cost}g）不叠加移速`
+          : `快捷购买 ${node.item.name}（${node.cost}g）`
         : describeFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyLabel = node.canQuickBuy
-        ? `快捷买单件 ${node.cost}g`
+        ? node.hasMobilityConflict
+          ? `仍买 ${node.cost}g·移速不叠`
+          : `快捷买单件 ${node.cost}g`
         : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
+      const quickBuyClasses =
+        node.canQuickBuy && node.hasMobilityConflict
+          ? 'bl-shop-comp-quickbuy bl-shop-primary-cta--warn'
+          : 'bl-shop-comp-quickbuy';
 
       const footerActions = node.owned
         ? `<button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">查看其他合成去向</button>`
-        : `<button type="button" class="bl-shop-comp-quickbuy" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" title="${escapeHtml(quickBuyFullReason)}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${escapeHtml(quickBuyLabel)}</button>
+        : `<button type="button" class="${quickBuyClasses}" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" data-mobility-conflict="${node.hasMobilityConflict ? '1' : '0'}" title="${escapeHtml(quickBuyFullReason)}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${escapeHtml(quickBuyLabel)}</button>
           <button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">去向</button>`;
 
       const mainTitle = node.owned

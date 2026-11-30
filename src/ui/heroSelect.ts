@@ -769,11 +769,15 @@ function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[]
     const firstMana = def.manaCost[0] ?? 0;
     const firstCd = def.cooldown[0] ?? 0;
     const rangeLabel =
-      def.range > 0
-        ? `射程 ${def.range}`
-        : def.radius && def.radius > 0
+      def.range <= 0
+        ? def.radius && def.radius > 0
           ? `全图友军 · 塔圈 ${def.radius}`
-          : '全图生效';
+          : '全图生效'
+        : def.targetType === 'self'
+          ? def.radius && def.radius > 0
+            ? `自身范围 ${def.radius}`
+            : '自身强化'
+          : `射程 ${def.range}`;
     const unlockLabel =
       slot === 'R'
         ? `Lv.${def.unlockLevel} 大招`

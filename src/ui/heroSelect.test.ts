@@ -1319,4 +1319,29 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       handle.destroy();
     });
   });
+
+  it('[Audit-6c] labels targetType=self skills as self-radius or self-buff instead of misleading 射程 XXX', () => {
+    // 铁壁 W/E/R、断潮客 W、夜燕 E -> 自身范围 XXX；风翎 E -> 自身强化；灯语者 R -> 全图友军 · 塔圈 420
+    const iwVm = buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' });
+    expect(iwVm.inspectedHero.skills.find((s) => s.slot === 'W')!.rangeLabel).toBe('自身范围 260');
+    expect(iwVm.inspectedHero.skills.find((s) => s.slot === 'E')!.rangeLabel).toBe('自身范围 220');
+    expect(iwVm.inspectedHero.skills.find((s) => s.slot === 'R')!.rangeLabel).toBe('自身范围 300');
+    expect(iwVm.inspectedHero.skills.find((s) => s.slot === 'Q')!.rangeLabel).toBe('射程 260');
+
+    const tbVm = buildHeroSelectViewModel({ inspectedHeroId: 'tidebreaker' });
+    expect(tbVm.inspectedHero.skills.find((s) => s.slot === 'W')!.rangeLabel).toBe('自身范围 190');
+
+    const nsVm = buildHeroSelectViewModel({ inspectedHeroId: 'nightswallow' });
+    expect(nsVm.inspectedHero.skills.find((s) => s.slot === 'E')!.rangeLabel).toBe('自身范围 180');
+
+    const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
+    expect(wpVm.inspectedHero.skills.find((s) => s.slot === 'E')!.rangeLabel).toBe('自身强化');
+    expect(renderSkillDetailHtml(wpVm.inspectedHero, 'E')).toContain('自身强化');
+    expect(renderSkillDetailHtml(wpVm.inspectedHero, 'E')).not.toContain('射程 315');
+
+    const lkVm = buildHeroSelectViewModel({ inspectedHeroId: 'lanternkeeper' });
+    expect(lkVm.inspectedHero.skills.find((s) => s.slot === 'R')!.rangeLabel).toBe(
+      '全图友军 · 塔圈 420',
+    );
+  });
 });

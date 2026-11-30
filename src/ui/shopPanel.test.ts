@@ -2483,7 +2483,7 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'wind_boots' });
     world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'oak_buckler' });
     world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'beacon_horn' });
-    // 再依次补齐其余 3 件推荐装：烽火祝祷炉(1100)、星纪法典(1200)、星芒权杖(1250)
+    // 再依次补齐其余 3 件推荐装：烽火祝祷炉(1100)、编年星典(1100)、星芒权杖(1200)
     world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'beacon_censer' });
     world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'chronicle_codex' });
     world.enqueueCommand({ type: 'buy_item', heroId: lkId, itemId: 'astral_scepter' });
@@ -2508,5 +2508,58 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(goldStart - afterView.economy.gold).toBe(expectedRecommendedTotal);
     expect(lkAfter.moveSpeed).toBeGreaterThan(beforeMs);
     expect(lkAfter.abilityPower).toBeGreaterThan(beforeAp + 140);
+  });
+
+  it('[Audit-6a] surfaces amber mobility-conflict warning on recipe-tree component quick-buy when player already owns a boot-lineage item', () => {
+    // 已有「奔雷行军靴」，查看「烽火传令号」合成树：缺失的「行风草履」必须标明移速不叠冲突警告，
+    // 而非无预警直接展示普通快捷买单件；同棵树上的「玄木圆盾」无冲突
+    const conflictVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 800,
+      inventory: ['strider_greaves'],
+      selectedItemId: 'beacon_horn',
+      shopAccessible: true,
+    });
+    expect(conflictVm.recipeTree).not.toBeNull();
+    const windBootsNode = conflictVm.recipeTree!.components.find(
+      (n) => n.itemId === 'wind_boots',
+    )!;
+    const bucklerNode = conflictVm.recipeTree!.components.find(
+      (n) => n.itemId === 'oak_buckler',
+    )!;
+    expect(windBootsNode.owned).toBe(false);
+    expect(windBootsNode.hasMobilityConflict).toBe(true);
+    expect(windBootsNode.mobilityConflictNames).toEqual(['奔雷行军靴']);
+    expect(bucklerNode.hasMobilityConflict).toBe(false);
+
+    const conflictHtml = renderShopDetailHtml(conflictVm);
+    const node0Slice = conflictHtml.slice(
+      conflictHtml.indexOf('data-testid="recipe-node-0"'),
+      conflictHtml.indexOf('data-testid="recipe-node-1"'),
+    );
+    expect(node0Slice).toContain('data-mobility-conflict="1"');
+    expect(node0Slice).toContain('移速不叠');
+    expect(node0Slice).toContain('bl-shop-primary-cta--warn');
+
+    // 未持有任何鞋履时，合成树「行风草履」无冲突，显示正常快捷买单件
+    const cleanVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 800,
+      inventory: [],
+      selectedItemId: 'beacon_horn',
+      shopAccessible: true,
+    });
+    const cleanBootsNode = cleanVm.recipeTree!.components.find(
+      (n) => n.itemId === 'wind_boots',
+    )!;
+    expect(cleanBootsNode.hasMobilityConflict).toBe(false);
+    const cleanHtml = renderShopDetailHtml(cleanVm);
+    const cleanNode0 = cleanHtml.slice(
+      cleanHtml.indexOf('data-testid="recipe-node-0"'),
+      cleanHtml.indexOf('data-testid="recipe-node-1"'),
+    );
+    expect(cleanNode0).toContain('data-mobility-conflict="0"');
+    expect(cleanNode0).toContain('快捷买单件 260g');
+    expect(cleanNode0).not.toContain('移速不叠');
   });
 });
