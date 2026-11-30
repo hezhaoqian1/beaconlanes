@@ -1359,6 +1359,12 @@ describe('SoundEngine', () => {
     expect(syncSanctuaryZoneAudio([], 240, seen, engine)).toBeNull();
     expect(seen.size).toBe(0);
 
+    // [Audit6 R6-BUG-4] Partial or null engine stubs without triggerAlertCue never throw and still track/prune seenZoneIds
+    expect(syncSanctuaryZoneAudio(castZones, 260, seen, {})).toBeNull();
+    expect(seen.size).toBe(3);
+    expect(syncSanctuaryZoneAudio([], 280, seen, null)).toBeNull();
+    expect(seen.size).toBe(0);
+
     engine.dispose();
   });
 });

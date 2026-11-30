@@ -462,4 +462,50 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('[Audit6 R6-BUG-5] does NOT fire stale onset callout text when panning onto an off-screen zone seconds after spawn', () => {
+    const { scene, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+
+    const world = new SimWorld({
+      seed: 46051,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView: SimWorldView = world.getWorldView();
+
+    // Camera looks far south (scrollY = 1200) while a 4s '塔基蚀弱' zone spawns far north at (200, 120)
+    scene.cameras.main.scrollY = 1200;
+    const offscreenHexView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9201,
+          team: 'enemy',
+          sourceId: 5001,
+          pos: { x: 200, y: 120 },
+          radius: 48,
+          remainingTicks: 240,
+          totalTicks: 240,
+          color: 0xb970ff,
+          isDangerToPlayer: false,
+          label: '塔基蚀弱',
+        },
+      ],
+    };
+    renderer.render(offscreenHexView, [], 1 / 60, null);
+    expect(poolTexts.some((t) => t.text === '塔基蚀弱!')).toBe(false);
+
+    // 3.3 seconds later (remainingTicks = 40), camera pans directly onto (200, 120) -> must NOT trigger late onset text
+    scene.cameras.main.scrollY = 0;
+    const pannedHexView: SimWorldView = {
+      ...baseView,
+      zones: [{ ...offscreenHexView.zones[0], remainingTicks: 40 }],
+    };
+    renderer.render(pannedHexView, [], 1 / 60, null);
+    expect(poolTexts.some((t) => t.text === '塔基蚀弱!')).toBe(false);
+
+    renderer.destroy();
+  });
 });

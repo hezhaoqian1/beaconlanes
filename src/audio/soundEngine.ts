@@ -1751,7 +1751,7 @@ export function syncSanctuaryZoneAudio(
   zones: readonly ZoneEffectState[],
   tick: number,
   seenZoneIds: Set<EntityId>,
-  engine: Pick<SoundEngine, 'triggerAlertCue'>,
+  engine: Partial<Pick<SoundEngine, 'triggerAlertCue'>> | null | undefined,
 ): EntityId | null {
   let sanctuaryCastHeroId: EntityId | null = null;
   let hasDeflect = false;
@@ -1793,6 +1793,10 @@ export function syncSanctuaryZoneAudio(
         seenZoneIds.delete(id);
       }
     }
+  }
+
+  if (typeof engine?.triggerAlertCue !== 'function') {
+    return null;
   }
 
   if (hasClutchSave) {
