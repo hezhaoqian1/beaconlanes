@@ -590,10 +590,10 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
 
     const lkVm = buildHeroSelectViewModel({ inspectedHeroId: 'lanternkeeper' });
     expect(renderInspectedDossierHtml(lkVm, 'Q')).toContain(
-      '治疗：72 / 108 / 148 + 46% 法强',
+      '治疗：64 / 96 / 132 + 42% 法强',
     );
     expect(renderInspectedDossierHtml(lkVm, 'W')).toContain(
-      '护盾：110 / 165 / 220 + 48% 法强',
+      '护盾：98 / 146 / 195 + 44% 法强',
     );
     expect(renderInspectedDossierHtml(lkVm, 'R')).toContain(
       '基础回复：120 / 165 + 55% 法强',

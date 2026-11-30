@@ -851,8 +851,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 155,
         duration: [2.0, 2.0, 2.0],
         damageType: 'magic',
-        baseValues: [72, 108, 148],
-        apRatio: 0.46,
+        baseValues: [64, 96, 132],
+        apRatio: 0.42,
         upgradeNote: '1/4/9 级强化：同步提升区域治疗与照耀魔伤，缩短冷却。',
       },
       W: {
@@ -860,11 +860,11 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'lanternkeeper_w',
         name: '烽垣星盾',
         targetType: 'ally_or_tower',
-        summary: '为友军英雄或我方防御塔施加 4 秒琥珀护盾；给塔护盾 +25% 且攻速 +20%，给英雄 +25% 移速。',
+        summary: '为友军英雄或我方防御塔施加 4 秒琥珀护盾；给塔护盾 +18% 且攻速 +20%，给英雄 +25% 移速。',
         detail:
-          '为 400 码内一名友军英雄或我方防御塔施加持续 4 秒的琥珀护盾。若施放给防御塔，护盾值额外提高 25% 且防御塔攻速提升 20%；若施放给友军英雄，额外赋予 +25% 移速。',
+          '为 400 码内一名友军英雄或我方防御塔施加持续 4 秒的琥珀护盾。若施放给防御塔，护盾值额外提高 18% 且防御塔攻速提升 20%；若施放给友军英雄，额外赋予 +25% 移速。',
         whenToCast:
-          '防御塔遭攻城车与首领集火（吃满护盾 +25% 与塔攻速 +20%），或掩护残血主控英雄加速转线时。',
+          '防御塔遭攻城车与首领集火（吃满护盾 +18% 与塔攻速 +20%），或掩护残血主控英雄加速转线时。',
         whenNotToCast:
           '波次尾声无集火威胁时不要随手乱套，确保塔或队友被集火瞬间手里有盾。',
         unlockLevel: 1,
@@ -873,8 +873,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         cooldown: [14, 13, 12.2],
         range: 400,
         duration: [4.0, 4.0, 4.0],
-        baseValues: [110, 165, 220],
-        apRatio: 0.48,
+        baseValues: [98, 146, 195],
+        apRatio: 0.44,
         upgradeNote: '1/4/9 级强化：提高基础护盾值并缩短冷却时间。',
       },
       E: {
@@ -908,7 +908,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'self',
         summary: '全体友方英雄获 2.0/2.4 秒无敌并立刻驱散控制，结束时按抵挡伤害比例回血；12 级附近防御塔同步获护盾减伤。',
         detail:
-          '点亮长明主灯，使全图所有友方英雄立刻驱散控制并获得 2.0/2.4 秒无敌；无敌结束时依据基础值外加期间抵挡伤害的 35% 回复生命。12 级（2 阶）同步为 420 码内我方防御塔施加高额护盾与 3 秒 25% 减伤。',
+          '点亮长明主灯，使全图所有友方英雄立刻驱散控制并获得 2.0/2.4 秒无敌；无敌结束时依据基础值外加期间抵挡伤害的 32% 回复生命。12 级（2 阶）同步为 420 码内我方防御塔施加高额护盾与 3 秒 25% 减伤。',
         whenToCast:
           '首领终结技预警落地前、多只黯火自爆体贴脸或残血断潮客反打的 2 秒生死窗口按下。',
         whenNotToCast:

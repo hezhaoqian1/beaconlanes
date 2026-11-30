@@ -494,12 +494,12 @@ describe('SkillBar view model & procedural SVG icons', () => {
       }),
     )!;
     const lkQTooltip = renderSkillBarTooltipHtml(lkVm, 'Q');
-    expect(lkQTooltip).toContain('治疗：72 / 108 / 148 + 46% 法强');
-    expect(lkQTooltip).toContain('当前 2 阶约 154');
+    expect(lkQTooltip).toContain('治疗：64 / 96 / 132 + 42% 法强');
+    expect(lkQTooltip).toContain('当前 2 阶约 138');
 
     const lkWTooltip = renderSkillBarTooltipHtml(lkVm, 'W');
-    expect(lkWTooltip).toContain('护盾：110 / 165 / 220 + 48% 法强');
-    expect(lkWTooltip).toContain('当前 2 阶约 213');
+    expect(lkWTooltip).toContain('护盾：98 / 146 / 195 + 44% 法强');
+    expect(lkWTooltip).toContain('当前 2 阶约 190');
 
     const lkRTooltip = renderSkillBarTooltipHtml(lkVm, 'R');
     expect(lkRTooltip).toContain('基础回复：120 / 165 + 55% 法强');
@@ -929,9 +929,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         maxHp: 800,
       });
       expect(lkQFormula.formulaText).toBe(
-        '治疗：72 / 108 / 148 + 46% 法强（低血治疗+30% · 对敌72%魔伤）',
+        '治疗：64 / 96 / 132 + 42% 法强（低血治疗+30% · 对敌72%魔伤）',
       );
-      expect(lkQFormula.estimateText).toBe('当前 2 阶约 154（对敌 111 税前魔伤）');
+      expect(lkQFormula.estimateText).toBe('当前 2 阶约 138（对敌 99 税前魔伤）');
 
       expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
         '（单箭 · 5箭贴脸最高 2.4×）',
