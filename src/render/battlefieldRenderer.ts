@@ -2023,20 +2023,20 @@ export class BattlefieldRenderer {
           const isPrimary = zone.label === '陨星预警';
           const outerCol = isPrimary ? 0xf5c443 : 0xfef08a;
           const innerR = Math.max(10, zone.radius * remainingRatio);
-          g.fillStyle(outerCol, (isPrimary ? 0.065 : 0.05) + progress * 0.055);
+          g.fillStyle(outerCol, (isPrimary ? 0.055 : 0.035) + progress * (isPrimary ? 0.045 : 0.03));
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, true, false);
-          g.lineStyle(isPrimary ? 3.2 : 2.2, 0xfff3b0, 0.92);
+          g.lineStyle(isPrimary ? 2.6 : 1.7, 0xfff3b0, isPrimary ? 0.86 : 0.64);
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, false, true);
           // Converging inner impact ring
-          g.lineStyle(isPrimary ? 2.6 : 1.9, outerCol, 0.94);
+          g.lineStyle(isPrimary ? 2.2 : 1.5, outerCol, isPrimary ? 0.88 : 0.68);
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, innerR, 24, t * 0.8, false, true);
           // Rotating 4-point celestial star in the center
-          const starR = Math.max(12, innerR * 0.72);
-          g.lineStyle(isPrimary ? 2.1 : 1.6, 0xfff7cc, 0.88);
+          const starR = Math.max(12, innerR * 0.68);
+          g.lineStyle(isPrimary ? 1.8 : 1.3, 0xfff7cc, isPrimary ? 0.8 : 0.58);
           drawFourPointStar(g, zone.pos.x, zone.pos.y, starR, starR * 0.28, t * 2.1, false, true);
           // Outer clockwise live countdown arc
-          g.lineStyle(isPrimary ? 3.0 : 2.2, 0xfff3b0, 0.96);
-          drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 7, -Math.PI / 2, TAU * remainingRatio, 36);
+          g.lineStyle(isPrimary ? 2.8 : 1.8, 0xfff3b0, isPrimary ? 0.92 : 0.72);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 6, -Math.PI / 2, TAU * remainingRatio, 36);
         } else if (zone.label === '陨星焦坑' || zone.label === '小星陨') {
           // 3s translucent amber scorched crater + rotating dashed ember ring + rising ember diamonds
           const isPrimary = zone.label === '陨星焦坑';
@@ -2147,17 +2147,29 @@ export class BattlefieldRenderer {
       const safeColor = zone.isDangerToPlayer
         ? COLOR_DANGER_RED
         : sanitizeNonDangerColor(zone.color);
-      // Keep interior translucent so units inside stay completely readable; brighten edges instead
-      const fillAlpha = isDelayedDetonation ? 0.05 + progress * 0.06 : 0.06;
-
-      g.fillStyle(safeColor, fillAlpha);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
-
-      // Luminous outer perimeter ring + crisp inner highlight
-      g.lineStyle(zone.isDangerToPlayer ? 3.5 : 3.2, safeColor, 0.96);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
-      g.lineStyle(1.3, zone.isDangerToPlayer ? 0xff9bb0 : COLOR_WARM_IVORY, 0.72);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, Math.max(4, zone.radius - 2.5), 36, 0, false, true);
+      // Keep interior translucent so units inside stay completely readable; brighten edges only for danger zones
+      if (zone.isDangerToPlayer) {
+        const fillAlpha = isDelayedDetonation ? 0.05 + progress * 0.06 : 0.06;
+        g.fillStyle(safeColor, fillAlpha);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
+        g.lineStyle(3.5, safeColor, 0.96);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
+        g.lineStyle(1.3, 0xff9bb0, 0.72);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, Math.max(4, zone.radius - 2.5), 36, 0, false, true);
+      } else {
+        // Restrained single-ring fading contour for auxiliary friendly skill/trail zones so multi-hero teamfights stay crisp
+        const isPersistentTrail = total >= 60;
+        const friendlyFillAlpha = Math.max(0.02, remainingRatio * (isPersistentTrail ? 0.04 : 0.055));
+        const friendlyEdgeAlpha = clamp(0.24 + remainingRatio * 0.38, 0.2, 0.62);
+        g.fillStyle(safeColor, friendlyFillAlpha);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, true, false);
+        g.lineStyle(isPersistentTrail ? 1.7 : 2.0, safeColor, friendlyEdgeAlpha);
+        if (isPersistentTrail) {
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius, 18, t * 0.7);
+        } else {
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, false, true);
+        }
+      }
 
       if (zone.isDangerToPlayer) {
         // Inner warning tick ring for dangerous enemy zones
