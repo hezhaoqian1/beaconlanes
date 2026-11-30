@@ -431,7 +431,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(passHero.pos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_DASH_DISTANCE, 4);
   });
 
-  it('W stance grants single 25% DR, records 20% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
+  it('W stance grants single 20% DR, records 14% damage taken, bursts radius 190 + heals stored amount on expiry, and cancels on death', () => {
     const hero = makeTidebreaker(1, { x: 600, y: 1100 }, 1);
     const nearEnemy = makeEnemy(2, { x: 600, y: 980 }, { hp: 2000, maxHp: 2000 });
     const farEnemy = makeEnemy(3, { x: 600, y: 860 }, { hp: 2000, maxHp: 2000 });
@@ -444,12 +444,12 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(drStatuses).toHaveLength(1);
     expect(drStatuses[0]?.magnitude).toBeCloseTo(TIDEBREAKER_W_DR, 5);
 
-    // 蓄势期间受到 300 伤害 -> 记录 20% = 60
+    // 蓄势期间受到 300 伤害 -> 记录 14% = 42
     const expectedStored = Math.round(300 * TIDEBREAKER_W_RECORD_RATIO);
     sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, nearEnemy, 300, 'physical');
     expect(sys.getTidebreakerSnapshot(hero.id, hero).stanceStoredDamage).toBe(expectedStored);
 
-    // 推进 1.5s（90 ticks）到期引爆反震与等额 60 回血
+    // 推进 1.5s（90 ticks）到期引爆反震与等额回血
     const hpBeforeExpiry = hero.hp;
     const preBurstDmgMult = getTidebreakerPassiveBonuses(hero).damageMult;
     const dmgBefore = harness.damageRequests.length;
@@ -458,7 +458,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     const burstReqs = harness.damageRequests.slice(dmgBefore);
     expect(burstReqs.some((r) => r.targetId === nearEnemy.id)).toBe(true);
     expect(burstReqs.some((r) => r.targetId === farEnemy.id)).toBe(false);
-    const expectedBurst = (58 + 0.4 * hero.attackDamage + expectedStored) * preBurstDmgMult;
+    const expectedBurst = (54 + 0.39 * hero.attackDamage + expectedStored) * preBurstDmgMult;
     expect(burstReqs[0]?.amount).toBeCloseTo(expectedBurst, 3);
     expect(hero.hp - hpBeforeExpiry).toBeCloseTo(expectedStored, 4);
 
@@ -530,7 +530,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
     // 6 只排成纵列的敌军（第 1 只带 400 护盾 + 50% 减伤）
     const enemies = Array.from({ length: 6 }, (_, idx) =>
-      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 330, maxHp: 330 }),
+      makeEnemy(10 + idx, { x: 600 + (idx % 2 === 0 ? -35 : 35), y: 1280 - idx * 80 }, { hp: 320, maxHp: 320 }),
     );
     const harness = createHarness([hero, ...enemies]);
     const sys = createHeroSystem();
@@ -713,7 +713,7 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
 
     // Verify Lv6 (rank 1) reports 0% CD refund even when killing targets
     const heroLv6 = makeTidebreaker(2, { x: 600, y: 1400 }, 6);
-    const freshFragile = makeEnemy(31, { x: 600, y: 1060 }, { hp: 250, maxHp: 250, armor: 0 });
+    const freshFragile = makeEnemy(31, { x: 600, y: 1060 }, { hp: 230, maxHp: 230, armor: 0 });
     const previewLv6 = computeTidebreakerRPreview(heroLv6, [heroLv6, freshFragile], { x: 600, y: 700 });
     expect(previewLv6.estimatedKills).toBe(1);
     expect(previewLv6.estimatedCdRefundPercent).toBe(0);

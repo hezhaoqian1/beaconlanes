@@ -983,7 +983,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
       expect(tooltipEl.innerHTML).toContain('当前 2 阶约 184');
 
-      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 416 而非 252，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
+      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 393 而非 238，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
       const tbLowHpVm = buildSkillBarViewModel(
         makeHeroUnit({
           heroId: 'tidebreaker',
@@ -1009,22 +1009,22 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       )!;
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('R');
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 416（税前 · 含逆潮 +35% &amp; 残血 +30%）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 393（税前 · 含逆潮 +35% &amp; 残血 +30%）');
 
-      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 252
+      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 238
       handle.update({ ...tbLowHpVm, hp: 930 });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 238（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
       // 阵亡（alive: false, hp: 0）不误加残血增伤
       handle.update({ ...tbLowHpVm, hp: 0, alive: false });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 238（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
-      // 断潮客 W 残血 + 蓄伤 140：2 阶 (90 + 85*0.4 + 140) * 1.35 = 264 * 1.35 = 356.4 -> 356
+      // 断潮客 W 残血 + 蓄伤 140：2 阶 (82 + 85*0.39 + 140) * 1.35 = 255.15 * 1.35 = 344.45 -> 344
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('W');
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 356（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 344（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
 
       // 灯语者 Q 双效（治疗 + 72% 对敌魔伤）与多段/持续/二爆技能口径
       const lkQFormula = formatSkillFormula(HERO_MAP.lanternkeeper.skills.Q, {
@@ -1086,8 +1086,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(tbQ2Html).toContain('[Q] 回潮斩');
     expect(tbQ2Html).toContain('免费二段 · 窗口 2.4s');
     expect(tbQ2Html).not.toContain('冷却 ');
-    // 2 阶 base 82 + 100 * 0.50 = 132；<35% 血斩杀 = round(132 * 1.3) = 172
-    expect(tbQ2Html).toContain('当前 2 阶约 132（税前 · &lt;35%血斩杀约 172）');
+    // 2 阶 base 75 + 100 * 0.45 = 120；<35% 血斩杀 = round(120 * 1.3) = 156
+    expect(tbQ2Html).toContain('当前 2 阶约 120（税前 · &lt;35%血斩杀约 156）');
 
     // 2) 风翎 E「猎风印羽」公式明确标注单次上限 60/85 与对空/攻城车 +18/+28 穿甲
     const wpLv9Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
@@ -1534,14 +1534,14 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(pHtml).toContain('每损10%血：+5%全伤 / +2.8%攻速（上限70%损血：+35%伤/+19.6%攻速）');
     expect(pHtml).toContain('当前已损 65% 血 · +33%伤 / +18.2%攻速');
 
-    // Q/W/E/R clarifications & E live mark heal estimate (7 + 2000*0.01 = 27)
+    // Q/W/E/R clarifications & E live mark heal estimate (6 + 2000*0.008 = 22)
     const qHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'Q');
     expect(qHtml).toContain('（一段80~250码突进 · 免费二段145码环斩，低于35%血+30%斩杀）');
     const wHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'W');
-    expect(wHtml).toContain('（22%减伤 · 蓄伤17%上限60%生命 · 190码反震+等额回血）');
+    expect(wHtml).toContain('（20%减伤 · 蓄伤14%上限60%生命 · 190码反震+等额回血）');
     const eHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'E');
     expect(eHtml).toContain('（380码穿透30%/40%减速 · 拉近精英/攻城并3s裂浪印记减Q冷0.6s）');
-    expect(eHtml).toContain('裂浪回血约 +27/击');
+    expect(eHtml).toContain('裂浪回血约 +22/击');
     const rHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'R');
     expect(rHtml).toContain(
       '（620码破盾贯通 · 多目标每敌-12%下限55% · 首领削盾35%上限320/480 · 12级每斩返6%冷上限30%）',
