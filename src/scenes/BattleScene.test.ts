@@ -109,6 +109,7 @@ function createSceneHarness(
   internal.soundEngine = {
     unlock: () => {},
     processEvents: () => {},
+    triggerAlertCue: () => false,
   };
   internal.hud = {
     setHeroSkills: () => {},
@@ -576,5 +577,60 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(standardCtx.runMode).toBe('standard');
     expect(standardCtx.todayDateKey).toBe('2026-11-30');
     expect(standardCtx.todayDailySeed).toBe(computeDailyChallengeSeed('2026-11-30'));
+  });
+
+  it('[Audit6 R6-BUG-2 & R6-BUG-4] suppresses fake telegraphs on locked/CD/OOM/CC skills, aims HUD hover via smart auto-target, and steps Lv.6 Lanternkeeper R cleanly', () => {
+    // 1) Locked R at Lv.1 must NOT flash a fake ground aim preview
+    const ssHarness = createSceneHarness(['starspark', 'ironwall', 'windplume'], 46021);
+    const ssInternal = ssHarness.scene as unknown as Record<string, unknown>;
+    const buildPreview = ssInternal.buildAimPreview as () => {
+      origin: Vec2;
+      range: number;
+      targetPos: Vec2;
+    } | null;
+
+    ssHarness.castSkill('R', 'keyboard');
+    expect(buildPreview.call(ssHarness.scene)).toBeNull();
+
+    // 2) Unlocked Q with sufficient mana flashes cast preview, then on cooldown does NOT re-flash
+    ssHarness.castSkill('Q', 'keyboard');
+    expect(buildPreview.call(ssHarness.scene)).not.toBeNull();
+    ssHarness.updateFrame(17); // executes Q and puts it on cooldown
+    ssInternal.activeCastPreviewSlot = null;
+    ssInternal.activeCastPreviewTimer = 0;
+    ssHarness.castSkill('Q', 'keyboard');
+    expect(buildPreview.call(ssHarness.scene)).toBeNull();
+
+    // 3) Hovering HUD skill card Q while pointer sits in bottom-right corner must NOT pin preview to bottom-right
+    ssHarness.pointerWorld.x = 1190;
+    ssHarness.pointerWorld.y = 1780;
+    ssInternal.hoveredSkill = 'Q';
+    const hoverPreview = buildPreview.call(ssHarness.scene);
+    expect(hoverPreview).not.toBeNull();
+    // Hero starts facing north (-PI/2) at (600, 860); preview must point north/toward battle, never south-east toward HUD corner!
+    expect(hoverPreview!.targetPos.y).toBeLessThan(hoverPreview!.origin.y);
+    ssInternal.hoveredSkill = null;
+
+    // 4) Lv.6 Lanternkeeper casting R in BattleScene steps cleanly without throwing on soundEngine.triggerAlertCue
+    let leveledLk = false;
+    const lkHarness = createSceneHarness(
+      ['lanternkeeper', 'ironwall', 'windplume'],
+      46022,
+      (_ctx, hero) => {
+        if (hero.isPlayer && !leveledLk) {
+          leveledLk = true;
+          hero.level = 6;
+          hero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+          hero.mana = hero.maxMana;
+        }
+      },
+    );
+    lkHarness.updateFrame(17);
+    expect(leveledLk).toBe(true);
+    lkHarness.castSkill('R', 'keyboard');
+    expect(() => lkHarness.updateFrame(17)).not.toThrow();
+    expect(lkHarness.world.getReadOnlyWorldView().zones.some((z) => z.label === '长明庇护')).toBe(
+      true,
+    );
   });
 });

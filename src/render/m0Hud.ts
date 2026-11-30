@@ -714,7 +714,7 @@ const HUD_CSS = `
   color: #ffbecb;
 }
 
-/* Persistent top-center tower breach & lane leak alert strip */
+/* Persistent top-center tower breach & lane leak alert strip (always 1 row so Boss HP bar never overlaps) */
 .bl-hud-breach-strip {
   position: absolute;
   top: 14px;
@@ -722,11 +722,14 @@ const HUD_CSS = `
   right: 344px;
   z-index: 23;
   display: none;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   align-items: center;
   gap: 8px;
   pointer-events: none;
+}
+.bl-hud-breach-strip.is-compact {
+  gap: 5px;
 }
 .bl-hud-breach-strip.is-visible {
   display: flex;
@@ -746,9 +749,21 @@ const HUD_CSS = `
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
   box-shadow: 0 6px 18px rgba(4, 7, 18, 0.68);
   backdrop-filter: blur(8px);
   transition: transform 90ms ease, filter 120ms ease;
+}
+.bl-hud-breach-strip.is-compact .bl-hud-breach-chip {
+  padding: 5px 8px;
+  gap: 5px;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+}
+.bl-hud-breach-strip.is-compact .bl-hud-breach-sub {
+  font-size: 10px;
 }
 .bl-hud-breach-chip:hover {
   transform: translateY(-1px);
@@ -3195,6 +3210,17 @@ export class M0Hud {
       right: '►',
     };
 
+    let visibleBreachCount = 0;
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const status = alerts[lane];
+      if (isPlaying && view.activeLanes.includes(lane) && (status.missingTowers > 0 || status.isLeaking)) {
+        visibleBreachCount += 1;
+      }
+    }
+    const useCompactBreach = visibleBreachCount >= 3;
+    this.breachStripEl.classList.toggle('is-compact', useCompactBreach);
+
     let anyBreachVisible = false;
     let topEdgeAlertVisible = false;
 
@@ -3222,24 +3248,35 @@ export class M0Hud {
         if (status.isLeaking) {
           if (status.leakKind === 'bypass') {
             mainText = `⚠ ${LANE_LABELS[lane]}漏怪`;
-            subText = `突破内城 · ${status.leakingEnemyCount}敌直扑烽火台`;
+            subText = useCompactBreach
+              ? `内城·${status.leakingEnemyCount}敌`
+              : `突破内城 · ${status.leakingEnemyCount}敌直扑烽火台`;
           } else {
             mainText = `⚠ ${LANE_LABELS[lane]}漏兵`;
             const breachLabel =
-              status.livingTowers === 0 ? '防线全破' : TIER_BREACH_SHORT[tierKey];
-            subText = `${breachLabel} · ${status.leakingEnemyCount}敌突破`;
+              status.livingTowers === 0 ? (useCompactBreach ? '全破' : '防线全破') : TIER_BREACH_SHORT[tierKey];
+            subText = useCompactBreach
+              ? `${breachLabel}·${status.leakingEnemyCount}敌`
+              : `${breachLabel} · ${status.leakingEnemyCount}敌突破`;
           }
         } else if (allRebuilding) {
-          mainText = `⚒ ${LANE_LABELS[lane]}缺口施工`;
-          subText = `余${status.minRebuildWavesLeft}波 · 仍需协防`;
+          mainText = useCompactBreach
+            ? `⚒ ${LANE_LABELS[lane]}施工`
+            : `⚒ ${LANE_LABELS[lane]}缺口施工`;
+          subText = useCompactBreach
+            ? `余${status.minRebuildWavesLeft}波`
+            : `余${status.minRebuildWavesLeft}波 · 仍需协防`;
         } else {
-          mainText = `△ ${LANE_LABELS[lane]}防线缺口`;
+          mainText = useCompactBreach
+            ? `△ ${LANE_LABELS[lane]}缺口`
+            : `△ ${LANE_LABELS[lane]}防线缺口`;
           const lostSummary =
             status.missingTowers >= 2
               ? `失${status.missingTowers}塔`
               : `${TIER_FULL_NAMES[tierKey]}已毁`;
-          subText =
-            view.phase === 'prep'
+          subText = useCompactBreach
+            ? lostSummary
+            : view.phase === 'prep'
               ? `${lostSummary} · 备战可重建`
               : `${lostSummary} · 严防漏兵`;
         }

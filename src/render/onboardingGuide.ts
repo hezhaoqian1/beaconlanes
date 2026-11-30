@@ -363,7 +363,9 @@ export function updateOnboardingFromWorld(
     }
 
     if (wave < 3 || (wave === 3 && view.phase === 'prep')) {
-      state.w3StartLane = getHeroLaneZone(playerHero);
+      // Southern central corridor (Mid Wall/Inner Tower, Respawn, Beacon) belongs to Mid so walking
+      // north up Mid Lane after respawning never prematurely completes Wave 3 cross-lane support.
+      state.w3StartLane = getHeroLaneZone(playerHero) ?? 'mid';
     } else if (
       wave === 3 &&
       view.phase === 'wave' &&
@@ -371,8 +373,9 @@ export function updateOnboardingFromWorld(
       view.activeLanes.length > 1
     ) {
       const heroZone = getHeroLaneZone(playerHero);
+      const originLane = state.w3StartLane ?? 'mid';
       // Require rotating into another lane (never auto-complete on tick 0 in the same lane from W2)
-      if (heroZone !== null && heroZone !== state.w3StartLane) {
+      if (heroZone !== null && heroZone !== originLane) {
         state.peekedLaneW3 = true;
         state.supportedLaneW3 = true;
       }

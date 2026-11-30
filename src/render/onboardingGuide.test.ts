@@ -335,6 +335,20 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     );
     expect(evaluateOnboardingCard(midCritState, w3Wave, midCritAlerts, true, 60).completedAll).toBe(true);
 
+    // [Audit6 R6-BUG-3] Starting Wave 3 Prep south of y=1020 (Mid Wall/Inner Tower / Respawn) must NOT auto-complete when walking north along Mid Lane
+    const southState = createOnboardingGuideState();
+    const southHeroPrep = makeMockHero({ pos: { x: 600, y: 1080 } });
+    const southW3Prep = makeMockView({ phase: 'prep', wave: 3, tick: 4600, units: [southHeroPrep] });
+    updateOnboardingFromWorld(southState, southW3Prep, [], southHeroPrep, alerts);
+    const northMidHero = makeMockHero({ pos: { x: 600, y: 980 } });
+    const southW3Wave = makeMockView({ phase: 'wave', wave: 3, tick: 4800, units: [northMidHero] });
+    updateOnboardingFromWorld(southState, southW3Wave, [], northMidHero, alerts);
+    expect(southState.supportedLaneW3).toBe(false);
+    expect(evaluateOnboardingCard(southState, southW3Wave, alerts, true, 60).visible).toBe(true);
+    // Crossing into Right Lane completes Wave 3 cleanly
+    updateOnboardingFromWorld(southState, southW3Wave, [], makeMockHero({ pos: { x: 860, y: 840 } }), alerts);
+    expect(southState.supportedLaneW3).toBe(true);
+
     // If Wave 3 was NOT completed before Wave 4, Wave 4 still shows brief 3s farewell then hides
     const skippedW3State = createOnboardingGuideState();
     const w4Start = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [midHero] });

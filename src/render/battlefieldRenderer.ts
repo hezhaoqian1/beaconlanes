@@ -1285,31 +1285,32 @@ export class BattlefieldRenderer {
         : isCallerPortalZone
           ? Math.max(zone.radius + 16, 260)
           : zone.radius + 16;
-      if (
-        zone.pos.x < minX - pad ||
-        zone.pos.x > maxX + pad ||
-        zone.pos.y < minY - pad ||
-        zone.pos.y > maxY + pad
-      ) {
-        continue;
-      }
-      // Trigger one-shot burst rings & callout text for tactical enemy events & Lanternkeeper 3-beat R rescue
+      const isVisible =
+        zone.pos.x >= minX - pad &&
+        zone.pos.x <= maxX + pad &&
+        zone.pos.y >= minY - pad &&
+        zone.pos.y <= maxY + pad;
+
+      // Mark callout zones as seen BEFORE viewport culling so off-screen zones never fire
+      // stale onset bursts / floating callouts seconds later when panned into view.
       const isSanctuaryZone =
         zone.label === '长明庇护' ||
         zone.label === '长明抵挡' ||
         zone.label === '绝境救下' ||
         zone.label === '长明绽放';
-      if (
-        (isSanctuaryZone ||
-          zone.label === '夜隙裂解' ||
-          zone.label === '裂解打断' ||
-          zone.label === '蚀塔打断' ||
-          zone.label === '塔基蚀弱' ||
-          zone.label === '夜隙唤潮' ||
-          zone.label === '唤潮打断') &&
-        !this.seenCalloutZoneIds.has(zone.id)
-      ) {
+      const isCalloutZone =
+        isSanctuaryZone ||
+        zone.label === '夜隙裂解' ||
+        zone.label === '裂解打断' ||
+        zone.label === '蚀塔打断' ||
+        zone.label === '塔基蚀弱' ||
+        zone.label === '夜隙唤潮' ||
+        zone.label === '唤潮打断';
+      if (isCalloutZone && !this.seenCalloutZoneIds.has(zone.id)) {
         this.seenCalloutZoneIds.add(zone.id);
+        if (!isVisible) {
+          continue;
+        }
         if (zone.label === '长明庇护') {
           this.spawnEffect({
             kind: 'pillar',
@@ -1498,6 +1499,10 @@ export class BattlefieldRenderer {
           });
           this.spawnFloatingText(zone.pos.x, zone.pos.y - 54, '塔基蚀弱!', '#dfb0ff', 1.1, 1.05, true);
         }
+      }
+
+      if (!isVisible) {
+        continue;
       }
 
       const total = Math.max(1, zone.totalTicks);
