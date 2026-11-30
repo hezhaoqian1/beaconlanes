@@ -24,8 +24,10 @@ import {
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
   NIGHTSWALLOW_R_LV12_STUN_TICKS,
   castNightswallowSkill,
+  computeNightswallowEPreview,
   computeNightswallowQPreview,
   computeNightswallowRExecuteThreshold,
+  computeNightswallowRSplashTargets,
   computeNightswallowWBlinkPreview,
   createNightswallowRuntimeState,
   onNightswallowBasicAttack,
@@ -738,5 +740,207 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
     expect(castNightswallowSkill(hBeast.ctx, compNs, 'W', compState, 0, 0, 0, { x: 400, y: 790 })).toBe(true);
     expect(dormantBeast.hp).toBe(4000);
     expect(dormantBeast.statuses.length).toBe(0);
+  });
+
+  it('maintains 1:1 preview/sim parity across Q corridor & invulnerable skip, W invulnerable/control/beast guards, E priority interrupts, and R Lv12 stage-exact overkill splash', () => {
+    const hero = createHeroUnit(12, { x: 600, y: 1120 });
+
+    // 1) Q preview: skips closer invulnerable target (dist=0) so real enemy (dist=35) gets 1.65x primary,
+    //    captures corridor-only enemies along flight path, and companion skips dormant neutral beast.
+    const aimPoint = { x: 600, y: 820 };
+    const invConverge = createEnemy(101, { x: 600, y: 820 }, {
+      statuses: [{ id: 'inv1', kind: 'invulnerable', sourceId: 101, remainingTicks: 60, magnitude: 1 }],
+    });
+    const realPrimary = createEnemy(102, { x: 635, y: 820 });
+    const realSecondary = createEnemy(103, { x: 660, y: 820 });
+    const corridorEnemy = createEnemy(104, { x: 625, y: 970 }); // dist=150 from aimPoint (>72+16), dist=25 from segment (<=46+16)
+    const outsideEnemy = createEnemy(105, { x: 740, y: 970 });
+    const qPrev = computeNightswallowQPreview(
+      hero,
+      [invConverge, realPrimary, realSecondary, corridorEnemy, outsideEnemy],
+      aimPoint,
+    );
+    expect(qPrev.primaryConvergeTargetId).toBe(102);
+    expect(qPrev.secondaryConvergeTargetIds).toEqual([103]);
+    expect(qPrev.corridorTargetIds).toEqual([104]);
+
+    const compHero: UnitState = { ...hero, id: 77, isPlayer: false };
+    const dormantBeast = createEnemy(106, { x: 600, y: 820 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const compQPrev = computeNightswallowQPreview(compHero, [dormantBeast, realPrimary], aimPoint);
+    expect(compQPrev.primaryConvergeTargetId).toBe(102);
+    expect(compQPrev.secondaryConvergeTargetIds).toEqual([]);
+
+    // 2) W preview & live cast: closer invulnerable enemy must NOT steal landing burst from real behind/marked enemy;
+    //    lone invulnerable enemy reports triggersBurst=false; stunned/silenced hero reports canCast=false;
+    //    companion W preview skips dormant neutral beast.
+    const wAim = { x: 600, y: 880 };
+    const invCloser = createEnemy(110, { x: 600, y: 900 }, {
+      facing: Math.PI / 2,
+      statuses: [{ id: 'inv2', kind: 'invulnerable', sourceId: 110, remainingTicks: 60, magnitude: 1 }],
+    });
+    const realBackstab = createEnemy(111, { x: 600, y: 930 }, {
+      facing: Math.PI / 2,
+      hp: 800,
+      maxHp: 800,
+      magicResist: 20,
+    });
+    const wPrevBoth = computeNightswallowWBlinkPreview(hero, wAim, [invCloser, realBackstab], 0, 1200, 1800);
+    expect(wPrevBoth.canCast).toBe(true);
+    expect(wPrevBoth.triggersBurst).toBe(true);
+    expect(wPrevBoth.strikeTargetId).toBe(111);
+    expect(wPrevBoth.burstReason).toBe('backstab');
+    expect(wPrevBoth.totalExpectedDamage).toBeGreaterThan(150);
+
+    const wPrevOnlyInv = computeNightswallowWBlinkPreview(hero, wAim, [invCloser], 0, 1200, 1800);
+    expect(wPrevOnlyInv.canCast).toBe(true);
+    expect(wPrevOnlyInv.triggersBurst).toBe(false);
+    expect(wPrevOnlyInv.strikeTargetId).toBeNull();
+    expect(wPrevOnlyInv.totalExpectedDamage).toBe(0);
+
+    const hWInv = createHarness([hero, invCloser, realBackstab]);
+    const stWInv = createNightswallowRuntimeState();
+    expect(castNightswallowSkill(hWInv.ctx, hero, 'W', stWInv, 0, 0, 0, wAim)).toBe(true);
+    expect(realBackstab.hp).toBeCloseTo(800 - wPrevBoth.totalExpectedDamage, 1);
+
+    const silencedHero: UnitState = {
+      ...createHeroUnit(12, { x: 600, y: 1120 }),
+      statuses: [{ id: 'sil1', kind: 'silence', sourceId: 99, remainingTicks: 60, magnitude: 1 }],
+    };
+    expect(computeNightswallowWBlinkPreview(silencedHero, wAim, [realBackstab]).canCast).toBe(false);
+
+    const compWPrevBeast = computeNightswallowWBlinkPreview(
+      { ...createHeroUnit(6, { x: 400, y: 650 }), id: 77, isPlayer: false },
+      { x: 400, y: 790 },
+      [{ ...dormantBeast, pos: { x: 400, y: 830 }, facing: Math.PI / 2 }],
+    );
+    expect(compWPrevBeast.triggersBurst).toBe(false);
+    expect(compWPrevBeast.strikeTargetId).toBeNull();
+
+    // 3) E preview: identifies bomber / healer / splitter interrupts, skips invulnerable & outside-lair dormant beast,
+    //    and reports exact 1.6s (Lv2) / 2.2s (Lv9) silence duration + control-lock canCast.
+    const eHeroLv2 = createHeroUnit(2, { x: 600, y: 1000 });
+    const eHeroLv9 = createHeroUnit(9, { x: 600, y: 1000 });
+    const eBomber = createEnemy(120, { x: 600, y: 900 }, { minionArchetype: 'bomber' });
+    const eHealer = createEnemy(121, { x: 680, y: 1000 }, { minionArchetype: 'healer' });
+    const eSplitter = createEnemy(122, { x: 520, y: 1000 }, { minionArchetype: 'elite', eliteAffix: 'splitter' });
+    const eMelee = createEnemy(123, { x: 600, y: 1080 }, { minionArchetype: 'melee' });
+    const eInvuln = createEnemy(124, { x: 600, y: 950 }, {
+      minionArchetype: 'bomber',
+      statuses: [{ id: 'inv3', kind: 'invulnerable', sourceId: 124, remainingTicks: 60, magnitude: 1 }],
+    });
+    const eDormantFar = createEnemy(125, { x: 600, y: 860 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    }); // dist 140 > 115px lair proximity, inside 180px E radius
+    const eUnits = [eBomber, eHealer, eSplitter, eMelee, eInvuln, eDormantFar];
+
+    const ePrevLv2 = computeNightswallowEPreview(eHeroLv2, eUnits);
+    expect(ePrevLv2.canCast).toBe(true);
+    expect(ePrevLv2.silenceDurationSeconds).toBeCloseTo(1.6, 2);
+    expect(ePrevLv2.affectedTargetIds).toEqual([120, 121, 122, 123]);
+    expect(ePrevLv2.priorityInterruptTargetIds).toEqual([120, 121, 122]);
+
+    const ePrevLv9 = computeNightswallowEPreview(eHeroLv9, eUnits);
+    expect(ePrevLv9.silenceDurationSeconds).toBeCloseTo(2.2, 2);
+    expect(computeNightswallowEPreview(createHeroUnit(1, { x: 600, y: 1000 }), eUnits).canCast).toBe(false);
+    expect(computeNightswallowEPreview(silencedHero, eUnits).canCast).toBe(false);
+
+    // 4) R preview: control-lock guard, invulnerable target flag, stage-exact Lv12 overkill damage (Passive / S1 / S2 / S3),
+    //    and 140px splash target filter (excludes target, invulnerable, and dormant neutral beast).
+    const rHeroLv12 = createHeroUnit(12, { x: 600, y: 1120 });
+    const rTargetInv = createEnemy(130, { x: 600, y: 920 }, {
+      hp: 100,
+      maxHp: 1000,
+      statuses: [{ id: 'inv4', kind: 'invulnerable', sourceId: 130, remainingTicks: 60, magnitude: 1 }],
+    });
+    const rPrevInv = computeNightswallowRExecuteThreshold(rHeroLv12, rTargetInv, 0, 0, true);
+    expect(rPrevInv.targetInvulnerable).toBe(true);
+    expect(rPrevInv.totalExpectedDamage).toBe(0);
+    expect(rPrevInv.canExecute).toBe(false);
+    expect(rPrevInv.executeHpThreshold).toBe(0);
+    expect(rPrevInv.expectedOverkillDamage).toBe(0);
+
+    const rTargetSilCheck = createEnemy(131, { x: 600, y: 920 }, { hp: 200, maxHp: 1000 });
+    const rPrevSilenced = computeNightswallowRExecuteThreshold(silencedHero, rTargetSilCheck, 0, 0, true);
+    expect(rPrevSilenced.canCast).toBe(false);
+    expect(rPrevSilenced.canExecute).toBe(false);
+    expect(rPrevSilenced.executeHpThreshold).toBeGreaterThan(200);
+    expect(rPrevSilenced.expectedOverkillDamage).toBe(0);
+
+    // Verify Lv12 expectedOverkillDamage matches real castNightswallowSkill('R') splash across all 4 kill stages:
+    // Passive-kill (hp=80), S1-kill (hp=240), S2-kill (hp=400), and S3-kill (hp=650)!
+    for (const testHp of [80, 240, 400, 650]) {
+      const stageHero = createHeroUnit(12, { x: 600, y: 1120 });
+      const stageVictim = createEnemy(140, { x: 600, y: 920 }, {
+        hp: testHp,
+        maxHp: 1200,
+        armor: 0,
+        magicResist: 0,
+      });
+      const stageNeighbor = createEnemy(141, { x: 660, y: 920 }, {
+        hp: 2000,
+        maxHp: 2000,
+        armor: 0,
+        magicResist: 0,
+      });
+      const stagePreview = computeNightswallowRExecuteThreshold(stageHero, stageVictim, 0, 0, true);
+      expect(stagePreview.canExecute).toBe(true);
+      expect(stagePreview.expectedOverkillDamage).toBeGreaterThan(0);
+
+      const hStage = createHarness([stageHero, stageVictim, stageNeighbor]);
+      expect(
+        castNightswallowSkill(
+          hStage.ctx,
+          stageHero,
+          'R',
+          createNightswallowRuntimeState(),
+          0,
+          0,
+          0,
+          stageVictim.pos,
+          stageVictim.id,
+        ),
+      ).toBe(true);
+      expect(stageVictim.alive).toBe(false);
+      const actualSplash = 2000 - stageNeighbor.hp;
+      expect(actualSplash).toBeCloseTo(stagePreview.expectedOverkillDamage, 1);
+    }
+
+    // Lv6 R has no overkill splash -> expectedOverkillDamage MUST be 0 even when executable
+    const rHeroLv6 = createHeroUnit(6, { x: 600, y: 1120 });
+    const lv6Victim = createEnemy(142, { x: 600, y: 920 }, { hp: 100, maxHp: 800, armor: 0, magicResist: 0 });
+    const lv6Prev = computeNightswallowRExecuteThreshold(rHeroLv6, lv6Victim, 0, 0, true);
+    expect(lv6Prev.canExecute).toBe(true);
+    expect(lv6Prev.expectedOverkillDamage).toBe(0);
+
+    // computeNightswallowRSplashTargets filters out target itself, invulnerables, distant units, and dormant neutral beasts
+    const splashCenter = createEnemy(150, { x: 600, y: 920 });
+    const splashValid = createEnemy(151, { x: 680, y: 920 });
+    const splashInv = createEnemy(152, { x: 640, y: 920 }, {
+      statuses: [{ id: 'inv5', kind: 'invulnerable', sourceId: 152, remainingTicks: 60, magnitude: 1 }],
+    });
+    const splashBeast = createEnemy(153, { x: 640, y: 940 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const splashFar = createEnemy(154, { x: 800, y: 920 });
+    expect(
+      computeNightswallowRSplashTargets(rHeroLv12, splashCenter, [
+        splashCenter,
+        splashValid,
+        splashInv,
+        splashBeast,
+        splashFar,
+      ]),
+    ).toEqual([151]);
   });
 });

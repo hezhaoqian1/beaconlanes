@@ -97,10 +97,12 @@ export interface NightswallowPlayBounds {
 }
 
 export interface NightswallowRExecutePreview {
-  /** 当前是否可成功施放 R（已解锁、在 380 码射程内、且未被定身阻断于近战距离外） */
+  /** 当前是否可成功施放 R（已解锁、在 380 码射程内、未被定身阻断于近战距离外、且未处于眩晕/沉默硬控态） */
   readonly canCast: boolean;
   /** 是否处于定身态且目标超出近战攻击距离（此时按 R 会被拦截，防误报可斩杀） */
   readonly blockedByRoot: boolean;
+  /** 目标是否处于无敌态（此时 R 三段与斩杀均被完全免疫，避免误标斩杀线为 0） */
+  readonly targetInvulnerable: boolean;
   /** 目标是否处于 R 380 码锁定射程内 */
   readonly inRange: boolean;
   /** R 三段（含就绪被动与斩杀线）对该目标估算可造成的减免后总伤害 */
@@ -109,8 +111,21 @@ export interface NightswallowRExecutePreview {
   readonly canExecute: boolean;
   /** 仅针对该目标当前最大生命与抗性，单凭 R 即可必杀的血量阈值（供 HUD 血条斩杀线刻度展示，未进射程也显示方便预判走位） */
   readonly executeHpThreshold: number;
+  /** 12 级（2 阶）大招完成斩杀时，击杀那一段精确溢出的真实溅射伤害估算（与实算四段逐次击杀 1:1 对齐；非 12 级或未必杀时为 0） */
+  readonly expectedOverkillDamage: number;
   /** 施放 R 后的明确瞬步落点（位于目标身后，已按可通行边界裁剪） */
   readonly blinkDest: Vec2;
+}
+
+export interface NightswallowEPreview {
+  /** 当前是否可施放 E「暗羽幕」（已解锁且未处于眩晕/沉默硬控态） */
+  readonly canCast: boolean;
+  /** 180 码内实际将被沉默并受伤的敌军 ID（严格排除无敌与兽巢外休眠巨兽，与实算 1:1 对齐） */
+  readonly affectedTargetIds: readonly EntityId[];
+  /** 180 码内高价值打断目标 ID（自爆兵 / 治疗祭司 / 分裂精英） */
+  readonly priorityInterruptTargetIds: readonly EntityId[];
+  /** 当前阶位沉默时长（秒；未解锁为 0） */
+  readonly silenceDurationSeconds: number;
 }
 
 export interface NightswallowWBlinkPreview {
@@ -247,7 +262,7 @@ export function snapshotNightswallowRuntime(
   };
 }
 
-function getAuthoritativeSkillRank(hero: UnitState, slot: SkillSlot): number {
+function getAuthoritativeSkillRank(hero: Pick<UnitState, 'level'>, slot: SkillSlot): number {
   return getHeroSkillRankAtLevel(slot, sanitizeHeroLevel(hero.level));
 }
 
@@ -267,7 +282,7 @@ function isUnitLiving(unit: UnitState): boolean {
   return unit.alive && Number.isFinite(unit.hp) && unit.hp > 0;
 }
 
-function hasControlLock(hero: UnitState): boolean {
+function hasControlLock(hero: Pick<UnitState, 'statuses'>): boolean {
   return hero.statuses.some(
     (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
   );
@@ -500,10 +515,12 @@ export function computeNightswallowRExecuteThreshold(
   const skill = def.skills.R;
   const rank = getAuthoritativeSkillRank(hero, 'R');
   const isRooted = hasRootStatus(hero);
+  const isControlLocked = hasControlLock(hero);
+  const targetInvulnerable = hasInvulnerableStatus(target);
   const distToTarget = Math.hypot(target.pos.x - hero.pos.x, target.pos.y - hero.pos.y);
   const inRange = distToTarget <= NIGHTSWALLOW_R_RANGE + target.radius;
   const blockedByRoot = isRooted && distToTarget > hero.attackRange + target.radius;
-  const canCast = rank > 0 && inRange && !blockedByRoot;
+  const canCast = rank > 0 && inRange && !blockedByRoot && !isControlLocked;
 
   const offset = target.radius + hero.radius + 8;
   const rawBlinkDest: Vec2 = isRooted
@@ -520,10 +537,12 @@ export function computeNightswallowRExecuteThreshold(
     return {
       canCast: false,
       blockedByRoot,
+      targetInvulnerable,
       inRange,
       totalExpectedDamage: 0,
       canExecute: false,
       executeHpThreshold: 0,
+      expectedOverkillDamage: 0,
       blinkDest,
     };
   }
@@ -555,7 +574,8 @@ export function computeNightswallowRExecuteThreshold(
   const s2Expected = estimateMitigatedDamage(strike2Amt * beastMult, 'physical', target, armorPen, 0, effectiveOrigin);
   const physFactor = estimateMitigatedDamage(1, 'physical', target, armorPen, 0, effectiveOrigin) * beastMult;
 
-  const hpLossBeforeS3 = Math.max(0, passiveExpected + s1Expected + s2Expected - target.shield);
+  const shield = Math.max(0, Number.isFinite(target.shield) ? target.shield : 0);
+  const hpLossBeforeS3 = Math.max(0, passiveExpected + s1Expected + s2Expected - shield);
   const hpBeforeS3 = Math.max(0, target.hp - hpLossBeforeS3);
   const missingBeforeS3 = Math.max(0, target.maxHp - hpBeforeS3);
   let execBonus = missingBeforeS3 * executeRatio;
@@ -564,12 +584,28 @@ export function computeNightswallowRExecuteThreshold(
   }
   const s3Expected = (strike3BaseAmt + execBonus) * physFactor;
   const totalExpectedDamage = passiveExpected + s1Expected + s2Expected + s3Expected;
-  const currentEffectiveHp = Math.max(0, target.hp) + Math.max(0, target.shield);
-  // 只有当前确实可施放（未因定身超距被拦且在 380 码内）才点亮可斩杀锁环，避免假阳性吞技能
+  const currentEffectiveHp = Math.max(0, target.hp) + shield;
+  // 只有当前确实可施放（未因定身超距或硬控被拦且在 380 码内）才点亮可斩杀锁环，避免假阳性吞技能
   const canExecute = canCast && currentEffectiveHp > 0 && totalExpectedDamage >= currentEffectiveHp;
 
+  // 12 级（2 阶）击杀溢出溅射精准逐段结算：提前在被动 / 1段 / 2段击杀时，后续段数不会触发，溢出值与实算 1:1 对齐
+  let expectedOverkillDamage = 0;
+  if (rank >= 2 && canExecute) {
+    if (passiveExpected >= currentEffectiveHp) {
+      expectedOverkillDamage = Math.max(0, passiveExpected - currentEffectiveHp);
+    } else if (passiveExpected + s1Expected >= currentEffectiveHp) {
+      expectedOverkillDamage = Math.max(0, passiveExpected + s1Expected - currentEffectiveHp);
+    } else if (passiveExpected + s1Expected + s2Expected >= currentEffectiveHp) {
+      expectedOverkillDamage = Math.max(
+        0,
+        passiveExpected + s1Expected + s2Expected - currentEffectiveHp,
+      );
+    } else {
+      expectedOverkillDamage = Math.max(0, totalExpectedDamage - currentEffectiveHp);
+    }
+  }
+
   // 精确闭式解出含盾/含首领上限的斩杀血量阈值，确保与上方 canExecute 对任意 shield >= 0 严格等价
-  const shield = Math.max(0, Number.isFinite(target.shield) ? target.shield : 0);
   const preS3Dmg = passiveExpected + s1Expected + s2Expected;
   const s3BaseMit = strike3BaseAmt * physFactor;
   const rf = executeRatio * physFactor;
@@ -581,16 +617,101 @@ export function computeNightswallowRExecuteThreshold(
     target.kind === 'boss' || target.kind === 'beast'
       ? Math.min(uncappedThreshold, preS3Dmg + s3BaseMit + bossCap * physFactor - shield)
       : uncappedThreshold;
-  const executeHpThreshold = clamp(cappedThreshold, 0, target.maxHp);
+  const executeHpThreshold = targetInvulnerable ? 0 : clamp(cappedThreshold, 0, target.maxHp);
 
   return {
     canCast,
     blockedByRoot,
+    targetInvulnerable,
     inRange,
     totalExpectedDamage,
     canExecute,
     executeHpThreshold,
+    expectedOverkillDamage,
     blinkDest,
+  };
+}
+
+/**
+ * 计算 12 级夜燕 R「孤燕绝影」击杀目标后，140 码内实际将承受溢出真实伤害溅射的邻近敌军 ID 列表（与实算 1:1 对齐）。
+ */
+export function computeNightswallowRSplashTargets(
+  hero: Pick<UnitState, 'team' | 'pos'> & Partial<Pick<UnitState, 'isPlayer'>>,
+  target: Pick<UnitState, 'id' | 'pos'>,
+  units: readonly UnitState[],
+): readonly EntityId[] {
+  const caster = { isPlayer: hero.isPlayer ?? true, pos: hero.pos };
+  const ids: EntityId[] = [];
+  for (let i = 0; i < units.length; i += 1) {
+    const u = units[i]!;
+    if (
+      !isUnitLiving(u) ||
+      u.team === hero.team ||
+      u.id === target.id ||
+      hasInvulnerableStatus(u) ||
+      shouldSkipDormantNeutralBeast(caster, u, { isPassiveAura: true })
+    ) {
+      continue;
+    }
+    const d = Math.hypot(u.pos.x - target.pos.x, u.pos.y - target.pos.y);
+    if (d <= NIGHTSWALLOW_R_SPLASH_RADIUS + u.radius) {
+      ids.push(u.id);
+    }
+  }
+  ids.sort((a, b) => a - b);
+  return ids;
+}
+
+/**
+ * 计算夜燕 E「暗羽幕」180 码内将被沉默与命中的敌军列表及高危打断目标（自爆兵 / 治疗祭司 / 分裂精英），与实算 1:1 对齐。
+ */
+export function computeNightswallowEPreview(
+  hero: Pick<UnitState, 'pos' | 'team' | 'level' | 'statuses'> & Partial<Pick<UnitState, 'isPlayer'>>,
+  units: readonly UnitState[],
+): NightswallowEPreview {
+  const def = getHeroDefinition('nightswallow');
+  const skill = def.skills.E;
+  const rank = getAuthoritativeSkillRank(hero, 'E');
+  const canCast = rank > 0 && !hasControlLock(hero);
+  const idx = rank > 0 ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
+  const silenceTicks =
+    rank > 0 ? (NIGHTSWALLOW_E_SILENCE_TICKS[idx] ?? NIGHTSWALLOW_E_SILENCE_TICKS[0]!) : 0;
+  const caster = { isPlayer: hero.isPlayer ?? true, pos: hero.pos };
+
+  const affectedTargetIds: EntityId[] = [];
+  const priorityInterruptTargetIds: EntityId[] = [];
+  for (let i = 0; i < units.length; i += 1) {
+    const u = units[i]!;
+    if (
+      !isUnitLiving(u) ||
+      u.team === hero.team ||
+      hasInvulnerableStatus(u) ||
+      shouldSkipDormantNeutralBeast(caster, u, {
+        isSelfCenteredAoe: true,
+        originPos: hero.pos,
+      })
+    ) {
+      continue;
+    }
+    const d = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
+    if (d <= NIGHTSWALLOW_E_RADIUS + u.radius) {
+      affectedTargetIds.push(u.id);
+      if (
+        u.minionArchetype === 'bomber' ||
+        u.minionArchetype === 'healer' ||
+        u.eliteAffix === 'splitter'
+      ) {
+        priorityInterruptTargetIds.push(u.id);
+      }
+    }
+  }
+  affectedTargetIds.sort((a, b) => a - b);
+  priorityInterruptTargetIds.sort((a, b) => a - b);
+  return {
+    canCast,
+    affectedTargetIds,
+    priorityInterruptTargetIds,
+    silenceDurationSeconds: Number((silenceTicks / SIM_TICK_RATE).toFixed(2)),
   };
 }
 
@@ -606,6 +727,9 @@ function findWLandingBurstTarget(
   currentTick = 0,
 ): { target: UnitState; reason: 'backstab' | 'mark' } | null {
   const checkEligible = (u: UnitState): 'backstab' | 'mark' | null => {
+    if (hasInvulnerableStatus(u)) {
+      return null;
+    }
     const d = Math.hypot(u.pos.x - blinkDest.x, u.pos.y - blinkDest.y);
     if (d > NIGHTSWALLOW_W_STRIKE_RADIUS + u.radius) {
       return null;
@@ -672,7 +796,8 @@ export function computeNightswallowWBlinkPreview(
   const skill = def.skills.W;
   const rank = getAuthoritativeSkillRank(hero, 'W');
   const blockedByRoot = hasRootStatus(hero);
-  if (rank <= 0 || blockedByRoot) {
+  const blockedByControl = hasControlLock(hero);
+  if (rank <= 0 || blockedByRoot || blockedByControl) {
     return {
       canCast: false,
       blockedByRoot,
@@ -712,6 +837,7 @@ export function computeNightswallowWBlinkPreview(
     explicitTarget = livingEnemies.find(
       (u) =>
         u.id === targetId &&
+        !shouldSkipDormantNeutralBeast(hero, u) &&
         Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= NIGHTSWALLOW_W_RANGE + u.radius,
     );
   }
@@ -737,7 +863,14 @@ export function computeNightswallowWBlinkPreview(
   }
 
   const blinkDest = clampBlinkDest(rawDest, hero.radius, mapWidth, mapHeight, playBounds);
-  const strikeHit = findWLandingBurstTarget(hero, blinkDest, livingEnemies, explicitTarget);
+  const landingEnemies = livingEnemies.filter(
+    (u) =>
+      !shouldSkipDormantNeutralBeast(hero, u, {
+        isSelfCenteredAoe: true,
+        originPos: blinkDest,
+      }),
+  );
+  const strikeHit = findWLandingBurstTarget(hero, blinkDest, landingEnemies, explicitTarget);
   if (!strikeHit) {
     return {
       canCast: true,
@@ -793,10 +926,12 @@ export function computeNightswallowWBlinkPreview(
 
 export interface NightswallowQPreview {
   readonly aimPoint: Vec2;
-  /** 交汇点 72 码内吃满 1.65× 双刃爆发的核心主目标 ID（距离交汇点最近，同距取小 ID）。 */
+  /** 交汇点 72 码内吃满 1.65× 双刃爆发的核心主目标 ID（距离交汇点最近，同距取小 ID；跳过无敌与休眠野怪）。 */
   readonly primaryConvergeTargetId: EntityId | null;
   /** 交汇点 72 码内承受单刃保底伤害（1.0×）并同享 35% 减速的副目标 ID 列表。 */
   readonly secondaryConvergeTargetIds: readonly EntityId[];
+  /** 交汇区外但落入双刃飞行走廊（半宽 46 码）内承受 1.0× 单刃伤害的目标 ID 列表。 */
+  readonly corridorTargetIds: readonly EntityId[];
 }
 
 /**
@@ -836,18 +971,27 @@ function resolveNightswallowQAimPoint(
  * 计算夜燕 Q「双燕穿云」在悬停交汇点处的主/副交汇目标（与 castNightswallowSkill('Q') 1:1 对齐）。
  */
 export function computeNightswallowQPreview(
-  hero: Pick<UnitState, 'pos' | 'team' | 'facing'>,
+  hero: Pick<UnitState, 'pos' | 'team' | 'facing'> & Partial<Pick<UnitState, 'isPlayer'>>,
   units: readonly UnitState[],
   targetPos?: Vec2,
 ): NightswallowQPreview {
   const aimPoint = resolveNightswallowQAimPoint(hero, targetPos);
+  const caster = { isPlayer: hero.isPlayer ?? true, pos: hero.pos };
 
   let primaryId: EntityId | null = null;
   let primaryDist = Number.POSITIVE_INFINITY;
   const inConvergeIds: EntityId[] = [];
+  const corridorIds: EntityId[] = [];
   for (let i = 0; i < units.length; i += 1) {
     const u = units[i]!;
-    if (!isUnitLiving(u) || u.team === hero.team) continue;
+    if (
+      !isUnitLiving(u) ||
+      u.team === hero.team ||
+      hasInvulnerableStatus(u) ||
+      shouldSkipDormantNeutralBeast(caster, u)
+    ) {
+      continue;
+    }
     const d = Math.hypot(u.pos.x - aimPoint.x, u.pos.y - aimPoint.y);
     if (d <= NIGHTSWALLOW_Q_CONVERGE_RADIUS + u.radius) {
       inConvergeIds.push(u.id);
@@ -858,13 +1002,20 @@ export function computeNightswallowQPreview(
         primaryDist = d;
         primaryId = u.id;
       }
+      continue;
+    }
+    const { dist: segDist } = distancePointToSegment(u.pos, hero.pos, aimPoint);
+    if (segDist <= NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH + u.radius) {
+      corridorIds.push(u.id);
     }
   }
   inConvergeIds.sort((a, b) => a - b);
+  corridorIds.sort((a, b) => a - b);
   return {
     aimPoint,
     primaryConvergeTargetId: primaryId,
     secondaryConvergeTargetIds: inConvergeIds.filter((id) => id !== primaryId),
+    corridorTargetIds: corridorIds,
   };
 }
 
@@ -1403,6 +1554,7 @@ export function castNightswallowSkill(
           direct &&
           isUnitLiving(direct) &&
           direct.team !== hero.team &&
+          !shouldSkipDormantNeutralBeast(hero, direct) &&
           Math.hypot(direct.pos.x - hero.pos.x, direct.pos.y - hero.pos.y) <=
             NIGHTSWALLOW_W_RANGE + direct.radius
         ) {

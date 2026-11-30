@@ -12,7 +12,10 @@ import { getXpToNextLevel } from '../leveling';
 import { getHeroDefinition } from '../../../data/heroes';
 import {
   NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  computeNightswallowEPreview,
   computeNightswallowRExecuteThreshold,
+  computeNightswallowRSplashTargets,
+  computeNightswallowWBlinkPreview,
 } from '../nightswallow';
 import { AMBUSH_EDGE_BONUS_DAMAGE_RATIO } from '../../items/passives';
 
@@ -740,5 +743,130 @@ describe('Nightswallow (掠影暗羽·夜燕) real SimWorld M1 integration', () 
     expect(rootedRCasted).toBe(true);
     expect(invulnMarksAfterRootedR).toBe(0);
     expect(activeMarkedAfterRootedR).toBe(1);
+  });
+
+  it('aligns W invulnerable-skip, E silence/interrupt preview, and Lv12 R early-stage overkill splash 1:1 in real SimWorld', () => {
+    const heroSystem = createHeroSystem();
+    let tested = false;
+    let wPreviewTargetId: number | null = null;
+    let realTargetId = -1;
+    let realWLoss = 0;
+    let expectedWLoss = 0;
+    let ePreviewAffectedCount = -1;
+    let ePreviewPriorityCount = -1;
+    let actualESilenceCount = -1;
+    let expectedEarlyOverkill = 0;
+    let naiveFullComboOverkill = 0;
+    let actualEarlySplash = 0;
+    let splashPreviewIds: readonly number[] = [];
+    let expectedSplashNeighborId = -1;
+
+    const world = new SimWorld({
+      seed: 9205,
+      mode: 'm0_single_lane',
+      heroIds: ['nightswallow'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !tested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            if (enemies.length >= 3) {
+              while ((hero.level ?? 1) < 12) {
+                heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              hero.mana = hero.maxMana;
+              const inv = ctx.getUnit(enemies[0]!.id)!;
+              const real = ctx.getUnit(enemies[1]!.id)!;
+              const neighbor = ctx.getUnit(enemies[2]!.id)!;
+              for (const extra of enemies.slice(3)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: extra.id, amount: 99999, damageType: 'true' });
+              }
+
+              // 1) W lands behind closer invulnerable enemy (dist 20) + slightly farther real enemy (dist 50):
+              //    both preview & live W must skip inv and strike real!
+              const wDest = { x: hero.pos.x, y: hero.pos.y - 160 };
+              inv.pos = { x: wDest.x, y: wDest.y + 20 };
+              inv.facing = Math.PI / 2;
+              inv.minionArchetype = 'bomber';
+              ctx.applyStatus(inv.id, {
+                kind: 'invulnerable',
+                sourceId: inv.id,
+                remainingTicks: 300,
+                magnitude: 1,
+              });
+              real.pos = { x: wDest.x, y: wDest.y + 50 };
+              real.facing = Math.PI / 2;
+              real.minionArchetype = 'healer';
+              real.maxHp = 2000;
+              real.hp = 2000;
+              real.armor = 0;
+              real.magicResist = 0;
+              realTargetId = real.id;
+
+              neighbor.pos = { x: wDest.x + 280, y: wDest.y };
+              neighbor.maxHp = 2000;
+              neighbor.hp = 2000;
+              neighbor.armor = 0;
+              neighbor.magicResist = 0;
+
+              const wPrev = computeNightswallowWBlinkPreview(
+                hero,
+                wDest,
+                ctx.world.units,
+                0,
+                ctx.world.mapWidth,
+                ctx.world.mapHeight,
+              );
+              wPreviewTargetId = wPrev.strikeTargetId;
+              expectedWLoss = wPrev.totalExpectedDamage;
+              expect(heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'W', wDest)).toBe(true);
+              realWLoss = 2000 - real.hp;
+
+              // 2) E preview matches real SimWorld E silence count & flags healer as priority interrupt
+              const ePrev = computeNightswallowEPreview(hero, ctx.world.units);
+              ePreviewAffectedCount = ePrev.affectedTargetIds.length;
+              ePreviewPriorityCount = ePrev.priorityInterruptTargetIds.length;
+              hero.mana = hero.maxMana;
+              expect(heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E')).toBe(true);
+              actualESilenceCount = heroSystem.getNightswallowSnapshot(hero.id, ctx.world.tick).lastESilenceCount;
+
+              // 3) Lv12 R early-stage kill (Strike 1 kill with hp=240): preview expectedOverkillDamage & splash targets match real SimWorld!
+              real.maxHp = 1200;
+              real.hp = 240;
+              real.shield = 0;
+              neighbor.pos = { x: real.pos.x + 60, y: real.pos.y };
+              expectedSplashNeighborId = neighbor.id;
+              const rPrev = computeNightswallowRExecuteThreshold(hero, real, 0, 0, true);
+              expectedEarlyOverkill = rPrev.expectedOverkillDamage;
+              naiveFullComboOverkill = rPrev.totalExpectedDamage - 240;
+              splashPreviewIds = computeNightswallowRSplashTargets(hero, real, ctx.world.units);
+              const preNeighborHp = neighbor.hp;
+              hero.mana = hero.maxMana;
+              expect(heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', real.pos, real.id)).toBe(true);
+              expect(real.alive).toBe(false);
+              actualEarlySplash = preNeighborHp - neighbor.hp;
+              tested = true;
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 200 && !tested; t += 1) {
+      world.step();
+    }
+    expect(tested).toBe(true);
+    expect(wPreviewTargetId).toBe(realTargetId);
+    expect(expectedWLoss).toBeGreaterThan(200);
+    expect(realWLoss).toBeCloseTo(expectedWLoss, 1);
+    expect(ePreviewAffectedCount).toBe(1);
+    expect(ePreviewPriorityCount).toBe(1);
+    expect(actualESilenceCount).toBe(ePreviewAffectedCount);
+    expect(splashPreviewIds).toEqual([expectedSplashNeighborId]);
+    // Strike-1 early kill yields ~61.4 overkill (NOT naive full-combo total - 240 which is >500!)
+    expect(expectedEarlyOverkill).toBeGreaterThan(40);
+    expect(expectedEarlyOverkill).toBeLessThan(naiveFullComboOverkill - 200);
+    expect(actualEarlySplash).toBeCloseTo(expectedEarlyOverkill, 1);
   });
 });
