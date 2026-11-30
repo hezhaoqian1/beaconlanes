@@ -1191,6 +1191,44 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(multiChainView, [], 1 / 60, null);
     expect(poolTexts.filter((t) => t.visible && t.text === '★ 余烬连锁!')).toHaveLength(1);
 
+    // 4. Real clustered enemy units in view.units keep ALL AoE damage numbers strictly outside [packMinX, packMaxX]
+    for (let f = 0; f < 90; f++) {
+      renderer.render(baseView, [], 1 / 60, null);
+    }
+    const heroProto = baseView.units.find((u) => u.kind === 'hero')!;
+    const packEnemies = [560, 585, 610, 640].map((ex, idx) => ({
+      ...heroProto,
+      id: 9980 + idx,
+      kind: 'minion' as const,
+      team: 'enemy' as const,
+      isPlayer: false,
+      lane: 'mid' as const,
+      pos: { x: ex, y: 420 + (idx % 2) * 18 },
+      radius: 14,
+      statuses: [],
+    }));
+    const packView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, ...packEnemies],
+    };
+    const packEvents: SimEvent[] = packEnemies.map((e, idx) => ({
+      type: 'damage',
+      tick: 240,
+      sourceId: playerId,
+      targetId: e.id,
+      amount: 210 + idx * 35,
+      damageType: 'physical',
+      blocked: 0,
+      pos: { x: e.pos.x, y: e.pos.y },
+    }));
+    renderer.render(packView, packEvents, 1 / 60, null);
+    const packDamageTexts = poolTexts.filter((t) => t.visible && t.text.startsWith('-'));
+    expect(packDamageTexts).toHaveLength(4);
+    for (const dt of packDamageTexts) {
+      // Must flank strictly outside the enemy pack [560..640], never inward across neighboring enemies!
+      expect(dt.x <= 540 || dt.x >= 660).toBe(true);
+    }
+
     renderer.destroy();
   });
 });
