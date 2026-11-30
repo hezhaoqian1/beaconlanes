@@ -35,6 +35,7 @@ export interface TowerWorksCardViewModel {
   readonly status: 'alive' | 'ruined' | 'rebuilding';
   readonly hp: number;
   readonly maxHp: number;
+  readonly shield: number;
   readonly hpPct: number;
   readonly level: number;
   readonly wavesLeft: number;
@@ -106,15 +107,6 @@ function clamp(v: number, min: number, max: number): number {
   return v;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function toHexColor(color: number | undefined, fallback: string): string {
   if (color === undefined || !Number.isFinite(color)) {
     return fallback;
@@ -184,6 +176,7 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
           : 'ruined';
       const maxHp = Math.max(1, Math.ceil(tw.maxHp));
       const hp = tw.alive ? Math.max(0, Math.ceil(tw.hp)) : 0;
+      const shield = tw.alive ? Math.ceil(Math.max(0, tw.shield)) : 0;
       const hpPct = tw.alive ? Math.round(clamp((tw.hp / Math.max(1, tw.maxHp)) * 100, 0, 100)) : 0;
       const buildPct = status === 'rebuilding' ? (wavesLeft >= 2 ? 28 : 68) : 0;
       const upgradeCost = tw.alive ? getTowerUpgradeCost(level) : null;
@@ -196,6 +189,7 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
         status,
         hp,
         maxHp,
+        shield,
         hpPct,
         level,
         wavesLeft,
@@ -742,6 +736,12 @@ interface TowerWorkCardRefs {
   buildNoteEl: HTMLDivElement;
 }
 
+interface CompanionRowRefs {
+  dotEl: HTMLSpanElement;
+  labelEl: HTMLSpanElement;
+  laneBtns: Map<LaneId, HTMLButtonElement>;
+}
+
 /**
  * Unified Prep-Phase Camp Market & Citadel Tower Works overlay ("烽火与星图" original style).
  * Mounts Heroes Team's 2-to-1 Camp Shop alongside live 3-lane Tower Repair/Upgrade/Rebuild
@@ -760,6 +760,7 @@ export class PrepCampOverlay {
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly worksLaneCountEls = new Map<LaneId, HTMLSpanElement>();
   private readonly worksCardRefs = new Map<EntityId, TowerWorkCardRefs>();
+  private readonly companionRowRefs = new Map<EntityId, CompanionRowRefs>();
 
   private open = false;
   private destroyed = false;
@@ -771,6 +772,7 @@ export class PrepCampOverlay {
   private lastWorksStructureKey = '';
   private lastWorksKey = '';
   private lastWorksPreKey = '';
+  private lastCompanionsStructureKey = '';
   private lastCompanionsKey = '';
   private lastCompanionsPreKey = '';
 
@@ -948,11 +950,14 @@ export class PrepCampOverlay {
     this.lastWorksStructureKey = '';
     this.lastWorksKey = '';
     this.lastWorksPreKey = '';
+    this.lastCompanionsStructureKey = '';
     this.lastCompanionsKey = '';
     this.lastCompanionsPreKey = '';
     this.worksLaneCountEls.clear();
     this.worksCardRefs.clear();
+    this.companionRowRefs.clear();
     this.worksScrollEl.textContent = '';
+    this.companionsListEl.textContent = '';
     this.setOpen(false);
   }
 
@@ -1019,7 +1024,7 @@ export class PrepCampOverlay {
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       if (u.kind === 'tower' && u.team === 'ally') {
-        worksPreKey += `;${u.id}:${u.alive ? 1 : 0}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:${u.towerLevel ?? 1}:${u.towerRebuildWavesLeft ?? 0}`;
+        worksPreKey += `;${u.id}:${u.alive ? 1 : 0}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:s${Math.ceil(Math.max(0, u.shield))}:${u.towerLevel ?? 1}:${u.towerRebuildWavesLeft ?? 0}`;
       } else if (u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== view.playerHeroId) {
         compPreKey += `;${u.id}:${u.assignedLane ?? u.lane ?? 'mid'}:${u.alive ? 1 : 0}`;
       }
@@ -1068,6 +1073,7 @@ export class PrepCampOverlay {
     this.cleanupListeners.length = 0;
     this.worksLaneCountEls.clear();
     this.worksCardRefs.clear();
+    this.companionRowRefs.clear();
     this.backdrop.remove();
 
     activeCampCount = Math.max(0, activeCampCount - 1);
@@ -1088,7 +1094,7 @@ export class PrepCampOverlay {
       for (let t = 0; t < grp.towers.length; t++) {
         const c = grp.towers[t];
         parts.push(
-          `${c.towerId}:${c.status}:${c.hp}/${c.maxHp}:L${c.level}:W${c.wavesLeft}:${c.canRepair ? 1 : 0}${c.canUpgrade ? 1 : 0}${c.canRebuild ? 1 : 0}`,
+          `${c.towerId}:${c.status}:${c.hp}/${c.maxHp}:s${c.shield}:L${c.level}:W${c.wavesLeft}:${c.canRepair ? 1 : 0}${c.canUpgrade ? 1 : 0}${c.canRebuild ? 1 : 0}`,
         );
       }
     }
@@ -1220,7 +1226,8 @@ export class PrepCampOverlay {
         if (c.status === 'alive') {
           ref.pillEl.className = 'bl-camp-lv-pill';
           ref.pillEl.textContent = `Lv.${c.level}`;
-          ref.hpTextEl.textContent = `${c.hp} / ${c.maxHp}`;
+          ref.hpTextEl.textContent =
+            c.shield > 0 ? `${c.hp} (+${c.shield}) / ${c.maxHp}` : `${c.hp} / ${c.maxHp}`;
           ref.barFillEl.className =
             c.hpPct <= 30
               ? 'bl-camp-bar-fill is-low'
@@ -1278,28 +1285,69 @@ export class PrepCampOverlay {
     }
   }
 
+  private rebuildCompanionsDom(
+    companions: readonly CompanionLaneRowViewModel[],
+    activeLanes: readonly LaneId[],
+  ): void {
+    this.companionRowRefs.clear();
+    this.companionsListEl.textContent = '';
+
+    for (let i = 0; i < companions.length; i++) {
+      const c = companions[i];
+      const row = document.createElement('div');
+      row.className = 'bl-camp-companion-row';
+
+      const nameWrap = document.createElement('span');
+      nameWrap.className = 'bl-camp-companion-name';
+      const dotEl = document.createElement('span');
+      dotEl.className = 'bl-camp-companion-dot';
+      dotEl.style.background = c.accentHex;
+      const labelEl = document.createElement('span');
+      nameWrap.append(dotEl, labelEl);
+
+      const switchWrap = document.createElement('span');
+      switchWrap.className = 'bl-camp-lane-switch';
+      const laneBtns = new Map<LaneId, HTMLButtonElement>();
+      for (let l = 0; l < activeLanes.length; l++) {
+        const lane = activeLanes[l];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'bl-camp-lane-btn';
+        btn.dataset.compHero = String(c.heroId);
+        btn.dataset.compLane = lane;
+        btn.textContent = LANE_LABELS[lane];
+        switchWrap.append(btn);
+        laneBtns.set(lane, btn);
+      }
+
+      row.append(nameWrap, switchWrap);
+      this.companionsListEl.append(row);
+      this.companionRowRefs.set(c.heroId, { dotEl, labelEl, laneBtns });
+    }
+  }
+
   private renderCompanions(
     companions: readonly CompanionLaneRowViewModel[],
     activeLanes: readonly LaneId[],
   ): void {
-    const rowsHtml = companions
-      .map((c) => {
-        const btns = activeLanes
-          .map((lane) => {
-            const activeClass = c.assignedLane === lane ? ' is-active' : '';
-            return `<button type="button" class="bl-camp-lane-btn${activeClass}" data-comp-hero="${c.heroId}" data-comp-lane="${lane}">${LANE_LABELS[lane]}</button>`;
-          })
-          .join('');
-        return `<div class="bl-camp-companion-row">
-          <span class="bl-camp-companion-name">
-            <span class="bl-camp-companion-dot" style="background:${c.accentHex}"></span>
-            <span>${escapeHtml(c.name)}${c.alive ? '' : '（重聚中）'}</span>
-          </span>
-          <span class="bl-camp-lane-switch">${btns}</span>
-        </div>`;
-      })
-      .join('');
-    this.companionsListEl.innerHTML = rowsHtml;
+    // [R7-BUG-13] Update companion rows in place so mid-click death/respawn never detaches lane buttons
+    const structureKey = `${activeLanes.join(',')}|${companions.map((c) => c.heroId).join(',')}`;
+    if (structureKey !== this.lastCompanionsStructureKey) {
+      this.lastCompanionsStructureKey = structureKey;
+      this.rebuildCompanionsDom(companions, activeLanes);
+    }
+    for (let i = 0; i < companions.length; i++) {
+      const c = companions[i];
+      const ref = this.companionRowRefs.get(c.heroId);
+      if (!ref) {
+        continue;
+      }
+      ref.dotEl.style.background = c.accentHex;
+      ref.labelEl.textContent = `${c.name}${c.alive ? '' : '（重聚中）'}`;
+      for (const [lane, btn] of ref.laneBtns) {
+        btn.classList.toggle('is-active', c.assignedLane === lane);
+      }
+    }
   }
 
   private handleWorksClick(ev: Event): void {

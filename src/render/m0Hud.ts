@@ -1717,6 +1717,9 @@ export class M0Hud {
   private lastEndModalKey = '';
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
+  private readonly minimapSegLensScratch: number[] = [];
+  private lastTopRightActionStateKey = '';
+  private lastLaneChromeStateKey = '';
   private destroyed = false;
 
   constructor(callbacks: M0HudCallbacks, options: M0HudOptions = {}) {
@@ -2476,6 +2479,8 @@ export class M0Hud {
     this.lastRebuildBtnText = '';
     this.lastRebuildBtnTitle = '';
     this.minimapFrameSkip = 0;
+    this.lastTopRightActionStateKey = '';
+    this.lastLaneChromeStateKey = '';
     resetLaneAlertTracker(this.laneAlertTracker);
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
@@ -2727,7 +2732,7 @@ export class M0Hud {
       }
       if (u.kind === 'tower') {
         towers.push(u);
-        if (u.alive && u.maxHp > 0 && u.hp < u.maxHp - 0.5) {
+        if (u.alive && u.maxHp > 0 && Math.ceil(u.hp) < Math.ceil(u.maxHp)) {
           const ratio = u.hp / u.maxHp;
           if (ratio < worstTowerRatio) {
             worstTowerRatio = ratio;
@@ -2766,11 +2771,12 @@ export class M0Hud {
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
 
-    // Keep minimap silky at 60fps (throttle to 30fps only when 120+ units are active)
-    this.minimapFrameSkip = (this.minimapFrameSkip + 1) % 2;
-    if (view.units.length <= 120 || this.minimapFrameSkip === 0) {
+    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 80+ active units)
+    const minimapInterval = view.units.length >= 80 ? 4 : 2;
+    if (this.minimapFrameSkip % minimapInterval === 0) {
       this.drawMinimap(view, alerts, viewport);
     }
+    this.minimapFrameSkip = (this.minimapFrameSkip + 1) % 4;
   }
 
   destroy(): void {
@@ -2987,12 +2993,13 @@ export class M0Hud {
         if (tw.alive) {
           const hpCeil = Math.ceil(tw.hp);
           const maxHpCeil = Math.ceil(tw.maxHp);
+          const shieldCeil = Math.ceil(Math.max(0, tw.shield));
           const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
           const pct = Math.round(ratio * 100);
           const isDanger = laneDanger && ratio < 0.99;
           const isWarn = ratio <= 0.6 && ratio > 0.3;
           const isLow = ratio <= 0.3;
-          const stateKey = `a|${tw.id}|${hpCeil}/${maxHpCeil}|${pct}|${isDanger ? 1 : 0}|${isWarn ? 1 : 0}|${isLow ? 1 : 0}`;
+          const stateKey = `a|${tw.id}|${hpCeil}/${maxHpCeil}|s${shieldCeil}|${pct}|${isDanger ? 1 : 0}|${isWarn ? 1 : 0}|${isLow ? 1 : 0}`;
           if (stateKey === refs.lastStateKey) {
             continue;
           }
@@ -3020,7 +3027,8 @@ export class M0Hud {
             refs.lastText = nextText;
             refs.text.textContent = nextText;
           }
-          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}（点击查看该路）`;
+          const shieldTag = shieldCeil > 0 ? ` · 护盾 +${shieldCeil}` : '';
+          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击查看该路）`;
           if (nextTitle !== refs.lastTitle) {
             refs.lastTitle = nextTitle;
             refs.cell.title = nextTitle;
@@ -3035,7 +3043,7 @@ export class M0Hud {
               continue;
             }
             refs.lastStateKey = stateKey;
-            const buildPct = wavesLeft >= 2 ? 25 : 65;
+            const buildPct = wavesLeft >= 2 ? 28 : 68;
             refs.canRebuildNow = false;
             refs.cell.classList.remove(
               'is-hidden',
@@ -3114,9 +3122,35 @@ export class M0Hud {
     // Quick [营市·修塔 B] & [提前开波 Space]
     const showCampBtn =
       Boolean(this.callbacks.onToggleCamp) && (view.phase === 'prep' || view.phase === 'wave');
-    this.campBtn.classList.toggle('is-hidden', !showCampBtn);
-    this.campBtn.classList.toggle('is-primary', view.phase === 'prep' && !this.campOpen);
-    this.startWaveBtn.classList.toggle('is-hidden', view.phase !== 'prep');
+    const campPrimary = view.phase === 'prep' && !this.campOpen;
+    const showStartWaveBtn = view.phase === 'prep';
+    const repairVisible = damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave');
+    const repairDisabled = view.economy.gold < this.repairCost;
+    const rebuildMode =
+      rebuildReadyTower !== null && view.phase === 'prep'
+        ? 'prep_ready'
+        : rebuildWaitingTower !== null && (view.phase === 'prep' || view.phase === 'wave')
+          ? 'building'
+          : rebuildReadyTower !== null && view.phase === 'wave'
+            ? 'wave_locked'
+            : 'hidden';
+    const rebuildDisabled =
+      rebuildMode === 'prep_ready'
+        ? !canAffordRebuild || !hasRebuildHandler
+        : rebuildMode === 'wave_locked';
+    const actionStateKey = `${showCampBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
+    if (actionStateKey !== this.lastTopRightActionStateKey) {
+      this.lastTopRightActionStateKey = actionStateKey;
+      this.campBtn.classList.toggle('is-hidden', !showCampBtn);
+      this.campBtn.classList.toggle('is-primary', campPrimary);
+      this.startWaveBtn.classList.toggle('is-hidden', !showStartWaveBtn);
+      this.repairBtn.classList.toggle('is-hidden', !repairVisible);
+      this.repairBtn.disabled = repairDisabled;
+      this.rebuildBtn.classList.toggle('is-hidden', rebuildMode === 'hidden');
+      this.rebuildBtn.classList.toggle('is-primary', rebuildMode === 'prep_ready');
+      this.rebuildBtn.classList.toggle('is-building', rebuildMode === 'building');
+      this.rebuildBtn.disabled = rebuildDisabled;
+    }
 
     const formatTowerTag = (tw: UnitState): string => {
       const laneTag = tw.lane && view.activeLanes.length > 1 ? LANE_LABELS[tw.lane] : '';
@@ -3124,10 +3158,8 @@ export class M0Hud {
     };
 
     // Quick [修XX塔 60g] visible when a living tower is damaged
-    if (damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave')) {
+    if (repairVisible && damagedTower !== null) {
       this.currentRepairTowerId = damagedTower.id;
-      this.repairBtn.classList.remove('is-hidden');
-      this.repairBtn.disabled = view.economy.gold < this.repairCost;
       const tag = formatTowerTag(damagedTower);
       const hpPct = Math.max(1, Math.round((damagedTower.hp / Math.max(1, damagedTower.maxHp)) * 100));
       const nextText = `修${tag} ${this.repairCost}g`;
@@ -3142,7 +3174,6 @@ export class M0Hud {
       }
     } else {
       this.currentRepairTowerId = null;
-      this.repairBtn.classList.add('is-hidden');
     }
 
     // Destroyed tower rebuild action button / active 2-wave construction tracker
@@ -3156,32 +3187,24 @@ export class M0Hud {
         this.rebuildBtn.title = title;
       }
     };
-    if (rebuildReadyTower !== null && view.phase === 'prep') {
+    if (rebuildMode === 'prep_ready' && rebuildReadyTower !== null) {
       this.currentRebuildTowerId = hasRebuildHandler ? rebuildReadyTower.id : null;
       this.currentRebuildFocusLane = rebuildReadyTower.lane;
-      this.rebuildBtn.classList.remove('is-hidden', 'is-building');
-      this.rebuildBtn.classList.add('is-primary');
-      this.rebuildBtn.disabled = !canAffordRebuild || !hasRebuildHandler;
       setRebuildBtnCopy(
         `重建${formatTowerTag(rebuildReadyTower)} ${this.rebuildCost}g`,
         `备战期花费 ${this.rebuildCost}g 启动重建，2 波后自动完工`,
       );
-    } else if (rebuildWaitingTower !== null && (view.phase === 'prep' || view.phase === 'wave')) {
+    } else if (rebuildMode === 'building' && rebuildWaitingTower !== null) {
       this.currentRebuildTowerId = null;
       this.currentRebuildFocusLane = rebuildWaitingTower.lane;
-      this.rebuildBtn.classList.remove('is-hidden', 'is-primary');
-      this.rebuildBtn.classList.add('is-building');
-      this.rebuildBtn.disabled = false;
       const wavesLeft = rebuildWaitingTower.towerRebuildWavesLeft ?? 1;
       setRebuildBtnCopy(
         `${formatTowerTag(rebuildWaitingTower)}施工中 · 余${wavesLeft}波`,
         `已付费施工中，再过 ${wavesLeft} 波自动完工（点击查看）`,
       );
-    } else if (rebuildReadyTower !== null && view.phase === 'wave') {
+    } else if (rebuildMode === 'wave_locked' && rebuildReadyTower !== null) {
       this.currentRebuildTowerId = null;
       this.currentRebuildFocusLane = rebuildReadyTower.lane;
-      this.rebuildBtn.classList.remove('is-hidden', 'is-primary', 'is-building');
-      this.rebuildBtn.disabled = true;
       setRebuildBtnCopy(
         `${formatTowerTag(rebuildReadyTower)}已毁 · 备战${this.rebuildCost}g重建`,
         `等待备战期花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
@@ -3189,8 +3212,6 @@ export class M0Hud {
     } else {
       this.currentRebuildTowerId = null;
       this.currentRebuildFocusLane = null;
-      this.rebuildBtn.classList.add('is-hidden');
-      this.rebuildBtn.classList.remove('is-primary', 'is-building');
       setRebuildBtnCopy('', '');
     }
   }
@@ -3202,7 +3223,6 @@ export class M0Hud {
   ): void {
     const isMultiLane = view.activeLanes.length > 1;
     const isPlaying = view.phase === 'wave' || view.phase === 'prep';
-    this.lanePillWrap.classList.toggle('is-hidden', !isMultiLane);
 
     const arrowByLane: Record<LaneId, string> = {
       left: '◄',
@@ -3219,7 +3239,6 @@ export class M0Hud {
       }
     }
     const useCompactBreach = visibleBreachCount >= 3;
-    this.breachStripEl.classList.toggle('is-compact', useCompactBreach);
 
     let anyBreachVisible = false;
     let topEdgeAlertVisible = false;
@@ -3372,8 +3391,14 @@ export class M0Hud {
     }
 
     this.breachStripEl.classList.toggle('is-visible', anyBreachVisible);
-    this.root.classList.toggle('has-breach-strip', anyBreachVisible);
-    this.root.classList.toggle('has-top-edge-alert', topEdgeAlertVisible);
+    const laneChromeKey = `${isMultiLane ? 1 : 0}|${useCompactBreach ? 1 : 0}|${anyBreachVisible ? 1 : 0}|${topEdgeAlertVisible ? 1 : 0}`;
+    if (laneChromeKey !== this.lastLaneChromeStateKey) {
+      this.lastLaneChromeStateKey = laneChromeKey;
+      this.lanePillWrap.classList.toggle('is-hidden', !isMultiLane);
+      this.breachStripEl.classList.toggle('is-compact', useCompactBreach);
+      this.root.classList.toggle('has-breach-strip', anyBreachVisible);
+      this.root.classList.toggle('has-top-edge-alert', topEdgeAlertVisible);
+    }
   }
 
   private updateHeroPanel(hero: UnitState | null): void {
@@ -4049,7 +4074,8 @@ export class M0Hud {
       // Animated southward crimson chevrons along an actively leaking breached lane
       if (laneStatus.isLeaking) {
         let totalLen = 0;
-        const segLens: number[] = [];
+        const segLens = this.minimapSegLensScratch;
+        segLens.length = 0;
         for (let p = 0; p < pts.length - 1; p++) {
           const d = Math.hypot(pts[p + 1].x - pts[p].x, pts[p + 1].y - pts[p].y);
           segLens.push(d);

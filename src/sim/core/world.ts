@@ -2125,7 +2125,7 @@ export class SimWorld {
           tower.kind !== 'tower' ||
           tower.team !== 'ally' ||
           !tower.alive ||
-          tower.hp >= tower.maxHp
+          Math.ceil(tower.hp) >= Math.ceil(tower.maxHp)
         ) {
           return;
         }

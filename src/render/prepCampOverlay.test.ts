@@ -341,6 +341,50 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       expect(repairBtn!.isConnected).toBe(true);
       expect(repairBtn!.disabled).toBe(false);
 
+      // [Audit7 R7-BUG-13] Companion death/respawn must update companion rows in place without detaching lane buttons
+      const compHero = waveView1.units.find(
+        (u) => u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== waveView1.playerHeroId,
+      )!;
+      const compBtnBefore = rootBody.findFirst(
+        (el) => el.dataset.compHero === String(compHero.id) && el.dataset.compLane === 'mid',
+      );
+      expect(compBtnBefore).not.toBeNull();
+      expect(compBtnBefore!.isConnected).toBe(true);
+
+      const waveViewCompDead = {
+        ...waveView2,
+        units: waveView2.units.map((u) => (u.id === compHero.id ? { ...u, alive: false, hp: 0 } : u)),
+      };
+      overlay.update(waveViewCompDead, true);
+      const compBtnAfter = rootBody.findFirst(
+        (el) => el.dataset.compHero === String(compHero.id) && el.dataset.compLane === 'mid',
+      );
+      expect(compBtnAfter).toBe(compBtnBefore);
+      expect(compBtnBefore!.isConnected).toBe(true);
+
+      // [Audit7 R7-BUG-8] Shielded tower exposes shield in Works VM & updates hp text in place
+      const waveViewShielded = {
+        ...waveViewCompDead,
+        units: waveViewCompDead.units.map((u) => (u.id === targetTower.id ? { ...u, shield: 185.2 } : u)),
+      };
+      const vmShielded = buildTowerWorksViewModel(waveViewShielded);
+      expect(vmShielded.lanes[1].towers[0].shield).toBe(186);
+      overlay.update(waveViewShielded, true);
+      const hpLabel = rootBody.findFirst(
+        (el) => el.className === 'bl-camp-tower-hp-text' && el.textContent.includes('+186'),
+      );
+      expect(hpLabel).not.toBeNull();
+
+      // [Audit7 R7-BUG-8] SimWorld rejects repair_tower on sub-1 HP fractional scratch so 60g is never wasted
+      const fracWorld = new SimWorld({ seed: 46012, mode: 'standard_three_lane' });
+      const rawFrac = fracWorld as unknown as { units: Array<{ id: number; kind: string; hp: number; maxHp: number }> };
+      const fracTower = rawFrac.units.find((u) => u.kind === 'tower')!;
+      fracTower.hp = fracTower.maxHp - 0.6;
+      const goldBefore = fracWorld.getReadOnlyWorldView().economy.gold;
+      fracWorld.enqueueCommand({ type: 'repair_tower', towerId: fracTower.id });
+      fracWorld.step();
+      expect(fracWorld.getReadOnlyWorldView().economy.gold).toBe(goldBefore);
+
       overlay.destroy();
     } finally {
       if (hadDoc) {
