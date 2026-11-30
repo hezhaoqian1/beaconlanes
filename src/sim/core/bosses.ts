@@ -29,12 +29,14 @@ export interface BossRuntimeState {
   cooldown2Ticks: number;
   cooldown3Ticks: number;
   carapaceActive: boolean;
+  carapaceShatteredByDamage: boolean;
   carapaceEndTick: Tick;
   frenzyEndTick: Tick;
   nextScorchTick: Tick;
   aegisTriggered70: boolean;
   aegisTriggered35: boolean;
   aegisActive: boolean;
+  aegisShatteredByDamage: boolean;
   aegisEndTick: Tick;
   vulnerableUntilTick: Tick;
   readonly pendingTelegraphs: BossPendingTelegraph[];
@@ -61,6 +63,8 @@ const ALL_ELITE_AFFIXES: readonly EliteAffix[] = ['frenzy', 'fortified', 'swift'
 const BOSS_ENGAGE_MIN_Y = 290;
 const BOSS_AGGRO_RANGE = 320;
 const BOSS_WAYPOINT_EPS = 26;
+const BOSS_WAYPOINT_ADVANCE_MAX_DIST = 135;
+const BOSS_SHIELD_DEPLETED_EPS = 1e-6;
 const BOSS_PROJ_SPEED = 540;
 
 export function createBossRuntimeState(bossId: string): BossRuntimeState {
@@ -71,12 +75,14 @@ export function createBossRuntimeState(bossId: string): BossRuntimeState {
     cooldown2Ticks: Math.round(7.0 * SIM_TICK_RATE),
     cooldown3Ticks: Math.round(5.0 * SIM_TICK_RATE),
     carapaceActive: false,
+    carapaceShatteredByDamage: false,
     carapaceEndTick: 0,
     frenzyEndTick: 0,
     nextScorchTick: 0,
     aegisTriggered70: false,
     aegisTriggered35: false,
     aegisActive: false,
+    aegisShatteredByDamage: false,
     aegisEndTick: 0,
     vulnerableUntilTick: 0,
     pendingTelegraphs: [],
@@ -143,11 +149,122 @@ function getBossEffectiveReach(boss: UnitState, target: UnitState): number {
   return Math.max(boss.attackRange, boss.radius + target.radius + 12);
 }
 
+function isNearForwardBossCorridor(
+  pos: Vec2,
+  wps: readonly Vec2[],
+  fromIndex: number,
+): boolean {
+  const maxDistSq = BOSS_WAYPOINT_ADVANCE_MAX_DIST * BOSS_WAYPOINT_ADVANCE_MAX_DIST;
+  for (let k = fromIndex; k < wps.length - 1; k++) {
+    const a = wps[k];
+    const b = wps[k + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abLenSq = abx * abx + aby * aby;
+    const t =
+      abLenSq <= 1e-12
+        ? 0
+        : Math.max(0, Math.min(1, ((pos.x - a.x) * abx + (pos.y - a.y) * aby) / abLenSq));
+    const cx = a.x + abx * t;
+    const cy = a.y + aby * t;
+    const dx = pos.x - cx;
+    const dy = pos.y - cy;
+    if (dx * dx + dy * dy <= maxDistSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function retreatAlongLanePolyline(
+  pos: Vec2,
+  wps: readonly Vec2[],
+  retreatDist: number,
+  minY: number,
+): { pos: Vec2; nextWaypointIndex: number } {
+  if (wps.length < 2) {
+    return {
+      pos: { x: pos.x, y: Math.max(minY, pos.y - retreatDist) },
+      nextWaypointIndex: Math.max(0, wps.length - 1),
+    };
+  }
+  // Find closest projection along lane polyline and accumulate total arc length up to it
+  let bestSeg = 0;
+  let bestT = 0;
+  let bestDistSq = Infinity;
+  const segLens: number[] = [];
+  for (let k = 0; k < wps.length - 1; k++) {
+    const a = wps[k];
+    const b = wps[k + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const lenSq = abx * abx + aby * aby;
+    const len = Math.sqrt(lenSq);
+    segLens.push(len);
+    const t =
+      lenSq <= 1e-12
+        ? 0
+        : Math.max(0, Math.min(1, ((pos.x - a.x) * abx + (pos.y - a.y) * aby) / lenSq));
+    const cx = a.x + abx * t;
+    const cy = a.y + aby * t;
+    const dSq = (pos.x - cx) * (pos.x - cx) + (pos.y - cy) * (pos.y - cy);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestSeg = k;
+      bestT = t;
+    }
+  }
+
+  let curArc = 0;
+  for (let k = 0; k < bestSeg; k++) {
+    curArc += segLens[k];
+  }
+  curArc += segLens[bestSeg] * bestT;
+
+  const targetArc = Math.max(0, curArc - retreatDist);
+  let accum = 0;
+  let landSeg = 0;
+  let landPos: Vec2 = { x: wps[0].x, y: wps[0].y };
+  for (let k = 0; k < segLens.length; k++) {
+    const len = segLens[k];
+    if (targetArc <= accum + len || k === segLens.length - 1) {
+      const localT = len > 1e-6 ? Math.max(0, Math.min(1, (targetArc - accum) / len)) : 0;
+      const a = wps[k];
+      const b = wps[k + 1];
+      landSeg = k;
+      landPos = { x: a.x + (b.x - a.x) * localT, y: a.y + (b.y - a.y) * localT };
+      break;
+    }
+    accum += len;
+  }
+
+  // Respect BOSS_ENGAGE_MIN_Y along the polyline so Duskweaver never teleports into the north rift
+  if (landPos.y < minY) {
+    for (let k = landSeg; k < wps.length - 1; k++) {
+      const a = wps[k];
+      const b = wps[k + 1];
+      if (b.y >= minY) {
+        const dy = b.y - a.y;
+        const frac = dy > 1e-6 ? Math.max(0, Math.min(1, (minY - a.y) / dy)) : 0;
+        landSeg = k;
+        landPos = { x: a.x + (b.x - a.x) * frac, y: a.y + dy * frac };
+        break;
+      }
+    }
+  }
+
+  return {
+    pos: landPos,
+    nextWaypointIndex: Math.min(wps.length - 1, landSeg + 1),
+  };
+}
+
 function advanceBossWaypointIndex(boss: UnitState, wps: readonly Vec2[]): number {
   let idx = Math.max(0, Math.min(wps.length - 1, boss.waypointIndex ?? 1));
   while (idx < wps.length - 1) {
     const curWp = wps[idx];
-    if (distSq(boss.pos, curWp) <= BOSS_WAYPOINT_EPS * BOSS_WAYPOINT_EPS) {
+    const dToCurSq = distSq(boss.pos, curWp);
+    if (dToCurSq <= BOSS_WAYPOINT_EPS * BOSS_WAYPOINT_EPS) {
       idx += 1;
       continue;
     }
@@ -156,7 +273,13 @@ function advanceBossWaypointIndex(boss: UnitState, wps: readonly Vec2[]): number
     const segDx = refNext.x - refPrev.x;
     const segDy = refNext.y - refPrev.y;
     const passedPlane = (boss.pos.x - curWp.x) * segDx + (boss.pos.y - curWp.y) * segDy >= 0;
-    if (passedPlane) {
+    // Require boss to be at/south of curWp.y AND within the corridor so lateral wing pulls never skip inner towers
+    if (
+      passedPlane &&
+      boss.pos.y >= curWp.y &&
+      (dToCurSq <= BOSS_WAYPOINT_ADVANCE_MAX_DIST * BOSS_WAYPOINT_ADVANCE_MAX_DIST ||
+        isNearForwardBossCorridor(boss.pos, wps, idx))
+    ) {
       idx += 1;
     } else {
       break;
@@ -339,11 +462,16 @@ function updateBossPassivePhaseStates(
 ): void {
   // 1. Ironmaw Carapace shield expiration check: if shield survives full 4s, burst shockwave!
   if (state.carapaceActive) {
-    if (boss.shield <= 0.5) {
+    const shattered =
+      state.carapaceShatteredByDamage ||
+      (boss.shield <= BOSS_SHIELD_DEPLETED_EPS && host.tick < state.carapaceEndTick);
+    if (shattered) {
       // Players shattered the carapace cleanly — reward with zero recoil!
       state.carapaceActive = false;
+      state.carapaceShatteredByDamage = false;
     } else if (host.tick >= state.carapaceEndTick) {
       state.carapaceActive = false;
+      state.carapaceShatteredByDamage = false;
       host.spawnZone({
         team: 'enemy',
         sourceId: boss.id,
@@ -399,9 +527,13 @@ function updateBossPassivePhaseStates(
   // 3. Eclipse Sovereign Umbral Aegis (70% & 35% HP phases) + Shatter vulnerability (+25% dmg taken for 2s)
   if (boss.bossId === 'boss_eclipse_sovereign') {
     if (state.aegisActive) {
-      if (boss.shield <= 0.5) {
+      const shattered =
+        state.aegisShatteredByDamage ||
+        (boss.shield <= BOSS_SHIELD_DEPLETED_EPS && host.tick < state.aegisEndTick);
+      if (shattered) {
         // Crown Shattered! Sovereign takes exact +25% bonus damage for 2s (no duplicate armor/mr shred)
         state.aegisActive = false;
+        state.aegisShatteredByDamage = false;
         state.vulnerableUntilTick = host.tick + 2 * SIM_TICK_RATE;
         host.spawnZone({
           team: 'enemy',
@@ -416,6 +548,7 @@ function updateBossPassivePhaseStates(
         });
       } else if (host.tick >= state.aegisEndTick) {
         state.aegisActive = false;
+        state.aegisShatteredByDamage = false;
       }
     }
 
@@ -439,8 +572,9 @@ function activateEclipseAegis(
 ): void {
   const durTicks = 5 * SIM_TICK_RATE;
   state.aegisActive = true;
-  // Step 1 tickUnitStatuses runs before Step 5 updateBosses: check expiration 1 tick before shield expires naturally.
-  state.aegisEndTick = host.tick + durTicks - 1;
+  state.aegisShatteredByDamage = false;
+  // Natural shield expiry occurs in Step 1 of tick (T0 + durTicks); shatter via Step-6 damage on T0+durTicks-1 sets aegisShatteredByDamage.
+  state.aegisEndTick = host.tick + durTicks;
   host.applyStatus(boss.id, {
     kind: 'shield',
     sourceId: boss.id,
@@ -511,8 +645,9 @@ function updateBossAbilities(
         state.cooldown2Ticks = 16 * SIM_TICK_RATE;
         const dur = 4 * SIM_TICK_RATE;
         state.carapaceActive = true;
-        // Step 1 tickUnitStatuses runs before Step 5 updateBosses: check expiration 1 tick before shield expires naturally.
-        state.carapaceEndTick = host.tick + dur - 1;
+        state.carapaceShatteredByDamage = false;
+        // Natural shield expiry occurs in Step 1 of tick (T0 + dur); Step-6 shatter on T0+dur-1 sets carapaceShatteredByDamage.
+        state.carapaceEndTick = host.tick + dur;
         host.applyStatus(boss.id, {
           kind: 'shield',
           sourceId: boss.id,
@@ -558,10 +693,13 @@ function updateBossAbilities(
               originPos: origin,
             });
           }
-          const retreatY = Math.max(BOSS_ENGAGE_MIN_Y, boss.pos.y - 220);
-          const nextPos = host.clampPos({ x: boss.pos.x, y: retreatY }, boss.radius);
+          const lane: LaneId = boss.lane ?? 'mid';
+          const wps = host.laneWaypoints[lane];
+          const retreated = retreatAlongLanePolyline(boss.pos, wps, 220, BOSS_ENGAGE_MIN_Y);
+          const nextPos = host.clampPos(retreated.pos, boss.radius);
           boss.pos.x = nextPos.x;
           boss.pos.y = nextPos.y;
+          boss.waypointIndex = retreated.nextWaypointIndex;
           return;
         }
       }
