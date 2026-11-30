@@ -57,6 +57,9 @@ interface SkillAimMeta {
   color: number;
   targetType: SkillTargetType;
   disengageAwayFromEnemy?: boolean;
+  manaCost: number;
+  manaCosts?: readonly number[];
+  unlockLevel: number;
 }
 
 const DEFAULT_SEED = 20261128;
@@ -74,10 +77,10 @@ const MAX_CAMERA_ZOOM = 1.08;
 const LANE_PEEK_DURATION = 1.65;
 
 const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
-  Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, targetType: 'direction' },
-  W: { range: 96, color: 0xf2b84b, targetType: 'self' },
-  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, targetType: 'direction' },
-  R: { range: 420, aoeRadius: 165, color: 0xffa630, targetType: 'point' },
+  Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, targetType: 'direction', manaCost: 35, unlockLevel: 1 },
+  W: { range: 96, color: 0xf2b84b, targetType: 'self', manaCost: 40, unlockLevel: 1 },
+  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, targetType: 'direction', manaCost: 35, unlockLevel: 1 },
+  R: { range: 420, aoeRadius: 165, color: 0xffa630, targetType: 'point', manaCost: 80, unlockLevel: 1 },
 };
 
 const M0_DEFAULT_SKILL_CARDS: readonly SkillCardSpec[] = [
@@ -626,6 +629,9 @@ export class BattleScene extends Phaser.Scene {
         color: def.accentColor,
         targetType: sk.targetType,
         disengageAwayFromEnemy: sk.id === 'windplume_w',
+        manaCost: sk.manaCosts[0] ?? 0,
+        manaCosts: sk.manaCosts,
+        unlockLevel: sk.unlockLevel,
       };
     }
     this.activeSkillAimMeta = nextMeta;
@@ -1042,66 +1048,31 @@ export class BattleScene extends Phaser.Scene {
     let targetId: EntityId | undefined;
     let previewTargetPos: Vec2 = { x: hero.pos.x, y: hero.pos.y };
 
-    if (aimMeta.targetType === 'self') {
-      targetPos = { x: hero.pos.x, y: hero.pos.y };
-      previewTargetPos = targetPos;
+    if (useAutoTarget || aimMeta.targetType === 'self') {
+      const resolved = this.resolveAutoSkillTarget(hero, aimMeta);
+      targetPos = resolved.targetPos;
+      targetId = resolved.targetId;
+      previewTargetPos = resolved.previewTargetPos;
     } else if (aimMeta.targetType === 'ally_or_tower') {
-      if (useAutoTarget) {
-        // Omit targetPos & targetId so ally-shield skills (e.g. Lanternkeeper W) run smart lowest-HP% selection
-        targetPos = undefined;
-        targetId = undefined;
-        previewTargetPos = { x: hero.pos.x, y: hero.pos.y };
+      const ptrPos = this.getPointerWorldPos(this.input.activePointer);
+      targetPos = ptrPos;
+      const allyUnderCursor = this.findNearestAllyOrTowerNearPoint(ptrPos, CLICK_ASSIST_PADDING);
+      if (allyUnderCursor) {
+        targetId = allyUnderCursor.id;
+        previewTargetPos = { x: allyUnderCursor.pos.x, y: allyUnderCursor.pos.y };
       } else {
-        const ptrPos = this.getPointerWorldPos(this.input.activePointer);
-        targetPos = ptrPos;
-        const allyUnderCursor = this.findNearestAllyOrTowerNearPoint(ptrPos, CLICK_ASSIST_PADDING);
-        if (allyUnderCursor) {
-          targetId = allyUnderCursor.id;
-          previewTargetPos = { x: allyUnderCursor.pos.x, y: allyUnderCursor.pos.y };
-        } else {
-          previewTargetPos = ptrPos;
-        }
+        previewTargetPos = ptrPos;
       }
     } else if (aimMeta.targetType === 'unit') {
-      if (useAutoTarget) {
-        const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
-        if (nearestEnemy) {
-          targetPos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
-          targetId = nearestEnemy.id;
-        } else {
-          targetPos = this.buildFacingFallbackTarget(hero, aimMeta.range);
-        }
-      } else {
-        targetPos = this.getPointerWorldPos(this.input.activePointer);
-        const enemyUnderCursor = this.findNearestEnemyNearPoint(targetPos, CLICK_ASSIST_PADDING);
-        if (enemyUnderCursor) {
-          targetId = enemyUnderCursor.id;
-        }
+      targetPos = this.getPointerWorldPos(this.input.activePointer);
+      const enemyUnderCursor = this.findNearestEnemyNearPoint(targetPos, CLICK_ASSIST_PADDING);
+      if (enemyUnderCursor) {
+        targetId = enemyUnderCursor.id;
       }
       previewTargetPos = targetPos;
     } else {
       // 'point' or 'direction': keyboard casts strictly honor cursor targetPos (zero enemy magnet hijack!)
-      if (useAutoTarget) {
-        const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
-        if (aimMeta.disengageAwayFromEnemy && nearestEnemy) {
-          const awayDx = hero.pos.x - nearestEnemy.pos.x;
-          const awayDy = hero.pos.y - nearestEnemy.pos.y;
-          const awayDist = Math.hypot(awayDx, awayDy);
-          const dirX = awayDist > 1e-4 ? awayDx / awayDist : Math.cos(hero.facing);
-          const dirY = awayDist > 1e-4 ? awayDy / awayDist : Math.sin(hero.facing);
-          const dashDist = Math.max(120, Math.min(aimMeta.range, 260));
-          targetPos = {
-            x: clamp(hero.pos.x + dirX * dashDist, 0, this.latestView.mapWidth),
-            y: clamp(hero.pos.y + dirY * dashDist, 0, this.latestView.mapHeight),
-          };
-        } else if (nearestEnemy) {
-          targetPos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
-        } else {
-          targetPos = this.buildFacingFallbackTarget(hero, aimMeta.range);
-        }
-      } else {
-        targetPos = this.getPointerWorldPos(this.input.activePointer);
-      }
+      targetPos = this.getPointerWorldPos(this.input.activePointer);
       previewTargetPos = targetPos;
     }
 
@@ -1113,9 +1084,125 @@ export class BattleScene extends Phaser.Scene {
       ...(targetId !== undefined ? { targetId } : {}),
     });
 
-    this.activeCastPreviewSlot = slot;
-    this.activeCastPreviewTimer = CAST_PREVIEW_DURATION;
-    this.activeCastPreviewTarget = this.clampToSkillRange(hero.pos, previewTargetPos, aimMeta.range);
+    // Only flash ground cast telegraph when the skill is genuinely castable (unlocked, off CD, enough mana, not hard-CC'd)
+    if (this.canPlayerCastSkill(hero, slot)) {
+      this.activeCastPreviewSlot = slot;
+      this.activeCastPreviewTimer = CAST_PREVIEW_DURATION;
+      this.activeCastPreviewTarget = this.clampToSkillRange(hero.pos, previewTargetPos, aimMeta.range);
+    }
+  }
+
+  private canPlayerCastSkill(hero: UnitState, slot: SkillSlot): boolean {
+    if (!hero.alive) {
+      return false;
+    }
+    const aimMeta = this.activeSkillAimMeta[slot];
+    if (hero.skillRanks) {
+      if ((hero.skillRanks[slot] ?? 0) <= 0) {
+        return false;
+      }
+    } else if ((hero.level ?? 1) < aimMeta.unlockLevel) {
+      return false;
+    }
+    if ((hero.skillCooldownTicks?.[slot] ?? 0) > 0) {
+      return false;
+    }
+    const rank = Math.max(1, hero.skillRanks?.[slot] ?? 1);
+    const rankCosts = aimMeta.manaCosts;
+    const manaCost =
+      rankCosts && rankCosts.length > 0
+        ? rankCosts[Math.min(rank - 1, rankCosts.length - 1)]
+        : aimMeta.manaCost;
+    if (hero.mana + 1e-6 < manaCost) {
+      return false;
+    }
+    for (let i = 0; i < hero.statuses.length; i++) {
+      const st = hero.statuses[i];
+      if (st.remainingTicks <= 0) {
+        continue;
+      }
+      if (st.kind === 'stun' || st.kind === 'silence' || st.kind === 'taunt') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private resolveAutoSkillTarget(
+    hero: UnitState,
+    aimMeta: SkillAimMeta,
+  ): { targetPos?: Vec2; targetId?: EntityId; previewTargetPos: Vec2 } {
+    if (aimMeta.targetType === 'self') {
+      const selfPos = { x: hero.pos.x, y: hero.pos.y };
+      return { targetPos: selfPos, previewTargetPos: selfPos };
+    }
+    if (aimMeta.targetType === 'ally_or_tower') {
+      // Omit targetPos & targetId on cast so ally-shield skills run smart lowest-HP% selection;
+      // preview highlights that same lowest-HP% ally or tower in range (never the bottom-right HUD corner).
+      const smartAlly = this.findLowestHpRatioAllyOrTowerInRange(hero, aimMeta.range);
+      return {
+        targetPos: undefined,
+        targetId: undefined,
+        previewTargetPos: smartAlly
+          ? { x: smartAlly.pos.x, y: smartAlly.pos.y }
+          : { x: hero.pos.x, y: hero.pos.y },
+      };
+    }
+    if (aimMeta.targetType === 'unit') {
+      const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
+      if (nearestEnemy) {
+        const pos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
+        return { targetPos: pos, targetId: nearestEnemy.id, previewTargetPos: pos };
+      }
+      const fallback = this.buildFacingFallbackTarget(hero, aimMeta.range);
+      return { targetPos: fallback, previewTargetPos: fallback };
+    }
+    const nearestEnemy = this.findNearestEnemyToHero(hero, aimMeta.range + 220);
+    if (aimMeta.disengageAwayFromEnemy && nearestEnemy) {
+      const awayDx = hero.pos.x - nearestEnemy.pos.x;
+      const awayDy = hero.pos.y - nearestEnemy.pos.y;
+      const awayDist = Math.hypot(awayDx, awayDy);
+      const dirX = awayDist > 1e-4 ? awayDx / awayDist : Math.cos(hero.facing);
+      const dirY = awayDist > 1e-4 ? awayDy / awayDist : Math.sin(hero.facing);
+      const dashDist = Math.max(120, Math.min(aimMeta.range, 260));
+      const pos = {
+        x: clamp(hero.pos.x + dirX * dashDist, 0, this.latestView.mapWidth),
+        y: clamp(hero.pos.y + dirY * dashDist, 0, this.latestView.mapHeight),
+      };
+      return { targetPos: pos, previewTargetPos: pos };
+    }
+    if (nearestEnemy) {
+      const pos = { x: nearestEnemy.pos.x, y: nearestEnemy.pos.y };
+      return { targetPos: pos, previewTargetPos: pos };
+    }
+    const fallback = this.buildFacingFallbackTarget(hero, aimMeta.range);
+    return { targetPos: fallback, previewTargetPos: fallback };
+  }
+
+  private findLowestHpRatioAllyOrTowerInRange(hero: UnitState, range: number): UnitState | null {
+    const maxDistSq = range * range;
+    let best: UnitState | null = null;
+    let bestRatio = 1.01;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < this.latestView.units.length; i++) {
+      const u = this.latestView.units[i];
+      if (!u.alive || u.team !== 'ally' || (u.kind !== 'hero' && u.kind !== 'tower')) {
+        continue;
+      }
+      const dx = u.pos.x - hero.pos.x;
+      const dy = u.pos.y - hero.pos.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > maxDistSq) {
+        continue;
+      }
+      const ratio = u.maxHp > 0 ? u.hp / u.maxHp : 1;
+      if (ratio < bestRatio - 1e-4 || (Math.abs(ratio - bestRatio) <= 1e-4 && distSq < bestDistSq)) {
+        bestRatio = ratio;
+        bestDistSq = distSq;
+        best = u;
+      }
+    }
+    return best;
   }
 
   private buildFacingFallbackTarget(hero: UnitState, range: number): Vec2 {
@@ -1241,11 +1328,13 @@ export class BattleScene extends Phaser.Scene {
 
     if (this.hoveredSkill !== null) {
       const meta = this.activeSkillAimMeta[this.hoveredSkill];
-      const pointerPos = this.getPointerWorldPos(this.input.activePointer);
+      // HUD skill cards sit in the bottom-right corner; preview the actual smart auto-target
+      // that clicking that HUD card casts toward instead of projecting the bottom-right HUD cursor.
+      const resolved = this.resolveAutoSkillTarget(hero, meta);
       const clampedTarget =
         meta.targetType === 'self'
           ? { x: hero.pos.x, y: hero.pos.y }
-          : this.clampToSkillRange(hero.pos, pointerPos, meta.range);
+          : this.clampToSkillRange(hero.pos, resolved.previewTargetPos, meta.range);
       return {
         origin: hero.pos,
         range: meta.range,

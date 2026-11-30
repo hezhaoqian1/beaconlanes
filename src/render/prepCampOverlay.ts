@@ -653,6 +653,11 @@ const CAMP_CSS = `
   color: #9beeff;
   font-weight: 600;
 }
+.bl-camp-tower-actions.is-hidden,
+.bl-camp-mini-btn.is-hidden,
+.bl-camp-build-note.is-hidden {
+  display: none;
+}
 .bl-camp-companions {
   flex: 0 0 auto;
   padding: 5px 9px 6px;
@@ -724,6 +729,19 @@ const CAMP_CSS = `
 }
 `;
 
+interface TowerWorkCardRefs {
+  cardEl: HTMLDivElement;
+  nameEl: HTMLSpanElement;
+  pillEl: HTMLSpanElement;
+  hpTextEl: HTMLSpanElement;
+  barFillEl: HTMLDivElement;
+  actionsEl: HTMLDivElement;
+  repairBtn: HTMLButtonElement;
+  upgradeBtn: HTMLButtonElement;
+  rebuildBtn: HTMLButtonElement;
+  buildNoteEl: HTMLDivElement;
+}
+
 /**
  * Unified Prep-Phase Camp Market & Citadel Tower Works overlay ("烽火与星图" original style).
  * Mounts Heroes Team's 2-to-1 Camp Shop alongside live 3-lane Tower Repair/Upgrade/Rebuild
@@ -740,6 +758,8 @@ export class PrepCampOverlay {
   private readonly companionsListEl: HTMLDivElement;
   private readonly shopHandle: ShopPanelHandle;
   private readonly cleanupListeners: Array<() => void> = [];
+  private readonly worksLaneCountEls = new Map<LaneId, HTMLSpanElement>();
+  private readonly worksCardRefs = new Map<EntityId, TowerWorkCardRefs>();
 
   private open = false;
   private destroyed = false;
@@ -748,6 +768,7 @@ export class PrepCampOverlay {
   private selectedItemId: ItemId | null = null;
   private lastPhaseKey = '';
   private lastShopKey = '';
+  private lastWorksStructureKey = '';
   private lastWorksKey = '';
   private lastWorksPreKey = '';
   private lastCompanionsKey = '';
@@ -924,10 +945,14 @@ export class PrepCampOverlay {
     this.selectedItemId = null;
     this.lastPhaseKey = '';
     this.lastShopKey = '';
+    this.lastWorksStructureKey = '';
     this.lastWorksKey = '';
     this.lastWorksPreKey = '';
     this.lastCompanionsKey = '';
     this.lastCompanionsPreKey = '';
+    this.worksLaneCountEls.clear();
+    this.worksCardRefs.clear();
+    this.worksScrollEl.textContent = '';
     this.setOpen(false);
   }
 
@@ -1041,6 +1066,8 @@ export class PrepCampOverlay {
       this.cleanupListeners[i]();
     }
     this.cleanupListeners.length = 0;
+    this.worksLaneCountEls.clear();
+    this.worksCardRefs.clear();
     this.backdrop.remove();
 
     activeCampCount = Math.max(0, activeCampCount - 1);
@@ -1068,96 +1095,187 @@ export class PrepCampOverlay {
     return parts.join(';');
   }
 
+  private rebuildTowerWorksDom(vm: TowerWorksViewModel): void {
+    this.worksLaneCountEls.clear();
+    this.worksCardRefs.clear();
+    this.worksScrollEl.textContent = '';
+
+    for (let l = 0; l < vm.lanes.length; l++) {
+      const grp = vm.lanes[l];
+      const section = document.createElement('section');
+      section.className = 'bl-camp-lane-group';
+
+      const header = document.createElement('div');
+      header.className = 'bl-camp-lane-header';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = `${grp.label}防线`;
+      const countSpan = document.createElement('span');
+      header.append(labelSpan, countSpan);
+      section.append(header);
+      this.worksLaneCountEls.set(grp.lane, countSpan);
+
+      for (let t = 0; t < grp.towers.length; t++) {
+        const c = grp.towers[t];
+        const cardEl = document.createElement('div');
+        cardEl.className = 'bl-camp-tower-card';
+        cardEl.dataset.testid = `camp-tower-${c.lane}-${c.tier}`;
+
+        const topRow = document.createElement('div');
+        topRow.className = 'bl-camp-tower-top';
+        const nameWrap = document.createElement('span');
+        nameWrap.className = 'bl-camp-tower-name-wrap';
+        const nameEl = document.createElement('span');
+        nameEl.textContent = c.name;
+        const pillEl = document.createElement('span');
+        nameWrap.append(nameEl, pillEl);
+        const hpTextEl = document.createElement('span');
+        hpTextEl.className = 'bl-camp-tower-hp-text';
+        topRow.append(nameWrap, hpTextEl);
+
+        const barTrack = document.createElement('div');
+        barTrack.className = 'bl-camp-bar-track';
+        const barFillEl = document.createElement('div');
+        barFillEl.className = 'bl-camp-bar-fill';
+        barTrack.append(barFillEl);
+
+        const actionsEl = document.createElement('div');
+        actionsEl.className = 'bl-camp-tower-actions';
+
+        const repairBtn = document.createElement('button');
+        repairBtn.type = 'button';
+        repairBtn.className = 'bl-camp-mini-btn';
+        repairBtn.dataset.worksAction = 'repair';
+        repairBtn.dataset.towerId = String(c.towerId);
+
+        const upgradeBtn = document.createElement('button');
+        upgradeBtn.type = 'button';
+        upgradeBtn.className = 'bl-camp-mini-btn';
+        upgradeBtn.dataset.worksAction = 'upgrade';
+        upgradeBtn.dataset.towerId = String(c.towerId);
+
+        const rebuildBtn = document.createElement('button');
+        rebuildBtn.type = 'button';
+        rebuildBtn.className = 'bl-camp-mini-btn is-rebuild';
+        rebuildBtn.dataset.worksAction = 'rebuild';
+        rebuildBtn.dataset.towerId = String(c.towerId);
+
+        actionsEl.append(repairBtn, upgradeBtn, rebuildBtn);
+
+        const buildNoteEl = document.createElement('div');
+        buildNoteEl.className = 'bl-camp-build-note is-hidden';
+
+        cardEl.append(topRow, barTrack, actionsEl, buildNoteEl);
+        section.append(cardEl);
+
+        this.worksCardRefs.set(c.towerId, {
+          cardEl,
+          nameEl,
+          pillEl,
+          hpTextEl,
+          barFillEl,
+          actionsEl,
+          repairBtn,
+          upgradeBtn,
+          rebuildBtn,
+          buildNoteEl,
+        });
+      }
+
+      this.worksScrollEl.append(section);
+    }
+  }
+
   private renderTowerWorks(vm: TowerWorksViewModel): void {
     const summaryParts: string[] = [`存活 ${vm.livingCount}/${vm.totalCount}`];
     if (vm.rebuildingCount > 0) summaryParts.push(`施工 ${vm.rebuildingCount}`);
     if (vm.ruinedCount > 0) summaryParts.push(`待建 ${vm.ruinedCount}`);
     this.worksSummaryEl.textContent = summaryParts.join(' · ');
 
-    const htmlParts: string[] = [];
+    // Only rebuild Tower Works DOM when lane/tower structure changes so mid-wave gold/HP ticks
+    // update buttons in place and never detach a pressed button between mousedown and mouseup.
+    const structureKey = vm.lanes
+      .map((grp) => `${grp.lane}:${grp.towers.map((c) => `${c.towerId}-${c.tier}`).join(',')}`)
+      .join(';');
+    if (structureKey !== this.lastWorksStructureKey) {
+      this.lastWorksStructureKey = structureKey;
+      this.rebuildTowerWorksDom(vm);
+    }
+
     for (let l = 0; l < vm.lanes.length; l++) {
       const grp = vm.lanes[l];
-      const cardsHtml: string[] = [];
+      let aliveInLane = 0;
       for (let t = 0; t < grp.towers.length; t++) {
         const c = grp.towers[t];
         if (c.status === 'alive') {
-          const fillClass =
-            c.hpPct <= 30 ? ' is-low' : c.hpPct <= 60 ? ' is-warn' : '';
-          const repairLabel =
-            c.hp >= c.maxHp ? '满血' : `修缮 ${c.repairCost}g`;
-          const upgradeLabel =
+          aliveInLane += 1;
+        }
+        const ref = this.worksCardRefs.get(c.towerId);
+        if (!ref) {
+          continue;
+        }
+        ref.nameEl.textContent = c.name;
+        ref.cardEl.classList.toggle('is-building', c.status === 'rebuilding');
+        ref.cardEl.classList.toggle('is-ruined', c.status === 'ruined');
+
+        if (c.status === 'alive') {
+          ref.pillEl.className = 'bl-camp-lv-pill';
+          ref.pillEl.textContent = `Lv.${c.level}`;
+          ref.hpTextEl.textContent = `${c.hp} / ${c.maxHp}`;
+          ref.barFillEl.className =
+            c.hpPct <= 30
+              ? 'bl-camp-bar-fill is-low'
+              : c.hpPct <= 60
+                ? 'bl-camp-bar-fill is-warn'
+                : 'bl-camp-bar-fill';
+          ref.barFillEl.style.width = `${c.hpPct}%`;
+
+          ref.actionsEl.classList.remove('is-hidden');
+          ref.repairBtn.classList.remove('is-hidden');
+          ref.repairBtn.disabled = !c.canRepair;
+          ref.repairBtn.textContent = c.hp >= c.maxHp ? '满血' : `修缮 ${c.repairCost}g`;
+
+          ref.upgradeBtn.classList.remove('is-hidden');
+          ref.upgradeBtn.disabled = !c.canUpgrade;
+          ref.upgradeBtn.textContent =
             c.upgradeCost !== null ? `加固 Lv.${c.level + 1} (${c.upgradeCost}g)` : '已满级';
-          cardsHtml.push(`
-            <div class="bl-camp-tower-card" data-testid="camp-tower-${c.lane}-${c.tier}">
-              <div class="bl-camp-tower-top">
-                <span class="bl-camp-tower-name-wrap">
-                  <span>${escapeHtml(c.name)}</span>
-                  <span class="bl-camp-lv-pill">Lv.${c.level}</span>
-                </span>
-                <span class="bl-camp-tower-hp-text">${c.hp} / ${c.maxHp}</span>
-              </div>
-              <div class="bl-camp-bar-track">
-                <div class="bl-camp-bar-fill${fillClass}" style="width:${c.hpPct}%"></div>
-              </div>
-              <div class="bl-camp-tower-actions">
-                <button type="button" class="bl-camp-mini-btn" data-works-action="repair" data-tower-id="${c.towerId}" ${c.canRepair ? '' : 'disabled'}>${repairLabel}</button>
-                <button type="button" class="bl-camp-mini-btn" data-works-action="upgrade" data-tower-id="${c.towerId}" ${c.canUpgrade ? '' : 'disabled'}>${upgradeLabel}</button>
-              </div>
-            </div>
-          `);
+
+          ref.rebuildBtn.classList.add('is-hidden');
+          ref.buildNoteEl.classList.add('is-hidden');
         } else if (c.status === 'rebuilding') {
-          cardsHtml.push(`
-            <div class="bl-camp-tower-card is-building" data-testid="camp-tower-${c.lane}-${c.tier}">
-              <div class="bl-camp-tower-top">
-                <span class="bl-camp-tower-name-wrap">
-                  <span>${escapeHtml(c.name)}</span>
-                  <span class="bl-camp-state-pill is-building">施工中 · 余${c.wavesLeft}波</span>
-                </span>
-                <span class="bl-camp-tower-hp-text">${c.buildPct}%</span>
-              </div>
-              <div class="bl-camp-bar-track">
-                <div class="bl-camp-bar-fill is-building" style="width:${c.buildPct}%"></div>
-              </div>
-              <div class="bl-camp-build-note">已投入 ${c.rebuildCost}g · 再守 ${c.wavesLeft} 波自动满血完工</div>
-            </div>
-          `);
+          ref.pillEl.className = 'bl-camp-state-pill is-building';
+          ref.pillEl.textContent = `施工中 · 余${c.wavesLeft}波`;
+          ref.hpTextEl.textContent = `${c.buildPct}%`;
+          ref.barFillEl.className = 'bl-camp-bar-fill is-building';
+          ref.barFillEl.style.width = `${c.buildPct}%`;
+
+          ref.actionsEl.classList.add('is-hidden');
+          ref.buildNoteEl.classList.remove('is-hidden');
+          ref.buildNoteEl.textContent = `已投入 ${c.rebuildCost}g · 再守 ${c.wavesLeft} 波自动满血完工`;
         } else {
-          const rebuildLabel =
+          ref.pillEl.className = 'bl-camp-state-pill is-ruined';
+          ref.pillEl.textContent = '已摧毁';
+          ref.hpTextEl.textContent = `0 / ${c.maxHp}`;
+          ref.barFillEl.className = 'bl-camp-bar-fill';
+          ref.barFillEl.style.width = '0%';
+
+          ref.actionsEl.classList.remove('is-hidden');
+          ref.repairBtn.classList.add('is-hidden');
+          ref.upgradeBtn.classList.add('is-hidden');
+          ref.rebuildBtn.classList.remove('is-hidden');
+          ref.rebuildBtn.disabled = !c.canRebuild;
+          ref.rebuildBtn.textContent =
             vm.phase === 'prep'
               ? `开工重建 ${c.rebuildCost}g（2波完工）`
               : `备战期可重建 ${c.rebuildCost}g`;
-          cardsHtml.push(`
-            <div class="bl-camp-tower-card is-ruined" data-testid="camp-tower-${c.lane}-${c.tier}">
-              <div class="bl-camp-tower-top">
-                <span class="bl-camp-tower-name-wrap">
-                  <span>${escapeHtml(c.name)}</span>
-                  <span class="bl-camp-state-pill is-ruined">已摧毁</span>
-                </span>
-                <span class="bl-camp-tower-hp-text">0 / ${c.maxHp}</span>
-              </div>
-              <div class="bl-camp-bar-track">
-                <div class="bl-camp-bar-fill" style="width:0%"></div>
-              </div>
-              <div class="bl-camp-tower-actions">
-                <button type="button" class="bl-camp-mini-btn is-rebuild" data-works-action="rebuild" data-tower-id="${c.towerId}" ${c.canRebuild ? '' : 'disabled'}>${rebuildLabel}</button>
-              </div>
-            </div>
-          `);
+          ref.buildNoteEl.classList.add('is-hidden');
         }
       }
 
-      htmlParts.push(`
-        <section class="bl-camp-lane-group">
-          <div class="bl-camp-lane-header">
-            <span>${escapeHtml(grp.label)}防线</span>
-            <span>${grp.towers.filter((c) => c.status === 'alive').length} / ${grp.towers.length}</span>
-          </div>
-          ${cardsHtml.join('')}
-        </section>
-      `);
+      const countEl = this.worksLaneCountEls.get(grp.lane);
+      if (countEl) {
+        countEl.textContent = `${aliveInLane} / ${grp.towers.length}`;
+      }
     }
-
-    this.worksScrollEl.innerHTML = htmlParts.join('');
   }
 
   private renderCompanions(

@@ -7,6 +7,7 @@ import {
   CAMP_TOWER_REBUILD_COST,
   CAMP_TOWER_REPAIR_COST,
   getTowerUpgradeCost,
+  PrepCampOverlay,
 } from './prepCampOverlay.ts';
 
 describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
@@ -141,5 +142,212 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
     expect(vmFrac.damagedCount).toBe(0);
     expect(vmFrac.lanes[0].towers[0].hp).toBe(vmFrac.lanes[0].towers[0].maxHp);
     expect(vmFrac.lanes[0].towers[0].canRepair).toBe(false);
+  });
+
+  it('[Audit6 R6-BUG-1] updates Tower Works buttons in place across mid-wave gold & HP ticks without detaching pressed buttons', () => {
+    class FakeClassList {
+      private readonly set = new Set<string>();
+      sync(raw: string): void {
+        this.set.clear();
+        for (const token of raw.split(/\s+/)) {
+          if (token) this.set.add(token);
+        }
+      }
+      add(...tokens: string[]): void {
+        for (const t of tokens) if (t) this.set.add(t);
+      }
+      remove(...tokens: string[]): void {
+        for (const t of tokens) this.set.delete(t);
+      }
+      toggle(token: string, force?: boolean): boolean {
+        if (force === true) {
+          this.set.add(token);
+          return true;
+        }
+        if (force === false) {
+          this.set.delete(token);
+          return false;
+        }
+        if (this.set.has(token)) {
+          this.set.delete(token);
+          return false;
+        }
+        this.set.add(token);
+        return true;
+      }
+      contains(token: string): boolean {
+        return this.set.has(token);
+      }
+    }
+
+    class FakeElement {
+      tagName: string;
+      id = '';
+      type = '';
+      disabled = false;
+      parentNode: FakeElement | null = null;
+      readonly children: FakeElement[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly style: Record<string, string> = {};
+      readonly classList = new FakeClassList();
+      innerHTMLWrites = 0;
+      private _className = '';
+      private _textContent = '';
+      private _innerHTML = '';
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(val: string) {
+        this._className = val;
+        this.classList.sync(val);
+      }
+      get textContent(): string {
+        return this._textContent;
+      }
+      set textContent(val: string) {
+        this._textContent = val;
+        if (val === '') {
+          for (const child of this.children) child.parentNode = null;
+          this.children.length = 0;
+        }
+      }
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this.innerHTMLWrites += 1;
+        this._innerHTML = val;
+        for (const child of this.children) child.parentNode = null;
+        this.children.length = 0;
+      }
+      get isConnected(): boolean {
+        let cur: FakeElement | null = this;
+        while (cur) {
+          if (cur === rootBody) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      append(...nodes: Array<FakeElement | string>): void {
+        for (const n of nodes) {
+          if (typeof n !== 'string') {
+            n.parentNode = this;
+            this.children.push(n);
+          }
+        }
+      }
+      appendChild(node: FakeElement): FakeElement {
+        node.parentNode = this;
+        this.children.push(node);
+        return node;
+      }
+      remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      setAttribute(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      blur(): void {}
+      querySelector(): FakeElement {
+        const stub = new FakeElement('div');
+        this.appendChild(stub);
+        return stub;
+      }
+      querySelectorAll(): FakeElement[] {
+        return [];
+      }
+      findFirst(predicate: (el: FakeElement) => boolean): FakeElement | null {
+        if (predicate(this)) return this;
+        for (const c of this.children) {
+          const hit = c.findFirst(predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+    }
+
+    const rootHead = new FakeElement('head');
+    const rootBody = new FakeElement('body');
+    const fakeDocument = {
+      head: rootHead,
+      body: rootBody,
+      createElement: (tag: string) => new FakeElement(tag),
+      getElementById: (id: string) => rootHead.findFirst((el) => el.id === id),
+    };
+
+    const g = globalThis as unknown as { document?: unknown };
+    const hadDoc = 'document' in g;
+    const prevDoc = g.document;
+    g.document = fakeDocument;
+
+    try {
+      const overlay = new PrepCampOverlay(
+        {
+          onBuyItem: () => {},
+          onSellItem: () => {},
+          onRepairTower: () => {},
+          onUpgradeTower: () => {},
+          onRebuildTower: () => {},
+          onAssignCompanionLane: () => {},
+          onStartWaveEarly: () => {},
+        },
+        rootBody as unknown as HTMLElement,
+      );
+
+      const world = new SimWorld({
+        seed: 46011,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      const baseView = world.getWorldView();
+      const targetTower = baseView.units.find(
+        (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+      )!;
+      const waveView1 = {
+        ...baseView,
+        phase: 'wave' as const,
+        economy: { ...baseView.economy, gold: 420 },
+        units: baseView.units.map((u) => (u.id === targetTower.id ? { ...u, hp: 820 } : u)),
+      };
+
+      overlay.setOpen(true, waveView1, true);
+      const repairBtn = rootBody.findFirst(
+        (el) => el.dataset.worksAction === 'repair' && el.dataset.towerId === String(targetTower.id),
+      );
+      expect(repairBtn).not.toBeNull();
+      expect(repairBtn!.isConnected).toBe(true);
+      expect(repairBtn!.disabled).toBe(false);
+
+      // Simulate mid-wave gold kill bounty + tower taking siege hits between mousedown and mouseup
+      const waveView2 = {
+        ...waveView1,
+        economy: { ...waveView1.economy, gold: 444 },
+        units: waveView1.units.map((u) => (u.id === targetTower.id ? { ...u, hp: 760 } : u)),
+      };
+      overlay.update(waveView2, true);
+
+      const repairBtnAfter = rootBody.findFirst(
+        (el) => el.dataset.worksAction === 'repair' && el.dataset.towerId === String(targetTower.id),
+      );
+      // Exact same button instance stays connected so click events are never dropped mid-wave
+      expect(repairBtnAfter).toBe(repairBtn);
+      expect(repairBtn!.isConnected).toBe(true);
+      expect(repairBtn!.disabled).toBe(false);
+
+      overlay.destroy();
+    } finally {
+      if (hadDoc) {
+        g.document = prevDoc;
+      } else {
+        delete g.document;
+      }
+    }
   });
 });
