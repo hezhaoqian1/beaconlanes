@@ -785,7 +785,7 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     }); // dist 180 > 115 lair proximity -> skipped by self-centered E/W
     const units = [hero, allyHero, closeBoss, nearFlying, nearSiege, farSniperTarget, invulnEnemy, dormantBeast];
 
-    // 1) Q preview: multi-arrow shotgun on closeBoss, excludes invulnerable, and blocks center rays behind an invulnerable frontliner
+    // 1) Q preview: multi-arrow shotgun on closeBoss, pierces up to 3 enemies per ray (invulnerable consumes a pierce slot without taking damage)
     const qPrev = computeWindplumeQPreview(hero, units, closeBoss.pos);
     expect(qPrev.canCast).toBe(true);
     expect(qPrev.rayDirs).toHaveLength(5);
@@ -793,13 +793,32 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(qPrev.totalTargetIds).toContain(closeBoss.id);
     expect(qPrev.totalTargetIds).not.toContain(invulnEnemy.id);
 
-    const invulnBlocker = makeEnemy(60, { x: 600, y: 1120 }, {
-      radius: 40,
+    // Column of 4 enemies along center ray: invulnerable frontliner consumes slot 0, 2nd & 3rd get pierced (0.8 / 0.64), 4th beyond 3-target pierce cap is NOT hit
+    const colInvuln = makeEnemy(60, { x: 600, y: 1120 }, {
+      radius: 16,
       statuses: [{ id: 'inv_blk', kind: 'invulnerable', sourceId: 60, remainingTicks: 180, magnitude: 1 }],
     });
-    const behindBlocker = makeEnemy(61, { x: 600, y: 980 }, { radius: 16 });
-    const qBlockedPrev = computeWindplumeQPreview(hero, [hero, invulnBlocker, behindBlocker], behindBlocker.pos);
-    expect(qBlockedPrev.totalTargetIds).toEqual([]);
+    const colSecond = makeEnemy(61, { x: 600, y: 1020 }, { radius: 16, armor: 0, hp: 2000, maxHp: 2000 });
+    const colThird = makeEnemy(62, { x: 600, y: 920 }, { radius: 16, armor: 0, hp: 2000, maxHp: 2000 });
+    const colFourth = makeEnemy(63, { x: 600, y: 820 }, { radius: 16, armor: 0, hp: 2000, maxHp: 2000 });
+    const colUnits = [hero, colInvuln, colSecond, colThird, colFourth];
+    const qPiercePrev = computeWindplumeQPreview(hero, colUnits, colSecond.pos);
+    expect(qPiercePrev.totalTargetIds).toEqual([61, 62]);
+    expect(qPiercePrev.targetHits.find((t) => t.targetId === 61)?.multiplier).toBeCloseTo(0.8, 2);
+    expect(qPiercePrev.targetHits.find((t) => t.targetId === 62)?.multiplier).toBeCloseTo(0.64, 2);
+
+    // Live Q cast matches computeWindplumeQPreview 1:1 on the exact same 4-enemy column
+    const colHarness = createMockHarness(colUnits);
+    const colSys = createHeroSystem();
+    expect(colSys.hooks.onHeroSkillCast?.(colHarness.ctx, hero, 'Q', colSecond.pos)).toBe(true);
+    const hit61 = colHarness.damageRequests.find((r) => r.targetId === 61);
+    const hit62 = colHarness.damageRequests.find((r) => r.targetId === 62);
+    const hit63 = colHarness.damageRequests.find((r) => r.targetId === 63);
+    expect(hit61?.amount).toBeCloseTo(qPiercePrev.singleArrowDamage * 0.8, 4);
+    expect(hit62?.amount).toBeCloseTo(qPiercePrev.singleArrowDamage * 0.64, 4);
+    expect(hit63).toBeUndefined();
+    hero.skillCooldownTicks!.Q = 0;
+    hero.mana = hero.maxMana;
 
     // 2) W preview: playBounds clamping, cyclone hits closeBoss (dist 80 <= 125) & excludes invuln/dormantBeast, root blocks W
     const wPrev = computeWindplumeWPreview(hero, units, { x: 600, y: 1700 }, 1200, 1800, {

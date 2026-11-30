@@ -311,7 +311,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(h.zones.some((z) => z.label === '星弧扩爆' && z.radius === STARSPARK_Q_EXPANDED_RADIUS)).toBe(true);
   });
 
-  it('W 炽焰星轨 lays a 400x120 scorched trail for 4s that pulses 9 times, slows 25% without duplicating slow/burn statuses, and ramps 星灼 to 3 stacks', () => {
+  it('W 炽焰星轨 lays a 400x120 scorched trail for 3s that pulses 7 times, slows 15% without duplicating slow/burn statuses, and ramps 星灼 to 3 stacks', () => {
     const hero = createStarsparkUnit(4, { x: 600, y: 1300 });
     const inTrail = createEnemy(10, { x: 600, y: 1050 }, { hp: 3000, maxHp: 3000 });
     const outside = createEnemy(11, { x: 740, y: 1050 }, { hp: 3000, maxHp: 3000 });
@@ -320,7 +320,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
 
     expect(castStarsparkSkill(h.ctx, hero, 'W', state, 0, 0, { x: 600, y: 900 })).toBe(true);
     expect(h.damageLog.filter((d) => d.targetId === 10)).toHaveLength(1);
-    expect(inTrail.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.25)).toBe(true);
+    expect(inTrail.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.15)).toBe(true);
 
     h.stepTicks(STARSPARK_W_PULSE_INTERVAL_TICKS * STARSPARK_W_TOTAL_PULSES, hero, state);
     const hits = h.damageLog.filter((d) => d.targetId === 10);
@@ -328,14 +328,14 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(hits.every((d) => d.sourceKind === 'dot')).toBe(true);
     expect(h.damageLog.some((d) => d.targetId === 11)).toBe(false);
     const totalDealt = hits.reduce((sum, d) => sum + d.dealt, 0);
-    expect(totalDealt).toBeCloseTo(124 + 0.52 * hero.abilityPower, 3);
+    expect(totalDealt).toBeCloseTo(83 + 0.37 * hero.abilityPower, 3);
     expect(state.burnTargets.get(10)?.stacks).toBe(STARSPARK_MAX_BURN_STACKS);
     expect(inTrail.statuses.filter((s) => s.kind === 'burn')).toHaveLength(1);
     expect(inTrail.statuses.filter((s) => s.kind === 'slow')).toHaveLength(1);
   });
 
-  it('E 聚星折跃 pulls minions (resisting boss/beast), refunds 14 (Lv2) / 20 (Lv9) mana per hit capped at 5 enemies', () => {
-    // Lv2 Rank 1: 14 mana/hit, boss & beast resist pull while still taking damage & counting for mana
+  it('E 聚星折跃 pulls minions (resisting boss/beast), refunds 10 (Lv2) / 15 (Lv9) mana per hit capped at 5 enemies', () => {
+    // Lv2 Rank 1: 10 mana/hit, boss & beast resist pull while still taking damage & counting for mana
     const heroLv2 = createStarsparkUnit(2, { x: 600, y: 1200 });
     heroLv2.mana = 200;
     const center = { x: 600, y: 950 };
@@ -348,7 +348,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(beast.pos.x).toBe(490);
     expect(stLv2.lastEManaRestored).toBe(2 * STARSPARK_E_MANA_PER_HIT[0]!);
 
-    // Lv9 Rank 2: 7 enemies -> pulls all minions & caps refund at 5 * 20 = 100 mana
+    // Lv9 Rank 2: 7 enemies -> pulls all minions & caps refund at 5 * 15 = 75 mana
     const hero = createStarsparkUnit(9, { x: 600, y: 1200 });
     hero.mana = 200;
     const enemies = Array.from({ length: 7 }, (_, i) => {
@@ -370,7 +370,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(hero.mana).toBeCloseTo(200 - 75 + expectedRefund, 4);
   });
 
-  it('R 陨星天坠 impacts after 0.85s with 1.2s stun + 3-stack 星灼 + 3s crater; Lv6 spawns 0 mini-meteors, Lv12 scatters 3', () => {
+  it('R 陨星天坠 impacts after 0.85s with 0.75s stun + 3-stack 星灼 + 2s crater; Lv6 spawns 0 mini-meteors, Lv12 scatters 3', () => {
     // Lv6 Rank 1: NO mini-meteors
     const heroLv6 = createStarsparkUnit(6, { x: 600, y: 1300 });
     const targetLv6 = createEnemy(10, { x: 600, y: 920 }, { hp: 2500, maxHp: 2500 });
@@ -412,7 +412,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(state.burnTargets.get(11)?.stacks).toBe(1);
 
     const mainHitsAtImpact = h.damageLog.filter((d) => d.targetId === 10).length;
-    h.stepTicks(3 * SIM_TICK_RATE, hero, state);
+    h.stepTicks(STARSPARK_R_CRATER_DURATION_TICKS, hero, state);
     expect(h.damageLog.filter((d) => d.targetId === 10).length).toBeGreaterThan(mainHitsAtImpact);
     expect(state.craters).toHaveLength(0);
   });
@@ -622,10 +622,10 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(wPrevPlayer.startPos).toEqual({ x: 600, y: 1200 });
     expect(wPrevPlayer.endPos).toEqual({ x: 600, y: 1200 - STARSPARK_W_RANGE });
     expect(wPrevPlayer.halfWidth).toBe(STARSPARK_W_HALF_WIDTH);
-    expect(wPrevPlayer.durationSeconds).toBe(4);
+    expect(wPrevPlayer.durationSeconds).toBe(3);
     expect(wPrevPlayer.hitTargetIds).toEqual([10, 11, 15]);
     expect(wPrevPlayer.willReachMaxBurnTargetIds).toEqual([10]);
-    const expectedWTotal = 170 + 0.52 * hero.abilityPower;
+    const expectedWTotal = 116 + 0.37 * hero.abilityPower;
     expect(wPrevPlayer.totalTrailDamage).toBeCloseTo(expectedWTotal, 4);
     expect(wPrevPlayer.damagePerPulse).toBeCloseTo(expectedWTotal / STARSPARK_W_TOTAL_PULSES, 4);
 
@@ -693,12 +693,12 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(ePrevLv9.canCast).toBe(true);
     expect(ePrevLv9.center).toEqual(vortexAim);
     expect(ePrevLv9.radius).toBe(STARSPARK_E_RADIUS);
-    // 7 valid enemies hit (invulnerable 27 excluded), mana refund strictly capped at 5 * 20 = 100
+    // 7 valid enemies hit (invulnerable 27 excluded), mana refund strictly capped at 5 * 15 = 75
     expect(ePrevLv9.hitTargetIds).toEqual([20, 21, 22, 23, 24, 25, 26]);
     expect(ePrevLv9.expectedManaRefund).toBe(
       STARSPARK_E_MANA_MAX_TARGETS * STARSPARK_E_MANA_PER_HIT[1]!,
     );
-    expect(ePrevLv9.expectedDamage).toBeCloseTo(116 + 0.44 * heroLv9.abilityPower, 4);
+    expect(ePrevLv9.expectedDamage).toBeCloseTo(88 + 0.34 * heroLv9.abilityPower, 4);
     expect(ePrevLv9.willTriggerMaxBurnTargetIds).toEqual([20, 23]);
     // Boss (23) and Tower (24) resist pull -> omitted from pullPreviews
     expect(ePrevLv9.pullPreviews.map((p) => p.targetId)).toEqual([20, 21, 22, 25, 26]);
@@ -710,7 +710,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     const staticPull = ePrevLv9.pullPreviews.find((p) => p.targetId === 22)!;
     expect(staticPull.toPos).toEqual(staticPull.fromPos);
 
-    // Lv2 Rank 1 mana cap = 5 * 14 = 70
+    // Lv2 Rank 1 mana cap = 5 * 10 = 50
     const ePrevLv2 = computeStarsparkEPreview(heroLv2, eUnits, vortexAim, 1200, 1800, playBounds);
     expect(ePrevLv2.expectedManaRefund).toBe(
       STARSPARK_E_MANA_MAX_TARGETS * STARSPARK_E_MANA_PER_HIT[0]!,
@@ -742,7 +742,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(rPrevLv6.miniMeteors).toHaveLength(0);
     expect(rPrevLv6.primaryHitTargetIds).toEqual([30]);
     expect(rPrevLv6.totalUniqueHitTargetIds).toEqual([30]);
-    expect(rPrevLv6.primaryDamage).toBeCloseTo(195 + 0.72 * heroLv6.abilityPower, 4);
+    expect(rPrevLv6.primaryDamage).toBeCloseTo(180 + 0.66 * heroLv6.abilityPower, 4);
     expect(rPrevLv6.miniMeteorDamage).toBe(0);
     const expectedCraterPulses = Math.floor(
       STARSPARK_R_CRATER_DURATION_TICKS / STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS,
@@ -776,7 +776,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(rPrevLv12.miniMeteors[0]!.hitTargetIds).toEqual([31]);
     expect(rPrevLv12.totalUniqueHitTargetIds).toEqual([30, 31]);
     expect(rPrevLv12.chainPrimedTargetIds).toEqual([30, 31]); // 30 via primary 3-stack, 31 via 2 + 1 = 3!
-    expect(rPrevLv12.primaryDamage).toBeCloseTo(290 + 0.72 * hero.abilityPower, 4);
+    expect(rPrevLv12.primaryDamage).toBeCloseTo(270 + 0.66 * hero.abilityPower, 4);
     expect(rPrevLv12.miniMeteorDamage).toBeCloseTo(
       rPrevLv12.primaryDamage * STARSPARK_R_MINI_METEOR_DAMAGE_RATIO,
       4,
@@ -878,10 +878,10 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     const h = createHarness([hero, victim1, victim2]);
     const state = createStarsparkRuntimeState();
 
-    // 1) E refund flash: 2 hits at Lv12 -> +40 mana, 2.2s flash window; lastEManaRestored preserved after flash expires
+    // 1) E refund flash: 2 hits at Lv12 -> +30 mana, 2.2s flash window; lastEManaRestored preserved after flash expires
     expect(castStarsparkSkill(h.ctx, hero, 'E', state, 0, 0, { x: 600, y: 950 })).toBe(true);
     const snapAfterE = snapshotStarsparkRuntime(state, h.getTick());
-    expect(snapAfterE.lastEManaRestored).toBe(40);
+    expect(snapAfterE.lastEManaRestored).toBe(30);
     expect(snapAfterE.eRefundFlashRemainingSeconds).toBeCloseTo(
       STARSPARK_E_REFUND_FLASH_TICKS / SIM_TICK_RATE,
       2,
@@ -889,23 +889,23 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     h.stepTicks(STARSPARK_E_REFUND_FLASH_TICKS, hero, state);
     const snapAfterEExpire = snapshotStarsparkRuntime(state, h.getTick());
     expect(snapAfterEExpire.eRefundFlashRemainingSeconds).toBe(0);
-    expect(snapAfterEExpire.lastEManaRestored).toBe(40);
+    expect(snapAfterEExpire.lastEManaRestored).toBe(30);
 
-    // 2) W scorched trail countdown: 4.0s -> 3.0s after 60 ticks -> 0s after expiry
+    // 2) W scorched trail countdown: 3.0s -> 2.0s after 60 ticks -> 0s after expiry
     expect(castStarsparkSkill(h.ctx, hero, 'W', state, 0, 0, { x: 600, y: 800 })).toBe(true);
-    expect(snapshotStarsparkRuntime(state, h.getTick()).activeTrailRemainingSeconds).toBeCloseTo(
-      4.0,
-      2,
-    );
-    h.stepTicks(SIM_TICK_RATE, hero, state);
     expect(snapshotStarsparkRuntime(state, h.getTick()).activeTrailRemainingSeconds).toBeCloseTo(
       3.0,
       2,
     );
-    h.stepTicks(3 * SIM_TICK_RATE, hero, state);
+    h.stepTicks(SIM_TICK_RATE, hero, state);
+    expect(snapshotStarsparkRuntime(state, h.getTick()).activeTrailRemainingSeconds).toBeCloseTo(
+      2.0,
+      2,
+    );
+    h.stepTicks(2 * SIM_TICK_RATE, hero, state);
     expect(snapshotStarsparkRuntime(state, h.getTick()).activeTrailRemainingSeconds).toBe(0);
 
-    // 3) R primary meteor countdown (0.85s -> 0.35s -> 0 on impact even while Lv12 mini-meteors remain) & 3.0s crater countdown
+    // 3) R primary meteor countdown (0.85s -> 0.35s -> 0 on impact even while Lv12 mini-meteors remain) & 2.0s crater countdown
     hero.mana = hero.maxMana;
     expect(castStarsparkSkill(h.ctx, hero, 'R', state, 0, 0, { x: 600, y: 950 })).toBe(true);
     expect(snapshotStarsparkRuntime(state, h.getTick()).activeMeteorCountdownSeconds).toBeCloseTo(
@@ -922,13 +922,13 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     const snapImpact = snapshotStarsparkRuntime(state, h.getTick());
     expect(snapImpact.pendingMeteorCount).toBe(3); // Lv12 mini-meteors still pending
     expect(snapImpact.activeMeteorCountdownSeconds).toBe(0); // Only primary meteor counts
-    expect(snapImpact.activeCraterRemainingSeconds).toBeCloseTo(3.0, 2);
+    expect(snapImpact.activeCraterRemainingSeconds).toBeCloseTo(2.0, 2);
     h.stepTicks(SIM_TICK_RATE, hero, state);
     expect(snapshotStarsparkRuntime(state, h.getTick()).activeCraterRemainingSeconds).toBeCloseTo(
-      2.0,
+      1.0,
       2,
     );
-    h.stepTicks(2 * SIM_TICK_RATE, hero, state);
+    h.stepTicks(SIM_TICK_RATE, hero, state);
     expect(snapshotStarsparkRuntime(state, h.getTick()).activeCraterRemainingSeconds).toBe(0);
 
     // 4) Chain detonation flash triggered inside tickStarspark pending Q orb starts at EXACT full 2.2s (no off-by-one!)

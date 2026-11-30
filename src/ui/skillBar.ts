@@ -133,6 +133,7 @@ import {
   WINDPLUME_MAX_STACKS,
   WINDPLUME_PIERCING_SHOT_AD_RATIO,
   WINDPLUME_PIERCING_SHOT_INTERVAL,
+  WINDPLUME_Q_MAX_PIERCE_TARGETS,
   WINDPLUME_Q_REPEAT_HIT_MULT,
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   WINDPLUME_R_BONUS_MULT,
@@ -270,7 +271,7 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
     case 'windplume_q': {
       const arrows = WINDPLUME_Q_SPREAD_ANGLES_RAD.length;
       const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
-      return `（单箭 · ${arrows}箭贴脸最高 ${maxMult}×）`;
+      return `（单箭最多穿透${WINDPLUME_Q_MAX_PIERCE_TARGETS}敌 · ${arrows}箭贴脸最高 ${maxMult}×）`;
     }
     case 'windplume_w': {
       const slowPct = formatPercentRatio(WINDPLUME_W_SLOW_MAGNITUDE);
@@ -989,7 +990,7 @@ export function renderSkillBarTooltipHtml(
           STARSPARK_CHAIN_LEVEL_DAMAGE * liveStats.level +
           STARSPARK_CHAIN_AP_RATIO * liveStats.abilityPower,
       );
-      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${maxBurnBase} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${STARSPARK_CHAIN_BASE_DAMAGE} + ${STARSPARK_CHAIN_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
+      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${formatFormulaNumber(maxBurnBase)} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${formatFormulaNumber(STARSPARK_CHAIN_BASE_DAMAGE)} + ${formatFormulaNumber(STARSPARK_CHAIN_LEVEL_DAMAGE)}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
       const passiveEstimateText = `当前 Lv.${liveStats.level} 满层约 ${burn3Dps}/s · 殉爆约 ${chainEst}（税前）`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>

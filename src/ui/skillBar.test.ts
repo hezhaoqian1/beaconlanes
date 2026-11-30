@@ -558,11 +558,11 @@ describe('SkillBar view model & procedural SVG icons', () => {
       maxHp: 1100,
     });
     expect(ssRFormula.formulaText).toBe(
-      '魔法伤害：195 / 290 + 72% 法强（0.85s预警 · 210码1.2s眩晕+3s陨坑 · 12级+3颗小星陨）',
+      '魔法伤害：180 / 270 + 66% 法强（0.85s预警 · 210码0.75s眩晕+2s陨坑 · 12级+3颗小星陨）',
     );
-    expect(ssRFormula.estimateValue).toBe(434);
+    expect(ssRFormula.estimateValue).toBe(402);
     expect(ssRFormula.estimateText).toBe(
-      '当前 2 阶约 434（税前 · 陨坑总伤约 156 · 12级小星陨各约 78）',
+      '当前 2 阶约 402（税前 · 陨坑总伤约 68 · 12级小星陨各约 52）',
     );
   });
 });
@@ -1040,7 +1040,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(lkQFormula.estimateText).toBe('当前 2 阶约 138（低血约 179 · 对敌 99 税前魔伤）');
 
       expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
-        '（单箭 · 5箭贴脸最高 2.4×）',
+        '（单箭最多穿透3敌 · 5箭贴脸最高 2.4×）',
       );
       expect(formatSkillFormula(HERO_MAP.ironwall.skills.R).formulaText).toContain(
         '（40%瞬发+60%震伤 · 12级+50%二爆）',
@@ -1048,7 +1048,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(formatSkillFormula(HERO_MAP.nightswallow.skills.Q).formulaText).toContain(
         '（单刃 · 交汇主目标 1.65×）',
       );
-      expect(formatSkillFormula(HERO_MAP.starspark.skills.W).formulaText).toContain('（4秒9跳总伤）');
+      expect(formatSkillFormula(HERO_MAP.starspark.skills.W).formulaText).toContain('（3秒7跳总伤）');
       expect(formatSkillFormula(HERO_MAP.lanternkeeper.skills.E).formulaText).toContain(
         '（4秒5跳总伤 · 友军+30%移速/+15%攻速 · 敌30%减速/打断冲锋）',
       );
@@ -1319,26 +1319,26 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(wpLv12Vm.slots[2]?.activeBuffSeconds).toBeCloseTo(4.2, 3);
     expect(wpLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(3.6, 3);
 
-    // Passive「顺风连弦」formula bar: 120 * 0.32 = 38.4 -> 38
+    // Passive「顺风连弦」formula bar: 120 * 0.6 = 72
     const pHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'P');
-    expect(pHtml).toContain('第4箭贯风：32% 攻击穿透物理伤害');
+    expect(pHtml).toContain('第4箭贯风：60% 攻击穿透物理伤害');
     expect(pHtml).toContain('每层风势+3.5%攻速/+3%移速 · 上限6层 4s · 走位≥18码普攻刷新');
-    expect(pHtml).toContain('当前贯风约 38（税前） · 满层 +21%攻速/+18%移速');
+    expect(pHtml).toContain('当前贯风约 72（税前） · 满层 +21%攻速/+18%移速');
 
-    // Q: 150 + 0.58 * 120 = 219.6 -> 220; 5-arrow max = 219.6 * 2.4 = 527.04 -> 527
+    // Q: 165 + 0.62 * 120 = 239.4 -> 239; 5-arrow max = 239.4 * 2.4 = 574.56 -> 575
     const qHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'Q');
-    expect(qHtml).toContain('（单箭 · 5箭贴脸最高 2.4×）');
-    expect(qHtml).toContain('当前 3 阶约 220（税前 · 贴脸满箭约 527）');
+    expect(qHtml).toContain('（单箭最多穿透3敌 · 5箭贴脸最高 2.4×）');
+    expect(qHtml).toContain('当前 3 阶约 239（税前 · 贴脸满箭约 575）');
 
     // W(F): 130 + 0.4 * 120 = 178
     const wHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'W');
     expect(wHtml).toContain('（滑步240码 · 气旋35%减速击退 · 2s射程+45）');
     expect(wHtml).toContain('当前 3 阶约 178（税前）');
 
-    // R: 335 + 0.9 * 120 = 443; +20% bonus = 531.6 -> 532
+    // R: 355 + 0.95 * 120 = 469; +20% bonus = 562.8 -> 563
     const rHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'R');
     expect(rHtml).toContain('（860码贯通 · 对空/450码外+20% · 12级4s顺风+25%移速）');
-    expect(rHtml).toContain('当前 2 阶约 443（税前 · 远距/对空约 532）');
+    expect(rHtml).toContain('当前 2 阶约 469（税前 · 远距/对空约 563）');
 
     withSkillBarStubDom((container) => {
       const handle = mountSkillBar(container as unknown as HTMLElement, {
@@ -1358,11 +1358,11 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(statusTagsEl.innerHTML).toContain('贯岳 5敌 · 远狙2');
       expect(statusTagsEl.innerHTML).not.toContain('0.0s');
 
-      // Passive tooltip refreshes live when attackDamage rises (120 -> 200 => 38 -> 64)
+      // Passive tooltip refreshes live when attackDamage rises (120 -> 200 => 72 -> 120)
       handle.setTooltipSlot('P');
-      expect(tooltipEl.innerHTML).toContain('当前贯风约 38（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 72（税前）');
       handle.update({ ...wpLv12Vm, attackDamage: 200 });
-      expect(tooltipEl.innerHTML).toContain('当前贯风约 64（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 120（税前）');
 
       // When not piercing ready and no active flashes, falls back to restrained shot counter
       handle.update({
@@ -1427,26 +1427,26 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(ssLv12Vm.slots[1]?.activeBuffSeconds).toBeCloseTo(3.2, 3);
     expect(ssLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(0.65, 3);
 
-    // Passive「余烬星链」formula: 3-stack DPS = 15 + 0.135*200 = 42/s; chain = 24 + 54 + 40 = 118
+    // Passive「余烬星链」formula: 3-stack DPS = 11.1 + 0.099*200 = 30.9 -> 31/s; chain = 15 + 36 + 28 = 79
     const pHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'P');
-    expect(pHtml).toContain('3层星灼每秒：15 + 13.5% 法强（4s） · 140码殉爆：24 + 4.5×等级 + 20% 法强');
-    expect(pHtml).toContain('当前 Lv.12 满层约 42/s · 殉爆约 118（税前）');
+    expect(pHtml).toContain('3层星灼每秒：11.1 + 9.9% 法强（3s） · 140码殉爆：15 + 3×等级 + 14% 法强');
+    expect(pHtml).toContain('当前 Lv.12 满层约 31/s · 殉爆约 79（税前）');
 
     // Q/W/E/R clarifications & live estimates
     const qHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'Q');
-    expect(qHtml).toContain('（0.25s延迟 · 115码 / 命中星灼扩至155码）');
-    // W: 170 + 0.52*200 = 274; per pulse = round(274/9) = 30
+    expect(qHtml).toContain('（0.25s延迟 · 115码 / 命中星灼扩至140码）');
+    // W: 116 + 0.37*200 = 190; per pulse = round(190/7) = 27
     const wHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'W');
-    expect(wHtml).toContain('（4秒9跳总伤）');
-    expect(wHtml).toContain('当前 3 阶约 274（税前 · 每跳约 30 · 25%减速）');
-    // E: 116 + 0.44*200 = 204; max 5-hit refund = 100
+    expect(wHtml).toContain('（3秒7跳总伤）');
+    expect(wHtml).toContain('当前 3 阶约 190（税前 · 每跳约 27 · 15%减速）');
+    // E: 88 + 0.34*200 = 156; max 5-hit refund = 75
     const eHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'E');
-    expect(eHtml).toContain('（165码聚怪 · 每敌回14/20蓝，上限5敌）');
-    expect(eHtml).toContain('当前 2 阶约 204（税前 · 满5敌回蓝 +100）');
-    // R: 290 + 0.72*200 = 434; crater = (12 + 0.07*200)*6 = 156; mini = round(434*0.18) = 78
+    expect(eHtml).toContain('（165码聚怪 · 每敌回10/15蓝，上限5敌）');
+    expect(eHtml).toContain('当前 2 阶约 156（税前 · 满5敌回蓝 +75）');
+    // R: 270 + 0.66*200 = 402; crater = round((8.5 + 0.042*200)*4) = 68; mini = round(402*0.13) = 52
     const rHtml = renderSkillBarTooltipHtml(ssLv12Vm, 'R');
-    expect(rHtml).toContain('（0.85s预警 · 210码1.2s眩晕+3s陨坑 · 12级+3颗小星陨）');
-    expect(rHtml).toContain('当前 2 阶约 434（税前 · 陨坑总伤约 156 · 12级小星陨各约 78）');
+    expect(rHtml).toContain('（0.85s预警 · 210码0.75s眩晕+2s陨坑 · 12级+3颗小星陨）');
+    expect(rHtml).toContain('当前 2 阶约 402（税前 · 陨坑总伤约 68 · 12级小星陨各约 52）');
 
     withSkillBarStubDom((container) => {
       const handle = mountSkillBar(container as unknown as HTMLElement, {
@@ -1464,11 +1464,11 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(statusTagsEl.innerHTML).toContain('陨星预警 0.7s');
       expect(statusTagsEl.innerHTML).toContain('余烬连锁 ×2!');
 
-      // Passive tooltip refreshes immediately when AP rises (200 -> 300 => burn 56/s, chain 138)
+      // Passive tooltip refreshes immediately when AP rises (200 -> 300 => burn 41/s, chain 93)
       handle.setTooltipSlot('P');
-      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 42/s · 殉爆约 118（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 31/s · 殉爆约 79（税前）');
       handle.update({ ...ssLv12Vm, abilityPower: 300 });
-      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 56/s · 殉爆约 138（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 满层约 41/s · 殉爆约 93（税前）');
 
       // Crater active + 0.1s floor + chain flash expired falls back to total chain count
       handle.update({

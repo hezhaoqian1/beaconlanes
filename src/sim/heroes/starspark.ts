@@ -21,13 +21,13 @@ export const STARSPARK_ACCENT_COLOR = 0xfef08a;
 
 // ── 被动「余烬星链」常量 ────────────────────────────────────────────
 export const STARSPARK_MAX_BURN_STACKS = 3;
-export const STARSPARK_BURN_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
-export const STARSPARK_BURN_DPS_PER_STACK_BASE = 5;
-export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.045;
+export const STARSPARK_BURN_DURATION_TICKS = 3 * SIM_TICK_RATE; // 3.0s = 180 ticks
+export const STARSPARK_BURN_DPS_PER_STACK_BASE = 3.7;
+export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.033;
 export const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
-export const STARSPARK_CHAIN_BASE_DAMAGE = 24;
-export const STARSPARK_CHAIN_LEVEL_DAMAGE = 4.5;
-export const STARSPARK_CHAIN_AP_RATIO = 0.2;
+export const STARSPARK_CHAIN_BASE_DAMAGE = 15;
+export const STARSPARK_CHAIN_LEVEL_DAMAGE = 3;
+export const STARSPARK_CHAIN_AP_RATIO = 0.14;
 export const STARSPARK_CHAIN_VFX_TICKS = 20;
 export const STARSPARK_CHAIN_FLASH_TICKS = Math.round(2.2 * SIM_TICK_RATE); // 2.2s = 132 ticks
 export const STARSPARK_MAX_CHAIN_DEPTH = 6;
@@ -36,24 +36,24 @@ export const STARSPARK_MAX_CHAIN_DEPTH = 6;
 export const STARSPARK_Q_RANGE = 380;
 export const STARSPARK_Q_DELAY_TICKS = Math.round(0.25 * SIM_TICK_RATE); // 0.25s = 15 ticks
 export const STARSPARK_Q_BASE_RADIUS = 115;
-export const STARSPARK_Q_EXPANDED_RADIUS = 155;
+export const STARSPARK_Q_EXPANDED_RADIUS = 140;
 export const STARSPARK_Q_VFX_TICKS = 18;
 
 // ── W「炽焰星轨」（键位 F）常量 ─────────────────────────────────────
 export const STARSPARK_W_RANGE = 400;
 export const STARSPARK_W_HALF_WIDTH = 60; // width 120 / 2
-export const STARSPARK_W_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks
-export const STARSPARK_W_PULSE_INTERVAL_TICKS = 30; // 0.5s 跳一次（t=0,30,...,240 共 9 跳覆盖全 4.0s）
-export const STARSPARK_W_TOTAL_PULSES = 9;
-export const STARSPARK_W_SLOW_MAGNITUDE = 0.25;
+export const STARSPARK_W_DURATION_TICKS = 3 * SIM_TICK_RATE; // 3.0s = 180 ticks
+export const STARSPARK_W_PULSE_INTERVAL_TICKS = 30; // 0.5s 跳一次（t=0,30,...,180 共 7 跳覆盖全 3.0s）
+export const STARSPARK_W_TOTAL_PULSES = 7;
+export const STARSPARK_W_SLOW_MAGNITUDE = 0.15;
 export const STARSPARK_W_SLOW_TICKS = 36; // 0.6s 原地刷新不堆叠
 
 // ── E「聚星折跃」常量 ───────────────────────────────────────────────
 export const STARSPARK_E_RANGE = 360;
 export const STARSPARK_E_RADIUS = 165;
-export const STARSPARK_E_PULL_RATIO = 0.72;
-export const STARSPARK_E_PULL_MAX_DISTANCE = 125;
-export const STARSPARK_E_MANA_PER_HIT: readonly number[] = Object.freeze([14, 20]);
+export const STARSPARK_E_PULL_RATIO = 0.5;
+export const STARSPARK_E_PULL_MAX_DISTANCE = 88;
+export const STARSPARK_E_MANA_PER_HIT: readonly number[] = Object.freeze([10, 15]);
 export const STARSPARK_E_MANA_MAX_TARGETS = 5;
 export const STARSPARK_E_VFX_TICKS = 20;
 export const STARSPARK_E_REFUND_FLASH_TICKS = Math.round(2.2 * SIM_TICK_RATE); // 2.2s = 132 ticks
@@ -62,16 +62,16 @@ export const STARSPARK_E_REFUND_FLASH_TICKS = Math.round(2.2 * SIM_TICK_RATE); /
 export const STARSPARK_R_RANGE = 460;
 export const STARSPARK_R_DELAY_TICKS = Math.round(0.85 * SIM_TICK_RATE); // 0.85s = 51 ticks
 export const STARSPARK_R_RADIUS = 210;
-export const STARSPARK_R_STUN_TICKS = Math.round(1.2 * SIM_TICK_RATE); // 1.2s = 72 ticks
-export const STARSPARK_R_CRATER_DURATION_TICKS = 3 * SIM_TICK_RATE; // 3.0s = 180 ticks
+export const STARSPARK_R_STUN_TICKS = Math.round(0.75 * SIM_TICK_RATE); // 0.75s = 45 ticks
+export const STARSPARK_R_CRATER_DURATION_TICKS = 2 * SIM_TICK_RATE; // 2.0s = 120 ticks
 export const STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS = 30;
-export const STARSPARK_R_CRATER_PULSE_BASE = 12;
-export const STARSPARK_R_CRATER_PULSE_AP_RATIO = 0.07;
+export const STARSPARK_R_CRATER_PULSE_BASE = 8.5;
+export const STARSPARK_R_CRATER_PULSE_AP_RATIO = 0.042;
 export const STARSPARK_R_MINI_METEOR_COUNT = 3;
 export const STARSPARK_R_MINI_METEOR_OFFSET = 145;
 export const STARSPARK_R_MINI_METEOR_RADIUS = 105;
 export const STARSPARK_R_MINI_METEOR_DELAY_TICKS = Math.round(0.45 * SIM_TICK_RATE); // 0.45s = 27 ticks
-export const STARSPARK_R_MINI_METEOR_DAMAGE_RATIO = 0.18;
+export const STARSPARK_R_MINI_METEOR_DAMAGE_RATIO = 0.13;
 
 export interface StarsparkBurnEntry {
   stacks: number;
@@ -610,7 +610,7 @@ export function resolveStarsparkAimPoint(
 }
 
 /**
- * 计算星火术士 Q「星弧爆裂」的实时落点与扩爆预判（115 码 vs 命中已灼烧目标扩至 155 码，
+ * 计算星火术士 Q「星弧爆裂」的实时落点与扩爆预判（115 码 vs 命中已灼烧目标扩至 140 码，
  * 以及命中后将达到 3 层「星灼」触发 140 码殉爆的目标列表），与 `resolveAimPoint` / `resolvePendingOrb` 1:1 对齐。
  */
 export function computeStarsparkQPreview(
@@ -698,7 +698,7 @@ export function computeStarsparkQPreview(
 }
 
 /**
- * 计算星火术士 W(F)「炽焰星轨」400×120 焦土带走廊、命中目标、首跳达 3 层星灼目标与 9 跳伤害预览（与实算 1:1 对齐）。
+ * 计算星火术士 W(F)「炽焰星轨」400×120 焦土带走廊、命中目标、首跳达 3 层星灼目标与 7 跳伤害预览（与实算 1:1 对齐）。
  */
 export function computeStarsparkWPreview(
   hero: UnitState,
@@ -742,7 +742,7 @@ export function computeStarsparkWPreview(
 
   const safeAp = safeNonNegative(hero.abilityPower);
   const totalTrailDamage =
-    (skill.baseValues[effectiveIdx] ?? 88) + (skill.apRatio ?? 0.56) * safeAp;
+    (skill.baseValues[effectiveIdx] ?? 55) + (skill.apRatio ?? 0.37) * safeAp;
   const damagePerPulse = totalTrailDamage / STARSPARK_W_TOTAL_PULSES;
   const durationSeconds = skill.duration?.[effectiveIdx] ?? STARSPARK_W_DURATION_TICKS / SIM_TICK_RATE;
 
@@ -828,7 +828,7 @@ export function computeStarsparkEPreview(
 
   const safeAp = safeNonNegative(hero.abilityPower);
   const expectedDamage =
-    (skill.baseValues[effectiveIdx] ?? 72) + (skill.apRatio ?? 0.44) * safeAp;
+    (skill.baseValues[effectiveIdx] ?? 56) + (skill.apRatio ?? 0.34) * safeAp;
   const manaPerHit = STARSPARK_E_MANA_PER_HIT[effectiveIdx] ?? STARSPARK_E_MANA_PER_HIT[0]!;
 
   const hitTargetIds: EntityId[] = [];
@@ -909,7 +909,7 @@ export function computeStarsparkEPreview(
 }
 
 /**
- * 计算星火术士 R「陨星天坠」460 码主陨星（210 码、0.85s 预警、1.2s 眩晕、3s 灼烧陨坑）与 12 级 3 颗确定性小星陨
+ * 计算星火术士 R「陨星天坠」460 码主陨星（210 码、0.85s 预警、0.75s 眩晕、2s 灼烧陨坑）与 12 级 3 颗确定性小星陨
  * （0° / 120° / 240° 偏移 145 码、半径 105 码）的落点与命中伤害预览（与实算 1:1 对齐）。
  */
 export function computeStarsparkRPreview(
@@ -942,7 +942,7 @@ export function computeStarsparkRPreview(
 
   const safeAp = safeNonNegative(hero.abilityPower);
   const primaryDamage =
-    (skill.baseValues[effectiveIdx] ?? 195) + (skill.apRatio ?? 0.72) * safeAp;
+    (skill.baseValues[effectiveIdx] ?? 180) + (skill.apRatio ?? 0.66) * safeAp;
   const spawnsMiniMeteors = rank >= 2;
   const miniMeteorDamage = spawnsMiniMeteors
     ? primaryDamage * STARSPARK_R_MINI_METEOR_DAMAGE_RATIO
@@ -1744,14 +1744,14 @@ export function castStarsparkSkill(
 
   switch (slot) {
     case 'Q': {
-      // 星弧爆裂：0.25s 延迟爆裂（115 码，命中已灼烧目标扩至 155 码）
+      // 星弧爆裂：0.25s 延迟爆裂（115 码，命中已灼烧目标扩至 140 码）
       const aimPoint = resolveAimPoint(ctx, hero, STARSPARK_Q_RANGE, targetPos);
       const dir = normalizeDir(aimPoint.x - hero.pos.x, aimPoint.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(dir.y, dir.x);
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'Q', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.48) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 49) + (skill.apRatio ?? 0.39) * hero.abilityPower;
       state.pendingOrbs.push({
         pos: aimPoint,
         detonateTick: nowTick + STARSPARK_Q_DELAY_TICKS,
@@ -1784,7 +1784,7 @@ export function castStarsparkSkill(
     }
 
     case 'W': {
-      // 炽焰星轨（F）：沿方向铺设 400×120 焦土带持续 4 秒，持续魔伤、叠星灼并减速 25%
+      // 炽焰星轨（F）：沿方向铺设 400×120 焦土带持续 3 秒，持续魔伤、叠星灼并减速 15%
       const aimPoint = resolveAimPoint(ctx, hero, STARSPARK_W_RANGE, targetPos);
       const dir = normalizeDir(aimPoint.x - hero.pos.x, aimPoint.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(dir.y, dir.x);
@@ -1802,7 +1802,7 @@ export function castStarsparkSkill(
         16,
       );
       const totalDamage =
-        (skill.baseValues[idx] ?? 88) + (skill.apRatio ?? 0.56) * hero.abilityPower;
+        (skill.baseValues[idx] ?? 55) + (skill.apRatio ?? 0.37) * hero.abilityPower;
       const trail: StarsparkTrail = {
         start: startPos,
         end: endPos,
@@ -1852,14 +1852,14 @@ export function castStarsparkSkill(
     }
 
     case 'E': {
-      // 聚星折跃：360 码内唤出 165 码引力星涡拉向中心并造成魔伤，每拉中 1 敌回 14/20 蓝（上限 5 名）
+      // 聚星折跃：360 码内唤出 165 码引力星涡拉向中心并造成魔伤，每拉中 1 敌回 10/15 蓝（上限 5 名）
       const vortexPos = resolveAimPoint(ctx, hero, STARSPARK_E_RANGE, targetPos);
       const dir = normalizeDir(vortexPos.x - hero.pos.x, vortexPos.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(dir.y, dir.x);
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'E', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 72) + (skill.apRatio ?? 0.44) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 56) + (skill.apRatio ?? 0.34) * hero.abilityPower;
       const enemies = ctx
         .getUnitsInRadius(vortexPos, STARSPARK_E_RADIUS + 48)
         .filter(
@@ -1956,14 +1956,14 @@ export function castStarsparkSkill(
     }
 
     case 'R': {
-      // 陨星天坠：0.85s 星图预警后砸落 210 码巨型陨星（魔伤 + 1.2s 眩晕 + 满 3 层星灼 + 3s 陨坑；12 级额外散落 3 颗小星陨）
+      // 陨星天坠：0.85s 星图预警后砸落 210 码巨型陨星（魔伤 + 0.75s 眩晕 + 满 3 层星灼 + 2s 陨坑；12 级额外散落 3 颗小星陨）
       const impactPos = resolveAimPoint(ctx, hero, STARSPARK_R_RANGE, targetPos);
       const dir = normalizeDir(impactPos.x - hero.pos.x, impactPos.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(dir.y, dir.x);
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'R', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 195) + (skill.apRatio ?? 0.72) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 180) + (skill.apRatio ?? 0.66) * hero.abilityPower;
       state.pendingMeteors.push({
         pos: impactPos,
         impactTick: nowTick + STARSPARK_R_DELAY_TICKS,

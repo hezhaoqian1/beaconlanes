@@ -524,9 +524,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     passive: {
       id: 'starspark_passive',
       name: '余烬星链',
-      summary: '技能命中施加 4 秒「星灼」（上限 3 层）；3 层目标死亡时连锁引爆范围魔伤并传播 1 层星灼。',
+      summary: '技能命中施加 3 秒「星灼」（上限 3 层）；3 层目标死亡时连锁引爆范围魔伤并传播 1 层星灼。',
       detail:
-        '任意技能命中敌人时施加持续 4 秒的「星灼」持续魔法伤害（上限 3 层）。携带 3 层「星灼」的目标阵亡时触发星链引爆，对半径 140 码内敌军造成范围魔法伤害并传播 1 层「星灼」。',
+        '任意技能命中敌人时施加持续 3 秒的「星灼」持续魔法伤害（上限 3 层）。携带 3 层「星灼」的目标阵亡时触发星链引爆，对半径 140 码内敌军造成范围魔法伤害并传播 1 层「星灼」。',
     },
     skills: {
       Q: {
@@ -536,7 +536,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'point',
         summary: '投掷压缩星核 0.25 秒后爆裂造成范围魔伤并叠 1 层星灼；命中已灼烧目标扩大爆炸半径。',
         detail:
-          '向 380 码内目标点投掷压缩星核，0.25 秒后爆裂对半径 115 码内敌军造成魔法伤害并叠加 1 层「星灼」；若爆裂命中已处于「星灼」状态的敌人，爆炸半径扩大至 155 码。',
+          '向 380 码内目标点投掷压缩星核，0.25 秒后爆裂对半径 115 码内敌军造成魔法伤害并叠加 1 层「星灼」；若爆裂命中已处于「星灼」状态的敌人，爆炸半径扩大至 140 码。',
         whenToCast:
           '优先砸向已带「星灼」的密集敌群，利用扩大半径快速叠满 3 层触发连锁殉爆。',
         whenNotToCast:
@@ -544,12 +544,12 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [50, 58, 66],
-        cooldown: [7.4, 6.6, 6.0],
+        cooldown: [9.3, 8.6, 7.9],
         range: 380,
         radius: 115,
         damageType: 'magic',
-        baseValues: [62, 94, 128],
-        apRatio: 0.48,
+        baseValues: [49, 74, 100],
+        apRatio: 0.39,
         upgradeNote: '1/4/9 级强化：提高星核爆裂魔法伤害并缩短冷却。',
       },
       W: {
@@ -557,9 +557,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'starspark_w',
         name: '炽焰星轨',
         targetType: 'direction',
-        summary: '铺设 4 秒星火焦土带，持续造成魔法伤害并减速 25%。',
+        summary: '铺设 3 秒星火焦土带，持续造成魔法伤害并减速 15%。',
         detail:
-          '沿指定方向铺设长 400 码、宽 120 码的星火焦土带持续 4 秒，对踏入的敌军持续造成魔法伤害、叠加「星灼」并施加 25% 减速。',
+          '沿指定方向铺设长 400 码、宽 120 码的星火焦土带持续 3 秒，对踏入的敌军持续造成魔法伤害、叠加「星灼」并施加 15% 减速。',
         whenToCast:
           '沿兵线必经隘口或防御塔前纵向铺设，持续减速整条纵队并同时铺开灼烧层数。',
         whenNotToCast:
@@ -567,13 +567,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [65, 72, 80],
-        cooldown: [12.5, 11.5, 10.5],
+        cooldown: [16, 15, 14],
         range: 400,
         width: 120,
-        duration: [4, 4, 4],
+        duration: [3, 3, 3],
         damageType: 'magic',
-        baseValues: [82, 124, 170],
-        apRatio: 0.52,
+        baseValues: [55, 83, 116],
+        apRatio: 0.37,
         upgradeNote: '1/4/9 级强化：提高焦土带总魔法伤害并缩短冷却。',
       },
       E: {
@@ -583,7 +583,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'point',
         summary: '引力星涡将范围内敌军拉向中心并造成魔法伤害，每拉中一名回复法力（上限 5 名）。',
         detail:
-          '在 360 码内目标点唤出半径 165 码的引力星涡，将范围内敌军牵引至中心并造成魔法伤害；每拉中 1 名敌人回复 14/20 点法力（上限 5 名）。',
+          '在 360 码内目标点唤出半径 165 码的引力星涡，将范围内敌军牵引至中心并造成魔法伤害；每拉中 1 名敌人回复 10/15 点法力（上限 5 名）。',
         whenToCast:
           '能一次拉中 3~5 名敌军把散兵聚拢进焦土带或陨星落点，同时回蓝续航时。',
         whenNotToCast:
@@ -591,22 +591,22 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 2,
         maxRank: 2,
         manaCost: [70, 75],
-        cooldown: [14, 12],
+        cooldown: [16.5, 14.5],
         range: 360,
         radius: 165,
         damageType: 'magic',
-        baseValues: [72, 116],
-        apRatio: 0.44,
-        upgradeNote: '2/9 级强化：提升星涡魔伤与单目标回蓝量（14→20），缩短冷却。',
+        baseValues: [56, 88],
+        apRatio: 0.34,
+        upgradeNote: '2/9 级强化：提升星涡魔伤与单目标回蓝量（10→15），缩短冷却。',
       },
       R: {
         slot: 'R',
         id: 'starspark_r',
         name: '陨星天坠',
         targetType: 'point',
-        summary: '0.85 秒预警后砸落巨型陨星，高额范围魔伤 + 1.2 秒眩晕 + 满层星灼并留 3 秒陨坑；12 级散落 3 颗小星陨。',
+        summary: '0.85 秒预警后砸落巨型陨星，高额范围魔伤 + 0.75 秒眩晕 + 满层星灼并留 2 秒陨坑；12 级散落 3 颗小星陨。',
         detail:
-          '在 460 码内目标点生成 0.85 秒星图预警后砸落巨型陨星，对半径 210 码内敌军造成高额范围魔法伤害与 1.2 秒眩晕，直接挂满 3 层「星灼」并留下持续 3 秒的灼烧陨坑。12 级（2 阶）额外向四周散落 3 颗小星陨造成二次轰炸。',
+          '在 460 码内目标点生成 0.85 秒星图预警后砸落巨型陨星，对半径 210 码内敌军造成高额范围魔法伤害与 0.75 秒眩晕，直接挂满 3 层「星灼」并留下持续 2 秒的灼烧陨坑。12 级（2 阶）额外向四周散落 3 颗小星陨造成二次轰炸。',
         whenToCast:
           '预判整波兵潮行进前方半个身位，或配合己方减速与定身控住高价值精英与首领时。',
         whenNotToCast:
@@ -614,13 +614,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 6,
         maxRank: 2,
         manaCost: [110, 125],
-        cooldown: [56, 52],
+        cooldown: [56, 53],
         range: 460,
         radius: 210,
-        duration: [3.0, 3.0],
+        duration: [2.0, 2.0],
         damageType: 'magic',
-        baseValues: [195, 290],
-        apRatio: 0.72,
+        baseValues: [180, 270],
+        apRatio: 0.66,
         upgradeNote: '6/12 级强化：大幅提升陨星爆发并缩短冷却，12 级额外散落 3 颗小星陨。',
       },
     },
@@ -685,23 +685,23 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'windplume_q',
         name: '疾羽齐射',
         targetType: 'direction',
-        summary: '扇形齐射 5 支风羽箭造成物理伤害与轻微减速；多箭命中同一目标后续箭矢造成 35% 伤害。',
+        summary: '扇形齐射 5 支穿透风羽箭（每箭最多贯穿 3 敌）并轻微减速；多箭命中同一目标后续造成 35% 伤害。',
         detail:
-          '向指定方向扇形齐射 5 支风羽箭，造成物理伤害并施加 20% 减速持续 1.5 秒。多支箭矢命中同一目标时，第 2 支起的后续箭矢造成 35% 伤害，兼顾远程清线与近身爆发首领。',
+          '向指定方向扇形齐射 5 支风羽箭，每箭最多穿透 3 名敌人（每次穿透衰减至 80%）造成物理伤害并施加 20% 减速持续 1.5 秒。多支箭矢命中同一目标时，第 2 支起的后续箭矢造成 35% 伤害，兼顾穿透清线与近身爆发首领。',
         whenToCast:
-          '远距离扇形压低成排兵潮血线，或面对大体型首领与攻城车在安全中近距离吃满多箭爆发时。',
+          '远距离扇形穿透整排兵潮压低血线，或面对大体型首领与攻城车在安全中近距离吃满多箭爆发时。',
         whenNotToCast:
           '仅剩单只普通小兵且可用普攻刷新「顺风连弦」免费收掉时，不必耗蓝交 Q。',
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [45, 50, 55],
-        cooldown: [7.5, 6.5, 5.5],
-        range: 380,
+        cooldown: [6.5, 5.5, 4.5],
+        range: 430,
         width: 190,
         duration: [1.5, 1.5, 1.5],
         damageType: 'physical',
-        baseValues: [70, 108, 150],
-        adRatio: 0.58,
+        baseValues: [76, 118, 165],
+        adRatio: 0.62,
         upgradeNote: '1/4/9 级强化：提高单箭基础物理伤害并缩短齐射冷却。',
       },
       W: {
@@ -758,7 +758,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'direction',
         summary: '超远全路穿透巨箭贯穿兵线造成高额物理伤害，对飞行兵与远距离目标 +20% 伤害；12 级留 4 秒顺风带。',
         detail:
-          '射出射程 860 码、宽 115 码的穿透巨箭贯穿整条兵线造成高额物理伤害；对飞行兵及 450 码外远距离目标额外造成 +20% 伤害。12 级（2 阶）箭矢沿途留下持续 4 秒的顺风加速带，令友军获得 +25% 移速。',
+          '射出射程 860 码、宽 140 码的穿透巨箭贯穿整条兵线造成高额物理伤害；对飞行兵及 450 码外远距离目标额外造成 +20% 伤害。12 级（2 阶）箭矢沿途留下持续 4 秒的顺风加速带，令友军获得 +25% 移速。',
         whenToCast:
           '敌军沿兵线排成纵列、大批夜蝠掠空者压境，或 450 码外远程支援另一路狙杀残血首领时。',
         whenNotToCast:
@@ -766,12 +766,12 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 6,
         maxRank: 2,
         manaCost: [100, 110],
-        cooldown: [44, 36],
+        cooldown: [40, 34],
         range: 860,
-        width: 115,
+        width: 140,
         damageType: 'physical',
-        baseValues: [210, 335],
-        adRatio: 0.9,
+        baseValues: [225, 355],
+        adRatio: 0.95,
         upgradeNote: '6/12 级强化：大幅提升全路穿透巨箭伤害并缩短冷却；12 级沿途留下 4 秒友军加速顺风带。',
       },
     },
