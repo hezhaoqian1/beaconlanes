@@ -243,6 +243,36 @@ function shouldSkipHeroSelectByQuery(): {
   return { skip: false };
 }
 
+export interface ResolvedHeroSelectDailyContext {
+  readonly todayDateKey: string;
+  readonly todayDailySeed: number;
+  readonly runMode: RunLaunchMode;
+}
+
+/**
+ * Resolves the active date key, deterministic daily seed, and run mode for HeroSelectScene.
+ * Preserves an explicit `initData.dailyChallengeDateKey` (e.g. returning from a `?daily=YYYY-MM-DD`
+ * run via "更换阵容" with `forceShow: true`) instead of silently drifting to the local clock date.
+ */
+export function resolveHeroSelectDailyContext(
+  initData: HeroSelectSceneInitData,
+  queryDailyKey: string | null = !initData.forceShow ? parseDailyDateKeyFromQuery() : null,
+  fallbackTodayKey: string = formatDailyDateKey(),
+): ResolvedHeroSelectDailyContext {
+  const validInitDailyKey =
+    initData.dailyChallengeDateKey && isValidDailyDateKey(initData.dailyChallengeDateKey)
+      ? initData.dailyChallengeDateKey
+      : null;
+  const validQueryDailyKey =
+    queryDailyKey && isValidDailyDateKey(queryDailyKey) ? queryDailyKey : null;
+  const todayDateKey = validInitDailyKey ?? validQueryDailyKey ?? fallbackTodayKey;
+  return {
+    todayDateKey,
+    todayDailySeed: computeDailyChallengeSeed(todayDateKey),
+    runMode: validInitDailyKey !== null || validQueryDailyKey !== null ? 'daily' : 'standard',
+  };
+}
+
 /**
  * Opening 1-main + 2-companion Hero Select & lane-deployment scene for 《烽垣三路》.
  * Mounts the Battlefield M3 Daily Challenge & Career Archive bar above the shared
@@ -289,14 +319,10 @@ export class HeroSelectScene extends Phaser.Scene {
       }
     }
 
-    const validInitDailyKey =
-      this.initData.dailyChallengeDateKey && isValidDailyDateKey(this.initData.dailyChallengeDateKey)
-        ? this.initData.dailyChallengeDateKey
-        : null;
-    const queryDailyKey = !this.initData.forceShow ? parseDailyDateKeyFromQuery() : null;
-    this.todayDateKey = queryDailyKey ?? formatDailyDateKey();
-    this.todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
-    this.runMode = validInitDailyKey !== null || queryDailyKey !== null ? 'daily' : 'standard';
+    const dailyCtx = resolveHeroSelectDailyContext(this.initData);
+    this.todayDateKey = dailyCtx.todayDateKey;
+    this.todayDailySeed = dailyCtx.todayDailySeed;
+    this.runMode = dailyCtx.runMode;
 
     this.cameras.main.setBackgroundColor('#090d1f');
     this.drawBackdropAstrolabe();

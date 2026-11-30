@@ -571,21 +571,34 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
       }
     }
 
+    // Capture wave before step() because liveWorldView is mutated on refresh and
+    // wave increments at step 7 (after combat damage in the closing wave resolves).
+    const preStepWave = v.wave;
     const events = world.step();
+    const postView = world.getReadOnlyWorldView();
+    if (w1StartTick < 0 && postView.wave === 1 && postView.phase === 'wave') {
+      w1StartTick = postView.tick;
+    }
+    for (let i = 0; i < postView.units.length; i++) {
+      const u = postView.units[i];
+      if (u.team === 'enemy' && u.lane && !enemyLaneById.has(u.id)) {
+        enemyLaneById.set(u.id, u.lane);
+      }
+    }
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'damage') {
-        if (firstContactTick < 0 && w1StartTick >= 0 && ev.sourceId === v.playerHeroId) {
-          firstContactTick = v.tick;
+        if (firstContactTick < 0 && w1StartTick >= 0 && ev.sourceId === postView.playerHeroId) {
+          firstContactTick = ev.tick;
         }
         const dmg = ev.amount + ev.blocked;
         const twLane = towerLaneById.get(ev.targetId);
         if (twLane) {
           laneStats[twLane].totalTowerDmg += dmg;
-          if (v.wave <= 3) {
+          if (preStepWave <= 3) {
             laneStats[twLane].w13TowerDmg += dmg;
           }
-        } else if (ev.targetId === v.beaconId) {
+        } else if (ev.targetId === postView.beaconId) {
           const srcLane = enemyLaneById.get(ev.sourceId) ?? 'mid';
           laneStats[srcLane].beaconDmg += dmg;
         }

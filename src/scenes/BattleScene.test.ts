@@ -36,6 +36,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { BattleScene } from './BattleScene.ts';
+import { resolveHeroSelectDailyContext } from './HeroSelectScene.ts';
 
 interface MutableKey {
   isDown: boolean;
@@ -554,5 +555,26 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     }
 
     expect(canTradeCalls).toBe(0);
+  });
+
+  it('[Audit5 R5-BUG-5] preserves explicit dailyChallengeDateKey when returning to HeroSelectScene with forceShow=true', () => {
+    const datedCtx = resolveHeroSelectDailyContext(
+      { forceShow: true, dailyChallengeDateKey: '2026-11-28' },
+      null,
+      '2026-11-30',
+    );
+    expect(datedCtx.runMode).toBe('daily');
+    expect(datedCtx.todayDateKey).toBe('2026-11-28');
+    expect(datedCtx.todayDailySeed).toBe(computeDailyChallengeSeed('2026-11-28'));
+    expect(datedCtx.todayDailySeed).not.toBe(computeDailyChallengeSeed('2026-11-30'));
+
+    const standardCtx = resolveHeroSelectDailyContext(
+      { forceShow: true },
+      null,
+      '2026-11-30',
+    );
+    expect(standardCtx.runMode).toBe('standard');
+    expect(standardCtx.todayDateKey).toBe('2026-11-30');
+    expect(standardCtx.todayDailySeed).toBe(computeDailyChallengeSeed('2026-11-30'));
   });
 });

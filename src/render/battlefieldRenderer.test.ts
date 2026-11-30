@@ -181,4 +181,82 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('[Audit5 R5-BUG-4] budgets outgoing player AoE damage & multi-kill text while keeping incoming player hits and boss kills urgent', () => {
+    const { scene, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice(0, 28);
+
+    const world = new SimWorld({
+      seed: 45041,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'lanternkeeper'],
+    });
+    const view: SimWorldView = world.getWorldView();
+    const playerId = view.playerHeroId;
+
+    const events: SimEvent[] = [];
+    // 40 distinct enemies hit simultaneously by player AoE (previously bypassed cap & burst all 28 Text slots!)
+    for (let i = 0; i < 40; i++) {
+      events.push({
+        type: 'damage',
+        tick: 200,
+        sourceId: playerId,
+        targetId: 9500 + i,
+        amount: 95,
+        damageType: 'magic',
+        blocked: 0,
+        pos: { x: 520 + (i % 8) * 18, y: 640 + Math.floor(i / 8) * 14 },
+      });
+    }
+    // 20 simultaneous player minion last-hits
+    for (let i = 0; i < 20; i++) {
+      events.push({
+        type: 'kill',
+        tick: 200,
+        killerId: playerId,
+        victimId: 9600 + i,
+        victimKind: 'minion',
+        isLastHitByPlayer: true,
+        goldAwarded: 16,
+        xpAwarded: 18,
+        pos: { x: 540 + (i % 5) * 16, y: 660 + Math.floor(i / 5) * 14 },
+      });
+    }
+    // 1 urgent incoming hit on the player hero & 1 urgent boss kill bounty
+    events.push({
+      type: 'damage',
+      tick: 200,
+      sourceId: 8800,
+      targetId: playerId,
+      amount: 135,
+      damageType: 'physical',
+      blocked: 0,
+      pos: { x: 600, y: 760 },
+    });
+    events.push({
+      type: 'kill',
+      tick: 200,
+      killerId: playerId,
+      victimId: 8801,
+      victimKind: 'boss',
+      isLastHitByPlayer: true,
+      goldAwarded: 320,
+      xpAwarded: 360,
+      pos: { x: 600, y: 700 },
+    });
+
+    renderer.render(view, events, 1 / 60, null);
+
+    const totalPoolSetTextCalls = poolTexts.reduce((acc, t) => acc + t.setTextCalls, 0);
+    const maxSingleSlotSetTextCalls = Math.max(...poolTexts.map((t) => t.setTextCalls));
+
+    expect(maxSingleSlotSetTextCalls).toBeLessThanOrEqual(1);
+    // Capped to 10 budgeted outgoing AoE texts + 2 urgent (incoming player hit + boss bounty) = 12 (never 28!)
+    expect(totalPoolSetTextCalls).toBeLessThanOrEqual(12);
+    expect(poolTexts.some((t) => t.text === '-135')).toBe(true);
+    expect(poolTexts.some((t) => t.text === '+320g')).toBe(true);
+
+    renderer.destroy();
+  });
 });

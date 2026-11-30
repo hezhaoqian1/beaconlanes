@@ -948,10 +948,12 @@ describe('M1 standard three-lane battlefield', () => {
     expect(w15LightFinal.find((e) => e.archetype === 'flying')?.count).toBe(1);
     expect(w15LightFinal.find((e) => e.archetype === 'siege')?.count).toBe(1);
 
-    // Verify progressive W7-W20 enemy vs ally scaling ratio in live SimWorld (fast-clearing to W15)
+    // Verify progressive W7-W20 enemy vs ally scaling ratio in live SimWorld (fast-clearing through W20)
     let w1EnemyHp = 0;
+    let w14EnemyHp = 0;
     let w15EnemyHp = 0;
     let w15AllyHp = 0;
+    let w20EnemyHp = 0;
     const world = new SimWorld({
       seed: 4242,
       mode: 'standard_three_lane',
@@ -964,13 +966,11 @@ describe('M1 standard three-lane battlefield', () => {
             );
             if (e) w1EnemyHp = e.maxHp;
           }
-          if (ctx.world.wave === 15) {
+          if (ctx.world.wave === 14) {
             for (const u of ctx.world.units) {
               if (!u.alive || u.minionArchetype !== 'melee') continue;
-              if (u.team === 'enemy' && u.maxHp > w15EnemyHp) w15EnemyHp = u.maxHp;
-              if (u.team === 'ally' && u.maxHp > w15AllyHp) w15AllyHp = u.maxHp;
+              if (u.team === 'enemy' && u.maxHp > w14EnemyHp) w14EnemyHp = u.maxHp;
             }
-          } else if (ctx.world.wave === 14) {
             // Clear early ally minions on Wave 14 so Wave 15 spawns fresh scaled ally minions (below per-lane cap)
             for (const u of ctx.world.units) {
               if (u.alive && u.team === 'ally' && u.kind === 'minion') {
@@ -982,8 +982,19 @@ describe('M1 standard three-lane battlefield', () => {
                 });
               }
             }
+          } else if (ctx.world.wave === 15) {
+            for (const u of ctx.world.units) {
+              if (!u.alive || u.minionArchetype !== 'melee') continue;
+              if (u.team === 'enemy' && u.maxHp > w15EnemyHp) w15EnemyHp = u.maxHp;
+              if (u.team === 'ally' && u.maxHp > w15AllyHp) w15AllyHp = u.maxHp;
+            }
+          } else if (ctx.world.wave === 20) {
+            for (const u of ctx.world.units) {
+              if (!u.alive || u.minionArchetype !== 'melee') continue;
+              if (u.team === 'enemy' && u.maxHp > w20EnemyHp) w20EnemyHp = u.maxHp;
+            }
           }
-          // Instant wave wipe to advance deterministically through Wave 15
+          // Instant wave wipe to advance deterministically through Wave 20
           for (const u of ctx.world.units) {
             if (u.alive && u.team === 'enemy') {
               ctx.applyDamage({
@@ -997,22 +1008,26 @@ describe('M1 standard three-lane battlefield', () => {
         },
       },
     });
-    for (let guard = 0; guard < 45000; guard++) {
+    for (let guard = 0; guard < 65000; guard++) {
       const v = world.getReadOnlyWorldView();
+      if (v.phase === 'victory' || v.phase === 'defeat') break;
       if (v.phase === 'prep') {
-        if (v.wave > 15) break;
         world.enqueueCommand({ type: 'start_wave_early' });
       }
       world.step();
-      if (w15EnemyHp > 0 && w15AllyHp > 0) break;
+      if (w20EnemyHp > 0 && w15EnemyHp > 0 && w15AllyHp > 0) break;
     }
 
     const baseEnemyMelee = createMinion(99901, 'enemy', 'mid', 'melee', { x: 600, y: 500 }, 1, undefined, 'standard_three_lane');
     const baseAllyMelee = createMinion(99902, 'ally', 'mid', 'melee', { x: 600, y: 900 }, 1, undefined, 'standard_three_lane');
     expect(w1EnemyHp).toBe(Math.round(baseEnemyMelee.maxHp * 1.18));
-    // W15 enemy scale = 1.555 + 9*0.056 + 81*0.0005 = 2.0995 (recalibrated post-Round-22 hero trims & Phase 3 enemies)
-    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.05);
+    // W14 stays strictly untouched at 2.035; W15-W20 endgame curve ramps 2.123 -> 2.623
+    expect(w14EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.01);
+    expect(w14EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.06);
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.10);
     expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.15);
+    expect(w20EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.59);
+    expect(w20EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.65);
     // W15 ally scale = 1 + 9*0.055 + 5*0.042 = 1.705
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.65);
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.75);
