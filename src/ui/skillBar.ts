@@ -133,6 +133,7 @@ import {
   WINDPLUME_MAX_STACKS,
   WINDPLUME_PIERCING_SHOT_AD_RATIO,
   WINDPLUME_PIERCING_SHOT_INTERVAL,
+  WINDPLUME_Q_MAX_PIERCE_TARGETS,
   WINDPLUME_Q_REPEAT_HIT_MULT,
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   WINDPLUME_R_BONUS_MULT,
@@ -270,7 +271,7 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
     case 'windplume_q': {
       const arrows = WINDPLUME_Q_SPREAD_ANGLES_RAD.length;
       const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
-      return `（单箭 · ${arrows}箭贴脸最高 ${maxMult}×）`;
+      return `（单箭最多穿透${WINDPLUME_Q_MAX_PIERCE_TARGETS}敌 · ${arrows}箭贴脸最高 ${maxMult}×）`;
     }
     case 'windplume_w': {
       const slowPct = formatPercentRatio(WINDPLUME_W_SLOW_MAGNITUDE);

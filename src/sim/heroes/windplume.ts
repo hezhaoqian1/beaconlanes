@@ -24,7 +24,9 @@ export const WINDPLUME_STACK_MS_PER_STACK = 0.03;
 export const WINDPLUME_STACK_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s
 export const WINDPLUME_KITE_MOVE_THRESHOLD = 18;
 export const WINDPLUME_PIERCING_SHOT_INTERVAL = 4;
-export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.32;
+export const WINDPLUME_PIERCING_SHOT_AD_RATIO = 0.6;
+export const WINDPLUME_PIERCE_EXTRA_RANGE = 200;
+export const WINDPLUME_PIERCE_HALF_WIDTH = 28;
 export const WINDPLUME_PIERCE_VFX_TICKS = 14;
 export const WINDPLUME_PIERCE_FLASH_TICKS = Math.round(1.8 * SIM_TICK_RATE); // 1.8s = 108 ticks
 
@@ -36,7 +38,9 @@ export const WINDPLUME_Q_SPREAD_ANGLES_RAD: readonly number[] = Object.freeze([
   (12 * Math.PI) / 180,
   (24 * Math.PI) / 180,
 ]);
-export const WINDPLUME_Q_ARROW_HALF_WIDTH = 16;
+export const WINDPLUME_Q_ARROW_HALF_WIDTH = 20;
+export const WINDPLUME_Q_MAX_PIERCE_TARGETS = 3;
+export const WINDPLUME_Q_PIERCE_DAMAGE_FALLOFF = 0.8;
 export const WINDPLUME_Q_REPEAT_HIT_MULT = 0.35;
 export const WINDPLUME_Q_SLOW_MAGNITUDE = 0.2;
 
@@ -648,7 +652,7 @@ export function onWindplumeBasicAttack(
 
   if (triggeredPiercingShot) {
     const dir = resolveAimDirection(hero, target.pos);
-    const pierceLength = hero.attackRange + 130;
+    const pierceLength = hero.attackRange + WINDPLUME_PIERCE_EXTRA_RANGE;
     const pierceDamage = hero.attackDamage * WINDPLUME_PIERCING_SHOT_AD_RATIO;
 
     ctx.spawnProjectile({
@@ -673,7 +677,7 @@ export function onWindplumeBasicAttack(
       if (
         proj.along >= 0 &&
         proj.along <= pierceLength &&
-        proj.perp <= enemy.radius + 18
+        proj.perp <= enemy.radius + WINDPLUME_PIERCE_HALF_WIDTH
       ) {
         const enemySpecialPen =
           activeSpecialArmorPen > 0 && (enemy.flying || enemy.minionArchetype === 'siege')
@@ -750,11 +754,11 @@ export function castWindplumeSkill(
 
   switch (slot) {
     case 'Q': {
-      // 疾羽齐射：5 箭扇形，单目标多箭命中后续 35% 伤害 + 1.5s 20% 减速
+      // 疾羽齐射：5 箭扇形（每箭最多穿透 3 敌、后续 80% 衰减），单目标多箭命中后续 35% 伤害 + 1.5s 20% 减速
       commitSkillCostAndCooldown(ctx, hero, 'Q', manaCost, baseCd, cdr, targetPos);
 
       const baseArrowDmg =
-        (skill.baseValues[rankIdx] ?? 54) + hero.attackDamage * (skill.adRatio ?? 0.48);
+        (skill.baseValues[rankIdx] ?? 76) + hero.attackDamage * (skill.adRatio ?? 0.62);
       const slowTicks = Math.round((skill.duration?.[rankIdx] ?? 1.5) * SIM_TICK_RATE);
       const range = skill.range;
       const enemies = getLiveEnemies(ctx, hero);
@@ -777,34 +781,36 @@ export function castWindplumeSkill(
           damageType: 'physical',
           ttlTicks: Math.max(8, Math.round((range / 760) * SIM_TICK_RATE)),
           color: 0x4ade80,
-          piercing: false,
+          piercing: true,
         });
 
-        // First live enemy struck along this arrow ray
-        let closestEnemy: UnitState | null = null;
-        let closestAlong = Number.POSITIVE_INFINITY;
+        // Pierce up to WINDPLUME_Q_MAX_PIERCE_TARGETS enemies along this ray (nearest first)
+        const rayHits: Array<{ enemy: UnitState; along: number }> = [];
         for (const enemy of enemies) {
           if (!isUnitAlive(ctx, enemy)) continue;
           const proj = distanceToRay(hero.pos, rayDir, enemy.pos);
           if (
             proj.along >= 0 &&
             proj.along <= range &&
-            proj.perp <= enemy.radius + WINDPLUME_Q_ARROW_HALF_WIDTH &&
-            proj.along < closestAlong
+            proj.perp <= enemy.radius + WINDPLUME_Q_ARROW_HALF_WIDTH
           ) {
-            closestAlong = proj.along;
-            closestEnemy = enemy;
+            rayHits.push({ enemy, along: proj.along });
           }
         }
+        rayHits.sort((a, b) => (a.along !== b.along ? a.along - b.along : a.enemy.id - b.enemy.id));
 
-        if (closestEnemy) {
-          const priorHits = hitsPerTarget.get(closestEnemy.id) ?? 0;
-          const arrowDamage =
-            priorHits === 0 ? baseArrowDmg : baseArrowDmg * WINDPLUME_Q_REPEAT_HIT_MULT;
+        const pierceCount = Math.min(WINDPLUME_Q_MAX_PIERCE_TARGETS, rayHits.length);
+        for (let pIdx = 0; pIdx < pierceCount; pIdx += 1) {
+          const hitEnemy = rayHits[pIdx]!.enemy;
+          if (!isUnitAlive(ctx, hitEnemy)) continue;
+          const pierceMult = pIdx === 0 ? 1 : Math.pow(WINDPLUME_Q_PIERCE_DAMAGE_FALLOFF, pIdx);
+          const priorHits = hitsPerTarget.get(hitEnemy.id) ?? 0;
+          const repeatMult = priorHits === 0 ? 1 : WINDPLUME_Q_REPEAT_HIT_MULT;
+          const arrowDamage = baseArrowDmg * pierceMult * repeatMult;
 
           const dealt = ctx.applyDamage({
             sourceId: hero.id,
-            targetId: closestEnemy.id,
+            targetId: hitEnemy.id,
             amount: arrowDamage,
             damageType: 'physical',
             armorPen,
@@ -814,9 +820,9 @@ export function castWindplumeSkill(
 
           if (dealt > 0) {
             anyHit = true;
-            hitsPerTarget.set(closestEnemy.id, priorHits + 1);
-            if (priorHits === 0 && isUnitAlive(ctx, closestEnemy)) {
-              ctx.applyStatus(closestEnemy.id, {
+            hitsPerTarget.set(hitEnemy.id, priorHits + 1);
+            if (priorHits === 0 && isUnitAlive(ctx, hitEnemy)) {
+              ctx.applyStatus(hitEnemy.id, {
                 kind: 'slow',
                 sourceId: hero.id,
                 remainingTicks: slowTicks,
@@ -954,13 +960,13 @@ export function castWindplumeSkill(
     }
 
     case 'R': {
-      // 长风贯岳：860x115 全路穿透巨箭，飞行兵或 450 码外目标 +20% 伤害；12 级留 4s 顺风带
+      // 长风贯岳：860x140 全路穿透巨箭，飞行兵或 450 码外目标 +20% 伤害；12 级留 4s 顺风带
       commitSkillCostAndCooldown(ctx, hero, 'R', manaCost, baseCd, cdr, targetPos);
 
       const range = skill.range;
-      const halfWidth = (skill.width ?? 115) / 2;
+      const halfWidth = (skill.width ?? 140) / 2;
       const baseUltDmg =
-        (skill.baseValues[rankIdx] ?? 190) + hero.attackDamage * (skill.adRatio ?? 0.9);
+        (skill.baseValues[rankIdx] ?? 225) + hero.attackDamage * (skill.adRatio ?? 0.95);
 
       // Visual piercing lance projectile
       ctx.spawnProjectile({
@@ -1221,7 +1227,7 @@ function clampPosToBounds(
 }
 
 /**
- * 计算风翎 Q「疾羽齐射」5 箭扇面命中、多箭贴脸衰减倍率与预计伤预览（与实算 1:1 对齐）。
+ * 计算风翎 Q「疾羽齐射」5 箭扇面穿透命中（每箭最多穿透 3 敌）、多箭贴脸衰减倍率与预计伤预览（与实算 1:1 对齐）。
  */
 export function computeWindplumeQPreview(
   hero: UnitState,
@@ -1241,11 +1247,12 @@ export function computeWindplumeQPreview(
   const aimDir = resolveAimDirection(hero, targetPos);
   const range = skill.range;
   const singleArrowDamage =
-    (skill.baseValues[effectiveIdx] ?? 60) +
-    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.52);
+    (skill.baseValues[effectiveIdx] ?? 76) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.62);
 
   const rayDirs = WINDPLUME_Q_SPREAD_ANGLES_RAD.map((offset) => rotateDir(aimDir, offset));
   const hitsPerTarget = new Map<EntityId, number>();
+  const multPerTarget = new Map<EntityId, number>();
 
   if (originValid) {
     const candidates = units.filter(
@@ -1258,8 +1265,7 @@ export function computeWindplumeQPreview(
         !shouldSkipDormantNeutralBeast(hero, u),
     );
     for (const rayDir of rayDirs) {
-      let closestEnemy: UnitState | null = null;
-      let closestAlong = Number.POSITIVE_INFINITY;
+      const rayHits: Array<{ enemy: UnitState; along: number }> = [];
       for (const enemy of candidates) {
         const proj = distanceToRay(origin, rayDir, enemy.pos);
         if (
@@ -1267,16 +1273,29 @@ export function computeWindplumeQPreview(
           Number.isFinite(proj.perp) &&
           proj.along >= 0 &&
           proj.along <= range &&
-          proj.perp <= safeNonNegative(enemy.radius) + WINDPLUME_Q_ARROW_HALF_WIDTH &&
-          proj.along < closestAlong
+          proj.perp <= safeNonNegative(enemy.radius) + WINDPLUME_Q_ARROW_HALF_WIDTH
         ) {
-          closestAlong = proj.along;
-          closestEnemy = enemy;
+          rayHits.push({ enemy, along: proj.along });
         }
       }
-      // Match castWindplumeSkill('Q') 1:1: non-piercing arrows stop on the closest hostile (even invulnerable)
-      if (closestEnemy && !hasInvulnerableStatus(closestEnemy)) {
-        hitsPerTarget.set(closestEnemy.id, (hitsPerTarget.get(closestEnemy.id) ?? 0) + 1);
+      rayHits.sort((a, b) => (a.along !== b.along ? a.along - b.along : a.enemy.id - b.enemy.id));
+
+      // Match castWindplumeSkill('Q') 1:1: each arrow pierces up to WINDPLUME_Q_MAX_PIERCE_TARGETS
+      // enemies (invulnerable units consume a pierce slot without taking damage)
+      const pierceCount = Math.min(WINDPLUME_Q_MAX_PIERCE_TARGETS, rayHits.length);
+      for (let pIdx = 0; pIdx < pierceCount; pIdx += 1) {
+        const hitEnemy = rayHits[pIdx]!.enemy;
+        if (hasInvulnerableStatus(hitEnemy)) {
+          continue;
+        }
+        const pierceMult = pIdx === 0 ? 1 : Math.pow(WINDPLUME_Q_PIERCE_DAMAGE_FALLOFF, pIdx);
+        const priorHits = hitsPerTarget.get(hitEnemy.id) ?? 0;
+        const repeatMult = priorHits === 0 ? 1 : WINDPLUME_Q_REPEAT_HIT_MULT;
+        hitsPerTarget.set(hitEnemy.id, priorHits + 1);
+        multPerTarget.set(
+          hitEnemy.id,
+          (multPerTarget.get(hitEnemy.id) ?? 0) + pierceMult * repeatMult,
+        );
       }
     }
   }
@@ -1287,11 +1306,12 @@ export function computeWindplumeQPreview(
     if (arrowCount > maxArrowsOnSingleTarget) {
       maxArrowsOnSingleTarget = arrowCount;
     }
-    const multiplier = Number((1 + (arrowCount - 1) * WINDPLUME_Q_REPEAT_HIT_MULT).toFixed(2));
+    const rawMult = multPerTarget.get(targetId) ?? 0;
+    const multiplier = Number(rawMult.toFixed(2));
     targetHits.push({
       targetId,
       arrowCount,
-      expectedDamage: singleArrowDamage * multiplier,
+      expectedDamage: singleArrowDamage * rawMult,
       multiplier,
     });
   }
@@ -1505,7 +1525,7 @@ export function computeWindplumeEPreview(
 }
 
 /**
- * 计算风翎 R「长风贯岳」860×115 穿透走廊、对空/远距（>=450 码）+20% 狙击目标及 12 级顺风带友军预览（与实算 1:1 对齐）。
+ * 计算风翎 R「长风贯岳」860×140 穿透走廊、对空/远距（>=450 码）+20% 狙击目标及 12 级顺风带友军预览（与实算 1:1 对齐）。
  */
 export function computeWindplumeRPreview(
   hero: UnitState,
@@ -1525,10 +1545,10 @@ export function computeWindplumeRPreview(
   const origin: Vec2 = originValid ? { x: hero.pos.x, y: hero.pos.y } : { x: 0, y: 0 };
   const aimDir = resolveAimDirection(hero, targetPos);
   const range = skill.range;
-  const halfWidth = (skill.width ?? 115) / 2;
+  const halfWidth = (skill.width ?? 140) / 2;
   const baseDamage =
-    (skill.baseValues[effectiveIdx] ?? 190) +
-    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.9);
+    (skill.baseValues[effectiveIdx] ?? 225) +
+    safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.95);
   const bonusDamage = baseDamage * WINDPLUME_R_BONUS_MULT;
   const createsTailwind = rankIdx >= 1;
 

@@ -1040,7 +1040,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(lkQFormula.estimateText).toBe('当前 2 阶约 138（低血约 179 · 对敌 99 税前魔伤）');
 
       expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
-        '（单箭 · 5箭贴脸最高 2.4×）',
+        '（单箭最多穿透3敌 · 5箭贴脸最高 2.4×）',
       );
       expect(formatSkillFormula(HERO_MAP.ironwall.skills.R).formulaText).toContain(
         '（40%瞬发+60%震伤 · 12级+50%二爆）',
@@ -1319,26 +1319,26 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(wpLv12Vm.slots[2]?.activeBuffSeconds).toBeCloseTo(4.2, 3);
     expect(wpLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(3.6, 3);
 
-    // Passive「顺风连弦」formula bar: 120 * 0.32 = 38.4 -> 38
+    // Passive「顺风连弦」formula bar: 120 * 0.6 = 72
     const pHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'P');
-    expect(pHtml).toContain('第4箭贯风：32% 攻击穿透物理伤害');
+    expect(pHtml).toContain('第4箭贯风：60% 攻击穿透物理伤害');
     expect(pHtml).toContain('每层风势+3.5%攻速/+3%移速 · 上限6层 4s · 走位≥18码普攻刷新');
-    expect(pHtml).toContain('当前贯风约 38（税前） · 满层 +21%攻速/+18%移速');
+    expect(pHtml).toContain('当前贯风约 72（税前） · 满层 +21%攻速/+18%移速');
 
-    // Q: 150 + 0.58 * 120 = 219.6 -> 220; 5-arrow max = 219.6 * 2.4 = 527.04 -> 527
+    // Q: 165 + 0.62 * 120 = 239.4 -> 239; 5-arrow max = 239.4 * 2.4 = 574.56 -> 575
     const qHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'Q');
-    expect(qHtml).toContain('（单箭 · 5箭贴脸最高 2.4×）');
-    expect(qHtml).toContain('当前 3 阶约 220（税前 · 贴脸满箭约 527）');
+    expect(qHtml).toContain('（单箭最多穿透3敌 · 5箭贴脸最高 2.4×）');
+    expect(qHtml).toContain('当前 3 阶约 239（税前 · 贴脸满箭约 575）');
 
     // W(F): 130 + 0.4 * 120 = 178
     const wHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'W');
     expect(wHtml).toContain('（滑步240码 · 气旋35%减速击退 · 2s射程+45）');
     expect(wHtml).toContain('当前 3 阶约 178（税前）');
 
-    // R: 335 + 0.9 * 120 = 443; +20% bonus = 531.6 -> 532
+    // R: 355 + 0.95 * 120 = 469; +20% bonus = 562.8 -> 563
     const rHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'R');
     expect(rHtml).toContain('（860码贯通 · 对空/450码外+20% · 12级4s顺风+25%移速）');
-    expect(rHtml).toContain('当前 2 阶约 443（税前 · 远距/对空约 532）');
+    expect(rHtml).toContain('当前 2 阶约 469（税前 · 远距/对空约 563）');
 
     withSkillBarStubDom((container) => {
       const handle = mountSkillBar(container as unknown as HTMLElement, {
@@ -1358,11 +1358,11 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(statusTagsEl.innerHTML).toContain('贯岳 5敌 · 远狙2');
       expect(statusTagsEl.innerHTML).not.toContain('0.0s');
 
-      // Passive tooltip refreshes live when attackDamage rises (120 -> 200 => 38 -> 64)
+      // Passive tooltip refreshes live when attackDamage rises (120 -> 200 => 72 -> 120)
       handle.setTooltipSlot('P');
-      expect(tooltipEl.innerHTML).toContain('当前贯风约 38（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 72（税前）');
       handle.update({ ...wpLv12Vm, attackDamage: 200 });
-      expect(tooltipEl.innerHTML).toContain('当前贯风约 64（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 120（税前）');
 
       // When not piercing ready and no active flashes, falls back to restrained shot counter
       handle.update({
