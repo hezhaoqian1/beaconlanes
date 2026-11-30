@@ -931,7 +931,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(lkQFormula.formulaText).toBe(
         '治疗：64 / 96 / 132 + 42% 法强（低血治疗+30% · 对敌72%魔伤）',
       );
-      expect(lkQFormula.estimateText).toBe('当前 2 阶约 138（对敌 99 税前魔伤）');
+      expect(lkQFormula.estimateText).toBe('当前 2 阶约 138（低血约 179 · 对敌 99 税前魔伤）');
 
       expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
         '（单箭 · 5箭贴脸最高 2.4×）',
@@ -943,7 +943,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         '（单刃 · 交汇主目标 1.65×）',
       );
       expect(formatSkillFormula(HERO_MAP.starspark.skills.W).formulaText).toContain('（4秒9跳总伤）');
-      expect(formatSkillFormula(HERO_MAP.lanternkeeper.skills.E).formulaText).toContain('（4秒5跳总伤）');
+      expect(formatSkillFormula(HERO_MAP.lanternkeeper.skills.E).formulaText).toContain(
+        '（4秒5跳总伤 · 友军+30%移速/+15%攻速 · 敌30%减速/打断冲锋）',
+      );
 
       handle.destroy();
     });
@@ -1074,6 +1076,98 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...nsLv12Vm, attackDamage: 160, abilityPower: 100 });
       // 30 + 96 + 38.4 + 35 = 199.4 -> 199
       expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 199（税前）');
+
+      handle.destroy();
+    });
+  });
+
+  it('renders Lanternkeeper passive live formula, W/E/R skill clarifications, and live R rescue/post-bloom HUD pills', () => {
+    const lkActiveVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: '灯语者',
+        silhouette: 'lantern',
+        level: 12,
+        abilityPower: 100,
+      }),
+      {
+        lanternkeeper: {
+          afterglowAttackReady: true,
+          afterglowActive: true,
+          markedEnemyCount: 1,
+          activePathCount: 1,
+          eternalInvulnActiveCount: 2,
+          lastWTargetKind: 'tower',
+          lastRCleanseCount: 2,
+          eternalRemainingSeconds: 1.8,
+          eternalTotalDurationSeconds: 2.4,
+          eternalBlockedDamage: 540,
+          eternalLethalSaveCount: 1,
+          lastRTotalBlocked: 0,
+          lastRTotalHeal: 0,
+          lastRLethalSaveCount: 0,
+          lastRSummaryFlashSeconds: 0,
+          wShieldRemainingSeconds: 2.7,
+        },
+      },
+    )!;
+
+    // 被动「守望余辉」公式（28 + 5*12 + 0.30*100 = 118）
+    const pHtml = renderSkillBarTooltipHtml(lkActiveVm, 'P');
+    expect(pHtml).toContain('魔法伤害：28 + 5×等级 + 30% 法强（光尘普攻 · 友军+8%增伤 · 3s +15%移速/+6回蓝）');
+    expect(pHtml).toContain('当前 Lv.12 约 118（税前）');
+
+    // W(F) 护盾与护塔 +18% 实时估算（195 + 44 = 239；护塔 239*1.18 = 282）
+    const wHtml = renderSkillBarTooltipHtml(lkActiveVm, 'W');
+    expect(wHtml).toContain('护盾：98 / 146 / 195 + 44% 法强（4秒护盾 · 护塔+18%盾/+20%攻速 · 友军+25%移速）');
+    expect(wHtml).toContain('当前 3 阶约 239（护塔约 282）');
+
+    // R 全图无敌+32%抵挡回血+12级护塔说明与当前阶位无敌时长
+    const rHtml = renderSkillBarTooltipHtml(lkActiveVm, 'R');
+    expect(rHtml).toContain(
+      '基础回复：120 / 165 + 55% 法强（全图友军 2/2.4s无敌+驱散 · 结束回血+32%抵挡伤害 · 12级 420码护塔+25%减伤）',
+    );
+    expect(rHtml).toContain('当前 2 阶约 220（2.4s全队无敌）');
+
+    // DOM 状态栏：R 生效期（倒计时+挡伤+绝境救下+驱散+星盾护塔计时）-> R 结束战报闪耀（绝境救下+挡伤+回血）
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(lkActiveVm);
+      expect(statusTagsEl.innerHTML).toContain('长明无敌 1.8s · 挡 540');
+      expect(statusTagsEl.innerHTML).toContain('绝境救下 1人!');
+      expect(statusTagsEl.innerHTML).toContain('驱散 2控');
+      expect(statusTagsEl.innerHTML).toContain('星盾护塔 2.7s');
+
+      handle.update({
+        ...lkActiveVm,
+        lanternkeeper: {
+          ...lkActiveVm.lanternkeeper!,
+          eternalInvulnActiveCount: 0,
+          eternalRemainingSeconds: 0,
+          lastRTotalBlocked: 620,
+          lastRTotalHeal: 418,
+          lastRLethalSaveCount: 1,
+          lastRSummaryFlashSeconds: 3.2,
+          lastWTargetKind: 'hero',
+          wShieldRemainingSeconds: 0.02,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('绝境救下 1人 · 挡 620 · 回血 +418');
+      expect(statusTagsEl.innerHTML).toContain('星盾护友 0.1s');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      // 被动悬停中法强变动立刻刷新估算
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 118（税前）');
+      handle.update({ ...lkActiveVm, abilityPower: 200 });
+      // 28 + 60 + 60 = 148
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 148（税前）');
 
       handle.destroy();
     });

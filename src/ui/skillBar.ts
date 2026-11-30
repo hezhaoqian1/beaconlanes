@@ -12,9 +12,27 @@ import {
   type IronwallHudSnapshot,
 } from '../sim/heroes/ironwall';
 import {
+  LANTERNKEEPER_AFTERGLOW_HASTE,
+  LANTERNKEEPER_AFTERGLOW_MANA_PER_SEC,
+  LANTERNKEEPER_AFTERGLOW_TICKS,
+  LANTERNKEEPER_E_ALLY_AS,
+  LANTERNKEEPER_E_ALLY_HASTE,
+  LANTERNKEEPER_E_ENEMY_SLOW,
   LANTERNKEEPER_E_TOTAL_PULSES,
+  LANTERNKEEPER_MARK_ALLY_DMG_AMP,
+  LANTERNKEEPER_PASSIVE_AP_RATIO,
+  LANTERNKEEPER_PASSIVE_BASE_DAMAGE,
+  LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE,
   LANTERNKEEPER_Q_DAMAGE_RATIO,
   LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
+  LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
+  LANTERNKEEPER_R_DURATION_TICKS,
+  LANTERNKEEPER_R_LV12_TOWER_DR,
+  LANTERNKEEPER_R_TOWER_RADIUS,
+  LANTERNKEEPER_W_DURATION_TICKS,
+  LANTERNKEEPER_W_HERO_HASTE,
+  LANTERNKEEPER_W_TOWER_AS_BUFF,
+  LANTERNKEEPER_W_TOWER_SHIELD_MULT,
   type LanternkeeperHudSnapshot,
 } from '../sim/heroes/lanternkeeper';
 import { isCanonicalHeroId, sanitizeHeroLevel } from '../sim/heroes/leveling';
@@ -206,8 +224,27 @@ function getSkillFormulaClarificationSuffix(skillId: string): string {
       const dmgRatio = formatPercentRatio(LANTERNKEEPER_Q_DAMAGE_RATIO);
       return `（低血治疗+${lowHpBonus} · 对敌${dmgRatio}魔伤）`;
     }
-    case 'lanternkeeper_e':
-      return `（4秒${LANTERNKEEPER_E_TOTAL_PULSES}跳总伤）`;
+    case 'lanternkeeper_w': {
+      const durSec = formatFormulaNumber(LANTERNKEEPER_W_DURATION_TICKS / SIM_TICK_RATE);
+      const towerShieldPct = formatPercentRatio(LANTERNKEEPER_W_TOWER_SHIELD_MULT - 1);
+      const towerAsPct = formatPercentRatio(LANTERNKEEPER_W_TOWER_AS_BUFF);
+      const heroHastePct = formatPercentRatio(LANTERNKEEPER_W_HERO_HASTE);
+      return `（${durSec}秒护盾 · 护塔+${towerShieldPct}盾/+${towerAsPct}攻速 · 友军+${heroHastePct}移速）`;
+    }
+    case 'lanternkeeper_e': {
+      const allyHaste = formatPercentRatio(LANTERNKEEPER_E_ALLY_HASTE);
+      const allyAs = formatPercentRatio(LANTERNKEEPER_E_ALLY_AS);
+      const enemySlow = formatPercentRatio(LANTERNKEEPER_E_ENEMY_SLOW);
+      return `（4秒${LANTERNKEEPER_E_TOTAL_PULSES}跳总伤 · 友军+${allyHaste}移速/+${allyAs}攻速 · 敌${enemySlow}减速/打断冲锋）`;
+    }
+    case 'lanternkeeper_r': {
+      const durs = LANTERNKEEPER_R_DURATION_TICKS.map((t) =>
+        formatFormulaNumber(t / SIM_TICK_RATE),
+      ).join('/');
+      const blockedPct = formatPercentRatio(LANTERNKEEPER_R_BLOCKED_HEAL_RATIO);
+      const towerDr = formatPercentRatio(LANTERNKEEPER_R_LV12_TOWER_DR);
+      return `（全图友军 ${durs}s无敌+驱散 · 结束回血+${blockedPct}抵挡伤害 · 12级 ${LANTERNKEEPER_R_TOWER_RADIUS}码护塔+${towerDr}减伤）`;
+    }
     default:
       return '';
   }
@@ -412,8 +449,21 @@ export function formatSkillFormula(
         noteParts.push(`+${formatPercentRatio(execRatio)}已损血斩杀`);
       }
       if (def.id === 'lanternkeeper_q') {
+        const lowHpHeal = Math.round(rawSubtotal * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT);
         const enemyDmg = Math.round(rawSubtotal * LANTERNKEEPER_Q_DAMAGE_RATIO);
+        noteParts.push(`低血约 ${lowHpHeal}`);
         noteParts.push(`对敌 ${enemyDmg} 税前魔伤`);
+      }
+      if (def.id === 'lanternkeeper_w') {
+        const towerShield = Math.round(rawSubtotal * LANTERNKEEPER_W_TOWER_SHIELD_MULT);
+        noteParts.push(`护塔约 ${towerShield}`);
+      }
+      if (def.id === 'lanternkeeper_r') {
+        const durSec = formatFormulaNumber(
+          (LANTERNKEEPER_R_DURATION_TICKS[rankIdx] ?? LANTERNKEEPER_R_DURATION_TICKS[0]!) /
+            SIM_TICK_RATE,
+        );
+        noteParts.push(`${durSec}s全队无敌`);
       }
       if (tbMods.extraFlat > 0) {
         noteParts.push(`含蓄伤 +${Math.round(tbMods.extraFlat)}`);
@@ -554,8 +604,13 @@ export function buildSkillBarViewModel(
         activeBuffSeconds = 1;
       }
     } else if (lanternkeeper) {
+      if (slot === 'W') {
+        activeBuffSeconds = finiteNonNegative(lanternkeeper.wShieldRemainingSeconds);
+      }
       if (slot === 'E' && lanternkeeper.activePathCount > 0) activeBuffSeconds = 1;
-      if (slot === 'R' && lanternkeeper.eternalInvulnActiveCount > 0) activeBuffSeconds = 1;
+      if (slot === 'R' && lanternkeeper.eternalInvulnActiveCount > 0) {
+        activeBuffSeconds = Math.max(0.1, finiteNonNegative(lanternkeeper.eternalRemainingSeconds, 1));
+      }
     }
 
     return {
@@ -644,6 +699,22 @@ export function renderSkillBarTooltipHtml(
           NIGHTSWALLOW_PASSIVE_AP_RATIO * liveStats.abilityPower,
       );
       const passiveFormulaMain = `魔法伤害：${NIGHTSWALLOW_PASSIVE_BASE_DAMAGE} + ${NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AD_RATIO)} 攻击 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AP_RATIO)} 法强（无视 ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO)} 魔抗）`;
+      const passiveEstimateText = `当前 Lv.${liveStats.level} 约 ${passiveEst}（税前）`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'lanternkeeper') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const passiveEst = Math.round(
+        LANTERNKEEPER_PASSIVE_BASE_DAMAGE +
+          LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE * liveStats.level +
+          LANTERNKEEPER_PASSIVE_AP_RATIO * liveStats.abilityPower,
+      );
+      const agSec = formatFormulaNumber(LANTERNKEEPER_AFTERGLOW_TICKS / SIM_TICK_RATE);
+      const agHaste = formatPercentRatio(LANTERNKEEPER_AFTERGLOW_HASTE);
+      const ampPct = formatPercentRatio(LANTERNKEEPER_MARK_ALLY_DMG_AMP);
+      const passiveFormulaMain = `魔法伤害：${LANTERNKEEPER_PASSIVE_BASE_DAMAGE} + ${LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(LANTERNKEEPER_PASSIVE_AP_RATIO)} 法强（光尘普攻 · 友军+${ampPct}增伤 · ${agSec}s +${agHaste}移速/+${LANTERNKEEPER_AFTERGLOW_MANA_PER_SEC}回蓝）`;
       const passiveEstimateText = `当前 Lv.${liveStats.level} 约 ${passiveEst}（税前）`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
@@ -911,7 +982,7 @@ export function mountSkillBar(
 
     if (hoveredTarget === 'P') {
       const pLiveSuffix =
-        lastVm.heroDef.id === 'nightswallow'
+        lastVm.heroDef.id === 'nightswallow' || lastVm.heroDef.id === 'lanternkeeper'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
               return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}`;
@@ -1209,17 +1280,48 @@ export function mountSkillBar(
       tags.push(
         `<span class="bl-pill${lk.afterglowAttackReady ? ' bl-pill--gold' : lk.afterglowActive ? ' bl-pill--active' : ''}">${lk.afterglowAttackReady ? '光尘普攻就绪' : lk.afterglowActive ? '余辉回蓝中' : '余辉待触发'}</span>`,
       );
+      if (lk.eternalInvulnActiveCount > 0) {
+        const remSecRaw = finiteNonNegative(lk.eternalRemainingSeconds, 0);
+        const blocked = Math.round(finiteNonNegative(lk.eternalBlockedDamage, 0));
+        const saves = Math.round(finiteNonNegative(lk.eternalLethalSaveCount, 0));
+        const invulnLabel =
+          lk.eternalRemainingSeconds !== undefined && remSecRaw > 0
+            ? `长明无敌 ${Math.max(0.1, remSecRaw).toFixed(1)}s${blocked > 0 ? ` · 挡 ${blocked}` : ` (${lk.eternalInvulnActiveCount}人)`}`
+            : `长明无敌 ${lk.eternalInvulnActiveCount}人`;
+        tags.push(`<span class="bl-pill bl-pill--gold">${invulnLabel}</span>`);
+        if (saves > 0) {
+          tags.push(`<span class="bl-pill bl-pill--gold">绝境救下 ${saves}人!</span>`);
+        }
+        if (lk.lastRCleanseCount > 0) {
+          tags.push(`<span class="bl-pill bl-pill--active">驱散 ${Math.round(finiteNonNegative(lk.lastRCleanseCount))}控</span>`);
+        }
+      } else if (finiteNonNegative(lk.lastRSummaryFlashSeconds, 0) > 0) {
+        const totalBlocked = Math.round(finiteNonNegative(lk.lastRTotalBlocked, 0));
+        const totalHeal = Math.round(finiteNonNegative(lk.lastRTotalHeal, 0));
+        const totalSaves = Math.round(finiteNonNegative(lk.lastRLethalSaveCount, 0));
+        const summaryParts: string[] = [
+          totalSaves > 0 ? `绝境救下 ${totalSaves}人` : '长明绽放',
+        ];
+        if (totalBlocked > 0) {
+          summaryParts.push(`挡 ${totalBlocked}`);
+        }
+        if (totalHeal > 0) {
+          summaryParts.push(`回血 +${totalHeal}`);
+        }
+        tags.push(`<span class="bl-pill bl-pill--gold">${summaryParts.join(' · ')}</span>`);
+      }
       if (lk.markedEnemyCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">余辉增伤 ${lk.markedEnemyCount}敌</span>`);
       }
       if (lk.activePathCount > 0) {
         tags.push('<span class="bl-pill bl-pill--active">引路风灯</span>');
       }
-      if (lk.eternalInvulnActiveCount > 0) {
-        tags.push(`<span class="bl-pill bl-pill--gold">长明无敌 ${lk.eternalInvulnActiveCount}人</span>`);
-      }
+      const wShieldSec = finiteNonNegative(lk.wShieldRemainingSeconds, 0);
       if (lk.lastWTargetKind === 'tower') {
-        tags.push('<span class="bl-pill bl-pill--active">星盾护塔</span>');
+        const wSuffix = wShieldSec > 0 ? ` ${Math.max(0.1, wShieldSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">星盾护塔${wSuffix}</span>`);
+      } else if (lk.lastWTargetKind === 'hero' && wShieldSec > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">星盾护友 ${Math.max(0.1, wShieldSec).toFixed(1)}s</span>`);
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {

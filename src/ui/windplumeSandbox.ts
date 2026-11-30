@@ -49,6 +49,9 @@ import {
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
+  computeLanternkeeperEPreview,
+  computeLanternkeeperQPreview,
+  computeLanternkeeperRPreview,
   computeLanternkeeperWPreview,
   computeNightswallowEPreview,
   computeNightswallowQPreview,
@@ -152,6 +155,86 @@ let lastMoveY = 0;
 
 const floaters: MergedFloatingNumber[] = [];
 const castVfxList: SkillCastVfx[] = [];
+const seenLanternZoneIds = new Set<number>();
+const lanternCueLog: Array<{ kind: 'r_cast' | 'r_deflect' | 'r_save' | 'r_bloom'; tick: number }> = [];
+let lanternAudioCtx: AudioContext | null = null;
+let lanternSanctuaryFlashAge = 99;
+let lanternFlashTone: 'cast' | 'save' | 'bloom' = 'cast';
+let lastLanternDeflectCueTime = -10;
+let pendingLanternClutchBurst = 0;
+
+function playLanternCue(kind: 'r_cast' | 'r_deflect' | 'r_save' | 'r_bloom', intensity = 1): void {
+  const tick = latestView ? latestView.tick : 0;
+  if (kind === 'r_deflect' && elapsedTime - lastLanternDeflectCueTime < 0.18) {
+    return;
+  }
+  if (kind === 'r_deflect') {
+    lastLanternDeflectCueTime = elapsedTime;
+  }
+  lanternCueLog.push({ kind, tick });
+  if (lanternCueLog.length > 32) {
+    lanternCueLog.shift();
+  }
+  try {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!lanternAudioCtx) {
+      lanternAudioCtx = new AudioCtor();
+    }
+    if (lanternAudioCtx.state === 'suspended') {
+      void lanternAudioCtx.resume().catch(() => {});
+    }
+    const ac = lanternAudioCtx;
+    const now = ac.currentTime;
+    const playTone = (
+      freq: number,
+      delay: number,
+      dur: number,
+      peakGain: number,
+      type: OscillatorType = 'sine',
+    ) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + delay);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.linearRampToValueAtTime(peakGain, now + delay + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (kind === 'r_cast') {
+      // Beat 1: Crisp temple bell C5 + warm open-fifth G5 + golden shimmer D6
+      playTone(523.25, 0, 1.05, 0.12, 'triangle');
+      playTone(783.99, 0.02, 0.95, 0.09, 'sine');
+      playTone(1174.66, 0.05, 0.72, 0.05, 'sine');
+    } else if (kind === 'r_deflect') {
+      // Beat 2a: Tactile amber crystal parry ping, rising slightly with blocked intensity
+      const pitchMult = Math.min(1.22, 1 + Math.max(0, intensity - 1) * 0.08);
+      playTone(880 * pitchMult, 0, 0.19, 0.075, 'triangle');
+      playTone(1318.5 * pitchMult, 0.015, 0.15, 0.045, 'sine');
+    } else if (kind === 'r_save') {
+      // Beat 2b: Luminous 3-note ascending major-triad rescue chime ("救下来了!")
+      playTone(1046.5, 0, 0.34, 0.095, 'triangle');
+      playTone(1318.5, 0.055, 0.38, 0.095, 'triangle');
+      playTone(1568.0, 0.11, 0.52, 0.11, 'sine');
+    } else if (kind === 'r_bloom') {
+      // Beat 3: Warm resolving major-9th harp/bell bloom on end-heal expiry
+      playTone(349.23, 0, 0.78, 0.08, 'sine');
+      playTone(523.25, 0.02, 0.85, 0.09, 'triangle');
+      playTone(880.0, 0.06, 0.75, 0.07, 'sine');
+      playTone(1046.5, 0.09, 0.9, 0.085, 'sine');
+      playTone(1174.66, 0.14, 0.72, 0.055, 'sine');
+    }
+  } catch {
+    // Graceful no-op in headless/restricted audio environments
+  }
+}
 
 function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   const param = new URLSearchParams(window.location.search).get('hero');
@@ -229,11 +312,18 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   heroSystem.reset();
   floaters.length = 0;
   castVfxList.length = 0;
+  seenLanternZoneIds.clear();
+  lanternCueLog.length = 0;
+  lanternSanctuaryFlashAge = 99;
+  lastLanternDeflectCueTime = -10;
+  pendingLanternClutchBurst = 0;
   lastMoveX = 0;
   lastMoveY = 0;
 
   let pendingStartLevel = level;
   let nightswallowExecuteTargetPrimed = false;
+  let lanternShowcaseReady = false;
+  const leveledCompanionIds = new Set<EntityId>();
   const buffedEnemyIds = new Set<EntityId>();
   const sandboxHooks = {
     ...heroSystem.hooks,
@@ -257,6 +347,42 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
               : hero.maxHp;
         hero.mana = hero.maxMana;
         pendingStartLevel = 1;
+      }
+      // For Lanternkeeper showcase, level companion ally hero and prime low HP (<40%) so Q emergency heal,
+      // F ally-vs-tower shield, and R team-wide clutch save are immediately tangible!
+      if (heroId === 'lanternkeeper' && !hero.isPlayer && hero.team === 'ally') {
+        if (!leveledCompanionIds.has(hero.id)) {
+          leveledCompanionIds.add(hero.id);
+          let compXp = 0;
+          for (let lv = hero.level ?? 1; lv < level; lv += 1) {
+            compXp += getXpToNextLevel(lv);
+          }
+          if (compXp > 0) {
+            heroSystem.grantXp(hero, compXp, ctx);
+          }
+          hero.hp = Math.round(hero.maxHp * 0.34);
+          hero.mana = hero.maxMana;
+        }
+        if (!lanternShowcaseReady) {
+          // Keep companion primed in <40% critical threshold throughout the brief intro walk
+          hero.hp = Math.min(hero.hp, Math.round(hero.maxHp * 0.34));
+        }
+        if (pendingLanternClutchBurst > 0) {
+          const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+          if (enemy) {
+            const burstAmt = pendingLanternClutchBurst;
+            pendingLanternClutchBurst = 0;
+            // Pin ally to crisp clutch HP before lethal nuke hits so invulnerability clearly saves them
+            hero.hp = Math.min(hero.hp, Math.round(hero.maxHp * 0.24));
+            ctx.applyDamage({
+              sourceId: enemy.id,
+              targetId: hero.id,
+              amount: burstAmt,
+              damageType: 'true',
+              sourceKind: 'skill',
+            });
+          }
+        }
       }
       // Give frontline/combo heroes sturdier wave-1 enemies so mechanics showcase clearly
       if (heroId !== 'windplume' && hero.isPlayer) {
@@ -304,7 +430,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   simWorld = new SimWorld({
     seed: 20261128,
     mode: 'm0_single_lane',
-    heroIds: [heroId],
+    heroIds: heroId === 'lanternkeeper' ? ['lanternkeeper', 'tidebreaker'] : [heroId],
     hooks: sandboxHooks,
   });
 
@@ -369,6 +495,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
       }
     }
   }
+  lanternShowcaseReady = true;
   simWorld.enqueueCommand({ type: 'move', heroId: playerId, dir: { x: 0, y: 0 } });
   simWorld.step();
   latestView = simWorld.getWorldView();
@@ -430,7 +557,20 @@ function ingestEvents(events: readonly SimEvent[]): void {
         const key = SKILL_KEY_LABEL[ev.slot];
         const def = heroDef.skills[ev.slot];
         const isQ2 = activeHeroId === 'tidebreaker' && ev.slot === 'Q' && !ev.targetPos;
-        showBanner(`${heroDef.name}施放 [${key}] ${isQ2 ? '回潮斩' : def.name}`);
+        if (activeHeroId === 'lanternkeeper' && ev.slot === 'R') {
+          const lkSnap = heroSystem.getLanternkeeperSnapshot(playerId, latestView.tick);
+          const cleanseNote =
+            lkSnap.lastRCleanseCount > 0 ? ` · 驱散 ${lkSnap.lastRCleanseCount} 控` : '';
+          const durText = (lkSnap.eternalTotalDurationSeconds ?? 2.0).toFixed(1).replace(/\.0$/, '');
+          showBanner(
+            `✦ 不灭长明！全队 ${durText}s 无敌庇护${cleanseNote} · 抵挡伤害转回血 ✦`,
+          );
+          lanternSanctuaryFlashAge = 0;
+          lanternFlashTone = 'cast';
+          playLanternCue('r_cast');
+        } else {
+          showBanner(`${heroDef.name}施放 [${key}] ${isQ2 ? '回潮斩' : def.name}`);
+        }
         const target = ev.targetPos ?? screenToWorld(mouseScreen);
         const dir = hero
           ? resolveAimDir({ ...hero, pos: ev.pos }, target)
@@ -478,7 +618,11 @@ function ingestEvents(events: readonly SimEvent[]): void {
         break;
       }
       case 'heal': {
-        if (ev.targetId === playerId && ev.amount >= 5) {
+        const healedUnit = latestView.units.find((u) => u.id === ev.targetId);
+        const isAlliedHeroHeal =
+          ev.targetId === playerId ||
+          Boolean(healedUnit && healedUnit.team === 'ally' && healedUnit.kind === 'hero');
+        if (isAlliedHeroHeal && ev.amount >= 5) {
           floaters.push({
             targetId: null,
             kind: 'heal',
@@ -488,8 +632,8 @@ function ingestEvents(events: readonly SimEvent[]): void {
             label: `+${Math.round(ev.amount)}`,
             color: '#4ade80',
             age: 0,
-            duration: 0.85,
-            scale: 1.08,
+            duration: ev.amount >= 160 ? 1.25 : 0.9,
+            scale: ev.amount >= 160 ? 1.28 : 1.08,
           });
         }
         break;
@@ -621,6 +765,67 @@ function stepSimulation(): void {
   const events = simWorld.step();
   latestView = simWorld.getWorldView();
   ingestEvents(events);
+  if (activeHeroId === 'lanternkeeper') {
+    const hero = getHeroUnit(latestView);
+    const lkSnap = hero ? heroSystem.getLanternkeeperSnapshot(hero.id, latestView.tick) : null;
+    let sawBloomThisStep = false;
+    for (const z of latestView.zones) {
+      if (seenLanternZoneIds.has(z.id)) continue;
+      if (z.label === '长明抵挡') {
+        seenLanternZoneIds.add(z.id);
+        floaters.push({
+          targetId: null,
+          kind: 'heal',
+          x: z.pos.x,
+          y: z.pos.y - 34,
+          amount: 1,
+          label: '长明抵挡!',
+          color: '#fff3b0',
+          age: 0,
+          duration: 0.8,
+          scale: 1.04,
+        });
+        playLanternCue('r_deflect', 1 + (lkSnap?.eternalBlockedDamage ?? 0) / 350);
+      } else if (z.label === '绝境救下') {
+        seenLanternZoneIds.add(z.id);
+        lanternSanctuaryFlashAge = 0;
+        lanternFlashTone = 'save';
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 68,
+          amount: 1,
+          label: '★ 绝境救下!',
+          color: '#fff3b0',
+          age: 0,
+          duration: 1.45,
+          scale: 1.38,
+        });
+        showBanner(
+          `✦ 绝境救下！长明庇护已挡下致命集火 (${lkSnap?.eternalBlockedDamage ?? 0}) ✦`,
+        );
+        playLanternCue('r_save');
+      } else if (z.label === '长明绽放') {
+        seenLanternZoneIds.add(z.id);
+        sawBloomThisStep = true;
+      }
+    }
+    if (sawBloomThisStep && lkSnap) {
+      lanternSanctuaryFlashAge = 0;
+      lanternFlashTone = 'bloom';
+      playLanternCue('r_bloom');
+      const totalSaves = lkSnap.lastRLethalSaveCount ?? 0;
+      const totalBlocked = lkSnap.lastRTotalBlocked ?? 0;
+      const totalHeal = lkSnap.lastRTotalHeal ?? 0;
+      const head = totalSaves > 0 ? `绝境救下 ${totalSaves}人！` : '全队稳稳接住！';
+      const detailParts: string[] = [];
+      if (totalBlocked > 0) detailParts.push(`共抵挡 ${totalBlocked}`);
+      if (totalHeal > 0) detailParts.push(`团队回血 +${totalHeal}`);
+      showBanner(`✦ 长明绽放 · ${head}${detailParts.length > 0 ? ` ${detailParts.join(' · ')}` : ''} ✦`);
+    }
+  }
+  lanternSanctuaryFlashAge += SIM_DT;
 
   const hero = getHeroUnit(latestView);
   if (hero) {
@@ -1240,14 +1445,27 @@ function drawLanternkeeperShapePreview(
   targetPosOverride?: Vec2,
 ): void {
   const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
-  const rawDist = Math.hypot(worldTarget.x - hero.pos.x, worldTarget.y - hero.pos.y);
   const angle = Math.atan2(aimDir.y, aimDir.x);
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      const d = Math.min(LANTERNKEEPER_Q_RANGE, rawDist > 1e-4 ? rawDist : 220);
-      const cx = hero.pos.x + aimDir.x * d;
-      const cy = hero.pos.y + aimDir.y * d;
+      const qPrev = computeLanternkeeperQPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      const { x: cx, y: cy } = qPrev.aimPoint;
+      // Faint 380px Q throw reach ring
+      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.34 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_Q_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
       ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(cx, cy, LANTERNKEEPER_Q_RADIUS, 0, Math.PI * 2);
@@ -1255,6 +1473,30 @@ function drawLanternkeeperShapePreview(
       ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.4;
       ctx2d.stroke();
+
+      const critSet = new Set(qPrev.criticalAllyTargetIds);
+      for (const allyId of qPrev.allyTargetIds) {
+        const ally = latestView.units.find((u) => u.id === allyId && u.alive);
+        if (!ally) continue;
+        ctx2d.strokeStyle = critSet.has(allyId)
+          ? `rgba(74, 222, 128, ${(0.96 * alphaScale).toFixed(3)})`
+          : `rgba(167, 243, 208, ${(0.76 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = critSet.has(allyId) ? 2.6 : 1.7;
+        ctx2d.beginPath();
+        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + (critSet.has(allyId) ? 9 : 6), 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const enemyId of qPrev.enemyTargetIds) {
+        const enemy = latestView.units.find((u) => u.id === enemyId && u.alive);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.78 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.6;
+        ctx2d.setLineDash([4, 3]);
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+      }
       break;
     }
     case 'W': {
@@ -1285,6 +1527,14 @@ function drawLanternkeeperShapePreview(
       break;
     }
     case 'E': {
+      const ePrev = computeLanternkeeperEPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      ctx2d.save();
       ctx2d.translate(hero.pos.x, hero.pos.y);
       ctx2d.rotate(angle);
       ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.12 * alphaScale).toFixed(3)})`;
@@ -1292,16 +1542,76 @@ function drawLanternkeeperShapePreview(
       ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.9 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
       ctx2d.strokeRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
+      ctx2d.restore();
+
+      const intSet = new Set(ePrev.interruptibleEnemyIds);
+      for (const allyId of ePrev.allyTargetIds) {
+        const ally = latestView.units.find((u) => u.id === allyId && u.alive);
+        if (!ally || ally.id === hero.id) continue;
+        ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.88 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.1;
+        ctx2d.beginPath();
+        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const enemyId of ePrev.enemyTargetIds) {
+        const enemy = latestView.units.find((u) => u.id === enemyId && u.alive);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = intSet.has(enemyId)
+          ? `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`
+          : `rgba(253, 186, 116, ${(0.76 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = intSet.has(enemyId) ? 2.2 : 1.5;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
       break;
     }
     case 'R': {
-      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.1 * alphaScale).toFixed(3)})`;
+      const rPrev = computeLanternkeeperRPreview(hero, latestView.units);
+      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.09 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_R_TOWER_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.8;
+      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.6;
+      ctx2d.setLineDash([10, 6]);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      // Shimmering global sanctuary tethers & halos to every living allied hero
+      const critSet = new Set(rPrev.criticalAllyHeroIds);
+      for (const allyId of rPrev.allyHeroIds) {
+        const ally = latestView.units.find((u) => u.id === allyId && u.alive);
+        if (!ally) continue;
+        const isCrit = critSet.has(allyId);
+        if (ally.id !== hero.id) {
+          ctx2d.strokeStyle = isCrit
+            ? `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(253, 186, 116, ${(0.72 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isCrit ? 2.8 : 1.9;
+          ctx2d.setLineDash([8, 5]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(hero.pos.x, hero.pos.y);
+          ctx2d.lineTo(ally.pos.x, ally.pos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+        }
+        ctx2d.strokeStyle = isCrit
+          ? `rgba(255, 243, 176, ${(0.98 * alphaScale).toFixed(3)})`
+          : `rgba(253, 186, 116, ${(0.85 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isCrit ? 3 : 2.2;
+        drawRegularPoly(ally.pos.x, ally.pos.y, ally.radius + (isCrit ? 15 : 12), 8, elapsedTime * 0.9);
+        ctx2d.stroke();
+      }
+      for (const towerId of rPrev.fortifiedTowerIds) {
+        const tower = latestView.units.find((u) => u.id === towerId && u.alive);
+        if (!tower) continue;
+        ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.8;
+        drawRegularPoly(tower.pos.x, tower.pos.y, tower.radius + 15, 6, -elapsedTime * 0.7);
+        ctx2d.stroke();
+      }
       break;
     }
   }
@@ -1820,30 +2130,191 @@ function drawTidebreakerPredictabilityOverlay(view: SimWorldView, hero: UnitStat
 }
 
 /**
- * 灯语者 F「烽垣星盾」顶层真实选定目标与盾量/塔攻速/移速标注。
+ * 灯语者顶层战术预览与「不灭长明」救场反馈层（绘制在单位之上避免文字遮挡）：
+ * - 生效中 R：每个无敌友军上方展示实时「长明无敌 X.Xs」与「绝境救下 / 已挡 XXX」金标；
+ * - 悬停 Q / F(W) / E / R：精确显示低血急救(+30%)、护塔/友盾、加速打断与全图庇护/濒危急救汇总。
  */
 function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
-  if (!hero.alive || hero.heroId !== 'lanternkeeper' || hoveredSkill !== 'W') {
+  if (!hero.alive || hero.heroId !== 'lanternkeeper') {
     return;
   }
   const worldTarget = screenToWorld(mouseScreen);
-  const preview = computeLanternkeeperWPreview(hero, view.units, worldTarget);
-  const target = view.units.find((u) => u.id === preview.targetId && u.alive);
-  if (!target) {
+  const lkSnap = heroSystem.getLanternkeeperSnapshot(hero.id, view.tick);
+
+  // 1) Live R「不灭长明」active sanctuary countdown & clutch-save callouts above every invulnerable ally hero
+  if (lkSnap.eternalInvulnActiveCount > 0) {
+    const remSec = Math.max(0.1, lkSnap.eternalRemainingSeconds ?? 0);
+    const totalSec = Math.max(0.1, lkSnap.eternalTotalDurationSeconds ?? 2.0);
+    const ratio = Math.max(0, Math.min(1, remSec / totalSec));
+    const blocked = lkSnap.eternalBlockedDamage ?? 0;
+    const saves = lkSnap.eternalLethalSaveCount ?? 0;
+
+    for (const ally of view.units) {
+      if (
+        !ally.alive ||
+        ally.team !== hero.team ||
+        ally.kind !== 'hero' ||
+        !ally.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)
+      ) {
+        continue;
+      }
+      // Crisp radial invulnerability countdown arc around protected hero
+      ctx2d.save();
+      ctx2d.strokeStyle = '#fff3b0';
+      ctx2d.lineWidth = 3.4;
+      ctx2d.beginPath();
+      ctx2d.arc(
+        ally.pos.x,
+        ally.pos.y,
+        ally.radius + 20,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * ratio,
+      );
+      ctx2d.stroke();
+      ctx2d.restore();
+
+      const isSavedHero = saves > 0 && ally.id !== hero.id;
+      const pillText = isSavedHero
+        ? `★ 救下 · ${remSec.toFixed(1)}s`
+        : ally.id === hero.id && blocked > 0
+          ? `长明 ${remSec.toFixed(1)}s · 挡${blocked}`
+          : `无敌 ${remSec.toFixed(1)}s`;
+      drawOverlayPillLabel(
+        pillText,
+        ally.pos.x,
+        ally.pos.y - ally.radius - 36,
+        '#fff3b0',
+        isSavedHero ? 'rgba(255, 243, 176, 0.96)' : 'rgba(253, 186, 116, 0.92)',
+      );
+    }
+  }
+
+  // 2) Hover previews for Q / W(F) / E / R
+  if (hoveredSkill === 'W') {
+    const preview = computeLanternkeeperWPreview(hero, view.units, worldTarget);
+    const target = view.units.find((u) => u.id === preview.targetId && u.alive);
+    if (!target) return;
+    const shieldVal = Math.round(preview.shieldAmount);
+    const text =
+      preview.targetKind === 'tower'
+        ? `F 塔盾 +${shieldVal} · 塔攻速+20%`
+        : `F 友盾 +${shieldVal} · 移速+25%`;
+    drawOverlayPillLabel(
+      text,
+      target.pos.x,
+      target.pos.y - target.radius - 30,
+      preview.targetKind === 'tower' ? '#fff3b0' : COLOR_SHIELD_CYAN,
+      preview.targetKind === 'tower' ? 'rgba(253, 186, 116, 0.92)' : 'rgba(142, 242, 255, 0.88)',
+    );
     return;
   }
-  const shieldVal = Math.round(preview.shieldAmount);
-  const text =
-    preview.targetKind === 'tower'
-      ? `F 塔盾 +${shieldVal} · 塔攻速+20%`
-      : `F 友盾 +${shieldVal} · 移速+25%`;
-  drawOverlayPillLabel(
-    text,
-    target.pos.x,
-    target.pos.y - target.radius - 30,
-    preview.targetKind === 'tower' ? '#fff3b0' : COLOR_SHIELD_CYAN,
-    preview.targetKind === 'tower' ? 'rgba(253, 186, 116, 0.92)' : 'rgba(142, 242, 255, 0.88)',
-  );
+
+  if (hoveredSkill === 'Q') {
+    const qPrev = computeLanternkeeperQPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    for (const critId of qPrev.criticalAllyTargetIds) {
+      const ally = view.units.find((u) => u.id === critId && u.alive);
+      if (!ally) continue;
+      drawOverlayPillLabel(
+        `低血急救 +${Math.round(qPrev.lowHpHealAmount)} (+30%)`,
+        ally.pos.x,
+        ally.pos.y - ally.radius - 30,
+        '#86efac',
+        'rgba(74, 222, 128, 0.92)',
+      );
+    }
+    const qSummaryParts: string[] = [];
+    if (qPrev.allyTargetIds.length > 0) {
+      qSummaryParts.push(`治疗 ${qPrev.allyTargetIds.length}友 (+${Math.round(qPrev.normalHealAmount)})`);
+    }
+    if (qPrev.enemyTargetIds.length > 0) {
+      qSummaryParts.push(`伤敌减速 ${qPrev.enemyTargetIds.length}敌`);
+    }
+    if (qSummaryParts.length > 0) {
+      drawOverlayPillLabel(
+        qSummaryParts.join(' · '),
+        qPrev.aimPoint.x,
+        qPrev.aimPoint.y - LANTERNKEEPER_Q_RADIUS - 14,
+        '#fff3b0',
+        'rgba(253, 186, 116, 0.88)',
+      );
+    }
+    return;
+  }
+
+  if (hoveredSkill === 'E') {
+    const ePrev = computeLanternkeeperEPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    const eParts: string[] = [];
+    if (ePrev.allyTargetIds.length > 0) eParts.push(`加速 ${ePrev.allyTargetIds.length}友`);
+    if (ePrev.enemyTargetIds.length > 0) eParts.push(`减速 ${ePrev.enemyTargetIds.length}敌`);
+    if (ePrev.interruptibleEnemyIds.length > 0) {
+      eParts.push(`打断冲锋 ${ePrev.interruptibleEnemyIds.length}敌`);
+    }
+    drawOverlayPillLabel(
+      eParts.length > 0 ? `引路风灯 · ${eParts.join(' · ')}` : '引路风灯 · +30%移速/+15%攻速',
+      (ePrev.start.x + ePrev.end.x) * 0.5,
+      Math.min(ePrev.start.y, ePrev.end.y) - 18,
+      '#fff3b0',
+      'rgba(253, 186, 116, 0.88)',
+    );
+    return;
+  }
+
+  if (hoveredSkill === 'R') {
+    const rPrev = computeLanternkeeperRPreview(hero, view.units);
+    for (const critId of rPrev.criticalAllyHeroIds) {
+      const ally = view.units.find((u) => u.id === critId && u.alive);
+      if (!ally) continue;
+      drawOverlayPillLabel(
+        '濒危待救 · 立即无敌!',
+        ally.pos.x,
+        ally.pos.y - ally.radius - 32,
+        '#fff3b0',
+        'rgba(242, 184, 75, 0.95)',
+      );
+    }
+    for (const towerId of rPrev.fortifiedTowerIds) {
+      const tower = view.units.find((u) => u.id === towerId && u.alive);
+      if (!tower) continue;
+      drawOverlayPillLabel(
+        `12级护塔盾 +${Math.round(rPrev.lv12TowerShieldAmount)} · 25%减伤`,
+        tower.pos.x,
+        tower.pos.y - tower.radius - 30,
+        '#fff3b0',
+        'rgba(253, 186, 116, 0.92)',
+      );
+    }
+    const rParts: string[] = [
+      `全图庇护 ${rPrev.allyHeroIds.length}友 (${rPrev.invulnDurationSeconds.toFixed(1).replace(/\.0$/, '')}s无敌)`,
+    ];
+    if (rPrev.criticalAllyHeroIds.length > 0) {
+      rParts.push(`急救 ${rPrev.criticalAllyHeroIds.length}残血`);
+    }
+    if (rPrev.totalCleansableStatuses > 0) {
+      rParts.push(`驱散 ${rPrev.totalCleansableStatuses}控`);
+    }
+    if (rPrev.fortifiedTowerIds.length > 0) {
+      rParts.push(`护塔 ${rPrev.fortifiedTowerIds.length}座`);
+    }
+    drawOverlayPillLabel(
+      rPrev.canCast ? rParts.join(' · ') : 'R 未解锁/受控',
+      hero.pos.x,
+      hero.pos.y - hero.radius - 34,
+      '#fff3b0',
+      'rgba(253, 186, 116, 0.94)',
+    );
+  }
 }
 
 function drawSkillShapePreview(
@@ -2285,6 +2756,38 @@ function drawWorld(): void {
   ctx2d.stroke();
 
   ctx2d.restore();
+
+  // 8. Screen-space warm-golden sanctuary edge glow during Lanternkeeper R invulnerability & Cast/Save/Bloom beats
+  if (activeHeroId === 'lanternkeeper') {
+    const lkSnap = hero ? heroSystem.getLanternkeeperSnapshot(hero.id, view.tick) : null;
+    const isActiveR = (lkSnap?.eternalInvulnActiveCount ?? 0) > 0;
+    const flashFade = Math.max(0, 1 - lanternSanctuaryFlashAge / 0.65);
+    if (isActiveR || flashFade > 0.01) {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 6);
+      const edgeAlpha = Math.min(
+        0.42,
+        (isActiveR ? 0.16 + pulse * 0.06 : 0) + flashFade * 0.24,
+      );
+      ctx2d.save();
+      const grad = ctx2d.createRadialGradient(
+        VIEW_W * 0.5,
+        VIEW_H * 0.5,
+        VIEW_H * 0.34,
+        VIEW_W * 0.5,
+        VIEW_H * 0.5,
+        VIEW_W * 0.62,
+      );
+      const edgeRgb =
+        lanternFlashTone === 'bloom' && flashFade > 0.05
+          ? '134, 239, 172'
+          : '255, 243, 176';
+      grad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
+      grad.addColorStop(1, `rgba(${edgeRgb}, ${edgeAlpha.toFixed(3)})`);
+      ctx2d.fillStyle = grad;
+      ctx2d.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx2d.restore();
+    }
+  }
 }
 
 function drawUnit(u: UnitState): void {
@@ -2350,10 +2853,29 @@ function drawUnit(u: UnitState): void {
       ctx2d.stroke();
     }
     if (u.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+      const invPulse = 1 + Math.sin(elapsedTime * 8) * 0.06;
+      // Luminous warm-golden sanctuary beam + rotating 8-point lantern dome around invulnerable hero
+      const beamGrad = ctx2d.createLinearGradient(0, -r - 70, 0, r + 14);
+      beamGrad.addColorStop(0, 'rgba(255, 243, 176, 0)');
+      beamGrad.addColorStop(0.55, 'rgba(255, 243, 176, 0.24)');
+      beamGrad.addColorStop(1, 'rgba(253, 186, 116, 0.36)');
+      ctx2d.fillStyle = beamGrad;
+      ctx2d.fillRect(-r * 0.9, -r - 70, r * 1.8, r * 2 + 84);
+
+      ctx2d.fillStyle = 'rgba(255, 243, 176, 0.22)';
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, (r + 16) * invPulse, 0, Math.PI * 2);
+      ctx2d.fill();
+
       ctx2d.strokeStyle = '#fff3b0';
       ctx2d.lineWidth = 3.2;
       ctx2d.beginPath();
-      ctx2d.arc(0, 0, r + 15, 0, Math.PI * 2);
+      ctx2d.arc(0, 0, (r + 16) * invPulse, 0, Math.PI * 2);
+      ctx2d.stroke();
+
+      ctx2d.strokeStyle = 'rgba(253, 186, 116, 0.92)';
+      ctx2d.lineWidth = 1.8;
+      drawRegularPoly(0, 0, (r + 22) * invPulse, 8, elapsedTime * 1.6);
       ctx2d.stroke();
     }
 
@@ -2795,11 +3317,44 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     if (!hero || activeHeroId !== 'tidebreaker') return null;
     return computeTidebreakerRPreview(hero, latestView.units, screenToWorld(mouseScreen));
   },
+  getLanternkeeperQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'lanternkeeper') return null;
+    return computeLanternkeeperQPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+    );
+  },
   getLanternkeeperWPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'lanternkeeper') return null;
     return computeLanternkeeperWPreview(hero, latestView.units, screenToWorld(mouseScreen));
   },
+  getLanternkeeperEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'lanternkeeper') return null;
+    return computeLanternkeeperEPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+    );
+  },
+  getLanternkeeperRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'lanternkeeper') return null;
+    return computeLanternkeeperRPreview(hero, latestView.units);
+  },
+  triggerLanternClutchBurst: (amount = 520) => {
+    if (activeHeroId !== 'lanternkeeper') return false;
+    pendingLanternClutchBurst = Math.max(100, Math.round(amount));
+    return true;
+  },
+  getLanternCueLog: () => lanternCueLog.map((c) => ({ ...c })),
   getNightswallowQPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'nightswallow') return null;
