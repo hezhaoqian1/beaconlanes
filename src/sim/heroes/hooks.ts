@@ -787,8 +787,9 @@ export function createHeroSystem(): HeroSystem {
       // Record blocked damage for any active Lanternkeeper R「不灭长明」invulnerability on this ally hero,
       // and return early so invulnerable heroes do not double-dip on rock stacks or stance damage storage.
       if (hero.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+        const effHp = Math.max(0, hero.hp) + Math.max(0, Number.isFinite(hero.shield) ? hero.shield : 0);
         for (const lkState of lanternkeeperStates.values()) {
-          recordEternalBlockedDamage(lkState, hero.id, amount);
+          recordEternalBlockedDamage(lkState, hero.id, amount, effHp, ctx, hero);
         }
         return;
       }

@@ -221,13 +221,20 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     world.step();
     world.step();
 
-    // Ally hero must suffer 0 HP loss from the 400 true damage burst while invulnerable
-    const duringRAlly = world.getWorldView().units.find((u) => u.id === allyHeroId)!;
+    // Ally hero must suffer 0 HP loss from the 400 true damage burst while invulnerable,
+    // and Lanternkeeper rescue telemetry must immediately mark 1 lethal save ('绝境救下')!
+    const duringRView = world.getWorldView();
+    const duringRAlly = duringRView.units.find((u) => u.id === allyHeroId)!;
     expect(duringRAlly.alive).toBe(true);
     expect(duringRAlly.hp).toBeGreaterThanOrEqual(1);
     expect(duringRAlly.statuses.some((s) => s.kind === 'invulnerable')).toBe(true);
+    expect(duringRView.zones.some((z) => z.label === '长明庇护')).toBe(true);
+    expect(duringRView.zones.some((z) => z.label === '绝境救下')).toBe(true);
+    const midSnap = heroSystem.getLanternkeeperSnapshot(lanternId, duringRView.tick);
+    expect(midSnap.eternalLethalSaveCount).toBe(1);
+    expect(midSnap.eternalBlockedDamage).toBeGreaterThanOrEqual(blockedBurst);
 
-    // Step through R expiry and capture the end-of-R heal event onto the ally hero
+    // Step through R expiry and capture the end-of-R heal event +「长明绽放」bloom zone + rescue summary
     let rEndHealEvent: { amount: number } | undefined;
     for (let i = 0; i < LANTERNKEEPER_R_DURATION_TICKS[1]! + 10; i += 1) {
       const evs = world.step();
@@ -245,6 +252,12 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     expect(rEndHealEvent!.amount).toBeCloseTo(expectedEndHeal, 1);
 
     const finalView = world.getWorldView();
+    expect(finalView.zones.some((z) => z.label === '长明绽放')).toBe(true);
+    const postSnap = heroSystem.getLanternkeeperSnapshot(lanternId, finalView.tick);
+    expect(postSnap.lastRLethalSaveCount).toBe(1);
+    expect(postSnap.lastRTotalBlocked).toBeGreaterThanOrEqual(blockedBurst);
+    expect(postSnap.lastRTotalHeal).toBeGreaterThanOrEqual(Math.floor(expectedEndHeal));
+    expect(postSnap.lastRSummaryFlashSeconds).toBeGreaterThan(3);
     const replayed = runReplay(
       world.getReplayLog(),
       finalView.tick,

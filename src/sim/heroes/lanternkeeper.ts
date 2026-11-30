@@ -78,6 +78,13 @@ export const LANTERNKEEPER_R_LV12_TOWER_SHIELD_TICKS = 5 * SIM_TICK_RATE;
 export const LANTERNKEEPER_R_LV12_TOWER_DR = 0.25;
 export const LANTERNKEEPER_R_LV12_TOWER_DR_TICKS = 3 * SIM_TICK_RATE; // 3.0s = 180 ticks
 export const LANTERNKEEPER_R_VFX_TICKS = 30;
+export const LANTERNKEEPER_R_ALLY_HALO_VFX_TICKS = 24;
+export const LANTERNKEEPER_R_DEFLECT_VFX_TICKS = 14;
+export const LANTERNKEEPER_R_DEFLECT_THROTTLE_TICKS = 18; // 0.3s 节流，避免高频连击刷爆光圈
+export const LANTERNKEEPER_R_DEFLECT_MIN_DAMAGE = 35;
+export const LANTERNKEEPER_R_SAVE_VFX_TICKS = 26;
+export const LANTERNKEEPER_R_BLOOM_VFX_TICKS = 28;
+export const LANTERNKEEPER_R_SUMMARY_FLASH_TICKS = Math.round(3.5 * SIM_TICK_RATE); // 3.5s 救场战报展示窗
 
 const CLEANSEABLE_KINDS: ReadonlySet<StatusEffectKind> = new Set<StatusEffectKind>([
   'stun',
@@ -110,8 +117,13 @@ export interface LanternPathInstance {
 export interface LanternEternalBuff {
   targetId: EntityId;
   expiresTick: number;
+  totalDurationTicks: number;
   baseHeal: number;
   blockedDamage: number;
+  blockedHitCount: number;
+  minEffectiveHp: number;
+  lethalSaved: boolean;
+  lastDeflectZoneTick: number;
   invulnStatusId: string | null;
 }
 
@@ -131,6 +143,10 @@ export interface LanternkeeperRuntimeState {
   lastWTargetKind: 'tower' | 'hero' | null;
   lastWTargetExpiresTick: number;
   lastRCleanseCount: number;
+  lastRTotalBlocked: number;
+  lastRTotalHeal: number;
+  lastRLethalSaveCount: number;
+  lastRSummaryExpiresTick: number;
   lastKnownTick: number;
   wasDead: boolean;
 }
@@ -143,6 +159,24 @@ export interface LanternkeeperHudSnapshot {
   eternalInvulnActiveCount: number;
   lastWTargetKind: 'tower' | 'hero' | null;
   lastRCleanseCount: number;
+  /** 当前 R「不灭长明」剩余无敌秒数（无生效大招时为 0） */
+  eternalRemainingSeconds?: number;
+  /** 当前 R「不灭长明」本阶总无敌时长（2.0 或 2.4 秒；无生效大招时为 0） */
+  eternalTotalDurationSeconds?: number;
+  /** 当前 R 持续期间全队累计已抵挡伤害 */
+  eternalBlockedDamage?: number;
+  /** 当前 R 持续期间已触发「绝境救下」（抵挡量 >= 队友有效生命）的人数 */
+  eternalLethalSaveCount?: number;
+  /** 最近一次 R 结束结算的全队总抵挡伤害 */
+  lastRTotalBlocked?: number;
+  /** 最近一次 R 结束「长明绽放」实际回血总量 */
+  lastRTotalHeal?: number;
+  /** 最近一次 R 结束结算的「绝境救下」人数 */
+  lastRLethalSaveCount?: number;
+  /** R 结束战报闪耀剩余秒数（最长 3.5s，便于玩家清晰看到救场成果） */
+  lastRSummaryFlashSeconds?: number;
+  /** 最近一次 F「烽垣星盾」剩余护盾秒数 */
+  wShieldRemainingSeconds?: number;
 }
 
 export function createLanternkeeperRuntimeState(): LanternkeeperRuntimeState {
@@ -162,6 +196,10 @@ export function createLanternkeeperRuntimeState(): LanternkeeperRuntimeState {
     lastWTargetKind: null,
     lastWTargetExpiresTick: -1,
     lastRCleanseCount: 0,
+    lastRTotalBlocked: 0,
+    lastRTotalHeal: 0,
+    lastRLethalSaveCount: 0,
+    lastRSummaryExpiresTick: -1,
     lastKnownTick: 0,
     wasDead: false,
   };
@@ -181,6 +219,15 @@ export function snapshotLanternkeeperRuntime(
       eternalInvulnActiveCount: 0,
       lastWTargetKind: null,
       lastRCleanseCount: 0,
+      eternalRemainingSeconds: 0,
+      eternalTotalDurationSeconds: 0,
+      eternalBlockedDamage: 0,
+      eternalLethalSaveCount: 0,
+      lastRTotalBlocked: 0,
+      lastRTotalHeal: 0,
+      lastRLethalSaveCount: 0,
+      lastRSummaryFlashSeconds: 0,
+      wShieldRemainingSeconds: 0,
     };
   }
   const refTick =
@@ -194,6 +241,29 @@ export function snapshotLanternkeeperRuntime(
       markedEnemyCount += 1;
     }
   }
+  let maxEternalRemainingTicks = 0;
+  let maxEternalTotalTicks = 0;
+  let eternalBlockedDamage = 0;
+  let eternalLethalSaveCount = 0;
+  for (const buff of state.eternalBuffs) {
+    const rem = Math.max(0, buff.expiresTick - refTick);
+    if (rem > maxEternalRemainingTicks) {
+      maxEternalRemainingTicks = rem;
+    }
+    if (buff.totalDurationTicks > maxEternalTotalTicks) {
+      maxEternalTotalTicks = buff.totalDurationTicks;
+    }
+    eternalBlockedDamage += buff.blockedDamage;
+    if (buff.lethalSaved) {
+      eternalLethalSaveCount += 1;
+    }
+  }
+  const lastRSummaryTicks =
+    state.lastRSummaryExpiresTick > refTick ? state.lastRSummaryExpiresTick - refTick : 0;
+  const wShieldTicks =
+    state.lastWTargetKind !== null && state.lastWTargetExpiresTick > refTick
+      ? state.lastWTargetExpiresTick - refTick
+      : 0;
   return {
     afterglowAttackReady: state.afterglowAttackReady,
     afterglowActive: Boolean(selfAfterglow && selfAfterglow.expiresTick >= refTick),
@@ -202,6 +272,15 @@ export function snapshotLanternkeeperRuntime(
     eternalInvulnActiveCount: state.eternalBuffs.length,
     lastWTargetKind: state.lastWTargetKind,
     lastRCleanseCount: state.lastRCleanseCount,
+    eternalRemainingSeconds: Number((maxEternalRemainingTicks / SIM_TICK_RATE).toFixed(2)),
+    eternalTotalDurationSeconds: Number((maxEternalTotalTicks / SIM_TICK_RATE).toFixed(2)),
+    eternalBlockedDamage: Math.round(eternalBlockedDamage),
+    eternalLethalSaveCount,
+    lastRTotalBlocked: Math.round(state.lastRTotalBlocked),
+    lastRTotalHeal: Math.round(state.lastRTotalHeal),
+    lastRLethalSaveCount: state.lastRLethalSaveCount,
+    lastRSummaryFlashSeconds: Number((lastRSummaryTicks / SIM_TICK_RATE).toFixed(2)),
+    wShieldRemainingSeconds: Number((wShieldTicks / SIM_TICK_RATE).toFixed(2)),
   };
 }
 
@@ -246,10 +325,14 @@ function normalizeDir(dx: number, dy: number, fallbackFacing: number): Vec2 {
   return { x: Math.cos(safeFacing), y: Math.sin(safeFacing) };
 }
 
-function hasControlLock(hero: UnitState): boolean {
+function hasControlLock(hero: Pick<UnitState, 'statuses'>): boolean {
   return hero.statuses.some(
     (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
   );
+}
+
+function hasInvulnerableStatus(unit: Pick<UnitState, 'statuses'>): boolean {
+  return unit.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0);
 }
 
 function isSkillReady(hero: UnitState, slot: SkillSlot): boolean {
@@ -461,19 +544,66 @@ export function isMarkedByLanternkeeper(
 }
 
 /**
- * 记录友军英雄在 R「不灭长明」无敌期间抵挡的伤害（供无敌结束按 35% 比例转回血）。
+ * 记录友军英雄在 R「不灭长明」无敌期间抵挡的伤害（供无敌结束按 32% 比例转回血），
+ * 并在累计抵挡达到或超过该队友有效生命时触发一次「绝境救下」金环反馈，以及节流生成「长明抵挡」格挡波纹。
  */
 export function recordEternalBlockedDamage(
   state: LanternkeeperRuntimeState,
   targetId: EntityId,
   amount: number,
+  targetEffectiveHp?: number,
+  ctx?: SimContext,
+  targetUnit?: UnitState,
 ): void {
   if (!Number.isFinite(amount) || amount <= 0) {
     return;
   }
+  const nowTick = ctx ? ctx.world.tick : state.lastKnownTick;
   for (const buff of state.eternalBuffs) {
-    if (buff.targetId === targetId) {
-      buff.blockedDamage += amount;
+    if (buff.targetId !== targetId) {
+      continue;
+    }
+    buff.blockedDamage += amount;
+    buff.blockedHitCount += 1;
+    if (targetEffectiveHp !== undefined && Number.isFinite(targetEffectiveHp) && targetEffectiveHp >= 0) {
+      buff.minEffectiveHp = Math.min(buff.minEffectiveHp, targetEffectiveHp);
+    }
+    const lethalThreshold = Math.max(1, buff.minEffectiveHp);
+    const justSavedFromDeath = !buff.lethalSaved && buff.blockedDamage >= lethalThreshold;
+    if (justSavedFromDeath) {
+      buff.lethalSaved = true;
+    }
+    if (ctx && targetUnit) {
+      if (justSavedFromDeath) {
+        buff.lastDeflectZoneTick = nowTick;
+        ctx.spawnZone({
+          team: targetUnit.team,
+          sourceId: targetUnit.id,
+          pos: { x: targetUnit.pos.x, y: targetUnit.pos.y },
+          radius: targetUnit.radius + 42,
+          remainingTicks: LANTERNKEEPER_R_SAVE_VFX_TICKS,
+          totalTicks: LANTERNKEEPER_R_SAVE_VFX_TICKS,
+          color: LANTERNKEEPER_SIGNATURE_COLOR,
+          isDangerToPlayer: false,
+          label: '绝境救下',
+        });
+      } else if (
+        amount >= LANTERNKEEPER_R_DEFLECT_MIN_DAMAGE &&
+        nowTick - buff.lastDeflectZoneTick >= LANTERNKEEPER_R_DEFLECT_THROTTLE_TICKS
+      ) {
+        buff.lastDeflectZoneTick = nowTick;
+        ctx.spawnZone({
+          team: targetUnit.team,
+          sourceId: targetUnit.id,
+          pos: { x: targetUnit.pos.x, y: targetUnit.pos.y },
+          radius: targetUnit.radius + 26,
+          remainingTicks: LANTERNKEEPER_R_DEFLECT_VFX_TICKS,
+          totalTicks: LANTERNKEEPER_R_DEFLECT_VFX_TICKS,
+          color: LANTERNKEEPER_ACCENT_COLOR,
+          isDangerToPlayer: false,
+          label: '长明抵挡',
+        });
+      }
     }
   }
 }
@@ -663,18 +793,40 @@ export function tickLanternkeeper(
     }
   }
 
-  // 4) Resolve R eternal invulnerability end-of-duration heal, then clear this buff's +1 buffer
-  //    invulnerable status before Step 5 combat so Step 1 expiry-tick burn is still blocked & converted
-  //    into 35% heal while total combat invulnerability stays strictly `invulnTicks`.
+  // 4) Resolve R eternal invulnerability end-of-duration heal, emit golden「长明绽放」bloom zones,
+  //    record rescue summary telemetry, then clear this buff's +1 buffer invulnerable status before
+  //    Step 5 combat so Step 1 expiry-tick burn is still blocked & converted into 32% heal while
+  //    total combat invulnerability stays strictly `invulnTicks`.
+  let resolvedAnyR = false;
+  let resolvedBlocked = 0;
+  let resolvedHeal = 0;
+  let resolvedLethalSaves = 0;
   for (let i = state.eternalBuffs.length - 1; i >= 0; i -= 1) {
     const buff = state.eternalBuffs[i]!;
     if (nowTick >= buff.expiresTick) {
       state.eternalBuffs.splice(i, 1);
+      resolvedAnyR = true;
+      resolvedBlocked += buff.blockedDamage;
+      if (buff.lethalSaved) {
+        resolvedLethalSaves += 1;
+      }
       const ally = ctx.getUnit(buff.targetId);
       if (ally) {
         if (isUnitLiving(ally)) {
           const healAmount = buff.baseHeal + buff.blockedDamage * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
-          ctx.applyHeal(hero.id, ally.id, healAmount);
+          const actualHealed = ctx.applyHeal(hero.id, ally.id, healAmount);
+          resolvedHeal += Number.isFinite(actualHealed) ? Math.max(0, actualHealed) : 0;
+          ctx.spawnZone({
+            team: ally.team,
+            sourceId: hero.id,
+            pos: { x: ally.pos.x, y: ally.pos.y },
+            radius: ally.radius + 46,
+            remainingTicks: LANTERNKEEPER_R_BLOOM_VFX_TICKS,
+            totalTicks: LANTERNKEEPER_R_BLOOM_VFX_TICKS,
+            color: LANTERNKEEPER_SIGNATURE_COLOR,
+            isDangerToPlayer: false,
+            label: '长明绽放',
+          });
           if (isUnitLiving(hero)) {
             triggerAfterglowOnAid(ctx, hero, ally, state);
           }
@@ -690,6 +842,266 @@ export function tickLanternkeeper(
       }
     }
   }
+  if (resolvedAnyR) {
+    state.lastRTotalBlocked = resolvedBlocked;
+    state.lastRTotalHeal = resolvedHeal;
+    state.lastRLethalSaveCount = resolvedLethalSaves;
+    state.lastRSummaryExpiresTick = nowTick + LANTERNKEEPER_R_SUMMARY_FLASH_TICKS;
+  }
+}
+
+export interface LanternkeeperQPreview {
+  readonly aimPoint: Vec2;
+  /** 155 码内将被治疗的友方英雄/小兵 ID（升序） */
+  readonly allyTargetIds: readonly EntityId[];
+  /** 其中生命值低于 40%、享受 +30% 低血急救加成的友方目标 ID */
+  readonly criticalAllyTargetIds: readonly EntityId[];
+  /** 155 码内将被伤害并减速 25% 的敌军 ID（排除无敌与休眠野怪） */
+  readonly enemyTargetIds: readonly EntityId[];
+  /** 常规目标治疗量（含烽火祝祷炉增幅） */
+  readonly normalHealAmount: number;
+  /** 低血目标（<40% HP）+30% 急救治疗量（含烽火祝祷炉增幅） */
+  readonly lowHpHealAmount: number;
+  /** 对敌税前魔法伤害（72%） */
+  readonly enemyMagicDamage: number;
+}
+
+export interface LanternkeeperEPreview {
+  readonly canCast: boolean;
+  readonly start: Vec2;
+  readonly end: Vec2;
+  /** 440×140 通道内享受 +30% 移速与 +15% 攻速的友军 ID */
+  readonly allyTargetIds: readonly EntityId[];
+  /** 通道内受 30% 减速与 5 跳灼光伤害的敌军 ID（排除无敌与休眠巨兽） */
+  readonly enemyTargetIds: readonly EntityId[];
+  /** 其中满足冲锋打断条件（非首领/非巨兽且移速 >= 95）的高速敌军 ID */
+  readonly interruptibleEnemyIds: readonly EntityId[];
+}
+
+export interface LanternkeeperRPreview {
+  readonly canCast: boolean;
+  readonly invulnDurationSeconds: number;
+  readonly baseEndHeal: number;
+  /** 全图将获无敌与驱散的存活友方英雄 ID */
+  readonly allyHeroIds: readonly EntityId[];
+  /** 其中处于濒危（<40% HP）的友方英雄 ID */
+  readonly criticalAllyHeroIds: readonly EntityId[];
+  /** 其中身上存在可驱散敌方负面状态的友方英雄 ID */
+  readonly cleansableAllyHeroIds: readonly EntityId[];
+  /** 本次施放预计可驱散的敌方控制/负面状态总数 */
+  readonly totalCleansableStatuses: number;
+  /** 12 级（2 阶）时 420 码内将同步获得护盾与 25% 减伤的我方防御塔 ID */
+  readonly fortifiedTowerIds: readonly EntityId[];
+  /** 12 级护塔护盾量（含烽火祝祷炉护塔增幅；12 级前为 0） */
+  readonly lv12TowerShieldAmount: number;
+}
+
+/**
+ * 计算灯语者 Q「明灯甘露」落点、低血急救友军与减速敌军预览（与 castLanternkeeperSkill('Q') 1:1 对齐）。
+ */
+export function computeLanternkeeperQPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+): LanternkeeperQPreview {
+  const aimPoint = isValidVec2(targetPos)
+    ? clampToMap(clampPointInRange(hero.pos, targetPos, LANTERNKEEPER_Q_RANGE), mapWidth, mapHeight, 16)
+    : clampToMap(
+        {
+          x: hero.pos.x + Math.cos(hero.facing) * 180,
+          y: hero.pos.y + Math.sin(hero.facing) * 180,
+        },
+        mapWidth,
+        mapHeight,
+        16,
+      );
+  const def = getHeroDefinition('lanternkeeper');
+  const skill = def.skills.Q;
+  const rank = Math.max(1, getHeroSkillRankAtLevel('Q', sanitizeHeroLevel(hero.level)));
+  const idx = clamp(rank - 1, 0, skill.maxRank - 1);
+  const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.42) * hero.abilityPower;
+  const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
+    ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+    : 1;
+
+  const allyTargetIds: EntityId[] = [];
+  const criticalAllyTargetIds: EntityId[] = [];
+  const enemyTargetIds: EntityId[] = [];
+  for (const u of units) {
+    if (!isUnitLiving(u)) continue;
+    const dist = Math.hypot(u.pos.x - aimPoint.x, u.pos.y - aimPoint.y);
+    if (dist > LANTERNKEEPER_Q_RADIUS + u.radius) continue;
+    if (u.team === hero.team && (u.kind === 'hero' || u.kind === 'minion')) {
+      allyTargetIds.push(u.id);
+      if (u.hp / Math.max(1, u.maxHp) < LANTERNKEEPER_Q_LOW_HP_THRESHOLD) {
+        criticalAllyTargetIds.push(u.id);
+      }
+    } else if (
+      u.team !== hero.team &&
+      !hasInvulnerableStatus(u) &&
+      !shouldSkipDormantNeutralBeast(hero, u)
+    ) {
+      enemyTargetIds.push(u.id);
+    }
+  }
+  allyTargetIds.sort((a, b) => a - b);
+  criticalAllyTargetIds.sort((a, b) => a - b);
+  enemyTargetIds.sort((a, b) => a - b);
+  return {
+    aimPoint,
+    allyTargetIds,
+    criticalAllyTargetIds,
+    enemyTargetIds,
+    normalHealAmount: basePower * emberAmp,
+    lowHpHealAmount: basePower * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT * emberAmp,
+    enemyMagicDamage: basePower * LANTERNKEEPER_Q_DAMAGE_RATIO,
+  };
+}
+
+/**
+ * 计算灯语者 E「引路风灯」440×140 通道内加速友军与减速/打断高速敌军预览（与 castLanternkeeperSkill('E') 1:1 对齐）。
+ */
+export function computeLanternkeeperEPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+): LanternkeeperEPreview {
+  const rank = getHeroSkillRankAtLevel('E', sanitizeHeroLevel(hero.level));
+  const canCast = rank > 0 && !hasControlLock(hero);
+  const aimDir = isValidVec2(targetPos)
+    ? normalizeDir(targetPos.x - hero.pos.x, targetPos.y - hero.pos.y, hero.facing)
+    : normalizeDir(0, 0, hero.facing);
+  const start = { x: hero.pos.x, y: hero.pos.y };
+  const end = clampToMap(
+    {
+      x: start.x + aimDir.x * LANTERNKEEPER_E_RANGE,
+      y: start.y + aimDir.y * LANTERNKEEPER_E_RANGE,
+    },
+    mapWidth,
+    mapHeight,
+    16,
+  );
+  const allyTargetIds: EntityId[] = [];
+  const enemyTargetIds: EntityId[] = [];
+  const interruptibleEnemyIds: EntityId[] = [];
+  for (const u of units) {
+    if (!isUnitLiving(u) || u.kind === 'tower' || u.kind === 'beacon') continue;
+    const dist = distancePointToSegment(u.pos, start, end);
+    if (dist > LANTERNKEEPER_E_HALF_WIDTH + u.radius) continue;
+    if (u.team === hero.team) {
+      allyTargetIds.push(u.id);
+    } else if (!hasInvulnerableStatus(u) && !shouldSkipDormantNeutralBeast(hero, u)) {
+      enemyTargetIds.push(u.id);
+      if (
+        u.kind !== 'boss' &&
+        u.kind !== 'beast' &&
+        u.moveSpeed >= LANTERNKEEPER_E_INTERRUPT_MIN_SPEED
+      ) {
+        interruptibleEnemyIds.push(u.id);
+      }
+    }
+  }
+  allyTargetIds.sort((a, b) => a - b);
+  enemyTargetIds.sort((a, b) => a - b);
+  interruptibleEnemyIds.sort((a, b) => a - b);
+  return {
+    canCast,
+    start,
+    end,
+    allyTargetIds,
+    enemyTargetIds,
+    interruptibleEnemyIds,
+  };
+}
+
+/**
+ * 计算灯语者 R「不灭长明」全图庇护人数、濒危急救人数、可驱散控制数与 12 级护塔范围预览（与 castLanternkeeperSkill('R') 1:1 对齐）。
+ */
+export function computeLanternkeeperRPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+): LanternkeeperRPreview {
+  const def = getHeroDefinition('lanternkeeper');
+  const skill = def.skills.R;
+  const rank = getHeroSkillRankAtLevel('R', sanitizeHeroLevel(hero.level));
+  const canCast = rank > 0 && !hasControlLock(hero);
+  const idx = rank > 0 ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
+  const invulnTicks =
+    rank > 0 ? (LANTERNKEEPER_R_DURATION_TICKS[idx] ?? LANTERNKEEPER_R_DURATION_TICKS[0]!) : 0;
+  const emberHealAmp = heroHasItemPassive(hero, 'ember_blessing')
+    ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+    : 1;
+  const emberTowerAmp = heroHasItemPassive(hero, 'ember_blessing')
+    ? 1 + EMBER_BLESSING_TOWER_SHIELD_BONUS
+    : 1;
+  const baseEndHeal =
+    rank > 0
+      ? ((skill.baseValues[idx] ?? 120) + (skill.apRatio ?? 0.55) * hero.abilityPower) * emberHealAmp
+      : 0;
+  const lv12TowerShieldAmount =
+    rank >= 2
+      ? (LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE +
+          LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * hero.abilityPower) *
+        emberTowerAmp
+      : 0;
+
+  const unitTeamById = new Map<EntityId, UnitState['team']>();
+  for (const u of units) {
+    unitTeamById.set(u.id, u.team);
+  }
+
+  const allyHeroIds: EntityId[] = [];
+  const criticalAllyHeroIds: EntityId[] = [];
+  const cleansableAllyHeroIds: EntityId[] = [];
+  const fortifiedTowerIds: EntityId[] = [];
+  let totalCleansableStatuses = 0;
+
+  for (const u of units) {
+    if (!isUnitLiving(u) || u.team !== hero.team) continue;
+    if (u.kind === 'hero') {
+      allyHeroIds.push(u.id);
+      if (u.hp / Math.max(1, u.maxHp) < LANTERNKEEPER_Q_LOW_HP_THRESHOLD) {
+        criticalAllyHeroIds.push(u.id);
+      }
+      let cleansable = 0;
+      for (const st of u.statuses) {
+        if (st.remainingTicks <= 0 || !CLEANSEABLE_KINDS.has(st.kind)) continue;
+        const srcTeam = unitTeamById.get(st.sourceId);
+        if (srcTeam !== hero.team) {
+          cleansable += 1;
+        }
+      }
+      if (cleansable > 0) {
+        cleansableAllyHeroIds.push(u.id);
+        totalCleansableStatuses += cleansable;
+      }
+    } else if (rank >= 2 && u.kind === 'tower') {
+      const dist = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
+      if (dist <= LANTERNKEEPER_R_TOWER_RADIUS + u.radius) {
+        fortifiedTowerIds.push(u.id);
+      }
+    }
+  }
+  allyHeroIds.sort((a, b) => a - b);
+  criticalAllyHeroIds.sort((a, b) => a - b);
+  cleansableAllyHeroIds.sort((a, b) => a - b);
+  fortifiedTowerIds.sort((a, b) => a - b);
+
+  return {
+    canCast,
+    invulnDurationSeconds: Number((invulnTicks / SIM_TICK_RATE).toFixed(2)),
+    baseEndHeal,
+    allyHeroIds,
+    criticalAllyHeroIds,
+    cleansableAllyHeroIds,
+    totalCleansableStatuses,
+    fortifiedTowerIds,
+    lv12TowerShieldAmount,
+  };
 }
 
 export interface LanternkeeperWPreview {
@@ -1132,13 +1544,30 @@ export function castLanternkeeperSkill(
         state.eternalBuffs.push({
           targetId: ally.id,
           expiresTick: nowTick + invulnTicks,
+          totalDurationTicks: invulnTicks,
           baseHeal,
           blockedDamage: 0,
+          blockedHitCount: 0,
+          minEffectiveHp: Math.max(0, ally.hp) + Math.max(0, Number.isFinite(ally.shield) ? ally.shield : 0),
+          lethalSaved: false,
+          lastDeflectZoneTick: nowTick - LANTERNKEEPER_R_DEFLECT_THROTTLE_TICKS,
           invulnStatusId,
+        });
+        ctx.spawnZone({
+          team: ally.team,
+          sourceId: hero.id,
+          pos: { x: ally.pos.x, y: ally.pos.y },
+          radius: ally.radius + 32,
+          remainingTicks: LANTERNKEEPER_R_ALLY_HALO_VFX_TICKS,
+          totalTicks: LANTERNKEEPER_R_ALLY_HALO_VFX_TICKS,
+          color: LANTERNKEEPER_SIGNATURE_COLOR,
+          isDangerToPlayer: false,
+          label: '长明庇护',
         });
         triggerAfterglowOnAid(ctx, hero, ally, state);
       }
       state.lastRCleanseCount = totalCleansed;
+      state.lastRSummaryExpiresTick = -1;
 
       // Lv12 (Rank 2): nearby allied towers within 420px get high shield + 3s 25% DR
       if (rank >= 2) {

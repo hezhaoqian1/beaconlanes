@@ -29,16 +29,21 @@ import {
   LANTERNKEEPER_R_LV12_TOWER_DR,
   LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO,
   LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE,
+  LANTERNKEEPER_R_SUMMARY_FLASH_TICKS,
   LANTERNKEEPER_W_DURATION_TICKS,
   LANTERNKEEPER_W_HERO_HASTE,
   LANTERNKEEPER_W_TOWER_AS_BUFF,
   LANTERNKEEPER_W_TOWER_SHIELD_MULT,
   castLanternkeeperSkill,
+  computeLanternkeeperEPreview,
+  computeLanternkeeperQPreview,
+  computeLanternkeeperRPreview,
   computeLanternkeeperWPreview,
   createLanternkeeperRuntimeState,
   onLanternkeeperBasicAttack,
   recordEternalBlockedDamage,
   resolveLanternkeeperWTarget,
+  snapshotLanternkeeperRuntime,
   tickLanternkeeper,
 } from '../lanternkeeper';
 
@@ -595,5 +600,103 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(castLanternkeeperSkill(hBeast.ctx, compLantern, 'E', compSt, 0, 0, { x: 400, y: 720 })).toBe(true);
     expect(dormantBeast.hp).toBe(4000);
     expect(dormantBeast.statuses.some((s) => s.kind === 'slow')).toBe(false);
+  });
+
+  it('tracks R 3-beat rescue telemetry (halos, deflect ripple, lethal-save burst, end-heal bloom & 3.5s summary flash) and provides 1:1 Q/E/R previews', () => {
+    const hero = createHeroUnit(1, 'lanternkeeper', 12, { x: 600, y: 1200 });
+    const allyCrit = createHeroUnit(2, 'windplume', 12, { x: 560, y: 1020 });
+    const allySafe = createHeroUnit(3, 'windplume', 12, { x: 640, y: 1020 });
+    const nearTower = createTower(4, { x: 600, y: 900 });
+    const farTower = createTower(5, { x: 600, y: 500 });
+    const fastEnemy = createEnemy(10, { x: 600, y: 1020 }, { moveSpeed: 140 });
+    const bossEnemy = createEnemy(11, { x: 605, y: 1000 }, { kind: 'boss', moveSpeed: 150 });
+    const invEnemy = createEnemy(12, { x: 595, y: 1010 }, {
+      moveSpeed: 150,
+      statuses: [{ id: 'inv_e', kind: 'invulnerable', sourceId: 12, remainingTicks: 60, magnitude: 1 }],
+    });
+
+    allyCrit.hp = 180; // < 40% HP
+    allyCrit.statuses.push(
+      { id: 'cc_stun', kind: 'stun', sourceId: fastEnemy.id, remainingTicks: 90, magnitude: 1 },
+      { id: 'cc_slow', kind: 'slow', sourceId: fastEnemy.id, remainingTicks: 90, magnitude: 0.3 },
+    );
+    allySafe.hp = allySafe.maxHp;
+
+    const allUnits = [hero, allyCrit, allySafe, nearTower, farTower, fastEnemy, bossEnemy, invEnemy];
+
+    // 1) Q preview: distinguishes <40% low-HP emergency ally vs normal ally, skips invulnerable enemy
+    const qPrev = computeLanternkeeperQPreview(hero, allUnits, { x: 600, y: 1020 });
+    expect(qPrev.allyTargetIds).toEqual([2, 3]);
+    expect(qPrev.criticalAllyTargetIds).toEqual([2]);
+    expect(qPrev.enemyTargetIds).toEqual([10, 11]);
+    expect(qPrev.lowHpHealAmount / qPrev.normalHealAmount).toBeCloseTo(LANTERNKEEPER_Q_LOW_HP_HEAL_MULT, 4);
+
+    // 2) E preview: identifies allies in 440x140 corridor, excludes invulnerable enemy, and exempts boss from interruptibleEnemyIds
+    const ePrev = computeLanternkeeperEPreview(hero, allUnits, { x: 600, y: 800 });
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.allyTargetIds).toEqual([1, 2, 3]);
+    expect(ePrev.enemyTargetIds).toEqual([10, 11]);
+    expect(ePrev.interruptibleEnemyIds).toEqual([10]);
+
+    // 3) R preview: reports all 3 allies map-wide, 1 critical ally, 1 cleansable ally (2 CC), 1 Lv12 fortified tower
+    const rPrev = computeLanternkeeperRPreview(hero, allUnits);
+    expect(rPrev.canCast).toBe(true);
+    expect(rPrev.invulnDurationSeconds).toBeCloseTo(2.4, 2);
+    expect(rPrev.allyHeroIds).toEqual([1, 2, 3]);
+    expect(rPrev.criticalAllyHeroIds).toEqual([2]);
+    expect(rPrev.cleansableAllyHeroIds).toEqual([2]);
+    expect(rPrev.totalCleansableStatuses).toBe(2);
+    expect(rPrev.fortifiedTowerIds).toEqual([4]);
+    expect(rPrev.lv12TowerShieldAmount).toBeGreaterThan(200);
+
+    // Stunned Lanternkeeper reports canCast=false on E & R previews
+    const stunnedHero: UnitState = {
+      ...hero,
+      statuses: [{ id: 'st_lk', kind: 'stun', sourceId: 10, remainingTicks: 30, magnitude: 1 }],
+    };
+    expect(computeLanternkeeperEPreview(stunnedHero, allUnits, { x: 600, y: 800 }).canCast).toBe(false);
+    expect(computeLanternkeeperRPreview(stunnedHero, allUnits).canCast).toBe(false);
+
+    // 4) R 3-beat lifecycle: Cast halos -> deflect + lethal-save burst -> end-heal bloom & 3.5s summary flash
+    const h = createHarness(allUnits);
+    const state = createLanternkeeperRuntimeState();
+    expect(castLanternkeeperSkill(h.ctx, hero, 'R', state, 0, 0)).toBe(true);
+
+    // Beat 1: per-ally「长明庇护」halos spawned for all 3 allies
+    expect(h.zones.filter((z) => z.label === '长明庇护')).toHaveLength(3);
+    const snapCast = snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick);
+    expect(snapCast.eternalInvulnActiveCount).toBe(3);
+    expect(snapCast.eternalRemainingSeconds).toBeCloseTo(2.4, 2);
+    expect(snapCast.eternalTotalDurationSeconds).toBeCloseTo(2.4, 2);
+    expect(snapCast.eternalLethalSaveCount).toBe(0);
+
+    // Beat 2a: sub-lethal 100 damage on 180 HP allyCrit spawns「长明抵挡」ripple, lethalSaveCount stays 0
+    recordEternalBlockedDamage(state, allyCrit.id, 100, allyCrit.hp + allyCrit.shield, h.ctx, allyCrit);
+    expect(h.zones.filter((z) => z.label === '长明抵挡')).toHaveLength(1);
+    expect(h.zones.filter((z) => z.label === '绝境救下')).toHaveLength(0);
+    expect(snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick).eternalBlockedDamage).toBe(100);
+    expect(snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick).eternalLethalSaveCount).toBe(0);
+
+    // Beat 2b: another 120 damage crosses 180 effective HP (220 >= 180) -> fires ONE「绝境救下」rescue burst!
+    recordEternalBlockedDamage(state, allyCrit.id, 120, allyCrit.hp + allyCrit.shield, h.ctx, allyCrit);
+    recordEternalBlockedDamage(state, allyCrit.id, 80, allyCrit.hp + allyCrit.shield, h.ctx, allyCrit);
+    expect(h.zones.filter((z) => z.label === '绝境救下')).toHaveLength(1);
+    const snapMid = snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick);
+    expect(snapMid.eternalBlockedDamage).toBe(300);
+    expect(snapMid.eternalLethalSaveCount).toBe(1);
+
+    // Beat 3: R expires ->「长明绽放」bloom zones spawn for living allies & 3.5s rescue summary populates
+    h.stepTicks(LANTERNKEEPER_R_DURATION_TICKS[1]!, hero, state);
+    expect(h.zones.filter((z) => z.label === '长明绽放')).toHaveLength(3);
+    const snapPost = snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick);
+    expect(snapPost.eternalInvulnActiveCount).toBe(0);
+    expect(snapPost.lastRTotalBlocked).toBe(300);
+    expect(snapPost.lastRLethalSaveCount).toBe(1);
+    expect(snapPost.lastRTotalHeal).toBeGreaterThan(250);
+    expect(snapPost.lastRSummaryFlashSeconds).toBeCloseTo(LANTERNKEEPER_R_SUMMARY_FLASH_TICKS / SIM_TICK_RATE, 1);
+
+    // After 3.5s flash expires, lastRSummaryFlashSeconds returns to 0
+    h.stepTicks(LANTERNKEEPER_R_SUMMARY_FLASH_TICKS + 1, hero, state);
+    expect(snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick).lastRSummaryFlashSeconds).toBe(0);
   });
 });
