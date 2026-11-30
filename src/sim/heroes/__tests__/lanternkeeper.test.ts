@@ -395,7 +395,11 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(state.lastRCleanseCount).toBe(2);
     expect(farAlly.statuses.some((s) => s.kind === 'stun' || s.kind === 'slow')).toBe(false);
     expect(farAlly.statuses.some((s) => s.kind === 'haste')).toBe(true);
-    expect(farAlly.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks === LANTERNKEEPER_R_DURATION_TICKS[1])).toBe(true);
+    expect(
+      farAlly.statuses.some(
+        (s) => s.kind === 'invulnerable' && s.remainingTicks === LANTERNKEEPER_R_DURATION_TICKS[1]! + 1,
+      ),
+    ).toBe(true);
 
     // Lv12 nearby tower within 420px received high shield + 25% DR; far tower did not
     const expectedTowerShield =
@@ -413,6 +417,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
       Math.min(farAlly.maxHp - hpBeforeExpiry, expectedEndHeal),
       2,
     );
+    expect(farAlly.statuses.some((s) => s.kind === 'invulnerable')).toBe(false);
   });
 
   it('Passive 守望余辉 regenerates mana, empowers next basic attack with mark + light-dust magic damage, and amplifies ally hero damage by +8%', () => {

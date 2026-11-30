@@ -112,6 +112,7 @@ export interface LanternEternalBuff {
   expiresTick: number;
   baseHeal: number;
   blockedDamage: number;
+  invulnStatusId: string | null;
 }
 
 export interface LanternkeeperRuntimeState {
@@ -522,7 +523,10 @@ function applyLanternPathAura(
         LANTERNKEEPER_E_ALLY_AS,
       );
     } else {
-      if (shouldSkipDormantNeutralBeast(hero, unit)) {
+      if (
+        shouldSkipDormantNeutralBeast(hero, unit) ||
+        unit.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)
+      ) {
         continue;
       }
       // 涵盖 enemy 与已激怒的 neutral 夜幕巨兽，与其余 5 英雄敌对判定一致
@@ -659,17 +663,29 @@ export function tickLanternkeeper(
     }
   }
 
-  // 4) Resolve R eternal invulnerability end-of-duration heal
+  // 4) Resolve R eternal invulnerability end-of-duration heal, then clear this buff's +1 buffer
+  //    invulnerable status before Step 5 combat so Step 1 expiry-tick burn is still blocked & converted
+  //    into 35% heal while total combat invulnerability stays strictly `invulnTicks`.
   for (let i = state.eternalBuffs.length - 1; i >= 0; i -= 1) {
     const buff = state.eternalBuffs[i]!;
     if (nowTick >= buff.expiresTick) {
       state.eternalBuffs.splice(i, 1);
       const ally = ctx.getUnit(buff.targetId);
-      if (ally && isUnitLiving(ally)) {
-        const healAmount = buff.baseHeal + buff.blockedDamage * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
-        ctx.applyHeal(hero.id, ally.id, healAmount);
-        if (isUnitLiving(hero)) {
-          triggerAfterglowOnAid(ctx, hero, ally, state);
+      if (ally) {
+        if (isUnitLiving(ally)) {
+          const healAmount = buff.baseHeal + buff.blockedDamage * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
+          ctx.applyHeal(hero.id, ally.id, healAmount);
+          if (isUnitLiving(hero)) {
+            triggerAfterglowOnAid(ctx, hero, ally, state);
+          }
+        }
+        if (buff.invulnStatusId) {
+          const statusIdx = ally.statuses.findIndex(
+            (s) => s.id === buff.invulnStatusId && s.kind === 'invulnerable',
+          );
+          if (statusIdx >= 0) {
+            ally.statuses.splice(statusIdx, 1);
+          }
         }
       }
     }
@@ -1098,17 +1114,27 @@ export function castLanternkeeperSkill(
         });
         totalCleansed += beforeLen - ally.statuses.length;
 
+        const prevLen = ally.statuses.length;
         ctx.applyStatus(ally.id, {
           kind: 'invulnerable',
           sourceId: hero.id,
-          remainingTicks: invulnTicks,
+          remainingTicks: invulnTicks + 1,
           magnitude: 1,
         });
+        let invulnStatusId: string | null = null;
+        for (let si = ally.statuses.length - 1; si >= prevLen; si -= 1) {
+          const added = ally.statuses[si];
+          if (added && added.kind === 'invulnerable' && added.sourceId === hero.id) {
+            invulnStatusId = added.id;
+            break;
+          }
+        }
         state.eternalBuffs.push({
           targetId: ally.id,
           expiresTick: nowTick + invulnTicks,
           baseHeal,
           blockedDamage: 0,
+          invulnStatusId,
         });
         triggerAfterglowOnAid(ctx, hero, ally, state);
       }

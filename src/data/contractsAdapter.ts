@@ -123,6 +123,7 @@ export function toContractHeroDefinition(hero: HeroDefinition): ContractHeroDefi
       attackSpeed: hero.baseStats.attackSpeed,
       attackRange: hero.baseStats.attackRange,
       moveSpeed: hero.baseStats.moveSpeed,
+      radius: hero.baseStats.radius,
       cooldownReduction: 0,
       lifeSteal: 0,
       armorPen: 0,

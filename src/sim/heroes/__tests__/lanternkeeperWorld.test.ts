@@ -9,7 +9,8 @@ import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
 import { getXpToNextLevel } from '../leveling';
-import { getHeroDefinition } from '../../../data/heroes';
+import { HERO_LIST, getHeroDefinition } from '../../../data/heroes';
+import { toContractHeroDefinition } from '../../../data/contractsAdapter';
 import {
   LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
   LANTERNKEEPER_R_DURATION_TICKS,
@@ -286,7 +287,7 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
               normal.pos = { x: baseX - 24, y: baseY };
               normal.maxHp = 2000;
               normal.hp = 2000;
-              normal.moveSpeed = 240; // >= 195px/s so Lanternkeeper E interrupts with root
+              normal.moveSpeed = 240; // >= 95px/s so Lanternkeeper E interrupts with root
               inv.pos = { x: baseX + 24, y: baseY };
               inv.maxHp = 2000;
               inv.hp = 2000;
@@ -325,5 +326,161 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
     expect(invulnSlowAfterQ).toBe(false);
     expect(normalRootAfterE).toBe(true);
     expect(invulnRootAfterE).toBe(false);
+  });
+
+  it('[Audit-1] blocks expiry-tick burn DoT before R end-heal so a 10 HP ally survives and gets full heal with zero extra combat invuln ticks', () => {
+    const heroSystem = createHeroSystem();
+    const invulnTicks = LANTERNKEEPER_R_DURATION_TICKS[0]!; // 120 ticks at Lv6
+    let rCastTick = -1;
+    let allyId = -1;
+    let enemyId = -1;
+    let burnApplied = false;
+    let checkedAtExpiry = false;
+    let aliveAfterExpiryStep3 = false;
+    let hpAfterExpiryHeal = 0;
+    let hasInvulnAfterExpiryStep3 = true;
+    let postExpiryDamageDealt = 0;
+    let expectedMinEndHeal = 0;
+
+    const world = new SimWorld({
+      seed: 9101,
+      mode: 'standard_three_lane',
+      heroIds: ['lanternkeeper', 'windplume', 'ironwall'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave') {
+            if (rCastTick < 0) {
+              const enemies = ctx.world.units.filter(
+                (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+              );
+              const ally = ctx.world.units.find(
+                (u) => u.alive && u.kind === 'hero' && u.heroId === 'windplume',
+              );
+              if (enemies.length > 0 && ally) {
+                while ((hero.level ?? 1) < 6) {
+                  heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+                }
+                // Keep a single far-away enemy as burn source so stray attacks cannot interfere
+                const sourceEnemy = ctx.getUnit(enemies[0]!.id)!;
+                sourceEnemy.pos = { x: 80, y: 80 };
+                for (const extra of enemies.slice(1)) {
+                  ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: extra.id,
+                    amount: 99999,
+                    damageType: 'true',
+                  });
+                }
+                enemyId = sourceEnemy.id;
+                allyId = ally.id;
+                const liveAlly = ctx.getUnit(allyId)!;
+                liveAlly.hp = 10;
+                liveAlly.hpRegen = 0;
+                liveAlly.pos = { x: 600, y: 1200 };
+                hero.pos = { x: 640, y: 1200 };
+                hero.mana = hero.maxMana;
+                rCastTick = ctx.world.tick;
+                const rDef = getHeroDefinition('lanternkeeper').skills.R;
+                const baseHeal =
+                  (rDef.baseValues[0] ?? 120) + (rDef.apRatio ?? 0.55) * hero.abilityPower;
+                // 3 ticks of 45 DPS burn (t+60, t+90, t+120) at 22.5 raw magic each
+                expectedMinEndHeal = baseHeal + 20 * LANTERNKEEPER_R_BLOCKED_HEAL_RATIO;
+                heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R');
+              }
+            } else {
+              const liveAlly = ctx.getUnit(allyId);
+              if (
+                liveAlly &&
+                liveAlly.alive &&
+                ctx.world.tick === rCastTick + invulnTicks - 1
+              ) {
+                // Pin ally at 10 HP right before the R expiry tick so any Step 1 burn leak is guaranteed lethal
+                liveAlly.hp = 10;
+              }
+              if (!burnApplied && ctx.world.tick === rCastTick + 30 && liveAlly && liveAlly.alive) {
+                // 30-tick burn intervals fire at rCastTick+60, +90, and +120 (exact R expiry tick!)
+                ctx.applyStatus(allyId, {
+                  kind: 'burn',
+                  sourceId: enemyId,
+                  remainingTicks: 100,
+                  magnitude: 45,
+                });
+                burnApplied = true;
+              }
+            }
+          }
+
+          const cmds = heroSystem.hooks.onHeroTick?.(ctx, hero);
+
+          if (
+            hero.isPlayer &&
+            rCastTick >= 0 &&
+            !checkedAtExpiry &&
+            ctx.world.tick === rCastTick + invulnTicks
+          ) {
+            const liveAlly = ctx.getUnit(allyId);
+            aliveAfterExpiryStep3 = Boolean(liveAlly && liveAlly.alive);
+            hpAfterExpiryHeal = liveAlly?.hp ?? 0;
+            hasInvulnAfterExpiryStep3 = Boolean(
+              liveAlly?.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0),
+            );
+            if (liveAlly && liveAlly.alive) {
+              // Immediately after Step 3 expiry, combat damage on the same tick must land normally
+              postExpiryDamageDealt = ctx.applyDamage({
+                sourceId: enemyId,
+                targetId: allyId,
+                amount: 30,
+                damageType: 'true',
+                sourceKind: 'basic_attack',
+              });
+            }
+            checkedAtExpiry = true;
+          }
+
+          return cmds;
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 8 * SIM_TICK_RATE && !checkedAtExpiry; i += 1) {
+      world.step();
+    }
+
+    expect(burnApplied).toBe(true);
+    expect(checkedAtExpiry).toBe(true);
+    expect(aliveAfterExpiryStep3).toBe(true);
+    expect(hpAfterExpiryHeal).toBeGreaterThanOrEqual(10 + expectedMinEndHeal);
+    expect(hasInvulnAfterExpiryStep3).toBe(false);
+    expect(postExpiryDamageDealt).toBeCloseTo(30, 3);
+  });
+
+  it('[Audit-5] propagates distinct hero collision radius through contractsAdapter and syncHeroUnitStats in SimWorld', () => {
+    for (const heroDef of HERO_LIST) {
+      const contractDef = toContractHeroDefinition(heroDef);
+      expect(contractDef.baseStats.radius).toBe(heroDef.baseStats.radius);
+    }
+
+    const trios: Array<[typeof HERO_LIST[number]['id'], typeof HERO_LIST[number]['id'], typeof HERO_LIST[number]['id']]> = [
+      ['ironwall', 'tidebreaker', 'nightswallow'],
+      ['starspark', 'windplume', 'lanternkeeper'],
+    ];
+    for (const trio of trios) {
+      const sys = createHeroSystem();
+      const world = new SimWorld({
+        seed: 9105,
+        mode: 'standard_three_lane',
+        heroIds: trio,
+        hooks: sys.hooks,
+      });
+      world.step();
+      const view = world.getWorldView();
+      for (const hid of trio) {
+        const unit = view.units.find((u) => u.kind === 'hero' && u.heroId === hid);
+        expect(unit).toBeDefined();
+        expect(unit!.radius).toBe(getHeroDefinition(hid).baseStats.radius);
+      }
+    }
   });
 });

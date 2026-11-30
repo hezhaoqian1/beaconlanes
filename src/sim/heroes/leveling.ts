@@ -110,6 +110,7 @@ export function syncHeroUnitStats(
   hero.attackSpeed = computed.attackSpeed;
   hero.attackRange = computed.attackRange;
   hero.moveSpeed = computed.moveSpeed;
+  hero.radius = computed.radius;
   hero.cooldownReduction = computed.cdr;
   hero.lifeSteal = computed.omnivamp;
   hero.armorPen = computed.armorPen;
