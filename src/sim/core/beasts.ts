@@ -554,15 +554,23 @@ export function tickSingleBeast(
       host.cancelWindupZones(beast.id);
     }
     state.returning = true;
+    clearReturningBeastCc(beast);
   }
 
   // 1. Check proximity provocation if dormant and NOT returning home from a leash break
   if (!state.engaged && !state.returning) {
     const provokeSq = BEAST_LAIR_PROVOKE_RADIUS * BEAST_LAIR_PROVOKE_RADIUS;
+    const maxAttackerSq = BEAST_LEASH_ATTACKER_RADIUS * BEAST_LEASH_ATTACKER_RADIUS;
     const tauntId = getActiveTauntSourceId(beast);
     if (tauntId !== null) {
       const taunter = host.getUnit(tauntId);
-      if (taunter && taunter.alive && taunter.team === 'ally' && taunter.kind === 'hero') {
+      if (
+        taunter &&
+        taunter.alive &&
+        taunter.team === 'ally' &&
+        taunter.kind === 'hero' &&
+        distSq(state.lairPos, taunter.pos) <= maxAttackerSq
+      ) {
         state.engaged = true;
       }
     }
@@ -572,7 +580,7 @@ export function tickSingleBeast(
         if (!u.alive || u.team !== 'ally' || u.kind !== 'hero') {
           continue;
         }
-        if (distSq(beast.pos, u.pos) <= provokeSq) {
+        if (distSq(state.lairPos, u.pos) <= provokeSq) {
           state.engaged = true;
           break;
         }
@@ -612,6 +620,9 @@ export function tickSingleBeast(
     state.engaged = false;
     const homeDist = Math.hypot(state.lairPos.x - beast.pos.x, state.lairPos.y - beast.pos.y);
     state.returning = homeDist > BEAST_LEASH_HOME_EPS;
+    if (state.returning) {
+      clearReturningBeastCc(beast);
+    }
     state.pendingTelegraphs.length = 0;
     host.cancelWindupZones(beast.id);
     if (homeDist > BEAST_LEASH_HOME_EPS && !hasActiveStatus(beast, 'stun') && !hasActiveStatus(beast, 'root')) {
@@ -669,4 +680,22 @@ export function tickSingleBeast(
   } else {
     beast.vel = { x: 0, y: 0 };
   }
+}
+
+function clearReturningBeastCc(beast: UnitState): void {
+  let writeIdx = 0;
+  for (let i = 0; i < beast.statuses.length; i++) {
+    const st = beast.statuses[i];
+    if (
+      st.kind === 'stun' ||
+      st.kind === 'root' ||
+      st.kind === 'slow' ||
+      st.kind === 'taunt' ||
+      st.kind === 'silence'
+    ) {
+      continue;
+    }
+    beast.statuses[writeIdx++] = st;
+  }
+  beast.statuses.length = writeIdx;
 }

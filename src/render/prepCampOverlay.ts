@@ -749,7 +749,9 @@ export class PrepCampOverlay {
   private lastPhaseKey = '';
   private lastShopKey = '';
   private lastWorksKey = '';
+  private lastWorksPreKey = '';
   private lastCompanionsKey = '';
+  private lastCompanionsPreKey = '';
 
   constructor(callbacks: PrepCampCallbacks, mountTarget?: HTMLElement) {
     this.callbacks = callbacks;
@@ -923,7 +925,9 @@ export class PrepCampOverlay {
     this.lastPhaseKey = '';
     this.lastShopKey = '';
     this.lastWorksKey = '';
+    this.lastWorksPreKey = '';
     this.lastCompanionsKey = '';
+    this.lastCompanionsPreKey = '';
     this.setOpen(false);
   }
 
@@ -984,25 +988,43 @@ export class PrepCampOverlay {
       this.shopHandle.update(shopVm);
     }
 
-    // 2) Update Tower Works panel (repair / upgrade / 2-wave rebuild)
-    const worksVm = buildTowerWorksViewModel(view);
-    const worksKey = this.computeWorksKey(worksVm);
-    if (worksKey !== this.lastWorksKey) {
-      this.lastWorksKey = worksKey;
-      this.renderTowerWorks(worksVm);
+    // 2) Pre-compute lightweight tower & companion signatures in one linear scan to skip 60Hz VM allocations
+    let worksPreKey = `${view.phase}|${gold}|${view.activeLanes.join(',')}`;
+    let compPreKey = `${view.activeLanes.join(',')}`;
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.kind === 'tower' && u.team === 'ally') {
+        worksPreKey += `;${u.id}:${u.alive ? 1 : 0}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:${u.towerLevel ?? 1}:${u.towerRebuildWavesLeft ?? 0}`;
+      } else if (u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== view.playerHeroId) {
+        compPreKey += `;${u.id}:${u.assignedLane ?? u.lane ?? 'mid'}:${u.alive ? 1 : 0}`;
+      }
     }
 
-    // 3) Update Companion Lane Switcher (multi-lane only)
-    const companions = buildCompanionLaneViewModel(view);
-    const showCompanions = view.activeLanes.length > 1 && companions.length > 0;
-    this.companionsWrapEl.classList.toggle('is-hidden', !showCompanions);
-    if (showCompanions) {
-      const compKey = `${view.activeLanes.join(',')}|${companions
-        .map((c) => `${c.heroId}:${c.name}:${c.accentHex}:${c.assignedLane}:${c.alive ? 1 : 0}`)
-        .join('|')}`;
-      if (compKey !== this.lastCompanionsKey) {
-        this.lastCompanionsKey = compKey;
-        this.renderCompanions(companions, view.activeLanes);
+    // 2a) Update Tower Works panel only when tower/gold/phase signature changed
+    if (worksPreKey !== this.lastWorksPreKey) {
+      this.lastWorksPreKey = worksPreKey;
+      const worksVm = buildTowerWorksViewModel(view);
+      const worksKey = this.computeWorksKey(worksVm);
+      if (worksKey !== this.lastWorksKey) {
+        this.lastWorksKey = worksKey;
+        this.renderTowerWorks(worksVm);
+      }
+    }
+
+    // 3) Update Companion Lane Switcher only when companion/lane signature changed
+    if (compPreKey !== this.lastCompanionsPreKey) {
+      this.lastCompanionsPreKey = compPreKey;
+      const companions = buildCompanionLaneViewModel(view);
+      const showCompanions = view.activeLanes.length > 1 && companions.length > 0;
+      this.companionsWrapEl.classList.toggle('is-hidden', !showCompanions);
+      if (showCompanions) {
+        const compKey = `${view.activeLanes.join(',')}|${companions
+          .map((c) => `${c.heroId}:${c.name}:${c.accentHex}:${c.assignedLane}:${c.alive ? 1 : 0}`)
+          .join('|')}`;
+        if (compKey !== this.lastCompanionsKey) {
+          this.lastCompanionsKey = compKey;
+          this.renderCompanions(companions, view.activeLanes);
+        }
       }
     }
   }

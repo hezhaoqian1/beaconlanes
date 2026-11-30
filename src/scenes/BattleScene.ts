@@ -172,6 +172,7 @@ export class BattleScene extends Phaser.Scene {
   private soundEngine!: SoundEngine;
 
   private currentSeed = DEFAULT_SEED;
+  private lastStandardSeed = DEFAULT_SEED;
   private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
   private dailyChallengeDateKey: string | null = null;
   private preferredHeroId: HeroId | undefined;
@@ -213,9 +214,17 @@ export class BattleScene extends Phaser.Scene {
       data?.dailyChallengeDateKey,
       this.currentMode,
     );
-    this.currentSeed = this.dailyChallengeDateKey
-      ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
-      : parseInitialSeed(data?.seed);
+    const parsedSeed = parseInitialSeed(data?.seed);
+    if (this.dailyChallengeDateKey) {
+      const dailySeed = computeDailyChallengeSeed(this.dailyChallengeDateKey);
+      this.currentSeed = dailySeed;
+      if (data?.seed !== undefined && parsedSeed !== dailySeed) {
+        this.lastStandardSeed = parsedSeed;
+      }
+    } else {
+      this.currentSeed = parsedSeed;
+      this.lastStandardSeed = parsedSeed;
+    }
     this.selectedSquad = data?.squad
       ? {
           mainHeroId: data.squad.mainHeroId,
@@ -411,7 +420,9 @@ export class BattleScene extends Phaser.Scene {
     const aimPreview = this.prepCamp.isOpen() ? null : this.buildAimPreview();
     this.battlefieldRenderer.render(this.latestView, tickEvents, frameDt, aimPreview);
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
-    this.prepCamp.update(this.latestView, this.canTradeInCamp());
+    if (this.prepCamp.isOpen()) {
+      this.prepCamp.update(this.latestView, this.canTradeInCamp());
+    }
   }
 
   private startWorld(seed: number): void {
@@ -472,6 +483,9 @@ export class BattleScene extends Phaser.Scene {
 
   private recordCompletedMatch(view: SimWorldView): void {
     this.matchRecorded = true;
+    if (this.currentMode !== 'standard_three_lane') {
+      return;
+    }
     let beaconHp = 0;
     let beaconMaxHp = 2500;
     let mainHeroId: HeroId = this.preferredHeroId ?? 'windplume';
@@ -564,13 +578,13 @@ export class BattleScene extends Phaser.Scene {
     if (!this.scene.manager.keys['HeroSelectScene']) {
       return;
     }
-    const nextSeed = this.dailyChallengeDateKey
-      ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
+    const nextStandardSeed = this.dailyChallengeDateKey
+      ? this.lastStandardSeed
       : nextDeterministicSeed(this.currentSeed);
     const initialSquad = this.selectedSquad;
     this.scene.start('HeroSelectScene', {
       forceShow: true,
-      seed: nextSeed,
+      seed: nextStandardSeed,
       ...(initialSquad ? { initialSquad } : {}),
       ...(this.dailyChallengeDateKey
         ? { dailyChallengeDateKey: this.dailyChallengeDateKey }

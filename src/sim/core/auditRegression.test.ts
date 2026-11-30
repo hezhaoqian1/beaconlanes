@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SIM_TICK_RATE, type HeroModuleHooks, type SimEvent, type UnitState } from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
+import { isDormantNeutralBeast } from '../heroes/beastGuard.ts';
 import { LANTERNKEEPER_R_DURATION_TICKS } from '../heroes/lanternkeeper.ts';
 import { getXpToNextLevel } from '../heroes/leveling.ts';
 import { BEACON_POS, WOODLAND_LAIRS } from '../lanes/map.ts';
@@ -2051,5 +2052,203 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     expect(engagedDamagedHp).toBeLessThan(beastMaxHp - 20);
     expect(retreatStartTick).toBeGreaterThan(0);
     expect(beastAfterRetreat.hp).toBeGreaterThan(engagedDamagedHp + 100);
+  });
+
+  it('[Audit4 R4-BUG-1] blocks out-of-leash status/pull on dormant Beast and blocks stun/pull on returning Beast', () => {
+    const heroSys = createHeroSystem();
+    let beastId = 0;
+    let lairPos = { x: 0, y: 0 };
+    let stage: 'wait' | 'tidebreaker_pull' | 'starspark_status' | 'returning_cc' = 'wait';
+    let pullCastDone = false;
+    let statusCastDone = false;
+    let forcedReturning = false;
+    let returningAppliedStun = false;
+    let posAfterPull = { x: 0, y: 0 };
+    let statusesAfterPullCount = -1;
+    let dormantAfterPull = false;
+    let statusesAfterStarsparkCount = -1;
+    let returningDistBeforePull = 0;
+    let returningDistAfterPull = 0;
+    let returningStunCount = -1;
+
+    const world = new SimWorld({
+      seed: 44011,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'starspark', 'ironwall'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') {
+            return heroSys.hooks.onHeroTick?.(ctx, hero);
+          }
+          if (ctx.world.wave < 6) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return heroSys.hooks.onHeroTick?.(ctx, hero);
+          }
+
+          // Clear lane enemies and keep ironwall parked safely at base
+          if (hero.isPlayer) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+          }
+          if (hero.heroId === 'ironwall') {
+            hero.pos.x = 600;
+            hero.pos.y = 1560;
+            return undefined;
+          }
+
+          const beast = ctx.world.units.find((u) => u.kind === 'beast' && u.alive);
+          if (!beast) return undefined;
+
+          if (beastId === 0) {
+            beastId = beast.id;
+            lairPos = { x: beast.pos.x, y: beast.pos.y };
+            stage = 'tidebreaker_pull';
+          }
+
+          const dirX = lairPos.x < 600 ? 1 : -1;
+          hero.level = 6;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) {
+            hero.skillCooldownTicks.Q = 0;
+            hero.skillCooldownTicks.W = 0;
+            hero.skillCooldownTicks.E = 0;
+            hero.skillCooldownTicks.R = 0;
+          }
+
+          if (stage === 'tidebreaker_pull') {
+            if (hero.heroId === 'starspark') {
+              hero.pos.x = 600;
+              hero.pos.y = 1560;
+              return undefined;
+            }
+            // Stand 352px away (> 345px BEAST_LEASH_ATTACKER_RADIUS, inside Tidebreaker E 380px range)
+            hero.pos.x = lairPos.x + dirX * 352;
+            hero.pos.y = lairPos.y;
+            if (!pullCastDone) {
+              pullCastDone = true;
+              return [
+                {
+                  type: 'cast_skill',
+                  heroId: hero.id,
+                  slot: 'E',
+                  targetPos: { x: beast.pos.x, y: beast.pos.y },
+                },
+              ];
+            }
+            return heroSys.hooks.onHeroTick?.(ctx, hero);
+          }
+
+          if (stage === 'starspark_status') {
+            if (hero.heroId === 'tidebreaker') {
+              hero.pos.x = 600;
+              hero.pos.y = 1560;
+              return undefined;
+            }
+            // Stand 400px away (> 345px leash, inside Starspark Q 495px / W 400px / R 560px)
+            hero.pos.x = lairPos.x + dirX * 400;
+            hero.pos.y = lairPos.y;
+            if (!statusCastDone) {
+              statusCastDone = true;
+              return [
+                {
+                  type: 'cast_skill',
+                  heroId: hero.id,
+                  slot: 'W',
+                  targetPos: { x: beast.pos.x, y: beast.pos.y },
+                },
+              ];
+            }
+            return heroSys.hooks.onHeroTick?.(ctx, hero);
+          }
+
+          if (stage === 'returning_cc') {
+            if (hero.heroId === 'starspark') {
+              hero.pos.x = 600;
+              hero.pos.y = 1560;
+              return undefined;
+            }
+            if (!forcedReturning) {
+              // Step inside clearing to engage legitimately, damage beast, then force leash break -> returning
+              hero.pos.x = lairPos.x + dirX * 150;
+              hero.pos.y = lairPos.y;
+              ctx.applyDamage({ sourceId: hero.id, targetId: beast.id, amount: 120, damageType: 'physical' });
+              const bRef = ctx.getUnit(beast.id)!;
+              bRef.pos.x = lairPos.x + dirX * 260; // > BEAST_LEASH_SELF_RADIUS (245px) -> triggers returning on tickSingleBeast
+              bRef.pos.y = lairPos.y;
+              forcedReturning = true;
+              return undefined;
+            }
+            // Park Tidebreaker at safe distance and try to stun + yank the returning Beast further out
+            hero.pos.x = lairPos.x + dirX * 380;
+            hero.pos.y = lairPos.y;
+            if (!returningAppliedStun) {
+              returningAppliedStun = true;
+              returningDistBeforePull = Math.hypot(beast.pos.x - lairPos.x, beast.pos.y - lairPos.y);
+              ctx.applyStatus(beast.id, {
+                kind: 'stun',
+                sourceId: hero.id,
+                remainingTicks: 90,
+                magnitude: 1,
+              });
+              ctx.displaceUnit?.(beast.id, { x: dirX * 120, y: 0 });
+              returningDistAfterPull = Math.hypot(beast.pos.x - lairPos.x, beast.pos.y - lairPos.y);
+              returningStunCount = beast.statuses.filter((s) => s.kind === 'stun').length;
+            }
+            return undefined;
+          }
+
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 90000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 6 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+
+    // Sub-case A: Tidebreaker E from 352px away must NOT yank or debuff dormant Beast
+    for (let t = 0; t < 15; t++) {
+      world.step();
+    }
+    const beastA = world.getReadOnlyWorldView().units.find((u) => u.id === beastId)!;
+    posAfterPull = { x: beastA.pos.x, y: beastA.pos.y };
+    statusesAfterPullCount = beastA.statuses.length;
+    dormantAfterPull = isDormantNeutralBeast(beastA);
+
+    expect(Math.hypot(posAfterPull.x - lairPos.x, posAfterPull.y - lairPos.y)).toBeLessThan(1);
+    expect(statusesAfterPullCount).toBe(0);
+    expect(dormantAfterPull).toBe(true);
+
+    // Sub-case B: Starspark W from 400px away must NOT attach slow/burn onto dormant Beast
+    stage = 'starspark_status';
+    for (let t = 0; t < 20; t++) {
+      world.step();
+    }
+    const beastB = world.getReadOnlyWorldView().units.find((u) => u.id === beastId)!;
+    statusesAfterStarsparkCount = beastB.statuses.length;
+    expect(statusesAfterStarsparkCount).toBe(0);
+
+    // Sub-case C: Returning Beast must ignore hostile stun & outward pull and walk home cleanly
+    stage = 'returning_cc';
+    for (let t = 0; t < 180; t++) {
+      world.step();
+    }
+    const beastC = world.getReadOnlyWorldView().units.find((u) => u.id === beastId)!;
+    expect(returningStunCount).toBe(0);
+    expect(returningDistAfterPull).toBeLessThanOrEqual(returningDistBeforePull + 0.5);
+    expect(Math.hypot(beastC.pos.x - lairPos.x, beastC.pos.y - lairPos.y)).toBeLessThan(20);
   });
 });
