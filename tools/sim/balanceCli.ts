@@ -7,7 +7,10 @@ import {
   type CanonicalHeroId,
   type HeroId,
   type LaneId,
+  type SimCommand,
   type SimWorldView,
+  type SkillSlot,
+  type SkillTargetType,
   type UnitState,
 } from '../../src/sim/contracts.ts';
 import { computeWorldDigest } from '../../src/sim/core/replay.ts';
@@ -151,6 +154,102 @@ export interface CliConfig {
   readonly maxWaves: number;
   readonly huntBeasts: boolean;
   readonly json: boolean;
+}
+
+/**
+ * Builds a SkillTargetType-faithful cast command for the headless player bot, mirroring
+ * BattleScene's 5-way contract (`self`, `ally_or_tower`, `unit`, `point`, `direction` +
+ * Windplume W peel-away disengage) so supportive and positional skills never pass hostile targetIds.
+ */
+export function buildBotSkillCastCommand(
+  player: Pick<UnitState, 'id' | 'pos'>,
+  target: Pick<UnitState, 'id' | 'pos'>,
+  slot: SkillSlot,
+  skillMeta?: { readonly id: string; readonly targetType: SkillTargetType | 'enemy_unit' },
+): Extract<SimCommand, { type: 'cast_skill' }> {
+  const targetType = skillMeta?.targetType ?? 'direction';
+  if (targetType === 'ally_or_tower') {
+    return {
+      type: 'cast_skill',
+      heroId: player.id,
+      slot,
+    };
+  }
+  if (targetType === 'self') {
+    return {
+      type: 'cast_skill',
+      heroId: player.id,
+      slot,
+      targetPos: { x: player.pos.x, y: player.pos.y },
+    };
+  }
+  if (skillMeta?.id === 'windplume_w') {
+    const awayX = player.pos.x - target.pos.x;
+    const awayY = player.pos.y - target.pos.y;
+    const awayLen = Math.hypot(awayX, awayY);
+    const dirX = awayLen > 1e-4 ? awayX / awayLen : 0;
+    const dirY = awayLen > 1e-4 ? awayY / awayLen : 1;
+    return {
+      type: 'cast_skill',
+      heroId: player.id,
+      slot,
+      targetPos: {
+        x: player.pos.x + dirX * 200,
+        y: player.pos.y + dirY * 200,
+      },
+    };
+  }
+  if (targetType === 'unit' || targetType === 'enemy_unit') {
+    return {
+      type: 'cast_skill',
+      heroId: player.id,
+      slot,
+      targetPos: { x: target.pos.x, y: target.pos.y },
+      targetId: target.id,
+    };
+  }
+  return {
+    type: 'cast_skill',
+    heroId: player.id,
+    slot,
+    targetPos: { x: target.pos.x, y: target.pos.y },
+  };
+}
+
+function hasDamagedAllyOrTowerInRange(
+  units: readonly UnitState[],
+  origin: UnitState['pos'],
+  range: number,
+  hpRatioThreshold = 0.85,
+): boolean {
+  const rangeSq = range * range;
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u.alive || u.team !== 'ally' || (u.kind !== 'hero' && u.kind !== 'tower')) {
+      continue;
+    }
+    if (u.maxHp <= 0 || u.hp / u.maxHp >= hpRatioThreshold) {
+      continue;
+    }
+    const dx = u.pos.x - origin.x;
+    const dy = u.pos.y - origin.y;
+    if (dx * dx + dy * dy <= rangeSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasCriticalAllyHero(units: readonly UnitState[], hpRatioThreshold = 0.45): boolean {
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (u.alive && u.team === 'ally' && u.kind === 'hero' && u.maxHp > 0) {
+      if (u.hp / u.maxHp < hpRatioThreshold) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function pickNextRecommendedPurchase(
@@ -440,43 +539,33 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           world.enqueueCommand({ type: 'basic_attack', heroId: player.id, targetId: target.id });
           const cds = player.skillCooldownTicks;
           const ranks = player.skillRanks;
+          const heroDef = player.heroId ? HERO_MAP[player.heroId as CanonicalHeroId] : undefined;
+          const skillQ = heroDef?.skills.Q;
+          const skillW = heroDef?.skills.W;
+          const skillE = heroDef?.skills.E;
+          const skillR = heroDef?.skills.R;
+          const shouldCastW =
+            skillW?.targetType === 'ally_or_tower'
+              ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
+              : skillW?.id === 'starspark_w'
+                ? player.mana >= 75
+                : lowHp;
+          const shouldCastR =
+            skillR?.id === 'lanternkeeper_r'
+              ? lowHp ||
+                hasCriticalAllyHero(v.units, 0.45) ||
+                target.kind === 'boss'
+              : target.kind === 'boss' ||
+                target.kind === 'beast' ||
+                target.minionArchetype === 'elite';
           if ((cds?.Q ?? 0) === 0 && player.mana >= 55) {
-            world.enqueueCommand({
-              type: 'cast_skill',
-              heroId: player.id,
-              slot: 'Q',
-              targetPos: target.pos,
-              targetId: target.id,
-            });
-          } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && lowHp) {
-            world.enqueueCommand({
-              type: 'cast_skill',
-              heroId: player.id,
-              slot: 'W',
-              targetPos: target.pos,
-              targetId: target.id,
-            });
+            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
+          } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
+            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
           } else if ((cds?.E ?? 0) === 0 && player.mana >= 60 && (ranks?.E ?? 0) > 0) {
-            world.enqueueCommand({
-              type: 'cast_skill',
-              heroId: player.id,
-              slot: 'E',
-              targetPos: target.pos,
-              targetId: target.id,
-            });
-          } else if (
-            (cds?.R ?? 0) === 0 &&
-            player.mana >= 100 &&
-            (ranks?.R ?? 0) > 0 &&
-            (target.kind === 'boss' || target.kind === 'beast' || target.minionArchetype === 'elite')
-          ) {
-            world.enqueueCommand({
-              type: 'cast_skill',
-              heroId: player.id,
-              slot: 'R',
-              targetPos: target.pos,
-              targetId: target.id,
-            });
+            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'E', skillE));
+          } else if ((cds?.R ?? 0) === 0 && player.mana >= 100 && (ranks?.R ?? 0) > 0 && shouldCastR) {
+            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'R', skillR));
           }
         }
       }
