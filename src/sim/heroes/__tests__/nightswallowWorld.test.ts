@@ -9,7 +9,12 @@ import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
 import { getXpToNextLevel } from '../leveling';
-import { computeNightswallowRExecuteThreshold } from '../nightswallow';
+import { getHeroDefinition } from '../../../data/heroes';
+import {
+  NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  computeNightswallowRExecuteThreshold,
+} from '../nightswallow';
+import { AMBUSH_EDGE_BONUS_DAMAGE_RATIO } from '../../items/passives';
 
 interface NightswallowWorldOptions {
   targetLevel: number;
@@ -422,5 +427,318 @@ describe('Nightswallow (掠影暗羽·夜燕) real SimWorld M1 integration', () 
     expect(eSilenceCount).toBe(1);
     expect(invulnSilencesAfterE).toBe(0);
     expect(normalSilencedAfterE).toBe(true);
+  });
+
+  it('[Audit-2] prevents W/R feather passive from stealing night_stiletto ambush_edge, blocks Lv12 R overkill splash double-dipping, and keeps Q/rooted-R clean around invulnerables', () => {
+    // 1) W with night_stiletto: ambush_edge (+15% true) must fire on W bonusBurst, NOT the smaller feather passive proc
+    const wSystem = createHeroSystem();
+    let wTested = false;
+    let wAmbushTrueDmg = 0;
+    let expectedWAmbushTrueDmg = 0;
+    const wWorld = new SimWorld({
+      seed: 9201,
+      mode: 'm0_single_lane',
+      heroIds: ['nightswallow'],
+      hooks: {
+        ...wSystem.hooks,
+        onHeroDamageDealt(ctx, hero, target, amount, damageType, sourceKind) {
+          if (hero.isPlayer && damageType === 'true' && sourceKind === 'other') {
+            wAmbushTrueDmg += amount;
+          }
+          wSystem.hooks.onHeroDamageDealt?.(ctx, hero, target, amount, damageType, sourceKind);
+        },
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !wTested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            if (enemies.length >= 1) {
+              while ((hero.level ?? 1) < 12) {
+                wSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              hero.items = ['night_stiletto'];
+              wSystem.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              const target = ctx.getUnit(enemies[0]!.id)!;
+              for (const extra of enemies.slice(1)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: extra.id, amount: 99999, damageType: 'true' });
+              }
+              target.kind = 'boss';
+              target.maxHp = 5000;
+              target.hp = 5000;
+              target.armor = 0;
+              target.magicResist = 0;
+              target.pos = { x: hero.pos.x, y: hero.pos.y - 140 };
+              target.facing = Math.PI / 2;
+
+              const wDef = getHeroDefinition('nightswallow').skills.W;
+              const expectedWBonus =
+                (wDef.baseValues[2] ?? 108) +
+                (wDef.adRatio ?? 0.36) * hero.attackDamage +
+                (wDef.apRatio ?? 0.45) * hero.abilityPower;
+              expectedWAmbushTrueDmg = expectedWBonus * AMBUSH_EDGE_BONUS_DAMAGE_RATIO;
+              wAmbushTrueDmg = 0;
+              const ok = wSystem.hooks.onHeroSkillCast?.(
+                ctx,
+                hero,
+                'W',
+                { x: target.pos.x, y: target.pos.y - 30 },
+                target.id,
+              );
+              expect(ok).toBe(true);
+              wTested = true;
+            }
+          }
+          return wSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    wWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 200 && !wTested; t += 1) {
+      wWorld.step();
+    }
+    expect(wTested).toBe(true);
+    expect(wAmbushTrueDmg).toBeCloseTo(expectedWAmbushTrueDmg, 1);
+
+    // 2) R with night_stiletto: ambush_edge must fire on R Strike 1 physical hit, NOT feather passive
+    const rSystem = createHeroSystem();
+    let rTested = false;
+    let rAmbushTrueDmg = 0;
+    let expectedRAmbushTrueDmg = 0;
+    const rWorld = new SimWorld({
+      seed: 9202,
+      mode: 'm0_single_lane',
+      heroIds: ['nightswallow'],
+      hooks: {
+        ...rSystem.hooks,
+        onHeroDamageDealt(ctx, hero, target, amount, damageType, sourceKind) {
+          if (hero.isPlayer && damageType === 'true' && sourceKind === 'other') {
+            rAmbushTrueDmg += amount;
+          }
+          rSystem.hooks.onHeroDamageDealt?.(ctx, hero, target, amount, damageType, sourceKind);
+        },
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !rTested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            if (enemies.length >= 1) {
+              while ((hero.level ?? 1) < 12) {
+                rSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              hero.items = ['night_stiletto'];
+              rSystem.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              const target = ctx.getUnit(enemies[0]!.id)!;
+              for (const extra of enemies.slice(1)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: extra.id, amount: 99999, damageType: 'true' });
+              }
+              target.kind = 'boss';
+              target.maxHp = 5000;
+              target.hp = 5000;
+              target.armor = 0;
+              target.magicResist = 0;
+              target.pos = { x: hero.pos.x, y: hero.pos.y - 140 };
+
+              const rDef = getHeroDefinition('nightswallow').skills.R;
+              const strike1Amt = ((rDef.baseValues[1] ?? 320) + (rDef.adRatio ?? 1.0) * hero.attackDamage) * 0.3;
+              expectedRAmbushTrueDmg = strike1Amt * AMBUSH_EDGE_BONUS_DAMAGE_RATIO;
+              rAmbushTrueDmg = 0;
+              const ok = rSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', target.pos, target.id);
+              expect(ok).toBe(true);
+              rTested = true;
+            }
+          }
+          return rSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    rWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 200 && !rTested; t += 1) {
+      rWorld.step();
+    }
+    expect(rTested).toBe(true);
+    expect(rAmbushTrueDmg).toBeCloseTo(expectedRAmbushTrueDmg, 1);
+
+    // 3) Lv12 R overkill splash with breaker_greatsword + Lanternkeeper「守望余辉」mark on shielded neighbor:
+    //    splash must deal strictly overkillDamage (zero secondary siege_breaker +20% or Lanternkeeper +8%!)
+    const splashSystem = createHeroSystem();
+    let splashTested = false;
+    let expectedOverkill = 0;
+    let neighborEffectiveLoss = 0;
+    const splashWorld = new SimWorld({
+      seed: 9203,
+      mode: 'standard_three_lane',
+      heroIds: ['nightswallow', 'lanternkeeper', 'ironwall'],
+      hooks: {
+        ...splashSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !splashTested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            const lk = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'hero' && u.heroId === 'lanternkeeper',
+            );
+            if (enemies.length >= 2 && lk) {
+              while ((hero.level ?? 1) < 12) {
+                splashSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              hero.items = ['breaker_greatsword'];
+              splashSystem.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              const victim = ctx.getUnit(enemies[0]!.id)!;
+              const neighbor = ctx.getUnit(enemies[1]!.id)!;
+              for (const extra of enemies.slice(2)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: extra.id, amount: 99999, damageType: 'true' });
+              }
+              victim.maxHp = 1200;
+              victim.hp = 600;
+              victim.shield = 0;
+              victim.armor = 0;
+              victim.magicResist = 0;
+              victim.pos = { x: hero.pos.x, y: hero.pos.y - 120 };
+
+              neighbor.maxHp = 3000;
+              neighbor.hp = 3000;
+              neighbor.armor = 0;
+              neighbor.magicResist = 0;
+              neighbor.pos = { x: victim.pos.x + 55, y: victim.pos.y };
+              ctx.applyStatus(neighbor.id, {
+                kind: 'shield',
+                sourceId: neighbor.id,
+                remainingTicks: 300,
+                magnitude: 800,
+              });
+              // Mark neighbor via Lanternkeeper W + empowered basic attack so neighbor carries「守望余辉」+8% mark
+              const liveLk = ctx.getUnit(lk.id)!;
+              liveLk.pos = { x: neighbor.pos.x, y: neighbor.pos.y + 120 };
+              liveLk.mana = liveLk.maxMana;
+              splashSystem.hooks.onHeroSkillCast?.(ctx, liveLk, 'W', liveLk.pos, liveLk.id);
+              ctx.applyDamage({
+                sourceId: liveLk.id,
+                targetId: neighbor.id,
+                amount: 10,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+              });
+
+              expect(neighbor.shield).toBeGreaterThan(0);
+              expect(
+                neighbor.statuses.some((s) => s.kind === 'mark' && s.sourceId === liveLk.id),
+              ).toBe(true);
+              const preNeighborEffHp = neighbor.hp + neighbor.shield;
+              const preview = computeNightswallowRExecuteThreshold(hero, victim, 0, 0, false);
+              expectedOverkill = preview.totalExpectedDamage - 600;
+
+              const ok = splashSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', victim.pos, victim.id);
+              expect(ok).toBe(true);
+              expect(victim.alive).toBe(false);
+              neighborEffectiveLoss = preNeighborEffHp - (neighbor.hp + neighbor.shield);
+              splashTested = true;
+            }
+          }
+          return splashSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    splashWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 200 && !splashTested; t += 1) {
+      splashWorld.step();
+    }
+    expect(splashTested).toBe(true);
+    expect(expectedOverkill).toBeGreaterThan(200);
+    expect(neighborEffectiveLoss).toBeCloseTo(expectedOverkill, 1);
+
+    // 4) Q primary convergence skips closer invulnerable enemy so real enemy inside 72px gets full 1.65x;
+    //    rooted R with featherReady=false does not apply phantom mark to invulnerable target
+    const qrSystem = createHeroSystem();
+    let qrTested = false;
+    let realQDamageTaken = 0;
+    let expectedRealQDoubleDamage = 0;
+    let invulnMarksAfterRootedR = -1;
+    let featherReadyBeforeRootedR = true;
+    let rootedRCasted = false;
+    let activeMarkedAfterRootedR = -1;
+    const qrWorld = new SimWorld({
+      seed: 9204,
+      mode: 'm0_single_lane',
+      heroIds: ['nightswallow'],
+      hooks: {
+        ...qrSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !qrTested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            if (enemies.length >= 2) {
+              while ((hero.level ?? 1) < 6) {
+                qrSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              const inv = ctx.getUnit(enemies[0]!.id)!;
+              const real = ctx.getUnit(enemies[1]!.id)!;
+              for (const extra of enemies.slice(2)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: extra.id, amount: 99999, damageType: 'true' });
+              }
+              const aimPoint = { x: hero.pos.x, y: hero.pos.y - 160 };
+              inv.pos = { x: aimPoint.x, y: aimPoint.y }; // dist 0 from aimPoint!
+              ctx.applyStatus(inv.id, {
+                kind: 'invulnerable',
+                sourceId: inv.id,
+                remainingTicks: 300,
+                magnitude: 1,
+              });
+              real.pos = { x: aimPoint.x + 30, y: aimPoint.y }; // dist 30 <= 72px converge
+              real.maxHp = 2000;
+              real.hp = 2000;
+              real.armor = 0;
+              const qDef = getHeroDefinition('nightswallow').skills.Q;
+              const qBase = (qDef.baseValues[1] ?? 86) + (qDef.adRatio ?? 0.56) * hero.attackDamage;
+              expectedRealQDoubleDamage = qBase * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO);
+
+              hero.mana = hero.maxMana;
+              qrSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', aimPoint);
+              realQDamageTaken = 2000 - real.hp;
+
+              // Consume initial featherReady on `real` via a basic attack first so rooted R genuinely hits
+              // the `else if (!hasInvulnerableStatus(target))` branch (unmasked!)
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: real.id,
+                amount: 10,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+              });
+              featherReadyBeforeRootedR = qrSystem.getNightswallowSnapshot(
+                hero.id,
+                ctx.world.tick,
+              ).featherReady;
+
+              // Root Nightswallow with featherReady=false next to invulnerable enemy and cast R
+              inv.pos = { x: hero.pos.x, y: hero.pos.y - 40 };
+              ctx.applyStatus(hero.id, {
+                kind: 'root',
+                sourceId: inv.id,
+                remainingTicks: 120,
+                magnitude: 1,
+              });
+              hero.mana = hero.maxMana;
+              rootedRCasted = Boolean(
+                qrSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', inv.pos, inv.id),
+              );
+              invulnMarksAfterRootedR = inv.statuses.filter((s) => s.kind === 'mark').length;
+              activeMarkedAfterRootedR = qrSystem.getNightswallowSnapshot(
+                hero.id,
+                ctx.world.tick,
+              ).activeMarkedCount;
+              qrTested = true;
+            }
+          }
+          return qrSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    qrWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 200 && !qrTested; t += 1) {
+      qrWorld.step();
+    }
+    expect(qrTested).toBe(true);
+    expect(realQDamageTaken).toBeCloseTo(expectedRealQDoubleDamage, 1);
+    expect(featherReadyBeforeRootedR).toBe(false);
+    expect(rootedRCasted).toBe(true);
+    expect(invulnMarksAfterRootedR).toBe(0);
+    expect(activeMarkedAfterRootedR).toBe(1);
   });
 });

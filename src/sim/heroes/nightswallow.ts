@@ -1196,6 +1196,13 @@ function resolveUltimateTarget(
   return resolveNightswallowRTarget(hero, nearby, targetPos, undefined);
 }
 
+export interface NightswallowSkillCastGuards {
+  /** 隔离 W/R 顺带触发的被动「衔羽破绽」，避免小额被动抢占「暗夜穿云刺」6s 首击增伤。 */
+  readonly runWithoutItemProcs?: <T>(fn: () => T) => T;
+  /** 隔离 12 级 R 已结算溢出真伤溅射，避免二次叠乘装备被动与灯语者「守望余辉」+8% 增伤。 */
+  readonly runWithoutAmplifiers?: <T>(fn: () => T) => T;
+}
+
 /**
  * 施放夜燕 Q / W(F) / E / R。严格对齐 src/data/heroes.ts L330-482。
  */
@@ -1209,6 +1216,7 @@ export function castNightswallowSkill(
   magicPen: number,
   targetPos?: Vec2,
   targetId?: EntityId,
+  guards?: NightswallowSkillCastGuards,
 ): boolean {
   if (!isUnitLiving(hero) || hasControlLock(hero)) {
     return false;
@@ -1261,38 +1269,35 @@ export function castNightswallowSkill(
         .filter((u) => isUnitLiving(u) && u.team !== hero.team && !shouldSkipDormantNeutralBeast(hero, u))
         .sort((a, b) => a.id - b.id);
 
-      let primaryConvergeId: EntityId | null = null;
-      let primaryConvergeDist = Number.POSITIVE_INFINITY;
-      for (const enemy of enemies) {
-        const d = Math.hypot(enemy.pos.x - aimPoint.x, enemy.pos.y - aimPoint.y);
-        if (d <= NIGHTSWALLOW_Q_CONVERGE_RADIUS + enemy.radius) {
-          if (
-            d < primaryConvergeDist - 1e-4 ||
-            (Math.abs(d - primaryConvergeDist) <= 1e-4 &&
-              (primaryConvergeId === null || enemy.id < primaryConvergeId))
-          ) {
-            primaryConvergeDist = d;
-            primaryConvergeId = enemy.id;
-          }
-        }
-      }
-
-      let doubleHits = 0;
+      const convergeEntries: Array<{ enemy: UnitState; distToConverge: number }> = [];
+      const corridorOnlyEnemies: UnitState[] = [];
       for (const enemy of enemies) {
         const distToConverge = Math.hypot(enemy.pos.x - aimPoint.x, enemy.pos.y - aimPoint.y);
         const inConverge = distToConverge <= NIGHTSWALLOW_Q_CONVERGE_RADIUS + enemy.radius;
-        const { dist: segDist } = distancePointToSegment(enemy.pos, hero.pos, aimPoint);
-        const inCorridor = segDist <= NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH + enemy.radius;
-
-        if (!inConverge && !inCorridor) {
+        if (inConverge) {
+          convergeEntries.push({ enemy, distToConverge });
           continue;
         }
+        const { dist: segDist } = distancePointToSegment(enemy.pos, hero.pos, aimPoint);
+        if (segDist <= NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH + enemy.radius) {
+          corridorOnlyEnemies.push(enemy);
+        }
+      }
+      // 按距交汇点由近及远结算交汇区敌人，仅在 dealt > 0 时锁定 1.65x 主目标，
+      // 避免更近的无敌单位或越界休眠/归巢野怪吞掉真实敌人的 1.65x 交汇撕裂伤。
+      convergeEntries.sort(
+        (a, b) =>
+          (Math.abs(a.distToConverge - b.distToConverge) > 1e-4
+            ? a.distToConverge - b.distToConverge
+            : a.enemy.id - b.enemy.id),
+      );
 
-        const dmgAmount = inConverge
-          ? enemy.id === primaryConvergeId
-            ? doubleDamage
-            : baseDamage * NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT
-          : baseDamage;
+      let doubleHits = 0;
+      let primaryConvergeClaimed = false;
+      for (const { enemy } of convergeEntries) {
+        const dmgAmount = !primaryConvergeClaimed
+          ? doubleDamage
+          : baseDamage * NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT;
 
         const dealt = ctx.applyDamage({
           sourceId: hero.id,
@@ -1306,18 +1311,33 @@ export function castNightswallowSkill(
           continue;
         }
 
-        if (inConverge) {
-          doubleHits += 1;
-          if (isUnitLiving(enemy)) {
-            ctx.applyStatus(enemy.id, {
-              kind: 'slow',
-              sourceId: hero.id,
-              remainingTicks: NIGHTSWALLOW_Q_SLOW_TICKS,
-              magnitude: NIGHTSWALLOW_Q_SLOW_MAGNITUDE,
-            });
-          }
+        primaryConvergeClaimed = true;
+        doubleHits += 1;
+        if (isUnitLiving(enemy)) {
+          ctx.applyStatus(enemy.id, {
+            kind: 'slow',
+            sourceId: hero.id,
+            remainingTicks: NIGHTSWALLOW_Q_SLOW_TICKS,
+            magnitude: NIGHTSWALLOW_Q_SLOW_MAGNITUDE,
+          });
         }
 
+        if (!enemy.alive) {
+          onNightswallowKill(ctx, hero, enemy, state);
+        }
+      }
+      for (const enemy of corridorOnlyEnemies) {
+        const dealt = ctx.applyDamage({
+          sourceId: hero.id,
+          targetId: enemy.id,
+          amount: baseDamage,
+          damageType: 'physical',
+          armorPen,
+          sourceKind: 'skill',
+        });
+        if (dealt <= 0) {
+          continue;
+        }
         if (!enemy.alive) {
           onNightswallowKill(ctx, hero, enemy, state);
         }
@@ -1481,7 +1501,12 @@ export function castNightswallowSkill(
       // Deterministic zero-RNG backstab or marked-target fixed magic burst
       if (strikeTarget && isUnitLiving(strikeTarget)) {
         state.lastCombatTick = ctx.world.tick;
-        triggerFeatherPassiveProc(ctx, hero, strikeTarget, state, magicPen);
+        const runPassive = guards?.runWithoutItemProcs;
+        if (runPassive) {
+          runPassive(() => triggerFeatherPassiveProc(ctx, hero, strikeTarget, state, magicPen));
+        } else {
+          triggerFeatherPassiveProc(ctx, hero, strikeTarget, state, magicPen);
+        }
         if (isUnitLiving(strikeTarget)) {
           const bonusBurst =
             (skill.baseValues[idx] ?? 54) +
@@ -1683,11 +1708,14 @@ export function castNightswallowSkill(
       if (isUnitLiving(target)) {
         const prePassiveEffectiveHp = Math.max(0, target.hp) + Math.max(0, target.shield);
         if (state.featherReady) {
-          const { expectedMitigated } = triggerFeatherPassiveProc(ctx, hero, target, state, magicPen);
+          const runPassive = guards?.runWithoutItemProcs;
+          const { expectedMitigated } = runPassive
+            ? runPassive(() => triggerFeatherPassiveProc(ctx, hero, target, state, magicPen))
+            : triggerFeatherPassiveProc(ctx, hero, target, state, magicPen);
           if (!target.alive) {
             overkillDamage = Math.max(0, expectedMitigated - prePassiveEffectiveHp);
           }
-        } else {
+        } else if (!hasInvulnerableStatus(target)) {
           applyFeatherMark(ctx, hero, target, state);
         }
 
@@ -1806,18 +1834,26 @@ export function castNightswallowSkill(
           // overkillDamage 已在主目标上算完抗性、减伤与星林夜佑增伤，溅射改走真实伤害避免二次吃甲，
           // 且除以 rBeastMult 抵消 SimWorld.applyDamage 对 true 伤害再次乘以 BEAST_BUFF_DAMAGE_MULT（防止 1.18² 叠加）
           const splashAmount = rBeastMult > 0 ? overkillDamage / rBeastMult : overkillDamage;
-          for (const splashEnemy of splashTargets) {
-            ctx.applyDamage({
-              sourceId: hero.id,
-              targetId: splashEnemy.id,
-              amount: splashAmount,
-              damageType: 'true',
-              sourceKind: 'skill',
-              originPos: targetDeathPos,
-            });
-            if (!splashEnemy.alive) {
-              onNightswallowKill(ctx, hero, splashEnemy, state);
+          const runSplash = guards?.runWithoutAmplifiers;
+          const applyOverkillSplash = (): void => {
+            for (const splashEnemy of splashTargets) {
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: splashEnemy.id,
+                amount: splashAmount,
+                damageType: 'true',
+                sourceKind: 'other',
+                originPos: targetDeathPos,
+              });
+              if (!splashEnemy.alive) {
+                onNightswallowKill(ctx, hero, splashEnemy, state);
+              }
             }
+          };
+          if (runSplash) {
+            runSplash(applyOverkillSplash);
+          } else {
+            applyOverkillSplash();
           }
           ctx.spawnZone({
             team: hero.team,

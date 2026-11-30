@@ -848,6 +848,61 @@ describe('7. iron_thorns — 烽垣重铠 (fortress_cuirass)', () => {
     expect(mirrorHpBefore - mirrorThornsEnemy.hp).toBeCloseTo(expectedReflect, 5);
     expect(tankHpBefore - tank.hp).toBeCloseTo(40, 5);
   });
+
+  it('[Audit-3] ignores magic/true AoE, burn DoT, scorch, and bomber explosions from melee-range bosses/bombers while reflecting physical melee hits', () => {
+    const sys = createHeroSystem();
+    const tank = makeHero({
+      id: 1,
+      heroId: 'ironwall',
+      pos: { x: 400, y: 400 },
+      hp: 2500,
+      maxHp: 2500,
+      items: ['fortress_cuirass'],
+    });
+    const cinderhusk = makeUnit({
+      id: 10,
+      kind: 'boss',
+      pos: { x: 520, y: 400 }, // 120px <= melee contact distance for radius 36 + range 110
+      radius: 36,
+      hp: 6000,
+      maxHp: 6000,
+      attackRange: 110,
+      attackSpeed: 1.0,
+    });
+    const bomber = makeUnit({
+      id: 11,
+      minionArchetype: 'bomber',
+      pos: { x: 460, y: 400 },
+      hp: 500,
+      maxHp: 500,
+      attackRange: 58,
+      attackSpeed: 1.0,
+    });
+
+    const h = createHarness([tank, cinderhusk, bomber], sys.hooks);
+    h.setTick(300);
+    sys.hooks.onHeroTick?.(h.ctx, tank);
+
+    // Boss magic ash nova, burn DoT, scorch zone, and bomber magic blast MUST NOT trigger iron_thorns
+    h.ctx.applyDamage({ sourceId: cinderhusk.id, targetId: tank.id, amount: 260, damageType: 'magic', sourceKind: 'skill' });
+    h.setTick(330);
+    h.ctx.applyDamage({ sourceId: cinderhusk.id, targetId: tank.id, amount: 22.5, damageType: 'magic', sourceKind: 'dot' });
+    h.setTick(345);
+    h.ctx.applyDamage({ sourceId: cinderhusk.id, targetId: tank.id, amount: 40, damageType: 'magic', sourceKind: 'dot' });
+    h.ctx.applyDamage({ sourceId: cinderhusk.id, targetId: tank.id, amount: 30, damageType: 'true', sourceKind: 'skill' });
+    h.ctx.applyDamage({ sourceId: bomber.id, targetId: tank.id, amount: 165, damageType: 'magic', sourceKind: 'other' });
+    expect(cinderhusk.hp).toBe(6000);
+    expect(cinderhusk.attackSpeed).toBe(1.0);
+    expect(bomber.hp).toBe(500);
+    expect(bomber.attackSpeed).toBe(1.0);
+
+    // Physical melee basic attack from Cinderhusk DOES reflect and slow attackSpeed by 15%
+    h.setTick(360);
+    h.ctx.applyDamage({ sourceId: cinderhusk.id, targetId: tank.id, amount: 80, damageType: 'physical', sourceKind: 'basic_attack' });
+    const expectedReflect = IRON_THORNS_BASE_DAMAGE + tank.maxHp * IRON_THORNS_MAX_HP_RATIO;
+    expect(cinderhusk.hp).toBeCloseTo(6000 - expectedReflect, 5);
+    expect(cinderhusk.attackSpeed).toBeCloseTo(1.0 * (1 - IRON_THORNS_AS_SLOW_RATIO), 5);
+  });
 });
 
 describe('8. lifeline_bastion — 星磐卫盾 (bastion_aegis)', () => {

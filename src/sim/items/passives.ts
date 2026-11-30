@@ -2,6 +2,7 @@ import { FINISHED_ITEMS, getItemDefinition } from '../../data/items';
 import {
   SIM_TICK_RATE,
   type DamageSourceKind,
+  type DamageType,
   type EntityId,
   type SimContext,
   type StatusEffect,
@@ -183,6 +184,8 @@ export interface ItemDamageTakenOptions {
   readonly magicPen: number;
   /** 仅允许非装备反伤触发 `iron_thorns`，杜绝双反甲循环反弹。 */
   readonly allowThornsReflect: boolean;
+  /** 本次受击伤害类型；`iron_thorns` 仅对 `physical` 近战伤害触发，排除法术爆发、灼烧/焦土 DoT 与自爆兵魔伤。 */
+  readonly damageType?: DamageType;
 }
 
 export function createItemPassivesRuntimeState(): ItemPassivesRuntimeState {
@@ -1229,9 +1232,10 @@ export function onItemPassiveDamageTaken(
     tryTriggerUnyieldingMend(ctx, hero, state, amount, source);
   }
 
-  // 7. 烽垣重铠 (`iron_thorns`)：近战反伤 + 攻速降低
+  // 7. 烽垣重铠 (`iron_thorns`)：仅对近战物理伤害反伤 + 攻速降低（排除近战首领的法术爆发、灼烧/焦土与自爆兵爆炸）
   if (
     options.allowThornsReflect &&
+    options.damageType === 'physical' &&
     source &&
     heroHasItemPassive(hero, 'iron_thorns') &&
     isMeleeDamageSource(hero, source)

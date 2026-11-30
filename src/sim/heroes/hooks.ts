@@ -396,6 +396,26 @@ export function createHeroSystem(): HeroSystem {
             magicPen,
             targetPos,
             targetId,
+            {
+              runWithoutItemProcs: (fn) => {
+                itemProcDepth += 1;
+                try {
+                  return fn();
+                } finally {
+                  itemProcDepth -= 1;
+                }
+              },
+              runWithoutAmplifiers: (fn) => {
+                itemProcDepth += 1;
+                lanternAmpDepth += 1;
+                try {
+                  return fn();
+                } finally {
+                  lanternAmpDepth -= 1;
+                  itemProcDepth -= 1;
+                }
+              },
+            },
           );
         } finally {
           skillCastDepth -= 1;
@@ -757,6 +777,7 @@ export function createHeroSystem(): HeroSystem {
       hero: UnitState,
       source: UnitState | undefined,
       amount: number,
+      damageType: DamageType,
     ): void {
       if (!Number.isFinite(amount) || amount <= 0) {
         return;
@@ -794,7 +815,9 @@ export function createHeroSystem(): HeroSystem {
       if (hero.alive && hero.hp > 0 && hasAnyRuntimeItemPassive(hero)) {
         const allowThornsReflect = itemProcDepth === 0;
         const magicPen =
-          allowThornsReflect && heroHasItemPassive(hero, 'iron_thorns')
+          allowThornsReflect &&
+          damageType === 'physical' &&
+          heroHasItemPassive(hero, 'iron_thorns')
             ? getHeroComputedCombatCaps(hero, ctx.world.tick).magicPen
             : 0;
         itemProcDepth += 1;
@@ -804,6 +827,7 @@ export function createHeroSystem(): HeroSystem {
           onItemPassiveDamageTaken(takenCtx, hero, source, amount, itemPassivesState, {
             magicPen,
             allowThornsReflect,
+            damageType,
           });
         } finally {
           lanternAmpDepth -= 1;
