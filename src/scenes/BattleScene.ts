@@ -52,11 +52,13 @@ interface MovementKeys {
 }
 
 interface SkillAimMeta {
+  skillId?: string;
   range: number;
   aoeRadius?: number;
   color: number;
   targetType: SkillTargetType;
   disengageAwayFromEnemy?: boolean;
+  blockedByRoot?: boolean;
   manaCost: number;
   manaCosts?: readonly number[];
   unlockLevel: number;
@@ -224,6 +226,8 @@ export class BattleScene extends Phaser.Scene {
   private activeCastPreviewTarget: Vec2 | null = null;
   private hasPointerMoved = false;
   private readonly seenAudioZoneIds = new Set<EntityId>();
+  private readonly suppressedUltHeroIdsScratch = new Set<EntityId>();
+  private cachedPlayerHeroIdx = -1;
 
   private cleanedUp = false;
 
@@ -407,7 +411,7 @@ export class BattleScene extends Phaser.Scene {
       steps += 1;
     }
 
-    let bespokeUltHeroId: EntityId | null = null;
+    this.suppressedUltHeroIdsScratch.clear();
     if (steps > 0) {
       this.latestView = this.world.getReadOnlyWorldView();
       const playerAliveAfterStep = this.findPlayerHero(this.latestView)?.alive ?? false;
@@ -420,23 +424,24 @@ export class BattleScene extends Phaser.Scene {
           this.syncMovementInput();
         }
       }
-      bespokeUltHeroId = syncHeroZoneAudio(
+      syncHeroZoneAudio(
         this.latestView.zones,
         this.latestView.tick,
         this.seenAudioZoneIds,
         this.soundEngine,
+        this.suppressedUltHeroIdsScratch,
       );
     }
 
     if (tickEvents.length > 0) {
       const soundEvents =
-        bespokeUltHeroId !== null
+        this.suppressedUltHeroIdsScratch.size > 0
           ? tickEvents.filter(
               (ev) =>
                 !(
                   ev.type === 'skill_cast' &&
                   ev.slot === 'R' &&
-                  ev.heroId === bespokeUltHeroId
+                  this.suppressedUltHeroIdsScratch.has(ev.heroId)
                 ),
             )
           : tickEvents;
@@ -544,6 +549,8 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
     this.seenAudioZoneIds.clear();
+    this.suppressedUltHeroIdsScratch.clear();
+    this.cachedPlayerHeroIdx = -1;
 
     this.syncHeroSkillMetadata(playerHeroId);
     this.hud.setRunModeBadge(
@@ -624,11 +631,17 @@ export class BattleScene extends Phaser.Scene {
         unlockLevel: sk.unlockLevel,
       });
       nextMeta[slot] = {
+        skillId: sk.id,
         range: sk.range,
         aoeRadius: sk.radius,
         color: def.accentColor,
         targetType: sk.targetType,
         disengageAwayFromEnemy: sk.id === 'windplume_w',
+        blockedByRoot:
+          sk.id === 'ironwall_q' ||
+          sk.id === 'windplume_w' ||
+          sk.id === 'nightswallow_w' ||
+          sk.id === 'tidebreaker_q',
         manaCost: sk.manaCosts[0] ?? 0,
         manaCosts: sk.manaCosts,
         unlockLevel: sk.unlockLevel,
@@ -1108,8 +1121,12 @@ export class BattleScene extends Phaser.Scene {
     }
     const rank = Math.max(1, hero.skillRanks?.[slot] ?? 1);
     const rankCosts = aimMeta.manaCosts;
-    const manaCost =
-      rankCosts && rankCosts.length > 0
+    const tidebreakerQ2Free =
+      aimMeta.skillId === 'tidebreaker_q' &&
+      this.heroSystem?.getTidebreakerSnapshot?.(hero.id, hero)?.q2Ready === true;
+    const manaCost = tidebreakerQ2Free
+      ? 0
+      : rankCosts && rankCosts.length > 0
         ? rankCosts[Math.min(rank - 1, rankCosts.length - 1)]
         : aimMeta.manaCost;
     if (hero.mana + 1e-6 < manaCost) {
@@ -1121,6 +1138,9 @@ export class BattleScene extends Phaser.Scene {
         continue;
       }
       if (st.kind === 'stun' || st.kind === 'silence' || st.kind === 'taunt') {
+        return false;
+      }
+      if (st.kind === 'root' && aimMeta.blockedByRoot && !tidebreakerQ2Free) {
         return false;
       }
     }
@@ -1383,11 +1403,17 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private findPlayerHero(view: SimWorldView): UnitState | null {
+    const idx = this.cachedPlayerHeroIdx;
+    if (idx >= 0 && idx < view.units.length && view.units[idx].id === view.playerHeroId) {
+      return view.units[idx];
+    }
     for (let i = 0; i < view.units.length; i++) {
       if (view.units[i].id === view.playerHeroId) {
+        this.cachedPlayerHeroIdx = i;
         return view.units[i];
       }
     }
+    this.cachedPlayerHeroIdx = -1;
     return null;
   }
 
@@ -1487,6 +1513,8 @@ export class BattleScene extends Phaser.Scene {
 
     this.moveKeys = null;
     this.seenAudioZoneIds.clear();
+    this.suppressedUltHeroIdsScratch.clear();
+    this.cachedPlayerHeroIdx = -1;
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();
     this.prepCamp?.destroy();

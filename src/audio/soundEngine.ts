@@ -1986,6 +1986,7 @@ export function syncHeroZoneAudio(
   tick: number,
   seenZoneIds: Set<EntityId>,
   engine: Partial<Pick<SoundEngine, 'triggerAlertCue'>> | null | undefined,
+  suppressedUltimateHeroIds?: Set<EntityId>,
 ): EntityId | null {
   let sanctuaryCastHeroId: EntityId | null = null;
   let hasDeflect = false;
@@ -2070,9 +2071,11 @@ export function syncHeroZoneAudio(
   let playedUltimateHeroId: EntityId | null = null;
   if (sanctuaryCastHeroId !== null && engine.triggerAlertCue('sanctuary_cast', tick)) {
     playedUltimateHeroId = sanctuaryCastHeroId;
+    suppressedUltimateHeroIds?.add(sanctuaryCastHeroId);
   }
   if (ironwallRCastHeroId !== null && engine.triggerAlertCue('ironwall_r_cast', tick)) {
     playedUltimateHeroId = playedUltimateHeroId ?? ironwallRCastHeroId;
+    suppressedUltimateHeroIds?.add(ironwallRCastHeroId);
   }
   if (hasBloom) {
     engine.triggerAlertCue('sanctuary_bloom', tick);

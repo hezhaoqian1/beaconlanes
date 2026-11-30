@@ -1440,6 +1440,23 @@ describe('SoundEngine', () => {
     expect(engine.triggerAlertCue('ironwall_r_detonate', 360)).toBe(false);
     expect(fakeCtx.oscillators.length).toBe(oscAfterDetonate);
 
+    // [Audit7 R7-BUG-11] Simultaneous Lanternkeeper R + Ironwall R in one frame populates suppressedUltHeroIds for BOTH casters
+    engine.setMuted(false);
+    fakeCtx.currentTime = 8.0;
+    const bothSuppressed = new Set<number>();
+    const lkZone: ZoneEffectState = {
+      ...makeZone(961, '长明庇护', 150),
+      sourceId: 101,
+    };
+    const iwZone: ZoneEffectState = {
+      ...makeZone(962, '千钧封岳', 228),
+      sourceId: 202,
+    };
+    const firstId = syncHeroZoneAudio([lkZone, iwZone], 480, seen, engine, bothSuppressed);
+    expect(firstId).toBe(101);
+    expect(bothSuppressed.has(101)).toBe(true);
+    expect(bothSuppressed.has(202)).toBe(true);
+
     engine.dispose();
   });
 });

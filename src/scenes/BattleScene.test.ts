@@ -646,4 +646,41 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     mvHarness.updateFrame(17);
     expect(moveActions).not.toContain('moved');
   });
+
+  it('[Audit7 R7-BUG-12] suppresses phantom ground cast preview when rooted hero presses a root-blocked dash skill while allowing non-dash skills', () => {
+    let appliedRoot = false;
+    const iwHarness = createSceneHarness(
+      ['ironwall', 'windplume', 'lanternkeeper'],
+      47012,
+      (ctx, hero) => {
+        if (hero.isPlayer && !appliedRoot) {
+          appliedRoot = true;
+          hero.mana = hero.maxMana;
+          ctx.applyStatus(hero.id, {
+            kind: 'root',
+            sourceId: 9999,
+            remainingTicks: 120,
+            magnitude: 1,
+          });
+        }
+      },
+    );
+    iwHarness.updateFrame(17);
+    expect(appliedRoot).toBe(true);
+
+    const iwInternal = iwHarness.scene as unknown as Record<string, unknown>;
+    const buildPreview = iwInternal.buildAimPreview as () => {
+      origin: Vec2;
+      range: number;
+      targetPos: Vec2;
+    } | null;
+
+    // Ironwall Q is a dash blocked by root -> must NOT flash phantom ground cast telegraph!
+    iwHarness.castSkill('Q', 'keyboard');
+    expect(buildPreview.call(iwHarness.scene)).toBeNull();
+
+    // Non-dash W ('玄甲壁垒') IS castable while rooted -> still flashes ground cast telegraph cleanly!
+    iwHarness.castSkill('W', 'keyboard');
+    expect(buildPreview.call(iwHarness.scene)).not.toBeNull();
+  });
 });
