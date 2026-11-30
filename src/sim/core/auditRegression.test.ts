@@ -3157,4 +3157,106 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     expect(runHexerTieCheck(false)).toBe(lowerId);
     expect(runHexerTieCheck(true)).toBe(lowerId);
   });
+
+  it('[Audit7 R7-BUG-4] routes towers, linear skillshots, and zones through the spatial grid with bit-identical replay and skips unused companion beacon scans', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 7204,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: heroSys.hooks,
+    });
+    const raw = world as unknown as {
+      minionTargetGridActive: boolean;
+      findNearestEnemyToPoint: (...args: unknown[]) => unknown;
+      updateTowers: () => void;
+      updateProjectiles: () => void;
+      updateZones: () => void;
+    };
+
+    let beaconScanCalls = 0;
+    const origBeaconScan = raw.findNearestEnemyToPoint.bind(world);
+    raw.findNearestEnemyToPoint = (...args: unknown[]) => {
+      beaconScanCalls += 1;
+      return origBeaconScan(...args);
+    };
+
+    let gridActiveInTowers = false;
+    let gridActiveInProjectiles = false;
+    let gridActiveInZones = false;
+    const origTowers = raw.updateTowers.bind(world);
+    raw.updateTowers = () => {
+      if (raw.minionTargetGridActive) gridActiveInTowers = true;
+      origTowers();
+    };
+    const origProjs = raw.updateProjectiles.bind(world);
+    raw.updateProjectiles = () => {
+      if (raw.minionTargetGridActive) gridActiveInProjectiles = true;
+      origProjs();
+    };
+    const origZones = raw.updateZones.bind(world);
+    raw.updateZones = () => {
+      if (raw.minionTargetGridActive) gridActiveInZones = true;
+      origZones();
+    };
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const playerId = world.getReadOnlyWorldView().playerHeroId;
+    for (let t = 0; t < 240; t++) {
+      if (t === 120) {
+        world.enqueueCommand({ type: 'cast_skill', heroId: playerId, slot: 'Q', targetPos: { x: 600, y: 400 } });
+      }
+      world.step();
+    }
+
+    // Companion hooks control both companions every tick -> default companion AI must NOT scan all units for Beacon threat
+    expect(beaconScanCalls).toBe(0);
+    // Spatial target grid must be active across Steps 5f/6 (towers, linear skillshots, slow/DPS zones)
+    expect(gridActiveInTowers).toBe(true);
+    expect(gridActiveInProjectiles).toBe(true);
+    expect(gridActiveInZones).toBe(true);
+
+    // Verify bit-identical replay determinism across the spatial-grid combat run
+    const replayLog = world.getReplayLog();
+    const replayed = runReplay(
+      replayLog,
+      world.getReadOnlyWorldView().tick,
+      createHeroSystem().hooks,
+    );
+    expect(computeWorldDigest(replayed.world.getWorldView())).toBe(
+      computeWorldDigest(world.getWorldView()),
+    );
+
+    // Intra-updateMinions cell-boundary slack: a minion walking y=721 -> y=719 across a 120px cell line
+    // while the updateMinions grid is active MUST still be returned by both getUnitsInRadius & getHostileUnitsInRadius!
+    const slackRaw = world as unknown as {
+      units: UnitState[];
+      rebuildMinionTargetGrid: () => void;
+      minionTargetGridActive: boolean;
+      targetGridDirty: boolean;
+      targetGridMoveSlack: number;
+      getUnitsInRadius: (pos: { x: number; y: number }, r: number, team?: 'ally' | 'enemy') => UnitState[];
+      getHostileUnitsInRadius: (pos: { x: number; y: number }, r: number, attackerTeam: 'ally' | 'enemy') => UnitState[];
+    };
+    const crossingMinion = slackRaw.units.find((u) => u.alive && u.kind === 'minion' && u.team === 'ally')!;
+    crossingMinion.pos.x = 600;
+    crossingMinion.pos.y = 721; // cell cy = 6
+    slackRaw.rebuildMinionTargetGrid();
+    slackRaw.minionTargetGridActive = true;
+    slackRaw.targetGridDirty = false;
+    slackRaw.targetGridMoveSlack = 12; // TARGET_GRID_MOVE_SLACK during updateMinions
+    try {
+      // Simulate minion stepping north across the y=720 cell boundary earlier in updateMinionsInner()
+      crossingMinion.pos.y = 719; // now in cell cy = 5 while still indexed in bucket cy = 6
+      const queryPos = { x: 600, y: 584 }; // 584 + 135 = 719 -> exact radius boundary in cy = 5!
+      const viaUnits = slackRaw.getUnitsInRadius(queryPos, 135, 'ally');
+      const viaHostile = slackRaw.getHostileUnitsInRadius(queryPos, 135, 'enemy');
+      expect(viaUnits.some((u) => u.id === crossingMinion.id)).toBe(true);
+      expect(viaHostile.some((u) => u.id === crossingMinion.id)).toBe(true);
+    } finally {
+      slackRaw.minionTargetGridActive = false;
+      slackRaw.targetGridDirty = false;
+      slackRaw.targetGridMoveSlack = 0;
+    }
+  });
 });

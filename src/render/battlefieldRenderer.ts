@@ -323,6 +323,7 @@ export class BattlefieldRenderer {
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly unitLabels = new Map<EntityId, Phaser.GameObjects.Text>();
   private readonly seenLabelIdsScratch = new Set<EntityId>();
+  private readonly presentUnitIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitPositions = new Map<EntityId, Vec2>();
   private readonly allyUnitIds = new Set<EntityId>();
@@ -446,6 +447,7 @@ export class BattlefieldRenderer {
     }
     this.unitLabels.clear();
     this.seenLabelIdsScratch.clear();
+    this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
 
     this.bgGraphics.clear();
@@ -570,8 +572,10 @@ export class BattlefieldRenderer {
     heroes.length = 0;
     let beaconUnit: UnitState | null = null;
 
+    this.presentUnitIdsScratch.clear();
     for (let i = 0; i < view.units.length; i++) {
       const unit = view.units[i];
+      this.presentUnitIdsScratch.add(unit.id);
       if (unit.alive && unit.team !== 'ally') {
         aliveEnemies.push(unit);
       }
@@ -680,6 +684,7 @@ export class BattlefieldRenderer {
     }
     this.unitLabels.clear();
     this.seenLabelIdsScratch.clear();
+    this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
     this.effects.length = 0;
     this.unitPositions.clear();
@@ -1004,7 +1009,7 @@ export class BattlefieldRenderer {
         const tx = x + ox;
         const ty = y + oy;
         g.fillStyle(0x07111e, 0.55);
-        g.fillEllipse(tx, ty + 7, tr * 1.9, tr * 1.1);
+        drawPolyEllipse(g, tx, ty + 7, tr * 1.9, tr * 1.1, 10, true, false);
         g.fillStyle(0x142c3b, 0.94);
         g.lineStyle(1.2, 0x2c5c63, 0.65);
         drawRegularPolygon(g, tx, ty, tr, 6, 0.25, true, true);
@@ -1936,7 +1941,7 @@ export class BattlefieldRenderer {
 
     // Ground shadow
     g.fillStyle(0x050814, 0.55);
-    g.fillEllipse(x, y + r * 0.32, r * 2.25, r * 1.35);
+    drawPolyEllipse(g, x, y + r * 0.32, r * 2.25, r * 1.35, 14, true, false);
 
     // Outer brass citadel octagon
     g.fillStyle(0x2c2218, 1);
@@ -1946,15 +1951,15 @@ export class BattlefieldRenderer {
 
     // Warm concentric fire rings
     g.lineStyle(2.5, COLOR_AMBER_GOLD, 0.72 + pulse * 0.25);
-    g.strokeCircle(x, y, r * 0.74);
+    drawRegularPolygon(g, x, y, r * 0.74, 18, 0, false, true);
     g.lineStyle(1.8, 0xffe08a, 0.65);
-    g.strokeCircle(x, y, r * 0.52);
+    drawRegularPolygon(g, x, y, r * 0.52, 16, 0, false, true);
 
     // 4 corner brass pylons
     g.fillStyle(COLOR_BRASS_BRIGHT, 0.95);
     for (let i = 0; i < 4; i++) {
       const a = Math.PI / 4 + (Math.PI * i) / 2;
-      g.fillCircle(x + Math.cos(a) * (r * 0.84), y + Math.sin(a) * (r * 0.84), 5);
+      drawRegularPolygon(g, x + Math.cos(a) * (r * 0.84), y + Math.sin(a) * (r * 0.84), 5, 8, 0, true, false);
     }
 
     // Rotating inner rune diamond & glowing beacon flame core
@@ -2003,7 +2008,7 @@ export class BattlefieldRenderer {
 
       // Ground shadow & octagonal ruined stone foundation
       g.fillStyle(0x040712, 0.5);
-      g.fillEllipse(x, y + r * 0.28, r * 2.2, r * 1.28);
+      drawPolyEllipse(g, x, y + r * 0.28, r * 2.2, r * 1.28, 12, true, false);
       g.fillStyle(isLeakingPast ? 0x26111c : 0x13192e, 0.96);
       drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, true, false);
       const rimColor = isLeakingPast ? COLOR_DANGER_RED : wavesLeft > 0 ? 0x5cd8f5 : 0x6b532e;
@@ -2014,7 +2019,7 @@ export class BattlefieldRenderer {
       if (isLeakingPast) {
         const gg = this.groundGraphics;
         gg.fillStyle(COLOR_DANGER_RED, 0.1 + leakPulse * 0.08);
-        gg.fillCircle(x, y, r * 1.75);
+        drawRegularPolygon(gg, x, y, r * 1.75, 16, 0, true, false);
         gg.lineStyle(2.6, COLOR_DANGER_RED, 0.72 + leakPulse * 0.26);
         drawDashedCircle(gg, x, y, r + 16, 16, -t * 1.15);
 
@@ -2045,7 +2050,7 @@ export class BattlefieldRenderer {
         const stageProgress = wavesLeft >= 2 ? 0.28 : 0.68;
         const gg = this.groundGraphics;
         gg.fillStyle(0x3ad5f5, 0.08 + pulse * 0.05);
-        gg.fillCircle(x, y, r * 1.45);
+        drawRegularPolygon(gg, x, y, r * 1.45, 16, 0, true, false);
         gg.lineStyle(2.2, 0x70eeff, 0.78);
         drawDashedCircle(gg, x, y, r + 10, 16, t * 0.75);
 
@@ -2058,7 +2063,7 @@ export class BattlefieldRenderer {
           g.lineStyle(2, 0x70eeff, 0.95);
           drawRegularPolygon(g, sx, sy, r * 0.26, 4, a, true, true);
           g.fillStyle(COLOR_AMBER_GOLD, 0.88);
-          g.fillCircle(sx, sy, 3.2);
+          drawRegularPolygon(g, sx, sy, 3.2, 6, 0, true, false);
         }
 
         // Progress arc around the site (28% on 2 waves left, 68% on 1 wave left)
@@ -2142,7 +2147,7 @@ export class BattlefieldRenderer {
     // Ground warm lantern pool + dashed attack-range ring so the tower clearly anchors the lane
     const gg = this.groundGraphics;
     gg.fillStyle(COLOR_AMBER_GOLD, enemyNearby ? 0.11 : 0.07);
-    gg.fillCircle(x, y, r * 1.65);
+    drawRegularPolygon(gg, x, y, r * 1.65, 16, 0, true, false);
     if (tower.attackRange > 0) {
       if (enemyNearby) {
         gg.lineStyle(1.8, COLOR_AMBER_GOLD, 0.42);
@@ -2155,7 +2160,7 @@ export class BattlefieldRenderer {
 
     // Architectural drop shadow
     g.fillStyle(0x040712, 0.62);
-    g.fillEllipse(x, y + r * 0.34, r * 2.45, r * 1.42);
+    drawPolyEllipse(g, x, y + r * 0.34, r * 2.45, r * 1.42, 12, true, false);
 
     // 4 heavy diagonal corner buttress pillars (makes it unmistakably read as a fortress watchtower)
     for (let i = 0; i < 4; i++) {
@@ -2166,7 +2171,7 @@ export class BattlefieldRenderer {
       g.lineStyle(2, COLOR_BRASS_BRIGHT, 0.95);
       drawRegularPolygon(g, bx, by, r * 0.34, 4, a, true, true);
       g.fillStyle(COLOR_AMBER_GOLD, 0.78);
-      g.fillCircle(bx, by, 3.2);
+      drawRegularPolygon(g, bx, by, 3.2, 6, 0, true, false);
     }
 
     // Base stone-and-brass fortress plinth
@@ -2178,13 +2183,12 @@ export class BattlefieldRenderer {
     // Elevated central turret spire (shifted up by 9px for crisp top-down 3D tower height!)
     const ty = y - 9;
     g.fillStyle(0x0a0d1c, 0.72);
-    g.fillCircle(x, y + 1, r * 0.68);
+    drawRegularPolygon(g, x, y + 1, r * 0.68, 14, 0, true, false);
 
     // Turret stone wall cylinder + 4 brass support ribs
     g.fillStyle(0x3a3228, 1);
-    g.fillCircle(x, ty, r * 0.66);
     g.lineStyle(2.6, COLOR_AMBER_GOLD, 0.95);
-    g.strokeCircle(x, ty, r * 0.66);
+    drawRegularPolygon(g, x, ty, r * 0.66, 16, 0, true, true);
 
     // 8 crenellated brass battlements around the watchtower crown
     g.fillStyle(COLOR_BRASS_BRIGHT, 0.98);
@@ -2197,23 +2201,22 @@ export class BattlefieldRenderer {
 
     // Inner recessed fire-brazier deck
     g.fillStyle(0x1b1620, 1);
-    g.fillCircle(x, ty, r * 0.44);
     g.lineStyle(1.4, 0xffe296, 0.75);
-    g.strokeCircle(x, ty, r * 0.44);
+    drawRegularPolygon(g, x, ty, r * 0.44, 14, 0, true, true);
 
     // Blazing amber beacon flame core at the turret summit
     const pulse = Math.sin(t * (enemyNearby ? 6.5 : 3.0)) * 0.5 + 0.5;
     g.fillStyle(COLOR_AMBER_GOLD, 0.35 + pulse * 0.2);
-    g.fillCircle(x, ty, r * (0.42 + pulse * 0.06));
+    drawRegularPolygon(g, x, ty, r * (0.42 + pulse * 0.06), 12, 0, true, false);
     g.fillStyle(0xffbe42, 0.96);
     drawFourPointStar(g, x, ty, r * (0.38 + pulse * 0.05), r * 0.16, t * 0.7, true, false);
     g.fillStyle(COLOR_WARM_IVORY, 0.98);
-    g.fillCircle(x, ty, r * 0.16);
+    drawRegularPolygon(g, x, ty, r * 0.16, 8, 0, true, false);
 
     // Shield aura if shielded
     if (tower.shield > 0) {
       g.lineStyle(2.8, 0x8ef2ff, 0.9);
-      g.strokeCircle(x, ty, r * 0.96 + 6);
+      drawRegularPolygon(g, x, ty, r * 0.96 + 6, 18, 0, false, true);
     }
     // Teamwide Woodland Night Beast blessing halo on buffed ally towers
     for (let s = 0; s < tower.statuses.length; s++) {
@@ -2434,9 +2437,7 @@ export class BattlefieldRenderer {
     const fx = this.fxGraphics;
     // Crisp subtle star-arc segment anchoring the chevron on the hero's compass ring
     fx.lineStyle(2.0, accentColor, 0.44 + pulse * 0.26);
-    fx.beginPath();
-    fx.arc(hx, hy, orbitR - 4.5, angle - 0.45, angle + 0.45, false);
-    fx.strokePath();
+    drawArcPoly(fx, hx, hy, orbitR - 4.5, angle - 0.45, 0.9, 10);
 
     // Deep night backing + glowing compass arrowhead pointing directly toward the crisis
     fx.fillStyle(0x0b1024, 0.88);
@@ -3152,13 +3153,10 @@ export class BattlefieldRenderer {
       const progress = respawnTicks > 0 ? clamp(1 - respawnTicks / maxRespawn, 0, 1) : 1;
 
       g.fillStyle(accent, 0.12);
-      g.fillCircle(x, y, r + 6);
       g.lineStyle(2, accent, 0.4);
-      g.strokeCircle(x, y, r + 6);
+      drawRegularPolygon(g, x, y, r + 6, 16, 0, true, true);
       g.lineStyle(3, COLOR_WARM_IVORY, 0.88);
-      g.beginPath();
-      g.arc(x, y, r + 6, -Math.PI / 2, -Math.PI / 2 + TAU * progress, false);
-      g.strokePath();
+      drawArcPoly(g, x, y, r + 6, -Math.PI / 2, TAU * progress, 20);
       return;
     }
 
@@ -3172,13 +3170,13 @@ export class BattlefieldRenderer {
 
     // Shadow
     g.fillStyle(0x050814, 0.58);
-    g.fillEllipse(x, y + r * 0.42, r * 2.2, r * 1.25);
+    drawPolyEllipse(g, x, y + r * 0.42, r * 2.2, r * 1.25, 12, true, false);
 
     // Commanding hero ground pedestal aura (instantly separates hero from all minions)
     g.fillStyle(accent, 0.14 + pulse * 0.06);
-    g.fillCircle(x, y, r + 10 + pulse * 2);
+    drawRegularPolygon(g, x, y, r + 10 + pulse * 2, 16, 0, true, false);
     g.lineStyle(unit.isPlayer ? 2.4 : 1.6, unit.isPlayer ? COLOR_AMBER_GOLD : accent, 0.9);
-    g.strokeCircle(x, y, r + 7);
+    drawRegularPolygon(g, x, y, r + 7, 16, 0, false, true);
 
     if (unit.isPlayer) {
       g.lineStyle(1.5, COLOR_WARM_IVORY, 0.68 + pulse * 0.2);
@@ -3219,9 +3217,7 @@ export class BattlefieldRenderer {
     }
     if (hasHaste) {
       g.lineStyle(2.4, 0x7ef2ff, 0.78);
-      g.beginPath();
-      g.arc(x, y, r + 11, unit.facing + Math.PI - 0.85, unit.facing + Math.PI + 0.85, false);
-      g.strokePath();
+      drawArcPoly(g, x, y, r + 11, unit.facing + Math.PI - 0.85, 1.7, 10);
     }
     if (hasControl) {
       g.lineStyle(2.6, 0xc97aff, 0.92);
@@ -3355,10 +3351,8 @@ export class BattlefieldRenderer {
     // Broad armored heroic shoulders (pauldrons)
     g.fillStyle(accent, 0.95);
     g.lineStyle(2, COLOR_WARM_IVORY, 0.92);
-    g.fillCircle(x + px * r * 0.55, y + py * r * 0.55, r * 0.38);
-    g.strokeCircle(x + px * r * 0.55, y + py * r * 0.55, r * 0.38);
-    g.fillCircle(x - px * r * 0.55, y - py * r * 0.55, r * 0.38);
-    g.strokeCircle(x - px * r * 0.55, y - py * r * 0.55, r * 0.38);
+    drawRegularPolygon(g, x + px * r * 0.55, y + py * r * 0.55, r * 0.38, 10, 0, true, true);
+    drawRegularPolygon(g, x - px * r * 0.55, y - py * r * 0.55, r * 0.38, 10, 0, true, true);
 
     // Oversized class-defining weapon / emblem held forward
     switch (silhouette) {
@@ -3399,7 +3393,7 @@ export class BattlefieldRenderer {
         g.lineStyle(2.4, COLOR_AMBER_GOLD, 0.9);
         g.lineBetween(x, y, ox, oy);
         g.fillStyle(accent, 0.45);
-        g.fillCircle(ox, oy, r * 0.44);
+        drawRegularPolygon(g, ox, oy, r * 0.44, 10, 0, true, false);
         g.fillStyle(COLOR_WARM_IVORY, 0.98);
         drawFourPointStar(g, ox, oy, r * 0.36, r * 0.14, this.elapsedTime * 2, true, false);
         break;
@@ -3408,9 +3402,7 @@ export class BattlefieldRenderer {
       case 'bow': {
         // Drawn heroic recurve longbow + luminous arrow ahead
         g.lineStyle(3.8, accent, 1);
-        g.beginPath();
-        g.arc(x + cos * r * 0.18, y + sin * r * 0.18, r * 0.96, facing - 1.05, facing + 1.05, false);
-        g.strokePath();
+        drawArcPoly(g, x + cos * r * 0.18, y + sin * r * 0.18, r * 0.96, facing - 1.05, 2.1, 12);
         g.lineStyle(2.6, COLOR_WARM_IVORY, 0.98);
         g.lineBetween(x - cos * r * 0.35, y - sin * r * 0.35, x + cos * r * 1.42, y + sin * r * 1.42);
         break;
@@ -3454,11 +3446,10 @@ export class BattlefieldRenderer {
 
     // Armored hero torso & glowing astral helm crown
     g.fillStyle(0x13203d, 1);
-    g.fillCircle(x, y, r * 0.56);
     g.lineStyle(2.6, COLOR_AMBER_GOLD, 0.98);
-    g.strokeCircle(x, y, r * 0.56);
+    drawRegularPolygon(g, x, y, r * 0.56, 14, 0, true, true);
     g.fillStyle(accent, 1);
-    g.fillCircle(x, y, r * 0.38);
+    drawRegularPolygon(g, x, y, r * 0.38, 12, 0, true, false);
     g.fillStyle(COLOR_WARM_IVORY, 0.98);
     drawFourPointStar(g, x, y, r * 0.32, r * 0.13, facing, true, false);
   }
@@ -4045,7 +4036,11 @@ export class BattlefieldRenderer {
 
   private hideUnseenUnitLabels(): void {
     for (const [unitId, label] of this.unitLabels) {
-      if (!this.seenLabelIdsScratch.has(unitId)) {
+      if (!this.presentUnitIdsScratch.has(unitId)) {
+        // [R7-BUG-5] Destroy & prune Phaser.Text backing textures for removed entities (slain Bosses/Beasts)
+        label.destroy();
+        this.unitLabels.delete(unitId);
+      } else if (!this.seenLabelIdsScratch.has(unitId)) {
         label.setVisible(false);
       }
     }

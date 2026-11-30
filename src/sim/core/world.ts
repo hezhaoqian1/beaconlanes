@@ -437,6 +437,8 @@ export class SimWorld {
   private maxAllyMobileRadius = 0;
   private maxEnemyMobileRadius = 0;
   private minionTargetGridActive = false;
+  private targetGridDirty = false;
+  private targetGridMoveSlack = 0;
 
   private readonly sepGroundMinions: UnitState[] = [];
   private readonly sepStructures: UnitState[] = [];
@@ -782,11 +784,23 @@ export class SimWorld {
     this.updateBosses();
     this.updateBeasts();
     this.applyGroundUnitSeparation();
-    this.updateTowers();
 
-    // 6. Projectiles & zone effects
-    this.updateProjectiles();
-    this.updateZones();
+    // [R7-BUG-4] Build post-movement spatial hash grid once for towers, linear skillshots, and zones
+    this.rebuildMinionTargetGrid();
+    this.minionTargetGridActive = true;
+    this.targetGridDirty = false;
+    this.targetGridMoveSlack = 0;
+    try {
+      this.updateTowers();
+
+      // 6. Projectiles & zone effects
+      this.updateProjectiles();
+      this.updateZones();
+    } finally {
+      this.minionTargetGridActive = false;
+      this.targetGridDirty = false;
+      this.targetGridMoveSlack = 0;
+    }
 
     // 7. Win / loss check
     this.checkWinLossAndWaveClear();
@@ -889,6 +903,104 @@ export class SimWorld {
     });
   }
 
+  private ensureActiveTargetGrid(): boolean {
+    if (!this.minionTargetGridActive) {
+      return false;
+    }
+    if (this.targetGridDirty) {
+      this.rebuildMinionTargetGrid();
+      this.targetGridDirty = false;
+    }
+    return true;
+  }
+
+  private forEachGridMobileInAabb(
+    grid: readonly UnitState[][],
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    pad: number,
+    visitor: (u: UnitState) => void,
+  ): void {
+    const rawMinCx = Math.floor((minX - pad) / TARGET_GRID_CELL_SIZE);
+    const rawMaxCx = Math.floor((maxX + pad) / TARGET_GRID_CELL_SIZE);
+    const rawMinCy = Math.floor((minY - pad) / TARGET_GRID_CELL_SIZE);
+    const rawMaxCy = Math.floor((maxY + pad) / TARGET_GRID_CELL_SIZE);
+    const minCx = rawMinCx >= 0 ? (rawMinCx < TARGET_GRID_COLS ? rawMinCx : TARGET_GRID_COLS - 1) : 0;
+    const maxCx = rawMaxCx >= 0 ? (rawMaxCx < TARGET_GRID_COLS ? rawMaxCx : TARGET_GRID_COLS - 1) : 0;
+    const minCy = rawMinCy >= 0 ? (rawMinCy < TARGET_GRID_ROWS ? rawMinCy : TARGET_GRID_ROWS - 1) : 0;
+    const maxCy = rawMaxCy >= 0 ? (rawMaxCy < TARGET_GRID_ROWS ? rawMaxCy : TARGET_GRID_ROWS - 1) : 0;
+
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      const rowOffset = cy * TARGET_GRID_COLS;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const bucket = grid[rowOffset + cx];
+        for (let b = 0; b < bucket.length; b++) {
+          const u = bucket[b];
+          if (u.alive) {
+            visitor(u);
+          }
+        }
+      }
+    }
+  }
+
+  private forEachHostileInAabb(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    attackerTeam: Team,
+    padUnitRadius: boolean,
+    visitor: (u: UnitState) => void,
+  ): void {
+    if (!this.ensureActiveTargetGrid()) {
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (u.alive && isHostile(attackerTeam, u.team)) {
+          visitor(u);
+        }
+      }
+      return;
+    }
+
+    if (attackerTeam === 'ally') {
+      this.forEachGridMobileInAabb(
+        this.enemyMobileGrid,
+        minX,
+        minY,
+        maxX,
+        maxY,
+        (padUnitRadius ? this.maxEnemyMobileRadius : 0) + this.targetGridMoveSlack,
+        visitor,
+      );
+      for (let i = 0; i < this.enemyStructuresScratch.length; i++) {
+        const u = this.enemyStructuresScratch[i];
+        if (u.alive) visitor(u);
+      }
+      for (let i = 0; i < this.neutralUnitsScratch.length; i++) {
+        const u = this.neutralUnitsScratch[i];
+        if (u.alive) visitor(u);
+      }
+    } else {
+      // Both 'enemy' and 'neutral' are hostile solely to 'ally' (see isHostile)
+      this.forEachGridMobileInAabb(
+        this.allyMobileGrid,
+        minX,
+        minY,
+        maxX,
+        maxY,
+        (padUnitRadius ? this.maxAllyMobileRadius : 0) + this.targetGridMoveSlack,
+        visitor,
+      );
+      for (let i = 0; i < this.allyStructuresScratch.length; i++) {
+        const u = this.allyStructuresScratch[i];
+        if (u.alive) visitor(u);
+      }
+    }
+  }
+
   private getUnitsInRadius(pos: Vec2, radius: number, team?: Team): UnitState[] {
     if (
       !Number.isFinite(pos.x) ||
@@ -902,30 +1014,78 @@ export class SimWorld {
     const rSq = radius * radius;
     const ox = pos.x;
     const oy = pos.y;
-    for (let i = 0; i < this.units.length; i++) {
-      const unit = this.units[i];
+    const companionHeroId = this.activeCompanionTickHeroId;
+    const checkUnit = (unit: UnitState): void => {
       if (!unit.alive) {
-        continue;
+        return;
       }
       if (team !== undefined && unit.team !== team) {
-        continue;
+        return;
       }
       // Keep lane companions from spontaneously wandering into unprovoked woodland beast camps.
       if (
-        this.activeCompanionTickHeroId !== null &&
+        companionHeroId !== null &&
         unit.kind === 'beast' &&
         !this.beastStates.get(unit.id)?.engaged
       ) {
-        continue;
+        return;
       }
       const dx = unit.pos.x - ox;
       const dy = unit.pos.y - oy;
       if (dx > radius || dx < -radius || dy > radius || dy < -radius) {
-        continue;
+        return;
       }
       if (dx * dx + dy * dy <= rSq) {
         result.push(unit);
       }
+    };
+
+    if (this.ensureActiveTargetGrid()) {
+      const minX = ox - radius;
+      const maxX = ox + radius;
+      const minY = oy - radius;
+      const maxY = oy + radius;
+      if (team === undefined || team === 'ally') {
+        this.forEachGridMobileInAabb(
+          this.allyMobileGrid,
+          minX,
+          minY,
+          maxX,
+          maxY,
+          this.targetGridMoveSlack,
+          checkUnit,
+        );
+        for (let i = 0; i < this.allyStructuresScratch.length; i++) {
+          checkUnit(this.allyStructuresScratch[i]);
+        }
+      }
+      if (team === undefined || team === 'enemy') {
+        this.forEachGridMobileInAabb(
+          this.enemyMobileGrid,
+          minX,
+          minY,
+          maxX,
+          maxY,
+          this.targetGridMoveSlack,
+          checkUnit,
+        );
+        for (let i = 0; i < this.enemyStructuresScratch.length; i++) {
+          checkUnit(this.enemyStructuresScratch[i]);
+        }
+      }
+      if (team === undefined || team === 'neutral') {
+        for (let i = 0; i < this.neutralUnitsScratch.length; i++) {
+          checkUnit(this.neutralUnitsScratch[i]);
+        }
+      }
+      if (result.length > 1) {
+        result.sort((a, b) => a.id - b.id);
+      }
+      return result;
+    }
+
+    for (let i = 0; i < this.units.length; i++) {
+      checkUnit(this.units[i]);
     }
     return result;
   }
@@ -954,19 +1114,38 @@ export class SimWorld {
     const rSq = radius * radius;
     const ox = pos.x;
     const oy = pos.y;
+    const useGrid = this.ensureActiveTargetGrid();
+    const visit = (unit: UnitState): void => {
+      const dx = unit.pos.x - ox;
+      const dy = unit.pos.y - oy;
+      if (dx > radius || dx < -radius || dy > radius || dy < -radius) {
+        return;
+      }
+      if (dx * dx + dy * dy <= rSq) {
+        out.push(unit);
+      }
+    };
+    if (useGrid) {
+      this.forEachHostileInAabb(
+        ox - radius,
+        oy - radius,
+        ox + radius,
+        oy + radius,
+        attackerTeam,
+        false,
+        visit,
+      );
+      if (out.length > 1) {
+        out.sort((a, b) => a.id - b.id);
+      }
+      return;
+    }
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i];
       if (!unit.alive || !isHostile(attackerTeam, unit.team)) {
         continue;
       }
-      const dx = unit.pos.x - ox;
-      const dy = unit.pos.y - oy;
-      if (dx > radius || dx < -radius || dy > radius || dy < -radius) {
-        continue;
-      }
-      if (dx * dx + dy * dy <= rSq) {
-        out.push(unit);
-      }
+      visit(unit);
     }
   }
 
@@ -1176,6 +1355,9 @@ export class SimWorld {
     clampPosInPlace(unit.pos, unit.radius, this.mode);
     // [R7-BUG-2] Never leave displaced non-flying minions/bosses or CC'd/hostile units embedded inside living structures
     this.ejectUnitFromLivingStructures(unit, undefined, true);
+    if (this.minionTargetGridActive) {
+      this.targetGridDirty = true;
+    }
   }
 
   private spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId {
@@ -2722,7 +2904,8 @@ export class SimWorld {
   }
 
   private updateDefaultCompanionAI(): void {
-    const beaconThreat = this.findNearestEnemyToPoint(BEACON_POS, BEACON_DEFEND_RADIUS);
+    let beaconThreatComputed = false;
+    let beaconThreat: UnitState | null = null;
 
     for (let i = 0; i < this.units.length; i++) {
       const hero = this.units[i];
@@ -2731,6 +2914,10 @@ export class SimWorld {
       }
       if (this.companionHookControlledTick.get(hero.id) === this.tick) {
         continue;
+      }
+      if (!beaconThreatComputed) {
+        beaconThreatComputed = true;
+        beaconThreat = this.findNearestEnemyToPoint(BEACON_POS, BEACON_DEFEND_RADIUS);
       }
 
       const lane: LaneId = hero.assignedLane ?? 'mid';
@@ -2769,7 +2956,7 @@ export class SimWorld {
       // Beacon emergency override: defend Beacon if any hostile is attacking/near it
       const laneTowerThreatened =
         threat !== null && outermostTowerY < Infinity && threat.pos.y >= outermostTowerY - 240;
-      const activeThreat =
+      const activeThreat: UnitState | null =
         beaconThreat !== null && (!laneTowerThreatened || outermostTowerY === Infinity)
           ? beaconThreat
           : threat;
@@ -3032,10 +3219,14 @@ export class SimWorld {
   private updateMinions(): void {
     this.rebuildMinionTargetGrid();
     this.minionTargetGridActive = true;
+    this.targetGridDirty = false;
+    this.targetGridMoveSlack = TARGET_GRID_MOVE_SLACK;
     try {
       this.updateMinionsInner();
     } finally {
       this.minionTargetGridActive = false;
+      this.targetGridDirty = false;
+      this.targetGridMoveSlack = 0;
     }
   }
 
@@ -3726,19 +3917,18 @@ export class SimWorld {
     const rangeSq = range * range;
     const protectSq = TOWER_HERO_PROTECT_RANGE * TOWER_HERO_PROTECT_RANGE;
 
-    for (let i = 0; i < this.units.length; i++) {
-      const enemy = this.units[i];
+    const considerTowerTarget = (enemy: UnitState): void => {
       if (!enemy.alive || enemy.kind === 'beast' || !isHostile(tower.team, enemy.team)) {
-        continue;
+        return;
       }
       const dx = enemy.pos.x - tx;
       const dy = enemy.pos.y - ty;
       if (dx > range || dx < -range || dy > range || dy < -range) {
-        continue;
+        return;
       }
       const dSq = dx * dx + dy * dy;
       if (dSq > rangeSq) {
-        continue;
+        return;
       }
       const d = Math.sqrt(dSq);
 
@@ -3770,7 +3960,17 @@ export class SimWorld {
         bestPriority = enemy;
         bestPriorityDist = d;
       }
-    }
+    };
+
+    this.forEachHostileInAabb(
+      tx - range,
+      ty - range,
+      tx + range,
+      ty + range,
+      tower.team,
+      false,
+      considerTowerTarget,
+    );
 
     return bestPriority ?? bestAny;
   }
@@ -3861,7 +4061,6 @@ export class SimWorld {
 
         const hitIds = proj.hitIds ?? (proj.hitIds = []);
         let consumed = false;
-        const unitCount = this.units.length;
         const projSource = this.unitById.get(proj.sourceId);
         const segMinX = prevPos.x < nextPos.x ? prevPos.x : nextPos.x;
         const segMaxX = prevPos.x > nextPos.x ? prevPos.x : nextPos.x;
@@ -3878,37 +4077,41 @@ export class SimWorld {
         if (proj.piercing) {
           const hits = this.projHitsScratch;
           hits.length = 0;
-          for (let u = 0; u < unitCount; u++) {
-            const unit = this.units[u];
-            if (!unit.alive || !isHostile(proj.team, unit.team)) {
-              continue;
-            }
-            const hitR = unit.radius + proj.radius;
-            if (
-              unit.pos.x + hitR < segMinX ||
-              unit.pos.x - hitR > segMaxX ||
-              unit.pos.y + hitR < segMinY ||
-              unit.pos.y - hitR > segMaxY
-            ) {
-              continue;
-            }
-            if (
-              hitIds.length > 0 &&
-              (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
-            ) {
-              continue;
-            }
-            if (
-              unit.kind === 'beast' &&
-              !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
-            ) {
-              continue;
-            }
-            const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
-            if (tEnter !== null) {
-              hits.push({ unit, tEnter });
-            }
-          }
+          this.forEachHostileInAabb(
+            segMinX - proj.radius,
+            segMinY - proj.radius,
+            segMaxX + proj.radius,
+            segMaxY + proj.radius,
+            proj.team,
+            true,
+            (unit) => {
+              const hitR = unit.radius + proj.radius;
+              if (
+                unit.pos.x + hitR < segMinX ||
+                unit.pos.x - hitR > segMaxX ||
+                unit.pos.y + hitR < segMinY ||
+                unit.pos.y - hitR > segMaxY
+              ) {
+                return;
+              }
+              if (
+                hitIds.length > 0 &&
+                (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
+              ) {
+                return;
+              }
+              if (
+                unit.kind === 'beast' &&
+                !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
+              ) {
+                return;
+              }
+              const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
+              if (tEnter !== null) {
+                hits.push({ unit, tEnter });
+              }
+            },
+          );
           if (hits.length > 1) {
             hits.sort((a, b) => a.tEnter - b.tEnter || a.unit.id - b.unit.id);
           }
@@ -3926,52 +4129,57 @@ export class SimWorld {
           let firstHit: UnitState | null = null;
           let firstHitT = Infinity;
           let firstHitDistSq = Infinity;
-          for (let u = 0; u < unitCount; u++) {
-            const unit = this.units[u];
-            if (!unit.alive || !isHostile(proj.team, unit.team)) {
-              continue;
-            }
-            const hitR = unit.radius + proj.radius;
-            if (
-              unit.pos.x + hitR < segMinX ||
-              unit.pos.x - hitR > segMaxX ||
-              unit.pos.y + hitR < segMinY ||
-              unit.pos.y - hitR > segMaxY
-            ) {
-              continue;
-            }
-            if (
-              hitIds.length > 0 &&
-              (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
-            ) {
-              continue;
-            }
-            if (
-              unit.kind === 'beast' &&
-              !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
-            ) {
-              continue;
-            }
-            const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
-            if (tEnter !== null) {
-              const dx = unit.pos.x - prevPos.x;
-              const dy = unit.pos.y - prevPos.y;
-              const dSq = dx * dx + dy * dy;
+          this.forEachHostileInAabb(
+            segMinX - proj.radius,
+            segMinY - proj.radius,
+            segMaxX + proj.radius,
+            segMaxY + proj.radius,
+            proj.team,
+            true,
+            (unit) => {
+              const hitR = unit.radius + proj.radius;
               if (
-                firstHit === null ||
-                tEnter < firstHitT - 1e-9 ||
-                (Math.abs(tEnter - firstHitT) <= 1e-9 &&
-                  (dSq < firstHitDistSq || (dSq === firstHitDistSq && unit.id < firstHit.id)))
+                unit.pos.x + hitR < segMinX ||
+                unit.pos.x - hitR > segMaxX ||
+                unit.pos.y + hitR < segMinY ||
+                unit.pos.y - hitR > segMaxY
               ) {
-                firstHit = unit;
-                firstHitT = tEnter;
-                firstHitDistSq = dSq;
+                return;
               }
-            }
-          }
+              if (
+                hitIds.length > 0 &&
+                (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
+              ) {
+                return;
+              }
+              if (
+                unit.kind === 'beast' &&
+                !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
+              ) {
+                return;
+              }
+              const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
+              if (tEnter !== null) {
+                const dx = unit.pos.x - prevPos.x;
+                const dy = unit.pos.y - prevPos.y;
+                const dSq = dx * dx + dy * dy;
+                if (
+                  firstHit === null ||
+                  tEnter < firstHitT - 1e-9 ||
+                  (Math.abs(tEnter - firstHitT) <= 1e-9 &&
+                    (dSq < firstHitDistSq || (dSq === firstHitDistSq && unit.id < firstHit.id)))
+                ) {
+                  firstHit = unit;
+                  firstHitT = tEnter;
+                  firstHitDistSq = dSq;
+                }
+              }
+            },
+          );
           if (firstHit) {
-            hitIds.push(firstHit.id);
-            this.resolveProjectileImpact(proj, firstHit);
+            const hitUnit: UnitState = firstHit;
+            hitIds.push(hitUnit.id);
+            this.resolveProjectileImpact(proj, hitUnit);
             consumed = true;
           }
         }

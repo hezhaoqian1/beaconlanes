@@ -11,6 +11,7 @@ interface MockTextStats {
   style: { color: string };
   setTextCalls: number;
   setColorCalls: number;
+  destroyed: boolean;
   setText(next: string): MockTextStats;
   setColor(next: string): MockTextStats;
   setOrigin(): MockTextStats;
@@ -23,7 +24,7 @@ interface MockTextStats {
 }
 
 function createNoopGraphics() {
-  const counts = { fillPath: 0, strokePath: 0 };
+  const counts = { fillPath: 0, strokePath: 0, earcutCalls: 0 };
   const target: Record<string, unknown> = { __counts: counts };
   const proxy: Record<string, unknown> = new Proxy(target, {
     get(t, prop) {
@@ -42,6 +43,18 @@ function createNoopGraphics() {
       if (prop === 'strokePath') {
         return () => {
           counts.strokePath += 1;
+          return proxy;
+        };
+      }
+      if (
+        prop === 'fillCircle' ||
+        prop === 'strokeCircle' ||
+        prop === 'fillEllipse' ||
+        prop === 'strokeEllipse' ||
+        prop === 'arc'
+      ) {
+        return () => {
+          counts.earcutCalls += 1;
           return proxy;
         };
       }
@@ -77,6 +90,7 @@ function createMockScene() {
           style: { color: style?.color ?? '#ffd966' },
           setTextCalls: 0,
           setColorCalls: 0,
+          destroyed: false,
           setText(next: string) {
             this.text = next;
             this.setTextCalls += 1;
@@ -105,7 +119,9 @@ function createMockScene() {
           setAlpha() {
             return this;
           },
-          destroy() {},
+          destroy() {
+            this.destroyed = true;
+          },
         };
         createdTexts.push(obj);
         return obj;
@@ -622,6 +638,119 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(rDetonateView, [], 1 / 60, null);
     expect(poolTexts.filter((t) => t.text === '★ 千钧引爆!').length).toBe(1);
     expect(createdTexts.length).toBe(baselineTexts);
+
+    renderer.destroy();
+  });
+
+  it('[Audit7 R7-BUG-5] eliminates per-frame Earcut circle/ellipse/arc calls on structures/heroes/compass and destroys removed Boss/Beast unitLabels', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    // Zoom camera to cover the whole battlefield so Beacon, all 9 towers, all 3 heroes, Boss, Beast & compass draw
+    scene.cameras.main.scrollY = 0;
+    scene.cameras.main.width = 1600;
+    scene.cameras.main.height = 1900;
+    const renderer = new BattlefieldRenderer(scene as never);
+
+    const world = new SimWorld({
+      seed: 7205,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'lanternkeeper'],
+    });
+    const baseView = world.getWorldView();
+    const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Add a live Boss (id 9501), live Beast (id 9502), and a leaking enemy near Left lane to trigger crisis compass
+    const bossUnit = {
+      ...playerHero,
+      id: 9501,
+      kind: 'boss' as const,
+      team: 'enemy' as const,
+      isPlayer: false,
+      bossId: 'boss_ironmaw',
+      lane: 'mid' as const,
+      pos: { x: 600, y: 480 },
+      radius: 34,
+      name: '噬垒铁颚',
+      statuses: [],
+    };
+    const beastUnit = {
+      ...playerHero,
+      id: 9502,
+      kind: 'beast' as const,
+      team: 'neutral' as const,
+      isPlayer: false,
+      bossId: 'beast_star_stag',
+      lane: null,
+      pos: { x: 400, y: 830 },
+      radius: 26,
+      name: '星角夜鹿',
+      statuses: [],
+    };
+    const leakingEnemy = {
+      ...playerHero,
+      id: 9503,
+      kind: 'minion' as const,
+      team: 'enemy' as const,
+      isPlayer: false,
+      lane: 'left' as const,
+      pos: { x: 200, y: 1200 },
+      radius: 13,
+      name: '夜潮兵',
+      statuses: [],
+    };
+
+    const viewWithBossAndBeast: SimWorldView = {
+      ...baseView,
+      phase: 'wave',
+      units: [
+        ...baseView.units.map((u) =>
+          u.id === playerHero.id
+            ? {
+                ...u,
+                shield: 120,
+                statuses: [
+                  { id: 'haste1', kind: 'haste' as const, sourceId: u.id, remainingTicks: 60, magnitude: 0.25 },
+                ],
+              }
+            : u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer'
+              ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 2 }
+              : u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer'
+                ? { ...u, shield: 200 }
+                : u,
+        ),
+        bossUnit,
+        beastUnit,
+        leakingEnemy,
+      ],
+    };
+
+    // Reset per-frame graphics Earcut counters AFTER constructor static terrain draw
+    const getTotalEarcutCalls = () =>
+      createdGraphics.reduce(
+        (sum, g) => sum + ((g.__counts as { earcutCalls: number }).earcutCalls ?? 0),
+        0,
+      );
+    for (const g of createdGraphics) {
+      (g.__counts as { earcutCalls: number }).earcutCalls = 0;
+    }
+
+    renderer.render(viewWithBossAndBeast, [], 1 / 60, null);
+    expect(getTotalEarcutCalls()).toBe(0);
+
+    // Boss & Beast labels were created; once Boss & Beast are removed from view.units, their Phaser.Text labels MUST be destroyed!
+    const bossLabel = createdTexts.find((t) => t.text.includes('噬垒铁颚'));
+    const beastLabel = createdTexts.find((t) => t.text.includes('星角夜鹿'));
+    expect(bossLabel).toBeDefined();
+    expect(beastLabel).toBeDefined();
+    expect(bossLabel!.destroyed).toBe(false);
+    expect(beastLabel!.destroyed).toBe(false);
+
+    const viewAfterRemoval: SimWorldView = {
+      ...baseView,
+      phase: 'wave',
+    };
+    renderer.render(viewAfterRemoval, [], 1 / 60, null);
+    expect(bossLabel!.destroyed).toBe(true);
+    expect(beastLabel!.destroyed).toBe(true);
 
     renderer.destroy();
   });
