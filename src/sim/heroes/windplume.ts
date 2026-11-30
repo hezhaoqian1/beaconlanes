@@ -700,13 +700,11 @@ export function castWindplumeSkill(
         }
 
         if (closestEnemy) {
-          anyHit = true;
           const priorHits = hitsPerTarget.get(closestEnemy.id) ?? 0;
-          hitsPerTarget.set(closestEnemy.id, priorHits + 1);
           const arrowDamage =
             priorHits === 0 ? baseArrowDmg : baseArrowDmg * WINDPLUME_Q_REPEAT_HIT_MULT;
 
-          ctx.applyDamage({
+          const dealt = ctx.applyDamage({
             sourceId: hero.id,
             targetId: closestEnemy.id,
             amount: arrowDamage,
@@ -716,13 +714,17 @@ export function castWindplumeSkill(
             originPos: { x: hero.pos.x, y: hero.pos.y },
           });
 
-          if (priorHits === 0 && isUnitAlive(ctx, closestEnemy)) {
-            ctx.applyStatus(closestEnemy.id, {
-              kind: 'slow',
-              sourceId: hero.id,
-              remainingTicks: slowTicks,
-              magnitude: WINDPLUME_Q_SLOW_MAGNITUDE,
-            });
+          if (dealt > 0) {
+            anyHit = true;
+            hitsPerTarget.set(closestEnemy.id, priorHits + 1);
+            if (priorHits === 0 && isUnitAlive(ctx, closestEnemy)) {
+              ctx.applyStatus(closestEnemy.id, {
+                kind: 'slow',
+                sourceId: hero.id,
+                remainingTicks: slowTicks,
+                magnitude: WINDPLUME_Q_SLOW_MAGNITUDE,
+              });
+            }
           }
         }
       }
@@ -781,8 +783,9 @@ export function castWindplumeSkill(
             !shouldSkipDormantNeutralBeast(hero, u, { isSelfCenteredAoe: true, originPos: origin }),
         );
 
+      let wHitAny = false;
       for (const enemy of nearbyEnemies) {
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: hero.id,
           targetId: enemy.id,
           amount: cycloneDamage,
@@ -791,6 +794,10 @@ export function castWindplumeSkill(
           sourceKind: 'skill',
           originPos: origin,
         });
+        if (dealt <= 0) {
+          continue;
+        }
+        wHitAny = true;
         if (!isUnitAlive(ctx, enemy)) {
           continue;
         }
@@ -817,7 +824,7 @@ export function castWindplumeSkill(
         }
       }
 
-      if (nearbyEnemies.length > 0) {
+      if (wHitAny) {
         addWindStacks(state, 1, actualDashDist >= WINDPLUME_KITE_MOVE_THRESHOLD);
       }
       syncWindplumeDynamicStats(hero, state, extraStatOpts);
@@ -889,7 +896,7 @@ export function castWindplumeSkill(
             ? baseUltDmg * WINDPLUME_R_BONUS_MULT
             : baseUltDmg;
 
-          ctx.applyDamage({
+          const dealt = ctx.applyDamage({
             sourceId: hero.id,
             targetId: enemy.id,
             amount: finalDamage,
@@ -898,7 +905,9 @@ export function castWindplumeSkill(
             sourceKind: 'skill',
             originPos: { x: hero.pos.x, y: hero.pos.y },
           });
-          hitCount += 1;
+          if (dealt > 0) {
+            hitCount += 1;
+          }
         }
       }
 
