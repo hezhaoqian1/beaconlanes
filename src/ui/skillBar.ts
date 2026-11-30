@@ -19,7 +19,18 @@ import {
 } from '../sim/heroes/lanternkeeper';
 import { isCanonicalHeroId, sanitizeHeroLevel } from '../sim/heroes/leveling';
 import {
+  NIGHTSWALLOW_E_DR_MAGNITUDE,
+  NIGHTSWALLOW_E_SILENCE_TICKS,
+  NIGHTSWALLOW_OUT_OF_COMBAT_TICKS,
+  NIGHTSWALLOW_PASSIVE_AD_RATIO,
+  NIGHTSWALLOW_PASSIVE_AP_RATIO,
+  NIGHTSWALLOW_PASSIVE_BASE_DAMAGE,
+  NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE,
+  NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO,
   NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
+  NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
+  NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS,
+  NIGHTSWALLOW_R_SPLASH_RADIUS,
   type NightswallowHudSnapshot,
 } from '../sim/heroes/nightswallow';
 import {
@@ -77,6 +88,8 @@ export interface SkillFormulaLiveStats {
   readonly attackDamage: number;
   readonly abilityPower: number;
   readonly maxHp: number;
+  /** 英雄当前等级（用于夜燕 F 同步估算伴随触发的「衔羽破绽」被动魔法伤害） */
+  readonly level?: number;
   /** 当前生命值（用于断潮客「逆潮」低血增伤与大招残血加成实时估算） */
   readonly hp?: number;
   /** 英雄是否存活（断潮客阵亡时与实机一致，不计低血增伤） */
@@ -126,7 +139,7 @@ export interface SkillBarActions {
 
 export interface SkillBarHandle {
   update(vm: SkillBarViewModel): void;
-  setTooltipSlot(slot: SkillSlot | null): void;
+  setTooltipSlot(slot: SkillSlot | 'P' | null): void;
   destroy(): void;
 }
 
@@ -172,6 +185,20 @@ function getSkillFormulaClarificationSuffix(skillId: string): string {
       return `（${formatPercentRatio(IRONWALL_R_INITIAL_RATIO)}瞬发+${formatPercentRatio(IRONWALL_R_PERIODIC_RATIO)}震伤 · 12级+${formatPercentRatio(IRONWALL_R_DETONATE_RATIO)}二爆）`;
     case 'nightswallow_q':
       return `（单刃 · 交汇主目标 ${formatFormulaNumber(1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO)}×）`;
+    case 'nightswallow_w':
+      return '（背刺/印记触发 · 另附衔羽破绽）';
+    case 'nightswallow_e': {
+      const silences = NIGHTSWALLOW_E_SILENCE_TICKS.map((t) =>
+        formatFormulaNumber(t / SIM_TICK_RATE),
+      ).join('/');
+      const drPct = formatPercentRatio(NIGHTSWALLOW_E_DR_MAGNITUDE);
+      return `（沉默 ${silences}s · ${drPct}闪避减伤）`;
+    }
+    case 'nightswallow_r': {
+      const execPcts = NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS.map(formatPercentRatio).join('/');
+      const caps = NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS.map(formatFormulaNumber).join('/');
+      return `（三段总伤 · +${execPcts}已损血斩杀，首领上限 ${caps} · 12级 ${NIGHTSWALLOW_R_SPLASH_RADIUS}码溢出真伤）`;
+    }
     case 'starspark_w':
       return `（4秒${STARSPARK_W_TOTAL_PULSES}跳总伤）`;
     case 'lanternkeeper_q': {
@@ -365,6 +392,25 @@ export function formatSkillFormula(
       if (kind === 'damage' && (tone === 'physical' || tone === 'magic')) {
         noteParts.push('税前');
       }
+      if (def.id === 'nightswallow_q') {
+        const convergeTotal = Math.round(rawSubtotal * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO));
+        noteParts.push(`交汇约 ${convergeTotal}`);
+      }
+      if (def.id === 'nightswallow_w' && liveStats.level !== undefined) {
+        const safeLv = sanitizeHeroLevel(liveStats.level);
+        const passiveRaw =
+          NIGHTSWALLOW_PASSIVE_BASE_DAMAGE +
+          NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE * safeLv +
+          NIGHTSWALLOW_PASSIVE_AD_RATIO * safeAd +
+          NIGHTSWALLOW_PASSIVE_AP_RATIO * safeAp;
+        noteParts.push(`含衔羽合计约 ${Math.round(rawSubtotal + passiveRaw)}`);
+      }
+      if (def.id === 'nightswallow_r') {
+        const execRatio =
+          NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[rankIdx] ??
+          NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[0]!;
+        noteParts.push(`+${formatPercentRatio(execRatio)}已损血斩杀`);
+      }
       if (def.id === 'lanternkeeper_q') {
         const enemyDmg = Math.round(rawSubtotal * LANTERNKEEPER_Q_DAMAGE_RATIO);
         noteParts.push(`对敌 ${enemyDmg} 税前魔伤`);
@@ -401,6 +447,7 @@ export function formatSkillFormula(
 }
 
 function resolveLiveHeroStats(vm: SkillBarViewModel): {
+  level: number;
   attackDamage: number;
   abilityPower: number;
   maxHp: number;
@@ -408,7 +455,8 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
   alive: boolean;
   stanceStoredDamage: number;
 } {
-  const levelOffset = Math.max(0, sanitizeHeroLevel(vm.level) - 1);
+  const safeLevel = sanitizeHeroLevel(vm.level);
+  const levelOffset = Math.max(0, safeLevel - 1);
   const fallbackAd = finiteNonNegative(
     vm.heroDef.baseStats.attackDamage + levelOffset * vm.heroDef.growthStats.attackDamage,
     0,
@@ -420,6 +468,7 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
   const maxHp = finiteNonNegative(vm.maxHp, 0);
   const hp = Math.min(maxHp, finiteNonNegative(vm.hp, maxHp));
   return {
+    level: safeLevel,
     attackDamage:
       vm.attackDamage === undefined
         ? fallbackAd
@@ -585,11 +634,28 @@ export function renderSkillBarTooltipHtml(
   if (target === 'P') {
     const passiveDetail =
       (vm.heroDef.passive.detail ?? '').trim() || vm.heroDef.passive.summary;
+    let passiveFormulaHtml = '';
+    if (vm.heroDef.id === 'nightswallow') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const passiveEst = Math.round(
+        NIGHTSWALLOW_PASSIVE_BASE_DAMAGE +
+          NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE * liveStats.level +
+          NIGHTSWALLOW_PASSIVE_AD_RATIO * liveStats.attackDamage +
+          NIGHTSWALLOW_PASSIVE_AP_RATIO * liveStats.abilityPower,
+      );
+      const passiveFormulaMain = `魔法伤害：${NIGHTSWALLOW_PASSIVE_BASE_DAMAGE} + ${NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AD_RATIO)} 攻击 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AP_RATIO)} 法强（无视 ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO)} 魔抗）`;
+      const passiveEstimateText = `当前 Lv.${liveStats.level} 约 ${passiveEst}（税前）`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    }
     return `
       <div class="bl-tooltip-head">
         <span class="bl-tooltip-title">[被动] ${escapeHtml(vm.heroDef.passive.name)}</span>
         <span class="bl-tooltip-meta">${escapeHtml(vm.heroDef.name)} · ${escapeHtml(vm.heroDef.title)}</span>
       </div>
+      ${passiveFormulaHtml}
       <div class="bl-tooltip-summary">${escapeHtml(passiveDetail)}</div>
     `;
   }
@@ -606,7 +672,7 @@ export function renderSkillBarTooltipHtml(
   const displayName = isTidebreakerQ2 ? '回潮斩' : slotVm.def.name;
   const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
   const cdText = `${safeMaxCd.toFixed(1).replace(/\.0$/, '')}s`;
-  const safeQ2Remaining = finiteNonNegative(vm.tidebreaker?.q2RemainingSeconds, 0);
+  const safeQ2Remaining = Math.max(0.1, finiteNonNegative(vm.tidebreaker?.q2RemainingSeconds, 0));
   const q2RemainingText = `${safeQ2Remaining.toFixed(1).replace(/\.0$/, '')}s`;
   const safeRank = Math.round(finiteNonNegative(slotVm.rank, 0));
   const safeMaxRank = Math.round(finiteNonNegative(slotVm.maxRank, 0));
@@ -844,7 +910,14 @@ export function mountSkillBar(
     }
 
     if (hoveredTarget === 'P') {
-      const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}`;
+      const pLiveSuffix =
+        lastVm.heroDef.id === 'nightswallow'
+          ? (() => {
+              const s = resolveLiveHeroStats(lastVm);
+              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}`;
+            })()
+          : '';
+      const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}${pLiveSuffix}`;
       if (pKey !== lastTooltipKey) {
         lastTooltipKey = pKey;
         tooltipEl.innerHTML = renderSkillBarTooltipHtml(lastVm, 'P');
@@ -866,7 +939,7 @@ export function mountSkillBar(
     const displayName = isTidebreakerQ2 ? '回潮斩' : slotVm.def.name;
     const safeMaxCd = finiteNonNegative(slotVm.maxCooldownSeconds, 0);
     const q2RemKey = isTidebreakerQ2
-      ? `q2:${finiteNonNegative(lastVm.tidebreaker?.q2RemainingSeconds, 0).toFixed(1)}`
+      ? `q2:${Math.max(0.1, finiteNonNegative(lastVm.tidebreaker?.q2RemainingSeconds, 0)).toFixed(1)}`
       : safeMaxCd.toFixed(1);
     const liveStats = resolveLiveHeroStats(lastVm);
     const formula = formatSkillFormula(slotVm.def, {
@@ -1025,8 +1098,9 @@ export function mountSkillBar(
         `<span class="bl-pill${tb.passiveDamageBonusPercent > 0 ? ' bl-pill--gold' : ''}">逆潮 +${tb.passiveDamageBonusPercent}%伤</span>`,
       );
       if (tb.q2Ready) {
+        const q2Sec = Math.max(0.1, finiteNonNegative(tb.q2RemainingSeconds, 0));
         tags.push(
-          `<span class="bl-pill bl-pill--active">二段回潮 ${tb.q2RemainingSeconds.toFixed(1)}s</span>`,
+          `<span class="bl-pill bl-pill--active">二段回潮 ${q2Sec.toFixed(1)}s</span>`,
         );
       }
       if (tb.stanceRemainingSeconds > 0) {
@@ -1046,9 +1120,10 @@ export function mountSkillBar(
       }
     } else if (vm.nightswallow) {
       const ns = vm.nightswallow;
+      const clampedProgress = Math.max(0, Math.min(1, finiteNonNegative(ns.outOfCombatProgressRatio, 0)));
       const litPips = ns.featherReady
         ? 4
-        : Math.max(0, Math.min(4, Math.floor(ns.outOfCombatProgressRatio * 4)));
+        : Math.max(0, Math.min(4, Math.floor(clampedProgress * 4)));
       const pipsKey = `ns:${litPips}/4`;
       if (pipsKey !== lastPipsKey) {
         lastPipsKey = pipsKey;
@@ -1056,20 +1131,29 @@ export function mountSkillBar(
       }
 
       const tags: string[] = [];
+      const oocTotalSec = NIGHTSWALLOW_OUT_OF_COMBAT_TICKS / SIM_TICK_RATE;
+      const oocRemainingSec = Math.max(0.1, (1 - clampedProgress) * oocTotalSec);
       tags.push(
-        `<span class="bl-pill${ns.featherReady ? ' bl-pill--gold' : ''}">${ns.featherReady ? '衔羽就绪' : `脱战蓄羽 ${Math.round(ns.outOfCombatProgressRatio * 100)}%`}</span>`,
+        `<span class="bl-pill${ns.featherReady ? ' bl-pill--gold' : ''}">${ns.featherReady ? '衔羽就绪' : `脱战蓄羽 ${oocRemainingSec.toFixed(1)}s`}</span>`,
       );
       if (ns.activeMarkedCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--active">印记 ${ns.activeMarkedCount}</span>`);
       }
-      if (ns.wBuffRemainingSeconds > 0) {
-        tags.push(`<span class="bl-pill bl-pill--active">掠影 ${ns.wBuffRemainingSeconds.toFixed(1)}s</span>`);
+      const wBuffSec = finiteNonNegative(ns.wBuffRemainingSeconds);
+      if (wBuffSec > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">掠影 ${Math.max(0.1, wBuffSec).toFixed(1)}s</span>`);
       }
-      if (ns.eVeilRemainingSeconds > 0) {
-        tags.push(`<span class="bl-pill bl-pill--gold">羽幕 ${ns.eVeilRemainingSeconds.toFixed(1)}s</span>`);
+      const eVeilSec = finiteNonNegative(ns.eVeilRemainingSeconds);
+      if (eVeilSec > 0) {
+        const eSilencePart =
+          ns.lastESilenceCount > 0 ? ` · 沉默 ${Math.round(finiteNonNegative(ns.lastESilenceCount))}敌` : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">羽幕 ${Math.max(0.1, eVeilSec).toFixed(1)}s${eSilencePart}</span>`,
+        );
       }
-      if (ns.rEscapeRemainingSeconds > 0) {
-        tags.push(`<span class="bl-pill bl-pill--gold">脱身 ${ns.rEscapeRemainingSeconds.toFixed(1)}s</span>`);
+      const rEscapeSec = finiteNonNegative(ns.rEscapeRemainingSeconds);
+      if (rEscapeSec > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">脱身 ${Math.max(0.1, rEscapeSec).toFixed(1)}s</span>`);
       }
       if (ns.wResetCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">重置F ×${ns.wResetCount}</span>`);

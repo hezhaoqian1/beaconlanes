@@ -462,11 +462,11 @@ describe('SkillBar view model & procedural SVG icons', () => {
       }),
     )!;
     const nsWTooltip = renderSkillBarTooltipHtml(nsVm, 'W');
-    expect(nsWTooltip).toContain('魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强');
-    expect(nsWTooltip).toContain('当前 2 阶约 140（税前）');
+    expect(nsWTooltip).toContain('魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强（背刺/印记触发 · 另附衔羽破绽）');
+    expect(nsWTooltip).toContain('当前 2 阶约 140（税前 · 含衔羽合计约 240）');
 
     const nsETooltip = renderSkillBarTooltipHtml(nsVm, 'E');
-    expect(nsETooltip).toContain('魔法伤害：60 / 105 + 50% 法强');
+    expect(nsETooltip).toContain('魔法伤害：60 / 105 + 50% 法强（沉默 1.6/2.2s · 55%闪避减伤）');
     expect(nsETooltip).toContain('当前 1 阶约 80（税前）');
 
     // 风翎 E：baseValues [0.03, 0.045] 格式化为百分比附伤，绝不打印裸小数 0.03 / 0.045
@@ -986,5 +986,96 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     const wpEHtml = renderSkillBarTooltipHtml(wpLv9Vm, 'E');
     expect(wpEHtml).toContain('附伤：3% / 4.5% 目标最大生命（单次上限 60/85 · 对空/攻城车 +18/+28 穿甲）');
     expect(wpEHtml).toContain('当前 2 阶 4.5% 目标最大生命（单次上限 85）');
+
+    // 3) 断潮客 Q2 最后 1~2 帧剩余时间 < 0.05s 同样保底显示 0.1s，不闪现 0s
+    const tbQ2EdgeHtml = renderSkillBarTooltipHtml(
+      {
+        ...tbQ2Vm,
+        tidebreaker: { ...tbQ2Vm.tidebreaker!, q2RemainingSeconds: 0.02 },
+      },
+      'Q',
+    );
+    expect(tbQ2EdgeHtml).toContain('免费二段 · 窗口 0.1s');
+    expect(tbQ2EdgeHtml).not.toContain('窗口 0s');
+  });
+
+  it('renders Nightswallow passive live formula, Q/W/E/R skill clarifications, and HUD OOC countdown & E silence-count pills cleanly', () => {
+    const nsLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'nightswallow',
+        name: '夜燕',
+        silhouette: 'wing',
+        level: 12,
+        attackDamage: 120,
+        abilityPower: 60,
+      }),
+      {
+        nightswallow: {
+          featherReady: false,
+          outOfCombatProgressRatio: 0.5,
+          activeMarkedCount: 2,
+          wBuffRemainingSeconds: 0.02,
+          eVeilRemainingSeconds: 1.2,
+          rEscapeRemainingSeconds: 0.03,
+          lastQDoubleHits: 1,
+          lastESilenceCount: 3,
+          wResetCount: 2,
+        },
+      },
+    )!;
+
+    // 被动「衔羽破绽」展示实时公式（30 + 8*12 + 0.24*120 + 0.35*60 = 175.8 -> 176）与无视 30% 魔抗
+    const pHtml = renderSkillBarTooltipHtml(nsLv12Vm, 'P');
+    expect(pHtml).toContain('魔法伤害：30 + 8×等级 + 24% 攻击 + 35% 法强（无视 30% 魔抗）');
+    expect(pHtml).toContain('当前 Lv.12 约 176（税前）');
+
+    // Q：单刃 + 1.65x 交汇主目标实时预估（124 + 0.56*120 = 191.2 -> 191；交汇 191.2*1.65 = 315.48 -> 315）
+    const qHtml = renderSkillBarTooltipHtml(nsLv12Vm, 'Q');
+    expect(qHtml).toContain('物理伤害：58 / 88 / 124 + 56% 攻击（单刃 · 交汇主目标 1.65×）');
+    expect(qHtml).toContain('当前 3 阶约 191（税前 · 交汇约 315）');
+
+    // W(F)：背刺/印记魔伤（122 + 43.2 + 27 = 192.2）+ 同步衔羽破绽（175.8）= 368
+    const wHtml = renderSkillBarTooltipHtml(nsLv12Vm, 'W');
+    expect(wHtml).toContain('魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强（背刺/印记触发 · 另附衔羽破绽）');
+    expect(wHtml).toContain('当前 3 阶约 192（税前 · 含衔羽合计约 368）');
+
+    // E：沉默时长与 55% 闪避减伤口径
+    const eHtml = renderSkillBarTooltipHtml(nsLv12Vm, 'E');
+    expect(eHtml).toContain('魔法伤害：60 / 105 + 50% 法强（沉默 1.6/2.2s · 55%闪避减伤）');
+    expect(eHtml).toContain('当前 2 阶约 135（税前）');
+
+    // R：三段总伤 + 18%/24% 已损血斩杀 + 首领上限 420/620 + 12 级 140 码溢出真伤
+    const rHtml = renderSkillBarTooltipHtml(nsLv12Vm, 'R');
+    expect(rHtml).toContain(
+      '物理伤害：215 / 335 + 100% 攻击（三段总伤 · +18%/24%已损血斩杀，首领上限 420/620 · 12级 140码溢出真伤）',
+    );
+    expect(rHtml).toContain('当前 2 阶约 455（税前 · +24%已损血斩杀）');
+
+    // DOM 挂载校验：脱战蓄羽倒计时、羽幕+沉默数合并胶囊、残帧 0.1s 保底，以及被动悬停中攻强变动立刻失效重绘
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(nsLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('脱战蓄羽 2.0s');
+      expect(statusTagsEl.innerHTML).toContain('印记 2');
+      expect(statusTagsEl.innerHTML).toContain('掠影 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('羽幕 1.2s · 沉默 3敌');
+      expect(statusTagsEl.innerHTML).toContain('脱身 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('重置F ×2');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 176（税前）');
+      handle.update({ ...nsLv12Vm, attackDamage: 160, abilityPower: 100 });
+      // 30 + 96 + 38.4 + 35 = 199.4 -> 199
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 199（税前）');
+
+      handle.destroy();
+    });
   });
 });

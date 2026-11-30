@@ -24,10 +24,12 @@ import {
   LANTERNKEEPER_W_RANGE,
   NIGHTSWALLOW_E_RADIUS,
   NIGHTSWALLOW_Q_CONVERGE_RADIUS,
+  NIGHTSWALLOW_Q_RANGE,
   NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT,
   NIGHTSWALLOW_R_AIM_PICK_RADIUS,
   NIGHTSWALLOW_R_RANGE,
   NIGHTSWALLOW_R_SPLASH_RADIUS,
+  NIGHTSWALLOW_W_BACKSTAB_DOT_THRESHOLD,
   NIGHTSWALLOW_W_RANGE,
   NIGHTSWALLOW_W_STRIKE_RADIUS,
   STARSPARK_CHAIN_DETONATE_RADIUS,
@@ -48,8 +50,10 @@ import {
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
   computeLanternkeeperWPreview,
+  computeNightswallowEPreview,
   computeNightswallowQPreview,
   computeNightswallowRExecuteThreshold,
+  computeNightswallowRSplashTargets,
   computeNightswallowWBlinkPreview,
   computeStarsparkQPreview,
   computeTidebreakerRPreview,
@@ -943,20 +947,34 @@ function drawNightswallowShapePreview(
       const qPreview = computeNightswallowQPreview(hero, latestView.units, worldTarget);
       const cx = qPreview.aimPoint.x;
       const cy = qPreview.aimPoint.y;
+      const qdx = cx - hero.pos.x;
+      const qdy = cy - hero.pos.y;
+      const qLen = Math.hypot(qdx, qdy);
+      const qDir = qLen > 1e-4 ? { x: qdx / qLen, y: qdy / qLen } : aimDir;
+
+      // Faint outer 360px Q reach ring so convergence cast range is crystal clear
+      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.34 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_Q_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
       ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.82 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.beginPath();
       ctx2d.moveTo(hero.pos.x, hero.pos.y);
       ctx2d.quadraticCurveTo(
-        (hero.pos.x + cx) * 0.5 - aimDir.y * 55,
-        (hero.pos.y + cy) * 0.5 + aimDir.x * 55,
+        (hero.pos.x + cx) * 0.5 - qDir.y * 55,
+        (hero.pos.y + cy) * 0.5 + qDir.x * 55,
         cx,
         cy,
       );
       ctx2d.moveTo(hero.pos.x, hero.pos.y);
       ctx2d.quadraticCurveTo(
-        (hero.pos.x + cx) * 0.5 + aimDir.y * 55,
-        (hero.pos.y + cy) * 0.5 - aimDir.x * 55,
+        (hero.pos.x + cx) * 0.5 + qDir.y * 55,
+        (hero.pos.y + cy) * 0.5 - qDir.x * 55,
         cx,
         cy,
       );
@@ -967,7 +985,7 @@ function drawNightswallowShapePreview(
       ctx2d.fill();
       ctx2d.stroke();
 
-      // 地面层仅绘高亮锁定环；「核心 1.65× / 溅射」文字胶囊在 Step 5b 顶层叠加绘制，杜绝被敌军血条遮挡
+      // 地面层仅绘高亮锁定环；「核心 1.65× / 副目标 / 刃路」文字胶囊在 Step 5b 顶层叠加绘制，杜绝被敌军血条遮挡
       if (qPreview.primaryConvergeTargetId !== null) {
         const primary = latestView.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
         if (primary) {
@@ -980,13 +998,26 @@ function drawNightswallowShapePreview(
       }
       if (qPreview.secondaryConvergeTargetIds.length > 0) {
         ctx2d.setLineDash([4, 3]);
-        ctx2d.strokeStyle = `rgba(148, 163, 184, ${(0.78 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.4;
+        ctx2d.strokeStyle = `rgba(148, 163, 184, ${(0.82 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.5;
         for (const secId of qPreview.secondaryConvergeTargetIds) {
           const sec = latestView.units.find((u) => u.id === secId);
           if (!sec) continue;
           ctx2d.beginPath();
           ctx2d.arc(sec.pos.x, sec.pos.y, sec.radius + 5, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        ctx2d.setLineDash([]);
+      }
+      if (qPreview.corridorTargetIds.length > 0) {
+        ctx2d.setLineDash([2, 3]);
+        ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.72 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
+        for (const corId of qPreview.corridorTargetIds) {
+          const cor = latestView.units.find((u) => u.id === corId);
+          if (!cor) continue;
+          ctx2d.beginPath();
+          ctx2d.arc(cor.pos.x, cor.pos.y, cor.radius + 4, 0, Math.PI * 2);
           ctx2d.stroke();
         }
         ctx2d.setLineDash([]);
@@ -1013,7 +1044,7 @@ function drawNightswallowShapePreview(
       ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_W_RANGE, 0, Math.PI * 2);
       ctx2d.stroke();
       // Dashed trajectory to exact player-aimed blink destination (zero auto-snap)
-      ctx2d.strokeStyle = wPreview.blockedByRoot
+      ctx2d.strokeStyle = !wPreview.canCast
         ? `rgba(242, 184, 75, ${(0.85 * alphaScale).toFixed(3)})`
         : `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.6;
@@ -1024,7 +1055,7 @@ function drawNightswallowShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
       // Explicit blink landing ring + 90px backstab/mark strike zone
-      if (!wPreview.blockedByRoot) {
+      if (wPreview.canCast) {
         ctx2d.fillStyle = wPreview.triggersBurst
           ? `rgba(242, 184, 75, ${(0.14 * alphaScale).toFixed(3)})`
           : `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
@@ -1047,15 +1078,37 @@ function drawNightswallowShapePreview(
       break;
     }
     case 'E': {
+      const ePreview = computeNightswallowEPreview(hero, latestView.units);
+      const prioritySet = new Set(ePreview.priorityInterruptTargetIds);
       ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_E_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle =
+        prioritySet.size > 0
+          ? `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`
+          : `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.5;
       ctx2d.setLineDash([8, 5]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
+
+      for (const targetId of ePreview.affectedTargetIds) {
+        const enemy = latestView.units.find((u) => u.id === targetId && u.alive);
+        if (!enemy) continue;
+        if (prioritySet.has(targetId)) {
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.96 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.4;
+          drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + 9, 4, Math.PI / 4);
+          ctx2d.stroke();
+        } else {
+          ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.6;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+      }
       break;
     }
     case 'R': {
@@ -1284,6 +1337,25 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       const victim = view.units.find((u) => u.id === wPreview.strikeTargetId && u.alive);
       if (victim) {
         ctx2d.save();
+        if (wPreview.burstReason === 'backstab') {
+          // Draw exact rear backstab cone (±acos(|threshold|)) behind victim so backstab geometry feels tactile
+          const backCenter = victim.facing + Math.PI;
+          const halfArc = Math.acos(-NIGHTSWALLOW_W_BACKSTAB_DOT_THRESHOLD);
+          ctx2d.fillStyle = wPreview.canKillForReset
+            ? 'rgba(242, 184, 75, 0.16)'
+            : 'rgba(165, 243, 252, 0.16)';
+          ctx2d.beginPath();
+          ctx2d.moveTo(victim.pos.x, victim.pos.y);
+          ctx2d.arc(
+            victim.pos.x,
+            victim.pos.y,
+            victim.radius + 26,
+            backCenter - halfArc,
+            backCenter + halfArc,
+          );
+          ctx2d.closePath();
+          ctx2d.fill();
+        }
         ctx2d.strokeStyle = wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
         ctx2d.lineWidth = 2.4;
         drawRegularPoly(victim.pos.x, victim.pos.y, victim.radius + 9, 4, Math.PI / 4);
@@ -1294,15 +1366,17 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     const burstTag = wPreview.burstReason === 'mark' ? '印记爆发' : '背刺爆发';
     const wLabel = wPreview.blockedByRoot
       ? 'F 定身无法瞬步'
-      : wPreview.canKillForReset
-        ? `F 落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
-        : wPreview.triggersBurst
-          ? `F 落点 · ${burstTag} (${Math.round(wPreview.totalExpectedDamage)})`
-          : 'F 手动位移落点';
+      : !wPreview.canCast
+        ? 'F 受控无法瞬步'
+        : wPreview.canKillForReset
+          ? `F 落点 · 击杀重置F (${Math.round(wPreview.totalExpectedDamage)})`
+          : wPreview.triggersBurst
+            ? `F 落点 · ${burstTag} (${Math.round(wPreview.totalExpectedDamage)})`
+            : 'F 手动位移落点';
     const pillColor =
-      wPreview.blockedByRoot || wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
+      !wPreview.canCast || wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
     const borderColor =
-      wPreview.blockedByRoot || wPreview.canKillForReset
+      !wPreview.canCast || wPreview.canKillForReset
         ? 'rgba(242, 184, 75, 0.85)'
         : 'rgba(56, 189, 248, 0.85)';
     drawOverlayPillLabel(
@@ -1314,32 +1388,77 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     );
   }
 
-  // 0b) Top-layer Q convergence target pills (unlocked at Lv.1; drawn above unit HP bars so text is never occluded)
+  // 0b) Top-layer Q convergence & blade-corridor target pills (unlocked at Lv.1; drawn above unit HP bars,
+  //     clumped secondary/corridor counts aggregated into single clean pills to prevent dense-wave overlap)
   if (hoveredSkill === 'Q') {
     const qPreview = computeNightswallowQPreview(hero, view.units, worldTarget);
     if (qPreview.primaryConvergeTargetId !== null) {
       const primary = view.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
       if (primary) {
         drawOverlayPillLabel(
-          '核心 1.65×',
+          '核心 1.65×·减速',
           primary.pos.x,
           primary.pos.y - primary.radius - 28,
           '#e0f2fe',
-          'rgba(56, 189, 248, 0.9)',
+          'rgba(56, 189, 248, 0.92)',
         );
       }
     }
-    for (const secId of qPreview.secondaryConvergeTargetIds) {
-      const sec = view.units.find((u) => u.id === secId);
-      if (!sec) continue;
+    const secCount = qPreview.secondaryConvergeTargetIds.length;
+    const corCount = qPreview.corridorTargetIds.length;
+    if (secCount > 0 || corCount > 0) {
+      const parts: string[] = [];
+      if (secCount > 0) {
+        parts.push(`副目标 ×${secCount} (${NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT.toFixed(1)}×·减速)`);
+      }
+      if (corCount > 0) {
+        parts.push(`刃路 ×${corCount} (1.0×)`);
+      }
       drawOverlayPillLabel(
-        `单刃 ${NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT.toFixed(1)}×`,
-        sec.pos.x,
-        sec.pos.y - sec.radius - 28,
+        parts.join(' · '),
+        qPreview.aimPoint.x,
+        qPreview.aimPoint.y - NIGHTSWALLOW_Q_CONVERGE_RADIUS - 14,
         '#cbd5e1',
-        'rgba(148, 163, 184, 0.8)',
+        'rgba(148, 163, 184, 0.85)',
       );
     }
+  }
+
+  // 0c) Top-layer E「暗羽幕」silence count & priority-interrupt callouts (bomber / healer / splitter)
+  if (hoveredSkill === 'E') {
+    const ePreview = computeNightswallowEPreview(hero, view.units);
+    for (const priorityId of ePreview.priorityInterruptTargetIds) {
+      const enemy = view.units.find((u) => u.id === priorityId && u.alive);
+      if (!enemy) continue;
+      const interruptTag =
+        enemy.minionArchetype === 'bomber'
+          ? '打断自爆'
+          : enemy.minionArchetype === 'healer'
+            ? '打断治疗'
+            : '禁分裂';
+      drawOverlayPillLabel(
+        interruptTag,
+        enemy.pos.x,
+        enemy.pos.y - enemy.radius - 28,
+        COLOR_AMBER_GOLD,
+        'rgba(242, 184, 75, 0.9)',
+      );
+    }
+    const eSummary = !ePreview.canCast
+      ? 'E 未解锁/受控'
+      : ePreview.priorityInterruptTargetIds.length > 0
+        ? `暗羽幕 · 打断 ${ePreview.priorityInterruptTargetIds.length}高危 · 沉默 ${ePreview.affectedTargetIds.length}敌 (${ePreview.silenceDurationSeconds}s)`
+        : ePreview.affectedTargetIds.length > 0
+          ? `暗羽幕 · 沉默 ${ePreview.affectedTargetIds.length}敌 (${ePreview.silenceDurationSeconds}s) · 55%减伤`
+          : '暗羽幕 · 55%减伤 +30%移速';
+    const hasPriority = ePreview.priorityInterruptTargetIds.length > 0;
+    drawOverlayPillLabel(
+      eSummary,
+      hero.pos.x,
+      hero.pos.y - hero.radius - 30,
+      hasPriority ? COLOR_AMBER_GOLD : '#a5f3fc',
+      hasPriority ? 'rgba(242, 184, 75, 0.88)' : 'rgba(56, 189, 248, 0.85)',
+    );
   }
 
   if ((hero.level ?? 1) < 6) {
@@ -1401,7 +1520,8 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     ctx2d.lineTo(notchX, by + barH + 3);
     ctx2d.stroke();
 
-    // 2) Pulsing lethal lock-on reticle & 'R可斩杀' callout ONLY when truly castable + lethal (zero false positive on root!)
+    // 2) Pulsing lethal lock-on reticle & 'R可斩杀' callout ONLY when truly castable + lethal (zero false positive on root!);
+    //    keep the HP-bar notch always visible, but hide the text badge while hovering Q/W/E so active skill labels never collide.
     if (preview.canExecute) {
       const pulse = 1 + Math.sin(elapsedTime * 7) * 0.08;
       ctx2d.strokeStyle = '#38bdf8';
@@ -1409,14 +1529,16 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       drawRegularPoly(enemy.pos.x, enemy.pos.y, (enemy.radius + 10) * pulse, 4, Math.PI / 4);
       ctx2d.stroke();
 
-      ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
-      ctx2d.textAlign = 'center';
-      ctx2d.lineWidth = 3;
-      ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
-      const execBadge = `R可斩杀 (${Math.round(preview.totalExpectedDamage)})`;
-      ctx2d.strokeText(execBadge, enemy.pos.x, by - 16);
-      ctx2d.fillStyle = '#a5f3fc';
-      ctx2d.fillText(execBadge, enemy.pos.x, by - 16);
+      if (hoveredSkill === null || hoveredSkill === 'R') {
+        ctx2d.font = '800 11px "Segoe UI", "Microsoft YaHei", sans-serif';
+        ctx2d.textAlign = 'center';
+        ctx2d.lineWidth = 3;
+        ctx2d.strokeStyle = 'rgba(6, 10, 22, 0.96)';
+        const execBadge = `R可斩杀 (${Math.round(preview.totalExpectedDamage)})`;
+        ctx2d.strokeText(execBadge, enemy.pos.x, by - 16);
+        ctx2d.fillStyle = '#a5f3fc';
+        ctx2d.fillText(execBadge, enemy.pos.x, by - 16);
+      }
     }
     ctx2d.restore();
   }
@@ -1504,10 +1626,12 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       preview.blockedByRoot ? 'rgba(242, 184, 75, 0.85)' : 'rgba(56, 189, 248, 0.85)',
     );
 
-    // Non-lethal execute threshold readout when hovering R on a healthy target
+    // Non-lethal execute threshold or invulnerable warning readout when hovering R
     if (hoveredSkill === 'R' && !preview.canExecute && !preview.blockedByRoot) {
       drawOverlayPillLabel(
-        `斩杀线 ≤ ${Math.round(preview.executeHpThreshold)} HP`,
+        preview.targetInvulnerable
+          ? '目标无敌 · 暂勿交R'
+          : `斩杀线 ≤ ${Math.round(preview.executeHpThreshold)} HP`,
         lockedTarget.pos.x,
         lockedTarget.pos.y - lockedTarget.radius - 30,
         COLOR_AMBER_GOLD,
@@ -1515,15 +1639,48 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
       );
     }
 
-    // Lv12 140px overkill true-damage splash radius preview
+    // Lv12 140px overkill true-damage splash radius & affected neighbor preview
     if ((hero.level ?? 1) >= 12 && hoveredSkill === 'R' && preview.canCast) {
-      ctx2d.strokeStyle = 'rgba(165, 243, 252, 0.55)';
-      ctx2d.lineWidth = 1.6;
+      const hasOverkill = preview.canExecute && preview.expectedOverkillDamage > 0;
+      const splashIds = hasOverkill
+        ? computeNightswallowRSplashTargets(hero, lockedTarget, view.units)
+        : [];
+      ctx2d.strokeStyle = hasOverkill ? 'rgba(242, 184, 75, 0.82)' : 'rgba(165, 243, 252, 0.55)';
+      ctx2d.lineWidth = hasOverkill ? 2.1 : 1.6;
       ctx2d.setLineDash([6, 6]);
       ctx2d.beginPath();
       ctx2d.arc(lockedTarget.pos.x, lockedTarget.pos.y, NIGHTSWALLOW_R_SPLASH_RADIUS, 0, Math.PI * 2);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
+
+      if (hasOverkill) {
+        const roundedOverkill = Math.round(preview.expectedOverkillDamage);
+        let lethalSplashCount = 0;
+        for (const spId of splashIds) {
+          const spUnit = view.units.find((u) => u.id === spId && u.alive);
+          if (!spUnit) continue;
+          const spLethal = preview.expectedOverkillDamage >= spUnit.hp + spUnit.shield;
+          if (spLethal) lethalSplashCount += 1;
+          ctx2d.strokeStyle = spLethal ? COLOR_AMBER_GOLD : '#a5f3fc';
+          ctx2d.lineWidth = spLethal ? 2.4 : 1.9;
+          ctx2d.beginPath();
+          ctx2d.arc(spUnit.pos.x, spUnit.pos.y, spUnit.radius + 6, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        const splashSummary =
+          splashIds.length > 0
+            ? lethalSplashCount > 0
+              ? `12级溢出真伤 ~${roundedOverkill} · 溅射 ${splashIds.length}敌 (斩杀${lethalSplashCount})`
+              : `12级溢出真伤 ~${roundedOverkill} · 溅射 ${splashIds.length}敌`
+            : `12级溢出真伤 ~${roundedOverkill}`;
+        drawOverlayPillLabel(
+          splashSummary,
+          blinkDest.x,
+          blinkDest.y - hero.radius - 38,
+          COLOR_AMBER_GOLD,
+          'rgba(242, 184, 75, 0.88)',
+        );
+      }
     }
     ctx2d.restore();
   }
@@ -2642,6 +2799,16 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'lanternkeeper') return null;
     return computeLanternkeeperWPreview(hero, latestView.units, screenToWorld(mouseScreen));
+  },
+  getNightswallowQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'nightswallow') return null;
+    return computeNightswallowQPreview(hero, latestView.units, screenToWorld(mouseScreen));
+  },
+  getNightswallowEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'nightswallow') return null;
+    return computeNightswallowEPreview(hero, latestView.units);
   },
   getNightswallowWPreview: () => {
     const hero = getHeroUnit(latestView);
