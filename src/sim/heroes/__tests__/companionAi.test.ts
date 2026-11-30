@@ -1768,4 +1768,210 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     }
     expect(checkedAll).toBe(true);
   });
+
+  it('[Audit-4] aims Tidebreaker R along highest-value line corridor, stops Nightswallow W suicide on unsilenced bomber & E waste on idle Spire-Hexer, and gives Lanternkeeper OOC Q heal + full tower-threat W vision', () => {
+    // 1) Tidebreaker R corridor scoring: boss/shield 240px north vs 2 normal melee creeps 130px east ->
+    //    R MUST aim north through the boss/shield, NOT sideways east at the 2 melee creeps!
+    let checkedTideR = false;
+    const tbSys = createHeroSystem();
+    const tbWorld = new SimWorld({
+      seed: 9401,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'tidebreaker'],
+      hooks: createCompanionHooks(tbSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedTideR || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          if (enemies.length < 3) return;
+          const northShield = ctx.getUnit(enemies[0]!.id)!;
+          const eastCreep1 = ctx.getUnit(enemies[1]!.id)!;
+          const eastCreep2 = ctx.getUnit(enemies[2]!.id)!;
+          for (const extra of enemies.slice(3)) {
+            const live = ctx.getUnit(extra.id);
+            if (live) {
+              live.alive = false;
+              live.hp = 0;
+            }
+          }
+          hero.pos = { x: 600, y: 700 };
+          hero.hp = Math.round(hero.maxHp * 0.6); // <= 72%
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 60, W: 60, E: 60, R: 0 };
+
+          northShield.minionArchetype = 'shield';
+          northShield.pos = { x: 600, y: 460 }; // 240px due north
+          eastCreep1.minionArchetype = 'melee';
+          eastCreep1.pos = { x: 730, y: 700 }; // 130px due east
+          eastCreep2.minionArchetype = 'melee';
+          eastCreep2.pos = { x: 750, y: 710 }; // 150px east (forms 2-creep cluster!)
+
+          const cmds = decideCompanionCommands(ctx, hero);
+          const rCmd = cmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          expect(rCmd).toBeDefined();
+          if (rCmd && rCmd.type === 'cast_skill' && rCmd.targetPos) {
+            // Aim vector must point north toward northShield, NOT east toward eastCreep1/2!
+            const dy = rCmd.targetPos.y - hero.pos.y;
+            const dx = Math.abs(rCmd.targetPos.x - hero.pos.x);
+            expect(dy).toBeLessThan(-150);
+            expect(dx).toBeLessThan(40);
+          }
+          checkedTideR = true;
+        },
+      }),
+    });
+    tbWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedTideR; i += 1) {
+      tbWorld.step();
+    }
+    expect(checkedTideR).toBe(true);
+
+    // 2) Nightswallow W MUST NOT blink onto unsilenced bomber (both healthy backline & <=55% reset paths),
+    //    DOES blink onto silenced bomber, and E MUST NOT burn CD on non-channeling Spire-Hexer/Rift Caller!
+    let checkedNightswallow = false;
+    const nsSys = createHeroSystem();
+    const nsWorld = new SimWorld({
+      seed: 9402,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'nightswallow'],
+      hooks: createCompanionHooks(nsSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedNightswallow || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          if (enemies.length < 1) return;
+          const liveEnemy = ctx.getUnit(enemies[0]!.id)!;
+          for (const extra of enemies.slice(1)) {
+            const other = ctx.getUnit(extra.id);
+            if (other) {
+              other.alive = false;
+              other.hp = 0;
+            }
+          }
+          hero.pos = { x: 600, y: 700 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+
+          // 2a) Unsilenced bomber at 220px (outside E 180px / E on CD) -> W MUST NOT suicide onto bomber (full or 40% HP)!
+          liveEnemy.minionArchetype = 'bomber';
+          liveEnemy.pos = { x: 600, y: 480 };
+          liveEnemy.hp = liveEnemy.maxHp;
+          hero.skillCooldownTicks = { Q: 60, W: 0, E: 120, R: 120 };
+          expect(
+            decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W'),
+          ).toBe(false);
+          liveEnemy.hp = Math.round(liveEnemy.maxHp * 0.4);
+          expect(
+            decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W'),
+          ).toBe(false);
+
+          // 2b) Once silenced -> W CAN safely engage bomber!
+          ctx.applyStatus(liveEnemy.id, {
+            kind: 'silence',
+            sourceId: hero.id,
+            remainingTicks: 90,
+            magnitude: 1,
+          });
+          expect(
+            decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'W'),
+          ).toBe(true);
+
+          // 2c) Non-channeling Spire-Hexer (reuses healer archetype) within 150px -> E MUST NOT waste CD prematurely!
+          liveEnemy.statuses = [];
+          liveEnemy.minionArchetype = 'healer';
+          liveEnemy.name = '夜潮蚀塔使';
+          liveEnemy.hp = liveEnemy.maxHp;
+          liveEnemy.pos = { x: 600, y: 560 };
+          hero.skillCooldownTicks = { Q: 60, W: 60, E: 0, R: 120 };
+          expect(
+            decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E'),
+          ).toBe(false);
+
+          checkedNightswallow = true;
+        },
+      }),
+    });
+    nsWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedNightswallow; i += 1) {
+      nsWorld.step();
+    }
+    expect(checkedNightswallow).toBe(true);
+
+    // 3) Lanternkeeper: heals 30%-HP ally with Q during prep/OOC (paired with move), AND shields a tower
+    //    within W 400px range even when the attacking siege minion is 630px away (outside Lanternkeeper's 460px vision)!
+    let checkedPrepHeal = false;
+    let checkedDistantTowerShield = false;
+    const lkSys = createHeroSystem();
+    const lkWorld = new SimWorld({
+      seed: 9403,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'lanternkeeper'],
+      hooks: createCompanionHooks(lkSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (!player) return;
+          if (ctx.world.phase === 'prep' && !checkedPrepHeal) {
+            hero.pos = { x: 600, y: 1200 };
+            hero.mana = hero.maxMana;
+            hero.skillCooldownTicks = { Q: 0, W: 60, E: 60, R: 300 };
+            player.pos = { x: 600, y: 1050 }; // 150px <= 380px Q range
+            player.hp = Math.round(player.maxHp * 0.3);
+            const prepCmds = decideCompanionCommands(ctx, hero);
+            expect(prepCmds.some((c) => c.type === 'move')).toBe(true);
+            expect(prepCmds.some((c) => c.type === 'cast_skill' && c.slot === 'Q')).toBe(true);
+            checkedPrepHeal = true;
+            return;
+          }
+          if (ctx.world.phase !== 'wave' || checkedDistantTowerShield) return;
+          const enemies = ctx.world.units.filter(
+            (u) => u.alive && u.team !== hero.team && u.kind === 'minion',
+          );
+          const tower = ctx.world.units.find(
+            (u) => u.alive && u.team === hero.team && u.kind === 'tower',
+          );
+          if (enemies.length < 1 || !tower) return;
+          const siege = ctx.getUnit(enemies[0]!.id)!;
+          for (const extra of enemies.slice(1)) {
+            const other = ctx.getUnit(extra.id);
+            if (other) {
+              other.alive = false;
+              other.hp = 0;
+            }
+          }
+          // Lanternkeeper stands 350px south of tower (inside W 400px); siege minion attacks tower from 260px north
+          // -> distance from Lanternkeeper to siege = 610px (> 460px vision!). Must STILL shield the tower with W!
+          siege.minionArchetype = 'siege';
+          siege.attackRange = 230;
+          siege.pos = { x: tower.pos.x, y: tower.pos.y - 245 };
+          hero.pos = { x: tower.pos.x, y: tower.pos.y + 350 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          player.hp = player.maxHp;
+          player.pos = { x: tower.pos.x + 80, y: tower.pos.y + 350 };
+          hero.skillCooldownTicks = { Q: 60, W: 0, E: 60, R: 300 };
+
+          const waveCmds = decideCompanionCommands(ctx, hero);
+          expect(waveCmds.some((c) => c.type === 'move')).toBe(true);
+          const wCmd = waveCmds.find((c) => c.type === 'cast_skill' && c.slot === 'W');
+          expect(wCmd).toBeDefined();
+          if (wCmd && wCmd.type === 'cast_skill') {
+            expect(wCmd.targetId).toBe(tower.id);
+          }
+          checkedDistantTowerShield = true;
+        },
+      }),
+    });
+    lkWorld.step();
+    expect(checkedPrepHeal).toBe(true);
+    lkWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && !checkedDistantTowerShield; i += 1) {
+      lkWorld.step();
+    }
+    expect(checkedDistantTowerShield).toBe(true);
+  });
 });
