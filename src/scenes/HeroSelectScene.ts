@@ -258,6 +258,7 @@ export class HeroSelectScene extends Phaser.Scene {
   private runMode: RunLaunchMode = 'standard';
   private todayDateKey = formatDailyDateKey();
   private todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
+  private fitRafId: number | null = null;
   private cleanupListeners: Array<() => void> = [];
   private cleanedUp = false;
 
@@ -293,7 +294,7 @@ export class HeroSelectScene extends Phaser.Scene {
         ? this.initData.dailyChallengeDateKey
         : null;
     const queryDailyKey = !this.initData.forceShow ? parseDailyDateKeyFromQuery() : null;
-    this.todayDateKey = validInitDailyKey ?? queryDailyKey ?? formatDailyDateKey();
+    this.todayDateKey = queryDailyKey ?? formatDailyDateKey();
     this.todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
     this.runMode = validInitDailyKey !== null || queryDailyKey !== null ? 'daily' : 'standard';
 
@@ -337,33 +338,42 @@ export class HeroSelectScene extends Phaser.Scene {
           this.launchBattle(selection, this.runMode);
         },
         onSelectionChange: () => {
-          this.fitStageToViewport();
+          this.scheduleFitStage();
         },
         onInspectHero: () => {
-          this.fitStageToViewport();
+          this.scheduleFitStage();
         },
         onApplyPreset: () => {
-          this.fitStageToViewport();
+          this.scheduleFitStage();
         },
       },
       initialInput,
     );
 
     const onResize = (): void => {
-      this.fitStageToViewport();
+      this.scheduleFitStage();
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', onResize);
       this.fitStageToViewport();
-      const rafId = window.requestAnimationFrame(onResize);
+      this.scheduleFitStage();
       this.cleanupListeners.push(() => {
         window.removeEventListener('resize', onResize);
-        window.cancelAnimationFrame(rafId);
       });
     }
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
+  }
+
+  private scheduleFitStage(): void {
+    if (this.cleanedUp || typeof window === 'undefined' || this.fitRafId !== null) {
+      return;
+    }
+    this.fitRafId = window.requestAnimationFrame(() => {
+      this.fitRafId = null;
+      this.fitStageToViewport();
+    });
   }
 
   private fitStageToViewport(): void {
@@ -546,7 +556,11 @@ export class HeroSelectScene extends Phaser.Scene {
       companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
     };
     const isDaily = mode === 'daily';
-    const seed = isDaily ? this.todayDailySeed : this.initData.seed;
+    const safeStandardSeed =
+      this.initData.seed !== undefined && this.initData.seed !== this.todayDailySeed
+        ? this.initData.seed
+        : undefined;
+    const seed = isDaily ? this.todayDailySeed : safeStandardSeed;
     const dailyChallengeDateKey = isDaily ? this.todayDateKey : null;
     this.cleanup();
     this.scene.start('BattleScene', {
@@ -562,6 +576,10 @@ export class HeroSelectScene extends Phaser.Scene {
       return;
     }
     this.cleanedUp = true;
+    if (this.fitRafId !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.fitRafId);
+      this.fitRafId = null;
+    }
     for (let i = 0; i < this.cleanupListeners.length; i++) {
       this.cleanupListeners[i]();
     }

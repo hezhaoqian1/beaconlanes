@@ -1446,6 +1446,7 @@ interface TowerCellRefs {
   text: HTMLDivElement;
   towerId: EntityId | null;
   canRebuildNow: boolean;
+  lastStateKey: string;
   lastText: string;
   lastTitle: string;
   lastPct: number;
@@ -1516,6 +1517,16 @@ export class M0Hud {
   private readonly towerCells: Record<LaneId, Record<TowerTier, TowerCellRefs>>;
   private readonly towerByKey = new Map<string, UnitState>();
   private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
+  private readonly lastTowerRowHidden: Record<LaneId, boolean | null> = {
+    left: null,
+    mid: null,
+    right: null,
+  };
+  private readonly lastTowerLaneLeaking: Record<LaneId, boolean | null> = {
+    left: null,
+    mid: null,
+    right: null,
+  };
   private readonly prevLeakingByLane: Record<LaneId, boolean> = { left: false, mid: false, right: false };
   private readonly lastLeakAlertTickByLane: Record<LaneId, number> = {
     left: -99999,
@@ -1626,6 +1637,7 @@ export class M0Hud {
   private lastHeroManaWidth = '';
   private lastHeroManaText = '';
   private lastAnnouncedPhaseKey = '';
+  private lastEndModalKey = '';
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
   private destroyed = false;
@@ -1868,6 +1880,7 @@ export class M0Hud {
           text,
           towerId: null,
           canRebuildNow: false,
+          lastStateKey: '',
           lastText: TIER_SHORT_LABELS[tier],
           lastTitle: '',
           lastPct: 100,
@@ -2365,12 +2378,15 @@ export class M0Hud {
       this.towerLaneTags[lane].classList.remove('is-leaking');
       this.lanePills[lane].classList.remove('is-pressure', 'is-critical');
       this.lastLanePillText[lane] = '';
+      this.lastTowerRowHidden[lane] = null;
+      this.lastTowerLaneLeaking[lane] = null;
       this.prevLeakingByLane[lane] = false;
       this.lastLeakAlertTickByLane[lane] = -99999;
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const cellRef = this.towerCells[lane][TOWER_TIERS[t]];
         cellRef.towerId = null;
         cellRef.canRebuildNow = false;
+        cellRef.lastStateKey = '';
         cellRef.cell.classList.remove(
           'is-ruined',
           'is-rebuildable',
@@ -2415,6 +2431,7 @@ export class M0Hud {
     this.applyOnboardingSpotlight(null, null);
     this.setRunModeBadge(null);
     this.setSettlementSummary(null);
+    this.lastEndModalKey = '';
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
   }
@@ -2785,67 +2802,98 @@ export class M0Hud {
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
       const active = view.activeLanes.includes(lane);
-      this.towerRows[lane].classList.toggle('is-hidden', !active);
+      const hidden = !active;
+      if (this.lastTowerRowHidden[lane] !== hidden) {
+        this.lastTowerRowHidden[lane] = hidden;
+        this.towerRows[lane].classList.toggle('is-hidden', hidden);
+      }
       if (!active) continue;
 
       const laneStatus = alerts[lane];
       const laneDanger = laneStatus.urgency === 'critical';
       const laneLeaking = laneStatus.isLeaking;
-      this.towerLaneTags[lane].classList.toggle('is-leaking', laneLeaking);
+      if (this.lastTowerLaneLeaking[lane] !== laneLeaking) {
+        this.lastTowerLaneLeaking[lane] = laneLeaking;
+        this.towerLaneTags[lane].classList.toggle('is-leaking', laneLeaking);
+      }
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const tier = TOWER_TIERS[t];
         const refs = this.towerCells[lane][tier];
         const tw = this.towerByKey.get(`${lane}:${tier}`);
         if (!tw) {
-          refs.towerId = null;
-          refs.canRebuildNow = false;
-          refs.cell.classList.add('is-hidden');
-          refs.cell.classList.remove('is-leaking');
+          if (refs.lastStateKey !== 'missing') {
+            refs.lastStateKey = 'missing';
+            refs.towerId = null;
+            refs.canRebuildNow = false;
+            refs.cell.classList.add('is-hidden');
+            refs.cell.classList.remove('is-leaking');
+          }
           continue;
         }
         refs.towerId = tw.id;
-        refs.cell.classList.remove('is-hidden');
         if (tw.alive) {
+          const hpCeil = Math.ceil(tw.hp);
+          const maxHpCeil = Math.ceil(tw.maxHp);
           const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
           const pct = Math.round(ratio * 100);
+          const isDanger = laneDanger && ratio < 0.99;
+          const isWarn = ratio <= 0.6 && ratio > 0.3;
+          const isLow = ratio <= 0.3;
+          const stateKey = `a|${tw.id}|${hpCeil}/${maxHpCeil}|${pct}|${isDanger ? 1 : 0}|${isWarn ? 1 : 0}|${isLow ? 1 : 0}`;
+          if (stateKey === refs.lastStateKey) {
+            continue;
+          }
+          refs.lastStateKey = stateKey;
           refs.canRebuildNow = false;
           refs.cell.classList.remove(
+            'is-hidden',
             'is-ruined',
             'is-rebuildable',
             'is-affordable',
             'is-building',
             'is-leaking',
           );
-          refs.cell.classList.toggle('is-danger', laneDanger && ratio < 0.99);
+          refs.cell.classList.toggle('is-danger', isDanger);
           refs.fill.classList.remove('is-building');
           if (pct !== refs.lastPct) {
             refs.lastPct = pct;
             refs.fill.style.width = `${pct}%`;
           }
-          refs.fill.classList.toggle('is-warn', ratio <= 0.6 && ratio > 0.3);
-          refs.fill.classList.toggle('is-low', ratio <= 0.3);
+          refs.fill.classList.toggle('is-warn', isWarn);
+          refs.fill.classList.toggle('is-low', isLow);
           const nextText =
             pct < 100 ? `${TIER_SHORT_LABELS[tier]} ${pct}%` : TIER_SHORT_LABELS[tier];
           if (nextText !== refs.lastText) {
             refs.lastText = nextText;
             refs.text.textContent = nextText;
           }
-          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${Math.ceil(tw.hp)}/${Math.ceil(tw.maxHp)}（点击查看该路）`;
+          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}（点击查看该路）`;
           if (nextTitle !== refs.lastTitle) {
             refs.lastTitle = nextTitle;
             refs.cell.title = nextTitle;
           }
         } else {
           const wavesLeft = tw.towerRebuildWavesLeft ?? 0;
-          refs.cell.classList.remove('is-danger');
-          refs.fill.classList.remove('is-warn', 'is-low');
           if (wavesLeft > 0) {
             // Paid and actively rebuilding — 2 waves to complete
+            const isWaveLeaking = laneLeaking && view.phase === 'wave';
+            const stateKey = `b|${tw.id}|${wavesLeft}|${isWaveLeaking ? 1 : 0}|${laneLeaking ? laneStatus.leakingEnemyCount : 0}`;
+            if (stateKey === refs.lastStateKey) {
+              continue;
+            }
+            refs.lastStateKey = stateKey;
             const buildPct = wavesLeft >= 2 ? 25 : 65;
             refs.canRebuildNow = false;
-            refs.cell.classList.remove('is-ruined', 'is-rebuildable', 'is-affordable');
+            refs.cell.classList.remove(
+              'is-hidden',
+              'is-danger',
+              'is-ruined',
+              'is-rebuildable',
+              'is-affordable',
+            );
             refs.cell.classList.add('is-building');
-            refs.cell.classList.toggle('is-leaking', laneLeaking && view.phase === 'wave');
+            refs.cell.classList.toggle('is-leaking', isWaveLeaking);
+            refs.fill.classList.remove('is-warn', 'is-low');
             refs.fill.classList.add('is-building');
             if (refs.lastPct !== buildPct) {
               refs.lastPct = buildPct;
@@ -2867,13 +2915,18 @@ export class M0Hud {
             // Destroyed and awaiting player commission in prep
             const isPrep = view.phase === 'prep';
             const isWaveLeaking = !isPrep && laneLeaking;
+            const stateKey = `r|${tw.id}|${isPrep ? 1 : 0}|${canAffordRebuild ? 1 : 0}|${hasRebuildHandler ? 1 : 0}|${isWaveLeaking ? laneStatus.leakingEnemyCount : 0}`;
+            if (stateKey === refs.lastStateKey) {
+              continue;
+            }
+            refs.lastStateKey = stateKey;
             refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
             refs.cell.classList.add('is-ruined');
-            refs.cell.classList.remove('is-building');
+            refs.cell.classList.remove('is-hidden', 'is-danger', 'is-building');
             refs.cell.classList.toggle('is-rebuildable', isPrep);
             refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
             refs.cell.classList.toggle('is-leaking', isWaveLeaking);
-            refs.fill.classList.remove('is-building');
+            refs.fill.classList.remove('is-warn', 'is-low', 'is-building');
             if (refs.lastPct !== 0) {
               refs.lastPct = 0;
               refs.fill.style.width = '0%';
@@ -3521,6 +3574,14 @@ export class M0Hud {
 
   private updateEndModal(view: SimWorldView): void {
     const isEnded = view.phase === 'victory' || view.phase === 'defeat';
+    const nextKey = isEnded
+      ? `${view.phase}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}`
+      : 'closed';
+    if (nextKey === this.lastEndModalKey) {
+      return;
+    }
+    this.lastEndModalKey = nextKey;
+
     this.modalBackdropEl.classList.toggle('is-open', isEnded);
     if (!isEnded) {
       return;

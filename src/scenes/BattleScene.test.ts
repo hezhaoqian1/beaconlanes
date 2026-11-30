@@ -508,4 +508,49 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
       }
     }
   });
+
+  it('[Audit4 R4-BUG-2] does not leak Daily Challenge seed into HeroSelectScene standard seed on returnToHeroSelect', () => {
+    const dateKey = '2026-11-30';
+    const dailySeed = computeDailyChallengeSeed(dateKey);
+    const startedScenes: Array<{ key: string; data: Record<string, unknown> }> = [];
+
+    const scene = new BattleScene();
+    scene.init({
+      mode: 'standard_three_lane',
+      seed: 98765,
+      dailyChallengeDateKey: dateKey,
+    });
+    const internal = scene as unknown as Record<string, unknown>;
+    internal.cleanedUp = false;
+    internal.scene = {
+      manager: { keys: { HeroSelectScene: {} } },
+      start: (key: string, data: Record<string, unknown>) => {
+        startedScenes.push({ key, data });
+      },
+    };
+
+    (internal.returnToHeroSelect as () => void).call(scene);
+
+    expect(startedScenes).toHaveLength(1);
+    expect(startedScenes[0].key).toBe('HeroSelectScene');
+    expect(startedScenes[0].data.dailyChallengeDateKey).toBe(dateKey);
+    // Standard seed carried back to HeroSelectScene must NEVER be the daily challenge seed!
+    expect(startedScenes[0].data.seed).not.toBe(dailySeed);
+  });
+
+  it('[Audit4 R4-BUG-4] skips canTradeInCamp unit scan every frame when PrepCampOverlay is closed', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 44041);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    let canTradeCalls = 0;
+    internal.canTradeInCamp = () => {
+      canTradeCalls += 1;
+      return true;
+    };
+
+    for (let i = 0; i < 10; i++) {
+      harness.updateFrame(17);
+    }
+
+    expect(canTradeCalls).toBe(0);
+  });
 });
