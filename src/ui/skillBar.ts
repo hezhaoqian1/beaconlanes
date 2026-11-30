@@ -83,8 +83,23 @@ import {
 import {
   WINDPLUME_E_BOSS_DAMAGE_CAPS,
   WINDPLUME_E_SPECIAL_ARMOR_PEN,
+  WINDPLUME_KITE_MOVE_THRESHOLD,
+  WINDPLUME_MAX_STACKS,
+  WINDPLUME_PIERCING_SHOT_AD_RATIO,
+  WINDPLUME_PIERCING_SHOT_INTERVAL,
   WINDPLUME_Q_REPEAT_HIT_MULT,
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
+  WINDPLUME_R_BONUS_MULT,
+  WINDPLUME_R_LONG_RANGE_THRESHOLD,
+  WINDPLUME_R_TAILWIND_HASTE,
+  WINDPLUME_R_TAILWIND_TICKS,
+  WINDPLUME_STACK_AS_PER_STACK,
+  WINDPLUME_STACK_DURATION_TICKS,
+  WINDPLUME_STACK_MS_PER_STACK,
+  WINDPLUME_W_DASH_DISTANCE,
+  WINDPLUME_W_RANGE_BONUS,
+  WINDPLUME_W_RANGE_BUFF_TICKS,
+  WINDPLUME_W_SLOW_MAGNITUDE,
   type WindplumeHudSnapshot,
 } from '../sim/heroes/windplume';
 import { computeEffectiveCooldown } from '../sim/items/stats';
@@ -211,10 +226,21 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
       return `（单箭 · ${arrows}箭贴脸最高 ${maxMult}×）`;
     }
+    case 'windplume_w': {
+      const slowPct = formatPercentRatio(WINDPLUME_W_SLOW_MAGNITUDE);
+      const rangeSec = formatFormulaNumber(WINDPLUME_W_RANGE_BUFF_TICKS / SIM_TICK_RATE);
+      return `（滑步${WINDPLUME_W_DASH_DISTANCE}码 · 气旋${slowPct}减速击退 · ${rangeSec}s射程+${WINDPLUME_W_RANGE_BONUS}）`;
+    }
     case 'windplume_e': {
       const caps = WINDPLUME_E_BOSS_DAMAGE_CAPS.map(formatFormulaNumber).join('/');
       const pens = WINDPLUME_E_SPECIAL_ARMOR_PEN.map((p) => `+${formatFormulaNumber(p)}`).join('/');
       return `（单次上限 ${caps} · 对空/攻城车 ${pens} 穿甲）`;
+    }
+    case 'windplume_r': {
+      const bonusPct = formatPercentRatio(WINDPLUME_R_BONUS_MULT - 1);
+      const twSec = formatFormulaNumber(WINDPLUME_R_TAILWIND_TICKS / SIM_TICK_RATE);
+      const twHaste = formatPercentRatio(WINDPLUME_R_TAILWIND_HASTE);
+      return `（${formatFormulaNumber(def.range)}码贯通 · 对空/${WINDPLUME_R_LONG_RANGE_THRESHOLD}码外+${bonusPct} · 12级${twSec}s顺风+${twHaste}移速）`;
     }
     case 'ironwall_q':
       return `（${IRONWALL_Q_DASH_DISTANCE}码顶盾聚拢 · 命中≥${IRONWALL_Q_REFUND_MIN_HITS}敌返${formatPercentRatio(IRONWALL_Q_REFUND_RATIO)}冷却）`;
@@ -459,6 +485,13 @@ export function formatSkillFormula(
       if (kind === 'damage' && (tone === 'physical' || tone === 'magic')) {
         noteParts.push('税前');
       }
+      if (def.id === 'windplume_q') {
+        const maxMult = 1 + (WINDPLUME_Q_SPREAD_ANGLES_RAD.length - 1) * WINDPLUME_Q_REPEAT_HIT_MULT;
+        noteParts.push(`贴脸满箭约 ${Math.round(rawSubtotal * maxMult)}`);
+      }
+      if (def.id === 'windplume_r') {
+        noteParts.push(`远距/对空约 ${Math.round(rawSubtotal * WINDPLUME_R_BONUS_MULT)}`);
+      }
       if (def.id === 'ironwall_w') {
         const sharedTowerShield = Math.round(rawSubtotal * IRONWALL_W_TOWER_SHIELD_RATIO);
         noteParts.push(`护塔分盾约 ${sharedTowerShield}`);
@@ -635,6 +668,12 @@ export function buildSkillBarViewModel(
     if (windplume) {
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(windplume.wRangeBuffRemainingSeconds);
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(windplume.eBuffRemainingSeconds);
+      if (slot === 'R' && windplume.activeTailwinds > 0) {
+        activeBuffSeconds = Math.max(
+          0.1,
+          finiteNonNegative(windplume.tailwindRemainingSeconds, 1),
+        );
+      }
     } else if (ironwall) {
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(ironwall.wFortifyRemainingSeconds);
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(ironwall.tauntRemainingSeconds);
@@ -788,6 +827,20 @@ export function renderSkillBarTooltipHtml(
       const slowSec = formatFormulaNumber(IRONWALL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
       const passiveFormulaMain = `满${IRONWALL_MAX_ROCK_STACKS}层岩波：${IRONWALL_PASSIVE_SHOCKWAVE_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO)} 最大生命（${IRONWALL_PASSIVE_SHOCKWAVE_RADIUS}码+${slowPct}减速${slowSec}s · 附盾 ${IRONWALL_PASSIVE_SHIELD_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHIELD_HP_RATIO)} 最大生命 · 每层岩契+${drPerStack}减伤）`;
       const passiveEstimateText = `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'windplume') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const pierceEst = Math.round(liveStats.attackDamage * WINDPLUME_PIERCING_SHOT_AD_RATIO);
+      const stackAsPct = formatPercentRatio(WINDPLUME_STACK_AS_PER_STACK);
+      const stackMsPct = formatPercentRatio(WINDPLUME_STACK_MS_PER_STACK);
+      const maxAsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_AS_PER_STACK);
+      const maxMsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_MS_PER_STACK);
+      const stackDurSec = formatFormulaNumber(WINDPLUME_STACK_DURATION_TICKS / SIM_TICK_RATE);
+      const passiveFormulaMain = `第${WINDPLUME_PIERCING_SHOT_INTERVAL}箭贯风：${formatPercentRatio(WINDPLUME_PIERCING_SHOT_AD_RATIO)} 攻击穿透物理伤害（每层风势+${stackAsPct}攻速/+${stackMsPct}移速 · 上限${WINDPLUME_MAX_STACKS}层 ${stackDurSec}s · 走位≥${WINDPLUME_KITE_MOVE_THRESHOLD}码普攻刷新）`;
+      const passiveEstimateText = `当前贯风约 ${pierceEst}（税前） · 满层 +${maxAsPct}攻速/+${maxMsPct}移速`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
         <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
@@ -1056,7 +1109,8 @@ export function mountSkillBar(
       const pLiveSuffix =
         lastVm.heroDef.id === 'nightswallow' ||
         lastVm.heroDef.id === 'lanternkeeper' ||
-        lastVm.heroDef.id === 'ironwall'
+        lastVm.heroDef.id === 'ironwall' ||
+        lastVm.heroDef.id === 'windplume'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
               return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}`;
@@ -1172,24 +1226,44 @@ export function mountSkillBar(
       }
 
       const tags: string[] = [];
+      const windSec = finiteNonNegative(wp.windRemainingSeconds, 0);
       const timerSuffix =
-        wp.windStacks > 0 && wp.windRemainingSeconds > 0
-          ? `·${wp.windRemainingSeconds.toFixed(1)}s`
-          : '';
+        wp.windStacks > 0 && windSec > 0 ? `·${Math.max(0.1, windSec).toFixed(1)}s` : '';
+      const kiteSuffix = wp.windStacks > 0 && wp.kiteReady ? '·走A续风' : '';
       tags.push(
-        `<span class="bl-pill${wp.windStacks > 0 ? ' bl-pill--active' : ''}">风势 ${wp.windStacks}/${wp.maxWindStacks}${timerSuffix}</span>`,
+        `<span class="bl-pill${wp.windStacks > 0 ? ' bl-pill--active' : ''}">风势 ${wp.windStacks}/${wp.maxWindStacks}${timerSuffix}${kiteSuffix}</span>`,
       );
       tags.push(
         `<span class="bl-pill${wp.nextShotIsPiercing ? ' bl-pill--gold' : ''}">${wp.nextShotIsPiercing ? '贯风就绪' : `贯风 ${wp.shotsUntilPiercing}箭`}</span>`,
       );
-      if (wp.eBuffRemainingSeconds > 0) {
+      const pierceFlashSec = finiteNonNegative(wp.pierceFlashRemainingSeconds, 0);
+      const pierceHits = Math.round(finiteNonNegative(wp.lastPierceHitCount, 0));
+      if (pierceFlashSec > 0 && pierceHits > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">贯风穿刺 ${pierceHits}敌</span>`);
+      }
+      const eBuffSec = finiteNonNegative(wp.eBuffRemainingSeconds, 0);
+      if (eBuffSec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--gold">猎风 ${wp.eBuffRemainingSeconds.toFixed(1)}s</span>`,
+          `<span class="bl-pill bl-pill--gold">猎风 ${Math.max(0.1, eBuffSec).toFixed(1)}s</span>`,
         );
       }
-      if (wp.wRangeBuffRemainingSeconds > 0) {
+      const wRangeSec = finiteNonNegative(wp.wRangeBuffRemainingSeconds, 0);
+      if (wRangeSec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--active">射程+45</span>`,
+          `<span class="bl-pill bl-pill--active">射程+${WINDPLUME_W_RANGE_BONUS} · ${Math.max(0.1, wRangeSec).toFixed(1)}s</span>`,
+        );
+      }
+      if (wp.activeTailwinds > 0) {
+        const twSec = finiteNonNegative(wp.tailwindRemainingSeconds, 0);
+        const twPart = twSec > 0 ? ` ${Math.max(0.1, twSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">顺风带${twPart}</span>`);
+      }
+      const rSummarySec = finiteNonNegative(wp.rSummaryFlashRemainingSeconds, 0);
+      const rHits = Math.round(finiteNonNegative(wp.lastRHitCount, 0));
+      if (rSummarySec > 0 && rHits > 0) {
+        const rBonus = Math.round(finiteNonNegative(wp.lastRBonusHitCount, 0));
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">贯岳 ${rHits}敌${rBonus > 0 ? ` · 远狙${rBonus}` : ''}</span>`,
         );
       }
       const nextTagsHtml = tags.join('');

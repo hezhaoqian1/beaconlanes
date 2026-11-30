@@ -45,9 +45,8 @@ import {
   TIDEBREAKER_Q_DASH_DISTANCE,
   TIDEBREAKER_R_RANGE,
   TIDEBREAKER_W_BURST_RADIUS,
-  WINDPLUME_Q_SPREAD_ANGLES_RAD,
-  WINDPLUME_R_LONG_RANGE_THRESHOLD,
-  WINDPLUME_W_DASH_DISTANCE,
+  WINDPLUME_PIERCING_SHOT_INTERVAL,
+  WINDPLUME_W_RANGE_BONUS,
   computeIronwallEPreview,
   computeIronwallQPreview,
   computeIronwallRPreview,
@@ -63,6 +62,10 @@ import {
   computeNightswallowWBlinkPreview,
   computeStarsparkQPreview,
   computeTidebreakerRPreview,
+  computeWindplumeEPreview,
+  computeWindplumeQPreview,
+  computeWindplumeRPreview,
+  computeWindplumeWPreview,
   createHeroSystem,
   getXpToNextLevel,
   resolveNightswallowRTarget,
@@ -332,6 +335,90 @@ function playIronwallCue(kind: IronwallCueKind): void {
   }
 }
 
+type WindplumeCueKind =
+  | 'q_volley'
+  | 'w_dash'
+  | 'e_focus'
+  | 'pierce_shot'
+  | 'r_cast'
+  | 'r_snipe';
+
+const seenWindplumeZoneIds = new Set<number>();
+const windplumeCueLog: Array<{ kind: WindplumeCueKind; tick: number }> = [];
+
+function playWindplumeCue(kind: WindplumeCueKind): void {
+  const tick = latestView ? latestView.tick : 0;
+  windplumeCueLog.push({ kind, tick });
+  if (windplumeCueLog.length > 48) {
+    windplumeCueLog.shift();
+  }
+  try {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!lanternAudioCtx) {
+      lanternAudioCtx = new AudioCtor();
+    }
+    if (lanternAudioCtx.state === 'suspended') {
+      void lanternAudioCtx.resume().catch(() => {});
+    }
+    const ac = lanternAudioCtx;
+    const now = ac.currentTime;
+    const playTone = (
+      startFreq: number,
+      endFreq: number,
+      delay: number,
+      dur: number,
+      peakGain: number,
+      type: OscillatorType = 'triangle',
+    ) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(40, startFreq), now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + delay + dur);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.linearRampToValueAtTime(peakGain, now + delay + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (kind === 'q_volley') {
+      // Crisp 3-tap feathered fan flutter
+      playTone(620, 440, 0, 0.11, 0.07, 'triangle');
+      playTone(740, 520, 0.025, 0.11, 0.065, 'triangle');
+      playTone(880, 610, 0.05, 0.12, 0.06, 'sine');
+    } else if (kind === 'w_dash') {
+      // Airy slipstream whoosh + soft cyclone breeze
+      playTone(360, 780, 0, 0.18, 0.075, 'sine');
+      playTone(540, 320, 0.04, 0.22, 0.055, 'triangle');
+    } else if (kind === 'e_focus') {
+      // Taut bowstring harmonic ping
+      playTone(587.33, 880, 0, 0.18, 0.075, 'triangle');
+      playTone(1174.66, 1174.66, 0.03, 0.2, 0.045, 'sine');
+    } else if (kind === 'pierce_shot') {
+      // Restrained razor-clean emerald wind-snap ONLY when 4th arrow actually fires
+      playTone(987.77, 1480, 0, 0.14, 0.08, 'triangle');
+      playTone(1318.5, 1760, 0.018, 0.15, 0.05, 'sine');
+    } else if (kind === 'r_cast') {
+      // Resonant longbow release + soaring gale sweep
+      playTone(220, 660, 0, 0.34, 0.11, 'triangle');
+      playTone(440, 990, 0.03, 0.38, 0.085, 'sine');
+      playTone(880, 1320, 0.06, 0.34, 0.06, 'sine');
+    } else if (kind === 'r_snipe') {
+      // Crisp emerald-gold sniper chime for flying / >=450px +20% bonus hit
+      playTone(1046.5, 1052, 0, 0.26, 0.085, 'triangle');
+      playTone(1568.0, 1574, 0.04, 0.32, 0.075, 'sine');
+    }
+  } catch {
+    // Graceful no-op in headless/restricted audio environments
+  }
+}
+
 function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   const param = new URLSearchParams(window.location.search).get('hero');
   if (ALL_SHOWCASE_HERO_IDS.includes(param as ShowcaseHeroId)) {
@@ -417,6 +504,8 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   ironwallCueLog.length = 0;
   ironwallFlashAge = 99;
   ironwallShakeAge = 99;
+  seenWindplumeZoneIds.clear();
+  windplumeCueLog.length = 0;
   lastMoveX = 0;
   lastMoveY = 0;
 
@@ -484,14 +573,31 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
           }
         }
       }
-      // Give frontline/combo heroes sturdier wave-1 enemies so mechanics showcase clearly
-      if (heroId !== 'windplume' && hero.isPlayer) {
+      // For Windplume 3-hero teamfight showcase, level frontline Ironwall & Lanternkeeper companions
+      if (heroId === 'windplume' && !hero.isPlayer && hero.team === 'ally') {
+        if (!leveledCompanionIds.has(hero.id)) {
+          leveledCompanionIds.add(hero.id);
+          let compXp = 0;
+          for (let lv = hero.level ?? 1; lv < level; lv += 1) {
+            compXp += getXpToNextLevel(lv);
+          }
+          if (compXp > 0) {
+            heroSystem.grantXp(hero, compXp, ctx);
+          }
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+        }
+      }
+      // Give frontline/combo/teamfight heroes sturdier wave-1 enemies so mechanics showcase clearly
+      if (hero.isPlayer) {
         const minHp =
-          heroId === 'ironwall' && level >= 12
+          (heroId === 'ironwall' || heroId === 'windplume') && level >= 12
             ? 1800
-            : heroId === 'nightswallow'
-              ? 680
-              : 480;
+            : heroId === 'windplume'
+              ? 640
+              : heroId === 'nightswallow'
+                ? 680
+                : 480;
         for (const snap of ctx.world.units) {
           if (snap.alive && snap.team === 'enemy' && !buffedEnemyIds.has(snap.id)) {
             const live = ctx.getUnit(snap.id);
@@ -535,7 +641,12 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   simWorld = new SimWorld({
     seed: 20261128,
     mode: 'm0_single_lane',
-    heroIds: heroId === 'lanternkeeper' ? ['lanternkeeper', 'tidebreaker'] : [heroId],
+    heroIds:
+      heroId === 'lanternkeeper'
+        ? ['lanternkeeper', 'tidebreaker']
+        : heroId === 'windplume'
+          ? ['windplume', 'ironwall', 'lanternkeeper']
+          : [heroId],
     hooks: sandboxHooks,
   });
 
@@ -575,6 +686,39 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
       }
       simWorld.step();
     }
+  } else if (heroId === 'windplume') {
+    // 3-hero teamfight formation: let Ironwall lead ~95px ahead into the enemy wave while Windplume holds crisp kiting range behind
+    for (let i = 0; i < 900; i += 1) {
+      const view = simWorld.getWorldView();
+      const h = view.units.find((u) => u.id === playerId);
+      const iw = view.units.find((u) => u.alive && u.team === 'ally' && u.heroId === 'ironwall');
+      const enemies = view.units.filter((u) => u.alive && u.team === 'enemy');
+      if (h) {
+        const nearestEnemyDist = enemies.reduce(
+          (best, e) => Math.min(best, Math.hypot(e.pos.x - h.pos.x, e.pos.y - h.pos.y)),
+          Number.POSITIVE_INFINITY,
+        );
+        const ironwallAhead = !iw || iw.pos.y <= h.pos.y - 70;
+        const shouldAdvance = (!iw || h.pos.y > iw.pos.y + 105) && nearestEnemyDist > 245;
+        const targetFlankX = 532;
+        const flankDx = targetFlankX - h.pos.x;
+        const moveX = Math.abs(flankDx) > 8 ? Math.sign(flankDx) : 0;
+        const moveY = shouldAdvance ? -1 : 0;
+        const moveLen = Math.hypot(moveX, moveY);
+        simWorld.enqueueCommand({
+          type: 'move',
+          heroId: playerId,
+          dir: moveLen > 0 ? { x: moveX / moveLen, y: moveY / moveLen } : { x: 0, y: 0 },
+        });
+        const enemiesInAttackRange = enemies.filter(
+          (e) => Math.hypot(e.pos.x - h.pos.x, e.pos.y - h.pos.y) <= 295,
+        ).length;
+        if (ironwallAhead && Math.abs(flankDx) <= 14 && enemiesInAttackRange >= 3) {
+          break;
+        }
+      }
+      simWorld.step();
+    }
   } else {
     const engageDist =
       heroId === 'tidebreaker'
@@ -584,7 +728,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
           : heroId === 'starspark'
             ? 290
             : 275;
-    const minEnemiesInLane = heroId === 'windplume' ? 1 : 3;
+    const minEnemiesInLane = 3;
     simWorld.enqueueCommand({ type: 'move', heroId: playerId, dir: { x: 0, y: -1 } });
     for (let i = 0; i < 650; i += 1) {
       simWorld.step();
@@ -700,6 +844,25 @@ function ingestEvents(events: readonly SimEvent[]): void {
             showBanner(
               `◆ 千钧封岳！定身 ${iwSnap.sealRingRootedCount ?? 0} 敌 ${rSec}s${iwSnap.sealRingDetonatesOnExpire ? ' · 蓄力引爆' : ''} ◆`,
             );
+          }
+        } else if (activeHeroId === 'windplume') {
+          const wpSnap = heroSystem.getWindplumeSnapshot(playerId);
+          if (ev.slot === 'Q') {
+            playWindplumeCue('q_volley');
+            showBanner('✦ 疾羽齐射！5 箭扇形压制 · 20% 减速 ✦');
+          } else if (ev.slot === 'W') {
+            playWindplumeCue('w_dash');
+            showBanner(`✦ 回风踏步！气旋击退 · 2s 射程+${WINDPLUME_W_RANGE_BONUS} ✦`);
+          } else if (ev.slot === 'E') {
+            playWindplumeCue('e_focus');
+            showBanner('✦ 猎风印羽！6s 最大生命附伤 · 对空/攻城破甲 ✦');
+          } else if (ev.slot === 'R') {
+            playWindplumeCue('r_cast');
+            const hits = wpSnap.lastRHitCount ?? 0;
+            const bonusHits = wpSnap.lastRBonusHitCount ?? 0;
+            const bonusNote = bonusHits > 0 ? ` · 远狙+20% ×${bonusHits}` : '';
+            const twNote = wpSnap.activeTailwinds > 0 ? ' · 铺设顺风带' : '';
+            showBanner(`✦ 长风贯岳！贯穿 ${hits} 敌${bonusNote}${twNote} ✦`);
           }
         } else {
           showBanner(`${heroDef.name}施放 [${key}] ${isQ2 ? '回潮斩' : def.name}`);
@@ -1021,6 +1184,29 @@ function stepSimulation(): void {
         showBanner(
           `◆ 震裂命中 ${iwSnap?.lastRDetonateHitCount ?? 0} 敌 · 35% 减速 1.5s ◆`,
         );
+      }
+    }
+  } else if (activeHeroId === 'windplume') {
+    for (const z of latestView.zones) {
+      if (seenWindplumeZoneIds.has(z.id)) continue;
+      if (z.label === '贯风穿刺') {
+        seenWindplumeZoneIds.add(z.id);
+        playWindplumeCue('pierce_shot');
+      } else if (z.label === '长风远狙') {
+        seenWindplumeZoneIds.add(z.id);
+        playWindplumeCue('r_snipe');
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 44,
+          amount: 1,
+          label: '★ 远狙+20%!',
+          color: '#fef08a',
+          age: 0,
+          duration: 1.15,
+          scale: 1.18,
+        });
       }
     }
   }
@@ -2789,6 +2975,172 @@ function drawIronwallPredictabilityOverlay(view: SimWorldView, hero: UnitState):
   }
 }
 
+/**
+ * 风翎克制型战斗可读性顶层叠加层：
+ * 1) 血条上方 32×3px 微型 4 格节拍条 + 第 4 箭「贯风箭」就绪时仅在弓尖点亮极简翠白箭镞（零光环/零泛光/零刷屏文字，团战绝不与铁壁/灯语者特效打架）；
+ * 2) 悬停 Q/F/E/R 时输出 1:1 战术单胶囊摘要，并严格钳制在画布视口安全带 [94, 192] 内防裁切防浮卡遮挡。
+ */
+function drawWindplumePredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (!hero.alive || hero.heroId !== 'windplume') {
+    return;
+  }
+  const wpSnap = heroSystem.getWindplumeSnapshot(hero.id);
+
+  // 1) Micro 4-pip cadence strip tucked tightly above Windplume's own HP bar (32×3px total, zero ring overlap)
+  const totalPips = WINDPLUME_PIERCING_SHOT_INTERVAL;
+  const filledPips = Math.max(0, Math.min(totalPips, totalPips - wpSnap.shotsUntilPiercing));
+  const ready = wpSnap.nextShotIsPiercing;
+  const pipW = 6;
+  const pipGap = 2.5;
+  const stripW = totalPips * pipW + (totalPips - 1) * pipGap;
+  const stripX = hero.pos.x - stripW * 0.5;
+  const stripY = hero.pos.y - hero.radius - 28;
+
+  ctx2d.save();
+  ctx2d.fillStyle = 'rgba(6, 10, 22, 0.9)';
+  ctx2d.fillRect(stripX - 1.5, stripY - 1, stripW + 3, 5);
+  for (let i = 0; i < totalPips; i += 1) {
+    const px = stripX + i * (pipW + pipGap);
+    if (i < filledPips) {
+      ctx2d.fillStyle = ready ? '#86efac' : '#4ade80';
+    } else if (i === totalPips - 1 && ready) {
+      // Ready 4th pip: crisp warm-ivory highlight without bloom
+      ctx2d.fillStyle = '#fff3d1';
+    } else {
+      ctx2d.fillStyle = 'rgba(148, 163, 184, 0.3)';
+    }
+    ctx2d.fillRect(px, stripY, pipW, 3);
+  }
+  ctx2d.restore();
+
+  // 2) Restrained bow-tip emerald broadhead ONLY when next basic attack is piercing (4th shot ready)
+  //    Replaces/sharpens her existing bow-tip facing chevron with a crisp dark-outlined emerald-ivory point — zero halo/bloom!
+  if (ready) {
+    ctx2d.save();
+    ctx2d.translate(hero.pos.x, hero.pos.y);
+    ctx2d.rotate(hero.facing);
+    ctx2d.beginPath();
+    ctx2d.moveTo(hero.radius + 25, 0);
+    ctx2d.lineTo(hero.radius + 13, -5.8);
+    ctx2d.lineTo(hero.radius + 16.5, 0);
+    ctx2d.lineTo(hero.radius + 13, 5.8);
+    ctx2d.closePath();
+    ctx2d.lineWidth = 2.2;
+    ctx2d.strokeStyle = 'rgba(6, 13, 24, 0.96)';
+    ctx2d.stroke();
+    ctx2d.fillStyle = '#6ee7b7';
+    ctx2d.fill();
+
+    // Subtle ivory arrowhead spine + nocked dot on bow tip
+    ctx2d.strokeStyle = '#ecfdf5';
+    ctx2d.lineWidth = 1.4;
+    ctx2d.beginPath();
+    ctx2d.moveTo(hero.radius + 16, 0);
+    ctx2d.lineTo(hero.radius + 23.5, 0);
+    ctx2d.stroke();
+
+    ctx2d.fillStyle = '#ecfdf5';
+    ctx2d.beginPath();
+    ctx2d.arc(hero.radius * 1.28, 0, 2.2, 0, Math.PI * 2);
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
+  // 3) Hover tactical single-pill summaries clamped in viewport-safe band [94, 192]
+  if (!hoveredSkill) return;
+  const worldTarget = screenToWorld(mouseScreen);
+  const clampPillY = (rawY: number): number =>
+    Math.max(camY - VIEW_H * 0.5 + 94, Math.min(camY - VIEW_H * 0.5 + 192, rawY));
+
+  if (hoveredSkill === 'Q') {
+    const qPrev = computeWindplumeQPreview(hero, view.units, worldTarget);
+    const label = qPrev.blockedByControl
+      ? '受控中 · 无法施放'
+      : qPrev.maxArrowsOnSingleTarget >= 2
+        ? `齐射 ${qPrev.totalTargetIds.length}敌 · 单体最高${qPrev.maxArrowsOnSingleTarget}箭`
+        : `齐射命中 ${qPrev.totalTargetIds.length}敌 · 减速20%`;
+    const qAnchorX = hero.pos.x + qPrev.aimDir.x * 135;
+    const qAnchorY = clampPillY(hero.pos.y + qPrev.aimDir.y * 135 - 24);
+    drawOverlayPillLabel(
+      label,
+      qAnchorX,
+      qAnchorY,
+      qPrev.blockedByControl
+        ? '#fca5a5'
+        : qPrev.maxArrowsOnSingleTarget >= 2
+          ? '#fff3b0'
+          : '#bbf7d0',
+      qPrev.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : qPrev.maxArrowsOnSingleTarget >= 2
+          ? 'rgba(242, 184, 75, 0.94)'
+          : 'rgba(74, 222, 128, 0.92)',
+    );
+  } else if (hoveredSkill === 'W') {
+    const wPrev = computeWindplumeWPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      getM0PlayBounds(view),
+    );
+    const label = wPrev.blockedByRoot
+      ? '定身中 · 无法滑步'
+      : wPrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `滑步 ${Math.round(wPrev.actualDashDist)}码 · 击退${wPrev.knockbackPreviews.length}敌 · 射程+${WINDPLUME_W_RANGE_BONUS}${wPrev.willRefreshWindStacks ? ' · 续风' : ''}`;
+    const isBlocked = wPrev.blockedByRoot || wPrev.blockedByControl;
+    drawOverlayPillLabel(
+      label,
+      wPrev.endPos.x,
+      clampPillY(wPrev.endPos.y - hero.radius - 24),
+      isBlocked ? '#fca5a5' : '#bbf7d0',
+      isBlocked ? 'rgba(239, 68, 68, 0.92)' : 'rgba(74, 222, 128, 0.92)',
+    );
+  } else if (hoveredSkill === 'E') {
+    const ePrev = computeWindplumeEPreview(hero, view.units);
+    const specialNote =
+      ePrev.specialPenTargetIds.length > 0
+        ? ` · 破甲特攻${ePrev.specialPenTargetIds.length}`
+        : '';
+    const label = !ePrev.unlocked
+      ? 'E 2级解锁'
+      : ePrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `射程内 ${ePrev.inRangeTargetIds.length}敌${specialNote} · 单次上限${ePrev.perHitCap}`;
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x,
+      clampPillY(hero.pos.y - ePrev.attackRange * 0.45),
+      ePrev.specialPenTargetIds.length > 0 ? '#fef08a' : '#bbf7d0',
+      ePrev.specialPenTargetIds.length > 0
+        ? 'rgba(242, 184, 75, 0.94)'
+        : 'rgba(74, 222, 128, 0.9)',
+    );
+  } else if (hoveredSkill === 'R') {
+    const rPrev = computeWindplumeRPreview(hero, view.units, worldTarget);
+    const bonusNote =
+      rPrev.bonusTargetIds.length > 0 ? ` · 远狙+20% ×${rPrev.bonusTargetIds.length}` : '';
+    const twNote =
+      rPrev.createsTailwind ? ` · 顺风加速${rPrev.tailwindAllyIds.length}友` : '';
+    const label = !rPrev.unlocked
+      ? 'R 6级解锁'
+      : rPrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `贯岳命中 ${rPrev.hitTargetIds.length}敌${bonusNote}${twNote}`;
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x + rPrev.aimDir.x * 160,
+      clampPillY(hero.pos.y + rPrev.aimDir.y * 160 - 24),
+      rPrev.bonusTargetIds.length > 0 ? '#fff3b0' : '#bbf7d0',
+      rPrev.bonusTargetIds.length > 0
+        ? 'rgba(242, 184, 75, 0.95)'
+        : 'rgba(74, 222, 128, 0.92)',
+    );
+  }
+}
+
 function drawSkillShapePreview(
   hero: UnitState,
   heroId: ShowcaseHeroId,
@@ -2819,120 +3171,239 @@ function drawSkillShapePreview(
     return;
   }
 
-  const angle = Math.atan2(aimDir.y, aimDir.x);
-  const def = getHeroDefinition('windplume').skills[slot];
+  const worldTarget = targetPosOverride ?? {
+    x: hero.pos.x + aimDir.x * 360,
+    y: hero.pos.y + aimDir.y * 360,
+  };
+  const playBounds = getM0PlayBounds(latestView);
+  const unitMap = new Map<EntityId, UnitState>();
+  for (const u of latestView.units) {
+    if (u.alive) unitMap.set(u.id, u);
+  }
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      const range = def.range;
+      // 疾羽齐射：1:1 5 箭扇形（与 computeWindplumeQPreview 精确同步）+ 多箭命中敌军锁环
+      const qPrev = computeWindplumeQPreview(hero, latestView.units, worldTarget);
+      const ang = Math.atan2(qPrev.aimDir.y, qPrev.aimDir.x);
       const spread = (24 * Math.PI) / 180;
-      ctx2d.fillStyle = `rgba(74, 222, 128, ${(0.11 * alphaScale).toFixed(3)})`;
+      const fillRgb = qPrev.blockedByControl ? '239, 68, 68' : '74, 222, 128';
+      const strokeRgb = qPrev.blockedByControl ? '248, 113, 113' : '74, 222, 128';
+
+      ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.1 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.moveTo(hero.pos.x, hero.pos.y);
-      ctx2d.arc(hero.pos.x, hero.pos.y, range, angle - spread, angle + spread);
+      ctx2d.moveTo(qPrev.origin.x, qPrev.origin.y);
+      ctx2d.arc(qPrev.origin.x, qPrev.origin.y, qPrev.range, ang - spread, ang + spread);
       ctx2d.closePath();
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.78 * alphaScale).toFixed(3)})`;
+
+      ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.78 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, range, angle - spread, angle + spread);
+      ctx2d.arc(qPrev.origin.x, qPrev.origin.y, qPrev.range, ang - spread, ang + spread);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      for (const offset of WINDPLUME_Q_SPREAD_ANGLES_RAD) {
-        const a = angle + offset;
-        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.46 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = offset === 0 ? 2 : 1.3;
+
+      for (let idx = 0; idx < qPrev.rayDirs.length; idx += 1) {
+        const ray = qPrev.rayDirs[idx]!;
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.44 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = idx === 2 ? 2 : 1.3;
         ctx2d.beginPath();
-        ctx2d.moveTo(hero.pos.x + Math.cos(a) * 24, hero.pos.y + Math.sin(a) * 24);
-        ctx2d.lineTo(hero.pos.x + Math.cos(a) * range, hero.pos.y + Math.sin(a) * range);
+        ctx2d.moveTo(qPrev.origin.x + ray.x * 24, qPrev.origin.y + ray.y * 24);
+        ctx2d.lineTo(qPrev.origin.x + ray.x * qPrev.range, qPrev.origin.y + ray.y * qPrev.range);
+        ctx2d.stroke();
+      }
+
+      for (const hit of qPrev.targetHits) {
+        const enemy = unitMap.get(hit.targetId);
+        if (!enemy) continue;
+        const multi = hit.arrowCount >= 2;
+        ctx2d.strokeStyle = multi
+          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(74, 222, 128, ${(0.88 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = multi ? 2.5 : 1.8;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + (multi ? 8 : 5), 0, Math.PI * 2);
         ctx2d.stroke();
       }
       break;
     }
     case 'W': {
-      const dashX = Math.max(
-        462,
-        Math.min(738, hero.pos.x + aimDir.x * WINDPLUME_W_DASH_DISTANCE),
+      // 回风踏步（F）：1:1 playBounds 裁剪滑步终点 + 125 码起点气旋 + 击退落点箭头 + 落地 +45 射程虚环
+      const wPrev = computeWindplumeWPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        playBounds,
       );
-      const dashY = Math.max(
-        hero.radius,
-        Math.min(latestView.mapHeight - hero.radius, hero.pos.y + aimDir.y * WINDPLUME_W_DASH_DISTANCE),
-      );
-      const r = def.radius ?? 125;
-      ctx2d.fillStyle = `rgba(74, 222, 128, ${(0.09 * alphaScale).toFixed(3)})`;
+      const isBlocked = wPrev.blockedByRoot || wPrev.blockedByControl;
+      const fillRgb = isBlocked ? '239, 68, 68' : '74, 222, 128';
+      const strokeRgb = isBlocked ? '248, 113, 113' : '74, 222, 128';
+
+      ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.09 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, r, 0, Math.PI * 2);
+      ctx2d.arc(wPrev.startPos.x, wPrev.startPos.y, wPrev.cycloneRadius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.72 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.76 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([10, 6]);
       ctx2d.stroke();
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.85 * alphaScale).toFixed(3)})`;
+
+      // Clamped dash trajectory from startPos -> endPos
+      ctx2d.strokeStyle = isBlocked
+        ? `rgba(248, 113, 113, ${(0.85 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 209, ${(0.88 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.4;
       ctx2d.setLineDash([7, 5]);
       ctx2d.beginPath();
-      ctx2d.moveTo(hero.pos.x, hero.pos.y);
-      ctx2d.lineTo(dashX, dashY);
+      ctx2d.moveTo(wPrev.startPos.x, wPrev.startPos.y);
+      ctx2d.lineTo(wPrev.endPos.x, wPrev.endPos.y);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      ctx2d.fillStyle = `rgba(74, 222, 128, ${(0.9 * alphaScale).toFixed(3)})`;
+
+      // Faint boosted +45 attack range circle centered at dash landing spot
+      if (!isBlocked) {
+        ctx2d.strokeStyle = `rgba(134, 239, 172, ${(0.34 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
+        ctx2d.setLineDash([6, 6]);
+        ctx2d.beginPath();
+        ctx2d.arc(wPrev.endPos.x, wPrev.endPos.y, wPrev.boostedAttackRange, 0, Math.PI * 2);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+      }
+
+      // Landing marker
+      ctx2d.fillStyle = `rgba(${strokeRgb}, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(dashX, dashY, 7, 0, Math.PI * 2);
+      ctx2d.arc(wPrev.endPos.x, wPrev.endPos.y, 7, 0, Math.PI * 2);
       ctx2d.fill();
+
+      // Knockback destination arrows for nearby divers
+      for (const kb of wPrev.knockbackPreviews) {
+        const kdx = kb.toPos.x - kb.fromPos.x;
+        const kdy = kb.toPos.y - kb.fromPos.y;
+        const kd = Math.hypot(kdx, kdy);
+        if (kd < 6) continue;
+        ctx2d.strokeStyle = `rgba(187, 247, 208, ${(0.85 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.setLineDash([5, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(kb.fromPos.x, kb.fromPos.y);
+        ctx2d.lineTo(kb.toPos.x, kb.toPos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        const kAng = Math.atan2(kdy, kdx);
+        ctx2d.save();
+        ctx2d.translate(kb.toPos.x, kb.toPos.y);
+        ctx2d.rotate(kAng);
+        ctx2d.fillStyle = `rgba(187, 247, 208, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.moveTo(5, 0);
+        ctx2d.lineTo(-4, -3.5);
+        ctx2d.lineTo(-4, 3.5);
+        ctx2d.closePath();
+        ctx2d.fill();
+        ctx2d.restore();
+      }
       break;
     }
     case 'E': {
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.78 * alphaScale).toFixed(3)})`;
+      // 猎风印羽：1:1 真实普攻触达半径 + 对空/攻城车金钻破甲高亮 + 满额高血菱形标注
+      const ePrev = computeWindplumeEPreview(hero, latestView.units);
+      const specialSet = new Set(ePrev.specialPenTargetIds);
+      const capSet = new Set(ePrev.highHpCapTargetIds);
+      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.76 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([6, 6]);
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, hero.attackRange, 0, Math.PI * 2);
+      ctx2d.arc(hero.pos.x, hero.pos.y, ePrev.attackRange, 0, Math.PI * 2);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      drawFourPointStar(hero.pos.x, hero.pos.y, hero.radius + 22, hero.radius + 10, elapsedTime * 1.8);
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.75 * alphaScale).toFixed(3)})`;
+      drawFourPointStar(hero.pos.x, hero.pos.y, hero.radius + 18, hero.radius + 9, elapsedTime * 1.4);
+      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.68 * alphaScale).toFixed(3)})`;
       ctx2d.stroke();
 
-      for (const u of latestView.units) {
-        if (!u.alive || u.team !== 'enemy') continue;
-        const d = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
-        if (d > hero.attackRange) continue;
-        const extraPenTarget = u.flying || u.minionArchetype === 'siege';
-        ctx2d.strokeStyle = extraPenTarget
+      for (const tid of ePrev.inRangeTargetIds) {
+        const u = unitMap.get(tid);
+        if (!u) continue;
+        const isSpecial = specialSet.has(tid);
+        const isCap = capSet.has(tid);
+        ctx2d.strokeStyle = isSpecial
           ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(74, 222, 128, ${(0.65 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = extraPenTarget ? 2.4 : 1.5;
-        drawRegularPoly(u.pos.x, u.pos.y, u.radius + 9, 4, elapsedTime * 1.4);
+          : isCap
+            ? `rgba(187, 247, 208, ${(0.88 * alphaScale).toFixed(3)})`
+            : `rgba(74, 222, 128, ${(0.68 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isSpecial ? 2.4 : 1.6;
+        drawRegularPoly(u.pos.x, u.pos.y, u.radius + (isSpecial ? 9 : 6), 4, Math.PI / 4);
         ctx2d.stroke();
       }
       break;
     }
     case 'R': {
-      const range = def.range;
-      const halfW = (def.width ?? 115) * 0.5;
-      ctx2d.translate(hero.pos.x, hero.pos.y);
-      ctx2d.rotate(angle);
+      // 长风贯岳：1:1 860×115 穿透走廊 + 450 码远狙 +20% 分界线 + 目标/远狙钻锁 + 12 级顺风带流线
+      const rPrev = computeWindplumeRPreview(hero, latestView.units, worldTarget);
+      const ang = Math.atan2(rPrev.aimDir.y, rPrev.aimDir.x);
+      const bonusSet = new Set(rPrev.bonusTargetIds);
+
+      ctx2d.save();
+      ctx2d.translate(rPrev.origin.x, rPrev.origin.y);
+      ctx2d.rotate(ang);
       ctx2d.fillStyle = `rgba(74, 222, 128, ${(0.1 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(0, -halfW, WINDPLUME_R_LONG_RANGE_THRESHOLD, halfW * 2);
+      ctx2d.fillRect(0, -rPrev.halfWidth, rPrev.longRangeThreshold, rPrev.halfWidth * 2);
       ctx2d.fillStyle = `rgba(242, 184, 75, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(
-        WINDPLUME_R_LONG_RANGE_THRESHOLD,
-        -halfW,
-        range - WINDPLUME_R_LONG_RANGE_THRESHOLD,
-        halfW * 2,
+        rPrev.longRangeThreshold,
+        -rPrev.halfWidth,
+        rPrev.range - rPrev.longRangeThreshold,
+        rPrev.halfWidth * 2,
       );
       ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.85 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
-      ctx2d.strokeRect(0, -halfW, range, halfW * 2);
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2;
+      ctx2d.strokeRect(0, -rPrev.halfWidth, rPrev.range, rPrev.halfWidth * 2);
+
+      // 450px long-range +20% threshold divider
+      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
       ctx2d.setLineDash([6, 4]);
       ctx2d.beginPath();
-      ctx2d.moveTo(WINDPLUME_R_LONG_RANGE_THRESHOLD, -halfW);
-      ctx2d.lineTo(WINDPLUME_R_LONG_RANGE_THRESHOLD, halfW);
+      ctx2d.moveTo(rPrev.longRangeThreshold, -rPrev.halfWidth);
+      ctx2d.lineTo(rPrev.longRangeThreshold, rPrev.halfWidth);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
+
+      // Lv12 tailwind directional wind chevrons along the corridor
+      if (rPrev.createsTailwind) {
+        ctx2d.strokeStyle = `rgba(187, 247, 208, ${(0.58 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        for (let d = 120; d < rPrev.range - 40; d += 150) {
+          ctx2d.beginPath();
+          ctx2d.moveTo(d - 16, -rPrev.halfWidth * 0.45);
+          ctx2d.lineTo(d + 10, 0);
+          ctx2d.lineTo(d - 16, rPrev.halfWidth * 0.45);
+          ctx2d.stroke();
+        }
+      }
+      ctx2d.restore();
+
+      for (const tid of rPrev.hitTargetIds) {
+        const enemy = unitMap.get(tid);
+        if (!enemy) continue;
+        const isBonus = bonusSet.has(tid);
+        ctx2d.strokeStyle = isBonus
+          ? `rgba(242, 184, 75, ${(0.96 * alphaScale).toFixed(3)})`
+          : `rgba(134, 239, 172, ${(0.86 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isBonus ? 2.5 : 1.8;
+        if (isBonus) {
+          drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 4, Math.PI / 4);
+        } else {
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+        }
+        ctx2d.stroke();
+      }
       break;
     }
   }
@@ -3217,6 +3688,81 @@ function drawWorld(): void {
       continue;
     }
 
+    if (z.label === '贯风穿刺') {
+      // Restrained razor-clean emerald piercing double-chevron streak ONLY on actual 4th-shot fire (no muddy bloom!)
+      const wpOwner = view.units.find((u) => u.id === z.sourceId);
+      const streakAng = wpOwner ? wpOwner.facing : -Math.PI / 2;
+      const halfLen = 58 + (1 - ratio) * 28;
+      ctx2d.translate(z.pos.x, z.pos.y);
+      ctx2d.rotate(streakAng);
+      ctx2d.globalAlpha = Math.max(0.18, ratio * 0.92);
+      ctx2d.strokeStyle = '#6ee7b7';
+      ctx2d.lineWidth = 2.6 * ratio + 0.8;
+      ctx2d.beginPath();
+      ctx2d.moveTo(-halfLen, 0);
+      ctx2d.lineTo(halfLen, 0);
+      ctx2d.stroke();
+
+      ctx2d.strokeStyle = '#fff3d1';
+      ctx2d.lineWidth = 1.4 * ratio + 0.4;
+      ctx2d.beginPath();
+      ctx2d.moveTo(-halfLen * 0.6, 0);
+      ctx2d.lineTo(halfLen * 0.9, 0);
+      ctx2d.stroke();
+
+      // Two crisp minimal directional wind chevrons
+      ctx2d.strokeStyle = '#a7f3d0';
+      ctx2d.lineWidth = 1.8 * ratio + 0.6;
+      for (const cx of [-12, 22]) {
+        ctx2d.beginPath();
+        ctx2d.moveTo(cx - 8, -7);
+        ctx2d.lineTo(cx + 4, 0);
+        ctx2d.lineTo(cx - 8, 7);
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+      continue;
+    }
+
+    if (z.label === '长风远狙') {
+      // Crisp emerald-gold sniper reticle burst on flying / >=450px +20% bonus hit
+      const expand = 0.45 + 0.65 * (1 - ratio);
+      const curR = z.radius * expand;
+      ctx2d.globalAlpha = Math.max(0.24, ratio * 0.95);
+      ctx2d.strokeStyle = '#fef08a';
+      ctx2d.lineWidth = 2.8 * ratio + 1;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      ctx2d.stroke();
+
+      ctx2d.strokeStyle = '#86efac';
+      ctx2d.lineWidth = 2 * ratio + 0.8;
+      drawFourPointStar(z.pos.x, z.pos.y, curR * 0.85, curR * 0.25, Math.PI / 4);
+      ctx2d.stroke();
+      ctx2d.restore();
+      continue;
+    }
+
+    if (z.label === '顺风加速带') {
+      // Airy non-obstructive Lv12 tailwind boost marker (light outline + drifting chevron, never obscures combat!)
+      ctx2d.globalAlpha = Math.max(0.05, ratio * 0.1);
+      ctx2d.fillStyle = '#86efac';
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius * 0.82, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = Math.max(0.24, ratio * 0.62);
+      ctx2d.strokeStyle = '#86efac';
+      ctx2d.lineWidth = 1.8;
+      ctx2d.setLineDash([9, 8]);
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius * 0.82, elapsedTime * 1.1, elapsedTime * 1.1 + Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.restore();
+      continue;
+    }
+
     ctx2d.globalAlpha = Math.max(0.08, ratio * 0.16);
     ctx2d.fillStyle = hex;
     ctx2d.beginPath();
@@ -3258,9 +3804,8 @@ function drawWorld(): void {
     const aimDir = resolveAimDir(hero, screenToWorld(mouseScreen));
     if (hoveredSkill) {
       drawSkillShapePreview(hero, activeHeroId, hoveredSkill, aimDir, 1.0);
-    }
-    if ((wpSnap?.eBuffRemainingSeconds ?? 0) > 0) {
-      drawSkillShapePreview(hero, 'windplume', 'E', aimDir, 0.85);
+    } else if ((wpSnap?.eBuffRemainingSeconds ?? 0) > 0) {
+      drawSkillShapePreview(hero, 'windplume', 'E', aimDir, 0.42);
     }
   }
 
@@ -3318,6 +3863,8 @@ function drawWorld(): void {
       drawLanternkeeperPredictabilityOverlay(view, hero);
     } else if (activeHeroId === 'ironwall') {
       drawIronwallPredictabilityOverlay(view, hero);
+    } else if (activeHeroId === 'windplume') {
+      drawWindplumePredictabilityOverlay(view, hero);
     }
   }
 
@@ -4010,6 +4557,37 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     return computeIronwallRPreview(hero, latestView.units);
   },
   getIronwallCueLog: () => ironwallCueLog.map((c) => ({ ...c })),
+  getWindplumeQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'windplume') return null;
+    return computeWindplumeQPreview(hero, latestView.units, screenToWorld(mouseScreen));
+  },
+  getWindplumeWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'windplume') return null;
+    return computeWindplumeWPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      getM0PlayBounds(latestView),
+    );
+  },
+  getWindplumeEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'windplume') return null;
+    return computeWindplumeEPreview(hero, latestView.units);
+  },
+  getWindplumeRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'windplume') return null;
+    return computeWindplumeRPreview(hero, latestView.units, screenToWorld(mouseScreen));
+  },
+  getWindplumeCueLog: () => windplumeCueLog.map((c) => ({ ...c })),
+  setAutoAttack: (enabled: boolean) => {
+    mouseDown = Boolean(enabled);
+  },
   getNightswallowQPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'nightswallow') return null;

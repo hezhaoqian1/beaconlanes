@@ -1274,4 +1274,117 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('renders Windplume passive live formula, Q/W/E/R clarifications, tailwind R highlight, and restrained 4th-arrow / pierce / snipe HUD pills', () => {
+    const wpLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'windplume',
+        name: '风翎',
+        silhouette: 'bow',
+        level: 12,
+        attackDamage: 120,
+        abilityPower: 0,
+      }),
+      {
+        windplume: {
+          windStacks: 6,
+          maxWindStacks: 6,
+          windRemainingSeconds: 3.4,
+          kiteReady: true,
+          kiteMoveProgressRatio: 1,
+          bonusAttackSpeedPercent: 21,
+          bonusMoveSpeedPercent: 18,
+          shotsUntilPiercing: 1,
+          nextShotIsPiercing: true,
+          lastPierceHitCount: 3,
+          pierceFlashRemainingSeconds: 1.4,
+          wRangeBuffRemainingSeconds: 0.02,
+          eBuffRemainingSeconds: 4.2,
+          activeCyclones: 1,
+          activeTailwinds: 1,
+          tailwindRemainingSeconds: 3.6,
+          lastRHitCount: 5,
+          lastRBonusHitCount: 2,
+          rSummaryFlashRemainingSeconds: 2.5,
+        },
+      },
+    )!;
+
+    // W / E / R independent activeBuffSeconds
+    expect(wpLv12Vm.slots[1]?.activeBuffSeconds).toBeCloseTo(0.02, 3);
+    expect(wpLv12Vm.slots[2]?.activeBuffSeconds).toBeCloseTo(4.2, 3);
+    expect(wpLv12Vm.slots[3]?.activeBuffSeconds).toBeCloseTo(3.6, 3);
+
+    // Passive「顺风连弦」formula bar: 120 * 0.2 = 24
+    const pHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'P');
+    expect(pHtml).toContain('第4箭贯风：20% 攻击穿透物理伤害');
+    expect(pHtml).toContain('每层风势+3.5%攻速/+3%移速 · 上限6层 4s · 走位≥18码普攻刷新');
+    expect(pHtml).toContain('当前贯风约 24（税前） · 满层 +21%攻速/+18%移速');
+
+    // Q: 128 + 0.52 * 120 = 190.4 -> 190; 5-arrow max = 190.4 * 2.4 = 456.96 -> 457
+    const qHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'Q');
+    expect(qHtml).toContain('（单箭 · 5箭贴脸最高 2.4×）');
+    expect(qHtml).toContain('当前 3 阶约 190（税前 · 贴脸满箭约 457）');
+
+    // W(F): 115 + 0.4 * 120 = 163
+    const wHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'W');
+    expect(wHtml).toContain('（滑步240码 · 气旋35%减速击退 · 2s射程+45）');
+    expect(wHtml).toContain('当前 3 阶约 163（税前）');
+
+    // R: 305 + 0.9 * 120 = 413; +20% bonus = 495.6 -> 496
+    const rHtml = renderSkillBarTooltipHtml(wpLv12Vm, 'R');
+    expect(rHtml).toContain('（860码贯通 · 对空/450码外+20% · 12级4s顺风+25%移速）');
+    expect(rHtml).toContain('当前 2 阶约 413（税前 · 远距/对空约 496）');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(wpLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('风势 6/6·3.4s·走A续风');
+      expect(statusTagsEl.innerHTML).toContain('贯风就绪');
+      expect(statusTagsEl.innerHTML).toContain('贯风穿刺 3敌');
+      expect(statusTagsEl.innerHTML).toContain('猎风 4.2s');
+      expect(statusTagsEl.innerHTML).toContain('射程+45 · 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('顺风带 3.6s');
+      expect(statusTagsEl.innerHTML).toContain('贯岳 5敌 · 远狙2');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      // Passive tooltip refreshes live when attackDamage rises (120 -> 200 => 24 -> 40)
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 24（税前）');
+      handle.update({ ...wpLv12Vm, attackDamage: 200 });
+      expect(tooltipEl.innerHTML).toContain('当前贯风约 40（税前）');
+
+      // When not piercing ready and no active flashes, falls back to restrained shot counter
+      handle.update({
+        ...wpLv12Vm,
+        windplume: {
+          ...wpLv12Vm.windplume!,
+          windStacks: 2,
+          windRemainingSeconds: 0.02,
+          kiteReady: false,
+          shotsUntilPiercing: 3,
+          nextShotIsPiercing: false,
+          pierceFlashRemainingSeconds: 0,
+          wRangeBuffRemainingSeconds: 0,
+          eBuffRemainingSeconds: 0,
+          activeTailwinds: 0,
+          tailwindRemainingSeconds: 0,
+          rSummaryFlashRemainingSeconds: 0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('风势 2/6·0.1s');
+      expect(statusTagsEl.innerHTML).toContain('贯风 3箭');
+      expect(statusTagsEl.innerHTML).not.toContain('贯风就绪');
+      expect(statusTagsEl.innerHTML).not.toContain('贯风穿刺');
+      expect(statusTagsEl.innerHTML).not.toContain('顺风带');
+
+      handle.destroy();
+    });
+  });
 });
