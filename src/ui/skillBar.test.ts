@@ -450,7 +450,7 @@ describe('SkillBar view model & procedural SVG icons', () => {
 
     const iwRTooltip = renderSkillBarTooltipHtml(iwVm, 'R');
     expect(iwRTooltip).toContain('物理伤害：120 / 195 + 38% 攻击 + 5.5% 最大生命');
-    expect(iwRTooltip).toContain('当前 1 阶约 204（税前）');
+    expect(iwRTooltip).toContain('当前 1 阶约 204（税前 · 定身 3s）');
 
     // 夜燕：W 攻击 + 法强混伤魔法爆发、E 法强魔法伤害
     const nsVm = buildSkillBarViewModel(
@@ -807,6 +807,108 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
 
       handle.destroy();
       expect(container.children).toHaveLength(0);
+    });
+  });
+
+  it('renders Ironwall passive formula bar, Q/F/E/R clarification estimates, and separate E-taunt vs R-seal countdown & Lv12 detonation pills', () => {
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      const iwRichSnap: IronwallHudSnapshot = {
+        rockStacks: 8,
+        maxRockStacks: 10,
+        rockDecayRemainingSeconds: 4.1,
+        passiveDrPercent: 8,
+        wFortifyRemainingSeconds: 2.6,
+        towerShieldShareActive: true,
+        lastSharedTowerId: 2,
+        lastSharedTowerShieldAmount: 112,
+        towerShieldShareRemainingSeconds: 2.6,
+        lastQHitCount: 5,
+        lastQRefunded: true,
+        qRefundFlashRemainingSeconds: 2.2,
+        lastTauntCount: 5,
+        tauntRemainingSeconds: 2.4,
+        activeSealRings: 1,
+        sealRingRemainingSeconds: 3.6,
+        sealRingTotalDurationSeconds: 3.8,
+        sealRingDetonatesOnExpire: true,
+        sealRingRootedCount: 5,
+        shockwaveFlashRemainingSeconds: 0.3,
+        rDetonateFlashRemainingSeconds: 0,
+        lastRDetonateHitCount: 0,
+      };
+      const baseHero = makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 12,
+        maxHp: 2000,
+        hp: 1800,
+        attackDamage: 120,
+        shield: 280,
+      });
+      const iwVm = buildSkillBarViewModel(baseHero, { ironwall: iwRichSnap })!;
+      // Both E taunt & R seal ring report independent activeBuffSeconds
+      expect(iwVm.slots[2]?.activeBuffSeconds).toBeCloseTo(2.4, 3);
+      expect(iwVm.slots[3]?.activeBuffSeconds).toBeCloseTo(3.6, 3);
+
+      handle.update(iwVm);
+      expect(statusTagsEl.innerHTML).toContain('岩契 8/10 (-8%伤)');
+      expect(statusTagsEl.innerHTML).toContain('磐岩震波!');
+      expect(statusTagsEl.innerHTML).toContain('裂垣聚敌 5 · -35%CD!');
+      expect(statusTagsEl.innerHTML).toContain('护塔分盾 +112 · 2.6s');
+      expect(statusTagsEl.innerHTML).toContain('嘲讽 5敌 · 2.4s');
+      expect(statusTagsEl.innerHTML).toContain('封岳定身 5敌 · 3.6s（蓄二爆）');
+
+      // Passive 'P' tooltip displays live rock-wave & shield formula and refreshes when maxHp increases
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('满10层岩波：32 + 3.5% 最大生命');
+      expect(tooltipEl.innerHTML).toContain('当前岩波约 102（税前） · 护盾约 88');
+
+      const tankierVm = buildSkillBarViewModel(
+        { ...baseHero, maxHp: 3000, hp: 2800 },
+        { ironwall: iwRichSnap },
+      )!;
+      handle.update(tankierVm);
+      expect(tooltipEl.innerHTML).toContain('当前岩波约 137（税前） · 护盾约 118');
+
+      // Q / W / E / R tooltips include clarification suffixes & live estimates
+      handle.setTooltipSlot('Q');
+      expect(tooltipEl.innerHTML).toContain('260码顶盾聚拢 · 命中≥3敌返35%冷却');
+      handle.setTooltipSlot('W');
+      expect(tooltipEl.innerHTML).toContain('260码护塔+40%分盾');
+      expect(tooltipEl.innerHTML).toContain('护塔分盾约');
+      handle.setTooltipSlot('E');
+      expect(tooltipEl.innerHTML).toContain('破甲 18%/28% 持续4s');
+      expect(tooltipEl.innerHTML).toContain('嘲讽 2.8s · 破甲 28%');
+      handle.setTooltipSlot('R');
+      expect(tooltipEl.innerHTML).toContain('定身 3.8s');
+      expect(tooltipEl.innerHTML).toContain('12级二爆约');
+
+      // Post-detonation celebration pill after seal ring expires
+      handle.update(
+        buildSkillBarViewModel(baseHero, {
+          ironwall: {
+            ...iwRichSnap,
+            activeSealRings: 0,
+            sealRingRemainingSeconds: 0,
+            lastTauntCount: 0,
+            tauntRemainingSeconds: 0,
+            rDetonateFlashRemainingSeconds: 2.8,
+            lastRDetonateHitCount: 7,
+          },
+        })!,
+      );
+      expect(statusTagsEl.innerHTML).toContain('千钧引爆命中 7敌!');
+      expect(statusTagsEl.innerHTML).not.toContain('封岳定身');
+
+      handle.destroy();
     });
   });
 
