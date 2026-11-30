@@ -98,18 +98,18 @@ const DAMAGE_MIN_SEP_Y = 22;
 const CHAIN_CALLOUT_DEDUP_SEC = 0.25;
 const CHAIN_CALLOUT_DEDUP_RADIUS_SQ = 140 * 140;
 /**
- * Outward flank offsets `[lateralDist, verticalOffset]` around a target's head so floating damage
- * numbers fan cleanly to the left & right instead of stacking over enemy silhouettes in AoE bursts.
+ * Outward flank offsets `[lateralDist, verticalOffset]` anchored outside the local enemy pack's
+ * left/right edge so AoE damage numbers form two crisp flanking columns with zero silhouette occlusion.
  */
 const DAMAGE_FLANK_OFFSETS: ReadonlyArray<readonly [number, number]> = [
-  [38, -4],
-  [38, -26],
-  [78, -12],
-  [78, -36],
-  [44, -48],
-  [114, -22],
-  [84, -58],
-  [118, -46],
+  [34, -2],
+  [34, -24],
+  [34, 20],
+  [76, -12],
+  [76, -34],
+  [76, 10],
+  [34, -46],
+  [76, -56],
 ];
 const CULL_PADDING = 160;
 
@@ -353,6 +353,7 @@ export class BattlefieldRenderer {
   private readonly presentUnitIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitPositions = new Map<EntityId, Vec2>();
+  private readonly aliveEnemyPositionsScratch: Vec2[] = [];
   private readonly allyUnitIds = new Set<EntityId>();
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
   private readonly heroFacings = new Map<EntityId, number>();
@@ -519,6 +520,7 @@ export class BattlefieldRenderer {
 
     // Cache unit positions, ally membership & hero facing for event VFX lookups
     this.unitPositions.clear();
+    this.aliveEnemyPositionsScratch.length = 0;
     this.allyUnitIds.clear();
     this.heroFacings.clear();
     for (let i = 0; i < view.units.length; i++) {
@@ -526,6 +528,8 @@ export class BattlefieldRenderer {
       this.unitPositions.set(u.id, u.pos);
       if (u.team === 'ally') {
         this.allyUnitIds.add(u.id);
+      } else if (u.alive) {
+        this.aliveEnemyPositionsScratch.push(u.pos);
       }
       if (u.kind === 'hero') {
         this.heroFacings.set(u.id, u.facing);
@@ -4572,8 +4576,28 @@ export class BattlefieldRenderer {
       }
     }
 
-    // 2. Fan distinct-target damage numbers cleanly to the left & right flanks of the target/cluster
-    //    so AoE teamfight numbers NEVER pile directly on top of enemy silhouettes.
+    // 2. Anchor outgoing AoE damage outside the local enemy pack's left/right boundary so numbers
+    //    NEVER drift inward over neighbouring enemy silhouettes in dense teamfights.
+    let packMinX = x;
+    let packMaxX = x;
+    let packCount = 0;
+    if (!urgent) {
+      const targetBodyY = y + 24;
+      for (let i = 0; i < this.aliveEnemyPositionsScratch.length; i++) {
+        const ep = this.aliveEnemyPositionsScratch[i];
+        if (Math.abs(ep.x - x) <= 105 && Math.abs(ep.y - targetBodyY) <= 85) {
+          if (ep.x < packMinX) packMinX = ep.x;
+          if (ep.x > packMaxX) packMaxX = ep.x;
+          packCount += 1;
+        }
+      }
+      if (packCount >= 2) {
+        packMinX = Math.max(packMinX, x - 90);
+        packMaxX = Math.min(packMaxX, x + 90);
+      }
+    }
+    const packCenterX = (packMinX + packMaxX) * 0.5;
+
     let leftNearby = 0;
     let rightNearby = 0;
     for (let i = 0; i < this.floatingTexts.length; i++) {
@@ -4585,17 +4609,27 @@ export class BattlefieldRenderer {
       const easeOut = 1 - (1 - p) * (1 - p);
       const curX = item.startX + item.driftX * easeOut;
       const curY = item.startY - item.riseY * easeOut;
-      if (Math.abs(curX - x) < 160 && Math.abs(curY - y) < 95) {
-        if (curX <= x) {
+      if (Math.abs(curX - packCenterX) < 200 && Math.abs(curY - y) < 110) {
+        if (curX <= packCenterX) {
           leftNearby += 1;
         } else {
           rightNearby += 1;
         }
       }
     }
-    const primarySign = leftNearby <= rightNearby ? -1 : 1;
+    const primarySign =
+      packCount >= 2 && Math.abs(x - packCenterX) > 6
+        ? x < packCenterX
+          ? -1
+          : 1
+        : leftNearby <= rightNearby
+          ? -1
+          : 1;
 
-    let chosenX = x + primarySign * DAMAGE_FLANK_OFFSETS[0][0];
+    const anchorForSide = (sign: number): number =>
+      packCount >= 2 ? (sign < 0 ? packMinX : packMaxX) : x;
+
+    let chosenX = anchorForSide(primarySign) + primarySign * DAMAGE_FLANK_OFFSETS[0][0];
     let chosenY = y + DAMAGE_FLANK_OFFSETS[0][1];
     let chosenSign = primarySign;
     let foundFreeSpot = false;
@@ -4603,7 +4637,7 @@ export class BattlefieldRenderer {
       const [latMag, dy] = DAMAGE_FLANK_OFFSETS[i];
       for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
         const sign = sideIdx === 0 ? primarySign : -primarySign;
-        const candX = x + sign * latMag;
+        const candX = anchorForSide(sign) + sign * latMag;
         const candY = y + dy;
         if (this.isFloatingTextSpotFree(candX, candY)) {
           chosenX = candX;
