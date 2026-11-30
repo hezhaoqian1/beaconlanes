@@ -1494,4 +1494,105 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('renders Tidebreaker passive live formula with HP/alive refresh, Q/W/E/R clarifications, and Q2/W/R payoff HUD pills', () => {
+    const tbLv12Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: '断潮客',
+        silhouette: 'blade',
+        level: 12,
+        hp: 700,
+        maxHp: 2000,
+        attackDamage: 120,
+        alive: true,
+      }),
+      {
+        tidebreaker: {
+          missingHpPercent: 65,
+          passiveDamageBonusPercent: 33,
+          passiveAttackSpeedBonusPercent: 18.2,
+          q2Ready: true,
+          q2RemainingSeconds: 2.3,
+          stanceRemainingSeconds: 1.1,
+          stanceStoredDamage: 185,
+          lastRKillCount: 2,
+          lastRRefundPercent: 12,
+          lastQ2ExecuteCount: 2,
+          q2ExecuteFlashRemainingSeconds: 1.8,
+          lastWCounterHitCount: 0,
+          lastWCounterHeal: 0,
+          wCounterFlashRemainingSeconds: 0,
+          lastRShieldShatterCount: 3,
+          rSummaryFlashRemainingSeconds: 3.1,
+        },
+      },
+    )!;
+
+    // Passive「孤舟逆潮」at 65% missing HP (1300/2000): +33% dmg (round(0.65*50)=33), +18.2% AS
+    const pHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'P');
+    expect(pHtml).toContain('每损10%血：+5%全伤 / +2.8%攻速（上限70%损血：+35%伤/+19.6%攻速）');
+    expect(pHtml).toContain('当前已损 65% 血 · +33%伤 / +18.2%攻速');
+
+    // Q/W/E/R clarifications & E live mark heal estimate (7 + 2000*0.01 = 27)
+    const qHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'Q');
+    expect(qHtml).toContain('（一段80~250码突进 · 免费二段145码环斩，低于35%血+30%斩杀）');
+    const wHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'W');
+    expect(wHtml).toContain('（22%减伤 · 蓄伤17%上限60%生命 · 190码反震+等额回血）');
+    const eHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'E');
+    expect(eHtml).toContain('（380码穿透30%/40%减速 · 拉近精英/攻城并3s裂浪印记减Q冷0.6s）');
+    expect(eHtml).toContain('裂浪回血约 +27/击');
+    const rHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'R');
+    expect(rHtml).toContain(
+      '（620码破盾贯通 · 多目标每敌-12%下限55% · 首领削盾35%上限320/480 · 12级每斩返6%冷上限30%）',
+    );
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      handle.update(tbLv12Vm);
+      expect(statusTagsEl.innerHTML).toContain('逆潮 +33%伤/+18.2%攻速');
+      expect(statusTagsEl.innerHTML).toContain('二段回潮 2.3s');
+      expect(statusTagsEl.innerHTML).toContain('破浪斩杀 2敌!');
+      expect(statusTagsEl.innerHTML).toContain('饮潮 1.1s (蓄185)');
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2 · 返12%CD · 破盾 3');
+
+      // Passive tooltip immediately refreshes on HP change & death (alive: false -> 0%)
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain('当前已损 65% 血 · +33%伤 / +18.2%攻速');
+      handle.update({ ...tbLv12Vm, hp: 2000 });
+      expect(tooltipEl.innerHTML).toContain('当前已损 0% 血 · +0%伤 / +0%攻速');
+      handle.update({ ...tbLv12Vm, hp: 0, alive: false });
+      expect(tooltipEl.innerHTML).toContain('当前已损 0% 血 · +0%伤 / +0%攻速');
+
+      // W stance expired -> counter burst flash pill; R shatter-only pill (0 kills); 0.1s floor
+      handle.update({
+        ...tbLv12Vm,
+        tidebreaker: {
+          ...tbLv12Vm.tidebreaker!,
+          q2RemainingSeconds: 0.02,
+          stanceRemainingSeconds: 0,
+          stanceStoredDamage: 0,
+          lastWCounterHitCount: 4,
+          lastWCounterHeal: 210,
+          wCounterFlashRemainingSeconds: 1.6,
+          lastRKillCount: 0,
+          lastRRefundPercent: 0,
+          lastRShieldShatterCount: 2,
+          rSummaryFlashRemainingSeconds: 2.0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('二段回潮 0.1s');
+      expect(statusTagsEl.innerHTML).toContain('饮潮反震 4敌·回+210');
+      expect(statusTagsEl.innerHTML).toContain('沧海破盾 2敌!');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      handle.destroy();
+    });
+  });
 });

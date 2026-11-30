@@ -34,11 +34,11 @@ import {
   STARSPARK_CHAIN_DETONATE_RADIUS,
   STARSPARK_Q_BASE_RADIUS,
   STARSPARK_Q_RANGE,
-  TIDEBREAKER_E_RANGE,
-  TIDEBREAKER_Q2_RADIUS,
+  TIDEBREAKER_Q_CAPSULE_HALF_WIDTH,
   TIDEBREAKER_Q_DASH_DISTANCE,
+  TIDEBREAKER_Q_END_RADIUS,
+  TIDEBREAKER_R_HALF_WIDTH,
   TIDEBREAKER_R_RANGE,
-  TIDEBREAKER_W_BURST_RADIUS,
   WINDPLUME_PIERCING_SHOT_INTERVAL,
   WINDPLUME_W_RANGE_BONUS,
   computeIronwallEPreview,
@@ -58,7 +58,10 @@ import {
   computeStarsparkQPreview,
   computeStarsparkRPreview,
   computeStarsparkWPreview,
+  computeTidebreakerEPreview,
+  computeTidebreakerQPreview,
   computeTidebreakerRPreview,
+  computeTidebreakerWPreview,
   computeWindplumeEPreview,
   computeWindplumeQPreview,
   computeWindplumeRPreview,
@@ -66,7 +69,6 @@ import {
   createHeroSystem,
   getXpToNextLevel,
   resolveNightswallowRTarget,
-  resolveTidebreakerQDashDistance,
   type NightswallowPlayBounds,
 } from '../sim/heroes';
 import {
@@ -496,6 +498,91 @@ function playStarsparkCue(kind: StarsparkCueKind): void {
   }
 }
 
+type TidebreakerCueKind =
+  | 'q1_dash'
+  | 'q2_slash'
+  | 'q2_execute'
+  | 'w_stance'
+  | 'w_burst'
+  | 'e_tether'
+  | 'r_cleave'
+  | 'r_shatter';
+
+const seenTidebreakerZoneIds = new Set<number>();
+const tidebreakerCueLog: Array<{ kind: TidebreakerCueKind; tick: number }> = [];
+
+function playTidebreakerCue(kind: TidebreakerCueKind): void {
+  const tick = latestView ? latestView.tick : 0;
+  tidebreakerCueLog.push({ kind, tick });
+  if (tidebreakerCueLog.length > 48) {
+    tidebreakerCueLog.shift();
+  }
+  try {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!lanternAudioCtx) {
+      lanternAudioCtx = new AudioCtor();
+    }
+    if (lanternAudioCtx.state === 'suspended') {
+      void lanternAudioCtx.resume().catch(() => {});
+    }
+    const ac = lanternAudioCtx;
+    const now = ac.currentTime;
+    const playTone = (
+      startFreq: number,
+      endFreq: number,
+      delay: number,
+      dur: number,
+      peakGain: number,
+      type: OscillatorType = 'triangle',
+    ) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(36, startFreq), now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(36, endFreq), now + delay + dur);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.linearRampToValueAtTime(peakGain, now + delay + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (kind === 'q1_dash') {
+      playTone(260, 140, 0, 0.2, 0.1, 'sawtooth');
+      playTone(420, 290, 0.02, 0.16, 0.06, 'triangle');
+    } else if (kind === 'q2_slash') {
+      playTone(360, 190, 0, 0.2, 0.105, 'sawtooth');
+      playTone(580, 390, 0.02, 0.17, 0.065, 'triangle');
+    } else if (kind === 'q2_execute') {
+      playTone(520, 220, 0, 0.24, 0.12, 'sawtooth');
+      playTone(880, 1174.66, 0.03, 0.22, 0.075, 'triangle');
+    } else if (kind === 'w_stance') {
+      playTone(146.83, 220, 0, 0.34, 0.095, 'triangle');
+      playTone(293.66, 329.63, 0.04, 0.28, 0.06, 'sine');
+    } else if (kind === 'w_burst') {
+      playTone(120, 48, 0, 0.38, 0.14, 'triangle');
+      playTone(392, 587.33, 0.03, 0.32, 0.08, 'sine');
+    } else if (kind === 'e_tether') {
+      playTone(480, 210, 0, 0.22, 0.095, 'sawtooth');
+      playTone(310, 190, 0.05, 0.18, 0.065, 'triangle');
+    } else if (kind === 'r_cleave') {
+      playTone(165, 55, 0, 0.54, 0.15, 'sawtooth');
+      playTone(330, 180, 0.03, 0.46, 0.1, 'triangle');
+      playTone(660, 440, 0.06, 0.38, 0.065, 'sine');
+    } else if (kind === 'r_shatter') {
+      playTone(987.77, 1480, 0, 0.2, 0.09, 'triangle');
+      playTone(1318.5, 659.25, 0.03, 0.24, 0.075, 'sawtooth');
+    }
+  } catch {
+    // Graceful no-op in headless/restricted audio environments
+  }
+}
+
 function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   const param = new URLSearchParams(window.location.search).get('hero');
   if (ALL_SHOWCASE_HERO_IDS.includes(param as ShowcaseHeroId)) {
@@ -585,6 +672,8 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   windplumeCueLog.length = 0;
   seenStarsparkZoneIds.clear();
   starsparkCueLog.length = 0;
+  seenTidebreakerZoneIds.clear();
+  tidebreakerCueLog.length = 0;
   lastMoveX = 0;
   lastMoveY = 0;
 
@@ -672,13 +761,15 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
         const minHp =
           (heroId === 'ironwall' || heroId === 'windplume') && level >= 12
             ? 1800
-            : heroId === 'starspark' && level >= 12
-              ? 880
-              : heroId === 'windplume'
-                ? 640
-                : heroId === 'nightswallow'
-                  ? 680
-                  : 480;
+            : heroId === 'tidebreaker' && level >= 12
+              ? 1100
+              : heroId === 'starspark' && level >= 12
+                ? 880
+                : heroId === 'windplume'
+                  ? 640
+                  : heroId === 'nightswallow'
+                    ? 680
+                    : 480;
         for (const snap of ctx.world.units) {
           if (snap.alive && snap.team === 'enemy' && !buffedEnemyIds.has(snap.id)) {
             const live = ctx.getUnit(snap.id);
@@ -961,6 +1052,44 @@ function ingestEvents(events: readonly SimEvent[]): void {
             playStarsparkCue('r_telegraph');
             const lv12Note = (hero?.level ?? 1) >= 12 ? ' · 12级+3颗小星陨' : '';
             showBanner(`✦ 陨星天坠！0.85s 星图预警 · 眩晕 1.2s + 满层星灼${lv12Note} ✦`);
+          }
+        } else if (activeHeroId === 'tidebreaker') {
+          const tbSnap = heroSystem.getTidebreakerSnapshot(playerId, hero);
+          if (ev.slot === 'Q') {
+            if (isQ2) {
+              const execCount = tbSnap.lastQ2ExecuteCount ?? 0;
+              if (execCount <= 0) {
+                playTidebreakerCue('q2_slash');
+              }
+              const execNote =
+                execCount > 0 ? ` · 残血斩杀命中 ${execCount} 敌` : '';
+              showBanner(`◆ 回潮斩！145 码环斩 · <35% 血 +30% 斩杀${execNote} ◆`);
+            } else {
+              playTidebreakerCue('q1_dash');
+              const q2DurSec = Math.round(def.duration?.[0] ?? 3);
+              showBanner(
+                tbSnap.q2Ready
+                  ? `◆ 踏浪斩！动态突进 · ${q2DurSec}s 免费二段「回潮斩」就绪 ◆`
+                  : '◆ 踏浪斩！动态突进横斩 ◆',
+              );
+            }
+          } else if (ev.slot === 'W') {
+            playTidebreakerCue('w_stance');
+            showBanner('◆ 饮潮架势！22% 减伤蓄伤 · 结束 190 码反震并等额回血 ◆');
+          } else if (ev.slot === 'E') {
+            playTidebreakerCue('e_tether');
+            showBanner('◆ 断流锁刃！380 码穿透减速 · 拉近精英/攻城并挂 3s 裂浪印记 ◆');
+          } else if (ev.slot === 'R') {
+            playTidebreakerCue('r_cleave');
+            const shatterPart =
+              (tbSnap.lastRShieldShatterCount ?? 0) > 0
+                ? ` · 破盾 ${tbSnap.lastRShieldShatterCount} 敌`
+                : '';
+            const killPart =
+              tbSnap.lastRKillCount > 0
+                ? ` · 斩杀 ${tbSnap.lastRKillCount}（返 ${tbSnap.lastRRefundPercent}% CD）`
+                : '';
+            showBanner(`◆ 沧海一断！620×165 破盾贯通${shatterPart}${killPart} ◆`);
           }
         } else {
           showBanner(`${heroDef.name}施放 [${key}] ${isQ2 ? '回潮斩' : def.name}`);
@@ -1334,6 +1463,56 @@ function stepSimulation(): void {
         });
       }
     }
+  } else if (activeHeroId === 'tidebreaker') {
+    for (const z of latestView.zones) {
+      if (seenTidebreakerZoneIds.has(z.id)) continue;
+      if (z.label === '破浪斩杀') {
+        seenTidebreakerZoneIds.add(z.id);
+        playTidebreakerCue('q2_execute');
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 46,
+          amount: 1,
+          label: '★ 破浪斩杀!',
+          color: '#fef08a',
+          age: 0,
+          duration: 1.2,
+          scale: 1.26,
+        });
+      } else if (z.label === '饮潮反震') {
+        seenTidebreakerZoneIds.add(z.id);
+        playTidebreakerCue('w_burst');
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 54,
+          amount: 1,
+          label: '★ 饮潮反震!',
+          color: '#ffba7a',
+          age: 0,
+          duration: 1.25,
+          scale: 1.26,
+        });
+      } else if (z.label === '断潮破盾') {
+        seenTidebreakerZoneIds.add(z.id);
+        playTidebreakerCue('r_shatter');
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 50,
+          amount: 1,
+          label: '★ 断潮破盾!',
+          color: COLOR_SHIELD_CYAN,
+          age: 0,
+          duration: 1.2,
+          scale: 1.24,
+        });
+      }
+    }
   }
   lanternSanctuaryFlashAge += SIM_DT;
   ironwallFlashAge += SIM_DT;
@@ -1598,96 +1777,209 @@ function drawIronwallShapePreview(
 function drawTidebreakerShapePreview(
   hero: UnitState,
   slot: SkillSlot,
-  aimDir: Vec2,
+  _aimDir: Vec2,
   alphaScale: number,
   isQ2Override?: boolean,
   targetPosOverride?: Vec2,
 ): void {
-  const angle = Math.atan2(aimDir.y, aimDir.x);
+  const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
+  const playBounds = getM0PlayBounds(latestView);
   const tbSnap = heroSystem.getTidebreakerSnapshot(hero.id, hero);
   const showQ2 = isQ2Override ?? tbSnap.q2Ready;
+  const unitMap = new Map<EntityId, UnitState>();
+  for (const u of latestView.units) {
+    if (u.alive) unitMap.set(u.id, u);
+  }
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      if (showQ2) {
-        // 二段回潮斩：145 码环斩 + 标出 <35% 血斩杀目标
+      const qPrev = computeTidebreakerQPreview(
+        hero,
+        latestView.units,
+        showQ2,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        playBounds,
+      );
+      if (qPrev.isQ2) {
+        // 二段回潮斩：1:1 145 码环斩 + <35% 血斩杀目标金环高亮
+        const execSet = new Set(qPrev.executeTargetIds);
         ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.16 * alphaScale).toFixed(3)})`;
         ctx2d.beginPath();
-        ctx2d.arc(hero.pos.x, hero.pos.y, TIDEBREAKER_Q2_RADIUS, 0, Math.PI * 2);
+        ctx2d.arc(qPrev.startPos.x, qPrev.startPos.y, qPrev.radius, 0, Math.PI * 2);
         ctx2d.fill();
         ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.92 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 2.6;
         ctx2d.stroke();
-        for (const u of latestView.units) {
-          if (!u.alive || u.team !== 'enemy') continue;
-          if (
-            u.hp / Math.max(1, u.maxHp) < 0.35 &&
-            Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= TIDEBREAKER_Q2_RADIUS + u.radius
-          ) {
-            ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
-            ctx2d.lineWidth = 2.4;
-            ctx2d.beginPath();
-            ctx2d.arc(u.pos.x, u.pos.y, u.radius + 8, 0, Math.PI * 2);
-            ctx2d.stroke();
-          }
+        for (const tid of qPrev.hitTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          const isExec = execSet.has(tid);
+          ctx2d.strokeStyle = isExec
+            ? `rgba(254, 240, 138, ${(0.96 * alphaScale).toFixed(3)})`
+            : `rgba(255, 186, 122, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isExec ? 2.6 : 1.7;
+          ctx2d.beginPath();
+          ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isExec ? 8 : 5), 0, Math.PI * 2);
+          ctx2d.stroke();
         }
       } else {
-        // 一段踏浪斩：悬停按光标距离动态收放 80~250 码；施法残影严格取 startPos -> endPos 真实位移长度（贴墙钳位不探出墙外）
-        const dashDist = targetPosOverride
-          ? Math.hypot(targetPosOverride.x - hero.pos.x, targetPosOverride.y - hero.pos.y)
-          : resolveTidebreakerQDashDistance(hero, screenToWorld(mouseScreen));
+        // 一段踏浪斩：1:1 动态收放 [80, 250] 码（含 playBounds 钳位与定身态拦截）+ 终点 135 码斩弧
+        const dashLen = qPrev.dashDistance;
+        const ang =
+          dashLen > 1e-4
+            ? Math.atan2(qPrev.endPos.y - qPrev.startPos.y, qPrev.endPos.x - qPrev.startPos.x)
+            : Math.atan2(qPrev.aimDir.y, qPrev.aimDir.x);
+        const isBlocked = qPrev.blockedByRoot || qPrev.blockedByControl;
+        const fillRgb = isBlocked ? '239, 68, 68' : '230, 126, 34';
+        const strokeRgb = isBlocked ? '248, 113, 113' : '255, 186, 122';
+
         if (!targetPosOverride) {
-          ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.32 * alphaScale).toFixed(3)})`;
+          ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.3 * alphaScale).toFixed(3)})`;
           ctx2d.lineWidth = 1.4;
           ctx2d.setLineDash([8, 6]);
           ctx2d.beginPath();
-          ctx2d.arc(hero.pos.x, hero.pos.y, TIDEBREAKER_Q_DASH_DISTANCE, 0, Math.PI * 2);
+          ctx2d.arc(qPrev.startPos.x, qPrev.startPos.y, TIDEBREAKER_Q_DASH_DISTANCE, 0, Math.PI * 2);
           ctx2d.stroke();
           ctx2d.setLineDash([]);
         }
 
-        ctx2d.translate(hero.pos.x, hero.pos.y);
-        ctx2d.rotate(angle);
-        ctx2d.fillStyle = `rgba(230, 126, 34, ${(0.14 * alphaScale).toFixed(3)})`;
-        ctx2d.fillRect(0, -65, dashDist, 130);
-        ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.save();
+        ctx2d.translate(qPrev.startPos.x, qPrev.startPos.y);
+        ctx2d.rotate(ang);
+        ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.14 * alphaScale).toFixed(3)})`;
+        ctx2d.fillRect(
+          0,
+          -TIDEBREAKER_Q_CAPSULE_HALF_WIDTH,
+          dashLen,
+          TIDEBREAKER_Q_CAPSULE_HALF_WIDTH * 2,
+        );
+        ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.9 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 2.2;
-        ctx2d.strokeRect(0, -65, dashDist, 130);
+        if (isBlocked) ctx2d.setLineDash([8, 6]);
+        ctx2d.strokeRect(
+          0,
+          -TIDEBREAKER_Q_CAPSULE_HALF_WIDTH,
+          dashLen,
+          TIDEBREAKER_Q_CAPSULE_HALF_WIDTH * 2,
+        );
         ctx2d.beginPath();
-        ctx2d.arc(dashDist, 0, 135, -Math.PI * 0.55, Math.PI * 0.55);
+        ctx2d.arc(dashLen, 0, TIDEBREAKER_Q_END_RADIUS, -Math.PI * 0.55, Math.PI * 0.55);
         ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        ctx2d.restore();
+
+        for (const tid of qPrev.hitTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.88 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.beginPath();
+          ctx2d.arc(u.pos.x, u.pos.y, u.radius + 6, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'W': {
-      // 饮潮架势（F）：190 码蓄势反震环
-      ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.1 * alphaScale).toFixed(3)})`;
+      // 饮潮架势（F）：1:1 190 码蓄势反震环 + 命中目标外环
+      const wPrev = computeTidebreakerWPreview(hero, latestView.units, tbSnap.stanceStoredDamage);
+      ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.11 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, TIDEBREAKER_W_BURST_RADIUS, 0, Math.PI * 2);
+      ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(230, 126, 34, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.4;
+      ctx2d.strokeStyle = `rgba(230, 126, 34, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.5;
       ctx2d.setLineDash([10, 6]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
+      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.48 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.radius * 0.62, 0, Math.PI * 2);
+      ctx2d.stroke();
+      for (const tid of wPrev.hitTargetIds) {
+        const u = unitMap.get(tid);
+        if (!u) continue;
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.86 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.beginPath();
+        ctx2d.arc(u.pos.x, u.pos.y, u.radius + 6, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
       break;
     }
     case 'E': {
-      // 断流锁刃：380×70 直线穿透锁链
-      ctx2d.translate(hero.pos.x, hero.pos.y);
-      ctx2d.rotate(angle);
+      // 断流锁刃：1:1 380×70 直线穿透锁链 + 精英/攻城/首领拉近落点向量与裂浪印记环
+      const ePrev = computeTidebreakerEPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        playBounds,
+      );
+      const ang = Math.atan2(ePrev.aimDir.y, ePrev.aimDir.x);
+      const prioSet = new Set(ePrev.pullAndMarkTargetIds);
+      ctx2d.save();
+      ctx2d.translate(ePrev.startPos.x, ePrev.startPos.y);
+      ctx2d.rotate(ang);
       ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.14 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(0, -35, TIDEBREAKER_E_RANGE, 70);
-      ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.fillRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
+      ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.9 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
-      ctx2d.strokeRect(0, -35, TIDEBREAKER_E_RANGE, 70);
+      ctx2d.strokeRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
+      ctx2d.restore();
+
+      for (const tid of ePrev.hitTargetIds) {
+        const u = unitMap.get(tid);
+        if (!u) continue;
+        const isPrio = prioSet.has(tid);
+        ctx2d.strokeStyle = isPrio
+          ? `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(255, 186, 122, ${(0.78 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isPrio ? 2.5 : 1.7;
+        ctx2d.beginPath();
+        ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isPrio ? 8 : 5), 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const pull of ePrev.pullPreviews) {
+        const pdx = pull.toPos.x - pull.fromPos.x;
+        const pdy = pull.toPos.y - pull.fromPos.y;
+        const pd = Math.hypot(pdx, pdy);
+        if (pd < 6) continue;
+        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.2;
+        ctx2d.setLineDash([5, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        const pAng = Math.atan2(pdy, pdx);
+        ctx2d.save();
+        ctx2d.translate(pull.toPos.x, pull.toPos.y);
+        ctx2d.rotate(pAng);
+        ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.moveTo(6, 0);
+        ctx2d.lineTo(-4, -4);
+        ctx2d.lineTo(-4, 4);
+        ctx2d.closePath();
+        ctx2d.fill();
+        ctx2d.restore();
+      }
       break;
     }
     case 'R': {
-      // 沧海一断：620×165 宽幅贯路潮刃横扫整条兵线
-      const halfW = 82.5;
-      ctx2d.translate(hero.pos.x, hero.pos.y);
-      ctx2d.rotate(angle);
+      // 沧海一断：1:1 620×165 宽幅贯路潮刃横扫整条兵线 + 破盾/斩杀锁定环
+      const rPrev = computeTidebreakerRPreview(hero, latestView.units, worldTarget);
+      const ang = Math.atan2(rPrev.endPos.y - rPrev.startPos.y, rPrev.endPos.x - rPrev.startPos.x);
+      const halfW = TIDEBREAKER_R_HALF_WIDTH;
+      ctx2d.save();
+      ctx2d.translate(rPrev.startPos.x, rPrev.startPos.y);
+      ctx2d.rotate(ang);
       ctx2d.fillStyle = `rgba(230, 126, 34, ${(0.16 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -halfW, TIDEBREAKER_R_RANGE, halfW * 2);
       ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.95 * alphaScale).toFixed(3)})`;
@@ -1700,6 +1992,21 @@ function drawTidebreakerShapePreview(
         ctx2d.moveTo(d - 24, -halfW + 14);
         ctx2d.lineTo(d + 16, 0);
         ctx2d.lineTo(d - 24, halfW - 14);
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+
+      for (const t of rPrev.targets) {
+        const u = unitMap.get(t.unitId);
+        if (!u) continue;
+        ctx2d.strokeStyle = t.shattersShieldOrDr
+          ? `rgba(142, 242, 255, ${(0.95 * alphaScale).toFixed(3)})`
+          : t.willKill
+            ? `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(255, 186, 122, ${(0.82 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = t.willKill || t.shattersShieldOrDr ? 2.6 : 1.8;
+        ctx2d.beginPath();
+        ctx2d.arc(u.pos.x, u.pos.y, u.radius + (t.willKill || t.shattersShieldOrDr ? 8 : 5), 0, Math.PI * 2);
         ctx2d.stroke();
       }
       break;
@@ -2879,15 +3186,131 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
 }
 
 /**
- * 断潮客 R「沧海一断」顶层多目标衰减阶梯（100%/88%/76%/64%/55%）与 Lv12 击杀返 CD 预估。
+ * 断潮客顶层战术预览与饮潮架势蓄伤环：
+ * - 生效中 W「饮潮架势」：围绕断潮客显示脉冲蓄伤环与当前蓄伤读数；
+ * - 悬停 Q / F(W) / E / R：视口安全单胶囊读数 + R 多目标衰减阶梯（100%/88%/76%/64%/55%）。
  */
 function drawTidebreakerPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
-  if (!hero.alive || hero.heroId !== 'tidebreaker' || hoveredSkill !== 'R') {
+  if (!hero.alive || hero.heroId !== 'tidebreaker') {
+    return;
+  }
+  const tbSnap = heroSystem.getTidebreakerSnapshot(hero.id, hero);
+
+  // Live W stance charging ring around Tidebreaker even when not hovering any skill
+  if (tbSnap.stanceRemainingSeconds > 0) {
+    const pulse = 1 + Math.sin(elapsedTime * 11) * 0.05;
+    ctx2d.save();
+    ctx2d.strokeStyle = 'rgba(255, 186, 122, 0.92)';
+    ctx2d.lineWidth = 3.2;
+    ctx2d.beginPath();
+    ctx2d.arc(hero.pos.x, hero.pos.y, (hero.radius + 14) * pulse, 0, Math.PI * 2);
+    ctx2d.stroke();
+    ctx2d.strokeStyle = 'rgba(254, 240, 138, 0.65)';
+    ctx2d.lineWidth = 1.6;
+    ctx2d.setLineDash([7, 5]);
+    ctx2d.beginPath();
+    ctx2d.arc(hero.pos.x, hero.pos.y, hero.radius + 24, elapsedTime * 2.2, elapsedTime * 2.2 + Math.PI * 2);
+    ctx2d.stroke();
+    ctx2d.setLineDash([]);
+    ctx2d.restore();
+  }
+
+  if (!hoveredSkill) {
     return;
   }
   const worldTarget = screenToWorld(mouseScreen);
+  const clampPillY = (rawY: number): number =>
+    Math.max(camY - VIEW_H * 0.5 + 94, Math.min(camY - VIEW_H * 0.5 + 192, rawY));
+
+  if (hoveredSkill === 'Q') {
+    const qPrev = computeTidebreakerQPreview(
+      hero,
+      view.units,
+      tbSnap.q2Ready,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      getM0PlayBounds(view),
+    );
+    const label = qPrev.blockedByRoot
+      ? '定身中 · 无法突进'
+      : qPrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : qPrev.isQ2
+          ? qPrev.executeTargetIds.length > 0
+            ? `回潮斩 · 命中 ${qPrev.hitTargetIds.length}敌 · 残血斩杀 ×${qPrev.executeTargetIds.length}`
+            : `回潮斩 · 命中 ${qPrev.hitTargetIds.length}敌 · 145码环斩`
+          : `踏浪斩 · 突进 ${Math.round(qPrev.dashDistance)}码 · 命中 ${qPrev.hitTargetIds.length}敌`;
+    drawOverlayPillLabel(
+      label,
+      qPrev.isQ2 ? qPrev.startPos.x : (qPrev.startPos.x + qPrev.endPos.x) * 0.5,
+      clampPillY(Math.min(qPrev.startPos.y, qPrev.endPos.y) - 26),
+      qPrev.blockedByRoot || qPrev.blockedByControl ? '#fca5a5' : '#fef08a',
+      qPrev.blockedByRoot || qPrev.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : 'rgba(242, 184, 75, 0.92)',
+    );
+    return;
+  }
+
+  if (hoveredSkill === 'W') {
+    const wPrev = computeTidebreakerWPreview(hero, view.units, tbSnap.stanceStoredDamage);
+    const label = wPrev.blockedByControl
+      ? '受控中 · 无法施放'
+      : `饮潮架势 · 190码命中 ${wPrev.hitTargetIds.length}敌 · 反震约 ${Math.round(wPrev.expectedBurstDamage)}`;
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x,
+      clampPillY(hero.pos.y - wPrev.radius + 20),
+      wPrev.blockedByControl ? '#fca5a5' : '#ffba7a',
+      wPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(230, 126, 34, 0.92)',
+    );
+    return;
+  }
+
+  if (hoveredSkill === 'E') {
+    const ePrev = computeTidebreakerEPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      getM0PlayBounds(view),
+    );
+    const pullNote =
+      ePrev.pullAndMarkTargetIds.length > 0
+        ? ` · 拉近印记 ${ePrev.pullAndMarkTargetIds.length}目标`
+        : '';
+    const label = !ePrev.unlocked
+      ? 'E 2级解锁'
+      : ePrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `断流锁刃 · 命中 ${ePrev.hitTargetIds.length}敌 · ${ePrev.slowPercent}%减速${pullNote}`;
+    drawOverlayPillLabel(
+      label,
+      (ePrev.startPos.x + ePrev.endPos.x) * 0.5,
+      clampPillY((ePrev.startPos.y + ePrev.endPos.y) * 0.5 - 24),
+      ePrev.pullAndMarkTargetIds.length > 0 ? '#fef08a' : '#ffba7a',
+      ePrev.pullAndMarkTargetIds.length > 0
+        ? 'rgba(254, 240, 138, 0.92)'
+        : 'rgba(230, 126, 34, 0.9)',
+    );
+    return;
+  }
+
+  if (hoveredSkill !== 'R') {
+    return;
+  }
   const preview = computeTidebreakerRPreview(hero, view.units, worldTarget);
   if (!preview.canCast) {
+    const blockedLabel = (hero.level ?? 1) < 6 ? 'R 6级解锁' : '受控中 · 无法施放';
+    drawOverlayPillLabel(
+      blockedLabel,
+      hero.pos.x,
+      clampPillY(hero.pos.y - hero.radius - 34),
+      '#fca5a5',
+      'rgba(239, 68, 68, 0.92)',
+    );
     return;
   }
 
@@ -2915,11 +3338,11 @@ function drawTidebreakerPredictabilityOverlay(view: SimWorldView, hero: UnitStat
   const refundStr =
     preview.estimatedCdRefundPercent > 0 ? ` · 返CD ${preview.estimatedCdRefundPercent}%` : '';
   drawOverlayPillLabel(
-    `R 增伤×${multStr} · 命中 ${preview.targets.length} · 预计斩杀 ${preview.estimatedKills}${refundStr}`,
+    `沧海一断 ×${multStr} · 命中 ${preview.targets.length}敌 · 预计斩杀 ${preview.estimatedKills}${refundStr}`,
     hero.pos.x,
-    hero.pos.y - hero.radius - 34,
+    clampPillY(hero.pos.y - hero.radius - 34),
     COLOR_WARM_IVORY,
-    'rgba(230, 126, 34, 0.9)',
+    'rgba(230, 126, 34, 0.92)',
   );
 }
 
@@ -4131,6 +4554,39 @@ function drawWorld(): void {
       continue;
     }
 
+    if (z.label === '破浪斩杀' || z.label === '饮潮反震' || z.label === '断潮破盾') {
+      const expand = 0.35 + 0.7 * (1 - ratio);
+      const curR = z.radius * expand;
+      ctx2d.globalAlpha = Math.max(0.16, ratio * 0.28);
+      ctx2d.fillStyle =
+        z.label === '断潮破盾'
+          ? COLOR_SHIELD_CYAN
+          : z.label === '破浪斩杀'
+            ? '#fef08a'
+            : '#ffba7a';
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = Math.max(0.3, ratio * 0.95);
+      ctx2d.strokeStyle =
+        z.label === '断潮破盾'
+          ? COLOR_SHIELD_CYAN
+          : z.label === '破浪斩杀'
+            ? '#fff3b0'
+            : '#ffba7a';
+      ctx2d.lineWidth = 3.8 * ratio + 1.2;
+      if (z.label === '断潮破盾') {
+        drawRegularPoly(z.pos.x, z.pos.y, curR, 6, elapsedTime * 1.6);
+      } else {
+        ctx2d.beginPath();
+        ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      }
+      ctx2d.stroke();
+      ctx2d.restore();
+      continue;
+    }
+
     ctx2d.globalAlpha = Math.max(0.08, ratio * 0.16);
     ctx2d.fillStyle = hex;
     ctx2d.beginPath();
@@ -4895,11 +5351,44 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     );
   },
   getStarsparkCueLog: () => starsparkCueLog.map((c) => ({ ...c })),
+  getTidebreakerQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'tidebreaker') return null;
+    const tbSnap = heroSystem.getTidebreakerSnapshot(hero.id, hero);
+    return computeTidebreakerQPreview(
+      hero,
+      latestView.units,
+      tbSnap.q2Ready,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      getM0PlayBounds(latestView),
+    );
+  },
+  getTidebreakerWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'tidebreaker') return null;
+    const tbSnap = heroSystem.getTidebreakerSnapshot(hero.id, hero);
+    return computeTidebreakerWPreview(hero, latestView.units, tbSnap.stanceStoredDamage);
+  },
+  getTidebreakerEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'tidebreaker') return null;
+    return computeTidebreakerEPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      getM0PlayBounds(latestView),
+    );
+  },
   getTidebreakerRPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'tidebreaker') return null;
     return computeTidebreakerRPreview(hero, latestView.units, screenToWorld(mouseScreen));
   },
+  getTidebreakerCueLog: () => tidebreakerCueLog.map((c) => ({ ...c })),
   getLanternkeeperQPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'lanternkeeper') return null;

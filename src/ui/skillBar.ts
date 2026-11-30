@@ -98,11 +98,32 @@ import {
   type StarsparkHudSnapshot,
 } from '../sim/heroes/starspark';
 import {
+  TIDEBREAKER_E_MARK_HEAL_BASE,
+  TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
+  TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
+  TIDEBREAKER_E_MARK_TICKS,
+  TIDEBREAKER_E_RANGE,
+  TIDEBREAKER_E_SLOW_BY_RANK,
   TIDEBREAKER_MAX_MISSING_HP_RATIO,
+  TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO,
   TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
   TIDEBREAKER_Q2_EXECUTE_HP_RATIO,
   TIDEBREAKER_Q2_EXECUTE_MULT,
+  TIDEBREAKER_Q2_RADIUS,
+  TIDEBREAKER_Q_DASH_DISTANCE,
+  TIDEBREAKER_Q_MIN_DASH_DISTANCE,
+  TIDEBREAKER_R_KILL_REFUND_PER_KILL,
+  TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS,
+  TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO,
+  TIDEBREAKER_R_MAX_KILL_REFUND,
   TIDEBREAKER_R_MAX_MISSING_BONUS,
+  TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
+  TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
+  TIDEBREAKER_R_RANGE,
+  TIDEBREAKER_W_BURST_RADIUS,
+  TIDEBREAKER_W_DR,
+  TIDEBREAKER_W_MAX_STORED_HP_RATIO,
+  TIDEBREAKER_W_RECORD_RATIO,
   type TidebreakerHudSnapshot,
 } from '../sim/heroes/tidebreaker';
 import {
@@ -341,6 +362,32 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const blockedPct = formatPercentRatio(LANTERNKEEPER_R_BLOCKED_HEAL_RATIO);
       const towerDr = formatPercentRatio(LANTERNKEEPER_R_LV12_TOWER_DR);
       return `（全图友军 ${durs}s无敌+驱散 · 结束回血+${blockedPct}抵挡伤害 · 12级 ${LANTERNKEEPER_R_TOWER_RADIUS}码护塔+${towerDr}减伤）`;
+    }
+    case 'tidebreaker_q': {
+      const execHp = formatPercentRatio(TIDEBREAKER_Q2_EXECUTE_HP_RATIO);
+      const execBonus = formatPercentRatio(TIDEBREAKER_Q2_EXECUTE_MULT - 1);
+      return `（一段${TIDEBREAKER_Q_MIN_DASH_DISTANCE}~${TIDEBREAKER_Q_DASH_DISTANCE}码突进 · 免费二段${TIDEBREAKER_Q2_RADIUS}码环斩，低于${execHp}血+${execBonus}斩杀）`;
+    }
+    case 'tidebreaker_w': {
+      const drPct = formatPercentRatio(TIDEBREAKER_W_DR);
+      const recPct = formatPercentRatio(TIDEBREAKER_W_RECORD_RATIO);
+      const capPct = formatPercentRatio(TIDEBREAKER_W_MAX_STORED_HP_RATIO);
+      return `（${drPct}减伤 · 蓄伤${recPct}上限${capPct}生命 · ${TIDEBREAKER_W_BURST_RADIUS}码反震+等额回血）`;
+    }
+    case 'tidebreaker_e': {
+      const slows = TIDEBREAKER_E_SLOW_BY_RANK.map(formatPercentRatio).join('/');
+      const markSec = formatFormulaNumber(TIDEBREAKER_E_MARK_TICKS / SIM_TICK_RATE);
+      const qRedSec = formatFormulaNumber(TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS / SIM_TICK_RATE);
+      return `（${TIDEBREAKER_E_RANGE}码穿透${slows}减速 · 拉近精英/攻城并${markSec}s裂浪印记减Q冷${qRedSec}s）`;
+    }
+    case 'tidebreaker_r': {
+      const decayPct = formatPercentRatio(TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT);
+      const minPct = formatPercentRatio(TIDEBREAKER_R_MULTI_TARGET_MIN_MULT);
+      const shredPct = formatPercentRatio(TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO);
+      const caps = TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS.map(formatFormulaNumber).join('/');
+      const killPct = formatPercentRatio(TIDEBREAKER_R_KILL_REFUND_PER_KILL);
+      const maxRefundPct = formatPercentRatio(TIDEBREAKER_R_MAX_KILL_REFUND);
+      return `（${TIDEBREAKER_R_RANGE}码破盾贯通 · 多目标每敌-${decayPct}下限${minPct} · 首领削盾${shredPct}上限${caps} · 12级每斩返${killPct}冷上限${maxRefundPct}）`;
     }
     default:
       return '';
@@ -611,6 +658,12 @@ export function formatSkillFormula(
             SIM_TICK_RATE,
         );
         noteParts.push(`${durSec}s全队无敌`);
+      }
+      if (def.id === 'tidebreaker_e') {
+        const markHeal = Math.round(
+          TIDEBREAKER_E_MARK_HEAL_BASE + safeHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
+        );
+        noteParts.push(`裂浪回血约 +${markHeal}/击`);
       }
       if (tbMods.extraFlat > 0) {
         noteParts.push(`含蓄伤 +${Math.round(tbMods.extraFlat)}`);
@@ -942,6 +995,36 @@ export function renderSkillBarTooltipHtml(
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
         <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
       </div>`;
+    } else if (vm.heroDef.id === 'tidebreaker') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const missingRatio =
+        liveStats.alive && liveStats.maxHp > 0
+          ? Math.max(
+              0,
+              Math.min(
+                TIDEBREAKER_MAX_MISSING_HP_RATIO,
+                (liveStats.maxHp - liveStats.hp) / liveStats.maxHp,
+              ),
+            )
+          : 0;
+      const curMissingPct = Math.round(missingRatio * 100);
+      const curDmgPct = Math.round(missingRatio * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 100);
+      const curAsPct = Math.round(missingRatio * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 1000) / 10;
+      const stepDmgPct = formatPercentRatio(TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 0.1);
+      const stepAsPct = formatPercentRatio(TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 0.1);
+      const maxMissingPct = formatPercentRatio(TIDEBREAKER_MAX_MISSING_HP_RATIO);
+      const maxDmgPct = formatPercentRatio(
+        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
+      );
+      const maxAsPct = formatPercentRatio(
+        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO,
+      );
+      const passiveFormulaMain = `每损10%血：+${stepDmgPct}全伤 / +${stepAsPct}攻速（上限${maxMissingPct}损血：+${maxDmgPct}伤/+${maxAsPct}攻速）`;
+      const passiveEstimateText = `当前已损 ${curMissingPct}% 血 · +${curDmgPct}%伤 / +${formatFormulaNumber(curAsPct)}%攻速`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
     }
     return `
       <div class="bl-tooltip-head">
@@ -1208,10 +1291,11 @@ export function mountSkillBar(
         lastVm.heroDef.id === 'lanternkeeper' ||
         lastVm.heroDef.id === 'ironwall' ||
         lastVm.heroDef.id === 'windplume' ||
-        lastVm.heroDef.id === 'starspark'
+        lastVm.heroDef.id === 'starspark' ||
+        lastVm.heroDef.id === 'tidebreaker'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
-              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}`;
+              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}:${s.hp.toFixed(0)}:${s.alive ? 1 : 0}`;
             })()
           : '';
       const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}${pLiveSuffix}`;
@@ -1431,7 +1515,10 @@ export function mountSkillBar(
       }
     } else if (vm.tidebreaker) {
       const tb = vm.tidebreaker;
-      const litPips = Math.max(0, Math.min(7, Math.floor(tb.missingHpPercent / 10)));
+      const litPips = Math.max(
+        0,
+        Math.min(7, Math.floor(finiteNonNegative(tb.missingHpPercent, 0) / 10)),
+      );
       const pipsKey = `tb:${litPips}/7`;
       if (pipsKey !== lastPipsKey) {
         lastPipsKey = pipsKey;
@@ -1439,8 +1526,11 @@ export function mountSkillBar(
       }
 
       const tags: string[] = [];
+      const dmgBonus = Math.round(finiteNonNegative(tb.passiveDamageBonusPercent, 0));
+      const asBonus = finiteNonNegative(tb.passiveAttackSpeedBonusPercent, 0);
+      const asSuffix = asBonus > 0 ? `/+${formatFormulaNumber(asBonus)}%攻速` : '';
       tags.push(
-        `<span class="bl-pill${tb.passiveDamageBonusPercent > 0 ? ' bl-pill--gold' : ''}">逆潮 +${tb.passiveDamageBonusPercent}%伤</span>`,
+        `<span class="bl-pill${dmgBonus > 0 ? ' bl-pill--gold' : ''}">逆潮 +${dmgBonus}%伤${asSuffix}</span>`,
       );
       if (tb.q2Ready) {
         const q2Sec = Math.max(0.1, finiteNonNegative(tb.q2RemainingSeconds, 0));
@@ -1448,15 +1538,36 @@ export function mountSkillBar(
           `<span class="bl-pill bl-pill--active">二段回潮 ${q2Sec.toFixed(1)}s</span>`,
         );
       }
-      if (tb.stanceRemainingSeconds > 0) {
+      const q2ExecFlashSec = finiteNonNegative(tb.q2ExecuteFlashRemainingSeconds, 0);
+      const q2ExecCount = Math.round(finiteNonNegative(tb.lastQ2ExecuteCount, 0));
+      if (q2ExecFlashSec > 0 && q2ExecCount > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">破浪斩杀 ${q2ExecCount}敌!</span>`);
+      }
+      const stanceSec = finiteNonNegative(tb.stanceRemainingSeconds, 0);
+      const wCounterFlashSec = finiteNonNegative(tb.wCounterFlashRemainingSeconds, 0);
+      const wCounterHits = Math.round(finiteNonNegative(tb.lastWCounterHitCount, 0));
+      const wCounterHeal = Math.round(finiteNonNegative(tb.lastWCounterHeal, 0));
+      if (stanceSec > 0) {
         tags.push(
-          `<span class="bl-pill bl-pill--gold">饮潮 ${tb.stanceRemainingSeconds.toFixed(1)}s (蓄${tb.stanceStoredDamage})</span>`,
+          `<span class="bl-pill bl-pill--gold">饮潮 ${Math.max(0.1, stanceSec).toFixed(1)}s (蓄${Math.round(finiteNonNegative(tb.stanceStoredDamage, 0))})</span>`,
+        );
+      } else if (wCounterFlashSec > 0 && (wCounterHits > 0 || wCounterHeal > 0)) {
+        const healPart = wCounterHeal > 0 ? `·回+${wCounterHeal}` : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--active">饮潮反震 ${wCounterHits}敌${healPart}</span>`,
         );
       }
-      if (tb.lastRKillCount > 0) {
+      const rKills = Math.round(finiteNonNegative(tb.lastRKillCount, 0));
+      const rRefundPct = Math.round(finiteNonNegative(tb.lastRRefundPercent, 0));
+      const rFlashSec = finiteNonNegative(tb.rSummaryFlashRemainingSeconds, 0);
+      const rShatters = Math.round(finiteNonNegative(tb.lastRShieldShatterCount, 0));
+      if (rKills > 0) {
+        const shatterPart = rFlashSec > 0 && rShatters > 0 ? ` · 破盾 ${rShatters}` : '';
         tags.push(
-          `<span class="bl-pill bl-pill--gold">斩杀 ${tb.lastRKillCount} · 返${tb.lastRRefundPercent}%CD</span>`,
+          `<span class="bl-pill bl-pill--gold">斩杀 ${rKills} · 返${rRefundPct}%CD${shatterPart}</span>`,
         );
+      } else if (rFlashSec > 0 && rShatters > 0) {
+        tags.push(`<span class="bl-pill bl-pill--gold">沧海破盾 ${rShatters}敌!</span>`);
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {
