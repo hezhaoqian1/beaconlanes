@@ -311,6 +311,7 @@
   flex-direction: column;
   gap: 12px;
   max-height: 452px;
+  overflow-x: hidden;
   overflow-y: auto;
   padding-right: 4px;
   scrollbar-width: thin;
@@ -369,6 +370,20 @@
   border-left: 3px solid var(--bl-shop-emerald);
 }
 
+.bl-shop-item-card--upgrade-link {
+  border-color: rgba(242, 184, 75, 0.68);
+  border-left: 3px solid var(--bl-shop-brass-bright);
+  background: linear-gradient(90deg, rgba(242, 184, 75, 0.14) 0%, rgba(24, 35, 70, 0.96) 54%);
+  box-shadow: inset 0 0 0 1px rgba(242, 184, 75, 0.18);
+}
+
+.bl-shop-item-card--comp-link {
+  border-color: rgba(96, 165, 250, 0.68);
+  border-left: 3px solid var(--bl-shop-arcane);
+  background: linear-gradient(90deg, rgba(96, 165, 250, 0.14) 0%, rgba(22, 34, 68, 0.96) 54%);
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.18);
+}
+
 .bl-shop-item-icon {
   width: 38px;
   height: 38px;
@@ -387,7 +402,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .bl-shop-item-name-row {
@@ -426,6 +441,57 @@
 .bl-shop-owned-tag--warn {
   color: #1f1103;
   background: var(--bl-shop-amber);
+}
+
+.bl-shop-link-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 0 3.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.bl-shop-link-badge[aria-hidden='true'],
+.bl-shop-link-badge:empty {
+  display: none;
+}
+
+.bl-shop-link-badge--upgrade {
+  color: #fde68a;
+  background: rgba(242, 184, 75, 0.2);
+  border: 1px solid rgba(242, 184, 75, 0.72);
+}
+
+.bl-shop-link-badge--comp {
+  color: #bfdbfe;
+  background: rgba(96, 165, 250, 0.2);
+  border: 1px solid rgba(96, 165, 250, 0.72);
+}
+
+.bl-shop-item-recipe {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.25;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bl-shop-item-recipe-comp--owned {
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.bl-shop-item-recipe-comp--missing {
+  color: #94a3b8;
+}
+
+.bl-shop-item-recipe-sep {
+  color: rgba(148, 163, 184, 0.72);
 }
 
 .bl-shop-item-price-row {
@@ -1035,14 +1101,30 @@
   background: var(--bl-shop-bg-card);
   border: 1px solid rgba(216, 162, 74, 0.28);
   color: var(--bl-shop-ivory);
-  cursor: pointer;
-  transition: border-color 110ms ease, background 110ms ease, transform 90ms ease;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.bl-shop-upgrade-card--craftable {
+  border-left: 2.5px solid var(--bl-shop-emerald);
 }
 
 .bl-shop-upgrade-card:hover {
   background: var(--bl-shop-bg-card-hover);
   border-color: var(--bl-shop-brass-bright);
-  transform: translateX(2px);
+}
+
+.bl-shop-upgrade-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .bl-shop-upgrade-icon {
@@ -1115,15 +1197,58 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 1px;
+  gap: 3px;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
-.bl-shop-upgrade-cta {
+.bl-shop-upgrade-buy {
+  padding: 2px 7px;
   font-size: 10px;
-  color: var(--bl-shop-brass);
+  font-weight: 800;
+  line-height: 1.35;
+  color: #062114;
+  background: linear-gradient(135deg, #86efac 0%, var(--bl-shop-emerald) 100%);
+  border: 1px solid #bbf7d0;
+  box-shadow: 0 2px 6px rgba(74, 222, 128, 0.24);
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: filter 110ms ease, transform 90ms ease;
+}
+
+.bl-shop-upgrade-buy:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.bl-shop-upgrade-buy:active {
+  transform: translateY(0);
+}
+
+.bl-shop-upgrade-buy--direct {
+  color: #0b1024;
+  background: linear-gradient(135deg, #fde68a 0%, var(--bl-shop-brass) 100%);
+  border-color: rgba(255, 243, 209, 0.78);
+  box-shadow: 0 2px 6px rgba(216, 162, 74, 0.24);
+}
+
+.bl-shop-upgrade-status {
+  padding: 1px 6px;
+  font-size: 9.5px;
   font-weight: 700;
+  line-height: 1.35;
+  color: var(--bl-shop-muted);
+  background: rgba(11, 17, 37, 0.85);
+  border: 1px solid rgba(154, 167, 199, 0.28);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-upgrade-status--warn {
+  color: #ffd09b;
+  background: rgba(255, 170, 92, 0.16);
+  border-color: rgba(255, 170, 92, 0.65);
 }
 
 /* 主购买按钮 */
