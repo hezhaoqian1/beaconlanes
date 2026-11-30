@@ -24,6 +24,8 @@ export type AudioCueKind =
   | 'ironwall_r_cast'
   | 'ironwall_r_tremor'
   | 'ironwall_r_detonate'
+  | 'windplume_pierce_shot'
+  | 'windplume_r_snipe'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -38,7 +40,9 @@ export type AlertAudioCueKind =
   | 'ironwall_rock_wave'
   | 'ironwall_r_cast'
   | 'ironwall_r_tremor'
-  | 'ironwall_r_detonate';
+  | 'ironwall_r_detonate'
+  | 'windplume_pierce_shot'
+  | 'windplume_r_snipe';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -91,6 +95,8 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   ironwall_r_cast: 0.3,
   ironwall_r_tremor: 0.24,
   ironwall_r_detonate: 0.3,
+  windplume_pierce_shot: 0.16,
+  windplume_r_snipe: 0.25,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -107,6 +113,8 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   ironwall_r_cast: { gain: 0.96, priority: 90 },
   ironwall_r_tremor: { gain: 0.78, priority: 72 },
   ironwall_r_detonate: { gain: 0.98, priority: 94 },
+  windplume_pierce_shot: { gain: 0.78, priority: 76 },
+  windplume_r_snipe: { gain: 0.92, priority: 86 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -765,6 +773,10 @@ export class SoundEngine {
           return this.playIronwallRTremor(ctx, bus, t0, gain);
         case 'ironwall_r_detonate':
           return this.playIronwallRDetonate(ctx, bus, t0, gain);
+        case 'windplume_pierce_shot':
+          return this.playWindplumePierceShot(ctx, bus, t0, gain);
+        case 'windplume_r_snipe':
+          return this.playWindplumeRSnipe(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -1972,6 +1984,77 @@ export class SoundEngine {
     });
     return 0.88;
   }
+
+  private playWindplumePierceShot(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Windplume 4th-arrow piercing release ("贯风穿刺"): crisp, airy emerald bowstring twang (988->1480Hz + 1319->1760Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.14,
+      freqStart: 987.77,
+      freqEnd: 1479.98,
+      peakGain: 0.16 * gain,
+      attack: 0.004,
+      filterType: 'lowpass',
+      filterFreqStart: 3600,
+      filterFreqEnd: 1800,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.014,
+      duration: 0.13,
+      freqStart: 1318.51,
+      freqEnd: 1760.0,
+      peakGain: 0.12 * gain,
+      attack: 0.004,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.075,
+      peakGain: 0.065 * gain,
+      attack: 0.003,
+      filterType: 'bandpass',
+      freqStart: 2600,
+      freqEnd: 4200,
+      q: 2.2,
+    });
+    return 0.18;
+  }
+
+  private playWindplumeRSnipe(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Windplume R sniper bonus ("长风远狙"): bright crystalline emerald-gold chime (1047Hz + 1568Hz + 2093Hz)
+    const snipeNotes = [
+      { freq: 1046.5, type: 'triangle' as const, delay: 0, level: 0.17, dur: 0.34 },
+      { freq: 1567.98, type: 'sine' as const, delay: 0.024, level: 0.15, dur: 0.32 },
+      { freq: 2093.0, type: 'sine' as const, delay: 0.048, level: 0.09, dur: 0.28 },
+    ];
+    for (let i = 0; i < snipeNotes.length; i++) {
+      const n = snipeNotes[i];
+      this.scheduleTone(ctx, bus, {
+        type: n.type,
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.005,
+        hold: 0.04,
+        filterType: n.type === 'triangle' ? 'lowpass' : undefined,
+        filterFreqStart: n.type === 'triangle' ? 4200 : undefined,
+        filterFreqEnd: n.type === 'triangle' ? 1800 : undefined,
+      });
+    }
+    return 0.38;
+  }
 }
 
 /**
@@ -1997,6 +2080,8 @@ export function syncHeroZoneAudio(
   let ironwallRCastHeroId: EntityId | null = null;
   let hasIronwallRTremor = false;
   let hasIronwallRDetonate = false;
+  let hasWindplumePierce = false;
+  let hasWindplumeSnipe = false;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
@@ -2039,6 +2124,14 @@ export function syncHeroZoneAudio(
       case '千钧引爆':
         seenZoneIds.add(zone.id);
         hasIronwallRDetonate = true;
+        break;
+      case '贯风穿刺':
+        seenZoneIds.add(zone.id);
+        hasWindplumePierce = true;
+        break;
+      case '长风远狙':
+        seenZoneIds.add(zone.id);
+        hasWindplumeSnipe = true;
         break;
     }
   }
@@ -2091,6 +2184,12 @@ export function syncHeroZoneAudio(
   }
   if (hasIronwallRTremor) {
     engine.triggerAlertCue('ironwall_r_tremor', tick);
+  }
+  if (hasWindplumeSnipe) {
+    engine.triggerAlertCue('windplume_r_snipe', tick);
+  }
+  if (hasWindplumePierce) {
+    engine.triggerAlertCue('windplume_pierce_shot', tick);
   }
 
   return playedUltimateHeroId;

@@ -754,4 +754,108 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Windplume restrained 4th-arrow micro-strip/bow-tip broadhead and 3 zones with zero Earcut calls and zero ready-state text spam', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+    const groundCounts = createdGraphics[1].__counts as { fillPath: number; strokePath: number; earcutCalls: number };
+    const unitCounts = createdGraphics[2].__counts as { fillPath: number; strokePath: number; earcutCalls: number };
+    const fxCounts = createdGraphics[3].__counts as { fillPath: number; strokePath: number; earcutCalls: number };
+
+    const world = new SimWorld({
+      seed: 7301,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'starspark', 'tidebreaker'],
+    });
+    const baseView = world.getWorldView();
+    const windplume = baseView.units.find((u) => u.heroId === 'windplume')!;
+    scene.cameras.main.scrollX = Math.max(0, windplume.pos.x - 640);
+    scene.cameras.main.scrollY = Math.max(0, windplume.pos.y - 360);
+
+    // Baseline render without Windplume hints
+    renderer.render(baseView, [], 1 / 60, null);
+    const baselineTexts = createdTexts.length;
+    const resetEarcut = () => {
+      for (const g of createdGraphics) {
+        (g.__counts as { earcutCalls: number }).earcutCalls = 0;
+      }
+    };
+    const totalEarcut = () =>
+      createdGraphics.reduce((sum, g) => sum + ((g.__counts as { earcutCalls: number }).earcutCalls ?? 0), 0);
+
+    // Ready state: micro 4-pip strip + bow-tip emerald broadhead -> ZERO floating text, ZERO Earcut
+    resetEarcut();
+    unitCounts.fillPath = 0;
+    for (const t of poolTexts) {
+      t.setTextCalls = 0;
+    }
+    const readyHints = {
+      windplumeByUnitId: new Map([[windplume.id, { shotsUntilPiercing: 1, nextShotIsPiercing: true }]]),
+    };
+    renderer.render(baseView, [], 1 / 60, null, null, readyHints);
+    expect(totalEarcut()).toBe(0);
+    expect(unitCounts.fillPath).toBeGreaterThan(0);
+    expect(poolTexts.every((t) => t.setTextCalls === 0)).toBe(true);
+
+    // '贯风穿刺' + '长风远狙' + '顺风加速带' zones -> zero Earcut, one-shot '★ 远狙+20%!', NO callout on '贯风穿刺'
+    const zonesView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9601,
+          team: 'ally',
+          sourceId: windplume.id,
+          pos: { x: windplume.pos.x, y: windplume.pos.y - 40 },
+          radius: 56,
+          remainingTicks: 14,
+          totalTicks: 14,
+          color: 0x6ee7b7,
+          isDangerToPlayer: false,
+          label: '贯风穿刺',
+        },
+        {
+          id: 9602,
+          team: 'ally',
+          sourceId: windplume.id,
+          pos: { x: windplume.pos.x + 80, y: windplume.pos.y - 120 },
+          radius: 42,
+          remainingTicks: 18,
+          totalTicks: 18,
+          color: 0xbbf7d0,
+          isDangerToPlayer: false,
+          label: '长风远狙',
+        },
+        {
+          id: 9603,
+          team: 'ally',
+          sourceId: windplume.id,
+          pos: { x: windplume.pos.x, y: windplume.pos.y },
+          radius: 150,
+          remainingTicks: 240,
+          totalTicks: 240,
+          color: 0x86efac,
+          isDangerToPlayer: false,
+          label: '顺风加速带',
+        },
+      ],
+    };
+    resetEarcut();
+    groundCounts.strokePath = 0;
+    fxCounts.strokePath = 0;
+    renderer.render(zonesView, [], 1 / 60, null, null, readyHints);
+    expect(totalEarcut()).toBe(0);
+    expect(groundCounts.strokePath).toBeGreaterThan(0);
+    expect(fxCounts.strokePath).toBeGreaterThan(0);
+    const snipeTexts = poolTexts.filter((t) => t.text === '★ 远狙+20%!');
+    expect(snipeTexts.length).toBe(1);
+    const firstSnipeSetCalls = snipeTexts[0].setTextCalls;
+
+    // Second frame with same zone ids -> no duplicate callout and no extra Phaser.Text allocations
+    renderer.render(zonesView, [], 1 / 60, null, null, readyHints);
+    expect(snipeTexts[0].setTextCalls).toBe(firstSnipeSetCalls);
+    expect(createdTexts.length).toBe(baselineTexts);
+
+    renderer.destroy();
+  });
 });

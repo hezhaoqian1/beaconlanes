@@ -22,7 +22,12 @@ import {
 } from '../sim/core/persistence.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
 import { SoundEngine, syncHeroZoneAudio } from '../audio/soundEngine.ts';
-import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefieldRenderer.ts';
+import {
+  BattlefieldRenderer,
+  type AimPreviewState,
+  type HeroRenderHints,
+  type WindplumeRenderHint,
+} from '../render/battlefieldRenderer.ts';
 import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
 import {
@@ -227,6 +232,14 @@ export class BattleScene extends Phaser.Scene {
   private hasPointerMoved = false;
   private readonly seenAudioZoneIds = new Set<EntityId>();
   private readonly suppressedUltHeroIdsScratch = new Set<EntityId>();
+  private readonly windplumeHintsScratch = new Map<EntityId, WindplumeRenderHint>();
+  private readonly windplumeHintEntryScratch: {
+    shotsUntilPiercing: number;
+    nextShotIsPiercing: boolean;
+  } = { shotsUntilPiercing: 4, nextShotIsPiercing: false };
+  private readonly heroRenderHintsScratch: HeroRenderHints = {
+    windplumeByUnitId: this.windplumeHintsScratch,
+  };
   private cachedPlayerHeroIdx = -1;
 
   private cleanedUp = false;
@@ -380,6 +393,7 @@ export class BattleScene extends Phaser.Scene {
       0,
       null,
       this.hud.getOnboardingWorldCue?.() ?? null,
+      this.collectHeroRenderHints(this.latestView),
     );
   }
 
@@ -497,6 +511,7 @@ export class BattleScene extends Phaser.Scene {
       frameDt,
       aimPreview,
       onboardingCue,
+      this.collectHeroRenderHints(this.latestView),
     );
     if (this.prepCamp.isOpen()) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp());
@@ -550,6 +565,7 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTimer = 0;
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
+    this.windplumeHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
 
     this.syncHeroSkillMetadata(playerHeroId);
@@ -677,7 +693,33 @@ export class BattleScene extends Phaser.Scene {
       0,
       null,
       this.hud.getOnboardingWorldCue?.() ?? null,
+      this.collectHeroRenderHints(this.latestView),
     );
+  }
+
+  private collectHeroRenderHints(view: SimWorldView): HeroRenderHints | null {
+    this.windplumeHintsScratch.clear();
+    if (!this.heroSystem) {
+      return null;
+    }
+    for (let i = 0; i < view.units.length; i++) {
+      const unit = view.units[i];
+      if (unit.kind !== 'hero' || !unit.alive || unit.heroId !== 'windplume') {
+        continue;
+      }
+      const snap = this.heroSystem.getWindplumeSnapshot(unit.id);
+      if (this.windplumeHintsScratch.size === 0) {
+        this.windplumeHintEntryScratch.shotsUntilPiercing = snap.shotsUntilPiercing;
+        this.windplumeHintEntryScratch.nextShotIsPiercing = snap.nextShotIsPiercing;
+        this.windplumeHintsScratch.set(unit.id, this.windplumeHintEntryScratch);
+      } else {
+        this.windplumeHintsScratch.set(unit.id, {
+          shotsUntilPiercing: snap.shotsUntilPiercing,
+          nextShotIsPiercing: snap.nextShotIsPiercing,
+        });
+      }
+    }
+    return this.windplumeHintsScratch.size > 0 ? this.heroRenderHintsScratch : null;
   }
 
   private returnToHeroSelect(): void {
@@ -1514,6 +1556,7 @@ export class BattleScene extends Phaser.Scene {
     this.moveKeys = null;
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
+    this.windplumeHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();

@@ -1459,4 +1459,60 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('synthesizes and dispatches Windplume restrained audio cues (4th-arrow pierce & R snipe) with cooldown, mute & dedup', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, label: string, remainingTicks = 14): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId: PLAYER_ID,
+      pos: { x: 600, y: 740 },
+      radius: 48,
+      remainingTicks,
+      totalTicks: remainingTicks,
+      color: 0x6ee7b7,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // 4th-arrow pierce shot ('贯风穿刺') plays crisp emerald wind twang without suppressing R
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const suppressed = new Set<number>();
+    expect(syncHeroZoneAudio([makeZone(971, '贯风穿刺', 14)], 60, seen, engine, suppressed)).toBeNull();
+    expect(suppressed.size).toBe(0);
+    const oscAfterPierce = fakeCtx.oscillators.length;
+    expect(oscAfterPierce).toBeGreaterThanOrEqual(osc0 + 2);
+    expect(seen.has(971)).toBe(true);
+
+    // Same active zone on next tick does NOT replay
+    fakeCtx.currentTime = 1.5;
+    expect(syncHeroZoneAudio([makeZone(971, '贯风穿刺', 10)], 90, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterPierce);
+
+    // R sniper bonus ('长风远狙') plays crystalline chime
+    fakeCtx.currentTime = 2.2;
+    expect(syncHeroZoneAudio([makeZone(972, '长风远狙', 18)], 132, seen, engine)).toBeNull();
+    const oscAfterSnipe = fakeCtx.oscillators.length;
+    expect(oscAfterSnipe).toBeGreaterThanOrEqual(oscAfterPierce + 3);
+    expect(seen.has(971)).toBe(false);
+    expect(seen.has(972)).toBe(true);
+
+    // Prunes when empty & respects mute
+    expect(syncHeroZoneAudio([], 180, seen, engine)).toBeNull();
+    expect(seen.size).toBe(0);
+    engine.setMuted(true);
+    fakeCtx.currentTime = 4.0;
+    expect(engine.triggerAlertCue('windplume_pierce_shot', 240)).toBe(false);
+    expect(engine.triggerAlertCue('windplume_r_snipe', 240)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterSnipe);
+
+    engine.dispose();
+  });
 });

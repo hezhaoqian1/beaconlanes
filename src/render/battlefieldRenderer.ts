@@ -26,6 +26,15 @@ export interface AimPreviewState {
   alpha?: number;
 }
 
+export interface WindplumeRenderHint {
+  readonly shotsUntilPiercing: number;
+  readonly nextShotIsPiercing: boolean;
+}
+
+export interface HeroRenderHints {
+  readonly windplumeByUnitId?: ReadonlyMap<EntityId, WindplumeRenderHint>;
+}
+
 type TransientEffectKind = 'ring' | 'slash' | 'dash' | 'spark' | 'pillar';
 
 interface TransientEffect {
@@ -480,6 +489,7 @@ export class BattlefieldRenderer {
     frameDt = 1 / 60,
     aimPreview: AimPreviewState | null = null,
     onboardingCue: OnboardingWorldCue | null = null,
+    heroHints: HeroRenderHints | null = null,
   ): void {
     if (this.destroyed) {
       return;
@@ -648,7 +658,7 @@ export class BattlefieldRenderer {
       if (h.isPlayer || h.id === view.playerHeroId) {
         playerHero = h;
       }
-      this.drawHero(h);
+      this.drawHero(h, heroHints);
     }
     if (playerHero !== null && onboardingCue?.kind !== 'support_lane') {
       this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
@@ -1309,12 +1319,17 @@ export class BattlefieldRenderer {
         zone.label === '千钧封岳' ||
         zone.label === '千钧震波' ||
         zone.label === '千钧引爆';
+      const isWindplumeZone =
+        zone.label === '贯风穿刺' ||
+        zone.label === '长风远狙' ||
+        zone.label === '顺风加速带';
       const isCalloutZone =
         isSanctuaryZone ||
         zone.label === '裂垣返冷' ||
         zone.label === '磐岩承压' ||
         zone.label === '千钧封岳' ||
         zone.label === '千钧引爆' ||
+        zone.label === '长风远狙' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -1430,6 +1445,28 @@ export class BattlefieldRenderer {
             '#ffe47a',
             1.34,
             1.4,
+            true,
+          );
+        } else if (zone.label === '长风远狙') {
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: Math.PI / 4,
+            startRadius: 12,
+            endRadius: Math.max(34, zone.radius * 0.9),
+            color: 0xfef08a,
+            duration: 0.28,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 54,
+            '★ 远狙+20%!',
+            '#fef08a',
+            1.16,
+            1.15,
             true,
           );
         } else if (zone.label === '长明庇护') {
@@ -1771,6 +1808,81 @@ export class BattlefieldRenderer {
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, rockR, 8, octRot, false, true);
           g.lineStyle(1.5, 0xfff0c8, 0.72 * remainingRatio);
           drawDashedCircle(g, zone.pos.x, zone.pos.y, rockR * 0.78, 12, -t * 1.2);
+        }
+        continue;
+      }
+
+      // Restrained emerald-ivory visuals for Windplume ('贯风穿刺' / '长风远狙' / '顺风加速带')
+      if (isWindplumeZone) {
+        if (zone.label === '贯风穿刺') {
+          // Razor-clean piercing double-chevron wind streak ONLY on actual 4th-shot fire (zero circular bloom!)
+          const fg = this.fxGraphics;
+          const ang = this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2;
+          const cosA = Math.cos(ang);
+          const sinA = Math.sin(ang);
+          const perpX = -sinA;
+          const perpY = cosA;
+          const halfLen = 54 + progress * 26;
+          const alpha = Math.max(0.2, remainingRatio * 0.92);
+
+          fg.lineStyle(2.4 * remainingRatio + 0.8, 0x6ee7b7, alpha);
+          fg.lineBetween(
+            zone.pos.x - cosA * halfLen,
+            zone.pos.y - sinA * halfLen,
+            zone.pos.x + cosA * halfLen,
+            zone.pos.y + sinA * halfLen,
+          );
+          fg.lineStyle(1.4 * remainingRatio + 0.4, 0xfff3d1, alpha);
+          fg.lineBetween(
+            zone.pos.x - cosA * (halfLen * 0.76),
+            zone.pos.y - sinA * (halfLen * 0.76),
+            zone.pos.x + cosA * (halfLen * 0.92),
+            zone.pos.y + sinA * (halfLen * 0.92),
+          );
+          // Twin slender forward wind chevrons along the piercing vector
+          for (let c = 0; c < 2; c++) {
+            const tipDist = halfLen * (0.28 + c * 0.44);
+            const wingBack = 12;
+            const wingSpread = 7.5 - c * 1.6;
+            const tx = zone.pos.x + cosA * tipDist;
+            const ty = zone.pos.y + sinA * tipDist;
+            const bx = tx - cosA * wingBack;
+            const by = ty - sinA * wingBack;
+            fg.lineStyle(1.8 * remainingRatio + 0.5, c === 1 ? 0xecfdf5 : 0x86efac, alpha);
+            fg.lineBetween(bx + perpX * wingSpread, by + perpY * wingSpread, tx, ty);
+            fg.lineBetween(bx - perpX * wingSpread, by - perpY * wingSpread, tx, ty);
+          }
+        } else if (zone.label === '长风远狙') {
+          // Crisp emerald-gold sniper reticle burst on flying / >=450px +20% bonus hit
+          const fg = this.fxGraphics;
+          const curR = Math.max(18, zone.radius * (0.48 + progress * 0.62));
+          const alpha = Math.max(0.24, remainingRatio * 0.95);
+          fg.lineStyle(2.6 * remainingRatio + 0.9, 0xfef08a, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
+          fg.lineStyle(1.9 * remainingRatio + 0.7, 0x86efac, alpha);
+          drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.86, curR * 0.24, Math.PI / 4, false, true);
+          // Subtle cardinal sniper cross-ticks
+          const tickIn = curR * 0.66;
+          const tickOut = curR * 1.12;
+          fg.lineStyle(1.4, 0xfff3d1, alpha * 0.85);
+          fg.lineBetween(zone.pos.x - tickOut, zone.pos.y, zone.pos.x - tickIn, zone.pos.y);
+          fg.lineBetween(zone.pos.x + tickIn, zone.pos.y, zone.pos.x + tickOut, zone.pos.y);
+          fg.lineBetween(zone.pos.x, zone.pos.y - tickOut, zone.pos.x, zone.pos.y - tickIn);
+          fg.lineBetween(zone.pos.x, zone.pos.y + tickIn, zone.pos.x, zone.pos.y + tickOut);
+        } else {
+          // '顺风加速带' (Lv12 R 4s): ultra-airy non-obstructive emerald dashed ring + light tailwind chevrons
+          const tailwindR = Math.max(24, zone.radius * 0.84);
+          g.fillStyle(0x86efac, Math.max(0.03, remainingRatio * 0.055));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, tailwindR, 24, 0, true, false);
+          g.lineStyle(1.8, 0x86efac, Math.max(0.22, remainingRatio * 0.58));
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, tailwindR, 16, t * 1.1);
+          const drift = ((t * 28) % 24) - 12;
+          g.lineStyle(1.4, 0xdcfce7, Math.max(0.18, remainingRatio * 0.44));
+          for (let k = -1; k <= 1; k += 2) {
+            const cy = zone.pos.y + k * 14 - drift * 0.45;
+            g.lineBetween(zone.pos.x - 10, cy + 5, zone.pos.x, cy - 3);
+            g.lineBetween(zone.pos.x + 10, cy + 5, zone.pos.x, cy - 3);
+          }
         }
         continue;
       }
@@ -3131,7 +3243,7 @@ export class BattlefieldRenderer {
     );
   }
 
-  private drawHero(unit: UnitState): void {
+  private drawHero(unit: UnitState, heroHints: HeroRenderHints | null = null): void {
     const g = this.unitGraphics;
     const x = unit.pos.x;
     const y = unit.pos.y;
@@ -3259,6 +3371,46 @@ export class BattlefieldRenderer {
     // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
     this.drawHeroSilhouette(g, unit.silhouette ?? 'blade', x, y, r, cos, sin, accent);
 
+    // Windplume restrained 4th-arrow ready cue: ONLY a crisp dark-outlined emerald-ivory broadhead
+    // on her bow tip (strictly zero outer halo, zero bloom, zero floating text!)
+    const windplumeHint =
+      unit.heroId === 'windplume' ? heroHints?.windplumeByUnitId?.get(unit.id) : undefined;
+    if (windplumeHint?.nextShotIsPiercing) {
+      const tipStart = r * 1.12;
+      const tipEnd = r * 1.62;
+      const notchX = r * 1.24;
+      const halfWing = 5.4;
+      g.fillStyle(0x6ee7b7, 0.98);
+      g.lineStyle(2.0, 0x060d18, 0.96);
+      drawRotatedQuad(
+        g,
+        x,
+        y,
+        cos,
+        sin,
+        tipEnd,
+        0,
+        tipStart,
+        -halfWing,
+        notchX,
+        0,
+        tipStart,
+        halfWing,
+        true,
+        true,
+      );
+      // Thin warm-ivory arrowhead spine + crisp nocked diamond on the bow tip
+      g.lineStyle(1.4, 0xecfdf5, 0.96);
+      g.lineBetween(
+        x + cos * notchX,
+        y + sin * notchX,
+        x + cos * (tipEnd - 1.5),
+        y + sin * (tipEnd - 1.5),
+      );
+      g.fillStyle(0xecfdf5, 0.96);
+      drawRegularPolygon(g, x + cos * (r * 0.94), y + sin * (r * 0.94), 2.4, 4, unit.facing, true, false);
+    }
+
     // Active shield barrier ring
     if (unit.shield > 0) {
       g.lineStyle(2.8, 0xffe494, 0.94);
@@ -3300,6 +3452,32 @@ export class BattlefieldRenderer {
     const barY = y - r - 24;
     this.drawOverheadBar(x, barY, barW, 6.5, unit.hp, unit.maxHp, unit.shield, hpBarColor);
 
+    // Windplume restrained 32x3px 4-pip cadence strip tucked tightly above her HP bar
+    if (windplumeHint) {
+      const totalPips = 4;
+      const shotsUntil = clamp(Math.floor(windplumeHint.shotsUntilPiercing), 0, totalPips);
+      const filledPips = clamp(totalPips - shotsUntil, 0, totalPips);
+      const ready = windplumeHint.nextShotIsPiercing;
+      const pipW = 6;
+      const pipGap = 2.5;
+      const stripW = totalPips * pipW + (totalPips - 1) * pipGap;
+      const stripX = x - stripW * 0.5;
+      const stripY = barY - 5.5;
+      g.fillStyle(0x060a16, 0.9);
+      g.fillRect(stripX - 1.5, stripY - 1, stripW + 3, 5);
+      for (let p = 0; p < totalPips; p++) {
+        const px = stripX + p * (pipW + pipGap);
+        if (p < filledPips) {
+          g.fillStyle(ready ? 0x86efac : 0x4ade80, 0.98);
+        } else if (p === totalPips - 1 && ready) {
+          g.fillStyle(0xfff3d1, 0.98);
+        } else {
+          g.fillStyle(0x94a3b8, 0.3);
+        }
+        g.fillRect(px, stripY, pipW, 3);
+      }
+    }
+
     if (unit.maxMana > 0) {
       const manaRatio = clamp(unit.mana / unit.maxMana, 0, 1);
       const left = x - barW * 0.5;
@@ -3310,7 +3488,8 @@ export class BattlefieldRenderer {
     }
 
     const labelText = unit.level !== undefined ? `${unit.name} Lv.${unit.level}` : unit.name;
-    this.syncUnitLabel(unit.id, x, barY - 11, labelText, unit.isPlayer ? '#fff4cf' : '#cde4ff');
+    const labelY = windplumeHint ? barY - 17 : barY - 11;
+    this.syncUnitLabel(unit.id, x, labelY, labelText, unit.isPlayer ? '#fff4cf' : '#cde4ff');
   }
 
   private drawHeroSilhouette(
