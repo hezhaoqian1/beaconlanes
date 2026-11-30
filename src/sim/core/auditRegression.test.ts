@@ -4,7 +4,7 @@ import { createHeroSystem } from '../heroes/hooks.ts';
 import { isDormantNeutralBeast } from '../heroes/beastGuard.ts';
 import { LANTERNKEEPER_R_DURATION_TICKS } from '../heroes/lanternkeeper.ts';
 import { getXpToNextLevel } from '../heroes/leveling.ts';
-import { BEACON_POS, WOODLAND_LAIRS } from '../lanes/map.ts';
+import { BEACON_POS, LANE_WAYPOINTS, WOODLAND_LAIRS } from '../lanes/map.ts';
 import { isRiftCaller, isRiftWisp, isSpireHexer } from '../lanes/units.ts';
 import {
   createLaneAlertTracker,
@@ -2505,5 +2505,656 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     const enemyB = vB.units.find((u) => u.id === targetEnemyId)!;
     expect(returningShotFired).toBe(true);
     expect(enemyB.hp).toBeLessThan(targetHpBeforeReturningShot - 200);
+  });
+
+  it('[Audit7 R7-BUG-1] prevents Boss half-plane wing waypoint skip and keeps Duskweaver Veil Shift on the lane polyline with resynced waypointIndex', () => {
+    // Sub-case A: Boss laterally displaced 60px east of Left lane wp[3]=(360,1410) at (420,1383) must NOT skip wp[3] -> wp[4]
+    let stagedSkip = false;
+    let wpAfterSkipStep = -1;
+    const worldA = new SimWorld({
+      seed: 7101,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 5) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          const boss = ctx.world.units.find((u) => u.kind === 'boss' && u.alive);
+          if (!boss || stagedSkip) return;
+          stagedSkip = true;
+          const bRef = ctx.getUnit(boss.id)!;
+          bRef.lane = 'left';
+          bRef.waypointIndex = 3;
+          bRef.pos.x = 420;
+          bRef.pos.y = 1383;
+          // Keep hero far away so Boss evaluates waypoint advancement purely on lane math
+          hero.pos.x = 1000;
+          hero.pos.y = 1560;
+        },
+      },
+    });
+    for (let g = 0; g < 90000; g++) {
+      const v = worldA.getReadOnlyWorldView();
+      if (v.wave === 5 && v.phase === 'wave') break;
+      if (v.phase === 'prep') worldA.enqueueCommand({ type: 'start_wave_early' });
+      worldA.step();
+    }
+    for (let t = 0; t < 20; t++) {
+      worldA.step();
+      if (stagedSkip) {
+        const b = worldA.getReadOnlyWorldView().units.find((u) => u.kind === 'boss' && u.alive);
+        if (b) {
+          wpAfterSkipStep = b.waypointIndex ?? -1;
+          break;
+        }
+      }
+    }
+    expect(stagedSkip).toBe(true);
+    expect(wpAfterSkipStep).toBe(3);
+
+    // Sub-case B: Wave 10 Duskweaver Veil Shift near Left Inner Tower (368,1412) must retreat along Left lane polyline & resync waypointIndex <= 3
+    let stagedVeil = false;
+    let shiftedPos: { x: number; y: number } | null = null;
+    let shiftedWp = -1;
+    const worldB = new SimWorld({
+      seed: 7102,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 10) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          const boss = ctx.world.units.find((u) => u.kind === 'boss' && u.alive);
+          if (!boss) return;
+          if (!stagedVeil) {
+            stagedVeil = true;
+            const bRef = ctx.getUnit(boss.id)!;
+            bRef.lane = 'left';
+            bRef.waypointIndex = 4;
+            bRef.pos.x = 368;
+            bRef.pos.y = 1412;
+            bRef.hp = Math.round(bRef.maxHp * 0.5);
+            hero.pos.x = 368;
+            hero.pos.y = 1480;
+          } else {
+            // Keep hero near boss while initial 5s cooldown3Ticks counts down, and keep boss alive
+            const bRef = ctx.getUnit(boss.id)!;
+            bRef.hp = Math.round(bRef.maxHp * 0.5);
+            bRef.pos.x = 368;
+            bRef.pos.y = 1412;
+            bRef.waypointIndex = 4;
+            hero.pos.x = 368;
+            hero.pos.y = 1480;
+            hero.hp = hero.maxHp;
+            hero.attackCooldownTicks = 999;
+          }
+        },
+      },
+    });
+    for (let g = 0; g < 180000; g++) {
+      const v = worldB.getReadOnlyWorldView();
+      if (v.wave === 10 && v.phase === 'wave') break;
+      if (v.phase === 'prep') worldB.enqueueCommand({ type: 'start_wave_early' });
+      worldB.step();
+    }
+    for (let t = 0; t < 6 * SIM_TICK_RATE; t++) {
+      worldB.step();
+      const v = worldB.getReadOnlyWorldView();
+      if (v.zones.some((z) => z.label === '影幕折跃')) {
+        const b = v.units.find((u) => u.kind === 'boss' && u.alive)!;
+        shiftedPos = { x: b.pos.x, y: b.pos.y };
+        shiftedWp = b.waypointIndex ?? -1;
+        break;
+      }
+    }
+    expect(shiftedPos).not.toBeNull();
+    // Compute distance from shiftedPos to Left lane polyline segments
+    const leftWps = LANE_WAYPOINTS.left;
+    let minPolyDist = Infinity;
+    for (let k = 0; k < leftWps.length - 1; k++) {
+      const a = leftWps[k];
+      const b = leftWps[k + 1];
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const abLenSq = abx * abx + aby * aby;
+      const tProj = abLenSq <= 1e-12 ? 0 : Math.max(0, Math.min(1, ((shiftedPos!.x - a.x) * abx + (shiftedPos!.y - a.y) * aby) / abLenSq));
+      const d = Math.hypot(shiftedPos!.x - (a.x + abx * tProj), shiftedPos!.y - (a.y + aby * tProj));
+      if (d < minPolyDist) minPolyDist = d;
+    }
+    expect(minPolyDist).toBeLessThanOrEqual(8);
+    expect(shiftedWp).toBeLessThanOrEqual(3);
+  });
+
+  it('[Audit7 R7-BUG-2] ejects rooted minions displaced into a living tower and ejects heroes standing on a finishing tower rebuild', () => {
+    let displacedMinionId = 0;
+    let midTowerId = 0;
+    let midTowerRadius = 28;
+    let midTowerPos = { x: 600, y: 620 };
+    let stagedDisplace = false;
+    let stagedRebuild = false;
+
+    const world = new SimWorld({
+      seed: 7103,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          const midTower = ctx.world.units.find(
+            (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+          );
+          if (!midTower) return;
+          midTowerId = midTower.id;
+          midTowerRadius = midTower.radius;
+          midTowerPos = { x: midTower.pos.x, y: midTower.pos.y };
+
+          if (!stagedDisplace) {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion' && !u.flying);
+            if (!enemy) return;
+            stagedDisplace = true;
+            displacedMinionId = enemy.id;
+            const eRef = ctx.getUnit(enemy.id)!;
+            eRef.hp = eRef.maxHp;
+            // Root enemy next to Mid Outer Tower and forcefully displace it straight onto the tower center
+            ctx.applyStatus(enemy.id, { kind: 'root', sourceId: hero.id, remainingTicks: 120, magnitude: 1 });
+            ctx.displaceUnit?.(enemy.id, {
+              x: midTower.pos.x - eRef.pos.x,
+              y: midTower.pos.y - eRef.pos.y,
+            });
+          } else if (stagedRebuild) {
+            // Stand directly on top of the ruined tower plinth as Wave 1 clears and rebuild finishes (1 -> 0)
+            hero.pos.x = midTower.pos.x;
+            hero.pos.y = midTower.pos.y;
+            const twRef = ctx.getUnit(midTower.id)!;
+            twRef.alive = false;
+            twRef.hp = 0;
+            twRef.towerRebuildWavesLeft = 1;
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 30; t++) {
+      world.step();
+      if (stagedDisplace) break;
+    }
+    const v1 = world.getReadOnlyWorldView();
+    const rootedEnemy = v1.units.find((u) => u.id === displacedMinionId)!;
+    expect(stagedDisplace).toBe(true);
+    expect(Math.hypot(rootedEnemy.pos.x - midTowerPos.x, rootedEnemy.pos.y - midTowerPos.y)).toBeGreaterThanOrEqual(
+      midTowerRadius - 0.5,
+    );
+
+    // Sub-case B: finish wave while player stands on the rebuilding Mid Outer Tower center
+    stagedRebuild = true;
+    let rebuiltEventSeen = false;
+    for (let t = 0; t < 40 * SIM_TICK_RATE; t++) {
+      const evs = world.step();
+      if (evs.some((e) => e.type === 'tower_rebuilt' && e.towerId === midTowerId)) {
+        rebuiltEventSeen = true;
+        break;
+      }
+    }
+    const v2 = world.getReadOnlyWorldView();
+    const playerAfterRebuild = v2.units.find((u) => u.id === v2.playerHeroId)!;
+    const rebuiltTower = v2.units.find((u) => u.id === midTowerId)!;
+    expect(rebuiltEventSeen).toBe(true);
+    expect(rebuiltTower.alive).toBe(true);
+    expect(
+      Math.hypot(playerAfterRebuild.pos.x - rebuiltTower.pos.x, playerAfterRebuild.pos.y - rebuiltTower.pos.y),
+    ).toBeGreaterThanOrEqual(rebuiltTower.radius - 0.5);
+  });
+
+  it('[Audit7 R7-BUG-3] prevents explicit left-click on out-of-leash or returning Beast from locking hero into 0-damage basic-attack loop', () => {
+    let beastId = 0;
+    let enemyId = 0;
+    let beastStartHp = 0;
+    let lairPos = { x: 0, y: 0 };
+    let stage: 'out_of_leash' | 'returning' = 'out_of_leash';
+    let returningStaged = false;
+
+    const world = new SimWorld({
+      seed: 7104,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 6) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return;
+          }
+          if (!hero.isPlayer) {
+            hero.pos.x = 600;
+            hero.pos.y = 1560;
+            return;
+          }
+          const beast = ctx.world.units.find((u) => u.kind === 'beast' && u.alive);
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+          if (!beast || enemies.length === 0) return;
+          if (beastId === 0) {
+            beastId = beast.id;
+            beastStartHp = beast.hp;
+            lairPos = { x: beast.pos.x, y: beast.pos.y };
+            enemyId = enemies[0].id;
+            enemies[0].maxHp = 2000;
+            enemies[0].hp = 2000;
+          }
+          for (const e of enemies) {
+            if (e.id !== enemyId) {
+              ctx.applyDamage({ sourceId: hero.id, targetId: e.id, amount: 999999, damageType: 'true' });
+            }
+          }
+          const targetEnemy = ctx.getUnit(enemyId);
+          if (!targetEnemy || !targetEnemy.alive) return;
+          const dirX = lairPos.x < 600 ? 1 : -1;
+
+          if (stage === 'out_of_leash') {
+            // Windplume stands 330px from lair (> 315px leash) with W range buff (360px), enemy right beside her
+            hero.attackRange = 360;
+            hero.pos.x = lairPos.x + dirX * 330;
+            hero.pos.y = lairPos.y;
+            targetEnemy.pos.x = hero.pos.x;
+            targetEnemy.pos.y = hero.pos.y + 70;
+          } else {
+            if (!returningStaged) {
+              returningStaged = true;
+              hero.pos.x = lairPos.x + dirX * 120;
+              hero.pos.y = lairPos.y;
+              ctx.applyDamage({ sourceId: hero.id, targetId: beast.id, amount: 50, damageType: 'true' });
+              const bRef = ctx.getUnit(beast.id)!;
+              bRef.pos.x = lairPos.x + dirX * 260; // breaks leash -> returning
+              bRef.pos.y = lairPos.y;
+              return;
+            }
+            hero.pos.x = beast.pos.x + dirX * 140;
+            hero.pos.y = lairPos.y;
+            targetEnemy.pos.x = hero.pos.x;
+            targetEnemy.pos.y = hero.pos.y + 70;
+          }
+        },
+      },
+    });
+
+    for (let g = 0; g < 90000; g++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 6 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    world.step();
+    const playerId = world.getReadOnlyWorldView().playerHeroId;
+    // Player explicitly clicks the dormant out-of-leash Beast, then measure direct player damage to the nearby enemy
+    world.enqueueCommand({ type: 'basic_attack', heroId: playerId, targetId: beastId });
+    const evsA = stepMany(world, 90);
+    const playerDmgA = evsA
+      .filter((e) => e.type === 'damage' && e.sourceId === playerId && e.targetId === enemyId)
+      .reduce((s, e) => s + (e.type === 'damage' ? e.amount : 0), 0);
+    const beastAfterA = world.getReadOnlyWorldView().units.find((u) => u.id === beastId)!;
+    expect(beastAfterA.hp).toBeCloseTo(beastStartHp, 1);
+    expect(playerDmgA).toBeGreaterThan(40);
+
+    // Sub-case B: returning Beast clicked explicitly must NOT suppress attacking the enemy right next to hero
+    stage = 'returning';
+    stepMany(world, 3); // engage + trigger returning
+    world.enqueueCommand({ type: 'basic_attack', heroId: playerId, targetId: beastId });
+    const evsB = stepMany(world, 90);
+    const playerDmgB = evsB
+      .filter((e) => e.type === 'damage' && e.sourceId === playerId && e.targetId === enemyId)
+      .reduce((s, e) => s + (e.type === 'damage' ? e.amount : 0), 0);
+    expect(playerDmgB).toBeGreaterThan(40);
+  });
+
+  it('[Audit7 R7-BUG-7] requires true <=1e-6 Boss shield depletion and honors final-tick Step-6 projectile Crown Shatter', () => {
+    let droppedTo70 = false;
+    let aegisTick = -1;
+    let leftSubOneShield = false;
+    let sawPrematureShatter = false;
+    let firedFinalTickBolt = false;
+    let finalTickShatterHit = 0;
+    let measuredFinalHit = false;
+
+    const world = new SimWorld({
+      seed: 7105,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 20) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          const boss = ctx.world.units.find((u) => u.kind === 'boss' && u.alive);
+          if (!boss) return;
+          // Isolate Eclipse Sovereign in far NW corner well outside Left Outer Tower range so stray hits never touch 0.4 shield
+          const bRef = ctx.getUnit(boss.id)!;
+          bRef.pos.x = 60;
+          bRef.pos.y = 320;
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team === 'ally' && (u.kind === 'hero' || u.kind === 'minion')) {
+              const aRef = ctx.getUnit(u.id)!;
+              aRef.pos.x = 600;
+              aRef.pos.y = 1480;
+            }
+          }
+
+          if (!droppedTo70) {
+            droppedTo70 = true;
+            ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: boss.maxHp * 0.35, damageType: 'true' });
+          } else if (aegisTick < 0 && boss.shield >= 1200) {
+            aegisTick = ctx.world.tick - 1; // Aegis activated in Step 5 of previous tick
+            // Deal 1599.6 true damage -> leaves 0.4 shield alive! Must NOT prematurely trigger Crown Shatter!
+            ctx.applyDamage({ sourceId: hero.id, targetId: boss.id, amount: boss.shield - 0.4, damageType: 'true' });
+            leftSubOneShield = true;
+          } else if (leftSubOneShield && !firedFinalTickBolt) {
+            if (ctx.world.zones.some((z) => z.label === '冠冕碎裂')) {
+              sawPrematureShatter = true;
+            }
+            // On the 300th valid tick (aegisTick + 299), spawn a Step-6 projectile right on the boss to shatter the remaining 0.4 shield!
+            if (ctx.world.tick === aegisTick + 5 * SIM_TICK_RATE - 1) {
+              firedFinalTickBolt = true;
+              ctx.spawnProjectile({
+                team: 'ally',
+                sourceId: hero.id,
+                targetId: boss.id,
+                pos: { x: boss.pos.x, y: boss.pos.y },
+                vel: { x: 0, y: 0 },
+                speed: 900,
+                radius: 8,
+                damage: 10,
+                damageType: 'true',
+                ttlTicks: 10,
+                color: 0xffe066,
+              });
+            }
+          } else if (firedFinalTickBolt && !measuredFinalHit && ctx.world.tick >= aegisTick + 5 * SIM_TICK_RATE + 1) {
+            measuredFinalHit = true;
+            finalTickShatterHit = ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: boss.id,
+              amount: 200,
+              damageType: 'true',
+            });
+          }
+        },
+      },
+    });
+
+    for (let g = 0; g < 260000; g++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 20 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    for (let t = 0; t < 400; t++) {
+      world.step();
+      if (measuredFinalHit) break;
+    }
+
+    expect(leftSubOneShield).toBe(true);
+    expect(sawPrematureShatter).toBe(false);
+    expect(firedFinalTickBolt).toBe(true);
+    expect(measuredFinalHit).toBe(true);
+    expect(finalTickShatterHit).toBeCloseTo(250, 1); // +25% Crown Shatter granted on final valid tick!
+  });
+
+  it('[Audit7 R7-BUG-9b] updates zoneCreatedTick when refreshing an active Tower Hex zone so it lasts the full 240 ticks', () => {
+    let hexerId = 0;
+    let towerId = 0;
+    let firstAppliedTick = -1;
+    let refreshedTick = -1;
+    let spawnedSecondHexer = false;
+
+    const world = new SimWorld({
+      seed: 7106,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 7) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          hero.pos.x = 600;
+          hero.pos.y = 1560;
+          for (const u of ctx.world.units) {
+            if (u.kind === 'tower' && u.alive) {
+              const tw = ctx.getUnit(u.id)!;
+              tw.hp = tw.maxHp;
+              tw.attackCooldownTicks = 999;
+            }
+          }
+          if (hexerId === 0) {
+            const hexer = ctx.world.units.find((u) => u.alive && isSpireHexer(u));
+            if (hexer) {
+              hexerId = hexer.id;
+              const tw = ctx.world.units.find(
+                (u) => u.kind === 'tower' && u.alive && u.lane === hexer.lane && u.towerTier === 'outer',
+              );
+              if (tw) {
+                towerId = tw.id;
+                const hRef = ctx.getUnit(hexer.id)!;
+                hRef.pos.x = tw.pos.x;
+                hRef.pos.y = tw.pos.y - 160;
+                hRef.hp = hRef.maxHp;
+              }
+            }
+          } else if (towerId > 0 && firstAppliedTick > 0 && !spawnedSecondHexer) {
+            // Re-position hexer and fast-forward its cooldown by checking when zone refreshes via natural 2nd channel
+            // or directly clear hexer's attack/channel cooldown so it re-channels while the 240-tick zone is still active
+            spawnedSecondHexer = true;
+          }
+        },
+      },
+    });
+
+    for (let g = 0; g < 120000; g++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 7 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+
+    // Let first Spire-Hexer complete its first channel
+    for (let t = 0; t < 40 * SIM_TICK_RATE; t++) {
+      world.step();
+      const v = world.getReadOnlyWorldView();
+      const zn = v.zones.find((z) => z.label === '塔基蚀弱' && z.sourceId === towerId);
+      if (zn) {
+        firstAppliedTick = v.tick;
+        break;
+      }
+    }
+    expect(firstAppliedTick).toBeGreaterThan(0);
+
+    // Step 10 ticks so remainingTicks drops below 240, then force hexer cooldown to 0 so it re-channels while zone is active!
+    stepMany(world, 10);
+    const internals = world as unknown as { hexerCooldownTicks: Map<number, number> };
+    internals.hexerCooldownTicks.set(hexerId, 0);
+
+    for (let t = 0; t < SPIRE_HEX_CHANNEL_TICKS + 15; t++) {
+      world.step();
+      const v = world.getReadOnlyWorldView();
+      const zn = v.zones.find((z) => z.label === '塔基蚀弱' && z.sourceId === towerId);
+      if (zn && zn.remainingTicks >= 239 && v.tick > firstAppliedTick + 20) {
+        refreshedTick = v.tick;
+        break;
+      }
+    }
+    expect(refreshedTick).toBeGreaterThan(firstAppliedTick);
+    // On refreshedTick itself, remainingTicks MUST still be full 240 (not immediately decremented to 239 on the refresh tick!)
+    const znOnRefresh = world
+      .getReadOnlyWorldView()
+      .zones.find((z) => z.label === '塔基蚀弱' && z.sourceId === towerId)!;
+    expect(znOnRefresh.remainingTicks).toBe(4 * SIM_TICK_RATE);
+  });
+
+  it('[Audit7 R7-BUG-10] captures velocity/derived stats/projectile hitIds/zone metadata in computeWorldDigest and breaks equidistant Spire-Hexer ties by lowest tower ID', () => {
+    const world = new SimWorld({
+      seed: 7107,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const viewRich = {
+      ...baseView,
+      projectiles: [
+        {
+          id: 901,
+          sourceId: baseView.playerHeroId,
+          team: 'ally' as const,
+          pos: { x: 600, y: 700 },
+          vel: { x: 100, y: -200 },
+          speed: 223,
+          radius: 8,
+          targetId: null,
+          damage: 50,
+          damageType: 'physical' as const,
+          piercing: true,
+          hitIds: [11],
+          aoeRadius: 60,
+          ttlTicks: 30,
+          color: 0xffffff,
+        },
+      ],
+      zones: [
+        {
+          id: 902,
+          sourceId: baseView.playerHeroId,
+          team: 'ally' as const,
+          pos: { x: 600, y: 700 },
+          radius: 120,
+          remainingTicks: 30,
+          totalTicks: 60,
+          color: 0xffffff,
+          isDangerToPlayer: false,
+          label: '测试区',
+        },
+      ],
+    };
+    const baseDigest = computeWorldDigest(viewRich);
+
+    // Mutate projectile vel, aoeRadius, hitIds
+    expect(
+      computeWorldDigest({
+        ...viewRich,
+        projectiles: [{ ...viewRich.projectiles[0], vel: { x: 200, y: -200 } }],
+      }),
+    ).not.toBe(baseDigest);
+    expect(
+      computeWorldDigest({
+        ...viewRich,
+        projectiles: [{ ...viewRich.projectiles[0], hitIds: [11, 12] }],
+      }),
+    ).not.toBe(baseDigest);
+    expect(
+      computeWorldDigest({
+        ...viewRich,
+        projectiles: [{ ...viewRich.projectiles[0], aoeRadius: 90 }],
+      }),
+    ).not.toBe(baseDigest);
+
+    // Mutate zone totalTicks & team
+    expect(
+      computeWorldDigest({
+        ...viewRich,
+        zones: [{ ...viewRich.zones[0], totalTicks: 90 }],
+      }),
+    ).not.toBe(baseDigest);
+    expect(
+      computeWorldDigest({
+        ...viewRich,
+        zones: [{ ...viewRich.zones[0], team: 'enemy' as const }],
+      }),
+    ).not.toBe(baseDigest);
+
+    // Mutate hero vel & derived stat armorPen & activeLanes
+    const mutatedHeroUnits = viewRich.units.map((u) =>
+      u.id === viewRich.playerHeroId ? { ...u, vel: { x: 50, y: 0 } } : u,
+    );
+    expect(computeWorldDigest({ ...viewRich, units: mutatedHeroUnits })).not.toBe(baseDigest);
+    const mutatedPenUnits = viewRich.units.map((u) =>
+      u.id === viewRich.playerHeroId ? { ...u, armorPen: 25 } : u,
+    );
+    expect(computeWorldDigest({ ...viewRich, units: mutatedPenUnits })).not.toBe(baseDigest);
+    expect(computeWorldDigest({ ...viewRich, activeLanes: ['mid'] })).not.toBe(baseDigest);
+
+    // Spire-Hexer deterministic equidistant tie-breaker: reversed allyStructuresScratch order must still pick lowest tower.id
+    const twLow = baseView.units.find((u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer')!;
+    const twHigh = baseView.units.find((u) => u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer')!;
+    const lowerId = Math.min(twLow.id, twHigh.id);
+    const runHexerTieCheck = (reverseOrder: boolean): number => {
+      const w = new SimWorld({
+        seed: 7108,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      const raw = w as unknown as {
+        units: UnitState[];
+        allyStructuresScratch: UnitState[];
+        updateSpireHexer: (hexer: UnitState) => boolean;
+        hexerChannels: Map<number, { targetTowerId: number; remainingTicks: number; zoneId: number }>;
+      };
+      const tA = raw.units.find((u) => u.id === twLow.id)!;
+      const tB = raw.units.find((u) => u.id === twHigh.id)!;
+      // Place both towers equidistant (150px) from a mid-lane Hexer
+      tA.pos.x = 500;
+      tA.pos.y = 600;
+      tB.pos.x = 700;
+      tB.pos.y = 600;
+      raw.allyStructuresScratch = reverseOrder ? [tB, tA] : [tA, tB];
+      const fakeHexer: UnitState = {
+        ...raw.units[0],
+        id: 9999,
+        kind: 'minion',
+        team: 'enemy',
+        lane: 'mid',
+        pos: { x: 600, y: 600 },
+        vel: { x: 0, y: 0 },
+        alive: true,
+        statuses: [],
+        name: '夜潮蚀塔使',
+      };
+      raw.updateSpireHexer(fakeHexer);
+      return raw.hexerChannels.get(9999)?.targetTowerId ?? -1;
+    };
+    expect(runHexerTieCheck(false)).toBe(lowerId);
+    expect(runHexerTieCheck(true)).toBe(lowerId);
   });
 });

@@ -92,6 +92,7 @@ export function computeWorldDigest(view: SimWorldView): string {
     `p=${view.phase}`,
     `w=${view.wave}/${view.maxWaves}`,
     `pr=${view.phaseRemainingTicks}`,
+    `al=${view.activeLanes.join(',')}`,
     `e=${quantize(view.economy.gold)},${quantize(view.economy.totalEarned)},${quantize(view.economy.lastWaveInterest)},${view.economy.kills},${view.economy.lastHits}`,
   ];
 
@@ -112,15 +113,16 @@ export function computeWorldDigest(view: SimWorldView): string {
             .join('|')
         : '';
     parts.push(
-      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${quantize(u.attackDamage)},${quantize(u.abilityPower)},${quantize(u.armor)},${quantize(u.magicResist)},${quantize(u.attackRange)},${quantize(u.moveSpeed)},${quantize(u.attackSpeed)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerLevel ?? 0},${u.towerRebuildWavesLeft ?? 0},${u.lane ?? ''},${u.waypointIndex ?? -1},${u.minionArchetype ?? ''},${u.eliteAffix ?? ''},${u.name},${u.assignedLane ?? ''},${cd},${ranks},(${itemsSig}),[${statusSig}]`,
+      `u:${u.id},${u.kind},${u.team},${u.alive ? 1 : 0},${u.flying ? 1 : 0},${quantize(u.pos.x)},${quantize(u.pos.y)},${quantize(u.vel.x)},${quantize(u.vel.y)},${quantize(u.facing)},${quantize(u.hp)},${quantize(u.maxHp)},${quantize(u.shield)},${quantize(u.mana)},${quantize(u.maxMana)},${quantize(u.attackDamage)},${quantize(u.abilityPower)},${quantize(u.armor)},${quantize(u.magicResist)},${quantize(u.attackRange)},${quantize(u.moveSpeed)},${quantize(u.attackSpeed)},${quantize(u.hpRegen ?? 0)},${quantize(u.manaRegen ?? 0)},${quantize(u.cooldownReduction ?? 0)},${quantize(u.lifeSteal ?? 0)},${quantize(u.armorPen ?? 0)},${quantize(u.magicPen ?? 0)},${quantize(u.tenacity ?? 0)},${u.level ?? 0},${quantize(u.xp ?? 0)},${u.attackCooldownTicks},${u.respawnTicks ?? 0},${u.towerLevel ?? 0},${u.towerRebuildWavesLeft ?? 0},${u.lane ?? ''},${u.waypointIndex ?? -1},${u.minionArchetype ?? ''},${u.eliteAffix ?? ''},${u.bossId ?? ''},${u.name},${u.assignedLane ?? ''},${cd},${ranks},(${itemsSig}),[${statusSig}]`,
     );
   }
 
   const sortedProjectiles = [...view.projectiles].sort((a, b) => a.id - b.id);
   for (let i = 0; i < sortedProjectiles.length; i++) {
     const p = sortedProjectiles[i];
+    const hitsSig = p.hitIds && p.hitIds.length > 0 ? p.hitIds.join(',') : '';
     parts.push(
-      `p:${p.id},${p.sourceId},${p.targetId ?? 0},${quantize(p.pos.x)},${quantize(p.pos.y)},${quantize(p.damage)},${p.piercing ? 1 : 0},${p.ttlTicks}`,
+      `p:${p.id},${p.sourceId},${p.team},${p.targetId ?? 0},${quantize(p.pos.x)},${quantize(p.pos.y)},${quantize(p.vel.x)},${quantize(p.vel.y)},${quantize(p.damage)},${quantize(p.aoeRadius ?? 0)},${p.piercing ? 1 : 0},${p.ttlTicks},(${hitsSig})`,
     );
   }
 
@@ -128,7 +130,7 @@ export function computeWorldDigest(view: SimWorldView): string {
   for (let i = 0; i < sortedZones.length; i++) {
     const z = sortedZones[i];
     parts.push(
-      `z:${z.id},${z.sourceId},${quantize(z.pos.x)},${quantize(z.pos.y)},${quantize(z.radius)},${quantize(z.dps ?? 0)},${quantize(z.detonateDamage ?? 0)},${quantize(z.slowMagnitude ?? 0)},${z.detonateRootTicks ?? 0},${z.isDangerToPlayer ? 1 : 0},${z.label ?? ''},${z.remainingTicks}`,
+      `z:${z.id},${z.sourceId},${z.team},${quantize(z.pos.x)},${quantize(z.pos.y)},${quantize(z.radius)},${quantize(z.dps ?? 0)},${quantize(z.detonateDamage ?? 0)},${quantize(z.slowMagnitude ?? 0)},${z.detonateRootTicks ?? 0},${z.isDangerToPlayer ? 1 : 0},${z.label ?? ''},${z.remainingTicks}/${z.totalTicks}`,
     );
   }
 

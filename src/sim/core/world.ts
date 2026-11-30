@@ -1107,6 +1107,43 @@ export class SimWorld {
     return status;
   }
 
+  private ejectUnitFromLivingStructures(
+    unit: UnitState,
+    structures?: readonly UnitState[],
+    skipFriendlyMobileHero = false,
+  ): void {
+    if (!unit.alive || unit.flying || unit.kind === 'tower' || unit.kind === 'beacon') {
+      return;
+    }
+    const isMobileHero =
+      skipFriendlyMobileHero &&
+      unit.kind === 'hero' &&
+      !hasActiveStatus(unit, 'root') &&
+      !hasActiveStatus(unit, 'stun');
+    const list = structures ?? this.units;
+    for (let s = 0; s < list.length; s++) {
+      const st = list[s];
+      if (!st.alive || (st.kind !== 'tower' && st.kind !== 'beacon')) {
+        continue;
+      }
+      if (isMobileHero && st.team === unit.team) {
+        continue;
+      }
+      const dx = unit.pos.x - st.pos.x;
+      const dy = unit.pos.y - st.pos.y;
+      const minR = st.radius;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < minR * minR) {
+        const d = dSq > 1e-8 ? Math.sqrt(dSq) : 0;
+        const nx = d > 1e-6 ? dx / d : 0;
+        const ny = d > 1e-6 ? dy / d : -1;
+        unit.pos.x = st.pos.x + nx * minR;
+        unit.pos.y = st.pos.y + ny * minR;
+        clampPosInPlace(unit.pos, unit.radius, this.mode);
+      }
+    }
+  }
+
   private displaceUnit(unitId: EntityId, delta: Vec2): void {
     const unit = this.unitById.get(unitId);
     if (!unit || !unit.alive) {
@@ -1137,6 +1174,8 @@ export class SimWorld {
     unit.pos.x = nextX;
     unit.pos.y = nextY;
     clampPosInPlace(unit.pos, unit.radius, this.mode);
+    // [R7-BUG-2] Never leave displaced non-flying minions/bosses or CC'd/hostile units embedded inside living structures
+    this.ejectUnitFromLivingStructures(unit, undefined, true);
   }
 
   private spawnProjectile(spec: Omit<ProjectileState, 'id'>): EntityId {
@@ -1306,6 +1345,19 @@ export class SimWorld {
     const totalDealt = hpDamage + shieldAbsorbed;
     if (totalDealt <= 0) {
       return 0;
+    }
+    // [R7-BUG-7] Track exact shield depletion caused by damage on Bosses so Step-6 hits
+    // on the final valid shield tick grant Crown Shatter / cancel Carapace recoil reliably.
+    if (target.kind === 'boss' && shieldAbsorbed > 0 && target.shield <= 1e-6) {
+      const bState = this.bossStates.get(target.id);
+      if (bState) {
+        if (bState.carapaceActive) {
+          bState.carapaceShatteredByDamage = true;
+        }
+        if (bState.aegisActive) {
+          bState.aegisShatteredByDamage = true;
+        }
+      }
     }
     const wasFatal = target.hp <= 0;
 
@@ -2830,12 +2882,22 @@ export class SimWorld {
       return null;
     }
 
-    // 2. Explicit basic_attack target if alive and in range
+    // 2. Explicit basic_attack target if alive, affectable, and in range
     const explicitId = this.heroBasicTargets.get(hero.id);
     if (explicitId !== undefined) {
       const explicit = this.unitById.get(explicitId);
       if (!explicit || !explicit.alive || !isHostile(hero.team, explicit.team)) {
         this.heroBasicTargets.delete(hero.id);
+      } else if (explicit.kind === 'beast') {
+        // [R7-BUG-3] Never lock hero into a 0-damage basic-attack loop on returning or out-of-leash Beasts
+        if (this.beastStates.get(explicit.id)?.returning) {
+          this.heroBasicTargets.delete(hero.id);
+        } else if (
+          this.canHostileAffectBeast(explicit, hero, hero.pos, false) &&
+          dist(hero.pos, explicit.pos) <= effectiveAttackReach(hero, explicit)
+        ) {
+          return explicit;
+        }
       } else if (dist(hero.pos, explicit.pos) <= effectiveAttackReach(hero, explicit)) {
         return explicit;
       }
@@ -3165,11 +3227,8 @@ export class SimWorld {
     }
 
     const n = groundMinions.length;
-    if (n === 0) {
-      return;
-    }
-
-    if (this.sepPushX.length < n) {
+    if (n > 0) {
+      if (this.sepPushX.length < n) {
       let nextCap = this.sepPushX.length;
       while (nextCap < n) nextCap *= 2;
       this.sepPushX = new Float64Array(nextCap);
@@ -3348,20 +3407,18 @@ export class SimWorld {
           clampPosInPlace(u.pos, u.radius, this.mode);
         }
         // Hard floor: never end inside any living tower/beacon radius
-        for (let s = 0; s < structures.length; s++) {
-          const st = structures[s];
-          const dx = u.pos.x - st.pos.x;
-          const dy = u.pos.y - st.pos.y;
-          const minR = st.radius;
-          const dSq = dx * dx + dy * dy;
-          if (dSq < minR * minR) {
-            const d = dSq > 1e-8 ? Math.sqrt(dSq) : 0;
-            const nx = d > 1e-6 ? dx / d : 0;
-            const ny = d > 1e-6 ? dy / d : -1;
-            u.pos.x = st.pos.x + nx * minR;
-            u.pos.y = st.pos.y + ny * minR;
-            clampPosInPlace(u.pos, u.radius, this.mode);
-          }
+        this.ejectUnitFromLivingStructures(u, structures);
+      }
+    }
+    }
+
+    // [R7-BUG-2] Also enforce structure hard-floor for rooted/stunned ground minions and bosses
+    if (structures.length > 0) {
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (!u.alive || u.flying) continue;
+        if (u.kind === 'boss' || (u.kind === 'minion' && getEffectiveMoveSpeed(u) <= 0)) {
+          this.ejectUnitFromLivingStructures(u, structures);
         }
       }
     }
@@ -4202,6 +4259,13 @@ export class SimWorld {
             if (remainingBeastTicks > 0) {
               this.applyOrRefreshBeastBuff(u, remainingBeastTicks);
             }
+            // [R7-BUG-2] Eject any living non-flying units standing on the newly rebuilt tower plinth
+            for (let j = 0; j < this.units.length; j++) {
+              const other = this.units[j];
+              if (other.alive && !other.flying && other.kind !== 'tower' && other.kind !== 'beacon') {
+                this.ejectUnitFromLivingStructures(other, [u]);
+              }
+            }
             this.emitEvent({
               type: 'tower_rebuilt',
               tick: this.tick,
@@ -4254,6 +4318,8 @@ export class SimWorld {
       if (zn.sourceId === tower.id && zn.label === '塔基蚀弱' && zn.remainingTicks > 0) {
         zn.remainingTicks = SPIRE_HEX_DEBUFF_TICKS;
         zn.totalTicks = SPIRE_HEX_DEBUFF_TICKS;
+        // [R7-BUG-9b] Mark refreshed on current tick so updateZones skips immediate same-tick decrement
+        this.zoneCreatedTick.set(zn.id, this.tick);
         return;
       }
     }
@@ -4361,7 +4427,8 @@ export class SimWorld {
       if (
         !bestTower ||
         (sameLane && !bestSameLane) ||
-        (sameLane === bestSameLane && dSq < bestDistSq)
+        (sameLane === bestSameLane &&
+          (dSq < bestDistSq || (dSq === bestDistSq && s.id < bestTower.id)))
       ) {
         bestTower = s;
         bestSameLane = sameLane;
