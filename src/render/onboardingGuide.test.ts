@@ -5,9 +5,12 @@ import {
   createOnboardingGuideState,
   dismissOnboardingGuide,
   evaluateOnboardingCard,
+  loadOnboardingCompleted,
+  ONBOARDING_STORAGE_KEY,
   pickRecommendedSupportLane,
   recordOnboardingAction,
   resetOnboardingGuideState,
+  saveOnboardingCompleted,
   setOnboardingCollapsed,
   updateOnboardingFromWorld,
 } from './onboardingGuide.ts';
@@ -280,5 +283,193 @@ describe('Visual-first Wave 1-3 onboarding guide (W1 move+skill, W2 repair, W3 d
 
     const defeatView = makeMockView({ phase: 'defeat', wave: 2 });
     expect(evaluateOnboardingCard(state, defeatView).visible).toBe(false);
+  });
+
+  it('Wave 2 with Camp Shop guides starter item purchase in Prep, credits early W1 actions, and emits damaged-tower worldCue', () => {
+    const state = createOnboardingGuideState();
+    const hero = makeMockHero({ items: [] });
+    const w2Prep = makeMockView({
+      phase: 'prep',
+      wave: 2,
+      tick: 1800,
+      units: [hero, makeMockTower(3, 'mid', 900, 1350)],
+      economy: { gold: 420, totalEarned: 620, lastWaveInterest: 15, kills: 12, lastHits: 6 },
+    });
+
+    // In Wave 2 Prep with >= 260g and 0 items: spotlights Camp Shop first (single calm HUD spotlight)
+    const prepShopCard = evaluateOnboardingCard(
+      state,
+      w2Prep,
+      undefined,
+      true,
+      60,
+      true,
+      { x: 600, y: 740 },
+    );
+    expect(prepShopCard.steps).toHaveLength(2);
+    expect(prepShopCard.progressText).toBe('0 / 2');
+    expect(prepShopCard.spotlight).toBe('shop_btn');
+    expect(prepShopCard.ctaAction).toBe('open_camp');
+    expect(prepShopCard.worldCue?.kind).toBe('repair_tower');
+    expect(prepShopCard.worldCue?.targetPos).toEqual({ x: 600, y: 740 });
+
+    // Buying an item via real HeroSystem prefixed reason ('buy_item:iron_blade') credits step 1
+    // even if hero.items snapshot is still empty, transitioning spotlight + CTA to Tower Repair
+    updateOnboardingFromWorld(
+      state,
+      w2Prep,
+      [{ type: 'gold_change', tick: 1810, delta: -300, total: 120, reason: 'buy_item:iron_blade' }],
+      makeMockHero({ items: [] }),
+    );
+    const afterBuyCard = evaluateOnboardingCard(
+      state,
+      w2Prep,
+      undefined,
+      true,
+      60,
+      true,
+      { x: 600, y: 740 },
+    );
+    expect(afterBuyCard.steps[0].completed).toBe(true);
+    expect(afterBuyCard.steps[1].completed).toBe(false);
+    expect(afterBuyCard.progressText).toBe('1 / 2');
+    expect(afterBuyCard.spotlight).toBe('repair_btn');
+    expect(afterBuyCard.ctaAction).toBe('repair_tower');
+
+    // When repair is already done in Wave 2 combat while shop is still undone, title guides next-prep shop (never contradicts completed repair)
+    const repairFirstState = createOnboardingGuideState();
+    const w2Combat = makeMockView({
+      phase: 'wave',
+      wave: 2,
+      tick: 2400,
+      units: [makeMockHero({ items: [] }), makeMockTower(3, 'mid', 900, 1350)],
+    });
+    updateOnboardingFromWorld(
+      repairFirstState,
+      w2Combat,
+      [{ type: 'gold_change', tick: 2400, delta: -60, total: 360, reason: 'repair_tower' }],
+      makeMockHero({ items: [] }),
+    );
+    const repairFirstCard = evaluateOnboardingCard(
+      repairFirstState,
+      w2Combat,
+      undefined,
+      true,
+      60,
+      true,
+      { x: 600, y: 740 },
+    );
+    expect(repairFirstCard.steps[0].completed).toBe(false);
+    expect(repairFirstCard.steps[1].completed).toBe(true);
+    expect(repairFirstCard.title).toBe('下波备战期按 B 买首件装备');
+    expect(repairFirstCard.worldCue).toBeNull();
+
+    // Early Wave 1 item purchase & Wave 1 tower repair also carry credit into Wave 2 cleanly
+    const earlyState = createOnboardingGuideState();
+    const w1Wave = makeMockView({ phase: 'wave', wave: 1, tick: 300 });
+    updateOnboardingFromWorld(
+      earlyState,
+      w1Wave,
+      [
+        { type: 'gold_change', tick: 300, delta: -300, total: 200, reason: 'buy_item:steel_blade' },
+        { type: 'gold_change', tick: 300, delta: -60, total: 140, reason: 'repair_tower' },
+      ],
+      makeMockHero({ items: ['steel_blade'] }),
+    );
+    const w2Credited = evaluateOnboardingCard(earlyState, w2Prep, undefined, true, 60, true, { x: 600, y: 740 });
+    expect(w2Credited.progressText).toBe('2 / 2');
+    expect(w2Credited.spotlight).toBeNull();
+    expect(w2Credited.worldCue).toBeNull();
+
+    // Wave 1 Prep frontline cue points ahead of Mid Outer Tower (300px from spawn) so orbiting chevron renders on Frame 0
+    const freshW1 = createOnboardingGuideState();
+    const w1PrepView = makeMockView({ phase: 'prep', wave: 1, tick: 0 });
+    const w1PrepCard = evaluateOnboardingCard(freshW1, w1PrepView, undefined, false, 60, true);
+    expect(w1PrepCard.worldCue?.kind).toBe('frontline');
+    expect(w1PrepCard.worldCue?.targetPos).toEqual({ x: 600, y: 560 });
+  });
+
+  it('Wave 3 keeps in-world directional arrow active after camera peek until hero arrives, and persists completion safely', () => {
+    const state = createOnboardingGuideState();
+    const hero = makeMockHero({ pos: { x: 600, y: 1200 } });
+    const w3View = makeMockView({
+      phase: 'wave',
+      wave: 3,
+      tick: 5000,
+      units: [hero, makeMockTower(4, 'right', 640, 1350)],
+    });
+    const alerts = makeMockAlerts({
+      right: { urgency: 'critical', reason: '前哨塔受袭', focusPos: { x: 1000, y: 740 } },
+    });
+
+    // Standing in Mid during Wave 3 Prep OR on tick 0 of Wave 3 (same lane as W2) must NOT prematurely auto-complete Wave 3
+    const w3Prep = makeMockView({
+      phase: 'prep',
+      wave: 3,
+      tick: 4600,
+      units: [makeMockHero({ pos: { x: 600, y: 880 } }), makeMockTower(3, 'mid', 900, 1350)],
+    });
+    updateOnboardingFromWorld(state, w3Prep, [], makeMockHero({ pos: { x: 600, y: 880 } }));
+    const prepCard = evaluateOnboardingCard(state, w3Prep, undefined, true, 60, true);
+    expect(prepCard.steps[0].completed).toBe(false);
+    expect(prepCard.ctaAction).toBe('start_wave');
+    expect(prepCard.worldCue).toBeNull();
+
+    const w3MidStart = makeMockView({
+      phase: 'wave',
+      wave: 3,
+      tick: 4900,
+      units: [makeMockHero({ pos: { x: 600, y: 880 } }), makeMockTower(3, 'mid', 900, 1350)],
+    });
+    updateOnboardingFromWorld(state, w3MidStart, [], makeMockHero({ pos: { x: 600, y: 880 } }));
+    expect(evaluateOnboardingCard(state, w3MidStart, undefined, true, 60, true).steps[0].completed).toBe(false);
+
+    // Peeking camera at Right Lane updates instruction text but keeps worldCue arrow guiding hero there
+    recordOnboardingAction(state, 'focused_lane', 3);
+    const peekedCard = evaluateOnboardingCard(state, w3View, alerts, true, 60, true);
+    expect(peekedCard.steps[0].completed).toBe(false);
+    expect(peekedCard.title).toContain('右翼');
+    expect(peekedCard.worldCue?.kind).toBe('support_lane');
+    expect(peekedCard.worldCue?.lane).toBe('right');
+    expect(peekedCard.worldCue?.targetPos).toEqual({ x: 1000, y: 740 });
+
+    // Physically arriving in Right Lane completes Wave 3 and clears worldCue
+    const arrivedHero = makeMockHero({ pos: { x: 860, y: 840 } });
+    updateOnboardingFromWorld(state, w3View, [], arrivedHero, alerts);
+    const arrivedCard = evaluateOnboardingCard(state, w3View, alerts, true, 60, true);
+    expect(arrivedCard.steps[0].completed).toBe(true);
+    expect(arrivedCard.worldCue).toBeNull();
+
+    // Wave 4 graduation includes Boss/Beast milestone subtitle
+    const w4View = makeMockView({ phase: 'prep', wave: 4, tick: 7200, units: [arrivedHero] });
+    updateOnboardingFromWorld(state, w4View, [], arrivedHero, alerts);
+    const w4Card = evaluateOnboardingCard(state, w4View, alerts);
+    expect(w4Card.completedAll).toBe(true);
+    expect(w4Card.subtitle).toContain('首领');
+    expect(w4Card.subtitle).toContain('夜幕巨兽');
+
+    // Persistence helpers handle normal storage and throwing storage cleanly
+    const map = new Map<string, string>();
+    const memStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    expect(loadOnboardingCompleted(memStorage)).toBe(false);
+    expect(saveOnboardingCompleted(true, memStorage)).toBe(true);
+    expect(map.get(ONBOARDING_STORAGE_KEY)).toBe('1');
+    expect(loadOnboardingCompleted(memStorage)).toBe(true);
+
+    const brokenStorage = {
+      getItem: () => {
+        throw new Error('quota');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    expect(loadOnboardingCompleted(brokenStorage)).toBe(false);
+    expect(saveOnboardingCompleted(true, brokenStorage)).toBe(false);
   });
 });
