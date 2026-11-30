@@ -48,12 +48,31 @@ describe('M1 standard three-lane battlefield', () => {
     const heroes = view.units.filter((u) => u.kind === 'hero');
     expect(heroes).toHaveLength(3);
     expect(heroes[0].heroId).toBe('windplume');
+    expect(heroes[0].radius).toBe(17);
+    expect(heroes[1].heroId).toBe('ironwall');
+    expect(heroes[1].radius).toBe(22);
+    expect(heroes[2].heroId).toBe('starspark');
+    expect(heroes[2].radius).toBe(18);
     expect(heroes[0].isPlayer).toBe(true);
     expect(heroes[1].isPlayer).toBe(false);
     expect(heroes[2].isPlayer).toBe(false);
     expect(new Set([heroes[1].assignedLane, heroes[2].assignedLane])).toEqual(
       new Set(['left', 'right']),
     );
+
+    // Tick 0 canonical collision radii for the remaining 3 heroes before any step()
+    const worldB = new SimWorld({
+      seed: 2027,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'nightswallow', 'lanternkeeper'],
+      hooks: heroSys.hooks,
+    });
+    const heroesB = worldB.getWorldView().units.filter((u) => u.kind === 'hero');
+    expect(heroesB.map((h) => [h.heroId, h.radius])).toEqual([
+      ['tidebreaker', 20],
+      ['nightswallow', 17],
+      ['lanternkeeper', 18],
+    ]);
   });
 
   it('produces asymmetric 20-wave choreography covering all 8 archetypes and 4 elite affixes deterministically', () => {

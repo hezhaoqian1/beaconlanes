@@ -776,6 +776,11 @@ export function createHeroFromDefinition(
     skillRanks[slot] = def.skills[slot].unlockLevel <= 1 ? 1 : 0;
   }
 
+  const radius =
+    typeof stats.radius === 'number' && Number.isFinite(stats.radius) && stats.radius > 0
+      ? stats.radius
+      : 18;
+
   return {
     id,
     kind: 'hero',
@@ -784,7 +789,7 @@ export function createHeroFromDefinition(
     pos: { x: pos.x, y: pos.y },
     vel: { x: 0, y: 0 },
     facing: -Math.PI / 2,
-    radius: 18,
+    radius,
     hp: stats.maxHp,
     maxHp: stats.maxHp,
     shield: 0,

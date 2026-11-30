@@ -946,6 +946,48 @@ const HUD_CSS = `
   color: #aac0ea;
   font-variant-numeric: tabular-nums;
 }
+.bl-hud-modal-defense {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: rgba(15, 22, 48, 0.84);
+  border: 1px solid rgba(132, 158, 214, 0.28);
+  text-align: left;
+}
+.bl-hud-modal-lanes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.bl-hud-modal-lane-chip {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(61, 224, 154, 0.45);
+  background: rgba(20, 56, 48, 0.55);
+  color: #9bf6cc;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-modal-lane-chip.is-warn {
+  border-color: rgba(242, 184, 75, 0.62);
+  background: rgba(74, 52, 18, 0.58);
+  color: #ffe299;
+}
+.bl-hud-modal-lane-chip.is-breached {
+  border-color: rgba(255, 84, 112, 0.7);
+  background: rgba(76, 18, 34, 0.62);
+  color: #ffc0cc;
+}
+.bl-hud-modal-meta {
+  font-size: 11px;
+  color: #bdd0f2;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 .bl-hud-modal-actions {
   display: flex;
   align-items: center;
@@ -1600,12 +1642,18 @@ export class M0Hud {
   private readonly modalKillsEl: HTMLDivElement;
   private readonly modalLastHitsEl: HTMLDivElement;
   private readonly modalGoldEl: HTMLDivElement;
+  private readonly modalDefenseEl: HTMLDivElement;
+  private readonly modalLanesEl: HTMLDivElement;
+  private readonly modalLaneChips: Record<LaneId, HTMLDivElement>;
+  private readonly modalMetaEl: HTMLDivElement;
   private readonly modalProgressEl: HTMLDivElement;
   private readonly modalHighlightsEl: HTMLDivElement;
   private readonly modalBadgesEl: HTMLDivElement;
   private readonly modalCareerEl: HTMLDivElement;
   private readonly modalSeedEl: HTMLDivElement;
   private readonly modeBadgeEl: HTMLDivElement;
+  private matchBossesSlain = 0;
+  private matchBeastsSlain = 0;
 
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly prevCooldownTicks: Record<SkillSlot, number> = { Q: 0, W: 0, E: 0, R: 0 };
@@ -2141,6 +2189,26 @@ export class M0Hud {
     this.modalLastHitsEl = this.createModalStatCell(grid, '补刀');
     this.modalGoldEl = this.createModalStatCell(grid, '总金币');
 
+    this.modalDefenseEl = document.createElement('div');
+    this.modalDefenseEl.className = 'bl-hud-modal-defense';
+    this.modalDefenseEl.dataset.testid = 'modal-defense';
+    this.modalLanesEl = document.createElement('div');
+    this.modalLanesEl.className = 'bl-hud-modal-lanes';
+    const modalLaneChipsPartial: Partial<Record<LaneId, HTMLDivElement>> = {};
+    for (let i = 0; i < ALL_LANES.length; i++) {
+      const lane = ALL_LANES[i];
+      const chip = document.createElement('div');
+      chip.className = 'bl-hud-modal-lane-chip';
+      chip.dataset.lane = lane;
+      chip.textContent = `${LANE_LABELS[lane]} 3/3`;
+      this.modalLanesEl.append(chip);
+      modalLaneChipsPartial[lane] = chip;
+    }
+    this.modalLaneChips = modalLaneChipsPartial as Record<LaneId, HTMLDivElement>;
+    this.modalMetaEl = document.createElement('div');
+    this.modalMetaEl.className = 'bl-hud-modal-meta';
+    this.modalDefenseEl.append(this.modalLanesEl, this.modalMetaEl);
+
     this.modalProgressEl = document.createElement('div');
     this.modalProgressEl.className = 'bl-hud-modal-progress';
     this.modalProgressEl.dataset.testid = 'modal-progress';
@@ -2185,6 +2253,7 @@ export class M0Hud {
       this.modalTitleEl,
       this.modalSubEl,
       grid,
+      this.modalDefenseEl,
       this.modalProgressEl,
       this.modalSeedEl,
       modalActions,
@@ -2431,9 +2500,24 @@ export class M0Hud {
     this.applyOnboardingSpotlight(null, null);
     this.setRunModeBadge(null);
     this.setSettlementSummary(null);
+    this.matchBossesSlain = 0;
+    this.matchBeastsSlain = 0;
     this.lastEndModalKey = '';
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
+  }
+
+  setMatchCounters(counters: { readonly bossesSlain: number; readonly beastsSlain: number }): void {
+    if (this.destroyed) {
+      return;
+    }
+    const nextBosses = Math.max(0, Math.trunc(counters.bossesSlain));
+    const nextBeasts = Math.max(0, Math.trunc(counters.beastsSlain));
+    if (nextBosses !== this.matchBossesSlain || nextBeasts !== this.matchBeastsSlain) {
+      this.matchBossesSlain = nextBosses;
+      this.matchBeastsSlain = nextBeasts;
+      this.lastEndModalKey = '';
+    }
   }
 
   setRunModeBadge(label: string | null): void {
@@ -3574,18 +3658,38 @@ export class M0Hud {
 
   private updateEndModal(view: SimWorldView): void {
     const isEnded = view.phase === 'victory' || view.phase === 'defeat';
-    const nextKey = isEnded
-      ? `${view.phase}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}`
-      : 'closed';
+    if (!isEnded) {
+      if (this.lastEndModalKey !== 'closed') {
+        this.lastEndModalKey = 'closed';
+        this.modalBackdropEl.classList.remove('is-open');
+      }
+      return;
+    }
+
+    let beaconHp = 0;
+    let beaconMaxHp = 2500;
+    const laneAlive: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
+    const laneTotal: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.id === view.beaconId) {
+        beaconHp = Math.max(0, Math.ceil(u.hp));
+        beaconMaxHp = Math.max(1, Math.ceil(u.maxHp));
+      } else if (u.kind === 'tower' && u.lane) {
+        laneTotal[u.lane] += 1;
+        if (u.alive) {
+          laneAlive[u.lane] += 1;
+        }
+      }
+    }
+
+    const nextKey = `${view.phase}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
     this.lastEndModalKey = nextKey;
 
-    this.modalBackdropEl.classList.toggle('is-open', isEnded);
-    if (!isEnded) {
-      return;
-    }
+    this.modalBackdropEl.classList.add('is-open');
 
     const isVictory = view.phase === 'victory';
     this.modalTitleEl.textContent = isVictory ? '守垣凯旋 · 胜利' : '烽火熄灭 · 败北';
@@ -3598,6 +3702,21 @@ export class M0Hud {
     this.modalKillsEl.textContent = `${view.economy.kills}`;
     this.modalLastHitsEl.textContent = `${view.economy.lastHits}`;
     this.modalGoldEl.textContent = `${Math.floor(view.economy.totalEarned)}g`;
+
+    const multiLane = view.activeLanes.length > 1;
+    this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
+    if (multiLane) {
+      for (let i = 0; i < ALL_LANES.length; i++) {
+        const lane = ALL_LANES[i];
+        const chip = this.modalLaneChips[lane];
+        const alive = laneAlive[lane];
+        const total = laneTotal[lane];
+        chip.textContent = `${LANE_LABELS[lane]} ${alive}/${total}塔`;
+        chip.classList.toggle('is-warn', alive > 0 && alive < total);
+        chip.classList.toggle('is-breached', total > 0 && alive === 0);
+      }
+    }
+    this.modalMetaEl.textContent = `烽火台 ${beaconHp}/${beaconMaxHp} · 斩首领 ${this.matchBossesSlain} · 猎巨兽 ${this.matchBeastsSlain}`;
     this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
   }
 
