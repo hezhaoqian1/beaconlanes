@@ -2251,4 +2251,259 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     expect(returningDistAfterPull).toBeLessThanOrEqual(returningDistBeforePull + 0.5);
     expect(Math.hypot(beastC.pos.x - lairPos.x, beastC.pos.y - lairPos.y)).toBeLessThan(20);
   });
+
+  it('[Audit5 R5-BUG-1] prevents melee Woodland Beasts from stalling against leash wall (340px rejected, 310px reachable)', () => {
+    let beastId = 0;
+    let lairPos = { x: 0, y: 0 };
+    let stage: 'wait' | 'poke_340' | 'fight_310' = 'wait';
+    let dmgAt340 = 0;
+    let dmgAt310 = 0;
+    let heroHpBeforeFight = 0;
+    let heroMinHpDuringFight = Infinity;
+
+    const world = new SimWorld({
+      seed: 45011,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 6) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return;
+          }
+          if (!hero.isPlayer) {
+            hero.pos.x = 600;
+            hero.pos.y = 1560;
+            return;
+          }
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team === 'enemy') {
+              ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+            }
+          }
+          const beast = ctx.world.units.find((u) => u.kind === 'beast' && u.alive);
+          if (!beast) return;
+          if (beastId === 0) {
+            beastId = beast.id;
+            lairPos = { x: beast.pos.x, y: beast.pos.y };
+            stage = 'poke_340';
+          }
+          const dirX = lairPos.x < 600 ? 1 : -1;
+          if (stage === 'poke_340') {
+            hero.pos.x = lairPos.x + dirX * 340;
+            hero.pos.y = lairPos.y;
+            if (ctx.world.tick % 20 === 0) {
+              dmgAt340 += ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: beast.id,
+                amount: 60,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+              });
+            }
+          } else if (stage === 'fight_310') {
+            hero.pos.x = lairPos.x + dirX * 310;
+            hero.pos.y = lairPos.y;
+            if (heroHpBeforeFight === 0) {
+              heroHpBeforeFight = hero.hp;
+            }
+            if (hero.hp < heroMinHpDuringFight) {
+              heroMinHpDuringFight = hero.hp;
+            }
+            if (ctx.world.tick % 25 === 0) {
+              dmgAt310 += ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: beast.id,
+                amount: 40,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+              });
+            }
+          }
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 90000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 6 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+
+    // At 340px (> 315px BEAST_LEASH_ATTACKER_RADIUS): dormant Beast rejects damage & stays unengaged
+    for (let t = 0; t < 60; t++) {
+      world.step();
+    }
+    expect(beastId).toBeGreaterThan(0);
+    expect(dmgAt340).toBe(0);
+
+    // At 310px (<= 315px leash): Beast engages, closes to <= 235px from lair (gap 75px <= 88px reach), and hits hero back!
+    stage = 'fight_310';
+    for (let t = 0; t < 300; t++) {
+      world.step();
+    }
+    expect(dmgAt310).toBeGreaterThan(0);
+    expect(heroMinHpDuringFight).toBeLessThan(heroHpBeforeFight);
+  });
+
+  it('[Audit5 R5-BUG-3] non-piercing ally linear skillshots pass through out-of-leash dormant and returning Beasts to hit enemies behind', () => {
+    let beastId = 0;
+    let lairPos = { x: 0, y: 0 };
+    let stage: 'wait' | 'dormant_shot' | 'returning_shot' = 'wait';
+    let targetEnemyId = 0;
+    let targetHpBeforeDormantShot = 0;
+    let targetHpBeforeReturningShot = 0;
+    let beastMaxHp = 0;
+    let dormantShotFired = false;
+    let returningSetupDone = false;
+    let returningShotFired = false;
+
+    const world = new SimWorld({
+      seed: 45031,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave < 6) {
+            if (hero.isPlayer) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+                }
+              }
+            }
+            return;
+          }
+          if (!hero.isPlayer) {
+            hero.pos.x = 600;
+            hero.pos.y = 1560;
+            return;
+          }
+
+          const beast = ctx.world.units.find((u) => u.kind === 'beast' && u.alive);
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+          if (!beast || enemies.length === 0) return;
+
+          if (targetEnemyId === 0) {
+            targetEnemyId = enemies[0].id;
+            enemies[0].maxHp = 2000;
+            enemies[0].hp = 2000;
+          }
+          // Keep only our designated target enemy alive to avoid clutter
+          for (const e of enemies) {
+            if (e.id !== targetEnemyId) {
+              ctx.applyDamage({ sourceId: hero.id, targetId: e.id, amount: 999999, damageType: 'true' });
+            }
+          }
+          const targetEnemy = ctx.getUnit(targetEnemyId);
+          if (!targetEnemy || !targetEnemy.alive) return;
+
+          if (beastId === 0) {
+            beastId = beast.id;
+            beastMaxHp = beast.maxHp;
+            lairPos = { x: beast.pos.x, y: beast.pos.y };
+            stage = 'dormant_shot';
+          }
+
+          const dirX = lairPos.x < 600 ? 1 : -1;
+          if (stage === 'dormant_shot') {
+            // Hero stands 370px away (> 315px leash); enemy sits 120px on the far side of the dormant Beast
+            hero.pos.x = lairPos.x + dirX * 370;
+            hero.pos.y = lairPos.y;
+            targetEnemy.pos.x = lairPos.x - dirX * 120;
+            targetEnemy.pos.y = lairPos.y;
+            if (!dormantShotFired) {
+              dormantShotFired = true;
+              targetHpBeforeDormantShot = targetEnemy.hp;
+              ctx.spawnProjectile({
+                sourceId: hero.id,
+                team: 'ally',
+                pos: { x: hero.pos.x, y: hero.pos.y },
+                vel: { x: -dirX * 900, y: 0 },
+                speed: 900,
+                radius: 12,
+                targetId: null,
+                damage: 250,
+                damageType: 'true',
+                piercing: false,
+                ttlTicks: 90,
+                color: 0x62e8ff,
+              });
+            }
+          } else if (stage === 'returning_shot') {
+            if (!returningSetupDone) {
+              // Legitimately engage Beast inside clearing, then force leash break -> returning
+              hero.pos.x = lairPos.x + dirX * 140;
+              hero.pos.y = lairPos.y;
+              ctx.applyDamage({ sourceId: hero.id, targetId: beast.id, amount: 50, damageType: 'true' });
+              const bRef = ctx.getUnit(beast.id)!;
+              bRef.pos.x = lairPos.x + dirX * 260; // > BEAST_LEASH_SELF_RADIUS (245) -> triggers returning
+              bRef.pos.y = lairPos.y;
+              returningSetupDone = true;
+              return;
+            }
+            // Place hero on one side and enemy behind the returning Beast, then fire non-piercing shot through Beast
+            hero.pos.x = beast.pos.x + dirX * 150;
+            hero.pos.y = lairPos.y;
+            targetEnemy.pos.x = beast.pos.x - dirX * 110;
+            targetEnemy.pos.y = lairPos.y;
+            if (!returningShotFired) {
+              returningShotFired = true;
+              targetHpBeforeReturningShot = targetEnemy.hp;
+              ctx.spawnProjectile({
+                sourceId: hero.id,
+                team: 'ally',
+                pos: { x: hero.pos.x, y: hero.pos.y },
+                vel: { x: -dirX * 900, y: 0 },
+                speed: 900,
+                radius: 12,
+                targetId: null,
+                damage: 250,
+                damageType: 'true',
+                piercing: false,
+                ttlTicks: 60,
+                color: 0x62e8ff,
+              });
+            }
+          }
+        },
+      },
+    });
+
+    for (let guard = 0; guard < 90000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 6 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+
+    // Sub-case A: shot passes through dormant out-of-leash Beast and damages enemy behind it
+    for (let t = 0; t < 45; t++) {
+      world.step();
+    }
+    const vA = world.getReadOnlyWorldView();
+    const beastA = vA.units.find((u) => u.id === beastId)!;
+    const enemyA = vA.units.find((u) => u.id === targetEnemyId)!;
+    expect(beastA.hp).toBeCloseTo(beastMaxHp, 1);
+    expect(enemyA.hp).toBeLessThan(targetHpBeforeDormantShot - 200);
+
+    // Sub-case B: shot passes through returning Beast and damages enemy behind it
+    stage = 'returning_shot';
+    for (let t = 0; t < 40; t++) {
+      world.step();
+    }
+    const vB = world.getReadOnlyWorldView();
+    const enemyB = vB.units.find((u) => u.id === targetEnemyId)!;
+    expect(returningShotFired).toBe(true);
+    expect(enemyB.hp).toBeLessThan(targetHpBeforeReturningShot - 200);
+  });
 });

@@ -46,7 +46,7 @@ export const BEAST_BUFF_MANA_REGEN_PER_SEC = 6;
 const DANGER_RED = 0xff3b5c;
 const BEAST_LAIR_PROVOKE_RADIUS = 100; // Strictly inside woodland clearing (lanes are ~198px away)
 export const BEAST_LEASH_PROXIMITY_RADIUS = 200; // Passive proximity leash strictly inside the woodland clearing
-export const BEAST_LEASH_ATTACKER_RADIUS = 345; // Extended leash for ranged heroes actively damaging the Beast
+export const BEAST_LEASH_ATTACKER_RADIUS = 315; // Extended leash <= maxSelf(235) + melee reach(88) so melee Beasts never stall on leash wall
 const BEAST_LEASH_CREDIT_WINDOW_TICKS = 4 * SIM_TICK_RATE;
 export const BEAST_LEASH_SELF_RADIUS = 245;
 const BEAST_LEASH_HOME_EPS = 8;
@@ -529,11 +529,19 @@ function moveBeastToward(
     }
   }
 
+  const prevX = beast.pos.x;
+  const prevY = beast.pos.y;
   const clamped = host.clampPos({ x: nextX, y: nextY }, beast.radius);
-  beast.vel = { x: nx * speed, y: ny * speed };
+  const movedX = clamped.x - prevX;
+  const movedY = clamped.y - prevY;
   beast.facing = Math.atan2(ny, nx);
   beast.pos.x = clamped.x;
   beast.pos.y = clamped.y;
+  if (movedX * movedX + movedY * movedY <= 1e-8) {
+    beast.vel = { x: 0, y: 0 };
+  } else {
+    beast.vel = { x: nx * speed, y: ny * speed };
+  }
 }
 
 export function tickSingleBeast(

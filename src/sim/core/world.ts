@@ -353,6 +353,9 @@ export class SimWorld {
   private projectiles: ProjectileState[] = [];
   private readonly projectileLastTargetPos = new Map<EntityId, Vec2>();
   private readonly projPrevPosScratch: Vec2 = { x: 0, y: 0 };
+  private readonly projHitsScratch: Array<{ unit: UnitState; tEnter: number }> = [];
+  private readonly projHitIdSetScratch = new Set<EntityId>();
+  private readonly zoneTargetsScratch: UnitState[] = [];
   private zones: ZoneEffectState[] = [];
   private readonly zoneCreatedTick = new Map<EntityId, Tick>();
   private readonly zoneSlowStatusByZone = new Map<EntityId, Map<EntityId, string>>();
@@ -928,15 +931,26 @@ export class SimWorld {
   }
 
   private getHostileUnitsInRadius(pos: Vec2, radius: number, attackerTeam: Team): UnitState[] {
+    const result: UnitState[] = [];
+    this.fillHostileUnitsInRadius(pos, radius, attackerTeam, result);
+    return result;
+  }
+
+  private fillHostileUnitsInRadius(
+    pos: Vec2,
+    radius: number,
+    attackerTeam: Team,
+    out: UnitState[],
+  ): void {
+    out.length = 0;
     if (
       !Number.isFinite(pos.x) ||
       !Number.isFinite(pos.y) ||
       !Number.isFinite(radius) ||
       radius < 0
     ) {
-      return [];
+      return;
     }
-    const result: UnitState[] = [];
     const rSq = radius * radius;
     const ox = pos.x;
     const oy = pos.y;
@@ -951,10 +965,9 @@ export class SimWorld {
         continue;
       }
       if (dx * dx + dy * dy <= rSq) {
-        result.push(unit);
+        out.push(unit);
       }
     }
-    return result;
   }
 
   private applyHeal(sourceId: EntityId, targetId: EntityId, amount: number): number {
@@ -1244,8 +1257,8 @@ export class SimWorld {
 
     // Woodland Night Beast leash protection:
     // 1) Returning beasts resetting to their lair ignore damage and never re-aggro mid-reset.
-    // 2) Dormant/disengaged beasts negate out-of-leash (>345px) ranged poke/DoT when no ally hero
-    //    is contesting inside the woodland clearing, preventing 2-tick oscillation cheese-kills.
+    // 2) Dormant/disengaged beasts negate out-of-leash (>BEAST_LEASH_ATTACKER_RADIUS) ranged poke/DoT
+    //    when no ally hero is contesting inside the woodland clearing, preventing oscillation cheese-kills.
     if (target.kind === 'beast' && !this.canHostileAffectBeast(target, source, req.originPos, true)) {
       return 0;
     }
@@ -3785,23 +3798,56 @@ export class SimWorld {
         const hitIds = proj.hitIds ?? (proj.hitIds = []);
         let consumed = false;
         const unitCount = this.units.length;
+        const projSource = this.unitById.get(proj.sourceId);
+        const segMinX = prevPos.x < nextPos.x ? prevPos.x : nextPos.x;
+        const segMaxX = prevPos.x > nextPos.x ? prevPos.x : nextPos.x;
+        const segMinY = prevPos.y < nextPos.y ? prevPos.y : nextPos.y;
+        const segMaxY = prevPos.y > nextPos.y ? prevPos.y : nextPos.y;
+        const useHitSet = hitIds.length >= 6;
+        if (useHitSet) {
+          this.projHitIdSetScratch.clear();
+          for (let h = 0; h < hitIds.length; h++) {
+            this.projHitIdSetScratch.add(hitIds[h]);
+          }
+        }
 
         if (proj.piercing) {
-          const hits: Array<{ unit: UnitState; tEnter: number }> = [];
+          const hits = this.projHitsScratch;
+          hits.length = 0;
           for (let u = 0; u < unitCount; u++) {
             const unit = this.units[u];
             if (!unit.alive || !isHostile(proj.team, unit.team)) {
               continue;
             }
-            if (hitIds.includes(unit.id)) {
+            const hitR = unit.radius + proj.radius;
+            if (
+              unit.pos.x + hitR < segMinX ||
+              unit.pos.x - hitR > segMaxX ||
+              unit.pos.y + hitR < segMinY ||
+              unit.pos.y - hitR > segMaxY
+            ) {
               continue;
             }
-            const tEnter = rayCircleEntryT(unit.pos, unit.radius + proj.radius, prevPos, nextPos);
+            if (
+              hitIds.length > 0 &&
+              (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
+            ) {
+              continue;
+            }
+            if (
+              unit.kind === 'beast' &&
+              !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
+            ) {
+              continue;
+            }
+            const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
             if (tEnter !== null) {
               hits.push({ unit, tEnter });
             }
           }
-          hits.sort((a, b) => a.tEnter - b.tEnter || a.unit.id - b.unit.id);
+          if (hits.length > 1) {
+            hits.sort((a, b) => a.tEnter - b.tEnter || a.unit.id - b.unit.id);
+          }
           for (let h = 0; h < hits.length; h++) {
             const unit = hits[h].unit;
             if (!unit.alive) {
@@ -3810,6 +3856,7 @@ export class SimWorld {
             hitIds.push(unit.id);
             this.resolveProjectileImpact(proj, unit);
           }
+          hits.length = 0;
         } else {
           // Non-piercing skillshot hits the unit whose hitbox is entered earliest along prevPos -> nextPos
           let firstHit: UnitState | null = null;
@@ -3820,10 +3867,28 @@ export class SimWorld {
             if (!unit.alive || !isHostile(proj.team, unit.team)) {
               continue;
             }
-            if (hitIds.includes(unit.id)) {
+            const hitR = unit.radius + proj.radius;
+            if (
+              unit.pos.x + hitR < segMinX ||
+              unit.pos.x - hitR > segMaxX ||
+              unit.pos.y + hitR < segMinY ||
+              unit.pos.y - hitR > segMaxY
+            ) {
               continue;
             }
-            const tEnter = rayCircleEntryT(unit.pos, unit.radius + proj.radius, prevPos, nextPos);
+            if (
+              hitIds.length > 0 &&
+              (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
+            ) {
+              continue;
+            }
+            if (
+              unit.kind === 'beast' &&
+              !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
+            ) {
+              continue;
+            }
+            const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
             if (tEnter !== null) {
               const dx = unit.pos.x - prevPos.x;
               const dy = unit.pos.y - prevPos.y;
@@ -3917,7 +3982,11 @@ export class SimWorld {
   }
 
   private updateZones(): void {
+    if (this.zones.length === 0) {
+      return;
+    }
     const remaining: ZoneEffectState[] = [];
+    const zoneTargets = this.zoneTargetsScratch;
 
     for (let i = 0; i < this.zones.length; i++) {
       const zone = this.zones[i];
@@ -3936,7 +4005,7 @@ export class SimWorld {
       const dmgType: DamageType = zone.damageType ?? 'magic';
 
       if (zone.remainingTicks > 0 && zone.slowMagnitude && zone.slowMagnitude > 0) {
-        const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
+        this.fillHostileUnitsInRadius(zone.pos, zone.radius, zone.team, zoneTargets);
         const slowDuration = Math.max(1, Math.min(4, zone.remainingTicks));
         const minZoneSlowTicks = zone.remainingTicks >= 2 ? 2 : 1;
         let trackedMap = this.zoneSlowStatusByZone.get(zone.id);
@@ -3944,8 +4013,8 @@ export class SimWorld {
           trackedMap = new Map<EntityId, string>();
           this.zoneSlowStatusByZone.set(zone.id, trackedMap);
         }
-        for (let u = 0; u < inside.length; u++) {
-          const target = inside[u];
+        for (let u = 0; u < zoneTargets.length; u++) {
+          const target = zoneTargets[u];
           if (target.kind === 'tower' || target.kind === 'beacon') {
             continue;
           }
@@ -3986,16 +4055,17 @@ export class SimWorld {
             }
           }
         }
+        zoneTargets.length = 0;
       }
 
       if (zone.dps && zone.dps > 0 && elapsed > 0 && elapsed % ZONE_DPS_INTERVAL_TICKS === 0) {
-        const inside = this.getHostileUnitsInRadius(zone.pos, zone.radius, zone.team);
+        this.fillHostileUnitsInRadius(zone.pos, zone.radius, zone.team, zoneTargets);
         const tickDamage = zone.dps * 0.25;
-        for (let u = 0; u < inside.length; u++) {
+        for (let u = 0; u < zoneTargets.length; u++) {
           this.applyDamage(
             {
               sourceId: zone.sourceId,
-              targetId: inside[u].id,
+              targetId: zoneTargets[u].id,
               amount: tickDamage,
               damageType: dmgType,
               sourceKind: 'skill',
@@ -4004,6 +4074,7 @@ export class SimWorld {
             zone.team,
           );
         }
+        zoneTargets.length = 0;
       }
 
       if (zone.remainingTicks <= 0) {
