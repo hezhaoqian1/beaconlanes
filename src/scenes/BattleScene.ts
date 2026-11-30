@@ -25,6 +25,10 @@ import { SoundEngine } from '../audio/soundEngine.ts';
 import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefieldRenderer.ts';
 import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
+import {
+  loadOnboardingCompleted,
+  saveOnboardingCompleted,
+} from '../render/onboardingGuide.ts';
 import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
 
@@ -158,6 +162,19 @@ function nextDeterministicSeed(seed: number): number {
   return next > 0 ? next : 1;
 }
 
+function parseForceTutorialFromQuery(): boolean {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
+    return false;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('tutorial') ?? params.get('onboarding');
+  if (!raw) {
+    return false;
+  }
+  const normalized = raw.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true' || normalized === 'yes';
+}
+
 /**
  * Playable BattleScene for 《烽垣三路》 (Beacon Lanes), supporting both three-lane standard
  * mode and M0 single-lane mode. Drives SimWorld strictly with a fixed 60Hz SIM_DT accumulator,
@@ -184,6 +201,7 @@ export class BattleScene extends Phaser.Scene {
   private bossesSlainThisMatch = 0;
   private beastsSlainThisMatch = 0;
   private profileStorage: StorageLike | null | undefined = undefined;
+  private forceTutorial = false;
 
   private moveKeys: MovementKeys | null = null;
   private lastMoveX = 0;
@@ -293,7 +311,20 @@ export class BattleScene extends Phaser.Scene {
       onSkillHover: (slot) => {
         this.hoveredSkill = slot;
       },
+      onOnboardingComplete: () => {
+        if (this.currentMode === 'standard_three_lane') {
+          saveOnboardingCompleted(true, this.profileStorage);
+        }
+      },
     });
+    this.forceTutorial = parseForceTutorialFromQuery();
+    if (
+      this.currentMode === 'standard_three_lane' &&
+      !this.forceTutorial &&
+      loadOnboardingCompleted(this.profileStorage)
+    ) {
+      this.hud.setOnboardingInitiallyDismissed(true);
+    }
     this.prepCamp = new PrepCampOverlay({
       onBuyItem: (itemId) => {
         this.requestBuyItem(itemId);
@@ -334,8 +365,14 @@ export class BattleScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
 
     // Render opening snapshot immediately on frame 0
-    this.battlefieldRenderer.render(this.latestView, [], 0, null);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
+    this.battlefieldRenderer.render(
+      this.latestView,
+      [],
+      0,
+      null,
+      this.hud.getOnboardingWorldCue?.() ?? null,
+    );
   }
 
   update(_time: number, delta: number): void {
@@ -421,8 +458,17 @@ export class BattleScene extends Phaser.Scene {
     this.updateCamera(frameDt);
 
     const aimPreview = this.prepCamp.isOpen() ? null : this.buildAimPreview();
-    this.battlefieldRenderer.render(this.latestView, tickEvents, frameDt, aimPreview);
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
+    const onboardingCue = this.prepCamp.isOpen()
+      ? null
+      : (this.hud.getOnboardingWorldCue?.() ?? null);
+    this.battlefieldRenderer.render(
+      this.latestView,
+      tickEvents,
+      frameDt,
+      aimPreview,
+      onboardingCue,
+    );
     if (this.prepCamp.isOpen()) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp());
     }
@@ -570,14 +616,27 @@ export class BattleScene extends Phaser.Scene {
     }
     this.soundEngine.unlock();
     this.battlefieldRenderer.reset();
+    if (
+      this.currentMode === 'standard_three_lane' &&
+      !this.forceTutorial &&
+      loadOnboardingCompleted(this.profileStorage)
+    ) {
+      this.hud.setOnboardingInitiallyDismissed(true);
+    }
     this.hud.reset();
     this.prepCamp.reset();
     const retrySeed = this.dailyChallengeDateKey
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
       : nextDeterministicSeed(this.currentSeed);
     this.startWorld(retrySeed);
-    this.battlefieldRenderer.render(this.latestView, [], 0, null);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
+    this.battlefieldRenderer.render(
+      this.latestView,
+      [],
+      0,
+      null,
+      this.hud.getOnboardingWorldCue?.() ?? null,
+    );
   }
 
   private returnToHeroSelect(): void {

@@ -15,6 +15,7 @@ import {
 } from '../sim/contracts.ts';
 import { WOODLAND_CROSSINGS, WOODLAND_LAIRS } from '../sim/lanes/map.ts';
 import { isRiftCaller, isRiftWisp, isSpireHexer } from '../sim/lanes/units.ts';
+import type { OnboardingWorldCue } from './onboardingGuide.ts';
 
 export interface AimPreviewState {
   origin: Vec2;
@@ -474,6 +475,7 @@ export class BattlefieldRenderer {
     events: readonly SimEvent[],
     frameDt = 1 / 60,
     aimPreview: AimPreviewState | null = null,
+    onboardingCue: OnboardingWorldCue | null = null,
   ): void {
     if (this.destroyed) {
       return;
@@ -642,14 +644,17 @@ export class BattlefieldRenderer {
       }
       this.drawHero(h);
     }
-    if (playerHero !== null) {
+    if (playerHero !== null && onboardingCue?.kind !== 'support_lane') {
       this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
     }
     this.hideUnseenUnitLabels();
 
-    // 3. Projectiles + transient effects + floating combat numbers
+    // 3. Projectiles + transient effects + Wave 1-3 in-world onboarding guidance + floating numbers
     this.drawProjectiles(view.projectiles, minX, maxX, minY, maxY);
     this.updateAndDrawEffects(dt, minX, maxX, minY, maxY);
+    if (onboardingCue !== null) {
+      this.drawOnboardingWorldCue(playerHero, onboardingCue, minX, maxX, minY, maxY);
+    }
     this.updateFloatingTexts(dt);
   }
 
@@ -2070,6 +2075,114 @@ export class BattlefieldRenderer {
     // Warm ivory needle highlight along arrow spine for instant contrast over any terrain
     fx.lineStyle(1.8, COLOR_WARM_IVORY, 0.92);
     fx.lineBetween(notchX + cos * 1.2, notchY + sin * 1.2, tipX - cos * 2.0, tipY - sin * 2.0);
+  }
+
+  /**
+   * Renders unobtrusive Wave 1-3 in-world astrolabe guidance cues (target beacon halo +
+   * orbiting directional chevron around the player hero) using zero-allocation primitives.
+   */
+  private drawOnboardingWorldCue(
+    playerHero: UnitState | null,
+    cue: OnboardingWorldCue,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    const tx = cue.targetPos.x;
+    const ty = cue.targetPos.y;
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      return;
+    }
+
+    const fx = this.fxGraphics;
+    const pulse = Math.sin(this.elapsedTime * 5.4) * 0.5 + 0.5;
+    const accent = sanitizeNonDangerColor(cue.color);
+
+    // 1. Target beacon astrolabe halo (frontline clash / damaged tower / hottest lane defense point)
+    if (tx >= minX - 64 && tx <= maxX + 64 && ty >= minY - 64 && ty <= maxY + 64) {
+      const outerR = (cue.kind === 'repair_tower' ? 42 : 36) + pulse * 9;
+      const innerR = cue.kind === 'repair_tower' ? 30 : 22;
+      fx.lineStyle(2.4, accent, 0.44 + pulse * 0.34);
+      drawRegularPolygon(fx, tx, ty, outerR, 20, this.elapsedTime * 0.45, false, true);
+      fx.lineStyle(1.4, COLOR_WARM_IVORY, 0.42 + pulse * 0.28);
+      drawRegularPolygon(fx, tx, ty, innerR, 16, -this.elapsedTime * 0.6, false, true);
+
+      const rot = this.elapsedTime * 0.9;
+      fx.lineStyle(2.0, accent, 0.65 + pulse * 0.25);
+      for (let k = 0; k < 4; k++) {
+        const a = rot + (Math.PI * k) / 2;
+        const c = Math.cos(a);
+        const s = Math.sin(a);
+        fx.lineBetween(
+          tx + c * (outerR - 5),
+          ty + s * (outerR - 5),
+          tx + c * (outerR + 6),
+          ty + s * (outerR + 6),
+        );
+      }
+    }
+
+    // 2. Orbiting astrolabe directional chevron around living player hero for movement cues only
+    //    (repair_tower teaches clicking the top-right HUD repair button, so it shows only the tower halo)
+    if (cue.kind === 'repair_tower' || !playerHero || !playerHero.alive) {
+      return;
+    }
+    const hx = playerHero.pos.x;
+    const hy = playerHero.pos.y;
+    const dx = tx - hx;
+    const dy = ty - hy;
+    const distSq = dx * dx + dy * dy;
+    if (distSq <= 145 * 145) {
+      return;
+    }
+
+    const angle = Math.atan2(dy, dx);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const px = -sin;
+    const py = cos;
+    const orbitR = Math.max(playerHero.radius * 1.45, 24) + 40 + pulse * 5;
+    const tipX = hx + cos * (orbitR + 16);
+    const tipY = hy + sin * (orbitR + 16);
+    const baseX = hx + cos * (orbitR - 3);
+    const baseY = hy + sin * (orbitR - 3);
+    const notchX = hx + cos * (orbitR + 2.5);
+    const notchY = hy + sin * (orbitR + 2.5);
+    const wing = 12;
+
+    fx.lineStyle(2.0, accent, 0.48 + pulse * 0.28);
+    drawArcPoly(fx, hx, hy, orbitR - 4, angle - 0.5, 1.0, 12);
+
+    // Night-sky backing + luminous amber/cyan chevron
+    fx.fillStyle(0x0b1024, 0.86);
+    fx.beginPath();
+    fx.moveTo(tipX + cos * 2, tipY + sin * 2);
+    fx.lineTo(baseX + px * (wing + 2), baseY + py * (wing + 2));
+    fx.lineTo(notchX - cos * 1.5, notchY - sin * 1.5);
+    fx.lineTo(baseX - px * (wing + 2), baseY - py * (wing + 2));
+    fx.closePath();
+    fx.fillPath();
+
+    fx.fillStyle(accent, 0.86 + pulse * 0.14);
+    fx.beginPath();
+    fx.moveTo(tipX, tipY);
+    fx.lineTo(baseX + px * wing, baseY + py * wing);
+    fx.lineTo(notchX, notchY);
+    fx.lineTo(baseX - px * wing, baseY - py * wing);
+    fx.closePath();
+    fx.fillPath();
+
+    fx.lineStyle(1.6, COLOR_WARM_IVORY, 0.9);
+    fx.lineBetween(notchX + cos * 1.2, notchY + sin * 1.2, tipX - cos * 2.0, tipY - sin * 2.0);
+
+    // Two subtle stepping guide pips ahead of the chevron to pull the eye naturally toward the goal
+    for (let step = 1; step <= 2; step++) {
+      const pipDist = orbitR + 20 + step * 12 + pulse * 3;
+      const pipR = step === 1 ? 3.2 : 2.3;
+      fx.fillStyle(accent, step === 1 ? 0.62 : 0.36);
+      drawRegularPolygon(fx, hx + cos * pipDist, hy + sin * pipDist, pipR, 4, angle, true, false);
+    }
   }
 
   private drawMinion(unit: UnitState, showBarAlways: boolean): void {

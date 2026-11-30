@@ -35,6 +35,7 @@ import {
   type OnboardingCtaAction,
   type OnboardingGuideState,
   type OnboardingSpotlightKind,
+  type OnboardingWorldCue,
 } from './onboardingGuide.ts';
 
 export interface SkillCardSpec {
@@ -59,6 +60,7 @@ export interface M0HudCallbacks {
   onRestart: () => void;
   onChangeSquad?: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
+  onOnboardingComplete?: () => void;
 }
 
 export interface M0HudOptions {
@@ -1398,6 +1400,15 @@ const HUD_CSS = `
   color: #fff2cf;
   letter-spacing: 0.02em;
 }
+.bl-hud-onboarding-sub {
+  display: none;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #9be8c6;
+}
+.bl-hud-onboarding-sub.is-visible {
+  display: block;
+}
 .bl-hud-onboarding-steps {
   display: flex;
   flex-direction: column;
@@ -1624,6 +1635,7 @@ export class M0Hud {
   private readonly onboardingProgEl: HTMLSpanElement;
   private readonly onboardingCollapseBtn: HTMLButtonElement;
   private readonly onboardingTitleEl: HTMLDivElement;
+  private readonly onboardingSubEl: HTMLDivElement;
   private readonly onboardingStepsEl: HTMLDivElement;
   private readonly onboardingStepRows: OnboardingStepRowRefs[] = [];
   private readonly onboardingFootEl: HTMLDivElement;
@@ -1631,6 +1643,9 @@ export class M0Hud {
   private readonly onboardingState: OnboardingGuideState = createOnboardingGuideState();
   private currentOnboardingCta: OnboardingCtaAction | null = null;
   private currentOnboardingCtaLane: LaneId | null = null;
+  private currentOnboardingWorldCue: OnboardingWorldCue | null = null;
+  private onboardingCompletionNotified = false;
+  private initialOnboardingDismissed = false;
   private lastOnboardingSpotlightKey = '';
   private lastOnboardingKey = '';
   private lastObservedWave = 1;
@@ -2298,14 +2313,16 @@ export class M0Hud {
     obDismissBtn.type = 'button';
     obDismissBtn.className = 'bl-hud-onboarding-ctrl';
     obDismissBtn.dataset.testid = 'onboarding-dismiss';
-    obDismissBtn.title = '跳过本局新兵指引';
+    obDismissBtn.title = '跳过新兵指引（后续对局不再弹出）';
     obDismissBtn.textContent = '跳过';
     this.bindListener(obDismissBtn, 'click', () => {
       obDismissBtn.blur();
       dismissOnboardingGuide(this.onboardingState);
+      this.currentOnboardingWorldCue = null;
       this.lastOnboardingKey = '';
       this.onboardingEl.classList.remove('is-visible');
       this.applyOnboardingSpotlight(null, null);
+      this.notifyOnboardingCompleteOnce();
     });
     obCtrls.append(this.onboardingCollapseBtn, obDismissBtn);
     obHead.append(obBadgeWrap, obCtrls);
@@ -2314,6 +2331,9 @@ export class M0Hud {
     obBody.className = 'bl-hud-onboarding-body';
     this.onboardingTitleEl = document.createElement('div');
     this.onboardingTitleEl.className = 'bl-hud-onboarding-title';
+    this.onboardingSubEl = document.createElement('div');
+    this.onboardingSubEl.className = 'bl-hud-onboarding-sub';
+    this.onboardingSubEl.dataset.testid = 'onboarding-subtitle';
 
     this.onboardingStepsEl = document.createElement('div');
     this.onboardingStepsEl.className = 'bl-hud-onboarding-steps';
@@ -2341,6 +2361,8 @@ export class M0Hud {
       this.onboardingCtaBtn.blur();
       if (this.currentOnboardingCta === 'start_wave') {
         this.callbacks.onStartWaveEarly();
+      } else if (this.currentOnboardingCta === 'open_camp') {
+        this.callbacks.onToggleCamp?.();
       } else if (
         this.currentOnboardingCta === 'repair_tower' &&
         this.currentRepairTowerId !== null
@@ -2356,6 +2378,7 @@ export class M0Hud {
     this.onboardingFootEl.append(this.onboardingCtaBtn);
     obBody.append(
       this.onboardingTitleEl,
+      this.onboardingSubEl,
       this.onboardingStepsEl,
       this.onboardingFootEl,
     );
@@ -2492,11 +2515,18 @@ export class M0Hud {
     this.currentBeastPos = null;
     this.lastBeastChipKey = '';
     resetOnboardingGuideState(this.onboardingState);
+    if (this.initialOnboardingDismissed) {
+      dismissOnboardingGuide(this.onboardingState);
+    }
     this.currentOnboardingCta = null;
     this.currentOnboardingCtaLane = null;
+    this.currentOnboardingWorldCue = null;
+    this.onboardingCompletionNotified = this.initialOnboardingDismissed;
     this.lastOnboardingKey = '';
     this.lastObservedWave = 1;
     this.onboardingEl.classList.remove('is-visible', 'is-collapsed', 'is-complete');
+    this.onboardingSubEl.classList.remove('is-visible');
+    this.onboardingSubEl.textContent = '';
     this.applyOnboardingSpotlight(null, null);
     this.setRunModeBadge(null);
     this.setSettlementSummary(null);
@@ -2599,6 +2629,33 @@ export class M0Hud {
     recordOnboardingAction(this.onboardingState, action, this.lastObservedWave);
   }
 
+  setOnboardingInitiallyDismissed(dismissed: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.initialOnboardingDismissed = dismissed;
+    if (dismissed) {
+      dismissOnboardingGuide(this.onboardingState);
+      this.onboardingCompletionNotified = true;
+      this.currentOnboardingWorldCue = null;
+      this.lastOnboardingKey = '';
+      this.onboardingEl.classList.remove('is-visible');
+      this.applyOnboardingSpotlight(null, null);
+    }
+  }
+
+  getOnboardingWorldCue(): OnboardingWorldCue | null {
+    return this.destroyed ? null : this.currentOnboardingWorldCue;
+  }
+
+  private notifyOnboardingCompleteOnce(): void {
+    if (this.onboardingCompletionNotified) {
+      return;
+    }
+    this.onboardingCompletionNotified = true;
+    this.callbacks.onOnboardingComplete?.();
+  }
+
   setMuted(muted: boolean): void {
     if (this.destroyed) {
       return;
@@ -2693,7 +2750,7 @@ export class M0Hud {
     this.updateBeastChip(activeBeast, maxBeastBuffTicks, view.phase);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
-    this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower !== null);
+    this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower);
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
 
@@ -3733,6 +3790,7 @@ export class M0Hud {
     const pulseQf = spotlight === 'skills_qf';
     this.skillCards.Q.button.classList.toggle('is-guide-pulse', pulseQf);
     this.skillCards.W.button.classList.toggle('is-guide-pulse', pulseQf);
+    this.campBtn.classList.toggle('is-guide-pulse', spotlight === 'shop_btn');
     this.repairBtn.classList.toggle('is-guide-pulse', spotlight === 'repair_btn');
     for (let i = 0; i < ALL_LANES.length; i++) {
       const l = ALL_LANES[i];
@@ -3748,7 +3806,7 @@ export class M0Hud {
     events: readonly SimEvent[],
     playerHero: UnitState | null,
     alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
-    hasDamagedTower: boolean,
+    damagedTower: UnitState | null,
   ): void {
     this.lastObservedWave = view.wave;
     updateOnboardingFromWorld(this.onboardingState, view, events, playerHero, alerts);
@@ -3756,9 +3814,16 @@ export class M0Hud {
       this.onboardingState,
       view,
       alerts,
-      hasDamagedTower,
+      damagedTower !== null,
       this.repairCost,
+      Boolean(this.callbacks.onToggleCamp),
+      damagedTower ? damagedTower.pos : null,
     );
+
+    this.currentOnboardingWorldCue = vm.visible ? vm.worldCue : null;
+    if (vm.completedAll && view.wave >= 4) {
+      this.notifyOnboardingCompleteOnce();
+    }
 
     this.applyOnboardingSpotlight(vm.visible ? vm.spotlight : null, vm.spotlightLane);
 
@@ -3767,7 +3832,7 @@ export class M0Hud {
       const s = vm.steps[i];
       stepKey += `|${s.id}:${s.completed ? '1' : '0'}:${s.text}:${s.keyHint ?? ''}`;
     }
-    const nextKey = `${vm.visible ? '1' : '0'}|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.progressText}|${vm.ctaLabel ?? ''}|${vm.ctaLane ?? ''}${stepKey}`;
+    const nextKey = `${vm.visible ? '1' : '0'}|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.subtitle ?? ''}|${vm.progressText}|${vm.ctaLabel ?? ''}|${vm.ctaLane ?? ''}${stepKey}`;
     if (nextKey === this.lastOnboardingKey) {
       return;
     }
@@ -3788,6 +3853,9 @@ export class M0Hud {
     this.onboardingCollapseBtn.textContent = vm.collapsed ? '展开' : '收起';
     this.onboardingCollapseBtn.classList.toggle('is-hidden', vm.completedAll);
     this.onboardingTitleEl.textContent = vm.title;
+    const hasSub = Boolean(vm.subtitle);
+    this.onboardingSubEl.classList.toggle('is-visible', hasSub);
+    this.onboardingSubEl.textContent = vm.subtitle ?? '';
 
     this.onboardingStepsEl.classList.toggle('is-hidden', vm.steps.length === 0);
     for (let i = 0; i < this.onboardingStepRows.length; i++) {
@@ -3814,9 +3882,7 @@ export class M0Hud {
     this.currentOnboardingCtaLane = vm.ctaLane;
     const hasCta = Boolean(vm.ctaLabel && vm.ctaAction);
     this.onboardingFootEl.classList.toggle('is-visible', hasCta);
-    if (hasCta && vm.ctaLabel) {
-      this.onboardingCtaBtn.textContent = vm.ctaLabel;
-    }
+    this.onboardingCtaBtn.textContent = hasCta && vm.ctaLabel ? vm.ctaLabel : '';
   }
 
   private drawMinimap(

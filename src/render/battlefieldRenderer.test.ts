@@ -23,11 +23,27 @@ interface MockTextStats {
 }
 
 function createNoopGraphics() {
-  const target: Record<string, unknown> = {};
+  const counts = { fillPath: 0, strokePath: 0 };
+  const target: Record<string, unknown> = { __counts: counts };
   const proxy: Record<string, unknown> = new Proxy(target, {
-    get(_t, prop) {
+    get(t, prop) {
+      if (prop === '__counts') {
+        return t.__counts;
+      }
       if (prop === 'destroy') {
         return () => {};
+      }
+      if (prop === 'fillPath') {
+        return () => {
+          counts.fillPath += 1;
+          return proxy;
+        };
+      }
+      if (prop === 'strokePath') {
+        return () => {
+          counts.strokePath += 1;
+          return proxy;
+        };
       }
       return () => proxy;
     },
@@ -37,6 +53,7 @@ function createNoopGraphics() {
 
 function createMockScene() {
   const createdTexts: MockTextStats[] = [];
+  const createdGraphics: Array<Record<string, unknown>> = [];
   const scene = {
     cameras: {
       main: {
@@ -49,7 +66,11 @@ function createMockScene() {
       },
     },
     add: {
-      graphics: () => createNoopGraphics(),
+      graphics: () => {
+        const g = createNoopGraphics();
+        createdGraphics.push(g);
+        return g;
+      },
       text: (_x: number, _y: number, initialText: string, style?: { color?: string }) => {
         const obj: MockTextStats = {
           text: initialText,
@@ -91,7 +112,7 @@ function createMockScene() {
       },
     },
   };
-  return { scene, createdTexts };
+  return { scene, createdTexts, createdGraphics };
 }
 
 describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () => {
@@ -256,6 +277,58 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(totalPoolSetTextCalls).toBeLessThanOrEqual(12);
     expect(poolTexts.some((t) => t.text === '-135')).toBe(true);
     expect(poolTexts.some((t) => t.text === '+320g')).toBe(true);
+
+    renderer.destroy();
+  });
+
+  it('renders Wave 1-3 in-world onboarding guidance cues cleanly with zero extra Phaser Text allocations and omits hero chevron on repair_tower', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    // 4th graphics layer in BattlefieldRenderer constructor is fxGraphics
+    const fxCounts = createdGraphics[3].__counts as { fillPath: number; strokePath: number };
+
+    const world = new SimWorld({
+      seed: 45101,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const view: SimWorldView = world.getWorldView();
+    // Prime unit labels once with no onboarding cue to establish baseline text count
+    renderer.render(view, [], 1 / 60, null, null);
+    const baselineTexts = createdTexts.length;
+
+    // 1. repair_tower renders ONLY the tower halo ring (no filled hero chevron -> 0 fx fillPath calls)
+    fxCounts.fillPath = 0;
+    fxCounts.strokePath = 0;
+    renderer.render(view, [], 1 / 60, null, {
+      kind: 'repair_tower',
+      targetPos: { x: 600, y: 620 },
+      lane: null,
+      color: 0xf2b84b,
+    });
+    expect(fxCounts.strokePath).toBeGreaterThan(0);
+    expect(fxCounts.fillPath).toBe(0);
+    expect(createdTexts.length).toBe(baselineTexts);
+
+    // 2. frontline (300px from spawn at (600, 860)) and support_lane draw both halo and hero chevron
+    fxCounts.fillPath = 0;
+    renderer.render(view, [], 1 / 60, null, {
+      kind: 'frontline',
+      targetPos: { x: 600, y: 560 },
+      lane: 'mid',
+      color: 0x5ce6d8,
+    });
+    expect(fxCounts.fillPath).toBeGreaterThan(0);
+
+    fxCounts.fillPath = 0;
+    renderer.render(view, [], 1 / 60, null, {
+      kind: 'support_lane',
+      targetPos: { x: 1000, y: 740 },
+      lane: 'right',
+      color: 0xf2b84b,
+    });
+    expect(fxCounts.fillPath).toBeGreaterThan(0);
+    expect(createdTexts.length).toBe(baselineTexts);
 
     renderer.destroy();
   });
