@@ -1515,4 +1515,70 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('synthesizes and dispatches Starspark astrolabe-ember cues (R telegraph with R suppression, minor telegraph, impact & chain) with dedup & mute', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, label: string, remainingTicks = 60): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId: PLAYER_ID,
+      pos: { x: 600, y: 680 },
+      radius: 195,
+      remainingTicks,
+      totalTicks: remainingTicks,
+      color: 0xf5c443,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Primary R telegraph ('陨星预警') returns caster ID & populates suppressedUltHeroIds
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const suppressed = new Set<number>();
+    expect(syncHeroZoneAudio([makeZone(981, '陨星预警', 60)], 60, seen, engine, suppressed)).toBe(PLAYER_ID);
+    expect(suppressed.has(PLAYER_ID)).toBe(true);
+    const oscAfterTelegraph = fakeCtx.oscillators.length;
+    expect(oscAfterTelegraph).toBeGreaterThanOrEqual(osc0 + 3);
+
+    // Active telegraph next tick does NOT replay
+    fakeCtx.currentTime = 1.4;
+    expect(syncHeroZoneAudio([makeZone(981, '陨星预警', 36)], 84, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterTelegraph);
+
+    // Impact crater ('陨星焦坑') + chain detonation ('余烬星链') + Lv12 minor telegraph ('小星陨预警')
+    fakeCtx.currentTime = 2.0;
+    const suppressed2 = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(982, '陨星焦坑', 180), makeZone(983, '余烬星链', 16), makeZone(984, '小星陨预警', 30)],
+        120,
+        seen,
+        engine,
+        suppressed2,
+      ),
+    ).toBeNull();
+    expect(suppressed2.size).toBe(0);
+    const oscAfterCombo = fakeCtx.oscillators.length;
+    expect(oscAfterCombo).toBeGreaterThanOrEqual(oscAfterTelegraph + 8);
+    expect(seen.has(981)).toBe(false);
+    expect(seen.size).toBe(3);
+
+    // Prune & mute
+    expect(syncHeroZoneAudio([], 240, seen, engine)).toBeNull();
+    expect(seen.size).toBe(0);
+    engine.setMuted(true);
+    fakeCtx.currentTime = 5.0;
+    expect(engine.triggerAlertCue('starspark_r_telegraph', 300)).toBe(false);
+    expect(engine.triggerAlertCue('starspark_r_impact', 300)).toBe(false);
+    expect(engine.triggerAlertCue('starspark_chain_detonate', 300)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterCombo);
+
+    engine.dispose();
+  });
 });

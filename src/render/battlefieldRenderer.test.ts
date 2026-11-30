@@ -858,4 +858,106 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Starspark meteor telegraph, scorched crater, and ember-chain VFX with zero Earcut calls and one-shot chain callout', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+    const groundCounts = createdGraphics[1].__counts as { strokePath: number; earcutCalls: number };
+    const fxCounts = createdGraphics[3].__counts as { strokePath: number; earcutCalls: number };
+
+    const world = new SimWorld({
+      seed: 7302,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'windplume', 'tidebreaker'],
+    });
+    const baseView = world.getWorldView();
+    const starspark = baseView.units.find((u) => u.heroId === 'starspark')!;
+    scene.cameras.main.scrollX = Math.max(0, starspark.pos.x - 640);
+    scene.cameras.main.scrollY = Math.max(0, starspark.pos.y - 360);
+
+    renderer.render(baseView, [], 1 / 60, null);
+    const baselineTexts = createdTexts.length;
+    const resetEarcut = () => {
+      for (const g of createdGraphics) {
+        (g.__counts as { earcutCalls: number }).earcutCalls = 0;
+      }
+    };
+    const totalEarcut = () =>
+      createdGraphics.reduce((sum, g) => sum + ((g.__counts as { earcutCalls: number }).earcutCalls ?? 0), 0);
+
+    const starsparkZonesView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9701,
+          team: 'ally',
+          sourceId: starspark.id,
+          pos: { x: starspark.pos.x, y: starspark.pos.y - 100 },
+          radius: 195,
+          remainingTicks: 30,
+          totalTicks: 60,
+          color: 0xf5c443,
+          isDangerToPlayer: false,
+          label: '陨星预警',
+        },
+        {
+          id: 9702,
+          team: 'ally',
+          sourceId: starspark.id,
+          pos: { x: starspark.pos.x + 120, y: starspark.pos.y - 80 },
+          radius: 110,
+          remainingTicks: 15,
+          totalTicks: 30,
+          color: 0xfef08a,
+          isDangerToPlayer: false,
+          label: '小星陨预警',
+        },
+        {
+          id: 9703,
+          team: 'ally',
+          sourceId: starspark.id,
+          pos: { x: starspark.pos.x - 100, y: starspark.pos.y - 60 },
+          radius: 195,
+          remainingTicks: 120,
+          totalTicks: 180,
+          color: 0xf5c443,
+          isDangerToPlayer: false,
+          dps: 32,
+          label: '陨星焦坑',
+        },
+        {
+          id: 9704,
+          team: 'ally',
+          sourceId: starspark.id,
+          pos: { x: starspark.pos.x + 40, y: starspark.pos.y - 40 },
+          radius: 140,
+          remainingTicks: 14,
+          totalTicks: 16,
+          color: 0xfef08a,
+          isDangerToPlayer: false,
+          label: '余烬星链',
+        },
+      ],
+    };
+
+    resetEarcut();
+    groundCounts.strokePath = 0;
+    fxCounts.strokePath = 0;
+    renderer.render(starsparkZonesView, [], 1 / 60, null);
+    expect(totalEarcut()).toBe(0);
+    expect(groundCounts.strokePath).toBeGreaterThanOrEqual(8);
+    expect(fxCounts.strokePath).toBeGreaterThan(0);
+
+    const chainTexts = poolTexts.filter((t) => t.text === '★ 余烬连锁!');
+    expect(chainTexts.length).toBe(1);
+    const firstCalls = chainTexts[0].setTextCalls;
+
+    // Second frame with same zone ids -> no duplicate callout, zero extra Text objects
+    renderer.render(starsparkZonesView, [], 1 / 60, null);
+    expect(chainTexts[0].setTextCalls).toBe(firstCalls);
+    expect(createdTexts.length).toBe(baselineTexts);
+
+    renderer.destroy();
+  });
 });

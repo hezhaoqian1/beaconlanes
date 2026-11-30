@@ -26,6 +26,9 @@ export type AudioCueKind =
   | 'ironwall_r_detonate'
   | 'windplume_pierce_shot'
   | 'windplume_r_snipe'
+  | 'starspark_r_telegraph'
+  | 'starspark_r_impact'
+  | 'starspark_chain_detonate'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -42,7 +45,10 @@ export type AlertAudioCueKind =
   | 'ironwall_r_tremor'
   | 'ironwall_r_detonate'
   | 'windplume_pierce_shot'
-  | 'windplume_r_snipe';
+  | 'windplume_r_snipe'
+  | 'starspark_r_telegraph'
+  | 'starspark_r_impact'
+  | 'starspark_chain_detonate';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -97,6 +103,9 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   ironwall_r_detonate: 0.3,
   windplume_pierce_shot: 0.16,
   windplume_r_snipe: 0.25,
+  starspark_r_telegraph: 0.28,
+  starspark_r_impact: 0.3,
+  starspark_chain_detonate: 0.14,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -115,6 +124,9 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   ironwall_r_detonate: { gain: 0.98, priority: 94 },
   windplume_pierce_shot: { gain: 0.78, priority: 76 },
   windplume_r_snipe: { gain: 0.92, priority: 86 },
+  starspark_r_telegraph: { gain: 0.92, priority: 88 },
+  starspark_r_impact: { gain: 0.98, priority: 94 },
+  starspark_chain_detonate: { gain: 0.86, priority: 82 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -777,6 +789,12 @@ export class SoundEngine {
           return this.playWindplumePierceShot(ctx, bus, t0, gain);
         case 'windplume_r_snipe':
           return this.playWindplumeRSnipe(ctx, bus, t0, gain);
+        case 'starspark_r_telegraph':
+          return this.playStarsparkRTelegraph(ctx, bus, t0, gain);
+        case 'starspark_r_impact':
+          return this.playStarsparkRImpact(ctx, bus, t0, gain);
+        case 'starspark_chain_detonate':
+          return this.playStarsparkChainDetonate(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -2055,6 +2073,142 @@ export class SoundEngine {
     }
     return 0.38;
   }
+
+  private playStarsparkRTelegraph(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Starspark R meteor telegraph ("陨星预警" / "小星陨预警"): rising celestial astrolabe warning (294->587Hz + 440->880Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.44,
+      freqStart: 293.66,
+      freqEnd: 587.33,
+      peakGain: 0.17 * gain,
+      attack: 0.014,
+      hold: 0.05,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.035,
+      duration: 0.4,
+      freqStart: 440.0,
+      freqEnd: 880.0,
+      peakGain: 0.13 * gain,
+      attack: 0.012,
+      filterType: 'lowpass',
+      filterFreqStart: 1800,
+      filterFreqEnd: 3600,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.08,
+      duration: 0.32,
+      freqStart: 1174.66,
+      freqEnd: 1567.98,
+      peakGain: 0.07 * gain,
+      attack: 0.01,
+    });
+    return 0.48;
+  }
+
+  private playStarsparkRImpact(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Starspark R meteor impact ("陨星焦坑"): resonant celestial drop (130->42Hz + 392->196Hz + 784->1175Hz) + ember burst
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.52,
+      freqStart: 130.0,
+      freqEnd: 42.0,
+      peakGain: 0.24 * gain,
+      attack: 0.008,
+      hold: 0.06,
+      filterType: 'lowpass',
+      filterFreqStart: 880,
+      filterFreqEnd: 220,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0 + 0.02,
+      duration: 0.44,
+      freqStart: 392.0,
+      freqEnd: 196.0,
+      peakGain: 0.14 * gain,
+      attack: 0.01,
+      filterType: 'lowpass',
+      filterFreqStart: 1900,
+      filterFreqEnd: 460,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.048,
+      duration: 0.4,
+      freqStart: 783.99,
+      freqEnd: 1174.66,
+      peakGain: 0.11 * gain,
+      attack: 0.01,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.34,
+      peakGain: 0.17 * gain,
+      attack: 0.006,
+      filterType: 'lowpass',
+      freqStart: 920,
+      freqEnd: 160,
+      q: 1.2,
+    });
+    return 0.56;
+  }
+
+  private playStarsparkChainDetonate(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Starspark passive chain detonation ("余烬星链"): bright ascending crystalline ember pop (880->1319Hz + 1319->1760Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.24,
+      freqStart: 880.0,
+      freqEnd: 1318.51,
+      peakGain: 0.17 * gain,
+      attack: 0.006,
+      filterType: 'lowpass',
+      filterFreqStart: 3600,
+      filterFreqEnd: 1800,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.036,
+      duration: 0.26,
+      freqStart: 1318.51,
+      freqEnd: 1760.0,
+      peakGain: 0.14 * gain,
+      attack: 0.006,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.08,
+      peakGain: 0.075 * gain,
+      attack: 0.003,
+      filterType: 'bandpass',
+      freqStart: 2200,
+      freqEnd: 3800,
+      q: 1.8,
+    });
+    return 0.32;
+  }
 }
 
 /**
@@ -2082,6 +2236,10 @@ export function syncHeroZoneAudio(
   let hasIronwallRDetonate = false;
   let hasWindplumePierce = false;
   let hasWindplumeSnipe = false;
+  let starsparkRTelegraphHeroId: EntityId | null = null;
+  let hasStarsparkMinorTelegraph = false;
+  let hasStarsparkRImpact = false;
+  let hasStarsparkChain = false;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
@@ -2133,6 +2291,22 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         hasWindplumeSnipe = true;
         break;
+      case '陨星预警':
+        seenZoneIds.add(zone.id);
+        if (starsparkRTelegraphHeroId === null) starsparkRTelegraphHeroId = zone.sourceId;
+        break;
+      case '小星陨预警':
+        seenZoneIds.add(zone.id);
+        hasStarsparkMinorTelegraph = true;
+        break;
+      case '陨星焦坑':
+        seenZoneIds.add(zone.id);
+        hasStarsparkRImpact = true;
+        break;
+      case '余烬星链':
+        seenZoneIds.add(zone.id);
+        hasStarsparkChain = true;
+        break;
     }
   }
 
@@ -2161,6 +2335,9 @@ export function syncHeroZoneAudio(
   if (hasIronwallRDetonate) {
     engine.triggerAlertCue('ironwall_r_detonate', tick);
   }
+  if (hasStarsparkRImpact) {
+    engine.triggerAlertCue('starspark_r_impact', tick);
+  }
   let playedUltimateHeroId: EntityId | null = null;
   if (sanctuaryCastHeroId !== null && engine.triggerAlertCue('sanctuary_cast', tick)) {
     playedUltimateHeroId = sanctuaryCastHeroId;
@@ -2169,6 +2346,15 @@ export function syncHeroZoneAudio(
   if (ironwallRCastHeroId !== null && engine.triggerAlertCue('ironwall_r_cast', tick)) {
     playedUltimateHeroId = playedUltimateHeroId ?? ironwallRCastHeroId;
     suppressedUltimateHeroIds?.add(ironwallRCastHeroId);
+  }
+  if (
+    starsparkRTelegraphHeroId !== null &&
+    engine.triggerAlertCue('starspark_r_telegraph', tick)
+  ) {
+    playedUltimateHeroId = playedUltimateHeroId ?? starsparkRTelegraphHeroId;
+    suppressedUltimateHeroIds?.add(starsparkRTelegraphHeroId);
+  } else if (hasStarsparkMinorTelegraph) {
+    engine.triggerAlertCue('starspark_r_telegraph', tick);
   }
   if (hasBloom) {
     engine.triggerAlertCue('sanctuary_bloom', tick);
@@ -2187,6 +2373,9 @@ export function syncHeroZoneAudio(
   }
   if (hasWindplumeSnipe) {
     engine.triggerAlertCue('windplume_r_snipe', tick);
+  }
+  if (hasStarsparkChain) {
+    engine.triggerAlertCue('starspark_chain_detonate', tick);
   }
   if (hasWindplumePierce) {
     engine.triggerAlertCue('windplume_pierce_shot', tick);

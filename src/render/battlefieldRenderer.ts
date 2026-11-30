@@ -1323,6 +1323,12 @@ export class BattlefieldRenderer {
         zone.label === '贯风穿刺' ||
         zone.label === '长风远狙' ||
         zone.label === '顺风加速带';
+      const isStarsparkZone =
+        zone.label === '陨星预警' ||
+        zone.label === '小星陨预警' ||
+        zone.label === '陨星焦坑' ||
+        zone.label === '小星陨' ||
+        zone.label === '余烬星链';
       const isCalloutZone =
         isSanctuaryZone ||
         zone.label === '裂垣返冷' ||
@@ -1330,6 +1336,8 @@ export class BattlefieldRenderer {
         zone.label === '千钧封岳' ||
         zone.label === '千钧引爆' ||
         zone.label === '长风远狙' ||
+        zone.label === '陨星焦坑' ||
+        zone.label === '余烬星链' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -1467,6 +1475,53 @@ export class BattlefieldRenderer {
             '#fef08a',
             1.16,
             1.15,
+            true,
+          );
+        } else if (zone.label === '陨星焦坑') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 28,
+            endRadius: zone.radius * 0.72,
+            color: 0xf5c443,
+            duration: 0.52,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 32,
+            endRadius: zone.radius + 28,
+            color: 0xfff3b0,
+            duration: 0.44,
+          });
+        } else if (zone.label === '余烬星链') {
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 16,
+            endRadius: Math.min(72, zone.radius * 0.52),
+            color: 0xfff3b0,
+            duration: 0.3,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 52,
+            '★ 余烬连锁!',
+            '#fef08a',
+            1.22,
+            1.18,
             true,
           );
         } else if (zone.label === '长明庇护') {
@@ -1883,6 +1938,66 @@ export class BattlefieldRenderer {
             g.lineBetween(zone.pos.x - 10, cy + 5, zone.pos.x, cy - 3);
             g.lineBetween(zone.pos.x + 10, cy + 5, zone.pos.x, cy - 3);
           }
+        }
+        continue;
+      }
+
+      // Bespoke celestial-astrolabe amber visuals for Starspark ('陨星预警' / '小星陨预警' / '陨星焦坑' / '小星陨' / '余烬星链')
+      if (isStarsparkZone) {
+        if (zone.label === '陨星预警' || zone.label === '小星陨预警') {
+          // Converging astrolabe countdown ring + rotating 4-point star + clockwise countdown arc
+          const isPrimary = zone.label === '陨星预警';
+          const outerCol = isPrimary ? 0xf5c443 : 0xfef08a;
+          const innerR = Math.max(10, zone.radius * remainingRatio);
+          g.fillStyle(outerCol, (isPrimary ? 0.065 : 0.05) + progress * 0.055);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, true, false);
+          g.lineStyle(isPrimary ? 3.2 : 2.2, 0xfff3b0, 0.92);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, false, true);
+          // Converging inner impact ring
+          g.lineStyle(isPrimary ? 2.6 : 1.9, outerCol, 0.94);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, innerR, 24, t * 0.8, false, true);
+          // Rotating 4-point celestial star in the center
+          const starR = Math.max(12, innerR * 0.72);
+          g.lineStyle(isPrimary ? 2.1 : 1.6, 0xfff7cc, 0.88);
+          drawFourPointStar(g, zone.pos.x, zone.pos.y, starR, starR * 0.28, t * 2.1, false, true);
+          // Outer clockwise live countdown arc
+          g.lineStyle(isPrimary ? 3.0 : 2.2, 0xfff3b0, 0.96);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 7, -Math.PI / 2, TAU * remainingRatio, 36);
+        } else if (zone.label === '陨星焦坑' || zone.label === '小星陨') {
+          // 3s translucent amber scorched crater + rotating dashed ember ring + rising ember diamonds
+          const isPrimary = zone.label === '陨星焦坑';
+          const craterR = isPrimary ? zone.radius : zone.radius * (0.7 + progress * 0.34);
+          g.fillStyle(0xf5c443, Math.max(0.03, remainingRatio * (isPrimary ? 0.085 : 0.11)));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, craterR, 28, 0, true, false);
+          g.fillStyle(0xfff3b0, Math.max(0.02, remainingRatio * 0.06));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, craterR * 0.56, 20, 0, true, false);
+          g.lineStyle(isPrimary ? 2.6 : 2.2, 0xf5c443, Math.max(0.24, remainingRatio * 0.88));
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, craterR, 18, -t * 0.9);
+          g.lineStyle(1.6, 0xfff3b0, Math.max(0.18, remainingRatio * 0.62));
+          drawFourPointStar(g, zone.pos.x, zone.pos.y, craterR * 0.44, craterR * 0.15, Math.PI / 4 + t * 0.35, false, true);
+          if (isPrimary) {
+            for (let e = 0; e < 4; e++) {
+              const ea = (TAU * e) / 4 + t * 0.9;
+              const dist = craterR * (0.32 + ((e * 0.23 + t * 0.35) % 0.52));
+              const ex = zone.pos.x + Math.cos(ea) * dist;
+              const ey = zone.pos.y + Math.sin(ea) * dist - ((t * 22 + e * 9) % 14);
+              g.fillStyle(0xfff3b0, Math.max(0.2, remainingRatio * 0.85));
+              drawRegularPolygon(g, ex, ey, 3.0, 4, t * 3 + e, true, false);
+            }
+          }
+        } else {
+          // '余烬星链': 140px gold-ivory 4-point star chain detonation wave on fxGraphics
+          const fg = this.fxGraphics;
+          const curR = Math.max(22, zone.radius * (0.45 + progress * 0.65));
+          const alpha = Math.max(0.22, remainingRatio * 0.95);
+          fg.fillStyle(0xfef08a, Math.max(0.04, remainingRatio * 0.12));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, true, false);
+          fg.lineStyle(3.2 * remainingRatio + 1.0, 0xfff3b0, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
+          fg.lineStyle(2.2 * remainingRatio + 0.8, 0xf5c443, alpha);
+          drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.88, curR * 0.24, t * 2.4, false, true);
+          fg.lineStyle(1.4, 0xfffbeb, alpha * 0.9);
+          drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.52, curR * 0.16, Math.PI / 4 - t * 2.0, false, true);
         }
         continue;
       }
