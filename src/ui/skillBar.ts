@@ -989,7 +989,7 @@ export function renderSkillBarTooltipHtml(
           STARSPARK_CHAIN_LEVEL_DAMAGE * liveStats.level +
           STARSPARK_CHAIN_AP_RATIO * liveStats.abilityPower,
       );
-      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${maxBurnBase} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${STARSPARK_CHAIN_BASE_DAMAGE} + ${STARSPARK_CHAIN_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
+      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${formatFormulaNumber(maxBurnBase)} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${formatFormulaNumber(STARSPARK_CHAIN_BASE_DAMAGE)} + ${formatFormulaNumber(STARSPARK_CHAIN_LEVEL_DAMAGE)}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
       const passiveEstimateText = `当前 Lv.${liveStats.level} 满层约 ${burn3Dps}/s · 殉爆约 ${chainEst}（税前）`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>

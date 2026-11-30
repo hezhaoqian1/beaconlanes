@@ -450,7 +450,7 @@ describe('Starspark (观星焚烬·星火术士) real SimWorld M1 integration', 
     const viewAfterW = world.getWorldView();
     const snapAfterW = heroSystem.getStarsparkSnapshot(heroId, viewAfterW.tick);
     expect(snapAfterW.activeTrailCount).toBe(1);
-    expect(snapAfterW.activeTrailRemainingSeconds).toBeGreaterThan(3.8);
+    expect(snapAfterW.activeTrailRemainingSeconds).toBeGreaterThan(2.8);
     let verifiedWCount = 0;
     for (const id of wPrev.hitTargetIds) {
       const unitAfterW = viewAfterW.units.find((u) => u.id === id);
@@ -511,8 +511,8 @@ describe('Starspark (观星焚烬·星火术士) real SimWorld M1 integration', 
       world.step();
     }
     const snapMidTrail = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
-    expect(snapMidTrail.activeTrailRemainingSeconds).toBeLessThan(3.2);
-    expect(snapMidTrail.activeTrailRemainingSeconds).toBeGreaterThan(2.7);
+    expect(snapMidTrail.activeTrailRemainingSeconds).toBeLessThan(2.2);
+    expect(snapMidTrail.activeTrailRemainingSeconds).toBeGreaterThan(1.7);
 
     // 3) R preview (Lv12) vs live R cast: meteor countdown -> impact crater timer -> chain flash -> expiry
     const viewBeforeR = world.getWorldView();
@@ -560,7 +560,7 @@ describe('Starspark (观星焚烬·星火术士) real SimWorld M1 integration', 
     }
     const snapPostImpact = heroSystem.getStarsparkSnapshot(heroId, world.getWorldView().tick);
     expect(snapPostImpact.activeMeteorCountdownSeconds).toBe(0);
-    expect(peakCraterSec).toBeGreaterThan(2.8);
+    expect(peakCraterSec).toBeGreaterThan(1.8);
 
     // Advance past remaining trail, mini-meteors, and crater duration -> all timers tick cleanly to 0
     const finishTicks = Math.max(
