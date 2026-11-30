@@ -29,6 +29,8 @@ export const TIDEBREAKER_Q_END_RADIUS = 135;
 export const TIDEBREAKER_Q2_RADIUS = 145;
 export const TIDEBREAKER_Q2_EXECUTE_HP_RATIO = 0.35;
 export const TIDEBREAKER_Q2_EXECUTE_MULT = 1.3;
+export const TIDEBREAKER_Q2_EXECUTE_VFX_TICKS = 14;
+export const TIDEBREAKER_Q2_EXECUTE_FLASH_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 2.5s = 150 ticks
 
 /**
  * 计算断潮客 Q1「踏浪斩」受光标距离控制的实际突进距离（[80, 250] 码）：
@@ -56,6 +58,7 @@ export const TIDEBREAKER_W_DR = 0.22;
 export const TIDEBREAKER_W_RECORD_RATIO = 0.17;
 export const TIDEBREAKER_W_MAX_STORED_HP_RATIO = 0.6;
 export const TIDEBREAKER_W_BURST_RADIUS = 190;
+export const TIDEBREAKER_W_COUNTER_FLASH_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 2.5s = 150 ticks
 
 export const TIDEBREAKER_E_RANGE = 380;
 export const TIDEBREAKER_E_HALF_WIDTH = 35; // width 70 / 2
@@ -77,6 +80,8 @@ export const TIDEBREAKER_R_MAJOR_SHIELD_SHRED_CAPS: readonly number[] = Object.f
 export const TIDEBREAKER_R_KILL_REFUND_PER_KILL = 0.06;
 export const TIDEBREAKER_R_MAX_KILL_REFUND = 0.3;
 export const TIDEBREAKER_R_BANNER_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ticks（大招斩杀返 CD 状态胶囊过期时长）
+export const TIDEBREAKER_R_SHATTER_VFX_TICKS = 16;
+export const TIDEBREAKER_R_SUMMARY_FLASH_TICKS = TIDEBREAKER_R_BANNER_TICKS; // 4.0s = 240 ticks（大招破盾/斩杀战报闪耀时长）
 const BEAST_BUFF_DAMAGE_MULT = 1.18;
 
 /**
@@ -119,6 +124,13 @@ export interface TidebreakerRuntimeState {
   lastRKillCount: number;
   lastRRefundPct: number;
   lastRBannerTicks: number;
+  lastQ2ExecuteCount: number;
+  q2ExecuteFlashTicks: number;
+  lastWCounterHitCount: number;
+  lastWCounterHeal: number;
+  wCounterFlashTicks: number;
+  lastRShieldShatterCount: number;
+  rSummaryFlashTicks: number;
 }
 
 export interface TidebreakerHudSnapshot {
@@ -131,6 +143,20 @@ export interface TidebreakerHudSnapshot {
   readonly stanceStoredDamage: number;
   readonly lastRKillCount: number;
   readonly lastRRefundPercent: number;
+  /** 最近一次 Q2「回潮斩」命中 <35% 血斩杀目标数（闪耀期内有效）。 */
+  readonly lastQ2ExecuteCount?: number;
+  /** Q2「回潮斩」斩杀反馈闪耀剩余秒数。 */
+  readonly q2ExecuteFlashRemainingSeconds?: number;
+  /** 最近一次 W「饮潮反震」到期引爆命中的敌军数量（闪耀期内有效）。 */
+  readonly lastWCounterHitCount?: number;
+  /** 最近一次 W「饮潮反震」到期等额回血量（四舍五入，闪耀期内有效）。 */
+  readonly lastWCounterHeal?: number;
+  /** W「饮潮反震」到期反震反馈闪耀剩余秒数。 */
+  readonly wCounterFlashRemainingSeconds?: number;
+  /** 最近一次 R「沧海一断」破盾/破盾兵正面减伤的目标数量（闪耀期内有效）。 */
+  readonly lastRShieldShatterCount?: number;
+  /** R「沧海一断」破盾/斩杀战报闪耀剩余秒数。 */
+  readonly rSummaryFlashRemainingSeconds?: number;
 }
 
 export interface TidebreakerBasicAttackOutcome {
@@ -157,6 +183,13 @@ export function createTidebreakerRuntimeState(): TidebreakerRuntimeState {
     lastRKillCount: 0,
     lastRRefundPct: 0,
     lastRBannerTicks: 0,
+    lastQ2ExecuteCount: 0,
+    q2ExecuteFlashTicks: 0,
+    lastWCounterHitCount: 0,
+    lastWCounterHeal: 0,
+    wCounterFlashTicks: 0,
+    lastRShieldShatterCount: 0,
+    rSummaryFlashTicks: 0,
   };
 }
 
@@ -213,8 +246,18 @@ export function snapshotTidebreakerRuntime(
       stanceStoredDamage: 0,
       lastRKillCount: 0,
       lastRRefundPercent: 0,
+      lastQ2ExecuteCount: 0,
+      q2ExecuteFlashRemainingSeconds: 0,
+      lastWCounterHitCount: 0,
+      lastWCounterHeal: 0,
+      wCounterFlashRemainingSeconds: 0,
+      lastRShieldShatterCount: 0,
+      rSummaryFlashRemainingSeconds: 0,
     };
   }
+  const q2FlashTicks = safeNonNegative(state.q2ExecuteFlashTicks);
+  const wFlashTicks = safeNonNegative(state.wCounterFlashTicks);
+  const rFlashTicks = safeNonNegative(state.rSummaryFlashTicks);
   return {
     missingHpPercent: Math.round(bonuses.missingHpRatio * 100),
     passiveDamageBonusPercent: Math.round((bonuses.damageMult - 1) * 100),
@@ -225,6 +268,15 @@ export function snapshotTidebreakerRuntime(
     stanceStoredDamage: Math.round(state.stanceStoredDamage),
     lastRKillCount: state.lastRKillCount,
     lastRRefundPercent: Math.round(state.lastRRefundPct * 100),
+    lastQ2ExecuteCount: q2FlashTicks > 0 ? Math.round(safeNonNegative(state.lastQ2ExecuteCount)) : 0,
+    q2ExecuteFlashRemainingSeconds: Number((q2FlashTicks / SIM_TICK_RATE).toFixed(2)),
+    lastWCounterHitCount:
+      wFlashTicks > 0 ? Math.round(safeNonNegative(state.lastWCounterHitCount)) : 0,
+    lastWCounterHeal: wFlashTicks > 0 ? Math.round(safeNonNegative(state.lastWCounterHeal)) : 0,
+    wCounterFlashRemainingSeconds: Number((wFlashTicks / SIM_TICK_RATE).toFixed(2)),
+    lastRShieldShatterCount:
+      rFlashTicks > 0 ? Math.round(safeNonNegative(state.lastRShieldShatterCount)) : 0,
+    rSummaryFlashRemainingSeconds: Number((rFlashTicks / SIM_TICK_RATE).toFixed(2)),
   };
 }
 
@@ -258,11 +310,17 @@ function ensureSkillCooldownRecord(hero: UnitState): Record<SkillSlot, number> {
 }
 
 function resolveAimDirection(hero: UnitState, targetPos?: Vec2): Vec2 {
-  if (targetPos && Number.isFinite(targetPos.x) && Number.isFinite(targetPos.y)) {
+  if (
+    targetPos &&
+    Number.isFinite(targetPos.x) &&
+    Number.isFinite(targetPos.y) &&
+    Number.isFinite(hero.pos.x) &&
+    Number.isFinite(hero.pos.y)
+  ) {
     const dx = targetPos.x - hero.pos.x;
     const dy = targetPos.y - hero.pos.y;
     const len = Math.hypot(dx, dy);
-    if (len > 1e-4) {
+    if (Number.isFinite(len) && len > 1e-4) {
       return { x: dx / len, y: dy / len };
     }
   }
@@ -387,19 +445,56 @@ function isPullAndMarkPriorityTarget(unit: UnitState): boolean {
   );
 }
 
+function safeNonNegative(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function hasInvulnerableStatus(unit: UnitState): boolean {
+  return hasActiveStatus(unit, 'invulnerable');
+}
+
+function hasRootStatus(unit: UnitState): boolean {
+  return hasActiveStatus(unit, 'root');
+}
+
+function hasControlLock(unit: UnitState): boolean {
+  return hasActiveStatus(unit, 'stun') || hasActiveStatus(unit, 'silence');
+}
+
 function isHittingShieldFront(attackerPos: Vec2, target: UnitState): boolean {
-  if (target.minionArchetype !== 'shield') {
+  if (target.minionArchetype !== 'shield' || !Number.isFinite(target.facing)) {
     return false;
   }
   const toSrcX = attackerPos.x - target.pos.x;
   const toSrcY = attackerPos.y - target.pos.y;
   const len = Math.hypot(toSrcX, toSrcY);
-  if (len <= 1e-6) {
+  if (!Number.isFinite(len) || len <= 1e-6) {
     return false;
   }
   const dot =
     (toSrcX / len) * Math.cos(target.facing) + (toSrcY / len) * Math.sin(target.facing);
   return dot >= SHIELD_MINION_FRONT_COS_THRESHOLD;
+}
+
+function willTidebreakerRShatterTarget(startPos: Vec2, target: UnitState): boolean {
+  const isMajor = target.kind === 'boss' || target.kind === 'beast';
+  const hasActiveShield =
+    (Number.isFinite(target.shield) && target.shield > 0) ||
+    target.statuses.some(
+      (s) =>
+        s.kind === 'shield' &&
+        s.remainingTicks > 0 &&
+        Number.isFinite(s.magnitude) &&
+        s.magnitude > 0,
+    );
+  if (isMajor) {
+    return hasActiveShield;
+  }
+  return (
+    hasActiveShield ||
+    target.statuses.some((s) => s.kind === 'damage_reduction' && s.remainingTicks > 0) ||
+    isHittingShieldFront(startPos, target)
+  );
 }
 
 export interface TidebreakerRPreviewTarget {
@@ -436,8 +531,9 @@ export function computeTidebreakerRPreview(
   const skill = def.skills.R;
   const level = sanitizeHeroLevel(hero.level);
   const rankIdx = getSkillRankIndex('R', level);
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
   const aimDir = resolveAimDirection(hero, targetPos);
-  const startPos: Vec2 = { x: hero.pos.x, y: hero.pos.y };
+  const startPos: Vec2 = originValid ? { x: hero.pos.x, y: hero.pos.y } : { x: 0, y: 0 };
   const endPos: Vec2 = {
     x: startPos.x + aimDir.x * TIDEBREAKER_R_RANGE,
     y: startPos.y + aimDir.y * TIDEBREAKER_R_RANGE,
@@ -460,22 +556,37 @@ export function computeTidebreakerRPreview(
     };
   }
 
+  const safeArmorPen = safeNonNegative(armorPen);
   const beastBuffMult = hasActiveStatus(hero, 'beast_buff') ? BEAST_BUFF_DAMAGE_MULT : 1;
   const baseUltDamage =
-    ((skill.baseValues[rankIdx] ?? 195) + hero.attackDamage * (skill.adRatio ?? 0.92)) *
+    ((skill.baseValues[rankIdx] ?? 195) +
+      safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.92)) *
     totalDamageMultiplier *
     beastBuffMult;
 
   const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];
-  for (let i = 0; i < units.length; i += 1) {
-    const enemy = units[i]!;
-    if (!enemy.alive || enemy.hp <= 0 || enemy.team === hero.team) {
-      continue;
-    }
-    const { distSq, t } = pointToSegmentDistSq(enemy.pos, startPos, endPos);
-    const hitR = TIDEBREAKER_R_HALF_WIDTH + enemy.radius;
-    if (distSq <= hitR * hitR) {
-      targetsInCorridor.push({ unit: enemy, t });
+  if (originValid) {
+    for (let i = 0; i < units.length; i += 1) {
+      const enemy = units[i]!;
+      if (
+        !enemy.alive ||
+        !Number.isFinite(enemy.hp) ||
+        enemy.hp <= 0 ||
+        !Number.isFinite(enemy.maxHp) ||
+        enemy.maxHp <= 0 ||
+        enemy.team === hero.team ||
+        !Number.isFinite(enemy.pos.x) ||
+        !Number.isFinite(enemy.pos.y) ||
+        hasInvulnerableStatus(enemy) ||
+        shouldSkipDormantNeutralBeast(hero, enemy)
+      ) {
+        continue;
+      }
+      const { distSq, t } = pointToSegmentDistSq(enemy.pos, startPos, endPos);
+      const hitR = TIDEBREAKER_R_HALF_WIDTH + safeNonNegative(enemy.radius);
+      if (Number.isFinite(distSq) && Number.isFinite(t) && distSq <= hitR * hitR) {
+        targetsInCorridor.push({ unit: enemy, t });
+      }
     }
   }
   targetsInCorridor.sort((a, b) => a.t - b.t || a.unit.id - b.unit.id);
@@ -487,13 +598,7 @@ export function computeTidebreakerRPreview(
     const falloffMultiplier = computeTidebreakerRTargetMultiplier(hitOrder);
     const perTargetDamage = baseUltDamage * falloffMultiplier;
     const isMajor = enemy.kind === 'boss' || enemy.kind === 'beast';
-    const shattersShieldOrDr = isMajor
-      ? enemy.shield > 0 || enemy.statuses.some((s) => s.kind === 'shield' && s.remainingTicks > 0)
-      : enemy.shield > 0 ||
-        enemy.statuses.some(
-          (s) => (s.kind === 'shield' || s.kind === 'damage_reduction') && s.remainingTicks > 0,
-        ) ||
-        isHittingShieldFront(startPos, enemy);
+    const shattersShieldOrDr = willTidebreakerRShatterTarget(startPos, enemy);
 
     // 与 shatterTargetDefenses 1:1 对齐：
     // 普通/盾卫目标击碎全部护盾与常规减伤；首领/夜幕巨兽按 35%（上限 320/480）削盾并保留机制减伤
@@ -528,7 +633,7 @@ export function computeTidebreakerRPreview(
       perTargetDamage,
       'physical',
       previewView,
-      armorPen,
+      safeArmorPen,
       0,
     );
     const willKill = expectedDamage >= enemy.hp + remainingShield && enemy.hp > 0;
@@ -558,9 +663,10 @@ export function computeTidebreakerRPreview(
   return {
     canCast:
       hero.alive &&
+      Number.isFinite(hero.hp) &&
       hero.hp > 0 &&
-      !hasActiveStatus(hero, 'stun') &&
-      !hasActiveStatus(hero, 'silence'),
+      originValid &&
+      !hasControlLock(hero),
     startPos,
     endPos,
     missingHpRatio,
@@ -674,9 +780,10 @@ function fireStanceCounterBurst(
     isSelfCenteredAoe: true,
     originPos: hero.pos,
   });
+  let hitCount = 0;
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i]!;
-    ctx.applyDamage({
+    const dealt = ctx.applyDamage({
       sourceId: hero.id,
       targetId: enemy.id,
       amount: rawBurst,
@@ -685,11 +792,20 @@ function fireStanceCounterBurst(
       sourceKind: 'skill',
       originPos: { x: hero.pos.x, y: hero.pos.y },
     });
+    if (dealt > 0) {
+      hitCount += 1;
+    }
   }
 
+  let healed = 0;
   if (stored > 0 && isUnitAlive(ctx, hero)) {
-    ctx.applyHeal(hero.id, hero.id, stored);
+    healed = ctx.applyHeal(hero.id, hero.id, stored);
   }
+
+  state.lastWCounterHitCount = hitCount;
+  state.lastWCounterHeal = healed;
+  state.wCounterFlashTicks =
+    hitCount > 0 || healed > 0 ? TIDEBREAKER_W_COUNTER_FLASH_TICKS : 0;
 
   ctx.spawnZone({
     team: hero.team,
@@ -842,15 +958,48 @@ export function tickTidebreaker(
     state.lastRBannerTicks = 0;
     state.lastRKillCount = 0;
     state.lastRRefundPct = 0;
+    state.lastRShieldShatterCount = 0;
+    state.rSummaryFlashTicks = 0;
+    state.lastQ2ExecuteCount = 0;
+    state.q2ExecuteFlashTicks = 0;
+    state.lastWCounterHitCount = 0;
+    state.lastWCounterHeal = 0;
+    state.wCounterFlashTicks = 0;
     return;
   }
 
+  // Decrement transient HUD flash counters BEFORE fireStanceCounterBurst so fresh W bursts start at exact full duration
   if (state.lastRBannerTicks > 0) {
     state.lastRBannerTicks -= 1;
     if (state.lastRBannerTicks <= 0) {
       state.lastRBannerTicks = 0;
       state.lastRKillCount = 0;
       state.lastRRefundPct = 0;
+    }
+  }
+
+  if (state.rSummaryFlashTicks > 0) {
+    state.rSummaryFlashTicks -= 1;
+    if (state.rSummaryFlashTicks <= 0) {
+      state.rSummaryFlashTicks = 0;
+      state.lastRShieldShatterCount = 0;
+    }
+  }
+
+  if (state.q2ExecuteFlashTicks > 0) {
+    state.q2ExecuteFlashTicks -= 1;
+    if (state.q2ExecuteFlashTicks <= 0) {
+      state.q2ExecuteFlashTicks = 0;
+      state.lastQ2ExecuteCount = 0;
+    }
+  }
+
+  if (state.wCounterFlashTicks > 0) {
+    state.wCounterFlashTicks -= 1;
+    if (state.wCounterFlashTicks <= 0) {
+      state.wCounterFlashTicks = 0;
+      state.lastWCounterHitCount = 0;
+      state.lastWCounterHeal = 0;
     }
   }
 
@@ -952,14 +1101,15 @@ export function castTidebreakerSkill(
           isSelfCenteredAoe: true,
           originPos: liveHero.pos,
         });
+        let executeHitCount = 0;
         for (let i = 0; i < targets.length; i += 1) {
           const enemy = targets[i]!;
           const hpRatio = enemy.hp / Math.max(1, enemy.maxHp);
-          const dmg =
-            hpRatio < TIDEBREAKER_Q2_EXECUTE_HP_RATIO
-              ? baseSlash * TIDEBREAKER_Q2_EXECUTE_MULT
-              : baseSlash;
-          ctx.applyDamage({
+          const isExecuteTarget = hpRatio < TIDEBREAKER_Q2_EXECUTE_HP_RATIO;
+          const dmg = isExecuteTarget
+            ? baseSlash * TIDEBREAKER_Q2_EXECUTE_MULT
+            : baseSlash;
+          const dealt = ctx.applyDamage({
             sourceId: liveHero.id,
             targetId: enemy.id,
             amount: dmg,
@@ -968,6 +1118,9 @@ export function castTidebreakerSkill(
             sourceKind: 'skill',
             originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
           });
+          if (dealt > 0 && isExecuteTarget) {
+            executeHitCount += 1;
+          }
         }
 
         ctx.spawnZone({
@@ -981,6 +1134,25 @@ export function castTidebreakerSkill(
           isDangerToPlayer: false,
           label: '回潮斩',
         });
+
+        if (executeHitCount > 0) {
+          state.lastQ2ExecuteCount = executeHitCount;
+          state.q2ExecuteFlashTicks = TIDEBREAKER_Q2_EXECUTE_FLASH_TICKS;
+          ctx.spawnZone({
+            team: liveHero.team,
+            sourceId: liveHero.id,
+            pos: { x: liveHero.pos.x, y: liveHero.pos.y },
+            radius: TIDEBREAKER_Q2_RADIUS + 14,
+            remainingTicks: TIDEBREAKER_Q2_EXECUTE_VFX_TICKS,
+            totalTicks: TIDEBREAKER_Q2_EXECUTE_VFX_TICKS,
+            color: 0xf2b84b,
+            isDangerToPlayer: false,
+            label: '破浪斩杀',
+          });
+        } else {
+          state.lastQ2ExecuteCount = 0;
+          state.q2ExecuteFlashTicks = 0;
+        }
         return true;
       }
 
@@ -1292,6 +1464,8 @@ export function castTidebreakerSkill(
 
       let kills = 0;
       let hitOrder = 0;
+      let shieldShatterCount = 0;
+      let firstShatterPos: Vec2 | null = null;
       for (let i = 0; i < targetsInCorridor.length; i += 1) {
         const enemy = targetsInCorridor[i]!.unit;
         if (!isUnitAlive(ctx, enemy) || hasActiveStatus(enemy, 'invulnerable')) {
@@ -1300,6 +1474,7 @@ export function castTidebreakerSkill(
         const isBeast = enemy.kind === 'beast';
         const prevShield = isBeast ? enemy.shield : 0;
         const prevStatuses = isBeast ? enemy.statuses.map((s) => ({ ...s })) : null;
+        const willShatter = willTidebreakerRShatterTarget(startPos, enemy);
         shatterTargetDefenses(enemy, rankIdx);
         const perTargetDamage = baseUltDamage * computeTidebreakerRTargetMultiplier(hitOrder);
         const effectiveAmount = isHittingShieldFront(startPos, enemy)
@@ -1322,6 +1497,12 @@ export function castTidebreakerSkill(
           continue;
         }
         hitOrder += 1;
+        if (willShatter) {
+          shieldShatterCount += 1;
+          if (!firstShatterPos) {
+            firstShatterPos = { x: enemy.pos.x, y: enemy.pos.y };
+          }
+        }
         if (!isUnitAlive(ctx, enemy)) {
           kills += 1;
         }
@@ -1338,6 +1519,9 @@ export function castTidebreakerSkill(
       }
       state.lastRRefundPct = refundFraction;
       state.lastRBannerTicks = kills > 0 ? TIDEBREAKER_R_BANNER_TICKS : 0;
+      state.lastRShieldShatterCount = shieldShatterCount;
+      state.rSummaryFlashTicks =
+        kills > 0 || shieldShatterCount > 0 ? TIDEBREAKER_R_SUMMARY_FLASH_TICKS : 0;
 
       // 沿 620 码兵线铺开 3 段半透明潮刃光域
       for (const distAlong of [140, 320, 500]) {
@@ -1356,7 +1540,499 @@ export function castTidebreakerSkill(
           label: '沧海一断',
         });
       }
+
+      if (shieldShatterCount > 0 && firstShatterPos) {
+        ctx.spawnZone({
+          team: liveHero.team,
+          sourceId: liveHero.id,
+          pos: firstShatterPos,
+          radius: 74,
+          remainingTicks: TIDEBREAKER_R_SHATTER_VFX_TICKS,
+          totalTicks: TIDEBREAKER_R_SHATTER_VFX_TICKS,
+          color: 0xffba7a,
+          isDangerToPlayer: false,
+          label: '断潮破盾',
+        });
+      }
       return true;
     }
   }
+}
+
+// ── 断潮客技能 1:1 战术预览助手（与 castTidebreakerSkill / fireStanceCounterBurst 共享唯一事实源） ──
+
+export interface TidebreakerPlayBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+export interface TidebreakerQPreview {
+  readonly isQ2: boolean;
+  readonly startPos: Vec2;
+  readonly endPos: Vec2;
+  readonly aimDir: Vec2;
+  readonly dashDistance: number;
+  readonly radius: number;
+  readonly hitTargetIds: readonly EntityId[];
+  readonly executeTargetIds: readonly EntityId[];
+  readonly expectedDamage: number;
+  readonly executeDamage: number;
+  readonly passiveDamageMultiplier: number;
+  readonly blockedByRoot: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface TidebreakerWPreview {
+  readonly radius: number;
+  readonly hitTargetIds: readonly EntityId[];
+  readonly damageReductionPercent: number;
+  readonly recordRatioPercent: number;
+  readonly maxStorableDamage: number;
+  readonly currentStoredDamage: number;
+  readonly expectedBurstDamage: number;
+  readonly expectedHeal: number;
+  readonly passiveDamageMultiplier: number;
+  readonly durationSeconds: number;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+export interface TidebreakerEPullPreview {
+  readonly targetId: EntityId;
+  readonly fromPos: Vec2;
+  readonly toPos: Vec2;
+}
+
+export interface TidebreakerEPreview {
+  readonly startPos: Vec2;
+  readonly endPos: Vec2;
+  readonly aimDir: Vec2;
+  readonly range: number;
+  readonly halfWidth: number;
+  readonly hitTargetIds: readonly EntityId[];
+  readonly pullAndMarkTargetIds: readonly EntityId[];
+  readonly pullPreviews: readonly TidebreakerEPullPreview[];
+  readonly expectedDamage: number;
+  readonly passiveDamageMultiplier: number;
+  readonly slowPercent: number;
+  readonly markDurationSeconds: number;
+  readonly markHealPerAttack: number;
+  readonly qCdReduceSeconds: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+}
+
+function clampPosToBounds(
+  pos: Vec2,
+  radius: number,
+  mapWidth: number,
+  mapHeight: number,
+  playBounds?: TidebreakerPlayBounds,
+): Vec2 {
+  const safeR = safeNonNegative(radius);
+  const safeW = Number.isFinite(mapWidth) && mapWidth > 0 ? mapWidth : 1200;
+  const safeH = Number.isFinite(mapHeight) && mapHeight > 0 ? mapHeight : 1800;
+  let minX = Math.min(safeR, safeW / 2);
+  let maxX = Math.max(minX, safeW - safeR);
+  let minY = Math.min(safeR, safeH / 2);
+  let maxY = Math.max(minY, safeH - safeR);
+  if (
+    playBounds &&
+    Number.isFinite(playBounds.minX) &&
+    Number.isFinite(playBounds.maxX) &&
+    Number.isFinite(playBounds.minY) &&
+    Number.isFinite(playBounds.maxY)
+  ) {
+    const bMinX = playBounds.minX + safeR;
+    const bMaxX = playBounds.maxX - safeR;
+    const bMinY = playBounds.minY + safeR;
+    const bMaxY = playBounds.maxY - safeR;
+    minX = bMinX <= bMaxX ? bMinX : (playBounds.minX + playBounds.maxX) * 0.5;
+    maxX = bMinX <= bMaxX ? bMaxX : minX;
+    minY = bMinY <= bMaxY ? bMinY : (playBounds.minY + playBounds.maxY) * 0.5;
+    maxY = bMinY <= bMaxY ? bMaxY : minY;
+  }
+  const safeX = Number.isFinite(pos.x) ? pos.x : (minX + maxX) * 0.5;
+  const safeY = Number.isFinite(pos.y) ? pos.y : (minY + maxY) * 0.5;
+  return {
+    x: Math.min(maxX, Math.max(minX, safeX)),
+    y: Math.min(maxY, Math.max(minY, safeY)),
+  };
+}
+
+/**
+ * 计算断潮客 Q1「踏浪斩」动态突进（[80, 250] 码，含 playBounds 裁剪）与 Q2「回潮斩」145 码环斩/35% 斩杀预览（与实算 1:1 对齐）。
+ */
+export function computeTidebreakerQPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  q2Ready = false,
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  playBounds?: TidebreakerPlayBounds,
+): TidebreakerQPreview {
+  const def = getHeroDefinition('tidebreaker');
+  const skill = def.skills.Q;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('Q', level);
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const isQ2 = Boolean(q2Ready);
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
+  const blockedByRoot = !isQ2 && hasRootStatus(hero);
+  const blockedByControl = hasControlLock(hero);
+  const heroAlive = hero.alive && Number.isFinite(hero.hp) && hero.hp > 0;
+  const canCast = heroAlive && originValid && rankIdx >= 0 && !blockedByRoot && !blockedByControl;
+
+  const startPos = clampPosToBounds(hero.pos, hero.radius, mapWidth, mapHeight, playBounds);
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const { damageMult } = getTidebreakerPassiveBonuses(hero);
+  const expectedDamage =
+    ((skill.baseValues[effectiveIdx] ?? 55) +
+      safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.5)) *
+    damageMult;
+  const executeDamage = isQ2
+    ? expectedDamage * TIDEBREAKER_Q2_EXECUTE_MULT
+    : expectedDamage;
+
+  const hitTargetIds: EntityId[] = [];
+  const executeTargetIds: EntityId[] = [];
+
+  if (isQ2) {
+    if (originValid) {
+      const radiusSq = TIDEBREAKER_Q2_RADIUS * TIDEBREAKER_Q2_RADIUS;
+      for (let i = 0; i < units.length; i += 1) {
+        const enemy = units[i]!;
+        if (
+          !enemy.alive ||
+          !Number.isFinite(enemy.hp) ||
+          enemy.hp <= 0 ||
+          !Number.isFinite(enemy.maxHp) ||
+          enemy.maxHp <= 0 ||
+          enemy.team === hero.team ||
+          !Number.isFinite(enemy.pos.x) ||
+          !Number.isFinite(enemy.pos.y) ||
+          hasInvulnerableStatus(enemy) ||
+          shouldSkipDormantNeutralBeast(hero, enemy, {
+            isSelfCenteredAoe: true,
+            originPos: hero.pos,
+          })
+        ) {
+          continue;
+        }
+        const dx = enemy.pos.x - hero.pos.x;
+        const dy = enemy.pos.y - hero.pos.y;
+        const distSq = dx * dx + dy * dy;
+        if (!Number.isFinite(distSq) || distSq > radiusSq) {
+          continue;
+        }
+        hitTargetIds.push(enemy.id);
+        if (enemy.hp / Math.max(1, enemy.maxHp) < TIDEBREAKER_Q2_EXECUTE_HP_RATIO) {
+          executeTargetIds.push(enemy.id);
+        }
+      }
+    }
+
+    hitTargetIds.sort((a, b) => a - b);
+    executeTargetIds.sort((a, b) => a - b);
+
+    return {
+      isQ2: true,
+      startPos,
+      endPos: { x: startPos.x, y: startPos.y },
+      aimDir,
+      dashDistance: 0,
+      radius: TIDEBREAKER_Q2_RADIUS,
+      hitTargetIds,
+      executeTargetIds,
+      expectedDamage,
+      executeDamage,
+      passiveDamageMultiplier: damageMult,
+      blockedByRoot: false,
+      blockedByControl,
+      canCast,
+    };
+  }
+
+  const rawDashDist = resolveTidebreakerQDashDistance(hero, targetPos);
+  const endPos = clampPosToBounds(
+    {
+      x: startPos.x + aimDir.x * rawDashDist,
+      y: startPos.y + aimDir.y * rawDashDist,
+    },
+    hero.radius,
+    mapWidth,
+    mapHeight,
+    playBounds,
+  );
+  const dashDistance = Math.hypot(endPos.x - startPos.x, endPos.y - startPos.y);
+
+  if (originValid) {
+    for (let i = 0; i < units.length; i += 1) {
+      const enemy = units[i]!;
+      if (
+        !enemy.alive ||
+        !Number.isFinite(enemy.hp) ||
+        enemy.hp <= 0 ||
+        !Number.isFinite(enemy.maxHp) ||
+        enemy.maxHp <= 0 ||
+        enemy.team === hero.team ||
+        !Number.isFinite(enemy.pos.x) ||
+        !Number.isFinite(enemy.pos.y) ||
+        hasInvulnerableStatus(enemy) ||
+        shouldSkipDormantNeutralBeast(hero, enemy)
+      ) {
+        continue;
+      }
+      const enemyRadius = safeNonNegative(enemy.radius);
+      const { distSq } = pointToSegmentDistSq(enemy.pos, startPos, endPos);
+      const capRad = TIDEBREAKER_Q_CAPSULE_HALF_WIDTH + enemyRadius;
+      const endDist = Math.hypot(enemy.pos.x - endPos.x, enemy.pos.y - endPos.y);
+      if (
+        Number.isFinite(distSq) &&
+        Number.isFinite(endDist) &&
+        (distSq <= capRad * capRad || endDist <= TIDEBREAKER_Q_END_RADIUS + enemyRadius)
+      ) {
+        hitTargetIds.push(enemy.id);
+      }
+    }
+  }
+
+  hitTargetIds.sort((a, b) => a - b);
+
+  return {
+    isQ2: false,
+    startPos,
+    endPos,
+    aimDir,
+    dashDistance,
+    radius: TIDEBREAKER_Q_END_RADIUS,
+    hitTargetIds,
+    executeTargetIds,
+    expectedDamage,
+    executeDamage,
+    passiveDamageMultiplier: damageMult,
+    blockedByRoot,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算断潮客 W(F)「饮潮架势」190 码反震命中范围、减伤/记录比例、存储上限及叠加被动残血倍率的预计反震伤与等额回血（与实算 1:1 对齐）。
+ */
+export function computeTidebreakerWPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  currentStoredDamage = 0,
+): TidebreakerWPreview {
+  const def = getHeroDefinition('tidebreaker');
+  const skill = def.skills.W;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('W', level);
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
+  const blockedByControl = hasControlLock(hero);
+  const heroAlive = hero.alive && Number.isFinite(hero.hp) && hero.hp > 0;
+  const canCast = heroAlive && originValid && rankIdx >= 0 && !blockedByControl;
+
+  const maxStorableDamage =
+    Number.isFinite(hero.maxHp) && hero.maxHp > 0
+      ? hero.maxHp * TIDEBREAKER_W_MAX_STORED_HP_RATIO
+      : 400;
+  const sanitizedStoredDamage = Math.min(
+    maxStorableDamage,
+    safeNonNegative(currentStoredDamage),
+  );
+  const { damageMult } = getTidebreakerPassiveBonuses(hero);
+  const expectedBurstDamage =
+    ((skill.baseValues[effectiveIdx] ?? 58) +
+      safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.4) +
+      sanitizedStoredDamage) *
+    damageMult;
+  const expectedHeal = sanitizedStoredDamage;
+  const durationSeconds = skill.duration?.[effectiveIdx] ?? 1.5;
+
+  const hitTargetIds: EntityId[] = [];
+  if (originValid) {
+    const radiusSq = TIDEBREAKER_W_BURST_RADIUS * TIDEBREAKER_W_BURST_RADIUS;
+    for (let i = 0; i < units.length; i += 1) {
+      const enemy = units[i]!;
+      if (
+        !enemy.alive ||
+        !Number.isFinite(enemy.hp) ||
+        enemy.hp <= 0 ||
+        !Number.isFinite(enemy.maxHp) ||
+        enemy.maxHp <= 0 ||
+        enemy.team === hero.team ||
+        !Number.isFinite(enemy.pos.x) ||
+        !Number.isFinite(enemy.pos.y) ||
+        hasInvulnerableStatus(enemy) ||
+        shouldSkipDormantNeutralBeast(hero, enemy, {
+          isSelfCenteredAoe: true,
+          originPos: hero.pos,
+        })
+      ) {
+        continue;
+      }
+      const dx = enemy.pos.x - hero.pos.x;
+      const dy = enemy.pos.y - hero.pos.y;
+      const distSq = dx * dx + dy * dy;
+      if (!Number.isFinite(distSq) || distSq > radiusSq) {
+        continue;
+      }
+      hitTargetIds.push(enemy.id);
+    }
+  }
+  hitTargetIds.sort((a, b) => a - b);
+
+  return {
+    radius: TIDEBREAKER_W_BURST_RADIUS,
+    hitTargetIds,
+    damageReductionPercent: Math.round(TIDEBREAKER_W_DR * 100),
+    recordRatioPercent: Math.round(TIDEBREAKER_W_RECORD_RATIO * 100),
+    maxStorableDamage,
+    currentStoredDamage: sanitizedStoredDamage,
+    expectedBurstDamage,
+    expectedHeal,
+    passiveDamageMultiplier: damageMult,
+    durationSeconds,
+    blockedByControl,
+    canCast,
+  };
+}
+
+/**
+ * 计算断潮客 E「断流锁刃」380×70 穿透走廊、精英/攻城车/首领/巨兽拉近位移（含 playBounds 裁剪）与「裂浪」印记收益预览（与实算 1:1 对齐）。
+ */
+export function computeTidebreakerEPreview(
+  hero: UnitState,
+  units: readonly UnitState[],
+  targetPos?: Vec2,
+  mapWidth = 1200,
+  mapHeight = 1800,
+  playBounds?: TidebreakerPlayBounds,
+): TidebreakerEPreview {
+  const def = getHeroDefinition('tidebreaker');
+  const skill = def.skills.E;
+  const level = sanitizeHeroLevel(hero.level);
+  const rankIdx = getSkillRankIndex('E', level);
+  const unlocked = rankIdx >= 0;
+  const effectiveIdx = Math.max(0, Math.min(skill.maxRank - 1, rankIdx));
+  const originValid = Number.isFinite(hero.pos.x) && Number.isFinite(hero.pos.y);
+  const blockedByControl = hasControlLock(hero);
+  const heroAlive = hero.alive && Number.isFinite(hero.hp) && hero.hp > 0;
+  const canCast = heroAlive && originValid && unlocked && !blockedByControl;
+
+  const startPos: Vec2 = originValid ? { x: hero.pos.x, y: hero.pos.y } : { x: 0, y: 0 };
+  const aimDir = resolveAimDirection(hero, targetPos);
+  const endPos: Vec2 = {
+    x: startPos.x + aimDir.x * TIDEBREAKER_E_RANGE,
+    y: startPos.y + aimDir.y * TIDEBREAKER_E_RANGE,
+  };
+  const { damageMult } = getTidebreakerPassiveBonuses(hero);
+  const expectedDamage =
+    ((skill.baseValues[effectiveIdx] ?? 72) +
+      safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.56)) *
+    damageMult;
+  const slowPercent = Math.round((TIDEBREAKER_E_SLOW_BY_RANK[effectiveIdx] ?? 0.3) * 100);
+  const markDurationSeconds = Number((TIDEBREAKER_E_MARK_TICKS / SIM_TICK_RATE).toFixed(2));
+  const heroMaxHp = Number.isFinite(hero.maxHp) && hero.maxHp > 0 ? hero.maxHp : 0;
+  const markHealPerAttack =
+    TIDEBREAKER_E_MARK_HEAL_BASE + heroMaxHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO;
+  const qCdReduceSeconds = Number(
+    (TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS / SIM_TICK_RATE).toFixed(2),
+  );
+
+  const hitTargetIds: EntityId[] = [];
+  const pullAndMarkTargetIds: EntityId[] = [];
+  const pullPreviews: TidebreakerEPullPreview[] = [];
+
+  if (originValid) {
+    const heroRadius = safeNonNegative(hero.radius);
+    for (let i = 0; i < units.length; i += 1) {
+      const enemy = units[i]!;
+      if (
+        !enemy.alive ||
+        !Number.isFinite(enemy.hp) ||
+        enemy.hp <= 0 ||
+        !Number.isFinite(enemy.maxHp) ||
+        enemy.maxHp <= 0 ||
+        enemy.team === hero.team ||
+        !Number.isFinite(enemy.pos.x) ||
+        !Number.isFinite(enemy.pos.y) ||
+        hasInvulnerableStatus(enemy) ||
+        shouldSkipDormantNeutralBeast(hero, enemy)
+      ) {
+        continue;
+      }
+      const enemyRadius = safeNonNegative(enemy.radius);
+      const { distSq } = pointToSegmentDistSq(enemy.pos, startPos, endPos);
+      const hitR = TIDEBREAKER_E_HALF_WIDTH + enemyRadius;
+      if (!Number.isFinite(distSq) || distSq > hitR * hitR) {
+        continue;
+      }
+      hitTargetIds.push(enemy.id);
+
+      if (isPullAndMarkPriorityTarget(enemy)) {
+        pullAndMarkTargetIds.push(enemy.id);
+        if (enemy.kind !== 'tower' && enemy.kind !== 'beacon') {
+          const toHeroX = startPos.x - enemy.pos.x;
+          const toHeroY = startPos.y - enemy.pos.y;
+          const curDist = Math.hypot(toHeroX, toHeroY);
+          const minGap = heroRadius + enemyRadius + 14;
+          const pullDist = Math.min(
+            TIDEBREAKER_E_PULL_MAX_DISTANCE,
+            Math.max(0, curDist - minGap),
+          );
+          let toPos: Vec2 = { x: enemy.pos.x, y: enemy.pos.y };
+          if (Number.isFinite(curDist) && curDist > 1e-4 && pullDist > 0) {
+            toPos = clampPosToBounds(
+              {
+                x: enemy.pos.x + (toHeroX / curDist) * pullDist,
+                y: enemy.pos.y + (toHeroY / curDist) * pullDist,
+              },
+              enemyRadius,
+              mapWidth,
+              mapHeight,
+              playBounds,
+            );
+          }
+          pullPreviews.push({
+            targetId: enemy.id,
+            fromPos: { x: enemy.pos.x, y: enemy.pos.y },
+            toPos,
+          });
+        }
+      }
+    }
+  }
+
+  hitTargetIds.sort((a, b) => a - b);
+  pullAndMarkTargetIds.sort((a, b) => a - b);
+  pullPreviews.sort((a, b) => a.targetId - b.targetId);
+
+  return {
+    startPos,
+    endPos,
+    aimDir,
+    range: TIDEBREAKER_E_RANGE,
+    halfWidth: TIDEBREAKER_E_HALF_WIDTH,
+    hitTargetIds,
+    pullAndMarkTargetIds,
+    pullPreviews,
+    expectedDamage,
+    passiveDamageMultiplier: damageMult,
+    slowPercent,
+    markDurationSeconds,
+    markHealPerAttack,
+    qCdReduceSeconds,
+    unlocked,
+    blockedByControl,
+    canCast,
+  };
 }

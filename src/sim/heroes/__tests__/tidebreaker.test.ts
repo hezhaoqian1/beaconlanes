@@ -23,9 +23,15 @@ import { createRng } from '../../core/rng';
 import { createHeroSystem } from '../hooks';
 import { syncHeroUnitStats } from '../leveling';
 import {
+  TIDEBREAKER_E_HALF_WIDTH,
   TIDEBREAKER_E_MARK_HEAL_BASE,
   TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
   TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
+  TIDEBREAKER_E_RANGE,
+  TIDEBREAKER_Q2_EXECUTE_FLASH_TICKS,
+  TIDEBREAKER_Q2_EXECUTE_MULT,
+  TIDEBREAKER_Q2_EXECUTE_VFX_TICKS,
+  TIDEBREAKER_Q2_RADIUS,
   TIDEBREAKER_Q_DASH_DISTANCE,
   TIDEBREAKER_Q_MIN_DASH_DISTANCE,
   TIDEBREAKER_R_BANNER_TICKS,
@@ -33,12 +39,21 @@ import {
   TIDEBREAKER_R_MAJOR_SHIELD_SHRED_RATIO,
   TIDEBREAKER_R_MULTI_TARGET_DECAY_PER_HIT,
   TIDEBREAKER_R_MULTI_TARGET_MIN_MULT,
+  TIDEBREAKER_R_SHATTER_VFX_TICKS,
+  TIDEBREAKER_R_SUMMARY_FLASH_TICKS,
+  TIDEBREAKER_W_BURST_RADIUS,
+  TIDEBREAKER_W_COUNTER_FLASH_TICKS,
   TIDEBREAKER_W_DR,
+  TIDEBREAKER_W_MAX_STORED_HP_RATIO,
   TIDEBREAKER_W_RECORD_RATIO,
+  computeTidebreakerEPreview,
+  computeTidebreakerQPreview,
   computeTidebreakerRPreview,
   computeTidebreakerRTargetMultiplier,
+  computeTidebreakerWPreview,
   getTidebreakerPassiveBonuses,
   resolveTidebreakerQDashDistance,
+  snapshotTidebreakerRuntime,
 } from '../tidebreaker';
 
 function makeTidebreaker(id: EntityId, pos: Vec2, level = 1): UnitState {
@@ -743,5 +758,334 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     h2.advanceTick(sys2, TIDEBREAKER_R_BANNER_TICKS + 1);
     expect(sys2.getTidebreakerSnapshot(heroBanner.id, heroBanner).lastRKillCount).toBe(0);
     expect(sys2.getTidebreakerSnapshot(heroBanner.id, heroBanner).lastRRefundPercent).toBe(0);
+  });
+
+  it('computes 1:1 tactical previews (Q1/Q2/W/E/R) honoring playBounds, passive missing-HP scaling, root/control locks, and NaN/invuln/beast guards', () => {
+    const hero = makeTidebreaker(1, { x: 600, y: 1200 }, 12);
+    hero.hp = hero.maxHp * 0.5; // 50% missing HP -> passive +25% dmg (1.25x)
+    const { damageMult } = getTidebreakerPassiveBonuses(hero);
+    expect(damageMult).toBeCloseTo(1.25, 5);
+
+    const lowHpNear = makeEnemy(2, { x: 600, y: 1120 }, { hp: 300, maxHp: 1000 }); // 30% < 35%, dist 80
+    const thresholdHp = makeEnemy(3, { x: 656, y: 1120 }, { hp: 350, maxHp: 1000 }); // exactly 35% -> NOT execute, dist ~97.7, dx=56 > E hitR(50)
+    const eliteNorth = makeEnemy(4, { x: 600, y: 920 }, {
+      minionArchetype: 'elite',
+      hp: 2400,
+      maxHp: 2400,
+      radius: 20,
+    }); // dist 280 -> in E (380) & full Q1 end circle (250 + 135)
+    const meleeNorth = makeEnemy(5, { x: 600, y: 1020 }, {
+      minionArchetype: 'melee',
+      hp: 1500,
+      maxHp: 1500,
+    }); // dist 180 -> in W (190), E (380), Q1
+    const farEnemy = makeEnemy(6, { x: 600, y: 760 }, { hp: 2000, maxHp: 2000 }); // dist 440 -> outside Q1/W/E, inside R
+    const invulnLow = makeEnemy(7, { x: 600, y: 1150 }, {
+      hp: 100,
+      maxHp: 1000,
+      statuses: [{ id: 'inv_tb', kind: 'invulnerable', sourceId: 7, remainingTicks: 120, magnitude: 1 }],
+    });
+    const dormantBeast = makeEnemy(8, { x: 750, y: 1200 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    }); // dist 150 > 115 lair proximity -> skipped by self-centered Q2/W, engaged by player directed Q1/E/R, skipped by companion
+    const deadEnemy = makeEnemy(9, { x: 600, y: 1170 }, { alive: false, hp: 0, maxHp: 1000 });
+    const units = [
+      hero,
+      deadEnemy,
+      dormantBeast,
+      invulnLow,
+      farEnemy,
+      meleeNorth,
+      eliteNorth,
+      thresholdHp,
+      lowHpNear,
+    ];
+
+    // 1) Q1 preview: dynamic dash length + playBounds clamping + sorted hitTargetIds + passive damageMult + root block
+    const q1Short = computeTidebreakerQPreview(hero, units, false, { x: 600, y: 1160 }); // 40px cursor -> clamped to 80px min
+    expect(q1Short.isQ2).toBe(false);
+    expect(q1Short.dashDistance).toBeCloseTo(TIDEBREAKER_Q_MIN_DASH_DISTANCE, 4);
+    expect(q1Short.endPos.y).toBeCloseTo(1200 - TIDEBREAKER_Q_MIN_DASH_DISTANCE, 4);
+    expect(q1Short.executeTargetIds).toEqual([]);
+    expect(q1Short.canCast).toBe(true);
+    expect(q1Short.blockedByRoot).toBe(false);
+
+    const q1Clamped = computeTidebreakerQPreview(
+      hero,
+      units,
+      false,
+      { x: 600, y: 800 },
+      1200,
+      1800,
+      { minX: 460, maxX: 740, minY: 1060, maxY: 1680 },
+    );
+    expect(q1Clamped.endPos.y).toBe(1060 + hero.radius); // clamped to 1080
+    expect(q1Clamped.dashDistance).toBeCloseTo(120, 4);
+    expect(q1Clamped.hitTargetIds).toEqual([2, 3, 5]); // excludes invuln(7), dead(9), elite(4) out of clamped reach (dist 160 > 135+20=155)
+    const qSkill = getHeroDefinition('tidebreaker').skills.Q;
+    const expectedQBase = ((qSkill.baseValues[2] ?? 114) + hero.attackDamage * (qSkill.adRatio ?? 0.5)) * damageMult;
+    expect(q1Clamped.expectedDamage).toBeCloseTo(expectedQBase, 4);
+
+    // Dormant beast: player Q1 aiming east hits beast; companion Q1 skips dormant beast
+    expect(computeTidebreakerQPreview(hero, units, false, dormantBeast.pos).hitTargetIds).toContain(
+      dormantBeast.id,
+    );
+    const companionTb = { ...hero, isPlayer: false };
+    expect(computeTidebreakerQPreview(companionTb, units, false, dormantBeast.pos).hitTargetIds).not.toContain(
+      dormantBeast.id,
+    );
+
+    // 2) Q2 preview: circular slash radius 145, <35% executeTargetIds, executeDamage = 1.3x, castable WHILE ROOTED!
+    hero.statuses.push({ id: 'rt_tb', kind: 'root', sourceId: 5, remainingTicks: 60, magnitude: 1 });
+    const q1Rooted = computeTidebreakerQPreview(hero, units, false, { x: 600, y: 800 });
+    expect(q1Rooted.blockedByRoot).toBe(true);
+    expect(q1Rooted.canCast).toBe(false);
+
+    const q2Rooted = computeTidebreakerQPreview(hero, units, true);
+    expect(q2Rooted.isQ2).toBe(true);
+    expect(q2Rooted.radius).toBe(TIDEBREAKER_Q2_RADIUS);
+    expect(q2Rooted.dashDistance).toBe(0);
+    expect(q2Rooted.blockedByRoot).toBe(false);
+    expect(q2Rooted.canCast).toBe(true);
+    expect(q2Rooted.hitTargetIds).toEqual([2, 3]); // lowHpNear (dist 80) & thresholdHp (dist 94); excludes meleeNorth (180>145), invulnLow, dead, dormantBeast (150>145)
+    expect(q2Rooted.executeTargetIds).toEqual([2]); // ONLY <35% (30%), NOT exact 35%!
+    expect(q2Rooted.expectedDamage).toBeCloseTo(expectedQBase, 4);
+    expect(q2Rooted.executeDamage).toBeCloseTo(expectedQBase * TIDEBREAKER_Q2_EXECUTE_MULT, 4);
+    hero.statuses = [];
+
+    // 3) W preview: 190 radius, stored damage + passive multiplier, max cap clamping, skips invuln & out-of-lair dormant beast
+    const wSkill = getHeroDefinition('tidebreaker').skills.W;
+    const wPrev = computeTidebreakerWPreview(hero, units, 120);
+    expect(wPrev.radius).toBe(TIDEBREAKER_W_BURST_RADIUS);
+    expect(wPrev.damageReductionPercent).toBe(Math.round(TIDEBREAKER_W_DR * 100));
+    expect(wPrev.recordRatioPercent).toBe(Math.round(TIDEBREAKER_W_RECORD_RATIO * 100));
+    expect(wPrev.maxStorableDamage).toBeCloseTo(hero.maxHp * TIDEBREAKER_W_MAX_STORED_HP_RATIO, 4);
+    expect(wPrev.currentStoredDamage).toBe(120);
+    expect(wPrev.expectedHeal).toBe(120);
+    expect(wPrev.durationSeconds).toBe(1.5);
+    expect(wPrev.hitTargetIds).toEqual([2, 3, 5]); // skips invuln(7), dead(9), dormantBeast(8: dist 150 > 115 lair proximity)
+    const expectedWBurst = ((wSkill.baseValues[2] ?? 126) + hero.attackDamage * (wSkill.adRatio ?? 0.4) + 120) * damageMult;
+    expect(wPrev.expectedBurstDamage).toBeCloseTo(expectedWBurst, 4);
+    expect(wPrev.canCast).toBe(true);
+
+    // Stored damage above cap clamps to maxStorableDamage; NaN sanitizes to 0
+    const wOverCap = computeTidebreakerWPreview(hero, units, 99999);
+    expect(wOverCap.currentStoredDamage).toBeCloseTo(hero.maxHp * TIDEBREAKER_W_MAX_STORED_HP_RATIO, 4);
+    expect(computeTidebreakerWPreview(hero, units, Number.NaN).currentStoredDamage).toBe(0);
+
+    // 4) E preview: 380x70 corridor, priority elite pull & mark clamping, mark heal + Q-CD reduction, Lv1 lock
+    const eSkill = getHeroDefinition('tidebreaker').skills.E;
+    const eBounds = { minX: 460, maxX: 740, minY: 200, maxY: 1080 };
+    const ePrev = computeTidebreakerEPreview(hero, units, { x: 600, y: 700 }, 1200, 1800, eBounds);
+    expect(ePrev.range).toBe(TIDEBREAKER_E_RANGE);
+    expect(ePrev.halfWidth).toBe(TIDEBREAKER_E_HALF_WIDTH);
+    expect(ePrev.unlocked).toBe(true);
+    expect(ePrev.canCast).toBe(true);
+    expect(ePrev.hitTargetIds).toEqual([2, 4, 5]); // off-corridor thresholdHp(3: dx=56 > 35+15) & invuln(7) & dead(9) excluded
+    expect(ePrev.pullAndMarkTargetIds).toEqual([4]); // ONLY elite(4), NOT melee(2,5)
+    expect(ePrev.pullPreviews).toHaveLength(1);
+    expect(ePrev.pullPreviews[0]?.targetId).toBe(4);
+    expect(ePrev.pullPreviews[0]?.fromPos).toEqual({ x: 600, y: 920 });
+    // Unclamped pull: curDist=280, minGap=20+20+14=54, pullDist=200 -> y=1120 -> clamped by eBounds.maxY - 20 = 1060!
+    expect(ePrev.pullPreviews[0]?.toPos.y).toBe(1080 - eliteNorth.radius);
+    const expectedEDmg = ((eSkill.baseValues[1] ?? 122) + hero.attackDamage * (eSkill.adRatio ?? 0.56)) * damageMult;
+    expect(ePrev.expectedDamage).toBeCloseTo(expectedEDmg, 4);
+    expect(ePrev.slowPercent).toBe(40);
+    expect(ePrev.markHealPerAttack).toBeCloseTo(
+      TIDEBREAKER_E_MARK_HEAL_BASE + hero.maxHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
+      4,
+    );
+    expect(ePrev.qCdReduceSeconds).toBeCloseTo(TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS / SIM_TICK_RATE, 2);
+
+    // Lv1 hero: E locked
+    const lv1Hero = makeTidebreaker(20, { x: 600, y: 1200 }, 1);
+    const eLv1 = computeTidebreakerEPreview(lv1Hero, units, { x: 600, y: 700 });
+    expect(eLv1.unlocked).toBe(false);
+    expect(eLv1.canCast).toBe(false);
+
+    // 5) NaN, stun/silence, dead-hero, and companion dormant-beast guards across Q1/Q2/W/E/R
+    const nanEnemy = makeEnemy(88, { x: Number.NaN, y: Number.NaN }, { hp: Number.NaN, maxHp: Number.NaN, radius: Number.NaN });
+    expect(computeTidebreakerQPreview(hero, [hero, nanEnemy], false, { x: 600, y: 900 }).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerQPreview(hero, [hero, nanEnemy], true).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerWPreview(hero, [hero, nanEnemy], 50).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerEPreview(hero, [hero, nanEnemy], { x: 600, y: 900 }).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerRPreview(hero, [hero, nanEnemy], { x: 600, y: 700 }).targets).toEqual([]);
+
+    const nanHero: UnitState = {
+      ...makeTidebreaker(89, { x: Number.NaN, y: Number.NaN }, 12),
+      hp: Number.NaN,
+      maxHp: Number.NaN,
+      attackDamage: Number.NaN,
+      radius: Number.NaN,
+    };
+    const nanQ1 = computeTidebreakerQPreview(nanHero, [nanHero, lowHpNear], false, { x: 600, y: 900 }, Number.NaN, Number.NaN, {
+      minX: Number.NaN,
+      maxX: Number.NaN,
+      minY: Number.NaN,
+      maxY: Number.NaN,
+    });
+    expect(nanQ1.canCast).toBe(false);
+    expect(Number.isFinite(nanQ1.endPos.x)).toBe(true);
+    expect(Number.isFinite(nanQ1.endPos.y)).toBe(true);
+    expect(Number.isFinite(nanQ1.expectedDamage)).toBe(true);
+    expect(nanQ1.hitTargetIds).toEqual([]);
+    expect(computeTidebreakerQPreview(nanHero, [nanHero, lowHpNear], true).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerWPreview(nanHero, [nanHero, lowHpNear], Number.NaN).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerEPreview(nanHero, [nanHero, lowHpNear], { x: 600, y: 900 }).hitTargetIds).toEqual([]);
+    expect(computeTidebreakerRPreview(nanHero, [nanHero, lowHpNear], { x: 600, y: 700 }).targets).toEqual([]);
+
+    // Living hero with valid hp > 0 but NaN/Infinity pos must still report canCast: false across Q1/Q2/W/E/R
+    const nanPosHero = makeTidebreaker(91, { x: Number.NaN, y: Number.POSITIVE_INFINITY }, 12);
+    expect(computeTidebreakerQPreview(nanPosHero, [nanPosHero, lowHpNear], false, { x: 600, y: 900 }).canCast).toBe(false);
+    expect(computeTidebreakerQPreview(nanPosHero, [nanPosHero, lowHpNear], true).canCast).toBe(false);
+    expect(computeTidebreakerWPreview(nanPosHero, [nanPosHero, lowHpNear], 40).canCast).toBe(false);
+    expect(computeTidebreakerEPreview(nanPosHero, [nanPosHero, lowHpNear], { x: 600, y: 900 }).canCast).toBe(false);
+    expect(computeTidebreakerRPreview(nanPosHero, [nanPosHero, lowHpNear], { x: 600, y: 700 }).canCast).toBe(false);
+
+    // Stunned / silenced blocks ALL previews
+    const stunnedHero = makeTidebreaker(90, { x: 600, y: 1200 }, 12);
+    stunnedHero.statuses.push({ id: 'st_tb', kind: 'stun', sourceId: 2, remainingTicks: 30, magnitude: 1 });
+    expect(computeTidebreakerQPreview(stunnedHero, units, false).canCast).toBe(false);
+    expect(computeTidebreakerQPreview(stunnedHero, units, true).canCast).toBe(false);
+    expect(computeTidebreakerWPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeTidebreakerEPreview(stunnedHero, units).canCast).toBe(false);
+    expect(computeTidebreakerRPreview(stunnedHero, units).canCast).toBe(false);
+
+    // R preview skips invulnerable targets & companion skips dormant neutral beast
+    const rPrev = computeTidebreakerRPreview(hero, units, { x: 600, y: 700 });
+    expect(rPrev.targets.some((t) => t.unitId === invulnLow.id)).toBe(false);
+    expect(
+      computeTidebreakerRPreview(companionTb, units, dormantBeast.pos).targets.some(
+        (t) => t.unitId === dormantBeast.id,
+      ),
+    ).toBe(false);
+    expect(computeTidebreakerRPreview(companionTb, [companionTb, dormantBeast], dormantBeast.pos).targets).toEqual([]);
+  });
+
+  it('emits deterministic pure-visual payoff zones (破浪斩杀, 断潮破盾), ticks Q2/W/R telemetry flashes cleanly, and clears flashes on death', () => {
+    const hero = makeTidebreaker(1, { x: 600, y: 1300 }, 12);
+    hero.hp = hero.maxHp * 0.5;
+    const lowExecA = makeEnemy(2, { x: 600, y: 1180 }, { hp: 300, maxHp: 1200 }); // 25% < 35%
+    const lowExecB = makeEnemy(3, { x: 620, y: 1200 }, { hp: 320, maxHp: 1200 }); // 26.7% < 35%
+    const healthyNear = makeEnemy(4, { x: 580, y: 1210 }, { hp: 2000, maxHp: 2000 });
+    const shieldMinion = makeEnemy(5, { x: 600, y: 1020 }, {
+      minionArchetype: 'shield',
+      facing: Math.PI / 2,
+      hp: 2000,
+      maxHp: 2000,
+      shield: 200,
+    });
+    const harness = createHarness([hero, lowExecA, lowExecB, healthyNear, shieldMinion]);
+    const sys = createHeroSystem();
+
+    // Default snapshot without state has zeroed optional telemetry fields
+    expect(snapshotTidebreakerRuntime(hero, undefined)).toMatchObject({
+      lastQ2ExecuteCount: 0,
+      q2ExecuteFlashRemainingSeconds: 0,
+      lastWCounterHitCount: 0,
+      lastWCounterHeal: 0,
+      wCounterFlashRemainingSeconds: 0,
+      lastRShieldShatterCount: 0,
+      rSummaryFlashRemainingSeconds: 0,
+    });
+
+    // 1) Q1 -> Q2 hitting 2 execute targets -> emits pure-visual '破浪斩杀' (14 ticks, 0xf2b84b)
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', { x: 600, y: 1220 })).toBe(true); // 80px dash -> y=1220
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q')).toBe(true);
+    const execZone = harness.zones.find((z) => z.label === '破浪斩杀');
+    expect(execZone).toBeDefined();
+    expect(execZone?.remainingTicks).toBe(TIDEBREAKER_Q2_EXECUTE_VFX_TICKS);
+    expect(execZone?.totalTicks).toBe(14);
+    expect(execZone?.color).toBe(0xf2b84b);
+    expect(execZone?.dps).toBeUndefined();
+    expect(execZone?.slowMagnitude).toBeUndefined();
+    expect(execZone?.detonateDamage).toBeUndefined();
+
+    const snapAfterQ2 = sys.getTidebreakerSnapshot(hero.id, hero);
+    expect(snapAfterQ2.lastQ2ExecuteCount).toBe(2);
+    expect(snapAfterQ2.q2ExecuteFlashRemainingSeconds).toBeCloseTo(
+      TIDEBREAKER_Q2_EXECUTE_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+
+    // 2) W stance expiry: flash counter starts at EXACT full duration on expiry tick (decremented BEFORE fireStanceCounterBurst!)
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, healthyNear, 400, 'physical');
+    const expectedStored = Math.round(400 * TIDEBREAKER_W_RECORD_RATIO);
+    harness.advanceTick(sys, Math.round(1.5 * SIM_TICK_RATE));
+    const snapAfterW = sys.getTidebreakerSnapshot(hero.id, hero);
+    expect(snapAfterW.lastWCounterHitCount).toBeGreaterThanOrEqual(1);
+    expect(snapAfterW.lastWCounterHeal).toBe(expectedStored);
+    expect(snapAfterW.wCounterFlashRemainingSeconds).toBeCloseTo(
+      TIDEBREAKER_W_COUNTER_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+
+    // 3) R sweeping front-facing shieldMinion -> emits pure-visual '断潮破盾' (16 ticks, 0xffba7a) at first shattered target
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'R', { x: 600, y: 700 })).toBe(true);
+    const shatterZone = harness.zones.find((z) => z.label === '断潮破盾');
+    expect(shatterZone).toBeDefined();
+    expect(shatterZone?.remainingTicks).toBe(TIDEBREAKER_R_SHATTER_VFX_TICKS);
+    expect(shatterZone?.totalTicks).toBe(16);
+    expect(shatterZone?.color).toBe(0xffba7a);
+    expect(shatterZone?.pos).toEqual(shieldMinion.pos);
+    expect(shatterZone?.dps).toBeUndefined();
+    expect(shatterZone?.slowMagnitude).toBeUndefined();
+    expect(shatterZone?.detonateDamage).toBeUndefined();
+
+    const snapAfterR = sys.getTidebreakerSnapshot(hero.id, hero);
+    expect(snapAfterR.lastRShieldShatterCount).toBe(1);
+    expect(snapAfterR.rSummaryFlashRemainingSeconds).toBeCloseTo(
+      TIDEBREAKER_R_SUMMARY_FLASH_TICKS / SIM_TICK_RATE,
+      2,
+    );
+
+    // 4) Advancing past all flash durations clears all transient counts & timers cleanly
+    harness.advanceTick(sys, TIDEBREAKER_R_SUMMARY_FLASH_TICKS + 1);
+    const snapExpired = sys.getTidebreakerSnapshot(hero.id, hero);
+    expect(snapExpired.lastQ2ExecuteCount).toBe(0);
+    expect(snapExpired.q2ExecuteFlashRemainingSeconds).toBe(0);
+    expect(snapExpired.lastWCounterHitCount).toBe(0);
+    expect(snapExpired.lastWCounterHeal).toBe(0);
+    expect(snapExpired.wCounterFlashRemainingSeconds).toBe(0);
+    expect(snapExpired.lastRShieldShatterCount).toBe(0);
+    expect(snapExpired.rSummaryFlashRemainingSeconds).toBe(0);
+
+    // 5) Hero death clears active transient flash fields immediately on next tick
+    hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    hero.mana = hero.maxMana;
+    const shield2 = makeEnemy(15, { x: 600, y: 1020 }, { shield: 300, hp: 2000, maxHp: 2000 });
+    const hDeath = createHarness([hero, shield2]);
+    const sysDeath = createHeroSystem();
+    expect(sysDeath.hooks.onHeroSkillCast?.(hDeath.ctx, hero, 'R', { x: 600, y: 700 })).toBe(true);
+    expect(sysDeath.getTidebreakerSnapshot(hero.id, hero).lastRShieldShatterCount).toBe(1);
+    hero.hp = 0;
+    hero.alive = false;
+    hDeath.advanceTick(sysDeath, 1);
+    const snapDead = sysDeath.getTidebreakerSnapshot(hero.id, hero);
+    expect(snapDead.lastRShieldShatterCount).toBe(0);
+    expect(snapDead.rSummaryFlashRemainingSeconds).toBe(0);
+    expect(snapDead.lastQ2ExecuteCount).toBe(0);
+    expect(snapDead.q2ExecuteFlashRemainingSeconds).toBe(0);
+    expect(snapDead.lastWCounterHitCount).toBe(0);
+    expect(snapDead.lastWCounterHeal).toBe(0);
+    expect(snapDead.wCounterFlashRemainingSeconds).toBe(0);
+
+    // 6) Non-payoff Q2 (only >=35% HP target) and non-payoff R (no shield/DR/front-shield) do NOT emit payoff zones
+    const plainHero = makeTidebreaker(30, { x: 600, y: 1200 }, 12);
+    const plainEnemy = makeEnemy(31, { x: 600, y: 1120 }, { hp: 2000, maxHp: 2000 });
+    const hPlain = createHarness([plainHero, plainEnemy]);
+    const sysPlain = createHeroSystem();
+    expect(sysPlain.hooks.onHeroSkillCast?.(hPlain.ctx, plainHero, 'Q', plainEnemy.pos)).toBe(true);
+    expect(sysPlain.hooks.onHeroSkillCast?.(hPlain.ctx, plainHero, 'Q')).toBe(true);
+    expect(hPlain.zones.some((z) => z.label === '破浪斩杀')).toBe(false);
+    expect(sysPlain.getTidebreakerSnapshot(plainHero.id, plainHero).lastQ2ExecuteCount).toBe(0);
+
+    expect(sysPlain.hooks.onHeroSkillCast?.(hPlain.ctx, plainHero, 'R', plainEnemy.pos)).toBe(true);
+    expect(hPlain.zones.some((z) => z.label === '断潮破盾')).toBe(false);
+    expect(sysPlain.getTidebreakerSnapshot(plainHero.id, plainHero).lastRShieldShatterCount).toBe(0);
   });
 });
