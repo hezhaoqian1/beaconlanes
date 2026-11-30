@@ -2235,12 +2235,19 @@ export class SimWorld {
     }
     const w = this.wave;
     // W1-W6 stays smooth to preserve balanced early 3-lane pressure (W6 = 1.555);
-    // W7-W20 ramps progressively calibrated to post-Round-22 hero/item balance + Phase 3 Spire-Hexer & Rift Caller.
+    // W7-W14 ramps linearly+quadratically (W14 = 2.035);
+    // W15-W20 adds a progressive endgame curve (W15 = 2.123 -> W20 = 2.623) so all 3
+    // recommended squads converge inside the 30%-40% win-rate target without touching W1-W14.
     if (w <= 6) {
       return 1.18 + (w - 1) * 0.075;
     }
     const lateW = w - 6;
-    return 1.555 + lateW * 0.056 + lateW * lateW * 0.0005;
+    const base = 1.555 + lateW * 0.056 + lateW * lateW * 0.0005;
+    if (w <= 14) {
+      return base;
+    }
+    const endgameW = w - 14;
+    return base + endgameW * 0.022 + endgameW * endgameW * 0.0015;
   }
 
   private detonateBomber(bomber: UnitState): void {
