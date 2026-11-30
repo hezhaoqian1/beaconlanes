@@ -92,7 +92,25 @@ const COLOR_DANGER_RED = 0xff3b5c;
 const MAX_TRANSIENT_EFFECTS = 64;
 const FLOATING_TEXT_POOL_SIZE = 28;
 const MAX_FLOAT_TEXT_SPAWNS_PER_FRAME = 10;
-const DAMAGE_MERGE_WINDOW_SEC = 0.38;
+const DAMAGE_MERGE_WINDOW_SEC = 0.3;
+const DAMAGE_MIN_SEP_X = 56;
+const DAMAGE_MIN_SEP_Y = 22;
+const CHAIN_CALLOUT_DEDUP_SEC = 0.25;
+const CHAIN_CALLOUT_DEDUP_RADIUS_SQ = 140 * 140;
+/**
+ * Outward flank offsets `[lateralDist, verticalOffset]` around a target's head so floating damage
+ * numbers fan cleanly to the left & right instead of stacking over enemy silhouettes in AoE bursts.
+ */
+const DAMAGE_FLANK_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [38, -4],
+  [38, -26],
+  [78, -12],
+  [78, -36],
+  [44, -48],
+  [114, -22],
+  [84, -58],
+  [118, -46],
+];
 const CULL_PADDING = 160;
 
 function clamp(value: number, min: number, max: number): number {
@@ -1523,15 +1541,17 @@ export class BattlefieldRenderer {
             color: 0xfff3b0,
             duration: 0.3,
           });
-          this.spawnFloatingText(
-            zone.pos.x,
-            zone.pos.y - 52,
-            '★ 余烬连锁!',
-            '#fef08a',
-            1.22,
-            1.18,
-            true,
-          );
+          if (!this.hasRecentNearbyFloatingLabel('★ 余烬连锁!', zone.pos.x, zone.pos.y - 52)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 52,
+              '★ 余烬连锁!',
+              '#fef08a',
+              1.18,
+              1.12,
+              true,
+            );
+          }
         } else if (zone.label === '破浪斩杀') {
           this.spawnEffect({
             kind: 'slash',
@@ -2020,34 +2040,35 @@ export class BattlefieldRenderer {
       if (isStarsparkZone) {
         if (zone.label === '陨星预警' || zone.label === '小星陨预警') {
           // Converging astrolabe countdown ring + rotating 4-point star + clockwise countdown arc
+          // Kept low-alpha & refined so heroes and enemies inside stay unmistakably clear in teamfights
           const isPrimary = zone.label === '陨星预警';
           const outerCol = isPrimary ? 0xf5c443 : 0xfef08a;
           const innerR = Math.max(10, zone.radius * remainingRatio);
-          g.fillStyle(outerCol, (isPrimary ? 0.065 : 0.05) + progress * 0.055);
+          g.fillStyle(outerCol, (isPrimary ? 0.025 : 0.018) + progress * (isPrimary ? 0.022 : 0.016));
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, true, false);
-          g.lineStyle(isPrimary ? 3.2 : 2.2, 0xfff3b0, 0.92);
+          g.lineStyle(isPrimary ? 1.6 : 1.3, 0xfff3b0, isPrimary ? 0.42 : 0.34);
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, false, true);
           // Converging inner impact ring
-          g.lineStyle(isPrimary ? 2.6 : 1.9, outerCol, 0.94);
+          g.lineStyle(isPrimary ? 1.6 : 1.2, outerCol, isPrimary ? 0.5 : 0.4);
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, innerR, 24, t * 0.8, false, true);
           // Rotating 4-point celestial star in the center
-          const starR = Math.max(12, innerR * 0.72);
-          g.lineStyle(isPrimary ? 2.1 : 1.6, 0xfff7cc, 0.88);
+          const starR = Math.max(12, innerR * 0.66);
+          g.lineStyle(isPrimary ? 1.3 : 1.1, 0xfff7cc, isPrimary ? 0.4 : 0.32);
           drawFourPointStar(g, zone.pos.x, zone.pos.y, starR, starR * 0.28, t * 2.1, false, true);
           // Outer clockwise live countdown arc
-          g.lineStyle(isPrimary ? 3.0 : 2.2, 0xfff3b0, 0.96);
-          drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 7, -Math.PI / 2, TAU * remainingRatio, 36);
+          g.lineStyle(isPrimary ? 2.0 : 1.5, 0xfff3b0, isPrimary ? 0.62 : 0.48);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 4, -Math.PI / 2, TAU * remainingRatio, 36);
         } else if (zone.label === '陨星焦坑' || zone.label === '小星陨') {
           // 3s translucent amber scorched crater + rotating dashed ember ring + rising ember diamonds
           const isPrimary = zone.label === '陨星焦坑';
           const craterR = isPrimary ? zone.radius : zone.radius * (0.7 + progress * 0.34);
-          g.fillStyle(0xf5c443, Math.max(0.03, remainingRatio * (isPrimary ? 0.085 : 0.11)));
+          g.fillStyle(0xf5c443, Math.max(0.018, remainingRatio * (isPrimary ? 0.045 : 0.055)));
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, craterR, 28, 0, true, false);
-          g.fillStyle(0xfff3b0, Math.max(0.02, remainingRatio * 0.06));
+          g.fillStyle(0xfff3b0, Math.max(0.012, remainingRatio * 0.032));
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, craterR * 0.56, 20, 0, true, false);
-          g.lineStyle(isPrimary ? 2.6 : 2.2, 0xf5c443, Math.max(0.24, remainingRatio * 0.88));
+          g.lineStyle(isPrimary ? 1.8 : 1.5, 0xf5c443, Math.max(0.18, remainingRatio * 0.5));
           drawDashedCircle(g, zone.pos.x, zone.pos.y, craterR, 18, -t * 0.9);
-          g.lineStyle(1.6, 0xfff3b0, Math.max(0.18, remainingRatio * 0.62));
+          g.lineStyle(1.3, 0xfff3b0, Math.max(0.14, remainingRatio * 0.34));
           drawFourPointStar(g, zone.pos.x, zone.pos.y, craterR * 0.44, craterR * 0.15, Math.PI / 4 + t * 0.35, false, true);
           if (isPrimary) {
             for (let e = 0; e < 4; e++) {
@@ -2055,22 +2076,22 @@ export class BattlefieldRenderer {
               const dist = craterR * (0.32 + ((e * 0.23 + t * 0.35) % 0.52));
               const ex = zone.pos.x + Math.cos(ea) * dist;
               const ey = zone.pos.y + Math.sin(ea) * dist - ((t * 22 + e * 9) % 14);
-              g.fillStyle(0xfff3b0, Math.max(0.2, remainingRatio * 0.85));
-              drawRegularPolygon(g, ex, ey, 3.0, 4, t * 3 + e, true, false);
+              g.fillStyle(0xfff3b0, Math.max(0.16, remainingRatio * 0.58));
+              drawRegularPolygon(g, ex, ey, 2.8, 4, t * 3 + e, true, false);
             }
           }
         } else {
           // '余烬星链': 140px gold-ivory 4-point star chain detonation wave on fxGraphics
           const fg = this.fxGraphics;
           const curR = Math.max(22, zone.radius * (0.45 + progress * 0.65));
-          const alpha = Math.max(0.22, remainingRatio * 0.95);
-          fg.fillStyle(0xfef08a, Math.max(0.04, remainingRatio * 0.12));
+          const alpha = Math.max(0.18, remainingRatio * 0.64);
+          fg.fillStyle(0xfef08a, Math.max(0.02, remainingRatio * 0.055));
           drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, true, false);
-          fg.lineStyle(3.2 * remainingRatio + 1.0, 0xfff3b0, alpha);
+          fg.lineStyle(2.2 * remainingRatio + 0.8, 0xfff3b0, alpha);
           drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
-          fg.lineStyle(2.2 * remainingRatio + 0.8, 0xf5c443, alpha);
+          fg.lineStyle(1.6 * remainingRatio + 0.6, 0xf5c443, alpha * 0.9);
           drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.88, curR * 0.24, t * 2.4, false, true);
-          fg.lineStyle(1.4, 0xfffbeb, alpha * 0.9);
+          fg.lineStyle(1.2, 0xfffbeb, alpha * 0.78);
           drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.52, curR * 0.16, Math.PI / 4 - t * 2.0, false, true);
         }
         continue;
@@ -2147,17 +2168,29 @@ export class BattlefieldRenderer {
       const safeColor = zone.isDangerToPlayer
         ? COLOR_DANGER_RED
         : sanitizeNonDangerColor(zone.color);
-      // Keep interior translucent so units inside stay completely readable; brighten edges instead
-      const fillAlpha = isDelayedDetonation ? 0.05 + progress * 0.06 : 0.06;
-
-      g.fillStyle(safeColor, fillAlpha);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
-
-      // Luminous outer perimeter ring + crisp inner highlight
-      g.lineStyle(zone.isDangerToPlayer ? 3.5 : 3.2, safeColor, 0.96);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
-      g.lineStyle(1.3, zone.isDangerToPlayer ? 0xff9bb0 : COLOR_WARM_IVORY, 0.72);
-      drawRegularPolygon(g, zone.pos.x, zone.pos.y, Math.max(4, zone.radius - 2.5), 36, 0, false, true);
+      // Keep interior translucent so units inside stay completely readable; brighten edges only for danger zones
+      if (zone.isDangerToPlayer) {
+        const fillAlpha = isDelayedDetonation ? 0.05 + progress * 0.06 : 0.06;
+        g.fillStyle(safeColor, fillAlpha);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
+        g.lineStyle(3.5, safeColor, 0.96);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
+        g.lineStyle(1.3, 0xff9bb0, 0.72);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, Math.max(4, zone.radius - 2.5), 36, 0, false, true);
+      } else {
+        // Restrained single-ring fading contour for auxiliary friendly skill/trail zones so multi-hero teamfights stay crisp
+        const isPersistentTrail = total >= 60;
+        const friendlyFillAlpha = Math.max(0.02, remainingRatio * (isPersistentTrail ? 0.04 : 0.055));
+        const friendlyEdgeAlpha = clamp(0.24 + remainingRatio * 0.38, 0.2, 0.62);
+        g.fillStyle(safeColor, friendlyFillAlpha);
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, true, false);
+        g.lineStyle(isPersistentTrail ? 1.7 : 2.0, safeColor, friendlyEdgeAlpha);
+        if (isPersistentTrail) {
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius, 18, t * 0.7);
+        } else {
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 28, 0, false, true);
+        }
+      }
 
       if (zone.isDangerToPlayer) {
         // Inner warning tick ring for dangerous enemy zones
@@ -2230,8 +2263,8 @@ export class BattlefieldRenderer {
         g.lineStyle(1.4, zone.isDangerToPlayer ? COLOR_DANGER_RED : COLOR_WARM_IVORY, 0.62);
         drawFourPointStar(g, zone.pos.x, zone.pos.y, 12, 4, t * 2.2, false, true);
       } else {
-        // Persistent zone: remaining duration arc + subtle inner ring
-        g.lineStyle(2.5, safeColor, 0.9);
+        // Persistent zone: remaining duration arc + subtle inner ring (restrained alpha for friendly zones)
+        g.lineStyle(zone.isDangerToPlayer ? 2.5 : 1.5, safeColor, zone.isDangerToPlayer ? 0.9 : 0.42);
         drawArcPoly(
           g,
           zone.pos.x,
@@ -2242,7 +2275,7 @@ export class BattlefieldRenderer {
           36,
         );
 
-        g.lineStyle(1, safeColor, 0.4);
+        g.lineStyle(1, safeColor, zone.isDangerToPlayer ? 0.4 : 0.24);
         drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius * 0.62, 12, -t * 0.8);
       }
     }
@@ -4476,6 +4509,38 @@ export class BattlefieldRenderer {
     }
   }
 
+  private hasRecentNearbyFloatingLabel(label: string, x: number, y: number): boolean {
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
+      if (!item.active || item.pendingText !== label || item.age > CHAIN_CALLOUT_DEDUP_SEC) {
+        continue;
+      }
+      const dx = item.startX - x;
+      const dy = item.startY - y;
+      if (dx * dx + dy * dy <= CHAIN_CALLOUT_DEDUP_RADIUS_SQ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isFloatingTextSpotFree(candX: number, candY: number): boolean {
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
+      if (!item.active) {
+        continue;
+      }
+      const p = item.duration > 0 ? clamp(item.age / item.duration, 0, 1) : 0;
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const curX = item.startX + item.driftX * easeOut;
+      const curY = item.startY - item.riseY * easeOut;
+      if (Math.abs(candX - curX) < DAMAGE_MIN_SEP_X && Math.abs(candY - curY) < DAMAGE_MIN_SEP_Y) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private spawnAggregatedDamageText(
     targetId: EntityId,
     x: number,
@@ -4485,7 +4550,7 @@ export class BattlefieldRenderer {
     bigHit: boolean,
     urgent = false,
   ): void {
-    // Merge rapid hits on the same target within DAMAGE_MERGE_WINDOW_SEC into one clean number (deferred rasterize)
+    // 1. Merge rapid hits on the SAME target within 0.30s into one clean number (preserving its fanned flank position)
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const item = this.floatingTexts[i];
       if (
@@ -4496,11 +4561,9 @@ export class BattlefieldRenderer {
       ) {
         item.accumulatedAmount += amount;
         const totalRounded = Math.round(item.accumulatedAmount);
-        const mergedScale = clamp(0.98 + item.accumulatedAmount / 280, 0.98, 1.38);
-        item.age = Math.min(item.age, 0.06);
-        item.duration = 0.82;
-        item.startX = x;
-        item.startY = y;
+        const mergedScale = clamp(0.86 + item.accumulatedAmount / 440, 0.86, 1.12);
+        item.age = Math.min(item.age, 0.08);
+        item.duration = 0.74;
         item.baseScale = Math.max(item.baseScale, mergedScale);
         item.pendingText = `-${totalRounded}`;
         item.pendingColor = color;
@@ -4509,14 +4572,67 @@ export class BattlefieldRenderer {
       }
     }
 
-    const scale = bigHit ? 1.18 : 0.96;
-    const slot = this.spawnFloatingText(x, y, `-${Math.round(amount)}`, color, scale, 0.8, urgent);
+    // 2. Fan distinct-target damage numbers cleanly to the left & right flanks of the target/cluster
+    //    so AoE teamfight numbers NEVER pile directly on top of enemy silhouettes.
+    let leftNearby = 0;
+    let rightNearby = 0;
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
+      if (!item.active || item.mergeKind !== 'damage') {
+        continue;
+      }
+      const p = item.duration > 0 ? clamp(item.age / item.duration, 0, 1) : 0;
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const curX = item.startX + item.driftX * easeOut;
+      const curY = item.startY - item.riseY * easeOut;
+      if (Math.abs(curX - x) < 160 && Math.abs(curY - y) < 95) {
+        if (curX <= x) {
+          leftNearby += 1;
+        } else {
+          rightNearby += 1;
+        }
+      }
+    }
+    const primarySign = leftNearby <= rightNearby ? -1 : 1;
+
+    let chosenX = x + primarySign * DAMAGE_FLANK_OFFSETS[0][0];
+    let chosenY = y + DAMAGE_FLANK_OFFSETS[0][1];
+    let chosenSign = primarySign;
+    let foundFreeSpot = false;
+    for (let i = 0; i < DAMAGE_FLANK_OFFSETS.length; i++) {
+      const [latMag, dy] = DAMAGE_FLANK_OFFSETS[i];
+      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+        const sign = sideIdx === 0 ? primarySign : -primarySign;
+        const candX = x + sign * latMag;
+        const candY = y + dy;
+        if (this.isFloatingTextSpotFree(candX, candY)) {
+          chosenX = candX;
+          chosenY = candY;
+          chosenSign = sign;
+          foundFreeSpot = true;
+          break;
+        }
+      }
+      if (foundFreeSpot) {
+        break;
+      }
+    }
+
+    // If all 16 non-overlapping flank slots around a packed AoE cluster are already full, skip redundant non-urgent clutter
+    if (!foundFreeSpot && !urgent) {
+      return;
+    }
+
+    const scale = bigHit ? 0.94 : 0.82;
+    const slot = this.spawnFloatingText(chosenX, chosenY, `-${Math.round(amount)}`, color, scale, 0.72, urgent);
     if (slot) {
       slot.mergeTargetId = targetId;
       slot.mergeKind = 'damage';
       slot.accumulatedAmount = amount;
-      slot.startX = x;
-      slot.driftX = 0;
+      slot.startX = chosenX;
+      slot.startY = chosenY;
+      slot.driftX = chosenSign * 26;
+      slot.riseY = 30 + scale * 5;
     }
   }
 
@@ -4608,7 +4724,9 @@ export class BattlefieldRenderer {
 
       const p = clamp(item.age / item.duration, 0, 1);
       const easeOut = 1 - (1 - p) * (1 - p);
-      const popScale = p < 0.18 ? item.baseScale * (1.22 - (p / 0.18) * 0.22) : item.baseScale;
+      const popPeak = item.mergeKind === 'damage' ? 0.12 : 0.2;
+      const popScale =
+        p < 0.16 ? item.baseScale * (1 + popPeak - (p / 0.16) * popPeak) : item.baseScale;
       const alpha = p < 0.62 ? 1 : clamp(1 - (p - 0.62) / 0.38, 0, 1);
 
       item.text
