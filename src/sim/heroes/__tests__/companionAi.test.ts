@@ -1539,4 +1539,233 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(lkAfter?.vel.x).toBe(0);
     expect(lkAfter?.vel.y).toBe(0);
   });
+
+  it('[BF-Sync 3-Lane Discipline] ignores dormant neutral beasts in vision/retreat, holds own lane against adjacent pushes, blocks Left<->Right chaining, and helps Mid when own lane is clear', () => {
+    const sys = createHeroSystem();
+    let checkedAll = false;
+
+    const world = new SimWorld({
+      seed: 20261128,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'tidebreaker'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(sys, {
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checkedAll || hero.heroId !== 'ironwall' || ctx.world.phase !== 'wave') return;
+          const leftOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+          );
+          const midOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+          );
+          const rightOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+          );
+          const leftEnemy = ctx.world.units.find(
+            (u) =>
+              u.alive &&
+              u.team !== hero.team &&
+              u.kind === 'minion' &&
+              u.lane === 'left' &&
+              u.pos.y >= 320,
+          );
+          const midEnemy = ctx.world.units.find(
+            (u) =>
+              u.alive &&
+              u.team !== hero.team &&
+              u.kind === 'minion' &&
+              u.lane === 'mid' &&
+              u.pos.y >= 320,
+          );
+          const rightEnemy = ctx.world.units.find(
+            (u) =>
+              u.alive &&
+              u.team !== hero.team &&
+              u.kind === 'minion' &&
+              u.lane === 'right' &&
+              u.pos.y >= 320,
+          );
+          if (!leftOuter || !midOuter || !rightOuter || !leftEnemy || !midEnemy || !rightEnemy) {
+            return;
+          }
+
+          // Move all other enemies far north out of leash so each scenario is cleanly isolated
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team !== hero.team) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.pos = { x: live.pos.x, y: 120 };
+              }
+            }
+          }
+          const liveLeft = ctx.getUnit(leftEnemy.id)!;
+          const liveMid = ctx.getUnit(midEnemy.id)!;
+          const liveRight = ctx.getUnit(rightEnemy.id)!;
+
+          // 1a) Own-lane priority (unmasked geometry): hero is mid-rotation CLOSER to Mid enemy (159px > 70px)
+          //     than to Left enemy (250px). Old code picked closer Mid enemy and abandoned Left tower;
+          //     fixed code MUST reject Mid enemy and head west back to Left lane!
+          hero.hp = hero.maxHp;
+          hero.pos = { x: leftOuter.pos.x + 250, y: leftOuter.pos.y - 35 };
+          liveLeft.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 20 };
+          liveMid.pos = { x: midOuter.pos.x, y: midOuter.pos.y - 20 };
+          expect(ctx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveLeft.id)).toBe(true);
+          expect(ctx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveMid.id)).toBe(true);
+          const ownLaneCmds = decideCompanionCommands(ctx, hero);
+          expect(
+            ownLaneCmds.some((c) => c.type === 'basic_attack' && c.targetId === liveMid.id),
+          ).toBe(false);
+          const ownLaneMove = ownLaneCmds.find((c) => c.type === 'move');
+          expect(ownLaneMove).toBeDefined();
+          if (ownLaneMove && ownLaneMove.type === 'move') {
+            expect(ownLaneMove.dir.x).toBeLessThan(-0.5);
+          }
+
+          // 1b) Full-map own-lane recall: hero is helping near Mid (101px > 70px from Mid enemy) while Left enemy
+          //     pushes past Left outer (~512px > 460px outside hero's vision). World-wide hasOwnLanePushThreat aborts Mid help!
+          hero.pos = { x: midOuter.pos.x - 100, y: leftOuter.pos.y - 35 };
+          liveLeft.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y + 380 }; // ~512px > 460px from hero
+          expect(ctx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveLeft.id)).toBe(false);
+          const recallCmds = decideCompanionCommands(ctx, hero);
+          expect(recallCmds.some((c) => c.type === 'basic_attack')).toBe(false);
+          const recallMove = recallCmds.find((c) => c.type === 'move');
+          expect(recallMove).toBeDefined();
+          if (recallMove && recallMove.type === 'move') {
+            expect(recallMove.dir.x).toBeLessThan(-0.3);
+          }
+
+          // 1c) Spire-Hexer own-lane channel recall: hero at (580, 680) is 82.5px (>70px) from liveMid and 543px (>460px)
+          //     from Left Spire-Hexer channeling at (192, 300) -> hasOwnLanePushThreat recalls Ironwall west to Left anchor!
+          hero.pos = { x: midOuter.pos.x - 20, y: leftOuter.pos.y + 60 };
+          liveLeft.pos = { x: leftOuter.pos.x, y: 300 };
+          expect(ctx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveLeft.id)).toBe(false);
+          expect(ctx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveMid.id)).toBe(true);
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: liveLeft.id,
+            pos: { x: liveLeft.pos.x, y: liveLeft.pos.y },
+            radius: 75,
+            remainingTicks: 80,
+            totalTicks: 92,
+            color: 0xff3b30,
+            label: '蚀塔咏唱',
+            isDangerToPlayer: true,
+          });
+          const spireRecallCmds = decideCompanionCommands(ctx, hero);
+          expect(spireRecallCmds.some((c) => c.type === 'basic_attack')).toBe(false);
+          const spireRecallMove = spireRecallCmds.find((c) => c.type === 'move');
+          expect(spireRecallMove).toBeDefined();
+          if (spireRecallMove && spireRecallMove.type === 'move') {
+            expect(spireRecallMove.dir.x).toBeLessThan(-0.3);
+          }
+          for (const z of ctx.world.zones) {
+            if (z.sourceId === liveLeft.id) {
+              (z as { remainingTicks: number }).remainingTicks = 0;
+            }
+          }
+
+          // 2) Adjacent-lane help when own lane is clear: Left minion far north, Mid minion threatens Mid outer (~408px <= 460px of Left anchor)
+          hero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+          liveLeft.pos = { x: leftOuter.pos.x, y: 120 };
+          liveMid.pos = { x: midOuter.pos.x, y: midOuter.pos.y - 20 };
+          const helpMidCmds = decideCompanionCommands(ctx, hero);
+          const helpMidMove = helpMidCmds.find((c) => c.type === 'move');
+          expect(helpMidMove).toBeDefined();
+          if (helpMidMove && helpMidMove.type === 'move') {
+            expect(helpMidMove.dir.x).toBeGreaterThan(0.5);
+          }
+
+          // 3) Zero Left<->Right opposite-wing chaining & convex anchor leash:
+          //    even when hero is at x=580 (428px < 460px from Right outer), Right minion is both opposite-wing AND >460px from Left anchor!
+          liveMid.pos = { x: midOuter.pos.x, y: 120 };
+          liveRight.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 20 };
+          hero.pos = { x: 580, y: leftOuter.pos.y - 35 };
+          expect(ctx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveRight.id)).toBe(true);
+          const noCrossWingCmds = decideCompanionCommands(ctx, hero);
+          const noCrossWingMove = noCrossWingCmds.find((c) => c.type === 'move');
+          expect(noCrossWingCmds.some((c) => c.type === 'basic_attack')).toBe(false);
+          expect(noCrossWingMove).toBeDefined();
+          if (noCrossWingMove && noCrossWingMove.type === 'move') {
+            expect(noCrossWingMove.dir.x).toBeLessThan(-0.5);
+          }
+
+          // 4) Dormant vs provoked neutral beast guard in getLivingHostilesInRadius:
+          //    wrap ctx with an unfiltered getUnitsInRadius so SimWorld's own activeCompanionTickHeroId guard
+          //    cannot mask companionAi's internal isDormantNeutralBeast defense-in-depth check!
+          liveRight.pos = { x: rightOuter.pos.x, y: 120 };
+          const directCtx: SimContext = {
+            ...ctx,
+            getUnitsInRadius: (pos, radius, team) =>
+              ctx.world.units.filter(
+                (u) =>
+                  u.alive &&
+                  (team === undefined || u.team === team) &&
+                  Math.hypot(u.pos.x - pos.x, u.pos.y - pos.y) <= radius,
+              ),
+          };
+          const origKind = liveLeft.kind;
+          const origTeam = liveLeft.team;
+          const origLane = liveLeft.lane;
+          const origHp = liveLeft.hp;
+          const origMaxHp = liveLeft.maxHp;
+          const origVel = { ...liveLeft.vel };
+          const origStatuses = [...liveLeft.statuses];
+          try {
+            liveLeft.kind = 'beast';
+            liveLeft.team = 'neutral';
+            liveLeft.lane = null;
+            liveLeft.hp = liveLeft.maxHp;
+            liveLeft.vel = { x: 0, y: 0 };
+            liveLeft.statuses = [];
+            liveLeft.pos = { x: leftOuter.pos.x + 180, y: leftOuter.pos.y + 150 }; // ~258px < 460px, y > minDefendY
+
+            hero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+            hero.hp = hero.maxHp;
+            expect(directCtx.getUnitsInRadius(hero.pos, 460).some((u) => u.id === liveLeft.id)).toBe(true);
+            const dormantCmds = decideCompanionCommands(directCtx, hero);
+            expect(dormantCmds.some((c) => c.type === 'basic_attack')).toBe(false);
+            expect(dormantCmds.find((c) => c.type === 'move')).toMatchObject({
+              type: 'move',
+              dir: { x: 0, y: 0 },
+            });
+
+            // Low-HP retreat: dormant beast 258px away (< 360px) MUST NOT trigger flee movement
+            hero.hp = Math.round(hero.maxHp * 0.22);
+            const dormantRetreatCmds = decideCompanionCommands(directCtx, hero);
+            expect(dormantRetreatCmds.find((c) => c.type === 'move')).toMatchObject({
+              type: 'move',
+              dir: { x: 0, y: 0 },
+            });
+
+            // Provoked beast (hp < maxHp, lane = null) at 258px: full-HP companion CAN assist when own lane is clear
+            hero.hp = hero.maxHp;
+            liveLeft.hp = liveLeft.maxHp - 50;
+            const provokedCmds = decideCompanionCommands(directCtx, hero);
+            const provokedMove = provokedCmds.find((c) => c.type === 'move');
+            expect(provokedMove).toBeDefined();
+            if (provokedMove && provokedMove.type === 'move') {
+              expect(provokedMove.dir.x).toBeGreaterThan(0.3);
+            }
+          } finally {
+            liveLeft.kind = origKind;
+            liveLeft.team = origTeam;
+            liveLeft.lane = origLane;
+            liveLeft.hp = origHp;
+            liveLeft.maxHp = origMaxHp;
+            liveLeft.vel = origVel;
+            liveLeft.statuses = origStatuses;
+            hero.hp = hero.maxHp;
+          }
+
+          checkedAll = true;
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checkedAll; i += 1) {
+      world.step();
+    }
+    expect(checkedAll).toBe(true);
+  });
 });
