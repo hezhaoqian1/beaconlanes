@@ -6,9 +6,26 @@ import {
   type UnitState,
 } from '../sim/contracts';
 import {
+  IRONWALL_E_ARMOR_SHRED_RATIOS,
+  IRONWALL_E_ARMOR_SHRED_TICKS,
+  IRONWALL_MAX_ROCK_STACKS,
+  IRONWALL_PASSIVE_DR_PER_STACK,
+  IRONWALL_PASSIVE_SHIELD_BASE,
+  IRONWALL_PASSIVE_SHIELD_HP_RATIO,
+  IRONWALL_PASSIVE_SHOCKWAVE_BASE,
+  IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO,
+  IRONWALL_PASSIVE_SHOCKWAVE_RADIUS,
+  IRONWALL_PASSIVE_SLOW_MAGNITUDE,
+  IRONWALL_PASSIVE_SLOW_TICKS,
+  IRONWALL_Q_DASH_DISTANCE,
+  IRONWALL_Q_REFUND_MIN_HITS,
+  IRONWALL_Q_REFUND_RATIO,
   IRONWALL_R_DETONATE_RATIO,
   IRONWALL_R_INITIAL_RATIO,
   IRONWALL_R_PERIODIC_RATIO,
+  IRONWALL_W_DAMAGE_REDUCTION,
+  IRONWALL_W_TOWER_SHARE_RADIUS,
+  IRONWALL_W_TOWER_SHIELD_RATIO,
   type IronwallHudSnapshot,
 } from '../sim/heroes/ironwall';
 import {
@@ -187,8 +204,8 @@ function formatPercentRatio(ratio: number): string {
   return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
 }
 
-function getSkillFormulaClarificationSuffix(skillId: string): string {
-  switch (skillId) {
+function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
+  switch (def.id) {
     case 'windplume_q': {
       const arrows = WINDPLUME_Q_SPREAD_ANGLES_RAD.length;
       const maxMult = formatFormulaNumber(1 + (arrows - 1) * WINDPLUME_Q_REPEAT_HIT_MULT);
@@ -198,6 +215,19 @@ function getSkillFormulaClarificationSuffix(skillId: string): string {
       const caps = WINDPLUME_E_BOSS_DAMAGE_CAPS.map(formatFormulaNumber).join('/');
       const pens = WINDPLUME_E_SPECIAL_ARMOR_PEN.map((p) => `+${formatFormulaNumber(p)}`).join('/');
       return `（单次上限 ${caps} · 对空/攻城车 ${pens} 穿甲）`;
+    }
+    case 'ironwall_q':
+      return `（${IRONWALL_Q_DASH_DISTANCE}码顶盾聚拢 · 命中≥${IRONWALL_Q_REFUND_MIN_HITS}敌返${formatPercentRatio(IRONWALL_Q_REFUND_RATIO)}冷却）`;
+    case 'ironwall_w':
+      return `（护盾+${formatPercentRatio(IRONWALL_W_DAMAGE_REDUCTION)}减伤 · ${IRONWALL_W_TOWER_SHARE_RADIUS}码护塔+${formatPercentRatio(IRONWALL_W_TOWER_SHIELD_RATIO)}分盾）`;
+    case 'ironwall_e': {
+      const radius = formatFormulaNumber(def.radius ?? 220);
+      const durs = (def.duration && def.duration.length > 0 ? def.duration : [2, 2.8])
+        .map(formatFormulaNumber)
+        .join('/');
+      const shreds = IRONWALL_E_ARMOR_SHRED_RATIOS.map(formatPercentRatio).join('/');
+      const shredSec = formatFormulaNumber(IRONWALL_E_ARMOR_SHRED_TICKS / SIM_TICK_RATE);
+      return `（${radius}码嘲讽 ${durs}s · 破甲 ${shreds} 持续${shredSec}s）`;
     }
     case 'ironwall_r':
       return `（${formatPercentRatio(IRONWALL_R_INITIAL_RATIO)}瞬发+${formatPercentRatio(IRONWALL_R_PERIODIC_RATIO)}震伤 · 12级+${formatPercentRatio(IRONWALL_R_DETONATE_RATIO)}二爆）`;
@@ -391,7 +421,7 @@ export function formatSkillFormula(
     expression = [basePart, ...ratioParts].filter(Boolean).join(' + ');
   }
 
-  const clarificationSuffix = getSkillFormulaClarificationSuffix(def.id);
+  const clarificationSuffix = getSkillFormulaClarificationSuffix(def);
   const formulaText = expression ? `${label}：${expression}${clarificationSuffix}` : '';
 
   let estimateText: string | null = null;
@@ -428,6 +458,25 @@ export function formatSkillFormula(
       const noteParts: string[] = [];
       if (kind === 'damage' && (tone === 'physical' || tone === 'magic')) {
         noteParts.push('税前');
+      }
+      if (def.id === 'ironwall_w') {
+        const sharedTowerShield = Math.round(rawSubtotal * IRONWALL_W_TOWER_SHIELD_RATIO);
+        noteParts.push(`护塔分盾约 ${sharedTowerShield}`);
+      }
+      if (def.id === 'ironwall_e') {
+        const tauntSec = formatFormulaNumber(def.duration?.[rankIdx] ?? 2.0);
+        const shredRatio =
+          IRONWALL_E_ARMOR_SHRED_RATIOS[
+            Math.min(rankIdx, IRONWALL_E_ARMOR_SHRED_RATIOS.length - 1)
+          ] ?? 0.18;
+        noteParts.push(`嘲讽 ${tauntSec}s · 破甲 ${formatPercentRatio(shredRatio)}`);
+      }
+      if (def.id === 'ironwall_r') {
+        const rootSec = formatFormulaNumber(def.duration?.[rankIdx] ?? 3.0);
+        noteParts.push(`定身 ${rootSec}s`);
+        if (rankIdx >= 1) {
+          noteParts.push(`12级二爆约 ${Math.round(rawSubtotal * IRONWALL_R_DETONATE_RATIO)}`);
+        }
       }
       if (def.id === 'nightswallow_q') {
         const convergeTotal = Math.round(rawSubtotal * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO));
@@ -588,7 +637,13 @@ export function buildSkillBarViewModel(
       if (slot === 'E') activeBuffSeconds = finiteNonNegative(windplume.eBuffRemainingSeconds);
     } else if (ironwall) {
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(ironwall.wFortifyRemainingSeconds);
-      if (slot === 'R' && ironwall.activeSealRings > 0) activeBuffSeconds = 1;
+      if (slot === 'E') activeBuffSeconds = finiteNonNegative(ironwall.tauntRemainingSeconds);
+      if (slot === 'R' && ironwall.activeSealRings > 0) {
+        activeBuffSeconds = Math.max(
+          0.1,
+          finiteNonNegative(ironwall.sealRingRemainingSeconds, 1),
+        );
+      }
     } else if (tidebreaker) {
       if (slot === 'Q' && tidebreaker.q2Ready) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(tidebreaker.q2RemainingSeconds));
@@ -717,6 +772,23 @@ export function renderSkillBarTooltipHtml(
       const passiveFormulaMain = `魔法伤害：${LANTERNKEEPER_PASSIVE_BASE_DAMAGE} + ${LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(LANTERNKEEPER_PASSIVE_AP_RATIO)} 法强（光尘普攻 · 友军+${ampPct}增伤 · ${agSec}s +${agHaste}移速/+${LANTERNKEEPER_AFTERGLOW_MANA_PER_SEC}回蓝）`;
       const passiveEstimateText = `当前 Lv.${liveStats.level} 约 ${passiveEst}（税前）`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'ironwall') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const waveEst = Math.round(
+        IRONWALL_PASSIVE_SHOCKWAVE_BASE + liveStats.maxHp * IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO,
+      );
+      const shieldEst = Math.round(
+        IRONWALL_PASSIVE_SHIELD_BASE + liveStats.maxHp * IRONWALL_PASSIVE_SHIELD_HP_RATIO,
+      );
+      const drPerStack = formatPercentRatio(IRONWALL_PASSIVE_DR_PER_STACK);
+      const slowPct = formatPercentRatio(IRONWALL_PASSIVE_SLOW_MAGNITUDE);
+      const slowSec = formatFormulaNumber(IRONWALL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
+      const passiveFormulaMain = `满${IRONWALL_MAX_ROCK_STACKS}层岩波：${IRONWALL_PASSIVE_SHOCKWAVE_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO)} 最大生命（${IRONWALL_PASSIVE_SHOCKWAVE_RADIUS}码+${slowPct}减速${slowSec}s · 附盾 ${IRONWALL_PASSIVE_SHIELD_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHIELD_HP_RATIO)} 最大生命 · 每层岩契+${drPerStack}减伤）`;
+      const passiveEstimateText = `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
         <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
       </div>`;
@@ -982,10 +1054,12 @@ export function mountSkillBar(
 
     if (hoveredTarget === 'P') {
       const pLiveSuffix =
-        lastVm.heroDef.id === 'nightswallow' || lastVm.heroDef.id === 'lanternkeeper'
+        lastVm.heroDef.id === 'nightswallow' ||
+        lastVm.heroDef.id === 'lanternkeeper' ||
+        lastVm.heroDef.id === 'ironwall'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
-              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}`;
+              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}`;
             })()
           : '';
       const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}${pLiveSuffix}`;
@@ -1135,8 +1209,20 @@ export function mountSkillBar(
       tags.push(
         `<span class="bl-pill${iw.rockStacks > 0 ? ' bl-pill--gold' : ''}">岩契 ${iw.rockStacks}/${iw.maxRockStacks}${iw.passiveDrPercent > 0 ? ` (-${iw.passiveDrPercent}%伤)` : ''}</span>`,
       );
+      if (finiteNonNegative(iw.shockwaveFlashRemainingSeconds, 0) > 0) {
+        tags.push('<span class="bl-pill bl-pill--gold">磐岩震波!</span>');
+      }
+      if (finiteNonNegative(iw.qRefundFlashRemainingSeconds, 0) > 0 && iw.lastQRefunded) {
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">裂垣聚敌 ${Math.round(finiteNonNegative(iw.lastQHitCount, 0))} · -${formatPercentRatio(IRONWALL_Q_REFUND_RATIO)}CD!</span>`,
+        );
+      }
       if (iw.towerShieldShareActive) {
-        tags.push('<span class="bl-pill bl-pill--active">护塔分盾</span>');
+        const towerAmt = Math.round(finiteNonNegative(iw.lastSharedTowerShieldAmount, 0));
+        const towerSec = finiteNonNegative(iw.towerShieldShareRemainingSeconds, 0);
+        const amtPart = towerAmt > 0 ? ` +${towerAmt}` : '';
+        const secPart = towerSec > 0 ? ` · ${Math.max(0.1, towerSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">护塔分盾${amtPart}${secPart}</span>`);
       }
       const wFortifySec = finiteNonNegative(iw.wFortifyRemainingSeconds);
       if (wFortifySec > 0) {
@@ -1145,10 +1231,26 @@ export function mountSkillBar(
         );
       }
       if (iw.lastTauntCount > 0) {
-        tags.push(`<span class="bl-pill bl-pill--gold">嘲讽 ${iw.lastTauntCount}敌</span>`);
+        const tauntSec = finiteNonNegative(iw.tauntRemainingSeconds, 0);
+        const tauntSecPart = tauntSec > 0 ? ` · ${Math.max(0.1, tauntSec).toFixed(1)}s` : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">嘲讽 ${Math.round(finiteNonNegative(iw.lastTauntCount, 0))}敌${tauntSecPart}</span>`,
+        );
       }
       if (iw.activeSealRings > 0) {
-        tags.push('<span class="bl-pill bl-pill--active">封岳定身</span>');
+        const ringSec = finiteNonNegative(iw.sealRingRemainingSeconds, 0);
+        const rooted = Math.round(finiteNonNegative(iw.sealRingRootedCount, 0));
+        const rootedPart = rooted > 0 ? ` ${rooted}敌` : '';
+        const secPart = ringSec > 0 ? ` · ${Math.max(0.1, ringSec).toFixed(1)}s` : '';
+        const detPart = iw.sealRingDetonatesOnExpire ? '（蓄二爆）' : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--active">封岳定身${rootedPart}${secPart}${detPart}</span>`,
+        );
+      } else if (finiteNonNegative(iw.rDetonateFlashRemainingSeconds, 0) > 0) {
+        const detHits = Math.round(finiteNonNegative(iw.lastRDetonateHitCount, 0));
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">千钧引爆${detHits > 0 ? `命中 ${detHits}敌!` : '!'}</span>`,
+        );
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {

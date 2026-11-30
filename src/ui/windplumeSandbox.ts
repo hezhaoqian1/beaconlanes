@@ -15,7 +15,6 @@ import {
   IRONWALL_Q_DASH_DISTANCE,
   IRONWALL_Q_END_RADIUS,
   IRONWALL_Q_HALF_WIDTH,
-  IRONWALL_W_TOWER_SHARE_RADIUS,
   LANTERNKEEPER_E_HALF_WIDTH,
   LANTERNKEEPER_E_RANGE,
   LANTERNKEEPER_Q_RADIUS,
@@ -49,6 +48,10 @@ import {
   WINDPLUME_Q_SPREAD_ANGLES_RAD,
   WINDPLUME_R_LONG_RANGE_THRESHOLD,
   WINDPLUME_W_DASH_DISTANCE,
+  computeIronwallEPreview,
+  computeIronwallQPreview,
+  computeIronwallRPreview,
+  computeIronwallWPreview,
   computeLanternkeeperEPreview,
   computeLanternkeeperQPreview,
   computeLanternkeeperRPreview,
@@ -236,6 +239,99 @@ function playLanternCue(kind: 'r_cast' | 'r_deflect' | 'r_save' | 'r_bloom', int
   }
 }
 
+type IronwallCueKind =
+  | 'q_slam'
+  | 'q_refund'
+  | 'w_bastion'
+  | 'e_taunt'
+  | 'passive_wave'
+  | 'r_cast'
+  | 'r_tremor'
+  | 'r_detonate';
+
+const seenIronwallZoneIds = new Set<number>();
+const ironwallCueLog: Array<{ kind: IronwallCueKind; tick: number }> = [];
+let ironwallFlashAge = 99;
+let ironwallFlashTone: 'cast' | 'tremor' | 'detonate' | 'wave' = 'cast';
+let ironwallShakeAge = 99;
+
+function playIronwallCue(kind: IronwallCueKind): void {
+  const tick = latestView ? latestView.tick : 0;
+  ironwallCueLog.push({ kind, tick });
+  if (ironwallCueLog.length > 48) {
+    ironwallCueLog.shift();
+  }
+  try {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!lanternAudioCtx) {
+      lanternAudioCtx = new AudioCtor();
+    }
+    if (lanternAudioCtx.state === 'suspended') {
+      void lanternAudioCtx.resume().catch(() => {});
+    }
+    const ac = lanternAudioCtx;
+    const now = ac.currentTime;
+    const playSweep = (
+      startFreq: number,
+      endFreq: number,
+      delay: number,
+      dur: number,
+      peakGain: number,
+      type: OscillatorType = 'triangle',
+    ) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(24, startFreq), now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, endFreq), now + delay + dur);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.linearRampToValueAtTime(peakGain, now + delay + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (kind === 'q_slam') {
+      playSweep(118, 46, 0, 0.24, 0.13, 'triangle');
+      playSweep(240, 140, 0.01, 0.16, 0.06, 'sawtooth');
+    } else if (kind === 'q_refund') {
+      playSweep(392, 400, 0, 0.22, 0.07, 'triangle');
+      playSweep(587.33, 594, 0.055, 0.28, 0.08, 'sine');
+    } else if (kind === 'w_bastion') {
+      playSweep(146.83, 110, 0, 0.34, 0.1, 'triangle');
+      playSweep(440, 659.25, 0.03, 0.28, 0.065, 'sine');
+    } else if (kind === 'e_taunt') {
+      playSweep(146.83, 130.81, 0, 0.42, 0.11, 'sawtooth');
+      playSweep(220, 196, 0.02, 0.38, 0.08, 'triangle');
+    } else if (kind === 'passive_wave') {
+      playSweep(96, 38, 0, 0.34, 0.14, 'triangle');
+      playSweep(329.63, 293.66, 0.02, 0.3, 0.065, 'sine');
+    } else if (kind === 'r_cast') {
+      // Beat 1: Subterranean monolith slam + low bronze fifth chord
+      playSweep(86, 32, 0, 0.56, 0.16, 'triangle');
+      playSweep(164.81, 160, 0.02, 0.72, 0.1, 'triangle');
+      playSweep(246.94, 244, 0.04, 0.68, 0.075, 'sine');
+    } else if (kind === 'r_tremor') {
+      // Beat 2: Rhythmic 0.50s seismic pulse thud
+      playSweep(92, 46, 0, 0.18, 0.095, 'triangle');
+      playSweep(185, 138, 0.01, 0.14, 0.04, 'sine');
+    } else if (kind === 'r_detonate') {
+      // Beat 3: Massive Lv12 tectonic rupture + resonant bronze-gold chord
+      playSweep(110, 34, 0, 0.75, 0.17, 'triangle');
+      playSweep(220, 218, 0.015, 0.72, 0.1, 'sawtooth');
+      playSweep(329.63, 330, 0.04, 0.78, 0.085, 'triangle');
+      playSweep(440, 444, 0.07, 0.85, 0.075, 'sine');
+    }
+  } catch {
+    // Graceful no-op in headless/restricted audio environments
+  }
+}
+
 function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   const param = new URLSearchParams(window.location.search).get('hero');
   if (ALL_SHOWCASE_HERO_IDS.includes(param as ShowcaseHeroId)) {
@@ -317,6 +413,10 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   lanternSanctuaryFlashAge = 99;
   lastLanternDeflectCueTime = -10;
   pendingLanternClutchBurst = 0;
+  seenIronwallZoneIds.clear();
+  ironwallCueLog.length = 0;
+  ironwallFlashAge = 99;
+  ironwallShakeAge = 99;
   lastMoveX = 0;
   lastMoveY = 0;
 
@@ -386,7 +486,12 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
       }
       // Give frontline/combo heroes sturdier wave-1 enemies so mechanics showcase clearly
       if (heroId !== 'windplume' && hero.isPlayer) {
-        const minHp = heroId === 'nightswallow' ? 680 : 480;
+        const minHp =
+          heroId === 'ironwall' && level >= 12
+            ? 1800
+            : heroId === 'nightswallow'
+              ? 680
+              : 480;
         for (const snap of ctx.world.units) {
           if (snap.alive && snap.team === 'enemy' && !buffedEnemyIds.has(snap.id)) {
             const live = ctx.getUnit(snap.id);
@@ -568,6 +673,34 @@ function ingestEvents(events: readonly SimEvent[]): void {
           lanternSanctuaryFlashAge = 0;
           lanternFlashTone = 'cast';
           playLanternCue('r_cast');
+        } else if (activeHeroId === 'ironwall') {
+          const iwSnap = heroSystem.getIronwallSnapshot(playerId);
+          if (ev.slot === 'Q') {
+            playIronwallCue('q_slam');
+            showBanner(
+              `◆ 裂垣震步！顶盾聚拢 ${iwSnap.lastQHitCount} 敌${iwSnap.lastQRefunded ? ' · 返还 35% 冷却' : ''} ◆`,
+            );
+          } else if (ev.slot === 'W') {
+            playIronwallCue('w_bastion');
+            showBanner(
+              `◆ 玄甲壁垒！+12% 减伤${iwSnap.towerShieldShareActive ? ` · 护塔分盾 +${iwSnap.lastSharedTowerShieldAmount ?? 0}` : ''} ◆`,
+            );
+          } else if (ev.slot === 'E') {
+            playIronwallCue('e_taunt');
+            const tSec = Math.max(0.1, iwSnap.tauntRemainingSeconds ?? 2.0).toFixed(1);
+            showBanner(
+              `◆ 战吼聚潮！嘲讽 ${iwSnap.lastTauntCount} 敌 ${tSec}s · 群体破甲 ◆`,
+            );
+          } else if (ev.slot === 'R') {
+            playIronwallCue('r_cast');
+            ironwallFlashAge = 0;
+            ironwallFlashTone = 'cast';
+            ironwallShakeAge = 0;
+            const rSec = (iwSnap.sealRingTotalDurationSeconds ?? 3.0).toFixed(1).replace(/\.0$/, '');
+            showBanner(
+              `◆ 千钧封岳！定身 ${iwSnap.sealRingRootedCount ?? 0} 敌 ${rSec}s${iwSnap.sealRingDetonatesOnExpire ? ' · 蓄力引爆' : ''} ◆`,
+            );
+          }
         } else {
           showBanner(`${heroDef.name}施放 [${key}] ${isQ2 ? '回潮斩' : def.name}`);
         }
@@ -824,8 +957,76 @@ function stepSimulation(): void {
       if (totalHeal > 0) detailParts.push(`团队回血 +${totalHeal}`);
       showBanner(`✦ 长明绽放 · ${head}${detailParts.length > 0 ? ` ${detailParts.join(' · ')}` : ''} ✦`);
     }
+  } else if (activeHeroId === 'ironwall') {
+    const hero = getHeroUnit(latestView);
+    const iwSnap = hero ? heroSystem.getIronwallSnapshot(hero.id) : null;
+    for (const z of latestView.zones) {
+      if (seenIronwallZoneIds.has(z.id)) continue;
+      if (z.label === '裂垣返冷') {
+        seenIronwallZoneIds.add(z.id);
+        playIronwallCue('q_refund');
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 52,
+          amount: 1,
+          label: '★ 聚敌返35%CD!',
+          color: '#fff3b0',
+          age: 0,
+          duration: 1.25,
+          scale: 1.22,
+        });
+      } else if (z.label === '磐岩承压') {
+        seenIronwallZoneIds.add(z.id);
+        playIronwallCue('passive_wave');
+        ironwallFlashAge = 0;
+        ironwallFlashTone = 'wave';
+        ironwallShakeAge = 0;
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 58,
+          amount: 1,
+          label: '★ 磐岩震波!',
+          color: '#f3d08a',
+          age: 0,
+          duration: 1.25,
+          scale: 1.26,
+        });
+      } else if (z.label === '千钧震波') {
+        seenIronwallZoneIds.add(z.id);
+        playIronwallCue('r_tremor');
+        ironwallFlashAge = 0;
+        ironwallFlashTone = 'tremor';
+      } else if (z.label === '千钧引爆') {
+        seenIronwallZoneIds.add(z.id);
+        playIronwallCue('r_detonate');
+        ironwallFlashAge = 0;
+        ironwallFlashTone = 'detonate';
+        ironwallShakeAge = 0;
+        floaters.push({
+          targetId: null,
+          kind: 'level',
+          x: z.pos.x,
+          y: z.pos.y - 68,
+          amount: 1,
+          label: '★ 千钧引爆!',
+          color: '#fff3b0',
+          age: 0,
+          duration: 1.5,
+          scale: 1.42,
+        });
+        showBanner(
+          `◆ 震裂命中 ${iwSnap?.lastRDetonateHitCount ?? 0} 敌 · 35% 减速 1.5s ◆`,
+        );
+      }
+    }
   }
   lanternSanctuaryFlashAge += SIM_DT;
+  ironwallFlashAge += SIM_DT;
+  ironwallShakeAge += SIM_DT;
 
   const hero = getHeroUnit(latestView);
   if (hero) {
@@ -888,34 +1089,105 @@ function drawIronwallShapePreview(
   slot: SkillSlot,
   aimDir: Vec2,
   alphaScale: number,
+  targetPosOverride?: Vec2,
 ): void {
-  const ironwallDef = getHeroDefinition('ironwall');
-  const ironwallERadius = ironwallDef.skills.E.radius ?? 220;
-  const ironwallRRadius = ironwallDef.skills.R.radius ?? 300;
-  const angle = Math.atan2(aimDir.y, aimDir.x);
+  const worldTarget = targetPosOverride ?? {
+    x: hero.pos.x + aimDir.x * IRONWALL_Q_DASH_DISTANCE,
+    y: hero.pos.y + aimDir.y * IRONWALL_Q_DASH_DISTANCE,
+  };
+  const playBounds = getM0PlayBounds(latestView);
+  const unitMap = new Map<EntityId, UnitState>();
+  for (const u of latestView.units) {
+    if (u.alive) unitMap.set(u.id, u);
+  }
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      // 裂垣震步：260×110 顶盾冲锋通道 + 终点聚拢圈
+      // 裂垣震步：1:1 冲锋通道 + 终点聚拢圈 + 敌军牵引落点箭头 + ≥3 敌金光返冷高亮
+      const qPrev = computeIronwallQPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+        playBounds,
+      );
+      const dashLen = Math.hypot(
+        qPrev.endPos.x - qPrev.startPos.x,
+        qPrev.endPos.y - qPrev.startPos.y,
+      );
+      const ang =
+        dashLen > 1e-4
+          ? Math.atan2(qPrev.endPos.y - qPrev.startPos.y, qPrev.endPos.x - qPrev.startPos.x)
+          : Math.atan2(qPrev.aimDir.y, qPrev.aimDir.x);
       const halfW = IRONWALL_Q_HALF_WIDTH;
-      ctx2d.translate(hero.pos.x, hero.pos.y);
-      ctx2d.rotate(angle);
-      ctx2d.fillStyle = `rgba(200, 155, 84, ${(0.14 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(0, -halfW, IRONWALL_Q_DASH_DISTANCE, halfW * 2);
-      ctx2d.strokeStyle = `rgba(243, 208, 138, ${(0.88 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2;
-      ctx2d.strokeRect(0, -halfW, IRONWALL_Q_DASH_DISTANCE, halfW * 2);
+      const isBlocked = qPrev.blockedByRoot || qPrev.blockedByControl;
+      const fillRgb = isBlocked
+        ? '239, 68, 68'
+        : qPrev.willRefundCd
+          ? '242, 184, 75'
+          : '200, 155, 84';
+      const strokeRgb = isBlocked
+        ? '248, 113, 113'
+        : qPrev.willRefundCd
+          ? '255, 243, 176'
+          : '243, 208, 138';
+
+      ctx2d.save();
+      ctx2d.translate(qPrev.startPos.x, qPrev.startPos.y);
+      ctx2d.rotate(ang);
+      ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.15 * alphaScale).toFixed(3)})`;
+      ctx2d.fillRect(0, -halfW, dashLen, halfW * 2);
+      ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = qPrev.willRefundCd ? 2.6 : 2;
+      if (isBlocked) ctx2d.setLineDash([8, 6]);
+      ctx2d.strokeRect(0, -halfW, dashLen, halfW * 2);
       ctx2d.beginPath();
-      ctx2d.arc(IRONWALL_Q_DASH_DISTANCE, 0, IRONWALL_Q_END_RADIUS, 0, Math.PI * 2);
+      ctx2d.arc(dashLen, 0, IRONWALL_Q_END_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.restore();
+
+      // Gather point diamond + pull trajectory vectors
+      ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2;
+      drawRegularPoly(qPrev.gatherPoint.x, qPrev.gatherPoint.y, 10, 4, 0);
+      ctx2d.stroke();
+      for (const pull of qPrev.pullPreviews) {
+        const pdx = pull.toPos.x - pull.fromPos.x;
+        const pdy = pull.toPos.y - pull.fromPos.y;
+        const pd = Math.hypot(pdx, pdy);
+        if (pd < 6) continue;
+        ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.82 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.setLineDash([5, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        const pAng = Math.atan2(pdy, pdx);
+        ctx2d.save();
+        ctx2d.translate(pull.toPos.x, pull.toPos.y);
+        ctx2d.rotate(pAng);
+        ctx2d.fillStyle = `rgba(${strokeRgb}, ${(0.94 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.moveTo(5, 0);
+        ctx2d.lineTo(-4, -3.5);
+        ctx2d.lineTo(-4, 3.5);
+        ctx2d.closePath();
+        ctx2d.fill();
+        ctx2d.restore();
+      }
       break;
     }
     case 'W': {
-      // 玄甲壁垒（F）：260 码护塔分盾半径圈 + 若塔在圈内亮出分盾连线
+      // 玄甲壁垒（F）：1:1 260 码护塔分盾半径圈 + 精确最近友塔六角盾与连线
+      const wPrev = computeIronwallWPreview(hero, latestView.units);
       ctx2d.fillStyle = `rgba(142, 242, 255, ${(0.07 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, IRONWALL_W_TOWER_SHARE_RADIUS, 0, Math.PI * 2);
+      ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.shareRadius, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.strokeStyle = `rgba(142, 242, 255, ${(0.85 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
@@ -923,64 +1195,89 @@ function drawIronwallShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      const tower = latestView.units.find(
-        (u) =>
-          u.alive &&
-          u.kind === 'tower' &&
-          u.team === hero.team &&
-          Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= IRONWALL_W_TOWER_SHARE_RADIUS,
-      );
-      if (tower) {
-        ctx2d.strokeStyle = `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 3;
+      // Self bronze-cyan bastion halo
+      ctx2d.strokeStyle = `rgba(243, 208, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.6;
+      drawRegularPoly(hero.pos.x, hero.pos.y, hero.radius + 12, 6, -elapsedTime * 0.8);
+      ctx2d.stroke();
+
+      if (wPrev.sharedTowerId !== null && wPrev.sharedTowerPos) {
+        const tower = unitMap.get(wPrev.sharedTowerId);
+        const towerR = tower ? tower.radius : 28;
+        ctx2d.strokeStyle = `rgba(142, 242, 255, ${(0.94 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 3.2;
         ctx2d.beginPath();
         ctx2d.moveTo(hero.pos.x, hero.pos.y);
-        ctx2d.lineTo(tower.pos.x, tower.pos.y);
+        ctx2d.lineTo(wPrev.sharedTowerPos.x, wPrev.sharedTowerPos.y);
         ctx2d.stroke();
-        drawRegularPoly(tower.pos.x, tower.pos.y, tower.radius + 14, 6, elapsedTime);
+        drawRegularPoly(
+          wPrev.sharedTowerPos.x,
+          wPrev.sharedTowerPos.y,
+          towerR + 14,
+          6,
+          elapsedTime,
+        );
         ctx2d.stroke();
       }
       break;
     }
     case 'E': {
-      // 战吼聚潮：金铜嘲讽冲击环 + 高亮会被拉怪的敌军
+      // 战吼聚潮：1:1 220 码金铜嘲讽冲击环 + 牵引连线 + 高危攻塔/精英优先目标红金环
+      const ePrev = computeIronwallEPreview(hero, latestView.units);
+      const prioSet = new Set(ePrev.priorityTargetIds);
       ctx2d.fillStyle = `rgba(242, 184, 75, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, ironwallERadius, 0, Math.PI * 2);
+      ctx2d.arc(hero.pos.x, hero.pos.y, ePrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.8;
       ctx2d.stroke();
-      for (const u of latestView.units) {
-        if (!u.alive || u.team !== 'enemy') continue;
-        if (Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y) <= ironwallERadius) {
-          ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.82 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = 1.8;
-          ctx2d.setLineDash([5, 4]);
-          ctx2d.beginPath();
-          ctx2d.moveTo(u.pos.x, u.pos.y);
-          ctx2d.lineTo(hero.pos.x, hero.pos.y);
-          ctx2d.stroke();
-          ctx2d.setLineDash([]);
-        }
+      for (const tid of ePrev.tauntTargetIds) {
+        const u = unitMap.get(tid);
+        if (!u) continue;
+        const isPrio = prioSet.has(tid);
+        ctx2d.strokeStyle = isPrio
+          ? `rgba(255, 198, 102, ${(0.94 * alphaScale).toFixed(3)})`
+          : `rgba(255, 243, 209, ${(0.78 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isPrio ? 2.4 : 1.7;
+        ctx2d.setLineDash([5, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(u.pos.x, u.pos.y);
+        ctx2d.lineTo(hero.pos.x, hero.pos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        ctx2d.beginPath();
+        ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isPrio ? 7 : 4), 0, Math.PI * 2);
+        ctx2d.stroke();
       }
       break;
     }
     case 'R': {
-      // 千钧封岳：封印岩圈定身范围
-      ctx2d.fillStyle = `rgba(200, 155, 84, ${(0.1 * alphaScale).toFixed(3)})`;
+      // 千钧封岳：1:1 300 码八角封印岩圈 + 12 级熔金二爆外环 + 定身目标锁定环
+      const rPrev = computeIronwallRPreview(hero, latestView.units);
+      ctx2d.fillStyle = `rgba(200, 155, 84, ${(0.11 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, ironwallRRadius, 0, Math.PI * 2);
+      ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(243, 208, 138, ${(0.94 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 3.2;
-      drawRegularPoly(hero.pos.x, hero.pos.y, ironwallRRadius, 8, Math.PI / 8);
+      ctx2d.strokeStyle = rPrev.detonatesOnExpire
+        ? `rgba(255, 224, 130, ${(0.95 * alphaScale).toFixed(3)})`
+        : `rgba(243, 208, 138, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rPrev.detonatesOnExpire ? 3.8 : 3.0;
+      drawRegularPoly(hero.pos.x, hero.pos.y, rPrev.radius, 8, Math.PI / 8);
       ctx2d.stroke();
       ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.55 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, ironwallRRadius * 0.72, 0, Math.PI * 2);
+      ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.radius * 0.72, 0, Math.PI * 2);
       ctx2d.stroke();
+      for (const tid of rPrev.rootTargetIds) {
+        const u = unitMap.get(tid);
+        if (!u) continue;
+        ctx2d.strokeStyle = `rgba(255, 232, 163, ${(0.88 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.2;
+        drawRegularPoly(u.pos.x, u.pos.y, u.radius + 7, 4, Math.PI / 4);
+        ctx2d.stroke();
+      }
       break;
     }
   }
@@ -2317,6 +2614,181 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
   }
 }
 
+/**
+ * 铁壁顶层战术预览与三拍重盾反馈层（绘制在单位之上避免遮挡）：
+ * - E「战吼聚潮」嘲讽倒计时（暖琥珀金，紧贴铁壁上方）与 R「千钧封岳」定身倒计时（青铜/熔金，环壁北缘）严格分层高亮，
+ *   让玩家一眼看清 E/R 连控衔接窗口与 12 级蓄力二爆倒计时；
+ * - 悬停 Q / F(W) / E / R：展示单枚清爽汇总胶囊，零密集波次文字堆叠。
+ */
+function drawIronwallPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (hero.heroId !== 'ironwall') {
+    return;
+  }
+  const worldTarget = screenToWorld(mouseScreen);
+  const iwSnap = heroSystem.getIronwallSnapshot(hero.id);
+
+  // 1) Active R「千钧封岳」bastion radial countdown arc + north-rim badge (persists even if Ironwall dies!)
+  if (iwSnap.activeSealRings > 0) {
+    const sealZone = view.zones.find(
+      (z) => z.label === '千钧封岳' && z.sourceId === hero.id,
+    );
+    const remSec = Math.max(0.1, iwSnap.sealRingRemainingSeconds ?? 0);
+    const totalSec = Math.max(0.1, iwSnap.sealRingTotalDurationSeconds ?? 3.0);
+    const ratio = Math.max(0, Math.min(1, remSec / totalSec));
+    const detonates = Boolean(iwSnap.sealRingDetonatesOnExpire);
+    const chargeUrgent = detonates && remSec <= 0.85;
+    if (sealZone) {
+      ctx2d.save();
+      ctx2d.strokeStyle = chargeUrgent ? '#fff3b0' : '#f3d08a';
+      ctx2d.lineWidth = chargeUrgent ? 5.2 : 3.8;
+      ctx2d.beginPath();
+      ctx2d.arc(
+        sealZone.pos.x,
+        sealZone.pos.y,
+        sealZone.radius + 8,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * ratio,
+      );
+      ctx2d.stroke();
+      ctx2d.restore();
+
+      const rooted = iwSnap.sealRingRootedCount ?? 0;
+      const rimText = `封岳定身 ${rooted}敌 · ${remSec.toFixed(1)}s${detonates ? (chargeUrgent ? ' · 即将引爆!' : '（蓄二爆）') : ''}`;
+      // Place badge along the north rim of the seal ring so it never collides with hero overhead E taunt badge
+      const rimY = Math.max(camY - VIEW_H * 0.5 + 72, sealZone.pos.y - sealZone.radius + 26);
+      drawOverlayPillLabel(
+        rimText,
+        sealZone.pos.x,
+        rimY,
+        chargeUrgent ? '#fff3b0' : '#f5e6c8',
+        chargeUrgent ? 'rgba(255, 200, 87, 0.96)' : 'rgba(200, 155, 84, 0.94)',
+      );
+    }
+  }
+
+  if (!hero.alive) {
+    return;
+  }
+
+  // 2) Active E「战吼聚潮」amber-gold taunt arc + distinct overhead badge above Ironwall
+  const tauntSec = iwSnap.tauntRemainingSeconds ?? 0;
+  if (iwSnap.lastTauntCount > 0 && tauntSec > 0) {
+    const defE = getHeroDefinition('ironwall').skills.E;
+    const rankIdx = (hero.level ?? 1) >= 9 ? 1 : 0;
+    const totalTaunt = defE.duration?.[rankIdx] ?? 2.0;
+    const ratio = Math.max(0, Math.min(1, tauntSec / totalTaunt));
+    ctx2d.save();
+    ctx2d.strokeStyle = '#fbbf24';
+    ctx2d.lineWidth = 3.2;
+    ctx2d.beginPath();
+    ctx2d.arc(
+      hero.pos.x,
+      hero.pos.y,
+      hero.radius + 17,
+      -Math.PI / 2,
+      -Math.PI / 2 + Math.PI * 2 * ratio,
+    );
+    ctx2d.stroke();
+    ctx2d.restore();
+
+    if (!hoveredSkill) {
+      drawOverlayPillLabel(
+        `嘲讽 ${iwSnap.lastTauntCount}敌 · ${Math.max(0.1, tauntSec).toFixed(1)}s`,
+        hero.pos.x,
+        hero.pos.y - hero.radius - 36,
+        '#fef3c7',
+        'rgba(245, 158, 11, 0.95)',
+      );
+    }
+  }
+
+  // 3) Hover tactical single-pill summaries (1:1 with computeIronwallQ/W/E/RPreview)
+  if (hoveredSkill === 'Q') {
+    const qPrev = computeIronwallQPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+      getM0PlayBounds(view),
+    );
+    const label = qPrev.blockedByRoot
+      ? '定身中 · 无法冲锋'
+      : qPrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : qPrev.willRefundCd
+          ? `聚拢 ${qPrev.hitTargetIds.length}敌 · 返35%冷却!`
+          : `聚拢 ${qPrev.hitTargetIds.length}敌（差${qPrev.hitsNeededForRefund}敌返CD）`;
+    const qPillY = Math.max(
+      camY - VIEW_H * 0.5 + 94,
+      Math.min(camY - VIEW_H * 0.5 + 192, qPrev.gatherPoint.y - 24),
+    );
+    drawOverlayPillLabel(
+      label,
+      qPrev.gatherPoint.x,
+      qPillY,
+      qPrev.blockedByRoot || qPrev.blockedByControl
+        ? '#fca5a5'
+        : qPrev.willRefundCd
+          ? '#fff3b0'
+          : '#f3d08a',
+      qPrev.blockedByRoot || qPrev.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : qPrev.willRefundCd
+          ? 'rgba(242, 184, 75, 0.96)'
+          : 'rgba(200, 155, 84, 0.9)',
+    );
+  } else if (hoveredSkill === 'W') {
+    const wPrev = computeIronwallWPreview(hero, view.units);
+    const label = wPrev.sharedTowerPos
+      ? `自盾 +${Math.round(wPrev.selfShield)} · 护塔分盾 +${Math.round(wPrev.sharedTowerShield)}`
+      : `自盾 +${Math.round(wPrev.selfShield)} · ${wPrev.damageReductionPercent}%减伤（260码内无友塔）`;
+    const wPillY = Math.max(camY - VIEW_H * 0.5 + 94, hero.pos.y - wPrev.shareRadius + 24);
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x,
+      wPillY,
+      wPrev.sharedTowerPos ? '#c8f8ff' : '#f3d08a',
+      wPrev.sharedTowerPos ? 'rgba(142, 242, 255, 0.94)' : 'rgba(200, 155, 84, 0.9)',
+    );
+  } else if (hoveredSkill === 'E') {
+    const ePrev = computeIronwallEPreview(hero, view.units);
+    const prioNote =
+      ePrev.priorityTargetIds.length > 0 ? ` · 高危${ePrev.priorityTargetIds.length}` : '';
+    const label = !ePrev.unlocked
+      ? 'E 2级解锁'
+      : ePrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `嘲讽 ${ePrev.tauntTargetIds.length}敌 · ${ePrev.tauntDurationSeconds.toFixed(1)}s · 破甲${ePrev.armorShredPercent}%${prioNote}`;
+    const ePillY = Math.max(camY - VIEW_H * 0.5 + 94, hero.pos.y - ePrev.radius + 24);
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x,
+      ePillY,
+      '#fef3c7',
+      'rgba(245, 158, 11, 0.94)',
+    );
+  } else if (hoveredSkill === 'R') {
+    const rPrev = computeIronwallRPreview(hero, view.units);
+    const detNote = rPrev.detonatesOnExpire
+      ? ` · 12级二爆 ~${Math.round(rPrev.detonateDamage)}`
+      : '';
+    const label = !rPrev.unlocked
+      ? 'R 6级解锁'
+      : rPrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `封岳定身 ${rPrev.rootTargetIds.length}敌 · ${rPrev.durationSeconds.toFixed(1)}s${detNote}`;
+    const rPillY = Math.max(camY - VIEW_H * 0.5 + 94, hero.pos.y - rPrev.radius + 26);
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x,
+      rPillY,
+      rPrev.detonatesOnExpire ? '#fff3b0' : '#f3d08a',
+      rPrev.detonatesOnExpire ? 'rgba(255, 200, 87, 0.95)' : 'rgba(200, 155, 84, 0.92)',
+    );
+  }
+}
+
 function drawSkillShapePreview(
   hero: UnitState,
   heroId: ShowcaseHeroId,
@@ -2327,7 +2799,7 @@ function drawSkillShapePreview(
   targetPosOverride?: Vec2,
 ): void {
   if (heroId === 'ironwall') {
-    drawIronwallShapePreview(hero, slot, aimDir, alphaScale);
+    drawIronwallShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
     return;
   }
   if (heroId === 'tidebreaker') {
@@ -2559,7 +3031,11 @@ function drawWorld(): void {
   ctx2d.fillRect(0, 0, VIEW_W, VIEW_H);
 
   ctx2d.save();
-  ctx2d.translate(VIEW_W * 0.5 - camX, VIEW_H * 0.5 - camY);
+  const shakeFade =
+    activeHeroId === 'ironwall' ? Math.max(0, 1 - ironwallShakeAge / 0.28) : 0;
+  const shakeX = shakeFade > 0.01 ? Math.sin(elapsedTime * 75) * 4.5 * shakeFade : 0;
+  const shakeY = shakeFade > 0.01 ? Math.cos(elapsedTime * 62) * 3.5 * shakeFade : 0;
+  ctx2d.translate(VIEW_W * 0.5 - camX + shakeX, VIEW_H * 0.5 - camY + shakeY);
 
   // 1. Starfield & Astrolabe background rings
   for (const st of stars) {
@@ -2622,6 +3098,125 @@ function drawWorld(): void {
       ? COLOR_DANGER_RED
       : `#${z.color.toString(16).padStart(6, '0')}`;
     ctx2d.save();
+
+    if (z.label === '千钧封岳') {
+      // Beat 1/2 Ironwall R: Monumental octagonal bronze monolith bastion + 8 stone corner pillars
+      const progress = 1 - ratio;
+      const iwSnapForZone =
+        hero && activeHeroId === 'ironwall' ? heroSystem.getIronwallSnapshot(hero.id) : null;
+      const urgent = Boolean(iwSnapForZone?.sealRingDetonatesOnExpire) && z.remainingTicks <= 51; // last 0.85s Lv12 molten charge-up only!
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * (urgent ? 18 : 7));
+      ctx2d.globalAlpha = 0.14 + (urgent ? pulse * 0.09 : 0.03);
+      ctx2d.fillStyle = urgent ? '#ffcf6b' : '#c89b54';
+      drawRegularPoly(z.pos.x, z.pos.y, z.radius, 8, Math.PI / 8);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = 0.92;
+      ctx2d.strokeStyle = urgent ? '#fff3b0' : '#f3d08a';
+      ctx2d.lineWidth = urgent ? 4.8 : 3.6;
+      drawRegularPoly(z.pos.x, z.pos.y, z.radius, 8, Math.PI / 8);
+      ctx2d.stroke();
+
+      ctx2d.globalAlpha = 0.52;
+      ctx2d.strokeStyle = '#c89b54';
+      ctx2d.lineWidth = 2;
+      drawRegularPoly(z.pos.x, z.pos.y, z.radius * 0.82, 8, Math.PI / 8 + progress * 0.25);
+      ctx2d.stroke();
+
+      // 8 heavy corner monolith stones around the perimeter
+      ctx2d.globalAlpha = 0.94;
+      for (let k = 0; k < 8; k += 1) {
+        const a = Math.PI / 8 + (k * Math.PI) / 4;
+        const px = z.pos.x + Math.cos(a) * z.radius;
+        const py = z.pos.y + Math.sin(a) * z.radius;
+        ctx2d.fillStyle = urgent ? '#fff3b0' : '#d8a24a';
+        ctx2d.strokeStyle = '#3b2810';
+        ctx2d.lineWidth = 2;
+        drawRegularPoly(px, py, urgent ? 11 : 9, 4, a);
+        ctx2d.fill();
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+      continue;
+    }
+
+    if (z.label === '千钧震波') {
+      // Beat 2 Ironwall R: Expanding concentric seismic shockwave pulse every 0.50s
+      const expand = 0.22 + 0.78 * (1 - ratio);
+      const curR = z.radius * expand;
+      ctx2d.globalAlpha = Math.max(0.18, ratio * 0.85);
+      ctx2d.strokeStyle = '#f3d08a';
+      ctx2d.lineWidth = 4.2 * ratio + 1.2;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      ctx2d.stroke();
+
+      ctx2d.globalAlpha = Math.max(0.1, ratio * 0.45);
+      ctx2d.strokeStyle = '#fff3d1';
+      ctx2d.lineWidth = 1.8;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR * 0.86, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.restore();
+      continue;
+    }
+
+    if (z.label === '千钧引爆') {
+      // Beat 3 Ironwall Lv12 R: Explosive molten gold-bronze rupture sunburst + 8 radial tectonic cracks
+      const burst = 1 - ratio;
+      const outerR = z.radius * (0.72 + 0.34 * burst);
+      const grad = ctx2d.createRadialGradient(
+        z.pos.x,
+        z.pos.y,
+        z.radius * 0.15,
+        z.pos.x,
+        z.pos.y,
+        outerR,
+      );
+      grad.addColorStop(0, `rgba(255, 243, 176, ${(0.34 * ratio).toFixed(3)})`);
+      grad.addColorStop(0.65, `rgba(242, 184, 75, ${(0.28 * ratio).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(200, 155, 84, 0)');
+      ctx2d.fillStyle = grad;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, outerR, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = Math.max(0.25, ratio * 0.98);
+      ctx2d.strokeStyle = '#fff3b0';
+      ctx2d.lineWidth = 5.5 * ratio + 1.5;
+      drawRegularPoly(z.pos.x, z.pos.y, outerR, 8, Math.PI / 8);
+      ctx2d.stroke();
+
+      ctx2d.strokeStyle = '#f3d08a';
+      ctx2d.lineWidth = 2.6 * ratio + 0.8;
+      for (let k = 0; k < 8; k += 1) {
+        const a = Math.PI / 8 + (k * Math.PI) / 4;
+        ctx2d.beginPath();
+        ctx2d.moveTo(z.pos.x + Math.cos(a) * 42, z.pos.y + Math.sin(a) * 42);
+        ctx2d.lineTo(z.pos.x + Math.cos(a) * outerR, z.pos.y + Math.sin(a) * outerR);
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+      continue;
+    }
+
+    if (z.label === '裂垣返冷' || z.label === '磐岩承压') {
+      const expand = 0.35 + 0.65 * (1 - ratio);
+      const curR = z.radius * expand;
+      ctx2d.globalAlpha = Math.max(0.14, ratio * 0.28);
+      ctx2d.fillStyle = hex;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, curR, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.globalAlpha = Math.max(0.3, ratio * 0.94);
+      ctx2d.strokeStyle = z.label === '裂垣返冷' ? '#fff3b0' : '#f3d08a';
+      ctx2d.lineWidth = 3.8 * ratio + 1.2;
+      drawRegularPoly(z.pos.x, z.pos.y, curR, 6, elapsedTime * 1.2);
+      ctx2d.stroke();
+      ctx2d.restore();
+      continue;
+    }
+
     ctx2d.globalAlpha = Math.max(0.08, ratio * 0.16);
     ctx2d.fillStyle = hex;
     ctx2d.beginPath();
@@ -2721,6 +3316,8 @@ function drawWorld(): void {
       drawTidebreakerPredictabilityOverlay(view, hero);
     } else if (activeHeroId === 'lanternkeeper') {
       drawLanternkeeperPredictabilityOverlay(view, hero);
+    } else if (activeHeroId === 'ironwall') {
+      drawIronwallPredictabilityOverlay(view, hero);
     }
   }
 
@@ -2781,6 +3378,36 @@ function drawWorld(): void {
         lanternFlashTone === 'bloom' && flashFade > 0.05
           ? '134, 239, 172'
           : '255, 243, 176';
+      grad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
+      grad.addColorStop(1, `rgba(${edgeRgb}, ${edgeAlpha.toFixed(3)})`);
+      ctx2d.fillStyle = grad;
+      ctx2d.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx2d.restore();
+    }
+  } else if (activeHeroId === 'ironwall') {
+    const iwSnap = hero ? heroSystem.getIronwallSnapshot(hero.id) : null;
+    const isActiveSeal = (iwSnap?.activeSealRings ?? 0) > 0;
+    const flashDur = ironwallFlashTone === 'tremor' ? 0.24 : 0.55;
+    const flashFade = Math.max(0, 1 - ironwallFlashAge / flashDur);
+    if (isActiveSeal || flashFade > 0.01) {
+      const edgeAlpha = Math.min(
+        0.38,
+        (isActiveSeal ? 0.1 : 0) +
+          flashFade * (ironwallFlashTone === 'detonate' ? 0.28 : ironwallFlashTone === 'tremor' ? 0.1 : 0.2),
+      );
+      ctx2d.save();
+      const grad = ctx2d.createRadialGradient(
+        VIEW_W * 0.5,
+        VIEW_H * 0.5,
+        VIEW_H * 0.36,
+        VIEW_W * 0.5,
+        VIEW_H * 0.5,
+        VIEW_W * 0.62,
+      );
+      const edgeRgb =
+        ironwallFlashTone === 'detonate' && flashFade > 0.05
+          ? '255, 224, 130'
+          : '200, 155, 84';
       grad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
       grad.addColorStop(1, `rgba(${edgeRgb}, ${edgeAlpha.toFixed(3)})`);
       ctx2d.fillStyle = grad;
@@ -3355,6 +3982,34 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     return true;
   },
   getLanternCueLog: () => lanternCueLog.map((c) => ({ ...c })),
+  getIronwallQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'ironwall') return null;
+    return computeIronwallQPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+      getM0PlayBounds(latestView),
+    );
+  },
+  getIronwallWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'ironwall') return null;
+    return computeIronwallWPreview(hero, latestView.units);
+  },
+  getIronwallEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'ironwall') return null;
+    return computeIronwallEPreview(hero, latestView.units);
+  },
+  getIronwallRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'ironwall') return null;
+    return computeIronwallRPreview(hero, latestView.units);
+  },
+  getIronwallCueLog: () => ironwallCueLog.map((c) => ({ ...c })),
   getNightswallowQPreview: () => {
     const hero = getHeroUnit(latestView);
     if (!hero || activeHeroId !== 'nightswallow') return null;
