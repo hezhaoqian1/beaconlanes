@@ -803,7 +803,7 @@ function stepSimulation(): void {
           scale: 1.38,
         });
         showBanner(
-          `✦ 绝境救下！长明庇护已挡下致命集火 (${lkSnap?.eternalBlockedDamage ?? 0}) ✦`,
+          `✦ 长明庇护挡下 ${lkSnap?.eternalBlockedDamage ?? 0} ✦`,
         );
         playLanternCue('r_save');
       } else if (z.label === '长明绽放') {
