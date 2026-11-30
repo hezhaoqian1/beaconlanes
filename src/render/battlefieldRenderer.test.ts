@@ -9,6 +9,9 @@ import { BattlefieldRenderer } from './battlefieldRenderer.ts';
 interface MockTextStats {
   text: string;
   style: { color: string };
+  x: number;
+  y: number;
+  visible: boolean;
   setTextCalls: number;
   setColorCalls: number;
   destroyed: boolean;
@@ -16,8 +19,8 @@ interface MockTextStats {
   setColor(next: string): MockTextStats;
   setOrigin(): MockTextStats;
   setDepth(): MockTextStats;
-  setVisible(): MockTextStats;
-  setPosition(): MockTextStats;
+  setVisible(v?: boolean): MockTextStats;
+  setPosition(x?: number, y?: number): MockTextStats;
   setScale(): MockTextStats;
   setAlpha(): MockTextStats;
   destroy(): void;
@@ -88,6 +91,9 @@ function createMockScene() {
         const obj: MockTextStats = {
           text: initialText,
           style: { color: style?.color ?? '#ffd966' },
+          x: _x,
+          y: _y,
+          visible: false,
           setTextCalls: 0,
           setColorCalls: 0,
           destroyed: false,
@@ -107,10 +113,13 @@ function createMockScene() {
           setDepth() {
             return this;
           },
-          setVisible() {
+          setVisible(v = true) {
+            this.visible = v;
             return this;
           },
-          setPosition() {
+          setPosition(nx?: number, ny?: number) {
+            if (typeof nx === 'number') this.x = nx;
+            if (typeof ny === 'number') this.y = ny;
             return this;
           },
           setScale() {
@@ -1066,6 +1075,121 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(recoilTexts[0].setTextCalls).toBe(recoilCalls);
     expect(shatterTexts[0].setTextCalls).toBe(shatterCalls);
     expect(createdTexts.length).toBe(baselineTexts);
+
+    renderer.destroy();
+  });
+
+  it('merges same-target damage within 0.30s, fans clustered AoE damage outward with zero overlap, and deduplicates nearby ember-chain callouts', () => {
+    const { scene, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice(0, 28);
+
+    const world = new SimWorld({
+      seed: 7309,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'starspark', 'tidebreaker'],
+    });
+    const baseView = world.getWorldView();
+    const playerId = baseView.playerHeroId;
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+
+    // 1. Same-target hits within 0.30s merge into one number while preserving fanned flank position
+    const hit1: SimEvent = {
+      type: 'damage',
+      tick: 10,
+      sourceId: playerId,
+      targetId: 9901,
+      amount: 140,
+      damageType: 'physical',
+      blocked: 0,
+      pos: { x: 600, y: 420 },
+    };
+    renderer.render(baseView, [hit1], 1 / 60, null);
+    const firstSlot = poolTexts.find((t) => t.visible && t.text === '-140')!;
+    expect(firstSlot).toBeDefined();
+    // Flanked laterally off the target center so enemy silhouette remains unobstructed
+    expect(Math.abs(firstSlot.x - 600)).toBeGreaterThanOrEqual(34);
+
+    // Advance 0.20s (< 0.30s) and land a second hit on the SAME target -> merges into '-320'
+    for (let f = 0; f < 12; f++) {
+      renderer.render(baseView, [], 1 / 60, null);
+    }
+    const hit2: SimEvent = { ...hit1, tick: 22, amount: 180 };
+    renderer.render(baseView, [hit2], 1 / 60, null);
+    const mergedSlots = poolTexts.filter((t) => t.visible && t.text === '-320');
+    expect(mergedSlots).toHaveLength(1);
+    expect(Math.abs(mergedSlots[0].x - 600)).toBeGreaterThanOrEqual(34);
+
+    // Advance 0.35s (> 0.30s) and land another hit -> spawns a fresh separate slot instead of merging
+    for (let f = 0; f < 22; f++) {
+      renderer.render(baseView, [], 1 / 60, null);
+    }
+    const hit3: SimEvent = { ...hit1, tick: 44, amount: 95 };
+    renderer.render(baseView, [hit3], 1 / 60, null);
+    expect(poolTexts.some((t) => t.visible && t.text === '-95')).toBe(true);
+
+    // Let previous texts expire cleanly
+    for (let f = 0; f < 60; f++) {
+      renderer.render(baseView, [], 1 / 60, null);
+    }
+
+    // 2. Simultaneous AoE on 6 tightly clustered enemies fans outward to BOTH sides with zero bounding-box overlap
+    const aoeEvents: SimEvent[] = [0, 1, 2, 3, 4, 5].map((i) => ({
+      type: 'damage',
+      tick: 120,
+      sourceId: playerId,
+      targetId: 9950 + i,
+      amount: 150 + i * 40,
+      damageType: 'physical',
+      blocked: 0,
+      pos: { x: 590 + (i % 3) * 14, y: 410 + Math.floor(i / 3) * 12 },
+    }));
+    renderer.render(baseView, aoeEvents, 1 / 60, null);
+    const activeDamage = poolTexts.filter((t) => t.visible && t.text.startsWith('-'));
+    expect(activeDamage.length).toBe(6);
+    expect(activeDamage.some((t) => t.x < 575)).toBe(true);
+    expect(activeDamage.some((t) => t.x > 625)).toBe(true);
+    for (let i = 0; i < activeDamage.length; i++) {
+      for (let j = i + 1; j < activeDamage.length; j++) {
+        const dx = Math.abs(activeDamage[i].x - activeDamage[j].x);
+        const dy = Math.abs(activeDamage[i].y - activeDamage[j].y);
+        expect(dx >= 50 || dy >= 20).toBe(true);
+      }
+    }
+
+    // 3. Simultaneous nearby '余烬星链' zones dedup to ONE '★ 余烬连锁!' callout within 0.25s / 140px
+    const multiChainView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9971,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 590, y: 410 },
+          radius: 140,
+          remainingTicks: 16,
+          totalTicks: 16,
+          color: 0xfef08a,
+          isDangerToPlayer: false,
+          label: '余烬星链',
+        },
+        {
+          id: 9972,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 615, y: 420 },
+          radius: 140,
+          remainingTicks: 16,
+          totalTicks: 16,
+          color: 0xfef08a,
+          isDangerToPlayer: false,
+          label: '余烬星链',
+        },
+      ],
+    };
+    renderer.render(multiChainView, [], 1 / 60, null);
+    expect(poolTexts.filter((t) => t.visible && t.text === '★ 余烬连锁!')).toHaveLength(1);
 
     renderer.destroy();
   });
