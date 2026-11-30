@@ -21,7 +21,7 @@ import {
   type StorageLike,
 } from '../sim/core/persistence.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
-import { SoundEngine } from '../audio/soundEngine.ts';
+import { SoundEngine, syncSanctuaryZoneAudio } from '../audio/soundEngine.ts';
 import { BattlefieldRenderer, type AimPreviewState } from '../render/battlefieldRenderer.ts';
 import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
@@ -220,6 +220,7 @@ export class BattleScene extends Phaser.Scene {
   private activeCastPreviewTimer = 0;
   private activeCastPreviewTarget: Vec2 | null = null;
   private hasPointerMoved = false;
+  private readonly seenAudioZoneIds = new Set<EntityId>();
 
   private cleanedUp = false;
 
@@ -403,6 +404,7 @@ export class BattleScene extends Phaser.Scene {
       steps += 1;
     }
 
+    let sanctuaryCastHeroId: EntityId | null = null;
     if (steps > 0) {
       this.latestView = this.world.getReadOnlyWorldView();
       const playerAliveAfterStep = this.findPlayerHero(this.latestView)?.alive ?? false;
@@ -415,10 +417,29 @@ export class BattleScene extends Phaser.Scene {
           this.syncMovementInput();
         }
       }
+      sanctuaryCastHeroId = syncSanctuaryZoneAudio(
+        this.latestView.zones,
+        this.latestView.tick,
+        this.seenAudioZoneIds,
+        this.soundEngine,
+      );
     }
 
     if (tickEvents.length > 0) {
-      this.soundEngine.processEvents(tickEvents, this.latestView.playerHeroId);
+      const soundEvents =
+        sanctuaryCastHeroId !== null
+          ? tickEvents.filter(
+              (ev) =>
+                !(
+                  ev.type === 'skill_cast' &&
+                  ev.slot === 'R' &&
+                  ev.heroId === sanctuaryCastHeroId
+                ),
+            )
+          : tickEvents;
+      if (soundEvents.length > 0) {
+        this.soundEngine.processEvents(soundEvents, this.latestView.playerHeroId);
+      }
       let closedCamp = false;
       for (let i = 0; i < tickEvents.length; i++) {
         const ev = tickEvents[i];
@@ -519,6 +540,7 @@ export class BattleScene extends Phaser.Scene {
     this.hasPointerMoved = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
+    this.seenAudioZoneIds.clear();
 
     this.syncHeroSkillMetadata(playerHeroId);
     this.hud.setRunModeBadge(
@@ -1376,6 +1398,7 @@ export class BattleScene extends Phaser.Scene {
     this.scale.off('resize', this.handleScaleResize, this);
 
     this.moveKeys = null;
+    this.seenAudioZoneIds.clear();
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();
     this.prepCamp?.destroy();

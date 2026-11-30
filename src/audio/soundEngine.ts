@@ -1,4 +1,4 @@
-import type { EntityId, SimEvent, SkillSlot } from '../sim/contracts.ts';
+import type { EntityId, SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
 
 export type AudioCueKind =
   | 'player_hit'
@@ -15,9 +15,20 @@ export type AudioCueKind =
   | 'tower_rebuilt'
   | 'beast_slain'
   | 'lane_leak'
+  | 'sanctuary_cast'
+  | 'sanctuary_deflect'
+  | 'sanctuary_clutch_save'
+  | 'sanctuary_bloom'
   | 'wave_start'
   | 'victory'
   | 'defeat';
+
+export type AlertAudioCueKind =
+  | 'lane_leak'
+  | 'sanctuary_cast'
+  | 'sanctuary_deflect'
+  | 'sanctuary_clutch_save'
+  | 'sanctuary_bloom';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -61,9 +72,21 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   tower_rebuilt: 0.35,
   beast_slain: 0.4,
   lane_leak: 5.5,
+  sanctuary_cast: 0.25,
+  sanctuary_deflect: 0.18,
+  sanctuary_clutch_save: 0.25,
+  sanctuary_bloom: 0.3,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
+};
+
+const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priority: number }>> = {
+  lane_leak: { gain: 0.9, priority: 88 },
+  sanctuary_cast: { gain: 0.94, priority: 86 },
+  sanctuary_deflect: { gain: 0.85, priority: 74 },
+  sanctuary_clutch_save: { gain: 0.98, priority: 94 },
+  sanctuary_bloom: { gain: 0.92, priority: 88 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -500,10 +523,11 @@ export class SoundEngine {
   }
 
   /**
-   * Triggers a rate-limited tactical alert cue (e.g. enemy leaking past a lane breach)
-   * while honoring mute state, per-kind cooldown, and hard voice caps.
+   * Triggers a rate-limited tactical alert or sanctuary cue (e.g. lane breach warning
+   * or Lanternkeeper 3-beat "不灭长明" climax) while honoring mute state, per-kind
+   * cooldown, and hard voice caps.
    */
-  triggerAlertCue(kind: 'lane_leak', tick = 0): boolean {
+  triggerAlertCue(kind: AlertAudioCueKind, tick = 0): boolean {
     if (this.disposed || this.muted || !this.ctx || !this.masterInput || this.ctx.state !== 'running') {
       return false;
     }
@@ -522,11 +546,12 @@ export class SoundEngine {
       return false;
     }
 
+    const spec = ALERT_CUE_SPECS[kind];
     const duration = this.synthesizeCue(
       {
         kind,
-        gain: 0.9,
-        priority: 88,
+        gain: spec.gain,
+        priority: spec.priority,
         pitch: 1.0,
         tick,
       },
@@ -702,6 +727,14 @@ export class SoundEngine {
           return this.playBeastSlain(ctx, bus, t0, gain);
         case 'lane_leak':
           return this.playLaneLeak(ctx, bus, t0, gain);
+        case 'sanctuary_cast':
+          return this.playSanctuaryCast(ctx, bus, t0, gain);
+        case 'sanctuary_deflect':
+          return this.playSanctuaryDeflect(ctx, bus, t0, gain);
+        case 'sanctuary_clutch_save':
+          return this.playSanctuaryClutchSave(ctx, bus, t0, gain);
+        case 'sanctuary_bloom':
+          return this.playSanctuaryBloom(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -1521,4 +1554,260 @@ export class SoundEngine {
     }
     return 1.62;
   }
+
+  private playSanctuaryCast(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Beat 1 ("长明庇护"): crisp lantern bell chime + warm perfect-fifth chord (C5 + G5 + D6, 14ms attack, ~1.0s tail)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.44,
+      freqStart: 1046.5, // C6 crisp chime strike
+      peakGain: 0.14 * gain,
+      attack: 0.008,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.28,
+      freqStart: 2093.0, // C7 bell overtone
+      peakGain: 0.055 * gain,
+      attack: 0.006,
+    });
+    // Subtle warm anchor (C4)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.88,
+      freqStart: 261.63,
+      peakGain: 0.09 * gain,
+      attack: 0.014,
+      hold: 0.16,
+    });
+    // Open perfect-fifth sanctuary chord: C5 (523.25) + G5 (783.99) + D6 (1174.66)
+    const chord = [
+      { freq: 523.25, type: 'triangle' as const, level: 0.14, delay: 0, dur: 1.0 },
+      { freq: 783.99, type: 'triangle' as const, level: 0.13, delay: 0.012, dur: 0.98 },
+      { freq: 1174.66, type: 'sine' as const, level: 0.11, delay: 0.024, dur: 0.96 },
+    ];
+    for (let i = 0; i < chord.length; i++) {
+      const n = chord[i];
+      this.scheduleTone(ctx, bus, {
+        type: n.type,
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.014,
+        hold: 0.15,
+        filterType: n.type === 'triangle' ? 'lowpass' : undefined,
+        filterFreqStart: n.type === 'triangle' ? 2800 : undefined,
+        filterFreqEnd: n.type === 'triangle' ? 1150 : undefined,
+      });
+    }
+    return 1.04;
+  }
+
+  private playSanctuaryDeflect(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Beat 2a ("长明抵挡"): crystalline parry ping (880Hz -> 1319Hz) + crisp shimmer transient
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.17,
+      freqStart: 880.0,
+      freqEnd: 1318.51,
+      peakGain: 0.18 * gain,
+      attack: 0.004,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.01,
+      duration: 0.14,
+      freqStart: 1975.53,
+      freqEnd: 2637.02,
+      peakGain: 0.075 * gain,
+      attack: 0.003,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.045,
+      peakGain: 0.065 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 3200,
+      freqEnd: 4800,
+      q: 2.2,
+    });
+    return 0.2;
+  }
+
+  private playSanctuaryClutchSave(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Beat 2b ("绝境救下"): ascending radiant C-major triad arpeggio (C6 -> E6 -> G6, 55ms spacing)
+    const arpeggio = [
+      { high: 1046.5, warm: 523.25 }, // C6 / C5
+      { high: 1318.51, warm: 659.25 }, // E6 / E5
+      { high: 1567.98, warm: 783.99 }, // G6 / G5
+    ];
+    for (let i = 0; i < arpeggio.length; i++) {
+      const start = t0 + i * 0.055;
+      const isTop = i === arpeggio.length - 1;
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start,
+        duration: isTop ? 0.56 : 0.34,
+        freqStart: arpeggio[i].high,
+        peakGain: (isTop ? 0.2 : 0.16) * gain,
+        attack: 0.008,
+        hold: isTop ? 0.08 : 0.03,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start,
+        duration: isTop ? 0.5 : 0.28,
+        freqStart: arpeggio[i].warm,
+        peakGain: (isTop ? 0.1 : 0.08) * gain,
+        attack: 0.01,
+        filterType: 'lowpass',
+        filterFreqStart: 2400,
+        filterFreqEnd: 1100,
+      });
+    }
+    // Crown shimmer overtone on G6 climax
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.115,
+      duration: 0.52,
+      freqStart: 2093.0, // C7
+      peakGain: 0.07 * gain,
+      attack: 0.012,
+    });
+    return 0.72;
+  }
+
+  private playSanctuaryBloom(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Beat 3 ("长明绽放"): warm resolving Fmaj9 bloom chord (F4 + C5 + A5 + C6 -> D6)
+    const bed = [
+      { freq: 349.23, type: 'triangle' as const, delay: 0, level: 0.13, dur: 0.88 }, // F4
+      { freq: 523.25, type: 'triangle' as const, delay: 0.025, level: 0.12, dur: 0.84 }, // C5
+      { freq: 880.0, type: 'sine' as const, delay: 0.055, level: 0.11, dur: 0.8 }, // A5
+      { freq: 1046.5, type: 'sine' as const, delay: 0.085, level: 0.11, dur: 0.72 }, // C6
+    ];
+    for (let i = 0; i < bed.length; i++) {
+      const n = bed[i];
+      this.scheduleTone(ctx, bus, {
+        type: n.type,
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.024,
+        hold: 0.16,
+        filterType: n.type === 'triangle' ? 'lowpass' : undefined,
+        filterFreqStart: n.type === 'triangle' ? 2000 : undefined,
+        filterFreqEnd: n.type === 'triangle' ? 920 : undefined,
+      });
+    }
+    // Melodic resolving lift C6 -> D6 (1174.66Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.15,
+      duration: 0.74,
+      freqStart: 1046.5,
+      freqEnd: 1174.66,
+      peakGain: 0.12 * gain,
+      attack: 0.03,
+      hold: 0.14,
+    });
+    return 0.95;
+  }
+}
+
+/**
+ * Inspects active SimWorld zones for unseen Lanternkeeper 3-beat "不灭长明" R markers
+ * (`长明庇护`, `长明抵挡`, `绝境救下`, `长明绽放`), plays corresponding rate-limited Web Audio
+ * cues, prunes expired zone IDs, and returns the caster hero ID if `sanctuary_cast` played
+ * so BattleScene can suppress the generic `skill_r` cue for that cast without harmonic clash.
+ */
+export function syncSanctuaryZoneAudio(
+  zones: readonly ZoneEffectState[],
+  tick: number,
+  seenZoneIds: Set<EntityId>,
+  engine: Pick<SoundEngine, 'triggerAlertCue'>,
+): EntityId | null {
+  let sanctuaryCastHeroId: EntityId | null = null;
+  let hasDeflect = false;
+  let hasClutchSave = false;
+  let hasBloom = false;
+
+  for (let i = 0; i < zones.length; i++) {
+    const zone = zones[i];
+    if (zone.remainingTicks <= 0 || seenZoneIds.has(zone.id)) {
+      continue;
+    }
+    if (zone.label === '长明庇护') {
+      seenZoneIds.add(zone.id);
+      if (sanctuaryCastHeroId === null) {
+        sanctuaryCastHeroId = zone.sourceId;
+      }
+    } else if (zone.label === '长明抵挡') {
+      seenZoneIds.add(zone.id);
+      hasDeflect = true;
+    } else if (zone.label === '绝境救下') {
+      seenZoneIds.add(zone.id);
+      hasClutchSave = true;
+    } else if (zone.label === '长明绽放') {
+      seenZoneIds.add(zone.id);
+      hasBloom = true;
+    }
+  }
+
+  if (seenZoneIds.size > 0) {
+    for (const id of seenZoneIds) {
+      let stillActive = false;
+      for (let i = 0; i < zones.length; i++) {
+        if (zones[i].id === id && zones[i].remainingTicks > 0) {
+          stillActive = true;
+          break;
+        }
+      }
+      if (!stillActive) {
+        seenZoneIds.delete(id);
+      }
+    }
+  }
+
+  if (hasClutchSave) {
+    engine.triggerAlertCue('sanctuary_clutch_save', tick);
+  }
+  let playedCast = false;
+  if (sanctuaryCastHeroId !== null) {
+    playedCast = engine.triggerAlertCue('sanctuary_cast', tick);
+  }
+  if (hasBloom) {
+    engine.triggerAlertCue('sanctuary_bloom', tick);
+  }
+  if (hasDeflect) {
+    engine.triggerAlertCue('sanctuary_deflect', tick);
+  }
+
+  return playedCast ? sanctuaryCastHeroId : null;
 }

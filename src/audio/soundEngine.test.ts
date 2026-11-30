@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { SimEvent, SkillSlot } from '../sim/contracts.ts';
+import type { SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
 import {
   planAudioCues,
   SoundEngine,
+  syncSanctuaryZoneAudio,
   type AudioCueKind,
 } from './soundEngine.ts';
 
@@ -1239,6 +1240,125 @@ describe('SoundEngine', () => {
     fakeCtx.currentTime = 2.0;
     engine.processEvents([slainEvent], PLAYER_ID);
     expect(fakeCtx.oscillators.length).toBeGreaterThanOrEqual(8);
+    engine.dispose();
+  });
+
+  it('synthesizes Lanternkeeper 3-beat sanctuary cues (cast, deflect, clutch_save, bloom) with cooldown and mute guards', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // Beat 1: sanctuary_cast (C5 + G5 + D6 + chime)
+    fakeCtx.currentTime = 1.0;
+    expect(engine.triggerAlertCue('sanctuary_cast', 60)).toBe(true);
+    const oscAfterCast = fakeCtx.oscillators.length;
+    expect(oscAfterCast).toBeGreaterThanOrEqual(5);
+    // Within 0.25s cooldown -> suppressed
+    fakeCtx.currentTime = 1.1;
+    expect(engine.triggerAlertCue('sanctuary_cast', 66)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterCast);
+
+    // Beat 2a: sanctuary_deflect (880 -> 1319Hz ping, 0.18s cooldown)
+    fakeCtx.currentTime = 1.3;
+    expect(engine.triggerAlertCue('sanctuary_deflect', 78)).toBe(true);
+    const oscAfterDeflect = fakeCtx.oscillators.length;
+    expect(oscAfterDeflect).toBeGreaterThan(oscAfterCast);
+    fakeCtx.currentTime = 1.4;
+    expect(engine.triggerAlertCue('sanctuary_deflect', 84)).toBe(false);
+    fakeCtx.currentTime = 1.52;
+    expect(engine.triggerAlertCue('sanctuary_deflect', 91)).toBe(true);
+    const oscAfterDeflect2 = fakeCtx.oscillators.length;
+    expect(oscAfterDeflect2).toBeGreaterThan(oscAfterDeflect);
+
+    // Beat 2b: sanctuary_clutch_save (ascending C6 -> E6 -> G6 triad arpeggio)
+    fakeCtx.currentTime = 1.7;
+    expect(engine.triggerAlertCue('sanctuary_clutch_save', 102)).toBe(true);
+    const oscAfterSave = fakeCtx.oscillators.length;
+    expect(oscAfterSave).toBeGreaterThanOrEqual(oscAfterDeflect2 + 6);
+
+    // Beat 3: sanctuary_bloom (resolving Fmaj9 chord)
+    fakeCtx.currentTime = 3.0;
+    expect(engine.triggerAlertCue('sanctuary_bloom', 180)).toBe(true);
+    const oscAfterBloom = fakeCtx.oscillators.length;
+    expect(oscAfterBloom).toBeGreaterThanOrEqual(oscAfterSave + 5);
+
+    // Muted suppresses all sanctuary cues
+    engine.setMuted(true);
+    fakeCtx.currentTime = 5.0;
+    expect(engine.triggerAlertCue('sanctuary_cast', 300)).toBe(false);
+    expect(engine.triggerAlertCue('sanctuary_clutch_save', 300)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterBloom);
+
+    engine.dispose();
+    expect(engine.triggerAlertCue('sanctuary_bloom', 360)).toBe(false);
+  });
+
+  it('syncSanctuaryZoneAudio deduplicates per-zone IDs, suppresses generic R cast overlap, and prunes expired zones', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, sourceId: number, label: string, remainingTicks = 20): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId,
+      pos: { x: 600, y: 760 },
+      radius: 50,
+      remainingTicks,
+      totalTicks: 24,
+      color: 0xfff3b0,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Beat 1: 3 ally halos from Lanternkeeper (sourceId=101) fire sanctuary_cast ONCE and return caster ID
+    fakeCtx.currentTime = 1.0;
+    const castZones = [
+      makeZone(901, PLAYER_ID, '长明庇护'),
+      makeZone(902, PLAYER_ID, '长明庇护'),
+      makeZone(903, PLAYER_ID, '长明庇护'),
+    ];
+    expect(syncSanctuaryZoneAudio(castZones, 60, seen, engine)).toBe(PLAYER_ID);
+    expect(seen.size).toBe(3);
+    const oscAfterCast = fakeCtx.oscillators.length;
+
+    // Next frame with same active zone IDs -> no duplicate trigger
+    fakeCtx.currentTime = 1.5;
+    expect(syncSanctuaryZoneAudio(castZones, 90, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterCast);
+
+    // Beat 2: deflect + clutch save arrive while Beat 1 zones have expired -> old IDs pruned
+    fakeCtx.currentTime = 2.0;
+    const beat2Zones = [
+      makeZone(904, COMPANION_ID, '长明抵挡', 12),
+      makeZone(905, COMPANION_ID, '绝境救下', 24),
+    ];
+    expect(syncSanctuaryZoneAudio(beat2Zones, 120, seen, engine)).toBeNull();
+    expect(seen.has(901)).toBe(false);
+    expect(seen.has(904)).toBe(true);
+    expect(seen.has(905)).toBe(true);
+    const oscAfterBeat2 = fakeCtx.oscillators.length;
+    expect(oscAfterBeat2).toBeGreaterThan(oscAfterCast + 6);
+
+    // Beat 3: bloom arrives -> plays once, then clears when zones empty
+    fakeCtx.currentTime = 3.2;
+    const beat3Zones = [
+      makeZone(906, PLAYER_ID, '长明绽放', 26),
+      makeZone(907, PLAYER_ID, '长明绽放', 26),
+    ];
+    expect(syncSanctuaryZoneAudio(beat3Zones, 192, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAfterBeat2 + 4);
+    expect(seen.size).toBe(2);
+
+    fakeCtx.currentTime = 4.0;
+    expect(syncSanctuaryZoneAudio([], 240, seen, engine)).toBeNull();
+    expect(seen.size).toBe(0);
+
     engine.dispose();
   });
 });

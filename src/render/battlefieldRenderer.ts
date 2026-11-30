@@ -329,6 +329,7 @@ export class BattlefieldRenderer {
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
   private readonly heroFacings = new Map<EntityId, number>();
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
+  private readonly heroMaxInvulnTicks = new Map<EntityId, number>();
   private readonly trackedDetonationZones = new Map<EntityId, TrackedDetonationZone>();
   private readonly activeZoneIdsScratch = new Set<EntityId>();
   private readonly seenCalloutZoneIds = new Set<EntityId>();
@@ -423,6 +424,7 @@ export class BattlefieldRenderer {
     this.prevHeroPositions.clear();
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
+    this.heroMaxInvulnTicks.clear();
     this.trackedDetonationZones.clear();
     this.activeZoneIdsScratch.clear();
 
@@ -685,6 +687,7 @@ export class BattlefieldRenderer {
     this.prevHeroPositions.clear();
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
+    this.heroMaxInvulnTicks.clear();
     this.trackedDetonationZones.clear();
     this.activeZoneIdsScratch.clear();
     this.scratchEnemies.length = 0;
@@ -1290,9 +1293,15 @@ export class BattlefieldRenderer {
       ) {
         continue;
       }
-      // Trigger one-shot burst rings & callout text for Phase-2 Splitter & Phase-3 tactical enemy events
+      // Trigger one-shot burst rings & callout text for tactical enemy events & Lanternkeeper 3-beat R rescue
+      const isSanctuaryZone =
+        zone.label === '长明庇护' ||
+        zone.label === '长明抵挡' ||
+        zone.label === '绝境救下' ||
+        zone.label === '长明绽放';
       if (
-        (zone.label === '夜隙裂解' ||
+        (isSanctuaryZone ||
+          zone.label === '夜隙裂解' ||
           zone.label === '裂解打断' ||
           zone.label === '蚀塔打断' ||
           zone.label === '塔基蚀弱' ||
@@ -1301,7 +1310,116 @@ export class BattlefieldRenderer {
         !this.seenCalloutZoneIds.has(zone.id)
       ) {
         this.seenCalloutZoneIds.add(zone.id);
-        if (zone.label === '夜隙裂解') {
+        if (zone.label === '长明庇护') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 18,
+            endRadius: zone.radius + 26,
+            color: 0xffe27a,
+            duration: 0.56,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 14,
+            endRadius: zone.radius + 40,
+            color: COLOR_WARM_IVORY,
+            duration: 0.44,
+          });
+        } else if (zone.label === '长明抵挡') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 14,
+            endRadius: zone.radius + 20,
+            color: 0xffd166,
+            duration: 0.28,
+          });
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: (zone.id * 0.9) % TAU,
+            startRadius: 10,
+            endRadius: 34,
+            color: 0xfff4c2,
+            duration: 0.22,
+          });
+        } else if (zone.label === '绝境救下') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: zone.radius + 34,
+            color: 0xffe47a,
+            duration: 0.62,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 16,
+            endRadius: zone.radius + 48,
+            color: 0xfff6d1,
+            duration: 0.48,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 84,
+            '★ 绝境救下!',
+            '#ffe885',
+            1.34,
+            1.45,
+            true,
+          );
+        } else if (zone.label === '长明绽放') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 16,
+            endRadius: zone.radius + 44,
+            color: 0x69f0ae,
+            duration: 0.54,
+          });
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: zone.radius + 26,
+            color: 0xffdf7a,
+            duration: 0.48,
+          });
+        } else if (zone.label === '夜隙裂解') {
           this.spawnEffect({
             kind: 'ring',
             x: zone.pos.x - 16,
@@ -1385,6 +1503,51 @@ export class BattlefieldRenderer {
       const total = Math.max(1, zone.totalTicks);
       const remainingRatio = clamp(zone.remainingTicks / total, 0, 1);
       const progress = 1 - remainingRatio;
+
+      // Bespoke translucent expanding ground ripples for Lanternkeeper 3-beat R rescue zones (never red)
+      if (isSanctuaryZone || zone.label === '不灭长明') {
+        if (zone.label === '不灭长明') {
+          const waveR = zone.radius * (0.38 + progress * 0.68);
+          g.fillStyle(0xffdf7a, 0.045 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, waveR, 36, 0, true, false);
+          g.lineStyle(2.4, 0xffe494, 0.72 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, waveR, 36, 0, false, true);
+          g.lineStyle(1.3, COLOR_WARM_IVORY, 0.55 * remainingRatio);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, waveR * 0.88, 24, t * 0.65);
+          continue;
+        }
+        const expandR = zone.radius * (0.68 + progress * 0.42);
+        if (zone.label === '长明绽放') {
+          g.fillStyle(0x69f0ae, 0.12 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 28, 0, true, false);
+          g.lineStyle(3.2, 0x69f0ae, 0.92 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 28, 0, false, true);
+          g.lineStyle(2.0, 0xffe47a, 0.88 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR * 0.74, 24, t * 0.9, false, true);
+        } else if (zone.label === '绝境救下') {
+          g.fillStyle(0xffe885, 0.14 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 28, 0, true, false);
+          g.lineStyle(3.4, 0xffe47a, 0.96 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 28, 0, false, true);
+          g.lineStyle(1.8, COLOR_WARM_IVORY, 0.9 * remainingRatio);
+          drawFourPointStar(g, zone.pos.x, zone.pos.y, expandR * 0.56, expandR * 0.2, t * 2.1, false, true);
+        } else if (zone.label === '长明抵挡') {
+          g.lineStyle(2.8, 0xffd166, 0.92 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 20, 0, false, true);
+          g.lineStyle(1.6, 0xfff4c2, 0.78 * remainingRatio);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, expandR * 0.82, 8, t * 2.4);
+        } else {
+          // '长明庇护' cast ground sigil
+          g.fillStyle(0xffdf7a, 0.11 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 24, 0, true, false);
+          g.lineStyle(2.8, 0xffe694, 0.9 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 24, 0, false, true);
+          g.lineStyle(1.4, COLOR_WARM_IVORY, 0.72 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR * 0.72, 6, t * 1.1, false, true);
+        }
+        continue;
+      }
+
       const isDelayedDetonation =
         (zone.detonateDamage !== undefined && zone.detonateDamage > 0) ||
         (zone.detonateRootTicks !== undefined && zone.detonateRootTicks > 0) ||
@@ -2754,6 +2917,9 @@ export class BattlefieldRenderer {
     const accent = unit.accentColor || COLOR_AMBER_GOLD;
 
     if (!unit.alive) {
+      if (this.heroMaxInvulnTicks.has(unit.id)) {
+        this.heroMaxInvulnTicks.delete(unit.id);
+      }
       // Downed hero: ghostly translucent ring + respawn countdown arc
       const respawnTicks = unit.respawnTicks ?? 0;
       const prevPeak = this.heroMaxRespawnTicks.get(unit.id) ?? 0;
@@ -2799,7 +2965,7 @@ export class BattlefieldRenderer {
 
     // Status rings (root/stun/invulnerable/haste/beast_buff)
     let hasControl = false;
-    let hasInvuln = false;
+    let invulnRemainingTicks = 0;
     let hasHaste = false;
     let hasBeastBuff = false;
     for (let i = 0; i < unit.statuses.length; i++) {
@@ -2807,9 +2973,23 @@ export class BattlefieldRenderer {
       if (st.remainingTicks <= 0) continue;
       const k = st.kind;
       if (k === 'root' || k === 'stun') hasControl = true;
-      if (k === 'invulnerable') hasInvuln = true;
+      if (k === 'invulnerable') {
+        invulnRemainingTicks = Math.max(invulnRemainingTicks, st.remainingTicks);
+      }
       if (k === 'haste') hasHaste = true;
       if (k === 'beast_buff') hasBeastBuff = true;
+    }
+    const hasInvuln = invulnRemainingTicks > 0;
+    let invulnRatio = 0;
+    if (hasInvuln) {
+      const prevMaxInvuln = this.heroMaxInvulnTicks.get(unit.id) ?? 0;
+      const maxInvuln = Math.max(prevMaxInvuln, invulnRemainingTicks, 1);
+      if (maxInvuln !== prevMaxInvuln) {
+        this.heroMaxInvulnTicks.set(unit.id, maxInvuln);
+      }
+      invulnRatio = clamp(invulnRemainingTicks / maxInvuln, 0, 1);
+    } else if (this.heroMaxInvulnTicks.has(unit.id)) {
+      this.heroMaxInvulnTicks.delete(unit.id);
     }
     if (hasBeastBuff) {
       g.lineStyle(2.4, 0x62e6c5, 0.82 + pulse * 0.16);
@@ -2826,8 +3006,36 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, x, y, r + 8, 4, t * 2, false, true);
     }
     if (hasInvuln) {
-      g.lineStyle(3, COLOR_WARM_IVORY, 0.96);
-      g.strokeCircle(x, y, r + 11);
+      // Backlit feathered vertical celestial light pillar + sanctuary ground flare behind hero silhouette
+      g.fillStyle(0xffe694, 0.18 + pulse * 0.06);
+      drawPolyEllipse(g, x, y + r * 0.25, (r + 18) * 2, (r + 10) * 1.2, 16, true, false);
+
+      // 4 softly feathered tapered vertical light tiers (smooth gradient fade upward, zero boxy cutoff)
+      const beamHalfBase = r + 7;
+      for (let tier = 0; tier < 4; tier++) {
+        const yBot = y + 4 - tier * 24;
+        const yTop = yBot - 28;
+        const wBot = beamHalfBase * (1 - tier * 0.13);
+        const wTop = beamHalfBase * (1 - (tier + 1) * 0.15);
+        const tierAlpha = (0.14 - tier * 0.032) + pulse * 0.025;
+        g.fillStyle(tier < 2 ? 0xffe27a : 0xfff3c4, Math.max(0.02, tierAlpha));
+        g.beginPath();
+        g.moveTo(x - wBot, yBot);
+        g.lineTo(x + wBot, yBot);
+        g.lineTo(x + wTop, yTop);
+        g.lineTo(x - wTop, yTop);
+        g.closePath();
+        g.fillPath();
+      }
+      // Warm-ivory tapered core beam
+      g.fillStyle(0xfff8dc, 0.15 + pulse * 0.05);
+      g.beginPath();
+      g.moveTo(x - r * 0.38, y + 2);
+      g.lineTo(x + r * 0.38, y + 2);
+      g.lineTo(x + r * 0.16, y - 92);
+      g.lineTo(x - r * 0.16, y - 92);
+      g.closePath();
+      g.fillPath();
     }
 
     // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
@@ -2837,6 +3045,35 @@ export class BattlefieldRenderer {
     if (unit.shield > 0) {
       g.lineStyle(2.8, 0xffe494, 0.94);
       drawRegularPolygon(g, x, y, r + 5, 6, t * 0.9, false, true);
+    }
+
+    // Luminous golden sanctuary dome + clockwise live countdown arc (drawn over hero, cleanly below HP bar)
+    if (hasInvuln) {
+      g.fillStyle(0xfff1a8, 0.11 + pulse * 0.04);
+      drawRegularPolygon(g, x, y, r + 12, 24, 0, true, false);
+      g.lineStyle(1.8, 0xfff7d6, 0.9);
+      drawRegularPolygon(g, x, y, r + 11, 24, 0, false, true);
+      g.lineStyle(1.3, 0xfdba74, 0.56);
+      drawRegularPolygon(g, x, y, r + 12, 6, t * 1.1, false, true);
+
+      const arcR = r + 16;
+      g.lineStyle(2.4, 0x6b5322, 0.42);
+      drawRegularPolygon(g, x, y, arcR, 24, 0, false, true);
+      g.lineStyle(3.4, 0xffe27a, 0.98);
+      drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * invulnRatio, 32);
+
+      const endAngle = -Math.PI / 2 + TAU * invulnRatio;
+      g.fillStyle(COLOR_WARM_IVORY, 0.98);
+      drawRegularPolygon(
+        g,
+        x + Math.cos(endAngle) * arcR,
+        y + Math.sin(endAngle) * arcR,
+        3.5,
+        4,
+        t * 3,
+        true,
+        false,
+      );
     }
 
     // Wide overhead HP (+Shield), Mana bar, and crisp hero name label
@@ -3245,14 +3482,15 @@ export class BattlefieldRenderer {
           const isPlayerHeal = ev.targetId === playerId;
           const isAllyHeal = isPlayerHeal || this.allyUnitIds.has(ev.targetId);
           if (isAllyHeal && (isPlayerHeal || (ev.amount >= 10 && isVisiblePos(ev.pos)))) {
+            const isMajorHeal = ev.amount >= 120;
             this.spawnFloatingText(
               ev.pos.x,
-              ev.pos.y - 20,
+              ev.pos.y - (isMajorHeal ? 32 : 20),
               `+${Math.round(ev.amount)}`,
               '#69f0ae',
-              0.94,
-              0.78,
-              isPlayerHeal,
+              isMajorHeal ? 1.14 : 0.94,
+              isMajorHeal ? 0.98 : 0.78,
+              isPlayerHeal || isMajorHeal,
             );
           }
           break;

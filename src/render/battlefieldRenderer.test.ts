@@ -332,4 +332,134 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Lanternkeeper 3-beat R rescue VFX (sanctuary dome + arc, deflect/bloom ripples, and one-shot clutch-save callout)', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+    const groundCounts = createdGraphics[1].__counts as { fillPath: number; strokePath: number };
+    const unitCounts = createdGraphics[2].__counts as { fillPath: number; strokePath: number };
+
+    const world = new SimWorld({
+      seed: 45209,
+      mode: 'standard_three_lane',
+      heroIds: ['lanternkeeper', 'tidebreaker', 'windplume'],
+    });
+    const baseView: SimWorldView = world.getWorldView();
+    const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Baseline render without invulnerable status
+    unitCounts.strokePath = 0;
+    renderer.render(baseView, [], 1 / 60, null);
+    const baselineUnitStrokes = unitCounts.strokePath;
+    const baselineTextCount = createdTexts.length;
+
+    // Beat 1: hero has invulnerable status + '长明庇护' zone -> sanctuary dome, countdown arc & ground ripple
+    const invulnHero = {
+      ...playerHero,
+      statuses: [
+        ...playerHero.statuses,
+        { id: 'lantern_r_invuln_1', kind: 'invulnerable' as const, remainingTicks: 120, magnitude: 1, sourceId: playerHero.id },
+      ],
+    };
+    const beat1View: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => (u.id === playerHero.id ? invulnHero : u)),
+      zones: [
+        {
+          id: 8101,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 50,
+          remainingTicks: 24,
+          totalTicks: 24,
+          color: 0xfff3b0,
+          isDangerToPlayer: false,
+          label: '长明庇护',
+        },
+      ],
+    };
+    unitCounts.strokePath = 0;
+    groundCounts.strokePath = 0;
+    renderer.render(beat1View, [], 1 / 60, null);
+    expect(unitCounts.strokePath).toBeGreaterThan(baselineUnitStrokes + 3);
+    expect(groundCounts.strokePath).toBeGreaterThan(0);
+    expect(createdTexts.length).toBe(baselineTextCount);
+
+    // Beat 2: '长明抵挡' + '绝境救下' -> spawns bold '★ 绝境救下!' exactly ONCE per zone id
+    const beat2View: SimWorldView = {
+      ...beat1View,
+      zones: [
+        {
+          id: 8102,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 44,
+          remainingTicks: 14,
+          totalTicks: 14,
+          color: 0xfdba74,
+          isDangerToPlayer: false,
+          label: '长明抵挡',
+        },
+        {
+          id: 8103,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 60,
+          remainingTicks: 26,
+          totalTicks: 26,
+          color: 0xfff3b0,
+          isDangerToPlayer: false,
+          label: '绝境救下',
+        },
+      ],
+    };
+    for (const t of poolTexts) {
+      t.setTextCalls = 0;
+    }
+    renderer.render(beat2View, [], 1 / 60, null);
+    const clutchSlotsAfterFirst = poolTexts.filter((t) => t.text === '★ 绝境救下!');
+    expect(clutchSlotsAfterFirst.length).toBe(1);
+    const clutchSetCallsFirst = clutchSlotsAfterFirst[0].setTextCalls;
+
+    // Next frame with same '绝境救下' zone id still active -> must NOT respawn duplicate callout
+    renderer.render(beat2View, [], 1 / 60, null);
+    expect(poolTexts.filter((t) => t.text === '★ 绝境救下!').length).toBe(1);
+    expect(clutchSlotsAfterFirst[0].setTextCalls).toBe(clutchSetCallsFirst);
+
+    // Beat 3: '长明绽放' + major ally heal (+240) -> renders bloom ripple and urgent '+240' emerald heal text
+    const beat3View: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 8104,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 64,
+          remainingTicks: 28,
+          totalTicks: 28,
+          color: 0xfff3b0,
+          isDangerToPlayer: false,
+          label: '长明绽放',
+        },
+      ],
+    };
+    const bloomHealEvent: SimEvent = {
+      type: 'heal',
+      tick: 320,
+      sourceId: playerHero.id,
+      targetId: playerHero.id,
+      amount: 240,
+      pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+    };
+    renderer.render(beat3View, [bloomHealEvent], 1 / 60, null);
+    expect(poolTexts.some((t) => t.text === '+240')).toBe(true);
+    expect(createdTexts.length).toBe(baselineTextCount);
+
+    renderer.destroy();
+  });
 });
