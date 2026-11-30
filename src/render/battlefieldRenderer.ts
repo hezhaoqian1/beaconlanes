@@ -1329,6 +1329,11 @@ export class BattlefieldRenderer {
         zone.label === '陨星焦坑' ||
         zone.label === '小星陨' ||
         zone.label === '余烬星链';
+      const isTidebreakerZone =
+        zone.label === '破浪斩杀' ||
+        zone.label === '饮潮反震' ||
+        zone.label === '断潮破盾' ||
+        zone.label === '沧海一断';
       const isCalloutZone =
         isSanctuaryZone ||
         zone.label === '裂垣返冷' ||
@@ -1338,6 +1343,9 @@ export class BattlefieldRenderer {
         zone.label === '长风远狙' ||
         zone.label === '陨星焦坑' ||
         zone.label === '余烬星链' ||
+        zone.label === '破浪斩杀' ||
+        zone.label === '饮潮反震' ||
+        zone.label === '断潮破盾' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -1522,6 +1530,72 @@ export class BattlefieldRenderer {
             '#fef08a',
             1.22,
             1.18,
+            true,
+          );
+        } else if (zone.label === '破浪斩杀') {
+          this.spawnEffect({
+            kind: 'slash',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2,
+            startRadius: 24,
+            endRadius: Math.max(64, zone.radius * 0.72),
+            color: 0xfff3b0,
+            duration: 0.3,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 56,
+            '★ 破浪斩杀!',
+            '#fef08a',
+            1.26,
+            1.2,
+            true,
+          );
+        } else if (zone.label === '饮潮反震') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 26,
+            endRadius: zone.radius + 18,
+            color: 0xffba7a,
+            duration: 0.38,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 62,
+            '★ 饮潮反震!',
+            '#ffba7a',
+            1.24,
+            1.22,
+            true,
+          );
+        } else if (zone.label === '断潮破盾') {
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: Math.PI / 6,
+            startRadius: 14,
+            endRadius: Math.max(46, zone.radius * 0.85),
+            color: 0x7dd3fc,
+            duration: 0.32,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 58,
+            '★ 断潮破盾!',
+            '#7dd3fc',
+            1.24,
+            1.2,
             true,
           );
         } else if (zone.label === '长明庇护') {
@@ -1998,6 +2072,68 @@ export class BattlefieldRenderer {
           drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.88, curR * 0.24, t * 2.4, false, true);
           fg.lineStyle(1.4, 0xfffbeb, alpha * 0.9);
           drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.52, curR * 0.16, Math.PI / 4 - t * 2.0, false, true);
+        }
+        continue;
+      }
+
+      // Bespoke bronze-amber & cyan-hex visuals for Tidebreaker ('破浪斩杀' / '饮潮反震' / '断潮破盾' / '沧海一断')
+      if (isTidebreakerZone) {
+        if (zone.label === '破浪斩杀') {
+          // Q2 <35% execute: molten gold-amber expanding wave-slash ring + twin crescent blade arcs
+          const fg = this.fxGraphics;
+          const curR = Math.max(24, zone.radius * (0.4 + progress * 0.65));
+          const alpha = Math.max(0.24, remainingRatio * 0.95);
+          fg.fillStyle(0xf2b84b, Math.max(0.04, remainingRatio * 0.13));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, true, false);
+          fg.lineStyle(3.4 * remainingRatio + 1.0, 0xfff3b0, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
+          const ang = this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2;
+          fg.lineStyle(2.8 * remainingRatio + 0.8, 0xffba7a, alpha);
+          drawArcPoly(fg, zone.pos.x, zone.pos.y, curR * 0.84, ang - 1.15, 2.3, 24);
+          fg.lineStyle(1.8 * remainingRatio + 0.5, 0xfffbeb, alpha * 0.92);
+          drawArcPoly(fg, zone.pos.x, zone.pos.y, curR * 0.66, ang - 0.85, 1.7, 20);
+        } else if (zone.label === '饮潮反震') {
+          // W expiry 190px absorbed-damage recoil burst: bronze-amber expanding surge + counter-rotating dashed ring
+          const curR = Math.max(28, zone.radius * (0.38 + progress * 0.66));
+          const alpha = Math.max(0.24, remainingRatio * 0.94);
+          g.fillStyle(0xe67e22, Math.max(0.04, remainingRatio * 0.11));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 24, 0, true, false);
+          g.lineStyle(3.4 * remainingRatio + 1.0, 0xffba7a, alpha);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
+          g.lineStyle(2.0, 0xfff3d1, alpha * 0.82);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, curR * 0.78, 16, -t * 1.8);
+        } else if (zone.label === '断潮破盾') {
+          // R actual shield/shieldbearer break: expanding cyan-white hexagonal shatter ring + 6 fracture rays
+          const fg = this.fxGraphics;
+          const curR = Math.max(20, zone.radius * (0.42 + progress * 0.68));
+          const alpha = Math.max(0.24, remainingRatio * 0.96);
+          const hexRot = t * 1.6;
+          fg.fillStyle(0x7dd3fc, Math.max(0.05, remainingRatio * 0.14));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 6, hexRot, true, false);
+          fg.lineStyle(3.4 * remainingRatio + 1.0, 0x7dd3fc, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 6, hexRot, false, true);
+          fg.lineStyle(1.8, 0xe0f2fe, alpha * 0.94);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.66, 6, hexRot + Math.PI / 6, false, true);
+          // 6 radial shield-shatter rays bursting outward from the broken hex perimeter
+          for (let k = 0; k < 6; k++) {
+            const a = hexRot + (TAU * k) / 6;
+            fg.lineBetween(
+              zone.pos.x + Math.cos(a) * (curR * 0.62),
+              zone.pos.y + Math.sin(a) * (curR * 0.62),
+              zone.pos.x + Math.cos(a) * (curR * 1.14),
+              zone.pos.y + Math.sin(a) * (curR * 1.14),
+            );
+          }
+        } else {
+          // '沧海一断' R lane-wide cleave corridor marker: translucent bronze-amber wave surge
+          const curR = Math.max(24, zone.radius * (0.72 + progress * 0.28));
+          const alpha = Math.max(0.22, remainingRatio * 0.88);
+          g.fillStyle(0xe67e22, Math.max(0.03, remainingRatio * 0.085));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 20, 0, true, false);
+          g.lineStyle(2.8 * remainingRatio + 0.8, 0xffba7a, alpha);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 20, 0, false, true);
+          g.lineStyle(1.5, 0xfff3d1, alpha * 0.72);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, curR * 0.72, 12, t * 1.4);
         }
         continue;
       }

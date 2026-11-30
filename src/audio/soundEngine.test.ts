@@ -1581,4 +1581,90 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('synthesizes and dispatches Tidebreaker battle cues (Q2 execute, W recoil, R cleave with R suppression & R shatter) with dedup & mute', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, label: string, remainingTicks = 16): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId: PLAYER_ID,
+      pos: { x: 600, y: 700 },
+      radius: 145,
+      remainingTicks,
+      totalTicks: remainingTicks,
+      color: 0xe67e22,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Q2 execute ('破浪斩杀') + W recoil ('饮潮反震')
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const suppressed0 = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(991, '破浪斩杀', 14), makeZone(992, '饮潮反震', 18)],
+        60,
+        seen,
+        engine,
+        suppressed0,
+      ),
+    ).toBeNull();
+    expect(suppressed0.size).toBe(0);
+    const oscAfterQW = fakeCtx.oscillators.length;
+    expect(oscAfterQW).toBeGreaterThanOrEqual(osc0 + 4);
+
+    // R cleave (multiple simultaneous '沧海一断' markers deduped to 1 cue + suppresses generic skill_r) + '断潮破盾'
+    fakeCtx.currentTime = 2.0;
+    const suppressedR = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(993, '沧海一断', 20),
+          makeZone(994, '沧海一断', 20),
+          makeZone(995, '断潮破盾', 16),
+        ],
+        120,
+        seen,
+        engine,
+        suppressedR,
+      ),
+    ).toBe(PLAYER_ID);
+    expect(suppressedR.has(PLAYER_ID)).toBe(true);
+    const oscAfterR = fakeCtx.oscillators.length;
+    expect(oscAfterR).toBeGreaterThanOrEqual(oscAfterQW + 5);
+    expect(seen.has(991)).toBe(false);
+    expect(seen.size).toBe(3);
+
+    // Same active R zones on next frame do NOT replay
+    fakeCtx.currentTime = 2.4;
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(993, '沧海一断', 10), makeZone(994, '沧海一断', 10), makeZone(995, '断潮破盾', 8)],
+        144,
+        seen,
+        engine,
+      ),
+    ).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterR);
+
+    // Prune & mute
+    expect(syncHeroZoneAudio([], 240, seen, engine)).toBeNull();
+    expect(seen.size).toBe(0);
+    engine.setMuted(true);
+    fakeCtx.currentTime = 5.0;
+    expect(engine.triggerAlertCue('tidebreaker_q2_execute', 300)).toBe(false);
+    expect(engine.triggerAlertCue('tidebreaker_w_burst', 300)).toBe(false);
+    expect(engine.triggerAlertCue('tidebreaker_r_cleave', 300)).toBe(false);
+    expect(engine.triggerAlertCue('tidebreaker_r_shatter', 300)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterR);
+
+    engine.dispose();
+  });
 });

@@ -960,4 +960,113 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Tidebreaker execute, recoil, shield-shatter, and lane cleave VFX with zero Earcut calls and one-shot callouts', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+    const groundCounts = createdGraphics[1].__counts as { strokePath: number; earcutCalls: number };
+    const fxCounts = createdGraphics[3].__counts as { strokePath: number; earcutCalls: number };
+
+    const world = new SimWorld({
+      seed: 7303,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'windplume', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const tidebreaker = baseView.units.find((u) => u.heroId === 'tidebreaker')!;
+    scene.cameras.main.scrollX = Math.max(0, tidebreaker.pos.x - 640);
+    scene.cameras.main.scrollY = Math.max(0, tidebreaker.pos.y - 360);
+
+    renderer.render(baseView, [], 1 / 60, null);
+    const baselineTexts = createdTexts.length;
+    const resetEarcut = () => {
+      for (const g of createdGraphics) {
+        (g.__counts as { earcutCalls: number }).earcutCalls = 0;
+      }
+    };
+    const totalEarcut = () =>
+      createdGraphics.reduce((sum, g) => sum + ((g.__counts as { earcutCalls: number }).earcutCalls ?? 0), 0);
+
+    const tideZonesView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9801,
+          team: 'ally',
+          sourceId: tidebreaker.id,
+          pos: { x: tidebreaker.pos.x, y: tidebreaker.pos.y - 30 },
+          radius: 145,
+          remainingTicks: 14,
+          totalTicks: 14,
+          color: 0xf2b84b,
+          isDangerToPlayer: false,
+          label: '破浪斩杀',
+        },
+        {
+          id: 9802,
+          team: 'ally',
+          sourceId: tidebreaker.id,
+          pos: { x: tidebreaker.pos.x, y: tidebreaker.pos.y },
+          radius: 190,
+          remainingTicks: 18,
+          totalTicks: 18,
+          color: 0xe67e22,
+          isDangerToPlayer: false,
+          label: '饮潮反震',
+        },
+        {
+          id: 9803,
+          team: 'ally',
+          sourceId: tidebreaker.id,
+          pos: { x: tidebreaker.pos.x + 60, y: tidebreaker.pos.y - 110 },
+          radius: 64,
+          remainingTicks: 16,
+          totalTicks: 16,
+          color: 0xffba7a,
+          isDangerToPlayer: false,
+          label: '断潮破盾',
+        },
+        {
+          id: 9804,
+          team: 'ally',
+          sourceId: tidebreaker.id,
+          pos: { x: tidebreaker.pos.x, y: tidebreaker.pos.y - 180 },
+          radius: 84,
+          remainingTicks: 18,
+          totalTicks: 20,
+          color: 0xe67e22,
+          isDangerToPlayer: false,
+          label: '沧海一断',
+        },
+      ],
+    };
+
+    resetEarcut();
+    groundCounts.strokePath = 0;
+    fxCounts.strokePath = 0;
+    renderer.render(tideZonesView, [], 1 / 60, null);
+    expect(totalEarcut()).toBe(0);
+    expect(groundCounts.strokePath).toBeGreaterThanOrEqual(4);
+    expect(fxCounts.strokePath).toBeGreaterThanOrEqual(4);
+
+    const execTexts = poolTexts.filter((t) => t.text === '★ 破浪斩杀!');
+    const recoilTexts = poolTexts.filter((t) => t.text === '★ 饮潮反震!');
+    const shatterTexts = poolTexts.filter((t) => t.text === '★ 断潮破盾!');
+    expect(execTexts.length).toBe(1);
+    expect(recoilTexts.length).toBe(1);
+    expect(shatterTexts.length).toBe(1);
+    const execCalls = execTexts[0].setTextCalls;
+    const recoilCalls = recoilTexts[0].setTextCalls;
+    const shatterCalls = shatterTexts[0].setTextCalls;
+
+    // Second frame with same zone ids -> no duplicate callouts and zero extra Phaser.Text allocations
+    renderer.render(tideZonesView, [], 1 / 60, null);
+    expect(execTexts[0].setTextCalls).toBe(execCalls);
+    expect(recoilTexts[0].setTextCalls).toBe(recoilCalls);
+    expect(shatterTexts[0].setTextCalls).toBe(shatterCalls);
+    expect(createdTexts.length).toBe(baselineTexts);
+
+    renderer.destroy();
+  });
 });

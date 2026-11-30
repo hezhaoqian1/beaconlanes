@@ -29,6 +29,10 @@ export type AudioCueKind =
   | 'starspark_r_telegraph'
   | 'starspark_r_impact'
   | 'starspark_chain_detonate'
+  | 'tidebreaker_q2_execute'
+  | 'tidebreaker_w_burst'
+  | 'tidebreaker_r_cleave'
+  | 'tidebreaker_r_shatter'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -48,7 +52,11 @@ export type AlertAudioCueKind =
   | 'windplume_r_snipe'
   | 'starspark_r_telegraph'
   | 'starspark_r_impact'
-  | 'starspark_chain_detonate';
+  | 'starspark_chain_detonate'
+  | 'tidebreaker_q2_execute'
+  | 'tidebreaker_w_burst'
+  | 'tidebreaker_r_cleave'
+  | 'tidebreaker_r_shatter';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -106,6 +114,10 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   starspark_r_telegraph: 0.28,
   starspark_r_impact: 0.3,
   starspark_chain_detonate: 0.14,
+  tidebreaker_q2_execute: 0.2,
+  tidebreaker_w_burst: 0.26,
+  tidebreaker_r_cleave: 0.3,
+  tidebreaker_r_shatter: 0.22,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -127,6 +139,10 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   starspark_r_telegraph: { gain: 0.92, priority: 88 },
   starspark_r_impact: { gain: 0.98, priority: 94 },
   starspark_chain_detonate: { gain: 0.86, priority: 82 },
+  tidebreaker_q2_execute: { gain: 0.92, priority: 86 },
+  tidebreaker_w_burst: { gain: 0.94, priority: 88 },
+  tidebreaker_r_cleave: { gain: 0.96, priority: 92 },
+  tidebreaker_r_shatter: { gain: 0.92, priority: 90 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -795,6 +811,14 @@ export class SoundEngine {
           return this.playStarsparkRImpact(ctx, bus, t0, gain);
         case 'starspark_chain_detonate':
           return this.playStarsparkChainDetonate(ctx, bus, t0, gain);
+        case 'tidebreaker_q2_execute':
+          return this.playTidebreakerQ2Execute(ctx, bus, t0, gain);
+        case 'tidebreaker_w_burst':
+          return this.playTidebreakerWBurst(ctx, bus, t0, gain);
+        case 'tidebreaker_r_cleave':
+          return this.playTidebreakerRCleave(ctx, bus, t0, gain);
+        case 'tidebreaker_r_shatter':
+          return this.playTidebreakerRShatter(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -2209,14 +2233,195 @@ export class SoundEngine {
     });
     return 0.32;
   }
+
+  private playTidebreakerQ2Execute(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Tidebreaker Q2 <35% execute ("破浪斩杀"): sharp crescent slash (520->220Hz) + bright finish chime (880->1175Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.24,
+      freqStart: 520.0,
+      freqEnd: 220.0,
+      peakGain: 0.16 * gain,
+      attack: 0.005,
+      filterType: 'lowpass',
+      filterFreqStart: 2800,
+      filterFreqEnd: 720,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.028,
+      duration: 0.22,
+      freqStart: 880.0,
+      freqEnd: 1174.66,
+      peakGain: 0.14 * gain,
+      attack: 0.006,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.09,
+      peakGain: 0.09 * gain,
+      attack: 0.003,
+      filterType: 'bandpass',
+      freqStart: 1800,
+      freqEnd: 3200,
+      q: 1.8,
+    });
+    return 0.28;
+  }
+
+  private playTidebreakerWBurst(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Tidebreaker W expiry recoil ("饮潮反震"): heavy tidal bass surge (120->48Hz) + amber counter chime (392->587Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.38,
+      freqStart: 120.0,
+      freqEnd: 48.0,
+      peakGain: 0.23 * gain,
+      attack: 0.008,
+      hold: 0.05,
+      filterType: 'lowpass',
+      filterFreqStart: 780,
+      filterFreqEnd: 200,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.03,
+      duration: 0.32,
+      freqStart: 392.0,
+      freqEnd: 587.33,
+      peakGain: 0.13 * gain,
+      attack: 0.008,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.24,
+      peakGain: 0.14 * gain,
+      attack: 0.005,
+      filterType: 'lowpass',
+      freqStart: 640,
+      freqEnd: 150,
+      q: 1.3,
+    });
+    return 0.42;
+  }
+
+  private playTidebreakerRCleave(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Tidebreaker R lane-wide cleave ("沧海一断"): sweeping heavy blade-wave drop (165->55Hz + 330->180Hz + 660->440Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.52,
+      freqStart: 165.0,
+      freqEnd: 55.0,
+      peakGain: 0.19 * gain,
+      attack: 0.008,
+      hold: 0.06,
+      filterType: 'lowpass',
+      filterFreqStart: 1600,
+      filterFreqEnd: 320,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.028,
+      duration: 0.44,
+      freqStart: 330.0,
+      freqEnd: 180.0,
+      peakGain: 0.15 * gain,
+      attack: 0.008,
+      filterType: 'lowpass',
+      filterFreqStart: 2200,
+      filterFreqEnd: 620,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.056,
+      duration: 0.36,
+      freqStart: 660.0,
+      freqEnd: 440.0,
+      peakGain: 0.1 * gain,
+      attack: 0.008,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.34,
+      peakGain: 0.16 * gain,
+      attack: 0.006,
+      filterType: 'bandpass',
+      freqStart: 1100,
+      freqEnd: 280,
+      q: 1.1,
+    });
+    return 0.56;
+  }
+
+  private playTidebreakerRShatter(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Tidebreaker R shield/shieldbearer shatter ("断潮破盾"): crisp crystalline hex crack (988->1480Hz + 1319->659Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.2,
+      freqStart: 987.77,
+      freqEnd: 1479.98,
+      peakGain: 0.16 * gain,
+      attack: 0.004,
+      filterType: 'lowpass',
+      filterFreqStart: 4200,
+      filterFreqEnd: 2000,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0 + 0.028,
+      duration: 0.24,
+      freqStart: 1318.51,
+      freqEnd: 659.25,
+      peakGain: 0.12 * gain,
+      attack: 0.005,
+      filterType: 'lowpass',
+      filterFreqStart: 3200,
+      filterFreqEnd: 920,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.11,
+      peakGain: 0.11 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 2800,
+      freqEnd: 4800,
+      q: 2.0,
+    });
+    return 0.28;
+  }
 }
 
 /**
- * Inspects active SimWorld zones for unseen hero climax markers (Lanternkeeper 3-beat "不灭长明"
- * and Ironwall heavy-tank Q/Passive/R 3-beat zones), plays rate-limited bespoke Web Audio cues,
- * prunes expired zone IDs, and returns the caster hero ID if a bespoke R-cast cue played
- * (`sanctuary_cast` or `ironwall_r_cast`) so BattleScene suppresses the generic D-major `skill_r`
- * without harmonic clash.
+ * Inspects active SimWorld zones for unseen hero climax markers (Lanternkeeper 3-beat "不灭长明",
+ * Ironwall heavy-tank Q/Passive/R 3-beat, Windplume pierce/snipe, Starspark meteor/chain, and
+ * Tidebreaker execute/recoil/cleave/shatter zones), plays rate-limited bespoke Web Audio cues,
+ * prunes expired zone IDs, and returns the caster hero ID (populating `suppressedUltimateHeroIds`)
+ * when a bespoke R-cast cue plays so BattleScene suppresses generic `skill_r` without harmonic clash.
  */
 export function syncHeroZoneAudio(
   zones: readonly ZoneEffectState[],
@@ -2240,6 +2445,10 @@ export function syncHeroZoneAudio(
   let hasStarsparkMinorTelegraph = false;
   let hasStarsparkRImpact = false;
   let hasStarsparkChain = false;
+  let hasTidebreakerQ2Execute = false;
+  let hasTidebreakerWBurst = false;
+  let tidebreakerRCleaveHeroId: EntityId | null = null;
+  let hasTidebreakerRShatter = false;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
@@ -2307,6 +2516,22 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         hasStarsparkChain = true;
         break;
+      case '破浪斩杀':
+        seenZoneIds.add(zone.id);
+        hasTidebreakerQ2Execute = true;
+        break;
+      case '饮潮反震':
+        seenZoneIds.add(zone.id);
+        hasTidebreakerWBurst = true;
+        break;
+      case '沧海一断':
+        seenZoneIds.add(zone.id);
+        if (tidebreakerRCleaveHeroId === null) tidebreakerRCleaveHeroId = zone.sourceId;
+        break;
+      case '断潮破盾':
+        seenZoneIds.add(zone.id);
+        hasTidebreakerRShatter = true;
+        break;
     }
   }
 
@@ -2347,14 +2572,29 @@ export function syncHeroZoneAudio(
     playedUltimateHeroId = playedUltimateHeroId ?? ironwallRCastHeroId;
     suppressedUltimateHeroIds?.add(ironwallRCastHeroId);
   }
-  if (
-    starsparkRTelegraphHeroId !== null &&
-    engine.triggerAlertCue('starspark_r_telegraph', tick)
-  ) {
-    playedUltimateHeroId = playedUltimateHeroId ?? starsparkRTelegraphHeroId;
-    suppressedUltimateHeroIds?.add(starsparkRTelegraphHeroId);
+  if (starsparkRTelegraphHeroId !== null) {
+    if (engine.triggerAlertCue('starspark_r_telegraph', tick)) {
+      playedUltimateHeroId = playedUltimateHeroId ?? starsparkRTelegraphHeroId;
+      suppressedUltimateHeroIds?.add(starsparkRTelegraphHeroId);
+    }
   } else if (hasStarsparkMinorTelegraph) {
     engine.triggerAlertCue('starspark_r_telegraph', tick);
+  }
+  if (
+    tidebreakerRCleaveHeroId !== null &&
+    engine.triggerAlertCue('tidebreaker_r_cleave', tick)
+  ) {
+    playedUltimateHeroId = playedUltimateHeroId ?? tidebreakerRCleaveHeroId;
+    suppressedUltimateHeroIds?.add(tidebreakerRCleaveHeroId);
+  }
+  if (hasTidebreakerRShatter) {
+    engine.triggerAlertCue('tidebreaker_r_shatter', tick);
+  }
+  if (hasTidebreakerWBurst) {
+    engine.triggerAlertCue('tidebreaker_w_burst', tick);
+  }
+  if (hasTidebreakerQ2Execute) {
+    engine.triggerAlertCue('tidebreaker_q2_execute', tick);
   }
   if (hasBloom) {
     engine.triggerAlertCue('sanctuary_bloom', tick);
