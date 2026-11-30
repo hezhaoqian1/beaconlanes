@@ -285,4 +285,142 @@ describe('Nightswallow (掠影暗羽·夜燕) real SimWorld M1 integration', () 
     // Exact 1x beast_buff overkill splash (if SimWorld double-multiplied by 1.18^2, this would exceed expectedOverkill by +18%!)
     expect(actualSplashDamage).toBeCloseTo(expectedOverkill, 1);
   });
+
+  it('[R4-CROSS-1] blocks Q doubleHits/slow on out-of-leash (>345px) dormant beast, preserves featherReady on invulnerable W, and excludes invulnerables from E silenceCount', () => {
+    const heroSystem = createHeroSystem();
+    let beastTested = false;
+    let beastId = -1;
+    let beastMaxHp = 0;
+    let qDoubleHits = -1;
+
+    const beastWorld = new SimWorld({
+      seed: 6651,
+      mode: 'standard_three_lane',
+      heroIds: ['nightswallow', 'ironwall', 'windplume'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            return undefined;
+          }
+          if (hero.isPlayer && ctx.world.wave === 6 && ctx.world.phase === 'wave' && !beastTested) {
+            const beast = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'beast' && u.team === 'neutral',
+            );
+            if (!beast) return heroSystem.hooks.onHeroTick?.(ctx, hero);
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              } else if (u.alive && u.kind === 'hero' && !u.isPlayer) {
+                const liveComp = ctx.getUnit(u.id);
+                if (liveComp) liveComp.pos = { x: 100, y: 1200 };
+              }
+            }
+            beastId = beast.id;
+            beastMaxHp = beast.maxHp;
+            const dirSign = beast.pos.x > ctx.world.mapWidth * 0.5 ? -1 : 1;
+            // Stand 370px from dormant beast (> 345px beast leash, inside Q 360+72px convergence!)
+            hero.pos = { x: beast.pos.x + dirSign * 370, y: beast.pos.y };
+            hero.mana = hero.maxMana;
+            heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: beast.pos.x, y: beast.pos.y });
+            qDoubleHits = heroSystem.getNightswallowSnapshot(hero.id, ctx.world.tick).lastQDoubleHits;
+            beastTested = true;
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let t = 0; t < 35000; t += 1) {
+      const v = beastWorld.getReadOnlyWorldView();
+      if (v.phase === 'prep') beastWorld.enqueueCommand({ type: 'start_wave_early' });
+      beastWorld.step();
+      if (beastTested) break;
+    }
+
+    expect(beastTested).toBe(true);
+    const liveBeast = beastWorld.getWorldView().units.find((u) => u.id === beastId)!;
+    expect(liveBeast.hp).toBe(beastMaxHp);
+    expect(liveBeast.statuses.filter((s) => s.kind === 'slow')).toHaveLength(0);
+    expect(qDoubleHits).toBe(0);
+
+    // W backstab onto invulnerable enemy preserves featherReady & zero mark; E next to 1 normal + 1 invulnerable only silences & counts the normal enemy
+    const weSystem = createHeroSystem();
+    let weTested = false;
+    let featherReadyAfterInvulnW = false;
+    let invulnMarksAfterW = -1;
+    let eSilenceCount = -1;
+    let invulnSilencesAfterE = -1;
+    let normalSilencedAfterE = false;
+
+    const weWorld = new SimWorld({
+      seed: 6652,
+      mode: 'm0_single_lane',
+      heroIds: ['nightswallow'],
+      hooks: {
+        ...weSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !weTested) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length >= 2) {
+              while ((hero.level ?? 1) < 2) {
+                weSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              const inv = ctx.getUnit(enemies[0]!.id)!;
+              const normal = ctx.getUnit(enemies[1]!.id)!;
+              for (const u of enemies.slice(2)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+              const baseX = hero.pos.x;
+              const baseY = hero.pos.y - 140;
+              inv.pos = { x: baseX, y: baseY };
+              inv.facing = Math.PI / 2; // Facing south, so landing north of inv is a backstab!
+              ctx.applyStatus(inv.id, {
+                kind: 'invulnerable',
+                sourceId: inv.id,
+                remainingTicks: 180,
+                magnitude: 1,
+              });
+              // Keep normal enemy >200px away during W so W only tries to backstab inv
+              normal.pos = { x: baseX + 260, y: baseY };
+              normal.maxHp = 2000;
+              normal.hp = 2000;
+
+              hero.mana = hero.maxMana;
+              weSystem.hooks.onHeroSkillCast?.(ctx, hero, 'W', { x: baseX, y: baseY - 30 });
+              featherReadyAfterInvulnW = weSystem.getNightswallowSnapshot(hero.id, ctx.world.tick).featherReady;
+              invulnMarksAfterW = inv.statuses.filter((s) => s.kind === 'mark').length;
+
+              // Bring normal enemy into E's 180px radius alongside invulnerable enemy and cast E
+              normal.pos = { x: hero.pos.x + 60, y: hero.pos.y };
+              hero.mana = hero.maxMana;
+              weSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E');
+              eSilenceCount = weSystem.getNightswallowSnapshot(hero.id, ctx.world.tick).lastESilenceCount;
+              invulnSilencesAfterE = inv.statuses.filter((s) => s.kind === 'silence').length;
+              normalSilencedAfterE = normal.statuses.some((s) => s.kind === 'silence' && s.remainingTicks > 0);
+              weTested = true;
+            }
+          }
+          return weSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    weWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !weTested; i += 1) {
+      weWorld.step();
+    }
+
+    expect(weTested).toBe(true);
+    expect(featherReadyAfterInvulnW).toBe(true);
+    expect(invulnMarksAfterW).toBe(0);
+    expect(eSilenceCount).toBe(1);
+    expect(invulnSilencesAfterE).toBe(0);
+    expect(normalSilencedAfterE).toBe(true);
+  });
 });

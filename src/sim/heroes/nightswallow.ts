@@ -277,6 +277,10 @@ function hasRootStatus(hero: UnitState): boolean {
   return hero.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0);
 }
 
+function hasInvulnerableStatus(unit: UnitState): boolean {
+  return unit.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0);
+}
+
 function isValidVec2(v?: Vec2): v is Vec2 {
   return Boolean(v && Number.isFinite(v.x) && Number.isFinite(v.y));
 }
@@ -954,6 +958,8 @@ function triggerFeatherPassiveProc(
   if (!state.featherReady || !target.alive || target.team === hero.team) {
     return { dealt: 0, expectedMitigated: 0 };
   }
+  const prevMarkExpiry = state.markedTargets.get(target.id);
+  const prevStatusLen = target.statuses.length;
   state.featherReady = false;
   state.lastCombatTick = ctx.world.tick;
   state.lastKnownTick = ctx.world.tick;
@@ -987,6 +993,22 @@ function triggerFeatherPassiveProc(
     sourceKind: 'skill',
     originPos,
   });
+  if (dealt <= 0 && target.alive && target.hp > 0) {
+    // Damage was fully negated (e.g. invulnerable target or returning/out-of-leash beast):
+    // restore passive charge and roll back the freshly-added mark.
+    state.featherReady = true;
+    if (prevMarkExpiry === undefined) {
+      state.markedTargets.delete(target.id);
+    } else {
+      state.markedTargets.set(target.id, prevMarkExpiry);
+    }
+    for (let i = target.statuses.length - 1; i >= prevStatusLen; i -= 1) {
+      if (target.statuses[i]?.kind === 'mark' && target.statuses[i]?.sourceId === hero.id) {
+        target.statuses.splice(i, 1);
+      }
+    }
+    return { dealt: 0, expectedMitigated: 0 };
+  }
   return { dealt, expectedMitigated };
 }
 
@@ -1266,23 +1288,13 @@ export function castNightswallowSkill(
           continue;
         }
 
-        if (inConverge) {
-          doubleHits += 1;
-          ctx.applyStatus(enemy.id, {
-            kind: 'slow',
-            sourceId: hero.id,
-            remainingTicks: NIGHTSWALLOW_Q_SLOW_TICKS,
-            magnitude: NIGHTSWALLOW_Q_SLOW_MAGNITUDE,
-          });
-        }
-
         const dmgAmount = inConverge
           ? enemy.id === primaryConvergeId
             ? doubleDamage
             : baseDamage * NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT
           : baseDamage;
 
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: hero.id,
           targetId: enemy.id,
           amount: dmgAmount,
@@ -1290,6 +1302,21 @@ export function castNightswallowSkill(
           armorPen,
           sourceKind: 'skill',
         });
+        if (dealt <= 0) {
+          continue;
+        }
+
+        if (inConverge) {
+          doubleHits += 1;
+          if (isUnitLiving(enemy)) {
+            ctx.applyStatus(enemy.id, {
+              kind: 'slow',
+              sourceId: hero.id,
+              remainingTicks: NIGHTSWALLOW_Q_SLOW_TICKS,
+              magnitude: NIGHTSWALLOW_Q_SLOW_MAGNITUDE,
+            });
+          }
+        }
 
         if (!enemy.alive) {
           onNightswallowKill(ctx, hero, enemy, state);
@@ -1541,15 +1568,19 @@ export function castNightswallowSkill(
 
       let silenceCount = 0;
       for (const enemy of enemies) {
+        if (hasInvulnerableStatus(enemy)) {
+          continue;
+        }
+        // Apply silence before damage so lethal E still suppresses Splitter Elite death-cleave;
+        // SimWorld.applyStatus already blocks dormant/returning beasts and dealt > 0 guards silenceCount.
         ctx.applyStatus(enemy.id, {
           kind: 'silence',
           sourceId: hero.id,
           remainingTicks: silenceTicks,
           magnitude: 1,
         });
-        silenceCount += 1;
 
-        ctx.applyDamage({
+        const dealt = ctx.applyDamage({
           sourceId: hero.id,
           targetId: enemy.id,
           amount: damage,
@@ -1557,6 +1588,10 @@ export function castNightswallowSkill(
           magicPen,
           sourceKind: 'skill',
         });
+        if (dealt <= 0) {
+          continue;
+        }
+        silenceCount += 1;
 
         if (!enemy.alive) {
           onNightswallowKill(ctx, hero, enemy, state);
@@ -1623,7 +1658,7 @@ export function castNightswallowSkill(
 
       // Lv12 (Rank 2): 0.8s stun
       const isRank2 = rank >= 2;
-      if (isRank2 && isUnitLiving(target)) {
+      if (isRank2 && isUnitLiving(target) && !hasInvulnerableStatus(target)) {
         ctx.applyStatus(target.id, {
           kind: 'stun',
           sourceId: hero.id,

@@ -570,6 +570,17 @@ function pulseLanternPathDamage(
     if (dist > LANTERNKEEPER_E_HALF_WIDTH + enemy.radius) {
       continue;
     }
+    const dealt = ctx.applyDamage({
+      sourceId: hero.id,
+      targetId: enemy.id,
+      amount: path.damagePerPulse,
+      damageType: 'magic',
+      magicPen: path.magicPen,
+      sourceKind: 'dot',
+    });
+    if (dealt <= 0 || !isUnitLiving(enemy)) {
+      continue;
+    }
     // 间歇灼光仅打断非首领/非巨兽的冲锋/高速敌军，避免无条件每秒定身首领
     if (
       enemy.kind !== 'boss' &&
@@ -583,14 +594,6 @@ function pulseLanternPathDamage(
         magnitude: 1,
       });
     }
-    ctx.applyDamage({
-      sourceId: hero.id,
-      targetId: enemy.id,
-      amount: path.damagePerPulse,
-      damageType: 'magic',
-      magicPen: path.magicPen,
-      sourceKind: 'dot',
-    });
   }
 }
 
@@ -876,13 +879,7 @@ export function castLanternkeeperSkill(
           ctx.applyHeal(hero.id, u.id, healAmt);
           triggerAfterglowOnAid(ctx, hero, u, state);
         } else if (u.team !== hero.team && !shouldSkipDormantNeutralBeast(hero, u)) {
-          ctx.applyStatus(u.id, {
-            kind: 'slow',
-            sourceId: hero.id,
-            remainingTicks: LANTERNKEEPER_Q_SLOW_TICKS,
-            magnitude: LANTERNKEEPER_Q_SLOW_MAGNITUDE,
-          });
-          ctx.applyDamage({
+          const dealt = ctx.applyDamage({
             sourceId: hero.id,
             targetId: u.id,
             amount: enemyDamage,
@@ -891,6 +888,14 @@ export function castLanternkeeperSkill(
             sourceKind: 'skill',
             originPos: aimPoint,
           });
+          if (dealt > 0 && isUnitLiving(u)) {
+            ctx.applyStatus(u.id, {
+              kind: 'slow',
+              sourceId: hero.id,
+              remainingTicks: LANTERNKEEPER_Q_SLOW_TICKS,
+              magnitude: LANTERNKEEPER_Q_SLOW_MAGNITUDE,
+            });
+          }
         }
       }
 

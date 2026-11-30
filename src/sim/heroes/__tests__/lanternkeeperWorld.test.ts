@@ -253,4 +253,77 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
       computeWorldDigest(finalView),
     );
   });
+
+  it('[R4-CROSS-1] skips Q slow and E interrupt root on zero-damage invulnerable enemy while still applying them to normal enemies', () => {
+    const heroSystem = createHeroSystem();
+    let tested = false;
+    let normalSlowAfterQ = false;
+    let invulnSlowAfterQ = true;
+    let normalRootAfterE = false;
+    let invulnRootAfterE = true;
+
+    const world = new SimWorld({
+      seed: 6661,
+      mode: 'm0_single_lane',
+      heroIds: ['lanternkeeper'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !tested) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length >= 2) {
+              while ((hero.level ?? 1) < 2) {
+                heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              const normal = ctx.getUnit(enemies[0]!.id)!;
+              const inv = ctx.getUnit(enemies[1]!.id)!;
+              for (const u of enemies.slice(2)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+
+              const baseX = hero.pos.x;
+              const baseY = hero.pos.y - 160;
+              normal.pos = { x: baseX - 24, y: baseY };
+              normal.maxHp = 2000;
+              normal.hp = 2000;
+              normal.moveSpeed = 240; // >= 195px/s so Lanternkeeper E interrupts with root
+              inv.pos = { x: baseX + 24, y: baseY };
+              inv.maxHp = 2000;
+              inv.hp = 2000;
+              inv.moveSpeed = 240;
+              ctx.applyStatus(inv.id, {
+                kind: 'invulnerable',
+                sourceId: inv.id,
+                remainingTicks: 180,
+                magnitude: 1,
+              });
+
+              hero.mana = hero.maxMana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: baseX, y: baseY });
+              normalSlowAfterQ = normal.statuses.some((s) => s.kind === 'slow' && s.remainingTicks > 0);
+              invulnSlowAfterQ = inv.statuses.some((s) => s.kind === 'slow' && s.remainingTicks > 0);
+
+              hero.mana = hero.maxMana;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'E', { x: baseX, y: baseY });
+              normalRootAfterE = normal.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0);
+              invulnRootAfterE = inv.statuses.some((s) => s.kind === 'root' && s.remainingTicks > 0);
+              tested = true;
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !tested; i += 1) {
+      world.step();
+    }
+
+    expect(tested).toBe(true);
+    expect(normalSlowAfterQ).toBe(true);
+    expect(invulnSlowAfterQ).toBe(false);
+    expect(normalRootAfterE).toBe(true);
+    expect(invulnRootAfterE).toBe(false);
+  });
 });

@@ -165,4 +165,131 @@ describe('Windplume real SimWorld battle integration', () => {
     expect(hasteStatuses).toHaveLength(1);
     expect(hasteStatuses[0]?.magnitude).toBeCloseTo(0.25, 5);
   });
+
+  it('[R4-CROSS-1] blocks Q/R windStacks on out-of-leash (>345px) dormant beast and blocks W windStacks/slow/knockback on zero-damage invulnerable enemy', () => {
+    const heroSystem = createHeroSystem();
+    let beastTested = false;
+    let beastId = -1;
+    let beastMaxHp = 0;
+    let stacksAfterQ = -1;
+    let stacksAfterR = -1;
+
+    const beastWorld = new SimWorld({
+      seed: 6641,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+            }
+            return undefined;
+          }
+          if (hero.isPlayer && ctx.world.wave === 6 && ctx.world.phase === 'wave' && !beastTested) {
+            const beast = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'beast' && u.team === 'neutral',
+            );
+            if (!beast) return heroSystem.hooks.onHeroTick?.(ctx, hero);
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              } else if (u.alive && u.kind === 'hero' && !u.isPlayer) {
+                const liveComp = ctx.getUnit(u.id);
+                if (liveComp) liveComp.pos = { x: 100, y: 1200 };
+              }
+            }
+            while ((hero.level ?? 1) < 6) {
+              heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+            }
+            beastId = beast.id;
+            beastMaxHp = beast.maxHp;
+            const dirSign = beast.pos.x > ctx.world.mapWidth * 0.5 ? -1 : 1;
+            // Stand 365px from dormant beast (> 345px beast leash, inside Q 380px & R 860px!)
+            hero.pos = { x: beast.pos.x + dirSign * 365, y: beast.pos.y };
+            hero.mana = hero.maxMana;
+            heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: beast.pos.x, y: beast.pos.y });
+            stacksAfterQ = heroSystem.getWindplumeSnapshot(hero.id).windStacks;
+
+            hero.mana = hero.maxMana;
+            heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', { x: beast.pos.x, y: beast.pos.y });
+            stacksAfterR = heroSystem.getWindplumeSnapshot(hero.id).windStacks;
+            beastTested = true;
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let t = 0; t < 35000; t += 1) {
+      const v = beastWorld.getReadOnlyWorldView();
+      if (v.phase === 'prep') beastWorld.enqueueCommand({ type: 'start_wave_early' });
+      beastWorld.step();
+      if (beastTested) break;
+    }
+
+    expect(beastTested).toBe(true);
+    const liveBeast = beastWorld.getWorldView().units.find((u) => u.id === beastId)!;
+    expect(liveBeast.hp).toBe(beastMaxHp);
+    expect(liveBeast.statuses.filter((s) => s.kind === 'slow')).toHaveLength(0);
+    expect(stacksAfterQ).toBe(0);
+    expect(stacksAfterR).toBe(0);
+
+    // W next to an invulnerable enemy must not grant windStacks, slow, or knockback
+    const wSystem = createHeroSystem();
+    let wTested = false;
+    let stacksAfterW = -1;
+    let invulnPosBefore = { x: 0, y: 0 };
+    let invulnPosAfter = { x: 0, y: 0 };
+    let invulnSlowsAfterW = -1;
+
+    const wWorld = new SimWorld({
+      seed: 6642,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume'],
+      hooks: {
+        ...wSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !wTested) {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length >= 1) {
+              const inv = ctx.getUnit(enemies[0]!.id)!;
+              for (const u of enemies.slice(1)) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 99999, damageType: 'true' });
+              }
+              inv.pos = { x: hero.pos.x, y: hero.pos.y - 60 };
+              ctx.applyStatus(inv.id, {
+                kind: 'invulnerable',
+                sourceId: inv.id,
+                remainingTicks: 180,
+                magnitude: 1,
+              });
+              invulnPosBefore = { x: inv.pos.x, y: inv.pos.y };
+              hero.mana = hero.maxMana;
+              wSystem.hooks.onHeroSkillCast?.(ctx, hero, 'W', { x: hero.pos.x, y: hero.pos.y + 240 });
+              stacksAfterW = wSystem.getWindplumeSnapshot(hero.id).windStacks;
+              invulnPosAfter = { x: inv.pos.x, y: inv.pos.y };
+              invulnSlowsAfterW = inv.statuses.filter((s) => s.kind === 'slow').length;
+              wTested = true;
+            }
+          }
+          return wSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    wWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !wTested; i += 1) {
+      wWorld.step();
+    }
+
+    expect(wTested).toBe(true);
+    expect(stacksAfterW).toBe(0);
+    expect(invulnSlowsAfterW).toBe(0);
+    expect(invulnPosAfter.x).toBeCloseTo(invulnPosBefore.x, 3);
+    expect(invulnPosAfter.y).toBeCloseTo(invulnPosBefore.y, 3);
+  });
 });
