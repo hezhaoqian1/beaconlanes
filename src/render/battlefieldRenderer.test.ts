@@ -508,4 +508,121 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Ironwall 5-zone heavy-tank VFX (Q refund callout, passive rock wave, octagonal R wall + Lv12 molten charge, tremor, and detonation callout)', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+    const groundCounts = createdGraphics[1].__counts as { fillPath: number; strokePath: number };
+
+    const world = new SimWorld({
+      seed: 46101,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'lanternkeeper'],
+    });
+    const baseView: SimWorldView = world.getWorldView();
+    const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Prime unit labels
+    renderer.render(baseView, [], 1 / 60, null);
+    const baselineTexts = createdTexts.length;
+
+    // Q refund ('裂垣返冷') + Passive ('磐岩承压') -> spawns '★ 聚敌返35%CD!' once per zone id
+    const qPassView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9301,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 138,
+          remainingTicks: 18,
+          totalTicks: 18,
+          color: 0xf3d08a,
+          isDangerToPlayer: false,
+          label: '裂垣返冷',
+        },
+        {
+          id: 9302,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 190,
+          remainingTicks: 20,
+          totalTicks: 20,
+          color: 0xd9a05b,
+          isDangerToPlayer: false,
+          label: '磐岩承压',
+        },
+      ],
+    };
+    groundCounts.strokePath = 0;
+    renderer.render(qPassView, [], 1 / 60, null);
+    expect(groundCounts.strokePath).toBeGreaterThan(2);
+    expect(poolTexts.filter((t) => t.text === '★ 聚敌返35%CD!').length).toBe(1);
+
+    // Next frame with same zone id -> no duplicate callout
+    renderer.render(qPassView, [], 1 / 60, null);
+    expect(poolTexts.filter((t) => t.text === '★ 聚敌返35%CD!').length).toBe(1);
+
+    // R Beat 1 & Beat 2: Lv12 '千钧封岳' (totalTicks=228, final 0.85s molten charge) + '千钧震波'
+    const rActiveView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9303,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 300,
+          remainingTicks: 36,
+          totalTicks: 228,
+          color: 0xd9a05b,
+          isDangerToPlayer: false,
+          label: '千钧封岳',
+        },
+        {
+          id: 9304,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 300,
+          remainingTicks: 10,
+          totalTicks: 12,
+          color: 0xd9a05b,
+          isDangerToPlayer: false,
+          label: '千钧震波',
+        },
+      ],
+    };
+    groundCounts.strokePath = 0;
+    renderer.render(rActiveView, [], 1 / 60, null);
+    // Octagon + bevel + 8 corner pillars + countdown arc + tremor rings
+    expect(groundCounts.strokePath).toBeGreaterThanOrEqual(12);
+
+    // R Beat 3: '千钧引爆' -> spawns '★ 千钧引爆!' once per zone id with zero extra Text allocations
+    const rDetonateView: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9305,
+          team: 'ally',
+          sourceId: playerHero.id,
+          pos: { x: playerHero.pos.x, y: playerHero.pos.y },
+          radius: 300,
+          remainingTicks: 22,
+          totalTicks: 22,
+          color: 0xf3d08a,
+          isDangerToPlayer: false,
+          label: '千钧引爆',
+        },
+      ],
+    };
+    renderer.render(rDetonateView, [], 1 / 60, null);
+    expect(poolTexts.filter((t) => t.text === '★ 千钧引爆!').length).toBe(1);
+    expect(createdTexts.length).toBe(baselineTexts);
+
+    renderer.destroy();
+  });
 });

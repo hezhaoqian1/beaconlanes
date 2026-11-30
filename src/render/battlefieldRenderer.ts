@@ -1298,8 +1298,18 @@ export class BattlefieldRenderer {
         zone.label === '长明抵挡' ||
         zone.label === '绝境救下' ||
         zone.label === '长明绽放';
+      const isIronwallZone =
+        zone.label === '裂垣返冷' ||
+        zone.label === '磐岩承压' ||
+        zone.label === '千钧封岳' ||
+        zone.label === '千钧震波' ||
+        zone.label === '千钧引爆';
       const isCalloutZone =
         isSanctuaryZone ||
+        zone.label === '裂垣返冷' ||
+        zone.label === '磐岩承压' ||
+        zone.label === '千钧封岳' ||
+        zone.label === '千钧引爆' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -1311,7 +1321,113 @@ export class BattlefieldRenderer {
         if (!isVisible) {
           continue;
         }
-        if (zone.label === '长明庇护') {
+        if (zone.label === '裂垣返冷') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 18,
+            endRadius: zone.radius + 24,
+            color: 0xf3d08a,
+            duration: 0.38,
+          });
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0.4,
+            startRadius: 14,
+            endRadius: 42,
+            color: 0xffe8a6,
+            duration: 0.28,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 78,
+            '★ 聚敌返35%CD!',
+            '#ffe082',
+            1.22,
+            1.22,
+            true,
+          );
+        } else if (zone.label === '磐岩承压') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 24,
+            endRadius: zone.radius + 14,
+            color: 0xd9a05b,
+            duration: 0.36,
+          });
+        } else if (zone.label === '千钧封岳') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 28,
+            endRadius: zone.radius * 0.55,
+            color: 0xd9a05b,
+            duration: 0.52,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 40,
+            endRadius: zone.radius + 18,
+            color: 0xf3d08a,
+            duration: 0.44,
+          });
+        } else if (zone.label === '千钧引爆') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 34,
+            endRadius: zone.radius * 0.88,
+            color: 0xffd166,
+            duration: 0.58,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 36,
+            endRadius: zone.radius + 32,
+            color: 0xfff2b2,
+            duration: 0.48,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 84,
+            '★ 千钧引爆!',
+            '#ffe47a',
+            1.34,
+            1.4,
+            true,
+          );
+        } else if (zone.label === '长明庇护') {
           this.spawnEffect({
             kind: 'pillar',
             x: zone.pos.x,
@@ -1549,6 +1665,107 @@ export class BattlefieldRenderer {
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR, 24, 0, false, true);
           g.lineStyle(1.4, COLOR_WARM_IVORY, 0.72 * remainingRatio);
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, expandR * 0.72, 6, t * 1.1, false, true);
+        }
+        continue;
+      }
+
+      // Bespoke bronze-stone visuals for Ironwall heavy-tank Q / Passive / 3-beat R zones (strictly non-red)
+      if (isIronwallZone) {
+        const octRot = Math.PI / 8;
+        if (zone.label === '千钧封岳') {
+          // Beat 1: 300px octagonal stone fortress wall + 8 corner monolith pillars + outer countdown arc
+          // Lv12 (totalTicks > 200, i.e. 3.8s = 228 ticks) pulses molten gold during final 0.85s (51 ticks)
+          const isLv12Detonating = zone.totalTicks > 200;
+          const isMoltenCharge = isLv12Detonating && zone.remainingTicks <= 51;
+          const chargePulse = isMoltenCharge ? Math.sin(t * 22) * 0.5 + 0.5 : 0;
+          const wallColor = isMoltenCharge
+            ? chargePulse > 0.5
+              ? 0xffdf7a
+              : 0xf7b74c
+            : 0xd9a05b;
+
+          g.fillStyle(wallColor, isMoltenCharge ? 0.08 + chargePulse * 0.05 : 0.055);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 8, octRot, true, false);
+
+          // Heavy bronze-stone outer octagonal perimeter + warm ivory inner bevel
+          g.lineStyle(isMoltenCharge ? 4.8 : 4.0, wallColor, 0.94);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 8, octRot, false, true);
+          g.lineStyle(1.4, 0xfff0c8, isMoltenCharge ? 0.9 : 0.68);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, Math.max(8, zone.radius - 4), 8, octRot, false, true);
+
+          // 8 corner stone monolith pillars with glowing gold capstones
+          for (let k = 0; k < 8; k++) {
+            const a = octRot + (TAU * k) / 8;
+            const px = zone.pos.x + Math.cos(a) * zone.radius;
+            const py = zone.pos.y + Math.sin(a) * zone.radius;
+            g.fillStyle(0x2a241b, 0.95);
+            g.lineStyle(2.0, wallColor, 0.95);
+            drawRegularPolygon(g, px, py, 8.5, 4, a + Math.PI / 4, true, true);
+            g.fillStyle(isMoltenCharge ? 0xfff3b0 : 0xf3d08a, 0.92);
+            drawRegularPolygon(g, px, py, 3.4, 4, a + Math.PI / 4, true, false);
+          }
+
+          // Molten pre-detonation converging radial fissures in the last 0.85s of Lv12 R
+          if (isMoltenCharge) {
+            const innerCrackR = zone.radius * (0.22 + (1 - zone.remainingTicks / 51) * 0.68);
+            g.lineStyle(1.8, 0xffe47a, 0.45 + chargePulse * 0.4);
+            for (let k = 0; k < 8; k++) {
+              const a = octRot + (TAU * k) / 8;
+              g.lineBetween(
+                zone.pos.x + Math.cos(a) * 26,
+                zone.pos.y + Math.sin(a) * 26,
+                zone.pos.x + Math.cos(a) * innerCrackR,
+                zone.pos.y + Math.sin(a) * innerCrackR,
+              );
+            }
+          }
+
+          // Outer clockwise live countdown arc
+          const arcR = zone.radius + 10;
+          g.lineStyle(2.2, 0x5c4624, 0.4);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, arcR, 36, 0, false, true);
+          g.lineStyle(3.4, isMoltenCharge ? 0xffe885 : 0xf3d08a, 0.96);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, arcR, -Math.PI / 2, TAU * remainingRatio, 40);
+        } else if (zone.label === '千钧震波') {
+          // Beat 2: 0.50s rhythmic concentric stone-wave tremor
+          const waveR = zone.radius * (0.28 + progress * 0.72);
+          g.lineStyle(3.0, 0xf3d08a, 0.88 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, waveR, 8, octRot, false, true);
+          g.lineStyle(1.5, 0xfff0c8, 0.62 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, waveR * 0.82, 8, octRot, false, true);
+        } else if (zone.label === '千钧引爆') {
+          // Beat 3: Lv12 expiry 8-ray molten-gold tectonic shatter ring
+          const burstR = zone.radius * (0.76 + progress * 0.28);
+          g.fillStyle(0xffd166, 0.14 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, burstR, 8, octRot, true, false);
+          g.lineStyle(4.2, 0xffe47a, 0.96 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, burstR, 8, octRot, false, true);
+          g.lineStyle(2.2, 0xfff5cc, 0.9 * remainingRatio);
+          for (let k = 0; k < 8; k++) {
+            const a = octRot + (TAU * k) / 8;
+            g.lineBetween(
+              zone.pos.x + Math.cos(a) * 18,
+              zone.pos.y + Math.sin(a) * 18,
+              zone.pos.x + Math.cos(a) * burstR,
+              zone.pos.y + Math.sin(a) * burstR,
+            );
+          }
+        } else if (zone.label === '裂垣返冷') {
+          // Q 3+ enemy CD refund: expanding bronze-gold hexagonal flash ring
+          const hexR = zone.radius * (0.62 + progress * 0.42);
+          g.fillStyle(0xf3d08a, 0.1 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, hexR, 6, t * 1.4, true, false);
+          g.lineStyle(3.0, 0xffe082, 0.94 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, hexR, 6, t * 1.4, false, true);
+        } else {
+          // Passive 10-stack '磐岩承压': 190px stone shockwave ring
+          const rockR = zone.radius * (0.42 + progress * 0.6);
+          g.fillStyle(0xd9a05b, 0.1 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, rockR, 8, octRot, true, false);
+          g.lineStyle(3.2, 0xe8b468, 0.92 * remainingRatio);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, rockR, 8, octRot, false, true);
+          g.lineStyle(1.5, 0xfff0c8, 0.72 * remainingRatio);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, rockR * 0.78, 12, -t * 1.2);
         }
         continue;
       }

@@ -3,6 +3,7 @@ import type { SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
 import {
   planAudioCues,
   SoundEngine,
+  syncHeroZoneAudio,
   syncSanctuaryZoneAudio,
   type AudioCueKind,
 } from './soundEngine.ts';
@@ -1364,6 +1365,80 @@ describe('SoundEngine', () => {
     expect(seen.size).toBe(3);
     expect(syncSanctuaryZoneAudio([], 280, seen, null)).toBeNull();
     expect(seen.size).toBe(0);
+
+    engine.dispose();
+  });
+
+  it('synthesizes and dispatches Ironwall 5-zone heavy-tank audio cues (Q refund, rock wave, R 3-beat) with cooldown & dedup', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, label: string, remainingTicks = 20): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId: PLAYER_ID,
+      pos: { x: 600, y: 740 },
+      radius: 300,
+      remainingTicks,
+      totalTicks: 228,
+      color: 0xd9a05b,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Q refund + passive rock wave
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(951, '裂垣返冷', 18), makeZone(952, '磐岩承压', 20)],
+        60,
+        seen,
+        engine,
+      ),
+    ).toBeNull();
+    const oscAfterQPass = fakeCtx.oscillators.length;
+    expect(oscAfterQPass).toBeGreaterThanOrEqual(osc0 + 4);
+    expect(seen.size).toBe(2);
+
+    // Beat 1: R cast ('千钧封岳') returns caster ID so generic D-major skill_r is suppressed
+    fakeCtx.currentTime = 2.0;
+    const rCastZone = makeZone(953, '千钧封岳', 228);
+    expect(syncHeroZoneAudio([rCastZone], 120, seen, engine)).toBe(PLAYER_ID);
+    const oscAfterRCast = fakeCtx.oscillators.length;
+    expect(oscAfterRCast).toBeGreaterThanOrEqual(oscAfterQPass + 4);
+
+    // Same active R zone on next frame must NOT replay
+    fakeCtx.currentTime = 2.5;
+    expect(syncHeroZoneAudio([rCastZone], 150, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterRCast);
+
+    // Beat 2: tremor pulse ('千钧震波')
+    fakeCtx.currentTime = 3.0;
+    expect(syncHeroZoneAudio([rCastZone, makeZone(954, '千钧震波', 12)], 180, seen, engine)).toBeNull();
+    const oscAfterTremor = fakeCtx.oscillators.length;
+    expect(oscAfterTremor).toBeGreaterThan(oscAfterRCast);
+
+    // Beat 3: Lv12 detonation ('千钧引爆')
+    fakeCtx.currentTime = 4.0;
+    expect(syncHeroZoneAudio([makeZone(955, '千钧引爆', 22)], 240, seen, engine)).toBeNull();
+    const oscAfterDetonate = fakeCtx.oscillators.length;
+    expect(oscAfterDetonate).toBeGreaterThanOrEqual(oscAfterTremor + 4);
+
+    // Expired zones pruned cleanly
+    expect(syncHeroZoneAudio([], 300, seen, engine)).toBeNull();
+    expect(seen.size).toBe(0);
+
+    // Muted suppresses all Ironwall cues
+    engine.setMuted(true);
+    fakeCtx.currentTime = 6.0;
+    expect(engine.triggerAlertCue('ironwall_r_cast', 360)).toBe(false);
+    expect(engine.triggerAlertCue('ironwall_r_detonate', 360)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterDetonate);
 
     engine.dispose();
   });
