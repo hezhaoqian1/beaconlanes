@@ -140,7 +140,7 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
     const ultExtraMissingBonus =
       (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
     const expectedFullUlt =
-      (315 + 0.92 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
+      (290 + 0.85 * heroPreR.attackDamage) * (damageMult + ultExtraMissingBonus);
 
     // 施放大招「沧海一断」横扫整条兵线（包含正面朝向断潮客的玄冥盾卫）
     world.enqueueCommand({

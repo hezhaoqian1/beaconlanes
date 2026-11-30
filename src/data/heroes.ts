@@ -191,7 +191,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     baseStats: {
       maxHp: 645,
       maxMana: 280,
-      hpRegen: 6.0,
+      hpRegen: 5.2,
       manaRegen: 5.2,
       attackDamage: 62,
       abilityPower: 0,
@@ -205,7 +205,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     growthStats: {
       maxHp: 57,
       maxMana: 22,
-      hpRegen: 0.5,
+      hpRegen: 0.42,
       manaRegen: 0.38,
       attackDamage: 4.6,
       abilityPower: 0,
@@ -242,8 +242,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         width: 130,
         duration: [3, 3, 3],
         damageType: 'physical',
-        baseValues: [60, 90, 126],
-        adRatio: 0.54,
+        baseValues: [55, 82, 114],
+        adRatio: 0.5,
         upgradeNote: '1/4/9 级强化：提升踏浪斩与二段回潮斩伤害，缩短冷却。',
       },
       W: {
@@ -251,9 +251,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'tidebreaker_w',
         name: '饮潮架势',
         targetType: 'self',
-        summary: '1.5 秒蓄势减伤 25%，记录期间承受伤害的 20% 于结束时反震周围并等额回血。',
+        summary: '1.5 秒蓄势减伤 22%，记录期间承受伤害的 17% 于结束时反震周围并等额回血。',
         detail:
-          '摆出 1.5 秒饮潮架势获得 25% 伤害减免，同时记录期间承受伤害的 20%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
+          '摆出 1.5 秒饮潮架势获得 22% 伤害减免，同时记录期间承受伤害的 17%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
         whenToCast:
           '预判首领重击、自爆体爆炸或被精英集火前的 1.5 秒内开启，吃满蓄势反震回血。',
         whenNotToCast:
@@ -261,7 +261,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         unlockLevel: 1,
         maxRank: 3,
         manaCost: [45, 50, 55],
-        cooldown: [14.5, 13, 11.5],
+        cooldown: [15.5, 14, 12.5],
         range: 190,
         radius: 190,
         duration: [1.5, 1.5, 1.5],
@@ -313,8 +313,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         range: 620,
         width: 165,
         damageType: 'physical',
-        baseValues: [195, 315],
-        adRatio: 0.92,
+        baseValues: [180, 290],
+        adRatio: 0.85,
         upgradeNote: '6/12 级强化：大幅提升贯路伤害；12 级每斩杀敌人返还大招冷却（上限 30%）。',
       },
     },

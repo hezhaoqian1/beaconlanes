@@ -877,7 +877,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update({ ...lowHpVm, maxHp: 1300, hp: 1300 });
       expect(tooltipEl.innerHTML).toContain('当前 2 阶约 184');
 
-      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 451 而非 273，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
+      // [Audit2 P1-5] 断潮客残血实时估算 1:1 对齐实机（6 级 30% 血 AD=85 大招 416 而非 252，满血/阵亡不误算，血量变动即时刷新浮卡缓存）
       const tbLowHpVm = buildSkillBarViewModel(
         makeHeroUnit({
           heroId: 'tidebreaker',
@@ -903,16 +903,16 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       )!;
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('R');
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 451（税前 · 含逆潮 +35% &amp; 残血 +30%）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 416（税前 · 含逆潮 +35% &amp; 残血 +30%）');
 
-      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 273
+      // 切回满血 -> 浮卡缓存立即失效并回归基础估算 252
       handle.update({ ...tbLowHpVm, hp: 930 });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 273（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
       // 阵亡（alive: false, hp: 0）不误加残血增伤
       handle.update({ ...tbLowHpVm, hp: 0, alive: false });
-      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 273（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 1 阶约 252（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
       // 断潮客 W 残血 + 蓄伤 140：2 阶 (90 + 85*0.4 + 140) * 1.35 = 264 * 1.35 = 356.4 -> 356
@@ -978,8 +978,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(tbQ2Html).toContain('[Q] 回潮斩');
     expect(tbQ2Html).toContain('免费二段 · 窗口 2.4s');
     expect(tbQ2Html).not.toContain('冷却 ');
-    // 2 阶 base 90 + 100 * 0.54 = 144；<35% 血斩杀 = round(144 * 1.3) = 187
-    expect(tbQ2Html).toContain('当前 2 阶约 144（税前 · &lt;35%血斩杀约 187）');
+    // 2 阶 base 82 + 100 * 0.50 = 132；<35% 血斩杀 = round(132 * 1.3) = 172
+    expect(tbQ2Html).toContain('当前 2 阶约 132（税前 · &lt;35%血斩杀约 172）');
 
     // 2) 风翎 E「猎风印羽」公式明确标注单次上限 60/85 与对空/攻城车 +18/+28 穿甲
     const wpLv9Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 9 }))!;
