@@ -25,9 +25,9 @@ export const STARSPARK_BURN_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 240 ti
 export const STARSPARK_BURN_DPS_PER_STACK_BASE = 5;
 export const STARSPARK_BURN_DPS_PER_STACK_AP_RATIO = 0.045;
 export const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
-export const STARSPARK_CHAIN_BASE_DAMAGE = 32;
-export const STARSPARK_CHAIN_LEVEL_DAMAGE = 6;
-export const STARSPARK_CHAIN_AP_RATIO = 0.26;
+export const STARSPARK_CHAIN_BASE_DAMAGE = 24;
+export const STARSPARK_CHAIN_LEVEL_DAMAGE = 4.5;
+export const STARSPARK_CHAIN_AP_RATIO = 0.2;
 export const STARSPARK_CHAIN_VFX_TICKS = 20;
 export const STARSPARK_CHAIN_FLASH_TICKS = Math.round(2.2 * SIM_TICK_RATE); // 2.2s = 132 ticks
 export const STARSPARK_MAX_CHAIN_DEPTH = 6;
@@ -71,7 +71,7 @@ export const STARSPARK_R_MINI_METEOR_COUNT = 3;
 export const STARSPARK_R_MINI_METEOR_OFFSET = 145;
 export const STARSPARK_R_MINI_METEOR_RADIUS = 105;
 export const STARSPARK_R_MINI_METEOR_DELAY_TICKS = Math.round(0.45 * SIM_TICK_RATE); // 0.45s = 27 ticks
-export const STARSPARK_R_MINI_METEOR_DAMAGE_RATIO = 0.22;
+export const STARSPARK_R_MINI_METEOR_DAMAGE_RATIO = 0.18;
 
 export interface StarsparkBurnEntry {
   stacks: number;

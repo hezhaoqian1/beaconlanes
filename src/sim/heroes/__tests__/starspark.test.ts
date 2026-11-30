@@ -328,7 +328,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(hits.every((d) => d.sourceKind === 'dot')).toBe(true);
     expect(h.damageLog.some((d) => d.targetId === 11)).toBe(false);
     const totalDealt = hits.reduce((sum, d) => sum + d.dealt, 0);
-    expect(totalDealt).toBeCloseTo(130 + 0.56 * hero.abilityPower, 3);
+    expect(totalDealt).toBeCloseTo(124 + 0.52 * hero.abilityPower, 3);
     expect(state.burnTargets.get(10)?.stacks).toBe(STARSPARK_MAX_BURN_STACKS);
     expect(inTrail.statuses.filter((s) => s.kind === 'burn')).toHaveLength(1);
     expect(inTrail.statuses.filter((s) => s.kind === 'slow')).toHaveLength(1);
@@ -625,7 +625,7 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(wPrevPlayer.durationSeconds).toBe(4);
     expect(wPrevPlayer.hitTargetIds).toEqual([10, 11, 15]);
     expect(wPrevPlayer.willReachMaxBurnTargetIds).toEqual([10]);
-    const expectedWTotal = 178 + 0.56 * hero.abilityPower;
+    const expectedWTotal = 170 + 0.52 * hero.abilityPower;
     expect(wPrevPlayer.totalTrailDamage).toBeCloseTo(expectedWTotal, 4);
     expect(wPrevPlayer.damagePerPulse).toBeCloseTo(expectedWTotal / STARSPARK_W_TOTAL_PULSES, 4);
 
