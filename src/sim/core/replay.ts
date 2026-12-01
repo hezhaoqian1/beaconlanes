@@ -18,6 +18,7 @@ export function runReplay(
     mode: replay.mode,
     heroIds: replay.heroIds,
     ...(replay.companionLanes ? { companionLanes: replay.companionLanes } : {}),
+    ...(replay.difficulty ? { difficulty: replay.difficulty } : {}),
     hooks,
   });
 

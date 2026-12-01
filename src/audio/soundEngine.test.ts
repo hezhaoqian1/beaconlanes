@@ -1667,4 +1667,88 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('synthesizes and dispatches Duskbell bronze-bell audio cues (Passive chime, Q wave, E silence & R sanctuary toll with R suppression)', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, label: string, remainingTicks = 20): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId: PLAYER_ID,
+      pos: { x: 600, y: 700 },
+      radius: 175,
+      remainingTicks,
+      totalTicks: remainingTicks,
+      color: 0x2dd4bf,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Passive ('余韵镇魂') + Q ('鸣铎震波') + E ('定音镇魂')
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const suppressed0 = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(1001, '余韵镇魂', 20),
+          makeZone(1002, '鸣铎震波', 20),
+          makeZone(1003, '定音镇魂', 22),
+        ],
+        60,
+        seen,
+        engine,
+        suppressed0,
+      ),
+    ).toBeNull();
+    expect(suppressed0.size).toBe(0);
+    const oscAfterBasic = fakeCtx.oscillators.length;
+    expect(oscAfterBasic).toBeGreaterThanOrEqual(osc0 + 9);
+
+    // R ('巨钟镇岳') tolls monumental bronze bell & suppresses generic skill_r
+    fakeCtx.currentTime = 2.0;
+    const suppressedR = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(1004, '镇垣结界', 240), makeZone(1005, '巨钟镇岳', 22)],
+        120,
+        seen,
+        engine,
+        suppressedR,
+      ),
+    ).toBe(PLAYER_ID);
+    expect(suppressedR.has(PLAYER_ID)).toBe(true);
+    const oscAfterR = fakeCtx.oscillators.length;
+    expect(oscAfterR).toBeGreaterThanOrEqual(oscAfterBasic + 4);
+
+    // Same active R zone on next frame does NOT replay
+    fakeCtx.currentTime = 2.4;
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(1004, '镇垣结界', 216), makeZone(1005, '巨钟镇岳', 10)],
+        144,
+        seen,
+        engine,
+      ),
+    ).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterR);
+
+    // Prune & mute enforcement
+    expect(syncHeroZoneAudio([], 240, seen, engine)).toBeNull();
+    expect(seen.size).toBe(0);
+    engine.setMuted(true);
+    fakeCtx.currentTime = 5.0;
+    expect(engine.triggerAlertCue('duskbell_chime_burst', 300)).toBe(false);
+    expect(engine.triggerAlertCue('duskbell_q_wave', 300)).toBe(false);
+    expect(engine.triggerAlertCue('duskbell_e_silence', 300)).toBe(false);
+    expect(engine.triggerAlertCue('duskbell_r_sanctuary', 300)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterR);
+
+    engine.dispose();
+  });
 });

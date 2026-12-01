@@ -1356,6 +1356,13 @@ export class BattlefieldRenderer {
         zone.label === '饮潮反震' ||
         zone.label === '断潮破盾' ||
         zone.label === '沧海一断';
+      const isDuskbellZone =
+        zone.label === '余韵镇魂' ||
+        zone.label === '鸣铎震波' ||
+        zone.label === '青钟护垣' ||
+        zone.label === '定音镇魂' ||
+        zone.label === '镇垣结界' ||
+        zone.label === '巨钟镇岳';
       const isCalloutZone =
         isSanctuaryZone ||
         zone.label === '裂垣返冷' ||
@@ -1368,6 +1375,11 @@ export class BattlefieldRenderer {
         zone.label === '破浪斩杀' ||
         zone.label === '饮潮反震' ||
         zone.label === '断潮破盾' ||
+        zone.label === '余韵镇魂' ||
+        zone.label === '鸣铎震波' ||
+        zone.label === '青钟护垣' ||
+        zone.label === '定音镇魂' ||
+        zone.label === '巨钟镇岳' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -1622,6 +1634,117 @@ export class BattlefieldRenderer {
             1.2,
             true,
           );
+        } else if (zone.label === '余韵镇魂') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: zone.radius + 10,
+            color: 0x99f6e4,
+            duration: 0.3,
+          });
+        } else if (zone.label === '鸣铎震波') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 18,
+            endRadius: Math.max(54, zone.radius * 0.85),
+            color: 0x2dd4bf,
+            duration: 0.3,
+          });
+        } else if (zone.label === '青钟护垣') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 28,
+            endRadius: zone.radius + 8,
+            color: 0x99f6e4,
+            duration: 0.34,
+          });
+        } else if (zone.label === '定音镇魂') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 22,
+            endRadius: zone.radius + 14,
+            color: 0x2dd4bf,
+            duration: 0.34,
+          });
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: Math.PI / 4,
+            startRadius: 12,
+            endRadius: 44,
+            color: 0x99f6e4,
+            duration: 0.28,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 定音沉默!', zone.pos.x, zone.pos.y - 58)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 58,
+              '★ 定音沉默!',
+              '#99f6e4',
+              1.18,
+              1.12,
+              true,
+            );
+          }
+        } else if (zone.label === '巨钟镇岳') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 28,
+            endRadius: zone.radius * 0.56,
+            color: 0x2dd4bf,
+            duration: 0.48,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 34,
+            endRadius: zone.radius + 22,
+            color: 0x99f6e4,
+            duration: 0.44,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 巨钟镇岳!', zone.pos.x, zone.pos.y - 76)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 76,
+              '★ 巨钟镇岳!',
+              '#99f6e4',
+              1.26,
+              1.24,
+              true,
+            );
+          }
         } else if (zone.label === '长明庇护') {
           this.spawnEffect({
             kind: 'pillar',
@@ -2159,6 +2282,117 @@ export class BattlefieldRenderer {
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 20, 0, false, true);
           g.lineStyle(1.5, 0xfff3d1, alpha * 0.72);
           drawDashedCircle(g, zone.pos.x, zone.pos.y, curR * 0.72, 12, t * 1.4);
+        }
+        continue;
+      }
+
+      // Restrained bronze-jade (#2DD4BF / #99F6E4) visuals for Duskbell ('镇垣结界' / '巨钟镇岳' / '鸣铎震波' / '青钟护垣' / '定音镇魂' / '余韵镇魂')
+      if (isDuskbellZone) {
+        if (zone.label === '镇垣结界') {
+          // 4.0s Sanctuary: translucent jade-bronze field + rotating dashed rune ring + 6 bronze studs + 0.5s chime pulse + countdown arc
+          g.fillStyle(0x2dd4bf, 0.042);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
+
+          g.lineStyle(2.6, 0x2dd4bf, 0.78);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
+          g.lineStyle(1.4, 0x99f6e4, 0.52);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, Math.max(12, zone.radius - 10), 24, -t * 0.55);
+
+          // 6 bronze bell-knot perimeter studs
+          for (let k = 0; k < 6; k++) {
+            const a = (TAU * k) / 6 + t * 0.12;
+            const kx = zone.pos.x + Math.cos(a) * zone.radius;
+            const ky = zone.pos.y + Math.sin(a) * zone.radius;
+            g.fillStyle(0x13383a, 0.92);
+            g.lineStyle(1.6, 0x99f6e4, 0.86);
+            drawRegularPolygon(g, kx, ky, 5.5, 4, a + Math.PI / 4, true, true);
+          }
+
+          // Subtle 0.5s (30-tick) acoustic resonance ripple synced to sanctuary pulses
+          const pulseFrac = (30 - (zone.remainingTicks % 30)) / 30;
+          const pulseR = zone.radius * (0.18 + pulseFrac * 0.8);
+          g.lineStyle(1.6, 0x99f6e4, 0.42 * (1 - pulseFrac));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, pulseR, 28, 0, false, true);
+
+          // Outer clockwise live countdown arc
+          const arcR = zone.radius + 7;
+          g.lineStyle(1.6, 0x164e52, 0.36);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, arcR, 36, 0, false, true);
+          g.lineStyle(2.6, 0x99f6e4, 0.86);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, arcR, -Math.PI / 2, TAU * remainingRatio, 40);
+        } else if (zone.label === '巨钟镇岳') {
+          // R drop & Lv12 expiry double-toll shockwave on fxGraphics
+          const fg = this.fxGraphics;
+          const curR = Math.max(28, zone.radius * (0.42 + progress * 0.62));
+          const alpha = Math.max(0.22, remainingRatio * 0.88);
+          fg.fillStyle(0x2dd4bf, Math.max(0.02, remainingRatio * 0.08));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 28, 0, true, false);
+          fg.lineStyle(3.2 * remainingRatio + 0.9, 0x99f6e4, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 28, 0, false, true);
+          fg.lineStyle(1.8, COLOR_AMBER_GOLD, alpha * 0.78);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.68, 8, Math.PI / 8, false, true);
+          for (let k = 0; k < 6; k++) {
+            const a = (TAU * k) / 6 + Math.PI / 6;
+            fg.lineStyle(1.4, 0x99f6e4, alpha * 0.66);
+            fg.lineBetween(
+              zone.pos.x + Math.cos(a) * (curR * 0.56),
+              zone.pos.y + Math.sin(a) * (curR * 0.56),
+              zone.pos.x + Math.cos(a) * (curR * 1.06),
+              zone.pos.y + Math.sin(a) * (curR * 1.06),
+            );
+          }
+        } else if (zone.label === '鸣铎震波') {
+          // Q directional acoustic fan wave: twin expanding bronze-jade wave arcs oriented along caster facing
+          const fg = this.fxGraphics;
+          const ang = this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2;
+          const originX = zone.pos.x - Math.cos(ang) * (zone.radius * 0.62);
+          const originY = zone.pos.y - Math.sin(ang) * (zone.radius * 0.62);
+          const outerR = Math.max(36, zone.radius * (0.72 + progress * 0.96));
+          const innerR = outerR * 0.72;
+          const alpha = Math.max(0.2, remainingRatio * 0.86);
+          fg.lineStyle(3.0 * remainingRatio + 0.8, 0x2dd4bf, alpha);
+          drawArcPoly(fg, originX, originY, outerR, ang - 0.62, 1.24, 18);
+          fg.lineStyle(1.8 * remainingRatio + 0.5, 0x99f6e4, alpha * 0.9);
+          drawArcPoly(fg, originX, originY, innerR, ang - 0.54, 1.08, 14);
+        } else if (zone.label === '青钟护垣') {
+          // W 260px ally & tower shared shield chime pulse
+          const curR = Math.max(32, zone.radius * (0.66 + progress * 0.36));
+          const alpha = Math.max(0.18, remainingRatio * 0.76);
+          g.fillStyle(0x99f6e4, Math.max(0.015, remainingRatio * 0.045));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 28, 0, true, false);
+          g.lineStyle(2.4 * remainingRatio + 0.7, 0x99f6e4, alpha);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 28, 0, false, true);
+          g.lineStyle(1.6, 0x2dd4bf, alpha * 0.78);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR * 0.74, 6, t * 0.9, false, true);
+        } else if (zone.label === '定音镇魂') {
+          // E 150px silence & inward pull chime seal
+          const fg = this.fxGraphics;
+          const outerR = zone.radius;
+          const pullR = Math.max(20, zone.radius * (1 - progress * 0.52));
+          const alpha = Math.max(0.22, remainingRatio * 0.88);
+          fg.fillStyle(0x2dd4bf, Math.max(0.02, remainingRatio * 0.06));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, outerR, 24, 0, true, false);
+          fg.lineStyle(2.4 * remainingRatio + 0.7, 0x2dd4bf, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, outerR, 24, 0, false, true);
+          fg.lineStyle(2.0 * remainingRatio + 0.6, 0x99f6e4, alpha * 0.92);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, pullR, 20, -t * 1.4, false, true);
+          const tickIn = 14;
+          const tickOut = 32;
+          fg.lineStyle(1.5, 0x99f6e4, alpha * 0.84);
+          fg.lineBetween(zone.pos.x - tickOut, zone.pos.y, zone.pos.x - tickIn, zone.pos.y);
+          fg.lineBetween(zone.pos.x + tickIn, zone.pos.y, zone.pos.x + tickOut, zone.pos.y);
+          fg.lineBetween(zone.pos.x, zone.pos.y - tickOut, zone.pos.x, zone.pos.y - tickIn);
+          fg.lineBetween(zone.pos.x, zone.pos.y + tickIn, zone.pos.x, zone.pos.y + tickOut);
+        } else {
+          // '余韵镇魂' Passive 175px chime wave
+          const curR = Math.max(24, zone.radius * (0.38 + progress * 0.64));
+          const alpha = Math.max(0.2, remainingRatio * 0.82);
+          g.fillStyle(0x2dd4bf, Math.max(0.015, remainingRatio * 0.05));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 24, 0, true, false);
+          g.lineStyle(2.6 * remainingRatio + 0.8, 0x99f6e4, alpha);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
+          g.lineStyle(1.4, 0x2dd4bf, alpha * 0.72);
+          drawFourPointStar(g, zone.pos.x, zone.pos.y, curR * 0.44, curR * 0.14, t * 1.8, false, true);
         }
         continue;
       }
@@ -3657,7 +3891,9 @@ export class BattlefieldRenderer {
     }
 
     // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
-    this.drawHeroSilhouette(g, unit.silhouette ?? 'blade', x, y, r, cos, sin, accent);
+    const silhouette: HeroSilhouette =
+      unit.heroId === 'duskbell' ? 'bell' : (unit.silhouette ?? 'blade');
+    this.drawHeroSilhouette(g, silhouette, x, y, r, cos, sin, accent);
 
     // Windplume restrained 4th-arrow ready cue: ONLY a crisp dark-outlined emerald-ivory broadhead
     // on her bow tip (strictly zero outer halo, zero bloom, zero floating text!)
@@ -3885,6 +4121,44 @@ export class BattlefieldRenderer {
         drawRegularPolygon(g, lx, ly, r * 0.36, 6, facing, true, false);
         g.lineStyle(1.8, COLOR_WARM_IVORY, 0.95);
         drawRegularPolygon(g, lx, ly, r * 0.36, 6, facing, false, true);
+        break;
+      }
+
+      case 'bell': {
+        // Ancient ceremonial bronze-jade bell suspended ahead on a bronze yoke (zero earcut)
+        const bx = x + cos * r * 0.88;
+        const by = y + sin * r * 0.88;
+        const crownY = by - r * 0.48;
+        const topY = by - r * 0.34;
+        const rimY = by + r * 0.34;
+        const topW = r * 0.3;
+        const rimW = r * 0.56;
+
+        // Bronze yoke arm linking right shoulder to bell crown
+        g.lineStyle(2.4, COLOR_AMBER_GOLD, 0.95);
+        g.lineBetween(x + px * r * 0.38, y + py * r * 0.38, bx, crownY);
+        // Crown suspension ring
+        g.lineStyle(2.0, COLOR_AMBER_GOLD, 0.98);
+        drawRegularPolygon(g, bx, crownY - r * 0.08, r * 0.16, 6, 0, false, true);
+        // Flared bronze-jade ancient bell dome
+        g.fillStyle(accent, 0.96);
+        g.lineStyle(2.2, COLOR_AMBER_GOLD, 0.98);
+        g.beginPath();
+        g.moveTo(bx - topW, topY);
+        g.lineTo(bx + topW, topY);
+        g.lineTo(bx + rimW, rimY);
+        g.lineTo(bx - rimW, rimY);
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+        // Horizontal flared bell lip + vertical frost-jade ridge
+        g.lineStyle(2.4, 0x99f6e4, 0.96);
+        g.lineBetween(bx - rimW * 1.12, rimY + 1, bx + rimW * 1.12, rimY + 1);
+        g.lineStyle(1.5, 0x99f6e4, 0.85);
+        g.lineBetween(bx, topY + 2, bx, rimY - 1);
+        // Hanging warm-ivory clapper below the lip
+        g.fillStyle(COLOR_WARM_IVORY, 0.98);
+        drawRegularPolygon(g, bx, rimY + r * 0.18, r * 0.16, 6, 0, true, false);
         break;
       }
 

@@ -59,7 +59,7 @@ export const BALANCE_PRESETS: readonly BalancePreset[] = [
   },
 ];
 
-/** Optional 6-hero coverage presets so every hero can be benchmarked as player main. */
+/** Optional 7-hero coverage presets so every hero can be benchmarked as player main. */
 export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
   ...BALANCE_PRESETS,
   {
@@ -78,6 +78,12 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
     id: 'main_lanternkeeper',
     label: '灯语主控（灯语者 / 铁壁左 / 断潮客右）',
     heroIds: ['lanternkeeper', 'ironwall', 'tidebreaker'],
+    companionLanes: ['left', 'right'],
+  },
+  {
+    id: 'main_duskbell',
+    label: '暮钟主控（暮钟 / 风翎左 / 星火右）',
+    heroIds: ['duskbell', 'windplume', 'starspark'],
     companionLanes: ['left', 'right'],
   },
 ];

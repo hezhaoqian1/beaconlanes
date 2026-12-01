@@ -988,6 +988,7 @@ export class SimWorld {
       ...(this.initialCompanionLanes
         ? { companionLanes: [...this.initialCompanionLanes] }
         : {}),
+      ...(this.difficulty !== DEFAULT_DIFFICULTY ? { difficulty: this.difficulty } : {}),
       frames: this.replayFrames.map((frame) => ({
         tick: frame.tick,
         commands: frame.commands.map(cloneCommand),
