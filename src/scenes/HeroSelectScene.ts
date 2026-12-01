@@ -1,5 +1,11 @@
 import Phaser from 'phaser';
-import type { BattlefieldMapId, HeroId } from '../sim/contracts.ts';
+import type {
+  BattlefieldMapId,
+  BattlefieldMutatorId,
+  CanonicalHeroId,
+  HeroId,
+  LaneId,
+} from '../sim/contracts.ts';
 import {
   ALL_DIFFICULTIES,
   DEFAULT_DIFFICULTY,
@@ -10,6 +16,18 @@ import {
   saveDifficulty,
   type GameDifficulty,
 } from '../sim/core/difficulty.ts';
+import {
+  ACTIVE_MUTATORS,
+  ALL_MUTATORS,
+  DEFAULT_MUTATOR,
+  getDailyMutatorForDate,
+  getMutatorConfig,
+  isBattlefieldMutatorId,
+  loadSavedMutator,
+  parseMutator,
+  saveMutator,
+} from '../sim/core/mutator.ts';
+import { createRng } from '../sim/core/rng.ts';
 import {
   ALL_MAP_IDS,
   DEFAULT_MAP_ID,
@@ -47,6 +65,65 @@ export interface HeroSelectSceneInitData {
   dailyChallengeDateKey?: string;
   difficulty?: GameDifficulty;
   mapId?: BattlefieldMapId;
+  mutator?: BattlefieldMutatorId;
+}
+
+export interface RandomLaunchRoll {
+  readonly squad: SquadSelection;
+  readonly mapId: BattlefieldMapId;
+  readonly mutator: BattlefieldMutatorId;
+  readonly seed: number;
+}
+
+const RANDOM_HERO_POOL: readonly CanonicalHeroId[] = Object.freeze([
+  'windplume',
+  'ironwall',
+  'nightswallow',
+  'starspark',
+  'lanternkeeper',
+  'tidebreaker',
+  'duskbell',
+]);
+
+/**
+ * Deterministically rolls a fresh 3-hero squad + map + active battlefield mutator from a seed,
+ * optionally avoiding repeating the previous main hero so consecutive "随机搭配" clicks always feel fresh.
+ */
+export function rollRandomLaunchConfig(
+  rollSeed: number,
+  avoidMainHeroId?: HeroId | null,
+): RandomLaunchRoll {
+  const normalizedSeed = (Math.trunc(Number.isFinite(rollSeed) ? rollSeed : 1) >>> 0) || 1;
+  const rng = createRng(normalizedSeed);
+  const pool = [...RANDOM_HERO_POOL];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  if (avoidMainHeroId && pool[0] === avoidMainHeroId && pool.length >= 2) {
+    const tmp = pool[0];
+    pool[0] = pool[1];
+    pool[1] = tmp;
+  }
+  const mapId: BattlefieldMapId = ALL_MAP_IDS[rng.int(0, ALL_MAP_IDS.length - 1)];
+  const flipLanes = rng.int(0, 1) === 1;
+  const companionLanes: readonly [LaneId, LaneId] = flipLanes
+    ? ['right', 'left']
+    : ['left', 'right'];
+  const mutator: BattlefieldMutatorId = ACTIVE_MUTATORS[rng.int(0, ACTIVE_MUTATORS.length - 1)];
+  const matchSeed = rng.int(100000, 999999999);
+  return {
+    squad: {
+      mainHeroId: pool[0],
+      companionHeroIds: [pool[1], pool[2]],
+      companionLanes,
+    },
+    mapId,
+    mutator,
+    seed: matchSeed,
+  };
 }
 
 type RunLaunchMode = 'standard' | 'daily';
@@ -340,6 +417,101 @@ const OVERLAY_CSS = `
 .bl-hs-m3-select-host {
   width: 100%;
 }
+.bl-hs-mutator-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(132, 158, 214, 0.28);
+  background: linear-gradient(90deg, rgba(13, 20, 44, 0.94), rgba(10, 16, 36, 0.95));
+  box-shadow: 0 4px 14px rgba(3, 6, 16, 0.36);
+  color: #dce7fc;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.bl-hs-mutator-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bl-hs-mutator-btn {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: transparent;
+  color: #a9bee6;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.bl-hs-mutator-btn:hover {
+  color: #f4f7ff;
+}
+.bl-hs-mutator-btn.is-active {
+  background: rgba(94, 212, 232, 0.16);
+  border-color: rgba(94, 212, 232, 0.65);
+  color: #9bf2ff;
+}
+.bl-hs-mutator-btn.is-mutator.is-active {
+  background: rgba(242, 184, 75, 0.2);
+  border-color: rgba(242, 184, 75, 0.78);
+  color: #ffe399;
+}
+.bl-hs-daily-mutator-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 200, 92, 0.78);
+  background: rgba(96, 68, 20, 0.48);
+  color: #ffe69c;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.bl-hs-daily-mutator-pill.is-hidden,
+.bl-hs-mutator-toggle.is-hidden {
+  display: none;
+}
+.bl-hs-mutator-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cfe0ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bl-hs-mutator-desc.is-active-twist {
+  color: #ffeaad;
+}
+.bl-hs-random-btn {
+  cursor: pointer;
+  flex-shrink: 0;
+  border: 1px solid rgba(94, 224, 192, 0.72);
+  border-radius: 6px;
+  padding: 3px 10px;
+  background: linear-gradient(135deg, rgba(22, 68, 66, 0.92), rgba(14, 44, 52, 0.95));
+  color: #c8fff1;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transition: filter 120ms ease, transform 90ms ease, border-color 120ms ease;
+}
+.bl-hs-random-btn:hover {
+  filter: brightness(1.14);
+  border-color: #9bfce2;
+  transform: translateY(-1px);
+}
 `;
 
 function ensureOverlayStyles(): void {
@@ -414,6 +586,17 @@ function parseMapIdFromQuery(): BattlefieldMapId | null {
   return raw && isBattlefieldMapId(raw) ? raw : null;
 }
 
+function parseMutatorFromQuery(): BattlefieldMutatorId | null {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
+    return null;
+  }
+  const raw = new URLSearchParams(window.location.search).get('mutator')?.trim().toLowerCase();
+  if (!raw) {
+    return null;
+  }
+  return parseMutator(raw);
+}
+
 function shouldSkipHeroSelectByQuery(): {
   skip: boolean;
   mode?: 'm0_single_lane' | 'standard_three_lane';
@@ -421,6 +604,7 @@ function shouldSkipHeroSelectByQuery(): {
   dailyChallengeDateKey?: string;
   difficulty?: GameDifficulty;
   mapId?: BattlefieldMapId;
+  mutator?: BattlefieldMutatorId;
 } {
   if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
     return { skip: false };
@@ -429,6 +613,7 @@ function shouldSkipHeroSelectByQuery(): {
   const rawMode = params.get('mode');
   const queryDifficulty = parseDifficultyFromQuery();
   const queryMapId = parseMapIdFromQuery();
+  const queryMutator = parseMutatorFromQuery();
   if (rawMode === 'm0' || rawMode === 'm0_single_lane') {
     return { skip: true, mode: 'm0_single_lane' };
   }
@@ -443,6 +628,7 @@ function shouldSkipHeroSelectByQuery(): {
       ...(queryDailyKey ? { dailyChallengeDateKey: queryDailyKey } : {}),
       ...(queryDifficulty ? { difficulty: queryDifficulty } : {}),
       ...(queryMapId ? { mapId: queryMapId } : {}),
+      ...(queryMutator ? { mutator: queryMutator } : {}),
     };
   }
   return { skip: false };
@@ -494,6 +680,8 @@ export class HeroSelectScene extends Phaser.Scene {
   private runMode: RunLaunchMode = 'standard';
   private difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private mapId: BattlefieldMapId = DEFAULT_MAP_ID;
+  private mutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
+  private randomRollCounter = 0;
   private customSeed: number | null = null;
   private todayDateKey = formatDailyDateKey();
   private todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
@@ -533,6 +721,11 @@ export class HeroSelectScene extends Phaser.Scene {
             : this.initData.mapId
               ? { mapId: this.initData.mapId }
               : {}),
+          ...(bypass.mutator
+            ? { mutator: bypass.mutator }
+            : this.initData.mutator
+              ? { mutator: this.initData.mutator }
+              : {}),
         });
         return;
       }
@@ -548,6 +741,9 @@ export class HeroSelectScene extends Phaser.Scene {
     this.mapId = this.initData.mapId
       ? parseMapId(this.initData.mapId)
       : (parseMapIdFromQuery() ?? loadSavedMapId());
+    this.mutator = this.initData.mutator && isBattlefieldMutatorId(this.initData.mutator)
+      ? this.initData.mutator
+      : (parseMutatorFromQuery() ?? loadSavedMutator());
     const querySeed = !this.initData.forceShow ? parseSeedFromQuery() : null;
     this.customSeed = this.runMode === 'standard' ? querySeed : null;
 
@@ -564,12 +760,12 @@ export class HeroSelectScene extends Phaser.Scene {
     stage.className = 'bl-hs-scene-stage';
 
     const profile = loadProfile();
-    const m3Bar = this.buildCareerAndDailyBar(profile);
+    const { m3Bar, mutatorStrip } = this.buildCareerAndDailyBar(profile);
 
     const heroSelectHost = document.createElement('div');
     heroSelectHost.className = 'bl-hs-m3-select-host';
 
-    stage.append(m3Bar, heroSelectHost);
+    stage.append(m3Bar, mutatorStrip, heroSelectHost);
     backdrop.append(stage);
     document.body.append(backdrop);
     this.backdropEl = backdrop;
@@ -656,7 +852,10 @@ export class HeroSelectScene extends Phaser.Scene {
     }
   }
 
-  private buildCareerAndDailyBar(profile: CareerProfile): HTMLDivElement {
+  private buildCareerAndDailyBar(profile: CareerProfile): {
+    m3Bar: HTMLDivElement;
+    mutatorStrip: HTMLDivElement;
+  } {
     const bar = document.createElement('div');
     bar.className = 'bl-hs-m3-bar';
     bar.dataset.testid = 'm3-career-bar';
@@ -685,6 +884,7 @@ export class HeroSelectScene extends Phaser.Scene {
 
     let seedGroupRef: HTMLDivElement | null = null;
     let dailyMetaRef: HTMLDivElement | null = null;
+    let syncMutatorUiRef: (() => void) | null = null;
     const syncToggleUi = (): void => {
       const isDaily = this.runMode === 'daily';
       standardBtn.classList.toggle('is-active', !isDaily);
@@ -693,6 +893,7 @@ export class HeroSelectScene extends Phaser.Scene {
       dailyBtn.setAttribute('aria-selected', String(isDaily));
       seedGroupRef?.classList.toggle('is-hidden', isDaily);
       dailyMetaRef?.classList.toggle('is-hidden', !isDaily);
+      syncMutatorUiRef?.();
       this.scheduleFitStage();
     };
 
@@ -988,7 +1189,129 @@ export class HeroSelectScene extends Phaser.Scene {
 
     right.append(careerText, badgesStrip);
     bar.append(left, right);
-    return bar;
+
+    // Compact second strip: Battlefield Mutator selector + 1-sentence explanation + Random Launch
+    const mutatorStrip = document.createElement('div');
+    mutatorStrip.className = 'bl-hs-mutator-strip';
+    mutatorStrip.dataset.testid = 'hs-mutator-bar';
+
+    const mutLeft = document.createElement('div');
+    mutLeft.className = 'bl-hs-mutator-left';
+    const mutLabel = document.createElement('span');
+    mutLabel.className = 'bl-hs-m3-diff-label';
+    mutLabel.textContent = '异象';
+
+    const mutToggle = document.createElement('div');
+    mutToggle.className = 'bl-hs-m3-toggle bl-hs-mutator-toggle';
+    mutToggle.setAttribute('role', 'radiogroup');
+    mutToggle.setAttribute('aria-label', '战场异象词条选择');
+
+    const dailyMutatorPill = document.createElement('span');
+    dailyMutatorPill.className = 'bl-hs-daily-mutator-pill is-hidden';
+    dailyMutatorPill.dataset.testid = 'daily-mutator-badge';
+
+    const mutDescEl = document.createElement('span');
+    mutDescEl.className = 'bl-hs-mutator-desc';
+    mutDescEl.dataset.testid = 'hs-mutator-desc';
+
+    const mutButtons: Array<{ id: BattlefieldMutatorId; el: HTMLButtonElement }> = [];
+    const syncMutatorUi = (): void => {
+      const isDaily = this.runMode === 'daily';
+      const activeId: BattlefieldMutatorId = isDaily
+        ? getDailyMutatorForDate(this.todayDateKey)
+        : this.mutator;
+      const cfg = getMutatorConfig(activeId);
+
+      mutToggle.classList.toggle('is-hidden', isDaily);
+      dailyMutatorPill.classList.toggle('is-hidden', !isDaily);
+      if (isDaily) {
+        dailyMutatorPill.textContent = `☀ 今日异象 · ${cfg.label}`;
+      }
+      for (let i = 0; i < mutButtons.length; i++) {
+        const { id, el } = mutButtons[i];
+        const active = !isDaily && this.mutator === id;
+        el.classList.toggle('is-active', active);
+        el.setAttribute('aria-checked', String(active));
+      }
+      mutDescEl.textContent = cfg.description;
+      mutDescEl.title = cfg.description;
+      mutDescEl.classList.toggle('is-active-twist', activeId !== DEFAULT_MUTATOR);
+    };
+
+    for (let i = 0; i < ALL_MUTATORS.length; i++) {
+      const mId = ALL_MUTATORS[i];
+      const cfg = getMutatorConfig(mId);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        mId === DEFAULT_MUTATOR ? 'bl-hs-mutator-btn' : 'bl-hs-mutator-btn is-mutator';
+      btn.dataset.testid = `mutator-btn-${mId}`;
+      btn.dataset.mutatorId = mId;
+      btn.setAttribute('role', 'radio');
+      btn.textContent = cfg.label;
+      btn.title = `${cfg.label}：${cfg.description}`;
+      const onMutClick = (): void => {
+        this.mutator = mId;
+        saveMutator(mId);
+        syncMutatorUi();
+      };
+      btn.addEventListener('click', onMutClick);
+      this.cleanupListeners.push(() => {
+        btn.removeEventListener('click', onMutClick);
+      });
+      mutButtons.push({ id: mId, el: btn });
+      mutToggle.append(btn);
+    }
+
+    syncMutatorUiRef = syncMutatorUi;
+    syncMutatorUi();
+    mutLeft.append(mutLabel, mutToggle, dailyMutatorPill);
+
+    const randomBtn = document.createElement('button');
+    randomBtn.type = 'button';
+    randomBtn.className = 'bl-hs-random-btn';
+    randomBtn.dataset.testid = 'hs-random-launch';
+    randomBtn.textContent = '随机开局';
+    randomBtn.title = '一键随机主控与随从阵容、地图及一条战场异象，立即预览并随时出战';
+    const onRandomRoll = (): void => {
+      randomBtn.blur();
+      this.randomRollCounter += 1;
+      const currentMain = this.heroSelectHandle?.getSelection().mainHeroId ?? null;
+      const rollSeed =
+        ((Date.now() & 0xffffffff) ^ Math.imul(this.randomRollCounter, 0x9e3779b1)) >>> 0 || 1;
+      const roll = rollRandomLaunchConfig(rollSeed, currentMain);
+
+      this.mapId = roll.mapId;
+      saveMapId(roll.mapId);
+      syncMapUi();
+
+      if (this.heroSelectHandle) {
+        this.heroSelectHandle.assignHero(roll.squad.mainHeroId, 'main');
+        this.heroSelectHandle.assignHero(roll.squad.companionHeroIds[0], 'companion1');
+        this.heroSelectHandle.assignHero(roll.squad.companionHeroIds[1], 'companion2');
+        this.heroSelectHandle.setCompanionLane(0, roll.squad.companionLanes[0]);
+        this.heroSelectHandle.setCompanionLane(1, roll.squad.companionLanes[1]);
+        this.heroSelectHandle.inspectHero(roll.squad.mainHeroId);
+      }
+
+      if (this.runMode === 'standard') {
+        this.mutator = roll.mutator;
+        saveMutator(roll.mutator);
+        syncMutatorUi();
+        seedInput.value = '';
+        syncSeedUi();
+        this.initData = { ...this.initData, seed: roll.seed };
+      }
+      randomBtn.textContent = '再换一组';
+      this.scheduleFitStage();
+    };
+    randomBtn.addEventListener('click', onRandomRoll);
+    this.cleanupListeners.push(() => {
+      randomBtn.removeEventListener('click', onRandomRoll);
+    });
+
+    mutatorStrip.append(mutLeft, mutDescEl, randomBtn);
+    return { m3Bar: bar, mutatorStrip };
   }
 
   private drawBackdropAstrolabe(): void {
@@ -1021,6 +1344,9 @@ export class HeroSelectScene extends Phaser.Scene {
           : undefined;
     const seed = isDaily ? this.todayDailySeed : safeStandardSeed;
     const dailyChallengeDateKey = isDaily ? this.todayDateKey : null;
+    const effectiveMutator: BattlefieldMutatorId = isDaily
+      ? getDailyMutatorForDate(this.todayDateKey)
+      : this.mutator;
     this.cleanup();
     this.scene.start('BattleScene', {
       mode: 'standard_three_lane',
@@ -1029,6 +1355,7 @@ export class HeroSelectScene extends Phaser.Scene {
       dailyChallengeDateKey,
       difficulty: this.difficulty,
       mapId: this.mapId,
+      mutator: effectiveMutator,
     });
   }
 

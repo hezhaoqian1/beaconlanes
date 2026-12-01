@@ -1,6 +1,7 @@
-import type { BattlefieldMapId, GamePhase } from '../sim/contracts.ts';
+import type { BattlefieldMapId, BattlefieldMutatorId, GamePhase } from '../sim/contracts.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
 import { formatMatchDuration, type MatchSummaryMode } from '../sim/core/matchSummary.ts';
+import { DEFAULT_MUTATOR, getMutatorConfig } from '../sim/core/mutator.ts';
 import { getBattlefieldMapConfig } from '../sim/lanes/map.ts';
 
 export interface PauseOverlayCallbacks {
@@ -20,6 +21,7 @@ export interface PauseOverlaySnapshot {
   readonly mode: MatchSummaryMode;
   readonly mapId: BattlefieldMapId;
   readonly difficulty: GameDifficulty;
+  readonly mutator?: BattlefieldMutatorId;
   readonly phase: GamePhase;
   readonly wave: number;
   readonly maxWaves: number;
@@ -41,7 +43,7 @@ const KEYBIND_ENTRIES: readonly KeybindEntry[] = [
   { key: 'B', label: '开关营市（买装/修塔/分路）' },
   { key: 'Tab', label: '实时战况板（不暂停）' },
   { key: 'F1 / F2 / F3', label: '速览左翼 / 中路(星坛) / 右翼' },
-  { key: 'H', label: '一键修补最残防御塔（60g）' },
+  { key: 'H', label: '一键修补最残防御塔' },
   { key: 'C / 小地图', label: '回位 / 拖拽侦察 / 滚轮缩放' },
   { key: 'Esc / P / M', label: '暂停菜单 / 切换静音' },
 ];
@@ -300,6 +302,29 @@ const PAUSE_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.bl-pause-mutator-strip {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 184, 75, 0.45);
+  background: rgba(58, 42, 16, 0.52);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.bl-pause-mutator-strip.is-visible {
+  display: flex;
+}
+.bl-pause-mutator-tag {
+  font-weight: 800;
+  color: #ffe399;
+  white-space: nowrap;
+}
+.bl-pause-mutator-desc {
+  color: #dce7fc;
+  min-width: 0;
+}
 `;
 
 export class PauseOverlay {
@@ -308,6 +333,9 @@ export class PauseOverlay {
   private readonly cardEl: HTMLDivElement;
   private readonly phasePillEl: HTMLSpanElement;
   private readonly metaEl: HTMLSpanElement;
+  private readonly mutatorStripEl: HTMLDivElement;
+  private readonly mutatorTagEl: HTMLSpanElement;
+  private readonly mutatorDescEl: HTMLSpanElement;
   private readonly copySeedBtn: HTMLButtonElement;
   private readonly retrySameSeedBtn: HTMLButtonElement | null;
   private readonly muteBtn: HTMLButtonElement;
@@ -388,7 +416,16 @@ export class PauseOverlay {
     });
     metaRow.append(this.metaEl, this.copySeedBtn);
 
-    head.append(titleRow, metaRow);
+    this.mutatorStripEl = document.createElement('div');
+    this.mutatorStripEl.className = 'bl-pause-mutator-strip';
+    this.mutatorStripEl.dataset.testid = 'pause-mutator-strip';
+    this.mutatorTagEl = document.createElement('span');
+    this.mutatorTagEl.className = 'bl-pause-mutator-tag';
+    this.mutatorDescEl = document.createElement('span');
+    this.mutatorDescEl.className = 'bl-pause-mutator-desc';
+    this.mutatorStripEl.append(this.mutatorTagEl, this.mutatorDescEl);
+
+    head.append(titleRow, metaRow, this.mutatorStripEl);
 
     // Actions
     const actions = document.createElement('div');
@@ -602,6 +639,7 @@ export class PauseOverlay {
     this.open = false;
     this.currentSeed = null;
     this.clearCopySeedFeedback();
+    this.mutatorStripEl.classList.remove('is-visible');
     this.backdropEl.classList.remove('is-open');
   }
 
@@ -639,6 +677,18 @@ export class PauseOverlay {
     const diffPart = snapshot.mode === 'standard_three_lane' ? `${diffCfg.badgeLabel} · ` : '';
     const timeText = formatMatchDuration(snapshot.durationSec);
     this.metaEl.textContent = `${dailyPrefix}${mapName} · ${diffPart}第 ${snapshot.wave}/${snapshot.maxWaves} 波 · ${timeText} · 种子 #${snapshot.seed}`;
+
+    const activeMutator =
+      snapshot.mode === 'standard_three_lane' &&
+      snapshot.mutator &&
+      snapshot.mutator !== DEFAULT_MUTATOR
+        ? getMutatorConfig(snapshot.mutator)
+        : null;
+    this.mutatorStripEl.classList.toggle('is-visible', activeMutator !== null);
+    if (activeMutator) {
+      this.mutatorTagEl.textContent = `✦ ${activeMutator.badgeLabel}`;
+      this.mutatorDescEl.textContent = activeMutator.description;
+    }
 
     if (this.currentSeed !== snapshot.seed) {
       this.currentSeed = snapshot.seed;

@@ -3,6 +3,7 @@ import {
   SIM_DT,
   SIM_TICK_RATE,
   type BattlefieldMapId,
+  type BattlefieldMutatorId,
   type EntityId,
   type HeroId,
   type ItemId,
@@ -23,6 +24,14 @@ import {
   parseDifficulty,
   type GameDifficulty,
 } from '../sim/core/difficulty.ts';
+import {
+  DEFAULT_MUTATOR,
+  getDailyMutatorForDate,
+  getMutatorConfig,
+  isBattlefieldMutatorId,
+  loadSavedMutator,
+  parseMutator,
+} from '../sim/core/mutator.ts';
 import {
   DEFAULT_MAP_ID,
   getBattlefieldMapConfig,
@@ -65,6 +74,7 @@ export interface BattleSceneInitData {
   mode?: 'm0_single_lane' | 'standard_three_lane';
   mapId?: BattlefieldMapId;
   difficulty?: GameDifficulty;
+  mutator?: BattlefieldMutatorId;
   heroId?: HeroId;
   squad?: SquadSelection;
   dailyChallengeDateKey?: string | null;
@@ -204,6 +214,29 @@ function parseInitialDailyDateKey(
   return null;
 }
 
+function parseInitialMutator(
+  initMutator: BattlefieldMutatorId | undefined,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+  dailyDateKey: string | null,
+): BattlefieldMutatorId {
+  if (mode !== 'standard_three_lane') {
+    return DEFAULT_MUTATOR;
+  }
+  if (dailyDateKey) {
+    return getDailyMutatorForDate(dailyDateKey);
+  }
+  if (initMutator && isBattlefieldMutatorId(initMutator)) {
+    return initMutator;
+  }
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    const raw = new URLSearchParams(window.location.search).get('mutator')?.trim().toLowerCase();
+    if (raw) {
+      return parseMutator(raw);
+    }
+  }
+  return loadSavedMutator();
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
   if (value > max) return max;
@@ -308,6 +341,7 @@ export class BattleScene extends Phaser.Scene {
   private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
   private currentMapId: BattlefieldMapId = DEFAULT_MAP_ID;
   private currentDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
+  private currentMutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
   private dailyChallengeDateKey: string | null = null;
   private preferredHeroId: HeroId | undefined;
   private selectedSquad: SquadSelection | undefined;
@@ -365,6 +399,11 @@ export class BattleScene extends Phaser.Scene {
     this.dailyChallengeDateKey = parseInitialDailyDateKey(
       data?.dailyChallengeDateKey,
       this.currentMode,
+    );
+    this.currentMutator = parseInitialMutator(
+      data?.mutator,
+      this.currentMode,
+      this.dailyChallengeDateKey,
     );
     const parsedSeed = parseInitialSeed(data?.seed);
     if (this.dailyChallengeDateKey) {
@@ -732,6 +771,7 @@ export class BattleScene extends Phaser.Scene {
       mode: this.currentMode,
       mapId: this.currentMapId,
       difficulty: this.currentDifficulty,
+      mutator: this.currentMutator,
       heroIds,
       ...(companionLanes ? { companionLanes } : {}),
       hooks: this.heroSystem?.hooks,
@@ -762,15 +802,19 @@ export class BattleScene extends Phaser.Scene {
     this.syncHeroSkillMetadata(playerHeroId);
     const diffCfg = getDifficultyConfig(this.currentDifficulty);
     const mapCfg = getBattlefieldMapConfig(this.currentMapId);
+    const mutCfg = getMutatorConfig(this.currentMutator);
     const mapTag = this.currentMapId !== DEFAULT_MAP_ID ? `${mapCfg.name} · ` : '';
+    const mutTag = this.currentMutator !== DEFAULT_MUTATOR ? ` · ${mutCfg.badgeLabel}` : '';
     let runBadge: string | null = null;
     if (this.dailyChallengeDateKey) {
-      runBadge = `☀ 每日挑战 · ${this.dailyChallengeDateKey} · ${mapTag}${diffCfg.badgeLabel}`;
+      runBadge = `☀ 每日 · ${this.dailyChallengeDateKey} · ${mapTag}${diffCfg.badgeLabel}${mutTag}`;
     } else if (
       this.currentMode === 'standard_three_lane' &&
-      (this.currentDifficulty !== 'normal' || this.currentMapId !== DEFAULT_MAP_ID)
+      (this.currentDifficulty !== 'normal' ||
+        this.currentMapId !== DEFAULT_MAP_ID ||
+        this.currentMutator !== DEFAULT_MUTATOR)
     ) {
-      runBadge = `✦ ${mapTag}${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
+      runBadge = `✦ ${mapTag}${diffCfg.badgeLabel}${mutTag || ` · ${diffCfg.shortTag}`}`;
     }
     this.hud.setRunModeBadge(runBadge);
     this.hud.setCanRetrySameSeed?.(!this.dailyChallengeDateKey);
@@ -778,6 +822,11 @@ export class BattleScene extends Phaser.Scene {
     this.pauseOverlay?.reset();
     this.pauseOverlay?.setCanRetrySameSeed(!this.dailyChallengeDateKey);
     this.hud.setMatchDifficulty?.(this.currentDifficulty);
+    this.hud.setMatchMutator?.(this.currentMutator);
+    const repairCost = this.world.getTowerRepairCost();
+    const repairHeal = this.world.getTowerRepairHeal();
+    this.hud.setTowerRepairProfile?.(repairCost, repairHeal);
+    this.prepCamp.setTowerRepairProfile?.(repairCost, repairHeal);
     this.hud.setAltarView?.(this.world.getAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
     this.hud.setSettlementSummary(null, null);
@@ -991,6 +1040,7 @@ export class BattleScene extends Phaser.Scene {
       seed: nextStandardSeed,
       difficulty: parseDifficulty(this.currentDifficulty),
       mapId: parseMapId(this.currentMapId),
+      ...(!this.dailyChallengeDateKey ? { mutator: parseMutator(this.currentMutator) } : {}),
       ...(initialSquad ? { initialSquad } : {}),
       ...(this.dailyChallengeDateKey
         ? { dailyChallengeDateKey: this.dailyChallengeDateKey }
@@ -1665,7 +1715,8 @@ export class BattleScene extends Phaser.Scene {
     if (this.latestView.phase !== 'prep' && this.latestView.phase !== 'wave') {
       return;
     }
-    if (this.latestView.economy.gold < CAMP_TOWER_REPAIR_COST) {
+    const repairCost = this.world.getTowerRepairCost?.() ?? CAMP_TOWER_REPAIR_COST;
+    if (this.latestView.economy.gold < repairCost) {
       return;
     }
     const target = findMostDamagedRepairableTower(this.latestView.units);
@@ -1819,6 +1870,7 @@ export class BattleScene extends Phaser.Scene {
         mode: this.currentMode,
         mapId: this.currentMapId,
         difficulty: this.currentDifficulty,
+        mutator: this.currentMutator,
         phase: this.latestView.phase,
         wave: this.latestView.wave,
         maxWaves: this.latestView.maxWaves,

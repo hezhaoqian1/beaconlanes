@@ -125,7 +125,12 @@ function toHexColor(color: number | undefined, fallback: string): string {
     .padStart(6, '0')}`;
 }
 
-export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewModel {
+export function buildTowerWorksViewModel(
+  view: SimWorldView,
+  repairCost: number = CAMP_TOWER_REPAIR_COST,
+): TowerWorksViewModel {
+  const effectiveRepairCost =
+    Number.isFinite(repairCost) && repairCost > 0 ? Math.round(repairCost) : CAMP_TOWER_REPAIR_COST;
   const gold = Math.floor(view.economy.gold);
   const canMaintain = view.phase === 'prep' || view.phase === 'wave';
   const isPrep = view.phase === 'prep';
@@ -177,17 +182,17 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
   }
 
   let repairAllTowerIds: EntityId[] = [];
-  if (canMaintain && damagedTowers.length > 0 && gold >= CAMP_TOWER_REPAIR_COST) {
+  if (canMaintain && damagedTowers.length > 0 && gold >= effectiveRepairCost) {
     damagedTowers.sort((a, b) => {
       if (Math.abs(a.ratio - b.ratio) > 1e-4) return a.ratio - b.ratio;
       if (Math.abs(a.hp - b.hp) > 1e-4) return a.hp - b.hp;
       if (a.tierPriority !== b.tierPriority) return b.tierPriority - a.tierPriority;
       return a.id - b.id;
     });
-    const maxAffordable = Math.floor(gold / CAMP_TOWER_REPAIR_COST);
+    const maxAffordable = Math.floor(gold / effectiveRepairCost);
     repairAllTowerIds = damagedTowers.slice(0, maxAffordable).map((t) => t.id);
   }
-  const repairAllTotalCost = repairAllTowerIds.length * CAMP_TOWER_REPAIR_COST;
+  const repairAllTotalCost = repairAllTowerIds.length * effectiveRepairCost;
 
   const lanes: TowerWorksLaneGroup[] = [];
   for (let l = 0; l < view.activeLanes.length; l++) {
@@ -228,12 +233,12 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
         level,
         wavesLeft,
         buildPct,
-        repairCost: CAMP_TOWER_REPAIR_COST,
+        repairCost: effectiveRepairCost,
         canRepair:
           tw.alive &&
           canMaintain &&
           hp < maxHp &&
-          gold >= CAMP_TOWER_REPAIR_COST,
+          gold >= effectiveRepairCost,
         upgradeCost,
         canUpgrade:
           tw.alive &&
@@ -911,6 +916,7 @@ export class PrepCampOverlay {
   private readonly phaseBadgeEl: HTMLSpanElement;
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly worksSummaryEl: HTMLSpanElement;
+  private readonly worksLegendEl: HTMLDivElement;
   private readonly worksBatchRowEl: HTMLDivElement;
   private readonly worksBatchNoteEl: HTMLSpanElement;
   private readonly repairAllBtn: HTMLButtonElement;
@@ -933,6 +939,8 @@ export class PrepCampOverlay {
   private destroyed = false;
   private pointerDownOnBackdrop = false;
   private currentRepairAllIds: EntityId[] = [];
+  private repairCost = CAMP_TOWER_REPAIR_COST;
+  private repairHeal = CAMP_TOWER_REPAIR_HEAL;
   private selectedFilter: ShopFilter = 'recommended';
   private selectedItemId: ItemId | null = null;
   private lastPhaseKey = '';
@@ -1048,9 +1056,9 @@ export class PrepCampOverlay {
     this.worksSummaryEl.className = 'bl-camp-works-summary';
     this.worksSummaryEl.textContent = '存活 9/9';
     worksTitleRow.append(worksTitle, this.worksSummaryEl);
-    const worksLegend = document.createElement('div');
-    worksLegend.className = 'bl-camp-works-legend';
-    worksLegend.textContent = `修缮 ${CAMP_TOWER_REPAIR_COST}g(+${CAMP_TOWER_REPAIR_HEAL}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
+    this.worksLegendEl = document.createElement('div');
+    this.worksLegendEl.className = 'bl-camp-works-legend';
+    this.worksLegendEl.textContent = `修缮 ${this.repairCost}g(+${this.repairHeal}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
 
     this.worksBatchRowEl = document.createElement('div');
     this.worksBatchRowEl.className = 'bl-camp-works-batch-row is-hidden';
@@ -1074,7 +1082,7 @@ export class PrepCampOverlay {
     });
     this.worksBatchRowEl.append(this.worksBatchNoteEl, this.repairAllBtn);
 
-    worksHead.append(worksTitleRow, worksLegend, this.worksBatchRowEl);
+    worksHead.append(worksTitleRow, this.worksLegendEl, this.worksBatchRowEl);
 
     this.worksScrollEl = document.createElement('div');
     this.worksScrollEl.className = 'bl-camp-works-scroll';
@@ -1270,7 +1278,7 @@ export class PrepCampOverlay {
     // 2a) Update Tower Works panel only when tower/gold/phase signature changed
     if (worksPreKey !== this.lastWorksPreKey) {
       this.lastWorksPreKey = worksPreKey;
-      const worksVm = buildTowerWorksViewModel(view);
+      const worksVm = buildTowerWorksViewModel(view, this.repairCost);
       const worksKey = this.computeWorksKey(worksVm);
       if (worksKey !== this.lastWorksKey) {
         this.lastWorksKey = worksKey;
@@ -1294,6 +1302,24 @@ export class PrepCampOverlay {
         }
       }
     }
+  }
+
+  setTowerRepairProfile(cost: number, heal: number): void {
+    if (this.destroyed) {
+      return;
+    }
+    const nextCost =
+      Number.isFinite(cost) && cost > 0 ? Math.round(cost) : CAMP_TOWER_REPAIR_COST;
+    const nextHeal =
+      Number.isFinite(heal) && heal > 0 ? Math.round(heal) : CAMP_TOWER_REPAIR_HEAL;
+    if (nextCost === this.repairCost && nextHeal === this.repairHeal) {
+      return;
+    }
+    this.repairCost = nextCost;
+    this.repairHeal = nextHeal;
+    this.worksLegendEl.textContent = `修缮 ${this.repairCost}g(+${this.repairHeal}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
+    this.lastWorksPreKey = '';
+    this.lastWorksKey = '';
   }
 
   destroy(): void {
@@ -1443,7 +1469,7 @@ export class PrepCampOverlay {
       const affordableCount = vm.repairAllTowerIds.length;
       if (affordableCount <= 0) {
         this.repairAllBtn.disabled = true;
-        this.repairAllBtn.textContent = `金币不足 (需 ${CAMP_TOWER_REPAIR_COST}g)`;
+        this.repairAllBtn.textContent = `金币不足 (需 ${this.repairCost}g)`;
       } else if (affordableCount >= vm.damagedCount) {
         this.repairAllBtn.disabled = false;
         this.repairAllBtn.textContent =

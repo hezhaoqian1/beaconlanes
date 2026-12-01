@@ -43,9 +43,12 @@ import {
   MAX_CUSTOM_SEED,
   parseCustomSeedInput,
   resolveHeroSelectDailyContext,
+  rollRandomLaunchConfig,
 } from './HeroSelectScene.ts';
 import { computeMinimapProjection, M0Hud, minimapCssToWorld } from '../render/m0Hud.ts';
 import { loadOnboardingCompleted, ONBOARDING_STORAGE_KEY } from '../render/onboardingGuide.ts';
+import { buildTowerWorksViewModel } from '../render/prepCampOverlay.ts';
+import { ACTIVE_MUTATORS, getDailyMutatorForDate } from '../sim/core/mutator.ts';
 
 interface MutableKey {
   isDown: boolean;
@@ -1439,5 +1442,87 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(callbackCount).toBe(1);
     notifyOnce.call(fakeHudState);
     expect(callbackCount).toBe(1);
+  });
+
+  it('wires Battlefield Mutators, dynamic 35g fragile_fortress repairs, daily auto-mutator, and deterministic Random Launch rolls', () => {
+    // 1. rollRandomLaunchConfig returns 3 distinct canonical heroes, valid map, distinct lanes, active mutator, and avoids previous main hero
+    const rollA = rollRandomLaunchConfig(20261202, 'windplume');
+    const rollB = rollRandomLaunchConfig(20261203, rollA.squad.mainHeroId);
+    expect(rollA.squad.mainHeroId).not.toBe('windplume');
+    expect(new Set([rollA.squad.mainHeroId, ...rollA.squad.companionHeroIds]).size).toBe(3);
+    expect(new Set(rollA.squad.companionLanes).size).toBe(2);
+    expect(['three_lane', 'twin_altar']).toContain(rollA.mapId);
+    expect(ACTIVE_MUTATORS).toContain(rollA.mutator);
+    expect(rollA.seed).toBeGreaterThan(0);
+    expect(rollB.squad.mainHeroId).not.toBe(rollA.squad.mainHeroId);
+
+    // 2. Daily Challenge init auto-locks BattleScene.currentMutator to getDailyMutatorForDate
+    const dailyScene = new BattleScene();
+    dailyScene.init({
+      mode: 'standard_three_lane',
+      dailyChallengeDateKey: '2026-12-02',
+      mutator: 'blood_moon',
+    });
+    const dailyInternal = dailyScene as unknown as Record<string, unknown>;
+    expect(dailyInternal.currentMutator).toBe(getDailyMutatorForDate('2026-12-02'));
+
+    // 3. KeyH quick repair respects world.getTowerRepairCost() (35g under fragile_fortress works at 40g)
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261212);
+    const fragileWorld = new SimWorld({
+      seed: 20261212,
+      mode: 'standard_three_lane',
+      mutator: 'fragile_fortress',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const fragileCmds: SimCommand[] = [];
+    const origFragileEnqueue = fragileWorld.enqueueCommand.bind(fragileWorld);
+    fragileWorld.enqueueCommand = (cmd: SimCommand) => {
+      fragileCmds.push(cmd);
+      origFragileEnqueue(cmd);
+    };
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    internal.world = fragileWorld;
+    internal.currentMode = 'standard_three_lane';
+    internal.currentMapId = 'three_lane';
+    internal.currentDifficulty = 'normal';
+    internal.currentMutator = 'fragile_fortress';
+    const baseView = fragileWorld.getWorldView();
+    const damagedUnits = baseView.units.map((u) => {
+      if (u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer') {
+        return { ...u, hp: u.maxHp - 400 };
+      }
+      if (u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer') {
+        return { ...u, hp: u.maxHp - 250 };
+      }
+      return u;
+    });
+    const lowGoldView: SimWorldView = {
+      ...baseView,
+      economy: { ...baseView.economy, gold: 40 },
+      units: damagedUnits,
+    };
+    internal.latestView = lowGoldView;
+    const quickRepair = internal.requestQuickRepairMostDamagedTower as () => void;
+    quickRepair.call(harness.scene);
+    expect(fragileCmds).toHaveLength(1);
+    expect(fragileCmds[0].type).toBe('repair_tower');
+
+    // 4. PrepCampOverlay buildTowerWorksViewModel respects custom 35g repair cost for single & batch repairs
+    const worksVm = buildTowerWorksViewModel({ ...lowGoldView, economy: { ...lowGoldView.economy, gold: 80 } }, 35);
+    expect(worksVm.repairAllTowerIds).toHaveLength(2);
+    expect(worksVm.repairAllTotalCost).toBe(70);
+    expect(worksVm.lanes.flatMap((l) => l.towers).every((t) => t.repairCost === 35)).toBe(true);
+
+    // 5. returnToHeroSelect preserves active mutator
+    const startedPayloads: Array<Record<string, unknown>> = [];
+    internal.scene = {
+      manager: { keys: { HeroSelectScene: {} } },
+      start: (_key: string, data: Record<string, unknown>) => {
+        startedPayloads.push(data);
+      },
+    };
+    const returnToHeroSelect = internal.returnToHeroSelect as () => void;
+    returnToHeroSelect.call(harness.scene);
+    expect(startedPayloads[0]?.mutator).toBe('fragile_fortress');
   });
 });

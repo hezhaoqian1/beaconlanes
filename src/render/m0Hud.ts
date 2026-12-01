@@ -1,5 +1,6 @@
 import {
   SIM_TICK_RATE,
+  type BattlefieldMutatorId,
   type EntityId,
   type GamePhase,
   type HeroSilhouette,
@@ -24,6 +25,11 @@ import {
   parseDifficulty,
   type GameDifficulty,
 } from '../sim/core/difficulty.ts';
+import {
+  DEFAULT_MUTATOR,
+  getMutatorConfig,
+  parseMutator,
+} from '../sim/core/mutator.ts';
 import {
   formatCompactStat,
   formatMatchDuration,
@@ -2504,7 +2510,8 @@ const TIER_BREACH_SHORT: Readonly<Record<TowerTier, string>> = {
  */
 export class M0Hud {
   private readonly callbacks: M0HudCallbacks;
-  private readonly repairCost: number;
+  private repairCost: number;
+  private repairHeal = 350;
   private readonly rebuildCost: number;
   private readonly root: HTMLDivElement;
   private readonly minimapCanvas: HTMLCanvasElement;
@@ -2666,6 +2673,7 @@ export class M0Hud {
   private matchBossesSlain = 0;
   private matchBeastsSlain = 0;
   private matchDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
+  private matchMutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
   private settlementReport: MatchSummaryReport | null = null;
 
   private readonly cleanupListeners: Array<() => void> = [];
@@ -3935,6 +3943,7 @@ export class M0Hud {
     this.setSettlementSummary(null);
     this.matchBossesSlain = 0;
     this.matchBeastsSlain = 0;
+    this.matchMutator = DEFAULT_MUTATOR;
     this.currentModalSeed = null;
     this.clearCopySeedFeedback();
     this.lastEndModalKey = '';
@@ -4046,6 +4055,30 @@ export class M0Hud {
     }
     this.matchDifficulty = parseDifficulty(difficulty);
     this.lastEndModalKey = '';
+  }
+
+  setMatchMutator(mutator: BattlefieldMutatorId): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.matchMutator = parseMutator(mutator);
+    this.lastEndModalKey = '';
+  }
+
+  setTowerRepairProfile(cost: number, heal: number): void {
+    if (this.destroyed) {
+      return;
+    }
+    const nextCost = Number.isFinite(cost) && cost > 0 ? Math.round(cost) : DEFAULT_REPAIR_COST;
+    const nextHeal = Number.isFinite(heal) && heal > 0 ? Math.round(heal) : 350;
+    if (nextCost === this.repairCost && nextHeal === this.repairHeal) {
+      return;
+    }
+    this.repairCost = nextCost;
+    this.repairHeal = nextHeal;
+    this.lastRepairBtnText = '';
+    this.lastRepairBtnTitle = '';
+    this.lastOnboardingKey = '';
   }
 
   setUpcomingWaveIntel(intel: UpcomingWaveIntel | null): void {
@@ -4854,7 +4887,7 @@ export class M0Hud {
       const tag = formatTowerTag(damagedTower);
       const hpPct = Math.max(1, Math.round((damagedTower.hp / Math.max(1, damagedTower.maxHp)) * 100));
       const nextText = `修${tag} ${this.repairCost}g H`;
-      const nextTitle = `按 H 或点击花费 ${this.repairCost}g 紧急修缮${tag}（+350 耐久，当前 ${hpPct}%）`;
+      const nextTitle = `按 H 或点击花费 ${this.repairCost}g 紧急修缮${tag}（+${this.repairHeal} 耐久，当前 ${hpPct}%）`;
       if (nextText !== this.lastRepairBtnText) {
         this.lastRepairBtnText = nextText;
         this.repairBtn.textContent = nextText;
@@ -5892,7 +5925,7 @@ export class M0Hud {
     const report = this.settlementReport;
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
-    const nextKey = `${view.phase}|${activeDifficulty}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -5969,9 +6002,13 @@ export class M0Hud {
     }
     this.modalCopySeedBtn.title = `复制本局种子号 #${view.seed}`;
     this.modalRetrySameSeedBtn?.classList.toggle('is-hidden', !this.canRetrySameSeed);
+    const mutatorBadge =
+      this.matchMutator !== DEFAULT_MUTATOR
+        ? `${getMutatorConfig(this.matchMutator).badgeLabel} · `
+        : '';
     this.modalSeedEl.textContent =
       view.activeLanes.length > 1
-        ? `${mapPrefix}${diffCfg.badgeLabel} · 确定性种子 #${view.seed}`
+        ? `${mapPrefix}${diffCfg.badgeLabel} · ${mutatorBadge}确定性种子 #${view.seed}`
         : `确定性种子 #${view.seed}`;
   }
 
