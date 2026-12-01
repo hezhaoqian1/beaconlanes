@@ -20,6 +20,7 @@ import {
   tickUnitStatuses,
 } from '../../core/combat';
 import { createRng } from '../../core/rng';
+import { SimWorld } from '../../core/world';
 import {
   IRONWALL_ACCENT_COLOR,
   IRONWALL_E_ARMOR_SHRED_RATIOS,
@@ -55,14 +56,18 @@ import {
   IRONWALL_SIGNATURE_COLOR,
   IRONWALL_W_DAMAGE_REDUCTION,
   IRONWALL_W_TOWER_SHIELD_RATIO,
+  castIronwallSkill,
   computeIronwallEPreview,
   computeIronwallQPreview,
   computeIronwallRPreview,
   computeIronwallWPreview,
   createHeroSystem,
+  createIronwallRuntimeState,
   findNearestShareableAllyTower,
   getXpToNextLevel,
+  onIronwallDamageTaken,
   syncHeroUnitStats,
+  tickIronwall,
 } from '../index';
 
 interface MockWorldHarness {
@@ -1113,5 +1118,218 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(lv1E.canCast).toBe(false);
     expect(lv1R.unlocked).toBe(false);
     expect(lv1R.canCast).toBe(false);
+  });
+
+  it('[P1-3] skips same-tick decrements for wFortifyTicks and rockDecayTicks so W 12% DR expires on the exact same tick as the 210-tick shield, without deadlocking static ticks', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 6);
+    const enemy = makeEnemy(2, { x: 600, y: 1120 }, { hp: 3000, maxHp: 3000 });
+    const harness = createMockHarness([hero, enemy]);
+    const sys = createHeroSystem();
+
+    // Advance to tick 100 (matching SimWorld tick progression), cast W in Step 2, then run same-tick Step 3 onHeroTick
+    harness.advanceTick(100);
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    sys.hooks.onHeroTick?.(harness.ctx, hero);
+
+    // Same-tick Step 3 must NOT shave 1 tick off wFortifyTicks
+    expect(sys.getIronwallSnapshot(hero.id).wFortifyRemainingSeconds).toBeCloseTo(3.5, 2);
+
+    // After 209 subsequent ticks (ticks 101..309): shield has remainingTicks === 1, and W 12% DR MUST still be active!
+    for (let t = 1; t <= 209; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, hero);
+    }
+    expect(hero.shield).toBeGreaterThan(0);
+    expect(
+      hero.statuses.some(
+        (s) =>
+          s.kind === 'damage_reduction' &&
+          Math.abs(s.magnitude - IRONWALL_W_DAMAGE_REDUCTION) < 1e-6 &&
+          s.remainingTicks === 1,
+      ),
+    ).toBe(true);
+
+    // On tick 310 (exact 210th tick after cast): both shield and W 12% DR expire together
+    harness.advanceTick(1);
+    sys.hooks.onHeroTick?.(harness.ctx, hero);
+    expect(hero.shield).toBe(0);
+    expect(hero.statuses.filter((s) => s.kind === 'damage_reduction')).toHaveLength(0);
+    expect(sys.getIronwallSnapshot(hero.id).wFortifyRemainingSeconds).toBe(0);
+
+    // Same-tick damage taken builds rockStacks and pairs rockDecayTicks (300 ticks) with passiveDrStatusId
+    harness.advanceTick(1);
+    sys.hooks.onHeroDamageTaken?.(harness.ctx, hero, enemy, 20, 'physical');
+    sys.hooks.onHeroTick?.(harness.ctx, hero);
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(1);
+    expect(sys.getIronwallSnapshot(hero.id).rockDecayRemainingSeconds).toBeCloseTo(5.0, 2);
+    for (let t = 1; t <= IRONWALL_PASSIVE_DECAY_TICKS - 1; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, hero);
+    }
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(1);
+    expect(
+      hero.statuses.some(
+        (s) =>
+          s.kind === 'damage_reduction' &&
+          Math.abs(s.magnitude - IRONWALL_PASSIVE_DR_PER_STACK) < 1e-6 &&
+          s.remainingTicks === 1,
+      ),
+    ).toBe(true);
+    harness.advanceTick(1);
+    sys.hooks.onHeroTick?.(harness.ctx, hero);
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(0);
+    expect(hero.statuses.filter((s) => s.kind === 'damage_reduction')).toHaveLength(0);
+
+    // Direct runtime state verification: same-tick rockDecayTicks & wFortifyTicks guard, next-tick decrement,
+    // static-tick non-deadlock, 10-stack shockwave reset, companion post-tick cast, and death reset of *UpdatedTick to -1
+    const hero2 = makeIronwallHero(10, { x: 600, y: 1200 }, 6);
+    const enemy2 = makeEnemy(11, { x: 600, y: 1120 }, { hp: 3000, maxHp: 3000 });
+    const harness2 = createMockHarness([hero2, enemy2]);
+    const state = createIronwallRuntimeState();
+    expect(state.rockDecayUpdatedTick).toBe(-1);
+    expect(state.wFortifyUpdatedTick).toBe(-1);
+
+    harness2.advanceTick(50);
+    expect(castIronwallSkill(harness2.ctx, hero2, 'W', state, 0, 0)).toBe(true);
+    onIronwallDamageTaken(harness2.ctx, hero2, enemy2, 20, state);
+    expect(state.wFortifyTicks).toBe(210);
+    expect(state.rockDecayTicks).toBe(IRONWALL_PASSIVE_DECAY_TICKS);
+
+    // Same-tick tickIronwall skips decrement once and resets *UpdatedTick to -1
+    tickIronwall(harness2.ctx, hero2, state);
+    expect(state.wFortifyTicks).toBe(210);
+    expect(state.rockDecayTicks).toBe(IRONWALL_PASSIVE_DECAY_TICKS);
+    expect(state.wFortifyUpdatedTick).toBe(-1);
+    expect(state.rockDecayUpdatedTick).toBe(-1);
+
+    // Static-tick robustness: a second call on the same tick decrements cleanly instead of deadlocking
+    tickIronwall(harness2.ctx, hero2, state);
+    expect(state.wFortifyTicks).toBe(209);
+    expect(state.rockDecayTicks).toBe(IRONWALL_PASSIVE_DECAY_TICKS - 1);
+
+    // Reaching 10 rockStacks clears rockDecayTicks and resets rockDecayUpdatedTick to -1
+    harness2.advanceTick(1);
+    for (let hit = 2; hit <= 9; hit += 1) {
+      onIronwallDamageTaken(harness2.ctx, hero2, enemy2, 20, state);
+    }
+    expect(state.rockStacks).toBe(9);
+    expect(state.rockDecayUpdatedTick).toBe(harness2.ctx.world.tick);
+    const shockwave = onIronwallDamageTaken(harness2.ctx, hero2, enemy2, 20, state);
+    expect(shockwave.triggeredShockwave).toBe(true);
+    expect(state.rockStacks).toBe(0);
+    expect(state.rockDecayTicks).toBe(0);
+    expect(state.rockDecayUpdatedTick).toBe(-1);
+
+    // Companion Step-3b cast (AFTER onHeroTick on tick T): next tick T+1 must decrement normally (no +1 extra tick)
+    harness2.advanceTick(1);
+    tickIronwall(harness2.ctx, hero2, state);
+    hero2.skillCooldownTicks!.W = 0;
+    hero2.mana = hero2.maxMana;
+    expect(castIronwallSkill(harness2.ctx, hero2, 'W', state, 0, 0)).toBe(true);
+    expect(state.wFortifyUpdatedTick).toBe(harness2.ctx.world.tick);
+    harness2.advanceTick(1);
+    tickIronwall(harness2.ctx, hero2, state);
+    expect(state.wFortifyTicks).toBe(209);
+
+    // Same-tick refresh followed by death clears *UpdatedTick to -1
+    harness2.advanceTick(1);
+    hero2.skillCooldownTicks!.W = 0;
+    hero2.mana = hero2.maxMana;
+    expect(castIronwallSkill(harness2.ctx, hero2, 'W', state, 0, 0)).toBe(true);
+    onIronwallDamageTaken(harness2.ctx, hero2, enemy2, 20, state);
+    hero2.alive = false;
+    hero2.hp = 0;
+    tickIronwall(harness2.ctx, hero2, state);
+    expect(state.wFortifyTicks).toBe(0);
+    expect(state.rockDecayTicks).toBe(0);
+    expect(state.wFortifyUpdatedTick).toBe(-1);
+    expect(state.rockDecayUpdatedTick).toBe(-1);
+
+    // onMatchReset clears runtime state cleanly
+    sys.hooks.onMatchReset?.();
+    expect(sys.getIronwallSnapshot(hero.id).wFortifyRemainingSeconds).toBe(0);
+    expect(sys.getIronwallSnapshot(hero.id).rockStacks).toBe(0);
+
+    // Real SimWorld Step 2 -> Step 3 parity: W shield (210 ticks) and 12% DR (wDrStatusId) expire on exact same tick
+    const worldHeroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261201,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: worldHeroSys.hooks,
+    });
+    const playerId = world.getWorldView().playerHeroId;
+    world.enqueueCommand({ type: 'cast_skill', heroId: playerId, slot: 'W' });
+    world.step();
+    const afterCastHero = world.getWorldView().units.find((u) => u.id === playerId)!;
+    expect(afterCastHero.shield).toBeGreaterThan(0);
+    expect(worldHeroSys.getIronwallSnapshot(playerId).wFortifyRemainingSeconds).toBeCloseTo(3.5, 2);
+
+    for (let t = 1; t <= 209; t += 1) {
+      world.step();
+    }
+    const tick209Hero = world.getWorldView().units.find((u) => u.id === playerId)!;
+    expect(tick209Hero.shield).toBeGreaterThan(0);
+    expect(
+      tick209Hero.statuses.some(
+        (s) =>
+          s.kind === 'damage_reduction' &&
+          Math.abs(s.magnitude - IRONWALL_W_DAMAGE_REDUCTION) < 1e-6 &&
+          s.remainingTicks === 1,
+      ),
+    ).toBe(true);
+    expect(worldHeroSys.getIronwallSnapshot(playerId).wFortifyRemainingSeconds).toBeGreaterThan(0);
+
+    world.step();
+    const tick210Hero = world.getWorldView().units.find((u) => u.id === playerId)!;
+    expect(tick210Hero.shield).toBe(0);
+    expect(tick210Hero.statuses.filter((s) => s.kind === 'damage_reduction')).toHaveLength(0);
+    expect(worldHeroSys.getIronwallSnapshot(playerId).wFortifyRemainingSeconds).toBe(0);
+  });
+
+  it('[P2-8] blocks Q/W/E/R casts while active stun or silence is present, allows expired stun/silence, and does not block taunt in canCastSkill', () => {
+    const hero = makeIronwallHero(1, { x: 600, y: 1200 }, 12);
+    const enemy = makeEnemy(2, { x: 600, y: 1080 }, { hp: 3000, maxHp: 3000 });
+    const harness = createMockHarness([hero, enemy]);
+    const sys = createHeroSystem();
+    const slots = ['Q', 'W', 'E', 'R'] as const;
+
+    for (const ccKind of ['stun', 'silence'] as const) {
+      hero.statuses = [
+        {
+          id: `cc_${ccKind}`,
+          kind: ccKind,
+          sourceId: enemy.id,
+          remainingTicks: 30,
+          magnitude: 1,
+        },
+      ];
+      const manaBefore = hero.mana;
+      const posBefore = { ...hero.pos };
+      const eventsBefore = harness.events.length;
+
+      for (const slot of slots) {
+        expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, slot, enemy.pos)).toBe(false);
+        expect(hero.skillCooldownTicks?.[slot]).toBe(0);
+      }
+      expect(hero.mana).toBe(manaBefore);
+      expect(hero.pos).toEqual(posBefore);
+      expect(harness.events.length).toBe(eventsBefore);
+    }
+
+    // Expired stun/silence (remainingTicks === 0) must NOT block skill cast
+    hero.statuses = [
+      { id: 'exp_stun', kind: 'stun', sourceId: enemy.id, remainingTicks: 0, magnitude: 1 },
+      { id: 'exp_sil', kind: 'silence', sourceId: enemy.id, remainingTicks: 0, magnitude: 1 },
+    ];
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+
+    // Active taunt is intentionally NOT blocked inside canCastSkill (handled centrally by SimWorld/companionAi)
+    hero.skillCooldownTicks!.W = 0;
+    hero.mana = hero.maxMana;
+    hero.statuses = [
+      { id: 'taunt_1', kind: 'taunt', sourceId: enemy.id, remainingTicks: 60, magnitude: 1 },
+    ];
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
   });
 });

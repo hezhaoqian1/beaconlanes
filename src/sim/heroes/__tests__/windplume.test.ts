@@ -14,6 +14,7 @@ import {
   type ZoneEffectState,
 } from '../../contracts';
 import { createRng } from '../../core/rng';
+import { SimWorld } from '../../core/world';
 import {
   WINDPLUME_E_BOSS_DAMAGE_CAPS,
   WINDPLUME_E_SPECIAL_ARMOR_PEN,
@@ -23,15 +24,22 @@ import {
   WINDPLUME_R_BONUS_MULT,
   WINDPLUME_R_SNIPE_FLASH_TICKS,
   WINDPLUME_R_SNIPE_VFX_TICKS,
+  WINDPLUME_R_TAILWIND_TICKS,
+  WINDPLUME_STACK_DURATION_TICKS,
   WINDPLUME_W_DASH_DISTANCE,
   WINDPLUME_W_RANGE_BONUS,
+  WINDPLUME_W_RANGE_BUFF_TICKS,
+  castWindplumeSkill,
   computeWindplumeEPreview,
   computeWindplumeQPreview,
   computeWindplumeRPreview,
   computeWindplumeWPreview,
   createHeroSystem,
+  createWindplumeRuntimeState,
   getXpToNextLevel,
+  onWindplumeBasicAttack,
   syncHeroUnitStats,
+  tickWindplume,
 } from '../index';
 
 interface MockWorldHarness {
@@ -930,5 +938,305 @@ describe('Windplume (风翎) full kit, leveling, and HeroModuleHooks behavior', 
     expect(computeWindplumeEPreview(lv1Hero, units).canCast).toBe(false);
     expect(computeWindplumeRPreview(lv1Hero, units).unlocked).toBe(false);
     expect(computeWindplumeRPreview(lv1Hero, units).canCast).toBe(false);
+  });
+
+  it('[P1-3] skips same-tick decrements for cyclones, tailwinds, windDecayTicks, wRangeBuffTicks, and eBuffTicks without deadlocking static ticks', () => {
+    const hero = makeWindplumeHero(1, { x: 600, y: 1200 }, 12);
+    const enemy = makeEnemy(2, { x: 600, y: 1150 }, { hp: 5000, maxHp: 5000 });
+    const harness = createMockHarness([hero, enemy]);
+    const state = createWindplumeRuntimeState();
+    const expectedCycloneTicks = Math.round(2.5 * SIM_TICK_RATE);
+    const expectedEBuffTicks = 6 * SIM_TICK_RATE;
+
+    // Advance to tick 100 and cast W (hits enemy -> starts windDecay, wRangeBuff, cyclone), E, and Lv12 R (tailwind)
+    harness.advanceTick(100);
+    expect(castWindplumeSkill(harness.ctx, hero, 'W', state, 0, 0, { x: 600, y: 1500 })).toBe(true);
+    expect(castWindplumeSkill(harness.ctx, hero, 'E', state, 0, 0)).toBe(true);
+    expect(castWindplumeSkill(harness.ctx, hero, 'R', state, 0, 0, { x: 600, y: 800 })).toBe(true);
+
+    // Same-tick tickWindplume (SimWorld Step 2 -> Step 3 at tick 100): must NOT decrement any newly created/refreshed timer or zone
+    tickWindplume(harness.ctx, hero, state);
+    expect(state.windDecayTicks).toBe(WINDPLUME_STACK_DURATION_TICKS);
+    expect(state.wRangeBuffTicks).toBe(WINDPLUME_W_RANGE_BUFF_TICKS);
+    expect(state.eBuffTicks).toBe(expectedEBuffTicks);
+    expect(state.cyclones).toHaveLength(1);
+    expect(state.cyclones[0]!.remainingTicks).toBe(expectedCycloneTicks);
+    expect(state.tailwinds).toHaveLength(1);
+    expect(state.tailwinds[0]!.remainingTicks).toBe(WINDPLUME_R_TAILWIND_TICKS);
+    expect(state.tailwinds[0]!.pulseCountdown).toBe(15);
+    expect(state.windDecayUpdatedTick).toBe(-1);
+    expect(state.wRangeBuffUpdatedTick).toBe(-1);
+    expect(state.eBuffUpdatedTick).toBe(-1);
+
+    // Next tick (tick 101): every timer and persistent zone decrements by exactly 1
+    harness.advanceTick(1);
+    tickWindplume(harness.ctx, hero, state);
+    expect(state.windDecayTicks).toBe(WINDPLUME_STACK_DURATION_TICKS - 1);
+    expect(state.wRangeBuffTicks).toBe(WINDPLUME_W_RANGE_BUFF_TICKS - 1);
+    expect(state.eBuffTicks).toBe(expectedEBuffTicks - 1);
+    expect(state.cyclones[0]!.remainingTicks).toBe(expectedCycloneTicks - 1);
+    expect(state.tailwinds[0]!.remainingTicks).toBe(WINDPLUME_R_TAILWIND_TICKS - 1);
+    expect(state.tailwinds[0]!.pulseCountdown).toBe(14);
+
+    // Standing-still basic attack and non-empty Q hit (refreshTimer === false) must NOT pause windDecayTicks on same tick
+    harness.advanceTick(1);
+    state.movedSinceLastAttack = 0;
+    const decayBeforeStandingHit = state.windDecayTicks;
+    onWindplumeBasicAttack(harness.ctx, hero, enemy, state);
+    tickWindplume(harness.ctx, hero, state);
+    expect(state.windDecayTicks).toBe(decayBeforeStandingHit - 1);
+
+    harness.advanceTick(1);
+    enemy.pos = { x: hero.pos.x, y: hero.pos.y - 120 };
+    const decayBeforeQHit = state.windDecayTicks;
+    expect(castWindplumeSkill(harness.ctx, hero, 'Q', state, 0, 0, enemy.pos)).toBe(true);
+    tickWindplume(harness.ctx, hero, state);
+    expect(state.windDecayTicks).toBe(decayBeforeQHit - 1);
+
+    // Kited basic attack (>=18px) DOES refresh windDecayTicks and guards same-tick decrement
+    harness.advanceTick(1);
+    state.movedSinceLastAttack = 25;
+    onWindplumeBasicAttack(harness.ctx, hero, enemy, state);
+    tickWindplume(harness.ctx, hero, state);
+    expect(state.windDecayTicks).toBe(WINDPLUME_STACK_DURATION_TICKS);
+
+    // Static-tick robustness across all 5 guarded timers & zones: calling tickWindplume twice without advancing tick never deadlocks
+    hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    hero.mana = hero.maxMana;
+    state.cyclones = [];
+    state.tailwinds = [];
+    expect(castWindplumeSkill(harness.ctx, hero, 'W', state, 0, 0, { x: hero.pos.x, y: hero.pos.y + 240 })).toBe(true);
+    expect(castWindplumeSkill(harness.ctx, hero, 'E', state, 0, 0)).toBe(true);
+    expect(castWindplumeSkill(harness.ctx, hero, 'R', state, 0, 0, { x: hero.pos.x, y: hero.pos.y - 300 })).toBe(true);
+    tickWindplume(harness.ctx, hero, state); // 1st call on same tick skips decrement once & resets guards to -1
+    expect(state.windDecayTicks).toBe(WINDPLUME_STACK_DURATION_TICKS);
+    expect(state.wRangeBuffTicks).toBe(WINDPLUME_W_RANGE_BUFF_TICKS);
+    expect(state.eBuffTicks).toBe(expectedEBuffTicks);
+    expect(state.cyclones[0]!.remainingTicks).toBe(expectedCycloneTicks);
+    expect(state.tailwinds[0]!.remainingTicks).toBe(WINDPLUME_R_TAILWIND_TICKS);
+    tickWindplume(harness.ctx, hero, state); // 2nd static-tick call decrements every guarded timer & zone cleanly
+    expect(state.windDecayTicks).toBe(WINDPLUME_STACK_DURATION_TICKS - 1);
+    expect(state.wRangeBuffTicks).toBe(WINDPLUME_W_RANGE_BUFF_TICKS - 1);
+    expect(state.eBuffTicks).toBe(expectedEBuffTicks - 1);
+    expect(state.cyclones[0]!.remainingTicks).toBe(expectedCycloneTicks - 1);
+    expect(state.tailwinds[0]!.remainingTicks).toBe(WINDPLUME_R_TAILWIND_TICKS - 1);
+
+    // Companion Step-3b cast (AFTER onHeroTick on tick T): next tick T+1 decrements normally (no +1 extra tick)
+    harness.advanceTick(1);
+    tickWindplume(harness.ctx, hero, state);
+    hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    hero.mana = hero.maxMana;
+    state.cyclones = [];
+    state.tailwinds = [];
+    expect(castWindplumeSkill(harness.ctx, hero, 'W', state, 0, 0, { x: hero.pos.x, y: hero.pos.y - 240 })).toBe(true);
+    expect(castWindplumeSkill(harness.ctx, hero, 'E', state, 0, 0)).toBe(true);
+    expect(castWindplumeSkill(harness.ctx, hero, 'R', state, 0, 0, { x: hero.pos.x, y: hero.pos.y - 300 })).toBe(true);
+    harness.advanceTick(1);
+    tickWindplume(harness.ctx, hero, state);
+    expect(state.wRangeBuffTicks).toBe(WINDPLUME_W_RANGE_BUFF_TICKS - 1);
+    expect(state.eBuffTicks).toBe(expectedEBuffTicks - 1);
+    expect(state.cyclones[0]!.remainingTicks).toBe(expectedCycloneTicks - 1);
+    expect(state.tailwinds[0]!.remainingTicks).toBe(WINDPLUME_R_TAILWIND_TICKS - 1);
+
+    // Death on the same tick as W/E/R resets personal *UpdatedTick to -1 while lingering cyclone & tailwind still skip same-tick decrement
+    const hero2 = makeWindplumeHero(20, { x: 600, y: 1200 }, 12);
+    const enemy2 = makeEnemy(21, { x: 600, y: 1150 }, { hp: 5000, maxHp: 5000 });
+    const harness2 = createMockHarness([hero2, enemy2]);
+    const state2 = createWindplumeRuntimeState();
+    harness2.advanceTick(10);
+    expect(castWindplumeSkill(harness2.ctx, hero2, 'W', state2, 0, 0, { x: 600, y: 1500 })).toBe(true);
+    expect(castWindplumeSkill(harness2.ctx, hero2, 'E', state2, 0, 0)).toBe(true);
+    expect(castWindplumeSkill(harness2.ctx, hero2, 'R', state2, 0, 0, { x: 600, y: 800 })).toBe(true);
+    hero2.alive = false;
+    hero2.hp = 0;
+    tickWindplume(harness2.ctx, hero2, state2);
+    expect(state2.windDecayUpdatedTick).toBe(-1);
+    expect(state2.wRangeBuffUpdatedTick).toBe(-1);
+    expect(state2.eBuffUpdatedTick).toBe(-1);
+    expect(state2.cyclones[0]!.remainingTicks).toBe(expectedCycloneTicks);
+    expect(state2.tailwinds[0]!.remainingTicks).toBe(WINDPLUME_R_TAILWIND_TICKS);
+
+    // Persistent zones still expire after exact full duration while dead
+    for (let t = 1; t <= WINDPLUME_R_TAILWIND_TICKS; t += 1) {
+      harness2.advanceTick(1);
+      tickWindplume(harness2.ctx, hero2, state2);
+    }
+    expect(state2.cyclones).toHaveLength(0);
+    expect(state2.tailwinds).toHaveLength(0);
+
+    // Real SimWorld Step 2 -> Step 3 -> Step 6 parity: W cyclone and +45 range buff match SimWorld zone lifetime frame-for-frame
+    const worldHeroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261201,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume'],
+      hooks: worldHeroSys.hooks,
+    });
+    const playerId = world.getWorldView().playerHeroId;
+    const baseHero = world.getWorldView().units.find((u) => u.id === playerId)!;
+    const baseRange = baseHero.attackRange;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: playerId,
+      slot: 'W',
+      targetPos: { x: baseHero.pos.x, y: baseHero.pos.y - 240 },
+    });
+    world.step();
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).wRangeBuffRemainingSeconds).toBeCloseTo(2.0, 2);
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).activeCyclones).toBe(1);
+    expect(world.getWorldView().zones.find((z) => z.label === '回风气旋')?.remainingTicks).toBe(
+      expectedCycloneTicks,
+    );
+
+    for (let t = 1; t <= WINDPLUME_W_RANGE_BUFF_TICKS - 1; t += 1) {
+      world.step();
+    }
+    expect(world.getWorldView().units.find((u) => u.id === playerId)!.attackRange).toBeCloseTo(
+      baseRange + WINDPLUME_W_RANGE_BONUS,
+      4,
+    );
+    world.step(); // exact 120th tick
+    expect(world.getWorldView().units.find((u) => u.id === playerId)!.attackRange).toBeCloseTo(
+      baseRange,
+      4,
+    );
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).wRangeBuffRemainingSeconds).toBe(0);
+
+    // Advance to tick 149 (1 tick before cyclone expires): SimWorld zone and HUD activeCyclones both stay alive
+    for (let t = WINDPLUME_W_RANGE_BUFF_TICKS + 1; t <= expectedCycloneTicks - 1; t += 1) {
+      world.step();
+    }
+    expect(world.getWorldView().zones.find((z) => z.label === '回风气旋')?.remainingTicks).toBe(1);
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).activeCyclones).toBe(1);
+
+    world.step(); // exact 150th tick: both expire together
+    expect(world.getWorldView().zones.find((z) => z.label === '回风气旋')).toBeUndefined();
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).activeCyclones).toBe(0);
+
+    // onMatchReset clears runtime state cleanly
+    worldHeroSys.hooks.onMatchReset?.();
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).activeCyclones).toBe(0);
+    expect(worldHeroSys.getWindplumeSnapshot(playerId).eBuffRemainingSeconds).toBe(0);
+
+    // Real Lv12 SimWorld parity: R tailwind corridor (240 ticks), +25% haste status, visual '顺风加速带' zones, and E buff (360 ticks)
+    const lv12Sys = createHeroSystem();
+    let lv12Applied = false;
+    const lv12World = new SimWorld({
+      seed: 20261202,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume'],
+      hooks: {
+        ...lv12Sys.hooks,
+        onHeroTick(ctx, u) {
+          if (!lv12Applied && u.isPlayer) {
+            let totalXp = 0;
+            for (let lv = u.level ?? 1; lv < 12; lv += 1) {
+              totalXp += getXpToNextLevel(lv);
+            }
+            lv12Sys.grantXp(u, totalXp, ctx);
+            u.hp = u.maxHp;
+            u.mana = u.maxMana;
+            lv12Applied = true;
+          }
+          return lv12Sys.hooks.onHeroTick?.(ctx, u);
+        },
+      },
+    });
+    lv12World.step(); // apply Lv12 during prep before casting
+    const lv12Id = lv12World.getWorldView().playerHeroId;
+    const lv12HeroBefore = lv12World.getWorldView().units.find((u) => u.id === lv12Id)!;
+    lv12World.enqueueCommand({ type: 'cast_skill', heroId: lv12Id, slot: 'E' });
+    lv12World.enqueueCommand({
+      type: 'cast_skill',
+      heroId: lv12Id,
+      slot: 'R',
+      targetPos: { x: lv12HeroBefore.pos.x, y: lv12HeroBefore.pos.y - 400 },
+    });
+    lv12World.step(); // cast tick T
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).eBuffRemainingSeconds).toBeCloseTo(6.0, 2);
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).activeTailwinds).toBe(1);
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).tailwindRemainingSeconds).toBeCloseTo(4.0, 2);
+    const castTailwindZones = lv12World
+      .getWorldView()
+      .zones.filter((z) => z.label === '顺风加速带');
+    expect(castTailwindZones).toHaveLength(3);
+    expect(castTailwindZones.every((z) => z.remainingTicks === WINDPLUME_R_TAILWIND_TICKS)).toBe(true);
+
+    // Tick T + 239 (1 tick before tailwind expires): corridor, all 3 visual zones, and haste all have 1 tick left
+    for (let t = 1; t <= WINDPLUME_R_TAILWIND_TICKS - 1; t += 1) {
+      lv12World.step();
+    }
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).activeTailwinds).toBe(1);
+    const preExpiryZones = lv12World
+      .getWorldView()
+      .zones.filter((z) => z.label === '顺风加速带');
+    expect(preExpiryZones).toHaveLength(3);
+    expect(preExpiryZones.every((z) => z.remainingTicks === 1)).toBe(true);
+    const lv12Hero239 = lv12World.getWorldView().units.find((u) => u.id === lv12Id)!;
+    expect(
+      lv12Hero239.statuses.some((s) => s.kind === 'haste' && s.remainingTicks === 1),
+    ).toBe(true);
+
+    // Tick T + 240: corridor, visual zones, and haste all expire on the exact same tick!
+    lv12World.step();
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).activeTailwinds).toBe(0);
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).tailwindRemainingSeconds).toBe(0);
+    expect(lv12World.getWorldView().zones.filter((z) => z.label === '顺风加速带')).toHaveLength(0);
+    const lv12Hero240 = lv12World.getWorldView().units.find((u) => u.id === lv12Id)!;
+    expect(lv12Hero240.statuses.filter((s) => s.kind === 'haste')).toHaveLength(0);
+
+    // Tick T + 359 -> T + 360: E buff expires cleanly on the exact 360th tick
+    for (let t = WINDPLUME_R_TAILWIND_TICKS + 1; t <= expectedEBuffTicks - 1; t += 1) {
+      lv12World.step();
+    }
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).eBuffRemainingSeconds).toBeGreaterThan(0);
+    lv12World.step();
+    expect(lv12Sys.getWindplumeSnapshot(lv12Id).eBuffRemainingSeconds).toBe(0);
+  });
+
+  it('[P2-8] blocks Q/W/E/R casts while active stun or silence is present, allows expired stun/silence, and does not block taunt in canCastSkill', () => {
+    const hero = makeWindplumeHero(1, { x: 600, y: 1200 }, 12);
+    const enemy = makeEnemy(2, { x: 600, y: 1050 }, { hp: 3000, maxHp: 3000 });
+    const harness = createMockHarness([hero, enemy]);
+    const sys = createHeroSystem();
+    const slots = ['Q', 'W', 'E', 'R'] as const;
+
+    for (const ccKind of ['stun', 'silence'] as const) {
+      hero.statuses = [
+        {
+          id: `cc_${ccKind}`,
+          kind: ccKind,
+          sourceId: enemy.id,
+          remainingTicks: 30,
+          magnitude: 1,
+        },
+      ];
+      const manaBefore = hero.mana;
+      const posBefore = { ...hero.pos };
+      const eventsBefore = harness.events.length;
+
+      for (const slot of slots) {
+        expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, slot, enemy.pos)).toBe(false);
+        expect(hero.skillCooldownTicks?.[slot]).toBe(0);
+      }
+      expect(hero.mana).toBe(manaBefore);
+      expect(hero.pos).toEqual(posBefore);
+      expect(harness.events.length).toBe(eventsBefore);
+    }
+
+    // Expired stun/silence (remainingTicks === 0) must NOT block skill cast
+    hero.statuses = [
+      { id: 'exp_stun', kind: 'stun', sourceId: enemy.id, remainingTicks: 0, magnitude: 1 },
+      { id: 'exp_sil', kind: 'silence', sourceId: enemy.id, remainingTicks: 0, magnitude: 1 },
+    ];
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'E')).toBe(true);
+
+    // Active taunt is intentionally NOT blocked inside canCastSkill (handled centrally by SimWorld/companionAi)
+    hero.skillCooldownTicks!.E = 0;
+    hero.mana = hero.maxMana;
+    hero.statuses = [
+      { id: 'taunt_1', kind: 'taunt', sourceId: enemy.id, remainingTicks: 60, magnitude: 1 },
+    ];
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'E')).toBe(true);
   });
 });
