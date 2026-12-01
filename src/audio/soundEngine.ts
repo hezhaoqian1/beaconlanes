@@ -33,6 +33,10 @@ export type AudioCueKind =
   | 'tidebreaker_w_burst'
   | 'tidebreaker_r_cleave'
   | 'tidebreaker_r_shatter'
+  | 'duskbell_chime_burst'
+  | 'duskbell_q_wave'
+  | 'duskbell_e_silence'
+  | 'duskbell_r_sanctuary'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -56,7 +60,11 @@ export type AlertAudioCueKind =
   | 'tidebreaker_q2_execute'
   | 'tidebreaker_w_burst'
   | 'tidebreaker_r_cleave'
-  | 'tidebreaker_r_shatter';
+  | 'tidebreaker_r_shatter'
+  | 'duskbell_chime_burst'
+  | 'duskbell_q_wave'
+  | 'duskbell_e_silence'
+  | 'duskbell_r_sanctuary';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -118,6 +126,10 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   tidebreaker_w_burst: 0.26,
   tidebreaker_r_cleave: 0.3,
   tidebreaker_r_shatter: 0.22,
+  duskbell_chime_burst: 0.2,
+  duskbell_q_wave: 0.22,
+  duskbell_e_silence: 0.24,
+  duskbell_r_sanctuary: 0.3,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -143,6 +155,10 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   tidebreaker_w_burst: { gain: 0.94, priority: 88 },
   tidebreaker_r_cleave: { gain: 0.96, priority: 92 },
   tidebreaker_r_shatter: { gain: 0.92, priority: 90 },
+  duskbell_chime_burst: { gain: 0.84, priority: 78 },
+  duskbell_q_wave: { gain: 0.88, priority: 82 },
+  duskbell_e_silence: { gain: 0.9, priority: 86 },
+  duskbell_r_sanctuary: { gain: 0.98, priority: 94 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -819,6 +835,14 @@ export class SoundEngine {
           return this.playTidebreakerRCleave(ctx, bus, t0, gain);
         case 'tidebreaker_r_shatter':
           return this.playTidebreakerRShatter(ctx, bus, t0, gain);
+        case 'duskbell_chime_burst':
+          return this.playDuskbellChimeBurst(ctx, bus, t0, gain);
+        case 'duskbell_q_wave':
+          return this.playDuskbellQWave(ctx, bus, t0, gain);
+        case 'duskbell_e_silence':
+          return this.playDuskbellESilence(ctx, bus, t0, gain);
+        case 'duskbell_r_sanctuary':
+          return this.playDuskbellRSanctuary(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -2414,6 +2438,170 @@ export class SoundEngine {
     });
     return 0.28;
   }
+
+  private playDuskbellChimeBurst(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Duskbell Passive ("余韵镇魂"): crisp bronze-jade overtone bell chime (523Hz + 1046Hz + 1442Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.34,
+      freqStart: 523.25,
+      peakGain: 0.13 * gain,
+      attack: 0.004,
+      hold: 0.03,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.24,
+      freqStart: 1046.5,
+      peakGain: 0.09 * gain,
+      attack: 0.003,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.16,
+      freqStart: 1442.0, // inharmonic 2.756x bronze bell partial
+      peakGain: 0.055 * gain,
+      attack: 0.002,
+      filterType: 'lowpass',
+      filterFreqStart: 3200,
+      filterFreqEnd: 1400,
+    });
+    return 0.36;
+  }
+
+  private playDuskbellQWave(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Duskbell Q ("鸣铎震波"): directional bronze gong resonance (330Hz + 660Hz + 909Hz) + mallet transient
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.38,
+      freqStart: 329.63,
+      freqEnd: 311.13,
+      peakGain: 0.15 * gain,
+      attack: 0.005,
+      hold: 0.04,
+      filterType: 'lowpass',
+      filterFreqStart: 1800,
+      filterFreqEnd: 620,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.3,
+      freqStart: 659.25,
+      peakGain: 0.11 * gain,
+      attack: 0.004,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.2,
+      freqStart: 908.5, // 2.756x bronze partial
+      peakGain: 0.065 * gain,
+      attack: 0.003,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.07,
+      peakGain: 0.085 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 1600,
+      freqEnd: 900,
+      q: 2.2,
+    });
+    return 0.4;
+  }
+
+  private playDuskbellESilence(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Duskbell E ("定音镇魂"): sharp high-register dampening seal bell (659->587Hz + 1816Hz shimmer)
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.42,
+      freqStart: 659.25,
+      freqEnd: 587.33,
+      peakGain: 0.15 * gain,
+      attack: 0.004,
+      hold: 0.04,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.26,
+      freqStart: 1318.51,
+      peakGain: 0.1 * gain,
+      attack: 0.003,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.012,
+      duration: 0.19,
+      freqStart: 1816.8, // crisp jade overtone
+      peakGain: 0.06 * gain,
+      attack: 0.002,
+    });
+    return 0.44;
+  }
+
+  private playDuskbellRSanctuary(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Duskbell R ("巨钟镇岳"): monumental ancient bronze temple bell toll (D3 146.8Hz + 293.7Hz + 404.6Hz + 793.5Hz)
+    const partials = [
+      { freq: 146.83, type: 'sine' as const, level: 0.17, dur: 1.05, delay: 0 }, // Deep hum partial (D3)
+      { freq: 293.66, type: 'triangle' as const, level: 0.14, dur: 0.9, delay: 0.004 }, // Prime strike tone (D4)
+      { freq: 404.6, type: 'sine' as const, level: 0.1, dur: 0.68, delay: 0.008 }, // Bronze 2.756x tierce/fifth partial
+      { freq: 793.5, type: 'sine' as const, level: 0.065, dur: 0.42, delay: 0.01 }, // Shimmering bronze nominal ring
+    ];
+    for (let i = 0; i < partials.length; i++) {
+      const p = partials[i];
+      this.scheduleTone(ctx, bus, {
+        type: p.type,
+        startTime: t0 + p.delay,
+        duration: p.dur,
+        freqStart: p.freq,
+        peakGain: p.level * gain,
+        attack: 0.006,
+        hold: 0.08,
+        filterType: p.type === 'triangle' ? 'lowpass' : undefined,
+        filterFreqStart: p.type === 'triangle' ? 2200 : undefined,
+        filterFreqEnd: p.type === 'triangle' ? 760 : undefined,
+      });
+    }
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.09,
+      peakGain: 0.1 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 2200,
+      freqEnd: 780,
+      q: 1.8,
+    });
+    return 1.08;
+  }
 }
 
 /**
@@ -2449,6 +2637,10 @@ export function syncHeroZoneAudio(
   let hasTidebreakerWBurst = false;
   let tidebreakerRCleaveHeroId: EntityId | null = null;
   let hasTidebreakerRShatter = false;
+  let hasDuskbellChimeBurst = false;
+  let hasDuskbellQWave = false;
+  let hasDuskbellESilence = false;
+  let duskbellRSanctuaryHeroId: EntityId | null = null;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
@@ -2532,6 +2724,22 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         hasTidebreakerRShatter = true;
         break;
+      case '余韵镇魂':
+        seenZoneIds.add(zone.id);
+        hasDuskbellChimeBurst = true;
+        break;
+      case '鸣铎震波':
+        seenZoneIds.add(zone.id);
+        hasDuskbellQWave = true;
+        break;
+      case '定音镇魂':
+        seenZoneIds.add(zone.id);
+        hasDuskbellESilence = true;
+        break;
+      case '巨钟镇岳':
+        seenZoneIds.add(zone.id);
+        if (duskbellRSanctuaryHeroId === null) duskbellRSanctuaryHeroId = zone.sourceId;
+        break;
     }
   }
 
@@ -2587,8 +2795,24 @@ export function syncHeroZoneAudio(
     playedUltimateHeroId = playedUltimateHeroId ?? tidebreakerRCleaveHeroId;
     suppressedUltimateHeroIds?.add(tidebreakerRCleaveHeroId);
   }
+  if (
+    duskbellRSanctuaryHeroId !== null &&
+    engine.triggerAlertCue('duskbell_r_sanctuary', tick)
+  ) {
+    playedUltimateHeroId = playedUltimateHeroId ?? duskbellRSanctuaryHeroId;
+    suppressedUltimateHeroIds?.add(duskbellRSanctuaryHeroId);
+  }
   if (hasTidebreakerRShatter) {
     engine.triggerAlertCue('tidebreaker_r_shatter', tick);
+  }
+  if (hasDuskbellESilence) {
+    engine.triggerAlertCue('duskbell_e_silence', tick);
+  }
+  if (hasDuskbellQWave) {
+    engine.triggerAlertCue('duskbell_q_wave', tick);
+  }
+  if (hasDuskbellChimeBurst) {
+    engine.triggerAlertCue('duskbell_chime_burst', tick);
   }
   if (hasTidebreakerWBurst) {
     engine.triggerAlertCue('tidebreaker_w_burst', tick);

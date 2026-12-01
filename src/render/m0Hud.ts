@@ -16,6 +16,7 @@ import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persisten
 import {
   DEFAULT_DIFFICULTY,
   getDifficultyConfig,
+  parseDifficulty,
   type GameDifficulty,
 } from '../sim/core/difficulty.ts';
 import {
@@ -142,6 +143,9 @@ function createHeroSilhouetteSvg(silhouette: HeroSilhouette, accentHex: string):
       break;
     case 'lantern':
       shape = `<polygon points="24,4 39,13 39,35 24,44 9,35 9,13" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2"/>`;
+      break;
+    case 'bell':
+      shape = `<circle cx="24" cy="9.5" r="2.8" fill="none" stroke="#fff3d1" stroke-width="2"/><path d="M16,16 C16,12 32,12 32,16 L36,33 L12,33 Z" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2" stroke-linejoin="round"/><line x1="10" y1="35" x2="38" y2="35" stroke="#fff3d1" stroke-width="2.4" stroke-linecap="round"/><circle cx="24" cy="39.5" r="3" fill="#fff3d1"/>`;
       break;
     case 'blade':
     default:
@@ -2959,6 +2963,7 @@ export class M0Hud {
     this.campBtn.textContent = '营市·修塔 B';
     this.currentRepairTowerId = null;
     this.lastRepairBtnText = '';
+    this.matchDifficulty = DEFAULT_DIFFICULTY;
     this.lastRepairBtnTitle = '';
     this.currentRebuildTowerId = null;
     this.currentRebuildFocusLane = null;
@@ -3070,7 +3075,7 @@ export class M0Hud {
     if (this.destroyed) {
       return;
     }
-    this.matchDifficulty = difficulty;
+    this.matchDifficulty = parseDifficulty(difficulty);
     this.lastEndModalKey = '';
   }
 
@@ -3912,7 +3917,8 @@ export class M0Hud {
       return;
     }
 
-    const silhouette: HeroSilhouette = hero.silhouette ?? 'blade';
+    const silhouette: HeroSilhouette =
+      hero.heroId === 'duskbell' ? 'bell' : (hero.silhouette ?? 'blade');
     const accentHex = toHexColor(hero.accentColor, '#f2b84b');
     const badgeKey = `${silhouette}:${accentHex}`;
     if (badgeKey !== this.lastHeroBadgeKey) {
@@ -4302,6 +4308,8 @@ export class M0Hud {
         return '#63dcf2';
       case 'tidebreaker':
         return '#3ed1d6';
+      case 'duskbell':
+        return '#2dd4bf';
       default:
         return '#8bb4ff';
     }

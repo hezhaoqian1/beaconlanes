@@ -1231,4 +1231,128 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Duskbell ancient bell silhouette and all 6 bronze-jade skill zones with zero earcut calls and deduplicated callouts', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as unknown as Phaser.Scene);
+    const world = new SimWorld({
+      seed: 20261201,
+      mode: 'standard_three_lane',
+      heroIds: ['duskbell', 'windplume', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const playerId = baseView.playerHeroId;
+    const duskbellUnits = baseView.units.map((u) =>
+      u.id === playerId
+        ? {
+            ...u,
+            heroId: 'duskbell' as const,
+            silhouette: 'bell' as const,
+            accentColor: 0x2dd4bf,
+            pos: { x: 600, y: 480 },
+          }
+        : u,
+    );
+
+    const viewWithDuskbellZones: SimWorldView = {
+      ...baseView,
+      units: duskbellUnits,
+      zones: [
+        {
+          id: 9801,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 600, y: 450 },
+          radius: 175,
+          remainingTicks: 18,
+          totalTicks: 20,
+          color: 0x99f6e4,
+          isDangerToPlayer: false,
+          label: '余韵镇魂',
+        },
+        {
+          id: 9802,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 600, y: 400 },
+          radius: 135,
+          remainingTicks: 16,
+          totalTicks: 20,
+          color: 0x2dd4bf,
+          isDangerToPlayer: false,
+          label: '鸣铎震波',
+        },
+        {
+          id: 9803,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 600, y: 480 },
+          radius: 260,
+          remainingTicks: 20,
+          totalTicks: 24,
+          color: 0x99f6e4,
+          isDangerToPlayer: false,
+          label: '青钟护垣',
+        },
+        {
+          id: 9804,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 600, y: 380 },
+          radius: 150,
+          remainingTicks: 18,
+          totalTicks: 22,
+          color: 0x2dd4bf,
+          isDangerToPlayer: false,
+          label: '定音镇魂',
+        },
+        {
+          id: 9805,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 600, y: 420 },
+          radius: 230,
+          remainingTicks: 225,
+          totalTicks: 240,
+          color: 0x2dd4bf,
+          isDangerToPlayer: false,
+          label: '镇垣结界',
+        },
+        {
+          id: 9806,
+          team: 'ally',
+          sourceId: playerId,
+          pos: { x: 600, y: 420 },
+          radius: 230,
+          remainingTicks: 20,
+          totalTicks: 22,
+          color: 0x99f6e4,
+          isDangerToPlayer: false,
+          label: '巨钟镇岳',
+        },
+      ],
+    };
+
+    renderer.render(viewWithDuskbellZones, [], 1 / 60, null);
+    renderer.render(viewWithDuskbellZones, [], 1 / 60, null);
+
+    let totalEarcut = 0;
+    let totalFill = 0;
+    let totalStroke = 0;
+    for (const g of createdGraphics) {
+      const counts = g.__counts as { fillPath: number; strokePath: number; earcutCalls: number };
+      totalEarcut += counts.earcutCalls;
+      totalFill += counts.fillPath;
+      totalStroke += counts.strokePath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFill).toBeGreaterThan(20);
+    expect(totalStroke).toBeGreaterThan(20);
+
+    const visibleCallouts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(visibleCallouts.filter((txt) => txt === '★ 定音沉默!')).toHaveLength(1);
+    expect(visibleCallouts.filter((txt) => txt === '★ 巨钟镇岳!')).toHaveLength(1);
+
+    renderer.destroy();
+  });
 });
