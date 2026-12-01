@@ -8,6 +8,7 @@ import {
   type UnitState,
 } from '../sim/contracts';
 import type { IronwallHudSnapshot } from '../sim/heroes/ironwall';
+import { LANTERNKEEPER_E_DURATION_TICKS } from '../sim/heroes/lanternkeeper';
 import type { TidebreakerHudSnapshot } from '../sim/heroes/tidebreaker';
 import type { WindplumeHudSnapshot } from '../sim/heroes/windplume';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
@@ -617,6 +618,7 @@ class SkillBarStubElement {
   children: SkillBarStubElement[] = [];
   parent: SkillBarStubElement | null = null;
   private _innerHTML = '';
+  private readonly listeners = new Map<string, Array<() => void>>();
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
@@ -673,7 +675,23 @@ class SkillBarStubElement {
     }
   }
 
-  addEventListener(): void {}
+  addEventListener(type: string, listener: () => void): void {
+    const list = this.listeners.get(type);
+    if (list) {
+      list.push(listener);
+    } else {
+      this.listeners.set(type, [listener]);
+    }
+  }
+
+  dispatchEvent(type: string): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    for (const listener of [...list]) {
+      listener();
+    }
+  }
+
   blur(): void {}
 
   matches(selector: string): boolean {
@@ -1827,5 +1845,241 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
 
       handle.destroy();
     });
+  });
+
+  it('[P2-4] makes passiveRowEl keyboard focusable (tabindex=0, aria-label, focus-visible ring) and toggles passive tooltip on focus/blur', () => {
+    const cssText = readFileSync(new URL('./skillBar.css', import.meta.url), 'utf8');
+    const passiveFocusMatch = /\.bl-passive-row:focus-visible\s*\{([^}]*)\}/.exec(cssText);
+    expect(passiveFocusMatch).not.toBeNull();
+    expect(passiveFocusMatch![1]).toMatch(/\boutline\s*:/);
+
+    const lkVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: HERO_MAP.lanternkeeper.name,
+        silhouette: 'lantern',
+        level: 9,
+        abilityPower: 100,
+      }),
+    )!;
+
+    const hoveredCalls: Array<SkillSlot | null> = [];
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+        onHoverSkill: (slot) => hoveredCalls.push(slot),
+      });
+      const root = container.children[0]!;
+      const passiveRowEl = root.querySelector('[data-role="passive-row"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+      const qBtn = root.querySelector('[data-testid="skill-btn-Q"]')!;
+
+      expect(passiveRowEl.attributes.tabindex).toBe('0');
+      expect(passiveRowEl.attributes['aria-label']).toBe('查看被动技能详情');
+
+      handle.update(lkVm);
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(false);
+
+      passiveRowEl.dispatchEvent('focus');
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
+      expect(tooltipEl.innerHTML).toContain('守望余辉');
+      expect(tooltipEl.innerHTML).toContain('data-role="tooltip-formula"');
+      expect(hoveredCalls[hoveredCalls.length - 1]).toBeNull();
+
+      passiveRowEl.dispatchEvent('blur');
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(false);
+
+      // 焦点从被动行移到主动技能 Q 时，passiveRowEl blur 不应误关闭 Q 浮卡
+      passiveRowEl.dispatchEvent('focus');
+      qBtn.dispatchEvent('mouseenter');
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
+      expect(tooltipEl.innerHTML).toContain('[Q] 明灯甘露');
+      passiveRowEl.dispatchEvent('blur');
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(true);
+      expect(tooltipEl.innerHTML).toContain('[Q] 明灯甘露');
+      qBtn.dispatchEvent('mouseleave');
+      expect(tooltipEl.classList.contains('bl-tooltip--visible')).toBe(false);
+
+      handle.destroy();
+    });
+  });
+
+  it('[P2-5-1] renders dynamic Lanternkeeper E countdown pill and real activeBuffSeconds with safe fallback for legacy mocks', () => {
+    const lkHero = makeHeroUnit({
+      heroId: 'lanternkeeper',
+      name: HERO_MAP.lanternkeeper.name,
+      silhouette: 'lantern',
+      level: 9,
+      abilityPower: 100,
+    });
+    const lkLiveVm = buildSkillBarViewModel(lkHero, {
+      lanternkeeper: {
+        afterglowAttackReady: true,
+        afterglowActive: true,
+        markedEnemyCount: 0,
+        activePathCount: 1,
+        activePathRemainingSeconds: 3.4,
+        eternalInvulnActiveCount: 0,
+        lastWTargetKind: null,
+        lastRCleanseCount: 0,
+        wShieldRemainingSeconds: 0,
+      },
+    })!;
+    expect(lkLiveVm.slots[2]?.activeBuffSeconds).toBeCloseTo(3.4, 3);
+
+    // 缺省 activePathRemainingSeconds 的旧 mock snapshot 仍安全降级为 1s 且不报错
+    const lkLegacyMockVm = buildSkillBarViewModel(lkHero, {
+      lanternkeeper: {
+        afterglowAttackReady: false,
+        afterglowActive: false,
+        markedEnemyCount: 0,
+        activePathCount: 1,
+        eternalInvulnActiveCount: 0,
+        lastWTargetKind: null,
+        lastRCleanseCount: 0,
+      },
+    })!;
+    expect(lkLegacyMockVm.slots[2]?.activeBuffSeconds).toBe(1);
+
+    // 残帧 0.02s 保持 0.1s 保底高亮，避免槽位与胶囊闪烁 0.0s
+    const lkEdgeVm = buildSkillBarViewModel(lkHero, {
+      lanternkeeper: {
+        afterglowAttackReady: false,
+        afterglowActive: true,
+        markedEnemyCount: 0,
+        activePathCount: 1,
+        activePathRemainingSeconds: 0.02,
+        eternalInvulnActiveCount: 0,
+        lastWTargetKind: null,
+        lastRCleanseCount: 0,
+        wShieldRemainingSeconds: 0,
+      },
+    })!;
+    expect(lkEdgeVm.slots[2]?.activeBuffSeconds).toBeCloseTo(0.1, 3);
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+
+      handle.update(lkLiveVm);
+      expect(statusTagsEl.innerHTML).toContain('引路风灯 3.4s');
+
+      handle.update(lkEdgeVm);
+      expect(statusTagsEl.innerHTML).toContain('引路风灯 0.1s');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      handle.update(lkLegacyMockVm);
+      expect(statusTagsEl.innerHTML).toContain('>引路风灯<');
+      expect(statusTagsEl.innerHTML).not.toContain('NaN');
+      expect(statusTagsEl.innerHTML).not.toContain('undefined');
+
+      handle.update({
+        ...lkLiveVm,
+        lanternkeeper: {
+          ...lkLiveVm.lanternkeeper!,
+          activePathCount: 0,
+          activePathRemainingSeconds: 0,
+        },
+      });
+      expect(statusTagsEl.innerHTML).not.toContain('引路风灯');
+
+      handle.destroy();
+    });
+  });
+
+  it('[P2-5-2] suppresses expired Lanternkeeper W tower shield pill when wShieldRemainingSeconds is 0, undefined, or NaN', () => {
+    const lkBaseVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: HERO_MAP.lanternkeeper.name,
+        silhouette: 'lantern',
+        level: 9,
+        abilityPower: 100,
+      }),
+      {
+        lanternkeeper: {
+          afterglowAttackReady: false,
+          afterglowActive: false,
+          markedEnemyCount: 0,
+          activePathCount: 0,
+          activePathRemainingSeconds: 0,
+          eternalInvulnActiveCount: 0,
+          lastWTargetKind: 'tower',
+          lastRCleanseCount: 0,
+          wShieldRemainingSeconds: 2.5,
+        },
+      },
+    )!;
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+
+      handle.update(lkBaseVm);
+      expect(statusTagsEl.innerHTML).toContain('星盾护塔 2.5s');
+
+      handle.update({
+        ...lkBaseVm,
+        lanternkeeper: { ...lkBaseVm.lanternkeeper!, wShieldRemainingSeconds: 0.02 },
+      });
+      expect(statusTagsEl.innerHTML).toContain('星盾护塔 0.1s');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      handle.update({
+        ...lkBaseVm,
+        lanternkeeper: { ...lkBaseVm.lanternkeeper!, wShieldRemainingSeconds: 0 },
+      });
+      expect(statusTagsEl.innerHTML).not.toContain('星盾护塔');
+
+      handle.update({
+        ...lkBaseVm,
+        lanternkeeper: { ...lkBaseVm.lanternkeeper!, wShieldRemainingSeconds: Number.NaN },
+      });
+      expect(statusTagsEl.innerHTML).not.toContain('星盾护塔');
+
+      handle.update({
+        ...lkBaseVm,
+        lanternkeeper: { ...lkBaseVm.lanternkeeper!, wShieldRemainingSeconds: undefined },
+      });
+      expect(statusTagsEl.innerHTML).not.toContain('星盾护塔');
+
+      handle.destroy();
+    });
+  });
+
+  it('[P2-5-3 & Duskbell Q copy] aligns Duskbell Q tooltip shred formula with beast target and derives Lanternkeeper E duration', () => {
+    const dbVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'duskbell',
+        name: HERO_MAP.duskbell.name,
+        silhouette: 'bell',
+        level: 6,
+        abilityPower: 80,
+      }),
+    )!;
+    expect(formatSkillFormula(HERO_MAP.duskbell.skills.Q).formulaText).toContain(
+      '攻城/精英/首领/巨兽削15%魔抗4s',
+    );
+    expect(renderSkillBarTooltipHtml(dbVm, 'Q')).toContain('攻城/精英/首领/巨兽削15%魔抗4s');
+
+    const lkVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: HERO_MAP.lanternkeeper.name,
+        silhouette: 'lantern',
+        level: 9,
+        abilityPower: 100,
+      }),
+    )!;
+    const lkEDurSec = LANTERNKEEPER_E_DURATION_TICKS / SIM_TICK_RATE;
+    expect(renderSkillBarTooltipHtml(lkVm, 'E')).toContain(
+      `${lkEDurSec}秒5跳总伤 · 友军+30%移速/+15%攻速 · 敌30%减速/打断冲锋`,
+    );
   });
 });

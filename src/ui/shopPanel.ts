@@ -1319,9 +1319,10 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         ? 'bl-shop-comp-status bl-shop-comp-status--owned'
         : 'bl-shop-comp-status bl-shop-comp-status--missing';
 
-      const mainAction = node.owned
+      const isInspectMain = node.owned || !node.canQuickBuy;
+      const mainAction = isInspectMain
         ? `data-action="select-item" data-item-id="${escapeHtml(node.itemId)}"`
-        : `data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" data-mobility-conflict="${node.hasMobilityConflict ? '1' : '0'}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}"`;
+        : `data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" data-mobility-conflict="${node.hasMobilityConflict ? '1' : '0'}" aria-disabled="false"`;
 
       const quickBuyFullReason = node.canQuickBuy
         ? node.hasMobilityConflict
@@ -1339,16 +1340,18 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
           : 'bl-shop-comp-quickbuy';
 
       const footerActions = node.owned
-        ? `<button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">查看其他合成去向</button>`
-        : `<button type="button" class="${quickBuyClasses}" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" data-mobility-conflict="${node.hasMobilityConflict ? '1' : '0'}" title="${escapeHtml(quickBuyFullReason)}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${escapeHtml(quickBuyLabel)}</button>
-          <button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}">去向</button>`;
+        ? `<button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}" data-testid="recipe-comp-inspect-${node.slotPosition}">查看其他合成去向</button>`
+        : `<button type="button" class="${quickBuyClasses}" data-action="quick-buy-component" data-item-id="${escapeHtml(node.itemId)}" data-slot-pos="${node.slotPosition}" data-mobility-conflict="${node.hasMobilityConflict ? '1' : '0'}" data-testid="recipe-comp-quickbuy-${node.slotPosition}" title="${escapeHtml(quickBuyFullReason)}" aria-disabled="${node.canQuickBuy ? 'false' : 'true'}">${escapeHtml(quickBuyLabel)}</button>
+          <button type="button" class="bl-shop-comp-inspect" data-action="select-item" data-item-id="${escapeHtml(node.itemId)}" data-testid="recipe-comp-inspect-${node.slotPosition}">去向</button>`;
 
       const mainTitle = node.owned
         ? `查看 ${node.item.name} 的其他合成去向`
-        : quickBuyFullReason;
+        : node.canQuickBuy
+          ? quickBuyFullReason
+          : `查看 ${node.item.name} 详情与合成去向（${quickBuyFullReason}）`;
 
       return `<div class="${nodeClasses}" data-testid="recipe-node-${node.slotPosition}">
-        <button type="button" class="bl-shop-comp-main" ${mainAction} title="${escapeHtml(mainTitle)}">
+        <button type="button" class="bl-shop-comp-main" ${mainAction} data-testid="recipe-comp-main-${node.slotPosition}" title="${escapeHtml(mainTitle)}">
           <div class="bl-shop-comp-icon">${renderItemIconSvg(node.item.iconShape, node.item.accentColor, node.item.tier)}</div>
           <div class="bl-shop-comp-info">
             <div class="bl-shop-comp-name-row">
@@ -1710,7 +1713,7 @@ export function renderShopInventoryBarHtml(vm: ShopPanelViewModel): string {
       return `<div class="${slotClasses}" data-slot-index="${slot.slotIndex}" data-testid="inv-slot-${slot.slotIndex}">
             <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
             ${consumedBadge}
-            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" title="查看 ${escapeHtml(slot.item.name)}" aria-pressed="${slot.isSelected ? 'true' : 'false'}">
+            <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" data-testid="inv-select-${slot.slotIndex}" title="查看 ${escapeHtml(slot.item.name)}" aria-pressed="${slot.isSelected ? 'true' : 'false'}">
               <div class="bl-shop-inv-icon">${renderItemIconSvg(slot.item.iconShape, slot.item.accentColor, slot.item.tier)}</div>
               <span class="bl-shop-inv-name">${escapeHtml(slot.item.name)}</span>
             </button>
@@ -1801,7 +1804,260 @@ export function mountShopPanel(
   let lastRenderedFilter: ShopFilter | null = null;
   let lastRenderedSelectedItemId: ItemId | null = null;
 
+  interface CapturedShopFocus {
+    readonly testId: string | null;
+    readonly wasAriaDisabled: boolean;
+  }
+
+  function isElementInsideRoot(el: unknown): el is HTMLElement {
+    if (!el || typeof el !== 'object' || typeof root.contains !== 'function') {
+      return false;
+    }
+    return root.contains(el as Node);
+  }
+
+  function isAriaDisabledEl(el: HTMLElement | null | undefined): boolean {
+    if (!el || typeof el.getAttribute !== 'function') {
+      return false;
+    }
+    return el.getAttribute('aria-disabled') === 'true';
+  }
+
+  function captureShopFocus(): CapturedShopFocus | null {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    const active = document.activeElement;
+    if (!isElementInsideRoot(active)) {
+      return null;
+    }
+    let resolvedEl: HTMLElement | null = null;
+    if (
+      typeof active.dataset?.testid === 'string' &&
+      active.dataset.testid.length > 0
+    ) {
+      resolvedEl = active;
+    } else if (typeof active.closest === 'function') {
+      const ancestor = active.closest<HTMLElement>('[data-testid]');
+      if (ancestor && isElementInsideRoot(ancestor)) {
+        resolvedEl = ancestor;
+      }
+    }
+    const testId =
+      resolvedEl &&
+      typeof resolvedEl.dataset?.testid === 'string' &&
+      resolvedEl.dataset.testid.length > 0
+        ? resolvedEl.dataset.testid
+        : null;
+    return {
+      testId,
+      wasAriaDisabled: isAriaDisabledEl(resolvedEl ?? active),
+    };
+  }
+
+  function isFocusableShopButton(el: HTMLElement): boolean {
+    if (el.tagName?.toUpperCase() !== 'BUTTON') {
+      return false;
+    }
+    if (
+      Boolean((el as HTMLButtonElement).disabled) ||
+      (typeof el.getAttribute === 'function' &&
+        el.getAttribute('disabled') !== null)
+    ) {
+      return false;
+    }
+    return typeof el.focus === 'function';
+  }
+
+  function isEnabledShopButton(el: HTMLElement): boolean {
+    return isFocusableShopButton(el) && !isAriaDisabledEl(el);
+  }
+
+  function findFocusableByTestId(
+    candidates: readonly HTMLElement[],
+    testId: string,
+    requireEnabled = false,
+  ): HTMLElement | null {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i]!;
+      if (
+        candidate.dataset?.testid === testId &&
+        (requireEnabled
+          ? isEnabledShopButton(candidate)
+          : isFocusableShopButton(candidate))
+      ) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  function restoreShopFocus(captured: CapturedShopFocus | null): void {
+    if (!captured || typeof document === 'undefined') {
+      return;
+    }
+    // 若原聚焦节点未被本次 innerHTML 替换移除，保持原焦点不变
+    if (isElementInsideRoot(document.activeElement)) {
+      return;
+    }
+    if (typeof root.querySelectorAll !== 'function') {
+      return;
+    }
+    const candidates = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-testid]'),
+    );
+    let target: HTMLElement | null = null;
+
+    // 1. 优先按原 data-testid 恢复；若原按钮原本可用但在重绘后失效（aria-disabled="true"），
+    //    除主购买/合成按钮 shop-buy-cta 外走后续优雅回落，避免滞留于失效按钮上
+    if (captured.testId) {
+      const exact = findFocusableByTestId(candidates, captured.testId);
+      if (
+        exact &&
+        (!isAriaDisabledEl(exact) ||
+          captured.wasAriaDisabled ||
+          captured.testId === 'shop-buy-cta')
+      ) {
+        target = exact;
+      }
+    }
+
+    // 2. 已售槽位变空或出售按钮失效时：优先同槽位查看按钮 -> 相邻前槽 -> 首个可用非空槽位
+    if (!target && captured.testId) {
+      const invMatch = /^inv-(sell|select)-(\d+)$/.exec(captured.testId);
+      if (invMatch) {
+        const kind = invMatch[1]!;
+        const prevIdx = Number(invMatch[2]!);
+        if (kind === 'sell') {
+          const sameSlotSell = findFocusableByTestId(
+            candidates,
+            `inv-sell-${prevIdx}`,
+          );
+          if (sameSlotSell && isAriaDisabledEl(sameSlotSell)) {
+            target = findFocusableByTestId(
+              candidates,
+              `inv-select-${prevIdx}`,
+              true,
+            );
+          }
+        }
+        if (!target) {
+          for (let idx = prevIdx - 1; idx >= 0; idx -= 1) {
+            target = findFocusableByTestId(
+              candidates,
+              `inv-${kind}-${idx}`,
+              true,
+            );
+            if (target) {
+              break;
+            }
+          }
+        }
+        if (!target) {
+          for (let i = 0; i < candidates.length; i += 1) {
+            const candidate = candidates[i]!;
+            const tid = candidate.dataset?.testid;
+            if (
+              tid &&
+              tid.startsWith(`inv-${kind}-`) &&
+              isEnabledShopButton(candidate)
+            ) {
+              target = candidate;
+              break;
+            }
+          }
+        }
+        if (!target && kind === 'sell') {
+          for (let idx = prevIdx - 1; idx >= 0; idx -= 1) {
+            target = findFocusableByTestId(
+              candidates,
+              `inv-select-${idx}`,
+              true,
+            );
+            if (target) {
+              break;
+            }
+          }
+          if (!target) {
+            for (let i = 0; i < candidates.length; i += 1) {
+              const candidate = candidates[i]!;
+              const tid = candidate.dataset?.testid;
+              if (
+                tid &&
+                tid.startsWith('inv-select-') &&
+                isEnabledShopButton(candidate)
+              ) {
+                target = candidate;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 3. 回落至主购买/合成按钮
+    if (!target) {
+      target = findFocusableByTestId(candidates, 'shop-buy-cta');
+    }
+
+    // 4. 若无主按钮，回落至首个非空背包槽位按钮（优先可用）
+    if (!target) {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        const tid = candidate.dataset?.testid;
+        if (
+          tid &&
+          (tid.startsWith('inv-select-') || tid.startsWith('inv-sell-')) &&
+          isEnabledShopButton(candidate)
+        ) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        const tid = candidate.dataset?.testid;
+        if (
+          tid &&
+          (tid.startsWith('inv-select-') || tid.startsWith('inv-sell-')) &&
+          isFocusableShopButton(candidate)
+        ) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+
+    // 5. 最终兜底至营市内任意可聚焦按钮（优先可用）
+    if (!target) {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        if (isEnabledShopButton(candidate)) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        if (isFocusableShopButton(candidate)) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+
+    if (target && document.activeElement !== target) {
+      target.focus({ preventScroll: true });
+    }
+  }
+
   function render(vm: ShopPanelViewModel): void {
+    const capturedFocus = captureShopFocus();
     const headerKey = `${vm.heroId ?? ''}|${vm.gold}|${vm.interest.nextWaveInterest}|${vm.interest.goldToNextStep}|${Boolean(actions.onClose)}`;
     if (headerKey !== lastHeaderKey) {
       lastHeaderKey = headerKey;
@@ -1816,7 +2072,7 @@ export function mountShopPanel(
       }
 
       const closeBtn = actions.onClose
-        ? '<button type="button" class="bl-shop-close-btn" data-action="close-shop" aria-label="关闭营市">关闭</button>'
+        ? '<button type="button" class="bl-shop-close-btn" data-action="close-shop" data-testid="shop-close-btn" aria-label="关闭营市">关闭</button>'
         : '';
 
       headerEl.innerHTML = `
@@ -1891,7 +2147,7 @@ export function mountShopPanel(
         catalogEl.innerHTML = `
           <div class="bl-shop-empty-state">
             <span>当前筛选下暂无装备${vm.filter === 'recommended' && vm.heroId === null ? '（未指定英雄）' : ''}。</span>
-            <button type="button" class="bl-shop-filter-btn bl-shop-filter-btn--active" data-action="set-filter" data-filter="all">切换至全部装备</button>
+            <button type="button" class="bl-shop-filter-btn bl-shop-filter-btn--active" data-action="set-filter" data-filter="all" data-testid="shop-empty-reset-filter">切换至全部装备</button>
           </div>
         `;
       } else {
@@ -1997,6 +2253,8 @@ export function mountShopPanel(
         }
       }
     }
+
+    restoreShopFocus(capturedFocus);
   }
 
   function selectItem(itemId: ItemId): void {

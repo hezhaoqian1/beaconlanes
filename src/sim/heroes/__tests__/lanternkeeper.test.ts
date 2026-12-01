@@ -19,6 +19,7 @@ import {
   LANTERNKEEPER_AFTERGLOW_MANA_PER_SEC,
   LANTERNKEEPER_E_ALLY_AS,
   LANTERNKEEPER_E_ALLY_HASTE,
+  LANTERNKEEPER_E_DURATION_TICKS,
   LANTERNKEEPER_E_ENEMY_SLOW,
   LANTERNKEEPER_E_PULSE_INTERVAL_TICKS,
   LANTERNKEEPER_E_TOTAL_PULSES,
@@ -698,5 +699,117 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     // After 3.5s flash expires, lastRSummaryFlashSeconds returns to 0
     h.stepTicks(LANTERNKEEPER_R_SUMMARY_FLASH_TICKS + 1, hero, state);
     expect(snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick).lastRSummaryFlashSeconds).toBe(0);
+  });
+
+  it('[P2-5-1] reports live activePathRemainingSeconds countdown across single/overlapping paths and zeroes on expiry', () => {
+    const emptySnap = snapshotLanternkeeperRuntime(1, undefined);
+    expect(emptySnap.activePathCount).toBe(0);
+    expect(emptySnap.activePathRemainingSeconds).toBe(0);
+
+    const hero = createHeroUnit(1, 'lanternkeeper', 9, { x: 600, y: 1200 });
+    const ally = createHeroUnit(2, 'windplume', 9, { x: 650, y: 1200 });
+    const tower = createTower(3, { x: 600, y: 1000 });
+    const h = createHarness([hero, ally, tower]);
+    const state = createLanternkeeperRuntimeState();
+
+    // Cast E at tick 100 -> activePathRemainingSeconds decrements with currentTick and hits 0 on expiry
+    const eCastTick = h.ctx.world.tick;
+    expect(castLanternkeeperSkill(h.ctx, hero, 'E', state, 0, 0, { x: 600, y: 800 })).toBe(true);
+
+    const snapECast = snapshotLanternkeeperRuntime(hero.id, state, eCastTick);
+    expect(snapECast.activePathCount).toBe(1);
+    expect(snapECast.activePathRemainingSeconds).toBeCloseTo(
+      LANTERNKEEPER_E_DURATION_TICKS / SIM_TICK_RATE,
+      2,
+    );
+
+    const snapEMid = snapshotLanternkeeperRuntime(hero.id, state, eCastTick + 90);
+    expect(snapEMid.activePathCount).toBe(1);
+    expect(snapEMid.activePathRemainingSeconds).toBeCloseTo(2.5, 2);
+
+    // Cast a second overlapping E 2s later -> reports max remaining duration across active paths
+    h.advanceTick(120);
+    hero.skillCooldownTicks!.E = 0;
+    hero.mana = hero.maxMana;
+    expect(castLanternkeeperSkill(h.ctx, hero, 'E', state, 0, 0, { x: 600, y: 800 })).toBe(true);
+    const snapOverlap = snapshotLanternkeeperRuntime(hero.id, state, eCastTick + 120);
+    expect(snapOverlap.activePathCount).toBe(2);
+    expect(snapOverlap.activePathRemainingSeconds).toBeCloseTo(4, 2);
+
+    // After first path expires (eCastTick + 240), only second path remains (expires at eCastTick + 360)
+    const snapSecondOnly = snapshotLanternkeeperRuntime(hero.id, state, eCastTick + 270);
+    expect(snapSecondOnly.activePathCount).toBe(1);
+    expect(snapSecondOnly.activePathRemainingSeconds).toBeCloseTo(1.5, 2);
+
+    // Even without calling tickLanternkeeper, crossing expiry returns activePathRemainingSeconds === 0
+    const snapEExpiredNoTick = snapshotLanternkeeperRuntime(
+      hero.id,
+      state,
+      eCastTick + 120 + LANTERNKEEPER_E_DURATION_TICKS,
+    );
+    expect(snapEExpiredNoTick.activePathCount).toBe(0);
+    expect(snapEExpiredNoTick.activePathRemainingSeconds).toBe(0);
+
+    // Stepping simulation cleans up paths and keeps activePathRemainingSeconds === 0
+    h.stepTicks(LANTERNKEEPER_E_DURATION_TICKS + 2, hero, state);
+    const snapEAfterTick = snapshotLanternkeeperRuntime(hero.id, state, h.ctx.world.tick);
+    expect(snapEAfterTick.activePathCount).toBe(0);
+    expect(snapEAfterTick.activePathRemainingSeconds).toBe(0);
+  });
+
+  it('[P2-5-2] clears stale lastWTargetKind to null in snapshotLanternkeeperRuntime once currentTick crosses W shield expiry without tickLanternkeeper', () => {
+    const hero = createHeroUnit(1, 'lanternkeeper', 9, { x: 600, y: 1200 });
+    const ally = createHeroUnit(2, 'windplume', 9, { x: 650, y: 1200 });
+    const tower = createTower(3, { x: 600, y: 1000 });
+    const h = createHarness([hero, ally, tower]);
+    const state = createLanternkeeperRuntimeState();
+
+    // 1) W cast on tower: crossing shield expiry tick WITHOUT tickLanternkeeper must clear lastWTargetKind to null
+    const wTowerTick = h.ctx.world.tick;
+    expect(castLanternkeeperSkill(h.ctx, hero, 'W', state, 0, 0, tower.pos, tower.id)).toBe(true);
+
+    const snapWTowerActive = snapshotLanternkeeperRuntime(hero.id, state, wTowerTick + 60);
+    expect(snapWTowerActive.lastWTargetKind).toBe('tower');
+    expect(snapWTowerActive.wShieldRemainingSeconds).toBeCloseTo(3, 2);
+
+    const snapWTowerEdge = snapshotLanternkeeperRuntime(
+      hero.id,
+      state,
+      wTowerTick + LANTERNKEEPER_W_DURATION_TICKS - 1,
+    );
+    expect(snapWTowerEdge.lastWTargetKind).toBe('tower');
+    expect(snapWTowerEdge.wShieldRemainingSeconds).toBeGreaterThan(0);
+
+    // Do NOT call tickLanternkeeper — advance currentTick directly to & past expiry
+    const snapWTowerExactExpiry = snapshotLanternkeeperRuntime(
+      hero.id,
+      state,
+      wTowerTick + LANTERNKEEPER_W_DURATION_TICKS,
+    );
+    expect(snapWTowerExactExpiry.wShieldRemainingSeconds).toBe(0);
+    expect(snapWTowerExactExpiry.lastWTargetKind).toBeNull();
+
+    const snapWTowerPastExpiry = snapshotLanternkeeperRuntime(
+      hero.id,
+      state,
+      wTowerTick + LANTERNKEEPER_W_DURATION_TICKS + 120,
+    );
+    expect(snapWTowerPastExpiry.wShieldRemainingSeconds).toBe(0);
+    expect(snapWTowerPastExpiry.lastWTargetKind).toBeNull();
+
+    // 2) Same expiry null-guard for W cast on ally hero without calling tickLanternkeeper
+    hero.skillCooldownTicks!.W = 0;
+    hero.mana = hero.maxMana;
+    const wHeroTick = h.ctx.world.tick;
+    expect(castLanternkeeperSkill(h.ctx, hero, 'W', state, 0, 0, ally.pos, ally.id)).toBe(true);
+    expect(snapshotLanternkeeperRuntime(hero.id, state, wHeroTick + 60).lastWTargetKind).toBe('hero');
+
+    const snapWHeroExpired = snapshotLanternkeeperRuntime(
+      hero.id,
+      state,
+      wHeroTick + LANTERNKEEPER_W_DURATION_TICKS,
+    );
+    expect(snapWHeroExpired.wShieldRemainingSeconds).toBe(0);
+    expect(snapWHeroExpired.lastWTargetKind).toBeNull();
   });
 });
