@@ -615,6 +615,7 @@ export function onWindplumeBasicAttack(
   state: WindplumeRuntimeState,
   baseArmorPen: number = 0,
   extraStatOpts?: ComputeHeroStatsOptions,
+  onBasicAttackDeltaDealt?: (targetId: EntityId, dealt: number) => void,
 ): WindplumeBasicAttackOutcome {
   if (!hero.alive || target.team === hero.team) {
     return {
@@ -663,7 +664,7 @@ export function onWindplumeBasicAttack(
           const penDelta =
             hero.attackDamage * (100 / (100 + effWith) - 100 / (100 + effWithout)) * (1 - dr);
           if (penDelta > 0) {
-            ctx.applyDamage({
+            const penDeltaDealt = ctx.applyDamage({
               sourceId: hero.id,
               targetId: target.id,
               amount: penDelta,
@@ -671,6 +672,9 @@ export function onWindplumeBasicAttack(
               sourceKind: 'other',
               originPos: { x: hero.pos.x, y: hero.pos.y },
             });
+            if (penDeltaDealt > 0) {
+              onBasicAttackDeltaDealt?.(target.id, penDeltaDealt);
+            }
           }
         }
       }

@@ -865,6 +865,7 @@ export function onTidebreakerBasicAttack(
   state: TidebreakerRuntimeState,
   armorPen = 0,
   hadMarkOverride = false,
+  onBasicAttackDeltaDealt?: (targetId: EntityId, dealt: number) => void,
 ): TidebreakerBasicAttackOutcome {
   const liveHero = getLiveUnit(ctx, hero);
   const liveTarget = getLiveUnit(ctx, target);
@@ -923,6 +924,9 @@ export function onTidebreakerBasicAttack(
         sourceKind: 'other',
         originPos: { x: liveHero.pos.x, y: liveHero.pos.y },
       });
+      if (passiveBonusDamageDealt > 0) {
+        onBasicAttackDeltaDealt?.(liveTarget.id, passiveBonusDamageDealt);
+      }
     }
   }
 
