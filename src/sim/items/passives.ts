@@ -689,6 +689,10 @@ function tryTriggerUnyieldingMend(
   }
 
   if (maxHp <= 0 || hero.hp >= maxHp) {
+    // 满血承控同样记为已观测，防止后续轻微蹭伤对残留旧控误触 6% 回血并打入 8s 冷却
+    for (const id of unseenHostileCcIds) {
+      heroState.seenCcStatusIds.add(id);
+    }
     return;
   }
 
@@ -899,9 +903,10 @@ function refreshKnownShieldedTargets(
   ctx: SimContext,
   heroTeam: UnitState['team'],
   state: ItemPassivesRuntimeState,
+  force = false,
 ): void {
   const nowTick = ctx.world.tick;
-  if (state.lastShieldScanTick === nowTick) {
+  if (!force && state.lastShieldScanTick === nowTick) {
     return;
   }
   state.lastShieldScanTick = nowTick;
@@ -916,6 +921,44 @@ function refreshKnownShieldedTargets(
       }
     }
   }
+}
+
+/**
+ * Step 2 玩家/英雄施法（`onHeroSkillCast`）入口前同步敌方护盾快照：
+ * 避免上一帧 Step 5（首领/巨兽套盾）后、本帧 Step 3（`onHeroTick`）执行前高伤技能一击破盾，
+ * 导致 `siege_breaker` 漏触 +20% 或 `ambush_edge` 将破盾伤害误倒加回血量而误触 6s CD。
+ */
+export function syncItemPassivesBeforeSkillCast(
+  ctx: SimContext,
+  hero: UnitState,
+  state: ItemPassivesRuntimeState,
+): void {
+  if (
+    !isUnitLiving(hero) ||
+    (!heroHasItemPassive(hero, 'siege_breaker') && !heroHasItemPassive(hero, 'ambush_edge'))
+  ) {
+    return;
+  }
+  refreshKnownShieldedTargets(ctx, hero.team, state, true);
+}
+
+/**
+ * Step 3 英雄每帧钩子（`onHeroTick`）执行延时技能引爆（星火 Q/W/R、断潮客 W 反震、铁壁 R 余震、暮钟 R、灯语者 E）前
+ * 同步敌方护盾快照（非强制，每帧至多扫描一次）：避免上一帧 Step 5（首领/巨兽套盾）后、本帧 `onItemPassiveTick` 执行前
+ * 延时爆发一击破盾漏触 `siege_breaker` +20% 或误触 `ambush_edge` 6s CD。
+ */
+export function syncItemPassivesBeforeHeroTick(
+  ctx: SimContext,
+  hero: UnitState,
+  state: ItemPassivesRuntimeState,
+): void {
+  if (
+    !isUnitLiving(hero) ||
+    (!heroHasItemPassive(hero, 'siege_breaker') && !heroHasItemPassive(hero, 'ambush_edge'))
+  ) {
+    return;
+  }
+  refreshKnownShieldedTargets(ctx, hero.team, state, false);
 }
 
 /**
@@ -966,6 +1009,108 @@ export function onItemPassiveTick(
   if (heroHasItemPassive(hero, 'rally_aura')) {
     tickRallyAura(ctx, hero, state);
   }
+}
+
+export interface SiegeBreakerAttackDeltaOptions {
+  /** 外层主普攻命中前采样的目标护盾状态，避免主普攻或同步补差刚击破护盾后漏触破垒。 */
+  readonly targetHadShield?: boolean;
+}
+
+function getBeastBuffDamageDivisor(hero: Pick<UnitState, 'statuses'>): number {
+  return hero.statuses.some((s) => s.kind === 'beast_buff' && s.remainingTicks > 0)
+    ? BEAST_BUFF_DAMAGE_MULT
+    : 1;
+}
+
+function applySiegeBreakerBonusIfEligible(
+  ctx: SimContext,
+  hero: UnitState,
+  target: UnitState,
+  amount: number,
+  hasShieldBonus: boolean,
+  beastBuffDivisor: number,
+  originPos: { x: number; y: number },
+): number {
+  if (
+    !isUnitLiving(hero) ||
+    !isUnitLiving(target) ||
+    target.team === hero.team ||
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !heroHasItemPassive(hero, 'siege_breaker')
+  ) {
+    return 0;
+  }
+  const isSiegeOrShieldMinion =
+    target.minionArchetype === 'shield' || target.minionArchetype === 'siege';
+  if (!hasShieldBonus && !isSiegeOrShieldMinion) {
+    return 0;
+  }
+  return ctx.applyDamage({
+    sourceId: hero.id,
+    targetId: target.id,
+    amount: (amount * SIEGE_BREAKER_BONUS_DAMAGE_RATIO) / beastBuffDivisor,
+    damageType: 'true',
+    sourceKind: 'other',
+    originPos,
+  });
+}
+
+/**
+ * 为英雄普攻同步补伤（风翎 E 护穿补差 `penDelta`、断潮客被动低血普攻增伤）补吃「破城重剑 (`siege_breaker`)」+20% 纯真伤。
+ * 调用方必须在 `itemProcDepth` & `internalSkillOrProcDepth` & `lanternAmpDepth` 保护块内执行，
+ * 确保零副作用（不双叠 `triple_volley`、不误耗 `spellblade_verse`、不误触 `void_prism`/`ambush_edge`、星林夜佑不出现 `1.18²`）。
+ */
+function syncTargetShieldCache(
+  state: ItemPassivesRuntimeState,
+  target: Pick<UnitState, 'id' | 'shield' | 'statuses'>,
+): number {
+  const curShield = getTotalShieldAmount(target);
+  if (curShield > 0) {
+    state.knownShieldAmounts.set(target.id, curShield);
+  } else {
+    state.knownShieldAmounts.delete(target.id);
+  }
+  return curShield;
+}
+
+export function applySiegeBreakerBonusForAttackDelta(
+  ctx: SimContext,
+  hero: UnitState,
+  target: UnitState,
+  dealt: number,
+  state: ItemPassivesRuntimeState,
+  options?: SiegeBreakerAttackDeltaOptions,
+): number {
+  if (
+    !isUnitLiving(hero) ||
+    !isUnitLiving(target) ||
+    target.team === hero.team ||
+    !Number.isFinite(dealt) ||
+    dealt <= 0 ||
+    !heroHasItemPassive(hero, 'siege_breaker')
+  ) {
+    return 0;
+  }
+
+  const prevTrackedShield = state.knownShieldAmounts.get(target.id) ?? 0;
+  const curShieldAfterHit = syncTargetShieldCache(state, target);
+
+  const hasShieldBonus =
+    curShieldAfterHit > 0 || options?.targetHadShield === true || prevTrackedShield > 0;
+  const bonusDealt = applySiegeBreakerBonusIfEligible(
+    ctx,
+    hero,
+    target,
+    dealt,
+    hasShieldBonus,
+    getBeastBuffDamageDivisor(hero),
+    { x: hero.pos.x, y: hero.pos.y },
+  );
+  if (bonusDealt > 0) {
+    syncTargetShieldCache(state, target);
+  }
+  return bonusDealt;
 }
 
 /**
@@ -1022,41 +1167,31 @@ export function onItemPassiveDamageDealt(
 
   // amount 已经由 SimWorld.applyDamage 吃过一次星林夜佑 (×1.18)，
   // 后置比例真伤需除以 beastBuffDivisor 抵消 applyDamage 对 true 伤害的二次乘算（防 1.18² 叠加）。
-  const beastBuffDivisor = hero.statuses.some(
-    (s) => s.kind === 'beast_buff' && s.remainingTicks > 0,
-  )
-    ? BEAST_BUFF_DAMAGE_MULT
-    : 1;
+  const beastBuffDivisor = getBeastBuffDamageDivisor(hero);
 
   const prevTrackedShield = state.knownShieldAmounts.get(target.id) ?? 0;
-  const curShieldAfterHit = getTotalShieldAmount(target);
+  const preHitHpRatio =
+    options.targetHpRatio !== undefined
+      ? options.targetHpRatio
+      : estimatePreHitTargetHpRatio(target, amount, prevTrackedShield);
   // 命中后立即刷新护盾缓存，兼容同帧多段连击（夜燕 R / 风翎 Q）及多英雄集火
-  if (curShieldAfterHit > 0) {
-    state.knownShieldAmounts.set(target.id, curShieldAfterHit);
-  } else {
-    state.knownShieldAmounts.delete(target.id);
-  }
+  const curShieldAfterHit = syncTargetShieldCache(state, target);
 
   // 1. 破城重剑 (`siege_breaker`)：对护盾、盾兵和攻城车额外造成 20% 伤害
-  if (
-    effectiveSourceKind !== 'other' &&
-    isUnitLiving(target) &&
-    heroHasItemPassive(hero, 'siege_breaker')
-  ) {
+  if (effectiveSourceKind !== 'other') {
     const hasShieldBonus =
       curShieldAfterHit > 0 || options.targetHadShield === true || prevTrackedShield > 0;
-    const isSiegeOrShieldMinion =
-      target.minionArchetype === 'shield' || target.minionArchetype === 'siege';
-
-    if (hasShieldBonus || isSiegeOrShieldMinion) {
-      ctx.applyDamage({
-        sourceId: hero.id,
-        targetId: target.id,
-        amount: (amount * SIEGE_BREAKER_BONUS_DAMAGE_RATIO) / beastBuffDivisor,
-        damageType: 'true',
-        sourceKind: 'other',
-        originPos,
-      });
+    const siegeBonusDealt = applySiegeBreakerBonusIfEligible(
+      ctx,
+      hero,
+      target,
+      amount,
+      hasShieldBonus,
+      beastBuffDivisor,
+      originPos,
+    );
+    if (siegeBonusDealt > 0) {
+      syncTargetShieldCache(state, target);
     }
   }
 
@@ -1071,14 +1206,10 @@ export function onItemPassiveDamageDealt(
       target.kind === 'boss' ||
       target.kind === 'beast';
     if (isPriorityTarget) {
-      const hpRatio =
-        options.targetHpRatio !== undefined
-          ? options.targetHpRatio
-          : estimatePreHitTargetHpRatio(target, amount, prevTrackedShield);
       const heroState = getOrCreateHeroState(state, hero.id);
-      if (hpRatio > AMBUSH_EDGE_HP_THRESHOLD && nowTick >= heroState.ambushNextReadyTick) {
+      if (preHitHpRatio > AMBUSH_EDGE_HP_THRESHOLD && nowTick >= heroState.ambushNextReadyTick) {
         heroState.ambushNextReadyTick = nowTick + AMBUSH_EDGE_COOLDOWN_TICKS;
-        ctx.applyDamage({
+        const ambushDealt = ctx.applyDamage({
           sourceId: hero.id,
           targetId: target.id,
           amount: (amount * AMBUSH_EDGE_BONUS_DAMAGE_RATIO) / beastBuffDivisor,
@@ -1086,6 +1217,9 @@ export function onItemPassiveDamageDealt(
           sourceKind: 'other',
           originPos,
         });
+        if (ambushDealt > 0) {
+          syncTargetShieldCache(state, target);
+        }
       }
     }
   }
@@ -1102,7 +1236,7 @@ export function onItemPassiveDamageDealt(
           TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
         );
         if (bonusPhysical > 0) {
-          ctx.applyDamage({
+          const tripleDealt = ctx.applyDamage({
             sourceId: hero.id,
             targetId: target.id,
             amount: bonusPhysical,
@@ -1111,6 +1245,9 @@ export function onItemPassiveDamageDealt(
             sourceKind: 'other',
             originPos,
           });
+          if (tripleDealt > 0) {
+            syncTargetShieldCache(state, target);
+          }
         }
       }
     }
@@ -1125,7 +1262,7 @@ export function onItemPassiveDamageDealt(
       const bonusMagic =
         SPELLBLADE_VERSE_BASE_DAMAGE +
         safeNonNegative(hero.abilityPower) * SPELLBLADE_VERSE_AP_RATIO;
-      ctx.applyDamage({
+      const spellbladeDealt = ctx.applyDamage({
         sourceId: hero.id,
         targetId: target.id,
         amount: bonusMagic,
@@ -1134,6 +1271,9 @@ export function onItemPassiveDamageDealt(
         sourceKind: 'other',
         originPos,
       });
+      if (spellbladeDealt > 0) {
+        syncTargetShieldCache(state, target);
+      }
     }
   }
 }

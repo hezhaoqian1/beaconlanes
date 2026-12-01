@@ -23,10 +23,17 @@ import {
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../../heroes/hooks';
 import {
+  LANTERNKEEPER_MARK_ALLY_DMG_AMP,
   LANTERNKEEPER_W_TOWER_AS_BUFF,
   LANTERNKEEPER_W_TOWER_SHIELD_MULT,
 } from '../../heroes/lanternkeeper';
-import { TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS } from '../../heroes/tidebreaker';
+import { STARSPARK_Q_DELAY_TICKS } from '../../heroes/starspark';
+import {
+  TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS,
+  TIDEBREAKER_MAX_MISSING_HP_RATIO,
+  TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
+} from '../../heroes/tidebreaker';
+import { WINDPLUME_E_SPECIAL_ARMOR_PEN } from '../../heroes/windplume';
 import {
   ALL_IMPLEMENTED_ITEM_PASSIVE_IDS,
   AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
@@ -65,6 +72,7 @@ import {
   UNYIELDING_MEND_HEAL_HP_RATIO,
   UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
   createItemPassivesRuntimeState,
+  onItemPassiveDamageDealt,
   wrapContextWithItemPassives,
 } from '../passives';
 
@@ -1968,5 +1976,1382 @@ describe('04:34 Audit P0/P1 Regression Suite (passives + hooks + steady_march)',
     );
     expect(proc2c).toBeDefined();
     expect(proc2c!.amount).toBeCloseTo(250 * AMBUSH_EDGE_BONUS_DAMAGE_RATIO, 4);
+  });
+});
+
+describe('Slice 4 Audit P2-1 / P2-5 / P2-6 Regression Suite', () => {
+  it('[P2-1] syncs knownShieldAmounts before Step 2 skill cast in real SimWorld so Step 5 shielding -> Step 2 one-shot shield-break triggers siege_breaker +20% and never misfires ambush_edge on <70% HP target', () => {
+    const heroSys = createHeroSystem();
+    let prepared = false;
+    let restoredForE = false;
+    let bossId: EntityId = -1;
+    let bossPos: Vec2 = { x: 400, y: 940 };
+    let heroId: EntityId = -1;
+
+    const world = new SimWorld({
+      seed: 9401,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !prepared && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              prepared = true;
+              heroId = hero.id;
+              bossId = enemy.id;
+              const liveBoss = ctx.getUnit(enemy.id)!;
+              // Position Ironwall and Boss away from tower/minions, 160px apart (> melee range 80, < Q dash 260)
+              hero.pos = { x: 400, y: 1100 };
+              bossPos = { x: 400, y: 940 };
+              liveBoss.pos = { ...bossPos };
+              liveBoss.kind = 'boss';
+              liveBoss.maxHp = 1000;
+              liveBoss.hp = 650; // 65% HP (< 70% ambush_edge threshold!)
+              liveBoss.armor = 0;
+              liveBoss.magicResist = 0;
+              liveBoss.moveSpeed = 0;
+              liveBoss.attackDamage = 0;
+              liveBoss.statuses = [];
+              liveBoss.shield = 0;
+
+              hero.level = 6;
+              hero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+              hero.items = ['breaker_greatsword', 'night_stiletto'];
+              hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              hero.attackCooldownTicks = 180; // prevent basic attacks during the Step 2 skill check
+
+              // Step 3 runs FIRST while Boss has 0 shield -> lastShieldScanTick === T and knownShieldAmounts is empty
+              const ret = heroSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+
+              // Simulate Step 5 Boss/Beast gaining a 120 shield AFTER Step 3 completed on Tick T
+              ctx.applyStatus(liveBoss.id, {
+                kind: 'shield',
+                sourceId: liveBoss.id,
+                remainingTicks: 180,
+                magnitude: 120,
+              });
+              return ret;
+            }
+          }
+          if (hero.isPlayer && prepared && !restoredForE) {
+            // Tick T+1 Step 3 (after Step 2 Q has already resolved): restore Boss to 100% HP (no shield) for Tick T+2 E check
+            restoredForE = true;
+            const ret = heroSys.hooks.onHeroTick?.(ctx, hero);
+            const liveBoss = ctx.getUnit(bossId);
+            if (liveBoss && liveBoss.alive) {
+              liveBoss.hp = liveBoss.maxHp;
+              liveBoss.shield = 0;
+              liveBoss.statuses = [];
+              liveBoss.pos = { x: hero.pos.x, y: hero.pos.y - 60 };
+            }
+            hero.attackCooldownTicks = 180;
+            return ret;
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !prepared; t += 1) {
+      world.step();
+    }
+    expect(prepared).toBe(true);
+
+    // Tick T+1 Step 2: cast Ironwall Q before Step 3 runs -> single hit (>120) shatters the 120 shield on the 65%-HP Boss
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'Q', targetPos: bossPos });
+    const eventsTickQ = world.step();
+
+    type DamageSimEvent = Extract<SimEvent, { type: 'damage' }>;
+    const qBossDamageEvents = eventsTickQ.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === bossId,
+    );
+    const qPhys = qBossDamageEvents.filter((ev) => ev.damageType === 'physical');
+    const qTrue = qBossDamageEvents.filter((ev) => ev.damageType === 'true');
+
+    expect(qPhys).toHaveLength(1);
+    const qDealt = qPhys[0]!.amount + (qPhys[0]!.blocked ?? 0);
+    expect(qPhys[0]!.blocked).toBeCloseTo(120, 4); // confirmed one-shot shield break
+    expect(qDealt).toBeGreaterThan(120);
+    // MUST fire siege_breaker (+20%) and MUST NOT misfire ambush_edge (+15%) on 65% HP boss!
+    expect(qTrue).toHaveLength(1);
+    expect(qTrue[0]!.amount).toBeCloseTo(qDealt * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 2);
+
+    // Tick T+2 Step 2 (well within ambush_edge 6s CD): cast E on now-100%-HP unshielded Boss
+    // -> ambush_edge CD must still be READY and fire +15% true damage!
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'E' });
+    const eventsTickE = world.step();
+    const eBossDamageEvents = eventsTickE.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === bossId,
+    );
+    const ePhys = eBossDamageEvents.filter((ev) => ev.damageType === 'physical');
+    const eTrue = eBossDamageEvents.filter((ev) => ev.damageType === 'true');
+    expect(ePhys).toHaveLength(1);
+    expect(eTrue).toHaveLength(1);
+    expect(eTrue[0]!.amount).toBeCloseTo(ePhys[0]!.amount * AMBUSH_EDGE_BONUS_DAMAGE_RATIO, 2);
+  });
+
+  it('[P2-5a] Windplume E armor-pen delta (penDelta) receives siege_breaker +20% vs siege/shielded targets without double-stacking triple_volley or misfiring void_prism/ambush_edge', () => {
+    // Part 1: Siege minion with breaker_greatsword + gale_recurve
+    const sys = createHeroSystem();
+    const wp = makeHero({
+      id: 1,
+      heroId: 'windplume',
+      level: 9,
+      skillRanks: { Q: 2, W: 2, E: 2, R: 1 },
+      items: ['breaker_greatsword', 'gale_recurve'],
+    });
+    const siege = makeUnit({
+      id: 10,
+      minionArchetype: 'siege',
+      armor: 50,
+      magicResist: 40,
+      hp: 5000,
+      maxHp: 5000,
+    });
+    const plainFlying = makeUnit({
+      id: 11,
+      minionArchetype: 'flying',
+      flying: true,
+      armor: 50,
+      magicResist: 40,
+      hp: 3000,
+      maxHp: 3000,
+    });
+    const h = createHarness([wp, siege, plainFlying], sys.hooks);
+    h.setTick(50);
+    sys.hooks.onHeroTick?.(h.ctx, wp);
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, wp, 'E')).toBe(true);
+
+    const baseArmorPen = wp.armorPen ?? 0; // 18 from breaker_greatsword
+    const extraPen = WINDPLUME_E_SPECIAL_ARMOR_PEN[1]!; // 28 at E rank 2
+    const effWithout = Math.max(0, siege.armor - baseArmorPen);
+    const effWith = Math.max(0, siege.armor - (baseArmorPen + extraPen));
+    const expectedPenDelta = wp.attackDamage * (100 / (100 + effWith) - 100 / (100 + effWithout));
+    expect(expectedPenDelta).toBeGreaterThan(5);
+
+    // Attack #1: primary + penDelta + hunterBonusDamage ALL get siege_breaker +20%, ZERO triple_volley proc
+    const logStart1 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: wp.id,
+      targetId: siege.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs1 = h.damageLog.slice(logStart1);
+    const penDeltaReq = reqs1.find(
+      (r) =>
+        r.targetId === siege.id &&
+        r.damageType === 'true' &&
+        r.sourceKind === 'other' &&
+        Math.abs(r.amount - expectedPenDelta) < 1e-4,
+    );
+    expect(penDeltaReq).toBeDefined();
+    const penDeltaSiegeProc = reqs1.find(
+      (r) =>
+        r.targetId === siege.id &&
+        r.damageType === 'true' &&
+        r.sourceKind === 'other' &&
+        Math.abs(r.amount - expectedPenDelta * SIEGE_BREAKER_BONUS_DAMAGE_RATIO) < 1e-4,
+    );
+    expect(penDeltaSiegeProc).toBeDefined();
+    // triple_volley MUST NOT proc on attack #1 or attack #2 (each basic attack counts as exactly 1 stack!)
+    expect(reqs1.some((r) => r.damageType === 'physical' && r.sourceKind === 'other')).toBe(false);
+
+    const logStart2 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: wp.id,
+      targetId: siege.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs2 = h.damageLog.slice(logStart2);
+    expect(reqs2.some((r) => r.damageType === 'physical' && r.sourceKind === 'other')).toBe(false);
+
+    // Attack #3: NOW triple_volley procs exactly once
+    const logStart3 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: wp.id,
+      targetId: siege.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs3 = h.damageLog.slice(logStart3);
+    expect(reqs3.filter((r) => r.damageType === 'physical' && r.sourceKind === 'other')).toHaveLength(1);
+
+    // Unshielded non-siege flying minion: penDelta fires, ZERO siege_breaker bonus
+    const logStartFly = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: wp.id,
+      targetId: plainFlying.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqsFly = h.damageLog.slice(logStartFly);
+    const flyTrueReqs = reqsFly.filter((r) => r.targetId === plainFlying.id && r.damageType === 'true');
+    // Only penDelta itself (no siege_breaker +20% on plain unshielded flying minion!)
+    expect(flyTrueReqs).toHaveLength(1);
+    expect(flyTrueReqs[0]!.amount).toBeCloseTo(expectedPenDelta, 4);
+
+    // Part 2: Verify penDelta itself NEVER triggers void_prism or steals ambush_edge before hunterBonusDamage runs
+    const sys2 = createHeroSystem();
+    const wp2 = makeHero({
+      id: 2,
+      heroId: 'windplume',
+      level: 9,
+      skillRanks: { Q: 2, W: 2, E: 2, R: 1 },
+      items: ['breaker_greatsword', 'void_prism', 'night_stiletto'],
+    });
+    const flyingBoss = makeUnit({
+      id: 20,
+      kind: 'boss',
+      flying: true,
+      armor: 50,
+      magicResist: 40,
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const h2 = createHarness([wp2, flyingBoss], sys2.hooks);
+    h2.setTick(50);
+    h2.ctx.applyStatus(flyingBoss.id, {
+      kind: 'shield',
+      sourceId: flyingBoss.id,
+      remainingTicks: 300,
+      magnitude: 500,
+    });
+    sys2.hooks.onHeroTick?.(h2.ctx, wp2);
+    expect(sys2.hooks.onHeroSkillCast?.(h2.ctx, wp2, 'E')).toBe(true);
+
+    const wp2BaseArmorPen = wp2.armorPen ?? 0; // breaker_greatsword (18) + night_stiletto (12) = 30
+    const wp2EffWithout = Math.max(0, flyingBoss.armor - wp2BaseArmorPen);
+    const wp2EffWith = Math.max(0, flyingBoss.armor - (wp2BaseArmorPen + extraPen));
+    const wp2PenDelta =
+      wp2.attackDamage * (100 / (100 + wp2EffWith) - 100 / (100 + wp2EffWithout));
+    let mrShredCountBeforeHunterSkill = -1;
+    let trueAmountsBeforeHunterSkill: number[] = [];
+    const origApplyDamage = h2.ctx.applyDamage;
+    h2.ctx.applyDamage = (req: DamageRequest): number => {
+      if (req.targetId === flyingBoss.id && req.sourceKind === 'skill' && mrShredCountBeforeHunterSkill === -1) {
+        mrShredCountBeforeHunterSkill = flyingBoss.statuses.filter((s) => s.kind === 'mr_shred').length;
+        trueAmountsBeforeHunterSkill = h2.damageLog
+          .filter((d) => d.targetId === flyingBoss.id && d.damageType === 'true')
+          .map((d) => d.amount);
+      }
+      return origApplyDamage(req);
+    };
+
+    // Invoke onHeroBasicAttack directly while ambush_edge is READY:
+    // penDelta runs first -> MUST trigger ONLY siege_breaker (+20%), NEVER void_prism or ambush_edge!
+    sys2.onHeroBasicAttack(h2.ctx, wp2, flyingBoss);
+    expect(mrShredCountBeforeHunterSkill).toBe(0);
+    expect(trueAmountsBeforeHunterSkill).toHaveLength(2);
+    expect(trueAmountsBeforeHunterSkill[0]).toBeCloseTo(wp2PenDelta, 4);
+    expect(trueAmountsBeforeHunterSkill[1]).toBeCloseTo(
+      wp2PenDelta * SIEGE_BREAKER_BONUS_DAMAGE_RATIO,
+      4,
+    );
+    // Confirm ambush_edge remained available for hunterBonusDamage (85 cap * 0.15 = 12.75), NOT stolen by penDelta!
+    const ambushFromHunter = h2.damageLog.find(
+      (d) =>
+        d.targetId === flyingBoss.id &&
+        d.damageType === 'true' &&
+        Math.abs(d.amount - 85 * AMBUSH_EDGE_BONUS_DAMAGE_RATIO) < 1e-4,
+    );
+    expect(ambushFromHunter).toBeDefined();
+
+    // Part 3: Real SimWorld with active beast_buff (1.18x) — Windplume E penDelta siege_breaker MUST NOT double-multiply 1.18^2
+    const wpWorldSys = createHeroSystem();
+    let wpWorldTested = false;
+    let wpWorldSiegeDelta = 0;
+    let wpWorldExpectedDelta = 0;
+    const wpWorld = new SimWorld({
+      seed: 9404,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume'],
+      hooks: {
+        ...wpWorldSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !wpWorldTested && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              wpWorldTested = true;
+              hero.level = 9;
+              hero.skillRanks = { Q: 2, W: 2, E: 2, R: 1 };
+              hero.items = ['breaker_greatsword'];
+              wpWorldSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              ctx.applyStatus(hero.id, {
+                kind: 'beast_buff',
+                sourceId: hero.id,
+                remainingTicks: 300,
+                magnitude: 0.22,
+              });
+              expect(wpWorldSys.hooks.onHeroSkillCast?.(ctx, hero, 'E')).toBe(true);
+
+              const liveSiege = ctx.getUnit(enemy.id)!;
+              liveSiege.minionArchetype = 'siege';
+              liveSiege.armor = 50;
+              liveSiege.maxHp = 5000;
+              liveSiege.hp = 5000;
+              liveSiege.shield = 0;
+              liveSiege.statuses = [];
+
+              const basePen = hero.armorPen ?? 0; // 18
+              const ePen = WINDPLUME_E_SPECIAL_ARMOR_PEN[1]!; // 28
+              const effNoE = Math.max(0, liveSiege.armor - basePen); // 32
+              const effWithE = Math.max(0, liveSiege.armor - (basePen + ePen)); // 4
+              const primaryMitigated = hero.attackDamage * 1.18 * (100 / (100 + effNoE));
+              const rawPenDelta =
+                hero.attackDamage * (100 / (100 + effWithE) - 100 / (100 + effNoE));
+              const penDeltaWithBeast = rawPenDelta * 1.18;
+              const hunterRaw = Math.min(liveSiege.maxHp * 0.045, 85); // 85 cap at E rank 2
+              const hunterMitigated = hunterRaw * 1.18 * (100 / (100 + effWithE));
+              wpWorldExpectedDelta =
+                (primaryMitigated + penDeltaWithBeast + hunterMitigated) *
+                (1 + SIEGE_BREAKER_BONUS_DAMAGE_RATIO);
+
+              const hpBefore = liveSiege.hp;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: liveSiege.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                armorPen: basePen,
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              wpWorldSiegeDelta = hpBefore - liveSiege.hp;
+              return undefined;
+            }
+          }
+          return wpWorldSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    wpWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !wpWorldTested; t += 1) {
+      wpWorld.step();
+    }
+    expect(wpWorldTested).toBe(true);
+    expect(wpWorldSiegeDelta).toBeCloseTo(wpWorldExpectedDelta, 2);
+  });
+
+  it('[P2-5b] Low-HP Tidebreaker passive basic-attack bonus receives siege_breaker +20% vs shield minions/shielded targets without double-consuming spellblade_verse, triple_volley, void_prism, or 1.18^2 beast_buff', () => {
+    // Part 1: Harness functional & zero-side-effect checks
+    const sys = createHeroSystem();
+    const tb = makeHero({
+      id: 1,
+      heroId: 'tidebreaker',
+      level: 9,
+      skillRanks: { Q: 2, W: 2, E: 2, R: 1 },
+      items: ['breaker_greatsword', 'chronicle_codex', 'gale_recurve', 'void_prism'],
+    });
+    const shieldMinion = makeUnit({
+      id: 10,
+      minionArchetype: 'shield',
+      magicResist: 40,
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const shieldedEnemy = makeUnit({
+      id: 11,
+      minionArchetype: 'melee',
+      magicResist: 40,
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const plainEnemy = makeUnit({
+      id: 12,
+      minionArchetype: 'melee',
+      magicResist: 40,
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const h = createHarness([tb, shieldMinion, shieldedEnemy, plainEnemy], sys.hooks);
+    h.setTick(50);
+    sys.hooks.onHeroTick?.(h.ctx, tb);
+    // Drop Tidebreaker to 30% HP -> max passive (+35% basic attack bonus)
+    tb.hp = tb.maxHp * (1 - TIDEBREAKER_MAX_MISSING_HP_RATIO);
+    const expectedPassiveBonus =
+      tb.attackDamage * (TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO);
+    expect(expectedPassiveBonus).toBeGreaterThan(20);
+
+    // Cast W to prime spellblade_verse (chronicle_codex)
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, tb, 'W')).toBe(true);
+
+    // Attack #1 vs shield minion
+    const log1 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: tb.id,
+      targetId: shieldMinion.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs1 = h.damageLog.slice(log1);
+    const trueReqs1 = reqs1.filter((r) => r.targetId === shieldMinion.id && r.damageType === 'true');
+    expect(trueReqs1).toHaveLength(2);
+    expect(trueReqs1[0]!.amount).toBeCloseTo(100 * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 4);
+    expect(trueReqs1[1]!.amount).toBeCloseTo(
+      expectedPassiveBonus * SIEGE_BREAKER_BONUS_DAMAGE_RATIO,
+      4,
+    );
+    // spellblade_verse magic proc fired EXACTLY ONCE (not double-consumed)
+    const magicReqs1 = reqs1.filter((r) => r.targetId === shieldMinion.id && r.damageType === 'magic');
+    expect(magicReqs1).toHaveLength(1);
+    expect(magicReqs1[0]!.amount).toBeCloseTo(
+      SPELLBLADE_VERSE_BASE_DAMAGE + tb.abilityPower * SPELLBLADE_VERSE_AP_RATIO,
+      4,
+    );
+    // void_prism MUST NOT shred MR on basic attack / passive bonus
+    expect(shieldMinion.statuses.filter((s) => s.kind === 'mr_shred')).toHaveLength(0);
+    // triple_volley MUST NOT proc on attack #1 (only 1 physical 'other' = Tidebreaker passive)
+    expect(reqs1.filter((r) => r.damageType === 'physical' && r.sourceKind === 'other')).toHaveLength(1);
+
+    // Attack #2 vs shielded enemy whose 125 shield is broken by the passive delta itself
+    h.ctx.applyStatus(shieldedEnemy.id, {
+      kind: 'shield',
+      sourceId: shieldedEnemy.id,
+      remainingTicks: 180,
+      magnitude: 125,
+    });
+    h.setTick(51);
+    sys.hooks.onHeroTick?.(h.ctx, tb);
+    const log2 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: tb.id,
+      targetId: shieldedEnemy.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs2 = h.damageLog.slice(log2);
+    const trueReqs2 = reqs2.filter((r) => r.targetId === shieldedEnemy.id && r.damageType === 'true');
+    expect(shieldedEnemy.shield).toBe(0);
+    expect(trueReqs2).toHaveLength(2);
+    expect(trueReqs2[0]!.amount).toBeCloseTo(100 * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 4);
+    expect(trueReqs2[1]!.amount).toBeCloseTo(
+      expectedPassiveBonus * SIEGE_BREAKER_BONUS_DAMAGE_RATIO,
+      4,
+    );
+    // Still NO triple_volley on attack #2
+    expect(reqs2.filter((r) => r.damageType === 'physical' && r.sourceKind === 'other')).toHaveLength(1);
+
+    // Attack #3 vs plain unshielded enemy -> ZERO siege_breaker, and triple_volley fires NOW (2 physical 'other': triple_volley + passive)
+    const log3 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: tb.id,
+      targetId: plainEnemy.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs3 = h.damageLog.slice(log3);
+    expect(reqs3.filter((r) => r.targetId === plainEnemy.id && r.damageType === 'true')).toHaveLength(0);
+    expect(reqs3.filter((r) => r.damageType === 'physical' && r.sourceKind === 'other')).toHaveLength(2);
+
+    // Follow-up attack on shieldedEnemy AFTER its shield was broken -> ZERO siege_breaker on both primary and passive
+    const log4 = h.damageLog.length;
+    h.ctx.applyDamage({
+      sourceId: tb.id,
+      targetId: shieldedEnemy.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const reqs4 = h.damageLog.slice(log4);
+    expect(reqs4.filter((r) => r.targetId === shieldedEnemy.id && r.damageType === 'true')).toHaveLength(0);
+
+    // Part 2: Real SimWorld with active beast_buff (1.18x) — MUST NOT double-multiply to 1.18^2
+    const worldHeroSys = createHeroSystem();
+    let testedSimWorld = false;
+    let shieldMinionTotalDelta = 0;
+    let shieldedMeleeTotalDelta = 0;
+    let heroAdSnapshot = 0;
+
+    const world = new SimWorld({
+      seed: 9405,
+      mode: 'm0_single_lane',
+      heroIds: ['tidebreaker'],
+      hooks: {
+        ...worldHeroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !testedSimWorld && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            if (enemies.length >= 2) {
+              testedSimWorld = true;
+              hero.items = ['breaker_greatsword'];
+              worldHeroSys.hooks.onHeroTick?.(ctx, hero);
+              hero.hp = hero.maxHp * (1 - TIDEBREAKER_MAX_MISSING_HP_RATIO);
+              ctx.applyStatus(hero.id, {
+                kind: 'beast_buff',
+                sourceId: hero.id,
+                remainingTicks: 300,
+                magnitude: 0.22,
+              });
+              heroAdSnapshot = hero.attackDamage;
+
+              // Target A: shield minion facing AWAY from hero (no front DR, 0 armor)
+              const liveShieldMinion = ctx.getUnit(enemies[0]!.id)!;
+              liveShieldMinion.minionArchetype = 'shield';
+              liveShieldMinion.armor = 0;
+              liveShieldMinion.maxHp = 5000;
+              liveShieldMinion.hp = 5000;
+              liveShieldMinion.shield = 0;
+              liveShieldMinion.statuses = [];
+              liveShieldMinion.pos = { x: hero.pos.x + 40, y: hero.pos.y };
+              liveShieldMinion.facing = 0; // faces +X, hero is at -X (behind)
+
+              // Target B: plain melee minion with 500 shield (0 armor)
+              const liveShieldedMelee = ctx.getUnit(enemies[1]!.id)!;
+              liveShieldedMelee.minionArchetype = 'melee';
+              liveShieldedMelee.armor = 0;
+              liveShieldedMelee.maxHp = 5000;
+              liveShieldedMelee.hp = 5000;
+              liveShieldedMelee.shield = 0;
+              liveShieldedMelee.statuses = [];
+              liveShieldedMelee.pos = { x: hero.pos.x - 40, y: hero.pos.y };
+              ctx.applyStatus(liveShieldedMelee.id, {
+                kind: 'shield',
+                sourceId: liveShieldedMelee.id,
+                remainingTicks: 300,
+                magnitude: 500,
+              });
+
+              const hpBeforeA = liveShieldMinion.hp;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: liveShieldMinion.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              shieldMinionTotalDelta = hpBeforeA - liveShieldMinion.hp;
+
+              const poolBeforeB = liveShieldedMelee.hp + liveShieldedMelee.shield;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: liveShieldedMelee.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              shieldedMeleeTotalDelta = poolBeforeB - (liveShieldedMelee.hp + liveShieldedMelee.shield);
+              return undefined;
+            }
+          }
+          return worldHeroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !testedSimWorld; t += 1) {
+      world.step();
+    }
+    expect(testedSimWorld).toBe(true);
+    // Exact: AD * 1.18 (ONE beast_buff) * 1.35 (base + passive) * 1.20 (siege_breaker)
+    const expectedBeastTotal =
+      heroAdSnapshot *
+      1.18 *
+      (1 + TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO) *
+      (1 + SIEGE_BREAKER_BONUS_DAMAGE_RATIO);
+    expect(shieldMinionTotalDelta).toBeCloseTo(expectedBeastTotal, 2);
+    expect(shieldedMeleeTotalDelta).toBeCloseTo(expectedBeastTotal, 2);
+  });
+
+  it('[P2-6] unyielding_mend records seenCcStatusIds when CC lands at full HP so minor chip damage later does not misfire on old CC, while a fresh CC while injured still heals 6% maxHp', () => {
+    const sys = createHeroSystem();
+    const hero = makeHero({
+      id: 1,
+      heroId: 'ironwall',
+      items: ['warden_mantle'],
+    });
+    const enemy = makeUnit({ id: 10, hp: 500, maxHp: 500 });
+    const h = createHarness([hero, enemy], sys.hooks);
+
+    // Sync canonical Ironwall stats at tick 100 and ensure hero is at full HP
+    h.setTick(100);
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    const maxHp = hero.maxHp;
+    hero.hp = maxHp;
+
+    // Receive a 2s (120-tick) hostile stun at full HP -> must NOT heal and must mark CC ID as seen
+    h.ctx.applyStatus(hero.id, {
+      kind: 'stun',
+      sourceId: enemy.id,
+      remainingTicks: 2 * SIM_TICK_RATE,
+      magnitude: 1,
+    });
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    expect(hero.hp).toBeCloseTo(maxHp, 5);
+    expect(h.healLog).toHaveLength(0);
+
+    // 1s later (tick 160, old stun still active for 60 ticks): take 5 minor chip damage (< 12% maxHp)
+    // -> MUST NOT misfire 6% heal on the stale stun or waste the 8s CD!
+    h.advanceTicks(SIM_TICK_RATE);
+    h.ctx.applyDamage({
+      sourceId: enemy.id,
+      targetId: hero.id,
+      amount: 5,
+      damageType: 'true',
+      sourceKind: 'other',
+    });
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    expect(hero.hp).toBeCloseTo(maxHp - 5, 5);
+    expect(h.healLog).toHaveLength(0);
+
+    // Take another non-heavy hit (8% maxHp < 12%) so there is headroom to observe the full 6% heal
+    const smallHit = maxHp * 0.08;
+    h.advanceTicks(5);
+    h.ctx.applyDamage({
+      sourceId: enemy.id,
+      targetId: hero.id,
+      amount: smallHit,
+      damageType: 'true',
+      sourceKind: 'other',
+    });
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    expect(h.healLog).toHaveLength(0);
+    const hpBeforeNewCc = hero.hp;
+
+    // Receive a NEW hostile CC instance while injured (still well within 8s of tick 100/160)
+    // -> MUST trigger full 6% maxHp heal cleanly!
+    h.advanceTicks(5);
+    h.ctx.applyStatus(hero.id, {
+      kind: 'root',
+      sourceId: enemy.id,
+      remainingTicks: 60,
+      magnitude: 1,
+    });
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    expect(h.healLog).toHaveLength(1);
+    expect(hero.hp).toBeCloseTo(hpBeforeNewCc + maxHp * UNYIELDING_MEND_HEAL_HP_RATIO, 4);
+  });
+
+  it('[P2-1b] syncs knownShieldAmounts before Step 3 delayed hero tick detonations (Starspark Q orb) in real SimWorld so Step 5 shielding -> Step 3 one-shot shield-break triggers siege_breaker +20% and never misfires ambush_edge on <70% HP Boss', () => {
+    const heroSys = createHeroSystem();
+    let prepared = false;
+    let castTick = -1;
+    let shieldApplied = false;
+    let restoredForFollowup = false;
+    let bossId: EntityId = -1;
+    let bossPos: Vec2 = { x: 400, y: 940 };
+    let heroId: EntityId = -1;
+
+    const world = new SimWorld({
+      seed: 9406,
+      mode: 'm0_single_lane',
+      heroIds: ['starspark'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !prepared && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              prepared = true;
+              heroId = hero.id;
+              bossId = enemy.id;
+              const liveBoss = ctx.getUnit(enemy.id)!;
+              hero.pos = { x: 400, y: 1120 };
+              bossPos = { x: 400, y: 940 };
+              liveBoss.pos = { ...bossPos };
+              liveBoss.kind = 'boss';
+              liveBoss.maxHp = 1000;
+              liveBoss.hp = 650; // 65% HP (< 70% ambush_edge threshold!)
+              liveBoss.armor = 0;
+              liveBoss.magicResist = 0;
+              liveBoss.moveSpeed = 0;
+              liveBoss.attackDamage = 0;
+              liveBoss.statuses = [];
+              liveBoss.shield = 0;
+
+              hero.level = 6;
+              hero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+              hero.items = ['breaker_greatsword', 'night_stiletto'];
+              hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              hero.attackCooldownTicks = 600;
+              const ret = heroSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              return ret;
+            }
+          }
+
+          if (hero.isPlayer && prepared) {
+            hero.attackCooldownTicks = 600;
+            const liveBoss = ctx.getUnit(bossId);
+            if (liveBoss && liveBoss.alive) {
+              liveBoss.pos = { ...bossPos };
+            }
+          }
+
+          const ret = heroSys.hooks.onHeroTick?.(ctx, hero);
+
+          // On the exact tick BEFORE Q orb detonates (castTick + STARSPARK_Q_DELAY_TICKS - 1),
+          // simulate Step 5 Boss shielding AFTER Step 3 onHeroTick finished (knownShieldAmounts is empty).
+          if (
+            hero.isPlayer &&
+            castTick > 0 &&
+            !shieldApplied &&
+            ctx.world.tick === castTick + STARSPARK_Q_DELAY_TICKS - 1
+          ) {
+            shieldApplied = true;
+            const liveBoss = ctx.getUnit(bossId);
+            if (liveBoss && liveBoss.alive) {
+              liveBoss.hp = 650; // still 65% HP (< 70%)
+              liveBoss.shield = 0;
+              liveBoss.statuses = [];
+              ctx.applyStatus(liveBoss.id, {
+                kind: 'shield',
+                sourceId: liveBoss.id,
+                remainingTicks: 180,
+                magnitude: 80,
+              });
+            }
+          } else if (
+            hero.isPlayer &&
+            castTick > 0 &&
+            shieldApplied &&
+            !restoredForFollowup &&
+            ctx.world.tick === castTick + STARSPARK_Q_DELAY_TICKS
+          ) {
+            // After Q orb detonated in Step 3: restore Boss to 100% HP unshielded for next-tick E check
+            restoredForFollowup = true;
+            const liveBoss = ctx.getUnit(bossId);
+            if (liveBoss && liveBoss.alive) {
+              liveBoss.hp = liveBoss.maxHp;
+              liveBoss.shield = 0;
+              liveBoss.statuses = [];
+              liveBoss.pos = { x: hero.pos.x, y: hero.pos.y - 80 };
+            }
+            hero.mana = hero.maxMana;
+            hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+          }
+          return ret;
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !prepared; t += 1) {
+      world.step();
+    }
+    expect(prepared).toBe(true);
+
+    // Cast Starspark Q in Step 2 -> spawns delayed orb set to detonate in Step 3 STARSPARK_Q_DELAY_TICKS later
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'Q', targetPos: bossPos });
+    world.step();
+    castTick = world.getWorldView().tick;
+
+    // Step until the tick right before Q detonation (Boss gains 120 shield after Step 3 on this tick)
+    for (let i = 1; i < STARSPARK_Q_DELAY_TICKS; i += 1) {
+      world.step();
+    }
+    expect(shieldApplied).toBe(true);
+
+    // Detonation tick: NO Step 2 cast_skill -> Q orb detonates in Step 3 tickStarspark and one-shots the 120 shield!
+    const detonateEvents = world.step();
+    type DamageSimEvent = Extract<SimEvent, { type: 'damage' }>;
+    const orbBossDmg = detonateEvents.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === bossId,
+    );
+    const orbMagic = orbBossDmg.filter((ev) => ev.damageType === 'magic');
+    const orbTrue = orbBossDmg.filter((ev) => ev.damageType === 'true');
+    expect(orbMagic).toHaveLength(1);
+    const orbDealt = orbMagic[0]!.amount + (orbMagic[0]!.blocked ?? 0);
+    expect(orbMagic[0]!.blocked).toBeCloseTo(80, 4);
+    expect(orbDealt).toBeGreaterThan(80);
+    // MUST fire siege_breaker (+20%) and MUST NOT misfire ambush_edge (+15%) on 65% HP Boss!
+    expect(orbTrue).toHaveLength(1);
+    expect(orbTrue[0]!.amount).toBeCloseTo(orbDealt * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 2);
+
+    // Next tick (still inside ambush_edge 6s CD): cast E on now-100%-HP unshielded Boss
+    // -> ambush_edge MUST still be off cooldown and fire +15% true damage!
+    const heroView = world.getWorldView().units.find((u) => u.id === heroId)!;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId,
+      slot: 'E',
+      targetPos: { x: heroView.pos.x, y: heroView.pos.y - 80 },
+    });
+    const eEvents = world.step();
+    const eBossDmg = eEvents.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === bossId,
+    );
+    const eMagic = eBossDmg.filter((ev) => ev.damageType === 'magic');
+    const eTrue = eBossDmg.filter((ev) => ev.damageType === 'true');
+    expect(eMagic).toHaveLength(1);
+    expect(eTrue).toHaveLength(1);
+    expect(eTrue[0]!.amount).toBeCloseTo(eMagic[0]!.amount * AMBUSH_EDGE_BONUS_DAMAGE_RATIO, 2);
+  });
+
+  it('[P2-1c] direct onItemPassiveDamageDealt preserves pre-hit ambush_edge HP ratio and cleans up knownShieldAmounts when siege_breaker shatters remaining shield', () => {
+    const state = createItemPassivesRuntimeState();
+    const hero = makeHero({
+      id: 1,
+      heroId: 'ironwall',
+      items: ['breaker_greatsword', 'night_stiletto'],
+    });
+    // Boss at 71% HP (> 70% threshold) with 105 shield before primary hit
+    const boss = makeUnit({
+      id: 20,
+      kind: 'boss',
+      maxHp: 1000,
+      hp: 710,
+      shield: 0,
+    });
+    // No hooks wired to harness so applyDamage mutates boss directly without hooks.onHeroDamageDealt
+    const h = createHarness([hero, boss]);
+    h.setTick(100);
+    h.ctx.applyStatus(boss.id, {
+      kind: 'shield',
+      sourceId: boss.id,
+      remainingTicks: 180,
+      magnitude: 105,
+    });
+    state.knownShieldAmounts.set(boss.id, 105);
+
+    // Primary hit deals 100 -> leaves 5 shield and 710/1000 HP (71% pre-hit HP)
+    h.ctx.applyDamage({
+      sourceId: hero.id,
+      targetId: boss.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'skill',
+    });
+    expect(boss.shield).toBeCloseTo(5, 4);
+    expect(boss.hp).toBeCloseTo(710, 4);
+
+    // Direct call without options.targetHpRatio:
+    // siege_breaker deals 20 true damage (shattering the 5 shield & dropping HP to 695 = 69.5%),
+    // yet ambush_edge MUST still evaluate pre-hit 71% > 70% and fire +15%, and knownShieldAmounts MUST clear!
+    const logStart = h.damageLog.length;
+    onItemPassiveDamageDealt(h.ctx, hero, boss, 100, 'skill', state, {
+      armorPen: 0,
+      magicPen: 0,
+    });
+    const procTrueReqs = h.damageLog
+      .slice(logStart)
+      .filter((r) => r.targetId === boss.id && r.damageType === 'true');
+    expect(procTrueReqs).toHaveLength(2);
+    expect(procTrueReqs[0]!.amount).toBeCloseTo(100 * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 4);
+    expect(procTrueReqs[1]!.amount).toBeCloseTo(100 * AMBUSH_EDGE_BONUS_DAMAGE_RATIO, 4);
+    expect(boss.shield).toBe(0);
+    expect(state.knownShieldAmounts.has(boss.id)).toBe(false);
+  });
+
+  it('[P2-1d] same-tick Step 2 buy_item + cast_skill refreshes knownShieldAmounts in real SimWorld even when hero owned no shield-tracking items on Tick T', () => {
+    const heroSys = createHeroSystem();
+    let prepared = false;
+    let bossId: EntityId = -1;
+    let bossPos: Vec2 = { x: 400, y: 940 };
+    let heroId: EntityId = -1;
+
+    const world = new SimWorld({
+      seed: 9407,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !prepared && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            if (enemy) {
+              prepared = true;
+              heroId = hero.id;
+              bossId = enemy.id;
+              const liveBoss = ctx.getUnit(enemy.id)!;
+              hero.pos = { x: 400, y: 1100 };
+              bossPos = { x: 400, y: 940 };
+              liveBoss.pos = { ...bossPos };
+              liveBoss.kind = 'boss';
+              liveBoss.maxHp = 1000;
+              liveBoss.hp = 650; // 65% HP (< 70%)
+              liveBoss.armor = 0;
+              liveBoss.magicResist = 0;
+              liveBoss.moveSpeed = 0;
+              liveBoss.attackDamage = 0;
+              liveBoss.statuses = [];
+              liveBoss.shield = 0;
+
+              hero.level = 6;
+              hero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+              hero.items = []; // NO items on Tick T -> Step 3 will NOT scan knownShieldAmounts!
+              hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              hero.attackCooldownTicks = 180;
+              ctx.addGold(5000, 'test_shop_gold');
+              const ret = heroSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              // Simulate Step 5 Boss shielding after Step 3 finished
+              ctx.applyStatus(liveBoss.id, {
+                kind: 'shield',
+                sourceId: liveBoss.id,
+                remainingTicks: 180,
+                magnitude: 120,
+              });
+              return ret;
+            }
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !prepared; t += 1) {
+      world.step();
+    }
+    expect(prepared).toBe(true);
+
+    // Tick T+1 Step 2: buy breaker_greatsword + night_stiletto and immediately cast Q in the SAME tick!
+    world.enqueueCommand({ type: 'buy_item', heroId, itemId: 'breaker_greatsword' });
+    world.enqueueCommand({ type: 'buy_item', heroId, itemId: 'night_stiletto' });
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'Q', targetPos: bossPos });
+    const events = world.step();
+
+    type DamageSimEvent = Extract<SimEvent, { type: 'damage' }>;
+    const dmg = events.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === bossId,
+    );
+    const phys = dmg.filter((ev) => ev.damageType === 'physical');
+    const trueEvs = dmg.filter((ev) => ev.damageType === 'true');
+    expect(phys).toHaveLength(1);
+    const qDealt = phys[0]!.amount + (phys[0]!.blocked ?? 0);
+    expect(phys[0]!.blocked).toBeCloseTo(120, 4);
+    expect(qDealt).toBeGreaterThan(120);
+    // Exact siege_breaker +20% and ZERO ambush_edge misfire on 65%-HP Boss
+    expect(trueEvs).toHaveLength(1);
+    expect(trueEvs[0]!.amount).toBeCloseTo(qDealt * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 2);
+  });
+
+  it('[P2-1e] companion hero Step 3 cast_skill refreshes knownShieldAmounts in real SimWorld even when player hero owns neither siege_breaker nor ambush_edge', () => {
+    const heroSys = createHeroSystem();
+    let prepared = false;
+    let companionCastTick = -1;
+    let bossId: EntityId = -1;
+    let bossPos: Vec2 = { x: 400, y: 940 };
+    let companionId: EntityId = -1;
+
+    const world = new SimWorld({
+      seed: 9410,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'ironwall'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !prepared && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            const comp = ctx.world.units.find((u) => u.alive && !u.isPlayer && u.heroId === 'ironwall');
+            if (enemy && comp) {
+              prepared = true;
+              bossId = enemy.id;
+              companionId = comp.id;
+
+              // Player owns NO siege_breaker / ambush_edge and stays far from Boss
+              hero.items = [];
+              hero.pos = { x: 400, y: 1450 };
+              hero.attackCooldownTicks = 600;
+
+              // Companion Ironwall owns breaker_greatsword + night_stiletto
+              comp.pos = { x: 400, y: 1100 };
+              comp.level = 6;
+              comp.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+              comp.items = ['breaker_greatsword', 'night_stiletto'];
+              comp.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              comp.attackCooldownTicks = 600;
+
+              const liveBoss = ctx.getUnit(enemy.id)!;
+              bossPos = { x: 400, y: 940 };
+              liveBoss.pos = { ...bossPos };
+              liveBoss.kind = 'boss';
+              liveBoss.maxHp = 1000;
+              liveBoss.hp = 650; // 65% HP (< 70%)
+              liveBoss.armor = 0;
+              liveBoss.magicResist = 0;
+              liveBoss.moveSpeed = 0;
+              liveBoss.attackDamage = 0;
+              liveBoss.statuses = [];
+              liveBoss.shield = 0;
+            }
+          }
+
+          if (prepared && !hero.isPlayer && hero.id === companionId) {
+            hero.attackCooldownTicks = 600;
+            if (companionCastTick === -1) {
+              // Tick T Step 3: Boss has 0 shield -> knownShieldAmounts is empty
+              heroSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              // Simulate Step 5 Boss gaining 120 shield AFTER Step 3 finishes on Tick T
+              const liveBoss = ctx.getUnit(bossId);
+              if (liveBoss && liveBoss.alive) {
+                ctx.applyStatus(liveBoss.id, {
+                  kind: 'shield',
+                  sourceId: liveBoss.id,
+                  remainingTicks: 180,
+                  magnitude: 120,
+                });
+              }
+              companionCastTick = ctx.world.tick + 1;
+              return [];
+            }
+            if (ctx.world.tick === companionCastTick) {
+              // Tick T+1 Step 3: companion emits cast_skill Q (just like decideCompanionCommands)
+              heroSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              return [{ type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: bossPos }];
+            }
+          }
+
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && companionCastTick === -1; t += 1) {
+      world.step();
+    }
+    expect(companionCastTick).toBeGreaterThan(0);
+
+    // Tick T+1: companion casts Q from Step 3 on 65%-HP Boss with 120 shield
+    const events = world.step();
+    type DamageSimEvent = Extract<SimEvent, { type: 'damage' }>;
+    const dmg = events.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' && ev.sourceId === companionId && ev.targetId === bossId,
+    );
+    const phys = dmg.filter((ev) => ev.damageType === 'physical');
+    const trueEvs = dmg.filter((ev) => ev.damageType === 'true');
+    expect(phys).toHaveLength(1);
+    const qDealt = phys[0]!.amount + (phys[0]!.blocked ?? 0);
+    expect(phys[0]!.blocked).toBeCloseTo(120, 4);
+    expect(qDealt).toBeGreaterThan(120);
+    // Exact siege_breaker +20% and ZERO ambush_edge misfire on 65%-HP Boss
+    expect(trueEvs).toHaveLength(1);
+    expect(trueEvs[0]!.amount).toBeCloseTo(qDealt * SIEGE_BREAKER_BONUS_DAMAGE_RATIO, 2);
+  });
+
+  it('[P2-5c] Lanternkeeper mark (+8%) + siege_breaker (+20%) + beast_buff (1.18x) stack additively on Windplume E penDelta & Tidebreaker low-HP passive delta (no 1.08*1.20 or 1.18^2), and thin-shield shatter grants +20% to full unified basic attack', () => {
+    // Part 1: Real SimWorld — Windplume E + Lanternkeeper mark + siege_breaker + beast_buff
+    const wpSys = createHeroSystem();
+    let wpTested = false;
+    let wpActualDelta = 0;
+    let wpExpectedDelta = 0;
+    const wpWorld = new SimWorld({
+      seed: 9408,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'lanternkeeper'],
+      hooks: {
+        ...wpSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !wpTested && ctx.world.phase === 'wave') {
+            const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+            const lk = ctx.world.units.find((u) => u.alive && u.heroId === 'lanternkeeper');
+            if (enemy && lk) {
+              wpTested = true;
+              hero.level = 9;
+              hero.skillRanks = { Q: 2, W: 2, E: 2, R: 1 };
+              hero.items = ['breaker_greatsword'];
+              wpSys.hooks.onHeroTick?.(ctx, hero);
+              hero.mana = hero.maxMana;
+              hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              ctx.applyStatus(hero.id, {
+                kind: 'beast_buff',
+                sourceId: hero.id,
+                remainingTicks: 300,
+                magnitude: 0.22,
+              });
+              expect(wpSys.hooks.onHeroSkillCast?.(ctx, hero, 'E')).toBe(true);
+
+              const liveSiege = ctx.getUnit(enemy.id)!;
+              liveSiege.minionArchetype = 'siege';
+              liveSiege.armor = 50;
+              liveSiege.maxHp = 5000;
+              liveSiege.hp = 5000;
+              liveSiege.shield = 0;
+              liveSiege.statuses = [];
+              liveSiege.pos = { x: lk.pos.x + 120, y: lk.pos.y };
+
+              // Apply Lanternkeeper「余辉印记」via W -> empowered basic attack, then restore siege HP to 5000
+              lk.mana = lk.maxMana;
+              lk.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              expect(wpSys.hooks.onHeroSkillCast?.(ctx, lk, 'W', undefined, hero.id)).toBe(true);
+              ctx.applyDamage({
+                sourceId: lk.id,
+                targetId: liveSiege.id,
+                amount: lk.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: lk.pos.x, y: lk.pos.y },
+              });
+              expect(liveSiege.statuses.some((s) => s.kind === 'mark' && s.sourceId === lk.id)).toBe(
+                true,
+              );
+              liveSiege.hp = 5000;
+
+              const basePen = hero.armorPen ?? 0;
+              const ePen = WINDPLUME_E_SPECIAL_ARMOR_PEN[1]!;
+              const effNoE = Math.max(0, liveSiege.armor - basePen);
+              const effWithE = Math.max(0, liveSiege.armor - (basePen + ePen));
+              const primaryMitigated = hero.attackDamage * 1.18 * (100 / (100 + effNoE));
+              const penDeltaWithBeast =
+                hero.attackDamage * (100 / (100 + effWithE) - 100 / (100 + effNoE)) * 1.18;
+              const hunterMitigated =
+                Math.min(liveSiege.maxHp * 0.045, 85) * 1.18 * (100 / (100 + effWithE));
+              // Exact additive +8% (Lanternkeeper mark) + 20% (siege_breaker) = 1.28x (NEVER 1.08 * 1.20 = 1.296x!)
+              wpExpectedDelta =
+                (primaryMitigated + penDeltaWithBeast + hunterMitigated) *
+                (1 + LANTERNKEEPER_MARK_ALLY_DMG_AMP + SIEGE_BREAKER_BONUS_DAMAGE_RATIO);
+
+              const hpBefore = liveSiege.hp;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: liveSiege.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                armorPen: basePen,
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              wpActualDelta = hpBefore - liveSiege.hp;
+              return undefined;
+            }
+          }
+          return wpSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    wpWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !wpTested; t += 1) {
+      wpWorld.step();
+    }
+    expect(wpTested).toBe(true);
+    expect(wpActualDelta).toBeCloseTo(wpExpectedDelta, 2);
+
+    // Part 2: Real SimWorld — Low-HP Tidebreaker + Lanternkeeper mark + siege_breaker + beast_buff
+    // + thin-shield (20 shield) shatter on normal melee minion
+    const tbSys = createHeroSystem();
+    let tbTested = false;
+    let tbMarkedDelta = 0;
+    let tbMarkedExpected = 0;
+    let tbThinShieldHit1 = 0;
+    let tbThinShieldHit1Expected = 0;
+    let tbThinShieldHit2 = 0;
+    let tbThinShieldHit2Expected = 0;
+
+    const tbWorld = new SimWorld({
+      seed: 9409,
+      mode: 'm0_single_lane',
+      heroIds: ['tidebreaker', 'lanternkeeper'],
+      hooks: {
+        ...tbSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !tbTested && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy');
+            const lk = ctx.world.units.find((u) => u.alive && u.heroId === 'lanternkeeper');
+            if (enemies.length >= 2 && lk) {
+              tbTested = true;
+              hero.items = ['breaker_greatsword'];
+              tbSys.hooks.onHeroTick?.(ctx, hero);
+              hero.hp = hero.maxHp * (1 - TIDEBREAKER_MAX_MISSING_HP_RATIO);
+              ctx.applyStatus(hero.id, {
+                kind: 'beast_buff',
+                sourceId: hero.id,
+                remainingTicks: 300,
+                magnitude: 0.22,
+              });
+
+              const passiveMult =
+                1 + TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO;
+
+              // Target A: shield minion marked by Lanternkeeper (back-facing, 0 armor)
+              const targetA = ctx.getUnit(enemies[0]!.id)!;
+              targetA.minionArchetype = 'shield';
+              targetA.armor = 0;
+              targetA.maxHp = 5000;
+              targetA.hp = 5000;
+              targetA.shield = 0;
+              targetA.statuses = [];
+              targetA.pos = { x: lk.pos.x + 120, y: lk.pos.y };
+              hero.pos = { x: targetA.pos.x - 40, y: targetA.pos.y };
+              targetA.facing = 0;
+              lk.mana = lk.maxMana;
+              lk.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+              expect(tbSys.hooks.onHeroSkillCast?.(ctx, lk, 'W', undefined, hero.id)).toBe(true);
+              ctx.applyDamage({
+                sourceId: lk.id,
+                targetId: targetA.id,
+                amount: lk.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: lk.pos.x, y: lk.pos.y },
+              });
+              expect(targetA.statuses.some((s) => s.kind === 'mark' && s.sourceId === lk.id)).toBe(
+                true,
+              );
+              targetA.hp = 5000;
+
+              tbMarkedExpected =
+                hero.attackDamage *
+                1.18 *
+                passiveMult *
+                (1 + LANTERNKEEPER_MARK_ALLY_DMG_AMP + SIEGE_BREAKER_BONUS_DAMAGE_RATIO);
+              const hpBeforeA = targetA.hp;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: targetA.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              tbMarkedDelta = hpBeforeA - targetA.hp;
+
+              // Target B: normal melee minion with thin 20 shield (0 armor, unmarked)
+              const targetB = ctx.getUnit(enemies[1]!.id)!;
+              targetB.minionArchetype = 'melee';
+              targetB.armor = 0;
+              targetB.maxHp = 5000;
+              targetB.hp = 5000;
+              targetB.shield = 0;
+              targetB.statuses = [];
+              ctx.applyStatus(targetB.id, {
+                kind: 'shield',
+                sourceId: targetB.id,
+                remainingTicks: 300,
+                magnitude: 20,
+              });
+              // Refresh knownShieldAmounts via tick snapshot
+              tbSys.hooks.onHeroSkillCast?.(ctx, hero, 'W');
+
+              const poolBeforeB1 = targetB.hp + targetB.shield;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: targetB.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              tbThinShieldHit1 = poolBeforeB1 - (targetB.hp + targetB.shield);
+              tbThinShieldHit1Expected =
+                hero.attackDamage * 1.18 * passiveMult * (1 + SIEGE_BREAKER_BONUS_DAMAGE_RATIO);
+
+              // Follow-up basic attack after thin shield shattered -> ZERO siege_breaker bonus
+              const hpBeforeB2 = targetB.hp;
+              ctx.applyDamage({
+                sourceId: hero.id,
+                targetId: targetB.id,
+                amount: hero.attackDamage,
+                damageType: 'physical',
+                sourceKind: 'basic_attack',
+                originPos: { x: hero.pos.x, y: hero.pos.y },
+              });
+              tbThinShieldHit2 = hpBeforeB2 - targetB.hp;
+              tbThinShieldHit2Expected = hero.attackDamage * 1.18 * passiveMult;
+              return undefined;
+            }
+          }
+          return tbSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    tbWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let t = 0; t < 3 * SIM_TICK_RATE && !tbTested; t += 1) {
+      tbWorld.step();
+    }
+    expect(tbTested).toBe(true);
+    expect(tbMarkedDelta).toBeCloseTo(tbMarkedExpected, 2);
+    expect(tbThinShieldHit1).toBeCloseTo(tbThinShieldHit1Expected, 2);
+    expect(tbThinShieldHit2).toBeCloseTo(tbThinShieldHit2Expected, 2);
+  });
+
+  it('[P2-6b] full-HP shielded hero taking heavy hit (>=12% maxHp) + CC records seenCcStatusIds without wasting 8s CD, ignores later chip damage, and still heals on a subsequent real heavy hit once HP drops', () => {
+    const sys = createHeroSystem();
+    const hero = makeHero({
+      id: 1,
+      heroId: 'ironwall',
+      items: ['warden_mantle'],
+    });
+    const enemy = makeUnit({ id: 10, hp: 500, maxHp: 500 });
+    const h = createHarness([hero, enemy], sys.hooks);
+
+    h.setTick(100);
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    const maxHp = hero.maxHp;
+    hero.hp = maxHp;
+
+    // Grant 400 shield while at full HP
+    h.ctx.applyStatus(hero.id, {
+      kind: 'shield',
+      sourceId: hero.id,
+      remainingTicks: 30,
+      magnitude: 400,
+    });
+
+    // Enemy lands a 2s stun + a heavy hit (>= 12% maxHp) fully absorbed by the shield -> HP stays at maxHp!
+    h.ctx.applyStatus(hero.id, {
+      kind: 'stun',
+      sourceId: enemy.id,
+      remainingTicks: 2 * SIM_TICK_RATE,
+      magnitude: 1,
+    });
+    h.ctx.applyDamage({
+      sourceId: enemy.id,
+      targetId: hero.id,
+      amount: maxHp * 0.18,
+      damageType: 'true',
+      sourceKind: 'other',
+    });
+    expect(hero.hp).toBeCloseTo(maxHp, 5);
+    expect(h.healLog).toHaveLength(0);
+
+    // Wait 40 ticks so shield expires while the original 2s stun is still active (80 ticks left)
+    h.advanceTicks(40);
+    expect(hero.shield).toBe(0);
+
+    // Minor 5 chip damage -> MUST NOT misfire on stale stun!
+    h.ctx.applyDamage({
+      sourceId: enemy.id,
+      targetId: hero.id,
+      amount: 5,
+      damageType: 'true',
+      sourceKind: 'other',
+    });
+    sys.hooks.onHeroTick?.(h.ctx, hero);
+    expect(hero.hp).toBeCloseTo(maxHp - 5, 5);
+    expect(h.healLog).toHaveLength(0);
+
+    // Still well within 8s CD window: a real unshielded heavy hit (15% maxHp) drops HP -> MUST heal 6% maxHp!
+    h.advanceTicks(5);
+    const heavyHit = maxHp * 0.15;
+    const hpBeforeHeavy = hero.hp;
+    h.ctx.applyDamage({
+      sourceId: enemy.id,
+      targetId: hero.id,
+      amount: heavyHit,
+      damageType: 'true',
+      sourceKind: 'other',
+    });
+    expect(h.healLog).toHaveLength(1);
+    expect(hero.hp).toBeCloseTo(
+      hpBeforeHeavy - heavyHit + maxHp * UNYIELDING_MEND_HEAL_HP_RATIO,
+      4,
+    );
   });
 });

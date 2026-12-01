@@ -18,6 +18,7 @@ import {
 } from '../contracts';
 import { buyItem, sellItem } from '../items/shop';
 import {
+  applySiegeBreakerBonusForAttackDelta,
   createItemPassivesRuntimeState,
   estimatePreHitTargetHpRatio,
   getTotalShieldAmount,
@@ -29,6 +30,8 @@ import {
   onItemPassiveSkillCast,
   onItemPassiveTick,
   resetItemPassivesRuntimeState,
+  syncItemPassivesBeforeHeroTick,
+  syncItemPassivesBeforeSkillCast,
   wrapContextWithItemPassives,
 } from '../items/passives';
 import {
@@ -336,6 +339,44 @@ export function createHeroSystem(): HeroSystem {
     };
   }
 
+  function triggerSiegeBreakerForBasicAttackDelta(
+    ctx: SimContext,
+    hero: UnitState,
+    deltaTargetId: EntityId,
+    fallbackTarget: UnitState,
+    dealt: number,
+    targetHadShield: boolean,
+  ): void {
+    if (
+      itemProcDepth > 0 ||
+      lanternAmpDepth > 0 ||
+      !Number.isFinite(dealt) ||
+      dealt <= 0 ||
+      !heroHasItemPassive(hero, 'siege_breaker')
+    ) {
+      return;
+    }
+    const liveHero = ctx.getUnit(hero.id) ?? hero;
+    const liveTarget = ctx.getUnit(deltaTargetId) ?? fallbackTarget;
+    itemProcDepth += 1;
+    internalSkillOrProcDepth += 1;
+    lanternAmpDepth += 1;
+    try {
+      applySiegeBreakerBonusForAttackDelta(
+        ctx,
+        liveHero,
+        liveTarget,
+        dealt,
+        itemPassivesState,
+        { targetHadShield },
+      );
+    } finally {
+      lanternAmpDepth -= 1;
+      internalSkillOrProcDepth -= 1;
+      itemProcDepth -= 1;
+    }
+  }
+
   const hooks: HeroModuleHooks = {
     onMatchReset() {
       resetAll();
@@ -357,6 +398,9 @@ export function createHeroSystem(): HeroSystem {
       targetId?: EntityId,
     ): boolean {
       const nowTick = ctx.world.tick;
+      if (heroHasItemPassive(hero, 'siege_breaker') || heroHasItemPassive(hero, 'ambush_edge')) {
+        syncItemPassivesBeforeSkillCast(ctx, hero, itemPassivesState);
+      }
       const skillCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
       let casted = false;
       if (hero.heroId === 'windplume') {
@@ -536,6 +580,9 @@ export function createHeroSystem(): HeroSystem {
         ? getBaseReactiveStatOptions(hero, nowTick)
         : undefined;
       const tickCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
+      if (heroHasItemPassive(hero, 'siege_breaker') || heroHasItemPassive(hero, 'ambush_edge')) {
+        syncItemPassivesBeforeHeroTick(ctx, hero, itemPassivesState);
+      }
       if (hero.heroId === 'windplume') {
         const state = getOrCreateWindplumeState(hero.id);
         tickWindplume(tickCtx, hero, state, baseReactiveOpts);
@@ -769,7 +816,24 @@ export function createHeroSystem(): HeroSystem {
         const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
         try {
-          onWindplumeBasicAttack(heroCtx, hero, target, state, armorPen, reactiveOpts);
+          onWindplumeBasicAttack(
+            heroCtx,
+            hero,
+            target,
+            state,
+            armorPen,
+            reactiveOpts,
+            (deltaTargetId, dealt) => {
+              triggerSiegeBreakerForBasicAttackDelta(
+                heroCtx,
+                hero,
+                deltaTargetId,
+                target,
+                dealt,
+                targetHadShield,
+              );
+            },
+          );
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -790,6 +854,16 @@ export function createHeroSystem(): HeroSystem {
             state,
             armorPen,
             hadTidebreakerMarkBeforeItems,
+            (deltaTargetId, dealt) => {
+              triggerSiegeBreakerForBasicAttackDelta(
+                heroCtx,
+                hero,
+                deltaTargetId,
+                target,
+                dealt,
+                targetHadShield,
+              );
+            },
           );
         } finally {
           internalSkillOrProcDepth -= 1;
@@ -987,9 +1061,29 @@ export function createHeroSystem(): HeroSystem {
       const state = getOrCreateWindplumeState(hero.id);
       const { armorPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
       const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
+      const targetHadShield =
+        getTotalShieldAmount(target) > 0 ||
+        (itemPassivesState.knownShieldAmounts.get(target.id) ?? 0) > 0;
       internalSkillOrProcDepth += 1;
       try {
-        return onWindplumeBasicAttack(ctx, hero, target, state, armorPen, reactiveOpts);
+        return onWindplumeBasicAttack(
+          ctx,
+          hero,
+          target,
+          state,
+          armorPen,
+          reactiveOpts,
+          (deltaTargetId, dealt) => {
+            triggerSiegeBreakerForBasicAttackDelta(
+              ctx,
+              hero,
+              deltaTargetId,
+              target,
+              dealt,
+              targetHadShield,
+            );
+          },
+        );
       } finally {
         internalSkillOrProcDepth -= 1;
       }
