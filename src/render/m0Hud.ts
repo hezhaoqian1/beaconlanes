@@ -4636,7 +4636,7 @@ export class M0Hud {
             refs.text.textContent = nextText;
           }
           const shieldTag = shieldCeil > 0 ? ` · 护盾 +${shieldCeil}` : '';
-          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击查看该路）`;
+          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击定位该塔）`;
           if (nextTitle !== refs.lastTitle) {
             refs.lastTitle = nextTitle;
             refs.cell.title = nextTitle;

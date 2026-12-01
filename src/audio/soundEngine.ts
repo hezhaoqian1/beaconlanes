@@ -1603,7 +1603,7 @@ export class SoundEngine {
     t0: number,
     gain: number,
   ): number {
-    // Crisp brass masonry repair fifth (A4 -> D5) with light harmonic sparkle
+    // Crisp brass masonry repair fourth (A4 -> D5) with light harmonic sparkle
     const strikes = [
       { delay: 0, freq: 440.0, dur: 0.18 },
       { delay: 0.085, freq: 587.33, dur: 0.28 },

@@ -1295,7 +1295,11 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     harness.enqueuedCommands.length = 0;
     expect(fire('KeyH', { ctrlKey: true })).toBe(false);
     expect(harness.enqueuedCommands).toHaveLength(0);
+    internal.lanePeekTarget = { x: 200, y: 740 };
     expect(fire('KeyC', { ctrlKey: true })).toBe(false);
+    expect(internal.lanePeekTarget).toEqual({ x: 200, y: 740 });
+    fire('KeyC');
+    expect(internal.lanePeekTarget).toBeNull();
 
     harness.enqueuedCommands.length = 0;
     internal.latestView = {
