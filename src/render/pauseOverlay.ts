@@ -9,6 +9,7 @@ export interface PauseOverlayCallbacks {
   readonly onRetrySameSeed?: () => void;
   readonly onChangeSquad?: () => void;
   readonly onToggleMute: () => void;
+  readonly onVolumeChange?: (volumePct: number) => void;
 }
 
 export interface PauseOverlayOptions {
@@ -209,6 +210,40 @@ const PAUSE_CSS = `
 .bl-pause-btn.is-hidden {
   display: none;
 }
+.bl-pause-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  background: rgba(14, 21, 46, 0.84);
+  border: 1px solid rgba(132, 158, 214, 0.24);
+}
+.bl-pause-volume-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #cddcf6;
+  white-space: nowrap;
+}
+.bl-pause-volume-slider {
+  flex: 1;
+  min-width: 0;
+  height: 5px;
+  accent-color: #f2b84b;
+  cursor: pointer;
+}
+.bl-pause-volume-val {
+  min-width: 44px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 800;
+  color: #ffe399;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-pause-volume-val.is-muted {
+  color: #8fa6d4;
+}
 .bl-pause-keys-box {
   padding: 10px 12px;
   border-radius: 8px;
@@ -276,9 +311,13 @@ export class PauseOverlay {
   private readonly copySeedBtn: HTMLButtonElement;
   private readonly retrySameSeedBtn: HTMLButtonElement | null;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly volumeSliderEl: HTMLInputElement | null;
+  private readonly volumeValueEl: HTMLSpanElement | null;
   private readonly cleanupListeners: Array<() => void> = [];
 
   private open = false;
+  private muted = false;
+  private volumePct = 100;
   private canRetrySameSeed = true;
   private currentSeed: number | null = null;
   private copySeedTimer: number | null = null;
@@ -422,6 +461,49 @@ export class PauseOverlay {
 
     actions.append(resumeBtn, subActions);
 
+    if (this.callbacks.onVolumeChange) {
+      const volRow = document.createElement('div');
+      volRow.className = 'bl-pause-volume-row';
+      volRow.dataset.testid = 'pause-volume-row';
+
+      const volLabel = document.createElement('span');
+      volLabel.className = 'bl-pause-volume-label';
+      volLabel.textContent = '音效音量';
+
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'bl-pause-volume-slider';
+      slider.dataset.testid = 'pause-volume-slider';
+      slider.setAttribute('min', '0');
+      slider.setAttribute('max', '100');
+      slider.setAttribute('step', '5');
+      slider.setAttribute('aria-label', '音效音量');
+      slider.value = '100';
+
+      const valEl = document.createElement('span');
+      valEl.className = 'bl-pause-volume-val';
+      valEl.dataset.testid = 'pause-volume-value';
+      valEl.textContent = '100%';
+
+      this.bindListener(slider, 'input', () => {
+        const parsed = Number(slider.value);
+        if (Number.isFinite(parsed)) {
+          const clamped = Math.max(0, Math.min(100, Math.round(parsed)));
+          this.volumePct = clamped;
+          this.syncVolumeReadout();
+          this.callbacks.onVolumeChange?.(clamped);
+        }
+      });
+
+      volRow.append(volLabel, slider, valEl);
+      actions.append(volRow);
+      this.volumeSliderEl = slider;
+      this.volumeValueEl = valEl;
+    } else {
+      this.volumeSliderEl = null;
+      this.volumeValueEl = null;
+    }
+
     // Keybind reference card
     const keysBox = document.createElement('div');
     keysBox.className = 'bl-pause-keys-box';
@@ -480,7 +562,29 @@ export class PauseOverlay {
     if (this.destroyed) {
       return;
     }
-    this.muteBtn.textContent = muted ? '音效关 M' : '音效开 M';
+    this.muted = Boolean(muted);
+    this.muteBtn.textContent = this.muted ? '音效关 M' : '音效开 M';
+    this.syncVolumeReadout();
+  }
+
+  setVolumePct(volumePct: number): void {
+    if (this.destroyed || !Number.isFinite(volumePct)) {
+      return;
+    }
+    this.volumePct = Math.max(0, Math.min(100, Math.round(volumePct)));
+    if (this.volumeSliderEl) {
+      this.volumeSliderEl.value = String(this.volumePct);
+    }
+    this.syncVolumeReadout();
+  }
+
+  private syncVolumeReadout(): void {
+    if (!this.volumeValueEl) {
+      return;
+    }
+    const effectivelyMuted = this.muted || this.volumePct <= 0;
+    this.volumeValueEl.classList.toggle('is-muted', effectivelyMuted);
+    this.volumeValueEl.textContent = this.muted ? '已静音' : `${this.volumePct}%`;
   }
 
   setCanRetrySameSeed(canRetry: boolean): void {

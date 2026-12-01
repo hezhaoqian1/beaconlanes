@@ -361,7 +361,7 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekHold = false;
     this.cameraZoom = this.currentMode === 'standard_three_lane' ? THREE_LANE_DEFAULT_ZOOM : 1.0;
 
-    this.soundEngine = new SoundEngine();
+    this.soundEngine = new SoundEngine({ persist: true });
     this.battlefieldRenderer = new BattlefieldRenderer(this);
     this.hud = new M0Hud({
       onCastSkill: (slot) => {
@@ -493,9 +493,13 @@ export class BattleScene extends Phaser.Scene {
       onToggleMute: () => {
         this.toggleMute();
       },
+      onVolumeChange: (volumePct) => {
+        this.setAudioVolumePct(volumePct);
+      },
     });
     this.hud.setMuted(this.soundEngine.isMuted());
     this.pauseOverlay.setMuted(this.soundEngine.isMuted());
+    this.pauseOverlay.setVolumePct(this.soundEngine.getVolumePct());
 
     this.startWorld(this.currentSeed);
     this.bindInputs();
@@ -1703,6 +1707,21 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.setMuted(nextMuted);
     this.hud.setMuted(nextMuted);
     this.pauseOverlay?.setMuted(nextMuted);
+  }
+
+  private setAudioVolumePct(volumePct: number): void {
+    if (this.cleanedUp || !Number.isFinite(volumePct)) {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.soundEngine.setVolumePct(volumePct);
+    const actualPct = this.soundEngine.getVolumePct();
+    if (actualPct > 0 && this.soundEngine.isMuted()) {
+      this.soundEngine.setMuted(false);
+      this.hud.setMuted(false);
+      this.pauseOverlay?.setMuted(false);
+    }
+    this.pauseOverlay?.setVolumePct(actualPct);
   }
 
   private buildAimPreview(): AimPreviewState | null {

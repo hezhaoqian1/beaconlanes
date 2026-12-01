@@ -215,6 +215,7 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
   it('renders match meta, toggles Daily Challenge same-seed hiding, copies seed safely, and cleans timers/styles on destroy', () => {
     withFakeDom(({ head, body, doc, clearedTimers }) => {
       const events: string[] = [];
+      const volumeUpdates: number[] = [];
       const overlay = new PauseOverlay(
         {
           onResume: () => events.push('resume'),
@@ -222,6 +223,7 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
           onRetrySameSeed: () => events.push('retrySame'),
           onChangeSquad: () => events.push('changeSquad'),
           onToggleMute: () => events.push('mute'),
+          onVolumeChange: (pct) => volumeUpdates.push(pct),
         },
         { container: body as unknown as HTMLElement },
       );
@@ -288,12 +290,22 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
       expect(retrySameBtn.classList.contains('is-hidden')).toBe(true);
       expect(meta.textContent).toContain('每日 2026-12-01');
 
-      // Copy again then destroy -> clears active timer and removes style element
+      // Copy again, adjust volume slider, mute readout, then destroy -> clears active timer & style
       copyBtn.dispatch('click');
+      const slider = body.findFirst((el) => el.dataset.testid === 'pause-volume-slider')!;
+      const volVal = body.findFirst((el) => el.dataset.testid === 'pause-volume-value')!;
+      slider.value = '65';
+      slider.dispatch('input');
+      expect(volumeUpdates).toEqual([65]);
+      expect(volVal.textContent).toBe('65%');
+      expect(volVal.classList.contains('is-muted')).toBe(false);
+
       overlay.setMuted(true);
       expect(body.findFirst((el) => el.dataset.testid === 'pause-toggle-mute')!.textContent).toBe(
         '音效关 M',
       );
+      expect(volVal.textContent).toBe('已静音');
+      expect(volVal.classList.contains('is-muted')).toBe(true);
       overlay.destroy();
       expect(clearedTimers.length).toBeGreaterThan(0);
       expect(head.findFirst((el) => el.id === 'beaconlanes-pause-overlay-style')).toBeNull();
@@ -494,9 +506,18 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
       expect(sbOpen).toBe(false);
       getKey(87).isDown = false;
 
-      // M key still toggles mute cleanly while paused
+      // M key still toggles mute cleanly while paused, and dragging volume slider >0 auto-unmutes
       fireKey('KeyM');
       expect(muted).toBe(true);
+
+      let volumePct = 100;
+      (internal.soundEngine as Record<string, unknown>).setVolumePct = (pct: number) => {
+        volumePct = pct;
+      };
+      (internal.soundEngine as Record<string, unknown>).getVolumePct = () => volumePct;
+      (internal.setAudioVolumePct as (pct: number) => void).call(scene, 70);
+      expect(volumePct).toBe(70);
+      expect(muted).toBe(false);
 
       // P key resumes cleanly and remaining 15 ticks match unpaused baseline digest bit-for-bit!
       fireKey('KeyP');

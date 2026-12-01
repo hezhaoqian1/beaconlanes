@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
 import {
+  AUDIO_PREFS_STORAGE_KEY,
+  loadAudioPrefs,
   planAudioCues,
+  saveAudioPrefs,
   SoundEngine,
   syncHeroZoneAudio,
   syncSanctuaryZoneAudio,
   type AudioCueKind,
+  type AudioStorageLike,
 } from './soundEngine.ts';
 
 const PLAYER_ID = 101;
@@ -1791,5 +1795,64 @@ describe('SoundEngine', () => {
     expect(fakeCtx.oscillators.length).toBe(oscAfterEnemy);
 
     engine.dispose();
+  });
+
+  it('persists volumePct & muted cleanly, scales masterGain smoothly, and silences synthesis at 0%', () => {
+    const store = new Map<string, string>();
+    const memStorage: AudioStorageLike = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+    };
+
+    // Corrupted / missing storage falls back to defaults safely
+    expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 100, muted: false });
+    store.set(AUDIO_PREFS_STORAGE_KEY, '{bad json');
+    expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 100, muted: false });
+    expect(saveAudioPrefs({ volumePct: 180, muted: true }, memStorage)).toBe(true);
+    expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 100, muted: true });
+
+    // Persisted SoundEngine restores saved prefs and writes updates back to storage
+    saveAudioPrefs({ volumePct: 60, muted: false }, memStorage);
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      masterVolume: 0.25,
+      persist: true,
+      storage: memStorage,
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    expect(engine.getVolumePct()).toBe(60);
+    expect(engine.isMuted()).toBe(false);
+
+    engine.unlock();
+    const masterGain = fakeCtx.gains[1];
+    expect(masterGain.gain.value).toBeCloseTo(0.15, 5);
+
+    // Dragging volume to 0% silences synthesis without leaking voices
+    engine.setVolumePct(0);
+    expect(engine.getVolumePct()).toBe(0);
+    expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 0, muted: false });
+    fakeCtx.currentTime = 1.0;
+    const oscBeforeZero = fakeCtx.oscillators.length;
+    expect(engine.triggerAlertCue('lane_leak', 60)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeZero);
+
+    // Restoring to 80% + toggling mute persists cleanly
+    engine.setVolumePct(80);
+    expect(engine.getVolumePct()).toBe(80);
+    engine.setMuted(true);
+    expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 80, muted: true });
+    engine.dispose();
+
+    // New SoundEngine instance picks up persisted 80% + muted=true
+    const reloaded = new SoundEngine({
+      persist: true,
+      storage: memStorage,
+      createAudioContext: () => new FakeAudioContext() as unknown as AudioContext,
+    });
+    expect(reloaded.getVolumePct()).toBe(80);
+    expect(reloaded.isMuted()).toBe(true);
+    reloaded.dispose();
   });
 });
