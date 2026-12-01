@@ -36,7 +36,12 @@ vi.mock('phaser', () => ({
 }));
 
 import { BattleScene } from './BattleScene.ts';
-import { resolveHeroSelectDailyContext } from './HeroSelectScene.ts';
+import {
+  HeroSelectScene,
+  MAX_CUSTOM_SEED,
+  parseCustomSeedInput,
+  resolveHeroSelectDailyContext,
+} from './HeroSelectScene.ts';
 import { computeMinimapProjection, minimapCssToWorld } from '../render/m0Hud.ts';
 
 interface MutableKey {
@@ -885,5 +890,73 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     restartBattle.call(harness.scene, false);
     expect(retryFlags[retryFlags.length - 1]).toBe(false);
     expect(internal.currentSeed).toBe(computeDailyChallengeSeed('2026-12-01'));
+  });
+
+  it('parses custom seed inputs safely and preserves strict Daily vs Standard seed isolation in HeroSelectScene', () => {
+    // 1. Valid numeric / #-prefixed / boundary inputs
+    expect(parseCustomSeedInput('20261201')).toBe(20261201);
+    expect(parseCustomSeedInput('  #20261201  ')).toBe(20261201);
+    expect(parseCustomSeedInput('1')).toBe(1);
+    expect(parseCustomSeedInput(String(MAX_CUSTOM_SEED))).toBe(MAX_CUSTOM_SEED);
+
+    // 2. Rejects empty, zero, negative, non-numeric, decimal, and >uint32 inputs
+    expect(parseCustomSeedInput('')).toBeNull();
+    expect(parseCustomSeedInput('   ')).toBeNull();
+    expect(parseCustomSeedInput('#')).toBeNull();
+    expect(parseCustomSeedInput('0')).toBeNull();
+    expect(parseCustomSeedInput('-123')).toBeNull();
+    expect(parseCustomSeedInput('12.5')).toBeNull();
+    expect(parseCustomSeedInput('2026abc')).toBeNull();
+    expect(parseCustomSeedInput(String(MAX_CUSTOM_SEED + 1))).toBeNull();
+
+    // 3. HeroSelectScene.launchBattle honors customSeed in standard mode, falls back cleanly when null,
+    //    and strictly locks todayDailySeed in daily mode even if customSeed is populated
+    const started: Array<{ key: string; data: Record<string, unknown> }> = [];
+    const hs = new HeroSelectScene();
+    hs.init({ forceShow: true, seed: 77777 });
+    const hsInternal = hs as unknown as Record<string, unknown>;
+    const dailyKey = '2026-12-01';
+    const dailySeed = computeDailyChallengeSeed(dailyKey);
+    hsInternal.todayDateKey = dailyKey;
+    hsInternal.todayDailySeed = dailySeed;
+    hsInternal.difficulty = 'hard';
+    hsInternal.mapId = 'twin_altar';
+    hsInternal.scene = {
+      start: (key: string, data: Record<string, unknown>) => {
+        started.push({ key, data });
+      },
+    };
+    const squad = {
+      mainHeroId: 'duskbell' as const,
+      companionHeroIds: ['ironwall', 'starspark'] as const,
+      companionLanes: ['left', 'right'] as const,
+    };
+    const launchBattle = hsInternal.launchBattle as (
+      sel: typeof squad,
+      mode: 'standard' | 'daily',
+    ) => void;
+
+    // Standard launch with explicit customSeed
+    hsInternal.cleanedUp = false;
+    hsInternal.customSeed = 20261201;
+    launchBattle.call(hs, squad, 'standard');
+    expect(started[0].key).toBe('BattleScene');
+    expect(started[0].data.seed).toBe(20261201);
+    expect(started[0].data.dailyChallengeDateKey).toBeNull();
+    expect(started[0].data.mapId).toBe('twin_altar');
+    expect(started[0].data.difficulty).toBe('hard');
+
+    // Daily launch ignores customSeed and locks todayDailySeed
+    hsInternal.cleanedUp = false;
+    hsInternal.customSeed = 20261201;
+    launchBattle.call(hs, squad, 'daily');
+    expect(started[1].data.seed).toBe(dailySeed);
+    expect(started[1].data.dailyChallengeDateKey).toBe(dailyKey);
+
+    // Standard launch with null customSeed falls back to initData.seed
+    hsInternal.cleanedUp = false;
+    hsInternal.customSeed = null;
+    launchBattle.call(hs, squad, 'standard');
+    expect(started[2].data.seed).toBe(77777);
   });
 });

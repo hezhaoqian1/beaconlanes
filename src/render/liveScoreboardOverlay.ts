@@ -533,7 +533,7 @@ export function buildLiveScoreboardViewModel(
         : getFallbackHeroAccentHex(h.heroId),
       isPlayer: h.isPlayer,
       roleLaneLabel:
-        report.mapId === 'twin_altar' && h.isPlayer ? '游走·星坛' : LANE_LABELS[h.assignedLane],
+        report.mapId === 'twin_altar' && h.isPlayer ? '星坛游走' : LANE_LABELS[h.assignedLane],
       level: live?.level ?? h.level,
       alive,
       hp,

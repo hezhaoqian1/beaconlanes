@@ -156,6 +156,7 @@ class FakeElement {
     }
   }
   blur(): void {}
+  select(): void {}
   getContext(): null {
     return null;
   }
@@ -459,7 +460,7 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
     // Main hero gets roam/altar label; companions keep left/right wing labels
     const playerRow = vm.heroes.find((h) => h.isPlayer)!;
     const companionRows = vm.heroes.filter((h) => !h.isPlayer);
-    expect(playerRow.roleLaneLabel).toBe('游走·星坛');
+    expect(playerRow.roleLaneLabel).toBe('星坛游走');
     expect(companionRows.map((h) => h.roleLaneLabel).sort()).toEqual(['右翼', '左翼']);
 
     // Live Astral Altar capture telemetry
@@ -1094,6 +1095,114 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       (internal.cleanup as () => void).call(scene);
       expect(removedCaptures).toEqual([9]);
       expect(head.findFirst((el) => el.id === 'beaconlanes-live-scoreboard-style')).toBeNull();
+    });
+  });
+
+  it('renders Twin-Altar settlement title & roam tag, guards fallback copy-seed DOM cleanup, and clears copy timer on destroy', () => {
+    const twinWorld = new SimWorld({
+      seed: 20261219,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+    const baseView = twinWorld.getReadOnlyWorldView();
+    const report = twinWorld.getMatchSummary();
+
+    withFakeDom(({ body }) => {
+      const fakeDoc = (globalThis as Record<string, unknown>).document as Record<string, unknown>;
+      const origWindow = (globalThis as Record<string, unknown>).window;
+      const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      const clearedTimers: number[] = [];
+      let nextTimerId = 41;
+      let retrySameCalls = 0;
+      try {
+        (globalThis as Record<string, unknown>).window = {
+          devicePixelRatio: 1,
+          getComputedStyle: () => ({ position: 'relative' }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          setTimeout: () => nextTimerId++,
+          clearTimeout: (id: number) => {
+            clearedTimers.push(id);
+          },
+        };
+        // Force fallback copy path (no navigator.clipboard)
+        Object.defineProperty(globalThis, 'navigator', {
+          value: {},
+          configurable: true,
+          writable: true,
+        });
+
+        const hud = new M0Hud(
+          {
+            onCastSkill: () => {},
+            onStartWaveEarly: () => {},
+            onRepairTower: () => {},
+            onToggleMute: () => {},
+            onRestart: () => {},
+            onRetrySameSeed: () => {
+              retrySameCalls += 1;
+            },
+          },
+          { container: body as unknown as HTMLElement },
+        );
+
+        hud.setSettlementSummary(null, report);
+        hud.update({ ...baseView, phase: 'defeat' as const }, []);
+
+        // Twin-Altar modal heading & player hero badge stay aligned with LiveScoreboardOverlay
+        const defenseHead = body.findFirst((el) => el.dataset.testid === 'modal-defense')!;
+        expect(defenseHead.children[0].children[0].textContent).toBe('双翼防线守御');
+        const heroTags = body
+          .findAll((el) => el.classList.contains('bl-hud-hero-tag'))
+          .map((el) => el.textContent);
+        expect(heroTags).toContain('星坛游走');
+
+        const copyBtn = body.findFirst((el) => el.dataset.testid === 'settlement-copy-seed')!;
+        const retryBtn = body.findFirst((el) => el.dataset.testid === 'settlement-retry-same-seed')!;
+
+        // 1. Failed execCommand returns false -> must NOT show false "已复制 ✓" and must remove temporary textarea
+        fakeDoc.execCommand = () => false;
+        copyBtn.dispatch('click');
+        expect(copyBtn.textContent).toBe('复制种子');
+        expect(copyBtn.classList.contains('is-copied')).toBe(false);
+        expect(body.findFirst((el) => el.tagName === 'TEXTAREA')).toBeNull();
+
+        // 2. Successful execCommand returns true -> shows "已复制 ✓", removes textarea, and tracks timer
+        fakeDoc.execCommand = () => true;
+        copyBtn.dispatch('click');
+        expect(copyBtn.textContent).toBe('已复制 ✓');
+        expect(copyBtn.classList.contains('is-copied')).toBe(true);
+        expect(body.findFirst((el) => el.tagName === 'TEXTAREA')).toBeNull();
+
+        // 3. Leaving ended phase resets copy feedback cleanly without waiting for timer
+        hud.update({ ...baseView, phase: 'prep' as const }, []);
+        expect(copyBtn.textContent).toBe('复制种子');
+        expect(copyBtn.classList.contains('is-copied')).toBe(false);
+        expect(clearedTimers).toContain(41);
+
+        // 4. Re-entering defeat, copying again, clicking retry-same-seed, and verifying destroy() clears active timer
+        hud.update({ ...baseView, phase: 'defeat' as const }, []);
+        copyBtn.dispatch('click');
+        expect(copyBtn.textContent).toBe('已复制 ✓');
+        retryBtn.dispatch('click');
+        expect(retrySameCalls).toBe(1);
+
+        hud.destroy();
+        expect(clearedTimers).toContain(42);
+      } finally {
+        if (origWindow === undefined) {
+          delete (globalThis as Record<string, unknown>).window;
+        } else {
+          (globalThis as Record<string, unknown>).window = origWindow;
+        }
+        if (origNavigatorDesc) {
+          Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+        } else {
+          delete (globalThis as Record<string, unknown>).navigator;
+        }
+      }
     });
   });
 });

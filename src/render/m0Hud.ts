@@ -3595,23 +3595,27 @@ export class M0Hud {
       }
     };
     const fallbackCopy = (): void => {
+      if (typeof document === 'undefined' || !document.body) {
+        return;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = seedText;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.append(ta);
+      let copied = false;
       try {
-        if (typeof document === 'undefined' || !document.body) {
-          return;
-        }
-        const ta = document.createElement('textarea');
-        ta.value = seedText;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        ta.style.pointerEvents = 'none';
-        document.body.append(ta);
         ta.select();
-        document.execCommand?.('copy');
-        ta.remove();
-        showCopied();
+        copied = document.execCommand?.('copy') === true;
       } catch {
-        // Ignore clipboard errors in restricted environments
+        copied = false;
+      } finally {
+        ta.remove();
+      }
+      if (copied) {
+        showCopied();
       }
     };
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -5247,7 +5251,7 @@ export class M0Hud {
       const laneTag = document.createElement('span');
       laneTag.className = 'bl-hud-hero-tag';
       laneTag.textContent =
-        report.mapId === 'twin_altar' && hero.assignedLane === 'mid'
+        report.mapId === 'twin_altar' && (hero.isPlayer || hero.assignedLane === 'mid')
           ? '星坛游走'
           : LANE_LABELS[hero.assignedLane];
       ident.append(laneTag);
@@ -5312,6 +5316,8 @@ export class M0Hud {
     if (!isEnded) {
       if (this.lastEndModalKey !== 'closed') {
         this.lastEndModalKey = 'closed';
+        this.currentModalSeed = null;
+        this.clearCopySeedFeedback();
         this.modalBackdropEl.classList.remove('is-open');
       }
       return;
