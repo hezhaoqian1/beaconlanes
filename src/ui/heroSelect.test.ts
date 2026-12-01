@@ -1584,4 +1584,322 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       handle.destroy();
     });
   });
+
+  it('[P2-10] supports activeLanes and dynamic setActiveLanes with twin-wing normalization and full 3-lane backward compatibility', () => {
+    // 1. 默认三路零改动，空数组或全非法值回退至三路，乱序重复输入自动去重并按左/中/右规范排序
+    const defaultVm = buildHeroSelectViewModel();
+    expect(defaultVm.activeLanes).toEqual(['left', 'mid', 'right']);
+    expect(buildHeroSelectViewModel({ activeLanes: [] }).activeLanes).toEqual([
+      'left',
+      'mid',
+      'right',
+    ]);
+    expect(
+      buildHeroSelectViewModel({
+        activeLanes: ['top', '__proto__', null, undefined] as unknown as LaneId[],
+      }).activeLanes,
+    ).toEqual(['left', 'mid', 'right']);
+    expect(
+      buildHeroSelectViewModel({
+        activeLanes: ['right', 'left', 'right', 'invalid'] as unknown as LaneId[],
+      }).activeLanes,
+    ).toEqual(['left', 'right']);
+
+    // 2. 双翼星坛 ['left', 'right'] 分路自动归一化：优先补位到另一随从未占用的那一翼
+    expect(
+      buildHeroSelectViewModel({
+        companionLanes: ['mid', 'right'],
+        activeLanes: ['left', 'right'],
+      }).companionLanes,
+    ).toEqual(['left', 'right']);
+    expect(
+      buildHeroSelectViewModel({
+        companionLanes: ['left', 'mid'],
+        activeLanes: ['left', 'right'],
+      }).companionLanes,
+    ).toEqual(['left', 'right']);
+    expect(
+      buildHeroSelectViewModel({
+        companionLanes: ['mid', 'left'],
+        activeLanes: ['left', 'right'],
+      }).companionLanes,
+    ).toEqual(['right', 'left']);
+    expect(
+      buildHeroSelectViewModel({
+        companionLanes: ['right', 'mid'],
+        activeLanes: ['left', 'right'],
+      }).companionLanes,
+    ).toEqual(['right', 'left']);
+    expect(
+      buildHeroSelectViewModel({
+        companionLanes: ['mid', 'mid'],
+        activeLanes: ['left', 'right'],
+      }).companionLanes,
+    ).toEqual(['left', 'right']);
+
+    // 双翼模式下显式双随从同路保留选择，并给出精准的另一翼提醒（非「其余两路」）
+    const twinSameLaneVm = buildHeroSelectViewModel({
+      companionLanes: ['left', 'left'],
+      activeLanes: ['left', 'right'],
+    });
+    expect(twinSameLaneVm.companionLanes).toEqual(['left', 'left']);
+    expect(twinSameLaneVm.hasDuplicateCompanionLane).toBe(true);
+    expect(twinSameLaneVm.laneDeployNote).toContain('双随从同守左路');
+    expect(twinSameLaneVm.laneDeployNote).toContain('右路需主控留意');
+    expect(twinSameLaneVm.laneDeployNote).not.toContain('其余两路');
+
+    // 单路边界 ['mid']：全部随从归一化到 'mid'，仅渲染中路按钮，且无多余重复路告警
+    const singleMidVm = buildHeroSelectViewModel({
+      companionLanes: ['left', 'right'],
+      activeLanes: ['mid'],
+    });
+    expect(singleMidVm.activeLanes).toEqual(['mid']);
+    expect(singleMidVm.companionLanes).toEqual(['mid', 'mid']);
+    expect(singleMidVm.hasDuplicateCompanionLane).toBe(false);
+    const singleMidFooter = renderSquadFooterHtml(singleMidVm);
+    expect(singleMidFooter).toContain('data-testid="lane-comp1-mid"');
+    expect(singleMidFooter).toContain('data-testid="lane-comp2-mid"');
+    expect(singleMidFooter).not.toContain('data-testid="lane-comp1-left"');
+    expect(singleMidFooter).not.toContain('data-testid="lane-comp2-right"');
+
+    // 3. 初始化传 activeLanes: ['left', 'right'] 隐藏中路按钮并自动归一化 ['mid', 'right'] -> ['left', 'right']
+    withStubDom((_doc, container) => {
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm: vi.fn() },
+        {
+          companionLanes: ['mid', 'right'],
+          activeLanes: ['left', 'right'],
+        },
+      );
+      const root = container.children[0]!;
+
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+      expect(handle.getViewModel().activeLanes).toEqual(['left', 'right']);
+      expect(root.querySelector('[data-testid="lane-comp1-left"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp1-right"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-left"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-right"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-mid"]')).toBeNull();
+
+      // 双翼模式下强制调用 setCompanionLane(_, 'mid') 被安全拒绝
+      handle.setCompanionLane(0, 'mid');
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+
+      // 双翼模式下检视/换将/切换全部推荐预设与推荐搭配，均不产生 'mid' 且不重新渲染中路按钮
+      handle.inspectHero('windplume');
+      handle.assignHero('tidebreaker', 'main');
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+
+      for (const preset of SQUAD_PRESETS) {
+        const presetBtn = root.querySelector(`[data-testid="preset-${preset.id}"]`);
+        expect(presetBtn).not.toBeNull();
+        root.dispatch('click', { target: presetBtn });
+        const sel = handle.getSelection();
+        expect(sel.companionLanes).not.toContain('mid');
+        expect(sel.companionLanes).toEqual(['left', 'right']);
+        expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+        expect(root.querySelector('[data-testid="lane-comp2-mid"]')).toBeNull();
+      }
+
+      handle.applyRecommendedPairing('duskbell');
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+
+      handle.destroy();
+    });
+
+    // 4. 动态 setActiveLanes：三路 -> 双翼（归一化 + 回调 + 隐藏中路）-> 切回三路（恢复 3 按钮不报错）
+    withStubDom((_doc, container) => {
+      const onSelectionChange = vi.fn();
+      const handle = mountHeroSelect(container as unknown as HTMLElement, {
+        onConfirm: vi.fn(),
+        onSelectionChange,
+      });
+      const root = container.children[0]!;
+
+      // 默认三路：3 按钮全部可见
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-mid"]')).not.toBeNull();
+
+      // 未改分路（保持 ['left', 'right']）直接切双翼：缓存键刷新，中路按钮立刻消失且不误触发 onSelectionChange
+      handle.setActiveLanes(['left', 'right']);
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-mid"]')).toBeNull();
+      expect(onSelectionChange).not.toHaveBeenCalled();
+
+      // 切回三路：恢复 3 按钮且不误触发 onSelectionChange
+      handle.setActiveLanes(['left', 'mid', 'right']);
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-mid"]')).not.toBeNull();
+      expect(onSelectionChange).not.toHaveBeenCalled();
+
+      // 玩家将随从 1 切到中路 -> ['mid', 'right']
+      const comp1MidBtn = root.querySelector('[data-testid="lane-comp1-mid"]')!;
+      root.dispatch('click', { target: comp1MidBtn });
+      expect(handle.getSelection().companionLanes).toEqual(['mid', 'right']);
+      expect(onSelectionChange).toHaveBeenCalledTimes(1);
+
+      // 此时切换地图到双翼星坛 ['left', 'right']：随从 1 自动归一化至 'left'，触发 onSelectionChange，隐藏中路按钮
+      handle.setActiveLanes(['left', 'right']);
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+      expect(onSelectionChange).toHaveBeenCalledTimes(2);
+      expect(onSelectionChange.mock.calls[1]?.[0].companionLanes).toEqual([
+        'left',
+        'right',
+      ]);
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp2-mid"]')).toBeNull();
+      expect(
+        root.querySelector('[data-testid="lane-comp1-left"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      // 切换到单路 ['mid'] -> 双随从均归一化到 ['mid', 'mid'] 并触发 onSelectionChange
+      handle.setActiveLanes(['mid']);
+      expect(handle.getSelection().companionLanes).toEqual(['mid', 'mid']);
+      expect(onSelectionChange).toHaveBeenCalledTimes(3);
+      expect(root.querySelector('[data-testid="lane-comp1-left"]')).toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).not.toBeNull();
+
+      // 单路下切换预设也不会产生非法分路
+      handle.applyPreset('balanced_lanes');
+      expect(handle.getSelection().companionLanes).toEqual(['mid', 'mid']);
+
+      // 切回三路 -> 3 个分路按钮完整恢复且可正常点击
+      handle.setActiveLanes(['left', 'mid', 'right']);
+      expect(root.querySelector('[data-testid="lane-comp1-left"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="lane-comp1-right"]')).not.toBeNull();
+      root.dispatch('click', {
+        target: root.querySelector('[data-testid="lane-comp2-right"]')!,
+      });
+      expect(handle.getSelection().companionLanes).toEqual(['mid', 'right']);
+
+      // destroy 后调用 setActiveLanes 安全无副作用
+      handle.destroy();
+      expect(() => handle.setActiveLanes(['left', 'right'])).not.toThrow();
+    });
+  });
+
+  it('[P2-10 edge cases] preserves keyboard focus when active lane disappears, aligns vm.presets with activeLanes, and heals stale lanes on setActiveLanes / assignHero', () => {
+    // 1. vm.presets 在单路 / 左中双路下不含非活跃分路；三路与双翼保持 SQUAD_PRESETS 引用
+    expect(buildHeroSelectViewModel().presets).toBe(SQUAD_PRESETS);
+    expect(buildHeroSelectViewModel({ activeLanes: ['left', 'right'] }).presets).toBe(
+      SQUAD_PRESETS,
+    );
+    const singleMidPresets = buildHeroSelectViewModel({ activeLanes: ['mid'] }).presets;
+    for (const preset of singleMidPresets) {
+      expect(preset.companionLanes).toEqual(['mid', 'mid']);
+    }
+    const leftMidPresets = buildHeroSelectViewModel({
+      activeLanes: ['left', 'mid'],
+    }).presets;
+    for (const preset of leftMidPresets) {
+      expect(preset.companionLanes).toEqual(['left', 'mid']);
+    }
+
+    // 2. assignHeroToSlot 支持可选 activeLanes，不残留非活跃分路
+    const reassignedTwin = assignHeroToSlot(
+      {
+        mainHeroId: 'ironwall',
+        companionHeroIds: ['windplume', 'starspark'],
+        companionLanes: ['mid', 'right'],
+      },
+      'duskbell',
+      'main',
+      ['left', 'right'],
+    );
+    expect(reassignedTwin.mainHeroId).toBe('duskbell');
+    expect(reassignedTwin.companionLanes).toEqual(['left', 'right']);
+
+    // 3. 键盘焦点落在将被隐藏的 lane-comp1-mid 按钮上时，切双翼应平滑回落到合法激活分路按钮而不丢失焦点；
+    //    若焦点在组件外部（如 HeroSelectScene 的地图切换按钮），不得窃取焦点。
+    withStubDom((doc, container) => {
+      const onSelectionChange = vi.fn();
+      const handle = mountHeroSelect(container as unknown as HTMLElement, {
+        onConfirm: vi.fn(),
+        onSelectionChange,
+      });
+      const root = container.children[0]!;
+
+      // 场景 A：companionLanes 已为 ['left', 'right']，但键盘焦点停在 lane-comp1-mid
+      const midBtn = root.querySelector('[data-testid="lane-comp1-mid"]')!;
+      expect(midBtn).not.toBeNull();
+      midBtn.focusVisible = true;
+      midBtn.focus();
+      root.dispatch('keydown', { target: midBtn, key: 'Tab', preventDefault: vi.fn() });
+      handle.setActiveLanes(['left', 'right']);
+      expect(root.querySelector('[data-testid="lane-comp1-mid"]')).toBeNull();
+      expect(doc.activeElement?.dataset.testid).toBe('lane-comp1-left');
+
+      // 切回三路 -> 将随从1切至中路并保持焦点在 lane-comp1-mid -> 再切双翼：归一化 + 焦点落至 lane-comp1-left + 名册徽章同步
+      handle.setActiveLanes(['left', 'mid', 'right']);
+      handle.setCompanionLane(0, 'mid');
+      expect(
+        root.querySelector('[data-testid="hero-slot-badge-windplume"]')?.innerHTML ??
+          root.querySelector('[data-role="roster"]')?.innerHTML,
+      ).toContain('随从1·中路');
+      const comp1MidAgain = root.querySelector('[data-testid="lane-comp1-mid"]')!;
+      comp1MidAgain.focusVisible = true;
+      comp1MidAgain.focus();
+      root.dispatch('keydown', { target: comp1MidAgain, key: 'Tab', preventDefault: vi.fn() });
+      handle.setActiveLanes(['left', 'right']);
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+      expect(doc.activeElement?.dataset.testid).toBe('lane-comp1-left');
+      expect(root.querySelector('[data-role="roster"]')?.innerHTML).toContain('随从1·左路');
+
+      // 场景 B：焦点位于组件外部的地图切换按钮时，setActiveLanes 不应抢占焦点
+      const externalMapBtn = doc.createElement('button');
+      externalMapBtn.setAttribute('data-testid', 'map-btn-three_lane');
+      externalMapBtn.focusVisible = true;
+      externalMapBtn.focus();
+      handle.setActiveLanes(['left', 'mid', 'right']);
+      expect(doc.activeElement).toBe(externalMapBtn);
+
+      // 场景 C：双随从同守左路 ['left', 'left'] 从三路切双翼：不误触发 onSelectionChange，但顶栏与底栏文案从「其余两路」刷新为「右路」
+      handle.setCompanionLane(1, 'left');
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'left']);
+      const callsBeforeTwin = onSelectionChange.mock.calls.length;
+      handle.setActiveLanes(['left', 'right']);
+      expect(onSelectionChange).toHaveBeenCalledTimes(callsBeforeTwin);
+      expect(root.querySelector('[data-role="header"]')?.innerHTML).toContain('右路需主控留意');
+      expect(root.querySelector('[data-role="footer"]')?.innerHTML).toContain('右路需主控留意');
+      expect(root.querySelector('[data-role="header"]')?.innerHTML).not.toContain('其余两路');
+
+      // 场景 D：切单路 ['mid'] 时右侧推荐搭档筹码标签同步显示「中路」；传空数组回退三路；外部篡改原数组不污染内部状态
+      handle.setActiveLanes(['mid']);
+      expect(root.querySelector('[data-role="dossier"]')?.innerHTML).toContain('中路·');
+      const callerArr: LaneId[] = ['left', 'right'];
+      handle.setActiveLanes(callerArr);
+      callerArr.push('mid');
+      expect(handle.getViewModel().activeLanes).toEqual(['left', 'right']);
+      handle.setActiveLanes([]);
+      expect(handle.getViewModel().activeLanes).toEqual(['left', 'mid', 'right']);
+
+      // 场景 E：受控 update(vm) 写入脏分路 ['mid', 'right']（而 activeLanes 为 ['left', 'right']）后，
+      //         setActiveLanes(['left', 'right']) 与 assignHero 均能自愈至 ['left', 'right'] 并通知 onSelectionChange
+      const baseThreeLane = buildHeroSelectViewModel({
+        companionLanes: ['mid', 'right'],
+        activeLanes: ['left', 'mid', 'right'],
+      });
+      const staleTwinVm: HeroSelectViewModel = {
+        ...baseThreeLane,
+        activeLanes: ['left', 'right'],
+      };
+      handle.update(staleTwinVm);
+      const callsBeforeHeal = onSelectionChange.mock.calls.length;
+      handle.setActiveLanes(['left', 'right']);
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+      expect(onSelectionChange).toHaveBeenCalledTimes(callsBeforeHeal + 1);
+
+      handle.update(staleTwinVm);
+      const callsBeforeAssignHeal = onSelectionChange.mock.calls.length;
+      handle.assignHero('ironwall', 'main');
+      expect(handle.getSelection().companionLanes).toEqual(['left', 'right']);
+      expect(onSelectionChange).toHaveBeenCalledTimes(callsBeforeAssignHeal + 1);
+
+      handle.destroy();
+    });
+  });
 });

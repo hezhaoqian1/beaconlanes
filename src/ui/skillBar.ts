@@ -1683,9 +1683,10 @@ export function mountSkillBar(
       const rFlashSec = finiteNonNegative(tb.rSummaryFlashRemainingSeconds, 0);
       const rShatters = Math.round(finiteNonNegative(tb.lastRShieldShatterCount, 0));
       if (rKills > 0) {
+        const refundPart = rRefundPct > 0 ? ` · 返${rRefundPct}%CD` : '';
         const shatterPart = rFlashSec > 0 && rShatters > 0 ? ` · 破盾 ${rShatters}` : '';
         tags.push(
-          `<span class="bl-pill bl-pill--gold">斩杀 ${rKills} · 返${rRefundPct}%CD${shatterPart}</span>`,
+          `<span class="bl-pill bl-pill--gold">斩杀 ${rKills}${refundPart}${shatterPart}</span>`,
         );
       } else if (rFlashSec > 0 && rShatters > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">沧海破盾 ${rShatters}敌!</span>`);

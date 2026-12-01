@@ -56,6 +56,7 @@ export interface HeroSelectInput {
   readonly companionHeroIds?: readonly (HeroId | (string & {}) | null | undefined)[] | null;
   readonly companionLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null;
   readonly inspectedHeroId?: HeroId | (string & {}) | null;
+  readonly activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null;
 }
 
 export interface SquadPreset {
@@ -219,6 +220,7 @@ export interface HeroSelectViewModel {
   readonly mainHeroId: HeroId;
   readonly companionHeroIds: readonly [HeroId, HeroId];
   readonly companionLanes: readonly [LaneId, LaneId];
+  readonly activeLanes: readonly LaneId[];
   readonly inspectedHeroId: HeroId;
   readonly selection: SquadSelection;
   readonly activePresetId: SquadPresetId | null;
@@ -259,6 +261,7 @@ export interface HeroSelectHandle {
   setDossierMode(mode: DossierViewMode): void;
   assignHero(heroId: HeroId, slot: SquadSlot): void;
   setCompanionLane(companionIndex: CompanionIndex, lane: LaneId): void;
+  setActiveLanes(lanes: readonly LaneId[]): void;
   applyPreset(presetId: SquadPresetId): void;
   applyRecommendedPairing(heroId?: HeroId): void;
   confirm(): SquadSelection;
@@ -323,6 +326,24 @@ export const LANE_OPTIONS: readonly LaneOption[] = Object.freeze([
   Object.freeze({ id: 'mid', label: '中路' }),
   Object.freeze({ id: 'right', label: '右路' }),
 ]);
+
+export const DEFAULT_ACTIVE_LANES: readonly LaneId[] = Object.freeze([
+  'left',
+  'mid',
+  'right',
+] as const);
+
+const SLOT0_LANE_FALLBACK_ORDER: readonly LaneId[] = Object.freeze([
+  'left',
+  'right',
+  'mid',
+] as const);
+
+const SLOT1_LANE_FALLBACK_ORDER: readonly LaneId[] = Object.freeze([
+  'right',
+  'left',
+  'mid',
+] as const);
 
 export const LANE_LABELS: Readonly<Record<LaneId, string>> = Object.freeze({
   left: '左路',
@@ -452,6 +473,53 @@ function isValidLane(raw: unknown): raw is LaneId {
   return typeof raw === 'string' && VALID_LANE_SET.has(raw);
 }
 
+/**
+ * 清洗并去重地图生效分路，按 ['left', 'mid', 'right'] 规范顺序输出；未传、为空或全非法时回退三路。
+ */
+export function normalizeActiveLanes(
+  lanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
+): readonly LaneId[] {
+  if (!Array.isArray(lanes) || lanes.length === 0) {
+    return [...DEFAULT_ACTIVE_LANES];
+  }
+  const seen = new Set<LaneId>();
+  for (const raw of lanes) {
+    if (isValidLane(raw)) {
+      seen.add(raw);
+    }
+  }
+  if (seen.size === 0) {
+    return [...DEFAULT_ACTIVE_LANES];
+  }
+  return DEFAULT_ACTIVE_LANES.filter((lane) => seen.has(lane));
+}
+
+function areLaneListsEqual(
+  a: readonly LaneId[],
+  b: readonly LaneId[],
+): boolean {
+  return a.length === b.length && a.every((lane, idx) => lane === b[idx]);
+}
+
+function pickFallbackLane(
+  activeLanes: readonly LaneId[],
+  preferenceOrder: readonly LaneId[],
+  avoid?: LaneId,
+): LaneId {
+  const activeSet = new Set<LaneId>(activeLanes);
+  for (const candidate of preferenceOrder) {
+    if (activeSet.has(candidate) && candidate !== avoid) {
+      return candidate;
+    }
+  }
+  for (const candidate of preferenceOrder) {
+    if (activeSet.has(candidate)) {
+      return candidate;
+    }
+  }
+  return activeLanes[0]!;
+}
+
 function sanitizeSkillTab(raw: unknown): InspectedSkillSlot {
   if (raw === 'F') {
     return 'W';
@@ -516,7 +584,7 @@ function formatSeries(values: readonly number[], suffix = ''): string {
 export function sanitizeSquadSelection(
   input?: Pick<
     HeroSelectInput,
-    'mainHeroId' | 'companionHeroIds' | 'companionLanes'
+    'mainHeroId' | 'companionHeroIds' | 'companionLanes' | 'activeLanes'
   >,
 ): SquadSelection {
   const mainHeroId: HeroId = isCanonicalHero(input?.mainHeroId)
@@ -551,13 +619,15 @@ export function sanitizeSquadSelection(
     used.add(nextHero);
   }
 
+  const activeLanes = normalizeActiveLanes(input?.activeLanes);
+  const activeLaneSet = new Set<LaneId>(activeLanes);
   const rawLanes = Array.isArray(input?.companionLanes)
     ? input.companionLanes
     : [];
   const rawLane0 = rawLanes[0];
   const rawLane1 = rawLanes[1];
-  const valid0 = isValidLane(rawLane0);
-  const valid1 = isValidLane(rawLane1);
+  const valid0 = isValidLane(rawLane0) && activeLaneSet.has(rawLane0);
+  const valid1 = isValidLane(rawLane1) && activeLaneSet.has(rawLane1);
   let lane0: LaneId;
   let lane1: LaneId;
   if (valid0 && valid1) {
@@ -565,13 +635,13 @@ export function sanitizeSquadSelection(
     lane1 = rawLane1;
   } else if (valid0) {
     lane0 = rawLane0;
-    lane1 = lane0 === 'right' ? 'left' : 'right';
+    lane1 = pickFallbackLane(activeLanes, SLOT1_LANE_FALLBACK_ORDER, lane0);
   } else if (valid1) {
     lane1 = rawLane1;
-    lane0 = lane1 === 'left' ? 'right' : 'left';
+    lane0 = pickFallbackLane(activeLanes, SLOT0_LANE_FALLBACK_ORDER, lane1);
   } else {
-    lane0 = DEFAULT_COMPANION_LANES[0];
-    lane1 = DEFAULT_COMPANION_LANES[1];
+    lane0 = activeLanes[0]!;
+    lane1 = activeLanes[activeLanes.length - 1]!;
   }
 
   return {
@@ -588,8 +658,12 @@ export function assignHeroToSlot(
   selection: SquadSelection,
   heroId: HeroId | (string & {}),
   targetSlot: SquadSlot,
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
 ): SquadSelection {
-  const clean = sanitizeSquadSelection(selection);
+  const clean = sanitizeSquadSelection({
+    ...selection,
+    activeLanes,
+  });
   if (!isCanonicalHero(heroId)) {
     return clean;
   }
@@ -680,17 +754,23 @@ export function assignHeroToSlot(
 }
 
 /**
- * 调整指定随从（0 = 随从1，1 = 随从2）的开局防守分路（左/中/右路）。
+ * 调整指定随从（0 = 随从1，1 = 随从2）的开局防守分路（受 activeLanes 约束，默认左/中/右路）。
  */
 export function setCompanionLane(
   selection: SquadSelection,
   companionIndex: CompanionIndex,
   lane: LaneId | (string & {}),
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
 ): SquadSelection {
-  const clean = sanitizeSquadSelection(selection);
+  const normalizedActiveLanes = normalizeActiveLanes(activeLanes);
+  const clean = sanitizeSquadSelection({
+    ...selection,
+    activeLanes: normalizedActiveLanes,
+  });
   if (
     (companionIndex !== 0 && companionIndex !== 1) ||
-    !isValidLane(lane)
+    !isValidLane(lane) ||
+    !normalizedActiveLanes.includes(lane)
   ) {
     return clean;
   }
@@ -715,16 +795,18 @@ export function setCompanionLane(
  */
 export function applySquadPreset(
   presetId: SquadPresetId | (string & {}),
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
 ): SquadSelection | null {
   const preset = SQUAD_PRESETS.find((entry) => entry.id === presetId);
   if (!preset) {
     return null;
   }
-  return {
+  return sanitizeSquadSelection({
     mainHeroId: preset.mainHeroId,
-    companionHeroIds: [preset.companionHeroIds[0], preset.companionHeroIds[1]],
-    companionLanes: [preset.companionLanes[0], preset.companionLanes[1]],
-  };
+    companionHeroIds: preset.companionHeroIds,
+    companionLanes: preset.companionLanes,
+    activeLanes,
+  });
 }
 
 /**
@@ -732,6 +814,7 @@ export function applySquadPreset(
  */
 export function applyHeroRecommendedPairing(
   heroId: HeroId | (string & {}),
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
 ): SquadSelection | null {
   if (!isCanonicalHero(heroId)) {
     return null;
@@ -741,6 +824,7 @@ export function applyHeroRecommendedPairing(
     mainHeroId: hero.id,
     companionHeroIds: hero.recommendedPairing.companionHeroIds,
     companionLanes: hero.recommendedPairing.companionLanes,
+    activeLanes,
   });
 }
 
@@ -771,11 +855,13 @@ function isPairingActiveInSquad(
 function buildHeroRecommendedPairingViewModel(
   heroDef: HeroDefinition,
   selection: SquadSelection,
+  activeLanes: readonly LaneId[],
 ): HeroRecommendedPairingViewModel {
   const resolved = sanitizeSquadSelection({
     mainHeroId: heroDef.id,
     companionHeroIds: heroDef.recommendedPairing.companionHeroIds,
     companionLanes: heroDef.recommendedPairing.companionLanes,
+    activeLanes,
   });
   const comp0Def = HERO_MAP[resolved.companionHeroIds[0]];
   const comp1Def = HERO_MAP[resolved.companionHeroIds[1]];
@@ -988,15 +1074,16 @@ function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[]
 
 function resolveMatchingPresetId(
   selection: SquadSelection,
+  activeLanes: readonly LaneId[],
 ): SquadPresetId | null {
   for (const preset of SQUAD_PRESETS) {
-    if (
-      preset.mainHeroId === selection.mainHeroId &&
-      preset.companionHeroIds[0] === selection.companionHeroIds[0] &&
-      preset.companionHeroIds[1] === selection.companionHeroIds[1] &&
-      preset.companionLanes[0] === selection.companionLanes[0] &&
-      preset.companionLanes[1] === selection.companionLanes[1]
-    ) {
+    const normalized = sanitizeSquadSelection({
+      mainHeroId: preset.mainHeroId,
+      companionHeroIds: preset.companionHeroIds,
+      companionLanes: preset.companionLanes,
+      activeLanes,
+    });
+    if (areSelectionsEqual(normalized, selection)) {
       return preset.id;
     }
   }
@@ -1025,6 +1112,7 @@ function describeSlotAssignment(
 export function buildHeroSelectViewModel(
   input: HeroSelectInput = {},
 ): HeroSelectViewModel {
+  const activeLanes = normalizeActiveLanes(input?.activeLanes);
   const selection = sanitizeSquadSelection(input);
   const { mainHeroId, companionHeroIds, companionLanes } = selection;
   const inspectedHeroId: HeroId = isCanonicalHero(input?.inspectedHeroId)
@@ -1050,7 +1138,11 @@ export function buildHeroSelectViewModel(
   const roster: HeroRosterCardViewModel[] = HERO_LIST.map((hero) => {
     const { slot, lane } = findSlotForHero(hero.id);
     const diff = formatDifficultyStars(hero.difficulty);
-    const pairing = buildHeroRecommendedPairingViewModel(hero, selection);
+    const pairing = buildHeroRecommendedPairingViewModel(
+      hero,
+      selection,
+      activeLanes,
+    );
     return {
       hero,
       heroId: hero.id,
@@ -1077,6 +1169,7 @@ export function buildHeroSelectViewModel(
   const inspectedPairing = buildHeroRecommendedPairingViewModel(
     inspectedDef,
     selection,
+    activeLanes,
   );
   const inspectedHero: InspectedHeroViewModel = {
     hero: inspectedDef,
@@ -1166,10 +1259,21 @@ export function buildHeroSelectViewModel(
     },
   ];
 
-  const hasDuplicateCompanionLane = companionLanes[0] === companionLanes[1];
-  const laneDeployNote = hasDuplicateCompanionLane
-    ? `双随从同守${LANE_LABELS[companionLanes[0]]} · 其余两路需主控留意`
-    : `${mainDef.name}主控 · ${comp1Def.name}(${LANE_LABELS[companionLanes[0]]}) · ${comp2Def.name}(${LANE_LABELS[companionLanes[1]]})`;
+  const hasDuplicateCompanionLane =
+    activeLanes.length > 1 && companionLanes[0] === companionLanes[1];
+  let laneDeployNote: string;
+  if (hasDuplicateCompanionLane) {
+    const sharedLabel = LANE_LABELS[companionLanes[0]];
+    const uncoveredLanes = activeLanes.filter(
+      (lane) => lane !== companionLanes[0],
+    );
+    laneDeployNote =
+      uncoveredLanes.length === 1
+        ? `双随从同守${sharedLabel} · ${LANE_LABELS[uncoveredLanes[0]!]}需主控留意`
+        : `双随从同守${sharedLabel} · 其余两路需主控留意`;
+  } else {
+    laneDeployNote = `${mainDef.name}主控 · ${comp1Def.name}(${LANE_LABELS[companionLanes[0]]}) · ${comp2Def.name}(${LANE_LABELS[companionLanes[1]]})`;
+  }
 
   const coverage = analyzeSquadCoverage([
     mainHeroId,
@@ -1177,20 +1281,41 @@ export function buildHeroSelectViewModel(
     companionHeroIds[1],
   ]);
 
+  const activeLaneSet = new Set<LaneId>(activeLanes);
+  const presets: readonly SquadPreset[] = SQUAD_PRESETS.every(
+    (preset) =>
+      activeLaneSet.has(preset.companionLanes[0]) &&
+      activeLaneSet.has(preset.companionLanes[1]),
+  )
+    ? SQUAD_PRESETS
+    : SQUAD_PRESETS.map((preset) => {
+        const normalized = sanitizeSquadSelection({
+          mainHeroId: preset.mainHeroId,
+          companionHeroIds: preset.companionHeroIds,
+          companionLanes: preset.companionLanes,
+          activeLanes,
+        });
+        return {
+          ...preset,
+          companionLanes: normalized.companionLanes,
+        };
+      });
+
   return {
     mainHeroId,
     companionHeroIds,
     companionLanes,
+    activeLanes,
     inspectedHeroId,
     selection,
-    activePresetId: resolveMatchingPresetId(selection),
+    activePresetId: resolveMatchingPresetId(selection, activeLanes),
     roster,
     inspectedHero,
     squadMembers,
     hasDuplicateCompanionLane,
     laneDeployNote,
     coverage,
-    presets: SQUAD_PRESETS,
+    presets,
   };
 }
 
@@ -1211,14 +1336,24 @@ function renderDifficultyStarsHtml(difficulty: number): string {
 
 export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
   const activePreset = vm.presets.find((p) => p.id === vm.activePresetId);
-  const isBeginnerDefaultSquad =
+  let isBeginnerDefaultSquad = false;
+  if (
     BEGINNER_RECOMMENDED_HERO_IDS.includes(vm.mainHeroId) &&
-    isPairingActiveInSquad(
+    isCanonicalHero(vm.mainHeroId)
+  ) {
+    const beginnerPairing = sanitizeSquadSelection({
+      mainHeroId: vm.mainHeroId,
+      companionHeroIds: HERO_MAP[vm.mainHeroId].recommendedPairing.companionHeroIds,
+      companionLanes: HERO_MAP[vm.mainHeroId].recommendedPairing.companionLanes,
+      activeLanes: vm.activeLanes,
+    });
+    isBeginnerDefaultSquad = isPairingActiveInSquad(
       vm.selection,
       vm.mainHeroId,
-      HERO_MAP[vm.mainHeroId].recommendedPairing.companionHeroIds,
-      HERO_MAP[vm.mainHeroId].recommendedPairing.companionLanes,
+      beginnerPairing.companionHeroIds,
+      beginnerPairing.companionLanes,
     );
+  }
   const presetTag = activePreset
     ? `<span class="bl-hs-header-pill bl-hs-header-pill--gold">预设：${escapeHtml(activePreset.name)}</span>`
     : isBeginnerDefaultSquad
@@ -1681,6 +1816,10 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
       : 'bl-hs-cov-hint bl-hs-cov-hint--warn';
 
   const [mainMember, comp1Member, comp2Member] = vm.squadMembers;
+  const activeLaneSet = new Set<LaneId>(normalizeActiveLanes(vm.activeLanes));
+  const visibleLaneOptions = LANE_OPTIONS.filter((opt) =>
+    activeLaneSet.has(opt.id),
+  );
 
   function renderMemberCard(member: SquadMemberViewModel): string {
     const sig = sanitizeHexColor(member.signatureColor, DEFAULT_BRASS_COLOR);
@@ -1693,7 +1832,7 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
     const laneBtnsHtml =
       compIdx !== null
         ? `<div class="bl-hs-lane-group" role="group" aria-label="${escapeHtml(member.slotTitle)}分路选择">
-          ${LANE_OPTIONS.map((opt) => {
+          ${visibleLaneOptions.map((opt) => {
             const selected = member.lane === opt.id;
             const safeOptId = escapeHtml(opt.id);
             return `<button type="button" class="bl-hs-lane-btn${selected ? ' bl-hs-lane-btn--active' : ''}" data-action="set-lane" data-companion-index="${compIdx}" data-lane="${safeOptId}" data-testid="lane-comp${compIdx + 1}-${safeOptId}" aria-pressed="${selected ? 'true' : 'false'}">${escapeHtml(opt.label)}</button>`;
@@ -1789,6 +1928,7 @@ export function mountHeroSelect(
 
   let destroyed = false;
   let currentVm: HeroSelectViewModel = buildHeroSelectViewModel(initialInput);
+  let currentActiveLanes: readonly LaneId[] = [...currentVm.activeLanes];
   let inspectedSkillSlot: InspectedSkillSlot = 'Q';
   let dossierMode: DossierViewMode = 'overview';
   let isKeyboardMode = false;
@@ -1884,7 +2024,10 @@ export function mountHeroSelect(
     return active.dataset.testid ?? null;
   }
 
-  function restoreKeyboardFocus(testId: string | null): void {
+  function restoreKeyboardFocus(
+    testId: string | null,
+    vm: HeroSelectViewModel = currentVm,
+  ): void {
     if (!testId) {
       return;
     }
@@ -1894,7 +2037,28 @@ export function mountHeroSelect(
         if (document.activeElement !== candidate) {
           candidate.focus({ preventScroll: true });
         }
-        break;
+        return;
+      }
+    }
+    // 若先前聚焦的分路按钮因 activeLanes 切换被移除，平滑回落至该随从当前激活的分路按钮
+    const removedLaneMatch = /^lane-comp([12])-(?:left|mid|right)$/.exec(testId);
+    if (removedLaneMatch) {
+      const compNum = removedLaneMatch[1]!;
+      const compIdx = compNum === '1' ? 0 : 1;
+      const preferredTestId = `lane-comp${compNum}-${vm.companionLanes[compIdx]}`;
+      const secondaryTestId = `lane-comp${compNum}-${normalizeActiveLanes(vm.activeLanes)[0]!}`;
+      let fallbackEl: HTMLElement | null = null;
+      for (const candidate of candidates) {
+        if (candidate.dataset.testid === preferredTestId) {
+          fallbackEl = candidate;
+          break;
+        }
+        if (fallbackEl === null && candidate.dataset.testid === secondaryTestId) {
+          fallbackEl = candidate;
+        }
+      }
+      if (fallbackEl && document.activeElement !== fallbackEl) {
+        fallbackEl.focus({ preventScroll: true });
       }
     }
   }
@@ -1902,8 +2066,9 @@ export function mountHeroSelect(
   function render(vm: HeroSelectViewModel): void {
     const focusTestId = captureKeyboardFocusTestId();
     const squadKey = `${vm.mainHeroId}|${vm.companionHeroIds[0]}:${vm.companionLanes[0]}|${vm.companionHeroIds[1]}:${vm.companionLanes[1]}`;
+    const activeLanesKey = normalizeActiveLanes(vm.activeLanes).join(',');
 
-    const headerKey = `${squadKey}|${vm.activePresetId ?? ''}`;
+    const headerKey = `${squadKey}|${vm.activePresetId ?? ''}|${activeLanesKey}`;
     if (headerKey !== lastHeaderKey) {
       lastHeaderKey = headerKey;
       headerEl.innerHTML = renderHeroSelectHeaderHtml(vm);
@@ -1919,7 +2084,7 @@ export function mountHeroSelect(
       syncRosterInspectedInPlace(vm.inspectedHeroId);
     }
 
-    const dossierContentKey = `${squadKey}|${vm.inspectedHeroId}|${dossierMode}`;
+    const dossierContentKey = `${squadKey}|${vm.inspectedHeroId}|${dossierMode}|${activeLanesKey}`;
     if (dossierContentKey !== lastDossierContentKey) {
       lastDossierContentKey = dossierContentKey;
       lastDossierSkillSlot = inspectedSkillSlot;
@@ -1936,7 +2101,7 @@ export function mountHeroSelect(
       syncDossierSkillInPlace(vm, inspectedSkillSlot);
     }
 
-    const footerContentKey = `${squadKey}|${vm.activePresetId ?? ''}`;
+    const footerContentKey = `${squadKey}|${vm.activePresetId ?? ''}|${activeLanesKey}`;
     if (footerContentKey !== lastFooterContentKey) {
       lastFooterContentKey = footerContentKey;
       lastFooterInspectedId = vm.inspectedHeroId;
@@ -1946,7 +2111,7 @@ export function mountHeroSelect(
       syncFooterInspectedInPlace(vm.inspectedHeroId);
     }
 
-    restoreKeyboardFocus(focusTestId);
+    restoreKeyboardFocus(focusTestId, vm);
   }
 
   function inspectHero(heroId: HeroId): void {
@@ -1962,6 +2127,7 @@ export function mountHeroSelect(
       companionHeroIds: currentVm.companionHeroIds,
       companionLanes: currentVm.companionLanes,
       inspectedHeroId: heroId,
+      activeLanes: currentActiveLanes,
     });
     render(currentVm);
     actions.onInspectHero?.(heroId);
@@ -2003,7 +2169,12 @@ export function mountHeroSelect(
     ) {
       return;
     }
-    const nextSelection = assignHeroToSlot(currentVm.selection, heroId, slot);
+    const nextSelection = assignHeroToSlot(
+      currentVm.selection,
+      heroId,
+      slot,
+      currentActiveLanes,
+    );
     const selectionChanged = !areSelectionsEqual(
       currentVm.selection,
       nextSelection,
@@ -2018,6 +2189,7 @@ export function mountHeroSelect(
     currentVm = buildHeroSelectViewModel({
       ...nextSelection,
       inspectedHeroId: heroId,
+      activeLanes: currentActiveLanes,
     });
     render(currentVm);
     if (heroChanged) {
@@ -2035,7 +2207,8 @@ export function mountHeroSelect(
     if (
       destroyed ||
       (companionIndex !== 0 && companionIndex !== 1) ||
-      !isValidLane(lane)
+      !isValidLane(lane) ||
+      !currentActiveLanes.includes(lane)
     ) {
       return;
     }
@@ -2043,6 +2216,7 @@ export function mountHeroSelect(
       currentVm.selection,
       companionIndex,
       lane,
+      currentActiveLanes,
     );
     if (areSelectionsEqual(currentVm.selection, nextSelection)) {
       return;
@@ -2050,16 +2224,46 @@ export function mountHeroSelect(
     currentVm = buildHeroSelectViewModel({
       ...nextSelection,
       inspectedHeroId: currentVm.inspectedHeroId,
+      activeLanes: currentActiveLanes,
     });
     render(currentVm);
     actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+  }
+
+  function setActiveLanes(lanes: readonly LaneId[]): void {
+    if (destroyed) {
+      return;
+    }
+    const nextActiveLanes = normalizeActiveLanes(lanes);
+    const lanesAlreadyValid =
+      nextActiveLanes.includes(currentVm.companionLanes[0]) &&
+      nextActiveLanes.includes(currentVm.companionLanes[1]);
+    if (
+      areLaneListsEqual(currentActiveLanes, nextActiveLanes) &&
+      lanesAlreadyValid
+    ) {
+      return;
+    }
+    const prevSelection = currentVm.selection;
+    currentActiveLanes = [...nextActiveLanes];
+    currentVm = buildHeroSelectViewModel({
+      mainHeroId: currentVm.mainHeroId,
+      companionHeroIds: currentVm.companionHeroIds,
+      companionLanes: currentVm.companionLanes,
+      inspectedHeroId: currentVm.inspectedHeroId,
+      activeLanes: currentActiveLanes,
+    });
+    render(currentVm);
+    if (!areSelectionsEqual(prevSelection, currentVm.selection)) {
+      actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+    }
   }
 
   function applyPreset(presetId: SquadPresetId): void {
     if (destroyed) {
       return;
     }
-    const nextSelection = applySquadPreset(presetId);
+    const nextSelection = applySquadPreset(presetId, currentActiveLanes);
     if (!nextSelection) {
       return;
     }
@@ -2074,6 +2278,7 @@ export function mountHeroSelect(
       currentVm = buildHeroSelectViewModel({
         ...nextSelection,
         inspectedHeroId: nextSelection.mainHeroId,
+        activeLanes: currentActiveLanes,
       });
       render(currentVm);
     }
@@ -2094,7 +2299,10 @@ export function mountHeroSelect(
       return;
     }
     const targetHeroId = heroId ?? currentVm.inspectedHeroId;
-    const nextSelection = applyHeroRecommendedPairing(targetHeroId);
+    const nextSelection = applyHeroRecommendedPairing(
+      targetHeroId,
+      currentActiveLanes,
+    );
     if (!nextSelection) {
       return;
     }
@@ -2112,6 +2320,7 @@ export function mountHeroSelect(
     currentVm = buildHeroSelectViewModel({
       ...nextSelection,
       inspectedHeroId: targetHeroId,
+      activeLanes: currentActiveLanes,
     });
     render(currentVm);
     if (heroChanged) {
@@ -2291,6 +2500,7 @@ export function mountHeroSelect(
       if (vm.inspectedHeroId !== currentVm.inspectedHeroId) {
         inspectedSkillSlot = 'Q';
       }
+      currentActiveLanes = [...normalizeActiveLanes(vm.activeLanes)];
       currentVm = vm;
       render(currentVm);
     },
@@ -2311,6 +2521,7 @@ export function mountHeroSelect(
     setDossierMode,
     assignHero,
     setCompanionLane: updateCompanionLane,
+    setActiveLanes,
     applyPreset,
     applyRecommendedPairing,
     confirm,

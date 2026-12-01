@@ -1141,9 +1141,14 @@ function ingestEvents(events: readonly SimEvent[]): void {
               (tbSnap.lastRShieldShatterCount ?? 0) > 0
                 ? ` · 破盾 ${tbSnap.lastRShieldShatterCount} 敌`
                 : '';
+            const rRefundPct =
+              Number.isFinite(tbSnap.lastRRefundPercent) && tbSnap.lastRRefundPercent > 0
+                ? Math.round(tbSnap.lastRRefundPercent)
+                : 0;
+            const refundPart = rRefundPct > 0 ? `（返 ${rRefundPct}% CD）` : '';
             const killPart =
               tbSnap.lastRKillCount > 0
-                ? ` · 斩杀 ${tbSnap.lastRKillCount}（返 ${tbSnap.lastRRefundPercent}% CD）`
+                ? ` · 斩杀 ${tbSnap.lastRKillCount}${refundPart}`
                 : '';
             showBanner(`◆ 沧海一断！620×165 破盾贯通${shatterPart}${killPart} ◆`);
           }

@@ -1690,4 +1690,142 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('[P2-7] hides misleading 返0%CD on Lv.6-11 Tidebreaker R kills while preserving shatter count and Lv.12 refund tag', () => {
+    const baseTb = makeHeroUnit({
+      heroId: 'tidebreaker',
+      name: '断潮客',
+      silhouette: 'blade',
+      level: 6,
+      hp: 1000,
+      maxHp: 1500,
+      attackDamage: 95,
+      alive: true,
+    });
+    const lv6KillOnlyVm = buildSkillBarViewModel(baseTb, {
+      tidebreaker: {
+        missingHpPercent: 33,
+        passiveDamageBonusPercent: 17,
+        passiveAttackSpeedBonusPercent: 9.2,
+        q2Ready: false,
+        q2RemainingSeconds: 0,
+        stanceRemainingSeconds: 0,
+        stanceStoredDamage: 0,
+        lastRKillCount: 2,
+        lastRRefundPercent: 0,
+        lastRShieldShatterCount: 0,
+        rSummaryFlashRemainingSeconds: 0,
+      },
+    })!;
+
+    const lv6KillWithShatterVm = buildSkillBarViewModel(baseTb, {
+      tidebreaker: {
+        ...lv6KillOnlyVm.tidebreaker!,
+        lastRKillCount: 2,
+        lastRRefundPercent: 0,
+        lastRShieldShatterCount: 3,
+        rSummaryFlashRemainingSeconds: 2.5,
+      },
+    })!;
+
+    const lv12RefundVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        ...baseTb,
+        level: 12,
+      }),
+      {
+        tidebreaker: {
+          ...lv6KillOnlyVm.tidebreaker!,
+          lastRKillCount: 2,
+          lastRRefundPercent: 40,
+          lastRShieldShatterCount: 0,
+          rSummaryFlashRemainingSeconds: 0,
+        },
+      },
+    )!;
+
+    const lv12RefundWithShatterVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        ...baseTb,
+        level: 12,
+      }),
+      {
+        tidebreaker: {
+          ...lv6KillOnlyVm.tidebreaker!,
+          lastRKillCount: 2,
+          lastRRefundPercent: 40,
+          lastRShieldShatterCount: 1,
+          rSummaryFlashRemainingSeconds: 1.8,
+        },
+      },
+    )!;
+
+    const dirtyRefundVm = buildSkillBarViewModel(baseTb, {
+      tidebreaker: {
+        ...lv6KillOnlyVm.tidebreaker!,
+        lastRKillCount: 1,
+        lastRRefundPercent: Number.NaN,
+      },
+    })!;
+
+    const subOneRefundVm = buildSkillBarViewModel(baseTb, {
+      tidebreaker: {
+        ...lv6KillOnlyVm.tidebreaker!,
+        lastRKillCount: 2,
+        lastRRefundPercent: 0.4,
+      },
+    })!;
+
+    const negativeRefundVm = buildSkillBarViewModel(baseTb, {
+      tidebreaker: {
+        ...lv6KillOnlyVm.tidebreaker!,
+        lastRKillCount: 2,
+        lastRRefundPercent: -10,
+      },
+    })!;
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+
+      // Lv.6–11: lastRKillCount = 2, lastRRefundPercent = 0 -> shows 斩杀 2 without 返0%CD
+      handle.update(lv6KillOnlyVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2');
+      expect(statusTagsEl.innerHTML).not.toContain('返0%CD');
+      expect(statusTagsEl.innerHTML).not.toContain('返');
+
+      // Lv.6–11 with shield shatter: preserves 破盾 3 while hiding 返0%CD
+      handle.update(lv6KillWithShatterVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2 · 破盾 3');
+      expect(statusTagsEl.innerHTML).not.toContain('返0%CD');
+
+      // Lv.12: lastRKillCount = 2, lastRRefundPercent = 40 -> shows 斩杀 2 · 返40%CD
+      handle.update(lv12RefundVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2 · 返40%CD');
+
+      // Lv.12 with shield shatter: shows both refund and shatter cleanly
+      handle.update(lv12RefundWithShatterVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2 · 返40%CD · 破盾 1');
+
+      // Non-finite, negative, and sub-0.5% rounding-to-0 refund values safely suppressed
+      handle.update(dirtyRefundVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 1');
+      expect(statusTagsEl.innerHTML).not.toContain('返');
+      expect(statusTagsEl.innerHTML).not.toContain('NaN');
+
+      handle.update(subOneRefundVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2');
+      expect(statusTagsEl.innerHTML).not.toContain('返0%CD');
+      expect(statusTagsEl.innerHTML).not.toContain('返');
+
+      handle.update(negativeRefundVm);
+      expect(statusTagsEl.innerHTML).toContain('斩杀 2');
+      expect(statusTagsEl.innerHTML).not.toContain('返');
+
+      handle.destroy();
+    });
+  });
 });
