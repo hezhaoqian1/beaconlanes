@@ -1220,4 +1220,64 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       }
     });
   });
+
+  it('renders live in-match 20-wave progress strip in Tab scoreboard with in-place pip reuse and hover readout', () => {
+    const world = new SimWorld({
+      seed: 20261221,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+    const prepView = world.getReadOnlyWorldView();
+    const prepReport = world.getMatchSummary();
+    const prepVm = buildLiveScoreboardViewModel(prepView, prepReport, null);
+
+    // 1. W1 prep view-model marks W1 current (prep), never fatal, and marks W5/10/15/20 boss milestones
+    expect(prepVm.waveTimeline).toHaveLength(20);
+    expect(prepVm.waveTimeline[0].isCurrent).toBe(true);
+    expect(prepVm.waveTimeline[0].currentPhase).toBe('prep');
+    expect(prepVm.waveTimeline[0].status).toBe('clean');
+    expect(prepVm.waveTimeline[0].tooltip).toContain('备战中');
+    expect(prepVm.waveTimeline[4].isBossWave).toBe(true);
+    expect(prepVm.waveTimeline[4].tooltip).toContain('尚未开波（首领波）');
+
+    // 2. DOM mounts 20 pips, reuses exact same button elements across prep -> wave live update, and updates hover readout
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      overlay.toggle(prepView, prepReport, null);
+
+      const timelineWrap = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-timeline')!;
+      expect(timelineWrap.classList.contains('is-hidden')).toBe(false);
+      const pipsBefore = body.findAll((el) => el.dataset.testid === 'live-scoreboard-wave-pip');
+      expect(pipsBefore).toHaveLength(20);
+      expect(pipsBefore[0].classList.contains('is-current-prep')).toBe(true);
+
+      const grid = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-timeline-grid')!;
+      const readout = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-timeline-readout')!;
+      grid.dispatch('mouseover', { target: pipsBefore[0] });
+      expect(readout.classList.contains('is-visible')).toBe(true);
+      expect(readout.textContent).toContain('备战中');
+
+      // Advance into active Wave 1 and update while pip 1 remains hovered -> live readout refreshes in-place!
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 15; i++) {
+        world.step();
+      }
+      const waveView = world.getReadOnlyWorldView();
+      const waveReport = world.getMatchSummary();
+      overlay.update(waveView, waveReport, null);
+
+      const pipsAfter = body.findAll((el) => el.dataset.testid === 'live-scoreboard-wave-pip');
+      expect(pipsAfter[0]).toBe(pipsBefore[0]);
+      expect(pipsAfter[0].classList.contains('is-current-wave')).toBe(true);
+      expect(readout.textContent).toContain('激战中');
+
+      // Closing scoreboard clears hover readout cleanly
+      overlay.setOpen(false);
+      expect(readout.classList.contains('is-visible')).toBe(false);
+      expect(readout.textContent).toBe('');
+
+      overlay.destroy();
+    });
+  });
 });

@@ -18,6 +18,7 @@ import {
   formatCompactStat,
   formatMatchDuration,
   type MatchSummaryReport,
+  type WaveTimelineStatus,
 } from '../sim/core/matchSummary.ts';
 import type { AltarOwner, AstralAltarView } from '../sim/core/world.ts';
 import { getBattlefieldMapConfig } from '../sim/lanes/map.ts';
@@ -131,11 +132,23 @@ export interface LiveScoreboardHeroViewModel {
   readonly items: readonly LiveScoreboardItemSlot[];
 }
 
+export interface LiveScoreboardWaveNode {
+  readonly wave: number;
+  readonly status: WaveTimelineStatus;
+  readonly isCurrent: boolean;
+  readonly currentPhase: 'prep' | 'wave' | null;
+  readonly isBossWave: boolean;
+  readonly crownShattered: boolean;
+  readonly beastSlain: boolean;
+  readonly tooltip: string;
+}
+
 export interface LiveScoreboardViewModel {
   readonly header: LiveScoreboardHeaderViewModel;
   readonly beastStatus: LiveScoreboardBeastStatus | null;
   readonly lanes: readonly LiveScoreboardLaneViewModel[];
   readonly altar: LiveScoreboardAltarViewModel | null;
+  readonly waveTimeline: readonly LiveScoreboardWaveNode[];
   readonly heroes: readonly LiveScoreboardHeroViewModel[];
 }
 
@@ -560,11 +573,57 @@ export function buildLiveScoreboardViewModel(
     };
   });
 
+  const isLiveMatch = view.phase === 'prep' || view.phase === 'wave';
+  const waveTimeline: LiveScoreboardWaveNode[] = (report.waveTimeline ?? []).map((n) => {
+    const isCurrent = isLiveMatch && n.wave === view.wave;
+    const currentPhase: 'prep' | 'wave' | null = isCurrent
+      ? view.phase === 'prep'
+        ? 'prep'
+        : 'wave'
+      : null;
+    let tooltip: string;
+    if (isCurrent && view.phase === 'prep') {
+      tooltip = `第 ${n.wave} 波（备战中${n.isBossWave ? '·首领波' : ''}）`;
+    } else if (isCurrent && view.phase === 'wave') {
+      const liveParts: string[] = [
+        `第 ${n.wave} 波（激战中${n.bossName ? `·${n.bossName}` : n.isBossWave ? '·首领波' : ''}）`,
+      ];
+      if (n.totalBeaconDamage > 0) {
+        liveParts.push(`烽火受损 -${formatCompactStat(n.totalBeaconDamage)}`);
+      }
+      if (n.towersLost > 0) {
+        liveParts.push(`失塔 ${n.towersLost} 座`);
+      }
+      if (n.beastSlain) {
+        liveParts.push('斩夜幕巨兽');
+      }
+      if (n.totalTowerDamage > 0) {
+        liveParts.push(`塔承伤 ${formatCompactStat(n.totalTowerDamage)}`);
+      }
+      tooltip = liveParts.join(' · ');
+    } else if (!n.reached) {
+      tooltip = `第 ${n.wave} 波 · 尚未开波${n.isBossWave ? '（首领波）' : ''}`;
+    } else {
+      tooltip = n.tooltip;
+    }
+    return {
+      wave: n.wave,
+      status: n.status,
+      isCurrent,
+      currentPhase,
+      isBossWave: n.isBossWave,
+      crownShattered: n.crownShattered,
+      beastSlain: n.beastSlain,
+      tooltip,
+    };
+  });
+
   return {
     header,
     beastStatus,
     lanes,
     altar,
+    waveTimeline,
     heroes,
   };
 }
@@ -1027,6 +1086,192 @@ const SCOREBOARD_CSS = `
   color: #ffe49c;
 }
 
+/* Compact In-Match 20-Wave Progress Strip */
+.bl-sb-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(132, 158, 214, 0.24);
+  background: rgba(14, 21, 46, 0.84);
+}
+.bl-sb-timeline.is-hidden {
+  display: none;
+}
+.bl-sb-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 15px;
+}
+.bl-sb-timeline-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #d6e4ff;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bl-sb-timeline-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: #9cb4e0;
+  white-space: nowrap;
+}
+.bl-sb-timeline-legend.is-hidden {
+  display: none;
+}
+.bl-sb-tl-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.bl-sb-tl-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.bl-sb-tl-dot.is-clean {
+  background: #3de09a;
+}
+.bl-sb-tl-dot.is-tower-loss {
+  background: #f2b84b;
+}
+.bl-sb-tl-dot.is-beacon-hit {
+  background: #ff4b6e;
+}
+.bl-sb-tl-dot.is-current {
+  background: #7cd8ff;
+}
+.bl-sb-tl-mark {
+  font-size: 9.5px;
+  line-height: 1;
+}
+.bl-sb-tl-mark.is-boss {
+  color: #e4b4ff;
+}
+.bl-sb-tl-mark.is-beast {
+  color: #62e6c5;
+}
+.bl-sb-timeline-readout {
+  display: none;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffe7a8;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.bl-sb-timeline-readout.is-visible {
+  display: block;
+}
+.bl-sb-timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 3px;
+}
+.bl-sb-wave-pip {
+  position: relative;
+  appearance: none;
+  cursor: default;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(110, 132, 184, 0.24);
+  background: rgba(20, 28, 54, 0.6);
+  color: #6c80ab;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+.bl-sb-wave-pip:hover,
+.bl-sb-wave-pip:focus-visible {
+  transform: translateY(-1px);
+  outline: none;
+  border-color: #ffe394;
+  box-shadow: 0 0 0 1px rgba(255, 227, 148, 0.45);
+  z-index: 1;
+}
+.bl-sb-wave-pip.is-clean {
+  background: rgba(20, 68, 56, 0.66);
+  border-color: rgba(61, 224, 154, 0.52);
+  color: #a6f8d4;
+}
+.bl-sb-wave-pip.is-tower_loss {
+  background: rgba(84, 58, 16, 0.72);
+  border-color: rgba(242, 184, 75, 0.72);
+  color: #ffe5a3;
+}
+.bl-sb-wave-pip.is-beacon_hit {
+  background: rgba(110, 22, 44, 0.76);
+  border-color: rgba(255, 84, 114, 0.78);
+  color: #ffc4d0;
+}
+.bl-sb-wave-pip.is-fatal {
+  background: rgba(164, 22, 50, 0.92);
+  border-color: #ff3b5c;
+  color: #fff2f5;
+  box-shadow: 0 0 0 1px rgba(255, 59, 92, 0.5);
+}
+.bl-sb-wave-pip.is-current-prep {
+  background: rgba(20, 56, 92, 0.84);
+  border-color: #7cd8ff;
+  color: #e6f8ff;
+  box-shadow: 0 0 0 1px rgba(124, 216, 255, 0.42);
+}
+.bl-sb-wave-pip.is-current-wave {
+  border-color: #ffe28a;
+  box-shadow: 0 0 0 1.5px rgba(242, 184, 75, 0.58);
+  color: #fff6dc;
+}
+.bl-sb-wave-pip.is-boss {
+  border-top-width: 2px;
+  border-top-color: #d896ff;
+}
+.bl-sb-wave-pip.is-boss.is-crown {
+  border-top-color: #ffe28a;
+}
+.bl-sb-wave-pip.is-beast {
+  border-bottom-width: 2px;
+  border-bottom-color: #62e6c5;
+}
+.bl-sb-wave-pip-mark {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  font-size: 6.5px;
+  line-height: 1;
+  pointer-events: none;
+}
+.bl-sb-wave-pip-mark.is-hidden {
+  display: none;
+}
+.bl-sb-wave-pip-mark.is-boss {
+  color: #e9c2ff;
+}
+.bl-sb-wave-pip.is-crown .bl-sb-wave-pip-mark.is-boss {
+  color: #ffe58f;
+}
+.bl-sb-wave-pip-mark.is-beast {
+  top: auto;
+  bottom: 1px;
+  color: #7bf0d3;
+}
+
 /* Heroes Section */
 .bl-sb-legend {
   display: flex;
@@ -1304,6 +1549,13 @@ interface HeroRowDomRefs {
   itemSlots: ItemSlotDomRefs[];
 }
 
+interface TimelinePipDomRefs {
+  buttonEl: HTMLButtonElement;
+  numEl: HTMLSpanElement;
+  bossMarkEl: HTMLSpanElement;
+  beastMarkEl: HTMLSpanElement;
+}
+
 /**
  * Non-blocking In-Match Live Tactical Scoreboard ("烽火与星图" original visual style).
  * Toggled with Tab (zero pause, WASD remains active) to inspect live lane tower health/rebuild,
@@ -1323,13 +1575,20 @@ export class LiveScoreboardOverlay {
   private readonly beastBarEl: HTMLButtonElement;
   private readonly beastLabelEl: HTMLSpanElement;
   private readonly beastDetailEl: HTMLSpanElement;
+  private readonly timelineWrapEl: HTMLDivElement;
+  private readonly timelineTitleEl: HTMLSpanElement;
+  private readonly timelineLegendEl: HTMLDivElement;
+  private readonly timelineReadoutEl: HTMLSpanElement;
+  private readonly timelineGridEl: HTMLDivElement;
   private readonly heroesListEl: HTMLDivElement;
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly defenseCleanupListeners: Array<() => void> = [];
 
   private readonly laneCardRefs = new Map<LaneId, LaneCardDomRefs>();
   private altarCardRef: AltarCardDomRefs | null = null;
+  private readonly timelinePipRefs: TimelinePipDomRefs[] = [];
   private readonly heroRowRefs = new Map<EntityId, HeroRowDomRefs>();
+  private hoveredTimelineWave: number | null = null;
 
   private open = false;
   private destroyed = false;
@@ -1448,7 +1707,85 @@ export class LiveScoreboardOverlay {
       }
     });
 
-    defenseSec.append(defenseHead, this.lanesGridEl, this.beastBarEl);
+    this.timelineWrapEl = document.createElement('div');
+    this.timelineWrapEl.className = 'bl-sb-timeline is-hidden';
+    this.timelineWrapEl.dataset.testid = 'live-scoreboard-timeline';
+
+    const timelineHead = document.createElement('div');
+    timelineHead.className = 'bl-sb-timeline-head';
+    this.timelineTitleEl = document.createElement('span');
+    this.timelineTitleEl.className = 'bl-sb-timeline-title';
+    this.timelineTitleEl.textContent = '20 波战况时间轴';
+
+    this.timelineLegendEl = document.createElement('div');
+    this.timelineLegendEl.className = 'bl-sb-timeline-legend';
+    for (const [cls, txt] of [
+      ['is-clean', '稳守'],
+      ['is-tower-loss', '失塔'],
+      ['is-beacon-hit', '伤烽火'],
+      ['is-current', '当前波'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-sb-tl-legend-item';
+      const dot = document.createElement('span');
+      dot.className = `bl-sb-tl-dot ${cls}`;
+      item.append(dot, document.createTextNode(txt));
+      this.timelineLegendEl.append(item);
+    }
+    for (const [cls, sym, txt] of [
+      ['is-boss', '★', '首领'],
+      ['is-beast', '◆', '巨兽'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-sb-tl-legend-item';
+      const mk = document.createElement('span');
+      mk.className = `bl-sb-tl-mark ${cls}`;
+      mk.textContent = sym;
+      item.append(mk, document.createTextNode(txt));
+      this.timelineLegendEl.append(item);
+    }
+
+    this.timelineReadoutEl = document.createElement('span');
+    this.timelineReadoutEl.className = 'bl-sb-timeline-readout';
+    this.timelineReadoutEl.dataset.testid = 'live-scoreboard-timeline-readout';
+    timelineHead.append(this.timelineTitleEl, this.timelineLegendEl, this.timelineReadoutEl);
+
+    this.timelineGridEl = document.createElement('div');
+    this.timelineGridEl.className = 'bl-sb-timeline-grid';
+    this.timelineGridEl.dataset.testid = 'live-scoreboard-timeline-grid';
+
+    const showTimelineReadout = (ev: Event) => {
+      let cur = ev.target as HTMLElement | null;
+      let pip: HTMLElement | null =
+        typeof cur?.closest === 'function'
+          ? (cur.closest('[data-testid="live-scoreboard-wave-pip"]') as HTMLElement | null)
+          : null;
+      while (!pip && cur && cur !== this.timelineGridEl) {
+        if (cur.dataset?.testid === 'live-scoreboard-wave-pip') {
+          pip = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      const tip = pip?.dataset?.tooltip;
+      const waveNum = pip?.dataset?.wave ? Number(pip.dataset.wave) : NaN;
+      if (tip) {
+        this.hoveredTimelineWave = Number.isFinite(waveNum) ? waveNum : null;
+        this.timelineReadoutEl.textContent = tip;
+        this.timelineReadoutEl.classList.add('is-visible');
+        this.timelineLegendEl.classList.add('is-hidden');
+      }
+    };
+    const clearTimelineReadout = () => {
+      this.clearTimelineReadout();
+    };
+    this.bindListener(this.timelineGridEl, 'mouseover', showTimelineReadout);
+    this.bindListener(this.timelineGridEl, 'focusin', showTimelineReadout);
+    this.bindListener(this.timelineGridEl, 'mouseleave', clearTimelineReadout);
+    this.bindListener(this.timelineGridEl, 'focusout', clearTimelineReadout);
+
+    this.timelineWrapEl.append(timelineHead, this.timelineGridEl);
+    defenseSec.append(defenseHead, this.lanesGridEl, this.beastBarEl, this.timelineWrapEl);
 
     // --- Three Heroes Live Stats & 6-Slot Builds ---
     const heroesSec = document.createElement('section');
@@ -1506,6 +1843,8 @@ export class LiveScoreboardOverlay {
     this.backdrop.classList.toggle('is-open', open);
     if (open) {
       this.forceRefresh = true;
+    } else {
+      this.clearTimelineReadout();
     }
     this.callbacks.onOpenChange?.(open);
   }
@@ -1588,8 +1927,12 @@ export class LiveScoreboardOverlay {
     this.clearDefenseListeners();
     this.laneCardRefs.clear();
     this.altarCardRef = null;
+    this.timelinePipRefs.length = 0;
     this.heroRowRefs.clear();
     this.lanesGridEl.textContent = '';
+    this.timelineGridEl.textContent = '';
+    this.timelineWrapEl.classList.add('is-hidden');
+    this.clearTimelineReadout();
     this.heroesListEl.textContent = '';
     this.beastBarEl.disabled = false;
     this.beastBarEl.classList.remove('is-visible', 'is-buff');
@@ -1610,7 +1953,9 @@ export class LiveScoreboardOverlay {
     this.cleanupListeners.length = 0;
     this.laneCardRefs.clear();
     this.altarCardRef = null;
+    this.timelinePipRefs.length = 0;
     this.heroRowRefs.clear();
+    this.hoveredTimelineWave = null;
     this.backdrop.remove();
 
     activeScoreboardCount = Math.max(0, activeScoreboardCount - 1);
@@ -1647,6 +1992,12 @@ export class LiveScoreboardOverlay {
       const a = vm.altar;
       parts.push(
         `A:${a.owner}|${a.contested ? 1 : 0}|${a.active ? 1 : 0}|${Math.round(a.control * 10)}|${a.statusLabel}|${a.allyHeroesInside}/${a.enemiesInside}|${a.allyCaptures}/${a.enemyCaptures}`,
+      );
+    }
+    for (let i = 0; i < vm.waveTimeline.length; i++) {
+      const n = vm.waveTimeline[i];
+      parts.push(
+        `T:${n.wave}|${n.status}|${n.currentPhase ?? ''}|${n.isBossWave ? 1 : 0}|${n.crownShattered ? 1 : 0}|${n.beastSlain ? 1 : 0}|${n.tooltip}`,
       );
     }
     for (let i = 0; i < vm.heroes.length; i++) {
@@ -1710,6 +2061,9 @@ export class LiveScoreboardOverlay {
       this.beastBarEl.classList.remove('is-visible', 'is-buff');
     }
 
+    // 3b. In-Match 20-Wave Progress Strip (in-place updates when wave count unchanged)
+    this.updateTimelineDom(vm.waveTimeline);
+
     // 4. Heroes Live Rows (in-place updates when hero list unchanged)
     const heroStructureKey = vm.heroes.map((hero) => String(hero.entityId)).join(',');
     if (heroStructureKey !== this.lastHeroStructureKey) {
@@ -1717,6 +2071,80 @@ export class LiveScoreboardOverlay {
       this.rebuildHeroesDom(vm.heroes);
     }
     this.updateHeroesDom(vm.heroes);
+  }
+
+  private clearTimelineReadout(): void {
+    this.hoveredTimelineWave = null;
+    this.timelineReadoutEl.textContent = '';
+    this.timelineReadoutEl.classList.remove('is-visible');
+    this.timelineLegendEl.classList.remove('is-hidden');
+  }
+
+  private updateTimelineDom(nodes: readonly LiveScoreboardWaveNode[]): void {
+    if (nodes.length === 0) {
+      this.timelineWrapEl.classList.add('is-hidden');
+      this.clearTimelineReadout();
+      return;
+    }
+    this.timelineWrapEl.classList.remove('is-hidden');
+    this.timelineTitleEl.textContent = `${nodes.length} 波战况时间轴`;
+    this.timelineGridEl.style.gridTemplateColumns = `repeat(${nodes.length}, minmax(0, 1fr))`;
+
+    if (this.timelinePipRefs.length !== nodes.length) {
+      this.timelinePipRefs.length = 0;
+      this.timelineGridEl.textContent = '';
+      for (let i = 0; i < nodes.length; i++) {
+        const buttonEl = document.createElement('button');
+        buttonEl.type = 'button';
+        buttonEl.className = 'bl-sb-wave-pip';
+        buttonEl.dataset.testid = 'live-scoreboard-wave-pip';
+
+        const numEl = document.createElement('span');
+        const bossMarkEl = document.createElement('span');
+        bossMarkEl.className = 'bl-sb-wave-pip-mark is-boss is-hidden';
+        bossMarkEl.textContent = '★';
+        const beastMarkEl = document.createElement('span');
+        beastMarkEl.className = 'bl-sb-wave-pip-mark is-beast is-hidden';
+        beastMarkEl.textContent = '◆';
+
+        buttonEl.append(numEl, bossMarkEl, beastMarkEl);
+        this.timelineGridEl.append(buttonEl);
+        this.timelinePipRefs.push({ buttonEl, numEl, bossMarkEl, beastMarkEl });
+      }
+    }
+
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      const ref = this.timelinePipRefs[i];
+      let cls = `bl-sb-wave-pip is-${node.status}`;
+      if (node.currentPhase === 'prep') {
+        cls += ' is-current-prep';
+      } else if (node.currentPhase === 'wave') {
+        cls += ' is-current-wave';
+      }
+      if (node.isBossWave) {
+        cls += ' is-boss';
+      }
+      if (node.crownShattered) {
+        cls += ' is-crown';
+      }
+      if (node.beastSlain) {
+        cls += ' is-beast';
+      }
+      ref.buttonEl.className = cls;
+      ref.buttonEl.title = node.tooltip;
+      ref.buttonEl.setAttribute('aria-label', node.tooltip);
+      ref.buttonEl.dataset.wave = String(node.wave);
+      ref.buttonEl.dataset.status = node.status;
+      ref.buttonEl.dataset.tooltip = node.tooltip;
+      ref.numEl.textContent = String(node.wave);
+      ref.bossMarkEl.classList.toggle('is-hidden', !node.isBossWave);
+      ref.beastMarkEl.classList.toggle('is-hidden', !node.beastSlain);
+
+      if (this.hoveredTimelineWave === node.wave) {
+        this.timelineReadoutEl.textContent = node.tooltip;
+      }
+    }
   }
 
   private createLaneCardDom(laneVm: LiveScoreboardLaneViewModel): LaneCardDomRefs {

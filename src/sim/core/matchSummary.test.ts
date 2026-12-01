@@ -710,5 +710,40 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     expect(victoryReport.waveTimeline.every((n) => n.reached && n.status !== 'fatal')).toBe(true);
     expect(victoryReport.waveTimeline[19].crownShattered).toBe(true);
     expect(victoryReport.waveTimeline[19].tooltip).toContain('破盾斩杀');
+
+    // Live in-progress match (victory=false, fatalWave=null, beaconHp>0) must NEVER tag current wave as fatal
+    const inProgressReport = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: false,
+        wave: 6,
+        maxWaves: 20,
+        beaconHp: 2500,
+        fatalWave: null,
+        waves: [],
+      }),
+    );
+    expect(inProgressReport.waveTimeline[5].reached).toBe(true);
+    expect(inProgressReport.waveTimeline[5].status).toBe('clean');
+    expect(inProgressReport.waveTimeline[5].tooltip).not.toContain('烽火熄灭');
+    expect(inProgressReport.waveTimeline[6].status).toBe('unreached');
+
+    // M0 single-lane 5-wave defeat at W3 must NOT mark unreached W5 as a milestone Boss wave
+    const m0DefeatTimeline = buildMatchSummaryReport(
+      makeBaseInput({
+        mode: 'm0_single_lane',
+        victory: false,
+        wave: 3,
+        maxWaves: 5,
+        beaconHp: 0,
+        fatalWave: 3,
+        fatalLane: 'mid',
+        waves: [],
+      }),
+    ).waveTimeline;
+    expect(m0DefeatTimeline).toHaveLength(5);
+    expect(m0DefeatTimeline[2].status).toBe('fatal');
+    expect(m0DefeatTimeline[4].status).toBe('unreached');
+    expect(m0DefeatTimeline[4].isBossWave).toBe(false);
+    expect(m0DefeatTimeline[4].tooltip).not.toContain('首领波');
   });
 });

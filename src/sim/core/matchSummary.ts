@@ -595,7 +595,8 @@ function buildWaveTimeline(
     Math.min(30, Math.round(Number.isFinite(input.maxWaves) ? input.maxWaves : 20)),
   );
   const reachedWave = Math.max(0, Math.round(Number.isFinite(input.wave) ? input.wave : 0));
-  const fatalWaveNum = !input.victory ? (input.fatalWave ?? reachedWave) : null;
+  const matchLost = !input.victory && (input.fatalWave !== null || input.beaconHp <= 0);
+  const fatalWaveNum = matchLost ? (input.fatalWave ?? reachedWave) : null;
 
   const sampleByWave = new Map<number, WaveMatchSample>();
   for (let i = 0; i < input.waves.length; i++) {
@@ -611,7 +612,7 @@ function buildWaveTimeline(
     const reached = w <= reachedWave || sample !== undefined;
     const isBossWave = sample
       ? sample.isBossWave
-      : totalWaves >= 5 && w % 5 === 0;
+      : input.mode === 'standard_three_lane' && totalWaves >= 5 && w % 5 === 0;
     const bossName = sample?.bossName ?? null;
     const bossSlain = Boolean(sample?.bossSlain);
     const crownShattered = Boolean(sample?.crownShattered);
