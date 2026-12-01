@@ -781,7 +781,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
     expect(twoStarstepsOoc.moveSpeed).toBe(330 + 60 + 35);
   });
 
-  it('[P1-4a] enforces unique-max mobility boot MS & OOC boot MS while preserving non-mobility MS stacking and all 6 hero recommended builds', () => {
+  it('[P1-4a] enforces unique-max mobility boot MS & OOC boot MS while preserving non-mobility MS stacking and all 7 hero recommended builds', () => {
     // 1. Two basic wind_boots (+35 each) take max (+35), never stack to +70
     const oneWindBoot = computeHeroStats(TEST_HERO, 1, ['wind_boots']);
     const twoWindBoots = computeHeroStats(TEST_HERO, 1, [
@@ -887,8 +887,8 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       }).moveSpeed,
     ).toBe(330 + 55 + 15);
 
-    // 4. All 6 heroes' 4-item recommended builds obey unique-max boot-lineage moveSpeed
-    expect(HERO_LIST).toHaveLength(6);
+    // 4. All 7 heroes' 4-item recommended builds obey unique-max boot-lineage moveSpeed
+    expect(HERO_LIST).toHaveLength(7);
     const expectedRecommendedMoveSpeeds: Record<
       string,
       { readonly inCombat: number; readonly ooc: number }
@@ -900,6 +900,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       starspark: { inCombat: 182 + 60, ooc: 182 + 60 + 35 },
       windplume: { inCombat: 188 + 65 + 15, ooc: 188 + 65 + 15 + 45 },
       lanternkeeper: { inCombat: 186 + 55, ooc: 186 + 55 },
+      duskbell: { inCombat: 182 + 50, ooc: 182 + 50 + 35 },
     };
 
     for (const hero of HERO_LIST) {

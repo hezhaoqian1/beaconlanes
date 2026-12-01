@@ -1,6 +1,7 @@
 import type {
   HeroDefinition as ContractHeroDefinition,
   HeroId as ContractHeroId,
+  HeroSilhouette as ContractHeroSilhouette,
   ItemDefinition as ContractItemDefinition,
   ItemId as ContractItemId,
   ItemStatBonus,
@@ -110,7 +111,8 @@ export function toContractHeroDefinition(hero: HeroDefinition): ContractHeroDefi
     title: hero.title,
     role: hero.role,
     accentColor: parseHexColor(hero.signatureColor),
-    silhouette: hero.silhouette,
+    // Phase A 兼容桥：待战场组在 src/sim/contracts.ts 追加 'bell' 后移除此回退映射
+    silhouette: (hero.silhouette === 'bell' ? 'shield' : hero.silhouette) as ContractHeroSilhouette,
     baseStats: {
       maxHp: hero.baseStats.maxHp,
       hpRegen: hero.baseStats.hpRegen,

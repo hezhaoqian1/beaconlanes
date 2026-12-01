@@ -974,6 +974,174 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'astral_scepter',
     ],
   },
+
+  {
+    id: 'duskbell',
+    name: '暮钟',
+    title: '守垣青铎',
+    role: 'tank',
+    signatureColor: '#2DD4BF',
+    accentColor: '#99F6E4',
+    silhouette: 'bell',
+    oneLineRole: '镇钟震退反制，落阵减伤稳守塔线',
+    difficulty: 2,
+    recommendedPairing: {
+      companionHeroIds: ['windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '阵前震退护塔稳防线，风翎点杀、星火群清夜潮。',
+    },
+    summary:
+      '稳守塔线的阵地反制型青铜钟坦，擅长震退突脸兵潮、远程定音沉默打断施法，并以巨钟结界替友军减伤稳线。',
+    strengths: [
+      '中近程敲钟震退与远程点落沉默，无需贴身拼命即可稳断自爆兵、祭司与蚀塔使',
+      '青钟护垣同时覆盖自身、附近友军英雄与防御塔，残血守塔容错极高',
+      '巨钟镇岳兼具群晕、强减速与 18% 友军减伤结界，团战保护后排极稳',
+    ],
+    tradeoff: '缺少突进位移与高额单体爆发，面对超远分散敌军需配合射手或法师收割。',
+    baseStats: {
+      maxHp: 680,
+      maxMana: 330,
+      hpRegen: 6.4,
+      manaRegen: 6.2,
+      attackDamage: 52,
+      abilityPower: 28,
+      armor: 29,
+      magicResist: 26,
+      attackSpeed: 0.76,
+      attackRange: 120,
+      moveSpeed: 182,
+      radius: 21,
+    },
+    growthStats: {
+      maxHp: 58,
+      maxMana: 26,
+      hpRegen: 0.52,
+      manaRegen: 0.45,
+      attackDamage: 3.6,
+      abilityPower: 3.8,
+      armor: 2.7,
+      magicResist: 1.8,
+      attackSpeed: 0.018,
+    },
+    passive: {
+      id: 'duskbell_passive',
+      name: '余韵镇魂',
+      summary:
+        '施放技能叠 1 层「钟韵」（上限 3 层）；下次普攻消耗全部层数震出范围魔伤钟波并自获护盾，满 3 层附减速。',
+      detail:
+        '每次施放 Q / F / E / R 积蓄 1 层「钟韵」（上限 3 层，持续 7 秒）。下一次普攻消耗全部层数，在 175 码范围震出青铜钟波造成魔法伤害并赋予自身持续 3.5 秒的护盾（层数越高伤害与护盾越厚）；消耗满 3 层时额外对命中敌军施加 25% 减速持续 1.5 秒。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'duskbell_q',
+        name: '鸣铎震波',
+        targetType: 'direction',
+        summary:
+          '向前方扇形敲出青铜音波造成魔法伤害、减速并小幅击退近身敌人；命中攻城车或精英额外削弱魔抗。',
+        detail:
+          '向前方 300 码、宽 170 码的扇形敲出青铜音波，造成魔法伤害与 25% 减速持续 2 秒，并将近身敌军向外小幅击退 45 码；命中攻城车、精英或首领时额外削弱其 15% 魔抗持续 4 秒。',
+        whenToCast:
+          '自爆兵、近战兵贴近防御塔或自身需要击退拉距离，或先手为法师队友挂上 15% 削魔抗时。',
+        whenNotToCast:
+          '敌军正处在我方星火大招落点中心时，不要反向乱敲把敌群震出技能范围。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [45, 50, 55],
+        cooldown: [9.0, 8.0, 7.0],
+        range: 300,
+        width: 170,
+        duration: [2.0, 2.0, 2.0],
+        damageType: 'magic',
+        baseValues: [50, 76, 104],
+        apRatio: 0.3,
+        hpRatio: 0.025,
+        upgradeNote: '1/4/9 级强化：提高扇形音波魔法伤害并缩短敲钟冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'duskbell_w',
+        name: '青钟护垣',
+        targetType: 'self',
+        summary:
+          '获 3.5 秒护盾与 15% 减伤，并为 260 码内友军英雄套 50% 护盾、为最近防御塔套 25% 护盾并减速周身敌军。',
+        detail:
+          '原地敲响护垣青钟，自身获得基础值外加 5.5% 最大生命值的护盾与 3.5 秒 15% 伤害减免；同时为 260 码内友方英雄施加 50% 等额护盾、为最近一座防御塔施加 25% 等额护盾，并对 220 码内敌军施加 20% 减速持续 2 秒。',
+        whenToCast:
+          '防御塔或身旁脆皮队友即将吃下首领技能、自爆兵爆发或整波集火时。',
+        whenNotToCast:
+          '波次空档或周围既无队友也无攻塔压力时保留冷却，避免高压波次手里无盾。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [55, 62, 70],
+        cooldown: [15, 13.5, 12],
+        range: 260,
+        radius: 260,
+        duration: [3.5, 3.5, 3.5],
+        baseValues: [75, 112, 152],
+        hpRatio: 0.055,
+        upgradeNote: '1/4/9 级强化：提高基础护盾厚度并缩短护垣冷却时间。',
+      },
+      E: {
+        slot: 'E',
+        id: 'duskbell_e',
+        name: '定音镇魂',
+        targetType: 'point',
+        summary:
+          '在目标点落下镇魂钟印造成范围魔法伤害、沉默 1.4/2.0 秒并向钟心轻拉，专断祭司、自爆与蚀塔咏唱。',
+        detail:
+          '在 360 码内目标点即时敲落半径 150 码的镇魂钟印，造成魔法伤害、施加 1.4/2.0 秒沉默并将范围内敌军向钟心轻拉 45 码，可远程安全打断幽烛祭司、自爆体、分裂精英裂解及蚀塔使/唤潮者咏唱。',
+        whenToCast:
+          '敌方蚀塔使或唤潮者刚亮红线读条、自爆兵逼近防御塔，或后排祭司扎堆抬血需要远程沉默打断时。',
+        whenNotToCast:
+          '普通步卒散兵期不要随意用 E 补刀，确保关键咏唱怪露面时手里捏着远程沉默。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [60, 68],
+        cooldown: [15.5, 13.5],
+        range: 360,
+        radius: 150,
+        duration: [1.4, 2.0],
+        damageType: 'magic',
+        baseValues: [48, 78],
+        apRatio: 0.3,
+        hpRatio: 0.018,
+        upgradeNote: '2/9 级强化：提高钟印魔伤并将沉默时长延长至 2.0 秒，缩短冷却。',
+      },
+      R: {
+        slot: 'R',
+        id: 'duskbell_r',
+        name: '巨钟镇岳',
+        targetType: 'point',
+        summary:
+          '在目标区召落青铜巨钟眩晕 1.0/1.4 秒，留下 4 秒「镇垣结界」减速敌军并为圈内友军提供 18% 减伤；12 级结束再震护盾波。',
+        detail:
+          '在 380 码内目标点召落半径 230 码的青铜巨钟，落钟瞬间造成范围魔法伤害并眩晕敌军 1.0/1.4 秒，随后留下持续 4 秒的「镇垣结界」：每 0.5 秒脉动轻度魔法伤害、减速圈内敌军 25% 并为圈内友方英雄持续提供 18% 伤害减免。12 级（2 阶）结界结束时再震出 35% 落钟伤害并为圈内友军刷新护盾。',
+        whenToCast:
+          '整波精英与首领压到塔前准备接团，落钟同时控住敌群并把友军罩进 18% 减伤结界时。',
+        whenNotToCast:
+          '波次只剩零星残血小兵或距离主力交战区过远、友军吃不到减伤结界时不要急交大招。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [100, 110],
+        cooldown: [52, 44],
+        range: 380,
+        radius: 230,
+        duration: [4.0, 4.0],
+        damageType: 'magic',
+        baseValues: [125, 190],
+        apRatio: 0.38,
+        hpRatio: 0.042,
+        upgradeNote: '6/12 级强化：延长眩晕至 1.4 秒并提高落钟爆发；12 级结界结束再震伤害并刷新友军护盾。',
+      },
+    },
+    recommendedItems: [
+      'steadfast_treads',
+      'warden_mantle',
+      'bastion_aegis',
+      'fortress_cuirass',
+    ],
+  },
 ];
 
 export const HERO_LIST: readonly HeroDefinition[] = deepFreeze(HERO_DEFINITIONS);

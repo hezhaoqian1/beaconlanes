@@ -71,6 +71,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     'starspark',
     'windplume',
     'lanternkeeper',
+    'duskbell',
   ];
 
   const expectedRoles: readonly HeroRole[] = [
@@ -84,8 +85,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
 
   const skillSlots: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
 
-  it('defines all 6 original heroes covering all 6 distinct roles, silhouettes, and colors', () => {
-    expect(HERO_LIST).toHaveLength(6);
+  it('defines all 7 original heroes covering all 6 distinct roles, unique silhouettes, and unique colors', () => {
+    expect(HERO_LIST).toHaveLength(7);
     expect(Object.keys(HERO_MAP).sort()).toEqual([...expectedHeroIds].sort());
 
     const roles = HERO_LIST.map((h) => h.role);
@@ -95,12 +96,12 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     }
 
     const silhouettes = HERO_LIST.map((h) => h.silhouette);
-    expect(new Set(silhouettes).size).toBe(6);
+    expect(new Set(silhouettes).size).toBe(7);
 
     const signatureColors = HERO_LIST.map((h) => h.signatureColor);
     const accentColors = HERO_LIST.map((h) => h.accentColor);
-    expect(new Set(signatureColors).size).toBe(6);
-    expect(new Set(accentColors).size).toBe(6);
+    expect(new Set(signatureColors).size).toBe(7);
+    expect(new Set(accentColors).size).toBe(7);
 
     for (const hero of HERO_LIST) {
       expect(hero.signatureColor).toMatch(HEX_COLOR_PATTERN);
@@ -151,7 +152,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(Math.max(...difficulties)).toBeGreaterThanOrEqual(4);
   });
 
-  it('matches exact spec identities, colors, silhouettes, skill names, and recommended items for all 6 heroes', () => {
+  it('matches exact spec identities, colors, silhouettes, skill names, and recommended items for all 7 heroes', () => {
     const expectedHeroes: readonly {
       readonly id: HeroId;
       readonly role: HeroRole;
@@ -250,6 +251,21 @@ describe('Hero Data Catalog & Skill Invariants', () => {
           'beacon_censer',
           'chronicle_codex',
           'astral_scepter',
+        ],
+      },
+      {
+        id: 'duskbell',
+        role: 'tank',
+        silhouette: 'bell',
+        signatureColor: '#2DD4BF',
+        accentColor: '#99F6E4',
+        passiveName: '余韵镇魂',
+        skillNames: { Q: '鸣铎震波', W: '青钟护垣', E: '定音镇魂', R: '巨钟镇岳' },
+        recommendedItems: [
+          'steadfast_treads',
+          'warden_mantle',
+          'bastion_aegis',
+          'fortress_cuirass',
         ],
       },
     ];
@@ -387,7 +403,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
 
     // Melee heroes comfortably clear center-to-center touching distance against the largest boss
     const maxBossRadius = Math.max(...BOSS_LIST.map((b) => b.radius));
-    for (const meleeHero of [ironwall, tidebreaker, nightswallow]) {
+    const duskbell = getHeroDefinition('duskbell');
+    for (const meleeHero of [ironwall, tidebreaker, nightswallow, duskbell]) {
       expect(meleeHero.baseStats.attackRange).toBeGreaterThan(
         meleeHero.baseStats.radius + maxBossRadius,
       );
@@ -531,8 +548,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       }
     }
 
-    expect(allPassiveIds.size).toBe(6);
-    expect(allSkillIds.size).toBe(24);
+    expect(allPassiveIds.size).toBe(7);
+    expect(allSkillIds.size).toBe(28);
   });
 
   it('verifies key tactical skill target types and signature parameters', () => {
@@ -578,6 +595,15 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(lanternkeeper.skills.E.targetType).toBe('direction');
     expect(lanternkeeper.skills.R.targetType).toBe('self');
     expect(lanternkeeper.skills.R.duration).toEqual([2.0, 2.4]);
+
+    const duskbell = getHeroDefinition('duskbell');
+    expect(duskbell.skills.Q.targetType).toBe('direction');
+    expect(duskbell.skills.W.targetType).toBe('self');
+    expect(duskbell.skills.W.radius).toBe(260);
+    expect(duskbell.skills.E.targetType).toBe('point');
+    expect(duskbell.skills.E.duration).toEqual([1.4, 2.0]);
+    expect(duskbell.skills.R.targetType).toBe('point');
+    expect(duskbell.skills.R.duration).toEqual([4.0, 4.0]);
   });
 
   it('computes exact skill ranks and array indices across milestones 1/2/4/6/9/12 and edge cases', () => {
@@ -654,7 +680,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(getSkillRankIndex('Q', Number.MAX_SAFE_INTEGER)).toBe(2);
   });
 
-  it('bridges all 6 heroes and 24 items cleanly to deeply-frozen src/sim/contracts.ts definitions', () => {
+  it('bridges all 7 heroes and 24 items cleanly to deeply-frozen src/sim/contracts.ts definitions', () => {
     expect(parseHexColor('#4ADE80')).toBe(0x4ade80);
     expect(parseHexColor('4ADE80')).toBe(0x4ade80);
     expect(parseHexColor('#-ff')).toBe(0xffffff);
@@ -666,7 +692,9 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expectDeepFrozen(contractHero, `contractHero.${hero.id}`);
       expect(contractHero?.id).toBe(hero.id);
       expect(contractHero?.role).toBe(hero.role);
-      expect(contractHero?.silhouette).toBe(hero.silhouette);
+      const expectedContractSilhouette =
+        hero.silhouette === 'bell' ? 'shield' : hero.silhouette;
+      expect(contractHero?.silhouette).toBe(expectedContractSilhouette);
       expect(contractHero?.accentColor).toBe(parseHexColor(hero.signatureColor));
       expect(contractHero?.skills.Q.cooldowns).toEqual(hero.skills.Q.cooldown);
       expect(contractHero?.skills.R.manaCosts).toEqual(hero.skills.R.manaCost);
