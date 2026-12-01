@@ -4,6 +4,7 @@ import {
   SIM_DT,
   SIM_TICK_RATE,
   TOTAL_WAVES,
+  type AltarOwner,
   type BattlefieldMapId,
   type DamageRequest,
   type DamageType,
@@ -17,6 +18,7 @@ import {
   type ReplayFrame,
   type ReplayLog,
   type SeededRng,
+  type SimAltarView,
   type SimCommand,
   type SimContext,
   type SimEvent,
@@ -120,15 +122,9 @@ import {
 } from './combat.ts';
 import { createRng } from './rng.ts';
 
-export type AltarOwner = 'neutral' | 'ally' | 'enemy';
+export type { AltarOwner, SimAltarView };
 
-export interface AstralAltarView {
-  readonly pos: Readonly<Vec2>;
-  readonly radius: number;
-  readonly active: boolean;
-  readonly control: number;
-  readonly owner: AltarOwner;
-  readonly contested: boolean;
+export interface AstralAltarView extends SimAltarView {
   readonly buffRemainingTicks: number;
   readonly buffTotalTicks: number;
   readonly allyHeroesInside: number;
@@ -561,6 +557,15 @@ export class SimWorld {
   private tickEvents: SimEvent[] = [];
   private damageHookDepth = 0;
 
+  private readonly liveAltarView?: {
+    readonly pos: Readonly<Vec2>;
+    readonly radius: number;
+    active: boolean;
+    control: number;
+    owner: AltarOwner;
+    contested: boolean;
+  };
+
   private readonly liveWorldView: {
     readonly seed: number;
     tick: Tick;
@@ -578,6 +583,7 @@ export class SimWorld {
     projectiles: readonly ProjectileState[];
     zones: readonly ZoneEffectState[];
     readonly economy: EconomyState;
+    readonly altar?: SimAltarView;
   };
 
   // Reusable zero-alloc spatial grids & per-tick scratch buffers (keeps 300-unit ticks < 1ms)
@@ -653,6 +659,18 @@ export class SimWorld {
         ? [...options.companionLanes]
         : undefined;
 
+    const altarSpec = this.mode === 'standard_three_lane' ? this.mapConfig.altar : null;
+    if (altarSpec) {
+      this.liveAltarView = {
+        pos: Object.freeze({ x: altarSpec.pos.x, y: altarSpec.pos.y }),
+        radius: altarSpec.radius,
+        active: false,
+        control: 0,
+        owner: 'neutral',
+        contested: false,
+      };
+    }
+
     this.liveWorldView = {
       seed: this.rng.seed,
       tick: this.tick,
@@ -670,6 +688,7 @@ export class SimWorld {
       projectiles: this.projectiles,
       zones: this.zones,
       economy: this.economy,
+      ...(this.liveAltarView ? { altar: this.liveAltarView } : {}),
     };
 
     const self = this;
@@ -1017,10 +1036,17 @@ export class SimWorld {
     this.liveWorldView.units = this.units;
     this.liveWorldView.projectiles = this.projectiles;
     this.liveWorldView.zones = this.zones;
+    if (this.liveAltarView) {
+      this.liveAltarView.active = this.phase === 'wave' && this.wave >= 2;
+      this.liveAltarView.control = this.altarControl;
+      this.liveAltarView.owner = this.altarOwner;
+      this.liveAltarView.contested = this.altarContested;
+    }
     return this.liveWorldView;
   }
 
   getWorldView(): SimWorldView {
+    const altar = this.mode === 'standard_three_lane' ? this.mapConfig.altar : null;
     return {
       seed: this.rng.seed,
       tick: this.tick,
@@ -1038,6 +1064,18 @@ export class SimWorld {
       projectiles: this.projectiles.map(cloneProjectile),
       zones: this.zones.map(cloneZone),
       economy: { ...this.economy },
+      ...(altar
+        ? {
+            altar: {
+              pos: { x: altar.pos.x, y: altar.pos.y },
+              radius: altar.radius,
+              active: this.phase === 'wave' && this.wave >= 2,
+              control: this.altarControl,
+              owner: this.altarOwner,
+              contested: this.altarContested,
+            },
+          }
+        : {}),
     };
   }
 

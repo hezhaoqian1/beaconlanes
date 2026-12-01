@@ -97,6 +97,11 @@ export function computeWorldDigest(view: SimWorldView): string {
     `al=${view.activeLanes.join(',')}`,
     `e=${quantize(view.economy.gold)},${quantize(view.economy.totalEarned)},${quantize(view.economy.lastWaveInterest)},${view.economy.kills},${view.economy.lastHits}`,
   ];
+  if (view.altar) {
+    parts.push(
+      `alt=${view.altar.active ? 1 : 0},${quantize(view.altar.control)},${view.altar.owner},${view.altar.contested ? 1 : 0}`,
+    );
+  }
 
   const sortedUnits = [...view.units].sort((a, b) => a.id - b.id);
   for (let i = 0; i < sortedUnits.length; i++) {

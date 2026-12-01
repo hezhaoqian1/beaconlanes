@@ -332,6 +332,17 @@ export interface LaneWaypointMap {
   right: readonly Vec2[];
 }
 
+export type AltarOwner = 'neutral' | 'ally' | 'enemy';
+
+export interface SimAltarView {
+  readonly pos: Readonly<Vec2>;
+  readonly radius: number;
+  readonly active: boolean;
+  readonly control: number;
+  readonly owner: AltarOwner;
+  readonly contested: boolean;
+}
+
 export interface SimWorldView {
   readonly seed: number;
   readonly tick: Tick;
@@ -349,6 +360,8 @@ export interface SimWorldView {
   readonly projectiles: readonly ProjectileState[];
   readonly zones: readonly ZoneEffectState[];
   readonly economy: Readonly<EconomyState>;
+  /** Present on maps with a central Astral Altar (e.g. `twin_altar`); omitted on `three_lane` and M0. */
+  readonly altar?: SimAltarView;
 }
 
 export type SimCommand =
