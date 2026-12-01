@@ -269,6 +269,10 @@ const DEFAULT_BRASS_COLOR = '#d8a24a';
 const DEFAULT_IVORY_COLOR = '#fff3d1';
 
 export const BEGINNER_RECOMMENDED_HERO_ID: HeroId = 'ironwall';
+export const BEGINNER_RECOMMENDED_HERO_IDS: readonly HeroId[] = Object.freeze([
+  'ironwall',
+  'duskbell',
+] as const);
 export const DEFAULT_MAIN_HERO_ID: HeroId = 'ironwall';
 export const DEFAULT_COMPANION_HERO_IDS: readonly [HeroId, HeroId] =
   Object.freeze(['windplume', 'starspark'] as const);
@@ -277,6 +281,7 @@ export const DEFAULT_COMPANION_LANES: readonly [LaneId, LaneId] =
 
 const FALLBACK_HERO_ORDER: readonly HeroId[] = Object.freeze([
   'ironwall',
+  'duskbell',
   'windplume',
   'starspark',
   'tidebreaker',
@@ -288,6 +293,7 @@ const COMPANION_FALLBACK_ORDER: readonly HeroId[] = Object.freeze([
   'windplume',
   'starspark',
   'ironwall',
+  'duskbell',
   'tidebreaker',
   'nightswallow',
   'lanternkeeper',
@@ -1054,7 +1060,7 @@ export function buildHeroSelectViewModel(
       difficultyStars: diff.starsText,
       difficultyLabel: diff.label,
       isBeginnerRecommended:
-        hero.id === BEGINNER_RECOMMENDED_HERO_ID || diff.level === 1,
+        BEGINNER_RECOMMENDED_HERO_IDS.includes(hero.id) || diff.level === 1,
       recommendedPairingNames: pairing.summaryNames,
       signatureColor: sanitizeHexColor(hero.signatureColor, DEFAULT_BRASS_COLOR),
       accentColor: sanitizeHexColor(hero.accentColor, DEFAULT_IVORY_COLOR),
@@ -1081,7 +1087,7 @@ export function buildHeroSelectViewModel(
     difficultyStars: inspectedDiff.starsText,
     difficultyLabel: inspectedDiff.label,
     isBeginnerRecommended:
-      inspectedDef.id === BEGINNER_RECOMMENDED_HERO_ID ||
+      BEGINNER_RECOMMENDED_HERO_IDS.includes(inspectedDef.id) ||
       inspectedDiff.level === 1,
     recommendedPairing: inspectedPairing,
     signatureColor: sanitizeHexColor(
@@ -1206,12 +1212,12 @@ function renderDifficultyStarsHtml(difficulty: number): string {
 export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
   const activePreset = vm.presets.find((p) => p.id === vm.activePresetId);
   const isBeginnerDefaultSquad =
-    vm.mainHeroId === BEGINNER_RECOMMENDED_HERO_ID &&
+    BEGINNER_RECOMMENDED_HERO_IDS.includes(vm.mainHeroId) &&
     isPairingActiveInSquad(
       vm.selection,
-      BEGINNER_RECOMMENDED_HERO_ID,
-      HERO_MAP[BEGINNER_RECOMMENDED_HERO_ID].recommendedPairing.companionHeroIds,
-      HERO_MAP[BEGINNER_RECOMMENDED_HERO_ID].recommendedPairing.companionLanes,
+      vm.mainHeroId,
+      HERO_MAP[vm.mainHeroId].recommendedPairing.companionHeroIds,
+      HERO_MAP[vm.mainHeroId].recommendedPairing.companionLanes,
     );
   const presetTag = activePreset
     ? `<span class="bl-hs-header-pill bl-hs-header-pill--gold">预设：${escapeHtml(activePreset.name)}</span>`
@@ -1304,12 +1310,25 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
     })
     .join('');
 
+  const tipSlotHtml =
+    vm.roster.length % 2 === 1
+      ? `<aside class="bl-hs-roster-tip-card" data-testid="roster-beginner-tip" aria-label="新手选将指引">
+          <div class="bl-hs-tip-head">
+            <span class="bl-hs-tip-badge">新手选将指引</span>
+            <span class="bl-hs-tip-sub">双前排易上手</span>
+          </div>
+          <p class="bl-hs-tip-line"><strong>1★ 铁壁</strong>：冲锋聚怪 · 群嘲破甲</p>
+          <p class="bl-hs-tip-line"><strong>2★ 暮钟</strong>：震退护塔 · 沉默断读条</p>
+          <p class="bl-hs-tip-line bl-hs-tip-line--muted">点任意英雄右侧可一键套用推荐搭档</p>
+        </aside>`
+      : '';
+
   return `
     <div class="bl-hs-section-head">
-      <span class="bl-hs-section-title">烽垣英雄名册（6 位）</span>
+      <span class="bl-hs-section-title">烽垣英雄名册（${vm.roster.length} 位）</span>
       <span class="bl-hs-section-note">★越低越好上手 · 槽位重复自动互换</span>
     </div>
-    <div class="bl-hs-roster-grid" data-testid="hero-roster-grid">${cardsHtml}</div>
+    <div class="bl-hs-roster-grid" data-testid="hero-roster-grid">${cardsHtml}${tipSlotHtml}</div>
   `;
 }
 
@@ -1733,7 +1752,7 @@ export function renderHeroSelectHtml(
     <section class="bl-hs-shell" data-testid="hero-select-shell" aria-label="烽垣三路英雄选择与开局编队">
       <header class="bl-hs-header" data-role="header">${renderHeroSelectHeaderHtml(vm)}</header>
       <div class="bl-hs-body">
-        <section class="bl-hs-roster-pane" data-role="roster" aria-label="6 名英雄名册">${renderRosterPaneHtml(vm)}</section>
+        <section class="bl-hs-roster-pane" data-role="roster" aria-label="${vm.roster.length} 名英雄名册">${renderRosterPaneHtml(vm)}</section>
         <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案">${renderInspectedDossierHtml(vm, inspectedSkillSlot, dossierMode)}</aside>
       </div>
       <footer class="bl-hs-footer" data-role="footer" aria-label="出征编队与分路配置">${renderSquadFooterHtml(vm)}</footer>
@@ -1755,7 +1774,7 @@ export function mountHeroSelect(
     <section class="bl-hs-shell" data-testid="hero-select-shell" aria-label="烽垣三路英雄选择与开局编队">
       <header class="bl-hs-header" data-role="header"></header>
       <div class="bl-hs-body">
-        <section class="bl-hs-roster-pane" data-role="roster" aria-label="6 名英雄名册"></section>
+        <section class="bl-hs-roster-pane" data-role="roster" aria-label="${HERO_LIST.length} 名英雄名册"></section>
         <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案"></aside>
       </div>
       <footer class="bl-hs-footer" data-role="footer" aria-label="出征编队与分路配置"></footer>
@@ -1893,6 +1912,7 @@ export function mountHeroSelect(
     if (squadKey !== lastRosterContentKey) {
       lastRosterContentKey = squadKey;
       lastRosterInspectedId = vm.inspectedHeroId;
+      rosterEl.setAttribute('aria-label', `${vm.roster.length} 名英雄名册`);
       rosterEl.innerHTML = renderRosterPaneHtml(vm);
     } else if (vm.inspectedHeroId !== lastRosterInspectedId) {
       lastRosterInspectedId = vm.inspectedHeroId;

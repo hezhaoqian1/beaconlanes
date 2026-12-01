@@ -13,6 +13,17 @@ import {
 } from '../sim/contracts';
 import { SimWorld } from '../sim/core/world';
 import {
+  DUSKBELL_E_PULL_DISTANCE,
+  DUSKBELL_E_RADIUS,
+  DUSKBELL_Q_RANGE,
+  DUSKBELL_R_ALLY_DR,
+  DUSKBELL_R_DURATION_TICKS,
+  DUSKBELL_R_RADIUS,
+  DUSKBELL_R_ZONE_SLOW,
+  DUSKBELL_W_DAMAGE_REDUCTION,
+  DUSKBELL_W_ENEMY_SLOW_RADIUS,
+  DUSKBELL_W_RADIUS,
+  DUSKBELL_W_TOWER_SHIELD_RATIO,
   IRONWALL_Q_DASH_DISTANCE,
   IRONWALL_Q_END_RADIUS,
   IRONWALL_Q_HALF_WIDTH,
@@ -46,6 +57,10 @@ import {
   TIDEBREAKER_R_RANGE,
   WINDPLUME_PIERCING_SHOT_INTERVAL,
   WINDPLUME_W_RANGE_BONUS,
+  computeDuskbellEPreview,
+  computeDuskbellQPreview,
+  computeDuskbellRPreview,
+  computeDuskbellWPreview,
   computeIronwallEPreview,
   computeIronwallQPreview,
   computeIronwallRPreview,
@@ -87,6 +102,7 @@ type ShowcaseHeroId = HeroId;
 const ALL_SHOWCASE_HERO_IDS: readonly ShowcaseHeroId[] = [
   'windplume',
   'ironwall',
+  'duskbell',
   'tidebreaker',
   'nightswallow',
   'starspark',
@@ -823,7 +839,9 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
         ? ['lanternkeeper', 'tidebreaker']
         : heroId === 'windplume'
           ? ['windplume', 'ironwall', 'lanternkeeper']
-          : [heroId],
+          : heroId === 'duskbell'
+            ? ['duskbell', 'windplume']
+            : [heroId],
     hooks: sandboxHooks,
   });
 
@@ -832,7 +850,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   const playerId = latestView.playerHeroId;
   const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
 
-  if ((heroId === 'ironwall' || heroId === 'lanternkeeper') && tower) {
+  if ((heroId === 'ironwall' || heroId === 'lanternkeeper' || heroId === 'duskbell') && tower) {
     const anchorX = tower.pos.x + 86;
     const anchorY = tower.pos.y - (heroId === 'lanternkeeper' ? 110 : 84);
     for (let i = 0; i < 900; i += 1) {
@@ -1020,6 +1038,33 @@ function ingestEvents(events: readonly SimEvent[]): void {
             const rSec = (iwSnap.sealRingTotalDurationSeconds ?? 3.0).toFixed(1).replace(/\.0$/, '');
             showBanner(
               `◆ 千钧封岳！定身 ${iwSnap.sealRingRootedCount ?? 0} 敌 ${rSec}s${iwSnap.sealRingDetonatesOnExpire ? ' · 蓄力引爆' : ''} ◆`,
+            );
+          }
+        } else if (activeHeroId === 'duskbell') {
+          const dbSnap = heroSystem.getDuskbellSnapshot(playerId);
+          if (ev.slot === 'Q') {
+            showBanner(
+              `◆ 鸣铎震波！扇形震退 ${dbSnap.lastQHitCount} 敌${dbSnap.lastQShredCount > 0 ? ` · 削魔抗 ×${dbSnap.lastQShredCount}` : ''} ◆`,
+            );
+          } else if (ev.slot === 'W') {
+            const extra: string[] = [];
+            if (dbSnap.lastWAllyShieldedCount > 0) {
+              extra.push(`护友 ×${dbSnap.lastWAllyShieldedCount}`);
+            }
+            if (dbSnap.lastWSharedTowerId !== null) {
+              extra.push(`护塔分盾 ${Math.round(DUSKBELL_W_TOWER_SHIELD_RATIO * 100)}%`);
+            }
+            showBanner(
+              `◆ 青钟护垣！自盾+${Math.round(DUSKBELL_W_DAMAGE_REDUCTION * 100)}%减伤${extra.length > 0 ? ` · ${extra.join(' · ')}` : ''} ◆`,
+            );
+          } else if (ev.slot === 'E') {
+            showBanner(
+              `◆ 定音镇魂！瞬时沉默 ${dbSnap.lastESilenceCount} 敌 · 向钟心聚拢 ${DUSKBELL_E_PULL_DISTANCE} 码 ◆`,
+            );
+          } else if (ev.slot === 'R') {
+            const rDurSec = Math.round(DUSKBELL_R_DURATION_TICKS / SIM_TICK_RATE);
+            showBanner(
+              `◆ 巨钟镇岳！眩晕 ${dbSnap.lastRStunCount} 敌 · 展开 ${rDurSec}s 镇垣结界（友军-${Math.round(DUSKBELL_R_ALLY_DR * 100)}%伤） ◆`,
             );
           }
         } else if (activeHeroId === 'windplume') {
@@ -3888,6 +3933,355 @@ function drawWindplumePredictabilityOverlay(view: SimWorldView, hero: UnitState)
   }
 }
 
+function drawDuskbellShapePreview(
+  hero: UnitState,
+  slot: SkillSlot,
+  _aimDir: Vec2,
+  alphaScale: number,
+  targetPosOverride?: Vec2,
+): void {
+  const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
+  const unitMap = new Map<EntityId, UnitState>();
+  for (const u of latestView.units) {
+    if (u.alive) unitMap.set(u.id, u);
+  }
+  ctx2d.save();
+
+  switch (slot) {
+    case 'Q': {
+      // 1:1 鸣铎震波梯形扇（近半宽 50 -> 远半宽 95，射程 300）
+      const qPrev = computeDuskbellQPreview(hero, worldTarget, latestView.units);
+      const d = qPrev.direction;
+      const px = -d.y;
+      const py = d.x;
+      const p0x = qPrev.origin.x + px * qPrev.nearHalfWidth;
+      const p0y = qPrev.origin.y + py * qPrev.nearHalfWidth;
+      const p1x = qPrev.origin.x - px * qPrev.nearHalfWidth;
+      const p1y = qPrev.origin.y - py * qPrev.nearHalfWidth;
+      const farX = qPrev.origin.x + d.x * qPrev.range;
+      const farY = qPrev.origin.y + d.y * qPrev.range;
+      const p2x = farX - px * qPrev.farHalfWidth;
+      const p2y = farY - py * qPrev.farHalfWidth;
+      const p3x = farX + px * qPrev.farHalfWidth;
+      const p3y = farY + py * qPrev.farHalfWidth;
+
+      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.moveTo(p0x, p0y);
+      ctx2d.lineTo(p3x, p3y);
+      ctx2d.lineTo(p2x, p2y);
+      ctx2d.lineTo(p1x, p1y);
+      ctx2d.closePath();
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.setLineDash([8, 5]);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      // 3 道青铜音波弧线
+      const ang = Math.atan2(d.y, d.x);
+      for (const frac of [0.35, 0.65, 0.92]) {
+        ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.52 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.6;
+        ctx2d.beginPath();
+        ctx2d.arc(qPrev.origin.x, qPrev.origin.y, qPrev.range * frac, ang - 0.34, ang + 0.34);
+        ctx2d.stroke();
+      }
+
+      const shredSet = new Set(qPrev.shredEnemyIds);
+      for (const id of qPrev.hitEnemyIds) {
+        const enemy = unitMap.get(id);
+        if (!enemy) continue;
+        const isShred = shredSet.has(id);
+        ctx2d.strokeStyle = isShred
+          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(153, 246, 228, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isShred ? 2.8 : 2.1;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'W': {
+      // 1:1 青钟护垣：260 码护友/护塔分盾环 + 220 码敌军减速内环
+      const wPrev = computeDuskbellWPreview(hero, latestView.units);
+      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.1 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.shieldRadius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.setLineDash([8, 5]);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.55 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.6;
+      ctx2d.beginPath();
+      ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.enemySlowRadius, 0, Math.PI * 2);
+      ctx2d.stroke();
+
+      const drawShieldLink = (target: UnitState, color: string) => {
+        ctx2d.strokeStyle = color;
+        ctx2d.lineWidth = 2.4;
+        ctx2d.setLineDash([6, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(hero.pos.x, hero.pos.y);
+        ctx2d.lineTo(target.pos.x, target.pos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        ctx2d.beginPath();
+        ctx2d.arc(target.pos.x, target.pos.y, target.radius + 8, 0, Math.PI * 2);
+        ctx2d.stroke();
+      };
+
+      for (const allyId of wPrev.allyHeroIds) {
+        const ally = unitMap.get(allyId);
+        if (ally) drawShieldLink(ally, `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`);
+      }
+      if (wPrev.sharedTowerId !== null) {
+        const tower = unitMap.get(wPrev.sharedTowerId);
+        if (tower) drawShieldLink(tower, `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`);
+      }
+      for (const enemyId of wPrev.slowedEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.86 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'E': {
+      // 1:1 定音镇魂：360 码施法半径 + 150 码瞬发沉默/拉拢钟印
+      const ePrev = computeDuskbellEPreview(hero, worldTarget, latestView.units);
+      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([5, 7]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, ePrev.range, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.18 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(ePrev.center.x, ePrev.center.y, ePrev.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.4;
+      ctx2d.stroke();
+
+      // 4 向心聚拢箭头
+      for (let k = 0; k < 4; k += 1) {
+        const a = (k * Math.PI) / 2;
+        const ox = ePrev.center.x + Math.cos(a) * (ePrev.radius - 10);
+        const oy = ePrev.center.y + Math.sin(a) * (ePrev.radius - 10);
+        const ix = ePrev.center.x + Math.cos(a) * (ePrev.radius - 34);
+        const iy = ePrev.center.y + Math.sin(a) * (ePrev.radius - 34);
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.75 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.beginPath();
+        ctx2d.moveTo(ox, oy);
+        ctx2d.lineTo(ix, iy);
+        ctx2d.stroke();
+      }
+
+      for (const enemyId of ePrev.hitEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.6;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'R': {
+      // 1:1 巨钟镇岳：380 码施法半径 + 230 码眩晕/减伤结界
+      const rPrev = computeDuskbellRPreview(hero, worldTarget, latestView.units);
+      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([5, 7]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.range, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.15 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.6;
+      ctx2d.stroke();
+
+      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.65 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.8;
+      ctx2d.setLineDash([10, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius * 0.78, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      for (const enemyId of rPrev.stunnedEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.8;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const allyId of rPrev.protectedAllyIds) {
+        const ally = unitMap.get(allyId);
+        if (!ally) continue;
+        ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.92 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.4;
+        ctx2d.beginPath();
+        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 8, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+  }
+  ctx2d.restore();
+}
+
+function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (hero.heroId !== 'duskbell') {
+    return;
+  }
+  const worldTarget = screenToWorld(mouseScreen);
+  const dbSnap = heroSystem.getDuskbellSnapshot(hero.id);
+
+  // 1) Active R「镇垣结界」radial countdown arc + north-rim pill
+  if (dbSnap.activeSanctuaries > 0) {
+    const sancZone = view.zones.find((z) => z.label === '镇垣结界' && z.sourceId === hero.id);
+    if (sancZone) {
+      const remSec = Math.max(0.1, dbSnap.sanctuaryRemainingSeconds);
+      const totalSec = Math.max(0.1, dbSnap.sanctuaryTotalDurationSeconds || 4.0);
+      const ratio = Math.max(0, Math.min(1, remSec / totalSec));
+      ctx2d.save();
+      ctx2d.strokeStyle = dbSnap.sanctuaryBurstsOnExpire && remSec <= 0.85 ? '#f2b84b' : '#99f6e4';
+      ctx2d.lineWidth = 4;
+      ctx2d.beginPath();
+      ctx2d.arc(
+        sancZone.pos.x,
+        sancZone.pos.y,
+        sancZone.radius + 7,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * ratio,
+      );
+      ctx2d.stroke();
+      ctx2d.restore();
+
+      const rimY = Math.max(camY - VIEW_H * 0.5 + 72, sancZone.pos.y - sancZone.radius + 24);
+      const zoneSlowPct = Math.round(DUSKBELL_R_ZONE_SLOW * 100);
+      const allyDrPct = Math.round(DUSKBELL_R_ALLY_DR * 100);
+      drawOverlayPillLabel(
+        `镇垣结界 ${remSec.toFixed(1)}s · 敌-${zoneSlowPct}%速/友-${allyDrPct}%伤${dbSnap.sanctuaryBurstsOnExpire ? '（蓄二震）' : ''}`,
+        sancZone.pos.x,
+        rimY,
+        '#99f6e4',
+        'rgba(45, 212, 191, 0.94)',
+      );
+    }
+  }
+
+  if (!hero.alive) {
+    return;
+  }
+
+  // 2) 克制型 3 格「钟韵」被动节拍条（紧贴血条上方，零光环杂讯）
+  const pipCount = dbSnap.maxChimeStacks;
+  const pipW = 10;
+  const pipH = 4;
+  const pipGap = 3;
+  const totalW = pipCount * pipW + (pipCount - 1) * pipGap;
+  const startX = hero.pos.x - totalW * 0.5;
+  const pipY = hero.pos.y - hero.radius - 23;
+  ctx2d.save();
+  for (let i = 0; i < pipCount; i += 1) {
+    const lit = i < dbSnap.chimeStacks;
+    ctx2d.fillStyle = lit
+      ? dbSnap.chimeStacks >= dbSnap.maxChimeStacks
+        ? '#f2b84b'
+        : '#2dd4bf'
+      : 'rgba(15, 23, 42, 0.85)';
+    ctx2d.strokeStyle = lit ? '#99f6e4' : 'rgba(148, 163, 184, 0.5)';
+    ctx2d.lineWidth = 1;
+    ctx2d.fillRect(startX + i * (pipW + pipGap), pipY, pipW, pipH);
+    ctx2d.strokeRect(startX + i * (pipW + pipGap), pipY, pipW, pipH);
+  }
+  ctx2d.restore();
+
+  // 3) Hover tactical single-pill summaries (1:1 with computeDuskbellQ/W/E/RPreview + viewport safe clamp)
+  const heroLv = hero.level ?? 1;
+  const clampPillY = (rawY: number) =>
+    Math.max(camY - VIEW_H * 0.5 + 80, Math.min(camY + VIEW_H * 0.5 - 32, rawY));
+  if (hoveredSkill === 'Q') {
+    const qPrev = computeDuskbellQPreview(hero, worldTarget, view.units);
+    const label = `鸣铎震波 ${DUSKBELL_Q_RANGE}码 · 命中 ${qPrev.hitEnemyIds.length}敌${qPrev.shredEnemyIds.length > 0 ? ` · 削魔抗 ${qPrev.shredEnemyIds.length}` : ''}`;
+    drawOverlayPillLabel(
+      label,
+      hero.pos.x + qPrev.direction.x * 160,
+      clampPillY(hero.pos.y + qPrev.direction.y * 160 - 24),
+      '#99f6e4',
+      'rgba(45, 212, 191, 0.94)',
+    );
+  } else if (hoveredSkill === 'W') {
+    const wPrev = computeDuskbellWPreview(hero, view.units);
+    const parts: string[] = [`青钟护垣 ${DUSKBELL_W_RADIUS}码`];
+    if (wPrev.allyHeroIds.length > 0) parts.push(`护友 ${wPrev.allyHeroIds.length}`);
+    if (wPrev.sharedTowerId !== null) {
+      parts.push(`护塔分盾${Math.round(DUSKBELL_W_TOWER_SHIELD_RATIO * 100)}%`);
+    }
+    parts.push(`减速 ${wPrev.slowedEnemyIds.length}敌(${DUSKBELL_W_ENEMY_SLOW_RADIUS}码)`);
+    drawOverlayPillLabel(
+      parts.join(' · '),
+      hero.pos.x,
+      clampPillY(hero.pos.y - hero.radius - 42),
+      '#99f6e4',
+      'rgba(45, 212, 191, 0.94)',
+    );
+  } else if (hoveredSkill === 'E') {
+    const ePrev = computeDuskbellEPreview(hero, worldTarget, view.units);
+    const eLabel =
+      heroLv < 2
+        ? `定音镇魂 · E 2级解锁（${DUSKBELL_E_RADIUS}码沉默）`
+        : `定音镇魂 ${DUSKBELL_E_RADIUS}码 · 沉默 ${ePrev.hitEnemyIds.length}敌 · 聚拢${DUSKBELL_E_PULL_DISTANCE}码`;
+    drawOverlayPillLabel(
+      eLabel,
+      ePrev.center.x,
+      clampPillY(ePrev.center.y - DUSKBELL_E_RADIUS - 14),
+      '#fde68a',
+      'rgba(45, 212, 191, 0.94)',
+    );
+  } else if (hoveredSkill === 'R') {
+    const rPrev = computeDuskbellRPreview(hero, worldTarget, view.units);
+    const rLabel =
+      heroLv < 6
+        ? `巨钟镇岳 · R 6级解锁（${DUSKBELL_R_RADIUS}码镇垣结界）`
+        : `巨钟镇岳 ${DUSKBELL_R_RADIUS}码 · 眩晕 ${rPrev.stunnedEnemyIds.length}敌 · 庇护 ${rPrev.protectedAllyIds.length}友`;
+    drawOverlayPillLabel(
+      rLabel,
+      rPrev.center.x,
+      clampPillY(rPrev.center.y - DUSKBELL_R_RADIUS - 14),
+      '#fde68a',
+      'rgba(242, 184, 75, 0.94)',
+    );
+  }
+}
+
 function drawSkillShapePreview(
   hero: UnitState,
   heroId: ShowcaseHeroId,
@@ -3899,6 +4293,10 @@ function drawSkillShapePreview(
 ): void {
   if (heroId === 'ironwall') {
     drawIronwallShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
+    return;
+  }
+  if (heroId === 'duskbell') {
+    drawDuskbellShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
     return;
   }
   if (heroId === 'tidebreaker') {
@@ -4317,6 +4715,33 @@ function drawWorld(): void {
       : `#${z.color.toString(16).padStart(6, '0')}`;
     ctx2d.save();
 
+    if (z.label === '镇垣结界') {
+      // Duskbell R: Restrained translucent bronze-jade circular sanctuary + inner bell ring
+      ctx2d.globalAlpha = 0.12;
+      ctx2d.fillStyle = '#2dd4bf';
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = 0.85;
+      ctx2d.strokeStyle = '#2dd4bf';
+      ctx2d.lineWidth = 2.6;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius, 0, Math.PI * 2);
+      ctx2d.stroke();
+
+      ctx2d.globalAlpha = 0.45;
+      ctx2d.strokeStyle = '#99f6e4';
+      ctx2d.lineWidth = 1.5;
+      ctx2d.setLineDash([12, 8]);
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius * 0.78, elapsedTime * 0.35, elapsedTime * 0.35 + Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.restore();
+      continue;
+    }
+
     if (z.label === '千钧封岳') {
       // Beat 1/2 Ironwall R: Monumental octagonal bronze monolith bastion + 8 stone corner pillars
       const progress = 1 - ratio;
@@ -4700,6 +5125,8 @@ function drawWorld(): void {
       drawLanternkeeperPredictabilityOverlay(view, hero);
     } else if (activeHeroId === 'ironwall') {
       drawIronwallPredictabilityOverlay(view, hero);
+    } else if (activeHeroId === 'duskbell') {
+      drawDuskbellPredictabilityOverlay(view, hero);
     } else if (activeHeroId === 'windplume') {
       drawWindplumePredictabilityOverlay(view, hero);
     }
@@ -4904,7 +5331,27 @@ function drawUnit(u: UnitState): void {
     ctx2d.arc(0, 0, r * 0.82, 0, Math.PI * 2);
     ctx2d.fill();
 
-    if (u.silhouette === 'shield') {
+    if (u.heroId === 'duskbell') {
+      // Duskbell bronze-jade bell silhouette (kept upright regardless of facing rotation!)
+      ctx2d.save();
+      ctx2d.rotate(-u.facing);
+      ctx2d.fillStyle = 'rgba(45, 212, 191, 0.34)';
+      ctx2d.strokeStyle = accent;
+      ctx2d.lineWidth = 2.6;
+      ctx2d.beginPath();
+      ctx2d.moveTo(-r * 0.52, -r * 0.68);
+      ctx2d.quadraticCurveTo(0, -r * 1.0, r * 0.52, -r * 0.68);
+      ctx2d.lineTo(r * 0.88, r * 0.6);
+      ctx2d.lineTo(-r * 0.88, r * 0.6);
+      ctx2d.closePath();
+      ctx2d.fill();
+      ctx2d.stroke();
+      ctx2d.fillStyle = COLOR_WARM_IVORY;
+      ctx2d.beginPath();
+      ctx2d.arc(0, r * 0.78, r * 0.22, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.restore();
+    } else if (u.silhouette === 'shield') {
       // Ironwall heavy hexagonal bronze tower-shield silhouette
       ctx2d.fillStyle = 'rgba(200, 155, 84, 0.32)';
       ctx2d.strokeStyle = accent;
@@ -5200,6 +5647,10 @@ function syncHud(): void {
     lanternkeeper:
       hero && activeHeroId === 'lanternkeeper'
         ? heroSystem.getLanternkeeperSnapshot(hero.id, latestView.tick)
+        : undefined,
+    duskbell:
+      hero && activeHeroId === 'duskbell'
+        ? heroSystem.getDuskbellSnapshot(hero.id)
         : undefined,
   });
   if (vm) {
@@ -5543,6 +5994,26 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
       ),
     };
   },
+  getDuskbellQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'duskbell') return null;
+    return computeDuskbellQPreview(hero, screenToWorld(mouseScreen), latestView.units);
+  },
+  getDuskbellWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'duskbell') return null;
+    return computeDuskbellWPreview(hero, latestView.units);
+  },
+  getDuskbellEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'duskbell') return null;
+    return computeDuskbellEPreview(hero, screenToWorld(mouseScreen), latestView.units);
+  },
+  getDuskbellRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'duskbell') return null;
+    return computeDuskbellRPreview(hero, screenToWorld(mouseScreen), latestView.units);
+  },
   getState: () => {
     const hero = getHeroUnit(latestView);
     const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
@@ -5579,6 +6050,10 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
       lanternkeeper:
         hero && activeHeroId === 'lanternkeeper'
           ? heroSystem.getLanternkeeperSnapshot(hero.id, latestView.tick)
+          : null,
+      duskbell:
+        hero && activeHeroId === 'duskbell'
+          ? heroSystem.getDuskbellSnapshot(hero.id)
           : null,
       enemyCount: latestView.units.filter((u) => u.alive && u.team === 'enemy').length,
       zoneCount: latestView.zones.length,

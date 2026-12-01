@@ -213,7 +213,7 @@
   flex-shrink: 0;
 }
 
-/* 主体双栏：左 6 英雄名册 / 右聚焦详情（概览与详细数据零位移切换） */
+/* 主体双栏：左 7 英雄名册 / 右聚焦详情（概览与详细数据零位移切换） */
 .bl-hs-body {
   display: grid;
   grid-template-columns: 486px minmax(0, 1fr);
@@ -246,19 +246,19 @@
   text-overflow: ellipsis;
 }
 
-/* 左侧 6 英雄名册 */
+/* 左侧 7 英雄名册（2×4 平衡网格，末格放新手选将指引卡） */
 .bl-hs-roster-pane {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
 .bl-hs-roster-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+  gap: 4px;
   flex: 1;
 }
 
@@ -296,10 +296,10 @@
 .bl-hs-card-inspect {
   width: 100%;
   flex: 1;
-  padding: 6px 8px 4px;
+  padding: 3px 7px 2px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 1px;
   text-align: left;
   background: transparent;
   border: none;
@@ -383,13 +383,13 @@
 .bl-hs-card-mid {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .bl-hs-card-emblem {
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -399,8 +399,8 @@
 }
 
 .bl-hs-card-emblem svg {
-  width: 24px;
-  height: 24px;
+  width: 18px;
+  height: 18px;
 }
 
 .bl-hs-card-id {
@@ -408,18 +408,18 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .bl-hs-card-name-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
 .bl-hs-card-name {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--bl-hs-ivory);
   white-space: nowrap;
@@ -438,7 +438,7 @@
   margin: 0;
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.32;
+  line-height: 1.18;
   color: #e8f0ff;
   white-space: nowrap;
   overflow: hidden;
@@ -448,8 +448,8 @@
 .bl-hs-card-pairing {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 6px;
+  gap: 5px;
+  padding: 0 5px;
   background: rgba(9, 14, 29, 0.8);
   border: 1px solid rgba(216, 162, 74, 0.22);
   min-width: 0;
@@ -457,6 +457,7 @@
 
 .bl-hs-card-pairing-tag {
   font-size: 12px;
+  line-height: 1.25;
   font-weight: 800;
   color: var(--bl-hs-brass-bright);
   white-space: nowrap;
@@ -465,6 +466,7 @@
 
 .bl-hs-card-pairing-names {
   font-size: 12px;
+  line-height: 1.25;
   font-weight: 600;
   color: #d6e2fa;
   white-space: nowrap;
@@ -477,12 +479,13 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
-  padding: 0 8px 6px;
+  padding: 0 7px 3px;
 }
 
 .bl-hs-assign-btn {
-  padding: 3px 2px;
+  padding: 1px 2px;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 700;
   font-family: inherit;
   color: var(--bl-hs-muted);
@@ -491,6 +494,62 @@
   cursor: pointer;
   white-space: nowrap;
   transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
+}
+
+.bl-hs-roster-tip-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 9px;
+  background:
+    radial-gradient(circle at 90% 15%, rgba(45, 212, 191, 0.1), transparent 55%),
+    rgba(13, 21, 46, 0.86);
+  border: 1px dashed rgba(216, 162, 74, 0.36);
+  min-width: 0;
+}
+
+.bl-hs-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bl-hs-tip-badge {
+  padding: 1px 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #062114;
+  background: linear-gradient(135deg, #99f6e4, #4ade80);
+  border: 1px solid #dcfce7;
+  white-space: nowrap;
+}
+
+.bl-hs-tip-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--bl-hs-brass-bright);
+  white-space: nowrap;
+}
+
+.bl-hs-tip-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  color: #e8f0ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bl-hs-tip-line strong {
+  color: var(--bl-hs-brass-bright);
+  font-weight: 800;
+}
+
+.bl-hs-tip-line--muted {
+  color: var(--bl-hs-muted);
 }
 
 .bl-hs-assign-btn:hover {

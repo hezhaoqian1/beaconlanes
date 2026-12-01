@@ -54,10 +54,12 @@ describe('HeroSelect ViewModel sanitization & deduplication', () => {
     expect(vm.inspectedHero.difficulty).toBe(1);
     expect(vm.inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
     expect(vm.coverage.coveredCount).toBe(5);
-    expect(vm.roster).toHaveLength(6);
+    expect(vm.roster).toHaveLength(7);
     expect(vm.roster.filter((c) => c.isBeginnerRecommended).map((c) => c.heroId)).toEqual([
       'ironwall',
+      'duskbell',
     ]);
+    expect(vm.roster.find((c) => c.heroId === 'duskbell')?.difficulty).toBe(2);
     expect(vm.squadMembers.map((m) => m.heroId)).toEqual([
       'ironwall',
       'windplume',
@@ -357,7 +359,7 @@ describe('HeroSelect 3 squad presets & 5-dimension coverage analysis', () => {
 });
 
 describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safety', () => {
-  it('loads 4 core finished recommended items with accurate 2-to-1 component + combine fee routes for all 6 heroes', () => {
+  it('loads 4 core finished recommended items with accurate 2-to-1 component + combine fee routes for all 7 heroes', () => {
     for (const hero of HERO_LIST) {
       const items = buildHeroRecommendedItems(hero);
       expect(items).toHaveLength(4);
@@ -463,7 +465,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     }
   });
 
-  it('renders full skill detail and tier upgradeNote highlights across all 6 heroes in detailed mode with fallback and XSS safety', () => {
+  it('renders full skill detail and tier upgradeNote highlights across all 7 heroes in detailed mode with fallback and XSS safety', () => {
     // 风翎 E：包含关键数值 3.0%/4.5%、统一上限 60/85 与阶位强化
     const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
     const wpEHtml = renderInspectedDossierHtml(wpVm, 'E', 'details');
@@ -560,7 +562,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     expect(wKeyGuard).not.toContain('data-key-label="W"');
   });
 
-  it('renders clear data-driven skill formulas across all 6 heroes and 24 active skills with zero NaN or bare decimals', () => {
+  it('renders clear data-driven skill formulas across all 7 heroes and 28 active skills with zero NaN or bare decimals', () => {
     // 全部 6 名英雄 × 4 主动技能 = 24 张技能卡片均渲染 data-role="skill-formula" 且无 NaN / 裸小数 0.03
     let checkedCount = 0;
     for (const hero of HERO_LIST) {
@@ -587,7 +589,16 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       const passiveHtml = renderInspectedDossierHtml(heroVm, 'P', 'details');
       expect(passiveHtml).not.toContain('data-role="skill-formula"');
     }
-    expect(checkedCount).toBe(24);
+    expect(checkedCount).toBe(28);
+
+    // 确认暮钟（第 7 位英雄）护盾与镇岳公式正确渲染
+    const dbVm = buildHeroSelectViewModel({ inspectedHeroId: 'duskbell' });
+    expect(renderInspectedDossierHtml(dbVm, 'W', 'details')).toContain(
+      '护盾：75 / 112 / 152 + 5.5% 最大生命',
+    );
+    expect(renderInspectedDossierHtml(dbVm, 'R', 'details')).toContain(
+      '魔法伤害：125 / 190 + 38% 法强 + 4.2% 最大生命',
+    );
 
     // 关键语义逐项精确核验（覆盖护盾、治疗、基础回复、百分比附伤、混伤与物理/魔法）
     const iwVm = buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' });
@@ -763,7 +774,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
 
     // 确认 HeroId 类型边界
     const validIds: readonly HeroId[] = HERO_LIST.map((h) => h.id);
-    expect(validIds).toHaveLength(6);
+    expect(validIds).toHaveLength(7);
   });
 
   it('survives null/dirty inputs, avoids accidental duplicate fallback lanes, supports F skill alias, and blocks tampered slot/keyLabel XSS', () => {
@@ -1425,6 +1436,18 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(lkVm.inspectedHero.skills.find((s) => s.slot === 'R')!.rangeLabel).toBe(
       '全图友军 · 塔圈 420',
     );
+
+    const dbVm = buildHeroSelectViewModel({ inspectedHeroId: 'duskbell' });
+    expect(dbVm.inspectedHero.skills.find((s) => s.slot === 'W')!.rangeLabel).toBe('自身范围 260');
+    const fullHtml = renderHeroSelectHtml(dbVm);
+    expect(fullHtml).toContain('aria-label="7 名英雄名册"');
+    expect(fullHtml).toContain('data-testid="roster-beginner-tip"');
+
+    // 套用暮钟推荐搭配后顶栏同样点亮「新手推荐编队」
+    const dbPairingSelection = applyHeroRecommendedPairing('duskbell');
+    expect(dbPairingSelection).not.toBeNull();
+    const dbSquadVm = buildHeroSelectViewModel(dbPairingSelection!);
+    expect(renderHeroSelectHeaderHtml(dbSquadVm)).toContain('新手推荐编队');
   });
 
   it('surfaces one-line role positioning, 1-5 star difficulty ratings, and one-click per-hero recommended pairings', () => {
@@ -1447,7 +1470,7 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(formatDifficultyStars(99).level).toBe(5);
     expect(formatDifficultyStars(Number.NaN).level).toBe(3);
 
-    // 全部 6 名英雄：一句话定位、1~5 星难度与推荐搭配均完整渲染且互不重复
+    // 全部 7 名英雄：一句话定位、1~5 星难度与推荐搭配均完整渲染且互不重复
     for (const hero of HERO_LIST) {
       const pairingSel = applyHeroRecommendedPairing(hero.id);
       expect(pairingSel).not.toBeNull();
