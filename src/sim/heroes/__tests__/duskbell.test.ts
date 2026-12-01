@@ -15,6 +15,7 @@ import { createRng } from '../../core/rng';
 import {
   DUSKBELL_CHIME_DECAY_TICKS,
   DUSKBELL_E_PULL_DISTANCE,
+  DUSKBELL_E_RANGE,
   DUSKBELL_E_SILENCE_TICKS_BY_RANK,
   DUSKBELL_MAX_CHIME_STACKS,
   DUSKBELL_PASSIVE_DR_PER_STACK,
@@ -28,9 +29,12 @@ import {
   DUSKBELL_PASSIVE_SLOW_MAGNITUDE,
   DUSKBELL_Q_KNOCKBACK_DISTANCE,
   DUSKBELL_Q_MR_SHRED_RATIO,
+  DUSKBELL_Q_RANGE,
   DUSKBELL_R_ALLY_DR,
   DUSKBELL_R_DURATION_TICKS,
   DUSKBELL_R_EXPIRY_FLASH_TICKS,
+  DUSKBELL_R_PULSE_INTERVAL_TICKS,
+  DUSKBELL_R_RANGE,
   DUSKBELL_R_STUN_TICKS_BY_RANK,
   DUSKBELL_W_ALLY_SHIELD_RATIO,
   DUSKBELL_W_DAMAGE_REDUCTION,
@@ -396,6 +400,7 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
     expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 650 })).toBe(true);
     expect(state.chimeStacks).toBe(1);
     for (let t = 0; t < DUSKBELL_CHIME_DECAY_TICKS; t += 1) {
+      harness.advanceTick(1);
       tickDuskbell(harness.ctx, hero, state);
     }
     expect(state.chimeStacks).toBe(0);
@@ -606,6 +611,7 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
       expiryBurstDamage: 120,
       expiryShieldAmount: 100,
       magicPen: 0,
+      createdTick: -1,
     });
     for (let t = 0; t < 31; t += 1) {
       tickDuskbell(harness.ctx, hero, state);
@@ -757,5 +763,210 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
     expect(activeShields).toHaveLength(1);
     expect(hero.shield).toBeCloseTo(expected3StackAmpShield, 2);
     expect(activeShields[0]!.magnitude).toBeCloseTo(expected3StackAmpShield, 2);
+  });
+
+  it('[P1-1] emits canonical skill_cast coordinates (pos = hero.pos, targetPos = aim/clamped center for Q/E/R; W self-only)', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    const harness = createMockWorld([hero]);
+    const state = createDuskbellRuntimeState();
+
+    // Q aimed diagonally north-east
+    const qTarget = { x: 1100, y: 400 };
+    const qDx = qTarget.x - hero.pos.x;
+    const qDy = qTarget.y - hero.pos.y;
+    const qLen = Math.hypot(qDx, qDy);
+    const qDir = { x: qDx / qLen, y: qDy / qLen };
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, qTarget)).toBe(true);
+
+    // W self-centered
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+
+    // E clamped past DUSKBELL_E_RANGE (360) along +X
+    expect(castDuskbellSkill(harness.ctx, hero, 'E', state, 0, 0, { x: 1500, y: 800 })).toBe(true);
+
+    // R clamped past DUSKBELL_R_RANGE (380) along -Y
+    expect(castDuskbellSkill(harness.ctx, hero, 'R', state, 0, 0, { x: 800, y: 100 })).toBe(true);
+
+    const skillEvents = harness.events.filter(
+      (ev): ev is Extract<SimEvent, { type: 'skill_cast' }> => ev.type === 'skill_cast',
+    );
+    expect(skillEvents).toHaveLength(4);
+
+    const [qEv, wEv, eEv, rEv] = skillEvents;
+    expect(qEv!.slot).toBe('Q');
+    expect(qEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(qEv!.targetPos).toBeDefined();
+    expect(qEv!.targetPos!.x).toBeCloseTo(800 + qDir.x * DUSKBELL_Q_RANGE * 0.5, 4);
+    expect(qEv!.targetPos!.y).toBeCloseTo(800 + qDir.y * DUSKBELL_Q_RANGE * 0.5, 4);
+
+    expect(wEv!.slot).toBe('W');
+    expect(wEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(wEv!.targetPos).toBeUndefined();
+
+    expect(eEv!.slot).toBe('E');
+    expect(eEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(eEv!.targetPos).toBeDefined();
+    expect(eEv!.targetPos!.x).toBeCloseTo(800 + DUSKBELL_E_RANGE, 4);
+    expect(eEv!.targetPos!.y).toBeCloseTo(800, 4);
+
+    expect(rEv!.slot).toBe('R');
+    expect(rEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(rEv!.targetPos).toBeDefined();
+    expect(rEv!.targetPos!.x).toBeCloseTo(800, 4);
+    expect(rEv!.targetPos!.y).toBeCloseTo(800 - DUSKBELL_R_RANGE, 4);
+  });
+
+  it('[P1-2] uses sourceKind "skill" for passive chime wave and Lv12 R expiry burst, and "dot" for R periodic pulses', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    const enemy = makeEnemy(10, { x: 800, y: 720 }, { hp: 5000, maxHp: 5000 });
+    const harness = createMockWorld([hero, enemy]);
+    const state = createDuskbellRuntimeState();
+
+    // 1. Passive chime wave -> sourceKind: 'skill'
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+    harness.damageLog.length = 0;
+    const wave = onDuskbellBasicAttack(harness.ctx, hero, enemy, state, 0);
+    expect(wave.triggeredChimeWave).toBe(true);
+    expect(harness.damageLog).toHaveLength(1);
+    expect(harness.damageLog[0]!.sourceKind).toBe('skill');
+
+    // 2. R periodic pulse -> sourceKind: 'dot'; Lv12 R expiry burst -> sourceKind: 'skill'
+    expect(castDuskbellSkill(harness.ctx, hero, 'R', state, 0, 0, { x: 800, y: 720 })).toBe(true);
+    harness.damageLog.length = 0;
+
+    for (let t = 1; t <= DUSKBELL_R_DURATION_TICKS; t += 1) {
+      harness.advanceTick(1);
+      tickDuskbell(harness.ctx, hero, state);
+    }
+
+    const pulseEntries = harness.damageLog.filter((d) => d.sourceKind === 'dot');
+    const expiryEntries = harness.damageLog.filter((d) => d.sourceKind === 'skill');
+    const otherEntries = harness.damageLog.filter((d) => d.sourceKind === 'other');
+    expect(pulseEntries).toHaveLength(DUSKBELL_R_DURATION_TICKS / DUSKBELL_R_PULSE_INTERVAL_TICKS);
+    expect(expiryEntries).toHaveLength(1);
+    expect(otherEntries).toHaveLength(0);
+  });
+
+  it('[P1-3] skips same-tick decrements for sanctuary and personal timers (chimeDecay/passiveGuard/wFortify/passiveFlash) without deadlocking static ticks', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    const enemy = makeEnemy(10, { x: 800, y: 720 }, { hp: 5000, maxHp: 5000 });
+    const harness = createMockWorld([hero, enemy]);
+    const state = createDuskbellRuntimeState();
+
+    // Same-tick cast W & R at tick 100
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+    expect(castDuskbellSkill(harness.ctx, hero, 'R', state, 0, 0, { x: 800, y: 720 })).toBe(true);
+    const expectedWTicks = state.wFortifyTicks;
+    expect(expectedWTicks).toBe(210);
+
+    // Same-tick tickDuskbell (SimWorld Step 2 -> Step 3 at tick 100): must NOT decrement any newly created/refreshed timer
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.wFortifyTicks).toBe(210);
+    expect(state.chimeDecayTicks).toBe(DUSKBELL_CHIME_DECAY_TICKS);
+    expect(state.sanctuaries[0]!.remainingTicks).toBe(DUSKBELL_R_DURATION_TICKS);
+    expect(state.sanctuaries[0]!.pulseCountdown).toBe(DUSKBELL_R_PULSE_INTERVAL_TICKS);
+
+    // Next tick (tick 101): all timers decrement by exactly 1
+    harness.advanceTick(1);
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.wFortifyTicks).toBe(209);
+    expect(state.chimeDecayTicks).toBe(DUSKBELL_CHIME_DECAY_TICKS - 1);
+    expect(state.sanctuaries[0]!.remainingTicks).toBe(DUSKBELL_R_DURATION_TICKS - 1);
+    expect(state.sanctuaries[0]!.pulseCountdown).toBe(DUSKBELL_R_PULSE_INTERVAL_TICKS - 1);
+
+    // Same-tick damage-taken refresh of chimeDecayTicks at tick 102
+    harness.advanceTick(1);
+    onDuskbellDamageTaken(harness.ctx, hero, enemy, 20, state);
+    expect(state.chimeDecayTicks).toBe(DUSKBELL_CHIME_DECAY_TICKS);
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.chimeDecayTicks).toBe(DUSKBELL_CHIME_DECAY_TICKS);
+
+    // Same-tick basic-attack discharge refreshes passiveGuardTicks & passiveFlashTicks at tick 103
+    harness.advanceTick(1);
+    const wave = onDuskbellBasicAttack(harness.ctx, hero, enemy, state, 0);
+    expect(wave.triggeredChimeWave).toBe(true);
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.passiveGuardTicks).toBe(DUSKBELL_PASSIVE_SHIELD_TICKS);
+    expect(state.passiveFlashTicks).toBe(DUSKBELL_PASSIVE_FLASH_TICKS);
+
+    // Next tick (tick 104): passiveGuardTicks and passiveFlashTicks decrement by 1
+    harness.advanceTick(1);
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.passiveGuardTicks).toBe(DUSKBELL_PASSIVE_SHIELD_TICKS - 1);
+    expect(state.passiveFlashTicks).toBe(DUSKBELL_PASSIVE_FLASH_TICKS - 1);
+
+    // Static-tick robustness: calling tickDuskbell without advancing ctx.world.tick after a fresh cast
+    // skips only the first same-tick call and still decays cleanly instead of freezing forever
+    hero.skillCooldownTicks!.Q = 0;
+    hero.mana = hero.maxMana;
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 720 })).toBe(true);
+    tickDuskbell(harness.ctx, hero, state); // same-tick skip
+    expect(state.chimeDecayTicks).toBe(DUSKBELL_CHIME_DECAY_TICKS);
+    tickDuskbell(harness.ctx, hero, state); // subsequent static-tick call decrements instead of deadlocking
+    expect(state.chimeDecayTicks).toBe(DUSKBELL_CHIME_DECAY_TICKS - 1);
+  });
+
+  it('[P1-1 / P1-3] clones finite skill_cast coordinates on undefined/NaN targetPos and resets *UpdatedTick on death while keeping same-tick R sanctuary frame-accurate', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    hero.facing = 0; // +X
+    const enemy = makeEnemy(10, { x: 800, y: 800 }, { hp: 5000, maxHp: 5000 });
+    const harness = createMockWorld([hero, enemy]);
+    const state = createDuskbellRuntimeState();
+
+    // Cast Q with undefined targetPos, E with NaN targetPos, R with undefined targetPos
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, undefined)).toBe(true);
+    expect(
+      castDuskbellSkill(harness.ctx, hero, 'E', state, 0, 0, {
+        x: Number.NaN,
+        y: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe(true);
+    expect(castDuskbellSkill(harness.ctx, hero, 'R', state, 0, 0, undefined)).toBe(true);
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+
+    // Mutate hero.pos afterward — previously emitted events must remain immutable snapshots
+    hero.pos.x = 1234;
+    hero.pos.y = 5678;
+
+    const skillEvents = harness.events.filter(
+      (ev): ev is Extract<SimEvent, { type: 'skill_cast' }> => ev.type === 'skill_cast',
+    );
+    expect(skillEvents).toHaveLength(4);
+    const [qEv, eEv, rEv, wEv] = skillEvents;
+    expect(qEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(qEv!.targetPos).toEqual({ x: 800 + DUSKBELL_Q_RANGE * 0.5, y: 800 });
+    expect(eEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(eEv!.targetPos).toEqual({ x: 800, y: 800 });
+    expect(rEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(rEv!.targetPos).toEqual({ x: 800, y: 800 });
+    expect(wEv!.pos).toEqual({ x: 800, y: 800 });
+    expect(wEv!.targetPos).toBeUndefined();
+
+    // Trigger passive guard & flash on the same tick, then kill Duskbell on that very tick
+    const wave = onDuskbellBasicAttack(harness.ctx, hero, enemy, state, 0);
+    expect(wave.triggeredChimeWave).toBe(true);
+    hero.alive = false;
+    hero.hp = 0;
+
+    // Same-tick tickDuskbell while dead: clears all personal timers & *UpdatedTick to -1,
+    // while still honoring same-tick createdTick skip for the lingering R sanctuary
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.chimeDecayUpdatedTick).toBe(-1);
+    expect(state.passiveGuardUpdatedTick).toBe(-1);
+    expect(state.wFortifyUpdatedTick).toBe(-1);
+    expect(state.passiveFlashUpdatedTick).toBe(-1);
+    expect(state.sanctuaries).toHaveLength(1);
+    expect(state.sanctuaries[0]!.remainingTicks).toBe(DUSKBELL_R_DURATION_TICKS);
+    expect(state.sanctuaries[0]!.pulseCountdown).toBe(DUSKBELL_R_PULSE_INTERVAL_TICKS);
+
+    // Sanctuary continues for exact 240 ticks after cast tick even while Duskbell stays dead
+    harness.damageLog.length = 0;
+    for (let t = 1; t <= DUSKBELL_R_DURATION_TICKS; t += 1) {
+      harness.advanceTick(1);
+      tickDuskbell(harness.ctx, hero, state);
+    }
+    expect(state.sanctuaries).toHaveLength(0);
+    expect(harness.damageLog.filter((d) => d.sourceKind === 'dot')).toHaveLength(8);
+    expect(harness.damageLog.filter((d) => d.sourceKind === 'skill')).toHaveLength(1);
   });
 });
