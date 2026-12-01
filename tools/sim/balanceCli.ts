@@ -14,6 +14,11 @@ import {
   type UnitState,
 } from '../../src/sim/contracts.ts';
 import { computeWorldDigest } from '../../src/sim/core/replay.ts';
+import {
+  DEFAULT_DIFFICULTY,
+  parseDifficulty,
+  type GameDifficulty,
+} from '../../src/sim/core/difficulty.ts';
 import { SimWorld } from '../../src/sim/core/world.ts';
 import { createHeroSystem } from '../../src/sim/heroes/hooks.ts';
 import { quoteItemPurchase } from '../../src/sim/items/index.ts';
@@ -80,6 +85,7 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
 export interface HeadlessMatchOptions {
   readonly preset: BalancePreset;
   readonly seed: number;
+  readonly difficulty?: GameDifficulty;
   /** Stop cleanly once `wave > maxWaves` (defaults to full 20 waves). */
   readonly maxWaves?: number;
   /** When true, player hero detours to hunt W6/12/18 Woodland Night Beasts when no lane is leaking. */
@@ -151,6 +157,7 @@ export interface BalanceBatchReport {
 export interface CliConfig {
   readonly presets: readonly BalancePreset[];
   readonly seeds: readonly number[];
+  readonly difficulty?: GameDifficulty;
   readonly maxWaves: number;
   readonly huntBeasts: boolean;
   readonly json: boolean;
@@ -331,6 +338,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   const {
     preset,
     seed,
+    difficulty = DEFAULT_DIFFICULTY,
     maxWaves = 20,
     huntBeasts = false,
     autoRepair = true,
@@ -342,6 +350,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   const world = new SimWorld({
     seed,
     mode: 'standard_three_lane',
+    difficulty,
     heroIds: preset.heroIds,
     companionLanes: preset.companionLanes,
     hooks: heroSys.hooks,
@@ -689,6 +698,7 @@ export function runBalanceBatch(config: Omit<CliConfig, 'json'>): BalanceBatchRe
         runHeadlessMatch({
           preset,
           seed: config.seeds[s],
+          difficulty: config.difficulty,
           maxWaves: config.maxWaves,
           huntBeasts: config.huntBeasts,
         }),
@@ -749,6 +759,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   let presetFilter: string[] | null = null;
   let seeds: number[] = [...DEFAULT_SEEDS];
   let maxWaves = 20;
+  let difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   let huntBeasts = false;
   let json = false;
   let baseSeed = 20261128;
@@ -783,6 +794,8 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
     } else if (arg.startsWith('--count=')) {
       const parsed = Number.parseInt(arg.slice('--count='.length), 10);
       if (Number.isFinite(parsed) && parsed > 0) count = parsed;
+    } else if (arg.startsWith('--difficulty=')) {
+      difficulty = parseDifficulty(arg.slice('--difficulty='.length));
     } else if (arg.startsWith('--max-waves=')) {
       const parsed = Number.parseInt(arg.slice('--max-waves='.length), 10);
       if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 20) {
@@ -803,6 +816,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   return {
     presets: presets.length > 0 ? presets : BALANCE_PRESETS,
     seeds,
+    difficulty,
     maxWaves,
     huntBeasts,
     json,
