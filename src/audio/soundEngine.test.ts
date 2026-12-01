@@ -1829,21 +1829,25 @@ describe('SoundEngine', () => {
     const masterGain = fakeCtx.gains[1];
     expect(masterGain.gain.value).toBeCloseTo(0.15, 5);
 
-    // Dragging volume to 0% silences synthesis without leaking voices
+    // Dragging volume to 0% silences both triggerAlertCue and processEvents without leaking voices
     engine.setVolumePct(0);
     expect(engine.getVolumePct()).toBe(0);
     expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 0, muted: false });
     fakeCtx.currentTime = 1.0;
     const oscBeforeZero = fakeCtx.oscillators.length;
     expect(engine.triggerAlertCue('lane_leak', 60)).toBe(false);
+    engine.processEvents([makeSkillEvent('Q', PLAYER_ID)], PLAYER_ID);
     expect(fakeCtx.oscillators.length).toBe(oscBeforeZero);
 
-    // Restoring to 80% + toggling mute persists cleanly
+    // Restoring to 80% + toggling mute persists cleanly; disposed instances must not overwrite storage
     engine.setVolumePct(80);
     expect(engine.getVolumePct()).toBe(80);
     engine.setMuted(true);
     expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 80, muted: true });
     engine.dispose();
+    engine.setVolumePct(25);
+    engine.setMuted(false);
+    expect(loadAudioPrefs(memStorage)).toEqual({ volumePct: 80, muted: true });
 
     // New SoundEngine instance picks up persisted 80% + muted=true
     const reloaded = new SoundEngine({

@@ -934,7 +934,7 @@ export class HeroSelectScene extends Phaser.Scene {
       careerText.textContent = `守垣档案：出征 ${profile.totalRuns} · 胜 ${profile.totalWins} · ${bestLabel}`;
     }
 
-    const badgesStrip = document.createElement('div');
+    const badgesStrip = document.createElement('span');
     badgesStrip.className = 'bl-hs-m3-badges';
     badgesStrip.dataset.testid = 'career-badges-strip';
     const unlockedSet = new Set(profile.unlockedBadges);

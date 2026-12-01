@@ -628,6 +628,9 @@ export class SoundEngine {
   }
 
   setMuted(muted: boolean): void {
+    if (this.disposed) {
+      return;
+    }
     const nextMuted = Boolean(muted);
     if (nextMuted === this.muted) {
       return;
@@ -648,7 +651,7 @@ export class SoundEngine {
   }
 
   setVolumePct(volumePct: number): void {
-    if (!Number.isFinite(volumePct)) {
+    if (this.disposed || !Number.isFinite(volumePct)) {
       return;
     }
     const nextPct = Math.round(clamp(volumePct, 0, 100));

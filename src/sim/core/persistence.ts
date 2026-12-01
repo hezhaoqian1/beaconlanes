@@ -410,7 +410,10 @@ function sanitizeProfile(raw: unknown): CareerProfile {
       const heroId = typeof entry.mainHeroId === 'string' ? entry.mainHeroId.trim() : '';
       if (!isSafeRecordKey(heroId)) continue;
       const rawSeed =
-        typeof entry.seed === 'number' && Number.isFinite(entry.seed)
+        typeof entry.seed === 'number' &&
+        Number.isFinite(entry.seed) &&
+        entry.seed >= 1 &&
+        entry.seed <= 0xffffffff
           ? Math.trunc(entry.seed) >>> 0
           : 0;
       if (rawSeed <= 0) continue;

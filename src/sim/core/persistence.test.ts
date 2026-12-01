@@ -347,6 +347,8 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
         recentRuns: [
           { mainHeroId: '__proto__', seed: 12345, wave: 5, maxWaves: 20, kills: 10, victory: false },
           { mainHeroId: 'duskbell', seed: 0, wave: 5, maxWaves: 20, kills: 10, victory: false },
+          { mainHeroId: 'duskbell', seed: -1, wave: 5, maxWaves: 20, kills: 10, victory: false },
+          { mainHeroId: 'duskbell', seed: 0x1_0000_0000, wave: 5, maxWaves: 20, kills: 10, victory: false },
           {
             mainHeroId: 'duskbell',
             seed: 20261299,
