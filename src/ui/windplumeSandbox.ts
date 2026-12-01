@@ -1131,7 +1131,7 @@ function ingestEvents(events: readonly SimEvent[]): void {
             }
           } else if (ev.slot === 'W') {
             playTidebreakerCue('w_stance');
-            showBanner('◆ 饮潮架势！20% 减伤蓄伤 · 结束 190 码反震并等额回血 ◆');
+            showBanner('◆ 饮潮架势！20% 减伤蓄伤 · 结束 190 码反震并按阶回血 ◆');
           } else if (ev.slot === 'E') {
             playTidebreakerCue('e_tether');
             showBanner('◆ 断流锁刃！380 码穿透减速 · 拉近精英/攻城并挂 3s 裂浪印记 ◆');

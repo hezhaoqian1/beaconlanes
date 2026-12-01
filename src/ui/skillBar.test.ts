@@ -1534,14 +1534,14 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(pHtml).toContain('每损10%血：+5%全伤 / +2.8%攻速（上限70%损血：+35%伤/+19.6%攻速）');
     expect(pHtml).toContain('当前已损 65% 血 · +33%伤 / +18.2%攻速');
 
-    // Q/W/E/R clarifications & E live mark heal estimate (6 + 2000*0.008 = 22)
+    // Q/W/E/R clarifications & E live mark heal estimate (3 + 2000*0.006 = 15)
     const qHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'Q');
     expect(qHtml).toContain('（一段80~250码突进 · 免费二段145码环斩，低于35%血+30%斩杀）');
     const wHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'W');
-    expect(wHtml).toContain('（20%减伤 · 蓄伤14%上限60%生命 · 190码反震+等额回血）');
+    expect(wHtml).toContain('（20%减伤 · 蓄伤14%上限60%生命 · 190码反震+按阶60%/80%/100%回血）');
     const eHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'E');
     expect(eHtml).toContain('（380码穿透30%/40%减速 · 拉近精英/攻城并3s裂浪印记减Q冷0.6s）');
-    expect(eHtml).toContain('裂浪回血约 +22/击');
+    expect(eHtml).toContain('裂浪回血约 +15/击');
     const rHtml = renderSkillBarTooltipHtml(tbLv12Vm, 'R');
     expect(rHtml).toContain(
       '（620码破盾贯通 · 多目标每敌-12%下限55% · 首领削盾35%上限320/480 · 12级每斩返6%冷上限30%）',
@@ -1624,6 +1624,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         chimeStacks: 3,
         maxChimeStacks: 3,
         chimeDecayRemainingSeconds: 4.5,
+        passiveDrPercent: 6,
         wFortifyRemainingSeconds: 2.2,
         lastWAllyShieldedCount: 1,
         lastWSharedTowerId: 7,
@@ -1656,7 +1657,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
       const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
       handle.update(dbVm);
-      expect(statusTagsEl.innerHTML).toContain('钟韵 3/3·4.5s');
+      expect(statusTagsEl.innerHTML).toContain('钟韵 3/3·6%减伤·4.5s');
       expect(statusTagsEl.innerHTML).toContain('余韵震波 ×3!');
       expect(statusTagsEl.innerHTML).toContain('青钟护垣 2.2s·护塔');
       expect(statusTagsEl.innerHTML).toContain('镇垣结界 3.1s（蓄二震）');
@@ -1681,7 +1682,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
           lastRExpiryHitCount: 3,
         },
       });
-      expect(statusTagsEl.innerHTML).toContain('钟韵 3/3·0.1s');
+      expect(statusTagsEl.innerHTML).toContain('钟韵 3/3·6%减伤·0.1s');
       expect(statusTagsEl.innerHTML).toContain('青钟护垣 0.1s·护塔');
       expect(statusTagsEl.innerHTML).toContain('镇岳余震 3敌!');
       expect(statusTagsEl.innerHTML).not.toContain('0.0s');

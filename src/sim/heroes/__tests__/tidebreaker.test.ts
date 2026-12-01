@@ -44,6 +44,7 @@ import {
   TIDEBREAKER_W_BURST_RADIUS,
   TIDEBREAKER_W_COUNTER_FLASH_TICKS,
   TIDEBREAKER_W_DR,
+  TIDEBREAKER_W_HEAL_RATIO_BY_RANK,
   TIDEBREAKER_W_MAX_STORED_HP_RATIO,
   TIDEBREAKER_W_RECORD_RATIO,
   computeTidebreakerEPreview,
@@ -460,7 +461,33 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(burstReqs.some((r) => r.targetId === farEnemy.id)).toBe(false);
     const expectedBurst = (54 + 0.39 * hero.attackDamage + expectedStored) * preBurstDmgMult;
     expect(burstReqs[0]?.amount).toBeCloseTo(expectedBurst, 3);
-    expect(hero.hp - hpBeforeExpiry).toBeCloseTo(expectedStored, 4);
+    expect(hero.hp - hpBeforeExpiry).toBeCloseTo(
+      expectedStored * TIDEBREAKER_W_HEAL_RATIO_BY_RANK[0]!,
+      4,
+    );
+
+    // 校验 2 阶（Lv4）W 蓄势到期回血为记录承伤的 80%，以及 1/2 阶 computeTidebreakerWPreview 1:1 对齐
+    const lv4Hero = makeTidebreaker(20, { x: 600, y: 1100 }, 4);
+    const lv4Enemy = makeEnemy(21, { x: 600, y: 1000 }, { hp: 2000, maxHp: 2000 });
+    const hLv4 = createHarness([lv4Hero, lv4Enemy]);
+    const sLv4 = createHeroSystem();
+    lv4Hero.hp = lv4Hero.maxHp - 250;
+    expect(sLv4.hooks.onHeroSkillCast?.(hLv4.ctx, lv4Hero, 'W')).toBe(true);
+    sLv4.hooks.onHeroDamageTaken?.(hLv4.ctx, lv4Hero, lv4Enemy, 300, 'physical');
+    const lv4HpBefore = lv4Hero.hp;
+    hLv4.advanceTick(sLv4, Math.round(1.5 * SIM_TICK_RATE));
+    expect(lv4Hero.hp - lv4HpBefore).toBeCloseTo(
+      expectedStored * TIDEBREAKER_W_HEAL_RATIO_BY_RANK[1]!,
+      4,
+    );
+    expect(computeTidebreakerWPreview(makeTidebreaker(22, { x: 600, y: 1100 }, 1), [lv4Enemy], 100).expectedHeal).toBeCloseTo(
+      100 * TIDEBREAKER_W_HEAL_RATIO_BY_RANK[0]!,
+      4,
+    );
+    expect(computeTidebreakerWPreview(lv4Hero, [lv4Enemy], 100).expectedHeal).toBeCloseTo(
+      100 * TIDEBREAKER_W_HEAL_RATIO_BY_RANK[1]!,
+      4,
+    );
 
     // 校验 60% 最大生命值存储上限，避免极端爆发蓄出失控伤害
     const capHero = makeTidebreaker(30, { x: 600, y: 1100 }, 1);

@@ -205,7 +205,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     baseStats: {
       maxHp: 635,
       maxMana: 280,
-      hpRegen: 5.2,
+      hpRegen: 4.0,
       manaRegen: 5.2,
       attackDamage: 62,
       abilityPower: 0,
@@ -219,7 +219,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     growthStats: {
       maxHp: 57,
       maxMana: 22,
-      hpRegen: 0.42,
+      hpRegen: 0.5,
       manaRegen: 0.38,
       attackDamage: 4.4,
       abilityPower: 0,
@@ -265,9 +265,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         id: 'tidebreaker_w',
         name: '饮潮架势',
         targetType: 'self',
-        summary: '1.5 秒蓄势减伤 20%，记录期间承受伤害的 14% 于结束时反震周围并等额回血。',
+        summary: '1.5 秒蓄势减伤 20%，记录期间承受伤害的 14% 于结束时反震周围并按阶梯回血（60%/80%/100%）。',
         detail:
-          '摆出 1.5 秒饮潮架势获得 20% 伤害减免，同时记录期间承受伤害的 14%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按记录值等额回复自身生命。',
+          '摆出 1.5 秒饮潮架势获得 20% 伤害减免，同时记录期间承受伤害的 14%。架势结束时爆发气浪反震半径 190 码内敌人，造成基础值加记录值的物理伤害，并按 1/2/3 阶回复记录值的 60%/80%/100% 生命。',
         whenToCast:
           '预判首领重击、自爆体爆炸或被精英集火前的 1.5 秒内开启，吃满蓄势反震回血。',
         whenNotToCast:
@@ -282,7 +282,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         damageType: 'physical',
         baseValues: [54, 82, 112],
         adRatio: 0.39,
-        upgradeNote: '1/4/9 级强化：提高基础反震伤害并缩短架势冷却。',
+        upgradeNote: '1/4/9 级强化：提高基础反震伤害与蓄势回血比例（60%→80%→100%），缩短冷却。',
       },
       E: {
         slot: 'E',
@@ -1027,9 +1027,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       id: 'duskbell_passive',
       name: '余韵镇魂',
       summary:
-        '施放技能叠 1 层「钟韵」（上限 3 层）；下次普攻消耗全部层数震出范围魔伤钟波并自获护盾，满 3 层附减速。',
+        '施放技能或每受 6 次敌方伤害叠 1 层「钟韵」（上限 3 层，每层 +2% 减伤）；下次普攻清层震出魔伤钟波并刷新 3.5 秒护盾与 5% 减伤，满层附减速。',
       detail:
-        '每次施放 Q / F / E / R 积蓄 1 层「钟韵」（上限 3 层，持续 7 秒）。下一次普攻消耗全部层数，在 175 码范围震出青铜钟波造成魔法伤害并赋予自身持续 3.5 秒的护盾（层数越高伤害与护盾越厚）；消耗满 3 层时额外对命中敌军施加 25% 减速持续 1.5 秒。',
+        '每次施放 Q / F / E / R 或每承受 6 次敌方伤害（含 0.25 秒受击计次间隔）积蓄 1 层「钟韵」（上限 3 层，持续 7 秒），每持有 1 层提供 2% 伤害减免（满 3 层 6%）。下一次普攻消耗全部层数，在 175 码范围震出青铜钟波造成魔法伤害并刷新自身持续 3.5 秒的护盾与 5%「余韵护体」减伤（层数越高伤害与护盾越厚）；消耗满 3 层时额外对命中敌军施加 25% 减速持续 1.5 秒。',
     },
     skills: {
       Q: {
@@ -1137,9 +1137,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     },
     recommendedItems: [
       'steadfast_treads',
+      'fortress_cuirass',
       'warden_mantle',
       'bastion_aegis',
-      'fortress_cuirass',
     ],
   },
 ];

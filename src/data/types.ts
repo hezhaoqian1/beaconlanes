@@ -14,7 +14,7 @@ import {
   type EntityId,
   type GamePhase,
   type HeroRole,
-  type HeroSilhouette as ContractHeroSilhouette,
+  type HeroSilhouette,
   type ItemCategory,
   type LaneId,
   type MinionArchetype,
@@ -36,14 +36,12 @@ export type {
   TowerTier,
   Vec2,
   HeroRole,
+  HeroSilhouette,
   SkillSlot,
   ItemCategory,
   MinionArchetype,
   EliteAffix,
 };
-
-/** 英雄剪影标识：在共享 contracts.ts 6 剪影基础上扩展 'bell'（暮钟青铜古钟，待 Phase B 同步进 contracts.ts）。 */
-export type HeroSilhouette = ContractHeroSilhouette | 'bell';
 
 export type WavePhase = GamePhase;
 

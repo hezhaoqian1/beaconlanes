@@ -56,6 +56,7 @@ export function resolveTidebreakerQDashDistance(
 
 export const TIDEBREAKER_W_DR = 0.2;
 export const TIDEBREAKER_W_RECORD_RATIO = 0.14;
+export const TIDEBREAKER_W_HEAL_RATIO_BY_RANK: readonly number[] = Object.freeze([0.6, 0.8, 1.0]);
 export const TIDEBREAKER_W_MAX_STORED_HP_RATIO = 0.6;
 export const TIDEBREAKER_W_BURST_RADIUS = 190;
 export const TIDEBREAKER_W_COUNTER_FLASH_TICKS = Math.round(2.5 * SIM_TICK_RATE); // 2.5s = 150 ticks
@@ -66,8 +67,8 @@ export const TIDEBREAKER_E_SLOW_BY_RANK: readonly number[] = Object.freeze([0.3,
 export const TIDEBREAKER_E_SLOW_TICKS = 2 * SIM_TICK_RATE; // 120 ticks
 export const TIDEBREAKER_E_MARK_TICKS = 3 * SIM_TICK_RATE; // 180 ticks
 export const TIDEBREAKER_E_PULL_MAX_DISTANCE = 200;
-export const TIDEBREAKER_E_MARK_HEAL_BASE = 6;
-export const TIDEBREAKER_E_MARK_HEAL_HP_RATIO = 0.008;
+export const TIDEBREAKER_E_MARK_HEAL_BASE = 3;
+export const TIDEBREAKER_E_MARK_HEAL_HP_RATIO = 0.006;
 export const TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS = Math.round(0.6 * SIM_TICK_RATE); // 0.6s = 36 ticks
 
 export const TIDEBREAKER_R_RANGE = 620;
@@ -149,7 +150,7 @@ export interface TidebreakerHudSnapshot {
   readonly q2ExecuteFlashRemainingSeconds?: number;
   /** 最近一次 W「饮潮反震」到期引爆命中的敌军数量（闪耀期内有效）。 */
   readonly lastWCounterHitCount?: number;
-  /** 最近一次 W「饮潮反震」到期等额回血量（四舍五入，闪耀期内有效）。 */
+  /** 最近一次 W「饮潮反震」到期按阶回血量（60%/80%/100%，四舍五入，闪耀期内有效）。 */
   readonly lastWCounterHeal?: number;
   /** W「饮潮反震」到期反震反馈闪耀剩余秒数。 */
   readonly wCounterFlashRemainingSeconds?: number;
@@ -798,8 +799,13 @@ function fireStanceCounterBurst(
   }
 
   let healed = 0;
-  if (stored > 0 && isUnitAlive(ctx, hero)) {
-    healed = ctx.applyHeal(hero.id, hero.id, stored);
+  const healRatio =
+    TIDEBREAKER_W_HEAL_RATIO_BY_RANK[rankIdx] ??
+    TIDEBREAKER_W_HEAL_RATIO_BY_RANK[TIDEBREAKER_W_HEAL_RATIO_BY_RANK.length - 1] ??
+    1;
+  const healAmount = stored * healRatio;
+  if (healAmount > 0 && isUnitAlive(ctx, hero)) {
+    healed = ctx.applyHeal(hero.id, hero.id, healAmount);
   }
 
   state.lastWCounterHitCount = hitCount;
@@ -1028,7 +1034,7 @@ export function tickTidebreaker(
     }
   }
 
-  // 推进 W「饮潮架势」1.5 秒蓄势；到期引爆半径 190 码反震并等额回血
+  // 推进 W「饮潮架势」1.5 秒蓄势；到期引爆半径 190 码反震并按 1/2/3 阶回复 60%/80%/100% 记录承伤
   if (state.stanceTicks > 0 && currentTick !== state.stanceCreatedTick) {
     state.stanceTicks -= 1;
     if (state.stanceTicks <= 0) {
@@ -1251,7 +1257,7 @@ export function castTidebreakerSkill(
     }
 
     case 'W': {
-      // 饮潮架势（F 键）：1.5 秒 20% 减伤蓄势，记录 14% 承伤，到期反震 190 码并等额回血
+      // 饮潮架势（F 键）：1.5 秒 20% 减伤蓄势，记录 14% 承伤，到期反震 190 码并按阶回血（60%/80%/100%）
       if (isSkillOnCooldown(cds, 'W')) {
         return false;
       }
@@ -1823,7 +1829,7 @@ export function computeTidebreakerQPreview(
 }
 
 /**
- * 计算断潮客 W(F)「饮潮架势」190 码反震命中范围、减伤/记录比例、存储上限及叠加被动残血倍率的预计反震伤与等额回血（与实算 1:1 对齐）。
+ * 计算断潮客 W(F)「饮潮架势」190 码反震命中范围、减伤/记录比例、存储上限及叠加被动残血倍率的预计反震伤与按阶回血（60%/80%/100%，与实算 1:1 对齐）。
  */
 export function computeTidebreakerWPreview(
   hero: UnitState,
@@ -1854,7 +1860,11 @@ export function computeTidebreakerWPreview(
       safeNonNegative(hero.attackDamage) * (skill.adRatio ?? 0.4) +
       sanitizedStoredDamage) *
     damageMult;
-  const expectedHeal = sanitizedStoredDamage;
+  const healRatio =
+    TIDEBREAKER_W_HEAL_RATIO_BY_RANK[effectiveIdx] ??
+    TIDEBREAKER_W_HEAL_RATIO_BY_RANK[TIDEBREAKER_W_HEAL_RATIO_BY_RANK.length - 1] ??
+    1;
+  const expectedHeal = sanitizedStoredDamage * healRatio;
   const durationSeconds = skill.duration?.[effectiveIdx] ?? 1.5;
 
   const hitTargetIds: EntityId[] = [];

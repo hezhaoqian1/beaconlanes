@@ -263,9 +263,9 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         skillNames: { Q: '鸣铎震波', W: '青钟护垣', E: '定音镇魂', R: '巨钟镇岳' },
         recommendedItems: [
           'steadfast_treads',
+          'fortress_cuirass',
           'warden_mantle',
           'bastion_aegis',
-          'fortress_cuirass',
         ],
       },
     ];
@@ -692,9 +692,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expectDeepFrozen(contractHero, `contractHero.${hero.id}`);
       expect(contractHero?.id).toBe(hero.id);
       expect(contractHero?.role).toBe(hero.role);
-      const expectedContractSilhouette =
-        hero.silhouette === 'bell' ? 'shield' : hero.silhouette;
-      expect(contractHero?.silhouette).toBe(expectedContractSilhouette);
+      expect(contractHero?.silhouette).toBe(hero.silhouette);
       expect(contractHero?.accentColor).toBe(parseHexColor(hero.signatureColor));
       expect(contractHero?.skills.Q.cooldowns).toEqual(hero.skills.Q.cooldown);
       expect(contractHero?.skills.R.manaCosts).toEqual(hero.skills.R.manaCost);

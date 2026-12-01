@@ -17,7 +17,14 @@ import {
   DUSKBELL_E_PULL_DISTANCE,
   DUSKBELL_E_SILENCE_TICKS_BY_RANK,
   DUSKBELL_MAX_CHIME_STACKS,
+  DUSKBELL_PASSIVE_DR_PER_STACK,
   DUSKBELL_PASSIVE_FLASH_TICKS,
+  DUSKBELL_PASSIVE_GUARD_DR,
+  DUSKBELL_PASSIVE_HIT_ICD_TICKS,
+  DUSKBELL_PASSIVE_HITS_PER_STACK,
+  DUSKBELL_PASSIVE_SHIELD_BASE,
+  DUSKBELL_PASSIVE_SHIELD_HP_RATIO,
+  DUSKBELL_PASSIVE_SHIELD_TICKS,
   DUSKBELL_PASSIVE_SLOW_MAGNITUDE,
   DUSKBELL_Q_KNOCKBACK_DISTANCE,
   DUSKBELL_Q_MR_SHRED_RATIO,
@@ -36,6 +43,7 @@ import {
   computeDuskbellWPreview,
   createDuskbellRuntimeState,
   onDuskbellBasicAttack,
+  onDuskbellDamageTaken,
   snapshotDuskbellRuntime,
   tickDuskbell,
 } from '../duskbell';
@@ -83,7 +91,7 @@ function makeDuskbell(id: EntityId, pos: Vec2, level = 12): UnitState {
     accentColor: 0x2dd4bf,
     name: def.name,
     heroId: 'duskbell',
-    silhouette: 'shield',
+    silhouette: 'bell',
     isPlayer: id === 1,
     level,
     xp: 0,
@@ -285,7 +293,9 @@ function createMockWorld(units: UnitState[]): MockWorldHarness {
       if (!target || !target.alive) return;
       target.statuses.push({ ...effect, id: `st_${nextStatusId++}` });
       if (effect.kind === 'shield') {
-        target.shield += effect.magnitude;
+        target.shield = target.statuses
+          .filter((s) => s.kind === 'shield' && s.remainingTicks > 0 && s.magnitude > 0)
+          .reduce((sum, s) => sum + s.magnitude, 0);
       }
       statusLog.push({ targetId, effect });
     },
@@ -642,7 +652,110 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
     heroSystem.reset();
     const snapReset = heroSystem.getDuskbellSnapshot(hero.id);
     expect(snapReset.chimeStacks).toBe(0);
+    expect(snapReset.passiveDrPercent).toBe(0);
     expect(snapReset.wFortifyRemainingSeconds).toBe(0);
     expect(snapReset.lastPassiveStacksConsumed).toBe(0);
+  });
+
+  it('stacks chime via enemy hits with 0.25s ICD, maintains passive DR (2%/stack & 5% guard), refreshes passive shield without additive stacking, and clears DR on death', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 10);
+    const enemy = makeEnemy(10, { x: 800, y: 730 }, { hp: 2000, maxHp: 2000 });
+    const harness = createMockWorld([hero, enemy]);
+    const state = createDuskbellRuntimeState();
+
+    // 同帧连续 6 次受击仅计 1 次（受 0.25s ICD 保护，防止瞬间叠满）
+    for (let i = 0; i < DUSKBELL_PASSIVE_HITS_PER_STACK; i += 1) {
+      onDuskbellDamageTaken(harness.ctx, hero, enemy, 25, state);
+    }
+    expect(state.chimeStacks).toBe(0);
+    expect(state.passiveHitsTowardChime).toBe(1);
+
+    // 每次推进完整 ICD 后再受击 5 次 -> 凑满 6 次叠出 1 层钟韵与 2% 常驻减伤
+    for (let i = 1; i < DUSKBELL_PASSIVE_HITS_PER_STACK; i += 1) {
+      for (let t = 0; t < DUSKBELL_PASSIVE_HIT_ICD_TICKS; t += 1) {
+        tickDuskbell(harness.ctx, hero, state);
+        harness.advanceTick(1);
+      }
+      onDuskbellDamageTaken(harness.ctx, hero, enemy, 25, state);
+    }
+    expect(state.chimeStacks).toBe(1);
+    expect(snapshotDuskbellRuntime(state).passiveDrPercent).toBe(
+      Math.round(DUSKBELL_PASSIVE_DR_PER_STACK * 100),
+    );
+    expect(
+      hero.statuses.filter((s) => s.kind === 'damage_reduction' && s.id === state.passiveDrStatusId),
+    ).toHaveLength(1);
+
+    // 普攻清层：赋予被动护盾与 5% 余韵护体减伤；再叠 1 层后二次普攻原位刷新护盾而不无限叠层（校验 hero.shield 与 status.magnitude 精确不翻倍）
+    const firstWave = onDuskbellBasicAttack(harness.ctx, hero, enemy, state, 0);
+    expect(firstWave.triggeredChimeWave).toBe(true);
+    expect(snapshotDuskbellRuntime(state).passiveDrPercent).toBe(
+      Math.round(DUSKBELL_PASSIVE_GUARD_DR * 100),
+    );
+    const firstShields = hero.statuses.filter((s) => s.kind === 'shield');
+    expect(firstShields).toHaveLength(1);
+    expect(hero.shield).toBeCloseTo(firstWave.shieldGranted, 4);
+    expect(firstShields[0]!.magnitude).toBeCloseTo(firstWave.shieldGranted, 4);
+
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 700 })).toBe(true);
+    const secondWave = onDuskbellBasicAttack(harness.ctx, hero, enemy, state, 0);
+    expect(secondWave.triggeredChimeWave).toBe(true);
+    const secondShields = hero.statuses.filter((s) => s.kind === 'shield');
+    expect(secondShields).toHaveLength(1);
+    expect(hero.shield).toBeCloseTo(secondWave.shieldGranted, 4);
+    expect(secondShields[0]!.magnitude).toBeCloseTo(secondWave.shieldGranted, 4);
+
+    // 阵亡时彻底清零被动 DR、被动护盾状态与护体计时
+    hero.hp = 0;
+    hero.alive = false;
+    tickDuskbell(harness.ctx, hero, state);
+    expect(state.passiveDrStatusId).toBeNull();
+    expect(state.passiveShieldStatusId).toBeNull();
+    expect(state.passiveGuardTicks).toBe(0);
+    expect(state.passiveHitsTowardChime).toBe(0);
+    expect(hero.shield).toBe(0);
+    expect(hero.statuses.some((s) => s.kind === 'damage_reduction' || s.kind === 'shield')).toBe(
+      false,
+    );
+    expect(DUSKBELL_PASSIVE_SHIELD_TICKS).toBeGreaterThan(0);
+  });
+
+  it('prevents beacon_censer (+22% ember_blessing) 1.22^N exponential compounding across repeated passive shield refreshes', () => {
+    const heroSystem = createHeroSystem();
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 10);
+    hero.items = ['beacon_censer'];
+    syncHeroUnitStats(hero);
+    hero.hp = hero.maxHp;
+    hero.mana = hero.maxMana;
+    const enemy = makeEnemy(10, { x: 800, y: 720 }, { hp: 5000, maxHp: 5000 });
+    const harness = createMockWorld([hero, enemy]);
+
+    // 先叠满 3 层清层获得香炉增幅后的 3 层被动盾（单次 * 1.22），再连续 4 次 1 层刷新，护盾严禁呈 1.22^N 指数增长
+    const expected3StackAmpShield =
+      (DUSKBELL_PASSIVE_SHIELD_BASE + hero.maxHp * DUSKBELL_PASSIVE_SHIELD_HP_RATIO) *
+      (0.65 + 0.35 * 3) *
+      1.22;
+
+    expect(heroSystem.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', { x: 800, y: 700 })).toBe(true);
+    hero.skillCooldownTicks!.Q = 0;
+    expect(heroSystem.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', { x: 800, y: 700 })).toBe(true);
+    hero.skillCooldownTicks!.Q = 0;
+    expect(heroSystem.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', { x: 800, y: 700 })).toBe(true);
+    heroSystem.hooks.onHeroDamageDealt?.(harness.ctx, hero, enemy, 80, 'physical', 'basic_attack');
+    expect(hero.shield).toBeCloseTo(expected3StackAmpShield, 2);
+
+    for (let i = 0; i < 4; i += 1) {
+      hero.skillCooldownTicks!.Q = 0;
+      hero.mana = hero.maxMana;
+      expect(heroSystem.hooks.onHeroSkillCast?.(harness.ctx, hero, 'Q', { x: 800, y: 700 })).toBe(
+        true,
+      );
+      heroSystem.hooks.onHeroDamageDealt?.(harness.ctx, hero, enemy, 80, 'physical', 'basic_attack');
+    }
+
+    const activeShields = hero.statuses.filter((s) => s.kind === 'shield' && s.remainingTicks > 0);
+    expect(activeShields).toHaveLength(1);
+    expect(hero.shield).toBeCloseTo(expected3StackAmpShield, 2);
+    expect(activeShields[0]!.magnitude).toBeCloseTo(expected3StackAmpShield, 2);
   });
 });
