@@ -29,6 +29,7 @@ import {
   loadSavedMapId,
   parseMapId,
 } from '../sim/lanes/map.ts';
+import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import {
   computeDailyChallengeSeed,
   formatDailyDateKey,
@@ -302,6 +303,8 @@ export class BattleScene extends Phaser.Scene {
     windplumeByUnitId: this.windplumeHintsScratch,
   };
   private cachedPlayerHeroIdx = -1;
+  private lastIntelWavePhaseKey = '';
+  private cachedUpcomingWaveIntel: UpcomingWaveIntel | null = null;
 
   private cleanedUp = false;
 
@@ -473,6 +476,7 @@ export class BattleScene extends Phaser.Scene {
     // Render opening snapshot immediately on frame 0
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
+    this.syncUpcomingWaveIntel(this.latestView, true);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -597,6 +601,7 @@ export class BattleScene extends Phaser.Scene {
     const aimPreview = this.prepCamp.isOpen() ? null : this.buildAimPreview();
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
+    const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
       ? null
@@ -611,7 +616,7 @@ export class BattleScene extends Phaser.Scene {
       altarView,
     );
     if (this.prepCamp.isOpen()) {
-      this.prepCamp.update(this.latestView, this.canTradeInCamp());
+      this.prepCamp.update(this.latestView, this.canTradeInCamp(), upcomingIntel);
     }
     if (this.liveScoreboard?.isOpen() && this.liveScoreboard.needsRefresh(this.latestView)) {
       this.liveScoreboard.update(
@@ -674,6 +679,8 @@ export class BattleScene extends Phaser.Scene {
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
+    this.lastIntelWavePhaseKey = '';
+    this.cachedUpcomingWaveIntel = null;
 
     this.syncHeroSkillMetadata(playerHeroId);
     const diffCfg = getDifficultyConfig(this.currentDifficulty);
@@ -810,6 +817,7 @@ export class BattleScene extends Phaser.Scene {
     this.startWorld(retrySeed);
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
+    this.syncUpcomingWaveIntel(this.latestView, true);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -1523,6 +1531,23 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  private syncUpcomingWaveIntel(
+    view: SimWorldView,
+    forceNotify = false,
+  ): UpcomingWaveIntel | null {
+    const key = `${view.phase}:${view.wave}:${view.seed}`;
+    const changed = key !== this.lastIntelWavePhaseKey;
+    if (changed) {
+      this.lastIntelWavePhaseKey = key;
+      this.cachedUpcomingWaveIntel =
+        view.phase === 'prep' ? (this.world.getUpcomingWaveIntel?.() ?? null) : null;
+    }
+    if (changed || forceNotify) {
+      this.hud.setUpcomingWaveIntel?.(this.cachedUpcomingWaveIntel);
+    }
+    return this.cachedUpcomingWaveIntel;
+  }
+
   private togglePrepCamp(): void {
     if (this.cleanedUp) {
       return;
@@ -1531,7 +1556,8 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     this.soundEngine.unlock();
-    this.prepCamp.toggle(this.latestView, this.canTradeInCamp());
+    const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
+    this.prepCamp.toggle(this.latestView, this.canTradeInCamp(), upcomingIntel);
   }
 
   private toggleScoreboard(): void {
@@ -1743,6 +1769,8 @@ export class BattleScene extends Phaser.Scene {
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
+    this.lastIntelWavePhaseKey = '';
+    this.cachedUpcomingWaveIntel = null;
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();
     this.prepCamp?.destroy();
