@@ -284,10 +284,10 @@ const HUD_CSS = `
   right: 14px;
   min-width: 274px;
   max-width: 318px;
-  padding: 10px 12px;
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .bl-hud-wave-row {
   display: flex;
@@ -320,7 +320,7 @@ const HUD_CSS = `
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: rgba(20, 29, 60, 0.65);
   border: 1px solid rgba(130, 154, 214, 0.18);
@@ -570,6 +570,12 @@ const HUD_CSS = `
   transform: translateY(-2px);
   border-color: #ffe399;
 }
+.bl-hud-btn.is-shop-ready {
+  border-color: rgba(114, 240, 198, 0.92);
+  background: linear-gradient(180deg, rgba(24, 72, 66, 0.96), rgba(16, 46, 52, 0.96));
+  color: #dcfff3;
+  box-shadow: 0 0 12px rgba(91, 227, 184, 0.32);
+}
 .bl-hud-skill-card.is-oom {
   border-color: rgba(88, 166, 255, 0.45);
 }
@@ -581,6 +587,10 @@ const HUD_CSS = `
 }
 .bl-hud-skill-card.is-ult {
   border-color: rgba(242, 184, 75, 0.92);
+}
+.bl-hud-skill-card.is-just-unlocked {
+  border-color: #8bf7d0;
+  box-shadow: 0 0 0 2px rgba(91, 227, 184, 0.85), 0 0 22px rgba(242, 184, 75, 0.72);
 }
 .bl-hud-skill-top {
   width: 100%;
@@ -868,6 +878,10 @@ const HUD_CSS = `
 }
 .bl-hud-bossbar:hover {
   border-color: #f4a4ff;
+}
+.bl-hud-bossbar.is-shielded {
+  border-color: rgba(255, 224, 125, 0.94);
+  box-shadow: 0 0 18px rgba(242, 184, 75, 0.34), 0 8px 24px rgba(4, 7, 18, 0.72);
 }
 .bl-hud-root.has-breach-strip .bl-hud-bossbar {
   top: 54px;
@@ -2432,6 +2446,7 @@ interface SkillCardRefs {
   lastReady: boolean | null;
   lastOnCdOrLocked: boolean | null;
   lastOom: boolean | null;
+  lastJustUnlocked: boolean | null;
   lastCdMaskHeight: string;
   lastCdText: string;
 }
@@ -2655,7 +2670,21 @@ export class M0Hud {
 
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly prevCooldownTicks: Record<SkillSlot, number> = { Q: 0, W: 0, E: 0, R: 0 };
+  private readonly prevSkillLocked: Record<SkillSlot, boolean | null> = {
+    Q: null,
+    W: null,
+    E: null,
+    R: null,
+  };
+  private readonly skillUnlockFlashUntilTick: Record<SkillSlot, number> = {
+    Q: -1,
+    W: -1,
+    E: -1,
+    R: -1,
+  };
   private readonly observedMaxCdTicks: Record<SkillSlot, number>;
+  private lastCampBtnText = '营市·修塔 B';
+  private lastShopReady = false;
 
   private currentRepairTowerId: EntityId | null = null;
   private lastRepairBtnText = '';
@@ -3236,6 +3265,7 @@ export class M0Hud {
         lastReady: null,
         lastOnCdOrLocked: null,
         lastOom: null,
+        lastJustUnlocked: null,
         lastCdMaskHeight: '',
         lastCdText: '',
       };
@@ -3795,7 +3825,10 @@ export class M0Hud {
     }
     this.lastAnnouncedPhaseKey = '';
     this.campOpen = false;
+    this.lastCampBtnText = '营市·修塔 B';
+    this.lastShopReady = false;
     this.campBtn.textContent = '营市·修塔 B';
+    this.campBtn.classList.remove('is-shop-ready');
     this.scoreboardBtn.textContent = '战况 Tab';
     this.scoreboardBtn.classList.remove('is-primary');
     this.pauseBtn.textContent = '暂停 Esc';
@@ -3848,6 +3881,11 @@ export class M0Hud {
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
       const slot = SKILL_SLOTS[i];
       this.prevCooldownTicks[slot] = 0;
+      this.prevSkillLocked[slot] = null;
+      this.skillUnlockFlashUntilTick[slot] = -1;
+      const cardRef = this.skillCards[slot];
+      cardRef.lastJustUnlocked = null;
+      cardRef.button.classList.remove('is-just-unlocked');
       this.observedMaxCdTicks[slot] = Math.round(
         this.skillCards[slot].spec.fallbackCooldownSec * SIM_TICK_RATE,
       );
@@ -3869,7 +3907,7 @@ export class M0Hud {
       'has-top-edge-alert',
       'has-prep-intel',
     );
-    this.bossBarEl.classList.remove('is-visible');
+    this.bossBarEl.classList.remove('is-visible', 'is-shielded');
     this.currentBossLane = null;
     this.lastBossBarKey = '';
     this.upcomingWaveIntel = null;
@@ -4266,7 +4304,10 @@ export class M0Hud {
     if (open) {
       this.endMinimapDrag(false);
     }
-    this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
+    const nextText = open ? '关闭营市 B' : this.lastShopReady ? '营市·可买装 B' : '营市·修塔 B';
+    this.lastCampBtnText = nextText;
+    this.campBtn.textContent = nextText;
+    this.campBtn.classList.toggle('is-shop-ready', !open && this.lastShopReady);
   }
 
   setScoreboardOpen(open: boolean): void {
@@ -4356,6 +4397,7 @@ export class M0Hud {
     this.updateTopRight(
       view,
       beaconUnit,
+      playerHero,
       damagedTower,
       rebuildReadyTower,
       rebuildWaitingTower,
@@ -4367,7 +4409,7 @@ export class M0Hud {
     this.updateBeastChip(activeBeast, maxBeastBuffTicks, view.phase);
     this.syncPrepIntelBar(view.phase);
     this.updateHeroPanel(playerHero);
-    this.updateSkillCards(playerHero, view.phase);
+    this.updateSkillCards(playerHero, view.phase, view.tick);
     this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower);
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
@@ -4476,6 +4518,7 @@ export class M0Hud {
   private updateTopRight(
     view: SimWorldView,
     beacon: UnitState | null,
+    playerHero: UnitState | null,
     damagedTower: UnitState | null,
     rebuildReadyTower: UnitState | null,
     rebuildWaitingTower: UnitState | null,
@@ -4746,6 +4789,27 @@ export class M0Hud {
     const showPauseBtn =
       Boolean(this.callbacks.onTogglePause) && (view.phase === 'prep' || view.phase === 'wave');
     const campPrimary = view.phase === 'prep' && !this.campOpen;
+    const itemCount = playerHero?.items?.length ?? 0;
+    const shopReadyNudge =
+      showCampBtn &&
+      view.activeLanes.length > 1 &&
+      view.phase === 'prep' &&
+      !this.campOpen &&
+      itemCount < 6 &&
+      (view.economy.gold >= 1000 || (view.wave >= 2 && itemCount === 0 && view.economy.gold >= 450));
+    const desiredCampText = this.campOpen
+      ? '关闭营市 B'
+      : shopReadyNudge
+        ? '营市·可买装 B'
+        : '营市·修塔 B';
+    if (desiredCampText !== this.lastCampBtnText) {
+      this.lastCampBtnText = desiredCampText;
+      this.campBtn.textContent = desiredCampText;
+    }
+    if (shopReadyNudge !== this.lastShopReady) {
+      this.lastShopReady = shopReadyNudge;
+      this.campBtn.classList.toggle('is-shop-ready', shopReadyNudge);
+    }
     const showStartWaveBtn = view.phase === 'prep';
     const repairVisible = damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave');
     const repairDisabled = view.economy.gold < this.repairCost;
@@ -5135,7 +5199,7 @@ export class M0Hud {
     }
   }
 
-  private updateSkillCards(hero: UnitState | null, phase: GamePhase): void {
+  private updateSkillCards(hero: UnitState | null, phase: GamePhase, tick: number): void {
     const canAct = hero !== null && hero.alive && (phase === 'prep' || phase === 'wave');
 
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
@@ -5151,6 +5215,20 @@ export class M0Hud {
 
       const rank = hero?.skillRanks?.[slot] ?? 1;
       const isLocked = rank <= 0;
+      if (hero !== null) {
+        if (this.prevSkillLocked[slot] === true && !isLocked) {
+          this.skillUnlockFlashUntilTick[slot] = tick + Math.round(3.25 * SIM_TICK_RATE);
+        }
+        this.prevSkillLocked[slot] = isLocked;
+      }
+      const justUnlocked =
+        !isLocked &&
+        this.skillUnlockFlashUntilTick[slot] >= 0 &&
+        tick <= this.skillUnlockFlashUntilTick[slot];
+      if (justUnlocked !== refs.lastJustUnlocked) {
+        refs.lastJustUnlocked = justUnlocked;
+        refs.button.classList.toggle('is-just-unlocked', justUnlocked);
+      }
       const onCd = cdTicks > 0;
       const costs = refs.spec.manaCosts;
       const effectiveManaCost =
@@ -5361,7 +5439,7 @@ export class M0Hud {
       if (this.lastBossBarKey !== 'hidden') {
         this.lastBossBarKey = 'hidden';
         this.currentBossLane = null;
-        this.bossBarEl.classList.remove('is-visible');
+        this.bossBarEl.classList.remove('is-visible', 'is-shielded');
         this.root.classList.remove('has-boss-bar');
       }
       return;
@@ -5370,6 +5448,7 @@ export class M0Hud {
     const hp = Math.max(0, Math.ceil(boss.hp));
     const maxHp = Math.max(1, Math.ceil(boss.maxHp));
     const shield = Math.max(0, Math.ceil(boss.shield));
+    const isShielded = shield >= 1;
     const laneTag = boss.lane ? LANE_LABELS[boss.lane] : '全线';
     const nextKey = `${boss.id}|${hp}|${maxHp}|${shield}|${laneTag}`;
     if (nextKey === this.lastBossBarKey) {
@@ -5383,10 +5462,12 @@ export class M0Hud {
     const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
 
     this.bossBarEl.classList.add('is-visible');
+    this.bossBarEl.classList.toggle('is-shielded', isShielded);
     this.root.classList.add('has-boss-bar');
-    this.bossNameEl.textContent = `首领 · ${boss.name}（${laneTag}）`;
-    this.bossMetaEl.textContent =
-      shield >= 1 ? `${hp} (+${shield}) / ${maxHp}` : `${hp} / ${maxHp}`;
+    this.bossNameEl.textContent = isShielded
+      ? `首领 · ${boss.name}（${laneTag} · 集火破盾!）`
+      : `首领 · ${boss.name}（${laneTag}）`;
+    this.bossMetaEl.textContent = isShielded ? `${hp} (+${shield}) / ${maxHp}` : `${hp} / ${maxHp}`;
     this.bossHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
     this.bossShieldFillEl.style.left = `${hpPct.toFixed(1)}%`;
     this.bossShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;

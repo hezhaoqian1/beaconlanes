@@ -385,6 +385,7 @@ export class BattlefieldRenderer {
   private readonly scratchHeroes: UnitState[] = [];
 
   private staticLayoutKey = '';
+  private prevPlayerLevel: number | null = null;
   private elapsedTime = 0;
   private floatSpawnCounter = 0;
   private floatSpawnsThisFrame = 0;
@@ -463,6 +464,7 @@ export class BattlefieldRenderer {
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
+    this.prevPlayerLevel = null;
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
@@ -589,6 +591,81 @@ export class BattlefieldRenderer {
           prev.y = u.pos.y;
         } else {
           this.prevHeroPositions.set(u.id, { x: u.pos.x, y: u.pos.y });
+        }
+        if (u.id === view.playerHeroId) {
+          const lv = u.level ?? 1;
+          if (this.prevPlayerLevel !== null && u.alive && lv > this.prevPlayerLevel) {
+            if (this.prevPlayerLevel < 6 && lv >= 6) {
+              this.spawnEffect({
+                kind: 'pillar',
+                x: u.pos.x,
+                y: u.pos.y,
+                endX: u.pos.x,
+                endY: u.pos.y,
+                angle: 0,
+                startRadius: 20,
+                endRadius: 112,
+                color: COLOR_AMBER_GOLD,
+                duration: 0.65,
+              });
+              this.spawnEffect({
+                kind: 'ring',
+                x: u.pos.x,
+                y: u.pos.y,
+                endX: u.pos.x,
+                endY: u.pos.y,
+                angle: 0,
+                startRadius: 24,
+                endRadius: 118,
+                color: 0x7ef5cf,
+                duration: 0.7,
+              });
+              this.spawnFloatingText(
+                u.pos.x,
+                u.pos.y - 70,
+                '★ 解锁大招 [R]!',
+                '#ffe58f',
+                1.28,
+                1.5,
+                true,
+              );
+            } else if (this.prevPlayerLevel < 2 && lv >= 2) {
+              this.spawnEffect({
+                kind: 'ring',
+                x: u.pos.x,
+                y: u.pos.y,
+                endX: u.pos.x,
+                endY: u.pos.y,
+                angle: 0,
+                startRadius: 18,
+                endRadius: 88,
+                color: 0x5be3b8,
+                duration: 0.56,
+              });
+              this.spawnEffect({
+                kind: 'ring',
+                x: u.pos.x,
+                y: u.pos.y,
+                endX: u.pos.x,
+                endY: u.pos.y,
+                angle: 0,
+                startRadius: 12,
+                endRadius: 60,
+                color: COLOR_AMBER_GOLD,
+                duration: 0.44,
+              });
+              this.spawnFloatingText(
+                u.pos.x,
+                u.pos.y - 68,
+                '★ 解锁 [E] 技能!',
+                '#8cf7dc',
+                1.22,
+                1.35,
+                true,
+              );
+            }
+          }
+          this.prevPlayerLevel = lv;
         }
       } else if (u.kind === 'tower' && u.team === 'ally') {
         const level = u.towerLevel ?? 1;
@@ -754,6 +831,7 @@ export class BattlefieldRenderer {
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
+    this.prevPlayerLevel = null;
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();

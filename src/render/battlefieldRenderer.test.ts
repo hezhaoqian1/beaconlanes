@@ -1706,4 +1706,72 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.reset();
     renderer.destroy();
   });
+
+  it('celebrates player hero skill unlocks at Lv.2 ([E]) and Lv.6 ([R]) with zero-earcut rings and zero frame-0 false positives', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as unknown as Phaser.Scene);
+    const world = new SimWorld({
+      seed: 20261210,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+
+    // Frame 0 at Lv.1 (or even if joining directly at Lv.6): never fires a phantom unlock callout
+    renderer.render(baseView, [], 1 / 60);
+    expect(createdTexts.filter((t) => t.visible && t.text.includes('解锁'))).toHaveLength(0);
+
+    // Lv.1 -> Lv.2 paired with real level_up event emits both without vertical text overlap (>= 28px apart)
+    const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const lv2View: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => (u.id === baseView.playerHeroId ? { ...u, level: 2 } : u)),
+    };
+    const lv2Events: SimEvent[] = [
+      { type: 'level_up', tick: 2, heroId: baseView.playerHeroId, newLevel: 2 },
+    ];
+    renderer.render(lv2View, lv2Events, 1 / 60);
+    const lv2Callout = createdTexts.find((t) => t.visible && t.text === '升级! Lv.2');
+    const eUnlockCallout = createdTexts.find((t) => t.visible && t.text === '★ 解锁 [E] 技能!');
+    expect(lv2Callout).toBeDefined();
+    expect(eUnlockCallout).toBeDefined();
+    expect(lv2Callout!.y - eUnlockCallout!.y).toBeGreaterThanOrEqual(28);
+    expect(eUnlockCallout!.y).toBeLessThan(playerHero.pos.y - 60);
+
+    // Lv.2 -> Lv.5 emits no duplicate E/R unlock callout
+    const lv5View: SimWorldView = {
+      ...lv2View,
+      units: lv2View.units.map((u) => (u.id === baseView.playerHeroId ? { ...u, level: 5 } : u)),
+    };
+    renderer.render(lv5View, [], 1 / 60);
+    expect(createdTexts.filter((t) => t.visible && t.text === '★ 解锁大招 [R]!')).toHaveLength(0);
+
+    // Lv.5 -> Lv.6 paired with real level_up event emits both without vertical text overlap (>= 30px apart)
+    const lv6View: SimWorldView = {
+      ...lv5View,
+      units: lv5View.units.map((u) => (u.id === baseView.playerHeroId ? { ...u, level: 6 } : u)),
+    };
+    const lv6Events: SimEvent[] = [
+      { type: 'level_up', tick: 6, heroId: baseView.playerHeroId, newLevel: 6 },
+    ];
+    renderer.render(lv6View, lv6Events, 1 / 60);
+    const lv6Callout = createdTexts.find((t) => t.visible && t.text === '升级! Lv.6');
+    const rUnlockCallout = createdTexts.find((t) => t.visible && t.text === '★ 解锁大招 [R]!');
+    expect(lv6Callout).toBeDefined();
+    expect(rUnlockCallout).toBeDefined();
+    expect(lv6Callout!.y - rUnlockCallout!.y).toBeGreaterThanOrEqual(30);
+
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      const counts = g.__counts as { earcutCalls: number };
+      totalEarcut += counts.earcutCalls;
+    }
+    expect(totalEarcut).toBe(0);
+
+    renderer.reset();
+    // After reset, priming at Lv.6 must NOT re-fire unlock text
+    renderer.render(lv6View, [], 1 / 60);
+    expect(createdTexts.filter((t) => t.visible && t.text.includes('解锁'))).toHaveLength(0);
+    renderer.destroy();
+  });
 });
