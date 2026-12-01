@@ -12,6 +12,7 @@ import {
   type ZoneEffectState,
 } from '../../contracts';
 import { createRng } from '../../core/rng';
+import { SimWorld } from '../../core/world';
 import {
   DUSKBELL_CHIME_DECAY_TICKS,
   DUSKBELL_E_PULL_DISTANCE,
@@ -28,7 +29,9 @@ import {
   DUSKBELL_PASSIVE_SHIELD_TICKS,
   DUSKBELL_PASSIVE_SLOW_MAGNITUDE,
   DUSKBELL_Q_KNOCKBACK_DISTANCE,
+  DUSKBELL_Q_MR_SHRED_MIN_FLAT,
   DUSKBELL_Q_MR_SHRED_RATIO,
+  DUSKBELL_Q_MR_SHRED_TICKS,
   DUSKBELL_Q_RANGE,
   DUSKBELL_R_ALLY_DR,
   DUSKBELL_R_DURATION_TICKS,
@@ -52,7 +55,7 @@ import {
   tickDuskbell,
 } from '../duskbell';
 import { createHeroSystem } from '../hooks';
-import { syncHeroUnitStats } from '../leveling';
+import { getXpToNextLevel, syncHeroUnitStats } from '../leveling';
 
 interface MockWorldHarness {
   readonly ctx: SimContext;
@@ -968,5 +971,302 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
     expect(state.sanctuaries).toHaveLength(0);
     expect(harness.damageLog.filter((d) => d.sourceKind === 'dot')).toHaveLength(8);
     expect(harness.damageLog.filter((d) => d.sourceKind === 'skill')).toHaveLength(1);
+  });
+
+  it('[SliceA P1-5] safely rejects castDuskbellSkill on non-finite hero.mana or cooldownTicks without mutating state', () => {
+    // 1) Corrupt hero.mana (NaN / +Infinity / -Infinity) rejects all slots cleanly
+    for (const badMana of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+      const enemy = makeEnemy(10, { x: 800, y: 660 }, { hp: 2000, maxHp: 2000 });
+      const harness = createMockWorld([hero, enemy]);
+      const state = createDuskbellRuntimeState();
+      hero.mana = badMana;
+
+      for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+        expect(castDuskbellSkill(harness.ctx, hero, slot, state, 0, 0, { x: 800, y: 660 })).toBe(
+          false,
+        );
+      }
+      expect(Object.is(hero.mana, badMana)).toBe(true);
+      expect(hero.skillCooldownTicks).toEqual({ Q: 0, W: 0, E: 0, R: 0 });
+      expect(state.chimeStacks).toBe(0);
+      expect(harness.events).toHaveLength(0);
+      expect(harness.zones).toHaveLength(0);
+      expect(harness.damageLog).toHaveLength(0);
+      expect(enemy.hp).toBe(2000);
+    }
+
+    // 2) Corrupt cooldownTicks (NaN / +Infinity / -Infinity) blocks only that slot without spending mana or mutating cooldown
+    for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+      const enemy = makeEnemy(10, { x: 800, y: 660 }, { hp: 2000, maxHp: 2000 });
+      const harness = createMockWorld([hero, enemy]);
+      const state = createDuskbellRuntimeState();
+      const manaBefore = hero.mana;
+      hero.skillCooldownTicks!.Q = badCd;
+
+      expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 660 })).toBe(
+        false,
+      );
+      expect(hero.mana).toBe(manaBefore);
+      expect(Object.is(hero.skillCooldownTicks!.Q, badCd)).toBe(true);
+      expect(state.chimeStacks).toBe(0);
+      expect(harness.events).toHaveLength(0);
+      expect(harness.zones).toHaveLength(0);
+      expect(harness.damageLog).toHaveLength(0);
+      expect(enemy.hp).toBe(2000);
+
+      // Healthy slot W still casts normally
+      expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+    }
+
+    // 3) Uninitialized skillCooldownTicks stays undefined when hero.mana is NaN; corrupt E/R slots reject cleanly too
+    const uninitHero = makeDuskbell(2, { x: 800, y: 800 }, 12);
+    delete uninitHero.skillCooldownTicks;
+    uninitHero.mana = Number.NaN;
+    const uninitHarness = createMockWorld([uninitHero]);
+    const uninitState = createDuskbellRuntimeState();
+    expect(castDuskbellSkill(uninitHarness.ctx, uninitHero, 'Q', uninitState, 0, 0)).toBe(false);
+    expect(uninitHero.skillCooldownTicks).toBeUndefined();
+
+    const slotHero = makeDuskbell(3, { x: 800, y: 800 }, 12);
+    const slotHarness = createMockWorld([slotHero]);
+    const slotState = createDuskbellRuntimeState();
+    slotHero.skillCooldownTicks!.E = Number.NaN;
+    slotHero.skillCooldownTicks!.R = Number.NEGATIVE_INFINITY;
+    expect(castDuskbellSkill(slotHarness.ctx, slotHero, 'E', slotState, 0, 0, { x: 800, y: 660 })).toBe(
+      false,
+    );
+    expect(castDuskbellSkill(slotHarness.ctx, slotHero, 'R', slotState, 0, 0, { x: 800, y: 660 })).toBe(
+      false,
+    );
+    expect(slotState.chimeStacks).toBe(0);
+    expect(castDuskbellSkill(slotHarness.ctx, slotHero, 'Q', slotState, 0, 0, { x: 800, y: 660 })).toBe(
+      true,
+    );
+  });
+
+  it('[SliceA P2-6-2] refreshes same-source Q mr_shred in place on elite and night beast without stacking duplicates while preserving foreign mr_shred', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    const elite = makeEnemy(
+      10,
+      { x: 800, y: 660 },
+      { minionArchetype: 'elite', eliteAffix: 'fortified', hp: 5000, maxHp: 5000, magicResist: 60 },
+    );
+    // Foreign mr_shred from another source must remain independent
+    elite.statuses.push({
+      id: 'foreign_shred',
+      kind: 'mr_shred',
+      sourceId: 99,
+      remainingTicks: 150,
+      magnitude: 6,
+    });
+    const beast = makeEnemy(
+      11,
+      { x: 820, y: 620 },
+      { kind: 'beast', team: 'neutral', hp: 5000, maxHp: 5000, magicResist: 50 },
+    );
+    const harness = createMockWorld([hero, elite, beast]);
+    const state = createDuskbellRuntimeState();
+    const aimPos: Vec2 = { x: 800, y: 500 };
+
+    // First Q hit: applies 1 same-source mr_shred on elite & beast
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, aimPos)).toBe(true);
+    expect(state.lastQShredCount).toBe(2);
+
+    const eliteOwnShreds1 = elite.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id,
+    );
+    const beastOwnShreds1 = beast.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id,
+    );
+    expect(eliteOwnShreds1).toHaveLength(1);
+    expect(eliteOwnShreds1[0]!.magnitude).toBe(Math.round(60 * DUSKBELL_Q_MR_SHRED_RATIO));
+    expect(eliteOwnShreds1[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+    expect(beastOwnShreds1).toHaveLength(1);
+    expect(beastOwnShreds1[0]!.magnitude).toBe(Math.round(50 * DUSKBELL_Q_MR_SHRED_RATIO));
+    expect(beastOwnShreds1[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+
+    // Simulate time passing within the 4s window and higher beast MR before 2nd Q hit
+    eliteOwnShreds1[0]!.remainingTicks -= 100;
+    beastOwnShreds1[0]!.remainingTicks -= 100;
+    beast.magicResist = 80;
+    hero.skillCooldownTicks!.Q = 0;
+    hero.mana = hero.maxMana;
+
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, aimPos)).toBe(true);
+    expect(state.lastQShredCount).toBe(2);
+
+    // Must refresh in-place (still exactly 1 status per same sourceId) rather than stacking a 2nd entry
+    const eliteOwnShreds2 = elite.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id,
+    );
+    expect(eliteOwnShreds2).toHaveLength(1);
+    expect(eliteOwnShreds2[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+    expect(eliteOwnShreds2[0]!.magnitude).toBe(Math.round(60 * DUSKBELL_Q_MR_SHRED_RATIO));
+    // Foreign mr_shred remains completely untouched (count, duration, and magnitude)
+    const foreignShreds = elite.statuses.filter((s) => s.kind === 'mr_shred' && s.sourceId === 99);
+    expect(foreignShreds).toHaveLength(1);
+    expect(foreignShreds[0]!.remainingTicks).toBe(150);
+    expect(foreignShreds[0]!.magnitude).toBe(6);
+
+    const beastOwnShreds2 = beast.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id,
+    );
+    expect(beastOwnShreds2).toHaveLength(1);
+    expect(beastOwnShreds2[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+    expect(beastOwnShreds2[0]!.magnitude).toBe(Math.round(80 * DUSKBELL_Q_MR_SHRED_RATIO));
+
+    // 3rd Q hit edge cases:
+    // - Stronger & longer existing same-source shred on elite is NOT downgraded (Math.max preserved)
+    // - Corrupted +Infinity remainingTicks on beast is sanitized back to DUSKBELL_Q_MR_SHRED_TICKS
+    // - Corrupted NaN magicResist falls back to DUSKBELL_Q_MR_SHRED_MIN_FLAT (4)
+    elite.pos = { x: 800, y: 660 };
+    beast.pos = { x: 820, y: 620 };
+    eliteOwnShreds2[0]!.magnitude = 14;
+    eliteOwnShreds2[0]!.remainingTicks = 300;
+    beastOwnShreds2[0]!.remainingTicks = Number.POSITIVE_INFINITY;
+    beastOwnShreds2[0]!.magnitude = Number.NaN;
+    beast.magicResist = Number.NaN;
+    hero.skillCooldownTicks!.Q = 0;
+    hero.mana = hero.maxMana;
+
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, aimPos)).toBe(true);
+    expect(eliteOwnShreds2[0]!.magnitude).toBe(14);
+    expect(eliteOwnShreds2[0]!.remainingTicks).toBe(300);
+    expect(beastOwnShreds2[0]!.magnitude).toBe(DUSKBELL_Q_MR_SHRED_MIN_FLAT);
+    expect(beastOwnShreds2[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+
+    // Expired same-source mr_shred (remainingTicks: 0) is ignored so Q applies a fresh active shred
+    elite.pos = { x: 800, y: 660 };
+    eliteOwnShreds2[0]!.remainingTicks = 0;
+    hero.skillCooldownTicks!.Q = 0;
+    hero.mana = hero.maxMana;
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, aimPos)).toBe(true);
+    const activeEliteShreds = elite.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+    );
+    expect(activeEliteShreds).toHaveLength(1);
+    expect(activeEliteShreds[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+  });
+
+  it('[SliceA P2-6-2 SimWorld] upserts void_prism shatter_resist and Duskbell Q mr_shred into a single non-stacking 4s debuff in live SimWorld', () => {
+    const heroSystem = createHeroSystem();
+    let eliteId: EntityId | null = null;
+    let duskId: EntityId | null = null;
+    let leveled = false;
+    const duskPos: Vec2 = { x: 600, y: 1200 };
+
+    const world = new SimWorld({
+      seed: 20261202,
+      mode: 'm0_single_lane',
+      heroIds: ['duskbell'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer) {
+            duskId = hero.id;
+            if (!leveled) {
+              let xpNeeded = 0;
+              for (let lv = hero.level ?? 1; lv < 12; lv += 1) {
+                xpNeeded += getXpToNextLevel(lv);
+              }
+              heroSystem.grantXp(hero, xpNeeded, ctx);
+              hero.items = ['void_prism'];
+              syncHeroUnitStats(hero);
+              leveled = true;
+            }
+            hero.pos = { ...duskPos };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (eliteId === null) {
+              const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+              if (enemy) {
+                eliteId = enemy.id;
+                enemy.minionArchetype = 'elite';
+                enemy.eliteAffix = 'fortified';
+                enemy.maxHp = 8000;
+                enemy.hp = 8000;
+                enemy.magicResist = 60;
+              }
+            }
+            if (eliteId !== null) {
+              const liveElite = ctx.getUnit(eliteId);
+              if (liveElite && liveElite.alive) {
+                // Keep elite safely in Q fan (140px north of Duskbell, outside melee AA range 120)
+                liveElite.pos = { x: duskPos.x, y: duskPos.y - 160 };
+              }
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 600 && eliteId === null; i += 1) {
+      world.step();
+    }
+    expect(duskId).not.toBeNull();
+    expect(eliteId).not.toBeNull();
+
+    // 1st Q cast with void_prism equipped: void_prism procs during applyDamage (180t, 9), then Q upserts same status to 240t (1 entry, NOT 2!)
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: duskId!,
+      slot: 'Q',
+      targetPos: { x: duskPos.x, y: duskPos.y - 200 },
+    });
+    const evs1 = world.step();
+    const qDmg1 = evs1.find(
+      (e): e is Extract<typeof e, { type: 'damage' }> =>
+        e.type === 'damage' && e.sourceId === duskId && e.targetId === eliteId && e.damageType === 'magic',
+    );
+    expect(qDmg1).toBeDefined();
+
+    const eliteAfter1 = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShreds1 = eliteAfter1.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    );
+    expect(ownShreds1).toHaveLength(1);
+    expect(ownShreds1[0]!.magnitude).toBe(Math.round(60 * DUSKBELL_Q_MR_SHRED_RATIO));
+    // Upgraded from void_prism's 180 ticks to Q's exact 240 ticks on cast tick
+    expect(ownShreds1[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+
+    // Step 60 ticks and cast E inside the 4s window: void_prism refreshes the same status in place
+    // and E damage reflects exact 1x 15% shred (9) rather than 2x stacked shred (18)
+    for (let t = 0; t < 60; t += 1) {
+      world.step();
+    }
+    const duskNow = world.getWorldView().units.find((u) => u.id === duskId)!;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: duskId!,
+      slot: 'E',
+      targetPos: { x: duskPos.x, y: duskPos.y - 160 },
+    });
+    const evsE = world.step();
+    const eDmg = evsE.find(
+      (e): e is Extract<typeof e, { type: 'damage' }> =>
+        e.type === 'damage' && e.sourceId === duskId && e.targetId === eliteId && e.damageType === 'magic',
+    );
+    expect(eDmg).toBeDefined();
+
+    // Expected magic damage with SINGLE 15% shred (9) + void_prism 20 magicPen => effMR = 60 - 9 - 20 = 31 (NOT 22 from double shred!)
+    const eDef = getHeroDefinition('duskbell').skills.E;
+    const eRaw =
+      eDef.baseValues[1]! +
+      duskNow.abilityPower * (eDef.apRatio ?? 0) +
+      duskNow.maxHp * (eDef.hpRatio ?? 0);
+    const expectedSingleShredDmg = eRaw * (100 / (100 + Math.max(0, 60 - 9 - (duskNow.magicPen ?? 0))));
+    const doubleShredDmg = eRaw * (100 / (100 + Math.max(0, 60 - 18 - (duskNow.magicPen ?? 0))));
+    expect(eDmg!.amount).toBeCloseTo(expectedSingleShredDmg, 2);
+    expect(Math.abs(eDmg!.amount - doubleShredDmg)).toBeGreaterThan(2);
+
+    const eliteAfterE = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShredsAfterE = eliteAfterE.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    );
+    expect(ownShredsAfterE).toHaveLength(1);
   });
 });

@@ -12,8 +12,9 @@ import {
   type Vec2,
   type ZoneEffectState,
 } from '../../contracts';
+import { SimWorld } from '../../core/world';
 import { createHeroSystem, type HeroSystem } from '../hooks';
-import { syncHeroUnitStats } from '../leveling';
+import { getXpToNextLevel, syncHeroUnitStats } from '../leveling';
 import {
   STARSPARK_BURN_DURATION_TICKS,
   STARSPARK_CHAIN_FLASH_TICKS,
@@ -988,5 +989,326 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(snapDead.eRefundFlashRemainingSeconds).toBe(0);
     expect(snapDead.chainFlashRemainingSeconds).toBe(0);
     expect(snapDead.lastChainDetonationCount).toBe(0);
+  });
+
+  it('[SliceA P1-3] excludes invulnerable enemies from E vortex displacement, damage, burn, and mana refund in 1:1 parity with computeStarsparkEPreview', () => {
+    const heroE = createStarsparkUnit(9, { x: 600, y: 1200 });
+    const vortexPos: Vec2 = { x: 600, y: 1000 };
+    const invulnE = createEnemy(101, { x: 700, y: 1000 }, {
+      hp: 1000,
+      maxHp: 1000,
+      statuses: [{ id: 'inv_e', kind: 'invulnerable', sourceId: 101, remainingTicks: 120, magnitude: 1 }],
+    });
+    const hSoloE = createHarness([heroE, invulnE]);
+    const stSoloE = createStarsparkRuntimeState();
+
+    const soloEPreview = computeStarsparkEPreview(heroE, [heroE, invulnE], vortexPos);
+    expect(soloEPreview.hitTargetIds).toEqual([]);
+    expect(soloEPreview.pullPreviews).toEqual([]);
+    expect(soloEPreview.expectedManaRefund).toBe(0);
+
+    const eManaCost = getHeroDefinition('starspark').skills.E.manaCost[1]!;
+    const manaBeforeSoloE = heroE.mana;
+    expect(castStarsparkSkill(hSoloE.ctx, heroE, 'E', stSoloE, 0, 0, vortexPos)).toBe(true);
+    expect(invulnE.pos).toEqual({ x: 700, y: 1000 });
+    expect(invulnE.hp).toBe(1000);
+    expect(hSoloE.damageLog).toHaveLength(0);
+    expect(heroE.mana).toBe(manaBeforeSoloE - eManaCost);
+    expect(stSoloE.lastEManaRestored).toBe(0);
+    expect(stSoloE.burnTargets.has(invulnE.id)).toBe(false);
+
+    // Mixed E cast (1 invulnerable + 1 normal pullable enemy): only normal enemy is pulled/damaged/refunded
+    const normalE = createEnemy(102, { x: 500, y: 1000 }, { hp: 1000, maxHp: 1000 });
+    heroE.skillCooldownTicks!.E = 0;
+    heroE.mana = heroE.maxMana;
+    const hMixedE = createHarness([heroE, invulnE, normalE]);
+    const stMixedE = createStarsparkRuntimeState();
+
+    const mixedEPreview = computeStarsparkEPreview(heroE, [heroE, invulnE, normalE], vortexPos);
+    expect(mixedEPreview.hitTargetIds).toEqual([102]);
+    expect(mixedEPreview.pullPreviews.map((p) => p.targetId)).toEqual([102]);
+    expect(mixedEPreview.expectedManaRefund).toBe(STARSPARK_E_MANA_PER_HIT[1]!);
+
+    const manaBeforeMixedE = heroE.mana;
+    expect(castStarsparkSkill(hMixedE.ctx, heroE, 'E', stMixedE, 0, 0, vortexPos)).toBe(true);
+    expect(invulnE.pos).toEqual({ x: 700, y: 1000 });
+    expect(invulnE.hp).toBe(1000);
+    expect(normalE.pos.x).toBeCloseTo(mixedEPreview.pullPreviews[0]!.toPos.x, 4);
+    expect(normalE.pos.y).toBeCloseTo(mixedEPreview.pullPreviews[0]!.toPos.y, 4);
+    expect(normalE.hp).toBeLessThan(1000);
+    expect(stMixedE.lastEManaRestored).toBe(STARSPARK_E_MANA_PER_HIT[1]!);
+    expect(heroE.mana).toBe(
+      Math.min(heroE.maxMana, manaBeforeMixedE - eManaCost + STARSPARK_E_MANA_PER_HIT[1]!),
+    );
+
+    // Expired invulnerable (remainingTicks: 0) must NOT block E pull, damage, or mana refund
+    invulnE.statuses = [
+      { id: 'inv_e_expired', kind: 'invulnerable', sourceId: 101, remainingTicks: 0, magnitude: 1 },
+    ];
+    heroE.skillCooldownTicks!.E = 0;
+    heroE.mana = heroE.maxMana;
+    const hExpiredE = createHarness([heroE, invulnE]);
+    const stExpiredE = createStarsparkRuntimeState();
+    const expiredEPreview = computeStarsparkEPreview(heroE, [heroE, invulnE], vortexPos);
+    expect(expiredEPreview.hitTargetIds).toEqual([101]);
+    expect(expiredEPreview.pullPreviews.map((p) => p.targetId)).toEqual([101]);
+    expect(castStarsparkSkill(hExpiredE.ctx, heroE, 'E', stExpiredE, 0, 0, vortexPos)).toBe(true);
+    expect(invulnE.pos.x).toBeCloseTo(expiredEPreview.pullPreviews[0]!.toPos.x, 4);
+    expect(invulnE.hp).toBeLessThan(1000);
+    expect(stExpiredE.lastEManaRestored).toBe(STARSPARK_E_MANA_PER_HIT[1]!);
+  });
+
+  it('[SliceA P2-6-1] does not expand Q delayed detonation from 115 to 140 when only an invulnerable burning enemy is inside 115px (1:1 parity with computeStarsparkQPreview)', () => {
+    const heroQ = createStarsparkUnit(9, { x: 600, y: 1200 });
+    const orbPos: Vec2 = { x: 600, y: 1000 };
+    // innerInvuln: dist 50 <= 115+16 (inside base radius); outerNormal: dist 145 in (131, 156] (only hit if expanded!)
+    const innerInvuln = createEnemy(201, { x: 650, y: 1000 }, { hp: 1000, maxHp: 1000 });
+    const outerNormal = createEnemy(202, { x: 745, y: 1000 }, { hp: 1000, maxHp: 1000 });
+    const hQ = createHarness([heroQ, innerInvuln, outerNormal]);
+    const stQ = createStarsparkRuntimeState();
+
+    // Prime burn stack legitimately on innerInvuln before it turns invulnerable (aim at x=560 so outerNormal at x=745 is missed)
+    expect(castStarsparkSkill(hQ.ctx, heroQ, 'Q', stQ, 0, 0, { x: 560, y: 1000 })).toBe(true);
+    hQ.stepTicks(STARSPARK_Q_DELAY_TICKS, heroQ, stQ);
+    expect(stQ.burnTargets.get(innerInvuln.id)?.stacks).toBe(1);
+    expect(outerNormal.hp).toBe(1000);
+
+    // Grant invulnerable to the already-burning inner enemy
+    innerInvuln.statuses.push({
+      id: 'inv_q',
+      kind: 'invulnerable',
+      sourceId: innerInvuln.id,
+      remainingTicks: 120,
+      magnitude: 1,
+    });
+    const innerHpBefore = innerInvuln.hp;
+    heroQ.skillCooldownTicks!.Q = 0;
+    heroQ.mana = heroQ.maxMana;
+    hQ.zones.length = 0;
+    hQ.damageLog.length = 0;
+
+    const qPreviewBlocked = computeStarsparkQPreview(
+      heroQ,
+      [heroQ, innerInvuln, outerNormal],
+      orbPos,
+      1200,
+      1800,
+      snapshotStarsparkRuntime(stQ, hQ.getTick()).burnStacksByTarget,
+    );
+    expect(qPreviewBlocked.willExpand).toBe(false);
+    expect(qPreviewBlocked.effectiveRadius).toBe(STARSPARK_Q_BASE_RADIUS);
+    expect(qPreviewBlocked.hitTargetIds).toEqual([]);
+
+    expect(castStarsparkSkill(hQ.ctx, heroQ, 'Q', stQ, 0, 0, orbPos)).toBe(true);
+    hQ.stepTicks(STARSPARK_Q_DELAY_TICKS, heroQ, stQ);
+    expect(stQ.lastQExpanded).toBe(false);
+    expect(hQ.damageLog).toHaveLength(0);
+    expect(outerNormal.hp).toBe(1000);
+    expect(innerInvuln.hp).toBe(innerHpBefore);
+    expect(stQ.burnTargets.get(innerInvuln.id)?.stacks).toBe(1);
+    expect(hQ.zones.some((z) => z.label === '星弧爆裂' && z.radius === STARSPARK_Q_BASE_RADIUS)).toBe(
+      true,
+    );
+    expect(hQ.zones.some((z) => z.label === '星弧扩爆')).toBe(false);
+
+    // Mixed base-radius case: an unburned normal enemy inside 115px IS hit at 115px,
+    // while the invulnerable burning enemy still does NOT trigger 140px expansion to hit outerNormal
+    const innerUnburned = createEnemy(203, { x: 560, y: 1000 }, { hp: 1000, maxHp: 1000 });
+    const hQMixed = createHarness([heroQ, innerInvuln, outerNormal, innerUnburned]);
+    heroQ.skillCooldownTicks!.Q = 0;
+    heroQ.mana = heroQ.maxMana;
+    const qPreviewMixed = computeStarsparkQPreview(
+      heroQ,
+      [heroQ, innerInvuln, outerNormal, innerUnburned],
+      orbPos,
+      1200,
+      1800,
+      snapshotStarsparkRuntime(stQ, hQMixed.getTick()).burnStacksByTarget,
+    );
+    expect(qPreviewMixed.willExpand).toBe(false);
+    expect(qPreviewMixed.hitTargetIds).toEqual([203]);
+    expect(castStarsparkSkill(hQMixed.ctx, heroQ, 'Q', stQ, 0, 0, orbPos)).toBe(true);
+    hQMixed.stepTicks(STARSPARK_Q_DELAY_TICKS, heroQ, stQ);
+    expect(stQ.lastQExpanded).toBe(false);
+    expect(innerUnburned.hp).toBeLessThan(1000);
+    expect(outerNormal.hp).toBe(1000);
+    expect(innerInvuln.hp).toBe(innerHpBefore);
+
+    // Control check: once invulnerable expires (remainingTicks: 0), exact same geometry DOES expand to 140px and hits outerNormal
+    innerInvuln.statuses = [
+      { id: 'inv_q_expired', kind: 'invulnerable', sourceId: innerInvuln.id, remainingTicks: 0, magnitude: 1 },
+    ];
+    heroQ.skillCooldownTicks!.Q = 0;
+    heroQ.mana = heroQ.maxMana;
+    hQ.zones.length = 0;
+
+    const qPreviewExpanded = computeStarsparkQPreview(
+      heroQ,
+      [heroQ, innerInvuln, outerNormal],
+      orbPos,
+      1200,
+      1800,
+      snapshotStarsparkRuntime(stQ, hQ.getTick()).burnStacksByTarget,
+    );
+    expect(qPreviewExpanded.willExpand).toBe(true);
+    expect(qPreviewExpanded.effectiveRadius).toBe(STARSPARK_Q_EXPANDED_RADIUS);
+    expect(qPreviewExpanded.hitTargetIds).toEqual([201, 202]);
+
+    expect(castStarsparkSkill(hQ.ctx, heroQ, 'Q', stQ, 0, 0, orbPos)).toBe(true);
+    hQ.stepTicks(STARSPARK_Q_DELAY_TICKS, heroQ, stQ);
+    expect(stQ.lastQExpanded).toBe(true);
+    expect(outerNormal.hp).toBeLessThan(1000);
+    expect(
+      hQ.zones.some((z) => z.label === '星弧扩爆' && z.radius === STARSPARK_Q_EXPANDED_RADIUS),
+    ).toBe(true);
+  });
+
+  it('[SliceA P1-3 & P2-6-1 SimWorld] keeps invulnerable enemies unpulled on E and non-expanding on Q in live SimWorld', () => {
+    const heroSystem = createHeroSystem();
+    let heroId: EntityId | null = null;
+    let innerId: EntityId | null = null;
+    let outerId: EntityId | null = null;
+    let leveled = false;
+    let grantInvulnToInner = false;
+    let freezePositions = true;
+    let parkOuterFar = true;
+    const heroPos: Vec2 = { x: 600, y: 1200 };
+    const vortexAndOrbPos: Vec2 = { x: 600, y: 1000 };
+    const innerInitialPos: Vec2 = { x: 660, y: 1000 }; // dist 60 <= 115+16 and <= 165+16
+    const outerInitialPos: Vec2 = { x: 745, y: 1000 }; // dist 145 in (131, 156]
+    const outerParkedPos: Vec2 = { x: 600, y: 400 }; // far outside E/W/Q reach
+
+    const world = new SimWorld({
+      seed: 20261203,
+      mode: 'm0_single_lane',
+      heroIds: ['starspark'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer) {
+            heroId = hero.id;
+            if (!leveled) {
+              let xpNeeded = 0;
+              for (let lv = hero.level ?? 1; lv < 9; lv += 1) {
+                xpNeeded += getXpToNextLevel(lv);
+              }
+              heroSystem.grantXp(hero, xpNeeded, ctx);
+              leveled = true;
+            }
+            hero.pos = { ...heroPos };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (innerId === null || outerId === null) {
+              const minions = ctx.world.units.filter(
+                (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+              );
+              if (minions.length >= 2) {
+                innerId = minions[0]!.id;
+                outerId = minions[1]!.id;
+                for (const m of [minions[0]!, minions[1]!]) {
+                  m.maxHp = 4000;
+                  m.hp = 4000;
+                  m.magicResist = 0;
+                  m.radius = 16;
+                  m.moveSpeed = 0;
+                }
+              }
+            }
+            if (innerId !== null && outerId !== null) {
+              const inner = ctx.getUnit(innerId);
+              const outer = ctx.getUnit(outerId);
+              if (inner && outer) {
+                if (freezePositions) {
+                  inner.pos = { ...innerInitialPos };
+                }
+                outer.pos = parkOuterFar ? { ...outerParkedPos } : { ...outerInitialPos };
+              }
+              if (inner && grantInvulnToInner) {
+                if (!inner.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+                  ctx.applyStatus(inner.id, {
+                    kind: 'invulnerable',
+                    sourceId: inner.id,
+                    remainingTicks: 180,
+                    magnitude: 1,
+                  });
+                }
+              }
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 600 && (innerId === null || outerId === null); i += 1) {
+      world.step();
+    }
+    expect(heroId).not.toBeNull();
+    expect(innerId).not.toBeNull();
+    expect(outerId).not.toBeNull();
+
+    // 1) Prime burn on inner enemy via W aimed north (dist 60 <= 60+16 hits inner; outer is parked away; keeps Q off CD)
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: heroId!,
+      slot: 'W',
+      targetPos: { x: 600, y: 800 },
+    });
+    world.step();
+    expect(
+      heroSystem.getStarsparkSnapshot(heroId!, world.getWorldView().tick).burnStacksByTarget?.[
+        innerId!
+      ],
+    ).toBeGreaterThanOrEqual(1);
+    const outerHpAfterPrime = world.getWorldView().units.find((u) => u.id === outerId)!.hp;
+    expect(outerHpAfterPrime).toBe(4000);
+
+    // 2) Turn inner enemy invulnerable and unfreeze its position to verify E causes zero pull, damage, or mana refund
+    grantInvulnToInner = true;
+    world.step();
+    const innerBeforeE = world.getWorldView().units.find((u) => u.id === innerId)!;
+    expect(innerBeforeE.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)).toBe(
+      true,
+    );
+    const innerPosBeforeE = { ...innerBeforeE.pos };
+    const innerHpBeforeE = innerBeforeE.hp;
+
+    freezePositions = false;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: heroId!,
+      slot: 'E',
+      targetPos: vortexAndOrbPos,
+    });
+    const eEvs = world.step();
+    const innerAfterE = world.getWorldView().units.find((u) => u.id === innerId)!;
+    // Invulnerable enemy was NOT pulled toward x=600 (exact position unchanged; 0 damage; 0 mana refund)
+    expect(innerAfterE.pos).toEqual(innerPosBeforeE);
+    expect(innerAfterE.hp).toBe(innerHpBeforeE);
+    expect(
+      eEvs.some((e) => e.type === 'damage' && e.sourceId === heroId && e.targetId === innerId),
+    ).toBe(false);
+    expect(
+      heroSystem.getStarsparkSnapshot(heroId!, world.getWorldView().tick).lastEManaRestored,
+    ).toBe(0);
+
+    // 3) Move outer enemy into the (115+16, 140+16] expansion ring while inner is still burning + invulnerable,
+    //    then cast Q at (600, 1000): must NOT expand to 140px and must leave outer enemy unharmed
+    freezePositions = true;
+    parkOuterFar = false;
+    world.step();
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: heroId!,
+      slot: 'Q',
+      targetPos: vortexAndOrbPos,
+    });
+    for (let t = 0; t <= STARSPARK_Q_DELAY_TICKS; t += 1) {
+      world.step();
+    }
+    const snapAfterQ = heroSystem.getStarsparkSnapshot(heroId!, world.getWorldView().tick);
+    expect(snapAfterQ.lastQExpanded).toBe(false);
+    expect(world.getWorldView().units.find((u) => u.id === outerId)!.hp).toBe(outerHpAfterPrime);
   });
 });

@@ -357,7 +357,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     },
     summary: '高机动单体斩杀刺客，专职切入拔除敌方幽烛祭司、自爆体与词缀精英，击杀刷新位移疾行脱身。',
     strengths: [
-      '全队最高移速与可重置瞬步，三路游走救火响应极快',
+      '全队最高移速与可重置瞬步，多路游走救火响应极快',
       '羽幕沉默可直接打断治疗兵施法与自爆兵引爆',
       '大招锁定单体高额斩杀，处理高威胁精英与首领效率拔群',
     ],
@@ -413,7 +413,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         cooldown: [8.8, 7.8, 7.0],
         range: 360,
         radius: 72,
-        width: 46,
+        width: 92,
         duration: [2.0, 2.0, 2.0],
         damageType: 'physical',
         baseValues: [58, 88, 124],
@@ -1040,7 +1040,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         summary:
           '向前方扇形敲出青铜音波造成魔法伤害、减速并小幅击退近身敌人；命中攻城车或精英额外削弱魔抗。',
         detail:
-          '向前方 300 码、宽 170 码的扇形敲出青铜音波，造成魔法伤害与 25% 减速持续 2 秒，并将近身敌军向外小幅击退 45 码；命中攻城车、精英或首领时额外削弱其 15% 魔抗持续 4 秒。',
+          '向前方 300 码（近宽 100 码、远宽 190 码）的扇形敲出青铜音波，造成魔法伤害与 25% 减速持续 2 秒，并将近身敌军向外小幅击退 45 码；命中攻城车、精英、首领或夜幕巨兽时额外削弱其 15% 魔抗持续 4 秒。',
         whenToCast:
           '自爆兵、近战兵贴近防御塔或自身需要击退拉距离，或先手为法师队友挂上 15% 削魔抗时。',
         whenNotToCast:
@@ -1050,7 +1050,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         manaCost: [45, 50, 55],
         cooldown: [9.0, 8.0, 7.0],
         range: 300,
-        width: 170,
+        width: 190,
         duration: [2.0, 2.0, 2.0],
         damageType: 'magic',
         baseValues: [50, 76, 104],

@@ -765,12 +765,12 @@ export function castDuskbellSkill(
   }
 
   const cooldownTicks = hero.skillCooldownTicks?.[slot] ?? 0;
-  if (cooldownTicks > 0) {
+  if (!Number.isFinite(cooldownTicks) || cooldownTicks > 0) {
     return false;
   }
 
   const manaCost = skillDef.manaCost[rankIdx] ?? 0;
-  if (hero.mana < manaCost) {
+  if (!Number.isFinite(hero.mana) || hero.mana < manaCost) {
     return false;
   }
 
@@ -833,14 +833,31 @@ export function castDuskbellSkill(
         if (isHighValueMrShredTarget(enemy)) {
           const shredFlat = Math.max(
             DUSKBELL_Q_MR_SHRED_MIN_FLAT,
-            Math.round(enemy.magicResist * DUSKBELL_Q_MR_SHRED_RATIO),
+            Math.round(safeNonNegative(enemy.magicResist) * DUSKBELL_Q_MR_SHRED_RATIO),
           );
-          ctx.applyStatus(enemy.id, {
-            kind: 'mr_shred',
-            sourceId: hero.id,
-            remainingTicks: DUSKBELL_Q_MR_SHRED_TICKS,
-            magnitude: shredFlat,
-          });
+          const existingShred = enemy.statuses.find(
+            (s) =>
+              s.kind === 'mr_shred' &&
+              s.sourceId === hero.id &&
+              s.remainingTicks > 0,
+          );
+          if (existingShred) {
+            existingShred.magnitude = Math.max(
+              safeNonNegative(existingShred.magnitude),
+              shredFlat,
+            );
+            existingShred.remainingTicks = Math.max(
+              safeNonNegative(existingShred.remainingTicks),
+              DUSKBELL_Q_MR_SHRED_TICKS,
+            );
+          } else {
+            ctx.applyStatus(enemy.id, {
+              kind: 'mr_shred',
+              sourceId: hero.id,
+              remainingTicks: DUSKBELL_Q_MR_SHRED_TICKS,
+              magnitude: shredFlat,
+            });
+          }
           shredCount += 1;
         }
         if (enemy.kind !== 'boss' && enemy.kind !== 'tower' && enemy.kind !== 'beacon') {

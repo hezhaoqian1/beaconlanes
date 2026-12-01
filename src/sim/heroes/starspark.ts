@@ -1304,6 +1304,7 @@ function resolvePendingOrb(
       (u) =>
         isUnitLiving(u) &&
         u.team !== hero.team &&
+        !hasInvulnerableStatus(u) &&
         !shouldSkipDormantNeutralBeast(hero, u) &&
         Math.hypot(u.pos.x - orb.pos.x, u.pos.y - orb.pos.y) <=
           STARSPARK_Q_BASE_RADIUS + u.radius,
@@ -1321,6 +1322,7 @@ function resolvePendingOrb(
       (u) =>
         isUnitLiving(u) &&
         u.team !== hero.team &&
+        !hasInvulnerableStatus(u) &&
         !shouldSkipDormantNeutralBeast(hero, u) &&
         Math.hypot(u.pos.x - orb.pos.x, u.pos.y - orb.pos.y) <= effectiveRadius + u.radius,
     )
@@ -1866,6 +1868,7 @@ export function castStarsparkSkill(
           (u) =>
             isUnitLiving(u) &&
             u.team !== hero.team &&
+            !hasInvulnerableStatus(u) &&
             !shouldSkipDormantNeutralBeast(hero, u) &&
             Math.hypot(u.pos.x - vortexPos.x, u.pos.y - vortexPos.y) <=
               STARSPARK_E_RADIUS + u.radius,
