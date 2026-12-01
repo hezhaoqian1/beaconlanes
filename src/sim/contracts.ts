@@ -61,6 +61,7 @@ export interface Vec2 {
 
 export type Team = 'ally' | 'enemy' | 'neutral';
 export type LaneId = 'left' | 'mid' | 'right';
+export type BattlefieldMapId = 'three_lane' | 'twin_altar';
 export type TowerTier = 'outer' | 'wall' | 'inner';
 export type GamePhase = 'prep' | 'wave' | 'victory' | 'defeat';
 
@@ -381,6 +382,8 @@ export interface ReplayLog {
   companionLanes?: readonly LaneId[];
   /** Optional match difficulty tier for non-default standard_three_lane runs. */
   difficulty?: 'easy' | 'normal' | 'hard';
+  /** Optional battlefield map ID for non-default standard_three_lane runs. */
+  mapId?: BattlefieldMapId;
   frames: ReplayFrame[];
 }
 
