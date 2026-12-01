@@ -6,6 +6,7 @@ import {
   TOTAL_WAVES,
   type AltarOwner,
   type BattlefieldMapId,
+  type BattlefieldMutatorId,
   type DamageRequest,
   type DamageType,
   type EconomyState,
@@ -40,6 +41,12 @@ import {
   type DifficultyConfig,
   type GameDifficulty,
 } from './difficulty.ts';
+import {
+  DEFAULT_MUTATOR,
+  getMutatorConfig,
+  parseMutator,
+  type MutatorConfig,
+} from './mutator.ts';
 import {
   ALL_SUMMARY_LANES,
   ALL_TOWER_TIERS,
@@ -138,6 +145,7 @@ export interface SimWorldOptions {
   mode: 'm0_single_lane' | 'standard_three_lane';
   mapId?: BattlefieldMapId;
   difficulty?: GameDifficulty;
+  mutator?: BattlefieldMutatorId;
   heroIds?: readonly HeroId[];
   /** Optional initial lane assignments for companion heroes (index 0 -> heroIds[1], index 1 -> heroIds[2]). */
   companionLanes?: readonly LaneId[];
@@ -155,7 +163,6 @@ const STANDARD_LATE_ENEMY_SQUAD_INTERVAL_TICKS = Math.round(9.4 * SIM_TICK_RATE)
 const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
 const STANDARD_STARTING_GOLD = 500;
-const TOWER_REPAIR_COST = 60;
 const TOWER_REPAIR_HEAL = 350;
 const TOWER_REBUILD_COST = 180;
 const TOWER_REBUILD_WAVES = 2;
@@ -380,6 +387,8 @@ export class SimWorld {
   private readonly mapConfig: BattlefieldMapConfig;
   private readonly difficulty: GameDifficulty;
   private readonly difficultyConfig: DifficultyConfig;
+  private readonly mutator: BattlefieldMutatorId;
+  private readonly mutatorConfig: MutatorConfig;
   private readonly rng: SeededRng;
   private readonly hooks?: HeroModuleHooks;
   private readonly activeLanes: readonly LaneId[];
@@ -635,6 +644,13 @@ export class SimWorld {
           ? parseDifficulty(options.difficulty)
           : DEFAULT_DIFFICULTY;
     this.difficultyConfig = getDifficultyConfig(this.difficulty);
+    this.mutator =
+      options.mode === 'm0_single_lane'
+        ? DEFAULT_MUTATOR
+        : options.mutator
+          ? parseMutator(options.mutator)
+          : DEFAULT_MUTATOR;
+    this.mutatorConfig = getMutatorConfig(this.mutator);
     this.rng = createRng(options.seed);
     this.activeLanes =
       options.mode === 'm0_single_lane' ? ['mid'] : this.mapConfig.activeLanes;
@@ -647,7 +663,9 @@ export class SimWorld {
     const initialGold =
       options.mode === 'm0_single_lane'
         ? STARTING_GOLD
-        : STANDARD_STARTING_GOLD + this.difficultyConfig.startingGoldBonus;
+        : STANDARD_STARTING_GOLD +
+          this.difficultyConfig.startingGoldBonus +
+          this.mutatorConfig.startingGoldBonus;
     this.economy.gold = initialGold;
     this.economy.totalEarned = initialGold;
     this.heroIds =
@@ -759,6 +777,7 @@ export class SimWorld {
           affix,
           this.mode,
         );
+        this.applyMutatorToSpawnedEnemy(m);
         this.addUnit(m);
       },
       clampPos: (pos, radius) => clampToPlayableBounds(pos, radius, this.mode),
@@ -840,6 +859,15 @@ export class SimWorld {
           placement.pos,
           'standard_three_lane',
         );
+        if (this.mutatorConfig.towerMaxHpMult !== 1) {
+          tower.maxHp = Math.max(1, Math.round(tower.maxHp * this.mutatorConfig.towerMaxHpMult));
+          tower.hp = tower.maxHp;
+        }
+        if (this.mutatorConfig.towerAttackSpeedMult !== 1) {
+          tower.attackSpeed = Number(
+            (tower.attackSpeed * this.mutatorConfig.towerAttackSpeedMult).toFixed(4),
+          );
+        }
         this.addUnit(tower);
       }
     }
@@ -1089,6 +1117,7 @@ export class SimWorld {
         : {}),
       ...(this.difficulty !== DEFAULT_DIFFICULTY ? { difficulty: this.difficulty } : {}),
       ...(this.mapId !== DEFAULT_MAP_ID ? { mapId: this.mapId } : {}),
+      ...(this.mutator !== DEFAULT_MUTATOR ? { mutator: this.mutator } : {}),
       frames: this.replayFrames.map((frame) => ({
         tick: frame.tick,
         commands: frame.commands.map(cloneCommand),
@@ -1985,6 +2014,25 @@ export class SimWorld {
       incomingAmount *= SPIRE_HEX_DAMAGE_AMP;
     }
 
+    // Optional battlefield mutator combat damage modifiers (skip re-entrant post-hit bonus true damage)
+    if (
+      this.mutator !== DEFAULT_MUTATOR &&
+      !(this.damageHookDepth > 0 && req.damageType === 'true' && req.sourceKind === 'other')
+    ) {
+      if (effectiveSourceTeam === 'ally' && this.mutatorConfig.allyDamageMult !== 1) {
+        incomingAmount *= this.mutatorConfig.allyDamageMult;
+      } else if (effectiveSourceTeam === 'enemy' && this.mutatorConfig.enemyDamageMult !== 1) {
+        incomingAmount *= this.mutatorConfig.enemyDamageMult;
+      }
+      if (
+        source?.kind === 'tower' &&
+        (target.flying || target.minionArchetype === 'siege') &&
+        this.mutatorConfig.towerAntiAirSiegeDamageMult !== 1
+      ) {
+        incomingAmount *= this.mutatorConfig.towerAntiAirSiegeDamageMult;
+      }
+    }
+
     const mitigated = calculateMitigatedDamage(
       incomingAmount,
       req.damageType,
@@ -2272,6 +2320,7 @@ export class SimWorld {
               splitling.lane = null;
               this.altarRaiderIds.add(splitling.id);
             }
+            this.applyMutatorToSpawnedEnemy(splitling);
             this.addUnit(splitling);
             this.applyStatus(splitling.id, {
               kind: 'haste',
@@ -2298,11 +2347,15 @@ export class SimWorld {
       const isLastHitByPlayer =
         !isUnassistedSuicide && killer?.kind === 'hero' && killer.isPlayer === true;
       const baseGold = victim.bountyGold ?? 0;
+      const effectiveBaseGold =
+        this.mutatorConfig.killBountyMult === 1 || baseGold <= 0
+          ? baseGold
+          : Math.round(baseGold * this.mutatorConfig.killBountyMult);
       const goldAwarded = isUnassistedSuicide
         ? 0
         : isLastHitByPlayer
-          ? Math.round(baseGold * 1.5)
-          : baseGold;
+          ? Math.round(effectiveBaseGold * 1.5)
+          : effectiveBaseGold;
       const xpAwarded = isUnassistedSuicide ? 0 : (victim.bountyXp ?? 0);
 
       if (!isUnassistedSuicide) {
@@ -2350,9 +2403,13 @@ export class SimWorld {
         pos: cloneVec2(victim.pos),
       });
 
-      // Slaying a Woodland Night Beast grants a 60s teamwide「星林夜佑」buff to all living ally heroes & towers
+      // Slaying a Woodland Night Beast grants teamwide「星林夜佑」buff to all living ally heroes & towers
       if (victim.kind === 'beast' && !isUnassistedSuicide) {
-        this.teamBeastBuffUntilTick = this.tick + BEAST_BUFF_DURATION_TICKS;
+        const beastBuffDurationTicks =
+          this.mutatorConfig.beastBuffDurationMult === 1
+            ? BEAST_BUFF_DURATION_TICKS
+            : Math.round(BEAST_BUFF_DURATION_TICKS * this.mutatorConfig.beastBuffDurationMult);
+        this.teamBeastBuffUntilTick = this.tick + beastBuffDurationTicks;
         for (let i = 0; i < this.units.length; i++) {
           const unit = this.units[i];
           if (
@@ -2360,13 +2417,13 @@ export class SimWorld {
             unit.team === 'ally' &&
             (unit.kind === 'hero' || unit.kind === 'tower')
           ) {
-            this.applyOrRefreshBeastBuff(unit, BEAST_BUFF_DURATION_TICKS);
+            this.applyOrRefreshBeastBuff(unit, beastBuffDurationTicks);
           }
         }
         this.emitEvent({
           type: 'beast_slain',
           tick: this.tick,
-          buffDurationTicks: BEAST_BUFF_DURATION_TICKS,
+          buffDurationTicks: beastBuffDurationTicks,
           pos: cloneVec2(victim.pos),
         });
       }
@@ -2692,11 +2749,12 @@ export class SimWorld {
         ) {
           return;
         }
-        if (this.economy.gold < TOWER_REPAIR_COST) {
+        const repairCost = this.getTowerRepairCost();
+        if (this.economy.gold < repairCost) {
           return;
         }
-        this.addGold(-TOWER_REPAIR_COST, 'repair_tower');
-        this.applyHeal(tower.id, tower.id, TOWER_REPAIR_HEAL);
+        this.addGold(-repairCost, 'repair_tower');
+        this.applyHeal(tower.id, tower.id, this.getTowerRepairHeal());
         return;
       }
 
@@ -3030,6 +3088,41 @@ export class SimWorld {
     return this.difficulty;
   }
 
+  getMutator(): BattlefieldMutatorId {
+    return this.mutator;
+  }
+
+  getTowerRepairCost(): number {
+    return this.mutatorConfig.towerRepairCost;
+  }
+
+  getTowerRepairHeal(): number {
+    return this.mutatorConfig.towerRepairHealMult === 1
+      ? TOWER_REPAIR_HEAL
+      : Math.round(TOWER_REPAIR_HEAL * this.mutatorConfig.towerRepairHealMult);
+  }
+
+  private applyMutatorToSpawnedEnemy(unit: UnitState): void {
+    if (this.mutator === DEFAULT_MUTATOR) {
+      return;
+    }
+    if (this.mutatorConfig.enemyMoveSpeedMult !== 1 && unit.moveSpeed > 0) {
+      unit.moveSpeed = Math.max(1, Math.round(unit.moveSpeed * this.mutatorConfig.enemyMoveSpeedMult));
+    }
+    if (unit.flying || unit.minionArchetype === 'siege') {
+      if (this.mutatorConfig.airSiegeHpMult !== 1) {
+        unit.maxHp = Math.max(1, Math.round(unit.maxHp * this.mutatorConfig.airSiegeHpMult));
+        unit.hp = unit.maxHp;
+      }
+      if (this.mutatorConfig.airSiegeDamageMult !== 1) {
+        unit.attackDamage = Math.max(
+          1,
+          Math.round(unit.attackDamage * this.mutatorConfig.airSiegeDamageMult),
+        );
+      }
+    }
+  }
+
   private getWaveScale(): number {
     if (this.mode === 'm0_single_lane') {
       return 1 + (this.wave - 1) * 0.15;
@@ -3277,6 +3370,7 @@ export class SimWorld {
             if (this.mapId !== DEFAULT_MAP_ID) {
               unit.waypointIndex = findInitialWaypointIndex(pos, this.mapConfig.laneWaypoints[lane]);
             }
+            this.applyMutatorToSpawnedEnemy(unit);
             this.addUnit(unit);
             if (entry.variant === 'spire_hexer') {
               this.hexerCooldownTicks.set(unit.id, SPIRE_HEX_INITIAL_DELAY_TICKS);
@@ -3327,6 +3421,7 @@ export class SimWorld {
             );
             raider.lane = null;
             raider.waypointIndex = 1;
+            this.applyMutatorToSpawnedEnemy(raider);
             this.altarRaiderIds.add(raider.id);
             this.addUnit(raider);
             if (entry.archetype === 'healer') {
@@ -3360,6 +3455,7 @@ export class SimWorld {
             boss.hp = boss.maxHp;
             boss.attackDamage = Math.max(1, Math.round(boss.attackDamage * bossMult));
           }
+          this.applyMutatorToSpawnedEnemy(boss);
           this.addUnit(boss);
           this.bossStates.set(boss.id, createBossRuntimeState(bossDef.id));
           const wt = this.ensureWaveTelemetry(this.wave);
@@ -3385,6 +3481,10 @@ export class SimWorld {
           }
           const lair = pickBeastLair(this.rng.seed, this.wave, this.mapConfig.woodlandLairs);
           const beast = createBeast(this.allocateId(), beastDef, lair.pos);
+          if (this.mutatorConfig.beastMaxHpMult !== 1) {
+            beast.maxHp = Math.max(1, Math.round(beast.maxHp * this.mutatorConfig.beastMaxHpMult));
+            beast.hp = beast.maxHp;
+          }
           this.addUnit(beast);
           this.beastStates.set(beast.id, createBeastRuntimeState(beastDef.id, lair));
         }
@@ -5166,7 +5266,11 @@ export class SimWorld {
       return;
     }
 
-    const interest = Math.min(MAX_WAVE_INTEREST, Math.floor(this.economy.gold / 100) * 5);
+    const rawInterest = Math.min(MAX_WAVE_INTEREST, Math.floor(this.economy.gold / 100) * 5);
+    const interest =
+      this.mutatorConfig.waveInterestMult === 1
+        ? rawInterest
+        : Math.round(rawInterest * this.mutatorConfig.waveInterestMult);
     let livingTowers = 0;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
@@ -5475,6 +5579,7 @@ export class SimWorld {
               waveScale,
               wispWpIdx,
             );
+            this.applyMutatorToSpawnedEnemy(wisp);
             this.addUnit(wisp);
             this.wispOwnerById.set(wisp.id, caller.id);
           }
