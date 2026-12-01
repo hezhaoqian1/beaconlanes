@@ -1631,6 +1631,12 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     visibleTexts = createdTexts.filter((t) => t.visible).map((t) => t.text);
     expect(visibleTexts).toContain('★ 加固 Lv.2');
     expect(visibleTexts.filter((txt) => txt === '+450 修补')).toHaveLength(0);
+    // Plinth-anchored living tower nameplates stay below tower base (avoiding hero nameplate collisions) & show Lv.2+
+    const upgradedMidLabel = createdTexts.find(
+      (t) => t.visible && t.text === `${midOuter.name} Lv.2`,
+    );
+    expect(upgradedMidLabel).toBeDefined();
+    expect(upgradedMidLabel!.y).toBeGreaterThan(midOuter.pos.y + midOuter.radius);
 
     // 5. Real SimWorld.step() repair regression: suppresses duplicate generic '+350' heal text,
     //    preserves exact '+350 修补' even under same-tick tower damage, and never false-triggers on another tower's external heal
