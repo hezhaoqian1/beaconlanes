@@ -1545,4 +1545,159 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.destroy();
     expect(rebuiltPrepText?.destroyed).toBe(true);
   });
+
+  it('spawns zero-earcut masonry rings and floating callouts on confirmed tower repair (single & batch) and upgrade without false positives', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as unknown as Phaser.Scene);
+    const world = new SimWorld({
+      seed: 20261206,
+      mode: 'standard_three_lane',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const leftOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    const rightOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'right' && u.towerTier === 'outer',
+    )!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+
+    // 1. Frame 0 primes previous tower snapshots with damaged left & right outer towers — zero repair/upgrade callouts
+    const damagedView: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => {
+        if (u.id === leftOuter.id) return { ...u, hp: u.maxHp - 500 };
+        if (u.id === rightOuter.id) return { ...u, hp: u.maxHp - 180 };
+        if (u.id === midOuter.id) return { ...u, alive: false, hp: 0 };
+        return u;
+      }),
+    };
+    renderer.render(damagedView, [], 1 / 60);
+    expect(
+      createdTexts.filter((t) => t.visible && (t.text.includes('修补') || t.text.includes('加固'))),
+    ).toHaveLength(0);
+
+    // 2. Non-tower gold_change & rebuild completion (prev.alive === false -> true) must NOT trigger repair/upgrade callouts
+    const rebuiltMidView: SimWorldView = {
+      ...damagedView,
+      units: damagedView.units.map((u) =>
+        u.id === midOuter.id ? { ...u, alive: true, hp: u.maxHp } : u,
+      ),
+    };
+    const nonTowerEvents: SimEvent[] = [
+      { type: 'gold_change', tick: 2, delta: -200, total: 300, reason: 'buy_item' },
+      { type: 'gold_change', tick: 2, delta: 60, total: 360, reason: 'repair_tower' },
+    ];
+    renderer.render(rebuiltMidView, nonTowerEvents, 1 / 60);
+    expect(
+      createdTexts.filter((t) => t.visible && (t.text.includes('修补') || t.text.includes('加固'))),
+    ).toHaveLength(0);
+
+    // 3. Batch repair of 2 damaged towers in the same tick emits exact clamped heal callouts on both
+    const batchRepairedView: SimWorldView = {
+      ...rebuiltMidView,
+      units: rebuiltMidView.units.map((u) => {
+        if (u.id === leftOuter.id) return { ...u, hp: u.hp + 350 };
+        if (u.id === rightOuter.id) return { ...u, hp: u.maxHp };
+        return u;
+      }),
+    };
+    const repairEvents: SimEvent[] = [
+      { type: 'gold_change', tick: 3, delta: -60, total: 300, reason: 'repair_tower' },
+      { type: 'gold_change', tick: 3, delta: -60, total: 240, reason: 'repair_tower' },
+    ];
+    renderer.render(batchRepairedView, repairEvents, 1 / 60);
+    let visibleTexts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(visibleTexts).toContain('+350 修补');
+    expect(visibleTexts).toContain('+180 修补');
+
+    // 4. Tower upgrade emits ★ 加固 Lv.2 without duplicate +修补 text on the same upgraded tower
+    const upgradedView: SimWorldView = {
+      ...batchRepairedView,
+      units: batchRepairedView.units.map((u) =>
+        u.id === midOuter.id
+          ? { ...u, towerLevel: 2, maxHp: u.maxHp + 450, hp: u.hp + 450 }
+          : u,
+      ),
+    };
+    const upgradeEvents: SimEvent[] = [
+      { type: 'gold_change', tick: 4, delta: -120, total: 120, reason: 'upgrade_tower' },
+      { type: 'gold_change', tick: 4, delta: -60, total: 60, reason: 'repair_tower' },
+    ];
+    renderer.render(upgradedView, upgradeEvents, 1 / 60);
+    visibleTexts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(visibleTexts).toContain('★ 加固 Lv.2');
+    expect(visibleTexts.filter((txt) => txt === '+450 修补')).toHaveLength(0);
+
+    // 5. Real SimWorld.step() repair regression: suppresses duplicate generic '+350' heal text,
+    //    preserves exact '+350 修补' even under same-tick tower damage, and never false-triggers on another tower's external heal
+    renderer.reset();
+    const liveWorld = new SimWorld({
+      seed: 20261207,
+      mode: 'standard_three_lane',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+    });
+    const rawUnits = (liveWorld as unknown as {
+      units: Array<{ id: number; kind: string; team: string; lane: string | null; towerTier?: string; hp: number; maxHp: number; pos: { x: number; y: number } }>;
+    }).units;
+    const liveMidOuter = rawUnits.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const liveLeftOuter = rawUnits.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    liveMidOuter.hp = liveMidOuter.maxHp - 600;
+    liveLeftOuter.hp = liveLeftOuter.maxHp - 400;
+
+    // Position camera directly over mid outer tower so normal heal text WOULD render if not suppressed
+    scene.cameras.main.scrollX = liveMidOuter.pos.x - scene.cameras.main.width * 0.5;
+    scene.cameras.main.scrollY = liveMidOuter.pos.y - scene.cameras.main.height * 0.5;
+
+    // Prime frame 0
+    renderer.render(liveWorld.getWorldView(), [], 1 / 60);
+
+    // Execute real SimWorld repair_tower command -> emits both gold_change(-60, 'repair_tower') and heal(sourceId === targetId)
+    liveWorld.enqueueCommand({ type: 'repair_tower', towerId: liveMidOuter.id });
+    const liveRepairEvents = liveWorld.step();
+    const livePostView = liveWorld.getWorldView();
+    // Simulate same-tick heavy enemy hit on liveMidOuter (so net HP < prev HP) + external heal on liveLeftOuter
+    const sameTickChaosView: SimWorldView = {
+      ...livePostView,
+      units: livePostView.units.map((u) => {
+        if (u.id === liveMidOuter.id) return { ...u, hp: liveMidOuter.maxHp - 680 };
+        if (u.id === liveLeftOuter.id) return { ...u, hp: liveLeftOuter.maxHp - 200 };
+        return u;
+      }),
+    };
+    const combinedEvents: SimEvent[] = [
+      ...liveRepairEvents,
+      {
+        type: 'heal',
+        tick: livePostView.tick,
+        sourceId: livePostView.playerHeroId,
+        targetId: liveLeftOuter.id,
+        amount: 200,
+        pos: liveLeftOuter.pos,
+      },
+    ];
+    renderer.render(sameTickChaosView, combinedEvents, 1 / 60);
+    const liveVisibleTexts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(liveVisibleTexts.filter((txt) => txt === '+350 修补')).toHaveLength(1);
+    expect(liveVisibleTexts.filter((txt) => txt === '+350')).toHaveLength(0);
+    expect(liveVisibleTexts.filter((txt) => txt === '+200 修补')).toHaveLength(0);
+
+    // 6. Zero earcut calls across all graphics layers
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      const counts = g.__counts as { earcutCalls: number };
+      totalEarcut += counts.earcutCalls;
+    }
+    expect(totalEarcut).toBe(0);
+
+    renderer.reset();
+    renderer.destroy();
+  });
 });

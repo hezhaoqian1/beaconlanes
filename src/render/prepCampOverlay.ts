@@ -63,6 +63,8 @@ export interface TowerWorksViewModel {
   readonly damagedCount: number;
   readonly ruinedCount: number;
   readonly rebuildingCount: number;
+  readonly repairAllTowerIds: readonly EntityId[];
+  readonly repairAllTotalCost: number;
   readonly lanes: readonly TowerWorksLaneGroup[];
 }
 
@@ -99,6 +101,12 @@ const TIER_NAMES: Readonly<Record<TowerTier, string>> = {
   inner: '内城塔',
 };
 
+const TIER_REPAIR_PRIORITY: Readonly<Record<TowerTier, number>> = {
+  inner: 3,
+  wall: 2,
+  outer: 1,
+};
+
 const CAMP_STYLE_ID = 'beaconlanes-prep-camp-style';
 let activeCampCount = 0;
 
@@ -128,6 +136,12 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
   let damagedCount = 0;
   let ruinedCount = 0;
   let rebuildingCount = 0;
+  const damagedTowers: Array<{
+    id: EntityId;
+    ratio: number;
+    hp: number;
+    tierPriority: number;
+  }> = [];
 
   for (let i = 0; i < view.units.length; i++) {
     const u = view.units[i];
@@ -148,6 +162,12 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
       const visibleHp = Math.max(0, Math.ceil(u.hp));
       if (visibleHp < visibleMaxHp) {
         damagedCount += 1;
+        damagedTowers.push({
+          id: u.id,
+          ratio: u.hp / Math.max(1, u.maxHp),
+          hp: u.hp,
+          tierPriority: u.towerTier ? TIER_REPAIR_PRIORITY[u.towerTier] : 0,
+        });
       }
     } else if ((u.towerRebuildWavesLeft ?? 0) > 0) {
       rebuildingCount += 1;
@@ -155,6 +175,19 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
       ruinedCount += 1;
     }
   }
+
+  let repairAllTowerIds: EntityId[] = [];
+  if (canMaintain && damagedTowers.length > 0 && gold >= CAMP_TOWER_REPAIR_COST) {
+    damagedTowers.sort((a, b) => {
+      if (Math.abs(a.ratio - b.ratio) > 1e-4) return a.ratio - b.ratio;
+      if (Math.abs(a.hp - b.hp) > 1e-4) return a.hp - b.hp;
+      if (a.tierPriority !== b.tierPriority) return b.tierPriority - a.tierPriority;
+      return a.id - b.id;
+    });
+    const maxAffordable = Math.floor(gold / CAMP_TOWER_REPAIR_COST);
+    repairAllTowerIds = damagedTowers.slice(0, maxAffordable).map((t) => t.id);
+  }
+  const repairAllTotalCost = repairAllTowerIds.length * CAMP_TOWER_REPAIR_COST;
 
   const lanes: TowerWorksLaneGroup[] = [];
   for (let l = 0; l < view.activeLanes.length; l++) {
@@ -230,6 +263,8 @@ export function buildTowerWorksViewModel(view: SimWorldView): TowerWorksViewMode
     damagedCount,
     ruinedCount,
     rebuildingCount,
+    repairAllTowerIds,
+    repairAllTotalCost,
     lanes,
   };
 }
@@ -501,6 +536,47 @@ const CAMP_CSS = `
 }
 .bl-camp-works-legend {
   font-size: 10px;
+  color: #9cb2db;
+}
+.bl-camp-works-batch-row {
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(242, 184, 75, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-camp-works-batch-row.is-hidden {
+  display: none;
+}
+.bl-camp-works-batch-note {
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffd87a;
+}
+.bl-camp-batch-btn {
+  cursor: pointer;
+  border: 1px solid rgba(94, 227, 184, 0.72);
+  background: linear-gradient(180deg, rgba(24, 74, 66, 0.94), rgba(15, 48, 46, 0.96));
+  color: #dcfff3;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: border-color 110ms ease, filter 110ms ease, opacity 110ms ease;
+}
+.bl-camp-batch-btn:hover:not(:disabled) {
+  border-color: #9bf7da;
+  filter: brightness(1.1);
+}
+.bl-camp-batch-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  border-color: rgba(132, 156, 214, 0.32);
+  background: rgba(24, 34, 62, 0.8);
   color: #9cb2db;
 }
 .bl-camp-works-scroll {
@@ -835,6 +911,9 @@ export class PrepCampOverlay {
   private readonly phaseBadgeEl: HTMLSpanElement;
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly worksSummaryEl: HTMLSpanElement;
+  private readonly worksBatchRowEl: HTMLDivElement;
+  private readonly worksBatchNoteEl: HTMLSpanElement;
+  private readonly repairAllBtn: HTMLButtonElement;
   private readonly worksScrollEl: HTMLDivElement;
   private readonly campIntelEl: HTMLDivElement;
   private readonly campIntelPrimaryEl: HTMLSpanElement;
@@ -853,6 +932,7 @@ export class PrepCampOverlay {
   private open = false;
   private destroyed = false;
   private pointerDownOnBackdrop = false;
+  private currentRepairAllIds: EntityId[] = [];
   private selectedFilter: ShopFilter = 'recommended';
   private selectedItemId: ItemId | null = null;
   private lastPhaseKey = '';
@@ -971,7 +1051,30 @@ export class PrepCampOverlay {
     const worksLegend = document.createElement('div');
     worksLegend.className = 'bl-camp-works-legend';
     worksLegend.textContent = `修缮 ${CAMP_TOWER_REPAIR_COST}g(+${CAMP_TOWER_REPAIR_HEAL}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
-    worksHead.append(worksTitleRow, worksLegend);
+
+    this.worksBatchRowEl = document.createElement('div');
+    this.worksBatchRowEl.className = 'bl-camp-works-batch-row is-hidden';
+    this.worksBatchRowEl.dataset.testid = 'camp-repair-batch-row';
+    this.worksBatchNoteEl = document.createElement('span');
+    this.worksBatchNoteEl.className = 'bl-camp-works-batch-note';
+    this.repairAllBtn = document.createElement('button');
+    this.repairAllBtn.type = 'button';
+    this.repairAllBtn.className = 'bl-camp-batch-btn';
+    this.repairAllBtn.dataset.testid = 'camp-repair-all-btn';
+    this.repairAllBtn.textContent = '一键修残塔';
+    this.bindListener(this.repairAllBtn, 'click', () => {
+      if (this.destroyed || this.repairAllBtn.disabled || this.currentRepairAllIds.length === 0) {
+        return;
+      }
+      this.repairAllBtn.blur();
+      const ids = this.currentRepairAllIds.slice();
+      for (let i = 0; i < ids.length; i++) {
+        this.callbacks.onRepairTower(ids[i]);
+      }
+    });
+    this.worksBatchRowEl.append(this.worksBatchNoteEl, this.repairAllBtn);
+
+    worksHead.append(worksTitleRow, worksLegend, this.worksBatchRowEl);
 
     this.worksScrollEl = document.createElement('div');
     this.worksScrollEl.className = 'bl-camp-works-scroll';
@@ -1078,6 +1181,8 @@ export class PrepCampOverlay {
     this.worksLaneCountEls.clear();
     this.worksCardRefs.clear();
     this.companionRowRefs.clear();
+    this.currentRepairAllIds = [];
+    this.worksBatchRowEl.classList.add('is-hidden');
     this.worksScrollEl.textContent = '';
     this.companionsListEl.textContent = '';
     this.campIntelEl.classList.add('is-hidden');
@@ -1206,6 +1311,7 @@ export class PrepCampOverlay {
     this.worksLaneCountEls.clear();
     this.worksCardRefs.clear();
     this.companionRowRefs.clear();
+    this.currentRepairAllIds = [];
     this.backdrop.remove();
 
     activeCampCount = Math.max(0, activeCampCount - 1);
@@ -1219,7 +1325,7 @@ export class PrepCampOverlay {
 
   private computeWorksKey(vm: TowerWorksViewModel): string {
     const parts: string[] = [
-      `${vm.phase}|${vm.gold}|${vm.livingCount}/${vm.totalCount}|${vm.ruinedCount}|${vm.rebuildingCount}`,
+      `${vm.phase}|${vm.gold}|${vm.livingCount}/${vm.totalCount}|d${vm.damagedCount}|r${vm.ruinedCount}|b${vm.rebuildingCount}|all:${vm.repairAllTowerIds.join(',')}`,
     ];
     for (let l = 0; l < vm.lanes.length; l++) {
       const grp = vm.lanes[l];
@@ -1328,6 +1434,27 @@ export class PrepCampOverlay {
     if (vm.rebuildingCount > 0) summaryParts.push(`施工 ${vm.rebuildingCount}`);
     if (vm.ruinedCount > 0) summaryParts.push(`待建 ${vm.ruinedCount}`);
     this.worksSummaryEl.textContent = summaryParts.join(' · ');
+
+    this.currentRepairAllIds = [...vm.repairAllTowerIds];
+    const showBatchRepair = vm.damagedCount > 0 && (vm.phase === 'prep' || vm.phase === 'wave');
+    this.worksBatchRowEl.classList.toggle('is-hidden', !showBatchRepair);
+    if (showBatchRepair) {
+      this.worksBatchNoteEl.textContent = `待修残塔 ${vm.damagedCount} 座`;
+      const affordableCount = vm.repairAllTowerIds.length;
+      if (affordableCount <= 0) {
+        this.repairAllBtn.disabled = true;
+        this.repairAllBtn.textContent = `金币不足 (需 ${CAMP_TOWER_REPAIR_COST}g)`;
+      } else if (affordableCount >= vm.damagedCount) {
+        this.repairAllBtn.disabled = false;
+        this.repairAllBtn.textContent =
+          vm.damagedCount === 1
+            ? `一键修残塔 ${vm.repairAllTotalCost}g`
+            : `一键全修 ${affordableCount} 塔 (${vm.repairAllTotalCost}g)`;
+      } else {
+        this.repairAllBtn.disabled = false;
+        this.repairAllBtn.textContent = `先修最残 ${affordableCount}/${vm.damagedCount} 塔 (${vm.repairAllTotalCost}g)`;
+      }
+    }
 
     // Only rebuild Tower Works DOM when lane/tower structure changes so mid-wave gold/HP ticks
     // update buttons in place and never detach a pressed button between mousedown and mouseup.

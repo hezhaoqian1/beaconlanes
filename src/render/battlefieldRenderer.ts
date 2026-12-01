@@ -364,6 +364,8 @@ export class BattlefieldRenderer {
   private readonly aliveEnemyPositionsScratch: Vec2[] = [];
   private readonly allyUnitIds = new Set<EntityId>();
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
+  private readonly prevTowerStates = new Map<EntityId, { alive: boolean; hp: number; level: number }>();
+  private readonly repairedTowerHealsScratch = new Map<EntityId, number>();
   private readonly heroFacings = new Map<EntityId, number>();
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
   private readonly heroMaxInvulnTicks = new Map<EntityId, number>();
@@ -459,6 +461,8 @@ export class BattlefieldRenderer {
     this.unitPositions.clear();
     this.allyUnitIds.clear();
     this.prevHeroPositions.clear();
+    this.prevTowerStates.clear();
+    this.repairedTowerHealsScratch.clear();
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
@@ -575,7 +579,7 @@ export class BattlefieldRenderer {
       this.ingestEvents(view, events, minX, maxX, minY, maxY);
     }
 
-    // Update previous hero positions AFTER ingestEvents so E dash sees departure -> landing cleanly
+    // Update previous hero & ally-tower snapshots AFTER ingestEvents so E dash and tower repair/upgrade VFX see clean deltas
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       if (u.kind === 'hero') {
@@ -585,6 +589,16 @@ export class BattlefieldRenderer {
           prev.y = u.pos.y;
         } else {
           this.prevHeroPositions.set(u.id, { x: u.pos.x, y: u.pos.y });
+        }
+      } else if (u.kind === 'tower' && u.team === 'ally') {
+        const level = u.towerLevel ?? 1;
+        const prev = this.prevTowerStates.get(u.id);
+        if (prev) {
+          prev.alive = u.alive;
+          prev.hp = u.hp;
+          prev.level = level;
+        } else {
+          this.prevTowerStates.set(u.id, { alive: u.alive, hp: u.hp, level });
         }
       }
     }
@@ -738,6 +752,8 @@ export class BattlefieldRenderer {
     this.unitPositions.clear();
     this.allyUnitIds.clear();
     this.prevHeroPositions.clear();
+    this.prevTowerStates.clear();
+    this.repairedTowerHealsScratch.clear();
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
@@ -4694,6 +4710,19 @@ export class BattlefieldRenderer {
     const playerId = view.playerHeroId;
     const isVisiblePos = (pos: Vec2): boolean =>
       pos.x >= minX && pos.x <= maxX && pos.y >= minY && pos.y <= maxY;
+    let sawTowerRepair = false;
+    let sawTowerUpgrade = false;
+    this.repairedTowerHealsScratch.clear();
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type === 'gold_change' && ev.delta < 0) {
+        if (ev.reason === 'repair_tower') {
+          sawTowerRepair = true;
+        } else if (ev.reason === 'upgrade_tower') {
+          sawTowerUpgrade = true;
+        }
+      }
+    }
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -4834,6 +4863,18 @@ export class BattlefieldRenderer {
         }
 
         case 'heal': {
+          if (
+            sawTowerRepair &&
+            ev.sourceId === ev.targetId &&
+            ev.amount > 0 &&
+            this.prevTowerStates.get(ev.targetId)?.alive
+          ) {
+            this.repairedTowerHealsScratch.set(
+              ev.targetId,
+              (this.repairedTowerHealsScratch.get(ev.targetId) ?? 0) + ev.amount,
+            );
+            break;
+          }
           const isPlayerHeal = ev.targetId === playerId;
           const isAllyHeal = isPlayerHeal || this.allyUnitIds.has(ev.targetId);
           if (isAllyHeal && (isPlayerHeal || (ev.amount >= 10 && isVisiblePos(ev.pos)))) {
@@ -5018,11 +5059,103 @@ export class BattlefieldRenderer {
           break;
         }
 
-        case 'phase_change':
         case 'gold_change':
+        case 'phase_change':
         case 'status_applied':
         case 'game_over':
           break;
+      }
+    }
+
+    if (sawTowerRepair || sawTowerUpgrade) {
+      const hasAuthoritativeRepairHeals = this.repairedTowerHealsScratch.size > 0;
+      for (let i = 0; i < view.units.length; i++) {
+        const u = view.units[i];
+        if (u.kind !== 'tower' || u.team !== 'ally' || !u.alive) {
+          continue;
+        }
+        const prev = this.prevTowerStates.get(u.id);
+        if (!prev || !prev.alive) {
+          continue;
+        }
+        const level = u.towerLevel ?? 1;
+        if (sawTowerUpgrade && level > prev.level) {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: u.pos.x,
+            y: u.pos.y,
+            endX: u.pos.x,
+            endY: u.pos.y,
+            angle: 0,
+            startRadius: 22,
+            endRadius: 112,
+            color: COLOR_AMBER_GOLD,
+            duration: 0.65,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: u.pos.x,
+            y: u.pos.y,
+            endX: u.pos.x,
+            endY: u.pos.y,
+            angle: 0,
+            startRadius: 26,
+            endRadius: 120,
+            color: 0xffe48c,
+            duration: 0.68,
+          });
+          this.spawnFloatingText(
+            u.pos.x,
+            u.pos.y - 54,
+            `★ 加固 Lv.${level}`,
+            '#ffe58f',
+            1.24,
+            1.35,
+            true,
+          );
+        } else if (sawTowerRepair) {
+          const repairAmount = hasAuthoritativeRepairHeals
+            ? (this.repairedTowerHealsScratch.get(u.id) ?? 0)
+            : u.hp > prev.hp + 0.5
+              ? u.hp - prev.hp
+              : 0;
+          if (repairAmount > 0.5) {
+            const healed = Math.max(1, Math.round(repairAmount));
+            this.spawnEffect({
+              kind: 'ring',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 22,
+              endRadius: 92,
+              color: 0x5be3b8,
+              duration: 0.54,
+            });
+            this.spawnEffect({
+              kind: 'ring',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 14,
+              endRadius: 62,
+              color: COLOR_AMBER_GOLD,
+              duration: 0.42,
+            });
+            this.spawnFloatingText(
+              u.pos.x,
+              u.pos.y - 46,
+              `+${healed} 修补`,
+              '#7ef5cf',
+              1.16,
+              1.15,
+              true,
+            );
+          }
+        }
       }
     }
   }

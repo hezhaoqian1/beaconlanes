@@ -191,6 +191,7 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       readonly style: Record<string, string> = {};
       readonly classList = new FakeClassList();
       innerHTMLWrites = 0;
+      private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
       private _className = '';
       private _textContent = '';
       private _innerHTML = '';
@@ -252,8 +253,21 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
         this.parentNode = null;
       }
       setAttribute(): void {}
-      addEventListener(): void {}
-      removeEventListener(): void {}
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      click(): void {
+        const list = this.listeners.get('click') ?? [];
+        for (const fn of [...list]) fn({ target: this });
+      }
       blur(): void {}
       querySelector(): FakeElement {
         const stub = new FakeElement('div');
@@ -288,11 +302,14 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
     g.document = fakeDocument;
 
     try {
+      const repairedCalls: number[] = [];
       const overlay = new PrepCampOverlay(
         {
           onBuyItem: () => {},
           onSellItem: () => {},
-          onRepairTower: () => {},
+          onRepairTower: (towerId) => {
+            repairedCalls.push(towerId);
+          },
           onUpgradeTower: () => {},
           onRebuildTower: () => {},
           onAssignCompanionLane: () => {},
@@ -384,6 +401,106 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       fracWorld.enqueueCommand({ type: 'repair_tower', towerId: fracTower.id });
       fracWorld.step();
       expect(fracWorld.getReadOnlyWorldView().economy.gold).toBe(goldBefore);
+
+      // Smart batch repair ("一键全修残塔"): worst-first priority (ratio -> abs HP -> inner > wall > outer -> id) & gold capping
+      const leftOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'left' && u.towerTier === 'outer',
+      )!;
+      const rightWall = baseView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'right' && u.towerTier === 'wall',
+      )!;
+      const midInner = baseView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'inner',
+      )!;
+
+      // Healthy towers hide batch row
+      overlay.update(baseView, true);
+      const batchRow = rootBody.findFirst((el) => el.dataset.testid === 'camp-repair-batch-row')!;
+      const batchBtn = rootBody.findFirst((el) => el.dataset.testid === 'camp-repair-all-btn')!;
+      expect(batchRow.classList.contains('is-hidden')).toBe(true);
+
+      // 3 damaged towers: midInner & rightWall both at 40% ratio (rightWall lower abs HP? set exact same abs HP to test inner > wall tie-break!)
+      const threeDamagedView = {
+        ...baseView,
+        economy: { ...baseView.economy, gold: 500 },
+        units: baseView.units.map((u) => {
+          if (u.id === leftOuter.id) return { ...u, hp: Math.round(u.maxHp * 0.6) };
+          if (u.id === rightWall.id) return { ...u, maxHp: 2000, hp: 800 };
+          if (u.id === midInner.id) return { ...u, maxHp: 2000, hp: 800 };
+          return u;
+        }),
+      };
+      const vmAll3 = buildTowerWorksViewModel(threeDamagedView);
+      expect(vmAll3.damagedCount).toBe(3);
+      expect(vmAll3.repairAllTowerIds).toEqual([midInner.id, rightWall.id, leftOuter.id]);
+      expect(vmAll3.repairAllTotalCost).toBe(180);
+
+      overlay.update(threeDamagedView, true);
+      expect(batchRow.classList.contains('is-hidden')).toBe(false);
+      expect(batchBtn.disabled).toBe(false);
+      expect(batchBtn.textContent).toBe('一键全修 3 塔 (180g)');
+      repairedCalls.length = 0;
+      batchBtn.click();
+      expect(repairedCalls).toEqual([midInner.id, rightWall.id, leftOuter.id]);
+
+      // Partial gold (120g for 3 damaged towers) repairs top 2 worst towers
+      const partialGoldView = {
+        ...threeDamagedView,
+        economy: { ...threeDamagedView.economy, gold: 120 },
+      };
+      const vmPartial = buildTowerWorksViewModel(partialGoldView);
+      expect(vmPartial.repairAllTowerIds).toEqual([midInner.id, rightWall.id]);
+      expect(vmPartial.repairAllTotalCost).toBe(120);
+      overlay.update(partialGoldView, true);
+      expect(batchBtn.disabled).toBe(false);
+      expect(batchBtn.textContent).toBe('先修最残 2/3 塔 (120g)');
+      repairedCalls.length = 0;
+      batchBtn.click();
+      expect(repairedCalls).toEqual([midInner.id, rightWall.id]);
+
+      // Insufficient gold (< 60g) disables button and fires zero callbacks
+      const lowGoldView = {
+        ...threeDamagedView,
+        economy: { ...threeDamagedView.economy, gold: 40 },
+      };
+      overlay.update(lowGoldView, true);
+      expect(batchBtn.disabled).toBe(true);
+      expect(batchBtn.textContent).toBe('金币不足 (需 60g)');
+      repairedCalls.length = 0;
+      batchBtn.click();
+      expect(repairedCalls).toEqual([]);
+
+      // Live SimWorld end-to-end batch repair: enqueuing all 3 IDs in one tick repairs all 3 & spends 180g
+      const liveBatchWorld = new SimWorld({
+        seed: 46013,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      const rawBatch = liveBatchWorld as unknown as {
+        units: Array<{ id: number; kind: string; team: string; hp: number; maxHp: number }>;
+      };
+      const allyTowers = rawBatch.units.filter((u) => u.kind === 'tower' && u.team === 'ally').slice(0, 3);
+      for (const tw of allyTowers) tw.hp = Math.max(100, tw.maxHp - 400);
+      const liveVm = buildTowerWorksViewModel(liveBatchWorld.getWorldView());
+      expect(liveVm.repairAllTowerIds).toHaveLength(3);
+      const goldStart = liveBatchWorld.getReadOnlyWorldView().economy.gold;
+      for (const id of liveVm.repairAllTowerIds) {
+        liveBatchWorld.enqueueCommand({ type: 'repair_tower', towerId: id });
+      }
+      liveBatchWorld.step();
+      expect(liveBatchWorld.getReadOnlyWorldView().economy.gold).toBe(goldStart - 180);
+      for (const tw of allyTowers) {
+        expect(tw.hp).toBeGreaterThan(tw.maxHp - 100);
+      }
+
+      // reset() hides batch repair row cleanly without cross-match leakage
+      overlay.update(threeDamagedView, true);
+      expect(batchRow.classList.contains('is-hidden')).toBe(false);
+      overlay.reset();
+      expect(batchRow.classList.contains('is-hidden')).toBe(true);
+      repairedCalls.length = 0;
+      batchBtn.click();
+      expect(repairedCalls).toEqual([]);
 
       overlay.destroy();
     } finally {
