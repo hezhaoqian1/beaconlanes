@@ -418,8 +418,9 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     expect(singleLaneFlawless.highlights[0].tag).toBe('全线铁壁');
     expect(singleLaneFlawless.highlights[0].title).toBe('烽火无伤 · 守垣固若金汤');
 
-    // 4. Victory worstBeaconWave and defeat worstWave also strictly filter by active lanes
-    const twinAltarClutchBeacon = buildMatchSummaryReport(
+    // 4. Twin-Altar central Astral Altar raider damage attributes to 星坛中轴 (never 中路 or fake 左翼),
+    //    while single-lane inactive lane noise is strictly ignored.
+    const twinAltarCenterClutch = buildMatchSummaryReport(
       makeBaseInput({
         mapId: 'twin_altar',
         victory: true,
@@ -436,8 +437,8 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
             beastSlain: false,
             towerDamageByLane: { left: 1000, mid: 0, right: 800 },
             towersLostByLane: { left: 0, mid: 0, right: 0 },
-            beaconDamageByLane: { left: 320, mid: 9999, right: 120 },
-            totalBeaconDamage: 440,
+            beaconDamageByLane: { left: 120, mid: 880, right: 0 },
+            totalBeaconDamage: 1000,
             minBeaconHpAfterWave: 1500,
             minInnerHpPctByLane: { left: 60, mid: 0, right: 80 },
             heroDeaths: 0,
@@ -446,9 +447,86 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
         ],
       }),
     );
-    expect(twinAltarClutchBeacon.highlights[0].tag).toBe('差点破线');
-    expect(twinAltarClutchBeacon.highlights[0].title).toContain('左翼');
-    expect(twinAltarClutchBeacon.highlights[0].title).not.toContain('中路');
+    expect(twinAltarCenterClutch.highlights[0].tag).toBe('差点破线');
+    expect(twinAltarCenterClutch.highlights[0].title).toContain('星坛中轴');
+    expect(twinAltarCenterClutch.highlights[0].title).not.toContain('中路');
+    expect(twinAltarCenterClutch.highlights[0].title).not.toContain('左翼');
+
+    const twinAltarCenterDefeat = buildMatchSummaryReport(
+      makeBaseInput({
+        mapId: 'twin_altar',
+        victory: false,
+        wave: 15,
+        beaconHp: 0,
+        beaconMaxHp: 2500,
+        fatalWave: 15,
+        fatalLane: 'mid',
+        fatalAttackerName: '星坛夜袭兵',
+        lanes: [base.lanes[0], base.lanes[2]],
+        waves: [
+          {
+            wave: 15,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1200, mid: 0, right: 900 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 2500, right: 0 },
+            totalBeaconDamage: 2500,
+            minBeaconHpAfterWave: 0,
+            minInnerHpPctByLane: { left: 95, mid: 100, right: 92 },
+            heroDeaths: 1,
+            playerDeaths: 1,
+          },
+        ],
+      }),
+    );
+    expect(twinAltarCenterDefeat.verdictLine).toContain('星坛中轴');
+    expect(twinAltarCenterDefeat.verdictLine).not.toContain('左翼');
+    expect(twinAltarCenterDefeat.highlights[0].tag).toBe('致命崩口');
+    expect(twinAltarCenterDefeat.highlights[0].title).toContain('星坛中轴');
+    expect(twinAltarCenterDefeat.highlights[0].detail).toContain('2,500');
+
+    const m0ClutchIgnoresInactiveWings = buildMatchSummaryReport(
+      makeBaseInput({
+        mode: 'm0_single_lane',
+        mapId: 'three_lane',
+        victory: true,
+        beaconHp: 1700,
+        beaconMaxHp: 2500,
+        lanes: [
+          {
+            ...base.lanes[1],
+            towersAlive: 1,
+            towersTotal: 1,
+            tiers: [{ tier: 'outer', alive: true, hpPct: 60, lostWave: null, rebuiltCount: 0 }],
+          },
+        ],
+        waves: [
+          {
+            wave: 4,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 9999, mid: 1200, right: 9999 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 9999, mid: 800, right: 9999 },
+            totalBeaconDamage: 800,
+            minBeaconHpAfterWave: 1700,
+            minInnerHpPctByLane: { left: 0, mid: 80, right: 0 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(m0ClutchIgnoresInactiveWings.highlights[0].tag).toBe('差点破线');
+    expect(m0ClutchIgnoresInactiveWings.highlights[0].title).toContain('中路');
+    expect(m0ClutchIgnoresInactiveWings.highlights[0].title).not.toContain('左翼');
 
     const m0DefeatWorstWave = buildMatchSummaryReport(
       makeBaseInput({

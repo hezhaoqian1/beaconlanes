@@ -75,6 +75,7 @@ export interface M0HudCallbacks {
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
   onToggleMute: () => void;
   onRestart: () => void;
+  onRetrySameSeed?: () => void;
   onChangeSquad?: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
   onOnboardingComplete?: () => void;
@@ -113,7 +114,8 @@ export function computeMinimapProjection(
   const safeH = Math.max(1, Number.isFinite(cssHeight) ? cssHeight : MINIMAP_CSS_H);
   const safeMapW = Math.max(1, Number.isFinite(mapWidth) ? mapWidth : 1200);
   const safeMapH = Math.max(1, Number.isFinite(mapHeight) ? mapHeight : 1800);
-  const safePad = Math.max(0, Math.min(pad, Math.min(safeW, safeH) * 0.4));
+  const finitePad = Number.isFinite(pad) ? pad : MINIMAP_PAD;
+  const safePad = Math.max(0, Math.min(finitePad, Math.min(safeW, safeH) * 0.4));
   const scale = Math.min((safeW - safePad * 2) / safeMapW, (safeH - safePad * 2) / safeMapH);
   return {
     scale,
@@ -1550,10 +1552,43 @@ const HUD_CSS = `
   gap: 12px;
   flex-wrap: wrap;
 }
+.bl-hud-modal-seed-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .bl-hud-modal-seed {
   font-size: 11px;
   color: #8aa0cf;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-modal-copy-seed {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(154, 178, 232, 0.36);
+  background: rgba(20, 30, 62, 0.86);
+  color: #bfd4f8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.bl-hud-modal-copy-seed:hover {
+  border-color: rgba(242, 184, 75, 0.78);
+  background: rgba(42, 54, 96, 0.92);
+  color: #ffe8ad;
+}
+.bl-hud-modal-copy-seed.is-copied {
+  border-color: rgba(61, 224, 154, 0.85);
+  background: rgba(18, 62, 48, 0.82);
+  color: #8bf7c7;
 }
 .bl-hud-mode-badge {
   display: none;
@@ -1629,13 +1664,13 @@ const HUD_CSS = `
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .bl-hud-modal-restart {
-  padding: 8px 20px;
-  font-size: 14px;
-  letter-spacing: 0.06em;
+  padding: 7px 16px;
+  font-size: 13.5px;
+  letter-spacing: 0.05em;
 }
 .bl-hud-squad-chip {
   pointer-events: auto;
@@ -2361,6 +2396,7 @@ export class M0Hud {
   private readonly modalKillsEl: HTMLDivElement;
   private readonly modalGoldEl: HTMLDivElement;
   private readonly modalDefenseEl: HTMLDivElement;
+  private readonly modalDefenseTitleEl: HTMLSpanElement;
   private readonly modalLanesEl: HTMLDivElement;
   private readonly modalLaneChips: Record<LaneId, HTMLDivElement>;
   private readonly modalMetaEl: HTMLSpanElement;
@@ -2373,7 +2409,12 @@ export class M0Hud {
   private readonly modalBadgesEl: HTMLDivElement;
   private readonly modalCareerEl: HTMLDivElement;
   private readonly modalSeedEl: HTMLDivElement;
+  private readonly modalCopySeedBtn: HTMLButtonElement;
+  private readonly modalRetrySameSeedBtn: HTMLButtonElement | null;
   private readonly modeBadgeEl: HTMLDivElement;
+  private currentModalSeed: number | null = null;
+  private canRetrySameSeed = true;
+  private copySeedTimer: number | null = null;
   private matchBossesSlain = 0;
   private matchBeastsSlain = 0;
   private matchDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
@@ -3001,11 +3042,11 @@ export class M0Hud {
     this.modalDefenseEl.dataset.testid = 'modal-defense';
     const defenseHead = document.createElement('div');
     defenseHead.className = 'bl-hud-modal-section-head';
-    const defenseTitle = document.createElement('span');
-    defenseTitle.textContent = '三路防线守御';
+    this.modalDefenseTitleEl = document.createElement('span');
+    this.modalDefenseTitleEl.textContent = '三路防线守御';
     this.modalMetaEl = document.createElement('span');
     this.modalMetaEl.className = 'bl-hud-modal-meta';
-    defenseHead.append(defenseTitle, this.modalMetaEl);
+    defenseHead.append(this.modalDefenseTitleEl, this.modalMetaEl);
 
     this.modalLanesEl = document.createElement('div');
     this.modalLanesEl.className = 'bl-hud-modal-lanes';
@@ -3078,18 +3119,50 @@ export class M0Hud {
     this.modalCareerEl.className = 'bl-hud-modal-career';
     this.modalProgressEl.append(this.modalHighlightsEl, this.modalBadgesEl, this.modalCareerEl);
 
-    // Footer: Seed + Actions
+    // Footer: Seed + Copy + Actions
     const modalFooter = document.createElement('div');
     modalFooter.className = 'bl-hud-modal-footer';
+
+    const seedWrap = document.createElement('div');
+    seedWrap.className = 'bl-hud-modal-seed-wrap';
     this.modalSeedEl = document.createElement('div');
     this.modalSeedEl.className = 'bl-hud-modal-seed';
+    this.modalCopySeedBtn = document.createElement('button');
+    this.modalCopySeedBtn.type = 'button';
+    this.modalCopySeedBtn.className = 'bl-hud-modal-copy-seed';
+    this.modalCopySeedBtn.dataset.testid = 'settlement-copy-seed';
+    this.modalCopySeedBtn.textContent = '复制种子';
+    this.modalCopySeedBtn.title = '复制本局确定性种子号';
+    this.bindListener(this.modalCopySeedBtn, 'click', () => {
+      this.modalCopySeedBtn.blur();
+      this.copyCurrentModalSeed();
+    });
+    seedWrap.append(this.modalSeedEl, this.modalCopySeedBtn);
 
     const modalActions = document.createElement('div');
     modalActions.className = 'bl-hud-modal-actions';
 
+    if (this.callbacks.onRetrySameSeed) {
+      const retrySameBtn = document.createElement('button');
+      retrySameBtn.type = 'button';
+      retrySameBtn.className = 'bl-hud-btn bl-hud-modal-restart';
+      retrySameBtn.dataset.testid = 'settlement-retry-same-seed';
+      retrySameBtn.title = '使用相同确定性种子与敌潮配置立刻重开本局';
+      retrySameBtn.textContent = '同种子再战';
+      this.bindListener(retrySameBtn, 'click', () => {
+        retrySameBtn.blur();
+        this.callbacks.onRetrySameSeed?.();
+      });
+      modalActions.append(retrySameBtn);
+      this.modalRetrySameSeedBtn = retrySameBtn;
+    } else {
+      this.modalRetrySameSeedBtn = null;
+    }
+
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'bl-hud-btn is-primary bl-hud-modal-restart';
+    restartBtn.dataset.testid = 'settlement-restart';
     restartBtn.textContent = '再来一局';
     this.bindListener(restartBtn, 'click', () => {
       restartBtn.blur();
@@ -3110,7 +3183,7 @@ export class M0Hud {
       modalActions.append(modalSquadBtn);
     }
 
-    modalFooter.append(this.modalSeedEl, modalActions);
+    modalFooter.append(seedWrap, modalActions);
 
     this.modalPanelEl.append(
       modalHead,
@@ -3473,9 +3546,79 @@ export class M0Hud {
     this.setSettlementSummary(null);
     this.matchBossesSlain = 0;
     this.matchBeastsSlain = 0;
+    this.currentModalSeed = null;
+    this.clearCopySeedFeedback();
     this.lastEndModalKey = '';
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
+  }
+
+  setCanRetrySameSeed(canRetry: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.canRetrySameSeed = canRetry;
+    this.modalRetrySameSeedBtn?.classList.toggle('is-hidden', !canRetry);
+  }
+
+  private clearCopySeedFeedback(): void {
+    if (this.copySeedTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.copySeedTimer);
+    }
+    this.copySeedTimer = null;
+    this.modalCopySeedBtn.textContent = '复制种子';
+    this.modalCopySeedBtn.classList.remove('is-copied');
+  }
+
+  private copyCurrentModalSeed(): void {
+    if (this.destroyed || this.currentModalSeed === null) {
+      return;
+    }
+    const seedText = String(this.currentModalSeed);
+    const showCopied = (): void => {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.copySeedTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(this.copySeedTimer);
+      }
+      this.modalCopySeedBtn.textContent = '已复制 ✓';
+      this.modalCopySeedBtn.classList.add('is-copied');
+      if (typeof window !== 'undefined') {
+        this.copySeedTimer = window.setTimeout(() => {
+          this.copySeedTimer = null;
+          if (!this.destroyed) {
+            this.modalCopySeedBtn.textContent = '复制种子';
+            this.modalCopySeedBtn.classList.remove('is-copied');
+          }
+        }, 1800);
+      }
+    };
+    const fallbackCopy = (): void => {
+      try {
+        if (typeof document === 'undefined' || !document.body) {
+          return;
+        }
+        const ta = document.createElement('textarea');
+        ta.value = seedText;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.append(ta);
+        ta.select();
+        document.execCommand?.('copy');
+        ta.remove();
+        showCopied();
+      } catch {
+        // Ignore clipboard errors in restricted environments
+      }
+    };
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(seedText).then(showCopied, fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
   }
 
   setMatchCounters(counters: { readonly bossesSlain: number; readonly beastsSlain: number }): void {
@@ -3759,6 +3902,9 @@ export class M0Hud {
       return;
     }
     this.campOpen = open;
+    if (open) {
+      this.endMinimapDrag(false);
+    }
     this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
   }
 
@@ -3880,6 +4026,7 @@ export class M0Hud {
       return;
     }
     this.endMinimapDrag(false);
+    this.clearCopySeedFeedback();
     this.destroyed = true;
 
     if (this.bannerHideTimer !== null) {
@@ -5099,7 +5246,10 @@ export class M0Hud {
       }
       const laneTag = document.createElement('span');
       laneTag.className = 'bl-hud-hero-tag';
-      laneTag.textContent = LANE_LABELS[hero.assignedLane];
+      laneTag.textContent =
+        report.mapId === 'twin_altar' && hero.assignedLane === 'mid'
+          ? '星坛游走'
+          : LANE_LABELS[hero.assignedLane];
       ident.append(laneTag);
 
       if (hero.isMvp) {
@@ -5216,6 +5366,15 @@ export class M0Hud {
     this.modalKillsEl.textContent = `${formatCompactStat(view.economy.kills)} / ${formatCompactStat(view.economy.lastHits)}`;
     this.modalGoldEl.textContent = Math.floor(view.economy.totalEarned).toLocaleString('en-US');
 
+    const isTwinAltarModal =
+      report?.mapId === 'twin_altar' ||
+      (view.activeLanes.length === 2 && !view.activeLanes.includes('mid'));
+    this.modalDefenseTitleEl.textContent =
+      view.activeLanes.length <= 1
+        ? '单路防线守御'
+        : isTwinAltarModal
+          ? '双翼防线守御'
+          : '三路防线守御';
     if (report) {
       this.renderSettlementReportDetails(report);
     } else {
@@ -5249,6 +5408,12 @@ export class M0Hud {
     this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}`;
     const mapCfg = getBattlefieldMapConfig(report?.mapId);
     const mapPrefix = report && report.mapId !== 'three_lane' ? `${mapCfg.name} · ` : '';
+    if (this.currentModalSeed !== view.seed) {
+      this.currentModalSeed = view.seed;
+      this.clearCopySeedFeedback();
+    }
+    this.modalCopySeedBtn.title = `复制本局种子号 #${view.seed}`;
+    this.modalRetrySameSeedBtn?.classList.toggle('is-hidden', !this.canRetrySameSeed);
     this.modalSeedEl.textContent =
       view.activeLanes.length > 1
         ? `${mapPrefix}${diffCfg.badgeLabel} · 确定性种子 #${view.seed}`
@@ -5513,7 +5678,11 @@ export class M0Hud {
     ctx.stroke();
 
     // Aspect-preserving map transform with padding (shared single source of truth with pointer-to-world)
-    const proj = computeMinimapProjection(w, h, view.mapWidth, view.mapHeight);
+    const proj =
+      this.lastMinimapProjection.mapWidth === view.mapWidth &&
+      this.lastMinimapProjection.mapHeight === view.mapHeight
+        ? this.lastMinimapProjection
+        : computeMinimapProjection(w, h, view.mapWidth, view.mapHeight);
     this.lastMinimapProjection = proj;
     const { scale, offsetX, offsetY } = proj;
     const mapX = (wx: number) => offsetX + wx * scale;

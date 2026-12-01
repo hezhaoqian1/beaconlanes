@@ -391,7 +391,10 @@ export class BattleScene extends Phaser.Scene {
         this.toggleMute();
       },
       onRestart: () => {
-        this.restartBattle();
+        this.restartBattle(false);
+      },
+      onRetrySameSeed: () => {
+        this.restartBattle(true);
       },
       onChangeSquad:
         this.currentMode === 'standard_three_lane'
@@ -572,6 +575,7 @@ export class BattleScene extends Phaser.Scene {
       !this.matchRecorded &&
       (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')
     ) {
+      this.recenterCamera();
       if (this.prepCamp?.isOpen()) {
         this.prepCamp.setOpen(false);
       }
@@ -696,6 +700,7 @@ export class BattleScene extends Phaser.Scene {
       runBadge = `✦ ${mapTag}${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
     }
     this.hud.setRunModeBadge(runBadge);
+    this.hud.setCanRetrySameSeed?.(!this.dailyChallengeDateKey);
     this.hud.setMatchDifficulty?.(this.currentDifficulty);
     this.hud.setAltarView?.(this.world.getAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
@@ -795,7 +800,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setHeroSkills(cards);
   }
 
-  private restartBattle(): void {
+  private restartBattle(keepSeed = false): void {
     if (this.cleanedUp) {
       return;
     }
@@ -813,7 +818,9 @@ export class BattleScene extends Phaser.Scene {
     this.liveScoreboard?.reset();
     const retrySeed = this.dailyChallengeDateKey
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
-      : nextDeterministicSeed(this.currentSeed);
+      : keepSeed
+        ? this.currentSeed
+        : nextDeterministicSeed(this.currentSeed);
     this.startWorld(retrySeed);
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
@@ -1183,7 +1190,7 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     if (event.code === 'Tab') {
-      if (event.ctrlKey || event.altKey || event.metaKey) {
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
         return;
       }
       event.preventDefault();

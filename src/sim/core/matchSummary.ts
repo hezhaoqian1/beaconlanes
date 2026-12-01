@@ -223,6 +223,43 @@ function findPrimaryDefeatLane(
   return byBeacon[0];
 }
 
+function getTwinAltarCenterBeaconDamage(
+  input: BuildMatchSummaryInput,
+  activeLaneIds: readonly LaneId[],
+): number {
+  if (input.mapId !== 'twin_altar' || activeLaneIds.includes('mid')) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < input.waves.length; i++) {
+    total += Math.max(0, input.waves[i].beaconDamageByLane.mid);
+  }
+  return total;
+}
+
+function isTwinAltarCenterPrimaryDefeat(
+  input: BuildMatchSummaryInput,
+  lanes: readonly LaneMatchSummary[],
+  altarMidBeaconDmg: number,
+): boolean {
+  if (input.mapId !== 'twin_altar' || lanes.some((l) => l.lane === 'mid')) {
+    return false;
+  }
+  let maxWingBeaconDmg = 0;
+  for (let i = 0; i < lanes.length; i++) {
+    if (lanes[i].beaconDamageTaken > maxWingBeaconDmg) {
+      maxWingBeaconDmg = lanes[i].beaconDamageTaken;
+    }
+  }
+  if (altarMidBeaconDmg > 0 && altarMidBeaconDmg > maxWingBeaconDmg) {
+    return true;
+  }
+  return (
+    input.fatalLane === 'mid' &&
+    (maxWingBeaconDmg === 0 || altarMidBeaconDmg >= maxWingBeaconDmg * 0.35)
+  );
+}
+
 function buildHighlights(
   input: BuildMatchSummaryInput,
   lanes: readonly LaneMatchSummary[],
@@ -231,6 +268,7 @@ function buildHighlights(
   const highlights: MatchHighlight[] = [];
   const activeLaneIds: readonly LaneId[] =
     lanes.length > 0 ? lanes.map((l) => l.lane) : ALL_SUMMARY_LANES;
+  const altarMidBeaconDmg = getTwinAltarCenterBeaconDamage(input, activeLaneIds);
   const totalHeroDamage = heroes.reduce((sum, h) => sum + h.damageDealt, 0);
   const mvp = heroes.find((h) => h.isMvp) ?? heroes[0] ?? null;
   const topTank = [...heroes].sort((a, b) => b.damageTaken - a.damageTaken)[0] ?? null;
@@ -240,13 +278,26 @@ function buildHighlights(
 
   if (!input.victory) {
     // Highlight 1: Where & why the player lost
-    const breachLane = findPrimaryDefeatLane(lanes, input.fatalLane);
+    const centerDefeat = isTwinAltarCenterPrimaryDefeat(input, lanes, altarMidBeaconDmg);
+    const breachLane = centerDefeat ? null : findPrimaryDefeatLane(lanes, input.fatalLane);
     const totalBeaconDmg = Math.max(
       1,
-      lanes.reduce((sum, l) => sum + l.beaconDamageTaken, 0),
+      lanes.reduce((sum, l) => sum + l.beaconDamageTaken, 0) + altarMidBeaconDmg,
     );
     const lossWave = input.fatalWave ?? input.wave;
-    if (breachLane) {
+    if (centerDefeat) {
+      const sharePct = Math.min(100, Math.round((altarMidBeaconDmg / totalBeaconDmg) * 100));
+      const detail =
+        altarMidBeaconDmg > 0
+          ? `星渊古坛失控导致夜潮突袭队直扑中轴，累计对烽火台造成 ${formatCompactStat(altarMidBeaconDmg)} 伤害（占总失血 ${sharePct}%）。下局可在第 2 波起主控及时控坛、阻断敌军夺坛狂涌。`
+          : `第 ${lossWave} 波中央星坛突袭队（${input.fatalAttackerName ?? '夜潮突袭军'}）沿中轴直击烽火台。下局可在第 2 波起主控及时控坛、阻断敌军夺坛狂涌。`;
+      highlights.push({
+        tone: 'danger',
+        tag: '致命崩口',
+        title: `第 ${lossWave} 波 · 星坛中轴失守`,
+        detail,
+      });
+    } else if (breachLane) {
       const laneName = LANE_LABELS[breachLane.lane];
       const sharePct = Math.min(
         100,
@@ -392,7 +443,11 @@ function buildHighlights(
     const topLane = [...activeLaneIds].sort(
       (a, b) => worstBeaconWave!.beaconDamageByLane[b] - worstBeaconWave!.beaconDamageByLane[a],
     )[0];
-    const laneName = LANE_LABELS[topLane];
+    const isTwinAltarCenterRaid =
+      input.mapId === 'twin_altar' &&
+      !activeLaneIds.includes('mid') &&
+      worstBeaconWave.beaconDamageByLane.mid > worstBeaconWave.beaconDamageByLane[topLane];
+    const laneName = isTwinAltarCenterRaid ? '星坛中轴' : LANE_LABELS[topLane];
     const minHp = Math.max(1, Math.round(worstBeaconWave.minBeaconHpAfterWave));
     const minPct =
       input.beaconMaxHp > 0 ? Math.max(1, Math.round((minHp / input.beaconMaxHp) * 100)) : 100;
@@ -400,7 +455,7 @@ function buildHighlights(
       tone: 'clutch',
       tag: '差点破线',
       title: `第 ${worstBeaconWave.wave} 波 · ${laneName}险些破线`,
-      detail: `${laneName}夜潮冲至烽火台前造成 ${formatCompactStat(worstBeaconWave.totalBeaconDamage)} 伤害，烽火一度跌至 ${formatCompactStat(minHp)}/${formatCompactStat(input.beaconMaxHp)}（${minPct}%），全队极限回防守下胜局！`,
+      detail: `${isTwinAltarCenterRaid ? '星坛中轴突袭敌军' : `${laneName}夜潮`}冲至烽火台前造成 ${formatCompactStat(worstBeaconWave.totalBeaconDamage)} 伤害，烽火一度跌至 ${formatCompactStat(minHp)}/${formatCompactStat(input.beaconMaxHp)}（${minPct}%），全队极限回防守下胜局！`,
     });
   } else {
     // Find narrowest inner-tower survival or heaviest tower-pressure wave across active lanes only
@@ -544,9 +599,16 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
       aliveTowers > 0 ? `守住 ${aliveTowers}/${totalTowers} 座防塔` : '背水死守烽火不灭';
     verdictLine = `抵御全部 ${input.maxWaves} 波夜潮 · 烽火余血 ${formatCompactStat(input.beaconHp)}/${formatCompactStat(input.beaconMaxHp)}（${beaconPct}%）· ${towerSummary}`;
   } else {
-    const breach = findPrimaryDefeatLane(lanes, input.fatalLane);
-    const laneText = breach ? `${LANE_LABELS[breach.lane]}防线失守` : '防线未能守住';
-    verdictLine = `止步第 ${input.wave}/${input.maxWaves} 波 · ${laneText}致烽火熄灭`;
+    const activeLaneIds: readonly LaneId[] =
+      lanes.length > 0 ? lanes.map((l) => l.lane) : ALL_SUMMARY_LANES;
+    const altarMidBeaconDmg = getTwinAltarCenterBeaconDamage(input, activeLaneIds);
+    if (isTwinAltarCenterPrimaryDefeat(input, lanes, altarMidBeaconDmg)) {
+      verdictLine = `止步第 ${input.wave}/${input.maxWaves} 波 · 星坛中轴遭夜潮突袭致烽火熄灭`;
+    } else {
+      const breach = findPrimaryDefeatLane(lanes, input.fatalLane);
+      const laneText = breach ? `${LANE_LABELS[breach.lane]}防线失守` : '防线未能守住';
+      verdictLine = `止步第 ${input.wave}/${input.maxWaves} 波 · ${laneText}致烽火熄灭`;
+    }
   }
 
   return {

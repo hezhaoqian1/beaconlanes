@@ -771,5 +771,119 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     harness.updateFrame(17);
     expect(internal.lanePeekHold).toBe(false);
     expect(internal.lanePeekTarget).toBeNull();
+
+    // 6. Non-finite pad falls back cleanly without producing NaN projection coordinates
+    const safeProj = computeMinimapProjection(164, 224, 1200, 1800, Number.NaN);
+    expect(Number.isFinite(safeProj.scale)).toBe(true);
+    expect(safeProj.scale).toBeGreaterThan(0);
+    expect(Number.isFinite(safeProj.offsetX)).toBe(true);
+    expect(Number.isFinite(safeProj.offsetY)).toBe(true);
+  });
+
+  it('supports retry-same-seed vs next-seed restart, Shift+Tab passthrough, and match-end camera recenter', () => {
+    let destroyBeacon = false;
+    const harness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      49001,
+      (ctx, hero) => {
+        if (hero.isPlayer && destroyBeacon) {
+          destroyBeacon = false;
+          const beacon = ctx.world.units.find((u) => u.id === ctx.world.beaconId);
+          if (beacon && beacon.alive) {
+            ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: beacon.id,
+              amount: beacon.maxHp + 9999,
+              damageType: 'true',
+            });
+          }
+        }
+      },
+    );
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const retryFlags: boolean[] = [];
+    let scoreboardToggles = 0;
+    internal.currentMode = 'standard_three_lane';
+    internal.currentSeed = 49001;
+    internal.dailyChallengeDateKey = null;
+    internal.toggleScoreboard = () => {
+      scoreboardToggles += 1;
+    };
+    internal.hud = {
+      setHeroSkills: () => {},
+      setRunModeBadge: () => {},
+      setCanRetrySameSeed: (canRetry: boolean) => {
+        retryFlags.push(canRetry);
+      },
+      setMatchCounters: () => {},
+      setSettlementSummary: () => {},
+      notifyOnboardingAction: () => {},
+      reset: () => {},
+      update: () => {},
+    };
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomX = 0.86;
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomY = 0.86;
+
+    // 1. Shift+Tab passes through (for reverse keyboard focus) while plain Tab toggles live scoreboard
+    const handleKeyDown = internal.handleKeyDown as (ev: KeyboardEvent) => void;
+    let shiftPrevented = false;
+    handleKeyDown.call(harness.scene, {
+      code: 'Tab',
+      shiftKey: true,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      preventDefault: () => {
+        shiftPrevented = true;
+      },
+    } as KeyboardEvent);
+    expect(shiftPrevented).toBe(false);
+    expect(scoreboardToggles).toBe(0);
+
+    let plainPrevented = false;
+    handleKeyDown.call(harness.scene, {
+      code: 'Tab',
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      preventDefault: () => {
+        plainPrevented = true;
+      },
+    } as KeyboardEvent);
+    expect(plainPrevented).toBe(true);
+    expect(scoreboardToggles).toBe(1);
+
+    // 2. Active minimap drag hold is cleanly recentered when match ends (victory/defeat)
+    const peekPoint = internal.peekPoint as (pos: Vec2, hold?: boolean) => void;
+    peekPoint.call(harness.scene, { x: 200, y: 260 }, true);
+    expect(internal.lanePeekHold).toBe(true);
+    destroyBeacon = true;
+    for (let i = 0; i < 6; i++) {
+      harness.updateFrame(17);
+    }
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('defeat');
+    expect(internal.lanePeekHold).toBe(false);
+    expect(internal.lanePeekTarget).toBeNull();
+
+    // 3. restartBattle(true) preserves exact seed; restartBattle(false) advances to next deterministic seed
+    const restartBattle = internal.restartBattle as (keepSeed?: boolean) => void;
+    restartBattle.call(harness.scene, true);
+    expect(internal.currentSeed).toBe(49001);
+    expect(retryFlags[retryFlags.length - 1]).toBe(true);
+
+    restartBattle.call(harness.scene, false);
+    expect(internal.currentSeed).not.toBe(49001);
+    expect(retryFlags[retryFlags.length - 1]).toBe(true);
+
+    // 4. Daily Challenge signals setCanRetrySameSeed(false) so settlement hides redundant same-seed button
+    internal.dailyChallengeDateKey = '2026-12-01';
+    restartBattle.call(harness.scene, false);
+    expect(retryFlags[retryFlags.length - 1]).toBe(false);
+    expect(internal.currentSeed).toBe(computeDailyChallengeSeed('2026-12-01'));
   });
 });

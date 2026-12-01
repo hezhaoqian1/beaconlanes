@@ -317,6 +317,7 @@ export function buildLiveScoreboardViewModel(
   let beaconUnit: UnitState | null = null;
   let activeBeast: UnitState | null = null;
   let maxHeroBeastBuffTicks = 0;
+  let maxDeadHeroBeastBuffTicks = 0;
   let maxTowerBeastBuffTicks = 0;
   const heroById = new Map<EntityId, UnitState>();
   const towerByKey = new Map<string, UnitState>();
@@ -339,8 +340,12 @@ export function buildLiveScoreboardViewModel(
       heroById.set(u.id, u);
       for (let s = 0; s < u.statuses.length; s++) {
         const st = u.statuses[s];
-        if (st.kind === 'beast_buff' && st.remainingTicks > maxHeroBeastBuffTicks) {
-          maxHeroBeastBuffTicks = st.remainingTicks;
+        if (st.kind === 'beast_buff') {
+          if (u.alive && st.remainingTicks > maxHeroBeastBuffTicks) {
+            maxHeroBeastBuffTicks = st.remainingTicks;
+          } else if (!u.alive && st.remainingTicks > maxDeadHeroBeastBuffTicks) {
+            maxDeadHeroBeastBuffTicks = st.remainingTicks;
+          }
         }
       }
     } else if (u.kind === 'beast' && u.alive && !activeBeast) {
@@ -348,7 +353,11 @@ export function buildLiveScoreboardViewModel(
     }
   }
   const maxBeastBuffTicks =
-    maxHeroBeastBuffTicks > 0 ? maxHeroBeastBuffTicks : maxTowerBeastBuffTicks;
+    maxHeroBeastBuffTicks > 0
+      ? maxHeroBeastBuffTicks
+      : maxTowerBeastBuffTicks > 0
+        ? maxTowerBeastBuffTicks
+        : maxDeadHeroBeastBuffTicks;
 
   const diffCfg = getDifficultyConfig(report.difficulty);
   const mapCfg = getBattlefieldMapConfig(report.mapId);
@@ -484,11 +493,12 @@ export function buildLiveScoreboardViewModel(
     const live = heroById.get(h.entityId) ?? null;
     const alive = live ? live.alive : true;
     const maxHp = live ? Math.max(1, Math.ceil(live.maxHp)) : 1;
-    const hp = live && live.alive ? Math.max(0, Math.ceil(live.hp)) : 0;
-    const hpPct =
-      live && live.alive && live.hp > 0
+    const hp = live ? (live.alive ? Math.max(0, Math.ceil(live.hp)) : 0) : maxHp;
+    const hpPct = live
+      ? live.alive && live.hp > 0
         ? Math.max(1, Math.min(100, Math.round((live.hp / Math.max(1, live.maxHp)) * 100)))
-        : 0;
+        : 0
+      : 100;
     const respawnSec =
       live && !live.alive ? Math.max(0, Math.ceil((live.respawnTicks ?? 0) / SIM_TICK_RATE)) : 0;
     const supportTotal = h.healingDone + h.shieldGranted;
