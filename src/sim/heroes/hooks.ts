@@ -44,6 +44,15 @@ import {
   type GrantXpResult,
 } from './leveling';
 import {
+  castDuskbellSkill,
+  createDuskbellRuntimeState,
+  onDuskbellBasicAttack,
+  snapshotDuskbellRuntime,
+  tickDuskbell,
+  type DuskbellHudSnapshot,
+  type DuskbellRuntimeState,
+} from './duskbell';
+import {
   castIronwallSkill,
   createIronwallRuntimeState,
   onIronwallDamageTaken,
@@ -125,6 +134,7 @@ export interface HeroSystem {
   getNightswallowSnapshot(heroId: EntityId, currentTick?: number): NightswallowHudSnapshot;
   getStarsparkSnapshot(heroId: EntityId, currentTick?: number): StarsparkHudSnapshot;
   getLanternkeeperSnapshot(heroId: EntityId, currentTick?: number): LanternkeeperHudSnapshot;
+  getDuskbellSnapshot(heroId: EntityId): DuskbellHudSnapshot;
   reset(): void;
 }
 
@@ -139,6 +149,7 @@ export function createHeroSystem(): HeroSystem {
   const nightswallowStates = new Map<EntityId, NightswallowRuntimeState>();
   const starsparkStates = new Map<EntityId, StarsparkRuntimeState>();
   const lanternkeeperStates = new Map<EntityId, LanternkeeperRuntimeState>();
+  const duskbellStates = new Map<EntityId, DuskbellRuntimeState>();
   const syncedHeroLevels = new Map<EntityId, number>();
   const heroLastCombatTick = new Map<EntityId, number>();
   const heroLastOocTier = new Map<EntityId, number>();
@@ -156,6 +167,7 @@ export function createHeroSystem(): HeroSystem {
     nightswallowStates.clear();
     starsparkStates.clear();
     lanternkeeperStates.clear();
+    duskbellStates.clear();
     syncedHeroLevels.clear();
     heroLastCombatTick.clear();
     heroLastOocTier.clear();
@@ -217,6 +229,15 @@ export function createHeroSystem(): HeroSystem {
     if (!state) {
       state = createLanternkeeperRuntimeState();
       lanternkeeperStates.set(heroId, state);
+    }
+    return state;
+  }
+
+  function getOrCreateDuskbellState(heroId: EntityId): DuskbellRuntimeState {
+    let state = duskbellStates.get(heroId);
+    if (!state) {
+      state = createDuskbellRuntimeState();
+      duskbellStates.set(heroId, state);
     }
     return state;
   }
@@ -452,6 +473,17 @@ export function createHeroSystem(): HeroSystem {
           skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
+      } else if (hero.heroId === 'duskbell') {
+        const state = getOrCreateDuskbellState(hero.id);
+        const { cdr, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
+        internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
+        try {
+          casted = castDuskbellSkill(skillCtx, hero, slot, state, cdr, magicPen, targetPos);
+        } finally {
+          skillCastDepth -= 1;
+          internalSkillOrProcDepth -= 1;
+        }
       }
       if (casted) {
         onItemPassiveSkillCast(skillCtx, hero, itemPassivesState);
@@ -538,6 +570,14 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           tickLanternkeeper(tickCtx, hero, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (hero.heroId === 'duskbell') {
+        const state = getOrCreateDuskbellState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          tickDuskbell(tickCtx, hero, state);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -769,6 +809,20 @@ export function createHeroSystem(): HeroSystem {
           lanternAmpDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
+      } else if (
+        isTopLevelBasicAttack &&
+        hero.heroId === 'duskbell' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateDuskbellState(hero.id);
+        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        try {
+          onDuskbellBasicAttack(heroCtx, hero, target, state, magicPen);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
       }
     },
 
@@ -967,6 +1021,10 @@ export function createHeroSystem(): HeroSystem {
 
     getLanternkeeperSnapshot(heroId, currentTick) {
       return snapshotLanternkeeperRuntime(heroId, lanternkeeperStates.get(heroId), currentTick);
+    },
+
+    getDuskbellSnapshot(heroId) {
+      return snapshotDuskbellRuntime(duskbellStates.get(heroId));
     },
 
     reset() {

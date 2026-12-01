@@ -1,0 +1,648 @@
+import { describe, expect, it } from 'vitest';
+import { getHeroDefinition } from '../../../data/heroes';
+import {
+  type DamageRequest,
+  type EntityId,
+  type SimContext,
+  type SimEvent,
+  type SimWorldView,
+  type StatusEffect,
+  type UnitState,
+  type Vec2,
+  type ZoneEffectState,
+} from '../../contracts';
+import { createRng } from '../../core/rng';
+import {
+  DUSKBELL_CHIME_DECAY_TICKS,
+  DUSKBELL_E_PULL_DISTANCE,
+  DUSKBELL_E_SILENCE_TICKS_BY_RANK,
+  DUSKBELL_MAX_CHIME_STACKS,
+  DUSKBELL_PASSIVE_FLASH_TICKS,
+  DUSKBELL_PASSIVE_SLOW_MAGNITUDE,
+  DUSKBELL_Q_KNOCKBACK_DISTANCE,
+  DUSKBELL_Q_MR_SHRED_RATIO,
+  DUSKBELL_R_ALLY_DR,
+  DUSKBELL_R_DURATION_TICKS,
+  DUSKBELL_R_EXPIRY_FLASH_TICKS,
+  DUSKBELL_R_STUN_TICKS_BY_RANK,
+  DUSKBELL_W_ALLY_SHIELD_RATIO,
+  DUSKBELL_W_DAMAGE_REDUCTION,
+  DUSKBELL_W_ENEMY_SLOW_MAGNITUDE,
+  DUSKBELL_W_TOWER_SHIELD_RATIO,
+  castDuskbellSkill,
+  computeDuskbellEPreview,
+  computeDuskbellQPreview,
+  computeDuskbellRPreview,
+  computeDuskbellWPreview,
+  createDuskbellRuntimeState,
+  onDuskbellBasicAttack,
+  snapshotDuskbellRuntime,
+  tickDuskbell,
+} from '../duskbell';
+import { createHeroSystem } from '../hooks';
+import { syncHeroUnitStats } from '../leveling';
+
+interface MockWorldHarness {
+  readonly ctx: SimContext;
+  readonly units: UnitState[];
+  readonly zones: ZoneEffectState[];
+  readonly events: SimEvent[];
+  readonly damageLog: Array<DamageRequest & { dealt: number }>;
+  readonly statusLog: Array<{ targetId: EntityId; effect: Omit<StatusEffect, 'id'> }>;
+  readonly displaceLog: Array<{ unitId: EntityId; delta: Vec2 }>;
+  advanceTick: (ticks?: number) => void;
+}
+
+function makeDuskbell(id: EntityId, pos: Vec2, level = 12): UnitState {
+  const def = getHeroDefinition('duskbell');
+  const hero: UnitState = {
+    id,
+    kind: 'hero',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: def.baseStats.radius,
+    hp: def.baseStats.maxHp,
+    maxHp: def.baseStats.maxHp,
+    shield: 0,
+    mana: def.baseStats.maxMana,
+    maxMana: def.baseStats.maxMana,
+    attackDamage: def.baseStats.attackDamage,
+    abilityPower: def.baseStats.abilityPower,
+    armor: def.baseStats.armor,
+    magicResist: def.baseStats.magicResist,
+    attackSpeed: def.baseStats.attackSpeed,
+    attackRange: def.baseStats.attackRange,
+    moveSpeed: def.baseStats.moveSpeed,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x2dd4bf,
+    name: def.name,
+    heroId: 'duskbell',
+    silhouette: 'shield',
+    isPlayer: id === 1,
+    level,
+    xp: 0,
+    xpToNext: 140,
+    skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+    skillRanks: { Q: 3, W: 3, E: 2, R: 2 },
+    items: [],
+  };
+  syncHeroUnitStats(hero);
+  hero.hp = hero.maxHp;
+  hero.mana = hero.maxMana;
+  return hero;
+}
+
+function makeAllyHero(id: EntityId, pos: Vec2, hpRatio = 1): UnitState {
+  return {
+    id,
+    kind: 'hero',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: 18,
+    hp: Math.round(700 * hpRatio),
+    maxHp: 700,
+    shield: 0,
+    mana: 300,
+    maxMana: 300,
+    attackDamage: 70,
+    abilityPower: 30,
+    armor: 25,
+    magicResist: 25,
+    attackSpeed: 1,
+    attackRange: 300,
+    moveSpeed: 210,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x4cc9f0,
+    name: `Ally-${id}`,
+    heroId: 'windplume',
+    silhouette: 'bow',
+    isPlayer: false,
+    level: 6,
+  };
+}
+
+function makeAllyTower(id: EntityId, pos: Vec2): UnitState {
+  return {
+    id,
+    kind: 'tower',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: 26,
+    hp: 1500,
+    maxHp: 1500,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 65,
+    abilityPower: 0,
+    armor: 30,
+    magicResist: 30,
+    attackSpeed: 0.85,
+    attackRange: 280,
+    moveSpeed: 0,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0xf4a261,
+    name: `Tower-${id}`,
+    towerTier: 'outer',
+  };
+}
+
+function makeEnemy(
+  id: EntityId,
+  pos: Vec2,
+  overrides: Partial<UnitState> = {},
+): UnitState {
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 15,
+    hp: 600,
+    maxHp: 600,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 30,
+    abilityPower: 0,
+    armor: 20,
+    magicResist: 40,
+    attackSpeed: 0.9,
+    attackRange: 100,
+    moveSpeed: 120,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x6b5b95,
+    name: `Enemy-${id}`,
+    minionArchetype: 'melee',
+    ...overrides,
+  };
+}
+
+function createMockWorld(units: UnitState[]): MockWorldHarness {
+  const zones: ZoneEffectState[] = [];
+  const events: SimEvent[] = [];
+  const damageLog: Array<DamageRequest & { dealt: number }> = [];
+  const statusLog: Array<{ targetId: EntityId; effect: Omit<StatusEffect, 'id'> }> = [];
+  const displaceLog: Array<{ unitId: EntityId; delta: Vec2 }> = [];
+  let tick = 100;
+  let nextZoneId = 9000;
+  let nextStatusId = 1;
+
+  const world: SimWorldView = {
+    seed: 20261201,
+    get tick() {
+      return tick;
+    },
+    phase: 'wave',
+    wave: 6,
+    maxWaves: 20,
+    phaseRemainingTicks: 600,
+    mapWidth: 1600,
+    mapHeight: 1600,
+    activeLanes: ['left', 'mid', 'right'],
+    laneWaypoints: {
+      left: [
+        { x: 320, y: 200 },
+        { x: 320, y: 1400 },
+      ],
+      mid: [
+        { x: 800, y: 200 },
+        { x: 800, y: 1400 },
+      ],
+      right: [
+        { x: 1280, y: 200 },
+        { x: 1280, y: 1400 },
+      ],
+    },
+    beaconId: 99,
+    playerHeroId: 1,
+    units,
+    projectiles: [],
+    zones,
+    economy: {
+      gold: 1000,
+      totalEarned: 1000,
+      lastWaveInterest: 0,
+      kills: 0,
+      lastHits: 0,
+    },
+  };
+
+  const ctx: SimContext = {
+    world,
+    rng: createRng(20261201),
+    applyDamage(req) {
+      const target = units.find((u) => u.id === req.targetId);
+      if (!target || !target.alive || target.hp <= 0) {
+        damageLog.push({ ...req, dealt: 0 });
+        return 0;
+      }
+      if (target.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+        damageLog.push({ ...req, dealt: 0 });
+        return 0;
+      }
+      const dealt = Math.max(1, Math.round(req.amount));
+      target.hp = Math.max(0, target.hp - dealt);
+      if (target.hp <= 0) {
+        target.alive = false;
+      }
+      damageLog.push({ ...req, dealt });
+      return dealt;
+    },
+    applyHeal(_sourceId, targetId, amount) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return 0;
+      const before = target.hp;
+      target.hp = Math.min(target.maxHp, target.hp + amount);
+      return target.hp - before;
+    },
+    applyStatus(targetId, effect) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return;
+      target.statuses.push({ ...effect, id: `st_${nextStatusId++}` });
+      if (effect.kind === 'shield') {
+        target.shield += effect.magnitude;
+      }
+      statusLog.push({ targetId, effect });
+    },
+    displaceUnit(unitId, delta) {
+      const target = units.find((u) => u.id === unitId);
+      if (!target || !target.alive) return;
+      target.pos = { x: target.pos.x + delta.x, y: target.pos.y + delta.y };
+      displaceLog.push({ unitId, delta: { ...delta } });
+    },
+    spawnProjectile() {
+      return 8000;
+    },
+    spawnZone(spec) {
+      const id = nextZoneId++;
+      zones.push({ ...spec, id });
+      return id;
+    },
+    emitEvent(event) {
+      events.push(event);
+    },
+    getUnit(id) {
+      return units.find((u) => u.id === id);
+    },
+    getUnitsInRadius(pos, radius, team) {
+      return units.filter(
+        (u) =>
+          u.alive &&
+          u.hp > 0 &&
+          (team === undefined || u.team === team) &&
+          Math.hypot(u.pos.x - pos.x, u.pos.y - pos.y) <= radius + u.radius,
+      );
+    },
+    addGold() {},
+  };
+
+  return {
+    ctx,
+    units,
+    zones,
+    events,
+    damageLog,
+    statusLog,
+    displaceLog,
+    advanceTick(ticks = 1) {
+      for (let t = 0; t < ticks; t += 1) {
+        tick += 1;
+        for (const u of units) {
+          for (let i = u.statuses.length - 1; i >= 0; i -= 1) {
+            u.statuses[i]!.remainingTicks -= 1;
+            if (u.statuses[i]!.remainingTicks <= 0) {
+              u.statuses.splice(i, 1);
+            }
+          }
+        }
+      }
+    },
+  };
+}
+
+describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () => {
+  it('stacks passive「余韵镇魂」up to 3, decays after 7s, and discharges AoE wave + shield + 3-stack slow', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 10);
+    const enemyA = makeEnemy(10, { x: 800, y: 720 });
+    const enemyB = makeEnemy(11, { x: 890, y: 720 });
+    const invulnEnemy = makeEnemy(12, { x: 800, y: 740 }, {
+      statuses: [{ id: 'inv', kind: 'invulnerable', sourceId: 12, remainingTicks: 120, magnitude: 1 }],
+    });
+    const harness = createMockWorld([hero, enemyA, enemyB, invulnEnemy]);
+    const state = createDuskbellRuntimeState();
+
+    // 施放 3 个技能叠满 3 层钟韵
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 650 })).toBe(true);
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+    expect(castDuskbellSkill(harness.ctx, hero, 'E', state, 0, 0, { x: 800, y: 600 })).toBe(true);
+    expect(state.chimeStacks).toBe(DUSKBELL_MAX_CHIME_STACKS);
+
+    // 命中无敌单位不消耗钟韵
+    const skipped = onDuskbellBasicAttack(harness.ctx, hero, invulnEnemy, state, 0);
+    expect(skipped.triggeredChimeWave).toBe(false);
+    expect(state.chimeStacks).toBe(3);
+
+    // 命中实血敌军消耗 3 层：震出 175 码钟波、自获护盾、满 3 层附带 25% 减速
+    const outcome = onDuskbellBasicAttack(harness.ctx, hero, enemyA, state, 0);
+    expect(outcome.triggeredChimeWave).toBe(true);
+    expect(outcome.stacksConsumed).toBe(3);
+    expect(outcome.hitEnemyIds).toEqual([10, 11]);
+    expect(outcome.shieldGranted).toBeGreaterThan(0);
+    expect(outcome.appliedSlow).toBe(true);
+    expect(state.chimeStacks).toBe(0);
+    expect(
+      enemyA.statuses.some(
+        (s) => s.kind === 'slow' && Math.abs(s.magnitude - DUSKBELL_PASSIVE_SLOW_MAGNITUDE) < 1e-4,
+      ),
+    ).toBe(true);
+
+    // 1 层钟韵在 7 秒无新技能后干净衰减清零
+    hero.skillCooldownTicks!.Q = 0;
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 650 })).toBe(true);
+    expect(state.chimeStacks).toBe(1);
+    for (let t = 0; t < DUSKBELL_CHIME_DECAY_TICKS; t += 1) {
+      tickDuskbell(harness.ctx, hero, state);
+    }
+    expect(state.chimeStacks).toBe(0);
+  });
+
+  it('Q「鸣铎震波」knocks back non-bosses, shreds MR on siege/elite/boss only, and matches Q preview 1:1', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 9);
+    const melee = makeEnemy(10, { x: 800, y: 660 }, { minionArchetype: 'melee', magicResist: 40 });
+    const siege = makeEnemy(11, { x: 830, y: 580 }, { minionArchetype: 'siege', magicResist: 50 });
+    const boss = makeEnemy(12, { x: 775, y: 620 }, { kind: 'boss', magicResist: 60 });
+    const sideOut = makeEnemy(13, { x: 1050, y: 680 });
+    const harness = createMockWorld([hero, melee, siege, boss, sideOut]);
+    const state = createDuskbellRuntimeState();
+
+    const aimPos = { x: 800, y: 500 };
+    const preview = computeDuskbellQPreview(hero, aimPos, harness.units);
+    expect(preview.hitEnemyIds).toEqual([10, 11, 12]);
+    expect(preview.shredEnemyIds).toEqual([11, 12]);
+
+    const meleeBeforeY = melee.pos.y;
+    const bossBeforeY = boss.pos.y;
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, aimPos)).toBe(true);
+
+    expect(state.lastQHitCount).toBe(3);
+    expect(state.lastQShredCount).toBe(2);
+    // 非首领被沿远离方向震退 45px，首领免疫击退
+    expect(Math.hypot(melee.pos.x - 800, melee.pos.y - meleeBeforeY)).toBeCloseTo(
+      DUSKBELL_Q_KNOCKBACK_DISTANCE,
+      1,
+    );
+    expect(boss.pos.y).toBe(bossBeforeY);
+    // 仅攻城兵与首领受 15% 削魔抗
+    expect(melee.statuses.some((s) => s.kind === 'mr_shred')).toBe(false);
+    expect(siege.statuses.find((s) => s.kind === 'mr_shred')?.magnitude).toBe(
+      Math.round(50 * DUSKBELL_Q_MR_SHRED_RATIO),
+    );
+    expect(boss.statuses.find((s) => s.kind === 'mr_shred')?.magnitude).toBe(
+      Math.round(60 * DUSKBELL_Q_MR_SHRED_RATIO),
+    );
+    expect(sideOut.hp).toBe(sideOut.maxHp);
+  });
+
+  it('W「青钟护垣」grants self shield+15% DR, 50% ally hero shield, 25% nearest tower shield, and 20% enemy slow matching W preview 1:1', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 8);
+    const nearAlly = makeAllyHero(2, { x: 960, y: 800 });
+    const farAlly = makeAllyHero(3, { x: 1200, y: 800 });
+    const nearTower = makeAllyTower(4, { x: 800, y: 980 });
+    const farTower = makeAllyTower(5, { x: 800, y: 1030 });
+    const closeEnemy = makeEnemy(10, { x: 800, y: 630 });
+    const farEnemy = makeEnemy(11, { x: 800, y: 500 });
+    const harness = createMockWorld([
+      hero,
+      nearAlly,
+      farAlly,
+      nearTower,
+      farTower,
+      closeEnemy,
+      farEnemy,
+    ]);
+    const state = createDuskbellRuntimeState();
+
+    const preview = computeDuskbellWPreview(hero, harness.units);
+    expect(preview.allyHeroIds).toEqual([2]);
+    expect(preview.sharedTowerId).toBe(4);
+    expect(preview.slowedEnemyIds).toEqual([10]);
+
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+
+    const selfShield = hero.statuses.find((s) => s.kind === 'shield')?.magnitude ?? 0;
+    expect(selfShield).toBeGreaterThan(100);
+    expect(
+      hero.statuses.some(
+        (s) => s.kind === 'damage_reduction' && Math.abs(s.magnitude - DUSKBELL_W_DAMAGE_REDUCTION) < 1e-4,
+      ),
+    ).toBe(true);
+    expect(nearAlly.statuses.find((s) => s.kind === 'shield')?.magnitude).toBeCloseTo(
+      selfShield * DUSKBELL_W_ALLY_SHIELD_RATIO,
+      2,
+    );
+    expect(farAlly.statuses.some((s) => s.kind === 'shield')).toBe(false);
+    expect(nearTower.statuses.find((s) => s.kind === 'shield')?.magnitude).toBeCloseTo(
+      selfShield * DUSKBELL_W_TOWER_SHIELD_RATIO,
+      2,
+    );
+    expect(farTower.statuses.some((s) => s.kind === 'shield')).toBe(false);
+    expect(
+      closeEnemy.statuses.some(
+        (s) => s.kind === 'slow' && Math.abs(s.magnitude - DUSKBELL_W_ENEMY_SLOW_MAGNITUDE) < 1e-4,
+      ),
+    ).toBe(true);
+    expect(farEnemy.statuses.some((s) => s.kind === 'slow')).toBe(false);
+  });
+
+  it('E「定音镇魂」silences BEFORE damage (suppressing lethal splitter), pulls non-bosses 45px, and matches E preview 1:1', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 10);
+    const dyingSplitter = makeEnemy(10, { x: 800, y: 500 }, { hp: 20, eliteAffix: 'splitter' });
+    const pullTarget = makeEnemy(11, { x: 900, y: 500 }, { hp: 800 });
+    const harness = createMockWorld([hero, dyingSplitter, pullTarget]);
+    const state = createDuskbellRuntimeState();
+
+    const aimPos = { x: 800, y: 500 };
+    const preview = computeDuskbellEPreview(hero, aimPos, harness.units);
+    expect(preview.hitEnemyIds).toEqual([10, 11]);
+
+    expect(castDuskbellSkill(harness.ctx, hero, 'E', state, 0, 0, aimPos)).toBe(true);
+
+    // 残血分裂精英被击杀时身上已提前挂上 silence
+    expect(dyingSplitter.alive).toBe(false);
+    expect(
+      dyingSplitter.statuses.some(
+        (s) => s.kind === 'silence' && s.remainingTicks === DUSKBELL_E_SILENCE_TICKS_BY_RANK[1],
+      ),
+    ).toBe(true);
+    // 存活目标被拉向中心 45px
+    expect(pullTarget.pos.x).toBeCloseTo(900 - DUSKBELL_E_PULL_DISTANCE, 1);
+  });
+
+  it('R「巨钟镇岳」stuns on drop, sustains non-stacking 18% ally DR for 4s, and triggers expiry burst+shield at Lv12 only', () => {
+    const heroLv6 = makeDuskbell(1, { x: 800, y: 800 }, 6);
+    const allyLv6 = makeAllyHero(2, { x: 820, y: 650 });
+    const enemyLv6 = makeEnemy(10, { x: 800, y: 600 }, { hp: 2000, maxHp: 2000 });
+    const h6 = createMockWorld([heroLv6, allyLv6, enemyLv6]);
+    const state6 = createDuskbellRuntimeState();
+
+    const rCenter = { x: 800, y: 600 };
+    const preview6 = computeDuskbellRPreview(heroLv6, rCenter, h6.units);
+    expect(preview6.stunnedEnemyIds).toEqual([10]);
+    expect(preview6.protectedAllyIds).toEqual([1, 2]);
+
+    expect(castDuskbellSkill(h6.ctx, heroLv6, 'R', state6, 0, 0, rCenter)).toBe(true);
+    expect(enemyLv6.statuses.find((s) => s.kind === 'stun')?.remainingTicks).toBe(
+      DUSKBELL_R_STUN_TICKS_BY_RANK[0],
+    );
+    expect(allyLv6.statuses.filter((s) => s.kind === 'damage_reduction').length).toBe(1);
+    expect(allyLv6.statuses.find((s) => s.kind === 'damage_reduction')?.magnitude).toBeCloseTo(
+      DUSKBELL_R_ALLY_DR,
+      4,
+    );
+
+    // 推进 4 秒：每 0.5s 刷新不重复叠加减伤，且 Lv6 结束无二震护盾
+    for (let t = 0; t < DUSKBELL_R_DURATION_TICKS; t += 1) {
+      h6.advanceTick(1);
+      tickDuskbell(h6.ctx, heroLv6, state6);
+      expect(allyLv6.statuses.filter((s) => s.kind === 'damage_reduction').length).toBeLessThanOrEqual(1);
+    }
+    expect(state6.sanctuaries.length).toBe(0);
+    expect(allyLv6.statuses.some((s) => s.kind === 'shield')).toBe(false);
+
+    // Lv12 R 满级结束触发二震爆发与友军护盾
+    const heroLv12 = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    const allyLv12 = makeAllyHero(2, { x: 820, y: 650 });
+    const enemyLv12 = makeEnemy(10, { x: 800, y: 600 }, { hp: 3000, maxHp: 3000 });
+    const h12 = createMockWorld([heroLv12, allyLv12, enemyLv12]);
+    const state12 = createDuskbellRuntimeState();
+
+    expect(castDuskbellSkill(h12.ctx, heroLv12, 'R', state12, 0, 0, rCenter)).toBe(true);
+    expect(enemyLv12.statuses.find((s) => s.kind === 'stun')?.remainingTicks).toBe(
+      DUSKBELL_R_STUN_TICKS_BY_RANK[1],
+    );
+    for (let t = 0; t < DUSKBELL_R_DURATION_TICKS; t += 1) {
+      h12.advanceTick(1);
+      tickDuskbell(h12.ctx, heroLv12, state12);
+    }
+    const snap12 = snapshotDuskbellRuntime(state12);
+    expect(snap12.lastRExpiryHitCount).toBe(1);
+    expect(snap12.rExpiryFlashRemainingSeconds).toBeGreaterThan(0);
+    expect(allyLv12.statuses.some((s) => s.kind === 'shield')).toBe(true);
+    // R 0.5s 脉动刷新减速不重复堆叠
+    expect(enemyLv12.statuses.filter((s) => s.kind === 'slow').length).toBeLessThanOrEqual(1);
+    // 闪耀窗口过期后，lastRExpiryHitCount 干净归零
+    for (let t = 0; t < DUSKBELL_R_EXPIRY_FLASH_TICKS; t += 1) {
+      tickDuskbell(h12.ctx, heroLv12, state12);
+    }
+    expect(snapshotDuskbellRuntime(state12).lastRExpiryHitCount).toBe(0);
+  });
+
+  it('[R4-CROSS-1] skips dormant neutral beast on passive splash, out-of-lair W slow, and R sanctuary pulses/expiry while cleaning state on death and sanitizing NaN', () => {
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
+    const laneMinion = makeEnemy(10, { x: 800, y: 710 }, { hp: 2000, maxHp: 2000 });
+    const dormantBeast = makeEnemy(88, { x: 800, y: 620 }, {
+      kind: 'beast',
+      team: 'neutral',
+      hp: 4000,
+      maxHp: 4000,
+    });
+    const harness = createMockWorld([hero, laneMinion, dormantBeast]);
+    const state = createDuskbellRuntimeState();
+
+    // 1. W 站位距休眠巨兽 180px（> 115px 兽巢线）：W 减速跳过休眠巨兽且预览 1:1 对齐
+    expect(computeDuskbellWPreview(hero, harness.units).slowedEnemyIds).toEqual([10]);
+    expect(castDuskbellSkill(harness.ctx, hero, 'W', state, 0, 0)).toBe(true);
+    expect(dormantBeast.statuses.some((s) => s.kind === 'slow')).toBe(false);
+
+    // 2. 玩家普攻林边常规小兵触发被动钟波（175px 覆盖巨兽）：绝不溅射误拉休眠巨兽
+    const wave = onDuskbellBasicAttack(harness.ctx, hero, laneMinion, state, 0);
+    expect(wave.hitEnemyIds).toEqual([10]);
+    expect(dormantBeast.hp).toBe(4000);
+
+    // 3. R 结界落点仅在 0.5s 脉动与 12 级二震中跳过休眠巨兽（落钟中心选在 800,720，巨兽位于 620 处于结界内）
+    state.sanctuaries.push({
+      center: { x: 800, y: 720 },
+      radius: 230,
+      remainingTicks: 31,
+      totalTicks: DUSKBELL_R_DURATION_TICKS,
+      pulseCountdown: 1,
+      pulseDamage: 30,
+      burstOnExpire: true,
+      expiryBurstDamage: 120,
+      expiryShieldAmount: 100,
+      magicPen: 0,
+    });
+    for (let t = 0; t < 31; t += 1) {
+      tickDuskbell(harness.ctx, hero, state);
+    }
+    expect(dormantBeast.hp).toBe(4000);
+    expect(dormantBeast.statuses.length).toBe(0);
+
+    // 4. 阵亡时清零钟韵、护垣与被动闪耀态；非有限 hero.pos 预览绝不传播 NaN
+    expect(castDuskbellSkill(harness.ctx, hero, 'Q', state, 0, 0, { x: 800, y: 650 })).toBe(true);
+    expect(state.chimeStacks).toBe(1);
+    hero.alive = false;
+    hero.hp = 0;
+    tickDuskbell(harness.ctx, hero, state);
+    const deadSnap = snapshotDuskbellRuntime(state);
+    expect(deadSnap.chimeStacks).toBe(0);
+    expect(deadSnap.wFortifyRemainingSeconds).toBe(0);
+    expect(deadSnap.lastPassiveStacksConsumed).toBe(0);
+
+    const brokenHero = { ...hero, alive: true, hp: 100, pos: { x: Number.NaN, y: Number.POSITIVE_INFINITY } };
+    const qNaN = computeDuskbellQPreview(brokenHero, undefined, harness.units);
+    expect(Number.isFinite(qNaN.origin.x)).toBe(true);
+    expect(Number.isFinite(qNaN.origin.y)).toBe(true);
+    expect(DUSKBELL_PASSIVE_FLASH_TICKS).toBeGreaterThan(0);
+  });
+
+  it('integrates cleanly with createHeroSystem() hooks (cast, non-reentrant basic-attack passive, tick, snapshot, reset)', () => {
+    const heroSystem = createHeroSystem();
+    const hero = makeDuskbell(1, { x: 800, y: 800 }, 10);
+    const enemy = makeEnemy(10, { x: 800, y: 710 }, { hp: 1500, maxHp: 1500 });
+    const harness = createMockWorld([hero, enemy]);
+
+    // 施放 W 叠 1 层钟韵
+    expect(heroSystem.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
+    expect(heroSystem.getDuskbellSnapshot(hero.id).chimeStacks).toBe(1);
+
+    // 普攻命中触发一次被动钟波（经 internalSkillOrProcDepth 守卫，无递归重入）
+    heroSystem.hooks.onHeroDamageDealt?.(harness.ctx, hero, enemy, 80, 'physical', 'basic_attack');
+    const snapAfterProc = heroSystem.getDuskbellSnapshot(hero.id);
+    expect(snapAfterProc.chimeStacks).toBe(0);
+    expect(snapAfterProc.lastPassiveStacksConsumed).toBe(1);
+
+    // 推进 tick 并验证 reset() 清空全部运行态
+    heroSystem.hooks.onHeroTick?.(harness.ctx, hero);
+    heroSystem.reset();
+    const snapReset = heroSystem.getDuskbellSnapshot(hero.id);
+    expect(snapReset.chimeStacks).toBe(0);
+    expect(snapReset.wFortifyRemainingSeconds).toBe(0);
+    expect(snapReset.lastPassiveStacksConsumed).toBe(0);
+  });
+});

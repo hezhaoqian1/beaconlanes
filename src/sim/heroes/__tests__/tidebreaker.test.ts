@@ -66,7 +66,7 @@ function makeTidebreaker(id: EntityId, pos: Vec2, level = 1): UnitState {
     name: def.name,
     heroId: 'tidebreaker',
     isPlayer: true,
-    silhouette: def.silhouette,
+    silhouette: 'blade',
     accentColor: 0xe67e22,
     pos: { ...pos },
     vel: { x: 0, y: 0 },
