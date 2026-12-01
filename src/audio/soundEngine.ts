@@ -82,11 +82,86 @@ export interface AudioCue {
   tick: number;
 }
 
+export const AUDIO_PREFS_STORAGE_KEY = 'beaconlanes:audio:v1';
+
+export interface AudioPrefs {
+  readonly volumePct: number;
+  readonly muted: boolean;
+}
+
+export interface AudioStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
 export interface SoundEngineOptions {
   /** Master output gain in [0, 1]. Defaults to 0.25. */
   masterVolume?: number;
   /** Optional factory override (useful for tests without browser globals). */
   createAudioContext?: () => AudioContext | null;
+  /** When true, loads and persists mute & volumePct via storage (localStorage by default). */
+  persist?: boolean;
+  /** Optional storage override used when `persist` is enabled. */
+  storage?: AudioStorageLike | null;
+}
+
+function getDefaultAudioStorage(): AudioStorageLike | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function loadAudioPrefs(
+  storage: AudioStorageLike | null = getDefaultAudioStorage(),
+): AudioPrefs {
+  const fallback: AudioPrefs = { volumePct: 100, muted: false };
+  if (!storage) {
+    return fallback;
+  }
+  try {
+    const raw = storage.getItem(AUDIO_PREFS_STORAGE_KEY);
+    if (!raw) {
+      return fallback;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return fallback;
+    }
+    const rec = parsed as Record<string, unknown>;
+    const rawPct = typeof rec.volumePct === 'number' && Number.isFinite(rec.volumePct)
+      ? Math.round(clamp(rec.volumePct, 0, 100))
+      : 100;
+    return {
+      volumePct: rawPct,
+      muted: Boolean(rec.muted),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveAudioPrefs(
+  prefs: AudioPrefs,
+  storage: AudioStorageLike | null = getDefaultAudioStorage(),
+): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    const clean: AudioPrefs = {
+      volumePct: Math.round(clamp(Number.isFinite(prefs.volumePct) ? prefs.volumePct : 100, 0, 100)),
+      muted: Boolean(prefs.muted),
+    };
+    storage.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(clean));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const DEFAULT_MASTER_VOLUME = 0.25;
@@ -459,7 +534,9 @@ export class SoundEngine {
 
   private readonly masterVolume: number;
   private readonly createAudioContextFn: () => AudioContext | null;
+  private readonly persistStorage: AudioStorageLike | null;
 
+  private volumePct = 100;
   private muted = false;
   private disposed = false;
   private noiseOffsetCursor = 0;
@@ -474,6 +551,14 @@ export class SoundEngine {
         : DEFAULT_MASTER_VOLUME;
     this.createAudioContextFn =
       options?.createAudioContext ?? defaultCreateAudioContext;
+    this.persistStorage = options?.persist
+      ? (options.storage !== undefined ? options.storage : getDefaultAudioStorage())
+      : null;
+    if (this.persistStorage) {
+      const saved = loadAudioPrefs(this.persistStorage);
+      this.volumePct = saved.volumePct;
+      this.muted = saved.muted;
+    }
   }
 
   unlock(): void {
@@ -498,16 +583,14 @@ export class SoundEngine {
     }
   }
 
-  setMuted(muted: boolean): void {
-    const nextMuted = Boolean(muted);
-    if (nextMuted === this.muted) {
-      return;
-    }
-    this.muted = nextMuted;
+  private getEffectiveGain(): number {
+    return this.muted ? 0 : this.masterVolume * (this.volumePct / 100);
+  }
+
+  private applyMasterGain(target: number): void {
     if (this.disposed || !this.ctx || !this.masterGain || this.ctx.state === 'closed') {
       return;
     }
-    const target = this.muted ? 0 : this.masterVolume;
     const gainParam = this.masterGain.gain;
     const now =
       Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
@@ -534,9 +617,7 @@ export class SoundEngine {
       } else {
         const currentVal = Number.isFinite(gainParam.value)
           ? clamp(gainParam.value, 0, 1)
-          : this.muted
-            ? this.masterVolume
-            : 0;
+          : target;
         gainParam.cancelScheduledValues(now);
         gainParam.setValueAtTime(currentVal, now);
       }
@@ -546,12 +627,46 @@ export class SoundEngine {
     }
   }
 
+  setMuted(muted: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    const nextMuted = Boolean(muted);
+    if (nextMuted === this.muted) {
+      return;
+    }
+    this.muted = nextMuted;
+    if (this.persistStorage) {
+      saveAudioPrefs({ volumePct: this.volumePct, muted: this.muted }, this.persistStorage);
+    }
+    this.applyMasterGain(this.getEffectiveGain());
+  }
+
   isMuted(): boolean {
     return this.muted;
   }
 
+  getVolumePct(): number {
+    return this.volumePct;
+  }
+
+  setVolumePct(volumePct: number): void {
+    if (this.disposed || !Number.isFinite(volumePct)) {
+      return;
+    }
+    const nextPct = Math.round(clamp(volumePct, 0, 100));
+    if (nextPct === this.volumePct) {
+      return;
+    }
+    this.volumePct = nextPct;
+    if (this.persistStorage) {
+      saveAudioPrefs({ volumePct: this.volumePct, muted: this.muted }, this.persistStorage);
+    }
+    this.applyMasterGain(this.getEffectiveGain());
+  }
+
   processEvents(events: readonly SimEvent[], playerHeroId: EntityId): void {
-    if (this.disposed || this.muted || events.length === 0) {
+    if (this.disposed || this.muted || this.volumePct <= 0 || events.length === 0) {
       return;
     }
     if (!this.ctx || !this.masterInput || this.ctx.state !== 'running') {
@@ -608,7 +723,14 @@ export class SoundEngine {
    * cooldown, and hard voice caps.
    */
   triggerAlertCue(kind: AlertAudioCueKind, tick = 0): boolean {
-    if (this.disposed || this.muted || !this.ctx || !this.masterInput || this.ctx.state !== 'running') {
+    if (
+      this.disposed ||
+      this.muted ||
+      this.volumePct <= 0 ||
+      !this.ctx ||
+      !this.masterInput ||
+      this.ctx.state !== 'running'
+    ) {
       return false;
     }
     const now = this.ctx.currentTime;
@@ -699,7 +821,7 @@ export class SoundEngine {
       masterInput.gain.value = 1.0;
 
       const masterGain = ctx.createGain();
-      masterGain.gain.value = this.muted ? 0 : this.masterVolume;
+      masterGain.gain.value = this.getEffectiveGain();
 
       let compressor: DynamicsCompressorNode | null = null;
       if (typeof ctx.createDynamicsCompressor === 'function') {

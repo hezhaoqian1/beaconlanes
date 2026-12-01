@@ -1,9 +1,16 @@
-import type { CanonicalHeroId, HeroId, LaneId } from '../contracts.ts';
+import type { BattlefieldMapId, CanonicalHeroId, HeroId, LaneId } from '../contracts.ts';
+import {
+  DEFAULT_DIFFICULTY,
+  isGameDifficulty,
+  type GameDifficulty,
+} from './difficulty.ts';
+import { DEFAULT_MAP_ID, isBattlefieldMapId } from '../lanes/map.ts';
 export type { CanonicalHeroId };
 
 export const PROFILE_STORAGE_KEY = 'beaconlanes:profile:v1';
 export const PROFILE_SCHEMA_VERSION = 1;
 export const MAX_DAILY_RECORDS = 30;
+export const MAX_RECENT_RUNS = 8;
 
 export type MilestoneBadgeId =
   | 'first_sortie'
@@ -160,6 +167,19 @@ export interface DailyChallengeRecord {
   readonly bestHeroId: HeroId | null;
 }
 
+export interface RecentRunRecord {
+  readonly victory: boolean;
+  readonly wave: number;
+  readonly maxWaves: number;
+  readonly kills: number;
+  readonly mainHeroId: HeroId;
+  readonly mapId: BattlefieldMapId;
+  readonly difficulty: GameDifficulty;
+  readonly seed: number;
+  readonly dailyDateKey: string | null;
+  readonly finishedAtIso: string | null;
+}
+
 export interface CareerProfile {
   readonly version: typeof PROFILE_SCHEMA_VERSION;
   readonly totalRuns: number;
@@ -170,11 +190,14 @@ export interface CareerProfile {
   readonly unlockedBadges: readonly MilestoneBadgeId[];
   readonly heroStats: Readonly<Record<string, HeroCareerStats>>;
   readonly dailyRecords: Readonly<Record<string, DailyChallengeRecord>>;
+  readonly recentRuns: readonly RecentRunRecord[];
   readonly updatedAtIso: string | null;
 }
 
 export interface MatchRecordInput {
   readonly mode: 'm0_single_lane' | 'standard_three_lane';
+  readonly mapId?: BattlefieldMapId;
+  readonly difficulty?: GameDifficulty;
   readonly victory: boolean;
   readonly wave: number;
   readonly maxWaves: number;
@@ -212,6 +235,7 @@ export function createEmptyProfile(): CareerProfile {
     unlockedBadges: [],
     heroStats: {},
     dailyRecords: {},
+    recentRuns: [],
     updatedAtIso: null,
   };
 }
@@ -378,6 +402,42 @@ function sanitizeProfile(raw: unknown): CareerProfile {
     dailyRecords[rawDailyEntries[i].dateKey] = rawDailyEntries[i];
   }
 
+  const recentRuns: RecentRunRecord[] = [];
+  if (Array.isArray(raw.recentRuns)) {
+    for (let i = 0; i < raw.recentRuns.length && recentRuns.length < MAX_RECENT_RUNS; i++) {
+      const entry = raw.recentRuns[i];
+      if (!isPlainRecord(entry)) continue;
+      const heroId = typeof entry.mainHeroId === 'string' ? entry.mainHeroId.trim() : '';
+      if (!isSafeRecordKey(heroId)) continue;
+      const rawSeed =
+        typeof entry.seed === 'number' &&
+        Number.isFinite(entry.seed) &&
+        entry.seed >= 1 &&
+        entry.seed <= 0xffffffff
+          ? Math.trunc(entry.seed) >>> 0
+          : 0;
+      if (rawSeed <= 0) continue;
+      const maxWaves = Math.max(1, clampNonNegInt(entry.maxWaves, 999) || 20);
+      const wave = Math.max(1, Math.min(maxWaves, clampNonNegInt(entry.wave, 999) || 1));
+      const dailyDateKey =
+        typeof entry.dailyDateKey === 'string' && isValidDailyDateKey(entry.dailyDateKey)
+          ? entry.dailyDateKey
+          : null;
+      recentRuns.push({
+        victory: Boolean(entry.victory),
+        wave,
+        maxWaves,
+        kills: clampNonNegInt(entry.kills),
+        mainHeroId: heroId,
+        mapId: isBattlefieldMapId(entry.mapId) ? entry.mapId : DEFAULT_MAP_ID,
+        difficulty: isGameDifficulty(entry.difficulty) ? entry.difficulty : DEFAULT_DIFFICULTY,
+        seed: rawSeed,
+        dailyDateKey,
+        finishedAtIso: typeof entry.finishedAtIso === 'string' ? entry.finishedAtIso : null,
+      });
+    }
+  }
+
   const totalRuns = clampNonNegInt(raw.totalRuns);
   const totalWins = Math.min(totalRuns, clampNonNegInt(raw.totalWins));
 
@@ -391,6 +451,7 @@ function sanitizeProfile(raw: unknown): CareerProfile {
     unlockedBadges,
     heroStats,
     dailyRecords,
+    recentRuns,
     updatedAtIso: typeof raw.updatedAtIso === 'string' ? raw.updatedAtIso : null,
   };
 }
@@ -573,6 +634,29 @@ export function recordMatchResult(
     }
   }
 
+  const finishedAtIso = input.nowIso ?? new Date().toISOString();
+  const normalizedSeed =
+    typeof input.seed === 'number' && Number.isFinite(input.seed)
+      ? Math.trunc(input.seed) >>> 0 || 1
+      : 1;
+  const nextRecentRuns: RecentRunRecord[] = isSafeRecordKey(safeMainHeroId)
+    ? [
+        {
+          victory: input.victory,
+          wave: waveReached,
+          maxWaves,
+          kills,
+          mainHeroId: safeMainHeroId,
+          mapId: isBattlefieldMapId(input.mapId) ? input.mapId : DEFAULT_MAP_ID,
+          difficulty: isGameDifficulty(input.difficulty) ? input.difficulty : DEFAULT_DIFFICULTY,
+          seed: validDailyKey ? computeDailyChallengeSeed(validDailyKey) : normalizedSeed,
+          dailyDateKey: validDailyKey,
+          finishedAtIso,
+        },
+        ...current.recentRuns,
+      ].slice(0, MAX_RECENT_RUNS)
+    : [...current.recentRuns].slice(0, MAX_RECENT_RUNS);
+
   const nextProfile: CareerProfile = {
     version: PROFILE_SCHEMA_VERSION,
     totalRuns: current.totalRuns + 1,
@@ -583,7 +667,8 @@ export function recordMatchResult(
     unlockedBadges,
     heroStats: nextHeroStats,
     dailyRecords: dailyMap,
-    updatedAtIso: input.nowIso ?? new Date().toISOString(),
+    recentRuns: nextRecentRuns,
+    updatedAtIso: finishedAtIso,
   };
 
   return {

@@ -1436,4 +1436,113 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders prep-phase primary-assault rift, boss, beast, and twin-altar world beacons with zero earcut and hides/cleans them outside prep', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as unknown as Phaser.Scene);
+
+    // 1. Standard three-lane W1 prep -> amber-gold primary rift beacon
+    const world = new SimWorld({
+      seed: 20261202,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const prepView = world.getWorldView();
+    const w1Intel = world.getUpcomingWaveIntel()!;
+    expect(prepView.phase).toBe('prep');
+    expect(w1Intel).not.toBeNull();
+
+    renderer.render(prepView, [], 1 / 60, null, null, null, null, w1Intel);
+    let visible = createdTexts.filter((t) => t.visible);
+    const riftLabel = visible.find((t) => t.text === '✦ 第1波 主攻裂隙');
+    expect(riftLabel).toBeDefined();
+    expect(riftLabel?.style.color).toBe('#ffe29a');
+
+    // 2. Boss wave (W5) + Beast wave (W6) + Twin-Altar W2 prep beacons
+    const bossIntel = {
+      ...w1Intel,
+      wave: 5,
+      boss: {
+        id: 'ironjaw',
+        name: '铁颚裂隙督军',
+        title: '破城督军',
+        lane: w1Intel.primaryLane,
+      },
+      beast: {
+        id: 'horned_stag',
+        name: '幽林角兽',
+        lairName: '西林地',
+        pos: { x: 400, y: 840 },
+      },
+    };
+    renderer.render(prepView, [], 1 / 60, null, null, null, null, bossIntel);
+    visible = createdTexts.filter((t) => t.visible);
+    const bossLabel = visible.find((t) => t.text === '✦ 第5波 首领将临 · 铁颚裂隙督军');
+    expect(bossLabel).toBeDefined();
+    expect(bossLabel?.style.color).toBe('#f0cbff');
+    const beastLabel = visible.find((t) => t.text === '✦ 夜幕巨兽将醒 · 幽林角兽');
+    expect(beastLabel).toBeDefined();
+    expect(beastLabel?.style.color).toBe('#8ff5db');
+
+    // 3. Twin-Altar W2 prep -> central altar contest anticipation beacon (when altar not yet active)
+    const twinWorld = new SimWorld({
+      seed: 20261202,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+    });
+    const twinView = twinWorld.getWorldView();
+    const twinAltar = twinWorld.getAltarView()!;
+    const twinBaseIntel = twinWorld.getUpcomingWaveIntel()!;
+    expect(twinBaseIntel).not.toBeNull();
+    const twinW2Intel = {
+      ...twinBaseIntel,
+      wave: 2,
+      altarContestActive: true,
+      altarDoubleWave: false,
+    };
+    renderer.render(twinView, [], 1 / 60, null, null, null, { ...twinAltar, active: false }, twinW2Intel);
+    visible = createdTexts.filter((t) => t.visible);
+    expect(visible.some((t) => t.text === '✦ 第2波 主攻裂隙')).toBe(true);
+    expect(visible.some((t) => t.text === '✦ 第2波 星坛开争')).toBe(true);
+
+    // 4. Stale inactive primaryLane ('mid' on twin_altar) must not light up a phantom rift label
+    renderer.render(
+      twinView,
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...twinAltar, active: false },
+      { ...twinW2Intel, primaryLane: 'mid' },
+    );
+    expect(createdTexts.filter((t) => t.visible && t.text.includes('主攻裂隙'))).toHaveLength(0);
+
+    // 5. Phase transition to 'wave' hides all prep labels cleanly
+    renderer.render({ ...twinView, phase: 'wave' }, [], 1 / 60, null, null, null, twinAltar, twinW2Intel);
+    expect(createdTexts.filter((t) => t.visible && t.text.startsWith('✦'))).toHaveLength(0);
+
+    // 6. Zero earcut calls across all graphics layers
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      const counts = g.__counts as { earcutCalls: number };
+      totalEarcut += counts.earcutCalls;
+    }
+    expect(totalEarcut).toBe(0);
+
+    // 7. reset() & destroy() destroy all prep labels cleanly
+    const prepTexts = createdTexts.filter((t) => t.text.startsWith('✦'));
+    expect(prepTexts.length).toBeGreaterThanOrEqual(3);
+    renderer.reset();
+    for (const t of prepTexts) {
+      expect(t.destroyed).toBe(true);
+    }
+
+    renderer.render(prepView, [], 1 / 60, null, null, null, null, w1Intel);
+    const rebuiltPrepText = createdTexts.find((t) => !t.destroyed && t.text === '✦ 第1波 主攻裂隙');
+    expect(rebuiltPrepText).toBeDefined();
+    renderer.destroy();
+    expect(rebuiltPrepText?.destroyed).toBe(true);
+  });
 });

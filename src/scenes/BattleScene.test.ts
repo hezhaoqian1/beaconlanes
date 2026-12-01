@@ -36,7 +36,13 @@ vi.mock('phaser', () => ({
 }));
 
 import { BattleScene } from './BattleScene.ts';
-import { resolveHeroSelectDailyContext } from './HeroSelectScene.ts';
+import {
+  HeroSelectScene,
+  MAX_CUSTOM_SEED,
+  parseCustomSeedInput,
+  resolveHeroSelectDailyContext,
+} from './HeroSelectScene.ts';
+import { computeMinimapProjection, M0Hud, minimapCssToWorld } from '../render/m0Hud.ts';
 
 interface MutableKey {
   isDown: boolean;
@@ -682,5 +688,458 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     // Non-dash W ('玄甲壁垒') IS castable while rooted -> still flashes ground cast telegraph cleanly!
     iwHarness.castSkill('W', 'keyboard');
     expect(buildPreview.call(iwHarness.scene)).not.toBeNull();
+  });
+
+  it('supports interactive minimap projection, click-drag camera hold/release, and C / WASD instant recenter', () => {
+    // 1. Exact inverse mapping between world space and minimap CSS space (plus edge clamping)
+    const proj = computeMinimapProjection(164, 224, 1200, 1800, 10);
+    const centerWorld = minimapCssToWorld(
+      proj.offsetX + 600 * proj.scale,
+      proj.offsetY + 900 * proj.scale,
+      proj,
+    );
+    expect(centerWorld.x).toBeCloseTo(600, 3);
+    expect(centerWorld.y).toBeCloseTo(900, 3);
+
+    const altarWorld = minimapCssToWorld(
+      proj.offsetX + 600 * proj.scale,
+      proj.offsetY + 820 * proj.scale,
+      proj,
+    );
+    expect(altarWorld.x).toBeCloseTo(600, 3);
+    expect(altarWorld.y).toBeCloseTo(820, 3);
+
+    const clampedTopLeft = minimapCssToWorld(-50, -50, proj);
+    expect(clampedTopLeft).toEqual({ x: 0, y: 0 });
+    const clampedBottomRight = minimapCssToWorld(999, 999, proj);
+    expect(clampedBottomRight).toEqual({ x: 1200, y: 1800 });
+
+    // 2. Holding minimap drag keeps camera locked on inspected spot well past 1.65s peek timer
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 48001);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    let lastCentered = { x: 0, y: 0 };
+    (internal.cameras as { main: { centerOn: (x: number, y: number) => void } }).main.centerOn = (
+      x: number,
+      y: number,
+    ) => {
+      lastCentered = { x, y };
+    };
+    const peekPoint = internal.peekPoint as (pos: Vec2, hold?: boolean) => void;
+    const handleKeyDown = internal.handleKeyDown as (ev: KeyboardEvent) => void;
+
+    const northWing = { x: 200, y: 260 };
+    peekPoint.call(harness.scene, northWing, true);
+    for (let i = 0; i < 150; i++) {
+      harness.updateFrame(17); // ~2.55s > 1.65s LANE_PEEK_DURATION
+    }
+    expect(lastCentered.x).toBeCloseTo(northWing.x, 0);
+    expect(lastCentered.y).toBeCloseTo(northWing.y, 0);
+
+    // 3. Dragging updates camera smoothly, and pressing C cancels hold & recenters onto player hero
+    const eastWing = { x: 1000, y: 420 };
+    peekPoint.call(harness.scene, eastWing, true);
+    for (let i = 0; i < 60; i++) {
+      harness.updateFrame(17);
+    }
+    expect(lastCentered.x).toBeGreaterThan(950);
+    expect(lastCentered.y).toBeLessThan(480);
+
+    handleKeyDown.call(harness.scene, {
+      code: 'KeyC',
+      repeat: false,
+      preventDefault: () => {},
+    } as KeyboardEvent);
+    expect(internal.lanePeekHold).toBe(false);
+    expect(internal.lanePeekTarget).toBeNull();
+    for (let i = 0; i < 60; i++) {
+      harness.updateFrame(17);
+    }
+    const heroPos = getPlayer(harness.world.getReadOnlyWorldView()).pos;
+    expect(lastCentered.x).toBeCloseTo(heroPos.x, 0);
+    expect(lastCentered.y).toBeCloseTo(heroPos.y, 0);
+
+    // 4. Releasing drag (`hold = false`) lets camera decay back to hero after LANE_PEEK_DURATION
+    peekPoint.call(harness.scene, northWing, true);
+    harness.updateFrame(17);
+    peekPoint.call(harness.scene, northWing, false);
+    for (let i = 0; i < 180; i++) {
+      harness.updateFrame(17); // ~3.06s -> timer expires and camera eases back to hero
+    }
+    expect(internal.lanePeekTarget).toBeNull();
+    expect(lastCentered.x).toBeCloseTo(heroPos.x, 0);
+    expect(lastCentered.y).toBeCloseTo(heroPos.y, 0);
+
+    // 5. Starting WASD movement while peeking/holding immediately cancels hold & returns to hero
+    peekPoint.call(harness.scene, eastWing, true);
+    harness.updateFrame(17);
+    harness.keys.w.isDown = true;
+    harness.updateFrame(17);
+    expect(internal.lanePeekHold).toBe(false);
+    expect(internal.lanePeekTarget).toBeNull();
+
+    // 6. Non-finite pad falls back cleanly without producing NaN projection coordinates
+    const safeProj = computeMinimapProjection(164, 224, 1200, 1800, Number.NaN);
+    expect(Number.isFinite(safeProj.scale)).toBe(true);
+    expect(safeProj.scale).toBeGreaterThan(0);
+    expect(Number.isFinite(safeProj.offsetX)).toBe(true);
+    expect(Number.isFinite(safeProj.offsetY)).toBe(true);
+  });
+
+  it('supports retry-same-seed vs next-seed restart, Shift+Tab passthrough, and match-end camera recenter', () => {
+    let destroyBeacon = false;
+    const harness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      49001,
+      (ctx, hero) => {
+        if (hero.isPlayer && destroyBeacon) {
+          destroyBeacon = false;
+          const beacon = ctx.world.units.find((u) => u.id === ctx.world.beaconId);
+          if (beacon && beacon.alive) {
+            ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: beacon.id,
+              amount: beacon.maxHp + 9999,
+              damageType: 'true',
+            });
+          }
+        }
+      },
+    );
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const retryFlags: boolean[] = [];
+    let scoreboardToggles = 0;
+    internal.currentMode = 'standard_three_lane';
+    internal.currentSeed = 49001;
+    internal.dailyChallengeDateKey = null;
+    internal.toggleScoreboard = () => {
+      scoreboardToggles += 1;
+    };
+    internal.hud = {
+      setHeroSkills: () => {},
+      setRunModeBadge: () => {},
+      setCanRetrySameSeed: (canRetry: boolean) => {
+        retryFlags.push(canRetry);
+      },
+      setMatchCounters: () => {},
+      setSettlementSummary: () => {},
+      notifyOnboardingAction: () => {},
+      reset: () => {},
+      update: () => {},
+    };
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomX = 0.86;
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomY = 0.86;
+
+    // 1. Shift+Tab passes through (for reverse keyboard focus) while plain Tab toggles live scoreboard
+    const handleKeyDown = internal.handleKeyDown as (ev: KeyboardEvent) => void;
+    let shiftPrevented = false;
+    handleKeyDown.call(harness.scene, {
+      code: 'Tab',
+      shiftKey: true,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      preventDefault: () => {
+        shiftPrevented = true;
+      },
+    } as KeyboardEvent);
+    expect(shiftPrevented).toBe(false);
+    expect(scoreboardToggles).toBe(0);
+
+    let plainPrevented = false;
+    handleKeyDown.call(harness.scene, {
+      code: 'Tab',
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      preventDefault: () => {
+        plainPrevented = true;
+      },
+    } as KeyboardEvent);
+    expect(plainPrevented).toBe(true);
+    expect(scoreboardToggles).toBe(1);
+
+    // 2. Active minimap drag hold is cleanly recentered when match ends (victory/defeat)
+    const peekPoint = internal.peekPoint as (pos: Vec2, hold?: boolean) => void;
+    peekPoint.call(harness.scene, { x: 200, y: 260 }, true);
+    expect(internal.lanePeekHold).toBe(true);
+    destroyBeacon = true;
+    for (let i = 0; i < 6; i++) {
+      harness.updateFrame(17);
+    }
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('defeat');
+    expect(internal.lanePeekHold).toBe(false);
+    expect(internal.lanePeekTarget).toBeNull();
+
+    // 3. restartBattle(true) preserves exact seed; restartBattle(false) advances to next deterministic seed
+    const restartBattle = internal.restartBattle as (keepSeed?: boolean) => void;
+    restartBattle.call(harness.scene, true);
+    expect(internal.currentSeed).toBe(49001);
+    expect(retryFlags[retryFlags.length - 1]).toBe(true);
+
+    restartBattle.call(harness.scene, false);
+    expect(internal.currentSeed).not.toBe(49001);
+    expect(retryFlags[retryFlags.length - 1]).toBe(true);
+
+    // 4. Daily Challenge signals setCanRetrySameSeed(false) so settlement hides redundant same-seed button
+    internal.dailyChallengeDateKey = '2026-12-01';
+    restartBattle.call(harness.scene, false);
+    expect(retryFlags[retryFlags.length - 1]).toBe(false);
+    expect(internal.currentSeed).toBe(computeDailyChallengeSeed('2026-12-01'));
+  });
+
+  it('parses custom seed inputs safely and preserves strict Daily vs Standard seed isolation in HeroSelectScene', () => {
+    // 1. Valid numeric / #-prefixed / boundary inputs
+    expect(parseCustomSeedInput('20261201')).toBe(20261201);
+    expect(parseCustomSeedInput('  #20261201  ')).toBe(20261201);
+    expect(parseCustomSeedInput('1')).toBe(1);
+    expect(parseCustomSeedInput(String(MAX_CUSTOM_SEED))).toBe(MAX_CUSTOM_SEED);
+
+    // 2. Rejects empty, zero, negative, non-numeric, decimal, and >uint32 inputs
+    expect(parseCustomSeedInput('')).toBeNull();
+    expect(parseCustomSeedInput('   ')).toBeNull();
+    expect(parseCustomSeedInput('#')).toBeNull();
+    expect(parseCustomSeedInput('0')).toBeNull();
+    expect(parseCustomSeedInput('-123')).toBeNull();
+    expect(parseCustomSeedInput('12.5')).toBeNull();
+    expect(parseCustomSeedInput('2026abc')).toBeNull();
+    expect(parseCustomSeedInput(String(MAX_CUSTOM_SEED + 1))).toBeNull();
+
+    // 3. HeroSelectScene.launchBattle honors customSeed in standard mode, falls back cleanly when null,
+    //    and strictly locks todayDailySeed in daily mode even if customSeed is populated
+    const started: Array<{ key: string; data: Record<string, unknown> }> = [];
+    const hs = new HeroSelectScene();
+    hs.init({ forceShow: true, seed: 77777 });
+    const hsInternal = hs as unknown as Record<string, unknown>;
+    const dailyKey = '2026-12-01';
+    const dailySeed = computeDailyChallengeSeed(dailyKey);
+    hsInternal.todayDateKey = dailyKey;
+    hsInternal.todayDailySeed = dailySeed;
+    hsInternal.difficulty = 'hard';
+    hsInternal.mapId = 'twin_altar';
+    hsInternal.scene = {
+      start: (key: string, data: Record<string, unknown>) => {
+        started.push({ key, data });
+      },
+    };
+    const squad = {
+      mainHeroId: 'duskbell' as const,
+      companionHeroIds: ['ironwall', 'starspark'] as const,
+      companionLanes: ['left', 'right'] as const,
+    };
+    const launchBattle = hsInternal.launchBattle as (
+      sel: typeof squad,
+      mode: 'standard' | 'daily',
+    ) => void;
+
+    // Standard launch with explicit customSeed
+    hsInternal.cleanedUp = false;
+    hsInternal.customSeed = 20261201;
+    launchBattle.call(hs, squad, 'standard');
+    expect(started[0].key).toBe('BattleScene');
+    expect(started[0].data.seed).toBe(20261201);
+    expect(started[0].data.dailyChallengeDateKey).toBeNull();
+    expect(started[0].data.mapId).toBe('twin_altar');
+    expect(started[0].data.difficulty).toBe('hard');
+
+    // Daily launch ignores customSeed and locks todayDailySeed
+    hsInternal.cleanedUp = false;
+    hsInternal.customSeed = 20261201;
+    launchBattle.call(hs, squad, 'daily');
+    expect(started[1].data.seed).toBe(dailySeed);
+    expect(started[1].data.dailyChallengeDateKey).toBe(dailyKey);
+
+    // Standard launch with null customSeed falls back to initData.seed
+    hsInternal.cleanedUp = false;
+    hsInternal.customSeed = null;
+    launchBattle.call(hs, squad, 'standard');
+    expect(started[2].data.seed).toBe(77777);
+
+    // Leading whitespace + '#' + max uint32 seed parses without truncation
+    expect(parseCustomSeedInput(`  #${MAX_CUSTOM_SEED}  `)).toBe(MAX_CUSTOM_SEED);
+  });
+
+  it('forwards live UpcomingWaveIntel to BattlefieldRenderer during prep and clears it on wave start & restart', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 49123);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const renderedIntels: Array<unknown> = [];
+    internal.battlefieldRenderer = {
+      reset: () => {},
+      render: (
+        _view: SimWorldView,
+        _events: unknown,
+        _dt: number,
+        _aim: unknown,
+        _onb: unknown,
+        _hints: unknown,
+        _altar: unknown,
+        upcomingIntel: unknown,
+      ) => {
+        renderedIntels.push(upcomingIntel);
+      },
+    };
+    internal.currentMode = 'standard_three_lane';
+    internal.currentMapId = 'three_lane';
+    internal.currentHeroIds = ['windplume', 'ironwall', 'starspark'];
+    internal.currentCompanionLanes = ['left', 'right'];
+    internal.currentDifficulty = 'normal';
+    internal.currentSeed = 49123;
+    internal.dailyChallengeDateKey = null;
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomX = 0.86;
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomY = 0.86;
+
+    // 1. During prep phase, renderer receives non-null W1 UpcomingWaveIntel matching world
+    harness.updateFrame(17);
+    const expectedW1 = harness.world.getUpcomingWaveIntel();
+    expect(renderedIntels[renderedIntels.length - 1]).toEqual(expectedW1);
+
+    // 2. Starting the wave clears upcomingIntel to null on the next frame
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    harness.updateFrame(17);
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(renderedIntels[renderedIntels.length - 1]).toBeNull();
+
+    // 3. Restarting same seed immediately restores prep-phase UpcomingWaveIntel on frame 0
+    const restartBattle = internal.restartBattle as (keepSeed?: boolean) => void;
+    restartBattle.call(harness.scene, true);
+    expect(renderedIntels[renderedIntels.length - 1]).toEqual(expectedW1);
+  });
+
+  it('draws prep-phase primary-rift, boss, beast, and twin-altar halos on M0Hud minimap only during prep', () => {
+    const strokes: string[] = [];
+    const fills: string[] = [];
+    let currentStroke = '';
+    let currentFill = '';
+    const fakeCtx = {
+      set strokeStyle(v: string) {
+        currentStroke = v;
+      },
+      get strokeStyle() {
+        return currentStroke;
+      },
+      set fillStyle(v: string) {
+        currentFill = v;
+      },
+      get fillStyle() {
+        return currentFill;
+      },
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      save() {},
+      restore() {},
+      setTransform() {},
+      fillRect() {
+        fills.push(currentFill);
+      },
+      strokeRect() {
+        strokes.push(currentStroke);
+      },
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      stroke() {
+        strokes.push(currentStroke);
+      },
+      fill() {
+        fills.push(currentFill);
+      },
+    };
+    const safeAlert = {
+      lane: 'mid' as const,
+      urgency: 'safe' as const,
+      isLeaking: false,
+      enemyCount: 0,
+      hasBoss: false,
+      focusPos: { x: 600, y: 600 },
+    };
+    const alerts = {
+      left: { ...safeAlert, lane: 'left' as const },
+      mid: safeAlert,
+      right: { ...safeAlert, lane: 'right' as const },
+    };
+
+    const twinWorld = new SimWorld({
+      seed: 20261202,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+    });
+    const prepView = twinWorld.getWorldView();
+    const baseIntel = twinWorld.getUpcomingWaveIntel()!;
+    expect(baseIntel).not.toBeNull();
+    const richIntel = {
+      ...baseIntel,
+      wave: 6,
+      boss: {
+        id: 'ironjaw',
+        name: '铁颚裂隙督军',
+        title: '破城督军',
+        lane: baseIntel.primaryLane,
+      },
+      beast: {
+        id: 'horned_stag',
+        name: '幽林角兽',
+        lairName: '西林地',
+        pos: { x: 400, y: 840 },
+      },
+      altarContestActive: true,
+      altarDoubleWave: false,
+    };
+
+    const fakeHud: Record<string, unknown> = {
+      minimapCtx: fakeCtx,
+      minimapDpr: 1,
+      lastMinimapProjection: computeMinimapProjection(168, 224, prepView.mapWidth, prepView.mapHeight),
+      upcomingWaveIntel: richIntel,
+      currentAltarView: { ...twinWorld.getAltarView()!, active: false },
+      minimapSegLensScratch: [],
+      minimapTowers: [],
+      minimapHeroes: [],
+      minimapMajorUnits: [],
+      minimapAllyCoords: [],
+      minimapEnemyCoords: [],
+      minimapPingPos: null,
+      minimapPingTick: -1,
+      minimapDragging: false,
+    };
+
+    const drawMinimap = (M0Hud.prototype as unknown as Record<string, (...args: unknown[]) => void>).drawMinimap;
+
+    // 1. Prep phase draws Boss star-violet + inner gold halo, Jade beast beacon, and Gold altar anticipation ring
+    drawMinimap.call(fakeHud, prepView, alerts, null);
+    expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(true);
+    expect(strokes).toContain('#f5c443');
+    expect(strokes.some((s) => s.startsWith('rgba(98, 230, 197,'))).toBe(true);
+    expect(fills).toContain('#62e6c5');
+    expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(true);
+    // Zero danger red (#ff3b5c) strokes during prep
+    expect(strokes.some((s) => s.includes('255, 59, 92') || s === '#ff3b5c')).toBe(false);
+
+    // 2. Non-boss W1 prep draws amber-gold primary rift halo (no violet boss halo)
+    strokes.length = 0;
+    fills.length = 0;
+    fakeHud.upcomingWaveIntel = { ...baseIntel, wave: 1, boss: null, beast: null, altarContestActive: false };
+    drawMinimap.call(fakeHud, prepView, alerts, null);
+    expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(true);
+    expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(false);
+    expect(fills).not.toContain('#62e6c5');
+
+    // 3. Active 'wave' phase draws ZERO prep halos even if upcomingWaveIntel is still cached
+    strokes.length = 0;
+    fills.length = 0;
+    fakeHud.upcomingWaveIntel = richIntel;
+    drawMinimap.call(fakeHud, { ...prepView, phase: 'wave' }, alerts, null);
+    expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(false);
+    expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(false);
+    expect(strokes.some((s) => s.startsWith('rgba(98, 230, 197,'))).toBe(false);
   });
 });

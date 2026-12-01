@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import {
   SIM_DT,
+  SIM_TICK_RATE,
   type BattlefieldMapId,
   type EntityId,
   type HeroId,
@@ -29,6 +30,7 @@ import {
   loadSavedMapId,
   parseMapId,
 } from '../sim/lanes/map.ts';
+import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import {
   computeDailyChallengeSeed,
   formatDailyDateKey,
@@ -51,6 +53,8 @@ import {
   saveOnboardingCompleted,
 } from '../render/onboardingGuide.ts';
 import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
+import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
+import { PauseOverlay } from '../render/pauseOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
 
 export interface BattleSceneInitData {
@@ -252,7 +256,10 @@ export class BattleScene extends Phaser.Scene {
   private battlefieldRenderer!: BattlefieldRenderer;
   private hud!: M0Hud;
   private prepCamp!: PrepCampOverlay;
+  private liveScoreboard?: LiveScoreboardOverlay;
+  private pauseOverlay?: PauseOverlay;
   private soundEngine!: SoundEngine;
+  private paused = false;
 
   private currentSeed = DEFAULT_SEED;
   private lastStandardSeed = DEFAULT_SEED;
@@ -281,6 +288,7 @@ export class BattleScene extends Phaser.Scene {
   private cameraZoom = THREE_LANE_DEFAULT_ZOOM;
   private lanePeekTarget: Vec2 | null = null;
   private lanePeekTimer = 0;
+  private lanePeekHold = false;
   private readonly tempWorldPoint = new Phaser.Math.Vector2();
 
   private hoveredSkill: SkillSlot | null = null;
@@ -299,6 +307,8 @@ export class BattleScene extends Phaser.Scene {
     windplumeByUnitId: this.windplumeHintsScratch,
   };
   private cachedPlayerHeroIdx = -1;
+  private lastIntelWavePhaseKey = '';
+  private cachedUpcomingWaveIntel: UpcomingWaveIntel | null = null;
 
   private cleanedUp = false;
 
@@ -348,9 +358,10 @@ export class BattleScene extends Phaser.Scene {
     this.hasPointerMoved = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
+    this.lanePeekHold = false;
     this.cameraZoom = this.currentMode === 'standard_three_lane' ? THREE_LANE_DEFAULT_ZOOM : 1.0;
 
-    this.soundEngine = new SoundEngine();
+    this.soundEngine = new SoundEngine({ persist: true });
     this.battlefieldRenderer = new BattlefieldRenderer(this);
     this.hud = new M0Hud({
       onCastSkill: (slot) => {
@@ -368,11 +379,17 @@ export class BattleScene extends Phaser.Scene {
       onToggleCamp: () => {
         this.togglePrepCamp();
       },
+      onToggleScoreboard: () => {
+        this.toggleScoreboard();
+      },
+      onTogglePause: () => {
+        this.togglePause();
+      },
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
-      onFocusPoint: (pos) => {
-        this.peekPoint(pos);
+      onFocusPoint: (pos, hold) => {
+        this.peekPoint(pos, Boolean(hold));
       },
       onLaneLeak: () => {
         this.soundEngine.triggerAlertCue('lane_leak', this.latestView.tick);
@@ -381,7 +398,10 @@ export class BattleScene extends Phaser.Scene {
         this.toggleMute();
       },
       onRestart: () => {
-        this.restartBattle();
+        this.restartBattle(false);
+      },
+      onRetrySameSeed: () => {
+        this.restartBattle(true);
       },
       onChangeSquad:
         this.currentMode === 'standard_three_lane'
@@ -431,12 +451,55 @@ export class BattleScene extends Phaser.Scene {
       onOpenChange: (open) => {
         this.hud.setCampOpen(open);
         if (open) {
+          this.liveScoreboard?.setOpen(false);
+          this.lanePeekHold = false;
           this.hoveredSkill = null;
           this.pushQuantizedMove(0, 0);
         }
       },
     });
+    this.liveScoreboard = new LiveScoreboardOverlay({
+      onFocusLane: (lane) => {
+        this.liveScoreboard?.setOpen(false);
+        this.peekLane(lane);
+      },
+      onFocusPoint: (pos) => {
+        this.liveScoreboard?.setOpen(false);
+        this.peekPoint(pos);
+      },
+      onOpenChange: (open) => {
+        if (open && this.prepCamp?.isOpen()) {
+          this.prepCamp.setOpen(false);
+        }
+        this.hud.setScoreboardOpen?.(open);
+      },
+    });
+    this.pauseOverlay = new PauseOverlay({
+      onResume: () => {
+        this.setPaused(false);
+      },
+      onRestart: () => {
+        this.restartBattle(false);
+      },
+      onRetrySameSeed: () => {
+        this.restartBattle(true);
+      },
+      onChangeSquad:
+        this.currentMode === 'standard_three_lane'
+          ? () => {
+              this.returnToHeroSelect();
+            }
+          : undefined,
+      onToggleMute: () => {
+        this.toggleMute();
+      },
+      onVolumeChange: (volumePct) => {
+        this.setAudioVolumePct(volumePct);
+      },
+    });
     this.hud.setMuted(this.soundEngine.isMuted());
+    this.pauseOverlay.setMuted(this.soundEngine.isMuted());
+    this.pauseOverlay.setVolumePct(this.soundEngine.getVolumePct());
 
     this.startWorld(this.currentSeed);
     this.bindInputs();
@@ -448,6 +511,7 @@ export class BattleScene extends Phaser.Scene {
     // Render opening snapshot immediately on frame 0
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
+    const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -457,11 +521,12 @@ export class BattleScene extends Phaser.Scene {
       this.hud.getOnboardingWorldCue?.() ?? null,
       this.collectHeroRenderHints(this.latestView),
       altarView,
+      openingUpcomingIntel,
     );
   }
 
   update(_time: number, delta: number): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
 
@@ -543,8 +608,12 @@ export class BattleScene extends Phaser.Scene {
       !this.matchRecorded &&
       (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')
     ) {
+      this.recenterCamera();
       if (this.prepCamp?.isOpen()) {
         this.prepCamp.setOpen(false);
+      }
+      if (this.liveScoreboard?.isOpen()) {
+        this.liveScoreboard.setOpen(false);
       }
       this.recordCompletedMatch(this.latestView);
     }
@@ -557,7 +626,7 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
-    if (this.lanePeekTimer > 0) {
+    if (this.lanePeekTimer > 0 && !this.lanePeekHold) {
       this.lanePeekTimer = Math.max(0, this.lanePeekTimer - frameDt);
       if (this.lanePeekTimer === 0) {
         this.lanePeekTarget = null;
@@ -569,6 +638,7 @@ export class BattleScene extends Phaser.Scene {
     const aimPreview = this.prepCamp.isOpen() ? null : this.buildAimPreview();
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
+    const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
       ? null
@@ -581,9 +651,17 @@ export class BattleScene extends Phaser.Scene {
       onboardingCue,
       this.collectHeroRenderHints(this.latestView),
       altarView,
+      upcomingIntel,
     );
     if (this.prepCamp.isOpen()) {
-      this.prepCamp.update(this.latestView, this.canTradeInCamp());
+      this.prepCamp.update(this.latestView, this.canTradeInCamp(), upcomingIntel);
+    }
+    if (this.liveScoreboard?.isOpen() && this.liveScoreboard.needsRefresh(this.latestView)) {
+      this.liveScoreboard.update(
+        this.latestView,
+        this.world.getMatchSummary(),
+        altarView,
+      );
     }
   }
 
@@ -621,6 +699,7 @@ export class BattleScene extends Phaser.Scene {
       hooks: this.heroSystem?.hooks,
     });
     this.accumulator = 0;
+    this.paused = false;
     this.matchRecorded = false;
     this.bossesSlainThisMatch = 0;
     this.beastsSlainThisMatch = 0;
@@ -634,10 +713,13 @@ export class BattleScene extends Phaser.Scene {
     this.hasPointerMoved = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
+    this.lanePeekHold = false;
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
+    this.lastIntelWavePhaseKey = '';
+    this.cachedUpcomingWaveIntel = null;
 
     this.syncHeroSkillMetadata(playerHeroId);
     const diffCfg = getDifficultyConfig(this.currentDifficulty);
@@ -653,6 +735,10 @@ export class BattleScene extends Phaser.Scene {
       runBadge = `✦ ${mapTag}${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
     }
     this.hud.setRunModeBadge(runBadge);
+    this.hud.setCanRetrySameSeed?.(!this.dailyChallengeDateKey);
+    this.hud.setPaused?.(false);
+    this.pauseOverlay?.reset();
+    this.pauseOverlay?.setCanRetrySameSeed(!this.dailyChallengeDateKey);
     this.hud.setMatchDifficulty?.(this.currentDifficulty);
     this.hud.setAltarView?.(this.world.getAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
@@ -691,6 +777,8 @@ export class BattleScene extends Phaser.Scene {
     const outcome = recordAndSaveMatch(
       {
         mode: this.currentMode,
+        mapId: this.currentMapId,
+        difficulty: this.currentDifficulty,
         victory: view.phase === 'victory',
         wave: view.wave,
         maxWaves: view.maxWaves,
@@ -752,7 +840,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setHeroSkills(cards);
   }
 
-  private restartBattle(): void {
+  private restartBattle(keepSeed = false): void {
     if (this.cleanedUp) {
       return;
     }
@@ -765,14 +853,20 @@ export class BattleScene extends Phaser.Scene {
     ) {
       this.hud.setOnboardingInitiallyDismissed(true);
     }
+    this.paused = false;
     this.hud.reset();
     this.prepCamp.reset();
+    this.liveScoreboard?.reset();
+    this.pauseOverlay?.reset();
     const retrySeed = this.dailyChallengeDateKey
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
-      : nextDeterministicSeed(this.currentSeed);
+      : keepSeed
+        ? this.currentSeed
+        : nextDeterministicSeed(this.currentSeed);
     this.startWorld(retrySeed);
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
+    const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -782,6 +876,7 @@ export class BattleScene extends Phaser.Scene {
       this.hud.getOnboardingWorldCue?.() ?? null,
       this.collectHeroRenderHints(this.latestView),
       altarView,
+      retryUpcomingIntel,
     );
   }
 
@@ -899,11 +994,12 @@ export class BattleScene extends Phaser.Scene {
       focus = pts[Math.floor(pts.length / 2)] ?? { x: 600, y: 900 };
     }
     this.lanePeekTarget = { x: focus.x, y: focus.y };
+    this.lanePeekHold = false;
     this.lanePeekTimer = LANE_PEEK_DURATION;
     this.hud.notifyOnboardingAction('focused_lane');
   }
 
-  private peekPoint(pos: Vec2): void {
+  private peekPoint(pos: Vec2, hold = false): void {
     if (this.cleanedUp || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
       return;
     }
@@ -912,7 +1008,17 @@ export class BattleScene extends Phaser.Scene {
       x: clamp(pos.x, 0, this.latestView.mapWidth),
       y: clamp(pos.y, 0, this.latestView.mapHeight),
     };
+    this.lanePeekHold = hold;
     this.lanePeekTimer = LANE_PEEK_DURATION;
+  }
+
+  private recenterCamera(): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.lanePeekHold = false;
+    this.lanePeekTarget = null;
+    this.lanePeekTimer = 0;
   }
 
   private snapCameraToPlayerHero(): void {
@@ -937,7 +1043,7 @@ export class BattleScene extends Phaser.Scene {
     let targetX = hero.pos.x;
     let targetY = hero.pos.y;
 
-    if (this.lanePeekTarget !== null && this.lanePeekTimer > 0) {
+    if (this.lanePeekTarget !== null && (this.lanePeekHold || this.lanePeekTimer > 0)) {
       targetX = this.lanePeekTarget.x;
       targetY = this.lanePeekTarget.y;
     } else {
@@ -972,6 +1078,7 @@ export class BattleScene extends Phaser.Scene {
 
     const kb = this.input.keyboard;
     if (kb) {
+      kb.addCapture?.(Phaser.Input.Keyboard.KeyCodes.TAB);
       this.moveKeys = {
         w: kb.addKey(Phaser.Input.Keyboard.KeyCodes.W, false),
         a: kb.addKey(Phaser.Input.Keyboard.KeyCodes.A, false),
@@ -994,6 +1101,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.cleanedUp) {
       return;
     }
+    this.lanePeekHold = false;
     this.pushQuantizedMove(0, 0);
   };
 
@@ -1041,6 +1149,7 @@ export class BattleScene extends Phaser.Scene {
 
   private pushQuantizedMove(qx: number, qy: number): void {
     if (qx !== 0 || qy !== 0) {
+      this.lanePeekHold = false;
       this.lanePeekTarget = null;
       this.lanePeekTimer = 0;
     }
@@ -1064,6 +1173,7 @@ export class BattleScene extends Phaser.Scene {
   ): void {
     if (
       this.cleanedUp ||
+      this.paused ||
       this.currentMode !== 'standard_three_lane' ||
       deltaY === 0 ||
       this.prepCamp?.isOpen()
@@ -1076,14 +1186,14 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private handlePointerMove(): void {
-    if (this.prepCamp?.isOpen()) {
+    if (this.paused || this.prepCamp?.isOpen()) {
       return;
     }
     this.hasPointerMoved = true;
   }
 
   private handlePointerDown(pointer: Phaser.Input.Pointer): void {
-    if (this.cleanedUp || pointer.button !== 0 || this.prepCamp?.isOpen()) {
+    if (this.cleanedUp || this.paused || pointer.button !== 0 || this.prepCamp?.isOpen()) {
       return;
     }
 
@@ -1120,20 +1230,65 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private handleKeyDown(event: KeyboardEvent): void {
-    if (this.cleanedUp || event.repeat) {
+    if (this.cleanedUp) {
+      return;
+    }
+    if (event.code === 'Tab') {
+      if (this.paused || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat) {
+        this.toggleScoreboard();
+      }
+      return;
+    }
+    if (event.repeat) {
       return;
     }
 
+    if (event.code === 'Escape') {
+      if (this.paused) {
+        this.setPaused(false);
+        return;
+      }
+      if (this.prepCamp?.isOpen()) {
+        this.prepCamp.setOpen(false);
+        return;
+      }
+      if (this.liveScoreboard?.isOpen()) {
+        this.liveScoreboard.setOpen(false);
+        return;
+      }
+      if (this.latestView.phase === 'prep' || this.latestView.phase === 'wave') {
+        this.setPaused(true);
+        return;
+      }
+      return;
+    }
+    if (
+      event.code === 'KeyP' &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      this.togglePause();
+      return;
+    }
+    if (
+      event.code === 'KeyM' &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      this.toggleMute();
+      return;
+    }
+    if (this.paused) {
+      return;
+    }
     if (event.code === 'KeyB') {
       this.togglePrepCamp();
-      return;
-    }
-    if (event.code === 'Escape' && this.prepCamp?.isOpen()) {
-      this.prepCamp.setOpen(false);
-      return;
-    }
-    if (event.code === 'KeyM') {
-      this.toggleMute();
       return;
     }
     if (event.code === 'Space') {
@@ -1166,13 +1321,16 @@ export class BattleScene extends Phaser.Scene {
       case 'Digit4':
         this.castSkill('R', 'keyboard');
         break;
+      case 'KeyC':
+        this.recenterCamera();
+        break;
       default:
         break;
     }
   }
 
   private castSkill(slot: SkillSlot, source: 'keyboard' | 'hud'): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1365,7 +1523,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestStartWaveEarly(): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1375,7 +1533,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestRepairTower(towerId: EntityId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1385,7 +1543,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestRebuildTower(towerId: EntityId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1395,7 +1553,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestUpgradeTower(towerId: EntityId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1413,7 +1571,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestBuyItem(itemId: ItemId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1427,7 +1585,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestSellItem(slotIndex: number): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1441,7 +1599,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestAssignCompanionLane(heroId: EntityId, lane: LaneId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1450,15 +1608,97 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  private syncUpcomingWaveIntel(
+    view: SimWorldView,
+    forceNotify = false,
+  ): UpcomingWaveIntel | null {
+    const key = `${view.phase}:${view.wave}:${view.seed}`;
+    const changed = key !== this.lastIntelWavePhaseKey;
+    if (changed) {
+      this.lastIntelWavePhaseKey = key;
+      this.cachedUpcomingWaveIntel =
+        view.phase === 'prep' ? (this.world.getUpcomingWaveIntel?.() ?? null) : null;
+    }
+    if (changed || forceNotify) {
+      this.hud.setUpcomingWaveIntel?.(this.cachedUpcomingWaveIntel);
+    }
+    return this.cachedUpcomingWaveIntel;
+  }
+
   private togglePrepCamp(): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
       return;
     }
     this.soundEngine.unlock();
-    this.prepCamp.toggle(this.latestView, this.canTradeInCamp());
+    const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
+    this.prepCamp.toggle(this.latestView, this.canTradeInCamp(), upcomingIntel);
+  }
+
+  private toggleScoreboard(): void {
+    if (this.cleanedUp || this.paused || !this.liveScoreboard) {
+      return;
+    }
+    if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
+      return;
+    }
+    this.soundEngine.unlock();
+    if (!this.liveScoreboard.isOpen() && this.prepCamp?.isOpen()) {
+      this.prepCamp.setOpen(false);
+    }
+    this.liveScoreboard.toggle(
+      this.latestView,
+      this.world.getMatchSummary(),
+      this.world.getAltarView(),
+    );
+  }
+
+  private togglePause(): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.setPaused(!this.paused);
+  }
+
+  private setPaused(paused: boolean): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    if (paused && (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')) {
+      return;
+    }
+    if (paused === this.paused) {
+      return;
+    }
+    this.paused = paused;
+    if (paused) {
+      if (this.prepCamp?.isOpen()) {
+        this.prepCamp.setOpen(false);
+      }
+      if (this.liveScoreboard?.isOpen()) {
+        this.liveScoreboard.setOpen(false);
+      }
+      this.hoveredSkill = null;
+      this.lanePeekHold = false;
+      this.pushQuantizedMove(0, 0);
+      this.pauseOverlay?.setOpen(true, {
+        mode: this.currentMode,
+        mapId: this.currentMapId,
+        difficulty: this.currentDifficulty,
+        phase: this.latestView.phase,
+        wave: this.latestView.wave,
+        maxWaves: this.latestView.maxWaves,
+        durationSec: this.latestView.tick / SIM_TICK_RATE,
+        seed: this.latestView.seed,
+        dailyChallengeDateKey: this.dailyChallengeDateKey,
+      });
+    } else {
+      this.accumulator = 0;
+      this.pauseOverlay?.setOpen(false);
+    }
+    this.hud.setPaused?.(paused);
   }
 
   private toggleMute(): void {
@@ -1469,6 +1709,22 @@ export class BattleScene extends Phaser.Scene {
     const nextMuted = !this.soundEngine.isMuted();
     this.soundEngine.setMuted(nextMuted);
     this.hud.setMuted(nextMuted);
+    this.pauseOverlay?.setMuted(nextMuted);
+  }
+
+  private setAudioVolumePct(volumePct: number): void {
+    if (this.cleanedUp || !Number.isFinite(volumePct)) {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.soundEngine.setVolumePct(volumePct);
+    const actualPct = this.soundEngine.getVolumePct();
+    if (actualPct > 0 && this.soundEngine.isMuted()) {
+      this.soundEngine.setMuted(false);
+      this.hud.setMuted(false);
+      this.pauseOverlay?.setMuted(false);
+    }
+    this.pauseOverlay?.setVolumePct(actualPct);
   }
 
   private buildAimPreview(): AimPreviewState | null {
@@ -1641,16 +1897,25 @@ export class BattleScene extends Phaser.Scene {
     this.input.off('pointermove', this.handlePointerMove, this);
     this.input.off('wheel', this.handleMouseWheel, this);
     this.input.keyboard?.off('keydown', this.handleKeyDown, this);
+    this.input.keyboard?.removeCapture?.(Phaser.Input.Keyboard.KeyCodes.TAB);
     this.scale.off('resize', this.handleScaleResize, this);
 
     this.moveKeys = null;
+    this.paused = false;
+    this.lanePeekHold = false;
+    this.lanePeekTarget = null;
+    this.lanePeekTimer = 0;
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
+    this.lastIntelWavePhaseKey = '';
+    this.cachedUpcomingWaveIntel = null;
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();
     this.prepCamp?.destroy();
+    this.liveScoreboard?.destroy();
+    this.pauseOverlay?.destroy();
     this.soundEngine?.dispose();
   }
 }

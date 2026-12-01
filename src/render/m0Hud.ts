@@ -15,6 +15,7 @@ import {
   getBattlefieldMapConfig,
   TWIN_ALTAR_SPEC,
 } from '../sim/lanes/map.ts';
+import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
@@ -68,11 +69,14 @@ export interface M0HudCallbacks {
   onRepairTower: (towerId: EntityId) => void;
   onRebuildTower?: (towerId: EntityId) => void;
   onToggleCamp?: () => void;
+  onToggleScoreboard?: () => void;
+  onTogglePause?: () => void;
   onFocusLane?: (lane: LaneId) => void;
-  onFocusPoint?: (pos: Vec2) => void;
+  onFocusPoint?: (pos: Vec2, hold?: boolean) => void;
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
   onToggleMute: () => void;
   onRestart: () => void;
+  onRetrySameSeed?: () => void;
   onChangeSquad?: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
   onOnboardingComplete?: () => void;
@@ -89,6 +93,49 @@ const DEFAULT_REPAIR_COST = 60;
 const DEFAULT_REBUILD_COST = 180;
 const MINIMAP_CSS_W = 164;
 const MINIMAP_CSS_H = 224;
+const MINIMAP_PAD = 10;
+const MINIMAP_PING_TICKS = 72;
+
+export interface MinimapProjection {
+  readonly scale: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly mapWidth: number;
+  readonly mapHeight: number;
+}
+
+export function computeMinimapProjection(
+  cssWidth: number,
+  cssHeight: number,
+  mapWidth: number,
+  mapHeight: number,
+  pad = MINIMAP_PAD,
+): MinimapProjection {
+  const safeW = Math.max(1, Number.isFinite(cssWidth) ? cssWidth : MINIMAP_CSS_W);
+  const safeH = Math.max(1, Number.isFinite(cssHeight) ? cssHeight : MINIMAP_CSS_H);
+  const safeMapW = Math.max(1, Number.isFinite(mapWidth) ? mapWidth : 1200);
+  const safeMapH = Math.max(1, Number.isFinite(mapHeight) ? mapHeight : 1800);
+  const finitePad = Number.isFinite(pad) ? pad : MINIMAP_PAD;
+  const safePad = Math.max(0, Math.min(finitePad, Math.min(safeW, safeH) * 0.4));
+  const scale = Math.min((safeW - safePad * 2) / safeMapW, (safeH - safePad * 2) / safeMapH);
+  return {
+    scale,
+    offsetX: (safeW - safeMapW * scale) * 0.5,
+    offsetY: (safeH - safeMapH * scale) * 0.5,
+    mapWidth: safeMapW,
+    mapHeight: safeMapH,
+  };
+}
+
+export function minimapCssToWorld(cssX: number, cssY: number, proj: MinimapProjection): Vec2 {
+  const safeScale = proj.scale > 1e-6 ? proj.scale : 1;
+  const rawX = (cssX - proj.offsetX) / safeScale;
+  const rawY = (cssY - proj.offsetY) / safeScale;
+  return {
+    x: clamp(Number.isFinite(rawX) ? rawX : proj.mapWidth * 0.5, 0, proj.mapWidth),
+    y: clamp(Number.isFinite(rawY) ? rawY : proj.mapHeight * 0.5, 0, proj.mapHeight),
+  };
+}
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
 const LANE_LABELS: Readonly<Record<LaneId, string>> = {
   left: '左翼',
@@ -215,6 +262,19 @@ const HUD_CSS = `
   border-radius: 5px;
   border: 1px solid rgba(242, 184, 75, 0.3);
   background: #090e20;
+  touch-action: none;
+}
+.bl-hud-minimap-canvas.is-interactive {
+  cursor: crosshair;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.bl-hud-minimap-canvas.is-interactive:hover {
+  border-color: rgba(242, 184, 75, 0.68);
+}
+.bl-hud-minimap-canvas.is-dragging {
+  cursor: grabbing;
+  border-color: #ffe399;
+  box-shadow: 0 0 12px rgba(242, 184, 75, 0.34);
 }
 
 /* Top-right status & action bar */
@@ -626,6 +686,153 @@ const HUD_CSS = `
 }
 .bl-hud-root.has-breach-strip.has-boss-bar.has-top-edge-alert .bl-hud-banner {
   top: 162px;
+}
+.bl-hud-root.has-prep-intel .bl-hud-banner {
+  top: 58px;
+}
+.bl-hud-root.has-breach-strip.has-prep-intel .bl-hud-banner {
+  top: 100px;
+}
+.bl-hud-root.has-prep-intel.has-top-edge-alert .bl-hud-banner {
+  top: 104px;
+}
+.bl-hud-root.has-breach-strip.has-prep-intel.has-top-edge-alert .bl-hud-banner {
+  top: 146px;
+}
+
+/* Top-center compact upcoming-wave tactical intel strip (prep phase only, auto-hides on wave start) */
+.bl-hud-prep-intel {
+  position: absolute;
+  top: 14px;
+  left: 206px;
+  right: 340px;
+  width: fit-content;
+  max-width: calc(100% - 546px);
+  margin: 0 auto;
+  z-index: 24;
+  pointer-events: auto;
+  display: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.56);
+  background: linear-gradient(180deg, rgba(14, 22, 50, 0.92), rgba(9, 14, 34, 0.94));
+  box-shadow: 0 8px 24px rgba(4, 7, 18, 0.68), inset 0 1px 0 rgba(255, 238, 196, 0.14);
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
+  overflow: hidden;
+  transition: top 160ms ease, border-color 140ms ease;
+}
+.bl-hud-prep-intel.is-visible {
+  display: flex;
+}
+.bl-hud-prep-intel.is-boss-wave {
+  border-color: rgba(255, 59, 92, 0.74);
+  box-shadow: 0 0 18px rgba(255, 59, 92, 0.24), 0 8px 24px rgba(4, 7, 18, 0.72), inset 0 1px 0 rgba(255, 224, 232, 0.14);
+}
+.bl-hud-root.has-breach-strip .bl-hud-prep-intel {
+  top: 56px;
+}
+.bl-hud-prep-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #e9d198;
+  flex: 0 0 auto;
+}
+.bl-hud-prep-lane-btn,
+.bl-hud-prep-pill {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: transform 90ms ease, filter 120ms ease, border-color 120ms ease;
+}
+.bl-hud-prep-lane-btn:hover,
+.bl-hud-prep-pill:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+}
+.bl-hud-prep-lane-btn {
+  border: 1px solid rgba(242, 184, 75, 0.78);
+  background: linear-gradient(180deg, rgba(168, 118, 36, 0.42), rgba(96, 66, 20, 0.5));
+  color: #fff2cc;
+}
+.bl-hud-prep-pill.is-boss {
+  border: 1px solid rgba(224, 134, 255, 0.8);
+  background: linear-gradient(90deg, rgba(114, 34, 170, 0.64), rgba(168, 112, 34, 0.5));
+  color: #ffe8ff;
+}
+.bl-hud-prep-pill.is-beast {
+  border: 1px solid rgba(98, 230, 197, 0.76);
+  background: rgba(18, 74, 70, 0.74);
+  color: #befff1;
+}
+.bl-hud-prep-pill.is-altar {
+  border: 1px solid rgba(118, 224, 238, 0.76);
+  background: linear-gradient(90deg, rgba(74, 56, 20, 0.78), rgba(20, 68, 86, 0.78));
+  color: #dcf9ff;
+}
+.bl-hud-prep-sep {
+  width: 1px;
+  height: 13px;
+  background: rgba(242, 184, 75, 0.28);
+  flex: 0 0 auto;
+}
+.bl-hud-prep-threats {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bl-hud-prep-threat {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 164, 224, 0.36);
+  background: rgba(20, 31, 66, 0.85);
+  color: #cde0ff;
+  flex: 0 0 auto;
+  cursor: help;
+}
+.bl-hud-prep-threat.is-warn {
+  border-color: rgba(246, 190, 82, 0.62);
+  background: rgba(132, 82, 18, 0.36);
+  color: #ffdf94;
+}
+.bl-hud-prep-pill.is-hidden,
+.bl-hud-prep-threat.is-hidden,
+.bl-hud-prep-sep.is-hidden {
+  display: none;
+}
+@media (max-width: 1180px) {
+  .bl-hud-prep-intel {
+    gap: 4px;
+    padding: 4px 8px;
+  }
+  .bl-hud-prep-title,
+  .bl-hud-prep-lane-btn,
+  .bl-hud-prep-pill {
+    font-size: 10.5px;
+    padding: 2px 6px;
+  }
+  .bl-hud-prep-title {
+    padding: 0;
+  }
 }
 
 /* Top-center milestone Boss HP bar (clickable to focus Boss lane) */
@@ -1056,6 +1263,220 @@ const HUD_CSS = `
   grid-template-columns: repeat(3, 1fr);
   gap: 5px;
 }
+.bl-hud-wave-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(132, 158, 214, 0.22);
+}
+.bl-hud-wave-timeline.is-hidden {
+  display: none;
+}
+.bl-hud-wave-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+}
+.bl-hud-wave-timeline-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: #d6e4ff;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bl-hud-wave-timeline-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bl-hud-wave-timeline-peak {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 84, 114, 0.72);
+  background: rgba(132, 20, 44, 0.65);
+  color: #ffb8c6;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-wave-timeline-peak.is-amber {
+  border-color: rgba(242, 184, 75, 0.72);
+  background: rgba(96, 66, 16, 0.65);
+  color: #ffe59e;
+}
+.bl-hud-wave-timeline-peak.is-hidden {
+  display: none;
+}
+.bl-hud-wave-timeline-legend {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 10.5px;
+  color: #9cb4e0;
+  white-space: nowrap;
+}
+.bl-hud-wave-timeline-legend.is-hidden {
+  display: none;
+}
+.bl-hud-wave-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.bl-hud-wave-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.bl-hud-wave-legend-dot.is-clean {
+  background: #3de09a;
+}
+.bl-hud-wave-legend-dot.is-tower-loss {
+  background: #f2b84b;
+}
+.bl-hud-wave-legend-dot.is-beacon-hit {
+  background: #ff4b6e;
+}
+.bl-hud-wave-legend-mark {
+  font-size: 10px;
+  line-height: 1;
+}
+.bl-hud-wave-legend-mark.is-boss {
+  color: #e4b4ff;
+}
+.bl-hud-wave-legend-mark.is-beast {
+  color: #62e6c5;
+}
+.bl-hud-wave-timeline-readout {
+  display: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffe7a8;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-wave-timeline-readout.is-visible {
+  display: block;
+}
+.bl-hud-wave-timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 3px;
+}
+.bl-hud-wave-pip {
+  position: relative;
+  appearance: none;
+  pointer-events: auto;
+  cursor: default;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(110, 132, 184, 0.24);
+  background: rgba(20, 28, 54, 0.62);
+  color: #6c80ab;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+.bl-hud-wave-pip:hover,
+.bl-hud-wave-pip:focus-visible {
+  transform: translateY(-1px);
+  outline: none;
+  border-color: #ffe394;
+  box-shadow: 0 0 0 1px rgba(255, 227, 148, 0.45);
+  z-index: 1;
+}
+.bl-hud-wave-pip.is-clean {
+  background: rgba(20, 68, 56, 0.68);
+  border-color: rgba(61, 224, 154, 0.54);
+  color: #a6f8d4;
+}
+.bl-hud-wave-pip.is-tower_loss {
+  background: rgba(84, 58, 16, 0.72);
+  border-color: rgba(242, 184, 75, 0.72);
+  color: #ffe5a3;
+}
+.bl-hud-wave-pip.is-beacon_hit {
+  background: rgba(110, 22, 44, 0.76);
+  border-color: rgba(255, 84, 114, 0.78);
+  color: #ffc4d0;
+}
+.bl-hud-wave-pip.is-fatal {
+  background: rgba(164, 22, 50, 0.92);
+  border-color: #ff3b5c;
+  color: #fff2f5;
+  box-shadow: 0 0 0 1px rgba(255, 59, 92, 0.5);
+}
+.bl-hud-wave-pip.is-boss {
+  border-top-width: 2px;
+  border-top-color: #d896ff;
+}
+.bl-hud-wave-pip.is-boss.is-crown {
+  border-top-color: #ffe28a;
+}
+.bl-hud-wave-pip.is-beast {
+  border-bottom-width: 2px;
+  border-bottom-color: #62e6c5;
+}
+.bl-hud-wave-pip-mark {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  font-size: 7px;
+  line-height: 1;
+  pointer-events: none;
+}
+.bl-hud-wave-pip-mark.is-boss {
+  color: #e9c2ff;
+}
+.bl-hud-wave-pip.is-crown .bl-hud-wave-pip-mark.is-boss {
+  color: #ffe58f;
+}
+.bl-hud-wave-pip-mark.is-beast {
+  top: auto;
+  bottom: 1px;
+  color: #7bf0d3;
+}
+.bl-hud-wave-pip.is-peak-danger {
+  box-shadow: 0 0 0 1.5px rgba(242, 184, 75, 0.88), 0 0 7px rgba(242, 184, 75, 0.3);
+  z-index: 1;
+}
+.bl-hud-wave-pip.is-peak-danger.is-beacon_hit,
+.bl-hud-wave-pip.is-peak-danger.is-fatal {
+  box-shadow: 0 0 0 1.5px rgba(255, 75, 108, 0.92), 0 0 8px rgba(255, 59, 92, 0.42);
+}
+.bl-hud-wave-pip-mark.is-peak {
+  left: 2px;
+  right: auto;
+  top: 1px;
+  font-size: 6.5px;
+  color: #ffe08a;
+}
+.bl-hud-wave-pip.is-beacon_hit .bl-hud-wave-pip-mark.is-peak,
+.bl-hud-wave-pip.is-fatal .bl-hud-wave-pip-mark.is-peak {
+  color: #ff859d;
+}
 .bl-hud-lane-tier {
   padding: 3px 5px;
   border-radius: 4px;
@@ -1346,10 +1767,43 @@ const HUD_CSS = `
   gap: 12px;
   flex-wrap: wrap;
 }
+.bl-hud-modal-seed-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .bl-hud-modal-seed {
   font-size: 11px;
   color: #8aa0cf;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-modal-copy-seed {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(154, 178, 232, 0.36);
+  background: rgba(20, 30, 62, 0.86);
+  color: #bfd4f8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.bl-hud-modal-copy-seed:hover {
+  border-color: rgba(242, 184, 75, 0.78);
+  background: rgba(42, 54, 96, 0.92);
+  color: #ffe8ad;
+}
+.bl-hud-modal-copy-seed.is-copied {
+  border-color: rgba(61, 224, 154, 0.85);
+  background: rgba(18, 62, 48, 0.82);
+  color: #8bf7c7;
 }
 .bl-hud-mode-badge {
   display: none;
@@ -1425,13 +1879,13 @@ const HUD_CSS = `
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .bl-hud-modal-restart {
-  padding: 8px 20px;
-  font-size: 14px;
-  letter-spacing: 0.06em;
+  padding: 7px 16px;
+  font-size: 13.5px;
+  letter-spacing: 0.05em;
 }
 .bl-hud-squad-chip {
   pointer-events: auto;
@@ -1727,6 +2181,12 @@ const HUD_CSS = `
 }
 .bl-hud-root.has-breach-strip.has-boss-bar .bl-hud-edge-alert.is-top {
   top: 114px;
+}
+.bl-hud-root.has-prep-intel .bl-hud-edge-alert.is-top {
+  top: 58px;
+}
+.bl-hud-root.has-breach-strip.has-prep-intel .bl-hud-edge-alert.is-top {
+  top: 100px;
 }
 .bl-hud-edge-sub {
   font-size: 11px;
@@ -2067,10 +2527,12 @@ export class M0Hud {
   private readonly minimapEnemyCoords: number[] = [];
   private lastTowerSummaryText = '';
   private readonly campBtn: HTMLButtonElement;
+  private readonly scoreboardBtn: HTMLButtonElement;
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly repairBtn: HTMLButtonElement;
   private readonly rebuildBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly pauseBtn: HTMLButtonElement;
   private campOpen = false;
 
   private readonly heroSvgHost: HTMLDivElement;
@@ -2097,6 +2559,17 @@ export class M0Hud {
   private readonly bossShieldFillEl: HTMLDivElement;
   private currentBossLane: LaneId | null = null;
   private lastBossBarKey = '';
+
+  private readonly prepIntelEl: HTMLDivElement;
+  private readonly prepIntelTitleEl: HTMLSpanElement;
+  private readonly prepIntelPrimaryBtn: HTMLButtonElement;
+  private readonly prepIntelBossBtn: HTMLButtonElement;
+  private readonly prepIntelBeastBtn: HTMLButtonElement;
+  private readonly prepIntelAltarBtn: HTMLButtonElement;
+  private readonly prepIntelSepEl: HTMLSpanElement;
+  private readonly prepIntelThreatEls: readonly HTMLSpanElement[];
+  private upcomingWaveIntel: UpcomingWaveIntel | null = null;
+  private lastPrepIntelKey = '';
 
   private readonly beastChipEl: HTMLButtonElement;
   private readonly beastChipLabelEl: HTMLSpanElement;
@@ -2139,8 +2612,15 @@ export class M0Hud {
   private readonly modalKillsEl: HTMLDivElement;
   private readonly modalGoldEl: HTMLDivElement;
   private readonly modalDefenseEl: HTMLDivElement;
+  private readonly modalDefenseTitleEl: HTMLSpanElement;
   private readonly modalLanesEl: HTMLDivElement;
   private readonly modalLaneChips: Record<LaneId, HTMLDivElement>;
+  private readonly modalTimelineWrapEl: HTMLDivElement;
+  private readonly modalTimelineTitleEl: HTMLSpanElement;
+  private readonly modalTimelinePeakEl: HTMLSpanElement;
+  private readonly modalTimelineLegendEl: HTMLDivElement;
+  private readonly modalTimelineReadoutEl: HTMLSpanElement;
+  private readonly modalTimelineGridEl: HTMLDivElement;
   private readonly modalMetaEl: HTMLSpanElement;
   private readonly modalHeroesEl: HTMLDivElement;
   private readonly modalHeroRowsEl: HTMLDivElement;
@@ -2151,7 +2631,12 @@ export class M0Hud {
   private readonly modalBadgesEl: HTMLDivElement;
   private readonly modalCareerEl: HTMLDivElement;
   private readonly modalSeedEl: HTMLDivElement;
+  private readonly modalCopySeedBtn: HTMLButtonElement;
+  private readonly modalRetrySameSeedBtn: HTMLButtonElement | null;
   private readonly modeBadgeEl: HTMLDivElement;
+  private currentModalSeed: number | null = null;
+  private canRetrySameSeed = true;
+  private copySeedTimer: number | null = null;
   private matchBossesSlain = 0;
   private matchBeastsSlain = 0;
   private matchDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
@@ -2191,6 +2676,18 @@ export class M0Hud {
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
   private readonly minimapSegLensScratch: number[] = [];
+  private lastMinimapProjection: MinimapProjection = computeMinimapProjection(
+    MINIMAP_CSS_W,
+    MINIMAP_CSS_H,
+    1200,
+    1800,
+  );
+  private minimapDragging = false;
+  private minimapActivePointerId: number | null = null;
+  private minimapPingPos: Vec2 | null = null;
+  private minimapPingTick = -99999;
+  private lastObservedTick = 0;
+  private lastObservedPhase: GamePhase = 'prep';
   private lastTopRightActionStateKey = '';
   private lastLaneChromeStateKey = '';
   private destroyed = false;
@@ -2261,11 +2758,20 @@ export class M0Hud {
     }
 
     this.minimapCanvas = document.createElement('canvas');
-    this.minimapCanvas.className = 'bl-hud-minimap-canvas';
+    this.minimapCanvas.className = this.callbacks.onFocusPoint
+      ? 'bl-hud-minimap-canvas is-interactive'
+      : 'bl-hud-minimap-canvas';
+    this.minimapCanvas.dataset.testid = 'hud-minimap-canvas';
+    if (this.callbacks.onFocusPoint) {
+      this.minimapCanvas.title = '左键点击或拖拽星图自由侦察全图 · WASD 或 C 键回位';
+    }
     this.minimapDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     this.minimapCanvas.width = Math.round(MINIMAP_CSS_W * this.minimapDpr);
     this.minimapCanvas.height = Math.round(MINIMAP_CSS_H * this.minimapDpr);
     this.minimapCtx = this.minimapCanvas.getContext('2d');
+    if (this.callbacks.onFocusPoint) {
+      this.bindMinimapPointerNavigation();
+    }
 
     this.lanePillWrap = document.createElement('div');
     this.lanePillWrap.className = 'bl-hud-lane-pills';
@@ -2476,6 +2982,19 @@ export class M0Hud {
       this.callbacks.onToggleCamp?.();
     });
 
+    this.scoreboardBtn = document.createElement('button');
+    this.scoreboardBtn.type = 'button';
+    this.scoreboardBtn.className = this.callbacks.onToggleScoreboard
+      ? 'bl-hud-btn'
+      : 'bl-hud-btn is-hidden';
+    this.scoreboardBtn.dataset.testid = 'hud-scoreboard-btn';
+    this.scoreboardBtn.textContent = '战况 Tab';
+    this.scoreboardBtn.title = '打开战内实时战况总览（不暂停战场，按 Tab 开关）';
+    this.bindListener(this.scoreboardBtn, 'click', () => {
+      this.scoreboardBtn.blur();
+      this.callbacks.onToggleScoreboard?.();
+    });
+
     this.startWaveBtn = document.createElement('button');
     this.startWaveBtn.type = 'button';
     this.startWaveBtn.className = 'bl-hud-btn is-primary';
@@ -2518,6 +3037,19 @@ export class M0Hud {
       this.callbacks.onToggleMute();
     });
 
+    this.pauseBtn = document.createElement('button');
+    this.pauseBtn.type = 'button';
+    this.pauseBtn.className = this.callbacks.onTogglePause
+      ? 'bl-hud-btn'
+      : 'bl-hud-btn is-hidden';
+    this.pauseBtn.dataset.testid = 'hud-pause-btn';
+    this.pauseBtn.textContent = '暂停 Esc';
+    this.pauseBtn.title = '暂停战局并查看快捷键一览（Esc 或 P）';
+    this.bindListener(this.pauseBtn, 'click', () => {
+      this.pauseBtn.blur();
+      this.callbacks.onTogglePause?.();
+    });
+
     this.beastChipEl = document.createElement('button');
     this.beastChipEl.type = 'button';
     this.beastChipEl.className = 'bl-hud-beast-chip';
@@ -2548,7 +3080,15 @@ export class M0Hud {
       }
     });
 
-    actionsRow.append(this.campBtn, this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
+    actionsRow.append(
+      this.campBtn,
+      this.scoreboardBtn,
+      this.startWaveBtn,
+      this.repairBtn,
+      this.rebuildBtn,
+      this.muteBtn,
+      this.pauseBtn,
+    );
     topRight.append(
       this.modeBadgeEl,
       waveRow,
@@ -2681,9 +3221,12 @@ export class M0Hud {
 
     const keyHint = document.createElement('div');
     keyHint.className = 'bl-hud-keyhint';
-    keyHint.textContent = this.callbacks.onToggleCamp
+    const baseKeyHint = this.callbacks.onToggleCamp
       ? 'WASD 移动 · 左键普攻 · Q / F / E / R 施法 · B 营市'
       : 'WASD 移动 · 左键普攻 · Q / F / E / R 施法';
+    keyHint.textContent = this.callbacks.onToggleScoreboard
+      ? `${baseKeyHint} · Tab 战况`
+      : baseKeyHint;
     skillsWrap.append(skillsRow, keyHint);
 
     // --- Center phase announcement banner ---
@@ -2735,11 +3278,11 @@ export class M0Hud {
     this.modalDefenseEl.dataset.testid = 'modal-defense';
     const defenseHead = document.createElement('div');
     defenseHead.className = 'bl-hud-modal-section-head';
-    const defenseTitle = document.createElement('span');
-    defenseTitle.textContent = '三路防线守御';
+    this.modalDefenseTitleEl = document.createElement('span');
+    this.modalDefenseTitleEl.textContent = '三路防线守御';
     this.modalMetaEl = document.createElement('span');
     this.modalMetaEl.className = 'bl-hud-modal-meta';
-    defenseHead.append(defenseTitle, this.modalMetaEl);
+    defenseHead.append(this.modalDefenseTitleEl, this.modalMetaEl);
 
     this.modalLanesEl = document.createElement('div');
     this.modalLanesEl.className = 'bl-hud-modal-lanes';
@@ -2754,7 +3297,95 @@ export class M0Hud {
       modalLaneChipsPartial[lane] = chip;
     }
     this.modalLaneChips = modalLaneChipsPartial as Record<LaneId, HTMLDivElement>;
-    this.modalDefenseEl.append(defenseHead, this.modalLanesEl);
+
+    // Compact single-row wave-by-wave defense timeline strip inside the defense panel
+    this.modalTimelineWrapEl = document.createElement('div');
+    this.modalTimelineWrapEl.className = 'bl-hud-wave-timeline is-hidden';
+    this.modalTimelineWrapEl.dataset.testid = 'modal-wave-timeline';
+
+    const timelineHead = document.createElement('div');
+    timelineHead.className = 'bl-hud-wave-timeline-head';
+    const timelineTitleWrap = document.createElement('div');
+    timelineTitleWrap.className = 'bl-hud-wave-timeline-title-wrap';
+    this.modalTimelineTitleEl = document.createElement('span');
+    this.modalTimelineTitleEl.className = 'bl-hud-wave-timeline-title';
+    this.modalTimelineTitleEl.textContent = '20 波战况时间轴';
+    this.modalTimelinePeakEl = document.createElement('span');
+    this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
+    this.modalTimelinePeakEl.dataset.testid = 'modal-wave-timeline-peak';
+    timelineTitleWrap.append(this.modalTimelineTitleEl, this.modalTimelinePeakEl);
+
+    this.modalTimelineLegendEl = document.createElement('div');
+    this.modalTimelineLegendEl.className = 'bl-hud-wave-timeline-legend';
+    for (const [cls, txt] of [
+      ['is-clean', '稳守'],
+      ['is-tower-loss', '失塔'],
+      ['is-beacon-hit', '伤烽火'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-hud-wave-legend-item';
+      const dot = document.createElement('span');
+      dot.className = `bl-hud-wave-legend-dot ${cls}`;
+      item.append(dot, document.createTextNode(txt));
+      this.modalTimelineLegendEl.append(item);
+    }
+    for (const [cls, sym, txt] of [
+      ['is-boss', '★', '首领'],
+      ['is-beast', '◆', '巨兽'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-hud-wave-legend-item';
+      const mk = document.createElement('span');
+      mk.className = `bl-hud-wave-legend-mark ${cls}`;
+      mk.textContent = sym;
+      item.append(mk, document.createTextNode(txt));
+      this.modalTimelineLegendEl.append(item);
+    }
+
+    this.modalTimelineReadoutEl = document.createElement('span');
+    this.modalTimelineReadoutEl.className = 'bl-hud-wave-timeline-readout';
+    this.modalTimelineReadoutEl.dataset.testid = 'modal-wave-timeline-readout';
+    timelineHead.append(
+      timelineTitleWrap,
+      this.modalTimelineLegendEl,
+      this.modalTimelineReadoutEl,
+    );
+
+    this.modalTimelineGridEl = document.createElement('div');
+    this.modalTimelineGridEl.className = 'bl-hud-wave-timeline-grid';
+    this.modalTimelineGridEl.dataset.testid = 'modal-wave-timeline-grid';
+    const showPipReadout = (ev: Event) => {
+      let cur = ev.target as HTMLElement | null;
+      let pip: HTMLElement | null =
+        typeof cur?.closest === 'function'
+          ? (cur.closest('[data-testid="wave-timeline-pip"]') as HTMLElement | null)
+          : null;
+      while (!pip && cur && cur !== this.modalTimelineGridEl) {
+        if (cur.dataset?.testid === 'wave-timeline-pip') {
+          pip = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      const tip = pip?.dataset?.tooltip;
+      if (tip) {
+        this.modalTimelineReadoutEl.textContent = tip;
+        this.modalTimelineReadoutEl.classList.add('is-visible');
+        this.modalTimelineLegendEl.classList.add('is-hidden');
+      }
+    };
+    const clearPipReadout = () => {
+      this.modalTimelineReadoutEl.textContent = '';
+      this.modalTimelineReadoutEl.classList.remove('is-visible');
+      this.modalTimelineLegendEl.classList.remove('is-hidden');
+    };
+    this.bindListener(this.modalTimelineGridEl, 'mouseover', showPipReadout);
+    this.bindListener(this.modalTimelineGridEl, 'focusin', showPipReadout);
+    this.bindListener(this.modalTimelineGridEl, 'mouseleave', clearPipReadout);
+    this.bindListener(this.modalTimelineGridEl, 'focusout', clearPipReadout);
+
+    this.modalTimelineWrapEl.append(timelineHead, this.modalTimelineGridEl);
+    this.modalDefenseEl.append(defenseHead, this.modalLanesEl, this.modalTimelineWrapEl);
 
     // Row 2: Two-column core split (Heroes stats | Key moments & defeat diagnosis)
     const modalBody = document.createElement('div');
@@ -2812,18 +3443,50 @@ export class M0Hud {
     this.modalCareerEl.className = 'bl-hud-modal-career';
     this.modalProgressEl.append(this.modalHighlightsEl, this.modalBadgesEl, this.modalCareerEl);
 
-    // Footer: Seed + Actions
+    // Footer: Seed + Copy + Actions
     const modalFooter = document.createElement('div');
     modalFooter.className = 'bl-hud-modal-footer';
+
+    const seedWrap = document.createElement('div');
+    seedWrap.className = 'bl-hud-modal-seed-wrap';
     this.modalSeedEl = document.createElement('div');
     this.modalSeedEl.className = 'bl-hud-modal-seed';
+    this.modalCopySeedBtn = document.createElement('button');
+    this.modalCopySeedBtn.type = 'button';
+    this.modalCopySeedBtn.className = 'bl-hud-modal-copy-seed';
+    this.modalCopySeedBtn.dataset.testid = 'settlement-copy-seed';
+    this.modalCopySeedBtn.textContent = '复制种子';
+    this.modalCopySeedBtn.title = '复制本局确定性种子号';
+    this.bindListener(this.modalCopySeedBtn, 'click', () => {
+      this.modalCopySeedBtn.blur();
+      this.copyCurrentModalSeed();
+    });
+    seedWrap.append(this.modalSeedEl, this.modalCopySeedBtn);
 
     const modalActions = document.createElement('div');
     modalActions.className = 'bl-hud-modal-actions';
 
+    if (this.callbacks.onRetrySameSeed) {
+      const retrySameBtn = document.createElement('button');
+      retrySameBtn.type = 'button';
+      retrySameBtn.className = 'bl-hud-btn bl-hud-modal-restart';
+      retrySameBtn.dataset.testid = 'settlement-retry-same-seed';
+      retrySameBtn.title = '使用相同确定性种子与敌潮配置立刻重开本局';
+      retrySameBtn.textContent = '同种子再战';
+      this.bindListener(retrySameBtn, 'click', () => {
+        retrySameBtn.blur();
+        this.callbacks.onRetrySameSeed?.();
+      });
+      modalActions.append(retrySameBtn);
+      this.modalRetrySameSeedBtn = retrySameBtn;
+    } else {
+      this.modalRetrySameSeedBtn = null;
+    }
+
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'bl-hud-btn is-primary bl-hud-modal-restart';
+    restartBtn.dataset.testid = 'settlement-restart';
     restartBtn.textContent = '再来一局';
     this.bindListener(restartBtn, 'click', () => {
       restartBtn.blur();
@@ -2844,7 +3507,7 @@ export class M0Hud {
       modalActions.append(modalSquadBtn);
     }
 
-    modalFooter.append(this.modalSeedEl, modalActions);
+    modalFooter.append(seedWrap, modalActions);
 
     this.modalPanelEl.append(
       modalHead,
@@ -2994,9 +3657,85 @@ export class M0Hud {
       }
     });
 
+    // --- Top-center compact upcoming-wave tactical intel strip (prep phase only) ---
+    this.prepIntelEl = document.createElement('div');
+    this.prepIntelEl.className = 'bl-hud-prep-intel';
+    this.prepIntelEl.dataset.testid = 'hud-prep-intel';
+    this.swallowPointerDown(this.prepIntelEl);
+
+    this.prepIntelTitleEl = document.createElement('span');
+    this.prepIntelTitleEl.className = 'bl-hud-prep-title';
+
+    this.prepIntelPrimaryBtn = document.createElement('button');
+    this.prepIntelPrimaryBtn.type = 'button';
+    this.prepIntelPrimaryBtn.className = 'bl-hud-prep-lane-btn';
+    this.prepIntelPrimaryBtn.dataset.testid = 'prep-intel-primary-lane';
+    this.bindListener(this.prepIntelPrimaryBtn, 'click', () => {
+      this.prepIntelPrimaryBtn.blur();
+      if (this.upcomingWaveIntel) {
+        this.callbacks.onFocusLane?.(this.upcomingWaveIntel.primaryLane);
+      }
+    });
+
+    this.prepIntelBossBtn = document.createElement('button');
+    this.prepIntelBossBtn.type = 'button';
+    this.prepIntelBossBtn.className = 'bl-hud-prep-pill is-boss is-hidden';
+    this.prepIntelBossBtn.dataset.testid = 'prep-intel-boss';
+    this.bindListener(this.prepIntelBossBtn, 'click', () => {
+      this.prepIntelBossBtn.blur();
+      if (this.upcomingWaveIntel?.boss) {
+        this.callbacks.onFocusLane?.(this.upcomingWaveIntel.boss.lane);
+      }
+    });
+
+    this.prepIntelBeastBtn = document.createElement('button');
+    this.prepIntelBeastBtn.type = 'button';
+    this.prepIntelBeastBtn.className = 'bl-hud-prep-pill is-beast is-hidden';
+    this.prepIntelBeastBtn.dataset.testid = 'prep-intel-beast';
+    this.bindListener(this.prepIntelBeastBtn, 'click', () => {
+      this.prepIntelBeastBtn.blur();
+      if (this.upcomingWaveIntel?.beast) {
+        this.callbacks.onFocusPoint?.(this.upcomingWaveIntel.beast.pos);
+      }
+    });
+
+    this.prepIntelAltarBtn = document.createElement('button');
+    this.prepIntelAltarBtn.type = 'button';
+    this.prepIntelAltarBtn.className = 'bl-hud-prep-pill is-altar is-hidden';
+    this.prepIntelAltarBtn.dataset.testid = 'prep-intel-altar';
+    this.bindListener(this.prepIntelAltarBtn, 'click', () => {
+      this.prepIntelAltarBtn.blur();
+      this.callbacks.onFocusPoint?.(TWIN_ALTAR_SPEC.pos);
+    });
+
+    this.prepIntelSepEl = document.createElement('span');
+    this.prepIntelSepEl.className = 'bl-hud-prep-sep';
+
+    const threatsWrap = document.createElement('div');
+    threatsWrap.className = 'bl-hud-prep-threats';
+    const threatEls: HTMLSpanElement[] = [];
+    for (let i = 0; i < 3; i++) {
+      const chip = document.createElement('span');
+      chip.className = 'bl-hud-prep-threat is-hidden';
+      threatsWrap.append(chip);
+      threatEls.push(chip);
+    }
+    this.prepIntelThreatEls = threatEls;
+
+    this.prepIntelEl.append(
+      this.prepIntelTitleEl,
+      this.prepIntelPrimaryBtn,
+      this.prepIntelBossBtn,
+      this.prepIntelBeastBtn,
+      this.prepIntelAltarBtn,
+      this.prepIntelSepEl,
+      threatsWrap,
+    );
+
     this.root.append(
       minimapWrap,
       this.breachStripEl,
+      this.prepIntelEl,
       this.bossBarEl,
       topRight,
       this.edgeAlerts.left.button,
@@ -3034,6 +3773,10 @@ export class M0Hud {
     this.lastAnnouncedPhaseKey = '';
     this.campOpen = false;
     this.campBtn.textContent = '营市·修塔 B';
+    this.scoreboardBtn.textContent = '战况 Tab';
+    this.scoreboardBtn.classList.remove('is-primary');
+    this.pauseBtn.textContent = '暂停 Esc';
+    this.pauseBtn.classList.remove('is-primary');
     this.currentRepairTowerId = null;
     this.lastRepairBtnText = '';
     this.matchDifficulty = DEFAULT_DIFFICULTY;
@@ -3046,6 +3789,11 @@ export class M0Hud {
     this.lastRebuildBtnText = '';
     this.lastRebuildBtnTitle = '';
     this.minimapFrameSkip = 0;
+    this.endMinimapDrag(false);
+    this.minimapPingPos = null;
+    this.minimapPingTick = -99999;
+    this.lastObservedTick = 0;
+    this.lastObservedPhase = 'prep';
     this.lastTopRightActionStateKey = '';
     this.lastLaneChromeStateKey = '';
     resetLaneAlertTracker(this.laneAlertTracker);
@@ -3091,10 +3839,18 @@ export class M0Hud {
       chipRef.lastKey = '';
     }
     this.breachStripEl.classList.remove('is-visible', 'is-compact');
-    this.root.classList.remove('has-breach-strip', 'has-boss-bar', 'has-top-edge-alert');
+    this.root.classList.remove(
+      'has-breach-strip',
+      'has-boss-bar',
+      'has-top-edge-alert',
+      'has-prep-intel',
+    );
     this.bossBarEl.classList.remove('is-visible');
     this.currentBossLane = null;
     this.lastBossBarKey = '';
+    this.upcomingWaveIntel = null;
+    this.lastPrepIntelKey = '';
+    this.prepIntelEl.classList.remove('is-visible', 'is-boss-wave');
     this.beastChipEl.classList.remove('is-visible', 'is-buff');
     this.currentBeastPos = null;
     this.lastBeastChipKey = '';
@@ -3116,9 +3872,83 @@ export class M0Hud {
     this.setSettlementSummary(null);
     this.matchBossesSlain = 0;
     this.matchBeastsSlain = 0;
+    this.currentModalSeed = null;
+    this.clearCopySeedFeedback();
     this.lastEndModalKey = '';
     this.modalBackdropEl.classList.remove('is-open');
     this.hideBanner();
+  }
+
+  setCanRetrySameSeed(canRetry: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.canRetrySameSeed = canRetry;
+    this.modalRetrySameSeedBtn?.classList.toggle('is-hidden', !canRetry);
+  }
+
+  private clearCopySeedFeedback(): void {
+    if (this.copySeedTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.copySeedTimer);
+    }
+    this.copySeedTimer = null;
+    this.modalCopySeedBtn.textContent = '复制种子';
+    this.modalCopySeedBtn.classList.remove('is-copied');
+  }
+
+  private copyCurrentModalSeed(): void {
+    if (this.destroyed || this.currentModalSeed === null) {
+      return;
+    }
+    const seedText = String(this.currentModalSeed);
+    const showCopied = (): void => {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.copySeedTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(this.copySeedTimer);
+      }
+      this.modalCopySeedBtn.textContent = '已复制 ✓';
+      this.modalCopySeedBtn.classList.add('is-copied');
+      if (typeof window !== 'undefined') {
+        this.copySeedTimer = window.setTimeout(() => {
+          this.copySeedTimer = null;
+          if (!this.destroyed) {
+            this.modalCopySeedBtn.textContent = '复制种子';
+            this.modalCopySeedBtn.classList.remove('is-copied');
+          }
+        }, 1800);
+      }
+    };
+    const fallbackCopy = (): void => {
+      if (typeof document === 'undefined' || !document.body) {
+        return;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = seedText;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.append(ta);
+      let copied = false;
+      try {
+        ta.select();
+        copied = document.execCommand?.('copy') === true;
+      } catch {
+        copied = false;
+      } finally {
+        ta.remove();
+      }
+      if (copied) {
+        showCopied();
+      }
+    };
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(seedText).then(showCopied, fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
   }
 
   setMatchCounters(counters: { readonly bossesSlain: number; readonly beastsSlain: number }): void {
@@ -3153,6 +3983,88 @@ export class M0Hud {
     }
     this.matchDifficulty = parseDifficulty(difficulty);
     this.lastEndModalKey = '';
+  }
+
+  setUpcomingWaveIntel(intel: UpcomingWaveIntel | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.upcomingWaveIntel = intel;
+    this.syncPrepIntelBar(this.lastObservedPhase);
+  }
+
+  private syncPrepIntelBar(phase: GamePhase): void {
+    const activeIntel = phase === 'prep' ? this.upcomingWaveIntel : null;
+    if (!activeIntel) {
+      if (this.lastPrepIntelKey !== 'hidden') {
+        this.lastPrepIntelKey = 'hidden';
+        this.prepIntelEl.classList.remove('is-visible', 'is-boss-wave');
+        this.root.classList.remove('has-prep-intel');
+      }
+      return;
+    }
+
+    const visibleThreats = activeIntel.threats.slice(0, 3);
+    const threatSig = visibleThreats.map((t) => `${t.id}:${t.label}:${t.tone}`).join(',');
+    const key = `${activeIntel.wave}/${activeIntel.maxWaves}|${activeIntel.mapId}|${activeIntel.primaryLane}|${activeIntel.totalSquads}|${activeIntel.boss ? `${activeIntel.boss.id}:${activeIntel.boss.lane}` : ''}|${activeIntel.beast ? `${activeIntel.beast.id}:${activeIntel.beast.lairName}:${activeIntel.beast.pos.x},${activeIntel.beast.pos.y}` : ''}|${activeIntel.altarContestActive ? 1 : 0}|${activeIntel.altarDoubleWave ? 1 : 0}|${threatSig}`;
+    if (key === this.lastPrepIntelKey) {
+      return;
+    }
+    this.lastPrepIntelKey = key;
+
+    this.prepIntelEl.classList.add('is-visible');
+    this.prepIntelEl.classList.toggle('is-boss-wave', activeIntel.boss !== null);
+    this.root.classList.add('has-prep-intel');
+
+    this.prepIntelTitleEl.textContent = `第 ${activeIntel.wave} 波敌情`;
+    this.prepIntelTitleEl.title = `共 ${activeIntel.totalSquads} 组夜潮梯队`;
+
+    const primaryVerb = activeIntel.mapId === 'twin_altar' ? '主压' : '主攻';
+    const primaryLabel = LANE_LABELS[activeIntel.primaryLane];
+    this.prepIntelPrimaryBtn.textContent = `${primaryVerb} · ${primaryLabel} ▸`;
+    this.prepIntelPrimaryBtn.title = `点击切镜巡视第 ${activeIntel.wave} 波${primaryVerb}分路（${primaryLabel}）`;
+
+    if (activeIntel.boss) {
+      this.prepIntelBossBtn.classList.remove('is-hidden');
+      this.prepIntelBossBtn.textContent = `首领 · ${activeIntel.boss.name}`;
+      this.prepIntelBossBtn.title = `${activeIntel.boss.name}（${activeIntel.boss.title}）将沿${LANE_LABELS[activeIntel.boss.lane]}强推 · 点击切镜`;
+    } else {
+      this.prepIntelBossBtn.classList.add('is-hidden');
+    }
+
+    if (activeIntel.beast) {
+      this.prepIntelBeastBtn.classList.remove('is-hidden');
+      this.prepIntelBeastBtn.textContent = `巨兽 · ${activeIntel.beast.name}（${activeIntel.beast.lairName}）▸`;
+      this.prepIntelBeastBtn.title = `${activeIntel.beast.name}将在${activeIntel.beast.lairName}苏醒（击杀获全队 60 秒星林夜佑）· 点击切镜`;
+    } else {
+      this.prepIntelBeastBtn.classList.add('is-hidden');
+    }
+
+    if (activeIntel.altarContestActive) {
+      this.prepIntelAltarBtn.classList.remove('is-hidden');
+      this.prepIntelAltarBtn.textContent = '星渊古坛开争 ▸';
+      this.prepIntelAltarBtn.title = activeIntel.altarDoubleWave
+        ? '中央「星渊古坛」本波将迎来双轮突袭争夺 · 点击切镜'
+        : '中央「星渊古坛」本波开启争夺 · 点击切镜';
+    } else {
+      this.prepIntelAltarBtn.classList.add('is-hidden');
+    }
+
+    this.prepIntelSepEl.classList.toggle('is-hidden', visibleThreats.length === 0);
+    for (let i = 0; i < this.prepIntelThreatEls.length; i++) {
+      const chip = this.prepIntelThreatEls[i];
+      const tag = visibleThreats[i];
+      if (!tag) {
+        chip.className = 'bl-hud-prep-threat is-hidden';
+        chip.textContent = '';
+        chip.title = '';
+      } else {
+        chip.className =
+          tag.tone === 'warn' ? 'bl-hud-prep-threat is-warn' : 'bl-hud-prep-threat';
+        chip.textContent = tag.label;
+        chip.title = tag.hint;
+      }
+    }
   }
 
   setAltarView(altar: AstralAltarView | null): void {
@@ -3221,6 +4133,13 @@ export class M0Hud {
     } else {
       this.modalHeroRowsEl.textContent = '';
       this.modalMomentsEl.textContent = '';
+      this.modalTimelineGridEl.textContent = '';
+      this.modalTimelineWrapEl.classList.add('is-hidden');
+      this.modalTimelinePeakEl.textContent = '';
+      this.modalTimelinePeakEl.classList.add('is-hidden');
+      this.modalTimelineReadoutEl.textContent = '';
+      this.modalTimelineReadoutEl.classList.remove('is-visible');
+      this.modalTimelineLegendEl.classList.remove('is-hidden');
     }
 
     if (!outcome) {
@@ -3320,7 +4239,29 @@ export class M0Hud {
       return;
     }
     this.campOpen = open;
+    if (open) {
+      this.endMinimapDrag(false);
+    }
     this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
+  }
+
+  setScoreboardOpen(open: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.scoreboardBtn.textContent = open ? '收起 Tab' : '战况 Tab';
+    this.scoreboardBtn.classList.toggle('is-primary', open);
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (paused) {
+      this.endMinimapDrag(false);
+    }
+    this.pauseBtn.textContent = paused ? '继续 Esc' : '暂停 Esc';
+    this.pauseBtn.classList.toggle('is-primary', paused);
   }
 
   update(
@@ -3400,14 +4341,28 @@ export class M0Hud {
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
     this.updateBossBar(activeBoss);
     this.updateBeastChip(activeBeast, maxBeastBuffTicks, view.phase);
+    this.syncPrepIntelBar(view.phase);
     this.updateHeroPanel(playerHero);
     this.updateSkillCards(playerHero, view.phase);
     this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower);
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
 
-    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 80+ active units)
-    const minimapInterval = view.units.length >= 80 ? 4 : 2;
+    this.lastObservedTick = view.tick;
+    this.lastObservedPhase = view.phase;
+    this.lastMinimapProjection = computeMinimapProjection(
+      MINIMAP_CSS_W,
+      MINIMAP_CSS_H,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    if (this.minimapDragging && (view.phase === 'victory' || view.phase === 'defeat')) {
+      this.endMinimapDrag(false);
+    }
+
+    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 80+ active units);
+    // keep 60Hz while player actively drags across the minimap for crisp viewport tracking.
+    const minimapInterval = this.minimapDragging ? 1 : view.units.length >= 80 ? 4 : 2;
     if (this.minimapFrameSkip % minimapInterval === 0) {
       this.drawMinimap(view, alerts, viewport);
     }
@@ -3418,6 +4373,8 @@ export class M0Hud {
     if (this.destroyed) {
       return;
     }
+    this.endMinimapDrag(false);
+    this.clearCopySeedFeedback();
     this.destroyed = true;
 
     if (this.bannerHideTimer !== null) {
@@ -3754,9 +4711,14 @@ export class M0Hud {
       }
     }
 
-    // Quick [营市·修塔 B] & [提前开波 Space]
+    // Quick [营市·修塔 B], [战况 Tab] & [提前开波 Space]
     const showCampBtn =
       Boolean(this.callbacks.onToggleCamp) && (view.phase === 'prep' || view.phase === 'wave');
+    const showScoreboardBtn =
+      Boolean(this.callbacks.onToggleScoreboard) &&
+      (view.phase === 'prep' || view.phase === 'wave');
+    const showPauseBtn =
+      Boolean(this.callbacks.onTogglePause) && (view.phase === 'prep' || view.phase === 'wave');
     const campPrimary = view.phase === 'prep' && !this.campOpen;
     const showStartWaveBtn = view.phase === 'prep';
     const repairVisible = damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave');
@@ -3773,11 +4735,13 @@ export class M0Hud {
       rebuildMode === 'prep_ready'
         ? !canAffordRebuild || !hasRebuildHandler
         : rebuildMode === 'wave_locked';
-    const actionStateKey = `${showCampBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
+    const actionStateKey = `${showCampBtn ? 1 : 0}|${showScoreboardBtn ? 1 : 0}|${showPauseBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
     if (actionStateKey !== this.lastTopRightActionStateKey) {
       this.lastTopRightActionStateKey = actionStateKey;
       this.campBtn.classList.toggle('is-hidden', !showCampBtn);
       this.campBtn.classList.toggle('is-primary', campPrimary);
+      this.scoreboardBtn.classList.toggle('is-hidden', !showScoreboardBtn);
+      this.pauseBtn.classList.toggle('is-hidden', !showPauseBtn);
       this.startWaveBtn.classList.toggle('is-hidden', !showStartWaveBtn);
       this.repairBtn.classList.toggle('is-hidden', !repairVisible);
       this.repairBtn.disabled = repairDisabled;
@@ -4571,6 +5535,88 @@ export class M0Hud {
       }
     }
 
+    // 1b. Compact wave-by-wave defense timeline strip
+    this.modalTimelineGridEl.textContent = '';
+    this.modalTimelineReadoutEl.textContent = '';
+    this.modalTimelineReadoutEl.classList.remove('is-visible');
+    this.modalTimelineLegendEl.classList.remove('is-hidden');
+    const timeline = report.waveTimeline ?? [];
+    if (timeline.length > 0) {
+      this.modalTimelineWrapEl.classList.remove('is-hidden');
+      this.modalTimelineTitleEl.textContent = `${timeline.length} 波战况时间轴`;
+      this.modalTimelineGridEl.style.gridTemplateColumns = `repeat(${timeline.length}, minmax(0, 1fr))`;
+      const peakNode = timeline.find((n) => n.isPeakDanger) ?? null;
+      if (peakNode) {
+        const isDangerRed = peakNode.status === 'fatal' || peakNode.status === 'beacon_hit';
+        this.modalTimelinePeakEl.textContent =
+          peakNode.status === 'fatal'
+            ? `▲ 致命第 ${peakNode.wave} 波`
+            : `▲ 最险第 ${peakNode.wave} 波`;
+        this.modalTimelinePeakEl.className = isDangerRed
+          ? 'bl-hud-wave-timeline-peak'
+          : 'bl-hud-wave-timeline-peak is-amber';
+      } else {
+        this.modalTimelinePeakEl.textContent = '';
+        this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
+      }
+      for (let i = 0; i < timeline.length; i++) {
+        const node = timeline[i];
+        const pip = document.createElement('button');
+        pip.type = 'button';
+        let cls = `bl-hud-wave-pip is-${node.status}`;
+        if (node.isPeakDanger) {
+          cls += ' is-peak-danger';
+        }
+        if (node.isBossWave) {
+          cls += ' is-boss';
+        }
+        if (node.crownShattered) {
+          cls += ' is-crown';
+        }
+        if (node.beastSlain) {
+          cls += ' is-beast';
+        }
+        pip.className = cls;
+        pip.title = node.tooltip;
+        pip.setAttribute('aria-label', node.tooltip);
+        pip.dataset.testid = 'wave-timeline-pip';
+        pip.dataset.wave = String(node.wave);
+        pip.dataset.status = node.status;
+        pip.dataset.tooltip = node.tooltip;
+        if (node.isPeakDanger) {
+          pip.dataset.peakDanger = 'true';
+        }
+
+        const numSpan = document.createElement('span');
+        numSpan.textContent = String(node.wave);
+        pip.append(numSpan);
+
+        if (node.isPeakDanger) {
+          const peakMark = document.createElement('span');
+          peakMark.className = 'bl-hud-wave-pip-mark is-peak';
+          peakMark.textContent = '▲';
+          pip.append(peakMark);
+        }
+        if (node.isBossWave) {
+          const bossMark = document.createElement('span');
+          bossMark.className = 'bl-hud-wave-pip-mark is-boss';
+          bossMark.textContent = '★';
+          pip.append(bossMark);
+        }
+        if (node.beastSlain) {
+          const beastMark = document.createElement('span');
+          beastMark.className = 'bl-hud-wave-pip-mark is-beast';
+          beastMark.textContent = '◆';
+          pip.append(beastMark);
+        }
+        this.modalTimelineGridEl.append(pip);
+      }
+    } else {
+      this.modalTimelineWrapEl.classList.add('is-hidden');
+      this.modalTimelinePeakEl.textContent = '';
+      this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
+    }
+
     // 2. Hero performance breakdown (Damage Dealt / Damage Taken / Healing + Shield)
     this.modalHeroRowsEl.textContent = '';
     const maxDmg = Math.max(1, ...report.heroes.map((h) => h.damageDealt));
@@ -4633,7 +5679,10 @@ export class M0Hud {
       }
       const laneTag = document.createElement('span');
       laneTag.className = 'bl-hud-hero-tag';
-      laneTag.textContent = LANE_LABELS[hero.assignedLane];
+      laneTag.textContent =
+        report.mapId === 'twin_altar' && (hero.isPlayer || hero.assignedLane === 'mid')
+          ? '星坛游走'
+          : LANE_LABELS[hero.assignedLane];
       ident.append(laneTag);
 
       if (hero.isMvp) {
@@ -4696,6 +5745,8 @@ export class M0Hud {
     if (!isEnded) {
       if (this.lastEndModalKey !== 'closed') {
         this.lastEndModalKey = 'closed';
+        this.currentModalSeed = null;
+        this.clearCopySeedFeedback();
         this.modalBackdropEl.classList.remove('is-open');
       }
       return;
@@ -4721,7 +5772,7 @@ export class M0Hud {
     const report = this.settlementReport;
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
-    const nextKey = `${view.phase}|${activeDifficulty}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const nextKey = `${view.phase}|${activeDifficulty}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -4750,15 +5801,30 @@ export class M0Hud {
     this.modalKillsEl.textContent = `${formatCompactStat(view.economy.kills)} / ${formatCompactStat(view.economy.lastHits)}`;
     this.modalGoldEl.textContent = Math.floor(view.economy.totalEarned).toLocaleString('en-US');
 
+    const isTwinAltarModal =
+      report?.mapId === 'twin_altar' ||
+      (view.activeLanes.length === 2 && !view.activeLanes.includes('mid'));
+    this.modalDefenseTitleEl.textContent =
+      view.activeLanes.length <= 1
+        ? '单路防线守御'
+        : isTwinAltarModal
+          ? '双翼防线守御'
+          : '三路防线守御';
     if (report) {
       this.renderSettlementReportDetails(report);
     } else {
       const multiLane = view.activeLanes.length > 1;
       this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
       if (multiLane) {
+        this.modalLanesEl.style.gridTemplateColumns = `repeat(${Math.max(2, Math.min(3, view.activeLanes.length))}, 1fr)`;
         for (let i = 0; i < ALL_LANES.length; i++) {
           const lane = ALL_LANES[i];
           const chip = this.modalLaneChips[lane];
+          const isActive = view.activeLanes.includes(lane);
+          chip.style.display = isActive ? '' : 'none';
+          if (!isActive) {
+            continue;
+          }
           const alive = laneAlive[lane];
           const total = laneTotal[lane];
           chip.textContent = `${LANE_LABELS[lane]} ${alive}/${total}塔`;
@@ -4777,6 +5843,12 @@ export class M0Hud {
     this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}`;
     const mapCfg = getBattlefieldMapConfig(report?.mapId);
     const mapPrefix = report && report.mapId !== 'three_lane' ? `${mapCfg.name} · ` : '';
+    if (this.currentModalSeed !== view.seed) {
+      this.currentModalSeed = view.seed;
+      this.clearCopySeedFeedback();
+    }
+    this.modalCopySeedBtn.title = `复制本局种子号 #${view.seed}`;
+    this.modalRetrySameSeedBtn?.classList.toggle('is-hidden', !this.canRetrySameSeed);
     this.modalSeedEl.textContent =
       view.activeLanes.length > 1
         ? `${mapPrefix}${diffCfg.badgeLabel} · 确定性种子 #${view.seed}`
@@ -4898,6 +5970,116 @@ export class M0Hud {
     this.onboardingCtaBtn.textContent = hasCta && vm.ctaLabel ? vm.ctaLabel : '';
   }
 
+  private bindMinimapPointerNavigation(): void {
+    const canvas = this.minimapCanvas;
+
+    this.bindListener(canvas, 'pointerdown', (ev) => {
+      if (this.destroyed || ev.button !== 0) {
+        return;
+      }
+      if (this.lastObservedPhase === 'victory' || this.lastObservedPhase === 'defeat') {
+        return;
+      }
+      ev.stopPropagation();
+      ev.preventDefault();
+      this.minimapDragging = true;
+      this.minimapActivePointerId = ev.pointerId;
+      canvas.classList.add('is-dragging');
+      try {
+        canvas.setPointerCapture?.(ev.pointerId);
+      } catch {
+        // Synthetic or non-capturing environments may omit pointer capture
+      }
+      const worldPos = this.resolveMinimapPointerWorldPos(ev);
+      this.minimapPingPos = worldPos;
+      this.minimapPingTick = this.lastObservedTick;
+      this.notifyOnboardingAction('focused_lane');
+      this.callbacks.onFocusPoint?.(worldPos, true);
+    });
+
+    this.bindListener(canvas, 'pointermove', (ev) => {
+      if (this.destroyed || !this.minimapDragging) {
+        return;
+      }
+      if (this.minimapActivePointerId !== null && ev.pointerId !== this.minimapActivePointerId) {
+        return;
+      }
+      ev.stopPropagation();
+      const worldPos = this.resolveMinimapPointerWorldPos(ev);
+      this.minimapPingPos = worldPos;
+      this.minimapPingTick = this.lastObservedTick;
+      this.callbacks.onFocusPoint?.(worldPos, true);
+    });
+
+    const handleRelease = (ev: PointerEvent) => {
+      if (!this.minimapDragging) {
+        return;
+      }
+      if (this.minimapActivePointerId !== null && ev.pointerId !== this.minimapActivePointerId) {
+        return;
+      }
+      ev.stopPropagation();
+      const worldPos = this.resolveMinimapPointerWorldPos(ev);
+      this.minimapPingPos = worldPos;
+      this.minimapPingTick = this.lastObservedTick;
+      this.endMinimapDrag(true, worldPos);
+    };
+
+    this.bindListener(canvas, 'pointerup', handleRelease);
+    this.bindListener(canvas, 'pointercancel', () => {
+      this.endMinimapDrag(true);
+    });
+    this.bindListener(canvas, 'lostpointercapture', () => {
+      this.endMinimapDrag(true);
+    });
+
+    if (typeof window !== 'undefined') {
+      const handleBlur = () => {
+        this.endMinimapDrag(true);
+      };
+      window.addEventListener('blur', handleBlur);
+      this.cleanupListeners.push(() => {
+        window.removeEventListener('blur', handleBlur);
+      });
+    }
+  }
+
+  private resolveMinimapPointerWorldPos(ev: PointerEvent): Vec2 {
+    const rect = this.minimapCanvas.getBoundingClientRect?.();
+    const rectW = rect && rect.width > 0 ? rect.width : MINIMAP_CSS_W;
+    const rectH = rect && rect.height > 0 ? rect.height : MINIMAP_CSS_H;
+    const rawLocalX = rect ? ev.clientX - rect.left : ev.offsetX;
+    const rawLocalY = rect ? ev.clientY - rect.top : ev.offsetY;
+    const cssX = (rawLocalX / rectW) * MINIMAP_CSS_W;
+    const cssY = (rawLocalY / rectH) * MINIMAP_CSS_H;
+    return minimapCssToWorld(cssX, cssY, this.lastMinimapProjection);
+  }
+
+  private endMinimapDrag(releaseHold: boolean, releasePos?: Vec2): void {
+    if (!this.minimapDragging) {
+      return;
+    }
+    const pointerId = this.minimapActivePointerId;
+    this.minimapDragging = false;
+    this.minimapActivePointerId = null;
+    this.minimapCanvas.classList.remove('is-dragging');
+    if (pointerId !== null) {
+      try {
+        if (this.minimapCanvas.hasPointerCapture?.(pointerId)) {
+          this.minimapCanvas.releasePointerCapture?.(pointerId);
+        }
+      } catch {
+        // Ignore release errors when pointer already disconnected
+      }
+    }
+    if (releaseHold && !this.destroyed) {
+      const pos = releasePos ?? this.minimapPingPos;
+      if (pos) {
+        this.callbacks.onFocusPoint?.(pos, false);
+      }
+    }
+  }
+
   private drawMinimap(
     view: SimWorldView,
     alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
@@ -4930,19 +6112,21 @@ export class M0Hud {
     ctx.lineTo(w - 6, h * 0.5);
     ctx.stroke();
 
-    // Aspect-preserving map transform with padding
-    const pad = 10;
-    const safeMapW = Math.max(1, view.mapWidth);
-    const safeMapH = Math.max(1, view.mapHeight);
-    const scale = Math.min((w - pad * 2) / safeMapW, (h - pad * 2) / safeMapH);
-    const offsetX = (w - safeMapW * scale) * 0.5;
-    const offsetY = (h - safeMapH * scale) * 0.5;
+    // Aspect-preserving map transform with padding (shared single source of truth with pointer-to-world)
+    const proj =
+      this.lastMinimapProjection.mapWidth === view.mapWidth &&
+      this.lastMinimapProjection.mapHeight === view.mapHeight
+        ? this.lastMinimapProjection
+        : computeMinimapProjection(w, h, view.mapWidth, view.mapHeight);
+    this.lastMinimapProjection = proj;
+    const { scale, offsetX, offsetY } = proj;
     const mapX = (wx: number) => offsetX + wx * scale;
     const mapY = (wy: number) => offsetY + wy * scale;
 
     // Cross-lane woodland footpaths on multi-lane minimap
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
     const isTwinAltar = lanes.length === 2 && !lanes.includes('mid');
+    const activePrepIntel = view.phase === 'prep' ? this.upcomingWaveIntel : null;
     const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
     if (lanes.length > 1) {
       ctx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
@@ -5004,6 +6188,14 @@ export class M0Hud {
         ctx.lineTo(ax - 4.2, ay);
         ctx.closePath();
         ctx.fill();
+
+        if (activePrepIntel?.altarContestActive && !(av?.active)) {
+          ctx.strokeStyle = `rgba(245, 196, 67, ${(0.48 + pulse * 0.36).toFixed(2)})`;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(ax, ay, Math.max(8.5, TWIN_ALTAR_SPEC.radius * scale + 2.5 + pulse * 2.2), 0, Math.PI * 2);
+          ctx.stroke();
+        }
       }
     }
 
@@ -5101,9 +6293,31 @@ export class M0Hud {
         }
       }
 
-      // Rift vortex marker at top waypoint (violet)
+      // Rift vortex marker at top waypoint (violet) + prep-phase primary-assault halo
       const rx = mapX(pts[0].x);
       const ry = mapY(pts[0].y);
+      if (
+        activePrepIntel &&
+        lane === activePrepIntel.primaryLane &&
+        (lanes.length > 1 || activePrepIntel.boss !== null)
+      ) {
+        const isBossPrimary =
+          activePrepIntel.boss !== null && activePrepIntel.boss.lane === lane;
+        ctx.strokeStyle = isBossPrimary
+          ? `rgba(224, 150, 255, ${(0.58 + pulse * 0.38).toFixed(2)})`
+          : `rgba(245, 196, 67, ${(0.58 + pulse * 0.38).toFixed(2)})`;
+        ctx.lineWidth = isBossPrimary ? 1.8 : 1.6;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 7.2 + pulse * 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+        if (isBossPrimary) {
+          ctx.strokeStyle = '#f5c443';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.arc(rx, ry, 6.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
       ctx.fillStyle = '#9d4dff';
       ctx.beginPath();
       ctx.arc(rx, ry, 5.2, 0, Math.PI * 2);
@@ -5111,6 +6325,25 @@ export class M0Hud {
       ctx.strokeStyle = '#dfc2ff';
       ctx.lineWidth = 1;
       ctx.stroke();
+    }
+
+    // Prep-phase Night-Beast lair awakening beacon on minimap (W6 / W12 / W18)
+    if (activePrepIntel?.beast) {
+      const bx = mapX(activePrepIntel.beast.pos.x);
+      const by = mapY(activePrepIntel.beast.pos.y);
+      ctx.strokeStyle = `rgba(98, 230, 197, ${(0.52 + pulse * 0.38).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, 4.6 + pulse * 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#62e6c5';
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 3.2);
+      ctx.lineTo(bx + 3.2, by);
+      ctx.lineTo(bx, by + 3.2);
+      ctx.lineTo(bx - 3.2, by);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Draw units in clear visual priority: batched minions -> boss/beast -> towers -> beacon -> heroes
@@ -5299,6 +6532,28 @@ export class M0Hud {
       ctx.stroke();
     }
 
+    // Active minimap reconnaissance crosshair ping
+    if (this.minimapPingPos !== null) {
+      const pingAge = view.tick - this.minimapPingTick;
+      if (this.minimapDragging || (pingAge >= 0 && pingAge <= MINIMAP_PING_TICKS)) {
+        const px = mapX(this.minimapPingPos.x);
+        const py = mapY(this.minimapPingPos.y);
+        const alpha = this.minimapDragging ? 0.92 : clamp(1 - pingAge / MINIMAP_PING_TICKS, 0, 1);
+        const ringR = this.minimapDragging ? 6.5 : 5 + (pingAge / MINIMAP_PING_TICKS) * 7;
+        ctx.strokeStyle = `rgba(255, 227, 153, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(px, py, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(px - 3.5, py);
+        ctx.lineTo(px + 3.5, py);
+        ctx.moveTo(px, py - 3.5);
+        ctx.lineTo(px, py + 3.5);
+        ctx.stroke();
+      }
+    }
+
     // Current camera viewport box so player always knows where their screen sits on the 3-lane map
     if (viewport && viewport.width > 0 && viewport.height > 0 && lanes.length > 1) {
       const left = clamp(viewport.x, 0, view.mapWidth);
@@ -5309,8 +6564,8 @@ export class M0Hud {
       const vy = mapY(top);
       const vw = Math.max(8, mapX(right) - vx);
       const vh = Math.max(8, mapY(bottom) - vy);
-      ctx.strokeStyle = 'rgba(255, 243, 209, 0.58)';
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = this.minimapDragging ? '#ffe399' : 'rgba(255, 243, 209, 0.58)';
+      ctx.lineWidth = this.minimapDragging ? 1.6 : 1.1;
       ctx.strokeRect(vx, vy, vw, vh);
     }
 

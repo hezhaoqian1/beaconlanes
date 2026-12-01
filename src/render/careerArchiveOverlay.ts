@@ -1,0 +1,763 @@
+import type { BattlefieldMapId } from '../sim/contracts.ts';
+import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
+import { formatCompactStat } from '../sim/core/matchSummary.ts';
+import {
+  MILESTONE_BADGES,
+  type CareerProfile,
+  type DailyChallengeRecord,
+  type HeroCareerStats,
+  type MilestoneBadgeId,
+  type RecentRunRecord,
+} from '../sim/core/persistence.ts';
+import { getBattlefieldMapConfig } from '../sim/lanes/map.ts';
+
+export interface LoadArchivedSeedPayload {
+  readonly seed: number;
+  readonly mapId: BattlefieldMapId;
+  readonly difficulty: GameDifficulty;
+  readonly dailyDateKey: string | null;
+}
+
+export interface CareerArchiveCallbacks {
+  readonly onLoadRunSeed: (payload: LoadArchivedSeedPayload) => void;
+  readonly onClose?: () => void;
+}
+
+export interface CareerArchiveOptions {
+  readonly container?: HTMLElement | null;
+}
+
+interface HeroDisplayMeta {
+  readonly name: string;
+  readonly accentHex: string;
+}
+
+const HERO_DISPLAY_META: Readonly<Record<string, HeroDisplayMeta>> = {
+  windplume: { name: '风翎', accentHex: '#4ce8a9' },
+  ironwall: { name: '铁壁', accentHex: '#e2a856' },
+  nightswallow: { name: '夜燕', accentHex: '#c582ff' },
+  starspark: { name: '星火术士', accentHex: '#ffbe52' },
+  lanternkeeper: { name: '灯语者', accentHex: '#63dcf2' },
+  tidebreaker: { name: '断潮客', accentHex: '#3ed1d6' },
+  duskbell: { name: '暮钟', accentHex: '#2dd4bf' },
+};
+
+const STYLE_ELEMENT_ID = 'beaconlanes-career-archive-style';
+let activeArchiveCount = 0;
+
+const ARCHIVE_CSS = `
+.bl-arch-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(5, 9, 22, 0.78);
+  backdrop-filter: blur(5px);
+  pointer-events: auto;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #e8effc;
+}
+.bl-arch-backdrop.is-open {
+  display: flex;
+}
+.bl-arch-card {
+  width: min(880px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  padding: 16px 20px 15px;
+  border-radius: 12px;
+  border: 1px solid rgba(242, 184, 75, 0.62);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(242, 184, 75, 0.14) 0%, rgba(12, 18, 40, 0) 54%),
+    linear-gradient(180deg, rgba(16, 23, 49, 0.97), rgba(9, 14, 32, 0.98));
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 236, 178, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.bl-arch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid rgba(132, 158, 214, 0.22);
+}
+.bl-arch-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bl-arch-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #ffe399;
+}
+.bl-arch-sub {
+  font-size: 11.5px;
+  color: #a9bee6;
+}
+.bl-arch-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(72px, auto));
+  gap: 6px;
+}
+.bl-arch-kpi {
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(19, 28, 58, 0.84);
+  border: 1px solid rgba(242, 184, 75, 0.24);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.bl-arch-kpi-lbl {
+  font-size: 10.5px;
+  color: #9bb2dc;
+}
+.bl-arch-kpi-val {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #fff0c7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-arch-close {
+  cursor: pointer;
+  border-radius: 7px;
+  border: 1px solid rgba(154, 178, 232, 0.36);
+  background: rgba(20, 30, 62, 0.9);
+  color: #c6d8f8;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 11px;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.bl-arch-close:hover {
+  border-color: #ffd778;
+  background: rgba(42, 54, 96, 0.94);
+  color: #fff2cc;
+}
+.bl-arch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(12, 19, 42, 0.84);
+  border: 1px solid rgba(132, 158, 214, 0.22);
+}
+.bl-arch-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #e4eeff;
+  letter-spacing: 0.03em;
+}
+.bl-arch-sec-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: #9cb2df;
+  font-variant-numeric: tabular-nums;
+}
+.bl-arch-badges-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.bl-arch-badge-card {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(120, 146, 204, 0.22);
+  background: rgba(18, 26, 52, 0.68);
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  opacity: 0.68;
+}
+.bl-arch-badge-card.is-unlocked {
+  opacity: 1;
+  border-color: rgba(246, 200, 92, 0.68);
+  background: linear-gradient(135deg, rgba(64, 48, 16, 0.66), rgba(22, 32, 64, 0.88));
+}
+.bl-arch-badge-sym {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  flex: 0 0 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  border: 1px solid rgba(120, 146, 204, 0.36);
+  background: rgba(10, 16, 36, 0.88);
+  color: #8fa6d4;
+}
+.bl-arch-badge-card.is-unlocked .bl-arch-badge-sym {
+  border-color: #f6c85c;
+  color: #ffe599;
+  box-shadow: 0 0 8px rgba(242, 184, 75, 0.34);
+}
+.bl-arch-badge-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.bl-arch-badge-name {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #d6e4ff;
+}
+.bl-arch-badge-card.is-unlocked .bl-arch-badge-name {
+  color: #ffeaad;
+}
+.bl-arch-badge-desc {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #9cb2df;
+}
+.bl-arch-body {
+  display: grid;
+  grid-template-columns: 0.92fr 1.18fr;
+  gap: 10px;
+}
+.bl-arch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bl-arch-empty {
+  padding: 18px 12px;
+  border-radius: 7px;
+  border: 1px dashed rgba(132, 158, 214, 0.26);
+  background: rgba(15, 22, 46, 0.54);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #96aed8;
+  text-align: center;
+}
+.bl-arch-hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(19, 28, 58, 0.78);
+  border: 1px solid rgba(132, 158, 214, 0.2);
+  font-size: 11.5px;
+}
+.bl-arch-hero-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bl-arch-hero-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.bl-arch-hero-name {
+  font-weight: 800;
+  color: #f0f5ff;
+}
+.bl-arch-hero-stats {
+  color: #b8ccf0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-arch-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(19, 28, 58, 0.8);
+  border: 1px solid rgba(132, 158, 214, 0.22);
+  font-size: 11.5px;
+}
+.bl-arch-run-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.bl-arch-run-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(240, 122, 144, 0.55);
+  background: rgba(112, 26, 46, 0.48);
+  color: #ffb4c2;
+  white-space: nowrap;
+}
+.bl-arch-run-tag.is-win {
+  border-color: rgba(61, 224, 154, 0.68);
+  background: rgba(20, 74, 56, 0.62);
+  color: #8bf7c7;
+}
+.bl-arch-run-info {
+  color: #d6e4ff;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bl-arch-run-seed {
+  font-size: 11px;
+  color: #95add8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-arch-run-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bl-arch-load-btn {
+  cursor: pointer;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 184, 75, 0.58);
+  background: rgba(46, 38, 18, 0.82);
+  color: #ffe399;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.bl-arch-load-btn:hover {
+  border-color: #ffe8ad;
+  background: rgba(142, 98, 28, 0.86);
+  color: #fff8e2;
+}
+`;
+
+function getHeroMeta(heroId: string): HeroDisplayMeta {
+  return HERO_DISPLAY_META[heroId] ?? { name: heroId, accentHex: '#8bb4ff' };
+}
+
+export class CareerArchiveOverlay {
+  private readonly callbacks: CareerArchiveCallbacks;
+  private readonly backdropEl: HTMLDivElement;
+  private readonly kpiRunsEl: HTMLDivElement;
+  private readonly kpiWinsEl: HTMLDivElement;
+  private readonly kpiBestWaveEl: HTMLDivElement;
+  private readonly kpiKillsEl: HTMLDivElement;
+  private readonly kpiBeastsEl: HTMLDivElement;
+  private readonly badgesCountEl: HTMLSpanElement;
+  private readonly badgesGridEl: HTMLDivElement;
+  private readonly heroesListEl: HTMLDivElement;
+  private readonly runsListEl: HTMLDivElement;
+  private readonly runsMetaEl: HTMLSpanElement;
+  private readonly cleanupListeners: Array<() => void> = [];
+
+  private open = false;
+  private destroyed = false;
+
+  constructor(callbacks: CareerArchiveCallbacks, options: CareerArchiveOptions = {}) {
+    this.callbacks = callbacks;
+    this.ensureStylesInjected();
+
+    const host = options.container ?? document.body;
+
+    this.backdropEl = document.createElement('div');
+    this.backdropEl.className = 'bl-arch-backdrop';
+    this.backdropEl.dataset.testid = 'career-archive-backdrop';
+    this.backdropEl.setAttribute('role', 'dialog');
+    this.backdropEl.setAttribute('aria-modal', 'true');
+    this.backdropEl.setAttribute('aria-label', '守垣生涯档案');
+
+    this.bindListener(this.backdropEl, 'click', (ev) => {
+      if (ev.target === this.backdropEl && this.open) {
+        this.close();
+      }
+    });
+
+    const card = document.createElement('div');
+    card.className = 'bl-arch-card';
+    card.dataset.testid = 'career-archive-card';
+
+    // Header
+    const head = document.createElement('div');
+    head.className = 'bl-arch-head';
+
+    const headLeft = document.createElement('div');
+    headLeft.className = 'bl-arch-head-left';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'bl-arch-title';
+    titleEl.textContent = '守垣生涯档案';
+    const subEl = document.createElement('div');
+    subEl.className = 'bl-arch-sub';
+    subEl.textContent = '本地永久留档 · 里程碑勋章、英雄战绩与历史种子复盘';
+    headLeft.append(titleEl, subEl);
+
+    const kpis = document.createElement('div');
+    kpis.className = 'bl-arch-kpis';
+    this.kpiRunsEl = this.createKpi(kpis, '总出征');
+    this.kpiWinsEl = this.createKpi(kpis, '胜场 / 胜率');
+    this.kpiBestWaveEl = this.createKpi(kpis, '最高波次');
+    this.kpiKillsEl = this.createKpi(kpis, '累计击杀');
+    this.kpiBeastsEl = this.createKpi(kpis, '猎杀巨兽');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'bl-arch-close';
+    closeBtn.dataset.testid = 'career-archive-close';
+    closeBtn.textContent = '关闭 Esc';
+    this.bindListener(closeBtn, 'click', () => {
+      closeBtn.blur();
+      this.close();
+    });
+
+    head.append(headLeft, kpis, closeBtn);
+
+    // Badges section
+    const badgesSec = document.createElement('div');
+    badgesSec.className = 'bl-arch-section';
+    badgesSec.dataset.testid = 'career-archive-badges';
+    const badgesHead = document.createElement('div');
+    badgesHead.className = 'bl-arch-sec-head';
+    const badgesTitle = document.createElement('span');
+    badgesTitle.textContent = '里程碑勋章';
+    this.badgesCountEl = document.createElement('span');
+    this.badgesCountEl.className = 'bl-arch-sec-meta';
+    badgesHead.append(badgesTitle, this.badgesCountEl);
+    this.badgesGridEl = document.createElement('div');
+    this.badgesGridEl.className = 'bl-arch-badges-grid';
+    badgesSec.append(badgesHead, this.badgesGridEl);
+
+    // Two-column body: Per-Hero Stats | Recent Runs & Daily History
+    const body = document.createElement('div');
+    body.className = 'bl-arch-body';
+
+    const heroesSec = document.createElement('div');
+    heroesSec.className = 'bl-arch-section';
+    heroesSec.dataset.testid = 'career-archive-heroes';
+    const heroesHead = document.createElement('div');
+    heroesHead.className = 'bl-arch-sec-head';
+    const heroesTitle = document.createElement('span');
+    heroesTitle.textContent = '英雄出征战绩';
+    const heroesMeta = document.createElement('span');
+    heroesMeta.className = 'bl-arch-sec-meta';
+    heroesMeta.textContent = '按主控场次排序';
+    heroesHead.append(heroesTitle, heroesMeta);
+    this.heroesListEl = document.createElement('div');
+    this.heroesListEl.className = 'bl-arch-list';
+    heroesSec.append(heroesHead, this.heroesListEl);
+
+    const runsSec = document.createElement('div');
+    runsSec.className = 'bl-arch-section';
+    runsSec.dataset.testid = 'career-archive-runs';
+    const runsHead = document.createElement('div');
+    runsHead.className = 'bl-arch-sec-head';
+    const runsTitle = document.createElement('span');
+    runsTitle.textContent = '近期战报与历史种子';
+    this.runsMetaEl = document.createElement('span');
+    this.runsMetaEl.className = 'bl-arch-sec-meta';
+    this.runsMetaEl.textContent = '点击「载入种子」立刻重开复盘';
+    runsHead.append(runsTitle, this.runsMetaEl);
+    this.runsListEl = document.createElement('div');
+    this.runsListEl.className = 'bl-arch-list';
+    runsSec.append(runsHead, this.runsListEl);
+
+    body.append(heroesSec, runsSec);
+    card.append(head, badgesSec, body);
+    this.backdropEl.append(card);
+    host.append(this.backdropEl);
+
+    if (typeof window !== 'undefined') {
+      const onKeyDown = (ev: KeyboardEvent): void => {
+        if (this.open && ev.code === 'Escape') {
+          ev.preventDefault();
+          this.close();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      this.cleanupListeners.push(() => {
+        window.removeEventListener('keydown', onKeyDown);
+      });
+    }
+  }
+
+  isOpen(): boolean {
+    return !this.destroyed && this.open;
+  }
+
+  openWithProfile(profile: CareerProfile): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.renderProfile(profile);
+    this.open = true;
+    this.backdropEl.classList.add('is-open');
+  }
+
+  close(): void {
+    if (this.destroyed || !this.open) {
+      return;
+    }
+    this.open = false;
+    this.backdropEl.classList.remove('is-open');
+    this.callbacks.onClose?.();
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.open = false;
+    this.destroyed = true;
+
+    for (let i = 0; i < this.cleanupListeners.length; i++) {
+      this.cleanupListeners[i]();
+    }
+    this.cleanupListeners.length = 0;
+    this.backdropEl.remove();
+
+    activeArchiveCount = Math.max(0, activeArchiveCount - 1);
+    if (activeArchiveCount === 0 && typeof document !== 'undefined') {
+      document.getElementById(STYLE_ELEMENT_ID)?.remove();
+    }
+  }
+
+  private renderProfile(profile: CareerProfile): void {
+    const winRate =
+      profile.totalRuns > 0 ? Math.round((profile.totalWins / profile.totalRuns) * 100) : 0;
+    this.kpiRunsEl.textContent = `${profile.totalRuns} 局`;
+    this.kpiWinsEl.textContent =
+      profile.totalRuns > 0 ? `${profile.totalWins} 胜 (${winRate}%)` : '0 胜';
+    this.kpiBestWaveEl.textContent = profile.bestWave > 0 ? `第 ${profile.bestWave} 波` : '—';
+    this.kpiKillsEl.textContent = formatCompactStat(profile.totalKills);
+    this.kpiBeastsEl.textContent = `${profile.totalBeastsSlain} 头`;
+
+    // 1. Badges 4x2 grid
+    const unlockedSet = new Set<MilestoneBadgeId>(profile.unlockedBadges);
+    this.badgesCountEl.textContent = `已解锁 ${unlockedSet.size} / ${MILESTONE_BADGES.length}`;
+    this.badgesGridEl.textContent = '';
+    for (let i = 0; i < MILESTONE_BADGES.length; i++) {
+      const badge = MILESTONE_BADGES[i];
+      const unlocked = unlockedSet.has(badge.id);
+      const card = document.createElement('div');
+      card.className = unlocked ? 'bl-arch-badge-card is-unlocked' : 'bl-arch-badge-card';
+      card.dataset.badgeId = badge.id;
+      card.dataset.unlocked = unlocked ? '1' : '0';
+
+      const sym = document.createElement('span');
+      sym.className = 'bl-arch-badge-sym';
+      sym.textContent = badge.symbol;
+
+      const body = document.createElement('div');
+      body.className = 'bl-arch-badge-body';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'bl-arch-badge-name';
+      nameEl.textContent = badge.name;
+      const descEl = document.createElement('div');
+      descEl.className = 'bl-arch-badge-desc';
+      descEl.textContent = badge.desc;
+      body.append(nameEl, descEl);
+
+      card.append(sym, body);
+      this.badgesGridEl.append(card);
+    }
+
+    // 2. Per-hero career stats
+    this.heroesListEl.textContent = '';
+    const heroEntries: Array<[string, HeroCareerStats]> = Object.entries(profile.heroStats).sort(
+      (a, b) => {
+        if (b[1].runs !== a[1].runs) return b[1].runs - a[1].runs;
+        if (b[1].wins !== a[1].wins) return b[1].wins - a[1].wins;
+        return b[1].bestWave - a[1].bestWave;
+      },
+    );
+    if (heroEntries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'bl-arch-empty';
+      empty.textContent = '尚未有主控出征记录。完成任意一局常规或每日守垣后，此处将统计各英雄胜率、最高波次与累计击杀。';
+      this.heroesListEl.append(empty);
+    } else {
+      const limit = Math.min(heroEntries.length, 7);
+      for (let i = 0; i < limit; i++) {
+        const [heroId, stats] = heroEntries[i];
+        const meta = getHeroMeta(heroId);
+        const wr = stats.runs > 0 ? Math.round((stats.wins / stats.runs) * 100) : 0;
+
+        const row = document.createElement('div');
+        row.className = 'bl-arch-hero-row';
+        row.dataset.heroId = heroId;
+
+        const ident = document.createElement('div');
+        ident.className = 'bl-arch-hero-ident';
+        const dot = document.createElement('span');
+        dot.className = 'bl-arch-hero-dot';
+        dot.style.background = meta.accentHex;
+        const nameEl = document.createElement('span');
+        nameEl.className = 'bl-arch-hero-name';
+        nameEl.textContent = meta.name;
+        ident.append(dot, nameEl);
+
+        const statsEl = document.createElement('span');
+        statsEl.className = 'bl-arch-hero-stats';
+        statsEl.textContent = `${stats.runs}局 · ${stats.wins}胜 (${wr}%) · 最高W${stats.bestWave} · ${formatCompactStat(stats.totalKills)}杀`;
+
+        row.append(ident, statsEl);
+        this.heroesListEl.append(row);
+      }
+    }
+
+    // 3. Recent runs (fallback to dailyRecords for legacy profiles predating recentRuns)
+    this.runsListEl.textContent = '';
+    const recentRuns: readonly RecentRunRecord[] = profile.recentRuns ?? [];
+    if (recentRuns.length > 0) {
+      this.runsMetaEl.textContent = `最近 ${Math.min(recentRuns.length, 6)} 局 · 点「载入种子」复盘`;
+      const showCount = Math.min(recentRuns.length, 6);
+      for (let i = 0; i < showCount; i++) {
+        const run = recentRuns[i];
+        this.runsListEl.append(this.buildRecentRunRow(run));
+      }
+    } else {
+      const dailyList: DailyChallengeRecord[] = Object.values(profile.dailyRecords).sort((a, b) =>
+        a.dateKey < b.dateKey ? 1 : a.dateKey > b.dateKey ? -1 : 0,
+      );
+      if (dailyList.length > 0) {
+        this.runsMetaEl.textContent = `历史每日挑战 ${Math.min(dailyList.length, 6)} 天`;
+        const showCount = Math.min(dailyList.length, 6);
+        for (let i = 0; i < showCount; i++) {
+          const rec = dailyList[i];
+          this.runsListEl.append(
+            this.buildRecentRunRow({
+              victory: rec.cleared,
+              wave: rec.bestWave,
+              maxWaves: 20,
+              kills: rec.bestKills,
+              mainHeroId: rec.bestHeroId ?? 'windplume',
+              mapId: 'three_lane',
+              difficulty: 'normal',
+              seed: rec.seed,
+              dailyDateKey: rec.dateKey,
+              finishedAtIso: null,
+            }),
+          );
+        }
+      } else {
+        this.runsMetaEl.textContent = '暂无历史对局';
+        const empty = document.createElement('div');
+        empty.className = 'bl-arch-empty';
+        empty.textContent = '完成首场出征后，此处自动保存最近 8 局的地图、难度、波次与确定性种子，随时一键载入复盘。';
+        this.runsListEl.append(empty);
+      }
+    }
+  }
+
+  private buildRecentRunRow(run: RecentRunRecord): HTMLDivElement {
+    const row = document.createElement('div');
+    row.className = 'bl-arch-run-row';
+    row.dataset.testid = 'archive-run-row';
+
+    const left = document.createElement('div');
+    left.className = 'bl-arch-run-left';
+
+    const tag = document.createElement('span');
+    tag.className = run.victory ? 'bl-arch-run-tag is-win' : 'bl-arch-run-tag';
+    tag.textContent = run.victory ? '凯旋' : `W${run.wave}`;
+
+    const mapShort = getBattlefieldMapConfig(run.mapId).shortLabel;
+    const diffLabel = getDifficultyConfig(run.difficulty).label;
+    const heroName = getHeroMeta(run.mainHeroId).name;
+    const dailySuffix = run.dailyDateKey ? ` · 每日${run.dailyDateKey.slice(5)}` : '';
+
+    const info = document.createElement('span');
+    info.className = 'bl-arch-run-info';
+    info.textContent = `${heroName} · ${mapShort}·${diffLabel}${dailySuffix}`;
+
+    left.append(tag, info);
+
+    const right = document.createElement('div');
+    right.className = 'bl-arch-run-right';
+
+    const seedEl = document.createElement('span');
+    seedEl.className = 'bl-arch-run-seed';
+    seedEl.textContent = `#${run.seed}`;
+
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.className = 'bl-arch-load-btn';
+    loadBtn.dataset.testid = 'archive-load-seed';
+    loadBtn.textContent = '载入种子';
+    loadBtn.title = `将种子 #${run.seed} 与对应地图/难度填入出征页复盘`;
+    loadBtn.addEventListener('click', () => {
+      loadBtn.blur();
+      this.callbacks.onLoadRunSeed({
+        seed: run.seed,
+        mapId: run.mapId,
+        difficulty: run.difficulty,
+        dailyDateKey: run.dailyDateKey,
+      });
+      this.close();
+    });
+
+    right.append(seedEl, loadBtn);
+    row.append(left, right);
+    return row;
+  }
+
+  private createKpi(parent: HTMLElement, label: string): HTMLDivElement {
+    const box = document.createElement('div');
+    box.className = 'bl-arch-kpi';
+    const lbl = document.createElement('div');
+    lbl.className = 'bl-arch-kpi-lbl';
+    lbl.textContent = label;
+    const val = document.createElement('div');
+    val.className = 'bl-arch-kpi-val';
+    val.textContent = '—';
+    box.append(lbl, val);
+    parent.append(box);
+    return val;
+  }
+
+  private ensureStylesInjected(): void {
+    activeArchiveCount += 1;
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const existing = document.getElementById(STYLE_ELEMENT_ID);
+    if (!existing) {
+      const style = document.createElement('style');
+      style.id = STYLE_ELEMENT_ID;
+      style.textContent = ARCHIVE_CSS;
+      document.head.append(style);
+    } else if (existing.textContent !== ARCHIVE_CSS) {
+      existing.textContent = ARCHIVE_CSS;
+    }
+  }
+
+  private bindListener<K extends keyof HTMLElementEventMap>(
+    el: HTMLElement,
+    event: K,
+    handler: (ev: HTMLElementEventMap[K]) => void,
+  ): void {
+    el.addEventListener(event, handler);
+    this.cleanupListeners.push(() => {
+      el.removeEventListener(event, handler);
+    });
+  }
+}

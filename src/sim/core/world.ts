@@ -80,8 +80,10 @@ import {
   isSpireHexer,
 } from '../lanes/units.ts';
 import {
+  buildUpcomingWaveIntel,
   createStandardWavePlan,
   createTwinAltarWavePlan,
+  type UpcomingWaveIntel,
   type WavePlan,
 } from '../lanes/waves.ts';
 import {
@@ -1058,6 +1060,21 @@ export class SimWorld {
 
   getMapId(): BattlefieldMapId {
     return this.mapId;
+  }
+
+  getUpcomingWaveIntel(): UpcomingWaveIntel | null {
+    if (this.phase !== 'prep') {
+      return null;
+    }
+    return buildUpcomingWaveIntel({
+      wave: this.wave,
+      maxWaves: this.maxWaves,
+      mapId: this.mapId,
+      mode: this.mode,
+      seed: this.rng.seed,
+      laneRotationOffset: this.waveLaneOffset,
+      woodlandLairs: this.mapConfig.woodlandLairs,
+    });
   }
 
   getAltarView(): AstralAltarView | null {

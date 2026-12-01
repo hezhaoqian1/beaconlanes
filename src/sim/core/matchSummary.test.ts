@@ -314,4 +314,506 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     expect(runA.summary.highlights.length).toBeGreaterThanOrEqual(1);
     expect(runA.summary.highlights.length).toBeLessThanOrEqual(2);
   });
+
+  it('adapts flawless defense highlight copy across three_lane, twin_altar, and single-lane maps while ignoring inactive mid lane', () => {
+    const base = makeBaseInput();
+
+    // 1. Standard three-lane map keeps original copy unchanged
+    const threeLaneFlawless = buildMatchSummaryReport(
+      makeBaseInput({
+        mapId: 'three_lane',
+        victory: true,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+      }),
+    );
+    expect(threeLaneFlawless.highlights[0].tag).toBe('全线铁壁');
+    expect(threeLaneFlawless.highlights[0].title).toBe('烽火无伤 · 三路固若金汤');
+
+    // 2. Twin-altar (2 active wings) uses twin-wing copy and ignores inactive mid lane stats
+    const twinAltarFlawless = buildMatchSummaryReport(
+      makeBaseInput({
+        mapId: 'twin_altar',
+        victory: true,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        lanes: [base.lanes[0], base.lanes[2]],
+        waves: [
+          {
+            wave: 15,
+            isBossWave: true,
+            bossName: '灰烬巨傀',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            // Synthetic inactive mid values must NOT pollute twin_altar clutch or heavy-wave lookup
+            towerDamageByLane: { left: 1600, mid: 9999, right: 2100 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 90, mid: 0, right: 86 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(twinAltarFlawless.highlights[0].tag).toBe('全线铁壁');
+    expect(twinAltarFlawless.highlights[0].title).toBe('烽火无伤 · 双翼固若金汤');
+
+    // Also verify twin_altar heavy-wave fallback ignores inactive mid lane
+    const twinAltarHeavy = buildMatchSummaryReport(
+      makeBaseInput({
+        mapId: 'twin_altar',
+        victory: true,
+        beaconHp: 2100,
+        beaconMaxHp: 2500,
+        lanes: [
+          { ...base.lanes[0], towersAlive: 1 },
+          { ...base.lanes[2], towersAlive: 1 },
+        ],
+        waves: [
+          {
+            wave: 16,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 2200, mid: 99999, right: 3400 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 82, mid: 0, right: 75 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(twinAltarHeavy.highlights[0].tag).toBe('硬仗时刻');
+    expect(twinAltarHeavy.highlights[0].title).toContain('右翼');
+    expect(twinAltarHeavy.highlights[0].title).not.toContain('中路');
+
+    // 3. M0 single-lane flawless defense uses single-lane copy
+    const singleLaneFlawless = buildMatchSummaryReport(
+      makeBaseInput({
+        mode: 'm0_single_lane',
+        mapId: 'three_lane',
+        victory: true,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        lanes: [
+          {
+            ...base.lanes[1],
+            towersAlive: 1,
+            towersTotal: 1,
+            tiers: [{ tier: 'outer', alive: true, hpPct: 92, lostWave: null, rebuiltCount: 0 }],
+          },
+        ],
+      }),
+    );
+    expect(singleLaneFlawless.highlights[0].tag).toBe('全线铁壁');
+    expect(singleLaneFlawless.highlights[0].title).toBe('烽火无伤 · 守垣固若金汤');
+
+    // 4. Twin-Altar central Astral Altar raider damage attributes to 星坛中轴 (never 中路 or fake 左翼),
+    //    while single-lane inactive lane noise is strictly ignored.
+    const twinAltarCenterClutch = buildMatchSummaryReport(
+      makeBaseInput({
+        mapId: 'twin_altar',
+        victory: true,
+        beaconHp: 1500,
+        beaconMaxHp: 2500,
+        lanes: [base.lanes[0], base.lanes[2]],
+        waves: [
+          {
+            wave: 17,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1000, mid: 0, right: 800 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 120, mid: 880, right: 0 },
+            totalBeaconDamage: 1000,
+            minBeaconHpAfterWave: 1500,
+            minInnerHpPctByLane: { left: 60, mid: 0, right: 80 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(twinAltarCenterClutch.highlights[0].tag).toBe('差点破线');
+    expect(twinAltarCenterClutch.highlights[0].title).toContain('星坛中轴');
+    expect(twinAltarCenterClutch.highlights[0].title).not.toContain('中路');
+    expect(twinAltarCenterClutch.highlights[0].title).not.toContain('左翼');
+
+    const twinAltarCenterDefeat = buildMatchSummaryReport(
+      makeBaseInput({
+        mapId: 'twin_altar',
+        victory: false,
+        wave: 15,
+        beaconHp: 0,
+        beaconMaxHp: 2500,
+        fatalWave: 15,
+        fatalLane: 'mid',
+        fatalAttackerName: '星坛夜袭兵',
+        lanes: [base.lanes[0], base.lanes[2]],
+        waves: [
+          {
+            wave: 15,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1200, mid: 0, right: 900 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 2500, right: 0 },
+            totalBeaconDamage: 2500,
+            minBeaconHpAfterWave: 0,
+            minInnerHpPctByLane: { left: 95, mid: 100, right: 92 },
+            heroDeaths: 1,
+            playerDeaths: 1,
+          },
+        ],
+      }),
+    );
+    expect(twinAltarCenterDefeat.verdictLine).toContain('星坛中轴');
+    expect(twinAltarCenterDefeat.verdictLine).not.toContain('左翼');
+    expect(twinAltarCenterDefeat.highlights[0].tag).toBe('致命崩口');
+    expect(twinAltarCenterDefeat.highlights[0].title).toContain('星坛中轴');
+    expect(twinAltarCenterDefeat.highlights[0].detail).toContain('2,500');
+
+    const m0ClutchIgnoresInactiveWings = buildMatchSummaryReport(
+      makeBaseInput({
+        mode: 'm0_single_lane',
+        mapId: 'three_lane',
+        victory: true,
+        beaconHp: 1700,
+        beaconMaxHp: 2500,
+        lanes: [
+          {
+            ...base.lanes[1],
+            towersAlive: 1,
+            towersTotal: 1,
+            tiers: [{ tier: 'outer', alive: true, hpPct: 60, lostWave: null, rebuiltCount: 0 }],
+          },
+        ],
+        waves: [
+          {
+            wave: 4,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 9999, mid: 1200, right: 9999 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 9999, mid: 800, right: 9999 },
+            totalBeaconDamage: 800,
+            minBeaconHpAfterWave: 1700,
+            minInnerHpPctByLane: { left: 0, mid: 80, right: 0 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(m0ClutchIgnoresInactiveWings.highlights[0].tag).toBe('差点破线');
+    expect(m0ClutchIgnoresInactiveWings.highlights[0].title).toContain('中路');
+    expect(m0ClutchIgnoresInactiveWings.highlights[0].title).not.toContain('左翼');
+
+    const m0DefeatWorstWave = buildMatchSummaryReport(
+      makeBaseInput({
+        mode: 'm0_single_lane',
+        mapId: 'three_lane',
+        victory: false,
+        wave: 4,
+        maxWaves: 5,
+        beaconHp: 0,
+        fatalWave: 4,
+        fatalLane: 'mid',
+        lanes: [
+          {
+            ...base.lanes[1],
+            towersAlive: 1,
+            towersTotal: 1,
+            tiers: [{ tier: 'outer', alive: true, hpPct: 50, lostWave: null, rebuiltCount: 0 }],
+            firstInnerFallWave: null,
+          },
+        ],
+        waves: [
+          {
+            wave: 3,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 0, mid: 0, right: 0 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 2,
+            playerDeaths: 2,
+          },
+        ],
+      }),
+    );
+    expect(m0DefeatWorstWave.highlights[1].tag).toBe('高压拐点');
+    expect(m0DefeatWorstWave.highlights[1].title).toContain('中路');
+    expect(m0DefeatWorstWave.highlights[1].title).not.toContain('左翼');
+  });
+
+  it('builds a deterministic 20-wave timeline with clean/tower_loss/beacon_hit/fatal/unreached statuses and boss/beast metadata', () => {
+    const defeatReport = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: false,
+        wave: 12,
+        maxWaves: 20,
+        beaconHp: 0,
+        fatalWave: 12,
+        fatalLane: 'right',
+        waves: [
+          {
+            wave: 5,
+            isBossWave: true,
+            bossName: '裂垣铁颚',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 800, mid: 1400, right: 600 },
+            towersLostByLane: { left: 0, mid: 1, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+          {
+            wave: 6,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: true,
+            towerDamageByLane: { left: 400, mid: 500, right: 400 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+          {
+            wave: 10,
+            isBossWave: true,
+            bossName: '幽帷织夜者',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1200, mid: 1500, right: 2200 },
+            towersLostByLane: { left: 0, mid: 0, right: 1 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 450 },
+            totalBeaconDamage: 450,
+            minBeaconHpAfterWave: 2050,
+            minInnerHpPctByLane: { left: 100, mid: 95, right: 60 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+          {
+            wave: 12,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 600, mid: 900, right: 1800 },
+            towersLostByLane: { left: 0, mid: 0, right: 1 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 2050 },
+            totalBeaconDamage: 2050,
+            minBeaconHpAfterWave: 0,
+            minInnerHpPctByLane: { left: 100, mid: 92, right: 0 },
+            heroDeaths: 2,
+            playerDeaths: 1,
+          },
+        ],
+      }),
+    );
+
+    const tl = defeatReport.waveTimeline;
+    expect(tl).toHaveLength(20);
+    // W1 reached & clean
+    expect(tl[0].status).toBe('clean');
+    expect(tl[0].reached).toBe(true);
+    expect(tl[0].tooltip).toContain('稳守无失塔');
+    // W5 Boss slain + 1 tower lost
+    expect(tl[4].status).toBe('tower_loss');
+    expect(tl[4].isBossWave).toBe(true);
+    expect(tl[4].bossSlain).toBe(true);
+    expect(tl[4].tooltip).toContain('裂垣铁颚·已斩杀');
+    expect(tl[4].tooltip).toContain('失塔 1 座');
+    // W6 Beast slain & clean
+    expect(tl[5].status).toBe('clean');
+    expect(tl[5].beastSlain).toBe(true);
+    expect(tl[5].tooltip).toContain('斩夜幕巨兽');
+    // W10 Boss + beacon hit
+    expect(tl[9].status).toBe('beacon_hit');
+    expect(tl[9].totalBeaconDamage).toBe(450);
+    expect(tl[9].tooltip).toContain('烽火受损 -450');
+    // W12 fatal wave is always the single peak danger wave on defeat
+    expect(tl[11].status).toBe('fatal');
+    expect(tl[11].isPeakDanger).toBe(true);
+    expect(tl[11].tooltip).toContain('▲ 最险');
+    expect(tl[11].tooltip).toContain('烽火熄灭 -2,050');
+    expect(tl.filter((n) => n.isPeakDanger)).toHaveLength(1);
+    // W15 & W20 unreached still mark milestone boss waves
+    expect(tl[14].status).toBe('unreached');
+    expect(tl[14].reached).toBe(false);
+    expect(tl[14].isBossWave).toBe(true);
+    expect(tl[14].tooltip).toContain('未抵达（首领波）');
+    expect(tl[19].status).toBe('unreached');
+    expect(tl[19].isBossWave).toBe(true);
+
+    // Victory W20 Crown Shatter marks crownShattered and has 0 unreached / 0 fatal nodes
+    const victoryReport = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        waves: [
+          {
+            wave: 20,
+            isBossWave: true,
+            bossName: '黯蚀圣君',
+            bossSlain: true,
+            crownShattered: true,
+            beastSlain: false,
+            towerDamageByLane: { left: 1000, mid: 1200, right: 1100 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(victoryReport.waveTimeline.every((n) => n.reached && n.status !== 'fatal')).toBe(true);
+    expect(victoryReport.waveTimeline[19].crownShattered).toBe(true);
+    expect(victoryReport.waveTimeline[19].tooltip).toContain('破盾斩杀');
+
+    // Live in-progress match (victory=false, fatalWave=null, beaconHp>0) must NEVER tag current wave as fatal
+    const inProgressReport = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: false,
+        wave: 6,
+        maxWaves: 20,
+        beaconHp: 2500,
+        fatalWave: null,
+        waves: [],
+      }),
+    );
+    expect(inProgressReport.waveTimeline[5].reached).toBe(true);
+    expect(inProgressReport.waveTimeline[5].status).toBe('clean');
+    expect(inProgressReport.waveTimeline[5].tooltip).not.toContain('烽火熄灭');
+    expect(inProgressReport.waveTimeline[6].status).toBe('unreached');
+
+    // M0 single-lane 5-wave defeat at W3 must NOT mark unreached W5 as a milestone Boss wave
+    const m0DefeatTimeline = buildMatchSummaryReport(
+      makeBaseInput({
+        mode: 'm0_single_lane',
+        victory: false,
+        wave: 3,
+        maxWaves: 5,
+        beaconHp: 0,
+        fatalWave: 3,
+        fatalLane: 'mid',
+        waves: [],
+      }),
+    ).waveTimeline;
+    expect(m0DefeatTimeline).toHaveLength(5);
+    expect(m0DefeatTimeline[2].status).toBe('fatal');
+    expect(m0DefeatTimeline[4].status).toBe('unreached');
+    expect(m0DefeatTimeline[4].isBossWave).toBe(false);
+    expect(m0DefeatTimeline[4].tooltip).not.toContain('首领波');
+
+    // Victory with multiple dangerous waves selects the single highest beacon-damage wave as isPeakDanger
+    const multiDangerVictory = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        beaconHp: 1840,
+        waves: [
+          {
+            wave: 8,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 800, mid: 1000, right: 3200 },
+            towersLostByLane: { left: 0, mid: 0, right: 1 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 90 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+          {
+            wave: 15,
+            isBossWave: true,
+            bossName: '烬骸巨像',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1400, mid: 2100, right: 3900 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 340 },
+            totalBeaconDamage: 340,
+            minBeaconHpAfterWave: 2160,
+            minInnerHpPctByLane: { left: 100, mid: 90, right: 64 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+          {
+            wave: 18,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1500, mid: 1800, right: 4100 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 320 },
+            totalBeaconDamage: 320,
+            minBeaconHpAfterWave: 1840,
+            minInnerHpPctByLane: { left: 100, mid: 88, right: 54 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    const peakNodes = multiDangerVictory.waveTimeline.filter((n) => n.isPeakDanger);
+    expect(peakNodes).toHaveLength(1);
+    expect(peakNodes[0].wave).toBe(15);
+    expect(peakNodes[0].tooltip).toContain('▲ 最险');
+
+    // Fresh zero-threat match must NOT falsely mark any wave as peak danger
+    expect(inProgressReport.waveTimeline.some((n) => n.isPeakDanger)).toBe(false);
+  });
 });

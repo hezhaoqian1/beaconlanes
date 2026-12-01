@@ -7,6 +7,7 @@ import type {
   UnitState,
 } from '../sim/contracts.ts';
 import { SIM_TICK_RATE } from '../sim/contracts.ts';
+import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import type { ItemId } from '../data/items.ts';
 import {
   buildShopPanelViewModel,
@@ -661,6 +662,76 @@ const CAMP_CSS = `
   flex-direction: column;
   gap: 4px;
 }
+.bl-camp-wave-intel {
+  flex: 0 0 auto;
+  padding: 4px 9px 5px;
+  border-top: 1px solid rgba(242, 184, 75, 0.36);
+  background: linear-gradient(90deg, rgba(22, 32, 66, 0.94), rgba(13, 20, 44, 0.96));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bl-camp-wave-intel.is-boss-wave {
+  border-top-color: rgba(255, 59, 92, 0.68);
+  background: linear-gradient(90deg, rgba(46, 18, 48, 0.94), rgba(18, 16, 40, 0.96));
+}
+.bl-camp-wave-intel.is-hidden {
+  display: none;
+}
+.bl-camp-intel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.bl-camp-intel-primary {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #ffe29a;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.bl-camp-intel-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bl-camp-intel-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.bl-camp-intel-badge.is-hidden {
+  display: none;
+}
+.bl-camp-intel-badge.is-boss {
+  border: 1px solid rgba(224, 134, 255, 0.74);
+  background: rgba(114, 34, 170, 0.48);
+  color: #ffe8ff;
+}
+.bl-camp-intel-badge.is-beast {
+  border: 1px solid rgba(98, 230, 197, 0.7);
+  background: rgba(18, 74, 70, 0.56);
+  color: #bcfff1;
+}
+.bl-camp-intel-badge.is-altar {
+  border: 1px solid rgba(118, 224, 238, 0.7);
+  background: rgba(22, 62, 76, 0.58);
+  color: #d8f8ff;
+}
+.bl-camp-intel-threats {
+  font-size: 10px;
+  color: #b7cceb;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .bl-camp-companions.is-hidden {
   display: none;
 }
@@ -710,6 +781,17 @@ const CAMP_CSS = `
   background: rgba(172, 120, 36, 0.42);
   color: #fff2cc;
 }
+.bl-camp-lane-btn.is-primary-intel {
+  border-color: rgba(242, 184, 75, 0.78);
+  color: #ffe399;
+  box-shadow: inset 0 0 0 1px rgba(242, 184, 75, 0.26);
+}
+.bl-camp-lane-btn.is-active.is-primary-intel {
+  border-color: #ffe08a;
+  background: rgba(188, 132, 38, 0.56);
+  color: #fff6db;
+  box-shadow: 0 0 8px rgba(242, 184, 75, 0.34);
+}
 @media (max-width: 1020px) {
   .bl-camp-body {
     grid-template-columns: 1fr;
@@ -754,6 +836,12 @@ export class PrepCampOverlay {
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly worksSummaryEl: HTMLSpanElement;
   private readonly worksScrollEl: HTMLDivElement;
+  private readonly campIntelEl: HTMLDivElement;
+  private readonly campIntelPrimaryEl: HTMLSpanElement;
+  private readonly campIntelBossEl: HTMLSpanElement;
+  private readonly campIntelBeastEl: HTMLSpanElement;
+  private readonly campIntelAltarEl: HTMLSpanElement;
+  private readonly campIntelThreatsEl: HTMLDivElement;
   private readonly companionsWrapEl: HTMLDivElement;
   private readonly companionsListEl: HTMLDivElement;
   private readonly shopHandle: ShopPanelHandle;
@@ -772,6 +860,7 @@ export class PrepCampOverlay {
   private lastWorksStructureKey = '';
   private lastWorksKey = '';
   private lastWorksPreKey = '';
+  private lastIntelKey = '';
   private lastCompanionsStructureKey = '';
   private lastCompanionsKey = '';
   private lastCompanionsPreKey = '';
@@ -890,6 +979,29 @@ export class PrepCampOverlay {
       this.handleWorksClick(ev);
     });
 
+    this.campIntelEl = document.createElement('div');
+    this.campIntelEl.className = 'bl-camp-wave-intel is-hidden';
+    this.campIntelEl.dataset.testid = 'camp-wave-intel';
+
+    const intelTopRow = document.createElement('div');
+    intelTopRow.className = 'bl-camp-intel-row';
+    this.campIntelPrimaryEl = document.createElement('span');
+    this.campIntelPrimaryEl.className = 'bl-camp-intel-primary';
+    const intelBadges = document.createElement('span');
+    intelBadges.className = 'bl-camp-intel-badges';
+    this.campIntelBossEl = document.createElement('span');
+    this.campIntelBossEl.className = 'bl-camp-intel-badge is-boss is-hidden';
+    this.campIntelBeastEl = document.createElement('span');
+    this.campIntelBeastEl.className = 'bl-camp-intel-badge is-beast is-hidden';
+    this.campIntelAltarEl = document.createElement('span');
+    this.campIntelAltarEl.className = 'bl-camp-intel-badge is-altar is-hidden';
+    intelBadges.append(this.campIntelBossEl, this.campIntelBeastEl, this.campIntelAltarEl);
+    intelTopRow.append(this.campIntelPrimaryEl, intelBadges);
+
+    this.campIntelThreatsEl = document.createElement('div');
+    this.campIntelThreatsEl.className = 'bl-camp-intel-threats';
+    this.campIntelEl.append(intelTopRow, this.campIntelThreatsEl);
+
     this.companionsWrapEl = document.createElement('div');
     this.companionsWrapEl.className = 'bl-camp-companions is-hidden';
     const compHead = document.createElement('div');
@@ -904,7 +1016,7 @@ export class PrepCampOverlay {
     });
     this.companionsWrapEl.append(compHead, this.companionsListEl);
 
-    worksCol.append(worksHead, this.worksScrollEl, this.companionsWrapEl);
+    worksCol.append(worksHead, this.worksScrollEl, this.campIntelEl, this.companionsWrapEl);
     body.append(shopCol, worksCol);
     shell.append(topBar, body);
     this.backdrop.append(shell);
@@ -915,13 +1027,18 @@ export class PrepCampOverlay {
     return this.open;
   }
 
-  setOpen(nextOpen: boolean, view?: SimWorldView, shopEnabled = true): void {
+  setOpen(
+    nextOpen: boolean,
+    view?: SimWorldView,
+    shopEnabled = true,
+    intel?: UpcomingWaveIntel | null,
+  ): void {
     if (this.destroyed) {
       return;
     }
     if (this.open === nextOpen) {
       if (nextOpen && view) {
-        this.update(view, shopEnabled);
+        this.update(view, shopEnabled, intel);
       }
       return;
     }
@@ -930,12 +1047,16 @@ export class PrepCampOverlay {
     this.backdrop.classList.toggle('is-open', nextOpen);
     this.callbacks.onOpenChange?.(nextOpen);
     if (nextOpen && view) {
-      this.update(view, shopEnabled);
+      this.update(view, shopEnabled, intel);
     }
   }
 
-  toggle(view?: SimWorldView, shopEnabled = true): boolean {
-    this.setOpen(!this.open, view, shopEnabled);
+  toggle(
+    view?: SimWorldView,
+    shopEnabled = true,
+    intel?: UpcomingWaveIntel | null,
+  ): boolean {
+    this.setOpen(!this.open, view, shopEnabled, intel);
     return this.open;
   }
 
@@ -950,6 +1071,7 @@ export class PrepCampOverlay {
     this.lastWorksStructureKey = '';
     this.lastWorksKey = '';
     this.lastWorksPreKey = '';
+    this.lastIntelKey = '';
     this.lastCompanionsStructureKey = '';
     this.lastCompanionsKey = '';
     this.lastCompanionsPreKey = '';
@@ -958,10 +1080,16 @@ export class PrepCampOverlay {
     this.companionRowRefs.clear();
     this.worksScrollEl.textContent = '';
     this.companionsListEl.textContent = '';
+    this.campIntelEl.classList.add('is-hidden');
+    this.campIntelEl.classList.remove('is-boss-wave');
     this.setOpen(false);
   }
 
-  update(view: SimWorldView, shopEnabled = true): void {
+  update(
+    view: SimWorldView,
+    shopEnabled = true,
+    intel?: UpcomingWaveIntel | null,
+  ): void {
     if (this.destroyed || !this.open) {
       return;
     }
@@ -1019,8 +1147,12 @@ export class PrepCampOverlay {
     }
 
     // 2) Pre-compute lightweight tower & companion signatures in one linear scan to skip 60Hz VM allocations
+    const activeIntel = view.phase === 'prep' && intel ? intel : null;
+    const primaryIntelLane = activeIntel ? activeIntel.primaryLane : null;
+    this.renderCampWaveIntel(activeIntel);
+
     let worksPreKey = `${view.phase}|${gold}|${view.activeLanes.join(',')}`;
-    let compPreKey = `${view.activeLanes.join(',')}`;
+    let compPreKey = `${view.activeLanes.join(',')}|${primaryIntelLane ?? ''}`;
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       if (u.kind === 'tower' && u.team === 'ally') {
@@ -1048,12 +1180,12 @@ export class PrepCampOverlay {
       const showCompanions = view.activeLanes.length > 1 && companions.length > 0;
       this.companionsWrapEl.classList.toggle('is-hidden', !showCompanions);
       if (showCompanions) {
-        const compKey = `${view.activeLanes.join(',')}|${companions
+        const compKey = `${view.activeLanes.join(',')}|${primaryIntelLane ?? ''}|${companions
           .map((c) => `${c.heroId}:${c.name}:${c.accentHex}:${c.assignedLane}:${c.alive ? 1 : 0}`)
           .join('|')}`;
         if (compKey !== this.lastCompanionsKey) {
           this.lastCompanionsKey = compKey;
-          this.renderCompanions(companions, view.activeLanes);
+          this.renderCompanions(companions, view.activeLanes, primaryIntelLane);
         }
       }
     }
@@ -1326,9 +1458,64 @@ export class PrepCampOverlay {
     }
   }
 
+  private renderCampWaveIntel(intel: UpcomingWaveIntel | null): void {
+    if (!intel) {
+      if (this.lastIntelKey !== 'hidden') {
+        this.lastIntelKey = 'hidden';
+        this.campIntelEl.classList.add('is-hidden');
+        this.campIntelEl.classList.remove('is-boss-wave');
+      }
+      return;
+    }
+
+    const topThreats = intel.threats.slice(0, 3);
+    const threatText = topThreats.map((t) => t.label).join(' · ');
+    const key = `${intel.wave}|${intel.mapId}|${intel.primaryLane}|${intel.boss?.id ?? ''}|${intel.beast ? `${intel.beast.id}:${intel.beast.lairName}` : ''}|${intel.altarContestActive ? 1 : 0}|${threatText}`;
+    if (key === this.lastIntelKey) {
+      return;
+    }
+    this.lastIntelKey = key;
+
+    this.campIntelEl.classList.remove('is-hidden');
+    this.campIntelEl.classList.toggle('is-boss-wave', intel.boss !== null);
+
+    const primaryVerb = intel.mapId === 'twin_altar' ? '主压' : '主攻';
+    this.campIntelPrimaryEl.textContent = `第 ${intel.wave} 波${primaryVerb}：${LANE_LABELS[intel.primaryLane]}`;
+
+    if (intel.boss) {
+      this.campIntelBossEl.classList.remove('is-hidden');
+      this.campIntelBossEl.textContent = `首领·${intel.boss.name}`;
+      this.campIntelBossEl.title = `${intel.boss.name}（${intel.boss.title}）将沿${LANE_LABELS[intel.boss.lane]}强推`;
+    } else {
+      this.campIntelBossEl.classList.add('is-hidden');
+    }
+
+    if (intel.beast) {
+      this.campIntelBeastEl.classList.remove('is-hidden');
+      this.campIntelBeastEl.textContent = `巨兽·${intel.beast.name}`;
+      this.campIntelBeastEl.title = `${intel.beast.name}将在${intel.beast.lairName}苏醒`;
+    } else {
+      this.campIntelBeastEl.classList.add('is-hidden');
+    }
+
+    if (intel.altarContestActive) {
+      this.campIntelAltarEl.classList.remove('is-hidden');
+      this.campIntelAltarEl.textContent = '星坛开争';
+      this.campIntelAltarEl.title = intel.altarDoubleWave
+        ? '中央星渊古坛双轮夺点突袭'
+        : '中央星渊古坛开启争夺';
+    } else {
+      this.campIntelAltarEl.classList.add('is-hidden');
+    }
+
+    this.campIntelThreatsEl.textContent = threatText ? `关键威胁：${threatText}` : '';
+    this.campIntelThreatsEl.title = topThreats.map((t) => `${t.label}：${t.hint}`).join(' / ');
+  }
+
   private renderCompanions(
     companions: readonly CompanionLaneRowViewModel[],
     activeLanes: readonly LaneId[],
+    primaryIntelLane: LaneId | null,
   ): void {
     // [R7-BUG-13] Update companion rows in place so mid-click death/respawn never detaches lane buttons
     const structureKey = `${activeLanes.join(',')}|${companions.map((c) => c.heroId).join(',')}`;
@@ -1345,7 +1532,13 @@ export class PrepCampOverlay {
       ref.dotEl.style.background = c.accentHex;
       ref.labelEl.textContent = `${c.name}${c.alive ? '' : '（重聚中）'}`;
       for (const [lane, btn] of ref.laneBtns) {
+        const isPrimary = primaryIntelLane === lane;
         btn.classList.toggle('is-active', c.assignedLane === lane);
+        btn.classList.toggle('is-primary-intel', isPrimary);
+        btn.textContent = isPrimary ? `${LANE_LABELS[lane]}★` : LANE_LABELS[lane];
+        btn.title = isPrimary
+          ? `下一波主攻路（${LANE_LABELS[lane]}）`
+          : `派遣随从防守${LANE_LABELS[lane]}`;
       }
     }
   }

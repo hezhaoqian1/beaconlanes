@@ -84,6 +84,25 @@ export interface MatchHighlight {
   readonly detail: string;
 }
 
+export type WaveTimelineStatus = 'unreached' | 'clean' | 'tower_loss' | 'beacon_hit' | 'fatal';
+
+export interface WaveTimelineNode {
+  readonly wave: number;
+  readonly reached: boolean;
+  readonly isBossWave: boolean;
+  readonly bossName: string | null;
+  readonly bossSlain: boolean;
+  readonly crownShattered: boolean;
+  readonly beastSlain: boolean;
+  readonly towersLost: number;
+  readonly totalTowerDamage: number;
+  readonly totalBeaconDamage: number;
+  readonly heroDeaths: number;
+  readonly status: WaveTimelineStatus;
+  readonly isPeakDanger: boolean;
+  readonly tooltip: string;
+}
+
 export interface MatchSummaryReport {
   readonly mode: MatchSummaryMode;
   readonly mapId: BattlefieldMapId;
@@ -109,6 +128,7 @@ export interface MatchSummaryReport {
   readonly lanes: readonly LaneMatchSummary[];
   readonly heroes: readonly HeroMatchStats[];
   readonly highlights: readonly MatchHighlight[];
+  readonly waveTimeline: readonly WaveTimelineNode[];
 }
 
 export interface BuildMatchSummaryInput {
@@ -223,12 +243,52 @@ function findPrimaryDefeatLane(
   return byBeacon[0];
 }
 
+function getTwinAltarCenterBeaconDamage(
+  input: BuildMatchSummaryInput,
+  activeLaneIds: readonly LaneId[],
+): number {
+  if (input.mapId !== 'twin_altar' || activeLaneIds.includes('mid')) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < input.waves.length; i++) {
+    total += Math.max(0, input.waves[i].beaconDamageByLane.mid);
+  }
+  return total;
+}
+
+function isTwinAltarCenterPrimaryDefeat(
+  input: BuildMatchSummaryInput,
+  lanes: readonly LaneMatchSummary[],
+  altarMidBeaconDmg: number,
+): boolean {
+  if (input.mapId !== 'twin_altar' || lanes.some((l) => l.lane === 'mid')) {
+    return false;
+  }
+  let maxWingBeaconDmg = 0;
+  for (let i = 0; i < lanes.length; i++) {
+    if (lanes[i].beaconDamageTaken > maxWingBeaconDmg) {
+      maxWingBeaconDmg = lanes[i].beaconDamageTaken;
+    }
+  }
+  if (altarMidBeaconDmg > 0 && altarMidBeaconDmg > maxWingBeaconDmg) {
+    return true;
+  }
+  return (
+    input.fatalLane === 'mid' &&
+    (maxWingBeaconDmg === 0 || altarMidBeaconDmg >= maxWingBeaconDmg * 0.35)
+  );
+}
+
 function buildHighlights(
   input: BuildMatchSummaryInput,
   lanes: readonly LaneMatchSummary[],
   heroes: readonly HeroMatchStats[],
 ): readonly MatchHighlight[] {
   const highlights: MatchHighlight[] = [];
+  const activeLaneIds: readonly LaneId[] =
+    lanes.length > 0 ? lanes.map((l) => l.lane) : ALL_SUMMARY_LANES;
+  const altarMidBeaconDmg = getTwinAltarCenterBeaconDamage(input, activeLaneIds);
   const totalHeroDamage = heroes.reduce((sum, h) => sum + h.damageDealt, 0);
   const mvp = heroes.find((h) => h.isMvp) ?? heroes[0] ?? null;
   const topTank = [...heroes].sort((a, b) => b.damageTaken - a.damageTaken)[0] ?? null;
@@ -238,13 +298,26 @@ function buildHighlights(
 
   if (!input.victory) {
     // Highlight 1: Where & why the player lost
-    const breachLane = findPrimaryDefeatLane(lanes, input.fatalLane);
+    const centerDefeat = isTwinAltarCenterPrimaryDefeat(input, lanes, altarMidBeaconDmg);
+    const breachLane = centerDefeat ? null : findPrimaryDefeatLane(lanes, input.fatalLane);
     const totalBeaconDmg = Math.max(
       1,
-      lanes.reduce((sum, l) => sum + l.beaconDamageTaken, 0),
+      lanes.reduce((sum, l) => sum + l.beaconDamageTaken, 0) + altarMidBeaconDmg,
     );
     const lossWave = input.fatalWave ?? input.wave;
-    if (breachLane) {
+    if (centerDefeat) {
+      const sharePct = Math.min(100, Math.round((altarMidBeaconDmg / totalBeaconDmg) * 100));
+      const detail =
+        altarMidBeaconDmg > 0
+          ? `星渊古坛失控导致夜潮突袭队直扑中轴，累计对烽火台造成 ${formatCompactStat(altarMidBeaconDmg)} 伤害（占总失血 ${sharePct}%）。下局可在第 2 波起主控及时控坛、阻断敌军夺坛狂涌。`
+          : `第 ${lossWave} 波中央星坛突袭队（${input.fatalAttackerName ?? '夜潮突袭军'}）沿中轴直击烽火台。下局可在第 2 波起主控及时控坛、阻断敌军夺坛狂涌。`;
+      highlights.push({
+        tone: 'danger',
+        tag: '致命崩口',
+        title: `第 ${lossWave} 波 · 星坛中轴失守`,
+        detail,
+      });
+    } else if (breachLane) {
       const laneName = LANE_LABELS[breachLane.lane];
       const sharePct = Math.min(
         100,
@@ -314,10 +387,13 @@ function buildHighlights(
       let worstScore = -1;
       for (let i = 0; i < input.waves.length; i++) {
         const w = input.waves[i];
-        const totalTwDmg =
-          w.towerDamageByLane.left + w.towerDamageByLane.mid + w.towerDamageByLane.right;
-        const totalLost =
-          w.towersLostByLane.left + w.towersLostByLane.mid + w.towersLostByLane.right;
+        let totalTwDmg = 0;
+        let totalLost = 0;
+        for (let l = 0; l < activeLaneIds.length; l++) {
+          const lane = activeLaneIds[l];
+          totalTwDmg += w.towerDamageByLane[lane];
+          totalLost += w.towersLostByLane[lane];
+        }
         const score = totalTwDmg + totalLost * 1800 + w.playerDeaths * 2200 + (w.wave < lossWave ? 500 : 0);
         if (score > worstScore) {
           worstScore = score;
@@ -325,15 +401,15 @@ function buildHighlights(
         }
       }
       if (worstWave && worstScore > 0) {
-        const lanesRanked = [...ALL_SUMMARY_LANES].sort(
+        const lanesRanked = [...activeLaneIds].sort(
           (a, b) => worstWave!.towerDamageByLane[b] - worstWave!.towerDamageByLane[a],
         );
         const heaviestLane = lanesRanked[0];
         const heaviestDmg = worstWave.towerDamageByLane[heaviestLane];
-        const totalLost =
-          worstWave.towersLostByLane.left +
-          worstWave.towersLostByLane.mid +
-          worstWave.towersLostByLane.right;
+        let totalLost = 0;
+        for (let l = 0; l < activeLaneIds.length; l++) {
+          totalLost += worstWave.towersLostByLane[activeLaneIds[l]];
+        }
         const deathNote =
           worstWave.playerDeaths >= 2
             ? `主控单波阵亡 ${worstWave.playerDeaths} 次导致中段守线空窗，`
@@ -384,10 +460,14 @@ function buildHighlights(
   }
 
   if (worstBeaconWave && (worstBeaconWave.totalBeaconDamage >= 200 || beaconPct <= 75)) {
-    const topLane = [...ALL_SUMMARY_LANES].sort(
+    const topLane = [...activeLaneIds].sort(
       (a, b) => worstBeaconWave!.beaconDamageByLane[b] - worstBeaconWave!.beaconDamageByLane[a],
     )[0];
-    const laneName = LANE_LABELS[topLane];
+    const isTwinAltarCenterRaid =
+      input.mapId === 'twin_altar' &&
+      !activeLaneIds.includes('mid') &&
+      worstBeaconWave.beaconDamageByLane.mid > worstBeaconWave.beaconDamageByLane[topLane];
+    const laneName = isTwinAltarCenterRaid ? '星坛中轴' : LANE_LABELS[topLane];
     const minHp = Math.max(1, Math.round(worstBeaconWave.minBeaconHpAfterWave));
     const minPct =
       input.beaconMaxHp > 0 ? Math.max(1, Math.round((minHp / input.beaconMaxHp) * 100)) : 100;
@@ -395,21 +475,21 @@ function buildHighlights(
       tone: 'clutch',
       tag: '差点破线',
       title: `第 ${worstBeaconWave.wave} 波 · ${laneName}险些破线`,
-      detail: `${laneName}夜潮冲至烽火台前造成 ${formatCompactStat(worstBeaconWave.totalBeaconDamage)} 伤害，烽火一度跌至 ${formatCompactStat(minHp)}/${formatCompactStat(input.beaconMaxHp)}（${minPct}%），全队极限回防守下胜局！`,
+      detail: `${isTwinAltarCenterRaid ? '星坛中轴突袭敌军' : `${laneName}夜潮`}冲至烽火台前造成 ${formatCompactStat(worstBeaconWave.totalBeaconDamage)} 伤害，烽火一度跌至 ${formatCompactStat(minHp)}/${formatCompactStat(input.beaconMaxHp)}（${minPct}%），全队极限回防守下胜局！`,
     });
   } else {
-    // Find narrowest inner-tower survival or heaviest tower-pressure wave
+    // Find narrowest inner-tower survival or heaviest tower-pressure wave across active lanes only
     let closestWave: WaveMatchSample | null = null;
-    let closestLane: LaneId = 'mid';
+    let closestLane: LaneId = activeLaneIds[0];
     let closestInnerPct = 101;
     let heaviestTwWave: WaveMatchSample | null = null;
-    let heaviestTwLane: LaneId = 'mid';
+    let heaviestTwLane: LaneId = activeLaneIds[0];
     let heaviestTwDmg = 0;
 
     for (let i = 0; i < input.waves.length; i++) {
       const w = input.waves[i];
-      for (let l = 0; l < ALL_SUMMARY_LANES.length; l++) {
-        const lane = ALL_SUMMARY_LANES[l];
+      for (let l = 0; l < activeLaneIds.length; l++) {
+        const lane = activeLaneIds[l];
         const innerPct = w.minInnerHpPctByLane[lane];
         if (innerPct < closestInnerPct) {
           closestInnerPct = innerPct;
@@ -439,10 +519,16 @@ function buildHighlights(
         detail,
       });
     } else if (beaconPct >= 100 && totalTowersAlive >= Math.max(1, totalTowersMax - 2)) {
+      const flawlessTitle =
+        lanes.length === 1
+          ? '烽火无伤 · 守垣固若金汤'
+          : input.mapId === 'twin_altar' || lanes.length === 2
+            ? '烽火无伤 · 双翼固若金汤'
+            : '烽火无伤 · 三路固若金汤';
       highlights.push({
         tone: 'triumph',
         tag: '全线铁壁',
-        title: '烽火无伤 · 三路固若金汤',
+        title: flawlessTitle,
         detail: `打满 ${input.maxWaves} 波烽火台 ${formatCompactStat(input.beaconHp)}/${formatCompactStat(input.beaconMaxHp)} 毫发无损，全线共守住 ${totalTowersAlive}/${totalTowersMax} 座防线塔！`,
       });
     } else if (heaviestTwWave && heaviestTwDmg > 0) {
@@ -501,6 +587,182 @@ function buildHighlights(
   return highlights.slice(0, 2);
 }
 
+function buildWaveTimeline(
+  input: BuildMatchSummaryInput,
+  activeLaneIds: readonly LaneId[],
+): readonly WaveTimelineNode[] {
+  const totalWaves = Math.max(
+    1,
+    Math.min(30, Math.round(Number.isFinite(input.maxWaves) ? input.maxWaves : 20)),
+  );
+  const reachedWave = Math.max(0, Math.round(Number.isFinite(input.wave) ? input.wave : 0));
+  const matchLost = !input.victory && (input.fatalWave !== null || input.beaconHp <= 0);
+  const fatalWaveNum = matchLost ? (input.fatalWave ?? reachedWave) : null;
+
+  const sampleByWave = new Map<number, WaveMatchSample>();
+  for (let i = 0; i < input.waves.length; i++) {
+    const s = input.waves[i];
+    if (Number.isFinite(s.wave) && s.wave >= 1) {
+      sampleByWave.set(Math.round(s.wave), s);
+    }
+  }
+
+  const draftNodes: Array<{
+    wave: number;
+    reached: boolean;
+    isBossWave: boolean;
+    bossName: string | null;
+    bossSlain: boolean;
+    crownShattered: boolean;
+    beastSlain: boolean;
+    towersLost: number;
+    totalTowerDamage: number;
+    totalBeaconDamage: number;
+    heroDeaths: number;
+    status: WaveTimelineStatus;
+    baseTooltip: string;
+  }> = [];
+
+  let peakDangerWave: number | null = null;
+  let peakDangerScore = 0;
+
+  for (let w = 1; w <= totalWaves; w++) {
+    const sample = sampleByWave.get(w);
+    const reached = w <= reachedWave || sample !== undefined;
+    const isBossWave = sample
+      ? sample.isBossWave
+      : input.mode === 'standard_three_lane' && totalWaves >= 5 && w % 5 === 0;
+    const bossName = sample?.bossName ?? null;
+    const bossSlain = Boolean(sample?.bossSlain);
+    const crownShattered = Boolean(sample?.crownShattered);
+    const beastSlain = Boolean(sample?.beastSlain);
+
+    let towersLost = 0;
+    let totalTowerDamage = 0;
+    if (sample) {
+      for (let l = 0; l < activeLaneIds.length; l++) {
+        const lane = activeLaneIds[l];
+        towersLost += Math.max(0, Math.round(sample.towersLostByLane[lane] ?? 0));
+        totalTowerDamage += Math.max(0, Math.round(sample.towerDamageByLane[lane] ?? 0));
+      }
+    }
+    const totalBeaconDamage = sample ? Math.max(0, Math.round(sample.totalBeaconDamage)) : 0;
+    const heroDeaths = sample ? Math.max(0, Math.round(sample.heroDeaths)) : 0;
+
+    let status: WaveTimelineStatus;
+    if (!reached) {
+      status = 'unreached';
+    } else if (fatalWaveNum !== null && w === fatalWaveNum) {
+      status = 'fatal';
+    } else if (totalBeaconDamage > 0) {
+      status = 'beacon_hit';
+    } else if (towersLost > 0) {
+      status = 'tower_loss';
+    } else {
+      status = 'clean';
+    }
+
+    if (reached) {
+      if (status === 'fatal') {
+        peakDangerWave = w;
+        peakDangerScore = Number.MAX_SAFE_INTEGER;
+      } else if (
+        peakDangerScore < Number.MAX_SAFE_INTEGER &&
+        (totalBeaconDamage > 0 || towersLost > 0 || totalTowerDamage >= 2500 || heroDeaths >= 2)
+      ) {
+        const score =
+          totalBeaconDamage * 12 + towersLost * 4000 + totalTowerDamage + heroDeaths * 600;
+        if (score >= peakDangerScore && score > 0) {
+          peakDangerScore = score;
+          peakDangerWave = w;
+        }
+      }
+    }
+
+    let baseTooltip: string;
+    if (!reached) {
+      baseTooltip = `第 ${w} 波 · 未抵达${isBossWave ? '（首领波）' : ''}`;
+    } else {
+      const parts: string[] = [];
+      if (bossName) {
+        const bossTag = crownShattered ? '·破盾斩杀' : bossSlain ? '·已斩杀' : '';
+        parts.push(`第 ${w} 波（${bossName}${bossTag}）`);
+      } else if (isBossWave) {
+        parts.push(`第 ${w} 波（首领波）`);
+      } else {
+        parts.push(`第 ${w} 波`);
+      }
+
+      if (status === 'fatal') {
+        parts.push(
+          totalBeaconDamage > 0
+            ? `烽火熄灭 -${formatCompactStat(totalBeaconDamage)}`
+            : '烽火熄灭',
+        );
+        if (towersLost > 0) {
+          parts.push(`失塔 ${towersLost} 座`);
+        }
+      } else if (totalBeaconDamage > 0) {
+        parts.push(`烽火受损 -${formatCompactStat(totalBeaconDamage)}`);
+        if (towersLost > 0) {
+          parts.push(`失塔 ${towersLost} 座`);
+        }
+      } else if (towersLost > 0) {
+        parts.push(`失塔 ${towersLost} 座`);
+      } else {
+        parts.push('稳守无失塔');
+      }
+
+      if (beastSlain) {
+        parts.push('斩夜幕巨兽');
+      }
+      if (totalTowerDamage > 0) {
+        parts.push(`塔承伤 ${formatCompactStat(totalTowerDamage)}`);
+      }
+      if (heroDeaths > 0) {
+        parts.push(`阵亡 ${heroDeaths}`);
+      }
+      baseTooltip = parts.join(' · ');
+    }
+
+    draftNodes.push({
+      wave: w,
+      reached,
+      isBossWave,
+      bossName,
+      bossSlain,
+      crownShattered,
+      beastSlain,
+      towersLost,
+      totalTowerDamage,
+      totalBeaconDamage,
+      heroDeaths,
+      status,
+      baseTooltip,
+    });
+  }
+
+  return draftNodes.map((n) => {
+    const isPeakDanger = peakDangerWave !== null && n.wave === peakDangerWave;
+    return {
+      wave: n.wave,
+      reached: n.reached,
+      isBossWave: n.isBossWave,
+      bossName: n.bossName,
+      bossSlain: n.bossSlain,
+      crownShattered: n.crownShattered,
+      beastSlain: n.beastSlain,
+      towersLost: n.towersLost,
+      totalTowerDamage: n.totalTowerDamage,
+      totalBeaconDamage: n.totalBeaconDamage,
+      heroDeaths: n.heroDeaths,
+      status: n.status,
+      isPeakDanger,
+      tooltip: isPeakDanger ? `▲ 最险 · ${n.baseTooltip}` : n.baseTooltip,
+    };
+  });
+}
+
 export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSummaryReport {
   const lanes: LaneMatchSummary[] = input.lanes.map((lane) => ({
     ...lane,
@@ -521,7 +783,10 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
     isMvp: idx === bestIdx && input.heroes.length > 0,
   }));
 
+  const activeLaneIds: readonly LaneId[] =
+    lanes.length > 0 ? lanes.map((l) => l.lane) : ALL_SUMMARY_LANES;
   const highlights = buildHighlights(input, lanes, heroes);
+  const waveTimeline = buildWaveTimeline(input, activeLaneIds);
 
   const beaconPct =
     input.beaconMaxHp > 0 ? Math.round((input.beaconHp / input.beaconMaxHp) * 100) : 0;
@@ -533,9 +798,14 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
       aliveTowers > 0 ? `守住 ${aliveTowers}/${totalTowers} 座防塔` : '背水死守烽火不灭';
     verdictLine = `抵御全部 ${input.maxWaves} 波夜潮 · 烽火余血 ${formatCompactStat(input.beaconHp)}/${formatCompactStat(input.beaconMaxHp)}（${beaconPct}%）· ${towerSummary}`;
   } else {
-    const breach = findPrimaryDefeatLane(lanes, input.fatalLane);
-    const laneText = breach ? `${LANE_LABELS[breach.lane]}防线失守` : '防线未能守住';
-    verdictLine = `止步第 ${input.wave}/${input.maxWaves} 波 · ${laneText}致烽火熄灭`;
+    const altarMidBeaconDmg = getTwinAltarCenterBeaconDamage(input, activeLaneIds);
+    if (isTwinAltarCenterPrimaryDefeat(input, lanes, altarMidBeaconDmg)) {
+      verdictLine = `止步第 ${input.wave}/${input.maxWaves} 波 · 星坛中轴遭夜潮突袭致烽火熄灭`;
+    } else {
+      const breach = findPrimaryDefeatLane(lanes, input.fatalLane);
+      const laneText = breach ? `${LANE_LABELS[breach.lane]}防线失守` : '防线未能守住';
+      verdictLine = `止步第 ${input.wave}/${input.maxWaves} 波 · ${laneText}致烽火熄灭`;
+    }
   }
 
   return {
@@ -563,5 +833,6 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
     lanes,
     heroes,
     highlights,
+    waveTimeline,
   };
 }

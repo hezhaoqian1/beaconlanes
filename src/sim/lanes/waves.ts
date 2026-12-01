@@ -1,4 +1,14 @@
-import type { EliteAffix, LaneId, MinionArchetype, SeededRng } from '../contracts.ts';
+import type {
+  BattlefieldMapId,
+  EliteAffix,
+  LaneId,
+  MinionArchetype,
+  SeededRng,
+  Vec2,
+} from '../contracts.ts';
+import { getBossForWave } from '../../data/enemies.ts';
+import { getBeastForWave, pickBeastLair } from '../core/beasts.ts';
+import { getBattlefieldMapConfig, type WoodlandLair } from './map.ts';
 
 export interface MinionSpawnEntry {
   readonly archetype: MinionArchetype;
@@ -19,8 +29,267 @@ export interface WavePlan {
   readonly altarRaiderSquads?: readonly (readonly MinionSpawnEntry[])[];
 }
 
+export interface WaveThreatTag {
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly tone: 'standard' | 'warn' | 'boss' | 'beast' | 'altar';
+}
+
+export interface UpcomingWaveIntel {
+  readonly wave: number;
+  readonly maxWaves: number;
+  readonly mapId: BattlefieldMapId;
+  readonly primaryLane: LaneId;
+  readonly secondaryLane: LaneId | null;
+  readonly totalSquads: number;
+  readonly boss: {
+    readonly id: string;
+    readonly name: string;
+    readonly title: string;
+    readonly lane: LaneId;
+  } | null;
+  readonly beast: {
+    readonly id: string;
+    readonly name: string;
+    readonly lairName: string;
+    readonly pos: Vec2;
+  } | null;
+  readonly altarContestActive: boolean;
+  readonly altarDoubleWave: boolean;
+  readonly threats: readonly WaveThreatTag[];
+}
+
+export interface UpcomingWaveIntelParams {
+  readonly wave: number;
+  readonly maxWaves: number;
+  readonly mapId: BattlefieldMapId;
+  readonly mode: 'm0_single_lane' | 'standard_three_lane';
+  readonly seed: number;
+  readonly laneRotationOffset?: number;
+  readonly woodlandLairs?: readonly WoodlandLair[];
+}
+
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
+const TWIN_WING_LANES: readonly LaneId[] = ['left', 'right'];
 const ALL_AFFIXES: readonly EliteAffix[] = ['frenzy', 'fortified', 'swift', 'splitter'];
+
+function resolveWaveTotalSquads(
+  clampedWave: number,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+): number {
+  if (mode === 'm0_single_lane') {
+    return 3;
+  }
+  return clampedWave <= 5 ? 3 : clampedWave <= 12 ? 4 : 5;
+}
+
+/**
+ * Single source of truth for deterministic primary-pressure lane calculation shared by
+ * createStandardWavePlan, createTwinAltarWavePlan, and buildUpcomingWaveIntel.
+ * Zero RNG consumption so prep-phase previews never drift from live wave spawns.
+ */
+export function resolveDeterministicPrimaryLane(
+  wave: number,
+  mapId: BattlefieldMapId,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+  laneRotationOffset: number,
+): LaneId {
+  if (mode === 'm0_single_lane') {
+    return 'mid';
+  }
+  const safeWave = Number.isFinite(wave) ? wave : 1;
+  const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
+  if (mapId === 'twin_altar') {
+    const baseOffset = Number.isFinite(laneRotationOffset)
+      ? ((Math.floor(laneRotationOffset) % 2) + 2) % 2
+      : 0;
+    const primaryIdx = (clampedWave - 1 + baseOffset) % 2;
+    return TWIN_WING_LANES[primaryIdx];
+  }
+  const baseOffset = Number.isFinite(laneRotationOffset)
+    ? ((Math.floor(laneRotationOffset) % 3) + 3) % 3
+    : 0;
+  const primaryIdx = (clampedWave - 1 + baseOffset) % 3;
+  return ALL_LANES[primaryIdx];
+}
+
+function resolveWoodlandLairName(lairId: WoodlandLair['id']): string {
+  return lairId === 'west_grove' ? '西渊林隙' : '东渊林隙';
+}
+
+/**
+ * Builds deterministic, zero-RNG prep-phase tactical intel for the upcoming wave.
+ * For Map 2 (twin_altar), secondaryLane is deterministically the opposite wing.
+ * For Map 1 (three_lane), secondaryLane is intentionally null because live secondary/light
+ * lane pairing consumes RNG at wave start.
+ */
+export function buildUpcomingWaveIntel(params: UpcomingWaveIntelParams): UpcomingWaveIntel {
+  const safeMaxWaves = Number.isFinite(params.maxWaves)
+    ? Math.max(1, Math.floor(params.maxWaves))
+    : params.mode === 'm0_single_lane'
+      ? 5
+      : 20;
+  const safeWave = Number.isFinite(params.wave) ? Math.floor(params.wave) : 1;
+  const clampedWave = Math.max(1, Math.min(safeMaxWaves, safeWave));
+  const laneCount = params.mode === 'm0_single_lane' ? 1 : params.mapId === 'twin_altar' ? 2 : 3;
+  const normalizedSeed = Number.isFinite(params.seed) ? Math.trunc(params.seed) >>> 0 : 0;
+  const offset =
+    params.laneRotationOffset !== undefined && Number.isFinite(params.laneRotationOffset)
+      ? params.laneRotationOffset
+      : normalizedSeed % laneCount;
+
+  const primaryLane = resolveDeterministicPrimaryLane(
+    clampedWave,
+    params.mapId,
+    params.mode,
+    offset,
+  );
+  const isStandard = params.mode === 'standard_three_lane';
+  const isTwinAltar = isStandard && params.mapId === 'twin_altar';
+  const secondaryLane: LaneId | null = isTwinAltar
+    ? primaryLane === 'left'
+      ? 'right'
+      : 'left'
+    : null;
+  const totalSquads = resolveWaveTotalSquads(clampedWave, params.mode);
+
+  let boss: UpcomingWaveIntel['boss'] = null;
+  let beast: UpcomingWaveIntel['beast'] = null;
+  if (isStandard) {
+    const bossDef = getBossForWave(clampedWave);
+    if (bossDef) {
+      boss = {
+        id: bossDef.id,
+        name: bossDef.name,
+        title: bossDef.title,
+        lane: primaryLane,
+      };
+    }
+
+    const beastDef = getBeastForWave(clampedWave);
+    if (beastDef) {
+      const lairs =
+        params.woodlandLairs && params.woodlandLairs.length > 0
+          ? params.woodlandLairs
+          : getBattlefieldMapConfig(params.mapId).woodlandLairs;
+      const lair = pickBeastLair(normalizedSeed, clampedWave, lairs);
+      beast = {
+        id: beastDef.id,
+        name: beastDef.name,
+        lairName: resolveWoodlandLairName(lair.id),
+        pos: { x: lair.pos.x, y: lair.pos.y },
+      };
+    }
+  }
+
+  const altarContestActive = isTwinAltar && clampedWave >= 2;
+  const altarDoubleWave = isTwinAltar && clampedWave >= 8;
+
+  const threats: WaveThreatTag[] = [];
+  if (!isStandard) {
+    threats.push({
+      id: 'm0_lane_push',
+      label: '中路兵潮',
+      hint: '近战步卒与远程弓手沿中路推进',
+      tone: 'standard',
+    });
+  } else {
+    if (clampedWave === 4) {
+      threats.push({
+        id: 'splitter_elite',
+        label: '分裂精英',
+        hint: '死后分裂双幼体 · 沉默击杀可打断',
+        tone: 'warn',
+      });
+    }
+    if (clampedWave >= 7) {
+      threats.push({
+        id: 'spire_hexer',
+        label: '蚀塔使',
+        hint: '红线削塔 · 可打断',
+        tone: 'warn',
+      });
+    }
+    if (clampedWave >= 8 && clampedWave % 2 === 0) {
+      threats.push({
+        id: 'rift_caller',
+        label: '唤潮者',
+        hint: '裂隙召唤幼影 · 可打断',
+        tone: 'warn',
+      });
+    }
+    if (clampedWave >= 3) {
+      threats.push({
+        id: 'siege',
+        label: '攻城车',
+        hint: '优先拆塔',
+        tone: 'warn',
+      });
+    }
+    if (clampedWave >= 2) {
+      threats.push({
+        id: 'shield',
+        label: '盾卫',
+        hint: '正面 45% 减伤',
+        tone: 'standard',
+      });
+    }
+    if (clampedWave >= 3) {
+      threats.push({
+        id: 'flying',
+        label: '夜蝠',
+        hint: '空中单位无视地形',
+        tone: 'standard',
+      });
+    }
+    if (clampedWave >= 4) {
+      threats.push({
+        id: 'bomber',
+        label: '自爆体',
+        hint: '高伤自爆 · 可沉默打断',
+        tone: 'warn',
+      });
+      threats.push({
+        id: 'healer',
+        label: '祭司',
+        hint: '治疗敌军',
+        tone: 'standard',
+      });
+    }
+    if (clampedWave === 1) {
+      threats.push(
+        isTwinAltar
+          ? {
+              id: 'twin_opening',
+              label: '双翼热身',
+              hint: '双翼步弓推进 · 第 2 波开启中央星坛争夺',
+              tone: 'standard',
+            }
+          : {
+              id: 'three_lane_opening',
+              label: '三路压线',
+              hint: '三路同步步弓压进 · 关注主攻路防线',
+              tone: 'standard',
+            },
+      );
+    }
+  }
+
+  return {
+    wave: clampedWave,
+    maxWaves: safeMaxWaves,
+    mapId: params.mapId,
+    primaryLane,
+    secondaryLane,
+    totalSquads,
+    boss,
+    beast,
+    altarContestActive,
+    altarDoubleWave,
+    threats: threats.slice(0, 5),
+  };
+}
 
 /**
  * Deterministic 20-wave asymmetric three-lane choreography.
@@ -35,19 +304,24 @@ export function createStandardWavePlan(
   const safeWave = Number.isFinite(wave) ? wave : 1;
   const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
   // Step squad volume smoothly (3 -> 4 at W6, 4 -> 5 at W13) instead of stacking 5-squad jump on W15 Boss
-  const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 12 ? 4 : 5;
+  const totalSquads = resolveWaveTotalSquads(clampedWave, 'standard_three_lane');
 
   // Deterministic asymmetric lane pressure rotation:
   // when a per-match offset is supplied, every 3-wave cycle rotates primary pressure across all 3 lanes once.
-  const baseOffset =
+  const resolvedOffset =
     laneRotationOffset !== undefined && Number.isFinite(laneRotationOffset)
-      ? ((Math.floor(laneRotationOffset) % 3) + 3) % 3
+      ? laneRotationOffset
       : rng.int(0, 2);
-  const primaryIdx = (clampedWave - 1 + baseOffset) % 3;
+  const primaryLane = resolveDeterministicPrimaryLane(
+    clampedWave,
+    'three_lane',
+    'standard_three_lane',
+    resolvedOffset,
+  );
+  const primaryIdx = ALL_LANES.indexOf(primaryLane);
   const secondaryIdx = (primaryIdx + 1 + rng.int(0, 1)) % 3;
   const lightIdx = 3 - primaryIdx - secondaryIdx;
 
-  const primaryLane = ALL_LANES[primaryIdx];
   const secondaryLane = ALL_LANES[secondaryIdx];
   const lightLane = ALL_LANES[lightIdx];
 
@@ -184,8 +458,6 @@ export function createStandardWavePlan(
   };
 }
 
-const TWIN_WING_LANES: readonly LaneId[] = ['left', 'right'];
-
 /**
  * Deterministic 20-wave choreography for Map 2 (`twin_altar` — 双翼星坛):
  * - Two concentrated wing lanes (`left` / `right`) alternating Heavy Wing vs Pressure Wing every wave.
@@ -199,16 +471,19 @@ export function createTwinAltarWavePlan(
 ): WavePlan {
   const safeWave = Number.isFinite(wave) ? wave : 1;
   const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
-  const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 12 ? 4 : 5;
+  const totalSquads = resolveWaveTotalSquads(clampedWave, 'standard_three_lane');
 
-  const baseOffset =
+  const resolvedOffset =
     laneRotationOffset !== undefined && Number.isFinite(laneRotationOffset)
-      ? ((Math.floor(laneRotationOffset) % 2) + 2) % 2
+      ? laneRotationOffset
       : rng.int(0, 1);
-  const primaryIdx = (clampedWave - 1 + baseOffset) % 2;
-  const secondaryIdx = 1 - primaryIdx;
-  const primaryLane = TWIN_WING_LANES[primaryIdx];
-  const secondaryLane = TWIN_WING_LANES[secondaryIdx];
+  const primaryLane = resolveDeterministicPrimaryLane(
+    clampedWave,
+    'twin_altar',
+    'standard_three_lane',
+    resolvedOffset,
+  );
+  const secondaryLane: LaneId = primaryLane === 'left' ? 'right' : 'left';
 
   const isMilestoneWave = clampedWave % 5 === 0;
   const squads: Readonly<Record<LaneId, readonly MinionSpawnEntry[]>>[] = [];

@@ -19,6 +19,7 @@ import {
 } from '../sim/lanes/map.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
 import { isRiftCaller, isRiftWisp, isSpireHexer } from '../sim/lanes/units.ts';
+import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import type { OnboardingWorldCue } from './onboardingGuide.ts';
 
 export interface AimPreviewState {
@@ -353,6 +354,9 @@ export class BattlefieldRenderer {
 
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly unitLabels = new Map<EntityId, Phaser.GameObjects.Text>();
+  private prepRiftLabel: Phaser.GameObjects.Text | null = null;
+  private prepBeastLabel: Phaser.GameObjects.Text | null = null;
+  private prepAltarLabel: Phaser.GameObjects.Text | null = null;
   private readonly seenLabelIdsScratch = new Set<EntityId>();
   private readonly presentUnitIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
@@ -478,6 +482,7 @@ export class BattlefieldRenderer {
       label.destroy();
     }
     this.unitLabels.clear();
+    this.destroyPrepLabels();
     this.seenLabelIdsScratch.clear();
     this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
@@ -514,6 +519,7 @@ export class BattlefieldRenderer {
     onboardingCue: OnboardingWorldCue | null = null,
     heroHints: HeroRenderHints | null = null,
     altarView: AstralAltarView | null = null,
+    upcomingIntel: UpcomingWaveIntel | null = null,
   ): void {
     if (this.destroyed) {
       return;
@@ -587,12 +593,13 @@ export class BattlefieldRenderer {
     this.unitGraphics.clear();
     this.fxGraphics.clear();
 
-    // 1. Dynamic ground layer: rifts, beacon aura, astral altar, zones, aim preview
+    // 1. Dynamic ground layer: rifts, beacon aura, astral altar, prep-phase beacons, zones, aim preview
     this.drawRiftVortices(view);
     this.drawBeaconGroundAura(view);
     if (altarView !== null) {
       this.drawAstralAltar(altarView);
     }
+    this.drawPrepRiftBeacon(view, upcomingIntel, altarView);
     this.drawZones(view.zones, minX, maxX, minY, maxY);
     if (aimPreview !== null) {
       this.drawAimPreview(aimPreview);
@@ -723,6 +730,7 @@ export class BattlefieldRenderer {
       label.destroy();
     }
     this.unitLabels.clear();
+    this.destroyPrepLabels();
     this.seenLabelIdsScratch.clear();
     this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
@@ -1422,6 +1430,176 @@ export class BattlefieldRenderer {
       g.lineStyle(3.2, COLOR_AMBER_GOLD, 0.65 + pulse * 0.3);
       drawDashedCircle(g, x, y, arcR, 18, t * 1.8);
     }
+  }
+
+  private drawPrepRiftBeacon(
+    view: SimWorldView,
+    intel: UpcomingWaveIntel | null,
+    altarView: AstralAltarView | null,
+  ): void {
+    if (view.phase !== 'prep' || intel === null) {
+      this.prepRiftLabel?.setVisible(false);
+      this.prepBeastLabel?.setVisible(false);
+      this.prepAltarLabel?.setVisible(false);
+      return;
+    }
+
+    const g = this.groundGraphics;
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 3.4) * 0.5 + 0.5;
+
+    // 1. Primary-assault northern rift astrolabe beacon + southward vanguard chevrons
+    const showRiftBeacon =
+      (view.activeLanes.length > 1 || intel.boss !== null) &&
+      (view.activeLanes.length === 0 || view.activeLanes.includes(intel.primaryLane));
+    const primaryPts = view.laneWaypoints[intel.primaryLane];
+    if (showRiftBeacon && primaryPts && primaryPts.length > 0) {
+      const riftPos = primaryPts[0];
+      const isBossPrimary = intel.boss !== null && intel.boss.lane === intel.primaryLane;
+      const ringColor = isBossPrimary ? 0xd896ff : COLOR_AMBER_GOLD;
+      const labelColor = isBossPrimary ? '#f0cbff' : '#ffe29a';
+
+      // Soft celestial ground halo (zero earcut)
+      g.fillStyle(ringColor, 0.08 + pulse * 0.05);
+      drawRegularPolygon(g, riftPos.x, riftPos.y, 88 + pulse * 8, 28, 0, true, false);
+
+      // Rotating dashed astrolabe ring + counter-rotating inner brass polygon
+      g.lineStyle(isBossPrimary ? 2.8 : 2.2, ringColor, 0.72 + pulse * 0.24);
+      drawDashedCircle(g, riftPos.x, riftPos.y, 76 + pulse * 4, isBossPrimary ? 16 : 12, t * 0.85);
+      g.lineStyle(1.6, COLOR_AMBER_GOLD, 0.56 + pulse * 0.24);
+      drawRegularPolygon(
+        g,
+        riftPos.x,
+        riftPos.y,
+        64,
+        isBossPrimary ? 8 : 6,
+        -t * 0.55,
+        false,
+        true,
+      );
+
+      // Animated southward vanguard chevrons from rift toward outer tower (readable even from Frame 0)
+      if (primaryPts.length >= 2) {
+        const p0 = primaryPts[0];
+        const p1 = primaryPts[1];
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        const segLen = Math.hypot(dx, dy);
+        if (segLen > 120) {
+          const ang = Math.atan2(dy, dx);
+          const flowOffset = (t * 0.42) % 1;
+          const wing = isBossPrimary ? 20 : 17;
+          const spread = 2.38;
+          for (let c = 0; c < 3; c++) {
+            const prog = (c / 3 + flowOffset) % 1;
+            const frac = 0.22 + prog * 0.72;
+            const cx = p0.x + dx * frac;
+            const cy = p0.y + dy * frac;
+            const edgeFade = Math.sin(prog * Math.PI);
+            const alpha = (0.24 + 0.54 * edgeFade) * (0.82 + pulse * 0.18);
+            g.lineStyle(isBossPrimary ? 3.0 : 2.4, ringColor, alpha);
+            g.beginPath();
+            g.moveTo(cx + Math.cos(ang + spread) * wing, cy + Math.sin(ang + spread) * wing);
+            g.lineTo(cx, cy);
+            g.lineTo(cx + Math.cos(ang - spread) * wing, cy + Math.sin(ang - spread) * wing);
+            g.strokePath();
+          }
+        }
+      }
+
+      const riftText = isBossPrimary && intel.boss
+        ? `✦ 第${intel.wave}波 首领将临 · ${intel.boss.name}`
+        : `✦ 第${intel.wave}波 主攻裂隙`;
+      this.prepRiftLabel = this.syncPrepWorldLabel(
+        this.prepRiftLabel,
+        riftPos.x,
+        riftPos.y + 92,
+        riftText,
+        labelColor,
+      );
+    } else {
+      this.prepRiftLabel?.setVisible(false);
+    }
+
+    // 2. Woodland Night-Beast awakening ring (W6 / W12 / W18 prep)
+    if (intel.beast !== null) {
+      const bx = intel.beast.pos.x;
+      const by = intel.beast.pos.y;
+      g.fillStyle(0x62e6c5, 0.06 + pulse * 0.04);
+      drawRegularPolygon(g, bx, by, 62 + pulse * 6, 24, 0, true, false);
+      g.lineStyle(2.0, 0x62e6c5, 0.62 + pulse * 0.28);
+      drawDashedCircle(g, bx, by, 56 + pulse * 4, 12, t * 0.65);
+      g.lineStyle(1.4, COLOR_AMBER_GOLD, 0.45 + pulse * 0.2);
+      drawFourPointStar(g, bx, by, 14 + pulse * 3, 5, t * 0.75, false, true);
+
+      this.prepBeastLabel = this.syncPrepWorldLabel(
+        this.prepBeastLabel,
+        bx,
+        by - 68,
+        `✦ 夜幕巨兽将醒 · ${intel.beast.name}`,
+        '#8ff5db',
+      );
+    } else {
+      this.prepBeastLabel?.setVisible(false);
+    }
+
+    // 3. Twin-Altar contest anticipation ring (W2+ prep before altar activates)
+    if (altarView !== null && intel.altarContestActive && !altarView.active) {
+      const ax = altarView.pos.x;
+      const ay = altarView.pos.y;
+      const ar = altarView.radius + 14 + pulse * 4;
+      g.lineStyle(2.2, COLOR_AMBER_GOLD, 0.52 + pulse * 0.26);
+      drawDashedCircle(g, ax, ay, ar, 20, -t * 0.65);
+
+      const altarText = intel.altarDoubleWave
+        ? `✦ 第${intel.wave}波 星坛双路夺坛`
+        : `✦ 第${intel.wave}波 星坛开争`;
+      this.prepAltarLabel = this.syncPrepWorldLabel(
+        this.prepAltarLabel,
+        ax,
+        ay - altarView.radius - 24,
+        altarText,
+        '#ffe29a',
+      );
+    } else {
+      this.prepAltarLabel?.setVisible(false);
+    }
+  }
+
+  private syncPrepWorldLabel(
+    existing: Phaser.GameObjects.Text | null,
+    x: number,
+    y: number,
+    textValue: string,
+    color: string,
+  ): Phaser.GameObjects.Text {
+    if (!existing) {
+      return this.scene.add
+        .text(x, y, textValue, {
+          fontFamily: "'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color,
+          stroke: '#090d1f',
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5, 0.5)
+        .setDepth(35)
+        .setVisible(true);
+    }
+    updateTextContentAndColor(existing, textValue, color);
+    existing.setPosition(x, y);
+    existing.setVisible(true);
+    return existing;
+  }
+
+  private destroyPrepLabels(): void {
+    this.prepRiftLabel?.destroy();
+    this.prepRiftLabel = null;
+    this.prepBeastLabel?.destroy();
+    this.prepBeastLabel = null;
+    this.prepAltarLabel?.destroy();
+    this.prepAltarLabel = null;
   }
 
   private drawZones(

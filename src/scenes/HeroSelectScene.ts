@@ -29,6 +29,10 @@ import {
   type CareerProfile,
 } from '../sim/core/persistence.ts';
 import {
+  CareerArchiveOverlay,
+  type LoadArchivedSeedPayload,
+} from '../render/careerArchiveOverlay.ts';
+import {
   mountHeroSelect,
   type HeroSelectHandle,
   type HeroSelectInput,
@@ -169,6 +173,80 @@ const OVERLAY_CSS = `
   align-items: center;
   gap: 6px;
 }
+.bl-hs-m3-daily-meta.is-hidden,
+.bl-hs-m3-seed-group.is-hidden,
+.bl-hs-m3-seed-clear.is-hidden {
+  display: none;
+}
+.bl-hs-m3-seed-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bl-hs-m3-seed-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(132, 158, 214, 0.34);
+  background: rgba(7, 11, 25, 0.88);
+  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
+}
+.bl-hs-m3-seed-box:focus-within {
+  border-color: rgba(242, 184, 75, 0.85);
+  box-shadow: 0 0 0 2px rgba(242, 184, 75, 0.16);
+}
+.bl-hs-m3-seed-box.is-custom {
+  border-color: rgba(242, 184, 75, 0.72);
+  background: rgba(34, 28, 16, 0.78);
+}
+.bl-hs-m3-seed-box.is-invalid {
+  border-color: rgba(240, 160, 96, 0.9);
+  background: rgba(54, 30, 16, 0.82);
+}
+.bl-hs-m3-seed-hash {
+  font-size: 11px;
+  font-weight: 800;
+  color: #8ea6d6;
+  user-select: none;
+}
+.bl-hs-m3-seed-box.is-custom .bl-hs-m3-seed-hash {
+  color: #f6c85c;
+}
+.bl-hs-m3-seed-input {
+  width: 94px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f2f6ff;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 0;
+}
+.bl-hs-m3-seed-input::placeholder {
+  color: #7c93bf;
+  font-weight: 600;
+}
+.bl-hs-m3-seed-clear {
+  cursor: pointer;
+  border: none;
+  border-radius: 4px;
+  padding: 0 4px;
+  background: rgba(132, 158, 214, 0.18);
+  color: #c2d4f4;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.45;
+  transition: background 120ms ease, color 120ms ease;
+}
+.bl-hs-m3-seed-clear:hover {
+  background: rgba(242, 184, 75, 0.28);
+  color: #fff2cc;
+}
 .bl-hs-m3-daily-status {
   font-size: 11px;
   font-weight: 800;
@@ -206,6 +284,20 @@ const OVERLAY_CSS = `
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
+}
+.bl-hs-m3-career-btn {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 2px 6px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.bl-hs-m3-career-btn:hover {
+  border-color: rgba(242, 184, 75, 0.56);
+  background: rgba(242, 184, 75, 0.1);
 }
 .bl-hs-m3-career {
   font-size: 12px;
@@ -284,6 +376,33 @@ function parseDifficultyFromQuery(): GameDifficulty | null {
   }
   const raw = new URLSearchParams(window.location.search).get('difficulty')?.trim().toLowerCase();
   return raw && isGameDifficulty(raw) ? raw : null;
+}
+
+export const MAX_CUSTOM_SEED = 0xffffffff;
+
+/**
+ * Parses a user-entered or pasted deterministic seed string (accepting optional leading `#`
+ * and whitespace). Returns an unsigned 32-bit integer in `[1, 4294967295]`, or `null` when
+ * blank or invalid.
+ */
+export function parseCustomSeedInput(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^#+/, '').trim();
+  if (cleaned === '' || !/^\d+$/.test(cleaned)) {
+    return null;
+  }
+  const parsed = Number(cleaned);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_CUSTOM_SEED) {
+    return null;
+  }
+  return parsed >>> 0;
+}
+
+function parseSeedFromQuery(): number | null {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
+    return null;
+  }
+  const raw = new URLSearchParams(window.location.search).get('seed');
+  return raw !== null ? parseCustomSeedInput(raw) : null;
 }
 
 function parseMapIdFromQuery(): BattlefieldMapId | null {
@@ -369,10 +488,12 @@ export class HeroSelectScene extends Phaser.Scene {
   private backdropEl: HTMLDivElement | null = null;
   private stageEl: HTMLDivElement | null = null;
   private heroSelectHandle: HeroSelectHandle | null = null;
+  private careerArchiveOverlay: CareerArchiveOverlay | null = null;
   private initData: HeroSelectSceneInitData = {};
   private runMode: RunLaunchMode = 'standard';
   private difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private mapId: BattlefieldMapId = DEFAULT_MAP_ID;
+  private customSeed: number | null = null;
   private todayDateKey = formatDailyDateKey();
   private todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
   private fitRafId: number | null = null;
@@ -426,6 +547,8 @@ export class HeroSelectScene extends Phaser.Scene {
     this.mapId = this.initData.mapId
       ? parseMapId(this.initData.mapId)
       : (parseMapIdFromQuery() ?? loadSavedMapId());
+    const querySeed = !this.initData.forceShow ? parseSeedFromQuery() : null;
+    this.customSeed = this.runMode === 'standard' ? querySeed : null;
 
     this.cameras.main.setBackgroundColor('#090d1f');
     this.drawBackdropAstrolabe();
@@ -557,11 +680,17 @@ export class HeroSelectScene extends Phaser.Scene {
     dailyBtn.textContent = `☀ 每日 · ${this.todayDateKey.slice(5)}`;
     dailyBtn.title = `每日挑战 · ${this.todayDateKey}（固定种子 #${this.todayDailySeed}）`;
 
+    let seedGroupRef: HTMLDivElement | null = null;
+    let dailyMetaRef: HTMLDivElement | null = null;
     const syncToggleUi = (): void => {
-      standardBtn.classList.toggle('is-active', this.runMode === 'standard');
-      dailyBtn.classList.toggle('is-active', this.runMode === 'daily');
-      standardBtn.setAttribute('aria-selected', String(this.runMode === 'standard'));
-      dailyBtn.setAttribute('aria-selected', String(this.runMode === 'daily'));
+      const isDaily = this.runMode === 'daily';
+      standardBtn.classList.toggle('is-active', !isDaily);
+      dailyBtn.classList.toggle('is-active', isDaily);
+      standardBtn.setAttribute('aria-selected', String(!isDaily));
+      dailyBtn.setAttribute('aria-selected', String(isDaily));
+      seedGroupRef?.classList.toggle('is-hidden', isDaily);
+      dailyMetaRef?.classList.toggle('is-hidden', !isDaily);
+      this.scheduleFitStage();
     };
 
     const onSelectStandard = (): void => {
@@ -674,6 +803,71 @@ export class HeroSelectScene extends Phaser.Scene {
     syncDiffUi();
     diffGroup.append(diffLabel, diffToggle);
 
+    const seedGroup = document.createElement('div');
+    seedGroup.className = 'bl-hs-m3-seed-group';
+    seedGroup.dataset.testid = 'custom-seed-group';
+    const seedLabel = document.createElement('span');
+    seedLabel.className = 'bl-hs-m3-diff-label';
+    seedLabel.textContent = '种子';
+    const seedBox = document.createElement('div');
+    seedBox.className = 'bl-hs-m3-seed-box';
+    const seedHash = document.createElement('span');
+    seedHash.className = 'bl-hs-m3-seed-hash';
+    seedHash.textContent = '#';
+    const seedInput = document.createElement('input');
+    seedInput.type = 'text';
+    seedInput.inputMode = 'numeric';
+    seedInput.maxLength = 16;
+    seedInput.className = 'bl-hs-m3-seed-input';
+    seedInput.dataset.testid = 'custom-seed-input';
+    seedInput.placeholder = '默认 / 粘贴种子';
+    seedInput.setAttribute('aria-label', '自定义确定性种子');
+    if (this.customSeed !== null) {
+      seedInput.value = String(this.customSeed);
+    }
+    const seedClearBtn = document.createElement('button');
+    seedClearBtn.type = 'button';
+    seedClearBtn.className = 'bl-hs-m3-seed-clear is-hidden';
+    seedClearBtn.dataset.testid = 'custom-seed-clear';
+    seedClearBtn.title = '清除自定义种子，恢复默认';
+    seedClearBtn.textContent = '×';
+
+    const syncSeedUi = (): void => {
+      const raw = seedInput.value.trim();
+      const parsed = parseCustomSeedInput(raw);
+      this.customSeed = parsed;
+      const hasRaw = raw.length > 0;
+      seedBox.classList.toggle('is-custom', parsed !== null);
+      seedBox.classList.toggle('is-invalid', hasRaw && parsed === null);
+      seedClearBtn.classList.toggle('is-hidden', !hasRaw);
+      seedBox.title =
+        parsed !== null
+          ? `已锁定自定义种子 #${parsed}（支持从结算页复制粘贴）`
+          : hasRaw
+            ? '请输入 1 ~ 4294967295 的整数种子号（支持带 # 粘贴）'
+            : '留空使用默认种子，或粘贴结算页复制的确定性种子号（如 #20261201）';
+    };
+    const onSeedInput = (): void => {
+      if (/^\s*#/.test(seedInput.value)) {
+        seedInput.value = seedInput.value.replace(/^\s*#+/, '');
+      }
+      syncSeedUi();
+    };
+    const onClearSeed = (): void => {
+      seedInput.value = '';
+      syncSeedUi();
+      seedInput.focus();
+    };
+    seedInput.addEventListener('input', onSeedInput);
+    seedClearBtn.addEventListener('click', onClearSeed);
+    this.cleanupListeners.push(() => {
+      seedInput.removeEventListener('input', onSeedInput);
+      seedClearBtn.removeEventListener('click', onClearSeed);
+    });
+    syncSeedUi();
+    seedBox.append(seedHash, seedInput, seedClearBtn);
+    seedGroup.append(seedLabel, seedBox);
+
     const featured = getDailyFeaturedSquad(this.todayDateKey);
     const dailyRecord = profile.dailyRecords[this.todayDateKey];
 
@@ -697,6 +891,10 @@ export class HeroSelectScene extends Phaser.Scene {
     featuredText.textContent = `推荐：${featured.title}`;
     dailyMeta.append(statusPill, featuredText);
 
+    seedGroupRef = seedGroup;
+    dailyMetaRef = dailyMeta;
+    syncToggleUi();
+
     const quickDailyBtn = document.createElement('button');
     quickDailyBtn.type = 'button';
     quickDailyBtn.className = 'bl-hs-m3-quick-btn';
@@ -718,10 +916,13 @@ export class HeroSelectScene extends Phaser.Scene {
       quickDailyBtn.removeEventListener('click', onQuickDaily);
     });
 
-    left.append(toggle, mapGroup, diffGroup, dailyMeta, quickDailyBtn);
+    left.append(toggle, mapGroup, diffGroup, seedGroup, dailyMeta, quickDailyBtn);
 
-    const right = document.createElement('div');
-    right.className = 'bl-hs-m3-right';
+    const right = document.createElement('button');
+    right.type = 'button';
+    right.className = 'bl-hs-m3-right bl-hs-m3-career-btn';
+    right.dataset.testid = 'career-archive-trigger';
+    right.title = '点击查看完整守垣生涯档案：勋章条件、各英雄胜率与近期战报复盘';
 
     const careerText = document.createElement('span');
     careerText.className = 'bl-hs-m3-career';
@@ -733,7 +934,7 @@ export class HeroSelectScene extends Phaser.Scene {
       careerText.textContent = `守垣档案：出征 ${profile.totalRuns} · 胜 ${profile.totalWins} · ${bestLabel}`;
     }
 
-    const badgesStrip = document.createElement('div');
+    const badgesStrip = document.createElement('span');
     badgesStrip.className = 'bl-hs-m3-badges';
     badgesStrip.dataset.testid = 'career-badges-strip';
     const unlockedSet = new Set(profile.unlockedBadges);
@@ -754,6 +955,31 @@ export class HeroSelectScene extends Phaser.Scene {
     badgeCount.dataset.testid = 'career-badge-count';
     badgeCount.textContent = `${profile.unlockedBadges.length}/${MILESTONE_BADGES.length}`;
     badgesStrip.append(badgeCount);
+
+    const onOpenArchive = (): void => {
+      right.blur();
+      if (!this.careerArchiveOverlay) {
+        this.careerArchiveOverlay = new CareerArchiveOverlay({
+          onLoadRunSeed: (payload: LoadArchivedSeedPayload) => {
+            this.mapId = payload.mapId;
+            saveMapId(payload.mapId);
+            syncMapUi();
+            this.difficulty = payload.difficulty;
+            saveDifficulty(payload.difficulty);
+            syncDiffUi();
+            this.runMode = 'standard';
+            syncToggleUi();
+            seedInput.value = String(payload.seed);
+            syncSeedUi();
+          },
+        });
+      }
+      this.careerArchiveOverlay.openWithProfile(loadProfile());
+    };
+    right.addEventListener('click', onOpenArchive);
+    this.cleanupListeners.push(() => {
+      right.removeEventListener('click', onOpenArchive);
+    });
 
     right.append(careerText, badgesStrip);
     bar.append(left, right);
@@ -781,9 +1007,11 @@ export class HeroSelectScene extends Phaser.Scene {
     };
     const isDaily = mode === 'daily';
     const safeStandardSeed =
-      this.initData.seed !== undefined && this.initData.seed !== this.todayDailySeed
-        ? this.initData.seed
-        : undefined;
+      this.customSeed !== null
+        ? this.customSeed
+        : this.initData.seed !== undefined && this.initData.seed !== this.todayDailySeed
+          ? this.initData.seed
+          : undefined;
     const seed = isDaily ? this.todayDailySeed : safeStandardSeed;
     const dailyChallengeDateKey = isDaily ? this.todayDateKey : null;
     this.cleanup();
@@ -812,6 +1040,8 @@ export class HeroSelectScene extends Phaser.Scene {
     this.cleanupListeners = [];
     this.heroSelectHandle?.destroy();
     this.heroSelectHandle = null;
+    this.careerArchiveOverlay?.destroy();
+    this.careerArchiveOverlay = null;
     this.backdropEl?.remove();
     this.backdropEl = null;
     this.stageEl = null;
