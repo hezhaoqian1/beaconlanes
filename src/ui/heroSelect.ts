@@ -30,6 +30,7 @@ export { escapeHtml, sanitizeHexColor };
 export type SquadSlot = 'main' | 'companion1' | 'companion2';
 export type CompanionIndex = 0 | 1;
 export type InspectedSkillSlot = 'P' | SkillSlot;
+export type DossierViewMode = 'overview' | 'details';
 export type SquadPresetId =
   | 'balanced_lanes'
   | 'fortress_sustain'
@@ -138,6 +139,7 @@ export interface HeroRosterCardViewModel {
   readonly difficulty: HeroDifficulty;
   readonly difficultyStars: string;
   readonly difficultyLabel: string;
+  readonly isBeginnerRecommended: boolean;
   readonly recommendedPairingNames: string;
   readonly signatureColor: string;
   readonly accentColor: string;
@@ -187,6 +189,7 @@ export interface InspectedHeroViewModel {
   readonly difficulty: HeroDifficulty;
   readonly difficultyStars: string;
   readonly difficultyLabel: string;
+  readonly isBeginnerRecommended: boolean;
   readonly recommendedPairing: HeroRecommendedPairingViewModel;
   readonly signatureColor: string;
   readonly accentColor: string;
@@ -250,8 +253,10 @@ export interface HeroSelectHandle {
   getViewModel(): HeroSelectViewModel;
   getSelection(): SquadSelection;
   getInspectedSkillSlot(): InspectedSkillSlot;
+  getDossierMode(): DossierViewMode;
   inspectHero(heroId: HeroId): void;
   inspectSkill(slot: InspectedSkillSlot): void;
+  setDossierMode(mode: DossierViewMode): void;
   assignHero(heroId: HeroId, slot: SquadSlot): void;
   setCompanionLane(companionIndex: CompanionIndex, lane: LaneId): void;
   applyPreset(presetId: SquadPresetId): void;
@@ -263,15 +268,16 @@ export interface HeroSelectHandle {
 const DEFAULT_BRASS_COLOR = '#d8a24a';
 const DEFAULT_IVORY_COLOR = '#fff3d1';
 
-export const DEFAULT_MAIN_HERO_ID: HeroId = 'windplume';
+export const BEGINNER_RECOMMENDED_HERO_ID: HeroId = 'ironwall';
+export const DEFAULT_MAIN_HERO_ID: HeroId = 'ironwall';
 export const DEFAULT_COMPANION_HERO_IDS: readonly [HeroId, HeroId] =
-  Object.freeze(['ironwall', 'starspark'] as const);
+  Object.freeze(['windplume', 'starspark'] as const);
 export const DEFAULT_COMPANION_LANES: readonly [LaneId, LaneId] =
   Object.freeze(['left', 'right'] as const);
 
 const FALLBACK_HERO_ORDER: readonly HeroId[] = Object.freeze([
-  'windplume',
   'ironwall',
+  'windplume',
   'starspark',
   'tidebreaker',
   'nightswallow',
@@ -279,9 +285,9 @@ const FALLBACK_HERO_ORDER: readonly HeroId[] = Object.freeze([
 ]);
 
 const COMPANION_FALLBACK_ORDER: readonly HeroId[] = Object.freeze([
-  'ironwall',
-  'starspark',
   'windplume',
+  'starspark',
+  'ironwall',
   'tidebreaker',
   'nightswallow',
   'lanternkeeper',
@@ -1047,6 +1053,8 @@ export function buildHeroSelectViewModel(
       difficulty: diff.level,
       difficultyStars: diff.starsText,
       difficultyLabel: diff.label,
+      isBeginnerRecommended:
+        hero.id === BEGINNER_RECOMMENDED_HERO_ID || diff.level === 1,
       recommendedPairingNames: pairing.summaryNames,
       signatureColor: sanitizeHexColor(hero.signatureColor, DEFAULT_BRASS_COLOR),
       accentColor: sanitizeHexColor(hero.accentColor, DEFAULT_IVORY_COLOR),
@@ -1072,6 +1080,9 @@ export function buildHeroSelectViewModel(
     difficulty: inspectedDiff.level,
     difficultyStars: inspectedDiff.starsText,
     difficultyLabel: inspectedDiff.label,
+    isBeginnerRecommended:
+      inspectedDef.id === BEGINNER_RECOMMENDED_HERO_ID ||
+      inspectedDiff.level === 1,
     recommendedPairing: inspectedPairing,
     signatureColor: sanitizeHexColor(
       inspectedDef.signatureColor,
@@ -1194,9 +1205,19 @@ function renderDifficultyStarsHtml(difficulty: number): string {
 
 export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
   const activePreset = vm.presets.find((p) => p.id === vm.activePresetId);
+  const isBeginnerDefaultSquad =
+    vm.mainHeroId === BEGINNER_RECOMMENDED_HERO_ID &&
+    isPairingActiveInSquad(
+      vm.selection,
+      BEGINNER_RECOMMENDED_HERO_ID,
+      HERO_MAP[BEGINNER_RECOMMENDED_HERO_ID].recommendedPairing.companionHeroIds,
+      HERO_MAP[BEGINNER_RECOMMENDED_HERO_ID].recommendedPairing.companionLanes,
+    );
   const presetTag = activePreset
     ? `<span class="bl-hs-header-pill bl-hs-header-pill--gold">预设：${escapeHtml(activePreset.name)}</span>`
-    : '<span class="bl-hs-header-pill">自定义编队</span>';
+    : isBeginnerDefaultSquad
+      ? '<span class="bl-hs-header-pill bl-hs-header-pill--beginner">新手推荐编队</span>'
+      : '<span class="bl-hs-header-pill">自定义编队</span>';
 
   return `
     <div class="bl-hs-brand">
@@ -1206,11 +1227,11 @@ export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
           <h1 class="bl-hs-title">烽垣三路 · 出征编队</h1>
           ${presetTag}
         </div>
-        <span class="bl-hs-subtitle bl-hs-pick-steps" data-testid="pick-flow-steps"><strong>①</strong> 选主控看定位与星级 <span class="bl-hs-step-arrow" aria-hidden="true">→</span> <strong>②</strong> 配 2 随从与分路（可一键套用推荐搭配） <span class="bl-hs-step-arrow" aria-hidden="true">→</span> <strong>③</strong> 登垣出战</span>
+        <span class="bl-hs-subtitle bl-hs-pick-steps" data-testid="pick-flow-steps"><strong>①</strong> 选主控看定位与星级 <span class="bl-hs-step-arrow" aria-hidden="true">→</span> <strong>②</strong> 配 2 随从与分路（可一键套用搭配） <span class="bl-hs-step-arrow" aria-hidden="true">→</span> <strong>③</strong> 登垣出战</span>
       </div>
     </div>
     <div class="bl-hs-header-meta">
-      <span class="bl-hs-key-hint">实战技能键位 <strong>Q / F / E / R</strong></span>
+      <span class="bl-hs-key-hint">键位 <strong>Q / F / E / R</strong></span>
       <span class="bl-hs-squad-pill">${escapeHtml(vm.laneDeployNote)}</span>
     </div>
   `;
@@ -1225,6 +1246,7 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
       const cardClasses = [
         'bl-hs-card',
         entry.isInspected ? 'bl-hs-card--inspected' : '',
+        entry.isBeginnerRecommended ? 'bl-hs-card--beginner' : '',
         slotClass ? `bl-hs-card--${slotClass}` : '',
       ]
         .filter(Boolean)
@@ -1239,12 +1261,14 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
       const c1Active = slotClass === 'companion1';
       const c2Active = slotClass === 'companion2';
 
-      const statLine = `生${entry.hero.baseStats.maxHp} · 射${entry.hero.baseStats.attackRange} · 速${entry.hero.baseStats.moveSpeed}`;
       const diff = formatDifficultyStars(entry.difficulty);
       const oneLiner =
         (entry.oneLineRole ?? '').trim() ||
         (entry.hero.oneLineRole ?? '').trim() ||
         entry.hero.summary;
+      const beginnerTagHtml = entry.isBeginnerRecommended
+        ? `<span class="bl-hs-beginner-badge" data-testid="beginner-recommended-badge-${escapeHtml(entry.heroId)}">新手推荐</span>`
+        : '';
 
       return `<article class="${cardClasses}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="hero-card-${escapeHtml(entry.heroId)}">
         <button type="button" class="bl-hs-card-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="inspect-hero-${escapeHtml(entry.heroId)}" aria-pressed="${entry.isInspected ? 'true' : 'false'}">
@@ -1261,13 +1285,13 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
               <div class="bl-hs-card-name-row">
                 <span class="bl-hs-card-name">${escapeHtml(entry.hero.name)}</span>
                 <span class="bl-hs-card-title">${escapeHtml(entry.hero.title)}</span>
+                ${beginnerTagHtml}
               </div>
-              <span class="bl-hs-card-stats">${escapeHtml(statLine)}</span>
             </div>
           </div>
           <p class="bl-hs-card-summary" data-testid="hero-oneliner-${escapeHtml(entry.heroId)}" title="${escapeHtml(entry.hero.summary)}">${escapeHtml(oneLiner)}</p>
           <div class="bl-hs-card-pairing" data-testid="hero-card-pairing-${escapeHtml(entry.heroId)}">
-            <span class="bl-hs-card-pairing-tag">推荐搭档</span>
+            <span class="bl-hs-card-pairing-tag">搭档</span>
             <span class="bl-hs-card-pairing-names">${escapeHtml(entry.recommendedPairingNames)}</span>
           </div>
         </button>
@@ -1283,7 +1307,7 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
   return `
     <div class="bl-hs-section-head">
       <span class="bl-hs-section-title">烽垣英雄名册（6 位）</span>
-      <span class="bl-hs-section-note">点卡片看详情 · ★越高操作要求越高 · 槽位自动互换</span>
+      <span class="bl-hs-section-note">★越低越好上手 · 槽位重复自动互换</span>
     </div>
     <div class="bl-hs-roster-grid" data-testid="hero-roster-grid">${cardsHtml}</div>
   `;
@@ -1372,141 +1396,201 @@ export function renderSkillDetailHtml(
 export function renderInspectedDossierHtml(
   vm: HeroSelectViewModel,
   inspectedSkillSlot: InspectedSkillSlot = 'Q',
+  dossierMode: DossierViewMode = 'overview',
 ): string {
   const detail = vm.inspectedHero;
   const hero = detail.hero;
   const sig = sanitizeHexColor(detail.signatureColor, DEFAULT_BRASS_COLOR);
   const acc = sanitizeHexColor(detail.accentColor, DEFAULT_IVORY_COLOR);
   const activeTab = sanitizeSkillTab(inspectedSkillSlot);
+  const isDetails = dossierMode === 'details';
   const assignedSlotClass = safeSlotClass(detail.assignedSlot);
 
   const mainActive = assignedSlotClass === 'main';
   const c1Active = assignedSlotClass === 'companion1';
   const c2Active = assignedSlotClass === 'companion2';
 
-  const statItems: readonly { readonly label: string; readonly value: string }[] = [
-    { label: '生命', value: String(hero.baseStats.maxHp) },
-    { label: '法力', value: String(hero.baseStats.maxMana) },
-    {
-      label: hero.baseStats.abilityPower > 0 ? '攻/法' : '攻击',
-      value:
-        hero.baseStats.abilityPower > 0
-          ? `${hero.baseStats.attackDamage}/${hero.baseStats.abilityPower}`
-          : String(hero.baseStats.attackDamage),
-    },
-    { label: '双抗', value: `${hero.baseStats.armor}/${hero.baseStats.magicResist}` },
-    { label: '射程', value: String(hero.baseStats.attackRange) },
-    { label: '移速', value: String(hero.baseStats.moveSpeed) },
-  ];
-
-  const statsStripHtml = statItems
-    .map(
-      (s) =>
-        `<span class="bl-hs-stat-pill"><em>${escapeHtml(s.label)}</em> ${escapeHtml(s.value)}</span>`,
-    )
-    .join('');
-
-  const strengthsHtml = hero.strengths
-    .map((line) => `<li>${escapeHtml(line)}</li>`)
-    .join('');
-
-  // 被动 + Q / F / E / R 全部 5 枚独立 SVG 技能卡（WAI-ARIA roving tabindex）
-  const passiveTabSelected = activeTab === 'P';
-  const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" tabindex="${passiveTabSelected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel">
-    <div class="bl-hs-skill-tab-top">
-      <span class="bl-hs-keycap bl-hs-keycap--passive">被动</span>
-      <span class="bl-hs-skill-cost">常驻机制</span>
-    </div>
-    <div class="bl-hs-skill-tab-body">
-      <span class="bl-hs-skill-svg">${renderSkillGlyphSvg(hero.id, 'P', sig)}</span>
-      <div class="bl-hs-skill-tab-meta">
-        <span class="bl-hs-skill-tab-name">${escapeHtml(detail.passive.name)}</span>
-        <span class="bl-hs-skill-tab-sub">天生被动</span>
-      </div>
-    </div>
-  </button>`;
-
-  const activeTabsHtml = detail.skills
-    .map((sk) => {
-      const selected = activeTab === sk.slot;
-      const isUlt = sk.slot === 'R';
-      const iconColor = isUlt ? '#f2b84b' : sig;
-      const safeSlot = escapeHtml(sk.slot);
-      const safeKey = escapeHtml(SKILL_KEY_LABEL[sk.slot] ?? sk.keyLabel);
-      const tabFormula = formatSkillFormula(sk.def);
-      const titleAttr = tabFormula.formulaText
-        ? ` title="${escapeHtml(tabFormula.formulaText)}"`
-        : '';
-      return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" tabindex="${selected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel"${titleAttr}>
-        <div class="bl-hs-skill-tab-top">
-          <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
-          <span class="bl-hs-skill-cost">${escapeHtml(sk.manaCostShort)} · ${escapeHtml(sk.cooldownShort)}</span>
-        </div>
-        <div class="bl-hs-skill-tab-body">
-          <span class="bl-hs-skill-svg">${renderSkillGlyphSvg(hero.id, sk.slot, iconColor)}</span>
-          <div class="bl-hs-skill-tab-meta">
-            <span class="bl-hs-skill-tab-name">${escapeHtml(sk.def.name)}</span>
-            <span class="bl-hs-skill-tab-sub">${escapeHtml(sk.unlockLabel)}</span>
-          </div>
-        </div>
-      </button>`;
-    })
-    .join('');
-
-  const skillDetailHtml = renderSkillDetailHtml(detail, activeTab);
-
-  const itemsHtml = detail.recommendedItems
-    .map((rec) => {
-      const passiveTooltip =
-        rec.item.passiveName && rec.item.passiveDesc
-          ? `【${rec.item.passiveName}】${rec.item.passiveDesc}`
-          : '';
-      const fullTitle = [rec.item.name, rec.statLabels.join(' · '), passiveTooltip]
-        .filter(Boolean)
-        .join(' | ');
-
-      const routeParts = [
-        ...rec.components.map(
-          (comp) =>
-            `<span class="bl-hs-route-comp">${escapeHtml(comp.name)}<em>${formatCompactNumber(comp.cost)}</em></span>`,
-        ),
-        ...(rec.combineCost > 0
-          ? [
-              `<span class="bl-hs-route-fee">合成费 ${formatCompactNumber(rec.combineCost)}g</span>`,
-            ]
-          : []),
-      ];
-      const routeChipsHtml =
-        routeParts.length > 0
-          ? routeParts.join('<span class="bl-hs-route-plus">+</span>')
-          : `<span class="bl-hs-route-fee">直购 ${formatCompactNumber(rec.totalCost)}g</span>`;
-
-      return `<div class="bl-hs-item-card" title="${escapeHtml(fullTitle)}" data-testid="rec-item-${escapeHtml(rec.itemId)}">
-        <div class="bl-hs-item-icon">${renderItemIconSvg(rec.item.iconShape, rec.accentColor, rec.item.tier)}</div>
-        <div class="bl-hs-item-body">
-          <div class="bl-hs-item-top">
-            <span class="bl-hs-item-name">${escapeHtml(rec.item.name)}</span>
-            <span class="bl-hs-item-stats">${escapeHtml(rec.statSummary)}</span>
-            <span class="bl-hs-item-cost">${formatCompactNumber(rec.totalCost)}g</span>
-          </div>
-          <div class="bl-hs-item-route" data-testid="rec-item-route-${escapeHtml(rec.itemId)}">${routeChipsHtml}</div>
-        </div>
-      </div>`;
-    })
-    .join('');
-
   const diff = formatDifficultyStars(detail.difficulty);
   const oneLiner =
     (detail.oneLineRole ?? '').trim() ||
     (hero.oneLineRole ?? '').trim() ||
     hero.summary;
+  const beginnerDossierBadgeHtml = detail.isBeginnerRecommended
+    ? '<span class="bl-hs-beginner-badge bl-hs-beginner-badge--dossier" data-testid="dossier-beginner-badge">新手推荐</span>'
+    : '';
   const pairing = detail.recommendedPairing;
   const pairingChipsHtml = pairing.companions
     .map((comp) => {
       const compSig = sanitizeHexColor(comp.signatureColor, DEFAULT_BRASS_COLOR);
-      return `<button type="button" class="bl-hs-pairing-chip" style="--bl-hs-comp-sig:${compSig}" data-action="inspect-hero" data-hero-id="${escapeHtml(comp.heroId)}" data-testid="pairing-chip-${escapeHtml(comp.heroId)}" title="点击检视 ${escapeHtml(comp.name)}（${escapeHtml(comp.roleLabel)}）"><i class="bl-hs-pairing-dot" aria-hidden="true"></i>${escapeHtml(comp.laneLabel)}·<strong>${escapeHtml(comp.name)}</strong><em>${escapeHtml(comp.roleLabel)}</em></button>`;
+      return `<button type="button" class="bl-hs-pairing-chip" style="--bl-hs-comp-sig:${compSig}" data-action="inspect-hero" data-hero-id="${escapeHtml(comp.heroId)}" data-testid="pairing-chip-${escapeHtml(comp.heroId)}" title="点击检视 ${escapeHtml(comp.name)}（${escapeHtml(comp.roleLabel)}）"><i class="bl-hs-pairing-dot" aria-hidden="true"></i>${escapeHtml(comp.laneLabel)}·<strong>${escapeHtml(comp.name)}</strong></button>`;
     })
     .join('<span class="bl-hs-pairing-plus" aria-hidden="true">+</span>');
+
+  let bodyHtml: string;
+  if (!isDetails) {
+    const briefRowsHtml = detail.skills
+      .map((sk) => {
+        const isUlt = sk.slot === 'R';
+        const iconColor = isUlt ? '#f2b84b' : sig;
+        const safeSlot = escapeHtml(sk.slot);
+        const safeKey = escapeHtml(SKILL_KEY_LABEL[sk.slot] ?? sk.keyLabel);
+        return `<button type="button" class="bl-hs-brief-row${isUlt ? ' bl-hs-brief-row--ult' : ''}" data-action="open-skill-details" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-brief-${safeSlot}" title="点击查看 [${safeKey}] ${escapeHtml(sk.def.name)} 详细数据">
+          <div class="bl-hs-brief-left">
+            <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
+            <span class="bl-hs-brief-svg">${renderSkillGlyphSvg(hero.id, sk.slot, iconColor)}</span>
+            <div class="bl-hs-brief-meta">
+              <span class="bl-hs-brief-name">${escapeHtml(sk.def.name)}</span>
+              <span class="bl-hs-brief-unlock">${escapeHtml(sk.unlockLabel)}</span>
+            </div>
+          </div>
+          <span class="bl-hs-brief-text">${escapeHtml(sk.def.summary)}</span>
+        </button>`;
+      })
+      .join('');
+
+    bodyHtml = `
+      <div class="bl-hs-overview-panel" data-testid="dossier-overview-panel">
+        <div class="bl-hs-brief-list" role="group" aria-label="四个核心技能简介">
+          ${briefRowsHtml}
+        </div>
+        <button type="button" class="bl-hs-passive-brief" data-action="open-skill-details" data-skill-slot="P" data-testid="skill-brief-P" title="点击展开被动详细机制与短板注意">
+          <span class="bl-hs-keycap bl-hs-keycap--passive">被动</span>
+          <span class="bl-hs-passive-brief-name">${escapeHtml(detail.passive.name)}</span>
+          <span class="bl-hs-passive-brief-text">${escapeHtml(detail.passive.summary)}</span>
+          <span class="bl-hs-passive-brief-more">详情 ›</span>
+        </button>
+      </div>
+    `;
+  } else {
+    const statItems: readonly { readonly label: string; readonly value: string }[] = [
+      { label: '生命', value: String(hero.baseStats.maxHp) },
+      { label: '法力', value: String(hero.baseStats.maxMana) },
+      {
+        label: hero.baseStats.abilityPower > 0 ? '攻/法' : '攻击',
+        value:
+          hero.baseStats.abilityPower > 0
+            ? `${hero.baseStats.attackDamage}/${hero.baseStats.abilityPower}`
+            : String(hero.baseStats.attackDamage),
+      },
+      { label: '双抗', value: `${hero.baseStats.armor}/${hero.baseStats.magicResist}` },
+      { label: '射程', value: String(hero.baseStats.attackRange) },
+      { label: '移速', value: String(hero.baseStats.moveSpeed) },
+    ];
+
+    const statsStripHtml = statItems
+      .map(
+        (s) =>
+          `<span class="bl-hs-stat-pill"><em>${escapeHtml(s.label)}</em> ${escapeHtml(s.value)}</span>`,
+      )
+      .join('');
+
+    // 被动 + Q / F / E / R 全部 5 枚独立 SVG 技能卡（WAI-ARIA roving tabindex）
+    const passiveTabSelected = activeTab === 'P';
+    const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" tabindex="${passiveTabSelected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel">
+      <div class="bl-hs-skill-tab-top">
+        <span class="bl-hs-keycap bl-hs-keycap--passive">被动</span>
+        <span class="bl-hs-skill-cost">常驻</span>
+      </div>
+      <div class="bl-hs-skill-tab-body">
+        <span class="bl-hs-skill-svg">${renderSkillGlyphSvg(hero.id, 'P', sig)}</span>
+        <div class="bl-hs-skill-tab-meta">
+          <span class="bl-hs-skill-tab-name">${escapeHtml(detail.passive.name)}</span>
+          <span class="bl-hs-skill-tab-sub">天生被动</span>
+        </div>
+      </div>
+    </button>`;
+
+    const activeTabsHtml = detail.skills
+      .map((sk) => {
+        const selected = activeTab === sk.slot;
+        const isUlt = sk.slot === 'R';
+        const iconColor = isUlt ? '#f2b84b' : sig;
+        const safeSlot = escapeHtml(sk.slot);
+        const safeKey = escapeHtml(SKILL_KEY_LABEL[sk.slot] ?? sk.keyLabel);
+        const tabFormula = formatSkillFormula(sk.def);
+        const titleAttr = tabFormula.formulaText
+          ? ` title="${escapeHtml(tabFormula.formulaText)}"`
+          : '';
+        return `<button type="button" role="tab" id="bl-hs-tab-${safeSlot}" class="bl-hs-skill-tab${isUlt ? ' bl-hs-skill-tab--ult' : ''}${selected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-tab-${safeSlot}" aria-selected="${selected ? 'true' : 'false'}" tabindex="${selected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel"${titleAttr}>
+          <div class="bl-hs-skill-tab-top">
+            <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
+            <span class="bl-hs-skill-cost">${escapeHtml(sk.manaCostShort)}·${escapeHtml(sk.cooldownShort)}</span>
+          </div>
+          <div class="bl-hs-skill-tab-body">
+            <span class="bl-hs-skill-svg">${renderSkillGlyphSvg(hero.id, sk.slot, iconColor)}</span>
+            <div class="bl-hs-skill-tab-meta">
+              <span class="bl-hs-skill-tab-name">${escapeHtml(sk.def.name)}</span>
+              <span class="bl-hs-skill-tab-sub">${escapeHtml(sk.unlockLabel)}</span>
+            </div>
+          </div>
+        </button>`;
+      })
+      .join('');
+
+    const skillDetailHtml = renderSkillDetailHtml(detail, activeTab);
+
+    const itemsHtml = detail.recommendedItems
+      .map((rec) => {
+        const passiveTooltip =
+          rec.item.passiveName && rec.item.passiveDesc
+            ? `【${rec.item.passiveName}】${rec.item.passiveDesc}`
+            : '';
+        const fullTitle = [rec.item.name, rec.statLabels.join(' · '), passiveTooltip]
+          .filter(Boolean)
+          .join(' | ');
+
+        const routeParts = [
+          ...rec.components.map(
+            (comp) =>
+              `<span class="bl-hs-route-comp">${escapeHtml(comp.name)}<em>${formatCompactNumber(comp.cost)}</em></span>`,
+          ),
+          ...(rec.combineCost > 0
+            ? [
+                `<span class="bl-hs-route-fee">合成费 ${formatCompactNumber(rec.combineCost)}g</span>`,
+              ]
+            : []),
+        ];
+        const routeChipsHtml =
+          routeParts.length > 0
+            ? routeParts.join('<span class="bl-hs-route-plus">+</span>')
+            : `<span class="bl-hs-route-fee">直购 ${formatCompactNumber(rec.totalCost)}g</span>`;
+
+        return `<div class="bl-hs-item-card" title="${escapeHtml(fullTitle)}" data-testid="rec-item-${escapeHtml(rec.itemId)}">
+          <div class="bl-hs-item-icon">${renderItemIconSvg(rec.item.iconShape, rec.accentColor, rec.item.tier)}</div>
+          <div class="bl-hs-item-body">
+            <div class="bl-hs-item-top">
+              <span class="bl-hs-item-name">${escapeHtml(rec.item.name)}</span>
+              <span class="bl-hs-item-stats">${escapeHtml(rec.statSummary)}</span>
+              <span class="bl-hs-item-cost">${formatCompactNumber(rec.totalCost)}g</span>
+            </div>
+            <div class="bl-hs-item-route" data-testid="rec-item-route-${escapeHtml(rec.itemId)}">${routeChipsHtml}</div>
+          </div>
+        </div>`;
+      })
+      .join('');
+
+    bodyHtml = `
+      <div class="bl-hs-details-panel" data-testid="dossier-details-panel">
+        <div class="bl-hs-stats-strip">${statsStripHtml}</div>
+
+        <div class="bl-hs-skills-block">
+          <div class="bl-hs-skill-tabs" role="tablist" aria-label="英雄技能详情">
+            ${passiveTabHtml}
+            ${activeTabsHtml}
+          </div>
+          <div class="bl-hs-skill-detail-host" data-role="skill-detail-host">${skillDetailHtml}</div>
+        </div>
+
+        <div class="bl-hs-items-block">
+          <div class="bl-hs-section-head">
+            <span class="bl-hs-section-title">推荐 4 件核心成品出装</span>
+            <span class="bl-hs-section-note">基础件 A + 基础件 B + 合成费（悬停看被动）</span>
+          </div>
+          <div class="bl-hs-items-grid" data-testid="recommended-items-grid">${itemsHtml}</div>
+        </div>
+      </div>
+    `;
+  }
 
   return `
     <div class="bl-hs-dossier-head" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}">
@@ -1517,7 +1601,8 @@ export function renderInspectedDossierHtml(
             <h2 class="bl-hs-dossier-name">${escapeHtml(hero.name)}</h2>
             <span class="bl-hs-dossier-title">${escapeHtml(hero.title)}</span>
             <span class="bl-hs-role-tag bl-hs-role-tag--dossier">${escapeHtml(detail.roleLabel)}</span>
-            <span class="bl-hs-diff-pill" role="img" data-testid="dossier-difficulty" title="操作难度：${diff.level}/5 星（${escapeHtml(diff.label)}）" aria-label="难度 ${diff.level}/5 星，${escapeHtml(diff.label)}">难度 ${renderDifficultyStarsHtml(diff.level)}<em>${escapeHtml(diff.label)}</em></span>
+            <span class="bl-hs-diff-pill" role="img" data-testid="dossier-difficulty" title="操作难度：${diff.level}/5 星（${escapeHtml(diff.label)}）" aria-label="难度 ${diff.level}/5 星，${escapeHtml(diff.label)}">${renderDifficultyStarsHtml(diff.level)}<em>${escapeHtml(diff.label)}</em></span>
+            ${beginnerDossierBadgeHtml}
             <span class="bl-hs-slot-badge ${assignedSlotClass ? `bl-hs-slot-badge--${assignedSlotClass}` : 'bl-hs-slot-badge--bench'}">${escapeHtml(detail.slotLabel)}</span>
           </div>
           <div class="bl-hs-dossier-actions" role="group" aria-label="快速编入当前检视英雄">
@@ -1526,8 +1611,7 @@ export function renderInspectedDossierHtml(
             <button type="button" class="bl-hs-dossier-btn${c2Active ? ' bl-hs-dossier-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(detail.heroId)}" data-slot="companion2" data-testid="dossier-assign-companion2" aria-pressed="${c2Active ? 'true' : 'false'}">${c2Active ? '已在随从2' : '编入随从2'}</button>
           </div>
         </div>
-        <p class="bl-hs-dossier-summary" data-testid="dossier-oneliner" title="${escapeHtml(hero.summary)}"><span class="bl-hs-oneliner-tag">一句话定位</span><span>${escapeHtml(oneLiner)}</span></p>
-        <div class="bl-hs-stats-strip">${statsStripHtml}</div>
+        <p class="bl-hs-dossier-summary" data-testid="dossier-oneliner" title="${escapeHtml(hero.summary)}"><span class="bl-hs-oneliner-tag">定位</span><span>${escapeHtml(oneLiner)}</span></p>
       </div>
     </div>
 
@@ -1540,36 +1624,12 @@ export function renderInspectedDossierHtml(
       <button type="button" class="bl-hs-pairing-apply${pairing.isActiveInSquad ? ' bl-hs-pairing-apply--active' : ''}" data-action="apply-hero-pairing" data-hero-id="${escapeHtml(detail.heroId)}" data-testid="apply-hero-pairing" aria-pressed="${pairing.isActiveInSquad ? 'true' : 'false'}">${pairing.isActiveInSquad ? '已套用搭配' : '一键套用搭配'}</button>
     </div>
 
-    <div class="bl-hs-profile-grid">
-      <div class="bl-hs-profile-box bl-hs-profile-box--strengths">
-        <span class="bl-hs-profile-label">核心优势</span>
-        <ul class="bl-hs-strength-list">${strengthsHtml}</ul>
-      </div>
-      <div class="bl-hs-profile-box bl-hs-profile-box--tradeoff">
-        <span class="bl-hs-profile-label">短板与注意</span>
-        <p class="bl-hs-tradeoff-text">${escapeHtml(hero.tradeoff)}</p>
-      </div>
+    <div class="bl-hs-mode-bar">
+      <span class="bl-hs-section-title">${isDetails ? '详细数据（面板 · 技能公式 · 推荐出装）' : '核心技能简介（点击任意技能可展开公式）'}</span>
+      <button type="button" class="bl-hs-mode-toggle${isDetails ? ' bl-hs-mode-toggle--open' : ''}" data-action="toggle-dossier-mode" data-testid="toggle-detailed-data" aria-expanded="${isDetails ? 'true' : 'false'}">${isDetails ? '收起详细数据 ▴' : '详细数据（公式 · 出装） ▾'}</button>
     </div>
 
-    <div class="bl-hs-skills-block">
-      <div class="bl-hs-section-head">
-        <span class="bl-hs-section-title">技能档案（被动 + Q / F / E / R）</span>
-        <span class="bl-hs-section-note">点击任意技能切换「何时施放 / 何时留手」战术解析</span>
-      </div>
-      <div class="bl-hs-skill-tabs" role="tablist" aria-label="英雄技能详情">
-        ${passiveTabHtml}
-        ${activeTabsHtml}
-      </div>
-      <div class="bl-hs-skill-detail-host" data-role="skill-detail-host">${skillDetailHtml}</div>
-    </div>
-
-    <div class="bl-hs-items-block">
-      <div class="bl-hs-section-head">
-        <span class="bl-hs-section-title">推荐 4 件核心成品出装</span>
-        <span class="bl-hs-section-note">基础件 A + 基础件 B + 合成费（悬停查看被动特效）</span>
-      </div>
-      <div class="bl-hs-items-grid" data-testid="recommended-items-grid">${itemsHtml}</div>
-    </div>
+    ${bodyHtml}
   `;
 }
 
@@ -1667,13 +1727,14 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
 export function renderHeroSelectHtml(
   vm: HeroSelectViewModel,
   inspectedSkillSlot: InspectedSkillSlot = 'Q',
+  dossierMode: DossierViewMode = 'overview',
 ): string {
   return `
     <section class="bl-hs-shell" data-testid="hero-select-shell" aria-label="烽垣三路英雄选择与开局编队">
       <header class="bl-hs-header" data-role="header">${renderHeroSelectHeaderHtml(vm)}</header>
       <div class="bl-hs-body">
         <section class="bl-hs-roster-pane" data-role="roster" aria-label="6 名英雄名册">${renderRosterPaneHtml(vm)}</section>
-        <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案">${renderInspectedDossierHtml(vm, inspectedSkillSlot)}</aside>
+        <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案">${renderInspectedDossierHtml(vm, inspectedSkillSlot, dossierMode)}</aside>
       </div>
       <footer class="bl-hs-footer" data-role="footer" aria-label="出征编队与分路配置">${renderSquadFooterHtml(vm)}</footer>
     </section>
@@ -1710,6 +1771,7 @@ export function mountHeroSelect(
   let destroyed = false;
   let currentVm: HeroSelectViewModel = buildHeroSelectViewModel(initialInput);
   let inspectedSkillSlot: InspectedSkillSlot = 'Q';
+  let dossierMode: DossierViewMode = 'overview';
   let isKeyboardMode = false;
   let pendingFocusTestId: string | null = null;
 
@@ -1748,7 +1810,7 @@ export function mountHeroSelect(
       '[data-role="skill-detail-host"]',
     );
     if (!detailHost) {
-      dossierEl.innerHTML = renderInspectedDossierHtml(vm, slot);
+      dossierEl.innerHTML = renderInspectedDossierHtml(vm, slot, dossierMode);
       return;
     }
     const tabs = dossierEl.querySelectorAll<HTMLElement>(
@@ -1837,12 +1899,19 @@ export function mountHeroSelect(
       syncRosterInspectedInPlace(vm.inspectedHeroId);
     }
 
-    const dossierContentKey = `${squadKey}|${vm.inspectedHeroId}`;
+    const dossierContentKey = `${squadKey}|${vm.inspectedHeroId}|${dossierMode}`;
     if (dossierContentKey !== lastDossierContentKey) {
       lastDossierContentKey = dossierContentKey;
       lastDossierSkillSlot = inspectedSkillSlot;
-      dossierEl.innerHTML = renderInspectedDossierHtml(vm, inspectedSkillSlot);
-    } else if (inspectedSkillSlot !== lastDossierSkillSlot) {
+      dossierEl.innerHTML = renderInspectedDossierHtml(
+        vm,
+        inspectedSkillSlot,
+        dossierMode,
+      );
+    } else if (
+      dossierMode === 'details' &&
+      inspectedSkillSlot !== lastDossierSkillSlot
+    ) {
       lastDossierSkillSlot = inspectedSkillSlot;
       syncDossierSkillInPlace(vm, inspectedSkillSlot);
     }
@@ -1892,6 +1961,17 @@ export function mountHeroSelect(
       return;
     }
     inspectedSkillSlot = nextSlot;
+    render(currentVm);
+  }
+
+  function setDossierMode(mode: DossierViewMode): void {
+    if (destroyed || (mode !== 'overview' && mode !== 'details')) {
+      return;
+    }
+    if (mode === dossierMode) {
+      return;
+    }
+    dossierMode = mode;
     render(currentVm);
   }
 
@@ -2119,6 +2199,24 @@ export function mountHeroSelect(
         }
         break;
       }
+      case 'toggle-dossier-mode': {
+        setDossierMode(dossierMode === 'overview' ? 'details' : 'overview');
+        break;
+      }
+      case 'open-skill-details': {
+        const slot = actionEl.dataset.skillSlot;
+        if (slot) {
+          inspectedSkillSlot = sanitizeSkillTab(slot);
+        }
+        if (dossierMode !== 'details') {
+          dossierMode = 'details';
+        }
+        if (isKeyboardMode || matchesFocusVisible(actionEl)) {
+          pendingFocusTestId = `skill-tab-${inspectedSkillSlot}`;
+        }
+        render(currentVm);
+        break;
+      }
       case 'assign-hero': {
         const heroId = actionEl.dataset.heroId;
         const slot = actionEl.dataset.slot;
@@ -2185,8 +2283,12 @@ export function mountHeroSelect(
     getInspectedSkillSlot(): InspectedSkillSlot {
       return inspectedSkillSlot;
     },
+    getDossierMode(): DossierViewMode {
+      return dossierMode;
+    },
     inspectHero,
     inspectSkill,
+    setDossierMode,
     assignHero,
     setCompanionLane: updateCompanionLane,
     applyPreset,

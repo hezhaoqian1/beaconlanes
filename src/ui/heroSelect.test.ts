@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import type { HeroId, LaneId } from '../data/types';
 import {
+  BEGINNER_RECOMMENDED_HERO_ID,
   DEFAULT_COMPANION_HERO_IDS,
   DEFAULT_COMPANION_LANES,
   DEFAULT_MAIN_HERO_ID,
@@ -38,21 +39,28 @@ import { formatSkillFormula } from './skillBar';
 const FORBIDDEN_DANGER_RED = `#${'ff3b5c'}`;
 
 describe('HeroSelect ViewModel sanitization & deduplication', () => {
-  it('defaults to windplume + [ironwall, starspark] on [left, right] matching balanced_lanes preset', () => {
+  it('defaults to beginner-friendly 1-star ironwall + [windplume, starspark] on [left, right] with full 5/5 coverage', () => {
     const vm = buildHeroSelectViewModel();
 
     expect(vm.mainHeroId).toBe(DEFAULT_MAIN_HERO_ID);
-    expect(vm.mainHeroId).toBe('windplume');
+    expect(vm.mainHeroId).toBe(BEGINNER_RECOMMENDED_HERO_ID);
+    expect(vm.mainHeroId).toBe('ironwall');
     expect(vm.companionHeroIds).toEqual(DEFAULT_COMPANION_HERO_IDS);
-    expect(vm.companionHeroIds).toEqual(['ironwall', 'starspark']);
+    expect(vm.companionHeroIds).toEqual(['windplume', 'starspark']);
     expect(vm.companionLanes).toEqual(DEFAULT_COMPANION_LANES);
     expect(vm.companionLanes).toEqual(['left', 'right']);
-    expect(vm.inspectedHeroId).toBe('windplume');
-    expect(vm.activePresetId).toBe('balanced_lanes');
+    expect(vm.inspectedHeroId).toBe('ironwall');
+    expect(vm.inspectedHero.isBeginnerRecommended).toBe(true);
+    expect(vm.inspectedHero.difficulty).toBe(1);
+    expect(vm.inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
+    expect(vm.coverage.coveredCount).toBe(5);
     expect(vm.roster).toHaveLength(6);
-    expect(vm.squadMembers.map((m) => m.heroId)).toEqual([
-      'windplume',
+    expect(vm.roster.filter((c) => c.isBeginnerRecommended).map((c) => c.heroId)).toEqual([
       'ironwall',
+    ]);
+    expect(vm.squadMembers.map((m) => m.heroId)).toEqual([
+      'ironwall',
+      'windplume',
       'starspark',
     ]);
     expect(vm.hasDuplicateCompanionLane).toBe(false);
@@ -98,10 +106,10 @@ describe('HeroSelect ViewModel sanitization & deduplication', () => {
       companionLanes: ['top', 'toString'],
       inspectedHeroId: 'valueOf',
     });
-    expect(dirty.mainHeroId).toBe('windplume');
-    expect(dirty.companionHeroIds).toEqual(['ironwall', 'starspark']);
+    expect(dirty.mainHeroId).toBe('ironwall');
+    expect(dirty.companionHeroIds).toEqual(['windplume', 'starspark']);
     expect(dirty.companionLanes).toEqual(['left', 'right']);
-    expect(dirty.inspectedHeroId).toBe('windplume');
+    expect(dirty.inspectedHeroId).toBe('ironwall');
   });
 
   it('respects valid inspectedHeroId independently from squad selection', () => {
@@ -386,18 +394,34 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     expect(wpItems[2]?.routeText).toBe('精铁短刃(300) + 精铁短刃(300) + 合成费 600g');
   });
 
-  it('renders Q/F/E/R keycaps, 5 skill SVGs, 4 item SVGs, dual tactics, and zero forbidden red across markup and CSS', () => {
+  it('defaults right dossier to clean overview (4 1-line skill briefs) and folds formulas, tactics, and items into detailed data with zero forbidden red', () => {
     const vm = buildHeroSelectViewModel({
       mainHeroId: 'windplume',
       companionHeroIds: ['ironwall', 'starspark'],
       inspectedHeroId: 'windplume',
     });
 
-    const htmlQ = renderHeroSelectHtml(vm, 'Q');
-    const htmlW = renderHeroSelectHtml(vm, 'W');
-    const htmlP = renderHeroSelectHtml(vm, 'P');
+    // 默认概览态：展示定位/星级/推荐搭配与 4 个技能各一行简介，不平铺公式/何时施放/出装网格
+    const htmlOverview = renderHeroSelectHtml(vm, 'Q');
+    expect(htmlOverview).toContain('data-testid="dossier-overview-panel"');
+    expect(htmlOverview).toContain('data-testid="toggle-detailed-data"');
+    expect(htmlOverview).toContain('aria-expanded="false"');
+    for (const slot of ['Q', 'W', 'E', 'R'] as const) {
+      expect(htmlOverview).toContain(`data-testid="skill-brief-${slot}"`);
+      expect(htmlOverview).toContain(vm.inspectedHero.hero.skills[slot].summary);
+    }
+    expect(htmlOverview).not.toContain('data-role="skill-formula"');
+    expect(htmlOverview).not.toContain('何时施放');
+    expect(htmlOverview).not.toContain('data-testid="recommended-items-grid"');
+
+    // 展开「详细数据」态：呈现全部 5 技能 Tab、Q/F/E/R 键帽、公式、何时施放/留手与 4 件推荐出装
+    const htmlQ = renderHeroSelectHtml(vm, 'Q', 'details');
+    const htmlW = renderHeroSelectHtml(vm, 'W', 'details');
+    const htmlP = renderHeroSelectHtml(vm, 'P', 'details');
 
     // 键帽显示 Q / F / E / R，选 W 槽时标题显示 [F] 而非 [W]
+    expect(htmlQ).toContain('data-testid="dossier-details-panel"');
+    expect(htmlQ).toContain('aria-expanded="true"');
     expect(htmlQ).toContain('>[Q]');
     expect(htmlW).toContain('>[F] 回风踏步<');
     expect(htmlW).not.toContain('>[W]');
@@ -429,7 +453,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       new URL('./hero-select-sandbox.html', import.meta.url),
       'utf8',
     );
-    for (const artifact of [htmlQ, htmlW, htmlP, cssText, sandboxHtml]) {
+    for (const artifact of [htmlOverview, htmlQ, htmlW, htmlP, cssText, sandboxHtml]) {
       const normalized = artifact
         .toLowerCase()
         .replaceAll('http://www.w3.org/2000/svg', '');
@@ -439,10 +463,10 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     }
   });
 
-  it('renders full skill detail and tier upgradeNote highlights across all 6 heroes with fallback and XSS safety', () => {
+  it('renders full skill detail and tier upgradeNote highlights across all 6 heroes in detailed mode with fallback and XSS safety', () => {
     // 风翎 E：包含关键数值 3.0%/4.5%、统一上限 60/85 与阶位强化
     const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
-    const wpEHtml = renderInspectedDossierHtml(wpVm, 'E');
+    const wpEHtml = renderInspectedDossierHtml(wpVm, 'E', 'details');
     expect(wpEHtml).toContain('data-testid="skill-detail-text"');
     expect(wpEHtml).toContain('3.0%/4.5%');
     expect(wpEHtml).toContain('60/85');
@@ -452,7 +476,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
 
     // 夜燕 R：包含 18%/24% 斩杀、12 级眩晕溅射与「阶位亮点」强调样式
     const nsVm = buildHeroSelectViewModel({ inspectedHeroId: 'nightswallow' });
-    const nsRHtml = renderInspectedDossierHtml(nsVm, 'R');
+    const nsRHtml = renderInspectedDossierHtml(nsVm, 'R', 'details');
     expect(nsRHtml).toContain('18%/24%');
     expect(nsRHtml).toContain('420/620');
     expect(nsRHtml).toContain('0.8 秒眩晕');
@@ -464,7 +488,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     for (const hero of HERO_LIST) {
       const heroVm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
       for (const slot of ['Q', 'W', 'E', 'R'] as const) {
-        const html = renderInspectedDossierHtml(heroVm, slot);
+        const html = renderInspectedDossierHtml(heroVm, slot, 'details');
         expect(html).toContain(hero.skills[slot].detail);
         expect(html).toContain(hero.skills[slot].upgradeNote);
         expect(html).not.toContain('>[W]');
@@ -501,12 +525,12 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
         ),
       },
     };
-    const wFallback = renderInspectedDossierHtml(edgeVm, 'W');
+    const wFallback = renderInspectedDossierHtml(edgeVm, 'W', 'details');
     expect(wFallback).toContain('>[F] 回风踏步<');
     expect(wFallback).toContain('回退摘要说明');
     expect(wFallback).not.toContain('data-testid="skill-detail-upgrade"');
 
-    const qXss = renderInspectedDossierHtml(edgeVm, 'Q');
+    const qXss = renderInspectedDossierHtml(edgeVm, 'Q', 'details');
     expect(qXss).not.toContain('<script');
     expect(qXss).not.toContain('<img');
     expect(qXss).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
@@ -528,9 +552,9 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
         ),
       },
     };
-    const pFallback = renderInspectedDossierHtml(passiveAndKeyVm, 'P');
+    const pFallback = renderInspectedDossierHtml(passiveAndKeyVm, 'P', 'details');
     expect(pFallback).toContain('被动兜底摘要');
-    const wKeyGuard = renderInspectedDossierHtml(passiveAndKeyVm, 'W');
+    const wKeyGuard = renderInspectedDossierHtml(passiveAndKeyVm, 'W', 'details');
     expect(wKeyGuard).toContain('>[F] 回风踏步<');
     expect(wKeyGuard).not.toContain('>[W]');
     expect(wKeyGuard).not.toContain('data-key-label="W"');
@@ -549,7 +573,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
         expect(skillVm.formulaText).toBe(expectedFormula.formulaText);
         expect(skillVm.formulaText.length).toBeGreaterThan(0);
 
-        const html = renderInspectedDossierHtml(heroVm, slot);
+        const html = renderInspectedDossierHtml(heroVm, slot, 'details');
         expect(html).toContain('data-role="skill-formula"');
         expect(html).toContain(expectedFormula.formulaText);
         expect(html).not.toContain('NaN');
@@ -560,45 +584,45 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       }
 
       // 被动技能卡不误渲染主动数值公式条
-      const passiveHtml = renderInspectedDossierHtml(heroVm, 'P');
+      const passiveHtml = renderInspectedDossierHtml(heroVm, 'P', 'details');
       expect(passiveHtml).not.toContain('data-role="skill-formula"');
     }
     expect(checkedCount).toBe(24);
 
     // 关键语义逐项精确核验（覆盖护盾、治疗、基础回复、百分比附伤、混伤与物理/魔法）
     const iwVm = buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' });
-    expect(renderInspectedDossierHtml(iwVm, 'Q')).toContain(
+    expect(renderInspectedDossierHtml(iwVm, 'Q', 'details')).toContain(
       '物理伤害：54 / 80 / 110 + 38% 攻击 + 3% 最大生命',
     );
-    expect(renderInspectedDossierHtml(iwVm, 'W')).toContain(
+    expect(renderInspectedDossierHtml(iwVm, 'W', 'details')).toContain(
       '护盾：70 / 106 / 142 + 6% 最大生命',
     );
-    expect(renderInspectedDossierHtml(iwVm, 'R')).toContain(
+    expect(renderInspectedDossierHtml(iwVm, 'R', 'details')).toContain(
       '物理伤害：120 / 195 + 38% 攻击 + 5.5% 最大生命',
     );
 
     const nsVm = buildHeroSelectViewModel({ inspectedHeroId: 'nightswallow' });
-    expect(renderInspectedDossierHtml(nsVm, 'W')).toContain(
+    expect(renderInspectedDossierHtml(nsVm, 'W', 'details')).toContain(
       '魔法伤害：54 / 86 / 122 + 36% 攻击 + 45% 法强',
     );
-    expect(renderInspectedDossierHtml(nsVm, 'E')).toContain(
+    expect(renderInspectedDossierHtml(nsVm, 'E', 'details')).toContain(
       '魔法伤害：60 / 105 + 50% 法强',
     );
 
     const wpVm = buildHeroSelectViewModel({ inspectedHeroId: 'windplume' });
-    const wpEHtml = renderInspectedDossierHtml(wpVm, 'E');
+    const wpEHtml = renderInspectedDossierHtml(wpVm, 'E', 'details');
     expect(wpEHtml).toContain('附伤：3% / 4.5% 目标最大生命');
     expect(wpEHtml).toContain('3.0%/4.5%');
     expect(wpEHtml).not.toContain('0.03');
 
     const lkVm = buildHeroSelectViewModel({ inspectedHeroId: 'lanternkeeper' });
-    expect(renderInspectedDossierHtml(lkVm, 'Q')).toContain(
+    expect(renderInspectedDossierHtml(lkVm, 'Q', 'details')).toContain(
       '治疗：64 / 96 / 132 + 42% 法强',
     );
-    expect(renderInspectedDossierHtml(lkVm, 'W')).toContain(
+    expect(renderInspectedDossierHtml(lkVm, 'W', 'details')).toContain(
       '护盾：98 / 146 / 195 + 44% 法强',
     );
-    expect(renderInspectedDossierHtml(lkVm, 'R')).toContain(
+    expect(renderInspectedDossierHtml(lkVm, 'R', 'details')).toContain(
       '基础回复：120 / 165 + 55% 法强',
     );
   });
@@ -721,10 +745,11 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     const renderedParts = [
       renderHeroSelectHeaderHtml(evilVm),
       renderRosterPaneHtml(evilVm),
-      renderInspectedDossierHtml(evilVm, 'Q'),
-      renderInspectedDossierHtml(evilVm, 'P'),
+      renderInspectedDossierHtml(evilVm, 'Q', 'overview'),
+      renderInspectedDossierHtml(evilVm, 'Q', 'details'),
+      renderInspectedDossierHtml(evilVm, 'P', 'details'),
       renderSquadFooterHtml(evilVm),
-      renderHeroSelectHtml(evilVm, 'W'),
+      renderHeroSelectHtml(evilVm, 'W', 'details'),
     ];
 
     for (const markup of renderedParts) {
@@ -742,11 +767,11 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
   });
 
   it('survives null/dirty inputs, avoids accidental duplicate fallback lanes, supports F skill alias, and blocks tampered slot/keyLabel XSS', () => {
-    // null 入参不抛异常
+    // null 入参不抛异常（默认回退至新手推荐铁壁 + 风翎/星火）
     const fromNull = buildHeroSelectViewModel(null as unknown as HeroSelectInput);
-    expect(fromNull.mainHeroId).toBe('windplume');
-    expect(fromNull.companionHeroIds).toEqual(['ironwall', 'starspark']);
-    expect(fromNull.inspectedHeroId).toBe('windplume');
+    expect(fromNull.mainHeroId).toBe('ironwall');
+    expect(fromNull.companionHeroIds).toEqual(['windplume', 'starspark']);
+    expect(fromNull.inspectedHeroId).toBe('ironwall');
 
     const emptyCov = analyzeSquadCoverage(null as unknown as HeroId[]);
     expect(emptyCov.coveredCount).toBe(0);
@@ -799,8 +824,9 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     const htmlF = renderInspectedDossierHtml(
       fromNull,
       'F' as unknown as InspectedSkillSlot,
+      'details',
     );
-    expect(htmlF).toContain('>[F] 回风踏步<');
+    expect(htmlF).toContain('>[F] 玄甲壁垒<');
     expect(htmlF).toContain('role="tabpanel"');
 
     // 被篡改的 slot / keyLabel 不会注入未转义属性
@@ -1118,30 +1144,55 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
         root.dispatch('click', { target: el });
       };
 
-      // 初始为默认编队；重复点击已检视/已占槽按钮不触发多余回调
-      clickByTestId('inspect-hero-windplume');
-      clickByTestId('assign-windplume-main');
+      // 初始为新手推荐默认编队（铁壁主控 + 风翎/星火）且默认处于简洁概览态；重复点击已检视/已占槽按钮不触发多余回调
+      expect(handle.getDossierMode()).toBe('overview');
+      expect(root.querySelector('[data-testid="dossier-overview-panel"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="dossier-details-panel"]')).toBeNull();
+      expect(
+        root.querySelector('[data-role="roster"]')?.innerHTML,
+      ).toContain('data-testid="beginner-recommended-badge-ironwall"');
+      clickByTestId('inspect-hero-ironwall');
+      clickByTestId('assign-ironwall-main');
       clickByTestId('lane-comp1-left');
       expect(onInspectHero).not.toHaveBeenCalled();
       expect(onSelectionChange).not.toHaveBeenCalled();
 
-      // 点击名册检视夜燕 -> 更新右侧详情并触发 onInspectHero
+      // 点击名册检视夜燕 -> 更新右侧详情并触发 onInspectHero（仍保持简洁概览态）
       clickByTestId('inspect-hero-nightswallow');
       expect(handle.getViewModel().inspectedHeroId).toBe('nightswallow');
+      expect(handle.getDossierMode()).toBe('overview');
       expect(onInspectHero).toHaveBeenCalledTimes(1);
       expect(onInspectHero).toHaveBeenLastCalledWith('nightswallow');
 
-      // 点击技能卡切换至 F (W 槽) 与被动 (P)
-      clickByTestId('skill-tab-W');
+      // 点击概览里的 F (W 槽) 技能简介行（模拟键盘 Enter 触发）-> 展开「详细数据」定位至 W 槽且平滑交接焦点至 skill-tab-W
+      const briefWBtn = root.querySelector('[data-testid="skill-brief-W"]')!;
+      expect(briefWBtn).not.toBeNull();
+      briefWBtn.focusVisible = true;
+      briefWBtn.focus();
+      root.dispatch('keydown', {
+        target: briefWBtn,
+        key: 'Enter',
+        preventDefault: vi.fn(),
+      });
+      root.dispatch('click', { target: briefWBtn });
+      expect(handle.getDossierMode()).toBe('details');
       expect(handle.getInspectedSkillSlot()).toBe('W');
+      expect(doc.activeElement?.dataset.testid).toBe('skill-tab-W');
       clickByTestId('skill-tab-P');
       expect(handle.getInspectedSkillSlot()).toBe('P');
 
-      // 在名册点击铁壁「设为主控」-> 铁壁与风翎自动互换，不重复，重置技能 tab 至 Q
-      clickByTestId('assign-ironwall-main');
+      // 点击「收起详细数据」折叠回简洁概览，再点击展开恢复详细数据
+      clickByTestId('toggle-detailed-data');
+      expect(handle.getDossierMode()).toBe('overview');
+      expect(root.querySelector('[data-testid="dossier-overview-panel"]')).not.toBeNull();
+      clickByTestId('toggle-detailed-data');
+      expect(handle.getDossierMode()).toBe('details');
+
+      // 在名册点击风翎「设为主控」-> 风翎与铁壁自动互换，不重复，重置技能 tab 至 Q
+      clickByTestId('assign-windplume-main');
       expect(handle.getSelection()).toEqual({
-        mainHeroId: 'ironwall',
-        companionHeroIds: ['windplume', 'starspark'],
+        mainHeroId: 'windplume',
+        companionHeroIds: ['ironwall', 'starspark'],
         companionLanes: ['left', 'right'],
       });
       expect(handle.getInspectedSkillSlot()).toBe('Q');
@@ -1244,6 +1295,11 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       });
       const root = container.children[0]!;
 
+      // 默认进入简洁概览态；展开「详细数据」后验证 5 枚技能 Tab 与推荐出装零重建及 WAI-ARIA roving tabindex
+      expect(handle.getDossierMode()).toBe('overview');
+      handle.setDossierMode('details');
+      expect(handle.getDossierMode()).toBe('details');
+
       // 初始 Q 技能 tab 为唯一 tabindex="0"，其余 P/W/E/R 均为 tabindex="-1"
       const tabRefs = {
         P: root.querySelector('[data-testid="skill-tab-P"]')!,
@@ -1252,7 +1308,7 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
         E: root.querySelector('[data-testid="skill-tab-E"]')!,
         R: root.querySelector('[data-testid="skill-tab-R"]')!,
       };
-      const firstRecItem = root.querySelector('[data-testid="rec-item-strider_greaves"]')!;
+      const firstRecItem = root.querySelector('[data-testid="rec-item-steadfast_treads"]')!;
       expect(tabRefs.Q.getAttribute('tabindex')).toBe('0');
       expect(tabRefs.Q.getAttribute('aria-selected')).toBe('true');
       for (const slot of ['P', 'W', 'E', 'R'] as const) {
@@ -1278,7 +1334,7 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       expect(root.querySelector('[data-testid="skill-tab-W"]')).toBe(tabRefs.W);
       expect(root.querySelector('[data-testid="skill-tab-E"]')).toBe(tabRefs.E);
       expect(root.querySelector('[data-testid="skill-tab-R"]')).toBe(tabRefs.R);
-      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).toBe(
+      expect(root.querySelector('[data-testid="rec-item-steadfast_treads"]')).toBe(
         firstRecItem,
       );
       // roving tabindex / aria-selected / active class 就地同步
@@ -1295,39 +1351,39 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       expect(updatedPanels[0]!.scrollTop).toBe(0);
       expect(updatedPanels[0]!.attributes['aria-labelledby']).toBe('bl-hs-tab-W');
 
-      // 捕获名册 6 张卡片与底部 3 张出征卡节点引用：切换检视英雄时名册与底部零 innerHTML 重建
-      const wpCard = root.querySelector('[data-testid="hero-card-windplume"]')!;
+      // 捕获名册 6 张卡片与底部 3 张出征卡节点引用：切换检视英雄（铁壁 -> 风翎）时名册与底部零 innerHTML 重建
       const iwCard = root.querySelector('[data-testid="hero-card-ironwall"]')!;
-      const wpInspectBtn = root.querySelector('[data-testid="inspect-hero-windplume"]')!;
+      const wpCard = root.querySelector('[data-testid="hero-card-windplume"]')!;
       const iwInspectBtn = root.querySelector('[data-testid="inspect-hero-ironwall"]')!;
+      const wpInspectBtn = root.querySelector('[data-testid="inspect-hero-windplume"]')!;
       const mainFooterCard = root.querySelector('[data-testid="squad-slot-main"]')!;
       const comp1FooterCard = root.querySelector('[data-testid="squad-slot-companion1"]')!;
 
-      expect(wpCard.classList.contains('bl-hs-card--inspected')).toBe(true);
-      expect(iwCard.classList.contains('bl-hs-card--inspected')).toBe(false);
+      expect(iwCard.classList.contains('bl-hs-card--inspected')).toBe(true);
+      expect(wpCard.classList.contains('bl-hs-card--inspected')).toBe(false);
       expect(mainFooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(true);
       expect(comp1FooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(false);
 
-      iwInspectBtn.focusVisible = true;
-      iwInspectBtn.focus();
-      root.dispatch('click', { target: iwInspectBtn });
+      wpInspectBtn.focusVisible = true;
+      wpInspectBtn.focus();
+      root.dispatch('click', { target: wpInspectBtn });
 
-      expect(handle.getViewModel().inspectedHeroId).toBe('ironwall');
+      expect(handle.getViewModel().inspectedHeroId).toBe('windplume');
       expect(handle.getInspectedSkillSlot()).toBe('Q');
       // 名册与底部均保持原 DOM 节点引用不变
-      expect(root.querySelector('[data-testid="hero-card-windplume"]')).toBe(wpCard);
       expect(root.querySelector('[data-testid="hero-card-ironwall"]')).toBe(iwCard);
-      expect(root.querySelector('[data-testid="inspect-hero-ironwall"]')).toBe(iwInspectBtn);
+      expect(root.querySelector('[data-testid="hero-card-windplume"]')).toBe(wpCard);
+      expect(root.querySelector('[data-testid="inspect-hero-windplume"]')).toBe(wpInspectBtn);
       expect(root.querySelector('[data-testid="squad-slot-main"]')).toBe(mainFooterCard);
       expect(root.querySelector('[data-testid="squad-slot-companion1"]')).toBe(comp1FooterCard);
       // 聚焦态与 aria-pressed / 高亮类就地翻转
-      expect(wpCard.classList.contains('bl-hs-card--inspected')).toBe(false);
-      expect(wpInspectBtn.getAttribute('aria-pressed')).toBe('false');
-      expect(iwCard.classList.contains('bl-hs-card--inspected')).toBe(true);
-      expect(iwInspectBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(iwCard.classList.contains('bl-hs-card--inspected')).toBe(false);
+      expect(iwInspectBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(wpCard.classList.contains('bl-hs-card--inspected')).toBe(true);
+      expect(wpInspectBtn.getAttribute('aria-pressed')).toBe('true');
       expect(mainFooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(false);
       expect(comp1FooterCard.classList.contains('bl-hs-member-card--inspected')).toBe(true);
-      expect(doc.activeElement).toBe(iwInspectBtn);
+      expect(doc.activeElement).toBe(wpInspectBtn);
 
       // 切换至未上阵英雄（夜燕）时底部 3 卡均取消 inspected 高亮
       handle.inspectHero('nightswallow');
@@ -1458,11 +1514,16 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
         root.dispatch('click', { target: el });
       };
 
-      // 默认风翎配铁壁+星火，推荐搭配默认已激活
+      // 默认铁壁（1★ 新手推荐）配风翎+星火，推荐搭配默认已激活
+      expect(handle.getViewModel().inspectedHeroId).toBe('ironwall');
+      expect(handle.getViewModel().inspectedHero.isBeginnerRecommended).toBe(true);
       expect(handle.getViewModel().inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
       expect(
         root.querySelector('[data-testid="apply-hero-pairing"]')?.getAttribute('aria-pressed'),
       ).toBe('true');
+      expect(
+        root.querySelector('[data-role="dossier"]')?.innerHTML,
+      ).toContain('data-testid="dossier-beginner-badge"');
 
       // 点击推荐搭配里的「星火术士」筹码 -> 切去检视星火术士
       clickByTestId('pairing-chip-starspark');
