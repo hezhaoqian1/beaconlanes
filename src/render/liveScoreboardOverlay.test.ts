@@ -1159,6 +1159,21 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
           .map((el) => el.textContent);
         expect(heroTags).toContain('星坛游走');
 
+        // 20-wave timeline strip renders all 20 pips with live hover/focus readout & clean reset
+        const timelineWrap = body.findFirst((el) => el.dataset.testid === 'modal-wave-timeline')!;
+        expect(timelineWrap.classList.contains('is-hidden')).toBe(false);
+        const timelinePips = body.findAll((el) => el.dataset.testid === 'wave-timeline-pip');
+        expect(timelinePips).toHaveLength(report.maxWaves);
+        expect(timelinePips[4].classList.contains('is-boss')).toBe(true);
+        const timelineGrid = body.findFirst((el) => el.dataset.testid === 'modal-wave-timeline-grid')!;
+        const timelineReadout = body.findFirst((el) => el.dataset.testid === 'modal-wave-timeline-readout')!;
+        timelineGrid.dispatch('mouseover', { target: timelinePips[4] });
+        expect(timelineReadout.classList.contains('is-visible')).toBe(true);
+        expect(timelineReadout.textContent).toContain('第 5 波');
+        timelineGrid.dispatch('mouseleave');
+        expect(timelineReadout.classList.contains('is-visible')).toBe(false);
+        expect(timelineReadout.textContent).toBe('');
+
         const copyBtn = body.findFirst((el) => el.dataset.testid === 'settlement-copy-seed')!;
         const retryBtn = body.findFirst((el) => el.dataset.testid === 'settlement-retry-same-seed')!;
 

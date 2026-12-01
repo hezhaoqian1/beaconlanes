@@ -1263,6 +1263,172 @@ const HUD_CSS = `
   grid-template-columns: repeat(3, 1fr);
   gap: 5px;
 }
+.bl-hud-wave-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(132, 158, 214, 0.22);
+}
+.bl-hud-wave-timeline.is-hidden {
+  display: none;
+}
+.bl-hud-wave-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+}
+.bl-hud-wave-timeline-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: #d6e4ff;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bl-hud-wave-timeline-legend {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 10.5px;
+  color: #9cb4e0;
+  white-space: nowrap;
+}
+.bl-hud-wave-timeline-legend.is-hidden {
+  display: none;
+}
+.bl-hud-wave-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.bl-hud-wave-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.bl-hud-wave-legend-dot.is-clean {
+  background: #3de09a;
+}
+.bl-hud-wave-legend-dot.is-tower-loss {
+  background: #f2b84b;
+}
+.bl-hud-wave-legend-dot.is-beacon-hit {
+  background: #ff4b6e;
+}
+.bl-hud-wave-legend-mark {
+  font-size: 10px;
+  line-height: 1;
+}
+.bl-hud-wave-legend-mark.is-boss {
+  color: #e4b4ff;
+}
+.bl-hud-wave-legend-mark.is-beast {
+  color: #62e6c5;
+}
+.bl-hud-wave-timeline-readout {
+  display: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffe7a8;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-wave-timeline-readout.is-visible {
+  display: block;
+}
+.bl-hud-wave-timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 3px;
+}
+.bl-hud-wave-pip {
+  position: relative;
+  appearance: none;
+  pointer-events: auto;
+  cursor: default;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(110, 132, 184, 0.24);
+  background: rgba(20, 28, 54, 0.62);
+  color: #6c80ab;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+.bl-hud-wave-pip:hover,
+.bl-hud-wave-pip:focus-visible {
+  transform: translateY(-1px);
+  outline: none;
+  border-color: #ffe394;
+  box-shadow: 0 0 0 1px rgba(255, 227, 148, 0.45);
+  z-index: 1;
+}
+.bl-hud-wave-pip.is-clean {
+  background: rgba(20, 68, 56, 0.68);
+  border-color: rgba(61, 224, 154, 0.54);
+  color: #a6f8d4;
+}
+.bl-hud-wave-pip.is-tower_loss {
+  background: rgba(84, 58, 16, 0.72);
+  border-color: rgba(242, 184, 75, 0.72);
+  color: #ffe5a3;
+}
+.bl-hud-wave-pip.is-beacon_hit {
+  background: rgba(110, 22, 44, 0.76);
+  border-color: rgba(255, 84, 114, 0.78);
+  color: #ffc4d0;
+}
+.bl-hud-wave-pip.is-fatal {
+  background: rgba(164, 22, 50, 0.92);
+  border-color: #ff3b5c;
+  color: #fff2f5;
+  box-shadow: 0 0 0 1px rgba(255, 59, 92, 0.5);
+}
+.bl-hud-wave-pip.is-boss {
+  border-top-width: 2px;
+  border-top-color: #d896ff;
+}
+.bl-hud-wave-pip.is-boss.is-crown {
+  border-top-color: #ffe28a;
+}
+.bl-hud-wave-pip.is-beast {
+  border-bottom-width: 2px;
+  border-bottom-color: #62e6c5;
+}
+.bl-hud-wave-pip-mark {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  font-size: 7px;
+  line-height: 1;
+  pointer-events: none;
+}
+.bl-hud-wave-pip-mark.is-boss {
+  color: #e9c2ff;
+}
+.bl-hud-wave-pip.is-crown .bl-hud-wave-pip-mark.is-boss {
+  color: #ffe58f;
+}
+.bl-hud-wave-pip-mark.is-beast {
+  top: auto;
+  bottom: 1px;
+  color: #7bf0d3;
+}
 .bl-hud-lane-tier {
   padding: 3px 5px;
   border-radius: 4px;
@@ -2401,6 +2567,11 @@ export class M0Hud {
   private readonly modalDefenseTitleEl: HTMLSpanElement;
   private readonly modalLanesEl: HTMLDivElement;
   private readonly modalLaneChips: Record<LaneId, HTMLDivElement>;
+  private readonly modalTimelineWrapEl: HTMLDivElement;
+  private readonly modalTimelineTitleEl: HTMLSpanElement;
+  private readonly modalTimelineLegendEl: HTMLDivElement;
+  private readonly modalTimelineReadoutEl: HTMLSpanElement;
+  private readonly modalTimelineGridEl: HTMLDivElement;
   private readonly modalMetaEl: HTMLSpanElement;
   private readonly modalHeroesEl: HTMLDivElement;
   private readonly modalHeroRowsEl: HTMLDivElement;
@@ -3077,7 +3248,89 @@ export class M0Hud {
       modalLaneChipsPartial[lane] = chip;
     }
     this.modalLaneChips = modalLaneChipsPartial as Record<LaneId, HTMLDivElement>;
-    this.modalDefenseEl.append(defenseHead, this.modalLanesEl);
+
+    // Compact single-row wave-by-wave defense timeline strip inside the defense panel
+    this.modalTimelineWrapEl = document.createElement('div');
+    this.modalTimelineWrapEl.className = 'bl-hud-wave-timeline is-hidden';
+    this.modalTimelineWrapEl.dataset.testid = 'modal-wave-timeline';
+
+    const timelineHead = document.createElement('div');
+    timelineHead.className = 'bl-hud-wave-timeline-head';
+    this.modalTimelineTitleEl = document.createElement('span');
+    this.modalTimelineTitleEl.className = 'bl-hud-wave-timeline-title';
+    this.modalTimelineTitleEl.textContent = '20 波战况时间轴';
+
+    this.modalTimelineLegendEl = document.createElement('div');
+    this.modalTimelineLegendEl.className = 'bl-hud-wave-timeline-legend';
+    for (const [cls, txt] of [
+      ['is-clean', '稳守'],
+      ['is-tower-loss', '失塔'],
+      ['is-beacon-hit', '伤烽火'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-hud-wave-legend-item';
+      const dot = document.createElement('span');
+      dot.className = `bl-hud-wave-legend-dot ${cls}`;
+      item.append(dot, document.createTextNode(txt));
+      this.modalTimelineLegendEl.append(item);
+    }
+    for (const [cls, sym, txt] of [
+      ['is-boss', '★', '首领'],
+      ['is-beast', '◆', '巨兽'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-hud-wave-legend-item';
+      const mk = document.createElement('span');
+      mk.className = `bl-hud-wave-legend-mark ${cls}`;
+      mk.textContent = sym;
+      item.append(mk, document.createTextNode(txt));
+      this.modalTimelineLegendEl.append(item);
+    }
+
+    this.modalTimelineReadoutEl = document.createElement('span');
+    this.modalTimelineReadoutEl.className = 'bl-hud-wave-timeline-readout';
+    this.modalTimelineReadoutEl.dataset.testid = 'modal-wave-timeline-readout';
+    timelineHead.append(
+      this.modalTimelineTitleEl,
+      this.modalTimelineLegendEl,
+      this.modalTimelineReadoutEl,
+    );
+
+    this.modalTimelineGridEl = document.createElement('div');
+    this.modalTimelineGridEl.className = 'bl-hud-wave-timeline-grid';
+    this.modalTimelineGridEl.dataset.testid = 'modal-wave-timeline-grid';
+    const showPipReadout = (ev: Event) => {
+      let cur = ev.target as HTMLElement | null;
+      let pip: HTMLElement | null =
+        typeof cur?.closest === 'function'
+          ? (cur.closest('[data-testid="wave-timeline-pip"]') as HTMLElement | null)
+          : null;
+      while (!pip && cur && cur !== this.modalTimelineGridEl) {
+        if (cur.dataset?.testid === 'wave-timeline-pip') {
+          pip = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      const tip = pip?.dataset?.tooltip;
+      if (tip) {
+        this.modalTimelineReadoutEl.textContent = tip;
+        this.modalTimelineReadoutEl.classList.add('is-visible');
+        this.modalTimelineLegendEl.classList.add('is-hidden');
+      }
+    };
+    const clearPipReadout = () => {
+      this.modalTimelineReadoutEl.textContent = '';
+      this.modalTimelineReadoutEl.classList.remove('is-visible');
+      this.modalTimelineLegendEl.classList.remove('is-hidden');
+    };
+    this.bindListener(this.modalTimelineGridEl, 'mouseover', showPipReadout);
+    this.bindListener(this.modalTimelineGridEl, 'focusin', showPipReadout);
+    this.bindListener(this.modalTimelineGridEl, 'mouseleave', clearPipReadout);
+    this.bindListener(this.modalTimelineGridEl, 'focusout', clearPipReadout);
+
+    this.modalTimelineWrapEl.append(timelineHead, this.modalTimelineGridEl);
+    this.modalDefenseEl.append(defenseHead, this.modalLanesEl, this.modalTimelineWrapEl);
 
     // Row 2: Two-column core split (Heroes stats | Key moments & defeat diagnosis)
     const modalBody = document.createElement('div');
@@ -3825,6 +4078,11 @@ export class M0Hud {
     } else {
       this.modalHeroRowsEl.textContent = '';
       this.modalMomentsEl.textContent = '';
+      this.modalTimelineGridEl.textContent = '';
+      this.modalTimelineWrapEl.classList.add('is-hidden');
+      this.modalTimelineReadoutEl.textContent = '';
+      this.modalTimelineReadoutEl.classList.remove('is-visible');
+      this.modalTimelineLegendEl.classList.remove('is-hidden');
     }
 
     if (!outcome) {
@@ -5218,6 +5476,60 @@ export class M0Hud {
 
         chip.append(top, tiersWrap, foot);
       }
+    }
+
+    // 1b. Compact wave-by-wave defense timeline strip
+    this.modalTimelineGridEl.textContent = '';
+    this.modalTimelineReadoutEl.textContent = '';
+    this.modalTimelineReadoutEl.classList.remove('is-visible');
+    this.modalTimelineLegendEl.classList.remove('is-hidden');
+    const timeline = report.waveTimeline ?? [];
+    if (timeline.length > 0) {
+      this.modalTimelineWrapEl.classList.remove('is-hidden');
+      this.modalTimelineTitleEl.textContent = `${timeline.length} 波战况时间轴`;
+      this.modalTimelineGridEl.style.gridTemplateColumns = `repeat(${timeline.length}, minmax(0, 1fr))`;
+      for (let i = 0; i < timeline.length; i++) {
+        const node = timeline[i];
+        const pip = document.createElement('button');
+        pip.type = 'button';
+        let cls = `bl-hud-wave-pip is-${node.status}`;
+        if (node.isBossWave) {
+          cls += ' is-boss';
+        }
+        if (node.crownShattered) {
+          cls += ' is-crown';
+        }
+        if (node.beastSlain) {
+          cls += ' is-beast';
+        }
+        pip.className = cls;
+        pip.title = node.tooltip;
+        pip.setAttribute('aria-label', node.tooltip);
+        pip.dataset.testid = 'wave-timeline-pip';
+        pip.dataset.wave = String(node.wave);
+        pip.dataset.status = node.status;
+        pip.dataset.tooltip = node.tooltip;
+
+        const numSpan = document.createElement('span');
+        numSpan.textContent = String(node.wave);
+        pip.append(numSpan);
+
+        if (node.isBossWave) {
+          const bossMark = document.createElement('span');
+          bossMark.className = 'bl-hud-wave-pip-mark is-boss';
+          bossMark.textContent = '★';
+          pip.append(bossMark);
+        }
+        if (node.beastSlain) {
+          const beastMark = document.createElement('span');
+          beastMark.className = 'bl-hud-wave-pip-mark is-beast';
+          beastMark.textContent = '◆';
+          pip.append(beastMark);
+        }
+        this.modalTimelineGridEl.append(pip);
+      }
+    } else {
+      this.modalTimelineWrapEl.classList.add('is-hidden');
     }
 
     // 2. Hero performance breakdown (Damage Dealt / Damage Taken / Healing + Shield)

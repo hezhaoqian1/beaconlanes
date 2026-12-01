@@ -571,4 +571,144 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     expect(m0DefeatWorstWave.highlights[1].title).toContain('中路');
     expect(m0DefeatWorstWave.highlights[1].title).not.toContain('左翼');
   });
+
+  it('builds a deterministic 20-wave timeline with clean/tower_loss/beacon_hit/fatal/unreached statuses and boss/beast metadata', () => {
+    const defeatReport = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: false,
+        wave: 12,
+        maxWaves: 20,
+        beaconHp: 0,
+        fatalWave: 12,
+        fatalLane: 'right',
+        waves: [
+          {
+            wave: 5,
+            isBossWave: true,
+            bossName: '裂垣铁颚',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 800, mid: 1400, right: 600 },
+            towersLostByLane: { left: 0, mid: 1, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+          {
+            wave: 6,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: true,
+            towerDamageByLane: { left: 400, mid: 500, right: 400 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+          {
+            wave: 10,
+            isBossWave: true,
+            bossName: '幽帷织夜者',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1200, mid: 1500, right: 2200 },
+            towersLostByLane: { left: 0, mid: 0, right: 1 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 450 },
+            totalBeaconDamage: 450,
+            minBeaconHpAfterWave: 2050,
+            minInnerHpPctByLane: { left: 100, mid: 95, right: 60 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+          {
+            wave: 12,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 600, mid: 900, right: 1800 },
+            towersLostByLane: { left: 0, mid: 0, right: 1 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 2050 },
+            totalBeaconDamage: 2050,
+            minBeaconHpAfterWave: 0,
+            minInnerHpPctByLane: { left: 100, mid: 92, right: 0 },
+            heroDeaths: 2,
+            playerDeaths: 1,
+          },
+        ],
+      }),
+    );
+
+    const tl = defeatReport.waveTimeline;
+    expect(tl).toHaveLength(20);
+    // W1 reached & clean
+    expect(tl[0].status).toBe('clean');
+    expect(tl[0].reached).toBe(true);
+    expect(tl[0].tooltip).toContain('稳守无失塔');
+    // W5 Boss slain + 1 tower lost
+    expect(tl[4].status).toBe('tower_loss');
+    expect(tl[4].isBossWave).toBe(true);
+    expect(tl[4].bossSlain).toBe(true);
+    expect(tl[4].tooltip).toContain('裂垣铁颚·已斩杀');
+    expect(tl[4].tooltip).toContain('失塔 1 座');
+    // W6 Beast slain & clean
+    expect(tl[5].status).toBe('clean');
+    expect(tl[5].beastSlain).toBe(true);
+    expect(tl[5].tooltip).toContain('斩夜幕巨兽');
+    // W10 Boss + beacon hit
+    expect(tl[9].status).toBe('beacon_hit');
+    expect(tl[9].totalBeaconDamage).toBe(450);
+    expect(tl[9].tooltip).toContain('烽火受损 -450');
+    // W12 fatal wave
+    expect(tl[11].status).toBe('fatal');
+    expect(tl[11].tooltip).toContain('烽火熄灭 -2,050');
+    // W15 & W20 unreached still mark milestone boss waves
+    expect(tl[14].status).toBe('unreached');
+    expect(tl[14].reached).toBe(false);
+    expect(tl[14].isBossWave).toBe(true);
+    expect(tl[14].tooltip).toContain('未抵达（首领波）');
+    expect(tl[19].status).toBe('unreached');
+    expect(tl[19].isBossWave).toBe(true);
+
+    // Victory W20 Crown Shatter marks crownShattered and has 0 unreached / 0 fatal nodes
+    const victoryReport = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        waves: [
+          {
+            wave: 20,
+            isBossWave: true,
+            bossName: '黯蚀圣君',
+            bossSlain: true,
+            crownShattered: true,
+            beastSlain: false,
+            towerDamageByLane: { left: 1000, mid: 1200, right: 1100 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 100 },
+            heroDeaths: 0,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    expect(victoryReport.waveTimeline.every((n) => n.reached && n.status !== 'fatal')).toBe(true);
+    expect(victoryReport.waveTimeline[19].crownShattered).toBe(true);
+    expect(victoryReport.waveTimeline[19].tooltip).toContain('破盾斩杀');
+  });
 });
