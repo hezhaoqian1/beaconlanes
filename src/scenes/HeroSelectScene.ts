@@ -529,7 +529,7 @@ export class HeroSelectScene extends Phaser.Scene {
       ? parseMapId(this.initData.mapId)
       : (parseMapIdFromQuery() ?? loadSavedMapId());
     const querySeed = !this.initData.forceShow ? parseSeedFromQuery() : null;
-    this.customSeed = querySeed !== null && querySeed !== this.todayDailySeed ? querySeed : null;
+    this.customSeed = this.runMode === 'standard' ? querySeed : null;
 
     this.cameras.main.setBackgroundColor('#090d1f');
     this.drawBackdropAstrolabe();
@@ -798,7 +798,7 @@ export class HeroSelectScene extends Phaser.Scene {
     const seedInput = document.createElement('input');
     seedInput.type = 'text';
     seedInput.inputMode = 'numeric';
-    seedInput.maxLength = 12;
+    seedInput.maxLength = 16;
     seedInput.className = 'bl-hs-m3-seed-input';
     seedInput.dataset.testid = 'custom-seed-input';
     seedInput.placeholder = '默认 / 粘贴种子';
@@ -829,8 +829,8 @@ export class HeroSelectScene extends Phaser.Scene {
             : '留空使用默认种子，或粘贴结算页复制的确定性种子号（如 #20261201）';
     };
     const onSeedInput = (): void => {
-      if (seedInput.value.startsWith('#')) {
-        seedInput.value = seedInput.value.replace(/^#+/, '');
+      if (/^\s*#/.test(seedInput.value)) {
+        seedInput.value = seedInput.value.replace(/^\s*#+/, '');
       }
       syncSeedUi();
     };

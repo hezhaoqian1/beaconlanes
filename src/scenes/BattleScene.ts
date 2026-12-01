@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import {
   SIM_DT,
+  SIM_TICK_RATE,
   type BattlefieldMapId,
   type EntityId,
   type HeroId,
@@ -53,6 +54,7 @@ import {
 } from '../render/onboardingGuide.ts';
 import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
 import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
+import { PauseOverlay } from '../render/pauseOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
 
 export interface BattleSceneInitData {
@@ -255,7 +257,9 @@ export class BattleScene extends Phaser.Scene {
   private hud!: M0Hud;
   private prepCamp!: PrepCampOverlay;
   private liveScoreboard?: LiveScoreboardOverlay;
+  private pauseOverlay?: PauseOverlay;
   private soundEngine!: SoundEngine;
+  private paused = false;
 
   private currentSeed = DEFAULT_SEED;
   private lastStandardSeed = DEFAULT_SEED;
@@ -378,6 +382,9 @@ export class BattleScene extends Phaser.Scene {
       onToggleScoreboard: () => {
         this.toggleScoreboard();
       },
+      onTogglePause: () => {
+        this.togglePause();
+      },
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
@@ -467,7 +474,28 @@ export class BattleScene extends Phaser.Scene {
         this.hud.setScoreboardOpen?.(open);
       },
     });
+    this.pauseOverlay = new PauseOverlay({
+      onResume: () => {
+        this.setPaused(false);
+      },
+      onRestart: () => {
+        this.restartBattle(false);
+      },
+      onRetrySameSeed: () => {
+        this.restartBattle(true);
+      },
+      onChangeSquad:
+        this.currentMode === 'standard_three_lane'
+          ? () => {
+              this.returnToHeroSelect();
+            }
+          : undefined,
+      onToggleMute: () => {
+        this.toggleMute();
+      },
+    });
     this.hud.setMuted(this.soundEngine.isMuted());
+    this.pauseOverlay.setMuted(this.soundEngine.isMuted());
 
     this.startWorld(this.currentSeed);
     this.bindInputs();
@@ -493,7 +521,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
 
@@ -665,6 +693,7 @@ export class BattleScene extends Phaser.Scene {
       hooks: this.heroSystem?.hooks,
     });
     this.accumulator = 0;
+    this.paused = false;
     this.matchRecorded = false;
     this.bossesSlainThisMatch = 0;
     this.beastsSlainThisMatch = 0;
@@ -701,6 +730,9 @@ export class BattleScene extends Phaser.Scene {
     }
     this.hud.setRunModeBadge(runBadge);
     this.hud.setCanRetrySameSeed?.(!this.dailyChallengeDateKey);
+    this.hud.setPaused?.(false);
+    this.pauseOverlay?.reset();
+    this.pauseOverlay?.setCanRetrySameSeed(!this.dailyChallengeDateKey);
     this.hud.setMatchDifficulty?.(this.currentDifficulty);
     this.hud.setAltarView?.(this.world.getAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
@@ -813,9 +845,11 @@ export class BattleScene extends Phaser.Scene {
     ) {
       this.hud.setOnboardingInitiallyDismissed(true);
     }
+    this.paused = false;
     this.hud.reset();
     this.prepCamp.reset();
     this.liveScoreboard?.reset();
+    this.pauseOverlay?.reset();
     const retrySeed = this.dailyChallengeDateKey
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
       : keepSeed
@@ -1130,6 +1164,7 @@ export class BattleScene extends Phaser.Scene {
   ): void {
     if (
       this.cleanedUp ||
+      this.paused ||
       this.currentMode !== 'standard_three_lane' ||
       deltaY === 0 ||
       this.prepCamp?.isOpen()
@@ -1142,14 +1177,14 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private handlePointerMove(): void {
-    if (this.prepCamp?.isOpen()) {
+    if (this.paused || this.prepCamp?.isOpen()) {
       return;
     }
     this.hasPointerMoved = true;
   }
 
   private handlePointerDown(pointer: Phaser.Input.Pointer): void {
-    if (this.cleanedUp || pointer.button !== 0 || this.prepCamp?.isOpen()) {
+    if (this.cleanedUp || this.paused || pointer.button !== 0 || this.prepCamp?.isOpen()) {
       return;
     }
 
@@ -1190,7 +1225,7 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     if (event.code === 'Tab') {
-      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+      if (this.paused || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
         return;
       }
       event.preventDefault();
@@ -1203,11 +1238,11 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
 
-    if (event.code === 'KeyB') {
-      this.togglePrepCamp();
-      return;
-    }
     if (event.code === 'Escape') {
+      if (this.paused) {
+        this.setPaused(false);
+        return;
+      }
       if (this.prepCamp?.isOpen()) {
         this.prepCamp.setOpen(false);
         return;
@@ -1216,9 +1251,30 @@ export class BattleScene extends Phaser.Scene {
         this.liveScoreboard.setOpen(false);
         return;
       }
+      if (this.latestView.phase === 'prep' || this.latestView.phase === 'wave') {
+        this.setPaused(true);
+        return;
+      }
+      return;
+    }
+    if (
+      event.code === 'KeyP' &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      this.togglePause();
+      return;
     }
     if (event.code === 'KeyM') {
       this.toggleMute();
+      return;
+    }
+    if (this.paused) {
+      return;
+    }
+    if (event.code === 'KeyB') {
+      this.togglePrepCamp();
       return;
     }
     if (event.code === 'Space') {
@@ -1260,7 +1316,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private castSkill(slot: SkillSlot, source: 'keyboard' | 'hud'): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1453,7 +1509,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestStartWaveEarly(): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1463,7 +1519,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestRepairTower(towerId: EntityId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1473,7 +1529,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestRebuildTower(towerId: EntityId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1483,7 +1539,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestUpgradeTower(towerId: EntityId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1501,7 +1557,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestBuyItem(itemId: ItemId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1515,7 +1571,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestSellItem(slotIndex: number): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1529,7 +1585,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private requestAssignCompanionLane(heroId: EntityId, lane: LaneId): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     this.soundEngine.unlock();
@@ -1556,7 +1612,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private togglePrepCamp(): void {
-    if (this.cleanedUp) {
+    if (this.cleanedUp || this.paused) {
       return;
     }
     if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
@@ -1568,7 +1624,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private toggleScoreboard(): void {
-    if (this.cleanedUp || !this.liveScoreboard) {
+    if (this.cleanedUp || this.paused || !this.liveScoreboard) {
       return;
     }
     if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
@@ -1585,6 +1641,52 @@ export class BattleScene extends Phaser.Scene {
     );
   }
 
+  private togglePause(): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.setPaused(!this.paused);
+  }
+
+  private setPaused(paused: boolean): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    if (paused && (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')) {
+      return;
+    }
+    if (paused === this.paused) {
+      return;
+    }
+    this.paused = paused;
+    if (paused) {
+      if (this.prepCamp?.isOpen()) {
+        this.prepCamp.setOpen(false);
+      }
+      if (this.liveScoreboard?.isOpen()) {
+        this.liveScoreboard.setOpen(false);
+      }
+      this.hoveredSkill = null;
+      this.lanePeekHold = false;
+      this.pushQuantizedMove(0, 0);
+      this.pauseOverlay?.setOpen(true, {
+        mode: this.currentMode,
+        mapId: this.currentMapId,
+        difficulty: this.currentDifficulty,
+        phase: this.latestView.phase,
+        wave: this.latestView.wave,
+        maxWaves: this.latestView.maxWaves,
+        durationSec: this.latestView.tick / SIM_TICK_RATE,
+        seed: this.latestView.seed,
+        dailyChallengeDateKey: this.dailyChallengeDateKey,
+      });
+    } else {
+      this.accumulator = 0;
+      this.pauseOverlay?.setOpen(false);
+    }
+    this.hud.setPaused?.(paused);
+  }
+
   private toggleMute(): void {
     if (this.cleanedUp) {
       return;
@@ -1593,6 +1695,7 @@ export class BattleScene extends Phaser.Scene {
     const nextMuted = !this.soundEngine.isMuted();
     this.soundEngine.setMuted(nextMuted);
     this.hud.setMuted(nextMuted);
+    this.pauseOverlay?.setMuted(nextMuted);
   }
 
   private buildAimPreview(): AimPreviewState | null {
@@ -1769,6 +1872,7 @@ export class BattleScene extends Phaser.Scene {
     this.scale.off('resize', this.handleScaleResize, this);
 
     this.moveKeys = null;
+    this.paused = false;
     this.lanePeekHold = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
@@ -1782,6 +1886,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud?.destroy();
     this.prepCamp?.destroy();
     this.liveScoreboard?.destroy();
+    this.pauseOverlay?.destroy();
     this.soundEngine?.dispose();
   }
 }

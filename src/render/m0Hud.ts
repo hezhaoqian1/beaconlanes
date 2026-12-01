@@ -70,6 +70,7 @@ export interface M0HudCallbacks {
   onRebuildTower?: (towerId: EntityId) => void;
   onToggleCamp?: () => void;
   onToggleScoreboard?: () => void;
+  onTogglePause?: () => void;
   onFocusLane?: (lane: LaneId) => void;
   onFocusPoint?: (pos: Vec2, hold?: boolean) => void;
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
@@ -2317,6 +2318,7 @@ export class M0Hud {
   private readonly repairBtn: HTMLButtonElement;
   private readonly rebuildBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly pauseBtn: HTMLButtonElement;
   private campOpen = false;
 
   private readonly heroSvgHost: HTMLDivElement;
@@ -2815,6 +2817,19 @@ export class M0Hud {
       this.callbacks.onToggleMute();
     });
 
+    this.pauseBtn = document.createElement('button');
+    this.pauseBtn.type = 'button';
+    this.pauseBtn.className = this.callbacks.onTogglePause
+      ? 'bl-hud-btn'
+      : 'bl-hud-btn is-hidden';
+    this.pauseBtn.dataset.testid = 'hud-pause-btn';
+    this.pauseBtn.textContent = '暂停 Esc';
+    this.pauseBtn.title = '暂停战局并查看快捷键一览（Esc 或 P）';
+    this.bindListener(this.pauseBtn, 'click', () => {
+      this.pauseBtn.blur();
+      this.callbacks.onTogglePause?.();
+    });
+
     this.beastChipEl = document.createElement('button');
     this.beastChipEl.type = 'button';
     this.beastChipEl.className = 'bl-hud-beast-chip';
@@ -2852,6 +2867,7 @@ export class M0Hud {
       this.repairBtn,
       this.rebuildBtn,
       this.muteBtn,
+      this.pauseBtn,
     );
     topRight.append(
       this.modeBadgeEl,
@@ -3451,6 +3467,8 @@ export class M0Hud {
     this.campBtn.textContent = '营市·修塔 B';
     this.scoreboardBtn.textContent = '战况 Tab';
     this.scoreboardBtn.classList.remove('is-primary');
+    this.pauseBtn.textContent = '暂停 Esc';
+    this.pauseBtn.classList.remove('is-primary');
     this.currentRepairTowerId = null;
     this.lastRepairBtnText = '';
     this.matchDifficulty = DEFAULT_DIFFICULTY;
@@ -3920,6 +3938,17 @@ export class M0Hud {
     this.scoreboardBtn.classList.toggle('is-primary', open);
   }
 
+  setPaused(paused: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (paused) {
+      this.endMinimapDrag(false);
+    }
+    this.pauseBtn.textContent = paused ? '继续 Esc' : '暂停 Esc';
+    this.pauseBtn.classList.toggle('is-primary', paused);
+  }
+
   update(
     view: SimWorldView,
     events: readonly SimEvent[],
@@ -4373,6 +4402,8 @@ export class M0Hud {
     const showScoreboardBtn =
       Boolean(this.callbacks.onToggleScoreboard) &&
       (view.phase === 'prep' || view.phase === 'wave');
+    const showPauseBtn =
+      Boolean(this.callbacks.onTogglePause) && (view.phase === 'prep' || view.phase === 'wave');
     const campPrimary = view.phase === 'prep' && !this.campOpen;
     const showStartWaveBtn = view.phase === 'prep';
     const repairVisible = damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave');
@@ -4389,12 +4420,13 @@ export class M0Hud {
       rebuildMode === 'prep_ready'
         ? !canAffordRebuild || !hasRebuildHandler
         : rebuildMode === 'wave_locked';
-    const actionStateKey = `${showCampBtn ? 1 : 0}|${showScoreboardBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
+    const actionStateKey = `${showCampBtn ? 1 : 0}|${showScoreboardBtn ? 1 : 0}|${showPauseBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
     if (actionStateKey !== this.lastTopRightActionStateKey) {
       this.lastTopRightActionStateKey = actionStateKey;
       this.campBtn.classList.toggle('is-hidden', !showCampBtn);
       this.campBtn.classList.toggle('is-primary', campPrimary);
       this.scoreboardBtn.classList.toggle('is-hidden', !showScoreboardBtn);
+      this.pauseBtn.classList.toggle('is-hidden', !showPauseBtn);
       this.startWaveBtn.classList.toggle('is-hidden', !showStartWaveBtn);
       this.repairBtn.classList.toggle('is-hidden', !repairVisible);
       this.repairBtn.disabled = repairDisabled;

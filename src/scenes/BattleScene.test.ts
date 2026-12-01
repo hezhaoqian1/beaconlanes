@@ -958,5 +958,8 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     hsInternal.customSeed = null;
     launchBattle.call(hs, squad, 'standard');
     expect(started[2].data.seed).toBe(77777);
+
+    // Leading whitespace + '#' + max uint32 seed parses without truncation
+    expect(parseCustomSeedInput(`  #${MAX_CUSTOM_SEED}  `)).toBe(MAX_CUSTOM_SEED);
   });
 });
