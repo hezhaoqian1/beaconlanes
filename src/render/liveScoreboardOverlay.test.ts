@@ -1277,6 +1277,55 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       expect(readout.classList.contains('is-visible')).toBe(false);
       expect(readout.textContent).toBe('');
 
+      // Twin-Altar scoreboard applies .is-roam brass highlight on '星坛游走' and renders peak-danger badge
+      const twinWorld = new SimWorld({
+        seed: 20261222,
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        heroIds: ['duskbell', 'ironwall', 'starspark'],
+        companionLanes: ['left', 'right'],
+      });
+      const twinView = twinWorld.getReadOnlyWorldView();
+      const baseReport = twinWorld.getMatchSummary();
+      const peakReport = {
+        ...baseReport,
+        waveTimeline: baseReport.waveTimeline.map((n) =>
+          n.wave === 15
+            ? {
+                ...n,
+                reached: true,
+                status: 'beacon_hit' as const,
+                totalBeaconDamage: 340,
+                isPeakDanger: true,
+                tooltip: '▲ 最险 · 第 15 波（烬骸巨像） · 烽火受损 -340',
+              }
+            : n,
+        ),
+      };
+      overlay.toggle(twinView, peakReport, twinWorld.getAltarView());
+      const roamTags = body.findAll(
+        (el) => el.classList.contains('bl-sb-hero-tag') && el.classList.contains('is-roam'),
+      );
+      expect(roamTags).toHaveLength(1);
+      expect(roamTags[0].textContent).toBe('星坛游走');
+
+      const peakPill = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-timeline-peak')!;
+      expect(peakPill.classList.contains('is-hidden')).toBe(false);
+      expect(peakPill.textContent).toBe('▲ 最险 W15');
+      const w15Pip = body.findFirst(
+        (el) => el.dataset.testid === 'live-scoreboard-wave-pip' && el.dataset.wave === '15',
+      )!;
+      expect(w15Pip.dataset.peakDanger).toBe('true');
+      expect(w15Pip.classList.contains('is-peak-danger')).toBe(true);
+
+      // Rebuilding timeline with different wave count clears any active hover readout cleanly
+      grid.dispatch('mouseover', { target: w15Pip });
+      expect(readout.classList.contains('is-visible')).toBe(true);
+      const m0Report = { ...peakReport, waveTimeline: peakReport.waveTimeline.slice(0, 3) };
+      overlay.update({ ...twinView, maxWaves: 3 }, m0Report, twinWorld.getAltarView());
+      expect(readout.classList.contains('is-visible')).toBe(false);
+      expect(readout.textContent).toBe('');
+
       overlay.destroy();
     });
   });

@@ -670,9 +670,12 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     expect(tl[9].status).toBe('beacon_hit');
     expect(tl[9].totalBeaconDamage).toBe(450);
     expect(tl[9].tooltip).toContain('烽火受损 -450');
-    // W12 fatal wave
+    // W12 fatal wave is always the single peak danger wave on defeat
     expect(tl[11].status).toBe('fatal');
+    expect(tl[11].isPeakDanger).toBe(true);
+    expect(tl[11].tooltip).toContain('▲ 最险');
     expect(tl[11].tooltip).toContain('烽火熄灭 -2,050');
+    expect(tl.filter((n) => n.isPeakDanger)).toHaveLength(1);
     // W15 & W20 unreached still mark milestone boss waves
     expect(tl[14].status).toBe('unreached');
     expect(tl[14].reached).toBe(false);
@@ -745,5 +748,72 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     expect(m0DefeatTimeline[4].status).toBe('unreached');
     expect(m0DefeatTimeline[4].isBossWave).toBe(false);
     expect(m0DefeatTimeline[4].tooltip).not.toContain('首领波');
+
+    // Victory with multiple dangerous waves selects the single highest beacon-damage wave as isPeakDanger
+    const multiDangerVictory = buildMatchSummaryReport(
+      makeBaseInput({
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        beaconHp: 1840,
+        waves: [
+          {
+            wave: 8,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 800, mid: 1000, right: 3200 },
+            towersLostByLane: { left: 0, mid: 0, right: 1 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+            totalBeaconDamage: 0,
+            minBeaconHpAfterWave: 2500,
+            minInnerHpPctByLane: { left: 100, mid: 100, right: 90 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+          {
+            wave: 15,
+            isBossWave: true,
+            bossName: '烬骸巨像',
+            bossSlain: true,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1400, mid: 2100, right: 3900 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 340 },
+            totalBeaconDamage: 340,
+            minBeaconHpAfterWave: 2160,
+            minInnerHpPctByLane: { left: 100, mid: 90, right: 64 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+          {
+            wave: 18,
+            isBossWave: false,
+            bossName: null,
+            bossSlain: false,
+            crownShattered: false,
+            beastSlain: false,
+            towerDamageByLane: { left: 1500, mid: 1800, right: 4100 },
+            towersLostByLane: { left: 0, mid: 0, right: 0 },
+            beaconDamageByLane: { left: 0, mid: 0, right: 320 },
+            totalBeaconDamage: 320,
+            minBeaconHpAfterWave: 1840,
+            minInnerHpPctByLane: { left: 100, mid: 88, right: 54 },
+            heroDeaths: 1,
+            playerDeaths: 0,
+          },
+        ],
+      }),
+    );
+    const peakNodes = multiDangerVictory.waveTimeline.filter((n) => n.isPeakDanger);
+    expect(peakNodes).toHaveLength(1);
+    expect(peakNodes[0].wave).toBe(15);
+    expect(peakNodes[0].tooltip).toContain('▲ 最险');
+
+    // Fresh zero-threat match must NOT falsely mark any wave as peak danger
+    expect(inProgressReport.waveTimeline.some((n) => n.isPeakDanger)).toBe(false);
   });
 });

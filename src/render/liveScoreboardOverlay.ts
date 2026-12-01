@@ -140,6 +140,7 @@ export interface LiveScoreboardWaveNode {
   readonly isBossWave: boolean;
   readonly crownShattered: boolean;
   readonly beastSlain: boolean;
+  readonly isPeakDanger: boolean;
   readonly tooltip: string;
 }
 
@@ -600,7 +601,7 @@ export function buildLiveScoreboardViewModel(
       if (n.totalTowerDamage > 0) {
         liveParts.push(`塔承伤 ${formatCompactStat(n.totalTowerDamage)}`);
       }
-      tooltip = liveParts.join(' · ');
+      tooltip = n.isPeakDanger ? `▲ 最险 · ${liveParts.join(' · ')}` : liveParts.join(' · ');
     } else if (!n.reached) {
       tooltip = `第 ${n.wave} 波 · 尚未开波${n.isBossWave ? '（首领波）' : ''}`;
     } else {
@@ -614,6 +615,7 @@ export function buildLiveScoreboardViewModel(
       isBossWave: n.isBossWave,
       crownShattered: n.crownShattered,
       beastSlain: n.beastSlain,
+      isPeakDanger: n.isPeakDanger,
       tooltip,
     };
   });
@@ -1114,6 +1116,35 @@ const SCOREBOARD_CSS = `
   white-space: nowrap;
   flex-shrink: 0;
 }
+.bl-sb-timeline-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.bl-sb-timeline-peak {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 84, 114, 0.72);
+  background: rgba(132, 20, 44, 0.65);
+  color: #ffb8c6;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-sb-timeline-peak.is-amber {
+  border-color: rgba(242, 184, 75, 0.72);
+  background: rgba(96, 66, 16, 0.65);
+  color: #ffe59e;
+}
+.bl-sb-timeline-peak.is-hidden {
+  display: none;
+}
 .bl-sb-timeline-legend {
   display: flex;
   align-items: center;
@@ -1270,6 +1301,25 @@ const SCOREBOARD_CSS = `
   top: auto;
   bottom: 1px;
   color: #7bf0d3;
+}
+.bl-sb-wave-pip.is-peak-danger {
+  box-shadow: 0 0 0 1.5px rgba(242, 184, 75, 0.88), 0 0 7px rgba(242, 184, 75, 0.3);
+  z-index: 1;
+}
+.bl-sb-wave-pip.is-peak-danger.is-beacon_hit,
+.bl-sb-wave-pip.is-peak-danger.is-fatal {
+  box-shadow: 0 0 0 1.5px rgba(255, 75, 108, 0.92), 0 0 8px rgba(255, 59, 92, 0.42);
+}
+.bl-sb-wave-pip-mark.is-peak {
+  left: 2px;
+  right: auto;
+  top: 1px;
+  font-size: 6px;
+  color: #ffe08a;
+}
+.bl-sb-wave-pip.is-beacon_hit .bl-sb-wave-pip-mark.is-peak,
+.bl-sb-wave-pip.is-fatal .bl-sb-wave-pip-mark.is-peak {
+  color: #ff859d;
 }
 
 /* Heroes Section */
@@ -1552,6 +1602,7 @@ interface HeroRowDomRefs {
 interface TimelinePipDomRefs {
   buttonEl: HTMLButtonElement;
   numEl: HTMLSpanElement;
+  peakMarkEl: HTMLSpanElement;
   bossMarkEl: HTMLSpanElement;
   beastMarkEl: HTMLSpanElement;
 }
@@ -1577,6 +1628,7 @@ export class LiveScoreboardOverlay {
   private readonly beastDetailEl: HTMLSpanElement;
   private readonly timelineWrapEl: HTMLDivElement;
   private readonly timelineTitleEl: HTMLSpanElement;
+  private readonly timelinePeakEl: HTMLSpanElement;
   private readonly timelineLegendEl: HTMLDivElement;
   private readonly timelineReadoutEl: HTMLSpanElement;
   private readonly timelineGridEl: HTMLDivElement;
@@ -1713,9 +1765,15 @@ export class LiveScoreboardOverlay {
 
     const timelineHead = document.createElement('div');
     timelineHead.className = 'bl-sb-timeline-head';
+    const timelineTitleWrap = document.createElement('div');
+    timelineTitleWrap.className = 'bl-sb-timeline-title-wrap';
     this.timelineTitleEl = document.createElement('span');
     this.timelineTitleEl.className = 'bl-sb-timeline-title';
     this.timelineTitleEl.textContent = '20 波战况时间轴';
+    this.timelinePeakEl = document.createElement('span');
+    this.timelinePeakEl.className = 'bl-sb-timeline-peak is-hidden';
+    this.timelinePeakEl.dataset.testid = 'live-scoreboard-timeline-peak';
+    timelineTitleWrap.append(this.timelineTitleEl, this.timelinePeakEl);
 
     this.timelineLegendEl = document.createElement('div');
     this.timelineLegendEl.className = 'bl-sb-timeline-legend';
@@ -1748,7 +1806,7 @@ export class LiveScoreboardOverlay {
     this.timelineReadoutEl = document.createElement('span');
     this.timelineReadoutEl.className = 'bl-sb-timeline-readout';
     this.timelineReadoutEl.dataset.testid = 'live-scoreboard-timeline-readout';
-    timelineHead.append(this.timelineTitleEl, this.timelineLegendEl, this.timelineReadoutEl);
+    timelineHead.append(timelineTitleWrap, this.timelineLegendEl, this.timelineReadoutEl);
 
     this.timelineGridEl = document.createElement('div');
     this.timelineGridEl.className = 'bl-sb-timeline-grid';
@@ -1932,6 +1990,8 @@ export class LiveScoreboardOverlay {
     this.lanesGridEl.textContent = '';
     this.timelineGridEl.textContent = '';
     this.timelineWrapEl.classList.add('is-hidden');
+    this.timelinePeakEl.textContent = '';
+    this.timelinePeakEl.className = 'bl-sb-timeline-peak is-hidden';
     this.clearTimelineReadout();
     this.heroesListEl.textContent = '';
     this.beastBarEl.disabled = false;
@@ -1997,7 +2057,7 @@ export class LiveScoreboardOverlay {
     for (let i = 0; i < vm.waveTimeline.length; i++) {
       const n = vm.waveTimeline[i];
       parts.push(
-        `T:${n.wave}|${n.status}|${n.currentPhase ?? ''}|${n.isBossWave ? 1 : 0}|${n.crownShattered ? 1 : 0}|${n.beastSlain ? 1 : 0}|${n.tooltip}`,
+        `T:${n.wave}|${n.status}|${n.currentPhase ?? ''}|${n.isPeakDanger ? 1 : 0}|${n.isBossWave ? 1 : 0}|${n.crownShattered ? 1 : 0}|${n.beastSlain ? 1 : 0}|${n.tooltip}`,
       );
     }
     for (let i = 0; i < vm.heroes.length; i++) {
@@ -2083,6 +2143,8 @@ export class LiveScoreboardOverlay {
   private updateTimelineDom(nodes: readonly LiveScoreboardWaveNode[]): void {
     if (nodes.length === 0) {
       this.timelineWrapEl.classList.add('is-hidden');
+      this.timelinePeakEl.textContent = '';
+      this.timelinePeakEl.className = 'bl-sb-timeline-peak is-hidden';
       this.clearTimelineReadout();
       return;
     }
@@ -2090,7 +2152,21 @@ export class LiveScoreboardOverlay {
     this.timelineTitleEl.textContent = `${nodes.length} 波战况时间轴`;
     this.timelineGridEl.style.gridTemplateColumns = `repeat(${nodes.length}, minmax(0, 1fr))`;
 
+    const peakNode = nodes.find((n) => n.isPeakDanger) ?? null;
+    if (peakNode) {
+      const isDangerRed = peakNode.status === 'fatal' || peakNode.status === 'beacon_hit';
+      this.timelinePeakEl.textContent =
+        peakNode.status === 'fatal' ? `▲ 致命 W${peakNode.wave}` : `▲ 最险 W${peakNode.wave}`;
+      this.timelinePeakEl.className = isDangerRed
+        ? 'bl-sb-timeline-peak'
+        : 'bl-sb-timeline-peak is-amber';
+    } else {
+      this.timelinePeakEl.textContent = '';
+      this.timelinePeakEl.className = 'bl-sb-timeline-peak is-hidden';
+    }
+
     if (this.timelinePipRefs.length !== nodes.length) {
+      this.clearTimelineReadout();
       this.timelinePipRefs.length = 0;
       this.timelineGridEl.textContent = '';
       for (let i = 0; i < nodes.length; i++) {
@@ -2100,6 +2176,9 @@ export class LiveScoreboardOverlay {
         buttonEl.dataset.testid = 'live-scoreboard-wave-pip';
 
         const numEl = document.createElement('span');
+        const peakMarkEl = document.createElement('span');
+        peakMarkEl.className = 'bl-sb-wave-pip-mark is-peak is-hidden';
+        peakMarkEl.textContent = '▲';
         const bossMarkEl = document.createElement('span');
         bossMarkEl.className = 'bl-sb-wave-pip-mark is-boss is-hidden';
         bossMarkEl.textContent = '★';
@@ -2107,9 +2186,9 @@ export class LiveScoreboardOverlay {
         beastMarkEl.className = 'bl-sb-wave-pip-mark is-beast is-hidden';
         beastMarkEl.textContent = '◆';
 
-        buttonEl.append(numEl, bossMarkEl, beastMarkEl);
+        buttonEl.append(numEl, peakMarkEl, bossMarkEl, beastMarkEl);
         this.timelineGridEl.append(buttonEl);
-        this.timelinePipRefs.push({ buttonEl, numEl, bossMarkEl, beastMarkEl });
+        this.timelinePipRefs.push({ buttonEl, numEl, peakMarkEl, bossMarkEl, beastMarkEl });
       }
     }
 
@@ -2117,6 +2196,9 @@ export class LiveScoreboardOverlay {
       const node = nodes[i];
       const ref = this.timelinePipRefs[i];
       let cls = `bl-sb-wave-pip is-${node.status}`;
+      if (node.isPeakDanger) {
+        cls += ' is-peak-danger';
+      }
       if (node.currentPhase === 'prep') {
         cls += ' is-current-prep';
       } else if (node.currentPhase === 'wave') {
@@ -2137,7 +2219,13 @@ export class LiveScoreboardOverlay {
       ref.buttonEl.dataset.wave = String(node.wave);
       ref.buttonEl.dataset.status = node.status;
       ref.buttonEl.dataset.tooltip = node.tooltip;
+      if (node.isPeakDanger) {
+        ref.buttonEl.dataset.peakDanger = 'true';
+      } else {
+        delete ref.buttonEl.dataset.peakDanger;
+      }
       ref.numEl.textContent = String(node.wave);
+      ref.peakMarkEl.classList.toggle('is-hidden', !node.isPeakDanger);
       ref.bossMarkEl.classList.toggle('is-hidden', !node.isBossWave);
       ref.beastMarkEl.classList.toggle('is-hidden', !node.beastSlain);
 
@@ -2525,7 +2613,7 @@ export class LiveScoreboardOverlay {
       ref.roleTagEl.classList.toggle('is-player', hero.isPlayer);
 
       ref.laneTagEl.textContent = hero.roleLaneLabel;
-      ref.laneTagEl.classList.toggle('is-roam', hero.roleLaneLabel === '游走·星坛');
+      ref.laneTagEl.classList.toggle('is-roam', hero.roleLaneLabel === '星坛游走');
 
       ref.mvpTagEl.classList.toggle('is-hidden', !hero.isMvp);
 

@@ -99,6 +99,7 @@ export interface WaveTimelineNode {
   readonly totalBeaconDamage: number;
   readonly heroDeaths: number;
   readonly status: WaveTimelineStatus;
+  readonly isPeakDanger: boolean;
   readonly tooltip: string;
 }
 
@@ -606,7 +607,25 @@ function buildWaveTimeline(
     }
   }
 
-  const timeline: WaveTimelineNode[] = [];
+  const draftNodes: Array<{
+    wave: number;
+    reached: boolean;
+    isBossWave: boolean;
+    bossName: string | null;
+    bossSlain: boolean;
+    crownShattered: boolean;
+    beastSlain: boolean;
+    towersLost: number;
+    totalTowerDamage: number;
+    totalBeaconDamage: number;
+    heroDeaths: number;
+    status: WaveTimelineStatus;
+    baseTooltip: string;
+  }> = [];
+
+  let peakDangerWave: number | null = null;
+  let peakDangerScore = 0;
+
   for (let w = 1; w <= totalWaves; w++) {
     const sample = sampleByWave.get(w);
     const reached = w <= reachedWave || sample !== undefined;
@@ -643,9 +662,26 @@ function buildWaveTimeline(
       status = 'clean';
     }
 
-    let tooltip: string;
+    if (reached) {
+      if (status === 'fatal') {
+        peakDangerWave = w;
+        peakDangerScore = Number.MAX_SAFE_INTEGER;
+      } else if (
+        peakDangerScore < Number.MAX_SAFE_INTEGER &&
+        (totalBeaconDamage > 0 || towersLost > 0 || totalTowerDamage >= 2500 || heroDeaths >= 2)
+      ) {
+        const score =
+          totalBeaconDamage * 12 + towersLost * 4000 + totalTowerDamage + heroDeaths * 600;
+        if (score >= peakDangerScore && score > 0) {
+          peakDangerScore = score;
+          peakDangerWave = w;
+        }
+      }
+    }
+
+    let baseTooltip: string;
     if (!reached) {
-      tooltip = `第 ${w} 波 · 未抵达${isBossWave ? '（首领波）' : ''}`;
+      baseTooltip = `第 ${w} 波 · 未抵达${isBossWave ? '（首领波）' : ''}`;
     } else {
       const parts: string[] = [];
       if (bossName) {
@@ -686,10 +722,10 @@ function buildWaveTimeline(
       if (heroDeaths > 0) {
         parts.push(`阵亡 ${heroDeaths}`);
       }
-      tooltip = parts.join(' · ');
+      baseTooltip = parts.join(' · ');
     }
 
-    timeline.push({
+    draftNodes.push({
       wave: w,
       reached,
       isBossWave,
@@ -702,11 +738,29 @@ function buildWaveTimeline(
       totalBeaconDamage,
       heroDeaths,
       status,
-      tooltip,
+      baseTooltip,
     });
   }
 
-  return timeline;
+  return draftNodes.map((n) => {
+    const isPeakDanger = peakDangerWave !== null && n.wave === peakDangerWave;
+    return {
+      wave: n.wave,
+      reached: n.reached,
+      isBossWave: n.isBossWave,
+      bossName: n.bossName,
+      bossSlain: n.bossSlain,
+      crownShattered: n.crownShattered,
+      beastSlain: n.beastSlain,
+      towersLost: n.towersLost,
+      totalTowerDamage: n.totalTowerDamage,
+      totalBeaconDamage: n.totalBeaconDamage,
+      heroDeaths: n.heroDeaths,
+      status: n.status,
+      isPeakDanger,
+      tooltip: isPeakDanger ? `▲ 最险 · ${n.baseTooltip}` : n.baseTooltip,
+    };
+  });
 }
 
 export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSummaryReport {

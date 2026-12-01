@@ -1288,6 +1288,35 @@ const HUD_CSS = `
   white-space: nowrap;
   flex-shrink: 0;
 }
+.bl-hud-wave-timeline-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bl-hud-wave-timeline-peak {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 84, 114, 0.72);
+  background: rgba(132, 20, 44, 0.65);
+  color: #ffb8c6;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-wave-timeline-peak.is-amber {
+  border-color: rgba(242, 184, 75, 0.72);
+  background: rgba(96, 66, 16, 0.65);
+  color: #ffe59e;
+}
+.bl-hud-wave-timeline-peak.is-hidden {
+  display: none;
+}
 .bl-hud-wave-timeline-legend {
   display: flex;
   align-items: center;
@@ -1428,6 +1457,25 @@ const HUD_CSS = `
   top: auto;
   bottom: 1px;
   color: #7bf0d3;
+}
+.bl-hud-wave-pip.is-peak-danger {
+  box-shadow: 0 0 0 1.5px rgba(242, 184, 75, 0.88), 0 0 7px rgba(242, 184, 75, 0.3);
+  z-index: 1;
+}
+.bl-hud-wave-pip.is-peak-danger.is-beacon_hit,
+.bl-hud-wave-pip.is-peak-danger.is-fatal {
+  box-shadow: 0 0 0 1.5px rgba(255, 75, 108, 0.92), 0 0 8px rgba(255, 59, 92, 0.42);
+}
+.bl-hud-wave-pip-mark.is-peak {
+  left: 2px;
+  right: auto;
+  top: 1px;
+  font-size: 6.5px;
+  color: #ffe08a;
+}
+.bl-hud-wave-pip.is-beacon_hit .bl-hud-wave-pip-mark.is-peak,
+.bl-hud-wave-pip.is-fatal .bl-hud-wave-pip-mark.is-peak {
+  color: #ff859d;
 }
 .bl-hud-lane-tier {
   padding: 3px 5px;
@@ -2569,6 +2617,7 @@ export class M0Hud {
   private readonly modalLaneChips: Record<LaneId, HTMLDivElement>;
   private readonly modalTimelineWrapEl: HTMLDivElement;
   private readonly modalTimelineTitleEl: HTMLSpanElement;
+  private readonly modalTimelinePeakEl: HTMLSpanElement;
   private readonly modalTimelineLegendEl: HTMLDivElement;
   private readonly modalTimelineReadoutEl: HTMLSpanElement;
   private readonly modalTimelineGridEl: HTMLDivElement;
@@ -3256,9 +3305,15 @@ export class M0Hud {
 
     const timelineHead = document.createElement('div');
     timelineHead.className = 'bl-hud-wave-timeline-head';
+    const timelineTitleWrap = document.createElement('div');
+    timelineTitleWrap.className = 'bl-hud-wave-timeline-title-wrap';
     this.modalTimelineTitleEl = document.createElement('span');
     this.modalTimelineTitleEl.className = 'bl-hud-wave-timeline-title';
     this.modalTimelineTitleEl.textContent = '20 波战况时间轴';
+    this.modalTimelinePeakEl = document.createElement('span');
+    this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
+    this.modalTimelinePeakEl.dataset.testid = 'modal-wave-timeline-peak';
+    timelineTitleWrap.append(this.modalTimelineTitleEl, this.modalTimelinePeakEl);
 
     this.modalTimelineLegendEl = document.createElement('div');
     this.modalTimelineLegendEl.className = 'bl-hud-wave-timeline-legend';
@@ -3291,7 +3346,7 @@ export class M0Hud {
     this.modalTimelineReadoutEl.className = 'bl-hud-wave-timeline-readout';
     this.modalTimelineReadoutEl.dataset.testid = 'modal-wave-timeline-readout';
     timelineHead.append(
-      this.modalTimelineTitleEl,
+      timelineTitleWrap,
       this.modalTimelineLegendEl,
       this.modalTimelineReadoutEl,
     );
@@ -4080,6 +4135,8 @@ export class M0Hud {
       this.modalMomentsEl.textContent = '';
       this.modalTimelineGridEl.textContent = '';
       this.modalTimelineWrapEl.classList.add('is-hidden');
+      this.modalTimelinePeakEl.textContent = '';
+      this.modalTimelinePeakEl.classList.add('is-hidden');
       this.modalTimelineReadoutEl.textContent = '';
       this.modalTimelineReadoutEl.classList.remove('is-visible');
       this.modalTimelineLegendEl.classList.remove('is-hidden');
@@ -5488,11 +5545,28 @@ export class M0Hud {
       this.modalTimelineWrapEl.classList.remove('is-hidden');
       this.modalTimelineTitleEl.textContent = `${timeline.length} 波战况时间轴`;
       this.modalTimelineGridEl.style.gridTemplateColumns = `repeat(${timeline.length}, minmax(0, 1fr))`;
+      const peakNode = timeline.find((n) => n.isPeakDanger) ?? null;
+      if (peakNode) {
+        const isDangerRed = peakNode.status === 'fatal' || peakNode.status === 'beacon_hit';
+        this.modalTimelinePeakEl.textContent =
+          peakNode.status === 'fatal'
+            ? `▲ 致命第 ${peakNode.wave} 波`
+            : `▲ 最险第 ${peakNode.wave} 波`;
+        this.modalTimelinePeakEl.className = isDangerRed
+          ? 'bl-hud-wave-timeline-peak'
+          : 'bl-hud-wave-timeline-peak is-amber';
+      } else {
+        this.modalTimelinePeakEl.textContent = '';
+        this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
+      }
       for (let i = 0; i < timeline.length; i++) {
         const node = timeline[i];
         const pip = document.createElement('button');
         pip.type = 'button';
         let cls = `bl-hud-wave-pip is-${node.status}`;
+        if (node.isPeakDanger) {
+          cls += ' is-peak-danger';
+        }
         if (node.isBossWave) {
           cls += ' is-boss';
         }
@@ -5509,11 +5583,20 @@ export class M0Hud {
         pip.dataset.wave = String(node.wave);
         pip.dataset.status = node.status;
         pip.dataset.tooltip = node.tooltip;
+        if (node.isPeakDanger) {
+          pip.dataset.peakDanger = 'true';
+        }
 
         const numSpan = document.createElement('span');
         numSpan.textContent = String(node.wave);
         pip.append(numSpan);
 
+        if (node.isPeakDanger) {
+          const peakMark = document.createElement('span');
+          peakMark.className = 'bl-hud-wave-pip-mark is-peak';
+          peakMark.textContent = '▲';
+          pip.append(peakMark);
+        }
         if (node.isBossWave) {
           const bossMark = document.createElement('span');
           bossMark.className = 'bl-hud-wave-pip-mark is-boss';
@@ -5530,6 +5613,8 @@ export class M0Hud {
       }
     } else {
       this.modalTimelineWrapEl.classList.add('is-hidden');
+      this.modalTimelinePeakEl.textContent = '';
+      this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
     }
 
     // 2. Hero performance breakdown (Damage Dealt / Damage Taken / Healing + Shield)
