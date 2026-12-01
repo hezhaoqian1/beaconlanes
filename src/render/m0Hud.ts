@@ -2587,6 +2587,7 @@ export class M0Hud {
   private readonly onboardingBadgeEl: HTMLSpanElement;
   private readonly onboardingProgEl: HTMLSpanElement;
   private readonly onboardingCollapseBtn: HTMLButtonElement;
+  private readonly onboardingDismissBtn: HTMLButtonElement;
   private readonly onboardingTitleEl: HTMLDivElement;
   private readonly onboardingSubEl: HTMLDivElement;
   private readonly onboardingStepsEl: HTMLDivElement;
@@ -3565,14 +3566,14 @@ export class M0Hud {
       this.lastOnboardingKey = '';
     });
 
-    const obDismissBtn = document.createElement('button');
-    obDismissBtn.type = 'button';
-    obDismissBtn.className = 'bl-hud-onboarding-ctrl';
-    obDismissBtn.dataset.testid = 'onboarding-dismiss';
-    obDismissBtn.title = '跳过新兵指引（后续对局不再弹出）';
-    obDismissBtn.textContent = '跳过';
-    this.bindListener(obDismissBtn, 'click', () => {
-      obDismissBtn.blur();
+    this.onboardingDismissBtn = document.createElement('button');
+    this.onboardingDismissBtn.type = 'button';
+    this.onboardingDismissBtn.className = 'bl-hud-onboarding-ctrl';
+    this.onboardingDismissBtn.dataset.testid = 'onboarding-dismiss';
+    this.onboardingDismissBtn.title = '跳过新兵指引（后续对局不再弹出）';
+    this.onboardingDismissBtn.textContent = '跳过';
+    this.bindListener(this.onboardingDismissBtn, 'click', () => {
+      this.onboardingDismissBtn.blur();
       dismissOnboardingGuide(this.onboardingState);
       this.currentOnboardingWorldCue = null;
       this.lastOnboardingKey = '';
@@ -3580,7 +3581,7 @@ export class M0Hud {
       this.applyOnboardingSpotlight(null, null);
       this.notifyOnboardingCompleteOnce();
     });
-    obCtrls.append(this.onboardingCollapseBtn, obDismissBtn);
+    obCtrls.append(this.onboardingCollapseBtn, this.onboardingDismissBtn);
     obHead.append(obBadgeWrap, obCtrls);
 
     const obBody = document.createElement('div');
@@ -5288,7 +5289,15 @@ export class M0Hud {
         return 'WASD 移至前哨 · 按 Space 提前开波';
       }
       if (wave === 2) {
-        return '塔掉血可点右上修塔 · 按 Space 提前开波';
+        return this.callbacks.onToggleCamp
+          ? '塔掉血按 H / 点右上修塔 · B 营市买装 · Space 开波'
+          : '塔掉血按 H / 点右上修塔 · 按 Space 提前开波';
+      }
+      if (wave === 3) {
+        const laneHint = this.currentAltarView ? 'F1-F3 速览双翼与星坛' : 'F1-F3 速览三路';
+        return this.callbacks.onToggleCamp
+          ? `${laneHint} · B 营市整备 · Space 开波`
+          : `${laneHint} · 按 Space 提前开波`;
       }
     }
     return this.callbacks.onToggleCamp
@@ -5953,6 +5962,7 @@ export class M0Hud {
     this.onboardingProgEl.textContent = vm.progressText;
     this.onboardingCollapseBtn.textContent = vm.collapsed ? '展开' : '收起';
     this.onboardingCollapseBtn.classList.toggle('is-hidden', vm.completedAll);
+    this.onboardingDismissBtn.classList.toggle('is-hidden', vm.completedAll);
     // Avoid duplicate copy: only display standalone title when no single-row step pill is shown
     const showStandaloneTitle = vm.steps.length === 0;
     this.onboardingTitleEl.classList.toggle('is-hidden', !showStandaloneTitle);
