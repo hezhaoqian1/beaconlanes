@@ -932,10 +932,32 @@ describe('M1 standard three-lane battlefield', () => {
     expect(firedAfterExit).toBe(true);
   });
 
-  it('escalates W7-W20 enemy scaling and W15+/W16+ light-lane threats while keeping W1-W6 baseline smooth', () => {
+  it('escalates W5-W20 enemy scaling and staggered mid-late choreography smoothly while keeping W1-W4 baseline intact', () => {
+    const w5Plan = createStandardWavePlan(5, createRng(777), 0);
     const w6Plan = createStandardWavePlan(6, createRng(777), 0);
+    const w8Plan = createStandardWavePlan(8, createRng(777), 0);
+    const w9Plan = createStandardWavePlan(9, createRng(777), 0);
+    const w11Plan = createStandardWavePlan(11, createRng(777), 0);
+    const w12Plan = createStandardWavePlan(12, createRng(777), 0);
+    const w13Plan = createStandardWavePlan(13, createRng(777), 0);
+    const w14Plan = createStandardWavePlan(14, createRng(777), 0);
     const w15Plan = createStandardWavePlan(15, createRng(777), 0);
     const w16Plan = createStandardWavePlan(16, createRng(777), 0);
+
+    // Staggered structural pacing prevents W5/W8-W9/W11-W14 valleys and W14->W15 cliff
+    expect(w5Plan.totalSquads).toBe(3);
+    expect(w5Plan.squads[w5Plan.totalSquads - 1][w5Plan.secondaryLane].some((e) => e.archetype === 'siege')).toBe(true);
+    expect(w6Plan.totalSquads).toBe(4);
+    expect(w8Plan.squads[0][w8Plan.secondaryLane].some((e) => e.archetype === 'shield')).toBe(true);
+    expect(w8Plan.squads[w8Plan.totalSquads - 1][w8Plan.secondaryLane].some((e) => e.archetype === 'shield')).toBe(true);
+    expect(w9Plan.squads[0][w9Plan.secondaryLane].find((e) => e.archetype === 'melee')?.count).toBe(5);
+    expect(w11Plan.squads[0][w11Plan.primaryLane].find((e) => e.archetype === 'shield')?.count).toBe(2);
+    expect(w11Plan.squads[0][w11Plan.secondaryLane].find((e) => e.archetype === 'ranged')?.count).toBe(3);
+    expect(w12Plan.totalSquads).toBe(4);
+    expect(w12Plan.squads[0][w12Plan.primaryLane].find((e) => e.archetype === 'siege')?.count).toBe(2);
+    expect(w13Plan.totalSquads).toBe(5);
+    expect(w14Plan.totalSquads).toBe(5);
+    expect(w14Plan.squads[w14Plan.totalSquads - 1][w14Plan.secondaryLane].some((e) => e.archetype === 'elite')).toBe(true);
 
     const w6LightFirst = w6Plan.squads[0][w6Plan.lightLane];
     expect(w6LightFirst.find((e) => e.archetype === 'melee')?.count).toBe(3);
@@ -948,8 +970,9 @@ describe('M1 standard three-lane battlefield', () => {
     expect(w15LightFinal.find((e) => e.archetype === 'flying')?.count).toBe(1);
     expect(w15LightFinal.find((e) => e.archetype === 'siege')?.count).toBe(1);
 
-    // Verify progressive W7-W20 enemy vs ally scaling ratio in live SimWorld (fast-clearing through W20)
+    // Verify progressive W5-W20 enemy vs ally scaling ratio in live SimWorld (fast-clearing through W20)
     let w1EnemyHp = 0;
+    let w5EnemyHp = 0;
     let w14EnemyHp = 0;
     let w15EnemyHp = 0;
     let w15AllyHp = 0;
@@ -965,6 +988,12 @@ describe('M1 standard three-lane battlefield', () => {
               (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'melee',
             );
             if (e) w1EnemyHp = e.maxHp;
+          }
+          if (ctx.world.wave === 5 && w5EnemyHp === 0) {
+            const e = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.minionArchetype === 'melee',
+            );
+            if (e) w5EnemyHp = e.maxHp;
           }
           if (ctx.world.wave === 14) {
             for (const u of ctx.world.units) {
@@ -1021,13 +1050,15 @@ describe('M1 standard three-lane battlefield', () => {
     const baseEnemyMelee = createMinion(99901, 'enemy', 'mid', 'melee', { x: 600, y: 500 }, 1, undefined, 'standard_three_lane');
     const baseAllyMelee = createMinion(99902, 'ally', 'mid', 'melee', { x: 600, y: 900 }, 1, undefined, 'standard_three_lane');
     expect(w1EnemyHp).toBe(Math.round(baseEnemyMelee.maxHp * 1.18));
-    // W14 stays strictly untouched at 2.035; W15-W20 endgame curve ramps 2.123 -> 2.623
-    expect(w14EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.01);
-    expect(w14EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.06);
-    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.10);
-    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.15);
-    expect(w20EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.59);
-    expect(w20EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.65);
+    // W5 steps to 1.495 so 1st Boss wave feels tougher than W3-W4;
+    // W14 eases to 2.025, W15 smooths to 2.097, and W20 peaks at 2.457 (zero vertical cliff).
+    expect(w5EnemyHp).toBe(Math.round(baseEnemyMelee.maxHp * 1.495));
+    expect(w14EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.00);
+    expect(w14EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.05);
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.07);
+    expect(w15EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.12);
+    expect(w20EnemyHp / baseEnemyMelee.maxHp).toBeGreaterThan(2.43);
+    expect(w20EnemyHp / baseEnemyMelee.maxHp).toBeLessThan(2.48);
     // W15 ally scale = 1 + 9*0.055 + 5*0.042 = 1.705
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeGreaterThan(1.65);
     expect(w15AllyHp / baseAllyMelee.maxHp).toBeLessThan(1.75);
