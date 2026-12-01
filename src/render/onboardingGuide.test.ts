@@ -139,18 +139,40 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     const hero = makeMockHero();
     const w1Prep = makeMockView({ phase: 'prep', wave: 1, tick: 0, units: [hero] });
 
-    // Step 1a: ONLY movement prompt + cyan frontline world cue, NO Q/F spotlight yet
+    // Step 1a: ONLY movement prompt + cyan frontline world cue + concise 3-lane intro subtitle, NO Q/F spotlight yet
     updateOnboardingFromWorld(state, w1Prep, [], hero);
     const c0 = evaluateOnboardingCard(state, w1Prep);
     expect(c0.visible).toBe(true);
     expect(c0.stageWave).toBe(1);
     expect(c0.steps).toHaveLength(1);
     expect(c0.steps[0].id).toBe('w1_move');
+    expect(c0.subtitle).toContain('三路');
     expect(c0.progressText).toBe('1 / 2');
     expect(c0.spotlight).toBeNull();
     expect(c0.ctaAction).toBeNull();
     expect(c0.worldCue?.kind).toBe('frontline');
     expect(c0.worldCue?.targetPos).toEqual({ x: 600, y: 560 });
+
+    // On twin_altar (no mid lane), Wave 1 frontline guides to the central Astral Altar crossroads with 2-wing intro
+    const twinPrep = makeMockView({
+      phase: 'prep',
+      wave: 1,
+      tick: 0,
+      activeLanes: ['left', 'right'],
+      altar: {
+        pos: { x: 600, y: 740 },
+        radius: 150,
+        active: false,
+        control: 0,
+        owner: 'neutral',
+        contested: false,
+      },
+      units: [hero],
+    });
+    const twinC0 = evaluateOnboardingCard(createOnboardingGuideState(), twinPrep);
+    expect(twinC0.subtitle).toContain('双翼');
+    expect(twinC0.worldCue?.lane).toBeNull();
+    expect(twinC0.worldCue?.targetPos).toEqual({ x: 600, y: 740 });
 
     // Tiny 47px twitch (< 90px) keeps Step 1a active so player actually walks toward frontline
     const twitchHero = makeMockHero({ pos: { x: 600, y: 1153 } });
@@ -230,7 +252,7 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     });
     expect(evaluateOnboardingCard(state, brokeW2View, undefined, true, 60, { x: 600, y: 740 }).visible).toBe(false);
 
-    // Once a tower is damaged AND affordable, pops repair-only prompt + repair spotlight + tower halo
+    // Once a tower is damaged AND affordable, pops repair-only prompt + H hotkey hint + +350 subtitle + repair spotlight + tower halo
     const dmgCard = evaluateOnboardingCard(
       state,
       w2View,
@@ -241,9 +263,12 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     );
     expect(dmgCard.visible).toBe(true);
     expect(dmgCard.stageWave).toBe(2);
-    expect(dmgCard.title).toBe('塔掉血 · 点此修塔');
+    expect(dmgCard.title).toBe('塔掉血 · 按 H 或点修塔');
+    expect(dmgCard.subtitle).toContain('+350');
     expect(dmgCard.steps).toHaveLength(1);
     expect(dmgCard.steps[0].id).toBe('w2_repair');
+    expect(dmgCard.steps[0].keyHint).toBe('H · 60g');
+    expect(dmgCard.ctaLabel).toBe('修塔 60g (H)');
     expect(dmgCard.spotlight).toBe('repair_btn');
     expect(dmgCard.ctaAction).toBe('repair_tower');
     expect(dmgCard.worldCue?.kind).toBe('repair_tower');
@@ -313,13 +338,17 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     updateOnboardingFromWorld(state, w3WaveTick0, [], midHero, alerts);
     expect(evaluateOnboardingCard(state, w3WaveTick0, alerts, true, 60).visible).toBe(false);
 
-    // After 0.8s settle (tick 4860) with Right critical -> locks 'right' and displays exact '右翼告急'
+    // After 0.8s settle (tick 4860) with Right critical -> locks 'right' and displays exact '右翼告急' + F3 hotkey + 3-lane minimap hint
     const w3Wave = { ...w3WaveTick0, tick: 4860 };
     updateOnboardingFromWorld(state, w3Wave, [], midHero, alerts);
     const c3 = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
     expect(c3.visible).toBe(true);
     expect(c3.stageWave).toBe(3);
+    expect(c3.badge).toBe('3/3 · 三路支援');
     expect(c3.title).toBe('右翼告急 · 去支援');
+    expect(c3.steps[0].keyHint).toBe('F3 右翼');
+    expect(c3.subtitle).toContain('F1-F3');
+    expect(c3.ctaLabel).toBe('看右翼 (F3)');
     expect(c3.progressText).toBe('1 / 2');
     expect(c3.spotlight).toBe('lane_pill');
     expect(c3.spotlightLane).toBe('right');
@@ -364,11 +393,13 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     updateOnboardingFromWorld(state, { ...w3Wave, tick: 4900 }, [], wrongCalmHero, alerts);
     expect(state.supportedLaneW3).toBe(false);
 
-    // Peeking camera at Right Lane flips to step 2/2 and keeps golden arrow until hero arrives
+    // Peeking camera at Right Lane flips to step 2/2 and keeps golden arrow + woodland rotation hint until hero arrives
     recordOnboardingAction(state, 'focused_lane', 3);
     const peeked = evaluateOnboardingCard(state, w3Wave, alerts, true, 60);
     expect(peeked.visible).toBe(true);
     expect(peeked.title).toBe('跟箭头去右翼');
+    expect(peeked.steps[0].keyHint).toBe('▶ WASD');
+    expect(peeked.subtitle).toContain('穿林地');
     expect(peeked.progressText).toBe('2 / 2');
     expect(peeked.ctaAction).toBeNull();
     expect(peeked.worldCue?.kind).toBe('support_lane');

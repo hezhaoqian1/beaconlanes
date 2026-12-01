@@ -1121,7 +1121,7 @@ export class SimWorld {
       return null;
     }
     return {
-      pos: altar.pos,
+      pos: this.liveAltarView ? this.liveAltarView.pos : { x: altar.pos.x, y: altar.pos.y },
       radius: altar.radius,
       active: this.phase === 'wave' && this.wave >= 2,
       control: this.altarControl,

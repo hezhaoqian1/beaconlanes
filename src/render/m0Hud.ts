@@ -2432,6 +2432,7 @@ interface TowerCellRefs {
   fill: HTMLDivElement;
   text: HTMLDivElement;
   towerId: EntityId | null;
+  towerPos: Vec2 | null;
   canRebuildNow: boolean;
   lastStateKey: string;
   lastText: string;
@@ -2776,15 +2777,22 @@ export class M0Hud {
     this.lanePillWrap = document.createElement('div');
     this.lanePillWrap.className = 'bl-hud-lane-pills';
     const pillsPartial: Partial<Record<LaneId, HTMLButtonElement>> = {};
+    const lanePillHotkeys: Readonly<Record<LaneId, string>> = {
+      left: 'F1',
+      mid: 'F2',
+      right: 'F3',
+    };
     for (let i = 0; i < ALL_LANES.length; i++) {
       const lane = ALL_LANES[i];
       const pill = document.createElement('button');
       pill.type = 'button';
       pill.className = 'bl-hud-lane-pill';
       pill.textContent = `${LANE_LABELS[lane]}\n稳固`;
+      pill.title = `点击或按 ${lanePillHotkeys[lane]} 切镜查看${LANE_LABELS[lane]}防线`;
       this.bindListener(pill, 'click', () => {
         pill.blur();
         if (lane === 'mid' && this.currentAltarView) {
+          this.notifyOnboardingAction('focused_lane');
           this.callbacks.onFocusPoint?.(this.currentAltarView.pos);
           return;
         }
@@ -2942,6 +2950,7 @@ export class M0Hud {
           fill,
           text,
           towerId: null,
+          towerPos: null,
           canRebuildNow: false,
           lastStateKey: '',
           lastText: TIER_SHORT_LABELS[tier],
@@ -2952,6 +2961,9 @@ export class M0Hud {
           cell.blur();
           if (cellRef.canRebuildNow && cellRef.towerId !== null) {
             this.callbacks.onRebuildTower?.(cellRef.towerId);
+          } else if (cellRef.towerPos !== null && this.callbacks.onFocusPoint) {
+            this.notifyOnboardingAction('focused_lane');
+            this.callbacks.onFocusPoint(cellRef.towerPos);
           } else {
             this.callbacks.onFocusLane?.(lane);
           }
@@ -3007,7 +3019,8 @@ export class M0Hud {
     this.repairBtn = document.createElement('button');
     this.repairBtn.type = 'button';
     this.repairBtn.className = 'bl-hud-btn is-hidden';
-    this.repairBtn.textContent = `修塔 ${this.repairCost}g`;
+    this.repairBtn.dataset.testid = 'hud-repair-btn';
+    this.repairBtn.textContent = `修塔 ${this.repairCost}g H`;
     this.bindListener(this.repairBtn, 'click', () => {
       this.repairBtn.blur();
       if (this.currentRepairTowerId !== null) {
@@ -3619,8 +3632,8 @@ export class M0Hud {
     this.onboardingFootEl.append(this.onboardingCtaBtn);
     obBody.append(
       this.onboardingTitleEl,
-      this.onboardingSubEl,
       this.onboardingStepsEl,
+      this.onboardingSubEl,
       this.onboardingFootEl,
     );
     this.onboardingEl.append(obHead, obBody);
@@ -3809,6 +3822,7 @@ export class M0Hud {
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const cellRef = this.towerCells[lane][TOWER_TIERS[t]];
         cellRef.towerId = null;
+        cellRef.towerPos = null;
         cellRef.canRebuildNow = false;
         cellRef.lastStateKey = '';
         cellRef.cell.classList.remove(
@@ -4575,6 +4589,7 @@ export class M0Hud {
           if (refs.lastStateKey !== 'missing') {
             refs.lastStateKey = 'missing';
             refs.towerId = null;
+            refs.towerPos = null;
             refs.canRebuildNow = false;
             refs.cell.classList.add('is-hidden');
             refs.cell.classList.remove('is-leaking');
@@ -4582,6 +4597,7 @@ export class M0Hud {
           continue;
         }
         refs.towerId = tw.id;
+        refs.towerPos = tw.pos;
         if (tw.alive) {
           const hpCeil = Math.ceil(tw.hp);
           const maxHpCeil = Math.ceil(tw.maxHp);
@@ -4620,7 +4636,7 @@ export class M0Hud {
             refs.text.textContent = nextText;
           }
           const shieldTag = shieldCeil > 0 ? ` · 护盾 +${shieldCeil}` : '';
-          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击查看该路）`;
+          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击定位该塔）`;
           if (nextTitle !== refs.lastTitle) {
             refs.lastTitle = nextTitle;
             refs.cell.title = nextTitle;
@@ -4756,13 +4772,13 @@ export class M0Hud {
       return `${laneTag}${tw.name}`;
     };
 
-    // Quick [修XX塔 60g] visible when a living tower is damaged
+    // Quick [修XX塔 60g H] visible when a living tower is damaged
     if (repairVisible && damagedTower !== null) {
       this.currentRepairTowerId = damagedTower.id;
       const tag = formatTowerTag(damagedTower);
       const hpPct = Math.max(1, Math.round((damagedTower.hp / Math.max(1, damagedTower.maxHp)) * 100));
-      const nextText = `修${tag} ${this.repairCost}g`;
-      const nextTitle = `花费 ${this.repairCost}g 紧急修缮${tag}（当前 ${hpPct}% 耐久）`;
+      const nextText = `修${tag} ${this.repairCost}g H`;
+      const nextTitle = `按 H 或点击花费 ${this.repairCost}g 紧急修缮${tag}（+350 耐久，当前 ${hpPct}%）`;
       if (nextText !== this.lastRepairBtnText) {
         this.lastRepairBtnText = nextText;
         this.repairBtn.textContent = nextText;
@@ -4945,6 +4961,8 @@ export class M0Hud {
         if (pillText !== this.lastLanePillText[lane]) {
           this.lastLanePillText[lane] = pillText;
           pill.textContent = pillText;
+          const hotkey = lane === 'left' ? 'F1' : lane === 'mid' ? 'F2' : 'F3';
+          pill.title = `点击或按 ${hotkey} 切镜查看${LANE_LABELS[lane]}防线`;
         }
         pill.classList.toggle('is-pressure', status.urgency === 'pressure');
         pill.classList.toggle('is-critical', status.urgency === 'critical');
@@ -4966,6 +4984,7 @@ export class M0Hud {
         if (pillText !== this.lastLanePillText[lane]) {
           this.lastLanePillText[lane] = pillText;
           pill.textContent = pillText;
+          pill.title = '点击或按 F2 切镜查看中轴星坛';
         }
         pill.classList.toggle('is-pressure', av.contested || av.control > 0.5);
         pill.classList.toggle('is-critical', av.owner === 'enemy' || av.control < -0.5);

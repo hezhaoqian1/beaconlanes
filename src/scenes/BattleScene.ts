@@ -1617,6 +1617,7 @@ export class BattleScene extends Phaser.Scene {
       if (activeLanes.includes('mid')) {
         this.peekLane('mid');
       } else {
+        this.hud.notifyOnboardingAction('focused_lane');
         this.peekPoint(TWIN_ALTAR_SPEC.pos, false);
       }
     } else {

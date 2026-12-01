@@ -95,6 +95,11 @@ const LANE_DIR_ARROWS: Readonly<Record<LaneId, string>> = {
   mid: '▲',
   right: '▶',
 };
+const LANE_HOTKEYS: Readonly<Record<LaneId, string>> = {
+  left: 'F1',
+  mid: 'F2',
+  right: 'F3',
+};
 const LANE_FALLBACK_POS: Readonly<Record<LaneId, Readonly<Vec2>>> = {
   left: Object.freeze({ x: 200, y: 740 }),
   mid: Object.freeze({ x: 600, y: 740 }),
@@ -324,7 +329,8 @@ function isHeroInLane(hero: UnitState, lane: LaneId): boolean {
   return getHeroLaneZone(hero) === lane;
 }
 
-function pickWave1FrontlineTarget(view: SimWorldView, isThreeLane: boolean): Readonly<Vec2> {
+function pickWave1FrontlineTarget(view: SimWorldView, isMultiLane: boolean): Readonly<Vec2> {
+  const hasMidLane = view.activeLanes.includes('mid');
   if (view.phase === 'wave') {
     let best: UnitState | null = null;
     let bestY = -Infinity;
@@ -333,7 +339,7 @@ function pickWave1FrontlineTarget(view: SimWorldView, isThreeLane: boolean): Rea
       if (!u.alive || u.team !== 'enemy') {
         continue;
       }
-      if (!isThreeLane || u.lane === 'mid') {
+      if (!isMultiLane || !hasMidLane || u.lane === 'mid') {
         if (u.pos.y > bestY) {
           bestY = u.pos.y;
           best = u;
@@ -344,9 +350,12 @@ function pickWave1FrontlineTarget(view: SimWorldView, isThreeLane: boolean): Rea
       return { x: best.pos.x, y: best.pos.y };
     }
   }
-  // Just north of Mid Outer Tower (y=620), 300px ahead of player spawn (600, 860) so both
-  // the frontline clash ring and the orbiting directional chevron appear cleanly on Frame 0.
-  return isThreeLane ? { x: 600, y: 560 } : { x: 600, y: 980 };
+  if (!isMultiLane) {
+    return { x: 600, y: 980 };
+  }
+  // On twin_altar (no mid lane), guide north to the central Astral Altar crossroads between both wings;
+  // on three_lane, guide just north of Mid Outer Tower (y=620), 300px ahead of player spawn (600, 860).
+  return hasMidLane ? { x: 600, y: 560 } : (view.altar?.pos ?? { x: 600, y: 740 });
 }
 
 function isLaneHotForSupport(status: LaneAlertStatus | undefined): boolean {
@@ -617,6 +626,12 @@ export function evaluateOnboardingCard(
 
     // Step 1a: haven't moved yet -> ONLY teach movement + cyan frontline world arrow (no Q/F yet!)
     if (!moved) {
+      const hasMidLane = view.activeLanes.includes('mid');
+      const laneIntroSub = !isThreeLane
+        ? null
+        : hasMidLane
+          ? '三路开战：你守中路，两位随从各守左右翼'
+          : '双翼开战：随从分守双翼，你居中机动支援';
       return {
         visible: true,
         collapsed: state.collapsed,
@@ -624,7 +639,7 @@ export function evaluateOnboardingCard(
         stageWave: 1,
         badge: '1/3 · 走位',
         title: 'WASD 移至前哨线',
-        subtitle: null,
+        subtitle: laneIntroSub,
         progressText: '1 / 2',
         steps: [
           {
@@ -643,7 +658,7 @@ export function evaluateOnboardingCard(
           ? {
               kind: 'frontline',
               targetPos: pickWave1FrontlineTarget(view, isThreeLane),
-              lane: 'mid',
+              lane: hasMidLane ? 'mid' : null,
               color: COLOR_GUIDE_CYAN,
             }
           : null,
@@ -705,7 +720,7 @@ export function evaluateOnboardingCard(
         ? {
             kind: 'frontline',
             targetPos: pickWave1FrontlineTarget(view, isThreeLane),
-            lane: 'mid',
+            lane: view.activeLanes.includes('mid') ? 'mid' : null,
             color: COLOR_GUIDE_CYAN,
           }
         : null,
@@ -765,18 +780,18 @@ export function evaluateOnboardingCard(
       completedAll: false,
       stageWave: 2,
       badge: '2/3 · 修塔',
-      title: '塔掉血 · 点此修塔',
-      subtitle: null,
+      title: '塔掉血 · 按 H 或点修塔',
+      subtitle: '每次 +350 耐久 · 按 H / 点右上修塔 / B 营市',
       progressText: '1 / 1',
       steps: [
         {
           id: 'w2_repair',
-          text: '塔掉血 · 点此修塔',
-          keyHint: `${repairCost}g`,
+          text: '塔掉血 · 按 H 或点修塔',
+          keyHint: `H · ${repairCost}g`,
           completed: false,
         },
       ],
-      ctaLabel: `修塔 ${repairCost}g`,
+      ctaLabel: `修塔 ${repairCost}g (H)`,
       ctaAction: 'repair_tower',
       ctaLane: null,
       spotlight: 'repair_btn',
@@ -839,6 +854,8 @@ export function evaluateOnboardingCard(
   };
 
   if (isThreeLane) {
+    const hasMidLane = view.activeLanes.includes('mid');
+    const laneHotkey = LANE_HOTKEYS[targetLane];
     const statusWord = targetAlert?.isLeaking
       ? '漏兵'
       : targetAlert?.urgency === 'critical'
@@ -853,24 +870,29 @@ export function evaluateOnboardingCard(
       : statusWord !== null
         ? `${laneName}${statusWord} · 去支援`
         : `去${laneName}支援`;
+    const subTip = peeked
+      ? '穿林地跨路支援随从 · 按 C / WASD 回位镜头'
+      : hasMidLane
+        ? '点左上分路 / 小地图或按 F1-F3 切镜查看三路'
+        : '点左上双翼 / 小地图或按 F1-F3 切镜查看';
     return {
       visible: true,
       collapsed: state.collapsed,
       completedAll: false,
       stageWave: 3,
-      badge: '3/3 · 支援',
+      badge: hasMidLane ? '3/3 · 三路支援' : '3/3 · 双翼支援',
       title: prompt,
-      subtitle: null,
+      subtitle: subTip,
       progressText: peeked ? '2 / 2' : '1 / 2',
       steps: [
         {
           id: 'w3_lane',
           text: prompt,
-          keyHint: `${arrow} ${laneName}`,
+          keyHint: peeked ? `${arrow} WASD` : `${laneHotkey} ${laneName}`,
           completed: false,
         },
       ],
-      ctaLabel: !peeked ? `看${laneName} ${arrow}` : null,
+      ctaLabel: !peeked ? `看${laneName} (${laneHotkey})` : null,
       ctaAction: !peeked ? 'focus_lane' : null,
       ctaLane: !peeked ? targetLane : null,
       spotlight: 'lane_pill',
