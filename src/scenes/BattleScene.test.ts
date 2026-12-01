@@ -932,7 +932,11 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
       companionLanes: ['left', 'right'] as const,
     };
     const launchBattle = hsInternal.launchBattle as (
-      sel: typeof squad,
+      sel: {
+        mainHeroId: HeroId;
+        companionHeroIds: readonly [HeroId, HeroId];
+        companionLanes: readonly ['left' | 'mid' | 'right', 'left' | 'mid' | 'right'];
+      },
       mode: 'standard' | 'daily',
     ) => void;
 
@@ -958,6 +962,37 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     hsInternal.customSeed = null;
     launchBattle.call(hs, squad, 'standard');
     expect(started[2].data.seed).toBe(77777);
+
+    // Twin-Altar launch sanitizes stale 'mid' companion lanes (e.g. from quick daily) into active wings
+    hsInternal.cleanedUp = false;
+    hsInternal.mapId = 'twin_altar';
+    launchBattle.call(
+      hs,
+      {
+        mainHeroId: 'duskbell',
+        companionHeroIds: ['ironwall', 'starspark'],
+        companionLanes: ['mid', 'left'],
+      },
+      'daily',
+    );
+    const twinSquad = started[3].data.squad as { companionLanes: readonly string[] };
+    expect(twinSquad.companionLanes).toEqual(['right', 'left']);
+    expect(twinSquad.companionLanes).not.toContain('mid');
+
+    // Three-lane launch preserves valid 'mid' companion lane cleanly
+    hsInternal.cleanedUp = false;
+    hsInternal.mapId = 'three_lane';
+    launchBattle.call(
+      hs,
+      {
+        mainHeroId: 'windplume',
+        companionHeroIds: ['ironwall', 'starspark'],
+        companionLanes: ['mid', 'right'],
+      },
+      'standard',
+    );
+    const threeLaneSquad = started[4].data.squad as { companionLanes: readonly string[] };
+    expect(threeLaneSquad.companionLanes).toEqual(['mid', 'right']);
 
     // Leading whitespace + '#' + max uint32 seed parses without truncation
     expect(parseCustomSeedInput(`  #${MAX_CUSTOM_SEED}  `)).toBe(MAX_CUSTOM_SEED);

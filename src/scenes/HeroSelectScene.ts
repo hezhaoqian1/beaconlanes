@@ -34,6 +34,7 @@ import {
 } from '../render/careerArchiveOverlay.ts';
 import {
   mountHeroSelect,
+  sanitizeSquadSelection,
   type HeroSelectHandle,
   type HeroSelectInput,
   type SquadSelection,
@@ -574,14 +575,16 @@ export class HeroSelectScene extends Phaser.Scene {
     this.backdropEl = backdrop;
     this.stageEl = stage;
 
+    const initialActiveLanes = getBattlefieldMapConfig(this.mapId).activeLanes;
     const initialInput: HeroSelectInput = this.initData.initialSquad
       ? {
           mainHeroId: this.initData.initialSquad.mainHeroId,
           companionHeroIds: this.initData.initialSquad.companionHeroIds,
           companionLanes: this.initData.initialSquad.companionLanes,
           inspectedHeroId: this.initData.initialSquad.mainHeroId,
+          activeLanes: initialActiveLanes,
         }
-      : {};
+      : { activeLanes: initialActiveLanes };
 
     this.heroSelectHandle = mountHeroSelect(
       heroSelectHost,
@@ -730,6 +733,8 @@ export class HeroSelectScene extends Phaser.Scene {
         el.classList.toggle('is-active', active);
         el.setAttribute('aria-checked', String(active));
       }
+      this.heroSelectHandle?.setActiveLanes?.(getBattlefieldMapConfig(this.mapId).activeLanes);
+      this.scheduleFitStage();
     };
     for (let i = 0; i < ALL_MAP_IDS.length; i++) {
       const mId = ALL_MAP_IDS[i];
@@ -1000,11 +1005,13 @@ export class HeroSelectScene extends Phaser.Scene {
     if (this.cleanedUp) {
       return;
     }
-    const confirmed: SquadSelection = {
+    const activeLanes = getBattlefieldMapConfig(this.mapId).activeLanes;
+    const confirmed = sanitizeSquadSelection({
       mainHeroId: selection.mainHeroId,
       companionHeroIds: [selection.companionHeroIds[0], selection.companionHeroIds[1]],
       companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
-    };
+      activeLanes,
+    });
     const isDaily = mode === 'daily';
     const safeStandardSeed =
       this.customSeed !== null
