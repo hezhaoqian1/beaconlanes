@@ -42,7 +42,7 @@ import {
   parseCustomSeedInput,
   resolveHeroSelectDailyContext,
 } from './HeroSelectScene.ts';
-import { computeMinimapProjection, minimapCssToWorld } from '../render/m0Hud.ts';
+import { computeMinimapProjection, M0Hud, minimapCssToWorld } from '../render/m0Hud.ts';
 
 interface MutableKey {
   isDown: boolean;
@@ -961,5 +961,185 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
 
     // Leading whitespace + '#' + max uint32 seed parses without truncation
     expect(parseCustomSeedInput(`  #${MAX_CUSTOM_SEED}  `)).toBe(MAX_CUSTOM_SEED);
+  });
+
+  it('forwards live UpcomingWaveIntel to BattlefieldRenderer during prep and clears it on wave start & restart', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 49123);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const renderedIntels: Array<unknown> = [];
+    internal.battlefieldRenderer = {
+      reset: () => {},
+      render: (
+        _view: SimWorldView,
+        _events: unknown,
+        _dt: number,
+        _aim: unknown,
+        _onb: unknown,
+        _hints: unknown,
+        _altar: unknown,
+        upcomingIntel: unknown,
+      ) => {
+        renderedIntels.push(upcomingIntel);
+      },
+    };
+    internal.currentMode = 'standard_three_lane';
+    internal.currentMapId = 'three_lane';
+    internal.currentHeroIds = ['windplume', 'ironwall', 'starspark'];
+    internal.currentCompanionLanes = ['left', 'right'];
+    internal.currentDifficulty = 'normal';
+    internal.currentSeed = 49123;
+    internal.dailyChallengeDateKey = null;
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomX = 0.86;
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomY = 0.86;
+
+    // 1. During prep phase, renderer receives non-null W1 UpcomingWaveIntel matching world
+    harness.updateFrame(17);
+    const expectedW1 = harness.world.getUpcomingWaveIntel();
+    expect(renderedIntels[renderedIntels.length - 1]).toEqual(expectedW1);
+
+    // 2. Starting the wave clears upcomingIntel to null on the next frame
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    harness.updateFrame(17);
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(renderedIntels[renderedIntels.length - 1]).toBeNull();
+
+    // 3. Restarting same seed immediately restores prep-phase UpcomingWaveIntel on frame 0
+    const restartBattle = internal.restartBattle as (keepSeed?: boolean) => void;
+    restartBattle.call(harness.scene, true);
+    expect(renderedIntels[renderedIntels.length - 1]).toEqual(expectedW1);
+  });
+
+  it('draws prep-phase primary-rift, boss, beast, and twin-altar halos on M0Hud minimap only during prep', () => {
+    const strokes: string[] = [];
+    const fills: string[] = [];
+    let currentStroke = '';
+    let currentFill = '';
+    const fakeCtx = {
+      set strokeStyle(v: string) {
+        currentStroke = v;
+      },
+      get strokeStyle() {
+        return currentStroke;
+      },
+      set fillStyle(v: string) {
+        currentFill = v;
+      },
+      get fillStyle() {
+        return currentFill;
+      },
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      save() {},
+      restore() {},
+      setTransform() {},
+      fillRect() {
+        fills.push(currentFill);
+      },
+      strokeRect() {
+        strokes.push(currentStroke);
+      },
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      stroke() {
+        strokes.push(currentStroke);
+      },
+      fill() {
+        fills.push(currentFill);
+      },
+    };
+    const safeAlert = {
+      lane: 'mid' as const,
+      urgency: 'safe' as const,
+      isLeaking: false,
+      enemyCount: 0,
+      hasBoss: false,
+      focusPos: { x: 600, y: 600 },
+    };
+    const alerts = {
+      left: { ...safeAlert, lane: 'left' as const },
+      mid: safeAlert,
+      right: { ...safeAlert, lane: 'right' as const },
+    };
+
+    const twinWorld = new SimWorld({
+      seed: 20261202,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+    });
+    const prepView = twinWorld.getWorldView();
+    const baseIntel = twinWorld.getUpcomingWaveIntel()!;
+    expect(baseIntel).not.toBeNull();
+    const richIntel = {
+      ...baseIntel,
+      wave: 6,
+      boss: {
+        id: 'ironjaw',
+        name: '铁颚裂隙督军',
+        title: '破城督军',
+        lane: baseIntel.primaryLane,
+      },
+      beast: {
+        id: 'horned_stag',
+        name: '幽林角兽',
+        lairName: '西林地',
+        pos: { x: 400, y: 840 },
+      },
+      altarContestActive: true,
+      altarDoubleWave: false,
+    };
+
+    const fakeHud: Record<string, unknown> = {
+      minimapCtx: fakeCtx,
+      minimapDpr: 1,
+      lastMinimapProjection: computeMinimapProjection(168, 224, prepView.mapWidth, prepView.mapHeight),
+      upcomingWaveIntel: richIntel,
+      currentAltarView: { ...twinWorld.getAltarView()!, active: false },
+      minimapSegLensScratch: [],
+      minimapTowers: [],
+      minimapHeroes: [],
+      minimapMajorUnits: [],
+      minimapAllyCoords: [],
+      minimapEnemyCoords: [],
+      minimapPingPos: null,
+      minimapPingTick: -1,
+      minimapDragging: false,
+    };
+
+    const drawMinimap = (M0Hud.prototype as unknown as Record<string, (...args: unknown[]) => void>).drawMinimap;
+
+    // 1. Prep phase draws Boss star-violet + inner gold halo, Jade beast beacon, and Gold altar anticipation ring
+    drawMinimap.call(fakeHud, prepView, alerts, null);
+    expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(true);
+    expect(strokes).toContain('#f5c443');
+    expect(strokes.some((s) => s.startsWith('rgba(98, 230, 197,'))).toBe(true);
+    expect(fills).toContain('#62e6c5');
+    expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(true);
+    // Zero danger red (#ff3b5c) strokes during prep
+    expect(strokes.some((s) => s.includes('255, 59, 92') || s === '#ff3b5c')).toBe(false);
+
+    // 2. Non-boss W1 prep draws amber-gold primary rift halo (no violet boss halo)
+    strokes.length = 0;
+    fills.length = 0;
+    fakeHud.upcomingWaveIntel = { ...baseIntel, wave: 1, boss: null, beast: null, altarContestActive: false };
+    drawMinimap.call(fakeHud, prepView, alerts, null);
+    expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(true);
+    expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(false);
+    expect(fills).not.toContain('#62e6c5');
+
+    // 3. Active 'wave' phase draws ZERO prep halos even if upcomingWaveIntel is still cached
+    strokes.length = 0;
+    fills.length = 0;
+    fakeHud.upcomingWaveIntel = richIntel;
+    drawMinimap.call(fakeHud, { ...prepView, phase: 'wave' }, alerts, null);
+    expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(false);
+    expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(false);
+    expect(strokes.some((s) => s.startsWith('rgba(98, 230, 197,'))).toBe(false);
   });
 });

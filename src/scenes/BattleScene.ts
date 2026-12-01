@@ -511,7 +511,7 @@ export class BattleScene extends Phaser.Scene {
     // Render opening snapshot immediately on frame 0
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
-    this.syncUpcomingWaveIntel(this.latestView, true);
+    const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -521,6 +521,7 @@ export class BattleScene extends Phaser.Scene {
       this.hud.getOnboardingWorldCue?.() ?? null,
       this.collectHeroRenderHints(this.latestView),
       altarView,
+      openingUpcomingIntel,
     );
   }
 
@@ -650,6 +651,7 @@ export class BattleScene extends Phaser.Scene {
       onboardingCue,
       this.collectHeroRenderHints(this.latestView),
       altarView,
+      upcomingIntel,
     );
     if (this.prepCamp.isOpen()) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp(), upcomingIntel);
@@ -864,7 +866,7 @@ export class BattleScene extends Phaser.Scene {
     this.startWorld(retrySeed);
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
-    this.syncUpcomingWaveIntel(this.latestView, true);
+    const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -874,6 +876,7 @@ export class BattleScene extends Phaser.Scene {
       this.hud.getOnboardingWorldCue?.() ?? null,
       this.collectHeroRenderHints(this.latestView),
       altarView,
+      retryUpcomingIntel,
     );
   }
 

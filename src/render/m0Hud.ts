@@ -5729,6 +5729,7 @@ export class M0Hud {
     // Cross-lane woodland footpaths on multi-lane minimap
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
     const isTwinAltar = lanes.length === 2 && !lanes.includes('mid');
+    const activePrepIntel = view.phase === 'prep' ? this.upcomingWaveIntel : null;
     const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
     if (lanes.length > 1) {
       ctx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
@@ -5790,6 +5791,14 @@ export class M0Hud {
         ctx.lineTo(ax - 4.2, ay);
         ctx.closePath();
         ctx.fill();
+
+        if (activePrepIntel?.altarContestActive && !(av?.active)) {
+          ctx.strokeStyle = `rgba(245, 196, 67, ${(0.48 + pulse * 0.36).toFixed(2)})`;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(ax, ay, Math.max(8.5, TWIN_ALTAR_SPEC.radius * scale + 2.5 + pulse * 2.2), 0, Math.PI * 2);
+          ctx.stroke();
+        }
       }
     }
 
@@ -5887,9 +5896,31 @@ export class M0Hud {
         }
       }
 
-      // Rift vortex marker at top waypoint (violet)
+      // Rift vortex marker at top waypoint (violet) + prep-phase primary-assault halo
       const rx = mapX(pts[0].x);
       const ry = mapY(pts[0].y);
+      if (
+        activePrepIntel &&
+        lane === activePrepIntel.primaryLane &&
+        (lanes.length > 1 || activePrepIntel.boss !== null)
+      ) {
+        const isBossPrimary =
+          activePrepIntel.boss !== null && activePrepIntel.boss.lane === lane;
+        ctx.strokeStyle = isBossPrimary
+          ? `rgba(224, 150, 255, ${(0.58 + pulse * 0.38).toFixed(2)})`
+          : `rgba(245, 196, 67, ${(0.58 + pulse * 0.38).toFixed(2)})`;
+        ctx.lineWidth = isBossPrimary ? 1.8 : 1.6;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 7.2 + pulse * 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+        if (isBossPrimary) {
+          ctx.strokeStyle = '#f5c443';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.arc(rx, ry, 6.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
       ctx.fillStyle = '#9d4dff';
       ctx.beginPath();
       ctx.arc(rx, ry, 5.2, 0, Math.PI * 2);
@@ -5897,6 +5928,25 @@ export class M0Hud {
       ctx.strokeStyle = '#dfc2ff';
       ctx.lineWidth = 1;
       ctx.stroke();
+    }
+
+    // Prep-phase Night-Beast lair awakening beacon on minimap (W6 / W12 / W18)
+    if (activePrepIntel?.beast) {
+      const bx = mapX(activePrepIntel.beast.pos.x);
+      const by = mapY(activePrepIntel.beast.pos.y);
+      ctx.strokeStyle = `rgba(98, 230, 197, ${(0.52 + pulse * 0.38).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, 4.6 + pulse * 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#62e6c5';
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 3.2);
+      ctx.lineTo(bx + 3.2, by);
+      ctx.lineTo(bx, by + 3.2);
+      ctx.lineTo(bx - 3.2, by);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Draw units in clear visual priority: batched minions -> boss/beast -> towers -> beacon -> heroes
