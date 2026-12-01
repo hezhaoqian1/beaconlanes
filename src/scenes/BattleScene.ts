@@ -771,6 +771,8 @@ export class BattleScene extends Phaser.Scene {
     const outcome = recordAndSaveMatch(
       {
         mode: this.currentMode,
+        mapId: this.currentMapId,
+        difficulty: this.currentDifficulty,
         victory: view.phase === 'victory',
         wave: view.wave,
         maxWaves: view.maxWaves,
@@ -1266,7 +1268,12 @@ export class BattleScene extends Phaser.Scene {
       this.togglePause();
       return;
     }
-    if (event.code === 'KeyM') {
+    if (
+      event.code === 'KeyM' &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
       this.toggleMute();
       return;
     }

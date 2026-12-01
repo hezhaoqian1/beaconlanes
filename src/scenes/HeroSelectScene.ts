@@ -29,6 +29,10 @@ import {
   type CareerProfile,
 } from '../sim/core/persistence.ts';
 import {
+  CareerArchiveOverlay,
+  type LoadArchivedSeedPayload,
+} from '../render/careerArchiveOverlay.ts';
+import {
   mountHeroSelect,
   type HeroSelectHandle,
   type HeroSelectInput,
@@ -281,6 +285,20 @@ const OVERLAY_CSS = `
   flex-wrap: wrap;
   gap: 8px 10px;
 }
+.bl-hs-m3-career-btn {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 2px 6px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.bl-hs-m3-career-btn:hover {
+  border-color: rgba(242, 184, 75, 0.56);
+  background: rgba(242, 184, 75, 0.1);
+}
 .bl-hs-m3-career {
   font-size: 12px;
   font-weight: 600;
@@ -470,6 +488,7 @@ export class HeroSelectScene extends Phaser.Scene {
   private backdropEl: HTMLDivElement | null = null;
   private stageEl: HTMLDivElement | null = null;
   private heroSelectHandle: HeroSelectHandle | null = null;
+  private careerArchiveOverlay: CareerArchiveOverlay | null = null;
   private initData: HeroSelectSceneInitData = {};
   private runMode: RunLaunchMode = 'standard';
   private difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
@@ -899,8 +918,11 @@ export class HeroSelectScene extends Phaser.Scene {
 
     left.append(toggle, mapGroup, diffGroup, seedGroup, dailyMeta, quickDailyBtn);
 
-    const right = document.createElement('div');
-    right.className = 'bl-hs-m3-right';
+    const right = document.createElement('button');
+    right.type = 'button';
+    right.className = 'bl-hs-m3-right bl-hs-m3-career-btn';
+    right.dataset.testid = 'career-archive-trigger';
+    right.title = '点击查看完整守垣生涯档案：勋章条件、各英雄胜率与近期战报复盘';
 
     const careerText = document.createElement('span');
     careerText.className = 'bl-hs-m3-career';
@@ -933,6 +955,31 @@ export class HeroSelectScene extends Phaser.Scene {
     badgeCount.dataset.testid = 'career-badge-count';
     badgeCount.textContent = `${profile.unlockedBadges.length}/${MILESTONE_BADGES.length}`;
     badgesStrip.append(badgeCount);
+
+    const onOpenArchive = (): void => {
+      right.blur();
+      if (!this.careerArchiveOverlay) {
+        this.careerArchiveOverlay = new CareerArchiveOverlay({
+          onLoadRunSeed: (payload: LoadArchivedSeedPayload) => {
+            this.mapId = payload.mapId;
+            saveMapId(payload.mapId);
+            syncMapUi();
+            this.difficulty = payload.difficulty;
+            saveDifficulty(payload.difficulty);
+            syncDiffUi();
+            this.runMode = 'standard';
+            syncToggleUi();
+            seedInput.value = String(payload.seed);
+            syncSeedUi();
+          },
+        });
+      }
+      this.careerArchiveOverlay.openWithProfile(loadProfile());
+    };
+    right.addEventListener('click', onOpenArchive);
+    this.cleanupListeners.push(() => {
+      right.removeEventListener('click', onOpenArchive);
+    });
 
     right.append(careerText, badgesStrip);
     bar.append(left, right);
@@ -993,6 +1040,8 @@ export class HeroSelectScene extends Phaser.Scene {
     this.cleanupListeners = [];
     this.heroSelectHandle?.destroy();
     this.heroSelectHandle = null;
+    this.careerArchiveOverlay?.destroy();
+    this.careerArchiveOverlay = null;
     this.backdropEl?.remove();
     this.backdropEl = null;
     this.stageEl = null;

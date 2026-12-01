@@ -1,0 +1,301 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MILESTONE_BADGES,
+  computeDailyChallengeSeed,
+  createEmptyProfile,
+  recordMatchResult,
+  type CareerProfile,
+} from '../sim/core/persistence.ts';
+import {
+  CareerArchiveOverlay,
+  type LoadArchivedSeedPayload,
+} from './careerArchiveOverlay.ts';
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+  sync(raw: string): void {
+    this.set.clear();
+    for (const token of raw.split(/\s+/)) {
+      if (token) this.set.add(token);
+    }
+  }
+  add(...tokens: string[]): void {
+    for (const t of tokens) if (t) this.set.add(t);
+  }
+  remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    if (force !== undefined) {
+      if (force) this.set.add(token);
+      else this.set.delete(token);
+      return force;
+    }
+    if (this.set.has(token)) {
+      this.set.delete(token);
+      return false;
+    }
+    this.set.add(token);
+    return true;
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class FakeElement {
+  tagName: string;
+  id = '';
+  type = '';
+  title = '';
+  parentNode: FakeElement | null = null;
+  readonly children: FakeElement[] = [];
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, string> = {};
+  readonly classList = new FakeClassList();
+  readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+  private _className = '';
+  private _textContent = '';
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+  get className(): string {
+    return this._className;
+  }
+  set className(val: string) {
+    this._className = val;
+    this.classList.sync(val);
+  }
+  get textContent(): string {
+    return this._textContent;
+  }
+  set textContent(val: string) {
+    this._textContent = val;
+    if (val === '') {
+      for (const child of this.children) child.parentNode = null;
+      this.children.length = 0;
+    }
+  }
+  append(...nodes: Array<FakeElement | string>): void {
+    for (const n of nodes) {
+      if (typeof n !== 'string') {
+        n.parentNode = this;
+        this.children.push(n);
+      }
+    }
+  }
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+  setAttribute(): void {}
+  addEventListener(type: string, handler: (ev: unknown) => void): void {
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(handler);
+  }
+  removeEventListener(type: string, handler: (ev: unknown) => void): void {
+    this.listeners.get(type)?.delete(handler);
+  }
+  dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    const bucket = this.listeners.get(type);
+    if (!bucket) return;
+    for (const fn of [...bucket]) fn(ev);
+  }
+  blur(): void {}
+  findFirst(predicate: (el: FakeElement) => boolean): FakeElement | null {
+    if (predicate(this)) return this;
+    for (const c of this.children) {
+      const hit = c.findFirst(predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  findAll(predicate: (el: FakeElement) => boolean, acc: FakeElement[] = []): FakeElement[] {
+    if (predicate(this)) acc.push(this);
+    for (const c of this.children) c.findAll(predicate, acc);
+    return acc;
+  }
+}
+
+function withFakeDom<T>(
+  fn: (ctx: {
+    head: FakeElement;
+    body: FakeElement;
+    winListeners: Map<string, Set<(ev: unknown) => void>>;
+  }) => T,
+): T {
+  const head = new FakeElement('head');
+  const body = new FakeElement('body');
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const origDocument = (globalThis as Record<string, unknown>).document;
+  const origWindow = (globalThis as Record<string, unknown>).window;
+
+  (globalThis as Record<string, unknown>).document = {
+    head,
+    body,
+    createElement: (tag: string) => new FakeElement(tag),
+    getElementById: (id: string) =>
+      head.findFirst((el) => el.id === id) ?? body.findFirst((el) => el.id === id),
+  };
+  (globalThis as Record<string, unknown>).window = {
+    addEventListener: (type: string, handler: (ev: unknown) => void) => {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(handler);
+    },
+    removeEventListener: (type: string, handler: (ev: unknown) => void) => {
+      winListeners.get(type)?.delete(handler);
+    },
+  };
+
+  try {
+    return fn({ head, body, winListeners });
+  } finally {
+    if (origDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = origDocument;
+    if (origWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = origWindow;
+  }
+}
+
+describe('Career Archive Overlay (careerArchiveOverlay)', () => {
+  it('renders empty state gracefully, populates badges/heroes/recent runs, fires 1-click load seed, and cleans up Esc & styles', () => {
+    withFakeDom(({ head, body, winListeners }) => {
+      const loaded: LoadArchivedSeedPayload[] = [];
+      let closeCalls = 0;
+      const archive = new CareerArchiveOverlay(
+        {
+          onLoadRunSeed: (payload) => loaded.push(payload),
+          onClose: () => {
+            closeCalls += 1;
+          },
+        },
+        { container: body as unknown as HTMLElement },
+      );
+
+      // 1. Empty profile renders 8 locked badges and friendly empty states
+      archive.openWithProfile(createEmptyProfile());
+      expect(archive.isOpen()).toBe(true);
+      const badgeCardsEmpty = body.findAll((el) => el.classList.contains('bl-arch-badge-card'));
+      expect(badgeCardsEmpty).toHaveLength(MILESTONE_BADGES.length);
+      expect(badgeCardsEmpty.every((el) => el.dataset.unlocked === '0')).toBe(true);
+      expect(body.findAll((el) => el.classList.contains('bl-arch-empty'))).toHaveLength(2);
+
+      // 2. Populated profile with Twin-Altar hard run + Three-Lane victory
+      let profile: CareerProfile = createEmptyProfile();
+      profile = recordMatchResult(profile, {
+        mode: 'standard_three_lane',
+        mapId: 'three_lane',
+        difficulty: 'normal',
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        kills: 1240,
+        lastHits: 310,
+        totalGold: 16200,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        mainHeroId: 'windplume',
+        beastsSlain: 1,
+        seed: 20261201,
+      }).profile;
+      profile = recordMatchResult(profile, {
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        difficulty: 'hard',
+        victory: false,
+        wave: 19,
+        maxWaves: 20,
+        kills: 1380,
+        lastHits: 340,
+        totalGold: 17400,
+        beaconHp: 0,
+        beaconMaxHp: 2500,
+        mainHeroId: 'duskbell',
+        beastsSlain: 2,
+        seed: 20261209,
+      }).profile;
+
+      archive.openWithProfile(profile);
+      const unlockedCards = body.findAll((el) => el.dataset.unlocked === '1');
+      expect(unlockedCards.length).toBeGreaterThanOrEqual(6);
+
+      const heroRows = body.findAll((el) => el.classList.contains('bl-arch-hero-row'));
+      expect(heroRows).toHaveLength(2);
+      expect(heroRows.map((r) => r.dataset.heroId).sort()).toEqual(['duskbell', 'windplume']);
+
+      // Clicking newest run's "载入种子" passes exact Twin-Altar hard seed & closes archive
+      const loadBtns = body.findAll((el) => el.dataset.testid === 'archive-load-seed');
+      expect(loadBtns).toHaveLength(2);
+      loadBtns[0].dispatch('click');
+      expect(loaded).toEqual([
+        {
+          seed: 20261209,
+          mapId: 'twin_altar',
+          difficulty: 'hard',
+          dailyDateKey: null,
+        },
+      ]);
+      expect(archive.isOpen()).toBe(false);
+      expect(closeCalls).toBe(1);
+
+      // 3. Legacy profile without recentRuns falls back cleanly to dailyRecords
+      const legacyDailySeed = computeDailyChallengeSeed('2026-12-01');
+      const legacyProfile: CareerProfile = {
+        ...createEmptyProfile(),
+        totalRuns: 1,
+        totalWins: 1,
+        bestWave: 20,
+        dailyRecords: {
+          '2026-12-01': {
+            dateKey: '2026-12-01',
+            seed: legacyDailySeed,
+            attempts: 1,
+            cleared: true,
+            bestWave: 20,
+            bestKills: 1410,
+            bestHeroId: 'ironwall',
+          },
+        },
+        recentRuns: [],
+      };
+      archive.openWithProfile(legacyProfile);
+      const legacyLoadBtn = body.findFirst((el) => el.dataset.testid === 'archive-load-seed')!;
+      expect(legacyLoadBtn).not.toBeNull();
+      legacyLoadBtn.dispatch('click');
+      expect(loaded[1]).toMatchObject({
+        seed: legacyDailySeed,
+        dailyDateKey: '2026-12-01',
+      });
+
+      // 4. Esc key closes open archive, and destroy() removes window listener + style tag
+      archive.openWithProfile(profile);
+      expect(archive.isOpen()).toBe(true);
+      let prevented = false;
+      for (const fn of winListeners.get('keydown') ?? []) {
+        fn({
+          code: 'Escape',
+          preventDefault: () => {
+            prevented = true;
+          },
+        });
+      }
+      expect(prevented).toBe(true);
+      expect(archive.isOpen()).toBe(false);
+
+      archive.destroy();
+      expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+      expect(head.findFirst((el) => el.id === 'beaconlanes-career-archive-style')).toBeNull();
+    });
+  });
+});

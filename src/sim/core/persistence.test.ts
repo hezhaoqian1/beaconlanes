@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DAILY_FEATURED_SQUADS,
   MAX_DAILY_RECORDS,
+  MAX_RECENT_RUNS,
   MILESTONE_BADGES,
   PROFILE_STORAGE_KEY,
   computeDailyChallengeSeed,
@@ -286,5 +287,87 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
     expect(reloaded.dailyRecords['2026-11-01']).toBeUndefined();
     expect(reloaded.totalRuns).toBe(MAX_DAILY_RECORDS + 5);
     expect(reloaded.bestWave).toBe(20);
+    expect(reloaded.recentRuns).toHaveLength(MAX_RECENT_RUNS);
+    expect(reloaded.recentRuns[0].dailyDateKey).toBe('2026-12-05');
+  });
+
+  it('records recentRuns newest-first with mapId/difficulty, caps at MAX_RECENT_RUNS, and loads legacy profiles safely', () => {
+    const mem = createMemoryStorage();
+    // Legacy v1 stored JSON without recentRuns loads cleanly with recentRuns: []
+    mem.setItem(
+      PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        totalRuns: 2,
+        totalWins: 1,
+        bestWave: 20,
+        totalKills: 900,
+        totalBeastsSlain: 1,
+        unlockedBadges: ['first_sortie'],
+        heroStats: { duskbell: { runs: 2, wins: 1, bestWave: 20, totalKills: 900 } },
+        dailyRecords: {},
+        updatedAtIso: '2026-12-01T10:00:00.000Z',
+      }),
+    );
+    const legacy = loadProfile(mem);
+    expect(legacy.recentRuns).toEqual([]);
+
+    // Recording new matches prepends newest-first with mapId & difficulty and trims at MAX_RECENT_RUNS
+    let cur = legacy;
+    for (let i = 0; i < MAX_RECENT_RUNS + 3; i++) {
+      cur = recordMatchResult(
+        cur,
+        makeMatchInput({
+          mapId: i % 2 === 0 ? 'twin_altar' : 'three_lane',
+          difficulty: i % 3 === 0 ? 'hard' : 'normal',
+          victory: i === MAX_RECENT_RUNS + 2,
+          wave: 10 + i,
+          maxWaves: 20,
+          mainHeroId: i % 2 === 0 ? 'duskbell' : 'windplume',
+          seed: 20261200 + i,
+          kills: 500 + i * 10,
+        }),
+      ).profile;
+    }
+    expect(cur.recentRuns).toHaveLength(MAX_RECENT_RUNS);
+    expect(cur.recentRuns[0]).toMatchObject({
+      victory: true,
+      wave: 20,
+      mapId: 'twin_altar',
+      difficulty: 'normal',
+      mainHeroId: 'duskbell',
+      seed: 20261200 + MAX_RECENT_RUNS + 2,
+    });
+
+    // Malformed recentRuns entries (seed=0, unsafe heroId) are dropped during sanitization
+    mem.setItem(
+      PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        ...cur,
+        recentRuns: [
+          { mainHeroId: '__proto__', seed: 12345, wave: 5, maxWaves: 20, kills: 10, victory: false },
+          { mainHeroId: 'duskbell', seed: 0, wave: 5, maxWaves: 20, kills: 10, victory: false },
+          {
+            mainHeroId: 'duskbell',
+            seed: 20261299,
+            mapId: 'twin_altar',
+            difficulty: 'hard',
+            wave: 18,
+            maxWaves: 20,
+            kills: 1120,
+            victory: false,
+          },
+        ],
+      }),
+    );
+    const cleaned = loadProfile(mem);
+    expect(cleaned.recentRuns).toHaveLength(1);
+    expect(cleaned.recentRuns[0]).toMatchObject({
+      mainHeroId: 'duskbell',
+      seed: 20261299,
+      mapId: 'twin_altar',
+      difficulty: 'hard',
+      wave: 18,
+    });
   });
 });
