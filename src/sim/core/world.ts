@@ -113,6 +113,7 @@ const ALLY_WAVE_INTERVAL_TICKS = 14 * SIM_TICK_RATE; // 840 ticks (M0)
 const STANDARD_ALLY_WAVE_INTERVAL_TICKS = 15 * SIM_TICK_RATE; // 900 ticks (3-lane balanced tempo)
 const ENEMY_SQUAD_INTERVAL_TICKS = 12 * SIM_TICK_RATE; // 720 ticks
 const STANDARD_ENEMY_SQUAD_INTERVAL_TICKS = 10 * SIM_TICK_RATE; // 600 ticks
+const STANDARD_LATE_ENEMY_SQUAD_INTERVAL_TICKS = Math.round(9.4 * SIM_TICK_RATE); // 564 ticks (keeps 5-squad W13+ waves brisk without DPS spike)
 const M0_SQUADS_PER_WAVE = 3;
 const STARTING_GOLD = 150;
 const STANDARD_STARTING_GOLD = 500;
@@ -2468,20 +2469,33 @@ export class SimWorld {
       return 1 + (this.wave - 1) * 0.15;
     }
     const w = this.wave;
-    // W1-W6 stays smooth to preserve balanced early 3-lane pressure (W6 = 1.555);
-    // W7-W14 ramps linearly+quadratically (W14 = 2.035);
-    // W15-W20 adds a progressive endgame curve (W15 = 2.123 -> W20 = 2.623) so all 3
-    // recommended squads converge inside the 30%-40% win-rate target without touching W1-W14.
-    if (w <= 6) {
+    // W1-W4 preserve exact early 3-lane balance & FTUE cadence (1.18 -> 1.405);
+    // W5 steps gently to 1.495 so 1st Boss Ironmaw feels stronger than W3-W4;
+    // W6-W12 ramp smoothly at +0.060/wave (1.555 -> 1.915) to eliminate W7-W9 & W11-W12 lulls;
+    // W13-W14 ease to +0.055/wave (1.970 -> 2.025) as 5-squad waves & W14 secondary Elite debut smoothly;
+    // W15-W20 continue evenly (+0.072/wave -> 2.457 at W20) to keep 3-squad win rate inside 30%-40% with zero vertical cliff.
+    if (w <= 4) {
       return 1.18 + (w - 1) * 0.075;
     }
-    const lateW = w - 6;
-    const base = 1.555 + lateW * 0.056 + lateW * lateW * 0.0005;
-    if (w <= 14) {
-      return base;
+    if (w === 5) {
+      return 1.495;
     }
-    const endgameW = w - 14;
-    return base + endgameW * 0.022 + endgameW * endgameW * 0.0015;
+    if (w <= 12) {
+      return 1.555 + (w - 6) * 0.06;
+    }
+    if (w <= 14) {
+      return 1.915 + (w - 12) * 0.055;
+    }
+    return 2.025 + (w - 14) * 0.072;
+  }
+
+  private getEnemySquadIntervalTicks(): number {
+    if (this.mode !== 'standard_three_lane') {
+      return ENEMY_SQUAD_INTERVAL_TICKS;
+    }
+    return this.waveTotalSquads >= 5
+      ? STANDARD_LATE_ENEMY_SQUAD_INTERVAL_TICKS
+      : STANDARD_ENEMY_SQUAD_INTERVAL_TICKS;
   }
 
   private detonateBomber(bomber: UnitState): void {
@@ -2537,10 +2551,7 @@ export class SimWorld {
       this.mode === 'standard_three_lane'
         ? STANDARD_ALLY_WAVE_INTERVAL_TICKS
         : ALLY_WAVE_INTERVAL_TICKS;
-    const enemySquadInterval =
-      this.mode === 'standard_three_lane'
-        ? STANDARD_ENEMY_SQUAD_INTERVAL_TICKS
-        : ENEMY_SQUAD_INTERVAL_TICKS;
+    const enemySquadInterval = this.getEnemySquadIntervalTicks();
     this.nextEnemySquadTicks =
       this.waveSquadsSpawned < this.waveTotalSquads ? enemySquadInterval : 0;
     this.phaseRemainingTicks = this.nextEnemySquadTicks;
@@ -2763,10 +2774,7 @@ export class SimWorld {
       this.mode === 'standard_three_lane'
         ? STANDARD_ALLY_WAVE_INTERVAL_TICKS
         : ALLY_WAVE_INTERVAL_TICKS;
-    const enemySquadInterval =
-      this.mode === 'standard_three_lane'
-        ? STANDARD_ENEMY_SQUAD_INTERVAL_TICKS
-        : ENEMY_SQUAD_INTERVAL_TICKS;
+    const enemySquadInterval = this.getEnemySquadIntervalTicks();
 
     this.nextAllyWaveTicks -= 1;
     if (this.nextAllyWaveTicks <= 0) {

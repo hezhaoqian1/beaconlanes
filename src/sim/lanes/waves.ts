@@ -32,7 +32,8 @@ export function createStandardWavePlan(
 ): WavePlan {
   const safeWave = Number.isFinite(wave) ? wave : 1;
   const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
-  const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 14 ? 4 : 5;
+  // Step squad volume smoothly (3 -> 4 at W6, 4 -> 5 at W13) instead of stacking 5-squad jump on W15 Boss
+  const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 12 ? 4 : 5;
 
   // Deterministic asymmetric lane pressure rotation:
   // when a per-match offset is supplied, every 3-wave cycle rotates primary pressure across all 3 lanes once.
@@ -60,24 +61,32 @@ export function createStandardWavePlan(
     const lightEntries: MinionSpawnEntry[] = [];
 
     // Core infantry pressure scaled smoothly across waves 1..20 so ALL 3 lanes create immediate Wave 1-3 pressure
-    // even against two live-kit companion heroes, while preserving asymmetric tiering (primary > secondary > light).
-    const baseMelee = clampedWave <= 10 ? 4 : 5;
-    const baseRanged = clampedWave <= 12 ? 2 : 3;
+    // while staggering W5/W9/W11 infantry bumps to fill mid-game lulls and smooth W9->W10 & W14->W15 transitions.
+    const baseMelee = clampedWave <= 8 ? 4 : 5;
+    const baseRanged = clampedWave <= 10 ? 2 : 3;
     const openingRangedBonus = clampedWave <= 3 && isFirst ? 1 : 0;
+    const w5EscortBonus = clampedWave === 5 && (isFirst || isFinal) ? 1 : 0;
 
-    primaryEntries.push({ archetype: 'melee', count: baseMelee + 1 });
+    primaryEntries.push({ archetype: 'melee', count: baseMelee + 1 + w5EscortBonus });
     primaryEntries.push({ archetype: 'ranged', count: baseRanged + openingRangedBonus });
 
-    secondaryEntries.push({ archetype: 'melee', count: baseMelee });
+    secondaryEntries.push({ archetype: 'melee', count: baseMelee + w5EscortBonus });
     secondaryEntries.push({ archetype: 'ranged', count: baseRanged + openingRangedBonus });
 
     lightEntries.push({ archetype: 'melee', count: clampedWave >= 16 ? 4 : 3 });
     lightEntries.push({ archetype: 'ranged', count: 2 + openingRangedBonus });
 
-    // Wave 2+: Shield bearers anchor the frontline on primary lane (secondary from Wave 3+, light final squad from Wave 4+)
+    // Wave 2+: Shield bearers anchor the frontline on primary lane (doubling at W11 to prevent post-W10 dropoff),
+    // with secondary lane escalating from single-squad (W3-W7) to dual-squad (W8+) to keep W8-W9 lively.
     if (clampedWave >= 2) {
-      primaryEntries.push({ archetype: 'shield', count: clampedWave >= 10 ? 2 : 1 });
-      if (clampedWave >= 3 && (clampedWave >= 6 ? isFirst : isFinal)) {
+      primaryEntries.push({ archetype: 'shield', count: clampedWave >= 11 ? 2 : 1 });
+      const secondaryHasShield =
+        clampedWave >= 8
+          ? isFirst || isFinal
+          : clampedWave >= 6
+            ? isFirst
+            : clampedWave >= 3 && isFinal;
+      if (secondaryHasShield) {
         secondaryEntries.push({ archetype: 'shield', count: 1 });
       }
       if (clampedWave >= 4 && isFinal) {
@@ -88,7 +97,10 @@ export function createStandardWavePlan(
     // Wave 3+: Siege engines target towers & Flying bats flank secondary/light lanes
     if (clampedWave >= 3) {
       if (isFirst || isFinal) {
-        primaryEntries.push({ archetype: 'siege', count: clampedWave >= 13 ? 2 : 1 });
+        primaryEntries.push({ archetype: 'siege', count: clampedWave >= 12 ? 2 : 1 });
+      }
+      if (clampedWave === 5 && isFinal) {
+        secondaryEntries.push({ archetype: 'siege', count: 1 });
       }
       if (clampedWave >= 6 || isFirst || isFinal) {
         secondaryEntries.push({ archetype: 'flying', count: clampedWave >= 9 ? 2 : 1 });
@@ -115,7 +127,8 @@ export function createStandardWavePlan(
     }
 
     // Wave 4 guaranteed Phase-2 Splitting Elite debut on primary lane final squad;
-    // Milestone waves (5/10/15/20) and late waves (7+): Elite commanders with deterministic affix.
+    // Milestone waves (5/10/15/20) and late waves (7+): Elite commanders with deterministic affix
+    // (secondary lane Elite debuts at W14 to smooth the W14->W15 Boss transition).
     if (clampedWave === 4 && isFinal) {
       primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: 'splitter' });
     } else if (isMilestoneWave && (isFirst || isFinal)) {
@@ -124,7 +137,7 @@ export function createStandardWavePlan(
     } else if (clampedWave >= 7 && isFinal) {
       const affix = rng.pick(ALL_AFFIXES);
       primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: affix });
-      if (clampedWave >= 15) {
+      if (clampedWave >= 14) {
         secondaryEntries.push({
           archetype: 'elite',
           count: 1,
