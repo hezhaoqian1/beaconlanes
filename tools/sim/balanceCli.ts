@@ -4,6 +4,7 @@ import { HERO_MAP } from '../../src/data/heroes.ts';
 import { getItemDefinition, type ItemId } from '../../src/data/items.ts';
 import {
   SIM_TICK_RATE,
+  type BattlefieldMapId,
   type CanonicalHeroId,
   type HeroId,
   type LaneId,
@@ -19,6 +20,7 @@ import {
   parseDifficulty,
   type GameDifficulty,
 } from '../../src/sim/core/difficulty.ts';
+import { DEFAULT_MAP_ID, parseMapId } from '../../src/sim/lanes/map.ts';
 import { SimWorld } from '../../src/sim/core/world.ts';
 import { createHeroSystem } from '../../src/sim/heroes/hooks.ts';
 import { quoteItemPurchase } from '../../src/sim/items/index.ts';
@@ -91,6 +93,7 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
 export interface HeadlessMatchOptions {
   readonly preset: BalancePreset;
   readonly seed: number;
+  readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
   /** Stop cleanly once `wave > maxWaves` (defaults to full 20 waves). */
   readonly maxWaves?: number;
@@ -125,6 +128,8 @@ export interface HeadlessMatchReport {
   readonly totalGoldEarned: number;
   readonly beastsSlain: number;
   readonly bossesSlain: number;
+  readonly altarAllyCaptures?: number;
+  readonly altarEnemyCaptures?: number;
   readonly lanes: Readonly<Record<LaneId, LanePressureReport>>;
   readonly digest: string;
 }
@@ -163,6 +168,7 @@ export interface BalanceBatchReport {
 export interface CliConfig {
   readonly presets: readonly BalancePreset[];
   readonly seeds: readonly number[];
+  readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
   readonly maxWaves: number;
   readonly huntBeasts: boolean;
@@ -344,6 +350,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   const {
     preset,
     seed,
+    mapId = DEFAULT_MAP_ID,
     difficulty = DEFAULT_DIFFICULTY,
     maxWaves = 20,
     huntBeasts = false,
@@ -356,6 +363,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   const world = new SimWorld({
     seed,
     mode: 'standard_three_lane',
+    mapId,
     difficulty,
     heroIds: preset.heroIds,
     companionLanes: preset.companionLanes,
@@ -510,77 +518,132 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
       }
     } else if (v.phase === 'wave' && tick % 10 === 0 && player && player.alive) {
       let target: UnitState | null = null;
-
-      if (huntBeasts && !anyLaneLeaking && player.hp / Math.max(1, player.maxHp) >= 0.55) {
-        const liveBeast = v.units.find((u) => u.alive && u.kind === 'beast');
-        if (liveBeast) {
-          target = liveBeast;
-        }
-      }
-
-      if (!target) {
-        let bestScore = -Infinity;
+      let moveToAltarOnly = false;
+      const altarView = world.getAltarView();
+      let urgentBeaconThreat = false;
+      if (altarView && altarView.active && altarView.owner === 'neutral') {
         for (let i = 0; i < v.units.length; i++) {
           const u = v.units[i];
-          if (!u.alive || u.team !== 'enemy') continue;
-          const d = Math.hypot(u.pos.x - player.pos.x, u.pos.y - player.pos.y);
-          const bonus =
-            (u.kind === 'boss' ? 450 : 0) +
-            (u.eliteAffix === 'splitter' ? 280 : 0) +
-            (u.name === '夜潮分裂体' ? 160 : 0);
-          const score = u.pos.y * 1.45 - d * 0.35 + bonus;
-          if (score > bestScore) {
-            bestScore = score;
-            target = u;
+          if (u.alive && u.team === 'enemy' && u.pos.y >= 1360) {
+            urgentBeaconThreat = true;
+            break;
+          }
+        }
+        if (!urgentBeaconThreat) {
+          let bestRaiderDist = Infinity;
+          for (let i = 0; i < v.units.length; i++) {
+            const u = v.units[i];
+            if (!u.alive || u.team !== 'enemy') continue;
+            const dAltar = Math.hypot(u.pos.x - altarView.pos.x, u.pos.y - altarView.pos.y);
+            if ((u.lane === null || dAltar <= altarView.radius + 95) && dAltar < bestRaiderDist) {
+              bestRaiderDist = dAltar;
+              target = u;
+            }
+          }
+          if (!target) {
+            const dPlayerAltar = Math.hypot(
+              player.pos.x - altarView.pos.x,
+              player.pos.y - altarView.pos.y,
+            );
+            if (dPlayerAltar > altarView.radius - 34) {
+              moveToAltarOnly = true;
+            } else {
+              moveToAltarOnly = true;
+              for (let i = 0; i < v.units.length; i++) {
+                const u = v.units[i];
+                if (!u.alive || u.team !== 'enemy') continue;
+                const d = Math.hypot(u.pos.x - player.pos.x, u.pos.y - player.pos.y);
+                if (d <= Math.max(90, player.attackRange)) {
+                  target = u;
+                  moveToAltarOnly = false;
+                  break;
+                }
+              }
+            }
           }
         }
       }
 
-      if (target) {
-        const dx = target.pos.x - player.pos.x;
-        const dy = target.pos.y - player.pos.y;
-        const d = Math.hypot(dx, dy);
-        const lowHp = player.hp / Math.max(1, player.maxHp) < 0.35;
-        if (lowHp && d < 220 && player.attackRange > 130) {
-          world.enqueueCommand({
-            type: 'move',
-            heroId: player.id,
-            dir: { x: -dx, y: Math.max(90, -dy) },
-          });
-        } else if (d > Math.max(55, player.attackRange * 0.85)) {
+      if (moveToAltarOnly && altarView) {
+        const dx = altarView.pos.x - player.pos.x;
+        const dy = altarView.pos.y - player.pos.y;
+        if (Math.hypot(dx, dy) > 22) {
           world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: dx, y: dy } });
         } else {
           world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: 0, y: 0 } });
-          world.enqueueCommand({ type: 'basic_attack', heroId: player.id, targetId: target.id });
-          const cds = player.skillCooldownTicks;
-          const ranks = player.skillRanks;
-          const heroDef = player.heroId ? HERO_MAP[player.heroId as CanonicalHeroId] : undefined;
-          const skillQ = heroDef?.skills.Q;
-          const skillW = heroDef?.skills.W;
-          const skillE = heroDef?.skills.E;
-          const skillR = heroDef?.skills.R;
-          const shouldCastW =
-            skillW?.targetType === 'ally_or_tower'
-              ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
-              : skillW?.id === 'starspark_w'
-                ? player.mana >= 75
-                : lowHp;
-          const shouldCastR =
-            skillR?.id === 'lanternkeeper_r'
-              ? lowHp ||
-                hasCriticalAllyHero(v.units, 0.45) ||
-                target.kind === 'boss'
-              : target.kind === 'boss' ||
-                target.kind === 'beast' ||
-                target.minionArchetype === 'elite';
-          if ((cds?.Q ?? 0) === 0 && player.mana >= 55) {
-            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
-          } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
-            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
-          } else if ((cds?.E ?? 0) === 0 && player.mana >= 60 && (ranks?.E ?? 0) > 0) {
-            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'E', skillE));
-          } else if ((cds?.R ?? 0) === 0 && player.mana >= 100 && (ranks?.R ?? 0) > 0 && shouldCastR) {
-            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'R', skillR));
+        }
+      } else {
+        if (!target && huntBeasts && !anyLaneLeaking && player.hp / Math.max(1, player.maxHp) >= 0.55) {
+          const liveBeast = v.units.find((u) => u.alive && u.kind === 'beast');
+          if (liveBeast) {
+            target = liveBeast;
+          }
+        }
+
+        if (!target) {
+          let bestScore = -Infinity;
+          for (let i = 0; i < v.units.length; i++) {
+            const u = v.units[i];
+            if (!u.alive || u.team !== 'enemy') continue;
+            const d = Math.hypot(u.pos.x - player.pos.x, u.pos.y - player.pos.y);
+            const bonus =
+              (u.kind === 'boss' ? 450 : 0) +
+              (u.eliteAffix === 'splitter' ? 280 : 0) +
+              (u.name === '夜潮分裂体' ? 160 : 0);
+            const score = u.pos.y * 1.45 - d * 0.35 + bonus;
+            if (score > bestScore) {
+              bestScore = score;
+              target = u;
+            }
+          }
+        }
+
+        if (target) {
+          const dx = target.pos.x - player.pos.x;
+          const dy = target.pos.y - player.pos.y;
+          const d = Math.hypot(dx, dy);
+          const lowHp = player.hp / Math.max(1, player.maxHp) < 0.35;
+          if (lowHp && d < 220 && player.attackRange > 130) {
+            world.enqueueCommand({
+              type: 'move',
+              heroId: player.id,
+              dir: { x: -dx, y: Math.max(90, -dy) },
+            });
+          } else if (d > Math.max(55, player.attackRange * 0.85)) {
+            world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: dx, y: dy } });
+          } else {
+            world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: 0, y: 0 } });
+            world.enqueueCommand({ type: 'basic_attack', heroId: player.id, targetId: target.id });
+            const cds = player.skillCooldownTicks;
+            const ranks = player.skillRanks;
+            const heroDef = player.heroId ? HERO_MAP[player.heroId as CanonicalHeroId] : undefined;
+            const skillQ = heroDef?.skills.Q;
+            const skillW = heroDef?.skills.W;
+            const skillE = heroDef?.skills.E;
+            const skillR = heroDef?.skills.R;
+            const shouldCastW =
+              skillW?.targetType === 'ally_or_tower'
+                ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
+                : skillW?.id === 'starspark_w'
+                  ? player.mana >= 75
+                  : lowHp;
+            const shouldCastR =
+              skillR?.id === 'lanternkeeper_r'
+                ? lowHp ||
+                  hasCriticalAllyHero(v.units, 0.45) ||
+                  target.kind === 'boss'
+                : target.kind === 'boss' ||
+                  target.kind === 'beast' ||
+                  target.minionArchetype === 'elite';
+            if ((cds?.Q ?? 0) === 0 && player.mana >= 55) {
+              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
+            } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
+              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+            } else if ((cds?.E ?? 0) === 0 && player.mana >= 60 && (ranks?.E ?? 0) > 0) {
+              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'E', skillE));
+            } else if ((cds?.R ?? 0) === 0 && player.mana >= 100 && (ranks?.R ?? 0) > 0 && shouldCastR) {
+              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'R', skillR));
+            }
           }
         }
       }
@@ -645,6 +708,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   const beacon = finalView.units.find((u) => u.id === finalView.beaconId);
   const towersAliveEnd = finalView.units.filter((u) => u.kind === 'tower' && u.alive).length;
 
+  const finalAltar = world.getAltarView();
   return {
     presetId: preset.id,
     seed,
@@ -662,6 +726,12 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     totalGoldEarned: Math.round(finalView.economy.totalEarned),
     beastsSlain,
     bossesSlain,
+    ...(finalAltar
+      ? {
+          altarAllyCaptures: finalAltar.allyCaptures,
+          altarEnemyCaptures: finalAltar.enemyCaptures,
+        }
+      : {}),
     lanes: {
       left: {
         w13TowerDmg: Math.round(laneStats.left.w13TowerDmg),
@@ -704,6 +774,7 @@ export function runBalanceBatch(config: Omit<CliConfig, 'json'>): BalanceBatchRe
         runHeadlessMatch({
           preset,
           seed: config.seeds[s],
+          mapId: config.mapId,
           difficulty: config.difficulty,
           maxWaves: config.maxWaves,
           huntBeasts: config.huntBeasts,
@@ -765,6 +836,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   let presetFilter: string[] | null = null;
   let seeds: number[] = [...DEFAULT_SEEDS];
   let maxWaves = 20;
+  let mapId: BattlefieldMapId = DEFAULT_MAP_ID;
   let difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   let huntBeasts = false;
   let json = false;
@@ -800,6 +872,8 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
     } else if (arg.startsWith('--count=')) {
       const parsed = Number.parseInt(arg.slice('--count='.length), 10);
       if (Number.isFinite(parsed) && parsed > 0) count = parsed;
+    } else if (arg.startsWith('--map=')) {
+      mapId = parseMapId(arg.slice('--map='.length));
     } else if (arg.startsWith('--difficulty=')) {
       difficulty = parseDifficulty(arg.slice('--difficulty='.length));
     } else if (arg.startsWith('--max-waves=')) {
@@ -822,6 +896,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   return {
     presets: presets.length > 0 ? presets : BALANCE_PRESETS,
     seeds,
+    mapId,
     difficulty,
     maxWaves,
     huntBeasts,

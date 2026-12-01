@@ -4,6 +4,7 @@ import {
   SIM_DT,
   SIM_TICK_RATE,
   TOTAL_WAVES,
+  type BattlefieldMapId,
   type DamageRequest,
   type DamageType,
   type EconomyState,
@@ -47,21 +48,20 @@ import {
   type WaveMatchSample,
 } from './matchSummary.ts';
 import {
-  ALLY_LANE_SPAWNS,
   BEACON_POS,
   clampPosInPlace,
   clampToPlayableBounds,
-  COMPANION_LANE_POSTS,
-  ENEMY_LANE_SPAWNS,
+  DEFAULT_MAP_ID,
   findInitialWaypointIndex,
+  getBattlefieldMapConfig,
   getLaneWaypointsForTeam,
   HERO_SPAWN_POS,
   LANE_WAYPOINTS,
   M0_TOWER_POS,
   MAP_HEIGHT,
   MAP_WIDTH,
-  STANDARD_HERO_SPAWN_POS,
-  STANDARD_TOWER_PLACEMENTS,
+  parseMapId,
+  type BattlefieldMapConfig,
 } from '../lanes/map.ts';
 import { getBossForWave, getEliteAffixDefinition } from '../../data/enemies.ts';
 import {
@@ -79,7 +79,11 @@ import {
   isRiftCaller,
   isSpireHexer,
 } from '../lanes/units.ts';
-import { createStandardWavePlan, type WavePlan } from '../lanes/waves.ts';
+import {
+  createStandardWavePlan,
+  createTwinAltarWavePlan,
+  type WavePlan,
+} from '../lanes/waves.ts';
 import {
   BEAST_BUFF_DAMAGE_MULT,
   BEAST_BUFF_DURATION_TICKS,
@@ -114,9 +118,27 @@ import {
 } from './combat.ts';
 import { createRng } from './rng.ts';
 
+export type AltarOwner = 'neutral' | 'ally' | 'enemy';
+
+export interface AstralAltarView {
+  readonly pos: Readonly<Vec2>;
+  readonly radius: number;
+  readonly active: boolean;
+  readonly control: number;
+  readonly owner: AltarOwner;
+  readonly contested: boolean;
+  readonly buffRemainingTicks: number;
+  readonly buffTotalTicks: number;
+  readonly allyHeroesInside: number;
+  readonly enemiesInside: number;
+  readonly allyCaptures: number;
+  readonly enemyCaptures: number;
+}
+
 export interface SimWorldOptions {
   seed: number;
   mode: 'm0_single_lane' | 'standard_three_lane';
+  mapId?: BattlefieldMapId;
   difficulty?: GameDifficulty;
   heroIds?: readonly HeroId[];
   /** Optional initial lane assignments for companion heroes (index 0 -> heroIds[1], index 1 -> heroIds[2]). */
@@ -340,8 +362,24 @@ function cloneZone(zone: ZoneEffectState): ZoneEffectState {
   };
 }
 
+const ALTAR_ALLY_RATE_PER_SEC = 16;
+const ALTAR_ENEMY_RATE_1 = 9.5;
+const ALTAR_ENEMY_RATE_2 = 15;
+const ALTAR_ENEMY_RATE_3PLUS = 19;
+const ALTAR_ALLY_BUFF_TICKS = 28 * SIM_TICK_RATE;
+const ALTAR_ENEMY_BUFF_TICKS = 22 * SIM_TICK_RATE;
+const ALTAR_SKYLANCE_INITIAL_TICKS = SIM_TICK_RATE;
+const ALTAR_SKYLANCE_INTERVAL_TICKS = 3 * SIM_TICK_RATE;
+const ALTAR_ALLY_AS_BUFF = 0.18;
+const ALTAR_ALLY_HASTE = 0.14;
+const ALTAR_ENEMY_HASTE = 0.16;
+const ALTAR_ENEMY_AS_BUFF = 0.14;
+const ALTAR_RAIDER_HOLD_RADIUS = 82;
+
 export class SimWorld {
   private readonly mode: 'm0_single_lane' | 'standard_three_lane';
+  private readonly mapId: BattlefieldMapId;
+  private readonly mapConfig: BattlefieldMapConfig;
   private readonly difficulty: GameDifficulty;
   private readonly difficultyConfig: DifficultyConfig;
   private readonly rng: SeededRng;
@@ -351,6 +389,18 @@ export class SimWorld {
   private readonly heroIds: readonly HeroId[];
   private readonly initialCompanionLanes?: readonly LaneId[];
   private readonly waveLaneOffset: number;
+
+  private altarControl = 0;
+  private altarOwner: AltarOwner = 'neutral';
+  private altarContested = false;
+  private altarBuffRemainingTicks = 0;
+  private altarBuffTotalTicks = 0;
+  private altarSkyLanceCooldownTicks = 0;
+  private altarAllyHeroesInside = 0;
+  private altarEnemiesInside = 0;
+  private altarAllyCaptures = 0;
+  private altarEnemyCaptures = 0;
+  private readonly altarRaiderIds = new Set<EntityId>();
 
   private nextEntityId: EntityId = 1;
   private nextStatusSeq = 1;
@@ -563,6 +613,13 @@ export class SimWorld {
 
   constructor(options: SimWorldOptions) {
     this.mode = options.mode;
+    this.mapId =
+      options.mode === 'm0_single_lane'
+        ? DEFAULT_MAP_ID
+        : options.mapId
+          ? parseMapId(options.mapId)
+          : DEFAULT_MAP_ID;
+    this.mapConfig = getBattlefieldMapConfig(this.mapId);
     this.difficulty =
       options.mode === 'm0_single_lane'
         ? DEFAULT_DIFFICULTY
@@ -571,11 +628,11 @@ export class SimWorld {
           : DEFAULT_DIFFICULTY;
     this.difficultyConfig = getDifficultyConfig(this.difficulty);
     this.rng = createRng(options.seed);
-    this.waveLaneOffset = this.rng.seed % 3;
+    this.activeLanes =
+      options.mode === 'm0_single_lane' ? ['mid'] : this.mapConfig.activeLanes;
+    this.waveLaneOffset = this.rng.seed % Math.max(1, this.activeLanes.length);
     this.hooks = options.hooks;
     this.hooks?.onMatchReset?.();
-    this.activeLanes =
-      options.mode === 'm0_single_lane' ? ['mid'] : ['left', 'mid', 'right'];
     this.maxWaves = options.mode === 'm0_single_lane' ? M0_MAX_WAVES : TOTAL_WAVES;
     this.phaseRemainingTicks =
       options.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
@@ -604,7 +661,7 @@ export class SimWorld {
       mapWidth: MAP_WIDTH,
       mapHeight: MAP_HEIGHT,
       activeLanes: this.activeLanes,
-      laneWaypoints: LANE_WAYPOINTS,
+      laneWaypoints: this.mapConfig.laneWaypoints,
       beaconId: 0,
       playerHeroId: 0,
       units: this.units,
@@ -639,7 +696,7 @@ export class SimWorld {
       get units(): readonly UnitState[] {
         return self.units;
       },
-      laneWaypoints: LANE_WAYPOINTS,
+      laneWaypoints: this.mapConfig.laneWaypoints,
       getUnit: (id) => this.unitById.get(id),
       getHostileUnitsInRadius: (pos, radius, team) =>
         this.getHostileUnitsInRadius(pos, radius, team),
@@ -754,7 +811,7 @@ export class SimWorld {
       const midTower = createTower(this.allocateId(), 'mid', 'outer', M0_TOWER_POS);
       this.addUnit(midTower);
     } else {
-      for (const placement of STANDARD_TOWER_PLACEMENTS) {
+      for (const placement of this.mapConfig.towerPlacements) {
         const tower = createTower(
           this.allocateId(),
           placement.lane,
@@ -767,7 +824,8 @@ export class SimWorld {
     }
 
     // 3. Spawn Heroes (first is player hero; any additional heroes are companions)
-    const defaultCompanionLanes: readonly LaneId[] = ['left', 'right', 'mid'];
+    const defaultCompanionLanes: readonly LaneId[] =
+      this.mapId === 'twin_altar' ? ['left', 'right'] : ['left', 'right', 'mid'];
     const laneCompanionCounts: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
     let playerHeroId: EntityId = 0;
 
@@ -786,11 +844,11 @@ export class SimWorld {
       let spawnPos: Vec2;
       if (isPlayer) {
         spawnPos =
-          this.mode === 'standard_three_lane' ? STANDARD_HERO_SPAWN_POS : HERO_SPAWN_POS;
+          this.mode === 'standard_three_lane' ? this.mapConfig.heroSpawnPos : HERO_SPAWN_POS;
       } else if (this.mode === 'standard_three_lane') {
         const sameLaneOrder = laneCompanionCounts[assignedLane];
         laneCompanionCounts[assignedLane] += 1;
-        const post = COMPANION_LANE_POSTS[assignedLane];
+        const post = this.mapConfig.companionLanePosts[assignedLane];
         const xOffset = sameLaneOrder === 0 ? 0 : sameLaneOrder % 2 === 1 ? 30 : -30;
         spawnPos = clampToPlayableBounds({ x: post.x + xOffset, y: post.y }, 18, this.mode);
       } else {
@@ -923,6 +981,7 @@ export class SimWorld {
       // 6. Projectiles & zone effects
       this.updateProjectiles();
       this.updateZones();
+      this.updateAstralAltar();
     } finally {
       this.minionTargetGridActive = false;
       this.targetGridDirty = false;
@@ -970,7 +1029,7 @@ export class SimWorld {
       mapWidth: MAP_WIDTH,
       mapHeight: MAP_HEIGHT,
       activeLanes: [...this.activeLanes],
-      laneWaypoints: LANE_WAYPOINTS,
+      laneWaypoints: this.mapConfig.laneWaypoints,
       beaconId: this.beaconId,
       playerHeroId: this.playerHeroId,
       units: this.units.map(cloneUnit),
@@ -989,10 +1048,36 @@ export class SimWorld {
         ? { companionLanes: [...this.initialCompanionLanes] }
         : {}),
       ...(this.difficulty !== DEFAULT_DIFFICULTY ? { difficulty: this.difficulty } : {}),
+      ...(this.mapId !== DEFAULT_MAP_ID ? { mapId: this.mapId } : {}),
       frames: this.replayFrames.map((frame) => ({
         tick: frame.tick,
         commands: frame.commands.map(cloneCommand),
       })),
+    };
+  }
+
+  getMapId(): BattlefieldMapId {
+    return this.mapId;
+  }
+
+  getAltarView(): AstralAltarView | null {
+    const altar = this.mapConfig.altar;
+    if (!altar || this.mode !== 'standard_three_lane') {
+      return null;
+    }
+    return {
+      pos: altar.pos,
+      radius: altar.radius,
+      active: this.phase === 'wave' && this.wave >= 2,
+      control: this.altarControl,
+      owner: this.altarOwner,
+      contested: this.altarContested,
+      buffRemainingTicks: this.altarBuffRemainingTicks,
+      buffTotalTicks: this.altarBuffTotalTicks,
+      allyHeroesInside: this.altarAllyHeroesInside,
+      enemiesInside: this.altarEnemiesInside,
+      allyCaptures: this.altarAllyCaptures,
+      enemyCaptures: this.altarEnemyCaptures,
     };
   }
 
@@ -1158,6 +1243,7 @@ export class SimWorld {
 
     return buildMatchSummaryReport({
       mode: this.mode,
+      mapId: this.mapId,
       difficulty: this.difficulty,
       victory: this.phase === 'victory',
       wave: this.wave,
@@ -1171,6 +1257,8 @@ export class SimWorld {
       beaconMaxHp,
       bossesSlain: this.matchBossesSlain,
       beastsSlain: this.matchBeastsSlain,
+      altarAllyCaptures: this.altarAllyCaptures,
+      altarEnemyCaptures: this.altarEnemyCaptures,
       fatalWave: this.fatalWave,
       fatalLane: this.fatalLane,
       fatalAttackerName: this.fatalAttackerName,
@@ -2084,9 +2172,15 @@ export class SimWorld {
         } else {
           const splitCount = Math.max(1, getEliteAffixDefinition('splitter').splitCount ?? 2);
           const waveScale = this.getWaveScale();
+          const wasAltarRaider = this.altarRaiderIds.has(victim.id);
           const lane = victim.lane ?? 'mid';
           const wpIdx = victim.waypointIndex ?? 1;
-          const laneWaypoints = getLaneWaypointsForTeam(lane, 'enemy');
+          const laneWaypoints =
+            wasAltarRaider && this.mapConfig.altar
+              ? this.altarOwner === 'neutral'
+                ? this.mapConfig.altar.approachWaypoints
+                : this.mapConfig.altar.surgeWaypoints
+              : getLaneWaypointsForTeam(lane, 'enemy', this.mapId);
           this.spawnZone({
             team: 'enemy',
             sourceId: victim.id,
@@ -2119,6 +2213,10 @@ export class SimWorld {
               waveScale,
               splitWpIdx,
             );
+            if (wasAltarRaider) {
+              splitling.lane = null;
+              this.altarRaiderIds.add(splitling.id);
+            }
             this.addUnit(splitling);
             this.applyStatus(splitling.id, {
               kind: 'haste',
@@ -2899,7 +2997,8 @@ export class SimWorld {
     } else {
       baseScale = 2.025 + (w - 14) * 0.072;
     }
-    const mult = this.difficultyConfig.enemyScaleMult;
+    const mapMult = this.mapId === 'twin_altar' ? 0.938 : 1;
+    const mult = this.difficultyConfig.enemyScaleMult * mapMult;
     return mult === 1 ? baseScale : baseScale * mult;
   }
 
@@ -2950,9 +3049,22 @@ export class SimWorld {
     this.phase = 'wave';
     this.waveStartedThisTick = true;
     this.ensureWaveTelemetry(this.wave);
+    if (this.mapConfig.altar) {
+      this.altarControl = 0;
+      this.altarOwner = 'neutral';
+      this.altarContested = false;
+      this.altarBuffRemainingTicks = 0;
+      this.altarBuffTotalTicks = 0;
+      this.altarSkyLanceCooldownTicks = 0;
+      this.altarAllyHeroesInside = 0;
+      this.altarEnemiesInside = 0;
+    }
     if (this.mode === 'm0_single_lane') {
       this.currentWavePlan = null;
       this.waveTotalSquads = M0_SQUADS_PER_WAVE;
+    } else if (this.mapId === 'twin_altar') {
+      this.currentWavePlan = createTwinAltarWavePlan(this.wave, this.rng, this.waveLaneOffset);
+      this.waveTotalSquads = this.currentWavePlan.totalSquads;
     } else {
       this.currentWavePlan = createStandardWavePlan(this.wave, this.rng, this.waveLaneOffset);
       this.waveTotalSquads = this.currentWavePlan.totalSquads;
@@ -3001,7 +3113,7 @@ export class SimWorld {
       if (livingInLane >= maxAllyPerLane) {
         continue;
       }
-      const base = ALLY_LANE_SPAWNS[lane];
+      const base = this.mapConfig.allyLaneSpawns[lane];
 
       // 2 melee + 1 ranged per lane in clear staggered rank formation
       for (let i = 0; i < 2; i++) {
@@ -3012,9 +3124,20 @@ export class SimWorld {
           13,
           this.mode,
         );
-        this.addUnit(
-          createMinion(this.allocateId(), 'ally', lane, 'melee', pos, allyScale, undefined, this.mode),
+        const allyMelee = createMinion(
+          this.allocateId(),
+          'ally',
+          lane,
+          'melee',
+          pos,
+          allyScale,
+          undefined,
+          this.mode,
         );
+        if (this.mapId !== DEFAULT_MAP_ID) {
+          allyMelee.waypointIndex = findInitialWaypointIndex(pos, this.mapConfig.allyWaypoints[lane]);
+        }
+        this.addUnit(allyMelee);
       }
 
       const rangedPos = clampToPlayableBounds(
@@ -3022,9 +3145,23 @@ export class SimWorld {
         11,
         this.mode,
       );
-      this.addUnit(
-        createMinion(this.allocateId(), 'ally', lane, 'ranged', rangedPos, allyScale, undefined, this.mode),
+      const allyRanged = createMinion(
+        this.allocateId(),
+        'ally',
+        lane,
+        'ranged',
+        rangedPos,
+        allyScale,
+        undefined,
+        this.mode,
       );
+      if (this.mapId !== DEFAULT_MAP_ID) {
+        allyRanged.waypointIndex = findInitialWaypointIndex(
+          rangedPos,
+          this.mapConfig.allyWaypoints[lane],
+        );
+      }
+      this.addUnit(allyRanged);
     }
   }
 
@@ -3041,7 +3178,7 @@ export class SimWorld {
 
       for (let l = 0; l < this.activeLanes.length; l++) {
         const lane = this.activeLanes[l];
-        const base = ENEMY_LANE_SPAWNS[lane];
+        const base = this.mapConfig.enemyLaneSpawns[lane];
         const entries = squadMap[lane];
         // Frontline archetypes (melee/shield/elite/bomber) lead south (larger Y); backline (ranged/siege/healer/flying) follow north
         let frontCount = 0;
@@ -3082,6 +3219,9 @@ export class SimWorld {
                       entry.eliteAffix,
                       this.mode,
                     );
+            if (this.mapId !== DEFAULT_MAP_ID) {
+              unit.waypointIndex = findInitialWaypointIndex(pos, this.mapConfig.laneWaypoints[lane]);
+            }
             this.addUnit(unit);
             if (entry.variant === 'spire_hexer') {
               this.hexerCooldownTicks.set(unit.id, SPIRE_HEX_INITIAL_DELAY_TICKS);
@@ -3094,18 +3234,71 @@ export class SimWorld {
         }
       }
 
+      // Map 2 (twin_altar): spawn central Astral Altar raider squad marching to contest (600, 820)
+      const altarSpec = this.mapConfig.altar;
+      const raiderEntries = this.currentWavePlan.altarRaiderSquads?.[squadIndex];
+      if (altarSpec && raiderEntries && raiderEntries.length > 0) {
+        let raiderFront = 0;
+        let raiderBack = 0;
+        for (let e = 0; e < raiderEntries.length; e++) {
+          const entry = raiderEntries[e];
+          const isBackline =
+            entry.archetype === 'ranged' ||
+            entry.archetype === 'siege' ||
+            entry.archetype === 'healer' ||
+            entry.archetype === 'flying';
+          for (let c = 0; c < entry.count; c++) {
+            const idx = isBackline ? raiderBack++ : raiderFront++;
+            const col = idx % 3;
+            const row = Math.floor(idx / 3);
+            const spreadX = (col - 1) * 38 + this.rng.int(-6, 6);
+            const spreadY = isBackline
+              ? -12 - row * 28 + this.rng.int(-5, 5)
+              : 24 + row * 28 + this.rng.int(-5, 5);
+            const pos = clampToPlayableBounds(
+              { x: altarSpec.raiderSpawnPos.x + spreadX, y: altarSpec.raiderSpawnPos.y + spreadY },
+              16,
+              this.mode,
+            );
+            const raider = createMinion(
+              this.allocateId(),
+              'enemy',
+              'mid',
+              entry.archetype,
+              pos,
+              waveScale,
+              entry.eliteAffix,
+              this.mode,
+            );
+            raider.lane = null;
+            raider.waypointIndex = 1;
+            this.altarRaiderIds.add(raider.id);
+            this.addUnit(raider);
+            if (entry.archetype === 'healer') {
+              this.healerCooldownTicks.set(raider.id, Math.round(HEALER_INTERVAL_TICKS * 0.5));
+            }
+          }
+        }
+      }
+
       // Milestone waves (5 / 10 / 15 / 20): spawn the canonical Night-Tide Boss on the primary lane on squad 0
       if (squadIndex === 0) {
         const bossDef = getBossForWave(this.wave);
         if (bossDef) {
           const bossLane = this.currentWavePlan.primaryLane;
-          const riftBase = ENEMY_LANE_SPAWNS[bossLane];
+          const riftBase = this.mapConfig.enemyLaneSpawns[bossLane];
           const bossPos = clampToPlayableBounds(
             { x: riftBase.x, y: riftBase.y + 18 },
             bossDef.radius,
             this.mode,
           );
           const boss = createBoss(this.allocateId(), bossDef, bossLane, bossPos);
+          if (this.mapId !== DEFAULT_MAP_ID) {
+            boss.waypointIndex = findInitialWaypointIndex(
+              bossPos,
+              this.mapConfig.laneWaypoints[bossLane],
+            );
+          }
           const bossMult = this.difficultyConfig.bossStatMult;
           if (bossMult !== 1) {
             boss.maxHp = Math.max(1, Math.round(boss.maxHp * bossMult));
@@ -3135,7 +3328,7 @@ export class SimWorld {
               this.beastStates.delete(old.id);
             }
           }
-          const lair = pickBeastLair(this.rng.seed, this.wave);
+          const lair = pickBeastLair(this.rng.seed, this.wave, this.mapConfig.woodlandLairs);
           const beast = createBeast(this.allocateId(), beastDef, lair.pos);
           this.addUnit(beast);
           this.beastStates.set(beast.id, createBeastRuntimeState(beastDef.id, lair));
@@ -3146,7 +3339,7 @@ export class SimWorld {
 
     for (let l = 0; l < this.activeLanes.length; l++) {
       const lane = this.activeLanes[l];
-      const base = ENEMY_LANE_SPAWNS[lane];
+      const base = this.mapConfig.enemyLaneSpawns[lane];
 
       // 3 melee + 1~2 ranged in wider readable formation
       for (let i = 0; i < 3; i++) {
@@ -3288,6 +3481,24 @@ export class SimWorld {
       if (this.mode !== 'standard_three_lane') {
         return cloneVec2(HERO_SPAWN_POS);
       }
+      if (this.mapId === 'twin_altar') {
+        const altarRespawns: readonly Vec2[] = [
+          { x: 600, y: 1240 },
+          { x: 600, y: 1410 },
+          { x: BEACON_POS.x, y: BEACON_POS.y - 110 },
+        ];
+        for (let r = 0; r < altarRespawns.length; r++) {
+          const candidate = clampToPlayableBounds(altarRespawns[r], hero.radius, this.mode);
+          if (!this.hasLivingEnemyWithin(candidate, 240)) {
+            return candidate;
+          }
+        }
+        return clampToPlayableBounds(
+          { x: BEACON_POS.x, y: BEACON_POS.y - 110 },
+          hero.radius,
+          this.mode,
+        );
+      }
       // Smart frontline respawn: behind the outermost living Mid tower that has no enemy crowding it
       const midTierOffsets: ReadonlyArray<{ tier: 'outer' | 'wall' | 'inner'; southOffset: number }> = [
         { tier: 'outer', southOffset: 180 },
@@ -3375,7 +3586,9 @@ export class SimWorld {
             ? { x: BEACON_POS.x + 95, y: BEACON_POS.y - 110 }
             : { x: BEACON_POS.x, y: BEACON_POS.y - 130 };
       let guardPos: Vec2 =
-        this.mode === 'standard_three_lane' ? beaconGuardPost : COMPANION_LANE_POSTS[lane];
+        this.mode === 'standard_three_lane'
+          ? beaconGuardPost
+          : this.mapConfig.companionLanePosts[lane];
       let outermostTowerY = Infinity;
       for (let j = 0; j < this.units.length; j++) {
         const tw = this.units[j];
@@ -3690,7 +3903,8 @@ export class SimWorld {
   }
 
   private advanceMinionWaypointIndex(minion: UnitState, waypoints: readonly Vec2[]): number {
-    let wpIndex = minion.waypointIndex ?? 0;
+    const maxWpIdx = Math.max(0, waypoints.length - 1);
+    let wpIndex = Math.max(0, Math.min(minion.waypointIndex ?? 0, maxWpIdx));
     while (wpIndex < waypoints.length - 1) {
       const curWp = waypoints[wpIndex];
       const dToCur = dist(minion.pos, curWp);
@@ -3723,13 +3937,19 @@ export class SimWorld {
   }
 
   private updateMinionsInner(): void {
+    const altar = this.mapConfig.altar;
     for (let i = 0; i < this.units.length; i++) {
       const minion = this.units[i];
       if (minion.kind !== 'minion' || !minion.alive) {
         continue;
       }
 
-      const waypoints = getLaneWaypointsForTeam(minion.lane ?? 'mid', minion.team);
+      const isAltarRaider = altar !== null && this.altarRaiderIds.has(minion.id);
+      const waypoints = isAltarRaider
+        ? this.altarOwner === 'neutral'
+          ? altar.approachWaypoints
+          : altar.surgeWaypoints
+        : getLaneWaypointsForTeam(minion.lane ?? 'mid', minion.team, this.mapId);
       const wpIndex = this.advanceMinionWaypointIndex(minion, waypoints);
 
       // Phase-3 Rift Spire-Hexer (`夜潮蚀塔使`): channels a 1.5s danger-red siphon beam onto nearby towers
@@ -3803,7 +4023,7 @@ export class SimWorld {
         minion.pos.y <= ALLY_VANGUARD_HOLD_Y
       ) {
         if (minion.pos.y < ALLY_VANGUARD_RETREAT_Y) {
-          const laneX = ENEMY_LANE_SPAWNS[minion.lane ?? 'mid'].x;
+          const laneX = this.mapConfig.enemyLaneSpawns[minion.lane ?? 'mid'].x;
           const targetX = Math.max(laneX - 64, Math.min(laneX + 64, minion.pos.x));
           this.moveUnitToward(minion, { x: targetX, y: ALLY_VANGUARD_HOLD_Y });
         } else {
@@ -3811,6 +4031,19 @@ export class SimWorld {
           minion.vel.y = 0;
           minion.facing = -Math.PI / 2;
         }
+        continue;
+      }
+
+      // Altar Raiders hold inside the Astral Altar ring while the Altar is still neutral/contested
+      if (
+        isAltarRaider &&
+        altar &&
+        this.altarOwner === 'neutral' &&
+        dist(minion.pos, altar.pos) <= ALTAR_RAIDER_HOLD_RADIUS
+      ) {
+        minion.vel.x = 0;
+        minion.vel.y = 0;
+        minion.facing = Math.PI / 2;
         continue;
       }
 
@@ -5157,7 +5390,7 @@ export class SimWorld {
           const waveScale = this.getWaveScale();
           const lane = caller.lane ?? 'mid';
           const wpIdx = caller.waypointIndex ?? 1;
-          const laneWaypoints = getLaneWaypointsForTeam(lane, 'enemy');
+          const laneWaypoints = getLaneWaypointsForTeam(lane, 'enemy', this.mapId);
           this.spawnZone({
             team: 'enemy',
             sourceId: caller.id,
@@ -5305,6 +5538,230 @@ export class SimWorld {
     }
   }
 
+  private updateAstralAltar(): void {
+    const altar = this.mapConfig.altar;
+    if (!altar || this.mode !== 'standard_three_lane') {
+      return;
+    }
+    if (this.phase !== 'wave' || this.wave < 2) {
+      this.altarAllyHeroesInside = 0;
+      this.altarEnemiesInside = 0;
+      this.altarContested = false;
+      return;
+    }
+
+    const rSq = altar.radius * altar.radius;
+    let allyInside = 0;
+    let enemiesInside = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.alive) continue;
+      const dx = u.pos.x - altar.pos.x;
+      const dy = u.pos.y - altar.pos.y;
+      if (dx * dx + dy * dy > rSq) continue;
+      if (u.team === 'ally' && u.kind === 'hero') {
+        allyInside += 1;
+      } else if (u.team === 'enemy' && (u.kind === 'minion' || u.kind === 'boss')) {
+        enemiesInside += 1;
+      }
+    }
+    this.altarAllyHeroesInside = allyInside;
+    this.altarEnemiesInside = enemiesInside;
+
+    if (this.altarOwner === 'neutral') {
+      if (allyInside > 0 && enemiesInside > 0) {
+        this.altarContested = true;
+      } else if (allyInside > 0) {
+        this.altarContested = false;
+        this.altarControl = Math.min(100, this.altarControl + ALTAR_ALLY_RATE_PER_SEC * allyInside * SIM_DT);
+      } else if (enemiesInside > 0) {
+        this.altarContested = false;
+        const rate =
+          enemiesInside === 1
+            ? ALTAR_ENEMY_RATE_1
+            : enemiesInside === 2
+              ? ALTAR_ENEMY_RATE_2
+              : ALTAR_ENEMY_RATE_3PLUS;
+        this.altarControl = Math.max(-100, this.altarControl - rate * SIM_DT);
+      } else {
+        this.altarContested = false;
+      }
+
+      if (this.altarControl >= 100) {
+        this.altarControl = 100;
+        this.altarOwner = 'ally';
+        this.altarContested = false;
+        this.altarAllyCaptures += 1;
+        this.altarBuffRemainingTicks = ALTAR_ALLY_BUFF_TICKS;
+        this.altarBuffTotalTicks = ALTAR_ALLY_BUFF_TICKS;
+        this.altarSkyLanceCooldownTicks = ALTAR_SKYLANCE_INITIAL_TICKS;
+
+        const bounty = 75 + Math.floor(this.wave / 4) * 5;
+        this.addGold(bounty, 'altar_capture');
+
+        // Heal most-damaged living tower on each active wing by +8% maxHp
+        for (let l = 0; l < this.activeLanes.length; l++) {
+          const lane = this.activeLanes[l];
+          let worstTower: UnitState | null = null;
+          let worstRatio = 1;
+          for (let i = 0; i < this.units.length; i++) {
+            const u = this.units[i];
+            if (u.alive && u.kind === 'tower' && u.lane === lane && u.maxHp > 0) {
+              const ratio = u.hp / u.maxHp;
+              if (ratio < worstRatio) {
+                worstRatio = ratio;
+                worstTower = u;
+              }
+            }
+          }
+          if (worstTower && worstRatio < 0.999) {
+            this.applyHeal(
+              this.beaconId,
+              worstTower.id,
+              Math.max(1, Math.round(worstTower.maxHp * 0.08)),
+            );
+          }
+        }
+
+        // Apply 28s teamwide Astral Resonance (+18% AS to heroes & towers, +14% MS to heroes)
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i];
+          if (!u.alive || u.team !== 'ally') continue;
+          if (u.kind === 'hero' || u.kind === 'tower') {
+            this.applyStatus(u.id, {
+              kind: 'attack_speed_buff',
+              sourceId: this.beaconId,
+              remainingTicks: ALTAR_ALLY_BUFF_TICKS,
+              magnitude: ALTAR_ALLY_AS_BUFF,
+            });
+          }
+          if (u.kind === 'hero') {
+            this.applyStatus(u.id, {
+              kind: 'haste',
+              sourceId: this.beaconId,
+              remainingTicks: ALTAR_ALLY_BUFF_TICKS,
+              magnitude: ALTAR_ALLY_HASTE,
+            });
+          }
+        }
+
+        // Switch any remaining Altar Raiders onto surge path so wave clear never stalls
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i];
+          if (u.alive && this.altarRaiderIds.has(u.id)) {
+            u.waypointIndex = findInitialWaypointIndex(u.pos, altar.surgeWaypoints);
+          }
+        }
+
+        this.spawnZone({
+          team: 'ally',
+          sourceId: this.beaconId,
+          pos: cloneVec2(altar.pos),
+          radius: altar.radius,
+          remainingTicks: 36,
+          totalTicks: 36,
+          color: 0x3de09a,
+          isDangerToPlayer: false,
+          label: '星坛共鸣',
+        });
+      } else if (this.altarControl <= -100) {
+        this.altarControl = -100;
+        this.altarOwner = 'enemy';
+        this.altarContested = false;
+        this.altarEnemyCaptures += 1;
+        this.altarBuffRemainingTicks = ALTAR_ENEMY_BUFF_TICKS;
+        this.altarBuffTotalTicks = ALTAR_ENEMY_BUFF_TICKS;
+
+        // Apply 22s Night-Surge (+16% MS & +14% AS) to all living enemies & launch Altar Raiders at Beacon
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i];
+          if (!u.alive || u.team !== 'enemy') continue;
+          if (u.kind === 'minion' || u.kind === 'boss') {
+            this.applyStatus(u.id, {
+              kind: 'haste',
+              sourceId: this.beaconId,
+              remainingTicks: ALTAR_ENEMY_BUFF_TICKS,
+              magnitude: ALTAR_ENEMY_HASTE,
+            });
+            this.applyStatus(u.id, {
+              kind: 'attack_speed_buff',
+              sourceId: this.beaconId,
+              remainingTicks: ALTAR_ENEMY_BUFF_TICKS,
+              magnitude: ALTAR_ENEMY_AS_BUFF,
+            });
+          }
+          if (this.altarRaiderIds.has(u.id)) {
+            u.waypointIndex = findInitialWaypointIndex(u.pos, altar.surgeWaypoints);
+          }
+        }
+
+        this.spawnZone({
+          team: 'enemy',
+          sourceId: this.beaconId,
+          pos: cloneVec2(altar.pos),
+          radius: altar.radius,
+          remainingTicks: 36,
+          totalTicks: 36,
+          color: 0xff3b5c,
+          isDangerToPlayer: true,
+          label: '夜潮蚀坛',
+        });
+      }
+      return;
+    }
+
+    // Active post-capture buff window
+    this.altarContested = false;
+    if (this.altarBuffRemainingTicks > 0) {
+      this.altarBuffRemainingTicks -= 1;
+      if (this.altarOwner === 'ally') {
+        this.altarSkyLanceCooldownTicks -= 1;
+        if (this.altarSkyLanceCooldownTicks <= 0) {
+          let target: UnitState | null = null;
+          let bestDistSq = Infinity;
+          for (let i = 0; i < this.units.length; i++) {
+            const u = this.units[i];
+            if (!u.alive || u.team !== 'enemy' || (u.kind !== 'minion' && u.kind !== 'boss')) {
+              continue;
+            }
+            const dx = u.pos.x - BEACON_POS.x;
+            const dy = u.pos.y - BEACON_POS.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq || (dSq === bestDistSq && target !== null && u.id < target.id)) {
+              bestDistSq = dSq;
+              target = u;
+            }
+          }
+          if (target) {
+            const lanceDamage = 90 + this.wave * 15;
+            this.applyDamage({
+              sourceId: this.beaconId,
+              targetId: target.id,
+              amount: lanceDamage,
+              damageType: 'magic',
+              sourceKind: 'other',
+              originPos: altar.pos,
+            });
+            this.spawnZone({
+              team: 'ally',
+              sourceId: this.beaconId,
+              pos: cloneVec2(target.pos),
+              radius: 54,
+              remainingTicks: 18,
+              totalTicks: 18,
+              color: 0x6ee7b7,
+              isDangerToPlayer: false,
+              label: '星坛天矛',
+            });
+            this.altarSkyLanceCooldownTicks = ALTAR_SKYLANCE_INTERVAL_TICKS;
+          } else {
+            this.altarSkyLanceCooldownTicks = 30;
+          }
+        }
+      }
+    }
+  }
+
   private cleanupDeadMinions(): void {
     let write = 0;
     for (let i = 0; i < this.units.length; i++) {
@@ -5320,6 +5777,7 @@ export class SimWorld {
         this.callerLiveWispCounts.delete(unit.id);
         this.wispOwnerById.delete(unit.id);
         this.detonatedBomberIds.delete(unit.id);
+        this.altarRaiderIds.delete(unit.id);
         for (const tracked of this.zoneSlowStatusByZone.values()) {
           tracked.delete(unit.id);
         }
