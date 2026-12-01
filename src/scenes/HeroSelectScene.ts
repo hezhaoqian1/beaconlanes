@@ -1,6 +1,16 @@
 import Phaser from 'phaser';
 import type { HeroId } from '../sim/contracts.ts';
 import {
+  ALL_DIFFICULTIES,
+  DEFAULT_DIFFICULTY,
+  getDifficultyConfig,
+  isGameDifficulty,
+  loadSavedDifficulty,
+  parseDifficulty,
+  saveDifficulty,
+  type GameDifficulty,
+} from '../sim/core/difficulty.ts';
+import {
   MILESTONE_BADGES,
   computeDailyChallengeSeed,
   formatDailyDateKey,
@@ -21,6 +31,7 @@ export interface HeroSelectSceneInitData {
   initialSquad?: SquadSelection;
   seed?: number;
   dailyChallengeDateKey?: string;
+  difficulty?: GameDifficulty;
 }
 
 type RunLaunchMode = 'standard' | 'daily';
@@ -98,6 +109,48 @@ const OVERLAY_CSS = `
   background: rgba(242, 184, 75, 0.2);
   border-color: rgba(242, 184, 75, 0.72);
   color: #ffe399;
+}
+.bl-hs-m3-diff-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bl-hs-m3-diff-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #9bb2dc;
+  white-space: nowrap;
+}
+.bl-hs-m3-diff-btn {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 8px;
+  background: transparent;
+  color: #a9bee6;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.bl-hs-m3-diff-btn:hover {
+  color: #f4f7ff;
+}
+.bl-hs-m3-diff-btn.is-easy.is-active {
+  background: rgba(61, 224, 154, 0.2);
+  border-color: rgba(61, 224, 154, 0.72);
+  color: #8bf7c7;
+}
+.bl-hs-m3-diff-btn.is-normal.is-active {
+  background: rgba(242, 184, 75, 0.2);
+  border-color: rgba(242, 184, 75, 0.72);
+  color: #ffe399;
+}
+.bl-hs-m3-diff-btn.is-hard.is-active {
+  background: rgba(255, 88, 118, 0.22);
+  border-color: rgba(255, 92, 120, 0.76);
+  color: #ff9eb0;
 }
 .bl-hs-m3-daily-meta {
   font-size: 11px;
@@ -215,17 +268,27 @@ function parseDailyDateKeyFromQuery(): string | null {
   return isValidDailyDateKey(raw) ? raw : null;
 }
 
+function parseDifficultyFromQuery(): GameDifficulty | null {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
+    return null;
+  }
+  const raw = new URLSearchParams(window.location.search).get('difficulty')?.trim().toLowerCase();
+  return raw && isGameDifficulty(raw) ? raw : null;
+}
+
 function shouldSkipHeroSelectByQuery(): {
   skip: boolean;
   mode?: 'm0_single_lane' | 'standard_three_lane';
   heroId?: HeroId;
   dailyChallengeDateKey?: string;
+  difficulty?: GameDifficulty;
 } {
   if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
     return { skip: false };
   }
   const params = new URLSearchParams(window.location.search);
   const rawMode = params.get('mode');
+  const queryDifficulty = parseDifficultyFromQuery();
   if (rawMode === 'm0' || rawMode === 'm0_single_lane') {
     return { skip: true, mode: 'm0_single_lane' };
   }
@@ -238,6 +301,7 @@ function shouldSkipHeroSelectByQuery(): {
       mode: 'standard_three_lane',
       ...(rawHero ? { heroId: rawHero } : {}),
       ...(queryDailyKey ? { dailyChallengeDateKey: queryDailyKey } : {}),
+      ...(queryDifficulty ? { difficulty: queryDifficulty } : {}),
     };
   }
   return { skip: false };
@@ -286,6 +350,7 @@ export class HeroSelectScene extends Phaser.Scene {
   private heroSelectHandle: HeroSelectHandle | null = null;
   private initData: HeroSelectSceneInitData = {};
   private runMode: RunLaunchMode = 'standard';
+  private difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private todayDateKey = formatDailyDateKey();
   private todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
   private fitRafId: number | null = null;
@@ -314,6 +379,11 @@ export class HeroSelectScene extends Phaser.Scene {
           ...(bypass.dailyChallengeDateKey
             ? { dailyChallengeDateKey: bypass.dailyChallengeDateKey }
             : {}),
+          ...(bypass.difficulty
+            ? { difficulty: bypass.difficulty }
+            : this.initData.difficulty
+              ? { difficulty: this.initData.difficulty }
+              : {}),
         });
         return;
       }
@@ -323,6 +393,9 @@ export class HeroSelectScene extends Phaser.Scene {
     this.todayDateKey = dailyCtx.todayDateKey;
     this.todayDailySeed = dailyCtx.todayDailySeed;
     this.runMode = dailyCtx.runMode;
+    this.difficulty = this.initData.difficulty
+      ? parseDifficulty(this.initData.difficulty)
+      : (parseDifficultyFromQuery() ?? loadSavedDifficulty());
 
     this.cameras.main.setBackgroundColor('#090d1f');
     this.drawBackdropAstrolabe();
@@ -476,6 +549,52 @@ export class HeroSelectScene extends Phaser.Scene {
     syncToggleUi();
     toggle.append(standardBtn, dailyBtn);
 
+    const diffGroup = document.createElement('div');
+    diffGroup.className = 'bl-hs-m3-diff-group';
+    diffGroup.dataset.testid = 'difficulty-selector';
+    const diffLabel = document.createElement('span');
+    diffLabel.className = 'bl-hs-m3-diff-label';
+    diffLabel.textContent = '难度';
+    const diffToggle = document.createElement('div');
+    diffToggle.className = 'bl-hs-m3-toggle';
+    diffToggle.setAttribute('role', 'radiogroup');
+    diffToggle.setAttribute('aria-label', '关卡难度选择');
+
+    const diffButtons: Array<{ id: GameDifficulty; el: HTMLButtonElement }> = [];
+    const syncDiffUi = (): void => {
+      for (let i = 0; i < diffButtons.length; i++) {
+        const { id, el } = diffButtons[i];
+        const active = this.difficulty === id;
+        el.classList.toggle('is-active', active);
+        el.setAttribute('aria-checked', String(active));
+      }
+    };
+    for (let i = 0; i < ALL_DIFFICULTIES.length; i++) {
+      const diffId = ALL_DIFFICULTIES[i];
+      const cfg = getDifficultyConfig(diffId);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bl-hs-m3-diff-btn is-${diffId}`;
+      btn.dataset.testid = `difficulty-btn-${diffId}`;
+      btn.dataset.difficulty = diffId;
+      btn.setAttribute('role', 'radio');
+      btn.textContent = cfg.label;
+      btn.title = `${cfg.badgeLabel}（${cfg.shortTag}）：${cfg.description}`;
+      const onClick = (): void => {
+        this.difficulty = diffId;
+        saveDifficulty(diffId);
+        syncDiffUi();
+      };
+      btn.addEventListener('click', onClick);
+      this.cleanupListeners.push(() => {
+        btn.removeEventListener('click', onClick);
+      });
+      diffButtons.push({ id: diffId, el: btn });
+      diffToggle.append(btn);
+    }
+    syncDiffUi();
+    diffGroup.append(diffLabel, diffToggle);
+
     const featured = getDailyFeaturedSquad(this.todayDateKey);
     const dailyRecord = profile.dailyRecords[this.todayDateKey];
 
@@ -520,7 +639,7 @@ export class HeroSelectScene extends Phaser.Scene {
       quickDailyBtn.removeEventListener('click', onQuickDaily);
     });
 
-    left.append(toggle, dailyMeta, quickDailyBtn);
+    left.append(toggle, diffGroup, dailyMeta, quickDailyBtn);
 
     const right = document.createElement('div');
     right.className = 'bl-hs-m3-right';
@@ -594,6 +713,7 @@ export class HeroSelectScene extends Phaser.Scene {
       seed,
       squad: confirmed,
       dailyChallengeDateKey,
+      difficulty: this.difficulty,
     });
   }
 

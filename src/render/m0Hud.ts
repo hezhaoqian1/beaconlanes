@@ -14,6 +14,11 @@ import {
 import { WOODLAND_CROSSINGS } from '../sim/lanes/map.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
+  DEFAULT_DIFFICULTY,
+  getDifficultyConfig,
+  type GameDifficulty,
+} from '../sim/core/difficulty.ts';
+import {
   formatCompactStat,
   formatMatchDuration,
   type MatchSummaryReport,
@@ -884,6 +889,33 @@ const HUD_CSS = `
   flex-direction: column;
   gap: 3px;
   min-width: 0;
+}
+.bl-hud-modal-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bl-hud-modal-diff-badge {
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 200, 92, 0.65);
+  background: rgba(242, 184, 75, 0.16);
+  color: #ffe399;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.bl-hud-modal-diff-badge.is-easy {
+  border-color: rgba(61, 224, 154, 0.72);
+  background: rgba(61, 224, 154, 0.18);
+  color: #8bf7c7;
+}
+.bl-hud-modal-diff-badge.is-hard {
+  border-color: rgba(255, 92, 120, 0.78);
+  background: rgba(255, 88, 118, 0.22);
+  color: #ff9eb0;
 }
 .bl-hud-modal-title {
   font-size: 24px;
@@ -2043,6 +2075,7 @@ export class M0Hud {
   private readonly modalBackdropEl: HTMLDivElement;
   private readonly modalPanelEl: HTMLDivElement;
   private readonly modalTitleEl: HTMLDivElement;
+  private readonly modalDifficultyEl: HTMLSpanElement;
   private readonly modalSubEl: HTMLDivElement;
   private readonly modalWaveEl: HTMLDivElement;
   private readonly modalDurationEl: HTMLDivElement;
@@ -2064,6 +2097,7 @@ export class M0Hud {
   private readonly modeBadgeEl: HTMLDivElement;
   private matchBossesSlain = 0;
   private matchBeastsSlain = 0;
+  private matchDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private settlementReport: MatchSummaryReport | null = null;
 
   private readonly cleanupListeners: Array<() => void> = [];
@@ -2597,11 +2631,18 @@ export class M0Hud {
     modalHead.className = 'bl-hud-modal-head';
     const modalHeadLeft = document.createElement('div');
     modalHeadLeft.className = 'bl-hud-modal-head-left';
+    const modalTitleRow = document.createElement('div');
+    modalTitleRow.className = 'bl-hud-modal-title-row';
     this.modalTitleEl = document.createElement('div');
     this.modalTitleEl.className = 'bl-hud-modal-title';
+    this.modalDifficultyEl = document.createElement('span');
+    this.modalDifficultyEl.className = 'bl-hud-modal-diff-badge';
+    this.modalDifficultyEl.dataset.testid = 'modal-difficulty-badge';
+    this.modalDifficultyEl.textContent = '普通难度 · 标准守垣';
+    modalTitleRow.append(this.modalTitleEl, this.modalDifficultyEl);
     this.modalSubEl = document.createElement('div');
     this.modalSubEl.className = 'bl-hud-modal-sub';
-    modalHeadLeft.append(this.modalTitleEl, this.modalSubEl);
+    modalHeadLeft.append(modalTitleRow, this.modalSubEl);
 
     const grid = document.createElement('div');
     grid.className = 'bl-hud-modal-grid';
@@ -3023,6 +3064,14 @@ export class M0Hud {
     }
     this.modeBadgeEl.textContent = label;
     this.modeBadgeEl.classList.add('is-visible');
+  }
+
+  setMatchDifficulty(difficulty: GameDifficulty): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.matchDifficulty = difficulty;
+    this.lastEndModalKey = '';
   }
 
   setSettlementSummary(
@@ -4508,7 +4557,9 @@ export class M0Hud {
     }
 
     const report = this.settlementReport;
-    const nextKey = `${view.phase}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
+    const diffCfg = getDifficultyConfig(activeDifficulty);
+    const nextKey = `${view.phase}|${activeDifficulty}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -4520,6 +4571,10 @@ export class M0Hud {
     this.modalPanelEl.classList.toggle('is-defeat', !isVictory);
     this.modalTitleEl.textContent = isVictory ? '守垣凯旋 · 胜利' : '烽火熄灭 · 败北';
     this.modalTitleEl.classList.toggle('is-defeat', !isVictory);
+    this.modalDifficultyEl.textContent = `${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
+    this.modalDifficultyEl.dataset.difficulty = activeDifficulty;
+    this.modalDifficultyEl.className = `bl-hud-modal-diff-badge is-${activeDifficulty}`;
+    this.modalDifficultyEl.style.display = view.activeLanes.length > 1 ? '' : 'none';
     this.modalSubEl.textContent = report
       ? report.verdictLine
       : isVictory
@@ -4554,7 +4609,10 @@ export class M0Hud {
     const bosses = report ? report.bossesSlain : this.matchBossesSlain;
     const beasts = report ? report.beastsSlain : this.matchBeastsSlain;
     this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}`;
-    this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
+    this.modalSeedEl.textContent =
+      view.activeLanes.length > 1
+        ? `${diffCfg.badgeLabel} · 确定性种子 #${view.seed}`
+        : `确定性种子 #${view.seed}`;
   }
 
   private applyOnboardingSpotlight(
