@@ -765,24 +765,24 @@ function decideIronwallSkill(
 
 /**
  * 暮钟（守垣青铎）随从技能决策：
- * 1. E「定音镇魂」优先瞬断读条怪（蚀塔使/唤潮者）、残血分裂精英、爆破/治愈兵或聚团压塔敌军；
- * 2. R「巨钟镇岳」在 >=3 敌军聚团、首领/激怒巨兽或 >=2 敌威胁塔/队友时落钟定控并展开减伤结界；
- * 3. W「青钟护垣」在自身/附近友军受压、260 码内我方防御塔受威胁或 >=3 敌近身时同步套盾与减速；
- * 4. Q「鸣铎震波」沿 300 码扇形震退护塔、削减精英/攻城/首领魔抗并叠加被动「钟韵」。
+ * 1. E「定音镇魂」优先瞬断读条怪（蚀塔使/唤潮者，0 留蓝）、残血分裂精英、爆破/治愈兵或聚团压塔敌军；
+ * 2. R「巨钟镇岳」在 >=4 敌军聚团、首领/激怒巨兽或 >=2 敌威胁塔/队友时落钟定控并展开减伤结界；
+ * 3. W「青钟护垣」在自身/附近友军受压、260 码内我方防御塔受威胁或 >=4 敌近身时同步套盾与减速；
+ * 4. Q「鸣铎震波」沿 300 码扇形震退护塔、削减精英/攻城/首领魔抗并叠加被动「钟韵」（至少 score >= 2）。
  */
 function decideDuskbellSkill(
   hero: UnitState,
   world: SimWorldView,
   hpRatio: number,
-  primaryTarget: UnitState,
+  _primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
   allyTowers: readonly UnitState[],
   allyStructures: readonly UnitState[],
   activeChannelerIds: ReadonlySet<EntityId>,
   activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
-  // 1. E「定音镇魂」：优先打断活跃读条（蚀塔使/唤潮者）与压制残血未沉默分裂精英
-  if (getReadySkill(hero, 'E', 0.1)) {
+  // 1. E「定音镇魂」：优先打断活跃读条（蚀塔使/唤潮者，豁免留蓝）与压制残血未沉默分裂精英
+  if (getReadySkill(hero, 'E')) {
     let priorityInterrupt: UnitState | null = null;
     let priorityScore = -1;
     let priorityDist = Infinity;
@@ -828,29 +828,33 @@ function decideDuskbellSkill(
       };
     }
 
-    const eCluster = findBestClusterCenter(
-      hero.pos,
-      nearbyEnemies,
-      DUSKBELL_E_RANGE,
-      DUSKBELL_E_RADIUS,
-    );
-    const towerThreatInE = nearbyEnemies.some(
-      (enemy) =>
-        dist(hero.pos, enemy.pos) <= DUSKBELL_E_RANGE &&
-        isThreateningStructure(enemy, allyStructures),
-    );
-    if (eCluster && (eCluster.count >= 2 || towerThreatInE)) {
-      return {
-        type: 'cast_skill',
-        heroId: hero.id,
-        slot: 'E',
-        targetPos: eCluster.center,
-      };
+    if (getReadySkill(hero, 'E', 0.1)) {
+      const eCluster = findBestClusterCenter(
+        hero.pos,
+        nearbyEnemies,
+        DUSKBELL_E_RANGE,
+        DUSKBELL_E_RADIUS,
+      );
+      if (eCluster) {
+        const towerThreatCovered = nearbyEnemies.some(
+          (enemy) =>
+            dist(eCluster.center, enemy.pos) <= DUSKBELL_E_RADIUS &&
+            isThreateningStructure(enemy, allyStructures),
+        );
+        if (eCluster.count >= 3 || towerThreatCovered) {
+          return {
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot: 'E',
+            targetPos: eCluster.center,
+          };
+        }
+      }
     }
   }
 
-  // 2. R「巨钟镇岳」：380 码内有 >=3 敌军、首领/巨兽，或 >=2 敌军威胁防御塔时落钟镇控
-  if (getReadySkill(hero, 'R')) {
+  // 2. R「巨钟镇岳」：380 码内有 >=4 敌军、首领/巨兽，或 >=2 敌军威胁防御塔时落钟镇控（留 15% 蓝底线防随从暮钟过频控场）
+  if (getReadySkill(hero, 'R', 0.15)) {
     let majorInR: UnitState | null = null;
     let majorDist = Infinity;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
@@ -873,7 +877,7 @@ function decideDuskbellSkill(
       DUSKBELL_R_RANGE,
       DUSKBELL_R_RADIUS,
     );
-    if (rCluster && rCluster.count >= 3) {
+    if (rCluster && rCluster.count >= 4) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
@@ -906,7 +910,7 @@ function decideDuskbellSkill(
     }
   }
 
-  // 3. W「青钟护垣」：自身/友军受压、260 码内防御塔受威胁或 >=3 敌军近身时施放
+  // 3. W「青钟护垣」：自身/友军受压、260 码内防御塔受威胁或 >=4 敌军近身时施放
   if (getReadySkill(hero, 'W')) {
     let closeEnemiesInW = 0;
     let enemiesInSlowRing = 0;
@@ -944,7 +948,7 @@ function decideDuskbellSkill(
           unit.kind === 'hero' &&
           unit.id !== hero.id &&
           dist(hero.pos, unit.pos) <= DUSKBELL_W_RADIUS &&
-          unit.hp < unit.maxHp * 0.78
+          unit.hp < unit.maxHp * 0.7
         ) {
           nearbyAllyNeedsShield = true;
           break;
@@ -953,17 +957,17 @@ function decideDuskbellSkill(
     }
 
     if (
-      (hpRatio < 0.78 && closeEnemiesInW > 0) ||
+      (hpRatio < 0.65 && closeEnemiesInW > 0) ||
       nearbyTowerNeedsShield ||
       nearbyAllyNeedsShield ||
-      enemiesInSlowRing >= 3
+      enemiesInSlowRing >= 4
     ) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W' };
     }
   }
 
-  // 4. Q「鸣铎震波」：300 码扇形震退护塔、破防魔抗并叠「钟韵」
-  if (getReadySkill(hero, 'Q', 0.15)) {
+  // 4. Q「鸣铎震波」：300 码扇形震退护塔、破防魔抗并叠「钟韵」（至少命中 >=2 敌或精英/攻城/护塔目标，不对单只普通小兵空刷）
+  if (getReadySkill(hero, 'Q', 0.25)) {
     const qAnchors = selectClusterAnchors(hero.pos, nearbyEnemies, MAX_CLUSTER_ANCHORS);
     let bestTarget: UnitState | null = null;
     let bestScore = 0;
@@ -1004,15 +1008,12 @@ function decideDuskbellSkill(
       }
     }
 
-    const fallbackTarget =
-      bestTarget ??
-      (dist(hero.pos, primaryTarget.pos) <= DUSKBELL_Q_RANGE ? primaryTarget : null);
-    if (fallbackTarget) {
+    if (bestTarget && bestScore >= 2) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'Q',
-        targetPos: { x: fallbackTarget.pos.x, y: fallbackTarget.pos.y },
+        targetPos: { x: bestTarget.pos.x, y: bestTarget.pos.y },
       };
     }
   }
@@ -1241,7 +1242,7 @@ function findBestClusterCenter(
 
 /**
  * 星火术士随从克制放招：严格遵守 heroes.ts 何时施放/何时留手规则，
- * 不对 1~2 只散兵挥霍 E/W/Q 耗空法力或前期直接秒空整波，聚焦 >=3 敌聚团或攻塔/精英威胁。
+ * 不对零散小兵挥霍 E/W/Q 耗空法力或前期直接秒空整波，聚焦 >=4/5 敌聚团、读条打断或首领威胁。
  */
 function decideStarsparkSkill(
   hero: UnitState,
@@ -1283,13 +1284,13 @@ function decideStarsparkSkill(
     (e) => (e.kind === 'boss' || e.kind === 'beast') && dist(hero.pos, e.pos) <= 460,
   );
 
-  // 1. R 陨星天坠：优先及时打断可来得及落地的活跃读条怪（可兼顾聚团时取聚团中心），其次 >=4 敌聚集、精英/首领攻塔或单体首领/巨兽（保留 20% 法力底线）
-  if (getReadySkill(hero, 'R', GENERIC_MANA_RESERVE_RATIO)) {
+  // 1. R 陨星天坠：优先及时打断可来得及落地的活跃读条怪（读条打断豁免留蓝底线），其次 >=5 敌聚集、>=3 敌攻塔/精英威胁或单体首领/巨兽（保留 28% 法力底线，防止随从星火过度抢清线）
+  if (getReadySkill(hero, 'R')) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
     if (channelerTarget) {
       if (
         cluster &&
-        (cluster.count >= 4 || (cluster.count >= 2 && towerThreat)) &&
+        (cluster.count >= 5 || (cluster.count >= 3 && towerThreat)) &&
         dist(cluster.center, channelerTarget.pos) <= 210 + channelerTarget.radius
       ) {
         return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
@@ -1301,31 +1302,33 @@ function decideStarsparkSkill(
         targetPos: { x: channelerTarget.pos.x, y: channelerTarget.pos.y },
       };
     }
-    if (cluster && (cluster.count >= 4 || (cluster.count >= 2 && towerThreat))) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
-    }
-    if (majorTarget) {
-      return {
-        type: 'cast_skill',
-        heroId: hero.id,
-        slot: 'R',
-        targetPos: { x: majorTarget.pos.x, y: majorTarget.pos.y },
-      };
+    if (getReadySkill(hero, 'R', 0.28)) {
+      if (cluster && (cluster.count >= 5 || (cluster.count >= 3 && towerThreat))) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+      }
+      if (majorTarget) {
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'R',
+          targetPos: { x: majorTarget.pos.x, y: majorTarget.pos.y },
+        };
+      }
     }
   }
 
-  // 2. E 聚星折跃：至少聚中 >= 3 名敌人回蓝续航（绝不拉 1~2 敌亏蓝）
-  if (getReadySkill(hero, 'E', 0.25)) {
+  // 2. E 聚星折跃：至少聚中 >= 4 名敌人回蓝续航（绝不拉 1~3 敌亏蓝过度爆发）
+  if (getReadySkill(hero, 'E', 0.34)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 360, 165);
-    if (cluster && cluster.count >= 3) {
+    if (cluster && cluster.count >= 4) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: cluster.center };
     }
   }
 
-  // 3. W 炽焰星轨：>= 3 敌压塔/攻塔纵队，或 380 码内单体首领/巨兽持续灼烧叠层时铺焦土
-  if (getReadySkill(hero, 'W', 0.3)) {
+  // 3. W 炽焰星轨：>= 5 敌聚团或 >= 4 敌压塔/精英威胁，或 380 码内单体首领/巨兽持续灼烧叠层时铺焦土
+  if (getReadySkill(hero, 'W', 0.4)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
-    if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
+    if (cluster && (cluster.count >= 5 || (cluster.count >= 4 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: cluster.center };
     }
     if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {
@@ -1338,10 +1341,10 @@ function decideStarsparkSkill(
     }
   }
 
-  // 4. Q 星弧爆裂：>= 3 敌聚团、敌军贴塔/精英威胁，或 380 码内单体首领/巨兽时投放（留蓝不砸单只普通小兵）
-  if (getReadySkill(hero, 'Q', 0.35)) {
+  // 4. Q 星弧爆裂：>= 4 敌聚团、>= 3 敌贴塔/精英威胁，或 380 码内单体首领/巨兽时投放（留蓝不砸零散小兵）
+  if (getReadySkill(hero, 'Q', 0.44)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 130);
-    if (cluster && (cluster.count >= 3 || (cluster.count >= 2 && towerThreat))) {
+    if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: cluster.center };
     }
     if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {
@@ -1622,8 +1625,8 @@ function decideTidebreakerSkill(
     }
   }
 
-  // 2. W 饮潮架势：血量 <75% 且 200 码内有 >=2 敌或首领/巨兽近身交战时开启减伤反震回血
-  if (getReadySkill(hero, 'W', 0.2) && hpRatio < 0.75) {
+  // 2. W 饮潮架势：血量 <66% 且 200 码内有 >=2 敌或首领/巨兽近身交战时开启减伤反震回血
+  if (getReadySkill(hero, 'W', 0.2) && hpRatio < 0.66) {
     let closeCount = 0;
     let closeMajor = false;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {

@@ -12,6 +12,9 @@ import {
   DUSKBELL_MAX_CHIME_STACKS,
   DUSKBELL_PASSIVE_AP_RATIO,
   DUSKBELL_PASSIVE_BASE,
+  DUSKBELL_PASSIVE_DR_PER_STACK,
+  DUSKBELL_PASSIVE_GUARD_DR,
+  DUSKBELL_PASSIVE_HITS_PER_STACK,
   DUSKBELL_PASSIVE_HP_RATIO,
   DUSKBELL_PASSIVE_LEVEL_DAMAGE,
   DUSKBELL_PASSIVE_RADIUS,
@@ -153,6 +156,7 @@ import {
   TIDEBREAKER_R_RANGE,
   TIDEBREAKER_W_BURST_RADIUS,
   TIDEBREAKER_W_DR,
+  TIDEBREAKER_W_HEAL_RATIO_BY_RANK,
   TIDEBREAKER_W_MAX_STORED_HP_RATIO,
   TIDEBREAKER_W_RECORD_RATIO,
   type TidebreakerHudSnapshot,
@@ -406,7 +410,8 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const drPct = formatPercentRatio(TIDEBREAKER_W_DR);
       const recPct = formatPercentRatio(TIDEBREAKER_W_RECORD_RATIO);
       const capPct = formatPercentRatio(TIDEBREAKER_W_MAX_STORED_HP_RATIO);
-      return `（${drPct}减伤 · 蓄伤${recPct}上限${capPct}生命 · ${TIDEBREAKER_W_BURST_RADIUS}码反震+等额回血）`;
+      const healPcts = TIDEBREAKER_W_HEAL_RATIO_BY_RANK.map(formatPercentRatio).join('/');
+      return `（${drPct}减伤 · 蓄伤${recPct}上限${capPct}生命 · ${TIDEBREAKER_W_BURST_RADIUS}码反震+按阶${healPcts}回血）`;
     }
     case 'tidebreaker_e': {
       const slows = TIDEBREAKER_E_SLOW_BY_RANK.map(formatPercentRatio).join('/');
@@ -1132,7 +1137,9 @@ export function renderSkillBarTooltipHtml(
       );
       const slowPct = formatPercentRatio(DUSKBELL_PASSIVE_SLOW_MAGNITUDE);
       const slowSec = formatFormulaNumber(DUSKBELL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
-      const passiveFormulaMain = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s · 附盾）`;
+      const drPerStackPct = formatPercentRatio(DUSKBELL_PASSIVE_DR_PER_STACK);
+      const guardDrPct = formatPercentRatio(DUSKBELL_PASSIVE_GUARD_DR);
+      const passiveFormulaMain = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 施法/受${DUSKBELL_PASSIVE_HITS_PER_STACK}击叠层每层+${drPerStackPct}减伤 · 刷新盾+${guardDrPct}护体减伤 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s）`;
       const passiveEstimateText = `当前 Lv.${liveStats.level} 满${DUSKBELL_MAX_CHIME_STACKS}层约 ${maxWaveEst}（税前） · 护盾约 ${maxShieldEst}`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
@@ -1855,8 +1862,10 @@ export function mountSkillBar(
       const tags: string[] = [];
       const decaySec = finiteNonNegative(db.chimeDecayRemainingSeconds, 0);
       const decayPart = curStacks > 0 && decaySec > 0 ? `·${Math.max(0.1, decaySec).toFixed(1)}s` : '';
+      const drPct = Math.round(finiteNonNegative(db.passiveDrPercent, 0));
+      const drPart = drPct > 0 ? `·${drPct}%减伤` : '';
       tags.push(
-        `<span class="bl-pill${curStacks > 0 ? ' bl-pill--gold' : ''}">钟韵 ${curStacks}/${maxStacks}${decayPart}</span>`,
+        `<span class="bl-pill${curStacks > 0 || drPct > 0 ? ' bl-pill--gold' : ''}">钟韵 ${curStacks}/${maxStacks}${drPart}${decayPart}</span>`,
       );
       if (finiteNonNegative(db.passiveFlashRemainingSeconds, 0) > 0 && db.lastPassiveStacksConsumed > 0) {
         tags.push(
