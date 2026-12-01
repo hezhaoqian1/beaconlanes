@@ -12,6 +12,7 @@ import type {
   UnitState,
   Vec2,
 } from '../contracts';
+import { TWIN_ALTAR_SPEC } from '../lanes/map';
 import { isDormantNeutralBeast } from './beastGuard';
 import {
   DUSKBELL_E_RADIUS,
@@ -40,6 +41,14 @@ const TOWER_ANCHOR_OFFSET = 90;
 const BEACON_ANCHOR_OFFSET = 130;
 const ANCHOR_STOP_RADIUS = 28;
 const BEACON_SAFE_STOP_RADIUS = 48;
+const BEACON_SAFE_ENEMY_RADIUS = 340;
+const BEACON_SAFE_POINT_STOP_RADIUS = 12;
+const TWIN_ALTAR_MIN_ASSIST_Y = 720;
+const TWIN_ALTAR_BEAST_AVOID_RADIUS = 120; // > BEAST_LAIR_PROVOKE_RADIUS (100px) 留足安全余量
+const TWIN_ALTAR_BEAST_TANGENT_RADIUS = 132;
+const TWIN_ALTAR_SURGE_INTERCEPT_Y = 960;
+const TWIN_ALTAR_DEEP_SURGE_Y = 1060;
+const TWIN_ALTAR_WING_GUARD_RADIUS = 360;
 const RANGED_ATTACK_THRESHOLD = 140;
 const RANGED_KITE_RATIO = 0.55;
 const RANGED_APPROACH_RATIO = 0.9;
@@ -125,6 +134,108 @@ function normalize(dx: number, dy: number): Vec2 {
     return { x: 0, y: 0 };
   }
   return { x: dx / len, y: dy / len };
+}
+
+function safeUnitRadius(unit: UnitState): number {
+  return Number.isFinite(unit.radius) ? Math.max(0, unit.radius) : 0;
+}
+
+function clampPointToRange(origin: Vec2, target: Vec2, maxRange: number): Vec2 {
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const d = Math.hypot(dx, dy);
+  if (!Number.isFinite(d) || d <= maxRange || d <= 1e-6) {
+    return { x: target.x, y: target.y };
+  }
+  const scale = maxRange / d;
+  return {
+    x: origin.x + dx * scale,
+    y: origin.y + dy * scale,
+  };
+}
+
+function isTwinAltarRaider(unit: UnitState, heroTeam: Team): boolean {
+  return (
+    unit.alive &&
+    unit.hp > 0 &&
+    unit.team !== heroTeam &&
+    unit.lane == null &&
+    unit.kind !== 'beast'
+  );
+}
+
+function isInTwinAltarAssistZone(pos: Vec2): boolean {
+  return pos.y >= TWIN_ALTAR_MIN_ASSIST_Y;
+}
+
+/**
+ * 双翼星坛跨翼协防/回位时绕开休眠林地夜幕巨兽（兽巢激怒半径 100px）：
+ * 若直达线段距任一存活休眠巨兽 <= 120px，则先向南绕行兽巢南侧（y + 150），绝不直线穿巢误拉。
+ * 图一三路/M0（isTwinAltar === false）零改动直通。
+ */
+function computeTwinAltarSafeMoveDir(
+  heroPos: Vec2,
+  targetPos: Vec2,
+  world: SimWorldView,
+  isTwinAltar: boolean,
+): Vec2 {
+  const directDir = normalize(targetPos.x - heroPos.x, targetPos.y - heroPos.y);
+  if (!isTwinAltar || (directDir.x === 0 && directDir.y === 0)) {
+    return directDir;
+  }
+  let blockingBeast: UnitState | null = null;
+  let blockingDist = Infinity;
+  for (let i = 0; i < world.units.length; i += 1) {
+    const u = world.units[i]!;
+    if (!u.alive || u.hp <= 0 || !isDormantNeutralBeast(u)) {
+      continue;
+    }
+    const segDist = distancePointToSegment(u.pos, heroPos, targetPos);
+    if (segDist <= TWIN_ALTAR_BEAST_AVOID_RADIUS) {
+      const dHero = dist(heroPos, u.pos);
+      if (
+        blockingBeast === null ||
+        dHero < blockingDist ||
+        (dHero === blockingDist && u.id < blockingBeast.id)
+      ) {
+        blockingBeast = u;
+        blockingDist = dHero;
+      }
+    }
+  }
+  if (!blockingBeast) {
+    return directDir;
+  }
+  if (blockingDist <= TWIN_ALTAR_BEAST_AVOID_RADIUS) {
+    const awayDir = normalize(
+      heroPos.x - blockingBeast.pos.x,
+      heroPos.y - blockingBeast.pos.y,
+    );
+    return awayDir.x !== 0 || awayDir.y !== 0 ? awayDir : { x: 0, y: 1 };
+  }
+  const toBeast = normalize(
+    blockingBeast.pos.x - heroPos.x,
+    blockingBeast.pos.y - heroPos.y,
+  );
+  const sinTheta = Math.min(1, TWIN_ALTAR_BEAST_TANGENT_RADIUS / blockingDist);
+  const cosTheta = Math.sqrt(Math.max(0, 1 - sinTheta * sinTheta));
+  const tangentA: Vec2 = {
+    x: toBeast.x * cosTheta - toBeast.y * sinTheta,
+    y: toBeast.x * sinTheta + toBeast.y * cosTheta,
+  };
+  const tangentB: Vec2 = {
+    x: toBeast.x * cosTheta + toBeast.y * sinTheta,
+    y: -toBeast.x * sinTheta + toBeast.y * cosTheta,
+  };
+  const dotA = tangentA.x * directDir.x + tangentA.y * directDir.y;
+  const dotB = tangentB.x * directDir.x + tangentB.y * directDir.y;
+  if (Math.abs(dotA - dotB) > 1e-4) {
+    return dotA > dotB ? tangentA : tangentB;
+  }
+  if (Math.abs(tangentA.y - tangentB.y) > 1e-4) {
+    return tangentA.y > tangentB.y ? tangentA : tangentB;
+  }
+  return tangentA.x <= tangentB.x ? tangentA : tangentB;
 }
 
 function effectiveAttackReach(attacker: UnitState, target: UnitState): number {
@@ -568,33 +679,54 @@ function computeRetreatDirection(
   heroPos: Vec2,
   beaconPos: Vec2,
   nearestEnemy: UnitState | null,
+  world: SimWorldView,
 ): Vec2 {
   const distToBeacon = dist(heroPos, beaconPos);
-  const awayFromEnemy = nearestEnemy
-    ? normalize(heroPos.x - nearestEnemy.pos.x, heroPos.y - nearestEnemy.pos.y)
-    : zeroVec();
+  const enemyNearBeaconOrHero =
+    nearestEnemy !== null &&
+    (dist(nearestEnemy.pos, beaconPos) <= BEACON_SAFE_ENEMY_RADIUS ||
+      dist(nearestEnemy.pos, heroPos) <= 320);
+
+  if (enemyNearBeaconOrHero) {
+    let away = normalize(beaconPos.x - nearestEnemy.pos.x, beaconPos.y - nearestEnemy.pos.y);
+    if (away.x === 0 && away.y === 0) {
+      away = normalize(heroPos.x - nearestEnemy.pos.x, heroPos.y - nearestEnemy.pos.y);
+    }
+    if (away.x === 0 && away.y === 0) {
+      away = { x: 0, y: 1 };
+    }
+    const safePoint = clampToMap(
+      {
+        x: beaconPos.x + away.x * BEACON_SAFE_STOP_RADIUS,
+        y: beaconPos.y + away.y * BEACON_SAFE_STOP_RADIUS,
+      },
+      world,
+    );
+    if (dist(heroPos, safePoint) <= BEACON_SAFE_POINT_STOP_RADIUS) {
+      return zeroVec();
+    }
+    const toSafePoint = normalize(safePoint.x - heroPos.x, safePoint.y - heroPos.y);
+    if (distToBeacon > BEACON_SAFE_STOP_RADIUS + 80 && dist(heroPos, nearestEnemy.pos) <= 280) {
+      const awayFromHeroEnemy = normalize(
+        heroPos.x - nearestEnemy.pos.x,
+        heroPos.y - nearestEnemy.pos.y,
+      );
+      const blended = normalize(
+        toSafePoint.x * 0.7 + awayFromHeroEnemy.x * 0.3,
+        toSafePoint.y * 0.7 + awayFromHeroEnemy.y * 0.3,
+      );
+      if (blended.x !== 0 || blended.y !== 0) {
+        return blended;
+      }
+    }
+    return toSafePoint;
+  }
 
   if (distToBeacon <= BEACON_SAFE_STOP_RADIUS) {
-    if (nearestEnemy && dist(heroPos, nearestEnemy.pos) <= 320) {
-      if (awayFromEnemy.x !== 0 || awayFromEnemy.y !== 0) {
-        return awayFromEnemy;
-      }
-      return { x: 0, y: 1 };
-    }
     return zeroVec();
   }
 
-  const toBeacon = normalize(beaconPos.x - heroPos.x, beaconPos.y - heroPos.y);
-  if (nearestEnemy && dist(heroPos, nearestEnemy.pos) <= 280) {
-    const blended = normalize(
-      toBeacon.x * 0.7 + awayFromEnemy.x * 0.3,
-      toBeacon.y * 0.7 + awayFromEnemy.y * 0.3,
-    );
-    if (blended.x !== 0 || blended.y !== 0) {
-      return blended;
-    }
-  }
-  return toBeacon;
+  return normalize(beaconPos.x - heroPos.x, beaconPos.y - heroPos.y);
 }
 
 function computeWindplumePeelDirection(
@@ -790,7 +922,7 @@ function decideDuskbellSkill(
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
       const enemy = nearbyEnemies[i]!;
       const d = dist(hero.pos, enemy.pos);
-      if (d > DUSKBELL_E_RANGE) {
+      if (d > DUSKBELL_E_RANGE + DUSKBELL_E_RADIUS + safeUnitRadius(enemy)) {
         continue;
       }
       const isChanneling = activeChannelerIds.has(enemy.id) && !hasActiveStatus(enemy, 'silence');
@@ -824,7 +956,7 @@ function decideDuskbellSkill(
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'E',
-        targetPos: { x: priorityInterrupt.pos.x, y: priorityInterrupt.pos.y },
+        targetPos: clampPointToRange(hero.pos, priorityInterrupt.pos, DUSKBELL_E_RANGE),
       };
     }
 
@@ -834,11 +966,12 @@ function decideDuskbellSkill(
         nearbyEnemies,
         DUSKBELL_E_RANGE,
         DUSKBELL_E_RADIUS,
+        true,
       );
       if (eCluster) {
         const towerThreatCovered = nearbyEnemies.some(
           (enemy) =>
-            dist(eCluster.center, enemy.pos) <= DUSKBELL_E_RADIUS &&
+            dist(eCluster.center, enemy.pos) <= DUSKBELL_E_RADIUS + safeUnitRadius(enemy) &&
             isThreateningStructure(enemy, allyStructures),
         );
         if (eCluster.count >= 3 || towerThreatCovered) {
@@ -864,7 +997,7 @@ function decideDuskbellSkill(
       }
       const d = dist(hero.pos, enemy.pos);
       if (
-        d <= DUSKBELL_R_RANGE &&
+        d <= DUSKBELL_R_RANGE + DUSKBELL_R_RADIUS + safeUnitRadius(enemy) &&
         (majorInR === null || d < majorDist || (d === majorDist && enemy.id < majorInR.id))
       ) {
         majorInR = enemy;
@@ -876,6 +1009,7 @@ function decideDuskbellSkill(
       nearbyEnemies,
       DUSKBELL_R_RANGE,
       DUSKBELL_R_RADIUS,
+      true,
     );
     if (rCluster && rCluster.count >= 4) {
       return {
@@ -890,13 +1024,13 @@ function decideDuskbellSkill(
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'R',
-        targetPos: { x: majorInR.pos.x, y: majorInR.pos.y },
+        targetPos: clampPointToRange(hero.pos, majorInR.pos, DUSKBELL_R_RANGE),
       };
     }
     if (rCluster && rCluster.count >= 2) {
       const threateningCluster = nearbyEnemies.some(
         (enemy) =>
-          dist(rCluster.center, enemy.pos) <= DUSKBELL_R_RADIUS &&
+          dist(rCluster.center, enemy.pos) <= DUSKBELL_R_RADIUS + safeUnitRadius(enemy) &&
           isThreateningStructure(enemy, allyStructures),
       );
       if (threateningCluster) {
@@ -1205,6 +1339,7 @@ function findBestClusterCenter(
   enemies: readonly UnitState[],
   castRange: number,
   clusterRadius: number,
+  includeTargetRadius = false,
 ): { center: Vec2; count: number } | null {
   const anchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
   let bestCount = 0;
@@ -1216,25 +1351,43 @@ function findBestClusterCenter(
     const anchor = anchors[i]!;
     const d = dist(heroPos, anchor.pos);
     if (d > castRange) continue;
-    let count = 0;
+    let anchorCount = 0;
     let sumX = 0;
     let sumY = 0;
     for (let j = 0; j < enemies.length; j += 1) {
       const other = enemies[j]!;
-      if (dist(anchor.pos, other.pos) <= clusterRadius) {
-        count += 1;
+      const reach = includeTargetRadius ? clusterRadius + safeUnitRadius(other) : clusterRadius;
+      if (dist(anchor.pos, other.pos) <= reach) {
+        anchorCount += 1;
         sumX += other.pos.x;
         sumY += other.pos.y;
       }
     }
+    if (anchorCount === 0) continue;
+
+    const centroid: Vec2 = { x: sumX / anchorCount, y: sumY / anchorCount };
+    const clampedCenter = clampPointToRange(heroPos, centroid, castRange);
+    let clampedCount = 0;
+    for (let j = 0; j < enemies.length; j += 1) {
+      const other = enemies[j]!;
+      const reach = includeTargetRadius ? clusterRadius + safeUnitRadius(other) : clusterRadius;
+      if (dist(clampedCenter, other.pos) <= reach) {
+        clampedCount += 1;
+      }
+    }
+
+    const candidateCount = clampedCount >= anchorCount ? clampedCount : anchorCount;
+    const candidateCenter =
+      clampedCount >= anchorCount ? clampedCenter : { x: anchor.pos.x, y: anchor.pos.y };
+
     if (
-      count > bestCount ||
-      (count === bestCount && (d < bestDist || (d === bestDist && anchor.id < bestId)))
+      candidateCount > bestCount ||
+      (candidateCount === bestCount && (d < bestDist || (d === bestDist && anchor.id < bestId)))
     ) {
-      bestCount = count;
+      bestCount = candidateCount;
       bestDist = d;
       bestId = anchor.id;
-      bestCenter = { x: sumX / count, y: sumY / count };
+      bestCenter = candidateCenter;
     }
   }
   return bestCenter ? { center: bestCenter, count: bestCount } : null;
@@ -1525,6 +1678,117 @@ function decideLanternkeeperSkill(
   return null;
 }
 
+function decideTidebreakerRSkill(
+  hero: UnitState,
+  hpRatio: number,
+  rCandidates: readonly UnitState[],
+): SimCommand | null {
+  if (rCandidates.length === 0 || !getReadySkill(hero, 'R', 0.15)) {
+    return null;
+  }
+  let shieldedBoss: UnitState | null = null;
+  let shieldedBossDist = Infinity;
+  for (let i = 0; i < rCandidates.length; i += 1) {
+    const e = rCandidates[i]!;
+    if ((e.kind !== 'boss' && e.kind !== 'beast') || e.shield <= 0) {
+      continue;
+    }
+    const d = dist(hero.pos, e.pos);
+    if (
+      d <= 580 &&
+      (shieldedBoss === null ||
+        d < shieldedBossDist ||
+        (d === shieldedBossDist && e.id < shieldedBoss.id))
+    ) {
+      shieldedBoss = e;
+      shieldedBossDist = d;
+    }
+  }
+  if (shieldedBoss) {
+    return {
+      type: 'cast_skill',
+      heroId: hero.id,
+      slot: 'R',
+      targetPos: { x: shieldedBoss.pos.x, y: shieldedBoss.pos.y },
+    };
+  }
+  if (hpRatio <= 0.72) {
+    // 沿 620×165 直线通道评分，确保触发大招的盾兵/精英/首领严格处于弹道走廊内，避免圆形聚团偏射空大
+    const baseAnchors = selectClusterAnchors(hero.pos, rCandidates, MAX_CLUSTER_ANCHORS);
+    const anchorSeen = new Set<EntityId>(baseAnchors.map((u) => u.id));
+    const rAnchors: UnitState[] = [...baseAnchors];
+    for (let i = 0; i < rCandidates.length; i += 1) {
+      const e = rCandidates[i]!;
+      if (
+        !anchorSeen.has(e.id) &&
+        (e.minionArchetype === 'shield' || isEliteOrBoss(e)) &&
+        dist(hero.pos, e.pos) <= 580
+      ) {
+        anchorSeen.add(e.id);
+        rAnchors.push(e);
+      }
+    }
+    let bestRTarget: UnitState | null = null;
+    let bestRScore = 0;
+    let bestRHighValueHits = 0;
+    let bestRHits = 0;
+    let bestRDist = Infinity;
+    for (let i = 0; i < rAnchors.length; i += 1) {
+      const candidate = rAnchors[i]!;
+      const d = dist(hero.pos, candidate.pos);
+      if (d > 580) continue;
+      const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
+      if (aimDir.x === 0 && aimDir.y === 0) continue;
+      let hits = 0;
+      let highValueHits = 0;
+      for (let j = 0; j < rCandidates.length; j += 1) {
+        const other = rCandidates[j]!;
+        const rx = other.pos.x - hero.pos.x;
+        const ry = other.pos.y - hero.pos.y;
+        const along = rx * aimDir.x + ry * aimDir.y;
+        const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
+        if (
+          along >= 0 &&
+          along <= TIDEBREAKER_R_LINE_RANGE &&
+          perp <= TIDEBREAKER_R_LINE_HALF_WIDTH + other.radius
+        ) {
+          hits += 1;
+          if (other.minionArchetype === 'shield' || isEliteOrBoss(other)) {
+            highValueHits += 1;
+          }
+        }
+      }
+      if (highValueHits < 1 && hits < 3) continue;
+      const score = highValueHits * 3 + hits;
+      const isBetter =
+        bestRTarget === null ||
+        score > bestRScore ||
+        (score === bestRScore &&
+          (highValueHits > bestRHighValueHits ||
+            (highValueHits === bestRHighValueHits &&
+              (hits > bestRHits ||
+                (hits === bestRHits &&
+                  (d < bestRDist || (d === bestRDist && candidate.id < bestRTarget.id)))))));
+      if (isBetter) {
+        bestRTarget = candidate;
+        bestRScore = score;
+        bestRHighValueHits = highValueHits;
+        bestRHits = hits;
+        bestRDist = d;
+      }
+    }
+    if (bestRTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: bestRTarget.pos.x, y: bestRTarget.pos.y },
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * 断潮客随从技能决策：严守低血增伤与破盾纵列策略，绝不满血空大，并放行免费二段 Q2。
  */
@@ -1533,96 +1797,13 @@ function decideTidebreakerSkill(
   hpRatio: number,
   primaryTarget: UnitState,
   nearbyEnemies: readonly UnitState[],
+  rCandidates: readonly UnitState[],
   tidebreakerQ2Ready: boolean,
 ): SimCommand | null {
   // 1. R 沧海一断：半血左右（<=72%）面对盾兵/精英/首领或 >=3 敌纵列时施放，或直面举盾首领/巨兽时立即破盾（其余场景绝不满血空大）
-  if (getReadySkill(hero, 'R', 0.15)) {
-    const shieldedBoss = nearbyEnemies.find(
-      (e) =>
-        (e.kind === 'boss' || e.kind === 'beast') && e.shield > 0 && dist(hero.pos, e.pos) <= 580,
-    );
-    if (shieldedBoss) {
-      return {
-        type: 'cast_skill',
-        heroId: hero.id,
-        slot: 'R',
-        targetPos: { x: shieldedBoss.pos.x, y: shieldedBoss.pos.y },
-      };
-    }
-    if (hpRatio <= 0.72) {
-      // 沿 620×165 直线通道评分，确保触发大招的盾兵/精英/首领严格处于弹道走廊内，避免圆形聚团偏射空大
-      const baseAnchors = selectClusterAnchors(hero.pos, nearbyEnemies, MAX_CLUSTER_ANCHORS);
-      const anchorSeen = new Set<EntityId>(baseAnchors.map((u) => u.id));
-      const rAnchors: UnitState[] = [...baseAnchors];
-      for (let i = 0; i < nearbyEnemies.length; i += 1) {
-        const e = nearbyEnemies[i]!;
-        if (
-          !anchorSeen.has(e.id) &&
-          (e.minionArchetype === 'shield' || isEliteOrBoss(e)) &&
-          dist(hero.pos, e.pos) <= 580
-        ) {
-          anchorSeen.add(e.id);
-          rAnchors.push(e);
-        }
-      }
-      let bestRTarget: UnitState | null = null;
-      let bestRScore = 0;
-      let bestRHighValueHits = 0;
-      let bestRHits = 0;
-      let bestRDist = Infinity;
-      for (let i = 0; i < rAnchors.length; i += 1) {
-        const candidate = rAnchors[i]!;
-        const d = dist(hero.pos, candidate.pos);
-        if (d > 580) continue;
-        const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
-        if (aimDir.x === 0 && aimDir.y === 0) continue;
-        let hits = 0;
-        let highValueHits = 0;
-        for (let j = 0; j < nearbyEnemies.length; j += 1) {
-          const other = nearbyEnemies[j]!;
-          const rx = other.pos.x - hero.pos.x;
-          const ry = other.pos.y - hero.pos.y;
-          const along = rx * aimDir.x + ry * aimDir.y;
-          const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
-          if (
-            along >= 0 &&
-            along <= TIDEBREAKER_R_LINE_RANGE &&
-            perp <= TIDEBREAKER_R_LINE_HALF_WIDTH + other.radius
-          ) {
-            hits += 1;
-            if (other.minionArchetype === 'shield' || isEliteOrBoss(other)) {
-              highValueHits += 1;
-            }
-          }
-        }
-        if (highValueHits < 1 && hits < 3) continue;
-        const score = highValueHits * 3 + hits;
-        const isBetter =
-          bestRTarget === null ||
-          score > bestRScore ||
-          (score === bestRScore &&
-            (highValueHits > bestRHighValueHits ||
-              (highValueHits === bestRHighValueHits &&
-                (hits > bestRHits ||
-                  (hits === bestRHits &&
-                    (d < bestRDist || (d === bestRDist && candidate.id < bestRTarget.id)))))));
-        if (isBetter) {
-          bestRTarget = candidate;
-          bestRScore = score;
-          bestRHighValueHits = highValueHits;
-          bestRHits = hits;
-          bestRDist = d;
-        }
-      }
-      if (bestRTarget) {
-        return {
-          type: 'cast_skill',
-          heroId: hero.id,
-          slot: 'R',
-          targetPos: { x: bestRTarget.pos.x, y: bestRTarget.pos.y },
-        };
-      }
-    }
+  const rCmd = decideTidebreakerRSkill(hero, hpRatio, rCandidates);
+  if (rCmd) {
+    return rCmd;
   }
 
   // 2. W 饮潮架势：血量 <66% 且 200 码内有 >=2 敌或首领/巨兽近身交战时开启减伤反震回血
@@ -2020,6 +2201,188 @@ function decideGenericSkill(
   return null;
 }
 
+function getFrontTowerForLane(
+  allyTowers: readonly UnitState[],
+  lane: LaneId,
+): UnitState | null {
+  let front: UnitState | null = null;
+  for (let i = 0; i < allyTowers.length; i += 1) {
+    const t = allyTowers[i]!;
+    if (
+      t.lane === lane &&
+      (front === null || t.pos.y < front.pos.y || (t.pos.y === front.pos.y && t.id < front.id))
+    ) {
+      front = t;
+    }
+  }
+  return front;
+}
+
+function hasLanePushThreat(
+  world: SimWorldView,
+  heroTeam: Team,
+  lane: LaneId,
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): boolean {
+  if (world.activeLanes.length <= 1) {
+    return false;
+  }
+  const frontTower = getFrontTowerForLane(allyTowers, lane);
+  if (!frontTower) {
+    return false;
+  }
+  const minDefendY = frontTower.pos.y - THREE_LANE_TOWER_ENGAGE_AHEAD;
+  const laneStructures = allyStructures.filter((s) => s.kind === 'beacon' || s.lane === lane);
+  return world.units.some(
+    (enemy) =>
+      enemy.alive &&
+      enemy.hp > 0 &&
+      enemy.team !== heroTeam &&
+      !isDormantNeutralBeast(enemy) &&
+      enemy.lane === lane &&
+      (enemy.pos.y >= minDefendY ||
+        isThreateningStructure(enemy, laneStructures) ||
+        activeChannelerZones.get(enemy.id)?.label === SPIRE_HEX_CHANNEL_LABEL),
+  );
+}
+
+function isTwinAltarWingStrictlyIdle(
+  world: SimWorldView,
+  heroTeam: Team,
+  lane: LaneId,
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  beacon: UnitState | undefined,
+  beaconPos: Vec2,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): boolean {
+  if (hasLanePushThreat(world, heroTeam, lane, allyTowers, allyStructures, activeChannelerZones)) {
+    return false;
+  }
+  const frontTower = getFrontTowerForLane(allyTowers, lane);
+  const laneAnchor = computeDefenseAnchor(world, lane, allyTowers, beacon);
+  const laneStructures = allyStructures.filter((s) => s.kind === 'beacon' || s.lane === lane);
+  for (let i = 0; i < world.units.length; i += 1) {
+    const enemy = world.units[i]!;
+    if (
+      !enemy.alive ||
+      enemy.hp <= 0 ||
+      enemy.team === heroTeam ||
+      enemy.lane !== lane ||
+      isDormantNeutralBeast(enemy)
+    ) {
+      continue;
+    }
+    if (
+      isThreateningStructure(enemy, laneStructures) ||
+      dist(enemy.pos, laneAnchor) <= TWIN_ALTAR_WING_GUARD_RADIUS ||
+      (frontTower !== null && dist(enemy.pos, frontTower.pos) <= TWIN_ALTAR_WING_GUARD_RADIUS) ||
+      (frontTower === null && enemy.pos.y >= beaconPos.y - VISION_RADIUS)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isEligibleTwinAltarCompanion(
+  ctx: SimContext,
+  unit: UnitState,
+  heroTeam: Team,
+): boolean {
+  if (
+    !unit.alive ||
+    unit.hp <= 0 ||
+    unit.team !== heroTeam ||
+    unit.kind !== 'hero' ||
+    unit.isPlayer
+  ) {
+    return false;
+  }
+  if (hasActiveStatus(unit, 'stun') || hasActiveHostileTaunter(ctx, unit)) {
+    return false;
+  }
+  const ratio = unit.maxHp > 0 ? unit.hp / unit.maxHp : 1;
+  return ratio >= RETREAT_HP_RATIO;
+}
+
+function isDesignatedTwinAltarResponder(
+  ctx: SimContext,
+  world: SimWorldView,
+  hero: UnitState,
+  heroLane: LaneId,
+  heroStrictlyIdle: boolean,
+  targetPos: Vec2,
+  requireStrictlyIdle: boolean,
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  beacon: UnitState | undefined,
+  beaconPos: Vec2,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): boolean {
+  if (requireStrictlyIdle && !heroStrictlyIdle) {
+    return false;
+  }
+  const myDist = dist(hero.pos, targetPos);
+  for (let i = 0; i < world.units.length; i += 1) {
+    const other = world.units[i]!;
+    if (other.id === hero.id || !isEligibleTwinAltarCompanion(ctx, other, hero.team)) {
+      continue;
+    }
+    const otherLane = resolveCompanionLane(world, other);
+    const otherIdle =
+      otherLane === heroLane
+        ? heroStrictlyIdle
+        : isTwinAltarWingStrictlyIdle(
+            world,
+            hero.team,
+            otherLane,
+            allyTowers,
+            allyStructures,
+            beacon,
+            beaconPos,
+            activeChannelerZones,
+          );
+    if (requireStrictlyIdle) {
+      if (!otherIdle) {
+        continue;
+      }
+      const otherDist = dist(other.pos, targetPos);
+      if (otherDist < myDist - 1e-3 || (Math.abs(otherDist - myDist) <= 1e-3 && other.id < hero.id)) {
+        return false;
+      }
+    } else {
+      const otherThreatened =
+        otherLane === heroLane
+          ? false
+          : hasLanePushThreat(
+              world,
+              hero.team,
+              otherLane,
+              allyTowers,
+              allyStructures,
+              activeChannelerZones,
+            );
+      if (otherThreatened) {
+        continue;
+      }
+      if (otherIdle && !heroStrictlyIdle) {
+        return false;
+      }
+      if (!otherIdle && heroStrictlyIdle) {
+        continue;
+      }
+      const otherDist = dist(other.pos, targetPos);
+      if (otherDist < myDist - 1e-3 || (Math.abs(otherDist - myDist) <= 1e-3 && other.id < hero.id)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * 第一版确定性随从英雄 AI 决策入口。
  * 仅处理存活非玩家英雄；完全无随机与无可变外部状态，保证同种子回放 100% 一致。
@@ -2039,6 +2402,7 @@ export function decideCompanionCommands(
 
   const world = ctx.world;
   const lane = resolveCompanionLane(world, hero);
+  const isTwinAltar = world.activeLanes.length === 2 && !world.activeLanes.includes('mid');
   const beacon = findAllyBeacon(ctx, world, hero.team);
   const beaconPos: Vec2 = beacon
     ? beacon.pos
@@ -2081,19 +2445,14 @@ export function decideCompanionCommands(
   const activeChannelerIds: ReadonlySet<EntityId> = new Set(activeChannelerZones.keys());
   const anchorPos = computeDefenseAnchor(world, lane, allyTowers, beacon);
   const rawNearbyEnemies = getLivingHostilesInRadius(ctx, hero.pos, VISION_RADIUS, hero.team);
-  // 仅当三路模式且本路尚有存活防御塔时启用守塔栓绳：
+  // 仅当三路/双翼模式且本路尚有存活防御塔时启用守塔栓绳：
   // 正常迎击外塔前方 THREE_LANE_TOWER_ENGAGE_AHEAD 内的推进敌军；
   // 对正在咏唱「蚀塔咏唱」直袭本路外塔的夜潮蚀塔使立即放行打断（y >= 260），
   // 对正在咏唱「唤潮裂隙」的夜隙唤潮者在踏入 260px 交战区后立即放行打断；
   // 若塔前无推进敌军、但有敌军在友军前哨带 (y >= 260) 滞留拉锯（|vel.y| < 35，如波尾残余攻城车/远程兵），主动前压清剿绝不发呆！
-  const hasLivingLaneTower = allyTowers.some((t) => t.lane === lane);
-  let frontLaneTowerY = Infinity;
-  for (let i = 0; i < allyTowers.length; i += 1) {
-    const t = allyTowers[i]!;
-    if (t.lane === lane && t.pos.y < frontLaneTowerY) {
-      frontLaneTowerY = t.pos.y;
-    }
-  }
+  const frontLaneTower = getFrontTowerForLane(allyTowers, lane);
+  const hasLivingLaneTower = frontLaneTower !== null;
+  const frontLaneTowerY = frontLaneTower ? frontLaneTower.pos.y : Infinity;
   const applyThreeLaneLeash = world.activeLanes.length > 1 && hasLivingLaneTower;
   const ownLaneStructures = applyThreeLaneLeash
     ? allyStructures.filter((s) => s.kind === 'beacon' || s.lane === lane)
@@ -2102,74 +2461,183 @@ export function decideCompanionCommands(
     ? frontLaneTowerY - THREE_LANE_TOWER_ENGAGE_AHEAD
     : -Infinity;
 
-  // 三路守线纪律：本路尚有推进/攻塔/咏唱「蚀塔咏唱」的敌军时严守本路，绝不抛弃本路防御塔；
+  // 三路/双翼守线纪律：本路尚有推进/攻塔/咏唱「蚀塔咏唱」的敌军时严守本路，绝不抛弃本路防御塔；
   // 仅当本路当前无威胁时，才允许支援距本路锚点 <=460px 静凸区内的邻路攻塔敌军（杜绝边界往返抖动与左↔右跨翼换路）。
   const hasOwnLanePushThreat =
     applyThreeLaneLeash &&
-    world.units.some(
-      (enemy) =>
-        enemy.alive &&
-        enemy.hp > 0 &&
-        enemy.team !== hero.team &&
-        !isDormantNeutralBeast(enemy) &&
-        enemy.lane === lane &&
-        (enemy.pos.y >= minDefendY ||
-          isThreateningStructure(enemy, ownLaneStructures) ||
-          activeChannelerZones.get(enemy.id)?.label === SPIRE_HEX_CHANNEL_LABEL),
-    );
+    hasLanePushThreat(world, hero.team, lane, allyTowers, allyStructures, activeChannelerZones);
   const canHelpAdjacentLane = applyThreeLaneLeash && !hasOwnLanePushThreat;
 
-  let nearbyEnemies = applyThreeLaneLeash
-    ? rawNearbyEnemies.filter((enemy) => {
-        if (
-          dist(hero.pos, enemy.pos) <= THREE_LANE_SELF_DEFENSE_RADIUS ||
-          (beacon !== undefined && dist(enemy.pos, beacon.pos) <= BEACON_EMERGENCY_RADIUS) ||
-          isThreateningStructure(enemy, ownLaneStructures)
-        ) {
-          return true;
-        }
-        const isOwnLaneEnemy = enemy.lane === lane || enemy.lane == null;
-        if (isOwnLaneEnemy && enemy.pos.y >= minDefendY) {
-          return true;
-        }
-        if (
-          canHelpAdjacentLane &&
-          !(lane === 'left' && enemy.lane === 'right') &&
-          !(lane === 'right' && enemy.lane === 'left') &&
-          dist(enemy.pos, anchorPos) <= VISION_RADIUS &&
-          (isThreateningStructure(enemy, allyStructures) || enemy.pos.y >= minDefendY)
-        ) {
-          return true;
-        }
-        const channelInfo = activeChannelerZones.get(enemy.id);
-        if (!channelInfo || enemy.pos.y < THREE_LANE_STALLED_MIN_Y) {
-          return false;
-        }
-        // 严守本路职责：仅放行本路读条怪或已贴近 260px 内（如内城合流区）的活跃读条怪，防止边路随从跨林区抛塔追邻路
-        const inOwnLaneOrClose =
-          enemy.lane === lane || dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST;
-        if (!inOwnLaneOrClose) {
-          return false;
-        }
-        if (channelInfo.label === SPIRE_HEX_CHANNEL_LABEL) {
-          return true;
-        }
-        // 夜隙唤潮者首轮在敌方裂隙边缘 y≈319 读条（距 y=585 随从 265.6px），保留 260px 守塔栓绳避免远程随从越区秒断首波召唤机制（对齐 riftCaller.test.ts）；
-        // 一旦推进至随从或外塔 260px 内立即放行打断
-        return (
-          dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST ||
-          enemy.pos.y >= frontLaneTowerY - RIFT_CALLER_LEASH_ENGAGE_DIST
-        );
-      })
-    : rawNearbyEnemies;
-
-  // 波尾滞留残敌兜底：塔前无敌军且本路全图仅余 <= 2 名滞留残兵（y >= 260 且 |vel.y| < 35）时，主动前压清剿绝不发呆拖波次
-  if (applyThreeLaneLeash && nearbyEnemies.length === 0 && rawNearbyEnemies.length > 0) {
-    let totalLaneEnemies = 0;
+  // 双翼星坛（twin_altar）中轴夺坛兵双向协同状态：
+  // 1) 外塔期绝不因中轴夺坛兵弃塔；
+  // 2) 本翼严格空闲且安全时，仅由确定性选出的单侧最近空闲随从协防星坛；
+  // 3) 夺坛兵南冲越过星坛（y >= 960）且本翼无推进威胁时提前拦截（深入内场 y >= 1060 时任意无威胁随从回援）。
+  let isOwnWingStrictlyIdle = false;
+  let primaryAltarRaider: UnitState | null = null;
+  let primarySurgingRaider: UnitState | null = null;
+  let isDesignatedAltarResponder = false;
+  let isDesignatedSurgeResponder = false;
+  if (isTwinAltar) {
+    isOwnWingStrictlyIdle = isTwinAltarWingStrictlyIdle(
+      world,
+      hero.team,
+      lane,
+      allyTowers,
+      allyStructures,
+      beacon,
+      beaconPos,
+      activeChannelerZones,
+    );
     for (let i = 0; i < world.units.length; i += 1) {
       const u = world.units[i]!;
-      if (u.alive && u.hp > 0 && u.team !== hero.team && u.lane === lane) {
-        totalLaneEnemies += 1;
+      if (!isTwinAltarRaider(u, hero.team)) {
+        continue;
+      }
+      if (u.pos.y >= TWIN_ALTAR_SURGE_INTERCEPT_Y) {
+        if (
+          primarySurgingRaider === null ||
+          u.pos.y > primarySurgingRaider.pos.y ||
+          (u.pos.y === primarySurgingRaider.pos.y && u.id < primarySurgingRaider.id)
+        ) {
+          primarySurgingRaider = u;
+        }
+      }
+      if (isInTwinAltarAssistZone(u.pos)) {
+        if (
+          primaryAltarRaider === null ||
+          u.pos.y > primaryAltarRaider.pos.y ||
+          (u.pos.y === primaryAltarRaider.pos.y &&
+            (dist(u.pos, TWIN_ALTAR_SPEC.pos) < dist(primaryAltarRaider.pos, TWIN_ALTAR_SPEC.pos) ||
+              (dist(u.pos, TWIN_ALTAR_SPEC.pos) ===
+                dist(primaryAltarRaider.pos, TWIN_ALTAR_SPEC.pos) &&
+                u.id < primaryAltarRaider.id)))
+        ) {
+          primaryAltarRaider = u;
+        }
+      }
+    }
+    if (isOwnWingStrictlyIdle && primaryAltarRaider !== null) {
+      isDesignatedAltarResponder = isDesignatedTwinAltarResponder(
+        ctx,
+        world,
+        hero,
+        lane,
+        isOwnWingStrictlyIdle,
+        primaryAltarRaider.pos,
+        true,
+        allyTowers,
+        allyStructures,
+        beacon,
+        beaconPos,
+        activeChannelerZones,
+      );
+    }
+    if (!hasOwnLanePushThreat && primarySurgingRaider !== null) {
+      isDesignatedSurgeResponder = isDesignatedTwinAltarResponder(
+        ctx,
+        world,
+        hero,
+        lane,
+        isOwnWingStrictlyIdle,
+        primarySurgingRaider.pos,
+        false,
+        allyTowers,
+        allyStructures,
+        beacon,
+        beaconPos,
+        activeChannelerZones,
+      );
+    }
+  }
+
+  const canInterceptSurgingRaider = (enemy: UnitState): boolean =>
+    isTwinAltar &&
+    !hasOwnLanePushThreat &&
+    isTwinAltarRaider(enemy, hero.team) &&
+    (enemy.pos.y >= TWIN_ALTAR_DEEP_SURGE_Y ||
+      (enemy.pos.y >= TWIN_ALTAR_SURGE_INTERCEPT_Y && isDesignatedSurgeResponder));
+
+  const canAssistAltarRaider = (enemy: UnitState): boolean =>
+    isTwinAltar &&
+    isDesignatedAltarResponder &&
+    isTwinAltarRaider(enemy, hero.team) &&
+    isInTwinAltarAssistZone(enemy.pos);
+
+  const matchesThreeLaneLeash = (enemy: UnitState): boolean => {
+    const isCenterRaider = isTwinAltar && isTwinAltarRaider(enemy, hero.team);
+    if (
+      (beacon !== undefined && dist(enemy.pos, beacon.pos) <= BEACON_EMERGENCY_RADIUS) ||
+      isThreateningStructure(enemy, ownLaneStructures)
+    ) {
+      return true;
+    }
+    if (
+      dist(hero.pos, enemy.pos) <= THREE_LANE_SELF_DEFENSE_RADIUS &&
+      !(isCenterRaider && !isOwnWingStrictlyIdle && !canInterceptSurgingRaider(enemy))
+    ) {
+      return true;
+    }
+    if (isCenterRaider) {
+      return canInterceptSurgingRaider(enemy) || canAssistAltarRaider(enemy);
+    }
+    const isOwnLaneEnemy =
+      enemy.lane === lane || (enemy.lane == null && enemy.kind === 'beast');
+    if (isOwnLaneEnemy && enemy.pos.y >= minDefendY) {
+      return true;
+    }
+    if (
+      canHelpAdjacentLane &&
+      !(lane === 'left' && enemy.lane === 'right') &&
+      !(lane === 'right' && enemy.lane === 'left') &&
+      dist(enemy.pos, anchorPos) <= VISION_RADIUS &&
+      (isThreateningStructure(enemy, allyStructures) || enemy.pos.y >= minDefendY)
+    ) {
+      return true;
+    }
+    const channelInfo = activeChannelerZones.get(enemy.id);
+    if (!channelInfo || enemy.pos.y < THREE_LANE_STALLED_MIN_Y) {
+      return false;
+    }
+    // 严守本路职责：仅放行本路读条怪或已贴近 260px 内（如内城合流区）的活跃读条怪，防止边路随从跨林区抛塔追邻路
+    const inOwnLaneOrClose =
+      enemy.lane === lane || dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST;
+    if (!inOwnLaneOrClose) {
+      return false;
+    }
+    if (channelInfo.label === SPIRE_HEX_CHANNEL_LABEL) {
+      return true;
+    }
+    // 夜隙唤潮者首轮在敌方裂隙边缘 y≈319 读条（距 y=585 随从 265.6px），保留 260px 守塔栓绳避免远程随从越区秒断首波召唤机制（对齐 riftCaller.test.ts）；
+    // 一旦推进至随从或外塔 260px 内立即放行打断
+    return (
+      dist(hero.pos, enemy.pos) <= RIFT_CALLER_LEASH_ENGAGE_DIST ||
+      enemy.pos.y >= frontLaneTowerY - RIFT_CALLER_LEASH_ENGAGE_DIST
+    );
+  };
+
+  let nearbyEnemies = applyThreeLaneLeash
+    ? rawNearbyEnemies.filter(matchesThreeLaneLeash)
+    : rawNearbyEnemies;
+
+  // 波尾滞留残敌兜底：塔前无敌军且本路全图仅余 <= 2 名滞留残兵（y >= 260 且 |vel.y| < 35）时，主动前压清剿绝不发呆拖波次；
+  // 双翼星坛当两翼敌兵均已清空且中轴仅余 <= 2 名星坛区滞留夺坛兵时一并清剿收尾。
+  if (applyThreeLaneLeash && nearbyEnemies.length === 0 && rawNearbyEnemies.length > 0) {
+    let totalLaneEnemies = 0;
+    let totalAllWingEnemies = 0;
+    let totalCenterRaiders = 0;
+    for (let i = 0; i < world.units.length; i += 1) {
+      const u = world.units[i]!;
+      if (u.alive && u.hp > 0 && u.team !== hero.team) {
+        if (u.lane === lane) {
+          totalLaneEnemies += 1;
+        }
+        if (isTwinAltar) {
+          if (u.lane === 'left' || u.lane === 'right') {
+            totalAllWingEnemies += 1;
+          } else if (isTwinAltarRaider(u, hero.team)) {
+            totalCenterRaiders += 1;
+          }
+        }
       }
     }
     if (totalLaneEnemies <= 2) {
@@ -2181,9 +2649,47 @@ export function decideCompanionCommands(
       );
       if (stalledLaneEnemies.length > 0) {
         nearbyEnemies = stalledLaneEnemies;
+      } else if (isTwinAltar && totalAllWingEnemies === 0 && totalCenterRaiders <= 2) {
+        const stalledCenterRaiders = rawNearbyEnemies.filter(
+          (enemy) =>
+            isTwinAltarRaider(enemy, hero.team) &&
+            isInTwinAltarAssistZone(enemy.pos) &&
+            Math.abs(enemy.vel.y) < THREE_LANE_STALLED_MAX_VEL_Y,
+        );
+        if (stalledCenterRaiders.length > 0) {
+          nearbyEnemies = stalledCenterRaiders;
+        }
       }
     }
   }
+
+  const getTidebreakerRCandidates = (): readonly UnitState[] => {
+    if (!getReadySkill(hero, 'R', 0.15)) {
+      return [];
+    }
+    const rawLongRange = getLivingHostilesInRadius(
+      ctx,
+      hero.pos,
+      TIDEBREAKER_R_LINE_RANGE,
+      hero.team,
+    );
+    const filtered = applyThreeLaneLeash
+      ? rawLongRange.filter(matchesThreeLaneLeash)
+      : rawLongRange;
+    if (nearbyEnemies.length === 0) {
+      return filtered;
+    }
+    const seen = new Set<EntityId>(filtered.map((u) => u.id));
+    const combined: UnitState[] = [...filtered];
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const e = nearbyEnemies[i]!;
+      if (!seen.has(e.id)) {
+        seen.add(e.id);
+        combined.push(e);
+      }
+    }
+    return combined;
+  };
 
   const nearestEnemy = findNearestUnit(hero.pos, nearbyEnemies);
   const nearestRawEnemy = findNearestUnit(hero.pos, rawNearbyEnemies);
@@ -2218,7 +2724,7 @@ export function decideCompanionCommands(
         if (dyingSplitter) {
           const dSp = dist(hero.pos, dyingSplitter.pos);
           if (dSp <= 180 + dyingSplitter.radius) {
-            const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
+            const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy, world);
             return [
               { type: 'move', heroId: hero.id, dir: retreatDir },
               { type: 'cast_skill', heroId: hero.id, slot: 'E' },
@@ -2254,9 +2760,9 @@ export function decideCompanionCommands(
       );
     const retreatDir = safeFromAllEnemies
       ? anchorSafe
-        ? normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y)
+        ? computeTwinAltarSafeMoveDir(hero.pos, anchorPos, world, isTwinAltar)
         : zeroVec()
-      : computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy);
+      : computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy, world);
     commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
 
     if (urgentGlobalSkillCmd) {
@@ -2332,14 +2838,16 @@ export function decideCompanionCommands(
     return commands;
   }
 
-  // 4a. 守线范围内无敌军：先检查烽火台 360 码受袭或同路漏兵越过身位，再回归防守锚点驻守
-  //     同时放行灯语者脱战/备战 Q 治疗与塔周视野盲区 W 护塔（始终伴随 move 指令防止默认 AI 接管）
+  // 4a. 守线范围内无敌军：先检查烽火台 360 码受袭、同路漏兵/双翼星坛中轴突破与空闲协防，再回归防守锚点驻守
+  //     同时放行灯语者脱战/备战 Q 治疗、塔周视野盲区 W 护塔及断潮客 460~580 码远距 R（始终伴随 move 指令防止默认 AI 接管）
   if (nearbyEnemies.length === 0 || !nearestEnemy) {
     const oocSkillCmd =
       urgentGlobalSkillCmd ??
       (hero.heroId === 'lanternkeeper'
         ? decideLanternkeeperOutOfCombatSkill(ctx, hero, world, activeChannelerZones)
-        : null);
+        : hero.heroId === 'tidebreaker'
+          ? decideTidebreakerRSkill(hero, hpRatio, getTidebreakerRCandidates())
+          : null);
     if (beacon) {
       const beaconThreats = getLivingHostilesInRadius(
         ctx,
@@ -2352,7 +2860,7 @@ export function decideCompanionCommands(
         const moveCmd: SimCommand = {
           type: 'move',
           heroId: hero.id,
-          dir: normalize(urgentThreat.pos.x - hero.pos.x, urgentThreat.pos.y - hero.pos.y),
+          dir: computeTwinAltarSafeMoveDir(hero.pos, urgentThreat.pos, world, isTwinAltar),
         };
         return oocSkillCmd ? [moveCmd, oocSkillCmd] : [moveCmd];
       }
@@ -2377,11 +2885,17 @@ export function decideCompanionCommands(
         }
       }
     }
+    if (!leakedBackliner && primarySurgingRaider && canInterceptSurgingRaider(primarySurgingRaider)) {
+      leakedBackliner = primarySurgingRaider;
+    }
+    if (!leakedBackliner && isDesignatedAltarResponder && primaryAltarRaider) {
+      leakedBackliner = primaryAltarRaider;
+    }
     if (leakedBackliner) {
       const moveCmd: SimCommand = {
         type: 'move',
         heroId: hero.id,
-        dir: normalize(leakedBackliner.pos.x - hero.pos.x, leakedBackliner.pos.y - hero.pos.y),
+        dir: computeTwinAltarSafeMoveDir(hero.pos, leakedBackliner.pos, world, isTwinAltar),
       };
       return oocSkillCmd ? [moveCmd, oocSkillCmd] : [moveCmd];
     }
@@ -2391,7 +2905,7 @@ export function decideCompanionCommands(
         : {
             type: 'move',
             heroId: hero.id,
-            dir: normalize(anchorPos.x - hero.pos.x, anchorPos.y - hero.pos.y),
+            dir: computeTwinAltarSafeMoveDir(hero.pos, anchorPos, world, isTwinAltar),
           };
     return oocSkillCmd ? [anchorMoveCmd, oocSkillCmd] : [anchorMoveCmd];
   }
@@ -2421,7 +2935,7 @@ export function decideCompanionCommands(
       commands.push({
         type: 'move',
         heroId: hero.id,
-        dir: normalize(primaryTarget.pos.x - hero.pos.x, primaryTarget.pos.y - hero.pos.y),
+        dir: computeTwinAltarSafeMoveDir(hero.pos, primaryTarget.pos, world, isTwinAltar),
       });
       if (targetDist <= attackReach) {
         commands.push({
@@ -2447,7 +2961,7 @@ export function decideCompanionCommands(
       commands.push({
         type: 'move',
         heroId: hero.id,
-        dir: normalize(primaryTarget.pos.x - hero.pos.x, primaryTarget.pos.y - hero.pos.y),
+        dir: computeTwinAltarSafeMoveDir(hero.pos, primaryTarget.pos, world, isTwinAltar),
       });
     } else {
       commands.push({ type: 'move', heroId: hero.id, dir: zeroVec() });
@@ -2515,6 +3029,7 @@ export function decideCompanionCommands(
         hpRatio,
         primaryTarget,
         nearbyEnemies,
+        getTidebreakerRCandidates(),
         options?.tidebreakerQ2Ready ?? false,
       );
     } else if (hero.heroId === 'nightswallow') {
