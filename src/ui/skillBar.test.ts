@@ -1595,4 +1595,98 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('renders Duskbell bell silhouette, 5 bespoke skill glyphs, passive/active formulas, and HUD telemetry pills', () => {
+    const dbDef = HERO_MAP.duskbell;
+    const silSvg = renderHeroSilhouetteSvg(dbDef.silhouette, dbDef.signatureColor, dbDef.accentColor);
+    expect(silSvg).toContain('<svg');
+    expect(silSvg).toContain(dbDef.signatureColor);
+
+    const slots: Array<'P' | SkillSlot> = ['P', 'Q', 'W', 'E', 'R'];
+    const glyphSet = new Set(
+      slots.map((slot) => renderSkillGlyphSvg('duskbell', slot, dbDef.signatureColor)),
+    );
+    expect(glyphSet.size).toBe(5);
+
+    const dbHero = makeHeroUnit({
+      heroId: 'duskbell',
+      name: dbDef.name,
+      silhouette: 'shield',
+      level: 12,
+      hp: 1500,
+      maxHp: 1500,
+      mana: 600,
+      maxMana: 600,
+      abilityPower: 120,
+    });
+    const dbVm = buildSkillBarViewModel(dbHero, {
+      duskbell: {
+        chimeStacks: 3,
+        maxChimeStacks: 3,
+        chimeDecayRemainingSeconds: 4.5,
+        wFortifyRemainingSeconds: 2.2,
+        lastWAllyShieldedCount: 1,
+        lastWSharedTowerId: 7,
+        lastQHitCount: 3,
+        lastQShredCount: 1,
+        lastESilenceCount: 2,
+        lastRStunCount: 4,
+        activeSanctuaries: 1,
+        sanctuaryRemainingSeconds: 3.1,
+        sanctuaryTotalDurationSeconds: 4.0,
+        sanctuaryBurstsOnExpire: true,
+        passiveFlashRemainingSeconds: 1.2,
+        lastPassiveStacksConsumed: 3,
+        rExpiryFlashRemainingSeconds: 0,
+        lastRExpiryHitCount: 0,
+      },
+    })!;
+
+    expect(renderSkillBarTooltipHtml(dbVm, 'P')).toContain('满3层');
+    expect(renderSkillBarTooltipHtml(dbVm, 'Q')).toContain('300码扇形震退45码');
+    expect(renderSkillBarTooltipHtml(dbVm, 'W')).toContain('友军50%/护塔25%分盾');
+    expect(renderSkillBarTooltipHtml(dbVm, 'E')).toContain('150码瞬时沉默1.4/2s');
+    expect(renderSkillBarTooltipHtml(dbVm, 'R')).toContain('230码眩晕1/1.4s');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+      handle.update(dbVm);
+      expect(statusTagsEl.innerHTML).toContain('钟韵 3/3·4.5s');
+      expect(statusTagsEl.innerHTML).toContain('余韵震波 ×3!');
+      expect(statusTagsEl.innerHTML).toContain('青钟护垣 2.2s·护塔');
+      expect(statusTagsEl.innerHTML).toContain('镇垣结界 3.1s（蓄二震）');
+
+      // 悬停被动 P 期间升级或堆高血量/法强时，缓存键刷新并实时更新估算
+      handle.setTooltipSlot('P');
+      const beforePassiveTooltip = tooltipEl.innerHTML;
+      expect(beforePassiveTooltip).toContain('当前 Lv.12');
+      handle.update({ ...dbVm, maxHp: 2400, abilityPower: 220 });
+      expect(tooltipEl.innerHTML).not.toBe(beforePassiveTooltip);
+
+      // 0.02s 倒计时下限防 0.0s 闪烁，且结界结束后展示镇岳余震胶囊
+      handle.update({
+        ...dbVm,
+        duskbell: {
+          ...dbVm.duskbell!,
+          chimeDecayRemainingSeconds: 0.02,
+          wFortifyRemainingSeconds: 0.02,
+          activeSanctuaries: 0,
+          sanctuaryRemainingSeconds: 0,
+          rExpiryFlashRemainingSeconds: 1.5,
+          lastRExpiryHitCount: 3,
+        },
+      });
+      expect(statusTagsEl.innerHTML).toContain('钟韵 3/3·0.1s');
+      expect(statusTagsEl.innerHTML).toContain('青钟护垣 0.1s·护塔');
+      expect(statusTagsEl.innerHTML).toContain('镇岳余震 3敌!');
+      expect(statusTagsEl.innerHTML).not.toContain('0.0s');
+
+      handle.destroy();
+    });
+  });
 });

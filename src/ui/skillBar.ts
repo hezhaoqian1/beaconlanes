@@ -6,6 +6,37 @@ import {
   type UnitState,
 } from '../sim/contracts';
 import {
+  DUSKBELL_E_PULL_DISTANCE,
+  DUSKBELL_E_RADIUS,
+  DUSKBELL_E_SILENCE_TICKS_BY_RANK,
+  DUSKBELL_MAX_CHIME_STACKS,
+  DUSKBELL_PASSIVE_AP_RATIO,
+  DUSKBELL_PASSIVE_BASE,
+  DUSKBELL_PASSIVE_HP_RATIO,
+  DUSKBELL_PASSIVE_LEVEL_DAMAGE,
+  DUSKBELL_PASSIVE_RADIUS,
+  DUSKBELL_PASSIVE_SHIELD_BASE,
+  DUSKBELL_PASSIVE_SHIELD_HP_RATIO,
+  DUSKBELL_PASSIVE_SLOW_MAGNITUDE,
+  DUSKBELL_PASSIVE_SLOW_TICKS,
+  DUSKBELL_Q_KNOCKBACK_DISTANCE,
+  DUSKBELL_Q_MR_SHRED_RATIO,
+  DUSKBELL_Q_MR_SHRED_TICKS,
+  DUSKBELL_Q_RANGE,
+  DUSKBELL_R_ALLY_DR,
+  DUSKBELL_R_DURATION_TICKS,
+  DUSKBELL_R_EXPIRY_BURST_RATIO,
+  DUSKBELL_R_RADIUS,
+  DUSKBELL_R_STUN_TICKS_BY_RANK,
+  DUSKBELL_R_ZONE_SLOW,
+  DUSKBELL_W_ALLY_SHIELD_RATIO,
+  DUSKBELL_W_DAMAGE_REDUCTION,
+  DUSKBELL_W_ENEMY_SLOW_MAGNITUDE,
+  DUSKBELL_W_RADIUS,
+  DUSKBELL_W_TOWER_SHIELD_RATIO,
+  type DuskbellHudSnapshot,
+} from '../sim/heroes/duskbell';
+import {
   IRONWALL_E_ARMOR_SHRED_RATIOS,
   IRONWALL_E_ARMOR_SHRED_TICKS,
   IRONWALL_MAX_ROCK_STACKS,
@@ -160,6 +191,7 @@ export interface HeroHudSnapshots {
   readonly nightswallow?: NightswallowHudSnapshot;
   readonly starspark?: StarsparkHudSnapshot;
   readonly lanternkeeper?: LanternkeeperHudSnapshot;
+  readonly duskbell?: DuskbellHudSnapshot;
 }
 
 export interface SkillSlotViewModel {
@@ -227,6 +259,7 @@ export interface SkillBarViewModel {
   readonly nightswallow?: NightswallowHudSnapshot;
   readonly starspark?: StarsparkHudSnapshot;
   readonly lanternkeeper?: LanternkeeperHudSnapshot;
+  readonly duskbell?: DuskbellHudSnapshot;
 }
 
 export interface SkillBarActions {
@@ -389,6 +422,34 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const killPct = formatPercentRatio(TIDEBREAKER_R_KILL_REFUND_PER_KILL);
       const maxRefundPct = formatPercentRatio(TIDEBREAKER_R_MAX_KILL_REFUND);
       return `（${TIDEBREAKER_R_RANGE}码破盾贯通 · 多目标每敌-${decayPct}下限${minPct} · 首领削盾${shredPct}上限${caps} · 12级每斩返${killPct}冷上限${maxRefundPct}）`;
+    }
+    case 'duskbell_q': {
+      const shredPct = formatPercentRatio(DUSKBELL_Q_MR_SHRED_RATIO);
+      const shredSec = formatFormulaNumber(DUSKBELL_Q_MR_SHRED_TICKS / SIM_TICK_RATE);
+      return `（${DUSKBELL_Q_RANGE}码扇形震退${DUSKBELL_Q_KNOCKBACK_DISTANCE}码 · 攻城/精英/首领削${shredPct}魔抗${shredSec}s）`;
+    }
+    case 'duskbell_w': {
+      const drPct = formatPercentRatio(DUSKBELL_W_DAMAGE_REDUCTION);
+      const allyPct = formatPercentRatio(DUSKBELL_W_ALLY_SHIELD_RATIO);
+      const towerPct = formatPercentRatio(DUSKBELL_W_TOWER_SHIELD_RATIO);
+      const slowPct = formatPercentRatio(DUSKBELL_W_ENEMY_SLOW_MAGNITUDE);
+      return `（自盾+${drPct}减伤 · ${DUSKBELL_W_RADIUS}码友军${allyPct}/护塔${towerPct}分盾 · 周围${slowPct}减速）`;
+    }
+    case 'duskbell_e': {
+      const silSecs = DUSKBELL_E_SILENCE_TICKS_BY_RANK.map((t) =>
+        formatFormulaNumber(t / SIM_TICK_RATE),
+      ).join('/');
+      return `（${DUSKBELL_E_RADIUS}码瞬时沉默${silSecs}s · 向钟心聚拢${DUSKBELL_E_PULL_DISTANCE}码）`;
+    }
+    case 'duskbell_r': {
+      const stunSecs = DUSKBELL_R_STUN_TICKS_BY_RANK.map((t) =>
+        formatFormulaNumber(t / SIM_TICK_RATE),
+      ).join('/');
+      const zoneSec = formatFormulaNumber(DUSKBELL_R_DURATION_TICKS / SIM_TICK_RATE);
+      const slowPct = formatPercentRatio(DUSKBELL_R_ZONE_SLOW);
+      const allyDr = formatPercentRatio(DUSKBELL_R_ALLY_DR);
+      const expPct = formatPercentRatio(DUSKBELL_R_EXPIRY_BURST_RATIO);
+      return `（${DUSKBELL_R_RADIUS}码眩晕${stunSecs}s · ${zoneSec}s结界敌${slowPct}减速/友${allyDr}减伤 · 12级结束+${expPct}二震护盾）`;
     }
     default:
       return '';
@@ -600,6 +661,28 @@ export function formatSkillFormula(
           noteParts.push(`12级二爆约 ${Math.round(rawSubtotal * IRONWALL_R_DETONATE_RATIO)}`);
         }
       }
+      if (def.id === 'duskbell_w') {
+        noteParts.push(
+          `友军约 ${Math.round(rawSubtotal * DUSKBELL_W_ALLY_SHIELD_RATIO)} · 护塔约 ${Math.round(rawSubtotal * DUSKBELL_W_TOWER_SHIELD_RATIO)}`,
+        );
+      }
+      if (def.id === 'duskbell_e') {
+        const silSec = formatFormulaNumber(
+          (DUSKBELL_E_SILENCE_TICKS_BY_RANK[rankIdx] ?? DUSKBELL_E_SILENCE_TICKS_BY_RANK[0]!) /
+            SIM_TICK_RATE,
+        );
+        noteParts.push(`沉默 ${silSec}s · 聚拢 ${DUSKBELL_E_PULL_DISTANCE}码`);
+      }
+      if (def.id === 'duskbell_r') {
+        const stunSec = formatFormulaNumber(
+          (DUSKBELL_R_STUN_TICKS_BY_RANK[rankIdx] ?? DUSKBELL_R_STUN_TICKS_BY_RANK[0]!) /
+            SIM_TICK_RATE,
+        );
+        noteParts.push(`眩晕 ${stunSec}s`);
+        if (rankIdx >= 1) {
+          noteParts.push(`12级二震约 ${Math.round(rawSubtotal * DUSKBELL_R_EXPIRY_BURST_RATIO)}`);
+        }
+      }
       if (def.id === 'nightswallow_q') {
         const convergeTotal = Math.round(rawSubtotal * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO));
         noteParts.push(`交汇约 ${convergeTotal}`);
@@ -766,6 +849,7 @@ export function buildSkillBarViewModel(
   const nightswallow = heroDef.id === 'nightswallow' ? snaps.nightswallow : undefined;
   const starspark = heroDef.id === 'starspark' ? snaps.starspark : undefined;
   const lanternkeeper = heroDef.id === 'lanternkeeper' ? snaps.lanternkeeper : undefined;
+  const duskbell = heroDef.id === 'duskbell' ? snaps.duskbell : undefined;
 
   const slots: SkillSlotViewModel[] = SLOTS.map((slot) => {
     const def = heroDef.skills[slot];
@@ -839,6 +923,13 @@ export function buildSkillBarViewModel(
       if (slot === 'R' && lanternkeeper.eternalInvulnActiveCount > 0) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(lanternkeeper.eternalRemainingSeconds, 1));
       }
+    } else if (duskbell) {
+      if (slot === 'W') {
+        activeBuffSeconds = finiteNonNegative(duskbell.wFortifyRemainingSeconds);
+      }
+      if (slot === 'R' && duskbell.activeSanctuaries > 0) {
+        activeBuffSeconds = Math.max(0.1, finiteNonNegative(duskbell.sanctuaryRemainingSeconds, 1));
+      }
     }
 
     return {
@@ -876,6 +967,7 @@ export function buildSkillBarViewModel(
     ...(nightswallow ? { nightswallow } : {}),
     ...(starspark ? { starspark } : {}),
     ...(lanternkeeper ? { lanternkeeper } : {}),
+    ...(duskbell ? { duskbell } : {}),
   };
 }
 
@@ -1023,6 +1115,26 @@ export function renderSkillBarTooltipHtml(
       const passiveFormulaMain = `每损10%血：+${stepDmgPct}全伤 / +${stepAsPct}攻速（上限${maxMissingPct}损血：+${maxDmgPct}伤/+${maxAsPct}攻速）`;
       const passiveEstimateText = `当前已损 ${curMissingPct}% 血 · +${curDmgPct}%伤 / +${formatFormulaNumber(curAsPct)}%攻速`;
       passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
+        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
+      </div>`;
+    } else if (vm.heroDef.id === 'duskbell') {
+      const liveStats = resolveLiveHeroStats(vm);
+      const perStackDmg =
+        DUSKBELL_PASSIVE_BASE +
+        DUSKBELL_PASSIVE_LEVEL_DAMAGE * liveStats.level +
+        liveStats.maxHp * DUSKBELL_PASSIVE_HP_RATIO +
+        liveStats.abilityPower * DUSKBELL_PASSIVE_AP_RATIO;
+      const maxWaveEst = Math.round(perStackDmg * DUSKBELL_MAX_CHIME_STACKS);
+      const maxShieldEst = Math.round(
+        (DUSKBELL_PASSIVE_SHIELD_BASE + liveStats.maxHp * DUSKBELL_PASSIVE_SHIELD_HP_RATIO) *
+          (0.65 + 0.35 * DUSKBELL_MAX_CHIME_STACKS),
+      );
+      const slowPct = formatPercentRatio(DUSKBELL_PASSIVE_SLOW_MAGNITUDE);
+      const slowSec = formatFormulaNumber(DUSKBELL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
+      const passiveFormulaMain = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s · 附盾）`;
+      const passiveEstimateText = `当前 Lv.${liveStats.level} 满${DUSKBELL_MAX_CHIME_STACKS}层约 ${maxWaveEst}（税前） · 护盾约 ${maxShieldEst}`;
+      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
         <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
         <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
       </div>`;
@@ -1293,7 +1405,8 @@ export function mountSkillBar(
         lastVm.heroDef.id === 'ironwall' ||
         lastVm.heroDef.id === 'windplume' ||
         lastVm.heroDef.id === 'starspark' ||
-        lastVm.heroDef.id === 'tidebreaker'
+        lastVm.heroDef.id === 'tidebreaker' ||
+        lastVm.heroDef.id === 'duskbell'
           ? (() => {
               const s = resolveLiveHeroStats(lastVm);
               return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}:${s.hp.toFixed(0)}:${s.alive ? 1 : 0}`;
@@ -1723,6 +1836,51 @@ export function mountSkillBar(
         tags.push(`<span class="bl-pill bl-pill--active">星盾护塔${wSuffix}</span>`);
       } else if (lk.lastWTargetKind === 'hero' && wShieldSec > 0) {
         tags.push(`<span class="bl-pill bl-pill--active">星盾护友 ${Math.max(0.1, wShieldSec).toFixed(1)}s</span>`);
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.duskbell) {
+      const db = vm.duskbell;
+      const maxStacks = Math.max(1, Math.round(finiteNonNegative(db.maxChimeStacks, 3)));
+      const curStacks = Math.min(maxStacks, Math.round(finiteNonNegative(db.chimeStacks, 0)));
+      const pipsKey = `db:${curStacks}/${maxStacks}`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(curStacks, maxStacks);
+      }
+
+      const tags: string[] = [];
+      const decaySec = finiteNonNegative(db.chimeDecayRemainingSeconds, 0);
+      const decayPart = curStacks > 0 && decaySec > 0 ? `·${Math.max(0.1, decaySec).toFixed(1)}s` : '';
+      tags.push(
+        `<span class="bl-pill${curStacks > 0 ? ' bl-pill--gold' : ''}">钟韵 ${curStacks}/${maxStacks}${decayPart}</span>`,
+      );
+      if (finiteNonNegative(db.passiveFlashRemainingSeconds, 0) > 0 && db.lastPassiveStacksConsumed > 0) {
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">余韵震波 ×${Math.round(db.lastPassiveStacksConsumed)}!</span>`,
+        );
+      }
+      const wSec = finiteNonNegative(db.wFortifyRemainingSeconds, 0);
+      if (wSec > 0) {
+        const towerPart = db.lastWSharedTowerId !== null ? '·护塔' : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--active">青钟护垣 ${Math.max(0.1, wSec).toFixed(1)}s${towerPart}</span>`,
+        );
+      }
+      if (db.activeSanctuaries > 0) {
+        const sSec = finiteNonNegative(db.sanctuaryRemainingSeconds, 0);
+        const burstPart = db.sanctuaryBurstsOnExpire ? '（蓄二震）' : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--active">镇垣结界 ${Math.max(0.1, sSec).toFixed(1)}s${burstPart}</span>`,
+        );
+      } else if (finiteNonNegative(db.rExpiryFlashRemainingSeconds, 0) > 0) {
+        const hits = Math.round(finiteNonNegative(db.lastRExpiryHitCount, 0));
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">镇岳余震${hits > 0 ? ` ${hits}敌!` : '!'}</span>`,
+        );
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {

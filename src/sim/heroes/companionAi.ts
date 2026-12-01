@@ -13,6 +13,16 @@ import type {
   Vec2,
 } from '../contracts';
 import { isDormantNeutralBeast } from './beastGuard';
+import {
+  DUSKBELL_E_RADIUS,
+  DUSKBELL_E_RANGE,
+  DUSKBELL_Q_RANGE,
+  DUSKBELL_R_RADIUS,
+  DUSKBELL_R_RANGE,
+  DUSKBELL_W_ENEMY_SLOW_RADIUS,
+  DUSKBELL_W_RADIUS,
+  isUnitInDuskbellQFan,
+} from './duskbell';
 import { isCanonicalHeroId, sanitizeHeroLevel } from './leveling';
 
 // ── 随从 AI 确定性行为常量 ────────────────────────────────────────────
@@ -746,6 +756,263 @@ function decideIronwallSkill(
         heroId: hero.id,
         slot: 'Q',
         targetPos: bestCenter,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 暮钟（守垣青铎）随从技能决策：
+ * 1. E「定音镇魂」优先瞬断读条怪（蚀塔使/唤潮者）、残血分裂精英、爆破/治愈兵或聚团压塔敌军；
+ * 2. R「巨钟镇岳」在 >=3 敌军聚团、首领/激怒巨兽或 >=2 敌威胁塔/队友时落钟定控并展开减伤结界；
+ * 3. W「青钟护垣」在自身/附近友军受压、260 码内我方防御塔受威胁或 >=3 敌近身时同步套盾与减速；
+ * 4. Q「鸣铎震波」沿 300 码扇形震退护塔、削减精英/攻城/首领魔抗并叠加被动「钟韵」。
+ */
+function decideDuskbellSkill(
+  hero: UnitState,
+  world: SimWorldView,
+  hpRatio: number,
+  primaryTarget: UnitState,
+  nearbyEnemies: readonly UnitState[],
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): SimCommand | null {
+  // 1. E「定音镇魂」：优先打断活跃读条（蚀塔使/唤潮者）与压制残血未沉默分裂精英
+  if (getReadySkill(hero, 'E', 0.1)) {
+    let priorityInterrupt: UnitState | null = null;
+    let priorityScore = -1;
+    let priorityDist = Infinity;
+
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const enemy = nearbyEnemies[i]!;
+      const d = dist(hero.pos, enemy.pos);
+      if (d > DUSKBELL_E_RANGE) {
+        continue;
+      }
+      const isChanneling = activeChannelerIds.has(enemy.id) && !hasActiveStatus(enemy, 'silence');
+      const isDyingSplitter =
+        enemy.eliteAffix === 'splitter' &&
+        !hasActiveStatus(enemy, 'silence') &&
+        enemy.hp / Math.max(1, enemy.maxHp) <= 0.42;
+      // 夜潮蚀塔使/夜隙唤潮者复用 healer 原型但从不回血，留待其读条时再精准打断，避免提前浪费 E 冷却
+      const isSpecialDisrupt =
+        !hasActiveStatus(enemy, 'silence') &&
+        (enemy.minionArchetype === 'bomber' ||
+          (enemy.minionArchetype === 'healer' && !isChannelerSpecialUnit(enemy)));
+      if (!isChanneling && !isDyingSplitter && !isSpecialDisrupt) {
+        continue;
+      }
+      const score = isChanneling ? 3 : isDyingSplitter ? 2 : 1;
+      if (
+        priorityInterrupt === null ||
+        score > priorityScore ||
+        (score === priorityScore && d < priorityDist) ||
+        (score === priorityScore && d === priorityDist && enemy.id < priorityInterrupt.id)
+      ) {
+        priorityInterrupt = enemy;
+        priorityScore = score;
+        priorityDist = d;
+      }
+    }
+
+    if (priorityInterrupt) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'E',
+        targetPos: { x: priorityInterrupt.pos.x, y: priorityInterrupt.pos.y },
+      };
+    }
+
+    const eCluster = findBestClusterCenter(
+      hero.pos,
+      nearbyEnemies,
+      DUSKBELL_E_RANGE,
+      DUSKBELL_E_RADIUS,
+    );
+    const towerThreatInE = nearbyEnemies.some(
+      (enemy) =>
+        dist(hero.pos, enemy.pos) <= DUSKBELL_E_RANGE &&
+        isThreateningStructure(enemy, allyStructures),
+    );
+    if (eCluster && (eCluster.count >= 2 || towerThreatInE)) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'E',
+        targetPos: eCluster.center,
+      };
+    }
+  }
+
+  // 2. R「巨钟镇岳」：380 码内有 >=3 敌军、首领/巨兽，或 >=2 敌军威胁防御塔时落钟镇控
+  if (getReadySkill(hero, 'R')) {
+    let majorInR: UnitState | null = null;
+    let majorDist = Infinity;
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const enemy = nearbyEnemies[i]!;
+      if (enemy.kind !== 'boss' && enemy.kind !== 'beast') {
+        continue;
+      }
+      const d = dist(hero.pos, enemy.pos);
+      if (
+        d <= DUSKBELL_R_RANGE &&
+        (majorInR === null || d < majorDist || (d === majorDist && enemy.id < majorInR.id))
+      ) {
+        majorInR = enemy;
+        majorDist = d;
+      }
+    }
+    const rCluster = findBestClusterCenter(
+      hero.pos,
+      nearbyEnemies,
+      DUSKBELL_R_RANGE,
+      DUSKBELL_R_RADIUS,
+    );
+    if (rCluster && rCluster.count >= 3) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: rCluster.center,
+      };
+    }
+    if (majorInR) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: majorInR.pos.x, y: majorInR.pos.y },
+      };
+    }
+    if (rCluster && rCluster.count >= 2) {
+      const threateningCluster = nearbyEnemies.some(
+        (enemy) =>
+          dist(rCluster.center, enemy.pos) <= DUSKBELL_R_RADIUS &&
+          isThreateningStructure(enemy, allyStructures),
+      );
+      if (threateningCluster) {
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'R',
+          targetPos: rCluster.center,
+        };
+      }
+    }
+  }
+
+  // 3. W「青钟护垣」：自身/友军受压、260 码内防御塔受威胁或 >=3 敌军近身时施放
+  if (getReadySkill(hero, 'W')) {
+    let closeEnemiesInW = 0;
+    let enemiesInSlowRing = 0;
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const enemy = nearbyEnemies[i]!;
+      const d = dist(hero.pos, enemy.pos);
+      if (d <= DUSKBELL_W_RADIUS) {
+        closeEnemiesInW += 1;
+      }
+      if (d <= DUSKBELL_W_ENEMY_SLOW_RADIUS + enemy.radius) {
+        enemiesInSlowRing += 1;
+      }
+    }
+
+    let nearbyTowerNeedsShield = false;
+    for (let i = 0; i < allyTowers.length; i += 1) {
+      const tower = allyTowers[i]!;
+      if (dist(hero.pos, tower.pos) > DUSKBELL_W_RADIUS) {
+        continue;
+      }
+      if (isTowerUnderThreat(tower, nearbyEnemies, activeChannelerZones)) {
+        nearbyTowerNeedsShield = true;
+        break;
+      }
+    }
+
+    let nearbyAllyNeedsShield = false;
+    if (closeEnemiesInW > 0) {
+      for (let i = 0; i < world.units.length; i += 1) {
+        const unit = world.units[i]!;
+        if (
+          unit.alive &&
+          unit.hp > 0 &&
+          unit.team === hero.team &&
+          unit.kind === 'hero' &&
+          unit.id !== hero.id &&
+          dist(hero.pos, unit.pos) <= DUSKBELL_W_RADIUS &&
+          unit.hp < unit.maxHp * 0.78
+        ) {
+          nearbyAllyNeedsShield = true;
+          break;
+        }
+      }
+    }
+
+    if (
+      (hpRatio < 0.78 && closeEnemiesInW > 0) ||
+      nearbyTowerNeedsShield ||
+      nearbyAllyNeedsShield ||
+      enemiesInSlowRing >= 3
+    ) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W' };
+    }
+  }
+
+  // 4. Q「鸣铎震波」：300 码扇形震退护塔、破防魔抗并叠「钟韵」
+  if (getReadySkill(hero, 'Q', 0.15)) {
+    const qAnchors = selectClusterAnchors(hero.pos, nearbyEnemies, MAX_CLUSTER_ANCHORS);
+    let bestTarget: UnitState | null = null;
+    let bestScore = 0;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < qAnchors.length; i += 1) {
+      const candidate = qAnchors[i]!;
+      const d = dist(hero.pos, candidate.pos);
+      if (d > DUSKBELL_Q_RANGE + candidate.radius) {
+        continue;
+      }
+      const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
+      if (aimDir.x === 0 && aimDir.y === 0) {
+        continue;
+      }
+      let score = 0;
+      for (let j = 0; j < nearbyEnemies.length; j += 1) {
+        const other = nearbyEnemies[j]!;
+        if (!isUnitInDuskbellQFan(hero.pos, aimDir, other.pos, other.radius)) {
+          continue;
+        }
+        score += 1;
+        if (isEliteOrBoss(other) || other.minionArchetype === 'siege') {
+          score += 2;
+        }
+        if (isThreateningStructure(other, allyStructures)) {
+          score += 2;
+        }
+      }
+      if (
+        score > bestScore ||
+        (score === bestScore && d < bestDist) ||
+        (score === bestScore && d === bestDist && bestTarget !== null && candidate.id < bestTarget.id)
+      ) {
+        bestTarget = candidate;
+        bestScore = score;
+        bestDist = d;
+      }
+    }
+
+    const fallbackTarget =
+      bestTarget ??
+      (dist(hero.pos, primaryTarget.pos) <= DUSKBELL_Q_RANGE ? primaryTarget : null);
+    if (fallbackTarget) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: fallbackTarget.pos.x, y: fallbackTarget.pos.y },
       };
     }
   }
@@ -1994,6 +2261,8 @@ export function decideCompanionCommands(
     } else if (rawNearbyEnemies.length > 0 && !safeFromAllEnemies) {
       if (hero.heroId === 'ironwall' && getReadySkill(hero, 'W')) {
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
+      } else if (hero.heroId === 'duskbell' && getReadySkill(hero, 'W')) {
+        commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
       } else if (hero.heroId === 'windplume' && getReadySkill(hero, 'W')) {
         const dashDir =
           retreatDir.x !== 0 || retreatDir.y !== 0
@@ -2197,6 +2466,18 @@ export function decideCompanionCommands(
       skillCmd = decideIronwallSkill(
         hero,
         hpRatio,
+        nearbyEnemies,
+        allyTowers,
+        allyStructures,
+        activeChannelerIds,
+        activeChannelerZones,
+      );
+    } else if (hero.heroId === 'duskbell') {
+      skillCmd = decideDuskbellSkill(
+        hero,
+        world,
+        hpRatio,
+        primaryTarget,
         nearbyEnemies,
         allyTowers,
         allyStructures,
