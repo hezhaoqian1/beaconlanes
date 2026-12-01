@@ -1,4 +1,5 @@
-import type { HeroId, LaneId } from '../contracts.ts';
+import type { CanonicalHeroId, HeroId, LaneId } from '../contracts.ts';
+export type { CanonicalHeroId };
 
 export const PROFILE_STORAGE_KEY = 'beaconlanes:profile:v1';
 export const PROFILE_SCHEMA_VERSION = 1;
@@ -76,14 +77,6 @@ const MILESTONE_BADGE_MAP: ReadonlyMap<MilestoneBadgeId, MilestoneBadgeDefinitio
   MILESTONE_BADGES.map((badge) => [badge.id, badge]),
 );
 
-export type CanonicalHeroId =
-  | 'ironwall'
-  | 'tidebreaker'
-  | 'nightswallow'
-  | 'starspark'
-  | 'windplume'
-  | 'lanternkeeper';
-
 export interface DailyFeaturedSquad {
   readonly id: string;
   readonly title: string;
@@ -133,6 +126,13 @@ export const DAILY_FEATURED_SQUADS: readonly DailyFeaturedSquad[] = Object.freez
     title: '灯语双核阵',
     mainHeroId: 'lanternkeeper',
     companionHeroIds: ['tidebreaker', 'starspark'],
+    companionLanes: ['left', 'right'],
+  },
+  {
+    id: 'daily_duskbell',
+    title: '暮钟镇垣阵',
+    mainHeroId: 'duskbell',
+    companionHeroIds: ['windplume', 'starspark'],
     companionLanes: ['left', 'right'],
   },
 ]);

@@ -48,7 +48,8 @@ export type CanonicalHeroId =
   | 'nightswallow'
   | 'starspark'
   | 'windplume'
-  | 'lanternkeeper';
+  | 'lanternkeeper'
+  | 'duskbell';
 
 export type HeroId = CanonicalHeroId | (string & {});
 export type ItemId = string;
@@ -77,7 +78,8 @@ export type HeroSilhouette =
   | 'wing'
   | 'star'
   | 'bow'
-  | 'lantern';
+  | 'lantern'
+  | 'bell';
 
 export type SkillSlot = 'Q' | 'W' | 'E' | 'R';
 
@@ -377,6 +379,8 @@ export interface ReplayLog {
   heroIds: readonly HeroId[];
   /** Optional initial companion lane assignments (standard_three_lane custom squads). */
   companionLanes?: readonly LaneId[];
+  /** Optional match difficulty tier for non-default standard_three_lane runs. */
+  difficulty?: 'easy' | 'normal' | 'hard';
   frames: ReplayFrame[];
 }
 

@@ -8,7 +8,7 @@ import {
   saveDifficulty,
   type DifficultyStorageLike,
 } from './difficulty.ts';
-import { computeWorldDigest } from './replay.ts';
+import { computeWorldDigest, runReplay } from './replay.ts';
 import { SimWorld } from './world.ts';
 
 function makeMemoryStorage(): DifficultyStorageLike & { store: Map<string, string> } {
@@ -132,5 +132,48 @@ describe('Three-tier difficulty system (easy / normal / hard)', () => {
     expect(getDifficultyConfig('easy').enemyScaleMult).toBeLessThan(1);
     expect(getDifficultyConfig('normal').enemyScaleMult).toBe(1);
     expect(getDifficultyConfig('hard').enemyScaleMult).toBeGreaterThan(1);
+  });
+
+  it('preserves easy/hard difficulty in ReplayLog for bit-identical replay while omitting it on normal/M0', () => {
+    for (const difficulty of ['easy', 'normal', 'hard'] as const) {
+      const world = new SimWorld({
+        seed: 20261202,
+        mode: 'standard_three_lane',
+        difficulty,
+      });
+      const heroId = world.getReadOnlyWorldView().playerHeroId;
+      for (let t = 1; t <= 180; t++) {
+        if (t === 1) {
+          world.enqueueCommand({ type: 'start_wave_early' });
+        }
+        if (t === 30) {
+          world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: -1 } });
+        }
+        if (t === 90) {
+          world.enqueueCommand({ type: 'move', heroId, dir: { x: 0, y: 0 } });
+        }
+        world.step();
+      }
+      const log = world.getReplayLog();
+      if (difficulty === 'normal') {
+        expect(log.difficulty).toBeUndefined();
+      } else {
+        expect(log.difficulty).toBe(difficulty);
+      }
+      const replayed = runReplay(log, 180);
+      expect(replayed.world.getDifficulty()).toBe(difficulty);
+      expect(computeWorldDigest(replayed.world.getReadOnlyWorldView())).toBe(
+        computeWorldDigest(world.getReadOnlyWorldView()),
+      );
+    }
+
+    // M0 ignores non-normal difficulty cleanly
+    const m0 = new SimWorld({
+      seed: 20261202,
+      mode: 'm0_single_lane',
+      difficulty: 'hard',
+    });
+    expect(m0.getDifficulty()).toBe('normal');
+    expect(m0.getReplayLog().difficulty).toBeUndefined();
   });
 });
