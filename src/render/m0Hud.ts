@@ -640,13 +640,14 @@ const HUD_CSS = `
 }
 .bl-hud-keyhint {
   pointer-events: none;
-  padding: 3px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
   background: rgba(11, 16, 36, 0.74);
   border: 1px solid rgba(242, 184, 75, 0.26);
-  font-size: 11px;
+  font-size: 10.5px;
   color: #b7c8eb;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 /* Center phase announcement banner */
@@ -688,10 +689,18 @@ const HUD_CSS = `
   top: 162px;
 }
 .bl-hud-root.has-prep-intel .bl-hud-banner {
-  top: 58px;
+  top: 48px;
+  padding: 4px 18px;
+}
+.bl-hud-root.has-prep-intel .bl-hud-banner-title {
+  font-size: 16px;
+}
+.bl-hud-root.has-prep-intel .bl-hud-banner-sub {
+  margin-top: 1px;
+  font-size: 11px;
 }
 .bl-hud-root.has-breach-strip.has-prep-intel .bl-hud-banner {
-  top: 100px;
+  top: 90px;
 }
 .bl-hud-root.has-prep-intel.has-top-edge-alert .bl-hud-banner {
   top: 104px;
@@ -3236,7 +3245,7 @@ export class M0Hud {
     const keyHint = document.createElement('div');
     keyHint.className = 'bl-hud-keyhint';
     const baseKeyHint = this.callbacks.onToggleCamp
-      ? 'WASD 移动 · 左键普攻 · Q / F / E / R 施法 · B 营市'
+      ? 'WASD 移动 · Q/F/E/R 技能 · H 修塔 · F1-F3 切镜 · B 营市'
       : 'WASD 移动 · 左键普攻 · Q / F / E / R 施法';
     keyHint.textContent = this.callbacks.onToggleScoreboard
       ? `${baseKeyHint} · Tab 战况`
@@ -5271,7 +5280,7 @@ export class M0Hud {
       } else if (phaseEvent.phase === 'prep') {
         this.showBanner(
           `第 ${phaseEvent.wave} 波 · 备战阶段`,
-          this.getPrepBannerSubtitle(phaseEvent.wave),
+          this.getPrepBannerSubtitle(phaseEvent.wave, view.activeLanes.length > 1),
           2600,
         );
       }
@@ -5279,11 +5288,11 @@ export class M0Hud {
 
     // Show opening banner once on battle start
     if (this.lastAnnouncedPhaseKey === '' && (view.phase === 'prep' || view.phase === 'wave')) {
-      this.announcePhase(view.phase, view.wave);
+      this.announcePhase(view.phase, view.wave, view.activeLanes.length > 1);
     }
   }
 
-  private getPrepBannerSubtitle(wave: number): string {
+  private getPrepBannerSubtitle(wave: number, isMultiLane: boolean): string {
     if (!this.onboardingState.dismissed) {
       if (wave <= 1) {
         return 'WASD 移至前哨 · 按 Space 提前开波';
@@ -5293,7 +5302,7 @@ export class M0Hud {
           ? '塔掉血按 H / 点右上修塔 · B 营市买装 · Space 开波'
           : '塔掉血按 H / 点右上修塔 · 按 Space 提前开波';
       }
-      if (wave === 3) {
+      if (wave === 3 && isMultiLane) {
         const laneHint = this.currentAltarView ? 'F1-F3 速览双翼与星坛' : 'F1-F3 速览三路';
         return this.callbacks.onToggleCamp
           ? `${laneHint} · B 营市整备 · Space 开波`
@@ -5305,7 +5314,7 @@ export class M0Hud {
       : '按 Space 可提前开启夜潮';
   }
 
-  private announcePhase(phase: GamePhase, wave: number): void {
+  private announcePhase(phase: GamePhase, wave: number, isMultiLane: boolean): void {
     const key = `${phase}:${wave}`;
     if (key === this.lastAnnouncedPhaseKey) {
       return;
@@ -5317,7 +5326,7 @@ export class M0Hud {
     } else if (phase === 'prep') {
       this.showBanner(
         `第 ${wave} 波 · 备战阶段`,
-        this.getPrepBannerSubtitle(wave),
+        this.getPrepBannerSubtitle(wave, isMultiLane),
         2600,
       );
     }

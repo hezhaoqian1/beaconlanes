@@ -3278,10 +3278,12 @@ export class BattlefieldRenderer {
       }
     }
 
-    // Prominent HP bar + overhead tower nameplate
+    // Prominent overhead HP bar + plinth-anchored tower nameplate (below base so nearby heroes never collide with tower labels)
     const barY = ty - r * 0.85 - 14;
     this.drawOverheadBar(x, barY, 84, 8, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
-    this.syncUnitLabel(tower.id, x, barY - 12, tower.name || '防御塔', '#ffe399');
+    const towerLv = tower.towerLevel ?? 1;
+    const towerLabel = towerLv > 1 ? `${tower.name || '防御塔'} Lv.${towerLv}` : tower.name || '防御塔';
+    this.syncUnitLabel(tower.id, x, y + r + 14, towerLabel, '#ffe399');
   }
 
   private computeLaneLeakThresholds(
