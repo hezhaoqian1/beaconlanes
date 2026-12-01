@@ -2,6 +2,7 @@ import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import { getItemDefinition, type ItemId } from '../data/items';
 import type {
   HeroDefinition,
+  HeroDifficulty,
   HeroId,
   HeroRole,
   ItemDefinition,
@@ -100,10 +101,44 @@ export interface SquadCoverageViewModel {
   readonly warnings: readonly string[];
 }
 
+export interface HeroDifficultyViewModel {
+  readonly level: HeroDifficulty;
+  readonly filled: number;
+  readonly empty: number;
+  readonly starsText: string;
+  readonly label: string;
+}
+
+export interface HeroRecommendedCompanionViewModel {
+  readonly heroId: HeroId;
+  readonly name: string;
+  readonly roleLabel: string;
+  readonly lane: LaneId;
+  readonly laneLabel: string;
+  readonly signatureColor: string;
+  readonly accentColor: string;
+}
+
+export interface HeroRecommendedPairingViewModel {
+  readonly mainHeroId: HeroId;
+  readonly companions: readonly [
+    HeroRecommendedCompanionViewModel,
+    HeroRecommendedCompanionViewModel,
+  ];
+  readonly synergyReason: string;
+  readonly summaryNames: string;
+  readonly isActiveInSquad: boolean;
+}
+
 export interface HeroRosterCardViewModel {
   readonly hero: HeroDefinition;
   readonly heroId: HeroId;
   readonly roleLabel: string;
+  readonly oneLineRole: string;
+  readonly difficulty: HeroDifficulty;
+  readonly difficultyStars: string;
+  readonly difficultyLabel: string;
+  readonly recommendedPairingNames: string;
   readonly signatureColor: string;
   readonly accentColor: string;
   readonly assignedSlot: SquadSlot | null;
@@ -148,6 +183,11 @@ export interface InspectedHeroViewModel {
   readonly hero: HeroDefinition;
   readonly heroId: HeroId;
   readonly roleLabel: string;
+  readonly oneLineRole: string;
+  readonly difficulty: HeroDifficulty;
+  readonly difficultyStars: string;
+  readonly difficultyLabel: string;
+  readonly recommendedPairing: HeroRecommendedPairingViewModel;
   readonly signatureColor: string;
   readonly accentColor: string;
   readonly assignedSlot: SquadSlot | null;
@@ -215,6 +255,7 @@ export interface HeroSelectHandle {
   assignHero(heroId: HeroId, slot: SquadSlot): void;
   setCompanionLane(companionIndex: CompanionIndex, lane: LaneId): void;
   applyPreset(presetId: SquadPresetId): void;
+  applyRecommendedPairing(heroId?: HeroId): void;
   confirm(): SquadSelection;
   destroy(): void;
 }
@@ -291,6 +332,37 @@ export const ROLE_LABELS: Readonly<Record<HeroRole, string>> = Object.freeze({
   marksman: '射手',
   support: '辅助',
 });
+
+export const HERO_DIFFICULTY_LABELS: Readonly<Record<HeroDifficulty, string>> =
+  Object.freeze({
+    1: '上手极易',
+    2: '容易上手',
+    3: '中等进阶',
+    4: '较高技巧',
+    5: '高手专精',
+  });
+
+const MAX_DIFFICULTY_STARS = 5;
+
+/**
+ * 将英雄上手难度（1~5 星）规整为安全星级视图模型与文案（防御非法/越界输入）。
+ */
+export function formatDifficultyStars(
+  difficulty: number,
+): HeroDifficultyViewModel {
+  const clamped = Number.isFinite(difficulty)
+    ? Math.max(1, Math.min(MAX_DIFFICULTY_STARS, Math.round(difficulty)))
+    : 3;
+  const level = clamped as HeroDifficulty;
+  const empty = MAX_DIFFICULTY_STARS - level;
+  return {
+    level,
+    filled: level,
+    empty,
+    starsText: `${'★'.repeat(level)}${'☆'.repeat(empty)}`,
+    label: HERO_DIFFICULTY_LABELS[level],
+  };
+}
 
 export const COVERAGE_DIMENSIONS: readonly CoverageDimensionMeta[] =
   Object.freeze([
@@ -644,6 +716,105 @@ export function applySquadPreset(
 }
 
 /**
+ * 以指定英雄为主控，一键生成其「推荐搭配」对应的 3 人编队与分路配置；未知 ID 返回 null。
+ */
+export function applyHeroRecommendedPairing(
+  heroId: HeroId | (string & {}),
+): SquadSelection | null {
+  if (!isCanonicalHero(heroId)) {
+    return null;
+  }
+  const hero = HERO_MAP[heroId];
+  return sanitizeSquadSelection({
+    mainHeroId: hero.id,
+    companionHeroIds: hero.recommendedPairing.companionHeroIds,
+    companionLanes: hero.recommendedPairing.companionLanes,
+  });
+}
+
+function isPairingActiveInSquad(
+  selection: SquadSelection,
+  mainHeroId: HeroId,
+  companions: readonly [HeroId, HeroId],
+  lanes: readonly [LaneId, LaneId],
+): boolean {
+  if (selection.mainHeroId !== mainHeroId) {
+    return false;
+  }
+  const [c0, c1] = selection.companionHeroIds;
+  const [l0, l1] = selection.companionLanes;
+  const exactOrder =
+    c0 === companions[0] &&
+    l0 === lanes[0] &&
+    c1 === companions[1] &&
+    l1 === lanes[1];
+  const swappedOrder =
+    c0 === companions[1] &&
+    l0 === lanes[1] &&
+    c1 === companions[0] &&
+    l1 === lanes[0];
+  return exactOrder || swappedOrder;
+}
+
+function buildHeroRecommendedPairingViewModel(
+  heroDef: HeroDefinition,
+  selection: SquadSelection,
+): HeroRecommendedPairingViewModel {
+  const resolved = sanitizeSquadSelection({
+    mainHeroId: heroDef.id,
+    companionHeroIds: heroDef.recommendedPairing.companionHeroIds,
+    companionLanes: heroDef.recommendedPairing.companionLanes,
+  });
+  const comp0Def = HERO_MAP[resolved.companionHeroIds[0]];
+  const comp1Def = HERO_MAP[resolved.companionHeroIds[1]];
+  const lane0 = resolved.companionLanes[0];
+  const lane1 = resolved.companionLanes[1];
+
+  const companions: readonly [
+    HeroRecommendedCompanionViewModel,
+    HeroRecommendedCompanionViewModel,
+  ] = [
+    {
+      heroId: comp0Def.id,
+      name: comp0Def.name,
+      roleLabel: ROLE_LABELS[comp0Def.role],
+      lane: lane0,
+      laneLabel: LANE_LABELS[lane0],
+      signatureColor: sanitizeHexColor(
+        comp0Def.signatureColor,
+        DEFAULT_BRASS_COLOR,
+      ),
+      accentColor: sanitizeHexColor(comp0Def.accentColor, DEFAULT_IVORY_COLOR),
+    },
+    {
+      heroId: comp1Def.id,
+      name: comp1Def.name,
+      roleLabel: ROLE_LABELS[comp1Def.role],
+      lane: lane1,
+      laneLabel: LANE_LABELS[lane1],
+      signatureColor: sanitizeHexColor(
+        comp1Def.signatureColor,
+        DEFAULT_BRASS_COLOR,
+      ),
+      accentColor: sanitizeHexColor(comp1Def.accentColor, DEFAULT_IVORY_COLOR),
+    },
+  ];
+
+  return {
+    mainHeroId: heroDef.id,
+    companions,
+    synergyReason: heroDef.recommendedPairing.synergyReason,
+    summaryNames: `${comp0Def.name} + ${comp1Def.name}`,
+    isActiveInSquad: isPairingActiveInSquad(
+      selection,
+      heroDef.id,
+      resolved.companionHeroIds,
+      resolved.companionLanes,
+    ),
+  };
+}
+
+/**
  * 评估当前 3 人编队对 5 大职责维度的覆盖情况，输出覆率评分与缺失告警提示。
  */
 export function analyzeSquadCoverage(
@@ -866,10 +1037,17 @@ export function buildHeroSelectViewModel(
 
   const roster: HeroRosterCardViewModel[] = HERO_LIST.map((hero) => {
     const { slot, lane } = findSlotForHero(hero.id);
+    const diff = formatDifficultyStars(hero.difficulty);
+    const pairing = buildHeroRecommendedPairingViewModel(hero, selection);
     return {
       hero,
       heroId: hero.id,
       roleLabel: ROLE_LABELS[hero.role],
+      oneLineRole: hero.oneLineRole,
+      difficulty: diff.level,
+      difficultyStars: diff.starsText,
+      difficultyLabel: diff.label,
+      recommendedPairingNames: pairing.summaryNames,
       signatureColor: sanitizeHexColor(hero.signatureColor, DEFAULT_BRASS_COLOR),
       accentColor: sanitizeHexColor(hero.accentColor, DEFAULT_IVORY_COLOR),
       assignedSlot: slot,
@@ -881,10 +1059,20 @@ export function buildHeroSelectViewModel(
 
   const inspectedDef = HERO_MAP[inspectedHeroId];
   const inspectedAssignment = findSlotForHero(inspectedHeroId);
+  const inspectedDiff = formatDifficultyStars(inspectedDef.difficulty);
+  const inspectedPairing = buildHeroRecommendedPairingViewModel(
+    inspectedDef,
+    selection,
+  );
   const inspectedHero: InspectedHeroViewModel = {
     hero: inspectedDef,
     heroId: inspectedDef.id,
     roleLabel: ROLE_LABELS[inspectedDef.role],
+    oneLineRole: inspectedDef.oneLineRole,
+    difficulty: inspectedDiff.level,
+    difficultyStars: inspectedDiff.starsText,
+    difficultyLabel: inspectedDiff.label,
+    recommendedPairing: inspectedPairing,
     signatureColor: sanitizeHexColor(
       inspectedDef.signatureColor,
       DEFAULT_BRASS_COLOR,
@@ -997,6 +1185,13 @@ function renderAstrolabeEmblemSvg(): string {
   </svg>`;
 }
 
+function renderDifficultyStarsHtml(difficulty: number): string {
+  const diff = formatDifficultyStars(difficulty);
+  const onStars = '★'.repeat(diff.filled);
+  const offStars = diff.empty > 0 ? '☆'.repeat(diff.empty) : '';
+  return `<span class="bl-hs-stars" aria-hidden="true"><span class="bl-hs-stars-on">${onStars}</span>${offStars ? `<span class="bl-hs-stars-off">${offStars}</span>` : ''}</span>`;
+}
+
 export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
   const activePreset = vm.presets.find((p) => p.id === vm.activePresetId);
   const presetTag = activePreset
@@ -1011,7 +1206,7 @@ export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
           <h1 class="bl-hs-title">烽垣三路 · 出征编队</h1>
           ${presetTag}
         </div>
-        <span class="bl-hs-subtitle">1 主控 + 2 随从三路联防 · 点选英雄检视战术档案与 2 合 1 出装路线</span>
+        <span class="bl-hs-subtitle bl-hs-pick-steps" data-testid="pick-flow-steps"><strong>①</strong> 选主控看定位与星级 <span class="bl-hs-step-arrow" aria-hidden="true">→</span> <strong>②</strong> 配 2 随从与分路（可一键套用推荐搭配） <span class="bl-hs-step-arrow" aria-hidden="true">→</span> <strong>③</strong> 登垣出战</span>
       </div>
     </div>
     <div class="bl-hs-header-meta">
@@ -1045,11 +1240,19 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
       const c2Active = slotClass === 'companion2';
 
       const statLine = `生${entry.hero.baseStats.maxHp} · 射${entry.hero.baseStats.attackRange} · 速${entry.hero.baseStats.moveSpeed}`;
+      const diff = formatDifficultyStars(entry.difficulty);
+      const oneLiner =
+        (entry.oneLineRole ?? '').trim() ||
+        (entry.hero.oneLineRole ?? '').trim() ||
+        entry.hero.summary;
 
       return `<article class="${cardClasses}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="hero-card-${escapeHtml(entry.heroId)}">
         <button type="button" class="bl-hs-card-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="inspect-hero-${escapeHtml(entry.heroId)}" aria-pressed="${entry.isInspected ? 'true' : 'false'}">
           <div class="bl-hs-card-top">
-            <span class="bl-hs-role-tag">${escapeHtml(entry.roleLabel)}</span>
+            <div class="bl-hs-card-top-left">
+              <span class="bl-hs-role-tag">${escapeHtml(entry.roleLabel)}</span>
+              <span class="bl-hs-card-diff" role="img" data-testid="hero-difficulty-${escapeHtml(entry.heroId)}" title="操作难度：${diff.level}/5 星（${escapeHtml(diff.label)}）" aria-label="难度 ${diff.level}/5 星，${escapeHtml(diff.label)}">${renderDifficultyStarsHtml(diff.level)}</span>
+            </div>
             <span class="${slotBadgeClass}" data-testid="hero-slot-badge-${escapeHtml(entry.heroId)}">${escapeHtml(slotBadgeText)}</span>
           </div>
           <div class="bl-hs-card-mid">
@@ -1062,7 +1265,11 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
               <span class="bl-hs-card-stats">${escapeHtml(statLine)}</span>
             </div>
           </div>
-          <p class="bl-hs-card-summary">${escapeHtml(entry.hero.summary)}</p>
+          <p class="bl-hs-card-summary" data-testid="hero-oneliner-${escapeHtml(entry.heroId)}" title="${escapeHtml(entry.hero.summary)}">${escapeHtml(oneLiner)}</p>
+          <div class="bl-hs-card-pairing" data-testid="hero-card-pairing-${escapeHtml(entry.heroId)}">
+            <span class="bl-hs-card-pairing-tag">推荐搭档</span>
+            <span class="bl-hs-card-pairing-names">${escapeHtml(entry.recommendedPairingNames)}</span>
+          </div>
         </button>
         <div class="bl-hs-card-actions" role="group" aria-label="${escapeHtml(entry.hero.name)}编队槽位">
           <button type="button" class="bl-hs-assign-btn${mainActive ? ' bl-hs-assign-btn--active-main' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-slot="main" data-testid="assign-${escapeHtml(entry.heroId)}-main" aria-pressed="${mainActive ? 'true' : 'false'}">主控</button>
@@ -1076,7 +1283,7 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
   return `
     <div class="bl-hs-section-head">
       <span class="bl-hs-section-title">烽垣英雄名册（6 位）</span>
-      <span class="bl-hs-section-note">点击卡片检视档案 · 槽位重复自动互换</span>
+      <span class="bl-hs-section-note">点卡片看详情 · ★越高操作要求越高 · 槽位自动互换</span>
     </div>
     <div class="bl-hs-roster-grid" data-testid="hero-roster-grid">${cardsHtml}</div>
   `;
@@ -1288,6 +1495,19 @@ export function renderInspectedDossierHtml(
     })
     .join('');
 
+  const diff = formatDifficultyStars(detail.difficulty);
+  const oneLiner =
+    (detail.oneLineRole ?? '').trim() ||
+    (hero.oneLineRole ?? '').trim() ||
+    hero.summary;
+  const pairing = detail.recommendedPairing;
+  const pairingChipsHtml = pairing.companions
+    .map((comp) => {
+      const compSig = sanitizeHexColor(comp.signatureColor, DEFAULT_BRASS_COLOR);
+      return `<button type="button" class="bl-hs-pairing-chip" style="--bl-hs-comp-sig:${compSig}" data-action="inspect-hero" data-hero-id="${escapeHtml(comp.heroId)}" data-testid="pairing-chip-${escapeHtml(comp.heroId)}" title="点击检视 ${escapeHtml(comp.name)}（${escapeHtml(comp.roleLabel)}）"><i class="bl-hs-pairing-dot" aria-hidden="true"></i>${escapeHtml(comp.laneLabel)}·<strong>${escapeHtml(comp.name)}</strong><em>${escapeHtml(comp.roleLabel)}</em></button>`;
+    })
+    .join('<span class="bl-hs-pairing-plus" aria-hidden="true">+</span>');
+
   return `
     <div class="bl-hs-dossier-head" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}">
       <div class="bl-hs-dossier-emblem">${renderHeroSilhouetteSvg(hero.silhouette, sig, acc)}</div>
@@ -1297,6 +1517,7 @@ export function renderInspectedDossierHtml(
             <h2 class="bl-hs-dossier-name">${escapeHtml(hero.name)}</h2>
             <span class="bl-hs-dossier-title">${escapeHtml(hero.title)}</span>
             <span class="bl-hs-role-tag bl-hs-role-tag--dossier">${escapeHtml(detail.roleLabel)}</span>
+            <span class="bl-hs-diff-pill" role="img" data-testid="dossier-difficulty" title="操作难度：${diff.level}/5 星（${escapeHtml(diff.label)}）" aria-label="难度 ${diff.level}/5 星，${escapeHtml(diff.label)}">难度 ${renderDifficultyStarsHtml(diff.level)}<em>${escapeHtml(diff.label)}</em></span>
             <span class="bl-hs-slot-badge ${assignedSlotClass ? `bl-hs-slot-badge--${assignedSlotClass}` : 'bl-hs-slot-badge--bench'}">${escapeHtml(detail.slotLabel)}</span>
           </div>
           <div class="bl-hs-dossier-actions" role="group" aria-label="快速编入当前检视英雄">
@@ -1305,9 +1526,18 @@ export function renderInspectedDossierHtml(
             <button type="button" class="bl-hs-dossier-btn${c2Active ? ' bl-hs-dossier-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(detail.heroId)}" data-slot="companion2" data-testid="dossier-assign-companion2" aria-pressed="${c2Active ? 'true' : 'false'}">${c2Active ? '已在随从2' : '编入随从2'}</button>
           </div>
         </div>
-        <p class="bl-hs-dossier-summary">${escapeHtml(hero.summary)}</p>
+        <p class="bl-hs-dossier-summary" data-testid="dossier-oneliner" title="${escapeHtml(hero.summary)}"><span class="bl-hs-oneliner-tag">一句话定位</span><span>${escapeHtml(oneLiner)}</span></p>
         <div class="bl-hs-stats-strip">${statsStripHtml}</div>
       </div>
+    </div>
+
+    <div class="bl-hs-pairing-bar${pairing.isActiveInSquad ? ' bl-hs-pairing-bar--active' : ''}" data-testid="dossier-recommended-pairing">
+      <div class="bl-hs-pairing-info">
+        <span class="bl-hs-pairing-tag">推荐搭配</span>
+        <div class="bl-hs-pairing-chips">${pairingChipsHtml}</div>
+        <span class="bl-hs-pairing-reason" data-testid="pairing-synergy-reason" title="${escapeHtml(pairing.synergyReason)}">${escapeHtml(pairing.synergyReason)}</span>
+      </div>
+      <button type="button" class="bl-hs-pairing-apply${pairing.isActiveInSquad ? ' bl-hs-pairing-apply--active' : ''}" data-action="apply-hero-pairing" data-hero-id="${escapeHtml(detail.heroId)}" data-testid="apply-hero-pairing" aria-pressed="${pairing.isActiveInSquad ? 'true' : 'false'}">${pairing.isActiveInSquad ? '已套用搭配' : '一键套用搭配'}</button>
     </div>
 
     <div class="bl-hs-profile-grid">
@@ -1756,6 +1986,42 @@ export function mountHeroSelect(
     }
   }
 
+  function applyRecommendedPairing(heroId?: HeroId): void {
+    if (destroyed) {
+      return;
+    }
+    if (heroId !== undefined && !isCanonicalHero(heroId)) {
+      return;
+    }
+    const targetHeroId = heroId ?? currentVm.inspectedHeroId;
+    const nextSelection = applyHeroRecommendedPairing(targetHeroId);
+    if (!nextSelection) {
+      return;
+    }
+    const selectionChanged = !areSelectionsEqual(
+      currentVm.selection,
+      nextSelection,
+    );
+    const heroChanged = currentVm.inspectedHeroId !== targetHeroId;
+    if (!selectionChanged && !heroChanged) {
+      return;
+    }
+    if (heroChanged) {
+      inspectedSkillSlot = 'Q';
+    }
+    currentVm = buildHeroSelectViewModel({
+      ...nextSelection,
+      inspectedHeroId: targetHeroId,
+    });
+    render(currentVm);
+    if (heroChanged) {
+      actions.onInspectHero?.(targetHeroId);
+    }
+    if (selectionChanged) {
+      actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+    }
+  }
+
   function confirm(): SquadSelection {
     const confirmed = cloneSelection(currentVm.selection);
     if (!destroyed) {
@@ -1880,6 +2146,13 @@ export function mountHeroSelect(
         }
         break;
       }
+      case 'apply-hero-pairing': {
+        const heroId = actionEl.dataset.heroId;
+        if (heroId && isCanonicalHero(heroId)) {
+          applyRecommendedPairing(heroId);
+        }
+        break;
+      }
       case 'confirm-squad': {
         confirm();
         break;
@@ -1917,6 +2190,7 @@ export function mountHeroSelect(
     assignHero,
     setCompanionLane: updateCompanionLane,
     applyPreset,
+    applyRecommendedPairing,
     confirm,
     destroy(): void {
       if (destroyed) {

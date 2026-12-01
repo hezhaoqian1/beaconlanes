@@ -27,6 +27,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     signatureColor: '#C89B54',
     accentColor: '#F3D08A',
     silhouette: 'shield',
+    oneLineRole: '重盾护塔群嘲定身，最稳前排抗压',
+    difficulty: 1,
+    recommendedPairing: {
+      companionHeroIds: ['windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '自己前排控住兵潮，风翎稳杀首领、星火群清小怪。',
+    },
     summary: '稳守兵线的重盾铁壁，擅长顶盾聚怪、贴塔分担护盾并用大招将整波夜潮钉死在阵前。',
     strengths: [
       '群体嘲讽与大范围定身，能为塔与脆皮队友争取整段输出窗口',
@@ -181,6 +188,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     signatureColor: '#E67E22',
     accentColor: '#FFBA7A',
     silhouette: 'blade',
+    oneLineRole: '残血越战越猛，反震破盾单守强线',
+    difficulty: 4,
+    recommendedPairing: {
+      companionHeroIds: ['ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '铁壁顶线分压、灯语护盾救急，残血反打容错拉满。',
+    },
     summary: '以血换攻的孤锋战士，越残血越凶悍，凭借蓄势反震吸血与贯路大招单人撕裂正面兵潮。',
     strengths: [
       '低血量时获得高额增伤与攻速，正面残血反打与单守一路能力突出',
@@ -334,6 +348,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     signatureColor: '#38BDF8',
     accentColor: '#A5F3FC',
     silhouette: 'wing',
+    oneLineRole: '高机动切后斩首，击杀刷新位移',
+    difficulty: 5,
+    recommendedPairing: {
+      companionHeroIds: ['ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '铁壁扛线吸火、星火补足清兵，专心切入斩首精英。',
+    },
     summary: '高机动单体斩杀刺客，专职切入拔除敌方幽烛祭司、自爆体与词缀精英，击杀刷新位移疾行脱身。',
     strengths: [
       '全队最高移速与可重置瞬步，三路游走救火响应极快',
@@ -489,6 +510,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     signatureColor: '#F5C443',
     accentColor: '#FEF08A',
     silhouette: 'star',
+    oneLineRole: '聚怪星灼连锁，焦土陨星远程群清',
+    difficulty: 3,
+    recommendedPairing: {
+      companionHeroIds: ['ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '铁壁聚怪吃伤害、灯语保塔回蓝，放心交大清场。',
+    },
     summary: '掌控星灼连锁与区域封锁的远程法师，擅长聚怪回蓝、焦土减速并以落点陨星清空密集夜潮。',
     strengths: [
       '3 层星灼殉爆连锁，面对密集人海与分裂词缀时清线效率冠绝全队',
@@ -640,6 +668,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     signatureColor: '#4ADE80',
     accentColor: '#BBF7D0',
     silhouette: 'bow',
+    oneLineRole: '走位叠风速射，穿透清兵稳杀首领',
+    difficulty: 3,
+    recommendedPairing: {
+      companionHeroIds: ['ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '铁壁抗压定身、星火群清补控，五维完备最稳开荒。',
+    },
     summary: '依靠走位叠加风势的远程持续输出射手，兼具对飞行兵与攻城车的特化破甲及全路穿透狙杀能力。',
     strengths: [
       '全队最远基础射程与走 A 刷新风势机制，持续单体与穿线输出极强',
@@ -791,6 +826,13 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     signatureColor: '#FFF3B0',
     accentColor: '#FDBA74',
     silhouette: 'lantern',
+    oneLineRole: '回血护塔加速，全图群体无敌保底',
+    difficulty: 2,
+    recommendedPairing: {
+      companionHeroIds: ['ironwall', 'windplume'],
+      companionLanes: ['left', 'right'],
+      synergyReason: '铁壁前排稳住兵线、风翎安心输出，全图保塔无短板。',
+    },
     summary: '兼具保塔、治疗、加速与团队无敌的守望辅助，擅长在高压波次稳住防御塔血线并逆转首领爆发。',
     strengths: [
       '烽垣星盾可二选一保护英雄或大幅强化防御塔护盾与攻速，战略价值独特',

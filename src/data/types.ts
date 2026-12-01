@@ -138,6 +138,15 @@ export interface SkillDefinition {
   readonly upgradeNote: string;
 }
 
+export type HeroDifficulty = 1 | 2 | 3 | 4 | 5;
+
+export interface HeroRecommendedPairing {
+  readonly companionHeroIds: readonly [HeroId, HeroId];
+  readonly companionLanes: readonly [LaneId, LaneId];
+  /** 一句话说明为何这样搭配（阵容互补理由） */
+  readonly synergyReason: string;
+}
+
 export interface HeroDefinition {
   readonly id: HeroId;
   readonly name: string;
@@ -146,6 +155,12 @@ export interface HeroDefinition {
   readonly signatureColor: string;
   readonly accentColor: string;
   readonly silhouette: HeroSilhouette;
+  /** 一句话说清核心定位（用于选人卡片与档案首行，简洁完整不截断） */
+  readonly oneLineRole: string;
+  /** 操作上手难度星级（1 = 上手极易 ~ 5 = 高手专精） */
+  readonly difficulty: HeroDifficulty;
+  /** 以该英雄为主控时的推荐 2 名随从与分路搭配 */
+  readonly recommendedPairing: HeroRecommendedPairing;
   readonly summary: string;
   readonly strengths: readonly string[];
   readonly tradeoff: string;

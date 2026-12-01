@@ -6,13 +6,16 @@ import {
   DEFAULT_COMPANION_HERO_IDS,
   DEFAULT_COMPANION_LANES,
   DEFAULT_MAIN_HERO_ID,
+  HERO_DIFFICULTY_LABELS,
   SQUAD_PRESETS,
   analyzeSquadCoverage,
+  applyHeroRecommendedPairing,
   applySquadPreset,
   assignHeroToSlot,
   buildHeroRecommendedItems,
   buildHeroSelectViewModel,
   escapeHtml,
+  formatDifficultyStars,
   mountHeroSelect,
   renderHeroSelectHeaderHtml,
   renderHeroSelectHtml,
@@ -613,11 +616,16 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       ...base.inspectedHero.hero,
       name: xss,
       title: xss,
+      oneLineRole: xss,
       summary: xss,
       strengths: [xss],
       tradeoff: xss,
       signatureColor: badColor,
       accentColor: badColor,
+      recommendedPairing: {
+        ...base.inspectedHero.hero.recommendedPairing,
+        synergyReason: xss,
+      },
       passive: {
         ...base.inspectedHero.passive,
         name: xss,
@@ -659,6 +667,8 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
           ? {
               ...card,
               hero: evilHero,
+              oneLineRole: xss,
+              recommendedPairingNames: xss,
               signatureColor: badColor,
               accentColor: badColor,
               slotBadgeText: xss,
@@ -668,6 +678,22 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       inspectedHero: {
         ...base.inspectedHero,
         hero: evilHero,
+        oneLineRole: xss,
+        recommendedPairing: {
+          ...base.inspectedHero.recommendedPairing,
+          synergyReason: xss,
+          summaryNames: xss,
+          companions: [
+            {
+              ...base.inspectedHero.recommendedPairing.companions[0],
+              name: xss,
+              roleLabel: xss,
+              signatureColor: badColor,
+              accentColor: badColor,
+            },
+            base.inspectedHero.recommendedPairing.companions[1],
+          ],
+        },
         signatureColor: badColor,
         accentColor: badColor,
         slotLabel: xss,
@@ -1343,5 +1369,135 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(lkVm.inspectedHero.skills.find((s) => s.slot === 'R')!.rangeLabel).toBe(
       '全图友军 · 塔圈 420',
     );
+  });
+
+  it('surfaces one-line role positioning, 1-5 star difficulty ratings, and one-click per-hero recommended pairings', () => {
+    // 难度星级边界消毒与文案映射
+    expect(formatDifficultyStars(1)).toEqual({
+      level: 1,
+      filled: 1,
+      empty: 4,
+      starsText: '★☆☆☆☆',
+      label: HERO_DIFFICULTY_LABELS[1],
+    });
+    expect(formatDifficultyStars(5)).toEqual({
+      level: 5,
+      filled: 5,
+      empty: 0,
+      starsText: '★★★★★',
+      label: HERO_DIFFICULTY_LABELS[5],
+    });
+    expect(formatDifficultyStars(0).level).toBe(1);
+    expect(formatDifficultyStars(99).level).toBe(5);
+    expect(formatDifficultyStars(Number.NaN).level).toBe(3);
+
+    // 全部 6 名英雄：一句话定位、1~5 星难度与推荐搭配均完整渲染且互不重复
+    for (const hero of HERO_LIST) {
+      const pairingSel = applyHeroRecommendedPairing(hero.id);
+      expect(pairingSel).not.toBeNull();
+      expect(pairingSel!.mainHeroId).toBe(hero.id);
+      expect(new Set([pairingSel!.mainHeroId, ...pairingSel!.companionHeroIds]).size).toBe(3);
+
+      const vm = buildHeroSelectViewModel({
+        ...pairingSel!,
+        inspectedHeroId: hero.id,
+      });
+      expect(vm.inspectedHero.oneLineRole).toBe(hero.oneLineRole);
+      expect(vm.inspectedHero.difficulty).toBe(hero.difficulty);
+      expect(vm.inspectedHero.difficultyStars).toHaveLength(5);
+      expect(vm.inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
+      expect(vm.inspectedHero.recommendedPairing.synergyReason).toBe(
+        hero.recommendedPairing.synergyReason,
+      );
+
+      // 随从 1/2 对调（保持相同英雄与相同分路）同样识别为已套用推荐搭配
+      const swappedVm = buildHeroSelectViewModel({
+        mainHeroId: pairingSel!.mainHeroId,
+        companionHeroIds: [
+          pairingSel!.companionHeroIds[1],
+          pairingSel!.companionHeroIds[0],
+        ],
+        companionLanes: [
+          pairingSel!.companionLanes[1],
+          pairingSel!.companionLanes[0],
+        ],
+        inspectedHeroId: hero.id,
+      });
+      expect(swappedVm.inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
+
+      const html = renderHeroSelectHtml(vm, 'Q');
+      expect(html).toContain('data-testid="pick-flow-steps"');
+      expect(html).toContain(`data-testid="hero-difficulty-${hero.id}"`);
+      expect(html).toContain(`data-testid="hero-oneliner-${hero.id}"`);
+      expect(html).toContain(`data-testid="hero-card-pairing-${hero.id}"`);
+      expect(html).toContain('data-testid="dossier-difficulty"');
+      expect(html).toContain('data-testid="dossier-oneliner"');
+      expect(html).toContain('data-testid="dossier-recommended-pairing"');
+      expect(html).toContain(hero.oneLineRole);
+      expect(html).toContain(hero.recommendedPairing.synergyReason);
+    }
+
+    // 非法 / 原型链英雄 ID 安全返回 null
+    expect(applyHeroRecommendedPairing('__proto__')).toBeNull();
+    expect(applyHeroRecommendedPairing('unknown_hero')).toBeNull();
+
+    // DOM 实机交互：点推荐搭档筹码跳检视，点「一键套用搭配」应用星火术士推荐组合
+    withStubDom((_doc, container) => {
+      const onSelectionChange = vi.fn();
+      const onInspectHero = vi.fn();
+      const handle = mountHeroSelect(container as unknown as HTMLElement, {
+        onConfirm: vi.fn(),
+        onSelectionChange,
+        onInspectHero,
+      });
+      const root = container.children[0]!;
+      const clickByTestId = (testId: string): void => {
+        const el = root.querySelector(`[data-testid="${testId}"]`);
+        expect(el).not.toBeNull();
+        root.dispatch('pointerdown', { target: el });
+        root.dispatch('click', { target: el });
+      };
+
+      // 默认风翎配铁壁+星火，推荐搭配默认已激活
+      expect(handle.getViewModel().inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
+      expect(
+        root.querySelector('[data-testid="apply-hero-pairing"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      // 点击推荐搭配里的「星火术士」筹码 -> 切去检视星火术士
+      clickByTestId('pairing-chip-starspark');
+      expect(handle.getViewModel().inspectedHeroId).toBe('starspark');
+      expect(onInspectHero).toHaveBeenLastCalledWith('starspark');
+      expect(
+        handle.getViewModel().inspectedHero.recommendedPairing.isActiveInSquad,
+      ).toBe(false);
+
+      // 点击「一键套用搭配」-> 立即切换为 星火术士主控 + 铁壁(左路) + 灯语者(右路)
+      clickByTestId('apply-hero-pairing');
+      expect(handle.getSelection()).toEqual({
+        mainHeroId: 'starspark',
+        companionHeroIds: ['ironwall', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+      });
+      expect(
+        handle.getViewModel().inspectedHero.recommendedPairing.isActiveInSquad,
+      ).toBe(true);
+      expect(onSelectionChange).toHaveBeenCalledTimes(1);
+
+      // Handle API 直接套用断潮客推荐搭配 -> 自动匹配 fortress_sustain 预设
+      handle.applyRecommendedPairing('tidebreaker');
+      expect(handle.getSelection()).toEqual({
+        mainHeroId: 'tidebreaker',
+        companionHeroIds: ['ironwall', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+      });
+      expect(handle.getViewModel().activePresetId).toBe('fortress_sustain');
+
+      // 非法 heroId 调用 applyRecommendedPairing 应安全无操作，不篡改当前编队
+      handle.applyRecommendedPairing('__proto__' as unknown as HeroId);
+      expect(handle.getSelection().mainHeroId).toBe('tidebreaker');
+
+      handle.destroy();
+    });
   });
 });

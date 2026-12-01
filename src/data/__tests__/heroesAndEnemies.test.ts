@@ -109,6 +109,34 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expect(isBrightRed(hero.accentColor)).toBe(false);
       expect(hero.name.trim().length).toBeGreaterThan(0);
       expect(hero.title.trim().length).toBeGreaterThan(0);
+      expect(hero.oneLineRole.trim().length).toBeGreaterThanOrEqual(8);
+      expect(hero.oneLineRole.trim().length).toBeLessThanOrEqual(20);
+      expect(Number.isInteger(hero.difficulty)).toBe(true);
+      expect(hero.difficulty).toBeGreaterThanOrEqual(1);
+      expect(hero.difficulty).toBeLessThanOrEqual(5);
+      expect(hero.recommendedPairing.companionHeroIds).toHaveLength(2);
+      expect(hero.recommendedPairing.companionLanes).toHaveLength(2);
+      expect(hero.recommendedPairing.companionHeroIds[0]).not.toBe(hero.id);
+      expect(hero.recommendedPairing.companionHeroIds[1]).not.toBe(hero.id);
+      expect(hero.recommendedPairing.companionHeroIds[0]).not.toBe(
+        hero.recommendedPairing.companionHeroIds[1],
+      );
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          HERO_MAP,
+          hero.recommendedPairing.companionHeroIds[0],
+        ),
+      ).toBe(true);
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          HERO_MAP,
+          hero.recommendedPairing.companionHeroIds[1],
+        ),
+      ).toBe(true);
+      expect(hero.recommendedPairing.companionLanes[0]).not.toBe(
+        hero.recommendedPairing.companionLanes[1],
+      );
+      expect(hero.recommendedPairing.synergyReason.trim().length).toBeGreaterThan(0);
       expect(hero.summary.trim().length).toBeGreaterThan(0);
       expect(hero.tradeoff.trim().length).toBeGreaterThan(0);
       expect(hero.strengths.length).toBeGreaterThanOrEqual(2);
@@ -117,6 +145,10 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expect(getHeroDefinition(hero.id)).toBe(hero);
       expect(HERO_MAP[hero.id]).toBe(hero);
     }
+
+    const difficulties = HERO_LIST.map((h) => h.difficulty);
+    expect(Math.min(...difficulties)).toBeLessThanOrEqual(2);
+    expect(Math.max(...difficulties)).toBeGreaterThanOrEqual(4);
   });
 
   it('matches exact spec identities, colors, silhouettes, skill names, and recommended items for all 6 heroes', () => {
