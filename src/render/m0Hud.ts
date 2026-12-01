@@ -11,7 +11,11 @@ import {
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
-import { WOODLAND_CROSSINGS } from '../sim/lanes/map.ts';
+import {
+  getBattlefieldMapConfig,
+  TWIN_ALTAR_SPEC,
+} from '../sim/lanes/map.ts';
+import type { AstralAltarView } from '../sim/core/world.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
   DEFAULT_DIFFICULTY,
@@ -1625,6 +1629,50 @@ const HUD_CSS = `
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.bl-hud-altar-chip {
+  pointer-events: auto;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 184, 75, 0.52);
+  background: linear-gradient(90deg, rgba(20, 32, 62, 0.92), rgba(26, 36, 68, 0.92));
+  color: #f3dc9e;
+  font-size: 11px;
+  font-weight: 700;
+  transition: border-color 140ms ease, filter 120ms ease;
+}
+.bl-hud-altar-chip:hover {
+  filter: brightness(1.1);
+}
+.bl-hud-altar-chip.is-visible {
+  display: flex;
+}
+.bl-hud-altar-chip.is-ally {
+  border-color: rgba(61, 224, 154, 0.8);
+  background: linear-gradient(90deg, rgba(14, 52, 48, 0.94), rgba(20, 44, 52, 0.94));
+  color: #8bf7c7;
+}
+.bl-hud-altar-chip.is-enemy {
+  border-color: rgba(255, 59, 92, 0.85);
+  background: linear-gradient(90deg, rgba(64, 16, 32, 0.94), rgba(44, 14, 30, 0.94));
+  color: #ff9eb0;
+}
+.bl-hud-altar-chip.is-contested {
+  border-color: rgba(246, 200, 92, 0.88);
+  background: linear-gradient(90deg, rgba(56, 42, 16, 0.94), rgba(40, 32, 20, 0.94));
+  color: #ffe399;
+}
+.bl-hud-altar-meta {
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 /* Screen-edge offscreen lane danger warnings */
 .bl-hud-edge-alert {
@@ -2055,6 +2103,11 @@ export class M0Hud {
   private readonly beastChipMetaEl: HTMLSpanElement;
   private currentBeastPos: Vec2 | null = null;
   private lastBeastChipKey = '';
+  private readonly altarChipEl: HTMLButtonElement;
+  private readonly altarChipLabelEl: HTMLSpanElement;
+  private readonly altarChipMetaEl: HTMLSpanElement;
+  private currentAltarView: AstralAltarView | null = null;
+  private lastAltarChipKey = '';
 
   private readonly onboardingEl: HTMLElement;
   private readonly onboardingBadgeEl: HTMLSpanElement;
@@ -2225,6 +2278,10 @@ export class M0Hud {
       pill.textContent = `${LANE_LABELS[lane]}\n稳固`;
       this.bindListener(pill, 'click', () => {
         pill.blur();
+        if (lane === 'mid' && this.currentAltarView) {
+          this.callbacks.onFocusPoint?.(this.currentAltarView.pos);
+          return;
+        }
         this.callbacks.onFocusLane?.(lane);
       });
       this.lanePillWrap.append(pill);
@@ -2476,6 +2533,21 @@ export class M0Hud {
       }
     });
 
+    this.altarChipEl = document.createElement('button');
+    this.altarChipEl.type = 'button';
+    this.altarChipEl.className = 'bl-hud-altar-chip';
+    this.altarChipEl.dataset.testid = 'hud-altar-pill';
+    this.altarChipLabelEl = document.createElement('span');
+    this.altarChipMetaEl = document.createElement('span');
+    this.altarChipMetaEl.className = 'bl-hud-altar-meta';
+    this.altarChipEl.append(this.altarChipLabelEl, this.altarChipMetaEl);
+    this.bindListener(this.altarChipEl, 'click', () => {
+      this.altarChipEl.blur();
+      if (this.currentAltarView) {
+        this.callbacks.onFocusPoint?.(this.currentAltarView.pos);
+      }
+    });
+
     actionsRow.append(this.campBtn, this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
     topRight.append(
       this.modeBadgeEl,
@@ -2483,6 +2555,7 @@ export class M0Hud {
       statsRow,
       beaconBlock,
       towerMatrixEl,
+      this.altarChipEl,
       this.beastChipEl,
       actionsRow,
     );
@@ -2964,6 +3037,9 @@ export class M0Hud {
     this.currentRepairTowerId = null;
     this.lastRepairBtnText = '';
     this.matchDifficulty = DEFAULT_DIFFICULTY;
+    this.currentAltarView = null;
+    this.lastAltarChipKey = '';
+    this.altarChipEl.className = 'bl-hud-altar-chip';
     this.lastRepairBtnTitle = '';
     this.currentRebuildTowerId = null;
     this.currentRebuildFocusLane = null;
@@ -3077,6 +3153,54 @@ export class M0Hud {
     }
     this.matchDifficulty = parseDifficulty(difficulty);
     this.lastEndModalKey = '';
+  }
+
+  setAltarView(altar: AstralAltarView | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.currentAltarView = altar;
+    if (!altar) {
+      if (this.lastAltarChipKey !== 'hidden') {
+        this.lastAltarChipKey = 'hidden';
+        this.altarChipEl.className = 'bl-hud-altar-chip';
+      }
+      return;
+    }
+    const pct = Math.round(Math.abs(altar.control));
+    const sec = Math.ceil(altar.buffRemainingTicks / SIM_TICK_RATE);
+    let stateClass = 'is-visible';
+    let label = '✦ 星渊古坛';
+    let meta = altar.active ? '中立 0%' : 'W2 开启争夺';
+    if (altar.owner === 'ally') {
+      stateClass = 'is-visible is-ally';
+      label = '✦ 星坛共鸣';
+      meta = sec > 0 ? `友军增益 ${sec}s` : '已占领';
+    } else if (altar.owner === 'enemy') {
+      stateClass = 'is-visible is-enemy';
+      label = '⚠ 夜潮蚀坛';
+      meta = sec > 0 ? `敌潮狂涌 ${sec}s` : '已失守';
+    } else if (altar.contested) {
+      stateClass = 'is-visible is-contested';
+      label = '⚔ 星坛争夺中';
+      meta = `${altar.control >= 0 ? '友' : '敌'} ${pct}%`;
+    } else if (altar.control > 0.5) {
+      stateClass = 'is-visible is-ally';
+      label = '✦ 占领星坛中';
+      meta = `友方 ${pct}%`;
+    } else if (altar.control < -0.5) {
+      stateClass = 'is-visible is-enemy';
+      label = '⚠ 敌袭星坛';
+      meta = `夜潮 ${pct}%`;
+    }
+    const key = `${stateClass}|${label}|${meta}`;
+    if (key !== this.lastAltarChipKey) {
+      this.lastAltarChipKey = key;
+      this.altarChipEl.className = `bl-hud-altar-chip ${stateClass}`;
+      this.altarChipLabelEl.textContent = label;
+      this.altarChipMetaEl.textContent = meta;
+      this.altarChipEl.title = '点击切镜至中央「星渊古坛」(600, 820) — 占领获全队攻速/移速与天矛支援';
+    }
   }
 
   setSettlementSummary(
@@ -3840,7 +3964,7 @@ export class M0Hud {
         this.prevLeakingByLane[lane] = false;
       }
 
-      // 2. Top-left minimap 3-lane urgency pills
+      // 2. Top-left minimap 3-lane urgency pills (middle pill dynamically tracks Central Astral Altar on Map 2)
       if (isMultiLane && active) {
         const tag = status.isLeaking
           ? status.leakKind === 'bypass'
@@ -3860,6 +3984,27 @@ export class M0Hud {
         }
         pill.classList.toggle('is-pressure', status.urgency === 'pressure');
         pill.classList.toggle('is-critical', status.urgency === 'critical');
+      } else if (isMultiLane && lane === 'mid' && this.currentAltarView) {
+        const av = this.currentAltarView;
+        const altarTag =
+          av.owner === 'ally'
+            ? '共鸣'
+            : av.owner === 'enemy'
+              ? '失守!'
+              : av.contested
+                ? '争夺'
+                : av.control < -0.5
+                  ? '敌袭!'
+                  : av.active
+                    ? '中立'
+                    : '待启';
+        const pillText = `星坛 ${altarTag}`;
+        if (pillText !== this.lastLanePillText[lane]) {
+          this.lastLanePillText[lane] = pillText;
+          pill.textContent = pillText;
+        }
+        pill.classList.toggle('is-pressure', av.contested || av.control > 0.5);
+        pill.classList.toggle('is-critical', av.owner === 'enemy' || av.control < -0.5);
       }
 
       // 3. Screen-edge offscreen lane danger warnings (active enemies / leaking / critical)
@@ -4331,6 +4476,15 @@ export class M0Hud {
     const multiLane = report.lanes.length > 1;
     this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
     if (multiLane) {
+      this.modalLanesEl.style.gridTemplateColumns = `repeat(${Math.max(2, Math.min(3, report.lanes.length))}, 1fr)`;
+      const activeLaneSet = new Set(report.lanes.map((l) => l.lane));
+      for (let i = 0; i < ALL_LANES.length; i++) {
+        const lane = ALL_LANES[i];
+        const chip = this.modalLaneChips[lane];
+        if (chip) {
+          chip.style.display = activeLaneSet.has(lane) ? '' : 'none';
+        }
+      }
       for (let i = 0; i < report.lanes.length; i++) {
         const laneData = report.lanes[i];
         const chip = this.modalLaneChips[laneData.lane];
@@ -4616,10 +4770,16 @@ export class M0Hud {
 
     const bosses = report ? report.bossesSlain : this.matchBossesSlain;
     const beasts = report ? report.beastsSlain : this.matchBeastsSlain;
-    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}`;
+    const altarSuffix =
+      report && report.mapId === 'twin_altar'
+        ? ` · 星坛 ${report.altarAllyCaptures}胜/${report.altarEnemyCaptures}失`
+        : '';
+    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}`;
+    const mapCfg = getBattlefieldMapConfig(report?.mapId);
+    const mapPrefix = report && report.mapId !== 'three_lane' ? `${mapCfg.name} · ` : '';
     this.modalSeedEl.textContent =
       view.activeLanes.length > 1
-        ? `${diffCfg.badgeLabel} · 确定性种子 #${view.seed}`
+        ? `${mapPrefix}${diffCfg.badgeLabel} · 确定性种子 #${view.seed}`
         : `确定性种子 #${view.seed}`;
   }
 
@@ -4780,13 +4940,15 @@ export class M0Hud {
     const mapX = (wx: number) => offsetX + wx * scale;
     const mapY = (wy: number) => offsetY + wy * scale;
 
-    // Cross-lane woodland footpaths on 3-lane minimap
+    // Cross-lane woodland footpaths on multi-lane minimap
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
+    const isTwinAltar = lanes.length === 2 && !lanes.includes('mid');
+    const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
     if (lanes.length > 1) {
       ctx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
       ctx.lineWidth = 2;
-      for (let c = 0; c < WOODLAND_CROSSINGS.length; c++) {
-        const path = WOODLAND_CROSSINGS[c];
+      for (let c = 0; c < mapCfg.woodlandCrossings.length; c++) {
+        const path = mapCfg.woodlandCrossings[c];
         ctx.beginPath();
         for (let p = 0; p < path.length; p++) {
           const px = mapX(path[p].x);
@@ -4795,6 +4957,53 @@ export class M0Hud {
           else ctx.lineTo(px, py);
         }
         ctx.stroke();
+      }
+      // Twin-Altar central rift axis & live Astral Altar marker
+      if (isTwinAltar) {
+        const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
+        const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
+        const rx = mapX(TWIN_ALTAR_SPEC.raiderSpawnPos.x);
+        const ry = mapY(TWIN_ALTAR_SPEC.raiderSpawnPos.y);
+        ctx.strokeStyle = 'rgba(130, 96, 198, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+
+        // Central north raider rift marker
+        ctx.fillStyle = '#9c5cff';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Live Central Astral Altar ring/diamond
+        const av = this.currentAltarView;
+        const altarColor =
+          av?.owner === 'ally'
+            ? '#3de09a'
+            : av?.owner === 'enemy'
+              ? '#ff3b5c'
+              : av?.contested
+                ? '#f5c443'
+                : av && av.control > 0
+                  ? '#6ee7b7'
+                  : av && av.control < 0
+                    ? '#ff6b86'
+                    : '#d6b36a';
+        ctx.strokeStyle = altarColor;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(ax, ay, Math.max(6, TWIN_ALTAR_SPEC.radius * scale), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = altarColor;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay - 4.2);
+        ctx.lineTo(ax + 4.2, ay);
+        ctx.lineTo(ax, ay + 4.2);
+        ctx.lineTo(ax - 4.2, ay);
+        ctx.closePath();
+        ctx.fill();
       }
     }
 

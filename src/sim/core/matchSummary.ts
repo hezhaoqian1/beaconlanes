@@ -1,10 +1,12 @@
 import type {
+  BattlefieldMapId,
   EntityId,
   HeroId,
   LaneId,
   TowerTier,
 } from '../contracts.ts';
 import { DEFAULT_DIFFICULTY, type GameDifficulty } from './difficulty.ts';
+import { DEFAULT_MAP_ID } from '../lanes/map.ts';
 
 export type MatchSummaryMode = 'm0_single_lane' | 'standard_three_lane';
 
@@ -84,6 +86,7 @@ export interface MatchHighlight {
 
 export interface MatchSummaryReport {
   readonly mode: MatchSummaryMode;
+  readonly mapId: BattlefieldMapId;
   readonly difficulty: GameDifficulty;
   readonly victory: boolean;
   readonly wave: number;
@@ -97,6 +100,8 @@ export interface MatchSummaryReport {
   readonly beaconMaxHp: number;
   readonly bossesSlain: number;
   readonly beastsSlain: number;
+  readonly altarAllyCaptures: number;
+  readonly altarEnemyCaptures: number;
   readonly fatalWave: number | null;
   readonly fatalLane: LaneId | null;
   readonly fatalAttackerName: string | null;
@@ -108,6 +113,7 @@ export interface MatchSummaryReport {
 
 export interface BuildMatchSummaryInput {
   readonly mode: MatchSummaryMode;
+  readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
   readonly victory: boolean;
   readonly wave: number;
@@ -121,6 +127,8 @@ export interface BuildMatchSummaryInput {
   readonly beaconMaxHp: number;
   readonly bossesSlain: number;
   readonly beastsSlain: number;
+  readonly altarAllyCaptures?: number;
+  readonly altarEnemyCaptures?: number;
   readonly fatalWave: number | null;
   readonly fatalLane: LaneId | null;
   readonly fatalAttackerName: string | null;
@@ -532,6 +540,7 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
 
   return {
     mode: input.mode,
+    mapId: input.mapId ?? DEFAULT_MAP_ID,
     difficulty: input.difficulty ?? DEFAULT_DIFFICULTY,
     victory: input.victory,
     wave: input.wave,
@@ -545,6 +554,8 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
     beaconMaxHp: Math.max(1, Math.ceil(input.beaconMaxHp)),
     bossesSlain: input.bossesSlain,
     beastsSlain: input.beastsSlain,
+    altarAllyCaptures: Math.max(0, Math.floor(input.altarAllyCaptures ?? 0)),
+    altarEnemyCaptures: Math.max(0, Math.floor(input.altarEnemyCaptures ?? 0)),
     fatalWave: input.fatalWave,
     fatalLane: input.fatalLane,
     fatalAttackerName: input.fatalAttackerName,

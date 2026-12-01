@@ -1751,4 +1751,45 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('synthesizes and dispatches Astral Altar ally & enemy capture audio cues cleanly', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    const makeZone = (id: number, label: string, isDangerToPlayer: boolean): ZoneEffectState => ({
+      id,
+      team: isDangerToPlayer ? 'enemy' : 'ally',
+      sourceId: 1,
+      pos: { x: 600, y: 820 },
+      radius: 148,
+      remainingTicks: 30,
+      totalTicks: 36,
+      color: isDangerToPlayer ? 0xff3b5c : 0x3de09a,
+      isDangerToPlayer,
+      label,
+    });
+
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    expect(syncHeroZoneAudio([makeZone(1101, '星坛共鸣', false)], 60, seen, engine)).toBeNull();
+    const oscAfterAlly = fakeCtx.oscillators.length;
+    expect(oscAfterAlly).toBeGreaterThanOrEqual(osc0 + 4);
+
+    fakeCtx.currentTime = 2.0;
+    expect(syncHeroZoneAudio([makeZone(1102, '夜潮蚀坛', true)], 120, seen, engine)).toBeNull();
+    const oscAfterEnemy = fakeCtx.oscillators.length;
+    expect(oscAfterEnemy).toBeGreaterThanOrEqual(oscAfterAlly + 2);
+
+    engine.setMuted(true);
+    fakeCtx.currentTime = 4.0;
+    expect(engine.triggerAlertCue('altar_ally_captured', 240)).toBe(false);
+    expect(engine.triggerAlertCue('altar_enemy_captured', 240)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterEnemy);
+
+    engine.dispose();
+  });
 });

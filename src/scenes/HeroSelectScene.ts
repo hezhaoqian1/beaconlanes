@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { HeroId } from '../sim/contracts.ts';
+import type { BattlefieldMapId, HeroId } from '../sim/contracts.ts';
 import {
   ALL_DIFFICULTIES,
   DEFAULT_DIFFICULTY,
@@ -10,6 +10,15 @@ import {
   saveDifficulty,
   type GameDifficulty,
 } from '../sim/core/difficulty.ts';
+import {
+  ALL_MAP_IDS,
+  DEFAULT_MAP_ID,
+  getBattlefieldMapConfig,
+  isBattlefieldMapId,
+  loadSavedMapId,
+  parseMapId,
+  saveMapId,
+} from '../sim/lanes/map.ts';
 import {
   MILESTONE_BADGES,
   computeDailyChallengeSeed,
@@ -32,6 +41,7 @@ export interface HeroSelectSceneInitData {
   seed?: number;
   dailyChallengeDateKey?: string;
   difficulty?: GameDifficulty;
+  mapId?: BattlefieldMapId;
 }
 
 type RunLaunchMode = 'standard' | 'daily';
@@ -276,12 +286,21 @@ function parseDifficultyFromQuery(): GameDifficulty | null {
   return raw && isGameDifficulty(raw) ? raw : null;
 }
 
+function parseMapIdFromQuery(): BattlefieldMapId | null {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
+    return null;
+  }
+  const raw = new URLSearchParams(window.location.search).get('map')?.trim().toLowerCase();
+  return raw && isBattlefieldMapId(raw) ? raw : null;
+}
+
 function shouldSkipHeroSelectByQuery(): {
   skip: boolean;
   mode?: 'm0_single_lane' | 'standard_three_lane';
   heroId?: HeroId;
   dailyChallengeDateKey?: string;
   difficulty?: GameDifficulty;
+  mapId?: BattlefieldMapId;
 } {
   if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
     return { skip: false };
@@ -289,6 +308,7 @@ function shouldSkipHeroSelectByQuery(): {
   const params = new URLSearchParams(window.location.search);
   const rawMode = params.get('mode');
   const queryDifficulty = parseDifficultyFromQuery();
+  const queryMapId = parseMapIdFromQuery();
   if (rawMode === 'm0' || rawMode === 'm0_single_lane') {
     return { skip: true, mode: 'm0_single_lane' };
   }
@@ -302,6 +322,7 @@ function shouldSkipHeroSelectByQuery(): {
       ...(rawHero ? { heroId: rawHero } : {}),
       ...(queryDailyKey ? { dailyChallengeDateKey: queryDailyKey } : {}),
       ...(queryDifficulty ? { difficulty: queryDifficulty } : {}),
+      ...(queryMapId ? { mapId: queryMapId } : {}),
     };
   }
   return { skip: false };
@@ -351,6 +372,7 @@ export class HeroSelectScene extends Phaser.Scene {
   private initData: HeroSelectSceneInitData = {};
   private runMode: RunLaunchMode = 'standard';
   private difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
+  private mapId: BattlefieldMapId = DEFAULT_MAP_ID;
   private todayDateKey = formatDailyDateKey();
   private todayDailySeed = computeDailyChallengeSeed(this.todayDateKey);
   private fitRafId: number | null = null;
@@ -384,6 +406,11 @@ export class HeroSelectScene extends Phaser.Scene {
             : this.initData.difficulty
               ? { difficulty: this.initData.difficulty }
               : {}),
+          ...(bypass.mapId
+            ? { mapId: bypass.mapId }
+            : this.initData.mapId
+              ? { mapId: this.initData.mapId }
+              : {}),
         });
         return;
       }
@@ -396,6 +423,9 @@ export class HeroSelectScene extends Phaser.Scene {
     this.difficulty = this.initData.difficulty
       ? parseDifficulty(this.initData.difficulty)
       : (parseDifficultyFromQuery() ?? loadSavedDifficulty());
+    this.mapId = this.initData.mapId
+      ? parseMapId(this.initData.mapId)
+      : (parseMapIdFromQuery() ?? loadSavedMapId());
 
     this.cameras.main.setBackgroundColor('#090d1f');
     this.drawBackdropAstrolabe();
@@ -517,13 +547,15 @@ export class HeroSelectScene extends Phaser.Scene {
     standardBtn.type = 'button';
     standardBtn.className = 'bl-hs-m3-mode-btn';
     standardBtn.dataset.testid = 'mode-standard-btn';
-    standardBtn.textContent = '常规出征';
+    standardBtn.textContent = '常规';
+    standardBtn.title = '常规出征（随机确定性种子）';
 
     const dailyBtn = document.createElement('button');
     dailyBtn.type = 'button';
     dailyBtn.className = 'bl-hs-m3-mode-btn';
     dailyBtn.dataset.testid = 'mode-daily-btn';
-    dailyBtn.textContent = `☀ 每日挑战 · ${this.todayDateKey}`;
+    dailyBtn.textContent = `☀ 每日 · ${this.todayDateKey.slice(5)}`;
+    dailyBtn.title = `每日挑战 · ${this.todayDateKey}（固定种子 #${this.todayDailySeed}）`;
 
     const syncToggleUi = (): void => {
       standardBtn.classList.toggle('is-active', this.runMode === 'standard');
@@ -548,6 +580,53 @@ export class HeroSelectScene extends Phaser.Scene {
     });
     syncToggleUi();
     toggle.append(standardBtn, dailyBtn);
+
+    // Compact 2-way Battlefield Map switcher ([三路 | 双翼星坛])
+    const mapGroup = document.createElement('div');
+    mapGroup.className = 'bl-hs-m3-diff-group';
+    mapGroup.dataset.testid = 'map-selector';
+    const mapLabel = document.createElement('span');
+    mapLabel.className = 'bl-hs-m3-diff-label';
+    mapLabel.textContent = '地图';
+    const mapToggle = document.createElement('div');
+    mapToggle.className = 'bl-hs-m3-toggle';
+    mapToggle.setAttribute('role', 'radiogroup');
+    mapToggle.setAttribute('aria-label', '战场地图选择');
+
+    const mapButtons: Array<{ id: BattlefieldMapId; el: HTMLButtonElement }> = [];
+    const syncMapUi = (): void => {
+      for (let i = 0; i < mapButtons.length; i++) {
+        const { id, el } = mapButtons[i];
+        const active = this.mapId === id;
+        el.classList.toggle('is-active', active);
+        el.setAttribute('aria-checked', String(active));
+      }
+    };
+    for (let i = 0; i < ALL_MAP_IDS.length; i++) {
+      const mId = ALL_MAP_IDS[i];
+      const cfg = getBattlefieldMapConfig(mId);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bl-hs-m3-diff-btn';
+      btn.dataset.testid = `map-btn-${mId}`;
+      btn.dataset.mapId = mId;
+      btn.setAttribute('role', 'radio');
+      btn.textContent = cfg.shortLabel;
+      btn.title = `${cfg.name}（${cfg.tag}）：${cfg.description}`;
+      const onMapClick = (): void => {
+        this.mapId = mId;
+        saveMapId(mId);
+        syncMapUi();
+      };
+      btn.addEventListener('click', onMapClick);
+      this.cleanupListeners.push(() => {
+        btn.removeEventListener('click', onMapClick);
+      });
+      mapButtons.push({ id: mId, el: btn });
+      mapToggle.append(btn);
+    }
+    syncMapUi();
+    mapGroup.append(mapLabel, mapToggle);
 
     const diffGroup = document.createElement('div');
     diffGroup.className = 'bl-hs-m3-diff-group';
@@ -623,7 +702,7 @@ export class HeroSelectScene extends Phaser.Scene {
     quickDailyBtn.className = 'bl-hs-m3-quick-btn';
     quickDailyBtn.dataset.testid = 'daily-quick-launch';
     quickDailyBtn.title = `使用当日固定种子 #${this.todayDailySeed} 与推荐阵容「${featured.title}」立即出征`;
-    quickDailyBtn.textContent = '今日每日挑战出征';
+    quickDailyBtn.textContent = '每日速战';
     const onQuickDaily = (): void => {
       this.launchBattle(
         {
@@ -639,7 +718,7 @@ export class HeroSelectScene extends Phaser.Scene {
       quickDailyBtn.removeEventListener('click', onQuickDaily);
     });
 
-    left.append(toggle, diffGroup, dailyMeta, quickDailyBtn);
+    left.append(toggle, mapGroup, diffGroup, dailyMeta, quickDailyBtn);
 
     const right = document.createElement('div');
     right.className = 'bl-hs-m3-right';
@@ -714,6 +793,7 @@ export class HeroSelectScene extends Phaser.Scene {
       squad: confirmed,
       dailyChallengeDateKey,
       difficulty: this.difficulty,
+      mapId: this.mapId,
     });
   }
 

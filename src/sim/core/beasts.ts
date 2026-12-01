@@ -119,10 +119,15 @@ export function getBeastForWave(wave: number): BeastDefinition | undefined {
   return undefined;
 }
 
-export function pickBeastLair(seed: number, wave: number): WoodlandLair {
+export function pickBeastLair(
+  seed: number,
+  wave: number,
+  lairs: readonly WoodlandLair[] = WOODLAND_LAIRS,
+): WoodlandLair {
+  const pool = lairs.length > 0 ? lairs : WOODLAND_LAIRS;
   const tierIdx = wave === 6 ? 0 : wave === 12 ? 1 : 2;
-  const idx = ((seed >>> 0) + tierIdx) % WOODLAND_LAIRS.length;
-  return WOODLAND_LAIRS[idx] ?? WOODLAND_LAIRS[0];
+  const idx = ((seed >>> 0) + tierIdx) % pool.length;
+  return pool[idx] ?? pool[0];
 }
 
 export interface BeastPendingTelegraph {

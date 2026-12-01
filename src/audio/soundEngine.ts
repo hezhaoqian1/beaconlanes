@@ -37,6 +37,8 @@ export type AudioCueKind =
   | 'duskbell_q_wave'
   | 'duskbell_e_silence'
   | 'duskbell_r_sanctuary'
+  | 'altar_ally_captured'
+  | 'altar_enemy_captured'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -64,7 +66,9 @@ export type AlertAudioCueKind =
   | 'duskbell_chime_burst'
   | 'duskbell_q_wave'
   | 'duskbell_e_silence'
-  | 'duskbell_r_sanctuary';
+  | 'duskbell_r_sanctuary'
+  | 'altar_ally_captured'
+  | 'altar_enemy_captured';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -130,6 +134,8 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   duskbell_q_wave: 0.22,
   duskbell_e_silence: 0.24,
   duskbell_r_sanctuary: 0.3,
+  altar_ally_captured: 0.5,
+  altar_enemy_captured: 0.5,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -159,6 +165,8 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   duskbell_q_wave: { gain: 0.88, priority: 82 },
   duskbell_e_silence: { gain: 0.9, priority: 86 },
   duskbell_r_sanctuary: { gain: 0.98, priority: 94 },
+  altar_ally_captured: { gain: 0.96, priority: 92 },
+  altar_enemy_captured: { gain: 0.96, priority: 92 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -843,6 +851,10 @@ export class SoundEngine {
           return this.playDuskbellESilence(ctx, bus, t0, gain);
         case 'duskbell_r_sanctuary':
           return this.playDuskbellRSanctuary(ctx, bus, t0, gain);
+        case 'altar_ally_captured':
+          return this.playAltarAllyCaptured(ctx, bus, t0, gain);
+        case 'altar_enemy_captured':
+          return this.playAltarEnemyCaptured(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -2602,6 +2614,69 @@ export class SoundEngine {
     });
     return 1.08;
   }
+
+  private playAltarAllyCaptured(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Astral Altar Ally Resonance ("星坛共鸣"): bright ascending Lydian triad + chime (D4 + A4 + F#5 + D6)
+    const notes = [
+      { freq: 293.66, delay: 0, dur: 0.72, level: 0.14 },
+      { freq: 440.0, delay: 0.055, dur: 0.68, level: 0.13 },
+      { freq: 739.99, delay: 0.11, dur: 0.62, level: 0.11 },
+      { freq: 1174.66, delay: 0.16, dur: 0.48, level: 0.085 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      this.scheduleTone(ctx, bus, {
+        type: i < 2 ? 'triangle' : 'sine',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.01,
+        hold: 0.08,
+      });
+    }
+    return 0.78;
+  }
+
+  private playAltarEnemyCaptured(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Astral Altar Enemy Night-Surge ("夜潮蚀坛"): low ominous descending rift horn (164.8->123.5Hz + tritone)
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.68,
+      freqStart: 164.81,
+      freqEnd: 123.47,
+      peakGain: 0.14 * gain,
+      attack: 0.014,
+      hold: 0.12,
+      filterType: 'lowpass',
+      filterFreqStart: 880,
+      filterFreqEnd: 260,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.03,
+      duration: 0.62,
+      freqStart: 233.08,
+      freqEnd: 174.61,
+      peakGain: 0.12 * gain,
+      attack: 0.012,
+      filterType: 'lowpass',
+      filterFreqStart: 1200,
+      filterFreqEnd: 420,
+    });
+    return 0.72;
+  }
 }
 
 /**
@@ -2641,6 +2716,8 @@ export function syncHeroZoneAudio(
   let hasDuskbellQWave = false;
   let hasDuskbellESilence = false;
   let duskbellRSanctuaryHeroId: EntityId | null = null;
+  let hasAltarAllyCaptured = false;
+  let hasAltarEnemyCaptured = false;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
@@ -2740,6 +2817,14 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         if (duskbellRSanctuaryHeroId === null) duskbellRSanctuaryHeroId = zone.sourceId;
         break;
+      case '星坛共鸣':
+        seenZoneIds.add(zone.id);
+        hasAltarAllyCaptured = true;
+        break;
+      case '夜潮蚀坛':
+        seenZoneIds.add(zone.id);
+        hasAltarEnemyCaptured = true;
+        break;
     }
   }
 
@@ -2813,6 +2898,12 @@ export function syncHeroZoneAudio(
   }
   if (hasDuskbellChimeBurst) {
     engine.triggerAlertCue('duskbell_chime_burst', tick);
+  }
+  if (hasAltarAllyCaptured) {
+    engine.triggerAlertCue('altar_ally_captured', tick);
+  }
+  if (hasAltarEnemyCaptured) {
+    engine.triggerAlertCue('altar_enemy_captured', tick);
   }
   if (hasTidebreakerWBurst) {
     engine.triggerAlertCue('tidebreaker_w_burst', tick);

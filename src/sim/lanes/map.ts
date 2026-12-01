@@ -1,4 +1,20 @@
-import type { LaneId, LaneWaypointMap, Team, TowerTier, Vec2 } from '../contracts.ts';
+import type {
+  BattlefieldMapId,
+  LaneId,
+  LaneWaypointMap,
+  Team,
+  TowerTier,
+  Vec2,
+} from '../contracts.ts';
+
+export const DEFAULT_MAP_ID: BattlefieldMapId = 'three_lane';
+export const ALL_MAP_IDS: readonly BattlefieldMapId[] = Object.freeze(['three_lane', 'twin_altar']);
+const MAP_STORAGE_KEY = 'beaconlanes.map.v1';
+
+export interface MapStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
 
 export const MAP_WIDTH = 1200;
 export const MAP_HEIGHT = 1800;
@@ -168,11 +184,234 @@ export function clampPosInPlace(
   return pos;
 }
 
-export function getLaneWaypointsForTeam(lane: LaneId, team: Team): readonly Vec2[] {
+export function getLaneWaypointsForTeam(
+  lane: LaneId,
+  team: Team,
+  mapId: BattlefieldMapId = DEFAULT_MAP_ID,
+): readonly Vec2[] {
+  const cfg = getBattlefieldMapConfig(mapId);
   if (team === 'ally') {
-    return ALLY_WAYPOINTS[lane];
+    return cfg.allyWaypoints[lane];
   }
-  return LANE_WAYPOINTS[lane];
+  return cfg.laneWaypoints[lane];
+}
+
+export interface AstralAltarMapSpec {
+  readonly pos: Readonly<Vec2>;
+  readonly radius: number;
+  readonly raiderSpawnPos: Readonly<Vec2>;
+  readonly approachWaypoints: readonly Readonly<Vec2>[];
+  readonly surgeWaypoints: readonly Readonly<Vec2>[];
+}
+
+export interface BattlefieldMapConfig {
+  readonly id: BattlefieldMapId;
+  readonly name: string;
+  readonly shortLabel: string;
+  readonly tag: string;
+  readonly description: string;
+  readonly activeLanes: readonly LaneId[];
+  readonly laneWaypoints: LaneWaypointMap;
+  readonly allyWaypoints: LaneWaypointMap;
+  readonly towerPlacements: readonly TowerPlacement[];
+  readonly allyLaneSpawns: Readonly<Record<LaneId, Readonly<Vec2>>>;
+  readonly enemyLaneSpawns: Readonly<Record<LaneId, Readonly<Vec2>>>;
+  readonly companionLanePosts: Readonly<Record<LaneId, Readonly<Vec2>>>;
+  readonly heroSpawnPos: Readonly<Vec2>;
+  readonly woodlandLairs: readonly WoodlandLair[];
+  readonly woodlandCrossings: readonly (readonly Vec2[])[];
+  readonly altar: AstralAltarMapSpec | null;
+}
+
+const TWIN_ALTAR_LEFT_WAYPOINTS: readonly Vec2[] = Object.freeze([
+  Object.freeze({ x: 180, y: 140 }),
+  Object.freeze({ x: 165, y: 580 }),
+  Object.freeze({ x: 175, y: 1020 }),
+  Object.freeze({ x: 340, y: 1400 }),
+  Object.freeze({ x: 600, y: 1620 }),
+]);
+
+const TWIN_ALTAR_RIGHT_WAYPOINTS: readonly Vec2[] = Object.freeze([
+  Object.freeze({ x: 1020, y: 140 }),
+  Object.freeze({ x: 1035, y: 580 }),
+  Object.freeze({ x: 1025, y: 1020 }),
+  Object.freeze({ x: 860, y: 1400 }),
+  Object.freeze({ x: 600, y: 1620 }),
+]);
+
+const TWIN_ALTAR_CENTER_AXIS: readonly Vec2[] = Object.freeze([
+  Object.freeze({ x: 600, y: 140 }),
+  Object.freeze({ x: 600, y: 500 }),
+  Object.freeze({ x: 600, y: 820 }),
+  Object.freeze({ x: 600, y: 1240 }),
+  Object.freeze({ x: 600, y: 1620 }),
+]);
+
+export const TWIN_ALTAR_LANE_WAYPOINTS: LaneWaypointMap = Object.freeze({
+  left: TWIN_ALTAR_LEFT_WAYPOINTS,
+  mid: TWIN_ALTAR_CENTER_AXIS,
+  right: TWIN_ALTAR_RIGHT_WAYPOINTS,
+});
+
+const TWIN_ALTAR_ALLY_WAYPOINTS: LaneWaypointMap = Object.freeze({
+  left: Object.freeze([...TWIN_ALTAR_LEFT_WAYPOINTS].reverse()),
+  mid: Object.freeze([...TWIN_ALTAR_CENTER_AXIS].reverse()),
+  right: Object.freeze([...TWIN_ALTAR_RIGHT_WAYPOINTS].reverse()),
+});
+
+export const TWIN_ALTAR_TOWER_PLACEMENTS: readonly TowerPlacement[] = Object.freeze([
+  // Left wing (3 towers)
+  Object.freeze({ lane: 'left', tier: 'outer', pos: Object.freeze({ x: 170, y: 600 }) }),
+  Object.freeze({ lane: 'left', tier: 'wall', pos: Object.freeze({ x: 180, y: 1020 }) }),
+  Object.freeze({ lane: 'left', tier: 'inner', pos: Object.freeze({ x: 352, y: 1405 }) }),
+  // Right wing (3 towers)
+  Object.freeze({ lane: 'right', tier: 'outer', pos: Object.freeze({ x: 1030, y: 600 }) }),
+  Object.freeze({ lane: 'right', tier: 'wall', pos: Object.freeze({ x: 1020, y: 1020 }) }),
+  Object.freeze({ lane: 'right', tier: 'inner', pos: Object.freeze({ x: 848, y: 1405 }) }),
+]);
+
+/** Shifted north-west / north-east clearings (>=210px from wings & center raider axis, 383px from Altar). */
+export const TWIN_ALTAR_WOODLAND_LAIRS: readonly WoodlandLair[] = Object.freeze([
+  Object.freeze({ id: 'west_grove', pos: Object.freeze({ x: 390, y: 500 }), radius: 72 }),
+  Object.freeze({ id: 'east_grove', pos: Object.freeze({ x: 810, y: 500 }), radius: 72 }),
+]);
+
+export const TWIN_ALTAR_CROSSINGS: readonly (readonly Vec2[])[] = Object.freeze([
+  Object.freeze([
+    Object.freeze({ x: 175, y: 820 }),
+    Object.freeze({ x: 600, y: 820 }),
+    Object.freeze({ x: 1025, y: 820 }),
+  ]),
+  Object.freeze([
+    Object.freeze({ x: 265, y: 1240 }),
+    Object.freeze({ x: 600, y: 1240 }),
+    Object.freeze({ x: 935, y: 1240 }),
+  ]),
+]);
+
+export const TWIN_ALTAR_SPEC: AstralAltarMapSpec = Object.freeze({
+  pos: Object.freeze({ x: 600, y: 820 }),
+  radius: 148,
+  raiderSpawnPos: Object.freeze({ x: 600, y: 140 }),
+  approachWaypoints: Object.freeze([
+    Object.freeze({ x: 600, y: 140 }),
+    Object.freeze({ x: 600, y: 500 }),
+    Object.freeze({ x: 600, y: 820 }),
+  ]),
+  surgeWaypoints: Object.freeze([
+    Object.freeze({ x: 600, y: 820 }),
+    Object.freeze({ x: 600, y: 1240 }),
+    Object.freeze({ x: 600, y: 1620 }),
+  ]),
+});
+
+export const BATTLEFIELD_MAPS: Readonly<Record<BattlefieldMapId, BattlefieldMapConfig>> =
+  Object.freeze({
+    three_lane: Object.freeze({
+      id: 'three_lane',
+      name: '烽垣三路',
+      shortLabel: '三路',
+      tag: '经典三线守垣',
+      description: '左/中/右三路 9 座防御塔，双林地巨兽，强调均衡分路与多线联动。',
+      activeLanes: Object.freeze(['left', 'mid', 'right'] as const),
+      laneWaypoints: LANE_WAYPOINTS,
+      allyWaypoints: ALLY_WAYPOINTS,
+      towerPlacements: STANDARD_TOWER_PLACEMENTS,
+      allyLaneSpawns: ALLY_LANE_SPAWNS,
+      enemyLaneSpawns: ENEMY_LANE_SPAWNS,
+      companionLanePosts: COMPANION_LANE_POSTS,
+      heroSpawnPos: STANDARD_HERO_SPAWN_POS,
+      woodlandLairs: WOODLAND_LAIRS,
+      woodlandCrossings: WOODLAND_CROSSINGS,
+      altar: null,
+    }),
+    twin_altar: Object.freeze({
+      id: 'twin_altar',
+      name: '双翼星坛',
+      shortLabel: '双翼星坛',
+      tag: '双路 + 中央争夺',
+      description:
+        '仅左/右两翼 6 塔且无中路防御塔，中央「星渊古坛」每波爆发夺点拉锯，逼迫主控高频转线争点。',
+      activeLanes: Object.freeze(['left', 'right'] as const),
+      laneWaypoints: TWIN_ALTAR_LANE_WAYPOINTS,
+      allyWaypoints: TWIN_ALTAR_ALLY_WAYPOINTS,
+      towerPlacements: TWIN_ALTAR_TOWER_PLACEMENTS,
+      allyLaneSpawns: Object.freeze({
+        left: Object.freeze({ x: 425, y: 1495 }),
+        mid: ALLY_MID_SPAWN,
+        right: Object.freeze({ x: 775, y: 1495 }),
+      }),
+      enemyLaneSpawns: Object.freeze({
+        left: Object.freeze({ x: 180, y: 140 }),
+        mid: ENEMY_MID_SPAWN,
+        right: Object.freeze({ x: 1020, y: 140 }),
+      }),
+      companionLanePosts: Object.freeze({
+        left: Object.freeze({ x: 205, y: 1080 }),
+        mid: Object.freeze({ x: 600, y: 1180 }),
+        right: Object.freeze({ x: 995, y: 1080 }),
+      }),
+      heroSpawnPos: Object.freeze({ x: 600, y: 940 }),
+      woodlandLairs: TWIN_ALTAR_WOODLAND_LAIRS,
+      woodlandCrossings: TWIN_ALTAR_CROSSINGS,
+      altar: TWIN_ALTAR_SPEC,
+    }),
+  });
+
+export function isBattlefieldMapId(value: unknown): value is BattlefieldMapId {
+  return value === 'three_lane' || value === 'twin_altar';
+}
+
+export function parseMapId(raw: unknown): BattlefieldMapId {
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (isBattlefieldMapId(normalized)) {
+      return normalized;
+    }
+  }
+  return DEFAULT_MAP_ID;
+}
+
+export function getBattlefieldMapConfig(mapId?: BattlefieldMapId): BattlefieldMapConfig {
+  return BATTLEFIELD_MAPS[mapId && isBattlefieldMapId(mapId) ? mapId : DEFAULT_MAP_ID];
+}
+
+function resolveDefaultMapStorage(): MapStorageLike | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function loadSavedMapId(
+  storage: MapStorageLike | null = resolveDefaultMapStorage(),
+): BattlefieldMapId {
+  if (!storage) {
+    return DEFAULT_MAP_ID;
+  }
+  try {
+    return parseMapId(storage.getItem(MAP_STORAGE_KEY));
+  } catch {
+    return DEFAULT_MAP_ID;
+  }
+}
+
+export function saveMapId(
+  mapId: BattlefieldMapId,
+  storage: MapStorageLike | null = resolveDefaultMapStorage(),
+): void {
+  if (!storage || !isBattlefieldMapId(mapId)) {
+    return;
+  }
+  try {
+    storage.setItem(MAP_STORAGE_KEY, mapId);
+  } catch {
+    // Ignore storage errors safely
+  }
 }
 
 /**

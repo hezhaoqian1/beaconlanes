@@ -13,7 +13,11 @@ import {
   type Vec2,
   type ZoneEffectState,
 } from '../sim/contracts.ts';
-import { WOODLAND_CROSSINGS, WOODLAND_LAIRS } from '../sim/lanes/map.ts';
+import {
+  getBattlefieldMapConfig,
+  TWIN_ALTAR_SPEC,
+} from '../sim/lanes/map.ts';
+import type { AstralAltarView } from '../sim/core/world.ts';
 import { isRiftCaller, isRiftWisp, isSpireHexer } from '../sim/lanes/units.ts';
 import type { OnboardingWorldCue } from './onboardingGuide.ts';
 
@@ -509,6 +513,7 @@ export class BattlefieldRenderer {
     aimPreview: AimPreviewState | null = null,
     onboardingCue: OnboardingWorldCue | null = null,
     heroHints: HeroRenderHints | null = null,
+    altarView: AstralAltarView | null = null,
   ): void {
     if (this.destroyed) {
       return;
@@ -582,9 +587,12 @@ export class BattlefieldRenderer {
     this.unitGraphics.clear();
     this.fxGraphics.clear();
 
-    // 1. Dynamic ground layer: rifts, beacon aura, zones, aim preview
+    // 1. Dynamic ground layer: rifts, beacon aura, astral altar, zones, aim preview
     this.drawRiftVortices(view);
     this.drawBeaconGroundAura(view);
+    if (altarView !== null) {
+      this.drawAstralAltar(altarView);
+    }
     this.drawZones(view.zones, minX, maxX, minY, maxY);
     if (aimPreview !== null) {
       this.drawAimPreview(aimPreview);
@@ -815,6 +823,9 @@ export class BattlefieldRenderer {
         result.push({ x: view.mapWidth * 0.5, y: 140 });
       }
     }
+    if (lanes.length === 2 && !lanes.includes('mid')) {
+      result.push(TWIN_ALTAR_SPEC.raiderSpawnPos);
+    }
     return result;
   }
 
@@ -935,9 +946,10 @@ export class BattlefieldRenderer {
     const isSingleLane = lanes.length === 1;
     const halfWidth = isSingleLane ? 155 : 92;
 
-    // In 3-lane mode, draw atmospheric woodland clearings & cross-lane footpaths BEFORE causeways
+    // In multi-lane mode, draw atmospheric woodland clearings & cross-lane footpaths BEFORE causeways
+    const isTwinAltar = lanes.length === 2 && !lanes.includes('mid');
     if (!isSingleLane) {
-      this.drawStaticWoodlands(g);
+      this.drawStaticWoodlands(g, isTwinAltar);
     }
 
     for (let l = 0; l < lanes.length; l++) {
@@ -990,10 +1002,14 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, false, true);
   }
 
-  private drawStaticWoodlands(g: Phaser.GameObjects.Graphics): void {
-    // Subtle cross-lane stone footpaths connecting left <-> mid <-> right for hero rotation
-    for (let c = 0; c < WOODLAND_CROSSINGS.length; c++) {
-      const path = WOODLAND_CROSSINGS[c];
+  private drawStaticWoodlands(g: Phaser.GameObjects.Graphics, isTwinAltar: boolean): void {
+    const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
+    const crossings = mapCfg.woodlandCrossings;
+    const lairs = mapCfg.woodlandLairs;
+
+    // Cross-lane stone footpaths connecting wings <-> center for fast hero rotation
+    for (let c = 0; c < crossings.length; c++) {
+      const path = crossings[c];
       for (let i = 0; i < path.length - 1; i++) {
         const a = path[i];
         const b = path[i + 1];
@@ -1003,17 +1019,62 @@ export class BattlefieldRenderer {
         if (len < 1) continue;
         const nx = -dy / len;
         const ny = dx / len;
-        g.fillStyle(0x131d36, 0.72);
-        this.fillRibbonQuad(g, a, b, nx, ny, 24);
-        g.lineStyle(1.2, COLOR_BRASS_DARK, 0.28);
-        g.lineBetween(a.x - nx * 24, a.y - ny * 24, b.x - nx * 24, b.y - ny * 24);
-        g.lineBetween(a.x + nx * 24, a.y + ny * 24, b.x + nx * 24, b.y + ny * 24);
+        g.fillStyle(isTwinAltar ? 0x16233f : 0x131d36, isTwinAltar ? 0.82 : 0.72);
+        this.fillRibbonQuad(g, a, b, nx, ny, isTwinAltar ? 28 : 24);
+        g.lineStyle(1.4, COLOR_BRASS_DARK, isTwinAltar ? 0.44 : 0.28);
+        g.lineBetween(a.x - nx * (isTwinAltar ? 28 : 24), a.y - ny * (isTwinAltar ? 28 : 24), b.x - nx * (isTwinAltar ? 28 : 24), b.y - ny * (isTwinAltar ? 28 : 24));
+        g.lineBetween(a.x + nx * (isTwinAltar ? 28 : 24), a.y + ny * (isTwinAltar ? 28 : 24), b.x + nx * (isTwinAltar ? 28 : 24), b.y + ny * (isTwinAltar ? 28 : 24));
+      }
+    }
+
+    // Map 2 (twin_altar): central northern raider approach trail, naked south breach axis, and monumental Astral Altar stone dais
+    if (isTwinAltar && mapCfg.altar) {
+      const altar = mapCfg.altar;
+      // Subtle north raider corridor (600, 140) -> (600, 820)
+      g.fillStyle(0x17112b, 0.52);
+      this.fillRibbonQuad(g, { x: 600, y: 140 }, { x: 600, y: 820 }, 1, 0, 22);
+      g.lineStyle(1.2, 0x6f43b8, 0.34);
+      g.lineBetween(578, 180, 578, 672);
+      g.lineBetween(622, 180, 622, 672);
+
+      // Subtle naked southern breach avenue (600, 820) -> (600, 1620) warning players of zero mid towers
+      g.fillStyle(0x141a34, 0.44);
+      this.fillRibbonQuad(g, { x: 600, y: 968 }, { x: 600, y: 1510 }, 1, 0, 18);
+      g.lineStyle(1.1, COLOR_BRASS_DARK, 0.26);
+      g.lineBetween(582, 976, 582, 1506);
+      g.lineBetween(618, 976, 618, 1506);
+
+      // Carved Astrolabe Stone Dais for Central Astral Altar at (600, 820)
+      const ax = altar.pos.x;
+      const ay = altar.pos.y;
+      const ar = altar.radius;
+      g.fillStyle(0x111a34, 0.94);
+      drawRegularPolygon(g, ax, ay, ar + 16, 12, Math.PI / 12, true, false);
+      g.lineStyle(2.2, COLOR_BRASS_DARK, 0.72);
+      drawRegularPolygon(g, ax, ay, ar + 16, 12, Math.PI / 12, false, true);
+      g.fillStyle(0x182546, 0.92);
+      drawRegularPolygon(g, ax, ay, ar, 12, Math.PI / 12, true, false);
+      g.lineStyle(1.8, COLOR_BRASS_BRIGHT, 0.52);
+      drawRegularPolygon(g, ax, ay, ar, 12, Math.PI / 12, false, true);
+      g.fillStyle(0x1e2e52, 0.88);
+      drawRegularPolygon(g, ax, ay, ar * 0.56, 8, Math.PI / 8, true, false);
+      g.lineStyle(1.4, COLOR_BRASS_DARK, 0.48);
+      drawRegularPolygon(g, ax, ay, ar * 0.56, 8, Math.PI / 8, false, true);
+      g.lineStyle(1.3, COLOR_BRASS_BRIGHT, 0.42);
+      drawFourPointStar(g, ax, ay, ar * 0.44, ar * 0.14, 0, false, true);
+      for (let k = 0; k < 8; k++) {
+        const ang = (TAU * k) / 8 + Math.PI / 8;
+        const px = ax + Math.cos(ang) * (ar + 8);
+        const py = ay + Math.sin(ang) * (ar + 8);
+        g.fillStyle(0x202b4b, 0.95);
+        g.lineStyle(1.4, COLOR_BRASS_BRIGHT, 0.65);
+        drawRegularPolygon(g, px, py, 6.5, 4, ang + Math.PI / 4, true, true);
       }
     }
 
     // Woodland beast clearings + stylized dark star-pine groves flanking each clearing
-    for (let i = 0; i < WOODLAND_LAIRS.length; i++) {
-      const lair = WOODLAND_LAIRS[i];
+    for (let i = 0; i < lairs.length; i++) {
+      const lair = lairs[i];
       const { x, y } = lair.pos;
       const r = lair.radius;
 
@@ -1300,6 +1361,69 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35 + Math.PI / 4, false, true);
   }
 
+  private drawAstralAltar(altar: AstralAltarView): void {
+    const g = this.groundGraphics;
+    const t = this.elapsedTime;
+    const { x, y } = altar.pos;
+    const r = altar.radius;
+    const pulse = Math.sin(t * 3.2) * 0.5 + 0.5;
+
+    let ringColor = COLOR_BRASS_BRIGHT;
+    let fillColor = 0x2b4570;
+    let fillAlpha = altar.active ? 0.05 : 0.025;
+    if (altar.owner === 'ally') {
+      ringColor = 0x3de09a;
+      fillColor = 0x3de09a;
+      fillAlpha = 0.065 + pulse * 0.025;
+    } else if (altar.owner === 'enemy') {
+      ringColor = COLOR_DANGER_RED;
+      fillColor = COLOR_DANGER_RED;
+      fillAlpha = 0.075 + pulse * 0.03;
+    } else if (altar.contested) {
+      ringColor = COLOR_AMBER_GOLD;
+      fillColor = COLOR_AMBER_GOLD;
+      fillAlpha = 0.06 + pulse * 0.035;
+    } else if (altar.control > 0) {
+      ringColor = 0x6ee7b7;
+      fillColor = 0x3de09a;
+      fillAlpha = 0.045 + (altar.control / 100) * 0.035;
+    } else if (altar.control < 0) {
+      ringColor = COLOR_DANGER_RED;
+      fillColor = COLOR_DANGER_RED;
+      fillAlpha = 0.045 + (Math.abs(altar.control) / 100) * 0.04;
+    }
+
+    // Translucent interior tint so heroes & raiders contesting inside remain 100% readable
+    g.fillStyle(fillColor, fillAlpha);
+    drawRegularPolygon(g, x, y, r, 36, 0, true, false);
+
+    // Base perimeter ring + rotating inner astrolabe ring
+    g.lineStyle(altar.active ? 2.4 : 1.5, ringColor, altar.active ? 0.72 : 0.35);
+    drawRegularPolygon(g, x, y, r, 36, 0, false, true);
+    g.lineStyle(1.4, ringColor, altar.active ? 0.48 : 0.22);
+    drawDashedCircle(g, x, y, r * 0.72, 20, t * (altar.owner === 'enemy' ? -0.9 : 0.55));
+
+    // Rotating central astral sigil
+    g.lineStyle(1.8, ringColor, altar.active ? 0.65 + pulse * 0.2 : 0.3);
+    drawFourPointStar(g, x, y, 24 + pulse * 3, 9, t * 0.7, false, true);
+
+    // Outer clockwise progress or active buff countdown arc
+    const arcR = r + 7;
+    if (altar.owner === 'neutral' && Math.abs(altar.control) > 0.5) {
+      const frac = clamp(Math.abs(altar.control) / 100, 0, 1);
+      const progCol = altar.control > 0 ? 0x3de09a : COLOR_DANGER_RED;
+      g.lineStyle(4.0, progCol, 0.94);
+      drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * frac, 44);
+    } else if (altar.owner !== 'neutral' && altar.buffTotalTicks > 0 && altar.buffRemainingTicks > 0) {
+      const frac = clamp(altar.buffRemainingTicks / altar.buffTotalTicks, 0, 1);
+      g.lineStyle(3.4, ringColor, 0.9);
+      drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * frac, 44);
+    } else if (altar.contested) {
+      g.lineStyle(3.2, COLOR_AMBER_GOLD, 0.65 + pulse * 0.3);
+      drawDashedCircle(g, x, y, arcR, 18, t * 1.8);
+    }
+  }
+
   private drawZones(
     zones: readonly ZoneEffectState[],
     minX: number,
@@ -1363,8 +1487,13 @@ export class BattlefieldRenderer {
         zone.label === '定音镇魂' ||
         zone.label === '镇垣结界' ||
         zone.label === '巨钟镇岳';
+      const isAltarZone =
+        zone.label === '星坛共鸣' ||
+        zone.label === '星坛天矛' ||
+        zone.label === '夜潮蚀坛';
       const isCalloutZone =
         isSanctuaryZone ||
+        isAltarZone ||
         zone.label === '裂垣返冷' ||
         zone.label === '磐岩承压' ||
         zone.label === '千钧封岳' ||
@@ -1745,6 +1874,75 @@ export class BattlefieldRenderer {
               true,
             );
           }
+        } else if (zone.label === '星坛共鸣') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 34,
+            endRadius: zone.radius * 0.72,
+            color: 0x3de09a,
+            duration: 0.6,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 36,
+            endRadius: zone.radius + 36,
+            color: 0xffe494,
+            duration: 0.56,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 78,
+            '★ 星坛共鸣!',
+            '#8bf7c7',
+            1.32,
+            1.35,
+            true,
+          );
+        } else if (zone.label === '星坛天矛') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 14,
+            endRadius: 34,
+            color: 0x6ee7b7,
+            duration: 0.28,
+          });
+        } else if (zone.label === '夜潮蚀坛') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 34,
+            endRadius: zone.radius + 34,
+            color: COLOR_DANGER_RED,
+            duration: 0.56,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 78,
+            '⚠ 星坛失守!',
+            '#ff7b93',
+            1.32,
+            1.35,
+            true,
+          );
         } else if (zone.label === '长明庇护') {
           this.spawnEffect({
             kind: 'pillar',
@@ -2393,6 +2591,31 @@ export class BattlefieldRenderer {
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
           g.lineStyle(1.4, 0x2dd4bf, alpha * 0.72);
           drawFourPointStar(g, zone.pos.x, zone.pos.y, curR * 0.44, curR * 0.14, t * 1.8, false, true);
+        }
+        continue;
+      }
+
+      // Astral Altar capture & Sky-Lance burst visuals
+      if (isAltarZone) {
+        const fg = this.fxGraphics;
+        const curR = Math.max(22, zone.radius * (0.48 + progress * 0.58));
+        const alpha = Math.max(0.22, remainingRatio * 0.9);
+        if (zone.label === '星坛共鸣') {
+          fg.lineStyle(3.2 * remainingRatio + 0.8, 0x3de09a, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 28, 0, false, true);
+          fg.lineStyle(1.8, COLOR_AMBER_GOLD, alpha * 0.85);
+          drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.58, curR * 0.18, t * 1.5, false, true);
+        } else if (zone.label === '星坛天矛') {
+          fg.lineStyle(2.4 * remainingRatio + 0.6, 0x6ee7b7, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.8, 16, 0, false, true);
+          fg.lineStyle(1.8, 0xffe494, alpha);
+          fg.lineBetween(zone.pos.x, zone.pos.y - 120, zone.pos.x, zone.pos.y);
+        } else {
+          // '夜潮蚀坛' danger-red corruption burst
+          fg.lineStyle(3.4 * remainingRatio + 0.8, COLOR_DANGER_RED, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 28, 0, false, true);
+          fg.lineStyle(1.8, 0xff9eb0, alpha * 0.8);
+          drawDashedCircle(fg, zone.pos.x, zone.pos.y, curR * 0.76, 16, -t * 1.8);
         }
         continue;
       }

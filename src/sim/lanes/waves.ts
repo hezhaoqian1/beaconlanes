@@ -15,6 +15,8 @@ export interface WavePlan {
   readonly secondaryLane: LaneId;
   readonly lightLane: LaneId;
   readonly squads: readonly Readonly<Record<LaneId, readonly MinionSpawnEntry[]>>[];
+  /** Optional per-squad central Astral Altar raider entries (Map 2: twin_altar). */
+  readonly altarRaiderSquads?: readonly (readonly MinionSpawnEntry[])[];
 }
 
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
@@ -179,5 +181,156 @@ export function createStandardWavePlan(
     secondaryLane,
     lightLane,
     squads,
+  };
+}
+
+const TWIN_WING_LANES: readonly LaneId[] = ['left', 'right'];
+
+/**
+ * Deterministic 20-wave choreography for Map 2 (`twin_altar` — 双翼星坛):
+ * - Two concentrated wing lanes (`left` / `right`) alternating Heavy Wing vs Pressure Wing every wave.
+ * - No mid-lane minions; instead Waves 2..20 dispatch agile central Astral Altar raider packs
+ *   (`altarRaiderSquads`) that rush the center ring `(600, 820)` and surge into the undefended Beacon if uncontested.
+ */
+export function createTwinAltarWavePlan(
+  wave: number,
+  rng: SeededRng,
+  laneRotationOffset?: number,
+): WavePlan {
+  const safeWave = Number.isFinite(wave) ? wave : 1;
+  const clampedWave = Math.max(1, Math.min(20, Math.floor(safeWave)));
+  const totalSquads = clampedWave <= 5 ? 3 : clampedWave <= 12 ? 4 : 5;
+
+  const baseOffset =
+    laneRotationOffset !== undefined && Number.isFinite(laneRotationOffset)
+      ? ((Math.floor(laneRotationOffset) % 2) + 2) % 2
+      : rng.int(0, 1);
+  const primaryIdx = (clampedWave - 1 + baseOffset) % 2;
+  const secondaryIdx = 1 - primaryIdx;
+  const primaryLane = TWIN_WING_LANES[primaryIdx];
+  const secondaryLane = TWIN_WING_LANES[secondaryIdx];
+
+  const isMilestoneWave = clampedWave % 5 === 0;
+  const squads: Readonly<Record<LaneId, readonly MinionSpawnEntry[]>>[] = [];
+  const altarRaiderSquads: (readonly MinionSpawnEntry[])[] = [];
+
+  for (let s = 0; s < totalSquads; s++) {
+    const isFirst = s === 0;
+    const isFinal = s === totalSquads - 1;
+
+    const primaryEntries: MinionSpawnEntry[] = [];
+    const secondaryEntries: MinionSpawnEntry[] = [];
+    const raiderEntries: MinionSpawnEntry[] = [];
+
+    // Two concentrated wings: steady infantry density tuned for 6-tower flank defense + central Altar tug-of-war
+    const baseMelee = clampedWave <= 8 ? 4 : 5;
+    const baseRanged = clampedWave <= 10 ? 2 : 3;
+    const openingRangedBonus = clampedWave <= 3 && isFirst ? 1 : 0;
+
+    primaryEntries.push({ archetype: 'melee', count: baseMelee + 1 });
+    primaryEntries.push({ archetype: 'ranged', count: baseRanged + openingRangedBonus });
+
+    secondaryEntries.push({ archetype: 'melee', count: baseMelee });
+    secondaryEntries.push({ archetype: 'ranged', count: baseRanged + openingRangedBonus });
+
+    // Wave 2+: Shield bearers on heavy wing & staggered on secondary wing
+    if (clampedWave >= 2) {
+      primaryEntries.push({ archetype: 'shield', count: clampedWave >= 12 ? 2 : 1 });
+      if (clampedWave >= 6 ? isFirst || isFinal : isFinal) {
+        secondaryEntries.push({ archetype: 'shield', count: 1 });
+      }
+    }
+
+    // Wave 3+: Siege & Flying pressure across both wings
+    if (clampedWave >= 3) {
+      if (isFirst || isFinal) {
+        primaryEntries.push({ archetype: 'siege', count: clampedWave >= 13 ? 2 : 1 });
+      }
+      if (clampedWave >= 5 && isFinal) {
+        secondaryEntries.push({ archetype: 'siege', count: 1 });
+      }
+      if (clampedWave >= 6 || isFirst || isFinal) {
+        secondaryEntries.push({ archetype: 'flying', count: clampedWave >= 10 ? 2 : 1 });
+      }
+      if (clampedWave >= 9 && isFinal) {
+        primaryEntries.push({ archetype: 'flying', count: 1 });
+      }
+    }
+
+    // Wave 4+: Healers & Bombers
+    if (clampedWave >= 4) {
+      if (s % 2 === 0) {
+        primaryEntries.push({ archetype: 'healer', count: 1 });
+      }
+      if (isFinal || (clampedWave >= 9 && s === 1)) {
+        secondaryEntries.push({ archetype: 'bomber', count: 1 });
+      }
+      if (clampedWave >= 12 && isFirst) {
+        primaryEntries.push({ archetype: 'bomber', count: 1 });
+      }
+    }
+
+    // Wave 4 Splitter Elite debut + Milestone / Late Elites
+    if (clampedWave === 4 && isFinal) {
+      primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: 'splitter' });
+    } else if (isMilestoneWave && (isFirst || isFinal)) {
+      primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: rng.pick(ALL_AFFIXES) });
+    } else if (clampedWave >= 7 && isFinal) {
+      primaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: rng.pick(ALL_AFFIXES) });
+      if (clampedWave >= 15) {
+        secondaryEntries.push({ archetype: 'elite', count: 1, eliteAffix: rng.pick(ALL_AFFIXES) });
+      }
+    }
+
+    // Phase-3 Spire-Hexer (W7+ primary final, W13+ secondary final)
+    if (clampedWave >= 7 && isFinal) {
+      primaryEntries.push({ archetype: 'healer', count: 1, variant: 'spire_hexer' });
+      if (clampedWave >= 13) {
+        secondaryEntries.push({ archetype: 'healer', count: 1, variant: 'spire_hexer' });
+      }
+    }
+
+    // Phase-3b Rift Caller (even waves W8+ primary opening)
+    if (clampedWave >= 8 && clampedWave % 2 === 0 && isFirst) {
+      primaryEntries.push({ archetype: 'healer', count: 1, variant: 'rift_caller' });
+    }
+
+    // Central Astral Altar Raider packs (W2..W20):
+    // Opening pack (squad 0) rushes the central altar; from W8+, a second contest wave arrives on squad 2
+    if (clampedWave >= 2 && (isFirst || (clampedWave >= 8 && s === 2))) {
+      raiderEntries.push({ archetype: 'melee', count: clampedWave >= 13 ? 3 : 2 });
+      raiderEntries.push({ archetype: 'ranged', count: clampedWave >= 11 ? 2 : 1 });
+      raiderEntries.push({ archetype: 'shield', count: 1 });
+      if (clampedWave >= 6 && isFirst) {
+        raiderEntries.push({ archetype: 'healer', count: 1 });
+      }
+      if (clampedWave >= 10 && isFirst && clampedWave % 2 === 0) {
+        raiderEntries.push({
+          archetype: 'elite',
+          count: 1,
+          eliteAffix: clampedWave === 10 ? 'swift' : rng.pick(ALL_AFFIXES),
+        });
+      }
+    }
+
+    const squad: Record<LaneId, readonly MinionSpawnEntry[]> = {
+      left: [],
+      mid: [],
+      right: [],
+    };
+    squad[primaryLane] = primaryEntries;
+    squad[secondaryLane] = secondaryEntries;
+    squads.push(squad);
+    altarRaiderSquads.push(raiderEntries);
+  }
+
+  return {
+    wave: clampedWave,
+    totalSquads,
+    primaryLane,
+    secondaryLane,
+    lightLane: secondaryLane,
+    squads,
+    altarRaiderSquads,
   };
 }
