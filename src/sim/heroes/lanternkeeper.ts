@@ -156,6 +156,8 @@ export interface LanternkeeperHudSnapshot {
   afterglowActive: boolean;
   markedEnemyCount: number;
   activePathCount: number;
+  /** 当前 E「引路风灯」光路最长剩余持续秒数（无存活光路时为 0） */
+  readonly activePathRemainingSeconds?: number;
   eternalInvulnActiveCount: number;
   lastWTargetKind: 'tower' | 'hero' | null;
   lastRCleanseCount: number;
@@ -216,6 +218,7 @@ export function snapshotLanternkeeperRuntime(
       afterglowActive: false,
       markedEnemyCount: 0,
       activePathCount: 0,
+      activePathRemainingSeconds: 0,
       eternalInvulnActiveCount: 0,
       lastWTargetKind: null,
       lastRCleanseCount: 0,
@@ -241,6 +244,21 @@ export function snapshotLanternkeeperRuntime(
       markedEnemyCount += 1;
     }
   }
+  let activePathCount = 0;
+  let maxPathRemainingTicks = 0;
+  for (const path of state.paths) {
+    if (!Number.isFinite(path.expiresTick)) {
+      continue;
+    }
+    const rem = Math.max(0, path.expiresTick - refTick);
+    if (rem > 0) {
+      activePathCount += 1;
+      if (rem > maxPathRemainingTicks) {
+        maxPathRemainingTicks = rem;
+      }
+    }
+  }
+  const activePathRemainingSeconds = Number((maxPathRemainingTicks / SIM_TICK_RATE).toFixed(2));
   let maxEternalRemainingTicks = 0;
   let maxEternalTotalTicks = 0;
   let eternalBlockedDamage = 0;
@@ -261,16 +279,20 @@ export function snapshotLanternkeeperRuntime(
   const lastRSummaryTicks =
     state.lastRSummaryExpiresTick > refTick ? state.lastRSummaryExpiresTick - refTick : 0;
   const wShieldTicks =
-    state.lastWTargetKind !== null && state.lastWTargetExpiresTick > refTick
+    state.lastWTargetKind !== null &&
+    Number.isFinite(state.lastWTargetExpiresTick) &&
+    state.lastWTargetExpiresTick > refTick
       ? state.lastWTargetExpiresTick - refTick
       : 0;
+  const wShieldRemainingSeconds = Number((wShieldTicks / SIM_TICK_RATE).toFixed(2));
   return {
     afterglowAttackReady: state.afterglowAttackReady,
     afterglowActive: Boolean(selfAfterglow && selfAfterglow.expiresTick >= refTick),
     markedEnemyCount,
-    activePathCount: state.paths.length,
+    activePathCount: activePathRemainingSeconds > 0 ? activePathCount : 0,
+    activePathRemainingSeconds,
     eternalInvulnActiveCount: state.eternalBuffs.length,
-    lastWTargetKind: state.lastWTargetKind,
+    lastWTargetKind: wShieldRemainingSeconds > 0 ? state.lastWTargetKind : null,
     lastRCleanseCount: state.lastRCleanseCount,
     eternalRemainingSeconds: Number((maxEternalRemainingTicks / SIM_TICK_RATE).toFixed(2)),
     eternalTotalDurationSeconds: Number((maxEternalTotalTicks / SIM_TICK_RATE).toFixed(2)),
@@ -280,7 +302,7 @@ export function snapshotLanternkeeperRuntime(
     lastRTotalHeal: Math.round(state.lastRTotalHeal),
     lastRLethalSaveCount: state.lastRLethalSaveCount,
     lastRSummaryFlashSeconds: Number((lastRSummaryTicks / SIM_TICK_RATE).toFixed(2)),
-    wShieldRemainingSeconds: Number((wShieldTicks / SIM_TICK_RATE).toFixed(2)),
+    wShieldRemainingSeconds,
   };
 }
 

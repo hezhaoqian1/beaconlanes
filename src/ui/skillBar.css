@@ -200,6 +200,12 @@
   border-color: rgba(242, 184, 75, 0.55);
 }
 
+.bl-passive-row:focus-visible {
+  outline: 2px solid #f2b84b;
+  outline-offset: 1px;
+  border-color: rgba(242, 184, 75, 0.85);
+}
+
 .bl-passive-identity {
   display: flex;
   align-items: center;

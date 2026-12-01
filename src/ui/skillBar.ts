@@ -68,6 +68,7 @@ import {
   LANTERNKEEPER_AFTERGLOW_TICKS,
   LANTERNKEEPER_E_ALLY_AS,
   LANTERNKEEPER_E_ALLY_HASTE,
+  LANTERNKEEPER_E_DURATION_TICKS,
   LANTERNKEEPER_E_ENEMY_SLOW,
   LANTERNKEEPER_E_TOTAL_PULSES,
   LANTERNKEEPER_MARK_ALLY_DMG_AMP,
@@ -388,10 +389,11 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       return `（${durSec}秒护盾 · 护塔+${towerShieldPct}盾/+${towerAsPct}攻速 · 友军+${heroHastePct}移速）`;
     }
     case 'lanternkeeper_e': {
+      const durSec = formatFormulaNumber(LANTERNKEEPER_E_DURATION_TICKS / SIM_TICK_RATE);
       const allyHaste = formatPercentRatio(LANTERNKEEPER_E_ALLY_HASTE);
       const allyAs = formatPercentRatio(LANTERNKEEPER_E_ALLY_AS);
       const enemySlow = formatPercentRatio(LANTERNKEEPER_E_ENEMY_SLOW);
-      return `（4秒${LANTERNKEEPER_E_TOTAL_PULSES}跳总伤 · 友军+${allyHaste}移速/+${allyAs}攻速 · 敌${enemySlow}减速/打断冲锋）`;
+      return `（${durSec}秒${LANTERNKEEPER_E_TOTAL_PULSES}跳总伤 · 友军+${allyHaste}移速/+${allyAs}攻速 · 敌${enemySlow}减速/打断冲锋）`;
     }
     case 'lanternkeeper_r': {
       const durs = LANTERNKEEPER_R_DURATION_TICKS.map((t) =>
@@ -431,7 +433,7 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
     case 'duskbell_q': {
       const shredPct = formatPercentRatio(DUSKBELL_Q_MR_SHRED_RATIO);
       const shredSec = formatFormulaNumber(DUSKBELL_Q_MR_SHRED_TICKS / SIM_TICK_RATE);
-      return `（${DUSKBELL_Q_RANGE}码扇形震退${DUSKBELL_Q_KNOCKBACK_DISTANCE}码 · 攻城/精英/首领削${shredPct}魔抗${shredSec}s）`;
+      return `（${DUSKBELL_Q_RANGE}码扇形震退${DUSKBELL_Q_KNOCKBACK_DISTANCE}码 · 攻城/精英/首领/巨兽削${shredPct}魔抗${shredSec}s）`;
     }
     case 'duskbell_w': {
       const drPct = formatPercentRatio(DUSKBELL_W_DAMAGE_REDUCTION);
@@ -924,7 +926,12 @@ export function buildSkillBarViewModel(
       if (slot === 'W') {
         activeBuffSeconds = finiteNonNegative(lanternkeeper.wShieldRemainingSeconds);
       }
-      if (slot === 'E' && lanternkeeper.activePathCount > 0) activeBuffSeconds = 1;
+      if (slot === 'E' && lanternkeeper.activePathCount > 0) {
+        activeBuffSeconds = Math.max(
+          0.1,
+          finiteNonNegative(lanternkeeper.activePathRemainingSeconds, 1),
+        );
+      }
       if (slot === 'R' && lanternkeeper.eternalInvulnActiveCount > 0) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(lanternkeeper.eternalRemainingSeconds, 1));
       }
@@ -1271,7 +1278,7 @@ export function mountSkillBar(
       </div>
 
       <div class="bl-skills-column">
-        <div class="bl-passive-row" data-role="passive-row">
+        <div class="bl-passive-row" data-role="passive-row" tabindex="0" aria-label="查看被动技能详情">
           <div class="bl-passive-identity">
             <span data-role="passive-svg"></span>
             <span class="bl-passive-name" data-role="passive-name"></span>
@@ -1338,6 +1345,10 @@ export function mountSkillBar(
 
   passiveRowEl.addEventListener('mouseenter', () => setHovered('P'));
   passiveRowEl.addEventListener('mouseleave', () => {
+    if (hoveredTarget === 'P') setHovered(null);
+  });
+  passiveRowEl.addEventListener('focus', () => setHovered('P'));
+  passiveRowEl.addEventListener('blur', () => {
     if (hoveredTarget === 'P') setHovered(null);
   });
 
@@ -1836,12 +1847,13 @@ export function mountSkillBar(
         tags.push(`<span class="bl-pill bl-pill--gold">余辉增伤 ${lk.markedEnemyCount}敌</span>`);
       }
       if (lk.activePathCount > 0) {
-        tags.push('<span class="bl-pill bl-pill--active">引路风灯</span>');
+        const pathSec = finiteNonNegative(lk.activePathRemainingSeconds, 0);
+        const pathPart = pathSec > 0 ? ` ${Math.max(0.1, pathSec).toFixed(1)}s` : '';
+        tags.push(`<span class="bl-pill bl-pill--active">引路风灯${pathPart}</span>`);
       }
       const wShieldSec = finiteNonNegative(lk.wShieldRemainingSeconds, 0);
-      if (lk.lastWTargetKind === 'tower') {
-        const wSuffix = wShieldSec > 0 ? ` ${Math.max(0.1, wShieldSec).toFixed(1)}s` : '';
-        tags.push(`<span class="bl-pill bl-pill--active">星盾护塔${wSuffix}</span>`);
+      if (lk.lastWTargetKind === 'tower' && wShieldSec > 0) {
+        tags.push(`<span class="bl-pill bl-pill--active">星盾护塔 ${Math.max(0.1, wShieldSec).toFixed(1)}s</span>`);
       } else if (lk.lastWTargetKind === 'hero' && wShieldSec > 0) {
         tags.push(`<span class="bl-pill bl-pill--active">星盾护友 ${Math.max(0.1, wShieldSec).toFixed(1)}s</span>`);
       }
