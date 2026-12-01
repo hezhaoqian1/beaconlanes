@@ -100,17 +100,21 @@ interface ActiveBellSanctuary {
   expiryBurstDamage: number;
   expiryShieldAmount: number;
   magicPen: number;
+  createdTick: number;
 }
 
 export interface DuskbellRuntimeState {
   chimeStacks: number;
   chimeDecayTicks: number;
+  chimeDecayUpdatedTick: number;
   passiveHitsTowardChime: number;
   passiveHitIcdTicks: number;
   passiveGuardTicks: number;
+  passiveGuardUpdatedTick: number;
   passiveDrStatusId: string | null;
   passiveShieldStatusId: string | null;
   wFortifyTicks: number;
+  wFortifyUpdatedTick: number;
   lastWAllyShieldedCount: number;
   lastWSharedTowerId: EntityId | null;
   lastQHitCount: number;
@@ -118,6 +122,7 @@ export interface DuskbellRuntimeState {
   lastESilenceCount: number;
   lastRStunCount: number;
   passiveFlashTicks: number;
+  passiveFlashUpdatedTick: number;
   lastPassiveStacksConsumed: number;
   rExpiryFlashTicks: number;
   lastRExpiryHitCount: number;
@@ -193,12 +198,15 @@ export function createDuskbellRuntimeState(): DuskbellRuntimeState {
   return {
     chimeStacks: 0,
     chimeDecayTicks: 0,
+    chimeDecayUpdatedTick: -1,
     passiveHitsTowardChime: 0,
     passiveHitIcdTicks: 0,
     passiveGuardTicks: 0,
+    passiveGuardUpdatedTick: -1,
     passiveDrStatusId: null,
     passiveShieldStatusId: null,
     wFortifyTicks: 0,
+    wFortifyUpdatedTick: -1,
     lastWAllyShieldedCount: 0,
     lastWSharedTowerId: null,
     lastQHitCount: 0,
@@ -206,6 +214,7 @@ export function createDuskbellRuntimeState(): DuskbellRuntimeState {
     lastESilenceCount: 0,
     lastRStunCount: 0,
     passiveFlashTicks: 0,
+    passiveFlashUpdatedTick: -1,
     lastPassiveStacksConsumed: 0,
     rExpiryFlashTicks: 0,
     lastRExpiryHitCount: 0,
@@ -536,6 +545,7 @@ function addChimeStack(
 ): void {
   state.chimeStacks = Math.min(DUSKBELL_MAX_CHIME_STACKS, state.chimeStacks + 1);
   state.chimeDecayTicks = DUSKBELL_CHIME_DECAY_TICKS;
+  state.chimeDecayUpdatedTick = ctx.world.tick;
   syncDuskbellPassiveDr(ctx, hero, state);
 }
 
@@ -559,6 +569,7 @@ export function onDuskbellDamageTaken(
   }
   if (state.chimeStacks > 0) {
     state.chimeDecayTicks = DUSKBELL_CHIME_DECAY_TICKS;
+    state.chimeDecayUpdatedTick = ctx.world.tick;
   }
   if (state.passiveHitIcdTicks > 0) {
     if (state.chimeStacks > 0) {
@@ -605,8 +616,10 @@ export function onDuskbellBasicAttack(
   const stacks = state.chimeStacks;
   state.chimeStacks = 0;
   state.chimeDecayTicks = 0;
+  state.chimeDecayUpdatedTick = -1;
   state.lastPassiveStacksConsumed = stacks;
   state.passiveFlashTicks = DUSKBELL_PASSIVE_FLASH_TICKS;
+  state.passiveFlashUpdatedTick = ctx.world.tick;
 
   const level = sanitizeHeroLevel(hero.level);
   const heroMaxHp = safeNonNegative(hero.maxHp);
@@ -639,7 +652,7 @@ export function onDuskbellBasicAttack(
       amount: waveDamage,
       damageType: 'magic',
       magicPen,
-      sourceKind: 'other',
+      sourceKind: 'skill',
       originPos: center,
     });
     if (dealt > 0) {
@@ -695,9 +708,11 @@ export function onDuskbellBasicAttack(
     }
     recomputeUnitShieldLocal(liveHero);
     state.passiveGuardTicks = DUSKBELL_PASSIVE_SHIELD_TICKS;
+    state.passiveGuardUpdatedTick = ctx.world.tick;
     syncDuskbellPassiveDr(ctx, liveHero, state);
   } else {
     state.passiveGuardTicks = 0;
+    state.passiveGuardUpdatedTick = -1;
     removeStatusById(liveHero, state.passiveShieldStatusId);
     state.passiveShieldStatusId = null;
     recomputeUnitShieldLocal(liveHero);
@@ -776,7 +791,11 @@ export function castDuskbellSkill(
       tick: ctx.world.tick,
       heroId: hero.id,
       slot: 'Q',
-      pos: { x: hero.pos.x + dir.x * DUSKBELL_Q_RANGE * 0.5, y: hero.pos.y + dir.y * DUSKBELL_Q_RANGE * 0.5 },
+      pos: { x: hero.pos.x, y: hero.pos.y },
+      targetPos: {
+        x: hero.pos.x + dir.x * DUSKBELL_Q_RANGE * 0.5,
+        y: hero.pos.y + dir.y * DUSKBELL_Q_RANGE * 0.5,
+      },
     });
     const damage =
       (skillDef.baseValues[rankIdx] ?? 0) +
@@ -885,6 +904,7 @@ export function castDuskbellSkill(
       durationTicks,
     );
     state.wFortifyTicks = durationTicks;
+    state.wFortifyUpdatedTick = ctx.world.tick;
 
     // 260 码内友军英雄获 50% 等额护盾、最近存活防御塔获 25% 等额护盾
     const allyHeroes: UnitState[] = [];
@@ -977,7 +997,8 @@ export function castDuskbellSkill(
       tick: ctx.world.tick,
       heroId: hero.id,
       slot: 'E',
-      pos: center,
+      pos: { x: hero.pos.x, y: hero.pos.y },
+      targetPos: { x: center.x, y: center.y },
     });
     const damage =
       (skillDef.baseValues[rankIdx] ?? 0) +
@@ -1073,7 +1094,8 @@ export function castDuskbellSkill(
     tick: ctx.world.tick,
     heroId: hero.id,
     slot: 'R',
-    pos: center,
+    pos: { x: hero.pos.x, y: hero.pos.y },
+    targetPos: { x: center.x, y: center.y },
   });
   const impactDamage =
     (skillDef.baseValues[rankIdx] ?? 0) +
@@ -1139,6 +1161,7 @@ export function castDuskbellSkill(
     expiryShieldAmount:
       DUSKBELL_R_EXPIRY_SHIELD_BASE + heroMaxHp * DUSKBELL_R_EXPIRY_SHIELD_HP_RATIO,
     magicPen,
+    createdTick: ctx.world.tick,
   });
 
   ctx.spawnZone({
@@ -1208,17 +1231,22 @@ export function tickDuskbell(
   state: DuskbellRuntimeState,
 ): void {
   const liveHero = ctx.getUnit(hero.id) ?? hero;
+  const currentTick = ctx.world.tick;
   if (!isUnitLiving(liveHero)) {
     state.chimeStacks = 0;
     state.chimeDecayTicks = 0;
+    state.chimeDecayUpdatedTick = -1;
     state.passiveHitsTowardChime = 0;
     state.passiveHitIcdTicks = 0;
     state.passiveGuardTicks = 0;
+    state.passiveGuardUpdatedTick = -1;
     removeStatusById(liveHero, state.passiveShieldStatusId);
     state.passiveShieldStatusId = null;
     recomputeUnitShieldLocal(liveHero);
     state.wFortifyTicks = 0;
+    state.wFortifyUpdatedTick = -1;
     state.passiveFlashTicks = 0;
+    state.passiveFlashUpdatedTick = -1;
     state.lastPassiveStacksConsumed = 0;
     syncDuskbellPassiveDr(ctx, liveHero, state);
   } else {
@@ -1227,28 +1255,50 @@ export function tickDuskbell(
       state.passiveHitIcdTicks -= 1;
     }
     if (state.chimeDecayTicks > 0) {
-      state.chimeDecayTicks -= 1;
-      if (state.chimeDecayTicks === 0) {
-        state.chimeStacks = 0;
-        passiveDrChanged = true;
+      if (state.chimeDecayUpdatedTick === currentTick) {
+        state.chimeDecayUpdatedTick = -1;
+      } else {
+        state.chimeDecayTicks -= 1;
+        if (state.chimeDecayTicks === 0) {
+          state.chimeStacks = 0;
+          state.chimeDecayUpdatedTick = -1;
+          passiveDrChanged = true;
+        }
       }
     }
     if (state.passiveGuardTicks > 0) {
-      state.passiveGuardTicks -= 1;
-      if (state.passiveGuardTicks === 0) {
-        passiveDrChanged = true;
+      if (state.passiveGuardUpdatedTick === currentTick) {
+        state.passiveGuardUpdatedTick = -1;
+      } else {
+        state.passiveGuardTicks -= 1;
+        if (state.passiveGuardTicks === 0) {
+          state.passiveGuardUpdatedTick = -1;
+          passiveDrChanged = true;
+        }
       }
     }
     if (passiveDrChanged) {
       syncDuskbellPassiveDr(ctx, hero, state);
     }
     if (state.wFortifyTicks > 0) {
-      state.wFortifyTicks -= 1;
+      if (state.wFortifyUpdatedTick === currentTick) {
+        state.wFortifyUpdatedTick = -1;
+      } else {
+        state.wFortifyTicks -= 1;
+        if (state.wFortifyTicks === 0) {
+          state.wFortifyUpdatedTick = -1;
+        }
+      }
     }
     if (state.passiveFlashTicks > 0) {
-      state.passiveFlashTicks -= 1;
-      if (state.passiveFlashTicks === 0) {
-        state.lastPassiveStacksConsumed = 0;
+      if (state.passiveFlashUpdatedTick === currentTick) {
+        state.passiveFlashUpdatedTick = -1;
+      } else {
+        state.passiveFlashTicks -= 1;
+        if (state.passiveFlashTicks === 0) {
+          state.passiveFlashUpdatedTick = -1;
+          state.lastPassiveStacksConsumed = 0;
+        }
       }
     }
   }
@@ -1261,6 +1311,10 @@ export function tickDuskbell(
 
   for (let sIdx = state.sanctuaries.length - 1; sIdx >= 0; sIdx -= 1) {
     const zone = state.sanctuaries[sIdx]!;
+    if (zone.createdTick === currentTick) {
+      zone.createdTick = -1;
+      continue;
+    }
     zone.remainingTicks -= 1;
     zone.pulseCountdown -= 1;
 
@@ -1282,7 +1336,7 @@ export function tickDuskbell(
           amount: zone.pulseDamage,
           damageType: 'magic',
           magicPen: zone.magicPen,
-          sourceKind: 'other',
+          sourceKind: 'dot',
           originPos: zone.center,
         });
         if (dealt > 0 && isUnitLiving(enemy)) {
@@ -1316,7 +1370,7 @@ export function tickDuskbell(
             amount: zone.expiryBurstDamage,
             damageType: 'magic',
             magicPen: zone.magicPen,
-            sourceKind: 'other',
+            sourceKind: 'skill',
             originPos: zone.center,
           });
           if (dealt > 0) {
