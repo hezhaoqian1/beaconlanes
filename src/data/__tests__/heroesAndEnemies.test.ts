@@ -204,7 +204,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         recommendedItems: [
           'strider_greaves',
           'night_stiletto',
-          'breaker_greatsword',
+          'ember_heart',
           'crimson_cleaver',
         ],
       },
@@ -219,8 +219,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         recommendedItems: [
           'starstep_boots',
           'chronicle_codex',
-          'astral_scepter',
           'void_prism',
+          'astral_scepter',
         ],
       },
       {
@@ -368,6 +368,100 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(fullLv12.magicPen).toBeGreaterThan(0);
     expect(fullLv12.omnivamp).toBeGreaterThan(0);
     expect(fullLv12.cdr).toBeCloseTo(MAX_CDR, 8);
+  });
+
+  it('equips nightswallow with strider_greaves (#1), night_stiletto (#2), and ember_heart (#3) for higher Lv9/Lv12 survivability/sustain while activating ambush_edge, cinder_aura, and blood_tide', () => {
+    const nightswallow = getHeroDefinition('nightswallow');
+    expect(nightswallow.recommendedItems).toEqual([
+      'strider_greaves',
+      'night_stiletto',
+      'ember_heart',
+      'crimson_cleaver',
+    ]);
+
+    const threeItemLv9 = computeHeroStats(nightswallow, 9, nightswallow.recommendedItems.slice(0, 3));
+    const legacyThreeItemLv9 = computeHeroStats(nightswallow, 9, [
+      'strider_greaves',
+      'night_stiletto',
+      'breaker_greatsword',
+    ]);
+    expect(threeItemLv9.maxHp).toBeGreaterThan(legacyThreeItemLv9.maxHp);
+    expect(threeItemLv9.omnivamp).toBeGreaterThan(legacyThreeItemLv9.omnivamp);
+    expect(threeItemLv9.activePassives.has('ambush_edge')).toBe(true);
+    expect(threeItemLv9.activePassives.has('cinder_aura')).toBe(true);
+    expect(threeItemLv9.activePassives.has('siege_breaker')).toBe(false);
+
+    const nakedLv12 = computeHeroStats(nightswallow, 12, []);
+    const fullLv12 = computeHeroStats(nightswallow, 12, nightswallow.recommendedItems);
+    const legacyFullLv12 = computeHeroStats(nightswallow, 12, [
+      'strider_greaves',
+      'night_stiletto',
+      'breaker_greatsword',
+      'crimson_cleaver',
+    ]);
+    expect(legacyFullLv12.maxHp).toBe(nakedLv12.maxHp);
+    expect(fullLv12.maxHp).toBeGreaterThan(legacyFullLv12.maxHp);
+    expect(fullLv12.omnivamp).toBeGreaterThan(legacyFullLv12.omnivamp);
+    expect(fullLv12.activePassives.has('rapid_march')).toBe(true);
+    expect(fullLv12.activePassives.has('ambush_edge')).toBe(true);
+    expect(fullLv12.activePassives.has('cinder_aura')).toBe(true);
+    expect(fullLv12.activePassives.has('blood_tide')).toBe(true);
+    expect(fullLv12.activePassives.has('siege_breaker')).toBe(false);
+  });
+
+  it('orders starspark recommended items with void_prism (#3) before astral_scepter (#4) for Lv9 3-item pen/omnivamp/shatter_resist while keeping Lv12 full-build stats identical', () => {
+    const starspark = getHeroDefinition('starspark');
+    expect(starspark.recommendedItems).toEqual([
+      'starstep_boots',
+      'chronicle_codex',
+      'void_prism',
+      'astral_scepter',
+    ]);
+    expect(starspark.recommendedItems.indexOf('void_prism')).toBeLessThan(
+      starspark.recommendedItems.indexOf('astral_scepter'),
+    );
+
+    const threeItemLv9 = computeHeroStats(starspark, 9, starspark.recommendedItems.slice(0, 3));
+    const legacyThreeItemLv9 = computeHeroStats(starspark, 9, [
+      'starstep_boots',
+      'chronicle_codex',
+      'astral_scepter',
+    ]);
+    expect(legacyThreeItemLv9.magicPen).toBe(0);
+    expect(legacyThreeItemLv9.omnivamp).toBe(0);
+    expect(legacyThreeItemLv9.activePassives.has('shatter_resist')).toBe(false);
+    expect(threeItemLv9.magicPen).toBeGreaterThan(0);
+    expect(threeItemLv9.omnivamp).toBeGreaterThan(0);
+    expect(threeItemLv9.activePassives.has('shatter_resist')).toBe(true);
+
+    const fullLv12 = computeHeroStats(starspark, 12, starspark.recommendedItems);
+    const legacyFullLv12 = computeHeroStats(starspark, 12, [
+      'starstep_boots',
+      'chronicle_codex',
+      'astral_scepter',
+      'void_prism',
+    ]);
+    for (const statKey of [
+      'maxHp',
+      'maxMana',
+      'hpRegen',
+      'manaRegen',
+      'attackDamage',
+      'abilityPower',
+      'armor',
+      'magicResist',
+      'attackSpeed',
+      'attackRange',
+      'moveSpeed',
+      'cdr',
+      'omnivamp',
+      'armorPen',
+      'magicPen',
+      'tenacity',
+    ] as const) {
+      expect(fullLv12[statKey]).toBeCloseTo(legacyFullLv12[statKey], 8);
+    }
+    expect(fullLv12.activePassives).toEqual(legacyFullLv12.activePassives);
   });
 
   it('maintains coherent base stats, growth curves, and role differentiation', () => {

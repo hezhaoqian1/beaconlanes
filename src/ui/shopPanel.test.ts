@@ -329,8 +329,8 @@ describe('ShopPanel view model & 2-to-1 crafting tree', () => {
     expect(ssRec.filteredItems.map((e) => e.itemId)).toEqual([
       'starstep_boots',
       'chronicle_codex',
-      'astral_scepter',
       'void_prism',
+      'astral_scepter',
     ]);
     expect(iwRec.filteredItems.map((e) => e.itemId)).toEqual([
       'steadfast_treads',

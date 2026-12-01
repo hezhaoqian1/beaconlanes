@@ -497,7 +497,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     recommendedItems: [
       'strider_greaves',
       'night_stiletto',
-      'breaker_greatsword',
+      'ember_heart',
       'crimson_cleaver',
     ],
   },
@@ -655,8 +655,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     recommendedItems: [
       'starstep_boots',
       'chronicle_codex',
-      'astral_scepter',
       'void_prism',
+      'astral_scepter',
     ],
   },
 
