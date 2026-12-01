@@ -1083,7 +1083,7 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       lanternMagicVm.filteredItems
         .filter((e) => e.isRecommended)
         .map((e) => e.itemId),
-    ).toEqual(['astral_scepter', 'chronicle_codex']);
+    ).toEqual(['void_prism', 'chronicle_codex']);
 
     // 2. 逐件校验全部 3 件法术成品在 0/1/2 散件（含星图权杖双星尘碎晶同散件配方）与已持有态的折抵、title 提示与琥珀警告
     const magicFinishedSpecs: readonly {

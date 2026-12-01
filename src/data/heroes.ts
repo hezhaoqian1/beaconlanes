@@ -969,9 +969,9 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     },
     recommendedItems: [
       'beacon_horn',
-      'beacon_censer',
       'chronicle_codex',
-      'astral_scepter',
+      'void_prism',
+      'beacon_censer',
     ],
   },
 

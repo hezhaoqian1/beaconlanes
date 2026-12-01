@@ -18,14 +18,14 @@ import {
   getEliteAffixDefinition,
   getMinionDefinition,
 } from '../enemies';
-import { ITEM_LIST, getItemDefinition } from '../items';
+import { ITEM_LIST, getItemDefinition, isBootMoveSpeedItem } from '../items';
 import {
   getContractHeroDefinition,
   getContractItemDefinition,
   parseHexColor,
 } from '../contractsAdapter';
 import { MAX_HERO_LEVEL } from '../types';
-import { MAX_ATTACK_SPEED, computeHeroStats } from '../../sim/items/stats';
+import { MAX_ATTACK_SPEED, MAX_CDR, computeHeroStats } from '../../sim/items/stats';
 import type {
   BossDefinition,
   BossId,
@@ -248,9 +248,9 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         skillNames: { Q: '明灯甘露', W: '烽垣星盾', E: '引路风灯', R: '不灭长明' },
         recommendedItems: [
           'beacon_horn',
-          'beacon_censer',
           'chronicle_codex',
-          'astral_scepter',
+          'void_prism',
+          'beacon_censer',
         ],
       },
       {
@@ -325,6 +325,49 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         expect(item?.tier).toBe(2);
       }
     }
+  });
+
+  it('keeps slot-1 boot-lineage items across all 7 heroes and equips lanternkeeper with early AP/mana core, MR-shred support, non-bloated Lv12 AP, and 40% full-build CDR cap', () => {
+    expect(HERO_LIST).toHaveLength(7);
+    for (const hero of HERO_LIST) {
+      const slot1Item = getItemDefinition(hero.recommendedItems[0]!);
+      expect(slot1Item).toBeDefined();
+      expect(slot1Item!.tier).toBe(2);
+      expect(isBootMoveSpeedItem(slot1Item!)).toBe(true);
+      for (const laterId of hero.recommendedItems.slice(1)) {
+        const laterItem = getItemDefinition(laterId);
+        expect(laterItem).toBeDefined();
+        expect(isBootMoveSpeedItem(laterItem!)).toBe(false);
+      }
+    }
+
+    const lanternkeeper = getHeroDefinition('lanternkeeper');
+    const earlyTwo = lanternkeeper.recommendedItems.slice(0, 2);
+    expect(earlyTwo).toContain('chronicle_codex');
+    expect(lanternkeeper.recommendedItems).toContain('void_prism');
+    expect(lanternkeeper.recommendedItems).toContain('beacon_censer');
+
+    const nakedLv6 = computeHeroStats(lanternkeeper, 6, []);
+    const twoItemLv6 = computeHeroStats(lanternkeeper, 6, earlyTwo);
+    expect(twoItemLv6.abilityPower).toBeGreaterThan(nakedLv6.abilityPower);
+    expect(twoItemLv6.maxMana).toBeGreaterThan(nakedLv6.maxMana);
+    expect(twoItemLv6.manaRegen).toBeGreaterThan(nakedLv6.manaRegen);
+    expect(twoItemLv6.activePassives.has('spellblade_verse')).toBe(true);
+
+    const fullLv12 = computeHeroStats(lanternkeeper, 12, lanternkeeper.recommendedItems);
+    const legacyFullLv12 = computeHeroStats(lanternkeeper, 12, [
+      'beacon_horn',
+      'beacon_censer',
+      'chronicle_codex',
+      'astral_scepter',
+    ]);
+    expect(fullLv12.activePassives.has('shatter_resist')).toBe(true);
+    expect(fullLv12.activePassives.has('ember_blessing')).toBe(true);
+    expect(fullLv12.activePassives.has('astral_amplify')).toBe(false);
+    expect(fullLv12.abilityPower).toBeLessThan(legacyFullLv12.abilityPower);
+    expect(fullLv12.magicPen).toBeGreaterThan(0);
+    expect(fullLv12.omnivamp).toBeGreaterThan(0);
+    expect(fullLv12.cdr).toBeCloseTo(MAX_CDR, 8);
   });
 
   it('maintains coherent base stats, growth curves, and role differentiation', () => {
