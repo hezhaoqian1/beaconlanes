@@ -70,7 +70,7 @@ export interface M0HudCallbacks {
   onToggleCamp?: () => void;
   onToggleScoreboard?: () => void;
   onFocusLane?: (lane: LaneId) => void;
-  onFocusPoint?: (pos: Vec2) => void;
+  onFocusPoint?: (pos: Vec2, hold?: boolean) => void;
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
   onToggleMute: () => void;
   onRestart: () => void;
@@ -90,6 +90,48 @@ const DEFAULT_REPAIR_COST = 60;
 const DEFAULT_REBUILD_COST = 180;
 const MINIMAP_CSS_W = 164;
 const MINIMAP_CSS_H = 224;
+const MINIMAP_PAD = 10;
+const MINIMAP_PING_TICKS = 72;
+
+export interface MinimapProjection {
+  readonly scale: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly mapWidth: number;
+  readonly mapHeight: number;
+}
+
+export function computeMinimapProjection(
+  cssWidth: number,
+  cssHeight: number,
+  mapWidth: number,
+  mapHeight: number,
+  pad = MINIMAP_PAD,
+): MinimapProjection {
+  const safeW = Math.max(1, Number.isFinite(cssWidth) ? cssWidth : MINIMAP_CSS_W);
+  const safeH = Math.max(1, Number.isFinite(cssHeight) ? cssHeight : MINIMAP_CSS_H);
+  const safeMapW = Math.max(1, Number.isFinite(mapWidth) ? mapWidth : 1200);
+  const safeMapH = Math.max(1, Number.isFinite(mapHeight) ? mapHeight : 1800);
+  const safePad = Math.max(0, Math.min(pad, Math.min(safeW, safeH) * 0.4));
+  const scale = Math.min((safeW - safePad * 2) / safeMapW, (safeH - safePad * 2) / safeMapH);
+  return {
+    scale,
+    offsetX: (safeW - safeMapW * scale) * 0.5,
+    offsetY: (safeH - safeMapH * scale) * 0.5,
+    mapWidth: safeMapW,
+    mapHeight: safeMapH,
+  };
+}
+
+export function minimapCssToWorld(cssX: number, cssY: number, proj: MinimapProjection): Vec2 {
+  const safeScale = proj.scale > 1e-6 ? proj.scale : 1;
+  const rawX = (cssX - proj.offsetX) / safeScale;
+  const rawY = (cssY - proj.offsetY) / safeScale;
+  return {
+    x: clamp(Number.isFinite(rawX) ? rawX : proj.mapWidth * 0.5, 0, proj.mapWidth),
+    y: clamp(Number.isFinite(rawY) ? rawY : proj.mapHeight * 0.5, 0, proj.mapHeight),
+  };
+}
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
 const LANE_LABELS: Readonly<Record<LaneId, string>> = {
   left: '左翼',
@@ -216,6 +258,19 @@ const HUD_CSS = `
   border-radius: 5px;
   border: 1px solid rgba(242, 184, 75, 0.3);
   background: #090e20;
+  touch-action: none;
+}
+.bl-hud-minimap-canvas.is-interactive {
+  cursor: crosshair;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.bl-hud-minimap-canvas.is-interactive:hover {
+  border-color: rgba(242, 184, 75, 0.68);
+}
+.bl-hud-minimap-canvas.is-dragging {
+  cursor: grabbing;
+  border-color: #ffe399;
+  box-shadow: 0 0 12px rgba(242, 184, 75, 0.34);
 }
 
 /* Top-right status & action bar */
@@ -2193,6 +2248,18 @@ export class M0Hud {
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
   private readonly minimapSegLensScratch: number[] = [];
+  private lastMinimapProjection: MinimapProjection = computeMinimapProjection(
+    MINIMAP_CSS_W,
+    MINIMAP_CSS_H,
+    1200,
+    1800,
+  );
+  private minimapDragging = false;
+  private minimapActivePointerId: number | null = null;
+  private minimapPingPos: Vec2 | null = null;
+  private minimapPingTick = -99999;
+  private lastObservedTick = 0;
+  private lastObservedPhase: GamePhase = 'prep';
   private lastTopRightActionStateKey = '';
   private lastLaneChromeStateKey = '';
   private destroyed = false;
@@ -2263,11 +2330,20 @@ export class M0Hud {
     }
 
     this.minimapCanvas = document.createElement('canvas');
-    this.minimapCanvas.className = 'bl-hud-minimap-canvas';
+    this.minimapCanvas.className = this.callbacks.onFocusPoint
+      ? 'bl-hud-minimap-canvas is-interactive'
+      : 'bl-hud-minimap-canvas';
+    this.minimapCanvas.dataset.testid = 'hud-minimap-canvas';
+    if (this.callbacks.onFocusPoint) {
+      this.minimapCanvas.title = '左键点击或拖拽星图自由侦察全图 · WASD 或 C 键回位';
+    }
     this.minimapDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     this.minimapCanvas.width = Math.round(MINIMAP_CSS_W * this.minimapDpr);
     this.minimapCanvas.height = Math.round(MINIMAP_CSS_H * this.minimapDpr);
     this.minimapCtx = this.minimapCanvas.getContext('2d');
+    if (this.callbacks.onFocusPoint) {
+      this.bindMinimapPointerNavigation();
+    }
 
     this.lanePillWrap = document.createElement('div');
     this.lanePillWrap.className = 'bl-hud-lane-pills';
@@ -3073,6 +3149,11 @@ export class M0Hud {
     this.lastRebuildBtnText = '';
     this.lastRebuildBtnTitle = '';
     this.minimapFrameSkip = 0;
+    this.endMinimapDrag(false);
+    this.minimapPingPos = null;
+    this.minimapPingTick = -99999;
+    this.lastObservedTick = 0;
+    this.lastObservedPhase = 'prep';
     this.lastTopRightActionStateKey = '';
     this.lastLaneChromeStateKey = '';
     resetLaneAlertTracker(this.laneAlertTracker);
@@ -3441,8 +3522,21 @@ export class M0Hud {
     this.updatePhaseAnnouncements(view, events);
     this.updateEndModal(view);
 
-    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 80+ active units)
-    const minimapInterval = view.units.length >= 80 ? 4 : 2;
+    this.lastObservedTick = view.tick;
+    this.lastObservedPhase = view.phase;
+    this.lastMinimapProjection = computeMinimapProjection(
+      MINIMAP_CSS_W,
+      MINIMAP_CSS_H,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    if (this.minimapDragging && (view.phase === 'victory' || view.phase === 'defeat')) {
+      this.endMinimapDrag(false);
+    }
+
+    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 80+ active units);
+    // keep 60Hz while player actively drags across the minimap for crisp viewport tracking.
+    const minimapInterval = this.minimapDragging ? 1 : view.units.length >= 80 ? 4 : 2;
     if (this.minimapFrameSkip % minimapInterval === 0) {
       this.drawMinimap(view, alerts, viewport);
     }
@@ -3453,6 +3547,7 @@ export class M0Hud {
     if (this.destroyed) {
       return;
     }
+    this.endMinimapDrag(false);
     this.destroyed = true;
 
     if (this.bannerHideTimer !== null) {
@@ -4943,6 +5038,116 @@ export class M0Hud {
     this.onboardingCtaBtn.textContent = hasCta && vm.ctaLabel ? vm.ctaLabel : '';
   }
 
+  private bindMinimapPointerNavigation(): void {
+    const canvas = this.minimapCanvas;
+
+    this.bindListener(canvas, 'pointerdown', (ev) => {
+      if (this.destroyed || ev.button !== 0) {
+        return;
+      }
+      if (this.lastObservedPhase === 'victory' || this.lastObservedPhase === 'defeat') {
+        return;
+      }
+      ev.stopPropagation();
+      ev.preventDefault();
+      this.minimapDragging = true;
+      this.minimapActivePointerId = ev.pointerId;
+      canvas.classList.add('is-dragging');
+      try {
+        canvas.setPointerCapture?.(ev.pointerId);
+      } catch {
+        // Synthetic or non-capturing environments may omit pointer capture
+      }
+      const worldPos = this.resolveMinimapPointerWorldPos(ev);
+      this.minimapPingPos = worldPos;
+      this.minimapPingTick = this.lastObservedTick;
+      this.notifyOnboardingAction('focused_lane');
+      this.callbacks.onFocusPoint?.(worldPos, true);
+    });
+
+    this.bindListener(canvas, 'pointermove', (ev) => {
+      if (this.destroyed || !this.minimapDragging) {
+        return;
+      }
+      if (this.minimapActivePointerId !== null && ev.pointerId !== this.minimapActivePointerId) {
+        return;
+      }
+      ev.stopPropagation();
+      const worldPos = this.resolveMinimapPointerWorldPos(ev);
+      this.minimapPingPos = worldPos;
+      this.minimapPingTick = this.lastObservedTick;
+      this.callbacks.onFocusPoint?.(worldPos, true);
+    });
+
+    const handleRelease = (ev: PointerEvent) => {
+      if (!this.minimapDragging) {
+        return;
+      }
+      if (this.minimapActivePointerId !== null && ev.pointerId !== this.minimapActivePointerId) {
+        return;
+      }
+      ev.stopPropagation();
+      const worldPos = this.resolveMinimapPointerWorldPos(ev);
+      this.minimapPingPos = worldPos;
+      this.minimapPingTick = this.lastObservedTick;
+      this.endMinimapDrag(true, worldPos);
+    };
+
+    this.bindListener(canvas, 'pointerup', handleRelease);
+    this.bindListener(canvas, 'pointercancel', () => {
+      this.endMinimapDrag(true);
+    });
+    this.bindListener(canvas, 'lostpointercapture', () => {
+      this.endMinimapDrag(true);
+    });
+
+    if (typeof window !== 'undefined') {
+      const handleBlur = () => {
+        this.endMinimapDrag(true);
+      };
+      window.addEventListener('blur', handleBlur);
+      this.cleanupListeners.push(() => {
+        window.removeEventListener('blur', handleBlur);
+      });
+    }
+  }
+
+  private resolveMinimapPointerWorldPos(ev: PointerEvent): Vec2 {
+    const rect = this.minimapCanvas.getBoundingClientRect?.();
+    const rectW = rect && rect.width > 0 ? rect.width : MINIMAP_CSS_W;
+    const rectH = rect && rect.height > 0 ? rect.height : MINIMAP_CSS_H;
+    const rawLocalX = rect ? ev.clientX - rect.left : ev.offsetX;
+    const rawLocalY = rect ? ev.clientY - rect.top : ev.offsetY;
+    const cssX = (rawLocalX / rectW) * MINIMAP_CSS_W;
+    const cssY = (rawLocalY / rectH) * MINIMAP_CSS_H;
+    return minimapCssToWorld(cssX, cssY, this.lastMinimapProjection);
+  }
+
+  private endMinimapDrag(releaseHold: boolean, releasePos?: Vec2): void {
+    if (!this.minimapDragging) {
+      return;
+    }
+    const pointerId = this.minimapActivePointerId;
+    this.minimapDragging = false;
+    this.minimapActivePointerId = null;
+    this.minimapCanvas.classList.remove('is-dragging');
+    if (pointerId !== null) {
+      try {
+        if (this.minimapCanvas.hasPointerCapture?.(pointerId)) {
+          this.minimapCanvas.releasePointerCapture?.(pointerId);
+        }
+      } catch {
+        // Ignore release errors when pointer already disconnected
+      }
+    }
+    if (releaseHold && !this.destroyed) {
+      const pos = releasePos ?? this.minimapPingPos;
+      if (pos) {
+        this.callbacks.onFocusPoint?.(pos, false);
+      }
+    }
+  }
+
   private drawMinimap(
     view: SimWorldView,
     alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
@@ -4975,13 +5180,10 @@ export class M0Hud {
     ctx.lineTo(w - 6, h * 0.5);
     ctx.stroke();
 
-    // Aspect-preserving map transform with padding
-    const pad = 10;
-    const safeMapW = Math.max(1, view.mapWidth);
-    const safeMapH = Math.max(1, view.mapHeight);
-    const scale = Math.min((w - pad * 2) / safeMapW, (h - pad * 2) / safeMapH);
-    const offsetX = (w - safeMapW * scale) * 0.5;
-    const offsetY = (h - safeMapH * scale) * 0.5;
+    // Aspect-preserving map transform with padding (shared single source of truth with pointer-to-world)
+    const proj = computeMinimapProjection(w, h, view.mapWidth, view.mapHeight);
+    this.lastMinimapProjection = proj;
+    const { scale, offsetX, offsetY } = proj;
     const mapX = (wx: number) => offsetX + wx * scale;
     const mapY = (wy: number) => offsetY + wy * scale;
 
@@ -5344,6 +5546,28 @@ export class M0Hud {
       ctx.stroke();
     }
 
+    // Active minimap reconnaissance crosshair ping
+    if (this.minimapPingPos !== null) {
+      const pingAge = view.tick - this.minimapPingTick;
+      if (this.minimapDragging || (pingAge >= 0 && pingAge <= MINIMAP_PING_TICKS)) {
+        const px = mapX(this.minimapPingPos.x);
+        const py = mapY(this.minimapPingPos.y);
+        const alpha = this.minimapDragging ? 0.92 : clamp(1 - pingAge / MINIMAP_PING_TICKS, 0, 1);
+        const ringR = this.minimapDragging ? 6.5 : 5 + (pingAge / MINIMAP_PING_TICKS) * 7;
+        ctx.strokeStyle = `rgba(255, 227, 153, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(px, py, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(px - 3.5, py);
+        ctx.lineTo(px + 3.5, py);
+        ctx.moveTo(px, py - 3.5);
+        ctx.lineTo(px, py + 3.5);
+        ctx.stroke();
+      }
+    }
+
     // Current camera viewport box so player always knows where their screen sits on the 3-lane map
     if (viewport && viewport.width > 0 && viewport.height > 0 && lanes.length > 1) {
       const left = clamp(viewport.x, 0, view.mapWidth);
@@ -5354,8 +5578,8 @@ export class M0Hud {
       const vy = mapY(top);
       const vw = Math.max(8, mapX(right) - vx);
       const vh = Math.max(8, mapY(bottom) - vy);
-      ctx.strokeStyle = 'rgba(255, 243, 209, 0.58)';
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = this.minimapDragging ? '#ffe399' : 'rgba(255, 243, 209, 0.58)';
+      ctx.lineWidth = this.minimapDragging ? 1.6 : 1.1;
       ctx.strokeRect(vx, vy, vw, vh);
     }
 

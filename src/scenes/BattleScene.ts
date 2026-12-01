@@ -283,6 +283,7 @@ export class BattleScene extends Phaser.Scene {
   private cameraZoom = THREE_LANE_DEFAULT_ZOOM;
   private lanePeekTarget: Vec2 | null = null;
   private lanePeekTimer = 0;
+  private lanePeekHold = false;
   private readonly tempWorldPoint = new Phaser.Math.Vector2();
 
   private hoveredSkill: SkillSlot | null = null;
@@ -350,6 +351,7 @@ export class BattleScene extends Phaser.Scene {
     this.hasPointerMoved = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
+    this.lanePeekHold = false;
     this.cameraZoom = this.currentMode === 'standard_three_lane' ? THREE_LANE_DEFAULT_ZOOM : 1.0;
 
     this.soundEngine = new SoundEngine();
@@ -376,8 +378,8 @@ export class BattleScene extends Phaser.Scene {
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
-      onFocusPoint: (pos) => {
-        this.peekPoint(pos);
+      onFocusPoint: (pos, hold) => {
+        this.peekPoint(pos, Boolean(hold));
       },
       onLaneLeak: () => {
         this.soundEngine.triggerAlertCue('lane_leak', this.latestView.tick);
@@ -437,6 +439,7 @@ export class BattleScene extends Phaser.Scene {
         this.hud.setCampOpen(open);
         if (open) {
           this.liveScoreboard?.setOpen(false);
+          this.lanePeekHold = false;
           this.hoveredSkill = null;
           this.pushQuantizedMove(0, 0);
         }
@@ -582,7 +585,7 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
-    if (this.lanePeekTimer > 0) {
+    if (this.lanePeekTimer > 0 && !this.lanePeekHold) {
       this.lanePeekTimer = Math.max(0, this.lanePeekTimer - frameDt);
       if (this.lanePeekTimer === 0) {
         this.lanePeekTarget = null;
@@ -666,6 +669,7 @@ export class BattleScene extends Phaser.Scene {
     this.hasPointerMoved = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
+    this.lanePeekHold = false;
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
@@ -932,11 +936,12 @@ export class BattleScene extends Phaser.Scene {
       focus = pts[Math.floor(pts.length / 2)] ?? { x: 600, y: 900 };
     }
     this.lanePeekTarget = { x: focus.x, y: focus.y };
+    this.lanePeekHold = false;
     this.lanePeekTimer = LANE_PEEK_DURATION;
     this.hud.notifyOnboardingAction('focused_lane');
   }
 
-  private peekPoint(pos: Vec2): void {
+  private peekPoint(pos: Vec2, hold = false): void {
     if (this.cleanedUp || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
       return;
     }
@@ -945,7 +950,17 @@ export class BattleScene extends Phaser.Scene {
       x: clamp(pos.x, 0, this.latestView.mapWidth),
       y: clamp(pos.y, 0, this.latestView.mapHeight),
     };
+    this.lanePeekHold = hold;
     this.lanePeekTimer = LANE_PEEK_DURATION;
+  }
+
+  private recenterCamera(): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.lanePeekHold = false;
+    this.lanePeekTarget = null;
+    this.lanePeekTimer = 0;
   }
 
   private snapCameraToPlayerHero(): void {
@@ -970,7 +985,7 @@ export class BattleScene extends Phaser.Scene {
     let targetX = hero.pos.x;
     let targetY = hero.pos.y;
 
-    if (this.lanePeekTarget !== null && this.lanePeekTimer > 0) {
+    if (this.lanePeekTarget !== null && (this.lanePeekHold || this.lanePeekTimer > 0)) {
       targetX = this.lanePeekTarget.x;
       targetY = this.lanePeekTarget.y;
     } else {
@@ -1028,6 +1043,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.cleanedUp) {
       return;
     }
+    this.lanePeekHold = false;
     this.pushQuantizedMove(0, 0);
   };
 
@@ -1075,6 +1091,7 @@ export class BattleScene extends Phaser.Scene {
 
   private pushQuantizedMove(qx: number, qy: number): void {
     if (qx !== 0 || qy !== 0) {
+      this.lanePeekHold = false;
       this.lanePeekTarget = null;
       this.lanePeekTimer = 0;
     }
@@ -1218,6 +1235,9 @@ export class BattleScene extends Phaser.Scene {
       case 'KeyR':
       case 'Digit4':
         this.castSkill('R', 'keyboard');
+        break;
+      case 'KeyC':
+        this.recenterCamera();
         break;
       default:
         break;
@@ -1716,6 +1736,9 @@ export class BattleScene extends Phaser.Scene {
     this.scale.off('resize', this.handleScaleResize, this);
 
     this.moveKeys = null;
+    this.lanePeekHold = false;
+    this.lanePeekTarget = null;
+    this.lanePeekTimer = 0;
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();

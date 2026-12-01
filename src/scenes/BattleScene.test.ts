@@ -37,6 +37,7 @@ vi.mock('phaser', () => ({
 
 import { BattleScene } from './BattleScene.ts';
 import { resolveHeroSelectDailyContext } from './HeroSelectScene.ts';
+import { computeMinimapProjection, minimapCssToWorld } from '../render/m0Hud.ts';
 
 interface MutableKey {
   isDown: boolean;
@@ -682,5 +683,93 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     // Non-dash W ('玄甲壁垒') IS castable while rooted -> still flashes ground cast telegraph cleanly!
     iwHarness.castSkill('W', 'keyboard');
     expect(buildPreview.call(iwHarness.scene)).not.toBeNull();
+  });
+
+  it('supports interactive minimap projection, click-drag camera hold/release, and C / WASD instant recenter', () => {
+    // 1. Exact inverse mapping between world space and minimap CSS space (plus edge clamping)
+    const proj = computeMinimapProjection(164, 224, 1200, 1800, 10);
+    const centerWorld = minimapCssToWorld(
+      proj.offsetX + 600 * proj.scale,
+      proj.offsetY + 900 * proj.scale,
+      proj,
+    );
+    expect(centerWorld.x).toBeCloseTo(600, 3);
+    expect(centerWorld.y).toBeCloseTo(900, 3);
+
+    const altarWorld = minimapCssToWorld(
+      proj.offsetX + 600 * proj.scale,
+      proj.offsetY + 820 * proj.scale,
+      proj,
+    );
+    expect(altarWorld.x).toBeCloseTo(600, 3);
+    expect(altarWorld.y).toBeCloseTo(820, 3);
+
+    const clampedTopLeft = minimapCssToWorld(-50, -50, proj);
+    expect(clampedTopLeft).toEqual({ x: 0, y: 0 });
+    const clampedBottomRight = minimapCssToWorld(999, 999, proj);
+    expect(clampedBottomRight).toEqual({ x: 1200, y: 1800 });
+
+    // 2. Holding minimap drag keeps camera locked on inspected spot well past 1.65s peek timer
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 48001);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    let lastCentered = { x: 0, y: 0 };
+    (internal.cameras as { main: { centerOn: (x: number, y: number) => void } }).main.centerOn = (
+      x: number,
+      y: number,
+    ) => {
+      lastCentered = { x, y };
+    };
+    const peekPoint = internal.peekPoint as (pos: Vec2, hold?: boolean) => void;
+    const handleKeyDown = internal.handleKeyDown as (ev: KeyboardEvent) => void;
+
+    const northWing = { x: 200, y: 260 };
+    peekPoint.call(harness.scene, northWing, true);
+    for (let i = 0; i < 150; i++) {
+      harness.updateFrame(17); // ~2.55s > 1.65s LANE_PEEK_DURATION
+    }
+    expect(lastCentered.x).toBeCloseTo(northWing.x, 0);
+    expect(lastCentered.y).toBeCloseTo(northWing.y, 0);
+
+    // 3. Dragging updates camera smoothly, and pressing C cancels hold & recenters onto player hero
+    const eastWing = { x: 1000, y: 420 };
+    peekPoint.call(harness.scene, eastWing, true);
+    for (let i = 0; i < 60; i++) {
+      harness.updateFrame(17);
+    }
+    expect(lastCentered.x).toBeGreaterThan(950);
+    expect(lastCentered.y).toBeLessThan(480);
+
+    handleKeyDown.call(harness.scene, {
+      code: 'KeyC',
+      repeat: false,
+      preventDefault: () => {},
+    } as KeyboardEvent);
+    expect(internal.lanePeekHold).toBe(false);
+    expect(internal.lanePeekTarget).toBeNull();
+    for (let i = 0; i < 60; i++) {
+      harness.updateFrame(17);
+    }
+    const heroPos = getPlayer(harness.world.getReadOnlyWorldView()).pos;
+    expect(lastCentered.x).toBeCloseTo(heroPos.x, 0);
+    expect(lastCentered.y).toBeCloseTo(heroPos.y, 0);
+
+    // 4. Releasing drag (`hold = false`) lets camera decay back to hero after LANE_PEEK_DURATION
+    peekPoint.call(harness.scene, northWing, true);
+    harness.updateFrame(17);
+    peekPoint.call(harness.scene, northWing, false);
+    for (let i = 0; i < 180; i++) {
+      harness.updateFrame(17); // ~3.06s -> timer expires and camera eases back to hero
+    }
+    expect(internal.lanePeekTarget).toBeNull();
+    expect(lastCentered.x).toBeCloseTo(heroPos.x, 0);
+    expect(lastCentered.y).toBeCloseTo(heroPos.y, 0);
+
+    // 5. Starting WASD movement while peeking/holding immediately cancels hold & returns to hero
+    peekPoint.call(harness.scene, eastWing, true);
+    harness.updateFrame(17);
+    harness.keys.w.isDown = true;
+    harness.updateFrame(17);
+    expect(internal.lanePeekHold).toBe(false);
+    expect(internal.lanePeekTarget).toBeNull();
   });
 });
