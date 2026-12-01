@@ -692,9 +692,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expectDeepFrozen(contractHero, `contractHero.${hero.id}`);
       expect(contractHero?.id).toBe(hero.id);
       expect(contractHero?.role).toBe(hero.role);
-      const expectedContractSilhouette =
-        hero.silhouette === 'bell' ? 'shield' : hero.silhouette;
-      expect(contractHero?.silhouette).toBe(expectedContractSilhouette);
+      expect(contractHero?.silhouette).toBe(hero.silhouette);
       expect(contractHero?.accentColor).toBe(parseHexColor(hero.signatureColor));
       expect(contractHero?.skills.Q.cooldowns).toEqual(hero.skills.Q.cooldown);
       expect(contractHero?.skills.R.manaCosts).toEqual(hero.skills.R.manaCost);

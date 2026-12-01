@@ -1325,10 +1325,10 @@ function decideStarsparkSkill(
     }
   }
 
-  // 3. W 炽焰星轨：>= 5 敌聚团或 >= 4 敌压塔/精英威胁，或 380 码内单体首领/巨兽持续灼烧叠层时铺焦土
-  if (getReadySkill(hero, 'W', 0.4)) {
+  // 3. W 炽焰星轨：>= 4 敌聚团或 >= 3 敌压塔/精英威胁，或 380 码内单体首领/巨兽持续灼烧叠层时铺焦土（保留 36% 法力底线防后期连铺）
+  if (getReadySkill(hero, 'W', 0.36)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
-    if (cluster && (cluster.count >= 5 || (cluster.count >= 4 && towerThreat))) {
+    if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: cluster.center };
     }
     if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {

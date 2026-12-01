@@ -92,7 +92,7 @@ function createHeroUnit(
     accentColor: 0xfde047,
     name: def.name,
     heroId,
-    silhouette: def.silhouette === 'bell' ? 'shield' : def.silhouette,
+    silhouette: def.silhouette,
     isPlayer: id === 1,
     level,
     xp: 0,

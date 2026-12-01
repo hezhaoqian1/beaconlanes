@@ -91,7 +91,7 @@ function makeDuskbell(id: EntityId, pos: Vec2, level = 12): UnitState {
     accentColor: 0x2dd4bf,
     name: def.name,
     heroId: 'duskbell',
-    silhouette: 'shield',
+    silhouette: 'bell',
     isPlayer: id === 1,
     level,
     xp: 0,
