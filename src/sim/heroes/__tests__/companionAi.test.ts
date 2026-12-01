@@ -3,11 +3,12 @@ import {
   SIM_TICK_RATE,
   type EntityId,
   type HeroModuleHooks,
+  type SimAltarView,
   type SimContext,
   type SimEvent,
   type UnitState,
 } from '../../contracts';
-import { computeWorldDigest } from '../../core/replay';
+import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { BEACON_POS, M0_TOWER_POS, TWIN_ALTAR_SPEC } from '../../lanes/map';
 import { decideCompanionCommands, resolveCompanionLane } from '../companionAi';
@@ -3179,5 +3180,1277 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(checkedNorthReturn).toBe(true);
     expect(zeroMoveTicks).toBeLessThan(10);
     expect(minReturnBeastDist).toBeGreaterThan(105);
+  });
+
+  it('[Altar Signal 1] twin_altar stops non-surging Altar assist when altar.owner === "ally" or !altar.active, keeps y>=960 surge intercept & wave-tail cleanup, and honors world.altar.pos over fallback', () => {
+    const withAltar = (ctx: SimContext, altar: SimAltarView | undefined): SimContext => ({
+      ...ctx,
+      world: {
+        ...ctx.world,
+        altar,
+      },
+    });
+
+    const sys = createHeroSystem();
+    let checkedAll = false;
+
+    const world = new SimWorld({
+      seed: 20261221,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          if (checkedAll || ctx.world.wave !== 2 || hero.heroId !== 'ironwall') return;
+
+          const leftHero = hero;
+          const rightHeroSnap = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.id !== leftHero.id,
+          );
+          const leftOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+          );
+          const rightOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+          );
+          const leftWall = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'wall',
+          );
+          const rightWall = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'wall',
+          );
+          const leftEnemySnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === 'left' && u.kind === 'minion',
+          );
+          const rightEnemySnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === 'right' && u.kind === 'minion',
+          );
+          const raiderSnaps = ctx.world.units.filter(
+            (u) => u.alive && u.team === 'enemy' && u.lane === null && u.kind !== 'beast',
+          );
+          if (
+            !rightHeroSnap ||
+            !leftOuter ||
+            !rightOuter ||
+            !leftWall ||
+            !rightWall ||
+            !leftEnemySnap ||
+            !rightEnemySnap ||
+            raiderSnaps.length < 2
+          ) {
+            return;
+          }
+
+          const rightHero = ctx.getUnit(rightHeroSnap.id)!;
+          const leftEnemy = ctx.getUnit(leftEnemySnap.id)!;
+          const rightEnemy = ctx.getUnit(rightEnemySnap.id)!;
+          const raider1 = ctx.getUnit(raiderSnaps[0]!.id)!;
+          const raider2 = ctx.getUnit(raiderSnaps[1]!.id)!;
+          const liveLeftOuter = ctx.getUnit(leftOuter.id)!;
+          const liveRightOuter = ctx.getUnit(rightOuter.id)!;
+
+          // Isolate leftEnemy, rightEnemy, raider1 (keep raider2 disabled until altar.pos check)
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team === 'enemy' &&
+              u.id !== leftEnemy.id &&
+              u.id !== rightEnemy.id &&
+              u.id !== raider1.id
+            ) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+
+          leftHero.hp = leftHero.maxHp;
+          rightHero.hp = rightHero.maxHp;
+          // Wings strictly idle (enemies far north at y=120), non-surging raider at y=800
+          leftEnemy.pos = { x: leftOuter.pos.x, y: 120 };
+          rightEnemy.pos = { x: rightOuter.pos.x, y: 120 };
+          raider1.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 800 };
+          raider1.vel = { x: 0, y: 0 };
+
+          const allyOwnedAltar: SimAltarView = {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: 100,
+            owner: 'ally',
+            contested: false,
+          };
+          const inactiveAltar: SimAltarView = {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: false,
+            control: 0,
+            owner: 'neutral',
+            contested: false,
+          };
+
+          // 1a) Outer-tower anchor (>460px from raider): both wings stay at anchor under owner==='ally' and !active
+          leftHero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+          rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+          for (const altarState of [allyOwnedAltar, inactiveAltar]) {
+            const c = withAltar(ctx, altarState);
+            expect(decideCompanionCommands(c, leftHero).find((cmd) => cmd.type === 'move')).toMatchObject({
+              type: 'move',
+              dir: { x: 0, y: 0 },
+            });
+            expect(decideCompanionCommands(c, rightHero).find((cmd) => cmd.type === 'move')).toMatchObject({
+              type: 'move',
+              dir: { x: 0, y: 0 },
+            });
+          }
+
+          // 1b) Wall-tower anchor (dist to (600,800) ≈ 459px <= 460px vision!): still hold anchor (matchesThreeLaneLeash rejects!)
+          liveLeftOuter.alive = false;
+          liveLeftOuter.hp = 0;
+          liveRightOuter.alive = false;
+          liveRightOuter.hp = 0;
+          leftHero.pos = { x: leftWall.pos.x, y: leftWall.pos.y - 35 };
+          rightHero.pos = { x: rightWall.pos.x, y: rightWall.pos.y - 35 };
+          for (const altarState of [allyOwnedAltar, inactiveAltar]) {
+            const c = withAltar(ctx, altarState);
+            const lCmds = decideCompanionCommands(c, leftHero);
+            const rCmds = decideCompanionCommands(c, rightHero);
+            expect(lCmds.some((cmd) => cmd.type === 'basic_attack')).toBe(false);
+            expect(rCmds.some((cmd) => cmd.type === 'basic_attack')).toBe(false);
+            expect(lCmds.find((cmd) => cmd.type === 'move')).toMatchObject({
+              type: 'move',
+              dir: { x: 0, y: 0 },
+            });
+            expect(rCmds.find((cmd) => cmd.type === 'move')).toMatchObject({
+              type: 'move',
+              dir: { x: 0, y: 0 },
+            });
+          }
+
+          // 1c) Surging raider (y=960 >= TWIN_ALTAR_SURGE_INTERCEPT_Y) MUST STILL be intercepted even if owner==='ally' or !active!
+          raider1.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 960 };
+          raider1.vel = { x: 0, y: 80 };
+          for (const altarState of [allyOwnedAltar, inactiveAltar]) {
+            const c = withAltar(ctx, altarState);
+            const lSurgeMove = decideCompanionCommands(c, leftHero).find((cmd) => cmd.type === 'move');
+            const rSurgeMove = decideCompanionCommands(c, rightHero).find((cmd) => cmd.type === 'move');
+            expect(lSurgeMove).toBeDefined();
+            if (lSurgeMove && lSurgeMove.type === 'move') {
+              expect(lSurgeMove.dir.x).toBeGreaterThan(0.5);
+            }
+            expect(rSurgeMove).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+          }
+
+          // 1d) Wave-tail stalledCenterRaiders cleanup MUST STILL work when both wings are 100% empty even if owner==='ally'!
+          leftEnemy.alive = false;
+          leftEnemy.hp = 0;
+          rightEnemy.alive = false;
+          rightEnemy.hp = 0;
+          raider1.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 800 };
+          raider1.vel = { x: 0, y: 0 };
+          leftHero.pos = { x: TWIN_ALTAR_SPEC.pos.x - 300, y: 800 };
+          const tailMove = decideCompanionCommands(withAltar(ctx, allyOwnedAltar), leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(tailMove).toBeDefined();
+          if (tailMove && tailMove.type === 'move') {
+            expect(tailMove.dir.x).toBeGreaterThan(0.5);
+          }
+
+          // 1e) world.altar.pos takes priority over TWIN_ALTAR_SPEC.pos for same-y primaryAltarRaider tie-break,
+          //     and world.altar === undefined cleanly falls back to TWIN_ALTAR_SPEC.pos
+          raider2.alive = true;
+          raider2.hp = raider2.maxHp;
+          // raider1 has smaller id at x=520; raider2 has larger id at x=680; both at y=820
+          raider1.pos = { x: 520, y: 820 };
+          raider2.pos = { x: 680, y: 820 };
+          raider2.vel = { x: 0, y: 0 };
+          // Place leftHero south at (600, 1300) (>460px from both raiders so branch 4a aims directly at primaryAltarRaider)
+          // and rightHero even farther at (1020, 1500) so leftHero is sole responder
+          leftHero.pos = { x: 600, y: 1300 };
+          rightHero.pos = { x: 1020, y: 1500 };
+
+          const shiftedEastAltar: SimAltarView = {
+            pos: { x: 680, y: 820 },
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: 0,
+            owner: 'neutral',
+            contested: false,
+          };
+          const eastMove = decideCompanionCommands(withAltar(ctx, shiftedEastAltar), leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(eastMove).toBeDefined();
+          if (eastMove && eastMove.type === 'move') {
+            // Picks raider2 (680, 820) because it is 0px from world.altar.pos -> dir.x > 0
+            expect(eastMove.dir.x).toBeGreaterThan(0.1);
+          }
+
+          const fallbackMove = decideCompanionCommands(withAltar(ctx, undefined), leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(fallbackMove).toBeDefined();
+          if (fallbackMove && fallbackMove.type === 'move') {
+            // Equidistant (80px) from fallback TWIN_ALTAR_SPEC.pos (600, 820) -> tie-break picks smaller ID raider1 (520, 820) -> dir.x < 0
+            expect(fallbackMove.dir.x).toBeLessThan(-0.1);
+          }
+
+          checkedAll = true;
+        },
+      }),
+    });
+
+    for (let i = 0; i < 25 * SIM_TICK_RATE && !checkedAll; i += 1) {
+      if (world.getReadOnlyWorldView().phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      world.step();
+    }
+    expect(checkedAll).toBe(true);
+  });
+
+  it('[Altar Signal 2] twin_altar urgent rescue (control <= -25) dispatches single nearest non-threatened wing past strict-idle gate, engages safely inside 70px, recalls immediately on wing threat, and holds wing at control = -10', () => {
+    const withAltar = (ctx: SimContext, altar: SimAltarView | undefined): SimContext => ({
+      ...ctx,
+      world: {
+        ...ctx.world,
+        altar,
+      },
+    });
+
+    const sys = createHeroSystem();
+    let checkedUrgentRules = false;
+
+    const world = new SimWorld({
+      seed: 20261222,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          if (checkedUrgentRules || ctx.world.wave !== 2 || hero.heroId !== 'ironwall') return;
+
+          const leftHero = hero;
+          const rightHeroSnap = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.id !== leftHero.id,
+          );
+          const leftOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+          );
+          const rightOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+          );
+          const leftEnemySnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === 'left' && u.kind === 'minion',
+          );
+          const rightEnemySnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === 'right' && u.kind === 'minion',
+          );
+          const raiderSnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === null && u.kind !== 'beast',
+          );
+          if (
+            !rightHeroSnap ||
+            !leftOuter ||
+            !rightOuter ||
+            !leftEnemySnap ||
+            !rightEnemySnap ||
+            !raiderSnap
+          ) {
+            return;
+          }
+
+          const rightHero = ctx.getUnit(rightHeroSnap.id)!;
+          const leftEnemy = ctx.getUnit(leftEnemySnap.id)!;
+          const rightEnemy = ctx.getUnit(rightEnemySnap.id)!;
+          const raider = ctx.getUnit(raiderSnap.id)!;
+
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team === 'enemy' &&
+              u.id !== leftEnemy.id &&
+              u.id !== rightEnemy.id &&
+              u.id !== raider.id
+            ) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+
+          leftHero.hp = leftHero.maxHp;
+          rightHero.hp = rightHero.maxHp;
+          leftHero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+          rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+
+          // Distant wing minions: 250px north of outer towers (<= 360px -> !isOwnWingStrictlyIdle,
+          // yet y=350 < minDefendY=570 -> !hasOwnLanePushThreat!)
+          leftEnemy.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 250 };
+          leftEnemy.vel = { x: 0, y: 80 };
+          rightEnemy.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 250 };
+          rightEnemy.vel = { x: 0, y: 80 };
+          raider.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y };
+          raider.vel = { x: 0, y: 0 };
+
+          // 2a) Control = -10 and -24.9 (above -25 urgent threshold): BOTH companions must stay strictly on their wings!
+          for (const nonUrgentControl of [-10, -24.9]) {
+            const nonUrgentCtx = withAltar(ctx, {
+              pos: TWIN_ALTAR_SPEC.pos,
+              radius: TWIN_ALTAR_SPEC.radius,
+              active: true,
+              control: nonUrgentControl,
+              owner: 'neutral',
+              contested: false,
+            });
+            expect(
+              decideCompanionCommands(nonUrgentCtx, leftHero).find((cmd) => cmd.type === 'move'),
+            ).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+            expect(
+              decideCompanionCommands(nonUrgentCtx, rightHero).find((cmd) => cmd.type === 'move'),
+            ).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+          }
+
+          // 2b) Control = -25 (exact urgent threshold): ONLY single designated responder (leftHero on tie-break)
+          //     rotates to rescue Altar while rightHero holds its wing!
+          const urgentCtx = withAltar(ctx, {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: -25,
+            owner: 'neutral',
+            contested: false,
+          });
+          const leftUrgentMove = decideCompanionCommands(urgentCtx, leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          const rightUrgentMove = decideCompanionCommands(urgentCtx, rightHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(leftUrgentMove).toBeDefined();
+          if (leftUrgentMove && leftUrgentMove.type === 'move') {
+            expect(leftUrgentMove.dir.x).toBeGreaterThan(0.4);
+            expect(leftUrgentMove.dir.y).toBeGreaterThan(0.2);
+          }
+          expect(rightUrgentMove).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+
+          // 2b-stalled) Even if the lone distant wing minion happens to be stalled (vel.y = 0) at y=350,
+          //             urgent Altar rescue still dispatches leftHero to Altar instead of stalling north!
+          leftEnemy.vel = { x: 0, y: 0 };
+          const leftStalledUrgentMove = decideCompanionCommands(urgentCtx, leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(leftStalledUrgentMove).toBeDefined();
+          if (leftStalledUrgentMove && leftStalledUrgentMove.type === 'move') {
+            expect(leftStalledUrgentMove.dir.x).toBeGreaterThan(0.4);
+          }
+          leftEnemy.vel = { x: 0, y: 80 };
+
+          // 2c) Nearest responder wins: move rightHero closer to Altar -> ONLY rightHero rescues, leftHero holds!
+          rightHero.pos = { x: rightOuter.pos.x - 60, y: rightOuter.pos.y + 40 };
+          const leftHoldMove = decideCompanionCommands(urgentCtx, leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          const rightNearestMove = decideCompanionCommands(urgentCtx, rightHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(leftHoldMove).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+          expect(rightNearestMove).toBeDefined();
+          if (rightNearestMove && rightNearestMove.type === 'move') {
+            expect(rightNearestMove.dir.x).toBeLessThan(-0.4);
+          }
+          rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+
+          // 2d) Inside Altar during urgent rescue (including contested=true & <=70px self-defense range):
+          //     matchesThreeLaneLeash and 70px guard MUST NOT block engagement!
+          const contestedUrgentCtx = withAltar(ctx, {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: -40,
+            owner: 'neutral',
+            contested: true,
+          });
+          leftHero.pos = { x: TWIN_ALTAR_SPEC.pos.x - 160, y: TWIN_ALTAR_SPEC.pos.y };
+          const approachMove = decideCompanionCommands(contestedUrgentCtx, leftHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(approachMove).toBeDefined();
+          if (approachMove && approachMove.type === 'move') {
+            expect(approachMove.dir.x).toBeGreaterThan(0.5);
+          }
+
+          leftHero.pos = { x: TWIN_ALTAR_SPEC.pos.x - 50, y: TWIN_ALTAR_SPEC.pos.y }; // 50px <= 70px
+          const engageCmds = decideCompanionCommands(contestedUrgentCtx, leftHero);
+          expect(
+            engageCmds.some((cmd) => cmd.type === 'basic_attack' && cmd.targetId === raider.id),
+          ).toBe(true);
+
+          // 2e) Own-lane push threat appears (leftEnemy crosses minDefendY=570 -> y=580):
+          //     leftHero MUST IMMEDIATELY disengage from 50px raider and recall west; rightHero takes over!
+          leftEnemy.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 20 }; // y=580 >= 570
+          const recallCmds = decideCompanionCommands(contestedUrgentCtx, leftHero);
+          expect(
+            recallCmds.some((cmd) => cmd.type === 'basic_attack' && cmd.targetId === raider.id),
+          ).toBe(false);
+          const recallMove = recallCmds.find((cmd) => cmd.type === 'move');
+          expect(recallMove).toBeDefined();
+          if (recallMove && recallMove.type === 'move') {
+            expect(recallMove.dir.x).toBeLessThan(-0.5);
+          }
+          const takeoverMove = decideCompanionCommands(contestedUrgentCtx, rightHero).find(
+            (cmd) => cmd.type === 'move',
+          );
+          expect(takeoverMove).toBeDefined();
+          if (takeoverMove && takeoverMove.type === 'move') {
+            expect(takeoverMove.dir.x).toBeLessThan(-0.4);
+          }
+
+          // 2f) Once owner === 'enemy' (control = -100, no longer neutral), urgent rescue MUST NOT bypass strict-idle gate!
+          leftEnemy.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 250 };
+          leftHero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+          const enemyOwnedCtx = withAltar(ctx, {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: -100,
+            owner: 'enemy',
+            contested: false,
+          });
+          expect(
+            decideCompanionCommands(enemyOwnedCtx, leftHero).find((cmd) => cmd.type === 'move'),
+          ).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+          expect(
+            decideCompanionCommands(enemyOwnedCtx, rightHero).find((cmd) => cmd.type === 'move'),
+          ).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+
+          checkedUrgentRules = true;
+        },
+      }),
+    });
+
+    for (let i = 0; i < 25 * SIM_TICK_RATE && !checkedUrgentRules; i += 1) {
+      if (world.getReadOnlyWorldView().phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      world.step();
+    }
+    expect(checkedUrgentRules).toBe(true);
+
+    // Live multi-tick SimWorld verification: real Altar Raiders drain control past -25 while distant wing minions
+    // keep !isOwnWingStrictlyIdle & !hasOwnLanePushThreat -> companions hold wings above -25, then single responder
+    // rotates into Altar once control <= -25 and damages the Raider before enemy capture!
+    const liveSys = createHeroSystem();
+    let liveSetup = false;
+    let leftId = -1;
+    let rightId = -1;
+    let liveRaiderId = -1;
+    let liveLeftEnemyId = -1;
+    let liveRightEnemyId = -1;
+    let sawHeldBeforeUrgent = false;
+    let sawUrgentRescueDamage = false;
+    let rightStayedOnWing = true;
+
+    const liveWorld = new SimWorld({
+      seed: 20261223,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(liveSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          if (ctx.world.wave !== 2 || hero.heroId !== 'ironwall') return;
+
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (player) {
+            player.pos = { x: BEACON_POS.x, y: BEACON_POS.y - 40 };
+          }
+
+          if (!liveSetup) {
+            const rightHeroSnap = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.id !== hero.id,
+            );
+            const leftOuter = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+            );
+            const rightOuter = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+            );
+            const leftEnemySnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === 'left' && u.kind === 'minion',
+            );
+            const rightEnemySnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === 'right' && u.kind === 'minion',
+            );
+            const raiderSnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === null && u.kind !== 'beast',
+            );
+            if (
+              !rightHeroSnap ||
+              !leftOuter ||
+              !rightOuter ||
+              !leftEnemySnap ||
+              !rightEnemySnap ||
+              !raiderSnap
+            ) {
+              return;
+            }
+            const rightHero = ctx.getUnit(rightHeroSnap.id)!;
+            const leftEnemy = ctx.getUnit(leftEnemySnap.id)!;
+            const rightEnemy = ctx.getUnit(rightEnemySnap.id)!;
+            const raider = ctx.getUnit(raiderSnap.id)!;
+            hero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+            rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+            raider.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y };
+            raider.maxHp = 2500;
+            raider.hp = 2500;
+            leftId = hero.id;
+            rightId = rightHero.id;
+            liveRaiderId = raider.id;
+            liveLeftEnemyId = leftEnemy.id;
+            liveRightEnemyId = rightEnemy.id;
+            liveSetup = true;
+          }
+
+          // Keep exactly 1 distant wing minion per wing pinned 250px north of outer tower (vel.y=80)
+          // and 1 live raider inside the Altar draining control naturally
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team === 'enemy' &&
+              u.id !== liveRaiderId &&
+              u.id !== liveLeftEnemyId &&
+              u.id !== liveRightEnemyId
+            ) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+          const le = ctx.getUnit(liveLeftEnemyId);
+          const re = ctx.getUnit(liveRightEnemyId);
+          if (le) {
+            le.pos = { x: 170, y: 350 };
+            le.vel = { x: 0, y: 80 };
+            le.hp = le.maxHp;
+          }
+          if (re) {
+            re.pos = { x: 1030, y: 350 };
+            re.vel = { x: 0, y: 80 };
+            re.hp = re.maxHp;
+          }
+        },
+      }),
+    });
+
+    for (let i = 0; i < 40 * SIM_TICK_RATE && !sawUrgentRescueDamage; i += 1) {
+      if (liveWorld.getReadOnlyWorldView().phase === 'prep') {
+        liveWorld.enqueueCommand({ type: 'start_wave_early' });
+      }
+      const events = liveWorld.step();
+      if (liveSetup) {
+        const view = liveWorld.getReadOnlyWorldView();
+        const altar = view.altar;
+        const lh = view.units.find((u) => u.id === leftId);
+        const rh = view.units.find((u) => u.id === rightId);
+        if (altar && lh && rh) {
+          if (altar.control <= -10 && altar.control > -25) {
+            // Still above -25 -> BOTH companions hold near their wing anchors!
+            expect(lh.pos.x).toBeLessThan(210);
+            expect(rh.pos.x).toBeGreaterThan(990);
+            sawHeldBeforeUrgent = true;
+          }
+          if (rh.pos.x < 960) {
+            rightStayedOnWing = false;
+          }
+          if (
+            altar.control <= -25 &&
+            events.some(
+              (ev) =>
+                ev.type === 'damage' &&
+                ev.sourceId === leftId &&
+                ev.targetId === liveRaiderId &&
+                ev.amount > 0,
+            )
+          ) {
+            expect(altar.owner).toBe('neutral');
+            sawUrgentRescueDamage = true;
+          }
+        }
+      }
+    }
+
+    expect(liveSetup).toBe(true);
+    expect(sawHeldBeforeUrgent).toBe(true);
+    expect(sawUrgentRescueDamage).toBe(true);
+    expect(rightStayedOnWing).toBe(true);
+  });
+
+  it('[Altar Signal 3] three_lane omits world.altar (undefined) and preserves bit-identical deterministic world digest & replay stream', () => {
+    const totalTicks = 15 * SIM_TICK_RATE;
+    const runThreeLane = () => {
+      const heroSystem = createHeroSystem();
+      let hookTicksChecked = 0;
+      const world = new SimWorld({
+        seed: 20261201,
+        mode: 'standard_three_lane',
+        mapId: 'three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+        companionLanes: ['left', 'right'],
+        hooks: {
+          ...heroSystem.hooks,
+          onHeroTick(ctx, hero) {
+            expect(ctx.world.altar).toBeUndefined();
+            hookTicksChecked += 1;
+            return heroSystem.hooks.onHeroTick?.(ctx, hero);
+          },
+        },
+      });
+      expect(world.getReadOnlyWorldView().altar).toBeUndefined();
+      expect(world.getWorldView().altar).toBeUndefined();
+
+      world.enqueueCommand({ type: 'start_wave_early' });
+      const events: SimEvent[] = [];
+      for (let i = 0; i < totalTicks; i += 1) {
+        events.push(...world.step());
+      }
+      const finalView = world.getReadOnlyWorldView();
+      expect(finalView.altar).toBeUndefined();
+      return {
+        digest: computeWorldDigest(finalView),
+        events,
+        replayLog: world.getReplayLog(),
+        hookTicksChecked,
+      };
+    };
+
+    const runA = runThreeLane();
+    const runB = runThreeLane();
+    expect(runA.hookTicksChecked).toBeGreaterThan(0);
+    expect(runA.digest).toBe(runB.digest);
+    expect(runA.events).toEqual(runB.events);
+
+    const replayHeroSystem = createHeroSystem();
+    const replayed = runReplay(runA.replayLog, totalTicks, replayHeroSystem.hooks);
+    expect(replayed.world.getReadOnlyWorldView().altar).toBeUndefined();
+    expect(computeWorldDigest(replayed.world.getReadOnlyWorldView())).toBe(runA.digest);
+  });
+
+  it('[Altar Signal 4] twin_altar broken-wing Beacon protection, owner-flip <=70px clean disengage, and Wave 6 beast-safe urgent rescue + mid-transit recall', () => {
+    const withAltar = (ctx: SimContext, altar: SimAltarView | undefined): SimContext => ({
+      ...ctx,
+      world: {
+        ...ctx.world,
+        altar,
+      },
+    });
+
+    // 4a) Broken-wing Beacon priority & healthy-wing takeover + <=70px disengage on owner==='ally' / !active
+    const sys = createHeroSystem();
+    let checkedEdgeCases = false;
+    const world = new SimWorld({
+      seed: 20261224,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          if (checkedEdgeCases || ctx.world.wave !== 2 || hero.heroId !== 'ironwall') return;
+
+          const leftHero = hero;
+          const rightHeroSnap = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.id !== leftHero.id,
+          );
+          const leftTowers = ctx.world.units.filter(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'left',
+          );
+          const rightOuter = ctx.world.units.find(
+            (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+          );
+          const leftEnemySnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === 'left' && u.kind === 'minion',
+          );
+          const rightEnemySnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === 'right' && u.kind === 'minion',
+          );
+          const raiderSnap = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.lane === null && u.kind !== 'beast',
+          );
+          if (
+            !rightHeroSnap ||
+            leftTowers.length < 3 ||
+            !rightOuter ||
+            !leftEnemySnap ||
+            !rightEnemySnap ||
+            !raiderSnap
+          ) {
+            return;
+          }
+
+          const rightHero = ctx.getUnit(rightHeroSnap.id)!;
+          const leftEnemy = ctx.getUnit(leftEnemySnap.id)!;
+          const rightEnemy = ctx.getUnit(rightEnemySnap.id)!;
+          const raider = ctx.getUnit(raiderSnap.id)!;
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team === 'enemy' &&
+              u.id !== leftEnemy.id &&
+              u.id !== rightEnemy.id &&
+              u.id !== raider.id
+            ) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+
+          leftHero.hp = leftHero.maxHp;
+          rightHero.hp = rightHero.maxHp;
+
+          // Case 1: Strictly-idle wing hero standing <=70px from a non-surging y=800 raider when
+          // altar.owner flips to 'ally' (or !altar.active) MUST disengage & return west (not stay glued at 50px!)
+          leftEnemy.pos = { x: 170, y: 120 };
+          rightEnemy.pos = { x: rightOuter.pos.x, y: 120 };
+          raider.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 800 };
+          raider.vel = { x: 0, y: 80 };
+          leftHero.pos = { x: TWIN_ALTAR_SPEC.pos.x - 50, y: 800 }; // 50px <= 70px
+          rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+
+          const allyOwned: SimAltarView = {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: 100,
+            owner: 'ally',
+            contested: false,
+          };
+          const inactive: SimAltarView = {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: false,
+            control: 0,
+            owner: 'neutral',
+            contested: false,
+          };
+          for (const altarState of [allyOwned, inactive]) {
+            const cmds = decideCompanionCommands(withAltar(ctx, altarState), leftHero);
+            expect(cmds.some((c) => c.type === 'basic_attack' && c.targetId === raider.id)).toBe(false);
+            const mv = cmds.find((c) => c.type === 'move');
+            expect(mv).toBeDefined();
+            if (mv && mv.type === 'move') {
+              expect(mv.dir.x).toBeLessThan(-0.5);
+            }
+          }
+
+          // Case 2: Broken-wing (all 3 left towers destroyed) Beacon protection outranks urgent Altar rescue
+          for (const t of leftTowers) {
+            const liveT = ctx.getUnit(t.id);
+            if (liveT) {
+              liveT.alive = false;
+              liveT.hp = 0;
+            }
+          }
+          const urgentAltar: SimAltarView = {
+            pos: TWIN_ALTAR_SPEC.pos,
+            radius: TWIN_ALTAR_SPEC.radius,
+            active: true,
+            control: -30,
+            owner: 'neutral',
+            contested: false,
+          };
+          const urgentCtx = withAltar(ctx, urgentAltar);
+          raider.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y };
+          raider.vel = { x: 0, y: 0 };
+
+          // 2A: leftHero at Beacon defense anchor (~501, 1536); left-lane enemy marching toward exposed Beacon at (200, 1180)
+          // (>460px from leftHero, >360px from Beacon, >= beaconPos.y - 460 = 1160); right wing under push threat.
+          // leftHero MUST hold Beacon anchor instead of abandoning Beacon to run north to Altar!
+          leftHero.pos = { x: 501, y: 1536 };
+          rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+          leftEnemy.pos = { x: 200, y: 1180 };
+          leftEnemy.vel = { x: 0, y: 80 };
+          rightEnemy.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 10 }; // push threat on right
+          const brokenHoldMove = decideCompanionCommands(urgentCtx, leftHero).find(
+            (c) => c.type === 'move',
+          );
+          expect(brokenHoldMove).toMatchObject({ type: 'move', dir: { x: 0, y: 0 } });
+
+          // 2B: leftHero (broken wing) is closer to Altar at (480, 1100) while fighting left-lane enemy at (340, 1400)
+          // (340px from Beacon); right wing has distant non-threatening minion at y=350 (!rightIdle, !rightThreatened).
+          // rightHero MUST recognize left wing is threatened and step up to rescue the Altar!
+          leftHero.pos = { x: 480, y: 1100 };
+          leftEnemy.pos = { x: 340, y: 1400 };
+          rightEnemy.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 250 };
+          rightEnemy.vel = { x: 0, y: 80 };
+          const rightTakeoverMove = decideCompanionCommands(urgentCtx, rightHero).find(
+            (c) => c.type === 'move',
+          );
+          expect(rightTakeoverMove).toBeDefined();
+          if (rightTakeoverMove && rightTakeoverMove.type === 'move') {
+            expect(rightTakeoverMove.dir.x).toBeLessThan(-0.4);
+          }
+
+          checkedEdgeCases = true;
+        },
+      }),
+    });
+
+    for (let i = 0; i < 25 * SIM_TICK_RATE && !checkedEdgeCases; i += 1) {
+      if (world.getReadOnlyWorldView().phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      world.step();
+    }
+    expect(checkedEdgeCases).toBe(true);
+
+    // 4b) Live multi-tick Wave 6 simultaneous Dormant Beast + Urgent Rescue (control <= -25) + Mid-Transit Wing Threat Recall
+    const w6Sys = createHeroSystem();
+    let w6Setup = false;
+    let w6TriggeredRecall = false;
+    let w6ReturnedToWing = false;
+    let w6IsWestBeast = true;
+    let w6HeroId = -1;
+    let w6BeastId = -1;
+    let w6RaiderId = -1;
+    let w6WingEnemyId = -1;
+    let w6FarEnemyId = -1;
+    let w6AnchorX = 170;
+    let w6MinBeastDist = Infinity;
+    let w6ZeroMoveTicks = 0;
+
+    const w6World = new SimWorld({
+      seed: 20261206,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'ironwall', 'tidebreaker'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...w6Sys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          if (!hero.isPlayer || ctx.world.phase !== 'wave' || ctx.world.wave !== 6) {
+            return w6Sys.hooks.onHeroTick?.(ctx, hero);
+          }
+          // Keep player far south at Beacon so only companions interact with Altar/beasts
+          hero.pos = { x: BEACON_POS.x, y: BEACON_POS.y - 40 };
+
+          if (!w6Setup) {
+            const beastSnap = ctx.world.units.find((u) => u.alive && u.kind === 'beast');
+            const raiderSnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane == null && u.kind !== 'beast',
+            );
+            const leftHeroSnap = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.assignedLane === 'left',
+            );
+            const rightHeroSnap = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.assignedLane === 'right',
+            );
+            if (!beastSnap || !raiderSnap || !leftHeroSnap || !rightHeroSnap) {
+              return w6Sys.hooks.onHeroTick?.(ctx, hero);
+            }
+            w6IsWestBeast = beastSnap.pos.x < 600;
+            const nearLane = w6IsWestBeast ? 'left' : 'right';
+            const farLane = w6IsWestBeast ? 'right' : 'left';
+            const nearEnemySnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === nearLane && u.kind === 'minion',
+            );
+            const farEnemySnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === farLane && u.kind === 'minion',
+            );
+            if (!nearEnemySnap || !farEnemySnap) {
+              return w6Sys.hooks.onHeroTick?.(ctx, hero);
+            }
+            const nearHero = ctx.getUnit((w6IsWestBeast ? leftHeroSnap : rightHeroSnap).id)!;
+            const farHero = ctx.getUnit((w6IsWestBeast ? rightHeroSnap : leftHeroSnap).id)!;
+            const nearEnemy = ctx.getUnit(nearEnemySnap.id)!;
+            const farEnemy = ctx.getUnit(farEnemySnap.id)!;
+            const raider = ctx.getUnit(raiderSnap.id)!;
+            w6AnchorX = w6IsWestBeast ? 170 : 1030;
+            // Start nearHero north-west/north-east of the beast so direct line to Altar (600, 820) cuts <=100px from beast!
+            nearHero.pos = { x: w6IsWestBeast ? 220 : 980, y: 470 };
+            nearHero.hp = nearHero.maxHp;
+            farHero.pos = { x: w6IsWestBeast ? 1050 : 150, y: 1200 };
+            farHero.hp = farHero.maxHp;
+            nearEnemy.maxHp = 50000;
+            nearEnemy.hp = 50000;
+            farEnemy.maxHp = 50000;
+            farEnemy.hp = 50000;
+            raider.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y };
+            raider.vel = { x: 0, y: 0 };
+            raider.maxHp = 5000;
+            raider.hp = 5000;
+            raider.moveSpeed = 0;
+
+            w6HeroId = nearHero.id;
+            w6BeastId = beastSnap.id;
+            w6RaiderId = raider.id;
+            w6WingEnemyId = nearEnemySnap.id;
+            w6FarEnemyId = farEnemySnap.id;
+            w6Setup = true;
+          }
+
+          // Isolate only our raider + 1 distant minion per wing (!strictlyIdle, !pushThreat) until mid-transit recall
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team === 'enemy' &&
+              u.kind !== 'beast' &&
+              u.id !== w6RaiderId &&
+              u.id !== w6WingEnemyId &&
+              u.id !== w6FarEnemyId
+            ) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+          const nearEnemy = ctx.getUnit(w6WingEnemyId);
+          const farEnemy = ctx.getUnit(w6FarEnemyId);
+          const nearHeroLive = ctx.getUnit(w6HeroId);
+          const altarLive = ctx.world.altar;
+          if (nearHeroLive && altarLive && altarLive.control > -25 && !w6TriggeredRecall) {
+            // Pin nearHero at worst-case start (220/980, 470) until Altar control naturally crosses <= -25
+            nearHeroLive.pos = { x: w6IsWestBeast ? 220 : 980, y: 470 };
+          }
+          if (nearEnemy && nearHeroLive) {
+            if (!w6TriggeredRecall) {
+              nearEnemy.pos = { x: w6AnchorX, y: 350 }; // 250px north of outer tower -> !strictlyIdle, !pushThreat
+              nearEnemy.vel = { x: 0, y: 80 };
+              nearEnemy.hp = nearEnemy.maxHp;
+              // Once hero detours past beast toward Altar (crossed x=440 / 760), trigger wing push threat!
+              const crossedMidTransit = w6IsWestBeast
+                ? nearHeroLive.pos.x >= 440
+                : nearHeroLive.pos.x <= 760;
+              if (crossedMidTransit) {
+                w6TriggeredRecall = true;
+              }
+            } else {
+              // Push wing minion past minDefendY=570 -> triggers immediate recall back around beast!
+              nearEnemy.pos = { x: w6AnchorX, y: 580 };
+              nearEnemy.vel = { x: 0, y: 0 };
+              nearEnemy.hp = nearEnemy.maxHp;
+            }
+          }
+          if (farEnemy) {
+            // Keep opposite wing busy with a push threat so nearHero is unambiguously the sole Altar responder
+            farEnemy.pos = { x: w6IsWestBeast ? 1030 : 170, y: 580 };
+            farEnemy.vel = { x: 0, y: 0 };
+            farEnemy.hp = farEnemy.maxHp;
+          }
+          return w6Sys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let i = 0; i < 200 * SIM_TICK_RATE && !w6ReturnedToWing; i += 1) {
+      if (w6World.getReadOnlyWorldView().phase === 'prep') {
+        w6World.enqueueCommand({ type: 'start_wave_early' });
+      }
+      w6World.step();
+      if (w6Setup) {
+        const post = w6World.getReadOnlyWorldView();
+        const nh = post.units.find((u) => u.id === w6HeroId);
+        const beast = post.units.find((u) => u.id === w6BeastId);
+        if (nh && beast) {
+          const d = dist(nh.pos, beast.pos);
+          if (d < w6MinBeastDist) w6MinBeastDist = d;
+          expect(beast.hp).toBe(beast.maxHp);
+          expect(beast.vel.x === 0 && beast.vel.y === 0).toBe(true);
+          if (w6TriggeredRecall) {
+            if (Math.hypot(nh.vel.x, nh.vel.y) < 1e-3 && Math.abs(nh.pos.x - w6AnchorX) > 100) {
+              w6ZeroMoveTicks += 1;
+            }
+            if (Math.abs(nh.pos.x - w6AnchorX) <= 95 && Math.abs(nh.pos.y - 580) <= 100) {
+              w6ReturnedToWing = true;
+            }
+          }
+        }
+      }
+    }
+
+    expect(w6Setup).toBe(true);
+    expect(w6TriggeredRecall).toBe(true);
+    expect(w6ReturnedToWing).toBe(true);
+    expect(w6MinBeastDist).toBeGreaterThan(105);
+    expect(w6ZeroMoveTicks).toBeLessThan(10);
+
+    // 4c) Live multi-tick rapid owner flip: control <= -25 -> leftHero enters Altar (contested=true),
+    //     kills raider #1 -> player captures Altar (owner flips to 'ally') while raider #2 arrives at y=800
+    //     within 70px -> leftHero cleanly disengages and returns west to wing anchor without oscillation!
+    const flipSys = createHeroSystem();
+    let flipSetup = false;
+    let flipLeftId = -1;
+    let flipRaider1Id = -1;
+    let flipRaider2Id = -1;
+    let flipLeftEnemyId = -1;
+    let flipRightEnemyId = -1;
+    let sawContested = false;
+    let sawOwnerFlipAlly = false;
+    let flipReturnedToAnchor = false;
+    let flipEastReversalAfterAlly = 0;
+    let flipAiTargetedR2AfterAlly = false;
+
+    const flipWorld = new SimWorld({
+      seed: 20261225,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(flipSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          if (ctx.world.wave !== 2 || hero.heroId !== 'ironwall') return;
+
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (!flipSetup) {
+            const rightHeroSnap = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'hero' && !u.isPlayer && u.id !== hero.id,
+            );
+            const leftOuter = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+            );
+            const rightOuter = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+            );
+            const leftEnemySnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === 'left' && u.kind === 'minion',
+            );
+            const rightEnemySnap = ctx.world.units.find(
+              (u) => u.alive && u.team === 'enemy' && u.lane === 'right' && u.kind === 'minion',
+            );
+            const raiderSnaps = ctx.world.units.filter(
+              (u) => u.alive && u.team === 'enemy' && u.lane === null && u.kind !== 'beast',
+            );
+            if (
+              !rightHeroSnap ||
+              !leftOuter ||
+              !rightOuter ||
+              !leftEnemySnap ||
+              !rightEnemySnap ||
+              raiderSnaps.length < 2
+            ) {
+              return;
+            }
+            const rightHero = ctx.getUnit(rightHeroSnap.id)!;
+            const leftEnemy = ctx.getUnit(leftEnemySnap.id)!;
+            const rightEnemy = ctx.getUnit(rightEnemySnap.id)!;
+            const raider1 = ctx.getUnit(raiderSnaps[0]!.id)!;
+            const raider2 = ctx.getUnit(raiderSnaps[1]!.id)!;
+            hero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+            rightHero.pos = { x: rightOuter.pos.x, y: rightOuter.pos.y - 35 };
+            leftEnemy.maxHp = 50000;
+            leftEnemy.hp = 50000;
+            rightEnemy.maxHp = 50000;
+            rightEnemy.hp = 50000;
+            raider1.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y };
+            raider1.maxHp = 500;
+            raider1.hp = 500;
+            raider1.moveSpeed = 0;
+            // Keep raider2 parked north of assist zone until owner flips to 'ally'
+            raider2.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 180 };
+            raider2.maxHp = 5000;
+            raider2.hp = 5000;
+            raider2.moveSpeed = 0;
+
+            flipLeftId = hero.id;
+            flipRaider1Id = raider1.id;
+            flipRaider2Id = raider2.id;
+            flipLeftEnemyId = leftEnemy.id;
+            flipRightEnemyId = rightEnemy.id;
+            flipSetup = true;
+          }
+
+          for (const u of ctx.world.units) {
+            if (
+              u.alive &&
+              u.team === 'enemy' &&
+              u.id !== flipRaider1Id &&
+              u.id !== flipRaider2Id &&
+              u.id !== flipLeftEnemyId &&
+              u.id !== flipRightEnemyId
+            ) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+          const le = ctx.getUnit(flipLeftEnemyId);
+          const re = ctx.getUnit(flipRightEnemyId);
+          const r1 = ctx.getUnit(flipRaider1Id);
+          const r2 = ctx.getUnit(flipRaider2Id);
+          // Before owner flip: distant wing minions at y=350; after owner flip: far north at y=120 (strictly idle!)
+          if (le) {
+            le.pos = { x: 170, y: sawOwnerFlipAlly ? 120 : 350 };
+            le.vel = { x: 0, y: 80 };
+            le.hp = le.maxHp;
+          }
+          if (re) {
+            re.pos = { x: 1030, y: sawOwnerFlipAlly ? 120 : 350 };
+            re.vel = { x: 0, y: 80 };
+            re.hp = re.maxHp;
+          }
+          if (player) {
+            // Once raider1 is slain (unit pruned or !alive), step player into Altar so owner flips to 'ally'
+            if (!r1 || !r1.alive) {
+              player.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y };
+            } else {
+              player.pos = { x: BEACON_POS.x, y: BEACON_POS.y - 40 };
+            }
+          }
+          if (ctx.world.altar?.owner === 'ally' && !sawOwnerFlipAlly) {
+            sawOwnerFlipAlly = true;
+            // Position leftHero inside Altar right beside arriving non-surging raider2 (45px <= 70px)
+            // with both wings strictly idle, verifying clean multi-tick disengage & return without oscillation!
+            hero.pos = { x: TWIN_ALTAR_SPEC.pos.x - 45, y: 800 };
+            if (r2) {
+              r2.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 800 };
+              r2.vel = { x: 0, y: 0 };
+            }
+          } else if (!sawOwnerFlipAlly && r2) {
+            r2.pos = { x: TWIN_ALTAR_SPEC.pos.x, y: 180 };
+            r2.vel = { x: 0, y: 0 };
+          }
+          if (sawOwnerFlipAlly) {
+            const cmdsAfterFlip = decideCompanionCommands(ctx, hero);
+            if (cmdsAfterFlip.some((c) => c.type === 'basic_attack' && c.targetId === flipRaider2Id)) {
+              flipAiTargetedR2AfterAlly = true;
+            }
+          }
+        },
+      }),
+    });
+
+    for (let i = 0; i < 60 * SIM_TICK_RATE && !flipReturnedToAnchor; i += 1) {
+      if (flipWorld.getReadOnlyWorldView().phase === 'prep') {
+        flipWorld.enqueueCommand({ type: 'start_wave_early' });
+      }
+      flipWorld.step();
+      if (flipSetup) {
+        const post = flipWorld.getReadOnlyWorldView();
+        const altar = post.altar;
+        const lh = post.units.find((u) => u.id === flipLeftId);
+        if (altar?.contested) {
+          sawContested = true;
+        }
+        if (sawOwnerFlipAlly && lh) {
+          if (lh.vel.x > 5) {
+            flipEastReversalAfterAlly += 1;
+          }
+          if (lh.pos.x <= 210 && Math.abs(lh.pos.y - 565) <= 60) {
+            flipReturnedToAnchor = true;
+          }
+        }
+      }
+    }
+
+    expect(flipSetup).toBe(true);
+    expect(sawContested).toBe(true);
+    expect(sawOwnerFlipAlly).toBe(true);
+    expect(flipReturnedToAnchor).toBe(true);
+    expect(flipEastReversalAfterAlly).toBe(0);
+    expect(flipAiTargetedR2AfterAlly).toBe(false);
   });
 });

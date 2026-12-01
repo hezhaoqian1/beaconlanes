@@ -49,6 +49,7 @@ const TWIN_ALTAR_BEAST_TANGENT_RADIUS = 132;
 const TWIN_ALTAR_SURGE_INTERCEPT_Y = 960;
 const TWIN_ALTAR_DEEP_SURGE_Y = 1060;
 const TWIN_ALTAR_WING_GUARD_RADIUS = 360;
+const TWIN_ALTAR_URGENT_CONTROL_THRESHOLD = -25;
 const RANGED_ATTACK_THRESHOLD = 140;
 const RANGED_KITE_RATIO = 0.55;
 const RANGED_APPROACH_RATIO = 0.9;
@@ -170,7 +171,7 @@ function isInTwinAltarAssistZone(pos: Vec2): boolean {
 
 /**
  * 双翼星坛跨翼协防/回位时绕开休眠林地夜幕巨兽（兽巢激怒半径 100px）：
- * 若直达线段距任一存活休眠巨兽 <= 120px，则先向南绕行兽巢南侧（y + 150），绝不直线穿巢误拉。
+ * 若直达线段距任一存活休眠巨兽 <= 120px，则沿 132px 安全圆切线平滑绕开兽巢，绝不直线穿巢误拉。
  * 图一三路/M0（isTwinAltar === false）零改动直通。
  */
 function computeTwinAltarSafeMoveDir(
@@ -2248,6 +2249,34 @@ function hasLanePushThreat(
   );
 }
 
+function hasTwinAltarWingPushThreat(
+  world: SimWorldView,
+  heroTeam: Team,
+  lane: LaneId,
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  beaconPos: Vec2,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): boolean {
+  if (hasLanePushThreat(world, heroTeam, lane, allyTowers, allyStructures, activeChannelerZones)) {
+    return true;
+  }
+  if (getFrontTowerForLane(allyTowers, lane) !== null) {
+    return false;
+  }
+  // 本翼 3 塔尽失时，进入烽火台视野推进带（y >= beaconPos.y - VISION_RADIUS）或攻袭烽火台的本路敌军视为直逼烽火台的高危推进威胁
+  const laneStructures = allyStructures.filter((s) => s.kind === 'beacon' || s.lane === lane);
+  return world.units.some(
+    (enemy) =>
+      enemy.alive &&
+      enemy.hp > 0 &&
+      enemy.team !== heroTeam &&
+      !isDormantNeutralBeast(enemy) &&
+      enemy.lane === lane &&
+      (enemy.pos.y >= beaconPos.y - VISION_RADIUS || isThreateningStructure(enemy, laneStructures)),
+  );
+}
+
 function isTwinAltarWingStrictlyIdle(
   world: SimWorldView,
   heroTeam: Team,
@@ -2357,12 +2386,13 @@ function isDesignatedTwinAltarResponder(
       const otherThreatened =
         otherLane === heroLane
           ? false
-          : hasLanePushThreat(
+          : hasTwinAltarWingPushThreat(
               world,
               hero.team,
               otherLane,
               allyTowers,
               allyStructures,
+              beaconPos,
               activeChannelerZones,
             );
       if (otherThreatened) {
@@ -2469,15 +2499,35 @@ export function decideCompanionCommands(
   const canHelpAdjacentLane = applyThreeLaneLeash && !hasOwnLanePushThreat;
 
   // 双翼星坛（twin_altar）中轴夺坛兵双向协同状态：
-  // 1) 外塔期绝不因中轴夺坛兵弃塔；
-  // 2) 本翼严格空闲且安全时，仅由确定性选出的单侧最近空闲随从协防星坛；
+  // 1) 外塔期绝不因中轴夺坛兵弃塔；星坛未激活或己方已占坛时不派发常规星坛协防；
+  // 2) 中立星坛常规期需本翼严格空闲，失守高危（control <= -25）时放宽为本翼无推塔威胁，仍仅派确定性选出的单侧最近随从驰援；
   // 3) 夺坛兵南冲越过星坛（y >= 960）且本翼无推进威胁时提前拦截（深入内场 y >= 1060 时任意无威胁随从回援）。
   let isOwnWingStrictlyIdle = false;
+  let hasOwnTwinAltarWingThreat = hasOwnLanePushThreat;
+  let shouldSkipAltarAssist = false;
   let primaryAltarRaider: UnitState | null = null;
   let primarySurgingRaider: UnitState | null = null;
   let isDesignatedAltarResponder = false;
   let isDesignatedSurgeResponder = false;
   if (isTwinAltar) {
+    const altar = world.altar;
+    const altarPos = altar?.pos ?? TWIN_ALTAR_SPEC.pos;
+    shouldSkipAltarAssist =
+      altar !== undefined && (!altar.active || altar.owner === 'ally');
+    const isAltarUrgent = Boolean(
+      altar?.active &&
+        altar.owner === 'neutral' &&
+        altar.control <= TWIN_ALTAR_URGENT_CONTROL_THRESHOLD,
+    );
+    hasOwnTwinAltarWingThreat = hasTwinAltarWingPushThreat(
+      world,
+      hero.team,
+      lane,
+      allyTowers,
+      allyStructures,
+      beaconPos,
+      activeChannelerZones,
+    );
     isOwnWingStrictlyIdle = isTwinAltarWingStrictlyIdle(
       world,
       hero.team,
@@ -2507,32 +2557,37 @@ export function decideCompanionCommands(
           primaryAltarRaider === null ||
           u.pos.y > primaryAltarRaider.pos.y ||
           (u.pos.y === primaryAltarRaider.pos.y &&
-            (dist(u.pos, TWIN_ALTAR_SPEC.pos) < dist(primaryAltarRaider.pos, TWIN_ALTAR_SPEC.pos) ||
-              (dist(u.pos, TWIN_ALTAR_SPEC.pos) ===
-                dist(primaryAltarRaider.pos, TWIN_ALTAR_SPEC.pos) &&
+            (dist(u.pos, altarPos) < dist(primaryAltarRaider.pos, altarPos) ||
+              (dist(u.pos, altarPos) === dist(primaryAltarRaider.pos, altarPos) &&
                 u.id < primaryAltarRaider.id)))
         ) {
           primaryAltarRaider = u;
         }
       }
     }
-    if (isOwnWingStrictlyIdle && primaryAltarRaider !== null) {
-      isDesignatedAltarResponder = isDesignatedTwinAltarResponder(
-        ctx,
-        world,
-        hero,
-        lane,
-        isOwnWingStrictlyIdle,
-        primaryAltarRaider.pos,
-        true,
-        allyTowers,
-        allyStructures,
-        beacon,
-        beaconPos,
-        activeChannelerZones,
-      );
+    if (!shouldSkipAltarAssist && primaryAltarRaider !== null) {
+      const requireStrictlyIdleForAltar = !isAltarUrgent;
+      const canConsiderAltarAssist = requireStrictlyIdleForAltar
+        ? isOwnWingStrictlyIdle
+        : !hasOwnTwinAltarWingThreat;
+      if (canConsiderAltarAssist) {
+        isDesignatedAltarResponder = isDesignatedTwinAltarResponder(
+          ctx,
+          world,
+          hero,
+          lane,
+          isOwnWingStrictlyIdle,
+          primaryAltarRaider.pos,
+          requireStrictlyIdleForAltar,
+          allyTowers,
+          allyStructures,
+          beacon,
+          beaconPos,
+          activeChannelerZones,
+        );
+      }
     }
-    if (!hasOwnLanePushThreat && primarySurgingRaider !== null) {
+    if (!hasOwnTwinAltarWingThreat && primarySurgingRaider !== null) {
       isDesignatedSurgeResponder = isDesignatedTwinAltarResponder(
         ctx,
         world,
@@ -2552,7 +2607,7 @@ export function decideCompanionCommands(
 
   const canInterceptSurgingRaider = (enemy: UnitState): boolean =>
     isTwinAltar &&
-    !hasOwnLanePushThreat &&
+    !hasOwnTwinAltarWingThreat &&
     isTwinAltarRaider(enemy, hero.team) &&
     (enemy.pos.y >= TWIN_ALTAR_DEEP_SURGE_Y ||
       (enemy.pos.y >= TWIN_ALTAR_SURGE_INTERCEPT_Y && isDesignatedSurgeResponder));
@@ -2573,7 +2628,12 @@ export function decideCompanionCommands(
     }
     if (
       dist(hero.pos, enemy.pos) <= THREE_LANE_SELF_DEFENSE_RADIUS &&
-      !(isCenterRaider && !isOwnWingStrictlyIdle && !canInterceptSurgingRaider(enemy))
+      !(
+        isCenterRaider &&
+        (shouldSkipAltarAssist || !isOwnWingStrictlyIdle) &&
+        !isDesignatedAltarResponder &&
+        !canInterceptSurgingRaider(enemy)
+      )
     ) {
       return true;
     }
@@ -2641,12 +2701,18 @@ export function decideCompanionCommands(
       }
     }
     if (totalLaneEnemies <= 2) {
-      const stalledLaneEnemies = rawNearbyEnemies.filter(
-        (enemy) =>
-          enemy.lane === lane &&
-          enemy.pos.y >= THREE_LANE_STALLED_MIN_Y &&
-          Math.abs(enemy.vel.y) < THREE_LANE_STALLED_MAX_VEL_Y,
-      );
+      const hasHigherPriorityAltarDispatch =
+        isTwinAltar &&
+        ((primarySurgingRaider !== null && canInterceptSurgingRaider(primarySurgingRaider)) ||
+          (isDesignatedAltarResponder && primaryAltarRaider !== null));
+      const stalledLaneEnemies = hasHigherPriorityAltarDispatch
+        ? []
+        : rawNearbyEnemies.filter(
+            (enemy) =>
+              enemy.lane === lane &&
+              enemy.pos.y >= THREE_LANE_STALLED_MIN_Y &&
+              Math.abs(enemy.vel.y) < THREE_LANE_STALLED_MAX_VEL_Y,
+          );
       if (stalledLaneEnemies.length > 0) {
         nearbyEnemies = stalledLaneEnemies;
       } else if (isTwinAltar && totalAllWingEnemies === 0 && totalCenterRaiders <= 2) {
