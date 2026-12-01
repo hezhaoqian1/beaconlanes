@@ -36,6 +36,7 @@ import {
   computeDailyChallengeSeed,
   formatDailyDateKey,
   isValidDailyDateKey,
+  loadProfile,
   recordAndSaveMatch,
   type StorageLike,
 } from '../sim/core/persistence.ts';
@@ -52,6 +53,7 @@ import type { ViewportRect } from '../render/laneAlerts.ts';
 import {
   loadOnboardingCompleted,
   saveOnboardingCompleted,
+  shouldSkipOnboardingForPlayer,
 } from '../render/onboardingGuide.ts';
 import { CAMP_TOWER_REPAIR_COST, PrepCampOverlay } from '../render/prepCampOverlay.ts';
 import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
@@ -459,11 +461,7 @@ export class BattleScene extends Phaser.Scene {
       },
     });
     this.forceTutorial = parseForceTutorialFromQuery();
-    if (
-      this.currentMode === 'standard_three_lane' &&
-      !this.forceTutorial &&
-      loadOnboardingCompleted(this.profileStorage)
-    ) {
+    if (this.shouldSuppressOnboarding()) {
       this.hud.setOnboardingInitiallyDismissed(true);
     }
     this.prepCamp = new PrepCampOverlay({
@@ -834,6 +832,10 @@ export class BattleScene extends Phaser.Scene {
       },
       this.profileStorage,
     );
+    if (!this.forceTutorial) {
+      saveOnboardingCompleted(true, this.profileStorage);
+      this.hud.setOnboardingInitiallyDismissed?.(true);
+    }
     this.hud.setSettlementSummary(outcome, summary);
   }
 
@@ -880,18 +882,38 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setHeroSkills(cards);
   }
 
+  private shouldSuppressOnboarding(): boolean {
+    if (this.currentMode !== 'standard_three_lane' || this.forceTutorial) {
+      return false;
+    }
+    const existingTotalRuns = loadProfile(this.profileStorage).totalRuns;
+    const suppress = shouldSkipOnboardingForPlayer(
+      this.profileStorage,
+      this.forceTutorial,
+      existingTotalRuns,
+    );
+    if (suppress && !loadOnboardingCompleted(this.profileStorage)) {
+      saveOnboardingCompleted(true, this.profileStorage);
+    }
+    return suppress;
+  }
+
   private restartBattle(keepSeed = false): void {
     if (this.cleanedUp) {
       return;
     }
     this.soundEngine.unlock();
     this.battlefieldRenderer.reset();
+    const playedPastWave1 = Boolean(this.latestView && this.latestView.wave >= 2);
     if (
       this.currentMode === 'standard_three_lane' &&
       !this.forceTutorial &&
-      loadOnboardingCompleted(this.profileStorage)
+      (playedPastWave1 || this.shouldSuppressOnboarding())
     ) {
-      this.hud.setOnboardingInitiallyDismissed(true);
+      if (playedPastWave1) {
+        saveOnboardingCompleted(true, this.profileStorage);
+      }
+      this.hud.setOnboardingInitiallyDismissed?.(true);
     }
     this.paused = false;
     this.hud.reset();
@@ -951,6 +973,14 @@ export class BattleScene extends Phaser.Scene {
     }
     if (!this.scene.manager.keys['HeroSelectScene']) {
       return;
+    }
+    if (
+      this.currentMode === 'standard_three_lane' &&
+      !this.forceTutorial &&
+      this.latestView &&
+      this.latestView.wave >= 2
+    ) {
+      saveOnboardingCompleted(true, this.profileStorage);
     }
     const nextStandardSeed = this.dailyChallengeDateKey
       ? this.lastStandardSeed

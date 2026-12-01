@@ -12,6 +12,7 @@ import { SimWorld } from '../sim/core/world.ts';
 import {
   computeDailyChallengeSeed,
   loadProfile,
+  recordAndSaveMatch,
   type MatchRecordOutcome,
   type StorageLike,
 } from '../sim/core/persistence.ts';
@@ -44,6 +45,7 @@ import {
   resolveHeroSelectDailyContext,
 } from './HeroSelectScene.ts';
 import { computeMinimapProjection, M0Hud, minimapCssToWorld } from '../render/m0Hud.ts';
+import { loadOnboardingCompleted, ONBOARDING_STORAGE_KEY } from '../render/onboardingGuide.ts';
 
 interface MutableKey {
   isDown: boolean;
@@ -1308,5 +1310,134 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     };
     fire('KeyH');
     expect(harness.enqueuedCommands).toHaveLength(0);
+  });
+
+  it('suppresses onboarding for returning veterans, post-match restarts, Wave 2+ mid-match restarts, and session skip', () => {
+    const store = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+    };
+
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261211);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    internal.currentMode = 'standard_three_lane';
+    internal.currentMapId = 'three_lane';
+    internal.currentDifficulty = 'normal';
+    internal.currentSeed = 20261211;
+    internal.profileStorage = storage;
+    internal.forceTutorial = false;
+
+    const shouldSuppress = internal.shouldSuppressOnboarding as () => boolean;
+    const recordCompletedMatch = internal.recordCompletedMatch as (view: SimWorldView) => void;
+    const restartBattle = internal.restartBattle as (keepSeed?: boolean) => void;
+    const returnToHeroSelect = internal.returnToHeroSelect as () => void;
+
+    // 1. Brand-new player with empty storage sees onboarding
+    expect(shouldSuppress.call(harness.scene)).toBe(false);
+    expect(loadOnboardingCompleted(storage)).toBe(false);
+
+    // 2. Returning veteran with totalRuns >= 1 in CareerProfile skips onboarding & backfills onboarding key
+    recordAndSaveMatch(
+      {
+        mode: 'standard_three_lane',
+        mapId: 'three_lane',
+        difficulty: 'normal',
+        victory: false,
+        wave: 2,
+        maxWaves: 20,
+        kills: 40,
+        lastHits: 4,
+        totalGold: 1200,
+        beaconHp: 0,
+        beaconMaxHp: 2500,
+        mainHeroId: 'windplume',
+        beastsSlain: 0,
+        seed: 20261211,
+        dailyDateKey: null,
+      },
+      storage,
+    );
+    expect(loadProfile(storage).totalRuns).toBe(1);
+    expect(store.has(ONBOARDING_STORAGE_KEY)).toBe(false);
+    expect(shouldSuppress.call(harness.scene)).toBe(true);
+    expect(loadOnboardingCompleted(storage)).toBe(true);
+
+    // Explicit ?tutorial=1 override still allows replaying onboarding
+    internal.forceTutorial = true;
+    expect(shouldSuppress.call(harness.scene)).toBe(false);
+    internal.forceTutorial = false;
+
+    // 3. Finishing a Wave 2 defeat via recordCompletedMatch persists onboarding completion and dismisses HUD
+    store.clear();
+    const dismissedCalls: boolean[] = [];
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      setOnboardingInitiallyDismissed: (v: boolean) => {
+        dismissedCalls.push(v);
+      },
+      setAltarView: () => {},
+      setUpcomingWaveIntel: () => {},
+      getOnboardingWorldCue: () => null,
+    };
+    const w2DefeatView: SimWorldView = {
+      ...harness.world.getReadOnlyWorldView(),
+      phase: 'defeat',
+      wave: 2,
+    };
+    recordCompletedMatch.call(harness.scene, w2DefeatView);
+    expect(loadOnboardingCompleted(storage)).toBe(true);
+    expect(dismissedCalls).toEqual([true]);
+
+    // 4. Mid-match restart on Wave 1 for brand-new player keeps onboarding, while Wave 2+ restart suppresses it
+    store.clear();
+    dismissedCalls.length = 0;
+    internal.startWorld = () => {};
+    internal.syncUpcomingWaveIntel = () => null;
+    internal.latestView = { ...harness.world.getReadOnlyWorldView(), wave: 1, phase: 'prep' };
+    restartBattle.call(harness.scene, false);
+    expect(loadOnboardingCompleted(storage)).toBe(false);
+    expect(dismissedCalls).toEqual([]);
+
+    internal.latestView = { ...harness.world.getReadOnlyWorldView(), wave: 2, phase: 'prep' };
+    restartBattle.call(harness.scene, false);
+    expect(loadOnboardingCompleted(storage)).toBe(true);
+    expect(dismissedCalls).toEqual([true]);
+
+    // 5. Switching squad via returnToHeroSelect after Wave 2+ also persists onboarding completion
+    store.clear();
+    const startedScenes: string[] = [];
+    internal.scene = {
+      manager: { keys: { HeroSelectScene: {} } },
+      start: (key: string) => {
+        startedScenes.push(key);
+      },
+    };
+    internal.latestView = { ...harness.world.getReadOnlyWorldView(), wave: 2, phase: 'wave' };
+    returnToHeroSelect.call(harness.scene);
+    expect(startedScenes).toEqual(['HeroSelectScene']);
+    expect(loadOnboardingCompleted(storage)).toBe(true);
+
+    // 6. M0Hud.notifyOnboardingCompleteOnce pins initialOnboardingDismissed in memory (even without localStorage)
+    let callbackCount = 0;
+    const fakeHudState = {
+      initialOnboardingDismissed: false,
+      onboardingCompletionNotified: false,
+      callbacks: {
+        onOnboardingComplete: () => {
+          callbackCount += 1;
+        },
+      },
+    };
+    const notifyOnce = (M0Hud.prototype as unknown as Record<string, () => void>)
+      .notifyOnboardingCompleteOnce;
+    notifyOnce.call(fakeHudState);
+    expect(fakeHudState.initialOnboardingDismissed).toBe(true);
+    expect(fakeHudState.onboardingCompletionNotified).toBe(true);
+    expect(callbackCount).toBe(1);
+    notifyOnce.call(fakeHudState);
+    expect(callbackCount).toBe(1);
   });
 });

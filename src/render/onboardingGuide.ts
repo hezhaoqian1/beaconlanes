@@ -145,6 +145,25 @@ export function saveOnboardingCompleted(
   }
 }
 
+/**
+ * Determines whether the Wave 1-3 onboarding guide should start suppressed for a returning player.
+ * Honors explicit `?tutorial=1` overrides, existing career runs (`totalRuns > 0`), and persisted
+ * completion/skip state so veterans never see the tutorial pop back up on restarts.
+ */
+export function shouldSkipOnboardingForPlayer(
+  storage: StorageLike | null = getDefaultOnboardingStorage(),
+  forceTutorial = false,
+  existingTotalRuns = 0,
+): boolean {
+  if (forceTutorial) {
+    return false;
+  }
+  if (existingTotalRuns > 0) {
+    return true;
+  }
+  return loadOnboardingCompleted(storage);
+}
+
 export function createOnboardingGuideState(): OnboardingGuideState {
   return {
     dismissed: false,

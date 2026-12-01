@@ -12,6 +12,7 @@ import {
   resetOnboardingGuideState,
   saveOnboardingCompleted,
   setOnboardingCollapsed,
+  shouldSkipOnboardingForPlayer,
   updateOnboardingFromWorld,
 } from './onboardingGuide.ts';
 
@@ -501,9 +502,17 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
       },
     };
     expect(loadOnboardingCompleted(memStorage)).toBe(false);
+    expect(shouldSkipOnboardingForPlayer(memStorage, false, 0)).toBe(false);
+    // Returning veteran with existing career runs skips onboarding even if onboarding key is absent
+    expect(shouldSkipOnboardingForPlayer(memStorage, false, 1)).toBe(true);
+    // Explicit ?tutorial=1 override forces onboarding even for veterans or completed saves
+    expect(shouldSkipOnboardingForPlayer(memStorage, true, 5)).toBe(false);
+
     expect(saveOnboardingCompleted(true, memStorage)).toBe(true);
     expect(map.get(ONBOARDING_STORAGE_KEY)).toBe('1');
     expect(loadOnboardingCompleted(memStorage)).toBe(true);
+    expect(shouldSkipOnboardingForPlayer(memStorage, false, 0)).toBe(true);
+    expect(shouldSkipOnboardingForPlayer(memStorage, true, 0)).toBe(false);
 
     const brokenStorage = {
       getItem: () => {

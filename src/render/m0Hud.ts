@@ -3613,6 +3613,7 @@ export class M0Hud {
     this.onboardingDismissBtn.textContent = '跳过';
     this.bindListener(this.onboardingDismissBtn, 'click', () => {
       this.onboardingDismissBtn.blur();
+      this.initialOnboardingDismissed = true;
       dismissOnboardingGuide(this.onboardingState);
       this.currentOnboardingWorldCue = null;
       this.lastOnboardingKey = '';
@@ -4282,6 +4283,7 @@ export class M0Hud {
   }
 
   private notifyOnboardingCompleteOnce(): void {
+    this.initialOnboardingDismissed = true;
     if (this.onboardingCompletionNotified) {
       return;
     }
