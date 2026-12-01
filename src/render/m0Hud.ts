@@ -14,6 +14,11 @@ import {
 import { WOODLAND_CROSSINGS } from '../sim/lanes/map.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
+  formatCompactStat,
+  formatMatchDuration,
+  type MatchSummaryReport,
+} from '../sim/core/matchSummary.ts';
+import {
   createLaneAlertTracker,
   evaluateLaneAlerts,
   isPointOutsideViewport,
@@ -828,15 +833,15 @@ const HUD_CSS = `
   border-left-color: rgba(255, 118, 144, 0.48);
 }
 
-/* Victory / Defeat modal */
+/* Victory / Defeat post-match settlement modal (720p zero-overflow command report) */
 .bl-hud-modal-backdrop {
   position: absolute;
   inset: 0;
   display: none;
   align-items: center;
   justify-content: center;
-  background: rgba(6, 10, 24, 0.68);
-  backdrop-filter: blur(4px);
+  background: rgba(5, 9, 22, 0.78);
+  backdrop-filter: blur(5px);
   pointer-events: auto;
   z-index: 30;
 }
@@ -844,54 +849,467 @@ const HUD_CSS = `
   display: flex;
 }
 .bl-hud-modal {
-  width: 390px;
+  width: 880px;
   max-width: calc(100vw - 32px);
-  padding: 24px 26px 22px;
-  text-align: center;
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+  text-align: left;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  border-color: rgba(246, 200, 92, 0.65);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(246, 198, 92, 0.14) 0%, rgba(12, 18, 40, 0) 54%),
+    linear-gradient(180deg, rgba(16, 23, 49, 0.97), rgba(9, 14, 32, 0.98));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 236, 178, 0.22);
+}
+.bl-hud-modal.is-defeat {
+  border-color: rgba(240, 96, 122, 0.65);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(235, 86, 114, 0.15) 0%, rgba(12, 18, 40, 0) 54%),
+    linear-gradient(180deg, rgba(19, 20, 44, 0.97), rgba(10, 13, 30, 0.98));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 168, 186, 0.18);
+}
+.bl-hud-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(132, 158, 214, 0.22);
+}
+.bl-hud-modal-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 .bl-hud-modal-title {
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  color: #ffe08a;
+  letter-spacing: 0.06em;
+  color: #ffe28a;
+  line-height: 1.15;
 }
 .bl-hud-modal-title.is-defeat {
-  color: #d6a4ff;
+  color: #ff98ab;
 }
 .bl-hud-modal-sub {
-  font-size: 13px;
-  color: #b7c8eb;
+  font-size: 12.5px;
+  color: #c5d6f4;
+  line-height: 1.35;
 }
 .bl-hud-modal-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  text-align: left;
+  grid-template-columns: repeat(4, minmax(76px, auto));
+  gap: 7px;
+  flex-shrink: 0;
 }
 .bl-hud-modal-cell {
-  padding: 9px 12px;
+  padding: 6px 10px;
   border-radius: 6px;
-  background: rgba(19, 28, 58, 0.78);
-  border: 1px solid rgba(242, 184, 75, 0.25);
+  background: rgba(19, 28, 58, 0.84);
+  border: 1px solid rgba(242, 184, 75, 0.24);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  text-align: center;
 }
 .bl-hud-modal-cell-label {
   font-size: 11px;
   color: #9cb2df;
 }
 .bl-hud-modal-cell-val {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 800;
   color: #fff0c7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-hud-modal-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #e4eeff;
+  letter-spacing: 0.03em;
+}
+.bl-hud-modal-defense {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(14, 21, 46, 0.88);
+  border: 1px solid rgba(132, 158, 214, 0.26);
+}
+.bl-hud-modal-lanes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 9px;
+}
+.bl-hud-modal-lane-chip {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(61, 224, 154, 0.42);
+  background: rgba(16, 44, 42, 0.45);
+  color: #d6f7e8;
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-modal-lane-chip.is-warn {
+  border-color: rgba(242, 184, 75, 0.56);
+  background: rgba(58, 42, 16, 0.48);
+  color: #ffefc4;
+}
+.bl-hud-modal-lane-chip.is-breached {
+  border-color: rgba(255, 88, 118, 0.68);
+  background: rgba(66, 18, 32, 0.56);
+  color: #ffd0d9;
+}
+.bl-hud-lane-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bl-hud-lane-card-name {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #eef5ff;
+}
+.bl-hud-lane-card-defender {
+  font-size: 11px;
+  font-weight: 600;
+  color: #a9c0e8;
+  margin-left: 4px;
+}
+.bl-hud-lane-card-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(61, 224, 154, 0.18);
+  border: 1px solid rgba(61, 224, 154, 0.5);
+  color: #8bf7c7;
+  white-space: nowrap;
+}
+.bl-hud-modal-lane-chip.is-warn .bl-hud-lane-card-badge {
+  background: rgba(242, 184, 75, 0.18);
+  border-color: rgba(242, 184, 75, 0.58);
+  color: #ffe299;
+}
+.bl-hud-modal-lane-chip.is-breached .bl-hud-lane-card-badge {
+  background: rgba(255, 84, 112, 0.22);
+  border-color: rgba(255, 88, 118, 0.65);
+  color: #ff9eb0;
+}
+.bl-hud-lane-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+.bl-hud-lane-tier {
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: rgba(11, 17, 36, 0.72);
+  border: 1px solid rgba(132, 158, 214, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bl-hud-lane-tier.is-lost {
+  border-color: rgba(255, 92, 120, 0.42);
+  background: rgba(54, 15, 28, 0.62);
+}
+.bl-hud-lane-tier-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+.bl-hud-lane-tier-lbl {
+  color: #9cb4e0;
+}
+.bl-hud-lane-tier-val {
+  font-weight: 800;
+  color: #9bf6cc;
+}
+.bl-hud-lane-tier.is-mid .bl-hud-lane-tier-val {
+  color: #ffe08a;
+}
+.bl-hud-lane-tier.is-lost .bl-hud-lane-tier-val {
+  color: #ff99ac;
+}
+.bl-hud-lane-tier-bar {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.bl-hud-lane-tier-fill {
+  height: 100%;
+  background: #42e39c;
+  border-radius: 999px;
+}
+.bl-hud-lane-tier.is-mid .bl-hud-lane-tier-fill {
+  background: #f4be55;
+}
+.bl-hud-lane-tier.is-lost .bl-hud-lane-tier-fill {
+  background: #ff5874;
+}
+.bl-hud-lane-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #adc2e6;
+}
+.bl-hud-lane-card-beacon.is-hit {
+  color: #ff8ea2;
+  font-weight: 800;
+}
+.bl-hud-modal-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #bdd0f2;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-modal-body {
+  display: grid;
+  grid-template-columns: 1.32fr 1fr;
+  gap: 10px;
+  align-items: stretch;
+}
+.bl-hud-modal-panel-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(14, 21, 46, 0.88);
+  border: 1px solid rgba(132, 158, 214, 0.26);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bl-hud-hero-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #a9c0e8;
+}
+.bl-hud-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bl-hud-legend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.bl-hud-legend-swatch.is-dmg { background: #f6c453; }
+.bl-hud-legend-swatch.is-taken { background: #64b8ff; }
+.bl-hud-legend-swatch.is-heal { background: #4be6a1; }
+.bl-hud-hero-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.bl-hud-hero-row {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(20, 30, 62, 0.78);
+  border: 1px solid rgba(132, 158, 214, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bl-hud-hero-row.is-mvp {
+  border-color: rgba(246, 200, 92, 0.56);
+  background: linear-gradient(90deg, rgba(58, 44, 18, 0.42), rgba(20, 30, 62, 0.84));
+}
+.bl-hud-hero-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-hud-hero-ident {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bl-hud-hero-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.bl-hud-hero-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f0f5ff;
+}
+.bl-hud-hero-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(114, 146, 214, 0.18);
+  border: 1px solid rgba(132, 158, 214, 0.32);
+  color: #b8ccf0;
+}
+.bl-hud-hero-tag.is-player {
+  background: rgba(94, 212, 232, 0.16);
+  border-color: rgba(94, 212, 232, 0.45);
+  color: #8eeeff;
+}
+.bl-hud-hero-tag.is-mvp {
+  background: rgba(246, 200, 92, 0.22);
+  border-color: rgba(246, 200, 92, 0.68);
+  color: #ffe394;
+}
+.bl-hud-hero-kda {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #b4c8ea;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-hud-hero-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.bl-hud-hero-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bl-hud-hero-metric-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.bl-hud-hero-metric-lbl {
+  color: #9bb2dc;
+}
+.bl-hud-hero-metric-val {
+  font-weight: 800;
+  color: #eef4ff;
+  white-space: nowrap;
+}
+.bl-hud-hero-metric-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.bl-hud-hero-metric-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.bl-hud-hero-metric-fill.is-dmg { background: linear-gradient(90deg, #d89b32, #ffd976); }
+.bl-hud-hero-metric-fill.is-taken { background: linear-gradient(90deg, #3c86d8, #7ad0ff); }
+.bl-hud-hero-metric-fill.is-heal { background: linear-gradient(90deg, #2cb67d, #74f5be); }
+.bl-hud-moment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+.bl-hud-moment-card {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: rgba(20, 29, 60, 0.82);
+  border: 1px solid rgba(132, 158, 214, 0.24);
+  border-left: 3.5px solid #f6c453;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+.bl-hud-moment-card.is-danger {
+  border-left-color: #ff5c78;
+  background: linear-gradient(90deg, rgba(72, 18, 34, 0.48), rgba(20, 28, 56, 0.84));
+}
+.bl-hud-moment-card.is-clutch {
+  border-left-color: #f6b94c;
+  background: linear-gradient(90deg, rgba(66, 46, 16, 0.45), rgba(20, 28, 56, 0.84));
+}
+.bl-hud-moment-card.is-triumph {
+  border-left-color: #4be6a1;
+  background: linear-gradient(90deg, rgba(16, 56, 46, 0.45), rgba(20, 28, 56, 0.84));
+}
+.bl-hud-moment-card.is-hero {
+  border-left-color: #6ad6ff;
+  background: linear-gradient(90deg, rgba(18, 46, 68, 0.45), rgba(20, 28, 56, 0.84));
+}
+.bl-hud-moment-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bl-hud-moment-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(246, 196, 83, 0.18);
+  color: #ffe394;
+  white-space: nowrap;
+}
+.bl-hud-moment-card.is-danger .bl-hud-moment-tag {
+  background: rgba(255, 92, 120, 0.24);
+  color: #ffa3b5;
+}
+.bl-hud-moment-card.is-clutch .bl-hud-moment-tag {
+  background: rgba(246, 185, 76, 0.22);
+  color: #ffe094;
+}
+.bl-hud-moment-card.is-triumph .bl-hud-moment-tag {
+  background: rgba(75, 230, 161, 0.2);
+  color: #93f8cc;
+}
+.bl-hud-moment-card.is-hero .bl-hud-moment-tag {
+  background: rgba(106, 214, 255, 0.2);
+  color: #9be4ff;
+}
+.bl-hud-moment-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f2f6ff;
+}
+.bl-hud-moment-detail {
+  font-size: 12px;
+  line-height: 1.46;
+  color: #cddcf6;
+}
+.bl-hud-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .bl-hud-modal-seed {
   font-size: 11px;
   color: #8aa0cf;
+  white-space: nowrap;
 }
 .bl-hud-mode-badge {
   display: none;
@@ -914,11 +1332,11 @@ const HUD_CSS = `
 .bl-hud-modal-progress {
   display: none;
   flex-direction: column;
-  gap: 7px;
-  padding: 10px 12px;
+  gap: 5px;
+  padding: 7px 11px;
   border-radius: 7px;
-  background: rgba(14, 21, 46, 0.86);
-  border: 1px solid rgba(242, 184, 75, 0.32);
+  background: rgba(14, 21, 46, 0.84);
+  border: 1px solid rgba(242, 184, 75, 0.28);
   text-align: left;
 }
 .bl-hud-modal-progress.is-visible {
@@ -952,69 +1370,27 @@ const HUD_CSS = `
 .bl-hud-modal-badge-chip {
   font-size: 11px;
   font-weight: 700;
-  padding: 3px 8px;
+  padding: 2px 8px;
   border-radius: 6px;
   border: 1px solid rgba(242, 184, 75, 0.6);
   background: linear-gradient(135deg, rgba(66, 48, 16, 0.82), rgba(26, 36, 70, 0.9));
   color: #ffeaad;
 }
 .bl-hud-modal-career {
-  font-size: 11px;
+  font-size: 11.5px;
   color: #aac0ea;
   font-variant-numeric: tabular-nums;
-}
-.bl-hud-modal-defense {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 12px;
-  border-radius: 7px;
-  background: rgba(15, 22, 48, 0.84);
-  border: 1px solid rgba(132, 158, 214, 0.28);
-  text-align: left;
-}
-.bl-hud-modal-lanes {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-}
-.bl-hud-modal-lane-chip {
-  padding: 4px 6px;
-  border-radius: 5px;
-  border: 1px solid rgba(61, 224, 154, 0.45);
-  background: rgba(20, 56, 48, 0.55);
-  color: #9bf6cc;
-  font-size: 11px;
-  font-weight: 700;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.bl-hud-modal-lane-chip.is-warn {
-  border-color: rgba(242, 184, 75, 0.62);
-  background: rgba(74, 52, 18, 0.58);
-  color: #ffe299;
-}
-.bl-hud-modal-lane-chip.is-breached {
-  border-color: rgba(255, 84, 112, 0.7);
-  background: rgba(76, 18, 34, 0.62);
-  color: #ffc0cc;
-}
-.bl-hud-modal-meta {
-  font-size: 11px;
-  color: #bdd0f2;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
 }
 .bl-hud-modal-actions {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
 }
 .bl-hud-modal-restart {
-  padding: 10px 22px;
-  font-size: 15px;
+  padding: 8px 20px;
+  font-size: 14px;
   letter-spacing: 0.06em;
 }
 .bl-hud-squad-chip {
@@ -1665,16 +2041,21 @@ export class M0Hud {
   private lastObservedWave = 1;
 
   private readonly modalBackdropEl: HTMLDivElement;
+  private readonly modalPanelEl: HTMLDivElement;
   private readonly modalTitleEl: HTMLDivElement;
   private readonly modalSubEl: HTMLDivElement;
   private readonly modalWaveEl: HTMLDivElement;
+  private readonly modalDurationEl: HTMLDivElement;
   private readonly modalKillsEl: HTMLDivElement;
-  private readonly modalLastHitsEl: HTMLDivElement;
   private readonly modalGoldEl: HTMLDivElement;
   private readonly modalDefenseEl: HTMLDivElement;
   private readonly modalLanesEl: HTMLDivElement;
   private readonly modalLaneChips: Record<LaneId, HTMLDivElement>;
-  private readonly modalMetaEl: HTMLDivElement;
+  private readonly modalMetaEl: HTMLSpanElement;
+  private readonly modalHeroesEl: HTMLDivElement;
+  private readonly modalHeroRowsEl: HTMLDivElement;
+  private readonly modalMomentsTitleEl: HTMLSpanElement;
+  private readonly modalMomentsEl: HTMLDivElement;
   private readonly modalProgressEl: HTMLDivElement;
   private readonly modalHighlightsEl: HTMLDivElement;
   private readonly modalBadgesEl: HTMLDivElement;
@@ -1683,6 +2064,7 @@ export class M0Hud {
   private readonly modeBadgeEl: HTMLDivElement;
   private matchBossesSlain = 0;
   private matchBeastsSlain = 0;
+  private settlementReport: MatchSummaryReport | null = null;
 
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly prevCooldownTicks: Record<SkillSlot, number> = { Q: 0, W: 0, E: 0, R: 0 };
@@ -2202,28 +2584,45 @@ export class M0Hud {
     this.bannerSubEl.className = 'bl-hud-banner-sub';
     this.bannerEl.append(this.bannerTitleEl, this.bannerSubEl);
 
-    // --- Victory / Defeat modal ---
+    // --- Victory / Defeat post-match settlement modal ---
     this.modalBackdropEl = document.createElement('div');
     this.modalBackdropEl.className = 'bl-hud-modal-backdrop';
     this.swallowPointerDown(this.modalBackdropEl);
 
-    const modal = document.createElement('div');
-    modal.className = 'bl-hud-panel bl-hud-modal';
+    this.modalPanelEl = document.createElement('div');
+    this.modalPanelEl.className = 'bl-hud-panel bl-hud-modal';
+    this.modalPanelEl.dataset.testid = 'settlement-modal';
+
+    const modalHead = document.createElement('div');
+    modalHead.className = 'bl-hud-modal-head';
+    const modalHeadLeft = document.createElement('div');
+    modalHeadLeft.className = 'bl-hud-modal-head-left';
     this.modalTitleEl = document.createElement('div');
     this.modalTitleEl.className = 'bl-hud-modal-title';
     this.modalSubEl = document.createElement('div');
     this.modalSubEl.className = 'bl-hud-modal-sub';
+    modalHeadLeft.append(this.modalTitleEl, this.modalSubEl);
 
     const grid = document.createElement('div');
     grid.className = 'bl-hud-modal-grid';
     this.modalWaveEl = this.createModalStatCell(grid, '波次');
-    this.modalKillsEl = this.createModalStatCell(grid, '击杀');
-    this.modalLastHitsEl = this.createModalStatCell(grid, '补刀');
+    this.modalDurationEl = this.createModalStatCell(grid, '时长');
+    this.modalKillsEl = this.createModalStatCell(grid, '击杀 / 补刀');
     this.modalGoldEl = this.createModalStatCell(grid, '总金币');
+    modalHead.append(modalHeadLeft, grid);
 
+    // Row 1: Per-lane defense cards
     this.modalDefenseEl = document.createElement('div');
     this.modalDefenseEl.className = 'bl-hud-modal-defense';
     this.modalDefenseEl.dataset.testid = 'modal-defense';
+    const defenseHead = document.createElement('div');
+    defenseHead.className = 'bl-hud-modal-section-head';
+    const defenseTitle = document.createElement('span');
+    defenseTitle.textContent = '三路防线守御';
+    this.modalMetaEl = document.createElement('span');
+    this.modalMetaEl.className = 'bl-hud-modal-meta';
+    defenseHead.append(defenseTitle, this.modalMetaEl);
+
     this.modalLanesEl = document.createElement('div');
     this.modalLanesEl.className = 'bl-hud-modal-lanes';
     const modalLaneChipsPartial: Partial<Record<LaneId, HTMLDivElement>> = {};
@@ -2237,10 +2636,53 @@ export class M0Hud {
       modalLaneChipsPartial[lane] = chip;
     }
     this.modalLaneChips = modalLaneChipsPartial as Record<LaneId, HTMLDivElement>;
-    this.modalMetaEl = document.createElement('div');
-    this.modalMetaEl.className = 'bl-hud-modal-meta';
-    this.modalDefenseEl.append(this.modalLanesEl, this.modalMetaEl);
+    this.modalDefenseEl.append(defenseHead, this.modalLanesEl);
 
+    // Row 2: Two-column core split (Heroes stats | Key moments & defeat diagnosis)
+    const modalBody = document.createElement('div');
+    modalBody.className = 'bl-hud-modal-body';
+
+    this.modalHeroesEl = document.createElement('div');
+    this.modalHeroesEl.className = 'bl-hud-modal-panel-box';
+    this.modalHeroesEl.dataset.testid = 'modal-heroes';
+    const heroesHead = document.createElement('div');
+    heroesHead.className = 'bl-hud-modal-section-head';
+    const heroesTitle = document.createElement('span');
+    heroesTitle.textContent = '英雄战绩';
+    const heroesLegend = document.createElement('div');
+    heroesLegend.className = 'bl-hud-hero-legend';
+    for (const [cls, txt] of [
+      ['is-dmg', '输出'],
+      ['is-taken', '承伤'],
+      ['is-heal', '治疗/护盾'],
+    ] as const) {
+      const item = document.createElement('span');
+      item.className = 'bl-hud-legend-item';
+      const sw = document.createElement('span');
+      sw.className = `bl-hud-legend-swatch ${cls}`;
+      item.append(sw, document.createTextNode(txt));
+      heroesLegend.append(item);
+    }
+    heroesHead.append(heroesTitle, heroesLegend);
+    this.modalHeroRowsEl = document.createElement('div');
+    this.modalHeroRowsEl.className = 'bl-hud-hero-rows';
+    this.modalHeroesEl.append(heroesHead, this.modalHeroRowsEl);
+
+    const momentsPanel = document.createElement('div');
+    momentsPanel.className = 'bl-hud-modal-panel-box';
+    momentsPanel.dataset.testid = 'modal-highlights';
+    const momentsHead = document.createElement('div');
+    momentsHead.className = 'bl-hud-modal-section-head';
+    this.modalMomentsTitleEl = document.createElement('span');
+    this.modalMomentsTitleEl.textContent = '本局关键时刻';
+    momentsHead.append(this.modalMomentsTitleEl);
+    this.modalMomentsEl = document.createElement('div');
+    this.modalMomentsEl.className = 'bl-hud-moment-list';
+    momentsPanel.append(momentsHead, this.modalMomentsEl);
+
+    modalBody.append(this.modalHeroesEl, momentsPanel);
+
+    // Row 3: Archive & badges progress strip
     this.modalProgressEl = document.createElement('div');
     this.modalProgressEl.className = 'bl-hud-modal-progress';
     this.modalProgressEl.dataset.testid = 'modal-progress';
@@ -2252,6 +2694,9 @@ export class M0Hud {
     this.modalCareerEl.className = 'bl-hud-modal-career';
     this.modalProgressEl.append(this.modalHighlightsEl, this.modalBadgesEl, this.modalCareerEl);
 
+    // Footer: Seed + Actions
+    const modalFooter = document.createElement('div');
+    modalFooter.className = 'bl-hud-modal-footer';
     this.modalSeedEl = document.createElement('div');
     this.modalSeedEl.className = 'bl-hud-modal-seed';
 
@@ -2281,16 +2726,16 @@ export class M0Hud {
       modalActions.append(modalSquadBtn);
     }
 
-    modal.append(
-      this.modalTitleEl,
-      this.modalSubEl,
-      grid,
+    modalFooter.append(this.modalSeedEl, modalActions);
+
+    this.modalPanelEl.append(
+      modalHead,
       this.modalDefenseEl,
+      modalBody,
       this.modalProgressEl,
-      this.modalSeedEl,
-      modalActions,
+      modalFooter,
     );
-    this.modalBackdropEl.append(modal);
+    this.modalBackdropEl.append(this.modalPanelEl);
 
     // --- Bottom-left unobtrusive Wave 1-3 onboarding card ---
     this.onboardingEl = document.createElement('aside');
@@ -2580,13 +3025,25 @@ export class M0Hud {
     this.modeBadgeEl.classList.add('is-visible');
   }
 
-  setSettlementSummary(outcome: MatchRecordOutcome | null): void {
+  setSettlementSummary(
+    outcome: MatchRecordOutcome | null,
+    report: MatchSummaryReport | null = null,
+  ): void {
     if (this.destroyed) {
       return;
     }
+    this.settlementReport = report;
+    this.lastEndModalKey = '';
     this.modalHighlightsEl.textContent = '';
     this.modalBadgesEl.textContent = '';
     this.modalCareerEl.textContent = '';
+
+    if (report) {
+      this.renderSettlementReportDetails(report);
+    } else {
+      this.modalHeroRowsEl.textContent = '';
+      this.modalMomentsEl.textContent = '';
+    }
 
     if (!outcome) {
       this.modalProgressEl.classList.remove('is-visible');
@@ -3782,6 +4239,247 @@ export class M0Hud {
     }
   }
 
+  private getHeroAccentHex(heroId: string): string {
+    switch (heroId) {
+      case 'windplume':
+        return '#4ce8a9';
+      case 'ironwall':
+        return '#e2a856';
+      case 'nightswallow':
+        return '#c582ff';
+      case 'starspark':
+        return '#ffbe52';
+      case 'lanternkeeper':
+        return '#63dcf2';
+      case 'tidebreaker':
+        return '#3ed1d6';
+      default:
+        return '#8bb4ff';
+    }
+  }
+
+  private renderSettlementReportDetails(report: MatchSummaryReport): void {
+    const TIER_SHORT: Record<TowerTier, string> = {
+      outer: '前哨',
+      wall: '城墙',
+      inner: '内城',
+    };
+    const STATUS_LABEL: Record<'solid' | 'strained' | 'breached', string> = {
+      solid: '稳守',
+      strained: '险守',
+      breached: '破线',
+    };
+
+    // 1. Per-lane detailed defense cards
+    const multiLane = report.lanes.length > 1;
+    this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
+    if (multiLane) {
+      for (let i = 0; i < report.lanes.length; i++) {
+        const laneData = report.lanes[i];
+        const chip = this.modalLaneChips[laneData.lane];
+        if (!chip) {
+          continue;
+        }
+        chip.textContent = '';
+        chip.classList.toggle('is-warn', laneData.status === 'strained');
+        chip.classList.toggle('is-breached', laneData.status === 'breached');
+
+        const top = document.createElement('div');
+        top.className = 'bl-hud-lane-card-top';
+        const leftWrap = document.createElement('div');
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'bl-hud-lane-card-name';
+        nameSpan.textContent = LANE_LABELS[laneData.lane];
+        leftWrap.append(nameSpan);
+        if (laneData.defenderHeroName) {
+          const defSpan = document.createElement('span');
+          defSpan.className = 'bl-hud-lane-card-defender';
+          defSpan.textContent = `· ${laneData.defenderHeroName}`;
+          leftWrap.append(defSpan);
+        }
+        const badge = document.createElement('span');
+        badge.className = 'bl-hud-lane-card-badge';
+        badge.textContent = `${STATUS_LABEL[laneData.status]} ${laneData.towersAlive}/${laneData.towersTotal}塔`;
+        top.append(leftWrap, badge);
+
+        const tiersWrap = document.createElement('div');
+        tiersWrap.className = 'bl-hud-lane-tiers';
+        for (let t = 0; t < laneData.tiers.length; t++) {
+          const tierInfo = laneData.tiers[t];
+          const tierEl = document.createElement('div');
+          tierEl.className = 'bl-hud-lane-tier';
+          if (!tierInfo.alive) {
+            tierEl.classList.add('is-lost');
+          } else if (tierInfo.hpPct < 60) {
+            tierEl.classList.add('is-mid');
+          }
+          const row = document.createElement('div');
+          row.className = 'bl-hud-lane-tier-row';
+          const lbl = document.createElement('span');
+          lbl.className = 'bl-hud-lane-tier-lbl';
+          lbl.textContent = TIER_SHORT[tierInfo.tier];
+          const val = document.createElement('span');
+          val.className = 'bl-hud-lane-tier-val';
+          if (tierInfo.alive) {
+            val.textContent = `${tierInfo.hpPct}%`;
+            if (tierInfo.rebuiltCount > 0) {
+              tierEl.title = `曾重建 ${tierInfo.rebuiltCount} 次`;
+            }
+          } else {
+            val.textContent = tierInfo.lostWave !== null ? `W${tierInfo.lostWave}破` : '已毁';
+          }
+          row.append(lbl, val);
+
+          const bar = document.createElement('div');
+          bar.className = 'bl-hud-lane-tier-bar';
+          const fill = document.createElement('div');
+          fill.className = 'bl-hud-lane-tier-fill';
+          fill.style.width = `${tierInfo.alive ? tierInfo.hpPct : 0}%`;
+          bar.append(fill);
+
+          tierEl.append(row, bar);
+          tiersWrap.append(tierEl);
+        }
+
+        const foot = document.createElement('div');
+        foot.className = 'bl-hud-lane-card-foot';
+        const tdSpan = document.createElement('span');
+        tdSpan.textContent = `承塔伤 ${formatCompactStat(laneData.towerDamageTaken)}`;
+        const bdSpan = document.createElement('span');
+        bdSpan.className =
+          laneData.beaconDamageTaken > 0
+            ? 'bl-hud-lane-card-beacon is-hit'
+            : 'bl-hud-lane-card-beacon';
+        bdSpan.textContent =
+          laneData.beaconDamageTaken > 0
+            ? `伤烽火 ${formatCompactStat(laneData.beaconDamageTaken)}`
+            : '烽火无损';
+        foot.append(tdSpan, bdSpan);
+
+        chip.append(top, tiersWrap, foot);
+      }
+    }
+
+    // 2. Hero performance breakdown (Damage Dealt / Damage Taken / Healing + Shield)
+    this.modalHeroRowsEl.textContent = '';
+    const maxDmg = Math.max(1, ...report.heroes.map((h) => h.damageDealt));
+    const maxTaken = Math.max(1, ...report.heroes.map((h) => h.damageTaken));
+    const maxSupport = Math.max(1, ...report.heroes.map((h) => h.healingDone + h.shieldGranted));
+
+    const addMetric = (
+      container: HTMLElement,
+      label: string,
+      valueText: string,
+      ratio: number,
+      fillClass: string,
+    ): void => {
+      const m = document.createElement('div');
+      m.className = 'bl-hud-hero-metric';
+      const top = document.createElement('div');
+      top.className = 'bl-hud-hero-metric-top';
+      const lbl = document.createElement('span');
+      lbl.className = 'bl-hud-hero-metric-lbl';
+      lbl.textContent = label;
+      const val = document.createElement('span');
+      val.className = 'bl-hud-hero-metric-val';
+      val.textContent = valueText;
+      top.append(lbl, val);
+
+      const bar = document.createElement('div');
+      bar.className = 'bl-hud-hero-metric-bar';
+      const fill = document.createElement('div');
+      fill.className = `bl-hud-hero-metric-fill ${fillClass}`;
+      const pct = ratio <= 0 ? 0 : Math.max(4, Math.min(100, Math.round(ratio * 100)));
+      fill.style.width = `${pct}%`;
+      bar.append(fill);
+
+      m.append(top, bar);
+      container.append(m);
+    };
+
+    for (let i = 0; i < report.heroes.length; i++) {
+      const hero = report.heroes[i];
+      const row = document.createElement('div');
+      row.className = hero.isMvp ? 'bl-hud-hero-row is-mvp' : 'bl-hud-hero-row';
+
+      const head = document.createElement('div');
+      head.className = 'bl-hud-hero-row-head';
+      const ident = document.createElement('div');
+      ident.className = 'bl-hud-hero-ident';
+      const dot = document.createElement('span');
+      dot.className = 'bl-hud-hero-dot';
+      dot.style.background = this.getHeroAccentHex(hero.heroId);
+      const nameEl = document.createElement('span');
+      nameEl.className = 'bl-hud-hero-name';
+      nameEl.textContent = hero.name;
+      ident.append(dot, nameEl);
+
+      if (hero.isPlayer) {
+        const pTag = document.createElement('span');
+        pTag.className = 'bl-hud-hero-tag is-player';
+        pTag.textContent = '主控';
+        ident.append(pTag);
+      }
+      const laneTag = document.createElement('span');
+      laneTag.className = 'bl-hud-hero-tag';
+      laneTag.textContent = LANE_LABELS[hero.assignedLane];
+      ident.append(laneTag);
+
+      if (hero.isMvp) {
+        const mvpTag = document.createElement('span');
+        mvpTag.className = 'bl-hud-hero-tag is-mvp';
+        mvpTag.textContent = '★ MVP';
+        ident.append(mvpTag);
+      }
+
+      const kda = document.createElement('span');
+      kda.className = 'bl-hud-hero-kda';
+      kda.textContent = `Lv.${hero.level} · ${hero.kills}杀 / ${hero.deaths}死`;
+      head.append(ident, kda);
+
+      const metrics = document.createElement('div');
+      metrics.className = 'bl-hud-hero-metrics';
+      addMetric(metrics, '输出', formatCompactStat(hero.damageDealt), hero.damageDealt / maxDmg, 'is-dmg');
+      addMetric(metrics, '承伤', formatCompactStat(hero.damageTaken), hero.damageTaken / maxTaken, 'is-taken');
+      const supportTotal = hero.healingDone + hero.shieldGranted;
+      const healLabel = hero.shieldGranted > 0 ? '治 / 盾' : '治疗';
+      const healVal =
+        hero.shieldGranted > 0
+          ? `${formatCompactStat(hero.healingDone)} +${formatCompactStat(hero.shieldGranted)}`
+          : formatCompactStat(hero.healingDone);
+      addMetric(metrics, healLabel, healVal, supportTotal / maxSupport, 'is-heal');
+
+      row.append(head, metrics);
+      this.modalHeroRowsEl.append(row);
+    }
+
+    // 3. Key moments & defeat diagnosis (1-2 curated highlights)
+    this.modalMomentsTitleEl.textContent = report.victory ? '本局关键时刻' : '败因诊断 · 关键转折';
+    this.modalMomentsEl.textContent = '';
+    for (let i = 0; i < report.highlights.length; i++) {
+      const hl = report.highlights[i];
+      const card = document.createElement('div');
+      card.className = `bl-hud-moment-card is-${hl.tone}`;
+
+      const top = document.createElement('div');
+      top.className = 'bl-hud-moment-top';
+      const tag = document.createElement('span');
+      tag.className = 'bl-hud-moment-tag';
+      tag.textContent = hl.tag;
+      const title = document.createElement('span');
+      title.className = 'bl-hud-moment-title';
+      title.textContent = hl.title;
+      top.append(tag, title);
+
+      const detail = document.createElement('div');
+      detail.className = 'bl-hud-moment-detail';
+      detail.textContent = hl.detail;
+
+      card.append(top, detail);
+      this.modalMomentsEl.append(card);
+    }
+  }
+
   private updateEndModal(view: SimWorldView): void {
     const isEnded = view.phase === 'victory' || view.phase === 'defeat';
     if (!isEnded) {
@@ -3809,7 +4507,8 @@ export class M0Hud {
       }
     }
 
-    const nextKey = `${view.phase}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}`;
+    const report = this.settlementReport;
+    const nextKey = `${view.phase}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -3818,31 +4517,43 @@ export class M0Hud {
     this.modalBackdropEl.classList.add('is-open');
 
     const isVictory = view.phase === 'victory';
+    this.modalPanelEl.classList.toggle('is-defeat', !isVictory);
     this.modalTitleEl.textContent = isVictory ? '守垣凯旋 · 胜利' : '烽火熄灭 · 败北';
     this.modalTitleEl.classList.toggle('is-defeat', !isVictory);
-    this.modalSubEl.textContent = isVictory
-      ? `成功抵御全部 ${view.maxWaves} 波夜潮`
-      : `第 ${view.wave} 波防线未能守住`;
+    this.modalSubEl.textContent = report
+      ? report.verdictLine
+      : isVictory
+        ? `成功抵御全部 ${view.maxWaves} 波夜潮`
+        : `第 ${view.wave} 波防线未能守住`;
 
     this.modalWaveEl.textContent = `${view.wave} / ${view.maxWaves}`;
-    this.modalKillsEl.textContent = `${view.economy.kills}`;
-    this.modalLastHitsEl.textContent = `${view.economy.lastHits}`;
-    this.modalGoldEl.textContent = `${Math.floor(view.economy.totalEarned)}g`;
+    this.modalDurationEl.textContent = formatMatchDuration(
+      report ? report.durationSec : view.tick / SIM_TICK_RATE,
+    );
+    this.modalKillsEl.textContent = `${formatCompactStat(view.economy.kills)} / ${formatCompactStat(view.economy.lastHits)}`;
+    this.modalGoldEl.textContent = Math.floor(view.economy.totalEarned).toLocaleString('en-US');
 
-    const multiLane = view.activeLanes.length > 1;
-    this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
-    if (multiLane) {
-      for (let i = 0; i < ALL_LANES.length; i++) {
-        const lane = ALL_LANES[i];
-        const chip = this.modalLaneChips[lane];
-        const alive = laneAlive[lane];
-        const total = laneTotal[lane];
-        chip.textContent = `${LANE_LABELS[lane]} ${alive}/${total}塔`;
-        chip.classList.toggle('is-warn', alive > 0 && alive < total);
-        chip.classList.toggle('is-breached', total > 0 && alive === 0);
+    if (report) {
+      this.renderSettlementReportDetails(report);
+    } else {
+      const multiLane = view.activeLanes.length > 1;
+      this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
+      if (multiLane) {
+        for (let i = 0; i < ALL_LANES.length; i++) {
+          const lane = ALL_LANES[i];
+          const chip = this.modalLaneChips[lane];
+          const alive = laneAlive[lane];
+          const total = laneTotal[lane];
+          chip.textContent = `${LANE_LABELS[lane]} ${alive}/${total}塔`;
+          chip.classList.toggle('is-warn', alive > 0 && alive < total);
+          chip.classList.toggle('is-breached', total > 0 && alive === 0);
+        }
       }
     }
-    this.modalMetaEl.textContent = `烽火台 ${beaconHp}/${beaconMaxHp} · 斩首领 ${this.matchBossesSlain} · 猎巨兽 ${this.matchBeastsSlain}`;
+
+    const bosses = report ? report.bossesSlain : this.matchBossesSlain;
+    const beasts = report ? report.beastsSlain : this.matchBeastsSlain;
+    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}`;
     this.modalSeedEl.textContent = `确定性种子 #${view.seed}`;
   }
 
