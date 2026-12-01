@@ -306,6 +306,12 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
       );
       expect(volVal.textContent).toBe('已静音');
       expect(volVal.classList.contains('is-muted')).toBe(true);
+      const keybindsSec = body.findFirst((el) => el.dataset.testid === 'pause-keybinds')!;
+      const keybindsGrid = keybindsSec.children[1]!;
+      expect(keybindsGrid.children).toHaveLength(10);
+      const keyLabels = keybindsGrid.children.map((row) => row.children[0]?.textContent ?? '');
+      expect(keyLabels).toContain('F1 / F2 / F3');
+      expect(keyLabels).toContain('H');
       overlay.destroy();
       expect(clearedTimers.length).toBeGreaterThan(0);
       expect(head.findFirst((el) => el.id === 'beaconlanes-pause-overlay-style')).toBeNull();

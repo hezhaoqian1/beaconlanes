@@ -272,4 +272,179 @@ describe('Map 2: Twin-Flank Astral Altar (twin_altar)', () => {
       }).not.toThrow();
     }
   });
+
+  it('exposes optional read-only SimWorldView.altar on twin_altar (live, snapshot, and onHeroTick) while omitting it on three_lane and M0', () => {
+    const threeLane = new SimWorld({
+      seed: 20261205,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['duskbell', 'windplume', 'starspark'],
+    });
+    expect(threeLane.getReadOnlyWorldView().altar).toBeUndefined();
+    expect('altar' in threeLane.getReadOnlyWorldView()).toBe(false);
+    expect(threeLane.getWorldView().altar).toBeUndefined();
+    expect('altar' in threeLane.getWorldView()).toBe(false);
+
+    const m0 = new SimWorld({
+      seed: 20261205,
+      mode: 'm0_single_lane',
+      mapId: 'twin_altar', // M0 must still omit altar even if mapId is passed
+      heroIds: ['duskbell'],
+    });
+    expect(m0.getReadOnlyWorldView().altar).toBeUndefined();
+    expect('altar' in m0.getReadOnlyWorldView()).toBe(false);
+    expect(m0.getWorldView().altar).toBeUndefined();
+    expect('altar' in m0.getWorldView()).toBe(false);
+
+    let sawHookInactiveW1 = false;
+    let sawHookActiveNeutralW2 = false;
+    let sawHookContested = false;
+    let sawHookPositiveControl = false;
+    let sawHookAllyOwner = false;
+    let releaseRaidersForContest = true;
+
+    const world = new SimWorld({
+      seed: 20261205,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer) return;
+          const a = ctx.world.altar;
+          expect(a).toBeDefined();
+          if (!a) return;
+          if (ctx.world.wave === 1 && ctx.world.phase === 'wave') {
+            if (!a.active && a.owner === 'neutral' && a.control === 0 && !a.contested) {
+              sawHookInactiveW1 = true;
+            }
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          } else if (ctx.world.wave === 2 && ctx.world.phase === 'wave') {
+            if (a.active && a.owner === 'neutral') sawHookActiveNeutralW2 = true;
+            if (a.contested) {
+              sawHookContested = true;
+              releaseRaidersForContest = false;
+            }
+            if (!releaseRaidersForContest) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy' && u.lane === null) {
+                  ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: u.id,
+                    amount: 999999,
+                    damageType: 'true',
+                  });
+                }
+              }
+            }
+            if (a.active && a.control > 0 && a.owner === 'neutral') sawHookPositiveControl = true;
+            if (a.active && a.owner === 'ally') sawHookAllyOwner = true;
+          }
+        },
+      },
+    });
+
+    const initialLive = world.getReadOnlyWorldView();
+    expect(initialLive.altar).toEqual({
+      pos: TWIN_ALTAR_SPEC.pos,
+      radius: TWIN_ALTAR_SPEC.radius,
+      active: false,
+      control: 0,
+      owner: 'neutral',
+      contested: false,
+    });
+
+    const pId = initialLive.playerHeroId;
+    let w2StartSnapshot: ReturnType<SimWorld['getWorldView']> | null = null;
+    let w2StartControl = -1;
+    for (let t = 0; t < 2800; t++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      if (v.wave === 2 && v.phase === 'wave') {
+        if (!w2StartSnapshot) {
+          w2StartSnapshot = world.getWorldView();
+          w2StartControl = w2StartSnapshot.altar?.control ?? -1;
+        }
+        const hero = v.units.find((u) => u.id === pId)!;
+        const dy = TWIN_ALTAR_SPEC.pos.y - hero.pos.y;
+        world.enqueueCommand({
+          type: 'move',
+          heroId: pId,
+          dir: Math.abs(dy) > 8 ? { x: 0, y: dy } : { x: 0, y: 0 },
+        });
+      }
+      world.step();
+      if (sawHookAllyOwner) break;
+    }
+
+    expect(sawHookInactiveW1).toBe(true);
+    expect(sawHookActiveNeutralW2).toBe(true);
+    expect(sawHookContested).toBe(true);
+    expect(sawHookPositiveControl).toBe(true);
+    expect(sawHookAllyOwner).toBe(true);
+
+    // Snapshot isolation: earlier getWorldView().altar stays untouched after live capture
+    expect(w2StartSnapshot?.altar).toBeDefined();
+    expect(w2StartSnapshot!.altar!.active).toBe(true);
+    expect(w2StartSnapshot!.altar!.owner).toBe('neutral');
+    expect(w2StartControl).toBeGreaterThanOrEqual(0);
+    expect(w2StartControl).toBeLessThan(10);
+    expect(w2StartSnapshot!.altar!.control).toBe(w2StartControl);
+
+    // Live view & full snapshot match authoritative getAltarView()
+    const fullAltar = world.getAltarView()!;
+    const liveFinal = world.getReadOnlyWorldView().altar!;
+    const snapFinal = world.getWorldView().altar!;
+    expect(liveFinal).toEqual({
+      pos: fullAltar.pos,
+      radius: fullAltar.radius,
+      active: fullAltar.active,
+      control: fullAltar.control,
+      owner: fullAltar.owner,
+      contested: fullAltar.contested,
+    });
+    expect(snapFinal).toEqual(liveFinal);
+    expect(snapFinal).not.toBe(liveFinal);
+    expect(snapFinal.pos).not.toBe(liveFinal.pos);
+
+    // computeWorldDigest reflects altar state diffs on twin_altar
+    const snapView = world.getWorldView();
+    const baseDigest = computeWorldDigest(snapView);
+    expect(
+      computeWorldDigest({
+        ...snapView,
+        altar: { ...snapView.altar!, control: snapView.altar!.control - 15 },
+      }),
+    ).not.toBe(baseDigest);
+    expect(
+      computeWorldDigest({
+        ...snapView,
+        altar: { ...snapView.altar!, owner: 'enemy' },
+      }),
+    ).not.toBe(baseDigest);
+    expect(
+      computeWorldDigest({
+        ...snapView,
+        altar: { ...snapView.altar!, contested: !snapView.altar!.contested },
+      }),
+    ).not.toBe(baseDigest);
+    expect(
+      computeWorldDigest({
+        ...snapView,
+        altar: { ...snapView.altar!, active: !snapView.altar!.active },
+      }),
+    ).not.toBe(baseDigest);
+  });
 });

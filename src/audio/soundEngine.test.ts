@@ -1859,4 +1859,60 @@ describe('SoundEngine', () => {
     expect(reloaded.isMuted()).toBe(true);
     reloaded.dispose();
   });
+
+  it('synthesizes distinct brass chimes for confirmed tower repair & upgrade gold_change events only', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // Non-tower / positive gold_change events must NOT emit tower chimes
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    engine.processEvents(
+      [
+        { type: 'gold_change', tick: 60, delta: 25, total: 525, reason: 'last_hit' },
+        { type: 'gold_change', tick: 60, delta: -300, total: 225, reason: 'buy_item' },
+        { type: 'gold_change', tick: 60, delta: 60, total: 285, reason: 'repair_tower' },
+      ],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBe(osc0);
+
+    // Confirmed repair_tower (-60g) emits 2-strike brass fifth (4 oscillators)
+    fakeCtx.currentTime = 2.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 120, delta: -60, total: 440, reason: 'repair_tower' }],
+      PLAYER_ID,
+    );
+    const oscAfterRepair = fakeCtx.oscillators.length;
+    expect(oscAfterRepair).toBe(osc0 + 4);
+
+    // Cooldown suppresses duplicate repair_tower chime on same timestamp
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 121, delta: -60, total: 380, reason: 'repair_tower' }],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBe(oscAfterRepair);
+
+    // Confirmed upgrade_tower (-120g) emits 3-note celestial brass triad (6 oscillators)
+    fakeCtx.currentTime = 3.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 180, delta: -120, total: 260, reason: 'upgrade_tower' }],
+      PLAYER_ID,
+    );
+    const oscAfterUpgrade = fakeCtx.oscillators.length;
+    expect(oscAfterUpgrade).toBe(oscAfterRepair + 6);
+
+    // Muted engine stays silent
+    engine.setMuted(true);
+    fakeCtx.currentTime = 4.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 240, delta: -240, total: 20, reason: 'upgrade_tower' }],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBe(oscAfterUpgrade);
+    engine.dispose();
+  });
 });
