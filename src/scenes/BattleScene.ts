@@ -480,6 +480,9 @@ export class BattleScene extends Phaser.Scene {
       !this.matchRecorded &&
       (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')
     ) {
+      if (this.prepCamp?.isOpen()) {
+        this.prepCamp.setOpen(false);
+      }
       this.recordCompletedMatch(this.latestView);
     }
 
@@ -573,7 +576,7 @@ export class BattleScene extends Phaser.Scene {
       this.dailyChallengeDateKey ? `☀ 每日挑战 · ${this.dailyChallengeDateKey}` : null,
     );
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
-    this.hud.setSettlementSummary(null);
+    this.hud.setSettlementSummary(null, null);
 
     this.latestView = this.world.getReadOnlyWorldView();
     this.configureCameraBounds();
@@ -582,11 +585,13 @@ export class BattleScene extends Phaser.Scene {
 
   private recordCompletedMatch(view: SimWorldView): void {
     this.matchRecorded = true;
+    const summary = this.world.getMatchSummary();
     this.hud.setMatchCounters({
       bossesSlain: this.bossesSlainThisMatch,
       beastsSlain: this.beastsSlainThisMatch,
     });
     if (this.currentMode !== 'standard_three_lane') {
+      this.hud.setSettlementSummary(null, summary);
       return;
     }
     let beaconHp = 0;
@@ -621,7 +626,7 @@ export class BattleScene extends Phaser.Scene {
       },
       this.profileStorage,
     );
-    this.hud.setSettlementSummary(outcome);
+    this.hud.setSettlementSummary(outcome, summary);
   }
 
   private syncHeroSkillMetadata(playerHeroId: HeroId): void {

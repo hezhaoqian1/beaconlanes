@@ -25,10 +25,20 @@ import {
   type StatusEffectKind,
   type Team,
   type Tick,
+  type TowerTier,
   type UnitState,
   type Vec2,
   type ZoneEffectState,
 } from '../contracts.ts';
+import {
+  ALL_SUMMARY_LANES,
+  ALL_TOWER_TIERS,
+  buildMatchSummaryReport,
+  inferLaneFromWorldX,
+  type MatchSummaryReport,
+  type TowerTierSummary,
+  type WaveMatchSample,
+} from './matchSummary.ts';
 import {
   ALLY_LANE_SPAWNS,
   BEACON_POS,
@@ -387,6 +397,95 @@ export class SimWorld {
   private teamBeastBuffUntilTick: Tick = 0;
   private activeCompanionTickHeroId: EntityId | null = null;
 
+  // Passive observational match telemetry for post-match settlement (zero impact on sim/replay determinism)
+  private readonly heroStatsTelemetry = new Map<
+    EntityId,
+    {
+      kills: number;
+      deaths: number;
+      damageDealt: number;
+      damageTaken: number;
+      healingDone: number;
+      shieldGranted: number;
+    }
+  >();
+  private readonly laneTelemetry: Record<
+    LaneId,
+    {
+      towerDamageTaken: number;
+      towersLost: number;
+      towersRebuilt: number;
+      beaconDamageTaken: number;
+      firstInnerFallWave: number | null;
+      minInnerTowerHpPct: number;
+      tiers: Record<TowerTier, { lostWave: number | null; rebuiltCount: number }>;
+    }
+  > = {
+    left: {
+      towerDamageTaken: 0,
+      towersLost: 0,
+      towersRebuilt: 0,
+      beaconDamageTaken: 0,
+      firstInnerFallWave: null,
+      minInnerTowerHpPct: 100,
+      tiers: {
+        outer: { lostWave: null, rebuiltCount: 0 },
+        wall: { lostWave: null, rebuiltCount: 0 },
+        inner: { lostWave: null, rebuiltCount: 0 },
+      },
+    },
+    mid: {
+      towerDamageTaken: 0,
+      towersLost: 0,
+      towersRebuilt: 0,
+      beaconDamageTaken: 0,
+      firstInnerFallWave: null,
+      minInnerTowerHpPct: 100,
+      tiers: {
+        outer: { lostWave: null, rebuiltCount: 0 },
+        wall: { lostWave: null, rebuiltCount: 0 },
+        inner: { lostWave: null, rebuiltCount: 0 },
+      },
+    },
+    right: {
+      towerDamageTaken: 0,
+      towersLost: 0,
+      towersRebuilt: 0,
+      beaconDamageTaken: 0,
+      firstInnerFallWave: null,
+      minInnerTowerHpPct: 100,
+      tiers: {
+        outer: { lostWave: null, rebuiltCount: 0 },
+        wall: { lostWave: null, rebuiltCount: 0 },
+        inner: { lostWave: null, rebuiltCount: 0 },
+      },
+    },
+  };
+  private readonly waveTelemetryByWave = new Map<
+    number,
+    {
+      wave: number;
+      isBossWave: boolean;
+      bossName: string | null;
+      bossSlain: boolean;
+      crownShattered: boolean;
+      beastSlain: boolean;
+      towerDamageByLane: Record<LaneId, number>;
+      towersLostByLane: Record<LaneId, number>;
+      beaconDamageByLane: Record<LaneId, number>;
+      totalBeaconDamage: number;
+      minBeaconHpAfterWave: number;
+      minInnerHpPctByLane: Record<LaneId, number>;
+      heroDeaths: number;
+      playerDeaths: number;
+    }
+  >();
+  private matchBossesSlain = 0;
+  private matchBeastsSlain = 0;
+  private fatalWave: number | null = null;
+  private fatalLane: LaneId | null = null;
+  private fatalAttackerName: string | null = null;
+
   private readonly economy: EconomyState = {
     gold: STARTING_GOLD,
     totalEarned: STARTING_GOLD,
@@ -696,6 +795,14 @@ export class SimWorld {
 
       this.addUnit(hero);
       this.heroMoveDirs.set(hero.id, { x: 0, y: 0 });
+      this.heroStatsTelemetry.set(hero.id, {
+        kills: 0,
+        deaths: 0,
+        damageDealt: 0,
+        damageTaken: 0,
+        healingDone: 0,
+        shieldGranted: 0,
+      });
       if (isPlayer) {
         playerHeroId = hero.id;
       }
@@ -867,6 +974,189 @@ export class SimWorld {
         commands: frame.commands.map(cloneCommand),
       })),
     };
+  }
+
+  private ensureWaveTelemetry(wave: number) {
+    let entry = this.waveTelemetryByWave.get(wave);
+    if (!entry) {
+      const beacon = this.unitById.get(this.beaconId);
+      const curBeaconHp = beacon ? Math.max(0, beacon.hp) : 2500;
+      const minInner: Record<LaneId, number> = { left: 100, mid: 100, right: 100 };
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (u.kind === 'tower' && u.team === 'ally' && u.lane && u.towerTier === 'inner') {
+          minInner[u.lane] = u.alive && u.maxHp > 0 ? Math.max(0, (u.hp / u.maxHp) * 100) : 0;
+        }
+      }
+      entry = {
+        wave,
+        isBossWave: false,
+        bossName: null,
+        bossSlain: false,
+        crownShattered: false,
+        beastSlain: false,
+        towerDamageByLane: { left: 0, mid: 0, right: 0 },
+        towersLostByLane: { left: 0, mid: 0, right: 0 },
+        beaconDamageByLane: { left: 0, mid: 0, right: 0 },
+        totalBeaconDamage: 0,
+        minBeaconHpAfterWave: curBeaconHp,
+        minInnerHpPctByLane: minInner,
+        heroDeaths: 0,
+        playerDeaths: 0,
+      };
+      this.waveTelemetryByWave.set(wave, entry);
+    }
+    return entry;
+  }
+
+  getMatchSummary(): MatchSummaryReport {
+    const beacon = this.unitById.get(this.beaconId);
+    const beaconHp = beacon ? Math.max(0, beacon.hp) : 0;
+    const beaconMaxHp = beacon ? Math.max(1, beacon.maxHp) : 2500;
+
+    // Collect heroes in deployment order (player first, then companions)
+    const heroUnits: UnitState[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.kind === 'hero' && u.team === 'ally') {
+        heroUnits.push(u);
+      }
+    }
+    heroUnits.sort((a, b) => (a.isPlayer === b.isPlayer ? a.id - b.id : a.isPlayer ? -1 : 1));
+
+    // Map each lane to its assigned defender (companions first; remaining open lane to player main)
+    const defenderByLane: Partial<Record<LaneId, string>> = {};
+    const playerHero = heroUnits.find((h) => h.isPlayer) ?? null;
+    for (let i = 0; i < heroUnits.length; i++) {
+      const h = heroUnits[i];
+      if (!h.isPlayer && h.assignedLane && !defenderByLane[h.assignedLane]) {
+        defenderByLane[h.assignedLane] = h.name;
+      }
+    }
+    if (playerHero) {
+      let playerLane: LaneId | null = null;
+      for (let i = 0; i < this.activeLanes.length; i++) {
+        const lane = this.activeLanes[i];
+        if (!defenderByLane[lane]) {
+          playerLane = lane;
+          break;
+        }
+      }
+      const resolvedPlayerLane = playerLane ?? playerHero.assignedLane ?? 'mid';
+      if (!defenderByLane[resolvedPlayerLane]) {
+        defenderByLane[resolvedPlayerLane] = playerHero.name;
+      }
+    }
+
+    const lanes = this.activeLanes.map((lane) => {
+      const lt = this.laneTelemetry[lane];
+      const tiers: TowerTierSummary[] = [];
+      let towersAlive = 0;
+      let towersTotal = 0;
+      for (let t = 0; t < ALL_TOWER_TIERS.length; t++) {
+        const tier = ALL_TOWER_TIERS[t];
+        const tower = this.units.find(
+          (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === lane && u.towerTier === tier,
+        );
+        if (!tower) {
+          continue;
+        }
+        towersTotal += 1;
+        if (tower.alive) {
+          towersAlive += 1;
+        }
+        const hpPct =
+          tower.alive && tower.maxHp > 0
+            ? Math.max(1, Math.min(100, Math.round((tower.hp / tower.maxHp) * 100)))
+            : 0;
+        tiers.push({
+          tier,
+          alive: tower.alive,
+          hpPct,
+          lostWave: lt.tiers[tier].lostWave,
+          rebuiltCount: lt.tiers[tier].rebuiltCount,
+        });
+      }
+      return {
+        lane,
+        defenderHeroName: defenderByLane[lane] ?? null,
+        towersAlive,
+        towersTotal,
+        tiers,
+        towerDamageTaken: Math.round(lt.towerDamageTaken),
+        towersLost: lt.towersLost,
+        towersRebuilt: lt.towersRebuilt,
+        beaconDamageTaken: Math.round(lt.beaconDamageTaken),
+        firstInnerFallWave: lt.firstInnerFallWave,
+        minInnerTowerHpPct: Math.round(lt.minInnerTowerHpPct),
+      };
+    });
+
+    const heroes = heroUnits.map((h) => {
+      const stats = this.heroStatsTelemetry.get(h.id);
+      let heroLane: LaneId = h.assignedLane ?? h.lane ?? 'mid';
+      if (h.isPlayer) {
+        const openLane = ALL_SUMMARY_LANES.find((l) => defenderByLane[l] === h.name);
+        if (openLane) {
+          heroLane = openLane;
+        }
+      }
+      return {
+        entityId: h.id,
+        heroId: h.heroId ?? 'temp_vanguard',
+        name: h.name,
+        isPlayer: Boolean(h.isPlayer),
+        assignedLane: heroLane,
+        level: h.level ?? 1,
+        kills: stats?.kills ?? 0,
+        deaths: stats?.deaths ?? 0,
+        damageDealt: Math.round(stats?.damageDealt ?? 0),
+        damageTaken: Math.round(stats?.damageTaken ?? 0),
+        healingDone: Math.round(stats?.healingDone ?? 0),
+        shieldGranted: Math.round(stats?.shieldGranted ?? 0),
+      };
+    });
+
+    const waves: WaveMatchSample[] = [...this.waveTelemetryByWave.values()]
+      .sort((a, b) => a.wave - b.wave)
+      .map((w) => ({
+        wave: w.wave,
+        isBossWave: w.isBossWave,
+        bossName: w.bossName,
+        bossSlain: w.bossSlain,
+        crownShattered: w.crownShattered,
+        beastSlain: w.beastSlain,
+        towerDamageByLane: { ...w.towerDamageByLane },
+        towersLostByLane: { ...w.towersLostByLane },
+        beaconDamageByLane: { ...w.beaconDamageByLane },
+        totalBeaconDamage: w.totalBeaconDamage,
+        minBeaconHpAfterWave: w.minBeaconHpAfterWave,
+        minInnerHpPctByLane: { ...w.minInnerHpPctByLane },
+        heroDeaths: w.heroDeaths,
+        playerDeaths: w.playerDeaths,
+      }));
+
+    return buildMatchSummaryReport({
+      mode: this.mode,
+      victory: this.phase === 'victory',
+      wave: this.wave,
+      maxWaves: this.maxWaves,
+      durationSec: this.tick / SIM_TICK_RATE,
+      seed: this.rng.seed,
+      kills: this.economy.kills,
+      lastHits: this.economy.lastHits,
+      totalGold: this.economy.totalEarned,
+      beaconHp,
+      beaconMaxHp,
+      bossesSlain: this.matchBossesSlain,
+      beastsSlain: this.matchBeastsSlain,
+      fatalWave: this.fatalWave,
+      fatalLane: this.fatalLane,
+      fatalAttackerName: this.fatalAttackerName,
+      lanes,
+      heroes,
+      waves,
+    });
   }
 
   private allocateId(): EntityId {
@@ -1161,6 +1451,12 @@ export class SimWorld {
     }
     const healed = Math.min(missing, amount);
     target.hp += healed;
+    if (target.team === 'ally' && healed > 0) {
+      const healerStats = this.heroStatsTelemetry.get(sourceId);
+      if (healerStats) {
+        healerStats.healingDone += healed;
+      }
+    }
     this.emitEvent({
       type: 'heal',
       tick: this.tick,
@@ -1275,6 +1571,12 @@ export class SimWorld {
     target.statuses.push(status);
     if (status.kind === 'shield') {
       recomputeUnitShield(target);
+      if (target.team === 'ally' && status.sourceId !== undefined && status.magnitude > 0) {
+        const shielderStats = this.heroStatsTelemetry.get(status.sourceId);
+        if (shielderStats) {
+          shielderStats.shieldGranted += status.magnitude;
+        }
+      }
     }
 
     this.emitEvent({
@@ -1460,6 +1762,12 @@ export class SimWorld {
           true,
         );
         if (blockedMitigated > 0) {
+          if (target.team === 'ally') {
+            const targetStats = this.heroStatsTelemetry.get(target.id);
+            if (targetStats) {
+              targetStats.damageTaken += blockedMitigated;
+            }
+          }
           this.damageHookDepth += 1;
           try {
             this.hooks.onHeroDamageTaken(
@@ -1539,10 +1847,52 @@ export class SimWorld {
         }
         if (bState.aegisActive) {
           bState.aegisShatteredByDamage = true;
+          this.ensureWaveTelemetry(this.wave).crownShattered = true;
         }
       }
     }
     const wasFatal = target.hp <= 0;
+
+    // Record passive match telemetry (heroes, towers, beacon, wave crisis metrics)
+    if (target.team === 'enemy' || target.kind === 'beast') {
+      const attackerStats = this.heroStatsTelemetry.get(req.sourceId);
+      if (attackerStats) {
+        attackerStats.damageDealt += totalDealt;
+      }
+    } else if (target.kind === 'hero' && target.team === 'ally') {
+      const targetStats = this.heroStatsTelemetry.get(target.id);
+      if (targetStats) {
+        targetStats.damageTaken += totalDealt;
+      }
+    } else if (target.kind === 'tower' && target.team === 'ally' && target.lane) {
+      const lane = target.lane;
+      const lt = this.laneTelemetry[lane];
+      lt.towerDamageTaken += totalDealt;
+      const wt = this.ensureWaveTelemetry(this.wave);
+      wt.towerDamageByLane[lane] += totalDealt;
+      if (target.towerTier === 'inner' && target.maxHp > 0) {
+        const innerPct = Math.max(0, (Math.max(0, target.hp) / target.maxHp) * 100);
+        if (innerPct < lt.minInnerTowerHpPct) {
+          lt.minInnerTowerHpPct = innerPct;
+        }
+        if (innerPct < wt.minInnerHpPctByLane[lane]) {
+          wt.minInnerHpPctByLane[lane] = innerPct;
+        }
+      }
+    } else if (target.id === this.beaconId && hpDamage > 0) {
+      const attackerLane: LaneId =
+        source?.lane ?? inferLaneFromWorldX(directionalOrigin?.x ?? source?.pos.x ?? BEACON_POS.x);
+      this.laneTelemetry[attackerLane].beaconDamageTaken += hpDamage;
+      const wt = this.ensureWaveTelemetry(this.wave);
+      wt.beaconDamageByLane[attackerLane] += hpDamage;
+      wt.totalBeaconDamage += hpDamage;
+      wt.minBeaconHpAfterWave = Math.min(wt.minBeaconHpAfterWave, Math.max(0, target.hp));
+      if (wasFatal && this.fatalWave === null) {
+        this.fatalWave = this.wave;
+        this.fatalLane = attackerLane;
+        this.fatalAttackerName = source?.name ?? '夜潮敌军';
+      }
+    }
 
     if (source?.kind === 'hero' && (target.team === 'enemy' || target.kind === 'beast')) {
       let credit = this.heroDamageCredit.get(target.id);
@@ -1786,6 +2136,19 @@ export class SimWorld {
         if (isLastHitByPlayer) {
           this.economy.lastHits += 1;
         }
+        const killerStats = this.heroStatsTelemetry.get(killerId);
+        if (killerStats) {
+          killerStats.kills += 1;
+        }
+        if (victim.kind === 'boss') {
+          this.matchBossesSlain += 1;
+          const wt = this.ensureWaveTelemetry(this.wave);
+          wt.bossSlain = true;
+          wt.bossName = victim.name;
+        } else if (victim.kind === 'beast') {
+          this.matchBeastsSlain += 1;
+          this.ensureWaveTelemetry(this.wave).beastSlain = true;
+        }
       }
 
       if (goldAwarded > 0) {
@@ -1876,15 +2239,40 @@ export class SimWorld {
           this.hexerCooldownTicks.set(hexerId, 30);
         }
       }
+      const fallenLane = victim.lane ?? 'mid';
+      const fallenTier = victim.towerTier ?? 'outer';
+      const lt = this.laneTelemetry[fallenLane];
+      lt.towersLost += 1;
+      lt.tiers[fallenTier].lostWave = this.wave;
+      const wt = this.ensureWaveTelemetry(this.wave);
+      wt.towersLostByLane[fallenLane] += 1;
+      if (fallenTier === 'inner') {
+        if (lt.firstInnerFallWave === null) {
+          lt.firstInnerFallWave = this.wave;
+        }
+        lt.minInnerTowerHpPct = 0;
+        wt.minInnerHpPctByLane[fallenLane] = 0;
+      }
       this.emitEvent({
         type: 'tower_destroyed',
         tick: this.tick,
         towerId: victim.id,
-        lane: victim.lane ?? 'mid',
-        tier: victim.towerTier ?? 'outer',
+        lane: fallenLane,
+        tier: fallenTier,
         pos: cloneVec2(victim.pos),
       });
     } else if (victim.kind === 'hero') {
+      if (victim.team === 'ally') {
+        const heroStats = this.heroStatsTelemetry.get(victim.id);
+        if (heroStats) {
+          heroStats.deaths += 1;
+        }
+        const wt = this.ensureWaveTelemetry(this.wave);
+        wt.heroDeaths += 1;
+        if (victim.isPlayer) {
+          wt.playerDeaths += 1;
+        }
+      }
       victim.respawnTicks = HERO_RESPAWN_TICKS;
       this.heroBasicTargets.delete(victim.id);
       this.heroMoveDirs.set(victim.id, { x: 0, y: 0 });
@@ -2535,6 +2923,7 @@ export class SimWorld {
   private startWave(): void {
     this.phase = 'wave';
     this.waveStartedThisTick = true;
+    this.ensureWaveTelemetry(this.wave);
     if (this.mode === 'm0_single_lane') {
       this.currentWavePlan = null;
       this.waveTotalSquads = M0_SQUADS_PER_WAVE;
@@ -2693,6 +3082,9 @@ export class SimWorld {
           const boss = createBoss(this.allocateId(), bossDef, bossLane, bossPos);
           this.addUnit(boss);
           this.bossStates.set(boss.id, createBossRuntimeState(bossDef.id));
+          const wt = this.ensureWaveTelemetry(this.wave);
+          wt.isBossWave = true;
+          wt.bossName = boss.name;
         }
 
         // Woodland Night Beasts (Waves 6 / 12 / 18): spawn optional neutral boss in west/east woodland lair
@@ -4482,12 +4874,16 @@ export class SimWorld {
                 this.ejectUnitFromLivingStructures(other, [u]);
               }
             }
+            const rebuiltLane = u.lane ?? 'mid';
+            const rebuiltTier = u.towerTier ?? 'outer';
+            this.laneTelemetry[rebuiltLane].towersRebuilt += 1;
+            this.laneTelemetry[rebuiltLane].tiers[rebuiltTier].rebuiltCount += 1;
             this.emitEvent({
               type: 'tower_rebuilt',
               tick: this.tick,
               towerId: u.id,
-              lane: u.lane ?? 'mid',
-              tier: u.towerTier ?? 'outer',
+              lane: rebuiltLane,
+              tier: rebuiltTier,
               pos: cloneVec2(u.pos),
             });
           }
