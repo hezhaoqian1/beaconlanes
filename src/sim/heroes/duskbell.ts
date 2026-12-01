@@ -18,13 +18,17 @@ export const DUSKBELL_ACCENT_COLOR = 0x99f6e4;
 // ── 被动「余韵镇魂」常量 ────────────────────────────────────────────
 export const DUSKBELL_MAX_CHIME_STACKS = 3;
 export const DUSKBELL_CHIME_DECAY_TICKS = 7 * SIM_TICK_RATE; // 7.0s = 420 ticks
+export const DUSKBELL_PASSIVE_HITS_PER_STACK = 6;
+export const DUSKBELL_PASSIVE_HIT_ICD_TICKS = Math.round(0.25 * SIM_TICK_RATE); // 0.25s = 15 ticks 受击计次防多段瞬叠
+export const DUSKBELL_PASSIVE_DR_PER_STACK = 0.02; // 每层钟韵 +2% 常驻减伤（满 3 层 6%）
+export const DUSKBELL_PASSIVE_GUARD_DR = 0.05; // 普攻清层震波后的 3.5s 护盾期保留 5% 余韵护体减伤
 export const DUSKBELL_PASSIVE_RADIUS = 175;
-export const DUSKBELL_PASSIVE_BASE = 12;
+export const DUSKBELL_PASSIVE_BASE = 10;
 export const DUSKBELL_PASSIVE_LEVEL_DAMAGE = 2;
-export const DUSKBELL_PASSIVE_HP_RATIO = 0.015;
-export const DUSKBELL_PASSIVE_AP_RATIO = 0.14;
-export const DUSKBELL_PASSIVE_SHIELD_BASE = 30;
-export const DUSKBELL_PASSIVE_SHIELD_HP_RATIO = 0.03;
+export const DUSKBELL_PASSIVE_HP_RATIO = 0.012;
+export const DUSKBELL_PASSIVE_AP_RATIO = 0.12;
+export const DUSKBELL_PASSIVE_SHIELD_BASE = 28;
+export const DUSKBELL_PASSIVE_SHIELD_HP_RATIO = 0.028;
 export const DUSKBELL_PASSIVE_SHIELD_TICKS = Math.round(3.5 * SIM_TICK_RATE); // 210 ticks
 export const DUSKBELL_PASSIVE_SLOW_MAGNITUDE = 0.25;
 export const DUSKBELL_PASSIVE_SLOW_TICKS = Math.round(1.5 * SIM_TICK_RATE); // 90 ticks
@@ -101,6 +105,11 @@ interface ActiveBellSanctuary {
 export interface DuskbellRuntimeState {
   chimeStacks: number;
   chimeDecayTicks: number;
+  passiveHitsTowardChime: number;
+  passiveHitIcdTicks: number;
+  passiveGuardTicks: number;
+  passiveDrStatusId: string | null;
+  passiveShieldStatusId: string | null;
   wFortifyTicks: number;
   lastWAllyShieldedCount: number;
   lastWSharedTowerId: EntityId | null;
@@ -119,6 +128,8 @@ export interface DuskbellHudSnapshot {
   readonly chimeStacks: number;
   readonly maxChimeStacks: number;
   readonly chimeDecayRemainingSeconds: number;
+  /** 当前被动「余韵镇魂」提供的常驻/余韵护体减伤百分比（0 / 2 / 4 / 5 / 6）。 */
+  readonly passiveDrPercent?: number;
   readonly wFortifyRemainingSeconds: number;
   readonly lastWAllyShieldedCount: number;
   readonly lastWSharedTowerId: EntityId | null;
@@ -182,6 +193,11 @@ export function createDuskbellRuntimeState(): DuskbellRuntimeState {
   return {
     chimeStacks: 0,
     chimeDecayTicks: 0,
+    passiveHitsTowardChime: 0,
+    passiveHitIcdTicks: 0,
+    passiveGuardTicks: 0,
+    passiveDrStatusId: null,
+    passiveShieldStatusId: null,
     wFortifyTicks: 0,
     lastWAllyShieldedCount: 0,
     lastWSharedTowerId: null,
@@ -197,6 +213,12 @@ export function createDuskbellRuntimeState(): DuskbellRuntimeState {
   };
 }
 
+function getEffectiveDuskbellPassiveDr(state: DuskbellRuntimeState): number {
+  const stackDr = Math.max(0, state.chimeStacks) * DUSKBELL_PASSIVE_DR_PER_STACK;
+  const guardDr = state.passiveGuardTicks > 0 ? DUSKBELL_PASSIVE_GUARD_DR : 0;
+  return Math.max(stackDr, guardDr);
+}
+
 export function snapshotDuskbellRuntime(
   state: DuskbellRuntimeState | undefined,
 ): DuskbellHudSnapshot {
@@ -205,6 +227,7 @@ export function snapshotDuskbellRuntime(
       chimeStacks: 0,
       maxChimeStacks: DUSKBELL_MAX_CHIME_STACKS,
       chimeDecayRemainingSeconds: 0,
+      passiveDrPercent: 0,
       wFortifyRemainingSeconds: 0,
       lastWAllyShieldedCount: 0,
       lastWSharedTowerId: null,
@@ -233,6 +256,7 @@ export function snapshotDuskbellRuntime(
     chimeStacks: state.chimeStacks,
     maxChimeStacks: DUSKBELL_MAX_CHIME_STACKS,
     chimeDecayRemainingSeconds: state.chimeDecayTicks / SIM_TICK_RATE,
+    passiveDrPercent: Math.round(getEffectiveDuskbellPassiveDr(state) * 100),
     wFortifyRemainingSeconds: state.wFortifyTicks / SIM_TICK_RATE,
     lastWAllyShieldedCount: state.lastWAllyShieldedCount,
     lastWSharedTowerId: state.lastWSharedTowerId,
@@ -427,9 +451,129 @@ function getLivingHostilesSorted(ctx: SimContext, hero: UnitState): UnitState[] 
   return hostiles;
 }
 
-function addChimeStack(state: DuskbellRuntimeState): void {
+function removeStatusById(unit: UnitState, statusId: string | null): void {
+  if (statusId === null) {
+    return;
+  }
+  const idx = unit.statuses.findIndex((s) => s.id === statusId);
+  if (idx >= 0) {
+    unit.statuses.splice(idx, 1);
+  }
+}
+
+function recomputeUnitShieldLocal(unit: UnitState): void {
+  let total = 0;
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const status = unit.statuses[i]!;
+    if (
+      status.kind === 'shield' &&
+      status.remainingTicks > 0 &&
+      Number.isFinite(status.magnitude) &&
+      status.magnitude > 0
+    ) {
+      total += status.magnitude;
+    }
+  }
+  unit.shield = total;
+}
+
+function syncDuskbellPassiveDr(
+  ctx: SimContext,
+  hero: UnitState,
+  state: DuskbellRuntimeState,
+): void {
+  const liveHero = ctx.getUnit(hero.id) ?? hero;
+  if (!isUnitLiving(liveHero)) {
+    removeStatusById(liveHero, state.passiveDrStatusId);
+    state.passiveDrStatusId = null;
+    return;
+  }
+  const effectiveDr = getEffectiveDuskbellPassiveDr(state);
+  if (effectiveDr <= 0) {
+    removeStatusById(liveHero, state.passiveDrStatusId);
+    state.passiveDrStatusId = null;
+    return;
+  }
+  const durationTicks = Math.max(
+    state.chimeStacks > 0 ? state.chimeDecayTicks : 0,
+    state.passiveGuardTicks,
+    1,
+  );
+  if (state.passiveDrStatusId !== null) {
+    const existing = liveHero.statuses.find(
+      (s) =>
+        s.id === state.passiveDrStatusId &&
+        s.kind === 'damage_reduction' &&
+        s.remainingTicks > 0,
+    );
+    if (existing) {
+      existing.magnitude = effectiveDr;
+      existing.remainingTicks = durationTicks;
+      return;
+    }
+  }
+  const beforeCount = liveHero.statuses.length;
+  ctx.applyStatus(liveHero.id, {
+    kind: 'damage_reduction',
+    sourceId: liveHero.id,
+    remainingTicks: durationTicks,
+    magnitude: effectiveDr,
+  });
+  for (let i = liveHero.statuses.length - 1; i >= beforeCount; i -= 1) {
+    const candidate = liveHero.statuses[i];
+    if (candidate && candidate.kind === 'damage_reduction' && candidate.sourceId === liveHero.id) {
+      state.passiveDrStatusId = candidate.id;
+      return;
+    }
+  }
+  state.passiveDrStatusId = null;
+}
+
+function addChimeStack(
+  ctx: SimContext,
+  hero: UnitState,
+  state: DuskbellRuntimeState,
+): void {
   state.chimeStacks = Math.min(DUSKBELL_MAX_CHIME_STACKS, state.chimeStacks + 1);
   state.chimeDecayTicks = DUSKBELL_CHIME_DECAY_TICKS;
+  syncDuskbellPassiveDr(ctx, hero, state);
+}
+
+/**
+ * 被动「余韵镇魂」受击回响：暮钟每承受 6 次敌方伤害（含 0.25s 计次间隔防瞬叠）积蓄 1 层「钟韵」（上限 3 层）并刷新衰减计时，
+ * 让正面顶线的新手玩家无需纯靠技能蓝耗即可维持 2%~6% 常驻青铜护体减伤与周期钟波护盾。
+ */
+export function onDuskbellDamageTaken(
+  ctx: SimContext,
+  hero: UnitState,
+  source: UnitState | undefined,
+  amount: number,
+  state: DuskbellRuntimeState,
+): void {
+  const liveHero = ctx.getUnit(hero.id) ?? hero;
+  if (!isUnitLiving(liveHero) || !Number.isFinite(amount) || amount <= 0) {
+    return;
+  }
+  if (source && source.team === liveHero.team) {
+    return;
+  }
+  if (state.chimeStacks > 0) {
+    state.chimeDecayTicks = DUSKBELL_CHIME_DECAY_TICKS;
+  }
+  if (state.passiveHitIcdTicks > 0) {
+    if (state.chimeStacks > 0) {
+      syncDuskbellPassiveDr(ctx, liveHero, state);
+    }
+    return;
+  }
+  state.passiveHitIcdTicks = DUSKBELL_PASSIVE_HIT_ICD_TICKS;
+  state.passiveHitsTowardChime += 1;
+  if (state.passiveHitsTowardChime >= DUSKBELL_PASSIVE_HITS_PER_STACK) {
+    state.passiveHitsTowardChime = 0;
+    addChimeStack(ctx, liveHero, state);
+  } else if (state.chimeStacks > 0) {
+    syncDuskbellPassiveDr(ctx, liveHero, state);
+  }
 }
 
 /**
@@ -514,16 +658,50 @@ export function onDuskbellBasicAttack(
 
   const shieldScale = 0.65 + 0.35 * stacks;
   let shieldGranted = 0;
-  if (isUnitLiving(ctx.getUnit(hero.id) ?? hero)) {
+  const liveHero = ctx.getUnit(hero.id) ?? hero;
+  if (isUnitLiving(liveHero)) {
     shieldGranted =
       (DUSKBELL_PASSIVE_SHIELD_BASE + heroMaxHp * DUSKBELL_PASSIVE_SHIELD_HP_RATIO) *
       shieldScale;
-    ctx.applyStatus(hero.id, {
+    // 刷新而非叠层叠加被动护盾；严禁把已受香炉（ember_blessing）增幅过的 prevRemaining 再喂给 applyStatus，
+    // 仅传本次原始 shieldGranted 让装备增幅单次生效，随后按 max(prevRemaining, cand.magnitude) 就地保底并重算总盾。
+    let prevRemaining = 0;
+    if (state.passiveShieldStatusId !== null) {
+      const prev = liveHero.statuses.find(
+        (s) => s.id === state.passiveShieldStatusId && s.kind === 'shield' && s.remainingTicks > 0,
+      );
+      if (prev && Number.isFinite(prev.magnitude) && prev.magnitude > 0) {
+        prevRemaining = prev.magnitude;
+      }
+      removeStatusById(liveHero, state.passiveShieldStatusId);
+      state.passiveShieldStatusId = null;
+    }
+    const beforeLen = liveHero.statuses.length;
+    ctx.applyStatus(liveHero.id, {
       kind: 'shield',
-      sourceId: hero.id,
+      sourceId: liveHero.id,
       remainingTicks: DUSKBELL_PASSIVE_SHIELD_TICKS,
       magnitude: shieldGranted,
     });
+    for (let i = liveHero.statuses.length - 1; i >= beforeLen; i -= 1) {
+      const cand = liveHero.statuses[i];
+      if (cand && cand.kind === 'shield' && cand.sourceId === liveHero.id) {
+        state.passiveShieldStatusId = cand.id;
+        if (prevRemaining > cand.magnitude) {
+          cand.magnitude = prevRemaining;
+        }
+        break;
+      }
+    }
+    recomputeUnitShieldLocal(liveHero);
+    state.passiveGuardTicks = DUSKBELL_PASSIVE_SHIELD_TICKS;
+    syncDuskbellPassiveDr(ctx, liveHero, state);
+  } else {
+    state.passiveGuardTicks = 0;
+    removeStatusById(liveHero, state.passiveShieldStatusId);
+    state.passiveShieldStatusId = null;
+    recomputeUnitShieldLocal(liveHero);
+    syncDuskbellPassiveDr(ctx, liveHero, state);
   }
 
   ctx.spawnZone({
@@ -585,7 +763,7 @@ export function castDuskbellSkill(
   const baseCd = skillDef.cooldown[rankIdx] ?? 0;
   const effCd = computeEffectiveCooldown(baseCd, cdr);
   ensureSkillCooldownRecord(hero)[slot] = Math.max(1, Math.round(effCd * SIM_TICK_RATE));
-  addChimeStack(state);
+  addChimeStack(ctx, hero, state);
 
   const heroMaxHp = safeNonNegative(hero.maxHp);
   const heroAp = safeNonNegative(hero.abilityPower);
@@ -1029,18 +1207,40 @@ export function tickDuskbell(
   hero: UnitState,
   state: DuskbellRuntimeState,
 ): void {
-  if (!isUnitLiving(hero)) {
+  const liveHero = ctx.getUnit(hero.id) ?? hero;
+  if (!isUnitLiving(liveHero)) {
     state.chimeStacks = 0;
     state.chimeDecayTicks = 0;
+    state.passiveHitsTowardChime = 0;
+    state.passiveHitIcdTicks = 0;
+    state.passiveGuardTicks = 0;
+    removeStatusById(liveHero, state.passiveShieldStatusId);
+    state.passiveShieldStatusId = null;
+    recomputeUnitShieldLocal(liveHero);
     state.wFortifyTicks = 0;
     state.passiveFlashTicks = 0;
     state.lastPassiveStacksConsumed = 0;
+    syncDuskbellPassiveDr(ctx, liveHero, state);
   } else {
+    let passiveDrChanged = false;
+    if (state.passiveHitIcdTicks > 0) {
+      state.passiveHitIcdTicks -= 1;
+    }
     if (state.chimeDecayTicks > 0) {
       state.chimeDecayTicks -= 1;
       if (state.chimeDecayTicks === 0) {
         state.chimeStacks = 0;
+        passiveDrChanged = true;
       }
+    }
+    if (state.passiveGuardTicks > 0) {
+      state.passiveGuardTicks -= 1;
+      if (state.passiveGuardTicks === 0) {
+        passiveDrChanged = true;
+      }
+    }
+    if (passiveDrChanged) {
+      syncDuskbellPassiveDr(ctx, hero, state);
     }
     if (state.wFortifyTicks > 0) {
       state.wFortifyTicks -= 1;

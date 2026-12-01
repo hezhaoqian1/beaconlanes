@@ -47,6 +47,7 @@ import {
   castDuskbellSkill,
   createDuskbellRuntimeState,
   onDuskbellBasicAttack,
+  onDuskbellDamageTaken,
   snapshotDuskbellRuntime,
   tickDuskbell,
   type DuskbellHudSnapshot,
@@ -865,6 +866,9 @@ export function createHeroSystem(): HeroSystem {
       } else if (hero.heroId === 'nightswallow') {
         const state = getOrCreateNightswallowState(hero.id);
         onNightswallowDamageTaken(takenCtx, hero, amount, state);
+      } else if (hero.heroId === 'duskbell') {
+        const state = getOrCreateDuskbellState(hero.id);
+        onDuskbellDamageTaken(takenCtx, hero, source, amount, state);
       }
 
       if (hero.alive && hero.hp > 0 && hasAnyRuntimeItemPassive(hero)) {

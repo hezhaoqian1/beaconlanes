@@ -263,9 +263,9 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         skillNames: { Q: '鸣铎震波', W: '青钟护垣', E: '定音镇魂', R: '巨钟镇岳' },
         recommendedItems: [
           'steadfast_treads',
+          'fortress_cuirass',
           'warden_mantle',
           'bastion_aegis',
-          'fortress_cuirass',
         ],
       },
     ];
