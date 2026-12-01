@@ -35,7 +35,8 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { BattleScene } from './BattleScene.ts';
+import { BattleScene, findMostDamagedRepairableTower } from './BattleScene.ts';
+import { TWIN_ALTAR_SPEC } from '../sim/lanes/map.ts';
 import {
   HeroSelectScene,
   MAX_CUSTOM_SEED,
@@ -1176,5 +1177,118 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(strokes.some((s) => s.startsWith('rgba(224, 150, 255,'))).toBe(false);
     expect(strokes.some((s) => s.startsWith('rgba(245, 196, 67,'))).toBe(false);
     expect(strokes.some((s) => s.startsWith('rgba(98, 230, 197,'))).toBe(false);
+  });
+
+  it('supports F1/F2/F3 quick lane/altar camera peek and H one-key repair of the most-damaged tower', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 49222);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const handleKeyDown = internal.handleKeyDown as (ev: KeyboardEvent) => void;
+
+    // 1. findMostDamagedRepairableTower prioritizes lowest HP ratio, skips full/ruined, and breaks ties inner > wall > outer
+    const baseUnits = harness.world.getReadOnlyWorldView().units;
+    expect(findMostDamagedRepairableTower(baseUnits)).toBeNull();
+    const damagedUnits = baseUnits.map((u) => {
+      if (u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer') {
+        return { ...u, hp: u.maxHp * 0.5 };
+      }
+      if (u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'inner') {
+        return { ...u, hp: u.maxHp * 0.5 };
+      }
+      if (u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'wall') {
+        return { ...u, alive: false, hp: 0 };
+      }
+      return u;
+    });
+    // Left outer has lower absolute maxHp than mid inner so at equal 50% ratio, lower absolute hp wins
+    const pickedLowAbs = findMostDamagedRepairableTower(damagedUnits)!;
+    expect(pickedLowAbs.lane).toBe('left');
+    expect(pickedLowAbs.towerTier).toBe('outer');
+
+    // Equal ratio & equal absolute HP breaks tie by inner > wall > outer
+    const equalTieUnits = baseUnits.map((u) => {
+      if (u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer') {
+        return { ...u, hp: 500, maxHp: 1000 };
+      }
+      if (u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'inner') {
+        return { ...u, hp: 500, maxHp: 1000 };
+      }
+      return u;
+    });
+    const pickedInnerTie = findMostDamagedRepairableTower(equalTieUnits)!;
+    expect(pickedInnerTie.lane).toBe('mid');
+    expect(pickedInnerTie.towerTier).toBe('inner');
+
+    // 2. F1/F2/F3 quick-peek: closes open scoreboard, calls preventDefault, peeks left/mid/right on three_lane
+    let sbOpen = true;
+    internal.liveScoreboard = {
+      isOpen: () => sbOpen,
+      setOpen: (v: boolean) => {
+        sbOpen = v;
+      },
+    };
+    const peekedLanes: string[] = [];
+    const peekedPoints: Vec2[] = [];
+    internal.peekLane = (lane: string) => {
+      peekedLanes.push(lane);
+    };
+    internal.peekPoint = (pos: Vec2) => {
+      peekedPoints.push(pos);
+    };
+
+    const fire = (code: string, extra: Partial<KeyboardEvent> = {}) => {
+      let prevented = false;
+      handleKeyDown.call(harness.scene, {
+        code,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        shiftKey: false,
+        repeat: false,
+        preventDefault: () => {
+          prevented = true;
+        },
+        ...extra,
+      } as KeyboardEvent);
+      return prevented;
+    };
+
+    expect(fire('F1')).toBe(true);
+    expect(sbOpen).toBe(false);
+    expect(peekedLanes).toEqual(['left']);
+    expect(fire('F2')).toBe(true);
+    expect(fire('F3')).toBe(true);
+    expect(peekedLanes).toEqual(['left', 'mid', 'right']);
+
+    // Shift+F3 passes through untouched; paused suppresses F1 peek
+    expect(fire('F3', { shiftKey: true })).toBe(false);
+    expect(peekedLanes).toEqual(['left', 'mid', 'right']);
+    internal.paused = true;
+    expect(fire('F1')).toBe(true);
+    expect(peekedLanes).toEqual(['left', 'mid', 'right']);
+    internal.paused = false;
+
+    // On twin_altar (activeLanes = ['left', 'right']), F2 jumps straight to central Astral Altar
+    internal.latestView = {
+      ...harness.world.getReadOnlyWorldView(),
+      activeLanes: ['left', 'right'],
+      units: damagedUnits,
+    };
+    expect(fire('F2')).toBe(true);
+    expect(peekedPoints).toEqual([TWIN_ALTAR_SPEC.pos]);
+
+    // 3. KeyH enqueues repair_tower for most-damaged living tower when gold >= 60, and skips when gold < 60
+    harness.enqueuedCommands.length = 0;
+    fire('KeyH');
+    expect(harness.enqueuedCommands).toEqual([
+      { type: 'repair_tower', towerId: pickedLowAbs.id },
+    ]);
+
+    harness.enqueuedCommands.length = 0;
+    internal.latestView = {
+      ...(internal.latestView as SimWorldView),
+      economy: { ...(internal.latestView as SimWorldView).economy, gold: 40 },
+    };
+    fire('KeyH');
+    expect(harness.enqueuedCommands).toHaveLength(0);
   });
 });

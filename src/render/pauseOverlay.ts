@@ -40,9 +40,9 @@ const KEYBIND_ENTRIES: readonly KeybindEntry[] = [
   { key: 'Space', label: '备战期提前开启夜潮' },
   { key: 'B', label: '开关营市（买装/修塔/分路）' },
   { key: 'Tab', label: '实时战况板（不暂停）' },
-  { key: '拖拽星图小地图', label: '全图自由侦察视野' },
-  { key: 'C', label: '镜头瞬间回位主控' },
-  { key: '鼠标滚轮', label: '缩放战场视角' },
+  { key: 'F1 / F2 / F3', label: '速览左翼 / 中路(星坛) / 右翼' },
+  { key: 'H', label: '一键修补最残防御塔（60g）' },
+  { key: 'C / 小地图', label: '回位 / 拖拽侦察 / 滚轮缩放' },
   { key: 'Esc / P / M', label: '暂停菜单 / 切换静音' },
 ];
 

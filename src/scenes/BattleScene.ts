@@ -29,6 +29,7 @@ import {
   isBattlefieldMapId,
   loadSavedMapId,
   parseMapId,
+  TWIN_ALTAR_SPEC,
 } from '../sim/lanes/map.ts';
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import {
@@ -52,7 +53,7 @@ import {
   loadOnboardingCompleted,
   saveOnboardingCompleted,
 } from '../render/onboardingGuide.ts';
-import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
+import { CAMP_TOWER_REPAIR_COST, PrepCampOverlay } from '../render/prepCampOverlay.ts';
 import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
 import { PauseOverlay } from '../render/pauseOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
@@ -205,6 +206,45 @@ function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
   if (value > max) return max;
   return value;
+}
+
+const TOWER_TIER_REPAIR_PRIORITY: Readonly<Record<string, number>> = {
+  inner: 3,
+  wall: 2,
+  outer: 1,
+};
+
+/**
+ * Picks the living ally tower with the lowest HP ratio that qualifies for repair
+ * (`ceil(hp) < ceil(maxHp)`), breaking ties by lower absolute HP then inner > wall > outer.
+ */
+export function findMostDamagedRepairableTower(units: readonly UnitState[]): UnitState | null {
+  let best: UnitState | null = null;
+  let bestRatio = Infinity;
+  let bestHp = Infinity;
+  let bestPriority = -1;
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (u.kind !== 'tower' || u.team !== 'ally' || !u.alive) {
+      continue;
+    }
+    if (Math.ceil(u.hp) >= Math.ceil(u.maxHp)) {
+      continue;
+    }
+    const ratio = u.hp / Math.max(1, u.maxHp);
+    const prio = u.towerTier ? (TOWER_TIER_REPAIR_PRIORITY[u.towerTier] ?? 0) : 0;
+    if (
+      ratio < bestRatio - 1e-6 ||
+      (Math.abs(ratio - bestRatio) <= 1e-6 &&
+        (u.hp < bestHp - 1e-6 || (Math.abs(u.hp - bestHp) <= 1e-6 && prio > bestPriority)))
+    ) {
+      best = u;
+      bestRatio = ratio;
+      bestHp = u.hp;
+      bestPriority = prio;
+    }
+  }
+  return best;
 }
 
 function parseInitialSeed(initSeed?: number): number {
@@ -1243,6 +1283,16 @@ export class BattleScene extends Phaser.Scene {
       }
       return;
     }
+    if (event.code === 'F1' || event.code === 'F2' || event.code === 'F3') {
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat && !this.paused && !this.prepCamp?.isOpen()) {
+        this.quickPeekByFunctionKey(event.code);
+      }
+      return;
+    }
     if (event.repeat) {
       return;
     }
@@ -1322,7 +1372,14 @@ export class BattleScene extends Phaser.Scene {
         this.castSkill('R', 'keyboard');
         break;
       case 'KeyC':
-        this.recenterCamera();
+        if (!event.ctrlKey && !event.altKey && !event.metaKey) {
+          this.recenterCamera();
+        }
+        break;
+      case 'KeyH':
+        if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+          this.requestQuickRepairMostDamagedTower();
+        }
         break;
       default:
         break;
@@ -1539,6 +1596,50 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.unlock();
     if (this.latestView.phase === 'prep' || this.latestView.phase === 'wave') {
       this.world.enqueueCommand({ type: 'repair_tower', towerId });
+    }
+  }
+
+  private quickPeekByFunctionKey(code: 'F1' | 'F2' | 'F3'): void {
+    if (this.cleanedUp || this.paused) {
+      return;
+    }
+    if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
+      return;
+    }
+    if (this.liveScoreboard?.isOpen()) {
+      this.liveScoreboard.setOpen(false);
+    }
+    const activeLanes = this.latestView.activeLanes;
+    if (code === 'F1') {
+      const targetLane = activeLanes.includes('left') ? 'left' : (activeLanes[0] ?? 'mid');
+      this.peekLane(targetLane);
+    } else if (code === 'F2') {
+      if (activeLanes.includes('mid')) {
+        this.peekLane('mid');
+      } else {
+        this.peekPoint(TWIN_ALTAR_SPEC.pos, false);
+      }
+    } else {
+      const targetLane = activeLanes.includes('right')
+        ? 'right'
+        : (activeLanes[activeLanes.length - 1] ?? 'mid');
+      this.peekLane(targetLane);
+    }
+  }
+
+  private requestQuickRepairMostDamagedTower(): void {
+    if (this.cleanedUp || this.paused) {
+      return;
+    }
+    if (this.latestView.phase !== 'prep' && this.latestView.phase !== 'wave') {
+      return;
+    }
+    if (this.latestView.economy.gold < CAMP_TOWER_REPAIR_COST) {
+      return;
+    }
+    const target = findMostDamagedRepairableTower(this.latestView.units);
+    if (target) {
+      this.requestRepairTower(target.id);
     }
   }
 
