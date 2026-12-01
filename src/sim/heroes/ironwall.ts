@@ -85,8 +85,10 @@ interface ActiveSealRing {
 export interface IronwallRuntimeState {
   rockStacks: number;
   rockDecayTicks: number;
+  rockDecayUpdatedTick: number;
   passiveDrStatusId: string | null;
   wFortifyTicks: number;
+  wFortifyUpdatedTick: number;
   wDrStatusId: string | null;
   towerShieldShareTicks: number;
   lastSharedTowerId: EntityId | null;
@@ -151,8 +153,10 @@ export function createIronwallRuntimeState(): IronwallRuntimeState {
   return {
     rockStacks: 0,
     rockDecayTicks: 0,
+    rockDecayUpdatedTick: -1,
     passiveDrStatusId: null,
     wFortifyTicks: 0,
+    wFortifyUpdatedTick: -1,
     wDrStatusId: null,
     towerShieldShareTicks: 0,
     lastSharedTowerId: null,
@@ -417,6 +421,9 @@ function canCastSkill(
   if (!hero.alive || hero.hp <= 0) {
     return { ok: false };
   }
+  if (hasControlLock(hero)) {
+    return { ok: false };
+  }
   // Root blocks movement/dash skills (Q「裂垣震步」), matching SimWorld's root semantics
   if (
     slot === 'Q' &&
@@ -552,6 +559,7 @@ export function tickIronwall(
   state: IronwallRuntimeState,
 ): void {
   const liveHero = ctx.getUnit(hero.id) ?? hero;
+  const currentTick = ctx.world.tick;
 
   // Decrement prior detonation flash BEFORE advancing seal rings so a fresh detonation starts at exact full duration
   if (state.rDetonateFlashTicks > 0) {
@@ -619,26 +627,38 @@ export function tickIronwall(
     state.lastTauntCount = 0;
     state.qRefundFlashTicks = 0;
     state.rockDecayTicks = 0;
+    state.rockDecayUpdatedTick = -1;
     state.passiveDrStatusId = null;
     state.wFortifyTicks = 0;
+    state.wFortifyUpdatedTick = -1;
     state.wDrStatusId = null;
     return;
   }
 
   if (state.rockDecayTicks > 0) {
-    state.rockDecayTicks -= 1;
-    if (state.rockDecayTicks === 0) {
-      state.rockStacks = 0;
-      removeStatusById(liveHero, state.passiveDrStatusId);
-      state.passiveDrStatusId = null;
+    if (state.rockDecayUpdatedTick === currentTick) {
+      state.rockDecayUpdatedTick = -1;
+    } else {
+      state.rockDecayTicks -= 1;
+      if (state.rockDecayTicks === 0) {
+        state.rockStacks = 0;
+        state.rockDecayUpdatedTick = -1;
+        removeStatusById(liveHero, state.passiveDrStatusId);
+        state.passiveDrStatusId = null;
+      }
     }
   }
 
   if (state.wFortifyTicks > 0) {
-    state.wFortifyTicks -= 1;
-    if (state.wFortifyTicks === 0) {
-      removeStatusById(liveHero, state.wDrStatusId);
-      state.wDrStatusId = null;
+    if (state.wFortifyUpdatedTick === currentTick) {
+      state.wFortifyUpdatedTick = -1;
+    } else {
+      state.wFortifyTicks -= 1;
+      if (state.wFortifyTicks === 0) {
+        state.wFortifyUpdatedTick = -1;
+        removeStatusById(liveHero, state.wDrStatusId);
+        state.wDrStatusId = null;
+      }
     }
   }
 }
@@ -676,6 +696,7 @@ export function onIronwallDamageTaken(
   if (nextStacks < IRONWALL_MAX_ROCK_STACKS) {
     state.rockStacks = nextStacks;
     state.rockDecayTicks = IRONWALL_PASSIVE_DECAY_TICKS;
+    state.rockDecayUpdatedTick = ctx.world.tick;
     state.passiveDrStatusId = upsertDamageReductionStatus(
       ctx,
       liveHero,
@@ -694,6 +715,7 @@ export function onIronwallDamageTaken(
   // Reach 10 stacks: clear stacks & remove passive DR status FIRST to prevent re-entrancy
   state.rockStacks = 0;
   state.rockDecayTicks = 0;
+  state.rockDecayUpdatedTick = -1;
   removeStatusById(liveHero, state.passiveDrStatusId);
   state.passiveDrStatusId = null;
   state.shockwaveFlashTicks = IRONWALL_PASSIVE_SHOCKWAVE_VFX_TICKS;
@@ -953,6 +975,7 @@ export function castIronwallSkill(
         durationTicks,
       );
       state.wFortifyTicks = durationTicks;
+      state.wFortifyUpdatedTick = ctx.world.tick;
 
       ctx.spawnZone({
         team: liveHero.team,

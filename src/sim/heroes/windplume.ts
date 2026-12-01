@@ -66,6 +66,7 @@ export const WINDPLUME_R_SNIPE_FLASH_TICKS = Math.round(2.5 * SIM_TICK_RATE); //
 
 interface ActiveCyclone {
   remainingTicks: number;
+  createdTick: number;
 }
 
 interface ActiveTailwindCorridor {
@@ -75,16 +76,20 @@ interface ActiveTailwindCorridor {
   halfWidth: number;
   remainingTicks: number;
   pulseCountdown: number;
+  createdTick: number;
 }
 
 export interface WindplumeRuntimeState {
   windStacks: number;
   windDecayTicks: number;
+  windDecayUpdatedTick: number;
   lastPos: Vec2 | null;
   movedSinceLastAttack: number;
   attackCounter: number;
   wRangeBuffTicks: number;
+  wRangeBuffUpdatedTick: number;
   eBuffTicks: number;
+  eBuffUpdatedTick: number;
   eRankIndex: number;
   lastPierceHitCount: number;
   pierceFlashTicks: number;
@@ -130,11 +135,14 @@ export function createWindplumeRuntimeState(): WindplumeRuntimeState {
   return {
     windStacks: 0,
     windDecayTicks: 0,
+    windDecayUpdatedTick: -1,
     lastPos: null,
     movedSinceLastAttack: 0,
     attackCounter: 0,
     wRangeBuffTicks: 0,
+    wRangeBuffUpdatedTick: -1,
     eBuffTicks: 0,
+    eBuffUpdatedTick: -1,
     eRankIndex: 0,
     lastPierceHitCount: 0,
     pierceFlashTicks: 0,
@@ -249,6 +257,7 @@ function addWindStacks(
   state: WindplumeRuntimeState,
   count: number,
   refreshTimer: boolean,
+  currentTick: number,
 ): void {
   if (count <= 0) {
     return;
@@ -257,6 +266,7 @@ function addWindStacks(
   state.windStacks = Math.min(WINDPLUME_MAX_STACKS, state.windStacks + count);
   if (wasEmpty || refreshTimer) {
     state.windDecayTicks = WINDPLUME_STACK_DURATION_TICKS;
+    state.windDecayUpdatedTick = currentTick;
   }
 }
 
@@ -303,6 +313,9 @@ function canCastSkill(
   slot: SkillSlot,
 ): { ok: true; rankIdx: number; manaCost: number; baseCd: number } | { ok: false } {
   if (!hero.alive || hero.hp <= 0) {
+    return { ok: false };
+  }
+  if (hasControlLock(hero)) {
     return { ok: false };
   }
   // Root blocks movement/dash skills (W「回风踏步」), matching SimWorld's root semantics
@@ -443,11 +456,16 @@ function tickPersistentZones(
   hero: UnitState,
   state: WindplumeRuntimeState,
 ): void {
+  const currentTick = ctx.world.tick;
   // Active W origin cyclones rely on ZoneEffectState.slowMagnitude inside SimWorld;
   // track remainingTicks here solely for accurate HUD snapshots (zero duplicate status stacking).
   for (let i = state.cyclones.length - 1; i >= 0; i -= 1) {
     const cyclone = state.cyclones[i];
     if (!cyclone) continue;
+    if (cyclone.createdTick === currentTick) {
+      cyclone.createdTick = -1;
+      continue;
+    }
     cyclone.remainingTicks -= 1;
     if (cyclone.remainingTicks <= 0) {
       state.cyclones.splice(i, 1);
@@ -458,6 +476,10 @@ function tickPersistentZones(
   for (let i = state.tailwinds.length - 1; i >= 0; i -= 1) {
     const corridor = state.tailwinds[i];
     if (!corridor) continue;
+    if (corridor.createdTick === currentTick) {
+      corridor.createdTick = -1;
+      continue;
+    }
     corridor.remainingTicks -= 1;
     if (corridor.remainingTicks <= 0) {
       state.tailwinds.splice(i, 1);
@@ -480,6 +502,7 @@ export function tickWindplume(
   state: WindplumeRuntimeState,
   extraStatOpts?: ComputeHeroStatsOptions,
 ): void {
+  const currentTick = ctx.world.tick;
   // Persistent battlefield zones always tick down regardless of hero alive state
   tickPersistentZones(ctx, hero, state);
 
@@ -500,10 +523,13 @@ export function tickWindplume(
       state.attackCounter > 0;
     state.windStacks = 0;
     state.windDecayTicks = 0;
+    state.windDecayUpdatedTick = -1;
     state.movedSinceLastAttack = 0;
     state.attackCounter = 0;
     state.wRangeBuffTicks = 0;
+    state.wRangeBuffUpdatedTick = -1;
     state.eBuffTicks = 0;
+    state.eBuffUpdatedTick = -1;
     state.lastPierceHitCount = 0;
     state.pierceFlashTicks = 0;
     state.lastPos = null;
@@ -534,16 +560,35 @@ export function tickWindplume(
 
   // Tick personal timers
   if (state.windDecayTicks > 0) {
-    state.windDecayTicks -= 1;
-    if (state.windDecayTicks === 0) {
-      state.windStacks = 0;
+    if (state.windDecayUpdatedTick === currentTick) {
+      state.windDecayUpdatedTick = -1;
+    } else {
+      state.windDecayTicks -= 1;
+      if (state.windDecayTicks === 0) {
+        state.windStacks = 0;
+        state.windDecayUpdatedTick = -1;
+      }
     }
   }
   if (state.wRangeBuffTicks > 0) {
-    state.wRangeBuffTicks -= 1;
+    if (state.wRangeBuffUpdatedTick === currentTick) {
+      state.wRangeBuffUpdatedTick = -1;
+    } else {
+      state.wRangeBuffTicks -= 1;
+      if (state.wRangeBuffTicks === 0) {
+        state.wRangeBuffUpdatedTick = -1;
+      }
+    }
   }
   if (state.eBuffTicks > 0) {
-    state.eBuffTicks -= 1;
+    if (state.eBuffUpdatedTick === currentTick) {
+      state.eBuffUpdatedTick = -1;
+    } else {
+      state.eBuffTicks -= 1;
+      if (state.eBuffTicks === 0) {
+        state.eBuffUpdatedTick = -1;
+      }
+    }
   }
 
   // Sync dynamic attackSpeed / moveSpeed / attackRange (preserving global blood_tide / OOC boots options)
@@ -585,7 +630,7 @@ export function onWindplumeBasicAttack(
   state.movedSinceLastAttack = 0;
 
   // Standing still adds stacks within the current 4s window; kiting refreshes the full 4s timer
-  addWindStacks(state, 1, kited);
+  addWindStacks(state, 1, kited, ctx.world.tick);
 
   // E「猎风印羽」 bonus % max HP physical damage + anti-air / anti-siege flat armor pen
   let hunterBonusDamage = 0;
@@ -834,7 +879,7 @@ export function castWindplumeSkill(
       }
 
       if (anyHit) {
-        addWindStacks(state, 1, false);
+        addWindStacks(state, 1, false, ctx.world.tick);
       }
       syncWindplumeDynamicStats(hero, state, extraStatOpts);
       return true;
@@ -855,6 +900,7 @@ export function castWindplumeSkill(
       state.lastPos = { x: dashTarget.x, y: dashTarget.y };
       state.movedSinceLastAttack += actualDashDist;
       state.wRangeBuffTicks = WINDPLUME_W_RANGE_BUFF_TICKS;
+      state.wRangeBuffUpdatedTick = ctx.world.tick;
 
       const cycloneRadius = skill.radius ?? 125;
       const cycloneTicks = Math.round((skill.duration?.[rankIdx] ?? 2.5) * SIM_TICK_RATE);
@@ -876,6 +922,7 @@ export function castWindplumeSkill(
 
       state.cyclones.push({
         remainingTicks: cycloneTicks,
+        createdTick: ctx.world.tick,
       });
 
       const nearbyEnemies = ctx
@@ -929,7 +976,7 @@ export function castWindplumeSkill(
       }
 
       if (wHitAny) {
-        addWindStacks(state, 1, actualDashDist >= WINDPLUME_KITE_MOVE_THRESHOLD);
+        addWindStacks(state, 1, actualDashDist >= WINDPLUME_KITE_MOVE_THRESHOLD, ctx.world.tick);
       }
       syncWindplumeDynamicStats(hero, state, extraStatOpts);
       return true;
@@ -941,6 +988,7 @@ export function castWindplumeSkill(
 
       const durationTicks = Math.round((skill.duration?.[rankIdx] ?? 6) * SIM_TICK_RATE);
       state.eBuffTicks = durationTicks;
+      state.eBuffUpdatedTick = ctx.world.tick;
       state.eRankIndex = rankIdx;
 
       ctx.spawnZone({
@@ -1026,7 +1074,7 @@ export function castWindplumeSkill(
       }
 
       if (hitCount > 0) {
-        addWindStacks(state, 1, false);
+        addWindStacks(state, 1, false, ctx.world.tick);
         state.lastRHitCount = hitCount;
         state.lastRBonusHitCount = bonusHitCount;
         state.rSummaryFlashTicks = WINDPLUME_R_SNIPE_FLASH_TICKS;
@@ -1058,6 +1106,7 @@ export function castWindplumeSkill(
           halfWidth,
           remainingTicks: WINDPLUME_R_TAILWIND_TICKS,
           pulseCountdown: 15,
+          createdTick: ctx.world.tick,
         };
         state.tailwinds.push(corridor);
         applyTailwindHastePulse(ctx, hero, corridor);

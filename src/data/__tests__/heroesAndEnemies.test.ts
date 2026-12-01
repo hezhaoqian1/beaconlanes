@@ -694,6 +694,20 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expect(contractHero?.role).toBe(hero.role);
       expect(contractHero?.silhouette).toBe(hero.silhouette);
       expect(contractHero?.accentColor).toBe(parseHexColor(hero.signatureColor));
+      expect(contractHero?.growth).toEqual({
+        hpPerLevel: hero.growthStats.maxHp,
+        manaPerLevel: hero.growthStats.maxMana,
+        attackDamagePerLevel: hero.growthStats.attackDamage,
+        abilityPowerPerLevel: hero.growthStats.abilityPower,
+        hpRegenPerLevel: hero.growthStats.hpRegen,
+        manaRegenPerLevel: hero.growthStats.manaRegen,
+        armorPerLevel: hero.growthStats.armor,
+        magicResistPerLevel: hero.growthStats.magicResist,
+        attackSpeedPerLevel: hero.growthStats.attackSpeed,
+      });
+      expect(contractHero?.growth.hpRegenPerLevel).toBeGreaterThan(0);
+      expect(contractHero?.growth.manaRegenPerLevel).toBeGreaterThan(0);
+      expect(contractHero?.growth.abilityPowerPerLevel).toBe(hero.growthStats.abilityPower);
       expect(contractHero?.skills.Q.cooldowns).toEqual(hero.skills.Q.cooldown);
       expect(contractHero?.skills.R.manaCosts).toEqual(hero.skills.R.manaCost);
       expect(contractHero?.skills.Q.description).toContain('何时施放');

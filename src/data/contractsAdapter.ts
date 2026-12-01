@@ -92,9 +92,9 @@ function toContractSkillDefinition(skill: SkillDefinition): ContractSkillDefinit
 }
 
 /**
- * Converts HeroDefinition into the shared src/sim/contracts.ts shape.
- * Note: contracts.ts v1 HeroGrowthStats omits abilityPower/regen growth;
- * authoritative hero stat aggregation runs through computeHeroStats / syncHeroUnitStats.
+ * Converts HeroDefinition into the shared src/sim/contracts.ts shape, including all 9
+ * HeroGrowthStats fields (abilityPowerPerLevel, hpRegenPerLevel, manaRegenPerLevel).
+ * Authoritative hero stat aggregation runs through computeHeroStats / syncHeroUnitStats.
  */
 export function toContractHeroDefinition(hero: HeroDefinition): ContractHeroDefinition {
   const skills: Record<SkillSlot, ContractSkillDefinition> = {
@@ -134,6 +134,9 @@ export function toContractHeroDefinition(hero: HeroDefinition): ContractHeroDefi
       hpPerLevel: hero.growthStats.maxHp,
       manaPerLevel: hero.growthStats.maxMana,
       attackDamagePerLevel: hero.growthStats.attackDamage,
+      abilityPowerPerLevel: hero.growthStats.abilityPower,
+      hpRegenPerLevel: hero.growthStats.hpRegen,
+      manaRegenPerLevel: hero.growthStats.manaRegen,
       armorPerLevel: hero.growthStats.armor,
       magicResistPerLevel: hero.growthStats.magicResist,
       attackSpeedPerLevel: hero.growthStats.attackSpeed,
