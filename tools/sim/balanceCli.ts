@@ -5,6 +5,7 @@ import { getItemDefinition, type ItemId } from '../../src/data/items.ts';
 import {
   SIM_TICK_RATE,
   type BattlefieldMapId,
+  type BattlefieldMutatorId,
   type CanonicalHeroId,
   type HeroId,
   type LaneId,
@@ -20,13 +21,13 @@ import {
   parseDifficulty,
   type GameDifficulty,
 } from '../../src/sim/core/difficulty.ts';
+import { DEFAULT_MUTATOR, parseMutator } from '../../src/sim/core/mutator.ts';
 import { DEFAULT_MAP_ID, parseMapId } from '../../src/sim/lanes/map.ts';
 import { SimWorld } from '../../src/sim/core/world.ts';
 import { createHeroSystem } from '../../src/sim/heroes/hooks.ts';
 import { quoteItemPurchase } from '../../src/sim/items/index.ts';
 
 const TOWER_REBUILD_COST = 180;
-const TOWER_REPAIR_COST = 60;
 const MAX_PREP_ACTION_TICKS = 8;
 
 export const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
@@ -95,6 +96,7 @@ export interface HeadlessMatchOptions {
   readonly seed: number;
   readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
+  readonly mutator?: BattlefieldMutatorId;
   /** Stop cleanly once `wave > maxWaves` (defaults to full 20 waves). */
   readonly maxWaves?: number;
   /** When true, player hero detours to hunt W6/12/18 Woodland Night Beasts when no lane is leaking. */
@@ -170,6 +172,7 @@ export interface CliConfig {
   readonly seeds: readonly number[];
   readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
+  readonly mutator?: BattlefieldMutatorId;
   readonly maxWaves: number;
   readonly huntBeasts: boolean;
   readonly json: boolean;
@@ -352,6 +355,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     seed,
     mapId = DEFAULT_MAP_ID,
     difficulty = DEFAULT_DIFFICULTY,
+    mutator = DEFAULT_MUTATOR,
     maxWaves = 20,
     huntBeasts = false,
     autoRepair = true,
@@ -365,10 +369,12 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     mode: 'standard_three_lane',
     mapId,
     difficulty,
+    mutator,
     heroIds: preset.heroIds,
     companionLanes: preset.companionLanes,
     hooks: heroSys.hooks,
   });
+  const towerRepairCost = world.getTowerRepairCost();
 
   const laneStats: Record<
     LaneId,
@@ -481,7 +487,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           issuedPrepAction = true;
         }
       }
-      if (autoRepair && remainingGold >= 160) {
+      if (autoRepair && remainingGold >= towerRepairCost + 100) {
         let worstTower: UnitState | null = null;
         let worstRatio = 0.75;
         for (let i = 0; i < v.units.length; i++) {
@@ -496,7 +502,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
         }
         if (worstTower) {
           world.enqueueCommand({ type: 'repair_tower', towerId: worstTower.id });
-          remainingGold -= TOWER_REPAIR_COST;
+          remainingGold -= towerRepairCost;
           issuedPrepAction = true;
         }
       }
@@ -776,6 +782,7 @@ export function runBalanceBatch(config: Omit<CliConfig, 'json'>): BalanceBatchRe
           seed: config.seeds[s],
           mapId: config.mapId,
           difficulty: config.difficulty,
+          mutator: config.mutator,
           maxWaves: config.maxWaves,
           huntBeasts: config.huntBeasts,
         }),
@@ -838,6 +845,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   let maxWaves = 20;
   let mapId: BattlefieldMapId = DEFAULT_MAP_ID;
   let difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
+  let mutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
   let huntBeasts = false;
   let json = false;
   let baseSeed = 20261128;
@@ -876,6 +884,8 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
       mapId = parseMapId(arg.slice('--map='.length));
     } else if (arg.startsWith('--difficulty=')) {
       difficulty = parseDifficulty(arg.slice('--difficulty='.length));
+    } else if (arg.startsWith('--mutator=')) {
+      mutator = parseMutator(arg.slice('--mutator='.length));
     } else if (arg.startsWith('--max-waves=')) {
       const parsed = Number.parseInt(arg.slice('--max-waves='.length), 10);
       if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 20) {
@@ -898,6 +908,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
     seeds,
     mapId,
     difficulty,
+    mutator,
     maxWaves,
     huntBeasts,
     json,

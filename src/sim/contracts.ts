@@ -62,6 +62,13 @@ export interface Vec2 {
 export type Team = 'ally' | 'enemy' | 'neutral';
 export type LaneId = 'left' | 'mid' | 'right';
 export type BattlefieldMapId = 'three_lane' | 'twin_altar';
+
+export type BattlefieldMutatorId =
+  | 'none'
+  | 'swift_bounty'
+  | 'fragile_fortress'
+  | 'sky_siege'
+  | 'blood_moon';
 export type TowerTier = 'outer' | 'wall' | 'inner';
 export type GamePhase = 'prep' | 'wave' | 'victory' | 'defeat';
 
@@ -397,6 +404,8 @@ export interface ReplayLog {
   difficulty?: 'easy' | 'normal' | 'hard';
   /** Optional battlefield map ID for non-default standard_three_lane runs. */
   mapId?: BattlefieldMapId;
+  /** Optional battlefield mutator ID for non-default standard_three_lane runs. */
+  mutator?: BattlefieldMutatorId;
   frames: ReplayFrame[];
 }
 

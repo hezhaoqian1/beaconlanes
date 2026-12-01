@@ -20,6 +20,7 @@ export function runReplay(
     ...(replay.companionLanes ? { companionLanes: replay.companionLanes } : {}),
     ...(replay.difficulty ? { difficulty: replay.difficulty } : {}),
     ...(replay.mapId ? { mapId: replay.mapId } : {}),
+    ...(replay.mutator ? { mutator: replay.mutator } : {}),
     hooks,
   });
 
