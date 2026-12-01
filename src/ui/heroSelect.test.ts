@@ -4,6 +4,7 @@ import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import type { HeroId, LaneId } from '../data/types';
 import {
   BEGINNER_RECOMMENDED_HERO_ID,
+  COVERAGE_DIMENSIONS,
   DEFAULT_COMPANION_HERO_IDS,
   DEFAULT_COMPANION_LANES,
   DEFAULT_MAIN_HERO_ID,
@@ -24,10 +25,13 @@ import {
   renderRosterPaneHtml,
   renderSkillDetailHtml,
   renderSquadFooterHtml,
+  resolvePresetDisplayName,
   sanitizeHexColor,
   sanitizeSquadSelection,
   setCompanionLane,
   type CompanionIndex,
+  type DossierViewMode,
+  type HeroDossierMode,
   type HeroSelectInput,
   type HeroSelectViewModel,
   type InspectedSkillSlot,
@@ -309,7 +313,7 @@ describe('HeroSelect 3 squad presets & 5-dimension coverage analysis', () => {
       'frontline',
     ]);
     expect(covNoFrontline.warnings[0]).toBe(
-      '缺少前排承伤：建议随从编入铁壁或断潮客',
+      '缺少前排承伤：建议随从编入铁壁、暮钟或断潮客',
     );
 
     // 3. 高压护塔持久：断潮客(fighter) + 铁壁(tank) + 灯语者(support) -> 缺持续/爆发输出
@@ -1228,7 +1232,7 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
         companionLanes: ['left', 'right'],
       });
       expect(handle.getViewModel().coverage.warnings[0]).toBe(
-        '缺少前排承伤：建议随从编入铁壁或断潮客',
+        '缺少前排承伤：建议随从编入铁壁、暮钟或断潮客',
       );
       expect(onApplyPreset).toHaveBeenCalledTimes(1);
 
@@ -1900,6 +1904,290 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       expect(onSelectionChange).toHaveBeenCalledTimes(callsBeforeAssignHeal + 1);
 
       handle.destroy();
+    });
+  });
+
+  it('[Slice B] eliminates 3-lane wording in twin-wing mode while preserving SQUAD_PRESETS reference, keeps pairing-chip keyboard focus, includes duskbell in missingHints, and routes all dossier mode switches through onDossierModeChange', () => {
+    // 1. P1-1：双翼模式满职责摘要与预设展示文案切换，且严守 vm.presets === SQUAD_PRESETS 引用契约
+    const fullSquad: readonly HeroId[] = ['windplume', 'ironwall', 'starspark'];
+    expect(analyzeSquadCoverage(fullSquad).summaryText).toBe(
+      '五维职责完备 · 三路守垣攻守均衡',
+    );
+    expect(
+      analyzeSquadCoverage(fullSquad, ['left', 'mid', 'right']).summaryText,
+    ).toBe('五维职责完备 · 三路守垣攻守均衡');
+    expect(analyzeSquadCoverage(fullSquad, ['left', 'right']).summaryText).toBe(
+      '五维职责完备 · 双翼争坛攻守均衡',
+    );
+    expect(analyzeSquadCoverage(fullSquad, ['right', 'left']).summaryText).toBe(
+      '五维职责完备 · 双翼争坛攻守均衡',
+    );
+    expect(analyzeSquadCoverage(fullSquad, ['mid']).summaryText).toBe(
+      '五维职责完备 · 三路守垣攻守均衡',
+    );
+
+    const balancedPreset = SQUAD_PRESETS[0]!;
+    expect(resolvePresetDisplayName(balancedPreset, ['left', 'mid', 'right'])).toBe(
+      '稳健三路守线',
+    );
+    expect(resolvePresetDisplayName(balancedPreset, ['left', 'right'])).toBe(
+      '稳健双翼守线',
+    );
+    expect(resolvePresetDisplayName(SQUAD_PRESETS[1]!, ['left', 'right'])).toBe(
+      '高压护塔持久',
+    );
+
+    const twinBalancedVm = buildHeroSelectViewModel({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      activeLanes: ['left', 'right'],
+    });
+    expect(twinBalancedVm.presets).toBe(SQUAD_PRESETS);
+    expect(SQUAD_PRESETS[0]!.id).toBe('balanced_lanes');
+    expect(SQUAD_PRESETS[0]!.name).toBe('稳健三路守线');
+    expect(twinBalancedVm.activePresetId).toBe('balanced_lanes');
+    expect(twinBalancedVm.coverage.summaryText).toBe(
+      '五维职责完备 · 双翼争坛攻守均衡',
+    );
+    const twinHeaderHtml = renderHeroSelectHeaderHtml(twinBalancedVm);
+    const twinFooterHtml = renderSquadFooterHtml(twinBalancedVm);
+    expect(twinHeaderHtml).toContain('预设：稳健双翼守线');
+    expect(twinHeaderHtml).not.toContain('稳健三路守线');
+    expect(twinFooterHtml).toContain('data-testid="preset-balanced_lanes"');
+    expect(twinFooterHtml).toContain('>稳健双翼守线</button>');
+    expect(twinFooterHtml).not.toContain('稳健三路守线');
+    expect(twinFooterHtml).toContain('五维职责完备 · 双翼争坛攻守均衡');
+    expect(twinFooterHtml).not.toContain('三路守垣');
+
+    // 2. P2-2a：frontline / control / sustain 三处 missingHint 均包含「暮钟」，且暮钟确实覆盖此三项职责
+    const dimById = new Map(COVERAGE_DIMENSIONS.map((d) => [d.id, d]));
+    expect(dimById.get('frontline')?.missingHint).toContain('暮钟');
+    expect(dimById.get('control')?.missingHint).toContain('暮钟');
+    expect(dimById.get('sustain')?.missingHint).toContain('暮钟');
+
+    const duskbellCov = analyzeSquadCoverage(['duskbell']);
+    expect(
+      duskbellCov.dimensions.filter((d) => d.covered).map((d) => d.id),
+    ).toEqual(['frontline', 'control', 'sustain']);
+
+    const noFrontlineCov = analyzeSquadCoverage([
+      'nightswallow',
+      'starspark',
+      'lanternkeeper',
+    ]);
+    expect(noFrontlineCov.warnings[0]).toContain('暮钟');
+    const noControlAndSustainCov = analyzeSquadCoverage([
+      'windplume',
+      'tidebreaker',
+    ]);
+    expect(
+      noControlAndSustainCov.missingDimensions.find((d) => d.id === 'control')
+        ?.missingHint,
+    ).toContain('暮钟');
+    expect(
+      noControlAndSustainCov.missingDimensions.find((d) => d.id === 'sustain')
+        ?.missingHint,
+    ).toContain('暮钟');
+
+    // 3. DOM 实机：动态 setActiveLanes 三路↔双翼实时切换顶/底栏文案与名册缓存键刷新，
+    //    键盘激活 pairing-chip-* 焦点平滑落至目标英雄名册可聚焦按钮，
+    //    以及点击技能概览行/切换详情按钮统一触发 onDossierModeChange
+    withStubDom((doc, container) => {
+      const onDossierModeChange = vi.fn();
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        {
+          onConfirm: vi.fn(),
+          onDossierModeChange,
+        },
+        {
+          mainHeroId: 'windplume',
+          companionHeroIds: ['ironwall', 'starspark'],
+          companionLanes: ['left', 'right'],
+          activeLanes: ['left', 'mid', 'right'],
+        },
+      );
+      const root = container.children[0]!;
+
+      // 初始三路态展示「稳健三路守线」与「五维职责完备 · 三路守垣攻守均衡」
+      expect(root.querySelector('[data-role="header"]')?.innerHTML).toContain(
+        '预设：稳健三路守线',
+      );
+      expect(root.querySelector('[data-role="footer"]')?.innerHTML).toContain(
+        '>稳健三路守线</button>',
+      );
+      expect(root.querySelector('[data-role="footer"]')?.innerHTML).toContain(
+        '五维职责完备 · 三路守垣攻守均衡',
+      );
+      const rosterCardBeforeSwitch = root.querySelector(
+        '[data-testid="hero-card-windplume"]',
+      );
+
+      // 切到双翼（squadKey 未变）：顶栏、底栏文案实时更新，名册缓存键含 activeLanesKey 正常刷新
+      handle.setActiveLanes(['left', 'right']);
+      expect(root.querySelector('[data-role="header"]')?.innerHTML).toContain(
+        '预设：稳健双翼守线',
+      );
+      expect(root.querySelector('[data-role="header"]')?.innerHTML).not.toContain(
+        '稳健三路守线',
+      );
+      expect(root.querySelector('[data-role="footer"]')?.innerHTML).toContain(
+        '>稳健双翼守线</button>',
+      );
+      expect(root.querySelector('[data-role="footer"]')?.innerHTML).toContain(
+        '五维职责完备 · 双翼争坛攻守均衡',
+      );
+      expect(
+        root.querySelector('[data-testid="hero-card-windplume"]'),
+      ).not.toBe(rosterCardBeforeSwitch);
+
+      // 切回三路：立即恢复三路文案
+      handle.setActiveLanes(['left', 'mid', 'right']);
+      expect(root.querySelector('[data-role="header"]')?.innerHTML).toContain(
+        '预设：稳健三路守线',
+      );
+      expect(root.querySelector('[data-role="footer"]')?.innerHTML).toContain(
+        '五维职责完备 · 三路守垣攻守均衡',
+      );
+
+      // P2-1：键盘激活推荐搭档筹码 pairing-chip-starspark -> 焦点平滑移至目标英雄卡内可聚焦按钮 inspect-hero-starspark（非空、非不可聚焦 article）
+      handle.inspectHero('ironwall');
+      const pairingChip = root.querySelector(
+        '[data-testid="pairing-chip-starspark"]',
+      )!;
+      expect(pairingChip).not.toBeNull();
+      pairingChip.focusVisible = true;
+      pairingChip.focus();
+      root.dispatch('keydown', {
+        target: pairingChip,
+        key: 'Enter',
+        preventDefault: vi.fn(),
+      });
+      root.dispatch('click', { target: pairingChip });
+      expect(handle.getViewModel().inspectedHeroId).toBe('starspark');
+      const starsparkCard = root.querySelector(
+        '[data-testid="hero-card-starspark"]',
+      )!;
+      expect(doc.activeElement).not.toBeNull();
+      expect(doc.activeElement?.tagName).toBe('BUTTON');
+      expect(doc.activeElement?.dataset.testid).toBe('inspect-hero-starspark');
+      expect(starsparkCard.contains(doc.activeElement)).toBe(true);
+
+      // 鼠标点击推荐搭档筹码不强行拉走焦点
+      const mouseChip = root.querySelector(
+        '[data-testid="pairing-chip-ironwall"]',
+      )!;
+      expect(mouseChip).not.toBeNull();
+      const getActiveElement = (): StubElement | null => doc.activeElement;
+      doc.activeElement = null;
+      root.dispatch('pointerdown', { target: mouseChip });
+      root.dispatch('click', { target: mouseChip });
+      expect(handle.getViewModel().inspectedHeroId).toBe('ironwall');
+      expect(getActiveElement()).toBeNull();
+
+      // P2-1 边界：键盘焦点停留在 pairing-chip-windplume 时，程序切换检视至不含 windplume 搭档的夜燕 ->
+      // 经由 restoreKeyboardFocus 的 pairing-chip 兜底平滑落至 inspect-hero-nightswallow 而不掉焦
+      const windplumeChip = root.querySelector(
+        '[data-testid="pairing-chip-windplume"]',
+      )!;
+      expect(windplumeChip).not.toBeNull();
+      windplumeChip.focusVisible = true;
+      windplumeChip.focus();
+      root.dispatch('keydown', {
+        target: windplumeChip,
+        key: 'Tab',
+        preventDefault: vi.fn(),
+      });
+      handle.inspectHero('nightswallow');
+      expect(getActiveElement()?.tagName).toBe('BUTTON');
+      expect(getActiveElement()?.dataset.testid).toBe('inspect-hero-nightswallow');
+      handle.inspectHero('ironwall');
+
+      // P2-2b：点击概览技能行 open-skill-details 与切换详情按钮均经由 setDossierMode 统一触发 onDossierModeChange
+      const typedModeCheck: HeroDossierMode = handle.getDossierMode();
+      const compatModeCheck: DossierViewMode = typedModeCheck;
+      expect(compatModeCheck).toBe('overview');
+      expect(onDossierModeChange).not.toHaveBeenCalled();
+      expect(handle.getDossierMode()).toBe('overview');
+
+      const briefE = root.querySelector('[data-testid="skill-brief-E"]')!;
+      expect(briefE).not.toBeNull();
+      briefE.focusVisible = true;
+      briefE.focus();
+      root.dispatch('keydown', {
+        target: briefE,
+        key: 'Enter',
+        preventDefault: vi.fn(),
+      });
+      root.dispatch('click', { target: briefE });
+      expect(handle.getDossierMode()).toBe('details');
+      expect(handle.getInspectedSkillSlot()).toBe('E');
+      expect(getActiveElement()?.dataset.testid).toBe('skill-tab-E');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(1);
+      expect(onDossierModeChange).toHaveBeenLastCalledWith('details');
+
+      // 重复设为相同模式不误触发回调
+      handle.setDossierMode('details');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(1);
+
+      // 通过切换按钮收起 -> 触发 'overview'；点击被动概览行 skill-brief-P 展开 -> 触发 'details' 并聚焦 skill-tab-P
+      const toggleCollapse = root.querySelector(
+        '[data-testid="toggle-detailed-data"]',
+      )!;
+      root.dispatch('click', { target: toggleCollapse });
+      expect(handle.getDossierMode()).toBe('overview');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(2);
+      expect(onDossierModeChange).toHaveBeenLastCalledWith('overview');
+
+      const briefP = root.querySelector('[data-testid="skill-brief-P"]')!;
+      expect(briefP).not.toBeNull();
+      briefP.focusVisible = true;
+      briefP.focus();
+      root.dispatch('keydown', {
+        target: briefP,
+        key: 'Enter',
+        preventDefault: vi.fn(),
+      });
+      root.dispatch('click', { target: briefP });
+      expect(handle.getDossierMode()).toBe('details');
+      expect(handle.getInspectedSkillSlot()).toBe('P');
+      expect(getActiveElement()?.dataset.testid).toBe('skill-tab-P');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(3);
+      expect(onDossierModeChange).toHaveBeenLastCalledWith('details');
+
+      // 再次经切换按钮收起再展开
+      const toggleCollapse2 = root.querySelector(
+        '[data-testid="toggle-detailed-data"]',
+      )!;
+      root.dispatch('click', { target: toggleCollapse2 });
+      expect(handle.getDossierMode()).toBe('overview');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(4);
+      expect(onDossierModeChange).toHaveBeenLastCalledWith('overview');
+
+      const toggleExpand = root.querySelector(
+        '[data-testid="toggle-detailed-data"]',
+      )!;
+      root.dispatch('click', { target: toggleExpand });
+      expect(handle.getDossierMode()).toBe('details');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(5);
+      expect(onDossierModeChange).toHaveBeenLastCalledWith('details');
+
+      // 边界：已在 details 态时再次触发 open-skill-details 仅切换技能槽而不重复触发 onDossierModeChange
+      const syntheticBriefR = doc.createElement('button');
+      syntheticBriefR.setAttribute('data-action', 'open-skill-details');
+      syntheticBriefR.setAttribute('data-skill-slot', 'R');
+      syntheticBriefR.focusVisible = true;
+      root.dispatch('click', { target: syntheticBriefR });
+      expect(handle.getDossierMode()).toBe('details');
+      expect(handle.getInspectedSkillSlot()).toBe('R');
+      expect(getActiveElement()?.dataset.testid).toBe('skill-tab-R');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(5);
+
+      // destroy 后不触发回调
+      handle.destroy();
+      handle.setDossierMode('overview');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(5);
     });
   });
 });

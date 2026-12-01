@@ -3209,4 +3209,638 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       }
     }
   });
+
+  it('[Slice B / P2-3] turns unbuyable recipe-tree component cards into inspectable select-item targets while preserving quickbuy mobility-conflict markers and restores keyboard focus inside root across buy/sell redraws', () => {
+    // 1. 三类不可快购场景（波次只读、金币不足、6 格满包）下，.bl-shop-comp-main 均绑定 select-item（无 aria-disabled="true"），
+    //    且保留 .bl-shop-comp-quickbuy（含 aria-disabled="true" 与 data-mobility-conflict 标记）
+    const unbuyableCases = [
+      {
+        label: 'readonly_wave',
+        vm: buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 2000,
+          inventory: [],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: false,
+        }),
+      },
+      {
+        label: 'insufficient_gold',
+        vm: buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 100,
+          inventory: [],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: true,
+        }),
+      },
+      {
+        label: 'inventory_full',
+        vm: buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 2000,
+          inventory: [
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+          ],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: true,
+        }),
+      },
+    ];
+
+    for (const testCase of unbuyableCases) {
+      const html = renderShopDetailHtml(testCase.vm);
+      const node0Slice = html.slice(
+        html.indexOf('data-testid="recipe-node-0"'),
+        html.indexOf('data-testid="recipe-node-1"'),
+      );
+      const mainBtnMatch = /<button[^>]*class="bl-shop-comp-main"[^>]*>/.exec(
+        node0Slice,
+      );
+      expect(mainBtnMatch, testCase.label).not.toBeNull();
+      expect(mainBtnMatch![0], testCase.label).toContain(
+        'data-action="select-item"',
+      );
+      expect(mainBtnMatch![0], testCase.label).toContain(
+        'data-item-id="iron_blade"',
+      );
+      expect(mainBtnMatch![0], testCase.label).not.toContain(
+        'aria-disabled="true"',
+      );
+
+      const quickBuyMatch =
+        /<button[^>]*class="[^"]*bl-shop-comp-quickbuy[^"]*"[^>]*>/.exec(
+          node0Slice,
+        );
+      expect(quickBuyMatch, testCase.label).not.toBeNull();
+      expect(quickBuyMatch![0], testCase.label).toContain(
+        'data-action="quick-buy-component"',
+      );
+      expect(quickBuyMatch![0], testCase.label).toContain(
+        'data-mobility-conflict="0"',
+      );
+      expect(quickBuyMatch![0], testCase.label).toContain(
+        'aria-disabled="true"',
+      );
+    }
+
+    // 移速冲突 + 不可快购（缺钱）：主卡可点击查看行风草履，底部快购按钮仍保留 data-mobility-conflict="1"
+    const conflictShortGoldVm = buildShopPanelViewModel({
+      heroId: 'lanternkeeper',
+      gold: 100,
+      inventory: ['strider_greaves'],
+      selectedItemId: 'beacon_horn',
+      shopAccessible: true,
+    });
+    const conflictShortHtml = renderShopDetailHtml(conflictShortGoldVm);
+    const conflictNode0 = conflictShortHtml.slice(
+      conflictShortHtml.indexOf('data-testid="recipe-node-0"'),
+      conflictShortHtml.indexOf('data-testid="recipe-node-1"'),
+    );
+    const conflictMainMatch = /<button[^>]*class="bl-shop-comp-main"[^>]*>/.exec(
+      conflictNode0,
+    );
+    expect(conflictMainMatch).not.toBeNull();
+    expect(conflictMainMatch![0]).toContain('data-action="select-item"');
+    expect(conflictMainMatch![0]).toContain('data-item-id="wind_boots"');
+    const conflictQbMatch =
+      /<button[^>]*class="[^"]*bl-shop-comp-quickbuy[^"]*"[^>]*>/.exec(
+        conflictNode0,
+      );
+    expect(conflictQbMatch).not.toBeNull();
+    expect(conflictQbMatch![0]).toContain('data-mobility-conflict="1"');
+    expect(conflictQbMatch![0]).toContain('aria-disabled="true"');
+
+    // 可快购态下，主卡仍保留 quick-buy-component 行为不回归
+    const buyableVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+      shopAccessible: true,
+    });
+    const buyableHtml = renderShopDetailHtml(buyableVm);
+    const buyableNode0 = buyableHtml.slice(
+      buyableHtml.indexOf('data-testid="recipe-node-0"'),
+      buyableHtml.indexOf('data-testid="recipe-node-1"'),
+    );
+    const buyableMainMatch = /<button[^>]*class="bl-shop-comp-main"[^>]*>/.exec(
+      buyableNode0,
+    );
+    expect(buyableMainMatch).not.toBeNull();
+    expect(buyableMainMatch![0]).toContain('data-action="quick-buy-component"');
+
+    // 2. DOM 实机校验：
+    //    (a) 只读/缺钱/满包态点击合成树 .bl-shop-comp-main 正确选中该散件，点击 .bl-shop-comp-quickbuy 仍被拦截；
+    //    (b) 买卖重绘替换 innerHTML 时，若焦点位于 root 内则平滑恢复（原按钮仍在 -> 精确恢复；已售槽位变空 -> 相邻/首非空槽位或 shop-buy-cta；快购组件消失 -> shop-buy-cta），
+    //        绝不掉落至 document.body，且绝不抢占 root 外部（工坊/画布/body）的焦点。
+    class ShopFocusStubElement {
+      readonly tagName: string;
+      className = '';
+      scrollTop = 0;
+      textContent = '';
+      style: Record<string, string> = {};
+      readonly dataset: Record<string, string> = {};
+      readonly attributes: Record<string, string> = {};
+      children: ShopFocusStubElement[] = [];
+      parent: ShopFocusStubElement | null = null;
+      private _innerHTML = '';
+      private readonly listeners = new Map<string, Set<(ev: Event) => void>>();
+      private readonly doc: ShopFocusStubDocument;
+
+      readonly classList = {
+        contains: (token: string): boolean =>
+          this.className.split(/\s+/).filter(Boolean).includes(token),
+        toggle: (token: string, force?: boolean): boolean => {
+          const tokens = new Set(this.className.split(/\s+/).filter(Boolean));
+          const next = force === undefined ? !tokens.has(token) : Boolean(force);
+          if (next) tokens.add(token);
+          else tokens.delete(token);
+          this.className = [...tokens].join(' ');
+          this.attributes.class = this.className;
+          return next;
+        },
+      };
+
+      constructor(tagName: string, doc: ShopFocusStubDocument) {
+        this.tagName = tagName.toUpperCase();
+        this.doc = doc;
+      }
+
+      setAttribute(name: string, value: string): void {
+        this.attributes[name] = value;
+        if (name === 'class') {
+          this.className = value;
+        } else if (name.startsWith('data-')) {
+          const camel = name
+            .slice(5)
+            .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+          this.dataset[camel] = value;
+        }
+      }
+
+      getAttribute(name: string): string | null {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]!
+          : null;
+      }
+
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+
+      set innerHTML(html: string) {
+        // 模拟真实浏览器：替换包含 activeElement 的子树时焦点掉落至 document.body
+        if (
+          this.doc.activeElement &&
+          this.contains(this.doc.activeElement) &&
+          this.doc.activeElement !== this
+        ) {
+          this.doc.activeElement = this.doc.body;
+        }
+        this._innerHTML = html;
+        this.children = [];
+        this.parseMarkup(html);
+      }
+
+      private parseMarkup(html: string): void {
+        const tagRe =
+          /<(\/?)(section|header|footer|aside|div|button|span)\b([^>]*)>/gi;
+        const stack: ShopFocusStubElement[] = [this];
+        let match: RegExpExecArray | null = tagRe.exec(html);
+        while (match !== null) {
+          const isClosing = match[1] === '/';
+          const tag = match[2]!.toUpperCase();
+          const attrText = match[3] ?? '';
+          if (isClosing) {
+            for (let i = stack.length - 1; i >= 1; i -= 1) {
+              if (stack[i]!.tagName === tag) {
+                stack.length = i;
+                break;
+              }
+            }
+          } else {
+            const parent = stack[stack.length - 1]!;
+            const child = new ShopFocusStubElement(tag, this.doc);
+            const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+            let attrMatch: RegExpExecArray | null = attrRe.exec(attrText);
+            while (attrMatch !== null) {
+              child.setAttribute(attrMatch[1]!, attrMatch[2]!);
+              attrMatch = attrRe.exec(attrText);
+            }
+            child.parent = parent;
+            parent.children.push(child);
+            if (!attrText.trim().endsWith('/')) {
+              stack.push(child);
+            }
+          }
+          match = tagRe.exec(html);
+        }
+      }
+
+      appendChild(child: ShopFocusStubElement): ShopFocusStubElement {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+
+      remove(): void {
+        if (this.parent) {
+          this.parent.children = this.parent.children.filter((c) => c !== this);
+          this.parent = null;
+        }
+      }
+
+      contains(node: ShopFocusStubElement | null): boolean {
+        if (!node) return false;
+        if (node === this) return true;
+        for (const child of this.children) {
+          if (child.contains(node)) return true;
+        }
+        return false;
+      }
+
+      matches(selector: string): boolean {
+        if (selector === '[data-action]') {
+          return typeof this.dataset.action === 'string';
+        }
+        if (selector === '[data-testid]') {
+          return typeof this.dataset.testid === 'string';
+        }
+        if (selector === '[data-catalog-card="1"]') {
+          return this.dataset.catalogCard === '1';
+        }
+        if (selector === '[data-filter-tab="1"]') {
+          return this.dataset.filterTab === '1';
+        }
+        if (selector === '.bl-shop-inv-slot[data-slot-index]') {
+          return (
+            this.classList.contains('bl-shop-inv-slot') &&
+            typeof this.dataset.slotIndex === 'string'
+          );
+        }
+        const clsMatch = /^\.([a-zA-Z0-9_-]+)$/.exec(selector);
+        if (clsMatch) {
+          return this.classList.contains(clsMatch[1]!);
+        }
+        const roleMatch = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (roleMatch) {
+          return this.dataset.role === roleMatch[1];
+        }
+        const testIdMatch = /^\[data-testid="([^"]+)"\]$/.exec(selector);
+        if (testIdMatch) {
+          return this.dataset.testid === testIdMatch[1];
+        }
+        return false;
+      }
+
+      closest(selector: string): ShopFocusStubElement | null {
+        let cur: ShopFocusStubElement | null = this;
+        while (cur) {
+          if (cur.matches(selector)) return cur;
+          cur = cur.parent;
+        }
+        return null;
+      }
+
+      querySelector(selector: string): ShopFocusStubElement | null {
+        for (const child of this.children) {
+          if (child.matches(selector)) return child;
+          const nested = child.querySelector(selector);
+          if (nested) return nested;
+        }
+        return null;
+      }
+
+      querySelectorAll(selector: string): ShopFocusStubElement[] {
+        const res: ShopFocusStubElement[] = [];
+        for (const child of this.children) {
+          if (child.matches(selector)) res.push(child);
+          res.push(...child.querySelectorAll(selector));
+        }
+        return res;
+      }
+
+      focus(): void {
+        this.doc.activeElement = this;
+      }
+
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(fn);
+      }
+
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        this.listeners.get(type)?.delete(fn);
+      }
+
+      dispatchClick(target: ShopFocusStubElement): void {
+        const ev = { target } as unknown as Event;
+        for (const fn of [...(this.listeners.get('click') ?? [])]) {
+          fn(ev);
+        }
+      }
+    }
+
+    class ShopFocusStubDocument {
+      readonly body: ShopFocusStubElement;
+      activeElement: ShopFocusStubElement | null;
+      constructor() {
+        this.body = new ShopFocusStubElement('body', this);
+        this.activeElement = this.body;
+      }
+      createElement(tag: string): ShopFocusStubElement {
+        return new ShopFocusStubElement(tag, this);
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const doc = new ShopFocusStubDocument();
+    g.document = doc;
+    g.Element = ShopFocusStubElement;
+    g.HTMLElement = ShopFocusStubElement;
+    try {
+      const container = doc.createElement('div');
+      doc.body.appendChild(container);
+      const events: string[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: (id) => events.push(`buy:${id}`),
+        onSellItem: (slot) => events.push(`sell:${slot}`),
+        onSelectItem: (id) => events.push(`select:${id}`),
+      });
+      const root = container.children[0]!;
+
+      // (a) 波次只读、缺钱、满包三类不可快购态下点击合成树节点 0 的 .bl-shop-comp-main -> 选中散件 iron_blade，不触发购买；
+      //     点击 .bl-shop-comp-quickbuy 仍拦截
+      for (const testCase of unbuyableCases) {
+        events.length = 0;
+        handle.update(testCase.vm);
+        const node0 = root.querySelector('[data-testid="recipe-node-0"]')!;
+        const compQuickBuyBtn = node0.querySelector('.bl-shop-comp-quickbuy')!;
+        const compMainBtn = node0.querySelector('.bl-shop-comp-main')!;
+        expect(compQuickBuyBtn, testCase.label).not.toBeNull();
+        expect(compMainBtn, testCase.label).not.toBeNull();
+
+        root.dispatchClick(compQuickBuyBtn);
+        expect(events, testCase.label).toEqual([]);
+
+        compMainBtn.focus();
+        root.dispatchClick(compMainBtn);
+        expect(events, testCase.label).toEqual(['select:iron_blade']);
+        expect(
+          root.querySelector('[data-testid="builds-into"]'),
+          testCase.label,
+        ).not.toBeNull();
+        // 点击不可快购散件卡切入详情页后，焦点也平滑落于营市 root 内而非 document.body
+        expect(doc.activeElement, testCase.label).not.toBe(doc.body);
+        expect(root.contains(doc.activeElement), testCase.label).toBe(true);
+        expect(doc.activeElement?.dataset.testid, testCase.label).toBe(
+          'shop-buy-cta',
+        );
+      }
+
+      // (b1) 聚焦于主购买按钮 shop-buy-cta 触发购买重绘后，焦点仍留在新的 shop-buy-cta 上，不掉到 document.body
+      const beforeBuyVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 500,
+        inventory: [],
+        selectedItemId: 'iron_blade',
+        shopAccessible: true,
+      });
+      handle.update(beforeBuyVm);
+      const buyCtaBefore = root.querySelector('[data-testid="shop-buy-cta"]')!;
+      buyCtaBefore.focus();
+      expect(doc.activeElement).toBe(buyCtaBefore);
+
+      const afterBuyVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 200,
+        inventory: ['iron_blade'],
+        selectedItemId: 'iron_blade',
+        shopAccessible: true,
+      });
+      handle.update(afterBuyVm);
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('shop-buy-cta');
+      expect(doc.activeElement).not.toBe(buyCtaBefore);
+
+      // (b2) 聚焦于非末槽出售按钮 inv-sell-0（双件背包 [iron_blade, swift_bowstring]），出售槽 0 后焦点保持在 inv-sell-0
+      const twoItemVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 200,
+        inventory: ['iron_blade', 'swift_bowstring'],
+        selectedItemId: 'gale_recurve',
+        shopAccessible: true,
+      });
+      handle.update(twoItemVm);
+      const sellSlot0 = root.querySelector('[data-testid="inv-sell-0"]')!;
+      sellSlot0.focus();
+      const oneItemVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 410,
+        inventory: ['swift_bowstring'],
+        selectedItemId: 'gale_recurve',
+        shopAccessible: true,
+      });
+      handle.update(oneItemVm);
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('inv-sell-0');
+
+      // (b3) 聚焦于末槽出售按钮 inv-sell-1，出售槽 1 使槽 1 变空 -> 优雅回落至前一个非空槽位 inv-sell-0
+      handle.update(twoItemVm);
+      const sellSlot1 = root.querySelector('[data-testid="inv-sell-1"]')!;
+      sellSlot1.focus();
+      const remainSlot0Vm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 410,
+        inventory: ['iron_blade'],
+        selectedItemId: 'gale_recurve',
+        shopAccessible: true,
+      });
+      handle.update(remainSlot0Vm);
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('inv-sell-0');
+
+      // (b4) 聚焦于最后一件装备的出售按钮 inv-sell-0，售空全部背包 -> 优雅回落至主购买/合成按钮 shop-buy-cta
+      const lastSellBtn = root.querySelector('[data-testid="inv-sell-0"]')!;
+      lastSellBtn.focus();
+      const emptyBagVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 620,
+        inventory: [],
+        selectedItemId: 'gale_recurve',
+        shopAccessible: true,
+      });
+      handle.update(emptyBagVm);
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('shop-buy-cta');
+
+      // (b5) 聚焦于合成树散件快购按钮，购入后该按钮消失 -> 优雅回落至 shop-buy-cta
+      const compQbBefore = root.querySelector(
+        '[data-testid="recipe-comp-quickbuy-0"]',
+      )!;
+      expect(compQbBefore).not.toBeNull();
+      compQbBefore.focus();
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 320,
+          inventory: ['iron_blade'],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: true,
+        }),
+      );
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('shop-buy-cta');
+
+      // (b6) 重复散件成品（破城重剑：双铁刃）在 5/6 格时聚焦可用快购按钮 recipe-comp-quickbuy-1，
+      //      购入铁刃后满 6 格导致 recipe-comp-quickbuy-1 仍存在但变为 aria-disabled="true"（原按钮失效），
+      //      而主合成按钮 shop-buy-cta 因可折抵仍可用 -> 焦点不得滞留在失效按钮上，应优雅回落至 shop-buy-cta
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 1200,
+          inventory: [
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+          ],
+          selectedItemId: 'breaker_greatsword',
+          shopAccessible: true,
+        }),
+      );
+      const dupCompQb1 = root.querySelector(
+        '[data-testid="recipe-comp-quickbuy-1"]',
+      )!;
+      expect(dupCompQb1).not.toBeNull();
+      expect(dupCompQb1.getAttribute('aria-disabled')).toBe('false');
+      dupCompQb1.focus();
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 900,
+          inventory: [
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'oak_buckler',
+            'iron_blade',
+          ],
+          selectedItemId: 'breaker_greatsword',
+          shopAccessible: true,
+        }),
+      );
+      const disabledQb1After = root.querySelector(
+        '[data-testid="recipe-comp-quickbuy-1"]',
+      )!;
+      expect(disabledQb1After).not.toBeNull();
+      expect(disabledQb1After.getAttribute('aria-disabled')).toBe('true');
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('shop-buy-cta');
+      expect(doc.activeElement?.getAttribute('aria-disabled')).toBe('false');
+
+      // (b7) 聚焦可用出售按钮 inv-sell-0 后进入波次只读态（inv-sell-0 变为 aria-disabled="true"），
+      //      焦点优雅回落至同槽位可用的查看按钮 inv-select-0
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 500,
+          inventory: ['iron_blade'],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: true,
+        }),
+      );
+      const sellBtnBeforeWave = root.querySelector('[data-testid="inv-sell-0"]')!;
+      expect(sellBtnBeforeWave.getAttribute('aria-disabled')).toBe('false');
+      sellBtnBeforeWave.focus();
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 500,
+          inventory: ['iron_blade'],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: false,
+        }),
+      );
+      expect(doc.activeElement).not.toBe(doc.body);
+      expect(root.contains(doc.activeElement)).toBe(true);
+      expect(doc.activeElement?.dataset.testid).toBe('inv-select-0');
+
+      // (b8) 若玩家原本主动停留在已置灰（aria-disabled="true"）按钮上浏览，被动金币跳动重绘不擅自跳走焦点
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 100,
+          inventory: [],
+          selectedItemId: 'breaker_greatsword',
+          shopAccessible: true,
+        }),
+      );
+      const alreadyDisabledQb1 = root.querySelector(
+        '[data-testid="recipe-comp-quickbuy-1"]',
+      )!;
+      expect(alreadyDisabledQb1.getAttribute('aria-disabled')).toBe('true');
+      alreadyDisabledQb1.focus();
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 150,
+          inventory: [],
+          selectedItemId: 'breaker_greatsword',
+          shopAccessible: true,
+        }),
+      );
+      expect(doc.activeElement?.dataset.testid).toBe('recipe-comp-quickbuy-1');
+
+      // (b9) 当焦点在 root 外部（如工坊按钮或画布/body）时，营市重绘绝不抢占焦点
+      const externalWorkshopBtn = doc.createElement('button');
+      externalWorkshopBtn.setAttribute('data-testid', 'workshop-upgrade-btn');
+      doc.body.appendChild(externalWorkshopBtn);
+      externalWorkshopBtn.focus();
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 999,
+          inventory: ['iron_blade', 'swift_bowstring'],
+          selectedItemId: 'gale_recurve',
+          shopAccessible: true,
+        }),
+      );
+      expect(doc.activeElement).toBe(externalWorkshopBtn);
+
+      doc.body.focus();
+      handle.update(beforeBuyVm);
+      expect(doc.activeElement).toBe(doc.body);
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
 });

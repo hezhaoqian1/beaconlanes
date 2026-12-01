@@ -31,6 +31,7 @@ export type SquadSlot = 'main' | 'companion1' | 'companion2';
 export type CompanionIndex = 0 | 1;
 export type InspectedSkillSlot = 'P' | SkillSlot;
 export type DossierViewMode = 'overview' | 'details';
+export type HeroDossierMode = DossierViewMode;
 export type SquadPresetId =
   | 'balanced_lanes'
   | 'fortress_sustain'
@@ -248,6 +249,7 @@ export interface HeroSelectActions {
     presetId: SquadPresetId,
     selection: SquadSelection,
   ) => void;
+  readonly onDossierModeChange?: (mode: DossierViewMode) => void;
 }
 
 export interface HeroSelectHandle {
@@ -404,7 +406,7 @@ export const COVERAGE_DIMENSIONS: readonly CoverageDimensionMeta[] =
       label: '前排承伤',
       shortLabel: '前排',
       roles: Object.freeze(['tank', 'fighter'] as const),
-      missingHint: '缺少前排承伤：建议随从编入铁壁或断潮客',
+      missingHint: '缺少前排承伤：建议随从编入铁壁、暮钟或断潮客',
     }),
     Object.freeze({
       id: 'dps',
@@ -425,14 +427,14 @@ export const COVERAGE_DIMENSIONS: readonly CoverageDimensionMeta[] =
       label: '打断控制',
       shortLabel: '控制',
       roles: Object.freeze(['tank', 'assassin', 'mage', 'support'] as const),
-      missingHint: '缺少打断控制：建议随从编入铁壁、夜燕、星火术士或灯语者',
+      missingHint: '缺少打断控制：建议随从编入铁壁、暮钟、夜燕、星火术士或灯语者',
     }),
     Object.freeze({
       id: 'sustain',
       label: '保塔续航',
       shortLabel: '续航',
       roles: Object.freeze(['support', 'tank'] as const),
-      missingHint: '缺少保塔续航：建议随从编入灯语者或铁壁',
+      missingHint: '缺少保塔续航：建议随从编入灯语者、铁壁或暮钟',
     }),
   ]);
 
@@ -492,6 +494,31 @@ export function normalizeActiveLanes(
     return [...DEFAULT_ACTIVE_LANES];
   }
   return DEFAULT_ACTIVE_LANES.filter((lane) => seen.has(lane));
+}
+
+function isTwinWingLanes(
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
+): boolean {
+  const normalized = normalizeActiveLanes(activeLanes);
+  return (
+    normalized.length === 2 &&
+    normalized[0] === 'left' &&
+    normalized[1] === 'right'
+  );
+}
+
+/**
+ * 按当前地图生效分路解析预设的展示名称（双翼模式下将 balanced_lanes 显示为「稳健双翼守线」，
+ * 不修改 SQUAD_PRESETS 原对象与 preset.id，严守引用相等契约）。
+ */
+export function resolvePresetDisplayName(
+  preset: Pick<SquadPreset, 'id' | 'name'>,
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
+): string {
+  if (preset.id === 'balanced_lanes' && isTwinWingLanes(activeLanes)) {
+    return '稳健双翼守线';
+  }
+  return preset.name;
 }
 
 function areLaneListsEqual(
@@ -917,6 +944,7 @@ function buildHeroRecommendedPairingViewModel(
  */
 export function analyzeSquadCoverage(
   heroIds: readonly (HeroId | (string & {}))[],
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
 ): SquadCoverageViewModel {
   const safeIds = Array.isArray(heroIds) ? heroIds : [];
   const uniqueHeroes: HeroDefinition[] = [];
@@ -959,7 +987,9 @@ export function analyzeSquadCoverage(
   let summaryText: string;
   if (coveredCount === totalCount) {
     grade = 'complete';
-    summaryText = '五维职责完备 · 三路守垣攻守均衡';
+    summaryText = isTwinWingLanes(activeLanes)
+      ? '五维职责完备 · 双翼争坛攻守均衡'
+      : '五维职责完备 · 三路守垣攻守均衡';
   } else if (coveredCount === totalCount - 1) {
     grade = 'balanced';
     summaryText = warnings[0] ?? '阵容存在单项职责空缺';
@@ -1275,11 +1305,10 @@ export function buildHeroSelectViewModel(
     laneDeployNote = `${mainDef.name}主控 · ${comp1Def.name}(${LANE_LABELS[companionLanes[0]]}) · ${comp2Def.name}(${LANE_LABELS[companionLanes[1]]})`;
   }
 
-  const coverage = analyzeSquadCoverage([
-    mainHeroId,
-    companionHeroIds[0],
-    companionHeroIds[1],
-  ]);
+  const coverage = analyzeSquadCoverage(
+    [mainHeroId, companionHeroIds[0], companionHeroIds[1]],
+    activeLanes,
+  );
 
   const activeLaneSet = new Set<LaneId>(activeLanes);
   const presets: readonly SquadPreset[] = SQUAD_PRESETS.every(
@@ -1355,7 +1384,7 @@ export function renderHeroSelectHeaderHtml(vm: HeroSelectViewModel): string {
     );
   }
   const presetTag = activePreset
-    ? `<span class="bl-hs-header-pill bl-hs-header-pill--gold">预设：${escapeHtml(activePreset.name)}</span>`
+    ? `<span class="bl-hs-header-pill bl-hs-header-pill--gold">预设：${escapeHtml(resolvePresetDisplayName(activePreset, vm.activeLanes))}</span>`
     : isBeginnerDefaultSquad
       ? '<span class="bl-hs-header-pill bl-hs-header-pill--beginner">新手推荐编队</span>'
       : '<span class="bl-hs-header-pill">自定义编队</span>';
@@ -1791,7 +1820,7 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
   const presetsHtml = vm.presets
     .map((preset) => {
       const active = vm.activePresetId === preset.id;
-      return `<button type="button" class="bl-hs-preset-btn${active ? ' bl-hs-preset-btn--active' : ''}" data-action="apply-preset" data-preset-id="${escapeHtml(preset.id)}" data-testid="preset-${escapeHtml(preset.id)}" title="${escapeHtml(preset.tagline)}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(preset.name)}</button>`;
+      return `<button type="button" class="bl-hs-preset-btn${active ? ' bl-hs-preset-btn--active' : ''}" data-action="apply-preset" data-preset-id="${escapeHtml(preset.id)}" data-testid="preset-${escapeHtml(preset.id)}" title="${escapeHtml(preset.tagline)}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(resolvePresetDisplayName(preset, vm.activeLanes))}</button>`;
     })
     .join('');
 
@@ -2060,6 +2089,18 @@ export function mountHeroSelect(
       if (fallbackEl && document.activeElement !== fallbackEl) {
         fallbackEl.focus({ preventScroll: true });
       }
+      return;
+    }
+    if (testId.startsWith('pairing-chip-')) {
+      const fallbackInspectId = `inspect-hero-${vm.inspectedHeroId}`;
+      for (const candidate of candidates) {
+        if (candidate.dataset.testid === fallbackInspectId) {
+          if (document.activeElement !== candidate) {
+            candidate.focus({ preventScroll: true });
+          }
+          return;
+        }
+      }
     }
   }
 
@@ -2074,8 +2115,9 @@ export function mountHeroSelect(
       headerEl.innerHTML = renderHeroSelectHeaderHtml(vm);
     }
 
-    if (squadKey !== lastRosterContentKey) {
-      lastRosterContentKey = squadKey;
+    const rosterContentKey = `${squadKey}|${activeLanesKey}`;
+    if (rosterContentKey !== lastRosterContentKey) {
+      lastRosterContentKey = rosterContentKey;
       lastRosterInspectedId = vm.inspectedHeroId;
       rosterEl.setAttribute('aria-label', `${vm.roster.length} 名英雄名册`);
       rosterEl.innerHTML = renderRosterPaneHtml(vm);
@@ -2159,6 +2201,7 @@ export function mountHeroSelect(
     }
     dossierMode = mode;
     render(currentVm);
+    actions.onDossierModeChange?.(mode);
   }
 
   function assignHero(heroId: HeroId, slot: SquadSlot): void {
@@ -2417,6 +2460,13 @@ export function mountHeroSelect(
       case 'inspect-hero': {
         const heroId = actionEl.dataset.heroId;
         if (heroId && isCanonicalHero(heroId)) {
+          if (
+            heroId !== currentVm.inspectedHeroId &&
+            actionEl.dataset.testid?.startsWith('pairing-chip-') &&
+            (isKeyboardMode || matchesFocusVisible(actionEl))
+          ) {
+            pendingFocusTestId = `inspect-hero-${heroId}`;
+          }
           inspectHero(heroId);
         }
         break;
@@ -2434,16 +2484,16 @@ export function mountHeroSelect(
       }
       case 'open-skill-details': {
         const slot = actionEl.dataset.skillSlot;
-        if (slot) {
-          inspectedSkillSlot = sanitizeSkillTab(slot);
+        const nextSlot = slot ? sanitizeSkillTab(slot) : inspectedSkillSlot;
+        if (isKeyboardMode || matchesFocusVisible(actionEl)) {
+          pendingFocusTestId = `skill-tab-${nextSlot}`;
         }
         if (dossierMode !== 'details') {
-          dossierMode = 'details';
+          inspectedSkillSlot = nextSlot;
+          setDossierMode('details');
+        } else {
+          inspectSkill(nextSlot);
         }
-        if (isKeyboardMode || matchesFocusVisible(actionEl)) {
-          pendingFocusTestId = `skill-tab-${inspectedSkillSlot}`;
-        }
-        render(currentVm);
         break;
       }
       case 'assign-hero': {
