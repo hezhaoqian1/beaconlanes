@@ -1355,4 +1355,85 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Twin-Flank Astral Altar (twin_altar) stone dais, live control rings, and altar capture zones with zero earcut calls', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as unknown as Phaser.Scene);
+    const world = new SimWorld({
+      seed: 20261202,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'windplume', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const altar = world.getAltarView()!;
+    const withAltarZones: SimWorldView = {
+      ...baseView,
+      zones: [
+        {
+          id: 9851,
+          team: 'ally',
+          sourceId: baseView.beaconId,
+          pos: { x: 600, y: 820 },
+          radius: 148,
+          remainingTicks: 30,
+          totalTicks: 36,
+          color: 0x3de09a,
+          isDangerToPlayer: false,
+          label: '星坛共鸣',
+        },
+        {
+          id: 9852,
+          team: 'ally',
+          sourceId: baseView.beaconId,
+          pos: { x: 200, y: 740 },
+          radius: 54,
+          remainingTicks: 15,
+          totalTicks: 18,
+          color: 0x6ee7b7,
+          isDangerToPlayer: false,
+          label: '星坛天矛',
+        },
+        {
+          id: 9853,
+          team: 'enemy',
+          sourceId: baseView.beaconId,
+          pos: { x: 600, y: 820 },
+          radius: 148,
+          remainingTicks: 30,
+          totalTicks: 36,
+          color: 0xff3b5c,
+          isDangerToPlayer: true,
+          label: '夜潮蚀坛',
+        },
+      ],
+    };
+
+    renderer.render(withAltarZones, [], 1 / 60, null, null, null, {
+      ...altar,
+      active: true,
+      control: 65,
+      contested: false,
+    });
+    renderer.render(withAltarZones, [], 1 / 60, null, null, null, {
+      ...altar,
+      active: true,
+      owner: 'ally',
+      control: 100,
+      buffRemainingTicks: 900,
+      buffTotalTicks: 1680,
+    });
+
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      const counts = g.__counts as { earcutCalls: number };
+      totalEarcut += counts.earcutCalls;
+    }
+    expect(totalEarcut).toBe(0);
+    const visibleCallouts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(visibleCallouts).toContain('★ 星坛共鸣!');
+    expect(visibleCallouts).toContain('⚠ 星坛失守!');
+
+    renderer.destroy();
+  });
 });
