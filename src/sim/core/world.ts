@@ -31,6 +31,13 @@ import {
   type ZoneEffectState,
 } from '../contracts.ts';
 import {
+  DEFAULT_DIFFICULTY,
+  getDifficultyConfig,
+  parseDifficulty,
+  type DifficultyConfig,
+  type GameDifficulty,
+} from './difficulty.ts';
+import {
   ALL_SUMMARY_LANES,
   ALL_TOWER_TIERS,
   buildMatchSummaryReport,
@@ -110,6 +117,7 @@ import { createRng } from './rng.ts';
 export interface SimWorldOptions {
   seed: number;
   mode: 'm0_single_lane' | 'standard_three_lane';
+  difficulty?: GameDifficulty;
   heroIds?: readonly HeroId[];
   /** Optional initial lane assignments for companion heroes (index 0 -> heroIds[1], index 1 -> heroIds[2]). */
   companionLanes?: readonly LaneId[];
@@ -334,6 +342,8 @@ function cloneZone(zone: ZoneEffectState): ZoneEffectState {
 
 export class SimWorld {
   private readonly mode: 'm0_single_lane' | 'standard_three_lane';
+  private readonly difficulty: GameDifficulty;
+  private readonly difficultyConfig: DifficultyConfig;
   private readonly rng: SeededRng;
   private readonly hooks?: HeroModuleHooks;
   private readonly activeLanes: readonly LaneId[];
@@ -553,6 +563,13 @@ export class SimWorld {
 
   constructor(options: SimWorldOptions) {
     this.mode = options.mode;
+    this.difficulty =
+      options.mode === 'm0_single_lane'
+        ? DEFAULT_DIFFICULTY
+        : options.difficulty
+          ? parseDifficulty(options.difficulty)
+          : DEFAULT_DIFFICULTY;
+    this.difficultyConfig = getDifficultyConfig(this.difficulty);
     this.rng = createRng(options.seed);
     this.waveLaneOffset = this.rng.seed % 3;
     this.hooks = options.hooks;
@@ -563,7 +580,9 @@ export class SimWorld {
     this.phaseRemainingTicks =
       options.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
     const initialGold =
-      options.mode === 'm0_single_lane' ? STARTING_GOLD : STANDARD_STARTING_GOLD;
+      options.mode === 'm0_single_lane'
+        ? STARTING_GOLD
+        : STANDARD_STARTING_GOLD + this.difficultyConfig.startingGoldBonus;
     this.economy.gold = initialGold;
     this.economy.totalEarned = initialGold;
     this.heroIds =
@@ -1138,6 +1157,7 @@ export class SimWorld {
 
     return buildMatchSummaryReport({
       mode: this.mode,
+      difficulty: this.difficulty,
       victory: this.phase === 'victory',
       wave: this.wave,
       maxWaves: this.maxWaves,
@@ -2852,6 +2872,10 @@ export class SimWorld {
     }
   }
 
+  getDifficulty(): GameDifficulty {
+    return this.difficulty;
+  }
+
   private getWaveScale(): number {
     if (this.mode === 'm0_single_lane') {
       return 1 + (this.wave - 1) * 0.15;
@@ -2862,19 +2886,20 @@ export class SimWorld {
     // W6-W12 ramp smoothly at +0.060/wave (1.555 -> 1.915) to eliminate W7-W9 & W11-W12 lulls;
     // W13-W14 ease to +0.055/wave (1.970 -> 2.025) as 5-squad waves & W14 secondary Elite debut smoothly;
     // W15-W20 continue evenly (+0.072/wave -> 2.457 at W20) to keep 3-squad win rate inside 30%-40% with zero vertical cliff.
+    let baseScale: number;
     if (w <= 4) {
-      return 1.18 + (w - 1) * 0.075;
+      baseScale = 1.18 + (w - 1) * 0.075;
+    } else if (w === 5) {
+      baseScale = 1.495;
+    } else if (w <= 12) {
+      baseScale = 1.555 + (w - 6) * 0.06;
+    } else if (w <= 14) {
+      baseScale = 1.915 + (w - 12) * 0.055;
+    } else {
+      baseScale = 2.025 + (w - 14) * 0.072;
     }
-    if (w === 5) {
-      return 1.495;
-    }
-    if (w <= 12) {
-      return 1.555 + (w - 6) * 0.06;
-    }
-    if (w <= 14) {
-      return 1.915 + (w - 12) * 0.055;
-    }
-    return 2.025 + (w - 14) * 0.072;
+    const mult = this.difficultyConfig.enemyScaleMult;
+    return mult === 1 ? baseScale : baseScale * mult;
   }
 
   private getEnemySquadIntervalTicks(): number {
@@ -3080,6 +3105,12 @@ export class SimWorld {
             this.mode,
           );
           const boss = createBoss(this.allocateId(), bossDef, bossLane, bossPos);
+          const bossMult = this.difficultyConfig.bossStatMult;
+          if (bossMult !== 1) {
+            boss.maxHp = Math.max(1, Math.round(boss.maxHp * bossMult));
+            boss.hp = boss.maxHp;
+            boss.attackDamage = Math.max(1, Math.round(boss.attackDamage * bossMult));
+          }
           this.addUnit(boss);
           this.bossStates.set(boss.id, createBossRuntimeState(bossDef.id));
           const wt = this.ensureWaveTelemetry(this.wave);

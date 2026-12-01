@@ -4,6 +4,7 @@ import type {
   LaneId,
   TowerTier,
 } from '../contracts.ts';
+import { DEFAULT_DIFFICULTY, type GameDifficulty } from './difficulty.ts';
 
 export type MatchSummaryMode = 'm0_single_lane' | 'standard_three_lane';
 
@@ -83,6 +84,7 @@ export interface MatchHighlight {
 
 export interface MatchSummaryReport {
   readonly mode: MatchSummaryMode;
+  readonly difficulty: GameDifficulty;
   readonly victory: boolean;
   readonly wave: number;
   readonly maxWaves: number;
@@ -106,6 +108,7 @@ export interface MatchSummaryReport {
 
 export interface BuildMatchSummaryInput {
   readonly mode: MatchSummaryMode;
+  readonly difficulty?: GameDifficulty;
   readonly victory: boolean;
   readonly wave: number;
   readonly maxWaves: number;
@@ -529,6 +532,7 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
 
   return {
     mode: input.mode,
+    difficulty: input.difficulty ?? DEFAULT_DIFFICULTY,
     victory: input.victory,
     wave: input.wave,
     maxWaves: input.maxWaves,

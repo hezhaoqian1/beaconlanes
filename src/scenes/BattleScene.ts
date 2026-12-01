@@ -14,6 +14,14 @@ import {
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import {
+  DEFAULT_DIFFICULTY,
+  getDifficultyConfig,
+  isGameDifficulty,
+  loadSavedDifficulty,
+  parseDifficulty,
+  type GameDifficulty,
+} from '../sim/core/difficulty.ts';
+import {
   computeDailyChallengeSeed,
   formatDailyDateKey,
   isValidDailyDateKey,
@@ -40,6 +48,7 @@ import type { SquadSelection } from '../ui/heroSelect.ts';
 export interface BattleSceneInitData {
   seed?: number;
   mode?: 'm0_single_lane' | 'standard_three_lane';
+  difficulty?: GameDifficulty;
   heroId?: HeroId;
   squad?: SquadSelection;
   dailyChallengeDateKey?: string | null;
@@ -106,6 +115,25 @@ function parseInitialMode(initMode?: 'm0_single_lane' | 'standard_three_lane'): 
     }
   }
   return 'standard_three_lane';
+}
+
+function parseInitialDifficulty(
+  initDifficulty: GameDifficulty | undefined,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+): GameDifficulty {
+  if (mode !== 'standard_three_lane') {
+    return DEFAULT_DIFFICULTY;
+  }
+  if (initDifficulty && isGameDifficulty(initDifficulty)) {
+    return initDifficulty;
+  }
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    const raw = new URLSearchParams(window.location.search).get('difficulty')?.trim().toLowerCase();
+    if (raw && isGameDifficulty(raw)) {
+      return raw;
+    }
+  }
+  return loadSavedDifficulty();
 }
 
 function parseInitialHeroId(initHeroId?: HeroId): HeroId | undefined {
@@ -201,6 +229,7 @@ export class BattleScene extends Phaser.Scene {
   private currentSeed = DEFAULT_SEED;
   private lastStandardSeed = DEFAULT_SEED;
   private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
+  private currentDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private dailyChallengeDateKey: string | null = null;
   private preferredHeroId: HeroId | undefined;
   private selectedSquad: SquadSelection | undefined;
@@ -250,6 +279,7 @@ export class BattleScene extends Phaser.Scene {
 
   init(data?: BattleSceneInitData): void {
     this.currentMode = parseInitialMode(data?.mode);
+    this.currentDifficulty = parseInitialDifficulty(data?.difficulty, this.currentMode);
     this.dailyChallengeDateKey = parseInitialDailyDateKey(
       data?.dailyChallengeDateKey,
       this.currentMode,
@@ -548,6 +578,7 @@ export class BattleScene extends Phaser.Scene {
     this.world = new SimWorld({
       seed,
       mode: this.currentMode,
+      difficulty: this.currentDifficulty,
       heroIds,
       ...(companionLanes ? { companionLanes } : {}),
       hooks: this.heroSystem?.hooks,
@@ -572,9 +603,15 @@ export class BattleScene extends Phaser.Scene {
     this.cachedPlayerHeroIdx = -1;
 
     this.syncHeroSkillMetadata(playerHeroId);
-    this.hud.setRunModeBadge(
-      this.dailyChallengeDateKey ? `☀ 每日挑战 · ${this.dailyChallengeDateKey}` : null,
-    );
+    const diffCfg = getDifficultyConfig(this.currentDifficulty);
+    let runBadge: string | null = null;
+    if (this.dailyChallengeDateKey) {
+      runBadge = `☀ 每日挑战 · ${this.dailyChallengeDateKey} · ${diffCfg.badgeLabel}`;
+    } else if (this.currentMode === 'standard_three_lane' && this.currentDifficulty !== 'normal') {
+      runBadge = `✦ ${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
+    }
+    this.hud.setRunModeBadge(runBadge);
+    this.hud.setMatchDifficulty?.(this.currentDifficulty);
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
     this.hud.setSettlementSummary(null, null);
 
@@ -741,6 +778,7 @@ export class BattleScene extends Phaser.Scene {
     this.scene.start('HeroSelectScene', {
       forceShow: true,
       seed: nextStandardSeed,
+      difficulty: parseDifficulty(this.currentDifficulty),
       ...(initialSquad ? { initialSquad } : {}),
       ...(this.dailyChallengeDateKey
         ? { dailyChallengeDateKey: this.dailyChallengeDateKey }
