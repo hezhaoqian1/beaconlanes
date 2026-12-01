@@ -1267,7 +1267,14 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(peekedLanes).toEqual(['left', 'mid', 'right']);
     internal.paused = false;
 
-    // On twin_altar (activeLanes = ['left', 'right']), F2 jumps straight to central Astral Altar
+    // On twin_altar (activeLanes = ['left', 'right']), F2 jumps straight to central Astral Altar & credits onboarding
+    const onboardingActions: string[] = [];
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      notifyOnboardingAction: (action: string) => {
+        onboardingActions.push(action);
+      },
+    };
     internal.latestView = {
       ...harness.world.getReadOnlyWorldView(),
       activeLanes: ['left', 'right'],
@@ -1275,6 +1282,7 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     };
     expect(fire('F2')).toBe(true);
     expect(peekedPoints).toEqual([TWIN_ALTAR_SPEC.pos]);
+    expect(onboardingActions).toEqual(['focused_lane']);
 
     // 3. KeyH enqueues repair_tower for most-damaged living tower when gold >= 60, and skips when gold < 60
     harness.enqueuedCommands.length = 0;
@@ -1282,6 +1290,12 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(harness.enqueuedCommands).toEqual([
       { type: 'repair_tower', towerId: pickedLowAbs.id },
     ]);
+
+    // Modifier chords (Ctrl+H / Ctrl+C) pass through without hijacking browser shortcuts
+    harness.enqueuedCommands.length = 0;
+    expect(fire('KeyH', { ctrlKey: true })).toBe(false);
+    expect(harness.enqueuedCommands).toHaveLength(0);
+    expect(fire('KeyC', { ctrlKey: true })).toBe(false);
 
     harness.enqueuedCommands.length = 0;
     internal.latestView = {
