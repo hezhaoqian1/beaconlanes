@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import {
   SIM_DT,
+  type BattlefieldMapId,
   type EntityId,
   type HeroId,
   type ItemId,
@@ -21,6 +22,13 @@ import {
   parseDifficulty,
   type GameDifficulty,
 } from '../sim/core/difficulty.ts';
+import {
+  DEFAULT_MAP_ID,
+  getBattlefieldMapConfig,
+  isBattlefieldMapId,
+  loadSavedMapId,
+  parseMapId,
+} from '../sim/lanes/map.ts';
 import {
   computeDailyChallengeSeed,
   formatDailyDateKey,
@@ -48,6 +56,7 @@ import type { SquadSelection } from '../ui/heroSelect.ts';
 export interface BattleSceneInitData {
   seed?: number;
   mode?: 'm0_single_lane' | 'standard_three_lane';
+  mapId?: BattlefieldMapId;
   difficulty?: GameDifficulty;
   heroId?: HeroId;
   squad?: SquadSelection;
@@ -134,6 +143,25 @@ function parseInitialDifficulty(
     }
   }
   return loadSavedDifficulty();
+}
+
+function parseInitialMapId(
+  initMapId: BattlefieldMapId | undefined,
+  mode: 'm0_single_lane' | 'standard_three_lane',
+): BattlefieldMapId {
+  if (mode !== 'standard_three_lane') {
+    return DEFAULT_MAP_ID;
+  }
+  if (initMapId && isBattlefieldMapId(initMapId)) {
+    return initMapId;
+  }
+  if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+    const raw = new URLSearchParams(window.location.search).get('map')?.trim().toLowerCase();
+    if (raw && isBattlefieldMapId(raw)) {
+      return raw;
+    }
+  }
+  return loadSavedMapId();
 }
 
 function parseInitialHeroId(initHeroId?: HeroId): HeroId | undefined {
@@ -229,6 +257,7 @@ export class BattleScene extends Phaser.Scene {
   private currentSeed = DEFAULT_SEED;
   private lastStandardSeed = DEFAULT_SEED;
   private currentMode: 'm0_single_lane' | 'standard_three_lane' = 'standard_three_lane';
+  private currentMapId: BattlefieldMapId = DEFAULT_MAP_ID;
   private currentDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private dailyChallengeDateKey: string | null = null;
   private preferredHeroId: HeroId | undefined;
@@ -279,6 +308,7 @@ export class BattleScene extends Phaser.Scene {
 
   init(data?: BattleSceneInitData): void {
     this.currentMode = parseInitialMode(data?.mode);
+    this.currentMapId = parseInitialMapId(data?.mapId, this.currentMode);
     this.currentDifficulty = parseInitialDifficulty(data?.difficulty, this.currentMode);
     this.dailyChallengeDateKey = parseInitialDailyDateKey(
       data?.dailyChallengeDateKey,
@@ -416,6 +446,8 @@ export class BattleScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
 
     // Render opening snapshot immediately on frame 0
+    const altarView = this.world.getAltarView();
+    this.hud.setAltarView?.(altarView);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -424,6 +456,7 @@ export class BattleScene extends Phaser.Scene {
       null,
       this.hud.getOnboardingWorldCue?.() ?? null,
       this.collectHeroRenderHints(this.latestView),
+      altarView,
     );
   }
 
@@ -534,6 +567,8 @@ export class BattleScene extends Phaser.Scene {
     this.updateCamera(frameDt);
 
     const aimPreview = this.prepCamp.isOpen() ? null : this.buildAimPreview();
+    const altarView = this.world.getAltarView();
+    this.hud.setAltarView?.(altarView);
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
       ? null
@@ -545,6 +580,7 @@ export class BattleScene extends Phaser.Scene {
       aimPreview,
       onboardingCue,
       this.collectHeroRenderHints(this.latestView),
+      altarView,
     );
     if (this.prepCamp.isOpen()) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp());
@@ -578,6 +614,7 @@ export class BattleScene extends Phaser.Scene {
     this.world = new SimWorld({
       seed,
       mode: this.currentMode,
+      mapId: this.currentMapId,
       difficulty: this.currentDifficulty,
       heroIds,
       ...(companionLanes ? { companionLanes } : {}),
@@ -604,14 +641,20 @@ export class BattleScene extends Phaser.Scene {
 
     this.syncHeroSkillMetadata(playerHeroId);
     const diffCfg = getDifficultyConfig(this.currentDifficulty);
+    const mapCfg = getBattlefieldMapConfig(this.currentMapId);
+    const mapTag = this.currentMapId !== DEFAULT_MAP_ID ? `${mapCfg.name} · ` : '';
     let runBadge: string | null = null;
     if (this.dailyChallengeDateKey) {
-      runBadge = `☀ 每日挑战 · ${this.dailyChallengeDateKey} · ${diffCfg.badgeLabel}`;
-    } else if (this.currentMode === 'standard_three_lane' && this.currentDifficulty !== 'normal') {
-      runBadge = `✦ ${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
+      runBadge = `☀ 每日挑战 · ${this.dailyChallengeDateKey} · ${mapTag}${diffCfg.badgeLabel}`;
+    } else if (
+      this.currentMode === 'standard_three_lane' &&
+      (this.currentDifficulty !== 'normal' || this.currentMapId !== DEFAULT_MAP_ID)
+    ) {
+      runBadge = `✦ ${mapTag}${diffCfg.badgeLabel} · ${diffCfg.shortTag}`;
     }
     this.hud.setRunModeBadge(runBadge);
     this.hud.setMatchDifficulty?.(this.currentDifficulty);
+    this.hud.setAltarView?.(this.world.getAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
     this.hud.setSettlementSummary(null, null);
 
@@ -728,6 +771,8 @@ export class BattleScene extends Phaser.Scene {
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
       : nextDeterministicSeed(this.currentSeed);
     this.startWorld(retrySeed);
+    const altarView = this.world.getAltarView();
+    this.hud.setAltarView?.(altarView);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -736,6 +781,7 @@ export class BattleScene extends Phaser.Scene {
       null,
       this.hud.getOnboardingWorldCue?.() ?? null,
       this.collectHeroRenderHints(this.latestView),
+      altarView,
     );
   }
 
@@ -779,6 +825,7 @@ export class BattleScene extends Phaser.Scene {
       forceShow: true,
       seed: nextStandardSeed,
       difficulty: parseDifficulty(this.currentDifficulty),
+      mapId: parseMapId(this.currentMapId),
       ...(initialSquad ? { initialSquad } : {}),
       ...(this.dailyChallengeDateKey
         ? { dailyChallengeDateKey: this.dailyChallengeDateKey }
