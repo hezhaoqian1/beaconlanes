@@ -1,0 +1,1099 @@
+import { describe, expect, it, vi } from 'vitest';
+import { SIM_TICK_RATE, type LaneId, type Vec2 } from '../sim/contracts.ts';
+import { createHeroSystem } from '../sim/heroes/hooks.ts';
+import { SimWorld } from '../sim/core/world.ts';
+import { TWIN_ALTAR_SPEC } from '../sim/lanes/map.ts';
+import {
+  buildLiveScoreboardViewModel,
+  LIVE_SCOREBOARD_REFRESH_TICKS,
+  LiveScoreboardOverlay,
+} from './liveScoreboardOverlay.ts';
+import { M0Hud } from './m0Hud.ts';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {},
+    Math: {
+      Vector2: class MockVector2 {
+        x = 0;
+        y = 0;
+      },
+    },
+    Input: {
+      Keyboard: {
+        KeyCodes: {
+          TAB: 9,
+          W: 87,
+          A: 65,
+          S: 83,
+          D: 68,
+          UP: 38,
+          DOWN: 40,
+          LEFT: 37,
+          RIGHT: 39,
+        },
+      },
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { BattleScene } from '../scenes/BattleScene.ts';
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+  sync(raw: string): void {
+    this.set.clear();
+    for (const token of raw.split(/\s+/)) {
+      if (token) this.set.add(token);
+    }
+  }
+  add(...tokens: string[]): void {
+    for (const t of tokens) if (t) this.set.add(t);
+  }
+  remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    if (force === true) {
+      this.set.add(token);
+      return true;
+    }
+    if (force === false) {
+      this.set.delete(token);
+      return false;
+    }
+    if (this.set.has(token)) {
+      this.set.delete(token);
+      return false;
+    }
+    this.set.add(token);
+    return true;
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class FakeElement {
+  tagName: string;
+  id = '';
+  type = '';
+  title = '';
+  disabled = false;
+  parentNode: FakeElement | null = null;
+  readonly children: FakeElement[] = [];
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, string> = {};
+  readonly classList = new FakeClassList();
+  readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+  innerHTMLWrites = 0;
+  private _className = '';
+  private _textContent = '';
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+  get className(): string {
+    return this._className;
+  }
+  set className(val: string) {
+    this._className = val;
+    this.classList.sync(val);
+  }
+  get textContent(): string {
+    return this._textContent;
+  }
+  set textContent(val: string) {
+    this._textContent = val;
+    if (val === '') {
+      for (const child of this.children) child.parentNode = null;
+      this.children.length = 0;
+    }
+  }
+  get innerHTML(): string {
+    return '';
+  }
+  set innerHTML(_val: string) {
+    this.innerHTMLWrites += 1;
+  }
+  append(...nodes: Array<FakeElement | string>): void {
+    for (const n of nodes) {
+      if (typeof n !== 'string') {
+        n.parentNode = this;
+        this.children.push(n);
+      }
+    }
+  }
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+  setAttribute(): void {}
+  addEventListener(type: string, handler: (ev: unknown) => void): void {
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(handler);
+  }
+  removeEventListener(type: string, handler: (ev: unknown) => void): void {
+    this.listeners.get(type)?.delete(handler);
+  }
+  dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    const bucket = this.listeners.get(type);
+    if (!bucket) return;
+    for (const fn of [...bucket]) {
+      fn(ev);
+    }
+  }
+  blur(): void {}
+  getContext(): null {
+    return null;
+  }
+  findFirst(predicate: (el: FakeElement) => boolean): FakeElement | null {
+    if (predicate(this)) return this;
+    for (const c of this.children) {
+      const hit = c.findFirst(predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  findAll(predicate: (el: FakeElement) => boolean, acc: FakeElement[] = []): FakeElement[] {
+    if (predicate(this)) acc.push(this);
+    for (const c of this.children) {
+      c.findAll(predicate, acc);
+    }
+    return acc;
+  }
+}
+
+function withFakeDom<T>(fn: (dom: { head: FakeElement; body: FakeElement }) => T): T {
+  const head = new FakeElement('head');
+  const body = new FakeElement('body');
+  const fakeDocument = {
+    head,
+    body,
+    createElement: (tag: string) => new FakeElement(tag),
+    createTextNode: (text: string) => {
+      const node = new FakeElement('#text');
+      node.textContent = text;
+      return node;
+    },
+    getElementById: (id: string) =>
+      head.findFirst((el) => el.id === id) ?? body.findFirst((el) => el.id === id),
+  };
+
+  const g = globalThis as unknown as { document?: unknown };
+  const hadDoc = 'document' in g;
+  const prevDoc = g.document;
+  g.document = fakeDocument;
+  try {
+    return fn({ head, body });
+  } finally {
+    if (hadDoc) {
+      g.document = prevDoc;
+    } else {
+      delete g.document;
+    }
+  }
+}
+
+describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
+  it('suppresses opening 0-damage MVP, reflects live 3-hero combat stats, 6-slot items, lane towers, and throttles needsRefresh on three_lane', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261211,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      difficulty: 'normal',
+      heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+      hooks: heroSys.hooks,
+    });
+
+    // 1. Opening prep (0 damage): isMvp must be false for all heroes
+    const openView = world.getReadOnlyWorldView();
+    const openReport = world.getMatchSummary();
+    const openVm = buildLiveScoreboardViewModel(openView, openReport, world.getAltarView());
+
+    expect(openVm.header.mapId).toBe('three_lane');
+    expect(openVm.header.mapName).toBe('烽垣三路');
+    expect(openVm.header.phase).toBe('prep');
+    expect(openVm.header.phaseLabel).toBe('备战');
+    expect(openVm.header.gold).toBe(500);
+    expect(openVm.altar).toBeNull();
+    expect(openVm.lanes).toHaveLength(3);
+    expect(openVm.lanes.map((l) => l.lane)).toEqual(['left', 'mid', 'right']);
+    expect(openVm.heroes).toHaveLength(3);
+    expect(openVm.heroes.every((h) => h.isMvp === false)).toBe(true);
+    expect(openVm.heroes.every((h) => h.items.length === 6)).toBe(true);
+    expect(openVm.heroes[0].items.every((slot) => slot.empty)).toBe(true);
+    expect(openVm.heroes[0].roleLaneLabel).toBe('中路');
+
+    // 2. Buy basic item during prep, then advance into active Wave 1 combat
+    world.enqueueCommand({
+      type: 'buy_item',
+      heroId: openView.playerHeroId,
+      itemId: 'iron_blade',
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let tick = 0; tick < 1500; tick++) {
+      world.step();
+    }
+
+    const battleView = world.getReadOnlyWorldView();
+    const battleReport = world.getMatchSummary();
+    const battleVm = buildLiveScoreboardViewModel(battleView, battleReport, world.getAltarView());
+
+    expect(battleVm.header.phase).toBe('wave');
+    expect(battleVm.header.phaseLabel).toBe('夜潮来袭');
+    expect(battleVm.header.durationText).toBe('00:25');
+    expect(battleVm.heroes[0].isPlayer).toBe(true);
+    expect(battleVm.heroes[0].items).toHaveLength(6);
+    expect(battleVm.heroes[0].items[0]).toMatchObject({
+      empty: false,
+      itemId: 'iron_blade',
+      name: '精铁短刃',
+      tier: 1,
+      category: 'attack',
+      cost: 300,
+    });
+    expect(battleVm.heroes[0].items[1]).toEqual({ empty: true });
+    expect(battleVm.heroes[0].attackDamage).toBeGreaterThan(0);
+    expect(battleVm.heroes[0].armor).toBeGreaterThan(0);
+
+    // Real battle produces hero damage/taken/support and assigns exactly one live MVP
+    const totalDealt = battleVm.heroes.reduce((sum, h) => sum + h.damageDealt, 0);
+    const totalTaken = battleVm.heroes.reduce((sum, h) => sum + h.damageTaken, 0);
+    const totalSupport = battleVm.heroes.reduce(
+      (sum, h) => sum + h.healingDone + h.shieldGranted,
+      0,
+    );
+    expect(totalDealt).toBeGreaterThan(500);
+    expect(totalTaken).toBeGreaterThan(100);
+    expect(totalSupport).toBeGreaterThan(50);
+    expect(battleVm.heroes.filter((h) => h.isMvp)).toHaveLength(1);
+    expect(battleVm.lanes.some((l) => l.towerDamageTaken > 0)).toBe(true);
+    expect(battleVm.lanes.every((l) => l.tiers.length === 3)).toBe(true);
+
+    // 3. Overlay DOM, click focus callbacks, zero innerHTML, and needsRefresh 12-tick throttle
+    withFakeDom(({ head, body }) => {
+      const focusedLanes: LaneId[] = [];
+      const openEvents: boolean[] = [];
+      const overlay = new LiveScoreboardOverlay(
+        {
+          onFocusLane: (lane) => focusedLanes.push(lane),
+          onOpenChange: (open) => openEvents.push(open),
+        },
+        { container: body as unknown as HTMLElement },
+      );
+
+      expect(overlay.isOpen()).toBe(false);
+      expect(overlay.needsRefresh(battleView)).toBe(false);
+
+      // Opening via toggle renders immediately and resets throttle window
+      expect(overlay.toggle(battleView, battleReport, null)).toBe(true);
+      expect(overlay.isOpen()).toBe(true);
+      expect(openEvents).toEqual([true]);
+      expect(overlay.needsRefresh(battleView)).toBe(false);
+
+      // Advancing < 12 ticks in same wave & phase stays throttled
+      for (let i = 0; i < LIVE_SCOREBOARD_REFRESH_TICKS - 1; i++) {
+        world.step();
+      }
+      expect(overlay.needsRefresh(world.getReadOnlyWorldView())).toBe(false);
+
+      // Reaching exactly 12 ticks unlocks refresh
+      world.step();
+      const viewAt12 = world.getReadOnlyWorldView();
+      expect(overlay.needsRefresh(viewAt12)).toBe(true);
+      overlay.update(viewAt12, world.getMatchSummary(), null);
+      expect(overlay.needsRefresh(viewAt12)).toBe(false);
+
+      // Phase change bypasses tick throttle immediately
+      expect(
+        overlay.needsRefresh({
+          ...viewAt12,
+          phase: 'prep',
+        }),
+      ).toBe(true);
+
+      // Wave change bypasses tick throttle immediately
+      expect(
+        overlay.needsRefresh({
+          ...viewAt12,
+          wave: viewAt12.wave + 1,
+        }),
+      ).toBe(true);
+
+      // Click lane card triggers onFocusLane, close button closes overlay
+      const leftCard = body.findFirst(
+        (el) => el.dataset.testid === 'live-scoreboard-lane-left',
+      );
+      expect(leftCard).not.toBeNull();
+      leftCard!.dispatch('click');
+      expect(focusedLanes).toEqual(['left']);
+
+      const heroRows = body.findAll(
+        (el) => el.dataset.testid === 'live-scoreboard-hero-row',
+      );
+      expect(heroRows).toHaveLength(3);
+
+      const closeBtn = body.findFirst(
+        (el) => el.dataset.testid === 'live-scoreboard-close',
+      );
+      expect(closeBtn).not.toBeNull();
+      closeBtn!.dispatch('click');
+      expect(overlay.isOpen()).toBe(false);
+      expect(openEvents).toEqual([true, false]);
+
+      // Verify zero innerHTML usage anywhere in created DOM tree
+      const allEls = body.findAll(() => true);
+      expect(allEls.every((el) => el.innerHTMLWrites === 0)).toBe(true);
+
+      // Style tag exists while mounted and cleans up when last instance destroys
+      expect(head.findFirst((el) => el.id === 'beaconlanes-live-scoreboard-style')).not.toBeNull();
+      overlay.destroy();
+      expect(head.findFirst((el) => el.id === 'beaconlanes-live-scoreboard-style')).toBeNull();
+    });
+  });
+
+  it('surfaces twin_altar 2 active wings, live central Astral Altar capture telemetry, and player roam label', () => {
+    let wipeWave = false;
+    let parkPlayerAtAltar = false;
+    const heroSys = createHeroSystem();
+
+    const world = new SimWorld({
+      seed: 20261212,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      difficulty: 'hard',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && wipeWave) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 99999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+          if (hero.isPlayer && parkPlayerAtAltar) {
+            hero.pos.x = TWIN_ALTAR_SPEC.pos.x;
+            hero.pos.y = TWIN_ALTAR_SPEC.pos.y;
+            // Clear nearby altar enemies so player cleanly captures the Astral Altar
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                const d = Math.hypot(u.pos.x - TWIN_ALTAR_SPEC.pos.x, u.pos.y - TWIN_ALTAR_SPEC.pos.y);
+                if (d <= TWIN_ALTAR_SPEC.radius + 40) {
+                  ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: u.id,
+                    amount: 99999,
+                    damageType: 'true',
+                  });
+                }
+              }
+            }
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    // Clear Wave 1 into Wave 2 (Altar activates in Wave 2+)
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 1600; i++) {
+      world.step();
+    }
+    wipeWave = true;
+    for (let i = 0; i < 30 && world.getReadOnlyWorldView().phase !== 'prep'; i++) {
+      world.step();
+    }
+    wipeWave = false;
+
+    // Start Wave 2 and stand player hero inside Astral Altar until captured by ally
+    world.enqueueCommand({ type: 'start_wave_early' });
+    parkPlayerAtAltar = true;
+    let sawCapturingProgress = false;
+    for (let i = 0; i < 700; i++) {
+      world.step();
+      const av = world.getAltarView();
+      if (av && av.owner === 'neutral' && av.control > 10) {
+        sawCapturingProgress = true;
+      }
+      if (av && av.owner === 'ally') {
+        break;
+      }
+    }
+    parkPlayerAtAltar = false;
+
+    const view = world.getReadOnlyWorldView();
+    const report = world.getMatchSummary();
+    const altarView = world.getAltarView();
+    const vm = buildLiveScoreboardViewModel(view, report, altarView);
+
+    expect(sawCapturingProgress).toBe(true);
+    expect(vm.header.mapId).toBe('twin_altar');
+    expect(vm.header.mapName).toBe('双翼星坛');
+    expect(vm.header.difficulty).toBe('hard');
+    expect(vm.lanes).toHaveLength(2);
+    expect(vm.lanes.map((l) => l.lane)).toEqual(['left', 'right']);
+
+    // Main hero gets roam/altar label; companions keep left/right wing labels
+    const playerRow = vm.heroes.find((h) => h.isPlayer)!;
+    const companionRows = vm.heroes.filter((h) => !h.isPlayer);
+    expect(playerRow.roleLaneLabel).toBe('游走·星坛');
+    expect(companionRows.map((h) => h.roleLaneLabel).sort()).toEqual(['右翼', '左翼']);
+
+    // Live Astral Altar capture telemetry
+    expect(vm.altar).not.toBeNull();
+    expect(vm.altar!.active).toBe(true);
+    expect(vm.altar!.owner).toBe('ally');
+    expect(vm.altar!.control).toBe(100);
+    expect(vm.altar!.allyCaptures).toBe(1);
+    expect(vm.altar!.enemyCaptures).toBe(0);
+    expect(vm.altar!.buffRemainingSec).toBeGreaterThan(0);
+    expect(vm.altar!.pos).toEqual({
+      x: TWIN_ALTAR_SPEC.pos.x,
+      y: TWIN_ALTAR_SPEC.pos.y,
+    });
+
+    // DOM mounts Left | Altar | Right in 3 columns and fires onFocusPoint on Altar click
+    withFakeDom(({ body }) => {
+      const focusedPoints: Vec2[] = [];
+      const overlay = new LiveScoreboardOverlay(
+        {
+          onFocusPoint: (pos) => focusedPoints.push(pos),
+        },
+        { container: body as unknown as HTMLElement },
+      );
+
+      overlay.toggle(view, report, altarView);
+      const grid = body.findFirst((el) => el.classList.contains('bl-sb-lanes-grid'));
+      expect(grid).not.toBeNull();
+      expect(grid!.children.map((c) => c.dataset.testid)).toEqual([
+        'live-scoreboard-lane-left',
+        'live-scoreboard-altar',
+        'live-scoreboard-lane-right',
+      ]);
+
+      const altarCard = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-altar');
+      expect(altarCard).not.toBeNull();
+      altarCard!.dispatch('click');
+      expect(focusedPoints).toEqual([
+        { x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y },
+      ]);
+
+      overlay.destroy();
+    });
+  });
+
+  it('handles M0 single-lane mode, tower rebuilding state (2 waves left), dead hero respawn timer, beast status, and unknown item fallback', () => {
+    // 1. M0 single-lane mode: 1 lane, altar === null
+    const m0World = new SimWorld({
+      seed: 20261213,
+      mode: 'm0_single_lane',
+    });
+    const m0View = m0World.getReadOnlyWorldView();
+    const m0Report = m0World.getMatchSummary();
+    const m0Vm = buildLiveScoreboardViewModel(m0View, m0Report, m0World.getAltarView());
+
+    expect(m0Vm.lanes).toHaveLength(1);
+    expect(m0Vm.lanes[0].lane).toBe('mid');
+    expect(m0Vm.altar).toBeNull();
+    expect(m0Vm.heroes).toHaveLength(1);
+    expect(m0Vm.heroes[0].roleLaneLabel).toBe('中路');
+
+    // 2. Tower rebuilding state (state === 'rebuilding', rebuildWavesLeft === 2) in live SimWorld
+    let destroyMidOuter = false;
+    let wipeWave = false;
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261214,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        ...heroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && destroyMidOuter) {
+            destroyMidOuter = false;
+            const midOuter = ctx.world.units.find(
+              (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+            )!;
+            ctx.applyDamage({
+              sourceId: hero.id,
+              targetId: midOuter.id,
+              amount: 99999,
+              damageType: 'true',
+            });
+          }
+          if (hero.isPlayer && wipeWave) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 99999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+          return heroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    destroyMidOuter = true;
+    world.step();
+
+    for (let i = 0; i < 1600; i++) {
+      world.step();
+    }
+    wipeWave = true;
+    for (let i = 0; i < 30 && world.getReadOnlyWorldView().phase !== 'prep'; i++) {
+      world.step();
+    }
+    wipeWave = false;
+
+    const prep2View = world.getReadOnlyWorldView();
+    const ruinedMidOuter = prep2View.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    expect(ruinedMidOuter.alive).toBe(false);
+
+    // Commission rebuild in Wave 2 prep
+    world.enqueueCommand({ type: 'rebuild_tower', towerId: ruinedMidOuter.id });
+    world.step();
+
+    const rebuildingView = world.getReadOnlyWorldView();
+    const rebuildingReport = world.getMatchSummary();
+    const rebuildingVm = buildLiveScoreboardViewModel(
+      rebuildingView,
+      rebuildingReport,
+      world.getAltarView(),
+    );
+
+    expect(rebuildingVm.altar).toBeNull();
+    const midLane = rebuildingVm.lanes.find((l) => l.lane === 'mid')!;
+    const midOuterTier = midLane.tiers.find((t) => t.tier === 'outer')!;
+    expect(midOuterTier.state).toBe('rebuilding');
+    expect(midOuterTier.rebuildWavesLeft).toBe(2);
+    expect(midOuterTier.shortLabel).toBe('前哨');
+    expect(midOuterTier.hpPct).toBe(0);
+
+    // 3. Edge cases: dead hero respawnSec, unknown item fallback, beast_buff status
+    const edgeView = {
+      ...rebuildingView,
+      units: rebuildingView.units.map((u) => {
+        if (u.id === rebuildingView.playerHeroId) {
+          return {
+            ...u,
+            alive: false,
+            hp: 0,
+            respawnTicks: SIM_TICK_RATE * 4 + 5,
+            items: ['unknown_relic_xyz'],
+            statuses: [
+              ...u.statuses,
+              {
+                id: 'test-beast-buff',
+                kind: 'beast_buff' as const,
+                sourceId: 1,
+                remainingTicks: SIM_TICK_RATE * 18,
+                magnitude: 0.18,
+              },
+            ],
+          };
+        }
+        return u;
+      }),
+    };
+
+    const edgeVm = buildLiveScoreboardViewModel(edgeView, rebuildingReport, null);
+    const edgePlayer = edgeVm.heroes.find((h) => h.isPlayer)!;
+    expect(edgePlayer.alive).toBe(false);
+    expect(edgePlayer.respawnSec).toBe(5);
+    expect(edgePlayer.items[0]).toMatchObject({
+      empty: false,
+      itemId: 'unknown_relic_xyz',
+      name: 'unknown_relic_xyz',
+    });
+    expect(edgeVm.beastStatus).not.toBeNull();
+    expect(edgeVm.beastStatus!.state).toBe('buff');
+    expect(edgeVm.beastStatus!.detail).toContain('18s');
+    expect(edgeVm.beastStatus!.focusPos).toBeNull();
+
+    // 4. Alive beast focus click, pointerdown stopPropagation on card, and reset()
+    const aliveBeastPos = { x: 398, y: 830 };
+    const aliveBeastView = {
+      ...rebuildingView,
+      units: [
+        ...rebuildingView.units,
+        {
+          ...rebuildingView.units[0],
+          id: 99999,
+          kind: 'beast' as const,
+          team: 'neutral' as const,
+          lane: null,
+          name: '幽林夜兽',
+          pos: aliveBeastPos,
+          hp: 900,
+          maxHp: 1200,
+          alive: true,
+        },
+      ],
+    };
+    const aliveBeastVm = buildLiveScoreboardViewModel(aliveBeastView, rebuildingReport, null);
+    expect(aliveBeastVm.beastStatus).toMatchObject({
+      state: 'alive',
+      focusPos: aliveBeastPos,
+    });
+
+    withFakeDom(({ body }) => {
+      const focusedPoints: Vec2[] = [];
+      const overlay = new LiveScoreboardOverlay(
+        { onFocusPoint: (pos) => focusedPoints.push(pos) },
+        { container: body as unknown as HTMLElement },
+      );
+
+      overlay.toggle(aliveBeastView, rebuildingReport, null);
+      const card = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-card')!;
+      let stopped = 0;
+      card.dispatch('pointerdown', {
+        stopPropagation: () => {
+          stopped += 1;
+        },
+      });
+      expect(stopped).toBe(1);
+
+      const beastBar = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-beast')!;
+      beastBar.dispatch('click');
+      expect(focusedPoints).toEqual([aliveBeastPos]);
+
+      // Reset closes overlay and clears throttle timestamps
+      overlay.reset();
+      expect(overlay.isOpen()).toBe(false);
+      overlay.setOpen(true);
+      expect(overlay.needsRefresh(aliveBeastView)).toBe(true);
+      overlay.destroy();
+    });
+  });
+
+  it('wires M0Hud scoreboard button, keyHint suffix, and twin_altar no-report end-modal lane hiding', () => {
+    const twinWorld = new SimWorld({
+      seed: 20261215,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+
+    withFakeDom(({ body }) => {
+      let toggleCalls = 0;
+      const hud = new M0Hud(
+        {
+          onCastSkill: () => {},
+          onStartWaveEarly: () => {},
+          onRepairTower: () => {},
+          onToggleCamp: () => {},
+          onToggleScoreboard: () => {
+            toggleCalls += 1;
+          },
+          onToggleMute: () => {},
+          onRestart: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+
+      const sbBtn = body.findFirst((el) => el.dataset.testid === 'hud-scoreboard-btn');
+      expect(sbBtn).not.toBeNull();
+      expect(sbBtn!.textContent).toBe('战况 Tab');
+      sbBtn!.dispatch('click');
+      expect(toggleCalls).toBe(1);
+
+      hud.setScoreboardOpen(true);
+      expect(sbBtn!.textContent).toBe('收起 Tab');
+      expect(sbBtn!.classList.contains('is-primary')).toBe(true);
+
+      hud.setScoreboardOpen(false);
+      expect(sbBtn!.textContent).toBe('战况 Tab');
+      expect(sbBtn!.classList.contains('is-primary')).toBe(false);
+
+      const keyHint = body.findFirst((el) => el.classList.contains('bl-hud-keyhint'));
+      expect(keyHint).not.toBeNull();
+      expect(keyHint!.textContent).toContain('· Tab 战况');
+
+      // Fallback end-modal (report === null) on twin_altar must hide inactive mid chip & use 2 columns
+      const defeatView = {
+        ...twinWorld.getReadOnlyWorldView(),
+        phase: 'defeat' as const,
+      };
+      hud.update(defeatView, []);
+
+      const lanesWrap = body.findFirst((el) => el.classList.contains('bl-hud-modal-lanes'));
+      expect(lanesWrap).not.toBeNull();
+      expect(lanesWrap!.style.gridTemplateColumns).toBe('repeat(2, 1fr)');
+
+      const leftChip = lanesWrap!.findFirst((el) => el.dataset.lane === 'left')!;
+      const midChip = lanesWrap!.findFirst((el) => el.dataset.lane === 'mid')!;
+      const rightChip = lanesWrap!.findFirst((el) => el.dataset.lane === 'right')!;
+      expect(leftChip.style.display).toBe('');
+      expect(midChip.style.display).toBe('none');
+      expect(rightChip.style.display).toBe('');
+
+      hud.destroy();
+    });
+  });
+
+  it('guards critical low-HP rounding (1% floor), Wave 2+ prep altar labels, tower beast_buff fallback, and non-clickable buff bar', () => {
+    const twinWorld = new SimWorld({
+      seed: 20261216,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+
+    const baseView = twinWorld.getReadOnlyWorldView();
+    const baseReport = twinWorld.getMatchSummary();
+    const baseAltar = twinWorld.getAltarView()!;
+
+    // 1. Wave 1 prep shows "第 2 波开启争夺", while Wave 5 prep neutral shows "备战休整 · 开波争夺"
+    const w1Vm = buildLiveScoreboardViewModel(baseView, baseReport, baseAltar);
+    expect(w1Vm.altar!.statusLabel).toBe('第 2 波开启争夺');
+
+    const w5PrepView = {
+      ...baseView,
+      wave: 5,
+      phase: 'prep' as const,
+      units: baseView.units.map((u) => {
+        if (u.id === baseView.beaconId) {
+          return { ...u, hp: 5, maxHp: 2500 }; // 0.2% -> must round to 1%, not 0%
+        }
+        if (u.id === baseView.playerHeroId) {
+          return { ...u, alive: true, hp: 3, maxHp: 1200 }; // 0.25% -> must round to 1%, not 0%
+        }
+        if (u.kind === 'tower' && u.team === 'ally' && u.lane === 'left' && u.towerTier === 'outer') {
+          return {
+            ...u,
+            statuses: [
+              ...u.statuses,
+              {
+                id: 'tower-beast-buff',
+                kind: 'beast_buff' as const,
+                sourceId: u.id,
+                remainingTicks: SIM_TICK_RATE * 12,
+                magnitude: 0.18,
+              },
+            ],
+          };
+        }
+        return u;
+      }),
+    };
+    const w5Vm = buildLiveScoreboardViewModel(
+      w5PrepView,
+      baseReport,
+      { ...baseAltar, active: false, owner: 'neutral', control: 0 },
+    );
+
+    expect(w5Vm.altar!.statusLabel).toBe('备战休整 · 开波争夺');
+    expect(w5Vm.header.beaconPct).toBe(1);
+    expect(w5Vm.heroes.find((h) => h.isPlayer)!.hpPct).toBe(1);
+    expect(w5Vm.beastStatus).not.toBeNull();
+    expect(w5Vm.beastStatus!.state).toBe('buff');
+    expect(w5Vm.beastStatus!.detail).toContain('12s');
+
+    // Buff bar is disabled and does not invoke onFocusPoint
+    withFakeDom(({ body }) => {
+      const focusedPoints: Vec2[] = [];
+      const overlay = new LiveScoreboardOverlay(
+        { onFocusPoint: (pos) => focusedPoints.push(pos) },
+        { container: body as unknown as HTMLElement },
+      );
+      overlay.toggle(w5PrepView, baseReport, { ...baseAltar, active: false, owner: 'neutral', control: 0 });
+      const beastBar = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-beast')!;
+      expect(beastBar.disabled).toBe(true);
+      beastBar.dispatch('click');
+      expect(focusedPoints).toEqual([]);
+      overlay.destroy();
+    });
+  });
+
+  it('wires BattleScene Tab/Escape/B lifecycle, modifier guard, zero-pause WASD, summary throttle, peek dismiss, and cleanup', () => {
+    withFakeDom(({ head, body }) => {
+      const heroSystem = createHeroSystem();
+      const world = new SimWorld({
+        seed: 20261217,
+        mode: 'standard_three_lane',
+        mapId: 'three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+        companionLanes: ['left', 'right'],
+        hooks: heroSystem.hooks,
+      });
+
+      let summaryCalls = 0;
+      const origSummary = world.getMatchSummary.bind(world);
+      world.getMatchSummary = () => {
+        summaryCalls += 1;
+        return origSummary();
+      };
+
+      const capturedKeys: number[] = [];
+      const removedCaptures: number[] = [];
+      const kbListeners = new Map<string, Array<(ev: unknown) => void>>();
+      const keyState = new Map<number, { isDown: boolean }>();
+      const getKey = (code: number) => {
+        let entry = keyState.get(code);
+        if (!entry) {
+          entry = { isDown: false };
+          keyState.set(code, entry);
+        }
+        return entry;
+      };
+
+      const scene = new BattleScene();
+      const internal = scene as unknown as Record<string, unknown>;
+      internal.world = world;
+      internal.heroSystem = heroSystem;
+      internal.latestView = world.getReadOnlyWorldView();
+      internal.cleanedUp = false;
+      internal.accumulator = 0;
+      internal.lastMoveX = 0;
+      internal.lastMoveY = 0;
+      internal.hasPointerMoved = false;
+      internal.matchRecorded = false;
+      internal.currentMode = 'standard_three_lane';
+      internal.currentMapId = 'three_lane';
+      internal.currentDifficulty = 'normal';
+      internal.currentSeed = 20261217;
+      internal.soundEngine = {
+        unlock: () => {},
+        processEvents: () => {},
+        triggerAlertCue: () => false,
+        dispose: () => {},
+      };
+      const hudOpenStates: boolean[] = [];
+      let campOpen = false;
+      internal.hud = {
+        setHeroSkills: () => {},
+        setRunModeBadge: () => {},
+        setMatchDifficulty: () => {},
+        setAltarView: () => {},
+        setMatchCounters: () => {},
+        setSettlementSummary: () => {},
+        setCampOpen: () => {},
+        setScoreboardOpen: (open: boolean) => hudOpenStates.push(open),
+        notifyOnboardingAction: () => {},
+        getOnboardingWorldCue: () => null,
+        reset: () => {},
+        update: () => {},
+        destroy: () => {},
+      };
+      internal.prepCamp = {
+        isOpen: () => campOpen,
+        setOpen: (open: boolean) => {
+          if (campOpen === open) return;
+          campOpen = open;
+          if (open) {
+            (internal.liveScoreboard as LiveScoreboardOverlay | undefined)?.setOpen(false);
+          }
+        },
+        toggle: () => {
+          (internal.prepCamp as { setOpen: (o: boolean) => void }).setOpen(!campOpen);
+        },
+        reset: () => {
+          campOpen = false;
+        },
+        update: () => {},
+        destroy: () => {},
+      };
+      internal.battlefieldRenderer = {
+        reset: () => {},
+        render: () => {},
+        destroy: () => {},
+      };
+      internal.cameras = {
+        main: {
+          scrollX: 0,
+          scrollY: 0,
+          width: 1280,
+          height: 720,
+          zoom: 0.86,
+          zoomX: 0.86,
+          zoomY: 0.86,
+          setZoom: () => {},
+          setBounds: () => {},
+          centerOn: () => {},
+          getWorldPoint: (_px: number, _py: number, out: Vec2) => out,
+        },
+      };
+      internal.scale = { off: () => {} };
+      internal.input = {
+        mouse: { disableContextMenu: () => {} },
+        activePointer: { x: 0, y: 0 },
+        on: () => {},
+        off: () => {},
+        keyboard: {
+          addCapture: (code: number) => capturedKeys.push(code),
+          removeCapture: (code: number) => removedCaptures.push(code),
+          addKey: (code: number) => getKey(code),
+          on: (event: string, fn: (ev: unknown) => void, ctx: unknown) => {
+            const list = kbListeners.get(event) ?? [];
+            list.push((ev) => fn.call(ctx, ev));
+            kbListeners.set(event, list);
+          },
+          off: () => {},
+        },
+      };
+
+      const overlay = new LiveScoreboardOverlay(
+        {
+          onFocusLane: (lane) => {
+            overlay.setOpen(false);
+            (internal.peekLane as (l: LaneId) => void).call(scene, lane);
+          },
+          onFocusPoint: (pos) => {
+            overlay.setOpen(false);
+            (internal.peekPoint as (p: Vec2) => void).call(scene, pos);
+          },
+          onOpenChange: (open) => {
+            if (open && campOpen) {
+              (internal.prepCamp as { setOpen: (o: boolean) => void }).setOpen(false);
+            }
+            (internal.hud as { setScoreboardOpen: (o: boolean) => void }).setScoreboardOpen(open);
+          },
+        },
+        { container: body as unknown as HTMLElement },
+      );
+      internal.liveScoreboard = overlay;
+
+      // Bind real BattleScene keyboard listeners and verify TAB capture registration
+      (internal.bindInputs as () => void).call(scene);
+      expect(capturedKeys).toEqual([9]);
+
+      const fireKey = (
+        code: string,
+        opts: { repeat?: boolean; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {},
+      ) => {
+        let prevented = 0;
+        const ev = {
+          code,
+          repeat: opts.repeat ?? false,
+          altKey: opts.altKey ?? false,
+          ctrlKey: opts.ctrlKey ?? false,
+          metaKey: opts.metaKey ?? false,
+          preventDefault: () => {
+            prevented += 1;
+          },
+        };
+        for (const fn of kbListeners.get('keydown') ?? []) {
+          fn(ev);
+        }
+        return prevented;
+      };
+
+      // 1. Alt+Tab / Ctrl+Tab must NOT hijack OS/browser shortcuts or open scoreboard
+      expect(fireKey('Tab', { altKey: true })).toBe(0);
+      expect(fireKey('Tab', { ctrlKey: true })).toBe(0);
+      expect(overlay.isOpen()).toBe(false);
+      expect(summaryCalls).toBe(0);
+
+      // 2. Pressing Tab opens scoreboard, prevents default, and syncs HUD button
+      expect(fireKey('Tab')).toBe(1);
+      expect(overlay.isOpen()).toBe(true);
+      expect(hudOpenStates).toEqual([true]);
+      expect(summaryCalls).toBe(1);
+
+      // Held Tab (repeat: true) still calls preventDefault but does NOT flicker/close
+      expect(fireKey('Tab', { repeat: true })).toBe(1);
+      expect(overlay.isOpen()).toBe(true);
+
+      // 3. Zero-pause: holding W while scoreboard is open moves player hero & steps simulation
+      const startY = world
+        .getReadOnlyWorldView()
+        .units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!.pos.y;
+      getKey(87).isDown = true; // W held down
+      for (let i = 0; i < LIVE_SCOREBOARD_REFRESH_TICKS - 1; i++) {
+        scene.update(0, 1000 / SIM_TICK_RATE + 0.1);
+      }
+      const midY = world
+        .getReadOnlyWorldView()
+        .units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!.pos.y;
+      expect(midY).toBeLessThan(startY - 15);
+      // Summary call stays throttled during the 11 intermediate ticks
+      expect(summaryCalls).toBe(1);
+
+      // 12th tick unlocks throttled refresh
+      scene.update(0, 1000 / SIM_TICK_RATE + 0.1);
+      expect(summaryCalls).toBe(2);
+      getKey(87).isDown = false;
+
+      // 4. Clicking lane card closes scoreboard and starts BattleScene camera peek
+      const leftCard = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-lane-left')!;
+      leftCard.dispatch('click');
+      expect(overlay.isOpen()).toBe(false);
+      expect(internal.lanePeekTarget).not.toBeNull();
+      expect(internal.lanePeekTimer as number).toBeGreaterThan(0);
+
+      // 5. Mutual exclusion between PrepCamp (B) and LiveScoreboard (Tab), plus Esc precedence
+      fireKey('Tab');
+      expect(overlay.isOpen()).toBe(true);
+      expect(campOpen).toBe(false);
+
+      fireKey('KeyB');
+      expect(campOpen).toBe(true);
+      expect(overlay.isOpen()).toBe(false);
+
+      // Escape closes prepCamp first
+      fireKey('Escape');
+      expect(campOpen).toBe(false);
+
+      // Tab opens scoreboard, Escape closes scoreboard
+      fireKey('Tab');
+      expect(overlay.isOpen()).toBe(true);
+      fireKey('Escape');
+      expect(overlay.isOpen()).toBe(false);
+
+      // Opening Tab while PrepCamp is open auto-closes PrepCamp
+      fireKey('KeyB');
+      expect(campOpen).toBe(true);
+      fireKey('Tab');
+      expect(campOpen).toBe(false);
+      expect(overlay.isOpen()).toBe(true);
+
+      // 6. Match end auto-closes scoreboard and refuses reopening via Tab
+      internal.latestView = {
+        ...world.getReadOnlyWorldView(),
+        phase: 'defeat' as const,
+      };
+      scene.update(0, 0);
+      expect(overlay.isOpen()).toBe(false);
+      fireKey('Tab');
+      expect(overlay.isOpen()).toBe(false);
+
+      // 7. Cleanup removes TAB capture and destroys scoreboard + style tag
+      (internal.cleanup as () => void).call(scene);
+      expect(removedCaptures).toEqual([9]);
+      expect(head.findFirst((el) => el.id === 'beaconlanes-live-scoreboard-style')).toBeNull();
+    });
+  });
+});

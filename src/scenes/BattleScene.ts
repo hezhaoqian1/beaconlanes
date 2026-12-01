@@ -51,6 +51,7 @@ import {
   saveOnboardingCompleted,
 } from '../render/onboardingGuide.ts';
 import { PrepCampOverlay } from '../render/prepCampOverlay.ts';
+import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
 
 export interface BattleSceneInitData {
@@ -252,6 +253,7 @@ export class BattleScene extends Phaser.Scene {
   private battlefieldRenderer!: BattlefieldRenderer;
   private hud!: M0Hud;
   private prepCamp!: PrepCampOverlay;
+  private liveScoreboard?: LiveScoreboardOverlay;
   private soundEngine!: SoundEngine;
 
   private currentSeed = DEFAULT_SEED;
@@ -368,6 +370,9 @@ export class BattleScene extends Phaser.Scene {
       onToggleCamp: () => {
         this.togglePrepCamp();
       },
+      onToggleScoreboard: () => {
+        this.toggleScoreboard();
+      },
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
@@ -431,9 +436,26 @@ export class BattleScene extends Phaser.Scene {
       onOpenChange: (open) => {
         this.hud.setCampOpen(open);
         if (open) {
+          this.liveScoreboard?.setOpen(false);
           this.hoveredSkill = null;
           this.pushQuantizedMove(0, 0);
         }
+      },
+    });
+    this.liveScoreboard = new LiveScoreboardOverlay({
+      onFocusLane: (lane) => {
+        this.liveScoreboard?.setOpen(false);
+        this.peekLane(lane);
+      },
+      onFocusPoint: (pos) => {
+        this.liveScoreboard?.setOpen(false);
+        this.peekPoint(pos);
+      },
+      onOpenChange: (open) => {
+        if (open && this.prepCamp?.isOpen()) {
+          this.prepCamp.setOpen(false);
+        }
+        this.hud.setScoreboardOpen?.(open);
       },
     });
     this.hud.setMuted(this.soundEngine.isMuted());
@@ -546,6 +568,9 @@ export class BattleScene extends Phaser.Scene {
       if (this.prepCamp?.isOpen()) {
         this.prepCamp.setOpen(false);
       }
+      if (this.liveScoreboard?.isOpen()) {
+        this.liveScoreboard.setOpen(false);
+      }
       this.recordCompletedMatch(this.latestView);
     }
 
@@ -584,6 +609,13 @@ export class BattleScene extends Phaser.Scene {
     );
     if (this.prepCamp.isOpen()) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp());
+    }
+    if (this.liveScoreboard?.isOpen() && this.liveScoreboard.needsRefresh(this.latestView)) {
+      this.liveScoreboard.update(
+        this.latestView,
+        this.world.getMatchSummary(),
+        altarView,
+      );
     }
   }
 
@@ -767,6 +799,7 @@ export class BattleScene extends Phaser.Scene {
     }
     this.hud.reset();
     this.prepCamp.reset();
+    this.liveScoreboard?.reset();
     const retrySeed = this.dailyChallengeDateKey
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
       : nextDeterministicSeed(this.currentSeed);
@@ -972,6 +1005,7 @@ export class BattleScene extends Phaser.Scene {
 
     const kb = this.input.keyboard;
     if (kb) {
+      kb.addCapture?.(Phaser.Input.Keyboard.KeyCodes.TAB);
       this.moveKeys = {
         w: kb.addKey(Phaser.Input.Keyboard.KeyCodes.W, false),
         a: kb.addKey(Phaser.Input.Keyboard.KeyCodes.A, false),
@@ -1120,7 +1154,20 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private handleKeyDown(event: KeyboardEvent): void {
-    if (this.cleanedUp || event.repeat) {
+    if (this.cleanedUp) {
+      return;
+    }
+    if (event.code === 'Tab') {
+      if (event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat) {
+        this.toggleScoreboard();
+      }
+      return;
+    }
+    if (event.repeat) {
       return;
     }
 
@@ -1128,9 +1175,15 @@ export class BattleScene extends Phaser.Scene {
       this.togglePrepCamp();
       return;
     }
-    if (event.code === 'Escape' && this.prepCamp?.isOpen()) {
-      this.prepCamp.setOpen(false);
-      return;
+    if (event.code === 'Escape') {
+      if (this.prepCamp?.isOpen()) {
+        this.prepCamp.setOpen(false);
+        return;
+      }
+      if (this.liveScoreboard?.isOpen()) {
+        this.liveScoreboard.setOpen(false);
+        return;
+      }
     }
     if (event.code === 'KeyM') {
       this.toggleMute();
@@ -1461,6 +1514,24 @@ export class BattleScene extends Phaser.Scene {
     this.prepCamp.toggle(this.latestView, this.canTradeInCamp());
   }
 
+  private toggleScoreboard(): void {
+    if (this.cleanedUp || !this.liveScoreboard) {
+      return;
+    }
+    if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
+      return;
+    }
+    this.soundEngine.unlock();
+    if (!this.liveScoreboard.isOpen() && this.prepCamp?.isOpen()) {
+      this.prepCamp.setOpen(false);
+    }
+    this.liveScoreboard.toggle(
+      this.latestView,
+      this.world.getMatchSummary(),
+      this.world.getAltarView(),
+    );
+  }
+
   private toggleMute(): void {
     if (this.cleanedUp) {
       return;
@@ -1641,6 +1712,7 @@ export class BattleScene extends Phaser.Scene {
     this.input.off('pointermove', this.handlePointerMove, this);
     this.input.off('wheel', this.handleMouseWheel, this);
     this.input.keyboard?.off('keydown', this.handleKeyDown, this);
+    this.input.keyboard?.removeCapture?.(Phaser.Input.Keyboard.KeyCodes.TAB);
     this.scale.off('resize', this.handleScaleResize, this);
 
     this.moveKeys = null;
@@ -1651,6 +1723,7 @@ export class BattleScene extends Phaser.Scene {
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();
     this.prepCamp?.destroy();
+    this.liveScoreboard?.destroy();
     this.soundEngine?.dispose();
   }
 }

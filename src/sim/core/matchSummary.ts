@@ -229,6 +229,8 @@ function buildHighlights(
   heroes: readonly HeroMatchStats[],
 ): readonly MatchHighlight[] {
   const highlights: MatchHighlight[] = [];
+  const activeLaneIds: readonly LaneId[] =
+    lanes.length > 0 ? lanes.map((l) => l.lane) : ALL_SUMMARY_LANES;
   const totalHeroDamage = heroes.reduce((sum, h) => sum + h.damageDealt, 0);
   const mvp = heroes.find((h) => h.isMvp) ?? heroes[0] ?? null;
   const topTank = [...heroes].sort((a, b) => b.damageTaken - a.damageTaken)[0] ?? null;
@@ -314,10 +316,13 @@ function buildHighlights(
       let worstScore = -1;
       for (let i = 0; i < input.waves.length; i++) {
         const w = input.waves[i];
-        const totalTwDmg =
-          w.towerDamageByLane.left + w.towerDamageByLane.mid + w.towerDamageByLane.right;
-        const totalLost =
-          w.towersLostByLane.left + w.towersLostByLane.mid + w.towersLostByLane.right;
+        let totalTwDmg = 0;
+        let totalLost = 0;
+        for (let l = 0; l < activeLaneIds.length; l++) {
+          const lane = activeLaneIds[l];
+          totalTwDmg += w.towerDamageByLane[lane];
+          totalLost += w.towersLostByLane[lane];
+        }
         const score = totalTwDmg + totalLost * 1800 + w.playerDeaths * 2200 + (w.wave < lossWave ? 500 : 0);
         if (score > worstScore) {
           worstScore = score;
@@ -325,15 +330,15 @@ function buildHighlights(
         }
       }
       if (worstWave && worstScore > 0) {
-        const lanesRanked = [...ALL_SUMMARY_LANES].sort(
+        const lanesRanked = [...activeLaneIds].sort(
           (a, b) => worstWave!.towerDamageByLane[b] - worstWave!.towerDamageByLane[a],
         );
         const heaviestLane = lanesRanked[0];
         const heaviestDmg = worstWave.towerDamageByLane[heaviestLane];
-        const totalLost =
-          worstWave.towersLostByLane.left +
-          worstWave.towersLostByLane.mid +
-          worstWave.towersLostByLane.right;
+        let totalLost = 0;
+        for (let l = 0; l < activeLaneIds.length; l++) {
+          totalLost += worstWave.towersLostByLane[activeLaneIds[l]];
+        }
         const deathNote =
           worstWave.playerDeaths >= 2
             ? `主控单波阵亡 ${worstWave.playerDeaths} 次导致中段守线空窗，`
@@ -384,7 +389,7 @@ function buildHighlights(
   }
 
   if (worstBeaconWave && (worstBeaconWave.totalBeaconDamage >= 200 || beaconPct <= 75)) {
-    const topLane = [...ALL_SUMMARY_LANES].sort(
+    const topLane = [...activeLaneIds].sort(
       (a, b) => worstBeaconWave!.beaconDamageByLane[b] - worstBeaconWave!.beaconDamageByLane[a],
     )[0];
     const laneName = LANE_LABELS[topLane];
@@ -398,18 +403,18 @@ function buildHighlights(
       detail: `${laneName}夜潮冲至烽火台前造成 ${formatCompactStat(worstBeaconWave.totalBeaconDamage)} 伤害，烽火一度跌至 ${formatCompactStat(minHp)}/${formatCompactStat(input.beaconMaxHp)}（${minPct}%），全队极限回防守下胜局！`,
     });
   } else {
-    // Find narrowest inner-tower survival or heaviest tower-pressure wave
+    // Find narrowest inner-tower survival or heaviest tower-pressure wave across active lanes only
     let closestWave: WaveMatchSample | null = null;
-    let closestLane: LaneId = 'mid';
+    let closestLane: LaneId = activeLaneIds[0];
     let closestInnerPct = 101;
     let heaviestTwWave: WaveMatchSample | null = null;
-    let heaviestTwLane: LaneId = 'mid';
+    let heaviestTwLane: LaneId = activeLaneIds[0];
     let heaviestTwDmg = 0;
 
     for (let i = 0; i < input.waves.length; i++) {
       const w = input.waves[i];
-      for (let l = 0; l < ALL_SUMMARY_LANES.length; l++) {
-        const lane = ALL_SUMMARY_LANES[l];
+      for (let l = 0; l < activeLaneIds.length; l++) {
+        const lane = activeLaneIds[l];
         const innerPct = w.minInnerHpPctByLane[lane];
         if (innerPct < closestInnerPct) {
           closestInnerPct = innerPct;
@@ -439,10 +444,16 @@ function buildHighlights(
         detail,
       });
     } else if (beaconPct >= 100 && totalTowersAlive >= Math.max(1, totalTowersMax - 2)) {
+      const flawlessTitle =
+        lanes.length === 1
+          ? '烽火无伤 · 守垣固若金汤'
+          : input.mapId === 'twin_altar' || lanes.length === 2
+            ? '烽火无伤 · 双翼固若金汤'
+            : '烽火无伤 · 三路固若金汤';
       highlights.push({
         tone: 'triumph',
         tag: '全线铁壁',
-        title: '烽火无伤 · 三路固若金汤',
+        title: flawlessTitle,
         detail: `打满 ${input.maxWaves} 波烽火台 ${formatCompactStat(input.beaconHp)}/${formatCompactStat(input.beaconMaxHp)} 毫发无损，全线共守住 ${totalTowersAlive}/${totalTowersMax} 座防线塔！`,
       });
     } else if (heaviestTwWave && heaviestTwDmg > 0) {

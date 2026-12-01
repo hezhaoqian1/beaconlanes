@@ -68,6 +68,7 @@ export interface M0HudCallbacks {
   onRepairTower: (towerId: EntityId) => void;
   onRebuildTower?: (towerId: EntityId) => void;
   onToggleCamp?: () => void;
+  onToggleScoreboard?: () => void;
   onFocusLane?: (lane: LaneId) => void;
   onFocusPoint?: (pos: Vec2) => void;
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
@@ -2067,6 +2068,7 @@ export class M0Hud {
   private readonly minimapEnemyCoords: number[] = [];
   private lastTowerSummaryText = '';
   private readonly campBtn: HTMLButtonElement;
+  private readonly scoreboardBtn: HTMLButtonElement;
   private readonly startWaveBtn: HTMLButtonElement;
   private readonly repairBtn: HTMLButtonElement;
   private readonly rebuildBtn: HTMLButtonElement;
@@ -2476,6 +2478,19 @@ export class M0Hud {
       this.callbacks.onToggleCamp?.();
     });
 
+    this.scoreboardBtn = document.createElement('button');
+    this.scoreboardBtn.type = 'button';
+    this.scoreboardBtn.className = this.callbacks.onToggleScoreboard
+      ? 'bl-hud-btn'
+      : 'bl-hud-btn is-hidden';
+    this.scoreboardBtn.dataset.testid = 'hud-scoreboard-btn';
+    this.scoreboardBtn.textContent = '战况 Tab';
+    this.scoreboardBtn.title = '打开战内实时战况总览（不暂停战场，按 Tab 开关）';
+    this.bindListener(this.scoreboardBtn, 'click', () => {
+      this.scoreboardBtn.blur();
+      this.callbacks.onToggleScoreboard?.();
+    });
+
     this.startWaveBtn = document.createElement('button');
     this.startWaveBtn.type = 'button';
     this.startWaveBtn.className = 'bl-hud-btn is-primary';
@@ -2548,7 +2563,14 @@ export class M0Hud {
       }
     });
 
-    actionsRow.append(this.campBtn, this.startWaveBtn, this.repairBtn, this.rebuildBtn, this.muteBtn);
+    actionsRow.append(
+      this.campBtn,
+      this.scoreboardBtn,
+      this.startWaveBtn,
+      this.repairBtn,
+      this.rebuildBtn,
+      this.muteBtn,
+    );
     topRight.append(
       this.modeBadgeEl,
       waveRow,
@@ -2681,9 +2703,12 @@ export class M0Hud {
 
     const keyHint = document.createElement('div');
     keyHint.className = 'bl-hud-keyhint';
-    keyHint.textContent = this.callbacks.onToggleCamp
+    const baseKeyHint = this.callbacks.onToggleCamp
       ? 'WASD 移动 · 左键普攻 · Q / F / E / R 施法 · B 营市'
       : 'WASD 移动 · 左键普攻 · Q / F / E / R 施法';
+    keyHint.textContent = this.callbacks.onToggleScoreboard
+      ? `${baseKeyHint} · Tab 战况`
+      : baseKeyHint;
     skillsWrap.append(skillsRow, keyHint);
 
     // --- Center phase announcement banner ---
@@ -3034,6 +3059,8 @@ export class M0Hud {
     this.lastAnnouncedPhaseKey = '';
     this.campOpen = false;
     this.campBtn.textContent = '营市·修塔 B';
+    this.scoreboardBtn.textContent = '战况 Tab';
+    this.scoreboardBtn.classList.remove('is-primary');
     this.currentRepairTowerId = null;
     this.lastRepairBtnText = '';
     this.matchDifficulty = DEFAULT_DIFFICULTY;
@@ -3321,6 +3348,14 @@ export class M0Hud {
     }
     this.campOpen = open;
     this.campBtn.textContent = open ? '关闭营市 B' : '营市·修塔 B';
+  }
+
+  setScoreboardOpen(open: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.scoreboardBtn.textContent = open ? '收起 Tab' : '战况 Tab';
+    this.scoreboardBtn.classList.toggle('is-primary', open);
   }
 
   update(
@@ -3754,9 +3789,12 @@ export class M0Hud {
       }
     }
 
-    // Quick [营市·修塔 B] & [提前开波 Space]
+    // Quick [营市·修塔 B], [战况 Tab] & [提前开波 Space]
     const showCampBtn =
       Boolean(this.callbacks.onToggleCamp) && (view.phase === 'prep' || view.phase === 'wave');
+    const showScoreboardBtn =
+      Boolean(this.callbacks.onToggleScoreboard) &&
+      (view.phase === 'prep' || view.phase === 'wave');
     const campPrimary = view.phase === 'prep' && !this.campOpen;
     const showStartWaveBtn = view.phase === 'prep';
     const repairVisible = damagedTower !== null && (view.phase === 'prep' || view.phase === 'wave');
@@ -3773,11 +3811,12 @@ export class M0Hud {
       rebuildMode === 'prep_ready'
         ? !canAffordRebuild || !hasRebuildHandler
         : rebuildMode === 'wave_locked';
-    const actionStateKey = `${showCampBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
+    const actionStateKey = `${showCampBtn ? 1 : 0}|${showScoreboardBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
     if (actionStateKey !== this.lastTopRightActionStateKey) {
       this.lastTopRightActionStateKey = actionStateKey;
       this.campBtn.classList.toggle('is-hidden', !showCampBtn);
       this.campBtn.classList.toggle('is-primary', campPrimary);
+      this.scoreboardBtn.classList.toggle('is-hidden', !showScoreboardBtn);
       this.startWaveBtn.classList.toggle('is-hidden', !showStartWaveBtn);
       this.repairBtn.classList.toggle('is-hidden', !repairVisible);
       this.repairBtn.disabled = repairDisabled;
@@ -4721,7 +4760,7 @@ export class M0Hud {
     const report = this.settlementReport;
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
-    const nextKey = `${view.phase}|${activeDifficulty}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const nextKey = `${view.phase}|${activeDifficulty}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -4756,9 +4795,15 @@ export class M0Hud {
       const multiLane = view.activeLanes.length > 1;
       this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
       if (multiLane) {
+        this.modalLanesEl.style.gridTemplateColumns = `repeat(${Math.max(2, Math.min(3, view.activeLanes.length))}, 1fr)`;
         for (let i = 0; i < ALL_LANES.length; i++) {
           const lane = ALL_LANES[i];
           const chip = this.modalLaneChips[lane];
+          const isActive = view.activeLanes.includes(lane);
+          chip.style.display = isActive ? '' : 'none';
+          if (!isActive) {
+            continue;
+          }
           const alive = laneAlive[lane];
           const total = laneTotal[lane];
           chip.textContent = `${LANE_LABELS[lane]} ${alive}/${total}塔`;
