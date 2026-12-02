@@ -4453,4 +4453,110 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(flipEastReversalAfterAlly).toBe(0);
     expect(flipAiTargetedR2AfterAlly).toBe(false);
   });
+
+  it('Wayweaver companion casts 920px cross-lane R onto mid pressure cluster and uses E self-haste when retreating at low HP', () => {
+    // 1) 920px cross-lane R support: Lv6 Wayweaver stationed on left lane while >=3 enemies cluster near mid outer tower
+    const wwSys = createHeroSystem();
+    let crossLaneRCastPos: { x: number; y: number } | null = null;
+    let setupCluster = false;
+
+    const rWorld = new SimWorld({
+      seed: 20261230,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'wayweaver', 'windplume'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(wwSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (hero.heroId !== 'wayweaver' || ctx.world.phase !== 'wave') return;
+          if (!setupCluster) {
+            const leftOuter = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+            );
+            const midOuter = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+            );
+            const midEnemies = ctx.world.units.filter(
+              (u) => u.alive && u.team === 'enemy' && u.lane === 'mid' && u.kind === 'minion',
+            );
+            if (!leftOuter || !midOuter || midEnemies.length < 3) return;
+            setupCluster = true;
+            // Park Wayweaver on left lane (~430px from mid outer, well inside 920px R range!)
+            hero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y };
+            hero.mana = hero.maxMana;
+            // Clear left & right lane enemies so mid cluster is unambiguously the highest-value cross-lane R target
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy' && (u.lane === 'left' || u.lane === 'right')) {
+                const live = ctx.getUnit(u.id);
+                if (live) {
+                  live.alive = false;
+                  live.hp = 0;
+                }
+              }
+            }
+            // Cluster 3 mid enemies tightly around mid outer tower
+            for (let i = 0; i < 3; i += 1) {
+              const live = ctx.getUnit(midEnemies[i]!.id);
+              if (live) {
+                live.pos = { x: midOuter.pos.x + (i - 1) * 30, y: midOuter.pos.y - 45 };
+              }
+            }
+          }
+          const cmds = decideCompanionCommands(ctx, hero);
+          const rCmd = cmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+          if (rCmd && rCmd.type === 'cast_skill' && rCmd.targetPos) {
+            crossLaneRCastPos = { ...rCmd.targetPos };
+          }
+        },
+      }),
+    });
+
+    rWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 10 * SIM_TICK_RATE && !crossLaneRCastPos; i += 1) {
+      rWorld.step();
+    }
+    expect(setupCluster).toBe(true);
+    expect(crossLaneRCastPos).not.toBeNull();
+    // Target landed on mid lane (~x=600) despite Wayweaver stationed on left lane (~x=170)!
+    expect(crossLaneRCastPos!.x).toBeGreaterThan(450);
+    expect(crossLaneRCastPos!.x).toBeLessThan(750);
+
+    // 2) Low-HP retreat self-haste E: retreating Wayweaver (<35% HP) casts E toward chaser for +28% MS
+    const retreatSys = createHeroSystem();
+    let retreatTriggered = false;
+    let castEWhileRetreating = false;
+
+    const retreatWorld = new SimWorld({
+      seed: 20261231,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'wayweaver'],
+      hooks: createCompanionHooks(retreatSys, {
+        companionStartLevel: 3,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (hero.heroId !== 'wayweaver' || ctx.world.phase !== 'wave') return;
+          const chaser = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+          );
+          if (!chaser) return;
+          if (!retreatTriggered) {
+            retreatTriggered = true;
+            hero.hp = Math.round(hero.maxHp * 0.25);
+            hero.mana = hero.maxMana;
+            hero.pos = { x: chaser.pos.x, y: chaser.pos.y + 120 };
+          }
+          const cmds = decideCompanionCommands(ctx, hero);
+          if (cmds.some((c) => c.type === 'cast_skill' && c.slot === 'E')) {
+            castEWhileRetreating = true;
+          }
+        },
+      }),
+    });
+
+    retreatWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 8 * SIM_TICK_RATE && !castEWhileRetreating; i += 1) {
+      retreatWorld.step();
+    }
+    expect(retreatTriggered).toBe(true);
+    expect(castEWhileRetreating).toBe(true);
+  });
 });
