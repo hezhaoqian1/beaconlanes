@@ -1183,6 +1183,7 @@ export class BattleScene extends Phaser.Scene {
         snap.lifelineCooldownRemainingSeconds > 0
       ) {
         this.soundEngine.triggerAlertCue('item_lifeline_proc', view.tick);
+        this.battlefieldRenderer?.showItemPassiveProc?.(playerHero.pos, 'lifeline');
       }
       if (
         this.prevUnyieldingArmed &&
@@ -1191,6 +1192,7 @@ export class BattleScene extends Phaser.Scene {
         snap.unyieldingCooldownRemainingSeconds > 0
       ) {
         this.soundEngine.triggerAlertCue('item_unyielding_proc', view.tick);
+        this.battlefieldRenderer?.showItemPassiveProc?.(playerHero.pos, 'unyielding');
       }
     }
     this.prevLifelineArmed = playerHero.alive && snap.hasLifelineBastion && snap.lifelineReady;

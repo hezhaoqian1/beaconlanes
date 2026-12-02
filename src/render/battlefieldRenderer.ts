@@ -702,6 +702,65 @@ export class BattlefieldRenderer {
     });
   }
 
+  showItemPassiveProc(pos: Vec2, kind: 'lifeline' | 'unyielding'): void {
+    if (this.destroyed || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      return;
+    }
+    if (kind === 'lifeline') {
+      this.spawnEffect({
+        kind: 'pillar',
+        x: pos.x,
+        y: pos.y,
+        endX: pos.x,
+        endY: pos.y,
+        angle: 0,
+        startRadius: 20,
+        endRadius: 96,
+        color: COLOR_AMBER_GOLD,
+        duration: 0.52,
+      });
+      this.spawnEffect({
+        kind: 'ring',
+        x: pos.x,
+        y: pos.y,
+        endX: pos.x,
+        endY: pos.y,
+        angle: 0,
+        startRadius: 18,
+        endRadius: 122,
+        color: 0xffe494,
+        duration: 0.62,
+      });
+      this.spawnFloatingText(pos.x, pos.y - 64, '★ 镇岳护盾!', '#ffe896', 1.22, 1.25, true);
+      return;
+    }
+    this.spawnEffect({
+      kind: 'ring',
+      x: pos.x,
+      y: pos.y,
+      endX: pos.x,
+      endY: pos.y,
+      angle: 0,
+      startRadius: 14,
+      endRadius: 92,
+      color: 0x3de09a,
+      duration: 0.54,
+    });
+    this.spawnEffect({
+      kind: 'ring',
+      x: pos.x,
+      y: pos.y,
+      endX: pos.x,
+      endY: pos.y,
+      angle: 0,
+      startRadius: 8,
+      endRadius: 62,
+      color: 0xaef7d5,
+      duration: 0.42,
+    });
+    this.spawnFloatingText(pos.x, pos.y - 60, '✦ 不屈回春!', '#8bf7c7', 1.16, 1.15, true);
+  }
+
   render(
     view: SimWorldView,
     events: readonly SimEvent[],
