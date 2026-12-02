@@ -26,6 +26,7 @@ import {
   parseHexColor,
 } from '../contractsAdapter';
 import { MAX_HERO_LEVEL } from '../types';
+import { ALL_DOCTRINE_IDS } from '../../sim/core/doctrine';
 import { MAX_ATTACK_SPEED, MAX_CDR, computeHeroStats } from '../../sim/items/stats';
 import type {
   BossDefinition,
@@ -616,6 +617,35 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(fallbackPaths).toHaveLength(1);
     expect(fallbackPaths[0]!.items).toEqual(syntheticHero.recommendedItems);
     expectDeepFrozen(fallbackPaths, 'fallbackPaths');
+  });
+
+  it('annotates all 8 heroes buildPaths with valid, disjoint W6/W11 synergyDoctrines covering all 9 canonical doctrines', () => {
+    const validDoctrineSet = new Set<string>(ALL_DOCTRINE_IDS);
+    const coveredDoctrines = new Set<string>();
+
+    for (const hero of HERO_LIST) {
+      const paths = getHeroBuildPaths(hero);
+      expect(paths).toHaveLength(2);
+      const [pathA, pathB] = paths;
+      for (const path of paths) {
+        expect(path.synergyDoctrines).toBeDefined();
+        expect(path.synergyDoctrines!.length).toBeGreaterThanOrEqual(3);
+        expect(new Set(path.synergyDoctrines).size).toBe(
+          path.synergyDoctrines!.length,
+        );
+        for (const docId of path.synergyDoctrines!) {
+          expect(validDoctrineSet.has(docId)).toBe(true);
+          coveredDoctrines.add(docId);
+        }
+      }
+      // Path A and Path B must have disjoint doctrine affinities so active W6/W11 doctrines guide a crisp route choice
+      const setA = new Set<string>(pathA!.synergyDoctrines!);
+      const overlap = pathB!.synergyDoctrines!.filter((id) => setA.has(id));
+      expect(overlap).toEqual([]);
+    }
+
+    // All 9 canonical doctrines must be referenced across the 8-hero dual-build roster
+    expect(coveredDoctrines.size).toBe(ALL_DOCTRINE_IDS.length);
   });
 
   it('maintains coherent base stats, growth curves, and role differentiation', () => {
