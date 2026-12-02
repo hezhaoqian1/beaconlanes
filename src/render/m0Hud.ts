@@ -229,11 +229,10 @@ const HUD_CSS = `
 }
 .bl-hud-panel {
   pointer-events: auto;
-  background: rgba(11, 16, 36, 0.84);
+  background: rgba(11, 16, 36, 0.92);
   border: 1px solid rgba(242, 184, 75, 0.45);
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(4, 7, 18, 0.62), inset 0 1px 0 rgba(255, 240, 200, 0.1);
-  backdrop-filter: blur(8px);
 }
 
 /* Top-left minimap */
@@ -632,7 +631,10 @@ const HUD_CSS = `
   left: 0;
   right: 0;
   bottom: 0;
-  height: 0%;
+  height: 100%;
+  transform-origin: bottom center;
+  transform: scaleY(0);
+  will-change: transform;
   background: rgba(6, 10, 24, 0.78);
   border-top: 1px solid rgba(242, 184, 75, 0.5);
   z-index: 3;
@@ -743,9 +745,8 @@ const HUD_CSS = `
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid rgba(242, 184, 75, 0.56);
-  background: linear-gradient(180deg, rgba(14, 22, 50, 0.92), rgba(9, 14, 34, 0.94));
+  background: linear-gradient(180deg, rgba(14, 22, 50, 0.95), rgba(9, 14, 34, 0.96));
   box-shadow: 0 8px 24px rgba(4, 7, 18, 0.68), inset 0 1px 0 rgba(255, 238, 196, 0.14);
-  backdrop-filter: blur(8px);
   white-space: nowrap;
   overflow: hidden;
   transition: top 160ms ease, border-color 140ms ease;
@@ -1007,8 +1008,7 @@ const HUD_CSS = `
   flex: 0 1 auto;
   min-width: 0;
   box-shadow: 0 6px 18px rgba(4, 7, 18, 0.68);
-  backdrop-filter: blur(8px);
-  transition: transform 90ms ease, filter 120ms ease;
+  transition: transform 90ms ease;
 }
 .bl-hud-breach-strip.is-compact .bl-hud-breach-chip {
   padding: 5px 8px;
@@ -1037,16 +1037,17 @@ const HUD_CSS = `
   border-color: #ff3b5c;
   color: #ffe2e8;
   box-shadow: 0 0 18px rgba(255, 59, 92, 0.62), 0 6px 20px rgba(4, 7, 18, 0.78);
+  will-change: opacity, transform;
   animation: bl-breach-glow 0.92s ease-in-out infinite;
 }
 @keyframes bl-breach-glow {
   0%, 100% {
-    box-shadow: 0 0 12px rgba(255, 59, 92, 0.48), 0 6px 20px rgba(4, 7, 18, 0.78);
-    filter: brightness(1);
+    opacity: 0.92;
+    transform: scale(1);
   }
   50% {
-    box-shadow: 0 0 26px rgba(255, 59, 92, 0.92), 0 6px 20px rgba(4, 7, 18, 0.82);
-    filter: brightness(1.16);
+    opacity: 1;
+    transform: scale(1.025);
   }
 }
 .bl-hud-breach-dot {
@@ -2226,11 +2227,11 @@ const HUD_CSS = `
 @keyframes bl-danger-pulse {
   0%, 100% {
     transform: scale(1);
-    filter: brightness(1);
+    opacity: 0.92;
   }
   50% {
     transform: scale(1.03);
-    filter: brightness(1.18);
+    opacity: 1;
   }
 }
 .bl-hud-edge-alert.is-left.is-critical,
@@ -2268,14 +2269,15 @@ const HUD_CSS = `
 /* Non-wobbling golden spotlight pulse on real HUD targets (Q/F, Repair, hottest Lane pill) */
 .is-guide-pulse {
   border-color: #ffe07d !important;
+  box-shadow: 0 0 0 1.5px rgba(255, 224, 125, 0.88), 0 0 18px rgba(242, 184, 75, 0.75) !important;
   animation: bl-guide-glow 1.15s ease-in-out infinite !important;
 }
 @keyframes bl-guide-glow {
   0%, 100% {
-    box-shadow: 0 0 0 1px rgba(255, 224, 125, 0.72), 0 0 12px rgba(242, 184, 75, 0.55);
+    opacity: 0.88;
   }
   50% {
-    box-shadow: 0 0 0 2px rgba(255, 236, 158, 0.98), 0 0 24px rgba(255, 210, 88, 0.95);
+    opacity: 1;
   }
 }
 .bl-hud-onboarding.is-visible {
@@ -2552,11 +2554,14 @@ export class M0Hud {
     mid: -99999,
     right: -99999,
   };
+  private readonly hudTowersScratch: UnitState[] = [];
   private readonly minimapTowers: UnitState[] = [];
   private readonly minimapHeroes: UnitState[] = [];
   private readonly minimapMajorUnits: UnitState[] = [];
   private readonly minimapAllyCoords: number[] = [];
   private readonly minimapEnemyCoords: number[] = [];
+  private minimapStaticCanvas: HTMLCanvasElement | null = null;
+  private minimapStaticKey = '';
   private lastTowerSummaryText = '';
   private readonly campBtn: HTMLButtonElement;
   private readonly scoreboardBtn: HTMLButtonElement;
@@ -4385,7 +4390,8 @@ export class M0Hud {
     let worstTowerRatio = 1;
     let rebuildReadyTower: UnitState | null = null;
     let rebuildWaitingTower: UnitState | null = null;
-    const towers: UnitState[] = [];
+    const towers = this.hudTowersScratch;
+    towers.length = 0;
 
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
@@ -4461,9 +4467,9 @@ export class M0Hud {
       this.endMinimapDrag(false);
     }
 
-    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 80+ active units);
+    // [R7-BUG-6] Throttle 2x-DPR Canvas2D minimap to 30Hz normally (15Hz at 45+ active units);
     // keep 60Hz while player actively drags across the minimap for crisp viewport tracking.
-    const minimapInterval = this.minimapDragging ? 1 : view.units.length >= 80 ? 4 : 2;
+    const minimapInterval = this.minimapDragging ? 1 : view.units.length >= 45 ? 4 : 2;
     if (this.minimapFrameSkip % minimapInterval === 0) {
       this.drawMinimap(view, alerts, viewport);
     }
@@ -4489,11 +4495,14 @@ export class M0Hud {
     this.cleanupListeners.length = 0;
 
     this.root.remove();
+    this.hudTowersScratch.length = 0;
     this.minimapTowers.length = 0;
     this.minimapHeroes.length = 0;
     this.minimapMajorUnits.length = 0;
     this.minimapAllyCoords.length = 0;
     this.minimapEnemyCoords.length = 0;
+    this.minimapStaticCanvas = null;
+    this.minimapStaticKey = '';
 
     activeHudCount = Math.max(0, activeHudCount - 1);
     if (activeHudCount === 0 && typeof document !== 'undefined') {
@@ -5138,10 +5147,10 @@ export class M0Hud {
       }
     }
 
-    this.breachStripEl.classList.toggle('is-visible', anyBreachVisible);
     const laneChromeKey = `${isMultiLane ? 1 : 0}|${useCompactBreach ? 1 : 0}|${anyBreachVisible ? 1 : 0}|${topEdgeAlertVisible ? 1 : 0}`;
     if (laneChromeKey !== this.lastLaneChromeStateKey) {
       this.lastLaneChromeStateKey = laneChromeKey;
+      this.breachStripEl.classList.toggle('is-visible', anyBreachVisible);
       this.lanePillWrap.classList.toggle('is-hidden', !isMultiLane);
       this.breachStripEl.classList.toggle('is-compact', useCompactBreach);
       this.root.classList.toggle('has-breach-strip', anyBreachVisible);
@@ -5186,7 +5195,7 @@ export class M0Hud {
     const xp = hero.xp ?? 0;
     const xpToNext = hero.xpToNext ?? 100;
     const xpPct = xpToNext > 0 ? clamp((xp / xpToNext) * 100, 0, 100) : 100;
-    const xpWidth = `${xpPct.toFixed(1)}%`;
+    const xpWidth = `${(Math.round(xpPct * 2) / 2).toFixed(1)}%`;
     if (xpWidth !== this.lastHeroXpWidth) {
       this.lastHeroXpWidth = xpWidth;
       this.heroXpFillEl.style.width = xpWidth;
@@ -5199,13 +5208,13 @@ export class M0Hud {
     const hpPct = clamp((hp / totalPool) * 100, 0, 100);
     const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
 
-    const hpWidth = `${hpPct.toFixed(1)}%`;
+    const hpWidth = `${(Math.round(hpPct * 2) / 2).toFixed(1)}%`;
     if (hpWidth !== this.lastHeroHpWidth) {
       this.lastHeroHpWidth = hpWidth;
       this.heroHpFillEl.style.width = hpWidth;
       this.heroShieldFillEl.style.left = hpWidth;
     }
-    const shieldWidth = `${shieldPct.toFixed(1)}%`;
+    const shieldWidth = `${(Math.round(shieldPct * 2) / 2).toFixed(1)}%`;
     if (shieldWidth !== this.lastHeroShieldWidth) {
       this.lastHeroShieldWidth = shieldWidth;
       this.heroShieldFillEl.style.width = shieldWidth;
@@ -5222,7 +5231,7 @@ export class M0Hud {
     const maxMana = Math.max(1, hero.maxMana);
     const mana = Math.max(0, hero.mana);
     const manaPct = clamp((mana / maxMana) * 100, 0, 100);
-    const manaWidth = `${manaPct.toFixed(1)}%`;
+    const manaWidth = `${(Math.round(manaPct * 2) / 2).toFixed(1)}%`;
     if (manaWidth !== this.lastHeroManaWidth) {
       this.lastHeroManaWidth = manaWidth;
       this.heroManaFillEl.style.width = manaWidth;
@@ -5292,23 +5301,25 @@ export class M0Hud {
         refs.button.classList.toggle('is-oom', isOom);
       }
 
-      let nextMaskHeight: string;
+      let nextMaskTransform: string;
       let nextCdText: string;
       if (isLocked) {
-        nextMaskHeight = '100%';
+        nextMaskTransform = 'scaleY(1)';
         nextCdText = refs.spec.unlockLevel ? `Lv.${refs.spec.unlockLevel}` : '未解锁';
       } else if (onCd) {
         const cdSec = cdTicks / SIM_TICK_RATE;
-        const pct = clamp((cdTicks / Math.max(1, this.observedMaxCdTicks[slot])) * 100, 0, 100);
-        nextMaskHeight = `${pct.toFixed(1)}%`;
+        const ratio = clamp(cdTicks / Math.max(1, this.observedMaxCdTicks[slot]), 0, 1);
+        // Quantize to 2% steps (~1.2px on 64px card) using GPU-composited scaleY (zero layout recalc)
+        const snapped = Math.round(ratio * 50) / 50;
+        nextMaskTransform = `scaleY(${snapped.toFixed(2)})`;
         nextCdText = cdSec >= 1 ? `${Math.ceil(cdSec)}` : cdSec.toFixed(1);
       } else {
-        nextMaskHeight = '0%';
+        nextMaskTransform = 'scaleY(0)';
         nextCdText = '';
       }
-      if (nextMaskHeight !== refs.lastCdMaskHeight) {
-        refs.lastCdMaskHeight = nextMaskHeight;
-        refs.cdMask.style.height = nextMaskHeight;
+      if (nextMaskTransform !== refs.lastCdMaskHeight) {
+        refs.lastCdMaskHeight = nextMaskTransform;
+        refs.cdMask.style.transform = nextMaskTransform;
       }
       if (nextCdText !== refs.lastCdText) {
         refs.lastCdText = nextCdText;
@@ -6256,20 +6267,6 @@ export class M0Hud {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Night-sky background
-    ctx.fillStyle = '#090e20';
-    ctx.fillRect(0, 0, w, h);
-
-    // Subtle astrolabe crosshairs
-    ctx.strokeStyle = 'rgba(56, 80, 138, 0.28)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(w * 0.5, 6);
-    ctx.lineTo(w * 0.5, h - 6);
-    ctx.moveTo(6, h * 0.5);
-    ctx.lineTo(w - 6, h * 0.5);
-    ctx.stroke();
-
     // Aspect-preserving map transform with padding (shared single source of truth with pointer-to-world)
     const proj =
       this.lastMinimapProjection.mapWidth === view.mapWidth &&
@@ -6285,75 +6282,118 @@ export class M0Hud {
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
     const isTwinAltar = lanes.length === 2 && !lanes.includes('mid');
     const activePrepIntel = view.phase === 'prep' ? this.upcomingWaveIntel : null;
-    const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
-    if (lanes.length > 1) {
-      ctx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
-      ctx.lineWidth = 2;
-      for (let c = 0; c < mapCfg.woodlandCrossings.length; c++) {
-        const path = mapCfg.woodlandCrossings[c];
-        ctx.beginPath();
-        for (let p = 0; p < path.length; p++) {
-          const px = mapX(path[p].x);
-          const py = mapY(path[p].y);
-          if (p === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+
+    // Cache static minimap backdrop (sky, crosshairs, woodland crossings, Twin-Altar axis) once per layout
+    const drawStaticBackdrop = (targetCtx: CanvasRenderingContext2D): void => {
+      targetCtx.fillStyle = '#090e20';
+      targetCtx.fillRect(0, 0, w, h);
+
+      targetCtx.strokeStyle = 'rgba(56, 80, 138, 0.28)';
+      targetCtx.lineWidth = 1;
+      targetCtx.beginPath();
+      targetCtx.moveTo(w * 0.5, 6);
+      targetCtx.lineTo(w * 0.5, h - 6);
+      targetCtx.moveTo(6, h * 0.5);
+      targetCtx.lineTo(w - 6, h * 0.5);
+      targetCtx.stroke();
+
+      if (lanes.length > 1) {
+        const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
+        targetCtx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
+        targetCtx.lineWidth = 2;
+        for (let c = 0; c < mapCfg.woodlandCrossings.length; c++) {
+          const path = mapCfg.woodlandCrossings[c];
+          targetCtx.beginPath();
+          for (let p = 0; p < path.length; p++) {
+            const px = mapX(path[p].x);
+            const py = mapY(path[p].y);
+            if (p === 0) targetCtx.moveTo(px, py);
+            else targetCtx.lineTo(px, py);
+          }
+          targetCtx.stroke();
         }
-        ctx.stroke();
+        if (isTwinAltar) {
+          const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
+          const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
+          const rx = mapX(TWIN_ALTAR_SPEC.raiderSpawnPos.x);
+          const ry = mapY(TWIN_ALTAR_SPEC.raiderSpawnPos.y);
+          targetCtx.strokeStyle = 'rgba(130, 96, 198, 0.35)';
+          targetCtx.lineWidth = 1.5;
+          targetCtx.beginPath();
+          targetCtx.moveTo(rx, ry);
+          targetCtx.lineTo(ax, ay);
+          targetCtx.stroke();
+
+          targetCtx.fillStyle = '#9c5cff';
+          targetCtx.beginPath();
+          targetCtx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+          targetCtx.fill();
+        }
       }
-      // Twin-Altar central rift axis & live Astral Altar marker
-      if (isTwinAltar) {
-        const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
-        const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
-        const rx = mapX(TWIN_ALTAR_SPEC.raiderSpawnPos.x);
-        const ry = mapY(TWIN_ALTAR_SPEC.raiderSpawnPos.y);
-        ctx.strokeStyle = 'rgba(130, 96, 198, 0.35)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(rx, ry);
-        ctx.lineTo(ax, ay);
-        ctx.stroke();
+    };
 
-        // Central north raider rift marker
-        ctx.fillStyle = '#9c5cff';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Live Central Astral Altar ring/diamond
-        const av = this.currentAltarView;
-        const altarColor =
-          av?.owner === 'ally'
-            ? '#3de09a'
-            : av?.owner === 'enemy'
-              ? '#ff3b5c'
-              : av?.contested
-                ? '#f5c443'
-                : av && av.control > 0
-                  ? '#6ee7b7'
-                  : av && av.control < 0
-                    ? '#ff6b86'
-                    : '#d6b36a';
-        ctx.strokeStyle = altarColor;
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(ax, ay, Math.max(6, TWIN_ALTAR_SPEC.radius * scale), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = altarColor;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay - 4.2);
-        ctx.lineTo(ax + 4.2, ay);
-        ctx.lineTo(ax, ay + 4.2);
-        ctx.lineTo(ax - 4.2, ay);
-        ctx.closePath();
-        ctx.fill();
-
-        if (activePrepIntel?.altarContestActive && !(av?.active)) {
-          ctx.strokeStyle = `rgba(245, 196, 67, ${(0.48 + pulse * 0.36).toFixed(2)})`;
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.arc(ax, ay, Math.max(8.5, TWIN_ALTAR_SPEC.radius * scale + 2.5 + pulse * 2.2), 0, Math.PI * 2);
-          ctx.stroke();
+    const canUseStaticCache =
+      typeof document !== 'undefined' && typeof ctx.drawImage === 'function';
+    if (canUseStaticCache) {
+      const staticKey = `${w}x${h}:${dpr}:${view.mapWidth}x${view.mapHeight}:${lanes.join(',')}`;
+      if (!this.minimapStaticCanvas || this.minimapStaticKey !== staticKey) {
+        const off = this.minimapStaticCanvas ?? document.createElement('canvas');
+        off.width = Math.round(w * dpr);
+        off.height = Math.round(h * dpr);
+        const offCtx = off.getContext('2d');
+        if (offCtx) {
+          offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          drawStaticBackdrop(offCtx);
+          this.minimapStaticCanvas = off;
+          this.minimapStaticKey = staticKey;
         }
+      }
+      if (this.minimapStaticCanvas && this.minimapStaticKey === staticKey) {
+        ctx.drawImage(this.minimapStaticCanvas, 0, 0, w, h);
+      } else {
+        drawStaticBackdrop(ctx);
+      }
+    } else {
+      drawStaticBackdrop(ctx);
+    }
+
+    if (lanes.length > 1 && isTwinAltar) {
+      // Live Central Astral Altar ring/diamond
+      const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
+      const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
+      const av = this.currentAltarView;
+      const altarColor =
+        av?.owner === 'ally'
+          ? '#3de09a'
+          : av?.owner === 'enemy'
+            ? '#ff3b5c'
+            : av?.contested
+              ? '#f5c443'
+              : av && av.control > 0
+                ? '#6ee7b7'
+                : av && av.control < 0
+                  ? '#ff6b86'
+                  : '#d6b36a';
+      ctx.strokeStyle = altarColor;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(ax, ay, Math.max(6, TWIN_ALTAR_SPEC.radius * scale), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = altarColor;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay - 4.2);
+      ctx.lineTo(ax + 4.2, ay);
+      ctx.lineTo(ax, ay + 4.2);
+      ctx.lineTo(ax - 4.2, ay);
+      ctx.closePath();
+      ctx.fill();
+
+      if (activePrepIntel?.altarContestActive && !(av?.active)) {
+        ctx.strokeStyle = `rgba(245, 196, 67, ${(0.48 + pulse * 0.36).toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(ax, ay, Math.max(8.5, TWIN_ALTAR_SPEC.radius * scale + 2.5 + pulse * 2.2), 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
 

@@ -73,6 +73,7 @@ interface FloatingTextItem {
   pendingText: string;
   pendingColor: string;
   dirty: boolean;
+  texCooldown: number;
 }
 
 interface TrackedDetonationZone {
@@ -97,6 +98,8 @@ const COLOR_DANGER_RED = 0xff3b5c;
 const MAX_TRANSIENT_EFFECTS = 64;
 const FLOATING_TEXT_POOL_SIZE = 28;
 const MAX_FLOAT_TEXT_SPAWNS_PER_FRAME = 10;
+const BREACH_LABEL_COUNT_REFRESH_SEC = 0.45;
+const MINION_TEX_SIZE = 96;
 const DAMAGE_MERGE_WINDOW_SEC = 0.3;
 const DAMAGE_MIN_SEP_X = 56;
 const DAMAGE_MIN_SEP_Y = 22;
@@ -148,6 +151,31 @@ function hashStep(state: number): number {
   return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
 }
 
+const UNIT_CIRCLE_LUT = new Map<number, Float64Array>();
+let POLY_VERTS_SCRATCH = new Float64Array(128);
+
+function getUnitCircleLut(sides: number): Float64Array {
+  let lut = UNIT_CIRCLE_LUT.get(sides);
+  if (!lut) {
+    lut = new Float64Array(sides * 2);
+    for (let i = 0; i < sides; i++) {
+      const a = (TAU * i) / sides;
+      lut[i * 2] = Math.cos(a);
+      lut[i * 2 + 1] = Math.sin(a);
+    }
+    UNIT_CIRCLE_LUT.set(sides, lut);
+  }
+  return lut;
+}
+
+function ensurePolyScratch(count: number): Float64Array {
+  const needed = count * 2;
+  if (POLY_VERTS_SCRATCH.length < needed) {
+    POLY_VERTS_SCRATCH = new Float64Array(Math.max(needed, POLY_VERTS_SCRATCH.length * 2));
+  }
+  return POLY_VERTS_SCRATCH;
+}
+
 function drawRegularPolygon(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -158,22 +186,45 @@ function drawRegularPolygon(
   fill: boolean,
   stroke: boolean,
 ): void {
-  g.beginPath();
-  for (let i = 0; i < sides; i++) {
-    const a = rotation + (TAU * i) / sides;
-    const px = cx + Math.cos(a) * radius;
-    const py = cy + Math.sin(a) * radius;
-    if (i === 0) {
-      g.moveTo(px, py);
-    } else {
-      g.lineTo(px, py);
+  if (sides < 3 || (!fill && !stroke)) {
+    return;
+  }
+  const lut = getUnitCircleLut(sides);
+  const verts = ensurePolyScratch(sides);
+  if (rotation === 0) {
+    for (let i = 0; i < sides; i++) {
+      const idx = i * 2;
+      verts[idx] = cx + lut[idx] * radius;
+      verts[idx + 1] = cy + lut[idx + 1] * radius;
+    }
+  } else {
+    const rc = Math.cos(rotation);
+    const rs = Math.sin(rotation);
+    for (let i = 0; i < sides; i++) {
+      const idx = i * 2;
+      const ux = lut[idx];
+      const uy = lut[idx + 1];
+      verts[idx] = cx + (ux * rc - uy * rs) * radius;
+      verts[idx + 1] = cy + (ux * rs + uy * rc) * radius;
     }
   }
-  g.closePath();
+
   if (fill) {
-    g.fillPath();
+    const x0 = verts[0];
+    const y0 = verts[1];
+    for (let i = 1; i < sides - 1; i++) {
+      const idx = i * 2;
+      g.fillTriangle(x0, y0, verts[idx], verts[idx + 1], verts[idx + 2], verts[idx + 3]);
+    }
   }
   if (stroke) {
+    g.beginPath();
+    g.moveTo(verts[0], verts[1]);
+    for (let i = 1; i < sides; i++) {
+      const idx = i * 2;
+      g.lineTo(verts[idx], verts[idx + 1]);
+    }
+    g.closePath();
     g.strokePath();
   }
 }
@@ -188,24 +239,34 @@ function drawPolyEllipse(
   fill = true,
   stroke = false,
 ): void {
+  if (sides < 3 || (!fill && !stroke)) {
+    return;
+  }
   const rx = width * 0.5;
   const ry = height * 0.5;
-  g.beginPath();
+  const lut = getUnitCircleLut(sides);
+  const verts = ensurePolyScratch(sides);
   for (let i = 0; i < sides; i++) {
-    const a = (TAU * i) / sides;
-    const px = cx + Math.cos(a) * rx;
-    const py = cy + Math.sin(a) * ry;
-    if (i === 0) {
-      g.moveTo(px, py);
-    } else {
-      g.lineTo(px, py);
+    const idx = i * 2;
+    verts[idx] = cx + lut[idx] * rx;
+    verts[idx + 1] = cy + lut[idx + 1] * ry;
+  }
+  if (fill) {
+    const x0 = verts[0];
+    const y0 = verts[1];
+    for (let i = 1; i < sides - 1; i++) {
+      const idx = i * 2;
+      g.fillTriangle(x0, y0, verts[idx], verts[idx + 1], verts[idx + 2], verts[idx + 3]);
     }
   }
-  g.closePath();
-  if (fill) {
-    g.fillPath();
-  }
   if (stroke) {
+    g.beginPath();
+    g.moveTo(verts[0], verts[1]);
+    for (let i = 1; i < sides; i++) {
+      const idx = i * 2;
+      g.lineTo(verts[idx], verts[idx + 1]);
+    }
+    g.closePath();
     g.strokePath();
   }
 }
@@ -242,16 +303,19 @@ function drawArcPoly(
     return;
   }
   const steps = Math.max(2, Math.ceil((absSweep / TAU) * fullCircleSegments));
+  const stepAngle = sweepAngle / steps;
+  const dc = Math.cos(stepAngle);
+  const ds = Math.sin(stepAngle);
+  let c = Math.cos(startAngle);
+  let s = Math.sin(startAngle);
   g.beginPath();
-  for (let i = 0; i <= steps; i++) {
-    const a = startAngle + (sweepAngle * i) / steps;
-    const px = cx + Math.cos(a) * radius;
-    const py = cy + Math.sin(a) * radius;
-    if (i === 0) {
-      g.moveTo(px, py);
-    } else {
-      g.lineTo(px, py);
-    }
+  g.moveTo(cx + c * radius, cy + s * radius);
+  for (let i = 1; i <= steps; i++) {
+    const nc = c * dc - s * ds;
+    const ns = s * dc + c * ds;
+    c = nc;
+    s = ns;
+    g.lineTo(cx + c * radius, cy + s * radius);
   }
   g.strokePath();
 }
@@ -264,17 +328,25 @@ function drawDashedCircle(
   segments: number,
   phaseOffset = 0,
 ): void {
+  if (segments <= 0 || radius <= 0.1) {
+    return;
+  }
   const step = TAU / segments;
-  const halfDash = step * 0.28;
+  const dashAngle = step * 0.56;
+  const stepCos = Math.cos(step);
+  const stepSin = Math.sin(step);
+  const dashCos = Math.cos(dashAngle);
+  const dashSin = Math.sin(dashAngle);
+  let c = Math.cos(phaseOffset);
+  let s = Math.sin(phaseOffset);
   for (let i = 0; i < segments; i++) {
-    const a0 = phaseOffset + i * step;
-    const a1 = a0 + halfDash;
-    const a2 = a0 + halfDash * 2;
-    g.beginPath();
-    g.moveTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius);
-    g.lineTo(cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius);
-    g.lineTo(cx + Math.cos(a2) * radius, cy + Math.sin(a2) * radius);
-    g.strokePath();
+    const cEnd = c * dashCos - s * dashSin;
+    const sEnd = s * dashCos + c * dashSin;
+    g.lineBetween(cx + c * radius, cy + s * radius, cx + cEnd * radius, cy + sEnd * radius);
+    const nc = c * stepCos - s * stepSin;
+    const ns = s * stepCos + c * stepSin;
+    c = nc;
+    s = ns;
   }
 }
 
@@ -288,23 +360,36 @@ function drawFourPointStar(
   fill: boolean,
   stroke: boolean,
 ): void {
-  g.beginPath();
+  if (!fill && !stroke) {
+    return;
+  }
+  const lut = getUnitCircleLut(8);
+  const verts = ensurePolyScratch(8);
+  const rc = Math.cos(rotation);
+  const rs = Math.sin(rotation);
   for (let i = 0; i < 8; i++) {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const a = rotation + (Math.PI * i) / 4;
-    const px = cx + Math.cos(a) * r;
-    const py = cy + Math.sin(a) * r;
-    if (i === 0) {
-      g.moveTo(px, py);
-    } else {
-      g.lineTo(px, py);
+    const r = (i & 1) === 0 ? outerR : innerR;
+    const idx = i * 2;
+    const ux = lut[idx];
+    const uy = lut[idx + 1];
+    verts[idx] = cx + (ux * rc - uy * rs) * r;
+    verts[idx + 1] = cy + (ux * rs + uy * rc) * r;
+  }
+  if (fill) {
+    for (let i = 0; i < 8; i++) {
+      const idx = i * 2;
+      const nextIdx = ((i + 1) & 7) * 2;
+      g.fillTriangle(cx, cy, verts[idx], verts[idx + 1], verts[nextIdx], verts[nextIdx + 1]);
     }
   }
-  g.closePath();
-  if (fill) {
-    g.fillPath();
-  }
   if (stroke) {
+    g.beginPath();
+    g.moveTo(verts[0], verts[1]);
+    for (let i = 1; i < 8; i++) {
+      const idx = i * 2;
+      g.lineTo(verts[idx], verts[idx + 1]);
+    }
+    g.closePath();
     g.strokePath();
   }
 }
@@ -326,16 +411,28 @@ function drawRotatedQuad(
   fill: boolean,
   stroke: boolean,
 ): void {
-  g.beginPath();
-  g.moveTo(cx + x0 * cos - y0 * sin, cy + x0 * sin + y0 * cos);
-  g.lineTo(cx + x1 * cos - y1 * sin, cy + x1 * sin + y1 * cos);
-  g.lineTo(cx + x2 * cos - y2 * sin, cy + x2 * sin + y2 * cos);
-  g.lineTo(cx + x3 * cos - y3 * sin, cy + x3 * sin + y3 * cos);
-  g.closePath();
+  if (!fill && !stroke) {
+    return;
+  }
+  const p0x = cx + x0 * cos - y0 * sin;
+  const p0y = cy + x0 * sin + y0 * cos;
+  const p1x = cx + x1 * cos - y1 * sin;
+  const p1y = cy + x1 * sin + y1 * cos;
+  const p2x = cx + x2 * cos - y2 * sin;
+  const p2y = cy + x2 * sin + y2 * cos;
+  const p3x = cx + x3 * cos - y3 * sin;
+  const p3y = cy + x3 * sin + y3 * cos;
   if (fill) {
-    g.fillPath();
+    g.fillTriangle(p0x, p0y, p1x, p1y, p2x, p2y);
+    g.fillTriangle(p0x, p0y, p2x, p2y, p3x, p3y);
   }
   if (stroke) {
+    g.beginPath();
+    g.moveTo(p0x, p0y);
+    g.lineTo(p1x, p1y);
+    g.lineTo(p2x, p2y);
+    g.lineTo(p3x, p3y);
+    g.closePath();
     g.strokePath();
   }
 }
@@ -348,9 +445,20 @@ function drawRotatedQuad(
 export class BattlefieldRenderer {
   private readonly scene: Phaser.Scene;
   private readonly bgGraphics: Phaser.GameObjects.Graphics;
+  private bgRenderTexture: Phaser.GameObjects.RenderTexture | null = null;
   private readonly groundGraphics: Phaser.GameObjects.Graphics;
   private readonly unitGraphics: Phaser.GameObjects.Graphics;
   private readonly fxGraphics: Phaser.GameObjects.Graphics;
+
+  private minionSpritesReady = false;
+  private minionSpritesSupported: boolean | null = null;
+  private readonly minionShadowPool: Phaser.GameObjects.Image[] = [];
+  private readonly minionBodyPool: Phaser.GameObjects.Image[] = [];
+  private readonly leakBadgePool: Phaser.GameObjects.Image[] = [];
+  private minionShadowUsed = 0;
+  private minionBodyUsed = 0;
+  private leakBadgeUsed = 0;
+  private readonly breachLabelThrottle = new Map<EntityId, { count: number; updatedAt: number }>();
 
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly unitLabels = new Map<EntityId, Phaser.GameObjects.Text>();
@@ -447,6 +555,7 @@ export class BattlefieldRenderer {
         pendingText: '',
         pendingColor: '#ffd966',
         dirty: false,
+        texCooldown: 0,
       });
     }
   }
@@ -482,6 +591,7 @@ export class BattlefieldRenderer {
       item.accumulatedAmount = 0;
       item.pendingText = '';
       item.dirty = false;
+      item.texCooldown = 0;
       item.text.setVisible(false);
     }
     for (const label of this.unitLabels.values()) {
@@ -492,7 +602,26 @@ export class BattlefieldRenderer {
     this.seenLabelIdsScratch.clear();
     this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
+    this.breachLabelThrottle.clear();
 
+    for (let i = 0; i < this.minionShadowPool.length; i++) {
+      this.minionShadowPool[i].setVisible(false);
+    }
+    for (let i = 0; i < this.minionBodyPool.length; i++) {
+      this.minionBodyPool[i].setVisible(false);
+    }
+    for (let i = 0; i < this.leakBadgePool.length; i++) {
+      this.leakBadgePool[i].setVisible(false);
+    }
+    this.minionShadowUsed = 0;
+    this.minionBodyUsed = 0;
+    this.leakBadgeUsed = 0;
+
+    if (this.bgRenderTexture) {
+      this.bgRenderTexture.destroy();
+      this.bgRenderTexture = null;
+    }
+    this.bgGraphics.setVisible(true);
     this.bgGraphics.clear();
     this.groundGraphics.clear();
     this.unitGraphics.clear();
@@ -685,10 +814,10 @@ export class BattlefieldRenderer {
     this.fxGraphics.clear();
 
     // 1. Dynamic ground layer: rifts, beacon aura, astral altar, prep-phase beacons, zones, aim preview
-    this.drawRiftVortices(view);
-    this.drawBeaconGroundAura(view);
+    this.drawRiftVortices(view, minX, maxX, minY, maxY);
+    this.drawBeaconGroundAura(view, minX, maxX, minY, maxY);
     if (altarView !== null) {
-      this.drawAstralAltar(altarView);
+      this.drawAstralAltar(altarView, minX, maxX, minY, maxY);
     }
     this.drawPrepRiftBeacon(view, upcomingIntel, altarView);
     this.drawZones(view.zones, minX, maxX, minY, maxY);
@@ -744,6 +873,9 @@ export class BattlefieldRenderer {
     this.computeLaneLeakThresholds(view.activeLanes, towers);
 
     this.seenLabelIdsScratch.clear();
+    this.minionShadowUsed = 0;
+    this.minionBodyUsed = 0;
+    this.leakBadgeUsed = 0;
     if (beaconUnit !== null) {
       this.drawBeaconUnit(beaconUnit);
     }
@@ -780,6 +912,7 @@ export class BattlefieldRenderer {
         this.drawLeakingEnemyMarker(b);
       }
     }
+    this.hideUnusedPooledSprites();
     let playerHero: UnitState | null = null;
     for (let i = 0; i < heroes.length; i++) {
       const h = heroes[i];
@@ -808,10 +941,28 @@ export class BattlefieldRenderer {
     }
     this.destroyed = true;
 
+    if (this.bgRenderTexture) {
+      this.bgRenderTexture.destroy();
+      this.bgRenderTexture = null;
+    }
     this.bgGraphics.destroy();
     this.groundGraphics.destroy();
     this.unitGraphics.destroy();
     this.fxGraphics.destroy();
+
+    for (let i = 0; i < this.minionShadowPool.length; i++) {
+      this.minionShadowPool[i].destroy();
+    }
+    this.minionShadowPool.length = 0;
+    for (let i = 0; i < this.minionBodyPool.length; i++) {
+      this.minionBodyPool[i].destroy();
+    }
+    this.minionBodyPool.length = 0;
+    for (let i = 0; i < this.leakBadgePool.length; i++) {
+      this.leakBadgePool[i].destroy();
+    }
+    this.leakBadgePool.length = 0;
+    this.breachLabelThrottle.clear();
 
     for (let i = 0; i < this.floatingTexts.length; i++) {
       this.floatingTexts[i].text.destroy();
@@ -933,6 +1084,7 @@ export class BattlefieldRenderer {
 
   private drawStaticBackground(view: SimWorldView): void {
     const g = this.bgGraphics;
+    g.setVisible(true);
     g.clear();
 
     const w = view.mapWidth;
@@ -1102,6 +1254,31 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, true, false);
     g.lineStyle(1.5, COLOR_BRASS_BRIGHT, 0.65);
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 84, 8, Math.PI / 8, false, true);
+
+    // Bake static background geometry once into a single GPU RenderTexture so Phaser never replays
+    // ~1,500 static Graphics commands on every frame. Falls back gracefully if renderTexture is absent.
+    const texW = Math.ceil(w + padX * 2);
+    const texH = Math.ceil(h + padY * 2);
+    const renderer = (this.scene.game?.renderer as { gl?: WebGLRenderingContext } | undefined);
+    const maxTexSize = renderer?.gl ? Number(renderer.gl.getParameter(0x0d33) || 4096) : 4096;
+    if (
+      typeof this.scene.add.renderTexture === 'function' &&
+      texW <= maxTexSize &&
+      texH <= maxTexSize
+    ) {
+      if (this.bgRenderTexture) {
+        this.bgRenderTexture.destroy();
+        this.bgRenderTexture = null;
+      }
+      const rt = this.scene.add.renderTexture(-padX, -padY, texW, texH).setOrigin(0, 0).setDepth(0);
+      rt.draw(g, padX, padY);
+      this.bgRenderTexture = rt;
+      g.clear();
+      g.setVisible(false);
+    } else if (this.bgRenderTexture) {
+      this.bgRenderTexture.destroy();
+      this.bgRenderTexture = null;
+    }
   }
 
   private drawStaticWoodlands(g: Phaser.GameObjects.Graphics, isTwinAltar: boolean): void {
@@ -1379,16 +1556,25 @@ export class BattlefieldRenderer {
     ny: number,
     halfW: number,
   ): void {
-    g.beginPath();
-    g.moveTo(a.x - nx * halfW, a.y - ny * halfW);
-    g.lineTo(a.x + nx * halfW, a.y + ny * halfW);
-    g.lineTo(b.x + nx * halfW, b.y + ny * halfW);
-    g.lineTo(b.x - nx * halfW, b.y - ny * halfW);
-    g.closePath();
-    g.fillPath();
+    const p0x = a.x - nx * halfW;
+    const p0y = a.y - ny * halfW;
+    const p1x = a.x + nx * halfW;
+    const p1y = a.y + ny * halfW;
+    const p2x = b.x + nx * halfW;
+    const p2y = b.y + ny * halfW;
+    const p3x = b.x - nx * halfW;
+    const p3y = b.y - ny * halfW;
+    g.fillTriangle(p0x, p0y, p1x, p1y, p2x, p2y);
+    g.fillTriangle(p0x, p0y, p2x, p2y, p3x, p3y);
   }
 
-  private drawRiftVortices(view: SimWorldView): void {
+  private drawRiftVortices(
+    view: SimWorldView,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     const g = this.groundGraphics;
     const t = this.elapsedTime;
     const rifts = this.getLaneRiftPositions(view);
@@ -1396,6 +1582,9 @@ export class BattlefieldRenderer {
 
     for (let i = 0; i < rifts.length; i++) {
       const p = rifts[i];
+      if (p.x < minX - 96 || p.x > maxX + 96 || p.y < minY - 96 || p.y > maxY + 96) {
+        continue;
+      }
       const pulse = Math.sin(t * 3.1 + i) * 0.5 + 0.5;
 
       // Outer pulsing violet rings
@@ -1435,9 +1624,23 @@ export class BattlefieldRenderer {
     }
   }
 
-  private drawBeaconGroundAura(view: SimWorldView): void {
-    const g = this.groundGraphics;
+  private drawBeaconGroundAura(
+    view: SimWorldView,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     const beaconPos = this.getBeaconPosition(view);
+    if (
+      beaconPos.x < minX - 130 ||
+      beaconPos.x > maxX + 130 ||
+      beaconPos.y < minY - 130 ||
+      beaconPos.y > maxY + 130
+    ) {
+      return;
+    }
+    const g = this.groundGraphics;
     let hpRatio = 1;
     for (let i = 0; i < view.units.length; i++) {
       if (view.units[i].id === view.beaconId) {
@@ -1463,11 +1666,21 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35 + Math.PI / 4, false, true);
   }
 
-  private drawAstralAltar(altar: AstralAltarView): void {
-    const g = this.groundGraphics;
-    const t = this.elapsedTime;
+  private drawAstralAltar(
+    altar: AstralAltarView,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
     const { x, y } = altar.pos;
     const r = altar.radius;
+    const cullPad = r + 32;
+    if (x < minX - cullPad || x > maxX + cullPad || y < minY - cullPad || y > maxY + cullPad) {
+      return;
+    }
+    const g = this.groundGraphics;
+    const t = this.elapsedTime;
     const pulse = Math.sin(t * 3.2) * 0.5 + 0.5;
 
     let ringColor = COLOR_BRASS_BRIGHT;
@@ -3134,15 +3347,27 @@ export class BattlefieldRenderer {
         }
       }
       const isLeakingPast = leakingCount > 0;
+      let displayLeakCount = leakingCount;
+      if (isLeakingPast) {
+        const cached = this.breachLabelThrottle.get(tower.id);
+        if (!cached || t - cached.updatedAt >= BREACH_LABEL_COUNT_REFRESH_SEC) {
+          this.breachLabelThrottle.set(tower.id, { count: leakingCount, updatedAt: t });
+        } else {
+          displayLeakCount = cached.count;
+        }
+      } else if (this.breachLabelThrottle.has(tower.id)) {
+        this.breachLabelThrottle.delete(tower.id);
+      }
 
-      // Ground shadow & octagonal ruined stone foundation
-      g.fillStyle(0x040712, 0.5);
-      drawPolyEllipse(g, x, y + r * 0.28, r * 2.2, r * 1.28, 12, true, false);
-      g.fillStyle(isLeakingPast ? 0x26111c : 0x13192e, 0.96);
-      drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, true, false);
+      // Ground shadow & octagonal ruined stone foundation on groundGraphics so minion sprites walk over rubble
+      const rg = this.groundGraphics;
+      rg.fillStyle(0x040712, 0.5);
+      drawPolyEllipse(rg, x, y + r * 0.28, r * 2.2, r * 1.28, 12, true, false);
+      rg.fillStyle(isLeakingPast ? 0x26111c : 0x13192e, 0.96);
+      drawRegularPolygon(rg, x, y, r * 0.95, 8, Math.PI / 8, true, false);
       const rimColor = isLeakingPast ? COLOR_DANGER_RED : wavesLeft > 0 ? 0x5cd8f5 : 0x6b532e;
-      g.lineStyle(isLeakingPast ? 2.8 : 2, rimColor, isLeakingPast ? 0.8 + leakPulse * 0.2 : wavesLeft > 0 ? 0.9 : 0.78);
-      drawRegularPolygon(g, x, y, r * 0.95, 8, Math.PI / 8, false, true);
+      rg.lineStyle(isLeakingPast ? 2.8 : 2, rimColor, isLeakingPast ? 0.8 + leakPulse * 0.2 : wavesLeft > 0 ? 0.9 : 0.78);
+      drawRegularPolygon(rg, x, y, r * 0.95, 8, Math.PI / 8, false, true);
 
       // Active breach-leak hazard ring + animated southward warning chevrons
       if (isLeakingPast) {
@@ -3214,22 +3439,22 @@ export class BattlefieldRenderer {
           x,
           barY - 12,
           isLeakingPast
-            ? `⚠ ${towerName}施工中 · 正在漏兵(${leakingCount}敌)!`
+            ? `⚠ ${towerName}施工中 · 正在漏兵(${displayLeakCount}敌)!`
             : `${towerName}施工中 · 余${wavesLeft}波`,
           isLeakingPast ? '#ff99ac' : '#94f4ff',
         );
       } else {
-        // Destroyed rubble awaiting prep-phase 180g rebuild commission
-        g.lineStyle(1.8, isLeakingPast ? 0xff5e7a : 0x394466, isLeakingPast ? 0.85 : 0.72);
-        g.lineBetween(x - r * 0.48, y - r * 0.36, x + r * 0.38, y + r * 0.42);
-        g.lineBetween(x + r * 0.34, y - r * 0.42, x - r * 0.38, y + r * 0.28);
+        // Destroyed rubble awaiting prep-phase 180g rebuild commission (drawn on groundGraphics under minion sprites)
+        rg.lineStyle(1.8, isLeakingPast ? 0xff5e7a : 0x394466, isLeakingPast ? 0.85 : 0.72);
+        rg.lineBetween(x - r * 0.48, y - r * 0.36, x + r * 0.38, y + r * 0.42);
+        rg.lineBetween(x + r * 0.34, y - r * 0.42, x - r * 0.38, y + r * 0.28);
 
         if (isLeakingPast) {
           this.syncUnitLabel(
             tower.id,
             x,
             y - r - 16,
-            `⚠ ${towerName}失守 · 正在漏兵(${leakingCount}敌)!`,
+            `⚠ ${towerName}失守 · 正在漏兵(${displayLeakCount}敌)!`,
             '#ff99ac',
           );
         } else if (phase === 'prep') {
@@ -3409,21 +3634,285 @@ export class BattlefieldRenderer {
     }
   }
 
+  private ensureMinionSpriteTextures(): boolean {
+    if (this.minionSpritesSupported === false) {
+      return false;
+    }
+    if (this.minionSpritesReady) {
+      return true;
+    }
+    const supported =
+      typeof this.scene.make?.graphics === 'function' &&
+      typeof this.scene.add?.image === 'function' &&
+      typeof this.scene.textures?.exists === 'function';
+    this.minionSpritesSupported = supported;
+    if (!supported) {
+      return false;
+    }
+
+    const textures = this.scene.textures;
+    let tmp: Phaser.GameObjects.Graphics | null = null;
+    const ensureTmp = (): Phaser.GameObjects.Graphics => {
+      if (!tmp) {
+        tmp = this.scene.make.graphics({ x: 0, y: 0 }, false);
+      }
+      tmp.clear();
+      return tmp;
+    };
+
+    const bake = (
+      key: string,
+      w: number,
+      h: number,
+      drawFn: (g: Phaser.GameObjects.Graphics, cx: number, cy: number) => void,
+    ): void => {
+      if (textures.exists(key)) {
+        return;
+      }
+      const g = ensureTmp();
+      drawFn(g, w * 0.5, h * 0.5);
+      g.generateTexture(key, w, h);
+    };
+
+    // 1. Shared ground shadow ellipse & leaking-enemy ring/badge
+    bake('bl_ms_shadow', 64, 36, (g, cx, cy) => {
+      g.fillStyle(0x050814, 1);
+      drawPolyEllipse(g, cx, cy, 56, 28, 12, true, false);
+    });
+    bake('bl_ms_leak_ring', 64, 64, (g, cx, cy) => {
+      g.lineStyle(2.2, COLOR_DANGER_RED, 1);
+      drawRegularPolygon(g, cx, cy, 26, 12, 0, false, true);
+    });
+    bake('bl_ms_leak_badge', 28, 28, (g, cx, cy) => {
+      g.fillStyle(0x3a0918, 0.92);
+      drawRegularPolygon(g, cx, cy, 9.5, 4, 0, true, false);
+      g.lineStyle(1.8, COLOR_DANGER_RED, 0.95);
+      drawRegularPolygon(g, cx, cy, 9.5, 4, 0, false, true);
+      g.lineStyle(2.2, COLOR_WARM_IVORY, 0.98);
+      g.lineBetween(cx, cy - 4.4, cx, cy + 0.8);
+      g.fillStyle(COLOR_WARM_IVORY, 0.98);
+      g.fillRect(cx - 1.1, cy + 2.8, 2.2, 2.2);
+    });
+
+    // 2. Standard minion bodies (facing = 0 -> cos=1, sin=0, px=0, py=1), identical procedural art
+    for (const isAlly of [true, false]) {
+      const teamTag = isAlly ? 'ally' : 'enemy';
+      bake(`bl_ms_${teamTag}_melee`, MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+        const r = 24;
+        const bodyFill = isAlly ? 0x1e8f82 : 0x461c78;
+        const trimColor = isAlly ? 0xf2c86b : 0xb36bff;
+        const bladeColor = isAlly ? COLOR_WARM_IVORY : 0xe3b0ff;
+        g.fillStyle(bodyFill, 1);
+        g.lineStyle(1.8, trimColor, 0.95);
+        drawRegularPolygon(g, x, y + r * 0.48, r * 0.42, 10, 0, true, true);
+        drawRegularPolygon(g, x, y - r * 0.48, r * 0.42, 10, 0, true, true);
+        const handRx = x + r * 0.18;
+        const handRy = y - r * 0.52;
+        g.lineStyle(3.2, bladeColor, 0.96);
+        g.lineBetween(handRx, handRy, handRx + r * 1.12, handRy);
+        g.lineStyle(2, trimColor, 0.95);
+        g.lineBetween(handRx + r * 0.24, handRy - 4.5, handRx + r * 0.24, handRy + 4.5);
+        g.lineStyle(4.2, isAlly ? COLOR_AMBER_GOLD : 0xc280ff, 0.98);
+        drawArcPoly(g, x + r * 0.14, y + r * 0.36, r * 0.78, -0.62, 1.47, 18);
+        g.fillStyle(isAlly ? 0x2fc2ad : 0x6229a8, 1);
+        g.lineStyle(2, trimColor, 0.98);
+        drawRegularPolygon(g, x, y, r * 0.52, 10, 0, true, true);
+        g.fillStyle(bladeColor, 0.92);
+        drawRegularPolygon(g, x + r * 0.22, y, r * 0.18, 6, 0, true, false);
+      });
+
+      bake(`bl_ms_${teamTag}_ranged`, MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+        const r = 22;
+        if (isAlly) {
+          g.fillStyle(0x2c4b6e, 1);
+          g.lineStyle(1.8, 0xf2cf7e, 0.95);
+          drawRotatedQuad(g, x, y, 1, 0, r * 0.55, 0, -r * 0.2, r * 0.62, -r * 0.95, 0, -r * 0.2, -r * 0.62, true, true);
+          const bowX = x + r * 0.72;
+          g.lineStyle(3.2, 0xf2c968, 0.98);
+          g.beginPath();
+          g.moveTo(bowX - r * 0.25, y + r * 0.78);
+          g.lineTo(bowX + r * 0.12, y);
+          g.lineTo(bowX - r * 0.25, y - r * 0.78);
+          g.strokePath();
+          g.lineStyle(2.4, COLOR_WARM_IVORY, 0.98);
+          g.lineBetween(x + r * 0.1, y, x + r * 1.25, y);
+          g.fillStyle(0xffe07d, 1);
+          drawRegularPolygon(g, x + r * 1.22, y, 3.2, 6, 0, true, false);
+          g.fillStyle(0xf0c975, 1);
+          g.lineStyle(1.6, COLOR_WARM_IVORY, 0.92);
+          drawRegularPolygon(g, x - r * 0.08, y, r * 0.42, 10, 0, true, true);
+        } else {
+          g.fillStyle(0x6e1b6e, 1);
+          g.lineStyle(1.8, 0xf085ff, 0.96);
+          drawRotatedQuad(g, x, y, 1, 0, r * 0.62, 0, -r * 0.25, r * 0.58, -r * 1.05, 0, -r * 0.25, -r * 0.58, true, true);
+          const orbX = x + r * 1.08;
+          g.lineStyle(2.4, 0xc77dff, 0.92);
+          g.lineBetween(x, y - r * 0.32, orbX, y);
+          g.fillStyle(0xe86bff, 0.38);
+          drawRegularPolygon(g, orbX, y, r * 0.46, 10, 0, true, false);
+          g.fillStyle(0xffa8ff, 0.98);
+          drawRegularPolygon(g, orbX, y, r * 0.26, 8, 0, true, false);
+          g.fillStyle(0xffffff, 0.96);
+          drawRegularPolygon(g, orbX, y, r * 0.12, 6, 0, true, false);
+          g.fillStyle(0x9a2992, 1);
+          g.lineStyle(1.6, 0xf7b8ff, 0.95);
+          drawRegularPolygon(g, x - r * 0.08, y, r * 0.4, 10, 0, true, true);
+        }
+      });
+
+      bake(`bl_ms_${teamTag}_siege`, MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+        const r = 24;
+        g.fillStyle(isAlly ? 0x2f7d76 : 0x3b1866, 1);
+        g.lineStyle(2.4, isAlly ? COLOR_AMBER_GOLD : 0xc16eff, 0.96);
+        drawRegularPolygon(g, x, y, r * 1.15, 6, 0, true, true);
+        g.lineStyle(4.5, isAlly ? COLOR_WARM_IVORY : 0xe8a8ff, 0.95);
+        g.lineBetween(x, y, x + r * 1.42, y);
+        g.fillStyle(COLOR_AMBER_GOLD, 0.9);
+        drawRegularPolygon(g, x, y, r * 0.35, 8, 0, true, false);
+      });
+
+      bake(`bl_ms_${teamTag}_flying`, MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+        const r = 24;
+        g.fillStyle(isAlly ? 0x58d4c8 : 0x7a2ca8, 1);
+        g.lineStyle(1.9, isAlly ? COLOR_WARM_IVORY : 0xe399ff, 0.95);
+        drawRotatedQuad(g, x, y, 1, 0, r * 1.32, 0, -r * 0.45, r * 1.35, -r * 0.32, 0, -r * 0.45, -r * 1.35, true, true);
+      });
+
+      bake(`bl_ms_${teamTag}_shield`, MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+        const r = 24;
+        g.fillStyle(isAlly ? 0x26998a : 0x451c78, 1);
+        g.lineStyle(2, isAlly ? COLOR_AMBER_GOLD : 0xb170ff, 0.95);
+        drawRegularPolygon(g, x, y, r * 0.9, 12, 0, true, true);
+        g.lineStyle(5, isAlly ? COLOR_WARM_IVORY : 0xdca8ff, 0.98);
+        drawArcPoly(g, x, y, r * 1.16, -1.05, 2.1, 20);
+      });
+
+      bake(`bl_ms_${teamTag}_healer`, MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+        const r = 24;
+        g.fillStyle(isAlly ? 0x28997d : 0x5c238f, 1);
+        g.lineStyle(2, 0x8ef5c8, 0.95);
+        drawRegularPolygon(g, x, y, r * 0.95, 12, 0, true, true);
+        g.lineStyle(3, 0xd8fff0, 0.98);
+        g.lineBetween(x - r * 0.48, y, x + r * 0.48, y);
+        g.lineBetween(x, y - r * 0.48, x, y + r * 0.48);
+      });
+    }
+
+    bake('bl_ms_enemy_splitling', MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+      const r = 17;
+      g.fillStyle(0x7c22ad, 1);
+      g.lineStyle(2, 0xf29eff, 0.98);
+      drawRotatedQuad(g, x, y, 1, 0, r * 1.45, 0, -r * 0.45, r * 0.88, -r * 0.92, 0, -r * 0.45, -r * 0.88, true, true);
+      g.fillStyle(0xffe8ff, 0.96);
+      drawRegularPolygon(g, x + r * 0.16, y, r * 0.34, 4, 0, true, false);
+    });
+
+    bake('bl_ms_enemy_wisp', MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+      const r = 15;
+      g.fillStyle(0x4c1d95, 1);
+      g.lineStyle(1.9, 0xb794ff, 0.98);
+      drawRegularPolygon(g, x, y, r * 1.22, 3, 0, true, true);
+      g.fillStyle(0xf3e8ff, 0.96);
+      drawRegularPolygon(g, x + r * 0.18, y, r * 0.3, 6, 0, true, false);
+    });
+
+    bake('bl_ms_enemy_bomber', MINION_TEX_SIZE, MINION_TEX_SIZE, (g, x, y) => {
+      const r = 24;
+      g.fillStyle(0x7c1f94, 1);
+      g.lineStyle(2, 0xffb35c, 0.98);
+      drawFourPointStar(g, x, y, r * 1.28, r * 0.58, 0, true, true);
+      g.fillStyle(0xffe19c, 0.96);
+      drawRegularPolygon(g, x, y, r * 0.36, 8, 0, true, false);
+    });
+
+    const destroyTmp = (): void => {
+      if (tmp !== null) {
+        tmp.destroy();
+        tmp = null;
+      }
+    };
+    destroyTmp();
+    this.minionSpritesReady = true;
+    return true;
+  }
+
+  private acquirePooledSprite(
+    pool: Phaser.GameObjects.Image[],
+    usedIdx: number,
+    depth: number,
+    texKey: string,
+  ): Phaser.GameObjects.Image {
+    let img = pool[usedIdx];
+    if (!img) {
+      img = this.scene.add.image(0, 0, texKey).setOrigin(0.5, 0.5).setDepth(depth);
+      pool.push(img);
+    } else if (img.texture.key !== texKey) {
+      img.setTexture(texKey);
+    }
+    if (!img.visible) {
+      img.setVisible(true);
+    }
+    return img;
+  }
+
+  private hideUnusedPooledSprites(): void {
+    for (let i = this.minionShadowUsed; i < this.minionShadowPool.length; i++) {
+      const img = this.minionShadowPool[i];
+      if (img.visible) {
+        img.setVisible(false);
+      }
+    }
+    for (let i = this.minionBodyUsed; i < this.minionBodyPool.length; i++) {
+      const img = this.minionBodyPool[i];
+      if (img.visible) {
+        img.setVisible(false);
+      }
+    }
+    for (let i = this.leakBadgeUsed; i < this.leakBadgePool.length; i++) {
+      const img = this.leakBadgePool[i];
+      if (img.visible) {
+        img.setVisible(false);
+      }
+    }
+  }
+
   private drawLeakingEnemyMarker(unit: UnitState): void {
     const x = unit.pos.x;
     const y = unit.pos.y;
     const r = Math.max(unit.radius * 1.55, 22);
     const pulse = Math.sin(this.elapsedTime * 8.0 + unit.id * 0.7) * 0.5 + 0.5;
     const bob = Math.sin(this.elapsedTime * 6.0 + unit.id) * 2.5;
+    const badgeY = y - r - 24 + bob;
 
-    // Subtle danger-red ground target ring beneath the leaking enemy
+    if (this.ensureMinionSpriteTextures()) {
+      const ringImg = this.acquirePooledSprite(
+        this.minionShadowPool,
+        this.minionShadowUsed++,
+        18,
+        'bl_ms_leak_ring',
+      );
+      ringImg
+        .setPosition(x, y + 3)
+        .setRotation(this.elapsedTime * 0.8)
+        .setScale((r + 4 + pulse * 2.5) / 26)
+        .setAlpha(0.62 + pulse * 0.32);
+
+      const badgeImg = this.acquirePooledSprite(
+        this.leakBadgePool,
+        this.leakBadgeUsed++,
+        31,
+        'bl_ms_leak_badge',
+      );
+      badgeImg.setPosition(x, badgeY).setRotation(0).setScale(1).setAlpha(1);
+      return;
+    }
+
+    // Fallback Graphics path for headless unit-test mocks without Texture/Image API
     const gg = this.groundGraphics;
     gg.lineStyle(2.0, COLOR_DANGER_RED, 0.62 + pulse * 0.32);
     drawRegularPolygon(gg, x, y + 3, r + 4 + pulse * 2.5, 12, this.elapsedTime * 0.8, false, true);
 
-    // Crisp crimson diamond + ivory '!' badge above the unit's HP bar (zero Phaser Text alloc)
     const fx = this.fxGraphics;
-    const badgeY = y - r - 24 + bob;
     fx.fillStyle(0x3a0918, 0.92);
     drawRegularPolygon(fx, x, badgeY, 9.5, 4, 0, true, false);
     fx.lineStyle(1.8, COLOR_DANGER_RED, 0.95);
@@ -3570,24 +4059,26 @@ export class BattlefieldRenderer {
     fx.lineStyle(2.0, accentColor, 0.44 + pulse * 0.26);
     drawArcPoly(fx, hx, hy, orbitR - 4.5, angle - 0.45, 0.9, 10);
 
-    // Deep night backing + glowing compass arrowhead pointing directly toward the crisis
+    // Deep night backing + glowing compass arrowhead pointing directly toward the crisis (2 triangles, zero earcut)
+    const bgTipX = tipX + cos * 2;
+    const bgTipY = tipY + sin * 2;
+    const bgRightX = baseX + px * (wing + 2);
+    const bgRightY = baseY + py * (wing + 2);
+    const bgNotchX = notchX - cos * 1.5;
+    const bgNotchY = notchY - sin * 1.5;
+    const bgLeftX = baseX - px * (wing + 2);
+    const bgLeftY = baseY - py * (wing + 2);
     fx.fillStyle(0x0b1024, 0.88);
-    fx.beginPath();
-    fx.moveTo(tipX + cos * 2, tipY + sin * 2);
-    fx.lineTo(baseX + px * (wing + 2), baseY + py * (wing + 2));
-    fx.lineTo(notchX - cos * 1.5, notchY - sin * 1.5);
-    fx.lineTo(baseX - px * (wing + 2), baseY - py * (wing + 2));
-    fx.closePath();
-    fx.fillPath();
+    fx.fillTriangle(bgTipX, bgTipY, bgRightX, bgRightY, bgNotchX, bgNotchY);
+    fx.fillTriangle(bgTipX, bgTipY, bgNotchX, bgNotchY, bgLeftX, bgLeftY);
 
+    const fgRightX = baseX + px * wing;
+    const fgRightY = baseY + py * wing;
+    const fgLeftX = baseX - px * wing;
+    const fgLeftY = baseY - py * wing;
     fx.fillStyle(accentColor, 0.86 + pulse * 0.14);
-    fx.beginPath();
-    fx.moveTo(tipX, tipY);
-    fx.lineTo(baseX + px * wing, baseY + py * wing);
-    fx.lineTo(notchX, notchY);
-    fx.lineTo(baseX - px * wing, baseY - py * wing);
-    fx.closePath();
-    fx.fillPath();
+    fx.fillTriangle(tipX, tipY, fgRightX, fgRightY, notchX, notchY);
+    fx.fillTriangle(tipX, tipY, notchX, notchY, fgLeftX, fgLeftY);
 
     // Warm ivory needle highlight along arrow spine for instant contrast over any terrain
     fx.lineStyle(1.8, COLOR_WARM_IVORY, 0.92);
@@ -3671,24 +4162,26 @@ export class BattlefieldRenderer {
     fx.lineStyle(2.0, accent, 0.48 + pulse * 0.28);
     drawArcPoly(fx, hx, hy, orbitR - 4, angle - 0.5, 1.0, 12);
 
-    // Night-sky backing + luminous amber/cyan chevron
+    // Night-sky backing + luminous amber/cyan chevron (2 triangles each, zero earcut)
+    const bgTipX = tipX + cos * 2;
+    const bgTipY = tipY + sin * 2;
+    const bgRightX = baseX + px * (wing + 2);
+    const bgRightY = baseY + py * (wing + 2);
+    const bgNotchX = notchX - cos * 1.5;
+    const bgNotchY = notchY - sin * 1.5;
+    const bgLeftX = baseX - px * (wing + 2);
+    const bgLeftY = baseY - py * (wing + 2);
     fx.fillStyle(0x0b1024, 0.86);
-    fx.beginPath();
-    fx.moveTo(tipX + cos * 2, tipY + sin * 2);
-    fx.lineTo(baseX + px * (wing + 2), baseY + py * (wing + 2));
-    fx.lineTo(notchX - cos * 1.5, notchY - sin * 1.5);
-    fx.lineTo(baseX - px * (wing + 2), baseY - py * (wing + 2));
-    fx.closePath();
-    fx.fillPath();
+    fx.fillTriangle(bgTipX, bgTipY, bgRightX, bgRightY, bgNotchX, bgNotchY);
+    fx.fillTriangle(bgTipX, bgTipY, bgNotchX, bgNotchY, bgLeftX, bgLeftY);
 
+    const fgRightX = baseX + px * wing;
+    const fgRightY = baseY + py * wing;
+    const fgLeftX = baseX - px * wing;
+    const fgLeftY = baseY - py * wing;
     fx.fillStyle(accent, 0.86 + pulse * 0.14);
-    fx.beginPath();
-    fx.moveTo(tipX, tipY);
-    fx.lineTo(baseX + px * wing, baseY + py * wing);
-    fx.lineTo(notchX, notchY);
-    fx.lineTo(baseX - px * wing, baseY - py * wing);
-    fx.closePath();
-    fx.fillPath();
+    fx.fillTriangle(tipX, tipY, fgRightX, fgRightY, notchX, notchY);
+    fx.fillTriangle(tipX, tipY, notchX, notchY, fgLeftX, fgLeftY);
 
     fx.lineStyle(1.6, COLOR_WARM_IVORY, 0.9);
     fx.lineBetween(notchX + cos * 1.2, notchY + sin * 1.2, tipX - cos * 2.0, tipY - sin * 2.0);
@@ -3730,12 +4223,105 @@ export class BattlefieldRenderer {
                 ? Math.max(unit.radius * 1.68, 22)
                 : Math.max(unit.radius * 1.54, 24);
 
-    // Ground shadow (low-poly 10-gon ellipse instead of 32-pt Phaser fillEllipse)
+    // Ground shadow + pre-baked GPU sprite fast path (1 MultiPipeline quad instead of ~75 Graphics cmds/minion)
     const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.34;
-    g.fillStyle(0x050814, unit.flying ? 0.34 : 0.48);
-    drawPolyEllipse(g, x, y + shadowOffsetY, r * 1.85, r * 0.95, 10, true, false);
+    const useSprites = this.ensureMinionSpriteTextures();
+    let drewBodySprite = false;
 
-    if (isWisp) {
+    if (useSprites) {
+      const shImg = this.acquirePooledSprite(
+        this.minionShadowPool,
+        this.minionShadowUsed++,
+        18,
+        'bl_ms_shadow',
+      );
+      shImg
+        .setPosition(x, y + shadowOffsetY)
+        .setRotation(0)
+        .setScale((r * 1.85) / 56, (r * 0.95) / 28)
+        .setAlpha(unit.flying ? 0.34 : 0.48);
+
+      const teamTag = isAlly ? 'ally' : 'enemy';
+      let texKey: string | null = null;
+      let baseR = 24;
+      let drawY = y;
+      let rot = unit.facing;
+      let scaleX = 1;
+      let scaleY = 1;
+
+      if (isWisp) {
+        texKey = 'bl_ms_enemy_wisp';
+        baseR = 15;
+        const pulse = 1 + Math.sin(this.elapsedTime * 11 + unit.id) * 0.08;
+        scaleX = (r / baseR) * pulse;
+        scaleY = scaleX;
+      } else if (isSplitling) {
+        texKey = 'bl_ms_enemy_splitling';
+        baseR = 17;
+        scaleX = r / baseR;
+        scaleY = scaleX;
+      } else if (!isCaller && !isHexer && archetype !== 'elite') {
+        if (archetype === 'melee') {
+          texKey = `bl_ms_${teamTag}_melee`;
+          baseR = 24;
+          scaleX = r / baseR;
+          scaleY = scaleX;
+        } else if (archetype === 'ranged') {
+          texKey = `bl_ms_${teamTag}_ranged`;
+          baseR = 22;
+          scaleX = r / baseR;
+          scaleY = scaleX;
+        } else if (archetype === 'siege') {
+          texKey = `bl_ms_${teamTag}_siege`;
+          baseR = 24;
+          scaleX = r / baseR;
+          scaleY = scaleX;
+        } else if (archetype === 'flying') {
+          texKey = `bl_ms_${teamTag}_flying`;
+          baseR = 24;
+          drawY = y - 5;
+          const flap = Math.sin(this.elapsedTime * 12 + unit.id) * 0.11;
+          scaleX = r / baseR;
+          scaleY = scaleX * (1 + flap);
+        } else if (archetype === 'shield') {
+          texKey = `bl_ms_${teamTag}_shield`;
+          baseR = 24;
+          scaleX = r / baseR;
+          scaleY = scaleX;
+        } else if (archetype === 'bomber') {
+          texKey = 'bl_ms_enemy_bomber';
+          baseR = 24;
+          rot = this.elapsedTime * 2.2;
+          const pulse = Math.sin(this.elapsedTime * 9 + unit.id) * 0.055;
+          scaleX = (r / baseR) * (1 + pulse);
+          scaleY = scaleX;
+        } else if (archetype === 'healer') {
+          texKey = `bl_ms_${teamTag}_healer`;
+          baseR = 24;
+          rot = 0;
+          scaleX = r / baseR;
+          scaleY = scaleX;
+        }
+      }
+
+      if (texKey !== null) {
+        const bodyImg = this.acquirePooledSprite(
+          this.minionBodyPool,
+          this.minionBodyUsed++,
+          19,
+          texKey,
+        );
+        bodyImg.setPosition(x, drawY).setRotation(rot).setScale(scaleX, scaleY).setAlpha(1);
+        drewBodySprite = true;
+      }
+    } else {
+      g.fillStyle(0x050814, unit.flying ? 0.34 : 0.48);
+      drawPolyEllipse(g, x, y + shadowOffsetY, r * 1.85, r * 0.95, 10, true, false);
+    }
+
+    if (drewBodySprite) {
+      // Body rendered via GPU sprite pool; fall through directly to shield & overhead HP bar
+    } else if (isWisp) {
       // Phase-3b summoned Rift Wisp (`夜隙幼影`): sleek indigo-violet 3-point shadow wisp with pale core
       const pulse = Math.sin(this.elapsedTime * 11 + unit.id) * 0.1;
       g.fillStyle(0x4c1d95, 1);
@@ -4158,12 +4744,12 @@ export class BattlefieldRenderer {
         const ty = y + sin * r * 1.38 + py * side * r * 0.16;
         const ix = x + cos * r * 0.88 + px * side * r * 0.12;
         const iy = y + sin * r * 0.88 + py * side * r * 0.12;
+        g.fillTriangle(bx, by, tx, ty, ix, iy);
         g.beginPath();
         g.moveTo(bx, by);
         g.lineTo(tx, ty);
         g.lineTo(ix, iy);
         g.closePath();
-        g.fillPath();
         g.strokePath();
       }
 
@@ -4368,23 +4954,13 @@ export class BattlefieldRenderer {
         const wTop = beamHalfBase * (1 - (tier + 1) * 0.15);
         const tierAlpha = (0.14 - tier * 0.032) + pulse * 0.025;
         g.fillStyle(tier < 2 ? 0xffe27a : 0xfff3c4, Math.max(0.02, tierAlpha));
-        g.beginPath();
-        g.moveTo(x - wBot, yBot);
-        g.lineTo(x + wBot, yBot);
-        g.lineTo(x + wTop, yTop);
-        g.lineTo(x - wTop, yTop);
-        g.closePath();
-        g.fillPath();
+        g.fillTriangle(x - wBot, yBot, x + wBot, yBot, x + wTop, yTop);
+        g.fillTriangle(x - wBot, yBot, x + wTop, yTop, x - wTop, yTop);
       }
       // Warm-ivory tapered core beam
       g.fillStyle(0xfff8dc, 0.15 + pulse * 0.05);
-      g.beginPath();
-      g.moveTo(x - r * 0.38, y + 2);
-      g.lineTo(x + r * 0.38, y + 2);
-      g.lineTo(x + r * 0.16, y - 92);
-      g.lineTo(x - r * 0.16, y - 92);
-      g.closePath();
-      g.fillPath();
+      g.fillTriangle(x - r * 0.38, y + 2, x + r * 0.38, y + 2, x + r * 0.16, y - 92);
+      g.fillTriangle(x - r * 0.38, y + 2, x + r * 0.16, y - 92, x - r * 0.16, y - 92);
     }
 
     // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
@@ -4640,13 +5216,14 @@ export class BattlefieldRenderer {
         // Flared bronze-jade ancient bell dome
         g.fillStyle(accent, 0.96);
         g.lineStyle(2.2, COLOR_AMBER_GOLD, 0.98);
+        g.fillTriangle(bx - topW, topY, bx + topW, topY, bx + rimW, rimY);
+        g.fillTriangle(bx - topW, topY, bx + rimW, rimY, bx - rimW, rimY);
         g.beginPath();
         g.moveTo(bx - topW, topY);
         g.lineTo(bx + topW, topY);
         g.lineTo(bx + rimW, rimY);
         g.lineTo(bx - rimW, rimY);
         g.closePath();
-        g.fillPath();
         g.strokePath();
         // Horizontal flared bell lip + vertical frost-jade ridge
         g.lineStyle(2.4, 0x99f6e4, 0.96);
@@ -5615,6 +6192,7 @@ export class BattlefieldRenderer {
     slot.pendingText = label;
     slot.pendingColor = color;
     slot.dirty = true;
+    slot.texCooldown = 0;
 
     return slot;
   }
@@ -5634,14 +6212,20 @@ export class BattlefieldRenderer {
         item.accumulatedAmount = 0;
         item.pendingText = '';
         item.dirty = false;
+        item.texCooldown = 0;
         item.text.setVisible(false);
         continue;
       }
 
-      // Flush text & color at most ONCE per slot per frame to prevent WebGL texImage2D storms
-      if (item.dirty) {
+      // Flush text & color at most once per slot per frame (and throttle rapid merged-damage
+      // texImage2D re-uploads to ~12.5Hz while keeping first-frame spawns instant).
+      if (item.texCooldown > 0) {
+        item.texCooldown = Math.max(0, item.texCooldown - dt);
+      }
+      if (item.dirty && item.texCooldown <= 0) {
         updateTextContentAndColor(item.text, item.pendingText, item.pendingColor);
         item.dirty = false;
+        item.texCooldown = item.mergeKind === 'damage' ? 0.08 : 0;
       }
 
       const p = clamp(item.age / item.duration, 0, 1);
