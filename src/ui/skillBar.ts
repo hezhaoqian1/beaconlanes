@@ -223,6 +223,7 @@ import {
   EMBER_BLESSING_HEAL_SHIELD_BONUS,
   EMBER_BLESSING_TOWER_SHIELD_BONUS,
   heroHasItemPassive,
+  type ItemPassivesHudSnapshot,
 } from '../sim/items/passives';
 import { computeEffectiveCooldown } from '../sim/items/stats';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
@@ -237,6 +238,7 @@ export interface HeroHudSnapshots {
   readonly lanternkeeper?: LanternkeeperHudSnapshot;
   readonly duskbell?: DuskbellHudSnapshot;
   readonly wayweaver?: WayweaverHudSnapshot;
+  readonly itemPassives?: ItemPassivesHudSnapshot;
 }
 
 export interface SkillSlotViewModel {
@@ -330,6 +332,7 @@ export interface SkillBarViewModel {
   readonly lanternkeeper?: LanternkeeperHudSnapshot;
   readonly duskbell?: DuskbellHudSnapshot;
   readonly wayweaver?: WayweaverHudSnapshot;
+  readonly itemPassives?: ItemPassivesHudSnapshot;
 }
 
 export interface SkillBarActions {
@@ -1362,6 +1365,7 @@ export function buildSkillBarViewModel(
     ...(lanternkeeper ? { lanternkeeper } : {}),
     ...(duskbell ? { duskbell } : {}),
     ...(wayweaver ? { wayweaver } : {}),
+    ...(snaps.itemPassives ? { itemPassives: snaps.itemPassives } : {}),
   };
 }
 
@@ -1383,6 +1387,94 @@ function escapeHtml(raw: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function formatItemPassiveCooldownText(seconds: number): string {
+  const safe = finiteNonNegative(seconds, 0);
+  if (safe >= 10) {
+    return `${Math.ceil(safe)}s`;
+  }
+  return `${Math.max(0.1, safe).toFixed(1)}s`;
+}
+
+/**
+ * 渲染已装备核心冷却/计数型成品被动的克制状态胶囊（零空闲杂讯，供战中技能栏与单测复用）。
+ */
+export function renderItemPassivePillsHtml(
+  snap: ItemPassivesHudSnapshot | undefined,
+): string {
+  if (!snap) {
+    return '';
+  }
+  const pills: string[] = [];
+
+  if (snap.hasSpellbladeVerse) {
+    const cd = finiteNonNegative(snap.spellbladeCooldownRemainingSeconds, 0);
+    if (snap.spellbladeReady) {
+      pills.push(
+        '<span class="bl-pill bl-pill--gold" data-testid="item-passive-spellblade" title="编年星典「连章」：下次普攻附带额外魔法爆发">连章就绪!</span>',
+      );
+    } else if (cd > 0) {
+      pills.push(
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-spellblade" title="编年星典「连章」冷却中">连章 ${formatItemPassiveCooldownText(cd)}</span>`,
+      );
+    }
+  }
+
+  if (snap.hasTripleVolley) {
+    const interval = Math.max(2, Math.round(finiteNonNegative(snap.tripleVolleyInterval, 3)));
+    const hits = Math.max(0, Math.min(interval - 1, Math.round(finiteNonNegative(snap.tripleVolleyHits, 0))));
+    if (hits >= interval - 1) {
+      pills.push(
+        '<span class="bl-pill bl-pill--gold" data-testid="item-passive-volley" title="追风反曲弓「连矢」：下一箭触发 4% 当前生命物理附伤">连矢就绪!</span>',
+      );
+    } else if (hits > 0) {
+      pills.push(
+        `<span class="bl-pill bl-pill--item" data-testid="item-passive-volley" title="追风反曲弓「连矢」普攻计数">连矢 ${hits}/${interval}</span>`,
+      );
+    }
+  }
+
+  if (snap.hasAmbushEdge) {
+    const cd = finiteNonNegative(snap.ambushCooldownRemainingSeconds, 0);
+    if (snap.ambushReady && cd <= 0) {
+      pills.push(
+        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-ambush" title="暗夜穿云刺「绝影」：对 ≥70% 血精英/首领首次攻击 +15% 爆发">绝影就绪</span>',
+      );
+    } else if (cd > 0) {
+      pills.push(
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-ambush" title="暗夜穿云刺「绝影」冷却中">绝影 ${formatItemPassiveCooldownText(cd)}</span>`,
+      );
+    }
+  }
+
+  if (snap.hasLifelineBastion) {
+    const cd = finiteNonNegative(snap.lifelineCooldownRemainingSeconds, 0);
+    if (snap.lifelineReady && cd <= 0) {
+      pills.push(
+        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-lifeline" title="星磐卫盾「镇岳」：血量跌破 35% 自动触发护盾">镇岳就绪</span>',
+      );
+    } else if (cd > 0) {
+      pills.push(
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-lifeline" title="星磐卫盾「镇岳」冷却中">镇岳 ${formatItemPassiveCooldownText(cd)}</span>`,
+      );
+    }
+  }
+
+  if (snap.hasUnyieldingMend) {
+    const cd = finiteNonNegative(snap.unyieldingCooldownRemainingSeconds, 0);
+    if (snap.unyieldingReady && cd <= 0) {
+      pills.push(
+        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-unyielding" title="坚韧战袍「不屈」：受控或吃重击自动回复 6% 最大生命">不屈就绪</span>',
+      );
+    } else if (cd > 0) {
+      pills.push(
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-unyielding" title="坚韧战袍「不屈」冷却中">不屈 ${formatItemPassiveCooldownText(cd)}</span>`,
+      );
+    }
+  }
+
+  return pills.join('');
 }
 
 function buildStackPipsHtml(litCount: number, maxCount: number): string {
@@ -1797,6 +1889,7 @@ export function mountSkillBar(
     manaTextEl.textContent = `${vm.mana} / ${vm.maxMana}`;
     xpFillEl.style.width = `${xpPct.toFixed(1)}%`;
 
+    let heroTagsHtml = '';
     if (vm.windplume) {
       const wp = vm.windplume;
       const pipsKey = `wp:${wp.windStacks}/${wp.maxWindStacks}`;
@@ -1846,11 +1939,7 @@ export function mountSkillBar(
           `<span class="bl-pill bl-pill--gold">贯岳 ${rHits}敌${rBonus > 0 ? ` · 远狙${rBonus}` : ''}</span>`,
         );
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.ironwall) {
       const iw = vm.ironwall;
       const pipsKey = `iw:${iw.rockStacks}/${iw.maxRockStacks}`;
@@ -1906,11 +1995,7 @@ export function mountSkillBar(
           `<span class="bl-pill bl-pill--gold">千钧引爆${detHits > 0 ? `命中 ${detHits}敌!` : '!'}</span>`,
         );
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.tidebreaker) {
       const tb = vm.tidebreaker;
       const litPips = Math.max(
@@ -1968,11 +2053,7 @@ export function mountSkillBar(
       } else if (rFlashSec > 0 && rShatters > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">沧海破盾 ${rShatters}敌!</span>`);
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.nightswallow) {
       const ns = vm.nightswallow;
       const clampedProgress = Math.max(0, Math.min(1, finiteNonNegative(ns.outOfCombatProgressRatio, 0)));
@@ -2013,11 +2094,7 @@ export function mountSkillBar(
       if (ns.wResetCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">重置F ×${ns.wResetCount}</span>`);
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.starspark) {
       const ss = vm.starspark;
       const litPips =
@@ -2061,11 +2138,7 @@ export function mountSkillBar(
       } else if (ss.chainDetonationCount > 0) {
         tags.push(`<span class="bl-pill bl-pill--gold">星链 ×${ss.chainDetonationCount}</span>`);
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.lanternkeeper) {
       const lk = vm.lanternkeeper;
       const litPips = (lk.afterglowActive ? 1 : 0) + (lk.afterglowAttackReady ? 1 : 0);
@@ -2123,11 +2196,7 @@ export function mountSkillBar(
       } else if (lk.lastWTargetKind === 'hero' && wShieldSec > 0) {
         tags.push(`<span class="bl-pill bl-pill--active">星盾护友 ${Math.max(0.1, wShieldSec).toFixed(1)}s</span>`);
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.duskbell) {
       const db = vm.duskbell;
       const maxStacks = Math.max(1, Math.round(finiteNonNegative(db.maxChimeStacks, 3)));
@@ -2170,11 +2239,7 @@ export function mountSkillBar(
           `<span class="bl-pill bl-pill--gold">镇岳余震${hits > 0 ? ` ${hits}敌!` : '!'}</span>`,
         );
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
+      heroTagsHtml = tags.join('');
     } else if (vm.wayweaver) {
       const ww = vm.wayweaver;
       const maxPips = Math.max(1, Math.round(finiteNonNegative(ww.attacksPerShuttle, 4)));
@@ -2214,16 +2279,16 @@ export function mountSkillBar(
         const hits = Math.round(finiteNonNegative(ww.lastRExpiryHitCount, 0));
         tags.push(`<span class="bl-pill bl-pill--gold">归枢余震${hits > 0 ? ` ${hits}敌!` : '!'}</span>`);
       }
-      const nextTagsHtml = tags.join('');
-      if (nextTagsHtml !== lastTagsHtml) {
-        lastTagsHtml = nextTagsHtml;
-        statusTagsEl.innerHTML = nextTagsHtml;
-      }
-    } else if (lastPipsKey !== '' || lastTagsHtml !== '') {
+      heroTagsHtml = tags.join('');
+    } else if (lastPipsKey !== '') {
       lastPipsKey = '';
-      lastTagsHtml = '';
       stackPipsEl.innerHTML = '';
-      statusTagsEl.innerHTML = '';
+    }
+
+    const nextTagsHtml = `${heroTagsHtml}${renderItemPassivePillsHtml(vm.itemPassives)}`;
+    if (nextTagsHtml !== lastTagsHtml) {
+      lastTagsHtml = nextTagsHtml;
+      statusTagsEl.innerHTML = nextTagsHtml;
     }
 
     for (const slotVm of vm.slots) {

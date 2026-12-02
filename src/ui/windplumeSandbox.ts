@@ -6323,6 +6323,9 @@ function syncHud(): void {
       hero && activeHeroId === 'wayweaver'
         ? heroSystem.getWayweaverSnapshot(hero.id, hero.alive)
         : undefined,
+    itemPassives: hero
+      ? heroSystem.getItemPassivesSnapshot(hero, latestView.tick)
+      : undefined,
   });
   if (vm) {
     skillBar.update(vm);

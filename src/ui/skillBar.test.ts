@@ -27,6 +27,7 @@ import {
   formatPassiveFormula,
   formatSkillFormula,
   mountSkillBar,
+  renderItemPassivePillsHtml,
   renderSkillBarTooltipHtml,
   type FormattedPassiveFormula,
   type SkillBarViewModel,
@@ -2675,6 +2676,146 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update(iwCenser);
       expect(tooltipEl.innerHTML).toContain(`约 ${iwWSelfCenser}`);
       expect(tooltipEl.innerHTML).toContain('含祝祷 +22%/护塔+11%');
+      handle.destroy();
+    });
+  });
+
+  it('renders restrained live item-passive cooldown and ready pills beside hero telemetry without cluttering idle states', () => {
+    expect(renderItemPassivePillsHtml(undefined)).toBe('');
+
+    // Idle armed-on-trigger passives (spellblade idle, triple_volley 0/3) stay silent; defensive/opener CDs show ready
+    const readyHtml = renderItemPassivePillsHtml({
+      hasLifelineBastion: true,
+      lifelineReady: true,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: true,
+      unyieldingReady: true,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: true,
+      spellbladeReady: false,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: true,
+      tripleVolleyHits: 0,
+      tripleVolleyInterval: 3,
+      hasAmbushEdge: true,
+      ambushReady: true,
+      ambushCooldownRemainingSeconds: 0,
+    });
+    expect(readyHtml).toContain('镇岳就绪');
+    expect(readyHtml).toContain('不屈就绪');
+    expect(readyHtml).toContain('绝影就绪');
+    expect(readyHtml).not.toContain('连章');
+    expect(readyHtml).not.toContain('连矢');
+
+    // Armed spellblade + 2/3 triple_volley glow gold; >=10s CD rounds up to integer, <10s shows 1 decimal with 0.1s floor
+    const activeHtml = renderItemPassivePillsHtml({
+      hasLifelineBastion: true,
+      lifelineReady: false,
+      lifelineCooldownRemainingSeconds: 17.2,
+      hasUnyieldingMend: true,
+      unyieldingReady: false,
+      unyieldingCooldownRemainingSeconds: 4.2,
+      hasSpellbladeVerse: true,
+      spellbladeReady: true,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: true,
+      tripleVolleyHits: 2,
+      tripleVolleyInterval: 3,
+      hasAmbushEdge: true,
+      ambushReady: false,
+      ambushCooldownRemainingSeconds: 0.02,
+    });
+    expect(activeHtml).toContain('镇岳 18s');
+    expect(activeHtml).toContain('不屈 4.2s');
+    expect(activeHtml).toContain('连章就绪!');
+    expect(activeHtml).toContain('连矢就绪!');
+    expect(activeHtml).toContain('绝影 0.1s');
+    expect(activeHtml).not.toContain('0.0s');
+
+    // Mid-counter triple_volley (1/3) and cooling spellblade (1.4s)
+    const midHtml = renderItemPassivePillsHtml({
+      hasLifelineBastion: false,
+      lifelineReady: false,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: false,
+      unyieldingReady: false,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: true,
+      spellbladeReady: false,
+      spellbladeCooldownRemainingSeconds: 1.4,
+      hasTripleVolley: true,
+      tripleVolleyHits: 1,
+      tripleVolleyInterval: 3,
+      hasAmbushEdge: false,
+      ambushReady: false,
+      ambushCooldownRemainingSeconds: 0,
+    });
+    expect(midHtml).toContain('连章 1.4s');
+    expect(midHtml).toContain('连矢 1/3');
+
+    // Mounted SkillBar appends item pills beside Ironwall hero pills and refreshes live
+    const iwHero = makeHeroUnit({
+      heroId: 'ironwall',
+      name: '铁壁',
+      silhouette: 'shield',
+      level: 12,
+      items: ['beacon_horn', 'beacon_censer', 'warden_mantle', 'bastion_aegis'],
+    });
+    const iwBaseSnap: IronwallHudSnapshot = {
+      rockStacks: 3,
+      maxRockStacks: 10,
+      rockDecayRemainingSeconds: 3.5,
+      passiveDrPercent: 3,
+      shockwaveFlashRemainingSeconds: 0,
+      wFortifyRemainingSeconds: 0,
+      towerShieldShareActive: false,
+      lastSharedTowerId: null,
+      lastQHitCount: 0,
+      lastQRefunded: false,
+      lastTauntCount: 0,
+      activeSealRings: 0,
+    };
+    const vmReady = buildSkillBarViewModel(iwHero, {
+      ironwall: iwBaseSnap,
+      itemPassives: {
+        hasLifelineBastion: true,
+        lifelineReady: true,
+        lifelineCooldownRemainingSeconds: 0,
+        hasUnyieldingMend: true,
+        unyieldingReady: true,
+        unyieldingCooldownRemainingSeconds: 0,
+        hasSpellbladeVerse: false,
+        spellbladeReady: false,
+        spellbladeCooldownRemainingSeconds: 0,
+        hasTripleVolley: false,
+        tripleVolleyHits: 0,
+        tripleVolleyInterval: 3,
+        hasAmbushEdge: false,
+        ambushReady: false,
+        ambushCooldownRemainingSeconds: 0,
+      },
+    })!;
+    const vmCooling = buildSkillBarViewModel(iwHero, {
+      ironwall: iwBaseSnap,
+      itemPassives: {
+        ...vmReady.itemPassives!,
+        lifelineReady: false,
+        lifelineCooldownRemainingSeconds: 34.4,
+      },
+    })!;
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const statusTagsEl = container.children[0]!.querySelector('[data-role="status-tags"]')!;
+      handle.update(vmReady);
+      expect(statusTagsEl.innerHTML).toContain('岩契 3/10');
+      expect(statusTagsEl.innerHTML).toContain('镇岳就绪');
+      expect(statusTagsEl.innerHTML).toContain('不屈就绪');
+      handle.update(vmCooling);
+      expect(statusTagsEl.innerHTML).toContain('镇岳 35s');
+      expect(statusTagsEl.innerHTML).not.toContain('镇岳就绪');
       handle.destroy();
     });
   });
