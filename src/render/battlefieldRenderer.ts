@@ -4216,21 +4216,60 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, bx, by, 3.2, 6, 0, true, false);
     }
 
+    const rawLv = tower.towerLevel;
+    const towerLv =
+      typeof rawLv === 'number' && Number.isFinite(rawLv)
+        ? Math.max(1, Math.min(3, Math.floor(rawLv)))
+        : 1;
+
     // Base stone-and-brass fortress plinth
     g.fillStyle(0x232028, 1);
     drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, true, false);
-    g.lineStyle(3, COLOR_BRASS_BRIGHT, 0.98);
+    g.lineStyle(3, towerLv >= 2 ? 0xffe494 : COLOR_BRASS_BRIGHT, 0.98);
     drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, false, true);
+
+    // Lv.2 / Lv.3 fortified bastion outer bezel & 4 cardinal brass buttress chevrons (zero earcut)
+    if (towerLv >= 2) {
+      g.lineStyle(towerLv >= 3 ? 2.2 : 1.7, towerLv >= 3 ? 0xfff3c4 : 0xffe494, 0.88);
+      drawRegularPolygon(g, x, y, r * 1.03, 8, Math.PI / 8, false, true);
+      const spurInner = r * 0.92;
+      const spurTip = r * (towerLv >= 3 ? 1.18 : 1.12);
+      const wingSpread = 0.2;
+      g.lineStyle(2.0, towerLv >= 3 ? 0xfff3c4 : 0xffdc7a, 0.92);
+      for (let i = 0; i < 4; i++) {
+        const a = (Math.PI * i) / 2;
+        const tipX = x + Math.cos(a) * spurTip;
+        const tipY = y + Math.sin(a) * spurTip;
+        g.lineBetween(
+          x + Math.cos(a - wingSpread) * spurInner,
+          y + Math.sin(a - wingSpread) * spurInner,
+          tipX,
+          tipY,
+        );
+        g.lineBetween(
+          x + Math.cos(a + wingSpread) * spurInner,
+          y + Math.sin(a + wingSpread) * spurInner,
+          tipX,
+          tipY,
+        );
+      }
+    }
 
     // Elevated central turret spire (shifted up by 9px for crisp top-down 3D tower height!)
     const ty = y - 9;
     g.fillStyle(0x0a0d1c, 0.72);
     drawRegularPolygon(g, x, y + 1, r * 0.68, 14, 0, true, false);
 
-    // Turret stone wall cylinder + 4 brass support ribs
+    // Turret stone wall cylinder + brass support bezel (brightens with fortification rank)
     g.fillStyle(0x3a3228, 1);
-    g.lineStyle(2.6, COLOR_AMBER_GOLD, 0.95);
+    g.lineStyle(2.6, towerLv >= 3 ? 0xfff0b3 : towerLv === 2 ? 0xffdb70 : COLOR_AMBER_GOLD, 0.96);
     drawRegularPolygon(g, x, ty, r * 0.66, 16, 0, true, true);
+
+    // Lv.3 imperial astrolabe crown octagon rotating gently around the turret summit
+    if (towerLv >= 3) {
+      g.lineStyle(1.6, 0xfff3c4, 0.86);
+      drawRegularPolygon(g, x, ty, r * 0.78, 8, Math.PI / 8 + t * 0.14, false, true);
+    }
 
     // 8 crenellated brass battlements around the watchtower crown
     g.fillStyle(COLOR_BRASS_BRIGHT, 0.98);
@@ -4252,8 +4291,26 @@ export class BattlefieldRenderer {
     drawRegularPolygon(g, x, ty, r * (0.42 + pulse * 0.06), 12, 0, true, false);
     g.fillStyle(0xffbe42, 0.96);
     drawFourPointStar(g, x, ty, r * (0.38 + pulse * 0.05), r * 0.16, t * 0.7, true, false);
+    if (towerLv >= 3) {
+      g.fillStyle(0xfff7df, 0.78);
+      drawFourPointStar(g, x, ty, r * (0.31 + pulse * 0.04), r * 0.11, Math.PI / 4 - t * 0.55, true, false);
+    }
     g.fillStyle(COLOR_WARM_IVORY, 0.98);
     drawRegularPolygon(g, x, ty, r * 0.16, 8, 0, true, false);
+
+    // In-world gilded diamond rank pips on south plinth rim for upgraded Lv.2 / Lv.3 towers
+    if (towerLv >= 2) {
+      const pipSpacing = 9;
+      const startX = x - ((towerLv - 1) * pipSpacing) * 0.5;
+      const pipY = y + r * 0.84;
+      for (let p = 0; p < towerLv; p++) {
+        const px = startX + p * pipSpacing;
+        g.fillStyle(0x14182a, 0.92);
+        drawRegularPolygon(g, px, pipY, 4.4, 4, 0, true, false);
+        g.fillStyle(towerLv >= 3 ? 0xfff3c4 : 0xffdc7a, 0.98);
+        drawRegularPolygon(g, px, pipY, 3.0, 4, 0, true, false);
+      }
+    }
 
     // Shield aura if shielded
     if (tower.shield > 0) {
@@ -4305,9 +4362,8 @@ export class BattlefieldRenderer {
     // Prominent overhead HP bar + plinth-anchored tower nameplate (below base so nearby heroes never collide with tower labels)
     const barY = ty - r * 0.85 - 14;
     this.drawOverheadBar(x, barY, 84, 8, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
-    const towerLv = tower.towerLevel ?? 1;
     const towerLabel = towerLv > 1 ? `${tower.name || '防御塔'} Lv.${towerLv}` : tower.name || '防御塔';
-    this.syncUnitLabel(tower.id, x, y + r + 14, towerLabel, '#ffe399');
+    this.syncUnitLabel(tower.id, x, y + r + 14, towerLabel, towerLv >= 3 ? '#fff0b3' : '#ffe399');
   }
 
   private computeLaneLeakThresholds(

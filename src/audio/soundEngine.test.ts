@@ -2090,4 +2090,98 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('plans and synthesizes distinct shop buy/craft/sell cues and a dedicated doctrine_selected chord', () => {
+    const basicPlan = planAudioCues(
+      [{ type: 'gold_change', tick: 60, delta: -300, total: 200, reason: 'buy_item:iron_blade' }],
+      PLAYER_ID,
+    );
+    expect(basicPlan.map((c) => c.kind)).toEqual(['item_bought']);
+
+    const craftPlan = planAudioCues(
+      [{ type: 'gold_change', tick: 60, delta: -490, total: 10, reason: 'buy_item:beacon_horn' }],
+      PLAYER_ID,
+    );
+    expect(craftPlan.map((c) => c.kind)).toEqual(['item_crafted']);
+
+    const sellPlan = planAudioCues(
+      [{ type: 'gold_change', tick: 60, delta: 210, total: 220, reason: 'sell_item:iron_blade' }],
+      PLAYER_ID,
+    );
+    expect(sellPlan.map((c) => c.kind)).toEqual(['item_sold']);
+
+    const doctrinePlan = planAudioCues(
+      [{ type: 'doctrine_selected', tick: 60, wave: 6, doctrineId: 'fortify_craft' }],
+      PLAYER_ID,
+    );
+    expect(doctrinePlan.map((c) => c.kind)).toEqual(['doctrine_selected']);
+
+    // Guard against inverted signs
+    expect(
+      planAudioCues(
+        [
+          { type: 'gold_change', tick: 60, delta: 300, total: 800, reason: 'buy_item:iron_blade' },
+          { type: 'gold_change', tick: 60, delta: -210, total: 590, reason: 'sell_item:iron_blade' },
+        ],
+        PLAYER_ID,
+      ),
+    ).toEqual([]);
+
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 60, delta: -300, total: 200, reason: 'buy_item:iron_blade' }],
+      PLAYER_ID,
+    );
+    const oscAfterBuy = fakeCtx.oscillators.length;
+    expect(oscAfterBuy).toBe(osc0 + 2);
+
+    fakeCtx.currentTime = 2.0;
+    const buf0 = fakeCtx.bufferSources.length;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 120, delta: -490, total: 10, reason: 'buy_item:beacon_horn' }],
+      PLAYER_ID,
+    );
+    const oscAfterCraft = fakeCtx.oscillators.length;
+    expect(oscAfterCraft).toBe(oscAfterBuy + 6);
+    expect(fakeCtx.bufferSources.length).toBeGreaterThan(buf0);
+
+    fakeCtx.currentTime = 3.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 180, delta: 210, total: 220, reason: 'sell_item:iron_blade' }],
+      PLAYER_ID,
+    );
+    const oscAfterSell = fakeCtx.oscillators.length;
+    expect(oscAfterSell).toBe(oscAfterCraft + 3);
+
+    fakeCtx.currentTime = 4.0;
+    engine.processEvents(
+      [{ type: 'doctrine_selected', tick: 240, wave: 6, doctrineId: 'quartermaster_rebate' }],
+      PLAYER_ID,
+    );
+    const oscAfterDoc = fakeCtx.oscillators.length;
+    expect(oscAfterDoc).toBe(oscAfterSell + 8);
+
+    // Muted stays silent for all 4 cues
+    engine.setMuted(true);
+    fakeCtx.currentTime = 6.0;
+    engine.processEvents(
+      [
+        { type: 'gold_change', tick: 360, delta: -300, total: 200, reason: 'buy_item:iron_blade' },
+        { type: 'gold_change', tick: 360, delta: -490, total: 10, reason: 'buy_item:beacon_horn' },
+        { type: 'gold_change', tick: 360, delta: 210, total: 220, reason: 'sell_item:iron_blade' },
+        { type: 'doctrine_selected', tick: 360, wave: 11, doctrineId: 'bounty_warrant' },
+      ],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBe(oscAfterDoc);
+
+    engine.dispose();
+  });
 });

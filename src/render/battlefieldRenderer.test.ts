@@ -2904,4 +2904,91 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     spotSpy.mockRestore();
     renderer.destroy();
   });
+
+  it('renders progressive zero-earcut architectural fortifications and rank pips for Lv.2 and Lv.3 upgraded towers', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261291,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+
+    const sumCounts = () => {
+      let fillTriangle = 0;
+      let strokePath = 0;
+      let lineBetween = 0;
+      let earcutCalls = 0;
+      let fillPath = 0;
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          fillTriangle: number;
+          strokePath: number;
+          lineBetween: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        fillTriangle += c.fillTriangle;
+        strokePath += c.strokePath;
+        lineBetween += c.lineBetween;
+        earcutCalls += c.earcutCalls;
+        fillPath += c.fillPath;
+      }
+      return { fillTriangle, strokePath, lineBetween, earcutCalls, fillPath };
+    };
+
+    // Warmup frame to bake static background
+    renderer.render(baseView, [], 1 / 60);
+
+    const beforeLv1 = sumCounts();
+    renderer.render(baseView, [], 1 / 60);
+    const afterLv1 = sumCounts();
+    const lv1Tris = afterLv1.fillTriangle - beforeLv1.fillTriangle;
+    const lv1Strokes = afterLv1.strokePath - beforeLv1.strokePath;
+    const lv1Lines = afterLv1.lineBetween - beforeLv1.lineBetween;
+
+    // Upgrade mid outer tower to Lv.2 -> adds outer bastion rim, 4 cardinal chevron spurs (+8 lines), and 2 rank pips
+    const lv2View: SimWorldView = {
+      ...baseView,
+      tick: baseView.tick + 1,
+      units: baseView.units.map((u) => (u.id === midOuter.id ? { ...u, towerLevel: 2 } : u)),
+    };
+    const beforeLv2 = sumCounts();
+    renderer.render(lv2View, [], 1 / 60);
+    const afterLv2 = sumCounts();
+    const lv2Tris = afterLv2.fillTriangle - beforeLv2.fillTriangle;
+    const lv2Strokes = afterLv2.strokePath - beforeLv2.strokePath;
+    const lv2Lines = afterLv2.lineBetween - beforeLv2.lineBetween;
+
+    expect(lv2Tris).toBeGreaterThan(lv1Tris);
+    expect(lv2Strokes).toBeGreaterThan(lv1Strokes);
+    expect(lv2Lines).toBe(lv1Lines + 8);
+    expect(createdTexts.some((t) => t.visible && t.text.includes('Lv.2'))).toBe(true);
+
+    // Upgrade mid outer tower to Lv.3 -> adds rotating imperial crown octagon, second summit star, and 3rd rank pip
+    const lv3View: SimWorldView = {
+      ...baseView,
+      tick: baseView.tick + 2,
+      units: baseView.units.map((u) => (u.id === midOuter.id ? { ...u, towerLevel: 3 } : u)),
+    };
+    const beforeLv3 = sumCounts();
+    renderer.render(lv3View, [], 1 / 60);
+    const afterLv3 = sumCounts();
+    const lv3Tris = afterLv3.fillTriangle - beforeLv3.fillTriangle;
+    const lv3Strokes = afterLv3.strokePath - beforeLv3.strokePath;
+
+    expect(lv3Tris).toBeGreaterThan(lv2Tris);
+    expect(lv3Strokes).toBeGreaterThan(lv2Strokes);
+    expect(afterLv3.earcutCalls).toBe(0);
+    expect(afterLv3.fillPath).toBe(0);
+    const lv3Label = createdTexts.find((t) => t.visible && t.text.includes('Lv.3'));
+    expect(lv3Label).toBeDefined();
+    expect(lv3Label!.style.color).toBe('#fff0b3');
+
+    renderer.destroy();
+  });
 });

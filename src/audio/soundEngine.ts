@@ -1,3 +1,4 @@
+import { getItemDefinition } from '../data/items.ts';
 import type { EntityId, SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
 
 export type AudioCueKind =
@@ -15,6 +16,10 @@ export type AudioCueKind =
   | 'tower_upgraded'
   | 'tower_rebuild_started'
   | 'tower_rebuilt'
+  | 'item_bought'
+  | 'item_crafted'
+  | 'item_sold'
+  | 'doctrine_selected'
   | 'beast_slain'
   | 'lane_leak'
   | 'sanctuary_cast'
@@ -205,6 +210,10 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   tower_upgraded: 0.22,
   tower_rebuild_started: 0.25,
   tower_rebuilt: 0.35,
+  item_bought: 0.09,
+  item_crafted: 0.14,
+  item_sold: 0.1,
+  doctrine_selected: 0.35,
   beast_slain: 0.4,
   lane_leak: 5.5,
   sanctuary_cast: 0.25,
@@ -471,6 +480,26 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
           tick: event.tick,
         };
       }
+      if (event.delta < 0 && event.reason.startsWith('buy_item:')) {
+        const itemId = event.reason.slice('buy_item:'.length);
+        const isFinishedCraft = getItemDefinition(itemId)?.tier === 2;
+        return {
+          kind: isFinishedCraft ? 'item_crafted' : 'item_bought',
+          gain: isFinishedCraft ? 0.94 : 0.82,
+          priority: isFinishedCraft ? 84 : 74,
+          pitch: 1.0,
+          tick: event.tick,
+        };
+      }
+      if (event.delta > 0 && event.reason.startsWith('sell_item:')) {
+        return {
+          kind: 'item_sold',
+          gain: 0.8,
+          priority: 72,
+          pitch: 1.0,
+          tick: event.tick,
+        };
+      }
       if (event.delta > 0 && event.reason === 'doctrine_rebate') {
         return {
           kind: 'last_hit',
@@ -494,10 +523,10 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
 
     case 'doctrine_selected': {
       return {
-        kind: 'level_up',
-        gain: 0.9,
-        priority: 88,
-        pitch: 1.08,
+        kind: 'doctrine_selected',
+        gain: 0.94,
+        priority: 90,
+        pitch: 1.0,
         tick: event.tick,
       };
     }
@@ -1014,6 +1043,14 @@ export class SoundEngine {
           return this.playTowerRebuildStarted(ctx, bus, t0, gain);
         case 'tower_rebuilt':
           return this.playTowerRebuilt(ctx, bus, t0, gain);
+        case 'item_bought':
+          return this.playItemBought(ctx, bus, t0, gain);
+        case 'item_crafted':
+          return this.playItemCrafted(ctx, bus, t0, gain);
+        case 'item_sold':
+          return this.playItemSold(ctx, bus, t0, gain);
+        case 'doctrine_selected':
+          return this.playDoctrineSelected(ctx, bus, t0, gain);
         case 'beast_slain':
           return this.playBeastSlain(ctx, bus, t0, gain);
         case 'lane_leak':
@@ -1740,6 +1777,140 @@ export class SoundEngine {
       });
     }
     return 0.65;
+  }
+
+  private playItemBought(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Crisp brass coin-clink + bright star-anvil tap for Tier-1 basic purchase
+    const notes = [
+      { delay: 0, freq: 659.25, dur: 0.14 },
+      { delay: 0.055, freq: 987.77, dur: 0.2 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: (0.14 + i * 0.02) * gain,
+        attack: 0.004,
+        filterType: 'highpass',
+        filterFreqStart: 320,
+      });
+    }
+    return 0.28;
+  }
+
+  private playItemCrafted(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Satisfying star-forge hammer strike + radiant rising fifth-octave harmonic shimmer for 2-to-1 Tier-2 craft
+    const forge = [587.33, 880.0, 1174.66];
+    for (let i = 0; i < forge.length; i++) {
+      const start = t0 + i * 0.065;
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start,
+        duration: 0.36,
+        freqStart: forge[i],
+        peakGain: (0.15 + i * 0.02) * gain,
+        attack: 0.005,
+        filterType: 'lowpass',
+        filterFreqStart: 3600,
+        filterFreqEnd: 1500,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start,
+        duration: 0.28,
+        freqStart: forge[i] * 1.5,
+        peakGain: 0.055 * gain,
+        attack: 0.004,
+      });
+    }
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.09,
+      peakGain: 0.065 * gain,
+      attack: 0.003,
+      filterType: 'bandpass',
+      freqStart: 2800,
+      freqEnd: 4600,
+      q: 2.2,
+    });
+    return 0.56;
+  }
+
+  private playItemSold(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Light brass coin refund cascade (G5 -> E5 -> C6)
+    const coins = [
+      { delay: 0, freq: 783.99, dur: 0.11 },
+      { delay: 0.055, freq: 659.25, dur: 0.12 },
+      { delay: 0.11, freq: 1046.5, dur: 0.18 },
+    ];
+    for (let i = 0; i < coins.length; i++) {
+      const c = coins[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + c.delay,
+        duration: c.dur,
+        freqStart: c.freq,
+        peakGain: (0.13 + i * 0.015) * gain,
+        attack: 0.004,
+      });
+    }
+    return 0.32;
+  }
+
+  private playDoctrineSelected(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Solemn astral-brass strategic decree chord (A3 + E4 + B4 -> E5 harmonic bloom)
+    const chord = [
+      { delay: 0, freq: 220.0, dur: 0.62, peak: 0.14 },
+      { delay: 0.04, freq: 329.63, dur: 0.58, peak: 0.15 },
+      { delay: 0.08, freq: 493.88, dur: 0.54, peak: 0.15 },
+      { delay: 0.14, freq: 659.25, dur: 0.58, peak: 0.17 },
+    ];
+    for (let i = 0; i < chord.length; i++) {
+      const note = chord[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + note.delay,
+        duration: note.dur,
+        freqStart: note.freq,
+        peakGain: note.peak * gain,
+        attack: 0.01,
+        filterType: 'lowpass',
+        filterFreqStart: 2800,
+        filterFreqEnd: 1100,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + note.delay,
+        duration: note.dur * 0.85,
+        freqStart: note.freq * 2.0,
+        peakGain: note.peak * 0.36 * gain,
+        attack: 0.008,
+      });
+    }
+    return 0.78;
   }
 
   private playTowerRebuilt(

@@ -378,5 +378,23 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
       huntBeasts: false,
     });
     expect(formatBalanceSummary(batchDefault)).not.toContain('build=');
+
+    // All 8 canonical heroes in ALL_HERO_PRESETS resolve distinct Route A ('0') & Route B ('1') build paths cleanly
+    const seenPathIds = new Set<string>();
+    for (const preset of ALL_HERO_PRESETS) {
+      const heroId = preset.heroIds[0];
+      const routeA = resolveHeroBuildPath(heroId, '0');
+      const routeB = resolveHeroBuildPath(heroId, '1');
+      expect(routeA.pathId).toBeTruthy();
+      expect(routeB.pathId).toBeTruthy();
+      expect(routeA.pathId).not.toBe(routeB.pathId);
+      expect(routeA.items).toEqual(HERO_MAP[heroId as keyof typeof HERO_MAP].recommendedItems);
+      expect(routeA.items).not.toEqual(routeB.items);
+      // Case-insensitive exact ID lookup round-trips identically for Route B
+      expect(resolveHeroBuildPath(heroId, routeB.pathId!.toUpperCase())).toEqual(routeB);
+      seenPathIds.add(routeA.pathId!);
+      seenPathIds.add(routeB.pathId!);
+    }
+    expect(seenPathIds.size).toBe(ALL_HERO_PRESETS.length * 2);
   });
 });
