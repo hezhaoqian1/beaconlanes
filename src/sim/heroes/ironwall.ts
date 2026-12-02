@@ -1012,16 +1012,20 @@ export function castIronwallSkill(
           magnitude: sharedShield,
         });
         let createdShieldId: string | null = null;
+        let createdShieldAmount = sharedShield;
         for (let i = nearestTower.statuses.length - 1; i >= beforeCount; i -= 1) {
           const st = nearestTower.statuses[i];
           if (st && st.kind === 'shield' && st.sourceId === liveHero.id) {
             createdShieldId = st.id;
+            if (Number.isFinite(st.magnitude) && st.magnitude > 0) {
+              createdShieldAmount = st.magnitude;
+            }
             break;
           }
         }
         state.towerShieldShareTicks = durationTicks;
         state.lastSharedTowerId = nearestTower.id;
-        state.lastSharedTowerShieldAmount = Math.round(sharedShield);
+        state.lastSharedTowerShieldAmount = Math.round(createdShieldAmount);
         state.sharedTowerShieldStatusId = createdShieldId;
 
         ctx.spawnZone({

@@ -1353,5 +1353,8 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, liveHero, 'W')).toBe(true);
     expect(liveHero.shield).toBeCloseTo(censerPrev.selfShield, 4);
     expect(liveTower.shield).toBeCloseTo(censerPrev.sharedTowerShield, 4);
+    expect(sys.getIronwallSnapshot(liveHero.id).lastSharedTowerShieldAmount).toBe(
+      Math.round(censerPrev.sharedTowerShield),
+    );
   });
 });

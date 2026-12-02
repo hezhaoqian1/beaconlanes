@@ -171,6 +171,113 @@ export interface ItemPassivesRuntimeState {
   lastShieldScanTick: number;
 }
 
+/** 供战中技能栏 HUD 展示的装备被动只读遥测快照（零副作用、零状态写入）。 */
+export interface ItemPassivesHudSnapshot {
+  readonly hasLifelineBastion: boolean;
+  readonly lifelineReady: boolean;
+  readonly lifelineCooldownRemainingSeconds: number;
+  readonly hasUnyieldingMend: boolean;
+  readonly unyieldingReady: boolean;
+  readonly unyieldingCooldownRemainingSeconds: number;
+  readonly hasSpellbladeVerse: boolean;
+  readonly spellbladeReady: boolean;
+  readonly spellbladeCooldownRemainingSeconds: number;
+  readonly hasTripleVolley: boolean;
+  readonly tripleVolleyHits: number;
+  readonly tripleVolleyInterval: number;
+  readonly hasAmbushEdge: boolean;
+  readonly ambushReady: boolean;
+  readonly ambushCooldownRemainingSeconds: number;
+}
+
+function computeRemainingCooldownSeconds(nextReadyTick: number | undefined, nowTick: number): number {
+  if (
+    typeof nextReadyTick !== 'number' ||
+    !Number.isFinite(nextReadyTick) ||
+    !Number.isFinite(nowTick) ||
+    nextReadyTick <= nowTick
+  ) {
+    return 0;
+  }
+  return (nextReadyTick - nowTick) / SIM_TICK_RATE;
+}
+
+/**
+ * 纯只读导出指定英雄已装备核心冷却/计数型成品被动的实时状态（星磐卫盾、坚韧战袍、编年星典、追风反曲弓、暗夜穿云刺）。
+ */
+export function snapshotHeroItemPassives(
+  hero: Pick<UnitState, 'id' | 'items' | 'alive'> | undefined,
+  state: ItemPassivesRuntimeState,
+  currentTick: number,
+): ItemPassivesHudSnapshot {
+  if (!hero) {
+    return {
+      hasLifelineBastion: false,
+      lifelineReady: false,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: false,
+      unyieldingReady: false,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: false,
+      spellbladeReady: false,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: false,
+      tripleVolleyHits: 0,
+      tripleVolleyInterval: TRIPLE_VOLLEY_HIT_INTERVAL,
+      hasAmbushEdge: false,
+      ambushReady: false,
+      ambushCooldownRemainingSeconds: 0,
+    };
+  }
+
+  const nowTick = Number.isFinite(currentTick) ? currentTick : 0;
+  const heroState = state.perHero.get(hero.id);
+  const alive = Boolean(hero.alive);
+
+  const hasLifelineBastion = heroHasItemPassive(hero, 'lifeline_bastion');
+  const lifelineCooldownRemainingSeconds = hasLifelineBastion
+    ? computeRemainingCooldownSeconds(heroState?.lifelineNextReadyTick, nowTick)
+    : 0;
+
+  const hasUnyieldingMend = heroHasItemPassive(hero, 'unyielding_mend');
+  const unyieldingCooldownRemainingSeconds = hasUnyieldingMend
+    ? computeRemainingCooldownSeconds(heroState?.unyieldingMendNextReadyTick, nowTick)
+    : 0;
+
+  const hasSpellbladeVerse = heroHasItemPassive(hero, 'spellblade_verse');
+  const spellbladeCooldownRemainingSeconds = hasSpellbladeVerse
+    ? computeRemainingCooldownSeconds(heroState?.spellbladeNextReadyTick, nowTick)
+    : 0;
+  const spellbladeReady = hasSpellbladeVerse && alive && Boolean(heroState?.spellbladeReady);
+
+  const hasTripleVolley = heroHasItemPassive(hero, 'triple_volley');
+  const rawVolleyHits = hasTripleVolley && alive ? (heroState?.tripleVolleyHits ?? 0) : 0;
+  const tripleVolleyHits = Math.max(0, Math.min(TRIPLE_VOLLEY_HIT_INTERVAL - 1, Math.floor(rawVolleyHits)));
+
+  const hasAmbushEdge = heroHasItemPassive(hero, 'ambush_edge');
+  const ambushCooldownRemainingSeconds = hasAmbushEdge
+    ? computeRemainingCooldownSeconds(heroState?.ambushNextReadyTick, nowTick)
+    : 0;
+
+  return {
+    hasLifelineBastion,
+    lifelineReady: hasLifelineBastion && lifelineCooldownRemainingSeconds <= 0,
+    lifelineCooldownRemainingSeconds,
+    hasUnyieldingMend,
+    unyieldingReady: hasUnyieldingMend && unyieldingCooldownRemainingSeconds <= 0,
+    unyieldingCooldownRemainingSeconds,
+    hasSpellbladeVerse,
+    spellbladeReady,
+    spellbladeCooldownRemainingSeconds,
+    hasTripleVolley,
+    tripleVolleyHits,
+    tripleVolleyInterval: TRIPLE_VOLLEY_HIT_INTERVAL,
+    hasAmbushEdge,
+    ambushReady: hasAmbushEdge && ambushCooldownRemainingSeconds <= 0,
+    ambushCooldownRemainingSeconds,
+  };
+}
+
 export interface ItemDamageDealtOptions {
   readonly armorPen: number;
   readonly magicPen: number;
