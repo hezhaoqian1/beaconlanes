@@ -49,7 +49,8 @@ export type CanonicalHeroId =
   | 'starspark'
   | 'windplume'
   | 'lanternkeeper'
-  | 'duskbell';
+  | 'duskbell'
+  | 'wayweaver';
 
 export type HeroId = CanonicalHeroId | (string & {});
 export type ItemId = string;
@@ -100,7 +101,8 @@ export type HeroSilhouette =
   | 'star'
   | 'bow'
   | 'lantern'
-  | 'bell';
+  | 'bell'
+  | 'compass';
 
 export type SkillSlot = 'Q' | 'W' | 'E' | 'R';
 

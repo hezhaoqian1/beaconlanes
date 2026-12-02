@@ -186,10 +186,7 @@ function toHexColor(colorNum: number, fallback = '#f2b84b'): string {
   return `#${hex}`;
 }
 
-function createHeroSilhouetteSvg(
-  silhouette: HeroSilhouette | 'compass',
-  accentHex: string,
-): string {
+function createHeroSilhouetteSvg(silhouette: HeroSilhouette, accentHex: string): string {
   let shape = '';
   switch (silhouette) {
     case 'shield':
@@ -5282,7 +5279,7 @@ export class M0Hud {
       return;
     }
 
-    const silhouette: HeroSilhouette | 'compass' =
+    const silhouette: HeroSilhouette =
       hero.heroId === 'duskbell'
         ? 'bell'
         : hero.heroId === 'wayweaver'

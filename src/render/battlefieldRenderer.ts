@@ -5160,7 +5160,7 @@ export class BattlefieldRenderer {
     }
 
     // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
-    const silhouette: HeroSilhouette | 'compass' =
+    const silhouette: HeroSilhouette =
       unit.heroId === 'duskbell'
         ? 'bell'
         : unit.heroId === 'wayweaver'
@@ -5291,7 +5291,7 @@ export class BattlefieldRenderer {
 
   private drawHeroSilhouette(
     g: Phaser.GameObjects.Graphics,
-    silhouette: HeroSilhouette | 'compass',
+    silhouette: HeroSilhouette,
     x: number,
     y: number,
     r: number,
