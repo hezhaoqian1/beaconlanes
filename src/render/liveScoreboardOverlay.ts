@@ -686,7 +686,6 @@ const SCOREBOARD_CSS = `
   border: 1.5px solid rgba(242, 184, 75, 0.6);
   background: linear-gradient(180deg, rgba(12, 18, 40, 0.96), rgba(8, 13, 30, 0.97));
   box-shadow: 0 18px 48px rgba(2, 5, 16, 0.82), inset 0 1px 0 rgba(255, 232, 174, 0.16);
-  backdrop-filter: blur(8px);
 }
 .bl-sb-header {
   display: flex;

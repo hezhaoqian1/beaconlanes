@@ -1,4 +1,5 @@
 import type {
+  CanonicalHeroId,
   EntityId,
   GamePhase,
   LaneId,
@@ -8,6 +9,7 @@ import type {
 } from '../sim/contracts.ts';
 import { SIM_TICK_RATE } from '../sim/contracts.ts';
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
+import { getHeroBuildPaths, HERO_MAP } from '../data/heroes.ts';
 import type { ItemId } from '../data/items.ts';
 import {
   buildShopPanelViewModel,
@@ -310,8 +312,7 @@ const CAMP_CSS = `
   align-items: center;
   justify-content: center;
   padding: 7px;
-  background: radial-gradient(circle at 50% 35%, rgba(16, 26, 58, 0.78), rgba(5, 8, 22, 0.88));
-  backdrop-filter: blur(6px);
+  background: radial-gradient(circle at 50% 35%, rgba(16, 26, 58, 0.84), rgba(5, 8, 22, 0.92));
   font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   color: #f4ead2;
   user-select: none;
@@ -944,6 +945,8 @@ export class PrepCampOverlay {
   private waveInterestMult = 1;
   private selectedFilter: ShopFilter = 'recommended';
   private selectedItemId: ItemId | null = null;
+  private selectedBuildPathId: string | null = null;
+  private lastShopHeroId: string | null = null;
   private lastPhaseKey = '';
   private lastShopKey = '';
   private lastWorksStructureKey = '';
@@ -1039,6 +1042,9 @@ export class PrepCampOverlay {
       },
       onFilterChange: (filter) => {
         this.selectedFilter = filter;
+      },
+      onSelectBuildPath: (buildPathId) => {
+        this.selectedBuildPathId = buildPathId;
       },
     });
 
@@ -1179,6 +1185,8 @@ export class PrepCampOverlay {
     this.waveInterestMult = 1;
     this.selectedFilter = 'recommended';
     this.selectedItemId = null;
+    this.selectedBuildPathId = null;
+    this.lastShopHeroId = null;
     this.lastPhaseKey = '';
     this.lastShopKey = '';
     this.lastWorksStructureKey = '';
@@ -1231,20 +1239,35 @@ export class PrepCampOverlay {
 
     // 1) Update Heroes Team's mounted 2-to-1 Camp Shop panel
     const playerHero = view.units.find((u) => u.id === view.playerHeroId) ?? null;
+    const heroId = playerHero?.heroId ?? null;
+    if (heroId !== this.lastShopHeroId) {
+      this.lastShopHeroId = heroId;
+      this.selectedBuildPathId = null;
+      this.selectedItemId = null;
+    }
+    let effectiveBuildPathId = this.selectedBuildPathId;
+    if (
+      effectiveBuildPathId === null &&
+      heroId !== null &&
+      Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)
+    ) {
+      effectiveBuildPathId = getHeroBuildPaths(heroId as CanonicalHeroId)[0]?.id ?? null;
+    }
     const gold = Math.floor(view.economy.gold);
     const inv = playerHero?.items ?? [];
     const shopAccessible = view.phase === 'prep' && shopEnabled;
     const activeDoctrines = view.doctrines?.active ?? [];
     const activeDoctrinesKey = activeDoctrines.join(',');
-    const shopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
+    const shopKey = `${heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|B:${effectiveBuildPathId ?? ''}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
     if (shopKey !== this.lastShopKey) {
       let shopVm = buildShopPanelViewModel({
-        heroId: playerHero?.heroId ?? null,
+        heroId,
         gold,
         inventory: inv,
         selectedItemId: this.selectedItemId,
         filter: this.selectedFilter,
         shopAccessible,
+        buildPathId: effectiveBuildPathId,
         activeDoctrines,
         waveInterestMult: this.waveInterestMult,
       });
@@ -1263,7 +1286,8 @@ export class PrepCampOverlay {
         });
       }
       this.selectedItemId = shopVm.selectedItemId;
-      this.lastShopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
+      this.selectedBuildPathId = shopVm.activeBuildPathId;
+      this.lastShopKey = `${heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|B:${this.selectedBuildPathId ?? ''}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
       this.shopHandle.update(shopVm);
     }
 

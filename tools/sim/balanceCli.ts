@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HERO_MAP } from '../../src/data/heroes.ts';
+import { getHeroBuildPaths, HERO_MAP } from '../../src/data/heroes.ts';
 import { getItemDefinition, type ItemId } from '../../src/data/items.ts';
 import {
   SIM_TICK_RATE,
@@ -110,6 +110,8 @@ export interface HeadlessMatchOptions {
   readonly mutator?: BattlefieldMutatorId;
   /** Optional mid-game W6/W11 doctrine selection policy (defaults to 'none' for zero baseline drift). */
   readonly doctrinePolicy?: DoctrinePolicy;
+  /** Optional player-hero build path selector (exact HeroBuildPath.id or 0-based index; defaults to recommendedItems). */
+  readonly buildPath?: string;
   /** Stop cleanly once `wave > maxWaves` (defaults to full 20 waves). */
   readonly maxWaves?: number;
   /** When true, player hero detours to hunt W6/12/18 Woodland Night Beasts when no lane is leaking. */
@@ -146,6 +148,7 @@ export interface HeadlessMatchReport {
   readonly altarAllyCaptures?: number;
   readonly altarEnemyCaptures?: number;
   readonly doctrinesPicked?: readonly BattlefieldDoctrineId[];
+  readonly buildPathId?: string;
   readonly lanes: Readonly<Record<LaneId, LanePressureReport>>;
   readonly digest: string;
 }
@@ -188,6 +191,7 @@ export interface CliConfig {
   readonly difficulty?: GameDifficulty;
   readonly mutator?: BattlefieldMutatorId;
   readonly doctrinePolicy?: DoctrinePolicy;
+  readonly buildPath?: string;
   readonly maxWaves: number;
   readonly huntBeasts: boolean;
   readonly json: boolean;
@@ -289,13 +293,60 @@ function hasCriticalAllyHero(units: readonly UnitState[], hpRatioThreshold = 0.4
   return false;
 }
 
+export interface ResolvedHeroBuildPath {
+  readonly items: readonly ItemId[];
+  readonly pathId?: string;
+}
+
+/**
+ * Resolves a hero's recommended purchase sequence for the headless bot.
+ * When `buildPath` is omitted or `'default'`, returns `hero.recommendedItems` directly
+ * (with `pathId` omitted) to guarantee 100% zero baseline drift.
+ * Accepts either an exact `HeroBuildPath.id` (case-insensitive) or a 0-based index string
+ * (`'0'`, `'1'`, ...); gracefully falls back to `hero.recommendedItems` if unmatched.
+ */
+export function resolveHeroBuildPath(
+  heroId: HeroId,
+  buildPath?: string,
+): ResolvedHeroBuildPath {
+  if (!Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+    return { items: [] };
+  }
+  const def = HERO_MAP[heroId as CanonicalHeroId];
+  const raw = buildPath?.trim();
+  if (!raw || raw.toLowerCase() === 'default') {
+    return { items: def.recommendedItems as readonly ItemId[] };
+  }
+
+  const paths = getHeroBuildPaths(def);
+  const lower = raw.toLowerCase();
+  const byId = paths.find((p) => p.id === raw || p.id.toLowerCase() === lower);
+  if (byId) {
+    return {
+      items: byId.items as readonly ItemId[],
+      pathId: byId.id,
+    };
+  }
+  if (/^\d+$/.test(raw)) {
+    const idx = Number.parseInt(raw, 10);
+    if (idx >= 0 && idx < paths.length) {
+      return {
+        items: paths[idx].items as readonly ItemId[],
+        pathId: paths[idx].id,
+      };
+    }
+  }
+  return { items: def.recommendedItems as readonly ItemId[] };
+}
+
 function pickNextRecommendedPurchase(
   heroId: HeroId,
   inventory: readonly string[],
   gold: number,
+  buildPath?: string,
 ): ItemId | null {
-  const def = HERO_MAP[heroId as CanonicalHeroId];
-  if (!def) {
+  const resolved = resolveHeroBuildPath(heroId, buildPath);
+  if (resolved.items.length === 0) {
     return null;
   }
   const pseudoEcon = {
@@ -306,8 +357,8 @@ function pickNextRecommendedPurchase(
     inventory: [...inventory],
   };
 
-  for (let i = 0; i < def.recommendedItems.length; i++) {
-    const targetId = def.recommendedItems[i] as ItemId;
+  for (let i = 0; i < resolved.items.length; i++) {
+    const targetId = resolved.items[i];
     if (inventory.includes(targetId)) {
       continue;
     }
@@ -406,6 +457,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     difficulty = DEFAULT_DIFFICULTY,
     mutator = DEFAULT_MUTATOR,
     doctrinePolicy = 'none',
+    buildPath,
     maxWaves = 20,
     huntBeasts = false,
     autoRepair = true,
@@ -425,6 +477,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     hooks: heroSys.hooks,
   });
   const towerRepairCost = world.getTowerRepairCost();
+  const resolvedBuildPath = resolveHeroBuildPath(preset.heroIds[0], buildPath);
 
   const laneStats: Record<
     LaneId,
@@ -573,6 +626,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           player.heroId ?? preset.heroIds[0],
           player.items ?? [],
           remainingGold,
+          buildPath,
         );
         if (nextItem) {
           world.enqueueCommand({ type: 'buy_item', heroId: player.id, itemId: nextItem });
@@ -803,6 +857,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     ...(finalView.doctrines && finalView.doctrines.active.length > 0
       ? { doctrinesPicked: [...finalView.doctrines.active] }
       : {}),
+    ...(resolvedBuildPath.pathId ? { buildPathId: resolvedBuildPath.pathId } : {}),
     lanes: {
       left: {
         w13TowerDmg: Math.round(laneStats.left.w13TowerDmg),
@@ -849,6 +904,7 @@ export function runBalanceBatch(config: Omit<CliConfig, 'json'>): BalanceBatchRe
           difficulty: config.difficulty,
           mutator: config.mutator,
           doctrinePolicy: config.doctrinePolicy,
+          buildPath: config.buildPath,
           maxWaves: config.maxWaves,
           huntBeasts: config.huntBeasts,
         }),
@@ -913,6 +969,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   let difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   let mutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
   let doctrinePolicy: DoctrinePolicy = 'none';
+  let buildPath: string | undefined;
   let huntBeasts = false;
   let json = false;
   let baseSeed = 20261128;
@@ -955,6 +1012,11 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
       mutator = parseMutator(arg.slice('--mutator='.length));
     } else if (arg.startsWith('--doctrine-policy=')) {
       doctrinePolicy = parseDoctrinePolicy(arg.slice('--doctrine-policy='.length));
+    } else if (arg.startsWith('--build-path=')) {
+      const parsed = arg.slice('--build-path='.length).trim();
+      if (parsed.length > 0) {
+        buildPath = parsed;
+      }
     } else if (arg.startsWith('--max-waves=')) {
       const parsed = Number.parseInt(arg.slice('--max-waves='.length), 10);
       if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 20) {
@@ -979,6 +1041,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
     difficulty,
     mutator,
     doctrinePolicy,
+    ...(buildPath !== undefined ? { buildPath } : {}),
     maxWaves,
     huntBeasts,
     json,
@@ -997,8 +1060,9 @@ export function formatBalanceSummary(batch: BalanceBatchReport): string {
   lines.push('--- Matches ---');
   for (let i = 0; i < batch.matches.length; i++) {
     const m = batch.matches[i];
+    const buildTag = m.buildPathId ? ` | build=${m.buildPathId}` : '';
     lines.push(
-      `[${m.presetId.padEnd(18)}] seed=${m.seed} => ${m.endPhase.toUpperCase().padEnd(7)}@W${String(m.endWave).padStart(2)} | beacon=${String(m.beaconHp).padStart(4)} | contact=${m.firstContactSec.toFixed(1)}s | deaths=${m.playerDeaths} | beasts=${m.beastsSlain} | L/M/R W3=${m.lanes.left.w3OuterHpPct}%/${m.lanes.mid.w3OuterHpPct}%/${m.lanes.right.w3OuterHpPct}% | totTDmg=${m.lanes.left.totalTowerDmg}/${m.lanes.mid.totalTowerDmg}/${m.lanes.right.totalTowerDmg}`,
+      `[${m.presetId.padEnd(18)}] seed=${m.seed} => ${m.endPhase.toUpperCase().padEnd(7)}@W${String(m.endWave).padStart(2)} | beacon=${String(m.beaconHp).padStart(4)} | contact=${m.firstContactSec.toFixed(1)}s | deaths=${m.playerDeaths} | beasts=${m.beastsSlain}${buildTag} | L/M/R W3=${m.lanes.left.w3OuterHpPct}%/${m.lanes.mid.w3OuterHpPct}%/${m.lanes.right.w3OuterHpPct}% | totTDmg=${m.lanes.left.totalTowerDmg}/${m.lanes.mid.totalTowerDmg}/${m.lanes.right.totalTowerDmg}`,
     );
   }
   lines.push('');

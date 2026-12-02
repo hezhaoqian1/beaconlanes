@@ -43,6 +43,10 @@ export type AudioCueKind =
   | 'wayweaver_w_banner'
   | 'wayweaver_e_pull'
   | 'wayweaver_r_array'
+  | 'nightswallow_q_double'
+  | 'nightswallow_w_reset'
+  | 'nightswallow_e_veil'
+  | 'nightswallow_r_execute'
   | 'altar_ally_captured'
   | 'altar_enemy_captured'
   | 'wave_start'
@@ -77,6 +81,10 @@ export type AlertAudioCueKind =
   | 'wayweaver_w_banner'
   | 'wayweaver_e_pull'
   | 'wayweaver_r_array'
+  | 'nightswallow_q_double'
+  | 'nightswallow_w_reset'
+  | 'nightswallow_e_veil'
+  | 'nightswallow_r_execute'
   | 'altar_ally_captured'
   | 'altar_enemy_captured';
 
@@ -225,6 +233,10 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   wayweaver_w_banner: 4.9,
   wayweaver_e_pull: 0.24,
   wayweaver_r_array: 0.32,
+  nightswallow_q_double: 0.2,
+  nightswallow_w_reset: 0.2,
+  nightswallow_e_veil: 0.24,
+  nightswallow_r_execute: 0.3,
   altar_ally_captured: 0.5,
   altar_enemy_captured: 0.5,
   wave_start: 0.5,
@@ -260,6 +272,10 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   wayweaver_w_banner: { gain: 0.86, priority: 80 },
   wayweaver_e_pull: { gain: 0.88, priority: 84 },
   wayweaver_r_array: { gain: 0.98, priority: 94 },
+  nightswallow_q_double: { gain: 0.86, priority: 80 },
+  nightswallow_w_reset: { gain: 0.9, priority: 84 },
+  nightswallow_e_veil: { gain: 0.88, priority: 84 },
+  nightswallow_r_execute: { gain: 0.98, priority: 94 },
   altar_ally_captured: { gain: 0.96, priority: 92 },
   altar_enemy_captured: { gain: 0.96, priority: 92 },
 };
@@ -1054,6 +1070,14 @@ export class SoundEngine {
           return this.playWayweaverEPull(ctx, bus, t0, gain);
         case 'wayweaver_r_array':
           return this.playWayweaverRArray(ctx, bus, t0, gain);
+        case 'nightswallow_q_double':
+          return this.playNightswallowQDouble(ctx, bus, t0, gain);
+        case 'nightswallow_w_reset':
+          return this.playNightswallowWReset(ctx, bus, t0, gain);
+        case 'nightswallow_e_veil':
+          return this.playNightswallowEVeil(ctx, bus, t0, gain);
+        case 'nightswallow_r_execute':
+          return this.playNightswallowRExecute(ctx, bus, t0, gain);
         case 'altar_ally_captured':
           return this.playAltarAllyCaptured(ctx, bus, t0, gain);
         case 'altar_enemy_captured':
@@ -2995,6 +3019,133 @@ export class SoundEngine {
     return 0.88;
   }
 
+  private playNightswallowQDouble(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Nightswallow Q ("双燕穿云"): crisp twin-blade ice-steel cross-slice (880->1320Hz + 1175->1760Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.14,
+      freqStart: 880,
+      freqEnd: 1320,
+      peakGain: 0.13 * gain,
+      attack: 0.004,
+      filterType: 'highpass',
+      filterFreqStart: 620,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.045,
+      duration: 0.16,
+      freqStart: 1174.66,
+      freqEnd: 1760,
+      peakGain: 0.12 * gain,
+      attack: 0.004,
+    });
+    return 0.24;
+  }
+
+  private playNightswallowWReset(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Nightswallow W Reset ("衔羽刷新"): ascending crystalline feather-flick triad (C6 + G6 + C7)
+    const notes = [
+      { freq: 1046.5, delay: 0, dur: 0.18, level: 0.12 },
+      { freq: 1567.98, delay: 0.045, dur: 0.22, level: 0.11 },
+      { freq: 2093.0, delay: 0.09, dur: 0.24, level: 0.085 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.004,
+      });
+    }
+    return 0.34;
+  }
+
+  private playNightswallowEVeil(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Nightswallow E ("暗羽幕"): hushed cold wind-feather veil sweep + dampening silence tick
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.32,
+      freqStart: 660,
+      freqEnd: 310,
+      peakGain: 0.12 * gain,
+      attack: 0.012,
+      filterType: 'bandpass',
+      filterFreqStart: 920,
+      filterFreqEnd: 420,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.035,
+      duration: 0.22,
+      freqStart: 1396.91,
+      freqEnd: 987.77,
+      peakGain: 0.095 * gain,
+      attack: 0.005,
+    });
+    return 0.36;
+  }
+
+  private playNightswallowRExecute(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Nightswallow R ("孤燕绝影"): shadow-snap sub drop + gleaming cold-steel assassination draw
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.36,
+      freqStart: 196,
+      freqEnd: 65.41,
+      peakGain: 0.16 * gain,
+      attack: 0.005,
+      filterType: 'lowpass',
+      filterFreqStart: 780,
+      filterFreqEnd: 180,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.03,
+      duration: 0.32,
+      freqStart: 1479.98,
+      freqEnd: 2217.46,
+      peakGain: 0.12 * gain,
+      attack: 0.004,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.075,
+      duration: 0.36,
+      freqStart: 2959.96,
+      freqEnd: 2637.02,
+      peakGain: 0.08 * gain,
+      attack: 0.005,
+    });
+    return 0.48;
+  }
+
   private playAltarAllyCaptured(
     ctx: AudioContext,
     bus: GainNode,
@@ -3060,10 +3211,11 @@ export class SoundEngine {
 }
 
 /**
- * Inspects active SimWorld zones for unseen hero climax markers (Lanternkeeper 3-beat "不灭长明",
- * Ironwall heavy-tank Q/Passive/R 3-beat, Windplume pierce/snipe, Starspark meteor/chain,
- * Tidebreaker execute/recoil/cleave/shatter, Duskbell bronze bell resonance, and Wayweaver
- * celadon-jade astrolabe bind/banner/pull/array zones), plays rate-limited bespoke Web Audio cues,
+ * Inspects active SimWorld zones for unseen hero climax markers across all 8 original heroes
+ * (Lanternkeeper 3-beat "不灭长明", Ironwall heavy-tank Q/Passive/R 3-beat, Windplume pierce/snipe,
+ * Starspark meteor/chain, Tidebreaker execute/recoil/cleave/shatter, Duskbell bronze bell resonance,
+ * Wayweaver celadon-jade astrolabe bind/banner/pull/array, and Nightswallow ice-steel cross-slash /
+ * W-reset / silence veil / shadow assassination zones), plays rate-limited bespoke Web Audio cues,
  * prunes expired zone IDs, and returns the caster hero ID (populating `suppressedUltimateHeroIds`)
  * when a bespoke R-cast cue plays so BattleScene suppresses generic `skill_r` without harmonic clash.
  */
@@ -3101,6 +3253,10 @@ export function syncHeroZoneAudio(
   let hasWayweaverWBanner = false;
   let hasWayweaverEPull = false;
   let wayweaverRArrayHeroId: EntityId | null = null;
+  let hasNightswallowQDouble = false;
+  let hasNightswallowWReset = false;
+  let hasNightswallowEVeil = false;
+  let nightswallowRExecuteHeroId: EntityId | null = null;
   let hasAltarAllyCaptured = false;
   let hasAltarEnemyCaptured = false;
 
@@ -3220,6 +3376,23 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         if (wayweaverRArrayHeroId === null) wayweaverRArrayHeroId = zone.sourceId;
         break;
+      case '双燕穿云':
+        seenZoneIds.add(zone.id);
+        hasNightswallowQDouble = true;
+        break;
+      case '衔羽刷新':
+        seenZoneIds.add(zone.id);
+        hasNightswallowWReset = true;
+        break;
+      case '暗羽幕':
+        seenZoneIds.add(zone.id);
+        hasNightswallowEVeil = true;
+        break;
+      case '孤燕绝影':
+      case '绝影溅射':
+        seenZoneIds.add(zone.id);
+        if (nightswallowRExecuteHeroId === null) nightswallowRExecuteHeroId = zone.sourceId;
+        break;
       case '星坛共鸣':
         seenZoneIds.add(zone.id);
         hasAltarAllyCaptured = true;
@@ -3297,6 +3470,13 @@ export function syncHeroZoneAudio(
     playedUltimateHeroId = playedUltimateHeroId ?? wayweaverRArrayHeroId;
     suppressedUltimateHeroIds?.add(wayweaverRArrayHeroId);
   }
+  if (
+    nightswallowRExecuteHeroId !== null &&
+    engine.triggerAlertCue('nightswallow_r_execute', tick)
+  ) {
+    playedUltimateHeroId = playedUltimateHeroId ?? nightswallowRExecuteHeroId;
+    suppressedUltimateHeroIds?.add(nightswallowRExecuteHeroId);
+  }
   if (hasTidebreakerRShatter) {
     engine.triggerAlertCue('tidebreaker_r_shatter', tick);
   }
@@ -3317,6 +3497,15 @@ export function syncHeroZoneAudio(
   }
   if (hasWayweaverWBanner) {
     engine.triggerAlertCue('wayweaver_w_banner', tick);
+  }
+  if (hasNightswallowWReset) {
+    engine.triggerAlertCue('nightswallow_w_reset', tick);
+  }
+  if (hasNightswallowEVeil) {
+    engine.triggerAlertCue('nightswallow_e_veil', tick);
+  }
+  if (hasNightswallowQDouble) {
+    engine.triggerAlertCue('nightswallow_q_double', tick);
   }
   if (hasAltarAllyCaptured) {
     engine.triggerAlertCue('altar_ally_captured', tick);

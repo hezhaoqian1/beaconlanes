@@ -2013,4 +2013,81 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('triggers bespoke Nightswallow shadow-assassin audio cues, suppresses duplicate R cue, and respects mute/dedup', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    const seen = new Set<number>();
+    const suppressed = new Set<number>();
+    const makeZone = (id: number, label: string) => ({
+      id,
+      sourceId: PLAYER_ID,
+      team: 'ally' as const,
+      pos: { x: 600, y: 620 },
+      radius: 120,
+      remainingTicks: 18,
+      totalTicks: 24,
+      color: 0x38bdf8,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Q twin-slice, W kill-reset, E veil, and R execute all synthesize cleanly; R populates suppressedUltimateHeroIds
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const ultHero = syncHeroZoneAudio(
+      [
+        makeZone(9201, '双燕穿云'),
+        makeZone(9202, '衔羽刷新'),
+        makeZone(9203, '暗羽幕'),
+        makeZone(9204, '孤燕绝影'),
+      ],
+      60,
+      seen,
+      engine,
+      suppressed,
+    );
+    expect(ultHero).toBe(PLAYER_ID);
+    expect(suppressed.has(PLAYER_ID)).toBe(true);
+    const oscAfterAll = fakeCtx.oscillators.length;
+    expect(oscAfterAll).toBeGreaterThanOrEqual(osc0 + 10);
+
+    // Same active zone IDs on next tick must NOT replay
+    fakeCtx.currentTime = 1.5;
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(9201, '双燕穿云'), makeZone(9204, '孤燕绝影')],
+        90,
+        seen,
+        engine,
+      ),
+    ).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(oscAfterAll);
+
+    // Lv12 R kill splash '绝影溅射' triggers after cooldown & prunes expired IDs
+    fakeCtx.currentTime = 2.5;
+    const suppressedSplash = new Set<number>();
+    expect(
+      syncHeroZoneAudio([makeZone(9205, '绝影溅射')], 150, seen, engine, suppressedSplash),
+    ).toBe(PLAYER_ID);
+    expect(suppressedSplash.has(PLAYER_ID)).toBe(true);
+    const oscAfterSplash = fakeCtx.oscillators.length;
+    expect(oscAfterSplash).toBeGreaterThan(oscAfterAll);
+    expect(seen.has(9201)).toBe(false);
+
+    // Mute suppresses all 4 Nightswallow cues
+    engine.setMuted(true);
+    fakeCtx.currentTime = 4.0;
+    expect(engine.triggerAlertCue('nightswallow_q_double', 240)).toBe(false);
+    expect(engine.triggerAlertCue('nightswallow_w_reset', 240)).toBe(false);
+    expect(engine.triggerAlertCue('nightswallow_e_veil', 240)).toBe(false);
+    expect(engine.triggerAlertCue('nightswallow_r_execute', 240)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterSplash);
+
+    engine.dispose();
+  });
 });
