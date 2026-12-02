@@ -207,6 +207,39 @@
         font-weight: 700;
         color: #4ade80;
       }
+      .passives-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(216, 162, 74, 0.18);
+      }
+      .passive-chip {
+        padding: 2px 6px;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #bbf7d0;
+        background: rgba(20, 64, 44, 0.72);
+        border: 1px solid rgba(74, 222, 128, 0.45);
+        white-space: nowrap;
+      }
+      .passive-chip--stat {
+        color: #fde68a;
+        background: rgba(52, 38, 16, 0.72);
+        border-color: rgba(242, 184, 75, 0.45);
+      }
+      .passive-chip--dup {
+        color: #ffd09b;
+        background: rgba(68, 38, 12, 0.8);
+        border-color: rgba(255, 170, 92, 0.65);
+      }
+      .passive-chip--empty {
+        color: #8896b8;
+        background: rgba(9, 14, 29, 0.72);
+        border: 1px solid rgba(154, 167, 199, 0.22);
+        font-weight: 600;
+      }
       .side-title {
         font-size: 12.5px;
         font-weight: 800;
@@ -269,6 +302,7 @@
           </div>
           <div class="ctrl-group" aria-label="经济测试操作">
             <button type="button" class="ctrl-btn ctrl-btn--gold" id="btn-add-gold" data-testid="btn-add-gold">+500g</button>
+            <button type="button" class="ctrl-btn ctrl-btn--emerald" id="btn-equip-route" data-testid="btn-equip-route" title="通过真实 SimWorld 交易一键配齐当前出装路线全部 4 件成品">一键满装</button>
             <button type="button" class="ctrl-btn ctrl-btn--emerald" id="btn-settle-interest" data-testid="btn-settle-interest">结算利息</button>
             <button type="button" class="ctrl-btn" id="btn-toggle-phase" data-testid="btn-toggle-phase">当前：备战期可买</button>
             <button type="button" class="ctrl-btn" id="btn-reset" data-testid="btn-reset">重置</button>
@@ -291,6 +325,7 @@
               <span class="level-pill" id="hero-level-pill">Lv.6</span>
             </div>
             <div class="stat-grid" id="hero-stat-grid"></div>
+            <div class="passives-strip" id="hero-passives-strip" data-testid="hero-passives-strip" aria-label="已生效装备被动"></div>
           </section>
 
           <section class="side-card" data-testid="tx-ledger">
