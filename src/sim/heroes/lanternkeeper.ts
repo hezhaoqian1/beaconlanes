@@ -943,7 +943,7 @@ export function computeLanternkeeperQPreview(
   const skill = def.skills.Q;
   const rank = Math.max(1, getHeroSkillRankAtLevel('Q', sanitizeHeroLevel(hero.level)));
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.42) * hero.abilityPower;
+  const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.65) * hero.abilityPower;
   const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
     ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
     : 1;
@@ -1306,7 +1306,7 @@ export function castLanternkeeperSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'Q', cdTicks);
 
-      const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.42) * hero.abilityPower;
+      const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.65) * hero.abilityPower;
       const enemyDamage = basePower * LANTERNKEEPER_Q_DAMAGE_RATIO;
 
       const units = ctx

@@ -24,6 +24,7 @@ import {
   LANTERNKEEPER_E_PULSE_INTERVAL_TICKS,
   LANTERNKEEPER_E_TOTAL_PULSES,
   LANTERNKEEPER_MARK_ALLY_DMG_AMP,
+  LANTERNKEEPER_Q_DAMAGE_RATIO,
   LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
   LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
   LANTERNKEEPER_R_DURATION_TICKS,
@@ -306,10 +307,29 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     const h = createHarness([hero, healthyAlly, criticalAlly, enemy]);
     const state = createLanternkeeperRuntimeState();
 
+    const previewQ = computeLanternkeeperQPreview(
+      hero,
+      [hero, healthyAlly, criticalAlly, enemy],
+      { x: 600, y: 970 },
+    );
+    const expectedBasePower = 96 + 0.65 * hero.abilityPower;
+    expect(previewQ.normalHealAmount).toBeCloseTo(expectedBasePower, 3);
+    expect(previewQ.lowHpHealAmount).toBeCloseTo(
+      expectedBasePower * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
+      3,
+    );
+    expect(previewQ.enemyMagicDamage).toBeCloseTo(
+      expectedBasePower * LANTERNKEEPER_Q_DAMAGE_RATIO,
+      3,
+    );
+
     expect(castLanternkeeperSkill(h.ctx, hero, 'Q', state, 0, 0, { x: 600, y: 970 })).toBe(true);
     const healHealthy = h.healLog.find((e) => e.targetId === 2)!.amount;
     const healCritical = h.healLog.find((e) => e.targetId === 3)!.amount;
+    const enemyHit = h.damageLog.find((e) => e.targetId === 10)!;
+    expect(healHealthy).toBeCloseTo(expectedBasePower, 3);
     expect(healCritical / healHealthy).toBeCloseTo(LANTERNKEEPER_Q_LOW_HP_HEAL_MULT, 3);
+    expect(enemyHit.amount).toBeCloseTo(expectedBasePower * LANTERNKEEPER_Q_DAMAGE_RATIO, 3);
     expect(enemy.hp).toBeLessThan(900);
     expect(enemy.statuses.some((s) => s.kind === 'slow' && s.magnitude === 0.25)).toBe(true);
 
