@@ -645,6 +645,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       false,
       this.findPlayerHero(this.latestView)?.heroId ?? null,
+      this.prepCamp?.getSelectedBuildPathId() ?? null,
     );
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
@@ -787,6 +788,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
       this.findPlayerHero(this.latestView)?.heroId ?? null,
+      this.prepCamp?.getSelectedBuildPathId() ?? null,
     );
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
@@ -1066,6 +1068,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       false,
       this.findPlayerHero(this.latestView)?.heroId ?? null,
+      this.prepCamp?.getSelectedBuildPathId() ?? null,
     );
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
@@ -2115,6 +2118,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       false,
       this.findPlayerHero(this.latestView)?.heroId ?? null,
+      this.prepCamp?.getSelectedBuildPathId() ?? null,
     );
     if (this.doctrineChooser.hasPendingOffer()) {
       this.doctrineChooser.setOpen(true);

@@ -287,9 +287,43 @@ describe('DoctrineChooserOverlay', () => {
       expect(syn2).toBeNull();
 
       const card0 = body.findFirst((el) => el.dataset.testid === 'doctrine-option-0')!;
+      const card1 = body.findFirst((el) => el.dataset.testid === 'doctrine-option-1')!;
       const card2 = body.findFirst((el) => el.dataset.testid === 'doctrine-option-2')!;
       expect(card0.classList.contains('is-synergy')).toBe(true);
+      expect(card1.classList.contains('is-synergy')).toBe(true);
       expect(card2.classList.contains('is-synergy')).toBe(false);
+      expect(syn0!.dataset.synergyMatch).toBe('default');
+      expect(syn0!.styleProps['--syn-accent']).toBeTruthy();
+
+      // Selecting Route A highlights Route A card as 'active' and Route B card as 'alternate'
+      overlay.sync(offer, false, 'wayweaver', wwPaths[0].id);
+      const activeSyn0 = body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-0')!;
+      const altSyn1 = body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-1')!;
+      expect(activeSyn0.dataset.synergyMatch).toBe('active');
+      expect(activeSyn0.textContent).toContain(`契合当前「${wwPaths[0].name}」`);
+      expect(altSyn1.dataset.synergyMatch).toBe('alternate');
+      expect(altSyn1.textContent).toContain(`备选转向「${wwPaths[1].name}」`);
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-option-0')!.classList.contains('is-active-path'),
+      ).toBe(true);
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-option-1')!.classList.contains('is-active-path'),
+      ).toBe(false);
+
+      // Switching Camp selection to Route B flips active/alternate highlights cleanly in place
+      overlay.sync(offer, false, 'wayweaver', wwPaths[1].id);
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-0')!.dataset.synergyMatch,
+      ).toBe('alternate');
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-1')!.dataset.synergyMatch,
+      ).toBe('active');
+
+      // Stale path ID from another hero falls back safely to 'default' (never mislabels as alternate)
+      overlay.sync(offer, false, 'wayweaver', 'tidebreaker_fortress');
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-0')!.dataset.synergyMatch,
+      ).toBe('default');
 
       overlay.destroy();
     });

@@ -1145,6 +1145,10 @@ export class PrepCampOverlay {
     return this.open;
   }
 
+  getSelectedBuildPathId(): string | null {
+    return this.selectedBuildPathId;
+  }
+
   setOpen(
     nextOpen: boolean,
     view?: SimWorldView,
