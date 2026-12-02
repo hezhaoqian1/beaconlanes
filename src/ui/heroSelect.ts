@@ -416,14 +416,14 @@ export const COVERAGE_DIMENSIONS: readonly CoverageDimensionMeta[] =
       label: '持续/爆发输出',
       shortLabel: '输出',
       roles: Object.freeze(['marksman', 'assassin', 'mage'] as const),
-      missingHint: '缺少持续/爆发输出：建议编入风翎、夜燕或星火术士',
+      missingHint: '缺少持续/爆发输出：建议编入风翎、夜燕、星火术士或织路师',
     }),
     Object.freeze({
       id: 'waveclear',
       label: '群体清潮',
       shortLabel: '清潮',
       roles: Object.freeze(['mage', 'fighter', 'marksman'] as const),
-      missingHint: '缺少群体清潮：建议随从编入星火术士、断潮客或风翎',
+      missingHint: '缺少群体清潮：建议随从编入星火术士、织路师、断潮客或风翎',
     }),
     Object.freeze({
       id: 'control',

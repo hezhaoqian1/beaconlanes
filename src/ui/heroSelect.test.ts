@@ -1973,11 +1973,14 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(twinFooterHtml).toContain('五维职责完备 · 双翼争坛攻守均衡');
     expect(twinFooterHtml).not.toContain('三路守垣');
 
-    // 2. P2-2a：frontline / control / sustain 三处 missingHint 均包含「暮钟」，且暮钟确实覆盖此三项职责
+    // 2. P2-2a：frontline / control / sustain 三处 missingHint 均包含「暮钟」，dps / waveclear / control 三处 missingHint 均包含「织路师」
     const dimById = new Map(COVERAGE_DIMENSIONS.map((d) => [d.id, d]));
     expect(dimById.get('frontline')?.missingHint).toContain('暮钟');
     expect(dimById.get('control')?.missingHint).toContain('暮钟');
     expect(dimById.get('sustain')?.missingHint).toContain('暮钟');
+    expect(dimById.get('dps')?.missingHint).toContain('织路师');
+    expect(dimById.get('waveclear')?.missingHint).toContain('织路师');
+    expect(dimById.get('control')?.missingHint).toContain('织路师');
 
     const duskbellCov = analyzeSquadCoverage(['duskbell']);
     expect(
