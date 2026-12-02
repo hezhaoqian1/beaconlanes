@@ -157,6 +157,17 @@ export interface HeroCareerStats {
   readonly totalKills: number;
 }
 
+export interface HeroMapProgress {
+  readonly runs: number;
+  readonly wins: number;
+  readonly hardWins: number;
+  readonly bestWave: number;
+}
+
+export function makeHeroMapKey(heroId: string, mapId: BattlefieldMapId): string {
+  return `${heroId}:${mapId}`;
+}
+
 export interface DailyChallengeRecord {
   readonly dateKey: string;
   readonly seed: number;
@@ -189,6 +200,7 @@ export interface CareerProfile {
   readonly totalBeastsSlain: number;
   readonly unlockedBadges: readonly MilestoneBadgeId[];
   readonly heroStats: Readonly<Record<string, HeroCareerStats>>;
+  readonly heroMapStats: Readonly<Record<string, HeroMapProgress>>;
   readonly dailyRecords: Readonly<Record<string, DailyChallengeRecord>>;
   readonly recentRuns: readonly RecentRunRecord[];
   readonly updatedAtIso: string | null;
@@ -234,6 +246,7 @@ export function createEmptyProfile(): CareerProfile {
     totalBeastsSlain: 0,
     unlockedBadges: [],
     heroStats: {},
+    heroMapStats: {},
     dailyRecords: {},
     recentRuns: [],
     updatedAtIso: null,
@@ -441,6 +454,43 @@ function sanitizeProfile(raw: unknown): CareerProfile {
   const totalRuns = clampNonNegInt(raw.totalRuns);
   const totalWins = Math.min(totalRuns, clampNonNegInt(raw.totalWins));
 
+  const heroMapStats: Record<string, HeroMapProgress> = {};
+  if (isPlainRecord(raw.heroMapStats)) {
+    const keys = Object.keys(raw.heroMapStats);
+    for (let i = 0; i < keys.length; i++) {
+      const compositeKey = keys[i].trim();
+      const sepIdx = compositeKey.indexOf(':');
+      if (sepIdx <= 0) continue;
+      const heroId = compositeKey.slice(0, sepIdx).trim();
+      const mapIdRaw = compositeKey.slice(sepIdx + 1).trim();
+      if (!isSafeRecordKey(heroId) || !isBattlefieldMapId(mapIdRaw)) continue;
+      const entry = raw.heroMapStats[keys[i]];
+      if (!isPlainRecord(entry)) continue;
+      const runs = clampNonNegInt(entry.runs);
+      const wins = Math.min(runs, clampNonNegInt(entry.wins));
+      const hardWins = Math.min(wins, clampNonNegInt(entry.hardWins));
+      heroMapStats[makeHeroMapKey(heroId, mapIdRaw)] = {
+        runs,
+        wins,
+        hardWins,
+        bestWave: clampNonNegInt(entry.bestWave, 999),
+      };
+    }
+  } else if (recentRuns.length > 0) {
+    // Gracefully backfill Hero x Map clear progress for legacy v1 profiles from recentRuns
+    for (let i = 0; i < recentRuns.length; i++) {
+      const run = recentRuns[i];
+      const key = makeHeroMapKey(run.mainHeroId, run.mapId);
+      const prev = heroMapStats[key] ?? { runs: 0, wins: 0, hardWins: 0, bestWave: 0 };
+      heroMapStats[key] = {
+        runs: prev.runs + 1,
+        wins: prev.wins + (run.victory ? 1 : 0),
+        hardWins: prev.hardWins + (run.victory && run.difficulty === 'hard' ? 1 : 0),
+        bestWave: Math.max(prev.bestWave, run.wave),
+      };
+    }
+  }
+
   return {
     version: PROFILE_SCHEMA_VERSION,
     totalRuns,
@@ -450,6 +500,7 @@ function sanitizeProfile(raw: unknown): CareerProfile {
     totalBeastsSlain: clampNonNegInt(raw.totalBeastsSlain),
     unlockedBadges,
     heroStats,
+    heroMapStats,
     dailyRecords,
     recentRuns,
     updatedAtIso: typeof raw.updatedAtIso === 'string' ? raw.updatedAtIso : null,
@@ -554,8 +605,15 @@ export function recordMatchResult(
   const nextBestWave = Math.max(previousBestWave, waveReached);
   const isNewBestWave = waveReached > previousBestWave;
 
-  // Update per-hero career record (standard three-lane runs only)
+  // Update per-hero and per-(hero, map) career records (standard three-lane runs only)
   const nextHeroStats: Record<string, HeroCareerStats> = { ...current.heroStats };
+  const nextHeroMapStats: Record<string, HeroMapProgress> = { ...(current.heroMapStats ?? {}) };
+  const resolvedMapId: BattlefieldMapId = isBattlefieldMapId(input.mapId)
+    ? input.mapId
+    : DEFAULT_MAP_ID;
+  const resolvedDifficulty: GameDifficulty = isGameDifficulty(input.difficulty)
+    ? input.difficulty
+    : DEFAULT_DIFFICULTY;
   const safeMainHeroId = typeof input.mainHeroId === 'string' ? input.mainHeroId.trim() : '';
   if (isSafeRecordKey(safeMainHeroId)) {
     const prev = nextHeroStats[safeMainHeroId] ?? {
@@ -569,6 +627,20 @@ export function recordMatchResult(
       wins: prev.wins + (input.victory ? 1 : 0),
       bestWave: Math.max(prev.bestWave, waveReached),
       totalKills: prev.totalKills + kills,
+    };
+
+    const mapKey = makeHeroMapKey(safeMainHeroId, resolvedMapId);
+    const prevMap = nextHeroMapStats[mapKey] ?? {
+      runs: 0,
+      wins: 0,
+      hardWins: 0,
+      bestWave: 0,
+    };
+    nextHeroMapStats[mapKey] = {
+      runs: prevMap.runs + 1,
+      wins: prevMap.wins + (input.victory ? 1 : 0),
+      hardWins: prevMap.hardWins + (input.victory && resolvedDifficulty === 'hard' ? 1 : 0),
+      bestWave: Math.max(prevMap.bestWave, waveReached),
     };
   }
 
@@ -666,6 +738,7 @@ export function recordMatchResult(
     totalBeastsSlain: current.totalBeastsSlain + beastsSlain,
     unlockedBadges,
     heroStats: nextHeroStats,
+    heroMapStats: nextHeroMapStats,
     dailyRecords: dailyMap,
     recentRuns: nextRecentRuns,
     updatedAtIso: finishedAtIso,

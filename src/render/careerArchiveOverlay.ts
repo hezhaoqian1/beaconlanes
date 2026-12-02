@@ -1,15 +1,18 @@
+import { HERO_LIST } from '../data/heroes.ts';
 import type { BattlefieldMapId } from '../sim/contracts.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
 import { formatCompactStat } from '../sim/core/matchSummary.ts';
 import {
   MILESTONE_BADGES,
+  makeHeroMapKey,
   type CareerProfile,
   type DailyChallengeRecord,
   type HeroCareerStats,
+  type HeroMapProgress,
   type MilestoneBadgeId,
   type RecentRunRecord,
 } from '../sim/core/persistence.ts';
-import { getBattlefieldMapConfig } from '../sim/lanes/map.ts';
+import { ALL_MAP_IDS, getBattlefieldMapConfig } from '../sim/lanes/map.ts';
 
 export interface LoadArchivedSeedPayload {
   readonly seed: number;
@@ -350,6 +353,68 @@ const ARCHIVE_CSS = `
   background: rgba(142, 98, 28, 0.86);
   color: #fff8e2;
 }
+.bl-arch-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.bl-arch-matrix-col {
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(132, 158, 214, 0.22);
+  background: rgba(18, 26, 52, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bl-arch-matrix-hero {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #eef4ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bl-arch-matrix-cells {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bl-arch-matrix-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(120, 146, 204, 0.2);
+  background: rgba(11, 17, 36, 0.78);
+  font-size: 10px;
+  font-weight: 700;
+  color: #7c93bf;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bl-arch-matrix-cell.is-attempted {
+  border-color: rgba(110, 168, 240, 0.48);
+  background: rgba(20, 36, 68, 0.82);
+  color: #b8d6ff;
+}
+.bl-arch-matrix-cell.is-cleared {
+  border-color: rgba(61, 224, 154, 0.72);
+  background: rgba(16, 64, 52, 0.72);
+  color: #96fad0;
+}
+.bl-arch-matrix-cell.is-hard {
+  border-color: rgba(246, 200, 92, 0.88);
+  background: linear-gradient(135deg, rgba(84, 58, 16, 0.82), rgba(38, 48, 86, 0.88));
+  color: #ffe89e;
+  box-shadow: 0 0 8px rgba(242, 184, 75, 0.25);
+}
 `;
 
 function getHeroMeta(heroId: string): HeroDisplayMeta {
@@ -366,6 +431,8 @@ export class CareerArchiveOverlay {
   private readonly kpiBeastsEl: HTMLDivElement;
   private readonly badgesCountEl: HTMLSpanElement;
   private readonly badgesGridEl: HTMLDivElement;
+  private readonly matrixCountEl: HTMLSpanElement;
+  private readonly matrixGridEl: HTMLDivElement;
   private readonly heroesListEl: HTMLDivElement;
   private readonly runsListEl: HTMLDivElement;
   private readonly runsMetaEl: HTMLSpanElement;
@@ -446,6 +513,22 @@ export class CareerArchiveOverlay {
     this.badgesGridEl.className = 'bl-arch-badges-grid';
     badgesSec.append(badgesHead, this.badgesGridEl);
 
+    // Hero x Map Completion Matrix (dynamically covers all canonical heroes x 2 maps)
+    const matrixSec = document.createElement('div');
+    matrixSec.className = 'bl-arch-section';
+    matrixSec.dataset.testid = 'career-archive-matrix';
+    const matrixHead = document.createElement('div');
+    matrixHead.className = 'bl-arch-sec-head';
+    const matrixTitle = document.createElement('span');
+    matrixTitle.textContent = `双图制霸矩阵（${HERO_LIST.length} 英雄 × ${ALL_MAP_IDS.length} 地图）`;
+    this.matrixCountEl = document.createElement('span');
+    this.matrixCountEl.className = 'bl-arch-sec-meta';
+    this.matrixCountEl.dataset.testid = 'career-matrix-count';
+    matrixHead.append(matrixTitle, this.matrixCountEl);
+    this.matrixGridEl = document.createElement('div');
+    this.matrixGridEl.className = 'bl-arch-matrix-grid';
+    matrixSec.append(matrixHead, this.matrixGridEl);
+
     // Two-column body: Per-Hero Stats | Recent Runs & Daily History
     const body = document.createElement('div');
     body.className = 'bl-arch-body';
@@ -481,7 +564,7 @@ export class CareerArchiveOverlay {
     runsSec.append(runsHead, this.runsListEl);
 
     body.append(heroesSec, runsSec);
-    card.append(head, badgesSec, body);
+    card.append(head, badgesSec, matrixSec, body);
     this.backdropEl.append(card);
     host.append(this.backdropEl);
 
@@ -579,6 +662,89 @@ export class CareerArchiveOverlay {
       card.append(sym, body);
       this.badgesGridEl.append(card);
     }
+
+    // 1b. Hero x Map completion matrix (all canonical heroes x all maps)
+    const heroMapStats: Readonly<Record<string, HeroMapProgress>> = profile.heroMapStats ?? {};
+    const totalMatrixCells = HERO_LIST.length * ALL_MAP_IDS.length;
+    let clearedCells = 0;
+    let hardClearedCells = 0;
+    this.matrixGridEl.textContent = '';
+
+    for (let h = 0; h < HERO_LIST.length; h++) {
+      const heroDef = HERO_LIST[h];
+      const meta = getHeroMeta(heroDef.id);
+      const col = document.createElement('div');
+      col.className = 'bl-arch-matrix-col';
+      col.dataset.matrixHeroId = heroDef.id;
+
+      const heroHead = document.createElement('div');
+      heroHead.className = 'bl-arch-matrix-hero';
+      const dot = document.createElement('span');
+      dot.className = 'bl-arch-hero-dot';
+      dot.style.background = meta.accentHex;
+      const heroName = document.createElement('span');
+      heroName.textContent = heroDef.name;
+      heroHead.append(dot, heroName);
+
+      const cellsWrap = document.createElement('div');
+      cellsWrap.className = 'bl-arch-matrix-cells';
+
+      for (let m = 0; m < ALL_MAP_IDS.length; m++) {
+        const mapId = ALL_MAP_IDS[m];
+        const mapCfg = getBattlefieldMapConfig(mapId);
+        const rec = heroMapStats[makeHeroMapKey(heroDef.id, mapId)];
+        const isHard = Boolean(rec && rec.hardWins > 0);
+        const isCleared = Boolean(rec && rec.wins > 0);
+        const isAttempted = Boolean(rec && rec.runs > 0);
+        if (isCleared) clearedCells += 1;
+        if (isHard) hardClearedCells += 1;
+
+        const state = isHard
+          ? 'hard'
+          : isCleared
+            ? 'cleared'
+            : isAttempted
+              ? 'attempted'
+              : 'unlit';
+
+        const cell = document.createElement('div');
+        cell.className =
+          state === 'hard'
+            ? 'bl-arch-matrix-cell is-hard'
+            : state === 'cleared'
+              ? 'bl-arch-matrix-cell is-cleared'
+              : state === 'attempted'
+                ? 'bl-arch-matrix-cell is-attempted'
+                : 'bl-arch-matrix-cell';
+        cell.dataset.testid = `matrix-cell-${heroDef.id}-${mapId}`;
+        cell.dataset.state = state;
+
+        const mapLbl = document.createElement('span');
+        mapLbl.textContent = mapId === 'twin_altar' ? '星坛' : '三路';
+        const statusLbl = document.createElement('span');
+        statusLbl.textContent =
+          state === 'hard'
+            ? '★困难'
+            : state === 'cleared'
+              ? '✓'
+              : state === 'attempted'
+                ? `W${rec!.bestWave}`
+                : '·';
+
+        cell.title = rec
+          ? `${heroDef.name} × ${mapCfg.name}：出征 ${rec.runs} 局 · 通关 ${rec.wins} 胜（困难 ${rec.hardWins} 胜）· 最高 W${rec.bestWave}`
+          : `${heroDef.name} × ${mapCfg.name}：尚未出征`;
+
+        cell.append(mapLbl, statusLbl);
+        cellsWrap.append(cell);
+      }
+
+      col.append(heroHead, cellsWrap);
+      this.matrixGridEl.append(col);
+    }
+
+    const hardSuffix = hardClearedCells > 0 ? ` · 困难 ★${hardClearedCells}` : '';
+    this.matrixCountEl.textContent = `已点亮 ${clearedCells} / ${totalMatrixCells}${hardSuffix}`;
 
     // 2. Per-hero career stats
     this.heroesListEl.textContent = '';

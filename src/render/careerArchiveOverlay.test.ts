@@ -234,6 +234,43 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       expect(heroRows).toHaveLength(2);
       expect(heroRows.map((r) => r.dataset.heroId).sort()).toEqual(['duskbell', 'windplume']);
 
+      // 7 canonical heroes x 2 maps = 14 matrix cells including duskbell, with accurate unlit/attempted/cleared/hard states
+      const matrixCells = body.findAll((el) => el.classList.contains('bl-arch-matrix-cell'));
+      expect(matrixCells).toHaveLength(14);
+      const windThree = body.findFirst((el) => el.dataset.testid === 'matrix-cell-windplume-three_lane')!;
+      const duskTwin = body.findFirst((el) => el.dataset.testid === 'matrix-cell-duskbell-twin_altar')!;
+      const ironTwin = body.findFirst((el) => el.dataset.testid === 'matrix-cell-ironwall-twin_altar')!;
+      expect(windThree.dataset.state).toBe('cleared');
+      expect(duskTwin.dataset.state).toBe('attempted');
+      expect(ironTwin.dataset.state).toBe('unlit');
+      const matrixCount = body.findFirst((el) => el.dataset.testid === 'career-matrix-count')!;
+      expect(matrixCount.textContent).toBe('已点亮 1 / 14');
+
+      // Hard victory upgrades matrix cell to hard crown state
+      const hardProfile = recordMatchResult(profile, {
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        difficulty: 'hard',
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        kills: 1520,
+        lastHits: 380,
+        totalGold: 18500,
+        beaconHp: 2100,
+        beaconMaxHp: 2500,
+        mainHeroId: 'duskbell',
+        beastsSlain: 2,
+        seed: 20261210,
+      }).profile;
+      archive.openWithProfile(hardProfile);
+      const duskTwinHard = body.findFirst((el) => el.dataset.testid === 'matrix-cell-duskbell-twin_altar')!;
+      expect(duskTwinHard.dataset.state).toBe('hard');
+      expect(body.findFirst((el) => el.dataset.testid === 'career-matrix-count')!.textContent).toBe(
+        '已点亮 2 / 14 · 困难 ★1',
+      );
+      archive.openWithProfile(profile);
+
       // Clicking newest run's "载入种子" passes exact Twin-Altar hard seed & closes archive
       const loadBtns = body.findAll((el) => el.dataset.testid === 'archive-load-seed');
       expect(loadBtns).toHaveLength(2);

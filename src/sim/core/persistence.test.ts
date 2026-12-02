@@ -11,6 +11,7 @@ import {
   getDailyFeaturedSquad,
   isValidDailyDateKey,
   loadProfile,
+  makeHeroMapKey,
   recordAndSaveMatch,
   recordMatchResult,
   saveProfile,
@@ -370,6 +371,99 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
       mapId: 'twin_altar',
       difficulty: 'hard',
       wave: 18,
+    });
+  });
+
+  it('tracks Hero x Map completion progress (including Hard wins) and backfills legacy profiles from recentRuns', () => {
+    const mem = createMemoryStorage();
+    let prof = createEmptyProfile();
+    prof = recordMatchResult(
+      prof,
+      makeMatchInput({
+        mainHeroId: 'windplume',
+        mapId: 'three_lane',
+        difficulty: 'normal',
+        victory: true,
+        wave: 20,
+      }),
+    ).profile;
+    prof = recordMatchResult(
+      prof,
+      makeMatchInput({
+        mainHeroId: 'windplume',
+        mapId: 'twin_altar',
+        difficulty: 'hard',
+        victory: true,
+        wave: 20,
+      }),
+    ).profile;
+    prof = recordMatchResult(
+      prof,
+      makeMatchInput({
+        mainHeroId: 'duskbell',
+        mapId: 'twin_altar',
+        difficulty: 'normal',
+        victory: false,
+        wave: 17,
+      }),
+    ).profile;
+
+    expect(prof.heroMapStats[makeHeroMapKey('windplume', 'three_lane')]).toEqual({
+      runs: 1,
+      wins: 1,
+      hardWins: 0,
+      bestWave: 20,
+    });
+    expect(prof.heroMapStats[makeHeroMapKey('windplume', 'twin_altar')]).toEqual({
+      runs: 1,
+      wins: 1,
+      hardWins: 1,
+      bestWave: 20,
+    });
+    expect(prof.heroMapStats[makeHeroMapKey('duskbell', 'twin_altar')]).toEqual({
+      runs: 1,
+      wins: 0,
+      hardWins: 0,
+      bestWave: 17,
+    });
+
+    // Legacy v1 save without heroMapStats backfills cleanly from recentRuns
+    const legacyRaw: Record<string, unknown> = { ...prof };
+    delete legacyRaw.heroMapStats;
+    mem.setItem(PROFILE_STORAGE_KEY, JSON.stringify(legacyRaw));
+    const backfilled = loadProfile(mem);
+    expect(backfilled.heroMapStats[makeHeroMapKey('windplume', 'twin_altar')]).toEqual({
+      runs: 1,
+      wins: 1,
+      hardWins: 1,
+      bestWave: 20,
+    });
+    expect(backfilled.heroMapStats[makeHeroMapKey('duskbell', 'twin_altar')]).toEqual({
+      runs: 1,
+      wins: 0,
+      hardWins: 0,
+      bestWave: 17,
+    });
+
+    // Prototype pollution keys and invalid maps are rejected during heroMapStats sanitization
+    mem.setItem(
+      PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        ...prof,
+        heroMapStats: {
+          '__proto__:three_lane': { runs: 5, wins: 5, hardWins: 5, bestWave: 20 },
+          'windplume:unknown_map': { runs: 2, wins: 2, hardWins: 0, bestWave: 20 },
+          'ironwall:three_lane': { runs: 2, wins: 9, hardWins: 9, bestWave: 20 },
+        },
+      }),
+    );
+    const sanitized = loadProfile(mem);
+    expect(Object.keys(sanitized.heroMapStats)).toEqual(['ironwall:three_lane']);
+    expect(sanitized.heroMapStats['ironwall:three_lane']).toEqual({
+      runs: 2,
+      wins: 2,
+      hardWins: 2,
+      bestWave: 20,
     });
   });
 });

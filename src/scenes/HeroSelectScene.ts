@@ -797,6 +797,9 @@ export class HeroSelectScene extends Phaser.Scene {
         onApplyPreset: () => {
           this.scheduleFitStage();
         },
+        onDossierModeChange: () => {
+          this.scheduleFitStage();
+        },
       },
       initialInput,
     );
