@@ -2400,6 +2400,41 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
             (el) => el.classList.contains('bl-sb-kpi') && el.textContent.includes('加固 1座'),
           ),
         ).not.toBeNull();
+
+        // Prep-phase gold spend/sell (even on frozen/same tick) and wave-phase gold spend (e.g. H repair) bypass 12-tick throttle immediately
+        const prepSnapshot = { ...view, phase: 'prep' as const, economy: { ...view.economy, gold: 260 } };
+        overlay.update(prepSnapshot, report, null);
+        expect(overlay.needsRefresh(prepSnapshot)).toBe(false);
+        expect(
+          overlay.needsRefresh({
+            ...prepSnapshot,
+            economy: { ...prepSnapshot.economy, gold: 140 },
+          }),
+        ).toBe(true);
+        expect(
+          overlay.needsRefresh({
+            ...prepSnapshot,
+            economy: { ...prepSnapshot.economy, gold: 360 },
+          }),
+        ).toBe(true);
+        // Passive gold income during wave still respects the 12-tick throttle
+        const waveSnapshot = { ...prepSnapshot, phase: 'wave' as const };
+        overlay.update(waveSnapshot, report, null);
+        expect(
+          overlay.needsRefresh({
+            ...waveSnapshot,
+            tick: waveSnapshot.tick + 1,
+            economy: { ...waveSnapshot.economy, gold: 275 },
+          }),
+        ).toBe(false);
+        // Explicit gold spend during wave (e.g. H quick-repair) refreshes immediately
+        expect(
+          overlay.needsRefresh({
+            ...waveSnapshot,
+            tick: waveSnapshot.tick + 1,
+            economy: { ...waveSnapshot.economy, gold: 200 },
+          }),
+        ).toBe(true);
       } finally {
         overlay.destroy();
       }
