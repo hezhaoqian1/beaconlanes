@@ -277,6 +277,114 @@
   min-width: 0;
 }
 
+/* 英雄推荐出装路线切换条（双路线英雄显示，紧凑两行适配 720p 营市与沙盒） */
+.bl-shop-build-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  background: linear-gradient(180deg, rgba(17, 26, 54, 0.94), rgba(11, 17, 37, 0.94));
+  border: 1px solid rgba(216, 162, 74, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 243, 209, 0.08);
+}
+
+.bl-shop-build-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bl-shop-build-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--bl-shop-brass-bright);
+  flex-shrink: 0;
+}
+
+.bl-shop-build-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bl-shop-build-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--bl-shop-muted);
+  background: rgba(9, 14, 31, 0.9);
+  border: 1px solid rgba(154, 167, 199, 0.28);
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+
+.bl-shop-build-btn:hover {
+  color: var(--bl-shop-ivory);
+  border-color: var(--bl-build-accent, var(--bl-shop-brass));
+  background: rgba(24, 35, 68, 0.95);
+}
+
+.bl-shop-build-btn--active {
+  color: var(--bl-shop-ivory);
+  border-color: var(--bl-build-accent, var(--bl-shop-brass-bright));
+  background: linear-gradient(135deg, rgba(242, 184, 75, 0.22), rgba(18, 28, 58, 0.96));
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 243, 209, 0.14),
+    0 0 10px rgba(216, 162, 74, 0.22);
+}
+
+.bl-shop-build-name {
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.bl-shop-build-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  color: var(--bl-build-accent, var(--bl-shop-brass-bright));
+  background: rgba(8, 13, 29, 0.86);
+  border: 1px solid rgba(255, 243, 209, 0.14);
+}
+
+.bl-shop-build-btn--active .bl-shop-build-tag {
+  border-color: var(--bl-build-accent, var(--bl-shop-brass-bright));
+}
+
+.bl-shop-build-progress {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  color: var(--bl-shop-emerald);
+  background: rgba(74, 222, 128, 0.12);
+  border: 1px solid rgba(74, 222, 128, 0.34);
+}
+
+.bl-shop-build-summary {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #cfd8f0;
+  padding-left: 7px;
+  border-left: 2px solid var(--bl-build-accent, var(--bl-shop-brass));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .bl-shop-filters {
   display: flex;
   flex-wrap: wrap;
