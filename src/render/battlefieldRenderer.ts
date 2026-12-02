@@ -73,10 +73,20 @@ export interface WayweaverRenderHint {
   readonly shuttleReady: boolean;
 }
 
+export interface HeroCadenceRenderHint {
+  readonly stacks?: number;
+  readonly maxStacks?: number;
+  readonly armed?: boolean;
+  readonly windowRatio?: number;
+  readonly color?: number;
+  readonly peakColor?: number;
+}
+
 export interface HeroRenderHints {
   readonly windplumeByUnitId?: ReadonlyMap<EntityId, WindplumeRenderHint>;
   readonly wayweaverByUnitId?: ReadonlyMap<EntityId, WayweaverRenderHint>;
   readonly starsparkBurnStacksByTarget?: ReadonlyMap<EntityId, number>;
+  readonly cadenceByUnitId?: ReadonlyMap<EntityId, HeroCadenceRenderHint>;
 }
 
 type TransientEffectKind = 'ring' | 'slash' | 'dash' | 'spark' | 'pillar';
@@ -5671,6 +5681,79 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, x + cos * tipMid, y + sin * tipMid, 2.1, 4, unit.facing, true, false);
     }
 
+    // Restrained armed-strike & timed-window cadence cues for remaining heroes (Tidebreaker Q2
+    // countdown arc, Nightswallow Night-Feather blade glint, Lanternkeeper Afterglow spark; 0 earcut)
+    const cadenceHint = heroHints?.cadenceByUnitId?.get(unit.id);
+    if (cadenceHint) {
+      const hue = sanitizeNonDangerColor(cadenceHint.color ?? accent);
+      const peakHue = sanitizeNonDangerColor(cadenceHint.peakColor ?? COLOR_WARM_IVORY);
+      const windowRatio =
+        cadenceHint.windowRatio !== undefined && Number.isFinite(cadenceHint.windowRatio)
+          ? clamp(cadenceHint.windowRatio, 0, 1)
+          : 0;
+      if (windowRatio > 0) {
+        const arcR = r + 9.5;
+        g.lineStyle(2.0, 0x0a1326, 0.62);
+        drawRegularPolygon(g, x, y, arcR, 24, 0, false, true);
+        g.lineStyle(3.0, hue, 0.94);
+        drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * windowRatio, 24);
+        const endA = -Math.PI / 2 + TAU * windowRatio;
+        g.fillStyle(peakHue, 0.98);
+        drawRegularPolygon(
+          g,
+          x + Math.cos(endA) * arcR,
+          y + Math.sin(endA) * arcR,
+          3.1,
+          4,
+          t * 3.2,
+          true,
+          false,
+        );
+      }
+      if (cadenceHint.armed) {
+        if (unit.heroId === 'lanternkeeper') {
+          const sx = x + cos * (r * 1.24);
+          const sy = y + sin * (r * 1.24);
+          g.fillStyle(hue, 0.96);
+          g.lineStyle(1.6, 0x060d18, 0.92);
+          drawFourPointStar(g, sx, sy, 6.2, 2.4, unit.facing + t * 1.5, true, true);
+          g.fillStyle(peakHue, 0.98);
+          drawRegularPolygon(g, sx, sy, 2.0, 4, unit.facing, true, false);
+        } else if (unit.heroId === 'nightswallow' || unit.heroId === 'tidebreaker') {
+          const tipStart = r * 1.08;
+          const tipMid = r * 1.28;
+          const tipEnd = r * 1.58;
+          const halfWing = 4.6;
+          g.fillStyle(hue, 0.96);
+          g.lineStyle(1.8, 0x060d18, 0.94);
+          drawRotatedQuad(
+            g,
+            x,
+            y,
+            cos,
+            sin,
+            tipEnd,
+            0,
+            tipMid,
+            -halfWing,
+            tipStart,
+            0,
+            tipMid,
+            halfWing,
+            true,
+            true,
+          );
+          g.lineStyle(1.3, peakHue, 0.98);
+          g.lineBetween(
+            x + cos * (tipStart + 1.5),
+            y + sin * (tipStart + 1.5),
+            x + cos * (tipEnd - 1.5),
+            y + sin * (tipEnd - 1.5),
+          );
+        }
+      }
+    }
+
     // Active shield barrier ring
     if (unit.shield > 0) {
       g.lineStyle(2.8, 0xffe494, 0.94);
@@ -5762,6 +5845,53 @@ export class BattlefieldRenderer {
         g.fillRect(px, stripY, pipW, 3);
       }
     }
+    const hasCadenceStrip =
+      !windplumeHint &&
+      !wayweaverHint &&
+      Boolean(cadenceHint && (cadenceHint.maxStacks ?? 0) > 0);
+    if (hasCadenceStrip && cadenceHint) {
+      // Restrained stack cadence micro-strip above HP bar:
+      // - Discrete pips for small stack caps <= 6 (e.g. Duskbell 3-pip 余韵)
+      // - Smooth proportional 36x3px bastion bar for high stack caps > 6 (e.g. Ironwall 10-stack 岩契)
+      const rawMax = Math.max(1, Math.floor(cadenceHint.maxStacks ?? 3));
+      const clampedStacks = clamp(Math.floor(cadenceHint.stacks ?? 0), 0, rawMax);
+      const isFull = clampedStacks >= rawMax;
+      const hue = sanitizeNonDangerColor(cadenceHint.color ?? COLOR_AMBER_GOLD);
+      const peakHue = sanitizeNonDangerColor(cadenceHint.peakColor ?? COLOR_WARM_IVORY);
+      const stripY = barY - 5.5;
+      if (rawMax > 6) {
+        const stripW = 36;
+        const stripX = x - stripW * 0.5;
+        g.fillStyle(0x060a16, 0.9);
+        g.fillRect(stripX - 1.5, stripY - 1, stripW + 3, 5);
+        g.fillStyle(0x94a3b8, 0.25);
+        g.fillRect(stripX, stripY, stripW, 3);
+        if (clampedStacks > 0) {
+          g.fillStyle(isFull ? peakHue : hue, 0.98);
+          g.fillRect(stripX, stripY, stripW * (clampedStacks / rawMax), 3);
+        }
+        // Subtle 50% midpoint notch so 5/10 vs 10/10 reads at a glance
+        g.fillStyle(0x060a16, 0.75);
+        g.fillRect(x - 0.5, stripY, 1, 3);
+      } else {
+        const totalPips = clamp(rawMax, 1, 6);
+        const pipW = 6.5;
+        const pipGap = 2.5;
+        const stripW = totalPips * pipW + (totalPips - 1) * pipGap;
+        const stripX = x - stripW * 0.5;
+        g.fillStyle(0x060a16, 0.9);
+        g.fillRect(stripX - 1.5, stripY - 1, stripW + 3, 5);
+        for (let p = 0; p < totalPips; p++) {
+          const px = stripX + p * (pipW + pipGap);
+          if (p < clampedStacks) {
+            g.fillStyle(isFull ? peakHue : hue, 0.98);
+          } else {
+            g.fillStyle(0x94a3b8, 0.3);
+          }
+          g.fillRect(px, stripY, pipW, 3);
+        }
+      }
+    }
 
     if (unit.maxMana > 0) {
       const manaRatio = clamp(unit.mana / unit.maxMana, 0, 1);
@@ -5773,7 +5903,7 @@ export class BattlefieldRenderer {
     }
 
     const labelText = unit.level !== undefined ? `${unit.name} Lv.${unit.level}` : unit.name;
-    const labelY = windplumeHint || wayweaverHint ? barY - 17 : barY - 11;
+    const labelY = windplumeHint || wayweaverHint || hasCadenceStrip ? barY - 17 : barY - 11;
     this.syncUnitLabel(unit.id, x, labelY, labelText, unit.isPlayer ? '#fff4cf' : '#cde4ff');
   }
 

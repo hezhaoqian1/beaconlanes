@@ -57,6 +57,7 @@ import { SoundEngine, syncHeroZoneAudio } from '../audio/soundEngine.ts';
 import {
   BattlefieldRenderer,
   type AimPreviewState,
+  type HeroCadenceRenderHint,
   type HeroRenderHints,
   type WayweaverRenderHint,
   type WindplumeRenderHint,
@@ -393,10 +394,21 @@ export class BattleScene extends Phaser.Scene {
     shuttleReady: boolean;
   } = { attacksTowardShuttle: 0, attacksPerShuttle: 4, shuttleReady: false };
   private readonly starsparkBurnStacksScratch = new Map<EntityId, number>();
+  private readonly cadenceHintsScratch = new Map<EntityId, HeroCadenceRenderHint>();
+  private readonly cadencePoolScratch: Array<{
+    stacks?: number;
+    maxStacks?: number;
+    armed?: boolean;
+    windowRatio?: number;
+    color?: number;
+    peakColor?: number;
+  }> = [{}, {}, {}];
+  private cadencePoolUsed = 0;
   private readonly heroRenderHintsScratch: HeroRenderHints = {
     windplumeByUnitId: this.windplumeHintsScratch,
     wayweaverByUnitId: this.wayweaverHintsScratch,
     starsparkBurnStacksByTarget: this.starsparkBurnStacksScratch,
+    cadenceByUnitId: this.cadenceHintsScratch,
   };
   private cachedPlayerHeroIdx = -1;
   private lastIntelWavePhaseKey = '';
@@ -852,6 +864,7 @@ export class BattleScene extends Phaser.Scene {
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
+    this.cadenceHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;
@@ -1072,10 +1085,34 @@ export class BattleScene extends Phaser.Scene {
     );
   }
 
+  private putCadenceHint(
+    unitId: EntityId,
+    stacks: number | undefined,
+    maxStacks: number | undefined,
+    armed: boolean | undefined,
+    windowRatio: number | undefined,
+    color: number,
+    peakColor: number,
+  ): void {
+    const slot =
+      this.cadencePoolUsed < this.cadencePoolScratch.length
+        ? this.cadencePoolScratch[this.cadencePoolUsed++]
+        : {};
+    slot.stacks = stacks;
+    slot.maxStacks = maxStacks;
+    slot.armed = armed;
+    slot.windowRatio = windowRatio;
+    slot.color = color;
+    slot.peakColor = peakColor;
+    this.cadenceHintsScratch.set(unitId, slot);
+  }
+
   private collectHeroRenderHints(view: SimWorldView): HeroRenderHints | null {
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
+    this.cadenceHintsScratch.clear();
+    this.cadencePoolUsed = 0;
     if (!this.heroSystem) {
       return null;
     }
@@ -1131,11 +1168,57 @@ export class BattleScene extends Phaser.Scene {
             shuttleReady: snap.shuttleReady,
           });
         }
+      } else if (unit.heroId === 'ironwall' && this.heroSystem.getIronwallSnapshot) {
+        const snap = this.heroSystem.getIronwallSnapshot(unit.id);
+        this.putCadenceHint(
+          unit.id,
+          snap.rockStacks,
+          snap.maxRockStacks,
+          undefined,
+          undefined,
+          0xf59e0b,
+          0xfef3c7,
+        );
+      } else if (unit.heroId === 'duskbell' && this.heroSystem.getDuskbellSnapshot) {
+        const snap = this.heroSystem.getDuskbellSnapshot(unit.id);
+        this.putCadenceHint(
+          unit.id,
+          snap.chimeStacks,
+          snap.maxChimeStacks,
+          undefined,
+          undefined,
+          0x5eead4,
+          0xfef3c7,
+        );
+      } else if (unit.heroId === 'tidebreaker' && this.heroSystem.getTidebreakerSnapshot) {
+        const snap = this.heroSystem.getTidebreakerSnapshot(unit.id, unit);
+        if (snap.q2Ready && snap.q2RemainingSeconds > 0) {
+          this.putCadenceHint(
+            unit.id,
+            undefined,
+            undefined,
+            true,
+            clamp(snap.q2RemainingSeconds / 3, 0, 1),
+            0xff9f43,
+            0xffe08a,
+          );
+        }
+      } else if (unit.heroId === 'nightswallow' && this.heroSystem.getNightswallowSnapshot) {
+        const snap = this.heroSystem.getNightswallowSnapshot(unit.id, view.tick);
+        if (snap.featherReady) {
+          this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0x38bdf8, 0xe0f2fe);
+        }
+      } else if (unit.heroId === 'lanternkeeper' && this.heroSystem.getLanternkeeperSnapshot) {
+        const snap = this.heroSystem.getLanternkeeperSnapshot(unit.id, view.tick);
+        if (snap.afterglowAttackReady) {
+          this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0xfde68a, 0xfffbeb);
+        }
       }
     }
     return this.windplumeHintsScratch.size > 0 ||
       this.wayweaverHintsScratch.size > 0 ||
-      this.starsparkBurnStacksScratch.size > 0
+      this.starsparkBurnStacksScratch.size > 0 ||
+      this.cadenceHintsScratch.size > 0
       ? this.heroRenderHintsScratch
       : null;
   }
@@ -2293,6 +2376,7 @@ export class BattleScene extends Phaser.Scene {
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
+    this.cadenceHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;

@@ -1619,4 +1619,84 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     const hintsWhileDowned = collectHints.call(harness.scene, downedView);
     expect(hintsWhileDowned?.starsparkBurnStacksByTarget?.get(midEnemy!.id)).toBeGreaterThanOrEqual(1);
   });
+
+  it('populates HeroCadenceRenderHint for Ironwall, Duskbell, Nightswallow, Lanternkeeper, and Tidebreaker Q2 in BattleScene', () => {
+    // 1. Ironwall + Duskbell + Lanternkeeper squad: Ironwall/Duskbell emit 3-pip stack hints; Lanternkeeper arms Afterglow after Q
+    const harnessA = createSceneHarness(['lanternkeeper', 'ironwall', 'duskbell'], 20261247);
+    const internalA = harnessA.scene as unknown as Record<string, unknown>;
+    const collectA = internalA.collectHeroRenderHints as (v: SimWorldView) => {
+      cadenceByUnitId?: ReadonlyMap<
+        number,
+        { stacks?: number; maxStacks?: number; armed?: boolean; windowRatio?: number }
+      >;
+    } | null;
+
+    const viewA0 = harnessA.world.getWorldView();
+    const iw = viewA0.units.find((u) => u.kind === 'hero' && u.heroId === 'ironwall')!;
+    const db = viewA0.units.find((u) => u.kind === 'hero' && u.heroId === 'duskbell')!;
+    const lk = viewA0.units.find((u) => u.kind === 'hero' && u.heroId === 'lanternkeeper')!;
+
+    const hintsA0 = collectA.call(harnessA.scene, viewA0);
+    expect(hintsA0?.cadenceByUnitId?.get(iw.id)?.maxStacks).toBe(10);
+    expect(hintsA0?.cadenceByUnitId?.get(db.id)?.maxStacks).toBe(3);
+    expect(hintsA0?.cadenceByUnitId?.get(lk.id)).toBeUndefined();
+
+    // Casting Lanternkeeper Q arms `afterglowAttackReady`
+    harnessA.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: lk.id,
+      slot: 'Q',
+      targetPos: { x: lk.pos.x, y: lk.pos.y - 160 },
+    });
+    harnessA.world.step();
+    const hintsA1 = collectA.call(harnessA.scene, harnessA.world.getWorldView());
+    expect(hintsA1?.cadenceByUnitId?.get(lk.id)?.armed).toBe(true);
+
+    // 2. Tidebreaker Q hit arms Q2 countdown window + Nightswallow arms Night-Feather out of combat
+    const harnessB = createSceneHarness(['tidebreaker', 'nightswallow', 'ironwall'], 20261248);
+    const internalB = harnessB.scene as unknown as Record<string, unknown>;
+    const collectB = internalB.collectHeroRenderHints as (v: SimWorldView) => {
+      cadenceByUnitId?: ReadonlyMap<
+        number,
+        { stacks?: number; maxStacks?: number; armed?: boolean; windowRatio?: number }
+      >;
+    } | null;
+
+    // Step 5s out of combat during prep so Nightswallow's Night-Feather passive arms cleanly
+    for (let i = 0; i < 305; i++) {
+      harnessB.world.step();
+    }
+    const viewBPrep = harnessB.world.getWorldView();
+    const ns = viewBPrep.units.find((u) => u.kind === 'hero' && u.heroId === 'nightswallow')!;
+    const hintsBPrep = collectB.call(harnessB.scene, viewBPrep);
+    expect(hintsBPrep?.cadenceByUnitId?.get(ns.id)?.armed).toBe(true);
+
+    harnessB.world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 120; i++) {
+      harnessB.world.step();
+    }
+    const viewB = harnessB.world.getWorldView();
+    const tb = viewB.units.find((u) => u.id === viewB.playerHeroId)!;
+    const midEnemy = viewB.units.find((u) => u.alive && u.team === 'enemy' && u.lane === 'mid');
+    expect(midEnemy).toBeDefined();
+
+    const liveUnitsB = (harnessB.world as unknown as { units: Array<{ id: number; pos: { x: number; y: number }; mana: number }> }).units;
+    const liveTb = liveUnitsB.find((u) => u.id === tb.id)!;
+    liveTb.pos.x = midEnemy!.pos.x;
+    liveTb.pos.y = midEnemy!.pos.y + 90;
+    liveTb.mana = 200;
+
+    harnessB.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: tb.id,
+      slot: 'Q',
+      targetPos: { x: midEnemy!.pos.x, y: midEnemy!.pos.y },
+    });
+    harnessB.world.step();
+    const hintsB = collectB.call(harnessB.scene, harnessB.world.getWorldView());
+    const tbHint = hintsB?.cadenceByUnitId?.get(tb.id);
+    expect(tbHint?.armed).toBe(true);
+    expect(tbHint?.windowRatio).toBeGreaterThan(0.5);
+    expect(tbHint?.windowRatio).toBeLessThanOrEqual(1);
+  });
 });

@@ -2699,4 +2699,75 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders restrained zero-earcut cadence cues for Ironwall, Duskbell, Tidebreaker Q2 arc, Nightswallow, and Lanternkeeper', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261246,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+    });
+    const baseView = world.getWorldView();
+    const heroes = baseView.units.filter((u) => u.kind === 'hero');
+    const tb = heroes.find((h) => h.heroId === 'tidebreaker')!;
+    const iw = heroes.find((h) => h.heroId === 'ironwall')!;
+    const lk = heroes.find((h) => h.heroId === 'lanternkeeper')!;
+
+    // Add Duskbell and Nightswallow alongside Tidebreaker/Ironwall/Lanternkeeper to test all 5 in one pass
+    const extraHeroes = [
+      { ...iw, id: 770201, heroId: 'duskbell' as const, name: '暮钟', silhouette: 'bell' as const, pos: { x: 520, y: 680 } },
+      { ...tb, id: 770202, heroId: 'nightswallow' as const, name: '夜燕', silhouette: 'wing' as const, pos: { x: 680, y: 680 } },
+    ];
+    const fiveHeroView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, ...extraHeroes],
+    };
+
+    const sumCounts = () => {
+      const acc = { strokePath: 0, fillTriangle: 0, lineBetween: 0, earcutCalls: 0, fillPath: 0 };
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          strokePath: number;
+          fillTriangle: number;
+          lineBetween: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        acc.strokePath += c.strokePath;
+        acc.fillTriangle += c.fillTriangle;
+        acc.lineBetween += c.lineBetween;
+        acc.earcutCalls += c.earcutCalls;
+        acc.fillPath += c.fillPath;
+      }
+      return acc;
+    };
+
+    // Warmup + unbuffed baseline
+    renderer.render(fiveHeroView, [], 1 / 60);
+    const beforeBase = sumCounts();
+    renderer.render(fiveHeroView, [], 1 / 60);
+    const afterBase = sumCounts();
+    const baseTris = afterBase.fillTriangle - beforeBase.fillTriangle;
+    const baseStrokes = afterBase.strokePath - beforeBase.strokePath;
+
+    // Render all 5 hero cadence hints simultaneously (Ironwall 10-stack bar, Duskbell 3-pip, Tidebreaker Q2 arc, Nightswallow/Lanternkeeper armed)
+    const cadenceMap = new Map([
+      [iw.id, { stacks: 10, maxStacks: 10, color: 0xf59e0b, peakColor: 0xfef3c7 }],
+      [770201, { stacks: 2, maxStacks: 3, color: 0x5eead4, peakColor: 0xfef3c7 }],
+      [tb.id, { armed: true, windowRatio: 0.75, color: 0xff9f43, peakColor: 0xffe08a }],
+      [770202, { armed: true, color: 0x38bdf8, peakColor: 0xe0f2fe }],
+      [lk.id, { armed: true, color: 0xfde68a, peakColor: 0xfffbeb }],
+    ]);
+    const beforeCadence = sumCounts();
+    renderer.render(fiveHeroView, [], 1 / 60, null, null, { cadenceByUnitId: cadenceMap });
+    const afterCadence = sumCounts();
+
+    expect(afterCadence.fillTriangle - beforeCadence.fillTriangle).toBeGreaterThan(baseTris + 8);
+    expect(afterCadence.strokePath - beforeCadence.strokePath).toBeGreaterThan(baseStrokes + 4);
+    expect(afterCadence.earcutCalls).toBe(0);
+    expect(afterCadence.fillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });
