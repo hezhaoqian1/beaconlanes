@@ -4501,4 +4501,65 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(apChip).toBeDefined();
     expect(Number(apChip!.replace('法强 +', ''))).toBeGreaterThan(200);
   });
+
+  it('tracks sequential #1-#4 recommendedOrder, highlights first unowned nextItemId, and supports 1-click jump from build-progress button', () => {
+    // 1. Empty inventory -> #1 (beacon_horn) is nextItemId for tidebreaker_fortress
+    const vm0 = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1200,
+      inventory: [],
+      filter: 'recommended',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(vm0.activeBuildPath?.nextItemId).toBe('beacon_horn');
+    expect(vm0.activeBuildPath?.nextItemName).toBe('烽火传令号');
+    expect(vm0.filteredItems.map((e) => e.recommendedOrder)).toEqual([1, 2, 3, 4]);
+    expect(vm0.filteredItems.map((e) => e.isNextRecommended)).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(
+      vm0.allItems.find((e) => e.itemId === 'strider_greaves')?.recommendedOrder,
+    ).toBeNull();
+    expect(renderCatalogCardHtml(vm0.filteredItems[0]!)).toContain('★下件#1');
+    expect(renderCatalogCardHtml(vm0.filteredItems[1]!)).toContain('★#2');
+    expect(renderShopDetailHtml(vm0)).toContain('data-testid="shop-detail-next-badge"');
+
+    // 2. Owning #1 + #3 (skipping #2) -> nextItemId targets first missing (#2 fortress_cuirass)
+    const vmSkip = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1200,
+      inventory: ['beacon_horn', 'ember_heart'],
+      filter: 'recommended',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(vmSkip.activeBuildPath?.nextItemId).toBe('fortress_cuirass');
+    expect(vmSkip.activeBuildPath?.nextItemName).toBe('烽垣重铠');
+    expect(vmSkip.filteredItems.map((e) => e.isNextRecommended)).toEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+    const barHtmlSkip = renderShopBuildPathsHtml(vmSkip);
+    expect(barHtmlSkip).toContain('data-action="select-item"');
+    expect(barHtmlSkip).toContain('data-item-id="fortress_cuirass"');
+    expect(barHtmlSkip).toContain('已成型 2/4 ▸');
+
+    // 3. Owning all 4/4 finished items -> nextItemId is null, badge shows ✓
+    const vmFull = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1200,
+      inventory: ['beacon_horn', 'fortress_cuirass', 'ember_heart', 'bastion_aegis'],
+      filter: 'recommended',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(vmFull.activeBuildPath?.nextItemId).toBeNull();
+    expect(vmFull.filteredItems.every((e) => !e.isNextRecommended)).toBe(true);
+    const barHtmlFull = renderShopBuildPathsHtml(vmFull);
+    expect(barHtmlFull).toContain('已成型 4/4 ✓');
+    expect(barHtmlFull).not.toContain('bl-shop-build-progress--jump');
+  });
 });
