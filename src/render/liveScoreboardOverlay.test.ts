@@ -1885,6 +1885,7 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
           seed: 707,
           mode: 'standard_three_lane',
           mapId: 'twin_altar',
+          heroIds: ['windplume', 'ironwall', 'starspark'],
         });
         const baseView = world.getWorldView();
         const baseAltar = world.getAltarView()!;
@@ -2195,6 +2196,43 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
           hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 23 }, []);
           hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 24 }, []);
           expect(strokes).not.toContain('#59d6d0');
+
+          // 7. Companion hero minimap readability: low-HP amber caution halo (<=35%) & fallen hollow cross (#9aa8cc)
+          const companionHero = baseView.units.find(
+            (u) => u.kind === 'hero' && u.id !== baseView.playerHeroId,
+          )!;
+          strokes.length = 0;
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 25 }, []);
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 26 }, []);
+          expect(strokes).not.toContain('#ffb84d');
+          expect(strokes).not.toContain('#9aa8cc');
+
+          strokes.length = 0;
+          const lowHpView = {
+            ...baseView,
+            phase: 'wave' as const,
+            tick: waveView.tick + 27,
+            units: baseView.units.map((u) =>
+              u.id === companionHero.id ? { ...u, hp: Math.floor(u.maxHp * 0.25) } : u,
+            ),
+          };
+          hud.update(lowHpView, []);
+          hud.update({ ...lowHpView, tick: waveView.tick + 28 }, []);
+          expect(strokes).toContain('#ffb84d');
+
+          strokes.length = 0;
+          const fallenView = {
+            ...baseView,
+            phase: 'wave' as const,
+            tick: waveView.tick + 29,
+            units: baseView.units.map((u) =>
+              u.id === companionHero.id ? { ...u, alive: false, hp: 0, respawnTicks: 300 } : u,
+            ),
+          };
+          hud.update(fallenView, []);
+          hud.update({ ...fallenView, tick: waveView.tick + 30 }, []);
+          expect(strokes).toContain('#9aa8cc');
+          expect(strokes).not.toContain('#ffb84d');
         } finally {
           hud.destroy();
           if (hadWin) {

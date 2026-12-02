@@ -7306,15 +7306,27 @@ export class M0Hud {
       ctx.strokeRect(bx - 5.5, by - 5.5, 11, 11);
     }
 
-    // Heroes (player hero = bright cyan-white marker with halo)
+    // Heroes (player hero = bright cyan-white marker with halo; companions show low-HP amber halo & fallen cross)
     for (let i = 0; i < heroes.length; i++) {
       const hr = heroes[i];
-      if (!hr.alive) {
-        continue;
-      }
       const hx = mapX(hr.pos.x);
       const hy = mapY(hr.pos.y);
-      if (hr.isPlayer || hr.id === view.playerHeroId) {
+      const isPlayerHero = Boolean(hr.isPlayer || hr.id === view.playerHeroId);
+      if (!hr.alive) {
+        ctx.strokeStyle = isPlayerHero ? '#8cecff' : '#9aa8cc';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(hx - 2.2, hy - 2.2);
+        ctx.lineTo(hx + 2.2, hy + 2.2);
+        ctx.moveTo(hx + 2.2, hy - 2.2);
+        ctx.lineTo(hx - 2.2, hy + 2.2);
+        ctx.stroke();
+        continue;
+      }
+      if (isPlayerHero) {
         if (
           this.minimapSkillRangeActive &&
           (view.phase === 'prep' || view.phase === 'wave')
@@ -7376,6 +7388,13 @@ export class M0Hud {
         ctx.lineWidth = 1.4;
         ctx.stroke();
       } else {
+        if (hr.maxHp > 0 && hr.hp / hr.maxHp <= 0.35) {
+          ctx.strokeStyle = '#ffb84d';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5.2 + pulse * 1.4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.fillStyle = toHexColor(hr.accentColor, '#7fe0c8');
         ctx.beginPath();
         ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);

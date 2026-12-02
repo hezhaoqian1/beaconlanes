@@ -3110,4 +3110,60 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('displays overhead respawn countdown nameplate on fallen heroes and restores level nameplate on revive', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261214,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const companion = baseView.units.find(
+      (u) => u.kind === 'hero' && u.id !== baseView.playerHeroId,
+    )!;
+    // Center camera around companion so world label is visible
+    scene.cameras.main.scrollX = companion.pos.x - 640;
+    scene.cameras.main.scrollY = companion.pos.y - 360;
+
+    // Render initial alive frame first so the companion has an active Lv.N nameplate
+    renderer.render(baseView, [], 1 / 60);
+
+    // 1. Fallen companion with 290 ticks (~5s) remaining switches nameplate to crisp respawn countdown
+    const downedView: SimWorldView = {
+      ...baseView,
+      tick: 300,
+      units: baseView.units.map((u) =>
+        u.id === companion.id ? { ...u, alive: false, hp: 0, respawnTicks: 290 } : u,
+      ),
+    };
+    renderer.render(downedView, [], 1 / 60);
+    const respawnLabel = createdTexts.find(
+      (t) => t.visible && t.text === `${companion.name} · 重聚 5s`,
+    );
+    expect(respawnLabel).toBeDefined();
+    expect(respawnLabel!.style.color).toBe('#c9d8f5');
+
+    // 2. Once revived, label smoothly switches back to normal Lv.N nameplate
+    const revivedView: SimWorldView = {
+      ...baseView,
+      tick: 360,
+      units: baseView.units.map((u) =>
+        u.id === companion.id ? { ...u, alive: true, hp: u.maxHp, respawnTicks: 0 } : u,
+      ),
+    };
+    renderer.render(revivedView, [], 1 / 60);
+    expect(createdTexts.some((t) => t.visible && t.text.includes('重聚'))).toBe(false);
+    expect(
+      createdTexts.some((t) => t.visible && t.text === `${companion.name} Lv.${companion.level}`),
+    ).toBe(true);
+
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalEarcut += (g.__counts as { earcutCalls: number }).earcutCalls;
+    }
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
 });

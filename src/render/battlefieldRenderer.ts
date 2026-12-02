@@ -5723,6 +5723,11 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, x, y, r + 6, 16, 0, true, true);
       g.lineStyle(3, COLOR_WARM_IVORY, 0.88);
       drawArcPoly(g, x, y, r + 6, -Math.PI / 2, TAU * progress, 20);
+      const respawnSec =
+        respawnTicks > 0 ? Math.max(1, Math.ceil(respawnTicks / SIM_TICK_RATE)) : 0;
+      const respawnLabel =
+        respawnSec > 0 ? `${unit.name} · 重聚 ${respawnSec}s` : `${unit.name} · 重聚中`;
+      this.syncUnitLabel(unit.id, x, y - r - 18, respawnLabel, '#c9d8f5');
       return;
     }
 
