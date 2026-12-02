@@ -107,6 +107,14 @@ const MINIMAP_CSS_W = 164;
 const MINIMAP_CSS_H = 224;
 const MINIMAP_PAD = 10;
 const MINIMAP_PING_TICKS = 72;
+export const MINIMAP_LONG_RANGE_THRESHOLD = 550;
+
+export interface MinimapSkillRangePreview {
+  readonly range: number;
+  readonly colorHex: string;
+  readonly aoeRadius?: number;
+  readonly targetPos?: Vec2 | null;
+}
 
 export interface MinimapProjection {
   readonly scale: number;
@@ -2905,6 +2913,13 @@ export class M0Hud {
   private lastEndModalKey = '';
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
+  private minimapSkillRangeActive = false;
+  private minimapSkillRangeVal = 0;
+  private minimapSkillRangeColor = '#a3e635';
+  private minimapSkillRangeAoe = 0;
+  private minimapSkillRangeHasTarget = false;
+  private minimapSkillRangeTargetX = 0;
+  private minimapSkillRangeTargetY = 0;
   private readonly minimapSegLensScratch: number[] = [];
   private lastMinimapProjection: MinimapProjection = computeMinimapProjection(
     MINIMAP_CSS_W,
@@ -4068,6 +4083,8 @@ export class M0Hud {
     this.lastRebuildBtnText = '';
     this.lastRebuildBtnTitle = '';
     this.minimapFrameSkip = 0;
+    this.minimapSkillRangeActive = false;
+    this.minimapSkillRangeHasTarget = false;
     this.endMinimapDrag(false);
     this.minimapPingPos = null;
     this.minimapPingTick = -99999;
@@ -4403,6 +4420,58 @@ export class M0Hud {
         chip.textContent = tag.label;
         chip.title = tag.hint;
       }
+    }
+  }
+
+  setMinimapSkillRangePreview(preview: MinimapSkillRangePreview | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (
+      !preview ||
+      !Number.isFinite(preview.range) ||
+      preview.range < MINIMAP_LONG_RANGE_THRESHOLD
+    ) {
+      if (this.minimapSkillRangeActive) {
+        this.minimapSkillRangeActive = false;
+        this.minimapSkillRangeHasTarget = false;
+        this.minimapFrameSkip = 0;
+      }
+      return;
+    }
+    const nextColor =
+      typeof preview.colorHex === 'string' && preview.colorHex.length > 0
+        ? preview.colorHex
+        : '#a3e635';
+    const nextAoe =
+      typeof preview.aoeRadius === 'number' && Number.isFinite(preview.aoeRadius) && preview.aoeRadius > 0
+        ? preview.aoeRadius
+        : 0;
+    const hasTarget =
+      preview.targetPos !== null &&
+      preview.targetPos !== undefined &&
+      Number.isFinite(preview.targetPos.x) &&
+      Number.isFinite(preview.targetPos.y);
+    const nextTx = hasTarget ? preview.targetPos!.x : 0;
+    const nextTy = hasTarget ? preview.targetPos!.y : 0;
+    const changed =
+      !this.minimapSkillRangeActive ||
+      this.minimapSkillRangeVal !== preview.range ||
+      this.minimapSkillRangeColor !== nextColor ||
+      this.minimapSkillRangeAoe !== nextAoe ||
+      this.minimapSkillRangeHasTarget !== hasTarget ||
+      (hasTarget &&
+        (Math.abs(this.minimapSkillRangeTargetX - nextTx) > 4 ||
+          Math.abs(this.minimapSkillRangeTargetY - nextTy) > 4));
+    this.minimapSkillRangeActive = true;
+    this.minimapSkillRangeVal = preview.range;
+    this.minimapSkillRangeColor = nextColor;
+    this.minimapSkillRangeAoe = nextAoe;
+    this.minimapSkillRangeHasTarget = hasTarget;
+    this.minimapSkillRangeTargetX = nextTx;
+    this.minimapSkillRangeTargetY = nextTy;
+    if (changed) {
+      this.minimapFrameSkip = 0;
     }
   }
 
@@ -7246,6 +7315,55 @@ export class M0Hud {
       const hx = mapX(hr.pos.x);
       const hy = mapY(hr.pos.y);
       if (hr.isPlayer || hr.id === view.playerHeroId) {
+        if (
+          this.minimapSkillRangeActive &&
+          (view.phase === 'prep' || view.phase === 'wave')
+        ) {
+          const reachR = this.minimapSkillRangeVal * scale;
+          if (reachR >= 12) {
+            ctx.save();
+            ctx.globalAlpha = 0.08;
+            ctx.fillStyle = this.minimapSkillRangeColor;
+            ctx.beginPath();
+            ctx.arc(hx, hy, reachR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.globalAlpha = 0.86;
+            ctx.strokeStyle = this.minimapSkillRangeColor;
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash?.([4, 3]);
+            ctx.beginPath();
+            ctx.arc(hx, hy, reachR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash?.([]);
+
+            if (this.minimapSkillRangeHasTarget) {
+              const tx = mapX(this.minimapSkillRangeTargetX);
+              const ty = mapY(this.minimapSkillRangeTargetY);
+              ctx.globalAlpha = 0.36;
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(hx, hy);
+              ctx.lineTo(tx, ty);
+              ctx.stroke();
+
+              if (this.minimapSkillRangeAoe > 0) {
+                const aoeR = clamp(this.minimapSkillRangeAoe * scale, 4, 30);
+                ctx.globalAlpha = 0.22;
+                ctx.fillStyle = this.minimapSkillRangeColor;
+                ctx.beginPath();
+                ctx.arc(tx, ty, aoeR, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 0.9;
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.arc(tx, ty, aoeR, 0, Math.PI * 2);
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
+          }
+        }
         ctx.fillStyle = 'rgba(130, 245, 255, 0.28)';
         ctx.beginPath();
         ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);

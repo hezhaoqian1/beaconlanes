@@ -2148,6 +2148,53 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
 
           const modalMeta = body.findFirst((el) => el.classList.contains('bl-hud-modal-meta'))!;
           expect(modalMeta.textContent).toContain('加固 2座');
+
+          // 6. Long-range ultimate (>= 550) projects tactical dashed reach & AoE impact ring on minimap,
+          //    short-range skills (< 550) are ignored, and reset() clears preview cleanly
+          hud.reset();
+          strokes.length = 0;
+          fills.length = 0;
+          hud.setMinimapSkillRangePreview({
+            range: 400,
+            colorHex: '#123456',
+            aoeRadius: 120,
+            targetPos: { x: 400, y: 600 },
+          });
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 20 }, []);
+          expect(strokes).not.toContain('#123456');
+
+          strokes.length = 0;
+          fills.length = 0;
+          hud.setMinimapSkillRangePreview({
+            range: 920,
+            colorHex: '#a3e635',
+            aoeRadius: 240,
+            targetPos: { x: 260, y: 740 },
+          });
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 21 }, []);
+          expect(strokes).toContain('#a3e635');
+          expect(fills).toContain('#a3e635');
+
+          // Clearing preview stops rendering immediately on next frame
+          strokes.length = 0;
+          fills.length = 0;
+          hud.setMinimapSkillRangePreview(null);
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 22 }, []);
+          expect(strokes).not.toContain('#a3e635');
+
+          // Calling reset() while preview is active clears it cleanly with zero cross-match leak
+          hud.setMinimapSkillRangePreview({
+            range: 860,
+            colorHex: '#59d6d0',
+            aoeRadius: 0,
+            targetPos: { x: 600, y: 200 },
+          });
+          hud.reset();
+          strokes.length = 0;
+          fills.length = 0;
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 23 }, []);
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 24 }, []);
+          expect(strokes).not.toContain('#59d6d0');
         } finally {
           hud.destroy();
           if (hadWin) {
