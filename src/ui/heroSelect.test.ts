@@ -2333,6 +2333,8 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     }
 
     const tbVm = buildHeroSelectViewModel({ inspectedHeroId: 'tidebreaker' });
+    expect(tbVm.inspectedHero.buildPaths[0]!.statHighlights.length).toBeGreaterThanOrEqual(3);
+    expect(tbVm.inspectedHero.buildPaths[1]!.statHighlights.join(' ')).toContain('生命 +1300');
     const pathBHtml = renderInspectedDossierHtml(
       tbVm,
       'Q',
@@ -2342,6 +2344,8 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(pathBHtml).toContain('data-testid="dossier-build-path-tidebreaker_push"');
     expect(pathBHtml).toContain('data-testid="dossier-build-path-tidebreaker_fortress"');
     expect(pathBHtml).toContain('data-testid="dossier-build-summary"');
+    expect(pathBHtml).toContain('data-testid="dossier-build-stats"');
+    expect(pathBHtml).toContain('生命 +1300');
     expect(pathBHtml).toContain('data-testid="rec-item-beacon_horn"');
     expect(pathBHtml).toContain('data-testid="rec-item-fortress_cuirass"');
     expect(pathBHtml).not.toContain('data-testid="rec-item-strider_greaves"');

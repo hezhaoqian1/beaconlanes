@@ -8,6 +8,7 @@ import {
   type ItemId,
 } from '../data/items';
 import {
+  MAX_HERO_LEVEL,
   MAX_INVENTORY_SLOTS,
   type EconomyState,
   type HeroDefinition,
@@ -32,6 +33,7 @@ import {
   quoteItemPurchase,
   type PurchaseFailureReason,
 } from '../sim/items/shop';
+import { computeHeroStats } from '../sim/items/stats';
 import './shopPanel.css';
 
 export type ShopFilter =
@@ -131,6 +133,8 @@ export interface ShopBuildPathViewModel {
   readonly matchedDoctrineIds: readonly BattlefieldDoctrineId[];
   readonly matchedDoctrineLabels: readonly string[];
   readonly isDoctrineSynergy: boolean;
+  /** 基于 computeHeroStats 满级实算的 4 件套核心属性加成速览（已含星图增幅与 40% 冷却上限） */
+  readonly statHighlights: readonly string[];
 }
 
 export interface ShopInterestViewModel {
@@ -446,6 +450,61 @@ export function formatItemStats(stats: ItemStats): readonly string[] {
     labels.push(`韧性 +${Math.round(stats.tenacity * 100)}%`);
   }
   return labels;
+}
+
+/**
+ * 基于真实满级 `computeHeroStats` 差值提取一条推荐出装路线的核心属性加成（自动计入唯一被动如星图增幅与 40% 冷却上限）。
+ */
+export function formatBuildPathStatHighlights(
+  heroDef: HeroDefinition,
+  itemIds: readonly string[],
+  maxChips = 4,
+): readonly string[] {
+  const limit = Math.max(1, Math.floor(maxChips));
+  const bare = computeHeroStats(heroDef, MAX_HERO_LEVEL, []);
+  const full = computeHeroStats(heroDef, MAX_HERO_LEVEL, itemIds);
+
+  const candidates: Array<{
+    readonly label: string;
+    readonly score: number;
+    readonly order: number;
+  }> = [];
+
+  const pushStat = (
+    delta: number,
+    unitScale: number,
+    order: number,
+    formatFn: (v: number) => string,
+  ): void => {
+    if (!Number.isFinite(delta) || delta <= 0.5) {
+      return;
+    }
+    candidates.push({
+      label: formatFn(delta),
+      score: delta / unitScale,
+      order,
+    });
+  };
+
+  pushStat(full.attackDamage - bare.attackDamage, 30, 0, (v) => `攻击 +${Math.round(v)}`);
+  pushStat(full.abilityPower - bare.abilityPower, 45, 1, (v) => `法强 +${Math.round(v)}`);
+  pushStat(full.maxHp - bare.maxHp, 320, 2, (v) => `生命 +${Math.round(v)}`);
+  pushStat(full.armor - bare.armor, 28, 3, (v) => `护甲 +${Math.round(v)}`);
+  pushStat(full.magicResist - bare.magicResist, 26, 4, (v) => `魔抗 +${Math.round(v)}`);
+  const asPct =
+    bare.attackSpeed > 0
+      ? Math.round((full.attackSpeed / bare.attackSpeed - 1) * 100)
+      : 0;
+  pushStat(asPct, 22, 5, (v) => `攻速 +${Math.round(v)}%`);
+  pushStat((full.cdr - bare.cdr) * 100, 14, 6, (v) => `冷却 +${Math.round(v)}%`);
+  pushStat((full.omnivamp - bare.omnivamp) * 100, 8, 7, (v) => `吸血 +${Math.round(v)}%`);
+  pushStat(full.armorPen - bare.armorPen, 10, 8, (v) => `物穿 +${Math.round(v)}`);
+  pushStat(full.magicPen - bare.magicPen, 12, 9, (v) => `法穿 +${Math.round(v)}`);
+  pushStat((full.tenacity - bare.tenacity) * 100, 18, 10, (v) => `韧性 +${Math.round(v)}%`);
+  pushStat(full.moveSpeed - bare.moveSpeed, 55, 11, (v) => `移速 +${Math.round(v)}`);
+
+  candidates.sort((a, b) => b.score - a.score || a.order - b.order);
+  return candidates.slice(0, limit).map((c) => c.label);
 }
 
 interface InterestRuleOptions {
@@ -845,6 +904,7 @@ export function buildShopPanelViewModel(
         matchedDoctrineIds,
         matchedDoctrineLabels,
         isDoctrineSynergy: matchedDoctrineIds.length > 0,
+        statHighlights: formatBuildPathStatHighlights(heroDef, validItemIds, 4),
       };
     });
     activeBuildPath =
@@ -1704,7 +1764,11 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       const synNote = path.isDoctrineSynergy
         ? ` | 契合当前军策：${path.matchedDoctrineLabels.join('、')}`
         : '';
-      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${synNote}`)}">
+      const statNote =
+        path.statHighlights.length > 0
+          ? ` | 满装加成：${path.statHighlights.join(' · ')}`
+          : '';
+      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${synNote}`)}">
         <span class="bl-shop-build-name">${escapeHtml(path.name)}</span>
         <span class="bl-shop-build-tag">${escapeHtml(path.playstyleTag)}</span>
         ${synBadge}

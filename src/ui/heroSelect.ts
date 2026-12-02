@@ -14,6 +14,7 @@ import type {
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
 import {
   escapeHtml,
+  formatBuildPathStatHighlights,
   formatItemStats,
   renderItemIconSvg,
   sanitizeHexColor,
@@ -190,6 +191,7 @@ export interface HeroBuildPathPreviewViewModel {
   readonly playstyleTag: string;
   readonly accentColor: string;
   readonly summary: string;
+  readonly statHighlights: readonly string[];
   readonly items: readonly HeroRecommendedItemViewModel[];
 }
 
@@ -1251,6 +1253,7 @@ export function buildHeroSelectViewModel(
         DEFAULT_BRASS_COLOR,
       ),
       summary: path.summary,
+      statHighlights: formatBuildPathStatHighlights(inspectedDef, path.items, 4),
       items: buildHeroRecommendedItems(inspectedDef, path.items),
     })),
   };
@@ -1770,14 +1773,25 @@ export function renderInspectedDossierHtml(
             .map((path) => {
               const isActive = path.id === activeBuildPath.id;
               const pathAcc = sanitizeHexColor(path.accentColor, DEFAULT_BRASS_COLOR);
-              return `<button type="button" class="bl-hs-build-pill${isActive ? ' bl-hs-build-pill--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-build-path" data-dossier-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="dossier-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}`)}"><span>${escapeHtml(path.name)}</span><em>${escapeHtml(path.playstyleTag)}</em></button>`;
+              const statNote =
+                Array.isArray(path.statHighlights) && path.statHighlights.length > 0
+                  ? ` | 满装加成：${path.statHighlights.join(' · ')}`
+                  : '';
+              return `<button type="button" class="bl-hs-build-pill${isActive ? ' bl-hs-build-pill--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-build-path" data-dossier-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="dossier-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}`)}"><span>${escapeHtml(path.name)}</span><em>${escapeHtml(path.playstyleTag)}</em></button>`;
             })
             .join('')}</div>`
         : '<span class="bl-hs-section-note">基础件 A + 基础件 B + 合成费（悬停看被动）</span>';
 
+    const activeStatStrip =
+      activeBuildPath &&
+      Array.isArray(activeBuildPath.statHighlights) &&
+      activeBuildPath.statHighlights.length > 0
+        ? `<span class="bl-hs-build-stats" data-testid="dossier-build-stats" title="${escapeHtml(`满装核心加成：${activeBuildPath.statHighlights.join(' · ')}`)}">${escapeHtml(activeBuildPath.statHighlights.slice(0, 3).join(' · '))}</span>`
+        : '';
+
     const buildSummaryHtml =
       buildPaths.length >= 2 && activeBuildPath
-        ? `<p class="bl-hs-build-summary" style="--bl-hs-build-acc:${sanitizeHexColor(activeBuildPath.accentColor, DEFAULT_BRASS_COLOR)}" data-testid="dossier-build-summary">${escapeHtml(activeBuildPath.summary)}</p>`
+        ? `<div class="bl-hs-build-summary" style="--bl-hs-build-acc:${sanitizeHexColor(activeBuildPath.accentColor, DEFAULT_BRASS_COLOR)}" data-testid="dossier-build-summary">${activeStatStrip}<span class="bl-hs-build-summary-text" title="${escapeHtml(activeBuildPath.summary)}">${escapeHtml(activeBuildPath.summary)}</span></div>`
         : '';
 
     const itemsHtml = displayItems
