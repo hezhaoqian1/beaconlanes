@@ -120,6 +120,15 @@ export interface ShopPanelInput {
   readonly waveInterestMult?: number;
 }
 
+export interface AlternateBuildPathRef {
+  readonly id: string;
+  readonly name: string;
+  readonly playstyleTag: string;
+  readonly accentColor: string;
+  /** 该成品在备选路线中的顺位（1~4） */
+  readonly order: number;
+}
+
 export interface ShopBuildPathViewModel {
   readonly id: string;
   readonly name: string;
@@ -139,6 +148,12 @@ export interface ShopBuildPathViewModel {
   readonly nextItemId: ItemId | null;
   /** 当前路线首件未成型成品名称（全部成型时为 null） */
   readonly nextItemName: string | null;
+  /** 相对当前生效路线：切换至本路线后换入的新成品名称（当前路线自身为空数组） */
+  readonly swapInNames: readonly string[];
+  /** 相对当前生效路线：切换至本路线后替换掉的成品名称（当前路线自身为空数组） */
+  readonly swapOutNames: readonly string[];
+  /** 与当前生效路线共用的核心成品件数（当前路线自身等于 totalCount） */
+  readonly sharedItemCount: number;
 }
 
 export interface ShopInterestViewModel {
@@ -176,6 +191,8 @@ export interface ShopCatalogItemViewModel {
   readonly isNextRecommended: boolean;
   /** 是否为当前出装路线下一件未成型成品当前仍缺失的 1 阶合成散件 */
   readonly isNextComponent: boolean;
+  /** 若非当前路线推荐，但属于同英雄另一条备选路线的推荐成品，则返回该备选路线引用 */
+  readonly altBuildPath: AlternateBuildPathRef | null;
   readonly isSelected: boolean;
   readonly isUpgradeTargetForSelected: boolean;
   readonly isComponentOfSelected: boolean;
@@ -238,6 +255,8 @@ export interface BasicUpgradeOptionViewModel {
   readonly recommendedOrder: number | null;
   /** 是否为当前出装路线按顺位计的首件未成型推荐成品 */
   readonly isNextRecommended: boolean;
+  /** 若非当前路线推荐，但属于同英雄备选路线的推荐成品，则返回该备选路线引用 */
+  readonly altBuildPath: AlternateBuildPathRef | null;
   readonly ownedCount: number;
   readonly selfOwned: boolean;
   readonly partnerItem: ItemDefinition;
@@ -261,6 +280,8 @@ export interface SelectedItemDetailViewModel {
   readonly isBasic: boolean;
   readonly isFinished: boolean;
   readonly isRecommended: boolean;
+  /** 若非当前路线推荐，但属于同英雄备选路线的推荐成品，则返回该备选路线引用 */
+  readonly altBuildPath: AlternateBuildPathRef | null;
   readonly ownedCount: number;
   readonly fullCost: number;
   readonly netCost: number;
@@ -758,6 +779,7 @@ function buildBasicUpgradesViewModel(
   recommendedSet: ReadonlySet<string>,
   recommendedOrderMap: ReadonlyMap<string, number>,
   activeNextRecommendedId: ItemId | null,
+  altBuildPathByItemId: ReadonlyMap<string, AlternateBuildPathRef>,
   ownedCountMap: ReadonlyMap<string, number>,
   shopAccessible: boolean,
 ): readonly BasicUpgradeOptionViewModel[] {
@@ -799,12 +821,14 @@ function buildBasicUpgradesViewModel(
     const canQuickCraft =
       tree.canBuyNow && ownedCount === 0 && !hasMobilityConflict;
 
+    const isRec = recommendedSet.has(finished.id);
     options.push({
       item: finished,
       itemId: finished.id as ItemId,
-      isRecommended: recommendedSet.has(finished.id),
+      isRecommended: isRec,
       recommendedOrder: recommendedOrderMap.get(finished.id) ?? null,
       isNextRecommended: activeNextRecommendedId === finished.id,
+      altBuildPath: isRec ? null : (altBuildPathByItemId.get(finished.id) ?? null),
       ownedCount,
       selfOwned: selfComp.owned,
       partnerItem: partnerComp.item,
@@ -832,6 +856,14 @@ function buildBasicUpgradesViewModel(
     }
     if (a.recommendedOrder !== null && b.recommendedOrder !== null) {
       return a.recommendedOrder - b.recommendedOrder;
+    }
+    const aHasAlt = a.altBuildPath !== null;
+    const bHasAlt = b.altBuildPath !== null;
+    if (aHasAlt !== bHasAlt) {
+      return aHasAlt ? -1 : 1;
+    }
+    if (a.altBuildPath !== null && b.altBuildPath !== null) {
+      return a.altBuildPath.order - b.altBuildPath.order;
     }
     return 0;
   });
@@ -896,10 +928,15 @@ export function buildShopPanelViewModel(
         ? rawPaths.find((path) => path.id === requestedBuildPathId)
         : undefined;
     const activeRaw = matchedRaw ?? rawPaths[0]!;
+    const activeValidIds = activeRaw.items.filter(
+      (id): id is ItemId => getItemDefinition(id) !== undefined,
+    );
+    const activeValidSet = new Set<string>(activeValidIds);
     buildPaths = rawPaths.map((rawPath) => {
       const validItemIds = rawPath.items.filter(
         (id): id is ItemId => getItemDefinition(id) !== undefined,
       );
+      const isActivePath = rawPath.id === activeRaw.id;
       let ownedCount = 0;
       let nextItemId: ItemId | null = null;
       let nextItemName: string | null = null;
@@ -922,6 +959,26 @@ export function buildShopPanelViewModel(
           matchedDoctrineLabels.push(DOCTRINE_CONFIGS[docId].badgeLabel);
         }
       }
+      const pathIdSet = new Set<string>(validItemIds);
+      const swapInNames: string[] = [];
+      const swapOutNames: string[] = [];
+      let sharedItemCount = 0;
+      if (isActivePath) {
+        sharedItemCount = validItemIds.length;
+      } else {
+        for (const itemId of validItemIds) {
+          if (activeValidSet.has(itemId)) {
+            sharedItemCount += 1;
+          } else {
+            swapInNames.push(getItemDefinition(itemId)?.name ?? itemId);
+          }
+        }
+        for (const activeItemId of activeValidIds) {
+          if (!pathIdSet.has(activeItemId)) {
+            swapOutNames.push(getItemDefinition(activeItemId)?.name ?? activeItemId);
+          }
+        }
+      }
       return {
         id: rawPath.id,
         name: rawPath.name,
@@ -932,7 +989,7 @@ export function buildShopPanelViewModel(
         ),
         summary: rawPath.summary,
         itemIds: validItemIds,
-        isActive: rawPath.id === activeRaw.id,
+        isActive: isActivePath,
         ownedCount,
         totalCount: validItemIds.length,
         matchedDoctrineIds,
@@ -941,6 +998,9 @@ export function buildShopPanelViewModel(
         statHighlights: formatBuildPathStatHighlights(heroDef, validItemIds, 4),
         nextItemId,
         nextItemName,
+        swapInNames,
+        swapOutNames,
+        sharedItemCount,
       };
     });
     activeBuildPath =
@@ -956,6 +1016,24 @@ export function buildShopPanelViewModel(
     recommendedOrderMap.set(recommendedItemIds[i]!, i + 1);
   }
   const activeNextRecommendedId = activeBuildPath?.nextItemId ?? null;
+  const altBuildPathByItemId = new Map<string, AlternateBuildPathRef>();
+  for (const path of buildPaths) {
+    if (path.isActive) {
+      continue;
+    }
+    for (let i = 0; i < path.itemIds.length; i += 1) {
+      const id = path.itemIds[i]!;
+      if (!recommendedSet.has(id) && !altBuildPathByItemId.has(id)) {
+        altBuildPathByItemId.set(id, {
+          id: path.id,
+          name: path.name,
+          playstyleTag: path.playstyleTag,
+          accentColor: path.accentColor,
+          order: i + 1,
+        });
+      }
+    }
+  }
 
   // 先构建无选中标记的目录项以便决定默认选中件
   const rawCatalogMap = new Map<ItemId, ShopCatalogItemViewModel>();
@@ -1018,15 +1096,20 @@ export function buildShopPanelViewModel(
     const savedGold = Math.max(0, item.cost - netCost);
     const hasMobilityConflict =
       getConflictingBootMoveSpeedNames(cleanInventory, item, entryConsumedSlots).length > 0;
+    const isRec = recommendedSet.has(itemId);
     const entry: ShopCatalogItemViewModel = {
       item,
       itemId,
       isBasic: item.tier === 1,
       isFinished: item.tier === 2,
-      isRecommended: recommendedSet.has(itemId),
+      isRecommended: isRec,
       recommendedOrder: recommendedOrderMap.get(itemId) ?? null,
       isNextRecommended: activeNextRecommendedId === itemId,
       isNextComponent: false,
+      altBuildPath:
+        item.tier === 2 && !isRec
+          ? (altBuildPathByItemId.get(itemId) ?? null)
+          : null,
       isSelected: false,
       isUpgradeTargetForSelected: false,
       isComponentOfSelected: false,
@@ -1157,6 +1240,7 @@ export function buildShopPanelViewModel(
     recommendedSet,
     recommendedOrderMap,
     activeNextRecommendedId,
+    altBuildPathByItemId,
     ownedCountMap,
     shopAccessible,
   );
@@ -1167,6 +1251,7 @@ export function buildShopPanelViewModel(
     isBasic: selectedEntry.isBasic,
     isFinished: selectedEntry.isFinished,
     isRecommended: selectedEntry.isRecommended,
+    altBuildPath: selectedEntry.altBuildPath,
     ownedCount: selectedEntry.ownedCount,
     fullCost: selectedEntry.fullCost,
     netCost: selectedEntry.netCost,
@@ -1507,7 +1592,9 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
         ? '<span class="bl-shop-rec-star" title="当前英雄推荐">★推荐</span>'
         : entry.isNextComponent
           ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="shop-next-comp-${escapeHtml(entry.itemId)}" title="当前路线下一件成品所需缺件材料">下件材料</span>`
-          : '';
+          : entry.altBuildPath !== null
+            ? `<span class="bl-shop-rec-star bl-shop-rec-star--alt" data-testid="shop-alt-rec-${escapeHtml(entry.itemId)}" title="${escapeHtml(`备选路线「${entry.altBuildPath.name}」（${entry.altBuildPath.playstyleTag}）第 ${entry.altBuildPath.order} 件推荐`)}">◇备选</span>`
+            : '';
   const ownedBadge =
     entry.ownedCount > 0
       ? isDuplicateOwnedFinished
@@ -1711,7 +1798,9 @@ function renderBasicUpgradesSectionHtml(
             ? `<span class="bl-shop-rec-star" title="当前路线第 ${up.recommendedOrder} 件推荐">★#${up.recommendedOrder}</span>`
             : up.isRecommended
               ? '<span class="bl-shop-rec-star">★推荐</span>'
-              : '';
+              : up.altBuildPath !== null
+                ? `<span class="bl-shop-rec-star bl-shop-rec-star--alt" data-testid="upgrade-alt-rec-${escapeHtml(up.itemId)}" title="${escapeHtml(`备选路线「${up.altBuildPath.name}」第 ${up.altBuildPath.order} 件推荐`)}">◇备选#${up.altBuildPath.order}</span>`
+                : '';
       const ownedWarnBadge =
         up.ownedCount > 0
           ? `<span class="bl-shop-badge bl-shop-badge--owned-warn" title="已持有（唯一被动不叠加）">已有×${up.ownedCount}</span>`
@@ -1839,7 +1928,11 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
         path.statHighlights.length > 0
           ? ` | 满装加成：${path.statHighlights.join(' · ')}`
           : '';
-      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${synNote}`)}">
+      const swapNote =
+        !path.isActive && path.swapInNames.length > 0
+          ? ` | 换装差异：换入 ${path.swapInNames.join('、')}${path.swapOutNames.length > 0 ? `（替换 ${path.swapOutNames.join('、')}）` : ''}${path.sharedItemCount > 0 ? ` · 共用 ${path.sharedItemCount} 件` : ''}`
+          : '';
+      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${swapNote}${synNote}`)}">
         <span class="bl-shop-build-name">${escapeHtml(path.name)}</span>
         <span class="bl-shop-build-tag">${escapeHtml(path.playstyleTag)}</span>
         ${synBadge}
@@ -1886,7 +1979,9 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     ? vm.buildPaths.length >= 2 && vm.activeBuildPath
       ? `<span class="bl-shop-badge bl-shop-badge--rec">★ 路线推荐 · ${escapeHtml(vm.activeBuildPath.name)}</span>`
       : '<span class="bl-shop-badge bl-shop-badge--rec">★ 英雄推荐</span>'
-    : '';
+    : detail.altBuildPath !== null
+      ? `<button type="button" class="bl-shop-badge bl-shop-badge--alt-path" style="--bl-alt-accent:${sanitizeHexColor(detail.altBuildPath.accentColor)}" data-action="select-build-path" data-build-path-id="${escapeHtml(detail.altBuildPath.id)}" data-testid="shop-detail-alt-path-btn" title="${escapeHtml(`属于备选路线「${detail.altBuildPath.name}」（${detail.altBuildPath.playstyleTag}）第 ${detail.altBuildPath.order} 件；点击立即切换至该路线`)}">◇ 备选·${escapeHtml(detail.altBuildPath.name)} ▸</button>`
+      : '';
   const nextOrderIdx =
     vm.activeBuildPath && vm.activeBuildPath.nextItemId === detail.itemId
       ? vm.activeBuildPath.itemIds.indexOf(detail.itemId) + 1

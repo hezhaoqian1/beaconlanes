@@ -419,10 +419,38 @@
   border: 1px solid rgba(74, 222, 128, 0.65);
 }
 
+.bl-shop-rec-star.bl-shop-rec-star--alt {
+  color: #bfd6f6;
+  background: rgba(26, 40, 74, 0.85);
+  border: 1px solid rgba(125, 165, 224, 0.45);
+}
+
 .bl-shop-badge.bl-shop-badge--next {
   color: #bbf7d0;
   background: rgba(20, 83, 45, 0.72);
   border-color: rgba(74, 222, 128, 0.62);
+}
+
+.bl-shop-badge.bl-shop-badge--alt-path {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  color: #d6e6ff;
+  background: rgba(20, 32, 64, 0.92);
+  border-color: rgba(125, 165, 224, 0.52);
+  border-left: 2.5px solid var(--bl-alt-accent, #7da5e0);
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.bl-shop-badge.bl-shop-badge--alt-path:hover {
+  color: #fff3d1;
+  background: rgba(34, 52, 98, 0.98);
+  border-color: var(--bl-alt-accent, var(--bl-shop-brass-bright));
+}
+
+.bl-shop-badge.bl-shop-badge--alt-path:focus-visible {
+  outline: 2px solid var(--bl-shop-brass-bright);
+  outline-offset: 1px;
 }
 
 .bl-shop-build-summary {
