@@ -132,6 +132,7 @@ import {
   getEffectiveAttackSpeed,
   getEffectiveMoveSpeed,
   hasActiveStatus,
+  MAX_MOVE_SPEED_MULT,
   recomputeUnitShield,
   tickUnitStatuses,
 } from './combat.ts';
@@ -306,6 +307,7 @@ const DOCTRINE_SOURCE_REBATE_SHIELD: EntityId = -9103;
 const DOCTRINE_SOURCE_ULT_AS: EntityId = -9104;
 const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
 const DOCTRINE_SOURCE_AMBUSH_SHIELD: EntityId = -9106;
+const DOCTRINE_SOURCE_GROVE_TOWER_HEAL: EntityId = -9107;
 const MAX_DOCTRINE_ATTACK_SPEED = 3.0;
 
 type AmbushMapZone = 'left' | 'mid' | 'right' | 'woodland';
@@ -2263,7 +2265,25 @@ export class SimWorld {
     if (this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH) {
       this.damageHookDepth += 1;
       try {
-        // Mid-game doctrine:「踏林奔袭」empowered next basic attack / skill deals bonus true damage
+        if (source?.kind === 'hero') {
+          this.hooks?.onHeroDamageDealt?.(
+            this.ctx,
+            source,
+            target,
+            totalDealt,
+            req.damageType,
+            req.sourceKind,
+          );
+        }
+
+        if (target.kind === 'hero') {
+          this.hooks?.onHeroDamageTaken?.(this.ctx, target, source, totalDealt, req.damageType);
+        }
+
+        // Mid-game doctrine:「踏林奔袭」empowered next basic attack / skill deals bonus true damage.
+        // Runs strictly AFTER onHeroDamageDealt/onHeroDamageTaken so hero/item passives observe the
+        // outer hit's exact shield/HP/status snapshot and target.alive before bonus ambush damage,
+        // and avoids wasting the 10s ambush empower on targets already killed by outer procs.
         if (
           this.damageHookDepth === 1 &&
           source?.kind === 'hero' &&
@@ -2288,21 +2308,6 @@ export class SimWorld {
               sourceKind: 'other',
             });
           }
-        }
-
-        if (source?.kind === 'hero') {
-          this.hooks?.onHeroDamageDealt?.(
-            this.ctx,
-            source,
-            target,
-            totalDealt,
-            req.damageType,
-            req.sourceKind,
-          );
-        }
-
-        if (target.kind === 'hero') {
-          this.hooks?.onHeroDamageTaken?.(this.ctx, target, source, totalDealt, req.damageType);
         }
       } finally {
         this.damageHookDepth -= 1;
@@ -2579,7 +2584,11 @@ export class SimWorld {
           ) {
             this.applyOrRefreshBeastBuff(unit, beastBuffDurationTicks);
             if (hasGroveHunter && unit.kind === 'tower' && unit.hp < unit.maxHp) {
-              this.applyHeal(killerId, unit.id, DOCTRINE_PARAMS.groveBeastSlainTowerHeal);
+              this.applyHeal(
+                DOCTRINE_SOURCE_GROVE_TOWER_HEAL,
+                unit.id,
+                DOCTRINE_PARAMS.groveBeastSlainTowerHeal,
+              );
             }
           }
         }
@@ -4069,7 +4078,10 @@ export class SimWorld {
           !hero.isPlayer &&
           this.hasDoctrine('companion_protocol')
         ) {
-          speed *= DOCTRINE_PARAMS.companionMoveSpeedMult;
+          speed = Math.min(
+            hero.moveSpeed * MAX_MOVE_SPEED_MULT,
+            speed * DOCTRINE_PARAMS.companionMoveSpeedMult,
+          );
         }
         isMoving = speed > 0 && (Math.abs(dir.x) > 1e-6 || Math.abs(dir.y) > 1e-6);
 
@@ -4895,7 +4907,10 @@ export class SimWorld {
       !unit.isPlayer &&
       this.hasDoctrine('companion_protocol')
     ) {
-      speed *= DOCTRINE_PARAMS.companionMoveSpeedMult;
+      speed = Math.min(
+        unit.moveSpeed * MAX_MOVE_SPEED_MULT,
+        speed * DOCTRINE_PARAMS.companionMoveSpeedMult,
+      );
     }
 
     const dx = dest.x - unit.pos.x;

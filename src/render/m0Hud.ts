@@ -6117,7 +6117,8 @@ export class M0Hud {
     const report = this.settlementReport;
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
-    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const activeDoctrines = view.doctrines?.active ?? [];
+    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -6198,9 +6199,13 @@ export class M0Hud {
       this.matchMutator !== DEFAULT_MUTATOR
         ? `${getMutatorConfig(this.matchMutator).badgeLabel} · `
         : '';
+    const doctrineBadge =
+      activeDoctrines.length > 0
+        ? `军策·${activeDoctrines.map((id) => getDoctrineConfig(id).label).join('/')} · `
+        : '';
     this.modalSeedEl.textContent =
       view.activeLanes.length > 1
-        ? `${mapPrefix}${diffCfg.badgeLabel} · ${mutatorBadge}确定性种子 #${view.seed}`
+        ? `${mapPrefix}${diffCfg.badgeLabel} · ${mutatorBadge}${doctrineBadge}确定性种子 #${view.seed}`
         : `确定性种子 #${view.seed}`;
   }
 

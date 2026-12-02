@@ -89,7 +89,12 @@ class FakeElement {
   parentNode: FakeElement | null = null;
   readonly children: FakeElement[] = [];
   readonly dataset: Record<string, string> = {};
-  readonly style: Record<string, string> = {};
+  readonly style: Record<string, string> & { setProperty: (name: string, value: string) => void } =
+    Object.assign(Object.create(null) as Record<string, string>, {
+      setProperty(this: Record<string, string>, name: string, value: string): void {
+        this[name] = value;
+      },
+    });
   readonly classList = new FakeClassList();
   readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
   innerHTMLWrites = 0;
@@ -1327,6 +1332,101 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       expect(readout.textContent).toBe('');
 
       overlay.destroy();
+    });
+  });
+
+  it('displays active Battlefield Doctrines and dynamic mutator x grove_hunter beast buff seconds in scoreboard & settlement modal', () => {
+    const world = new SimWorld({
+      seed: 20261230,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const report = world.getMatchSummary();
+    const dummyBeast = {
+      ...baseView.units[0],
+      id: 99881,
+      kind: 'beast' as const,
+      team: 'neutral' as const,
+      name: '苍林夜枭',
+      hp: 800,
+      maxHp: 1000,
+      alive: true,
+      pos: { x: 250, y: 780 },
+    };
+    const viewWithBeast = {
+      ...baseView,
+      units: [...baseView.units, dummyBeast],
+    };
+
+    // 1. Dynamic beast buff seconds: none=60s, blood_moon=78s, grove_hunter=87s, blood_moon+grove_hunter=113s
+    const vmBase = buildLiveScoreboardViewModel(viewWithBeast, report, null, 'none');
+    expect(vmBase.activeDoctrines).toEqual([]);
+    expect(vmBase.beastStatus?.detail).toContain('60s 星林夜佑');
+
+    const vmBlood = buildLiveScoreboardViewModel(viewWithBeast, report, null, 'blood_moon');
+    expect(vmBlood.beastStatus?.detail).toContain('78s 星林夜佑');
+
+    const viewWithGrove = {
+      ...viewWithBeast,
+      doctrines: { active: ['grove_hunter'] as const, pendingOffer: null },
+    };
+    const vmGrove = buildLiveScoreboardViewModel(viewWithGrove, report, null, 'none');
+    expect(vmGrove.activeDoctrines).toEqual(['grove_hunter']);
+    expect(vmGrove.beastStatus?.detail).toContain('87s 星林夜佑');
+
+    const vmBoth = buildLiveScoreboardViewModel(viewWithGrove, report, null, 'blood_moon');
+    expect(vmBoth.beastStatus?.detail).toContain('113s 星林夜佑');
+
+    // 2. Scoreboard DOM pill & mutator update + M0Hud settlement modal seed strip
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay();
+      overlay.toggle(viewWithBeast, report, null);
+      const docPill = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-doctrines')!;
+      expect(docPill).toBeTruthy();
+      expect(docPill.classList.contains('is-hidden')).toBe(true);
+
+      overlay.setMatchMutator('blood_moon');
+      overlay.update(viewWithGrove, report, null);
+      expect(docPill.classList.contains('is-hidden')).toBe(false);
+      expect(docPill.textContent).toBe('✦ 军策：星林猎手');
+      expect(docPill.title).toContain('星林猎手');
+      const beastBtn = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-beast')!;
+      expect(beastBtn.children[1]?.textContent).toContain('113s 星林夜佑');
+
+      const viewWithTwo = {
+        ...viewWithGrove,
+        doctrines: { active: ['grove_hunter', 'rapid_turrets'] as const, pendingOffer: null },
+      };
+      overlay.update(viewWithTwo, report, null);
+      expect(docPill.textContent).toBe('✦ 军策：星林猎手 · 连弩哨塔');
+      expect(docPill.title).toContain('连弩哨塔');
+
+      overlay.reset();
+      expect(docPill.classList.contains('is-hidden')).toBe(true);
+      expect(docPill.textContent).toBe('');
+      overlay.destroy();
+
+      // 3. M0Hud settlement modal reflects active doctrines in seed line without altering modal height
+      const hud = new M0Hud(
+        {
+          onCastSkill: () => {},
+          onStartWaveEarly: () => {},
+          onRepairTower: () => {},
+          onToggleMute: () => {},
+          onRestart: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+      hud.setMatchDifficulty('normal');
+      hud.setMatchMutator('blood_moon');
+      hud.update({ ...viewWithTwo, phase: 'victory' as const }, []);
+      const seedEl = body.findFirst((el) => el.classList.contains('bl-hud-modal-seed'))!;
+      expect(seedEl.textContent).toContain('血月锋芒');
+      expect(seedEl.textContent).toContain('军策·星林猎手/连弩哨塔');
+      expect(seedEl.textContent).toContain(`#${baseView.seed}`);
+      hud.destroy();
     });
   });
 });
