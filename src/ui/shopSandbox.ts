@@ -1,7 +1,7 @@
 import { HERO_LIST, getHeroDefinition } from '../data/heroes';
 import { getItemDefinition, type ItemId } from '../data/items';
 import type { HeroId } from '../data/types';
-import type { HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
+import type { BattlefieldDoctrineId, HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
 import { SimWorld } from '../sim/core/world';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks';
 import { getXpToNextLevel } from '../sim/heroes/leveling';
@@ -46,7 +46,25 @@ let selectedFilter: ShopFilter = 'recommended';
 let selectedBuildPathId: string | null = null;
 let selectedItemId: ItemId | null = 'strider_greaves';
 let shopAccessible = true;
+let doctrinePresetIndex = 0;
 let ledger: LedgerEntry[] = [];
+
+const SANDBOX_DOCTRINE_PRESETS: readonly {
+  readonly label: string;
+  readonly doctrines: readonly BattlefieldDoctrineId[];
+}[] = [
+  { label: '军策：无', doctrines: [] },
+  { label: '军策：连弩哨塔', doctrines: ['rapid_turrets'] },
+  { label: '军策：踏林奔袭', doctrines: ['woodland_ambush'] },
+  { label: '双军策：连弩+踏林', doctrines: ['rapid_turrets', 'woodland_ambush'] },
+];
+
+const btnCycleDoctrine = document.createElement('button');
+btnCycleDoctrine.type = 'button';
+btnCycleDoctrine.className = 'ctrl-btn';
+btnCycleDoctrine.id = 'btn-cycle-doctrine';
+btnCycleDoctrine.dataset.testid = 'btn-cycle-doctrine';
+btnReset.parentElement?.insertBefore(btnCycleDoctrine, btnReset);
 
 let heroSystem: HeroSystem;
 let simWorld: SimWorld;
@@ -354,6 +372,7 @@ function renderLedger(): void {
 
 function renderAll(): void {
   const { hero, gold, inventory } = getPlayerHeroFromView();
+  const activeDoctrines = SANDBOX_DOCTRINE_PRESETS[doctrinePresetIndex]!.doctrines;
   const vm = buildShopPanelViewModel({
     heroId: selectedHeroId,
     gold,
@@ -362,6 +381,7 @@ function renderAll(): void {
     filter: selectedFilter,
     shopAccessible,
     buildPathId: selectedBuildPathId,
+    activeDoctrines,
   });
   selectedBuildPathId = vm.activeBuildPathId;
   selectedItemId = vm.selectedItemId;
@@ -373,6 +393,8 @@ function renderAll(): void {
   btnSettleInterest.textContent = `结算利息 (+${interest}g)`;
   btnTogglePhase.textContent = shopAccessible ? '当前：备战期可买' : '当前：战斗期只读';
   btnTogglePhase.classList.toggle('ctrl-btn--active', !shopAccessible);
+  btnCycleDoctrine.textContent = SANDBOX_DOCTRINE_PRESETS[doctrinePresetIndex]!.label;
+  btnCycleDoctrine.classList.toggle('ctrl-btn--active', activeDoctrines.length > 0);
 }
 
 function syncControlsUi(): void {
@@ -438,8 +460,15 @@ btnTogglePhase.addEventListener('click', () => {
   renderAll();
 });
 
+btnCycleDoctrine.addEventListener('click', () => {
+  btnCycleDoctrine.blur();
+  doctrinePresetIndex = (doctrinePresetIndex + 1) % SANDBOX_DOCTRINE_PRESETS.length;
+  renderAll();
+});
+
 btnReset.addEventListener('click', () => {
   btnReset.blur();
+  doctrinePresetIndex = 0;
   initSession(selectedHeroId, selectedLevel);
 });
 

@@ -4320,4 +4320,144 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       else g.HTMLElement = prevHtmlElement;
     }
   });
+
+  it('highlights W6/W11 doctrine-synergistic build paths without force-switching, handles W11 1:1 ties, and invalidates mounted bar live', () => {
+    // 1. No active doctrines -> zero synergy badges
+    const plainVm = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 800,
+      inventory: [],
+      filter: 'recommended',
+    });
+    expect(plainVm.buildPaths[0]?.isDoctrineSynergy).toBe(false);
+    expect(plainVm.buildPaths[1]?.isDoctrineSynergy).toBe(false);
+    expect(plainVm.buildPaths[0]?.matchedDoctrineLabels).toEqual([]);
+    expect(renderShopBuildPathsHtml(plainVm)).not.toContain('shop-build-synergy-');
+
+    // 2. W6 rapid_turrets matches Path B (铁潮镇垣) while Path A remains active (no forced route flip)
+    const fortressDocVm = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 800,
+      inventory: [],
+      filter: 'recommended',
+      activeDoctrines: ['rapid_turrets', 'rapid_turrets', 'unknown_doc', '__proto__'],
+    });
+    expect(fortressDocVm.activeBuildPathId).toBe('tidebreaker_push');
+    expect(fortressDocVm.buildPaths[0]?.isDoctrineSynergy).toBe(false);
+    expect(fortressDocVm.buildPaths[1]?.isDoctrineSynergy).toBe(true);
+    expect(fortressDocVm.buildPaths[1]?.matchedDoctrineIds).toEqual(['rapid_turrets']);
+    expect(fortressDocVm.buildPaths[1]?.matchedDoctrineLabels).toEqual(['连弩哨塔']);
+    const hintHtml = renderShopBuildPathsHtml(fortressDocVm);
+    expect(hintHtml).toContain('data-testid="shop-build-synergy-tidebreaker_fortress"');
+    expect(hintHtml).not.toContain('data-testid="shop-build-synergy-tidebreaker_push"');
+    expect(hintHtml).toContain('data-testid="shop-build-synergy-hint"');
+    expect(hintHtml).toContain('铁潮镇垣');
+    expect(hintHtml).toContain('连弩哨塔');
+
+    // Switching to Path B shows active synergy badge and drops alternate hint
+    const activeFortressVm = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 800,
+      inventory: [],
+      filter: 'recommended',
+      buildPathId: 'tidebreaker_fortress',
+      activeDoctrines: ['rapid_turrets'],
+    });
+    const activeSynHtml = renderShopBuildPathsHtml(activeFortressVm);
+    expect(activeSynHtml).toContain('data-testid="shop-build-summary-synergy"');
+    expect(activeSynHtml).toContain('连弩哨塔');
+    expect(activeSynHtml).not.toContain('data-testid="shop-build-synergy-hint"');
+
+    // 3. W11 1:1 tie (woodland_ambush -> Path A, rapid_turrets -> Path B): both pills light up cleanly, no force-switch
+    const tieVm = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 800,
+      inventory: [],
+      filter: 'recommended',
+      activeDoctrines: ['rapid_turrets', 'woodland_ambush'],
+    });
+    expect(tieVm.activeBuildPathId).toBe('tidebreaker_push');
+    expect(tieVm.buildPaths[0]?.isDoctrineSynergy).toBe(true);
+    expect(tieVm.buildPaths[0]?.matchedDoctrineLabels).toEqual(['踏林奔袭']);
+    expect(tieVm.buildPaths[1]?.isDoctrineSynergy).toBe(true);
+    expect(tieVm.buildPaths[1]?.matchedDoctrineLabels).toEqual(['连弩哨塔']);
+    const tieHtml = renderShopBuildPathsHtml(tieVm);
+    expect(tieHtml).toContain('data-testid="shop-build-synergy-tidebreaker_push"');
+    expect(tieHtml).toContain('data-testid="shop-build-synergy-tidebreaker_fortress"');
+    expect(tieHtml).toContain('data-testid="shop-build-summary-synergy"');
+    expect(tieHtml).toContain('踏林奔袭');
+    expect(tieHtml).not.toContain('data-testid="shop-build-synergy-hint"');
+
+    // 4. Mounted shopPanel invalidates buildPathsKey immediately when activeDoctrines arrives mid-prep
+    class SynStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: SynStubEl[] = [];
+      scrollTop = 0;
+      private readonly roleEls = new Map<string, SynStubEl>();
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      appendChild(child: SynStubEl): SynStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      setAttribute(): void {}
+      querySelector(selector: string): SynStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new SynStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      contains(): boolean {
+        return false;
+      }
+    }
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const container = new SynStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement(tag: string) {
+        return new SynStubEl(tag);
+      },
+    };
+    g.Element = SynStubEl;
+    g.HTMLElement = SynStubEl;
+    try {
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+      });
+      handle.update(plainVm);
+      const buildPathsEl = container.children[0]!.querySelector('[data-role="build-paths"]')!;
+      expect(buildPathsEl.innerHTML).not.toContain('shop-build-synergy-');
+
+      handle.update(fortressDocVm);
+      expect(buildPathsEl.innerHTML).toContain('data-testid="shop-build-synergy-tidebreaker_fortress"');
+      expect(buildPathsEl.innerHTML).toContain('连弩哨塔');
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
 });

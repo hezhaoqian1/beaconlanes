@@ -18,6 +18,7 @@ import {
   type ItemTier,
 } from '../data/types';
 import type { BattlefieldDoctrineId } from '../sim/contracts';
+import { DOCTRINE_CONFIGS } from '../sim/core/doctrine';
 import {
   INTEREST_PER_STEP,
   INTEREST_STEP_GOLD,
@@ -127,6 +128,9 @@ export interface ShopBuildPathViewModel {
   readonly isActive: boolean;
   readonly ownedCount: number;
   readonly totalCount: number;
+  readonly matchedDoctrineIds: readonly BattlefieldDoctrineId[];
+  readonly matchedDoctrineLabels: readonly string[];
+  readonly isDoctrineSynergy: boolean;
 }
 
 export interface ShopInterestViewModel {
@@ -768,6 +772,27 @@ export function buildShopPanelViewModel(
     ownedCountMap.set(invId, (ownedCountMap.get(invId) ?? 0) + 1);
   }
 
+  const activeDoctrineList = Array.isArray(input.activeDoctrines)
+    ? input.activeDoctrines
+    : [];
+  const activeCanonicalDoctrineSet = new Set<BattlefieldDoctrineId>();
+  for (const rawDoc of activeDoctrineList) {
+    if (
+      typeof rawDoc === 'string' &&
+      Object.prototype.hasOwnProperty.call(DOCTRINE_CONFIGS, rawDoc)
+    ) {
+      activeCanonicalDoctrineSet.add(rawDoc as BattlefieldDoctrineId);
+    }
+  }
+  const hasBountyWarrant = activeDoctrineList.includes('bounty_warrant');
+  const completedItemRebateGold = activeDoctrineList.includes('quartermaster_rebate')
+    ? QUARTERMASTER_REBATE_GOLD
+    : 0;
+  const interest = buildInterestViewModel(safeGold, {
+    hasBountyWarrant,
+    waveInterestMult: input.waveInterestMult,
+  });
+
   const requestedBuildPathId =
     typeof input.buildPathId === 'string' && input.buildPathId.trim().length > 0
       ? input.buildPathId.trim()
@@ -793,6 +818,17 @@ export function buildShopPanelViewModel(
           ownedCount += 1;
         }
       }
+      const matchedDoctrineIds: BattlefieldDoctrineId[] = [];
+      const matchedDoctrineLabels: string[] = [];
+      for (const docId of rawPath.synergyDoctrines ?? []) {
+        if (
+          activeCanonicalDoctrineSet.has(docId) &&
+          !matchedDoctrineIds.includes(docId)
+        ) {
+          matchedDoctrineIds.push(docId);
+          matchedDoctrineLabels.push(DOCTRINE_CONFIGS[docId].badgeLabel);
+        }
+      }
       return {
         id: rawPath.id,
         name: rawPath.name,
@@ -806,6 +842,9 @@ export function buildShopPanelViewModel(
         isActive: rawPath.id === activeRaw.id,
         ownedCount,
         totalCount: validItemIds.length,
+        matchedDoctrineIds,
+        matchedDoctrineLabels,
+        isDoctrineSynergy: matchedDoctrineIds.length > 0,
       };
     });
     activeBuildPath =
@@ -816,18 +855,6 @@ export function buildShopPanelViewModel(
     ? [...activeBuildPath.itemIds]
     : [];
   const recommendedSet = new Set<string>(recommendedItemIds);
-
-  const activeDoctrineList = Array.isArray(input.activeDoctrines)
-    ? input.activeDoctrines
-    : [];
-  const hasBountyWarrant = activeDoctrineList.includes('bounty_warrant');
-  const completedItemRebateGold = activeDoctrineList.includes('quartermaster_rebate')
-    ? QUARTERMASTER_REBATE_GOLD
-    : 0;
-  const interest = buildInterestViewModel(safeGold, {
-    hasBountyWarrant,
-    waveInterestMult: input.waveInterestMult,
-  });
 
   // 先构建无选中标记的目录项以便决定默认选中件
   const rawCatalogMap = new Map<ItemId, ShopCatalogItemViewModel>();
@@ -1664,13 +1691,35 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
   const pillsHtml = vm.buildPaths
     .map((path) => {
       const accent = sanitizeHexColor(path.accentColor);
-      const activeClass = path.isActive ? ' bl-shop-build-btn--active' : '';
-      return `<button type="button" class="bl-shop-build-btn${activeClass}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}`)}">
+      const classes = [
+        'bl-shop-build-btn',
+        path.isActive ? 'bl-shop-build-btn--active' : '',
+        path.isDoctrineSynergy ? 'bl-shop-build-btn--synergy' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const synBadge = path.isDoctrineSynergy
+        ? `<span class="bl-shop-build-syn" data-testid="shop-build-synergy-${escapeHtml(path.id)}" aria-label="契合已选军策">✦策</span>`
+        : '';
+      const synNote = path.isDoctrineSynergy
+        ? ` | 契合当前军策：${path.matchedDoctrineLabels.join('、')}`
+        : '';
+      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${synNote}`)}">
         <span class="bl-shop-build-name">${escapeHtml(path.name)}</span>
         <span class="bl-shop-build-tag">${escapeHtml(path.playstyleTag)}</span>
+        ${synBadge}
       </button>`;
     })
     .join('');
+
+  const altSynergyPath = !active.isDoctrineSynergy
+    ? vm.buildPaths.find((p) => !p.isActive && p.isDoctrineSynergy) ?? null
+    : null;
+  const summaryPrefixHtml = active.isDoctrineSynergy
+    ? `<span class="bl-shop-build-syn-chip" data-testid="shop-build-summary-synergy">✦ 契合·${escapeHtml(active.matchedDoctrineLabels.join(' / '))}</span>`
+    : altSynergyPath
+      ? `<span class="bl-shop-build-syn-chip bl-shop-build-syn-chip--hint" data-testid="shop-build-synergy-hint">「${escapeHtml(altSynergyPath.name)}」契合${escapeHtml(altSynergyPath.matchedDoctrineLabels.join(' / '))}</span>`
+      : '';
 
   return `
     <div class="bl-shop-build-top">
@@ -1678,7 +1727,7 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       <div class="bl-shop-build-pills" role="group" aria-label="英雄推荐出装路线切换">${pillsHtml}</div>
       <span class="bl-shop-build-progress" data-testid="shop-build-progress">已成型 ${active.ownedCount}/${active.totalCount}</span>
     </div>
-    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${escapeHtml(active.summary)}</div>
+    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${summaryPrefixHtml}<span class="bl-shop-build-summary-text">${escapeHtml(active.summary)}</span></div>
   `;
 }
 
@@ -2296,7 +2345,7 @@ export function mountShopPanel(
 
     const hasMultiBuildPaths = vm.buildPaths.length >= 2 && vm.activeBuildPath !== null;
     const buildPathsKey = hasMultiBuildPaths
-      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}`).join(',')}`
+      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}:${p.matchedDoctrineIds.join('+')}`).join(',')}`
       : 'none';
     if (buildPathsKey !== lastBuildPathsKey) {
       lastBuildPathsKey = buildPathsKey;
