@@ -910,6 +910,8 @@ export class BattleScene extends Phaser.Scene {
         mode: this.currentMode,
         mapId: this.currentMapId,
         difficulty: this.currentDifficulty,
+        mutator: this.currentMutator,
+        doctrines: view.doctrines?.active,
         victory: view.phase === 'victory',
         wave: view.wave,
         maxWaves: view.maxWaves,

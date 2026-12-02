@@ -1,7 +1,9 @@
 import { HERO_LIST } from '../data/heroes.ts';
-import type { BattlefieldMapId } from '../sim/contracts.ts';
+import type { BattlefieldMapId, BattlefieldMutatorId } from '../sim/contracts.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
+import { getDoctrineConfig, isBattlefieldDoctrineId } from '../sim/core/doctrine.ts';
 import { formatCompactStat } from '../sim/core/matchSummary.ts';
+import { DEFAULT_MUTATOR, getMutatorConfig } from '../sim/core/mutator.ts';
 import {
   MILESTONE_BADGES,
   makeHeroMapKey,
@@ -18,6 +20,7 @@ export interface LoadArchivedSeedPayload {
   readonly seed: number;
   readonly mapId: BattlefieldMapId;
   readonly difficulty: GameDifficulty;
+  readonly mutator?: BattlefieldMutatorId;
   readonly dailyDateKey: string | null;
 }
 
@@ -849,11 +852,23 @@ export class CareerArchiveOverlay {
     const mapShort = getBattlefieldMapConfig(run.mapId).shortLabel;
     const diffLabel = getDifficultyConfig(run.difficulty).label;
     const heroName = getHeroMeta(run.mainHeroId).name;
+    const mutatorLabel =
+      run.mutator && run.mutator !== DEFAULT_MUTATOR ? getMutatorConfig(run.mutator).label : '';
+    const mutatorSuffix = mutatorLabel ? ` · ${mutatorLabel}` : '';
+    const doctrineNames =
+      run.doctrines && run.doctrines.length > 0
+        ? run.doctrines
+            .filter((id) => isBattlefieldDoctrineId(id))
+            .map((id) => getDoctrineConfig(id).label)
+            .join('/')
+        : '';
+    const doctrineSuffix = doctrineNames ? ` · 军策:${doctrineNames}` : '';
     const dailySuffix = run.dailyDateKey ? ` · 每日${run.dailyDateKey.slice(5)}` : '';
 
     const info = document.createElement('span');
     info.className = 'bl-arch-run-info';
-    info.textContent = `${heroName} · ${mapShort}·${diffLabel}${dailySuffix}`;
+    info.textContent = `${heroName} · ${mapShort}·${diffLabel}${mutatorSuffix}${doctrineSuffix}${dailySuffix}`;
+    info.title = info.textContent;
 
     left.append(tag, info);
 
@@ -869,13 +884,14 @@ export class CareerArchiveOverlay {
     loadBtn.className = 'bl-arch-load-btn';
     loadBtn.dataset.testid = 'archive-load-seed';
     loadBtn.textContent = '载入种子';
-    loadBtn.title = `将种子 #${run.seed} 与对应地图/难度填入出征页复盘`;
+    loadBtn.title = `将种子 #${run.seed} 与对应地图/难度${mutatorLabel ? `/异象(${mutatorLabel})` : ''}填入出征页复盘`;
     loadBtn.addEventListener('click', () => {
       loadBtn.blur();
       this.callbacks.onLoadRunSeed({
         seed: run.seed,
         mapId: run.mapId,
         difficulty: run.difficulty,
+        ...(run.mutator && run.mutator !== DEFAULT_MUTATOR ? { mutator: run.mutator } : {}),
         dailyDateKey: run.dailyDateKey,
       });
       this.close();

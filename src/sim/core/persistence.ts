@@ -1,9 +1,18 @@
-import type { BattlefieldMapId, CanonicalHeroId, HeroId, LaneId } from '../contracts.ts';
+import type {
+  BattlefieldDoctrineId,
+  BattlefieldMapId,
+  BattlefieldMutatorId,
+  CanonicalHeroId,
+  HeroId,
+  LaneId,
+} from '../contracts.ts';
 import {
   DEFAULT_DIFFICULTY,
   isGameDifficulty,
   type GameDifficulty,
 } from './difficulty.ts';
+import { isBattlefieldDoctrineId } from './doctrine.ts';
+import { DEFAULT_MUTATOR, isBattlefieldMutatorId } from './mutator.ts';
 import { DEFAULT_MAP_ID, isBattlefieldMapId } from '../lanes/map.ts';
 export type { CanonicalHeroId };
 
@@ -11,6 +20,7 @@ export const PROFILE_STORAGE_KEY = 'beaconlanes:profile:v1';
 export const PROFILE_SCHEMA_VERSION = 1;
 export const MAX_DAILY_RECORDS = 30;
 export const MAX_RECENT_RUNS = 8;
+const MAX_RECENT_RUN_DOCTRINES = 2;
 
 export type MilestoneBadgeId =
   | 'first_sortie'
@@ -186,6 +196,8 @@ export interface RecentRunRecord {
   readonly mainHeroId: HeroId;
   readonly mapId: BattlefieldMapId;
   readonly difficulty: GameDifficulty;
+  readonly mutator?: BattlefieldMutatorId;
+  readonly doctrines?: readonly BattlefieldDoctrineId[];
   readonly seed: number;
   readonly dailyDateKey: string | null;
   readonly finishedAtIso: string | null;
@@ -210,6 +222,8 @@ export interface MatchRecordInput {
   readonly mode: 'm0_single_lane' | 'standard_three_lane';
   readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
+  readonly mutator?: BattlefieldMutatorId;
+  readonly doctrines?: readonly BattlefieldDoctrineId[];
   readonly victory: boolean;
   readonly wave: number;
   readonly maxWaves: number;
@@ -345,6 +359,20 @@ function isSafeRecordKey(key: string): boolean {
   );
 }
 
+function sanitizeRecentDoctrines(raw: unknown): BattlefieldDoctrineId[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const result: BattlefieldDoctrineId[] = [];
+  for (let i = 0; i < raw.length && result.length < MAX_RECENT_RUN_DOCTRINES; i++) {
+    const id = raw[i];
+    if (isBattlefieldDoctrineId(id) && !result.includes(id)) {
+      result.push(id);
+    }
+  }
+  return result;
+}
+
 function sanitizeProfile(raw: unknown): CareerProfile {
   if (!isPlainRecord(raw) || raw.version !== PROFILE_SCHEMA_VERSION) {
     return createEmptyProfile();
@@ -437,6 +465,11 @@ function sanitizeProfile(raw: unknown): CareerProfile {
         typeof entry.dailyDateKey === 'string' && isValidDailyDateKey(entry.dailyDateKey)
           ? entry.dailyDateKey
           : null;
+      const sanitizedMutator =
+        isBattlefieldMutatorId(entry.mutator) && entry.mutator !== DEFAULT_MUTATOR
+          ? entry.mutator
+          : undefined;
+      const sanitizedDoctrines = sanitizeRecentDoctrines(entry.doctrines);
       recentRuns.push({
         victory: Boolean(entry.victory),
         wave,
@@ -445,6 +478,8 @@ function sanitizeProfile(raw: unknown): CareerProfile {
         mainHeroId: heroId,
         mapId: isBattlefieldMapId(entry.mapId) ? entry.mapId : DEFAULT_MAP_ID,
         difficulty: isGameDifficulty(entry.difficulty) ? entry.difficulty : DEFAULT_DIFFICULTY,
+        ...(sanitizedMutator ? { mutator: sanitizedMutator } : {}),
+        ...(sanitizedDoctrines.length > 0 ? { doctrines: sanitizedDoctrines } : {}),
         seed: rawSeed,
         dailyDateKey,
         finishedAtIso: typeof entry.finishedAtIso === 'string' ? entry.finishedAtIso : null,
@@ -713,6 +748,11 @@ export function recordMatchResult(
     typeof input.seed === 'number' && Number.isFinite(input.seed)
       ? Math.trunc(input.seed) >>> 0 || 1
       : 1;
+  const sanitizedMutator =
+    isBattlefieldMutatorId(input.mutator) && input.mutator !== DEFAULT_MUTATOR
+      ? input.mutator
+      : undefined;
+  const sanitizedDoctrines = sanitizeRecentDoctrines(input.doctrines);
   const nextRecentRuns: RecentRunRecord[] = isSafeRecordKey(safeMainHeroId)
     ? [
         {
@@ -723,6 +763,8 @@ export function recordMatchResult(
           mainHeroId: safeMainHeroId,
           mapId: isBattlefieldMapId(input.mapId) ? input.mapId : DEFAULT_MAP_ID,
           difficulty: isGameDifficulty(input.difficulty) ? input.difficulty : DEFAULT_DIFFICULTY,
+          ...(sanitizedMutator ? { mutator: sanitizedMutator } : {}),
+          ...(sanitizedDoctrines.length > 0 ? { doctrines: sanitizedDoctrines } : {}),
           seed: validDailyKey ? computeDailyChallengeSeed(validDailyKey) : normalizedSeed,
           dailyDateKey: validDailyKey,
           finishedAtIso,

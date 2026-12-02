@@ -467,4 +467,79 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
       bestWave: 20,
     });
   });
+
+  it('persists and sanitizes optional mutator and doctrines on recentRuns while staying v1 backwards-compatible', () => {
+    const mem = createMemoryStorage();
+    let prof = createEmptyProfile();
+    prof = recordMatchResult(
+      prof,
+      makeMatchInput({
+        mapId: 'twin_altar',
+        difficulty: 'hard',
+        mutator: 'blood_moon',
+        doctrines: ['fortify_craft', 'rapid_turrets'],
+        victory: true,
+        wave: 20,
+        seed: 20261255,
+      }),
+    ).profile;
+    // Vanilla run without mutator/doctrines omits both optional fields
+    prof = recordMatchResult(
+      prof,
+      makeMatchInput({
+        mapId: 'three_lane',
+        difficulty: 'normal',
+        mutator: 'none',
+        doctrines: [],
+        victory: false,
+        wave: 8,
+        seed: 20261256,
+      }),
+    ).profile;
+
+    expect(prof.recentRuns[0].mutator).toBeUndefined();
+    expect(prof.recentRuns[0].doctrines).toBeUndefined();
+    expect(prof.recentRuns[1].mutator).toBe('blood_moon');
+    expect(prof.recentRuns[1].doctrines).toEqual(['fortify_craft', 'rapid_turrets']);
+
+    // Tampered storage drops invalid mutator, deduplicates & caps doctrines to 2 valid IDs
+    mem.setItem(
+      PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        ...prof,
+        recentRuns: [
+          {
+            mainHeroId: 'windplume',
+            seed: 20261288,
+            mapId: 'three_lane',
+            difficulty: 'normal',
+            mutator: 'fake_mutator',
+            doctrines: ['invalid_doc', 'grove_hunter', 'grove_hunter', 'rapid_turrets', 'bounty_warrant'],
+            wave: 16,
+            maxWaves: 20,
+            kills: 800,
+            victory: false,
+          },
+          {
+            mainHeroId: 'ironwall',
+            seed: 20261289,
+            mapId: 'twin_altar',
+            difficulty: 'hard',
+            mutator: 'swift_bounty',
+            doctrines: ['bounty_warrant'],
+            wave: 20,
+            maxWaves: 20,
+            kills: 1100,
+            victory: true,
+          },
+        ],
+      }),
+    );
+    const reloaded = loadProfile(mem);
+    expect(reloaded.recentRuns).toHaveLength(2);
+    expect(reloaded.recentRuns[0].mutator).toBeUndefined();
+    expect(reloaded.recentRuns[0].doctrines).toEqual(['grove_hunter', 'rapid_turrets']);
+    expect(reloaded.recentRuns[1].mutator).toBe('swift_bounty');
+    expect(reloaded.recentRuns[1].doctrines).toEqual(['bounty_warrant']);
+  });
 });

@@ -1176,6 +1176,8 @@ export class HeroSelectScene extends Phaser.Scene {
             this.difficulty = payload.difficulty;
             saveDifficulty(payload.difficulty);
             syncDiffUi();
+            this.mutator = payload.mutator ?? DEFAULT_MUTATOR;
+            saveMutator(this.mutator);
             this.runMode = 'standard';
             syncToggleUi();
             seedInput.value = String(payload.seed);

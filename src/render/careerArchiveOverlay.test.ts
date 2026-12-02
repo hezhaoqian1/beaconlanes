@@ -335,4 +335,52 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       expect(head.findFirst((el) => el.id === 'beaconlanes-career-archive-style')).toBeNull();
     });
   });
+
+  it('displays mutator and active doctrines on recent run rows and forwards archived mutator on 1-click seed load', () => {
+    withFakeDom(({ body }) => {
+      const loaded: LoadArchivedSeedPayload[] = [];
+      const archive = new CareerArchiveOverlay(
+        { onLoadRunSeed: (payload) => loaded.push(payload) },
+        { container: body as unknown as HTMLElement },
+      );
+
+      const prof = recordMatchResult(createEmptyProfile(), {
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        difficulty: 'hard',
+        mutator: 'blood_moon',
+        doctrines: ['fortify_craft', 'rapid_turrets'],
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        kills: 1550,
+        lastHits: 360,
+        totalGold: 19200,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        mainHeroId: 'windplume',
+        beastsSlain: 2,
+        seed: 20261277,
+      }).profile;
+
+      archive.openWithProfile(prof);
+      const infoEl = body.findFirst((el) => el.classList.contains('bl-arch-run-info'))!;
+      expect(infoEl.textContent).toContain('血月锋芒');
+      expect(infoEl.textContent).toContain('军策:紧急加固/连弩哨塔');
+
+      const loadBtn = body.findFirst((el) => el.dataset.testid === 'archive-load-seed')!;
+      loadBtn.dispatch('click');
+      expect(loaded).toEqual([
+        {
+          seed: 20261277,
+          mapId: 'twin_altar',
+          difficulty: 'hard',
+          mutator: 'blood_moon',
+          dailyDateKey: null,
+        },
+      ]);
+
+      archive.destroy();
+    });
+  });
 });
