@@ -1,0 +1,580 @@
+import { describe, expect, it } from 'vitest';
+import { toContractSilhouette } from '../../../data/contractsAdapter';
+import { getHeroDefinition } from '../../../data/heroes';
+import {
+  SIM_TICK_RATE,
+  type DamageRequest,
+  type EntityId,
+  type SeededRng,
+  type SimContext,
+  type SimEvent,
+  type StatusEffect,
+  type UnitState,
+  type Vec2,
+  type ZoneEffectState,
+} from '../../contracts';
+import { syncHeroUnitStats } from '../leveling';
+import {
+  WAYWEAVER_E_PULL_MAX_DISTANCE,
+  WAYWEAVER_E_SELF_HASTE,
+  WAYWEAVER_E_SLOW_MAGNITUDE,
+  WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE,
+  WAYWEAVER_PASSIVE_BASE,
+  WAYWEAVER_PASSIVE_BONUS_RANGE,
+  WAYWEAVER_PASSIVE_LEVEL_DAMAGE,
+  WAYWEAVER_PASSIVE_AP_RATIO,
+  WAYWEAVER_PASSIVE_MANA_REFUND,
+  WAYWEAVER_PASSIVE_SHRED_MIN_FLAT,
+  WAYWEAVER_PASSIVE_SHRED_TICKS,
+  WAYWEAVER_PASSIVE_SLOW_MAGNITUDE,
+  WAYWEAVER_Q_DELAY_TICKS,
+  WAYWEAVER_Q_RADIUS,
+  WAYWEAVER_Q_RALLY_AS,
+  WAYWEAVER_Q_RALLY_HASTE,
+  WAYWEAVER_Q_ROOT_TICKS_BY_RANK,
+  WAYWEAVER_R_ALLY_AS_BY_RANK,
+  WAYWEAVER_R_ALLY_HASTE,
+  WAYWEAVER_R_DURATION_TICKS,
+  WAYWEAVER_R_LV12_ALLY_EXTEND_TICKS,
+  WAYWEAVER_R_LV12_EXPIRY_RATIO,
+  WAYWEAVER_R_LV12_EXPIRY_ROOT_TICKS,
+  WAYWEAVER_R_RADIUS,
+  WAYWEAVER_R_RANGE,
+  WAYWEAVER_R_ROOT_TICKS_BY_RANK,
+  WAYWEAVER_R_SHRED_TICKS,
+  WAYWEAVER_W_ALLY_AS_BY_RANK,
+  WAYWEAVER_W_ALLY_HASTE,
+  WAYWEAVER_W_DURATION_TICKS,
+  WAYWEAVER_W_HEAVY_ARMOR_SHRED_MIN_FLAT,
+  WAYWEAVER_W_RADIUS,
+  WAYWEAVER_W_TOTAL_PULSES,
+  WAYWEAVER_W_TOWER_AS,
+  castWayweaverSkill,
+  computeWayweaverEPreview,
+  computeWayweaverQPreview,
+  computeWayweaverRPreview,
+  computeWayweaverWPreview,
+  createWayweaverRuntimeState,
+  getWayweaverStatOptions,
+  isWayweaverShuttleNext,
+  onWayweaverBasicAttack,
+  snapshotWayweaverRuntime,
+  tickWayweaver,
+} from '../wayweaver';
+
+function createStubRng(): SeededRng {
+  let state = 20261202;
+  return {
+    seed: 20261202,
+    next() {
+      state = (state * 1664525 + 1013904223) >>> 0;
+      return state / 0x100000000;
+    },
+    int(min, max) {
+      return min + Math.floor(this.next() * (max - min + 1));
+    },
+    pick(items) {
+      return items[0]!;
+    },
+    getState() {
+      return state;
+    },
+  };
+}
+
+function createWayweaverHero(
+  id: EntityId,
+  pos: Vec2,
+  level = 12,
+  items: string[] = [],
+): UnitState {
+  const def = getHeroDefinition('wayweaver');
+  const hero: UnitState = {
+    id,
+    kind: 'hero',
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: def.baseStats.radius,
+    hp: def.baseStats.maxHp,
+    maxHp: def.baseStats.maxHp,
+    shield: 0,
+    mana: def.baseStats.maxMana,
+    maxMana: def.baseStats.maxMana,
+    attackDamage: def.baseStats.attackDamage,
+    abilityPower: def.baseStats.abilityPower,
+    armor: def.baseStats.armor,
+    magicResist: def.baseStats.magicResist,
+    attackSpeed: def.baseStats.attackSpeed,
+    attackRange: def.baseStats.attackRange,
+    moveSpeed: def.baseStats.moveSpeed,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0xa3e635,
+    name: def.name,
+    heroId: 'wayweaver',
+    silhouette: toContractSilhouette(def.silhouette),
+    isPlayer: id === 1,
+    level,
+    xp: 0,
+    xpToNext: 140,
+    skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+    skillRanks: { Q: 3, W: 3, E: 2, R: 2 },
+    items,
+  };
+  syncHeroUnitStats(hero);
+  hero.hp = hero.maxHp;
+  hero.mana = hero.maxMana;
+  return hero;
+}
+
+function createAllyUnit(
+  id: EntityId,
+  kind: 'hero' | 'minion' | 'tower',
+  pos: Vec2,
+): UnitState {
+  return {
+    id,
+    kind,
+    team: 'ally',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: -Math.PI / 2,
+    radius: kind === 'tower' ? 28 : 16,
+    hp: kind === 'tower' ? 1600 : 800,
+    maxHp: kind === 'tower' ? 1600 : 800,
+    shield: 0,
+    mana: 200,
+    maxMana: 200,
+    attackDamage: 60,
+    abilityPower: 0,
+    armor: 30,
+    magicResist: 25,
+    attackSpeed: 0.9,
+    attackRange: kind === 'tower' ? 340 : 120,
+    moveSpeed: kind === 'tower' ? 0 : 185,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0x4ade80,
+    name: `${kind}_${id}`,
+    ...(kind === 'tower' ? { towerTier: 'outer' as const } : {}),
+  };
+}
+
+function createEnemy(id: EntityId, pos: Vec2, opts: Partial<UnitState> = {}): UnitState {
+  return {
+    id,
+    kind: 'minion',
+    team: 'enemy',
+    lane: 'mid',
+    pos: { ...pos },
+    vel: { x: 0, y: 0 },
+    facing: Math.PI / 2,
+    radius: 16,
+    hp: 1500,
+    maxHp: 1500,
+    shield: 0,
+    mana: 0,
+    maxMana: 0,
+    attackDamage: 30,
+    abilityPower: 0,
+    armor: 50,
+    magicResist: 40,
+    attackSpeed: 0.9,
+    attackRange: 50,
+    moveSpeed: 100,
+    attackCooldownTicks: 0,
+    alive: true,
+    flying: false,
+    statuses: [],
+    accentColor: 0xb85cff,
+    name: `敌兵_${id}`,
+    minionArchetype: 'melee',
+    ...opts,
+  };
+}
+
+function createHarness(units: UnitState[], mapWidth = 1200, mapHeight = 1800) {
+  let tick = 100;
+  let nextZoneId = 1;
+  let statusSeq = 1;
+  const events: SimEvent[] = [];
+  const zones: ZoneEffectState[] = [];
+  const damageLog: Array<DamageRequest & { dealt: number }> = [];
+
+  const ctx: SimContext = {
+    get world() {
+      return {
+        seed: 20261202,
+        tick,
+        phase: 'wave' as const,
+        wave: 6,
+        maxWaves: 20,
+        phaseRemainingTicks: 0,
+        mapWidth,
+        mapHeight,
+        activeLanes: ['left', 'mid', 'right'] as const,
+        laneWaypoints: { left: [], mid: [], right: [] },
+        beaconId: 999,
+        playerHeroId: 1,
+        units,
+        projectiles: [],
+        zones,
+        economy: { gold: 0, totalEarned: 0, lastWaveInterest: 0, kills: 0, lastHits: 0 },
+      };
+    },
+    rng: createStubRng(),
+    applyDamage(req) {
+      const target = units.find((u) => u.id === req.targetId);
+      if (!target || !target.alive || target.hp <= 0) return 0;
+      if (target.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+        return 0;
+      }
+      const dealt = Math.min(target.hp, Math.max(0, req.amount));
+      target.hp -= dealt;
+      if (target.hp <= 0) {
+        target.hp = 0;
+        target.alive = false;
+      }
+      damageLog.push({ ...req, dealt });
+      return dealt;
+    },
+    applyHeal() {
+      return 0;
+    },
+    applyStatus(targetId, effect) {
+      const target = units.find((u) => u.id === targetId);
+      if (!target || !target.alive) return;
+      const st: StatusEffect = {
+        ...effect,
+        id: `st_${statusSeq++}`,
+      };
+      target.statuses.push(st);
+    },
+    displaceUnit(unitId, delta) {
+      const target = units.find((u) => u.id === unitId);
+      if (!target || !target.alive) return;
+      target.pos.x = Math.min(mapWidth - 16, Math.max(16, target.pos.x + delta.x));
+      target.pos.y = Math.min(mapHeight - 16, Math.max(16, target.pos.y + delta.y));
+    },
+    spawnProjectile() {
+      return 1;
+    },
+    spawnZone(spec) {
+      const z: ZoneEffectState = { ...spec, id: nextZoneId++ };
+      zones.push(z);
+      return z.id;
+    },
+    emitEvent(ev) {
+      events.push(ev);
+    },
+    getUnit(id) {
+      return units.find((u) => u.id === id);
+    },
+    getUnitsInRadius(pos, radius, team) {
+      return units.filter(
+        (u) =>
+          u.alive &&
+          (team === undefined || u.team === team) &&
+          Math.hypot(u.pos.x - pos.x, u.pos.y - pos.y) <= radius + u.radius,
+      );
+    },
+    addGold() {},
+  };
+
+  function tickStatuses() {
+    for (const u of units) {
+      for (let i = u.statuses.length - 1; i >= 0; i -= 1) {
+        u.statuses[i]!.remainingTicks -= 1;
+        if (u.statuses[i]!.remainingTicks <= 0) {
+          u.statuses.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  return {
+    ctx,
+    events,
+    zones,
+    damageLog,
+    stepTicks(n: number, hero: UnitState, state: ReturnType<typeof createWayweaverRuntimeState>) {
+      for (let i = 0; i < n; i += 1) {
+        tick += 1;
+        tickStatuses();
+        tickWayweaver(ctx, hero, state);
+      }
+    },
+  };
+}
+
+describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
+  it('Passive 经纬余脉 arms +35 range on BOTH skill cast and 4th attack, slows 120px, dual-shreds controlled target + refunds 12 mana, and preserves lethal splash', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    const baseRange = hero.attackRange;
+    const primary = createEnemy(10, { x: 600, y: 950 }, { armor: 100, magicResist: 80 });
+    const neighbor = createEnemy(11, { x: 690, y: 950 }); // 90px <= 120 + 16
+    const dormantBeast = createEnemy(12, { x: 640, y: 950 }, { kind: 'beast', team: 'neutral' });
+    const state = createWayweaverRuntimeState();
+    const h = createHarness([hero, primary, neighbor, dormantBeast]);
+
+    // Attacks 1..3 build counter; after 3rd attack, 4th shot gains +35 range!
+    for (let i = 1; i <= WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE - 1; i += 1) {
+      const res = onWayweaverBasicAttack(h.ctx, hero, primary, state);
+      expect(res.triggeredShuttle).toBe(false);
+    }
+    expect(isWayweaverShuttleNext(state)).toBe(true);
+    expect(getWayweaverStatOptions(state).bonusAttackRange).toBe(WAYWEAVER_PASSIVE_BONUS_RANGE);
+    expect(hero.attackRange).toBe(baseRange + WAYWEAVER_PASSIVE_BONUS_RANGE);
+    expect(snapshotWayweaverRuntime(state).shuttleReady).toBe(true);
+
+    // Pre-apply root to primary and spend some mana to verify dual-shred & +12 mana refund
+    primary.statuses.push({
+      id: 'ext_root',
+      kind: 'root',
+      sourceId: 2,
+      remainingTicks: 90,
+      magnitude: 1,
+    });
+    hero.mana = hero.maxMana - 40;
+    const manaBefore = hero.mana;
+
+    const shot4 = onWayweaverBasicAttack(h.ctx, hero, primary, state);
+    expect(shot4.triggeredShuttle).toBe(true);
+    expect(hero.attackRange).toBe(baseRange);
+    const expectedBonus =
+      WAYWEAVER_PASSIVE_BASE +
+      WAYWEAVER_PASSIVE_LEVEL_DAMAGE * 12 +
+      WAYWEAVER_PASSIVE_AP_RATIO * hero.abilityPower;
+    expect(shot4.bonusDamageDealt).toBeCloseTo(expectedBonus, 3);
+    expect(shot4.slowedEnemyIds).toEqual([10, 11]); // skips dormant neutral beast (12)!
+    expect(dormantBeast.statuses).toHaveLength(0);
+    expect(shot4.appliedDualShred).toBe(true);
+    expect(shot4.manaRefunded).toBe(WAYWEAVER_PASSIVE_MANA_REFUND);
+    expect(hero.mana).toBe(manaBefore + WAYWEAVER_PASSIVE_MANA_REFUND);
+
+    const armorShred = primary.statuses.find((s) => s.kind === 'armor_shred' && s.sourceId === 1)!;
+    const mrShred = primary.statuses.find((s) => s.kind === 'mr_shred' && s.sourceId === 1)!;
+    expect(armorShred.magnitude).toBe(Math.max(WAYWEAVER_PASSIVE_SHRED_MIN_FLAT, 10));
+    expect(mrShred.magnitude).toBe(Math.max(WAYWEAVER_PASSIVE_SHRED_MIN_FLAT, 8));
+    expect(armorShred.remainingTicks).toBe(WAYWEAVER_PASSIVE_SHRED_TICKS);
+
+    // Lethal outer basic attack (or chronicle_codex kill before onWayweaverBasicAttack):
+    // target.alive=false, hadControlBeforeItems=true, allowRecentlySlainTarget=true -> still splashes 120px slow & refunds 12 mana!
+    state.shuttleReady = true;
+    const slain = createEnemy(13, { x: 600, y: 950 }, { hp: 0, alive: false });
+    const nearbyLive = createEnemy(14, { x: 660, y: 950 });
+    const h2 = createHarness([hero, slain, nearbyLive]);
+    hero.mana = 100;
+    const lethalRes = onWayweaverBasicAttack(h2.ctx, hero, slain, state, undefined, undefined, true, true);
+    expect(lethalRes.triggeredShuttle).toBe(true);
+    expect(lethalRes.bonusDamageDealt).toBe(0);
+    expect(lethalRes.slowedEnemyIds).toEqual([14]);
+    expect(lethalRes.manaRefunded).toBe(WAYWEAVER_PASSIVE_MANA_REFUND);
+    expect(nearbyLive.statuses.some((s) => s.kind === 'slow' && s.magnitude === WAYWEAVER_PASSIVE_SLOW_MAGNITUDE)).toBe(true);
+  });
+
+  it('Q 经纬缚阵 detonates after 0.35s delay, roots enemies, triggers 180px ally/minion rally when >=2 enemies rooted, and matches Q preview 1:1', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 9);
+    const allyMinion = createAllyUnit(2, 'minion', { x: 600, y: 1050 }); // 150px from aim (600, 900) <= 180 + 16
+    const e1 = createEnemy(10, { x: 560, y: 900 });
+    const e2 = createEnemy(11, { x: 640, y: 900 });
+    const eOut = createEnemy(12, { x: 600, y: 740 }); // 160px > 135 + 16 = 151
+    const units = [hero, allyMinion, e1, e2, eOut];
+    const h = createHarness(units);
+    const state = createWayweaverRuntimeState();
+    const aim = { x: 600, y: 900 };
+
+    const qPrev = computeWayweaverQPreview(hero, units, aim);
+    expect(qPrev.hitEnemyIds).toEqual([10, 11]);
+    expect(qPrev.willTriggerRally).toBe(true);
+    expect(qPrev.rallyAllyIds).toEqual([2]);
+
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state, aim)).toBe(true);
+    expect(state.pendingQs).toHaveLength(1);
+    expect(h.damageLog).toHaveLength(0); // delayed, not instant!
+
+    // Same-tick guard: 20 ticks still pending; tick 21 detonates!
+    h.stepTicks(WAYWEAVER_Q_DELAY_TICKS - 1, hero, state);
+    expect(h.damageLog).toHaveLength(0);
+    h.stepTicks(1, hero, state);
+    expect(state.pendingQs).toHaveLength(0);
+    expect(h.damageLog.map((d) => d.targetId)).toEqual([10, 11]);
+    expect(e1.statuses.some((s) => s.kind === 'root' && s.remainingTicks === WAYWEAVER_Q_ROOT_TICKS_BY_RANK[2])).toBe(true);
+    expect(e2.statuses.some((s) => s.kind === 'root')).toBe(true);
+    expect(eOut.statuses).toHaveLength(0);
+    expect(allyMinion.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_Q_RALLY_AS)).toBe(true);
+    expect(allyMinion.statuses.some((s) => s.kind === 'haste' && s.magnitude === WAYWEAVER_Q_RALLY_HASTE)).toBe(true);
+    expect(state.lastQRallyTriggered).toBe(true);
+  });
+
+  it('W 巡路策旗 deals exactly 5 pulses, rallies allies/minions/towers without hijacking beacon_horn status IDs, shreds flying/siege/shield armor, and replaces old banner cleanly', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1100 }, 9);
+    const allyHero = createAllyUnit(2, 'hero', { x: 600, y: 920 });
+    const tower = createAllyUnit(3, 'tower', { x: 650, y: 900 });
+    const flyer = createEnemy(10, { x: 580, y: 900 }, { flying: true, minionArchetype: 'flying', armor: 100 });
+    const melee = createEnemy(11, { x: 620, y: 900 }, { minionArchetype: 'melee', armor: 100 });
+    const units = [hero, allyHero, tower, flyer, melee];
+    const h = createHarness(units);
+    const state = createWayweaverRuntimeState();
+    const aim = { x: 600, y: 900 };
+
+    // Pre-attach simulated beacon_horn (rally_aura) statuses from sourceId=1 to verify ZERO hijacking!
+    tower.statuses.push({
+      id: 'rally_tower_as',
+      kind: 'attack_speed_buff',
+      sourceId: 1,
+      remainingTicks: 10,
+      magnitude: 0.12,
+    });
+    allyHero.statuses.push({
+      id: 'rally_ally_haste',
+      kind: 'haste',
+      sourceId: 1,
+      remainingTicks: 10,
+      magnitude: 0.1,
+    });
+
+    const wPrev = computeWayweaverWPreview(hero, units, aim);
+    expect(wPrev.allyUnitIds).toEqual([1, 2]); // caster at 200px <= 185 + 17 also stands in banner aura
+    expect(wPrev.allyTowerIds).toEqual([3]);
+    expect(wPrev.hitEnemyIds).toEqual([10, 11]);
+    expect(wPrev.armorShredEnemyIds).toEqual([10]);
+
+    expect(castWayweaverSkill(h.ctx, hero, 'W', state, aim)).toBe(true);
+    // beacon_horn status IDs remain untouched at original magnitudes!
+    expect(tower.statuses.find((s) => s.id === 'rally_tower_as')?.magnitude).toBe(0.12);
+    expect(allyHero.statuses.find((s) => s.id === 'rally_ally_haste')?.magnitude).toBe(0.1);
+    // Wayweaver created its own separate tracked buff IDs!
+    expect(tower.statuses.some((s) => s.id !== 'rally_tower_as' && s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_W_TOWER_AS)).toBe(true);
+    expect(allyHero.statuses.some((s) => s.id !== 'rally_ally_haste' && s.kind === 'haste' && s.magnitude === WAYWEAVER_W_ALLY_HASTE)).toBe(true);
+    expect(allyHero.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_W_ALLY_AS_BY_RANK[2])).toBe(true);
+
+    // Flyer receives 12% armor shred; normal melee does not
+    expect(flyer.statuses.find((s) => s.kind === 'armor_shred')?.magnitude).toBe(
+      Math.max(WAYWEAVER_W_HEAVY_ARMOR_SHRED_MIN_FLAT, 12),
+    );
+    expect(melee.statuses.some((s) => s.kind === 'armor_shred')).toBe(false);
+
+    // Advance full 5.0s -> exactly 5 total pulses per enemy (t=0,1,2,3,4s) and banner expires cleanly
+    h.stepTicks(WAYWEAVER_W_DURATION_TICKS, hero, state);
+    expect(state.activeBanner).toBeNull();
+    expect(h.damageLog.filter((d) => d.targetId === 10)).toHaveLength(WAYWEAVER_W_TOTAL_PULSES);
+    expect(h.damageLog.filter((d) => d.targetId === 10).every((d) => d.sourceKind === 'dot')).toBe(true);
+    expect(WAYWEAVER_W_RADIUS).toBe(185);
+  });
+
+  it('E 折纬牵引 pulls off-axis enemies perpendicular toward centerline (clamped to map bounds), exempts bosses/beasts, matches preview 1:1, and grants +28% self haste', () => {
+    const hero = createWayweaverHero(1, { x: 40, y: 1000 }, 9);
+    const offAxis = createEnemy(10, { x: 95, y: 800 }); // signedPerp = +55px -> pulls left to x=40
+    const onAxis = createEnemy(11, { x: 40, y: 760 }); // signedPerp = 0 -> NOT in pullableEnemyIds
+    const boss = createEnemy(12, { x: 90, y: 780 }, { kind: 'boss' });
+    const units = [hero, offAxis, onAxis, boss];
+    const h = createHarness(units);
+    const state = createWayweaverRuntimeState();
+    const aim = { x: 40, y: 600 }; // straight north (0, -1)
+
+    const ePrev = computeWayweaverEPreview(hero, units, aim);
+    expect(ePrev.hitEnemyIds).toEqual([10, 11, 12]);
+    expect(ePrev.pullableEnemyIds).toEqual([10]); // excludes onAxis (11) & boss (12)!
+
+    expect(castWayweaverSkill(h.ctx, hero, 'E', state, aim)).toBe(true);
+    expect(offAxis.pos.x).toBeCloseTo(40, 2); // pulled 55px (<= 65 max) onto centerline
+    expect(Math.abs(offAxis.pos.x - 95)).toBeLessThanOrEqual(WAYWEAVER_E_PULL_MAX_DISTANCE + 0.01);
+    expect(boss.pos.x).toBe(90); // boss immune to displacement
+    expect(offAxis.statuses.some((s) => s.kind === 'slow' && s.magnitude === WAYWEAVER_E_SLOW_MAGNITUDE)).toBe(true);
+    expect(hero.statuses.some((s) => s.kind === 'haste' && s.magnitude === WAYWEAVER_E_SELF_HASTE)).toBe(true);
+    expect(state.lastEPulledCount).toBe(1);
+  });
+
+  it('R 天枢驰援阵 casts across 920px, emits skill_cast before impact damage, prevents weaker passive from extending 25% dual-shred, and fires Lv12 convergence + ally-only extension', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    const farAlly = createAllyUnit(2, 'hero', { x: 600, y: 350 }); // 850px north (<= 920)
+    const farTower = createAllyUnit(3, 'tower', { x: 640, y: 320 });
+    const boss = createEnemy(10, { x: 600, y: 300 }, { kind: 'boss', hp: 8000, maxHp: 8000, armor: 100, magicResist: 100 });
+    const units = [hero, farAlly, farTower, boss];
+    const h = createHarness(units);
+    const state = createWayweaverRuntimeState();
+    const aim = { x: 600, y: 300 }; // 900px <= 920
+
+    const rPrev = computeWayweaverRPreview(hero, units, aim);
+    expect(rPrev.range).toBe(WAYWEAVER_R_RANGE);
+    expect(rPrev.radius).toBe(WAYWEAVER_R_RADIUS);
+    expect(rPrev.hitEnemyIds).toEqual([10]);
+    expect(rPrev.allyUnitIds).toEqual([2]);
+    expect(rPrev.allyTowerIds).toEqual([3]);
+    expect(rPrev.burstsOnExpire).toBe(true);
+
+    let skillCastBeforeDamage = false;
+    const origApplyDamage = h.ctx.applyDamage;
+    h.ctx.applyDamage = (req) => {
+      if (h.events.some((e) => e.type === 'skill_cast' && e.slot === 'R')) {
+        skillCastBeforeDamage = true;
+      }
+      return origApplyDamage(req);
+    };
+
+    expect(castWayweaverSkill(h.ctx, hero, 'R', state, aim)).toBe(true);
+    expect(skillCastBeforeDamage).toBe(true);
+    expect(boss.statuses.some((s) => s.kind === 'root' && s.remainingTicks === WAYWEAVER_R_ROOT_TICKS_BY_RANK[1])).toBe(true);
+    const rShred = boss.statuses.find((s) => s.kind === 'armor_shred' && s.sourceId === 1)!;
+    expect(rShred.magnitude).toBe(25);
+    expect(rShred.remainingTicks).toBe(WAYWEAVER_R_SHRED_TICKS);
+
+    // Advance 2.0s (120 ticks) so R shred has 150 ticks left, then trigger weaker Passive 10% shred -> MUST NOT extend R's 25% shred!
+    h.stepTicks(120, hero, state);
+    const remainingBeforePassive = rShred.remainingTicks;
+    expect(remainingBeforePassive).toBe(WAYWEAVER_R_SHRED_TICKS - 120);
+    state.shuttleReady = true;
+    onWayweaverBasicAttack(h.ctx, hero, boss, state);
+    expect(rShred.magnitude).toBe(25);
+    expect(rShred.remainingTicks).toBe(remainingBeforePassive); // NOT extended to 210!
+
+    // Advance remaining 2.5s to Lv12 expiry -> convergence deals 50% impact damage, re-roots 0.8s, and extends ONLY allies by 2.0s!
+    const dmgCountBeforeExpiry = h.damageLog.length;
+    h.stepTicks(WAYWEAVER_R_DURATION_TICKS - 120, hero, state);
+    expect(state.activeArrays).toHaveLength(0);
+    const expiryHit = h.damageLog.slice(dmgCountBeforeExpiry).find((d) => d.sourceKind === 'skill')!;
+    expect(expiryHit).toBeDefined();
+    const expectedImpact = 210 + 0.62 * hero.abilityPower;
+    expect(expiryHit.amount).toBeCloseTo(expectedImpact * WAYWEAVER_R_LV12_EXPIRY_RATIO, 3);
+    expect(boss.statuses.some((s) => s.kind === 'root' && s.remainingTicks === WAYWEAVER_R_LV12_EXPIRY_ROOT_TICKS)).toBe(true);
+    expect(farAlly.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_R_ALLY_AS_BY_RANK[1] && s.remainingTicks === WAYWEAVER_R_LV12_ALLY_EXTEND_TICKS)).toBe(true);
+    expect(farAlly.statuses.some((s) => s.kind === 'haste' && s.magnitude === WAYWEAVER_R_ALLY_HASTE && s.remainingTicks === WAYWEAVER_R_LV12_ALLY_EXTEND_TICKS)).toBe(true);
+    expect(farTower.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_R_ALLY_AS_BY_RANK[1] && s.remainingTicks === WAYWEAVER_R_LV12_ALLY_EXTEND_TICKS)).toBe(true);
+  });
+
+  it('rejects NaN cooldown/mana, stun/silence casts, and clears passive shuttle telemetry on death', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 6);
+    const h = createHarness([hero]);
+    const state = createWayweaverRuntimeState();
+
+    hero.skillCooldownTicks!.Q = Number.NaN;
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state)).toBe(false);
+    hero.skillCooldownTicks!.Q = 0;
+
+    hero.mana = Number.NaN;
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state)).toBe(false);
+    hero.mana = hero.maxMana;
+
+    hero.statuses.push({ id: 'st_cc', kind: 'silence', sourceId: 9, remainingTicks: 30, magnitude: 1 });
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state)).toBe(false);
+    hero.statuses = [];
+
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state)).toBe(true);
+    expect(snapshotWayweaverRuntime(state, true).shuttleReady).toBe(true);
+    hero.alive = false;
+    hero.hp = 0;
+    h.stepTicks(1, hero, state);
+    expect(snapshotWayweaverRuntime(state, false).shuttleReady).toBe(false);
+    expect(WAYWEAVER_Q_RADIUS).toBe(135);
+    expect(SIM_TICK_RATE).toBe(60);
+  });
+});
