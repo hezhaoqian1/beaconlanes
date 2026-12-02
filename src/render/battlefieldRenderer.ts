@@ -7223,6 +7223,15 @@ export class BattlefieldRenderer {
       }
     }
 
+    // [Audit8 P2-1] Exit BEFORE the O(N_enemies + 448) flank search when the per-frame non-urgent
+    // float spawn cap is already exhausted (same-target merges above still succeed!).
+    if (
+      this.floatingTexts.length === 0 ||
+      (!urgent && this.floatSpawnsThisFrame >= MAX_FLOAT_TEXT_SPAWNS_PER_FRAME)
+    ) {
+      return;
+    }
+
     // 2. Anchor outgoing AoE damage outside the local enemy pack's left/right boundary so numbers
     //    NEVER drift inward over neighbouring enemy silhouettes in dense teamfights.
     let packMinX = x;
@@ -7273,10 +7282,10 @@ export class BattlefieldRenderer {
           ? -1
           : 1;
 
-    const anchorForSide = (sign: number): number =>
-      packCount >= 2 ? (sign < 0 ? packMinX : packMaxX) : x;
+    const leftAnchorX = packCount >= 2 ? packMinX : x;
+    const rightAnchorX = packCount >= 2 ? packMaxX : x;
 
-    let chosenX = anchorForSide(primarySign) + primarySign * DAMAGE_FLANK_OFFSETS[0][0];
+    let chosenX = (primarySign < 0 ? leftAnchorX : rightAnchorX) + primarySign * DAMAGE_FLANK_OFFSETS[0][0];
     let chosenY = y + DAMAGE_FLANK_OFFSETS[0][1];
     let chosenSign = primarySign;
     let foundFreeSpot = false;
@@ -7284,7 +7293,7 @@ export class BattlefieldRenderer {
       const [latMag, dy] = DAMAGE_FLANK_OFFSETS[i];
       for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
         const sign = sideIdx === 0 ? primarySign : -primarySign;
-        const candX = anchorForSide(sign) + sign * latMag;
+        const candX = (sign < 0 ? leftAnchorX : rightAnchorX) + sign * latMag;
         const candY = y + dy;
         if (this.isFloatingTextSpotFree(candX, candY)) {
           chosenX = candX;
