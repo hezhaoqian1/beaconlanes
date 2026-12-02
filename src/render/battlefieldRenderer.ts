@@ -2129,6 +2129,17 @@ export class BattlefieldRenderer {
         zone.label === '定音镇魂' ||
         zone.label === '镇垣结界' ||
         zone.label === '巨钟镇岳';
+      const isWayweaverZone =
+        zone.label === '织星梭' ||
+        zone.label === '经纬破防' ||
+        zone.label === '经纬缚阵·蓄纹' ||
+        zone.label === '经纬缚阵' ||
+        zone.label === '缚阵驰援' ||
+        zone.label === '巡路策旗' ||
+        zone.label === '折纬牵引' ||
+        zone.label === '天枢驰援阵' ||
+        zone.label === '天枢落阵' ||
+        zone.label === '归枢余震';
       const isAltarZone =
         zone.label === '星坛共鸣' ||
         zone.label === '星坛天矛' ||
@@ -2151,6 +2162,10 @@ export class BattlefieldRenderer {
         zone.label === '青钟护垣' ||
         zone.label === '定音镇魂' ||
         zone.label === '巨钟镇岳' ||
+        zone.label === '经纬破防' ||
+        zone.label === '缚阵驰援' ||
+        zone.label === '天枢落阵' ||
+        zone.label === '归枢余震' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -2513,6 +2528,114 @@ export class BattlefieldRenderer {
               '#99f6e4',
               1.26,
               1.24,
+              true,
+            );
+          }
+        } else if (zone.label === '经纬破防') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 16,
+            endRadius: zone.radius + 8,
+            color: 0xa3e635,
+            duration: 0.3,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 经纬破防!', zone.pos.x, zone.pos.y - 52)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 52,
+              '★ 经纬破防!',
+              '#ecfccb',
+              1.08,
+              0.96,
+              false,
+            );
+          }
+        } else if (zone.label === '缚阵驰援') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 24,
+            endRadius: zone.radius + 18,
+            color: 0xa3e635,
+            duration: 0.42,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 缚阵驰援!', zone.pos.x, zone.pos.y - 62)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 62,
+              '★ 缚阵驰援!',
+              '#ecfccb',
+              1.18,
+              1.14,
+              true,
+            );
+          }
+        } else if (zone.label === '天枢落阵') {
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 30,
+            endRadius: zone.radius * 0.54,
+            color: 0xa3e635,
+            duration: 0.52,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 36,
+            endRadius: zone.radius + 20,
+            color: 0xecfccb,
+            duration: 0.48,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 天枢驰援阵!', zone.pos.x, zone.pos.y - 76)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 76,
+              '★ 天枢驰援阵!',
+              '#ecfccb',
+              1.26,
+              1.26,
+              true,
+            );
+          }
+        } else if (zone.label === '归枢余震') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 24,
+            endRadius: zone.radius + 16,
+            color: COLOR_AMBER_GOLD,
+            duration: 0.44,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 归枢余震!', zone.pos.x, zone.pos.y - 70)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 70,
+              '★ 归枢余震!',
+              '#ecfccb',
+              1.2,
+              1.16,
               true,
             );
           }
@@ -3233,6 +3356,120 @@ export class BattlefieldRenderer {
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
           g.lineStyle(1.4, 0x2dd4bf, alpha * 0.72);
           drawFourPointStar(g, zone.pos.x, zone.pos.y, curR * 0.44, curR * 0.14, t * 1.8, false, true);
+        }
+        continue;
+      }
+
+      // Restrained celadon-jade (#A3E635 / #ECFCCB) astrolabe visuals for Wayweaver
+      if (isWayweaverZone) {
+        if (zone.label === '天枢驰援阵') {
+          // 4.5s Cross-lane Celestial Astrolabe Array (240px): translucent jade dial + meridian rays + countdown arc
+          g.fillStyle(0xa3e635, 0.044);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, true, false);
+          g.lineStyle(2.6, 0xa3e635, 0.8);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 36, 0, false, true);
+          g.lineStyle(1.4, 0xecfccb, 0.54);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, Math.max(18, zone.radius - 12), 24, t * 0.5);
+          // Counter-rotating inner compass octagon + 4 cardinal meridian rays
+          g.lineStyle(1.5, COLOR_AMBER_GOLD, 0.52);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius * 0.56, 8, -t * 0.4, false, true);
+          for (let k = 0; k < 4; k++) {
+            const a = (TAU * k) / 4;
+            g.lineStyle(1.4, 0xecfccb, 0.46);
+            g.lineBetween(
+              zone.pos.x + Math.cos(a) * (zone.radius * 0.56),
+              zone.pos.y + Math.sin(a) * (zone.radius * 0.56),
+              zone.pos.x + Math.cos(a) * zone.radius,
+              zone.pos.y + Math.sin(a) * zone.radius,
+            );
+          }
+          // 1s pulse ripple + outer clockwise live countdown arc
+          const pulseFrac = (60 - (zone.remainingTicks % 60)) / 60;
+          g.lineStyle(1.5, 0xecfccb, 0.36 * (1 - pulseFrac));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius * (0.2 + pulseFrac * 0.78), 24, 0, false, true);
+          const arcR = zone.radius + 7;
+          g.lineStyle(2.6, 0xecfccb, 0.86);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, arcR, -Math.PI / 2, TAU * remainingRatio, 40);
+        } else if (zone.label === '天枢落阵' || zone.label === '归枢余震') {
+          // R drop & Lv12 closing convergence shockwave on fxGraphics
+          const fg = this.fxGraphics;
+          const isClosing = zone.label === '归枢余震';
+          const curR = Math.max(28, zone.radius * (0.44 + progress * 0.58));
+          const alpha = Math.max(0.22, remainingRatio * 0.9);
+          fg.fillStyle(0xa3e635, Math.max(0.02, remainingRatio * 0.08));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 28, 0, true, false);
+          fg.lineStyle(3.2 * remainingRatio + 0.8, isClosing ? COLOR_AMBER_GOLD : 0xecfccb, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 28, 0, false, true);
+          fg.lineStyle(1.8, 0xa3e635, alpha * 0.84);
+          drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.62, curR * 0.16, t * 1.4, false, true);
+        } else if (zone.label === '巡路策旗') {
+          // W 5.0s Tactical Star-Banner Field (185px): soft celadon field + dashed border + central banner mast & pennant
+          g.fillStyle(0xa3e635, 0.036);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 30, 0, true, false);
+          g.lineStyle(2.2, 0xa3e635, 0.72);
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius, 22, t * 0.42);
+          const pulseFrac = (30 - (zone.remainingTicks % 30)) / 30;
+          g.lineStyle(1.4, 0xecfccb, 0.34 * (1 - pulseFrac));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius * (0.16 + pulseFrac * 0.82), 20, 0, false, true);
+          // Central star-banner mast & celadon pennant on fxGraphics (zero earcut: lineBetween + fillTriangle)
+          const fg = this.fxGraphics;
+          const bx = zone.pos.x;
+          const by = zone.pos.y;
+          fg.lineStyle(2.4, COLOR_AMBER_GOLD, 0.95);
+          fg.lineBetween(bx, by + 6, bx, by - 34);
+          const waveX = Math.sin(t * 7.5) * 3.5;
+          fg.fillStyle(0xa3e635, 0.9);
+          fg.fillTriangle(bx + 1, by - 33, bx + 22 + waveX, by - 25, bx + 1, by - 16);
+          fg.lineStyle(1.4, 0xecfccb, 0.92);
+          fg.lineBetween(bx + 1, by - 33, bx + 22 + waveX, by - 25);
+          fg.lineBetween(bx + 22 + waveX, by - 25, bx + 1, by - 16);
+          fg.fillStyle(0xecfccb, 0.98);
+          drawFourPointStar(fg, bx, by - 37, 6.5, 2.2, t * 1.2, true, false);
+        } else if (zone.label === '经纬缚阵·蓄纹') {
+          // Q 0.35s converging astrolabe bind telegraph
+          const innerR = Math.max(12, zone.radius * remainingRatio);
+          g.fillStyle(0xa3e635, 0.04 + progress * 0.05);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 24, 0, true, false);
+          g.lineStyle(2.0, 0xa3e635, 0.72);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, innerR, 20, progress * 0.9, false, true);
+          g.lineStyle(2.8, 0xecfccb, 0.9);
+          drawArcPoly(g, zone.pos.x, zone.pos.y, zone.radius + 2, -Math.PI / 2, TAU * progress, 32);
+          g.lineStyle(1.2, 0xecfccb, 0.55);
+          g.lineBetween(zone.pos.x - 16, zone.pos.y, zone.pos.x + 16, zone.pos.y);
+          g.lineBetween(zone.pos.x, zone.pos.y - 16, zone.pos.x, zone.pos.y + 16);
+        } else if (zone.label === '经纬缚阵' || zone.label === '缚阵驰援') {
+          // Q root lock & >=2-target rally burst
+          const fg = this.fxGraphics;
+          const isRally = zone.label === '缚阵驰援';
+          const curR = Math.max(24, zone.radius * (0.52 + progress * 0.52));
+          const alpha = Math.max(0.22, remainingRatio * 0.88);
+          fg.fillStyle(0xa3e635, Math.max(0.02, remainingRatio * 0.06));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 8, Math.PI / 8, true, false);
+          fg.lineStyle(2.8 * remainingRatio + 0.8, isRally ? 0xecfccb : 0xa3e635, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 8, Math.PI / 8, false, true);
+          if (isRally) {
+            fg.lineStyle(1.8, COLOR_AMBER_GOLD, alpha * 0.85);
+            drawDashedCircle(fg, zone.pos.x, zone.pos.y, curR * 1.12, 16, t * 1.6);
+          }
+        } else if (zone.label === '折纬牵引') {
+          // E 3-node corridor inward meridian pull rings
+          const fg = this.fxGraphics;
+          const pullR = Math.max(14, zone.radius * (1 - progress * 0.55));
+          const alpha = Math.max(0.2, remainingRatio * 0.84);
+          fg.lineStyle(2.2 * remainingRatio + 0.6, 0xa3e635, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, zone.radius, 16, 0, false, true);
+          fg.lineStyle(1.8 * remainingRatio + 0.4, 0xecfccb, alpha * 0.9);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, pullR, 12, -t * 1.5, false, true);
+        } else {
+          // Passive '织星梭' / '经纬破防' star-shuttle ripple
+          const curR = Math.max(20, zone.radius * (0.4 + progress * 0.62));
+          const alpha = Math.max(0.2, remainingRatio * 0.84);
+          g.fillStyle(0xa3e635, Math.max(0.015, remainingRatio * 0.05));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 20, 0, true, false);
+          g.lineStyle(2.4 * remainingRatio + 0.6, 0xecfccb, alpha);
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 20, 0, false, true);
+          g.lineStyle(1.4, 0xa3e635, alpha * 0.8);
+          drawFourPointStar(g, zone.pos.x, zone.pos.y, curR * 0.48, curR * 0.14, t * 2.0, false, true);
         }
         continue;
       }

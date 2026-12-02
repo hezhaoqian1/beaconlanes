@@ -1958,4 +1958,59 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('triggers bespoke Wayweaver astrolabe audio cues, suppresses duplicate R cue, and throttles W banner pulses', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    const seen = new Set<number>();
+    const suppressed = new Set<number>();
+    const makeZone = (id: number, label: string) => ({
+      id,
+      sourceId: PLAYER_ID,
+      team: 'ally' as const,
+      pos: { x: 600, y: 600 },
+      radius: 180,
+      remainingTicks: 20,
+      totalTicks: 30,
+      color: 0xa3e635,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // Q bind, E pull, W banner plant, and R array drop all synthesize cleanly; R records suppressed ultimate heroId
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const ultHero = syncHeroZoneAudio(
+      [
+        makeZone(9101, '经纬缚阵'),
+        makeZone(9102, '巡路策旗'),
+        makeZone(9103, '折纬牵引'),
+        makeZone(9104, '天枢落阵'),
+      ],
+      60,
+      seen,
+      engine,
+      suppressed,
+    );
+    expect(ultHero).toBe(PLAYER_ID);
+    expect(suppressed.has(PLAYER_ID)).toBe(true);
+    const oscAfterAll = fakeCtx.oscillators.length;
+    expect(oscAfterAll).toBeGreaterThan(osc0 + 6);
+
+    // Follow-up W banner pulse 1s later (< 4.9s cooldown) must NOT spam sound
+    fakeCtx.currentTime = 2.0;
+    syncHeroZoneAudio([makeZone(9105, '巡路策旗')], 120, seen, engine, suppressed);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterAll);
+
+    // Lv12 R closing shockwave '归枢余震' triggers cleanly after cooldown
+    fakeCtx.currentTime = 3.0;
+    syncHeroZoneAudio([makeZone(9106, '归枢余震')], 180, seen, engine, suppressed);
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAfterAll);
+
+    engine.dispose();
+  });
 });

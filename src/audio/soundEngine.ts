@@ -39,6 +39,10 @@ export type AudioCueKind =
   | 'duskbell_q_wave'
   | 'duskbell_e_silence'
   | 'duskbell_r_sanctuary'
+  | 'wayweaver_q_bind'
+  | 'wayweaver_w_banner'
+  | 'wayweaver_e_pull'
+  | 'wayweaver_r_array'
   | 'altar_ally_captured'
   | 'altar_enemy_captured'
   | 'wave_start'
@@ -69,6 +73,10 @@ export type AlertAudioCueKind =
   | 'duskbell_q_wave'
   | 'duskbell_e_silence'
   | 'duskbell_r_sanctuary'
+  | 'wayweaver_q_bind'
+  | 'wayweaver_w_banner'
+  | 'wayweaver_e_pull'
+  | 'wayweaver_r_array'
   | 'altar_ally_captured'
   | 'altar_enemy_captured';
 
@@ -213,6 +221,10 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   duskbell_q_wave: 0.22,
   duskbell_e_silence: 0.24,
   duskbell_r_sanctuary: 0.3,
+  wayweaver_q_bind: 0.22,
+  wayweaver_w_banner: 4.9,
+  wayweaver_e_pull: 0.24,
+  wayweaver_r_array: 0.32,
   altar_ally_captured: 0.5,
   altar_enemy_captured: 0.5,
   wave_start: 0.5,
@@ -244,6 +256,10 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   duskbell_q_wave: { gain: 0.88, priority: 82 },
   duskbell_e_silence: { gain: 0.9, priority: 86 },
   duskbell_r_sanctuary: { gain: 0.98, priority: 94 },
+  wayweaver_q_bind: { gain: 0.88, priority: 82 },
+  wayweaver_w_banner: { gain: 0.86, priority: 80 },
+  wayweaver_e_pull: { gain: 0.88, priority: 84 },
+  wayweaver_r_array: { gain: 0.98, priority: 94 },
   altar_ally_captured: { gain: 0.96, priority: 92 },
   altar_enemy_captured: { gain: 0.96, priority: 92 },
 };
@@ -1030,6 +1046,14 @@ export class SoundEngine {
           return this.playDuskbellESilence(ctx, bus, t0, gain);
         case 'duskbell_r_sanctuary':
           return this.playDuskbellRSanctuary(ctx, bus, t0, gain);
+        case 'wayweaver_q_bind':
+          return this.playWayweaverQBind(ctx, bus, t0, gain);
+        case 'wayweaver_w_banner':
+          return this.playWayweaverWBanner(ctx, bus, t0, gain);
+        case 'wayweaver_e_pull':
+          return this.playWayweaverEPull(ctx, bus, t0, gain);
+        case 'wayweaver_r_array':
+          return this.playWayweaverRArray(ctx, bus, t0, gain);
         case 'altar_ally_captured':
           return this.playAltarAllyCaptured(ctx, bus, t0, gain);
         case 'altar_enemy_captured':
@@ -2863,6 +2887,114 @@ export class SoundEngine {
     return 1.08;
   }
 
+  private playWayweaverQBind(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Wayweaver Q ("经纬缚阵"): crystalline plucked jade fifths lock (A4 440Hz + E5 659Hz + A5 880Hz)
+    const freqs = [440, 659.25, 880];
+    for (let i = 0; i < freqs.length; i++) {
+      this.scheduleTone(ctx, bus, {
+        type: i === 0 ? 'triangle' : 'sine',
+        startTime: t0 + i * 0.024,
+        duration: 0.28 - i * 0.03,
+        freqStart: freqs[i],
+        peakGain: (0.14 - i * 0.025) * gain,
+        attack: 0.004,
+        hold: 0.02,
+      });
+    }
+    return 0.34;
+  }
+
+  private playWayweaverWBanner(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Wayweaver W ("巡路策旗"): resonant banner plant + ascending celadon fifth (G4 392Hz -> D5 587Hz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.34,
+      freqStart: 392,
+      freqEnd: 587.33,
+      peakGain: 0.14 * gain,
+      attack: 0.006,
+      hold: 0.04,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.04,
+      duration: 0.38,
+      freqStart: 783.99,
+      peakGain: 0.095 * gain,
+      attack: 0.008,
+      hold: 0.05,
+    });
+    return 0.44;
+  }
+
+  private playWayweaverEPull(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Wayweaver E ("折纬牵引"): inward sweeping meridian pull (620->330Hz + shimmer overtone)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.28,
+      freqStart: 620,
+      freqEnd: 330,
+      peakGain: 0.14 * gain,
+      attack: 0.005,
+      hold: 0.03,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.02,
+      duration: 0.24,
+      freqStart: 1240,
+      freqEnd: 660,
+      peakGain: 0.08 * gain,
+      attack: 0.005,
+    });
+    return 0.32;
+  }
+
+  private playWayweaverRArray(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Wayweaver R ("天枢驰援阵"): grand celestial astrolabe chord (D4 + A4 + E5 + A5)
+    const notes = [
+      { freq: 293.66, delay: 0, dur: 0.82, level: 0.15 },
+      { freq: 440.0, delay: 0.04, dur: 0.76, level: 0.13 },
+      { freq: 659.25, delay: 0.085, dur: 0.68, level: 0.11 },
+      { freq: 880.0, delay: 0.13, dur: 0.56, level: 0.085 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      this.scheduleTone(ctx, bus, {
+        type: i < 2 ? 'triangle' : 'sine',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.level * gain,
+        attack: 0.008,
+        hold: 0.09,
+      });
+    }
+    return 0.88;
+  }
+
   private playAltarAllyCaptured(
     ctx: AudioContext,
     bus: GainNode,
@@ -2964,6 +3096,10 @@ export function syncHeroZoneAudio(
   let hasDuskbellQWave = false;
   let hasDuskbellESilence = false;
   let duskbellRSanctuaryHeroId: EntityId | null = null;
+  let hasWayweaverQBind = false;
+  let hasWayweaverWBanner = false;
+  let hasWayweaverEPull = false;
+  let wayweaverRArrayHeroId: EntityId | null = null;
   let hasAltarAllyCaptured = false;
   let hasAltarEnemyCaptured = false;
 
@@ -3065,6 +3201,24 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         if (duskbellRSanctuaryHeroId === null) duskbellRSanctuaryHeroId = zone.sourceId;
         break;
+      case '经纬缚阵':
+      case '缚阵驰援':
+        seenZoneIds.add(zone.id);
+        hasWayweaverQBind = true;
+        break;
+      case '巡路策旗':
+        seenZoneIds.add(zone.id);
+        hasWayweaverWBanner = true;
+        break;
+      case '折纬牵引':
+        seenZoneIds.add(zone.id);
+        hasWayweaverEPull = true;
+        break;
+      case '天枢落阵':
+      case '归枢余震':
+        seenZoneIds.add(zone.id);
+        if (wayweaverRArrayHeroId === null) wayweaverRArrayHeroId = zone.sourceId;
+        break;
       case '星坛共鸣':
         seenZoneIds.add(zone.id);
         hasAltarAllyCaptured = true;
@@ -3135,6 +3289,13 @@ export function syncHeroZoneAudio(
     playedUltimateHeroId = playedUltimateHeroId ?? duskbellRSanctuaryHeroId;
     suppressedUltimateHeroIds?.add(duskbellRSanctuaryHeroId);
   }
+  if (
+    wayweaverRArrayHeroId !== null &&
+    engine.triggerAlertCue('wayweaver_r_array', tick)
+  ) {
+    playedUltimateHeroId = playedUltimateHeroId ?? wayweaverRArrayHeroId;
+    suppressedUltimateHeroIds?.add(wayweaverRArrayHeroId);
+  }
   if (hasTidebreakerRShatter) {
     engine.triggerAlertCue('tidebreaker_r_shatter', tick);
   }
@@ -3146,6 +3307,15 @@ export function syncHeroZoneAudio(
   }
   if (hasDuskbellChimeBurst) {
     engine.triggerAlertCue('duskbell_chime_burst', tick);
+  }
+  if (hasWayweaverEPull) {
+    engine.triggerAlertCue('wayweaver_e_pull', tick);
+  }
+  if (hasWayweaverQBind) {
+    engine.triggerAlertCue('wayweaver_q_bind', tick);
+  }
+  if (hasWayweaverWBanner) {
+    engine.triggerAlertCue('wayweaver_w_banner', tick);
   }
   if (hasAltarAllyCaptured) {
     engine.triggerAlertCue('altar_ally_captured', tick);

@@ -2276,4 +2276,70 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders all 10 Wayweaver celadon-jade astrolabe zones with deduplicated callouts and strictly zero earcut/fillPath', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+
+    const world = new SimWorld({
+      seed: 51303,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 120;
+
+    const labels = [
+      '织星梭',
+      '经纬破防',
+      '经纬缚阵·蓄纹',
+      '经纬缚阵',
+      '缚阵驰援',
+      '巡路策旗',
+      '折纬牵引',
+      '天枢驰援阵',
+      '天枢落阵',
+      '归枢余震',
+    ];
+    const wayweaverZones = labels.map((label, idx) => ({
+      id: 92000 + idx,
+      sourceId: player.id,
+      team: 'ally' as const,
+      pos: { x: 460 + (idx % 3) * 140, y: 360 + Math.floor(idx / 3) * 80 },
+      radius: label === '天枢驰援阵' || label === '天枢落阵' ? 240 : label === '巡路策旗' ? 185 : 135,
+      remainingTicks: 18,
+      totalTicks: 30,
+      color: 0xa3e635,
+      isDangerToPlayer: false,
+      label,
+    }));
+
+    const viewWithZones: SimWorldView = {
+      ...baseView,
+      zones: [...baseView.zones, ...wayweaverZones],
+    };
+    renderer.render(viewWithZones, [], 1 / 60);
+    // Second frame with same zone IDs must NOT re-spawn duplicate callouts
+    renderer.render(viewWithZones, [], 1 / 60);
+
+    const visibleTexts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(visibleTexts.filter((t) => t === '★ 经纬破防!')).toHaveLength(1);
+    expect(visibleTexts.filter((t) => t === '★ 缚阵驰援!')).toHaveLength(1);
+    expect(visibleTexts.filter((t) => t === '★ 天枢驰援阵!')).toHaveLength(1);
+    expect(visibleTexts.filter((t) => t === '★ 归枢余震!')).toHaveLength(1);
+
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });
