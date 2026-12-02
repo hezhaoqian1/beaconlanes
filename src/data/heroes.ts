@@ -894,7 +894,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         duration: [2.0, 2.0, 2.0],
         damageType: 'magic',
         baseValues: [64, 96, 132],
-        apRatio: 0.42,
+        apRatio: 0.65,
         upgradeNote: '1/4/9 级强化：同步提升区域治疗与照耀魔伤，缩短冷却。',
       },
       W: {
