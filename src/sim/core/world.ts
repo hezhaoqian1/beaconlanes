@@ -5,6 +5,7 @@ import {
   SIM_TICK_RATE,
   TOTAL_WAVES,
   type AltarOwner,
+  type BattlefieldDoctrineId,
   type BattlefieldMapId,
   type BattlefieldMutatorId,
   type DamageRequest,
@@ -22,6 +23,7 @@ import {
   type SimAltarView,
   type SimCommand,
   type SimContext,
+  type SimDoctrineStateView,
   type SimEvent,
   type SimWorldView,
   type SkillSlot,
@@ -47,6 +49,12 @@ import {
   parseMutator,
   type MutatorConfig,
 } from './mutator.ts';
+import {
+  DOCTRINE_PARAMS,
+  isBattlefieldDoctrineId,
+  isDoctrineOfferWave,
+  rollDoctrineOffer,
+} from './doctrine.ts';
 import {
   ALL_SUMMARY_LANES,
   ALL_TOWER_TIERS,
@@ -292,6 +300,15 @@ function effectiveAttackReach(attacker: UnitState, target: UnitState): number {
   return Math.max(attacker.attackRange, attacker.radius + target.radius + 12);
 }
 
+const DOCTRINE_SOURCE_RESONANCE_SHIELD: EntityId = -9101;
+const DOCTRINE_SOURCE_FORTIFY_SHIELD: EntityId = -9102;
+const DOCTRINE_SOURCE_REBATE_SHIELD: EntityId = -9103;
+const DOCTRINE_SOURCE_ULT_AS: EntityId = -9104;
+const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
+const MAX_DOCTRINE_ATTACK_SPEED = 3.0;
+
+type AmbushMapZone = 'left' | 'mid' | 'right' | 'woodland';
+
 function cloneVec2(v: Vec2): Vec2 {
   return { x: v.x, y: v.y };
 }
@@ -327,6 +344,8 @@ function cloneCommand(cmd: SimCommand): SimCommand {
       return { type: 'upgrade_tower', towerId: cmd.towerId };
     case 'rebuild_tower':
       return { type: 'rebuild_tower', towerId: cmd.towerId };
+    case 'select_doctrine':
+      return { type: 'select_doctrine', doctrineId: cmd.doctrineId };
     case 'start_wave_early':
       return { type: 'start_wave_early' };
   }
@@ -566,6 +585,27 @@ export class SimWorld {
   private tickEvents: SimEvent[] = [];
   private damageHookDepth = 0;
 
+  // Mid-game Battlefield Doctrines (W6 & W11 3-choose-1, standard_three_lane only)
+  private readonly activeDoctrines: BattlefieldDoctrineId[] = [];
+  private readonly activeDoctrineSet = new Set<BattlefieldDoctrineId>();
+  private pendingDoctrineOffer: { wave: number; options: BattlefieldDoctrineId[] } | null = null;
+  private readonly offeredDoctrineWaves = new Set<number>();
+  private readonly doctrineTowerShotCount = new Map<EntityId, number>();
+  private readonly doctrineSplashProjectileIds = new Set<EntityId>();
+  private readonly doctrineResonanceActiveHeroes = new Set<EntityId>();
+  private readonly doctrineResonanceShieldNextTick = new Map<EntityId, Tick>();
+  private doctrineUltAftershockUntilTick: Tick = -1;
+  private readonly doctrineHeroLastZone = new Map<EntityId, AmbushMapZone>();
+  private readonly doctrineAmbushCooldownUntil = new Map<EntityId, Tick>();
+  private readonly doctrineAmbushEmpoweredUntil = new Map<EntityId, Tick>();
+  private readonly liveDoctrineView: {
+    active: readonly BattlefieldDoctrineId[];
+    pendingOffer: { readonly wave: number; readonly options: readonly BattlefieldDoctrineId[] } | null;
+  } = {
+    active: [],
+    pendingOffer: null,
+  };
+
   private readonly liveAltarView?: {
     readonly pos: Readonly<Vec2>;
     readonly radius: number;
@@ -593,6 +633,7 @@ export class SimWorld {
     zones: readonly ZoneEffectState[];
     readonly economy: EconomyState;
     readonly altar?: SimAltarView;
+    doctrines?: SimDoctrineStateView;
   };
 
   // Reusable zero-alloc spatial grids & per-tick scratch buffers (keeps 300-unit ticks < 1ms)
@@ -1014,6 +1055,7 @@ export class SimWorld {
     // 5. Unit movement & combat AI
     this.updateDefaultCompanionAI();
     this.updateHeroes();
+    this.updateDoctrineAuras();
     this.updateMinions();
     this.updateBosses();
     this.updateBeasts();
@@ -1070,11 +1112,19 @@ export class SimWorld {
       this.liveAltarView.owner = this.altarOwner;
       this.liveAltarView.contested = this.altarContested;
     }
+    if (this.activeDoctrines.length > 0 || this.pendingDoctrineOffer !== null) {
+      this.liveDoctrineView.active = this.activeDoctrines;
+      this.liveDoctrineView.pendingOffer = this.pendingDoctrineOffer;
+      this.liveWorldView.doctrines = this.liveDoctrineView;
+    } else if (this.liveWorldView.doctrines !== undefined) {
+      delete this.liveWorldView.doctrines;
+    }
     return this.liveWorldView;
   }
 
   getWorldView(): SimWorldView {
     const altar = this.mode === 'standard_three_lane' ? this.mapConfig.altar : null;
+    const hasDoctrines = this.activeDoctrines.length > 0 || this.pendingDoctrineOffer !== null;
     return {
       seed: this.rng.seed,
       tick: this.tick,
@@ -1104,7 +1154,36 @@ export class SimWorld {
             },
           }
         : {}),
+      ...(hasDoctrines
+        ? {
+            doctrines: {
+              active: [...this.activeDoctrines],
+              pendingOffer: this.pendingDoctrineOffer
+                ? {
+                    wave: this.pendingDoctrineOffer.wave,
+                    options: [...this.pendingDoctrineOffer.options],
+                  }
+                : null,
+            },
+          }
+        : {}),
     };
+  }
+
+  getDoctrineView(): SimDoctrineStateView {
+    return {
+      active: [...this.activeDoctrines],
+      pendingOffer: this.pendingDoctrineOffer
+        ? {
+            wave: this.pendingDoctrineOffer.wave,
+            options: [...this.pendingDoctrineOffer.options],
+          }
+        : null,
+    };
+  }
+
+  private hasDoctrine(id: BattlefieldDoctrineId): boolean {
+    return this.activeDoctrineSet.has(id);
   }
 
   getReplayLog(): ReplayLog {
@@ -1366,6 +1445,16 @@ export class SimWorld {
 
   private emitEvent(event: SimEvent): void {
     this.tickEvents.push(event);
+    if (
+      event.type === 'skill_cast' &&
+      event.slot === 'R' &&
+      this.hasDoctrine('ult_aftershock')
+    ) {
+      const caster = this.unitById.get(event.heroId);
+      if (caster && caster.kind === 'hero' && caster.team === 'ally') {
+        this.triggerUltAftershock();
+      }
+    }
   }
 
   private addGold(delta: number, reason: string): void {
@@ -1946,6 +2035,14 @@ export class SimWorld {
         this.hooks?.onHeroDamageTaken &&
         this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH
       ) {
+        const invulnBonusDef =
+          target.team === 'ally' && this.doctrineResonanceActiveHeroes.has(target.id)
+            ? req.damageType === 'physical'
+              ? DOCTRINE_PARAMS.resonanceBonusArmor
+              : req.damageType === 'magic'
+                ? DOCTRINE_PARAMS.resonanceBonusMr
+                : 0
+            : 0;
         const blockedMitigated = calculateMitigatedDamage(
           incomingAmount,
           req.damageType,
@@ -1953,6 +2050,7 @@ export class SimWorld {
           armorPen,
           magicPen,
           true,
+          invulnBonusDef,
         );
         if (blockedMitigated > 0) {
           if (target.team === 'ally') {
@@ -2015,10 +2113,9 @@ export class SimWorld {
     }
 
     // Optional battlefield mutator combat damage modifiers (skip re-entrant post-hit bonus true damage)
-    if (
-      this.mutator !== DEFAULT_MUTATOR &&
-      !(this.damageHookDepth > 0 && req.damageType === 'true' && req.sourceKind === 'other')
-    ) {
+    const isReentrantBonusTrueDmg =
+      this.damageHookDepth > 0 && req.damageType === 'true' && req.sourceKind === 'other';
+    if (this.mutator !== DEFAULT_MUTATOR && !isReentrantBonusTrueDmg) {
       if (effectiveSourceTeam === 'ally' && this.mutatorConfig.allyDamageMult !== 1) {
         incomingAmount *= this.mutatorConfig.allyDamageMult;
       } else if (effectiveSourceTeam === 'enemy' && this.mutatorConfig.enemyDamageMult !== 1) {
@@ -2033,18 +2130,56 @@ export class SimWorld {
       }
     }
 
+    // Mid-game doctrine:「星林猎手」+35% ally damage vs Woodland Night Beasts
+    if (
+      !isReentrantBonusTrueDmg &&
+      effectiveSourceTeam === 'ally' &&
+      target.kind === 'beast' &&
+      this.hasDoctrine('grove_hunter')
+    ) {
+      incomingAmount *= DOCTRINE_PARAMS.groveBeastDamageMult;
+    }
+
+    // Mid-game doctrine:「烽垣共鸣」+12 flat armor / +12 flat MR inside ally tower/altar aura (zero linear DR)
+    let bonusDefense = 0;
+    if (
+      target.kind === 'hero' &&
+      target.team === 'ally' &&
+      this.doctrineResonanceActiveHeroes.has(target.id)
+    ) {
+      bonusDefense =
+        req.damageType === 'physical'
+          ? DOCTRINE_PARAMS.resonanceBonusArmor
+          : req.damageType === 'magic'
+            ? DOCTRINE_PARAMS.resonanceBonusMr
+            : 0;
+    }
+
     const mitigated = calculateMitigatedDamage(
       incomingAmount,
       req.damageType,
       target,
       armorPen,
       magicPen,
+      false,
+      bonusDefense,
     );
     if (mitigated <= 0) {
       return 0;
     }
 
-    const { hpDamage, shieldAbsorbed } = applyShieldAndHpDamage(target, mitigated);
+    // Mid-game doctrine:「破阵余波」+30% damage against enemy shields during 4.5s post-R window
+    const shieldDamageMult =
+      !isReentrantBonusTrueDmg &&
+      effectiveSourceTeam === 'ally' &&
+      target.team !== 'ally' &&
+      target.shield > 0 &&
+      this.tick < this.doctrineUltAftershockUntilTick &&
+      this.hasDoctrine('ult_aftershock')
+        ? DOCTRINE_PARAMS.ultAftershockShieldDamageMult
+        : 1;
+
+    const { hpDamage, shieldAbsorbed } = applyShieldAndHpDamage(target, mitigated, shieldDamageMult);
     const totalDealt = hpDamage + shieldAbsorbed;
     if (totalDealt <= 0) {
       return 0;
@@ -2143,6 +2278,33 @@ export class SimWorld {
     if (this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH) {
       this.damageHookDepth += 1;
       try {
+        // Mid-game doctrine:「踏林奔袭」empowered next basic attack / skill deals bonus true damage
+        if (
+          this.damageHookDepth === 1 &&
+          source?.kind === 'hero' &&
+          source.team === 'ally' &&
+          (target.team === 'enemy' || target.kind === 'beast') &&
+          target.alive &&
+          target.hp > 0 &&
+          (req.sourceKind === 'basic_attack' || req.sourceKind === 'skill') &&
+          this.hasDoctrine('woodland_ambush')
+        ) {
+          const empUntil = this.doctrineAmbushEmpoweredUntil.get(source.id) ?? -1;
+          if (this.tick < empUntil) {
+            this.doctrineAmbushEmpoweredUntil.delete(source.id);
+            const bonusTrue =
+              DOCTRINE_PARAMS.ambushBaseTrueDamage +
+              DOCTRINE_PARAMS.ambushPerLevelTrueDamage * (source.level ?? 1);
+            this.applyDamage({
+              sourceId: source.id,
+              targetId: target.id,
+              amount: bonusTrue,
+              damageType: 'true',
+              sourceKind: 'other',
+            });
+          }
+        }
+
         if (source?.kind === 'hero') {
           this.hooks?.onHeroDamageDealt?.(
             this.ctx,
@@ -2347,10 +2509,19 @@ export class SimWorld {
       const isLastHitByPlayer =
         !isUnassistedSuicide && killer?.kind === 'hero' && killer.isPlayer === true;
       const baseGold = victim.bountyGold ?? 0;
-      const effectiveBaseGold =
+      const mutatorBaseGold =
         this.mutatorConfig.killBountyMult === 1 || baseGold <= 0
           ? baseGold
           : Math.round(baseGold * this.mutatorConfig.killBountyMult);
+      const isHighValueTarget =
+        victim.kind === 'boss' ||
+        victim.kind === 'beast' ||
+        victim.minionArchetype === 'elite' ||
+        victim.eliteAffix !== undefined;
+      const effectiveBaseGold =
+        mutatorBaseGold > 0 && isHighValueTarget && this.hasDoctrine('bounty_warrant')
+          ? Math.round(mutatorBaseGold * DOCTRINE_PARAMS.bountyEliteBossMult)
+          : mutatorBaseGold;
       const goldAwarded = isUnassistedSuicide
         ? 0
         : isLastHitByPlayer
@@ -2405,10 +2576,14 @@ export class SimWorld {
 
       // Slaying a Woodland Night Beast grants teamwide「星林夜佑」buff to all living ally heroes & towers
       if (victim.kind === 'beast' && !isUnassistedSuicide) {
-        const beastBuffDurationTicks =
+        const mutatorBeastDurationTicks =
           this.mutatorConfig.beastBuffDurationMult === 1
             ? BEAST_BUFF_DURATION_TICKS
             : Math.round(BEAST_BUFF_DURATION_TICKS * this.mutatorConfig.beastBuffDurationMult);
+        const hasGroveHunter = this.hasDoctrine('grove_hunter');
+        const beastBuffDurationTicks = hasGroveHunter
+          ? Math.round(mutatorBeastDurationTicks * DOCTRINE_PARAMS.groveBeastBuffDurationMult)
+          : mutatorBeastDurationTicks;
         this.teamBeastBuffUntilTick = this.tick + beastBuffDurationTicks;
         for (let i = 0; i < this.units.length; i++) {
           const unit = this.units[i];
@@ -2418,6 +2593,9 @@ export class SimWorld {
             (unit.kind === 'hero' || unit.kind === 'tower')
           ) {
             this.applyOrRefreshBeastBuff(unit, beastBuffDurationTicks);
+            if (hasGroveHunter && unit.kind === 'tower' && unit.hp < unit.maxHp) {
+              this.applyHeal(killerId, unit.id, DOCTRINE_PARAMS.groveBeastSlainTowerHeal);
+            }
           }
         }
         this.emitEvent({
@@ -2492,7 +2670,13 @@ export class SimWorld {
         tier: fallenTier,
         pos: cloneVec2(victim.pos),
       });
+      if (victim.team === 'ally' && this.hasDoctrine('fortify_craft')) {
+        this.addGold(DOCTRINE_PARAMS.fortifyTowerSalvageGold, 'doctrine_salvage');
+      }
     } else if (victim.kind === 'hero') {
+      this.doctrineResonanceActiveHeroes.delete(victim.id);
+      this.doctrineAmbushEmpoweredUntil.delete(victim.id);
+      this.doctrineHeroLastZone.delete(victim.id);
       if (victim.team === 'ally') {
         const heroStats = this.heroStatsTelemetry.get(victim.id);
         if (heroStats) {
@@ -2633,7 +2817,11 @@ export class SimWorld {
           unit.hp = Math.min(unit.maxHp, unit.hp + hpRegenRate * SIM_DT);
         }
         const manaRegenRate =
-          (unit.manaRegen ?? 0) + (hasBeastBuff ? BEAST_BUFF_MANA_REGEN_PER_SEC : 0);
+          (unit.manaRegen ?? 0) +
+          (hasBeastBuff ? BEAST_BUFF_MANA_REGEN_PER_SEC : 0) +
+          (this.doctrineResonanceActiveHeroes.has(unit.id)
+            ? DOCTRINE_PARAMS.resonanceManaRegenPerSec
+            : 0);
         if (manaRegenRate > 0 && unit.mana < unit.maxMana) {
           unit.mana = Math.min(unit.maxMana, unit.mana + manaRegenRate * SIM_DT);
         }
@@ -2755,6 +2943,15 @@ export class SimWorld {
         }
         this.addGold(-repairCost, 'repair_tower');
         this.applyHeal(tower.id, tower.id, this.getTowerRepairHeal());
+        if (this.hasDoctrine('fortify_craft')) {
+          this.upsertDoctrineStatus(
+            tower,
+            DOCTRINE_SOURCE_FORTIFY_SHIELD,
+            'shield',
+            DOCTRINE_PARAMS.fortifyRepairShield,
+            DOCTRINE_PARAMS.fortifyRepairShieldTicks,
+          );
+        }
         return;
       }
 
@@ -2827,7 +3024,13 @@ export class SimWorld {
         if (!hero || hero.kind !== 'hero') {
           return;
         }
-        this.hooks?.onBuyItem?.(this.ctx, hero, cmd.itemId);
+        const bought = this.hooks?.onBuyItem?.(this.ctx, hero, cmd.itemId) === true;
+        if (bought && this.hasDoctrine('quartermaster_rebate')) {
+          const itemDef = this.hooks?.getItemDefinition?.(cmd.itemId);
+          if (itemDef?.tier === 'completed') {
+            this.addGold(DOCTRINE_PARAMS.quartermasterRebateGold, 'doctrine_rebate');
+          }
+        }
         return;
       }
 
@@ -2837,6 +3040,34 @@ export class SimWorld {
           return;
         }
         this.hooks?.onSellItem?.(this.ctx, hero, cmd.slotIndex);
+        return;
+      }
+
+      case 'select_doctrine': {
+        if (
+          this.mode !== 'standard_three_lane' ||
+          this.pendingDoctrineOffer === null ||
+          !isBattlefieldDoctrineId(cmd.doctrineId)
+        ) {
+          return;
+        }
+        if (
+          !this.pendingDoctrineOffer.options.includes(cmd.doctrineId) ||
+          this.activeDoctrineSet.has(cmd.doctrineId)
+        ) {
+          return;
+        }
+        const offerWave = this.pendingDoctrineOffer.wave;
+        this.activeDoctrines.push(cmd.doctrineId);
+        this.activeDoctrineSet.add(cmd.doctrineId);
+        this.pendingDoctrineOffer = null;
+        this.emitEvent({
+          type: 'doctrine_selected',
+          tick: this.tick,
+          wave: offerWave,
+          doctrineId: cmd.doctrineId,
+        });
+        this.updateDoctrineAuras();
         return;
       }
     }
@@ -3221,6 +3452,24 @@ export class SimWorld {
 
     this.spawnAllyWave();
     this.spawnEnemySquad();
+
+    if (this.hasDoctrine('quartermaster_rebate')) {
+      for (let i = 0; i < this.units.length; i++) {
+        const unit = this.units[i];
+        if (unit.alive && unit.kind === 'hero' && unit.team === 'ally' && unit.maxHp > 0) {
+          const shieldAmt = Math.round(unit.maxHp * DOCTRINE_PARAMS.quartermasterWaveShieldRatio);
+          if (shieldAmt > 0) {
+            this.upsertDoctrineStatus(
+              unit,
+              DOCTRINE_SOURCE_REBATE_SHIELD,
+              'shield',
+              shieldAmt,
+              DOCTRINE_PARAMS.quartermasterWaveShieldTicks,
+            );
+          }
+        }
+      }
+    }
 
     this.nextAllyWaveTicks =
       this.mode === 'standard_three_lane'
@@ -3828,7 +4077,15 @@ export class SimWorld {
         }
       } else {
         const dir = this.heroMoveDirs.get(hero.id) ?? { x: 0, y: 0 };
-        const speed = getEffectiveMoveSpeed(hero);
+        let speed = getEffectiveMoveSpeed(hero);
+        if (
+          speed > 0 &&
+          hero.team === 'ally' &&
+          !hero.isPlayer &&
+          this.hasDoctrine('companion_protocol')
+        ) {
+          speed *= DOCTRINE_PARAMS.companionMoveSpeedMult;
+        }
         isMoving = speed > 0 && (Math.abs(dir.x) > 1e-6 || Math.abs(dir.y) > 1e-6);
 
         if (isMoving) {
@@ -3913,9 +4170,12 @@ export class SimWorld {
   }
 
   private performHeroBasicAttack(hero: UnitState, target: UnitState): void {
-    const effAs = getEffectiveAttackSpeed(hero);
+    let effAs = getEffectiveAttackSpeed(hero);
     if (effAs <= 0) {
       return;
+    }
+    if (hero.team === 'ally' && !hero.isPlayer && this.hasDoctrine('companion_protocol')) {
+      effAs = Math.min(MAX_DOCTRINE_ATTACK_SPEED, effAs * DOCTRINE_PARAMS.companionAttackSpeedMult);
     }
 
     if (hero.attackRange > 130) {
@@ -4638,11 +4898,19 @@ export class SimWorld {
   }
 
   private moveUnitToward(unit: UnitState, dest: Vec2): void {
-    const speed = getEffectiveMoveSpeed(unit);
+    let speed = getEffectiveMoveSpeed(unit);
     if (speed <= 0) {
       unit.vel.x = 0;
       unit.vel.y = 0;
       return;
+    }
+    if (
+      unit.kind === 'hero' &&
+      unit.team === 'ally' &&
+      !unit.isPlayer &&
+      this.hasDoctrine('companion_protocol')
+    ) {
+      speed *= DOCTRINE_PARAMS.companionMoveSpeedMult;
     }
 
     const dx = dest.x - unit.pos.x;
@@ -4693,6 +4961,10 @@ export class SimWorld {
       if (effAs <= 0) {
         continue;
       }
+      const hasRapidTurrets = tower.team === 'ally' && this.hasDoctrine('rapid_turrets');
+      if (hasRapidTurrets) {
+        effAs = Math.min(MAX_DOCTRINE_ATTACK_SPEED, effAs * DOCTRINE_PARAMS.rapidTurretsAsMult);
+      }
       if (this.tick < (this.towerHexUntilTick.get(tower.id) ?? 0)) {
         effAs *= SPIRE_HEX_AS_SLOW_MULT;
       }
@@ -4702,7 +4974,14 @@ export class SimWorld {
       const d = Math.hypot(dx, dy);
       tower.facing = Math.atan2(dy, dx);
 
-      this.spawnProjectile({
+      let isSplashShot = false;
+      if (hasRapidTurrets) {
+        const nextShot = (this.doctrineTowerShotCount.get(tower.id) ?? 0) + 1;
+        this.doctrineTowerShotCount.set(tower.id, nextShot);
+        isSplashShot = nextShot % DOCTRINE_PARAMS.rapidTurretsSplashEveryN === 0;
+      }
+
+      const projId = this.spawnProjectile({
         team: tower.team,
         sourceId: tower.id,
         targetId: target.id,
@@ -4712,12 +4991,15 @@ export class SimWorld {
           y: d > 1e-6 ? (dy / d) * TOWER_PROJ_SPEED : -TOWER_PROJ_SPEED,
         },
         speed: TOWER_PROJ_SPEED,
-        radius: 7,
+        radius: isSplashShot ? 9 : 7,
         damage: tower.attackDamage,
         damageType: 'physical',
         ttlTicks: 90,
-        color: 0xf7b731,
+        color: isSplashShot ? 0xffe484 : 0xf7b731,
       });
+      if (isSplashShot) {
+        this.doctrineSplashProjectileIds.add(projId);
+      }
 
       tower.attackCooldownTicks = Math.max(1, Math.round(SIM_TICK_RATE / effAs));
     }
@@ -4803,6 +5085,7 @@ export class SimWorld {
       const proj = this.projectiles[i];
       if (proj.ttlTicks <= 0) {
         this.projectileLastTargetPos.delete(proj.id);
+        this.doctrineSplashProjectileIds.delete(proj.id);
         continue;
       }
 
@@ -4828,6 +5111,7 @@ export class SimWorld {
             proj.pos.y = target.pos.y;
             this.resolveProjectileImpact(proj, target);
             this.projectileLastTargetPos.delete(proj.id);
+            this.doctrineSplashProjectileIds.delete(proj.id);
             continue;
           }
 
@@ -4842,12 +5126,14 @@ export class SimWorld {
             remaining.push(proj);
           } else {
             this.projectileLastTargetPos.delete(proj.id);
+            this.doctrineSplashProjectileIds.delete(proj.id);
           }
         } else {
           // Target died in flight: fly to last known position and dissipate
           const lastPos = this.projectileLastTargetPos.get(proj.id);
           if (!lastPos) {
             this.projectileLastTargetPos.delete(proj.id);
+            this.doctrineSplashProjectileIds.delete(proj.id);
             continue;
           }
           const dx = lastPos.x - proj.pos.x;
@@ -4855,6 +5141,7 @@ export class SimWorld {
           const d = Math.hypot(dx, dy);
           if (d <= stepDist + proj.radius) {
             this.projectileLastTargetPos.delete(proj.id);
+            this.doctrineSplashProjectileIds.delete(proj.id);
             continue;
           }
           const nx = dx / d;
@@ -4868,6 +5155,7 @@ export class SimWorld {
             remaining.push(proj);
           } else {
             this.projectileLastTargetPos.delete(proj.id);
+            this.doctrineSplashProjectileIds.delete(proj.id);
           }
         }
       } else {
@@ -5006,6 +5294,7 @@ export class SimWorld {
 
         if (consumed) {
           this.projectileLastTargetPos.delete(proj.id);
+          this.doctrineSplashProjectileIds.delete(proj.id);
           continue;
         }
 
@@ -5016,6 +5305,7 @@ export class SimWorld {
           proj.pos.y > MAP_HEIGHT + 100
         ) {
           this.projectileLastTargetPos.delete(proj.id);
+          this.doctrineSplashProjectileIds.delete(proj.id);
           continue;
         }
 
@@ -5024,6 +5314,7 @@ export class SimWorld {
           remaining.push(proj);
         } else {
           this.projectileLastTargetPos.delete(proj.id);
+          this.doctrineSplashProjectileIds.delete(proj.id);
         }
       }
     }
@@ -5070,6 +5361,42 @@ export class SimWorld {
         },
         proj.team,
       );
+      if (this.doctrineSplashProjectileIds.delete(proj.id)) {
+        const center = cloneVec2(hitUnit.pos);
+        const splashDamage = proj.damage * DOCTRINE_PARAMS.rapidTurretsSplashRatio;
+        const splashTargets = this.getHostileUnitsInRadius(
+          center,
+          DOCTRINE_PARAMS.rapidTurretsSplashRadius,
+          proj.team,
+        );
+        for (let i = 0; i < splashTargets.length; i++) {
+          const other = splashTargets[i];
+          if (other.id === hitUnit.id || !other.alive) {
+            continue;
+          }
+          this.applyDamage(
+            {
+              sourceId: proj.sourceId,
+              targetId: other.id,
+              amount: splashDamage,
+              damageType: proj.damageType,
+              originPos: center,
+            },
+            proj.team,
+          );
+        }
+        this.spawnZone({
+          team: proj.team,
+          sourceId: proj.sourceId,
+          pos: center,
+          radius: DOCTRINE_PARAMS.rapidTurretsSplashRadius,
+          remainingTicks: 10,
+          totalTicks: 10,
+          color: 0xf6c95b,
+          isDangerToPlayer: false,
+          label: '连弩溅射',
+        });
+      }
     }
   }
 
@@ -5266,7 +5593,13 @@ export class SimWorld {
       return;
     }
 
-    const rawInterest = Math.min(MAX_WAVE_INTEREST, Math.floor(this.economy.gold / 100) * 5);
+    const hasBountyWarrant = this.hasDoctrine('bounty_warrant');
+    const rawInterest = hasBountyWarrant
+      ? Math.min(
+          DOCTRINE_PARAMS.bountyMaxWaveInterest,
+          Math.floor(this.economy.gold / 100) * DOCTRINE_PARAMS.bountyInterestPer100,
+        )
+      : Math.min(MAX_WAVE_INTEREST, Math.floor(this.economy.gold / 100) * 5);
     const interest =
       this.mutatorConfig.waveInterestMult === 1
         ? rawInterest
@@ -5328,6 +5661,23 @@ export class SimWorld {
     this.phase = 'prep';
     this.phaseRemainingTicks =
       this.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
+
+    if (
+      this.mode === 'standard_three_lane' &&
+      isDoctrineOfferWave(this.wave) &&
+      !this.offeredDoctrineWaves.has(this.wave)
+    ) {
+      this.offeredDoctrineWaves.add(this.wave);
+      const options = rollDoctrineOffer(
+        this.rng.seed,
+        this.wave,
+        this.mapId,
+        this.activeDoctrines,
+      );
+      if (options.length > 0) {
+        this.pendingDoctrineOffer = { wave: this.wave, options };
+      }
+    }
 
     this.emitEvent({
       type: 'phase_change',
@@ -5660,6 +6010,177 @@ export class SimWorld {
       remainingTicks: durationTicks,
       magnitude: BEAST_BUFF_MAGNITUDE,
     });
+  }
+
+  private upsertDoctrineStatus(
+    unit: UnitState,
+    sourceId: EntityId,
+    kind: StatusEffectKind,
+    magnitude: number,
+    durationTicks: number,
+  ): void {
+    if (!unit.alive || durationTicks <= 0 || !Number.isFinite(magnitude) || magnitude <= 0) {
+      return;
+    }
+    for (let i = 0; i < unit.statuses.length; i++) {
+      const st = unit.statuses[i];
+      if (st.kind === kind && st.sourceId === sourceId) {
+        st.remainingTicks = Math.max(st.remainingTicks, durationTicks);
+        st.magnitude = Math.max(st.magnitude, magnitude);
+        if (kind === 'shield') {
+          recomputeUnitShield(unit);
+        }
+        return;
+      }
+    }
+    this.applyStatus(unit.id, {
+      kind,
+      sourceId,
+      remainingTicks: durationTicks,
+      magnitude,
+    });
+  }
+
+  private triggerUltAftershock(): void {
+    const duration = DOCTRINE_PARAMS.ultAftershockDurationTicks;
+    this.doctrineUltAftershockUntilTick = Math.max(
+      this.doctrineUltAftershockUntilTick,
+      this.tick + duration,
+    );
+    for (let i = 0; i < this.units.length; i++) {
+      const unit = this.units[i];
+      if (unit.alive && unit.kind === 'hero' && unit.team === 'ally') {
+        this.upsertDoctrineStatus(
+          unit,
+          DOCTRINE_SOURCE_ULT_AS,
+          'attack_speed_buff',
+          DOCTRINE_PARAMS.ultAftershockAsBonus,
+          duration,
+        );
+      }
+    }
+  }
+
+  private classifyAmbushZone(pos: Vec2, prevZone: AmbushMapZone | undefined): AmbushMapZone {
+    const x = pos.x;
+    if (x < 310) return 'left';
+    if (x > 890) return 'right';
+    if (this.mapId === 'twin_altar') {
+      if (x >= 360 && x <= 840) return 'woodland';
+      return prevZone ?? (x < 600 ? 'left' : 'right');
+    }
+    if (x >= 490 && x <= 710) return 'mid';
+    if ((x >= 360 && x <= 450) || (x >= 750 && x <= 840)) return 'woodland';
+    if (prevZone) return prevZone;
+    return x < 400 ? 'left' : x > 800 ? 'right' : 'mid';
+  }
+
+  private updateDoctrineAuras(): void {
+    if (this.activeDoctrines.length === 0) {
+      return;
+    }
+
+    const hasResonance = this.hasDoctrine('beacon_resonance');
+    const hasAmbush = this.hasDoctrine('woodland_ambush');
+    if (!hasResonance && !hasAmbush) {
+      return;
+    }
+
+    if (hasResonance) {
+      this.doctrineResonanceActiveHeroes.clear();
+      const towerRadiusSq =
+        DOCTRINE_PARAMS.resonanceTowerRadius * DOCTRINE_PARAMS.resonanceTowerRadius;
+      const altar = this.mapConfig.altar;
+      const altarActiveForAlly = altar !== null && this.altarOwner === 'ally';
+      const altarRadiusSq = altar
+        ? (altar.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius) *
+          (altar.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius)
+        : 0;
+
+      for (let i = 0; i < this.units.length; i++) {
+        const hero = this.units[i];
+        if (!hero.alive || hero.kind !== 'hero' || hero.team !== 'ally') {
+          continue;
+        }
+        let inRange = false;
+        if (altarActiveForAlly && altar) {
+          const adx = hero.pos.x - altar.pos.x;
+          const ady = hero.pos.y - altar.pos.y;
+          if (adx * adx + ady * ady <= altarRadiusSq) {
+            inRange = true;
+          }
+        }
+        if (!inRange) {
+          for (let j = 0; j < this.units.length; j++) {
+            const tw = this.units[j];
+            if (!tw.alive || tw.kind !== 'tower' || tw.team !== 'ally') {
+              continue;
+            }
+            const tdx = hero.pos.x - tw.pos.x;
+            const tdy = hero.pos.y - tw.pos.y;
+            if (tdx * tdx + tdy * tdy <= towerRadiusSq) {
+              inRange = true;
+              break;
+            }
+          }
+        }
+        if (inRange) {
+          this.doctrineResonanceActiveHeroes.add(hero.id);
+          const nextShieldTick = this.doctrineResonanceShieldNextTick.get(hero.id) ?? 0;
+          if (this.tick >= nextShieldTick) {
+            this.upsertDoctrineStatus(
+              hero,
+              DOCTRINE_SOURCE_RESONANCE_SHIELD,
+              'shield',
+              DOCTRINE_PARAMS.resonanceShieldAmount,
+              DOCTRINE_PARAMS.resonanceShieldDurationTicks,
+            );
+            this.doctrineResonanceShieldNextTick.set(
+              hero.id,
+              this.tick + DOCTRINE_PARAMS.resonanceShieldIntervalTicks,
+            );
+          }
+        }
+      }
+    }
+
+    if (hasAmbush) {
+      for (let i = 0; i < this.units.length; i++) {
+        const hero = this.units[i];
+        if (!hero.alive || hero.kind !== 'hero' || hero.team !== 'ally') {
+          continue;
+        }
+        const prevZone = this.doctrineHeroLastZone.get(hero.id);
+        const nextZone = this.classifyAmbushZone(hero.pos, prevZone);
+        if (prevZone === undefined) {
+          this.doctrineHeroLastZone.set(hero.id, nextZone);
+          continue;
+        }
+        if (nextZone !== prevZone) {
+          this.doctrineHeroLastZone.set(hero.id, nextZone);
+          if (this.phase === 'wave') {
+            const cdUntil = this.doctrineAmbushCooldownUntil.get(hero.id) ?? -1;
+            if (this.tick >= cdUntil) {
+              this.doctrineAmbushCooldownUntil.set(
+                hero.id,
+                this.tick + DOCTRINE_PARAMS.ambushCooldownTicks,
+              );
+              this.doctrineAmbushEmpoweredUntil.set(
+                hero.id,
+                this.tick + DOCTRINE_PARAMS.ambushEmpowerWindowTicks,
+              );
+              this.upsertDoctrineStatus(
+                hero,
+                DOCTRINE_SOURCE_AMBUSH_HASTE,
+                'haste',
+                DOCTRINE_PARAMS.ambushHasteMagnitude,
+                DOCTRINE_PARAMS.ambushHasteTicks,
+              );
+            }
+          }
+        }
+      }
+    }
   }
 
   private updateBosses(): void {

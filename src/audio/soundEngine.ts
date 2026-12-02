@@ -442,6 +442,16 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
       return null;
     }
 
+    case 'doctrine_selected': {
+      return {
+        kind: 'level_up',
+        gain: 0.9,
+        priority: 88,
+        pitch: 1.08,
+        tick: event.tick,
+      };
+    }
+
     case 'heal':
     case 'status_applied':
       return null;

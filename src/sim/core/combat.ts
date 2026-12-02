@@ -66,6 +66,7 @@ export function calculateMitigatedDamage(
   armorPen = 0,
   magicPen = 0,
   ignoreInvulnerable = false,
+  bonusDefense = 0,
 ): number {
   if (!Number.isFinite(amount) || amount <= 0) {
     return 0;
@@ -99,7 +100,8 @@ export function calculateMitigatedDamage(
   const flatPen = Number.isFinite(rawPen) ? Math.max(0, rawPen) : 0;
   const rawBaseDef = damageType === 'physical' ? defender.armor : defender.magicResist;
   const baseDef = Number.isFinite(rawBaseDef) ? rawBaseDef : 0;
-  const effDef = Math.max(0, baseDef - totalShred - flatPen);
+  const extraDef = Number.isFinite(bonusDefense) && bonusDefense > 0 ? bonusDefense : 0;
+  const effDef = Math.max(0, baseDef + extraDef - totalShred - flatPen);
 
   const defMultiplier = 100 / (100 + effDef);
   const clampedDr = Math.min(MAX_DAMAGE_REDUCTION, totalDr);
@@ -111,11 +113,14 @@ export function calculateMitigatedDamage(
 export function applyShieldAndHpDamage(
   defender: UnitState,
   mitigatedDamage: number,
+  shieldDamageMult = 1,
 ): { hpDamage: number; shieldAbsorbed: number } {
   if (!Number.isFinite(mitigatedDamage) || mitigatedDamage <= 0) {
     return { hpDamage: 0, shieldAbsorbed: 0 };
   }
 
+  const mult =
+    Number.isFinite(shieldDamageMult) && shieldDamageMult > 1 ? shieldDamageMult : 1;
   let remaining = mitigatedDamage;
   let shieldAbsorbed = 0;
   let depletedAny = false;
@@ -140,10 +145,24 @@ export function applyShieldAndHpDamage(
     if (remaining <= 0) {
       break;
     }
-    const absorbed = Math.min(status.magnitude, remaining);
-    status.magnitude -= absorbed;
-    remaining -= absorbed;
-    shieldAbsorbed += absorbed;
+    if (mult === 1) {
+      const absorbed = Math.min(status.magnitude, remaining);
+      status.magnitude -= absorbed;
+      remaining -= absorbed;
+      shieldAbsorbed += absorbed;
+    } else {
+      const effectivePool = remaining * mult;
+      if (status.magnitude >= effectivePool) {
+        status.magnitude -= effectivePool;
+        shieldAbsorbed += effectivePool;
+        remaining = 0;
+      } else {
+        const absorbed = status.magnitude;
+        status.magnitude = 0;
+        remaining = Math.max(0, remaining - absorbed / mult);
+        shieldAbsorbed += absorbed;
+      }
+    }
     if (status.magnitude <= SHIELD_EPSILON) {
       status.magnitude = 0;
       depletedAny = true;
