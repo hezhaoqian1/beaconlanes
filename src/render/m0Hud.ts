@@ -21,6 +21,7 @@ import {
   TWIN_ALTAR_SPEC,
 } from '../sim/lanes/map.ts';
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
+import type { ItemPassivesHudSnapshot } from '../sim/heroes/hooks.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
@@ -554,6 +555,57 @@ const HUD_CSS = `
   font-weight: 800;
   white-space: nowrap;
   cursor: help;
+}
+
+/* Bottom-center live equipped item-passive telemetry strip (above hero status plate) */
+.bl-hud-item-passives {
+  position: absolute;
+  left: 50%;
+  bottom: 108px;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 520px;
+  pointer-events: auto;
+  z-index: 6;
+}
+.bl-hud-item-passives.is-visible {
+  display: flex;
+}
+.bl-hud-item-passive-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(154, 182, 232, 0.36);
+  background: rgba(11, 18, 40, 0.92);
+  color: #c8daf8;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+  cursor: help;
+}
+.bl-hud-item-passive-pill.is-hidden {
+  display: none;
+}
+.bl-hud-item-passive-pill.is-ready {
+  border-color: rgba(61, 224, 154, 0.72);
+  background: rgba(13, 38, 36, 0.94);
+  color: #8bf7c7;
+}
+.bl-hud-item-passive-pill.is-armed {
+  border-color: rgba(255, 213, 107, 0.88);
+  background: rgba(46, 36, 16, 0.95);
+  color: #fff0b3;
+  box-shadow: 0 0 10px rgba(255, 213, 107, 0.28);
+}
+.bl-hud-item-passive-pill.is-cd {
+  border-color: rgba(134, 158, 206, 0.32);
+  background: rgba(12, 18, 36, 0.88);
+  color: #8ea5cf;
 }
 
 /* Bottom-center hero status plate */
@@ -2762,6 +2814,9 @@ export class M0Hud {
   private readonly heroHpTextEl: HTMLDivElement;
   private readonly heroManaFillEl: HTMLDivElement;
   private readonly heroManaTextEl: HTMLDivElement;
+  private readonly itemPassivesEl: HTMLDivElement;
+  private readonly itemPassivePills: readonly HTMLSpanElement[];
+  private lastItemPassivesKey = '';
 
   private readonly skillCards: Record<SkillSlot, SkillCardRefs>;
 
@@ -3421,6 +3476,22 @@ export class M0Hud {
     heroBody.append(heroTop, xpTrack, hpMeter, manaMeter);
     heroPanel.append(heroBadge, heroBody);
 
+    // --- Live equipped finished-item passive telemetry capsules (5 pre-allocated pills) ---
+    this.itemPassivesEl = document.createElement('div');
+    this.itemPassivesEl.className = 'bl-hud-item-passives';
+    this.itemPassivesEl.dataset.testid = 'hud-item-passives';
+    this.swallowPointerDown(this.itemPassivesEl);
+    const passivePillKeys = ['lifeline', 'unyielding', 'spellblade', 'volley', 'ambush'] as const;
+    const passivePills: HTMLSpanElement[] = [];
+    for (let i = 0; i < passivePillKeys.length; i++) {
+      const pill = document.createElement('span');
+      pill.className = 'bl-hud-item-passive-pill is-hidden';
+      pill.dataset.passive = passivePillKeys[i];
+      this.itemPassivesEl.append(pill);
+      passivePills.push(pill);
+    }
+    this.itemPassivePills = passivePills;
+
     // --- Bottom-right skill cards + key hint ---
     const skillsWrap = document.createElement('div');
     skillsWrap.className = 'bl-hud-skills-wrap';
@@ -4016,6 +4087,7 @@ export class M0Hud {
       this.edgeAlerts.mid.button,
       this.edgeAlerts.right.button,
       this.onboardingEl,
+      this.itemPassivesEl,
       heroPanel,
       skillsWrap,
       this.bannerEl,
@@ -4095,6 +4167,13 @@ export class M0Hud {
     this.lastObservedPhase = 'prep';
     this.lastTopRightActionStateKey = '';
     this.lastLaneChromeStateKey = '';
+    this.lastItemPassivesKey = '';
+    this.itemPassivesEl.classList.remove('is-visible');
+    for (let i = 0; i < this.itemPassivePills.length; i++) {
+      this.itemPassivePills[i].className = 'bl-hud-item-passive-pill is-hidden';
+      this.itemPassivePills[i].textContent = '';
+      this.itemPassivePills[i].title = '';
+    }
     resetLaneAlertTracker(this.laneAlertTracker);
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
@@ -4473,6 +4552,126 @@ export class M0Hud {
     if (changed) {
       this.minimapFrameSkip = 0;
     }
+  }
+
+  setItemPassivesSnapshot(snapshot: ItemPassivesHudSnapshot | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (
+      !snapshot ||
+      (!snapshot.hasLifelineBastion &&
+        !snapshot.hasUnyieldingMend &&
+        !snapshot.hasSpellbladeVerse &&
+        !snapshot.hasTripleVolley &&
+        !snapshot.hasAmbushEdge)
+    ) {
+      if (this.lastItemPassivesKey !== 'hidden') {
+        this.lastItemPassivesKey = 'hidden';
+        this.itemPassivesEl.classList.remove('is-visible');
+        for (let i = 0; i < this.itemPassivePills.length; i++) {
+          this.itemPassivePills[i].className = 'bl-hud-item-passive-pill is-hidden';
+          this.itemPassivePills[i].textContent = '';
+          this.itemPassivePills[i].title = '';
+        }
+      }
+      return;
+    }
+
+    const lifeCd = Math.max(0, Math.ceil(snapshot.lifelineCooldownRemainingSeconds));
+    const unyieldCd = Math.max(0, Math.ceil(snapshot.unyieldingCooldownRemainingSeconds));
+    const spellCdTenths =
+      snapshot.spellbladeCooldownRemainingSeconds > 0
+        ? Math.max(1, Math.ceil(snapshot.spellbladeCooldownRemainingSeconds * 10))
+        : 0;
+    const spellCdText =
+      spellCdTenths >= 10
+        ? `${Math.ceil(spellCdTenths / 10)}s`
+        : spellCdTenths > 0
+          ? `${(spellCdTenths / 10).toFixed(1)}s`
+          : '';
+    const ambushCd = Math.max(0, Math.ceil(snapshot.ambushCooldownRemainingSeconds));
+    const interval = Math.max(2, Math.floor(snapshot.tripleVolleyInterval));
+    const hits = Math.max(0, Math.min(interval - 1, Math.floor(snapshot.tripleVolleyHits)));
+
+    const nextKey = `${snapshot.hasLifelineBastion ? (snapshot.lifelineReady ? 'R' : lifeCd) : '-'}|${snapshot.hasUnyieldingMend ? (snapshot.unyieldingReady ? 'R' : unyieldCd) : '-'}|${snapshot.hasSpellbladeVerse ? (snapshot.spellbladeReady ? 'A' : spellCdText || 'R') : '-'}|${snapshot.hasTripleVolley ? `${hits}/${interval}` : '-'}|${snapshot.hasAmbushEdge ? (snapshot.ambushReady ? 'R' : ambushCd) : '-'}`;
+    if (nextKey === this.lastItemPassivesKey) {
+      return;
+    }
+    this.lastItemPassivesKey = nextKey;
+    this.itemPassivesEl.classList.add('is-visible');
+
+    const updatePill = (
+      idx: number,
+      active: boolean,
+      stateClass: 'is-ready' | 'is-armed' | 'is-cd',
+      text: string,
+      title: string,
+    ): void => {
+      const pill = this.itemPassivePills[idx];
+      if (!active) {
+        pill.className = 'bl-hud-item-passive-pill is-hidden';
+        pill.textContent = '';
+        pill.title = '';
+        return;
+      }
+      pill.className = `bl-hud-item-passive-pill ${stateClass}`;
+      pill.textContent = text;
+      pill.title = title;
+    };
+
+    updatePill(
+      0,
+      snapshot.hasLifelineBastion,
+      snapshot.lifelineReady ? 'is-ready' : 'is-cd',
+      snapshot.lifelineReady ? '镇岳 就绪' : `镇岳 ${lifeCd}s`,
+      snapshot.lifelineReady
+        ? '星磐卫盾·镇岳：受致命伤自动触发救命护盾（已就绪）'
+        : `星磐卫盾·镇岳：护盾冷却中（剩余 ${lifeCd}s）`,
+    );
+    updatePill(
+      1,
+      snapshot.hasUnyieldingMend,
+      snapshot.unyieldingReady ? 'is-ready' : 'is-cd',
+      snapshot.unyieldingReady ? '不屈 就绪' : `不屈 ${unyieldCd}s`,
+      snapshot.unyieldingReady
+        ? '坚韧战袍·不屈：受控自动回血（已就绪）'
+        : `坚韧战袍·不屈：回血冷却中（剩余 ${unyieldCd}s）`,
+    );
+    updatePill(
+      2,
+      snapshot.hasSpellbladeVerse,
+      snapshot.spellbladeReady ? 'is-armed' : spellCdText ? 'is-cd' : 'is-ready',
+      snapshot.spellbladeReady
+        ? '✦连章 强化'
+        : spellCdText
+          ? `连章 ${spellCdText}`
+          : '连章 待发',
+      snapshot.spellbladeReady
+        ? '编年星典·连章：下一次普攻附带额外法术爆发！'
+        : spellCdText
+          ? `编年星典·连章：触发冷却中（剩余 ${spellCdText}）`
+          : '编年星典·连章：施放技能后强化下一次普攻',
+    );
+    const volleyArmed = hits >= interval - 1;
+    updatePill(
+      3,
+      snapshot.hasTripleVolley,
+      volleyArmed ? 'is-armed' : 'is-ready',
+      volleyArmed ? '✦连矢 下击' : `连矢 ${hits}/${interval}`,
+      volleyArmed
+        ? '追风反曲弓·连矢：下一次普攻触发额外连发！'
+        : `追风反曲弓·连矢计数：${hits}/${interval}（满 ${interval} 击触发额外连发）`,
+    );
+    updatePill(
+      4,
+      snapshot.hasAmbushEdge,
+      snapshot.ambushReady ? 'is-armed' : 'is-cd',
+      snapshot.ambushReady ? '绝影 就绪' : `绝影 ${ambushCd}s`,
+      snapshot.ambushReady
+        ? '暗夜穿云刺·绝影：下次先手攻击附带爆发伤害（已就绪）'
+        : `暗夜穿云刺·绝影：先手冷却中（剩余 ${ambushCd}s）`,
+    );
   }
 
   setAltarView(altar: AstralAltarView | null): void {
