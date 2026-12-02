@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { HERO_LIST } from '../data/heroes.ts';
+import { ALL_MAP_IDS } from '../sim/lanes/map.ts';
 import {
   MILESTONE_BADGES,
   computeDailyChallengeSeed,
@@ -234,9 +236,13 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       expect(heroRows).toHaveLength(2);
       expect(heroRows.map((r) => r.dataset.heroId).sort()).toEqual(['duskbell', 'windplume']);
 
-      // 7 canonical heroes x 2 maps = 14 matrix cells including duskbell, with accurate unlit/attempted/cleared/hard states
+      // All canonical heroes x all maps matrix cells, dynamically sized to HERO_LIST.length
+      const expectedCols = HERO_LIST.length;
+      const expectedCells = HERO_LIST.length * ALL_MAP_IDS.length;
+      const matrixGrid = body.findFirst((el) => el.classList.contains('bl-arch-matrix-grid'))!;
+      expect(matrixGrid.style.gridTemplateColumns).toBe(`repeat(${expectedCols}, minmax(0, 1fr))`);
       const matrixCells = body.findAll((el) => el.classList.contains('bl-arch-matrix-cell'));
-      expect(matrixCells).toHaveLength(14);
+      expect(matrixCells).toHaveLength(expectedCells);
       const windThree = body.findFirst((el) => el.dataset.testid === 'matrix-cell-windplume-three_lane')!;
       const duskTwin = body.findFirst((el) => el.dataset.testid === 'matrix-cell-duskbell-twin_altar')!;
       const ironTwin = body.findFirst((el) => el.dataset.testid === 'matrix-cell-ironwall-twin_altar')!;
@@ -244,7 +250,7 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       expect(duskTwin.dataset.state).toBe('attempted');
       expect(ironTwin.dataset.state).toBe('unlit');
       const matrixCount = body.findFirst((el) => el.dataset.testid === 'career-matrix-count')!;
-      expect(matrixCount.textContent).toBe('已点亮 1 / 14');
+      expect(matrixCount.textContent).toBe(`已点亮 1 / ${expectedCells}`);
 
       // Hard victory upgrades matrix cell to hard crown state
       const hardProfile = recordMatchResult(profile, {
@@ -267,7 +273,7 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       const duskTwinHard = body.findFirst((el) => el.dataset.testid === 'matrix-cell-duskbell-twin_altar')!;
       expect(duskTwinHard.dataset.state).toBe('hard');
       expect(body.findFirst((el) => el.dataset.testid === 'career-matrix-count')!.textContent).toBe(
-        '已点亮 2 / 14 · 困难 ★1',
+        `已点亮 2 / ${expectedCells} · 困难 ★1`,
       );
       archive.openWithProfile(profile);
 

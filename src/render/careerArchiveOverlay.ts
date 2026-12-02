@@ -46,6 +46,7 @@ const HERO_DISPLAY_META: Readonly<Record<string, HeroDisplayMeta>> = {
   lanternkeeper: { name: '灯语者', accentHex: '#63dcf2' },
   tidebreaker: { name: '断潮客', accentHex: '#3ed1d6' },
   duskbell: { name: '暮钟', accentHex: '#2dd4bf' },
+  wayweaver: { name: '织路师', accentHex: '#a3e635' },
 };
 
 const STYLE_ELEMENT_ID = 'beaconlanes-career-archive-style';
@@ -674,6 +675,7 @@ export class CareerArchiveOverlay {
     const totalMatrixCells = HERO_LIST.length * ALL_MAP_IDS.length;
     let clearedCells = 0;
     let hardClearedCells = 0;
+    this.matrixGridEl.style.gridTemplateColumns = `repeat(${Math.max(1, HERO_LIST.length)}, minmax(0, 1fr))`;
     this.matrixGridEl.textContent = '';
 
     for (let h = 0; h < HERO_LIST.length; h++) {
@@ -767,7 +769,7 @@ export class CareerArchiveOverlay {
       empty.textContent = '尚未有主控出征记录。完成任意一局常规或每日守垣后，此处将统计各英雄胜率、最高波次与累计击杀。';
       this.heroesListEl.append(empty);
     } else {
-      const limit = Math.min(heroEntries.length, 7);
+      const limit = Math.min(heroEntries.length, Math.max(7, HERO_LIST.length));
       for (let i = 0; i < limit; i++) {
         const [heroId, stats] = heroEntries[i];
         const meta = getHeroMeta(heroId);
