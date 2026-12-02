@@ -6413,24 +6413,59 @@ export class BattlefieldRenderer {
       const vy = p.vel.y;
       const vLen = Math.hypot(vx, vy);
       const r = Math.max(3, p.radius);
+      const rawTowerLv = p.team === 'ally' ? this.prevTowerStates.get(p.sourceId)?.level : undefined;
+      const towerLv =
+        typeof rawTowerLv === 'number' && Number.isFinite(rawTowerLv)
+          ? Math.max(1, Math.min(3, Math.floor(rawTowerLv)))
+          : 1;
 
-      // Velocity trail line behind projectile
+      // Velocity trail line behind projectile (+ gilded arrowhead fletching for Lv.2/Lv.3 fortified tower shots)
       if (vLen > 0.01) {
         const nx = vx / vLen;
         const ny = vy / vLen;
-        const trailLen = clamp(vLen * 0.045, 14, p.piercing ? 42 : 30);
-        g.lineStyle(Math.max(2, r * 1.1), p.color, 0.42);
+        const maxTrail = p.piercing ? 42 : towerLv >= 3 ? 40 : towerLv === 2 ? 35 : 30;
+        const trailLen = clamp(vLen * 0.045, 14, maxTrail);
+        g.lineStyle(Math.max(2, r * (towerLv >= 2 ? 1.25 : 1.1)), p.color, 0.44);
         g.lineBetween(x - nx * trailLen, y - ny * trailLen, x, y);
-        g.lineStyle(Math.max(1.2, r * 0.5), COLOR_WARM_IVORY, 0.72);
-        g.lineBetween(x - nx * (trailLen * 0.55), y - ny * (trailLen * 0.55), x, y);
+        g.lineStyle(Math.max(1.2, r * (towerLv >= 3 ? 0.65 : 0.5)), COLOR_WARM_IVORY, towerLv >= 2 ? 0.85 : 0.72);
+        g.lineBetween(x - nx * (trailLen * (towerLv >= 2 ? 0.68 : 0.55)), y - ny * (trailLen * (towerLv >= 2 ? 0.68 : 0.55)), x, y);
+        if (towerLv >= 2) {
+          const px = -ny;
+          const py = nx;
+          const backDist = r * 1.85;
+          const wingHalf = r * 1.45;
+          g.lineStyle(towerLv >= 3 ? 2.1 : 1.7, towerLv >= 3 ? 0xfff3c4 : 0xffe494, 0.92);
+          g.lineBetween(
+            x - nx * backDist + px * wingHalf,
+            y - ny * backDist + py * wingHalf,
+            x,
+            y,
+          );
+          g.lineBetween(
+            x - nx * backDist - px * wingHalf,
+            y - ny * backDist - py * wingHalf,
+            x,
+            y,
+          );
+        }
       }
 
       // Soft glow halo + core orb + pinpoint center (low-poly polygons instead of 101-vert Earcut circles)
-      g.fillStyle(p.color, 0.28);
-      drawRegularPolygon(g, x, y, r * 2.1, 10, 0, true, false);
+      g.fillStyle(p.color, towerLv >= 2 ? 0.34 : 0.28);
+      drawRegularPolygon(g, x, y, r * (towerLv >= 3 ? 2.45 : 2.1), 10, 0, true, false);
+
+      if (towerLv >= 2) {
+        g.lineStyle(towerLv >= 3 ? 1.8 : 1.4, towerLv >= 3 ? 0xfff3c4 : 0xffe494, 0.82);
+        drawRegularPolygon(g, x, y, r * (towerLv >= 3 ? 2.55 : 2.35), 10, 0, false, true);
+      }
 
       g.fillStyle(p.color, 0.98);
       drawRegularPolygon(g, x, y, r, 8, 0, true, false);
+
+      if (towerLv >= 3) {
+        g.fillStyle(0xfff7df, 0.9);
+        drawFourPointStar(g, x, y, r * 2.05, r * 0.68, this.elapsedTime * 5.2 + p.id, true, false);
+      }
 
       g.fillStyle(0xffffff, 0.94);
       drawRegularPolygon(g, x, y, Math.max(1.5, r * 0.45), 6, 0, true, false);

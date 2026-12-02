@@ -2989,6 +2989,58 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(lv3Label).toBeDefined();
     expect(lv3Label!.style.color).toBe('#fff0b3');
 
+    // Fortified tower projectiles: Lv.2 adds gilded fletching (+2 lines) & ring, Lv.3 adds rotating starlight flare
+    const makeTowerShot = (id: number) => ({
+      id,
+      team: 'ally' as const,
+      sourceId: midOuter.id,
+      targetId: null,
+      pos: { x: midOuter.pos.x, y: midOuter.pos.y - 40 },
+      vel: { x: 0, y: -520 },
+      speed: 520,
+      radius: 5,
+      damage: 110,
+      damageType: 'physical' as const,
+      ttlTicks: 30,
+      piercing: false,
+      color: 0xf2b84b,
+      hitIds: [],
+    });
+
+    const beforeShotLv1 = sumCounts();
+    renderer.render(
+      { ...baseView, tick: baseView.tick + 3, projectiles: [makeTowerShot(7001)] },
+      [],
+      1 / 60,
+    );
+    const afterShotLv1 = sumCounts();
+    const shotLv1Lines = afterShotLv1.lineBetween - beforeShotLv1.lineBetween;
+    const shotLv1Tris = afterShotLv1.fillTriangle - beforeShotLv1.fillTriangle;
+
+    const beforeShotLv2 = sumCounts();
+    renderer.render(
+      { ...lv2View, tick: baseView.tick + 4, projectiles: [makeTowerShot(7002)] },
+      [],
+      1 / 60,
+    );
+    const afterShotLv2 = sumCounts();
+    const shotLv2Lines = afterShotLv2.lineBetween - beforeShotLv2.lineBetween;
+    // Lv.2 tower itself adds +8 lines, and Lv.2 projectile adds +2 fletching lines = +10 over Lv.1
+    expect(shotLv2Lines).toBe(shotLv1Lines + 10);
+
+    const beforeShotLv3 = sumCounts();
+    renderer.render(
+      { ...lv3View, tick: baseView.tick + 5, projectiles: [makeTowerShot(7003)] },
+      [],
+      1 / 60,
+    );
+    const afterShotLv3 = sumCounts();
+    const shotLv3Tris = afterShotLv3.fillTriangle - beforeShotLv3.fillTriangle;
+    // Lv.3 adds tower rank star + Lv.3 projectile 4-point star flare with strictly zero earcut/fillPath
+    expect(shotLv3Tris).toBeGreaterThan(shotLv1Tris + 16);
+    expect(afterShotLv3.earcutCalls).toBe(0);
+    expect(afterShotLv3.fillPath).toBe(0);
+
     renderer.destroy();
   });
 });
