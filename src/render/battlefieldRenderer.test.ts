@@ -27,7 +27,7 @@ interface MockTextStats {
 }
 
 function createNoopGraphics() {
-  const counts = { fillPath: 0, strokePath: 0, earcutCalls: 0 };
+  const counts = { fillPath: 0, fillTriangle: 0, strokePath: 0, lineBetween: 0, earcutCalls: 0 };
   const target: Record<string, unknown> = { __counts: counts };
   const proxy: Record<string, unknown> = new Proxy(target, {
     get(t, prop) {
@@ -40,12 +40,25 @@ function createNoopGraphics() {
       if (prop === 'fillPath') {
         return () => {
           counts.fillPath += 1;
+          counts.earcutCalls += 1;
+          return proxy;
+        };
+      }
+      if (prop === 'fillTriangle') {
+        return () => {
+          counts.fillTriangle += 1;
           return proxy;
         };
       }
       if (prop === 'strokePath') {
         return () => {
           counts.strokePath += 1;
+          return proxy;
+        };
+      }
+      if (prop === 'lineBetween') {
+        return () => {
+          counts.lineBetween += 1;
           return proxy;
         };
       }
@@ -310,7 +323,11 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const { scene, createdTexts, createdGraphics } = createMockScene();
     const renderer = new BattlefieldRenderer(scene as never);
     // 4th graphics layer in BattlefieldRenderer constructor is fxGraphics
-    const fxCounts = createdGraphics[3].__counts as { fillPath: number; strokePath: number };
+    const fxCounts = createdGraphics[3].__counts as {
+      fillPath: number;
+      fillTriangle: number;
+      strokePath: number;
+    };
 
     const world = new SimWorld({
       seed: 45101,
@@ -322,8 +339,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(view, [], 1 / 60, null, null);
     const baselineTexts = createdTexts.length;
 
-    // 1. repair_tower renders ONLY the tower halo ring (no filled hero chevron -> 0 fx fillPath calls)
+    // 1. repair_tower renders ONLY the tower halo ring (no filled hero chevron -> 0 fx fillTriangle/fillPath calls)
     fxCounts.fillPath = 0;
+    fxCounts.fillTriangle = 0;
     fxCounts.strokePath = 0;
     renderer.render(view, [], 1 / 60, null, {
       kind: 'repair_tower',
@@ -332,27 +350,32 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       color: 0xf2b84b,
     });
     expect(fxCounts.strokePath).toBeGreaterThan(0);
+    expect(fxCounts.fillTriangle).toBe(0);
     expect(fxCounts.fillPath).toBe(0);
     expect(createdTexts.length).toBe(baselineTexts);
 
-    // 2. frontline (300px from spawn at (600, 860)) and support_lane draw both halo and hero chevron
+    // 2. frontline (300px from spawn at (600, 860)) and support_lane draw both halo and hero chevron via fillTriangle
     fxCounts.fillPath = 0;
+    fxCounts.fillTriangle = 0;
     renderer.render(view, [], 1 / 60, null, {
       kind: 'frontline',
       targetPos: { x: 600, y: 560 },
       lane: 'mid',
       color: 0x5ce6d8,
     });
-    expect(fxCounts.fillPath).toBeGreaterThan(0);
+    expect(fxCounts.fillTriangle).toBeGreaterThan(0);
+    expect(fxCounts.fillPath).toBe(0);
 
     fxCounts.fillPath = 0;
+    fxCounts.fillTriangle = 0;
     renderer.render(view, [], 1 / 60, null, {
       kind: 'support_lane',
       targetPos: { x: 1000, y: 740 },
       lane: 'right',
       color: 0xf2b84b,
     });
-    expect(fxCounts.fillPath).toBeGreaterThan(0);
+    expect(fxCounts.fillTriangle).toBeGreaterThan(0);
+    expect(fxCounts.fillPath).toBe(0);
     expect(createdTexts.length).toBe(baselineTexts);
 
     renderer.destroy();
@@ -768,8 +791,18 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const { scene, createdTexts, createdGraphics } = createMockScene();
     const renderer = new BattlefieldRenderer(scene as never);
     const poolTexts = createdTexts.slice();
-    const groundCounts = createdGraphics[1].__counts as { fillPath: number; strokePath: number; earcutCalls: number };
-    const unitCounts = createdGraphics[2].__counts as { fillPath: number; strokePath: number; earcutCalls: number };
+    const groundCounts = createdGraphics[1].__counts as {
+      fillPath: number;
+      strokePath: number;
+      lineBetween: number;
+      earcutCalls: number;
+    };
+    const unitCounts = createdGraphics[2].__counts as {
+      fillPath: number;
+      fillTriangle: number;
+      strokePath: number;
+      earcutCalls: number;
+    };
     const fxCounts = createdGraphics[3].__counts as { fillPath: number; strokePath: number; earcutCalls: number };
 
     const world = new SimWorld({
@@ -796,6 +829,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     // Ready state: micro 4-pip strip + bow-tip emerald broadhead -> ZERO floating text, ZERO Earcut
     resetEarcut();
     unitCounts.fillPath = 0;
+    unitCounts.fillTriangle = 0;
     for (const t of poolTexts) {
       t.setTextCalls = 0;
     }
@@ -804,7 +838,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     };
     renderer.render(baseView, [], 1 / 60, null, null, readyHints);
     expect(totalEarcut()).toBe(0);
-    expect(unitCounts.fillPath).toBeGreaterThan(0);
+    expect(unitCounts.fillTriangle).toBeGreaterThan(0);
+    expect(unitCounts.fillPath).toBe(0);
     expect(poolTexts.every((t) => t.setTextCalls === 0)).toBe(true);
 
     // '贯风穿刺' + '长风远狙' + '顺风加速带' zones -> zero Earcut, one-shot '★ 远狙+20%!', NO callout on '贯风穿刺'
@@ -851,10 +886,11 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     };
     resetEarcut();
     groundCounts.strokePath = 0;
+    groundCounts.lineBetween = 0;
     fxCounts.strokePath = 0;
     renderer.render(zonesView, [], 1 / 60, null, null, readyHints);
     expect(totalEarcut()).toBe(0);
-    expect(groundCounts.strokePath).toBeGreaterThan(0);
+    expect(groundCounts.strokePath + groundCounts.lineBetween).toBeGreaterThan(0);
     expect(fxCounts.strokePath).toBeGreaterThan(0);
     const snipeTexts = poolTexts.filter((t) => t.text === '★ 远狙+20%!');
     expect(snipeTexts.length).toBe(1);
@@ -872,7 +908,11 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const { scene, createdTexts, createdGraphics } = createMockScene();
     const renderer = new BattlefieldRenderer(scene as never);
     const poolTexts = createdTexts.slice();
-    const groundCounts = createdGraphics[1].__counts as { strokePath: number; earcutCalls: number };
+    const groundCounts = createdGraphics[1].__counts as {
+      strokePath: number;
+      lineBetween: number;
+      earcutCalls: number;
+    };
     const fxCounts = createdGraphics[3].__counts as { strokePath: number; earcutCalls: number };
 
     const world = new SimWorld({
@@ -974,7 +1014,11 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const { scene, createdTexts, createdGraphics } = createMockScene();
     const renderer = new BattlefieldRenderer(scene as never);
     const poolTexts = createdTexts.slice();
-    const groundCounts = createdGraphics[1].__counts as { strokePath: number; earcutCalls: number };
+    const groundCounts = createdGraphics[1].__counts as {
+      strokePath: number;
+      lineBetween: number;
+      earcutCalls: number;
+    };
     const fxCounts = createdGraphics[3].__counts as { strokePath: number; earcutCalls: number };
 
     const world = new SimWorld({
@@ -1053,10 +1097,11 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     resetEarcut();
     groundCounts.strokePath = 0;
+    groundCounts.lineBetween = 0;
     fxCounts.strokePath = 0;
     renderer.render(tideZonesView, [], 1 / 60, null);
     expect(totalEarcut()).toBe(0);
-    expect(groundCounts.strokePath).toBeGreaterThanOrEqual(4);
+    expect(groundCounts.strokePath + groundCounts.lineBetween).toBeGreaterThanOrEqual(4);
     expect(fxCounts.strokePath).toBeGreaterThanOrEqual(4);
 
     const execTexts = poolTexts.filter((t) => t.text === '★ 破浪斩杀!');
@@ -1340,9 +1385,14 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     let totalFill = 0;
     let totalStroke = 0;
     for (const g of createdGraphics) {
-      const counts = g.__counts as { fillPath: number; strokePath: number; earcutCalls: number };
+      const counts = g.__counts as {
+        fillPath: number;
+        fillTriangle: number;
+        strokePath: number;
+        earcutCalls: number;
+      };
       totalEarcut += counts.earcutCalls;
-      totalFill += counts.fillPath;
+      totalFill += counts.fillTriangle;
       totalStroke += counts.strokePath;
     }
     expect(totalEarcut).toBe(0);
@@ -1773,5 +1823,147 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(lv6View, [], 1 / 60);
     expect(createdTexts.filter((t) => t.visible && t.text.includes('解锁'))).toHaveLength(0);
     renderer.destroy();
+  });
+
+  it('bakes static background once into a RenderTexture, uses zero fillPath/earcut on both maps, and throttles rapid merged-damage texImage2D uploads', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const createdRTs: Array<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      draws: number;
+      destroyed: boolean;
+    }> = [];
+    (scene.add as Record<string, unknown>).renderTexture = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+    ) => {
+      const rt = {
+        x,
+        y,
+        w,
+        h,
+        draws: 0,
+        destroyed: false,
+        setOrigin() {
+          return this;
+        },
+        setDepth() {
+          return this;
+        },
+        draw() {
+          this.draws += 1;
+          return this;
+        },
+        destroy() {
+          this.destroyed = true;
+        },
+      };
+      createdRTs.push(rt);
+      return rt;
+    };
+
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice();
+
+    for (const mapId of ['three_lane', 'twin_altar'] as const) {
+      const world = new SimWorld({
+        seed: 51201,
+        mode: 'standard_three_lane',
+        mapId,
+        heroIds: ['starspark', 'ironwall', 'windplume'],
+      });
+      const view = world.getWorldView();
+      renderer.render(view, [], 1 / 60, null, null, null, world.getAltarView());
+      renderer.render(view, [], 1 / 60, null, null, null, world.getAltarView());
+    }
+
+    // One RenderTexture per distinct map layout (first destroyed when second map bakes)
+    expect(createdRTs).toHaveLength(2);
+    expect(createdRTs[0].draws).toBe(1);
+    expect(createdRTs[0].destroyed).toBe(true);
+    expect(createdRTs[1].draws).toBe(1);
+    expect(createdRTs[1].destroyed).toBe(false);
+
+    // Zero fillPath / earcut calls across ALL 4 Graphics layers (including static background bake!)
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { fillPath: number; earcutCalls: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+
+    // Rapid merged damage on same target: Frame 0 renders immediately, sub-80ms follow-up defers tex upload until >=80ms
+    const w3 = new SimWorld({
+      seed: 51209,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = w3.getWorldView();
+    const hero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const dummyEnemy = {
+      ...hero,
+      id: 99001,
+      team: 'enemy' as const,
+      kind: 'minion' as const,
+      pos: { x: 600, y: 620 },
+    };
+    const fightView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, dummyEnemy],
+    };
+    for (const t of poolTexts) t.setTextCalls = 0;
+    renderer.render(
+      fightView,
+      [
+        {
+          type: 'damage',
+          tick: 1,
+          sourceId: hero.id,
+          targetId: 99001,
+          amount: 100,
+          blocked: 0,
+          damageType: 'magic',
+          pos: { x: 600, y: 620 },
+        },
+      ],
+      1 / 60,
+    );
+    const slot = poolTexts.find((t) => t.visible && t.text === '-100');
+    expect(slot).toBeDefined();
+    expect(slot!.setTextCalls).toBe(1);
+
+    // 1 frame later (16.7ms < 80ms cooldown): accumulates without immediate redundant texImage2D upload
+    renderer.render(
+      fightView,
+      [
+        {
+          type: 'damage',
+          tick: 2,
+          sourceId: hero.id,
+          targetId: 99001,
+          amount: 50,
+          blocked: 0,
+          damageType: 'magic',
+          pos: { x: 600, y: 620 },
+        },
+      ],
+      1 / 60,
+    );
+    expect(slot!.setTextCalls).toBe(1);
+
+    // After cooldown expires (0.10s >= 0.08s), merged total '-150' flushes in a single upload
+    renderer.render(fightView, [], 0.1);
+    expect(slot!.text).toBe('-150');
+    expect(slot!.setTextCalls).toBe(2);
+
+    renderer.destroy();
+    expect(createdRTs[1].destroyed).toBe(true);
   });
 });
