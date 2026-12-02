@@ -18,6 +18,7 @@ import {
   buildShopPanelViewModel,
   canQuickBuyCatalogEntry,
   escapeHtml,
+  formatBuildPathStatHighlights,
   isItemPassiveImplemented,
   mountShopPanel,
   renderCatalogCardHtml,
@@ -4366,6 +4367,7 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     const activeSynHtml = renderShopBuildPathsHtml(activeFortressVm);
     expect(activeSynHtml).toContain('data-testid="shop-build-summary-synergy"');
     expect(activeSynHtml).toContain('连弩哨塔');
+    expect(activeSynHtml).toContain(`title="${escapeHtml(activeFortressVm.activeBuildPath!.summary)}"`);
     expect(activeSynHtml).not.toContain('data-testid="shop-build-synergy-hint"');
 
     // 3. W11 1:1 tie (woodland_ambush -> Path A, rapid_turrets -> Path B): both pills light up cleanly, no force-switch
@@ -4459,5 +4461,44 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       if (prevHtmlElement === undefined) delete g.HTMLElement;
       else g.HTMLElement = prevHtmlElement;
     }
+  });
+
+  it('computes combat-truth Lv15 statHighlights (respecting astral_amplify & 40% CDR cap) and embeds them in build-path tooltips across all 8 heroes', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildShopPanelViewModel({
+        heroId: hero.id,
+        gold: 1000,
+        inventory: [],
+        filter: 'recommended',
+      });
+      expect(vm.buildPaths).toHaveLength(2);
+      const [pathA, pathB] = vm.buildPaths;
+      expect(pathA!.statHighlights.length).toBeGreaterThanOrEqual(3);
+      expect(pathB!.statHighlights.length).toBeGreaterThanOrEqual(3);
+      expect(pathA!.statHighlights).not.toEqual(pathB!.statHighlights);
+    }
+
+    // Tidebreaker Path A (AD/Vamp/Pen) vs Path B (HP/Armor/MR)
+    const tbVm = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1000,
+      inventory: [],
+    });
+    expect(tbVm.buildPaths[0]!.statHighlights.join(' ')).toContain('攻击 +117');
+    expect(tbVm.buildPaths[1]!.statHighlights.join(' ')).toContain('生命 +1300');
+    expect(tbVm.buildPaths[1]!.statHighlights.join(' ')).toContain('护甲 +90');
+    const tbBarHtml = renderShopBuildPathsHtml(tbVm);
+    expect(tbBarHtml).toContain('满装加成：');
+    expect(tbBarHtml).toContain('生命 +1300');
+
+    // Lanternkeeper Path A respects exact 40% CDR cap (not raw 44%)
+    const lk = HERO_LIST.find((h) => h.id === 'lanternkeeper')!;
+    const lkAHl = formatBuildPathStatHighlights(lk, lk.recommendedItems, 6);
+    expect(lkAHl).toContain('冷却 +40%');
+    // Lanternkeeper Path B reflects astral_amplify +18% total AP (> raw 185 AP)
+    const lkBHl = formatBuildPathStatHighlights(lk, lk.buildPaths![1]!.items, 6);
+    const apChip = lkBHl.find((s) => s.startsWith('法强 +'));
+    expect(apChip).toBeDefined();
+    expect(Number(apChip!.replace('法强 +', ''))).toBeGreaterThan(200);
   });
 });
