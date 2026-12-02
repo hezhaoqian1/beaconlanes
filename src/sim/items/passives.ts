@@ -351,6 +351,8 @@ function recomputeUnitShieldLocal(unit: UnitState): void {
 
 /**
  * 原地刷新或新建由追踪 Map 管理的唯一状态，防止多帧光环或重复触发叠出多条同名状态。
+ * 当 `adoptSameSource` 为 true 且追踪 Map 尚未登记（或旧记录已失效）时，回退复用目标上已存在的同源活动同类状态，
+ * 避免英雄技能先挂减抗、中途购入装备后再命中叠出两条同源状态（绝不干扰异源状态）。
  */
 function upsertTrackedMapStatus(
   ctx: SimContext,
@@ -361,6 +363,7 @@ function upsertTrackedMapStatus(
   durationTicks: number,
   magnitude: number,
   replaceMagnitude: boolean = false,
+  adoptSameSource: boolean = false,
 ): void {
   if (!isUnitLiving(unit) || !Number.isFinite(durationTicks) || durationTicks <= 0) {
     return;
@@ -368,29 +371,48 @@ function upsertTrackedMapStatus(
   if (!Number.isFinite(magnitude) || magnitude <= 0) {
     return;
   }
+  const roundedDuration = Math.round(durationTicks);
+  if (roundedDuration <= 0) {
+    return;
+  }
 
   const existingId = map.get(unit.id);
+  let existing: StatusEffect | undefined;
   if (existingId) {
-    const existing = unit.statuses.find(
+    existing = unit.statuses.find(
       (s) => s.id === existingId && s.kind === kind && s.remainingTicks > 0,
     );
-    if (existing) {
-      existing.remainingTicks = Math.max(existing.remainingTicks, Math.round(durationTicks));
-      existing.magnitude = replaceMagnitude
-        ? magnitude
-        : Math.max(existing.magnitude, magnitude);
-      if (kind === 'shield') {
-        recomputeUnitShieldLocal(unit);
-      }
-      return;
+    if (!existing) {
+      map.delete(unit.id);
     }
+  }
+  if (!existing && adoptSameSource) {
+    existing = unit.statuses.find(
+      (s) => s.kind === kind && s.sourceId === sourceId && s.remainingTicks > 0,
+    );
+    if (existing) {
+      map.set(unit.id, existing.id);
+    }
+  }
+  if (existing) {
+    existing.remainingTicks = Math.max(
+      safeNonNegative(existing.remainingTicks),
+      roundedDuration,
+    );
+    existing.magnitude = replaceMagnitude
+      ? magnitude
+      : Math.max(safeNonNegative(existing.magnitude), magnitude);
+    if (kind === 'shield') {
+      recomputeUnitShieldLocal(unit);
+    }
+    return;
   }
 
   const prevLen = unit.statuses.length;
   ctx.applyStatus(unit.id, {
     kind,
     sourceId,
-    remainingTicks: Math.round(durationTicks),
+    remainingTicks: roundedDuration,
     magnitude,
   });
   for (let i = unit.statuses.length - 1; i >= prevLen; i -= 1) {
@@ -1161,6 +1183,8 @@ export function onItemPassiveDamageDealt(
         hero.id,
         SHATTER_RESIST_DURATION_TICKS,
         mrShred,
+        false,
+        true,
       );
     }
   }

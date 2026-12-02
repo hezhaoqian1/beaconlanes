@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getHeroDefinition } from '../../../data/heroes';
 import { FINISHED_ITEMS } from '../../../data/items';
 import {
   SIM_TICK_RATE,
@@ -21,7 +22,16 @@ import {
   tickUnitStatuses,
 } from '../../core/combat';
 import { SimWorld } from '../../core/world';
+import {
+  DUSKBELL_PASSIVE_AP_RATIO,
+  DUSKBELL_PASSIVE_BASE,
+  DUSKBELL_PASSIVE_HP_RATIO,
+  DUSKBELL_PASSIVE_LEVEL_DAMAGE,
+  DUSKBELL_Q_MR_SHRED_RATIO,
+  DUSKBELL_Q_MR_SHRED_TICKS,
+} from '../../heroes/duskbell';
 import { createHeroSystem } from '../../heroes/hooks';
+import { getXpToNextLevel } from '../../heroes/leveling';
 import {
   LANTERNKEEPER_MARK_ALLY_DMG_AMP,
   LANTERNKEEPER_W_TOWER_AS_BUFF,
@@ -585,6 +595,391 @@ describe('4. shatter_resist — 破界星棱 (void_prism)', () => {
     // 0 MR target gets no useless 0-magnitude shred
     h.ctx.applyDamage({ sourceId: hero.id, targetId: zeroMrEnemy.id, amount: 50, damageType: 'magic', sourceKind: 'skill' });
     expect(zeroMrEnemy.statuses.filter((s) => s.kind === 'mr_shred')).toHaveLength(0);
+  });
+
+  it('[SliceE] adopts untracked or stale same-source mr_shred in-place without downgrading stronger/longer status, sanitizes corrupted values, ignores expired entries, and preserves foreign mr_shred', () => {
+    const state = createItemPassivesRuntimeState();
+    const hero = makeHero({ id: 1, heroId: 'duskbell', items: ['void_prism'] });
+    const enemy = makeUnit({ id: 10, minionArchetype: 'elite', hp: 5000, maxHp: 5000, magicResist: 60 });
+    const enemyForeignOnly = makeUnit({
+      id: 11,
+      minionArchetype: 'elite',
+      hp: 5000,
+      maxHp: 5000,
+      magicResist: 60,
+    });
+
+    // Pre-existing foreign mr_shred + untracked stronger/longer same-source mr_shred (e.g., Duskbell Q before buying void_prism)
+    enemy.statuses.push(
+      {
+        id: 'foreign_shred',
+        kind: 'mr_shred',
+        sourceId: 99,
+        remainingTicks: 150,
+        magnitude: 6,
+      },
+      {
+        id: 'pre_q_shred',
+        kind: 'mr_shred',
+        sourceId: hero.id,
+        remainingTicks: 240,
+        magnitude: 12,
+      },
+    );
+    enemyForeignOnly.statuses.push({
+      id: 'foreign_only_shred',
+      kind: 'mr_shred',
+      sourceId: 99,
+      remainingTicks: 100,
+      magnitude: 15,
+    });
+
+    const h = createHarness([hero, enemy, enemyForeignOnly]);
+    h.setTick(50);
+
+    // 1. Untracked same-source mr_shred: adopts in-place, registers ID in shatterResistStatusByTarget, NEVER downgrades 12->9 or 240->180
+    onItemPassiveDamageDealt(h.ctx, hero, enemy, 80, 'skill', state, { armorPen: 0, magicPen: 0 });
+    let ownShreds = enemy.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+    );
+    expect(ownShreds).toHaveLength(1);
+    expect(ownShreds[0]!.id).toBe('pre_q_shred');
+    expect(ownShreds[0]!.magnitude).toBe(12);
+    expect(ownShreds[0]!.remainingTicks).toBe(240);
+    expect(state.shatterResistStatusByTarget.get(enemy.id)).toBe('pre_q_shred');
+
+    // Foreign mr_shred must remain 100% untouched
+    let foreignShreds = enemy.statuses.filter((s) => s.kind === 'mr_shred' && s.sourceId === 99);
+    expect(foreignShreds).toHaveLength(1);
+    expect(foreignShreds[0]!.id).toBe('foreign_shred');
+    expect(foreignShreds[0]!.remainingTicks).toBe(150);
+    expect(foreignShreds[0]!.magnitude).toBe(6);
+
+    // 2. Subsequent hit once duration/magnitude is weaker refreshes the adopted ID in-place (works for dot too)
+    ownShreds[0]!.remainingTicks = 50;
+    ownShreds[0]!.magnitude = 4;
+    onItemPassiveDamageDealt(h.ctx, hero, enemy, 40, 'dot', state, { armorPen: 0, magicPen: 0 });
+    ownShreds = enemy.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+    );
+    expect(ownShreds).toHaveLength(1);
+    expect(ownShreds[0]!.id).toBe('pre_q_shred');
+    expect(ownShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS);
+    expect(ownShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+
+    // 3. Stale tracked ID in shatterResistStatusByTarget still falls back to adopting active same-source status
+    state.shatterResistStatusByTarget.set(enemy.id, 'stale_expired_status_id');
+    ownShreds[0]!.remainingTicks = 210;
+    ownShreds[0]!.magnitude = 10;
+    onItemPassiveDamageDealt(h.ctx, hero, enemy, 60, 'skill', state, { armorPen: 0, magicPen: 0 });
+    ownShreds = enemy.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+    );
+    expect(ownShreds).toHaveLength(1);
+    expect(ownShreds[0]!.id).toBe('pre_q_shred');
+    expect(ownShreds[0]!.remainingTicks).toBe(210);
+    expect(ownShreds[0]!.magnitude).toBe(10);
+    expect(state.shatterResistStatusByTarget.get(enemy.id)).toBe('pre_q_shred');
+
+    // 4. Corrupted +Infinity remainingTicks & NaN/negative magnitude are sanitized cleanly (both fallback & tracked paths)
+    state.shatterResistStatusByTarget.delete(enemy.id);
+    ownShreds[0]!.remainingTicks = Number.POSITIVE_INFINITY;
+    ownShreds[0]!.magnitude = Number.NaN;
+    onItemPassiveDamageDealt(h.ctx, hero, enemy, 60, 'skill', state, { armorPen: 0, magicPen: 0 });
+    expect(ownShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS);
+    expect(ownShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(state.shatterResistStatusByTarget.get(enemy.id)).toBe('pre_q_shred');
+
+    ownShreds[0]!.remainingTicks = Number.POSITIVE_INFINITY;
+    ownShreds[0]!.magnitude = -5;
+    onItemPassiveDamageDealt(h.ctx, hero, enemy, 60, 'skill', state, { armorPen: 0, magicPen: 0 });
+    expect(ownShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS);
+    expect(ownShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+
+    // 5. Expired same-source mr_shred (remainingTicks: 0) is ignored so void_prism creates a fresh active debuff
+    state.shatterResistStatusByTarget.delete(enemy.id);
+    ownShreds[0]!.remainingTicks = 0;
+    onItemPassiveDamageDealt(h.ctx, hero, enemy, 60, 'skill', state, { armorPen: 0, magicPen: 0 });
+    const activeOwnAfterExpiry = enemy.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+    );
+    expect(activeOwnAfterExpiry).toHaveLength(1);
+    expect(activeOwnAfterExpiry[0]!.id).not.toBe('pre_q_shred');
+    expect(activeOwnAfterExpiry[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS);
+    expect(activeOwnAfterExpiry[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(state.shatterResistStatusByTarget.get(enemy.id)).toBe(activeOwnAfterExpiry[0]!.id);
+
+    // Foreign mr_shred on enemy remained untouched across all operations
+    foreignShreds = enemy.statuses.filter((s) => s.kind === 'mr_shred' && s.sourceId === 99);
+    expect(foreignShreds).toHaveLength(1);
+    expect(foreignShreds[0]!.remainingTicks).toBe(150);
+    expect(foreignShreds[0]!.magnitude).toBe(6);
+
+    // 6. Foreign-only mr_shred (no same-source entry) is never adopted or modified
+    onItemPassiveDamageDealt(h.ctx, hero, enemyForeignOnly, 60, 'skill', state, {
+      armorPen: 0,
+      magicPen: 0,
+    });
+    const foreignOnly = enemyForeignOnly.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === 99,
+    );
+    const ownOnForeignOnly = enemyForeignOnly.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+    );
+    expect(foreignOnly).toHaveLength(1);
+    expect(foreignOnly[0]!.id).toBe('foreign_only_shred');
+    expect(foreignOnly[0]!.remainingTicks).toBe(100);
+    expect(foreignOnly[0]!.magnitude).toBe(15);
+    expect(ownOnForeignOnly).toHaveLength(1);
+    expect(ownOnForeignOnly[0]!.id).not.toBe('foreign_only_shred');
+    expect(ownOnForeignOnly[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS);
+    expect(ownOnForeignOnly[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(state.shatterResistStatusByTarget.get(enemyForeignOnly.id)).toBe(ownOnForeignOnly[0]!.id);
+  });
+
+  it('[SliceE SimWorld] Duskbell Q before buying void_prism -> mid-window buy void_prism -> basic attack passive wave & E on same elite keep single same-source mr_shred (strict 1x 15% shred damage) while preserving foreign mr_shred', () => {
+    const heroSystem = createHeroSystem();
+    let duskId: EntityId | null = null;
+    let eliteId: EntityId | null = null;
+    let prepared = false;
+    let allowBasicAttack = false;
+    const duskPos: Vec2 = { x: 600, y: 1200 };
+    const elitePos: Vec2 = { x: 600, y: 1120 };
+    const FOREIGN_SOURCE_ID = 999;
+    const FOREIGN_SHRED_MAG = 5;
+    const FOREIGN_SHRED_INIT_TICKS = 360;
+
+    const world = new SimWorld({
+      seed: 20261203,
+      mode: 'm0_single_lane',
+      heroIds: ['duskbell'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer) {
+            duskId = hero.id;
+            if (!prepared && ctx.world.phase === 'wave') {
+              const enemy = ctx.world.units.find((u) => u.alive && u.team === 'enemy');
+              if (enemy) {
+                prepared = true;
+                eliteId = enemy.id;
+                let xpNeeded = 0;
+                for (let lv = hero.level ?? 1; lv < 12; lv += 1) {
+                  xpNeeded += getXpToNextLevel(lv);
+                }
+                heroSystem.grantXp(hero, xpNeeded, ctx);
+                hero.items = []; // Explicitly NO void_prism when Q is cast!
+                hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+                ctx.addGold(5000, 'test_void_prism_budget');
+
+                const liveElite = ctx.getUnit(enemy.id)!;
+                liveElite.minionArchetype = 'elite';
+                liveElite.eliteAffix = 'fortified';
+                liveElite.maxHp = 8000;
+                liveElite.hp = 8000;
+                liveElite.armor = 0;
+                liveElite.magicResist = 60;
+                liveElite.moveSpeed = 0;
+                liveElite.attackDamage = 0;
+                liveElite.statuses = [
+                  {
+                    id: 'foreign_ally_shred',
+                    kind: 'mr_shred',
+                    sourceId: FOREIGN_SOURCE_ID,
+                    remainingTicks: FOREIGN_SHRED_INIT_TICKS,
+                    magnitude: FOREIGN_SHRED_MAG,
+                  },
+                ];
+                liveElite.shield = 0;
+              }
+            }
+
+            if (prepared && eliteId !== null) {
+              hero.pos = { ...duskPos };
+              hero.hp = hero.maxHp;
+              hero.mana = hero.maxMana;
+              hero.attackCooldownTicks = allowBasicAttack ? 0 : 60;
+              const liveElite = ctx.getUnit(eliteId);
+              if (liveElite && liveElite.alive) {
+                liveElite.pos = { ...elitePos };
+                liveElite.hp = liveElite.maxHp;
+              }
+              // Keep other wave minions far away so only the controlled elite participates
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy' && u.id !== eliteId) {
+                  const other = ctx.getUnit(u.id);
+                  if (other) {
+                    other.pos = { x: 200, y: 200 };
+                    other.attackDamage = 0;
+                  }
+                }
+              }
+            }
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 600 && !prepared; i += 1) {
+      world.step();
+    }
+    expect(prepared).toBe(true);
+    expect(duskId).not.toBeNull();
+    expect(eliteId).not.toBeNull();
+
+    // Step 1: Cast Q BEFORE owning void_prism -> applies 4s same-source Q mr_shred (9) + 1 chime stack
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: duskId!,
+      slot: 'Q',
+      targetPos: elitePos,
+    });
+    world.step();
+
+    const eliteAfterQ = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShredsAfterQ = eliteAfterQ.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    );
+    expect(ownShredsAfterQ).toHaveLength(1);
+    const qShredId = ownShredsAfterQ[0]!.id;
+    const expectedSingleShred = Math.round(60 * DUSKBELL_Q_MR_SHRED_RATIO); // 9
+    expect(ownShredsAfterQ[0]!.magnitude).toBe(expectedSingleShred);
+    expect(ownShredsAfterQ[0]!.remainingTicks).toBe(DUSKBELL_Q_MR_SHRED_TICKS);
+    expect(heroSystem.getDuskbellSnapshot(duskId!)?.chimeStacks).toBe(1);
+
+    // Step 2: Advance 29 ticks inside the 4s window, then buy void_prism via real buy_item command
+    for (let t = 0; t < 29; t += 1) {
+      world.step();
+    }
+    world.enqueueCommand({ type: 'buy_item', heroId: duskId!, itemId: 'void_prism' });
+    world.step();
+
+    const duskAfterBuy = world.getWorldView().units.find((u) => u.id === duskId)!;
+    expect(duskAfterBuy.items).toContain('void_prism');
+    const eliteAfterBuy = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShredBeforeBasic = eliteAfterBuy.statuses.find(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    )!;
+    expect(ownShredBeforeBasic.id).toBe(qShredId);
+    expect(ownShredBeforeBasic.remainingTicks).toBeGreaterThan(SHATTER_RESIST_DURATION_TICKS);
+
+    // Step 3: Land basic attack inside 4s window -> triggers passive chime shockwave (magic, skill) -> triggers void_prism!
+    // Must adopt existing Q mr_shred in-place (still 1 same-source mr_shred, NO downgrade from >180 ticks to 180).
+    allowBasicAttack = true;
+    world.enqueueCommand({ type: 'basic_attack', heroId: duskId!, targetId: eliteId! });
+    const basicEvents = world.step();
+    allowBasicAttack = false;
+
+    type DamageSimEvent = Extract<SimEvent, { type: 'damage' }>;
+    const basicPhys = basicEvents.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' &&
+        ev.sourceId === duskId &&
+        ev.targetId === eliteId &&
+        ev.damageType === 'physical',
+    );
+    const chimeWaveMagic = basicEvents.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' &&
+        ev.sourceId === duskId &&
+        ev.targetId === eliteId &&
+        ev.damageType === 'magic',
+    );
+    expect(basicPhys).toHaveLength(1);
+    expect(chimeWaveMagic).toHaveLength(1);
+
+    const duskAtBasic = world.getWorldView().units.find((u) => u.id === duskId)!;
+    const waveRaw =
+      DUSKBELL_PASSIVE_BASE +
+      DUSKBELL_PASSIVE_LEVEL_DAMAGE * 12 +
+      duskAtBasic.maxHp * DUSKBELL_PASSIVE_HP_RATIO +
+      duskAtBasic.abilityPower * DUSKBELL_PASSIVE_AP_RATIO;
+    const singleEffMr = Math.max(
+      0,
+      60 - expectedSingleShred - FOREIGN_SHRED_MAG - (duskAtBasic.magicPen ?? 0),
+    );
+    const expectedWaveDmg = waveRaw * (100 / (100 + singleEffMr));
+    expect(chimeWaveMagic[0]!.amount).toBeCloseTo(expectedWaveDmg, 2);
+
+    const eliteAfterBasic = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShredsAfterBasic = eliteAfterBasic.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    );
+    expect(ownShredsAfterBasic).toHaveLength(1);
+    expect(ownShredsAfterBasic[0]!.id).toBe(qShredId);
+    expect(ownShredsAfterBasic[0]!.magnitude).toBe(expectedSingleShred);
+    // Remaining Q duration (~209 ticks) must NOT be downgraded to void_prism's 180 ticks
+    expect(ownShredsAfterBasic[0]!.remainingTicks).toBeGreaterThan(SHATTER_RESIST_DURATION_TICKS);
+
+    const foreignAfterBasic = eliteAfterBasic.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === FOREIGN_SOURCE_ID && s.remainingTicks > 0,
+    );
+    expect(foreignAfterBasic).toHaveLength(1);
+    expect(foreignAfterBasic[0]!.magnitude).toBe(FOREIGN_SHRED_MAG);
+
+    // Step 4: Advance 40 ticks so adopted shred drops below 180 ticks, then cast E on the same elite
+    // -> damage must be strictly 1x 15% same-source shred (NOT 2x double-stacked 18 shred!),
+    //    and E must refresh that SAME adopted status ID back up to SHATTER_RESIST_DURATION_TICKS (180).
+    for (let t = 0; t < 40; t += 1) {
+      world.step();
+    }
+    const duskBeforeE = world.getWorldView().units.find((u) => u.id === duskId)!;
+    const eliteBeforeE = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShredBeforeE = eliteBeforeE.statuses.find(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    )!;
+    expect(ownShredBeforeE.remainingTicks).toBeLessThan(SHATTER_RESIST_DURATION_TICKS);
+
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: duskId!,
+      slot: 'E',
+      targetPos: elitePos,
+    });
+    const eEvents = world.step();
+    const eMagic = eEvents.filter(
+      (ev): ev is DamageSimEvent =>
+        ev.type === 'damage' &&
+        ev.sourceId === duskId &&
+        ev.targetId === eliteId &&
+        ev.damageType === 'magic',
+    );
+    expect(eMagic).toHaveLength(1);
+
+    const eDef = getHeroDefinition('duskbell').skills.E;
+    const eRaw =
+      eDef.baseValues[1]! +
+      duskBeforeE.abilityPower * (eDef.apRatio ?? 0) +
+      duskBeforeE.maxHp * (eDef.hpRatio ?? 0);
+    const singleShredEffMr = Math.max(
+      0,
+      60 - expectedSingleShred - FOREIGN_SHRED_MAG - (duskBeforeE.magicPen ?? 0),
+    );
+    const doubleShredEffMr = Math.max(
+      0,
+      60 - expectedSingleShred * 2 - FOREIGN_SHRED_MAG - (duskBeforeE.magicPen ?? 0),
+    );
+    const expectedSingleEDmg = eRaw * (100 / (100 + singleShredEffMr));
+    const doubleShredEDmg = eRaw * (100 / (100 + doubleShredEffMr));
+    expect(eMagic[0]!.amount).toBeCloseTo(expectedSingleEDmg, 2);
+    expect(Math.abs(eMagic[0]!.amount - doubleShredEDmg)).toBeGreaterThan(2);
+
+    const eliteAfterE = world.getWorldView().units.find((u) => u.id === eliteId)!;
+    const ownShredsAfterE = eliteAfterE.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === duskId && s.remainingTicks > 0,
+    );
+    expect(ownShredsAfterE).toHaveLength(1);
+    expect(ownShredsAfterE[0]!.id).toBe(qShredId);
+    expect(ownShredsAfterE[0]!.magnitude).toBe(expectedSingleShred);
+    expect(ownShredsAfterE[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS);
+
+    const foreignAfterE = eliteAfterE.statuses.filter(
+      (s) => s.kind === 'mr_shred' && s.sourceId === FOREIGN_SOURCE_ID && s.remainingTicks > 0,
+    );
+    expect(foreignAfterE).toHaveLength(1);
+    expect(foreignAfterE[0]!.magnitude).toBe(FOREIGN_SHRED_MAG);
   });
 });
 
