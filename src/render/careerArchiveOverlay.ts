@@ -237,8 +237,11 @@ const ARCHIVE_CSS = `
 }
 .bl-arch-body {
   display: grid;
-  grid-template-columns: 0.92fr 1.18fr;
+  grid-template-columns: minmax(276px, 0.92fr) minmax(0, 1.28fr);
   gap: 10px;
+}
+.bl-arch-body > .bl-arch-section {
+  min-width: 0;
 }
 .bl-arch-list {
   display: flex;
@@ -264,13 +267,14 @@ const ARCHIVE_CSS = `
   border-radius: 6px;
   background: rgba(19, 28, 58, 0.78);
   border: 1px solid rgba(132, 158, 214, 0.2);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 .bl-arch-hero-ident {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .bl-arch-hero-dot {
   width: 8px;
@@ -281,11 +285,14 @@ const ARCHIVE_CSS = `
 .bl-arch-hero-name {
   font-weight: 800;
   color: #f0f5ff;
+  white-space: nowrap;
 }
 .bl-arch-hero-stats {
   color: #b8ccf0;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bl-arch-run-row {
   display: flex;
