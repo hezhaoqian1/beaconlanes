@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { toContractSilhouette } from '../data/contractsAdapter';
 import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import {
   SIM_TICK_RATE,
@@ -2134,6 +2135,11 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         snippet: '每层钟波：10 + 2×等级 + 1.2% 最大生命 + 12% 法强',
         estimate: '当前 Lv.12 满3层约 228（税前） · 护盾约 143',
       },
+      wayweaver: {
+        tone: 'magic',
+        snippet: '织星梭魔伤：22 + 4×等级 + 25% 法强',
+        estimate: '当前 Lv.12 织星梭约 108（税前） · 受控目标削10%双抗',
+      },
     };
 
     for (const hero of HERO_LIST) {
@@ -2157,7 +2163,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         makeHeroUnit({
           heroId: hero.id,
           name: hero.name,
-          silhouette: hero.silhouette,
+          silhouette: toContractSilhouette(hero.silhouette),
           level: liveInput.level,
           hp: liveInput.maxHp,
           maxHp: liveInput.maxHp,
@@ -2293,7 +2299,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
           makeHeroUnit({
             heroId: hero.id,
             name: hero.name,
-            silhouette: hero.silhouette,
+            silhouette: toContractSilhouette(hero.silhouette),
             level: 6,
           }),
         )!;

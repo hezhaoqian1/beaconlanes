@@ -65,6 +65,18 @@ export function renderHeroSilhouetteSvg(
         <line x1="24" y1="14" x2="24" y2="33" stroke="${a}" stroke-width="1.5" stroke-opacity="0.72"/>
         <circle cx="24" cy="39.5" r="3.2" fill="${a}"/>
       </svg>`;
+    case 'compass':
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r="18" fill="${c}" fill-opacity="0.14" stroke="${c}" stroke-width="2.2" stroke-dasharray="6 3"/>
+        <circle cx="24" cy="24" r="12" fill="none" stroke="${a}" stroke-width="1.6"/>
+        <polygon points="24,6 28,20 42,24 28,28 24,42 20,28 6,24 20,20" fill="${c}" fill-opacity="0.38" stroke="${a}" stroke-width="1.6" stroke-linejoin="round"/>
+        <circle cx="24" cy="24" r="3.4" fill="${a}"/>
+      </svg>`;
+    default:
+      return `<svg viewBox="0 0 48 48" aria-hidden="true">
+        <polygon points="24,6 40,24 24,42 8,24" fill="${c}" fill-opacity="0.26" stroke="${c}" stroke-width="2.4"/>
+        <circle cx="24" cy="24" r="4" fill="${a}"/>
+      </svg>`;
   }
 }
 
@@ -344,6 +356,44 @@ export function renderSkillGlyphSvg(
           <ellipse cx="18" cy="27.5" rx="13" ry="4.5" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.8"/>
           <path d="M12,11 C12,7 24,7 24,11 L27,24 L9,24 Z" fill="${c}" fill-opacity="0.4" stroke="#99f6e4" stroke-width="2" stroke-linejoin="round"/>
           <circle cx="18" cy="26.8" r="2.4" fill="#fff3d1"/>
+        </svg>`;
+    }
+  }
+
+  if (heroId === 'wayweaver') {
+    switch (slot) {
+      case 'P':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <line x1="6" y1="28" x2="29" y2="7" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>
+          <polygon points="30,6 21,8 24,12 28,15" fill="#ecfccb"/>
+          <circle cx="15" cy="20" r="6.5" fill="none" stroke="${c}" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+          <circle cx="15" cy="20" r="2.2" fill="#ecfccb"/>
+        </svg>`;
+      case 'Q':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="12" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="2" stroke-dasharray="5 3"/>
+          <polygon points="18,8 26,18 18,28 10,18" fill="${c}" fill-opacity="0.34" stroke="#ecfccb" stroke-width="1.8"/>
+          <circle cx="18" cy="18" r="3" fill="#ecfccb"/>
+        </svg>`;
+      case 'W':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <line x1="12" y1="6" x2="12" y2="30" stroke="#ecfccb" stroke-width="2.4" stroke-linecap="round"/>
+          <polygon points="12,8 29,12.5 23,16.5 29,20.5 12,23" fill="${c}" fill-opacity="0.38" stroke="${c}" stroke-width="1.8" stroke-linejoin="round"/>
+          <ellipse cx="18" cy="29" rx="11" ry="3.2" fill="none" stroke="${c}" stroke-width="1.5" stroke-dasharray="4 2.5"/>
+        </svg>`;
+      case 'E':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <line x1="7" y1="29" x2="29" y2="7" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/>
+          <polyline points="8,16 15,18 13,25" fill="none" stroke="#ecfccb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="28,20 21,18 23,11" fill="none" stroke="#ecfccb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="18" cy="18" r="2.6" fill="${c}"/>
+        </svg>`;
+      case 'R':
+        return `<svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="13.5" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="2"/>
+          <circle cx="18" cy="18" r="8" fill="none" stroke="#ecfccb" stroke-width="1.5" stroke-dasharray="3.5 2.5"/>
+          <polygon points="18,4 20.5,14.5 32,18 20.5,21.5 18,32 15.5,21.5 4,18 15.5,14.5" fill="${c}" fill-opacity="0.42" stroke="#ecfccb" stroke-width="1.3"/>
+          <circle cx="18" cy="18" r="2.8" fill="#ecfccb"/>
         </svg>`;
     }
   }

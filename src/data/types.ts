@@ -14,7 +14,7 @@ import {
   type EntityId,
   type GamePhase,
   type HeroRole,
-  type HeroSilhouette,
+  type HeroSilhouette as ContractHeroSilhouette,
   type ItemCategory,
   type LaneId,
   type MinionArchetype,
@@ -36,12 +36,16 @@ export type {
   TowerTier,
   Vec2,
   HeroRole,
-  HeroSilhouette,
   SkillSlot,
   ItemCategory,
   MinionArchetype,
   EliteAffix,
 };
+
+/**
+ * 扩展英雄几何剪影枚举（在 contracts.ts 合入 'compass' 前提供过渡类型，Phase B 对齐后直接复导出）。
+ */
+export type HeroSilhouette = ContractHeroSilhouette | 'compass';
 
 export type WavePhase = GamePhase;
 
@@ -52,7 +56,8 @@ export type HeroId =
   | 'starspark'
   | 'windplume'
   | 'lanternkeeper'
-  | 'duskbell';
+  | 'duskbell'
+  | 'wayweaver';
 
 export type SkillTargetType =
   | 'self'
