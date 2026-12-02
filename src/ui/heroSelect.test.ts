@@ -1487,7 +1487,7 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(formatDifficultyStars(99).level).toBe(5);
     expect(formatDifficultyStars(Number.NaN).level).toBe(3);
 
-    // 全部 7 名英雄：一句话定位、1~5 星难度与推荐搭配均完整渲染且互不重复
+    // 全部 8 名英雄：一句话定位、1~5 星难度与推荐搭配均完整渲染且互不重复
     for (const hero of HERO_LIST) {
       const pairingSel = applyHeroRecommendedPairing(hero.id);
       expect(pairingSel).not.toBeNull();

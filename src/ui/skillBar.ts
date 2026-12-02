@@ -895,7 +895,7 @@ export function formatSkillFormula(
 
 /**
  * 纯函数被动数值公式格式化器（唯一真相源，供技能栏悬停浮卡与选人页被动详情页签共享）：
- * 覆盖全 7 名规范英雄，传入 liveStats 时按实机口径计算实时估值（含断潮客残血/阵亡口径）。
+ * 覆盖全 8 名规范英雄，传入 liveStats 时按实机口径计算实时估值（含断潮客残血/阵亡口径）。
  */
 export function formatPassiveFormula(
   heroDef: HeroDefinition,
@@ -2134,24 +2134,24 @@ export function mountSkillBar(
         const decaySec = finiteNonNegative(ww.shuttleDecayRemainingSeconds, 0);
         const decayPart = decaySec > 0 ? ` ${Math.max(0.1, decaySec).toFixed(1)}s` : '';
         tags.push(
-          `<span class="bl-pill bl-pill--gold">织星梭就绪 +${WAYWEAVER_PASSIVE_BONUS_RANGE}码${decayPart}</span>`,
+          `<span class="bl-pill bl-pill--gold">织星梭 +${WAYWEAVER_PASSIVE_BONUS_RANGE}码${decayPart}</span>`,
         );
       } else {
         tags.push(`<span class="bl-pill">织星梭 ${filledPips}/${maxPips}</span>`);
       }
       if (finiteNonNegative(ww.passiveFlashRemainingSeconds, 0) > 0 && ww.lastPassiveShredApplied) {
         tags.push(
-          `<span class="bl-pill bl-pill--gold">经纬破防 -${formatPercentRatio(WAYWEAVER_PASSIVE_SHRED_RATIO)}双抗</span>`,
+          `<span class="bl-pill bl-pill--gold">破防 -${formatPercentRatio(WAYWEAVER_PASSIVE_SHRED_RATIO)}双抗</span>`,
         );
       }
       if (ww.bannerActive) {
         const wSec = finiteNonNegative(ww.bannerRemainingSeconds, 0);
-        tags.push(`<span class="bl-pill bl-pill--active">巡路策旗 ${Math.max(0.1, wSec).toFixed(1)}s</span>`);
+        tags.push(`<span class="bl-pill bl-pill--active">策旗 ${Math.max(0.1, wSec).toFixed(1)}s</span>`);
       }
       if (ww.activeArrays > 0) {
         const rSec = finiteNonNegative(ww.arrayRemainingSeconds, 0);
-        const burstPart = ww.arrayBurstsOnExpire ? '（蓄再震）' : '';
-        tags.push(`<span class="bl-pill bl-pill--active">天枢驰援 ${Math.max(0.1, rSec).toFixed(1)}s${burstPart}</span>`);
+        const burstPart = ww.arrayBurstsOnExpire ? '·再震' : '';
+        tags.push(`<span class="bl-pill bl-pill--active">天枢 ${Math.max(0.1, rSec).toFixed(1)}s${burstPart}</span>`);
       } else if (finiteNonNegative(ww.rExpiryFlashRemainingSeconds, 0) > 0) {
         const hits = Math.round(finiteNonNegative(ww.lastRExpiryHitCount, 0));
         tags.push(`<span class="bl-pill bl-pill--gold">归枢余震${hits > 0 ? ` ${hits}敌!` : '!'}</span>`);
