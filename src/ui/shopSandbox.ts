@@ -40,10 +40,11 @@ const heroStatGridEl = document.getElementById('hero-stat-grid') as HTMLElement;
 const ledgerListEl = document.getElementById('ledger-list') as HTMLElement;
 const txCountEl = document.getElementById('tx-count') as HTMLElement;
 
-let selectedHeroId: HeroId = 'windplume';
+let selectedHeroId: HeroId = 'tidebreaker';
 let selectedLevel = 6;
 let selectedFilter: ShopFilter = 'recommended';
-let selectedItemId: ItemId | null = 'gale_recurve';
+let selectedBuildPathId: string | null = null;
+let selectedItemId: ItemId | null = 'strider_greaves';
 let shopAccessible = true;
 let ledger: LedgerEntry[] = [];
 
@@ -91,6 +92,7 @@ function initSession(heroId: HeroId, level: number): void {
   ledger = [];
 
   const heroDef = getHeroDefinition(heroId);
+  selectedBuildPathId = heroDef.buildPaths?.[0]?.id ?? null;
   selectedItemId = (heroDef.recommendedItems[0] as ItemId | undefined) ?? 'gale_recurve';
   selectedFilter = 'recommended';
 
@@ -359,7 +361,9 @@ function renderAll(): void {
     selectedItemId,
     filter: selectedFilter,
     shopAccessible,
+    buildPathId: selectedBuildPathId,
   });
+  selectedBuildPathId = vm.activeBuildPathId;
   selectedItemId = vm.selectedItemId;
   shopHandle.update(vm);
   renderHeroStatsPanel(hero);
@@ -447,6 +451,9 @@ shopHandle = mountShopPanel(shopMountEl, {
   },
   onFilterChange(filter) {
     selectedFilter = filter;
+  },
+  onSelectBuildPath(pathId) {
+    selectedBuildPathId = pathId;
   },
 });
 

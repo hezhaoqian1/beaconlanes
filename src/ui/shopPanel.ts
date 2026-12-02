@@ -1,4 +1,4 @@
-import { HERO_MAP } from '../data/heroes';
+import { HERO_MAP, getHeroBuildPaths } from '../data/heroes';
 import {
   FINISHED_ITEMS,
   ITEM_LIST,
@@ -109,10 +109,24 @@ export interface ShopPanelInput {
   readonly selectedItemId?: ItemId | (string & {}) | null;
   readonly filter?: ShopFilter;
   readonly shopAccessible?: boolean;
+  /** 指定当前展示的英雄推荐出装路线 ID（缺省默认取英雄首条路线；在 mountShopPanel 中会自动记忆玩家局内切换） */
+  readonly buildPathId?: string | null;
   /** 当前已激活战地军策（用于同步赏金通缉利息规则与军需返现提示，缺省按基础规则展示） */
   readonly activeDoctrines?: readonly (BattlefieldDoctrineId | (string & {}))[];
   /** 当前战场异象波次利息倍率（如疾潮悬赏 1.3；缺省为 1） */
   readonly waveInterestMult?: number;
+}
+
+export interface ShopBuildPathViewModel {
+  readonly id: string;
+  readonly name: string;
+  readonly playstyleTag: string;
+  readonly accentColor: string;
+  readonly summary: string;
+  readonly itemIds: readonly ItemId[];
+  readonly isActive: boolean;
+  readonly ownedCount: number;
+  readonly totalCount: number;
 }
 
 export interface ShopInterestViewModel {
@@ -264,6 +278,14 @@ export interface ShopPanelViewModel {
   readonly activeDoctrines?: readonly (BattlefieldDoctrineId | (string & {}))[];
   /** 军需返现激活时购买成品装备的返现金币（未激活为 0；不改变标价与扣费） */
   readonly completedItemRebateGold: number;
+  /** 当前英雄可用推荐出装路线列表（无英雄时为空数组） */
+  readonly buildPaths: readonly ShopBuildPathViewModel[];
+  /** 当前生效的推荐出装路线 ID（无英雄时为 null） */
+  readonly activeBuildPathId: string | null;
+  /** 当前生效的推荐出装路线视图（无英雄时为 null） */
+  readonly activeBuildPath: ShopBuildPathViewModel | null;
+  /** 本次构建是否由调用方显式指定 buildPathId（供 mountShopPanel 区分受控更新与局内记忆更新） */
+  readonly buildPathExplicit: boolean;
   readonly recommendedItemIds: readonly ItemId[];
   readonly allItems: readonly ShopCatalogItemViewModel[];
   readonly filteredItems: readonly ShopCatalogItemViewModel[];
@@ -279,6 +301,7 @@ export interface ShopPanelActions {
   readonly onSellItem: (slotIndex: number) => void;
   readonly onSelectItem?: (itemId: ItemId) => void;
   readonly onFilterChange?: (filter: ShopFilter) => void;
+  readonly onSelectBuildPath?: (buildPathId: string) => void;
   readonly onClose?: () => void;
 }
 
@@ -286,6 +309,7 @@ export interface ShopPanelHandle {
   update(vm: ShopPanelViewModel): void;
   selectItem(itemId: ItemId): void;
   setFilter(filter: ShopFilter): void;
+  setBuildPath(buildPathId: string): void;
   destroy(): void;
 }
 
@@ -739,17 +763,59 @@ export function buildShopPanelViewModel(
     inventory: [...cleanInventory],
   };
 
-  const recommendedItemIds: ItemId[] = heroDef
-    ? heroDef.recommendedItems.filter(
-        (id): id is ItemId => getItemDefinition(id) !== undefined,
-      )
-    : [];
-  const recommendedSet = new Set<string>(recommendedItemIds);
-
   const ownedCountMap = new Map<string, number>();
   for (const invId of cleanInventory) {
     ownedCountMap.set(invId, (ownedCountMap.get(invId) ?? 0) + 1);
   }
+
+  const requestedBuildPathId =
+    typeof input.buildPathId === 'string' && input.buildPathId.trim().length > 0
+      ? input.buildPathId.trim()
+      : null;
+  const buildPathExplicit = requestedBuildPathId !== null;
+
+  let buildPaths: readonly ShopBuildPathViewModel[] = [];
+  let activeBuildPath: ShopBuildPathViewModel | null = null;
+  if (heroDef) {
+    const rawPaths = getHeroBuildPaths(heroDef);
+    const matchedRaw =
+      requestedBuildPathId !== null
+        ? rawPaths.find((path) => path.id === requestedBuildPathId)
+        : undefined;
+    const activeRaw = matchedRaw ?? rawPaths[0]!;
+    buildPaths = rawPaths.map((rawPath) => {
+      const validItemIds = rawPath.items.filter(
+        (id): id is ItemId => getItemDefinition(id) !== undefined,
+      );
+      let ownedCount = 0;
+      for (const itemId of validItemIds) {
+        if ((ownedCountMap.get(itemId) ?? 0) > 0) {
+          ownedCount += 1;
+        }
+      }
+      return {
+        id: rawPath.id,
+        name: rawPath.name,
+        playstyleTag: rawPath.playstyleTag,
+        accentColor: sanitizeHexColor(
+          rawPath.accentColor ?? heroDef.signatureColor,
+          heroDef.signatureColor,
+        ),
+        summary: rawPath.summary,
+        itemIds: validItemIds,
+        isActive: rawPath.id === activeRaw.id,
+        ownedCount,
+        totalCount: validItemIds.length,
+      };
+    });
+    activeBuildPath =
+      buildPaths.find((path) => path.isActive) ?? buildPaths[0] ?? null;
+  }
+
+  const recommendedItemIds: ItemId[] = activeBuildPath
+    ? [...activeBuildPath.itemIds]
+    : [];
+  const recommendedSet = new Set<string>(recommendedItemIds);
 
   const activeDoctrineList = Array.isArray(input.activeDoctrines)
     ? input.activeDoctrines
@@ -1011,6 +1077,10 @@ export function buildShopPanelViewModel(
       ? { activeDoctrines: Object.freeze([...activeDoctrineList]) }
       : {}),
     completedItemRebateGold,
+    buildPaths,
+    activeBuildPathId: activeBuildPath ? activeBuildPath.id : null,
+    activeBuildPath,
+    buildPathExplicit,
     recommendedItemIds,
     allItems,
     filteredItems,
@@ -1584,6 +1654,35 @@ function renderBasicUpgradesSectionHtml(
 }
 
 /**
+ * 渲染营市英雄推荐出装路线切换条 HTML（仅当当前英雄拥有 2 条及以上出装路线时输出，纯函数便于单测校验）。
+ */
+export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
+  if (vm.buildPaths.length < 2 || !vm.activeBuildPath) {
+    return '';
+  }
+  const active = vm.activeBuildPath;
+  const pillsHtml = vm.buildPaths
+    .map((path) => {
+      const accent = sanitizeHexColor(path.accentColor);
+      const activeClass = path.isActive ? ' bl-shop-build-btn--active' : '';
+      return `<button type="button" class="bl-shop-build-btn${activeClass}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}`)}">
+        <span class="bl-shop-build-name">${escapeHtml(path.name)}</span>
+        <span class="bl-shop-build-tag">${escapeHtml(path.playstyleTag)}</span>
+      </button>`;
+    })
+    .join('');
+
+  return `
+    <div class="bl-shop-build-top">
+      <span class="bl-shop-build-label">出装路线</span>
+      <div class="bl-shop-build-pills" role="group" aria-label="英雄推荐出装路线切换">${pillsHtml}</div>
+      <span class="bl-shop-build-progress" data-testid="shop-build-progress">已成型 ${active.ownedCount}/${active.totalCount}</span>
+    </div>
+    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${escapeHtml(active.summary)}</div>
+  `;
+}
+
+/**
  * 渲染营市右侧装备详情与 2 合 1 合成路线区 HTML（纯函数，便于单元测试直接校验合成公式与高亮）。
  */
 export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
@@ -1595,7 +1694,9 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     ? '<span class="bl-shop-badge bl-shop-badge--tier2">2阶 · 成品</span>'
     : '<span class="bl-shop-badge">1阶 · 基础件</span>';
   const recBadge = detail.isRecommended
-    ? '<span class="bl-shop-badge bl-shop-badge--rec">★ 英雄推荐</span>'
+    ? vm.buildPaths.length >= 2 && vm.activeBuildPath
+      ? `<span class="bl-shop-badge bl-shop-badge--rec">★ 路线推荐 · ${escapeHtml(vm.activeBuildPath.name)}</span>`
+      : '<span class="bl-shop-badge bl-shop-badge--rec">★ 英雄推荐</span>'
     : '';
   const savedBadge =
     detail.savedGold > 0
@@ -1835,6 +1936,7 @@ export function mountShopPanel(
       <div class="bl-shop-status-banner" data-role="status-banner" style="display:none"></div>
       <div class="bl-shop-main">
         <div class="bl-shop-catalog-pane">
+          <div class="bl-shop-build-bar" data-role="build-paths" data-testid="shop-build-paths" style="display:none"></div>
           <div class="bl-shop-filters" data-role="filters" role="tablist" aria-label="装备分类筛选"></div>
           <div class="bl-shop-catalog-scroll" data-role="catalog"></div>
         </div>
@@ -1850,6 +1952,9 @@ export function mountShopPanel(
   const statusBannerEl = root.querySelector<HTMLElement>(
     '[data-role="status-banner"]',
   )!;
+  const buildPathsEl = root.querySelector<HTMLElement>(
+    '[data-role="build-paths"]',
+  )!;
   const filtersEl = root.querySelector<HTMLElement>('[data-role="filters"]')!;
   const catalogEl = root.querySelector<HTMLElement>('[data-role="catalog"]')!;
   const detailEl = root.querySelector<HTMLElement>('[data-role="detail"]')!;
@@ -1859,7 +1964,9 @@ export function mountShopPanel(
 
   let destroyed = false;
   let currentVm: ShopPanelViewModel | null = null;
+  const selectedBuildPathByHero = new Map<string, string>();
   let lastHeaderKey = '';
+  let lastBuildPathsKey = '';
   let filtersRendered = false;
   let lastFilterTab: ShopFilter | null = null;
   let lastCatalogContentKey = '';
@@ -2187,6 +2294,21 @@ export function mountShopPanel(
       statusBannerEl.style.display = 'none';
     }
 
+    const hasMultiBuildPaths = vm.buildPaths.length >= 2 && vm.activeBuildPath !== null;
+    const buildPathsKey = hasMultiBuildPaths
+      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}`).join(',')}`
+      : 'none';
+    if (buildPathsKey !== lastBuildPathsKey) {
+      lastBuildPathsKey = buildPathsKey;
+      if (hasMultiBuildPaths) {
+        buildPathsEl.style.display = '';
+        buildPathsEl.innerHTML = renderShopBuildPathsHtml(vm);
+      } else {
+        buildPathsEl.style.display = 'none';
+        buildPathsEl.innerHTML = '';
+      }
+    }
+
     if (!filtersRendered) {
       filtersRendered = true;
       lastFilterTab = vm.filter;
@@ -2209,7 +2331,7 @@ export function mountShopPanel(
     }
 
     const invKey = vm.inventory.join(',');
-    const catalogContentKey = `${vm.filter}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
+    const catalogContentKey = `${vm.filter}|${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
     if (catalogContentKey !== lastCatalogContentKey) {
       lastCatalogContentKey = catalogContentKey;
       lastCatalogSelectedId = vm.selectedItemId;
@@ -2288,7 +2410,7 @@ export function mountShopPanel(
       }
     }
 
-    const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${vm.completedItemRebateGold}|${invKey}`;
+    const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.gold}|${vm.shopAccessible}|${vm.completedItemRebateGold}|${invKey}`;
     if (detailKey !== lastDetailKey) {
       lastDetailKey = detailKey;
       detailEl.innerHTML = renderShopDetailHtml(vm);
@@ -2342,6 +2464,7 @@ export function mountShopPanel(
         selectedItemId: itemId,
         filter: currentVm.filter,
         shopAccessible: currentVm.shopAccessible,
+        buildPathId: currentVm.activeBuildPathId,
         activeDoctrines: currentVm.activeDoctrines,
         waveInterestMult: currentVm.interest.interestMult,
       });
@@ -2366,6 +2489,7 @@ export function mountShopPanel(
         ...(preservedId !== undefined ? { selectedItemId: preservedId } : {}),
         filter: nextFilter,
         shopAccessible: currentVm.shopAccessible,
+        buildPathId: currentVm.activeBuildPathId,
         activeDoctrines: currentVm.activeDoctrines,
         waveInterestMult: currentVm.interest.interestMult,
       });
@@ -2381,6 +2505,41 @@ export function mountShopPanel(
       actions.onSelectItem?.(autoSelectedItemId);
     }
     actions.onFilterChange?.(nextFilter);
+  }
+
+  function setBuildPath(buildPathId: string): void {
+    if (destroyed || !currentVm || currentVm.heroId === null) {
+      return;
+    }
+    const targetPath = currentVm.buildPaths.find((p) => p.id === buildPathId);
+    if (!targetPath) {
+      return;
+    }
+    selectedBuildPathByHero.set(currentVm.heroId, targetPath.id);
+    const prevSelectedId = currentVm.selectedItemId;
+    const preserveSelection =
+      currentVm.filter !== 'recommended' ||
+      targetPath.itemIds.includes(prevSelectedId);
+    currentVm = buildShopPanelViewModel({
+      heroId: currentVm.heroId,
+      gold: currentVm.gold,
+      inventory: currentVm.inventory,
+      ...(preserveSelection ? { selectedItemId: prevSelectedId } : {}),
+      filter: currentVm.filter,
+      shopAccessible: currentVm.shopAccessible,
+      buildPathId: targetPath.id,
+      activeDoctrines: currentVm.activeDoctrines,
+      waveInterestMult: currentVm.interest.interestMult,
+    });
+    const autoSelectedItemId =
+      currentVm.selectedItemId !== prevSelectedId
+        ? currentVm.selectedItemId
+        : null;
+    render(currentVm);
+    if (autoSelectedItemId !== null) {
+      actions.onSelectItem?.(autoSelectedItemId);
+    }
+    actions.onSelectBuildPath?.(targetPath.id);
   }
 
   function handleClick(event: Event): void {
@@ -2402,6 +2561,13 @@ export function mountShopPanel(
         const filterVal = actionEl.dataset.filter;
         if (filterVal) {
           setFilter(sanitizeFilter(filterVal));
+        }
+        break;
+      }
+      case 'select-build-path': {
+        const pathId = actionEl.dataset.buildPathId;
+        if (pathId) {
+          setBuildPath(pathId);
         }
         break;
       }
@@ -2505,8 +2671,55 @@ export function mountShopPanel(
       return;
     }
     const actionEl = target.closest<HTMLElement>('[data-action]');
+    if (!actionEl) {
+      return;
+    }
+    const key = (event as KeyboardEvent).key;
     if (
-      !actionEl ||
+      actionEl.dataset.action === 'select-build-path' &&
+      actionEl.dataset.buildPathBtn === '1' &&
+      currentVm &&
+      currentVm.buildPaths.length >= 2
+    ) {
+      const currentPathId = actionEl.dataset.buildPathId;
+      const currentIdx = currentVm.buildPaths.findIndex(
+        (p) => p.id === currentPathId,
+      );
+      if (currentIdx < 0) {
+        return;
+      }
+      let nextIdx = -1;
+      if (key === 'ArrowRight') {
+        nextIdx = (currentIdx + 1) % currentVm.buildPaths.length;
+      } else if (key === 'ArrowLeft') {
+        nextIdx =
+          (currentIdx - 1 + currentVm.buildPaths.length) %
+          currentVm.buildPaths.length;
+      } else if (key === 'Home') {
+        nextIdx = 0;
+      } else if (key === 'End') {
+        nextIdx = currentVm.buildPaths.length - 1;
+      } else {
+        return;
+      }
+      (event as KeyboardEvent).preventDefault?.();
+      const nextPathId = currentVm.buildPaths[nextIdx]!.id;
+      setBuildPath(nextPathId);
+      if (typeof buildPathsEl.querySelectorAll === 'function') {
+        const btns = buildPathsEl.querySelectorAll<HTMLElement>(
+          '[data-build-path-btn="1"]',
+        );
+        for (let i = 0; i < btns.length; i += 1) {
+          const btn = btns[i]!;
+          if (btn.dataset.buildPathId === nextPathId) {
+            btn.focus?.();
+            break;
+          }
+        }
+      }
+      return;
+    }
+    if (
       actionEl.dataset.action !== 'set-filter' ||
       actionEl.dataset.filterTab !== '1'
     ) {
@@ -2517,7 +2730,6 @@ export function mountShopPanel(
     if (currentIdx < 0) {
       return;
     }
-    const key = (event as KeyboardEvent).key;
     let nextIdx = -1;
     if (key === 'ArrowRight') {
       nextIdx = (currentIdx + 1) % SHOP_FILTERS.length;
@@ -2555,17 +2767,44 @@ export function mountShopPanel(
       if (destroyed) {
         return;
       }
-      currentVm = vm;
-      render(vm);
+      let effectiveVm = vm;
+      if (vm.heroId !== null && vm.activeBuildPathId !== null) {
+        if (vm.buildPathExplicit) {
+          selectedBuildPathByHero.set(vm.heroId, vm.activeBuildPathId);
+        } else {
+          const rememberedPathId = selectedBuildPathByHero.get(vm.heroId);
+          if (
+            rememberedPathId &&
+            rememberedPathId !== vm.activeBuildPathId &&
+            vm.buildPaths.some((p) => p.id === rememberedPathId)
+          ) {
+            effectiveVm = buildShopPanelViewModel({
+              heroId: vm.heroId,
+              gold: vm.gold,
+              inventory: vm.inventory,
+              selectedItemId: vm.selectedItemId,
+              filter: vm.filter,
+              shopAccessible: vm.shopAccessible,
+              buildPathId: rememberedPathId,
+              activeDoctrines: vm.activeDoctrines,
+              waveInterestMult: vm.interest.interestMult,
+            });
+          }
+        }
+      }
+      currentVm = effectiveVm;
+      render(effectiveVm);
     },
     selectItem,
     setFilter,
+    setBuildPath,
     destroy(): void {
       if (destroyed) {
         return;
       }
       destroyed = true;
       currentVm = null;
+      selectedBuildPathByHero.clear();
       root.removeEventListener('click', handleClick);
       root.removeEventListener('dblclick', handleDoubleClick);
       root.removeEventListener('keydown', handleKeyDown);

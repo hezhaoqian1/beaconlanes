@@ -22,6 +22,7 @@ import {
   mountShopPanel,
   renderCatalogCardHtml,
   renderItemIconSvg,
+  renderShopBuildPathsHtml,
   renderShopDetailHtml,
   renderShopInventoryBarHtml,
   resolveShopSelectionForFilter,
@@ -4020,6 +4021,266 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       expect(headerEl.innerHTML).toContain('/ +65g');
       expect(headerEl.innerHTML).toContain('每满 100g 获 +6g ×1.3');
       expect(detailEl.innerHTML).toContain('data-testid="shop-rebate-badge"');
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
+
+  it('resolves hero buildPaths, updates recommendations/owned progress, and guards unknown buildPathId inputs', () => {
+    const tbDefault = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1100,
+      inventory: ['beacon_horn', 'ember_heart'],
+      filter: 'recommended',
+    });
+    expect(tbDefault.buildPaths).toHaveLength(2);
+    expect(tbDefault.activeBuildPathId).toBe('tidebreaker_push');
+    expect(tbDefault.activeBuildPath?.name).toBe('狂潮破城');
+    expect(tbDefault.buildPathExplicit).toBe(false);
+    expect(tbDefault.recommendedItemIds).toEqual([
+      'strider_greaves',
+      'crimson_cleaver',
+      'ember_heart',
+      'breaker_greatsword',
+    ]);
+    expect(tbDefault.activeBuildPath?.ownedCount).toBe(1); // ember_heart
+    expect(tbDefault.buildPaths[1]?.ownedCount).toBe(2); // beacon_horn + ember_heart
+
+    const tbFortress = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1100,
+      inventory: ['beacon_horn', 'ember_heart'],
+      filter: 'recommended',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(tbFortress.activeBuildPathId).toBe('tidebreaker_fortress');
+    expect(tbFortress.activeBuildPath?.name).toBe('铁潮镇垣');
+    expect(tbFortress.buildPathExplicit).toBe(true);
+    expect(tbFortress.recommendedItemIds).toEqual([
+      'beacon_horn',
+      'fortress_cuirass',
+      'ember_heart',
+      'bastion_aegis',
+    ]);
+    expect(tbFortress.filteredItems.map((e) => e.itemId)).toEqual([
+      'beacon_horn',
+      'fortress_cuirass',
+      'ember_heart',
+      'bastion_aegis',
+    ]);
+    expect(tbFortress.selectedItemId).toBe('beacon_horn');
+    expect(tbFortress.selectedDetail.isRecommended).toBe(true);
+    expect(tbFortress.activeBuildPath?.ownedCount).toBe(2);
+    expect(tbFortress.activeBuildPath?.totalCount).toBe(4);
+
+    // Basic item buildsInto recommendations also follow the active build path!
+    const plateInPush = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1200,
+      inventory: [],
+      selectedItemId: 'bronze_plate',
+      buildPathId: 'tidebreaker_push',
+    });
+    const plateInFortress = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 1200,
+      inventory: [],
+      selectedItemId: 'bronze_plate',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(
+      plateInPush.buildsInto.find((u) => u.itemId === 'fortress_cuirass')?.isRecommended,
+    ).toBe(false);
+    expect(
+      plateInFortress.buildsInto.find((u) => u.itemId === 'fortress_cuirass')?.isRecommended,
+    ).toBe(true);
+
+    // Unknown or prototype-key buildPathId safely falls back to default path
+    for (const badPathId of ['nonexistent', '__proto__', 'constructor', '']) {
+      const safeVm = buildShopPanelViewModel({
+        heroId: 'wayweaver',
+        gold: 900,
+        inventory: [],
+        filter: 'recommended',
+        buildPathId: badPathId,
+      });
+      expect(safeVm.activeBuildPathId).toBe('wayweaver_bastion');
+      expect(safeVm.recommendedItemIds).toEqual([
+        'beacon_horn',
+        'chronicle_codex',
+        'void_prism',
+        'astral_scepter',
+      ]);
+    }
+
+    // HTML rendering for dual-path hero vs null hero
+    const pathsHtml = renderShopBuildPathsHtml(tbFortress);
+    expect(pathsHtml).toContain('data-testid="shop-build-path-tidebreaker_push"');
+    expect(pathsHtml).toContain('data-testid="shop-build-path-tidebreaker_fortress"');
+    expect(pathsHtml).toContain('狂潮破城');
+    expect(pathsHtml).toContain('铁潮镇垣');
+    expect(pathsHtml).toContain('已成型 2/4');
+    expect(renderShopDetailHtml(tbFortress)).toContain('★ 路线推荐 · 铁潮镇垣');
+
+    const noHeroVm = buildShopPanelViewModel({
+      heroId: null,
+      gold: 500,
+      inventory: [],
+      filter: 'all',
+    });
+    expect(noHeroVm.buildPaths).toEqual([]);
+    expect(noHeroVm.activeBuildPathId).toBeNull();
+    expect(renderShopBuildPathsHtml(noHeroVm)).toBe('');
+  });
+
+  it('persists selected buildPath across implicit prepCampOverlay update() calls, updates recommendations live, and isolates state per hero', () => {
+    class BuildPathStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: BuildPathStubEl[] = [];
+      scrollTop = 0;
+      private readonly roleEls = new Map<string, BuildPathStubEl>();
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      appendChild(child: BuildPathStubEl): BuildPathStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      setAttribute(): void {}
+      querySelector(selector: string): BuildPathStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new BuildPathStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      contains(): boolean {
+        return false;
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const container = new BuildPathStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement(tag: string) {
+        return new BuildPathStubEl(tag);
+      },
+    };
+    g.Element = BuildPathStubEl;
+    g.HTMLElement = BuildPathStubEl;
+
+    const selectedPaths: string[] = [];
+    const selectedItems: ItemId[] = [];
+    try {
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+        onSelectItem: (id) => selectedItems.push(id),
+        onSelectBuildPath: (pathId) => selectedPaths.push(pathId),
+      });
+
+      // Initial implicit update (like prepCampOverlay.ts without buildPathId)
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'tidebreaker',
+          gold: 1100,
+          inventory: [],
+          filter: 'recommended',
+        }),
+      );
+      const root = container.children[0]!;
+      const buildPathsEl = root.querySelector('[data-role="build-paths"]')!;
+      const catalogEl = root.querySelector('[data-role="catalog"]')!;
+      const detailEl = root.querySelector('[data-role="detail"]')!;
+
+      expect(buildPathsEl.style.display).not.toBe('none');
+      expect(buildPathsEl.innerHTML).toContain('狂潮破城');
+      expect(buildPathsEl.innerHTML).toContain('铁潮镇垣');
+      expect(catalogEl.innerHTML).toContain('shop-card-strider_greaves');
+      expect(catalogEl.innerHTML).not.toContain('shop-card-fortress_cuirass');
+
+      // Switch to Path B -> auto-focuses beacon_horn, updates catalog + detail, notifies callbacks
+      handle.setBuildPath('tidebreaker_fortress');
+      expect(selectedPaths).toEqual(['tidebreaker_fortress']);
+      expect(selectedItems).toEqual(['beacon_horn']);
+      expect(catalogEl.innerHTML).toContain('shop-card-beacon_horn');
+      expect(catalogEl.innerHTML).toContain('shop-card-fortress_cuirass');
+      expect(catalogEl.innerHTML).not.toContain('shop-card-strider_greaves');
+      expect(detailEl.innerHTML).toContain('★ 路线推荐 · 铁潮镇垣');
+
+      // Simulate prepCampOverlay.ts refreshing shop AFTER buying beacon_horn WITHOUT passing buildPathId!
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'tidebreaker',
+          gold: 50,
+          inventory: ['beacon_horn'],
+          selectedItemId: 'beacon_horn',
+          filter: 'recommended',
+        }),
+      );
+      expect(buildPathsEl.innerHTML).toContain('已成型 1/4');
+      expect(catalogEl.innerHTML).toContain('shop-card-fortress_cuirass');
+      expect(catalogEl.innerHTML).not.toContain('shop-card-strider_greaves');
+      expect(detailEl.innerHTML).toContain('★ 路线推荐 · 铁潮镇垣');
+
+      // selectItem & setFilter preserve active build path too
+      handle.selectItem('fortress_cuirass');
+      expect(detailEl.innerHTML).toContain('烽垣重铠');
+      expect(detailEl.innerHTML).toContain('★ 路线推荐 · 铁潮镇垣');
+
+      handle.setFilter('all');
+      expect(buildPathsEl.innerHTML).toContain('已成型 1/4');
+      handle.setFilter('recommended');
+      expect(catalogEl.innerHTML).toContain('shop-card-fortress_cuirass');
+
+      // Switching to another hero (wayweaver) uses Wayweaver's own route cleanly
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'wayweaver',
+          gold: 1000,
+          inventory: [],
+          filter: 'recommended',
+        }),
+      );
+      expect(buildPathsEl.innerHTML).toContain('策旗星枢');
+      expect(buildPathsEl.innerHTML).toContain('踏星织梭');
+      expect(catalogEl.innerHTML).toContain('shop-card-astral_scepter');
+
+      // Explicit buildPathId overrides sticky memory (controlled mode)
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'tidebreaker',
+          gold: 1000,
+          inventory: [],
+          filter: 'recommended',
+          buildPathId: 'tidebreaker_push',
+        }),
+      );
+      expect(catalogEl.innerHTML).toContain('shop-card-strider_greaves');
+      expect(catalogEl.innerHTML).not.toContain('shop-card-fortress_cuirass');
 
       handle.destroy();
     } finally {
