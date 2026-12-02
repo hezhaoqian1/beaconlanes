@@ -1142,6 +1142,174 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'bastion_aegis',
     ],
   },
+  {
+    id: 'wayweaver',
+    name: '织路师',
+    title: '经纬司阵',
+    role: 'mage',
+    signatureColor: '#A3E635',
+    accentColor: '#ECFCCB',
+    silhouette: 'compass',
+    oneLineRole: '阵法控场，跨路布阵定身并提速兵线防塔',
+    difficulty: 3,
+    recommendedPairing: {
+      companionHeroIds: ['ironwall', 'windplume'],
+      companionLanes: ['left', 'right'],
+      synergyReason:
+        '铁壁左翼聚怪稳线，风翎右翼借织路师双抗削弱与攻速阵极速收割空袭和首领，织路师中路控场并用超远大招跨路驰援两翼。',
+    },
+    summary:
+      '擅长阵地禁锢、聚束破防与跨路兵线/防塔提速的战术控场法控，借巡路星旗与 920 码天枢星阵掌控三路与星坛节奏。',
+    strengths: [
+      'Q 延迟群体禁锢触发兵线反哺，配合 E 廊道法线聚束把散敌与飞蝠拢进火力圈',
+      'F 巡路策旗 5 秒持续加速我方小兵、友军与防塔，并削弱飞蝠、攻城车与盾兵护甲',
+      'R 天枢驰援阵拥有 920 码超远跨路射程，一招兼顾远距定身、削双抗与全友军防塔提速',
+    ],
+    tradeoff:
+      '无直接回血与护盾手段，自身身板偏中等，需依托阵法禁锢、聚束减速与加速拉扯保持中程站位，避免被高爆发敌群贴脸秒杀。',
+    baseStats: {
+      maxHp: 545,
+      maxMana: 330,
+      hpRegen: 3.4,
+      manaRegen: 3.4,
+      attackDamage: 51,
+      abilityPower: 36,
+      armor: 21,
+      magicResist: 25,
+      attackSpeed: 0.78,
+      attackRange: 265,
+      moveSpeed: 188,
+      radius: 17,
+    },
+    growthStats: {
+      maxHp: 52,
+      maxMana: 32,
+      hpRegen: 0.36,
+      manaRegen: 0.38,
+      attackDamage: 3.2,
+      abilityPower: 5.6,
+      armor: 2.4,
+      magicResist: 2.1,
+      attackSpeed: 0.016,
+    },
+    passive: {
+      id: 'wayweaver_passive',
+      name: '经纬余脉',
+      summary:
+        '施放技能或每 4 次普攻触发「织星梭」（+35 射程、额外魔伤与 120 码 20% 减速）；命中已受控或减速目标额外削弱 10% 双抗并回 12 蓝。',
+      detail:
+        '每次施放 Q / F / E / R（持续 7 秒）或每第 4 次普攻，下一次普攻化为「织星梭」：攻击距离提升 35 码并附带 22 + 4×等级 + 25% 法强的额外魔法伤害，同时使目标及周围 120 码敌军减速 20% 持续 2 秒。若主目标受击前已处于禁锢、眩晕、减速、沉默或嘲讽状态，本次织星梭额外削弱其 10% 护甲与 10% 魔抗（下限 6，持续 3.5 秒）并回复自身 12 点法力。',
+    },
+    skills: {
+      Q: {
+        slot: 'Q',
+        id: 'wayweaver_q',
+        name: '经纬缚阵',
+        targetType: 'point',
+        summary:
+          '向目标点抛下 0.35 秒蓄纹符印，引爆造成范围魔伤并禁锢；禁锢至少 2 名敌军时反哺 180 码内友军与小兵攻速移速。',
+        detail:
+          '在 400 码内目标点落下半径 135 码的星纬符印，0.35 秒后收束引爆造成魔法伤害并禁锢敌军 1.1/1.35/1.6 秒。若本次成功禁锢至少 2 名敌军，符印立即鼓舞 180 码内友方英雄与我方小兵，获得 +18% 攻速与 +15% 移速持续 3 秒。',
+        whenToCast:
+          '敌兵与我方小兵交汇或刚被 E 聚束成团时落印，同时吃满群体禁锢与友兵攻速提速。',
+        whenNotToCast:
+          '单只散兵边缘游走且无法触发 2 敌反哺时不必频繁空交，留蓝等兵潮合拢。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [50, 56, 62],
+        cooldown: [9.5, 8.5, 7.5],
+        range: 400,
+        radius: 135,
+        duration: [1.1, 1.35, 1.6],
+        damageType: 'magic',
+        baseValues: [62, 95, 132],
+        apRatio: 0.75,
+        upgradeNote: '1/4/9 级强化：提高缚阵魔伤、延长禁锢时长并缩短冷却。',
+      },
+      W: {
+        slot: 'W',
+        id: 'wayweaver_w',
+        name: '巡路策旗',
+        targetType: 'point',
+        summary:
+          '插下 5 秒巡路星旗：提升圈内友军/小兵攻速移速及防塔 +15% 攻速，持续阵伤减速敌军并削弱盾兵/攻城车/飞蝠护甲。',
+        detail:
+          '在 420 码内目标点插下一面持续 5 秒、半径 185 码的巡路星旗（同场限 1 面，重放迁旗）：持续赋予圈内我方小兵与友方英雄 +20%/24%/28% 攻速与 +18% 移速、赋予圈内我方防御塔 +15% 攻速；同时每秒（共 5 跳）对圈内敌军造成持续魔法伤害与 20% 减速，并对盾兵、攻城车与飞蝠额外施加 12% 破甲（下限 8）持续 2 秒。',
+        whenToCast:
+          '我方兵线压塔前推、防御塔迎击飞蝠/攻城车，或双翼星坛争夺需要长时攻速阵地时。',
+        whenNotToCast:
+          '波次交火即将结束且敌群已离开旗圈位置时保留冷却，避免把 5 秒星旗插在空路。',
+        unlockLevel: 1,
+        maxRank: 3,
+        manaCost: [55, 62, 70],
+        cooldown: [13.5, 12.2, 11.0],
+        range: 420,
+        radius: 185,
+        duration: [5.0, 5.0, 5.0],
+        damageType: 'magic',
+        baseValues: [100, 150, 210],
+        apRatio: 0.7,
+        upgradeNote: '1/4/9 级强化：提高 5 秒总阵伤与友军攻速加成，并缩短冷却。',
+      },
+      E: {
+        slot: 'E',
+        id: 'wayweaver_e',
+        name: '折纬牵引',
+        targetType: 'direction',
+        summary:
+          '铺开 460×130 星轨减速敌军，将非首领/非巨兽敌人向中轴聚束牵引 65 码并赋予自身 2.5 秒 +28% 移速。',
+        detail:
+          '沿指定方向展开长 460 码、宽 130 码的折纬星轨，对廊道内敌军造成魔法伤害与 30% 减速持续 2.5 秒，并将非首领/非巨兽敌军沿法线向廊道中轴聚束牵引最多 65 码（将散敌与飞蝠精准拢进 Q 缚阵与防塔/队友火力圈）；同时织路师自身获得 +28% 移速持续 2.5 秒便于拉扯或跨路转线。',
+        whenToCast:
+          '先手 E 把散兵或飞蝠聚束到一条直线上紧接 Q 禁锢集火，或在危机时借 2.5 秒加速拉开安全距离与快速转线。',
+        whenNotToCast:
+          '仅用来补刀单个残血小兵时不要随意交掉唯一的自保加速与聚束控场。',
+        unlockLevel: 2,
+        maxRank: 2,
+        manaCost: [58, 66],
+        cooldown: [14.5, 12.5],
+        range: 460,
+        width: 130,
+        duration: [2.5, 2.5],
+        damageType: 'magic',
+        baseValues: [68, 112],
+        apRatio: 0.48,
+        upgradeNote: '2/9 级强化：提高星轨魔伤并缩短聚束冷却。',
+      },
+      R: {
+        slot: 'R',
+        id: 'wayweaver_r',
+        name: '天枢驰援阵',
+        targetType: 'point',
+        summary:
+          '超远 920 码跨路投下 4.5 秒星阵：落阵禁锢并削双抗，持续减速伤敌并大幅提升圈内友军、小兵与防塔攻速；12 级结束再震。',
+        detail:
+          '在 920 码内任意目标点（中路可直援两翼防塔或双翼星坛）展开半径 240 码、持续 4.5 秒的天枢驰援阵：落阵瞬间造成魔法伤害、禁锢敌军 1.5/2.0 秒并削弱其 18%/25% 护甲与魔抗持续 4.5 秒；阵域持续期间敌军减速 30% 并每秒承受阵压魔伤，圈内全部友方英雄、我方小兵与防御塔获得 +25%/32% 攻速（英雄/小兵另获 +22% 移速）。12 级（2 阶）阵域收束时再震出 50% 落阵伤害并再禁锢 0.8 秒，延长友军增益 2 秒。',
+        whenToCast:
+          '边路外塔或双翼星坛遭整波精英/首领压线时 920 码远距投阵，同时控敌破双抗并给边路随从、兵线与防塔集火提速。',
+        whenNotToCast:
+          '敌群已残血撤散或圈内无我方友军/兵线/防塔承接攻速增益时不要草率交大。',
+        unlockLevel: 6,
+        maxRank: 2,
+        manaCost: [95, 105],
+        cooldown: [50, 42],
+        range: 920,
+        radius: 240,
+        duration: [4.5, 4.5],
+        damageType: 'magic',
+        baseValues: [135, 210],
+        apRatio: 0.62,
+        upgradeNote:
+          '6/12 级强化：延长禁锢至 2.0 秒、双抗削弱升至 25%、友军/塔攻速升至 32%；12 级结阵收束再震 50% 伤害并再禁锢 0.8 秒。',
+      },
+    },
+    recommendedItems: [
+      'beacon_horn',
+      'chronicle_codex',
+      'void_prism',
+      'astral_scepter',
+    ],
+  },
 ];
 
 export const HERO_LIST: readonly HeroDefinition[] = deepFreeze(HERO_DEFINITIONS);

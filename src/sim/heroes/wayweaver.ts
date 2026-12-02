@@ -1200,7 +1200,7 @@ export function castWayweaverSkill(
     const dir = resolveAimDirection(hero, center);
     hero.facing = Math.atan2(dir.y, dir.x);
 
-    const damage = (skill.baseValues[rankIdx] ?? 62) + (skill.apRatio ?? 0.52) * ap;
+    const damage = (skill.baseValues[rankIdx] ?? 62) + (skill.apRatio ?? 0.75) * ap;
     const rootTicks =
       WAYWEAVER_Q_ROOT_TICKS_BY_RANK[
         clampValue(rankIdx, 0, WAYWEAVER_Q_ROOT_TICKS_BY_RANK.length - 1)

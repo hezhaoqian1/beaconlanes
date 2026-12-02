@@ -23,6 +23,7 @@ import {
   getContractHeroDefinition,
   getContractItemDefinition,
   parseHexColor,
+  toContractSilhouette,
 } from '../contractsAdapter';
 import { MAX_HERO_LEVEL } from '../types';
 import { MAX_ATTACK_SPEED, MAX_CDR, computeHeroStats } from '../../sim/items/stats';
@@ -72,6 +73,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     'windplume',
     'lanternkeeper',
     'duskbell',
+    'wayweaver',
   ];
 
   const expectedRoles: readonly HeroRole[] = [
@@ -85,8 +87,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
 
   const skillSlots: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
 
-  it('defines all 7 original heroes covering all 6 distinct roles, unique silhouettes, and unique colors', () => {
-    expect(HERO_LIST).toHaveLength(7);
+  it('defines all 8 original heroes covering all 6 distinct roles, unique silhouettes, and unique colors', () => {
+    expect(HERO_LIST).toHaveLength(8);
     expect(Object.keys(HERO_MAP).sort()).toEqual([...expectedHeroIds].sort());
 
     const roles = HERO_LIST.map((h) => h.role);
@@ -96,12 +98,12 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     }
 
     const silhouettes = HERO_LIST.map((h) => h.silhouette);
-    expect(new Set(silhouettes).size).toBe(7);
+    expect(new Set(silhouettes).size).toBe(8);
 
     const signatureColors = HERO_LIST.map((h) => h.signatureColor);
     const accentColors = HERO_LIST.map((h) => h.accentColor);
-    expect(new Set(signatureColors).size).toBe(7);
-    expect(new Set(accentColors).size).toBe(7);
+    expect(new Set(signatureColors).size).toBe(8);
+    expect(new Set(accentColors).size).toBe(8);
 
     for (const hero of HERO_LIST) {
       expect(hero.signatureColor).toMatch(HEX_COLOR_PATTERN);
@@ -268,6 +270,21 @@ describe('Hero Data Catalog & Skill Invariants', () => {
           'bastion_aegis',
         ],
       },
+      {
+        id: 'wayweaver',
+        role: 'mage',
+        silhouette: 'compass',
+        signatureColor: '#A3E635',
+        accentColor: '#ECFCCB',
+        passiveName: '经纬余脉',
+        skillNames: { Q: '经纬缚阵', W: '巡路策旗', E: '折纬牵引', R: '天枢驰援阵' },
+        recommendedItems: [
+          'beacon_horn',
+          'chronicle_codex',
+          'void_prism',
+          'astral_scepter',
+        ],
+      },
     ];
 
     for (const spec of expectedHeroes) {
@@ -327,8 +344,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     }
   });
 
-  it('keeps slot-1 boot-lineage items across all 7 heroes and equips lanternkeeper with early AP/mana core, MR-shred support, non-bloated Lv12 AP, and 40% full-build CDR cap', () => {
-    expect(HERO_LIST).toHaveLength(7);
+  it('keeps slot-1 boot-lineage items across all 8 heroes and equips lanternkeeper with early AP/mana core, MR-shred support, non-bloated Lv12 AP, and 40% full-build CDR cap', () => {
+    expect(HERO_LIST).toHaveLength(8);
     for (const hero of HERO_LIST) {
       const slot1Item = getItemDefinition(hero.recommendedItems[0]!);
       expect(slot1Item).toBeDefined();
@@ -524,10 +541,12 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       tidebreaker.baseStats.attackRange,
       nightswallow.baseStats.attackRange,
     );
+    const wayweaver = getHeroDefinition('wayweaver');
     const minRangedRange = Math.min(
       starspark.baseStats.attackRange,
       windplume.baseStats.attackRange,
       lanternkeeper.baseStats.attackRange,
+      wayweaver.baseStats.attackRange,
     );
     expect(maxMeleeRange).toBeLessThan(minRangedRange);
 
@@ -685,8 +704,8 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       }
     }
 
-    expect(allPassiveIds.size).toBe(7);
-    expect(allSkillIds.size).toBe(28);
+    expect(allPassiveIds.size).toBe(8);
+    expect(allSkillIds.size).toBe(32);
   });
 
   it('verifies key tactical skill target types and signature parameters', () => {
@@ -741,6 +760,18 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(duskbell.skills.E.duration).toEqual([1.4, 2.0]);
     expect(duskbell.skills.R.targetType).toBe('point');
     expect(duskbell.skills.R.duration).toEqual([4.0, 4.0]);
+
+    const wayweaver = getHeroDefinition('wayweaver');
+    expect(wayweaver.skills.Q.targetType).toBe('point');
+    expect(wayweaver.skills.Q.radius).toBe(135);
+    expect(wayweaver.skills.W.targetType).toBe('point');
+    expect(wayweaver.skills.W.radius).toBe(185);
+    expect(wayweaver.skills.E.targetType).toBe('direction');
+    expect(wayweaver.skills.E.width).toBe(130);
+    expect(wayweaver.skills.R.targetType).toBe('point');
+    expect(wayweaver.skills.R.range).toBe(920);
+    expect(wayweaver.skills.R.radius).toBe(240);
+    expect(wayweaver.skills.R.duration).toEqual([4.5, 4.5]);
   });
 
   it('computes exact skill ranks and array indices across milestones 1/2/4/6/9/12 and edge cases', () => {
@@ -829,7 +860,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expectDeepFrozen(contractHero, `contractHero.${hero.id}`);
       expect(contractHero?.id).toBe(hero.id);
       expect(contractHero?.role).toBe(hero.role);
-      expect(contractHero?.silhouette).toBe(hero.silhouette);
+      expect(contractHero?.silhouette).toBe(toContractSilhouette(hero.silhouette));
       expect(contractHero?.accentColor).toBe(parseHexColor(hero.signatureColor));
       expect(contractHero?.growth).toEqual({
         hpPerLevel: hero.growthStats.maxHp,

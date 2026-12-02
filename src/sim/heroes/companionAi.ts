@@ -24,6 +24,15 @@ import {
   DUSKBELL_W_RADIUS,
   isUnitInDuskbellQFan,
 } from './duskbell';
+import {
+  WAYWEAVER_E_RANGE,
+  WAYWEAVER_Q_RADIUS,
+  WAYWEAVER_Q_RANGE,
+  WAYWEAVER_R_RADIUS,
+  WAYWEAVER_R_RANGE,
+  WAYWEAVER_W_RADIUS,
+  WAYWEAVER_W_RANGE,
+} from './wayweaver';
 import { isCanonicalHeroId, sanitizeHeroLevel } from './leveling';
 
 // ── 随从 AI 确定性行为常量 ────────────────────────────────────────────
@@ -1679,6 +1688,172 @@ function decideLanternkeeperSkill(
   return null;
 }
 
+/**
+ * 织路师（经纬司阵）920 码独立跨路 R「天枢驰援阵」决策：
+ * 绕开 460 码常规视野与 matchesThreeLaneLeash 限制，允许中/边路织路师在 920 码内远程控场并赋能边路友军与防御塔；
+ * 同时严格跳过休眠巨兽并遵守夜隙唤潮者栓绳（y >= frontLaneTowerY - 260）。
+ */
+function decideWayweaverCrossLaneR(
+  ctx: SimContext,
+  hero: UnitState,
+  world: SimWorldView,
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): SimCommand | null {
+  if (!getReadySkill(hero, 'R', 0.15)) {
+    return null;
+  }
+  const rawCandidates = getLivingHostilesInRadius(ctx, hero.pos, WAYWEAVER_R_RANGE, hero.team);
+  if (rawCandidates.length === 0) {
+    return null;
+  }
+  const candidates: UnitState[] = [];
+  for (let i = 0; i < rawCandidates.length; i += 1) {
+    const e = rawCandidates[i]!;
+    const chInfo = activeChannelerZones.get(e.id);
+    if (chInfo?.label === '唤潮裂隙') {
+      const eTower = e.lane ? getFrontTowerForLane(allyTowers, e.lane) : null;
+      if (eTower && e.pos.y < eTower.pos.y - 260) {
+        continue;
+      }
+    }
+    candidates.push(e);
+  }
+  if (candidates.length === 0) {
+    return null;
+  }
+  const cluster = findBestClusterCenter(hero.pos, candidates, WAYWEAVER_R_RANGE, WAYWEAVER_R_RADIUS);
+  if (!cluster) {
+    return null;
+  }
+
+  let hasHighPriorityEnemy = false;
+  let threatensStructure = false;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const e = candidates[i]!;
+    if (dist(cluster.center, e.pos) > WAYWEAVER_R_RADIUS + safeUnitRadius(e)) {
+      continue;
+    }
+    if (
+      e.kind === 'boss' ||
+      e.kind === 'beast' ||
+      e.minionArchetype === 'elite' ||
+      activeChannelerIds.has(e.id)
+    ) {
+      hasHighPriorityEnemy = true;
+    }
+    if (isThreateningStructure(e, allyStructures)) {
+      threatensStructure = true;
+    }
+  }
+
+  const hasAllyOrTowerInArray = world.units.some(
+    (u) =>
+      u.alive &&
+      u.hp > 0 &&
+      u.team === hero.team &&
+      (u.kind === 'hero' || u.kind === 'tower') &&
+      dist(cluster.center, u.pos) <= WAYWEAVER_R_RADIUS + 60,
+  );
+
+  if (
+    (hasAllyOrTowerInArray && (hasHighPriorityEnemy || cluster.count >= 3)) ||
+    (threatensStructure && cluster.count >= 4)
+  ) {
+    return {
+      type: 'cast_skill',
+      heroId: hero.id,
+      slot: 'R',
+      targetPos: cluster.center,
+    };
+  }
+  return null;
+}
+
+/**
+ * 织路师（经纬司阵）随从技能决策：
+ * 1. R「天枢驰援阵」：920 码跨路/团战高价值控场与友军/防塔攻速赋能；
+ * 2. E「折纬牵引」：对高威压塔/聚团敌军法线聚束减速（将散敌与飞蝠拢进 Q 缚阵与塔圈）并获 2.5s 加速；
+ * 3. Q「经纬缚阵」：命中 >=2 敌军触发 180 码友军/小兵攻速移速反哺，或定身压塔首领/精英；
+ * 4. W「巡路策旗」：在交火兵线/防塔前插下 5s 阵旗（>=2 敌或含飞蝠/攻城/盾兵/首领）。
+ */
+function decideWayweaverSkill(
+  ctx: SimContext,
+  hero: UnitState,
+  world: SimWorldView,
+  nearbyEnemies: readonly UnitState[],
+  allyTowers: readonly UnitState[],
+  allyStructures: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): SimCommand | null {
+  const rCmd = decideWayweaverCrossLaneR(
+    ctx,
+    hero,
+    world,
+    allyTowers,
+    allyStructures,
+    activeChannelerIds,
+    activeChannelerZones,
+  );
+  if (rCmd) {
+    return rCmd;
+  }
+
+  // 2. E 折纬牵引：将推进/压塔敌群法线聚束至一条直线并减速 30%，配 Q 缚阵或塔圈集火
+  if (getReadySkill(hero, 'E', 0.2)) {
+    const eCluster = findBestClusterCenter(hero.pos, nearbyEnemies, WAYWEAVER_E_RANGE, 110);
+    const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
+    if (eCluster && (eCluster.count >= 3 || (eCluster.count >= 2 && towerThreat))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: eCluster.center };
+    }
+  }
+
+  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，或定身首领/精英
+  if (getReadySkill(hero, 'Q', 0.2)) {
+    const qCluster = findBestClusterCenter(
+      hero.pos,
+      nearbyEnemies,
+      WAYWEAVER_Q_RANGE,
+      WAYWEAVER_Q_RADIUS,
+    );
+    const hasMajor = nearbyEnemies.some(
+      (e) =>
+        (e.kind === 'boss' || e.kind === 'beast' || e.minionArchetype === 'elite') &&
+        dist(hero.pos, e.pos) <= WAYWEAVER_Q_RANGE,
+    );
+    if (qCluster && (qCluster.count >= 2 || hasMajor)) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: qCluster.center };
+    }
+  }
+
+  // 4. W 巡路策旗：在交火敌群/兵线/防塔处落旗持续 5s 提速并破重甲/空袭护甲
+  if (getReadySkill(hero, 'W', 0.2)) {
+    const wCluster = findBestClusterCenter(
+      hero.pos,
+      nearbyEnemies,
+      WAYWEAVER_W_RANGE,
+      WAYWEAVER_W_RADIUS,
+    );
+    const hasHeavyOrAir = nearbyEnemies.some(
+      (e) =>
+        (e.flying ||
+          e.minionArchetype === 'flying' ||
+          e.minionArchetype === 'siege' ||
+          e.minionArchetype === 'shield' ||
+          e.kind === 'boss') &&
+        dist(hero.pos, e.pos) <= WAYWEAVER_W_RANGE,
+    );
+    if (wCluster && (wCluster.count >= 2 || hasHeavyOrAir)) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: wCluster.center };
+    }
+  }
+
+  return null;
+}
+
 function decideTidebreakerRSkill(
   hero: UnitState,
   hpRatio: number,
@@ -2873,6 +3048,13 @@ export function decideCompanionCommands(
         }
       } else if (hero.heroId === 'tidebreaker' && getReadySkill(hero, 'W')) {
         commands.push({ type: 'cast_skill', heroId: hero.id, slot: 'W' });
+      } else if (hero.heroId === 'wayweaver' && nearestRawEnemy && getReadySkill(hero, 'E')) {
+        commands.push({
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'E',
+          targetPos: { x: nearestRawEnemy.pos.x, y: nearestRawEnemy.pos.y },
+        });
       } else if (hero.heroId === 'nightswallow') {
         const hasActiveSplitter = hasActiveUnsilencedSplitterForHero(hero, world, lane);
         const closePursuer = nearestRawEnemy !== null && dist(hero.pos, nearestRawEnemy.pos) <= 220;
@@ -2913,7 +3095,17 @@ export function decideCompanionCommands(
         ? decideLanternkeeperOutOfCombatSkill(ctx, hero, world, activeChannelerZones)
         : hero.heroId === 'tidebreaker'
           ? decideTidebreakerRSkill(hero, hpRatio, getTidebreakerRCandidates())
-          : null);
+          : hero.heroId === 'wayweaver'
+            ? decideWayweaverCrossLaneR(
+                ctx,
+                hero,
+                world,
+                allyTowers,
+                allyStructures,
+                activeChannelerIds,
+                activeChannelerZones,
+              )
+            : null);
     if (beacon) {
       const beaconThreats = getLivingHostilesInRadius(
         ctx,
@@ -3107,6 +3299,17 @@ export function decideCompanionCommands(
         primaryTarget,
         nearbyEnemies,
         activeChannelerIds,
+      );
+    } else if (hero.heroId === 'wayweaver') {
+      skillCmd = decideWayweaverSkill(
+        ctx,
+        hero,
+        world,
+        nearbyEnemies,
+        allyTowers,
+        allyStructures,
+        activeChannelerIds,
+        activeChannelerZones,
       );
     } else {
       skillCmd = decideGenericSkill(hero, world, primaryTarget, nearbyEnemies);

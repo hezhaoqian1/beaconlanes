@@ -110,6 +110,16 @@ import {
   type TidebreakerRuntimeState,
 } from './tidebreaker';
 import {
+  castWayweaverSkill,
+  createWayweaverRuntimeState,
+  getWayweaverStatOptions,
+  onWayweaverBasicAttack,
+  snapshotWayweaverRuntime,
+  tickWayweaver,
+  type WayweaverHudSnapshot,
+  type WayweaverRuntimeState,
+} from './wayweaver';
+import {
   castWindplumeSkill,
   createWindplumeRuntimeState,
   getWindplumeStatOptions,
@@ -140,6 +150,7 @@ export interface HeroSystem {
   getStarsparkSnapshot(heroId: EntityId, currentTick?: number): StarsparkHudSnapshot;
   getLanternkeeperSnapshot(heroId: EntityId, currentTick?: number): LanternkeeperHudSnapshot;
   getDuskbellSnapshot(heroId: EntityId): DuskbellHudSnapshot;
+  getWayweaverSnapshot(heroId: EntityId, heroAlive?: boolean): WayweaverHudSnapshot;
   reset(): void;
 }
 
@@ -155,6 +166,7 @@ export function createHeroSystem(): HeroSystem {
   const starsparkStates = new Map<EntityId, StarsparkRuntimeState>();
   const lanternkeeperStates = new Map<EntityId, LanternkeeperRuntimeState>();
   const duskbellStates = new Map<EntityId, DuskbellRuntimeState>();
+  const wayweaverStates = new Map<EntityId, WayweaverRuntimeState>();
   const syncedHeroLevels = new Map<EntityId, number>();
   const heroLastCombatTick = new Map<EntityId, number>();
   const heroLastOocTier = new Map<EntityId, number>();
@@ -173,6 +185,7 @@ export function createHeroSystem(): HeroSystem {
     starsparkStates.clear();
     lanternkeeperStates.clear();
     duskbellStates.clear();
+    wayweaverStates.clear();
     syncedHeroLevels.clear();
     heroLastCombatTick.clear();
     heroLastOocTier.clear();
@@ -247,6 +260,15 @@ export function createHeroSystem(): HeroSystem {
     return state;
   }
 
+  function getOrCreateWayweaverState(heroId: EntityId): WayweaverRuntimeState {
+    let state = wayweaverStates.get(heroId);
+    if (!state) {
+      state = createWayweaverRuntimeState();
+      wayweaverStates.set(heroId, state);
+    }
+    return state;
+  }
+
   function hasAlliedLanternMark(ctx: SimContext, allyTeam: UnitState['team'], targetId: EntityId): boolean {
     for (const [lkId, lkState] of lanternkeeperStates) {
       if (!isMarkedByLanternkeeper(lkState, targetId, ctx.world.tick)) {
@@ -306,6 +328,11 @@ export function createHeroSystem(): HeroSystem {
       baseOpts = {
         ...baseOpts,
         ...getTidebreakerStatOptions(hero),
+      };
+    } else if (hero.heroId === 'wayweaver') {
+      baseOpts = {
+        ...baseOpts,
+        ...getWayweaverStatOptions(wayweaverStates.get(hero.id)),
       };
     }
     return baseOpts;
@@ -541,6 +568,27 @@ export function createHeroSystem(): HeroSystem {
           skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
+      } else if (hero.heroId === 'wayweaver') {
+        const state = getOrCreateWayweaverState(hero.id);
+        const { cdr, magicPen } = getHeroComputedCombatCaps(hero, nowTick);
+        const reactiveOpts = getBaseReactiveStatOptions(hero, nowTick);
+        internalSkillOrProcDepth += 1;
+        skillCastDepth += 1;
+        try {
+          casted = castWayweaverSkill(
+            skillCtx,
+            hero,
+            slot,
+            state,
+            targetPos,
+            cdr,
+            magicPen,
+            reactiveOpts,
+          );
+        } finally {
+          skillCastDepth -= 1;
+          internalSkillOrProcDepth -= 1;
+        }
       }
       if (casted) {
         onItemPassiveSkillCast(skillCtx, hero, itemPassivesState);
@@ -638,6 +686,14 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         try {
           tickDuskbell(tickCtx, hero, state);
+        } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (hero.heroId === 'wayweaver') {
+        const state = getOrCreateWayweaverState(hero.id);
+        internalSkillOrProcDepth += 1;
+        try {
+          tickWayweaver(tickCtx, hero, state, baseReactiveOpts);
         } finally {
           internalSkillOrProcDepth -= 1;
         }
@@ -783,6 +839,23 @@ export function createHeroSystem(): HeroSystem {
           (s) => s.kind === 'mark' && s.sourceId === hero.id && s.remainingTicks > 0,
         );
 
+      // Snapshot Wayweaver target CC/slow BEFORE item passives (e.g. chronicle_codex spellblade_verse)
+      // can finish off a controlled target and clear target.statuses on death.
+      const hadWayweaverControlBeforeItems =
+        isTopLevelBasicAttack &&
+        hero.heroId === 'wayweaver' &&
+        damageType === 'physical' &&
+        target.team !== hero.team &&
+        target.statuses.some(
+          (s) =>
+            s.remainingTicks > 0 &&
+            (s.kind === 'root' ||
+              s.kind === 'stun' ||
+              s.kind === 'slow' ||
+              s.kind === 'silence' ||
+              s.kind === 'taunt'),
+        );
+
       // Item passives on damage dealt run BEFORE Windplume/Tidebreaker/Lanternkeeper sub-procs so the primary hit
       // claims ambush_edge (6s CD) rather than a micro armor-pen delta or sub-proc, while guarded against recursion.
       if (
@@ -908,6 +981,32 @@ export function createHeroSystem(): HeroSystem {
         try {
           onDuskbellBasicAttack(heroCtx, hero, target, state, magicPen);
         } finally {
+          internalSkillOrProcDepth -= 1;
+        }
+      } else if (
+        isTopLevelBasicAttack &&
+        hero.heroId === 'wayweaver' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateWayweaverState(hero.id);
+        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        itemProcDepth += 1;
+        try {
+          onWayweaverBasicAttack(
+            heroCtx,
+            hero,
+            target,
+            state,
+            magicPen,
+            reactiveOpts,
+            hadWayweaverControlBeforeItems,
+            true,
+          );
+        } finally {
+          itemProcDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
       }
@@ -1135,6 +1234,10 @@ export function createHeroSystem(): HeroSystem {
 
     getDuskbellSnapshot(heroId) {
       return snapshotDuskbellRuntime(duskbellStates.get(heroId));
+    },
+
+    getWayweaverSnapshot(heroId, heroAlive = true) {
+      return snapshotWayweaverRuntime(wayweaverStates.get(heroId), heroAlive);
     },
 
     reset() {

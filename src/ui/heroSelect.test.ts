@@ -58,7 +58,7 @@ describe('HeroSelect ViewModel sanitization & deduplication', () => {
     expect(vm.inspectedHero.difficulty).toBe(1);
     expect(vm.inspectedHero.recommendedPairing.isActiveInSquad).toBe(true);
     expect(vm.coverage.coveredCount).toBe(5);
-    expect(vm.roster).toHaveLength(7);
+    expect(vm.roster).toHaveLength(8);
     expect(vm.roster.filter((c) => c.isBeginnerRecommended).map((c) => c.heroId)).toEqual([
       'ironwall',
       'duskbell',
@@ -593,7 +593,14 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
       const passiveHtml = renderInspectedDossierHtml(heroVm, 'P', 'details');
       expect(passiveHtml).not.toContain('data-role="skill-formula"');
     }
-    expect(checkedCount).toBe(28);
+    expect(checkedCount).toBe(32);
+
+    // 确认第 8 位英雄织路师（wayweaver）主动公式与 920 码跨路投阵准确渲染
+    const wwVm = buildHeroSelectViewModel({ inspectedHeroId: 'wayweaver' });
+    expect(renderInspectedDossierHtml(wwVm, 'Q', 'details')).toContain(
+      '魔法伤害：62 / 95 / 132 + 75% 法强',
+    );
+    expect(renderInspectedDossierHtml(wwVm, 'R', 'details')).toContain('920码跨路投阵');
 
     // 确认暮钟（第 7 位英雄）护盾与镇岳公式正确渲染
     const dbVm = buildHeroSelectViewModel({ inspectedHeroId: 'duskbell' });
@@ -778,7 +785,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
 
     // 确认 HeroId 类型边界
     const validIds: readonly HeroId[] = HERO_LIST.map((h) => h.id);
-    expect(validIds).toHaveLength(7);
+    expect(validIds).toHaveLength(8);
   });
 
   it('survives null/dirty inputs, avoids accidental duplicate fallback lanes, supports F skill alias, and blocks tampered slot/keyLabel XSS', () => {
@@ -1444,8 +1451,14 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     const dbVm = buildHeroSelectViewModel({ inspectedHeroId: 'duskbell' });
     expect(dbVm.inspectedHero.skills.find((s) => s.slot === 'W')!.rangeLabel).toBe('自身范围 260');
     const fullHtml = renderHeroSelectHtml(dbVm);
-    expect(fullHtml).toContain('aria-label="7 名英雄名册"');
-    expect(fullHtml).toContain('data-testid="roster-beginner-tip"');
+    expect(fullHtml).toContain('aria-label="8 名英雄名册"');
+    // 8 人偶数名册刚好铺满 2×4 网格，自动隐藏补位新手指引卡；奇数 7 人时仍保留补位指引卡
+    expect(fullHtml).not.toContain('data-testid="roster-beginner-tip"');
+    const oddRosterHtml = renderHeroSelectHtml({
+      ...dbVm,
+      roster: dbVm.roster.slice(0, 7),
+    });
+    expect(oddRosterHtml).toContain('data-testid="roster-beginner-tip"');
 
     // 套用暮钟推荐搭配后顶栏同样点亮「新手推荐编队」
     const dbPairingSelection = applyHeroRecommendedPairing('duskbell');
@@ -2191,8 +2204,8 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     });
   });
 
-  it('[Slice D] renders unified passive formula bar from formatPassiveFormula across all 7 heroes including duskbell while preserving passive layout and overview cleanliness', () => {
-    expect(HERO_LIST).toHaveLength(7);
+  it('[Slice D] renders unified passive formula bar from formatPassiveFormula across all 8 heroes including wayweaver while preserving passive layout and overview cleanliness', () => {
+    expect(HERO_LIST).toHaveLength(8);
 
     for (const hero of HERO_LIST) {
       const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
