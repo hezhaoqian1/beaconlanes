@@ -147,6 +147,14 @@ interface ActiveWayweaverArray {
   createdTick: number;
 }
 
+interface PendingWayweaverStatusFallback {
+  readonly targetId: EntityId;
+  readonly kind: StatusEffectKind;
+  readonly isTrackedBuff: boolean;
+  magnitude: number;
+  expireTick: number;
+}
+
 export interface WayweaverRuntimeState {
   attacksTowardShuttle: number;
   shuttleReady: boolean;
@@ -167,6 +175,8 @@ export interface WayweaverRuntimeState {
   /** 独立按状态 ID 追踪织路师自身施加的攻速/移速状态，绝不触碰 beacon_horn (rally_aura) 等装备光环 ID */
   asBuffStatusByTarget: Map<EntityId, string>;
   hasteStatusByTarget: Map<EntityId, string>;
+  /** 较弱但更长时的同源增益/减益非支配帕累托回落队列（按幅值降序、过期时刻严格升序，绝不跨档串延时长） */
+  pendingFallbacks: Map<string, PendingWayweaverStatusFallback[]>;
 }
 
 export interface WayweaverHudSnapshot {
@@ -259,6 +269,7 @@ export function createWayweaverRuntimeState(): WayweaverRuntimeState {
     activeArrays: [],
     asBuffStatusByTarget: new Map<EntityId, string>(),
     hasteStatusByTarget: new Map<EntityId, string>(),
+    pendingFallbacks: new Map<string, PendingWayweaverStatusFallback[]>(),
   };
 }
 
@@ -484,11 +495,186 @@ function resolveTargetPointInRange(
   );
 }
 
+function fallbackKey(targetId: EntityId, kind: StatusEffectKind): string {
+  return `${targetId}:${kind}`;
+}
+
+function queueStatusFallback(
+  state: WayweaverRuntimeState,
+  targetId: EntityId,
+  kind: StatusEffectKind,
+  magnitude: number,
+  expireTick: number,
+  isTrackedBuff: boolean,
+  nowTick: number,
+): void {
+  if (expireTick <= nowTick) {
+    return;
+  }
+  const key = fallbackKey(targetId, kind);
+  const existingList = state.pendingFallbacks.get(key);
+  const nextList: PendingWayweaverStatusFallback[] = [];
+  if (existingList) {
+    for (let i = 0; i < existingList.length; i += 1) {
+      const e = existingList[i]!;
+      if (e.expireTick <= nowTick) {
+        continue;
+      }
+      // 已有条目在幅值与过期时刻均不弱于新条目 -> 新条目完全被支配，无需入队
+      if (e.magnitude >= magnitude - 1e-6 && e.expireTick >= expireTick) {
+        return;
+      }
+      // 移除被新条目完全支配的旧条目（幅值更弱且过期不晚于新条目）
+      if (magnitude >= e.magnitude - 1e-6 && expireTick >= e.expireTick) {
+        continue;
+      }
+      nextList.push(e);
+    }
+  }
+  nextList.push({
+    targetId,
+    kind,
+    isTrackedBuff,
+    magnitude,
+    expireTick,
+  });
+  nextList.sort((a, b) => b.magnitude - a.magnitude || b.expireTick - a.expireTick);
+  state.pendingFallbacks.set(key, nextList);
+}
+
+function pruneDominatedFallback(
+  state: WayweaverRuntimeState,
+  targetId: EntityId,
+  kind: StatusEffectKind,
+  magnitude: number,
+  expireTick: number,
+): void {
+  const key = fallbackKey(targetId, kind);
+  const list = state.pendingFallbacks.get(key);
+  if (!list) {
+    return;
+  }
+  let write = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const fb = list[i]!;
+    if (magnitude >= fb.magnitude - 1e-6 && expireTick >= fb.expireTick) {
+      continue;
+    }
+    list[write] = fb;
+    write += 1;
+  }
+  list.length = write;
+  if (list.length === 0) {
+    state.pendingFallbacks.delete(key);
+  }
+}
+
+function promotePendingFallbacks(
+  ctx: SimContext,
+  hero: UnitState,
+  state: WayweaverRuntimeState,
+  nowTick: number,
+): void {
+  if (state.pendingFallbacks.size === 0) {
+    return;
+  }
+  const entries = Array.from(state.pendingFallbacks.entries());
+  for (let i = 0; i < entries.length; i += 1) {
+    const [key, list] = entries[i]!;
+    // 先清理已过期条目
+    let write = 0;
+    for (let j = 0; j < list.length; j += 1) {
+      const fb = list[j]!;
+      if (fb.expireTick > nowTick) {
+        list[write] = fb;
+        write += 1;
+      }
+    }
+    list.length = write;
+    if (list.length === 0) {
+      state.pendingFallbacks.delete(key);
+      continue;
+    }
+
+    const head = list[0]!;
+    const liveTarget = ctx.getUnit(head.targetId);
+    if (!liveTarget || !isUnitLiving(liveTarget)) {
+      state.pendingFallbacks.delete(key);
+      continue;
+    }
+    if (head.isTrackedBuff) {
+      const kind = head.kind as 'attack_speed_buff' | 'haste';
+      const trackedMap =
+        kind === 'attack_speed_buff' ? state.asBuffStatusByTarget : state.hasteStatusByTarget;
+      const trackedId = trackedMap.get(head.targetId);
+      const stillActive =
+        trackedId !== undefined &&
+        liveTarget.statuses.some(
+          (s) => s.id === trackedId && s.kind === kind && s.remainingTicks > 0,
+        );
+      if (!stillActive) {
+        const promoted = list.shift()!;
+        if (list.length === 0) {
+          state.pendingFallbacks.delete(key);
+        }
+        const rem = promoted.expireTick - nowTick;
+        if (rem > 0) {
+          upsertTrackedHeroBuff(
+            ctx,
+            trackedMap,
+            liveTarget,
+            kind,
+            hero.id,
+            promoted.magnitude,
+            rem,
+            state,
+          );
+        }
+      }
+    } else {
+      const stillActive = liveTarget.statuses.some(
+        (s) => s.kind === head.kind && s.sourceId === hero.id && s.remainingTicks > 0,
+      );
+      if (!stillActive) {
+        if (hasActiveStatus(liveTarget, 'invulnerable')) {
+          // 目标处于无敌态：不施加敌对减益，待无敌结束若仍在有效期内再接管
+          continue;
+        }
+        const promoted = list.shift()!;
+        if (list.length === 0) {
+          state.pendingFallbacks.delete(key);
+        }
+        const rem = promoted.expireTick - nowTick;
+        if (rem > 0) {
+          const prevLen = liveTarget.statuses.length;
+          ctx.applyStatus(liveTarget.id, {
+            kind: promoted.kind,
+            sourceId: hero.id,
+            remainingTicks: rem,
+            magnitude: promoted.magnitude,
+          });
+          // expireTick 已在入队时折算过韧性，此处回写精准残余帧避免对 slow 二次乘算韧性
+          if (promoted.kind === 'slow') {
+            for (let k = liveTarget.statuses.length - 1; k >= prevLen; k -= 1) {
+              const added = liveTarget.statuses[k];
+              if (added && added.kind === 'slow' && added.sourceId === hero.id) {
+                added.remainingTicks = rem;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 /**
  * 同源状态刷新（按 kind + sourceId 去重，用于护甲/魔抗削弱与减速；与 void_prism adoptSameSource:true 自然融合）：
  * - 仅当入参幅值 >= 已有同源状态幅值时才更新幅值并延长剩余时长；
  * - 严防较弱的周期光环/被动（如 W 12% 破甲、被动 10% 双抗削弱）无限续期更强的同源大招（R 25% 双抗削弱）；
- * - 刷新 `slow` 时按目标韧性（tenacity，上限 0.6）折算持续时间，与 SimWorld.applyStatus 口径一致。
+ * - 若较弱状态持续更久，则记入 pendingFallbacks 待强状态到期当帧无缝接管剩余时长，既不双叠也不吞掉；
+ * - 刷新 `slow` 时按目标韧性（tenacity，上限 0.75）折算持续时间，与 SimWorld.applyStatus 口径一致。
  */
 function upsertStatusBySourceMax(
   ctx: SimContext,
@@ -497,6 +683,7 @@ function upsertStatusBySourceMax(
   sourceId: EntityId,
   magnitude: number,
   remainingTicks: number,
+  state?: WayweaverRuntimeState,
 ): void {
   if (
     !isUnitLiving(target) ||
@@ -507,13 +694,14 @@ function upsertStatusBySourceMax(
   ) {
     return;
   }
+  const nowTick = ctx.world.tick;
   const effectiveTicks =
     kind === 'slow'
       ? Math.max(
           1,
           Math.round(
             remainingTicks *
-              (1 - clampValue(safeNonNegative(target.tenacity, 0), 0, 0.6)),
+              (1 - clampValue(safeNonNegative(target.tenacity, 0), 0, 0.75)),
           ),
         )
       : Math.max(1, Math.round(remainingTicks));
@@ -525,8 +713,30 @@ function upsertStatusBySourceMax(
     if (magnitude >= prevMag - 1e-6) {
       existing.magnitude = Math.max(prevMag, magnitude);
       existing.remainingTicks = Math.max(safeNonNegative(existing.remainingTicks), effectiveTicks);
+      if (state) {
+        pruneDominatedFallback(
+          state,
+          target.id,
+          kind,
+          existing.magnitude,
+          nowTick + existing.remainingTicks,
+        );
+      }
+    } else if (state && effectiveTicks > safeNonNegative(existing.remainingTicks)) {
+      queueStatusFallback(
+        state,
+        target.id,
+        kind,
+        magnitude,
+        nowTick + effectiveTicks,
+        false,
+        nowTick,
+      );
     }
     return;
+  }
+  if (state) {
+    pruneDominatedFallback(state, target.id, kind, magnitude, nowTick + effectiveTicks);
   }
   ctx.applyStatus(target.id, {
     kind,
@@ -540,7 +750,8 @@ function upsertStatusBySourceMax(
  * 按独立追踪状态 ID 刷新织路师自身施加的友军/防塔增益（`attack_speed_buff` / `haste`）：
  * - 绝不触碰 `beacon_horn`（`rally_aura`）或 `beacon_censer`（`ember_blessing`）持有的状态 ID，
  *   彻底杜绝「友军移速被 rally_aura 覆写降级」与「防塔被 rally_aura 永久续期 +32% 攻速」双向冲突；
- * - 织路师自身多技能之间（Q / W / E / R）仍按幅值 `>= prevMag` 严防弱光环续期强增益。
+ * - 织路师自身多技能之间（Q / W / E / R）仍按幅值 `>= prevMag` 严防弱光环续期强增益；
+ * - 若长时低幅值增益（如 Q 3s 齐袭、12 级 R 2s 延长）被短时高幅值增益暂压，则记入 pendingFallbacks 无缝接管。
  */
 function upsertTrackedHeroBuff(
   ctx: SimContext,
@@ -550,6 +761,7 @@ function upsertTrackedHeroBuff(
   sourceId: EntityId,
   magnitude: number,
   remainingTicks: number,
+  state?: WayweaverRuntimeState,
 ): void {
   if (
     !isUnitLiving(target) ||
@@ -560,6 +772,7 @@ function upsertTrackedHeroBuff(
   ) {
     return;
   }
+  const nowTick = ctx.world.tick;
   const roundedTicks = Math.max(1, Math.round(remainingTicks));
   const trackedId = trackedMap.get(target.id);
   if (trackedId !== undefined) {
@@ -571,12 +784,34 @@ function upsertTrackedHeroBuff(
       if (magnitude >= prevMag - 1e-6) {
         existing.magnitude = Math.max(prevMag, magnitude);
         existing.remainingTicks = Math.max(safeNonNegative(existing.remainingTicks), roundedTicks);
+        if (state) {
+          pruneDominatedFallback(
+            state,
+            target.id,
+            kind,
+            existing.magnitude,
+            nowTick + existing.remainingTicks,
+          );
+        }
+      } else if (state && roundedTicks > safeNonNegative(existing.remainingTicks)) {
+        queueStatusFallback(
+          state,
+          target.id,
+          kind,
+          magnitude,
+          nowTick + roundedTicks,
+          true,
+          nowTick,
+        );
       }
       return;
     }
     trackedMap.delete(target.id);
   }
 
+  if (state) {
+    pruneDominatedFallback(state, target.id, kind, magnitude, nowTick + roundedTicks);
+  }
   const prevIds = new Set(target.statuses.map((s) => s.id));
   ctx.applyStatus(target.id, {
     kind,
@@ -690,11 +925,12 @@ function applyDualShred(
   ratio: number,
   minFlat: number,
   durationTicks: number,
+  state: WayweaverRuntimeState,
 ): void {
   const armorFlat = Math.max(minFlat, Math.round(safeNonNegative(enemy.armor) * ratio));
   const mrFlat = Math.max(minFlat, Math.round(safeNonNegative(enemy.magicResist) * ratio));
-  upsertStatusBySourceMax(ctx, enemy, 'armor_shred', hero.id, armorFlat, durationTicks);
-  upsertStatusBySourceMax(ctx, enemy, 'mr_shred', hero.id, mrFlat, durationTicks);
+  upsertStatusBySourceMax(ctx, enemy, 'armor_shred', hero.id, armorFlat, durationTicks, state);
+  upsertStatusBySourceMax(ctx, enemy, 'mr_shred', hero.id, mrFlat, durationTicks, state);
 }
 
 /**
@@ -821,6 +1057,7 @@ export function onWayweaverBasicAttack(
         hero.id,
         WAYWEAVER_PASSIVE_SLOW_MAGNITUDE,
         WAYWEAVER_PASSIVE_SLOW_TICKS,
+        state,
       );
       slowedEnemyIds.push(enemy.id);
     }
@@ -837,6 +1074,7 @@ export function onWayweaverBasicAttack(
         WAYWEAVER_PASSIVE_SHRED_RATIO,
         WAYWEAVER_PASSIVE_SHRED_MIN_FLAT,
         WAYWEAVER_PASSIVE_SHRED_TICKS,
+        state,
       );
       appliedDualShred = true;
     }
@@ -896,6 +1134,7 @@ function applyBannerAura(
         hero.id,
         WAYWEAVER_W_TOWER_AS,
         WAYWEAVER_W_AURA_REFRESH_TICKS,
+        state,
       );
     } else {
       upsertTrackedHeroBuff(
@@ -906,6 +1145,7 @@ function applyBannerAura(
         hero.id,
         banner.allyAsBonus,
         WAYWEAVER_W_AURA_REFRESH_TICKS,
+        state,
       );
       upsertTrackedHeroBuff(
         ctx,
@@ -915,6 +1155,7 @@ function applyBannerAura(
         hero.id,
         WAYWEAVER_W_ALLY_HASTE,
         WAYWEAVER_W_AURA_REFRESH_TICKS,
+        state,
       );
     }
   }
@@ -925,6 +1166,7 @@ function applyBannerPulse(
   hero: UnitState,
   banner: ActiveWayweaverBanner,
   isPeriodicPulse: boolean,
+  state: WayweaverRuntimeState,
 ): void {
   const hostiles = getLivingHostilesSorted(
     ctx.world.units,
@@ -953,6 +1195,7 @@ function applyBannerPulse(
         hero.id,
         WAYWEAVER_W_ENEMY_SLOW,
         WAYWEAVER_W_ENEMY_SLOW_TICKS,
+        state,
       );
       if (isHeavyOrAerialArmorShredTarget(enemy)) {
         const shredFlat = Math.max(
@@ -966,6 +1209,7 @@ function applyBannerPulse(
           hero.id,
           shredFlat,
           WAYWEAVER_W_HEAVY_ARMOR_SHRED_TICKS,
+          state,
         );
       }
     }
@@ -996,6 +1240,7 @@ function applyArrayAllyBuffs(
       hero.id,
       arr.allyAsBonus,
       durationTicks,
+      state,
     );
     if (ally.kind !== 'tower') {
       upsertTrackedHeroBuff(
@@ -1006,6 +1251,7 @@ function applyArrayAllyBuffs(
         hero.id,
         WAYWEAVER_R_ALLY_HASTE,
         durationTicks,
+        state,
       );
     }
   }
@@ -1015,6 +1261,7 @@ function applyArrayEnemySlow(
   ctx: SimContext,
   hero: UnitState,
   arr: ActiveWayweaverArray,
+  state: WayweaverRuntimeState,
 ): void {
   const hostiles = getLivingHostilesSorted(ctx.world.units, hero, { isPassiveAura: true });
   for (let i = 0; i < hostiles.length; i += 1) {
@@ -1032,6 +1279,7 @@ function applyArrayEnemySlow(
       hero.id,
       WAYWEAVER_R_ENEMY_SLOW,
       WAYWEAVER_R_AURA_REFRESH_TICKS,
+      state,
     );
   }
 }
@@ -1044,7 +1292,7 @@ function applyArrayAura(
   durationTicks: number,
 ): void {
   applyArrayAllyBuffs(ctx, hero, arr, state, durationTicks);
-  applyArrayEnemySlow(ctx, hero, arr);
+  applyArrayEnemySlow(ctx, hero, arr, state);
 }
 
 function detonatePendingQ(
@@ -1102,6 +1350,7 @@ function detonatePendingQ(
         hero.id,
         WAYWEAVER_Q_RALLY_AS,
         WAYWEAVER_Q_RALLY_TICKS,
+        state,
       );
       upsertTrackedHeroBuff(
         ctx,
@@ -1111,6 +1360,7 @@ function detonatePendingQ(
         hero.id,
         WAYWEAVER_Q_RALLY_HASTE,
         WAYWEAVER_Q_RALLY_TICKS,
+        state,
       );
     }
   }
@@ -1285,7 +1535,7 @@ export function castWayweaverSkill(
 
     // Immediate opening aura + pulse #1 (remaining 4 pulses fire at t=1,2,3,4s)
     applyBannerAura(ctx, hero, banner, state);
-    applyBannerPulse(ctx, hero, banner, false);
+    applyBannerPulse(ctx, hero, banner, false, state);
 
     ctx.spawnZone({
       team: hero.team,
@@ -1351,6 +1601,7 @@ export function castWayweaverSkill(
           hero.id,
           WAYWEAVER_E_SLOW_MAGNITUDE,
           WAYWEAVER_E_SLOW_TICKS,
+          state,
         );
         if (isPullableEnemy(enemy)) {
           const pullMag = Math.min(Math.abs(geom.signedPerp), WAYWEAVER_E_PULL_MAX_DISTANCE);
@@ -1384,6 +1635,7 @@ export function castWayweaverSkill(
       hero.id,
       WAYWEAVER_E_SELF_HASTE,
       WAYWEAVER_E_SELF_HASTE_TICKS,
+      state,
     );
 
     // 3 evenly spaced luminous corridor segments along the 460px ribbon
@@ -1465,7 +1717,7 @@ export function castWayweaverSkill(
         remainingTicks: rootTicks,
         magnitude: 1,
       });
-      applyDualShred(ctx, hero, enemy, shredRatio, shredMinFlat, WAYWEAVER_R_SHRED_TICKS);
+      applyDualShred(ctx, hero, enemy, shredRatio, shredMinFlat, WAYWEAVER_R_SHRED_TICKS, state);
       rootedCount += 1;
     }
   }
@@ -1597,7 +1849,7 @@ export function tickWayweaver(
     if (banner.pulseCountdown <= 0 && banner.pulsesLeft > 0) {
       banner.pulseCountdown = WAYWEAVER_W_PULSE_INTERVAL_TICKS;
       banner.pulsesLeft -= 1;
-      applyBannerPulse(ctx, liveHero, banner, true);
+      applyBannerPulse(ctx, liveHero, banner, true, state);
       if (banner.remainingTicks > 0) {
         ctx.spawnZone({
           team: liveHero.team,
@@ -1700,6 +1952,9 @@ export function tickWayweaver(
       }
     }
   }
+
+  // 4. Promote any queued longer lower-magnitude buff/debuff fallbacks whose stronger counterpart just expired
+  promotePendingFallbacks(ctx, liveHero, state, nowTick);
 }
 
 // ── 1:1 预览助手（与实算共享唯一几何/过滤事实源） ───────────────────

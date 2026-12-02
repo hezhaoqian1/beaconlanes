@@ -576,4 +576,120 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     expect(WAYWEAVER_Q_RADIUS).toBe(135);
     expect(SIM_TICK_RATE).toBe(60);
   });
+
+  it('[Audit P2-1] queues longer lower-magnitude Q rally, Lv12 R haste, and Passive shred as fallbacks so stronger short buffs/debuffs never swallow them or double-stack', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    const ally = createAllyUnit(2, 'hero', { x: 600, y: 1120 });
+    const e1 = createEnemy(10, { x: 600, y: 1080 }, { hp: 8000, maxHp: 8000, armor: 100, magicResist: 100 });
+    const e2 = createEnemy(11, { x: 620, y: 1080 }, { hp: 8000, maxHp: 8000, armor: 100, magicResist: 100 });
+    const h = createHarness([hero, ally, e1, e2]);
+    const state = createWayweaverRuntimeState();
+
+    // 1) W banner (+28% AS / +18% MS, 38-tick aura) active -> Q detonates and roots 2 enemies (Q rally: +18% AS / +15% MS for 180 ticks)
+    //    Immediately end banner so W's last 38-tick aura expires at tick +38: ally MUST keep 1 buff at a time and transition seamlessly into Q rally for remaining ~142 ticks!
+    expect(castWayweaverSkill(h.ctx, hero, 'W', state, { x: 600, y: 1100 })).toBe(true);
+    state.activeBanner = null; // Freeze W aura to its remaining 38 ticks
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state, { x: 610, y: 1080 })).toBe(true);
+    h.stepTicks(WAYWEAVER_Q_DELAY_TICKS, hero, state); // Q detonates at +21 ticks while W still has 17 ticks left
+    expect(state.lastQRallyTriggered).toBe(true);
+    // During W tail: strictly 1 AS buff (0.28) and 1 haste (0.18), NEVER stacked or extended to 180!
+    expect(ally.statuses.filter((s) => s.kind === 'attack_speed_buff')).toHaveLength(1);
+    expect(ally.statuses.find((s) => s.kind === 'attack_speed_buff')!.magnitude).toBe(WAYWEAVER_W_ALLY_AS_BY_RANK[2]);
+    expect(ally.statuses.find((s) => s.kind === 'attack_speed_buff')!.remainingTicks).toBeLessThan(30);
+
+    // Step 20 ticks past W expiry -> Q rally fallback MUST now be active on ally (+18% AS / +15% MS, ~160 ticks left)!
+    h.stepTicks(20, hero, state);
+    const rallyAs = ally.statuses.find((s) => s.kind === 'attack_speed_buff');
+    const rallyHaste = ally.statuses.find((s) => s.kind === 'haste');
+    expect(rallyAs).toBeDefined();
+    expect(rallyAs!.magnitude).toBe(WAYWEAVER_Q_RALLY_AS);
+    expect(rallyAs!.remainingTicks).toBeGreaterThan(140);
+    expect(rallyHaste).toBeDefined();
+    expect(rallyHaste!.magnitude).toBe(WAYWEAVER_Q_RALLY_HASTE);
+    expect(rallyHaste!.remainingTicks).toBeGreaterThan(140);
+
+    // 2) R dual shred (25, 270 ticks) near expiry (10 ticks left) -> Passive shuttle applies 10 shred for 210 ticks:
+    //    MUST NOT stack or extend 25% shred; once 25% shred expires, Passive 10% shred MUST take over for ~200 ticks!
+    e1.statuses = [];
+    expect(castWayweaverSkill(h.ctx, hero, 'R', state, { x: 600, y: 1080 })).toBe(true);
+    state.activeArrays = []; // isolate initial R shred only
+    const rArm = e1.statuses.find((s) => s.kind === 'armor_shred' && s.sourceId === 1)!;
+    const rMr = e1.statuses.find((s) => s.kind === 'mr_shred' && s.sourceId === 1)!;
+    rArm.remainingTicks = 10;
+    rMr.remainingTicks = 10;
+    state.shuttleReady = true;
+    onWayweaverBasicAttack(h.ctx, hero, e1, state);
+    expect(e1.statuses.filter((s) => s.kind === 'armor_shred')).toHaveLength(1);
+    expect(rArm.magnitude).toBe(25);
+    expect(rArm.remainingTicks).toBe(10);
+
+    h.stepTicks(12, hero, state);
+    const fbArm = e1.statuses.find((s) => s.kind === 'armor_shred' && s.sourceId === 1);
+    const fbMr = e1.statuses.find((s) => s.kind === 'mr_shred' && s.sourceId === 1);
+    expect(fbArm).toBeDefined();
+    expect(fbArm!.magnitude).toBe(10);
+    expect(fbArm!.remainingTicks).toBeGreaterThan(185);
+    expect(fbMr).toBeDefined();
+    expect(fbMr!.magnitude).toBe(10);
+    expect(fbMr!.remainingTicks).toBeGreaterThan(185);
+
+    // 3) E self-haste (+28% MS, trimmed to 15 ticks) + Lv12 R expiry ally extension (+22% MS, 120 ticks):
+    //    After E expires, Wayweaver MUST seamlessly retain +22% MS for remaining ~105 ticks!
+    hero.statuses = [];
+    hero.skillCooldownTicks!.E = 0;
+    hero.skillCooldownTicks!.R = 0;
+    hero.mana = hero.maxMana;
+    expect(castWayweaverSkill(h.ctx, hero, 'R', state, { x: 600, y: 1180 })).toBe(true);
+    state.activeArrays[0]!.remainingTicks = 1; // expire on next tick
+    expect(castWayweaverSkill(h.ctx, hero, 'E', state, { x: 600, y: 1080 })).toBe(true);
+    const selfHaste = hero.statuses.find((s) => s.kind === 'haste' && s.sourceId === 1)!;
+    expect(selfHaste.magnitude).toBe(WAYWEAVER_E_SELF_HASTE);
+    selfHaste.remainingTicks = 15;
+    h.stepTicks(2, hero, state); // Lv12 R expires -> tries to apply 120-tick +22% haste on hero while +28% has 13 ticks left
+    expect(hero.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
+    expect(hero.statuses.find((s) => s.kind === 'haste')!.magnitude).toBe(WAYWEAVER_E_SELF_HASTE);
+    h.stepTicks(16, hero, state); // E expires -> Lv12 R +22% haste fallback takes over!
+    const fbSelfHaste = hero.statuses.find((s) => s.kind === 'haste' && s.sourceId === 1);
+    expect(fbSelfHaste).toBeDefined();
+    expect(fbSelfHaste!.magnitude).toBe(WAYWEAVER_R_ALLY_HASTE);
+    expect(fbSelfHaste!.remainingTicks).toBeGreaterThan(90);
+
+    // 4) 3-tier Pareto ladder (R +32% short -> W +28% mid -> Q +18% long):
+    //    W MUST NOT inherit Q's 180-tick expiry! Ally steps cleanly 0.32 -> 0.28 (only ~10 ticks) -> 0.18 (remaining ~130 ticks)!
+    ally.statuses = [];
+    state.asBuffStatusByTarget.delete(ally.id);
+    state.hasteStatusByTarget.delete(ally.id);
+    state.pendingFallbacks.clear();
+    state.activeBanner = null;
+    state.activeArrays = [];
+    state.pendingQs = [];
+    hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    hero.mana = hero.maxMana;
+    e1.statuses = [];
+    e2.statuses = [];
+    // Cast R (+32% AS, 38 ticks) then freeze array so R aura expires after 38 ticks
+    expect(castWayweaverSkill(h.ctx, hero, 'R', state, { x: 600, y: 1100 })).toBe(true);
+    state.activeArrays = [];
+    // Cast Q (detonates at +21 ticks -> queues Q +18% AS for 180 ticks = expire +201)
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state, { x: 610, y: 1080 })).toBe(true);
+    h.stepTicks(WAYWEAVER_Q_DELAY_TICKS, hero, state); // tick +21 (R has 17 ticks left -> expire +38; Q queued expire +201)
+    // At tick +30, cast W (+28% AS for 38 ticks -> expire +68, strictly shorter than Q +201) and freeze banner
+    h.stepTicks(9, hero, state); // tick +30 (R has 8 ticks left -> expire +38)
+    expect(castWayweaverSkill(h.ctx, hero, 'W', state, { x: 600, y: 1100 })).toBe(true);
+    state.activeBanner = null;
+
+    // Step 10 ticks to tick +40 (past R expiry +38, inside W +68): MUST hold W +28% AS with ~28 ticks left (NOT 161 ticks!)
+    h.stepTicks(10, hero, state);
+    const midTierAs = ally.statuses.find((s) => s.kind === 'attack_speed_buff');
+    expect(midTierAs).toBeDefined();
+    expect(midTierAs!.magnitude).toBe(WAYWEAVER_W_ALLY_AS_BY_RANK[2]);
+    expect(midTierAs!.remainingTicks).toBeLessThanOrEqual(32);
+
+    // Step 32 ticks to tick +72 (past W expiry +68, inside Q +201): MUST step down to Q +18% AS with ~129 ticks left!
+    h.stepTicks(32, hero, state);
+    const lowTierAs = ally.statuses.find((s) => s.kind === 'attack_speed_buff');
+    expect(lowTierAs).toBeDefined();
+    expect(lowTierAs!.magnitude).toBe(WAYWEAVER_Q_RALLY_AS);
+    expect(lowTierAs!.remainingTicks).toBeGreaterThan(115);
+  });
 });

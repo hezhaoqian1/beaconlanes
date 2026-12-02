@@ -213,7 +213,7 @@
   flex-shrink: 0;
 }
 
-/* 主体双栏：左 7 英雄名册 / 右聚焦详情（概览与详细数据零位移切换） */
+/* 主体双栏：左 8 英雄名册 / 右聚焦详情（概览与详细数据零位移切换） */
 .bl-hs-body {
   display: grid;
   grid-template-columns: 486px minmax(0, 1fr);
@@ -246,7 +246,7 @@
   text-overflow: ellipsis;
 }
 
-/* 左侧 7 英雄名册（2×4 平衡网格，末格放新手选将指引卡） */
+/* 左侧 8 英雄名册（2×4 平衡网格，奇数英雄时末格放新手选将指引卡） */
 .bl-hs-roster-pane {
   display: flex;
   flex-direction: column;
