@@ -5,6 +5,7 @@ import {
   type BattlefieldDoctrineId,
   type BattlefieldMapId,
   type BattlefieldMutatorId,
+  type CanonicalHeroId,
   type EntityId,
   type HeroId,
   type ItemId,
@@ -50,12 +51,15 @@ import {
   recordAndSaveMatch,
   type StorageLike,
 } from '../sim/core/persistence.ts';
+import { HERO_MAP } from '../data/heroes.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
 import { SoundEngine, syncHeroZoneAudio } from '../audio/soundEngine.ts';
 import {
   BattlefieldRenderer,
   type AimPreviewState,
+  type HeroCadenceRenderHint,
   type HeroRenderHints,
+  type WayweaverRenderHint,
   type WindplumeRenderHint,
 } from '../render/battlefieldRenderer.ts';
 import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
@@ -97,6 +101,7 @@ interface SkillAimMeta {
   skillId?: string;
   range: number;
   aoeRadius?: number;
+  corridorWidth?: number;
   color: number;
   targetType: SkillTargetType;
   disengageAwayFromEnemy?: boolean;
@@ -382,8 +387,28 @@ export class BattleScene extends Phaser.Scene {
     shotsUntilPiercing: number;
     nextShotIsPiercing: boolean;
   } = { shotsUntilPiercing: 4, nextShotIsPiercing: false };
+  private readonly wayweaverHintsScratch = new Map<EntityId, WayweaverRenderHint>();
+  private readonly wayweaverHintEntryScratch: {
+    attacksTowardShuttle: number;
+    attacksPerShuttle: number;
+    shuttleReady: boolean;
+  } = { attacksTowardShuttle: 0, attacksPerShuttle: 4, shuttleReady: false };
+  private readonly starsparkBurnStacksScratch = new Map<EntityId, number>();
+  private readonly cadenceHintsScratch = new Map<EntityId, HeroCadenceRenderHint>();
+  private readonly cadencePoolScratch: Array<{
+    stacks?: number;
+    maxStacks?: number;
+    armed?: boolean;
+    windowRatio?: number;
+    color?: number;
+    peakColor?: number;
+  }> = [{}, {}, {}];
+  private cadencePoolUsed = 0;
   private readonly heroRenderHintsScratch: HeroRenderHints = {
     windplumeByUnitId: this.windplumeHintsScratch,
+    wayweaverByUnitId: this.wayweaverHintsScratch,
+    starsparkBurnStacksByTarget: this.starsparkBurnStacksScratch,
+    cadenceByUnitId: this.cadenceHintsScratch,
   };
   private cachedPlayerHeroIdx = -1;
   private lastIntelWavePhaseKey = '';
@@ -837,6 +862,9 @@ export class BattleScene extends Phaser.Scene {
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
+    this.wayweaverHintsScratch.clear();
+    this.starsparkBurnStacksScratch.clear();
+    this.cadenceHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;
@@ -945,9 +973,11 @@ export class BattleScene extends Phaser.Scene {
     const slots: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
     const cards: SkillCardSpec[] = [];
     const nextMeta = { ...M0_SKILL_AIM_META };
+    const dataDef = HERO_MAP[playerHeroId as CanonicalHeroId];
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
       const sk = def.skills[slot];
+      const dataSkill = dataDef?.skills[slot];
       cards.push({
         slot,
         name: sk.name,
@@ -960,6 +990,7 @@ export class BattleScene extends Phaser.Scene {
         skillId: sk.id,
         range: sk.range,
         aoeRadius: sk.radius,
+        corridorWidth: dataSkill?.width,
         color: def.accentColor,
         targetType: sk.targetType,
         disengageAwayFromEnemy: sk.id === 'windplume_w',
@@ -1054,29 +1085,142 @@ export class BattleScene extends Phaser.Scene {
     );
   }
 
+  private putCadenceHint(
+    unitId: EntityId,
+    stacks: number | undefined,
+    maxStacks: number | undefined,
+    armed: boolean | undefined,
+    windowRatio: number | undefined,
+    color: number,
+    peakColor: number,
+  ): void {
+    const slot =
+      this.cadencePoolUsed < this.cadencePoolScratch.length
+        ? this.cadencePoolScratch[this.cadencePoolUsed++]
+        : {};
+    slot.stacks = stacks;
+    slot.maxStacks = maxStacks;
+    slot.armed = armed;
+    slot.windowRatio = windowRatio;
+    slot.color = color;
+    slot.peakColor = peakColor;
+    this.cadenceHintsScratch.set(unitId, slot);
+  }
+
   private collectHeroRenderHints(view: SimWorldView): HeroRenderHints | null {
     this.windplumeHintsScratch.clear();
+    this.wayweaverHintsScratch.clear();
+    this.starsparkBurnStacksScratch.clear();
+    this.cadenceHintsScratch.clear();
+    this.cadencePoolUsed = 0;
     if (!this.heroSystem) {
       return null;
     }
     for (let i = 0; i < view.units.length; i++) {
       const unit = view.units[i];
-      if (unit.kind !== 'hero' || !unit.alive || unit.heroId !== 'windplume') {
+      if (unit.kind !== 'hero') {
         continue;
       }
-      const snap = this.heroSystem.getWindplumeSnapshot(unit.id);
-      if (this.windplumeHintsScratch.size === 0) {
-        this.windplumeHintEntryScratch.shotsUntilPiercing = snap.shotsUntilPiercing;
-        this.windplumeHintEntryScratch.nextShotIsPiercing = snap.nextShotIsPiercing;
-        this.windplumeHintsScratch.set(unit.id, this.windplumeHintEntryScratch);
-      } else {
-        this.windplumeHintsScratch.set(unit.id, {
-          shotsUntilPiercing: snap.shotsUntilPiercing,
-          nextShotIsPiercing: snap.nextShotIsPiercing,
-        });
+      if (unit.heroId === 'starspark' && this.heroSystem.getStarsparkSnapshot) {
+        const snap = this.heroSystem.getStarsparkSnapshot(unit.id, view.tick);
+        const byTarget = snap.burnStacksByTarget;
+        if (byTarget) {
+          for (const key in byTarget) {
+            const targetId = Number(key);
+            const stacks = byTarget[targetId];
+            if (!Number.isFinite(targetId) || !Number.isFinite(stacks) || stacks <= 0) {
+              continue;
+            }
+            const prev = this.starsparkBurnStacksScratch.get(targetId) ?? 0;
+            if (stacks > prev) {
+              this.starsparkBurnStacksScratch.set(targetId, stacks);
+            }
+          }
+        }
+        continue;
+      }
+      if (!unit.alive) {
+        continue;
+      }
+      if (unit.heroId === 'windplume') {
+        const snap = this.heroSystem.getWindplumeSnapshot(unit.id);
+        if (this.windplumeHintsScratch.size === 0) {
+          this.windplumeHintEntryScratch.shotsUntilPiercing = snap.shotsUntilPiercing;
+          this.windplumeHintEntryScratch.nextShotIsPiercing = snap.nextShotIsPiercing;
+          this.windplumeHintsScratch.set(unit.id, this.windplumeHintEntryScratch);
+        } else {
+          this.windplumeHintsScratch.set(unit.id, {
+            shotsUntilPiercing: snap.shotsUntilPiercing,
+            nextShotIsPiercing: snap.nextShotIsPiercing,
+          });
+        }
+      } else if (unit.heroId === 'wayweaver' && this.heroSystem.getWayweaverSnapshot) {
+        const snap = this.heroSystem.getWayweaverSnapshot(unit.id, unit.alive);
+        if (this.wayweaverHintsScratch.size === 0) {
+          this.wayweaverHintEntryScratch.attacksTowardShuttle = snap.attacksTowardShuttle;
+          this.wayweaverHintEntryScratch.attacksPerShuttle = snap.attacksPerShuttle;
+          this.wayweaverHintEntryScratch.shuttleReady = snap.shuttleReady;
+          this.wayweaverHintsScratch.set(unit.id, this.wayweaverHintEntryScratch);
+        } else {
+          this.wayweaverHintsScratch.set(unit.id, {
+            attacksTowardShuttle: snap.attacksTowardShuttle,
+            attacksPerShuttle: snap.attacksPerShuttle,
+            shuttleReady: snap.shuttleReady,
+          });
+        }
+      } else if (unit.heroId === 'ironwall' && this.heroSystem.getIronwallSnapshot) {
+        const snap = this.heroSystem.getIronwallSnapshot(unit.id);
+        this.putCadenceHint(
+          unit.id,
+          snap.rockStacks,
+          snap.maxRockStacks,
+          undefined,
+          undefined,
+          0xf59e0b,
+          0xfef3c7,
+        );
+      } else if (unit.heroId === 'duskbell' && this.heroSystem.getDuskbellSnapshot) {
+        const snap = this.heroSystem.getDuskbellSnapshot(unit.id);
+        this.putCadenceHint(
+          unit.id,
+          snap.chimeStacks,
+          snap.maxChimeStacks,
+          undefined,
+          undefined,
+          0x5eead4,
+          0xfef3c7,
+        );
+      } else if (unit.heroId === 'tidebreaker' && this.heroSystem.getTidebreakerSnapshot) {
+        const snap = this.heroSystem.getTidebreakerSnapshot(unit.id, unit);
+        if (snap.q2Ready && snap.q2RemainingSeconds > 0) {
+          this.putCadenceHint(
+            unit.id,
+            undefined,
+            undefined,
+            true,
+            clamp(snap.q2RemainingSeconds / 3, 0, 1),
+            0xff9f43,
+            0xffe08a,
+          );
+        }
+      } else if (unit.heroId === 'nightswallow' && this.heroSystem.getNightswallowSnapshot) {
+        const snap = this.heroSystem.getNightswallowSnapshot(unit.id, view.tick);
+        if (snap.featherReady) {
+          this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0x38bdf8, 0xe0f2fe);
+        }
+      } else if (unit.heroId === 'lanternkeeper' && this.heroSystem.getLanternkeeperSnapshot) {
+        const snap = this.heroSystem.getLanternkeeperSnapshot(unit.id, view.tick);
+        if (snap.afterglowAttackReady) {
+          this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0xfde68a, 0xfffbeb);
+        }
       }
     }
-    return this.windplumeHintsScratch.size > 0 ? this.heroRenderHintsScratch : null;
+    return this.windplumeHintsScratch.size > 0 ||
+      this.wayweaverHintsScratch.size > 0 ||
+      this.starsparkBurnStacksScratch.size > 0 ||
+      this.cadenceHintsScratch.size > 0
+      ? this.heroRenderHintsScratch
+      : null;
   }
 
   private returnToHeroSelect(): void {
@@ -2065,6 +2209,8 @@ export class BattleScene extends Phaser.Scene {
         range: meta.range,
         targetPos: clampedTarget,
         aoeRadius: meta.aoeRadius,
+        targetType: meta.targetType,
+        corridorWidth: meta.corridorWidth,
         color: meta.color,
         alpha: 0.42,
       };
@@ -2078,6 +2224,8 @@ export class BattleScene extends Phaser.Scene {
         range: meta.range,
         targetPos: this.activeCastPreviewTarget ?? hero.pos,
         aoeRadius: meta.aoeRadius,
+        targetType: meta.targetType,
+        corridorWidth: meta.corridorWidth,
         color: meta.color,
         alpha: 0.38 * fade,
       };
@@ -2226,6 +2374,9 @@ export class BattleScene extends Phaser.Scene {
     this.seenAudioZoneIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
+    this.wayweaverHintsScratch.clear();
+    this.starsparkBurnStacksScratch.clear();
+    this.cadenceHintsScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;

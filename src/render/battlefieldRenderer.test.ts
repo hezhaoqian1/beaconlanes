@@ -2477,4 +2477,297 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders directional corridor aim preview and Wayweaver restrained 4-pip cadence / star-shuttle glint with zero earcut and zero text spam', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261242,
+      mode: 'standard_three_lane',
+      heroIds: ['wayweaver', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    const sumGeometry = () => {
+      const acc = { fillTriangle: 0, lineBetween: 0, earcutCalls: 0, fillPath: 0 };
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          fillTriangle: number;
+          lineBetween: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        acc.fillTriangle += c.fillTriangle;
+        acc.lineBetween += c.lineBetween;
+        acc.earcutCalls += c.earcutCalls;
+        acc.fillPath += c.fillPath;
+      }
+      return acc;
+    };
+
+    // Warmup frame (bakes static background once)
+    renderer.render(baseView, [], 1 / 60);
+
+    // 1. Baseline frame with point preview (no aoeRadius, no corridor) and unready Wayweaver hint (2/4 pips)
+    const beforeBase = sumGeometry();
+    renderer.render(
+      baseView,
+      [],
+      1 / 60,
+      {
+        origin: player.pos,
+        range: 460,
+        targetPos: { x: player.pos.x + 120, y: player.pos.y - 320 },
+        targetType: 'point',
+        color: 0xecfccb,
+        alpha: 0.42,
+      },
+      null,
+      {
+        wayweaverByUnitId: new Map([
+          [player.id, { attacksTowardShuttle: 2, attacksPerShuttle: 4, shuttleReady: false }],
+        ]),
+      },
+    );
+    const baseDelta = sumGeometry();
+    const baseLines = baseDelta.lineBetween - beforeBase.lineBetween;
+    const baseTris = baseDelta.fillTriangle - beforeBase.fillTriangle;
+
+    // 2. Directional corridor preview (Wayweaver E 460x130) + armed star-shuttle (`shuttleReady: true`)
+    const beforeDir = sumGeometry();
+    renderer.render(
+      baseView,
+      [],
+      1 / 60,
+      {
+        origin: player.pos,
+        range: 460,
+        targetPos: { x: player.pos.x + 120, y: player.pos.y - 320 },
+        targetType: 'direction',
+        corridorWidth: 130,
+        color: 0xecfccb,
+        alpha: 0.42,
+      },
+      null,
+      {
+        wayweaverByUnitId: new Map([
+          [player.id, { attacksTowardShuttle: 4, attacksPerShuttle: 4, shuttleReady: true }],
+        ]),
+      },
+    );
+    const afterDir = sumGeometry();
+    const dirLines = afterDir.lineBetween - beforeDir.lineBetween;
+    const dirTris = afterDir.fillTriangle - beforeDir.fillTriangle;
+
+    // Directional corridor adds 4 border rails + center axis + 2 tip chevron lines (+1 shuttle spine) = +8 lines,
+    // and fills corridor body + shuttle diamond with fillTriangle only (strictly zero earcut / fillPath!)
+    expect(dirLines).toBeGreaterThanOrEqual(baseLines + 7);
+    expect(dirTris).toBeGreaterThan(baseTris);
+    expect(afterDir.earcutCalls).toBe(0);
+    expect(afterDir.fillPath).toBe(0);
+
+    // Strictly zero ready-state floating text spam
+    const shuttleSpam = createdTexts.filter(
+      (t) => t.visible && (t.text.includes('织星梭') || t.text.includes('就绪')),
+    );
+    expect(shuttleSpam).toHaveLength(0);
+
+    renderer.destroy();
+  });
+
+  it('renders Starspark 1/2/3-stack Starburn pips and capped 140px detonation rings on enemies with zero earcut', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261244,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Spawn 8 visible enemy minions clustered near camera center so we can test 1-stack, 3-stack, and cap=6
+    const syntheticEnemies = Array.from({ length: 8 }, (_, idx) => ({
+      ...player,
+      id: 880100 + idx,
+      team: 'enemy' as const,
+      kind: 'minion' as const,
+      heroId: undefined,
+      isPlayer: false,
+      minionArchetype: 'melee' as const,
+      pos: { x: 460 + (idx % 4) * 75, y: 520 + Math.floor(idx / 4) * 75 },
+      radius: 13,
+      statuses: [],
+    }));
+    const enemyView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, ...syntheticEnemies],
+    };
+
+    const sumCounts = () => {
+      const acc = { strokePath: 0, lineBetween: 0, fillTriangle: 0, earcutCalls: 0, fillPath: 0 };
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          strokePath: number;
+          lineBetween: number;
+          fillTriangle: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        acc.strokePath += c.strokePath;
+        acc.lineBetween += c.lineBetween;
+        acc.fillTriangle += c.fillTriangle;
+        acc.earcutCalls += c.earcutCalls;
+        acc.fillPath += c.fillPath;
+      }
+      return acc;
+    };
+
+    // Warmup frame
+    renderer.render(enemyView, [], 1 / 60);
+
+    // 1. Baseline: no burn stacks
+    const beforeNone = sumCounts();
+    renderer.render(enemyView, [], 1 / 60);
+    const afterNone = sumCounts();
+    const noneTris = afterNone.fillTriangle - beforeNone.fillTriangle;
+    const noneStrokes = afterNone.strokePath - beforeNone.strokePath;
+    const noneLines = afterNone.lineBetween - beforeNone.lineBetween;
+
+    // 2. 6 enemies at 3-stack Starburn -> draws 6 primed hex halos + 6 ground 140px dashed rings (20-gon = 18 fillTriangles each)
+    const sixMaxMap = new Map<number, number>();
+    for (let i = 0; i < 6; i++) {
+      sixMaxMap.set(syntheticEnemies[i].id, 3);
+    }
+    const beforeSix = sumCounts();
+    renderer.render(enemyView, [], 1 / 60, null, null, {
+      starsparkBurnStacksByTarget: sixMaxMap,
+    });
+    const afterSix = sumCounts();
+    const sixTris = afterSix.fillTriangle - beforeSix.fillTriangle;
+    const sixStrokes = afterSix.strokePath - beforeSix.strokePath;
+    const sixLines = afterSix.lineBetween - beforeSix.lineBetween;
+    expect(sixTris).toBe(noneTris + 6 * 18);
+    expect(sixStrokes).toBe(noneStrokes + 6);
+    expect(sixLines).toBeGreaterThanOrEqual(noneLines + 6 * 24);
+
+    // 3. 8 enemies at 3-stack Starburn -> ground 140px ring count stays capped at 6 (so fillTriangle delta stays flat!)
+    const eightMaxMap = new Map<number, number>();
+    for (let i = 0; i < 8; i++) {
+      eightMaxMap.set(syntheticEnemies[i].id, 3);
+    }
+    const beforeEight = sumCounts();
+    renderer.render(enemyView, [], 1 / 60, null, null, {
+      starsparkBurnStacksByTarget: eightMaxMap,
+    });
+    const afterEight = sumCounts();
+    const eightTris = afterEight.fillTriangle - beforeEight.fillTriangle;
+    // Cap = 6 rings -> 8 max-stack enemies MUST NOT add 2 more 18-triangle ground blast disks!
+    expect(eightTris).toBe(sixTris);
+
+    // 4. Neutral Woodland Night Beast (`kind: 'beast', team: 'neutral'`) ALSO receives Starburn pips & 3-stack ring!
+    const neutralBeast = {
+      ...player,
+      id: 880900,
+      team: 'neutral' as const,
+      kind: 'beast' as const,
+      bossId: 'beast_gloom_stag' as const,
+      name: '幽林角兽',
+      heroId: undefined,
+      isPlayer: false,
+      pos: { x: 560, y: 620 },
+      radius: 28,
+      statuses: [],
+    };
+    const beastView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, neutralBeast],
+    };
+    const beforeBeastPlain = sumCounts();
+    renderer.render(beastView, [], 1 / 60);
+    const beastPlainTris = sumCounts().fillTriangle - beforeBeastPlain.fillTriangle;
+
+    const beforeBeastBurn = sumCounts();
+    renderer.render(beastView, [], 1 / 60, null, null, {
+      starsparkBurnStacksByTarget: new Map([[neutralBeast.id, 3]]),
+    });
+    const afterBeastBurn = sumCounts();
+    expect(afterBeastBurn.fillTriangle - beforeBeastBurn.fillTriangle).toBe(beastPlainTris + 18);
+    expect(afterBeastBurn.earcutCalls).toBe(0);
+    expect(afterBeastBurn.fillPath).toBe(0);
+
+    renderer.destroy();
+  });
+
+  it('renders restrained zero-earcut cadence cues for Ironwall, Duskbell, Tidebreaker Q2 arc, Nightswallow, and Lanternkeeper', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261246,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+    });
+    const baseView = world.getWorldView();
+    const heroes = baseView.units.filter((u) => u.kind === 'hero');
+    const tb = heroes.find((h) => h.heroId === 'tidebreaker')!;
+    const iw = heroes.find((h) => h.heroId === 'ironwall')!;
+    const lk = heroes.find((h) => h.heroId === 'lanternkeeper')!;
+
+    // Add Duskbell and Nightswallow alongside Tidebreaker/Ironwall/Lanternkeeper to test all 5 in one pass
+    const extraHeroes = [
+      { ...iw, id: 770201, heroId: 'duskbell' as const, name: '暮钟', silhouette: 'bell' as const, pos: { x: 520, y: 680 } },
+      { ...tb, id: 770202, heroId: 'nightswallow' as const, name: '夜燕', silhouette: 'wing' as const, pos: { x: 680, y: 680 } },
+    ];
+    const fiveHeroView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, ...extraHeroes],
+    };
+
+    const sumCounts = () => {
+      const acc = { strokePath: 0, fillTriangle: 0, lineBetween: 0, earcutCalls: 0, fillPath: 0 };
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          strokePath: number;
+          fillTriangle: number;
+          lineBetween: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        acc.strokePath += c.strokePath;
+        acc.fillTriangle += c.fillTriangle;
+        acc.lineBetween += c.lineBetween;
+        acc.earcutCalls += c.earcutCalls;
+        acc.fillPath += c.fillPath;
+      }
+      return acc;
+    };
+
+    // Warmup + unbuffed baseline
+    renderer.render(fiveHeroView, [], 1 / 60);
+    const beforeBase = sumCounts();
+    renderer.render(fiveHeroView, [], 1 / 60);
+    const afterBase = sumCounts();
+    const baseTris = afterBase.fillTriangle - beforeBase.fillTriangle;
+    const baseStrokes = afterBase.strokePath - beforeBase.strokePath;
+
+    // Render all 5 hero cadence hints simultaneously (Ironwall 10-stack bar, Duskbell 3-pip, Tidebreaker Q2 arc, Nightswallow/Lanternkeeper armed)
+    const cadenceMap = new Map([
+      [iw.id, { stacks: 10, maxStacks: 10, color: 0xf59e0b, peakColor: 0xfef3c7 }],
+      [770201, { stacks: 2, maxStacks: 3, color: 0x5eead4, peakColor: 0xfef3c7 }],
+      [tb.id, { armed: true, windowRatio: 0.75, color: 0xff9f43, peakColor: 0xffe08a }],
+      [770202, { armed: true, color: 0x38bdf8, peakColor: 0xe0f2fe }],
+      [lk.id, { armed: true, color: 0xfde68a, peakColor: 0xfffbeb }],
+    ]);
+    const beforeCadence = sumCounts();
+    renderer.render(fiveHeroView, [], 1 / 60, null, null, { cadenceByUnitId: cadenceMap });
+    const afterCadence = sumCounts();
+
+    expect(afterCadence.fillTriangle - beforeCadence.fillTriangle).toBeGreaterThan(baseTris + 8);
+    expect(afterCadence.strokePath - beforeCadence.strokePath).toBeGreaterThan(baseStrokes + 4);
+    expect(afterCadence.earcutCalls).toBe(0);
+    expect(afterCadence.fillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });

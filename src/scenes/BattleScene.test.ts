@@ -1530,4 +1530,173 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     returnToHeroSelect.call(harness.scene);
     expect(startedPayloads[0]?.mutator).toBe('fragile_fortress');
   });
+
+  it('wires Wayweaver HeroRenderHints (shuttleReady cadence) and directional corridorWidth AimPreview in BattleScene', () => {
+    const harness = createSceneHarness(['wayweaver', 'ironwall', 'windplume'], 20261243);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const view = harness.world.getWorldView();
+    internal.latestView = view;
+
+    // 1. Hovering Wayweaver E (`折纬牵引`) produces directional corridor preview with exact width 130 & range 460
+    internal.hoveredSkill = 'E';
+    const buildAimPreview = internal.buildAimPreview as () => {
+      range: number;
+      targetType?: string;
+      corridorWidth?: number;
+    } | null;
+    const previewE = buildAimPreview.call(harness.scene);
+    expect(previewE).not.toBeNull();
+    expect(previewE?.targetType).toBe('direction');
+    expect(previewE?.range).toBe(460);
+    expect(previewE?.corridorWidth).toBe(130);
+
+    // 2. collectHeroRenderHints captures Wayweaver passive snapshot (unready -> armed after casting Q)
+    const collectHints = internal.collectHeroRenderHints as (v: SimWorldView) => {
+      wayweaverByUnitId?: ReadonlyMap<
+        number,
+        { attacksTowardShuttle: number; attacksPerShuttle: number; shuttleReady: boolean }
+      >;
+    } | null;
+    const hintsBefore = collectHints.call(harness.scene, view);
+    const playerHintBefore = hintsBefore?.wayweaverByUnitId?.get(view.playerHeroId);
+    expect(playerHintBefore).toBeDefined();
+    expect(playerHintBefore?.attacksPerShuttle).toBe(4);
+    expect(playerHintBefore?.shuttleReady).toBe(false);
+
+    const player = view.units.find((u) => u.id === view.playerHeroId)!;
+    harness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: player.id,
+      slot: 'Q',
+      targetPos: { x: player.pos.x, y: player.pos.y - 180 },
+    });
+    harness.world.step();
+    const afterView = harness.world.getWorldView();
+    const hintsAfter = collectHints.call(harness.scene, afterView);
+    expect(hintsAfter?.wayweaverByUnitId?.get(afterView.playerHeroId)?.shuttleReady).toBe(true);
+  });
+
+  it('collects live Starspark burnStacksByTarget into HeroRenderHints (persisting even if Starspark is downed)', () => {
+    const harness = createSceneHarness(['starspark', 'ironwall', 'windplume'], 20261245);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const collectHints = internal.collectHeroRenderHints as (v: SimWorldView) => {
+      starsparkBurnStacksByTarget?: ReadonlyMap<number, number>;
+    } | null;
+
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 120; i++) {
+      harness.world.step();
+    }
+    const view = harness.world.getWorldView();
+    const starspark = view.units.find((u) => u.id === view.playerHeroId)!;
+    const midEnemy = view.units.find((u) => u.alive && u.team === 'enemy' && u.lane === 'mid');
+    expect(midEnemy).toBeDefined();
+
+    // Move Starspark near midEnemy and cast W (`炽焰星轨`) right over the enemy to apply Starburn immediately
+    const liveUnits = (harness.world as unknown as { units: Array<{ id: number; pos: { x: number; y: number }; mana: number; alive: boolean }> }).units;
+    const liveStarspark = liveUnits.find((u) => u.id === starspark.id)!;
+    liveStarspark.pos.x = midEnemy!.pos.x;
+    liveStarspark.pos.y = midEnemy!.pos.y + 120;
+    liveStarspark.mana = 300;
+
+    harness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: starspark.id,
+      slot: 'W',
+      targetPos: { x: midEnemy!.pos.x, y: midEnemy!.pos.y },
+    });
+    harness.world.step();
+
+    const afterView = harness.world.getWorldView();
+    const hints = collectHints.call(harness.scene, afterView);
+    expect(hints?.starsparkBurnStacksByTarget?.get(midEnemy!.id)).toBeGreaterThanOrEqual(1);
+
+    // Even if Starspark is temporarily downed while burns tick, enemy burn stacks stay visible for teammates
+    const downedView: SimWorldView = {
+      ...afterView,
+      units: afterView.units.map((u) => (u.id === starspark.id ? { ...u, alive: false } : u)),
+    };
+    const hintsWhileDowned = collectHints.call(harness.scene, downedView);
+    expect(hintsWhileDowned?.starsparkBurnStacksByTarget?.get(midEnemy!.id)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('populates HeroCadenceRenderHint for Ironwall, Duskbell, Nightswallow, Lanternkeeper, and Tidebreaker Q2 in BattleScene', () => {
+    // 1. Ironwall + Duskbell + Lanternkeeper squad: Ironwall/Duskbell emit 3-pip stack hints; Lanternkeeper arms Afterglow after Q
+    const harnessA = createSceneHarness(['lanternkeeper', 'ironwall', 'duskbell'], 20261247);
+    const internalA = harnessA.scene as unknown as Record<string, unknown>;
+    const collectA = internalA.collectHeroRenderHints as (v: SimWorldView) => {
+      cadenceByUnitId?: ReadonlyMap<
+        number,
+        { stacks?: number; maxStacks?: number; armed?: boolean; windowRatio?: number }
+      >;
+    } | null;
+
+    const viewA0 = harnessA.world.getWorldView();
+    const iw = viewA0.units.find((u) => u.kind === 'hero' && u.heroId === 'ironwall')!;
+    const db = viewA0.units.find((u) => u.kind === 'hero' && u.heroId === 'duskbell')!;
+    const lk = viewA0.units.find((u) => u.kind === 'hero' && u.heroId === 'lanternkeeper')!;
+
+    const hintsA0 = collectA.call(harnessA.scene, viewA0);
+    expect(hintsA0?.cadenceByUnitId?.get(iw.id)?.maxStacks).toBe(10);
+    expect(hintsA0?.cadenceByUnitId?.get(db.id)?.maxStacks).toBe(3);
+    expect(hintsA0?.cadenceByUnitId?.get(lk.id)).toBeUndefined();
+
+    // Casting Lanternkeeper Q arms `afterglowAttackReady`
+    harnessA.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: lk.id,
+      slot: 'Q',
+      targetPos: { x: lk.pos.x, y: lk.pos.y - 160 },
+    });
+    harnessA.world.step();
+    const hintsA1 = collectA.call(harnessA.scene, harnessA.world.getWorldView());
+    expect(hintsA1?.cadenceByUnitId?.get(lk.id)?.armed).toBe(true);
+
+    // 2. Tidebreaker Q hit arms Q2 countdown window + Nightswallow arms Night-Feather out of combat
+    const harnessB = createSceneHarness(['tidebreaker', 'nightswallow', 'ironwall'], 20261248);
+    const internalB = harnessB.scene as unknown as Record<string, unknown>;
+    const collectB = internalB.collectHeroRenderHints as (v: SimWorldView) => {
+      cadenceByUnitId?: ReadonlyMap<
+        number,
+        { stacks?: number; maxStacks?: number; armed?: boolean; windowRatio?: number }
+      >;
+    } | null;
+
+    // Step 5s out of combat during prep so Nightswallow's Night-Feather passive arms cleanly
+    for (let i = 0; i < 305; i++) {
+      harnessB.world.step();
+    }
+    const viewBPrep = harnessB.world.getWorldView();
+    const ns = viewBPrep.units.find((u) => u.kind === 'hero' && u.heroId === 'nightswallow')!;
+    const hintsBPrep = collectB.call(harnessB.scene, viewBPrep);
+    expect(hintsBPrep?.cadenceByUnitId?.get(ns.id)?.armed).toBe(true);
+
+    harnessB.world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 120; i++) {
+      harnessB.world.step();
+    }
+    const viewB = harnessB.world.getWorldView();
+    const tb = viewB.units.find((u) => u.id === viewB.playerHeroId)!;
+    const midEnemy = viewB.units.find((u) => u.alive && u.team === 'enemy' && u.lane === 'mid');
+    expect(midEnemy).toBeDefined();
+
+    const liveUnitsB = (harnessB.world as unknown as { units: Array<{ id: number; pos: { x: number; y: number }; mana: number }> }).units;
+    const liveTb = liveUnitsB.find((u) => u.id === tb.id)!;
+    liveTb.pos.x = midEnemy!.pos.x;
+    liveTb.pos.y = midEnemy!.pos.y + 90;
+    liveTb.mana = 200;
+
+    harnessB.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: tb.id,
+      slot: 'Q',
+      targetPos: { x: midEnemy!.pos.x, y: midEnemy!.pos.y },
+    });
+    harnessB.world.step();
+    const hintsB = collectB.call(harnessB.scene, harnessB.world.getWorldView());
+    const tbHint = hintsB?.cadenceByUnitId?.get(tb.id);
+    expect(tbHint?.armed).toBe(true);
+    expect(tbHint?.windowRatio).toBeGreaterThan(0.5);
+    expect(tbHint?.windowRatio).toBeLessThanOrEqual(1);
+  });
 });
