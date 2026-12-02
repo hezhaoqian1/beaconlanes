@@ -545,6 +545,8 @@ export class BattlefieldRenderer {
 
   private staticLayoutKey = '';
   private prevPlayerLevel: number | null = null;
+  private lastBeaconHitRingTick = -999999;
+  private lastBeaconAlertTextTick = -999999;
   private elapsedTime = 0;
   private floatSpawnCounter = 0;
   private floatSpawnsThisFrame = 0;
@@ -625,6 +627,8 @@ export class BattlefieldRenderer {
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
     this.prevPlayerLevel = null;
+    this.lastBeaconHitRingTick = -999999;
+    this.lastBeaconAlertTextTick = -999999;
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
@@ -1102,6 +1106,8 @@ export class BattlefieldRenderer {
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
     this.prevPlayerLevel = null;
+    this.lastBeaconHitRingTick = -999999;
+    this.lastBeaconAlertTextTick = -999999;
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
@@ -6609,10 +6615,51 @@ export class BattlefieldRenderer {
 
         case 'damage': {
           const isPlayerTarget = ev.targetId === playerId;
+          const isBeaconTarget =
+            ev.targetId === view.beaconId && ev.amount > 0 && view.phase === 'wave';
           const involvesPlayer = ev.sourceId === playerId || isPlayerTarget;
           const bigHit = ev.amount >= 65;
 
-          if ((involvesPlayer || bigHit) && (involvesPlayer || isVisiblePos(ev.pos))) {
+          if (isBeaconTarget && isVisiblePos(ev.pos)) {
+            if (
+              ev.tick < this.lastBeaconHitRingTick ||
+              ev.tick - this.lastBeaconHitRingTick >= 30
+            ) {
+              this.lastBeaconHitRingTick = ev.tick;
+              this.spawnEffect({
+                kind: 'ring',
+                x: ev.pos.x,
+                y: ev.pos.y,
+                endX: ev.pos.x,
+                endY: ev.pos.y,
+                angle: 0,
+                startRadius: 34,
+                endRadius: 96,
+                color: COLOR_DANGER_RED,
+                duration: 0.45,
+              });
+            }
+            if (
+              ev.tick < this.lastBeaconAlertTextTick ||
+              ev.tick - this.lastBeaconAlertTextTick >= 180
+            ) {
+              this.lastBeaconAlertTextTick = ev.tick;
+              this.spawnFloatingText(
+                ev.pos.x,
+                ev.pos.y - 68,
+                '★ 烽火台受袭!',
+                '#ff6b86',
+                1.18,
+                1.25,
+                true,
+              );
+            }
+          }
+
+          if (
+            (involvesPlayer || bigHit || isBeaconTarget) &&
+            (involvesPlayer || isVisiblePos(ev.pos))
+          ) {
             this.spawnEffect({
               kind: 'spark',
               x: ev.pos.x,
@@ -6621,26 +6668,30 @@ export class BattlefieldRenderer {
               endY: ev.pos.y,
               angle: (ev.tick * 0.7 + ev.targetId) % TAU,
               startRadius: 6,
-              endRadius: bigHit ? 32 : 20,
+              endRadius: bigHit || isBeaconTarget ? 32 : 20,
               color:
-                ev.damageType === 'magic'
-                  ? 0x8fd3ff
-                  : ev.damageType === 'true'
-                    ? 0xffffff
-                    : COLOR_AMBER_GOLD,
+                isBeaconTarget
+                  ? COLOR_DANGER_RED
+                  : ev.damageType === 'magic'
+                    ? 0x8fd3ff
+                    : ev.damageType === 'true'
+                      ? 0xffffff
+                      : COLOR_AMBER_GOLD,
               duration: 0.2,
             });
 
             if (ev.amount >= 1) {
               const color =
-                isPlayerTarget
-                  ? '#ffaa5c'
-                  : ev.damageType === 'magic'
-                    ? '#93d8ff'
-                    : ev.damageType === 'true'
-                      ? '#ffffff'
-                      : '#ffe7bd';
-              // Only incoming damage on the player hero bypasses the per-frame float cap;
+                isBeaconTarget
+                  ? '#ff7590'
+                  : isPlayerTarget
+                    ? '#ffaa5c'
+                    : ev.damageType === 'magic'
+                      ? '#93d8ff'
+                      : ev.damageType === 'true'
+                        ? '#ffffff'
+                        : '#ffe7bd';
+              // Only incoming damage on the player hero or Beacon bypasses the per-frame float cap;
               // outgoing player AoE hits stay budgeted so dense waves never burst all 28 Text textures.
               this.spawnAggregatedDamageText(
                 ev.targetId,
@@ -6648,8 +6699,8 @@ export class BattlefieldRenderer {
                 ev.pos.y - 24,
                 ev.amount,
                 color,
-                bigHit,
-                isPlayerTarget,
+                bigHit || isBeaconTarget,
+                isPlayerTarget || isBeaconTarget,
               );
             } else if (ev.blocked >= 1) {
               this.spawnFloatingText(
