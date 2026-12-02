@@ -1700,6 +1700,7 @@ export class LiveScoreboardOverlay {
   private lastRefreshTick = -1;
   private lastRefreshPhase: GamePhase | null = null;
   private lastRefreshWave = -1;
+  private lastRefreshGold = -1;
   private lastRenderKey = '';
   private lastDefenseStructureKey = '';
   private lastHeroStructureKey = '';
@@ -1992,6 +1993,13 @@ export class LiveScoreboardOverlay {
     ) {
       return true;
     }
+    const curGold = Math.max(0, Math.floor(view.economy.gold));
+    if (
+      (view.phase === 'prep' && curGold !== this.lastRefreshGold) ||
+      curGold < this.lastRefreshGold
+    ) {
+      return true;
+    }
     return (
       view.tick < this.lastRefreshTick ||
       view.tick - this.lastRefreshTick >= LIVE_SCOREBOARD_REFRESH_TICKS
@@ -2019,6 +2027,7 @@ export class LiveScoreboardOverlay {
     this.lastRefreshTick = view.tick;
     this.lastRefreshPhase = view.phase;
     this.lastRefreshWave = view.wave;
+    this.lastRefreshGold = Math.max(0, Math.floor(view.economy.gold));
 
     const vm = buildLiveScoreboardViewModel(view, report, altarView, this.matchMutator);
     this.currentBeastFocusPos = vm.beastStatus?.focusPos
@@ -2042,6 +2051,7 @@ export class LiveScoreboardOverlay {
     this.lastRefreshTick = -1;
     this.lastRefreshPhase = null;
     this.lastRefreshWave = -1;
+    this.lastRefreshGold = -1;
     this.lastRenderKey = '';
     this.lastDefenseStructureKey = '';
     this.lastHeroStructureKey = '';
