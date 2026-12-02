@@ -4645,4 +4645,203 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     });
     expect(vmDup2.filteredItems.some((e) => e.isNextComponent)).toBe(false);
   });
+
+  it('Slice G2: computes dual-route swap diffs, marks alternate-route items in catalog/upgrades, and switches routes cleanly from detail badge', () => {
+    // 1. All 8 heroes: active path has empty swap arrays & full sharedItemCount; inactive path has accurate swapIn/swapOut/sharedItemCount
+    for (const hero of HERO_LIST) {
+      const vm = buildShopPanelViewModel({
+        heroId: hero.id,
+        gold: 1200,
+        inventory: [],
+        filter: 'all',
+      });
+      expect(vm.buildPaths).toHaveLength(2);
+      const [pathA, pathB] = vm.buildPaths;
+      expect(pathA!.isActive).toBe(true);
+      expect(pathA!.swapInNames).toEqual([]);
+      expect(pathA!.swapOutNames).toEqual([]);
+      expect(pathA!.sharedItemCount).toBe(pathA!.totalCount);
+
+      expect(pathB!.isActive).toBe(false);
+      expect(pathB!.swapInNames.length).toBeGreaterThanOrEqual(2);
+      expect(pathB!.swapOutNames.length).toBeGreaterThanOrEqual(2);
+      expect(pathB!.sharedItemCount + pathB!.swapInNames.length).toBe(pathB!.totalCount);
+      expect(pathB!.sharedItemCount + pathB!.swapOutNames.length).toBe(pathA!.totalCount);
+
+      // Inactive build path pill tooltip embeds exact swap diff
+      const barHtml = renderShopBuildPathsHtml(vm);
+      expect(barHtml).toContain('换装差异：换入');
+      expect(barHtml).toContain(pathB!.swapInNames[0]!);
+    }
+
+    // 2. Ironwall on Path A (山岳孤壁): Path B exclusive items (beacon_horn, beacon_censer) carry altBuildPath; shared items (fortress_cuirass, bastion_aegis) do NOT
+    const iwPathA = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 1200,
+      inventory: [],
+      filter: 'all',
+      selectedItemId: 'beacon_censer',
+    });
+    const censerEntry = iwPathA.allItems.find((e) => e.itemId === 'beacon_censer')!;
+    const hornEntry = iwPathA.allItems.find((e) => e.itemId === 'beacon_horn')!;
+    const cuirassEntry = iwPathA.allItems.find((e) => e.itemId === 'fortress_cuirass')!;
+    const basicBellEntry = iwPathA.allItems.find((e) => e.itemId === 'mana_bell')!;
+
+    expect(censerEntry.isRecommended).toBe(false);
+    expect(censerEntry.altBuildPath).not.toBeNull();
+    expect(censerEntry.altBuildPath!.id).toBe('ironwall_bastion_aura');
+    expect(censerEntry.altBuildPath!.order).toBe(2);
+    expect(hornEntry.altBuildPath!.id).toBe('ironwall_bastion_aura');
+    expect(hornEntry.altBuildPath!.order).toBe(1);
+    expect(cuirassEntry.isRecommended).toBe(true);
+    expect(cuirassEntry.altBuildPath).toBeNull();
+    expect(basicBellEntry.altBuildPath).toBeNull();
+
+    // Catalog card & detail panel render muted ◇备选 and clickable ◇ 备选·<name> ▸ button
+    const censerCardHtml = renderCatalogCardHtml(censerEntry);
+    expect(censerCardHtml).toContain('data-testid="shop-alt-rec-beacon_censer"');
+    expect(censerCardHtml).toContain('◇备选');
+    const detailHtmlA = renderShopDetailHtml(iwPathA);
+    expect(detailHtmlA).toContain('data-testid="shop-detail-alt-path-btn"');
+    expect(detailHtmlA).toContain('data-action="select-build-path"');
+    expect(detailHtmlA).toContain('data-build-path-id="ironwall_bastion_aura"');
+    expect(detailHtmlA).toContain('◇ 备选·');
+
+    // 3. Basic item buildsInto: mana_bell on Ironwall Path A ranks active-route warden_mantle FIRST, then alt-route beacon_censer SECOND ahead of non-route items
+    const bellVm = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 1200,
+      inventory: [],
+      filter: 'basic',
+      selectedItemId: 'mana_bell',
+    });
+    expect(bellVm.buildsInto[0]!.itemId).toBe('warden_mantle');
+    expect(bellVm.buildsInto[0]!.isRecommended).toBe(true);
+    expect(bellVm.buildsInto[1]!.itemId).toBe('beacon_censer');
+    expect(bellVm.buildsInto[1]!.isRecommended).toBe(false);
+    expect(bellVm.buildsInto[1]!.altBuildPath!.id).toBe('ironwall_bastion_aura');
+    expect(bellVm.buildsInto[2]!.isRecommended).toBe(false);
+    expect(bellVm.buildsInto[2]!.altBuildPath).toBeNull();
+    expect(renderShopDetailHtml(bellVm)).toContain('data-testid="upgrade-alt-rec-beacon_censer"');
+    expect(renderShopDetailHtml(bellVm)).toContain('◇备选#2');
+
+    // 4. Live mounted ShopPanel: clicking ◇ 备选·<name> ▸ switches to Path B, fires onSelectBuildPath, and keeps beacon_censer selected as ★ 路线推荐
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const prevElement = (globalThis as Record<string, unknown>).Element;
+    const prevHtmlElement = (globalThis as Record<string, unknown>).HTMLElement;
+    class AltStubEl {
+      tagName: string;
+      className = '';
+      dataset: Record<string, string> = {};
+      style: Record<string, string> = {};
+      textContent = '';
+      innerHTML = '';
+      children: AltStubEl[] = [];
+      parentElement: AltStubEl | null = null;
+      attrs: Record<string, string> = {};
+      listeners: Record<string, Array<(e: unknown) => void>> = {};
+      scrollTop = 0;
+      private readonly roleEls = new Map<string, AltStubEl>();
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: AltStubEl): AltStubEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      contains(): boolean {
+        return false;
+      }
+      setAttribute(name: string, val: string): void {
+        this.attrs[name] = val;
+        if (name.startsWith('data-')) {
+          const camel = name
+            .slice(5)
+            .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+          this.dataset[camel] = val;
+        }
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs[name] ?? null;
+      }
+      addEventListener(type: string, fn: (e: unknown) => void): void {
+        (this.listeners[type] ??= []).push(fn);
+      }
+      removeEventListener(type: string, fn: (e: unknown) => void): void {
+        const list = this.listeners[type];
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      closest(sel: string): AltStubEl | null {
+        let cur: AltStubEl | null = this;
+        while (cur) {
+          if (sel === '[data-action]' && cur.dataset.action) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+      querySelector(sel: string): AltStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new AltStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      querySelectorAll(): AltStubEl[] {
+        return [];
+      }
+      dispatchClick(target: AltStubEl): void {
+        for (const fn of this.listeners.click ?? []) {
+          fn({ target });
+        }
+      }
+    }
+    const g = globalThis as Record<string, unknown>;
+    const container = new AltStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement(tag: string) {
+        return new AltStubEl(tag);
+      },
+    };
+    g.Element = AltStubEl;
+    g.HTMLElement = AltStubEl;
+    try {
+      const switchedPaths: string[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+        onSelectBuildPath: (id) => switchedPaths.push(id),
+      });
+      handle.update(iwPathA);
+      const root = container.children[0]!;
+      const detailEl = root.querySelector('[data-role="detail"]')!;
+      expect(detailEl.innerHTML).toContain('data-testid="shop-detail-alt-path-btn"');
+
+      // Simulate clicking ◇ 备选·传令祝祷 ▸ inside detail panel
+      const syntheticAltBtn = new AltStubEl('button');
+      syntheticAltBtn.setAttribute('data-action', 'select-build-path');
+      syntheticAltBtn.setAttribute('data-build-path-id', 'ironwall_bastion_aura');
+      root.dispatchClick(syntheticAltBtn);
+
+      expect(switchedPaths).toEqual(['ironwall_bastion_aura']);
+      expect(detailEl.innerHTML).toContain('★ 路线推荐 · ');
+      expect(detailEl.innerHTML).not.toContain('data-testid="shop-detail-alt-path-btn"');
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
 });
