@@ -17,6 +17,7 @@ import {
   type ItemStats,
   type ItemTier,
 } from '../data/types';
+import type { BattlefieldDoctrineId } from '../sim/contracts';
 import {
   INTEREST_PER_STEP,
   INTEREST_STEP_GOLD,
@@ -96,6 +97,11 @@ export function isItemPassiveImplemented(passiveId?: string): boolean {
   return typeof passiveId === 'string' && IMPLEMENTED_ITEM_PASSIVE_IDS.has(passiveId);
 }
 
+/** 与核心层 `DOCTRINE_PARAMS`（doctrine.ts）对齐的战地军策营市展示常量（不修改标价与结算逻辑） */
+const BOUNTY_WARRANT_INTEREST_PER_STEP = 6;
+const BOUNTY_WARRANT_MAX_INTEREST = 50;
+const QUARTERMASTER_REBATE_GOLD = 85;
+
 export interface ShopPanelInput {
   readonly heroId?: HeroId | (string & {}) | null;
   readonly gold: number;
@@ -103,6 +109,10 @@ export interface ShopPanelInput {
   readonly selectedItemId?: ItemId | (string & {}) | null;
   readonly filter?: ShopFilter;
   readonly shopAccessible?: boolean;
+  /** 当前已激活战地军策（用于同步赏金通缉利息规则与军需返现提示，缺省按基础规则展示） */
+  readonly activeDoctrines?: readonly (BattlefieldDoctrineId | (string & {}))[];
+  /** 当前战场异象波次利息倍率（如疾潮悬赏 1.3；缺省为 1） */
+  readonly waveInterestMult?: number;
 }
 
 export interface ShopInterestViewModel {
@@ -111,6 +121,7 @@ export interface ShopInterestViewModel {
   readonly maxInterest: number;
   readonly stepGold: number;
   readonly interestPerStep: number;
+  readonly interestMult?: number;
   readonly isCapped: boolean;
   readonly nextThresholdGold: number | null;
   readonly goldToNextStep: number;
@@ -249,6 +260,10 @@ export interface ShopPanelViewModel {
   readonly usedSlots: number;
   readonly maxSlots: number;
   readonly interest: ShopInterestViewModel;
+  /** 透传当前已激活战地军策（供 mountShopPanel 内部 selectItem / setFilter 重建 VM 时保真） */
+  readonly activeDoctrines?: readonly (BattlefieldDoctrineId | (string & {}))[];
+  /** 军需返现激活时购买成品装备的返现金币（未激活为 0；不改变标价与扣费） */
+  readonly completedItemRebateGold: number;
   readonly recommendedItemIds: readonly ItemId[];
   readonly allItems: readonly ShopCatalogItemViewModel[];
   readonly filteredItems: readonly ShopCatalogItemViewModel[];
@@ -405,15 +420,44 @@ export function formatItemStats(stats: ItemStats): readonly string[] {
   return labels;
 }
 
-function buildInterestViewModel(gold: number): ShopInterestViewModel {
+interface InterestRuleOptions {
+  readonly hasBountyWarrant?: boolean;
+  readonly waveInterestMult?: number;
+}
+
+function buildInterestViewModel(
+  gold: number,
+  options: InterestRuleOptions = {},
+): ShopInterestViewModel {
   const safeGold = sanitizeGold(gold);
-  const nextWaveInterest = calculatePrepInterest(safeGold);
-  const totalPips = Math.max(1, Math.floor(MAX_INTEREST / INTEREST_PER_STEP));
-  const filledPips = Math.min(
-    totalPips,
-    Math.floor(nextWaveInterest / INTEREST_PER_STEP),
-  );
-  const isCapped = nextWaveInterest >= MAX_INTEREST;
+  const hasBountyWarrant = Boolean(options.hasBountyWarrant);
+  const interestPerStep = hasBountyWarrant
+    ? BOUNTY_WARRANT_INTEREST_PER_STEP
+    : INTEREST_PER_STEP;
+  const rawMaxInterest = hasBountyWarrant
+    ? BOUNTY_WARRANT_MAX_INTEREST
+    : MAX_INTEREST;
+  const safeMult =
+    typeof options.waveInterestMult === 'number' &&
+    Number.isFinite(options.waveInterestMult) &&
+    options.waveInterestMult > 0
+      ? options.waveInterestMult
+      : 1;
+  const rawInterest = hasBountyWarrant
+    ? Math.min(
+        rawMaxInterest,
+        Math.floor(safeGold / INTEREST_STEP_GOLD) * interestPerStep,
+      )
+    : calculatePrepInterest(safeGold);
+  const nextWaveInterest =
+    safeMult === 1 ? rawInterest : Math.round(rawInterest * safeMult);
+  const maxInterest =
+    safeMult === 1 ? rawMaxInterest : Math.round(rawMaxInterest * safeMult);
+  const totalPips = Math.max(1, Math.ceil(rawMaxInterest / interestPerStep));
+  const isCapped = rawInterest >= rawMaxInterest;
+  const filledPips = isCapped
+    ? totalPips
+    : Math.min(totalPips, Math.floor(safeGold / INTEREST_STEP_GOLD));
   const nextThresholdGold = isCapped
     ? null
     : (Math.floor(safeGold / INTEREST_STEP_GOLD) + 1) * INTEREST_STEP_GOLD;
@@ -421,22 +465,25 @@ function buildInterestViewModel(gold: number): ShopInterestViewModel {
     isCapped || nextThresholdGold === null
       ? 0
       : Math.max(0, nextThresholdGold - safeGold);
-  const nextTierInterest = isCapped
-    ? MAX_INTEREST
-    : Math.min(MAX_INTEREST, nextWaveInterest + INTEREST_PER_STEP);
+  const nextRawInterest = isCapped
+    ? rawMaxInterest
+    : Math.min(rawMaxInterest, rawInterest + interestPerStep);
+  const nextTierInterest =
+    safeMult === 1 ? nextRawInterest : Math.round(nextRawInterest * safeMult);
   const progressToNextStepPct = isCapped
     ? 100
     : Math.round(((safeGold % INTEREST_STEP_GOLD) / INTEREST_STEP_GOLD) * 100);
   const hintText = isCapped
-    ? `已达上限（满 +${MAX_INTEREST}g）`
+    ? `已达上限（满 +${maxInterest}g）`
     : `距 +${nextTierInterest}g（${nextThresholdGold}g）差 ${goldToNextStep}g`;
 
   return {
     currentGold: safeGold,
     nextWaveInterest,
-    maxInterest: MAX_INTEREST,
+    maxInterest,
     stepGold: INTEREST_STEP_GOLD,
-    interestPerStep: INTEREST_PER_STEP,
+    interestPerStep,
+    ...(safeMult !== 1 ? { interestMult: safeMult } : {}),
     isCapped,
     nextThresholdGold,
     goldToNextStep,
@@ -704,7 +751,17 @@ export function buildShopPanelViewModel(
     ownedCountMap.set(invId, (ownedCountMap.get(invId) ?? 0) + 1);
   }
 
-  const interest = buildInterestViewModel(safeGold);
+  const activeDoctrineList = Array.isArray(input.activeDoctrines)
+    ? input.activeDoctrines
+    : [];
+  const hasBountyWarrant = activeDoctrineList.includes('bounty_warrant');
+  const completedItemRebateGold = activeDoctrineList.includes('quartermaster_rebate')
+    ? QUARTERMASTER_REBATE_GOLD
+    : 0;
+  const interest = buildInterestViewModel(safeGold, {
+    hasBountyWarrant,
+    waveInterestMult: input.waveInterestMult,
+  });
 
   // 先构建无选中标记的目录项以便决定默认选中件
   const rawCatalogMap = new Map<ItemId, ShopCatalogItemViewModel>();
@@ -950,6 +1007,10 @@ export function buildShopPanelViewModel(
     usedSlots: cleanInventory.length,
     maxSlots: MAX_INVENTORY_SLOTS,
     interest,
+    ...(activeDoctrineList.length > 0
+      ? { activeDoctrines: Object.freeze([...activeDoctrineList]) }
+      : {}),
+    completedItemRebateGold,
     recommendedItemIds,
     allItems,
     filteredItems,
@@ -1540,6 +1601,10 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     detail.savedGold > 0
       ? `<span class="bl-shop-badge bl-shop-badge--saved">已折抵 ${detail.savedGold}g</span>`
       : '';
+  const rebateBadge =
+    detail.isFinished && vm.completedItemRebateGold > 0
+      ? `<span class="bl-shop-badge bl-shop-badge--rebate" data-testid="shop-rebate-badge">军需返现 +${vm.completedItemRebateGold}g</span>`
+      : '';
   const isDuplicateFinished = detail.isFinished && detail.ownedCount >= 1;
   const ownedBadge =
     detail.ownedCount > 0
@@ -1673,6 +1738,7 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
           <span class="bl-shop-badge">${escapeHtml(categoryLabel)}</span>
           ${recBadge}
           ${savedBadge}
+          ${rebateBadge}
           ${ownedBadge}
         </div>
       </div>
@@ -2058,7 +2124,7 @@ export function mountShopPanel(
 
   function render(vm: ShopPanelViewModel): void {
     const capturedFocus = captureShopFocus();
-    const headerKey = `${vm.heroId ?? ''}|${vm.gold}|${vm.interest.nextWaveInterest}|${vm.interest.goldToNextStep}|${Boolean(actions.onClose)}`;
+    const headerKey = `${vm.heroId ?? ''}|${vm.gold}|${vm.interest.nextWaveInterest}|${vm.interest.maxInterest}|${vm.interest.interestPerStep}|${vm.interest.interestMult ?? 1}|${vm.interest.filledPips}/${vm.interest.totalPips}|${vm.interest.goldToNextStep}|${vm.interest.hintText}|${Boolean(actions.onClose)}`;
     if (headerKey !== lastHeaderKey) {
       lastHeaderKey = headerKey;
       const heroPill =
@@ -2075,6 +2141,10 @@ export function mountShopPanel(
         ? '<button type="button" class="bl-shop-close-btn" data-action="close-shop" data-testid="shop-close-btn" aria-label="关闭营市">关闭</button>'
         : '';
 
+      const multSuffix =
+        vm.interest.interestMult !== undefined && vm.interest.interestMult !== 1
+          ? ` ×${Number(vm.interest.interestMult.toFixed(2))}`
+          : '';
       headerEl.innerHTML = `
         <div class="bl-shop-brand">
           <div class="bl-shop-emblem">${renderShopEmblemSvg()}</div>
@@ -2100,7 +2170,7 @@ export function mountShopPanel(
               <div class="bl-shop-interest-fill" style="width:${vm.interest.progressToNextStepPct}%"></div>
             </div>
             <div class="bl-shop-interest-meta">
-              <span>每满 ${vm.interest.stepGold}g 获 +${vm.interest.interestPerStep}g</span>
+              <span>每满 ${vm.interest.stepGold}g 获 +${vm.interest.interestPerStep}g${multSuffix}</span>
               <span>${escapeHtml(vm.interest.hintText)}</span>
             </div>
           </div>
@@ -2218,7 +2288,7 @@ export function mountShopPanel(
       }
     }
 
-    const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
+    const detailKey = `${vm.selectedItemId}|${vm.heroId ?? ''}|${vm.gold}|${vm.shopAccessible}|${vm.completedItemRebateGold}|${invKey}`;
     if (detailKey !== lastDetailKey) {
       lastDetailKey = detailKey;
       detailEl.innerHTML = renderShopDetailHtml(vm);
@@ -2272,6 +2342,8 @@ export function mountShopPanel(
         selectedItemId: itemId,
         filter: currentVm.filter,
         shopAccessible: currentVm.shopAccessible,
+        activeDoctrines: currentVm.activeDoctrines,
+        waveInterestMult: currentVm.interest.interestMult,
       });
       render(currentVm);
     }
@@ -2294,6 +2366,8 @@ export function mountShopPanel(
         ...(preservedId !== undefined ? { selectedItemId: preservedId } : {}),
         filter: nextFilter,
         shopAccessible: currentVm.shopAccessible,
+        activeDoctrines: currentVm.activeDoctrines,
+        waveInterestMult: currentVm.interest.interestMult,
       });
       if (
         currentVm.filteredItems.length > 0 &&

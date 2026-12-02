@@ -669,6 +669,12 @@
   color: #86efac;
 }
 
+.bl-shop-badge--rebate {
+  border-color: rgba(76, 232, 169, 0.72);
+  background: rgba(76, 232, 169, 0.16);
+  color: #6ee7b7;
+}
+
 .bl-shop-badge--rec {
   border-color: var(--bl-shop-ivory);
   background: var(--bl-shop-brass-bright);
@@ -880,7 +886,7 @@
 }
 
 .bl-shop-comp-main[aria-disabled='true'] {
-  cursor: default;
+  cursor: pointer;
 }
 
 .bl-shop-comp-icon {
