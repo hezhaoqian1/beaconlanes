@@ -2395,6 +2395,17 @@ describe('SoundEngine', () => {
     // hero_revived: 3 crystalline starlight notes
     expect(fakeCtx.oscillators.length).toBe(osc0 + 7);
 
+    // Defensive item passive procs: item_lifeline_proc (5 osc) & item_unyielding_proc (3 osc), rate-limited 1.0s
+    fakeCtx.currentTime = 3.0;
+    expect(engine.triggerAlertCue('item_lifeline_proc', 540)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 12);
+    expect(engine.triggerAlertCue('item_lifeline_proc', 545)).toBe(false);
+
+    fakeCtx.currentTime = 3.2;
+    expect(engine.triggerAlertCue('item_unyielding_proc', 552)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 15);
+    expect(engine.triggerAlertCue('item_unyielding_proc', 560)).toBe(false);
+
     engine.dispose();
   });
 });
