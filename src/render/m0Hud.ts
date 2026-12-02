@@ -2151,6 +2151,13 @@ const HUD_CSS = `
   transform: translateY(-1px);
   border-color: rgba(242, 184, 75, 0.72);
 }
+.bl-hud-tower-cell.is-lv2 {
+  border-color: rgba(246, 200, 92, 0.78);
+}
+.bl-hud-tower-cell.is-lv3 {
+  border-color: #fff0b3;
+  box-shadow: 0 0 6px rgba(255, 224, 130, 0.42);
+}
 .bl-hud-tower-cell.is-ruined {
   border-color: rgba(185, 146, 86, 0.5);
   background: rgba(28, 20, 26, 0.88);
@@ -4879,13 +4886,18 @@ export class M0Hud {
             refs.towerPos = null;
             refs.canRebuildNow = false;
             refs.cell.classList.add('is-hidden');
-            refs.cell.classList.remove('is-leaking');
+            refs.cell.classList.remove('is-leaking', 'is-lv2', 'is-lv3');
           }
           continue;
         }
         refs.towerId = tw.id;
         refs.towerPos = tw.pos;
         if (tw.alive) {
+          const rawLv = tw.towerLevel;
+          const towerLv =
+            typeof rawLv === 'number' && Number.isFinite(rawLv)
+              ? Math.max(1, Math.min(3, Math.floor(rawLv)))
+              : 1;
           const hpCeil = Math.ceil(tw.hp);
           const maxHpCeil = Math.ceil(tw.maxHp);
           const shieldCeil = Math.ceil(Math.max(0, tw.shield));
@@ -4894,7 +4906,7 @@ export class M0Hud {
           const isDanger = laneDanger && ratio < 0.99;
           const isWarn = ratio <= 0.6 && ratio > 0.3;
           const isLow = ratio <= 0.3;
-          const stateKey = `a|${tw.id}|${hpCeil}/${maxHpCeil}|s${shieldCeil}|${pct}|${isDanger ? 1 : 0}|${isWarn ? 1 : 0}|${isLow ? 1 : 0}`;
+          const stateKey = `a|${tw.id}|L${towerLv}|${hpCeil}/${maxHpCeil}|s${shieldCeil}|${pct}|${isDanger ? 1 : 0}|${isWarn ? 1 : 0}|${isLow ? 1 : 0}`;
           if (stateKey === refs.lastStateKey) {
             continue;
           }
@@ -4908,6 +4920,8 @@ export class M0Hud {
             'is-building',
             'is-leaking',
           );
+          refs.cell.classList.toggle('is-lv2', towerLv === 2);
+          refs.cell.classList.toggle('is-lv3', towerLv >= 3);
           refs.cell.classList.toggle('is-danger', isDanger);
           refs.fill.classList.remove('is-building');
           if (pct !== refs.lastPct) {
@@ -4916,14 +4930,16 @@ export class M0Hud {
           }
           refs.fill.classList.toggle('is-warn', isWarn);
           refs.fill.classList.toggle('is-low', isLow);
-          const nextText =
-            pct < 100 ? `${TIER_SHORT_LABELS[tier]} ${pct}%` : TIER_SHORT_LABELS[tier];
+          const rankSup = towerLv === 2 ? '²' : towerLv >= 3 ? '³' : '';
+          const tierLabel = `${TIER_SHORT_LABELS[tier]}${rankSup}`;
+          const nextText = pct < 100 ? `${tierLabel} ${pct}%` : tierLabel;
           if (nextText !== refs.lastText) {
             refs.lastText = nextText;
             refs.text.textContent = nextText;
           }
+          const lvTag = towerLv > 1 ? ` Lv.${towerLv}` : '';
           const shieldTag = shieldCeil > 0 ? ` · 护盾 +${shieldCeil}` : '';
-          const nextTitle = `${LANE_LABELS[lane]}${tw.name} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击定位该塔）`;
+          const nextTitle = `${LANE_LABELS[lane]}${tw.name}${lvTag} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击定位该塔）`;
           if (nextTitle !== refs.lastTitle) {
             refs.lastTitle = nextTitle;
             refs.cell.title = nextTitle;
@@ -4946,6 +4962,8 @@ export class M0Hud {
               'is-ruined',
               'is-rebuildable',
               'is-affordable',
+              'is-lv2',
+              'is-lv3',
             );
             refs.cell.classList.add('is-building');
             refs.cell.classList.toggle('is-leaking', isWaveLeaking);
@@ -4978,7 +4996,7 @@ export class M0Hud {
             refs.lastStateKey = stateKey;
             refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
             refs.cell.classList.add('is-ruined');
-            refs.cell.classList.remove('is-hidden', 'is-danger', 'is-building');
+            refs.cell.classList.remove('is-hidden', 'is-danger', 'is-building', 'is-lv2', 'is-lv3');
             refs.cell.classList.toggle('is-rebuildable', isPrep);
             refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
             refs.cell.classList.toggle('is-leaking', isWaveLeaking);

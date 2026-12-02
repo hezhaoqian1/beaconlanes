@@ -1736,6 +1736,63 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         expect(strokes).toContain('#99f6e4');
         expect(strokes).toContain('#ffd966');
         expect(fills).toContain('#fff3c4');
+
+        // Top-right 3-lane tower grid reflects Lv.2 / Lv.3 superscript badges, fortified classes, and cleans up on ruin
+        const midOuterTower = baseView.units.find(
+          (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+        )!;
+        const leftWallTower = baseView.units.find(
+          (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'wall',
+        )!;
+        const findTowerCell = (titleSubstr: string) =>
+          body.findFirst(
+            (el) => el.classList.contains('bl-hud-tower-cell') && el.title.includes(titleSubstr),
+          );
+
+        hud.update(
+          {
+            ...baseView,
+            tick: baseView.tick + 4,
+            units: baseView.units.map((u) => {
+              if (u.id === midOuterTower.id) {
+                return { ...u, towerLevel: 2, hp: Math.round(u.maxHp * 0.8) };
+              }
+              if (u.id === leftWallTower.id) {
+                return { ...u, towerLevel: 3, hp: u.maxHp };
+              }
+              return u;
+            }),
+          },
+          [],
+        );
+
+        const midCell = findTowerCell('中路前哨塔')!;
+        expect(midCell).not.toBeNull();
+        expect(midCell.classList.contains('is-lv2')).toBe(true);
+        expect(midCell.classList.contains('is-lv3')).toBe(false);
+        expect(midCell.children[1]?.textContent).toBe('前² 80%');
+        expect(midCell.title).toContain('Lv.2');
+
+        const leftWallCell = findTowerCell('左翼城墙塔')!;
+        expect(leftWallCell).not.toBeNull();
+        expect(leftWallCell.classList.contains('is-lv3')).toBe(true);
+        expect(leftWallCell.classList.contains('is-lv2')).toBe(false);
+        expect(leftWallCell.children[1]?.textContent).toBe('墙³');
+        expect(leftWallCell.title).toContain('Lv.3');
+
+        // When upgraded tower is destroyed, rank classes are cleared cleanly
+        hud.update(
+          {
+            ...baseView,
+            tick: baseView.tick + 5,
+            units: baseView.units.map((u) =>
+              u.id === leftWallTower.id ? { ...u, towerLevel: 3, alive: false, hp: 0 } : u,
+            ),
+          },
+          [],
+        );
+        expect(leftWallCell.classList.contains('is-lv3')).toBe(false);
+        expect(leftWallCell.classList.contains('is-ruined')).toBe(true);
       } finally {
         hud.destroy();
         if (hadWin) {
