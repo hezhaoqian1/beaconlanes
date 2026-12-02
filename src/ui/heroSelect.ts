@@ -1834,7 +1834,7 @@ export function renderInspectedDossierHtml(
 
         <div class="bl-hs-items-block">
           <div class="bl-hs-section-head">
-            <span class="bl-hs-section-title">${buildPaths.length >= 2 ? '推荐出装路线（2 套）' : '推荐 4 件核心成品出装'}</span>
+            <span class="bl-hs-section-title">${buildPaths.length >= 2 ? `推荐出装路线（${buildPaths.length} 套）` : '推荐 4 件核心成品出装'}</span>
             ${buildPillsHtml}
           </div>
           ${buildSummaryHtml}

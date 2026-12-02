@@ -990,8 +990,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         synergyDoctrines: [
           'grove_hunter',
           'bounty_warrant',
-          'ult_aftershock',
-          'woodland_ambush',
+          'rapid_turrets',
+          'fortify_craft',
         ],
       },
       {
@@ -1007,10 +1007,10 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
           'night_stiletto',
         ],
         synergyDoctrines: [
-          'beacon_resonance',
-          'quartermaster_rebate',
           'companion_protocol',
-          'rapid_turrets',
+          'ult_aftershock',
+          'woodland_ambush',
+          'beacon_resonance',
         ],
       },
     ],

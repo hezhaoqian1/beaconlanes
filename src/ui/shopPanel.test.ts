@@ -4366,6 +4366,7 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     const activeSynHtml = renderShopBuildPathsHtml(activeFortressVm);
     expect(activeSynHtml).toContain('data-testid="shop-build-summary-synergy"');
     expect(activeSynHtml).toContain('连弩哨塔');
+    expect(activeSynHtml).toContain(`title="${escapeHtml(activeFortressVm.activeBuildPath!.summary)}"`);
     expect(activeSynHtml).not.toContain('data-testid="shop-build-synergy-hint"');
 
     // 3. W11 1:1 tie (woodland_ambush -> Path A, rapid_turrets -> Path B): both pills light up cleanly, no force-switch

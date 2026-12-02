@@ -784,8 +784,8 @@ export function buildShopPanelViewModel(
       activeCanonicalDoctrineSet.add(rawDoc as BattlefieldDoctrineId);
     }
   }
-  const hasBountyWarrant = activeDoctrineList.includes('bounty_warrant');
-  const completedItemRebateGold = activeDoctrineList.includes('quartermaster_rebate')
+  const hasBountyWarrant = activeCanonicalDoctrineSet.has('bounty_warrant');
+  const completedItemRebateGold = activeCanonicalDoctrineSet.has('quartermaster_rebate')
     ? QUARTERMASTER_REBATE_GOLD
     : 0;
   const interest = buildInterestViewModel(safeGold, {
@@ -1727,7 +1727,7 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       <div class="bl-shop-build-pills" role="group" aria-label="英雄推荐出装路线切换">${pillsHtml}</div>
       <span class="bl-shop-build-progress" data-testid="shop-build-progress">已成型 ${active.ownedCount}/${active.totalCount}</span>
     </div>
-    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${summaryPrefixHtml}<span class="bl-shop-build-summary-text">${escapeHtml(active.summary)}</span></div>
+    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${summaryPrefixHtml}<span class="bl-shop-build-summary-text" title="${escapeHtml(active.summary)}">${escapeHtml(active.summary)}</span></div>
   `;
 }
 
