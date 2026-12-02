@@ -686,7 +686,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
             const shouldCastW =
               skillW?.targetType === 'ally_or_tower'
                 ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
-                : skillW?.id === 'starspark_w'
+                : skillW?.id === 'starspark_w' || skillW?.id === 'wayweaver_w'
                   ? player.mana >= 75
                   : lowHp;
             const shouldCastR =

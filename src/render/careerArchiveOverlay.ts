@@ -46,6 +46,7 @@ const HERO_DISPLAY_META: Readonly<Record<string, HeroDisplayMeta>> = {
   lanternkeeper: { name: '灯语者', accentHex: '#63dcf2' },
   tidebreaker: { name: '断潮客', accentHex: '#3ed1d6' },
   duskbell: { name: '暮钟', accentHex: '#2dd4bf' },
+  wayweaver: { name: '织路师', accentHex: '#a3e635' },
 };
 
 const STYLE_ELEMENT_ID = 'beaconlanes-career-archive-style';
@@ -236,8 +237,11 @@ const ARCHIVE_CSS = `
 }
 .bl-arch-body {
   display: grid;
-  grid-template-columns: 0.92fr 1.18fr;
+  grid-template-columns: minmax(276px, 0.92fr) minmax(0, 1.28fr);
   gap: 10px;
+}
+.bl-arch-body > .bl-arch-section {
+  min-width: 0;
 }
 .bl-arch-list {
   display: flex;
@@ -263,13 +267,14 @@ const ARCHIVE_CSS = `
   border-radius: 6px;
   background: rgba(19, 28, 58, 0.78);
   border: 1px solid rgba(132, 158, 214, 0.2);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 .bl-arch-hero-ident {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .bl-arch-hero-dot {
   width: 8px;
@@ -280,11 +285,14 @@ const ARCHIVE_CSS = `
 .bl-arch-hero-name {
   font-weight: 800;
   color: #f0f5ff;
+  white-space: nowrap;
 }
 .bl-arch-hero-stats {
   color: #b8ccf0;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bl-arch-run-row {
   display: flex;
@@ -674,6 +682,7 @@ export class CareerArchiveOverlay {
     const totalMatrixCells = HERO_LIST.length * ALL_MAP_IDS.length;
     let clearedCells = 0;
     let hardClearedCells = 0;
+    this.matrixGridEl.style.gridTemplateColumns = `repeat(${Math.max(1, HERO_LIST.length)}, minmax(0, 1fr))`;
     this.matrixGridEl.textContent = '';
 
     for (let h = 0; h < HERO_LIST.length; h++) {
@@ -767,7 +776,7 @@ export class CareerArchiveOverlay {
       empty.textContent = '尚未有主控出征记录。完成任意一局常规或每日守垣后，此处将统计各英雄胜率、最高波次与累计击杀。';
       this.heroesListEl.append(empty);
     } else {
-      const limit = Math.min(heroEntries.length, 7);
+      const limit = Math.min(heroEntries.length, Math.max(7, HERO_LIST.length));
       for (let i = 0; i < limit; i++) {
         const [heroId, stats] = heroEntries[i];
         const meta = getHeroMeta(heroId);
