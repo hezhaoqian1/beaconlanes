@@ -293,6 +293,7 @@ const FALLBACK_HERO_ORDER: readonly HeroId[] = Object.freeze([
   'tidebreaker',
   'nightswallow',
   'lanternkeeper',
+  'wayweaver',
 ]);
 
 const COMPANION_FALLBACK_ORDER: readonly HeroId[] = Object.freeze([
@@ -303,6 +304,7 @@ const COMPANION_FALLBACK_ORDER: readonly HeroId[] = Object.freeze([
   'tidebreaker',
   'nightswallow',
   'lanternkeeper',
+  'wayweaver',
 ]);
 
 const ACTIVE_SKILL_SLOTS: readonly SkillSlot[] = Object.freeze([
@@ -428,7 +430,7 @@ export const COVERAGE_DIMENSIONS: readonly CoverageDimensionMeta[] =
       label: '打断控制',
       shortLabel: '控制',
       roles: Object.freeze(['tank', 'assassin', 'mage', 'support'] as const),
-      missingHint: '缺少打断控制：建议随从编入铁壁、暮钟、夜燕、星火术士或灯语者',
+      missingHint: '缺少打断控制：建议随从编入铁壁、暮钟、夜燕、星火术士、织路师或灯语者',
     }),
     Object.freeze({
       id: 'sustain',

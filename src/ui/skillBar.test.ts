@@ -2086,8 +2086,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     );
   });
 
-  it('[Slice D] exports formatPassiveFormula as single source of truth across all 7 heroes and dynamically syncs passiveRowEl aria-label on hero switch', () => {
-    expect(HERO_LIST).toHaveLength(7);
+  it('[Slice D] exports formatPassiveFormula as single source of truth across all 8 heroes and dynamically syncs passiveRowEl aria-label on hero switch', () => {
+    expect(HERO_LIST).toHaveLength(8);
 
     const liveInput = {
       level: 12,
@@ -2309,9 +2309,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         );
       }
 
-      // 悬停被动浮卡状态下切换英雄，浮卡公式与 aria-label 同步刷新
+      // 悬停被动浮卡状态下切换英雄，浮卡公式与 aria-label 同步刷新（循环末位现为第 8 位英雄织路师）
       handle.setTooltipSlot('P');
-      expect(tooltipEl.innerHTML).toContain(formatPassiveFormula(HERO_MAP.duskbell).formulaText);
+      expect(tooltipEl.innerHTML).toContain(formatPassiveFormula(HERO_MAP.wayweaver).formulaText);
       const ironwallVm = buildSkillBarViewModel(
         makeHeroUnit({ heroId: 'ironwall', level: 6 }),
       )!;
@@ -2384,6 +2384,78 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(nameEl.textContent).toBe(HERO_MAP.tidebreaker.skills.Q.name);
       expect(manaEl.textContent).toBe('45');
       expect(statusTagsEl.innerHTML).not.toContain('二段回潮');
+      handle.destroy();
+    });
+  });
+
+  it('renders Wayweaver compass silhouette, 5 bespoke skill glyphs, passive/active formulas, and HUD telemetry pills', () => {
+    const wwDef = HERO_MAP.wayweaver;
+    const silSvg = renderHeroSilhouetteSvg(wwDef.silhouette, wwDef.signatureColor, wwDef.accentColor);
+    expect(silSvg).toContain('<svg');
+    expect(silSvg).toContain(wwDef.signatureColor);
+
+    const slots: Array<'P' | SkillSlot> = ['P', 'Q', 'W', 'E', 'R'];
+    const glyphSet = new Set(
+      slots.map((slot) => renderSkillGlyphSvg('wayweaver', slot, wwDef.signatureColor)),
+    );
+    expect(glyphSet.size).toBe(5);
+
+    const wwHero = makeHeroUnit({
+      heroId: 'wayweaver',
+      name: wwDef.name,
+      silhouette: toContractSilhouette(wwDef.silhouette),
+      level: 12,
+      hp: 1600,
+      maxHp: 1600,
+      mana: 650,
+      maxMana: 650,
+      abilityPower: 180,
+    });
+    const wwVm = buildSkillBarViewModel(wwHero, {
+      wayweaver: {
+        attacksTowardShuttle: 0,
+        attacksPerShuttle: 4,
+        shuttleReady: true,
+        shuttleDecayRemainingSeconds: 5.2,
+        passiveFlashRemainingSeconds: 1.1,
+        lastPassiveShredApplied: true,
+        pendingQCount: 1,
+        lastQRootedCount: 2,
+        lastQRallyTriggered: true,
+        bannerActive: true,
+        bannerRemainingSeconds: 3.4,
+        bannerTotalDurationSeconds: 5.0,
+        bannerPos: { x: 600, y: 800 },
+        lastEPulledCount: 3,
+        activeArrays: 1,
+        arrayRemainingSeconds: 2.9,
+        arrayTotalDurationSeconds: 4.5,
+        arrayBurstsOnExpire: true,
+        lastRRootedCount: 4,
+        rExpiryFlashRemainingSeconds: 0,
+        lastRExpiryHitCount: 0,
+      },
+    })!;
+
+    expect(wwVm.slots.find((s) => s.slot === 'W')!.activeBuffSeconds).toBeCloseTo(3.4, 2);
+    expect(wwVm.slots.find((s) => s.slot === 'R')!.activeBuffSeconds).toBeCloseTo(2.9, 2);
+    expect(renderSkillBarTooltipHtml(wwVm, 'P')).toContain('织星梭约 115');
+    expect(renderSkillBarTooltipHtml(wwVm, 'Q')).toContain('135码禁锢1.1/1.35/1.6s');
+    expect(renderSkillBarTooltipHtml(wwVm, 'W')).toContain('每跳约');
+    expect(renderSkillBarTooltipHtml(wwVm, 'E')).toContain('聚束牵引65码');
+    expect(renderSkillBarTooltipHtml(wwVm, 'R')).toContain('920码跨路投阵');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      handle.update(wwVm);
+      const root = container.children[0]!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      expect(statusTagsEl.innerHTML).toContain('织星梭就绪 +35码 5.2s');
+      expect(statusTagsEl.innerHTML).toContain('经纬破防 -10%双抗');
+      expect(statusTagsEl.innerHTML).toContain('巡路策旗 3.4s');
+      expect(statusTagsEl.innerHTML).toContain('天枢驰援 2.9s（蓄再震）');
       handle.destroy();
     });
   });

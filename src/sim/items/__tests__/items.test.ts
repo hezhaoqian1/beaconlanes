@@ -887,8 +887,8 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       }).moveSpeed,
     ).toBe(330 + 55 + 15);
 
-    // 4. All 7 heroes' 4-item recommended builds obey unique-max boot-lineage moveSpeed
-    expect(HERO_LIST).toHaveLength(7);
+    // 4. All 8 heroes' 4-item recommended builds obey unique-max boot-lineage moveSpeed
+    expect(HERO_LIST).toHaveLength(8);
     const expectedRecommendedMoveSpeeds: Record<
       string,
       { readonly inCombat: number; readonly ooc: number }
@@ -901,6 +901,7 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       windplume: { inCombat: 188 + 65 + 15, ooc: 188 + 65 + 15 + 45 },
       lanternkeeper: { inCombat: 186 + 55, ooc: 186 + 55 },
       duskbell: { inCombat: 182 + 50, ooc: 182 + 50 + 35 },
+      wayweaver: { inCombat: 188 + 55, ooc: 188 + 55 },
     };
 
     for (const hero of HERO_LIST) {
