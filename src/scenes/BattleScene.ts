@@ -66,7 +66,12 @@ import {
   type WayweaverRenderHint,
   type WindplumeRenderHint,
 } from '../render/battlefieldRenderer.ts';
-import { M0Hud, type SkillCardSpec } from '../render/m0Hud.ts';
+import {
+  M0Hud,
+  MINIMAP_LONG_RANGE_THRESHOLD,
+  type MinimapSkillRangePreview,
+  type SkillCardSpec,
+} from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
 import {
   loadOnboardingCompleted,
@@ -378,6 +383,13 @@ export class BattleScene extends Phaser.Scene {
   private lanePeekTimer = 0;
   private lanePeekHold = false;
   private readonly tempWorldPoint = new Phaser.Math.Vector2();
+  private readonly minimapRangeTargetScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly minimapRangePreviewScratch: {
+    range: number;
+    colorHex: string;
+    aoeRadius: number;
+    targetPos: Vec2 | null;
+  } = { range: 0, colorHex: '#a3e635', aoeRadius: 0, targetPos: null };
 
   private hoveredSkill: SkillSlot | null = null;
   private activeCastPreviewSlot: SkillSlot | null = null;
@@ -793,6 +805,26 @@ export class BattleScene extends Phaser.Scene {
 
     const aimPreview =
       this.prepCamp.isOpen() || this.doctrineChooser?.isOpen() ? null : this.buildAimPreview();
+    if (
+      aimPreview !== null &&
+      aimPreview.targetType !== 'self' &&
+      aimPreview.range >= MINIMAP_LONG_RANGE_THRESHOLD
+    ) {
+      this.minimapRangeTargetScratch.x = aimPreview.targetPos.x;
+      this.minimapRangeTargetScratch.y = aimPreview.targetPos.y;
+      this.minimapRangePreviewScratch.range = aimPreview.range;
+      const previewColor = aimPreview.color ?? 0xa3e635;
+      this.minimapRangePreviewScratch.colorHex = `#${((previewColor >>> 0) & 0xffffff)
+        .toString(16)
+        .padStart(6, '0')}`;
+      this.minimapRangePreviewScratch.aoeRadius = aimPreview.aoeRadius ?? 0;
+      this.minimapRangePreviewScratch.targetPos = this.minimapRangeTargetScratch;
+      this.hud.setMinimapSkillRangePreview?.(
+        this.minimapRangePreviewScratch as MinimapSkillRangePreview,
+      );
+    } else {
+      this.hud.setMinimapSkillRangePreview?.(null);
+    }
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);

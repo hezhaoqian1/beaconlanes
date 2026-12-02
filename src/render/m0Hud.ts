@@ -107,6 +107,14 @@ const MINIMAP_CSS_W = 164;
 const MINIMAP_CSS_H = 224;
 const MINIMAP_PAD = 10;
 const MINIMAP_PING_TICKS = 72;
+export const MINIMAP_LONG_RANGE_THRESHOLD = 550;
+
+export interface MinimapSkillRangePreview {
+  readonly range: number;
+  readonly colorHex: string;
+  readonly aoeRadius?: number;
+  readonly targetPos?: Vec2 | null;
+}
 
 export interface MinimapProjection {
   readonly scale: number;
@@ -1663,6 +1671,22 @@ const HUD_CSS = `
   border-color: rgba(255, 92, 120, 0.42);
   background: rgba(54, 15, 28, 0.62);
 }
+.bl-hud-lane-tier.is-lv2 {
+  border-color: rgba(242, 198, 102, 0.52);
+  background: rgba(28, 30, 52, 0.78);
+}
+.bl-hud-lane-tier.is-lv2 .bl-hud-lane-tier-lbl {
+  color: #ffe399;
+  font-weight: 700;
+}
+.bl-hud-lane-tier.is-lv3 {
+  border-color: rgba(255, 232, 163, 0.72);
+  background: rgba(40, 36, 56, 0.84);
+}
+.bl-hud-lane-tier.is-lv3 .bl-hud-lane-tier-lbl {
+  color: #fff3c4;
+  font-weight: 800;
+}
 .bl-hud-lane-tier-row {
   display: flex;
   align-items: center;
@@ -2631,6 +2655,7 @@ interface EdgeAlertRefs {
   titleEl: HTMLSpanElement;
   subEl: HTMLSpanElement;
   lastKey: string;
+  focusPos: Vec2 | null;
 }
 
 interface BreachChipRefs {
@@ -2888,6 +2913,13 @@ export class M0Hud {
   private lastEndModalKey = '';
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
+  private minimapSkillRangeActive = false;
+  private minimapSkillRangeVal = 0;
+  private minimapSkillRangeColor = '#a3e635';
+  private minimapSkillRangeAoe = 0;
+  private minimapSkillRangeHasTarget = false;
+  private minimapSkillRangeTargetX = 0;
+  private minimapSkillRangeTargetY = 0;
   private readonly minimapSegLensScratch: number[] = [];
   private lastMinimapProjection: MinimapProjection = computeMinimapProjection(
     MINIMAP_CSS_W,
@@ -3036,9 +3068,15 @@ export class M0Hud {
       this.swallowPointerDown(alertBtn);
       this.bindListener(alertBtn, 'click', () => {
         alertBtn.blur();
+        const ref = this.edgeAlerts[lane];
+        if (ref.focusPos && this.callbacks.onFocusPoint) {
+          this.notifyOnboardingAction('focused_lane');
+          this.callbacks.onFocusPoint(ref.focusPos);
+          return;
+        }
         this.callbacks.onFocusLane?.(lane);
       });
-      edgePartial[lane] = { button: alertBtn, titleEl, subEl, lastKey: '' };
+      edgePartial[lane] = { button: alertBtn, titleEl, subEl, lastKey: '', focusPos: null };
     }
     this.edgeAlerts = edgePartial as Record<LaneId, EdgeAlertRefs>;
 
@@ -4045,6 +4083,8 @@ export class M0Hud {
     this.lastRebuildBtnText = '';
     this.lastRebuildBtnTitle = '';
     this.minimapFrameSkip = 0;
+    this.minimapSkillRangeActive = false;
+    this.minimapSkillRangeHasTarget = false;
     this.endMinimapDrag(false);
     this.minimapPingPos = null;
     this.minimapPingTick = -99999;
@@ -4108,6 +4148,7 @@ export class M0Hud {
       const edgeRef = this.edgeAlerts[lane];
       edgeRef.button.classList.remove('is-visible', 'is-critical');
       edgeRef.lastKey = '';
+      edgeRef.focusPos = null;
       const chipRef = this.breachChips[lane];
       chipRef.button.classList.remove('is-visible', 'is-leaking', 'is-rebuilding');
       chipRef.button.dataset.state = 'hidden';
@@ -4379,6 +4420,58 @@ export class M0Hud {
         chip.textContent = tag.label;
         chip.title = tag.hint;
       }
+    }
+  }
+
+  setMinimapSkillRangePreview(preview: MinimapSkillRangePreview | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (
+      !preview ||
+      !Number.isFinite(preview.range) ||
+      preview.range < MINIMAP_LONG_RANGE_THRESHOLD
+    ) {
+      if (this.minimapSkillRangeActive) {
+        this.minimapSkillRangeActive = false;
+        this.minimapSkillRangeHasTarget = false;
+        this.minimapFrameSkip = 0;
+      }
+      return;
+    }
+    const nextColor =
+      typeof preview.colorHex === 'string' && preview.colorHex.length > 0
+        ? preview.colorHex
+        : '#a3e635';
+    const nextAoe =
+      typeof preview.aoeRadius === 'number' && Number.isFinite(preview.aoeRadius) && preview.aoeRadius > 0
+        ? preview.aoeRadius
+        : 0;
+    const hasTarget =
+      preview.targetPos !== null &&
+      preview.targetPos !== undefined &&
+      Number.isFinite(preview.targetPos.x) &&
+      Number.isFinite(preview.targetPos.y);
+    const nextTx = hasTarget ? preview.targetPos!.x : 0;
+    const nextTy = hasTarget ? preview.targetPos!.y : 0;
+    const changed =
+      !this.minimapSkillRangeActive ||
+      this.minimapSkillRangeVal !== preview.range ||
+      this.minimapSkillRangeColor !== nextColor ||
+      this.minimapSkillRangeAoe !== nextAoe ||
+      this.minimapSkillRangeHasTarget !== hasTarget ||
+      (hasTarget &&
+        (Math.abs(this.minimapSkillRangeTargetX - nextTx) > 4 ||
+          Math.abs(this.minimapSkillRangeTargetY - nextTy) > 4));
+    this.minimapSkillRangeActive = true;
+    this.minimapSkillRangeVal = preview.range;
+    this.minimapSkillRangeColor = nextColor;
+    this.minimapSkillRangeAoe = nextAoe;
+    this.minimapSkillRangeHasTarget = hasTarget;
+    this.minimapSkillRangeTargetX = nextTx;
+    this.minimapSkillRangeTargetY = nextTy;
+    if (changed) {
+      this.minimapFrameSkip = 0;
     }
   }
 
@@ -5319,13 +5412,15 @@ export class M0Hud {
           ? status.leakKind === 'bypass'
             ? '漏怪!'
             : '漏兵!'
-          : status.urgency === 'critical'
-            ? '告急!'
-            : status.missingTowers > 0
-              ? '缺口'
-              : status.urgency === 'pressure'
-                ? '承压'
-                : '稳固';
+          : status.hasBoss && status.reason !== '烽火台受袭'
+            ? '★首领!'
+            : status.urgency === 'critical'
+              ? '告急!'
+              : status.missingTowers > 0
+                ? '缺口'
+                : status.urgency === 'pressure'
+                  ? '承压'
+                  : '稳固';
         const pillText = `${LANE_LABELS[lane]} ${tag}`;
         if (pillText !== this.lastLanePillText[lane]) {
           this.lastLanePillText[lane] = pillText;
@@ -5359,41 +5454,98 @@ export class M0Hud {
         pill.classList.toggle('is-critical', av.owner === 'enemy' || av.control < -0.5);
       }
 
-      // 3. Screen-edge offscreen lane danger warnings (active enemies / leaking / critical)
+      // 3. Screen-edge offscreen lane / Boss / Map-2 Astral Altar & Beacon danger warnings
       // Suppress redundant top-center mid edge alert when top-center breach chip already announces mid lane.
       const edgeRef = this.edgeAlerts[lane];
-      const hasActionableOffscreenThreat =
-        status.isLeaking ||
-        status.urgency === 'critical' ||
-        (view.phase === 'wave' && status.urgency === 'pressure' && status.enemyCount > 0);
-      const duplicateTopBreach = lane === 'mid' && showBreachChip;
-      const showEdge =
-        isMultiLane &&
-        active &&
-        isPlaying &&
-        !duplicateTopBreach &&
-        hasActionableOffscreenThreat &&
-        isPointOutsideViewport(status.focusPos, viewport);
+      let showEdge = false;
+      let edgeCritical = false;
+      let edgeTitle = '';
+      let edgeSub = '';
+      let edgeFocusPos: Vec2 | null = null;
+
+      if (isMultiLane && active && isPlaying) {
+        const hasActionableOffscreenThreat =
+          status.isLeaking ||
+          status.hasBoss ||
+          status.urgency === 'critical' ||
+          (view.phase === 'wave' && status.urgency === 'pressure' && status.enemyCount > 0);
+        const duplicateTopBreach = lane === 'mid' && showBreachChip;
+        showEdge =
+          !duplicateTopBreach &&
+          hasActionableOffscreenThreat &&
+          isPointOutsideViewport(status.focusPos, viewport);
+        if (showEdge) {
+          edgeCritical = status.urgency === 'critical';
+          edgeTitle = status.isLeaking
+            ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}${status.leakKind === 'bypass' ? '漏怪！' : '漏兵！'}`
+            : status.hasBoss && status.reason !== '烽火台受袭'
+              ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}首领！`
+              : status.urgency === 'critical'
+                ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}告急！`
+                : `${arrowByLane[lane]} ${LANE_LABELS[lane]}承压`;
+          edgeSub = status.isLeaking
+            ? `${status.reason} (${status.leakingEnemyCount}敌)`
+            : status.reason;
+        }
+      } else if (isMultiLane && !active && lane === 'mid' && isPlaying && this.currentAltarView) {
+        const av = this.currentAltarView;
+        if (
+          view.phase === 'wave' &&
+          status.urgency === 'critical' &&
+          status.reason === '烽火台受袭' &&
+          isPointOutsideViewport(status.focusPos, viewport)
+        ) {
+          showEdge = true;
+          edgeCritical = true;
+          edgeTitle = '▲ 烽火台受袭！';
+          edgeSub = '敌军攻打烽火台·速回援';
+          edgeFocusPos = status.focusPos;
+        } else if (status.hasBoss && isPointOutsideViewport(status.focusPos, viewport)) {
+          showEdge = true;
+          edgeCritical = true;
+          edgeTitle = '▲ 中轴首领！';
+          edgeSub = status.reason;
+          edgeFocusPos = status.focusPos;
+        } else if (
+          view.phase === 'wave' &&
+          av.active &&
+          isPointOutsideViewport(av.pos, viewport)
+        ) {
+          if (av.owner === 'enemy' && av.buffRemainingTicks > 0) {
+            showEdge = true;
+            edgeCritical = true;
+            edgeTitle = '▲ 星坛失守！';
+            edgeSub = '夜潮蚀坛·敌军狂涌!';
+            edgeFocusPos = av.pos;
+          } else if (av.contested) {
+            showEdge = true;
+            edgeCritical = false;
+            edgeTitle = '▲ 星坛争夺';
+            edgeSub = '中轴星坛激战中';
+            edgeFocusPos = av.pos;
+          } else if (av.owner === 'neutral' && av.enemiesInside > 0 && av.control <= -35) {
+            showEdge = true;
+            edgeCritical = true;
+            edgeTitle = '▲ 星坛遭夺！';
+            edgeSub = '敌军正在夺取星渊古坛';
+            edgeFocusPos = av.pos;
+          }
+        }
+      }
+
       if (lane === 'mid' && showEdge) {
         topEdgeAlertVisible = true;
       }
 
+      edgeRef.focusPos = showEdge ? edgeFocusPos : null;
       edgeRef.button.classList.toggle('is-visible', showEdge);
-      edgeRef.button.classList.toggle('is-critical', showEdge && status.urgency === 'critical');
+      edgeRef.button.classList.toggle('is-critical', showEdge && edgeCritical);
       if (showEdge) {
-        const title = status.isLeaking
-          ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}${status.leakKind === 'bypass' ? '漏怪！' : '漏兵！'}`
-          : status.urgency === 'critical'
-            ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}告急！`
-            : `${arrowByLane[lane]} ${LANE_LABELS[lane]}承压`;
-        const sub = status.isLeaking
-          ? `${status.reason} (${status.leakingEnemyCount}敌)`
-          : status.reason;
-        const nextKey = `${title}|${sub}`;
+        const nextKey = `${edgeTitle}|${edgeSub}`;
         if (nextKey !== edgeRef.lastKey) {
           edgeRef.lastKey = nextKey;
-          edgeRef.titleEl.textContent = title;
-          edgeRef.subEl.textContent = sub;
+          edgeRef.titleEl.textContent = edgeTitle;
+          edgeRef.subEl.textContent = edgeSub;
         }
       }
     }
@@ -5956,22 +6108,46 @@ export class M0Hud {
           const tierInfo = laneData.tiers[t];
           const tierEl = document.createElement('div');
           tierEl.className = 'bl-hud-lane-tier';
+          const rawLv = tierInfo.towerLevel;
+          const towerLv =
+            tierInfo.alive && typeof rawLv === 'number' && Number.isFinite(rawLv)
+              ? Math.max(1, Math.min(3, Math.floor(rawLv)))
+              : 1;
           if (!tierInfo.alive) {
             tierEl.classList.add('is-lost');
-          } else if (tierInfo.hpPct < 60) {
-            tierEl.classList.add('is-mid');
+          } else {
+            if (tierInfo.hpPct < 60) {
+              tierEl.classList.add('is-mid');
+            }
+            if (towerLv >= 3) {
+              tierEl.classList.add('is-lv3');
+            } else if (towerLv === 2) {
+              tierEl.classList.add('is-lv2');
+            }
           }
           const row = document.createElement('div');
           row.className = 'bl-hud-lane-tier-row';
           const lbl = document.createElement('span');
           lbl.className = 'bl-hud-lane-tier-lbl';
-          lbl.textContent = TIER_SHORT[tierInfo.tier];
+          lbl.textContent =
+            towerLv >= 3
+              ? `${TIER_SHORT[tierInfo.tier]}³`
+              : towerLv === 2
+                ? `${TIER_SHORT[tierInfo.tier]}²`
+                : TIER_SHORT[tierInfo.tier];
           const val = document.createElement('span');
           val.className = 'bl-hud-lane-tier-val';
           if (tierInfo.alive) {
             val.textContent = `${tierInfo.hpPct}%`;
+            const tips: string[] = [];
+            if (towerLv >= 2) {
+              tips.push(`Lv.${towerLv} 加固防塔`);
+            }
             if (tierInfo.rebuiltCount > 0) {
-              tierEl.title = `曾重建 ${tierInfo.rebuiltCount} 次`;
+              tips.push(`曾重建 ${tierInfo.rebuiltCount} 次`);
+            }
+            if (tips.length > 0) {
+              tierEl.title = tips.join(' · ');
             }
           } else {
             val.textContent = tierInfo.lostWave !== null ? `W${tierInfo.lostWave}破` : '已毁';
@@ -6246,7 +6422,7 @@ export class M0Hud {
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
     const activeDoctrines = view.doctrines?.active ?? [];
-    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? `r1:f${report.fortifiedTowersAlive}` : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -6314,7 +6490,9 @@ export class M0Hud {
       report && report.mapId === 'twin_altar'
         ? ` · 星坛 ${report.altarAllyCaptures}胜/${report.altarEnemyCaptures}失`
         : '';
-    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}`;
+    const fortifiedSuffix =
+      report && report.fortifiedTowersAlive > 0 ? ` · 加固 ${report.fortifiedTowersAlive}座` : '';
+    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}${fortifiedSuffix}`;
     const mapCfg = getBattlefieldMapConfig(report?.mapId);
     const mapPrefix = report && report.mapId !== 'three_lane' ? `${mapCfg.name} · ` : '';
     if (this.currentModalSeed !== view.seed) {
@@ -6991,11 +7169,33 @@ export class M0Hud {
         ctx.beginPath();
         ctx.arc(mx, my, 5.5 + pulse * 4.5, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.fillStyle = '#62e6c5';
+        ctx.beginPath();
+        ctx.arc(mx, my, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Milestone Boss: pulsing danger-red threat ring + bold magenta-crimson diamond crown
+        ctx.strokeStyle = `rgba(255, 59, 92, ${(0.88 - pulse * 0.38).toFixed(2)})`;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.arc(mx, my, 6.2 + pulse * 4.8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ff4f86';
+        ctx.strokeStyle = '#ffd1e0';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - 5.0);
+        ctx.lineTo(mx + 5.0, my);
+        ctx.lineTo(mx, my + 5.0);
+        ctx.lineTo(mx - 5.0, my);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff5f8';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.6, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.fillStyle = u.kind === 'beast' ? '#62e6c5' : '#e07aff';
-      ctx.beginPath();
-      ctx.arc(mx, my, 4, 0, Math.PI * 2);
-      ctx.fill();
     }
 
     // Towers (amber dot scaled by HP ratio; crimson breach pulse when lane is leaking)
@@ -7106,15 +7306,76 @@ export class M0Hud {
       ctx.strokeRect(bx - 5.5, by - 5.5, 11, 11);
     }
 
-    // Heroes (player hero = bright cyan-white marker with halo)
+    // Heroes (player hero = bright cyan-white marker with halo; companions show low-HP amber halo & fallen cross)
     for (let i = 0; i < heroes.length; i++) {
       const hr = heroes[i];
-      if (!hr.alive) {
-        continue;
-      }
       const hx = mapX(hr.pos.x);
       const hy = mapY(hr.pos.y);
-      if (hr.isPlayer || hr.id === view.playerHeroId) {
+      const isPlayerHero = Boolean(hr.isPlayer || hr.id === view.playerHeroId);
+      if (!hr.alive) {
+        ctx.strokeStyle = isPlayerHero ? '#8cecff' : '#9aa8cc';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(hx - 2.2, hy - 2.2);
+        ctx.lineTo(hx + 2.2, hy + 2.2);
+        ctx.moveTo(hx + 2.2, hy - 2.2);
+        ctx.lineTo(hx - 2.2, hy + 2.2);
+        ctx.stroke();
+        continue;
+      }
+      if (isPlayerHero) {
+        if (
+          this.minimapSkillRangeActive &&
+          (view.phase === 'prep' || view.phase === 'wave')
+        ) {
+          const reachR = this.minimapSkillRangeVal * scale;
+          if (reachR >= 12) {
+            ctx.save();
+            ctx.globalAlpha = 0.08;
+            ctx.fillStyle = this.minimapSkillRangeColor;
+            ctx.beginPath();
+            ctx.arc(hx, hy, reachR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.globalAlpha = 0.86;
+            ctx.strokeStyle = this.minimapSkillRangeColor;
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash?.([4, 3]);
+            ctx.beginPath();
+            ctx.arc(hx, hy, reachR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash?.([]);
+
+            if (this.minimapSkillRangeHasTarget) {
+              const tx = mapX(this.minimapSkillRangeTargetX);
+              const ty = mapY(this.minimapSkillRangeTargetY);
+              ctx.globalAlpha = 0.36;
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(hx, hy);
+              ctx.lineTo(tx, ty);
+              ctx.stroke();
+
+              if (this.minimapSkillRangeAoe > 0) {
+                const aoeR = clamp(this.minimapSkillRangeAoe * scale, 4, 30);
+                ctx.globalAlpha = 0.22;
+                ctx.fillStyle = this.minimapSkillRangeColor;
+                ctx.beginPath();
+                ctx.arc(tx, ty, aoeR, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 0.9;
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.arc(tx, ty, aoeR, 0, Math.PI * 2);
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
+          }
+        }
         ctx.fillStyle = 'rgba(130, 245, 255, 0.28)';
         ctx.beginPath();
         ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);
@@ -7127,6 +7388,13 @@ export class M0Hud {
         ctx.lineWidth = 1.4;
         ctx.stroke();
       } else {
+        if (hr.maxHp > 0 && hr.hp / hr.maxHp <= 0.35) {
+          ctx.strokeStyle = '#ffb84d';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5.2 + pulse * 1.4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.fillStyle = toHexColor(hr.accentColor, '#7fe0c8');
         ctx.beginPath();
         ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);

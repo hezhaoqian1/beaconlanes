@@ -1878,4 +1878,369 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       }
     });
   });
+
+  it('surfaces offscreen Milestone Boss edge/pill/minimap alerts and Map-2 Astral Altar & Beacon top-edge alerts', () => {
+      withFakeDom(({ body }) => {
+        const world = new SimWorld({
+          seed: 707,
+          mode: 'standard_three_lane',
+          mapId: 'twin_altar',
+          heroIds: ['windplume', 'ironwall', 'starspark'],
+        });
+        const baseView = world.getWorldView();
+        const baseAltar = world.getAltarView()!;
+        const focusedPoints: Array<{ x: number; y: number }> = [];
+        const strokes: string[] = [];
+        const fills: string[] = [];
+        let strokeStyle = '';
+        let fillStyle = '';
+        const mockCtx = {
+          get strokeStyle() {
+            return strokeStyle;
+          },
+          set strokeStyle(v: string) {
+            strokeStyle = v;
+          },
+          get fillStyle() {
+            return fillStyle;
+          },
+          set fillStyle(v: string) {
+            fillStyle = v;
+          },
+          lineWidth: 1,
+          lineCap: 'butt',
+          lineJoin: 'miter',
+          setTransform: () => {},
+          save: () => {},
+          restore: () => {},
+          clearRect: () => {},
+          fillRect: () => {},
+          strokeRect: () => {},
+          beginPath: () => {},
+          closePath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          arc: () => {},
+          fill: () => {
+            fills.push(fillStyle);
+          },
+          stroke: () => {
+            strokes.push(strokeStyle);
+          },
+          setLineDash: () => {},
+        };
+        const gWin = globalThis as unknown as { window?: unknown };
+        const hadWin = 'window' in gWin;
+        const prevWin = gWin.window;
+        gWin.window = {
+          setTimeout: () => 0,
+          clearTimeout: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          devicePixelRatio: 1,
+        };
+
+        const hud = new M0Hud(
+          {
+            onCastSkill: () => {},
+            onStartWaveEarly: () => {},
+            onRepairTower: () => {},
+            onRebuildTower: () => {},
+            onToggleMute: () => {},
+            onRestart: () => {},
+            onFocusPoint: (pos) => focusedPoints.push({ x: pos.x, y: pos.y }),
+          },
+          { container: body as unknown as HTMLElement },
+        );
+        (hud as unknown as { minimapCtx: unknown }).minimapCtx = mockCtx;
+
+        try {
+          const altarPos = { x: baseAltar.pos.x, y: baseAltar.pos.y };
+          const beacon = baseView.units.find((u) => u.id === baseView.beaconId)!;
+          const leftViewport = { x: 0, y: 0, width: 420, height: 600 };
+
+          // 1. Offscreen Milestone Boss on Right lane triggers right edge alert, lane pill, and Boss minimap diamond crown
+          const rightBoss = {
+            ...baseView.units[0],
+            id: 99101,
+            kind: 'boss' as const,
+            team: 'enemy' as const,
+            name: '铁颚裂城兽',
+            lane: 'right' as const,
+            pos: { x: 1020, y: 260 },
+            vel: { x: 0, y: 0 },
+            facing: Math.PI / 2,
+            radius: 34,
+            hp: 4000,
+            maxHp: 4000,
+            alive: true,
+            level: 5,
+            statuses: [],
+          };
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'enemy',
+            control: -100,
+            contested: false,
+            buffRemainingTicks: 600,
+            enemiesInside: 2,
+            enemyCaptures: 1,
+          });
+
+          const waveView = {
+            ...baseView,
+            phase: 'wave' as const,
+            tick: baseView.tick + 10,
+            units: [...baseView.units, rightBoss],
+          };
+          strokes.length = 0;
+          fills.length = 0;
+          hud.update(waveView, [], leftViewport);
+          hud.update({ ...waveView, tick: waveView.tick + 1 }, [], leftViewport);
+
+          const rightEdge = body.findFirst(
+            (el) => el.classList.contains('bl-hud-edge-alert') && el.classList.contains('is-right'),
+          )!;
+          expect(rightEdge.classList.contains('is-visible')).toBe(true);
+          expect(rightEdge.classList.contains('is-critical')).toBe(true);
+          expect(rightEdge.children[0]?.textContent).toBe('► 右翼首领！');
+          expect(rightEdge.children[1]?.textContent).toBe('★ 铁颚裂城兽压境!');
+          expect(fills).toContain('#ff4f86');
+          expect(strokes).toContain('#ffd1e0');
+          expect(fills).toContain('#fff5f8');
+
+          const rightPill = body.findFirst(
+            (el) => el.classList.contains('bl-hud-lane-pill') && el.textContent.includes('右翼'),
+          )!;
+          expect(rightPill.textContent).toBe('右翼 ★首领!');
+
+          // 2. Map-2 offscreen enemy-held Astral Altar surge triggers top-edge alert & pans to Altar on click
+          const topEdge = body.findFirst(
+            (el) => el.classList.contains('bl-hud-edge-alert') && el.classList.contains('is-top'),
+          )!;
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.classList.contains('is-critical')).toBe(true);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 星坛失守！');
+          expect(topEdge.children[1]?.textContent).toBe('夜潮蚀坛·敌军狂涌!');
+          topEdge.dispatch('click');
+          expect(focusedPoints[focusedPoints.length - 1]).toEqual(altarPos);
+
+          // 2b. Neutral Altar with enemies pushing past -35% control triggers critical capture alert
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'neutral',
+            control: -45,
+            contested: false,
+            buffRemainingTicks: 0,
+            enemiesInside: 2,
+            allyHeroesInside: 0,
+          });
+          hud.update({ ...waveView, tick: waveView.tick + 2 }, [], leftViewport);
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.classList.contains('is-critical')).toBe(true);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 星坛遭夺！');
+
+          // 2c. Contested Altar prioritizes non-critical contested alert even when control <= -35
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'neutral',
+            control: -45,
+            contested: true,
+            buffRemainingTicks: 0,
+            enemiesInside: 2,
+            allyHeroesInside: 1,
+          });
+          hud.update({ ...waveView, tick: waveView.tick + 3 }, [], leftViewport);
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.classList.contains('is-critical')).toBe(false);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 星坛争夺');
+
+          // 2d. Once raiders are cleared (enemiesInside === 0, neutral), residual negative control does NOT leave false red alarm
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'neutral',
+            control: -45,
+            contested: false,
+            buffRemainingTicks: 0,
+            enemiesInside: 0,
+            allyHeroesInside: 0,
+          });
+          hud.update({ ...waveView, tick: waveView.tick + 4 }, [], leftViewport);
+          expect(topEdge.classList.contains('is-visible')).toBe(false);
+
+          // 3. Map-2 offscreen Beacon under attack escalates top-edge alert & pans to Beacon on click
+          hud.update(
+            { ...waveView, tick: waveView.tick + 5 },
+            [
+              {
+                type: 'damage',
+                tick: waveView.tick + 5,
+                sourceId: 999,
+                targetId: beacon.id,
+                amount: 45,
+                blocked: 0,
+                damageType: 'physical',
+                pos: beacon.pos,
+              },
+            ],
+            leftViewport,
+          );
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 烽火台受袭！');
+          topEdge.dispatch('click');
+          expect(focusedPoints[focusedPoints.length - 1]).toEqual({ x: beacon.pos.x, y: beacon.pos.y });
+
+          // 4. Transitioning to prep clears Beacon & Altar combat edge alerts immediately (even within 3s of hit)
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'enemy',
+            control: -100,
+            contested: false,
+            buffRemainingTicks: 600,
+          });
+          hud.update(
+            { ...baseView, phase: 'prep', tick: waveView.tick + 6 },
+            [],
+            leftViewport,
+          );
+          expect(topEdge.classList.contains('is-visible')).toBe(false);
+
+          // 5. Settlement modal displays Lv.2/Lv.3 superscript tower ranks, gilded classes, combined tooltip, and fortified count
+          const baseSummary = world.getMatchSummary();
+          const fortifiedSummary = {
+            ...baseSummary,
+            fortifiedTowersAlive: 2,
+            lanes: baseSummary.lanes.map((laneData, idx) =>
+              idx === 0
+                ? {
+                    ...laneData,
+                    tiers: laneData.tiers.map((ti) =>
+                      ti.tier === 'outer'
+                        ? { ...ti, alive: true, hpPct: 92, towerLevel: 2 }
+                        : ti.tier === 'wall'
+                          ? { ...ti, alive: true, hpPct: 100, towerLevel: 3, rebuiltCount: 1 }
+                          : ti,
+                    ),
+                  }
+                : laneData,
+            ),
+          };
+          hud.setSettlementSummary(null, fortifiedSummary);
+          hud.update({ ...baseView, phase: 'victory', tick: waveView.tick + 10 }, []);
+
+          const lv2Tile = body.findFirst(
+            (el) => el.classList.contains('bl-hud-lane-tier') && el.classList.contains('is-lv2'),
+          )!;
+          expect(lv2Tile).not.toBeNull();
+          expect(lv2Tile.children[0]?.children[0]?.textContent).toBe('前哨²');
+          expect(lv2Tile.title).toBe('Lv.2 加固防塔');
+
+          const lv3Tile = body.findFirst(
+            (el) => el.classList.contains('bl-hud-lane-tier') && el.classList.contains('is-lv3'),
+          )!;
+          expect(lv3Tile).not.toBeNull();
+          expect(lv3Tile.children[0]?.children[0]?.textContent).toBe('城墙³');
+          expect(lv3Tile.title).toBe('Lv.3 加固防塔 · 曾重建 1 次');
+
+          const modalMeta = body.findFirst((el) => el.classList.contains('bl-hud-modal-meta'))!;
+          expect(modalMeta.textContent).toContain('加固 2座');
+
+          // 6. Long-range ultimate (>= 550) projects tactical dashed reach & AoE impact ring on minimap,
+          //    short-range skills (< 550) are ignored, and reset() clears preview cleanly
+          hud.reset();
+          strokes.length = 0;
+          fills.length = 0;
+          hud.setMinimapSkillRangePreview({
+            range: 400,
+            colorHex: '#123456',
+            aoeRadius: 120,
+            targetPos: { x: 400, y: 600 },
+          });
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 20 }, []);
+          expect(strokes).not.toContain('#123456');
+
+          strokes.length = 0;
+          fills.length = 0;
+          hud.setMinimapSkillRangePreview({
+            range: 920,
+            colorHex: '#a3e635',
+            aoeRadius: 240,
+            targetPos: { x: 260, y: 740 },
+          });
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 21 }, []);
+          expect(strokes).toContain('#a3e635');
+          expect(fills).toContain('#a3e635');
+
+          // Clearing preview stops rendering immediately on next frame
+          strokes.length = 0;
+          fills.length = 0;
+          hud.setMinimapSkillRangePreview(null);
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 22 }, []);
+          expect(strokes).not.toContain('#a3e635');
+
+          // Calling reset() while preview is active clears it cleanly with zero cross-match leak
+          hud.setMinimapSkillRangePreview({
+            range: 860,
+            colorHex: '#59d6d0',
+            aoeRadius: 0,
+            targetPos: { x: 600, y: 200 },
+          });
+          hud.reset();
+          strokes.length = 0;
+          fills.length = 0;
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 23 }, []);
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 24 }, []);
+          expect(strokes).not.toContain('#59d6d0');
+
+          // 7. Companion hero minimap readability: low-HP amber caution halo (<=35%) & fallen hollow cross (#9aa8cc)
+          const companionHero = baseView.units.find(
+            (u) => u.kind === 'hero' && u.id !== baseView.playerHeroId,
+          )!;
+          strokes.length = 0;
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 25 }, []);
+          hud.update({ ...baseView, phase: 'wave', tick: waveView.tick + 26 }, []);
+          expect(strokes).not.toContain('#ffb84d');
+          expect(strokes).not.toContain('#9aa8cc');
+
+          strokes.length = 0;
+          const lowHpView = {
+            ...baseView,
+            phase: 'wave' as const,
+            tick: waveView.tick + 27,
+            units: baseView.units.map((u) =>
+              u.id === companionHero.id ? { ...u, hp: Math.floor(u.maxHp * 0.25) } : u,
+            ),
+          };
+          hud.update(lowHpView, []);
+          hud.update({ ...lowHpView, tick: waveView.tick + 28 }, []);
+          expect(strokes).toContain('#ffb84d');
+
+          strokes.length = 0;
+          const fallenView = {
+            ...baseView,
+            phase: 'wave' as const,
+            tick: waveView.tick + 29,
+            units: baseView.units.map((u) =>
+              u.id === companionHero.id ? { ...u, alive: false, hp: 0, respawnTicks: 300 } : u,
+            ),
+          };
+          hud.update(fallenView, []);
+          hud.update({ ...fallenView, tick: waveView.tick + 30 }, []);
+          expect(strokes).toContain('#9aa8cc');
+          expect(strokes).not.toContain('#ffb84d');
+        } finally {
+          hud.destroy();
+          if (hadWin) {
+            gWin.window = prevWin;
+          } else {
+            delete gWin.window;
+          }
+        }
+      });
+    });
 });

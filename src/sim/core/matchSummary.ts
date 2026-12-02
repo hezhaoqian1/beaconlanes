@@ -23,6 +23,7 @@ export interface TowerTierSummary {
   readonly tier: TowerTier;
   readonly alive: boolean;
   readonly hpPct: number;
+  readonly towerLevel?: number;
   readonly lostWave: number | null;
   readonly rebuiltCount: number;
 }
@@ -119,6 +120,7 @@ export interface MatchSummaryReport {
   readonly beaconMaxHp: number;
   readonly bossesSlain: number;
   readonly beastsSlain: number;
+  readonly fortifiedTowersAlive: number;
   readonly altarAllyCaptures: number;
   readonly altarEnemyCaptures: number;
   readonly fatalWave: number | null;
@@ -769,6 +771,22 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
     status: classifyLaneStatus(lane),
   }));
 
+  let fortifiedTowersAlive = 0;
+  for (let i = 0; i < lanes.length; i++) {
+    const tiers = lanes[i].tiers;
+    for (let t = 0; t < tiers.length; t++) {
+      const ti = tiers[t];
+      if (
+        ti.alive &&
+        typeof ti.towerLevel === 'number' &&
+        Number.isFinite(ti.towerLevel) &&
+        Math.floor(ti.towerLevel) >= 2
+      ) {
+        fortifiedTowersAlive += 1;
+      }
+    }
+  }
+
   let bestIdx = -1;
   let bestScore = -Infinity;
   for (let i = 0; i < input.heroes.length; i++) {
@@ -824,6 +842,7 @@ export function buildMatchSummaryReport(input: BuildMatchSummaryInput): MatchSum
     beaconMaxHp: Math.max(1, Math.ceil(input.beaconMaxHp)),
     bossesSlain: input.bossesSlain,
     beastsSlain: input.beastsSlain,
+    fortifiedTowersAlive,
     altarAllyCaptures: Math.max(0, Math.floor(input.altarAllyCaptures ?? 0)),
     altarEnemyCaptures: Math.max(0, Math.floor(input.altarEnemyCaptures ?? 0)),
     fatalWave: input.fatalWave,
