@@ -502,6 +502,42 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       batchBtn.click();
       expect(repairedCalls).toEqual([]);
 
+      // Forward activeDoctrines (bounty_warrant + quartermaster_rebate) and waveInterestMult into ShopPanel
+      const collectHtml = (node: FakeElement): string =>
+        node.innerHTML + node.children.map((c) => collectHtml(c)).join('');
+      const shopCol = rootBody.findFirst((el) => el.classList.contains('bl-camp-shop-col'))!;
+      const richBaseView = {
+        ...threeDamagedView,
+        economy: { ...threeDamagedView.economy, gold: 900 },
+      };
+      overlay.setOpen(true, richBaseView, true);
+      const baseHtml = collectHtml(shopCol);
+      expect(baseHtml).toContain('+25g / +25g');
+      expect(baseHtml).not.toContain('shop-rebate-badge');
+
+      const doctrineView = {
+        ...richBaseView,
+        doctrines: {
+          active: ['bounty_warrant', 'quartermaster_rebate'] as const,
+          pendingOffer: null,
+        },
+      };
+      overlay.update(doctrineView, true);
+      const docHtml = collectHtml(shopCol);
+      expect(docHtml).toContain('+50g / +50g');
+      expect(docHtml).toContain('军需返现 +85g');
+
+      overlay.setWaveInterestMult(1.3);
+      overlay.update(doctrineView, true);
+      const swiftDocHtml = collectHtml(shopCol);
+      expect(swiftDocHtml).toContain('+65g / +65g');
+
+      overlay.reset();
+      overlay.setOpen(true, richBaseView, true);
+      const resetHtml = collectHtml(shopCol);
+      expect(resetHtml).toContain('+25g / +25g');
+      expect(resetHtml).not.toContain('shop-rebate-badge');
+
       overlay.destroy();
     } finally {
       if (hadDoc) {

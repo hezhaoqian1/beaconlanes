@@ -870,6 +870,7 @@ export class BattleScene extends Phaser.Scene {
     const repairHeal = this.world.getTowerRepairHeal();
     this.hud.setTowerRepairProfile?.(repairCost, repairHeal);
     this.prepCamp.setTowerRepairProfile?.(repairCost, repairHeal);
+    this.prepCamp.setWaveInterestMult?.(mutCfg.waveInterestMult);
     this.hud.setAltarView?.(this.world.getAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
     this.hud.setSettlementSummary(null, null);
