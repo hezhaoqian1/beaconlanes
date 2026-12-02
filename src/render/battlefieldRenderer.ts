@@ -999,8 +999,11 @@ export class BattlefieldRenderer {
       }
       this.drawHero(h, heroHints);
     }
-    if (playerHero !== null && onboardingCue?.kind !== 'support_lane') {
-      this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
+    if (playerHero !== null) {
+      this.drawBeaconResonanceLink(view, playerHero, towers, altarView);
+      if (onboardingCue?.kind !== 'support_lane') {
+        this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
+      }
     }
     this.hideUnseenUnitLabels();
 
@@ -1743,6 +1746,81 @@ export class BattlefieldRenderer {
     g.lineStyle(1.5, COLOR_BRASS_BRIGHT, 0.52);
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35, false, true);
     drawRegularPolygon(g, beaconPos.x, beaconPos.y, 68, 4, t * 0.35 + Math.PI / 4, false, true);
+  }
+
+  /**
+   * Positional visual cue for Battlefield Doctrine「烽垣共鸣」: draws a subtle brass-gold tether
+   * & ground resonance hex under the player hero when standing inside living ally tower
+   * (`DOCTRINE_PARAMS.resonanceTowerRadius`, 280px) or captured ally Astral Altar resonance radius
+   * (1:1 parity with world.ts).
+   */
+  private drawBeaconResonanceLink(
+    view: SimWorldView,
+    playerHero: UnitState,
+    towers: readonly UnitState[],
+    altarView: AstralAltarView | null,
+  ): void {
+    if (!playerHero.alive || !hasActiveDoctrine(view, 'beacon_resonance')) {
+      return;
+    }
+    const px = playerHero.pos.x;
+    const py = playerHero.pos.y;
+    const towerRadius = DOCTRINE_PARAMS.resonanceTowerRadius;
+    const towerRadiusSq = towerRadius * towerRadius;
+
+    let bestDistSq = Infinity;
+    let anchorX = 0;
+    let anchorY = 0;
+    let anchorR = 0;
+
+    for (let i = 0; i < towers.length; i++) {
+      const tw = towers[i];
+      if (!tw.alive || tw.kind !== 'tower' || tw.team !== 'ally') {
+        continue;
+      }
+      const dx = px - tw.pos.x;
+      const dy = py - tw.pos.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= towerRadiusSq && dSq < bestDistSq) {
+        bestDistSq = dSq;
+        anchorX = tw.pos.x;
+        anchorY = tw.pos.y;
+        anchorR = towerRadius;
+      }
+    }
+
+    if (altarView !== null && altarView.owner === 'ally') {
+      const altarR = altarView.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius;
+      const dx = px - altarView.pos.x;
+      const dy = py - altarView.pos.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= altarR * altarR && dSq < bestDistSq) {
+        bestDistSq = dSq;
+        anchorX = altarView.pos.x;
+        anchorY = altarView.pos.y;
+        anchorR = altarR;
+      }
+    }
+
+    if (bestDistSq === Infinity) {
+      return;
+    }
+
+    const g = this.groundGraphics;
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 3.8) * 0.5 + 0.5;
+
+    // Subtle resonance radius boundary around the active anchor tower/altar
+    g.lineStyle(1.4, COLOR_AMBER_GOLD, 0.16 + pulse * 0.06);
+    drawDashedCircle(g, anchorX, anchorY, anchorR, 28, t * 0.25);
+
+    // Delicate golden tether linking anchor to hero
+    g.lineStyle(2.0, COLOR_AMBER_GOLD, 0.34 + pulse * 0.12);
+    g.lineBetween(anchorX, anchorY, px, py);
+
+    // Rotating brass hexagonal resonance ring under hero feet
+    g.lineStyle(1.8, 0xffe494, 0.48 + pulse * 0.16);
+    drawRegularPolygon(g, px, py, playerHero.radius + 14, 6, t * 0.9, false, true);
   }
 
   private drawAstralAltar(
@@ -5008,10 +5086,11 @@ export class BattlefieldRenderer {
       drawDashedCircle(g, x, y, r + 13, 14, t * 0.55);
     }
 
-    // Status rings (root/stun/invulnerable/haste/beast_buff)
+    // Status rings (root/stun/invulnerable/haste/beast_buff/woodland_ambush)
     let hasControl = false;
     let invulnRemainingTicks = 0;
     let hasHaste = false;
+    let hasAmbushHaste = false;
     let hasBeastBuff = false;
     for (let i = 0; i < unit.statuses.length; i++) {
       const st = unit.statuses[i];
@@ -5021,7 +5100,12 @@ export class BattlefieldRenderer {
       if (k === 'invulnerable') {
         invulnRemainingTicks = Math.max(invulnRemainingTicks, st.remainingTicks);
       }
-      if (k === 'haste') hasHaste = true;
+      if (k === 'haste') {
+        hasHaste = true;
+        if (st.sourceId === DOCTRINE_SOURCE_AMBUSH_HASTE) {
+          hasAmbushHaste = true;
+        }
+      }
       if (k === 'beast_buff') hasBeastBuff = true;
     }
     const hasInvuln = invulnRemainingTicks > 0;
@@ -5043,6 +5127,10 @@ export class BattlefieldRenderer {
     if (hasHaste) {
       g.lineStyle(2.4, 0x7ef2ff, 0.78);
       drawArcPoly(g, x, y, r + 11, unit.facing + Math.PI - 0.85, 1.7, 10);
+    }
+    if (hasAmbushHaste) {
+      g.lineStyle(2.0, 0x4ce8a9, 0.72 + pulse * 0.2);
+      drawDashedCircle(g, x, y, r + 18, 12, t * 1.8);
     }
     if (hasControl) {
       g.lineStyle(2.6, 0xc97aff, 0.92);

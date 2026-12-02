@@ -2123,4 +2123,115 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('draws zero-earcut beacon_resonance positional tower/altar tether ONLY when player stands inside resonance range', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+
+    const world = new SimWorld({
+      seed: 51301,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = midOuter.pos.y - 360;
+
+    const resetCounts = () => {
+      for (const g of createdGraphics) {
+        const c = g.__counts as { lineBetween: number; earcutCalls: number; fillPath: number };
+        c.lineBetween = 0;
+        c.earcutCalls = 0;
+        c.fillPath = 0;
+      }
+    };
+    const sumCounts = () => {
+      let lineBetween = 0;
+      let earcutCalls = 0;
+      let fillPath = 0;
+      for (const g of createdGraphics) {
+        const c = g.__counts as { lineBetween: number; earcutCalls: number; fillPath: number };
+        lineBetween += c.lineBetween;
+        earcutCalls += c.earcutCalls;
+        fillPath += c.fillPath;
+      }
+      return { lineBetween, earcutCalls, fillPath };
+    };
+
+    const nearPos = { x: midOuter.pos.x + 120, y: midOuter.pos.y };
+    const farPos = { x: 600, y: 120 }; // far from all ally towers (> 280px resonanceTowerRadius)
+
+    // 1. Near tower WITHOUT beacon_resonance -> baseline lineBetween count
+    const nearBaseView: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => (u.id === player.id ? { ...u, pos: nearPos } : u)),
+    };
+    renderer.render(nearBaseView, [], 1 / 60);
+    resetCounts();
+    renderer.render(nearBaseView, [], 1 / 60);
+    const baseline = sumCounts();
+
+    // 2. Near tower WITH beacon_resonance -> draws dashed perimeter + tether + hex ring (strictly more lineBetween, 0 earcut)
+    const nearResView: SimWorldView = {
+      ...nearBaseView,
+      doctrines: { active: ['beacon_resonance'], pendingOffer: null },
+    };
+    resetCounts();
+    renderer.render(nearResView, [], 1 / 60);
+    const inRange = sumCounts();
+    expect(inRange.lineBetween).toBeGreaterThan(baseline.lineBetween + 10);
+    expect(inRange.earcutCalls).toBe(0);
+    expect(inRange.fillPath).toBe(0);
+
+    // 3. Far from towers WITH beacon_resonance -> NO resonance tether (matches far baseline)
+    const farBaseView: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => (u.id === player.id ? { ...u, pos: farPos } : u)),
+    };
+    resetCounts();
+    renderer.render(farBaseView, [], 1 / 60);
+    const farBaseline = sumCounts();
+
+    const farResView: SimWorldView = {
+      ...farBaseView,
+      doctrines: { active: ['beacon_resonance'], pendingOffer: null },
+    };
+    resetCounts();
+    renderer.render(farResView, [], 1 / 60);
+    const outRange = sumCounts();
+    expect(outRange.lineBetween).toBe(farBaseline.lineBetween);
+    expect(outRange.earcutCalls).toBe(0);
+    expect(outRange.fillPath).toBe(0);
+
+    // 4. Ally-captured Astral Altar triggers beacon_resonance tether even far from towers
+    const allyAltar = {
+      pos: { x: 600, y: 200 },
+      radius: 148,
+      owner: 'ally' as const,
+      control: 100,
+      contested: false,
+      active: true,
+      buffRemainingTicks: 600,
+      buffTotalTicks: 1680,
+      allyHeroesInside: 1,
+      enemiesInside: 0,
+      allyCaptures: 1,
+      enemyCaptures: 0,
+    };
+    resetCounts();
+    renderer.render(farBaseView, [], 1 / 60, null, null, null, allyAltar);
+    const altarBaseline = sumCounts();
+    resetCounts();
+    renderer.render(farResView, [], 1 / 60, null, null, null, allyAltar);
+    const altarRes = sumCounts();
+    expect(altarRes.lineBetween).toBeGreaterThan(altarBaseline.lineBetween + 10);
+    expect(altarRes.earcutCalls).toBe(0);
+    expect(altarRes.fillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });

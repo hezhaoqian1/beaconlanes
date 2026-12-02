@@ -1915,4 +1915,47 @@ describe('SoundEngine', () => {
     expect(fakeCtx.oscillators.length).toBe(oscAfterUpgrade);
     engine.dispose();
   });
+
+  it('plays celebratory chime on doctrine_selected and bright coin chimes on doctrine_rebate / doctrine_salvage', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    engine.processEvents(
+      [{ type: 'doctrine_selected', tick: 60, wave: 6, doctrineId: 'fortify_craft' }],
+      PLAYER_ID,
+    );
+    const oscAfterSelect = fakeCtx.oscillators.length;
+    expect(oscAfterSelect).toBeGreaterThan(osc0);
+
+    fakeCtx.currentTime = 2.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 120, delta: 85, total: 585, reason: 'doctrine_rebate' }],
+      PLAYER_ID,
+    );
+    const oscAfterRebate = fakeCtx.oscillators.length;
+    expect(oscAfterRebate).toBeGreaterThan(oscAfterSelect);
+
+    fakeCtx.currentTime = 3.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 180, delta: 75, total: 660, reason: 'doctrine_salvage' }],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBeGreaterThan(oscAfterRebate);
+
+    // Non-positive delta must not fire false coin chime
+    const oscBeforeZero = fakeCtx.oscillators.length;
+    fakeCtx.currentTime = 4.0;
+    engine.processEvents(
+      [{ type: 'gold_change', tick: 240, delta: 0, total: 660, reason: 'doctrine_rebate' }],
+      PLAYER_ID,
+    );
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeZero);
+
+    engine.dispose();
+  });
 });

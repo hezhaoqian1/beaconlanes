@@ -301,8 +301,9 @@ const ARCHIVE_CSS = `
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .bl-arch-run-tag {
   font-size: 10.5px;
@@ -313,6 +314,7 @@ const ARCHIVE_CSS = `
   background: rgba(112, 26, 46, 0.48);
   color: #ffb4c2;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .bl-arch-run-tag.is-win {
   border-color: rgba(61, 224, 154, 0.68);
@@ -322,6 +324,7 @@ const ARCHIVE_CSS = `
 .bl-arch-run-info {
   color: #d6e4ff;
   font-weight: 600;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

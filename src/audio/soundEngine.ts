@@ -439,6 +439,24 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
           tick: event.tick,
         };
       }
+      if (event.delta > 0 && event.reason === 'doctrine_rebate') {
+        return {
+          kind: 'last_hit',
+          gain: 0.86,
+          priority: 74,
+          pitch: 1.12,
+          tick: event.tick,
+        };
+      }
+      if (event.delta > 0 && event.reason === 'doctrine_salvage') {
+        return {
+          kind: 'last_hit',
+          gain: 0.78,
+          priority: 68,
+          pitch: 1.04,
+          tick: event.tick,
+        };
+      }
       return null;
     }
 
