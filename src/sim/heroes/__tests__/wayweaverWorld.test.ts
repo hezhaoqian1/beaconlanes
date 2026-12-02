@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getHeroDefinition } from '../../../data/heroes';
-import { SIM_TICK_RATE } from '../../contracts';
+import { SIM_TICK_RATE, type UnitState } from '../../contracts';
 import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
@@ -322,5 +322,201 @@ describe('Wayweaver (织路师 · 经纬司阵) real SimWorld integration', () =
         (s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_W_TOWER_AS,
       ),
     ).toBe(true);
+  });
+
+  it('[Audit P1-2] preserves Wayweaver +12 mana refund, Tidebreaker mark heal/Q-CD refund, and Nightswallow feather W reset when Lanternkeeper +8% mark amp finishes off the target', () => {
+    const applyRealLanternMark = (
+      sys: ReturnType<typeof createHeroSystem>,
+      ctx: Parameters<NonNullable<typeof sys.hooks.onHeroTick>>[0],
+      lk: UnitState,
+      enemy: UnitState,
+    ) => {
+      lk.mana = lk.maxMana;
+      lk.pos = { x: enemy.pos.x, y: enemy.pos.y + 100 };
+      // Cast W on self -> arms Lanternkeeper afterglow -> next basic attack applies real「守望余辉」+8% mark!
+      sys.hooks.onHeroSkillCast?.(ctx, lk, 'W', { ...lk.pos });
+      enemy.maxHp = 5000;
+      enemy.hp = 5000;
+      ctx.applyDamage({
+        sourceId: lk.id,
+        targetId: enemy.id,
+        amount: 10,
+        damageType: 'physical',
+        sourceKind: 'basic_attack',
+      });
+    };
+
+    // 1) Wayweaver shuttle hitting a slowed + Lanternkeeper-marked enemy where +8% true amp deals the killing blow
+    const wwSys = createHeroSystem();
+    let wwTested = false;
+    let wwManaBefore = 0;
+    let wwManaAfter = 0;
+    let wwTargetAliveAfter = true;
+    const wwWorld = new SimWorld({
+      seed: 20261240,
+      mode: 'standard_three_lane',
+      heroIds: ['wayweaver', 'lanternkeeper', 'ironwall'],
+      hooks: {
+        ...wwSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (!wwTested && hero.isPlayer && hero.heroId === 'wayweaver' && ctx.world.phase === 'wave') {
+            const lkSnap = ctx.world.units.find((u) => u.alive && u.heroId === 'lanternkeeper');
+            const enemySnap = ctx.world.units.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (lkSnap && enemySnap) {
+              const lk = ctx.getUnit(lkSnap.id);
+              const enemy = ctx.getUnit(enemySnap.id);
+              if (lk && enemy) {
+                wwTested = true;
+                applyRealLanternMark(wwSys, ctx, lk, enemy);
+                hero.attackDamage = 50;
+                hero.mana = 200;
+                hero.maxMana = 500;
+                hero.pos = { x: enemy.pos.x, y: enemy.pos.y + 150 };
+                wwSys.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: 100, y: 1600 });
+                hero.mana = 200;
+                wwManaBefore = hero.mana;
+                enemy.armor = 0;
+                enemy.magicResist = 0;
+                enemy.maxHp = 52;
+                enemy.hp = 52;
+                enemy.statuses.push({
+                  id: 'ww_slow',
+                  kind: 'slow',
+                  sourceId: hero.id,
+                  remainingTicks: 120,
+                  magnitude: 0.2,
+                });
+                // Basic attack deals 50 physical (leaves 2 HP), then Lanternkeeper +8% true amp (4 dmg) kills target!
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: enemy.id,
+                  amount: 50,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                wwManaAfter = hero.mana;
+                wwTargetAliveAfter = enemy.alive;
+              }
+            }
+          }
+          return wwSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    wwWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !wwTested; i += 1) wwWorld.step();
+    expect(wwTested).toBe(true);
+    expect(wwTargetAliveAfter).toBe(false);
+    expect(wwManaAfter - wwManaBefore).toBe(12);
+
+    // 2) Tidebreaker hitting a Tidebreaker-marked + Lanternkeeper-marked enemy where +8% true amp deals the killing blow
+    const tbSys = createHeroSystem();
+    let tbTested = false;
+    let tbHpBefore = 0;
+    let tbHpAfter = 0;
+    let tbQCdAfter = 999;
+    let tbTargetAliveAfter = true;
+    const tbWorld = new SimWorld({
+      seed: 20261241,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'lanternkeeper', 'ironwall'],
+      hooks: {
+        ...tbSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (!tbTested && hero.isPlayer && hero.heroId === 'tidebreaker' && ctx.world.phase === 'wave') {
+            const lkSnap = ctx.world.units.find((u) => u.alive && u.heroId === 'lanternkeeper');
+            const enemySnap = ctx.world.units.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (lkSnap && enemySnap) {
+              const lk = ctx.getUnit(lkSnap.id);
+              const enemy = ctx.getUnit(enemySnap.id);
+              if (lk && enemy) {
+                tbTested = true;
+                applyRealLanternMark(tbSys, ctx, lk, enemy);
+                hero.hp = Math.round(hero.maxHp * 0.5);
+                tbHpBefore = hero.hp;
+                if (hero.skillCooldownTicks) hero.skillCooldownTicks.Q = 300;
+                enemy.armor = 0;
+                enemy.magicResist = 0;
+                enemy.maxHp = 52;
+                enemy.hp = 52;
+                enemy.statuses.push({
+                  id: 'tb_mark',
+                  kind: 'mark',
+                  sourceId: hero.id,
+                  remainingTicks: 180,
+                  magnitude: 1,
+                });
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: enemy.id,
+                  amount: 50,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                tbHpAfter = hero.hp;
+                tbQCdAfter = hero.skillCooldownTicks?.Q ?? 999;
+                tbTargetAliveAfter = enemy.alive;
+              }
+            }
+          }
+          return tbSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    tbWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !tbTested; i += 1) tbWorld.step();
+    expect(tbTested).toBe(true);
+    expect(tbTargetAliveAfter).toBe(false);
+    expect(tbHpAfter).toBeGreaterThan(tbHpBefore);
+    expect(tbQCdAfter).toBeLessThan(300);
+
+    // 3) Nightswallow with featherReady hitting a Lanternkeeper-marked enemy where +8% true amp deals the killing blow
+    const nsSys = createHeroSystem();
+    let nsTested = false;
+    let nsWCdAfter = 999;
+    let nsTargetAliveAfter = true;
+    const nsWorld = new SimWorld({
+      seed: 20261242,
+      mode: 'standard_three_lane',
+      heroIds: ['nightswallow', 'lanternkeeper', 'ironwall'],
+      hooks: {
+        ...nsSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (!nsTested && hero.isPlayer && hero.heroId === 'nightswallow' && ctx.world.phase === 'wave') {
+            const lkSnap = ctx.world.units.find((u) => u.alive && u.heroId === 'lanternkeeper');
+            const enemySnap = ctx.world.units.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (lkSnap && enemySnap) {
+              const lk = ctx.getUnit(lkSnap.id);
+              const enemy = ctx.getUnit(enemySnap.id);
+              if (lk && enemy) {
+                nsTested = true;
+                applyRealLanternMark(nsSys, ctx, lk, enemy);
+                nsSys.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: 100, y: 1600 });
+                if (hero.skillCooldownTicks) hero.skillCooldownTicks.W = 300;
+                enemy.armor = 0;
+                enemy.magicResist = 900;
+                enemy.maxHp = 52;
+                enemy.hp = 52;
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: enemy.id,
+                  amount: 50,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                nsWCdAfter = hero.skillCooldownTicks?.W ?? 999;
+                nsTargetAliveAfter = enemy.alive;
+              }
+            }
+          }
+          return nsSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    nsWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !nsTested; i += 1) nsWorld.step();
+    expect(nsTested).toBe(true);
+    expect(nsTargetAliveAfter).toBe(false);
+    expect(nsWCdAfter).toBe(0);
   });
 });

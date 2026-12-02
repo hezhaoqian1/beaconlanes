@@ -737,6 +737,45 @@ describe('4. shatter_resist — 破界星棱 (void_prism)', () => {
     expect(state.shatterResistStatusByTarget.get(enemyForeignOnly.id)).toBe(ownOnForeignOnly[0]!.id);
   });
 
+  it('[Audit P1-1] void_prism weaker 15% shred never extends stronger MR shred duration and transfers ownership symmetrically across dual-void_prism allies', () => {
+    const state = createItemPassivesRuntimeState();
+    const starspark = makeHero({ id: 4, heroId: 'starspark', items: ['void_prism'] });
+    const wayweaver = makeHero({ id: 3, heroId: 'wayweaver', items: ['void_prism'] });
+    const boss = makeUnit({ id: 10, kind: 'boss', hp: 10000, maxHp: 10000, magicResist: 100 });
+    const h = createHarness([starspark, wayweaver, boss]);
+
+    // 1) Stronger hero-kit MR shred (25%, 270 ticks) adopted by void_prism, then decayed to 40 ticks:
+    //    subsequent void_prism 15% hit MUST NOT extend remainingTicks from 40 back to 180!
+    boss.statuses.push({
+      id: 'ww_r_shred',
+      kind: 'mr_shred',
+      sourceId: wayweaver.id,
+      remainingTicks: 40,
+      magnitude: 25,
+    });
+    onItemPassiveDamageDealt(h.ctx, wayweaver, boss, 60, 'dot', state, { armorPen: 0, magicPen: 0 });
+    let shreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(shreds).toHaveLength(1);
+    expect(shreds[0]!.magnitude).toBe(25);
+    expect(shreds[0]!.remainingTicks).toBe(40);
+
+    // 2) Reverse-order dual-void_prism symmetry: Starspark hits first (src=4, mag=15), then Wayweaver (also wearing void_prism) hits with R:
+    //    shatter_resist transfers shared status ownership to Wayweaver (src=3) so Wayweaver's subsequent same-source R shred upgrades it in-place (1 status, 25%) instead of stacking 15+25=40%!
+    boss.statuses.length = 0;
+    state.shatterResistStatusByTarget.delete(boss.id);
+    onItemPassiveDamageDealt(h.ctx, starspark, boss, 60, 'skill', state, { armorPen: 0, magicPen: 0 });
+    shreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(shreds).toHaveLength(1);
+    expect(shreds[0]!.sourceId).toBe(starspark.id);
+    expect(shreds[0]!.magnitude).toBeCloseTo(15, 5);
+
+    onItemPassiveDamageDealt(h.ctx, wayweaver, boss, 120, 'skill', state, { armorPen: 0, magicPen: 0 });
+    shreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(shreds).toHaveLength(1);
+    expect(shreds[0]!.sourceId).toBe(wayweaver.id);
+    expect(shreds[0]!.magnitude).toBeCloseTo(15, 5);
+  });
+
   it('[SliceE SimWorld] Duskbell Q before buying void_prism -> mid-window buy void_prism -> basic attack passive wave & E on same elite keep single same-source mr_shred (strict 1x 15% shred damage) while preserving foreign mr_shred', () => {
     const heroSystem = createHeroSystem();
     let duskId: EntityId | null = null;

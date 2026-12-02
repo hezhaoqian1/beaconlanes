@@ -766,10 +766,40 @@ export function createHeroSystem(): HeroSystem {
               ? 'other'
               : 'basic_attack';
 
-      // Team-wide +8% damage amplification on enemies carrying Lanternkeeper's「守望余辉」mark.
-      // Because `amount` is already post-mitigation `totalDealt` (already including `beast_buff` 1.18x),
-      // emit the 8% amp as true damage divided by active beastBuffDivisor so SimWorld.applyDamage
-      // never double-multiplies `beast_buff` (1.18^2) or double-mitigates by target MR/front DR.
+      const heroCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
+
+      // Hero basic-attack passives run only on non-reentrant basic attacks
+      const isTopLevelBasicAttack =
+        internalSkillOrProcDepth === 0 &&
+        (sourceKind === undefined || sourceKind === 'basic_attack');
+
+      // Snapshot Tidebreaker's「裂浪」mark & Wayweaver's target CC/slow BEFORE Lanternkeeper +8% mark true amp
+      // or item passives can finish off the target and clear target.statuses on death.
+      const hadTidebreakerMarkBeforeItems =
+        isTopLevelBasicAttack &&
+        hero.heroId === 'tidebreaker' &&
+        damageType === 'physical' &&
+        target.team !== hero.team &&
+        target.statuses.some(
+          (s) => s.kind === 'mark' && s.sourceId === hero.id && s.remainingTicks > 0,
+        );
+
+      const hadWayweaverControlBeforeItems =
+        isTopLevelBasicAttack &&
+        hero.heroId === 'wayweaver' &&
+        damageType === 'physical' &&
+        target.team !== hero.team &&
+        target.statuses.some(
+          (s) =>
+            s.remainingTicks > 0 &&
+            (s.kind === 'root' ||
+              s.kind === 'stun' ||
+              s.kind === 'slow' ||
+              s.kind === 'silence' ||
+              s.kind === 'taunt'),
+        );
+
+      // Snapshot Lanternkeeper's「守望余辉」+8% mark eligibility BEFORE Nightswallow's feather passive runs.
       const targetAlreadyLanternMarked =
         lanternAmpDepth === 0 &&
         itemProcDepth === 0 &&
@@ -777,7 +807,33 @@ export function createHeroSystem(): HeroSystem {
         target.alive &&
         target.hp > 0 &&
         hasAlliedLanternMark(ctx, hero.team, target.id);
-      if (targetAlreadyLanternMarked) {
+
+      // For Nightswallow basic attacks, apply feather mark BEFORE Lanternkeeper +8% amp & item procs so a lethal
+      // mark amp / triple_volley / spellblade cannot kill the target before the feather mark lands (which would skip
+      // the mark-on-kill W reset); wrap in itemProcDepth so Nightswallow's passive sub-hit never steals ambush_edge CD.
+      if (
+        isTopLevelBasicAttack &&
+        hero.heroId === 'nightswallow' &&
+        damageType === 'physical' &&
+        target.team !== hero.team
+      ) {
+        const state = getOrCreateNightswallowState(hero.id);
+        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
+        internalSkillOrProcDepth += 1;
+        itemProcDepth += 1;
+        try {
+          onNightswallowBasicAttack(heroCtx, hero, target, state, magicPen);
+        } finally {
+          itemProcDepth -= 1;
+          internalSkillOrProcDepth -= 1;
+        }
+      }
+
+      // Team-wide +8% damage amplification on enemies carrying Lanternkeeper's「守望余辉」mark.
+      // Because `amount` is already post-mitigation `totalDealt` (already including `beast_buff` 1.18x),
+      // emit the 8% amp as true damage divided by active beastBuffDivisor so SimWorld.applyDamage
+      // never double-multiplies `beast_buff` (1.18^2) or double-mitigates by target MR/front DR.
+      if (targetAlreadyLanternMarked && target.alive && target.hp > 0) {
         const beastBuffDivisor = hero.statuses.some(
           (s) => s.kind === 'beast_buff' && s.remainingTicks > 0,
         )
@@ -799,62 +855,6 @@ export function createHeroSystem(): HeroSystem {
           lanternAmpDepth -= 1;
         }
       }
-
-      const heroCtx = wrapContextWithItemPassives(ctx, hero, itemPassivesState);
-
-      // Hero basic-attack passives run only on non-reentrant basic attacks
-      const isTopLevelBasicAttack =
-        internalSkillOrProcDepth === 0 &&
-        (sourceKind === undefined || sourceKind === 'basic_attack');
-
-      // For Nightswallow basic attacks, apply feather mark BEFORE item procs so a lethal triple_volley/spellblade
-      // cannot skip the mark-on-kill W reset; wrap in itemProcDepth so Nightswallow's passive sub-hit never steals
-      // ambush_edge's 6s CD away from the outer basic attack.
-      if (
-        isTopLevelBasicAttack &&
-        hero.heroId === 'nightswallow' &&
-        damageType === 'physical' &&
-        target.team !== hero.team
-      ) {
-        const state = getOrCreateNightswallowState(hero.id);
-        const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
-        internalSkillOrProcDepth += 1;
-        itemProcDepth += 1;
-        try {
-          onNightswallowBasicAttack(heroCtx, hero, target, state, magicPen);
-        } finally {
-          itemProcDepth -= 1;
-          internalSkillOrProcDepth -= 1;
-        }
-      }
-
-      // Snapshot Tidebreaker's「裂浪」mark BEFORE item passives run so an item proc finishing off a marked target
-      // (which clears liveTarget.statuses on death) never strips Tidebreaker's on-hit heal & Q cooldown refund!
-      const hadTidebreakerMarkBeforeItems =
-        isTopLevelBasicAttack &&
-        hero.heroId === 'tidebreaker' &&
-        damageType === 'physical' &&
-        target.team !== hero.team &&
-        target.statuses.some(
-          (s) => s.kind === 'mark' && s.sourceId === hero.id && s.remainingTicks > 0,
-        );
-
-      // Snapshot Wayweaver target CC/slow BEFORE item passives (e.g. chronicle_codex spellblade_verse)
-      // can finish off a controlled target and clear target.statuses on death.
-      const hadWayweaverControlBeforeItems =
-        isTopLevelBasicAttack &&
-        hero.heroId === 'wayweaver' &&
-        damageType === 'physical' &&
-        target.team !== hero.team &&
-        target.statuses.some(
-          (s) =>
-            s.remainingTicks > 0 &&
-            (s.kind === 'root' ||
-              s.kind === 'stun' ||
-              s.kind === 'slow' ||
-              s.kind === 'silence' ||
-              s.kind === 'taunt'),
-        );
 
       // Item passives on damage dealt run BEFORE Windplume/Tidebreaker/Lanternkeeper sub-procs so the primary hit
       // claims ambush_edge (6s CD) rather than a micro armor-pen delta or sub-proc, while guarded against recursion.
