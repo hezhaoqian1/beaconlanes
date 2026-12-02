@@ -2280,6 +2280,46 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
           expect(bannerEl.children[0]?.textContent).toBe('★ 里程碑首领已斩杀！');
           expect(bannerEl.children[1]?.textContent).toContain('第 5 波首领伏诛');
           expect(bannerEl.children[1]?.textContent).toContain('第 6 波备战整备');
+
+          // 9. Live equipped item-passive telemetry strip renders all 5 Block-F passives and hides cleanly on reset/null
+          const passivesBar = body.findFirst(
+            (el) => el.dataset.testid === 'hud-item-passives',
+          )!;
+          expect(passivesBar).not.toBeNull();
+          expect(passivesBar.classList.contains('is-visible')).toBe(false);
+
+          hud.setItemPassivesSnapshot({
+            hasLifelineBastion: true,
+            lifelineReady: false,
+            lifelineCooldownRemainingSeconds: 18.2,
+            hasUnyieldingMend: true,
+            unyieldingReady: true,
+            unyieldingCooldownRemainingSeconds: 0,
+            hasSpellbladeVerse: true,
+            spellbladeReady: true,
+            spellbladeCooldownRemainingSeconds: 0,
+            hasTripleVolley: true,
+            tripleVolleyHits: 2,
+            tripleVolleyInterval: 3,
+            hasAmbushEdge: true,
+            ambushReady: false,
+            ambushCooldownRemainingSeconds: 4.1,
+          });
+          expect(passivesBar.classList.contains('is-visible')).toBe(true);
+          expect(passivesBar.children[0]?.textContent).toBe('镇岳 19s');
+          expect(passivesBar.children[0]?.classList.contains('is-cd')).toBe(true);
+          expect(passivesBar.children[1]?.textContent).toBe('不屈 就绪');
+          expect(passivesBar.children[1]?.classList.contains('is-ready')).toBe(true);
+          expect(passivesBar.children[2]?.textContent).toBe('✦连章 强化');
+          expect(passivesBar.children[2]?.classList.contains('is-armed')).toBe(true);
+          expect(passivesBar.children[3]?.textContent).toBe('✦连矢 下击');
+          expect(passivesBar.children[3]?.classList.contains('is-armed')).toBe(true);
+          expect(passivesBar.children[4]?.textContent).toBe('绝影 5s');
+          expect(passivesBar.children[4]?.classList.contains('is-cd')).toBe(true);
+
+          hud.reset();
+          expect(passivesBar.classList.contains('is-visible')).toBe(false);
+          expect(passivesBar.children[0]?.classList.contains('is-hidden')).toBe(true);
         } finally {
           hud.destroy();
           if (hadWin) {

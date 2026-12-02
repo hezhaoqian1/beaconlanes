@@ -832,6 +832,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     this.syncPlayerSkillOverrides(this.latestView);
+    this.syncPlayerItemPassivesHud(this.latestView);
     this.doctrineChooser?.sync(
       this.latestView.doctrines,
       !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
@@ -1114,6 +1115,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
+    this.syncPlayerItemPassivesHud(this.latestView);
     this.doctrineChooser?.sync(
       this.latestView.doctrines,
       false,
@@ -1144,6 +1146,26 @@ export class BattleScene extends Phaser.Scene {
       'Q',
       tidebreakerQ2Free,
       tidebreakerQ2Free ? '回潮斩' : undefined,
+    );
+  }
+
+  private syncPlayerItemPassivesHud(view: SimWorldView): void {
+    if (view.phase !== 'prep' && view.phase !== 'wave') {
+      this.hud.setItemPassivesSnapshot?.(null);
+      return;
+    }
+    const playerHero = this.findPlayerHero(view);
+    if (
+      !playerHero ||
+      !playerHero.items ||
+      playerHero.items.length === 0 ||
+      !this.heroSystem?.getItemPassivesSnapshot
+    ) {
+      this.hud.setItemPassivesSnapshot?.(null);
+      return;
+    }
+    this.hud.setItemPassivesSnapshot?.(
+      this.heroSystem.getItemPassivesSnapshot(playerHero, view.tick),
     );
   }
 
