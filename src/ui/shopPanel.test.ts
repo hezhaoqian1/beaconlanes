@@ -3843,4 +3843,192 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       else g.HTMLElement = prevHtmlElement;
     }
   });
+
+  it('[Slice F2] reflects bounty_warrant (6g/100g, cap 50g, 9 pips), swift_bounty interestMult, and quartermaster_rebate (+85g finished badge without altering upfront netCost)', () => {
+    // 1) bounty_warrant at 500g -> +30g / +50g (NOT capped at 25g!), 5/9 pips lit
+    const bw500 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+      activeDoctrines: ['bounty_warrant'],
+    });
+    expect(bw500.interest.interestPerStep).toBe(6);
+    expect(bw500.interest.maxInterest).toBe(50);
+    expect(bw500.interest.nextWaveInterest).toBe(30);
+    expect(bw500.interest.isCapped).toBe(false);
+    expect(bw500.interest.totalPips).toBe(9);
+    expect(bw500.interest.filledPips).toBe(5);
+    expect(bw500.interest.nextThresholdGold).toBe(600);
+    expect(bw500.interest.nextTierInterest).toBe(36);
+
+    // 2) bounty_warrant at 900g -> capped at +50g with ALL 9/9 pips lit (avoids Math.floor(50/6)=8 bug!)
+    const bw900 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 900,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+      activeDoctrines: ['bounty_warrant'],
+    });
+    expect(bw900.interest.nextWaveInterest).toBe(50);
+    expect(bw900.interest.isCapped).toBe(true);
+    expect(bw900.interest.totalPips).toBe(9);
+    expect(bw900.interest.filledPips).toBe(9);
+    expect(bw900.interest.hintText).toContain('+50g');
+
+    // 3) swift_bounty waveInterestMult = 1.3 combined with bounty_warrant at 500g -> Math.round(30 * 1.3) = 39 / 65, 5/9 pips
+    const swiftBw = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+      activeDoctrines: ['bounty_warrant'],
+      waveInterestMult: 1.3,
+    });
+    expect(swiftBw.interest.nextWaveInterest).toBe(39);
+    expect(swiftBw.interest.maxInterest).toBe(65);
+    expect(swiftBw.interest.filledPips).toBe(5);
+    expect(swiftBw.interest.totalPips).toBe(9);
+
+    // 4) quartermaster_rebate shows +85g badge on finished item ONLY, preserving upfront netCost/canAfford
+    const qmFinished = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1100,
+      inventory: [],
+      selectedItemId: 'gale_recurve', // cost 1150g -> still unaffordable upfront!
+      activeDoctrines: ['quartermaster_rebate'],
+    });
+    expect(qmFinished.completedItemRebateGold).toBe(85);
+    expect(qmFinished.selectedDetail.netCost).toBe(1150);
+    expect(qmFinished.selectedDetail.canBuy).toBe(false);
+    const finishedHtml = renderShopDetailHtml(qmFinished);
+    expect(finishedHtml).toContain('data-testid="shop-rebate-badge"');
+    expect(finishedHtml).toContain('+85g');
+
+    const qmBasic = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1100,
+      inventory: [],
+      selectedItemId: 'iron_blade',
+      activeDoctrines: ['quartermaster_rebate'],
+    });
+    expect(renderShopDetailHtml(qmBasic)).not.toContain('shop-rebate-badge');
+
+    // 5) mountShopPanel re-renders header & detail live when picking doctrines mid-prep at same gold (<100g)
+    class DoctrineStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: DoctrineStubEl[] = [];
+      scrollTop = 0;
+      private readonly roleEls = new Map<string, DoctrineStubEl>();
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      appendChild(child: DoctrineStubEl): DoctrineStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      setAttribute(): void {}
+      querySelector(selector: string): DoctrineStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(selector);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new DoctrineStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      contains(): boolean {
+        return false;
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const container = new DoctrineStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement(tag: string) {
+        return new DoctrineStubEl(tag);
+      },
+    };
+    g.Element = DoctrineStubEl;
+    g.HTMLElement = DoctrineStubEl;
+    try {
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+      });
+      const beforeVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 50,
+        inventory: [],
+        selectedItemId: 'gale_recurve',
+      });
+      handle.update(beforeVm);
+      const root = container.children[0]!;
+      const headerEl = root.querySelector('[data-role="header"]')!;
+      const detailEl = root.querySelector('[data-role="detail"]')!;
+      expect(headerEl.innerHTML).toContain('/ +25g');
+      expect(detailEl.innerHTML).not.toContain('shop-rebate-badge');
+
+      // Same 50g gold, now doctrines picked mid-prep -> headerKey & detailKey MUST invalidate!
+      const afterVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 50,
+        inventory: [],
+        selectedItemId: 'gale_recurve',
+        activeDoctrines: ['bounty_warrant', 'quartermaster_rebate'],
+      });
+      handle.update(afterVm);
+      expect(headerEl.innerHTML).toContain('/ +50g');
+      expect(headerEl.innerHTML).toContain('每满 100g 获 +6g');
+      expect(detailEl.innerHTML).toContain('data-testid="shop-rebate-badge"');
+
+      // Verify swift_bounty waveInterestMult suffix renders & invalidates headerKey
+      const swiftVm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 50,
+        inventory: [],
+        selectedItemId: 'gale_recurve',
+        activeDoctrines: ['bounty_warrant', 'quartermaster_rebate'],
+        waveInterestMult: 1.3,
+      });
+      handle.update(swiftVm);
+      expect(headerEl.innerHTML).toContain('/ +65g');
+      expect(headerEl.innerHTML).toContain('×1.3');
+
+      // Interactive selectItem & setFilter MUST preserve activeDoctrines & waveInterestMult
+      handle.selectItem('breaker_greatsword');
+      expect(headerEl.innerHTML).toContain('/ +65g');
+      expect(headerEl.innerHTML).toContain('每满 100g 获 +6g ×1.3');
+      expect(detailEl.innerHTML).toContain('破城重剑');
+      expect(detailEl.innerHTML).toContain('data-testid="shop-rebate-badge"');
+
+      handle.setFilter('magic');
+      expect(headerEl.innerHTML).toContain('/ +65g');
+      expect(headerEl.innerHTML).toContain('每满 100g 获 +6g ×1.3');
+      expect(detailEl.innerHTML).toContain('data-testid="shop-rebate-badge"');
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
 });

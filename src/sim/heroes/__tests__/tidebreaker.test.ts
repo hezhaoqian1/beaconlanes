@@ -1115,4 +1115,20 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     expect(hPlain.zones.some((z) => z.label === '断潮破盾')).toBe(false);
     expect(sysPlain.getTidebreakerSnapshot(plainHero.id, plainHero).lastRShieldShatterCount).toBe(0);
   });
+
+  it('[Slice F1] snapshotTidebreakerRuntime suppresses stale q2Ready and q2RemainingSeconds immediately on death tick before next tickTidebreaker', () => {
+    const hero = makeTidebreaker(40, { x: 600, y: 1200 }, 6);
+    const enemy = makeEnemy(41, { x: 600, y: 1120 }, { hp: 2000, maxHp: 2000 });
+    const h = createHarness([hero, enemy]);
+    const sys = createHeroSystem();
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, hero, 'Q', enemy.pos)).toBe(true);
+    expect(sys.getTidebreakerSnapshot(hero.id, hero).q2Ready).toBe(true);
+
+    // Simulate death on Step 5/6 before next Step 3 tickTidebreaker clears q2WindowTicks
+    hero.hp = 0;
+    hero.alive = false;
+    const deadSnap = sys.getTidebreakerSnapshot(hero.id, hero);
+    expect(deadSnap.q2Ready).toBe(false);
+    expect(deadSnap.q2RemainingSeconds).toBe(0);
+  });
 });

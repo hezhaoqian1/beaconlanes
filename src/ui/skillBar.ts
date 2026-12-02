@@ -1069,7 +1069,11 @@ export function buildSkillBarViewModel(
     const rankIdx = getSkillRankIndex(slot, level);
     const unlocked = rankIdx >= 0;
     const rank = unlocked ? rankIdx + 1 : 0;
-    const isFreeQ2 = heroDef.id === 'tidebreaker' && slot === 'Q' && Boolean(tidebreaker?.q2Ready);
+    const isFreeQ2 =
+      Boolean(hero.alive) &&
+      heroDef.id === 'tidebreaker' &&
+      slot === 'Q' &&
+      Boolean(tidebreaker?.q2Ready);
     const manaCost = isFreeQ2
       ? 0
       : unlocked
@@ -1100,7 +1104,7 @@ export function buildSkillBarViewModel(
         );
       }
     } else if (tidebreaker) {
-      if (slot === 'Q' && tidebreaker.q2Ready) {
+      if (slot === 'Q' && Boolean(hero.alive) && tidebreaker.q2Ready) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(tidebreaker.q2RemainingSeconds));
       }
       if (slot === 'W') activeBuffSeconds = finiteNonNegative(tidebreaker.stanceRemainingSeconds);
@@ -1254,6 +1258,7 @@ export function renderSkillBarTooltipHtml(
   }
 
   const isTidebreakerQ2 =
+    Boolean(vm.alive) &&
     vm.heroDef.id === 'tidebreaker' &&
     slotVm.slot === 'Q' &&
     Boolean(vm.tidebreaker?.q2Ready);
@@ -1521,6 +1526,7 @@ export function mountSkillBar(
       return;
     }
     const isTidebreakerQ2 =
+      Boolean(lastVm.alive) &&
       lastVm.heroDef.id === 'tidebreaker' &&
       slotVm.slot === 'Q' &&
       Boolean(lastVm.tidebreaker?.q2Ready);
@@ -1752,7 +1758,7 @@ export function mountSkillBar(
       tags.push(
         `<span class="bl-pill${dmgBonus > 0 ? ' bl-pill--gold' : ''}">逆潮 +${dmgBonus}%伤${asSuffix}</span>`,
       );
-      if (tb.q2Ready) {
+      if (vm.alive && tb.q2Ready) {
         const q2Sec = Math.max(0.1, finiteNonNegative(tb.q2RemainingSeconds, 0));
         tags.push(
           `<span class="bl-pill bl-pill--active">二段回潮 ${q2Sec.toFixed(1)}s</span>`,
@@ -2032,7 +2038,7 @@ export function mountSkillBar(
       );
 
       if (vm.heroDef.id === 'tidebreaker' && slotVm.slot === 'Q') {
-        els.nameEl.textContent = vm.tidebreaker?.q2Ready ? '回潮斩' : slotVm.def.name;
+        els.nameEl.textContent = vm.alive && vm.tidebreaker?.q2Ready ? '回潮斩' : slotVm.def.name;
       }
 
       const rankKey = slotVm.unlocked

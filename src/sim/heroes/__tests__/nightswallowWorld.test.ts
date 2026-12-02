@@ -869,4 +869,136 @@ describe('Nightswallow (掠影暗羽·夜燕) real SimWorld M1 integration', () 
     expect(expectedEarlyOverkill).toBeLessThan(naiveFullComboOverkill - 200);
     expect(actualEarlySplash).toBeCloseTo(expectedEarlyOverkill, 1);
   });
+
+  it('[Slice F1] Nightswallow R emits skill_cast before strikes so its own combo triggers ult_aftershock +30% shield damage, and Lv12 overkill splash includes grove_hunter', () => {
+    const runUltShieldCheck = (withUltAftershock: boolean): { shieldAfterR: number; castIdx: number; firstDmgIdx: number } => {
+      const heroSystem = createHeroSystem();
+      const world = new SimWorld({
+        seed: 20261202,
+        mode: 'standard_three_lane',
+        heroIds: ['nightswallow', 'ironwall', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+        hooks: createSetupHooks(heroSystem, { targetLevel: 6 }),
+      });
+      if (withUltAftershock) {
+        const internal = world as unknown as {
+          pendingDoctrineOffer: { wave: number; options: string[] } | null;
+        };
+        internal.pendingDoctrineOffer = { wave: 6, options: ['ult_aftershock'] };
+        world.enqueueCommand({ type: 'select_doctrine', doctrineId: 'ult_aftershock' });
+        world.step();
+      }
+      world.enqueueCommand({ type: 'start_wave_early' });
+      let enemyId: number | null = null;
+      const heroId = world.getWorldView().playerHeroId;
+      for (let i = 0; i < 400; i += 1) {
+        world.step();
+        const mutableUnits = (world as unknown as { units: UnitState[] }).units;
+        const enemy = mutableUnits.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+        const hero = mutableUnits.find((u) => u.id === heroId)!;
+        if (enemy) {
+          enemy.pos.x = hero.pos.x;
+          enemy.pos.y = hero.pos.y - 120;
+          enemy.maxHp = 3000;
+          enemy.hp = 3000;
+          enemy.armor = 0;
+          enemy.magicResist = 0;
+          enemy.shield = 2000;
+          enemy.statuses = [
+            { id: 'test_sh', kind: 'shield', sourceId: enemy.id, remainingTicks: 600, magnitude: 2000 },
+          ];
+          hero.mana = hero.maxMana;
+          enemyId = enemy.id;
+          break;
+        }
+      }
+      expect(enemyId).not.toBeNull();
+      world.enqueueCommand({
+        type: 'cast_skill',
+        heroId,
+        slot: 'R',
+        targetId: enemyId!,
+      });
+      const events = world.step();
+      const castIdx = events.findIndex(
+        (ev) => ev.type === 'skill_cast' && ev.heroId === heroId && ev.slot === 'R',
+      );
+      const firstDmgIdx = events.findIndex(
+        (ev) => ev.type === 'damage' && ev.sourceId === heroId && ev.targetId === enemyId,
+      );
+      const enemyAfter = world.getWorldView().units.find((u) => u.id === enemyId)!;
+      return { shieldAfterR: enemyAfter.shield, castIdx, firstDmgIdx };
+    };
+
+    const base = runUltShieldCheck(false);
+    const boosted = runUltShieldCheck(true);
+    expect(boosted.castIdx).toBeGreaterThanOrEqual(0);
+    expect(boosted.firstDmgIdx).toBeGreaterThan(boosted.castIdx);
+    const baseShieldBroken = 2000 - base.shieldAfterR;
+    const boostedShieldBroken = 2000 - boosted.shieldAfterR;
+    expect(boostedShieldBroken / baseShieldBroken).toBeCloseTo(1.3, 2);
+
+    // Lv12 R overkill splash against a Boss under grove_hunter (+15% boss dmg)
+    const runBossOverkill = (withGroveHunter: boolean): number => {
+      const heroSystem = createHeroSystem();
+      const world = new SimWorld({
+        seed: 20261202,
+        mode: 'standard_three_lane',
+        heroIds: ['nightswallow', 'ironwall', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+        hooks: createSetupHooks(heroSystem, { targetLevel: 12 }),
+      });
+      if (withGroveHunter) {
+        const internal = world as unknown as {
+          pendingDoctrineOffer: { wave: number; options: string[] } | null;
+        };
+        internal.pendingDoctrineOffer = { wave: 6, options: ['grove_hunter'] };
+        world.enqueueCommand({ type: 'select_doctrine', doctrineId: 'grove_hunter' });
+        world.step();
+      }
+      world.enqueueCommand({ type: 'start_wave_early' });
+      const heroId = world.getWorldView().playerHeroId;
+      let bossId: number | null = null;
+      let neighborId: number | null = null;
+      for (let i = 0; i < 400; i += 1) {
+        world.step();
+        const mutableUnits = (world as unknown as { units: UnitState[] }).units;
+        const enemies = mutableUnits.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+        const hero = mutableUnits.find((u) => u.id === heroId)!;
+        if (enemies.length >= 2) {
+          const boss = enemies[0]!;
+          const neighbor = enemies[1]!;
+          boss.kind = 'boss';
+          boss.pos.x = hero.pos.x;
+          boss.pos.y = hero.pos.y - 120;
+          boss.maxHp = 2000;
+          // Leave HP just above base passive+Strike1 (~390) so grove_hunter (+15%) kills on Strike1 with real overkill
+          boss.hp = 400;
+          boss.armor = 0;
+          boss.magicResist = 0;
+          boss.shield = 0;
+          neighbor.pos.x = boss.pos.x + 60;
+          neighbor.pos.y = boss.pos.y;
+          neighbor.maxHp = 2000;
+          neighbor.hp = 2000;
+          neighbor.armor = 0;
+          neighbor.magicResist = 0;
+          hero.mana = hero.maxMana;
+          bossId = boss.id;
+          neighborId = neighbor.id;
+          break;
+        }
+      }
+      expect(bossId).not.toBeNull();
+      expect(neighborId).not.toBeNull();
+      world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R', targetId: bossId! });
+      world.step();
+      const nAfter = world.getWorldView().units.find((u) => u.id === neighborId)!;
+      return 2000 - nAfter.hp;
+    };
+
+    const splashBase = runBossOverkill(false);
+    const splashGrove = runBossOverkill(true);
+    expect(splashGrove).toBeGreaterThan(splashBase + 30);
+  });
 });
