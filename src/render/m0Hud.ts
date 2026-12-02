@@ -5755,9 +5755,11 @@ export class M0Hud {
     const towerLabel = (lane: LaneId, tier: TowerTier): string =>
       view.activeLanes.length > 1 ? `${LANE_LABELS[lane]}${tierNames[tier]}` : tierNames[tier];
 
-    // Prioritize banners within a single tick: victory/defeat hides banner; else beast_slain > rebuilt > destroyed > started > phase_change
+    // Prioritize banners within a single tick: victory/defeat hides banner; else beast_slain > boss_slain > doctrine > rebuilt > destroyed > started > phase_change > companion_fallen
     let phaseEvent: { phase: GamePhase; wave: number } | null = null;
     let beastSlainSec = 0;
+    let bossSlain = false;
+    let fallenCompanionId: EntityId | null = null;
     let selectedDoctrineId: BattlefieldDoctrineId | null = null;
     const rebuiltLabels: string[] = [];
     const destroyedLabels: string[] = [];
@@ -5769,6 +5771,16 @@ export class M0Hud {
         phaseEvent = { phase: ev.phase, wave: ev.wave };
       } else if (ev.type === 'beast_slain') {
         beastSlainSec = Math.max(1, Math.round(ev.buffDurationTicks / SIM_TICK_RATE));
+      } else if (ev.type === 'kill') {
+        if (ev.victimKind === 'boss') {
+          bossSlain = true;
+        } else if (
+          ev.victimKind === 'hero' &&
+          ev.victimId !== view.playerHeroId &&
+          fallenCompanionId === null
+        ) {
+          fallenCompanionId = ev.victimId;
+        }
       } else if (ev.type === 'doctrine_selected') {
         selectedDoctrineId = ev.doctrineId;
       } else if (ev.type === 'tower_rebuilt') {
@@ -5800,6 +5812,14 @@ export class M0Hud {
         `全队获得「星林夜佑」${beastSlainSec} 秒 · +18% 伤害 / +22% 攻速与移速`,
         3400,
       );
+    } else if (bossSlain && (view.phase === 'wave' || view.phase === 'prep')) {
+      const clearedWave =
+        phaseEvent?.phase === 'prep' ? Math.max(1, phaseEvent.wave - 1) : view.wave;
+      const bossSub =
+        phaseEvent?.phase === 'prep'
+          ? `第 ${clearedWave} 波首领伏诛 · 转入第 ${phaseEvent.wave} 波备战整备`
+          : `第 ${clearedWave} 波首领伏诛 · 继续清缴残余夜潮`;
+      this.showBanner('★ 里程碑首领已斩杀！', bossSub, 3200);
     } else if (selectedDoctrineId !== null) {
       const docCfg = getDoctrineConfig(selectedDoctrineId);
       this.showBanner(`✦ 军策激活 · ${docCfg.label}`, docCfg.summary, 3000);
@@ -5832,6 +5852,22 @@ export class M0Hud {
           2600,
         );
       }
+    } else if (fallenCompanionId !== null && view.phase === 'wave') {
+      const fallenHero = view.units.find((u) => u.id === fallenCompanionId) ?? null;
+      const heroName = fallenHero?.name || '协防英雄';
+      const heroLane = fallenHero?.assignedLane ?? fallenHero?.lane ?? null;
+      const laneLabel = heroLane ? LANE_LABELS[heroLane] : '边路';
+      const respawnSec =
+        fallenHero?.respawnTicks && fallenHero.respawnTicks > 0
+          ? Math.max(1, Math.ceil(fallenHero.respawnTicks / SIM_TICK_RATE))
+          : 0;
+      const respawnSuffix = respawnSec > 0 ? `（重聚 ${respawnSec}s）` : '';
+      this.showBanner(
+        `${heroName} 阵亡！`,
+        `${laneLabel}暂缺协防${respawnSuffix} · 注意切镜支援`,
+        2800,
+        true,
+      );
     }
 
     // Show opening banner once on battle start
