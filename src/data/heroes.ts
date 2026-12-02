@@ -1223,7 +1223,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         duration: [1.1, 1.35, 1.6],
         damageType: 'magic',
         baseValues: [62, 95, 132],
-        apRatio: 0.52,
+        apRatio: 0.75,
         upgradeNote: '1/4/9 级强化：提高缚阵魔伤、延长禁锢时长并缩短冷却。',
       },
       W: {
@@ -1307,7 +1307,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'beacon_horn',
       'chronicle_codex',
       'void_prism',
-      'warden_mantle',
+      'astral_scepter',
     ],
   },
 ];

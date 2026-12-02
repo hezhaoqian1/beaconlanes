@@ -282,7 +282,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
           'beacon_horn',
           'chronicle_codex',
           'void_prism',
-          'warden_mantle',
+          'astral_scepter',
         ],
       },
     ];
