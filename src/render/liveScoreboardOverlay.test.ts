@@ -2108,6 +2108,46 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
             leftViewport,
           );
           expect(topEdge.classList.contains('is-visible')).toBe(false);
+
+          // 5. Settlement modal displays Lv.2/Lv.3 superscript tower ranks, gilded classes, combined tooltip, and fortified count
+          const baseSummary = world.getMatchSummary();
+          const fortifiedSummary = {
+            ...baseSummary,
+            fortifiedTowersAlive: 2,
+            lanes: baseSummary.lanes.map((laneData, idx) =>
+              idx === 0
+                ? {
+                    ...laneData,
+                    tiers: laneData.tiers.map((ti) =>
+                      ti.tier === 'outer'
+                        ? { ...ti, alive: true, hpPct: 92, towerLevel: 2 }
+                        : ti.tier === 'wall'
+                          ? { ...ti, alive: true, hpPct: 100, towerLevel: 3, rebuiltCount: 1 }
+                          : ti,
+                    ),
+                  }
+                : laneData,
+            ),
+          };
+          hud.setSettlementSummary(null, fortifiedSummary);
+          hud.update({ ...baseView, phase: 'victory', tick: waveView.tick + 10 }, []);
+
+          const lv2Tile = body.findFirst(
+            (el) => el.classList.contains('bl-hud-lane-tier') && el.classList.contains('is-lv2'),
+          )!;
+          expect(lv2Tile).not.toBeNull();
+          expect(lv2Tile.children[0]?.children[0]?.textContent).toBe('前哨²');
+          expect(lv2Tile.title).toBe('Lv.2 加固防塔');
+
+          const lv3Tile = body.findFirst(
+            (el) => el.classList.contains('bl-hud-lane-tier') && el.classList.contains('is-lv3'),
+          )!;
+          expect(lv3Tile).not.toBeNull();
+          expect(lv3Tile.children[0]?.children[0]?.textContent).toBe('城墙³');
+          expect(lv3Tile.title).toBe('Lv.3 加固防塔 · 曾重建 1 次');
+
+          const modalMeta = body.findFirst((el) => el.classList.contains('bl-hud-modal-meta'))!;
+          expect(modalMeta.textContent).toContain('加固 2座');
         } finally {
           hud.destroy();
           if (hadWin) {

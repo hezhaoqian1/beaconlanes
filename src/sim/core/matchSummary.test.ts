@@ -816,4 +816,58 @@ describe('Post-match settlement summary & telemetry (matchSummary)', () => {
     // Fresh zero-threat match must NOT falsely mark any wave as peak danger
     expect(inProgressReport.waveTimeline.some((n) => n.isPeakDanger)).toBe(false);
   });
+
+  it('tracks live fortified Lv.2/Lv.3 tower ranks in SimWorld.getMatchSummary and counts only surviving fortified towers', () => {
+    const world = new SimWorld({
+      seed: 20261209,
+      mode: 'standard_three_lane',
+    });
+    const initView = world.getReadOnlyWorldView();
+    const leftOuter = initView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    const midOuter = initView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+
+    // Starting gold (500g) allows upgrading Left Outer to Lv.2 (120g) and Mid Outer to Lv.2 (120g) + Lv.3 (240g -> 480g total)
+    world.enqueueCommand({ type: 'upgrade_tower', towerId: leftOuter.id });
+    world.enqueueCommand({ type: 'upgrade_tower', towerId: midOuter.id });
+    world.enqueueCommand({ type: 'upgrade_tower', towerId: midOuter.id });
+    world.step();
+
+    const summary = world.getMatchSummary();
+    const leftSummary = summary.lanes.find((l) => l.lane === 'left')!;
+    const midSummary = summary.lanes.find((l) => l.lane === 'mid')!;
+    expect(leftSummary.tiers.find((t) => t.tier === 'outer')?.towerLevel).toBe(2);
+    expect(midSummary.tiers.find((t) => t.tier === 'outer')?.towerLevel).toBe(3);
+    expect(leftSummary.tiers.find((t) => t.tier === 'wall')?.towerLevel).toBe(1);
+    expect(summary.fortifiedTowersAlive).toBe(2);
+
+    // Dead fortified tower must NOT be counted in fortifiedTowersAlive
+    const mixedReport = buildMatchSummaryReport(
+      makeBaseInput({
+        lanes: [
+          {
+            lane: 'left',
+            defenderHeroName: '铁壁',
+            towersAlive: 2,
+            towersTotal: 3,
+            tiers: [
+              { tier: 'outer', alive: false, hpPct: 0, towerLevel: 3, lostWave: 12, rebuiltCount: 0 },
+              { tier: 'wall', alive: true, hpPct: 88, towerLevel: 3, lostWave: null, rebuiltCount: 1 },
+              { tier: 'inner', alive: true, hpPct: 100, towerLevel: 2, lostWave: null, rebuiltCount: 0 },
+            ],
+            towerDamageTaken: 4200,
+            towersLost: 1,
+            towersRebuilt: 1,
+            beaconDamageTaken: 0,
+            firstInnerFallWave: null,
+            minInnerTowerHpPct: 100,
+          },
+        ],
+      }),
+    );
+    expect(mixedReport.fortifiedTowersAlive).toBe(2);
+  });
 });

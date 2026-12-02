@@ -1340,10 +1340,16 @@ export class SimWorld {
           tower.alive && tower.maxHp > 0
             ? Math.max(1, Math.min(100, Math.round((tower.hp / tower.maxHp) * 100)))
             : 0;
+        const rawTowerLevel = tower.towerLevel;
+        const towerLevel =
+          tower.alive && typeof rawTowerLevel === 'number' && Number.isFinite(rawTowerLevel)
+            ? Math.max(1, Math.min(3, Math.floor(rawTowerLevel)))
+            : 1;
         tiers.push({
           tier,
           alive: tower.alive,
           hpPct,
+          towerLevel,
           lostWave: lt.tiers[tier].lostWave,
           rebuiltCount: lt.tiers[tier].rebuiltCount,
         });

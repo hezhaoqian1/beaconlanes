@@ -1663,6 +1663,22 @@ const HUD_CSS = `
   border-color: rgba(255, 92, 120, 0.42);
   background: rgba(54, 15, 28, 0.62);
 }
+.bl-hud-lane-tier.is-lv2 {
+  border-color: rgba(242, 198, 102, 0.52);
+  background: rgba(28, 30, 52, 0.78);
+}
+.bl-hud-lane-tier.is-lv2 .bl-hud-lane-tier-lbl {
+  color: #ffe399;
+  font-weight: 700;
+}
+.bl-hud-lane-tier.is-lv3 {
+  border-color: rgba(255, 232, 163, 0.72);
+  background: rgba(40, 36, 56, 0.84);
+}
+.bl-hud-lane-tier.is-lv3 .bl-hud-lane-tier-lbl {
+  color: #fff3c4;
+  font-weight: 800;
+}
 .bl-hud-lane-tier-row {
   display: flex;
   align-items: center;
@@ -6023,22 +6039,46 @@ export class M0Hud {
           const tierInfo = laneData.tiers[t];
           const tierEl = document.createElement('div');
           tierEl.className = 'bl-hud-lane-tier';
+          const rawLv = tierInfo.towerLevel;
+          const towerLv =
+            tierInfo.alive && typeof rawLv === 'number' && Number.isFinite(rawLv)
+              ? Math.max(1, Math.min(3, Math.floor(rawLv)))
+              : 1;
           if (!tierInfo.alive) {
             tierEl.classList.add('is-lost');
-          } else if (tierInfo.hpPct < 60) {
-            tierEl.classList.add('is-mid');
+          } else {
+            if (tierInfo.hpPct < 60) {
+              tierEl.classList.add('is-mid');
+            }
+            if (towerLv >= 3) {
+              tierEl.classList.add('is-lv3');
+            } else if (towerLv === 2) {
+              tierEl.classList.add('is-lv2');
+            }
           }
           const row = document.createElement('div');
           row.className = 'bl-hud-lane-tier-row';
           const lbl = document.createElement('span');
           lbl.className = 'bl-hud-lane-tier-lbl';
-          lbl.textContent = TIER_SHORT[tierInfo.tier];
+          lbl.textContent =
+            towerLv >= 3
+              ? `${TIER_SHORT[tierInfo.tier]}³`
+              : towerLv === 2
+                ? `${TIER_SHORT[tierInfo.tier]}²`
+                : TIER_SHORT[tierInfo.tier];
           const val = document.createElement('span');
           val.className = 'bl-hud-lane-tier-val';
           if (tierInfo.alive) {
             val.textContent = `${tierInfo.hpPct}%`;
+            const tips: string[] = [];
+            if (towerLv >= 2) {
+              tips.push(`Lv.${towerLv} 加固防塔`);
+            }
             if (tierInfo.rebuiltCount > 0) {
-              tierEl.title = `曾重建 ${tierInfo.rebuiltCount} 次`;
+              tips.push(`曾重建 ${tierInfo.rebuiltCount} 次`);
+            }
+            if (tips.length > 0) {
+              tierEl.title = tips.join(' · ');
             }
           } else {
             val.textContent = tierInfo.lostWave !== null ? `W${tierInfo.lostWave}破` : '已毁';
@@ -6313,7 +6353,7 @@ export class M0Hud {
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
     const activeDoctrines = view.doctrines?.active ?? [];
-    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? 'r1' : 'r0'}`;
+    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? `r1:f${report.fortifiedTowersAlive}` : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -6381,7 +6421,9 @@ export class M0Hud {
       report && report.mapId === 'twin_altar'
         ? ` · 星坛 ${report.altarAllyCaptures}胜/${report.altarEnemyCaptures}失`
         : '';
-    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}`;
+    const fortifiedSuffix =
+      report && report.fortifiedTowersAlive > 0 ? ` · 加固 ${report.fortifiedTowersAlive}座` : '';
+    this.modalMetaEl.textContent = `烽火台 ${formatCompactStat(beaconHp)}/${formatCompactStat(beaconMaxHp)} · 斩首领 ${bosses} · 猎巨兽 ${beasts}${altarSuffix}${fortifiedSuffix}`;
     const mapCfg = getBattlefieldMapConfig(report?.mapId);
     const mapPrefix = report && report.mapId !== 'three_lane' ? `${mapCfg.name} · ` : '';
     if (this.currentModalSeed !== view.seed) {
