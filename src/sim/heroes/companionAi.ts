@@ -32,6 +32,7 @@ import {
   WAYWEAVER_R_RANGE,
   WAYWEAVER_W_RADIUS,
   WAYWEAVER_W_RANGE,
+  isUnitInWayweaverECorridor,
 } from './wayweaver';
 import { isCanonicalHeroId, sanitizeHeroLevel } from './leveling';
 
@@ -474,7 +475,8 @@ function getLivingHostilesInRadius(
       unit.alive &&
       unit.hp > 0 &&
       unit.team !== heroTeam &&
-      !isDormantNeutralBeast(unit)
+      !isDormantNeutralBeast(unit) &&
+      !hasActiveStatus(unit, 'invulnerable')
     ) {
       hostiles.push(unit);
     }
@@ -1676,12 +1678,20 @@ function decideLanternkeeperSkill(
     }
   }
 
-  // 3. E 引路风灯：>= 3 敌推进或压塔时铺设减速打断通道
+  // 3. E 引路风灯：>= 3 敌推进或压塔时铺设减速打断通道（压塔单/双敌严格瞄准真实压塔威胁）
   if (getReadySkill(hero, 'E', 0.25)) {
     const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 420, 140);
-    const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
-    if (cluster && (cluster.count >= 3 || towerThreat)) {
+    if (cluster && cluster.count >= 3) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: cluster.center };
+    }
+    const towerThreats = nearbyEnemies.filter(
+      (e) => isThreateningStructure(e, allyStructures) && dist(hero.pos, e.pos) <= 420,
+    );
+    if (towerThreats.length > 0) {
+      const threatCluster = findBestClusterCenter(hero.pos, towerThreats, 420, 140);
+      if (threatCluster) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: threatCluster.center };
+      }
     }
   }
 
@@ -1690,7 +1700,8 @@ function decideLanternkeeperSkill(
 
 /**
  * 织路师（经纬司阵）920 码独立跨路 R「天枢驰援阵」决策：
- * 绕开 460 码常规视野与 matchesThreeLaneLeash 限制，允许中/边路织路师在 920 码内远程控场并赋能边路友军与防御塔；
+ * 遍历全部候选聚团按真实落阵半径（240 + u.radius）与交战/压塔价值评分，
+ * 避免北侧刚刷兵潮遮蔽星坛/边塔救急，也防止开波未接战时 0 友军/0 塔吃增益提前空大；
  * 同时严格跳过休眠巨兽并遵守夜隙唤潮者栓绳（y >= frontLaneTowerY - 260）。
  */
 function decideWayweaverCrossLaneR(
@@ -1724,49 +1735,127 @@ function decideWayweaverCrossLaneR(
   if (candidates.length === 0) {
     return null;
   }
-  const cluster = findBestClusterCenter(hero.pos, candidates, WAYWEAVER_R_RANGE, WAYWEAVER_R_RADIUS);
-  if (!cluster) {
-    return null;
-  }
 
-  let hasHighPriorityEnemy = false;
-  let threatensStructure = false;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const e = candidates[i]!;
-    if (dist(cluster.center, e.pos) > WAYWEAVER_R_RADIUS + safeUnitRadius(e)) {
-      continue;
-    }
-    if (
-      e.kind === 'boss' ||
-      e.kind === 'beast' ||
-      e.minionArchetype === 'elite' ||
-      activeChannelerIds.has(e.id)
-    ) {
-      hasHighPriorityEnemy = true;
-    }
-    if (isThreateningStructure(e, allyStructures)) {
-      threatensStructure = true;
-    }
-  }
-
-  const hasAllyOrTowerInArray = world.units.some(
+  const alliedHeroesAndTowers = world.units.filter(
     (u) =>
       u.alive &&
       u.hp > 0 &&
       u.team === hero.team &&
-      (u.kind === 'hero' || u.kind === 'tower') &&
-      dist(cluster.center, u.pos) <= WAYWEAVER_R_RADIUS + 60,
+      (u.kind === 'hero' || u.kind === 'tower'),
   );
+  const anchors = selectClusterAnchors(hero.pos, candidates, MAX_CLUSTER_ANCHORS);
+  const selfEngageReach = Math.max(hero.attackRange, 265) + 35;
 
-  if (
-    (hasAllyOrTowerInArray && (hasHighPriorityEnemy || cluster.count >= 3)) ||
-    (threatensStructure && cluster.count >= 4)
-  ) {
+  let bestScore = -1;
+  let bestDist = Infinity;
+  let bestAnchorId = Infinity;
+  let bestTarget: Vec2 | null = null;
+
+  for (let i = 0; i < anchors.length; i += 1) {
+    const anchor = anchors[i]!;
+    if (dist(hero.pos, anchor.pos) > WAYWEAVER_R_RANGE) {
+      continue;
+    }
+
+    let anchorCount = 0;
+    let sumX = 0;
+    let sumY = 0;
+    for (let j = 0; j < candidates.length; j += 1) {
+      const other = candidates[j]!;
+      if (dist(anchor.pos, other.pos) <= WAYWEAVER_R_RADIUS + safeUnitRadius(other)) {
+        anchorCount += 1;
+        sumX += other.pos.x;
+        sumY += other.pos.y;
+      }
+    }
+    if (anchorCount === 0) {
+      continue;
+    }
+
+    const centroid: Vec2 = { x: sumX / anchorCount, y: sumY / anchorCount };
+    const clampedCenter = clampPointToRange(hero.pos, centroid, WAYWEAVER_R_RANGE);
+    let clampedCount = 0;
+    for (let j = 0; j < candidates.length; j += 1) {
+      const other = candidates[j]!;
+      if (dist(clampedCenter, other.pos) <= WAYWEAVER_R_RADIUS + safeUnitRadius(other)) {
+        clampedCount += 1;
+      }
+    }
+    const center = clampedCount >= anchorCount ? clampedCenter : { x: anchor.pos.x, y: anchor.pos.y };
+
+    let hitCount = 0;
+    let hasHighPriorityEnemy = false;
+    let threatensStructure = false;
+    let engagedNearSelf = false;
+    for (let j = 0; j < candidates.length; j += 1) {
+      const e = candidates[j]!;
+      if (dist(center, e.pos) > WAYWEAVER_R_RADIUS + safeUnitRadius(e)) {
+        continue;
+      }
+      hitCount += 1;
+      if (
+        e.kind === 'boss' ||
+        e.kind === 'beast' ||
+        e.minionArchetype === 'elite' ||
+        activeChannelerIds.has(e.id)
+      ) {
+        hasHighPriorityEnemy = true;
+      }
+      if (isThreateningStructure(e, allyStructures)) {
+        threatensStructure = true;
+      }
+      if (dist(hero.pos, e.pos) <= selfEngageReach) {
+        engagedNearSelf = true;
+      }
+    }
+
+    let buffedOtherCount = 0;
+    let buffedSelf = false;
+    for (let j = 0; j < alliedHeroesAndTowers.length; j += 1) {
+      const u = alliedHeroesAndTowers[j]!;
+      if (dist(center, u.pos) <= WAYWEAVER_R_RADIUS + safeUnitRadius(u)) {
+        if (u.id === hero.id) {
+          buffedSelf = true;
+        } else {
+          buffedOtherCount += 1;
+        }
+      }
+    }
+
+    const hasValidAllySupport =
+      buffedOtherCount > 0 || (buffedSelf && (threatensStructure || engagedNearSelf));
+    const isValid =
+      (hasValidAllySupport && (hasHighPriorityEnemy || hitCount >= 3)) ||
+      (threatensStructure && hitCount >= 4);
+    if (!isValid) {
+      continue;
+    }
+
+    const score =
+      (threatensStructure ? 1000 : 0) +
+      (hasHighPriorityEnemy ? 400 : 0) +
+      (buffedOtherCount > 0 ? 200 : 0) +
+      hitCount * 40 +
+      buffedOtherCount * 30;
+    const centerDist = dist(hero.pos, center);
+    if (
+      score > bestScore ||
+      (score === bestScore &&
+        (centerDist < bestDist || (centerDist === bestDist && anchor.id < bestAnchorId)))
+    ) {
+      bestScore = score;
+      bestDist = centerDist;
+      bestAnchorId = anchor.id;
+      bestTarget = center;
+    }
+  }
+
+  if (bestTarget) {
     return {
       type: 'cast_skill',
       heroId: hero.id,
       slot: 'R',
-      targetPos: cluster.center,
+      targetPos: bestTarget,
     };
   }
   return null;
@@ -1775,9 +1864,9 @@ function decideWayweaverCrossLaneR(
 /**
  * 织路师（经纬司阵）随从技能决策：
  * 1. R「天枢驰援阵」：920 码跨路/团战高价值控场与友军/防塔攻速赋能；
- * 2. E「折纬牵引」：对高威压塔/聚团敌军法线聚束减速（将散敌与飞蝠拢进 Q 缚阵与塔圈）并获 2.5s 加速；
- * 3. Q「经纬缚阵」：命中 >=2 敌军触发 180 码友军/小兵攻速移速反哺，或定身压塔首领/精英；
- * 4. W「巡路策旗」：在交火兵线/防塔前插下 5s 阵旗（>=2 敌或含飞蝠/攻城/盾兵/首领）。
+ * 2. E「折纬牵引」：按真实 460×130 矩形廊道枚举最高覆盖方向，对高威压塔/聚团敌军法线聚束减速；
+ * 3. Q「经纬缚阵」：命中 >=2 敌军触发 180 码友军/小兵攻速移速反哺，或精准定身首领/精英；
+ * 4. W「巡路策旗」：在交火敌群/防塔处插下 5s 阵旗（>=2 敌或精准瞄准飞蝠/攻城/盾兵/首领）。
  */
 function decideWayweaverSkill(
   ctx: SimContext,
@@ -1802,16 +1891,56 @@ function decideWayweaverSkill(
     return rCmd;
   }
 
-  // 2. E 折纬牵引：将推进/压塔敌群法线聚束至一条直线并减速 30%，配 Q 缚阵或塔圈集火
+  // 2. E 折纬牵引：按真实 460×130 矩形廊道（isUnitInWayweaverECorridor）选择最高覆盖方向
   if (getReadySkill(hero, 'E', 0.2)) {
-    const eCluster = findBestClusterCenter(hero.pos, nearbyEnemies, WAYWEAVER_E_RANGE, 110);
-    const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
-    if (eCluster && (eCluster.count >= 3 || (eCluster.count >= 2 && towerThreat))) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: eCluster.center };
+    const eAnchors = selectClusterAnchors(hero.pos, nearbyEnemies, MAX_CLUSTER_ANCHORS);
+    let bestHits = 0;
+    let bestThreatHits = 0;
+    let bestDist = Infinity;
+    let bestId = Infinity;
+    let bestPos: Vec2 | null = null;
+
+    for (let i = 0; i < eAnchors.length; i += 1) {
+      const anchor = eAnchors[i]!;
+      const d = dist(hero.pos, anchor.pos);
+      if (d > WAYWEAVER_E_RANGE || d <= 1e-6) {
+        continue;
+      }
+      const dir: Vec2 = {
+        x: (anchor.pos.x - hero.pos.x) / d,
+        y: (anchor.pos.y - hero.pos.y) / d,
+      };
+      let hits = 0;
+      let threatHits = 0;
+      for (let j = 0; j < nearbyEnemies.length; j += 1) {
+        const other = nearbyEnemies[j]!;
+        if (isUnitInWayweaverECorridor(hero.pos, dir, other.pos, safeUnitRadius(other)).inside) {
+          hits += 1;
+          if (isThreateningStructure(other, allyStructures)) {
+            threatHits += 1;
+          }
+        }
+      }
+      if (
+        hits > bestHits ||
+        (hits === bestHits &&
+          (threatHits > bestThreatHits ||
+            (threatHits === bestThreatHits &&
+              (d < bestDist || (d === bestDist && anchor.id < bestId)))))
+      ) {
+        bestHits = hits;
+        bestThreatHits = threatHits;
+        bestDist = d;
+        bestId = anchor.id;
+        bestPos = { x: anchor.pos.x, y: anchor.pos.y };
+      }
+    }
+    if (bestPos && (bestHits >= 3 || (bestHits >= 2 && bestThreatHits > 0))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: bestPos };
     }
   }
 
-  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，或定身首领/精英
+  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，单高优目标时严格瞄准首领/精英
   if (getReadySkill(hero, 'Q', 0.2)) {
     const qCluster = findBestClusterCenter(
       hero.pos,
@@ -1819,17 +1948,28 @@ function decideWayweaverSkill(
       WAYWEAVER_Q_RANGE,
       WAYWEAVER_Q_RADIUS,
     );
-    const hasMajor = nearbyEnemies.some(
+    if (qCluster && qCluster.count >= 2) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: qCluster.center };
+    }
+    const majors = nearbyEnemies.filter(
       (e) =>
         (e.kind === 'boss' || e.kind === 'beast' || e.minionArchetype === 'elite') &&
         dist(hero.pos, e.pos) <= WAYWEAVER_Q_RANGE,
     );
-    if (qCluster && (qCluster.count >= 2 || hasMajor)) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: qCluster.center };
+    if (majors.length > 0) {
+      const majorCluster = findBestClusterCenter(
+        hero.pos,
+        majors,
+        WAYWEAVER_Q_RANGE,
+        WAYWEAVER_Q_RADIUS,
+      );
+      if (majorCluster) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: majorCluster.center };
+      }
     }
   }
 
-  // 4. W 巡路策旗：在交火敌群/兵线/防塔处落旗持续 5s 提速并破重甲/空袭护甲
+  // 4. W 巡路策旗：>=2 敌落旗，单高优目标时严格瞄准空袭/重甲/首领
   if (getReadySkill(hero, 'W', 0.2)) {
     const wCluster = findBestClusterCenter(
       hero.pos,
@@ -1837,7 +1977,10 @@ function decideWayweaverSkill(
       WAYWEAVER_W_RANGE,
       WAYWEAVER_W_RADIUS,
     );
-    const hasHeavyOrAir = nearbyEnemies.some(
+    if (wCluster && wCluster.count >= 2) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: wCluster.center };
+    }
+    const heavyOrAir = nearbyEnemies.filter(
       (e) =>
         (e.flying ||
           e.minionArchetype === 'flying' ||
@@ -1846,8 +1989,21 @@ function decideWayweaverSkill(
           e.kind === 'boss') &&
         dist(hero.pos, e.pos) <= WAYWEAVER_W_RANGE,
     );
-    if (wCluster && (wCluster.count >= 2 || hasHeavyOrAir)) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: wCluster.center };
+    if (heavyOrAir.length > 0) {
+      const priorityCluster = findBestClusterCenter(
+        hero.pos,
+        heavyOrAir,
+        WAYWEAVER_W_RANGE,
+        WAYWEAVER_W_RADIUS,
+      );
+      if (priorityCluster) {
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'W',
+          targetPos: priorityCluster.center,
+        };
+      }
     }
   }
 
