@@ -717,6 +717,9 @@ export class BattleScene extends Phaser.Scene {
         if (playerAliveAfterStep) {
           // Immediately re-enqueue held movement keys on respawn frame so player never stalls at spawn
           this.syncMovementInput();
+          if (this.latestView.phase === 'prep' || this.latestView.phase === 'wave') {
+            this.soundEngine.triggerAlertCue('hero_revived', this.latestView.tick);
+          }
         }
       }
       syncHeroZoneAudio(

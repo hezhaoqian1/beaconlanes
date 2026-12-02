@@ -31,6 +31,8 @@ export type AudioCueKind =
   | 'beast_awakened'
   | 'beast_slain'
   | 'beacon_under_attack'
+  | 'hero_downed'
+  | 'hero_revived'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -72,6 +74,7 @@ export type AlertAudioCueKind =
   | 'boss_spawned'
   | 'beast_awakened'
   | 'beacon_under_attack'
+  | 'hero_revived'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -232,6 +235,8 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   beast_awakened: 1.0,
   beast_slain: 0.4,
   beacon_under_attack: 3.8,
+  hero_downed: 0.6,
+  hero_revived: 0.5,
   lane_leak: 5.5,
   sanctuary_cast: 0.25,
   sanctuary_deflect: 0.18,
@@ -274,6 +279,7 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   boss_spawned: { gain: 1.0, priority: 95 },
   beast_awakened: { gain: 0.9, priority: 88 },
   beacon_under_attack: { gain: 0.96, priority: 95 },
+  hero_revived: { gain: 0.86, priority: 74 },
   lane_leak: { gain: 0.9, priority: 88 },
   sanctuary_cast: { gain: 0.94, priority: 86 },
   sanctuary_deflect: { gain: 0.85, priority: 74 },
@@ -405,10 +411,20 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
         // Tower collapse is voiced by tower_destroyed; beacon collapse is voiced by game_over.
         return null;
       }
+      if (event.victimKind === 'hero') {
+        const isPlayerVictim = event.victimId === playerHeroId;
+        return {
+          kind: 'hero_downed',
+          gain: isPlayerVictim ? 0.96 : 0.82,
+          priority: isPlayerVictim ? 84 : 76,
+          pitch: 1.0,
+          tick: event.tick,
+        };
+      }
       return {
         kind: 'kill',
-        gain: event.victimKind === 'hero' ? 0.72 : 0.45,
-        priority: event.victimKind === 'hero' ? 48 : 40,
+        gain: 0.45,
+        priority: 40,
         pitch: deterministicPitch(event.tick, event.victimId, 0.07),
         tick: event.tick,
       };
@@ -1090,6 +1106,10 @@ export class SoundEngine {
           return this.playBeastSlain(ctx, bus, t0, gain);
         case 'beacon_under_attack':
           return this.playBeaconUnderAttack(ctx, bus, t0, gain);
+        case 'hero_downed':
+          return this.playHeroDowned(ctx, bus, t0, gain);
+        case 'hero_revived':
+          return this.playHeroRevived(ctx, bus, t0, gain);
         case 'lane_leak':
           return this.playLaneLeak(ctx, bus, t0, gain);
         case 'sanctuary_cast':
@@ -2208,6 +2228,72 @@ export class SoundEngine {
       });
     }
     return 0.58;
+  }
+
+  private playHeroDowned(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Somber descending bronze cadence (D4 -> A3 -> F3) + soft low toll signaling an allied hero fell
+    const notes: ReadonlyArray<{ delay: number; freq: number; dur: number; peak: number }> = [
+      { delay: 0, freq: 293.66, dur: 0.24, peak: 0.14 },
+      { delay: 0.11, freq: 220.0, dur: 0.28, peak: 0.14 },
+      { delay: 0.23, freq: 174.61, dur: 0.44, peak: 0.16 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        freqEnd: n.freq * 0.985,
+        peakGain: n.peak * gain,
+        attack: 0.015,
+        filterType: 'lowpass',
+        filterFreqStart: 1200,
+        filterFreqEnd: 460,
+        filterQ: 1.2,
+      });
+    }
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.36,
+      freqStart: 110,
+      freqEnd: 62,
+      peakGain: 0.16 * gain,
+      attack: 0.008,
+    });
+    return 0.72;
+  }
+
+  private playHeroRevived(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Uplifting crystalline starlight triad (D5 -> A5 -> D6) signaling hero rebirth
+    const chimes: ReadonlyArray<{ delay: number; freq: number; dur: number; peak: number }> = [
+      { delay: 0, freq: 587.33, dur: 0.26, peak: 0.11 },
+      { delay: 0.07, freq: 880.0, dur: 0.3, peak: 0.12 },
+      { delay: 0.14, freq: 1174.66, dur: 0.42, peak: 0.13 },
+    ];
+    for (let i = 0; i < chimes.length; i++) {
+      const c = chimes[i];
+      this.scheduleTone(ctx, bus, {
+        type: i === 2 ? 'sine' : 'triangle',
+        startTime: t0 + c.delay,
+        duration: c.dur,
+        freqStart: c.freq,
+        peakGain: c.peak * gain,
+        attack: 0.01,
+      });
+    }
+    return 0.6;
   }
 
   private playWaveStart(
