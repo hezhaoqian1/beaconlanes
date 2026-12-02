@@ -2050,6 +2050,7 @@
   .bl-hs-dossier-top-row,
   .bl-hs-pairing-bar,
   .bl-hs-pairing-info,
+  .bl-hs-mode-bar--details,
   .bl-hs-footer-top {
     flex-wrap: wrap;
   }

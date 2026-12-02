@@ -2816,7 +2816,36 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update(vmCooling);
       expect(statusTagsEl.innerHTML).toContain('镇岳 35s');
       expect(statusTagsEl.innerHTML).not.toContain('镇岳就绪');
+
+      // Slice G3: switching to another hero without snapshots/item passives must synchronously clear stale pips & status tags
+      const bareStarsparkVm = buildSkillBarViewModel(
+        makeHeroUnit({ heroId: 'starspark', level: 6 }),
+      )!;
+      const stackPipsEl = container.children[0]!.querySelector('[data-role="stack-pips"]')!;
+      handle.update(bareStarsparkVm);
+      expect(stackPipsEl.innerHTML).toBe('');
+      expect(statusTagsEl.innerHTML).toBe('');
       handle.destroy();
     });
+
+    // Slice G3: Ambush Edge hover tooltip literally matches >70% HP elite/boss/beast combat truth
+    const ambushReadyHtml = renderItemPassivePillsHtml({
+      hasLifelineBastion: false,
+      lifelineReady: false,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: false,
+      unyieldingReady: false,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: false,
+      spellbladeReady: false,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: false,
+      tripleVolleyHits: 0,
+      tripleVolleyInterval: 3,
+      hasAmbushEdge: true,
+      ambushReady: true,
+      ambushCooldownRemainingSeconds: 0,
+    });
+    expect(ambushReadyHtml).toContain('&gt;70% 血精英/首领/巨兽首击 +15% 爆发');
   });
 });
