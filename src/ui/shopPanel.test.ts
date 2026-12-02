@@ -4674,7 +4674,7 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       expect(barHtml).toContain(pathB!.swapInNames[0]!);
     }
 
-    // 2. Ironwall on Path A (山岳孤壁): Path B exclusive items (beacon_horn, beacon_censer) carry altBuildPath; shared items (fortress_cuirass, bastion_aegis) do NOT
+    // 2. Ironwall on Path A (玄甲镇岳): Path B exclusive items (beacon_horn, beacon_censer) carry altBuildPath; Path A recommended items (e.g. fortress_cuirass, shared warden_mantle / bastion_aegis) do NOT
     const iwPathA = buildShopPanelViewModel({
       heroId: 'ironwall',
       gold: 1200,

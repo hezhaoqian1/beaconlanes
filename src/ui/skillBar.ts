@@ -1439,7 +1439,7 @@ export function renderItemPassivePillsHtml(
     const cd = finiteNonNegative(snap.ambushCooldownRemainingSeconds, 0);
     if (snap.ambushReady && cd <= 0) {
       pills.push(
-        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-ambush" title="暗夜穿云刺「绝影」：对 ≥70% 血精英/首领首次攻击 +15% 爆发">绝影就绪</span>',
+        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-ambush" title="暗夜穿云刺「绝影」：对 &gt;70% 血精英/首领/巨兽首击 +15% 爆发">绝影就绪</span>',
       );
     } else if (cd > 0) {
       pills.push(
@@ -1825,6 +1825,8 @@ export function mountSkillBar(
       lastTooltipKey = '';
       lastPipsKey = '';
       lastTagsHtml = '';
+      stackPipsEl.innerHTML = '';
+      statusTagsEl.innerHTML = '';
       shell.style.setProperty('--bl-hero-color', vm.heroDef.signatureColor);
       emblemSvgEl.innerHTML = renderHeroSilhouetteSvg(
         vm.heroDef.silhouette,
