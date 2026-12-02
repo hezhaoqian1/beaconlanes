@@ -4562,4 +4562,87 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(barHtmlFull).toContain('已成型 4/4 ✓');
     expect(barHtmlFull).not.toContain('bl-shop-build-progress--jump');
   });
+
+  it('highlights missing tier-1 components of the active next build-path item and ranks basic-item upgrades by next-recommended order', () => {
+    // 1. Tidebreaker Path B (#1 beacon_horn = wind_boots + oak_buckler) with empty bag
+    const vm0 = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 400,
+      inventory: [],
+      filter: 'basic',
+      selectedItemId: 'oak_buckler',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    const nextCompIds0 = vm0.filteredItems
+      .filter((e) => e.isNextComponent)
+      .map((e) => e.itemId);
+    expect(nextCompIds0).toEqual(['oak_buckler', 'wind_boots']);
+    expect(renderCatalogCardHtml(vm0.filteredItems.find((e) => e.itemId === 'wind_boots')!)).toContain(
+      '下件材料',
+    );
+    expect(vm0.buildsInto[0]!.itemId).toBe('beacon_horn');
+    expect(vm0.buildsInto[0]!.recommendedOrder).toBe(1);
+    expect(vm0.buildsInto[0]!.isNextRecommended).toBe(true);
+    expect(vm0.buildsInto[1]!.itemId).toBe('fortress_cuirass');
+    expect(vm0.buildsInto[1]!.recommendedOrder).toBe(2);
+    expect(vm0.buildsInto[1]!.isNextRecommended).toBe(false);
+    const detailHtml0 = renderShopDetailHtml(vm0);
+    expect(detailHtml0).toContain('★下件#1');
+    expect(detailHtml0).toContain('★#2');
+    expect(detailHtml0).toContain('bl-shop-upgrade-card--next');
+
+    // 2. After buying oak_buckler -> ONLY wind_boots stays flagged as isNextComponent for #1 beacon_horn
+    const vm1 = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 400,
+      inventory: ['oak_buckler'],
+      filter: 'basic',
+      selectedItemId: 'oak_buckler',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(
+      vm1.filteredItems.filter((e) => e.isNextComponent).map((e) => e.itemId),
+    ).toEqual(['wind_boots']);
+
+    // 3. After completing #1 beacon_horn -> nextItem is #2 fortress_cuirass (oak_buckler + bronze_plate);
+    // oak_buckler buildsInto puts #2 fortress_cuirass FIRST as ★下件#2 above owned #1 beacon_horn
+    const vm2 = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 600,
+      inventory: ['beacon_horn'],
+      filter: 'basic',
+      selectedItemId: 'oak_buckler',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(
+      vm2.filteredItems.filter((e) => e.isNextComponent).map((e) => e.itemId),
+    ).toEqual(['oak_buckler', 'bronze_plate']);
+    expect(vm2.buildsInto[0]!.itemId).toBe('fortress_cuirass');
+    expect(vm2.buildsInto[0]!.isNextRecommended).toBe(true);
+    expect(vm2.buildsInto[0]!.recommendedOrder).toBe(2);
+    const detailHtml2 = renderShopDetailHtml(vm2);
+    expect(detailHtml2).toContain('★下件#2');
+    expect(detailHtml2).toContain('★#1');
+
+    // 4. Duplicate-component recipe (#4 bastion_aegis = bronze_plate + bronze_plate):
+    // owning 1 bronze_plate keeps bronze_plate flagged until 2 are owned
+    const vmDup1 = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 600,
+      inventory: ['beacon_horn', 'fortress_cuirass', 'ember_heart', 'bronze_plate'],
+      filter: 'basic',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(
+      vmDup1.filteredItems.filter((e) => e.isNextComponent).map((e) => e.itemId),
+    ).toEqual(['bronze_plate']);
+    const vmDup2 = buildShopPanelViewModel({
+      heroId: 'tidebreaker',
+      gold: 600,
+      inventory: ['beacon_horn', 'fortress_cuirass', 'ember_heart', 'bronze_plate', 'bronze_plate'],
+      filter: 'basic',
+      buildPathId: 'tidebreaker_fortress',
+    });
+    expect(vmDup2.filteredItems.some((e) => e.isNextComponent)).toBe(false);
+  });
 });
