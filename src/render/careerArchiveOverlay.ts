@@ -61,8 +61,7 @@ const ARCHIVE_CSS = `
   align-items: center;
   justify-content: center;
   padding: 14px;
-  background: rgba(5, 9, 22, 0.78);
-  backdrop-filter: blur(5px);
+  background: rgba(5, 9, 22, 0.86);
   pointer-events: auto;
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: #e8effc;

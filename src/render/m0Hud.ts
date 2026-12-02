@@ -1149,8 +1149,7 @@ const HUD_CSS = `
   display: none;
   align-items: center;
   justify-content: center;
-  background: rgba(5, 9, 22, 0.78);
-  backdrop-filter: blur(5px);
+  background: rgba(5, 9, 22, 0.86);
   pointer-events: auto;
   z-index: 30;
 }

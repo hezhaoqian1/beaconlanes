@@ -67,8 +67,7 @@ const PAUSE_CSS = `
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(5, 9, 22, 0.72);
-  backdrop-filter: blur(5px);
+  background: rgba(5, 9, 22, 0.82);
   pointer-events: auto;
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: #e8effc;

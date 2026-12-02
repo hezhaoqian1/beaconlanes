@@ -9,6 +9,8 @@ import {
   LiveScoreboardOverlay,
 } from './liveScoreboardOverlay.ts';
 import { M0Hud } from './m0Hud.ts';
+import { PauseOverlay } from './pauseOverlay.ts';
+import { CareerArchiveOverlay } from './careerArchiveOverlay.ts';
 
 vi.mock('phaser', () => ({
   default: {
@@ -1430,6 +1432,45 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       expect(getAccent('wayweaver')).toBe('#a3e635');
       expect(getAccent('duskbell')).toBe('#2dd4bf');
       hud.destroy();
+    });
+  });
+
+  it('keeps zero backdrop-filter across all live gameplay HUD and modal overlay stylesheets', () => {
+    withFakeDom(({ head, body }) => {
+      const sb = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      const hud = new M0Hud(
+        {
+          onCastSkill: () => {},
+          onStartWaveEarly: () => {},
+          onRepairTower: () => {},
+          onToggleMute: () => {},
+          onRestart: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+      const pause = new PauseOverlay(
+        {
+          onResume: () => {},
+          onRestart: () => {},
+          onToggleMute: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+      const archive = new CareerArchiveOverlay(
+        { onLoadRunSeed: () => {}, onClose: () => {} },
+        { container: body as unknown as HTMLElement },
+      );
+      try {
+        expect(head.children.length).toBeGreaterThanOrEqual(4);
+        for (const styleEl of head.children) {
+          expect(styleEl.textContent).not.toContain('backdrop-filter');
+        }
+      } finally {
+        archive.destroy();
+        pause.destroy();
+        hud.destroy();
+        sb.destroy();
+      }
     });
   });
 });
