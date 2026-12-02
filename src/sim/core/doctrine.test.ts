@@ -15,7 +15,12 @@ import {
   isBattlefieldDoctrineId,
   rollDoctrineOffer,
 } from './doctrine.ts';
-import { calculateMitigatedDamage, getEffectiveAttackSpeed, hasActiveStatus } from './combat.ts';
+import {
+  calculateMitigatedDamage,
+  getEffectiveAttackSpeed,
+  hasActiveStatus,
+  MAX_MOVE_SPEED_MULT,
+} from './combat.ts';
 import { computeWorldDigest, runReplay } from './replay.ts';
 import { SimWorld } from './world.ts';
 
@@ -211,7 +216,7 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     );
   });
 
-  it('fortify_craft grants 240 shield on repair and refunds +90g on tower destruction', () => {
+  it('fortify_craft grants 200 shield on repair and refunds +75g on tower destruction', () => {
     const world = new SimWorld({
       seed: 7102,
       mode: 'standard_three_lane',
@@ -241,7 +246,7 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     );
   });
 
-  it('beacon_resonance grants flat +12 armor/MR, mana regen, periodic shield, and ZERO linear damage_reduction', () => {
+  it('beacon_resonance grants flat +10 armor/MR, mana regen, periodic 75 shield, and ZERO linear damage_reduction', () => {
     const world = new SimWorld({
       seed: 7103,
       mode: 'standard_three_lane',
@@ -259,7 +264,7 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     hero.manaRegen = 0;
 
     forceSelectDoctrine(world, 'beacon_resonance');
-    // Immediately grants periodic 90 shield and ZERO damage_reduction status (Hero Group #1)
+    // Immediately grants periodic 75 shield and ZERO damage_reduction status (Hero Group #1)
     expect(hero.shield).toBeCloseTo(DOCTRINE_PARAMS.resonanceShieldAmount, 1);
     expect(hasActiveStatus(hero, 'damage_reduction')).toBe(false);
 
@@ -270,7 +275,7 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     }
     expect(hero.mana - manaBefore).toBeCloseTo(DOCTRINE_PARAMS.resonanceManaRegenPerSec, 1);
 
-    // Verify flat +12 armor mitigation (not linear DR)
+    // Verify flat +10 armor mitigation (not linear DR)
     const rawDmg = 200;
     const expectedMitigated = calculateMitigatedDamage(
       rawDmg,
@@ -488,14 +493,27 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     }
   });
 
-  it('companion_protocol boosts companion MS & AS (+12%, AS capped at 3.0) with ZERO skill CD reduction', () => {
+  it('companion_protocol boosts companion MS/AS (+12%, clamped to global caps) and flat +10 armor/MR with ZERO CDR', () => {
     const world = new SimWorld({
       seed: 7107,
       mode: 'standard_three_lane',
       heroIds: ['windplume', 'ironwall', 'starspark'],
     });
     forceSelectDoctrine(world, 'companion_protocol');
-    const internal = world as unknown as { units: UnitState[] };
+    const internal = world as unknown as {
+      units: UnitState[];
+      applyStatus: (
+        id: number,
+        st: { kind: 'haste'; sourceId: number; magnitude: number; remainingTicks: number },
+      ) => void;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'physical' | 'magic';
+      }) => number;
+    };
+    const player = internal.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
     const companion = internal.units.find((u) => u.kind === 'hero' && !u.isPlayer)!;
     const baseSpeed = companion.moveSpeed;
     const baseCdr = companion.cooldownReduction ?? 0;
@@ -508,6 +526,49 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
       1,
     );
     expect(companion.cooldownReduction ?? 0).toBe(baseCdr);
+
+    // Even under maximum haste (+150%), companion effective move speed respects MAX_MOVE_SPEED_MULT (2.5x)
+    internal.applyStatus(companion.id, {
+      kind: 'haste',
+      sourceId: companion.id,
+      magnitude: 2.0,
+      remainingTicks: 120,
+    });
+    companion.pos = { x: 420, y: 1120 };
+    world.step();
+    expect(Math.hypot(companion.vel.x, companion.vel.y)).toBeLessThanOrEqual(
+      baseSpeed * MAX_MOVE_SPEED_MULT + 1e-6,
+    );
+
+    // Companion (NOT player) receives flat +10 armor & +10 MR mitigation
+    const compRaw = 200;
+    const expectedCompPhys = calculateMitigatedDamage(
+      compRaw,
+      'physical',
+      companion,
+      0,
+      0,
+      false,
+      DOCTRINE_PARAMS.companionBonusArmor,
+    );
+    expect(
+      internal.applyDamage({
+        sourceId: 99999,
+        targetId: companion.id,
+        amount: compRaw,
+        damageType: 'physical',
+      }),
+    ).toBeCloseTo(expectedCompPhys, 2);
+
+    const expectedPlayerPhys = calculateMitigatedDamage(compRaw, 'physical', player);
+    expect(
+      internal.applyDamage({
+        sourceId: 99999,
+        targetId: player.id,
+        amount: compRaw,
+        damageType: 'physical',
+      }),
+    ).toBeCloseTo(expectedPlayerPhys, 2);
 
     // Even with extreme attack speed (2.9), companion basic attack cooldown respects 3.0 cap
     companion.attackSpeed = 2.9;
@@ -731,6 +792,157 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
       sourceKind: 'basic_attack',
     });
     expect(hpAfterFirst - enemy.hp).toBeCloseTo(100, 1);
+  });
+
+  it('woodland_ambush fires strictly AFTER hooks.onHeroDamageDealt and preserves empower if hook already killed target', () => {
+    interface ObservedHit {
+      targetId: number;
+      sourceKind: string | undefined;
+      damageType: string;
+      aliveDuringHook: boolean;
+      hpDuringHook: number;
+      statusCountDuringHook: number;
+    }
+    const observed: ObservedHit[] = [];
+    let procFinishTargetId: number | null = null;
+
+    const hooks: HeroModuleHooks = {
+      onHeroDamageDealt(ctx, hero, target, _amount, damageType, sourceKind) {
+        observed.push({
+          targetId: target.id,
+          sourceKind,
+          damageType,
+          aliveDuringHook: target.alive,
+          hpDuringHook: target.hp,
+          statusCountDuringHook: target.statuses.length,
+        });
+        if (procFinishTargetId === target.id && sourceKind === 'basic_attack') {
+          ctx.applyDamage({
+            sourceId: hero.id,
+            targetId: target.id,
+            amount: 50,
+            damageType: 'true',
+            sourceKind: 'other',
+          });
+        }
+      },
+    };
+
+    const world = new SimWorld({
+      seed: 7110,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks,
+    });
+    forceSelectDoctrine(world, 'woodland_ambush');
+    const internal = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      doctrineAmbushEmpoweredUntil: Map<number, number>;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'physical';
+        sourceKind: 'basic_attack';
+      }) => number;
+    };
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+    const player = internal.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    player.level = 5;
+
+    const makeEnemy = (id: number, hp: number): UnitState => ({
+      id,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'left',
+      pos: { x: 420, y: 800 },
+      vel: { x: 0, y: 0 },
+      facing: 0,
+      radius: 14,
+      hp,
+      maxHp: hp,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage: 1,
+      abilityPower: 0,
+      armor: 0,
+      magicResist: 0,
+      attackSpeed: 0.1,
+      attackRange: 10,
+      moveSpeed: 0,
+      attackCooldownTicks: 9999,
+      alive: true,
+      flying: false,
+      statuses: [{ id: `mark-${id}`, kind: 'slow', sourceId: player.id, magnitude: 0.2, remainingTicks: 60 }],
+      accentColor: 0xff0000,
+      name: `AmbushOrder-${id}`,
+    });
+
+    // Scenario 1: outer hit leaves target at 40 HP; ambush true damage (65 + 4*5 = 85) deals the killing blow.
+    // Outer onHeroDamageDealt MUST run first with target.alive===true, hp===40, and intact status!
+    const target1 = makeEnemy(99061, 140);
+    internal.units.push(target1);
+    internal.unitById.set(target1.id, target1);
+    internal.doctrineAmbushEmpoweredUntil.set(player.id, world.getReadOnlyWorldView().tick + 120);
+
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: target1.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+
+    expect(target1.alive).toBe(false);
+    expect(observed.length).toBe(2);
+    expect(observed[0]).toEqual({
+      targetId: target1.id,
+      sourceKind: 'basic_attack',
+      damageType: 'physical',
+      aliveDuringHook: true,
+      hpDuringHook: 40,
+      statusCountDuringHook: 1,
+    });
+    expect(observed[1]?.targetId).toBe(target1.id);
+    expect(observed[1]?.sourceKind).toBe('other');
+    expect(observed[1]?.damageType).toBe('true');
+
+    // Scenario 2: onHeroDamageDealt proc kills target2 before ambush runs -> ambush MUST NOT consume empower!
+    observed.length = 0;
+    const target2 = makeEnemy(99062, 120);
+    const target3 = makeEnemy(99063, 1000);
+    internal.units.push(target2, target3);
+    internal.unitById.set(target2.id, target2);
+    internal.unitById.set(target3.id, target3);
+    internal.doctrineAmbushEmpoweredUntil.set(player.id, world.getReadOnlyWorldView().tick + 120);
+    procFinishTargetId = target2.id;
+
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: target2.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(target2.alive).toBe(false);
+    // Empower charge must still be preserved for target3!
+    expect(internal.doctrineAmbushEmpoweredUntil.has(player.id)).toBe(true);
+
+    procFinishTargetId = null;
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: target3.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const expectedBonus =
+      DOCTRINE_PARAMS.ambushBaseTrueDamage + DOCTRINE_PARAMS.ambushPerLevelTrueDamage * 5;
+    expect(1000 - target3.hp).toBeCloseTo(100 + expectedBonus, 1);
+    expect(internal.doctrineAmbushEmpoweredUntil.has(player.id)).toBe(false);
   });
 
   it('replays select_doctrine deterministically across identical ReplayLogs', () => {
