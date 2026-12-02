@@ -406,6 +406,25 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     });
     expect(dealt).toBeCloseTo(100 * DOCTRINE_PARAMS.groveBeastDamageMult, 1);
 
+    // Boss target also receives +15% big-game hunter amplification
+    const dummyBoss: UnitState = {
+      ...beast,
+      id: 99021,
+      kind: 'boss',
+      team: 'enemy',
+      hp: 1000,
+      maxHp: 1000,
+    };
+    internal.units.push(dummyBoss);
+    internal.unitById.set(dummyBoss.id, dummyBoss);
+    const bossDealt = internal.applyDamage({
+      sourceId: hero.id,
+      targetId: dummyBoss.id,
+      amount: 100,
+      damageType: 'true',
+    });
+    expect(bossDealt).toBeCloseTo(100 * DOCTRINE_PARAMS.groveBossDamageMult, 1);
+
     // Finish beast -> tower healed by +150 and beast_slain duration extended +45%
     const towerHpBefore = tower.hp;
     const evs: SimEvent[] = [];
@@ -654,10 +673,11 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     world.step();
     expect(hasActiveStatus(player, 'haste')).toBe(false);
 
-    // Cross into woodland band -> triggers haste + empower!
+    // Cross into woodland band -> triggers haste + 85 shield + empower!
     player.pos = { x: 400, y: 800 };
     world.step();
     expect(hasActiveStatus(player, 'haste')).toBe(true);
+    expect(player.shield).toBeCloseTo(DOCTRINE_PARAMS.ambushShieldAmount, 1);
 
     const enemy: UnitState = {
       id: 99050,

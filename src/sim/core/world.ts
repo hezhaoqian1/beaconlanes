@@ -305,6 +305,7 @@ const DOCTRINE_SOURCE_FORTIFY_SHIELD: EntityId = -9102;
 const DOCTRINE_SOURCE_REBATE_SHIELD: EntityId = -9103;
 const DOCTRINE_SOURCE_ULT_AS: EntityId = -9104;
 const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
+const DOCTRINE_SOURCE_AMBUSH_SHIELD: EntityId = -9106;
 const MAX_DOCTRINE_ATTACK_SPEED = 3.0;
 
 type AmbushMapZone = 'left' | 'mid' | 'right' | 'woodland';
@@ -2035,14 +2036,7 @@ export class SimWorld {
         this.hooks?.onHeroDamageTaken &&
         this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH
       ) {
-        const invulnBonusDef =
-          target.team === 'ally' && this.doctrineResonanceActiveHeroes.has(target.id)
-            ? req.damageType === 'physical'
-              ? DOCTRINE_PARAMS.resonanceBonusArmor
-              : req.damageType === 'magic'
-                ? DOCTRINE_PARAMS.resonanceBonusMr
-                : 0
-            : 0;
+        const invulnBonusDef = this.getDoctrineBonusDefense(target, req.damageType);
         const blockedMitigated = calculateMitigatedDamage(
           incomingAmount,
           req.damageType,
@@ -2130,30 +2124,21 @@ export class SimWorld {
       }
     }
 
-    // Mid-game doctrine:「星林猎手」+35% ally damage vs Woodland Night Beasts
+    // Mid-game doctrine:「星林猎手」+35% ally damage vs Beasts, +15% vs Milestone Bosses
     if (
       !isReentrantBonusTrueDmg &&
       effectiveSourceTeam === 'ally' &&
-      target.kind === 'beast' &&
       this.hasDoctrine('grove_hunter')
     ) {
-      incomingAmount *= DOCTRINE_PARAMS.groveBeastDamageMult;
+      if (target.kind === 'beast') {
+        incomingAmount *= DOCTRINE_PARAMS.groveBeastDamageMult;
+      } else if (target.kind === 'boss') {
+        incomingAmount *= DOCTRINE_PARAMS.groveBossDamageMult;
+      }
     }
 
-    // Mid-game doctrine:「烽垣共鸣」+12 flat armor / +12 flat MR inside ally tower/altar aura (zero linear DR)
-    let bonusDefense = 0;
-    if (
-      target.kind === 'hero' &&
-      target.team === 'ally' &&
-      this.doctrineResonanceActiveHeroes.has(target.id)
-    ) {
-      bonusDefense =
-        req.damageType === 'physical'
-          ? DOCTRINE_PARAMS.resonanceBonusArmor
-          : req.damageType === 'magic'
-            ? DOCTRINE_PARAMS.resonanceBonusMr
-            : 0;
-    }
+    // Mid-game doctrines:「烽垣共鸣」(+10/+10 in aura) &「随从铁律」(+10/+10 on companions) — flat defense only, zero linear DR
+    const bonusDefense = this.getDoctrineBonusDefense(target, req.damageType);
 
     const mitigated = calculateMitigatedDamage(
       incomingAmount,
@@ -6012,6 +5997,31 @@ export class SimWorld {
     });
   }
 
+  private getDoctrineBonusDefense(target: UnitState, damageType: DamageType): number {
+    if (
+      this.activeDoctrines.length === 0 ||
+      target.kind !== 'hero' ||
+      target.team !== 'ally' ||
+      damageType === 'true'
+    ) {
+      return 0;
+    }
+    let bonus = 0;
+    if (this.doctrineResonanceActiveHeroes.has(target.id)) {
+      bonus +=
+        damageType === 'physical'
+          ? DOCTRINE_PARAMS.resonanceBonusArmor
+          : DOCTRINE_PARAMS.resonanceBonusMr;
+    }
+    if (!target.isPlayer && this.hasDoctrine('companion_protocol')) {
+      bonus +=
+        damageType === 'physical'
+          ? DOCTRINE_PARAMS.companionBonusArmor
+          : DOCTRINE_PARAMS.companionBonusMr;
+    }
+    return bonus;
+  }
+
   private upsertDoctrineStatus(
     unit: UnitState,
     sourceId: EntityId,
@@ -6175,6 +6185,13 @@ export class SimWorld {
                 'haste',
                 DOCTRINE_PARAMS.ambushHasteMagnitude,
                 DOCTRINE_PARAMS.ambushHasteTicks,
+              );
+              this.upsertDoctrineStatus(
+                hero,
+                DOCTRINE_SOURCE_AMBUSH_SHIELD,
+                'shield',
+                DOCTRINE_PARAMS.ambushShieldAmount,
+                DOCTRINE_PARAMS.ambushShieldTicks,
               );
             }
           }
