@@ -1426,6 +1426,9 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       expect(seedEl.textContent).toContain('血月锋芒');
       expect(seedEl.textContent).toContain('军策·星林猎手/连弩哨塔');
       expect(seedEl.textContent).toContain(`#${baseView.seed}`);
+      const getAccent = (hud as unknown as { getHeroAccentHex(id: string): string }).getHeroAccentHex;
+      expect(getAccent('wayweaver')).toBe('#a3e635');
+      expect(getAccent('duskbell')).toBe('#2dd4bf');
       hud.destroy();
     });
   });

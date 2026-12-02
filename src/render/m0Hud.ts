@@ -5771,6 +5771,8 @@ export class M0Hud {
         return '#3ed1d6';
       case 'duskbell':
         return '#2dd4bf';
+      case 'wayweaver':
+        return '#a3e635';
       default:
         return '#8bb4ff';
     }
