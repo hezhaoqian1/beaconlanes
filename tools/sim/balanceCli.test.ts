@@ -8,6 +8,7 @@ import {
   buildBotSkillCastCommand,
   formatBalanceSummary,
   parseCliArgs,
+  resolveHeroBuildPath,
   runBalanceBatch,
   runHeadlessMatch,
 } from './balanceCli.ts';
@@ -246,5 +247,136 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     const runB = runHeadlessMatch({ preset: parsed.presets[0], seed: 20261128, maxWaves: 1 });
     expect(runA.digest).toBe(runB.digest);
     expect(runA.presetId).toBe('main_wayweaver');
+  });
+
+  it('supports zero-drift --build-path=<id|index> resolution and buys alternate route items deterministically', () => {
+    expect(parseCliArgs([]).buildPath).toBeUndefined();
+    expect(parseCliArgs(['--build-path=1']).buildPath).toBe('1');
+    expect(parseCliArgs(['--build-path=tidebreaker_fortress']).buildPath).toBe(
+      'tidebreaker_fortress',
+    );
+    expect(parseCliArgs(['--build-path=  ']).buildPath).toBeUndefined();
+
+    // Unit resolution: default / 0 / 1 / exact id / case-insensitive id / fallback
+    const defRes = resolveHeroBuildPath('tidebreaker');
+    expect(defRes.pathId).toBeUndefined();
+    expect(defRes.items).toEqual(HERO_MAP.tidebreaker.recommendedItems);
+
+    const explicitDefault = resolveHeroBuildPath('tidebreaker', 'default');
+    expect(explicitDefault.pathId).toBeUndefined();
+    expect(explicitDefault.items).toEqual(HERO_MAP.tidebreaker.recommendedItems);
+
+    const idx0 = resolveHeroBuildPath('tidebreaker', '0');
+    expect(idx0.pathId).toBe('tidebreaker_push');
+    expect(idx0.items).toEqual(HERO_MAP.tidebreaker.recommendedItems);
+
+    const idx1 = resolveHeroBuildPath('tidebreaker', '1');
+    expect(idx1.pathId).toBe('tidebreaker_fortress');
+    expect(idx1.items[0]).toBe('beacon_horn');
+
+    const byIdUpper = resolveHeroBuildPath('tidebreaker', 'TIDEBREAKER_FORTRESS');
+    expect(byIdUpper).toEqual(idx1);
+
+    const wwAlt = resolveHeroBuildPath('wayweaver', 'wayweaver_weaver');
+    expect(wwAlt.pathId).toBe('wayweaver_weaver');
+    expect(wwAlt.items[0]).toBe('starstep_boots');
+
+    const outOfBounds = resolveHeroBuildPath('tidebreaker', '99');
+    expect(outOfBounds.pathId).toBeUndefined();
+    expect(outOfBounds.items).toEqual(HERO_MAP.tidebreaker.recommendedItems);
+
+    const unknownId = resolveHeroBuildPath('tidebreaker', 'nonexistent_path');
+    expect(unknownId.pathId).toBeUndefined();
+    expect(unknownId.items).toEqual(HERO_MAP.tidebreaker.recommendedItems);
+
+    const negIndex = resolveHeroBuildPath('tidebreaker', '-1');
+    expect(negIndex.pathId).toBeUndefined();
+    expect(negIndex.items).toEqual(HERO_MAP.tidebreaker.recommendedItems);
+
+    expect(resolveHeroBuildPath('unknown_hero', '1')).toEqual({ items: [] });
+    expect(resolveHeroBuildPath('toString', '0')).toEqual({ items: [] });
+
+    // End-to-end zero baseline drift: undefined vs '0' produce bit-identical digests
+    const tidePreset = BALANCE_PRESETS.find((p) => p.id === 'fortress_sustain')!;
+    const boughtDefault: string[] = [];
+    const boughtRouteB: string[] = [];
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+
+    let activeBucket: string[] | null = boughtDefault;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      if (cmd.type === 'buy_item' && activeBucket) {
+        activeBucket.push(cmd.itemId);
+      }
+      return origEnqueue.call(this, cmd);
+    });
+
+    let runDefault;
+    let runIdx0;
+    let runIdx1;
+    let runById;
+    try {
+      runDefault = runHeadlessMatch({ preset: tidePreset, seed: 20261128, maxWaves: 4 });
+      activeBucket = null;
+      runIdx0 = runHeadlessMatch({
+        preset: tidePreset,
+        seed: 20261128,
+        maxWaves: 4,
+        buildPath: '0',
+      });
+      activeBucket = boughtRouteB;
+      runIdx1 = runHeadlessMatch({
+        preset: tidePreset,
+        seed: 20261128,
+        maxWaves: 4,
+        buildPath: '1',
+      });
+      activeBucket = null;
+      runById = runHeadlessMatch({
+        preset: tidePreset,
+        seed: 20261128,
+        maxWaves: 4,
+        buildPath: 'tidebreaker_fortress',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Zero baseline drift: default (undefined) and index '0' match bit-for-bit
+    expect(runDefault.digest).toBe(runIdx0.digest);
+    expect(runDefault.buildPathId).toBeUndefined();
+    expect(runIdx0.buildPathId).toBe('tidebreaker_push');
+
+    // Route B by index '1' matches Route B by explicit ID bit-for-bit
+    expect(runIdx1.digest).toBe(runById.digest);
+    expect(runIdx1.buildPathId).toBe('tidebreaker_fortress');
+    expect(runById.buildPathId).toBe('tidebreaker_fortress');
+
+    // Route A completes strider_greaves (never beacon_horn); Route B completes beacon_horn (never strider_greaves)
+    expect(boughtDefault).toContain('strider_greaves');
+    expect(boughtDefault).not.toContain('beacon_horn');
+    expect(boughtRouteB).toContain('beacon_horn');
+    expect(boughtRouteB).not.toContain('strider_greaves');
+    expect(runDefault.digest).not.toBe(runIdx1.digest);
+
+    // Summary formatter shows build tag only when buildPath was explicitly resolved
+    const batchRouteB = runBalanceBatch({
+      presets: [tidePreset],
+      seeds: [20261128],
+      maxWaves: 1,
+      huntBeasts: false,
+      buildPath: '1',
+    });
+    expect(formatBalanceSummary(batchRouteB)).toContain('build=tidebreaker_fortress');
+
+    const batchDefault = runBalanceBatch({
+      presets: [tidePreset],
+      seeds: [20261128],
+      maxWaves: 1,
+      huntBeasts: false,
+    });
+    expect(formatBalanceSummary(batchDefault)).not.toContain('build=');
   });
 });
