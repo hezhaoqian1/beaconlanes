@@ -82,11 +82,47 @@ const MAX_DAMAGE_REDUCTION_CAP = 0.8;
 const SHIELD_MINION_FRONT_REDUCTION = 0.45;
 const SHIELD_MINION_FRONT_COS_THRESHOLD = 0.342;
 const BEAST_BUFF_DAMAGE_MULT = 1.18;
+/** 与核心层 `DOCTRINE_PARAMS`（doctrine.ts）对齐，仅用于 12 级 R 溢出溅射的前置减免估算 */
+const GROVE_HUNTER_BEAST_DAMAGE_MULT = 1.35;
+const GROVE_HUNTER_BOSS_DAMAGE_MULT = 1.15;
+const ULT_AFTERSHOCK_SHIELD_DAMAGE_MULT = 1.3;
 
 function getBeastBuffDamageMult(hero: Pick<UnitState, 'statuses'>): number {
   return hero.statuses.some((s) => s.kind === 'beast_buff' && s.remainingTicks > 0)
     ? BEAST_BUFF_DAMAGE_MULT
     : 1;
+}
+
+function getGroveHunterDamageMult(
+  ctx: Pick<SimContext, 'world'>,
+  hero: Pick<UnitState, 'team'>,
+  target: Pick<UnitState, 'kind'>,
+): number {
+  if (hero.team !== 'ally' || !ctx.world.doctrines?.active.includes('grove_hunter')) {
+    return 1;
+  }
+  if (target.kind === 'beast') {
+    return GROVE_HUNTER_BEAST_DAMAGE_MULT;
+  }
+  if (target.kind === 'boss') {
+    return GROVE_HUNTER_BOSS_DAMAGE_MULT;
+  }
+  return 1;
+}
+
+function getUltAftershockShieldCostDivisor(
+  ctx: Pick<SimContext, 'world'>,
+  hero: Pick<UnitState, 'team'>,
+  target: Pick<UnitState, 'team'>,
+): number {
+  if (
+    hero.team === 'ally' &&
+    target.team !== 'ally' &&
+    ctx.world.doctrines?.active.includes('ult_aftershock')
+  ) {
+    return ULT_AFTERSHOCK_SHIELD_DAMAGE_MULT;
+  }
+  return 1;
 }
 
 export interface NightswallowPlayBounds {
@@ -1128,7 +1164,7 @@ function triggerFeatherPassiveProc(
   const damage = computeFeatherPassiveDamage(hero);
   const originPos = { x: hero.pos.x, y: hero.pos.y };
   const expectedMitigated = estimateMitigatedDamage(
-    damage * getBeastBuffDamageMult(hero),
+    damage * getBeastBuffDamageMult(hero) * getGroveHunterDamageMult(ctx, hero, target),
     'magic',
     target,
     0,
@@ -1833,6 +1869,17 @@ export function castNightswallowSkill(
       const faceDir = normalizeDir(target.pos.x - hero.pos.x, target.pos.y - hero.pos.y, hero.facing);
       hero.facing = Math.atan2(faceDir.y, faceDir.x);
 
+      // 与其余 5 名伤害大招英雄一致：在扣蓝/进冷/落位后、伤害结算前派发 skill_cast R，
+      // 确保战地军策「破阵余波」（ult_aftershock）即时生效并覆盖夜燕 R 自身 4 段破盾。
+      ctx.emitEvent({
+        type: 'skill_cast',
+        tick: ctx.world.tick,
+        heroId: hero.id,
+        slot: 'R',
+        pos: startPos,
+        targetPos: targetDeathPos,
+      });
+
       // Lv12 (Rank 2): 0.8s stun
       const isRank2 = rank >= 2;
       if (isRank2 && isUnitLiving(target) && !hasInvulnerableStatus(target)) {
@@ -1855,10 +1902,13 @@ export function castNightswallowSkill(
 
       let overkillDamage = 0;
       const rBeastMult = getBeastBuffDamageMult(hero);
+      const rDamageMult = rBeastMult * getGroveHunterDamageMult(ctx, hero, target);
+      const rShieldCostDiv = getUltAftershockShieldCostDivisor(ctx, hero, target);
 
       // Strike 1 + guaranteed「衔羽破绽」proc if ready (marks target before lethal check)
       if (isUnitLiving(target)) {
-        const prePassiveEffectiveHp = Math.max(0, target.hp) + Math.max(0, target.shield);
+        const prePassiveEffectiveHp =
+          Math.max(0, target.hp) + Math.max(0, target.shield) / rShieldCostDiv;
         if (state.featherReady) {
           const runPassive = guards?.runWithoutItemProcs;
           const { expectedMitigated } = runPassive
@@ -1873,9 +1923,10 @@ export function castNightswallowSkill(
 
         if (isUnitLiving(target)) {
           const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
-          const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
+          const preStrikeHp =
+            Math.max(0, target.hp) + Math.max(0, target.shield) / rShieldCostDiv;
           const expectedMitigated = estimateMitigatedDamage(
-            strike1Amt * rBeastMult,
+            strike1Amt * rDamageMult,
             'physical',
             target,
             armorPen,
@@ -1900,9 +1951,10 @@ export function castNightswallowSkill(
       // Strike 2
       if (isUnitLiving(target)) {
         const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
-        const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
+        const preStrikeHp =
+          Math.max(0, target.hp) + Math.max(0, target.shield) / rShieldCostDiv;
         const expectedMitigated = estimateMitigatedDamage(
-          strike2Amt * rBeastMult,
+          strike2Amt * rDamageMult,
           'physical',
           target,
           armorPen,
@@ -1926,7 +1978,8 @@ export function castNightswallowSkill(
       // Strike 3: finisher with missing-HP execute damage (capped vs boss & beast)
       if (isUnitLiving(target)) {
         const strikeOrigin = { x: hero.pos.x, y: hero.pos.y };
-        const preStrikeHp = Math.max(0, target.hp) + Math.max(0, target.shield);
+        const preStrikeHp =
+          Math.max(0, target.hp) + Math.max(0, target.shield) / rShieldCostDiv;
         const missingHp = Math.max(0, target.maxHp - target.hp);
         let executeBonus = missingHp * executeRatio;
         if (target.kind === 'boss' || target.kind === 'beast') {
@@ -1934,7 +1987,7 @@ export function castNightswallowSkill(
         }
         const strike3Total = strike3BaseAmt + executeBonus;
         const expectedMitigated = estimateMitigatedDamage(
-          strike3Total * rBeastMult,
+          strike3Total * rDamageMult,
           'physical',
           target,
           armorPen,
@@ -1983,12 +2036,14 @@ export function castNightswallowSkill(
                   NIGHTSWALLOW_R_SPLASH_RADIUS + u.radius,
             )
             .sort((a, b) => a.id - b.id);
-          // overkillDamage 已在主目标上算完抗性、减伤与星林夜佑增伤，溅射改走真实伤害避免二次吃甲，
-          // 且除以 rBeastMult 抵消 SimWorld.applyDamage 对 true 伤害再次乘以 BEAST_BUFF_DAMAGE_MULT（防止 1.18² 叠加）
-          const splashAmount = rBeastMult > 0 ? overkillDamage / rBeastMult : overkillDamage;
+          // overkillDamage 已在主目标上算完抗性、减伤、星林夜佑与星林猎手增伤，溅射改走真实伤害避免二次吃甲；
+          // 因本次 applyDamage 位于 damageHookDepth === 0，按各溅射目标分别除以 (rBeastMult * splashGroveMult)
+          // 以抵消 SimWorld.applyDamage 的二次乘算（防 1.18² / 1.35² / 1.15² 叠加）
           const runSplash = guards?.runWithoutAmplifiers;
           const applyOverkillSplash = (): void => {
             for (const splashEnemy of splashTargets) {
+              const splashDiv = rBeastMult * getGroveHunterDamageMult(ctx, hero, splashEnemy);
+              const splashAmount = splashDiv > 0 ? overkillDamage / splashDiv : overkillDamage;
               ctx.applyDamage({
                 sourceId: hero.id,
                 targetId: splashEnemy.id,
@@ -2031,14 +2086,6 @@ export function castNightswallowSkill(
         color: NIGHTSWALLOW_SIGNATURE_COLOR,
         isDangerToPlayer: false,
         label: '孤燕绝影',
-      });
-      ctx.emitEvent({
-        type: 'skill_cast',
-        tick: ctx.world.tick,
-        heroId: hero.id,
-        slot: 'R',
-        pos: startPos,
-        targetPos: targetDeathPos,
       });
       return true;
     }

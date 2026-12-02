@@ -256,6 +256,7 @@ export function snapshotTidebreakerRuntime(
       rSummaryFlashRemainingSeconds: 0,
     };
   }
+  const isAlive = hero ? Boolean(hero.alive) : true;
   const q2FlashTicks = safeNonNegative(state.q2ExecuteFlashTicks);
   const wFlashTicks = safeNonNegative(state.wCounterFlashTicks);
   const rFlashTicks = safeNonNegative(state.rSummaryFlashTicks);
@@ -263,8 +264,8 @@ export function snapshotTidebreakerRuntime(
     missingHpPercent: Math.round(bonuses.missingHpRatio * 100),
     passiveDamageBonusPercent: Math.round((bonuses.damageMult - 1) * 100),
     passiveAttackSpeedBonusPercent: Math.round(bonuses.attackSpeedBonus * 1000) / 10,
-    q2Ready: state.q2WindowTicks > 0,
-    q2RemainingSeconds: Math.round((state.q2WindowTicks / SIM_TICK_RATE) * 10) / 10,
+    q2Ready: isAlive && state.q2WindowTicks > 0,
+    q2RemainingSeconds: isAlive ? Math.round((state.q2WindowTicks / SIM_TICK_RATE) * 10) / 10 : 0,
     stanceRemainingSeconds: Math.round((state.stanceTicks / SIM_TICK_RATE) * 10) / 10,
     stanceStoredDamage: Math.round(state.stanceStoredDamage),
     lastRKillCount: state.lastRKillCount,

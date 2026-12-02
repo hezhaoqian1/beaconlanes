@@ -2332,4 +2332,53 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('[Slice F1] guards Tidebreaker Q2 0-mana and 回潮斩 label with hero.alive parity when dead', () => {
+    const deadTb = makeHeroUnit({
+      heroId: 'tidebreaker',
+      level: 6,
+      hp: 0,
+      alive: false,
+      mana: 100,
+      maxMana: 300,
+    });
+    const staleQ2Snap = {
+      tidebreaker: {
+        missingHpPercent: 100,
+        passiveDamageBonusPercent: 0,
+        passiveAttackSpeedBonusPercent: 0,
+        q2Ready: true,
+        q2RemainingSeconds: 2.5,
+        stanceRemainingSeconds: 0,
+        stanceStoredDamage: 0,
+        lastRKillCount: 0,
+        lastRRefundPercent: 0,
+      },
+    };
+    const vm = buildSkillBarViewModel(deadTb, staleQ2Snap)!;
+    const qSlot = vm.slots.find((s) => s.slot === 'Q')!;
+    expect(qSlot.manaCost).toBeGreaterThan(0);
+    expect(qSlot.activeBuffSeconds).toBe(0);
+    const qTooltip = renderSkillBarTooltipHtml(vm, 'Q');
+    expect(qTooltip).toContain('[Q] 踏浪斩');
+    expect(qTooltip).toContain('法力 45');
+    expect(qTooltip).not.toContain('[Q] 回潮斩');
+    expect(qTooltip).not.toContain('免费二段 · 窗口');
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      handle.update(vm);
+      const root = container.children[0]!;
+      const qBtn = root.querySelector('[data-testid="skill-btn-Q"]')!;
+      const nameEl = qBtn.querySelector('[data-role="name"]')!;
+      const manaEl = qBtn.querySelector('[data-role="mana"]')!;
+      const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
+      expect(nameEl.textContent).toBe(HERO_MAP.tidebreaker.skills.Q.name);
+      expect(manaEl.textContent).toBe('45');
+      expect(statusTagsEl.innerHTML).not.toContain('二段回潮');
+      handle.destroy();
+    });
+  });
 });
