@@ -2342,4 +2342,139 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders zero-earcut attack_speed_buff overdrive rings and chevrons on allied towers, heroes, and minions', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261241,
+      mode: 'standard_three_lane',
+      heroIds: ['wayweaver', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const sumStrokes = () =>
+      createdGraphics.reduce((acc, g) => {
+        const c = g.__counts as { strokePath: number; lineBetween: number };
+        return acc + c.strokePath + c.lineBetween;
+      }, 0);
+
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const unbuffedAllyMinion = {
+      ...player,
+      id: 999401,
+      kind: 'minion' as const,
+      heroId: undefined,
+      minionArchetype: 'melee' as const,
+      pos: { x: midOuter.pos.x + 25, y: midOuter.pos.y - 30 },
+      radius: 13,
+      statuses: [],
+    };
+    const unbuffedView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, unbuffedAllyMinion],
+    };
+
+    // 1. Warmup render (bakes static background once), then measure pure per-frame unbuffed strokes
+    renderer.render(unbuffedView, [], 1 / 60);
+    const beforeBaseline = sumStrokes();
+    renderer.render(unbuffedView, [], 1 / 60);
+    const baselineDelta = sumStrokes() - beforeBaseline;
+
+    // 2. Apply W-tier (+15%) attack_speed_buff to mid outer tower, player hero, and allied minion
+    const wBuffedView: SimWorldView = {
+      ...baseView,
+      units: [
+        ...baseView.units.map((u) => {
+          if (u.id === midOuter.id) {
+            return {
+              ...u,
+              statuses: [
+                ...u.statuses,
+                {
+                  id: 'ww-tower-w-as',
+                  kind: 'attack_speed_buff' as const,
+                  sourceId: player.id,
+                  remainingTicks: 30,
+                  magnitude: 0.15,
+                },
+              ],
+            };
+          }
+          if (u.id === player.id) {
+            return {
+              ...u,
+              statuses: [
+                ...u.statuses,
+                {
+                  id: 'ww-hero-w-as',
+                  kind: 'attack_speed_buff' as const,
+                  sourceId: player.id,
+                  remainingTicks: 30,
+                  magnitude: 0.2,
+                },
+              ],
+            };
+          }
+          return u;
+        }),
+        {
+          ...unbuffedAllyMinion,
+          statuses: [
+            {
+              id: 'ww-minion-as',
+              kind: 'attack_speed_buff' as const,
+              sourceId: player.id,
+              remainingTicks: 40,
+              magnitude: 0.2,
+            },
+          ],
+        },
+      ],
+    };
+    const beforeW = sumStrokes();
+    renderer.render(wBuffedView, [], 1 / 60);
+    const wDelta = sumStrokes() - beforeW;
+    // Expect strictly more strokes than unbuffed frame (tower dashed ring + 8 chevron lines + hero 2 arcs + minion arc)
+    expect(wDelta).toBeGreaterThan(baselineDelta + 15);
+
+    // 3. Upgrade tower buff to R-tier (+32% heavy overdrive >= 0.24) -> adds inner halo ring too
+    const beforeR = sumStrokes();
+    const rBuffedView: SimWorldView = {
+      ...wBuffedView,
+      units: wBuffedView.units.map((u) =>
+        u.id === midOuter.id
+          ? {
+              ...u,
+              statuses: [
+                {
+                  id: 'ww-tower-r-as',
+                  kind: 'attack_speed_buff' as const,
+                  sourceId: player.id,
+                  remainingTicks: 40,
+                  magnitude: 0.32,
+                },
+              ],
+            }
+          : u,
+      ),
+    };
+    renderer.render(rBuffedView, [], 1 / 60);
+    const rDelta = sumStrokes() - beforeR;
+    expect(rDelta).toBeGreaterThan(wDelta);
+
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });
