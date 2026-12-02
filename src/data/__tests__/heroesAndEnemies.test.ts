@@ -23,7 +23,6 @@ import {
   getContractHeroDefinition,
   getContractItemDefinition,
   parseHexColor,
-  toContractSilhouette,
 } from '../contractsAdapter';
 import { MAX_HERO_LEVEL } from '../types';
 import { MAX_ATTACK_SPEED, MAX_CDR, computeHeroStats } from '../../sim/items/stats';
@@ -860,7 +859,7 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expectDeepFrozen(contractHero, `contractHero.${hero.id}`);
       expect(contractHero?.id).toBe(hero.id);
       expect(contractHero?.role).toBe(hero.role);
-      expect(contractHero?.silhouette).toBe(toContractSilhouette(hero.silhouette));
+      expect(contractHero?.silhouette).toBe(hero.silhouette);
       expect(contractHero?.accentColor).toBe(parseHexColor(hero.signatureColor));
       expect(contractHero?.growth).toEqual({
         hpPerLevel: hero.growthStats.maxHp,
