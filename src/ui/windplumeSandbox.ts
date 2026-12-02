@@ -1,4 +1,5 @@
-import { getHeroDefinition } from '../data/heroes';
+import { getHeroBuildPaths, getHeroDefinition } from '../data/heroes';
+import { getItemDefinition } from '../data/items';
 import type { HeroId } from '../data/types';
 import {
   SIM_DT,
@@ -177,13 +178,18 @@ const goldReadout = document.getElementById('gold-readout')!;
 const beaconReadout = document.getElementById('beacon-readout')!;
 const logBanner = document.getElementById('combat-banner')!;
 const brandTitle = document.getElementById('brand-title');
+const buildLoadoutMeta = document.getElementById('build-loadout-meta');
+
+type BuildLoadoutMode = 'none' | 'path0' | 'path1';
 
 canvas.width = VIEW_W;
 canvas.height = VIEW_H;
 
 const heroSystem = createHeroSystem();
 let activeHeroId: ShowcaseHeroId = resolveInitialHeroFromQuery();
-let activeStartLevel = 6;
+let activeStartLevel = resolveInitialLevelFromQuery();
+let activeBuildLoadout: BuildLoadoutMode = resolveInitialBuildLoadoutFromQuery(activeHeroId);
+let lastLoadoutMetaText = '';
 let simWorld!: SimWorld;
 let latestView!: SimWorldView;
 let camX = 600;
@@ -630,6 +636,31 @@ function resolveInitialHeroFromQuery(): ShowcaseHeroId {
   return 'windplume';
 }
 
+function resolveInitialLevelFromQuery(): number {
+  const raw = new URLSearchParams(window.location.search).get('lv');
+  if (raw === '1') return 1;
+  if (raw === '12') return 12;
+  return 6;
+}
+
+function resolveInitialBuildLoadoutFromQuery(heroId: ShowcaseHeroId): BuildLoadoutMode {
+  const raw = new URLSearchParams(window.location.search).get('build')?.trim();
+  if (!raw || raw === 'none') {
+    return 'none';
+  }
+  if (raw === '0' || raw === 'path0' || raw === 'a' || raw === 'A') {
+    return 'path0';
+  }
+  if (raw === '1' || raw === 'path1' || raw === 'b' || raw === 'B') {
+    return 'path1';
+  }
+  const paths = getHeroBuildPaths(heroId);
+  const idx = paths.findIndex((p) => p.id === raw);
+  if (idx === 0) return 'path0';
+  if (idx === 1) return 'path1';
+  return 'none';
+}
+
 // Deterministic background starfield matching Core's hashStep layout
 const stars: Array<{ x: number; y: number; size: number; gold: boolean }> = [];
 {
@@ -690,11 +721,46 @@ function syncHeaderActiveButtons(): void {
       .getElementById(`btn-lv${lv}`)
       ?.classList.toggle('is-active', lv === activeStartLevel);
   }
+  const paths = getHeroBuildPaths(heroDef);
+  const btnNone = document.getElementById('btn-build-none');
+  const btnP0 = document.getElementById('btn-build-0');
+  const btnP1 = document.getElementById('btn-build-1');
+  btnNone?.classList.toggle('is-active', activeBuildLoadout === 'none');
+  if (btnP0 && paths[0]) {
+    btnP0.textContent = `A · ${paths[0].name}（${paths[0].playstyleTag}）`;
+    btnP0.title = paths[0].summary;
+    btnP0.classList.toggle('is-active', activeBuildLoadout === 'path0');
+  }
+  if (btnP1 && paths[1]) {
+    btnP1.textContent = `B · ${paths[1].name}（${paths[1].playstyleTag}）`;
+    btnP1.title = paths[1].summary;
+    btnP1.classList.toggle('is-active', activeBuildLoadout === 'path1');
+  }
 }
 
-function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void {
+function resetBattle(
+  level: number,
+  heroId: ShowcaseHeroId = activeHeroId,
+  loadoutMode: BuildLoadoutMode = activeBuildLoadout,
+): void {
   activeHeroId = heroId;
   activeStartLevel = level;
+  activeBuildLoadout = loadoutMode;
+  lastLoadoutMetaText = '';
+  const heroPaths = getHeroBuildPaths(heroId);
+  const selectedBuildPath =
+    loadoutMode === 'path0'
+      ? heroPaths[0] ?? null
+      : loadoutMode === 'path1'
+        ? heroPaths[1] ?? null
+        : null;
+  let pendingBuildGold = selectedBuildPath
+    ? selectedBuildPath.items.reduce(
+        (sum, id) => sum + (getItemDefinition(id)?.cost ?? 1200),
+        0,
+      )
+    : 0;
+  let pendingRestoreVitalsAfterEquip = Boolean(selectedBuildPath);
   heroSystem.reset();
   floaters.length = 0;
   castVfxList.length = 0;
@@ -727,6 +793,11 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
       ctx: Parameters<NonNullable<typeof heroSystem.hooks.onHeroTick>>[0],
       hero: UnitState,
     ) {
+      if (pendingBuildGold > 0 && hero.isPlayer) {
+        const grant = pendingBuildGold;
+        pendingBuildGold = 0;
+        ctx.addGold(grant, 'sandbox_build_loadout');
+      }
       if (pendingStartLevel > 1 && hero.isPlayer) {
         let totalXp = 0;
         for (let lv = hero.level ?? 1; lv < pendingStartLevel; lv += 1) {
@@ -743,6 +814,21 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
               : hero.maxHp;
         hero.mana = hero.maxMana;
         pendingStartLevel = 1;
+      }
+      if (
+        pendingRestoreVitalsAfterEquip &&
+        hero.isPlayer &&
+        selectedBuildPath &&
+        (hero.items?.length ?? 0) >= selectedBuildPath.items.length
+      ) {
+        hero.hp =
+          heroId === 'tidebreaker'
+            ? Math.round(hero.maxHp * 0.45)
+            : heroId === 'lanternkeeper'
+              ? Math.round(hero.maxHp * 0.65)
+              : hero.maxHp;
+        hero.mana = hero.maxMana;
+        pendingRestoreVitalsAfterEquip = false;
       }
       // For Lanternkeeper showcase, level companion ally hero and prime low HP (<40%) so Q emergency heal,
       // F ally-vs-tower shield, and R team-wide clutch save are immediately tangible!
@@ -865,9 +951,23 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
     hooks: sandboxHooks,
   });
 
-  simWorld.enqueueCommand({ type: 'start_wave_early' });
   latestView = simWorld.getWorldView();
   const playerId = latestView.playerHeroId;
+  if (selectedBuildPath) {
+    // Step once in prep to apply XP & exact loadout gold, then buy all 4 build-path items via SimWorld
+    simWorld.step();
+    for (const itemId of selectedBuildPath.items) {
+      simWorld.enqueueCommand({
+        type: 'buy_item',
+        heroId: playerId,
+        itemId,
+      });
+      simWorld.step();
+    }
+    simWorld.step();
+  }
+  simWorld.enqueueCommand({ type: 'start_wave_early' });
+  latestView = simWorld.getWorldView();
   const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
 
   if (
@@ -6230,6 +6330,19 @@ function syncHud(): void {
   waveReadout.textContent = `第 ${latestView.wave} / ${latestView.maxWaves} 波`;
   goldReadout.textContent = `金币 ${latestView.economy.gold} · 击杀 ${latestView.economy.kills}`;
   beaconReadout.textContent = `烽火台 ${Math.round(beacon?.hp ?? 0)} / ${beacon?.maxHp ?? 2500}`;
+  if (buildLoadoutMeta && hero) {
+    const equippedNames = (hero.items ?? [])
+      .map((id) => getItemDefinition(id)?.name ?? id)
+      .join(' + ');
+    const cdrPct = Math.round((hero.cooldownReduction ?? 0) * 100);
+    const statBrief = `血 ${Math.round(hero.maxHp)} · 攻 ${Math.round(hero.attackDamage)} · 法 ${Math.round(hero.abilityPower)} · 抗 ${Math.round(hero.armor)}/${Math.round(hero.magicResist)} · 冷却 ${cdrPct}%`;
+    const nextMeta = equippedNames ? `${equippedNames} ｜ ${statBrief}` : `裸装基线 ｜ ${statBrief}`;
+    if (nextMeta !== lastLoadoutMetaText) {
+      lastLoadoutMetaText = nextMeta;
+      buildLoadoutMeta.textContent = nextMeta;
+      buildLoadoutMeta.title = nextMeta;
+    }
+  }
 }
 
 window.addEventListener('keydown', (e) => {
@@ -6296,11 +6409,26 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
   (e.currentTarget as HTMLButtonElement).blur();
   resetBattle(12, activeHeroId);
 });
+document.getElementById('btn-build-none')?.addEventListener('click', (e) => {
+  (e.currentTarget as HTMLButtonElement).blur();
+  resetBattle(activeStartLevel, activeHeroId, 'none');
+});
+document.getElementById('btn-build-0')?.addEventListener('click', (e) => {
+  (e.currentTarget as HTMLButtonElement).blur();
+  resetBattle(activeStartLevel, activeHeroId, 'path0');
+});
+document.getElementById('btn-build-1')?.addEventListener('click', (e) => {
+  (e.currentTarget as HTMLButtonElement).blur();
+  resetBattle(activeStartLevel, activeHeroId, 'path1');
+});
 
 // Deterministic sandbox inspection bridge for browser playtesting
 (window as unknown as Record<string, unknown>).__WINDPLUME_SANDBOX__ = {
   castSlot,
   resetBattle,
+  setBuildLoadout: (mode: BuildLoadoutMode) => {
+    resetBattle(activeStartLevel, activeHeroId, mode);
+  },
   setHoveredSkill: (slot: SkillSlot | null) => {
     hoveredSkill = slot;
     skillBar.setTooltipSlot(slot);
@@ -6639,6 +6767,9 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
       gold: latestView.economy.gold,
       kills: latestView.economy.kills,
       heroLevel: hero?.level ?? 1,
+      buildLoadout: activeBuildLoadout,
+      heroItems: [...(hero?.items ?? [])],
+      heroCooldownReduction: hero?.cooldownReduction ?? 0,
       heroHp: hero?.hp ?? 0,
       heroShield: hero?.shield ?? 0,
       towerShield: tower?.shield ?? 0,
@@ -6680,7 +6811,7 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
   },
 };
 
-resetBattle(6, activeHeroId);
+resetBattle(activeStartLevel, activeHeroId, activeBuildLoadout);
 
 const MAX_STEPS_PER_FRAME = 6;
 let lastTime = performance.now();

@@ -10,6 +10,11 @@ import {
   type UnitState,
   type Vec2,
 } from '../contracts';
+import {
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  heroHasItemPassive,
+} from '../items/passives';
 import { computeEffectiveCooldown } from '../items/stats';
 import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel } from './leveling';
@@ -1528,11 +1533,18 @@ export function computeIronwallWPreview(
   const canCast = hero.alive && hero.hp > 0 && rankIdx >= 0 && !blockedByControl;
 
   const shareRadius = skill.radius ?? IRONWALL_W_TOWER_SHARE_RADIUS;
-  const selfShield =
+  const rawSelfShield =
     (skill.baseValues[effectiveIdx] ?? 70) +
     safeNonNegative(hero.maxHp) * (skill.hpRatio ?? 0.06);
+  const hasEmberBlessing = heroHasItemPassive(hero, 'ember_blessing');
+  const selfShield =
+    rawSelfShield * (hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1);
   const nearestTower = findNearestShareableAllyTower(hero, units, shareRadius);
-  const sharedTowerShield = nearestTower ? selfShield * IRONWALL_W_TOWER_SHIELD_RATIO : 0;
+  const sharedTowerShield = nearestTower
+    ? rawSelfShield *
+      IRONWALL_W_TOWER_SHIELD_RATIO *
+      (hasEmberBlessing ? 1 + EMBER_BLESSING_TOWER_SHIELD_BONUS : 1)
+    : 0;
 
   return {
     selfShield,

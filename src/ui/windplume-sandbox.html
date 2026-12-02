@@ -31,8 +31,8 @@
         flex-direction: column;
         align-items: center;
         justify-content: space-between;
-        padding: 10px 16px 14px;
-        gap: 8px;
+        padding: 8px 16px 10px;
+        gap: 6px;
       }
       .topbar {
         width: min(1140px, 100%);
@@ -99,6 +99,58 @@
         background: rgba(242, 184, 75, 0.24);
         border-color: #f2b84b;
         color: #fff3d1;
+      }
+      .loadout-bar {
+        width: min(1140px, 100%);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 5px 14px;
+        background: rgba(11, 16, 36, 0.9);
+        border: 1px solid rgba(216, 162, 74, 0.34);
+        font-size: 12px;
+      }
+      .loadout-controls {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .loadout-label {
+        color: #9aa7c7;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .loadout-controls button {
+        padding: 3px 9px;
+        background: rgba(19, 28, 56, 0.95);
+        color: #dce6fb;
+        border: 1px solid rgba(154, 167, 199, 0.36);
+        font-size: 11.5px;
+        font-weight: 700;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .loadout-controls button:hover {
+        border-color: #f2b84b;
+        color: #fff3d1;
+      }
+      .loadout-controls button.is-active {
+        background: rgba(74, 222, 128, 0.2);
+        border-color: #4ade80;
+        color: #dcfce7;
+      }
+      .loadout-meta {
+        flex: 1;
+        min-width: 0;
+        text-align: right;
+        color: #c8d6f0;
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .arena-wrap {
         position: relative;
@@ -175,6 +227,16 @@
           <button id="btn-lv12" type="button">Lv.12</button>
         </div>
       </header>
+
+      <div class="loadout-bar" id="build-loadout-bar" data-testid="sandbox-build-loadout">
+        <div class="loadout-controls">
+          <span class="loadout-label">出装试玩</span>
+          <button id="btn-build-none" data-testid="btn-build-none" type="button">裸装</button>
+          <button id="btn-build-0" data-testid="btn-build-0" type="button">路线 A</button>
+          <button id="btn-build-1" data-testid="btn-build-1" type="button">路线 B</button>
+        </div>
+        <span class="loadout-meta" id="build-loadout-meta" data-testid="sandbox-build-meta">裸装基线</span>
+      </div>
 
       <main class="arena-wrap">
         <canvas id="arena"></canvas>

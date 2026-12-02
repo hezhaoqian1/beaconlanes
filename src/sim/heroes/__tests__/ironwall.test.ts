@@ -1332,4 +1332,26 @@ describe('Ironwall (磐石卫·铁壁) full kit, passive, and HeroModuleHooks be
     ];
     expect(sys.hooks.onHeroSkillCast?.(harness.ctx, hero, 'W')).toBe(true);
   });
+
+  it('aligns computeIronwallWPreview 1:1 with beacon_censer (+22% self shield, +11% shared tower shield)', () => {
+    const heroBare = makeIronwallHero(1, { x: 600, y: 1200 }, 12);
+    const tower = makeAllyTower(2, { x: 600, y: 1320 });
+    const heroCenser: UnitState = { ...heroBare, items: ['beacon_horn', 'beacon_censer'] };
+
+    const barePrev = computeIronwallWPreview(heroBare, [heroBare, tower]);
+    const censerPrev = computeIronwallWPreview(heroCenser, [heroCenser, tower]);
+
+    expect(barePrev.sharedTowerId).toBe(tower.id);
+    expect(censerPrev.selfShield).toBeCloseTo(barePrev.selfShield * 1.22, 5);
+    expect(censerPrev.sharedTowerShield).toBeCloseTo(barePrev.sharedTowerShield * 1.11, 5);
+
+    // Real cast via createHeroSystem + wrapContextWithItemPassives matches preview 1:1
+    const liveHero: UnitState = { ...heroBare, items: ['beacon_horn', 'beacon_censer'] };
+    const liveTower = makeAllyTower(2, { x: 600, y: 1320 });
+    const harness = createMockHarness([liveHero, liveTower]);
+    const sys = createHeroSystem();
+    expect(sys.hooks.onHeroSkillCast?.(harness.ctx, liveHero, 'W')).toBe(true);
+    expect(liveHero.shield).toBeCloseTo(censerPrev.selfShield, 4);
+    expect(liveTower.shield).toBeCloseTo(censerPrev.sharedTowerShield, 4);
+  });
 });
