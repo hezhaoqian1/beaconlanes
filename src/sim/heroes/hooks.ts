@@ -30,11 +30,15 @@ import {
   onItemPassiveSkillCast,
   onItemPassiveTick,
   resetItemPassivesRuntimeState,
+  snapshotHeroItemPassives,
   syncItemPassivesBeforeHeroTick,
   syncItemPassivesBeforeSkillCast,
   syncTargetShieldCache,
   wrapContextWithItemPassives,
+  type ItemPassivesHudSnapshot,
 } from '../items/passives';
+
+export type { ItemPassivesHudSnapshot };
 import {
   computeHeroStats,
   type ComputeHeroStatsOptions,
@@ -151,6 +155,10 @@ export interface HeroSystem {
   getLanternkeeperSnapshot(heroId: EntityId, currentTick?: number): LanternkeeperHudSnapshot;
   getDuskbellSnapshot(heroId: EntityId): DuskbellHudSnapshot;
   getWayweaverSnapshot(heroId: EntityId, heroAlive?: boolean): WayweaverHudSnapshot;
+  getItemPassivesSnapshot(
+    hero: Pick<UnitState, 'id' | 'items' | 'alive'> | undefined,
+    currentTick: number,
+  ): ItemPassivesHudSnapshot;
   reset(): void;
 }
 
@@ -1238,6 +1246,10 @@ export function createHeroSystem(): HeroSystem {
 
     getWayweaverSnapshot(heroId, heroAlive = true) {
       return snapshotWayweaverRuntime(wayweaverStates.get(heroId), heroAlive);
+    },
+
+    getItemPassivesSnapshot(hero, currentTick) {
+      return snapshotHeroItemPassives(hero, itemPassivesState, currentTick);
     },
 
     reset() {

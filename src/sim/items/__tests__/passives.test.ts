@@ -78,6 +78,7 @@ import {
   SPELLBLADE_VERSE_COOLDOWN_TICKS,
   TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
   TRIPLE_VOLLEY_CURRENT_HP_RATIO,
+  TRIPLE_VOLLEY_HIT_INTERVAL,
   UNYIELDING_MEND_COOLDOWN_TICKS,
   UNYIELDING_MEND_HEAL_HP_RATIO,
   UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
@@ -3787,5 +3788,94 @@ describe('Slice 4 Audit P2-1 / P2-5 / P2-6 Regression Suite', () => {
       hpBeforeHeavy - heavyHit + maxHp * UNYIELDING_MEND_HEAL_HP_RATIO,
       4,
     );
+  });
+
+  it('snapshots live HUD telemetry for equipped cooldown/counter item passives without mutating runtime state', () => {
+    const sys = createHeroSystem();
+    const hero = makeHero({
+      id: 1,
+      heroId: 'windplume',
+      items: ['gale_recurve', 'night_stiletto', 'chronicle_codex', 'bastion_aegis', 'warden_mantle'],
+    });
+    const enemy = makeUnit({
+      id: 10,
+      hp: 3000,
+      maxHp: 3000,
+      minionArchetype: 'elite',
+    });
+    const h = createHarness([hero, enemy], sys.hooks);
+    h.setTick(120);
+
+    // 1. Fresh state: all 5 equipped passives report has*=true, ready=true, cd=0, tripleVolleyHits=0
+    const s0 = sys.getItemPassivesSnapshot(hero, h.ctx.world.tick);
+    expect(s0).toEqual({
+      hasLifelineBastion: true,
+      lifelineReady: true,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: true,
+      unyieldingReady: true,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: true,
+      spellbladeReady: false,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: true,
+      tripleVolleyHits: 0,
+      tripleVolleyInterval: TRIPLE_VOLLEY_HIT_INTERVAL,
+      hasAmbushEdge: true,
+      ambushReady: true,
+      ambushCooldownRemainingSeconds: 0,
+    });
+
+    // 2. Basic attack -> triggers ambush_edge (6s CD) & triple_volley 1/3; cast Q -> arms spellblade (2s CD)
+    h.ctx.applyDamage({
+      sourceId: hero.id,
+      targetId: enemy.id,
+      amount: 80,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(sys.hooks.onHeroSkillCast?.(h.ctx, hero, 'Q', enemy.pos)).toBe(true);
+    const s1 = sys.getItemPassivesSnapshot(hero, h.ctx.world.tick);
+    expect(s1.ambushReady).toBe(false);
+    expect(s1.ambushCooldownRemainingSeconds).toBeCloseTo(6, 2);
+    expect(s1.tripleVolleyHits).toBe(1);
+    expect(s1.spellbladeReady).toBe(true);
+    expect(s1.spellbladeCooldownRemainingSeconds).toBe(0);
+
+    // 3. Advance 1s (60 ticks), land 2nd basic attack -> consumes spellblade (starts 2s CD), advances triple_volley to 2/3, ambush 5s left
+    h.advanceTicks(SIM_TICK_RATE);
+    h.ctx.applyDamage({
+      sourceId: hero.id,
+      targetId: enemy.id,
+      amount: 80,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    const s2 = sys.getItemPassivesSnapshot(hero, h.ctx.world.tick);
+    expect(s2.spellbladeReady).toBe(false);
+    expect(s2.spellbladeCooldownRemainingSeconds).toBeCloseTo(2, 2);
+    expect(s2.tripleVolleyHits).toBe(2);
+    expect(s2.ambushCooldownRemainingSeconds).toBeCloseTo(5, 2);
+
+    // 4. Take heavy hit dropping below 35% HP -> triggers both lifeline_bastion (35s CD) and unyielding_mend (8s CD)
+    const bigDmg = hero.maxHp * 0.72;
+    h.ctx.applyDamage({
+      sourceId: enemy.id,
+      targetId: hero.id,
+      amount: bigDmg,
+      damageType: 'true',
+      sourceKind: 'skill',
+    });
+    const s3 = sys.getItemPassivesSnapshot(hero, h.ctx.world.tick);
+    expect(s3.lifelineReady).toBe(false);
+    expect(s3.lifelineCooldownRemainingSeconds).toBeCloseTo(35, 2);
+    expect(s3.unyieldingReady).toBe(false);
+    expect(s3.unyieldingCooldownRemainingSeconds).toBeCloseTo(8, 2);
+
+    // 5. Empty / undefined hero & non-finite tick safe defaults
+    const sEmpty = sys.getItemPassivesSnapshot(undefined, Number.NaN);
+    expect(sEmpty.hasLifelineBastion).toBe(false);
+    expect(sEmpty.hasTripleVolley).toBe(false);
+    expect(sEmpty.lifelineCooldownRemainingSeconds).toBe(0);
   });
 });
