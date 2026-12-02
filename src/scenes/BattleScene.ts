@@ -53,7 +53,11 @@ import {
 } from '../sim/core/persistence.ts';
 import { HERO_MAP } from '../data/heroes.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
-import { SoundEngine, syncHeroZoneAudio } from '../audio/soundEngine.ts';
+import {
+  SoundEngine,
+  syncBattleMilestoneAudio,
+  syncHeroZoneAudio,
+} from '../audio/soundEngine.ts';
 import {
   BattlefieldRenderer,
   type AimPreviewState,
@@ -381,6 +385,8 @@ export class BattleScene extends Phaser.Scene {
   private activeCastPreviewTarget: Vec2 | null = null;
   private hasPointerMoved = false;
   private readonly seenAudioZoneIds = new Set<EntityId>();
+  private readonly announcedBossIds = new Set<EntityId>();
+  private readonly announcedBeastIds = new Set<EntityId>();
   private readonly suppressedUltHeroIdsScratch = new Set<EntityId>();
   private readonly windplumeHintsScratch = new Map<EntityId, WindplumeRenderHint>();
   private readonly windplumeHintEntryScratch: {
@@ -725,6 +731,13 @@ export class BattleScene extends Phaser.Scene {
       if (soundEvents.length > 0) {
         this.soundEngine.processEvents(soundEvents, this.latestView.playerHeroId);
       }
+      syncBattleMilestoneAudio(
+        this.latestView,
+        tickEvents,
+        this.announcedBossIds,
+        this.announcedBeastIds,
+        this.soundEngine,
+      );
       let closedCamp = false;
       for (let i = 0; i < tickEvents.length; i++) {
         const ev = tickEvents[i];
@@ -867,6 +880,8 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTimer = 0;
     this.lanePeekHold = false;
     this.seenAudioZoneIds.clear();
+    this.announcedBossIds.clear();
+    this.announcedBeastIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
@@ -2389,6 +2404,8 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
     this.seenAudioZoneIds.clear();
+    this.announcedBossIds.clear();
+    this.announcedBeastIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
