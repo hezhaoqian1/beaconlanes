@@ -3127,8 +3127,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     scene.cameras.main.scrollX = companion.pos.x - 640;
     scene.cameras.main.scrollY = companion.pos.y - 360;
 
-    // Render initial alive frame first so the companion has an active Lv.N nameplate
+    // Render initial alive frame first so the companion has an active Lv.N nameplate (zero frame-0 rebirth spam)
     renderer.render(baseView, [], 1 / 60);
+    expect(createdTexts.some((t) => t.visible && t.text.includes('重返战场'))).toBe(false);
 
     // 1. Fallen companion with 290 ticks (~5s) remaining switches nameplate to crisp respawn countdown
     const downedView: SimWorldView = {
@@ -3145,7 +3146,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(respawnLabel).toBeDefined();
     expect(respawnLabel!.style.color).toBe('#c9d8f5');
 
-    // 2. Once revived, label smoothly switches back to normal Lv.N nameplate
+    // 2. Once revived, label switches back to Lv.N nameplate AND spawns rebirth pillar+ring VFX & callout
     const revivedView: SimWorldView = {
       ...baseView,
       tick: 360,
@@ -3158,12 +3159,30 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(
       createdTexts.some((t) => t.visible && t.text === `${companion.name} Lv.${companion.level}`),
     ).toBe(true);
+    expect(
+      createdTexts.some((t) => t.visible && t.text === `${companion.name} 重返战场!`),
+    ).toBe(true);
+    const activeEffects = (
+      renderer as unknown as { effects: Array<{ active: boolean; kind: string }> }
+    ).effects;
+    expect(activeEffects.some((e) => e.active && e.kind === 'pillar')).toBe(true);
+    expect(activeEffects.some((e) => e.active && e.kind === 'ring')).toBe(true);
+
+    // 3. Calling reset() while downed prevents stale cross-match rebirth callouts on fresh alive frame
+    renderer.render(downedView, [], 1 / 60);
+    renderer.reset();
+    renderer.render(revivedView, [], 1 / 60);
+    expect(createdTexts.some((t) => t.visible && t.text.includes('重返战场'))).toBe(false);
 
     let totalEarcut = 0;
+    let totalFillPath = 0;
     for (const g of createdGraphics) {
-      totalEarcut += (g.__counts as { earcutCalls: number }).earcutCalls;
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
     }
     expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
     renderer.destroy();
   });
 });

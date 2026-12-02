@@ -5733,6 +5733,40 @@ export class BattlefieldRenderer {
 
     if (this.heroMaxRespawnTicks.has(unit.id)) {
       this.heroMaxRespawnTicks.delete(unit.id);
+      const rebirthColor = sanitizeNonDangerColor(unit.isPlayer ? COLOR_AMBER_GOLD : accent);
+      this.spawnEffect({
+        kind: 'pillar',
+        x,
+        y,
+        endX: x,
+        endY: y,
+        angle: 0,
+        startRadius: 20,
+        endRadius: 96,
+        color: rebirthColor,
+        duration: 0.55,
+      });
+      this.spawnEffect({
+        kind: 'ring',
+        x,
+        y,
+        endX: x,
+        endY: y,
+        angle: 0,
+        startRadius: 16,
+        endRadius: 118,
+        color: COLOR_WARM_IVORY,
+        duration: 0.65,
+      });
+      this.spawnFloatingText(
+        x,
+        y - r - 38,
+        `${unit.name} 重返战场!`,
+        unit.isPlayer ? '#ffe896' : '#aef2ff',
+        1.18,
+        1.25,
+        true,
+      );
     }
 
     const pulse = Math.sin(t * 3.6) * 0.5 + 0.5;
