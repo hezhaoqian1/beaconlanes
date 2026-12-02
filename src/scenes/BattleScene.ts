@@ -641,7 +641,11 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
-    this.doctrineChooser?.sync(this.latestView.doctrines, false);
+    this.doctrineChooser?.sync(
+      this.latestView.doctrines,
+      false,
+      this.findPlayerHero(this.latestView)?.heroId ?? null,
+    );
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -782,6 +786,7 @@ export class BattleScene extends Phaser.Scene {
     this.doctrineChooser?.sync(
       this.latestView.doctrines,
       !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
+      this.findPlayerHero(this.latestView)?.heroId ?? null,
     );
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
@@ -1057,7 +1062,11 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
-    this.doctrineChooser?.sync(this.latestView.doctrines, false);
+    this.doctrineChooser?.sync(
+      this.latestView.doctrines,
+      false,
+      this.findPlayerHero(this.latestView)?.heroId ?? null,
+    );
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -2102,7 +2111,11 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     this.soundEngine.unlock();
-    this.doctrineChooser.sync(this.latestView.doctrines, false);
+    this.doctrineChooser.sync(
+      this.latestView.doctrines,
+      false,
+      this.findPlayerHero(this.latestView)?.heroId ?? null,
+    );
     if (this.doctrineChooser.hasPendingOffer()) {
       this.doctrineChooser.setOpen(true);
     }

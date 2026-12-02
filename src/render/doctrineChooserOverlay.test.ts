@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { getHeroBuildPaths, HERO_LIST } from '../data/heroes.ts';
 import type { BattlefieldDoctrineId } from '../sim/contracts.ts';
-import { DoctrineChooserOverlay } from './doctrineChooserOverlay.ts';
+import {
+  DoctrineChooserOverlay,
+  findSynergyBuildPathForDoctrine,
+} from './doctrineChooserOverlay.ts';
 
 class FakeClassList {
   private readonly set = new Set<string>();
@@ -209,6 +213,85 @@ describe('DoctrineChooserOverlay', () => {
       overlay.destroy();
       expect(body.findFirst((el) => el.dataset.testid === 'doctrine-chooser-backdrop')).toBeNull();
       expect(head.findFirst((el) => el.id === 'beaconlanes-doctrine-chooser-style')).toBeNull();
+    });
+  });
+
+  it('surfaces hero build-path synergy badges on matching W6/W11 doctrine cards and keeps zero badges when heroId is omitted', () => {
+    // Pure helper verifies all 8 canonical heroes' disjoint synergyDoctrines resolve cleanly
+    for (const hero of HERO_LIST) {
+      const paths = getHeroBuildPaths(hero);
+      expect(paths.length).toBeGreaterThanOrEqual(2);
+      for (const p of paths) {
+        expect(p.synergyDoctrines && p.synergyDoctrines.length > 0).toBe(true);
+        for (const docId of p.synergyDoctrines!) {
+          const match = findSynergyBuildPathForDoctrine(hero.id, docId);
+          expect(match).not.toBeNull();
+          expect(match!.pathId).toBe(p.id);
+          expect(match!.pathName).toBe(p.name);
+        }
+      }
+    }
+    expect(findSynergyBuildPathForDoctrine(null, 'rapid_turrets')).toBeNull();
+    expect(findSynergyBuildPathForDoctrine(undefined, 'rapid_turrets')).toBeNull();
+    expect(findSynergyBuildPathForDoctrine('unknown_hero', 'rapid_turrets')).toBeNull();
+    expect(findSynergyBuildPathForDoctrine('toString', 'rapid_turrets')).toBeNull();
+
+    // DOM rendering: pick a real Route A synergy, Route B synergy, and non-synergy doctrine for Wayweaver
+    const wwPaths = getHeroBuildPaths('wayweaver');
+    const routeADoc = wwPaths[0].synergyDoctrines![0];
+    const routeBDoc = wwPaths[1].synergyDoctrines![0];
+    const allDocs: BattlefieldDoctrineId[] = [
+      'fortify_craft',
+      'rapid_turrets',
+      'beacon_resonance',
+      'bounty_warrant',
+      'grove_hunter',
+      'quartermaster_rebate',
+      'woodland_ambush',
+      'ult_aftershock',
+      'companion_protocol',
+    ];
+    const wwSynSet = new Set([
+      ...(wwPaths[0].synergyDoctrines ?? []),
+      ...(wwPaths[1].synergyDoctrines ?? []),
+    ]);
+    const neutralDoc = allDocs.find((d) => !wwSynSet.has(d))!;
+
+    withFakeDom(({ body }) => {
+      const overlay = new DoctrineChooserOverlay({ onSelectDoctrine: () => {} });
+      const offer = {
+        active: [] as BattlefieldDoctrineId[],
+        pendingOffer: {
+          wave: 6,
+          options: [routeADoc, routeBDoc, neutralDoc] as BattlefieldDoctrineId[],
+        },
+      };
+
+      // Omitting heroId keeps backward-compatible zero synergy badges
+      overlay.sync(offer, true);
+      expect(
+        body.findAll((el) => (el.dataset.testid ?? '').startsWith('doctrine-synergy-')),
+      ).toHaveLength(0);
+
+      // Passing 'wayweaver' re-renders matching Route A & Route B badges and leaves neutral card unadorned
+      overlay.sync(offer, false, 'wayweaver');
+      const syn0 = body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-0');
+      const syn1 = body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-1');
+      const syn2 = body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-2');
+      expect(syn0).not.toBeNull();
+      expect(syn0!.dataset.buildPathId).toBe(wwPaths[0].id);
+      expect(syn0!.textContent).toContain(`契合「${wwPaths[0].name}」`);
+      expect(syn1).not.toBeNull();
+      expect(syn1!.dataset.buildPathId).toBe(wwPaths[1].id);
+      expect(syn1!.textContent).toContain(`契合「${wwPaths[1].name}」`);
+      expect(syn2).toBeNull();
+
+      const card0 = body.findFirst((el) => el.dataset.testid === 'doctrine-option-0')!;
+      const card2 = body.findFirst((el) => el.dataset.testid === 'doctrine-option-2')!;
+      expect(card0.classList.contains('is-synergy')).toBe(true);
+      expect(card2.classList.contains('is-synergy')).toBe(false);
+
+      overlay.destroy();
     });
   });
 });

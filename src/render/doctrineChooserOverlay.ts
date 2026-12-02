@@ -1,5 +1,54 @@
-import type { BattlefieldDoctrineId, SimDoctrineStateView } from '../sim/contracts.ts';
+import { getHeroBuildPaths, HERO_MAP } from '../data/heroes.ts';
+import type {
+  BattlefieldDoctrineId,
+  CanonicalHeroId,
+  HeroId,
+  SimDoctrineStateView,
+} from '../sim/contracts.ts';
 import { getDoctrineArchetypeMeta, getDoctrineConfig } from '../sim/core/doctrine.ts';
+
+export interface DoctrineBuildSynergyMatch {
+  readonly heroName: string;
+  readonly pathId: string;
+  readonly pathName: string;
+  readonly playstyleTag: string;
+  readonly summary: string;
+  readonly accentHex: string;
+}
+
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+/**
+ * Resolves the player hero's build path (if any) whose `synergyDoctrines` explicitly matches
+ * a W6/W11 Battlefield Doctrine offer. Disjoint per-hero build-path annotations guarantee at
+ * most one matching build path per doctrine.
+ */
+export function findSynergyBuildPathForDoctrine(
+  heroId: HeroId | null | undefined,
+  doctrineId: BattlefieldDoctrineId,
+): DoctrineBuildSynergyMatch | null {
+  if (!heroId || !Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+    return null;
+  }
+  const hero = HERO_MAP[heroId as CanonicalHeroId];
+  const paths = getHeroBuildPaths(hero);
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i];
+    if (p.synergyDoctrines && p.synergyDoctrines.includes(doctrineId)) {
+      const rawColor = p.accentColor ?? hero.signatureColor;
+      const accentHex = SAFE_HEX_COLOR_RE.test(rawColor) ? rawColor : '#ffe399';
+      return {
+        heroName: hero.name,
+        pathId: p.id,
+        pathName: p.name,
+        playstyleTag: p.playstyleTag,
+        summary: p.summary,
+        accentHex,
+      };
+    }
+  }
+  return null;
+}
 
 export interface DoctrineChooserCallbacks {
   readonly onSelectDoctrine: (doctrineId: BattlefieldDoctrineId) => void;
@@ -131,6 +180,10 @@ const DOCTRINE_CSS = `
   box-shadow: 0 8px 22px rgba(4, 7, 18, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   transition: transform 110ms ease, border-color 130ms ease, box-shadow 130ms ease;
 }
+.bl-doc-card.is-synergy {
+  border-color: rgba(246, 200, 92, 0.54);
+  box-shadow: 0 8px 22px rgba(4, 7, 18, 0.48), inset 0 1px 0 rgba(255, 232, 168, 0.16);
+}
 .bl-doc-card:hover {
   transform: translateY(-3px);
   border-color: var(--doc-accent, #f2b84b);
@@ -171,6 +224,22 @@ const DOCTRINE_CSS = `
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #fff6dc;
+}
+.bl-doc-synergy {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--syn-accent, #ffe399);
+  background: rgba(12, 20, 46, 0.86);
+  color: var(--syn-accent, #ffe399);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bl-doc-summary {
   font-size: 12.5px;
@@ -378,6 +447,7 @@ export class DoctrineChooserOverlay {
   sync(
     doctrines: SimDoctrineStateView | null | undefined,
     allowAutoOpen: boolean,
+    heroId?: HeroId | null,
   ): void {
     if (this.destroyed) {
       return;
@@ -394,12 +464,13 @@ export class DoctrineChooserOverlay {
     }
 
     const active = doctrines?.active ?? [];
-    const nextKey = `${offer.wave}|${offer.options.join(',')}|${active.join(',')}`;
+    const heroKey = heroId ?? '';
+    const nextKey = `${offer.wave}|${offer.options.join(',')}|${active.join(',')}|H:${heroKey}`;
     if (nextKey !== this.lastOfferKey) {
       this.lastOfferKey = nextKey;
       this.currentOptions = [...offer.options];
       this.eyebrowEl.textContent = `✦ 第 ${offer.wave} 波军策抉择`;
-      this.renderCards(offer.options);
+      this.renderCards(offer.options, heroId);
       this.renderActiveFooter(active);
     }
 
@@ -439,16 +510,20 @@ export class DoctrineChooserOverlay {
     }
   }
 
-  private renderCards(options: readonly BattlefieldDoctrineId[]): void {
+  private renderCards(
+    options: readonly BattlefieldDoctrineId[],
+    heroId?: HeroId | null,
+  ): void {
     this.gridEl.textContent = '';
     for (let i = 0; i < options.length; i++) {
       const id = options[i];
       const cfg = getDoctrineConfig(id);
       const archMeta = getDoctrineArchetypeMeta(cfg.archetype);
+      const synergy = findSynergyBuildPathForDoctrine(heroId, id);
 
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'bl-doc-card';
+      card.className = synergy ? 'bl-doc-card is-synergy' : 'bl-doc-card';
       card.dataset.testid = `doctrine-option-${i}`;
       card.dataset.doctrineId = id;
       card.dataset.archetype = cfg.archetype;
@@ -480,7 +555,18 @@ export class DoctrineChooserOverlay {
       ctaEl.className = 'bl-doc-cta';
       ctaEl.textContent = `启用此军策 · 按 ${i + 1}`;
 
-      card.append(top, nameEl, summaryEl, detailEl, ctaEl);
+      if (synergy) {
+        const synEl = document.createElement('div');
+        synEl.className = 'bl-doc-synergy';
+        synEl.dataset.testid = `doctrine-synergy-${i}`;
+        synEl.dataset.buildPathId = synergy.pathId;
+        synEl.style.setProperty('--syn-accent', synergy.accentHex);
+        synEl.textContent = `★ 契合「${synergy.pathName}」· ${synergy.playstyleTag}`;
+        synEl.title = `${synergy.heroName}出装路线「${synergy.pathName}」：${synergy.summary}`;
+        card.append(top, nameEl, synEl, summaryEl, detailEl, ctaEl);
+      } else {
+        card.append(top, nameEl, summaryEl, detailEl, ctaEl);
+      }
       card.addEventListener('click', () => {
         card.blur();
         this.setOpen(false);
