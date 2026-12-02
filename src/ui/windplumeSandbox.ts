@@ -860,7 +860,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
           : heroId === 'duskbell'
             ? ['duskbell', 'windplume']
             : heroId === 'wayweaver'
-              ? ['wayweaver', 'ironwall']
+              ? ['wayweaver', 'windplume']
               : [heroId],
     hooks: sandboxHooks,
   });
@@ -896,7 +896,7 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
         } else {
           simWorld.enqueueCommand({ type: 'move', heroId: playerId, dir: { x: 0, y: 0 } });
         }
-        const checkRadius = heroId === 'lanternkeeper' ? 320 : 200;
+        const checkRadius = heroId === 'lanternkeeper' || heroId === 'wayweaver' ? 320 : 200;
         if (
           dist <= 18 &&
           enemies.filter((e) => Math.hypot(e.pos.x - h.pos.x, e.pos.y - h.pos.y) <= checkRadius)

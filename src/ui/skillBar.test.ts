@@ -2142,7 +2142,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     };
 
     for (const hero of HERO_LIST) {
-      // 1) 静态模式（不传 liveStats）：全 7 名英雄均返回非空准确公式文本且不含 estimateText
+      // 1) 静态模式（不传 liveStats）：全 8 名英雄均返回非空准确公式文本且不含 estimateText
       const staticFormula: FormattedPassiveFormula = formatPassiveFormula(hero);
       expect(staticFormula.formulaText.length).toBeGreaterThan(0);
       expect(staticFormula.estimateText).toBeUndefined();
@@ -2151,7 +2151,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(staticFormula.formulaText).not.toContain('NaN');
       expect(staticFormula.formulaText).not.toContain('undefined');
 
-      // 2) 实时模式（传 4 字段 liveStats）：精确核验全 7 名英雄估值并与 renderSkillBarTooltipHtml(vm, 'P') 1:1 一致
+      // 2) 实时模式（传 4 字段 liveStats）：精确核验全 8 名英雄估值并与 renderSkillBarTooltipHtml(vm, 'P') 1:1 一致
       const liveFormula = formatPassiveFormula(hero, liveInput);
       expect(liveFormula.formulaText).toBe(staticFormula.formulaText);
       expect(liveFormula.tone).toBe(staticFormula.tone);
@@ -2281,7 +2281,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       }).estimateText,
     ).toBe('当前 Lv.15 约 150（税前）');
 
-    // 3) mountSkillBar.update(vm) 切换全 7 名英雄与同英雄被动名变更时动态更新 passiveRowEl aria-label，且初始挂载保持兼容文案
+    // 3) mountSkillBar.update(vm) 切换全 8 名英雄与同英雄被动名变更时动态更新 passiveRowEl aria-label，且初始挂载保持兼容文案
     withSkillBarStubDom((container) => {
       const handle = mountSkillBar(container as unknown as HTMLElement, {
         onCastSkill: () => {},
@@ -2451,10 +2451,10 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update(wwVm);
       const root = container.children[0]!;
       const statusTagsEl = root.querySelector('[data-role="status-tags"]')!;
-      expect(statusTagsEl.innerHTML).toContain('织星梭就绪 +35码 5.2s');
-      expect(statusTagsEl.innerHTML).toContain('经纬破防 -10%双抗');
-      expect(statusTagsEl.innerHTML).toContain('巡路策旗 3.4s');
-      expect(statusTagsEl.innerHTML).toContain('天枢驰援 2.9s（蓄再震）');
+      expect(statusTagsEl.innerHTML).toContain('织星梭 +35码 5.2s');
+      expect(statusTagsEl.innerHTML).toContain('破防 -10%双抗');
+      expect(statusTagsEl.innerHTML).toContain('策旗 3.4s');
+      expect(statusTagsEl.innerHTML).toContain('天枢 2.9s·再震');
       handle.destroy();
     });
   });
