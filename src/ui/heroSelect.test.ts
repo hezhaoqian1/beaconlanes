@@ -2476,4 +2476,42 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       handle.destroy();
     });
   });
+
+  it('Slice G1: details mode inlines base stats strip in mode bar and renders inline tactic labels across all 8 heroes x 5 slots', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+
+      const overviewHtml = renderInspectedDossierHtml(vm, 'Q', 'overview');
+      expect(overviewHtml).not.toContain('bl-hs-mode-bar--details');
+      expect(overviewHtml).not.toContain('data-testid="dossier-stats-strip"');
+
+      const detailsHtml = renderInspectedDossierHtml(vm, 'R', 'details');
+      expect(detailsHtml).toContain('bl-hs-mode-bar--details');
+      expect(detailsHtml).toContain('data-testid="dossier-stats-strip"');
+      // Base stats strip sits inline inside the mode bar ahead of dossier-details-panel (reclaiming 720p vertical budget)
+      const statsIdx = detailsHtml.indexOf('data-testid="dossier-stats-strip"');
+      const panelIdx = detailsHtml.indexOf('data-testid="dossier-details-panel"');
+      expect(statsIdx).toBeGreaterThan(-1);
+      expect(panelIdx).toBeGreaterThan(statsIdx);
+
+      for (const slot of ['P', 'Q', 'W', 'E', 'R'] as const) {
+        const detailHtml = renderSkillDetailHtml(vm.inspectedHero, slot);
+        if (slot === 'P') {
+          expect(detailHtml).toContain(
+            '<p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">机制详述</span>',
+          );
+          expect(detailHtml).toContain(
+            '<p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">编队配合注意</span>',
+          );
+        } else {
+          expect(detailHtml).toContain(
+            '<p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">何时施放</span>',
+          );
+          expect(detailHtml).toContain(
+            '<p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">何时留手</span>',
+          );
+        }
+      }
+    }
+  });
 });

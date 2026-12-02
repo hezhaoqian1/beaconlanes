@@ -1574,12 +1574,10 @@ export function renderSkillDetailHtml(
         <p class="bl-hs-skill-detail-summary">${escapeHtml(detail.passive.summary)}</p>
         <div class="bl-hs-tactics-grid">
           <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
-            <span class="bl-hs-tactic-label">机制详述</span>
-            <p>${escapeHtml(passiveDetailText)}</p>
+            <p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">机制详述</span>${escapeHtml(passiveDetailText)}</p>
           </div>
           <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
-            <span class="bl-hs-tactic-label">编队配合注意</span>
-            <p>${escapeHtml(hero.tradeoff)}</p>
+            <p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">编队配合注意</span>${escapeHtml(hero.tradeoff)}</p>
           </div>
         </div>
       </div>
@@ -1620,12 +1618,10 @@ export function renderSkillDetailHtml(
       ${upgradeHtml}
       <div class="bl-hs-tactics-grid">
         <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
-          <span class="bl-hs-tactic-label">何时施放</span>
-          <p>${escapeHtml(focusedSkill.def.whenToCast)}</p>
+          <p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">何时施放</span>${escapeHtml(focusedSkill.def.whenToCast)}</p>
         </div>
         <div class="bl-hs-tactic-box bl-hs-tactic-box--dont">
-          <span class="bl-hs-tactic-label">何时留手</span>
-          <p>${escapeHtml(focusedSkill.def.whenNotToCast)}</p>
+          <p class="bl-hs-tactic-text"><span class="bl-hs-tactic-label">何时留手</span>${escapeHtml(focusedSkill.def.whenNotToCast)}</p>
         </div>
       </div>
     </div>
@@ -1667,6 +1663,7 @@ export function renderInspectedDossierHtml(
     .join('<span class="bl-hs-pairing-plus" aria-hidden="true">+</span>');
 
   let bodyHtml: string;
+  let detailsStatsStripHtml = '';
   if (!isDetails) {
     const briefRowsHtml = detail.skills
       .map((sk) => {
@@ -1744,7 +1741,7 @@ export function renderInspectedDossierHtml(
       { label: '移速', value: String(hero.baseStats.moveSpeed) },
     ];
 
-    const statsStripHtml = statItems
+    detailsStatsStripHtml = statItems
       .map(
         (s) =>
           `<span class="bl-hs-stat-pill"><em>${escapeHtml(s.label)}</em> ${escapeHtml(s.value)}</span>`,
@@ -1895,8 +1892,6 @@ export function renderInspectedDossierHtml(
 
     bodyHtml = `
       <div class="bl-hs-details-panel" data-testid="dossier-details-panel">
-        <div class="bl-hs-stats-strip">${statsStripHtml}</div>
-
         <div class="bl-hs-skills-block">
           <div class="bl-hs-skill-tabs" role="tablist" aria-label="英雄技能详情">
             ${passiveTabHtml}
@@ -1916,6 +1911,10 @@ export function renderInspectedDossierHtml(
       </div>
     `;
   }
+
+  const modeBarLeftHtml = isDetails
+    ? `<div class="bl-hs-stats-strip" data-testid="dossier-stats-strip" aria-label="基础面板属性">${detailsStatsStripHtml}</div>`
+    : '<span class="bl-hs-section-title">核心技能简介（点击任意技能可展开公式）</span>';
 
   return `
     <div class="bl-hs-dossier-head" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}">
@@ -1949,8 +1948,8 @@ export function renderInspectedDossierHtml(
       <button type="button" class="bl-hs-pairing-apply${pairing.isActiveInSquad ? ' bl-hs-pairing-apply--active' : ''}" data-action="apply-hero-pairing" data-hero-id="${escapeHtml(detail.heroId)}" data-testid="apply-hero-pairing" aria-pressed="${pairing.isActiveInSquad ? 'true' : 'false'}">${pairing.isActiveInSquad ? '已套用搭配' : '一键套用搭配'}</button>
     </div>
 
-    <div class="bl-hs-mode-bar">
-      <span class="bl-hs-section-title">${isDetails ? '详细数据（面板 · 技能公式 · 推荐出装）' : '核心技能简介（点击任意技能可展开公式）'}</span>
+    <div class="bl-hs-mode-bar${isDetails ? ' bl-hs-mode-bar--details' : ''}">
+      ${modeBarLeftHtml}
       <button type="button" class="bl-hs-mode-toggle${isDetails ? ' bl-hs-mode-toggle--open' : ''}" data-action="toggle-dossier-mode" data-testid="toggle-detailed-data" aria-expanded="${isDetails ? 'true' : 'false'}">${isDetails ? '收起详细数据 ▴' : '详细数据（公式 · 出装） ▾'}</button>
     </div>
 
