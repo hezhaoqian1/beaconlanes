@@ -2178,6 +2178,13 @@ export class BattlefieldRenderer {
         zone.label === '天枢驰援阵' ||
         zone.label === '天枢落阵' ||
         zone.label === '归枢余震';
+      const isNightswallowZone =
+        zone.label === '衔羽刷新' ||
+        zone.label === '双燕穿云' ||
+        zone.label === '掠影步' ||
+        zone.label === '暗羽幕' ||
+        zone.label === '绝影溅射' ||
+        zone.label === '孤燕绝影';
       const isAltarZone =
         zone.label === '星坛共鸣' ||
         zone.label === '星坛天矛' ||
@@ -2204,6 +2211,9 @@ export class BattlefieldRenderer {
         zone.label === '缚阵驰援' ||
         zone.label === '天枢落阵' ||
         zone.label === '归枢余震' ||
+        zone.label === '衔羽刷新' ||
+        zone.label === '孤燕绝影' ||
+        zone.label === '绝影溅射' ||
         zone.label === '夜隙裂解' ||
         zone.label === '裂解打断' ||
         zone.label === '蚀塔打断' ||
@@ -2674,6 +2684,78 @@ export class BattlefieldRenderer {
               '#ecfccb',
               1.2,
               1.16,
+              true,
+            );
+          }
+        } else if (zone.label === '衔羽刷新') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 16,
+            endRadius: Math.max(48, zone.radius + 14),
+            color: 0x38bdf8,
+            duration: 0.34,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 衔羽刷新!', zone.pos.x, zone.pos.y - 60)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 60,
+              '★ 衔羽刷新!',
+              '#a5f3fc',
+              1.12,
+              0.98,
+              true,
+            );
+          }
+        } else if (zone.label === '孤燕绝影') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 22,
+            endRadius: Math.max(84, zone.radius + 22),
+            color: 0xe0f2fe,
+            duration: 0.44,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 孤燕绝影!', zone.pos.x, zone.pos.y - 74)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 74,
+              '★ 孤燕绝影!',
+              '#e0f2fe',
+              1.26,
+              1.22,
+              true,
+            );
+          }
+        } else if (zone.label === '绝影溅射') {
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 20,
+            endRadius: Math.max(76, zone.radius + 16),
+            color: 0xa5f3fc,
+            duration: 0.4,
+          });
+          if (!this.hasRecentNearbyFloatingLabel('★ 绝影溅射!', zone.pos.x, zone.pos.y - 66)) {
+            this.spawnFloatingText(
+              zone.pos.x,
+              zone.pos.y - 66,
+              '★ 绝影溅射!',
+              '#a5f3fc',
+              1.16,
+              1.06,
               true,
             );
           }
@@ -3508,6 +3590,102 @@ export class BattlefieldRenderer {
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR, 20, 0, false, true);
           g.lineStyle(1.4, 0xa3e635, alpha * 0.8);
           drawFourPointStar(g, zone.pos.x, zone.pos.y, curR * 0.48, curR * 0.14, t * 2.0, false, true);
+        }
+        continue;
+      }
+
+      // Ice-cyan (#38BDF8 / #A5F3FC / #E0F2FE) shadow-assassin zero-earcut visuals for Nightswallow
+      if (isNightswallowZone) {
+        const fg = this.fxGraphics;
+        const alpha = Math.max(0.2, remainingRatio * 0.92);
+        if (zone.label === '孤燕绝影') {
+          // R assassination climax: razor-sharp intersecting X-slash + cold-steel diamond burst
+          const curR = Math.max(28, zone.radius * (0.55 + progress * 0.55));
+          const slashSpan = curR * 0.92;
+          fg.fillStyle(0x38bdf8, Math.max(0.03, remainingRatio * 0.1));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.78, 4, progress * 0.5, true, false);
+          fg.lineStyle(3.2 * remainingRatio + 0.8, 0x38bdf8, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 18, 0, false, true);
+          fg.lineStyle(3.4 * remainingRatio + 0.9, 0xe0f2fe, alpha);
+          fg.lineBetween(
+            zone.pos.x - slashSpan,
+            zone.pos.y - slashSpan * 0.72,
+            zone.pos.x + slashSpan,
+            zone.pos.y + slashSpan * 0.72,
+          );
+          fg.lineBetween(
+            zone.pos.x + slashSpan,
+            zone.pos.y - slashSpan * 0.72,
+            zone.pos.x - slashSpan,
+            zone.pos.y + slashSpan * 0.72,
+          );
+          fg.lineStyle(1.8, 0xa5f3fc, alpha * 0.9);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.58, 4, Math.PI / 4, false, true);
+        } else if (zone.label === '绝影溅射') {
+          // R Lv.12 kill AoE splash: silver-cyan starburst + 6 radial feather rays
+          const curR = Math.max(24, zone.radius * (0.48 + progress * 0.58));
+          fg.fillStyle(0xa5f3fc, Math.max(0.02, remainingRatio * 0.08));
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.75, 16, 0, true, false);
+          fg.lineStyle(2.8 * remainingRatio + 0.7, 0x38bdf8, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 20, 0, false, true);
+          fg.lineStyle(1.6, 0xe0f2fe, alpha * 0.92);
+          for (let k = 0; k < 6; k++) {
+            const a = progress * 0.7 + (TAU * k) / 6;
+            fg.lineBetween(
+              zone.pos.x + Math.cos(a) * curR * 0.34,
+              zone.pos.y + Math.sin(a) * curR * 0.34,
+              zone.pos.x + Math.cos(a) * curR * 1.04,
+              zone.pos.y + Math.sin(a) * curR * 1.04,
+            );
+          }
+        } else if (zone.label === '暗羽幕') {
+          // E silence smoke-feather veil: midnight-cyan hex field + orbiting feather shards
+          const pulse = Math.sin(t * 7.2 + zone.id) * 0.5 + 0.5;
+          g.fillStyle(0x0c2438, Math.max(0.08, remainingRatio * 0.22));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius, 18, 0, true, false);
+          g.lineStyle(2.2, 0x38bdf8, Math.max(0.28, remainingRatio * (0.72 + pulse * 0.2)));
+          drawDashedCircle(g, zone.pos.x, zone.pos.y, zone.radius, 20, -t * 1.15);
+          g.lineStyle(1.4, 0xa5f3fc, Math.max(0.22, remainingRatio * 0.68));
+          drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius * 0.54, 6, t * 0.9, false, true);
+          for (let k = 0; k < 4; k++) {
+            const a = t * 1.65 + (TAU * k) / 4;
+            const fx = zone.pos.x + Math.cos(a) * (zone.radius * 0.78);
+            const fy = zone.pos.y + Math.sin(a) * (zone.radius * 0.78);
+            fg.fillStyle(0xa5f3fc, Math.max(0.24, remainingRatio * 0.85));
+            drawRegularPolygon(fg, fx, fy, 4.5, 4, a, true, false);
+          }
+        } else if (zone.label === '双燕穿云') {
+          // Q twin-feather cross-hit: crisp twin diagonal slash + core star glint
+          const curR = Math.max(20, zone.radius * (0.5 + progress * 0.55));
+          const span = curR * 0.85;
+          fg.lineStyle(2.6 * remainingRatio + 0.6, 0x38bdf8, alpha);
+          fg.lineBetween(zone.pos.x - span, zone.pos.y - span * 0.55, zone.pos.x + span, zone.pos.y + span * 0.55);
+          fg.lineBetween(zone.pos.x + span, zone.pos.y - span * 0.55, zone.pos.x - span, zone.pos.y + span * 0.55);
+          fg.lineStyle(1.5, 0xe0f2fe, alpha);
+          drawFourPointStar(fg, zone.pos.x, zone.pos.y, curR * 0.46, curR * 0.14, t * 2.4, false, true);
+        } else if (zone.label === '衔羽刷新') {
+          // W kill-reset swallowtail burst: expanding double cyan ring + 4 wing sparks
+          const curR = Math.max(22, zone.radius * (0.45 + progress * 0.68));
+          fg.lineStyle(2.8 * remainingRatio + 0.6, 0xa5f3fc, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 16, 0, false, true);
+          fg.lineStyle(1.6, 0x38bdf8, alpha * 0.85);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.66, 4, Math.PI / 4 + progress * 0.8, false, true);
+          for (let k = 0; k < 4; k++) {
+            const a = Math.PI / 4 + (TAU * k) / 4;
+            fg.lineBetween(
+              zone.pos.x + Math.cos(a) * curR * 0.52,
+              zone.pos.y + Math.sin(a) * curR * 0.52,
+              zone.pos.x + Math.cos(a) * curR * 1.12,
+              zone.pos.y + Math.sin(a) * curR * 1.12,
+            );
+          }
+        } else {
+          // W '掠影步' shadowstep afterimage diamond
+          const curR = Math.max(18, zone.radius * (0.42 + progress * 0.6));
+          fg.lineStyle(2.2 * remainingRatio + 0.5, 0x38bdf8, alpha);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 4, progress * 0.5, false, true);
+          fg.lineStyle(1.3, 0xe0f2fe, alpha * 0.78);
+          drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.62, 12, 0, false, true);
         }
         continue;
       }

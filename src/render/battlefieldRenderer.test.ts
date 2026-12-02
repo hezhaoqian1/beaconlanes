@@ -2770,4 +2770,60 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders all 6 Nightswallow ice-cyan shadow-assassin zones with deduplicated callouts and strictly zero earcut/fillPath', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261249,
+      mode: 'standard_three_lane',
+      heroIds: ['nightswallow', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const labels = [
+      '衔羽刷新',
+      '双燕穿云',
+      '掠影步',
+      '暗羽幕',
+      '绝影溅射',
+      '孤燕绝影',
+    ];
+    const nsZones = labels.map((label, idx) => ({
+      id: 9400 + idx,
+      team: 'ally' as const,
+      sourceId: baseView.playerHeroId,
+      pos: { x: 460 + (idx % 3) * 140, y: 420 + Math.floor(idx / 3) * 90 },
+      radius: label === '暗羽幕' ? 145 : label === '孤燕绝影' ? 92 : 68,
+      remainingTicks: 18,
+      totalTicks: 24,
+      color: 0x38bdf8,
+      isDangerToPlayer: false,
+      label,
+    }));
+
+    const viewWithZones: SimWorldView = {
+      ...baseView,
+      zones: [...baseView.zones, ...nsZones],
+    };
+    renderer.render(viewWithZones, [], 1 / 60);
+    // Second frame with identical zone IDs must NOT spawn duplicate floating callouts
+    renderer.render(viewWithZones, [], 1 / 60);
+
+    const visibleTexts = createdTexts.filter((t) => t.visible).map((t) => t.text);
+    expect(visibleTexts.filter((t) => t === '★ 衔羽刷新!')).toHaveLength(1);
+    expect(visibleTexts.filter((t) => t === '★ 孤燕绝影!')).toHaveLength(1);
+    expect(visibleTexts.filter((t) => t === '★ 绝影溅射!')).toHaveLength(1);
+
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });
