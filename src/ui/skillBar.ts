@@ -40,6 +40,40 @@ import {
   type DuskbellHudSnapshot,
 } from '../sim/heroes/duskbell';
 import {
+  WAYWEAVER_E_PULL_MAX_DISTANCE,
+  WAYWEAVER_E_RANGE,
+  WAYWEAVER_E_SELF_HASTE,
+  WAYWEAVER_E_SLOW_MAGNITUDE,
+  WAYWEAVER_PASSIVE_AP_RATIO,
+  WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE,
+  WAYWEAVER_PASSIVE_BASE,
+  WAYWEAVER_PASSIVE_BONUS_RANGE,
+  WAYWEAVER_PASSIVE_LEVEL_DAMAGE,
+  WAYWEAVER_PASSIVE_MANA_REFUND,
+  WAYWEAVER_PASSIVE_SHRED_RATIO,
+  WAYWEAVER_PASSIVE_SLOW_MAGNITUDE,
+  WAYWEAVER_PASSIVE_SPLASH_RADIUS,
+  WAYWEAVER_Q_DELAY_TICKS,
+  WAYWEAVER_Q_RADIUS,
+  WAYWEAVER_Q_RALLY_AS,
+  WAYWEAVER_Q_RALLY_HASTE,
+  WAYWEAVER_Q_RALLY_MIN_ENEMIES,
+  WAYWEAVER_Q_ROOT_TICKS_BY_RANK,
+  WAYWEAVER_R_ALLY_AS_BY_RANK,
+  WAYWEAVER_R_DURATION_TICKS,
+  WAYWEAVER_R_LV12_EXPIRY_RATIO,
+  WAYWEAVER_R_RADIUS,
+  WAYWEAVER_R_RANGE,
+  WAYWEAVER_R_ROOT_TICKS_BY_RANK,
+  WAYWEAVER_R_SHRED_RATIO_BY_RANK,
+  WAYWEAVER_W_ALLY_AS_BY_RANK,
+  WAYWEAVER_W_DURATION_TICKS,
+  WAYWEAVER_W_HEAVY_ARMOR_SHRED_RATIO,
+  WAYWEAVER_W_TOTAL_PULSES,
+  WAYWEAVER_W_TOWER_AS,
+  type WayweaverHudSnapshot,
+} from '../sim/heroes/wayweaver';
+import {
   IRONWALL_E_ARMOR_SHRED_RATIOS,
   IRONWALL_E_ARMOR_SHRED_TICKS,
   IRONWALL_MAX_ROCK_STACKS,
@@ -197,6 +231,7 @@ export interface HeroHudSnapshots {
   readonly starspark?: StarsparkHudSnapshot;
   readonly lanternkeeper?: LanternkeeperHudSnapshot;
   readonly duskbell?: DuskbellHudSnapshot;
+  readonly wayweaver?: WayweaverHudSnapshot;
 }
 
 export interface SkillSlotViewModel {
@@ -284,6 +319,7 @@ export interface SkillBarViewModel {
   readonly starspark?: StarsparkHudSnapshot;
   readonly lanternkeeper?: LanternkeeperHudSnapshot;
   readonly duskbell?: DuskbellHudSnapshot;
+  readonly wayweaver?: WayweaverHudSnapshot;
 }
 
 export interface SkillBarActions {
@@ -476,6 +512,37 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const allyDr = formatPercentRatio(DUSKBELL_R_ALLY_DR);
       const expPct = formatPercentRatio(DUSKBELL_R_EXPIRY_BURST_RATIO);
       return `（${DUSKBELL_R_RADIUS}码眩晕${stunSecs}s · ${zoneSec}s结界敌${slowPct}减速/友${allyDr}减伤 · 12级结束+${expPct}二震护盾）`;
+    }
+    case 'wayweaver_q': {
+      const delaySec = formatFormulaNumber(WAYWEAVER_Q_DELAY_TICKS / SIM_TICK_RATE);
+      const roots = WAYWEAVER_Q_ROOT_TICKS_BY_RANK.map((t) =>
+        formatFormulaNumber(t / SIM_TICK_RATE),
+      ).join('/');
+      const asPct = formatPercentRatio(WAYWEAVER_Q_RALLY_AS);
+      const msPct = formatPercentRatio(WAYWEAVER_Q_RALLY_HASTE);
+      return `（${delaySec}s延迟 · ${WAYWEAVER_Q_RADIUS}码禁锢${roots}s · 控≥${WAYWEAVER_Q_RALLY_MIN_ENEMIES}敌反哺友军/小兵+${asPct}攻速/+${msPct}移速）`;
+    }
+    case 'wayweaver_w': {
+      const durSec = formatFormulaNumber(WAYWEAVER_W_DURATION_TICKS / SIM_TICK_RATE);
+      const allyAs = WAYWEAVER_W_ALLY_AS_BY_RANK.map(formatPercentRatio).join('/');
+      const towerAs = formatPercentRatio(WAYWEAVER_W_TOWER_AS);
+      const shredPct = formatPercentRatio(WAYWEAVER_W_HEAVY_ARMOR_SHRED_RATIO);
+      return `（${durSec}秒${WAYWEAVER_W_TOTAL_PULSES}跳总伤 · 友军/小兵+${allyAs}攻速 · 防塔+${towerAs}攻速 · 飞蝠/攻城/盾兵-${shredPct}护甲）`;
+    }
+    case 'wayweaver_e': {
+      const slowPct = formatPercentRatio(WAYWEAVER_E_SLOW_MAGNITUDE);
+      const selfMs = formatPercentRatio(WAYWEAVER_E_SELF_HASTE);
+      return `（${WAYWEAVER_E_RANGE}码廊道${slowPct}减速 · 聚束牵引${WAYWEAVER_E_PULL_MAX_DISTANCE}码 · 自身+${selfMs}移速）`;
+    }
+    case 'wayweaver_r': {
+      const roots = WAYWEAVER_R_ROOT_TICKS_BY_RANK.map((t) =>
+        formatFormulaNumber(t / SIM_TICK_RATE),
+      ).join('/');
+      const shreds = WAYWEAVER_R_SHRED_RATIO_BY_RANK.map(formatPercentRatio).join('/');
+      const allyAs = WAYWEAVER_R_ALLY_AS_BY_RANK.map(formatPercentRatio).join('/');
+      const durSec = formatFormulaNumber(WAYWEAVER_R_DURATION_TICKS / SIM_TICK_RATE);
+      const expPct = formatPercentRatio(WAYWEAVER_R_LV12_EXPIRY_RATIO);
+      return `（${WAYWEAVER_R_RANGE}码跨路投阵 · ${WAYWEAVER_R_RADIUS}码禁锢${roots}s并削${shreds}双抗 · ${durSec}s友军/小兵/塔+${allyAs}攻速 · 12级结束+${expPct}再震）`;
     }
     default:
       return '';
@@ -707,6 +774,26 @@ export function formatSkillFormula(
         noteParts.push(`眩晕 ${stunSec}s`);
         if (rankIdx >= 1) {
           noteParts.push(`12级二震约 ${Math.round(rawSubtotal * DUSKBELL_R_EXPIRY_BURST_RATIO)}`);
+        }
+      }
+      if (def.id === 'wayweaver_q') {
+        const rootSec = formatFormulaNumber(
+          (WAYWEAVER_Q_ROOT_TICKS_BY_RANK[rankIdx] ?? WAYWEAVER_Q_ROOT_TICKS_BY_RANK[0]!) /
+            SIM_TICK_RATE,
+        );
+        noteParts.push(`禁锢 ${rootSec}s`);
+      }
+      if (def.id === 'wayweaver_w') {
+        noteParts.push(`每跳约 ${Math.round(rawSubtotal / WAYWEAVER_W_TOTAL_PULSES)}`);
+      }
+      if (def.id === 'wayweaver_r') {
+        const rootSec = formatFormulaNumber(
+          (WAYWEAVER_R_ROOT_TICKS_BY_RANK[rankIdx] ?? WAYWEAVER_R_ROOT_TICKS_BY_RANK[0]!) /
+            SIM_TICK_RATE,
+        );
+        noteParts.push(`禁锢 ${rootSec}s`);
+        if (rankIdx >= 1) {
+          noteParts.push(`12级收束再震约 ${Math.round(rawSubtotal * WAYWEAVER_R_LV12_EXPIRY_RATIO)}`);
         }
       }
       if (def.id === 'nightswallow_q') {
@@ -988,6 +1075,24 @@ export function formatPassiveFormula(
         tone: 'magic',
       };
     }
+    case 'wayweaver': {
+      const slowPct = formatPercentRatio(WAYWEAVER_PASSIVE_SLOW_MAGNITUDE);
+      const shredPct = formatPercentRatio(WAYWEAVER_PASSIVE_SHRED_RATIO);
+      const formulaText = `织星梭魔伤：${WAYWEAVER_PASSIVE_BASE} + ${WAYWEAVER_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(WAYWEAVER_PASSIVE_AP_RATIO)} 法强（施法或每${WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE}攻触发 · +${WAYWEAVER_PASSIVE_BONUS_RANGE}射程 · ${WAYWEAVER_PASSIVE_SPLASH_RADIUS}码${slowPct}减速 · 命中受控/减速敌削${shredPct}双抗并回${WAYWEAVER_PASSIVE_MANA_REFUND}蓝）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'magic' };
+      }
+      const shuttleEst = Math.round(
+        WAYWEAVER_PASSIVE_BASE +
+          WAYWEAVER_PASSIVE_LEVEL_DAMAGE * safeStats.level +
+          WAYWEAVER_PASSIVE_AP_RATIO * safeStats.abilityPower,
+      );
+      return {
+        formulaText,
+        estimateText: `当前 Lv.${safeStats.level} 织星梭约 ${shuttleEst}（税前） · 受控目标削${shredPct}双抗`,
+        tone: 'magic',
+      };
+    }
     default:
       return { formulaText: '', tone: 'utility' };
   }
@@ -1063,6 +1168,7 @@ export function buildSkillBarViewModel(
   const starspark = heroDef.id === 'starspark' ? snaps.starspark : undefined;
   const lanternkeeper = heroDef.id === 'lanternkeeper' ? snaps.lanternkeeper : undefined;
   const duskbell = heroDef.id === 'duskbell' ? snaps.duskbell : undefined;
+  const wayweaver = heroDef.id === 'wayweaver' ? snaps.wayweaver : undefined;
 
   const slots: SkillSlotViewModel[] = SLOTS.map((slot) => {
     const def = heroDef.skills[slot];
@@ -1152,6 +1258,13 @@ export function buildSkillBarViewModel(
       if (slot === 'R' && duskbell.activeSanctuaries > 0) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(duskbell.sanctuaryRemainingSeconds, 1));
       }
+    } else if (wayweaver) {
+      if (slot === 'W' && wayweaver.bannerActive) {
+        activeBuffSeconds = Math.max(0.1, finiteNonNegative(wayweaver.bannerRemainingSeconds, 1));
+      }
+      if (slot === 'R' && wayweaver.activeArrays > 0) {
+        activeBuffSeconds = Math.max(0.1, finiteNonNegative(wayweaver.arrayRemainingSeconds, 1));
+      }
     }
 
     return {
@@ -1190,6 +1303,7 @@ export function buildSkillBarViewModel(
     ...(starspark ? { starspark } : {}),
     ...(lanternkeeper ? { lanternkeeper } : {}),
     ...(duskbell ? { duskbell } : {}),
+    ...(wayweaver ? { wayweaver } : {}),
   };
 }
 
@@ -1997,6 +2111,50 @@ export function mountSkillBar(
         tags.push(
           `<span class="bl-pill bl-pill--gold">镇岳余震${hits > 0 ? ` ${hits}敌!` : '!'}</span>`,
         );
+      }
+      const nextTagsHtml = tags.join('');
+      if (nextTagsHtml !== lastTagsHtml) {
+        lastTagsHtml = nextTagsHtml;
+        statusTagsEl.innerHTML = nextTagsHtml;
+      }
+    } else if (vm.wayweaver) {
+      const ww = vm.wayweaver;
+      const maxPips = Math.max(1, Math.round(finiteNonNegative(ww.attacksPerShuttle, 4)));
+      const filledPips = ww.shuttleReady
+        ? maxPips
+        : Math.min(maxPips, Math.round(finiteNonNegative(ww.attacksTowardShuttle, 0)));
+      const pipsKey = `ww:${filledPips}/${maxPips}:${ww.shuttleReady ? 1 : 0}`;
+      if (pipsKey !== lastPipsKey) {
+        lastPipsKey = pipsKey;
+        stackPipsEl.innerHTML = buildStackPipsHtml(filledPips, maxPips);
+      }
+
+      const tags: string[] = [];
+      if (ww.shuttleReady) {
+        const decaySec = finiteNonNegative(ww.shuttleDecayRemainingSeconds, 0);
+        const decayPart = decaySec > 0 ? ` ${Math.max(0.1, decaySec).toFixed(1)}s` : '';
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">织星梭就绪 +${WAYWEAVER_PASSIVE_BONUS_RANGE}码${decayPart}</span>`,
+        );
+      } else {
+        tags.push(`<span class="bl-pill">织星梭 ${filledPips}/${maxPips}</span>`);
+      }
+      if (finiteNonNegative(ww.passiveFlashRemainingSeconds, 0) > 0 && ww.lastPassiveShredApplied) {
+        tags.push(
+          `<span class="bl-pill bl-pill--gold">经纬破防 -${formatPercentRatio(WAYWEAVER_PASSIVE_SHRED_RATIO)}双抗</span>`,
+        );
+      }
+      if (ww.bannerActive) {
+        const wSec = finiteNonNegative(ww.bannerRemainingSeconds, 0);
+        tags.push(`<span class="bl-pill bl-pill--active">巡路策旗 ${Math.max(0.1, wSec).toFixed(1)}s</span>`);
+      }
+      if (ww.activeArrays > 0) {
+        const rSec = finiteNonNegative(ww.arrayRemainingSeconds, 0);
+        const burstPart = ww.arrayBurstsOnExpire ? '（蓄再震）' : '';
+        tags.push(`<span class="bl-pill bl-pill--active">天枢驰援 ${Math.max(0.1, rSec).toFixed(1)}s${burstPart}</span>`);
+      } else if (finiteNonNegative(ww.rExpiryFlashRemainingSeconds, 0) > 0) {
+        const hits = Math.round(finiteNonNegative(ww.lastRExpiryHitCount, 0));
+        tags.push(`<span class="bl-pill bl-pill--gold">归枢余震${hits > 0 ? ` ${hits}敌!` : '!'}</span>`);
       }
       const nextTagsHtml = tags.join('');
       if (nextTagsHtml !== lastTagsHtml) {

@@ -7,5 +7,6 @@ export * from './nightswallow';
 export * from './starspark';
 export * from './lanternkeeper';
 export * from './duskbell';
+export * from './wayweaver';
 export * from './companionAi';
 export * from './hooks';
