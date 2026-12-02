@@ -6,6 +6,7 @@ import {
   planAudioCues,
   saveAudioPrefs,
   SoundEngine,
+  syncBattleMilestoneAudio,
   syncHeroZoneAudio,
   syncSanctuaryZoneAudio,
   type AudioCueKind,
@@ -2181,6 +2182,141 @@ describe('SoundEngine', () => {
       PLAYER_ID,
     );
     expect(fakeCtx.oscillators.length).toBe(oscAfterDoc);
+
+    engine.dispose();
+  });
+
+  it('plans boss_slain fanfare and triggers truth-driven boss_spawned, beast_awakened, and rate-limited beacon_under_attack cues', () => {
+    const bossKillPlan = planAudioCues(
+      [
+        {
+          type: 'kill',
+          tick: 600,
+          killerId: PLAYER_ID,
+          victimId: 777,
+          victimKind: 'boss',
+          isLastHitByPlayer: true,
+          goldAwarded: 220,
+          xpAwarded: 160,
+          pos: { x: 600, y: 700 },
+        },
+      ],
+      PLAYER_ID,
+    );
+    expect(bossKillPlan.map((c) => c.kind)).toEqual(['boss_slain']);
+
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // Synthesize boss_slain fanfare
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    engine.processEvents(
+      [
+        {
+          type: 'kill',
+          tick: 600,
+          killerId: 99,
+          victimId: 777,
+          victimKind: 'boss',
+          isLastHitByPlayer: false,
+          goldAwarded: 220,
+          xpAwarded: 160,
+          pos: { x: 600, y: 700 },
+        },
+      ],
+      PLAYER_ID,
+    );
+    const oscAfterBossSlain = fakeCtx.oscillators.length;
+    expect(oscAfterBossSlain).toBe(osc0 + 10);
+
+    // Truth-driven boss_spawned, beast_awakened, and beacon_under_attack cues
+    const announcedBosses = new Set<number>();
+    const announcedBeasts = new Set<number>();
+    const makeUnit = (id: number, kind: 'boss' | 'beast', alive = true) =>
+      ({ id, kind, alive }) as never;
+
+    fakeCtx.currentTime = 2.0;
+    syncBattleMilestoneAudio(
+      {
+        units: [makeUnit(5001, 'boss'), makeUnit(6001, 'beast')],
+        beaconId: 1,
+        phase: 'wave',
+        tick: 120,
+      },
+      [
+        {
+          type: 'damage',
+          tick: 120,
+          sourceId: 5001,
+          targetId: 1,
+          amount: 45,
+          blocked: 0,
+          damageType: 'physical',
+          pos: { x: 600, y: 1500 },
+        },
+      ],
+      announcedBosses,
+      announcedBeasts,
+      engine,
+    );
+    const oscAfterMilestones = fakeCtx.oscillators.length;
+    // boss_spawned (5 osc) + beast_awakened (8 osc) + beacon_under_attack (4 osc) = +17 osc
+    expect(oscAfterMilestones).toBe(oscAfterBossSlain + 17);
+    expect(announcedBosses.has(5001)).toBe(true);
+    expect(announcedBeasts.has(6001)).toBe(true);
+
+    // Same boss/beast IDs & rapid follow-up Beacon hit within 3.8s cooldown stay silent
+    fakeCtx.currentTime = 3.0;
+    syncBattleMilestoneAudio(
+      {
+        units: [makeUnit(5001, 'boss'), makeUnit(6001, 'beast')],
+        beaconId: 1,
+        phase: 'wave',
+        tick: 180,
+      },
+      [
+        {
+          type: 'damage',
+          tick: 180,
+          sourceId: 5001,
+          targetId: 1,
+          amount: 45,
+          blocked: 0,
+          damageType: 'physical',
+          pos: { x: 600, y: 1500 },
+        },
+      ],
+      announcedBosses,
+      announcedBeasts,
+      engine,
+    );
+    expect(fakeCtx.oscillators.length).toBe(oscAfterMilestones);
+
+    // After 3.8s cooldown expires, Beacon alarm rings again cleanly
+    fakeCtx.currentTime = 6.2;
+    syncBattleMilestoneAudio(
+      { units: [], beaconId: 1, phase: 'wave', tick: 372 },
+      [
+        {
+          type: 'damage',
+          tick: 372,
+          sourceId: 5001,
+          targetId: 1,
+          amount: 30,
+          blocked: 0,
+          damageType: 'physical',
+          pos: { x: 600, y: 1500 },
+        },
+      ],
+      announcedBosses,
+      announcedBeasts,
+      engine,
+    );
+    expect(fakeCtx.oscillators.length).toBe(oscAfterMilestones + 4);
 
     engine.dispose();
   });

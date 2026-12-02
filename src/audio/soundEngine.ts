@@ -1,5 +1,11 @@
 import { getItemDefinition } from '../data/items.ts';
-import type { EntityId, SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
+import type {
+  EntityId,
+  SimEvent,
+  SimWorldView,
+  SkillSlot,
+  ZoneEffectState,
+} from '../sim/contracts.ts';
 
 export type AudioCueKind =
   | 'player_hit'
@@ -20,7 +26,11 @@ export type AudioCueKind =
   | 'item_crafted'
   | 'item_sold'
   | 'doctrine_selected'
+  | 'boss_spawned'
+  | 'boss_slain'
+  | 'beast_awakened'
   | 'beast_slain'
+  | 'beacon_under_attack'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -59,6 +69,9 @@ export type AudioCueKind =
   | 'defeat';
 
 export type AlertAudioCueKind =
+  | 'boss_spawned'
+  | 'beast_awakened'
+  | 'beacon_under_attack'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -214,7 +227,11 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   item_crafted: 0.14,
   item_sold: 0.1,
   doctrine_selected: 0.35,
+  boss_spawned: 1.0,
+  boss_slain: 0.5,
+  beast_awakened: 1.0,
   beast_slain: 0.4,
+  beacon_under_attack: 3.8,
   lane_leak: 5.5,
   sanctuary_cast: 0.25,
   sanctuary_deflect: 0.18,
@@ -254,6 +271,9 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
 };
 
 const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priority: number }>> = {
+  boss_spawned: { gain: 1.0, priority: 95 },
+  beast_awakened: { gain: 0.9, priority: 88 },
+  beacon_under_attack: { gain: 0.96, priority: 95 },
   lane_leak: { gain: 0.9, priority: 88 },
   sanctuary_cast: { gain: 0.94, priority: 86 },
   sanctuary_deflect: { gain: 0.85, priority: 74 },
@@ -363,6 +383,15 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
     }
 
     case 'kill': {
+      if (event.victimKind === 'boss') {
+        return {
+          kind: 'boss_slain',
+          gain: 1.0,
+          priority: 94,
+          pitch: 1.0,
+          tick: event.tick,
+        };
+      }
       if (event.isLastHitByPlayer) {
         return {
           kind: 'last_hit',
@@ -378,8 +407,8 @@ function mapEventToCue(event: SimEvent, playerHeroId: EntityId): AudioCue | null
       }
       return {
         kind: 'kill',
-        gain: event.victimKind === 'boss' || event.victimKind === 'hero' ? 0.72 : 0.45,
-        priority: event.victimKind === 'boss' || event.victimKind === 'hero' ? 48 : 40,
+        gain: event.victimKind === 'hero' ? 0.72 : 0.45,
+        priority: event.victimKind === 'hero' ? 48 : 40,
         pitch: deterministicPitch(event.tick, event.victimId, 0.07),
         tick: event.tick,
       };
@@ -1051,8 +1080,16 @@ export class SoundEngine {
           return this.playItemSold(ctx, bus, t0, gain);
         case 'doctrine_selected':
           return this.playDoctrineSelected(ctx, bus, t0, gain);
+        case 'boss_spawned':
+          return this.playBossSpawned(ctx, bus, t0, gain);
+        case 'boss_slain':
+          return this.playBossSlain(ctx, bus, t0, gain);
+        case 'beast_awakened':
+          return this.playBeastAwakened(ctx, bus, t0, gain);
         case 'beast_slain':
           return this.playBeastSlain(ctx, bus, t0, gain);
+        case 'beacon_under_attack':
+          return this.playBeaconUnderAttack(ctx, bus, t0, gain);
         case 'lane_leak':
           return this.playLaneLeak(ctx, bus, t0, gain);
         case 'sanctuary_cast':
@@ -1911,6 +1948,163 @@ export class SoundEngine {
       });
     }
     return 0.78;
+  }
+
+  private playBossSpawned(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Deep ominous bronze war-horn fifth (G2 -> D3) + low siege drum announcing Milestone Boss arrival
+    const horn = [
+      { delay: 0, freq: 98.0, dur: 0.62, peak: 0.2 },
+      { delay: 0.24, freq: 146.83, dur: 0.68, peak: 0.22 },
+    ];
+    for (let i = 0; i < horn.length; i++) {
+      const h = horn[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'sawtooth',
+        startTime: t0 + h.delay,
+        duration: h.dur,
+        freqStart: h.freq,
+        freqEnd: h.freq * 0.992,
+        peakGain: h.peak * gain,
+        attack: 0.04,
+        filterType: 'lowpass',
+        filterFreqStart: 820,
+        filterFreqEnd: 340,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + h.delay,
+        duration: h.dur,
+        freqStart: h.freq * 2.0,
+        peakGain: 0.09 * gain,
+        attack: 0.03,
+        filterType: 'lowpass',
+        filterFreqStart: 1200,
+        filterFreqEnd: 460,
+      });
+    }
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.36,
+      freqStart: 78.0,
+      freqEnd: 44.0,
+      peakGain: 0.24 * gain,
+      attack: 0.008,
+    });
+    return 0.98;
+  }
+
+  private playBossSlain(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Triumphant ascending golden citadel brass fanfare (D4 -> A4 -> D5 -> F#5 -> A5)
+    const fanfare = [
+      { delay: 0, freq: 293.66, dur: 0.32, peak: 0.16 },
+      { delay: 0.09, freq: 440.0, dur: 0.34, peak: 0.17 },
+      { delay: 0.18, freq: 587.33, dur: 0.42, peak: 0.18 },
+      { delay: 0.28, freq: 739.99, dur: 0.48, peak: 0.18 },
+      { delay: 0.38, freq: 880.0, dur: 0.62, peak: 0.2 },
+    ];
+    for (let i = 0; i < fanfare.length; i++) {
+      const f = fanfare[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + f.delay,
+        duration: f.dur,
+        freqStart: f.freq,
+        peakGain: f.peak * gain,
+        attack: 0.008,
+        filterType: 'lowpass',
+        filterFreqStart: 3200,
+        filterFreqEnd: 1300,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + f.delay + 0.01,
+        duration: f.dur * 0.85,
+        freqStart: f.freq * 1.5,
+        peakGain: 0.055 * gain,
+        attack: 0.008,
+      });
+    }
+    return 1.05;
+  }
+
+  private playBeastAwakened(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Mystical emerald woodland shimmer (E5 -> B5 -> G#5 -> E6) announcing W6/12/18 Night Beast awakening
+    const notes = [659.25, 987.77, 830.61, 1318.51];
+    for (let i = 0; i < notes.length; i++) {
+      const start = t0 + i * 0.075;
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: start,
+        duration: 0.46,
+        freqStart: notes[i],
+        peakGain: (0.12 + i * 0.012) * gain,
+        attack: 0.014,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: start + 0.015,
+        duration: 0.34,
+        freqStart: notes[i] * 0.5,
+        peakGain: 0.065 * gain,
+        attack: 0.012,
+        filterType: 'lowpass',
+        filterFreqStart: 1800,
+        filterFreqEnd: 700,
+      });
+    }
+    return 0.76;
+  }
+
+  private playBeaconUnderAttack(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Urgent deep double bronze alarm bell (E4 -> C4) signaling direct enemy hits on the Beacon
+    const tolls = [
+      { delay: 0, freq: 329.63, overtone: 659.25, dur: 0.28 },
+      { delay: 0.18, freq: 261.63, overtone: 523.25, dur: 0.38 },
+    ];
+    for (let i = 0; i < tolls.length; i++) {
+      const toll = tolls[i];
+      this.scheduleTone(ctx, bus, {
+        type: 'triangle',
+        startTime: t0 + toll.delay,
+        duration: toll.dur,
+        freqStart: toll.freq,
+        peakGain: 0.21 * gain,
+        attack: 0.005,
+        filterType: 'lowpass',
+        filterFreqStart: 2400,
+        filterFreqEnd: 780,
+      });
+      this.scheduleTone(ctx, bus, {
+        type: 'sine',
+        startTime: t0 + toll.delay,
+        duration: toll.dur * 0.8,
+        freqStart: toll.overtone,
+        peakGain: 0.1 * gain,
+        attack: 0.004,
+      });
+    }
+    return 0.62;
   }
 
   private playTowerRebuilt(
@@ -3726,4 +3920,50 @@ export function syncSanctuaryZoneAudio(
   engine: Partial<Pick<SoundEngine, 'triggerAlertCue'>> | null | undefined,
 ): EntityId | null {
   return syncHeroZoneAudio(zones, tick, seenZoneIds, engine);
+}
+
+/**
+ * Triggers truth-driven battlefield milestone & emergency audio cues from live SimWorld snapshots:
+ * - `boss_spawned`: once per newly spawned Milestone Boss entity (W5/10/15/20; never false-triggers on M0)
+ * - `beast_awakened`: once per newly awakened Woodland Night Beast entity (W6/12/18)
+ * - `beacon_under_attack`: rate-limited bronze emergency bell on direct enemy hits to the Beacon
+ */
+export function syncBattleMilestoneAudio(
+  view: Pick<SimWorldView, 'units' | 'beaconId' | 'phase' | 'tick'>,
+  events: readonly SimEvent[],
+  announcedBossIds: Set<EntityId>,
+  announcedBeastIds: Set<EntityId>,
+  engine: Partial<Pick<SoundEngine, 'triggerAlertCue'>> | null | undefined,
+): void {
+  if (typeof engine?.triggerAlertCue !== 'function') {
+    return;
+  }
+  let sawNewBoss = false;
+  let sawNewBeast = false;
+  for (let i = 0; i < view.units.length; i++) {
+    const u = view.units[i];
+    if (!u.alive) continue;
+    if (u.kind === 'boss' && !announcedBossIds.has(u.id)) {
+      announcedBossIds.add(u.id);
+      sawNewBoss = true;
+    } else if (u.kind === 'beast' && !announcedBeastIds.has(u.id)) {
+      announcedBeastIds.add(u.id);
+      sawNewBeast = true;
+    }
+  }
+  if (sawNewBoss) {
+    engine.triggerAlertCue('boss_spawned', view.tick);
+  }
+  if (sawNewBeast) {
+    engine.triggerAlertCue('beast_awakened', view.tick);
+  }
+  if (view.phase === 'wave') {
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type === 'damage' && ev.targetId === view.beaconId && ev.amount > 0) {
+        engine.triggerAlertCue('beacon_under_attack', ev.tick);
+        break;
+      }
+    }
+  }
 }
