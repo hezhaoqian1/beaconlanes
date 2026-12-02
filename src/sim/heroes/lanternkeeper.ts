@@ -36,7 +36,7 @@ export const LANTERNKEEPER_PASSIVE_AP_RATIO = 0.3;
 
 // ── Q「明灯甘露」常量 ───────────────────────────────────────────────
 export const LANTERNKEEPER_Q_RANGE = 380;
-export const LANTERNKEEPER_Q_RADIUS = 155;
+export const LANTERNKEEPER_Q_RADIUS = 195;
 export const LANTERNKEEPER_Q_LOW_HP_THRESHOLD = 0.4;
 export const LANTERNKEEPER_Q_LOW_HP_HEAL_MULT = 1.3;
 export const LANTERNKEEPER_Q_DAMAGE_RATIO = 0.72;
@@ -874,11 +874,11 @@ export function tickLanternkeeper(
 
 export interface LanternkeeperQPreview {
   readonly aimPoint: Vec2;
-  /** 155 码内将被治疗的友方英雄/小兵 ID（升序） */
+  /** 195 码内将被治疗的友方英雄/小兵 ID（升序） */
   readonly allyTargetIds: readonly EntityId[];
   /** 其中生命值低于 40%、享受 +30% 低血急救加成的友方目标 ID */
   readonly criticalAllyTargetIds: readonly EntityId[];
-  /** 155 码内将被伤害并减速 25% 的敌军 ID（排除无敌与休眠野怪） */
+  /** 195 码内将被伤害并减速 25% 的敌军 ID（排除无敌与休眠野怪） */
   readonly enemyTargetIds: readonly EntityId[];
   /** 常规目标治疗量（含烽火祝祷炉增幅） */
   readonly normalHealAmount: number;
@@ -1283,7 +1283,7 @@ export function castLanternkeeperSkill(
 
   switch (slot) {
     case 'Q': {
-      // 明灯甘露：380 码内投灯照亮 155 码，治疗友方英雄/小兵（<40% 血 +30%）并伤敌减速 25% 持续 2 秒
+      // 明灯甘露：380 码内投灯照亮 195 码，治疗友方英雄/小兵（<40% 血 +30%）并伤敌减速 25% 持续 2 秒
       const aimPoint = isValidVec2(targetPos)
         ? clampToMap(
             clampPointInRange(hero.pos, targetPos, LANTERNKEEPER_Q_RANGE),
