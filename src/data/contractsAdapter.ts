@@ -1,6 +1,7 @@
 import type {
   HeroDefinition as ContractHeroDefinition,
   HeroId as ContractHeroId,
+  HeroSilhouette as ContractHeroSilhouette,
   ItemDefinition as ContractItemDefinition,
   ItemId as ContractItemId,
   ItemStatBonus,
@@ -14,10 +15,16 @@ import { ITEM_MAP } from './items';
 import type {
   HeroDefinition,
   HeroId,
+  HeroSilhouette,
   ItemDefinition,
   SkillDefinition,
   SkillTargetType,
 } from './types';
+
+export function toContractSilhouette(silhouette: HeroSilhouette): ContractHeroSilhouette {
+  // Phase A transitional bridge until contracts.ts adds 'compass' in Phase B.
+  return silhouette === 'compass' ? 'star' : silhouette;
+}
 
 const STRICT_HEX_COLOR_RE = /^#?[0-9A-Fa-f]{6}$/;
 
@@ -110,7 +117,7 @@ export function toContractHeroDefinition(hero: HeroDefinition): ContractHeroDefi
     title: hero.title,
     role: hero.role,
     accentColor: parseHexColor(hero.signatureColor),
-    silhouette: hero.silhouette,
+    silhouette: toContractSilhouette(hero.silhouette),
     baseStats: {
       maxHp: hero.baseStats.maxHp,
       hpRegen: hero.baseStats.hpRegen,
