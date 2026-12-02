@@ -448,6 +448,16 @@ const HUD_CSS = `
 .bl-hud-beacon-fill.is-low {
   background: linear-gradient(90deg, #b8681f 0%, #ff9f43 100%);
 }
+.bl-hud-beacon-block.is-under-attack .bl-hud-beacon-head {
+  color: #ff8ea2;
+}
+.bl-hud-beacon-block.is-under-attack .bl-hud-bar-track {
+  border-color: #ff3b5c;
+  box-shadow: 0 0 8px rgba(255, 59, 92, 0.56);
+}
+.bl-hud-beacon-block.is-under-attack .bl-hud-beacon-fill {
+  background: linear-gradient(90deg, #ff3b5c 0%, #ff7a59 70%, #ffd29d 100%);
+}
 .bl-hud-actions-row {
   display: flex;
   flex-wrap: wrap;
@@ -2674,6 +2684,7 @@ export class M0Hud {
   private readonly phasePillEl: HTMLSpanElement;
   private readonly goldEl: HTMLSpanElement;
   private readonly kdaEl: HTMLSpanElement;
+  private readonly beaconBlockEl: HTMLDivElement;
   private readonly beaconHpTextEl: HTMLSpanElement;
   private readonly beaconHpFillEl: HTMLDivElement;
   private readonly towerSummaryEl: HTMLSpanElement;
@@ -2862,6 +2873,8 @@ export class M0Hud {
   private lastBeaconHpText = '';
   private lastBeaconHpWidth = '';
   private lastBeaconLow: boolean | null = null;
+  private lastBeaconHitTick = -999999;
+  private lastBeaconUnderAttack = false;
   private lastHeroName = '';
   private lastHeroLv = '';
   private lastHeroRespawn = '';
@@ -3087,8 +3100,8 @@ export class M0Hud {
     this.kdaEl.textContent = '击杀 0 / 补刀 0';
     statsRow.append(this.goldEl, this.kdaEl);
 
-    const beaconBlock = document.createElement('div');
-    beaconBlock.className = 'bl-hud-beacon-block';
+    this.beaconBlockEl = document.createElement('div');
+    this.beaconBlockEl.className = 'bl-hud-beacon-block';
     const beaconHead = document.createElement('div');
     beaconHead.className = 'bl-hud-beacon-head';
     const beaconTitle = document.createElement('span');
@@ -3103,7 +3116,7 @@ export class M0Hud {
     this.beaconHpFillEl.className = 'bl-hud-bar-fill bl-hud-beacon-fill';
     this.beaconHpFillEl.style.width = '100%';
     beaconTrack.append(this.beaconHpFillEl);
-    beaconBlock.append(beaconHead, beaconTrack);
+    this.beaconBlockEl.append(beaconHead, beaconTrack);
 
     // --- Live 3-lane Tower HP & Rebuild status matrix ---
     const towerMatrixEl = document.createElement('div');
@@ -3310,7 +3323,7 @@ export class M0Hud {
       this.doctrineRowEl,
       waveRow,
       statsRow,
-      beaconBlock,
+      this.beaconBlockEl,
       towerMatrixEl,
       this.altarChipEl,
       this.beastChipEl,
@@ -4035,6 +4048,9 @@ export class M0Hud {
     this.endMinimapDrag(false);
     this.minimapPingPos = null;
     this.minimapPingTick = -99999;
+    this.lastBeaconHitTick = -999999;
+    this.lastBeaconUnderAttack = false;
+    this.beaconBlockEl.classList.remove('is-under-attack');
     this.lastObservedTick = 0;
     this.lastObservedPhase = 'prep';
     this.lastTopRightActionStateKey = '';
@@ -4062,6 +4078,8 @@ export class M0Hud {
           'is-building',
           'is-danger',
           'is-leaking',
+          'is-lv2',
+          'is-lv3',
         );
       }
     }
@@ -4631,6 +4649,19 @@ export class M0Hud {
       }
     }
 
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (
+        ev.type === 'damage' &&
+        ev.targetId === view.beaconId &&
+        ev.amount > 0 &&
+        view.phase === 'wave'
+      ) {
+        this.lastBeaconHitTick = view.tick;
+        break;
+      }
+    }
+
     this.updateTopRight(
       view,
       beaconUnit,
@@ -4827,6 +4858,18 @@ export class M0Hud {
         this.lastBeaconLow = isLow;
         this.beaconHpFillEl.classList.toggle('is-low', isLow);
       }
+      const underAttack =
+        beacon.alive &&
+        view.phase === 'wave' &&
+        view.tick >= this.lastBeaconHitTick &&
+        view.tick - this.lastBeaconHitTick <= 90;
+      if (underAttack !== this.lastBeaconUnderAttack) {
+        this.lastBeaconUnderAttack = underAttack;
+        this.beaconBlockEl.classList.toggle('is-under-attack', underAttack);
+      }
+    } else if (this.lastBeaconUnderAttack) {
+      this.lastBeaconUnderAttack = false;
+      this.beaconBlockEl.classList.remove('is-under-attack');
     }
 
     // Update live tower HP & rebuild matrix grouped by lane & tier
@@ -7034,14 +7077,32 @@ export class M0Hud {
       }
     }
 
-    // Beacon (gold square)
+    // Beacon (gold square + urgent danger-red expanding pulse ring when struck or <=35% HP)
     if (beacon) {
       const bx = mapX(beacon.pos.x);
       const by = mapY(beacon.pos.y);
+      const beaconRecentHit =
+        beacon.alive &&
+        view.phase === 'wave' &&
+        view.tick >= this.lastBeaconHitTick &&
+        view.tick - this.lastBeaconHitTick <= 180;
+      const beaconCritical =
+        beacon.alive && beacon.maxHp > 0 && beacon.hp / beacon.maxHp <= 0.35;
+      if (beaconRecentHit || beaconCritical) {
+        ctx.fillStyle = `rgba(255, 59, 92, ${(0.22 + pulse * 0.24).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 8.8 + pulse * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ff3b5c';
+        ctx.lineWidth = beaconRecentHit ? 1.8 : 1.4;
+        ctx.beginPath();
+        ctx.arc(bx, by, 9.5 + pulse * 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.fillStyle = beacon.alive ? '#ffd56b' : '#525b78';
       ctx.fillRect(bx - 5.5, by - 5.5, 11, 11);
-      ctx.strokeStyle = '#fff5d9';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = beaconRecentHit ? '#ff3b5c' : '#fff5d9';
+      ctx.lineWidth = beaconRecentHit ? 1.6 : 1.2;
       ctx.strokeRect(bx - 5.5, by - 5.5, 11, 11);
     }
 

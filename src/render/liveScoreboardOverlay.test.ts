@@ -1819,6 +1819,55 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         );
         expect(leftWallCell.classList.contains('is-lv3')).toBe(false);
         expect(leftWallCell.classList.contains('is-ruined')).toBe(true);
+
+        // Beacon under-attack urgent crimson ring on minimap & live flash on Beacon bar
+        const beaconBlock = body.findFirst((el) => el.classList.contains('bl-hud-beacon-block'))!;
+        expect(beaconBlock).not.toBeNull();
+        expect(beaconBlock.classList.contains('is-under-attack')).toBe(false);
+
+        const waveTick = baseView.tick + 10;
+        const beaconWaveView = { ...baseView, phase: 'wave' as const, tick: waveTick };
+        strokes.length = 0;
+        hud.update(beaconWaveView, [
+          {
+            type: 'damage',
+            tick: waveTick,
+            sourceId: 999,
+            targetId: baseView.beaconId,
+            amount: 55,
+            blocked: 0,
+            damageType: 'physical',
+            pos: { x: 600, y: 1500 },
+          },
+        ]);
+        // Advance 1 tick across 30Hz minimap throttle so drawMinimap renders the crimson Beacon ring
+        hud.update({ ...beaconWaveView, tick: waveTick + 1 }, []);
+        expect(beaconBlock.classList.contains('is-under-attack')).toBe(true);
+        expect(strokes).toContain('#ff3b5c');
+
+        // After >180 ticks without further hits, both HUD flash and minimap crimson ring expire cleanly
+        strokes.length = 0;
+        hud.update({ ...beaconWaveView, tick: waveTick + 200 }, []);
+        hud.update({ ...beaconWaveView, tick: waveTick + 201 }, []);
+        expect(beaconBlock.classList.contains('is-under-attack')).toBe(false);
+        expect(strokes).not.toContain('#ff3b5c');
+
+        // reset() clears active under-attack state immediately with zero cross-match leak
+        hud.update({ ...beaconWaveView, tick: waveTick + 202 }, [
+          {
+            type: 'damage',
+            tick: waveTick + 202,
+            sourceId: 999,
+            targetId: baseView.beaconId,
+            amount: 40,
+            blocked: 0,
+            damageType: 'physical',
+            pos: { x: 600, y: 1500 },
+          },
+        ]);
+        expect(beaconBlock.classList.contains('is-under-attack')).toBe(true);
+        hud.reset();
+        expect(beaconBlock.classList.contains('is-under-attack')).toBe(false);
       } finally {
         hud.destroy();
         if (hadWin) {
