@@ -32,6 +32,7 @@ import {
   resetItemPassivesRuntimeState,
   syncItemPassivesBeforeHeroTick,
   syncItemPassivesBeforeSkillCast,
+  syncTargetShieldCache,
   wrapContextWithItemPassives,
 } from '../items/passives';
 import {
@@ -441,7 +442,18 @@ export function createHeroSystem(): HeroSystem {
         internalSkillOrProcDepth += 1;
         skillCastDepth += 1;
         try {
-          casted = castTidebreakerSkill(skillCtx, hero, slot, state, cdr, armorPen, targetPos);
+          casted = castTidebreakerSkill(
+            skillCtx,
+            hero,
+            slot,
+            state,
+            cdr,
+            armorPen,
+            targetPos,
+            (mutatedTarget) => {
+              syncTargetShieldCache(itemPassivesState, mutatedTarget);
+            },
+          );
         } finally {
           skillCastDepth -= 1;
           internalSkillOrProcDepth -= 1;

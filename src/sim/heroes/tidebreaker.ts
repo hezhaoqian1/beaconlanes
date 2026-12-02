@@ -266,8 +266,8 @@ export function snapshotTidebreakerRuntime(
     passiveAttackSpeedBonusPercent: Math.round(bonuses.attackSpeedBonus * 1000) / 10,
     q2Ready: isAlive && state.q2WindowTicks > 0,
     q2RemainingSeconds: isAlive ? Math.round((state.q2WindowTicks / SIM_TICK_RATE) * 10) / 10 : 0,
-    stanceRemainingSeconds: Math.round((state.stanceTicks / SIM_TICK_RATE) * 10) / 10,
-    stanceStoredDamage: Math.round(state.stanceStoredDamage),
+    stanceRemainingSeconds: isAlive ? Math.round((state.stanceTicks / SIM_TICK_RATE) * 10) / 10 : 0,
+    stanceStoredDamage: isAlive ? Math.round(state.stanceStoredDamage) : 0,
     lastRKillCount: state.lastRKillCount,
     lastRRefundPercent: Math.round(state.lastRRefundPct * 100),
     lastQ2ExecuteCount: q2FlashTicks > 0 ? Math.round(safeNonNegative(state.lastQ2ExecuteCount)) : 0,
@@ -1063,6 +1063,7 @@ export function castTidebreakerSkill(
   cdr = 0,
   armorPen = 0,
   targetPos?: Vec2,
+  onTargetShieldMutated?: (target: UnitState) => void,
 ): boolean {
   const liveHero = getLiveUnit(ctx, hero);
   if (!liveHero.alive || liveHero.hp <= 0) {
@@ -1487,6 +1488,7 @@ export function castTidebreakerSkill(
         const prevStatuses = isBeast ? enemy.statuses.map((s) => ({ ...s })) : null;
         const willShatter = willTidebreakerRShatterTarget(startPos, enemy);
         shatterTargetDefenses(enemy, rankIdx);
+        onTargetShieldMutated?.(enemy);
         const perTargetDamage = baseUltDamage * computeTidebreakerRTargetMultiplier(hitOrder);
         const effectiveAmount = isHittingShieldFront(startPos, enemy)
           ? perTargetDamage / (1 - SHIELD_MINION_FRONT_REDUCTION)
@@ -1504,6 +1506,7 @@ export function castTidebreakerSkill(
           if (isBeast && prevStatuses) {
             enemy.shield = prevShield;
             enemy.statuses = prevStatuses;
+            onTargetShieldMutated?.(enemy);
           }
           continue;
         }

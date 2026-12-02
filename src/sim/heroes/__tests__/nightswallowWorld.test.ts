@@ -1000,5 +1000,71 @@ describe('Nightswallow (掠影暗羽·夜燕) real SimWorld M1 integration', () 
     const splashBase = runBossOverkill(false);
     const splashGrove = runBossOverkill(true);
     expect(splashGrove).toBeGreaterThan(splashBase + 30);
+
+    // Also verify Boss->Boss Lv12 overkill splash under grove_hunter does NOT double-multiply 1.15^2
+    const runBossToBossSplash = (neighborKind: 'minion' | 'boss'): number => {
+      const heroSystem = createHeroSystem();
+      const world = new SimWorld({
+        seed: 20261202,
+        mode: 'standard_three_lane',
+        heroIds: ['nightswallow', 'ironwall', 'lanternkeeper'],
+        companionLanes: ['left', 'right'],
+        hooks: createSetupHooks(heroSystem, { targetLevel: 12 }),
+      });
+      const internal = world as unknown as {
+        pendingDoctrineOffer: { wave: number; options: string[] } | null;
+      };
+      internal.pendingDoctrineOffer = { wave: 6, options: ['grove_hunter'] };
+      world.enqueueCommand({ type: 'select_doctrine', doctrineId: 'grove_hunter' });
+      world.step();
+      world.enqueueCommand({ type: 'start_wave_early' });
+      const heroId = world.getWorldView().playerHeroId;
+      let bossId: number | null = null;
+      let neighborId: number | null = null;
+      for (let i = 0; i < 400; i += 1) {
+        world.step();
+        const mutableUnits = (world as unknown as { units: UnitState[] }).units;
+        const enemies = mutableUnits.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+        const hero = mutableUnits.find((u) => u.id === heroId)!;
+        if (enemies.length >= 2) {
+          const boss = enemies[0]!;
+          const neighbor = enemies[1]!;
+          boss.kind = 'boss';
+          boss.pos.x = hero.pos.x;
+          boss.pos.y = hero.pos.y - 120;
+          boss.maxHp = 2000;
+          boss.hp = 400;
+          boss.armor = 0;
+          boss.magicResist = 0;
+          boss.shield = 0;
+          neighbor.kind = neighborKind;
+          neighbor.pos.x = boss.pos.x + 60;
+          neighbor.pos.y = boss.pos.y;
+          neighbor.maxHp = 2000;
+          neighbor.hp = 2000;
+          neighbor.armor = 0;
+          neighbor.magicResist = 0;
+          hero.mana = hero.maxMana;
+          bossId = boss.id;
+          neighborId = neighbor.id;
+          break;
+        }
+      }
+      world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'R', targetId: bossId! });
+      const stepEvents = world.step();
+      return stepEvents
+        .filter(
+          (ev) =>
+            ev.type === 'damage' &&
+            ev.damageType === 'true' &&
+            ev.sourceId === heroId &&
+            ev.targetId === neighborId,
+        )
+        .reduce((sum, ev) => sum + (ev.type === 'damage' ? ev.amount : 0), 0);
+    };
+    const splashToMinion = runBossToBossSplash('minion');
+    const splashToBoss = runBossToBossSplash('boss');
+    expect(splashToMinion).toBeGreaterThan(40);
+    expect(splashToBoss).toBeCloseTo(splashToMinion, 1);
   });
 });
