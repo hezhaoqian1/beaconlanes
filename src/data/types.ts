@@ -9,6 +9,7 @@ import {
   MAX_ITEM_SLOTS,
   SIM_DT,
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type DamageType,
   type EliteAffix,
   type EntityId,
@@ -162,6 +163,8 @@ export interface HeroBuildPath {
   readonly summary: string;
   /** 按购入顺序排列的 4 件 2 阶成品装备（首件为鞋履/传令号移速系，后 3 件非鞋履） */
   readonly items: readonly string[];
+  /** 与该出装路线机制契合的 W6/W11 战地军策 ID（同一英雄双路线互不重叠，供营市局内高亮引导） */
+  readonly synergyDoctrines?: readonly BattlefieldDoctrineId[];
 }
 
 export interface HeroDefinition {
