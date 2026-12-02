@@ -149,7 +149,10 @@ describe('Optional Battlefield Mutators (mutator.ts & SimWorld integration)', ()
     expect(m0World.getMutator()).toBe('none');
     expect(m0World.getReplayLog().mutator).toBeUndefined();
 
-    // 2c. blood_moon amplifies ally (+12%) & enemy (+14%) combat damage cleanly
+    // 2c. blood_moon amplifies ally (+10%) & enemy (+14%) combat damage cleanly
+    const bloodCfg = getMutatorConfig('blood_moon');
+    expect(bloodCfg.allyDamageMult).toBe(1.1);
+    expect(bloodCfg.enemyDamageMult).toBe(1.14);
     const bloodWorld = new SimWorld({
       seed: 20261221,
       mode: 'standard_three_lane',
@@ -195,7 +198,7 @@ describe('Optional Battlefield Mutators (mutator.ts & SimWorld integration)', ()
       damageType: 'true',
       sourceKind: 'skill',
     });
-    expect(bloodAllyDealt).toBeCloseTo(baseAllyDealt * 1.12, 3);
+    expect(bloodAllyDealt).toBeCloseTo(baseAllyDealt * 1.1, 3);
 
     // 3. swift_bounty: enemy minions spawn with +8% moveSpeed and +100 starting gold
     const swiftWorld = new SimWorld({
