@@ -3,6 +3,7 @@ import {
   HERO_LIST,
   HERO_MAP,
   SKILL_RANK_MILESTONES,
+  getHeroBuildPaths,
   getHeroDefinition,
   getHeroSkillRankAtLevel,
   getSkillRankIndex,
@@ -478,6 +479,83 @@ describe('Hero Data Catalog & Skill Invariants', () => {
       expect(fullLv12[statKey]).toBeCloseTo(legacyFullLv12[statKey], 8);
     }
     expect(fullLv12.activePassives).toEqual(legacyFullLv12.activePassives);
+  });
+
+  it('defines 2 distinct, boot-valid, deep-frozen build paths for prototype heroes (tidebreaker & wayweaver) aligned with recommendedItems', () => {
+    const prototypeHeroIds: readonly HeroId[] = ['tidebreaker', 'wayweaver'];
+    for (const heroId of prototypeHeroIds) {
+      const hero = getHeroDefinition(heroId);
+      const paths = getHeroBuildPaths(hero);
+      expect(hero.buildPaths).toBeDefined();
+      expect(paths.length).toBeGreaterThanOrEqual(2);
+      expect(paths[0]!.items).toEqual(hero.recommendedItems);
+
+      const seenIds = new Set<string>();
+      const seenNames = new Set<string>();
+      for (const path of paths) {
+        expect(path.id.trim().length).toBeGreaterThan(0);
+        expect(path.name.trim().length).toBeGreaterThan(0);
+        expect(path.playstyleTag.trim().length).toBeGreaterThan(0);
+        expect(path.summary.trim().length).toBeGreaterThan(0);
+        expect(seenIds.has(path.id)).toBe(false);
+        expect(seenNames.has(path.name)).toBe(false);
+        seenIds.add(path.id);
+        seenNames.add(path.name);
+
+        expect(path.items).toHaveLength(4);
+        expect(new Set(path.items).size).toBe(4);
+        const slot0 = getItemDefinition(path.items[0]!);
+        expect(slot0).toBeDefined();
+        expect(slot0!.tier).toBe(2);
+        expect(isBootMoveSpeedItem(slot0!)).toBe(true);
+        for (const laterId of path.items.slice(1)) {
+          const laterItem = getItemDefinition(laterId);
+          expect(laterItem).toBeDefined();
+          expect(laterItem!.tier).toBe(2);
+          expect(isBootMoveSpeedItem(laterItem!)).toBe(false);
+        }
+      }
+
+      // Path A & Path B must swap at least 2 of 4 finished items for unmistakable playstyle divergence
+      const pathASet = new Set(paths[0]!.items);
+      const distinctCount = paths[1]!.items.filter((id) => !pathASet.has(id)).length;
+      expect(distinctCount).toBeGreaterThanOrEqual(2);
+    }
+
+    // Stat divergence sanity checks:
+    // Tidebreaker: Path A (push/AD) vs Path B (fortress/tank-aura)
+    const tb = getHeroDefinition('tidebreaker');
+    const tbPaths = getHeroBuildPaths(tb);
+    const tbA = computeHeroStats(tb, MAX_HERO_LEVEL, tbPaths[0]!.items);
+    const tbB = computeHeroStats(tb, MAX_HERO_LEVEL, tbPaths[1]!.items);
+    expect(tbA.attackDamage).toBeGreaterThan(tbB.attackDamage + 60);
+    expect(tbA.armorPen).toBeGreaterThan(tbB.armorPen);
+    expect(tbB.maxHp).toBeGreaterThan(tbA.maxHp + 700);
+    expect(tbB.armor).toBeGreaterThan(tbA.armor + 70);
+    expect(tbB.magicResist).toBeGreaterThan(tbA.magicResist + 50);
+    expect(tbB.activePassives.has('rally_aura')).toBe(true);
+    expect(tbB.activePassives.has('iron_thorns')).toBe(true);
+    expect(tbB.activePassives.has('lifeline_bastion')).toBe(true);
+
+    // Wayweaver: Path A (tower-aura high-AP) vs Path B (starstep AS passive-weaver)
+    const ww = getHeroDefinition('wayweaver');
+    const wwPaths = getHeroBuildPaths(ww);
+    const wwA = computeHeroStats(ww, MAX_HERO_LEVEL, wwPaths[0]!.items);
+    const wwB = computeHeroStats(ww, MAX_HERO_LEVEL, wwPaths[1]!.items);
+    expect(wwA.abilityPower).toBeGreaterThan(wwB.abilityPower + 60);
+    expect(wwA.activePassives.has('rally_aura')).toBe(true);
+    expect(wwA.activePassives.has('astral_amplify')).toBe(true);
+    expect(wwB.attackSpeed).toBeGreaterThan(wwA.attackSpeed + 0.25);
+    expect(wwB.moveSpeed).toBeGreaterThan(wwA.moveSpeed);
+    expect(wwB.activePassives.has('star_stride')).toBe(true);
+    expect(wwB.activePassives.has('triple_volley')).toBe(true);
+
+    // Fallback helper returns a single valid default path for heroes without explicit buildPaths yet
+    for (const hero of HERO_LIST) {
+      const resolved = getHeroBuildPaths(hero);
+      expect(resolved.length).toBeGreaterThanOrEqual(1);
+      expect(resolved[0]!.items).toEqual(hero.recommendedItems);
+    }
   });
 
   it('maintains coherent base stats, growth curves, and role differentiation', () => {

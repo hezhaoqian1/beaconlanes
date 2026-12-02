@@ -149,6 +149,21 @@ export interface HeroRecommendedPairing {
   readonly synergyReason: string;
 }
 
+export interface HeroBuildPath {
+  /** 路线稳定 ID（同一英雄内唯一，供商店推荐切换与局内记忆使用） */
+  readonly id: string;
+  /** 路线名称（2~5 字，如「狂潮破城」「铁潮镇垣」） */
+  readonly name: string;
+  /** 玩法倾向短标签（如「推线·斩杀」「守塔·反震」） */
+  readonly playstyleTag: string;
+  /** 可选强调色（安全 hex，用于在营市与选人面板区分两条路线视觉气质） */
+  readonly accentColor?: string;
+  /** 一句话说明该路线核心玩法、属性倾向与手感差异 */
+  readonly summary: string;
+  /** 按购入顺序排列的 4 件 2 阶成品装备（首件为鞋履/传令号移速系，后 3 件非鞋履） */
+  readonly items: readonly string[];
+}
+
 export interface HeroDefinition {
   readonly id: HeroId;
   readonly name: string;
@@ -171,6 +186,8 @@ export interface HeroDefinition {
   readonly passive: PassiveDefinition;
   readonly skills: Readonly<Record<SkillSlot, SkillDefinition>>;
   readonly recommendedItems: readonly string[];
+  /** 可选多套差异化推荐出装路线（首条与 recommendedItems 保持一致） */
+  readonly buildPaths?: readonly HeroBuildPath[];
 }
 
 export interface ItemStats {

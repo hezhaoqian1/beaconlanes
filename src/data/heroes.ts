@@ -1,6 +1,6 @@
 import { deepFreeze } from './deepFreeze';
 import { MAX_HERO_LEVEL } from './types';
-import type { HeroDefinition, HeroId, SkillSlot } from './types';
+import type { HeroBuildPath, HeroDefinition, HeroId, SkillSlot } from './types';
 
 /**
  * 技能自动解锁/强化等级里程碑（1~15 级）：
@@ -337,6 +337,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'crimson_cleaver',
       'ember_heart',
       'breaker_greatsword',
+    ],
+    buildPaths: [
+      {
+        id: 'tidebreaker_push',
+        name: '狂潮破城',
+        playstyleTag: '推线·斩杀',
+        accentColor: '#FF9F43',
+        summary: '疾步转线叠加高攻破盾，残血高吸血单人正面撕裂盾兵与攻城车。',
+        items: [
+          'strider_greaves',
+          'crimson_cleaver',
+          'ember_heart',
+          'breaker_greatsword',
+        ],
+      },
+      {
+        id: 'tidebreaker_fortress',
+        name: '铁潮镇垣',
+        playstyleTag: '守塔·反震',
+        accentColor: '#60A5FA',
+        summary: '传令提速防塔配双抗反甲，低血触发壁垒护盾安全吃满逆潮满怒反打。',
+        items: [
+          'beacon_horn',
+          'fortress_cuirass',
+          'ember_heart',
+          'bastion_aegis',
+        ],
+      },
     ],
   },
 
@@ -1309,6 +1337,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'void_prism',
       'astral_scepter',
     ],
+    buildPaths: [
+      {
+        id: 'wayweaver_bastion',
+        name: '策旗星枢',
+        playstyleTag: '守塔·法阵',
+        accentColor: '#A3E635',
+        summary: '传令号叠高法强，强化策旗与天枢星阵持续压伤并拉满防塔守线火力。',
+        items: [
+          'beacon_horn',
+          'chronicle_codex',
+          'void_prism',
+          'astral_scepter',
+        ],
+      },
+      {
+        id: 'wayweaver_weaver',
+        name: '踏星织梭',
+        playstyleTag: '推线·速攻',
+        accentColor: '#38BDF8',
+        summary: '踏星回蓝快速转线，配反曲弓高攻速高频触发织星梭减速破防与三连矢。',
+        items: [
+          'starstep_boots',
+          'gale_recurve',
+          'chronicle_codex',
+          'void_prism',
+        ],
+      },
+    ],
   },
 ];
 
@@ -1329,6 +1385,40 @@ export function getHeroDefinition(id: HeroId): HeroDefinition {
     throw new Error(`Unknown hero id: ${String(id)}`);
   }
   return HERO_MAP[id];
+}
+
+const FALLBACK_BUILD_PATHS_CACHE = new WeakMap<
+  HeroDefinition,
+  readonly HeroBuildPath[]
+>();
+
+/**
+ * 返回指定英雄可用的推荐出装路线列表（已配置多路线时直接返回只读表，否则稳定回退至单条默认推荐路线）。
+ */
+export function getHeroBuildPaths(
+  heroOrId: HeroDefinition | HeroId,
+): readonly HeroBuildPath[] {
+  const hero =
+    typeof heroOrId === 'string' ? getHeroDefinition(heroOrId) : heroOrId;
+  if (hero.buildPaths && hero.buildPaths.length > 0) {
+    return hero.buildPaths;
+  }
+  const cached = FALLBACK_BUILD_PATHS_CACHE.get(hero);
+  if (cached) {
+    return cached;
+  }
+  const fallback: readonly HeroBuildPath[] = deepFreeze([
+    {
+      id: `${hero.id}_default`,
+      name: '标准推荐',
+      playstyleTag: '均衡·推荐',
+      accentColor: hero.signatureColor,
+      summary: hero.oneLineRole,
+      items: [...hero.recommendedItems],
+    },
+  ]);
+  FALLBACK_BUILD_PATHS_CACHE.set(hero, fallback);
+  return fallback;
 }
 
 /**
