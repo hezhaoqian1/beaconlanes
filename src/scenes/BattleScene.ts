@@ -375,6 +375,8 @@ export class BattleScene extends Phaser.Scene {
   private lastMoveX = 0;
   private lastMoveY = 0;
   private prevPlayerHeroAlive = true;
+  private prevLifelineArmed = false;
+  private prevUnyieldingArmed = false;
 
   private camFocusX = 600;
   private camFocusY = 860;
@@ -478,6 +480,8 @@ export class BattleScene extends Phaser.Scene {
     this.lastMoveX = 0;
     this.lastMoveY = 0;
     this.prevPlayerHeroAlive = true;
+    this.prevLifelineArmed = false;
+    this.prevUnyieldingArmed = false;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -907,6 +911,8 @@ export class BattleScene extends Phaser.Scene {
     this.lastMoveX = 0;
     this.lastMoveY = 0;
     this.prevPlayerHeroAlive = true;
+    this.prevLifelineArmed = false;
+    this.prevUnyieldingArmed = false;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -1151,6 +1157,8 @@ export class BattleScene extends Phaser.Scene {
 
   private syncPlayerItemPassivesHud(view: SimWorldView): void {
     if (view.phase !== 'prep' && view.phase !== 'wave') {
+      this.prevLifelineArmed = false;
+      this.prevUnyieldingArmed = false;
       this.hud.setItemPassivesSnapshot?.(null);
       return;
     }
@@ -1161,12 +1169,35 @@ export class BattleScene extends Phaser.Scene {
       playerHero.items.length === 0 ||
       !this.heroSystem?.getItemPassivesSnapshot
     ) {
+      this.prevLifelineArmed = false;
+      this.prevUnyieldingArmed = false;
       this.hud.setItemPassivesSnapshot?.(null);
       return;
     }
-    this.hud.setItemPassivesSnapshot?.(
-      this.heroSystem.getItemPassivesSnapshot(playerHero, view.tick),
-    );
+    const snap = this.heroSystem.getItemPassivesSnapshot(playerHero, view.tick);
+    if (view.phase === 'wave' && playerHero.alive) {
+      if (
+        this.prevLifelineArmed &&
+        snap.hasLifelineBastion &&
+        !snap.lifelineReady &&
+        snap.lifelineCooldownRemainingSeconds > 0
+      ) {
+        this.soundEngine.triggerAlertCue('item_lifeline_proc', view.tick);
+        this.battlefieldRenderer?.showItemPassiveProc?.(playerHero.pos, 'lifeline');
+      }
+      if (
+        this.prevUnyieldingArmed &&
+        snap.hasUnyieldingMend &&
+        !snap.unyieldingReady &&
+        snap.unyieldingCooldownRemainingSeconds > 0
+      ) {
+        this.soundEngine.triggerAlertCue('item_unyielding_proc', view.tick);
+        this.battlefieldRenderer?.showItemPassiveProc?.(playerHero.pos, 'unyielding');
+      }
+    }
+    this.prevLifelineArmed = playerHero.alive && snap.hasLifelineBastion && snap.lifelineReady;
+    this.prevUnyieldingArmed = playerHero.alive && snap.hasUnyieldingMend && snap.unyieldingReady;
+    this.hud.setItemPassivesSnapshot?.(snap);
   }
 
   private putCadenceHint(

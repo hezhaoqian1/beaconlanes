@@ -33,6 +33,8 @@ export type AudioCueKind =
   | 'beacon_under_attack'
   | 'hero_downed'
   | 'hero_revived'
+  | 'item_lifeline_proc'
+  | 'item_unyielding_proc'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -75,6 +77,8 @@ export type AlertAudioCueKind =
   | 'beast_awakened'
   | 'beacon_under_attack'
   | 'hero_revived'
+  | 'item_lifeline_proc'
+  | 'item_unyielding_proc'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -237,6 +241,8 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   beacon_under_attack: 3.8,
   hero_downed: 0.6,
   hero_revived: 0.5,
+  item_lifeline_proc: 1.0,
+  item_unyielding_proc: 1.0,
   lane_leak: 5.5,
   sanctuary_cast: 0.25,
   sanctuary_deflect: 0.18,
@@ -280,6 +286,8 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   beast_awakened: { gain: 0.9, priority: 88 },
   beacon_under_attack: { gain: 0.96, priority: 95 },
   hero_revived: { gain: 0.86, priority: 74 },
+  item_lifeline_proc: { gain: 0.96, priority: 90 },
+  item_unyielding_proc: { gain: 0.86, priority: 78 },
   lane_leak: { gain: 0.9, priority: 88 },
   sanctuary_cast: { gain: 0.94, priority: 86 },
   sanctuary_deflect: { gain: 0.85, priority: 74 },
@@ -1110,6 +1118,10 @@ export class SoundEngine {
           return this.playHeroDowned(ctx, bus, t0, gain);
         case 'hero_revived':
           return this.playHeroRevived(ctx, bus, t0, gain);
+        case 'item_lifeline_proc':
+          return this.playItemLifelineProc(ctx, bus, t0, gain);
+        case 'item_unyielding_proc':
+          return this.playItemUnyieldingProc(ctx, bus, t0, gain);
         case 'lane_leak':
           return this.playLaneLeak(ctx, bus, t0, gain);
         case 'sanctuary_cast':
@@ -2294,6 +2306,60 @@ export class SoundEngine {
       });
     }
     return 0.6;
+  }
+
+  private playItemLifelineProc(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Bastion Aegis Lifeline ("星磐卫盾·镇岳"): resonant golden shield chord (A3 + E4 + A4 + C#5) + crystalline ring
+    const voices: ReadonlyArray<{ delay: number; freq: number; dur: number; peak: number; type: OscillatorType }> = [
+      { delay: 0, freq: 220.0, dur: 0.44, peak: 0.14, type: 'triangle' },
+      { delay: 0.02, freq: 329.63, dur: 0.42, peak: 0.12, type: 'triangle' },
+      { delay: 0.05, freq: 440.0, dur: 0.4, peak: 0.12, type: 'sine' },
+      { delay: 0.08, freq: 554.37, dur: 0.46, peak: 0.11, type: 'sine' },
+      { delay: 0.11, freq: 1108.73, dur: 0.34, peak: 0.07, type: 'sine' },
+    ];
+    for (let i = 0; i < voices.length; i++) {
+      const v = voices[i];
+      this.scheduleTone(ctx, bus, {
+        type: v.type,
+        startTime: t0 + v.delay,
+        duration: v.dur,
+        freqStart: v.freq,
+        peakGain: v.peak * gain,
+        attack: 0.008,
+      });
+    }
+    return 0.58;
+  }
+
+  private playItemUnyieldingProc(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Resilient Cloak Unyielding Mend ("坚韧战袍·不屈"): warm emerald restorative triad (G4 -> B4 -> D5)
+    const notes: ReadonlyArray<{ delay: number; freq: number; dur: number; peak: number }> = [
+      { delay: 0, freq: 392.0, dur: 0.24, peak: 0.11 },
+      { delay: 0.07, freq: 493.88, dur: 0.28, peak: 0.11 },
+      { delay: 0.14, freq: 587.33, dur: 0.36, peak: 0.12 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      this.scheduleTone(ctx, bus, {
+        type: i === 2 ? 'sine' : 'triangle',
+        startTime: t0 + n.delay,
+        duration: n.dur,
+        freqStart: n.freq,
+        peakGain: n.peak * gain,
+        attack: 0.012,
+      });
+    }
+    return 0.54;
   }
 
   private playWaveStart(

@@ -3185,4 +3185,46 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(totalFillPath).toBe(0);
     renderer.destroy();
   });
+
+  it('spawns zero-earcut Bastion Lifeline and Unyielding Mend item-proc VFX and callouts and ignores calls after destroy', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261215,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    scene.cameras.main.scrollX = player.pos.x - 640;
+    scene.cameras.main.scrollY = player.pos.y - 360;
+
+    renderer.showItemPassiveProc(player.pos, 'lifeline');
+    renderer.showItemPassiveProc(player.pos, 'unyielding');
+    renderer.render(baseView, [], 1 / 60);
+
+    expect(createdTexts.some((t) => t.visible && t.text === '★ 镇岳护盾!')).toBe(true);
+    expect(createdTexts.some((t) => t.visible && t.text === '✦ 不屈回春!')).toBe(true);
+    const activeEffects = (
+      renderer as unknown as { effects: Array<{ active: boolean; kind: string; color: number }> }
+    ).effects;
+    expect(activeEffects.some((e) => e.active && e.kind === 'pillar')).toBe(true);
+    expect(activeEffects.some((e) => e.active && e.kind === 'ring' && e.color === 0x3de09a)).toBe(
+      true,
+    );
+
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+
+    renderer.destroy();
+    // Safe no-op after destroy() and with non-finite coordinates
+    expect(() => renderer.showItemPassiveProc({ x: Number.NaN, y: 0 }, 'lifeline')).not.toThrow();
+  });
 });
