@@ -1,7 +1,9 @@
 import {
   MAX_ITEM_SLOTS,
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type BattlefieldMapId,
+  type BattlefieldMutatorId,
   type EntityId,
   type GamePhase,
   type HeroId,
@@ -14,6 +16,8 @@ import {
 } from '../sim/contracts.ts';
 import { getItemDefinition } from '../data/items.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
+import { DOCTRINE_PARAMS, getDoctrineConfig } from '../sim/core/doctrine.ts';
+import { DEFAULT_MUTATOR, getMutatorConfig } from '../sim/core/mutator.ts';
 import {
   formatCompactStat,
   formatMatchDuration,
@@ -146,6 +150,7 @@ export interface LiveScoreboardWaveNode {
 
 export interface LiveScoreboardViewModel {
   readonly header: LiveScoreboardHeaderViewModel;
+  readonly activeDoctrines: readonly BattlefieldDoctrineId[];
   readonly beastStatus: LiveScoreboardBeastStatus | null;
   readonly lanes: readonly LiveScoreboardLaneViewModel[];
   readonly altar: LiveScoreboardAltarViewModel | null;
@@ -327,6 +332,7 @@ export function buildLiveScoreboardViewModel(
   view: SimWorldView,
   report: MatchSummaryReport,
   altarView: AstralAltarView | null,
+  mutator: BattlefieldMutatorId = DEFAULT_MUTATOR,
 ): LiveScoreboardViewModel {
   let beaconUnit: UnitState | null = null;
   let activeBeast: UnitState | null = null;
@@ -404,6 +410,15 @@ export function buildLiveScoreboardViewModel(
     beastsSlain: report.beastsSlain,
   };
 
+  const activeDoctrines: readonly BattlefieldDoctrineId[] = view.doctrines?.active
+    ? [...view.doctrines.active]
+    : [];
+  const beastBuffSec = Math.round(
+    60 *
+      getMutatorConfig(mutator).beastBuffDurationMult *
+      (activeDoctrines.includes('grove_hunter') ? DOCTRINE_PARAMS.groveBeastBuffDurationMult : 1),
+  );
+
   let beastStatus: LiveScoreboardBeastStatus | null = null;
   if (activeBeast) {
     const groveLabel = activeBeast.pos.x < view.mapWidth * 0.5 ? '西林' : '东林';
@@ -414,7 +429,7 @@ export function buildLiveScoreboardViewModel(
     beastStatus = {
       state: 'alive',
       label: `${activeBeast.name}（${groveLabel}）`,
-      detail: `HP ${hpPct}% · 击杀获全队 60s 星林夜佑 · 点击定位`,
+      detail: `HP ${hpPct}% · 击杀获全队 ${beastBuffSec}s 星林夜佑 · 点击定位`,
       focusPos: { x: activeBeast.pos.x, y: activeBeast.pos.y },
     };
   } else if (maxBeastBuffTicks > 0) {
@@ -622,6 +637,7 @@ export function buildLiveScoreboardViewModel(
 
   return {
     header,
+    activeDoctrines,
     beastStatus,
     lanes,
     altar,
@@ -731,6 +747,17 @@ const SCOREBOARD_CSS = `
   border-color: rgba(61, 224, 154, 0.56);
   background: rgba(18, 72, 58, 0.28);
   color: #8bf7c7;
+}
+.bl-sb-pill.is-doctrine {
+  border-color: rgba(99, 220, 242, 0.56);
+  background: rgba(18, 62, 82, 0.34);
+  color: #aef2ff;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bl-sb-pill.is-doctrine.is-hidden {
+  display: none;
 }
 .bl-sb-kpis {
   display: grid;
@@ -1618,6 +1645,7 @@ export class LiveScoreboardOverlay {
   private readonly card: HTMLDivElement;
   private readonly mapDiffPillEl: HTMLSpanElement;
   private readonly phasePillEl: HTMLSpanElement;
+  private readonly doctrinesPillEl: HTMLSpanElement;
   private readonly beaconKpiEl: HTMLSpanElement;
   private readonly goldKpiEl: HTMLSpanElement;
   private readonly killsKpiEl: HTMLSpanElement;
@@ -1653,6 +1681,7 @@ export class LiveScoreboardOverlay {
   private lastHeroStructureKey = '';
   private currentAltarPos: Vec2 | null = null;
   private currentBeastFocusPos: Vec2 | null = null;
+  private matchMutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
 
   constructor(callbacks: LiveScoreboardCallbacks = {}, options: LiveScoreboardOptions = {}) {
     this.callbacks = callbacks;
@@ -1699,7 +1728,10 @@ export class LiveScoreboardOverlay {
     this.phasePillEl = document.createElement('span');
     this.phasePillEl.className = 'bl-sb-pill';
     this.phasePillEl.textContent = '第 1/20 波 · 备战 · 00:00';
-    headLeft.append(titleEl, this.mapDiffPillEl, this.phasePillEl);
+    this.doctrinesPillEl = document.createElement('span');
+    this.doctrinesPillEl.className = 'bl-sb-pill is-doctrine is-hidden';
+    this.doctrinesPillEl.dataset.testid = 'live-scoreboard-doctrines';
+    headLeft.append(titleEl, this.mapDiffPillEl, this.phasePillEl, this.doctrinesPillEl);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -1942,6 +1974,15 @@ export class LiveScoreboardOverlay {
     );
   }
 
+  setMatchMutator(mutator: BattlefieldMutatorId): void {
+    if (this.destroyed || this.matchMutator === mutator) {
+      return;
+    }
+    this.matchMutator = mutator;
+    this.lastRenderKey = '';
+    this.forceRefresh = true;
+  }
+
   update(
     view: SimWorldView,
     report: MatchSummaryReport,
@@ -1955,7 +1996,7 @@ export class LiveScoreboardOverlay {
     this.lastRefreshPhase = view.phase;
     this.lastRefreshWave = view.wave;
 
-    const vm = buildLiveScoreboardViewModel(view, report, altarView);
+    const vm = buildLiveScoreboardViewModel(view, report, altarView, this.matchMutator);
     this.currentBeastFocusPos = vm.beastStatus?.focusPos
       ? { x: vm.beastStatus.focusPos.x, y: vm.beastStatus.focusPos.y }
       : null;
@@ -1982,11 +2023,15 @@ export class LiveScoreboardOverlay {
     this.lastHeroStructureKey = '';
     this.currentAltarPos = null;
     this.currentBeastFocusPos = null;
+    this.matchMutator = DEFAULT_MUTATOR;
     this.clearDefenseListeners();
     this.laneCardRefs.clear();
     this.altarCardRef = null;
     this.timelinePipRefs.length = 0;
     this.heroRowRefs.clear();
+    this.doctrinesPillEl.textContent = '';
+    this.doctrinesPillEl.title = '';
+    this.doctrinesPillEl.classList.add('is-hidden');
     this.lanesGridEl.textContent = '';
     this.timelineGridEl.textContent = '';
     this.timelineWrapEl.classList.add('is-hidden');
@@ -2031,6 +2076,7 @@ export class LiveScoreboardOverlay {
     const h = vm.header;
     const parts: string[] = [
       `H:${h.mapId}|${h.mapName}|${h.difficulty}|${h.wave}/${h.maxWaves}|${h.phase}|${h.durationText}|${h.gold}|${h.kills}/${h.lastHits}|${h.beaconHp}/${h.beaconMaxHp}|${h.bossesSlain}|${h.beastsSlain}`,
+      `D:${vm.activeDoctrines.join(',')}`,
     ];
     if (vm.beastStatus) {
       parts.push(
@@ -2088,6 +2134,21 @@ export class LiveScoreboardOverlay {
           : h.phase === 'defeat'
             ? 'bl-sb-pill is-defeat'
             : 'bl-sb-pill';
+
+    if (vm.activeDoctrines.length > 0) {
+      const names = vm.activeDoctrines.map((id) => getDoctrineConfig(id).label).join(' · ');
+      const tooltipLines = vm.activeDoctrines.map((id) => {
+        const cfg = getDoctrineConfig(id);
+        return `✦ ${cfg.label}：${cfg.summary}`;
+      });
+      this.doctrinesPillEl.textContent = `✦ 军策：${names}`;
+      this.doctrinesPillEl.title = tooltipLines.join('\n');
+      this.doctrinesPillEl.classList.remove('is-hidden');
+    } else {
+      this.doctrinesPillEl.textContent = '';
+      this.doctrinesPillEl.title = '';
+      this.doctrinesPillEl.classList.add('is-hidden');
+    }
 
     this.beaconKpiEl.textContent = `烽火 ${formatCompactStat(h.beaconHp)}/${formatCompactStat(h.beaconMaxHp)} (${h.beaconPct}%)`;
     this.beaconKpiEl.classList.toggle('is-danger', h.beaconPct <= 35);

@@ -865,6 +865,7 @@ export class BattleScene extends Phaser.Scene {
     this.pauseOverlay?.setCanRetrySameSeed(!this.dailyChallengeDateKey);
     this.hud.setMatchDifficulty?.(this.currentDifficulty);
     this.hud.setMatchMutator?.(this.currentMutator);
+    this.liveScoreboard?.setMatchMutator(this.currentMutator);
     const repairCost = this.world.getTowerRepairCost();
     const repairHeal = this.world.getTowerRepairHeal();
     this.hud.setTowerRepairProfile?.(repairCost, repairHeal);
