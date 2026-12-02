@@ -2321,4 +2321,72 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       handle.destroy();
     });
   });
+
+  it('exposes dual build paths in Hero Select detailed dossier across all 8 heroes with click & keyboard route switching', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      expect(vm.inspectedHero.buildPaths).toHaveLength(2);
+      expect(vm.inspectedHero.buildPaths[0]!.items.map((r) => r.itemId)).toEqual(
+        vm.inspectedHero.recommendedItems.map((r) => r.itemId),
+      );
+      expect(vm.inspectedHero.buildPaths[1]!.items).toHaveLength(4);
+    }
+
+    const tbVm = buildHeroSelectViewModel({ inspectedHeroId: 'tidebreaker' });
+    const pathBHtml = renderInspectedDossierHtml(
+      tbVm,
+      'Q',
+      'details',
+      'tidebreaker_fortress',
+    );
+    expect(pathBHtml).toContain('data-testid="dossier-build-path-tidebreaker_push"');
+    expect(pathBHtml).toContain('data-testid="dossier-build-path-tidebreaker_fortress"');
+    expect(pathBHtml).toContain('data-testid="dossier-build-summary"');
+    expect(pathBHtml).toContain('data-testid="rec-item-beacon_horn"');
+    expect(pathBHtml).toContain('data-testid="rec-item-fortress_cuirass"');
+    expect(pathBHtml).not.toContain('data-testid="rec-item-strider_greaves"');
+
+    withStubDom((doc, container) => {
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm: vi.fn() },
+        { inspectedHeroId: 'tidebreaker' },
+      );
+      const root = container.children[0]!;
+      handle.setDossierMode('details');
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="rec-item-beacon_horn"]')).toBeNull();
+
+      // Click Path B pill -> updates 2x2 recommended item grid & summary live
+      const pathBBtn = root.querySelector(
+        '[data-testid="dossier-build-path-tidebreaker_fortress"]',
+      )!;
+      expect(pathBBtn).not.toBeNull();
+      root.dispatch('click', { target: pathBBtn });
+      expect(root.querySelector('[data-testid="rec-item-beacon_horn"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="rec-item-fortress_cuirass"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).toBeNull();
+      const dossierHtmlAfter =
+        root.querySelector('[data-role="dossier"]')?.innerHTML ?? '';
+      expect(dossierHtmlAfter).toContain('data-testid="dossier-build-summary"');
+      expect(dossierHtmlAfter).toContain('镇岳护盾');
+
+      // Keyboard ArrowRight cycles back to Path A and restores focus on Path A pill
+      const focusedPathB = root.querySelector(
+        '[data-testid="dossier-build-path-tidebreaker_fortress"]',
+      )!;
+      focusedPathB.focus();
+      root.dispatch('keydown', {
+        target: focusedPathB,
+        key: 'ArrowRight',
+        preventDefault: vi.fn(),
+      });
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).not.toBeNull();
+      expect(doc.activeElement?.dataset.testid).toBe(
+        'dossier-build-path-tidebreaker_push',
+      );
+
+      handle.destroy();
+    });
+  });
 });
