@@ -4,6 +4,7 @@ import {
   type BattlefieldDoctrineId,
   type BattlefieldMapId,
   type BattlefieldMutatorId,
+  type CanonicalHeroId,
   type EntityId,
   type GamePhase,
   type HeroId,
@@ -14,6 +15,7 @@ import {
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
+import { HERO_MAP } from '../data/heroes.ts';
 import { getItemDefinition } from '../data/items.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
 import { DOCTRINE_PARAMS, getDoctrineConfig } from '../sim/core/doctrine.ts';
@@ -211,27 +213,11 @@ function toHexColor(color: number | undefined, fallback: string): string {
     .padStart(6, '0')}`;
 }
 
-function getFallbackHeroAccentHex(heroId: string): string {
-  switch (heroId) {
-    case 'windplume':
-      return '#4ce8a9';
-    case 'ironwall':
-      return '#e2a856';
-    case 'nightswallow':
-      return '#c582ff';
-    case 'starspark':
-      return '#ffbe52';
-    case 'lanternkeeper':
-      return '#63dcf2';
-    case 'tidebreaker':
-      return '#3ed1d6';
-    case 'duskbell':
-      return '#2dd4bf';
-    case 'wayweaver':
-      return '#a3e635';
-    default:
-      return '#8bb4ff';
+export function getFallbackHeroAccentHex(heroId: string): string {
+  if (Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+    return HERO_MAP[heroId as CanonicalHeroId].signatureColor.toLowerCase();
   }
+  return '#8bb4ff';
 }
 
 function computeBarPct(value: number, maxValue: number): number {

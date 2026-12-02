@@ -1,5 +1,9 @@
-import { HERO_LIST } from '../data/heroes.ts';
-import type { BattlefieldMapId, BattlefieldMutatorId } from '../sim/contracts.ts';
+import { HERO_LIST, HERO_MAP } from '../data/heroes.ts';
+import type {
+  BattlefieldMapId,
+  BattlefieldMutatorId,
+  CanonicalHeroId,
+} from '../sim/contracts.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
 import { getDoctrineConfig, isBattlefieldDoctrineId } from '../sim/core/doctrine.ts';
 import { formatCompactStat } from '../sim/core/matchSummary.ts';
@@ -37,17 +41,6 @@ interface HeroDisplayMeta {
   readonly name: string;
   readonly accentHex: string;
 }
-
-const HERO_DISPLAY_META: Readonly<Record<string, HeroDisplayMeta>> = {
-  windplume: { name: '风翎', accentHex: '#4ce8a9' },
-  ironwall: { name: '铁壁', accentHex: '#e2a856' },
-  nightswallow: { name: '夜燕', accentHex: '#c582ff' },
-  starspark: { name: '星火术士', accentHex: '#ffbe52' },
-  lanternkeeper: { name: '灯语者', accentHex: '#63dcf2' },
-  tidebreaker: { name: '断潮客', accentHex: '#3ed1d6' },
-  duskbell: { name: '暮钟', accentHex: '#2dd4bf' },
-  wayweaver: { name: '织路师', accentHex: '#a3e635' },
-};
 
 const STYLE_ELEMENT_ID = 'beaconlanes-career-archive-style';
 let activeArchiveCount = 0;
@@ -430,8 +423,19 @@ const ARCHIVE_CSS = `
 }
 `;
 
+export function getCareerHeroMeta(heroId: string): HeroDisplayMeta {
+  if (Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+    const def = HERO_MAP[heroId as CanonicalHeroId];
+    return {
+      name: def.name,
+      accentHex: def.signatureColor.toLowerCase(),
+    };
+  }
+  return { name: heroId, accentHex: '#8bb4ff' };
+}
+
 function getHeroMeta(heroId: string): HeroDisplayMeta {
-  return HERO_DISPLAY_META[heroId] ?? { name: heroId, accentHex: '#8bb4ff' };
+  return getCareerHeroMeta(heroId);
 }
 
 export class CareerArchiveOverlay {

@@ -3,14 +3,16 @@ import { SIM_TICK_RATE, type LaneId, type Vec2 } from '../sim/contracts.ts';
 import { createHeroSystem } from '../sim/heroes/hooks.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import { TWIN_ALTAR_SPEC } from '../sim/lanes/map.ts';
+import { HERO_LIST } from '../data/heroes.ts';
 import {
   buildLiveScoreboardViewModel,
+  getFallbackHeroAccentHex,
   LIVE_SCOREBOARD_REFRESH_TICKS,
   LiveScoreboardOverlay,
 } from './liveScoreboardOverlay.ts';
 import { classifyMinimapTacticalZone, M0Hud } from './m0Hud.ts';
 import { PauseOverlay } from './pauseOverlay.ts';
-import { CareerArchiveOverlay } from './careerArchiveOverlay.ts';
+import { CareerArchiveOverlay, getCareerHeroMeta } from './careerArchiveOverlay.ts';
 
 vi.mock('phaser', () => ({
   default: {
@@ -1429,8 +1431,21 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       expect(seedEl.textContent).toContain('军策·星林猎手/连弩哨塔');
       expect(seedEl.textContent).toContain(`#${baseView.seed}`);
       const getAccent = (hud as unknown as { getHeroAccentHex(id: string): string }).getHeroAccentHex;
-      expect(getAccent('wayweaver')).toBe('#a3e635');
-      expect(getAccent('duskbell')).toBe('#2dd4bf');
+      for (const hero of HERO_LIST) {
+        const expectedHex = hero.signatureColor.toLowerCase();
+        expect(getAccent(hero.id)).toBe(expectedHex);
+        expect(getFallbackHeroAccentHex(hero.id)).toBe(expectedHex);
+        expect(getCareerHeroMeta(hero.id)).toEqual({
+          name: hero.name,
+          accentHex: expectedHex,
+        });
+      }
+      // Explicitly verify Nightswallow (ice-cyan, never enemy violet) & Tidebreaker (blaze-amber) + prototype fallback
+      expect(getAccent('nightswallow')).toBe('#38bdf8');
+      expect(getAccent('tidebreaker')).toBe('#e67e22');
+      expect(getAccent('unknown_hero')).toBe('#8bb4ff');
+      expect(getFallbackHeroAccentHex('toString')).toBe('#8bb4ff');
+      expect(getCareerHeroMeta('constructor')).toEqual({ name: 'constructor', accentHex: '#8bb4ff' });
       hud.destroy();
     });
   });

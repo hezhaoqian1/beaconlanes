@@ -2,6 +2,7 @@ import {
   SIM_TICK_RATE,
   type BattlefieldDoctrineId,
   type BattlefieldMutatorId,
+  type CanonicalHeroId,
   type EntityId,
   type GamePhase,
   type HeroSilhouette,
@@ -14,6 +15,7 @@ import {
   type Vec2,
   type ZoneEffectState,
 } from '../sim/contracts.ts';
+import { HERO_MAP } from '../data/heroes.ts';
 import {
   getBattlefieldMapConfig,
   TWIN_ALTAR_SPEC,
@@ -5828,26 +5830,10 @@ export class M0Hud {
   }
 
   private getHeroAccentHex(heroId: string): string {
-    switch (heroId) {
-      case 'windplume':
-        return '#4ce8a9';
-      case 'ironwall':
-        return '#e2a856';
-      case 'nightswallow':
-        return '#c582ff';
-      case 'starspark':
-        return '#ffbe52';
-      case 'lanternkeeper':
-        return '#63dcf2';
-      case 'tidebreaker':
-        return '#3ed1d6';
-      case 'duskbell':
-        return '#2dd4bf';
-      case 'wayweaver':
-        return '#a3e635';
-      default:
-        return '#8bb4ff';
+    if (Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+      return HERO_MAP[heroId as CanonicalHeroId].signatureColor.toLowerCase();
     }
+    return '#8bb4ff';
   }
 
   private renderSettlementReportDetails(report: MatchSummaryReport): void {
