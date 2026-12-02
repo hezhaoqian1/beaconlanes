@@ -2320,4 +2320,81 @@ describe('SoundEngine', () => {
 
     engine.dispose();
   });
+
+  it('plans distinct hero_downed toll for player/companion deaths and synthesizes hero_revived starlight chime', () => {
+    const playerDowned = planAudioCues(
+      [
+        {
+          type: 'kill',
+          tick: 400,
+          killerId: 9001,
+          victimId: 10,
+          victimKind: 'hero',
+          isLastHitByPlayer: false,
+          goldAwarded: 0,
+          xpAwarded: 0,
+          pos: { x: 600, y: 1200 },
+        },
+      ],
+      10,
+    );
+    expect(playerDowned).toHaveLength(1);
+    expect(playerDowned[0].kind).toBe('hero_downed');
+    expect(playerDowned[0].priority).toBe(84);
+
+    const companionDowned = planAudioCues(
+      [
+        {
+          type: 'kill',
+          tick: 410,
+          killerId: 9002,
+          victimId: 11,
+          victimKind: 'hero',
+          isLastHitByPlayer: false,
+          goldAwarded: 0,
+          xpAwarded: 0,
+          pos: { x: 240, y: 800 },
+        },
+      ],
+      10,
+    );
+    expect(companionDowned).toHaveLength(1);
+    expect(companionDowned[0].kind).toBe('hero_downed');
+    expect(companionDowned[0].priority).toBe(76);
+
+    const fakeCtx = new FakeAudioContext();
+    fakeCtx.currentTime = 1.0;
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    const osc0 = fakeCtx.oscillators.length;
+    engine.processEvents(
+      [
+        {
+          type: 'kill',
+          tick: 420,
+          killerId: 9002,
+          victimId: 11,
+          victimKind: 'hero',
+          isLastHitByPlayer: false,
+          goldAwarded: 0,
+          xpAwarded: 0,
+          pos: { x: 240, y: 800 },
+        },
+      ],
+      10,
+    );
+    // hero_downed: 3 descending bronze notes + 1 low sub-drum = 4 oscillators
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 4);
+
+    fakeCtx.currentTime = 2.0;
+    const triggered = engine.triggerAlertCue('hero_revived', 480);
+    expect(triggered).toBe(true);
+    // hero_revived: 3 crystalline starlight notes
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 7);
+
+    engine.dispose();
+  });
 });
