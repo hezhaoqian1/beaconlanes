@@ -3043,4 +3043,71 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('spawns rate-limited danger-red Beacon under-attack shockwave rings and alert callouts even for small minion hits', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261299,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const beacon = baseView.units.find((u) => u.id === baseView.beaconId)!;
+    // Frame camera on the Beacon so isVisiblePos(beacon.pos) is true
+    scene.cameras.main.scrollX = beacon.pos.x - 640;
+    scene.cameras.main.scrollY = beacon.pos.y - 360;
+
+    const internal = renderer as unknown as {
+      effects: Array<{ active: boolean; kind: string; color: number }>;
+    };
+    const countDangerRings = () =>
+      internal.effects.filter((e) => e.active && e.kind === 'ring' && e.color === 0xff3b5c).length;
+
+    const waveView: SimWorldView = { ...baseView, phase: 'wave', tick: 200 };
+    const hitEvent = (tick: number): SimEvent => ({
+      type: 'damage',
+      tick,
+      sourceId: 888,
+      targetId: baseView.beaconId,
+      amount: 18, // strictly < bigHit (65)
+      blocked: 0,
+      damageType: 'physical',
+      pos: beacon.pos,
+    });
+
+    // First small minion hit spawns 1 crimson shockwave ring + 1 urgent callout + damage text
+    renderer.render(waveView, [hitEvent(200)], 1 / 60);
+    expect(countDangerRings()).toBe(1);
+    expect(createdTexts.filter((t) => t.visible && t.text === '★ 烽火台受袭!')).toHaveLength(1);
+
+    // Rapid follow-up hit 10 ticks later is throttled (no duplicate ring or callout)
+    renderer.render({ ...waveView, tick: 210 }, [hitEvent(210)], 1 / 60);
+    expect(countDangerRings()).toBe(1);
+    expect(createdTexts.filter((t) => t.visible && t.text === '★ 烽火台受袭!')).toHaveLength(1);
+
+    // After 30+ ticks a second crimson shockwave ring spawns, while callout stays throttled (<180 ticks)
+    renderer.render({ ...waveView, tick: 235 }, [hitEvent(235)], 1 / 60);
+    expect(countDangerRings()).toBe(2);
+    expect(createdTexts.filter((t) => t.visible && t.text === '★ 烽火台受袭!')).toHaveLength(1);
+
+    // Zero earcut / fillPath across all frames
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+
+    // reset() clears Beacon hit throttle timers so even a monotonically higher tick (240 - 235 = 5 < 30) alerts immediately
+    renderer.reset();
+    renderer.render({ ...waveView, tick: 240 }, [hitEvent(240)], 1 / 60);
+    expect(countDangerRings()).toBe(1);
+    expect(createdTexts.filter((t) => t.visible && t.text === '★ 烽火台受袭!')).toHaveLength(1);
+
+    renderer.destroy();
+  });
 });
