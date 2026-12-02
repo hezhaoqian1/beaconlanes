@@ -229,6 +229,40 @@ describe('laneAlerts tactical danger evaluation', () => {
     expect(bypassAlerts.right.reason).toBe('防线漏怪·直扑烽火台!');
   });
 
+  it('escalates lane urgency immediately when a living Milestone Boss marches down a lane', () => {
+    const world = new SimWorld({ seed: 505, mode: 'standard_three_lane' });
+    const baseView = world.getWorldView();
+    const bossPos = { x: 1020, y: 260 };
+    const bossUnit = {
+      ...baseView.units[0],
+      id: 98001,
+      kind: 'boss' as const,
+      team: 'enemy' as const,
+      name: '铁颚裂城兽',
+      lane: 'right' as const,
+      pos: bossPos,
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      radius: 34,
+      hp: 4200,
+      maxHp: 4200,
+      alive: true,
+      level: 5,
+      statuses: [],
+    };
+    const alerts = evaluateLaneAlerts(
+      { ...baseView, phase: 'wave', units: [...baseView.units, bossUnit] },
+      createLaneAlertTracker(),
+    );
+    expect(alerts.right.urgency).toBe('critical');
+    expect(alerts.right.hasBoss).toBe(true);
+    expect(alerts.right.bossName).toBe('铁颚裂城兽');
+    expect(alerts.right.reason).toBe('★ 铁颚裂城兽压境!');
+    expect(alerts.right.focusPos).toEqual(bossPos);
+    expect(alerts.left.hasBoss).toBe(false);
+    expect(alerts.left.bossName).toBeNull();
+  });
+
   it('detects off-screen alert hotspots cleanly against camera viewport rect', () => {
     const viewport = { x: 100, y: 800, width: 1000, height: 600 };
     expect(isPointOutsideViewport({ x: 600, y: 1100 }, viewport)).toBe(false);

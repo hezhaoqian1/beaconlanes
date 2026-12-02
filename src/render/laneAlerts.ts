@@ -26,6 +26,8 @@ export interface LaneAlertStatus {
   readonly isLeaking: boolean;
   readonly leakKind: LaneLeakKind;
   readonly leakingEnemyCount: number;
+  readonly hasBoss?: boolean;
+  readonly bossName?: string | null;
   readonly focusPos: Vec2;
 }
 
@@ -63,6 +65,7 @@ interface LaneAccumulator {
   damagedLowTower: UnitState | null;
   frontTower: UnitState | null;
   lastHitLivingTower: UnitState | null;
+  bossUnit: UnitState | null;
 }
 
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
@@ -108,6 +111,7 @@ function createLaneAccumulator(): LaneAccumulator {
     damagedLowTower: null,
     frontTower: null,
     lastHitLivingTower: null,
+    bossUnit: null,
   };
 }
 
@@ -129,6 +133,7 @@ function resetLaneAccumulator(acc: LaneAccumulator): void {
   acc.damagedLowTower = null;
   acc.frontTower = null;
   acc.lastHitLivingTower = null;
+  acc.bossUnit = null;
 }
 
 function acquireScratchAccumulators(tracker: LaneAlertTracker): Record<LaneId, LaneAccumulator> {
@@ -304,6 +309,11 @@ export function evaluateLaneAlerts(
         acc.deepestEnemyY = unit.pos.y;
         acc.deepestEnemyPos = unit.pos;
       }
+      if (unit.kind === 'boss') {
+        if (!acc.bossUnit || unit.pos.y > acc.bossUnit.pos.y) {
+          acc.bossUnit = unit;
+        }
+      }
     } else if (unit.team === 'ally' && unit.kind === 'minion') {
       acc.allyCount += 1;
     }
@@ -409,6 +419,10 @@ export function evaluateLaneAlerts(
       urgency = 'critical';
       reason = '敌军逼近内城';
       focusPos = acc.deepestEnemyPos ?? defaultPos;
+    } else if (acc.bossUnit !== null) {
+      urgency = 'critical';
+      reason = `★ ${acc.bossUnit.name || '首领'}压境!`;
+      focusPos = acc.bossUnit.pos;
     } else if (
       acc.damagedLowTower !== null &&
       acc.enemyCount >= 2 &&
@@ -460,6 +474,8 @@ export function evaluateLaneAlerts(
       isLeaking,
       leakKind,
       leakingEnemyCount,
+      hasBoss: acc.bossUnit !== null,
+      bossName: acc.bossUnit ? acc.bossUnit.name || '首领' : null,
       focusPos: { x: focusPos.x, y: focusPos.y },
     };
   }

@@ -1878,4 +1878,244 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       }
     });
   });
+
+  it('surfaces offscreen Milestone Boss edge/pill/minimap alerts and Map-2 Astral Altar & Beacon top-edge alerts', () => {
+      withFakeDom(({ body }) => {
+        const world = new SimWorld({
+          seed: 707,
+          mode: 'standard_three_lane',
+          mapId: 'twin_altar',
+        });
+        const baseView = world.getWorldView();
+        const baseAltar = world.getAltarView()!;
+        const focusedPoints: Array<{ x: number; y: number }> = [];
+        const strokes: string[] = [];
+        const fills: string[] = [];
+        let strokeStyle = '';
+        let fillStyle = '';
+        const mockCtx = {
+          get strokeStyle() {
+            return strokeStyle;
+          },
+          set strokeStyle(v: string) {
+            strokeStyle = v;
+          },
+          get fillStyle() {
+            return fillStyle;
+          },
+          set fillStyle(v: string) {
+            fillStyle = v;
+          },
+          lineWidth: 1,
+          lineCap: 'butt',
+          lineJoin: 'miter',
+          setTransform: () => {},
+          save: () => {},
+          restore: () => {},
+          clearRect: () => {},
+          fillRect: () => {},
+          strokeRect: () => {},
+          beginPath: () => {},
+          closePath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          arc: () => {},
+          fill: () => {
+            fills.push(fillStyle);
+          },
+          stroke: () => {
+            strokes.push(strokeStyle);
+          },
+          setLineDash: () => {},
+        };
+        const gWin = globalThis as unknown as { window?: unknown };
+        const hadWin = 'window' in gWin;
+        const prevWin = gWin.window;
+        gWin.window = {
+          setTimeout: () => 0,
+          clearTimeout: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          devicePixelRatio: 1,
+        };
+
+        const hud = new M0Hud(
+          {
+            onCastSkill: () => {},
+            onStartWaveEarly: () => {},
+            onRepairTower: () => {},
+            onRebuildTower: () => {},
+            onToggleMute: () => {},
+            onRestart: () => {},
+            onFocusPoint: (pos) => focusedPoints.push({ x: pos.x, y: pos.y }),
+          },
+          { container: body as unknown as HTMLElement },
+        );
+        (hud as unknown as { minimapCtx: unknown }).minimapCtx = mockCtx;
+
+        try {
+          const altarPos = { x: baseAltar.pos.x, y: baseAltar.pos.y };
+          const beacon = baseView.units.find((u) => u.id === baseView.beaconId)!;
+          const leftViewport = { x: 0, y: 0, width: 420, height: 600 };
+
+          // 1. Offscreen Milestone Boss on Right lane triggers right edge alert, lane pill, and Boss minimap diamond crown
+          const rightBoss = {
+            ...baseView.units[0],
+            id: 99101,
+            kind: 'boss' as const,
+            team: 'enemy' as const,
+            name: '铁颚裂城兽',
+            lane: 'right' as const,
+            pos: { x: 1020, y: 260 },
+            vel: { x: 0, y: 0 },
+            facing: Math.PI / 2,
+            radius: 34,
+            hp: 4000,
+            maxHp: 4000,
+            alive: true,
+            level: 5,
+            statuses: [],
+          };
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'enemy',
+            control: -100,
+            contested: false,
+            buffRemainingTicks: 600,
+            enemiesInside: 2,
+            enemyCaptures: 1,
+          });
+
+          const waveView = {
+            ...baseView,
+            phase: 'wave' as const,
+            tick: baseView.tick + 10,
+            units: [...baseView.units, rightBoss],
+          };
+          strokes.length = 0;
+          fills.length = 0;
+          hud.update(waveView, [], leftViewport);
+          hud.update({ ...waveView, tick: waveView.tick + 1 }, [], leftViewport);
+
+          const rightEdge = body.findFirst(
+            (el) => el.classList.contains('bl-hud-edge-alert') && el.classList.contains('is-right'),
+          )!;
+          expect(rightEdge.classList.contains('is-visible')).toBe(true);
+          expect(rightEdge.classList.contains('is-critical')).toBe(true);
+          expect(rightEdge.children[0]?.textContent).toBe('► 右翼首领！');
+          expect(rightEdge.children[1]?.textContent).toBe('★ 铁颚裂城兽压境!');
+          expect(fills).toContain('#ff4f86');
+          expect(strokes).toContain('#ffd1e0');
+          expect(fills).toContain('#fff5f8');
+
+          const rightPill = body.findFirst(
+            (el) => el.classList.contains('bl-hud-lane-pill') && el.textContent.includes('右翼'),
+          )!;
+          expect(rightPill.textContent).toBe('右翼 ★首领!');
+
+          // 2. Map-2 offscreen enemy-held Astral Altar surge triggers top-edge alert & pans to Altar on click
+          const topEdge = body.findFirst(
+            (el) => el.classList.contains('bl-hud-edge-alert') && el.classList.contains('is-top'),
+          )!;
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.classList.contains('is-critical')).toBe(true);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 星坛失守！');
+          expect(topEdge.children[1]?.textContent).toBe('夜潮蚀坛·敌军狂涌!');
+          topEdge.dispatch('click');
+          expect(focusedPoints[focusedPoints.length - 1]).toEqual(altarPos);
+
+          // 2b. Neutral Altar with enemies pushing past -35% control triggers critical capture alert
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'neutral',
+            control: -45,
+            contested: false,
+            buffRemainingTicks: 0,
+            enemiesInside: 2,
+            allyHeroesInside: 0,
+          });
+          hud.update({ ...waveView, tick: waveView.tick + 2 }, [], leftViewport);
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.classList.contains('is-critical')).toBe(true);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 星坛遭夺！');
+
+          // 2c. Contested Altar prioritizes non-critical contested alert even when control <= -35
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'neutral',
+            control: -45,
+            contested: true,
+            buffRemainingTicks: 0,
+            enemiesInside: 2,
+            allyHeroesInside: 1,
+          });
+          hud.update({ ...waveView, tick: waveView.tick + 3 }, [], leftViewport);
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.classList.contains('is-critical')).toBe(false);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 星坛争夺');
+
+          // 2d. Once raiders are cleared (enemiesInside === 0, neutral), residual negative control does NOT leave false red alarm
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'neutral',
+            control: -45,
+            contested: false,
+            buffRemainingTicks: 0,
+            enemiesInside: 0,
+            allyHeroesInside: 0,
+          });
+          hud.update({ ...waveView, tick: waveView.tick + 4 }, [], leftViewport);
+          expect(topEdge.classList.contains('is-visible')).toBe(false);
+
+          // 3. Map-2 offscreen Beacon under attack escalates top-edge alert & pans to Beacon on click
+          hud.update(
+            { ...waveView, tick: waveView.tick + 5 },
+            [
+              {
+                type: 'damage',
+                tick: waveView.tick + 5,
+                sourceId: 999,
+                targetId: beacon.id,
+                amount: 45,
+                blocked: 0,
+                damageType: 'physical',
+                pos: beacon.pos,
+              },
+            ],
+            leftViewport,
+          );
+          expect(topEdge.classList.contains('is-visible')).toBe(true);
+          expect(topEdge.children[0]?.textContent).toBe('▲ 烽火台受袭！');
+          topEdge.dispatch('click');
+          expect(focusedPoints[focusedPoints.length - 1]).toEqual({ x: beacon.pos.x, y: beacon.pos.y });
+
+          // 4. Transitioning to prep clears Beacon & Altar combat edge alerts immediately (even within 3s of hit)
+          hud.setAltarView({
+            ...baseAltar,
+            active: true,
+            owner: 'enemy',
+            control: -100,
+            contested: false,
+            buffRemainingTicks: 600,
+          });
+          hud.update(
+            { ...baseView, phase: 'prep', tick: waveView.tick + 6 },
+            [],
+            leftViewport,
+          );
+          expect(topEdge.classList.contains('is-visible')).toBe(false);
+        } finally {
+          hud.destroy();
+          if (hadWin) {
+            gWin.window = prevWin;
+          } else {
+            delete gWin.window;
+          }
+        }
+      });
+    });
 });
