@@ -597,6 +597,14 @@ const HUD_CSS = `
   border-color: #8bf7d0;
   box-shadow: 0 0 0 2px rgba(91, 227, 184, 0.85), 0 0 22px rgba(242, 184, 75, 0.72);
 }
+.bl-hud-skill-card.is-free-recast {
+  border-color: #5eead4;
+  box-shadow: 0 0 0 1.5px rgba(94, 234, 212, 0.72), 0 0 16px rgba(62, 209, 214, 0.42);
+}
+.bl-hud-skill-card.is-free-recast .bl-hud-skill-mana {
+  color: #7efce8;
+  font-weight: 800;
+}
 .bl-hud-skill-top {
   width: 100%;
   display: flex;
@@ -2450,12 +2458,16 @@ interface SkillCardRefs {
   nameEl: HTMLDivElement;
   cdMask: HTMLDivElement;
   cdText: HTMLDivElement;
+  freeCastOverride: boolean;
+  nameOverride: string | null;
+  lastDisplayName: string;
   lastManaCost: number;
   lastReady: boolean | null;
   lastOnCdOrLocked: boolean | null;
   lastOom: boolean | null;
   lastJustUnlocked: boolean | null;
-  lastCdMaskHeight: string;
+  lastFreeRecast: boolean | null;
+  lastCdMaskTransform: string;
   lastCdText: string;
 }
 
@@ -3274,12 +3286,16 @@ export class M0Hud {
         nameEl,
         cdMask,
         cdText,
+        freeCastOverride: false,
+        nameOverride: null,
+        lastDisplayName: spec.name,
         lastManaCost: spec.manaCost,
         lastReady: null,
         lastOnCdOrLocked: null,
         lastOom: null,
         lastJustUnlocked: null,
-        lastCdMaskHeight: '',
+        lastFreeRecast: null,
+        lastCdMaskTransform: '',
         lastCdText: '',
       };
     }
@@ -3826,11 +3842,28 @@ export class M0Hud {
       const refs = this.skillCards[spec.slot];
       if (!refs) continue;
       refs.spec = spec;
+      refs.freeCastOverride = false;
+      refs.nameOverride = null;
+      refs.lastDisplayName = spec.name;
       refs.nameEl.textContent = spec.name;
       refs.lastManaCost = spec.manaCost;
       refs.manaBadge.textContent = `${spec.manaCost}`;
+      refs.lastFreeRecast = false;
+      refs.button.classList.remove('is-free-recast');
       this.observedMaxCdTicks[spec.slot] = Math.round(spec.fallbackCooldownSec * SIM_TICK_RATE);
     }
+  }
+
+  setSkillSlotOverride(slot: SkillSlot, freeCast: boolean, nameOverride?: string): void {
+    if (this.destroyed) {
+      return;
+    }
+    const refs = this.skillCards[slot];
+    if (!refs) {
+      return;
+    }
+    refs.freeCastOverride = freeCast;
+    refs.nameOverride = nameOverride && nameOverride.trim() !== '' ? nameOverride : null;
   }
 
   reset(): void {
@@ -3898,6 +3931,14 @@ export class M0Hud {
       this.prevSkillLocked[slot] = null;
       this.skillUnlockFlashUntilTick[slot] = -1;
       const cardRef = this.skillCards[slot];
+      cardRef.freeCastOverride = false;
+      cardRef.nameOverride = null;
+      if (cardRef.lastDisplayName !== cardRef.spec.name) {
+        cardRef.lastDisplayName = cardRef.spec.name;
+        cardRef.nameEl.textContent = cardRef.spec.name;
+      }
+      cardRef.lastFreeRecast = null;
+      cardRef.button.classList.remove('is-free-recast');
       cardRef.lastJustUnlocked = null;
       cardRef.button.classList.remove('is-just-unlocked');
       this.observedMaxCdTicks[slot] = Math.round(
@@ -4068,6 +4109,7 @@ export class M0Hud {
     }
     this.matchMutator = parseMutator(mutator);
     this.lastEndModalKey = '';
+    this.lastBeastChipKey = '';
   }
 
   setTowerRepairProfile(cost: number, heal: number): void {
@@ -5275,15 +5317,26 @@ export class M0Hud {
       }
       const onCd = cdTicks > 0;
       const costs = refs.spec.manaCosts;
-      const effectiveManaCost =
+      const baseManaCost =
         costs && costs.length > 0
           ? costs[clamp(Math.max(1, rank) - 1, 0, costs.length - 1)]
           : refs.spec.manaCost;
+      const isFreeRecast = !isLocked && !onCd && refs.freeCastOverride;
+      const effectiveManaCost = isFreeRecast ? 0 : baseManaCost;
       if (effectiveManaCost !== refs.lastManaCost) {
         refs.lastManaCost = effectiveManaCost;
         refs.manaBadge.textContent = `${effectiveManaCost}`;
       }
-      const insufficientMana = hero !== null && hero.mana < effectiveManaCost;
+      const displayName = isFreeRecast && refs.nameOverride ? refs.nameOverride : refs.spec.name;
+      if (displayName !== refs.lastDisplayName) {
+        refs.lastDisplayName = displayName;
+        refs.nameEl.textContent = displayName;
+      }
+      if (isFreeRecast !== refs.lastFreeRecast) {
+        refs.lastFreeRecast = isFreeRecast;
+        refs.button.classList.toggle('is-free-recast', isFreeRecast);
+      }
+      const insufficientMana = hero !== null && !isFreeRecast && hero.mana < effectiveManaCost;
       const isReady = canAct && !isLocked && !onCd && !insufficientMana;
       const onCdOrLocked = onCd || isLocked;
       const isOom = !isLocked && !onCd && insufficientMana;
@@ -5317,8 +5370,8 @@ export class M0Hud {
         nextMaskTransform = 'scaleY(0)';
         nextCdText = '';
       }
-      if (nextMaskTransform !== refs.lastCdMaskHeight) {
-        refs.lastCdMaskHeight = nextMaskTransform;
+      if (nextMaskTransform !== refs.lastCdMaskTransform) {
+        refs.lastCdMaskTransform = nextMaskTransform;
         refs.cdMask.style.transform = nextMaskTransform;
       }
       if (nextCdText !== refs.lastCdText) {
@@ -5535,17 +5588,18 @@ export class M0Hud {
       return;
     }
 
+    const beastBuffSec = Math.round(60 * getMutatorConfig(this.matchMutator).beastBuffDurationMult);
     if (buffRemainingTicks > 0) {
       const sec = Math.max(1, Math.ceil(buffRemainingTicks / SIM_TICK_RATE));
       const hasBeast = beast !== null && beast.alive;
-      const nextKey = `buff|${sec}|${hasBeast ? beast.id : 0}`;
+      const nextKey = `buff|${sec}|${hasBeast ? beast.id : 0}|${beastBuffSec}`;
       if (nextKey !== this.lastBeastChipKey) {
         this.lastBeastChipKey = nextKey;
         this.currentBeastPos = hasBeast ? { x: beast.pos.x, y: beast.pos.y } : null;
         this.beastChipEl.classList.add('is-visible', 'is-buff');
         this.beastChipLabelEl.textContent = '✦ 星林夜佑 +18%伤/+22%攻速';
         this.beastChipMetaEl.textContent = `${sec}s`;
-        this.beastChipEl.title = '击杀林地夜幕巨兽获得的全队 60 秒增益（英雄与防御塔同时生效）';
+        this.beastChipEl.title = `击杀林地夜幕巨兽获得的全队 ${beastBuffSec} 秒增益（英雄与防御塔同时生效）`;
       }
       return;
     }
@@ -5555,7 +5609,7 @@ export class M0Hud {
     const hpPct =
       liveBeast.maxHp > 0 ? Math.max(1, Math.round((liveBeast.hp / liveBeast.maxHp) * 100)) : 100;
     const groveLabel = liveBeast.pos.x < 600 ? '西林' : '东林';
-    const nextKey = `beast|${liveBeast.id}|${hpPct}|${groveLabel}`;
+    const nextKey = `beast|${liveBeast.id}|${hpPct}|${groveLabel}|${beastBuffSec}`;
     this.currentBeastPos = { x: liveBeast.pos.x, y: liveBeast.pos.y };
     if (nextKey !== this.lastBeastChipKey) {
       this.lastBeastChipKey = nextKey;
@@ -5563,7 +5617,7 @@ export class M0Hud {
       this.beastChipEl.classList.remove('is-buff');
       this.beastChipLabelEl.textContent = `✦ ${liveBeast.name}（${groveLabel}）`;
       this.beastChipMetaEl.textContent = `HP ${hpPct}% · 切镜`;
-      this.beastChipEl.title = `点击切镜查看${groveLabel}中立夜幕巨兽（击杀给全队 60s 星林夜佑）`;
+      this.beastChipEl.title = `点击切镜查看${groveLabel}中立夜幕巨兽（击杀给全队 ${beastBuffSec}s 星林夜佑）`;
     }
   }
 

@@ -376,6 +376,7 @@ function sanitizeProfile(raw: unknown): CareerProfile {
       const entry = raw.heroStats[keys[i]];
       if (!isPlainRecord(entry)) continue;
       const runs = clampNonNegInt(entry.runs);
+      if (runs <= 0) continue;
       const wins = Math.min(runs, clampNonNegInt(entry.wins));
       heroStats[heroId] = {
         runs,
@@ -467,6 +468,7 @@ function sanitizeProfile(raw: unknown): CareerProfile {
       const entry = raw.heroMapStats[keys[i]];
       if (!isPlainRecord(entry)) continue;
       const runs = clampNonNegInt(entry.runs);
+      if (runs <= 0) continue;
       const wins = Math.min(runs, clampNonNegInt(entry.wins));
       const hardWins = Math.min(wins, clampNonNegInt(entry.hardWins));
       heroMapStats[makeHeroMapKey(heroId, mapIdRaw)] = {

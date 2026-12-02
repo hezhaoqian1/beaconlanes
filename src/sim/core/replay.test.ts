@@ -167,5 +167,20 @@ describe('deterministic replay and world digest', () => {
     world.step();
     const d1 = computeWorldDigest(world.getWorldView());
     expect(d1).not.toBe(d0);
+
+    // Unpicked pendingOffer must NOT alter digest; active doctrines MUST alter digest
+    const baseView = world.getWorldView();
+    expect(
+      computeWorldDigest({
+        ...baseView,
+        doctrines: { active: [], pendingOffer: { wave: 6, options: ['rapid_turrets'] } },
+      }),
+    ).toBe(d1);
+    expect(
+      computeWorldDigest({
+        ...baseView,
+        doctrines: { active: ['rapid_turrets'], pendingOffer: null },
+      }),
+    ).not.toBe(d1);
   });
 });

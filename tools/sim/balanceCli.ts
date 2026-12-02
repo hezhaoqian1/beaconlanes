@@ -4,6 +4,8 @@ import { HERO_MAP } from '../../src/data/heroes.ts';
 import { getItemDefinition, type ItemId } from '../../src/data/items.ts';
 import {
   SIM_TICK_RATE,
+  type BattlefieldDoctrineArchetype,
+  type BattlefieldDoctrineId,
   type BattlefieldMapId,
   type BattlefieldMutatorId,
   type CanonicalHeroId,
@@ -16,6 +18,7 @@ import {
   type UnitState,
 } from '../../src/sim/contracts.ts';
 import { computeWorldDigest } from '../../src/sim/core/replay.ts';
+import { getDoctrineConfig } from '../../src/sim/core/doctrine.ts';
 import {
   DEFAULT_DIFFICULTY,
   parseDifficulty,
@@ -91,12 +94,16 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
   },
 ];
 
+export type DoctrinePolicy = 'none' | BattlefieldDoctrineArchetype | 'auto';
+
 export interface HeadlessMatchOptions {
   readonly preset: BalancePreset;
   readonly seed: number;
   readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
   readonly mutator?: BattlefieldMutatorId;
+  /** Optional mid-game W6/W11 doctrine selection policy (defaults to 'none' for zero baseline drift). */
+  readonly doctrinePolicy?: DoctrinePolicy;
   /** Stop cleanly once `wave > maxWaves` (defaults to full 20 waves). */
   readonly maxWaves?: number;
   /** When true, player hero detours to hunt W6/12/18 Woodland Night Beasts when no lane is leaking. */
@@ -132,6 +139,7 @@ export interface HeadlessMatchReport {
   readonly bossesSlain: number;
   readonly altarAllyCaptures?: number;
   readonly altarEnemyCaptures?: number;
+  readonly doctrinesPicked?: readonly BattlefieldDoctrineId[];
   readonly lanes: Readonly<Record<LaneId, LanePressureReport>>;
   readonly digest: string;
 }
@@ -173,6 +181,7 @@ export interface CliConfig {
   readonly mapId?: BattlefieldMapId;
   readonly difficulty?: GameDifficulty;
   readonly mutator?: BattlefieldMutatorId;
+  readonly doctrinePolicy?: DoctrinePolicy;
   readonly maxWaves: number;
   readonly huntBeasts: boolean;
   readonly json: boolean;
@@ -349,6 +358,40 @@ function computeLaneLeakThreshold(units: readonly UnitState[], lane: LaneId): nu
   return livingCount > 0 ? deepestLivingY + 40 : Infinity;
 }
 
+export function parseDoctrinePolicy(raw: string | undefined): DoctrinePolicy {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (
+    normalized === 'fortress' ||
+    normalized === 'hunter' ||
+    normalized === 'skirmish' ||
+    normalized === 'auto'
+  ) {
+    return normalized;
+  }
+  return 'none';
+}
+
+function chooseDoctrineForPolicy(
+  policy: DoctrinePolicy,
+  options: readonly BattlefieldDoctrineId[],
+  seed: number,
+  wave: number,
+): BattlefieldDoctrineId | null {
+  if (policy === 'none' || options.length === 0) {
+    return null;
+  }
+  if (policy === 'auto') {
+    const idx = Math.abs(Math.trunc(seed) + Math.trunc(wave)) % options.length;
+    return options[idx] ?? options[0];
+  }
+  for (let i = 0; i < options.length; i++) {
+    if (getDoctrineConfig(options[i]).archetype === policy) {
+      return options[i];
+    }
+  }
+  return options[0];
+}
+
 export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchReport {
   const {
     preset,
@@ -356,6 +399,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     mapId = DEFAULT_MAP_ID,
     difficulty = DEFAULT_DIFFICULTY,
     mutator = DEFAULT_MUTATOR,
+    doctrinePolicy = 'none',
     maxWaves = 20,
     huntBeasts = false,
     autoRepair = true,
@@ -476,6 +520,18 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
       }
       let remainingGold = v.economy.gold;
       let issuedPrepAction = false;
+
+      if (doctrinePolicy !== 'none' && v.doctrines?.pendingOffer) {
+        const chosen = chooseDoctrineForPolicy(
+          doctrinePolicy,
+          v.doctrines.pendingOffer.options,
+          seed,
+          v.doctrines.pendingOffer.wave,
+        );
+        if (chosen) {
+          world.enqueueCommand({ type: 'select_doctrine', doctrineId: chosen });
+        }
+      }
 
       if (autoRebuild && remainingGold >= 340) {
         const ruined = v.units.find(
@@ -738,6 +794,9 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           altarEnemyCaptures: finalAltar.enemyCaptures,
         }
       : {}),
+    ...(finalView.doctrines && finalView.doctrines.active.length > 0
+      ? { doctrinesPicked: [...finalView.doctrines.active] }
+      : {}),
     lanes: {
       left: {
         w13TowerDmg: Math.round(laneStats.left.w13TowerDmg),
@@ -783,6 +842,7 @@ export function runBalanceBatch(config: Omit<CliConfig, 'json'>): BalanceBatchRe
           mapId: config.mapId,
           difficulty: config.difficulty,
           mutator: config.mutator,
+          doctrinePolicy: config.doctrinePolicy,
           maxWaves: config.maxWaves,
           huntBeasts: config.huntBeasts,
         }),
@@ -846,6 +906,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
   let mapId: BattlefieldMapId = DEFAULT_MAP_ID;
   let difficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   let mutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
+  let doctrinePolicy: DoctrinePolicy = 'none';
   let huntBeasts = false;
   let json = false;
   let baseSeed = 20261128;
@@ -886,6 +947,8 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
       difficulty = parseDifficulty(arg.slice('--difficulty='.length));
     } else if (arg.startsWith('--mutator=')) {
       mutator = parseMutator(arg.slice('--mutator='.length));
+    } else if (arg.startsWith('--doctrine-policy=')) {
+      doctrinePolicy = parseDoctrinePolicy(arg.slice('--doctrine-policy='.length));
     } else if (arg.startsWith('--max-waves=')) {
       const parsed = Number.parseInt(arg.slice('--max-waves='.length), 10);
       if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 20) {
@@ -909,6 +972,7 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
     mapId,
     difficulty,
     mutator,
+    doctrinePolicy,
     maxWaves,
     huntBeasts,
     json,

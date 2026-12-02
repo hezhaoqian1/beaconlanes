@@ -69,6 +69,19 @@ export type BattlefieldMutatorId =
   | 'fragile_fortress'
   | 'sky_siege'
   | 'blood_moon';
+
+export type BattlefieldDoctrineArchetype = 'fortress' | 'hunter' | 'skirmish';
+
+export type BattlefieldDoctrineId =
+  | 'rapid_turrets'
+  | 'fortify_craft'
+  | 'beacon_resonance'
+  | 'bounty_warrant'
+  | 'grove_hunter'
+  | 'quartermaster_rebate'
+  | 'companion_protocol'
+  | 'ult_aftershock'
+  | 'woodland_ambush';
 export type TowerTier = 'outer' | 'wall' | 'inner';
 export type GamePhase = 'prep' | 'wave' | 'victory' | 'defeat';
 
@@ -350,6 +363,16 @@ export interface SimAltarView {
   readonly contested: boolean;
 }
 
+export interface SimDoctrineOfferView {
+  readonly wave: number;
+  readonly options: readonly BattlefieldDoctrineId[];
+}
+
+export interface SimDoctrineStateView {
+  readonly active: readonly BattlefieldDoctrineId[];
+  readonly pendingOffer: SimDoctrineOfferView | null;
+}
+
 export interface SimWorldView {
   readonly seed: number;
   readonly tick: Tick;
@@ -369,6 +392,8 @@ export interface SimWorldView {
   readonly economy: Readonly<EconomyState>;
   /** Present on maps with a central Astral Altar (e.g. `twin_altar`); omitted on `three_lane` and M0. */
   readonly altar?: SimAltarView;
+  /** Present in standard_three_lane once a mid-game doctrine offer or selection exists; omitted on M0 and W1-W5. */
+  readonly doctrines?: SimDoctrineStateView;
 }
 
 export type SimCommand =
@@ -387,6 +412,7 @@ export type SimCommand =
   | { type: 'repair_tower'; towerId: EntityId }
   | { type: 'upgrade_tower'; towerId: EntityId }
   | { type: 'rebuild_tower'; towerId: EntityId }
+  | { type: 'select_doctrine'; doctrineId: BattlefieldDoctrineId }
   | { type: 'start_wave_early' };
 
 export interface ReplayFrame {
@@ -484,6 +510,7 @@ export type SimEvent =
       durationTicks: number;
     }
   | { type: 'beast_slain'; tick: Tick; buffDurationTicks: number; pos: Vec2 }
+  | { type: 'doctrine_selected'; tick: Tick; wave: number; doctrineId: BattlefieldDoctrineId }
   | { type: 'game_over'; tick: Tick; result: 'victory' | 'defeat'; wave: number };
 
 export interface SeededRng {

@@ -103,6 +103,9 @@ export function computeWorldDigest(view: SimWorldView): string {
       `alt=${view.altar.active ? 1 : 0},${quantize(view.altar.control)},${view.altar.owner},${view.altar.contested ? 1 : 0}`,
     );
   }
+  if (view.doctrines && view.doctrines.active.length > 0) {
+    parts.push(`doc=${view.doctrines.active.join(',')}`);
+  }
 
   const sortedUnits = [...view.units].sort((a, b) => a.id - b.id);
   for (let i = 0; i < sortedUnits.length; i++) {
