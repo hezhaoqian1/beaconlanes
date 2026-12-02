@@ -123,7 +123,12 @@ describe('Optional Battlefield Mutators (mutator.ts & SimWorld integration)', ()
       .units.find((u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer')!;
     expect(fragileOuter.maxHp).toBe(Math.round(baseOuter.maxHp * 0.9));
 
-    // 2. sky_siege: ally towers gain +5% attackSpeed
+    // 2. sky_siege: calibrated (+15% air/siege HP, +10% AD; ally towers +5% AS & +35% vs air/siege)
+    const skyCfg = getMutatorConfig('sky_siege');
+    expect(skyCfg.airSiegeHpMult).toBe(1.15);
+    expect(skyCfg.airSiegeDamageMult).toBe(1.1);
+    expect(skyCfg.towerAttackSpeedMult).toBe(1.05);
+    expect(skyCfg.towerAntiAirSiegeDamageMult).toBe(1.35);
     const skyWorld = new SimWorld({
       seed: 20261221,
       mode: 'standard_three_lane',
