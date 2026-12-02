@@ -10,6 +10,7 @@ import {
   type ProjectileState,
   type SimEvent,
   type SimWorldView,
+  type SkillTargetType,
   type UnitState,
   type Vec2,
   type ZoneEffectState,
@@ -53,6 +54,8 @@ export interface AimPreviewState {
   range: number;
   targetPos: Vec2;
   aoeRadius?: number;
+  targetType?: SkillTargetType;
+  corridorWidth?: number;
   color?: number;
   alpha?: number;
 }
@@ -62,8 +65,15 @@ export interface WindplumeRenderHint {
   readonly nextShotIsPiercing: boolean;
 }
 
+export interface WayweaverRenderHint {
+  readonly attacksTowardShuttle: number;
+  readonly attacksPerShuttle: number;
+  readonly shuttleReady: boolean;
+}
+
 export interface HeroRenderHints {
   readonly windplumeByUnitId?: ReadonlyMap<EntityId, WindplumeRenderHint>;
+  readonly wayweaverByUnitId?: ReadonlyMap<EntityId, WayweaverRenderHint>;
 }
 
 type TransientEffectKind = 'ring' | 'slash' | 'dash' | 'spark' | 'pillar';
@@ -3673,6 +3683,58 @@ export class BattlefieldRenderer {
 
     const tx = preview.targetPos.x;
     const ty = preview.targetPos.y;
+    if (preview.targetType === 'direction' && preview.range > 0) {
+      // Pure zero-earcut directional corridor footprint (2 fillTriangles + crisp side rails + forward tip chevron)
+      const ox = preview.origin.x;
+      const oy = preview.origin.y;
+      const rawDx = tx - ox;
+      const rawDy = ty - oy;
+      const rawLen = Math.hypot(rawDx, rawDy);
+      const dirX = rawLen > 1e-4 ? rawDx / rawLen : 0;
+      const dirY = rawLen > 1e-4 ? rawDy / rawLen : -1;
+      const perpX = -dirY;
+      const perpY = dirX;
+      const len = preview.range;
+      const rawWidth =
+        preview.corridorWidth !== undefined && Number.isFinite(preview.corridorWidth)
+          ? preview.corridorWidth
+          : 56;
+      const halfW = Math.max(18, rawWidth * 0.5);
+      const ex = ox + dirX * len;
+      const ey = oy + dirY * len;
+
+      const x0L = ox + perpX * halfW;
+      const y0L = oy + perpY * halfW;
+      const x0R = ox - perpX * halfW;
+      const y0R = oy - perpY * halfW;
+      const x1L = ex + perpX * halfW;
+      const y1L = ey + perpY * halfW;
+      const x1R = ex - perpX * halfW;
+      const y1R = ey - perpY * halfW;
+
+      g.fillStyle(color, alpha * 0.24);
+      g.fillTriangle(x0L, y0L, x0R, y0R, x1L, y1L);
+      g.fillTriangle(x0R, y0R, x1R, y1R, x1L, y1L);
+
+      g.lineStyle(1.8, color, Math.min(0.92, alpha * 1.45));
+      g.lineBetween(x0L, y0L, x1L, y1L);
+      g.lineBetween(x0R, y0R, x1R, y1R);
+      g.lineBetween(x0L, y0L, x0R, y0R);
+      g.lineBetween(x1L, y1L, x1R, y1R);
+
+      // Subtle center guide axis & forward directional tip chevron
+      if (len > 32) {
+        g.lineStyle(1.2, COLOR_WARM_IVORY, Math.min(0.75, alpha * 1.15));
+        g.lineBetween(ox + dirX * 16, oy + dirY * 16, ex - dirX * 12, ey - dirY * 12);
+      }
+      const chevBackX = ex - dirX * 18;
+      const chevBackY = ey - dirY * 18;
+      const chevWing = Math.min(halfW * 0.65, 28);
+      g.lineStyle(2.0, COLOR_WARM_IVORY, Math.min(0.9, alpha * 1.55));
+      g.lineBetween(chevBackX + perpX * chevWing, chevBackY + perpY * chevWing, ex, ey);
+      g.lineBetween(chevBackX - perpX * chevWing, chevBackY - perpY * chevWing, ex, ey);
+    }
+
     if (preview.aoeRadius !== undefined && preview.aoeRadius > 0) {
       g.fillStyle(color, alpha * 0.28);
       drawRegularPolygon(g, tx, ty, preview.aoeRadius, 28, 0, true, false);
@@ -5503,6 +5565,45 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, x + cos * (r * 0.94), y + sin * (r * 0.94), 2.4, 4, unit.facing, true, false);
     }
 
+    // Wayweaver restrained star-shuttle (`织星梭`) armed cue: crisp celadon-ivory shuttle diamond on
+    // forward compass needle tip (strictly zero outer bloom, zero floating text spam!)
+    const wayweaverHint =
+      unit.heroId === 'wayweaver' ? heroHints?.wayweaverByUnitId?.get(unit.id) : undefined;
+    if (wayweaverHint?.shuttleReady) {
+      const tipStart = r * 1.06;
+      const tipMid = r * 1.28;
+      const tipEnd = r * 1.6;
+      const halfWing = 4.8;
+      g.fillStyle(0xa3e635, 0.98);
+      g.lineStyle(1.9, 0x060d18, 0.96);
+      drawRotatedQuad(
+        g,
+        x,
+        y,
+        cos,
+        sin,
+        tipEnd,
+        0,
+        tipMid,
+        -halfWing,
+        tipStart,
+        0,
+        tipMid,
+        halfWing,
+        true,
+        true,
+      );
+      g.lineStyle(1.4, 0xecfccb, 0.98);
+      g.lineBetween(
+        x + cos * (tipStart + 1.5),
+        y + sin * (tipStart + 1.5),
+        x + cos * (tipEnd - 1.5),
+        y + sin * (tipEnd - 1.5),
+      );
+      g.fillStyle(0xecfccb, 0.98);
+      drawRegularPolygon(g, x + cos * tipMid, y + sin * tipMid, 2.1, 4, unit.facing, true, false);
+    }
+
     // Active shield barrier ring
     if (unit.shield > 0) {
       g.lineStyle(2.8, 0xffe494, 0.94);
@@ -5568,6 +5669,31 @@ export class BattlefieldRenderer {
         }
         g.fillRect(px, stripY, pipW, 3);
       }
+    } else if (wayweaverHint) {
+      // Wayweaver restrained 32x3px 4-pip Star-Shuttle (`织星梭`) cadence strip above HP bar
+      const totalPips = clamp(Math.floor(wayweaverHint.attacksPerShuttle || 4), 1, 6);
+      const ready = wayweaverHint.shuttleReady;
+      const filledPips = ready
+        ? totalPips
+        : clamp(Math.floor(wayweaverHint.attacksTowardShuttle), 0, totalPips);
+      const pipW = 6;
+      const pipGap = 2.5;
+      const stripW = totalPips * pipW + (totalPips - 1) * pipGap;
+      const stripX = x - stripW * 0.5;
+      const stripY = barY - 5.5;
+      g.fillStyle(0x060a16, 0.9);
+      g.fillRect(stripX - 1.5, stripY - 1, stripW + 3, 5);
+      for (let p = 0; p < totalPips; p++) {
+        const px = stripX + p * (pipW + pipGap);
+        if (ready) {
+          g.fillStyle(p === totalPips - 1 ? 0xecfccb : 0xbef264, 0.98);
+        } else if (p < filledPips) {
+          g.fillStyle(0xa3e635, 0.95);
+        } else {
+          g.fillStyle(0x94a3b8, 0.3);
+        }
+        g.fillRect(px, stripY, pipW, 3);
+      }
     }
 
     if (unit.maxMana > 0) {
@@ -5580,7 +5706,7 @@ export class BattlefieldRenderer {
     }
 
     const labelText = unit.level !== undefined ? `${unit.name} Lv.${unit.level}` : unit.name;
-    const labelY = windplumeHint ? barY - 17 : barY - 11;
+    const labelY = windplumeHint || wayweaverHint ? barY - 17 : barY - 11;
     this.syncUnitLabel(unit.id, x, labelY, labelText, unit.isPlayer ? '#fff4cf' : '#cde4ff');
   }
 

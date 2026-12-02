@@ -2477,4 +2477,102 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders directional corridor aim preview and Wayweaver restrained 4-pip cadence / star-shuttle glint with zero earcut and zero text spam', () => {
+    const { scene, createdGraphics, createdTexts } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261242,
+      mode: 'standard_three_lane',
+      heroIds: ['wayweaver', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    const sumGeometry = () => {
+      const acc = { fillTriangle: 0, lineBetween: 0, earcutCalls: 0, fillPath: 0 };
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          fillTriangle: number;
+          lineBetween: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        acc.fillTriangle += c.fillTriangle;
+        acc.lineBetween += c.lineBetween;
+        acc.earcutCalls += c.earcutCalls;
+        acc.fillPath += c.fillPath;
+      }
+      return acc;
+    };
+
+    // Warmup frame (bakes static background once)
+    renderer.render(baseView, [], 1 / 60);
+
+    // 1. Baseline frame with point preview (no aoeRadius, no corridor) and unready Wayweaver hint (2/4 pips)
+    const beforeBase = sumGeometry();
+    renderer.render(
+      baseView,
+      [],
+      1 / 60,
+      {
+        origin: player.pos,
+        range: 460,
+        targetPos: { x: player.pos.x + 120, y: player.pos.y - 320 },
+        targetType: 'point',
+        color: 0xecfccb,
+        alpha: 0.42,
+      },
+      null,
+      {
+        wayweaverByUnitId: new Map([
+          [player.id, { attacksTowardShuttle: 2, attacksPerShuttle: 4, shuttleReady: false }],
+        ]),
+      },
+    );
+    const baseDelta = sumGeometry();
+    const baseLines = baseDelta.lineBetween - beforeBase.lineBetween;
+    const baseTris = baseDelta.fillTriangle - beforeBase.fillTriangle;
+
+    // 2. Directional corridor preview (Wayweaver E 460x130) + armed star-shuttle (`shuttleReady: true`)
+    const beforeDir = sumGeometry();
+    renderer.render(
+      baseView,
+      [],
+      1 / 60,
+      {
+        origin: player.pos,
+        range: 460,
+        targetPos: { x: player.pos.x + 120, y: player.pos.y - 320 },
+        targetType: 'direction',
+        corridorWidth: 130,
+        color: 0xecfccb,
+        alpha: 0.42,
+      },
+      null,
+      {
+        wayweaverByUnitId: new Map([
+          [player.id, { attacksTowardShuttle: 4, attacksPerShuttle: 4, shuttleReady: true }],
+        ]),
+      },
+    );
+    const afterDir = sumGeometry();
+    const dirLines = afterDir.lineBetween - beforeDir.lineBetween;
+    const dirTris = afterDir.fillTriangle - beforeDir.fillTriangle;
+
+    // Directional corridor adds 4 border rails + center axis + 2 tip chevron lines (+1 shuttle spine) = +8 lines,
+    // and fills corridor body + shuttle diamond with fillTriangle only (strictly zero earcut / fillPath!)
+    expect(dirLines).toBeGreaterThanOrEqual(baseLines + 7);
+    expect(dirTris).toBeGreaterThan(baseTris);
+    expect(afterDir.earcutCalls).toBe(0);
+    expect(afterDir.fillPath).toBe(0);
+
+    // Strictly zero ready-state floating text spam
+    const shuttleSpam = createdTexts.filter(
+      (t) => t.visible && (t.text.includes('织星梭') || t.text.includes('就绪')),
+    );
+    expect(shuttleSpam).toHaveLength(0);
+
+    renderer.destroy();
+  });
 });

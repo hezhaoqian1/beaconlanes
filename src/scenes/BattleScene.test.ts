@@ -1530,4 +1530,49 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     returnToHeroSelect.call(harness.scene);
     expect(startedPayloads[0]?.mutator).toBe('fragile_fortress');
   });
+
+  it('wires Wayweaver HeroRenderHints (shuttleReady cadence) and directional corridorWidth AimPreview in BattleScene', () => {
+    const harness = createSceneHarness(['wayweaver', 'ironwall', 'windplume'], 20261243);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const view = harness.world.getWorldView();
+    internal.latestView = view;
+
+    // 1. Hovering Wayweaver E (`折纬牵引`) produces directional corridor preview with exact width 130 & range 460
+    internal.hoveredSkill = 'E';
+    const buildAimPreview = internal.buildAimPreview as () => {
+      range: number;
+      targetType?: string;
+      corridorWidth?: number;
+    } | null;
+    const previewE = buildAimPreview.call(harness.scene);
+    expect(previewE).not.toBeNull();
+    expect(previewE?.targetType).toBe('direction');
+    expect(previewE?.range).toBe(460);
+    expect(previewE?.corridorWidth).toBe(130);
+
+    // 2. collectHeroRenderHints captures Wayweaver passive snapshot (unready -> armed after casting Q)
+    const collectHints = internal.collectHeroRenderHints as (v: SimWorldView) => {
+      wayweaverByUnitId?: ReadonlyMap<
+        number,
+        { attacksTowardShuttle: number; attacksPerShuttle: number; shuttleReady: boolean }
+      >;
+    } | null;
+    const hintsBefore = collectHints.call(harness.scene, view);
+    const playerHintBefore = hintsBefore?.wayweaverByUnitId?.get(view.playerHeroId);
+    expect(playerHintBefore).toBeDefined();
+    expect(playerHintBefore?.attacksPerShuttle).toBe(4);
+    expect(playerHintBefore?.shuttleReady).toBe(false);
+
+    const player = view.units.find((u) => u.id === view.playerHeroId)!;
+    harness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: player.id,
+      slot: 'Q',
+      targetPos: { x: player.pos.x, y: player.pos.y - 180 },
+    });
+    harness.world.step();
+    const afterView = harness.world.getWorldView();
+    const hintsAfter = collectHints.call(harness.scene, afterView);
+    expect(hintsAfter?.wayweaverByUnitId?.get(afterView.playerHeroId)?.shuttleReady).toBe(true);
+  });
 });
