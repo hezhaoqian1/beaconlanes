@@ -55,6 +55,19 @@ import {
   TIDEBREAKER_Q_END_RADIUS,
   TIDEBREAKER_R_HALF_WIDTH,
   TIDEBREAKER_R_RANGE,
+  WAYWEAVER_E_PULL_MAX_DISTANCE,
+  WAYWEAVER_E_RANGE,
+  WAYWEAVER_E_SELF_HASTE,
+  WAYWEAVER_Q_RADIUS,
+  WAYWEAVER_Q_RANGE,
+  WAYWEAVER_R_ALLY_AS_BY_RANK,
+  WAYWEAVER_R_DURATION_TICKS,
+  WAYWEAVER_R_RADIUS,
+  WAYWEAVER_R_RANGE,
+  WAYWEAVER_W_DURATION_TICKS,
+  WAYWEAVER_W_RADIUS,
+  WAYWEAVER_W_RANGE,
+  WAYWEAVER_W_TOWER_AS,
   WINDPLUME_PIERCING_SHOT_INTERVAL,
   WINDPLUME_W_RANGE_BONUS,
   computeDuskbellEPreview,
@@ -82,6 +95,10 @@ import {
   computeTidebreakerQPreview,
   computeTidebreakerRPreview,
   computeTidebreakerWPreview,
+  computeWayweaverEPreview,
+  computeWayweaverQPreview,
+  computeWayweaverRPreview,
+  computeWayweaverWPreview,
   computeWindplumeEPreview,
   computeWindplumeQPreview,
   computeWindplumeRPreview,
@@ -107,6 +124,7 @@ const ALL_SHOWCASE_HERO_IDS: readonly ShowcaseHeroId[] = [
   'nightswallow',
   'starspark',
   'lanternkeeper',
+  'wayweaver',
 ];
 
 /**
@@ -841,7 +859,9 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
           ? ['windplume', 'ironwall', 'lanternkeeper']
           : heroId === 'duskbell'
             ? ['duskbell', 'windplume']
-            : [heroId],
+            : heroId === 'wayweaver'
+              ? ['wayweaver', 'ironwall']
+              : [heroId],
     hooks: sandboxHooks,
   });
 
@@ -850,9 +870,15 @@ function resetBattle(level: number, heroId: ShowcaseHeroId = activeHeroId): void
   const playerId = latestView.playerHeroId;
   const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
 
-  if ((heroId === 'ironwall' || heroId === 'lanternkeeper' || heroId === 'duskbell') && tower) {
+  if (
+    (heroId === 'ironwall' ||
+      heroId === 'lanternkeeper' ||
+      heroId === 'duskbell' ||
+      heroId === 'wayweaver') &&
+    tower
+  ) {
     const anchorX = tower.pos.x + 86;
-    const anchorY = tower.pos.y - (heroId === 'lanternkeeper' ? 110 : 84);
+    const anchorY = tower.pos.y - (heroId === 'lanternkeeper' || heroId === 'wayweaver' ? 110 : 84);
     for (let i = 0; i < 900; i += 1) {
       const view = simWorld.getWorldView();
       const h = view.units.find((u) => u.id === playerId);
@@ -1065,6 +1091,31 @@ function ingestEvents(events: readonly SimEvent[]): void {
             const rDurSec = Math.round(DUSKBELL_R_DURATION_TICKS / SIM_TICK_RATE);
             showBanner(
               `◆ 巨钟镇岳！眩晕 ${dbSnap.lastRStunCount} 敌 · 展开 ${rDurSec}s 镇垣结界（友军-${Math.round(DUSKBELL_R_ALLY_DR * 100)}%伤） ◆`,
+            );
+          }
+        } else if (activeHeroId === 'wayweaver') {
+          const wwHero = getHeroUnit(latestView);
+          const wwSnap = heroSystem.getWayweaverSnapshot(playerId, wwHero?.alive ?? true);
+          if (ev.slot === 'Q') {
+            showBanner('◆ 经纬缚阵！0.35s 落纹禁锢 · 锁 2 敌触发 180 码友军齐袭 ◆');
+          } else if (ev.slot === 'W') {
+            const wDurSec = Math.round(WAYWEAVER_W_DURATION_TICKS / SIM_TICK_RATE);
+            showBanner(
+              `◆ 巡路策旗！${wDurSec}s 旗阵（友军提速 · 友塔+${Math.round(WAYWEAVER_W_TOWER_AS * 100)}%攻速 · 空/重甲破甲） ◆`,
+            );
+          } else if (ev.slot === 'E') {
+            showBanner(
+              `◆ 折纬牵引！横向聚拢 ${wwSnap.lastEPulledCount} 敌（最远 ${WAYWEAVER_E_PULL_MAX_DISTANCE} 码）· 自提速 +${Math.round(WAYWEAVER_E_SELF_HASTE * 100)}% ◆`,
+            );
+          } else if (ev.slot === 'R') {
+            const rDurSec = (WAYWEAVER_R_DURATION_TICKS / SIM_TICK_RATE).toFixed(1);
+            const rAsPct = Math.round(
+              (wwSnap.arrayBurstsOnExpire
+                ? WAYWEAVER_R_ALLY_AS_BY_RANK[1]!
+                : WAYWEAVER_R_ALLY_AS_BY_RANK[0]!) * 100,
+            );
+            showBanner(
+              `◆ 天枢驰援阵！跨路落阵定身 ${wwSnap.lastRRootedCount} 敌 · ${rDurSec}s 友军/友塔+${rAsPct}%攻速${wwSnap.arrayBurstsOnExpire ? ' · 蓄归枢余震' : ''} ◆`,
             );
           }
         } else if (activeHeroId === 'windplume') {
@@ -4287,6 +4338,448 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
   }
 }
 
+function drawWayweaverShapePreview(
+  hero: UnitState,
+  slot: SkillSlot,
+  _aimDir: Vec2,
+  alphaScale: number,
+  targetPosOverride?: Vec2,
+): void {
+  const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
+  const unitMap = new Map<EntityId, UnitState>();
+  for (const u of latestView.units) {
+    if (u.alive) unitMap.set(u.id, u);
+  }
+  ctx2d.save();
+
+  switch (slot) {
+    case 'Q': {
+      // 1:1 经纬缚阵：400 码施法半径 + 135 码禁锢圈 + 命中>=2 敌时 180 码齐袭激励环
+      const qPrev = computeWayweaverQPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.28 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([5, 7]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, WAYWEAVER_Q_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      if (qPrev.willTriggerRally) {
+        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.62 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.setLineDash([8, 5]);
+        ctx2d.beginPath();
+        ctx2d.arc(qPrev.center.x, qPrev.center.y, qPrev.rallyRadius, 0, Math.PI * 2);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+      }
+
+      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.18 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(qPrev.center.x, qPrev.center.y, qPrev.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.4;
+      ctx2d.stroke();
+
+      // 十字经纬刻度线
+      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.55 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.beginPath();
+      ctx2d.moveTo(qPrev.center.x - qPrev.radius * 0.72, qPrev.center.y);
+      ctx2d.lineTo(qPrev.center.x + qPrev.radius * 0.72, qPrev.center.y);
+      ctx2d.moveTo(qPrev.center.x, qPrev.center.y - qPrev.radius * 0.72);
+      ctx2d.lineTo(qPrev.center.x, qPrev.center.y + qPrev.radius * 0.72);
+      ctx2d.stroke();
+
+      for (const enemyId of qPrev.hitEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.6;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const allyId of qPrev.rallyAllyIds) {
+        const ally = unitMap.get(allyId);
+        if (!ally) continue;
+        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.2;
+        ctx2d.beginPath();
+        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'W': {
+      // 1:1 巡路策旗：420 码施法半径 + 185 码策旗领域（友军/友塔增益 + 空/重甲破甲）
+      const wPrev = computeWayweaverWPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.28 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([5, 7]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, WAYWEAVER_W_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.4;
+      ctx2d.stroke();
+
+      for (const towerId of wPrev.allyTowerIds) {
+        const tower = unitMap.get(towerId);
+        if (!tower) continue;
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.8;
+        ctx2d.beginPath();
+        ctx2d.arc(tower.pos.x, tower.pos.y, tower.radius + 9, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const allyId of wPrev.allyUnitIds) {
+        const ally = unitMap.get(allyId);
+        if (!ally) continue;
+        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.2;
+        ctx2d.beginPath();
+        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      const shredSet = new Set(wPrev.armorShredEnemyIds);
+      for (const enemyId of wPrev.hitEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        const isShred = shredSet.has(enemyId);
+        ctx2d.strokeStyle = isShred
+          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(163, 230, 53, ${(0.85 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = isShred ? 2.8 : 2.0;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'E': {
+      // 1:1 折纬牵引：460×130 廊道 + 垂直向中轴聚拢提示
+      const ePrev = computeWayweaverEPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      const ang = Math.atan2(ePrev.direction.y, ePrev.direction.x);
+      ctx2d.save();
+      ctx2d.translate(ePrev.start.x, ePrev.start.y);
+      ctx2d.rotate(ang);
+      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.fillRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
+      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
+
+      // 中心纬线与向内牵引短矢
+      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.75 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.6;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.moveTo(0, 0);
+      ctx2d.lineTo(ePrev.range, 0);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const lx = ePrev.range * frac;
+        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.7 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.beginPath();
+        ctx2d.moveTo(lx, -ePrev.halfWidth + 8);
+        ctx2d.lineTo(lx, -14);
+        ctx2d.moveTo(lx, ePrev.halfWidth - 8);
+        ctx2d.lineTo(lx, 14);
+        ctx2d.stroke();
+      }
+      ctx2d.restore();
+
+      const pullSet = new Set(ePrev.pullableEnemyIds);
+      for (const enemyId of ePrev.hitEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        const canPull = pullSet.has(enemyId);
+        ctx2d.strokeStyle = canPull
+          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(163, 230, 53, ${(0.82 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = canPull ? 2.6 : 2.0;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+    case 'R': {
+      // 1:1 天枢驰援阵：920 码跨路施法半径 + 240 码落阵（定身+双抗削减+友军/友塔攻速阵）
+      const rPrev = computeWayweaverRPreview(
+        hero,
+        latestView.units,
+        worldTarget,
+        latestView.mapWidth,
+        latestView.mapHeight,
+      );
+      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.24 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.5;
+      ctx2d.setLineDash([7, 9]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.range, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.15 * alphaScale).toFixed(3)})`;
+      ctx2d.beginPath();
+      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 2.8;
+      ctx2d.stroke();
+
+      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.72 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.8;
+      ctx2d.setLineDash([10, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius * 0.72, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
+      for (const enemyId of rPrev.hitEnemyIds) {
+        const enemy = unitMap.get(enemyId);
+        if (!enemy) continue;
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.8;
+        ctx2d.beginPath();
+        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const towerId of rPrev.allyTowerIds) {
+        const tower = unitMap.get(towerId);
+        if (!tower) continue;
+        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.95 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.8;
+        ctx2d.beginPath();
+        ctx2d.arc(tower.pos.x, tower.pos.y, tower.radius + 10, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      for (const allyId of rPrev.allyUnitIds) {
+        const ally = unitMap.get(allyId);
+        if (!ally) continue;
+        ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.92 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.4;
+        ctx2d.beginPath();
+        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 8, 0, Math.PI * 2);
+        ctx2d.stroke();
+      }
+      break;
+    }
+  }
+  ctx2d.restore();
+}
+
+function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState): void {
+  if (hero.heroId !== 'wayweaver') {
+    return;
+  }
+  const worldTarget = screenToWorld(mouseScreen);
+  const wwSnap = heroSystem.getWayweaverSnapshot(hero.id, hero.alive);
+
+  // 1) Active W「巡路策旗」countdown ring + pill
+  if (wwSnap.bannerActive && wwSnap.bannerPos) {
+    const remSec = Math.max(0.1, wwSnap.bannerRemainingSeconds);
+    const totalSec = Math.max(0.1, wwSnap.bannerTotalDurationSeconds || 5.0);
+    const ratio = Math.max(0, Math.min(1, remSec / totalSec));
+    ctx2d.save();
+    ctx2d.strokeStyle = '#a3e635';
+    ctx2d.lineWidth = 3.5;
+    ctx2d.beginPath();
+    ctx2d.arc(
+      wwSnap.bannerPos.x,
+      wwSnap.bannerPos.y,
+      WAYWEAVER_W_RADIUS + 6,
+      -Math.PI / 2,
+      -Math.PI / 2 + Math.PI * 2 * ratio,
+    );
+    ctx2d.stroke();
+    ctx2d.restore();
+
+    const rimY = Math.max(camY - VIEW_H * 0.5 + 72, wwSnap.bannerPos.y - WAYWEAVER_W_RADIUS + 20);
+    drawOverlayPillLabel(
+      `巡路策旗 ${remSec.toFixed(1)}s · 友塔+${Math.round(WAYWEAVER_W_TOWER_AS * 100)}%攻速`,
+      wwSnap.bannerPos.x,
+      rimY,
+      '#ecfccb',
+      'rgba(163, 230, 53, 0.92)',
+    );
+  }
+
+  // 2) Active R「天枢驰援阵」radial countdown ring + pill
+  if (wwSnap.activeArrays > 0) {
+    const arrZone = view.zones.find((z) => z.label === '天枢驰援阵' && z.sourceId === hero.id);
+    if (arrZone) {
+      const remSec = Math.max(0.1, wwSnap.arrayRemainingSeconds);
+      const totalSec = Math.max(0.1, wwSnap.arrayTotalDurationSeconds || 4.5);
+      const ratio = Math.max(0, Math.min(1, remSec / totalSec));
+      ctx2d.save();
+      ctx2d.strokeStyle = wwSnap.arrayBurstsOnExpire && remSec <= 0.85 ? '#f2b84b' : '#ecfccb';
+      ctx2d.lineWidth = 4;
+      ctx2d.beginPath();
+      ctx2d.arc(
+        arrZone.pos.x,
+        arrZone.pos.y,
+        arrZone.radius + 7,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * ratio,
+      );
+      ctx2d.stroke();
+      ctx2d.restore();
+
+      const rimY = Math.max(camY - VIEW_H * 0.5 + 72, arrZone.pos.y - arrZone.radius + 24);
+      drawOverlayPillLabel(
+        `天枢驰援阵 ${remSec.toFixed(1)}s${wwSnap.arrayBurstsOnExpire ? '（蓄归枢余震）' : ''}`,
+        arrZone.pos.x,
+        rimY,
+        '#fde68a',
+        'rgba(163, 230, 53, 0.94)',
+      );
+    }
+  }
+
+  if (!hero.alive) {
+    return;
+  }
+
+  // 3) 克制型 4 格「经纬余脉·织星梭」节奏条（满 4 或施法后亮起玉辉金边）
+  const pipCount = wwSnap.attacksPerShuttle;
+  const pipW = 8;
+  const pipH = 4;
+  const pipGap = 3;
+  const totalW = pipCount * pipW + (pipCount - 1) * pipGap;
+  const startX = hero.pos.x - totalW * 0.5;
+  const pipY = hero.pos.y - hero.radius - 23;
+  ctx2d.save();
+  for (let i = 0; i < pipCount; i += 1) {
+    const lit = wwSnap.shuttleReady || i < wwSnap.attacksTowardShuttle;
+    ctx2d.fillStyle = wwSnap.shuttleReady
+      ? '#f2b84b'
+      : lit
+        ? '#a3e635'
+        : 'rgba(15, 23, 42, 0.85)';
+    ctx2d.strokeStyle = lit ? '#ecfccb' : 'rgba(148, 163, 184, 0.5)';
+    ctx2d.lineWidth = 1;
+    ctx2d.fillRect(startX + i * (pipW + pipGap), pipY, pipW, pipH);
+    ctx2d.strokeRect(startX + i * (pipW + pipGap), pipY, pipW, pipH);
+  }
+  ctx2d.restore();
+
+  // 4) Hover tactical single-pill summaries (1:1 with computeWayweaverQ/W/E/RPreview)
+  const heroLv = hero.level ?? 1;
+  const clampPillY = (rawY: number) =>
+    Math.max(camY - VIEW_H * 0.5 + 80, Math.min(camY + VIEW_H * 0.5 - 32, rawY));
+  if (hoveredSkill === 'Q') {
+    const qPrev = computeWayweaverQPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    const label = `经纬缚阵 ${WAYWEAVER_Q_RADIUS}码 · 禁锢 ${qPrev.hitEnemyIds.length}敌${qPrev.willTriggerRally ? ` · 齐袭激励 ${qPrev.rallyAllyIds.length}友` : ''}`;
+    drawOverlayPillLabel(
+      label,
+      qPrev.center.x,
+      clampPillY(qPrev.center.y - WAYWEAVER_Q_RADIUS - 14),
+      '#ecfccb',
+      'rgba(163, 230, 53, 0.94)',
+    );
+  } else if (hoveredSkill === 'W') {
+    const wPrev = computeWayweaverWPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    const parts: string[] = [`巡路策旗 ${WAYWEAVER_W_RADIUS}码`];
+    if (wPrev.allyUnitIds.length > 0) parts.push(`增幅 ${wPrev.allyUnitIds.length}友`);
+    if (wPrev.allyTowerIds.length > 0) {
+      parts.push(`友塔+${Math.round(WAYWEAVER_W_TOWER_AS * 100)}%攻速`);
+    }
+    if (wPrev.armorShredEnemyIds.length > 0) {
+      parts.push(`破甲 ${wPrev.armorShredEnemyIds.length}空/重`);
+    }
+    drawOverlayPillLabel(
+      parts.join(' · '),
+      wPrev.center.x,
+      clampPillY(wPrev.center.y - WAYWEAVER_W_RADIUS - 14),
+      '#ecfccb',
+      'rgba(163, 230, 53, 0.94)',
+    );
+  } else if (hoveredSkill === 'E') {
+    const ePrev = computeWayweaverEPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    const eLabel =
+      heroLv < 2
+        ? `折纬牵引 · E 2级解锁（${WAYWEAVER_E_RANGE}码牵引廊道）`
+        : `折纬牵引 ${WAYWEAVER_E_RANGE}码 · 命中 ${ePrev.hitEnemyIds.length}敌 · 拉拢 ${ePrev.pullableEnemyIds.length}敌`;
+    drawOverlayPillLabel(
+      eLabel,
+      hero.pos.x + ePrev.direction.x * 190,
+      clampPillY(hero.pos.y + ePrev.direction.y * 190 - 24),
+      '#fde68a',
+      'rgba(163, 230, 53, 0.94)',
+    );
+  } else if (hoveredSkill === 'R') {
+    const rPrev = computeWayweaverRPreview(
+      hero,
+      view.units,
+      worldTarget,
+      view.mapWidth,
+      view.mapHeight,
+    );
+    const rLabel =
+      heroLv < 6
+        ? `天枢驰援阵 · R 6级解锁（${WAYWEAVER_R_RANGE}码跨路驰援）`
+        : `天枢驰援阵 ${WAYWEAVER_R_RADIUS}码 · 定身 ${rPrev.hitEnemyIds.length}敌 · 增幅 ${rPrev.allyUnitIds.length}友/${rPrev.allyTowerIds.length}塔`;
+    drawOverlayPillLabel(
+      rLabel,
+      rPrev.center.x,
+      clampPillY(rPrev.center.y - WAYWEAVER_R_RADIUS - 14),
+      '#fde68a',
+      'rgba(242, 184, 75, 0.94)',
+    );
+  }
+}
+
 function drawSkillShapePreview(
   hero: UnitState,
   heroId: ShowcaseHeroId,
@@ -4302,6 +4795,10 @@ function drawSkillShapePreview(
   }
   if (heroId === 'duskbell') {
     drawDuskbellShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
+    return;
+  }
+  if (heroId === 'wayweaver') {
+    drawWayweaverShapePreview(hero, slot, aimDir, alphaScale, targetPosOverride);
     return;
   }
   if (heroId === 'tidebreaker') {
@@ -4720,6 +5217,40 @@ function drawWorld(): void {
       : `#${z.color.toString(16).padStart(6, '0')}`;
     ctx2d.save();
 
+    if (z.label === '天枢驰援阵' || z.label === '巡路策旗') {
+      // Wayweaver W/R: Restrained celadon-jade astrolabe阵法 ring + rotating inner meridian ring
+      const isUlt = z.label === '天枢驰援阵';
+      ctx2d.globalAlpha = isUlt ? 0.14 : 0.11;
+      ctx2d.fillStyle = '#a3e635';
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      ctx2d.globalAlpha = 0.85;
+      ctx2d.strokeStyle = isUlt ? '#f2b84b' : '#a3e635';
+      ctx2d.lineWidth = isUlt ? 2.8 : 2.2;
+      ctx2d.beginPath();
+      ctx2d.arc(z.pos.x, z.pos.y, z.radius, 0, Math.PI * 2);
+      ctx2d.stroke();
+
+      ctx2d.globalAlpha = 0.5;
+      ctx2d.strokeStyle = '#ecfccb';
+      ctx2d.lineWidth = 1.5;
+      ctx2d.setLineDash([10, 8]);
+      ctx2d.beginPath();
+      ctx2d.arc(
+        z.pos.x,
+        z.pos.y,
+        z.radius * 0.72,
+        elapsedTime * (isUlt ? 0.45 : -0.35),
+        elapsedTime * (isUlt ? 0.45 : -0.35) + Math.PI * 2,
+      );
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.restore();
+      continue;
+    }
+
     if (z.label === '镇垣结界') {
       // Duskbell R: Restrained translucent bronze-jade circular sanctuary + inner bell ring
       ctx2d.globalAlpha = 0.12;
@@ -5132,6 +5663,8 @@ function drawWorld(): void {
       drawIronwallPredictabilityOverlay(view, hero);
     } else if (activeHeroId === 'duskbell') {
       drawDuskbellPredictabilityOverlay(view, hero);
+    } else if (activeHeroId === 'wayweaver') {
+      drawWayweaverPredictabilityOverlay(view, hero);
     } else if (activeHeroId === 'windplume') {
       drawWindplumePredictabilityOverlay(view, hero);
     }
@@ -5354,6 +5887,35 @@ function drawUnit(u: UnitState): void {
       ctx2d.fillStyle = COLOR_WARM_IVORY;
       ctx2d.beginPath();
       ctx2d.arc(0, r * 0.78, r * 0.22, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.restore();
+    } else if (u.silhouette === 'compass' || u.heroId === 'wayweaver') {
+      // Wayweaver celestial astrolabe compass silhouette (upright ring + cardinal brass ticks + ivory needle)
+      ctx2d.save();
+      ctx2d.rotate(-u.facing);
+      ctx2d.fillStyle = 'rgba(163, 230, 53, 0.28)';
+      ctx2d.strokeStyle = accent;
+      ctx2d.lineWidth = 2.6;
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, r * 0.94, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.stroke();
+      ctx2d.strokeStyle = COLOR_AMBER_GOLD;
+      ctx2d.lineWidth = 2;
+      for (let k = 0; k < 4; k += 1) {
+        const a = (k * Math.PI) / 2;
+        ctx2d.beginPath();
+        ctx2d.moveTo(Math.cos(a) * r * 0.62, Math.sin(a) * r * 0.62);
+        ctx2d.lineTo(Math.cos(a) * r * 1.12, Math.sin(a) * r * 1.12);
+        ctx2d.stroke();
+      }
+      ctx2d.fillStyle = COLOR_WARM_IVORY;
+      ctx2d.beginPath();
+      ctx2d.moveTo(0, -r * 0.72);
+      ctx2d.lineTo(r * 0.24, 0);
+      ctx2d.lineTo(0, r * 0.72);
+      ctx2d.lineTo(-r * 0.24, 0);
+      ctx2d.closePath();
       ctx2d.fill();
       ctx2d.restore();
     } else if (u.silhouette === 'shield') {
@@ -5656,6 +6218,10 @@ function syncHud(): void {
     duskbell:
       hero && activeHeroId === 'duskbell'
         ? heroSystem.getDuskbellSnapshot(hero.id)
+        : undefined,
+    wayweaver:
+      hero && activeHeroId === 'wayweaver'
+        ? heroSystem.getWayweaverSnapshot(hero.id, hero.alive)
         : undefined,
   });
   if (vm) {
@@ -6019,6 +6585,50 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
     if (!hero || activeHeroId !== 'duskbell') return null;
     return computeDuskbellRPreview(hero, screenToWorld(mouseScreen), latestView.units);
   },
+  getWayweaverQPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'wayweaver') return null;
+    return computeWayweaverQPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+    );
+  },
+  getWayweaverWPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'wayweaver') return null;
+    return computeWayweaverWPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+    );
+  },
+  getWayweaverEPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'wayweaver') return null;
+    return computeWayweaverEPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+    );
+  },
+  getWayweaverRPreview: () => {
+    const hero = getHeroUnit(latestView);
+    if (!hero || activeHeroId !== 'wayweaver') return null;
+    return computeWayweaverRPreview(
+      hero,
+      latestView.units,
+      screenToWorld(mouseScreen),
+      latestView.mapWidth,
+      latestView.mapHeight,
+    );
+  },
   getState: () => {
     const hero = getHeroUnit(latestView);
     const tower = latestView.units.find((u) => u.kind === 'tower' && u.team === 'ally');
@@ -6059,6 +6669,10 @@ document.getElementById('btn-lv12')?.addEventListener('click', (e) => {
       duskbell:
         hero && activeHeroId === 'duskbell'
           ? heroSystem.getDuskbellSnapshot(hero.id)
+          : null,
+      wayweaver:
+        hero && activeHeroId === 'wayweaver'
+          ? heroSystem.getWayweaverSnapshot(hero.id, hero.alive)
           : null,
       enemyCount: latestView.units.filter((u) => u.alive && u.team === 'enemy').length,
       zoneCount: latestView.zones.length,

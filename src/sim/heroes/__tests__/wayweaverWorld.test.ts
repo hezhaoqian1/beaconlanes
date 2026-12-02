@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { getHeroDefinition } from '../../../data/heroes';
 import { SIM_TICK_RATE } from '../../contracts';
 import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
-import { syncHeroUnitStats } from '../leveling';
+import { getXpToNextLevel, syncHeroUnitStats } from '../leveling';
 import {
   WAYWEAVER_PASSIVE_BONUS_RANGE,
   WAYWEAVER_R_ALLY_AS_BY_RANK,
   WAYWEAVER_R_DURATION_TICKS,
+  WAYWEAVER_R_SHRED_RATIO_BY_RANK,
   WAYWEAVER_W_TOWER_AS,
 } from '../wayweaver';
 
@@ -15,20 +17,60 @@ describe('Wayweaver (织路师 · 经纬司阵) real SimWorld integration', () =
   it('syncs +35 attackRange live, fuses void_prism shred, isolates beacon_horn tower AS after R expires, and replays deterministically', () => {
     const heroSystem = createHeroSystem();
     let configured = false;
+    let testedVoidPrismFusion = false;
+    let mrShredStatusCountAfterR = -1;
+    let mrShredMagAfterR = -1;
+    let mrShredExpectedStrong = -1;
+
     const wrappedHooks = {
       ...heroSystem.hooks,
-      onHeroTick(ctx: Parameters<NonNullable<typeof heroSystem.hooks.onHeroTick>>[0], hero: Parameters<NonNullable<typeof heroSystem.hooks.onHeroTick>>[1]) {
+      onHeroTick(
+        ctx: Parameters<NonNullable<typeof heroSystem.hooks.onHeroTick>>[0],
+        hero: Parameters<NonNullable<typeof heroSystem.hooks.onHeroTick>>[1],
+      ) {
         if (!configured && hero.isPlayer && hero.heroId === 'wayweaver') {
           configured = true;
           const midOuterLive = ctx.world.units.find(
             (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
           )!;
           heroSystem.grantXp(hero, 9000);
-          hero.items = ['beacon_horn', 'chronicle_codex', 'void_prism', 'warden_mantle'];
+          hero.items = [...getHeroDefinition('wayweaver').recommendedItems];
           syncHeroUnitStats(hero);
           hero.hp = hero.maxHp;
           hero.mana = hero.maxMana;
           hero.pos = { x: midOuterLive.pos.x, y: midOuterLive.pos.y + 80 };
+        }
+        // Once Wave 1 enemies arrive near mid outer tower, verify live void_prism + R same-source MR shred fusion
+        if (
+          configured &&
+          !testedVoidPrismFusion &&
+          hero.isPlayer &&
+          hero.heroId === 'wayweaver' &&
+          ctx.world.phase === 'wave'
+        ) {
+          const liveEnemy = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+          );
+          if (liveEnemy) {
+            const enemyRef = ctx.getUnit(liveEnemy.id);
+            if (enemyRef) {
+              testedVoidPrismFusion = true;
+              enemyRef.maxHp = 5000;
+              enemyRef.hp = 5000;
+              enemyRef.magicResist = 80;
+              enemyRef.pos = { x: hero.pos.x, y: hero.pos.y - 120 };
+              // Reset R cooldown cleanly to cast R directly onto the live enemy while equipping void_prism
+              hero.mana = hero.maxMana;
+              if (hero.skillCooldownTicks) hero.skillCooldownTicks.R = 0;
+              heroSystem.hooks.onHeroSkillCast?.(ctx, hero, 'R', { ...enemyRef.pos });
+              const mrShreds = enemyRef.statuses.filter(
+                (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+              );
+              mrShredStatusCountAfterR = mrShreds.length;
+              mrShredMagAfterR = mrShreds[0]?.magnitude ?? -1;
+              mrShredExpectedStrong = enemyRef.magicResist * WAYWEAVER_R_SHRED_RATIO_BY_RANK[1]!;
+            }
+          }
         }
         return heroSystem.hooks.onHeroTick?.(ctx, hero);
       },
@@ -92,6 +134,16 @@ describe('Wayweaver (织路师 · 经纬司阵) real SimWorld integration', () =
     expect(postExpiryTowerAs).toHaveLength(1);
     expect(postExpiryTowerAs[0]!.magnitude).toBeCloseTo(0.12, 4);
 
+    // Start Wave 1 and step until live void_prism + R same-source MR shred fusion assertion fires
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !testedVoidPrismFusion; i += 1) {
+      world.step();
+    }
+    expect(testedVoidPrismFusion).toBe(true);
+    // Same-source MR shred must fuse into 1 entry holding R's stronger 25% shred (20), NEVER double-stacking or downgrading to void_prism's 15% (12)!
+    expect(mrShredStatusCountAfterR).toBe(1);
+    expect(mrShredMagAfterR).toBeCloseTo(mrShredExpectedStrong, 4);
+
     // Deterministic replay check across two identical 15s runs with Wayweaver
     const runOnce = () => {
       const hs = createHeroSystem();
@@ -139,7 +191,113 @@ describe('Wayweaver (织路师 · 经纬司阵) real SimWorld integration', () =
     }
     expect(wayweaverCastCount).toBeGreaterThanOrEqual(1);
 
-    // Verify player-controlled Wayweaver W on tower + dormant beast aura isolation
+    // Advance into Wave 6 to verify out-of-leash W/R casts AND in-leash periodic W/R pulses + Lv12 expiry NEVER provoke dormant Woodland Night Beast
+    const beastSys = createHeroSystem();
+    let placedAtWave6 = false;
+    let placedTick = -1;
+    let movedCloserAfterCast = false;
+    let beastDirSign = -1;
+    let beastId = -1;
+    let beastMaxHp = 0;
+    let beastDamaged = false;
+    let beastGotStatus = false;
+
+    const beastWorld = new SimWorld({
+      seed: 6608,
+      mode: 'standard_three_lane',
+      heroIds: ['wayweaver', 'ironwall', 'windplume'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...beastSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 99999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return undefined;
+          }
+          if (
+            hero.isPlayer &&
+            !placedAtWave6 &&
+            ctx.world.wave === 6 &&
+            ctx.world.phase === 'wave'
+          ) {
+            const beast = ctx.world.units.find(
+              (u) => u.alive && u.kind === 'beast' && u.team === 'neutral',
+            );
+            if (beast) {
+              placedAtWave6 = true;
+              placedTick = ctx.world.tick;
+              beastId = beast.id;
+              beastMaxHp = beast.maxHp;
+              beastDirSign = beast.pos.x > ctx.world.mapWidth * 0.5 ? -1 : 1;
+              while ((hero.level ?? 1) < 12) {
+                beastSys.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+              }
+              hero.hp = hero.maxHp;
+              hero.mana = hero.maxMana;
+              // Park companions safely away from the lair so only Wayweaver's W/R are under test
+              for (const u of ctx.world.units) {
+                if (u.alive && u.kind === 'hero' && !u.isPlayer) {
+                  const compLive = ctx.getUnit(u.id);
+                  if (compLive) compLive.pos = { x: 100, y: 1200 };
+                }
+              }
+              // Cast W & R from outside BEAST_LEASH_ATTACKER_RADIUS (370 > 315) aimed 60px from dormant beast
+              hero.pos = { x: beast.pos.x + beastDirSign * 370, y: beast.pos.y };
+              const aimNearBeast = { x: beast.pos.x + beastDirSign * 60, y: beast.pos.y };
+              beastSys.hooks.onHeroSkillCast?.(ctx, hero, 'W', aimNearBeast);
+              beastSys.hooks.onHeroSkillCast?.(ctx, hero, 'R', aimNearBeast);
+            }
+          } else if (
+            hero.isPlayer &&
+            placedAtWave6 &&
+            !movedCloserAfterCast &&
+            ctx.world.tick >= placedTick + 1
+          ) {
+            const beast = ctx.world.units.find((u) => u.id === beastId);
+            if (beast) {
+              // Step inside leash (180 <= 315, outside 115 lair proximity) so periodic W/R auras, DoT pulses, and Lv12 expiry prove { isPassiveAura: true } skips dormant beast!
+              movedCloserAfterCast = true;
+              hero.pos = { x: beast.pos.x + beastDirSign * 180, y: beast.pos.y };
+            }
+          }
+          return beastSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let i = 0; i < 35000; i += 1) {
+      if (beastWorld.getReadOnlyWorldView().phase === 'prep') {
+        beastWorld.enqueueCommand({ type: 'start_wave_early' });
+      }
+      beastWorld.step();
+      if (placedAtWave6) {
+        // Step 5.5s (330 ticks) past full W (5s) + R (4.5s + Lv12 expiry) duration to verify all pulses & expiry burst skip dormant beast!
+        for (let k = 0; k < Math.round(5.5 * SIM_TICK_RATE); k += 1) {
+          beastWorld.step();
+          const b = beastWorld.getReadOnlyWorldView().units.find((u) => u.id === beastId);
+          if (b) {
+            if (b.hp < beastMaxHp) beastDamaged = true;
+            if (b.statuses.length > 0) beastGotStatus = true;
+          }
+        }
+        break;
+      }
+    }
+    expect(placedAtWave6).toBe(true);
+    expect(movedCloserAfterCast).toBe(true);
+    expect(beastDamaged).toBe(false);
+    expect(beastGotStatus).toBe(false);
+
+    // Verify player-controlled Wayweaver W on tower grants exact WAYWEAVER_W_TOWER_AS buff
     const wwSys = createHeroSystem();
     const w2 = new SimWorld({
       seed: 20261203,
