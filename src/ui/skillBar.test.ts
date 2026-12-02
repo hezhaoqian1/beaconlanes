@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { toContractSilhouette } from '../data/contractsAdapter';
 import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import {
   SIM_TICK_RATE,
@@ -2163,7 +2162,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         makeHeroUnit({
           heroId: hero.id,
           name: hero.name,
-          silhouette: toContractSilhouette(hero.silhouette),
+          silhouette: hero.silhouette,
           level: liveInput.level,
           hp: liveInput.maxHp,
           maxHp: liveInput.maxHp,
@@ -2299,7 +2298,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
           makeHeroUnit({
             heroId: hero.id,
             name: hero.name,
-            silhouette: toContractSilhouette(hero.silhouette),
+            silhouette: hero.silhouette,
             level: 6,
           }),
         )!;
@@ -2403,7 +2402,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     const wwHero = makeHeroUnit({
       heroId: 'wayweaver',
       name: wwDef.name,
-      silhouette: toContractSilhouette(wwDef.silhouette),
+      silhouette: wwDef.silhouette,
       level: 12,
       hp: 1600,
       maxHp: 1600,

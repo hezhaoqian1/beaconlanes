@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { toContractSilhouette } from '../../../data/contractsAdapter';
 import { getHeroDefinition } from '../../../data/heroes';
 import {
   SIM_TICK_RATE,
@@ -117,7 +116,7 @@ function createWayweaverHero(
     accentColor: 0xa3e635,
     name: def.name,
     heroId: 'wayweaver',
-    silhouette: toContractSilhouette(def.silhouette),
+    silhouette: def.silhouette,
     isPlayer: id === 1,
     level,
     xp: 0,

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { toContractSilhouette } from '../../../data/contractsAdapter';
 import { getHeroDefinition } from '../../../data/heroes';
 import {
   SIM_TICK_RATE,
@@ -96,7 +95,7 @@ function createHeroUnit(
     accentColor: 0xfde047,
     name: def.name,
     heroId,
-    silhouette: toContractSilhouette(def.silhouette),
+    silhouette: def.silhouette,
     isPlayer: id === 1,
     level,
     xp: 0,
