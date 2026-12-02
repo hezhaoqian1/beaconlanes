@@ -200,7 +200,9 @@ describe('Optional Battlefield Mutators (mutator.ts & SimWorld integration)', ()
     });
     expect(bloodAllyDealt).toBeCloseTo(baseAllyDealt * 1.1, 3);
 
-    // 3. swift_bounty: enemy minions spawn with +8% moveSpeed and +100 starting gold
+    // 3. swift_bounty: enemy minions spawn with +6% moveSpeed and +100 starting gold
+    const swiftCfg = getMutatorConfig('swift_bounty');
+    expect(swiftCfg.enemyMoveSpeedMult).toBe(1.06);
     const swiftWorld = new SimWorld({
       seed: 20261221,
       mode: 'standard_three_lane',
@@ -222,7 +224,7 @@ describe('Optional Battlefield Mutators (mutator.ts & SimWorld integration)', ()
     const swiftMelee = swiftWorld
       .getWorldView()
       .units.find((u) => u.team === 'enemy' && u.minionArchetype === 'melee')!;
-    expect(swiftMelee.moveSpeed).toBe(Math.round(baseMelee.moveSpeed * 1.08));
+    expect(swiftMelee.moveSpeed).toBe(Math.round(baseMelee.moveSpeed * 1.06));
 
     // 4. Deterministic replay bit-identity across all 4 active mutators
     for (const mutator of ACTIVE_MUTATORS) {
