@@ -1,6 +1,7 @@
 import type Phaser from 'phaser';
 import {
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type EntityId,
   type GamePhase,
   type HeroSilhouette,
@@ -18,9 +19,34 @@ import {
   TWIN_ALTAR_SPEC,
 } from '../sim/lanes/map.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
+import { DOCTRINE_PARAMS, getDoctrineConfig } from '../sim/core/doctrine.ts';
 import { isRiftCaller, isRiftWisp, isSpireHexer } from '../sim/lanes/units.ts';
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import type { OnboardingWorldCue } from './onboardingGuide.ts';
+
+const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
+const DOCTRINE_SOURCE_GROVE_TOWER_HEAL: EntityId = -9107;
+
+function parseHexColor(hex: string, fallback: number): number {
+  if (!/^#?[0-9a-fA-F]{6}$/.test(hex)) {
+    return fallback;
+  }
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  return Number.parseInt(clean, 16);
+}
+
+function hasActiveDoctrine(view: SimWorldView, id: BattlefieldDoctrineId): boolean {
+  const active = view.doctrines?.active;
+  if (!active || active.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < active.length; i++) {
+    if (active[i] === id) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface AimPreviewState {
   origin: Vec2;
@@ -477,6 +503,7 @@ export class BattlefieldRenderer {
   private readonly heroFacings = new Map<EntityId, number>();
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
   private readonly heroMaxInvulnTicks = new Map<EntityId, number>();
+  private readonly prevAmbushHasteIds = new Set<EntityId>();
   private readonly trackedDetonationZones = new Map<EntityId, TrackedDetonationZone>();
   private readonly activeZoneIdsScratch = new Set<EntityId>();
   private readonly seenCalloutZoneIds = new Set<EntityId>();
@@ -577,6 +604,7 @@ export class BattlefieldRenderer {
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
+    this.prevAmbushHasteIds.clear();
     this.trackedDetonationZones.clear();
     this.activeZoneIdsScratch.clear();
 
@@ -720,6 +748,56 @@ export class BattlefieldRenderer {
           prev.y = u.pos.y;
         } else {
           this.prevHeroPositions.set(u.id, { x: u.pos.x, y: u.pos.y });
+        }
+        if (u.team === 'ally') {
+          let hasAmbushHaste = false;
+          if (u.alive) {
+            for (let s = 0; s < u.statuses.length; s++) {
+              const st = u.statuses[s];
+              if (
+                st.kind === 'haste' &&
+                st.sourceId === DOCTRINE_SOURCE_AMBUSH_HASTE &&
+                st.remainingTicks > 0
+              ) {
+                hasAmbushHaste = true;
+                break;
+              }
+            }
+          }
+          const hadAmbushHaste = this.prevAmbushHasteIds.has(u.id);
+          if (hasAmbushHaste && !hadAmbushHaste) {
+            this.prevAmbushHasteIds.add(u.id);
+            const isHeroVisible =
+              u.id === view.playerHeroId ||
+              (u.pos.x >= minX && u.pos.x <= maxX && u.pos.y >= minY && u.pos.y <= maxY);
+            if (isHeroVisible) {
+              this.spawnEffect({
+                kind: 'ring',
+                x: u.pos.x,
+                y: u.pos.y,
+                endX: u.pos.x,
+                endY: u.pos.y,
+                angle: 0,
+                startRadius: 16,
+                endRadius: 84,
+                color: 0x63dcf2,
+                duration: 0.48,
+              });
+              if (!this.hasRecentNearbyFloatingLabel('✦ 踏林奔袭!', u.pos.x, u.pos.y - 52)) {
+                this.spawnFloatingText(
+                  u.pos.x,
+                  u.pos.y - 52,
+                  '✦ 踏林奔袭!',
+                  '#8cf7dc',
+                  1.12,
+                  1.1,
+                  u.id === view.playerHeroId,
+                );
+              }
+            }
+          } else if (!hasAmbushHaste && hadAmbushHaste) {
+            this.prevAmbushHasteIds.delete(u.id);
+          }
         }
         if (u.id === view.playerHeroId) {
           const lv = u.level ?? 1;
@@ -986,6 +1064,7 @@ export class BattlefieldRenderer {
     this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
+    this.prevAmbushHasteIds.clear();
     this.trackedDetonationZones.clear();
     this.activeZoneIdsScratch.clear();
     this.scratchEnemies.length = 0;
@@ -3102,6 +3181,29 @@ export class BattlefieldRenderer {
           fg.lineStyle(1.8, 0xff9eb0, alpha * 0.8);
           drawDashedCircle(fg, zone.pos.x, zone.pos.y, curR * 0.76, 16, -t * 1.8);
         }
+        continue;
+      }
+
+      // Battlefield Doctrine:「连弩哨塔」every-4th-shot golden crossbow shockwave splash
+      if (zone.label === '连弩溅射') {
+        const fg = this.fxGraphics;
+        const curR = Math.max(16, zone.radius * (0.46 + progress * 0.58));
+        const alpha = Math.max(0.2, remainingRatio * 0.92);
+        fg.fillStyle(COLOR_AMBER_GOLD, Math.max(0.03, remainingRatio * 0.1));
+        drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR * 0.72, 12, progress * 0.6, true, false);
+        fg.lineStyle(2.6 * remainingRatio + 0.6, COLOR_AMBER_GOLD, alpha);
+        drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 16, 0, false, true);
+        fg.lineStyle(1.6, 0xfff0b3, alpha * 0.9);
+        drawFourPointStar(
+          fg,
+          zone.pos.x,
+          zone.pos.y,
+          curR * 0.64,
+          curR * 0.16,
+          Math.PI / 4 + progress * 0.8,
+          false,
+          true,
+        );
         continue;
       }
 
@@ -5375,6 +5477,7 @@ export class BattlefieldRenderer {
       pos.x >= minX && pos.x <= maxX && pos.y >= minY && pos.y <= maxY;
     let sawTowerRepair = false;
     let sawTowerUpgrade = false;
+    let lastDestroyedTowerPos: Vec2 | null = null;
     this.repairedTowerHealsScratch.clear();
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -5384,6 +5487,8 @@ export class BattlefieldRenderer {
         } else if (ev.reason === 'upgrade_tower') {
           sawTowerUpgrade = true;
         }
+      } else if (ev.type === 'tower_destroyed') {
+        lastDestroyedTowerPos = ev.pos;
       }
     }
 
@@ -5462,6 +5567,34 @@ export class BattlefieldRenderer {
               color: 0xffa630,
               duration: 0.48,
             });
+            if (this.allyUnitIds.has(ev.heroId) && hasActiveDoctrine(view, 'ult_aftershock')) {
+              this.spawnEffect({
+                kind: 'ring',
+                x: ev.pos.x,
+                y: ev.pos.y,
+                endX: ev.pos.x,
+                endY: ev.pos.y,
+                angle: 0,
+                startRadius: 24,
+                endRadius: 140,
+                color: 0x63dcf2,
+                duration: 0.56,
+              });
+              if (
+                (ev.heroId === playerId || isVisiblePos(ev.pos)) &&
+                !this.hasRecentNearbyFloatingLabel('✦ 决战余波 +18%攻速', ev.pos.x, ev.pos.y - 60)
+              ) {
+                this.spawnFloatingText(
+                  ev.pos.x,
+                  ev.pos.y - 60,
+                  '✦ 决战余波 +18%攻速',
+                  '#aef2ff',
+                  1.16,
+                  1.25,
+                  ev.heroId === playerId,
+                );
+              }
+            }
           }
           break;
         }
@@ -5536,6 +5669,32 @@ export class BattlefieldRenderer {
               ev.targetId,
               (this.repairedTowerHealsScratch.get(ev.targetId) ?? 0) + ev.amount,
             );
+            break;
+          }
+          if (ev.sourceId === DOCTRINE_SOURCE_GROVE_TOWER_HEAL && ev.amount > 0) {
+            if (isVisiblePos(ev.pos)) {
+              this.spawnEffect({
+                kind: 'ring',
+                x: ev.pos.x,
+                y: ev.pos.y,
+                endX: ev.pos.x,
+                endY: ev.pos.y,
+                angle: 0,
+                startRadius: 18,
+                endRadius: 72,
+                color: 0x4ce8a9,
+                duration: 0.52,
+              });
+              this.spawnFloatingText(
+                ev.pos.x,
+                ev.pos.y - 42,
+                `+${Math.round(ev.amount)} 猎手修塔`,
+                '#7ef5cf',
+                1.08,
+                1.1,
+                false,
+              );
+            }
             break;
           }
           const isPlayerHeal = ev.targetId === playerId;
@@ -5614,6 +5773,7 @@ export class BattlefieldRenderer {
         }
 
         case 'tower_destroyed': {
+          lastDestroyedTowerPos = ev.pos;
           this.spawnEffect({
             kind: 'ring',
             x: ev.pos.x,
@@ -5722,7 +5882,103 @@ export class BattlefieldRenderer {
           break;
         }
 
-        case 'gold_change':
+        case 'doctrine_selected': {
+          const heroPos = this.unitPositions.get(playerId);
+          if (heroPos) {
+            const cfg = getDoctrineConfig(ev.doctrineId);
+            const accent = parseHexColor(cfg.accentHex, COLOR_AMBER_GOLD);
+            this.spawnEffect({
+              kind: 'pillar',
+              x: heroPos.x,
+              y: heroPos.y,
+              endX: heroPos.x,
+              endY: heroPos.y,
+              angle: 0,
+              startRadius: 22,
+              endRadius: 118,
+              color: accent,
+              duration: 0.66,
+            });
+            this.spawnEffect({
+              kind: 'ring',
+              x: heroPos.x,
+              y: heroPos.y,
+              endX: heroPos.x,
+              endY: heroPos.y,
+              angle: 0,
+              startRadius: 20,
+              endRadius: 126,
+              color: COLOR_WARM_IVORY,
+              duration: 0.72,
+            });
+            this.spawnFloatingText(
+              heroPos.x,
+              heroPos.y - 68,
+              `✦ 军策·${cfg.label}`,
+              cfg.accentHex,
+              1.26,
+              1.45,
+              true,
+            );
+          }
+          break;
+        }
+
+        case 'gold_change': {
+          if (ev.delta > 0 && ev.reason === 'doctrine_rebate') {
+            const heroPos = this.unitPositions.get(playerId);
+            if (heroPos) {
+              this.spawnEffect({
+                kind: 'ring',
+                x: heroPos.x,
+                y: heroPos.y,
+                endX: heroPos.x,
+                endY: heroPos.y,
+                angle: 0,
+                startRadius: 16,
+                endRadius: 76,
+                color: 0x4ce8a9,
+                duration: 0.5,
+              });
+              this.spawnFloatingText(
+                heroPos.x,
+                heroPos.y - 46,
+                `✦ 军需返现 +${Math.round(ev.delta)}g`,
+                '#6ef2b8',
+                1.14,
+                1.2,
+                true,
+              );
+            }
+          } else if (ev.delta > 0 && ev.reason === 'doctrine_salvage') {
+            const pos = lastDestroyedTowerPos ?? this.unitPositions.get(playerId);
+            if (pos) {
+              this.spawnEffect({
+                kind: 'ring',
+                x: pos.x,
+                y: pos.y,
+                endX: pos.x,
+                endY: pos.y,
+                angle: 0,
+                startRadius: 18,
+                endRadius: 96,
+                color: COLOR_AMBER_GOLD,
+                duration: 0.58,
+              });
+              this.spawnFloatingText(
+                pos.x,
+                pos.y - 62,
+                `✦ 战损回收 +${Math.round(ev.delta)}g`,
+                '#ffd966',
+                1.16,
+                1.3,
+                true,
+              );
+            }
+          }
+          break;
+        }
+
         case 'phase_change':
         case 'status_applied':
         case 'game_over':
@@ -5731,6 +5987,7 @@ export class BattlefieldRenderer {
     }
 
     if (sawTowerRepair || sawTowerUpgrade) {
+      const hasFortifyCraft = hasActiveDoctrine(view, 'fortify_craft');
       const hasAuthoritativeRepairHeals = this.repairedTowerHealsScratch.size > 0;
       for (let i = 0; i < view.units.length; i++) {
         const u = view.units[i];
@@ -5805,13 +6062,15 @@ export class BattlefieldRenderer {
               angle: 0,
               startRadius: 14,
               endRadius: 62,
-              color: COLOR_AMBER_GOLD,
+              color: hasFortifyCraft ? 0x7dd3fc : COLOR_AMBER_GOLD,
               duration: 0.42,
             });
             this.spawnFloatingText(
               u.pos.x,
               u.pos.y - 46,
-              `+${healed} 修补`,
+              hasFortifyCraft
+                ? `+${healed} 修补 · +${DOCTRINE_PARAMS.fortifyRepairShield}盾`
+                : `+${healed} 修补`,
               '#7ef5cf',
               1.16,
               1.15,
