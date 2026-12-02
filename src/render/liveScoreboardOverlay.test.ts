@@ -2233,6 +2233,53 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
           hud.update({ ...fallenView, tick: waveView.tick + 30 }, []);
           expect(strokes).toContain('#9aa8cc');
           expect(strokes).not.toContain('#ffb84d');
+
+          // 8. Tactical HUD banners announce Milestone Boss kill and wing companion death with priority hygiene
+          const bannerEl = body.findFirst((el) => el.classList.contains('bl-hud-banner'))!;
+          expect(bannerEl).not.toBeNull();
+
+          hud.update({ ...fallenView, tick: waveView.tick + 31 }, [
+            {
+              type: 'kill',
+              tick: waveView.tick + 31,
+              killerId: 9001,
+              victimId: companionHero.id,
+              victimKind: 'hero',
+              isLastHitByPlayer: false,
+              goldAwarded: 0,
+              xpAwarded: 0,
+              pos: companionHero.pos,
+            },
+          ]);
+          expect(bannerEl.classList.contains('is-visible')).toBe(true);
+          expect(bannerEl.classList.contains('is-danger')).toBe(true);
+          expect(bannerEl.children[0]?.textContent).toBe(`${companionHero.name} 阵亡！`);
+          expect(bannerEl.children[1]?.textContent).toContain('重聚 5s');
+
+          hud.update({ ...waveView, wave: 5, tick: waveView.tick + 32 }, [
+            {
+              type: 'kill',
+              tick: waveView.tick + 32,
+              killerId: baseView.playerHeroId,
+              victimId: rightBoss.id,
+              victimKind: 'boss',
+              isLastHitByPlayer: true,
+              goldAwarded: 220,
+              xpAwarded: 160,
+              pos: rightBoss.pos,
+            },
+            {
+              type: 'phase_change',
+              tick: waveView.tick + 32,
+              phase: 'prep',
+              wave: 6,
+            },
+          ]);
+          expect(bannerEl.classList.contains('is-visible')).toBe(true);
+          expect(bannerEl.classList.contains('is-danger')).toBe(false);
+          expect(bannerEl.children[0]?.textContent).toBe('★ 里程碑首领已斩杀！');
+          expect(bannerEl.children[1]?.textContent).toContain('第 5 波首领伏诛');
+          expect(bannerEl.children[1]?.textContent).toContain('第 6 波备战整备');
         } finally {
           hud.destroy();
           if (hadWin) {
