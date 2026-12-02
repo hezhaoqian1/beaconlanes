@@ -395,13 +395,22 @@ function upsertTrackedMapStatus(
     }
   }
   if (existing) {
-    existing.remainingTicks = Math.max(
-      safeNonNegative(existing.remainingTicks),
-      roundedDuration,
-    );
-    existing.magnitude = replaceMagnitude
-      ? magnitude
-      : Math.max(safeNonNegative(existing.magnitude), magnitude);
+    const prevMag = safeNonNegative(existing.magnitude);
+    if (!Number.isFinite(existing.remainingTicks)) {
+      existing.remainingTicks = roundedDuration;
+    }
+    if (replaceMagnitude || magnitude >= prevMag - 1e-6) {
+      existing.remainingTicks = Math.max(
+        safeNonNegative(existing.remainingTicks),
+        roundedDuration,
+      );
+      existing.magnitude = replaceMagnitude
+        ? magnitude
+        : Math.max(prevMag, magnitude);
+      if (adoptSameSource) {
+        existing.sourceId = sourceId;
+      }
+    }
     if (kind === 'shield') {
       recomputeUnitShieldLocal(unit);
     }

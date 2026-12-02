@@ -4,6 +4,7 @@ import {
   type EntityId,
   type HeroModuleHooks,
   type SimAltarView,
+  type SimCommand,
   type SimContext,
   type SimEvent,
   type UnitState,
@@ -4558,5 +4559,217 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     }
     expect(retreatTriggered).toBe(true);
     expect(castEWhileRetreating).toBe(true);
+  });
+
+  it('[Audit P1-3, P1-4, P2-2, P2-3, P2-4] fixes Wayweaver cross-lane R occlusion & premature 0-buff R, E corridor geometry, Q/W & Lanternkeeper E priority aiming, and invulnerable filtering', () => {
+    // 1) [P1-3] North rift spawn cluster (5 minions at y=150) must NOT occlude Wayweaver cross-lane R onto active Altar fight (y=820)
+    const occSys = createHeroSystem();
+    let occChecked = false;
+    let occRCmd: SimCommand | undefined;
+    const occWorld = new SimWorld({
+      seed: 20261250,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['ironwall', 'wayweaver', 'windplume'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(occSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (occChecked || hero.heroId !== 'wayweaver' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (!player || enemies.length < 8) return;
+          occChecked = true;
+          hero.pos = { x: 170, y: 565 };
+          hero.mana = hero.maxMana;
+          player.pos = { x: 600, y: 820 };
+          // Clear right-lane companion away from north
+          for (const u of ctx.world.units) {
+            if (u.alive && u.kind === 'hero' && !u.isPlayer && u.id !== hero.id) {
+              const live = ctx.getUnit(u.id);
+              if (live) live.pos = { x: 1030, y: 1200 };
+            }
+          }
+          // Place 5 unengaged enemies tightly at north spawn (600, 150) and 3 raiders fighting player at Altar (600, 820)
+          for (let i = 0; i < enemies.length; i += 1) {
+            const live = ctx.getUnit(enemies[i]!.id);
+            if (!live) continue;
+            if (i < 5) {
+              live.pos = { x: 600 + (i - 2) * 15, y: 150 };
+              live.lane = 'mid';
+            } else if (i < 8) {
+              live.pos = { x: 600 + (i - 6) * 25, y: 810 };
+              live.lane = null;
+            } else {
+              live.alive = false;
+              live.hp = 0;
+            }
+          }
+          const cmds = decideCompanionCommands(ctx, hero);
+          occRCmd = cmds.find((c) => c.type === 'cast_skill' && c.slot === 'R');
+        },
+      }),
+    });
+    occWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 12 * SIM_TICK_RATE && !occChecked; i += 1) occWorld.step();
+    expect(occChecked).toBe(true);
+    expect(occRCmd).toBeDefined();
+    expect(occRCmd?.type === 'cast_skill' ? occRCmd.targetPos?.y : 0).toBeGreaterThan(700);
+
+    // 2) [P1-4] Standard Wave 1 opening (<3s): Lv6 Wayweaver must NOT prematurely cast 0-buff R onto unengaged northern minions >240+radius from allies/towers
+    const premSys = createHeroSystem();
+    let prematureRCastWithZeroBuffed = false;
+    const premWorld = new SimWorld({
+      seed: 20261251,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'wayweaver', 'windplume'],
+      companionLanes: ['left', 'right'],
+      hooks: createCompanionHooks(premSys, {
+        companionStartLevel: 6,
+      }),
+    });
+    premWorld.enqueueCommand({ type: 'start_wave_early' });
+    const wwPremId = premWorld.getReadOnlyWorldView().units.find((u) => u.heroId === 'wayweaver')!.id;
+    for (let i = 0; i < 3 * SIM_TICK_RATE; i += 1) {
+      const evs = premWorld.step();
+      const rv = premWorld.getReadOnlyWorldView();
+      for (const ev of evs) {
+        if (ev.type === 'skill_cast' && ev.heroId === wwPremId && ev.slot === 'R' && ev.targetPos) {
+          const buffedAllies = rv.units.filter(
+            (u) =>
+              u.alive &&
+              u.team === 'ally' &&
+              (u.kind === 'hero' || u.kind === 'tower') &&
+              dist(ev.targetPos!, u.pos) <= 240 + u.radius,
+          );
+          if (buffedAllies.length === 0) {
+            prematureRCastWithZeroBuffed = true;
+          }
+        }
+      }
+    }
+    expect(prematureRCastWithZeroBuffed).toBe(false);
+
+    // 3) [P2-2 & P2-3 & P2-4] E corridor geometry (column casts E, wide horizontal holds E), Q/W priority aim, Lanternkeeper E tower-threat aim, and invulnerable skip
+    const geomSys = createHeroSystem();
+    let geomChecked = false;
+    let colECmd: SimCommand | undefined;
+    let wideECmd: SimCommand | undefined;
+    let qwQTargetY = 0;
+    let qwWTargetY = 0;
+    let invulnAttacked = false;
+
+    const geomWorld = new SimWorld({
+      seed: 20261252,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'wayweaver'],
+      hooks: createCompanionHooks(geomSys, {
+        companionStartLevel: 3,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (geomChecked || hero.heroId !== 'wayweaver' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 3) return;
+          geomChecked = true;
+          hero.pos = { x: 600, y: 1200 };
+          hero.mana = hero.maxMana;
+          for (let i = 3; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          const e1 = ctx.getUnit(enemies[1]!.id)!;
+          const e2 = ctx.getUnit(enemies[2]!.id)!;
+
+          // 3a) Straight vertical column of 3 enemies (120px apart, all inside 460x130 E corridor) -> MUST cast E!
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+          e0.pos = { x: 600, y: 1080 };
+          e1.pos = { x: 600, y: 950 };
+          e2.pos = { x: 600, y: 820 };
+          colECmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+
+          // 3b) Horizontal spread +-100px (side enemies > 65+14=79px from corridor centerline) -> MUST hold E!
+          e0.pos = { x: 500, y: 1000 };
+          e1.pos = { x: 600, y: 1000 };
+          e2.pos = { x: 700, y: 1000 };
+          wideECmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+
+          // 3c) [P2-3] Q & W priority aim: closer plain minion at y=1090 vs Boss at y=860 -> MUST aim at Boss (y=860)!
+          e2.alive = false;
+          e2.hp = 0;
+          e0.pos = { x: 600, y: 1090 };
+          e0.kind = 'minion';
+          e0.minionArchetype = 'melee';
+          e1.pos = { x: 600, y: 860 };
+          e1.kind = 'boss';
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 999, E: 999, R: 999 };
+          const qCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'Q');
+          qwQTargetY = qCmd?.type === 'cast_skill' ? (qCmd.targetPos?.y ?? 0) : 0;
+
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+          const wCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'W');
+          qwWTargetY = wCmd?.type === 'cast_skill' ? (wCmd.targetPos?.y ?? 0) : 0;
+
+          // 3d) [P2-4] Invulnerable hostile must be ignored by companion targeting
+          e1.alive = false;
+          e1.hp = 0;
+          e0.statuses.push({ id: 'test_invuln', kind: 'invulnerable', sourceId: e0.id, remainingTicks: 60, magnitude: 1 });
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+          const invulnCmds = decideCompanionCommands(ctx, hero);
+          invulnAttacked = invulnCmds.some((c) => c.type === 'basic_attack' || c.type === 'cast_skill');
+        },
+      }),
+    });
+    geomWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !geomChecked; i += 1) geomWorld.step();
+    expect(geomChecked).toBe(true);
+    expect(colECmd).toBeDefined();
+    expect(wideECmd).toBeUndefined();
+    expect(qwQTargetY).toBeLessThan(950);
+    expect(qwWTargetY).toBeLessThan(950);
+    expect(invulnAttacked).toBe(false);
+
+    // 4) [P2-3] Lanternkeeper E towerThreat aims at tower-threatening enemy (y=1110) rather than closer unrelated minion (y=1400)
+    const lkSys = createHeroSystem();
+    let lkChecked = false;
+    let lkETargetY = 0;
+    const lkWorld = new SimWorld({
+      seed: 20261253,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'lanternkeeper'],
+      hooks: createCompanionHooks(lkSys, {
+        companionStartLevel: 3,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (lkChecked || hero.heroId !== 'lanternkeeper' || ctx.world.phase !== 'wave') return;
+          const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (!tower || enemies.length < 2) return;
+          lkChecked = true;
+          hero.pos = { x: tower.pos.x, y: tower.pos.y + 180 };
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+          for (let i = 2; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const towerAttacker = ctx.getUnit(enemies[0]!.id)!;
+          const closeMinion = ctx.getUnit(enemies[1]!.id)!;
+          towerAttacker.pos = { x: tower.pos.x, y: tower.pos.y - 30 };
+          closeMinion.pos = { x: tower.pos.x, y: hero.pos.y + 80 };
+          const eCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+          lkETargetY = eCmd?.type === 'cast_skill' ? (eCmd.targetPos?.y ?? 0) : 0;
+        },
+      }),
+    });
+    lkWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !lkChecked; i += 1) lkWorld.step();
+    expect(lkChecked).toBe(true);
+    expect(lkETargetY).toBeGreaterThan(0);
+    expect(lkETargetY).toBeLessThan(1200);
   });
 });
