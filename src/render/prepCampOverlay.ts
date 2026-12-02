@@ -941,6 +941,7 @@ export class PrepCampOverlay {
   private currentRepairAllIds: EntityId[] = [];
   private repairCost = CAMP_TOWER_REPAIR_COST;
   private repairHeal = CAMP_TOWER_REPAIR_HEAL;
+  private waveInterestMult = 1;
   private selectedFilter: ShopFilter = 'recommended';
   private selectedItemId: ItemId | null = null;
   private lastPhaseKey = '';
@@ -1175,6 +1176,7 @@ export class PrepCampOverlay {
     if (this.destroyed) {
       return;
     }
+    this.waveInterestMult = 1;
     this.selectedFilter = 'recommended';
     this.selectedItemId = null;
     this.lastPhaseKey = '';
@@ -1232,7 +1234,9 @@ export class PrepCampOverlay {
     const gold = Math.floor(view.economy.gold);
     const inv = playerHero?.items ?? [];
     const shopAccessible = view.phase === 'prep' && shopEnabled;
-    const shopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}`;
+    const activeDoctrines = view.doctrines?.active ?? [];
+    const activeDoctrinesKey = activeDoctrines.join(',');
+    const shopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
     if (shopKey !== this.lastShopKey) {
       let shopVm = buildShopPanelViewModel({
         heroId: playerHero?.heroId ?? null,
@@ -1241,6 +1245,8 @@ export class PrepCampOverlay {
         selectedItemId: this.selectedItemId,
         filter: this.selectedFilter,
         shopAccessible,
+        activeDoctrines,
+        waveInterestMult: this.waveInterestMult,
       });
       // For non-canonical/M0 heroes without hero recommendations, switch cleanly to 'all' so the catalog is browseable
       if (this.selectedFilter === 'recommended' && shopVm.heroId === null) {
@@ -1252,10 +1258,12 @@ export class PrepCampOverlay {
           selectedItemId: this.selectedItemId,
           filter: 'all',
           shopAccessible,
+          activeDoctrines,
+          waveInterestMult: this.waveInterestMult,
         });
       }
       this.selectedItemId = shopVm.selectedItemId;
-      this.lastShopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}`;
+      this.lastShopKey = `${playerHero?.heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
       this.shopHandle.update(shopVm);
     }
 
@@ -1320,6 +1328,18 @@ export class PrepCampOverlay {
     this.worksLegendEl.textContent = `修缮 ${this.repairCost}g(+${this.repairHeal}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
     this.lastWorksPreKey = '';
     this.lastWorksKey = '';
+  }
+
+  setWaveInterestMult(mult: number): void {
+    if (this.destroyed) {
+      return;
+    }
+    const next = Number.isFinite(mult) && mult > 0 ? mult : 1;
+    if (next === this.waveInterestMult) {
+      return;
+    }
+    this.waveInterestMult = next;
+    this.lastShopKey = '';
   }
 
   destroy(): void {

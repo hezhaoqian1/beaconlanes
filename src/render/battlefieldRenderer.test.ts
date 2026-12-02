@@ -1966,4 +1966,161 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.destroy();
     expect(createdRTs[1].destroyed).toBe(true);
   });
+
+  it('renders zero-earcut Battlefield Doctrine in-arena VFX & callouts across all 8 doctrine cues and resets cleanly', () => {
+    const { scene, createdTexts, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+
+    const world = new SimWorld({
+      seed: 51299,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    // Frame camera centered on mid lane so all doctrine callouts are in-viewport
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = midOuter.pos.y - 360;
+
+    const visibleTexts = () => createdTexts.filter((t) => t.visible).map((t) => t.text);
+
+    // Warm up frame 0 so prevTowerStates & unitPositions are seeded
+    const seededView: SimWorldView = {
+      ...baseView,
+      doctrines: {
+        active: ['fortify_craft', 'ult_aftershock', 'grove_hunter', 'rapid_turrets'],
+        pendingOffer: null,
+      },
+      units: baseView.units.map((u) =>
+        u.id === player.id
+          ? { ...u, pos: { x: midOuter.pos.x, y: midOuter.pos.y + 40 } }
+          : u.id === midOuter.id
+            ? { ...u, hp: u.maxHp - 400 }
+            : u,
+      ),
+    };
+    renderer.render(seededView, [], 1 / 60);
+
+    // 1. doctrine_selected + quartermaster_rebate + fortify_craft salvage + grove_hunter tower heal + ult_aftershock R + rapid_turrets splash zone
+    const splashView: SimWorldView = {
+      ...seededView,
+      zones: [
+        ...seededView.zones,
+        {
+          id: 88001,
+          sourceId: midOuter.id,
+          team: 'ally',
+          pos: { x: midOuter.pos.x, y: midOuter.pos.y - 60 },
+          radius: 66,
+          remainingTicks: 8,
+          totalTicks: 10,
+          color: 0xf2b84b,
+          isDangerToPlayer: false,
+          label: '连弩溅射',
+        },
+      ],
+    };
+    const doctrineEvents: SimEvent[] = [
+      { type: 'doctrine_selected', tick: 10, wave: 6, doctrineId: 'fortify_craft' },
+      { type: 'gold_change', tick: 10, delta: 85, total: 585, reason: 'doctrine_rebate' },
+      { type: 'tower_destroyed', tick: 10, towerId: midOuter.id, lane: 'mid', tier: 'outer', pos: midOuter.pos },
+      { type: 'gold_change', tick: 10, delta: 75, total: 660, reason: 'doctrine_salvage' },
+      {
+        type: 'heal',
+        tick: 10,
+        sourceId: -9107,
+        targetId: midOuter.id,
+        amount: 150,
+        pos: midOuter.pos,
+      },
+      {
+        type: 'skill_cast',
+        tick: 10,
+        heroId: player.id,
+        slot: 'R',
+        pos: { x: midOuter.pos.x, y: midOuter.pos.y + 40 },
+        targetPos: { x: midOuter.pos.x, y: midOuter.pos.y - 80 },
+      },
+    ];
+    renderer.render(splashView, doctrineEvents, 1 / 60);
+
+    const labels1 = visibleTexts();
+    expect(labels1).toContain('✦ 军策·紧急加固');
+    expect(labels1).toContain('✦ 军需返现 +85g');
+    expect(labels1).toContain('✦ 战损回收 +75g');
+    expect(labels1).toContain('+150 猎手修塔');
+    expect(labels1).toContain('✦ 决战余波 +18%攻速');
+
+    // 2. fortify_craft repair callout includes +200 shield suffix
+    const repairedView: SimWorldView = {
+      ...seededView,
+      units: seededView.units.map((u) =>
+        u.id === midOuter.id ? { ...u, hp: u.hp + 350, shield: 200 } : u,
+      ),
+    };
+    renderer.render(
+      repairedView,
+      [
+        { type: 'gold_change', tick: 12, delta: -60, total: 600, reason: 'repair_tower' },
+        {
+          type: 'heal',
+          tick: 12,
+          sourceId: midOuter.id,
+          targetId: midOuter.id,
+          amount: 350,
+          pos: midOuter.pos,
+        },
+      ],
+      1 / 60,
+    );
+    expect(visibleTexts()).toContain('+350 修补 · +200盾');
+
+    // 3. woodland_ambush haste (-9105) triggers on rising edge ONLY, no re-spam while active, and re-arms after reset()
+    const ambushView: SimWorldView = {
+      ...seededView,
+      units: seededView.units.map((u) =>
+        u.id === player.id
+          ? {
+              ...u,
+              statuses: [
+                ...u.statuses,
+                {
+                  id: 'doc-ambush-haste',
+                  kind: 'haste' as const,
+                  sourceId: -9105,
+                  magnitude: 0.35,
+                  remainingTicks: 150,
+                },
+              ],
+            }
+          : u,
+      ),
+    };
+    renderer.render(ambushView, [], 1 / 60);
+    expect(visibleTexts().filter((t) => t === '✦ 踏林奔袭!')).toHaveLength(1);
+    // Still active next frame -> must NOT duplicate
+    renderer.render(ambushView, [], 1 / 60);
+    expect(visibleTexts().filter((t) => t === '✦ 踏林奔袭!')).toHaveLength(1);
+
+    // reset() clears prevAmbushHasteIds so next match re-triggers cleanly
+    renderer.reset();
+    renderer.render(ambushView, [], 1 / 60);
+    expect(visibleTexts().filter((t) => t === '✦ 踏林奔袭!')).toHaveLength(1);
+
+    // Strict zero-earcut / zero-fillPath invariant across all doctrine VFX & rapid_turrets starburst
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });
