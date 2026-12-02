@@ -33,7 +33,7 @@ export const NIGHTSWALLOW_MARK_KILL_MANA_RESTORE = 35;
 // ── Q「双燕穿云」常量 ───────────────────────────────────────────────
 export const NIGHTSWALLOW_Q_RANGE = 360;
 export const NIGHTSWALLOW_Q_CONVERGE_RADIUS = 72;
-/** 左右两柄弧线飞刃外展包络半宽（对应 heroes.ts 单刃 width=46 的双刃外侧覆盖带） */
+/** 左右两柄弧线飞刃外展包络半宽（对应 heroes.ts 走廊全宽 width=92 的半宽） */
 export const NIGHTSWALLOW_Q_CORRIDOR_HALF_WIDTH = 46;
 export const NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO = 0.65; // 双刃交汇核心目标额外 +65%（总计 1.65x）
 /** 交汇区第 2 名起副目标相对单刃基础伤的保底倍率（1.0× 单刃保底，杜绝交汇副目标低于单刃走廊伤害，同时严守单体爆发定位） */
