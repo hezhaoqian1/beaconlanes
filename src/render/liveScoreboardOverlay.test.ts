@@ -2330,4 +2330,79 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         }
       });
     });
+
+  it('highlights Lv.2/Lv.3 fortified towers and fortified count in LiveScoreboardOverlay and clears rank classes on ruin', () => {
+    withFakeDom(({ body }) => {
+      const world = new SimWorld({
+        seed: 20261266,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      const baseView = world.getReadOnlyWorldView();
+      const leftOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+      )!;
+      const midOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+      )!;
+
+      // Upgrade Left Outer -> Lv.2 (120g) and Mid Outer -> Lv.3 (120g + 240g)
+      world.enqueueCommand({ type: 'upgrade_tower', towerId: leftOuter.id });
+      world.enqueueCommand({ type: 'upgrade_tower', towerId: midOuter.id });
+      world.enqueueCommand({ type: 'upgrade_tower', towerId: midOuter.id });
+      world.step();
+
+      const view = world.getReadOnlyWorldView();
+      const report = world.getMatchSummary();
+      const vm = buildLiveScoreboardViewModel(view, report, null);
+      expect(vm.header.fortifiedTowersAlive).toBe(2);
+
+      const overlay = new LiveScoreboardOverlay(
+        { onFocusLane: () => {} },
+        { container: body as unknown as HTMLElement },
+      );
+      try {
+        overlay.setOpen(true);
+        overlay.update(view, report, null);
+        const lv2Tier = body.findFirst(
+          (el) => el.classList.contains('bl-sb-tier') && el.classList.contains('is-lv2'),
+        )!;
+        expect(lv2Tier).not.toBeNull();
+        expect(lv2Tier.children[0]?.children[0]?.textContent).toBe('前哨L2');
+
+        const lv3Tier = body.findFirst(
+          (el) => el.classList.contains('bl-sb-tier') && el.classList.contains('is-lv3'),
+        )!;
+        expect(lv3Tier).not.toBeNull();
+        expect(lv3Tier.children[0]?.children[0]?.textContent).toBe('前哨L3');
+
+        const kpiWithFortified = body.findFirst(
+          (el) => el.classList.contains('bl-sb-kpi') && el.textContent.includes('加固 2座'),
+        );
+        expect(kpiWithFortified).not.toBeNull();
+
+        // When Mid Outer Lv.3 is destroyed, .is-lv3 is cleared and fortified count drops to 1
+        const ruinedView = {
+          ...view,
+          tick: view.tick + 10,
+          units: view.units.map((u) =>
+            u.id === midOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+          ),
+        };
+        overlay.update(ruinedView, report, null);
+        expect(
+          body.findFirst(
+            (el) => el.classList.contains('bl-sb-tier') && el.classList.contains('is-lv3'),
+          ),
+        ).toBeNull();
+        expect(
+          body.findFirst(
+            (el) => el.classList.contains('bl-sb-kpi') && el.textContent.includes('加固 1座'),
+          ),
+        ).not.toBeNull();
+      } finally {
+        overlay.destroy();
+      }
+    });
+  });
 });

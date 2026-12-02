@@ -50,6 +50,7 @@ export interface LiveScoreboardHeaderViewModel {
   readonly beaconPct: number;
   readonly bossesSlain: number;
   readonly beastsSlain: number;
+  readonly fortifiedTowersAlive: number;
 }
 
 export interface LiveScoreboardBeastStatus {
@@ -396,6 +397,7 @@ export function buildLiveScoreboardViewModel(
     beaconPct,
     bossesSlain: report.bossesSlain,
     beastsSlain: report.beastsSlain,
+    fortifiedTowersAlive: 0,
   };
 
   const activeDoctrines: readonly BattlefieldDoctrineId[] = view.doctrines?.active
@@ -430,6 +432,7 @@ export function buildLiveScoreboardViewModel(
     };
   }
 
+  let fortifiedTowersAlive = 0;
   const lanes: LiveScoreboardLaneViewModel[] = report.lanes.map((laneSummary) => {
     let liveAliveCount = 0;
     const tiers: LiveScoreboardTowerTier[] = laneSummary.tiers.map((tierSummary) => {
@@ -440,7 +443,11 @@ export function buildLiveScoreboardViewModel(
       let rebuildWavesLeft = 0;
 
       if (liveTower) {
-        level = liveTower.towerLevel ?? 1;
+        const rawLv = liveTower.towerLevel;
+        level =
+          liveTower.alive && typeof rawLv === 'number' && Number.isFinite(rawLv)
+            ? Math.max(1, Math.min(3, Math.floor(rawLv)))
+            : 1;
         if (liveTower.alive) {
           state = 'alive';
           hpPct =
@@ -448,6 +455,9 @@ export function buildLiveScoreboardViewModel(
               ? Math.max(1, Math.min(100, Math.round((liveTower.hp / liveTower.maxHp) * 100)))
               : 100;
           liveAliveCount += 1;
+          if (level >= 2) {
+            fortifiedTowersAlive += 1;
+          }
         } else if ((liveTower.towerRebuildWavesLeft ?? 0) > 0) {
           state = 'rebuilding';
           hpPct = 0;
@@ -457,10 +467,18 @@ export function buildLiveScoreboardViewModel(
           hpPct = 0;
         }
       } else {
+        const rawFallbackLv = tierSummary.towerLevel;
+        level =
+          tierSummary.alive && typeof rawFallbackLv === 'number' && Number.isFinite(rawFallbackLv)
+            ? Math.max(1, Math.min(3, Math.floor(rawFallbackLv)))
+            : 1;
         state = tierSummary.alive ? 'alive' : 'ruined';
         hpPct = tierSummary.alive ? tierSummary.hpPct : 0;
         if (tierSummary.alive) {
           liveAliveCount += 1;
+          if (level >= 2) {
+            fortifiedTowersAlive += 1;
+          }
         }
       }
 
@@ -624,7 +642,10 @@ export function buildLiveScoreboardViewModel(
   });
 
   return {
-    header,
+    header: {
+      ...header,
+      fortifiedTowersAlive,
+    },
     activeDoctrines,
     beastStatus,
     lanes,
@@ -908,6 +929,22 @@ const SCOREBOARD_CSS = `
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.bl-sb-tier.is-lv2 {
+  border-color: rgba(242, 198, 102, 0.54);
+  background: rgba(26, 28, 50, 0.84);
+}
+.bl-sb-tier.is-lv2 .bl-sb-tier-lbl {
+  color: #ffe399;
+  font-weight: 700;
+}
+.bl-sb-tier.is-lv3 {
+  border-color: rgba(255, 232, 163, 0.76);
+  background: rgba(38, 34, 54, 0.88);
+}
+.bl-sb-tier.is-lv3 .bl-sb-tier-lbl {
+  color: #fff3c4;
+  font-weight: 800;
 }
 .bl-sb-tier.is-rebuilding {
   border-color: rgba(110, 234, 255, 0.65);
@@ -2062,7 +2099,7 @@ export class LiveScoreboardOverlay {
   private computeRenderKey(vm: LiveScoreboardViewModel): string {
     const h = vm.header;
     const parts: string[] = [
-      `H:${h.mapId}|${h.mapName}|${h.difficulty}|${h.wave}/${h.maxWaves}|${h.phase}|${h.durationText}|${h.gold}|${h.kills}/${h.lastHits}|${h.beaconHp}/${h.beaconMaxHp}|${h.bossesSlain}|${h.beastsSlain}`,
+      `H:${h.mapId}|${h.mapName}|${h.difficulty}|${h.wave}/${h.maxWaves}|${h.phase}|${h.durationText}|${h.gold}|${h.kills}/${h.lastHits}|${h.beaconHp}/${h.beaconMaxHp}|${h.bossesSlain}|${h.beastsSlain}|${h.fortifiedTowersAlive}`,
       `D:${vm.activeDoctrines.join(',')}`,
     ];
     if (vm.beastStatus) {
@@ -2141,7 +2178,10 @@ export class LiveScoreboardOverlay {
     this.beaconKpiEl.classList.toggle('is-danger', h.beaconPct <= 35);
     this.goldKpiEl.textContent = `金币 ${h.gold.toLocaleString('en-US')}`;
     this.killsKpiEl.textContent = `击杀 ${formatCompactStat(h.kills)} · 补刀 ${formatCompactStat(h.lastHits)}`;
-    this.objKpiEl.textContent = `首领 ${h.bossesSlain} · 巨兽 ${h.beastsSlain}`;
+    this.objKpiEl.textContent =
+      h.fortifiedTowersAlive > 0
+        ? `首领 ${h.bossesSlain} · 巨兽 ${h.beastsSlain} · 加固 ${h.fortifiedTowersAlive}座`
+        : `首领 ${h.bossesSlain} · 巨兽 ${h.beastsSlain}`;
 
     // 2. Defense & Objectives Grid (in-place updates when structure unchanged)
     const defStructureKey = `${vm.lanes.map((l) => `${l.lane}:${l.tiers.length}`).join(',')}|${vm.altar ? 'A1' : 'A0'}`;
@@ -2470,6 +2510,8 @@ export class LiveScoreboardOverlay {
             ? `${tier.shortLabel}L${tier.level}`
             : tier.shortLabel;
 
+        tRef.rootEl.classList.toggle('is-lv2', tier.state === 'alive' && tier.level === 2);
+        tRef.rootEl.classList.toggle('is-lv3', tier.state === 'alive' && tier.level >= 3);
         tRef.rootEl.classList.toggle('is-rebuilding', tier.state === 'rebuilding');
         tRef.rootEl.classList.toggle('is-ruined', tier.state === 'ruined');
         tRef.rootEl.classList.toggle(
