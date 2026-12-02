@@ -65,7 +65,7 @@ export const BALANCE_PRESETS: readonly BalancePreset[] = [
   },
 ];
 
-/** Optional 7-hero coverage presets so every hero can be benchmarked as player main. */
+/** Optional all-hero coverage presets so every hero can be benchmarked as player main. */
 export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
   ...BALANCE_PRESETS,
   {
@@ -92,16 +92,12 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
     heroIds: ['duskbell', 'windplume', 'starspark'],
     companionLanes: ['left', 'right'],
   },
-  ...('wayweaver' in HERO_MAP
-    ? [
-        {
-          id: 'main_wayweaver',
-          label: '织路主控（织路师 / 铁壁左 / 风翎右）',
-          heroIds: ['wayweaver', 'ironwall', 'windplume'] as const,
-          companionLanes: ['left', 'right'] as const,
-        },
-      ]
-    : []),
+  {
+    id: 'main_wayweaver',
+    label: '织路主控（织路师 / 铁壁左 / 风翎右）',
+    heroIds: ['wayweaver', 'ironwall', 'windplume'],
+    companionLanes: ['left', 'right'],
+  },
 ];
 
 export type DoctrinePolicy = 'none' | BattlefieldDoctrineArchetype | 'auto';

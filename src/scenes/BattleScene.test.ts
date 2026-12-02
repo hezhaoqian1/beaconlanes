@@ -1455,6 +1455,11 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(ACTIVE_MUTATORS).toContain(rollA.mutator);
     expect(rollA.seed).toBeGreaterThan(0);
     expect(rollB.squad.mainHeroId).not.toBe(rollA.squad.mainHeroId);
+    const rolledMains = new Set<string>();
+    for (let s = 1; s <= 40; s++) {
+      rolledMains.add(rollRandomLaunchConfig(20261200 + s).squad.mainHeroId);
+    }
+    expect(rolledMains.has('wayweaver')).toBe(true);
 
     // 2. Daily Challenge init auto-locks BattleScene.currentMutator to getDailyMutatorForDate
     const dailyScene = new BattleScene();

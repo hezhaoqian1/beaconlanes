@@ -152,6 +152,13 @@ export const DAILY_FEATURED_SQUADS: readonly DailyFeaturedSquad[] = Object.freez
     companionHeroIds: ['windplume', 'starspark'],
     companionLanes: ['left', 'right'],
   },
+  {
+    id: 'daily_wayweaver',
+    title: '经纬司阵队',
+    mainHeroId: 'wayweaver',
+    companionHeroIds: ['ironwall', 'windplume'],
+    companionLanes: ['left', 'right'],
+  },
 ]);
 
 export interface StorageLike {

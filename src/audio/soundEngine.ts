@@ -3061,8 +3061,9 @@ export class SoundEngine {
 
 /**
  * Inspects active SimWorld zones for unseen hero climax markers (Lanternkeeper 3-beat "不灭长明",
- * Ironwall heavy-tank Q/Passive/R 3-beat, Windplume pierce/snipe, Starspark meteor/chain, and
- * Tidebreaker execute/recoil/cleave/shatter zones), plays rate-limited bespoke Web Audio cues,
+ * Ironwall heavy-tank Q/Passive/R 3-beat, Windplume pierce/snipe, Starspark meteor/chain,
+ * Tidebreaker execute/recoil/cleave/shatter, Duskbell bronze bell resonance, and Wayweaver
+ * celadon-jade astrolabe bind/banner/pull/array zones), plays rate-limited bespoke Web Audio cues,
  * prunes expired zone IDs, and returns the caster hero ID (populating `suppressedUltimateHeroIds`)
  * when a bespoke R-cast cue plays so BattleScene suppresses generic `skill_r` without harmonic clash.
  */

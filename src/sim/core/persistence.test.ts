@@ -71,6 +71,17 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
     const featured = getDailyFeaturedSquad('2026-11-30');
     expect(DAILY_FEATURED_SQUADS).toContainEqual(featured);
     expect(getDailyFeaturedSquad('2026-11-30')).toEqual(featured);
+
+    // All 8 canonical heroes (including wayweaver) are represented in the daily rotation
+    const mainHeroIds = DAILY_FEATURED_SQUADS.map((squad) => squad.mainHeroId);
+    expect(new Set(mainHeroIds).size).toBe(DAILY_FEATURED_SQUADS.length);
+    expect(mainHeroIds).toContain('wayweaver');
+    const seenIds = new Set<string>();
+    for (let day = 1; day <= 31; day++) {
+      const dateKey = `2026-12-${String(day).padStart(2, '0')}`;
+      seenIds.add(getDailyFeaturedSquad(dateKey).id);
+    }
+    expect(seenIds.has('daily_wayweaver')).toBe(true);
   });
 
   it('formats and validates calendar YYYY-MM-DD daily keys strictly', () => {

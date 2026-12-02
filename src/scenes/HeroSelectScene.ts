@@ -83,6 +83,7 @@ const RANDOM_HERO_POOL: readonly CanonicalHeroId[] = Object.freeze([
   'lanternkeeper',
   'tidebreaker',
   'duskbell',
+  'wayweaver',
 ]);
 
 /**
