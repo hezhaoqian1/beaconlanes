@@ -538,6 +538,91 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       expect(resetHtml).toContain('+25g / +25g');
       expect(resetHtml).not.toContain('shop-rebate-badge');
 
+      // Camp modal CSS must keep zero backdrop-filter for live-gameplay GPU headroom
+      const campStyleEl = rootHead.findFirst((el) => el.id === 'beaconlanes-prep-camp-style');
+      expect(campStyleEl).not.toBeNull();
+      expect(campStyleEl!.textContent).not.toContain('backdrop-filter');
+
+      // Build-path sync: stays sticky across gold/inventory ticks & camp close/reopen,
+      // passes explicit buildPathId (avoiding double VM rebuilds), and resets cleanly on match restart
+      overlay.reset();
+      const tideWorld = new SimWorld({
+        seed: 46021,
+        mode: 'standard_three_lane',
+        heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+      });
+      const tideBaseView = tideWorld.getWorldView();
+      const overlayPriv = overlay as unknown as {
+        selectedBuildPathId: string | null;
+        selectedItemId: string | null;
+        shopHandle: {
+          setBuildPath: (id: string) => void;
+          update: (vm: { activeBuildPathId: string | null; buildPathExplicit: boolean; selectedItemId: string }) => void;
+        };
+      };
+      const origShopUpdate = overlayPriv.shopHandle.update.bind(overlayPriv.shopHandle);
+      const observedUpdates: Array<{
+        activeBuildPathId: string | null;
+        buildPathExplicit: boolean;
+        selectedItemId: string;
+      }> = [];
+      overlayPriv.shopHandle.update = (vm) => {
+        observedUpdates.push({
+          activeBuildPathId: vm.activeBuildPathId,
+          buildPathExplicit: vm.buildPathExplicit,
+          selectedItemId: vm.selectedItemId,
+        });
+        origShopUpdate(vm);
+      };
+
+      overlay.setOpen(true, tideBaseView, true);
+      expect(overlayPriv.selectedBuildPathId).toBe('tidebreaker_push');
+      expect(overlayPriv.selectedItemId).toBe('strider_greaves');
+      expect(observedUpdates[observedUpdates.length - 1]).toEqual({
+        activeBuildPathId: 'tidebreaker_push',
+        buildPathExplicit: true,
+        selectedItemId: 'strider_greaves',
+      });
+
+      // Switch to Route B ("铁潮镇垣") and verify subsequent gold ticks preserve Route B + beacon_horn
+      overlayPriv.shopHandle.setBuildPath('tidebreaker_fortress');
+      expect(overlayPriv.selectedBuildPathId).toBe('tidebreaker_fortress');
+      expect(overlayPriv.selectedItemId).toBe('beacon_horn');
+
+      const tideGoldTick = {
+        ...tideBaseView,
+        economy: { ...tideBaseView.economy, gold: 640 },
+      };
+      overlay.update(tideGoldTick, true);
+      expect(overlayPriv.selectedBuildPathId).toBe('tidebreaker_fortress');
+      expect(overlayPriv.selectedItemId).toBe('beacon_horn');
+      expect(observedUpdates[observedUpdates.length - 1]).toEqual({
+        activeBuildPathId: 'tidebreaker_fortress',
+        buildPathExplicit: true,
+        selectedItemId: 'beacon_horn',
+      });
+      const routeBHtml = collectHtml(shopCol);
+      expect(routeBHtml).toContain('烽火传令号');
+
+      // Close and reopen within the same match -> Route B stays sticky
+      overlay.setOpen(false);
+      overlay.setOpen(true, tideGoldTick, true);
+      expect(overlayPriv.selectedBuildPathId).toBe('tidebreaker_fortress');
+      expect(overlayPriv.selectedItemId).toBe('beacon_horn');
+
+      // New match reset() clears Route B cleanly back to Path 0 without cross-match leakage
+      overlay.reset();
+      overlay.setOpen(true, tideBaseView, true);
+      expect(overlayPriv.selectedBuildPathId).toBe('tidebreaker_push');
+      expect(overlayPriv.selectedItemId).toBe('strider_greaves');
+      expect(observedUpdates[observedUpdates.length - 1]).toEqual({
+        activeBuildPathId: 'tidebreaker_push',
+        buildPathExplicit: true,
+        selectedItemId: 'strider_greaves',
+      });
+      const afterResetHtml = collectHtml(shopCol);
+      expect(afterResetHtml).toContain('奔雷行军靴');
+
       overlay.destroy();
     } finally {
       if (hadDoc) {
