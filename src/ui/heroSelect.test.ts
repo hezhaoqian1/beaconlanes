@@ -2514,4 +2514,38 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       }
     }
   });
+
+  it('Slice G4: highlights #1-#4 build order, route-exclusive items, and inactive-route swap diffs in Hero Select details across all 8 heroes', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      const [pathA, pathB] = vm.inspectedHero.buildPaths;
+      const htmlA = renderInspectedDossierHtml(vm, 'Q', 'details', pathA!.id);
+      const htmlB = renderInspectedDossierHtml(vm, 'Q', 'details', pathB!.id);
+
+      // Inactive build pill tooltips embed exact swap diff
+      expect(htmlA).toContain('换装差异：换入');
+      expect(htmlB).toContain('换装差异：换入');
+
+      const setB = new Set(pathB!.items.map((it) => it.itemId));
+      pathA!.items.forEach((it, idx) => {
+        expect(htmlA).toContain(`data-testid="rec-item-order-${it.itemId}">#${idx + 1}<`);
+        if (!setB.has(it.itemId)) {
+          expect(htmlA).toContain(`data-testid="rec-item-${it.itemId}" data-route-exclusive="1"`);
+          expect(htmlA).toContain(`专属变阵件（#${idx + 1}）`);
+        } else {
+          expect(htmlA).not.toContain(`data-testid="rec-item-${it.itemId}" data-route-exclusive="1"`);
+          expect(htmlA).toContain(`双路线共用核心件（#${idx + 1}）`);
+        }
+      });
+    }
+
+    // Ironwall Path B (传令祝祷): #1 beacon_horn & #2 beacon_censer are route-exclusive; #3 warden_mantle & #4 bastion_aegis are shared
+    const iwVm = buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' });
+    const iwHtmlB = renderInspectedDossierHtml(iwVm, 'W', 'details', 'ironwall_bastion_aura');
+    expect(iwHtmlB).toContain('data-testid="rec-item-beacon_horn" data-route-exclusive="1"');
+    expect(iwHtmlB).toContain('data-testid="rec-item-beacon_censer" data-route-exclusive="1"');
+    expect(iwHtmlB).not.toContain('data-testid="rec-item-warden_mantle" data-route-exclusive="1"');
+    expect(iwHtmlB).not.toContain('data-testid="rec-item-bastion_aegis" data-route-exclusive="1"');
+    expect(iwHtmlB).toContain('换装差异：换入 磐步铁靴、烽垣重铠（替换 烽火传令号、烽火祝祷炉） · 共用 2 件');
+  });
 });

@@ -1811,6 +1811,21 @@ export function renderInspectedDossierHtml(
         ? activeBuildPath.items
         : detail.recommendedItems;
 
+    const activeItemIdSet = new Set<string>(
+      activeBuildPath ? activeBuildPath.items.map((it) => it.itemId) : [],
+    );
+    const otherPathItemIdSet = new Set<string>();
+    if (buildPaths.length >= 2 && activeBuildPath) {
+      for (const path of buildPaths) {
+        if (path.id === activeBuildPath.id) {
+          continue;
+        }
+        for (const it of path.items) {
+          otherPathItemIdSet.add(it.itemId);
+        }
+      }
+    }
+
     const buildPillsHtml =
       buildPaths.length >= 2 && activeBuildPath
         ? `<div class="bl-hs-build-pills" role="group" aria-label="推荐出装路线切换">${buildPaths
@@ -1821,12 +1836,31 @@ export function renderInspectedDossierHtml(
                 Array.isArray(path.statHighlights) && path.statHighlights.length > 0
                   ? ` | 满装加成：${path.statHighlights.join(' · ')}`
                   : '';
+              let swapNote = '';
+              if (!isActive) {
+                const pathItemIdSet = new Set<string>(path.items.map((it) => it.itemId));
+                const swapInNames: string[] = [];
+                let sharedCount = 0;
+                for (const it of path.items) {
+                  if (activeItemIdSet.has(it.itemId)) {
+                    sharedCount += 1;
+                  } else {
+                    swapInNames.push(it.item.name);
+                  }
+                }
+                const swapOutNames = activeBuildPath.items
+                  .filter((it) => !pathItemIdSet.has(it.itemId))
+                  .map((it) => it.item.name);
+                if (swapInNames.length > 0) {
+                  swapNote = ` | 换装差异：换入 ${swapInNames.join('、')}${swapOutNames.length > 0 ? `（替换 ${swapOutNames.join('、')}）` : ''}${sharedCount > 0 ? ` · 共用 ${sharedCount} 件` : ''}`;
+                }
+              }
               const docNote =
                 Array.isArray(path.synergyDoctrineLabels) &&
                 path.synergyDoctrineLabels.length > 0
                   ? ` | 契合军策：${path.synergyDoctrineLabels.join('、')}`
                   : '';
-              return `<button type="button" class="bl-hs-build-pill${isActive ? ' bl-hs-build-pill--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-build-path" data-dossier-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="dossier-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${docNote}`)}"><span>${escapeHtml(path.name)}</span><em>${escapeHtml(path.playstyleTag)}</em></button>`;
+              return `<button type="button" class="bl-hs-build-pill${isActive ? ' bl-hs-build-pill--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-build-path" data-dossier-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="dossier-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${swapNote}${docNote}`)}"><span>${escapeHtml(path.name)}</span><em>${escapeHtml(path.playstyleTag)}</em></button>`;
             })
             .join('')}</div>`
         : '<span class="bl-hs-section-note">基础件 A + 基础件 B + 合成费（悬停看被动）</span>';
@@ -1850,13 +1884,30 @@ export function renderInspectedDossierHtml(
         ? `<div class="bl-hs-build-summary" style="--bl-hs-build-acc:${sanitizeHexColor(activeBuildPath.accentColor, DEFAULT_BRASS_COLOR)}" data-testid="dossier-build-summary">${activeStatStrip}${activeDoctrineStrip}<span class="bl-hs-build-summary-text" title="${escapeHtml(activeBuildPath.summary)}">${escapeHtml(activeBuildPath.summary)}</span></div>`
         : '';
 
+    const activeBuildAcc = activeBuildPath
+      ? sanitizeHexColor(activeBuildPath.accentColor, DEFAULT_BRASS_COLOR)
+      : DEFAULT_BRASS_COLOR;
+
     const itemsHtml = displayItems
-      .map((rec) => {
+      .map((rec, idx) => {
+        const order = idx + 1;
+        const hasMultiPaths = buildPaths.length >= 2 && activeBuildPath !== null;
+        const isPathExclusive = hasMultiPaths && !otherPathItemIdSet.has(rec.itemId);
+        const routeRoleNote = hasMultiPaths
+          ? isPathExclusive
+            ? `本路线「${activeBuildPath.name}」专属变阵件（#${order}）`
+            : `双路线共用核心件（#${order}）`
+          : '';
         const passiveTooltip =
           rec.item.passiveName && rec.item.passiveDesc
             ? `【${rec.item.passiveName}】${rec.item.passiveDesc}`
             : '';
-        const fullTitle = [rec.item.name, rec.statLabels.join(' · '), passiveTooltip]
+        const fullTitle = [
+          rec.item.name,
+          routeRoleNote,
+          rec.statLabels.join(' · '),
+          passiveTooltip,
+        ]
           .filter(Boolean)
           .join(' | ');
 
@@ -1876,10 +1927,19 @@ export function renderInspectedDossierHtml(
             ? routeParts.join('<span class="bl-hs-route-plus">+</span>')
             : `<span class="bl-hs-route-fee">直购 ${formatCompactNumber(rec.totalCost)}g</span>`;
 
-        return `<div class="bl-hs-item-card" title="${escapeHtml(fullTitle)}" data-testid="rec-item-${escapeHtml(rec.itemId)}">
+        const cardClass = isPathExclusive
+          ? 'bl-hs-item-card bl-hs-item-card--exclusive'
+          : 'bl-hs-item-card';
+        const cardStyleAttr = isPathExclusive
+          ? ` style="--bl-hs-build-acc:${activeBuildAcc}"`
+          : '';
+        const orderBadgeHtml = `<span class="bl-hs-item-order${isPathExclusive ? ' bl-hs-item-order--exclusive' : ''}" data-testid="rec-item-order-${escapeHtml(rec.itemId)}">#${order}</span>`;
+
+        return `<div class="${cardClass}"${cardStyleAttr} title="${escapeHtml(fullTitle)}" data-testid="rec-item-${escapeHtml(rec.itemId)}"${isPathExclusive ? ' data-route-exclusive="1"' : ''}>
           <div class="bl-hs-item-icon">${renderItemIconSvg(rec.item.iconShape, rec.accentColor, rec.item.tier)}</div>
           <div class="bl-hs-item-body">
             <div class="bl-hs-item-top">
+              ${orderBadgeHtml}
               <span class="bl-hs-item-name">${escapeHtml(rec.item.name)}</span>
               <span class="bl-hs-item-stats">${escapeHtml(rec.statSummary)}</span>
               <span class="bl-hs-item-cost">${formatCompactNumber(rec.totalCost)}g</span>
