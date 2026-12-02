@@ -4269,6 +4269,20 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       expect(buildPathsEl.innerHTML).toContain('踏星织梭');
       expect(catalogEl.innerHTML).toContain('shop-card-astral_scepter');
 
+      // Cross-match reset() reuse: prepCampOverlay passes default Path A's first item on fresh match
+      // while sticky memory still holds Path B -> auto-refocuses Path B's first item cleanly!
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'tidebreaker',
+          gold: 500,
+          inventory: [],
+          filter: 'recommended',
+        }),
+      );
+      expect(catalogEl.innerHTML).toContain('shop-card-beacon_horn');
+      expect(detailEl.innerHTML).toContain('烽火传令号');
+      expect(detailEl.innerHTML).toContain('★ 路线推荐 · 铁潮镇垣');
+
       // Explicit buildPathId overrides sticky memory (controlled mode)
       handle.update(
         buildShopPanelViewModel({
@@ -4281,6 +4295,20 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       );
       expect(catalogEl.innerHTML).toContain('shop-card-strider_greaves');
       expect(catalogEl.innerHTML).not.toContain('shop-card-fortress_cuirass');
+
+      // Every single canonical hero (8/8) exposes 2 build paths & renders the shop route bar
+      for (const hero of HERO_LIST) {
+        const heroVm = buildShopPanelViewModel({
+          heroId: hero.id,
+          gold: 1000,
+          inventory: [],
+          filter: 'recommended',
+        });
+        expect(heroVm.buildPaths).toHaveLength(2);
+        const barHtml = renderShopBuildPathsHtml(heroVm);
+        expect(barHtml).toContain(`shop-build-path-${heroVm.buildPaths[0]!.id}`);
+        expect(barHtml).toContain(`shop-build-path-${heroVm.buildPaths[1]!.id}`);
+      }
 
       handle.destroy();
     } finally {
