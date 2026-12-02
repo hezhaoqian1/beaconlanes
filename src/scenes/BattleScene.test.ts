@@ -1575,4 +1575,48 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     const hintsAfter = collectHints.call(harness.scene, afterView);
     expect(hintsAfter?.wayweaverByUnitId?.get(afterView.playerHeroId)?.shuttleReady).toBe(true);
   });
+
+  it('collects live Starspark burnStacksByTarget into HeroRenderHints (persisting even if Starspark is downed)', () => {
+    const harness = createSceneHarness(['starspark', 'ironwall', 'windplume'], 20261245);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const collectHints = internal.collectHeroRenderHints as (v: SimWorldView) => {
+      starsparkBurnStacksByTarget?: ReadonlyMap<number, number>;
+    } | null;
+
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 120; i++) {
+      harness.world.step();
+    }
+    const view = harness.world.getWorldView();
+    const starspark = view.units.find((u) => u.id === view.playerHeroId)!;
+    const midEnemy = view.units.find((u) => u.alive && u.team === 'enemy' && u.lane === 'mid');
+    expect(midEnemy).toBeDefined();
+
+    // Move Starspark near midEnemy and cast W (`炽焰星轨`) right over the enemy to apply Starburn immediately
+    const liveUnits = (harness.world as unknown as { units: Array<{ id: number; pos: { x: number; y: number }; mana: number; alive: boolean }> }).units;
+    const liveStarspark = liveUnits.find((u) => u.id === starspark.id)!;
+    liveStarspark.pos.x = midEnemy!.pos.x;
+    liveStarspark.pos.y = midEnemy!.pos.y + 120;
+    liveStarspark.mana = 300;
+
+    harness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: starspark.id,
+      slot: 'W',
+      targetPos: { x: midEnemy!.pos.x, y: midEnemy!.pos.y },
+    });
+    harness.world.step();
+
+    const afterView = harness.world.getWorldView();
+    const hints = collectHints.call(harness.scene, afterView);
+    expect(hints?.starsparkBurnStacksByTarget?.get(midEnemy!.id)).toBeGreaterThanOrEqual(1);
+
+    // Even if Starspark is temporarily downed while burns tick, enemy burn stacks stay visible for teammates
+    const downedView: SimWorldView = {
+      ...afterView,
+      units: afterView.units.map((u) => (u.id === starspark.id ? { ...u, alive: false } : u)),
+    };
+    const hintsWhileDowned = collectHints.call(harness.scene, downedView);
+    expect(hintsWhileDowned?.starsparkBurnStacksByTarget?.get(midEnemy!.id)).toBeGreaterThanOrEqual(1);
+  });
 });

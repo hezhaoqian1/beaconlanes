@@ -2575,4 +2575,128 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Starspark 1/2/3-stack Starburn pips and capped 140px detonation rings on enemies with zero earcut', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const world = new SimWorld({
+      seed: 20261244,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Spawn 8 visible enemy minions clustered near camera center so we can test 1-stack, 3-stack, and cap=6
+    const syntheticEnemies = Array.from({ length: 8 }, (_, idx) => ({
+      ...player,
+      id: 880100 + idx,
+      team: 'enemy' as const,
+      kind: 'minion' as const,
+      heroId: undefined,
+      isPlayer: false,
+      minionArchetype: 'melee' as const,
+      pos: { x: 460 + (idx % 4) * 75, y: 520 + Math.floor(idx / 4) * 75 },
+      radius: 13,
+      statuses: [],
+    }));
+    const enemyView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, ...syntheticEnemies],
+    };
+
+    const sumCounts = () => {
+      const acc = { strokePath: 0, lineBetween: 0, fillTriangle: 0, earcutCalls: 0, fillPath: 0 };
+      for (const g of createdGraphics) {
+        const c = g.__counts as {
+          strokePath: number;
+          lineBetween: number;
+          fillTriangle: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
+        acc.strokePath += c.strokePath;
+        acc.lineBetween += c.lineBetween;
+        acc.fillTriangle += c.fillTriangle;
+        acc.earcutCalls += c.earcutCalls;
+        acc.fillPath += c.fillPath;
+      }
+      return acc;
+    };
+
+    // Warmup frame
+    renderer.render(enemyView, [], 1 / 60);
+
+    // 1. Baseline: no burn stacks
+    const beforeNone = sumCounts();
+    renderer.render(enemyView, [], 1 / 60);
+    const afterNone = sumCounts();
+    const noneTris = afterNone.fillTriangle - beforeNone.fillTriangle;
+    const noneStrokes = afterNone.strokePath - beforeNone.strokePath;
+    const noneLines = afterNone.lineBetween - beforeNone.lineBetween;
+
+    // 2. 6 enemies at 3-stack Starburn -> draws 6 primed hex halos + 6 ground 140px dashed rings (20-gon = 18 fillTriangles each)
+    const sixMaxMap = new Map<number, number>();
+    for (let i = 0; i < 6; i++) {
+      sixMaxMap.set(syntheticEnemies[i].id, 3);
+    }
+    const beforeSix = sumCounts();
+    renderer.render(enemyView, [], 1 / 60, null, null, {
+      starsparkBurnStacksByTarget: sixMaxMap,
+    });
+    const afterSix = sumCounts();
+    const sixTris = afterSix.fillTriangle - beforeSix.fillTriangle;
+    const sixStrokes = afterSix.strokePath - beforeSix.strokePath;
+    const sixLines = afterSix.lineBetween - beforeSix.lineBetween;
+    expect(sixTris).toBe(noneTris + 6 * 18);
+    expect(sixStrokes).toBe(noneStrokes + 6);
+    expect(sixLines).toBeGreaterThanOrEqual(noneLines + 6 * 24);
+
+    // 3. 8 enemies at 3-stack Starburn -> ground 140px ring count stays capped at 6 (so fillTriangle delta stays flat!)
+    const eightMaxMap = new Map<number, number>();
+    for (let i = 0; i < 8; i++) {
+      eightMaxMap.set(syntheticEnemies[i].id, 3);
+    }
+    const beforeEight = sumCounts();
+    renderer.render(enemyView, [], 1 / 60, null, null, {
+      starsparkBurnStacksByTarget: eightMaxMap,
+    });
+    const afterEight = sumCounts();
+    const eightTris = afterEight.fillTriangle - beforeEight.fillTriangle;
+    // Cap = 6 rings -> 8 max-stack enemies MUST NOT add 2 more 18-triangle ground blast disks!
+    expect(eightTris).toBe(sixTris);
+
+    // 4. Neutral Woodland Night Beast (`kind: 'beast', team: 'neutral'`) ALSO receives Starburn pips & 3-stack ring!
+    const neutralBeast = {
+      ...player,
+      id: 880900,
+      team: 'neutral' as const,
+      kind: 'beast' as const,
+      bossId: 'beast_gloom_stag' as const,
+      name: '幽林角兽',
+      heroId: undefined,
+      isPlayer: false,
+      pos: { x: 560, y: 620 },
+      radius: 28,
+      statuses: [],
+    };
+    const beastView: SimWorldView = {
+      ...baseView,
+      units: [...baseView.units, neutralBeast],
+    };
+    const beforeBeastPlain = sumCounts();
+    renderer.render(beastView, [], 1 / 60);
+    const beastPlainTris = sumCounts().fillTriangle - beforeBeastPlain.fillTriangle;
+
+    const beforeBeastBurn = sumCounts();
+    renderer.render(beastView, [], 1 / 60, null, null, {
+      starsparkBurnStacksByTarget: new Map([[neutralBeast.id, 3]]),
+    });
+    const afterBeastBurn = sumCounts();
+    expect(afterBeastBurn.fillTriangle - beforeBeastBurn.fillTriangle).toBe(beastPlainTris + 18);
+    expect(afterBeastBurn.earcutCalls).toBe(0);
+    expect(afterBeastBurn.fillPath).toBe(0);
+
+    renderer.destroy();
+  });
 });

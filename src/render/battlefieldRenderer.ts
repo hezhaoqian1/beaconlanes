@@ -27,6 +27,8 @@ import type { OnboardingWorldCue } from './onboardingGuide.ts';
 
 const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
 const DOCTRINE_SOURCE_GROVE_TOWER_HEAL: EntityId = -9107;
+const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
+const MAX_STARBURN_CHAIN_RINGS_PER_FRAME = 6;
 
 function parseHexColor(hex: string, fallback: number): number {
   if (!/^#?[0-9a-fA-F]{6}$/.test(hex)) {
@@ -74,6 +76,7 @@ export interface WayweaverRenderHint {
 export interface HeroRenderHints {
   readonly windplumeByUnitId?: ReadonlyMap<EntityId, WindplumeRenderHint>;
   readonly wayweaverByUnitId?: ReadonlyMap<EntityId, WayweaverRenderHint>;
+  readonly starsparkBurnStacksByTarget?: ReadonlyMap<EntityId, number>;
 }
 
 type TransientEffectKind = 'ring' | 'slash' | 'dash' | 'spark' | 'pillar';
@@ -494,6 +497,7 @@ export class BattlefieldRenderer {
   private minionShadowUsed = 0;
   private minionBodyUsed = 0;
   private leakBadgeUsed = 0;
+  private starburnChainRingsUsed = 0;
   private readonly breachLabelThrottle = new Map<EntityId, { count: number; updatedAt: number }>();
 
   private readonly floatingTexts: FloatingTextItem[] = [];
@@ -964,6 +968,8 @@ export class BattlefieldRenderer {
     this.minionShadowUsed = 0;
     this.minionBodyUsed = 0;
     this.leakBadgeUsed = 0;
+    this.starburnChainRingsUsed = 0;
+    const starburnStacks = heroHints?.starsparkBurnStacksByTarget;
     if (beaconUnit !== null) {
       this.drawBeaconUnit(beaconUnit);
     }
@@ -986,6 +992,12 @@ export class BattlefieldRenderer {
         continue;
       }
       this.drawMinion(m, showAllMinionBars);
+      if (m.team !== 'ally' && starburnStacks && starburnStacks.size > 0) {
+        const stacks = starburnStacks.get(m.id) ?? 0;
+        if (stacks > 0) {
+          this.drawStarburnOverlay(m, stacks, m.pos.y - Math.max(m.radius * 1.72, 24) - 18);
+        }
+      }
       if (m.team === 'enemy' && m.lane !== null && m.pos.y >= this.laneLeakThresholdY[m.lane]) {
         this.drawLeakingEnemyMarker(m);
       }
@@ -996,6 +1008,12 @@ export class BattlefieldRenderer {
         continue;
       }
       this.drawBossOrBeast(b);
+      if (b.team !== 'ally' && starburnStacks && starburnStacks.size > 0) {
+        const stacks = starburnStacks.get(b.id) ?? 0;
+        if (stacks > 0) {
+          this.drawStarburnOverlay(b, stacks, b.pos.y - Math.max(b.radius * 1.18, 34) - 44);
+        }
+      }
       if (b.team === 'enemy' && b.lane !== null && b.pos.y >= this.laneLeakThresholdY[b.lane]) {
         this.drawLeakingEnemyMarker(b);
       }
@@ -5378,6 +5396,55 @@ export class BattlefieldRenderer {
       unit.name || (isBeast ? '夜幕巨兽' : '夜潮首领'),
       isBeast ? '#9bf5dd' : '#ffd8f0',
     );
+  }
+
+  /**
+   * Renders Starspark's 1/2/3-stack 「星灼」 ember pips on burning enemy units and a restrained
+   * 140px dashed solar-amber detonation preview ring when a unit hits 3 stacks (capped per frame
+   * so dense AoE waves remain crisp and clutter-free; strictly zero earcut / fillPath).
+   */
+  private drawStarburnOverlay(unit: UnitState, rawStacks: number, pipAnchorY: number): void {
+    const stacks = clamp(Math.floor(rawStacks), 1, 3);
+    const g = this.unitGraphics;
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 7.5 + unit.id) * 0.5 + 0.5;
+    const isPrimed = stacks >= 3;
+
+    // 3-slot compact ember pip strip tucked cleanly above HP bar / boss nameplate
+    const pipW = 5.5;
+    const pipGap = 2.5;
+    const stripW = 3 * pipW + 2 * pipGap;
+    const stripX = x - stripW * 0.5;
+    g.fillStyle(0x140b06, 0.88);
+    g.fillRect(stripX - 1.5, pipAnchorY - 1, stripW + 3, 5.2);
+    for (let p = 0; p < 3; p++) {
+      const px = stripX + p * (pipW + pipGap);
+      if (p < stacks) {
+        g.fillStyle(isPrimed ? 0xfff0b3 : stacks === 2 ? 0xff8c2b : 0xffb347, 0.98);
+      } else {
+        g.fillStyle(0x94a3b8, 0.28);
+      }
+      g.fillRect(px, pipAnchorY, pipW, 3.2);
+    }
+
+    if (isPrimed) {
+      // Crisp solar-amber primed ring directly on the 3-stack enemy (strictly non-danger solar hue)
+      const bodyR = Math.max(unit.radius * 1.45, 20);
+      g.lineStyle(2.0, 0xffb347, 0.78 + pulse * 0.2);
+      drawRegularPolygon(g, x, y, bodyR + 5, 6, t * 1.25, false, true);
+
+      // Restrained 140px 「余烬星链」 detonation preview ring on ground layer (capped per frame)
+      if (this.starburnChainRingsUsed < MAX_STARBURN_CHAIN_RINGS_PER_FRAME) {
+        this.starburnChainRingsUsed += 1;
+        const gg = this.groundGraphics;
+        gg.fillStyle(0xff922b, 0.04 + pulse * 0.02);
+        drawRegularPolygon(gg, x, y, STARSPARK_CHAIN_DETONATE_RADIUS, 20, 0, true, false);
+        gg.lineStyle(1.4, 0xffb347, 0.34 + pulse * 0.16);
+        drawDashedCircle(gg, x, y, STARSPARK_CHAIN_DETONATE_RADIUS, 24, t * 0.55);
+      }
+    }
   }
 
   private drawHero(unit: UnitState, heroHints: HeroRenderHints | null = null): void {

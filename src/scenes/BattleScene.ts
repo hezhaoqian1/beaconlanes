@@ -392,9 +392,11 @@ export class BattleScene extends Phaser.Scene {
     attacksPerShuttle: number;
     shuttleReady: boolean;
   } = { attacksTowardShuttle: 0, attacksPerShuttle: 4, shuttleReady: false };
+  private readonly starsparkBurnStacksScratch = new Map<EntityId, number>();
   private readonly heroRenderHintsScratch: HeroRenderHints = {
     windplumeByUnitId: this.windplumeHintsScratch,
     wayweaverByUnitId: this.wayweaverHintsScratch,
+    starsparkBurnStacksByTarget: this.starsparkBurnStacksScratch,
   };
   private cachedPlayerHeroIdx = -1;
   private lastIntelWavePhaseKey = '';
@@ -849,6 +851,7 @@ export class BattleScene extends Phaser.Scene {
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
+    this.starsparkBurnStacksScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;
@@ -1072,12 +1075,34 @@ export class BattleScene extends Phaser.Scene {
   private collectHeroRenderHints(view: SimWorldView): HeroRenderHints | null {
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
+    this.starsparkBurnStacksScratch.clear();
     if (!this.heroSystem) {
       return null;
     }
     for (let i = 0; i < view.units.length; i++) {
       const unit = view.units[i];
-      if (unit.kind !== 'hero' || !unit.alive) {
+      if (unit.kind !== 'hero') {
+        continue;
+      }
+      if (unit.heroId === 'starspark' && this.heroSystem.getStarsparkSnapshot) {
+        const snap = this.heroSystem.getStarsparkSnapshot(unit.id, view.tick);
+        const byTarget = snap.burnStacksByTarget;
+        if (byTarget) {
+          for (const key in byTarget) {
+            const targetId = Number(key);
+            const stacks = byTarget[targetId];
+            if (!Number.isFinite(targetId) || !Number.isFinite(stacks) || stacks <= 0) {
+              continue;
+            }
+            const prev = this.starsparkBurnStacksScratch.get(targetId) ?? 0;
+            if (stacks > prev) {
+              this.starsparkBurnStacksScratch.set(targetId, stacks);
+            }
+          }
+        }
+        continue;
+      }
+      if (!unit.alive) {
         continue;
       }
       if (unit.heroId === 'windplume') {
@@ -1108,7 +1133,9 @@ export class BattleScene extends Phaser.Scene {
         }
       }
     }
-    return this.windplumeHintsScratch.size > 0 || this.wayweaverHintsScratch.size > 0
+    return this.windplumeHintsScratch.size > 0 ||
+      this.wayweaverHintsScratch.size > 0 ||
+      this.starsparkBurnStacksScratch.size > 0
       ? this.heroRenderHintsScratch
       : null;
   }
@@ -2265,6 +2292,7 @@ export class BattleScene extends Phaser.Scene {
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
+    this.starsparkBurnStacksScratch.clear();
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;
