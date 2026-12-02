@@ -1,5 +1,11 @@
-import type { BattlefieldMapId, BattlefieldMutatorId, GamePhase } from '../sim/contracts.ts';
+import type {
+  BattlefieldDoctrineId,
+  BattlefieldMapId,
+  BattlefieldMutatorId,
+  GamePhase,
+} from '../sim/contracts.ts';
 import { getDifficultyConfig, type GameDifficulty } from '../sim/core/difficulty.ts';
+import { getDoctrineConfig } from '../sim/core/doctrine.ts';
 import { formatMatchDuration, type MatchSummaryMode } from '../sim/core/matchSummary.ts';
 import { DEFAULT_MUTATOR, getMutatorConfig } from '../sim/core/mutator.ts';
 import { getBattlefieldMapConfig } from '../sim/lanes/map.ts';
@@ -22,6 +28,7 @@ export interface PauseOverlaySnapshot {
   readonly mapId: BattlefieldMapId;
   readonly difficulty: GameDifficulty;
   readonly mutator?: BattlefieldMutatorId;
+  readonly activeDoctrines?: readonly BattlefieldDoctrineId[];
   readonly phase: GamePhase;
   readonly wave: number;
   readonly maxWaves: number;
@@ -165,6 +172,33 @@ const PAUSE_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.bl-pause-doctrine-strip {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(99, 220, 242, 0.36);
+  background: rgba(16, 28, 56, 0.78);
+  font-size: 11.5px;
+  color: #cde2ff;
+}
+.bl-pause-doctrine-strip.is-visible {
+  display: flex;
+}
+.bl-pause-doctrine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.52);
+  background: rgba(242, 184, 75, 0.14);
+  color: #ffe399;
+  font-weight: 800;
+  font-size: 11px;
 }
 .bl-pause-primary-btn {
   width: 100%;
@@ -336,6 +370,7 @@ export class PauseOverlay {
   private readonly mutatorStripEl: HTMLDivElement;
   private readonly mutatorTagEl: HTMLSpanElement;
   private readonly mutatorDescEl: HTMLSpanElement;
+  private readonly doctrineStripEl: HTMLDivElement;
   private readonly copySeedBtn: HTMLButtonElement;
   private readonly retrySameSeedBtn: HTMLButtonElement | null;
   private readonly muteBtn: HTMLButtonElement;
@@ -425,7 +460,11 @@ export class PauseOverlay {
     this.mutatorDescEl.className = 'bl-pause-mutator-desc';
     this.mutatorStripEl.append(this.mutatorTagEl, this.mutatorDescEl);
 
-    head.append(titleRow, metaRow, this.mutatorStripEl);
+    this.doctrineStripEl = document.createElement('div');
+    this.doctrineStripEl.className = 'bl-pause-doctrine-strip';
+    this.doctrineStripEl.dataset.testid = 'pause-doctrine-strip';
+
+    head.append(titleRow, metaRow, this.mutatorStripEl, this.doctrineStripEl);
 
     // Actions
     const actions = document.createElement('div');
@@ -640,6 +679,8 @@ export class PauseOverlay {
     this.currentSeed = null;
     this.clearCopySeedFeedback();
     this.mutatorStripEl.classList.remove('is-visible');
+    this.doctrineStripEl.classList.remove('is-visible');
+    this.doctrineStripEl.textContent = '';
     this.backdropEl.classList.remove('is-open');
   }
 
@@ -688,6 +729,26 @@ export class PauseOverlay {
     if (activeMutator) {
       this.mutatorTagEl.textContent = `✦ ${activeMutator.badgeLabel}`;
       this.mutatorDescEl.textContent = activeMutator.description;
+    }
+
+    const activeDoctrines =
+      snapshot.mode === 'standard_three_lane' && snapshot.activeDoctrines
+        ? snapshot.activeDoctrines
+        : [];
+    this.doctrineStripEl.classList.toggle('is-visible', activeDoctrines.length > 0);
+    this.doctrineStripEl.textContent = '';
+    if (activeDoctrines.length > 0) {
+      const lbl = document.createElement('span');
+      lbl.textContent = '已激活军策：';
+      this.doctrineStripEl.append(lbl);
+      for (let i = 0; i < activeDoctrines.length; i++) {
+        const cfg = getDoctrineConfig(activeDoctrines[i]);
+        const pill = document.createElement('span');
+        pill.className = 'bl-pause-doctrine-pill';
+        pill.textContent = `✦ ${cfg.label}`;
+        pill.title = cfg.detail;
+        this.doctrineStripEl.append(pill);
+      }
     }
 
     if (this.currentSeed !== snapshot.seed) {

@@ -1,5 +1,6 @@
 import {
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type BattlefieldMutatorId,
   type EntityId,
   type GamePhase,
@@ -30,6 +31,7 @@ import {
   getMutatorConfig,
   parseMutator,
 } from '../sim/core/mutator.ts';
+import { DOCTRINE_PARAMS, getDoctrineConfig } from '../sim/core/doctrine.ts';
 import {
   formatCompactStat,
   formatMatchDuration,
@@ -77,6 +79,7 @@ export interface M0HudCallbacks {
   onToggleCamp?: () => void;
   onToggleScoreboard?: () => void;
   onTogglePause?: () => void;
+  onOpenDoctrineChooser?: () => void;
   onFocusLane?: (lane: LaneId) => void;
   onFocusPoint?: (pos: Vec2, hold?: boolean) => void;
   onLaneLeak?: (lane: LaneId, status: LaneAlertStatus) => void;
@@ -410,6 +413,51 @@ const HUD_CSS = `
 .bl-hud-btn.is-hidden,
 .bl-hud-root .is-hidden {
   display: none;
+}
+.bl-hud-doctrine-row {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.bl-hud-doctrine-row.is-visible {
+  display: flex;
+}
+.bl-hud-doctrine-pending-btn {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 200, 92, 0.9);
+  background: linear-gradient(180deg, rgba(176, 122, 34, 0.72), rgba(112, 74, 18, 0.84));
+  color: #fff6dc;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  will-change: opacity, transform;
+  animation: bl-breach-glow 1.2s ease-in-out infinite;
+}
+.bl-hud-doctrine-pending-btn:hover {
+  border-color: #ffe8a6;
+  filter: brightness(1.12);
+}
+.bl-hud-doctrine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--doc-accent, rgba(242, 184, 75, 0.6));
+  background: rgba(14, 22, 48, 0.9);
+  color: var(--doc-accent, #ffe399);
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: help;
 }
 
 /* Bottom-center hero status plate */
@@ -2630,6 +2678,9 @@ export class M0Hud {
   private readonly altarChipMetaEl: HTMLSpanElement;
   private currentAltarView: AstralAltarView | null = null;
   private lastAltarChipKey = '';
+  private readonly doctrineRowEl: HTMLDivElement;
+  private lastDoctrineRowKey = '';
+  private hasGroveHunterDoctrine = false;
 
   private readonly onboardingEl: HTMLElement;
   private readonly onboardingBadgeEl: HTMLSpanElement;
@@ -3157,6 +3208,10 @@ export class M0Hud {
       }
     });
 
+    this.doctrineRowEl = document.createElement('div');
+    this.doctrineRowEl.className = 'bl-hud-doctrine-row';
+    this.doctrineRowEl.dataset.testid = 'hud-doctrine-row';
+
     actionsRow.append(
       this.campBtn,
       this.scoreboardBtn,
@@ -3168,6 +3223,7 @@ export class M0Hud {
     );
     topRight.append(
       this.modeBadgeEl,
+      this.doctrineRowEl,
       waveRow,
       statsRow,
       beaconBlock,
@@ -3971,6 +4027,10 @@ export class M0Hud {
     this.beastChipEl.classList.remove('is-visible', 'is-buff');
     this.currentBeastPos = null;
     this.lastBeastChipKey = '';
+    this.doctrineRowEl.classList.remove('is-visible');
+    this.doctrineRowEl.textContent = '';
+    this.lastDoctrineRowKey = '';
+    this.hasGroveHunterDoctrine = false;
     resetOnboardingGuideState(this.onboardingState);
     if (this.initialOnboardingDismissed) {
       dismissOnboardingGuide(this.onboardingState);
@@ -4110,6 +4170,15 @@ export class M0Hud {
     this.matchMutator = parseMutator(mutator);
     this.lastEndModalKey = '';
     this.lastBeastChipKey = '';
+    this.lastPrepIntelKey = '';
+  }
+
+  private getEffectiveBeastBuffSeconds(): number {
+    const mutMult = getMutatorConfig(this.matchMutator).beastBuffDurationMult;
+    const docMult = this.hasGroveHunterDoctrine
+      ? DOCTRINE_PARAMS.groveBeastBuffDurationMult
+      : 1;
+    return Math.round(60 * mutMult * docMult);
   }
 
   setTowerRepairProfile(cost: number, heal: number): void {
@@ -4149,7 +4218,8 @@ export class M0Hud {
 
     const visibleThreats = activeIntel.threats.slice(0, 3);
     const threatSig = visibleThreats.map((t) => `${t.id}:${t.label}:${t.tone}`).join(',');
-    const key = `${activeIntel.wave}/${activeIntel.maxWaves}|${activeIntel.mapId}|${activeIntel.primaryLane}|${activeIntel.totalSquads}|${activeIntel.boss ? `${activeIntel.boss.id}:${activeIntel.boss.lane}` : ''}|${activeIntel.beast ? `${activeIntel.beast.id}:${activeIntel.beast.lairName}:${activeIntel.beast.pos.x},${activeIntel.beast.pos.y}` : ''}|${activeIntel.altarContestActive ? 1 : 0}|${activeIntel.altarDoubleWave ? 1 : 0}|${threatSig}`;
+    const beastBuffSec = this.getEffectiveBeastBuffSeconds();
+    const key = `${activeIntel.wave}/${activeIntel.maxWaves}|${activeIntel.mapId}|${activeIntel.primaryLane}|${activeIntel.totalSquads}|${activeIntel.boss ? `${activeIntel.boss.id}:${activeIntel.boss.lane}` : ''}|${activeIntel.beast ? `${activeIntel.beast.id}:${activeIntel.beast.lairName}:${activeIntel.beast.pos.x},${activeIntel.beast.pos.y}:${beastBuffSec}` : ''}|${activeIntel.altarContestActive ? 1 : 0}|${activeIntel.altarDoubleWave ? 1 : 0}|${threatSig}`;
     if (key === this.lastPrepIntelKey) {
       return;
     }
@@ -4178,7 +4248,7 @@ export class M0Hud {
     if (activeIntel.beast) {
       this.prepIntelBeastBtn.classList.remove('is-hidden');
       this.prepIntelBeastBtn.textContent = `巨兽 · ${activeIntel.beast.name}（${activeIntel.beast.lairName}）▸`;
-      this.prepIntelBeastBtn.title = `${activeIntel.beast.name}将在${activeIntel.beast.lairName}苏醒（击杀获全队 60 秒星林夜佑）· 点击切镜`;
+      this.prepIntelBeastBtn.title = `${activeIntel.beast.name}将在${activeIntel.beast.lairName}苏醒（击杀获全队 ${beastBuffSec} 秒星林夜佑）· 点击切镜`;
     } else {
       this.prepIntelBeastBtn.classList.add('is-hidden');
     }
@@ -4487,6 +4557,7 @@ export class M0Hud {
       towers,
       alerts,
     );
+    this.updateDoctrineRow(view);
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
     this.updateBossBar(activeBoss);
     this.updateBeastChip(activeBeast, maxBeastBuffTicks, view.phase);
@@ -5393,6 +5464,7 @@ export class M0Hud {
     // Prioritize banners within a single tick: victory/defeat hides banner; else beast_slain > rebuilt > destroyed > started > phase_change
     let phaseEvent: { phase: GamePhase; wave: number } | null = null;
     let beastSlainSec = 0;
+    let selectedDoctrineId: BattlefieldDoctrineId | null = null;
     const rebuiltLabels: string[] = [];
     const destroyedLabels: string[] = [];
     let startedEvent: { label: string; cost: number; wavesLeft: number } | null = null;
@@ -5403,6 +5475,8 @@ export class M0Hud {
         phaseEvent = { phase: ev.phase, wave: ev.wave };
       } else if (ev.type === 'beast_slain') {
         beastSlainSec = Math.max(1, Math.round(ev.buffDurationTicks / SIM_TICK_RATE));
+      } else if (ev.type === 'doctrine_selected') {
+        selectedDoctrineId = ev.doctrineId;
       } else if (ev.type === 'tower_rebuilt') {
         rebuiltLabels.push(towerLabel(ev.lane, ev.tier));
       } else if (ev.type === 'tower_destroyed') {
@@ -5432,6 +5506,9 @@ export class M0Hud {
         `全队获得「星林夜佑」${beastSlainSec} 秒 · +18% 伤害 / +22% 攻速与移速`,
         3400,
       );
+    } else if (selectedDoctrineId !== null) {
+      const docCfg = getDoctrineConfig(selectedDoctrineId);
+      this.showBanner(`✦ 军策激活 · ${docCfg.label}`, docCfg.summary, 3000);
     } else if (rebuiltLabels.length > 0) {
       this.showBanner(
         `${rebuiltLabels.join('、')}重建完成！`,
@@ -5572,6 +5649,56 @@ export class M0Hud {
     this.bossShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
   }
 
+  private updateDoctrineRow(view: SimWorldView): void {
+    const active = view.doctrines?.active ?? [];
+    const pending =
+      view.phase === 'prep' || view.phase === 'wave' ? (view.doctrines?.pendingOffer ?? null) : null;
+    const hasGrove = active.includes('grove_hunter');
+    if (hasGrove !== this.hasGroveHunterDoctrine) {
+      this.hasGroveHunterDoctrine = hasGrove;
+      this.lastBeastChipKey = '';
+      this.lastPrepIntelKey = '';
+    }
+
+    const key = `${pending ? pending.wave : 0}|${active.join(',')}`;
+    if (key === this.lastDoctrineRowKey) {
+      return;
+    }
+    this.lastDoctrineRowKey = key;
+    this.doctrineRowEl.textContent = '';
+
+    const visible = pending !== null || active.length > 0;
+    this.doctrineRowEl.classList.toggle('is-visible', visible);
+    if (!visible) {
+      return;
+    }
+
+    if (pending !== null) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bl-hud-doctrine-pending-btn';
+      btn.dataset.testid = 'hud-doctrine-pending-btn';
+      btn.textContent = `✦ W${pending.wave} 军策待选 · 展开`;
+      btn.title = '点击展开战地军策三选一面板（支持按 1 / 2 / 3 秒选）';
+      btn.addEventListener('click', () => {
+        btn.blur();
+        this.callbacks.onOpenDoctrineChooser?.();
+      });
+      this.doctrineRowEl.append(btn);
+    }
+
+    for (let i = 0; i < active.length; i++) {
+      const cfg = getDoctrineConfig(active[i]);
+      const chip = document.createElement('span');
+      chip.className = 'bl-hud-doctrine-chip';
+      chip.dataset.testid = `hud-doctrine-chip-${i}`;
+      chip.style.setProperty('--doc-accent', cfg.accentHex);
+      chip.textContent = `✦ ${cfg.label}`;
+      chip.title = `${cfg.label}：${cfg.detail}`;
+      this.doctrineRowEl.append(chip);
+    }
+  }
+
   private updateBeastChip(
     beast: UnitState | null,
     buffRemainingTicks: number,
@@ -5588,7 +5715,7 @@ export class M0Hud {
       return;
     }
 
-    const beastBuffSec = Math.round(60 * getMutatorConfig(this.matchMutator).beastBuffDurationMult);
+    const beastBuffSec = this.getEffectiveBeastBuffSeconds();
     if (buffRemainingTicks > 0) {
       const sec = Math.max(1, Math.ceil(buffRemainingTicks / SIM_TICK_RATE));
       const hasBeast = beast !== null && beast.alive;

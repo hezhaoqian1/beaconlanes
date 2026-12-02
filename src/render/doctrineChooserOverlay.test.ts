@@ -1,0 +1,214 @@
+import { describe, expect, it } from 'vitest';
+import type { BattlefieldDoctrineId } from '../sim/contracts.ts';
+import { DoctrineChooserOverlay } from './doctrineChooserOverlay.ts';
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+  sync(raw: string): void {
+    this.set.clear();
+    for (const token of raw.split(/\s+/)) {
+      if (token) this.set.add(token);
+    }
+  }
+  toggle(token: string, force?: boolean): boolean {
+    if (force !== undefined) {
+      if (force) this.set.add(token);
+      else this.set.delete(token);
+      return force;
+    }
+    if (this.set.has(token)) {
+      this.set.delete(token);
+      return false;
+    }
+    this.set.add(token);
+    return true;
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class FakeElement {
+  tagName: string;
+  id = '';
+  type = '';
+  title = '';
+  parentNode: FakeElement | null = null;
+  readonly children: FakeElement[] = [];
+  readonly dataset: Record<string, string> = {};
+  readonly styleProps: Record<string, string> = {};
+  readonly style = {
+    setProperty: (k: string, v: string): void => {
+      this.styleProps[k] = v;
+    },
+  };
+  readonly classList = new FakeClassList();
+  readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+  private _className = '';
+  private _textContent = '';
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+  get className(): string {
+    return this._className;
+  }
+  set className(val: string) {
+    this._className = val;
+    this.classList.sync(val);
+  }
+  get textContent(): string {
+    return this._textContent;
+  }
+  set textContent(val: string) {
+    this._textContent = val;
+    if (val === '') {
+      for (const c of this.children) c.parentNode = null;
+      this.children.length = 0;
+    }
+  }
+  append(...nodes: Array<FakeElement | string>): void {
+    for (const n of nodes) {
+      if (typeof n !== 'string') {
+        n.parentNode = this;
+        this.children.push(n);
+      }
+    }
+  }
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+  setAttribute(): void {}
+  addEventListener(type: string, handler: (ev: unknown) => void): void {
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(handler);
+  }
+  removeEventListener(type: string, handler: (ev: unknown) => void): void {
+    this.listeners.get(type)?.delete(handler);
+  }
+  dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    const bucket = this.listeners.get(type);
+    if (!bucket) return;
+    for (const fn of [...bucket]) fn(ev);
+  }
+  blur(): void {}
+  findFirst(predicate: (el: FakeElement) => boolean): FakeElement | null {
+    if (predicate(this)) return this;
+    for (const c of this.children) {
+      const hit = c.findFirst(predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  findAll(predicate: (el: FakeElement) => boolean, acc: FakeElement[] = []): FakeElement[] {
+    if (predicate(this)) acc.push(this);
+    for (const c of this.children) c.findAll(predicate, acc);
+    return acc;
+  }
+}
+
+function withFakeDom<T>(fn: (ctx: { head: FakeElement; body: FakeElement }) => T): T {
+  const head = new FakeElement('head');
+  const body = new FakeElement('body');
+  const origDocument = (globalThis as Record<string, unknown>).document;
+  (globalThis as Record<string, unknown>).document = {
+    head,
+    body,
+    createElement: (tag: string) => new FakeElement(tag),
+    getElementById: (id: string) =>
+      head.findFirst((el) => el.id === id) ?? body.findFirst((el) => el.id === id),
+  };
+  try {
+    return fn({ head, body });
+  } finally {
+    if (origDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = origDocument;
+  }
+}
+
+describe('DoctrineChooserOverlay', () => {
+  it('auto-opens once on W6 offer, supports click & 1/2/3 selection, defer/reopen, W11 active footer, and clean destroy', () => {
+    withFakeDom(({ head, body }) => {
+      const picked: BattlefieldDoctrineId[] = [];
+      const openStates: boolean[] = [];
+      const overlay = new DoctrineChooserOverlay({
+        onSelectDoctrine: (id) => picked.push(id),
+        onOpenChange: (open) => openStates.push(open),
+      });
+
+      expect(overlay.isOpen()).toBe(false);
+      expect(head.findFirst((el) => el.id === 'beaconlanes-doctrine-chooser-style')).not.toBeNull();
+
+      // W6 offer auto-opens once
+      const w6State = {
+        active: [] as BattlefieldDoctrineId[],
+        pendingOffer: {
+          wave: 6,
+          options: ['rapid_turrets', 'quartermaster_rebate', 'ult_aftershock'] as BattlefieldDoctrineId[],
+        },
+      };
+      overlay.sync(w6State, true);
+      expect(overlay.isOpen()).toBe(true);
+      expect(overlay.hasPendingOffer()).toBe(true);
+
+      const cards = body.findAll((el) => (el.dataset.testid ?? '').startsWith('doctrine-option-'));
+      expect(cards).toHaveLength(3);
+      expect(cards[0].dataset.doctrineId).toBe('rapid_turrets');
+      expect(cards[1].dataset.doctrineId).toBe('quartermaster_rebate');
+      expect(cards[2].dataset.doctrineId).toBe('ult_aftershock');
+
+      // Deferring closes panel without clearing offer; subsequent sync for same wave does NOT re-auto-open
+      const deferBtn = body.findFirst((el) => el.dataset.testid === 'doctrine-defer-btn')!;
+      deferBtn.dispatch('click');
+      expect(overlay.isOpen()).toBe(false);
+      overlay.sync(w6State, true);
+      expect(overlay.isOpen()).toBe(false);
+
+      // Reopen manually and pick option index 1 via keyboard shortcut
+      overlay.setOpen(true);
+      expect(overlay.isOpen()).toBe(true);
+      expect(overlay.selectByIndex(1)).toBe(true);
+      expect(picked).toEqual(['quartermaster_rebate']);
+      expect(overlay.isOpen()).toBe(false);
+
+      // Sync cleared pendingOffer -> no pending offer
+      overlay.sync({ active: ['quartermaster_rebate'], pendingOffer: null }, true);
+      expect(overlay.hasPendingOffer()).toBe(false);
+
+      // W11 offer auto-opens again and renders active W6 doctrine badge in footer
+      overlay.sync(
+        {
+          active: ['quartermaster_rebate'],
+          pendingOffer: {
+            wave: 11,
+            options: ['beacon_resonance', 'bounty_warrant', 'woodland_ambush'],
+          },
+        },
+        true,
+      );
+      expect(overlay.isOpen()).toBe(true);
+      const activePills = body.findAll((el) => el.className === 'bl-doc-active-pill');
+      expect(activePills).toHaveLength(1);
+      expect(activePills[0].textContent).toContain('军需返利');
+
+      // Click card 2 directly
+      const card2 = body.findFirst((el) => el.dataset.testid === 'doctrine-option-2')!;
+      card2.dispatch('click');
+      expect(picked).toEqual(['quartermaster_rebate', 'woodland_ambush']);
+      expect(overlay.isOpen()).toBe(false);
+      expect(openStates.length).toBeGreaterThan(0);
+
+      // Clean destroy removes backdrop & style tag
+      overlay.destroy();
+      expect(body.findFirst((el) => el.dataset.testid === 'doctrine-chooser-backdrop')).toBeNull();
+      expect(head.findFirst((el) => el.id === 'beaconlanes-doctrine-chooser-style')).toBeNull();
+    });
+  });
+});

@@ -1,0 +1,513 @@
+import type { BattlefieldDoctrineId, SimDoctrineStateView } from '../sim/contracts.ts';
+import { getDoctrineArchetypeMeta, getDoctrineConfig } from '../sim/core/doctrine.ts';
+
+export interface DoctrineChooserCallbacks {
+  readonly onSelectDoctrine: (doctrineId: BattlefieldDoctrineId) => void;
+  readonly onOpenChange?: (open: boolean) => void;
+}
+
+export interface DoctrineChooserOptions {
+  readonly container?: HTMLElement | null;
+}
+
+const STYLE_ELEMENT_ID = 'beaconlanes-doctrine-chooser-style';
+let activeChooserCount = 0;
+
+const DOCTRINE_CSS = `
+.bl-doc-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 26;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(5, 9, 22, 0.72);
+  pointer-events: auto;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #e8effc;
+}
+.bl-doc-backdrop.is-open {
+  display: flex;
+}
+.bl-doc-modal {
+  width: min(860px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  padding: 18px 20px 16px;
+  border-radius: 13px;
+  border: 1px solid rgba(242, 184, 75, 0.64);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(242, 184, 75, 0.14) 0%, rgba(12, 18, 40, 0) 54%),
+    linear-gradient(180deg, rgba(16, 24, 52, 0.98), rgba(9, 14, 32, 0.99));
+  box-shadow: 0 22px 58px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 236, 178, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.bl-doc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(132, 158, 214, 0.22);
+}
+.bl-doc-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bl-doc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.bl-doc-eyebrow {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.68);
+  background: rgba(242, 184, 75, 0.16);
+  color: #ffe399;
+}
+.bl-doc-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #fff2cc;
+}
+.bl-doc-sub {
+  font-size: 12px;
+  color: #b7c9ea;
+}
+.bl-doc-defer-btn {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(140, 166, 224, 0.44);
+  background: rgba(20, 30, 62, 0.9);
+  color: #d6e4ff;
+  font-size: 12px;
+  font-weight: 700;
+  transition: transform 90ms ease, border-color 120ms ease, background 120ms ease;
+}
+.bl-doc-defer-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(242, 184, 75, 0.72);
+  background: rgba(30, 44, 84, 0.96);
+  color: #fff2cc;
+}
+.bl-doc-defer-btn:focus-visible,
+.bl-doc-card:focus-visible {
+  outline: 2px solid #ffe294;
+  outline-offset: 2px;
+}
+.bl-doc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.bl-doc-card {
+  appearance: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 14px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(132, 158, 214, 0.34);
+  background: linear-gradient(180deg, rgba(20, 31, 66, 0.94), rgba(12, 19, 44, 0.97));
+  color: #e8effc;
+  box-shadow: 0 8px 22px rgba(4, 7, 18, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 110ms ease, border-color 130ms ease, box-shadow 130ms ease;
+}
+.bl-doc-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--doc-accent, #f2b84b);
+  box-shadow: 0 12px 28px rgba(4, 7, 18, 0.62), 0 0 0 1px var(--doc-accent, #f2b84b);
+}
+.bl-doc-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bl-doc-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 184, 75, 0.56);
+  background: rgba(242, 184, 75, 0.16);
+  color: #ffe399;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+.bl-doc-arch {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--doc-accent, #f2b84b);
+  color: var(--doc-accent, #f2b84b);
+  background: rgba(10, 16, 36, 0.72);
+  white-space: nowrap;
+}
+.bl-doc-name {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #fff6dc;
+}
+.bl-doc-summary {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--doc-accent, #ffe399);
+}
+.bl-doc-detail {
+  font-size: 11.5px;
+  line-height: 1.52;
+  color: #bed0ee;
+  flex: 1;
+}
+.bl-doc-cta {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f7ff;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: 0.04em;
+}
+.bl-doc-card:hover .bl-doc-cta {
+  border-color: var(--doc-accent, #f2b84b);
+  background: rgba(242, 184, 75, 0.18);
+  color: #fff7dc;
+}
+.bl-doc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid rgba(132, 158, 214, 0.18);
+  font-size: 11.5px;
+  color: #9cb3dc;
+}
+.bl-doc-active-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bl-doc-active-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.52);
+  background: rgba(242, 184, 75, 0.14);
+  color: #ffe399;
+}
+@media (max-width: 780px) {
+  .bl-doc-grid {
+    grid-template-columns: 1fr;
+  }
+}
+`;
+
+export class DoctrineChooserOverlay {
+  private readonly callbacks: DoctrineChooserCallbacks;
+  private readonly backdropEl: HTMLDivElement;
+  private readonly eyebrowEl: HTMLSpanElement;
+  private readonly subEl: HTMLDivElement;
+  private readonly deferBtn: HTMLButtonElement;
+  private readonly gridEl: HTMLDivElement;
+  private readonly activeRowEl: HTMLDivElement;
+  private readonly cleanupListeners: Array<() => void> = [];
+
+  private open = false;
+  private destroyed = false;
+  private currentOptions: BattlefieldDoctrineId[] = [];
+  private lastOfferKey = '';
+  private lastAutoOpenedWave: number | null = null;
+
+  constructor(callbacks: DoctrineChooserCallbacks, options: DoctrineChooserOptions = {}) {
+    this.callbacks = callbacks;
+
+    if (typeof document !== 'undefined') {
+      activeChooserCount += 1;
+      if (!document.getElementById(STYLE_ELEMENT_ID)) {
+        const styleEl = document.createElement('style');
+        styleEl.id = STYLE_ELEMENT_ID;
+        styleEl.textContent = DOCTRINE_CSS;
+        document.head.append(styleEl);
+      }
+    }
+
+    const host = options.container ?? (typeof document !== 'undefined' ? document.body : null);
+
+    this.backdropEl = document.createElement('div');
+    this.backdropEl.className = 'bl-doc-backdrop';
+    this.backdropEl.dataset.testid = 'doctrine-chooser-backdrop';
+    this.backdropEl.setAttribute('role', 'dialog');
+    this.backdropEl.setAttribute('aria-modal', 'true');
+    this.backdropEl.setAttribute('aria-label', '战地军策三选一');
+
+    // Swallow pointerdown so clicks on chooser never leak into Phaser canvas basic_attack
+    const swallow = (ev: Event): void => {
+      ev.stopPropagation();
+    };
+    this.backdropEl.addEventListener('pointerdown', swallow);
+    this.backdropEl.addEventListener('mousedown', swallow);
+    this.cleanupListeners.push(() => {
+      this.backdropEl.removeEventListener('pointerdown', swallow);
+      this.backdropEl.removeEventListener('mousedown', swallow);
+    });
+
+    const modal = document.createElement('div');
+    modal.className = 'bl-doc-modal';
+    modal.dataset.testid = 'doctrine-chooser-modal';
+
+    const head = document.createElement('div');
+    head.className = 'bl-doc-head';
+    const headLeft = document.createElement('div');
+    headLeft.className = 'bl-doc-head-left';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'bl-doc-title-row';
+
+    this.eyebrowEl = document.createElement('span');
+    this.eyebrowEl.className = 'bl-doc-eyebrow';
+    this.eyebrowEl.textContent = '✦ 第 6 波军策抉择';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'bl-doc-title';
+    titleEl.textContent = '战地军策 · 三选一';
+    titleRow.append(this.eyebrowEl, titleEl);
+
+    this.subEl = document.createElement('div');
+    this.subEl.className = 'bl-doc-sub';
+    this.subEl.textContent =
+      '从阵地工匠 / 狩猎经济 / 游走协同中确立中后期流派（每日挑战同种子同军策池）';
+    headLeft.append(titleRow, this.subEl);
+
+    this.deferBtn = document.createElement('button');
+    this.deferBtn.type = 'button';
+    this.deferBtn.className = 'bl-doc-defer-btn';
+    this.deferBtn.dataset.testid = 'doctrine-defer-btn';
+    this.deferBtn.textContent = '稍后再选 Esc';
+    this.deferBtn.title = '暂时收起面板以便查看战场或营市，可随时点击右上「军策待选」重新展开';
+    const onDefer = (): void => {
+      this.deferBtn.blur();
+      this.setOpen(false);
+    };
+    this.deferBtn.addEventListener('click', onDefer);
+    this.cleanupListeners.push(() => {
+      this.deferBtn.removeEventListener('click', onDefer);
+    });
+
+    head.append(headLeft, this.deferBtn);
+
+    this.gridEl = document.createElement('div');
+    this.gridEl.className = 'bl-doc-grid';
+
+    const foot = document.createElement('div');
+    foot.className = 'bl-doc-foot';
+    this.activeRowEl = document.createElement('div');
+    this.activeRowEl.className = 'bl-doc-active-row';
+    const keyHint = document.createElement('span');
+    keyHint.textContent = '快捷键：按 1 / 2 / 3 秒选 · 按 Esc 暂收';
+    foot.append(this.activeRowEl, keyHint);
+
+    modal.append(head, this.gridEl, foot);
+    this.backdropEl.append(modal);
+    host?.append(this.backdropEl);
+  }
+
+  isOpen(): boolean {
+    return this.open;
+  }
+
+  hasPendingOffer(): boolean {
+    return this.currentOptions.length > 0;
+  }
+
+  setOpen(nextOpen: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    const effective = nextOpen && this.currentOptions.length > 0;
+    if (effective === this.open) {
+      return;
+    }
+    this.open = effective;
+    this.backdropEl.classList.toggle('is-open', effective);
+    this.callbacks.onOpenChange?.(effective);
+  }
+
+  selectByIndex(index: number): boolean {
+    if (this.destroyed || !this.open) {
+      return false;
+    }
+    const doctrineId = this.currentOptions[index];
+    if (!doctrineId) {
+      return false;
+    }
+    this.setOpen(false);
+    this.callbacks.onSelectDoctrine(doctrineId);
+    return true;
+  }
+
+  sync(
+    doctrines: SimDoctrineStateView | null | undefined,
+    allowAutoOpen: boolean,
+  ): void {
+    if (this.destroyed) {
+      return;
+    }
+    const offer = doctrines?.pendingOffer ?? null;
+    if (!offer || offer.options.length === 0) {
+      if (this.currentOptions.length > 0 || this.open) {
+        this.currentOptions = [];
+        this.lastOfferKey = '';
+        this.gridEl.textContent = '';
+        this.setOpen(false);
+      }
+      return;
+    }
+
+    const active = doctrines?.active ?? [];
+    const nextKey = `${offer.wave}|${offer.options.join(',')}|${active.join(',')}`;
+    if (nextKey !== this.lastOfferKey) {
+      this.lastOfferKey = nextKey;
+      this.currentOptions = [...offer.options];
+      this.eyebrowEl.textContent = `✦ 第 ${offer.wave} 波军策抉择`;
+      this.renderCards(offer.options);
+      this.renderActiveFooter(active);
+    }
+
+    if (allowAutoOpen && this.lastAutoOpenedWave !== offer.wave) {
+      this.lastAutoOpenedWave = offer.wave;
+      this.setOpen(true);
+    }
+  }
+
+  reset(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.currentOptions = [];
+    this.lastOfferKey = '';
+    this.lastAutoOpenedWave = null;
+    this.gridEl.textContent = '';
+    this.activeRowEl.textContent = '';
+    this.setOpen(false);
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.open = false;
+    this.destroyed = true;
+    for (let i = 0; i < this.cleanupListeners.length; i++) {
+      this.cleanupListeners[i]();
+    }
+    this.cleanupListeners.length = 0;
+    this.backdropEl.remove();
+
+    activeChooserCount = Math.max(0, activeChooserCount - 1);
+    if (activeChooserCount === 0 && typeof document !== 'undefined') {
+      document.getElementById(STYLE_ELEMENT_ID)?.remove();
+    }
+  }
+
+  private renderCards(options: readonly BattlefieldDoctrineId[]): void {
+    this.gridEl.textContent = '';
+    for (let i = 0; i < options.length; i++) {
+      const id = options[i];
+      const cfg = getDoctrineConfig(id);
+      const archMeta = getDoctrineArchetypeMeta(cfg.archetype);
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'bl-doc-card';
+      card.dataset.testid = `doctrine-option-${i}`;
+      card.dataset.doctrineId = id;
+      card.dataset.archetype = cfg.archetype;
+      card.style.setProperty('--doc-accent', cfg.accentHex);
+
+      const top = document.createElement('div');
+      top.className = 'bl-doc-card-top';
+      const keycap = document.createElement('span');
+      keycap.className = 'bl-doc-keycap';
+      keycap.textContent = `${i + 1}`;
+      const archBadge = document.createElement('span');
+      archBadge.className = 'bl-doc-arch';
+      archBadge.textContent = archMeta.label;
+      top.append(keycap, archBadge);
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'bl-doc-name';
+      nameEl.textContent = cfg.label;
+
+      const summaryEl = document.createElement('div');
+      summaryEl.className = 'bl-doc-summary';
+      summaryEl.textContent = cfg.summary;
+
+      const detailEl = document.createElement('div');
+      detailEl.className = 'bl-doc-detail';
+      detailEl.textContent = cfg.detail;
+
+      const ctaEl = document.createElement('div');
+      ctaEl.className = 'bl-doc-cta';
+      ctaEl.textContent = `启用此军策 · 按 ${i + 1}`;
+
+      card.append(top, nameEl, summaryEl, detailEl, ctaEl);
+      card.addEventListener('click', () => {
+        card.blur();
+        this.setOpen(false);
+        this.callbacks.onSelectDoctrine(id);
+      });
+      this.gridEl.append(card);
+    }
+  }
+
+  private renderActiveFooter(active: readonly BattlefieldDoctrineId[]): void {
+    this.activeRowEl.textContent = '';
+    if (active.length === 0) {
+      const span = document.createElement('span');
+      span.textContent = '本局首张军策（第 11 波将再获第 2 次三选一强化）';
+      this.activeRowEl.append(span);
+      return;
+    }
+    const label = document.createElement('span');
+    label.textContent = '已激活军策：';
+    this.activeRowEl.append(label);
+    for (let i = 0; i < active.length; i++) {
+      const cfg = getDoctrineConfig(active[i]);
+      const pill = document.createElement('span');
+      pill.className = 'bl-doc-active-pill';
+      pill.textContent = `✦ ${cfg.label}`;
+      pill.title = cfg.detail;
+      this.activeRowEl.append(pill);
+    }
+  }
+}

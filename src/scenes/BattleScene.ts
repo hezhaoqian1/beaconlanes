@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import {
   SIM_DT,
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type BattlefieldMapId,
   type BattlefieldMutatorId,
   type EntityId,
@@ -67,6 +68,7 @@ import {
 import { CAMP_TOWER_REPAIR_COST, PrepCampOverlay } from '../render/prepCampOverlay.ts';
 import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
 import { PauseOverlay } from '../render/pauseOverlay.ts';
+import { DoctrineChooserOverlay } from '../render/doctrineChooserOverlay.ts';
 import type { SquadSelection } from '../ui/heroSelect.ts';
 
 export interface BattleSceneInitData {
@@ -333,6 +335,7 @@ export class BattleScene extends Phaser.Scene {
   private prepCamp!: PrepCampOverlay;
   private liveScoreboard?: LiveScoreboardOverlay;
   private pauseOverlay?: PauseOverlay;
+  private doctrineChooser?: DoctrineChooserOverlay;
   private soundEngine!: SoundEngine;
   private paused = false;
 
@@ -466,6 +469,9 @@ export class BattleScene extends Phaser.Scene {
       onTogglePause: () => {
         this.togglePause();
       },
+      onOpenDoctrineChooser: () => {
+        this.openDoctrineChooser();
+      },
       onFocusLane: (lane) => {
         this.peekLane(lane);
       },
@@ -529,6 +535,21 @@ export class BattleScene extends Phaser.Scene {
         this.hud.setCampOpen(open);
         if (open) {
           this.liveScoreboard?.setOpen(false);
+          this.doctrineChooser?.setOpen(false);
+          this.lanePeekHold = false;
+          this.hoveredSkill = null;
+          this.pushQuantizedMove(0, 0);
+        }
+      },
+    });
+    this.doctrineChooser = new DoctrineChooserOverlay({
+      onSelectDoctrine: (doctrineId) => {
+        this.requestSelectDoctrine(doctrineId);
+      },
+      onOpenChange: (open) => {
+        if (open) {
+          this.liveScoreboard?.setOpen(false);
+          this.prepCamp?.setOpen(false);
           this.lanePeekHold = false;
           this.hoveredSkill = null;
           this.pushQuantizedMove(0, 0);
@@ -545,8 +566,13 @@ export class BattleScene extends Phaser.Scene {
         this.peekPoint(pos);
       },
       onOpenChange: (open) => {
-        if (open && this.prepCamp?.isOpen()) {
-          this.prepCamp.setOpen(false);
+        if (open) {
+          if (this.prepCamp?.isOpen()) {
+            this.prepCamp.setOpen(false);
+          }
+          if (this.doctrineChooser?.isOpen()) {
+            this.doctrineChooser.setOpen(false);
+          }
         }
         this.hud.setScoreboardOpen?.(open);
       },
@@ -590,6 +616,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
+    this.doctrineChooser?.sync(this.latestView.doctrines, false);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -675,8 +702,13 @@ export class BattleScene extends Phaser.Scene {
           this.beastsSlainThisMatch += 1;
         } else if (ev.type === 'kill' && ev.victimKind === 'boss') {
           this.bossesSlainThisMatch += 1;
-        } else if (!closedCamp && ev.type === 'phase_change' && ev.phase === 'wave' && this.prepCamp.isOpen()) {
-          this.prepCamp.setOpen(false);
+        } else if (!closedCamp && ev.type === 'phase_change' && ev.phase === 'wave') {
+          if (this.prepCamp.isOpen()) {
+            this.prepCamp.setOpen(false);
+          }
+          if (this.doctrineChooser?.isOpen()) {
+            this.doctrineChooser.setOpen(false);
+          }
           closedCamp = true;
         }
       }
@@ -692,6 +724,9 @@ export class BattleScene extends Phaser.Scene {
       }
       if (this.liveScoreboard?.isOpen()) {
         this.liveScoreboard.setOpen(false);
+      }
+      if (this.doctrineChooser?.isOpen()) {
+        this.doctrineChooser.setOpen(false);
       }
       this.recordCompletedMatch(this.latestView);
     }
@@ -713,11 +748,16 @@ export class BattleScene extends Phaser.Scene {
 
     this.updateCamera(frameDt);
 
-    const aimPreview = this.prepCamp.isOpen() ? null : this.buildAimPreview();
+    const aimPreview =
+      this.prepCamp.isOpen() || this.doctrineChooser?.isOpen() ? null : this.buildAimPreview();
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     this.syncPlayerSkillOverrides(this.latestView);
+    this.doctrineChooser?.sync(
+      this.latestView.doctrines,
+      !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
+    );
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
       ? null
@@ -971,6 +1011,7 @@ export class BattleScene extends Phaser.Scene {
     this.prepCamp.reset();
     this.liveScoreboard?.reset();
     this.pauseOverlay?.reset();
+    this.doctrineChooser?.reset();
     const retrySeed = this.dailyChallengeDateKey
       ? computeDailyChallengeSeed(this.dailyChallengeDateKey)
       : keepSeed
@@ -981,6 +1022,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
+    this.doctrineChooser?.sync(this.latestView.doctrines, false);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -1257,7 +1299,8 @@ export class BattleScene extends Phaser.Scene {
     if (
       this.latestView.phase === 'victory' ||
       this.latestView.phase === 'defeat' ||
-      this.prepCamp?.isOpen()
+      this.prepCamp?.isOpen() ||
+      this.doctrineChooser?.isOpen()
     ) {
       this.pushQuantizedMove(0, 0);
       return;
@@ -1313,7 +1356,8 @@ export class BattleScene extends Phaser.Scene {
       this.paused ||
       this.currentMode !== 'standard_three_lane' ||
       deltaY === 0 ||
-      this.prepCamp?.isOpen()
+      this.prepCamp?.isOpen() ||
+      this.doctrineChooser?.isOpen()
     ) {
       return;
     }
@@ -1323,14 +1367,20 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private handlePointerMove(): void {
-    if (this.paused || this.prepCamp?.isOpen()) {
+    if (this.paused || this.prepCamp?.isOpen() || this.doctrineChooser?.isOpen()) {
       return;
     }
     this.hasPointerMoved = true;
   }
 
   private handlePointerDown(pointer: Phaser.Input.Pointer): void {
-    if (this.cleanedUp || this.paused || pointer.button !== 0 || this.prepCamp?.isOpen()) {
+    if (
+      this.cleanedUp ||
+      this.paused ||
+      pointer.button !== 0 ||
+      this.prepCamp?.isOpen() ||
+      this.doctrineChooser?.isOpen()
+    ) {
       return;
     }
 
@@ -1385,7 +1435,12 @@ export class BattleScene extends Phaser.Scene {
         return;
       }
       event.preventDefault();
-      if (!event.repeat && !this.paused && !this.prepCamp?.isOpen()) {
+      if (
+        !event.repeat &&
+        !this.paused &&
+        !this.prepCamp?.isOpen() &&
+        !this.doctrineChooser?.isOpen()
+      ) {
         this.quickPeekByFunctionKey(event.code);
       }
       return;
@@ -1397,6 +1452,10 @@ export class BattleScene extends Phaser.Scene {
     if (event.code === 'Escape') {
       if (this.paused) {
         this.setPaused(false);
+        return;
+      }
+      if (this.doctrineChooser?.isOpen()) {
+        this.doctrineChooser.setOpen(false);
         return;
       }
       if (this.prepCamp?.isOpen()) {
@@ -1434,6 +1493,28 @@ export class BattleScene extends Phaser.Scene {
     if (this.paused) {
       return;
     }
+    if (
+      this.doctrineChooser?.isOpen() &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      if (event.code === 'Digit1') {
+        event.preventDefault();
+        this.doctrineChooser.selectByIndex(0);
+        return;
+      }
+      if (event.code === 'Digit2') {
+        event.preventDefault();
+        this.doctrineChooser.selectByIndex(1);
+        return;
+      }
+      if (event.code === 'Digit3') {
+        event.preventDefault();
+        this.doctrineChooser.selectByIndex(2);
+        return;
+      }
+    }
     if (event.code === 'KeyB') {
       this.togglePrepCamp();
       return;
@@ -1443,11 +1524,14 @@ export class BattleScene extends Phaser.Scene {
       if (this.prepCamp?.isOpen() && this.latestView.phase === 'prep') {
         this.prepCamp.setOpen(false);
       }
+      if (this.doctrineChooser?.isOpen() && this.latestView.phase === 'prep') {
+        this.doctrineChooser.setOpen(false);
+      }
       this.requestStartWaveEarly();
       return;
     }
 
-    if (this.prepCamp?.isOpen()) {
+    if (this.prepCamp?.isOpen() || this.doctrineChooser?.isOpen()) {
       return;
     }
 
@@ -1862,6 +1946,31 @@ export class BattleScene extends Phaser.Scene {
     this.setPaused(!this.paused);
   }
 
+  private openDoctrineChooser(): void {
+    if (this.cleanedUp || this.paused || !this.doctrineChooser) {
+      return;
+    }
+    if (this.latestView.phase !== 'prep' && this.latestView.phase !== 'wave') {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.doctrineChooser.sync(this.latestView.doctrines, false);
+    if (this.doctrineChooser.hasPendingOffer()) {
+      this.doctrineChooser.setOpen(true);
+    }
+  }
+
+  private requestSelectDoctrine(doctrineId: BattlefieldDoctrineId): void {
+    if (this.cleanedUp || this.paused) {
+      return;
+    }
+    if (this.latestView.phase !== 'prep' && this.latestView.phase !== 'wave') {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.world.enqueueCommand({ type: 'select_doctrine', doctrineId });
+  }
+
   private setPaused(paused: boolean): void {
     if (this.cleanedUp) {
       return;
@@ -1880,6 +1989,9 @@ export class BattleScene extends Phaser.Scene {
       if (this.liveScoreboard?.isOpen()) {
         this.liveScoreboard.setOpen(false);
       }
+      if (this.doctrineChooser?.isOpen()) {
+        this.doctrineChooser.setOpen(false);
+      }
       this.hoveredSkill = null;
       this.lanePeekHold = false;
       this.pushQuantizedMove(0, 0);
@@ -1888,6 +2000,7 @@ export class BattleScene extends Phaser.Scene {
         mapId: this.currentMapId,
         difficulty: this.currentDifficulty,
         mutator: this.currentMutator,
+        activeDoctrines: this.latestView.doctrines?.active,
         phase: this.latestView.phase,
         wave: this.latestView.wave,
         maxWaves: this.latestView.maxWaves,
@@ -2117,6 +2230,7 @@ export class BattleScene extends Phaser.Scene {
     this.prepCamp?.destroy();
     this.liveScoreboard?.destroy();
     this.pauseOverlay?.destroy();
+    this.doctrineChooser?.destroy();
     this.soundEngine?.dispose();
   }
 }
