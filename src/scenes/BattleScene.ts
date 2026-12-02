@@ -589,6 +589,7 @@ export class BattleScene extends Phaser.Scene {
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
+    this.syncPlayerSkillOverrides(this.latestView);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -716,6 +717,7 @@ export class BattleScene extends Phaser.Scene {
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
+    this.syncPlayerSkillOverrides(this.latestView);
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
       ? null
@@ -978,6 +980,7 @@ export class BattleScene extends Phaser.Scene {
     const altarView = this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
+    this.syncPlayerSkillOverrides(this.latestView);
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
@@ -988,6 +991,20 @@ export class BattleScene extends Phaser.Scene {
       this.collectHeroRenderHints(this.latestView),
       altarView,
       retryUpcomingIntel,
+    );
+  }
+
+  private syncPlayerSkillOverrides(view: SimWorldView): void {
+    const playerHero = this.findPlayerHero(view);
+    const tidebreakerQ2Free =
+      playerHero !== null &&
+      playerHero.alive &&
+      playerHero.heroId === 'tidebreaker' &&
+      this.heroSystem?.getTidebreakerSnapshot?.(playerHero.id, playerHero)?.q2Ready === true;
+    this.hud.setSkillSlotOverride?.(
+      'Q',
+      tidebreakerQ2Free,
+      tidebreakerQ2Free ? '回潮斩' : undefined,
     );
   }
 

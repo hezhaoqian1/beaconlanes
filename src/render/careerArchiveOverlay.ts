@@ -720,7 +720,7 @@ export class CareerArchiveOverlay {
         cell.dataset.state = state;
 
         const mapLbl = document.createElement('span');
-        mapLbl.textContent = mapId === 'twin_altar' ? '星坛' : '三路';
+        mapLbl.textContent = mapId === 'twin_altar' ? '星坛' : mapCfg.shortLabel;
         const statusLbl = document.createElement('span');
         statusLbl.textContent =
           state === 'hard'

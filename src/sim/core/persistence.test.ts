@@ -453,6 +453,7 @@ describe('M3 Persistence, Milestone Badges & Daily Challenge Core', () => {
         heroMapStats: {
           '__proto__:three_lane': { runs: 5, wins: 5, hardWins: 5, bestWave: 20 },
           'windplume:unknown_map': { runs: 2, wins: 2, hardWins: 0, bestWave: 20 },
+          'duskbell:three_lane': { runs: 0, wins: 0, hardWins: 0, bestWave: 20 },
           'ironwall:three_lane': { runs: 2, wins: 9, hardWins: 9, bestWave: 20 },
         },
       }),

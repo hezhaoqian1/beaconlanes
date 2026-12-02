@@ -3350,8 +3350,11 @@ export class BattlefieldRenderer {
       let displayLeakCount = leakingCount;
       if (isLeakingPast) {
         const cached = this.breachLabelThrottle.get(tower.id);
-        if (!cached || t - cached.updatedAt >= BREACH_LABEL_COUNT_REFRESH_SEC) {
+        if (!cached) {
           this.breachLabelThrottle.set(tower.id, { count: leakingCount, updatedAt: t });
+        } else if (t - cached.updatedAt >= BREACH_LABEL_COUNT_REFRESH_SEC) {
+          cached.count = leakingCount;
+          cached.updatedAt = t;
         } else {
           displayLeakCount = cached.count;
         }
@@ -3674,11 +3677,19 @@ export class BattlefieldRenderer {
       g.generateTexture(key, w, h);
     };
 
-    // 1. Shared ground shadow ellipse & leaking-enemy ring/badge
-    bake('bl_ms_shadow', 64, 36, (g, cx, cy) => {
-      g.fillStyle(0x050814, 1);
-      drawPolyEllipse(g, cx, cy, 56, 28, 12, true, false);
-    });
+    const destroyTmp = (): void => {
+      if (tmp !== null) {
+        tmp.destroy();
+        tmp = null;
+      }
+    };
+
+    try {
+      // 1. Shared ground shadow ellipse & leaking-enemy ring/badge
+      bake('bl_ms_shadow', 64, 36, (g, cx, cy) => {
+        g.fillStyle(0x050814, 1);
+        drawPolyEllipse(g, cx, cy, 56, 28, 12, true, false);
+      });
     bake('bl_ms_leak_ring', 64, 64, (g, cx, cy) => {
       g.lineStyle(2.2, COLOR_DANGER_RED, 1);
       drawRegularPolygon(g, cx, cy, 26, 12, 0, false, true);
@@ -3824,14 +3835,9 @@ export class BattlefieldRenderer {
       g.fillStyle(0xffe19c, 0.96);
       drawRegularPolygon(g, x, y, r * 0.36, 8, 0, true, false);
     });
-
-    const destroyTmp = (): void => {
-      if (tmp !== null) {
-        tmp.destroy();
-        tmp = null;
-      }
-    };
-    destroyTmp();
+    } finally {
+      destroyTmp();
+    }
     this.minionSpritesReady = true;
     return true;
   }
