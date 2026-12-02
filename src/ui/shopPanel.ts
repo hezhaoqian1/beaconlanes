@@ -174,6 +174,8 @@ export interface ShopCatalogItemViewModel {
   readonly recommendedOrder: number | null;
   /** 是否为当前出装路线按顺位计的首件未成型推荐成品 */
   readonly isNextRecommended: boolean;
+  /** 是否为当前出装路线下一件未成型成品当前仍缺失的 1 阶合成散件 */
+  readonly isNextComponent: boolean;
   readonly isSelected: boolean;
   readonly isUpgradeTargetForSelected: boolean;
   readonly isComponentOfSelected: boolean;
@@ -232,6 +234,10 @@ export interface BasicUpgradeOptionViewModel {
   readonly item: ItemDefinition;
   readonly itemId: ItemId;
   readonly isRecommended: boolean;
+  /** 在当前推荐出装路线中的顺位（1~4；非当前路线推荐件为 null） */
+  readonly recommendedOrder: number | null;
+  /** 是否为当前出装路线按顺位计的首件未成型推荐成品 */
+  readonly isNextRecommended: boolean;
   readonly ownedCount: number;
   readonly selfOwned: boolean;
   readonly partnerItem: ItemDefinition;
@@ -750,6 +756,8 @@ function buildBasicUpgradesViewModel(
   economy: EconomyState,
   basicItem: ItemDefinition,
   recommendedSet: ReadonlySet<string>,
+  recommendedOrderMap: ReadonlyMap<string, number>,
+  activeNextRecommendedId: ItemId | null,
   ownedCountMap: ReadonlyMap<string, number>,
   shopAccessible: boolean,
 ): readonly BasicUpgradeOptionViewModel[] {
@@ -795,6 +803,8 @@ function buildBasicUpgradesViewModel(
       item: finished,
       itemId: finished.id as ItemId,
       isRecommended: recommendedSet.has(finished.id),
+      recommendedOrder: recommendedOrderMap.get(finished.id) ?? null,
+      isNextRecommended: activeNextRecommendedId === finished.id,
       ownedCount,
       selfOwned: selfComp.owned,
       partnerItem: partnerComp.item,
@@ -813,7 +823,18 @@ function buildBasicUpgradesViewModel(
     });
   }
 
-  options.sort((a, b) => Number(b.isRecommended) - Number(a.isRecommended));
+  options.sort((a, b) => {
+    if (a.isNextRecommended !== b.isNextRecommended) {
+      return a.isNextRecommended ? -1 : 1;
+    }
+    if (a.isRecommended !== b.isRecommended) {
+      return a.isRecommended ? -1 : 1;
+    }
+    if (a.recommendedOrder !== null && b.recommendedOrder !== null) {
+      return a.recommendedOrder - b.recommendedOrder;
+    }
+    return 0;
+  });
   return options;
 }
 
@@ -1005,6 +1026,7 @@ export function buildShopPanelViewModel(
       isRecommended: recommendedSet.has(itemId),
       recommendedOrder: recommendedOrderMap.get(itemId) ?? null,
       isNextRecommended: activeNextRecommendedId === itemId,
+      isNextComponent: false,
       isSelected: false,
       isUpgradeTargetForSelected: false,
       isComponentOfSelected: false,
@@ -1078,6 +1100,14 @@ export function buildShopPanelViewModel(
       : [],
   );
 
+  const nextEntryForComponents =
+    activeNextRecommendedId !== null
+      ? rawCatalogMap.get(activeNextRecommendedId)
+      : undefined;
+  const nextMissingComponentSet = new Set<ItemId>(
+    nextEntryForComponents?.missingComponents ?? [],
+  );
+
   const decorateCatalogEntry = (
     entry: ShopCatalogItemViewModel,
   ): ShopCatalogItemViewModel => {
@@ -1086,10 +1116,13 @@ export function buildShopPanelViewModel(
       entry.isFinished && upgradeTargetIdSet.has(entry.itemId);
     const isComponentOfSelected =
       entry.isBasic && selectedComponentIdSet.has(entry.itemId);
+    const isNextComponent =
+      entry.isBasic && nextMissingComponentSet.has(entry.itemId);
     if (
       !isSelected &&
       !isUpgradeTargetForSelected &&
-      !isComponentOfSelected
+      !isComponentOfSelected &&
+      !isNextComponent
     ) {
       return entry;
     }
@@ -1098,6 +1131,7 @@ export function buildShopPanelViewModel(
       isSelected,
       isUpgradeTargetForSelected,
       isComponentOfSelected,
+      isNextComponent,
     };
   };
 
@@ -1121,6 +1155,8 @@ export function buildShopPanelViewModel(
     economy,
     selectedDef,
     recommendedSet,
+    recommendedOrderMap,
+    activeNextRecommendedId,
     ownedCountMap,
     shopAccessible,
   );
@@ -1440,6 +1476,7 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
     'bl-shop-item-card',
     entry.isSelected ? 'bl-shop-item-card--selected' : '',
     entry.isNextRecommended ? 'bl-shop-item-card--next-rec' : '',
+    entry.isNextComponent ? 'bl-shop-item-card--next-comp' : '',
     canSafeQuickBuy ? 'bl-shop-item-card--affordable' : '',
     isUpgradeLink ? 'bl-shop-item-card--upgrade-link' : '',
     isCompLink ? 'bl-shop-item-card--comp-link' : '',
@@ -1468,7 +1505,9 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
       ? `<span class="bl-shop-rec-star" title="当前路线第 ${entry.recommendedOrder} 件推荐">★#${entry.recommendedOrder}</span>`
       : entry.isRecommended
         ? '<span class="bl-shop-rec-star" title="当前英雄推荐">★推荐</span>'
-        : '';
+        : entry.isNextComponent
+          ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="shop-next-comp-${escapeHtml(entry.itemId)}" title="当前路线下一件成品所需缺件材料">下件材料</span>`
+          : '';
   const ownedBadge =
     entry.ownedCount > 0
       ? isDuplicateOwnedFinished
@@ -1665,9 +1704,14 @@ function renderBasicUpgradesSectionHtml(
 ): string {
   const cardsHtml = buildsInto
     .map((up) => {
-      const recStar = up.isRecommended
-        ? '<span class="bl-shop-rec-star">★推荐</span>'
-        : '';
+      const recStar =
+        up.isNextRecommended && up.recommendedOrder !== null
+          ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="upgrade-next-rec-${escapeHtml(up.itemId)}" title="当前路线第 ${up.recommendedOrder} 件 · 下一件推荐成品">★下件#${up.recommendedOrder}</span>`
+          : up.isRecommended && up.recommendedOrder !== null
+            ? `<span class="bl-shop-rec-star" title="当前路线第 ${up.recommendedOrder} 件推荐">★#${up.recommendedOrder}</span>`
+            : up.isRecommended
+              ? '<span class="bl-shop-rec-star">★推荐</span>'
+              : '';
       const ownedWarnBadge =
         up.ownedCount > 0
           ? `<span class="bl-shop-badge bl-shop-badge--owned-warn" title="已持有（唯一被动不叠加）">已有×${up.ownedCount}</span>`
@@ -1729,7 +1773,7 @@ function renderBasicUpgradesSectionHtml(
         rightActionHtml = `<span class="bl-shop-upgrade-status${statusWarn ? ' bl-shop-upgrade-status--warn' : ''}" data-testid="upgrade-status-${escapeHtml(up.itemId)}">${escapeHtml(statusLabel)}</span>`;
       }
 
-      return `<div class="bl-shop-upgrade-card${canQuickCraft ? ' bl-shop-upgrade-card--craftable' : ''}">
+      return `<div class="bl-shop-upgrade-card${canQuickCraft ? ' bl-shop-upgrade-card--craftable' : ''}${up.isNextRecommended ? ' bl-shop-upgrade-card--next' : ''}">
         <button type="button" class="bl-shop-upgrade-main" data-action="select-item" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-card-${escapeHtml(up.itemId)}" title="查看 ${escapeHtml(up.item.name)} 合成路线">
           <div class="bl-shop-upgrade-icon">${renderItemIconSvg(up.item.iconShape, up.item.accentColor, up.item.tier)}</div>
           <div class="bl-shop-upgrade-mid">

@@ -1,5 +1,7 @@
 import { HERO_LIST, HERO_MAP, getHeroBuildPaths } from '../data/heroes';
 import { getItemDefinition, type ItemId } from '../data/items';
+import type { BattlefieldDoctrineId } from '../sim/contracts';
+import { DOCTRINE_CONFIGS } from '../sim/core/doctrine';
 import type {
   HeroDefinition,
   HeroDifficulty,
@@ -192,6 +194,7 @@ export interface HeroBuildPathPreviewViewModel {
   readonly accentColor: string;
   readonly summary: string;
   readonly statHighlights: readonly string[];
+  readonly synergyDoctrineLabels: readonly string[];
   readonly items: readonly HeroRecommendedItemViewModel[];
 }
 
@@ -1244,18 +1247,35 @@ export function buildHeroSelectViewModel(
     passive: inspectedDef.passive,
     skills: buildHeroSkills(inspectedDef),
     recommendedItems: buildHeroRecommendedItems(inspectedDef),
-    buildPaths: getHeroBuildPaths(inspectedDef).map((path) => ({
-      id: path.id,
-      name: path.name,
-      playstyleTag: path.playstyleTag,
-      accentColor: sanitizeHexColor(
-        path.accentColor ?? inspectedDef.signatureColor,
-        DEFAULT_BRASS_COLOR,
-      ),
-      summary: path.summary,
-      statHighlights: formatBuildPathStatHighlights(inspectedDef, path.items, 4),
-      items: buildHeroRecommendedItems(inspectedDef, path.items),
-    })),
+    buildPaths: getHeroBuildPaths(inspectedDef).map((path) => {
+      const synergyDoctrineLabels: string[] = [];
+      const rawDoctrines: readonly BattlefieldDoctrineId[] = Array.isArray(
+        path.synergyDoctrines,
+      )
+        ? path.synergyDoctrines
+        : [];
+      for (const docId of rawDoctrines) {
+        if (Object.prototype.hasOwnProperty.call(DOCTRINE_CONFIGS, docId)) {
+          const label = DOCTRINE_CONFIGS[docId].label;
+          if (label && !synergyDoctrineLabels.includes(label)) {
+            synergyDoctrineLabels.push(label);
+          }
+        }
+      }
+      return {
+        id: path.id,
+        name: path.name,
+        playstyleTag: path.playstyleTag,
+        accentColor: sanitizeHexColor(
+          path.accentColor ?? inspectedDef.signatureColor,
+          DEFAULT_BRASS_COLOR,
+        ),
+        summary: path.summary,
+        statHighlights: formatBuildPathStatHighlights(inspectedDef, path.items, 4),
+        synergyDoctrineLabels,
+        items: buildHeroRecommendedItems(inspectedDef, path.items),
+      };
+    }),
   };
 
   const mainDef = HERO_MAP[mainHeroId];
@@ -1668,6 +1688,32 @@ export function renderInspectedDossierHtml(
       })
       .join('');
 
+    const overviewBuildPaths: readonly HeroBuildPathPreviewViewModel[] =
+      Array.isArray(detail.buildPaths) ? detail.buildPaths : [];
+    const overviewBuildsHtml =
+      overviewBuildPaths.length >= 2
+        ? `<div class="bl-hs-build-brief" data-testid="overview-build-paths">
+          <span class="bl-hs-keycap bl-hs-keycap--build">出装</span>
+          <div class="bl-hs-build-brief-pills" role="group" aria-label="双流派推荐出装快捷预览">${overviewBuildPaths
+            .map((path) => {
+              const pathAcc = sanitizeHexColor(path.accentColor, DEFAULT_BRASS_COLOR);
+              const statNote =
+                Array.isArray(path.statHighlights) && path.statHighlights.length > 0
+                  ? ` | 满装加成：${path.statHighlights.join(' · ')}`
+                  : '';
+              const docNote =
+                Array.isArray(path.synergyDoctrineLabels) &&
+                path.synergyDoctrineLabels.length > 0
+                  ? ` | 契合军策：${path.synergyDoctrineLabels.join('、')}`
+                  : '';
+              const btnTitle = `${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${docNote}（点击展开该路线 4 件装与合成）`;
+              return `<button type="button" class="bl-hs-build-brief-btn" style="--bl-hs-build-acc:${pathAcc}" data-action="open-build-path-details" data-build-path-id="${escapeHtml(path.id)}" data-testid="overview-build-path-${escapeHtml(path.id)}" title="${escapeHtml(btnTitle)}"><i class="bl-hs-build-brief-dot" aria-hidden="true"></i><strong>${escapeHtml(path.name)}</strong><em>${escapeHtml(path.playstyleTag)}</em></button>`;
+            })
+            .join('')}</div>
+          <span class="bl-hs-passive-brief-more">双路线 ›</span>
+        </div>`
+        : '';
+
     bodyHtml = `
       <div class="bl-hs-overview-panel" data-testid="dossier-overview-panel">
         <div class="bl-hs-brief-list" role="group" aria-label="四个核心技能简介">
@@ -1679,6 +1725,7 @@ export function renderInspectedDossierHtml(
           <span class="bl-hs-passive-brief-text">${escapeHtml(detail.passive.summary)}</span>
           <span class="bl-hs-passive-brief-more">详情 ›</span>
         </button>
+        ${overviewBuildsHtml}
       </div>
     `;
   } else {
@@ -1777,7 +1824,12 @@ export function renderInspectedDossierHtml(
                 Array.isArray(path.statHighlights) && path.statHighlights.length > 0
                   ? ` | 满装加成：${path.statHighlights.join(' · ')}`
                   : '';
-              return `<button type="button" class="bl-hs-build-pill${isActive ? ' bl-hs-build-pill--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-build-path" data-dossier-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="dossier-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}`)}"><span>${escapeHtml(path.name)}</span><em>${escapeHtml(path.playstyleTag)}</em></button>`;
+              const docNote =
+                Array.isArray(path.synergyDoctrineLabels) &&
+                path.synergyDoctrineLabels.length > 0
+                  ? ` | 契合军策：${path.synergyDoctrineLabels.join('、')}`
+                  : '';
+              return `<button type="button" class="bl-hs-build-pill${isActive ? ' bl-hs-build-pill--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-build-path" data-dossier-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="dossier-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${docNote}`)}"><span>${escapeHtml(path.name)}</span><em>${escapeHtml(path.playstyleTag)}</em></button>`;
             })
             .join('')}</div>`
         : '<span class="bl-hs-section-note">基础件 A + 基础件 B + 合成费（悬停看被动）</span>';
@@ -1789,9 +1841,16 @@ export function renderInspectedDossierHtml(
         ? `<span class="bl-hs-build-stats" data-testid="dossier-build-stats" title="${escapeHtml(`满装核心加成：${activeBuildPath.statHighlights.join(' · ')}`)}">${escapeHtml(activeBuildPath.statHighlights.slice(0, 3).join(' · '))}</span>`
         : '';
 
+    const activeDoctrineStrip =
+      activeBuildPath &&
+      Array.isArray(activeBuildPath.synergyDoctrineLabels) &&
+      activeBuildPath.synergyDoctrineLabels.length > 0
+        ? `<span class="bl-hs-build-doctrines" data-testid="dossier-build-doctrines" title="${escapeHtml(`契合 W6/W11 军策：${activeBuildPath.synergyDoctrineLabels.join('、')}`)}">✦ ${escapeHtml(activeBuildPath.synergyDoctrineLabels[0]!)}${activeBuildPath.synergyDoctrineLabels.length > 1 ? `等${activeBuildPath.synergyDoctrineLabels.length}策` : ''}</span>`
+        : '';
+
     const buildSummaryHtml =
       buildPaths.length >= 2 && activeBuildPath
-        ? `<div class="bl-hs-build-summary" style="--bl-hs-build-acc:${sanitizeHexColor(activeBuildPath.accentColor, DEFAULT_BRASS_COLOR)}" data-testid="dossier-build-summary">${activeStatStrip}<span class="bl-hs-build-summary-text" title="${escapeHtml(activeBuildPath.summary)}">${escapeHtml(activeBuildPath.summary)}</span></div>`
+        ? `<div class="bl-hs-build-summary" style="--bl-hs-build-acc:${sanitizeHexColor(activeBuildPath.accentColor, DEFAULT_BRASS_COLOR)}" data-testid="dossier-build-summary">${activeStatStrip}${activeDoctrineStrip}<span class="bl-hs-build-summary-text" title="${escapeHtml(activeBuildPath.summary)}">${escapeHtml(activeBuildPath.summary)}</span></div>`
         : '';
 
     const itemsHtml = displayItems
@@ -1998,13 +2057,14 @@ export function renderHeroSelectHtml(
   vm: HeroSelectViewModel,
   inspectedSkillSlot: InspectedSkillSlot = 'Q',
   dossierMode: DossierViewMode = 'overview',
+  activeBuildPathId?: string | null,
 ): string {
   return `
     <section class="bl-hs-shell" data-testid="hero-select-shell" aria-label="烽垣三路英雄选择与开局编队">
       <header class="bl-hs-header" data-role="header">${renderHeroSelectHeaderHtml(vm)}</header>
       <div class="bl-hs-body">
         <section class="bl-hs-roster-pane" data-role="roster" aria-label="${vm.roster.length} 名英雄名册">${renderRosterPaneHtml(vm)}</section>
-        <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案">${renderInspectedDossierHtml(vm, inspectedSkillSlot, dossierMode)}</aside>
+        <aside class="bl-hs-dossier-pane" data-role="dossier" aria-label="聚焦英雄战术档案">${renderInspectedDossierHtml(vm, inspectedSkillSlot, dossierMode, activeBuildPathId)}</aside>
       </div>
       <footer class="bl-hs-footer" data-role="footer" aria-label="出征编队与分路配置">${renderSquadFooterHtml(vm)}</footer>
     </section>
@@ -2623,6 +2683,24 @@ export function mountHeroSelect(
         ) {
           selectedBuildPathByHero.set(currentVm.inspectedHeroId, pathId);
           render(currentVm);
+        }
+        break;
+      }
+      case 'open-build-path-details': {
+        const pathId = actionEl.dataset.buildPathId;
+        if (
+          pathId &&
+          currentVm.inspectedHero.buildPaths.some((p) => p.id === pathId)
+        ) {
+          selectedBuildPathByHero.set(currentVm.inspectedHeroId, pathId);
+          if (isKeyboardMode || matchesFocusVisible(actionEl)) {
+            pendingFocusTestId = `dossier-build-path-${pathId}`;
+          }
+          if (dossierMode !== 'details') {
+            setDossierMode('details');
+          } else {
+            render(currentVm);
+          }
         }
         break;
       }

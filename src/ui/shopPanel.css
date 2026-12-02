@@ -408,7 +408,8 @@
   border-color: rgba(74, 222, 128, 0.65);
 }
 
-.bl-shop-item-card.bl-shop-item-card--next-rec {
+.bl-shop-item-card.bl-shop-item-card--next-rec,
+.bl-shop-item-card.bl-shop-item-card--next-comp {
   box-shadow: inset 2px 0 0 rgba(74, 222, 128, 0.85);
 }
 
@@ -1294,6 +1295,11 @@
 
 .bl-shop-upgrade-card--craftable {
   border-left: 2.5px solid var(--bl-shop-emerald);
+}
+
+.bl-shop-upgrade-card--next {
+  border-left: 3px solid var(--bl-shop-emerald);
+  background: linear-gradient(90deg, rgba(20, 83, 45, 0.24), var(--bl-shop-bg-card) 48%);
 }
 
 .bl-shop-upgrade-card:hover {

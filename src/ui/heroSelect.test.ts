@@ -2393,4 +2393,87 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       handle.destroy();
     });
   });
+
+  it('surfaces dual build-path quick-jump strip in Hero Select overview and W6/W11 synergy doctrine labels in details', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      const [pathA, pathB] = vm.inspectedHero.buildPaths;
+      expect(pathA!.synergyDoctrineLabels.length).toBeGreaterThanOrEqual(3);
+      expect(pathB!.synergyDoctrineLabels.length).toBeGreaterThanOrEqual(3);
+      const setA = new Set(pathA!.synergyDoctrineLabels);
+      for (const label of pathB!.synergyDoctrineLabels) {
+        expect(setA.has(label)).toBe(false);
+      }
+
+      const overviewHtml = renderInspectedDossierHtml(vm, 'Q', 'overview');
+      expect(overviewHtml).toContain('data-testid="overview-build-paths"');
+      expect(overviewHtml).toContain(`data-testid="overview-build-path-${pathA!.id}"`);
+      expect(overviewHtml).toContain(`data-testid="overview-build-path-${pathB!.id}"`);
+      expect(overviewHtml).toContain(pathA!.name);
+      expect(overviewHtml).toContain(pathB!.name);
+      expect(overviewHtml).not.toContain('data-testid="recommended-items-grid"');
+      expect(overviewHtml).not.toContain('data-testid="skill-detail-formula"');
+
+      const detailsHtml = renderInspectedDossierHtml(vm, 'Q', 'details', pathB!.id);
+      expect(detailsHtml).toContain('data-testid="dossier-build-doctrines"');
+      expect(detailsHtml).toContain(pathB!.synergyDoctrineLabels[0]!);
+    }
+
+    // Empty buildPaths fallback safely omits overview build-path strip
+    const tbVm = buildHeroSelectViewModel({ inspectedHeroId: 'tidebreaker' });
+    const noBuildOverview = renderInspectedDossierHtml(
+      {
+        ...tbVm,
+        inspectedHero: { ...tbVm.inspectedHero, buildPaths: [] },
+      },
+      'Q',
+      'overview',
+    );
+    expect(noBuildOverview).not.toContain('data-testid="overview-build-paths"');
+
+    // Interactive DOM: clicking Path B directly in overview opens details to Path B and restores keyboard focus
+    withStubDom((doc, container) => {
+      const onDossierModeChange = vi.fn();
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm: vi.fn(), onDossierModeChange },
+        { inspectedHeroId: 'tidebreaker' },
+      );
+      const root = container.children[0]!;
+      expect(handle.getDossierMode()).toBe('overview');
+
+      const overviewPathB = root.querySelector(
+        '[data-testid="overview-build-path-tidebreaker_fortress"]',
+      )!;
+      expect(overviewPathB).not.toBeNull();
+      overviewPathB.focusVisible = true;
+      overviewPathB.focus();
+      root.dispatch('keydown', {
+        target: overviewPathB,
+        key: 'Enter',
+        preventDefault: vi.fn(),
+      });
+      root.dispatch('click', { target: overviewPathB });
+
+      expect(handle.getDossierMode()).toBe('details');
+      expect(onDossierModeChange).toHaveBeenCalledTimes(1);
+      expect(onDossierModeChange).toHaveBeenLastCalledWith('details');
+      expect(root.querySelector('[data-testid="rec-item-beacon_horn"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="rec-item-fortress_cuirass"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).toBeNull();
+      expect(doc.activeElement?.dataset.testid).toBe(
+        'dossier-build-path-tidebreaker_fortress',
+      );
+
+      // Synthetic open-build-path-details while already in details switches route without re-firing onDossierModeChange
+      const syntheticPathA = doc.createElement('button');
+      syntheticPathA.setAttribute('data-action', 'open-build-path-details');
+      syntheticPathA.setAttribute('data-build-path-id', 'tidebreaker_push');
+      root.dispatch('click', { target: syntheticPathA });
+      expect(onDossierModeChange).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).not.toBeNull();
+
+      handle.destroy();
+    });
+  });
 });
