@@ -218,4 +218,33 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     });
     expect(noneReport.doctrinesPicked).toBeUndefined();
   });
+
+  it('includes all 8 canonical heroes (including main_wayweaver) in ALL_HERO_PRESETS and runs deterministic Wayweaver bot matches', () => {
+    const mainHeroIds = ALL_HERO_PRESETS.map((p) => p.heroIds[0]);
+    expect(new Set(mainHeroIds).size).toBe(Object.keys(HERO_MAP).length);
+    expect(mainHeroIds).toContain('wayweaver');
+
+    const parsed = parseCliArgs(['--presets=main_wayweaver', '--seeds=20261128', '--max-waves=1']);
+    expect(parsed.presets.map((p) => p.id)).toEqual(['main_wayweaver']);
+
+    const player = { id: 10, pos: { x: 600, y: 860 } };
+    const enemy = { id: 99, pos: { x: 600, y: 740 } };
+    const wwQ = buildBotSkillCastCommand(player, enemy, 'Q', HERO_MAP.wayweaver.skills.Q);
+    const wwW = buildBotSkillCastCommand(player, enemy, 'W', HERO_MAP.wayweaver.skills.W);
+    const wwE = buildBotSkillCastCommand(player, enemy, 'E', HERO_MAP.wayweaver.skills.E);
+    const wwR = buildBotSkillCastCommand(player, enemy, 'R', HERO_MAP.wayweaver.skills.R);
+    expect(wwQ.targetId).toBeUndefined();
+    expect(wwQ.targetPos).toEqual(enemy.pos);
+    expect(wwW.targetId).toBeUndefined();
+    expect(wwW.targetPos).toEqual(enemy.pos);
+    expect(wwE.targetId).toBeUndefined();
+    expect(wwE.targetPos).toEqual(enemy.pos);
+    expect(wwR.targetId).toBeUndefined();
+    expect(wwR.targetPos).toEqual(enemy.pos);
+
+    const runA = runHeadlessMatch({ preset: parsed.presets[0], seed: 20261128, maxWaves: 1 });
+    const runB = runHeadlessMatch({ preset: parsed.presets[0], seed: 20261128, maxWaves: 1 });
+    expect(runA.digest).toBe(runB.digest);
+    expect(runA.presetId).toBe('main_wayweaver');
+  });
 });

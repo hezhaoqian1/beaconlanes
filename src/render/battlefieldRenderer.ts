@@ -3992,12 +3992,45 @@ export class BattlefieldRenderer {
       g.lineStyle(2.8, 0x8ef2ff, 0.9);
       drawRegularPolygon(g, x, ty, r * 0.96 + 6, 18, 0, false, true);
     }
-    // Teamwide Woodland Night Beast blessing halo on buffed ally towers
+    // Teamwide Woodland Night Beast blessing halo & attack-speed overdrive rings on buffed ally towers
+    let hasTowerBeastBuff = false;
+    let maxTowerAsBuff = 0;
     for (let s = 0; s < tower.statuses.length; s++) {
-      if (tower.statuses[s].kind === 'beast_buff' && tower.statuses[s].remainingTicks > 0) {
-        g.lineStyle(2.2, 0x62e6c5, 0.78 + pulse * 0.18);
-        drawDashedCircle(g, x, ty, r * 0.96 + 11, 16, -t * 0.85);
-        break;
+      const st = tower.statuses[s];
+      if (st.remainingTicks <= 0) continue;
+      if (st.kind === 'beast_buff') {
+        hasTowerBeastBuff = true;
+      } else if (st.kind === 'attack_speed_buff' && (st.magnitude ?? 0) > maxTowerAsBuff) {
+        maxTowerAsBuff = st.magnitude ?? 0;
+      }
+    }
+    if (hasTowerBeastBuff) {
+      g.lineStyle(2.2, 0x62e6c5, 0.78 + pulse * 0.18);
+      drawDashedCircle(g, x, ty, r * 0.96 + 11, 16, -t * 0.85);
+    }
+    if (maxTowerAsBuff > 0) {
+      const isHeavyOverdrive = maxTowerAsBuff >= 0.24;
+      const overdriveColor = maxTowerAsBuff >= 0.145 ? 0xbef264 : 0xffe066;
+      const outerR = r * 0.96 + 15;
+      g.lineStyle(isHeavyOverdrive ? 2.4 : 1.9, overdriveColor, 0.76 + pulse * 0.2);
+      drawDashedCircle(g, x, ty, outerR, 12, t * (isHeavyOverdrive ? 1.85 : 1.35));
+      if (isHeavyOverdrive) {
+        g.lineStyle(1.5, 0xecfccb, 0.62 + pulse * 0.2);
+        drawRegularPolygon(g, x, ty, r * 0.96 + 10, 18, -t * 0.9, false, true);
+      }
+      // 4 crisp orbiting overdrive chevrons (pure stroke geometry, zero earcut)
+      g.lineStyle(2.0, 0xecfccb, 0.86);
+      for (let k = 0; k < 4; k++) {
+        const a = t * (isHeavyOverdrive ? 1.6 : 1.1) + (TAU * k) / 4;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const tipR = outerR + 6;
+        const baseR = outerR + 1;
+        const spread = 0.11;
+        const tipX = x + ca * tipR;
+        const tipY = ty + sa * tipR;
+        g.lineBetween(x + Math.cos(a - spread) * baseR, ty + Math.sin(a - spread) * baseR, tipX, tipY);
+        g.lineBetween(x + Math.cos(a + spread) * baseR, ty + Math.sin(a + spread) * baseR, tipX, tipY);
       }
     }
 
@@ -5041,6 +5074,20 @@ export class BattlefieldRenderer {
       g.lineStyle(1.8, 0xffe494, 0.88);
       drawRegularPolygon(g, x, y, r + 4, 14, 0, false, true);
     }
+    if (isAlly) {
+      let hasAllyAsBuff = false;
+      for (let s = 0; s < unit.statuses.length; s++) {
+        const st = unit.statuses[s];
+        if (st.kind === 'attack_speed_buff' && st.remainingTicks > 0 && (st.magnitude ?? 0) > 0) {
+          hasAllyAsBuff = true;
+          break;
+        }
+      }
+      if (hasAllyAsBuff) {
+        g.lineStyle(1.6, 0xbef264, 0.82);
+        drawArcPoly(g, x, y, r + 3.5, unit.facing - 0.85, 1.7, 6);
+      }
+    }
 
     const isDamaged = unit.hp < unit.maxHp - 0.5 || unit.shield > 0;
     const isPriority = archetype === 'elite' || archetype === 'siege' || isHexer || isCaller;
@@ -5323,12 +5370,13 @@ export class BattlefieldRenderer {
       drawDashedCircle(g, x, y, r + 13, 14, t * 0.55);
     }
 
-    // Status rings (root/stun/invulnerable/haste/beast_buff/woodland_ambush)
+    // Status rings (root/stun/invulnerable/haste/attack_speed_buff/beast_buff/woodland_ambush)
     let hasControl = false;
     let invulnRemainingTicks = 0;
     let hasHaste = false;
     let hasAmbushHaste = false;
     let hasBeastBuff = false;
+    let maxHeroAsBuff = 0;
     for (let i = 0; i < unit.statuses.length; i++) {
       const st = unit.statuses[i];
       if (st.remainingTicks <= 0) continue;
@@ -5342,6 +5390,9 @@ export class BattlefieldRenderer {
         if (st.sourceId === DOCTRINE_SOURCE_AMBUSH_HASTE) {
           hasAmbushHaste = true;
         }
+      }
+      if (k === 'attack_speed_buff' && (st.magnitude ?? 0) > maxHeroAsBuff) {
+        maxHeroAsBuff = st.magnitude ?? 0;
       }
       if (k === 'beast_buff') hasBeastBuff = true;
     }
@@ -5364,6 +5415,13 @@ export class BattlefieldRenderer {
     if (hasHaste) {
       g.lineStyle(2.4, 0x7ef2ff, 0.78);
       drawArcPoly(g, x, y, r + 11, unit.facing + Math.PI - 0.85, 1.7, 10);
+    }
+    if (maxHeroAsBuff > 0) {
+      const asArcColor = maxHeroAsBuff >= 0.145 ? 0xbef264 : 0xffe066;
+      const asRot = t * (maxHeroAsBuff >= 0.24 ? 2.4 : 1.7);
+      g.lineStyle(2.0, asArcColor, 0.78 + pulse * 0.16);
+      drawArcPoly(g, x, y, r + 13.5, asRot, 0.95, 8);
+      drawArcPoly(g, x, y, r + 13.5, asRot + Math.PI, 0.95, 8);
     }
     if (hasAmbushHaste) {
       g.lineStyle(2.0, 0x4ce8a9, 0.72 + pulse * 0.2);
