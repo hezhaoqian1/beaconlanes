@@ -1083,7 +1083,7 @@ function applySiegeBreakerBonusIfEligible(
  * 调用方必须在 `itemProcDepth` & `internalSkillOrProcDepth` & `lanternAmpDepth` 保护块内执行，
  * 确保零副作用（不双叠 `triple_volley`、不误耗 `spellblade_verse`、不误触 `void_prism`/`ambush_edge`、星林夜佑不出现 `1.18²`）。
  */
-function syncTargetShieldCache(
+export function syncTargetShieldCache(
   state: ItemPassivesRuntimeState,
   target: Pick<UnitState, 'id' | 'shield' | 'statuses'>,
 ): number {

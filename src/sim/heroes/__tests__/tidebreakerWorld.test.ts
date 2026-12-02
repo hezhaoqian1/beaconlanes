@@ -684,4 +684,101 @@ describe('Tidebreaker (断潮客) real SimWorld M1 integration', () => {
       heroSystem.getTidebreakerSnapshot(heroId, finalHero),
     );
   });
+
+  it('[Slice F3] syncs knownShieldAmounts after Tidebreaker R Boss shield shatter so night_stiletto ambush_edge (+15%) triggers accurately under ult_aftershock, and zeroes stance telemetry on death tick', () => {
+    const heroSystem = createHeroSystem();
+    let leveled = false;
+    const world = new SimWorld({
+      seed: 20261202,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...heroSystem.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && !leveled) {
+            leveled = true;
+            while ((hero.level ?? 1) < 6) {
+              heroSystem.grantXp(hero, getXpToNextLevel(hero.level ?? 1), ctx);
+            }
+            hero.items = ['night_stiletto'];
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+          }
+          return heroSystem.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    // Activate ult_aftershock (+30% damage to enemy shields on R)
+    const internal = world as unknown as {
+      pendingDoctrineOffer: { wave: number; options: string[] } | null;
+    };
+    internal.pendingDoctrineOffer = { wave: 6, options: ['ult_aftershock'] };
+    world.enqueueCommand({ type: 'select_doctrine', doctrineId: 'ult_aftershock' });
+    world.step();
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    const heroId = world.getWorldView().playerHeroId;
+    let bossId: number | null = null;
+    for (let i = 0; i < 400; i += 1) {
+      world.step();
+      const mutableUnits = (world as unknown as { units: UnitState[] }).units;
+      const hero = mutableUnits.find((u) => u.id === heroId)!;
+      const enemy = mutableUnits.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+      if (enemy) {
+        // Boss at 73% HP (730/1000, cleanly >70% ambush_edge threshold) with 400 shield:
+        // shatterTargetDefenses strips 35% (140) -> 260 shield left.
+        // R (~260 raw physical) breaks 260 shield via ult_aftershock (1.3x -> costs 200) and deals ~60 HP dmg (leaving 670/1000 = 67% HP).
+        // Without knownShieldAmounts sync: prevTrackedShield=400 >= totalDealt(~320) -> estimates pre-hit HP=67% <=70% -> DROPS ambush_edge!
+        // With sync: prevTrackedShield=260 -> reconstructs (670 + 320 - 260)/1000 = 73% >70% -> triggers ambush_edge (+15% true dmg)!
+        enemy.kind = 'boss';
+        enemy.pos.x = hero.pos.x;
+        enemy.pos.y = hero.pos.y - 160;
+        enemy.maxHp = 1000;
+        enemy.hp = 730;
+        enemy.armor = 0;
+        enemy.magicResist = 0;
+        enemy.shield = 400;
+        enemy.statuses = [
+          { id: 'boss_sh', kind: 'shield', sourceId: enemy.id, remainingTicks: 600, magnitude: 400 },
+        ];
+        hero.mana = hero.maxMana;
+        bossId = enemy.id;
+        break;
+      }
+    }
+    expect(bossId).not.toBeNull();
+
+    // First verify W stance death-tick telemetry zeroing on a separate snapshot check
+    world.enqueueCommand({ type: 'cast_skill', heroId, slot: 'W' });
+    world.step();
+    const liveHeroRef = (world as unknown as { units: UnitState[] }).units.find((u) => u.id === heroId)!;
+    expect(heroSystem.getTidebreakerSnapshot(heroId, liveHeroRef).stanceRemainingSeconds).toBeGreaterThan(0);
+    liveHeroRef.alive = false;
+    liveHeroRef.hp = 0;
+    const deadSnap = heroSystem.getTidebreakerSnapshot(heroId, liveHeroRef);
+    expect(deadSnap.stanceRemainingSeconds).toBe(0);
+    expect(deadSnap.stanceStoredDamage).toBe(0);
+    liveHeroRef.alive = true;
+    liveHeroRef.hp = liveHeroRef.maxHp;
+
+    // Now cast R onto the 73% HP shielded Boss -> ambush_edge (+15% true damage) MUST fire!
+    const bossRef = (world as unknown as { units: UnitState[] }).units.find((u) => u.id === bossId)!;
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId,
+      slot: 'R',
+      targetPos: { x: bossRef.pos.x, y: bossRef.pos.y },
+    });
+    const rEvents = world.step();
+    const ambushTrueHits = rEvents.filter(
+      (ev): ev is Extract<(typeof rEvents)[number], { type: 'damage' }> =>
+        ev.type === 'damage' &&
+        ev.sourceId === heroId &&
+        ev.targetId === bossId &&
+        ev.damageType === 'true',
+    );
+    expect(ambushTrueHits.length).toBeGreaterThanOrEqual(1);
+    expect(ambushTrueHits[0]!.amount).toBeGreaterThan(30);
+  });
 });
