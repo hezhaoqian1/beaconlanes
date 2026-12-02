@@ -12,6 +12,7 @@ import {
   type TowerTier,
   type UnitState,
   type Vec2,
+  type ZoneEffectState,
 } from '../sim/contracts.ts';
 import {
   getBattlefieldMapConfig,
@@ -144,6 +145,78 @@ export function minimapCssToWorld(cssX: number, cssY: number, proj: MinimapProje
     x: clamp(Number.isFinite(rawX) ? rawX : proj.mapWidth * 0.5, 0, proj.mapWidth),
     y: clamp(Number.isFinite(rawY) ? rawY : proj.mapHeight * 0.5, 0, proj.mapHeight),
   };
+}
+
+export type MinimapTacticalZoneKind =
+  | 'wayweaver_sanctuary'
+  | 'wayweaver_flag'
+  | 'duskbell_sanctuary'
+  | 'lanternkeeper_sanctuary';
+
+export interface MinimapTacticalZoneStyle {
+  readonly kind: MinimapTacticalZoneKind;
+  readonly fillRgba: string;
+  readonly baseRingRgba: string;
+  readonly ringHex: string;
+  readonly accentHex: string;
+  readonly isUltimate: boolean;
+}
+
+const MINIMAP_TACTICAL_ZONE_STYLES: Readonly<Record<string, MinimapTacticalZoneStyle>> = Object.freeze({
+  天枢驰援阵: Object.freeze({
+    kind: 'wayweaver_sanctuary',
+    fillRgba: 'rgba(163, 230, 53, 0.2)',
+    baseRingRgba: 'rgba(163, 230, 53, 0.42)',
+    ringHex: '#bef264',
+    accentHex: '#fde047',
+    isUltimate: true,
+  }),
+  巡路策旗: Object.freeze({
+    kind: 'wayweaver_flag',
+    fillRgba: 'rgba(163, 230, 53, 0.13)',
+    baseRingRgba: 'rgba(163, 230, 53, 0.36)',
+    ringHex: '#a3e635',
+    accentHex: '#d9f99d',
+    isUltimate: false,
+  }),
+  镇垣结界: Object.freeze({
+    kind: 'duskbell_sanctuary',
+    fillRgba: 'rgba(45, 212, 191, 0.16)',
+    baseRingRgba: 'rgba(45, 212, 191, 0.38)',
+    ringHex: '#2dd4bf',
+    accentHex: '#99f6e4',
+    isUltimate: true,
+  }),
+  不灭长明: Object.freeze({
+    kind: 'lanternkeeper_sanctuary',
+    fillRgba: 'rgba(255, 224, 130, 0.18)',
+    baseRingRgba: 'rgba(255, 224, 130, 0.4)',
+    ringHex: '#ffd966',
+    accentHex: '#fff3c4',
+    isUltimate: true,
+  }),
+});
+
+/**
+ * Classifies persistent allied tactical sanctuaries & Wayweaver rally flags for minimap projection.
+ * Filters out enemy zones, expired zones, and transient hit flashes to keep minimap clutter-free.
+ */
+export function classifyMinimapTacticalZone(
+  zone: Pick<ZoneEffectState, 'team' | 'remainingTicks' | 'radius' | 'label'>,
+): MinimapTacticalZoneStyle | null {
+  if (
+    zone.team !== 'ally' ||
+    !Number.isFinite(zone.remainingTicks) ||
+    zone.remainingTicks <= 0 ||
+    !Number.isFinite(zone.radius) ||
+    zone.radius < 80 ||
+    !zone.label
+  ) {
+    return null;
+  }
+  return Object.prototype.hasOwnProperty.call(MINIMAP_TACTICAL_ZONE_STYLES, zone.label)
+    ? MINIMAP_TACTICAL_ZONE_STYLES[zone.label]
+    : null;
 }
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
 const LANE_LABELS: Readonly<Record<LaneId, string>> = {
@@ -6736,6 +6809,77 @@ export class M0Hud {
       ctx.lineTo(bx - 3.2, by);
       ctx.closePath();
       ctx.fill();
+    }
+
+    // Active allied tactical sanctuaries & Wayweaver rally flags (underneath units/towers for clarity)
+    for (let i = 0; i < view.zones.length; i++) {
+      const z = view.zones[i];
+      const style = classifyMinimapTacticalZone(z);
+      if (!style || !Number.isFinite(z.pos.x) || !Number.isFinite(z.pos.y)) {
+        continue;
+      }
+      const zx = mapX(z.pos.x);
+      const zy = mapY(z.pos.y);
+      const zr = clamp(z.radius * scale, 7, 34);
+      const frac = z.totalTicks > 0 ? clamp(z.remainingTicks / z.totalTicks, 0, 1) : 1;
+
+      ctx.fillStyle = style.fillRgba;
+      ctx.beginPath();
+      ctx.arc(zx, zy, zr, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = style.baseRingRgba;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(zx, zy, zr, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = style.ringHex;
+      ctx.lineWidth = style.isUltimate ? 1.8 : 1.4;
+      ctx.beginPath();
+      ctx.arc(zx, zy, zr, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      ctx.stroke();
+
+      if (style.kind === 'wayweaver_sanctuary') {
+        const tickIn = Math.max(2, zr - 2.6);
+        const tickOut = zr + 2.4 + pulse * 1.1;
+        ctx.strokeStyle = style.accentHex;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(zx, zy - tickOut);
+        ctx.lineTo(zx, zy - tickIn);
+        ctx.moveTo(zx, zy + tickIn);
+        ctx.lineTo(zx, zy + tickOut);
+        ctx.moveTo(zx - tickOut, zy);
+        ctx.lineTo(zx - tickIn, zy);
+        ctx.moveTo(zx + tickIn, zy);
+        ctx.lineTo(zx + tickOut, zy);
+        ctx.stroke();
+        ctx.fillStyle = style.accentHex;
+        ctx.beginPath();
+        ctx.arc(zx, zy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (style.kind === 'wayweaver_flag') {
+        ctx.fillStyle = style.accentHex;
+        ctx.beginPath();
+        ctx.moveTo(zx, zy - 3.2);
+        ctx.lineTo(zx + 3.2, zy);
+        ctx.lineTo(zx, zy + 3.2);
+        ctx.lineTo(zx - 3.2, zy);
+        ctx.closePath();
+        ctx.fill();
+      } else if (style.kind === 'duskbell_sanctuary') {
+        ctx.strokeStyle = style.accentHex;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(zx, zy, zr * (0.48 + pulse * 0.14), 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = style.accentHex;
+        ctx.beginPath();
+        ctx.arc(zx, zy, 2.2 + pulse * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Draw units in clear visual priority: batched minions -> boss/beast -> towers -> beacon -> heroes

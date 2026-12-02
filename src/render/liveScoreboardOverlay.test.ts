@@ -8,7 +8,7 @@ import {
   LIVE_SCOREBOARD_REFRESH_TICKS,
   LiveScoreboardOverlay,
 } from './liveScoreboardOverlay.ts';
-import { M0Hud } from './m0Hud.ts';
+import { classifyMinimapTacticalZone, M0Hud } from './m0Hud.ts';
 import { PauseOverlay } from './pauseOverlay.ts';
 import { CareerArchiveOverlay } from './careerArchiveOverlay.ts';
 
@@ -1470,6 +1470,264 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         pause.destroy();
         hud.destroy();
         sb.destroy();
+      }
+    });
+  });
+
+  it('classifies and renders allied tactical sanctuaries and Wayweaver rally flags on the minimap canvas', () => {
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 180,
+        radius: 240,
+        label: '天枢驰援阵',
+      }),
+    ).toMatchObject({ kind: 'wayweaver_sanctuary', ringHex: '#bef264', isUltimate: true });
+
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 60,
+        radius: 190,
+        label: '巡路策旗',
+      }),
+    ).toMatchObject({ kind: 'wayweaver_flag', ringHex: '#a3e635', isUltimate: false });
+
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 120,
+        radius: 220,
+        label: '镇垣结界',
+      }),
+    ).toMatchObject({ kind: 'duskbell_sanctuary', ringHex: '#2dd4bf', isUltimate: true });
+
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 120,
+        radius: 240,
+        label: '不灭长明',
+      }),
+    ).toMatchObject({ kind: 'lanternkeeper_sanctuary', ringHex: '#ffd966', isUltimate: true });
+
+    // Reject enemy, expired, tiny/NaN, transient, missing-label, and prototype keys
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'enemy',
+        remainingTicks: 180,
+        radius: 240,
+        label: '天枢驰援阵',
+      }),
+    ).toBeNull();
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 0,
+        radius: 240,
+        label: '天枢驰援阵',
+      }),
+    ).toBeNull();
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 60,
+        radius: 40,
+        label: '巡路策旗',
+      }),
+    ).toBeNull();
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 60,
+        radius: Number.NaN,
+        label: '巡路策旗',
+      }),
+    ).toBeNull();
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 30,
+        radius: 200,
+        label: '织星梭',
+      }),
+    ).toBeNull();
+    expect(
+      classifyMinimapTacticalZone({
+        team: 'ally',
+        remainingTicks: 30,
+        radius: 200,
+        label: 'toString',
+      }),
+    ).toBeNull();
+
+    // Live minimap canvas stroke/fill verification with all 4 allied tactical sanctuaries/flags active
+    withFakeDom(({ body }) => {
+      const world = new SimWorld({
+        seed: 20261241,
+        mode: 'standard_three_lane',
+        heroIds: ['wayweaver', 'ironwall', 'windplume'],
+      });
+      const baseView = world.getReadOnlyWorldView();
+      const hud = new M0Hud(
+        {
+          onCastSkill: () => {},
+          onStartWaveEarly: () => {},
+          onRepairTower: () => {},
+          onToggleMute: () => {},
+          onRestart: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+
+      const strokes: string[] = [];
+      const fills: string[] = [];
+      let strokeStyle = '';
+      let fillStyle = '';
+      const mockCtx = {
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: string) {
+          strokeStyle = v;
+        },
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: string) {
+          fillStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        save: () => {},
+        restore: () => {},
+        setTransform: () => {},
+        clearRect: () => {},
+        fillRect: () => {
+          fills.push(fillStyle);
+        },
+        strokeRect: () => {
+          strokes.push(strokeStyle);
+        },
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        fill: () => {
+          fills.push(fillStyle);
+        },
+        stroke: () => {
+          strokes.push(strokeStyle);
+        },
+        setLineDash: () => {},
+      };
+      (hud as unknown as { minimapCtx: unknown }).minimapCtx = mockCtx;
+
+      const gWin = globalThis as unknown as { window?: unknown };
+      const hadWin = 'window' in gWin;
+      const prevWin = gWin.window;
+      gWin.window = {
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        devicePixelRatio: 1,
+      };
+      try {
+        // Baseline without zones must NOT draw Wayweaver tactical ring colors
+        hud.update({ ...baseView, zones: [] }, []);
+        expect(strokes).not.toContain('#bef264');
+        expect(strokes).not.toContain('#a3e635');
+        expect(strokes).not.toContain('#2dd4bf');
+        expect(strokes).not.toContain('#ffd966');
+
+        // With Wayweaver R + W + Duskbell R + Lanternkeeper R active (advance 2 frames across 30Hz minimap cadence)
+        strokes.length = 0;
+        fills.length = 0;
+        const viewWithTacticalZones = {
+          ...baseView,
+          tick: baseView.tick + 2,
+          zones: [
+            {
+              id: 901,
+              team: 'ally' as const,
+              sourceId: 1,
+              pos: { x: 260, y: 740 },
+              radius: 240,
+              remainingTicks: 180,
+              totalTicks: 240,
+              color: 0xa3e635,
+              isDangerToPlayer: false,
+              label: '天枢驰援阵',
+            },
+            {
+              id: 902,
+              team: 'ally' as const,
+              sourceId: 1,
+              pos: { x: 600, y: 900 },
+              radius: 190,
+              remainingTicks: 45,
+              totalTicks: 60,
+              color: 0xa3e635,
+              isDangerToPlayer: false,
+              label: '巡路策旗',
+            },
+            {
+              id: 903,
+              team: 'ally' as const,
+              sourceId: 2,
+              pos: { x: 940, y: 780 },
+              radius: 220,
+              remainingTicks: 150,
+              totalTicks: 240,
+              color: 0x2dd4bf,
+              isDangerToPlayer: false,
+              label: '镇垣结界',
+            },
+            {
+              id: 904,
+              team: 'ally' as const,
+              sourceId: 3,
+              pos: { x: 600, y: 1120 },
+              radius: 240,
+              remainingTicks: 90,
+              totalTicks: 150,
+              color: 0xffd966,
+              isDangerToPlayer: false,
+              label: '不灭长明',
+            },
+            {
+              id: 905,
+              team: 'ally' as const,
+              sourceId: 1,
+              pos: { x: 600, y: 700 },
+              radius: 220,
+              remainingTicks: 12,
+              totalTicks: 12,
+              color: 0xa3e635,
+              isDangerToPlayer: false,
+              label: '织星梭',
+            },
+          ],
+        };
+        hud.update({ ...viewWithTacticalZones, tick: baseView.tick + 1 }, []);
+        hud.update(viewWithTacticalZones, []);
+
+        expect(strokes).toContain('#bef264');
+        expect(strokes).toContain('#fde047');
+        expect(strokes).toContain('#a3e635');
+        expect(fills).toContain('#d9f99d');
+        expect(strokes).toContain('#2dd4bf');
+        expect(strokes).toContain('#99f6e4');
+        expect(strokes).toContain('#ffd966');
+        expect(fills).toContain('#fff3c4');
+      } finally {
+        hud.destroy();
+        if (hadWin) {
+          gWin.window = prevWin;
+        } else {
+          delete gWin.window;
+        }
       }
     });
   });
