@@ -2773,19 +2773,24 @@ export function mountShopPanel(
           selectedBuildPathByHero.set(vm.heroId, vm.activeBuildPathId);
         } else {
           const rememberedPathId = selectedBuildPathByHero.get(vm.heroId);
-          if (
-            rememberedPathId &&
-            rememberedPathId !== vm.activeBuildPathId &&
-            vm.buildPaths.some((p) => p.id === rememberedPathId)
-          ) {
+          const rememberedPath = rememberedPathId
+            ? vm.buildPaths.find((p) => p.id === rememberedPathId)
+            : undefined;
+          if (rememberedPath && rememberedPath.id !== vm.activeBuildPathId) {
+            const defaultFirstItem = vm.buildPaths[0]?.itemIds[0];
+            const isStaleDefaultSelection =
+              vm.filter === 'recommended' &&
+              defaultFirstItem !== undefined &&
+              vm.selectedItemId === defaultFirstItem &&
+              !rememberedPath.itemIds.includes(vm.selectedItemId);
             effectiveVm = buildShopPanelViewModel({
               heroId: vm.heroId,
               gold: vm.gold,
               inventory: vm.inventory,
-              selectedItemId: vm.selectedItemId,
+              ...(isStaleDefaultSelection ? {} : { selectedItemId: vm.selectedItemId }),
               filter: vm.filter,
               shopAccessible: vm.shopAccessible,
-              buildPathId: rememberedPathId,
+              buildPathId: rememberedPath.id,
               activeDoctrines: vm.activeDoctrines,
               waveInterestMult: vm.interest.interestMult,
             });

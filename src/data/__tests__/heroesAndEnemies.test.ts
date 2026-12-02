@@ -481,13 +481,13 @@ describe('Hero Data Catalog & Skill Invariants', () => {
     expect(fullLv12.activePassives).toEqual(legacyFullLv12.activePassives);
   });
 
-  it('defines 2 distinct, boot-valid, deep-frozen build paths for prototype heroes (tidebreaker & wayweaver) aligned with recommendedItems', () => {
-    const prototypeHeroIds: readonly HeroId[] = ['tidebreaker', 'wayweaver'];
-    for (const heroId of prototypeHeroIds) {
-      const hero = getHeroDefinition(heroId);
+  it('defines 2 distinct, boot-valid, non-danger-red, deep-frozen build paths for ALL 8 heroes aligned with recommendedItems', () => {
+    expect(HERO_LIST).toHaveLength(8);
+
+    for (const hero of HERO_LIST) {
       const paths = getHeroBuildPaths(hero);
       expect(hero.buildPaths).toBeDefined();
-      expect(paths.length).toBeGreaterThanOrEqual(2);
+      expect(paths).toHaveLength(2);
       expect(paths[0]!.items).toEqual(hero.recommendedItems);
 
       const seenIds = new Set<string>();
@@ -497,6 +497,11 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         expect(path.name.trim().length).toBeGreaterThan(0);
         expect(path.playstyleTag.trim().length).toBeGreaterThan(0);
         expect(path.summary.trim().length).toBeGreaterThan(0);
+        expect(path.accentColor).toBeDefined();
+        expect(HEX_COLOR_PATTERN.test(path.accentColor!)).toBe(true);
+        // Avoid enemy-danger bright red in allied build accents
+        expect(isBrightRed(path.accentColor!)).toBe(false);
+
         expect(seenIds.has(path.id)).toBe(false);
         expect(seenNames.has(path.name)).toBe(false);
         seenIds.add(path.id);
@@ -516,46 +521,101 @@ describe('Hero Data Catalog & Skill Invariants', () => {
         }
       }
 
-      // Path A & Path B must swap at least 2 of 4 finished items for unmistakable playstyle divergence
+      // Path A & Path B must swap at least 2 of 4 finished items AND differ in slot-0 mobility item
       const pathASet = new Set(paths[0]!.items);
       const distinctCount = paths[1]!.items.filter((id) => !pathASet.has(id)).length;
       expect(distinctCount).toBeGreaterThanOrEqual(2);
+      expect(paths[0]!.items[0]).not.toBe(paths[1]!.items[0]);
+
+      // Both paths must activate 4 unique item passives at Lv15
+      const statsA = computeHeroStats(hero, MAX_HERO_LEVEL, paths[0]!.items);
+      const statsB = computeHeroStats(hero, MAX_HERO_LEVEL, paths[1]!.items);
+      expect(statsA.activePassives.size).toBe(4);
+      expect(statsB.activePassives.size).toBe(4);
     }
 
-    // Stat divergence sanity checks:
-    // Tidebreaker: Path A (push/AD) vs Path B (fortress/tank-aura)
-    const tb = getHeroDefinition('tidebreaker');
-    const tbPaths = getHeroBuildPaths(tb);
-    const tbA = computeHeroStats(tb, MAX_HERO_LEVEL, tbPaths[0]!.items);
-    const tbB = computeHeroStats(tb, MAX_HERO_LEVEL, tbPaths[1]!.items);
-    expect(tbA.attackDamage).toBeGreaterThan(tbB.attackDamage + 60);
-    expect(tbA.armorPen).toBeGreaterThan(tbB.armorPen);
-    expect(tbB.maxHp).toBeGreaterThan(tbA.maxHp + 700);
-    expect(tbB.armor).toBeGreaterThan(tbA.armor + 70);
-    expect(tbB.magicResist).toBeGreaterThan(tbA.magicResist + 50);
-    expect(tbB.activePassives.has('rally_aura')).toBe(true);
-    expect(tbB.activePassives.has('iron_thorns')).toBe(true);
-    expect(tbB.activePassives.has('lifeline_bastion')).toBe(true);
+    // Hero-specific playstyle stat/passive divergence checks across all 8 heroes
+    const statsPair = (heroId: HeroId) => {
+      const hero = getHeroDefinition(heroId);
+      const paths = getHeroBuildPaths(hero);
+      return {
+        a: computeHeroStats(hero, MAX_HERO_LEVEL, paths[0]!.items),
+        b: computeHeroStats(hero, MAX_HERO_LEVEL, paths[1]!.items),
+      };
+    };
 
-    // Wayweaver: Path A (tower-aura high-AP) vs Path B (starstep AS passive-weaver)
-    const ww = getHeroDefinition('wayweaver');
-    const wwPaths = getHeroBuildPaths(ww);
-    const wwA = computeHeroStats(ww, MAX_HERO_LEVEL, wwPaths[0]!.items);
-    const wwB = computeHeroStats(ww, MAX_HERO_LEVEL, wwPaths[1]!.items);
-    expect(wwA.abilityPower).toBeGreaterThan(wwB.abilityPower + 60);
-    expect(wwA.activePassives.has('rally_aura')).toBe(true);
-    expect(wwA.activePassives.has('astral_amplify')).toBe(true);
-    expect(wwB.attackSpeed).toBeGreaterThan(wwA.attackSpeed + 0.25);
-    expect(wwB.moveSpeed).toBeGreaterThan(wwA.moveSpeed);
-    expect(wwB.activePassives.has('star_stride')).toBe(true);
-    expect(wwB.activePassives.has('triple_volley')).toBe(true);
+    // 1. Ironwall: pure armor/tenacity tank vs 36% CDR rally+censer tower-shield tank
+    const iw = statsPair('ironwall');
+    expect(iw.a.armor).toBeGreaterThan(iw.b.armor + 40);
+    expect(iw.b.cdr).toBeGreaterThan(iw.a.cdr + 0.2);
+    expect(iw.b.activePassives.has('rally_aura')).toBe(true);
+    expect(iw.b.activePassives.has('ember_blessing')).toBe(true);
 
-    // Fallback helper returns a single valid default path for heroes without explicit buildPaths yet
-    for (const hero of HERO_LIST) {
-      const resolved = getHeroBuildPaths(hero);
-      expect(resolved.length).toBeGreaterThanOrEqual(1);
-      expect(resolved[0]!.items).toEqual(hero.recommendedItems);
-    }
+    // 2. Tidebreaker: push/AD bruiser vs fortress/tank-aura juggernaut
+    const tb = statsPair('tidebreaker');
+    expect(tb.a.attackDamage).toBeGreaterThan(tb.b.attackDamage + 60);
+    expect(tb.a.armorPen).toBeGreaterThan(tb.b.armorPen);
+    expect(tb.b.maxHp).toBeGreaterThan(tb.a.maxHp + 700);
+    expect(tb.b.armor).toBeGreaterThan(tb.a.armor + 70);
+    expect(tb.b.magicResist).toBeGreaterThan(tb.a.magicResist + 50);
+    expect(tb.b.activePassives.has('rally_aura')).toBe(true);
+    expect(tb.b.activePassives.has('iron_thorns')).toBe(true);
+    expect(tb.b.activePassives.has('lifeline_bastion')).toBe(true);
+
+    // 3. Nightswallow: fast roam burn-assassin vs tower-aura armored counter-assassin
+    const ns = statsPair('nightswallow');
+    expect(ns.a.attackDamage).toBeGreaterThan(ns.b.attackDamage + 20);
+    expect(ns.b.armor).toBeGreaterThan(ns.a.armor + 35);
+    expect(ns.b.cdr).toBeGreaterThan(ns.a.cdr);
+    expect(ns.b.activePassives.has('rally_aura')).toBe(true);
+    expect(ns.b.activePassives.has('iron_thorns')).toBe(true);
+
+    // 4. Starspark: glass-cannon AP burst vs tower-aura armored battle-mage
+    const ss = statsPair('starspark');
+    expect(ss.a.abilityPower).toBeGreaterThan(ss.b.abilityPower + 90);
+    expect(ss.b.maxHp).toBeGreaterThan(ss.a.maxHp + 600);
+    expect(ss.b.armor).toBeGreaterThan(ss.a.armor + 35);
+    expect(ss.b.activePassives.has('rally_aura')).toBe(true);
+    expect(ss.b.activePassives.has('iron_thorns')).toBe(true);
+
+    // 5. Windplume: rapid AD/APen siege marksman vs starstep 25% CDR vamp-kiter
+    const wp = statsPair('windplume');
+    expect(wp.a.armorPen).toBeGreaterThan(wp.b.armorPen + 10);
+    expect(wp.a.activePassives.has('siege_breaker')).toBe(true);
+    expect(wp.b.cdr).toBeGreaterThan(wp.a.cdr + 0.1);
+    expect(wp.b.omnivamp).toBeGreaterThan(wp.a.omnivamp + 0.08);
+    expect(wp.b.activePassives.has('star_stride')).toBe(true);
+
+    // 6. Lanternkeeper: 40% CDR rally+censer protector vs starstep high-AP battle-enchanter
+    const lk = statsPair('lanternkeeper');
+    expect(lk.a.maxHp).toBeGreaterThan(lk.b.maxHp + 500);
+    expect(lk.a.activePassives.has('ember_blessing')).toBe(true);
+    expect(lk.b.abilityPower).toBeGreaterThan(lk.a.abilityPower + 100);
+    expect(lk.b.activePassives.has('astral_amplify')).toBe(true);
+
+    // 7. Duskbell: pure anti-CC tank vs starstep astral AP spell-bell tank
+    const db = statsPair('duskbell');
+    expect(db.a.magicResist).toBeGreaterThan(db.b.magicResist + 50);
+    expect(db.b.abilityPower).toBeGreaterThan(db.a.abilityPower + 100);
+    expect(db.b.cdr).toBeGreaterThan(db.a.cdr + 0.1);
+    expect(db.b.activePassives.has('astral_amplify')).toBe(true);
+
+    // 8. Wayweaver: tower-aura high-AP strategist vs starstep AS passive-weaver
+    const ww = statsPair('wayweaver');
+    expect(ww.a.abilityPower).toBeGreaterThan(ww.b.abilityPower + 60);
+    expect(ww.a.activePassives.has('rally_aura')).toBe(true);
+    expect(ww.a.activePassives.has('astral_amplify')).toBe(true);
+    expect(ww.b.attackSpeed).toBeGreaterThan(ww.a.attackSpeed + 0.25);
+    expect(ww.b.moveSpeed).toBeGreaterThan(ww.a.moveSpeed);
+    expect(ww.b.activePassives.has('star_stride')).toBe(true);
+    expect(ww.b.activePassives.has('triple_volley')).toBe(true);
+
+    // Fallback helper returns a deeply-frozen single default path when buildPaths is absent
+    const syntheticHero = { ...getHeroDefinition('ironwall'), buildPaths: undefined };
+    const fallbackPaths = getHeroBuildPaths(syntheticHero);
+    expect(fallbackPaths).toHaveLength(1);
+    expect(fallbackPaths[0]!.items).toEqual(syntheticHero.recommendedItems);
+    expectDeepFrozen(fallbackPaths, 'fallbackPaths');
   });
 
   it('maintains coherent base stats, growth curves, and role differentiation', () => {

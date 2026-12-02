@@ -178,6 +178,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'warden_mantle',
       'bastion_aegis',
     ],
+    buildPaths: [
+      {
+        id: 'ironwall_bulwark',
+        name: '玄甲镇岳',
+        playstyleTag: '重装·纯坦',
+        accentColor: '#C89B54',
+        summary: '坚步反甲叠高额双抗与韧性，正面硬扛夜潮集火并反震消耗近战兵群。',
+        items: [
+          'steadfast_treads',
+          'fortress_cuirass',
+          'warden_mantle',
+          'bastion_aegis',
+        ],
+      },
+      {
+        id: 'ironwall_bastion_aura',
+        name: '传令祝祷',
+        playstyleTag: '护塔·盾辅',
+        accentColor: '#60A5FA',
+        summary: '传令提速防塔配祝祷炉 36% 冷却，显著放大玄甲壁垒护塔盾量与友军攻速。',
+        items: [
+          'beacon_horn',
+          'beacon_censer',
+          'warden_mantle',
+          'bastion_aegis',
+        ],
+      },
+    ],
   },
 
   {
@@ -357,7 +385,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         name: '铁潮镇垣',
         playstyleTag: '守塔·反震',
         accentColor: '#60A5FA',
-        summary: '传令提速防塔配双抗反甲，低血触发壁垒护盾安全吃满逆潮满怒反打。',
+        summary: '传令提速防塔配双抗反甲，低血触发镇岳护盾安全吃满残血逆潮反打。',
         items: [
           'beacon_horn',
           'fortress_cuirass',
@@ -528,6 +556,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'ember_heart',
       'crimson_cleaver',
     ],
+    buildPaths: [
+      {
+        id: 'nightswallow_sustain',
+        name: '暗羽燃锋',
+        playstyleTag: '游走·斩杀',
+        accentColor: '#38BDF8',
+        summary: '疾步跨路切入叠破甲与双吸血，依托余烬灼烧与掠影刷新连续收割精英。',
+        items: [
+          'strider_greaves',
+          'night_stiletto',
+          'ember_heart',
+          'crimson_cleaver',
+        ],
+      },
+      {
+        id: 'nightswallow_guard',
+        name: '传令铁燕',
+        playstyleTag: '守塔·反打',
+        accentColor: '#60A5FA',
+        summary: '传令光环加速防塔配反甲减攻速，半肉双冷却稳守塔前伺机暗羽反杀。',
+        items: [
+          'beacon_horn',
+          'night_stiletto',
+          'fortress_cuirass',
+          'crimson_cleaver',
+        ],
+      },
+    ],
   },
 
   {
@@ -685,6 +741,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'chronicle_codex',
       'void_prism',
       'astral_scepter',
+    ],
+    buildPaths: [
+      {
+        id: 'starspark_burst',
+        name: '焚星爆发',
+        playstyleTag: '清潮·法核',
+        accentColor: '#F5C443',
+        summary: '踏星回蓝配星图权杖极致堆叠法强与法穿，星灼连爆瞬间蒸发整波兵潮。',
+        items: [
+          'starstep_boots',
+          'chronicle_codex',
+          'void_prism',
+          'astral_scepter',
+        ],
+      },
+      {
+        id: 'starspark_bastion',
+        name: '传令铁阵',
+        playstyleTag: '守塔·法坦',
+        accentColor: '#60A5FA',
+        summary: '传令号配烽垣重铠大幅提升血甲与防塔攻速，稳站塔前持续法穿控场。',
+        items: [
+          'beacon_horn',
+          'chronicle_codex',
+          'fortress_cuirass',
+          'void_prism',
+        ],
+      },
     ],
   },
 
@@ -844,6 +928,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'breaker_greatsword',
       'night_stiletto',
     ],
+    buildPaths: [
+      {
+        id: 'windplume_siege',
+        name: '连矢破城',
+        playstyleTag: '推线·破甲',
+        accentColor: '#4ADE80',
+        summary: '疾步高攻速配重剑与暗刃穿甲，专精速拆盾兵、攻城车与首领高额点杀。',
+        items: [
+          'strider_greaves',
+          'gale_recurve',
+          'breaker_greatsword',
+          'night_stiletto',
+        ],
+      },
+      {
+        id: 'windplume_sustain',
+        name: '踏星饮血',
+        playstyleTag: '续航·连招',
+        accentColor: '#38BDF8',
+        summary: '踏星回蓝叠 25% 冷却高频放箭，配赤潮饮血双吸血拉扯反打显著降阵亡。',
+        items: [
+          'starstep_boots',
+          'gale_recurve',
+          'crimson_cleaver',
+          'night_stiletto',
+        ],
+      },
+    ],
   },
 
   {
@@ -1000,6 +1112,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'chronicle_codex',
       'void_prism',
       'beacon_censer',
+    ],
+    buildPaths: [
+      {
+        id: 'lanternkeeper_ward',
+        name: '明灯护垣',
+        playstyleTag: '护盾·保塔',
+        accentColor: '#FDBA74',
+        summary: '传令配祝祷炉叠满 40% 冷却，最大化明灯回血、防塔护盾与友军攻速光环。',
+        items: [
+          'beacon_horn',
+          'chronicle_codex',
+          'void_prism',
+          'beacon_censer',
+        ],
+      },
+      {
+        id: 'lanternkeeper_flare',
+        name: '踏星炽灯',
+        playstyleTag: '压线·法伤',
+        accentColor: '#A78BFA',
+        summary: '踏星游走转线配星图权杖高法强，以高额明灯法伤与破魔抗直接压制兵线。',
+        items: [
+          'starstep_boots',
+          'chronicle_codex',
+          'void_prism',
+          'astral_scepter',
+        ],
+      },
     ],
   },
 
@@ -1168,6 +1308,34 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       'fortress_cuirass',
       'warden_mantle',
       'bastion_aegis',
+    ],
+    buildPaths: [
+      {
+        id: 'duskbell_bulwark',
+        name: '青铎镇垣',
+        playstyleTag: '重甲·守塔',
+        accentColor: '#2DD4BF',
+        summary: '坚步反甲双抗配镇岳护盾，稳站阵前硬扛集火并持续震退沉默打断咏唱。',
+        items: [
+          'steadfast_treads',
+          'fortress_cuirass',
+          'warden_mantle',
+          'bastion_aegis',
+        ],
+      },
+      {
+        id: 'duskbell_resonance',
+        name: '踏星钟韵',
+        playstyleTag: '推线·法坦',
+        accentColor: '#A78BFA',
+        summary: '踏星回蓝叠冷却配星图权杖高法强，强化鸣铎与巨钟魔伤音波清兵推线。',
+        items: [
+          'starstep_boots',
+          'warden_mantle',
+          'fortress_cuirass',
+          'astral_scepter',
+        ],
+      },
     ],
   },
   {
