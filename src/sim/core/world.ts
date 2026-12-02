@@ -307,6 +307,7 @@ const DOCTRINE_SOURCE_REBATE_SHIELD: EntityId = -9103;
 const DOCTRINE_SOURCE_ULT_AS: EntityId = -9104;
 const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
 const DOCTRINE_SOURCE_AMBUSH_SHIELD: EntityId = -9106;
+const DOCTRINE_SOURCE_GROVE_TOWER_HEAL: EntityId = -9107;
 const MAX_DOCTRINE_ATTACK_SPEED = 3.0;
 
 type AmbushMapZone = 'left' | 'mid' | 'right' | 'woodland';
@@ -2583,7 +2584,11 @@ export class SimWorld {
           ) {
             this.applyOrRefreshBeastBuff(unit, beastBuffDurationTicks);
             if (hasGroveHunter && unit.kind === 'tower' && unit.hp < unit.maxHp) {
-              this.applyHeal(killerId, unit.id, DOCTRINE_PARAMS.groveBeastSlainTowerHeal);
+              this.applyHeal(
+                DOCTRINE_SOURCE_GROVE_TOWER_HEAL,
+                unit.id,
+                DOCTRINE_PARAMS.groveBeastSlainTowerHeal,
+              );
             }
           }
         }

@@ -430,12 +430,15 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     });
     expect(bossDealt).toBeCloseTo(100 * DOCTRINE_PARAMS.groveBossDamageMult, 1);
 
-    // Finish beast -> tower healed by +150 and beast_slain duration extended +45%
+    // Finish beast -> tower healed by +150 (under sentinel doctrine sourceId, NOT inflating hero healingDone)
+    // and beast_slain duration extended +45%
     const towerHpBefore = tower.hp;
     const evs: SimEvent[] = [];
     internal.applyDamage({ sourceId: hero.id, targetId: beast.id, amount: 5000, damageType: 'true' });
     evs.push(...((world as unknown as { tickEvents: SimEvent[] }).tickEvents));
     expect(tower.hp).toBeCloseTo(towerHpBefore + DOCTRINE_PARAMS.groveBeastSlainTowerHeal, 1);
+    const killerSummary = world.getMatchSummary().heroes.find((h) => h.entityId === hero.id);
+    expect(killerSummary?.healingDone).toBe(0);
     const beastEvent = evs.find((e) => e.type === 'beast_slain');
     expect(beastEvent && beastEvent.type === 'beast_slain' ? beastEvent.buffDurationTicks : 0).toBe(
       Math.round(60 * SIM_TICK_RATE * DOCTRINE_PARAMS.groveBeastBuffDurationMult),
