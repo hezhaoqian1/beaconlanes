@@ -197,4 +197,25 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
       Number((expectedFirstContactDeltaTicks / 60).toFixed(1)),
     );
   });
+
+  it('parses --doctrine-policy and selects W6 doctrine cleanly when enabled', () => {
+    const cfg = parseCliArgs(['--doctrine-policy=fortress', '--seeds=20261128']);
+    expect(cfg.doctrinePolicy).toBe('fortress');
+    expect(parseCliArgs([]).doctrinePolicy).toBe('none');
+
+    const report = runHeadlessMatch({
+      preset: BALANCE_PRESETS[0],
+      seed: 20261128,
+      maxWaves: 6,
+      doctrinePolicy: 'fortress',
+    });
+    expect(report.doctrinesPicked).toHaveLength(1);
+    const noneReport = runHeadlessMatch({
+      preset: BALANCE_PRESETS[0],
+      seed: 20261128,
+      maxWaves: 6,
+      doctrinePolicy: 'none',
+    });
+    expect(noneReport.doctrinesPicked).toBeUndefined();
+  });
 });
