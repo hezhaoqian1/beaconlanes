@@ -927,6 +927,23 @@ describe('Hero Stat Aggregation, Caps & Unique Passives', () => {
       } else {
         expect(ooc.manaRegen).toBe(inCombat.manaRegen);
       }
+
+      // Every declared alternate buildPath must also carry exactly 1 boot-lineage item & activate all 4 unique passives
+      for (const path of hero.buildPaths ?? []) {
+        const pathBoots = path.items.filter((id) => {
+          const def = getItemDefinition(id);
+          return def !== undefined && isBootMoveSpeedItem(def);
+        });
+        expect(pathBoots).toHaveLength(1);
+        const pathInCombat = computeHeroStats(hero, 15, path.items, { outOfCombat: false });
+        const pathOoc = computeHeroStats(hero, 15, path.items, { outOfCombat: true });
+        expect(pathInCombat.activePassives.size).toBe(path.items.length);
+        if (path.items.includes('starstep_boots')) {
+          expect(pathOoc.manaRegen).toBeCloseTo(pathInCombat.manaRegen * 2, 8);
+        } else {
+          expect(pathOoc.manaRegen).toBe(pathInCombat.manaRegen);
+        }
+      }
     }
   });
 
