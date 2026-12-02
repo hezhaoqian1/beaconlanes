@@ -26,6 +26,7 @@ import {
   LANTERNKEEPER_MARK_ALLY_DMG_AMP,
   LANTERNKEEPER_Q_DAMAGE_RATIO,
   LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
+  LANTERNKEEPER_Q_RADIUS,
   LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
   LANTERNKEEPER_R_DURATION_TICKS,
   LANTERNKEEPER_R_LV12_TOWER_DR,
@@ -645,9 +646,9 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
 
     const allUnits = [hero, allyCrit, allySafe, nearTower, farTower, fastEnemy, bossEnemy, invEnemy];
 
-    // 1) Q preview: distinguishes <40% low-HP emergency ally vs normal ally, skips invulnerable enemy
+    // 1) Q preview: distinguishes <40% low-HP emergency ally vs normal ally (caster at 180px <= 195+18 also receives Q heal), skips invulnerable enemy
     const qPrev = computeLanternkeeperQPreview(hero, allUnits, { x: 600, y: 1020 });
-    expect(qPrev.allyTargetIds).toEqual([2, 3]);
+    expect(qPrev.allyTargetIds).toEqual([1, 2, 3]);
     expect(qPrev.criticalAllyTargetIds).toEqual([2]);
     expect(qPrev.enemyTargetIds).toEqual([10, 11]);
     expect(qPrev.lowHpHealAmount / qPrev.normalHealAmount).toBeCloseTo(LANTERNKEEPER_Q_LOW_HP_HEAL_MULT, 4);
@@ -831,5 +832,36 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     );
     expect(snapWHeroExpired.wShieldRemainingSeconds).toBe(0);
     expect(snapWHeroExpired.lastWTargetKind).toBeNull();
+  });
+
+  it('keeps Q 195px radius metadata, preview, cast AoE, and VFX zone in strict 1:1 parity', () => {
+    const def = getHeroDefinition('lanternkeeper');
+    expect(LANTERNKEEPER_Q_RADIUS).toBe(195);
+    expect(def.skills.Q.radius).toBe(LANTERNKEEPER_Q_RADIUS);
+    expect(def.skills.Q.detail).toContain(`${LANTERNKEEPER_Q_RADIUS} 码`);
+
+    const aimPoint = { x: 600, y: 900 };
+    const hero = createHeroUnit(1, 'lanternkeeper', 4, { x: 600, y: 1200 }); // 300px away (> 195 + radius)
+    const allyEdgeIn = createHeroUnit(2, 'windplume', 4, { x: 600, y: 900 });
+    allyEdgeIn.pos.x = aimPoint.x + LANTERNKEEPER_Q_RADIUS + allyEdgeIn.radius - 4; // inside 195 + r (and > old 155 + r)
+    allyEdgeIn.hp = allyEdgeIn.maxHp * 0.5;
+    const allyEdgeOut = createHeroUnit(3, 'windplume', 4, { x: 600, y: 900 });
+    allyEdgeOut.pos.x = aimPoint.x - (LANTERNKEEPER_Q_RADIUS + allyEdgeOut.radius + 4); // outside 195 + r
+    allyEdgeOut.hp = allyEdgeOut.maxHp * 0.5;
+
+    const enemyEdgeIn = createEnemy(10, { x: aimPoint.x, y: aimPoint.y - 205 }); // 205 <= 195 + 16 = 211 (> old 171)
+    const enemyEdgeOut = createEnemy(11, { x: aimPoint.x, y: aimPoint.y - 216 }); // 216 > 195 + 16 = 211
+
+    const allUnits = [hero, allyEdgeIn, allyEdgeOut, enemyEdgeIn, enemyEdgeOut];
+    const qPrev = computeLanternkeeperQPreview(hero, allUnits, aimPoint);
+    expect(qPrev.allyTargetIds).toEqual([2]);
+    expect(qPrev.enemyTargetIds).toEqual([10]);
+
+    const h = createHarness(allUnits);
+    const state = createLanternkeeperRuntimeState();
+    expect(castLanternkeeperSkill(h.ctx, hero, 'Q', state, 0, 0, aimPoint)).toBe(true);
+    expect(h.healLog.map((e) => e.targetId)).toEqual([2]);
+    expect(h.damageLog.map((e) => e.targetId)).toEqual([10]);
+    expect(h.zones[0]?.radius).toBe(LANTERNKEEPER_Q_RADIUS);
   });
 });
