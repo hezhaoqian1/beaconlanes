@@ -135,6 +135,10 @@ export interface ShopBuildPathViewModel {
   readonly isDoctrineSynergy: boolean;
   /** 基于 computeHeroStats 满级实算的 4 件套核心属性加成速览（已含星图增幅与 40% 冷却上限） */
   readonly statHighlights: readonly string[];
+  /** 当前路线按购入顺序的首件未成型成品 ID（全部 4 件已成型时为 null） */
+  readonly nextItemId: ItemId | null;
+  /** 当前路线首件未成型成品名称（全部成型时为 null） */
+  readonly nextItemName: string | null;
 }
 
 export interface ShopInterestViewModel {
@@ -166,6 +170,10 @@ export interface ShopCatalogItemViewModel {
   readonly isBasic: boolean;
   readonly isFinished: boolean;
   readonly isRecommended: boolean;
+  /** 在当前推荐出装路线中的顺位（1~4；非当前路线推荐件为 null） */
+  readonly recommendedOrder: number | null;
+  /** 是否为当前出装路线按顺位计的首件未成型推荐成品 */
+  readonly isNextRecommended: boolean;
   readonly isSelected: boolean;
   readonly isUpgradeTargetForSelected: boolean;
   readonly isComponentOfSelected: boolean;
@@ -872,9 +880,14 @@ export function buildShopPanelViewModel(
         (id): id is ItemId => getItemDefinition(id) !== undefined,
       );
       let ownedCount = 0;
+      let nextItemId: ItemId | null = null;
+      let nextItemName: string | null = null;
       for (const itemId of validItemIds) {
         if ((ownedCountMap.get(itemId) ?? 0) > 0) {
           ownedCount += 1;
+        } else if (nextItemId === null) {
+          nextItemId = itemId;
+          nextItemName = getItemDefinition(itemId)?.name ?? null;
         }
       }
       const matchedDoctrineIds: BattlefieldDoctrineId[] = [];
@@ -905,6 +918,8 @@ export function buildShopPanelViewModel(
         matchedDoctrineLabels,
         isDoctrineSynergy: matchedDoctrineIds.length > 0,
         statHighlights: formatBuildPathStatHighlights(heroDef, validItemIds, 4),
+        nextItemId,
+        nextItemName,
       };
     });
     activeBuildPath =
@@ -915,6 +930,11 @@ export function buildShopPanelViewModel(
     ? [...activeBuildPath.itemIds]
     : [];
   const recommendedSet = new Set<string>(recommendedItemIds);
+  const recommendedOrderMap = new Map<string, number>();
+  for (let i = 0; i < recommendedItemIds.length; i += 1) {
+    recommendedOrderMap.set(recommendedItemIds[i]!, i + 1);
+  }
+  const activeNextRecommendedId = activeBuildPath?.nextItemId ?? null;
 
   // 先构建无选中标记的目录项以便决定默认选中件
   const rawCatalogMap = new Map<ItemId, ShopCatalogItemViewModel>();
@@ -983,6 +1003,8 @@ export function buildShopPanelViewModel(
       isBasic: item.tier === 1,
       isFinished: item.tier === 2,
       isRecommended: recommendedSet.has(itemId),
+      recommendedOrder: recommendedOrderMap.get(itemId) ?? null,
+      isNextRecommended: activeNextRecommendedId === itemId,
       isSelected: false,
       isUpgradeTargetForSelected: false,
       isComponentOfSelected: false,
@@ -1417,6 +1439,7 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
   const classes = [
     'bl-shop-item-card',
     entry.isSelected ? 'bl-shop-item-card--selected' : '',
+    entry.isNextRecommended ? 'bl-shop-item-card--next-rec' : '',
     canSafeQuickBuy ? 'bl-shop-item-card--affordable' : '',
     isUpgradeLink ? 'bl-shop-item-card--upgrade-link' : '',
     isCompLink ? 'bl-shop-item-card--comp-link' : '',
@@ -1439,9 +1462,13 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
       </div>`
     : '';
 
-  const recBadge = entry.isRecommended
-    ? '<span class="bl-shop-rec-star" title="当前英雄推荐">★推荐</span>'
-    : '';
+  const recBadge = entry.isNextRecommended && entry.recommendedOrder !== null
+    ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="shop-next-rec-${escapeHtml(entry.itemId)}" title="当前路线第 ${entry.recommendedOrder} 件 · 下一件推荐成品">★下件#${entry.recommendedOrder}</span>`
+    : entry.isRecommended && entry.recommendedOrder !== null
+      ? `<span class="bl-shop-rec-star" title="当前路线第 ${entry.recommendedOrder} 件推荐">★#${entry.recommendedOrder}</span>`
+      : entry.isRecommended
+        ? '<span class="bl-shop-rec-star" title="当前英雄推荐">★推荐</span>'
+        : '';
   const ownedBadge =
     entry.ownedCount > 0
       ? isDuplicateOwnedFinished
@@ -1785,11 +1812,16 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       ? `<span class="bl-shop-build-syn-chip bl-shop-build-syn-chip--hint" data-testid="shop-build-synergy-hint">「${escapeHtml(altSynergyPath.name)}」契合${escapeHtml(altSynergyPath.matchedDoctrineLabels.join(' / '))}</span>`
       : '';
 
+  const progressHtml =
+    active.nextItemId !== null && active.nextItemName !== null
+      ? `<button type="button" class="bl-shop-build-progress bl-shop-build-progress--jump" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-progress" title="${escapeHtml(`点击聚焦下件推荐成品：${active.nextItemName}`)}">已成型 ${active.ownedCount}/${active.totalCount} ▸</button>`
+      : `<span class="bl-shop-build-progress bl-shop-build-progress--done" data-testid="shop-build-progress" title="当前出装路线已全部成型">已成型 ${active.ownedCount}/${active.totalCount} ✓</span>`;
+
   return `
     <div class="bl-shop-build-top">
       <span class="bl-shop-build-label">出装路线</span>
       <div class="bl-shop-build-pills" role="group" aria-label="英雄推荐出装路线切换">${pillsHtml}</div>
-      <span class="bl-shop-build-progress" data-testid="shop-build-progress">已成型 ${active.ownedCount}/${active.totalCount}</span>
+      ${progressHtml}
     </div>
     <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${summaryPrefixHtml}<span class="bl-shop-build-summary-text" title="${escapeHtml(active.summary)}">${escapeHtml(active.summary)}</span></div>
   `;
@@ -1811,6 +1843,14 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
       ? `<span class="bl-shop-badge bl-shop-badge--rec">★ 路线推荐 · ${escapeHtml(vm.activeBuildPath.name)}</span>`
       : '<span class="bl-shop-badge bl-shop-badge--rec">★ 英雄推荐</span>'
     : '';
+  const nextOrderIdx =
+    vm.activeBuildPath && vm.activeBuildPath.nextItemId === detail.itemId
+      ? vm.activeBuildPath.itemIds.indexOf(detail.itemId) + 1
+      : 0;
+  const nextBadge =
+    nextOrderIdx > 0
+      ? `<span class="bl-shop-badge bl-shop-badge--next" data-testid="shop-detail-next-badge">下件 #${nextOrderIdx}</span>`
+      : '';
   const savedBadge =
     detail.savedGold > 0
       ? `<span class="bl-shop-badge bl-shop-badge--saved">已折抵 ${detail.savedGold}g</span>`
@@ -1951,6 +1991,7 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
           ${tierBadge}
           <span class="bl-shop-badge">${escapeHtml(categoryLabel)}</span>
           ${recBadge}
+          ${nextBadge}
           ${savedBadge}
           ${rebateBadge}
           ${ownedBadge}
@@ -2409,7 +2450,7 @@ export function mountShopPanel(
 
     const hasMultiBuildPaths = vm.buildPaths.length >= 2 && vm.activeBuildPath !== null;
     const buildPathsKey = hasMultiBuildPaths
-      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}:${p.matchedDoctrineIds.join('+')}`).join(',')}`
+      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}:${p.nextItemId ?? ''}:${p.matchedDoctrineIds.join('+')}`).join(',')}`
       : 'none';
     if (buildPathsKey !== lastBuildPathsKey) {
       lastBuildPathsKey = buildPathsKey;
