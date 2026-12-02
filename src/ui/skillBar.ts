@@ -244,6 +244,25 @@ export interface SkillFormulaDisplay {
   readonly estimateValue: number | null;
 }
 
+export type PassiveFormulaTone = 'physical' | 'magic' | 'defense' | 'utility';
+
+export interface PassiveFormulaLiveStats {
+  readonly level: number;
+  readonly maxHp: number;
+  readonly attackDamage: number;
+  readonly abilityPower: number;
+  /** 当前生命值（断潮客「孤舟逆潮」低血增伤实时估算用，省略时按满血处理） */
+  readonly hp?: number;
+  /** 是否存活（断潮客阵亡时与实机一致，不计低血增伤；省略时默认存活） */
+  readonly alive?: boolean;
+}
+
+export interface FormattedPassiveFormula {
+  readonly formulaText: string;
+  readonly estimateText?: string;
+  readonly tone: PassiveFormulaTone;
+}
+
 export interface SkillBarViewModel {
   readonly heroDef: HeroDefinition;
   readonly level: number;
@@ -787,6 +806,193 @@ export function formatSkillFormula(
   };
 }
 
+/**
+ * 纯函数被动数值公式格式化器（唯一真相源，供技能栏悬停浮卡与选人页被动详情页签共享）：
+ * 覆盖全 7 名规范英雄，传入 liveStats 时按实机口径计算实时估值（含断潮客残血/阵亡口径）。
+ */
+export function formatPassiveFormula(
+  heroDef: HeroDefinition,
+  liveStats?: PassiveFormulaLiveStats,
+): FormattedPassiveFormula {
+  if (!heroDef) {
+    return { formulaText: '', tone: 'utility' };
+  }
+
+  const safeStats = liveStats
+    ? (() => {
+        const level = sanitizeHeroLevel(liveStats.level);
+        const maxHp = finiteNonNegative(liveStats.maxHp, 0);
+        const attackDamage = finiteNonNegative(liveStats.attackDamage, 0);
+        const abilityPower = finiteNonNegative(liveStats.abilityPower, 0);
+        const hp =
+          liveStats.hp === undefined
+            ? maxHp
+            : Math.min(maxHp, finiteNonNegative(liveStats.hp, maxHp));
+        const alive = liveStats.alive !== false;
+        return { level, maxHp, attackDamage, abilityPower, hp, alive };
+      })()
+    : null;
+
+  switch (heroDef.id) {
+    case 'nightswallow': {
+      const formulaText = `魔法伤害：${NIGHTSWALLOW_PASSIVE_BASE_DAMAGE} + ${NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AD_RATIO)} 攻击 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AP_RATIO)} 法强（无视 ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO)} 魔抗）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'magic' };
+      }
+      const passiveEst = Math.round(
+        NIGHTSWALLOW_PASSIVE_BASE_DAMAGE +
+          NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE * safeStats.level +
+          NIGHTSWALLOW_PASSIVE_AD_RATIO * safeStats.attackDamage +
+          NIGHTSWALLOW_PASSIVE_AP_RATIO * safeStats.abilityPower,
+      );
+      return {
+        formulaText,
+        estimateText: `当前 Lv.${safeStats.level} 约 ${passiveEst}（税前）`,
+        tone: 'magic',
+      };
+    }
+    case 'lanternkeeper': {
+      const agSec = formatFormulaNumber(LANTERNKEEPER_AFTERGLOW_TICKS / SIM_TICK_RATE);
+      const agHaste = formatPercentRatio(LANTERNKEEPER_AFTERGLOW_HASTE);
+      const ampPct = formatPercentRatio(LANTERNKEEPER_MARK_ALLY_DMG_AMP);
+      const formulaText = `魔法伤害：${LANTERNKEEPER_PASSIVE_BASE_DAMAGE} + ${LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(LANTERNKEEPER_PASSIVE_AP_RATIO)} 法强（光尘普攻 · 友军+${ampPct}增伤 · ${agSec}s +${agHaste}移速/+${LANTERNKEEPER_AFTERGLOW_MANA_PER_SEC}回蓝）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'magic' };
+      }
+      const passiveEst = Math.round(
+        LANTERNKEEPER_PASSIVE_BASE_DAMAGE +
+          LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE * safeStats.level +
+          LANTERNKEEPER_PASSIVE_AP_RATIO * safeStats.abilityPower,
+      );
+      return {
+        formulaText,
+        estimateText: `当前 Lv.${safeStats.level} 约 ${passiveEst}（税前）`,
+        tone: 'magic',
+      };
+    }
+    case 'ironwall': {
+      const drPerStack = formatPercentRatio(IRONWALL_PASSIVE_DR_PER_STACK);
+      const slowPct = formatPercentRatio(IRONWALL_PASSIVE_SLOW_MAGNITUDE);
+      const slowSec = formatFormulaNumber(IRONWALL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
+      const formulaText = `满${IRONWALL_MAX_ROCK_STACKS}层岩波：${IRONWALL_PASSIVE_SHOCKWAVE_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO)} 最大生命（${IRONWALL_PASSIVE_SHOCKWAVE_RADIUS}码+${slowPct}减速${slowSec}s · 附盾 ${IRONWALL_PASSIVE_SHIELD_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHIELD_HP_RATIO)} 最大生命 · 每层岩契+${drPerStack}减伤）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'physical' };
+      }
+      const waveEst = Math.round(
+        IRONWALL_PASSIVE_SHOCKWAVE_BASE + safeStats.maxHp * IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO,
+      );
+      const shieldEst = Math.round(
+        IRONWALL_PASSIVE_SHIELD_BASE + safeStats.maxHp * IRONWALL_PASSIVE_SHIELD_HP_RATIO,
+      );
+      return {
+        formulaText,
+        estimateText: `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}`,
+        tone: 'physical',
+      };
+    }
+    case 'windplume': {
+      const stackAsPct = formatPercentRatio(WINDPLUME_STACK_AS_PER_STACK);
+      const stackMsPct = formatPercentRatio(WINDPLUME_STACK_MS_PER_STACK);
+      const stackDurSec = formatFormulaNumber(WINDPLUME_STACK_DURATION_TICKS / SIM_TICK_RATE);
+      const formulaText = `第${WINDPLUME_PIERCING_SHOT_INTERVAL}箭贯风：${formatPercentRatio(WINDPLUME_PIERCING_SHOT_AD_RATIO)} 攻击穿透物理伤害（每层风势+${stackAsPct}攻速/+${stackMsPct}移速 · 上限${WINDPLUME_MAX_STACKS}层 ${stackDurSec}s · 走位≥${WINDPLUME_KITE_MOVE_THRESHOLD}码普攻刷新）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'physical' };
+      }
+      const pierceEst = Math.round(safeStats.attackDamage * WINDPLUME_PIERCING_SHOT_AD_RATIO);
+      const maxAsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_AS_PER_STACK);
+      const maxMsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_MS_PER_STACK);
+      return {
+        formulaText,
+        estimateText: `当前贯风约 ${pierceEst}（税前） · 满层 +${maxAsPct}攻速/+${maxMsPct}移速`,
+        tone: 'physical',
+      };
+    }
+    case 'starspark': {
+      const maxBurnBase = STARSPARK_BURN_DPS_PER_STACK_BASE * STARSPARK_MAX_BURN_STACKS;
+      const maxBurnAp = STARSPARK_BURN_DPS_PER_STACK_AP_RATIO * STARSPARK_MAX_BURN_STACKS;
+      const burnDurSec = formatFormulaNumber(STARSPARK_BURN_DURATION_TICKS / SIM_TICK_RATE);
+      const formulaText = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${formatFormulaNumber(maxBurnBase)} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${formatFormulaNumber(STARSPARK_CHAIN_BASE_DAMAGE)} + ${formatFormulaNumber(STARSPARK_CHAIN_LEVEL_DAMAGE)}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
+      if (!safeStats) {
+        return { formulaText, tone: 'magic' };
+      }
+      const burn3Dps = Math.round(maxBurnBase + maxBurnAp * safeStats.abilityPower);
+      const chainEst = Math.round(
+        STARSPARK_CHAIN_BASE_DAMAGE +
+          STARSPARK_CHAIN_LEVEL_DAMAGE * safeStats.level +
+          STARSPARK_CHAIN_AP_RATIO * safeStats.abilityPower,
+      );
+      return {
+        formulaText,
+        estimateText: `当前 Lv.${safeStats.level} 满层约 ${burn3Dps}/s · 殉爆约 ${chainEst}（税前）`,
+        tone: 'magic',
+      };
+    }
+    case 'tidebreaker': {
+      const stepDmgPct = formatPercentRatio(TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 0.1);
+      const stepAsPct = formatPercentRatio(TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 0.1);
+      const maxMissingPct = formatPercentRatio(TIDEBREAKER_MAX_MISSING_HP_RATIO);
+      const maxDmgPct = formatPercentRatio(
+        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
+      );
+      const maxAsPct = formatPercentRatio(
+        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO,
+      );
+      const formulaText = `每损10%血：+${stepDmgPct}全伤 / +${stepAsPct}攻速（上限${maxMissingPct}损血：+${maxDmgPct}伤/+${maxAsPct}攻速）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'physical' };
+      }
+      const missingRatio =
+        safeStats.alive && safeStats.maxHp > 0
+          ? Math.max(
+              0,
+              Math.min(
+                TIDEBREAKER_MAX_MISSING_HP_RATIO,
+                (safeStats.maxHp - safeStats.hp) / safeStats.maxHp,
+              ),
+            )
+          : 0;
+      const curMissingPct = Math.round(missingRatio * 100);
+      const curDmgPct = Math.round(
+        missingRatio * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 100,
+      );
+      const curAsPct =
+        Math.round(missingRatio * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 1000) / 10;
+      return {
+        formulaText,
+        estimateText: `当前已损 ${curMissingPct}% 血 · +${curDmgPct}%伤 / +${formatFormulaNumber(curAsPct)}%攻速`,
+        tone: 'physical',
+      };
+    }
+    case 'duskbell': {
+      const slowPct = formatPercentRatio(DUSKBELL_PASSIVE_SLOW_MAGNITUDE);
+      const slowSec = formatFormulaNumber(DUSKBELL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
+      const drPerStackPct = formatPercentRatio(DUSKBELL_PASSIVE_DR_PER_STACK);
+      const guardDrPct = formatPercentRatio(DUSKBELL_PASSIVE_GUARD_DR);
+      const formulaText = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 施法/受${DUSKBELL_PASSIVE_HITS_PER_STACK}击叠层每层+${drPerStackPct}减伤 · 刷新盾+${guardDrPct}护体减伤 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s）`;
+      if (!safeStats) {
+        return { formulaText, tone: 'magic' };
+      }
+      const perStackDmg =
+        DUSKBELL_PASSIVE_BASE +
+        DUSKBELL_PASSIVE_LEVEL_DAMAGE * safeStats.level +
+        safeStats.maxHp * DUSKBELL_PASSIVE_HP_RATIO +
+        safeStats.abilityPower * DUSKBELL_PASSIVE_AP_RATIO;
+      const maxWaveEst = Math.round(perStackDmg * DUSKBELL_MAX_CHIME_STACKS);
+      const maxShieldEst = Math.round(
+        (DUSKBELL_PASSIVE_SHIELD_BASE + safeStats.maxHp * DUSKBELL_PASSIVE_SHIELD_HP_RATIO) *
+          (0.65 + 0.35 * DUSKBELL_MAX_CHIME_STACKS),
+      );
+      return {
+        formulaText,
+        estimateText: `当前 Lv.${safeStats.level} 满${DUSKBELL_MAX_CHIME_STACKS}层约 ${maxWaveEst}（税前） · 护盾约 ${maxShieldEst}`,
+        tone: 'magic',
+      };
+    }
+    default:
+      return { formulaText: '', tone: 'utility' };
+  }
+}
+
 function resolveLiveHeroStats(vm: SkillBarViewModel): {
   level: number;
   attackDamage: number;
@@ -1021,138 +1227,17 @@ export function renderSkillBarTooltipHtml(
   if (target === 'P') {
     const passiveDetail =
       (vm.heroDef.passive.detail ?? '').trim() || vm.heroDef.passive.summary;
-    let passiveFormulaHtml = '';
-    if (vm.heroDef.id === 'nightswallow') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const passiveEst = Math.round(
-        NIGHTSWALLOW_PASSIVE_BASE_DAMAGE +
-          NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE * liveStats.level +
-          NIGHTSWALLOW_PASSIVE_AD_RATIO * liveStats.attackDamage +
-          NIGHTSWALLOW_PASSIVE_AP_RATIO * liveStats.abilityPower,
-      );
-      const passiveFormulaMain = `魔法伤害：${NIGHTSWALLOW_PASSIVE_BASE_DAMAGE} + ${NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AD_RATIO)} 攻击 + ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_AP_RATIO)} 法强（无视 ${formatPercentRatio(NIGHTSWALLOW_PASSIVE_MR_IGNORE_RATIO)} 魔抗）`;
-      const passiveEstimateText = `当前 Lv.${liveStats.level} 约 ${passiveEst}（税前）`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    } else if (vm.heroDef.id === 'lanternkeeper') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const passiveEst = Math.round(
-        LANTERNKEEPER_PASSIVE_BASE_DAMAGE +
-          LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE * liveStats.level +
-          LANTERNKEEPER_PASSIVE_AP_RATIO * liveStats.abilityPower,
-      );
-      const agSec = formatFormulaNumber(LANTERNKEEPER_AFTERGLOW_TICKS / SIM_TICK_RATE);
-      const agHaste = formatPercentRatio(LANTERNKEEPER_AFTERGLOW_HASTE);
-      const ampPct = formatPercentRatio(LANTERNKEEPER_MARK_ALLY_DMG_AMP);
-      const passiveFormulaMain = `魔法伤害：${LANTERNKEEPER_PASSIVE_BASE_DAMAGE} + ${LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(LANTERNKEEPER_PASSIVE_AP_RATIO)} 法强（光尘普攻 · 友军+${ampPct}增伤 · ${agSec}s +${agHaste}移速/+${LANTERNKEEPER_AFTERGLOW_MANA_PER_SEC}回蓝）`;
-      const passiveEstimateText = `当前 Lv.${liveStats.level} 约 ${passiveEst}（税前）`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    } else if (vm.heroDef.id === 'ironwall') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const waveEst = Math.round(
-        IRONWALL_PASSIVE_SHOCKWAVE_BASE + liveStats.maxHp * IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO,
-      );
-      const shieldEst = Math.round(
-        IRONWALL_PASSIVE_SHIELD_BASE + liveStats.maxHp * IRONWALL_PASSIVE_SHIELD_HP_RATIO,
-      );
-      const drPerStack = formatPercentRatio(IRONWALL_PASSIVE_DR_PER_STACK);
-      const slowPct = formatPercentRatio(IRONWALL_PASSIVE_SLOW_MAGNITUDE);
-      const slowSec = formatFormulaNumber(IRONWALL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
-      const passiveFormulaMain = `满${IRONWALL_MAX_ROCK_STACKS}层岩波：${IRONWALL_PASSIVE_SHOCKWAVE_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO)} 最大生命（${IRONWALL_PASSIVE_SHOCKWAVE_RADIUS}码+${slowPct}减速${slowSec}s · 附盾 ${IRONWALL_PASSIVE_SHIELD_BASE} + ${formatPercentRatio(IRONWALL_PASSIVE_SHIELD_HP_RATIO)} 最大生命 · 每层岩契+${drPerStack}减伤）`;
-      const passiveEstimateText = `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    } else if (vm.heroDef.id === 'windplume') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const pierceEst = Math.round(liveStats.attackDamage * WINDPLUME_PIERCING_SHOT_AD_RATIO);
-      const stackAsPct = formatPercentRatio(WINDPLUME_STACK_AS_PER_STACK);
-      const stackMsPct = formatPercentRatio(WINDPLUME_STACK_MS_PER_STACK);
-      const maxAsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_AS_PER_STACK);
-      const maxMsPct = formatPercentRatio(WINDPLUME_MAX_STACKS * WINDPLUME_STACK_MS_PER_STACK);
-      const stackDurSec = formatFormulaNumber(WINDPLUME_STACK_DURATION_TICKS / SIM_TICK_RATE);
-      const passiveFormulaMain = `第${WINDPLUME_PIERCING_SHOT_INTERVAL}箭贯风：${formatPercentRatio(WINDPLUME_PIERCING_SHOT_AD_RATIO)} 攻击穿透物理伤害（每层风势+${stackAsPct}攻速/+${stackMsPct}移速 · 上限${WINDPLUME_MAX_STACKS}层 ${stackDurSec}s · 走位≥${WINDPLUME_KITE_MOVE_THRESHOLD}码普攻刷新）`;
-      const passiveEstimateText = `当前贯风约 ${pierceEst}（税前） · 满层 +${maxAsPct}攻速/+${maxMsPct}移速`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    } else if (vm.heroDef.id === 'starspark') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const maxBurnBase = STARSPARK_BURN_DPS_PER_STACK_BASE * STARSPARK_MAX_BURN_STACKS;
-      const maxBurnAp = STARSPARK_BURN_DPS_PER_STACK_AP_RATIO * STARSPARK_MAX_BURN_STACKS;
-      const burnDurSec = formatFormulaNumber(STARSPARK_BURN_DURATION_TICKS / SIM_TICK_RATE);
-      const burn3Dps = Math.round(maxBurnBase + maxBurnAp * liveStats.abilityPower);
-      const chainEst = Math.round(
-        STARSPARK_CHAIN_BASE_DAMAGE +
-          STARSPARK_CHAIN_LEVEL_DAMAGE * liveStats.level +
-          STARSPARK_CHAIN_AP_RATIO * liveStats.abilityPower,
-      );
-      const passiveFormulaMain = `${STARSPARK_MAX_BURN_STACKS}层星灼每秒：${formatFormulaNumber(maxBurnBase)} + ${formatPercentRatio(maxBurnAp)} 法强（${burnDurSec}s） · ${STARSPARK_CHAIN_DETONATE_RADIUS}码殉爆：${formatFormulaNumber(STARSPARK_CHAIN_BASE_DAMAGE)} + ${formatFormulaNumber(STARSPARK_CHAIN_LEVEL_DAMAGE)}×等级 + ${formatPercentRatio(STARSPARK_CHAIN_AP_RATIO)} 法强`;
-      const passiveEstimateText = `当前 Lv.${liveStats.level} 满层约 ${burn3Dps}/s · 殉爆约 ${chainEst}（税前）`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    } else if (vm.heroDef.id === 'tidebreaker') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const missingRatio =
-        liveStats.alive && liveStats.maxHp > 0
-          ? Math.max(
-              0,
-              Math.min(
-                TIDEBREAKER_MAX_MISSING_HP_RATIO,
-                (liveStats.maxHp - liveStats.hp) / liveStats.maxHp,
-              ),
-            )
-          : 0;
-      const curMissingPct = Math.round(missingRatio * 100);
-      const curDmgPct = Math.round(missingRatio * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 100);
-      const curAsPct = Math.round(missingRatio * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 1000) / 10;
-      const stepDmgPct = formatPercentRatio(TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO * 0.1);
-      const stepAsPct = formatPercentRatio(TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO * 0.1);
-      const maxMissingPct = formatPercentRatio(TIDEBREAKER_MAX_MISSING_HP_RATIO);
-      const maxDmgPct = formatPercentRatio(
-        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_DMG_PER_MISSING_RATIO,
-      );
-      const maxAsPct = formatPercentRatio(
-        TIDEBREAKER_MAX_MISSING_HP_RATIO * TIDEBREAKER_PASSIVE_AS_PER_MISSING_RATIO,
-      );
-      const passiveFormulaMain = `每损10%血：+${stepDmgPct}全伤 / +${stepAsPct}攻速（上限${maxMissingPct}损血：+${maxDmgPct}伤/+${maxAsPct}攻速）`;
-      const passiveEstimateText = `当前已损 ${curMissingPct}% 血 · +${curDmgPct}%伤 / +${formatFormulaNumber(curAsPct)}%攻速`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--physical" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    } else if (vm.heroDef.id === 'duskbell') {
-      const liveStats = resolveLiveHeroStats(vm);
-      const perStackDmg =
-        DUSKBELL_PASSIVE_BASE +
-        DUSKBELL_PASSIVE_LEVEL_DAMAGE * liveStats.level +
-        liveStats.maxHp * DUSKBELL_PASSIVE_HP_RATIO +
-        liveStats.abilityPower * DUSKBELL_PASSIVE_AP_RATIO;
-      const maxWaveEst = Math.round(perStackDmg * DUSKBELL_MAX_CHIME_STACKS);
-      const maxShieldEst = Math.round(
-        (DUSKBELL_PASSIVE_SHIELD_BASE + liveStats.maxHp * DUSKBELL_PASSIVE_SHIELD_HP_RATIO) *
-          (0.65 + 0.35 * DUSKBELL_MAX_CHIME_STACKS),
-      );
-      const slowPct = formatPercentRatio(DUSKBELL_PASSIVE_SLOW_MAGNITUDE);
-      const slowSec = formatFormulaNumber(DUSKBELL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
-      const drPerStackPct = formatPercentRatio(DUSKBELL_PASSIVE_DR_PER_STACK);
-      const guardDrPct = formatPercentRatio(DUSKBELL_PASSIVE_GUARD_DR);
-      const passiveFormulaMain = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 施法/受${DUSKBELL_PASSIVE_HITS_PER_STACK}击叠层每层+${drPerStackPct}减伤 · 刷新盾+${guardDrPct}护体减伤 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s）`;
-      const passiveEstimateText = `当前 Lv.${liveStats.level} 满${DUSKBELL_MAX_CHIME_STACKS}层约 ${maxWaveEst}（税前） · 护盾约 ${maxShieldEst}`;
-      passiveFormulaHtml = `<div class="bl-tooltip-formula bl-tooltip-formula--magic" data-role="tooltip-formula">
-        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormulaMain)}</span>
-        <span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveEstimateText)}</span>
-      </div>`;
-    }
+    const passiveFormula = formatPassiveFormula(vm.heroDef, resolveLiveHeroStats(vm));
+    const passiveFormulaHtml = passiveFormula.formulaText
+      ? `<div class="bl-tooltip-formula bl-tooltip-formula--${passiveFormula.tone}" data-role="tooltip-formula">
+        <span class="bl-tooltip-formula-main">${escapeHtml(passiveFormula.formulaText)}</span>
+        ${
+          passiveFormula.estimateText
+            ? `<span class="bl-tooltip-formula-est" data-role="tooltip-formula-estimate">${escapeHtml(passiveFormula.estimateText)}</span>`
+            : ''
+        }
+      </div>`
+      : '';
     return `
       <div class="bl-tooltip-head">
         <span class="bl-tooltip-title">[被动] ${escapeHtml(vm.heroDef.passive.name)}</span>
@@ -1318,6 +1403,8 @@ export function mountSkillBar(
   let lastTooltipKey = '';
   let lastPipsKey = '';
   let lastTagsHtml = '';
+  let lastPassiveName = '';
+  let lastPassiveAriaLabel = '查看被动技能详情';
 
   interface SlotEls {
     button: HTMLButtonElement;
@@ -1417,20 +1504,8 @@ export function mountSkillBar(
     }
 
     if (hoveredTarget === 'P') {
-      const pLiveSuffix =
-        lastVm.heroDef.id === 'nightswallow' ||
-        lastVm.heroDef.id === 'lanternkeeper' ||
-        lastVm.heroDef.id === 'ironwall' ||
-        lastVm.heroDef.id === 'windplume' ||
-        lastVm.heroDef.id === 'starspark' ||
-        lastVm.heroDef.id === 'tidebreaker' ||
-        lastVm.heroDef.id === 'duskbell'
-          ? (() => {
-              const s = resolveLiveHeroStats(lastVm);
-              return `:${s.level}:${s.attackDamage.toFixed(1)}:${s.abilityPower.toFixed(1)}:${s.maxHp.toFixed(0)}:${s.hp.toFixed(0)}:${s.alive ? 1 : 0}`;
-            })()
-          : '';
-      const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}${pLiveSuffix}`;
+      const pFormula = formatPassiveFormula(lastVm.heroDef, resolveLiveHeroStats(lastVm));
+      const pKey = `${lastVm.heroDef.id}:P:${lastVm.heroDef.passive.name}:${lastVm.heroDef.passive.detail}:${lastVm.heroDef.passive.summary}:${pFormula.tone}:${pFormula.formulaText}:${pFormula.estimateText ?? ''}`;
       if (pKey !== lastTooltipKey) {
         lastTooltipKey = pKey;
         tooltipEl.innerHTML = renderSkillBarTooltipHtml(lastVm, 'P');
@@ -1493,7 +1568,6 @@ export function mountSkillBar(
         'P',
         vm.heroDef.signatureColor,
       );
-      passiveNameEl.textContent = vm.heroDef.passive.name;
 
       for (const slotVm of vm.slots) {
         const els = slotElements.get(slotVm.slot);
@@ -1506,6 +1580,20 @@ export function mountSkillBar(
         els.nameEl.textContent = slotVm.def.name;
         els.lastRankKey = '';
       }
+    }
+
+    const rawPassiveName = vm.heroDef.passive.name ?? '';
+    if (rawPassiveName !== lastPassiveName) {
+      lastPassiveName = rawPassiveName;
+      passiveNameEl.textContent = rawPassiveName;
+    }
+    const trimmedPassiveName = rawPassiveName.trim();
+    const nextPassiveAriaLabel = trimmedPassiveName
+      ? `查看被动「${trimmedPassiveName}」详情`
+      : '查看被动技能详情';
+    if (nextPassiveAriaLabel !== lastPassiveAriaLabel) {
+      lastPassiveAriaLabel = nextPassiveAriaLabel;
+      passiveRowEl.setAttribute('aria-label', nextPassiveAriaLabel);
     }
 
     levelEl.textContent = `Lv.${vm.level}`;

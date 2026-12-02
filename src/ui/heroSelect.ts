@@ -20,6 +20,7 @@ import {
 } from './shopPanel';
 import {
   SKILL_KEY_LABEL,
+  formatPassiveFormula,
   formatSkillFormula,
   type SkillFormulaTone,
 } from './skillBar';
@@ -1509,12 +1510,20 @@ export function renderSkillDetailHtml(
   if (activeTab === 'P') {
     const passiveDetailText =
       (detail.passive.detail ?? '').trim() || detail.passive.summary;
+    const passiveFormula = formatPassiveFormula(hero);
+    const passiveFormulaHtml = passiveFormula.formulaText
+      ? `<div class="bl-hs-skill-formula bl-hs-skill-formula--${passiveFormula.tone}" data-role="passive-formula" data-testid="skill-detail-formula">
+          <span class="bl-hs-skill-formula-tag">数值公式</span>
+          <span class="bl-hs-skill-formula-text">${escapeHtml(passiveFormula.formulaText)}</span>
+        </div>`
+      : '';
     return `
       <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-P" data-testid="skill-detail-panel">
         <div class="bl-hs-skill-detail-head">
           <span class="bl-hs-skill-detail-title">[被动] ${escapeHtml(detail.passive.name)}</span>
           <span class="bl-hs-skill-detail-meta">英雄专属被动 · 无需法力与冷却</span>
         </div>
+        ${passiveFormulaHtml}
         <p class="bl-hs-skill-detail-summary">${escapeHtml(detail.passive.summary)}</p>
         <div class="bl-hs-tactics-grid">
           <div class="bl-hs-tactic-box bl-hs-tactic-box--do">
@@ -1669,7 +1678,11 @@ export function renderInspectedDossierHtml(
 
     // 被动 + Q / F / E / R 全部 5 枚独立 SVG 技能卡（WAI-ARIA roving tabindex）
     const passiveTabSelected = activeTab === 'P';
-    const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" tabindex="${passiveTabSelected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel">
+    const passiveTabFormula = formatPassiveFormula(hero);
+    const passiveTitleAttr = passiveTabFormula.formulaText
+      ? ` title="${escapeHtml(passiveTabFormula.formulaText)}"`
+      : '';
+    const passiveTabHtml = `<button type="button" role="tab" id="bl-hs-tab-P" class="bl-hs-skill-tab${passiveTabSelected ? ' bl-hs-skill-tab--active' : ''}" data-action="inspect-skill" data-skill-slot="P" data-testid="skill-tab-P" aria-selected="${passiveTabSelected ? 'true' : 'false'}" tabindex="${passiveTabSelected ? '0' : '-1'}" aria-controls="bl-hs-skill-tabpanel"${passiveTitleAttr}>
       <div class="bl-hs-skill-tab-top">
         <span class="bl-hs-keycap bl-hs-keycap--passive">被动</span>
         <span class="bl-hs-skill-cost">常驻</span>

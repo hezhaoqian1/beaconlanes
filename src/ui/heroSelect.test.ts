@@ -38,7 +38,7 @@ import {
   type SquadSelection,
   type SquadSlot,
 } from './heroSelect';
-import { formatSkillFormula } from './skillBar';
+import { formatPassiveFormula, formatSkillFormula } from './skillBar';
 
 const FORBIDDEN_DANGER_RED = `#${'ff3b5c'}`;
 
@@ -2188,6 +2188,121 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       handle.destroy();
       handle.setDossierMode('overview');
       expect(onDossierModeChange).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  it('[Slice D] renders unified passive formula bar from formatPassiveFormula across all 7 heroes including duskbell while preserving passive layout and overview cleanliness', () => {
+    expect(HERO_LIST).toHaveLength(7);
+
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      const expected = formatPassiveFormula(hero);
+      expect(expected.formulaText.length).toBeGreaterThan(0);
+      expect(expected.estimateText).toBeUndefined();
+
+      const passiveDetailHtml = renderSkillDetailHtml(vm.inspectedHero, 'P');
+      expect(passiveDetailHtml).toContain(
+        `class="bl-hs-skill-formula bl-hs-skill-formula--${expected.tone}"`,
+      );
+      expect(passiveDetailHtml).toContain('data-role="passive-formula"');
+      expect(passiveDetailHtml).toContain('data-testid="skill-detail-formula"');
+      expect(passiveDetailHtml).toContain('<span class="bl-hs-skill-formula-tag">数值公式</span>');
+      expect(passiveDetailHtml).toContain(escapeHtml(expected.formulaText));
+
+      // 保留既有摘要与「机制详述 / 编队配合注意」双框布局，且不含实时税前估值或 NaN
+      expect(passiveDetailHtml).toContain(`[被动] ${escapeHtml(hero.passive.name)}`);
+      expect(passiveDetailHtml).toContain(escapeHtml(hero.passive.summary));
+      expect(passiveDetailHtml).toContain('机制详述');
+      expect(passiveDetailHtml).toContain(escapeHtml(hero.passive.detail));
+      expect(passiveDetailHtml).toContain('编队配合注意');
+      expect(passiveDetailHtml).toContain(escapeHtml(hero.tradeoff));
+      expect(passiveDetailHtml).not.toContain('税前');
+      expect(passiveDetailHtml).not.toContain('NaN');
+      expect(passiveDetailHtml).not.toContain('undefined');
+
+      // 详情态与概览态：详情态完整呈现被动公式与 Tab 悬停提示，概览态仍保持简洁不平铺公式条
+      const detailsHtml = renderInspectedDossierHtml(vm, 'P', 'details');
+      expect(detailsHtml).toContain('data-testid="skill-detail-formula"');
+      expect(detailsHtml).toContain(`data-testid="skill-tab-P"`);
+      expect(detailsHtml).toContain(`title="${escapeHtml(expected.formulaText)}"`);
+      expect(detailsHtml).toContain(escapeHtml(expected.formulaText));
+      const overviewHtml = renderInspectedDossierHtml(vm, 'P', 'overview');
+      expect(overviewHtml).not.toContain('data-role="passive-formula"');
+      expect(overviewHtml).not.toContain('data-testid="skill-detail-formula"');
+    }
+
+    // 显式核验第 7 位英雄暮钟（duskbell）被动公式条与色系
+    const duskbellVm = buildHeroSelectViewModel({ inspectedHeroId: 'duskbell' });
+    const duskbellPassiveHtml = renderSkillDetailHtml(duskbellVm.inspectedHero, 'P');
+    expect(duskbellPassiveHtml).toContain('bl-hs-skill-formula--magic');
+    expect(duskbellPassiveHtml).toContain(
+      '每层钟波：10 + 2×等级 + 1.2% 最大生命 + 12% 法强',
+    );
+    expect(duskbellPassiveHtml).toContain(escapeHtml(formatPassiveFormula(HERO_MAP.duskbell).formulaText));
+
+    // 边界：未知 hero.id 安全省略公式条与被动 Tab title，不崩溃且保留被动摘要与双框
+    const unknownDetail = {
+      ...duskbellVm.inspectedHero,
+      hero: {
+        ...duskbellVm.inspectedHero.hero,
+        id: 'unknown_hero' as unknown as HeroId,
+      },
+    };
+    const unknownPassiveHtml = renderSkillDetailHtml(unknownDetail, 'P');
+    expect(unknownPassiveHtml).not.toContain('data-testid="skill-detail-formula"');
+    expect(unknownPassiveHtml).toContain('机制详述');
+    expect(unknownPassiveHtml).toContain('编队配合注意');
+    const unknownDossierHtml = renderInspectedDossierHtml(
+      { ...duskbellVm, inspectedHero: unknownDetail },
+      'P',
+      'details',
+    );
+    const unknownPassiveTabMatch = /id="bl-hs-tab-P"[^>]*>/.exec(unknownDossierHtml);
+    expect(unknownPassiveTabMatch).not.toBeNull();
+    expect(unknownPassiveTabMatch![0]).not.toContain('title="');
+
+    // DOM 实机交互：概览态直点被动简介展开 → 验证公式条与 Tab title → 切 Q 再切回 P 验证就地同步
+    withStubDom((_doc, container) => {
+      const handle = mountHeroSelect(container as unknown as HTMLElement, {
+        onConfirm: vi.fn(),
+      });
+      const root = container.children[0]!;
+      handle.inspectHero('duskbell');
+      const passiveBrief = root.querySelector('[data-testid="skill-brief-P"]')!;
+      expect(passiveBrief).not.toBeNull();
+      root.dispatch('click', { target: passiveBrief });
+      expect(handle.getDossierMode()).toBe('details');
+      expect(handle.getInspectedSkillSlot()).toBe('P');
+
+      const passiveTab = root.querySelector('[data-testid="skill-tab-P"]')!;
+      expect(passiveTab).not.toBeNull();
+      expect(passiveTab.attributes.title).toBe(formatPassiveFormula(HERO_MAP.duskbell).formulaText);
+
+      const formulaEl = root.querySelector('[data-testid="skill-detail-formula"]');
+      expect(formulaEl).not.toBeNull();
+      expect(formulaEl?.dataset.role).toBe('passive-formula');
+      expect(formulaEl?.classList.contains('bl-hs-skill-formula--magic')).toBe(true);
+      expect(
+        root.querySelector('[data-role="dossier"]')?.innerHTML,
+      ).toContain(escapeHtml(formatPassiveFormula(HERO_MAP.duskbell).formulaText));
+
+      // 切换至 Q 技能页签（主动公式）后再切回 P（被动公式），确认 syncDossierSkillInPlace 正确切换
+      const qTab = root.querySelector('[data-testid="skill-tab-Q"]')!;
+      root.dispatch('click', { target: qTab });
+      expect(handle.getInspectedSkillSlot()).toBe('Q');
+      expect(
+        root.querySelector('[data-testid="skill-detail-formula"]')?.dataset.role,
+      ).toBe('skill-formula');
+
+      root.dispatch('click', { target: passiveTab });
+      expect(handle.getInspectedSkillSlot()).toBe('P');
+      const backFormulaEl = root.querySelector('[data-testid="skill-detail-formula"]');
+      expect(backFormulaEl?.dataset.role).toBe('passive-formula');
+      expect(backFormulaEl?.classList.contains('bl-hs-skill-formula--magic')).toBe(true);
+      expect(
+        root.querySelector('[data-role="skill-detail-host"]')?.innerHTML,
+      ).toContain(escapeHtml(formatPassiveFormula(HERO_MAP.duskbell).formulaText));
+      handle.destroy();
     });
   });
 });

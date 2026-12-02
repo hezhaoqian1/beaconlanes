@@ -16,9 +16,11 @@ import {
   SKILL_KEY_LABEL,
   buildPlayerSkillBarFromWorld,
   buildSkillBarViewModel,
+  formatPassiveFormula,
   formatSkillFormula,
   mountSkillBar,
   renderSkillBarTooltipHtml,
+  type FormattedPassiveFormula,
   type SkillBarViewModel,
 } from './skillBar';
 
@@ -2081,5 +2083,253 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(renderSkillBarTooltipHtml(lkVm, 'E')).toContain(
       `${lkEDurSec}秒5跳总伤 · 友军+30%移速/+15%攻速 · 敌30%减速/打断冲锋`,
     );
+  });
+
+  it('[Slice D] exports formatPassiveFormula as single source of truth across all 7 heroes and dynamically syncs passiveRowEl aria-label on hero switch', () => {
+    expect(HERO_LIST).toHaveLength(7);
+
+    const liveInput = {
+      level: 12,
+      maxHp: 2000,
+      attackDamage: 120,
+      abilityPower: 150,
+    };
+
+    const expectedByHero: Record<
+      (typeof HERO_LIST)[number]['id'],
+      { tone: FormattedPassiveFormula['tone']; snippet: string; estimate: string }
+    > = {
+      windplume: {
+        tone: 'physical',
+        snippet: '第4箭贯风：60% 攻击穿透物理伤害',
+        estimate: '当前贯风约 72（税前） · 满层 +21%攻速/+18%移速',
+      },
+      ironwall: {
+        tone: 'physical',
+        snippet: '满10层岩波：32 + 3.5% 最大生命',
+        estimate: '当前岩波约 102（税前） · 护盾约 88',
+      },
+      tidebreaker: {
+        tone: 'physical',
+        snippet: '每损10%血：+5%全伤 / +2.8%攻速',
+        estimate: '当前已损 0% 血 · +0%伤 / +0%攻速',
+      },
+      nightswallow: {
+        tone: 'magic',
+        snippet: '魔法伤害：30 + 8×等级 + 24% 攻击 + 35% 法强',
+        estimate: '当前 Lv.12 约 207（税前）',
+      },
+      starspark: {
+        tone: 'magic',
+        snippet: '3层星灼每秒：11.1 + 9.9% 法强（3s）',
+        estimate: '当前 Lv.12 满层约 26/s · 殉爆约 72（税前）',
+      },
+      lanternkeeper: {
+        tone: 'magic',
+        snippet: '魔法伤害：28 + 5×等级 + 30% 法强',
+        estimate: '当前 Lv.12 约 133（税前）',
+      },
+      duskbell: {
+        tone: 'magic',
+        snippet: '每层钟波：10 + 2×等级 + 1.2% 最大生命 + 12% 法强',
+        estimate: '当前 Lv.12 满3层约 228（税前） · 护盾约 143',
+      },
+    };
+
+    for (const hero of HERO_LIST) {
+      // 1) 静态模式（不传 liveStats）：全 7 名英雄均返回非空准确公式文本且不含 estimateText
+      const staticFormula: FormattedPassiveFormula = formatPassiveFormula(hero);
+      expect(staticFormula.formulaText.length).toBeGreaterThan(0);
+      expect(staticFormula.estimateText).toBeUndefined();
+      expect(staticFormula.tone).toBe(expectedByHero[hero.id].tone);
+      expect(staticFormula.formulaText).toContain(expectedByHero[hero.id].snippet);
+      expect(staticFormula.formulaText).not.toContain('NaN');
+      expect(staticFormula.formulaText).not.toContain('undefined');
+
+      // 2) 实时模式（传 4 字段 liveStats）：精确核验全 7 名英雄估值并与 renderSkillBarTooltipHtml(vm, 'P') 1:1 一致
+      const liveFormula = formatPassiveFormula(hero, liveInput);
+      expect(liveFormula.formulaText).toBe(staticFormula.formulaText);
+      expect(liveFormula.tone).toBe(staticFormula.tone);
+      expect(liveFormula.estimateText).toBe(expectedByHero[hero.id].estimate);
+      expect(liveFormula.estimateText).not.toContain('NaN');
+
+      const vm = buildSkillBarViewModel(
+        makeHeroUnit({
+          heroId: hero.id,
+          name: hero.name,
+          silhouette: hero.silhouette,
+          level: liveInput.level,
+          hp: liveInput.maxHp,
+          maxHp: liveInput.maxHp,
+          attackDamage: liveInput.attackDamage,
+          abilityPower: liveInput.abilityPower,
+          alive: true,
+        }),
+      )!;
+      const tooltipHtml = renderSkillBarTooltipHtml(vm, 'P');
+      expect(tooltipHtml).toContain(`bl-tooltip-formula--${liveFormula.tone}`);
+      expect(tooltipHtml).toContain('data-role="tooltip-formula"');
+      expect(tooltipHtml).toContain(liveFormula.formulaText);
+      expect(tooltipHtml).toContain(liveFormula.estimateText!);
+    }
+
+    // 断潮客残血、阵亡与脏 hp 边界：formatPassiveFormula 与实机浮卡估算 1:1 一致
+    const tbDamaged = formatPassiveFormula(HERO_MAP.tidebreaker, {
+      level: 12,
+      maxHp: 2000,
+      hp: 700,
+      attackDamage: 120,
+      abilityPower: 0,
+      alive: true,
+    });
+    expect(tbDamaged.estimateText).toBe('当前已损 65% 血 · +33%伤 / +18.2%攻速');
+    const tbDamagedVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: HERO_MAP.tidebreaker.name,
+        silhouette: 'blade',
+        level: 12,
+        hp: 700,
+        maxHp: 2000,
+        attackDamage: 120,
+        alive: true,
+      }),
+    )!;
+    expect(renderSkillBarTooltipHtml(tbDamagedVm, 'P')).toContain(tbDamaged.estimateText!);
+
+    const tbDead = formatPassiveFormula(HERO_MAP.tidebreaker, {
+      level: 12,
+      maxHp: 2000,
+      hp: 0,
+      attackDamage: 120,
+      abilityPower: 0,
+      alive: false,
+    });
+    expect(tbDead.estimateText).toBe('当前已损 0% 血 · +0%伤 / +0%攻速');
+    const tbDeadVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: HERO_MAP.tidebreaker.name,
+        silhouette: 'blade',
+        level: 12,
+        hp: 0,
+        maxHp: 2000,
+        attackDamage: 120,
+        alive: false,
+      }),
+    )!;
+    expect(renderSkillBarTooltipHtml(tbDeadVm, 'P')).toContain(tbDead.estimateText!);
+
+    expect(
+      formatPassiveFormula(HERO_MAP.tidebreaker, {
+        level: 12,
+        maxHp: 2000,
+        hp: -50,
+        attackDamage: 120,
+        abilityPower: 0,
+      }).estimateText,
+    ).toBe('当前已损 70% 血 · +35%伤 / +19.6%攻速');
+    expect(
+      formatPassiveFormula(HERO_MAP.tidebreaker, {
+        level: 12,
+        maxHp: 2000,
+        hp: 5000,
+        attackDamage: 120,
+        abilityPower: 0,
+      }).estimateText,
+    ).toBe('当前已损 0% 血 · +0%伤 / +0%攻速');
+    expect(
+      formatPassiveFormula(HERO_MAP.tidebreaker, {
+        level: 12,
+        maxHp: 0,
+        hp: Number.NaN,
+        attackDamage: 120,
+        abilityPower: 0,
+      }).estimateText,
+    ).toBe('当前已损 0% 血 · +0%伤 / +0%攻速');
+
+    // 边界：空 heroDef / 未知英雄返回空公式 + utility，非有限与越界等级/属性安全消毒无 NaN
+    expect(formatPassiveFormula(undefined as unknown as (typeof HERO_LIST)[number])).toEqual({
+      formulaText: '',
+      tone: 'utility',
+    });
+    const unknownFormula = formatPassiveFormula({
+      ...HERO_MAP.ironwall,
+      id: 'unknown_hero' as unknown as (typeof HERO_LIST)[number]['id'],
+    });
+    expect(unknownFormula).toEqual({ formulaText: '', tone: 'utility' });
+    const dirtyStatsFormula = formatPassiveFormula(HERO_MAP.duskbell, {
+      level: Number.NaN,
+      maxHp: -100,
+      attackDamage: Number.NaN,
+      abilityPower: Number.POSITIVE_INFINITY,
+    });
+    expect(dirtyStatsFormula.estimateText).toContain('当前 Lv.1');
+    expect(dirtyStatsFormula.estimateText).not.toContain('NaN');
+    expect(dirtyStatsFormula.estimateText).not.toContain('Infinity');
+    expect(
+      formatPassiveFormula(HERO_MAP.nightswallow, {
+        level: 99,
+        maxHp: 1000,
+        attackDamage: 0,
+        abilityPower: 0,
+      }).estimateText,
+    ).toBe('当前 Lv.15 约 150（税前）');
+
+    // 3) mountSkillBar.update(vm) 切换全 7 名英雄与同英雄被动名变更时动态更新 passiveRowEl aria-label，且初始挂载保持兼容文案
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const passiveRowEl = root.querySelector('[data-role="passive-row"]')!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+
+      // 初态未调用 update 前保持兼容既有单测的默认读屏文案
+      expect(passiveRowEl.attributes['aria-label']).toBe('查看被动技能详情');
+
+      for (const hero of HERO_LIST) {
+        const vm = buildSkillBarViewModel(
+          makeHeroUnit({
+            heroId: hero.id,
+            name: hero.name,
+            silhouette: hero.silhouette,
+            level: 6,
+          }),
+        )!;
+        handle.update(vm);
+        expect(passiveRowEl.attributes['aria-label']).toBe(
+          `查看被动「${hero.passive.name}」详情`,
+        );
+      }
+
+      // 悬停被动浮卡状态下切换英雄，浮卡公式与 aria-label 同步刷新
+      handle.setTooltipSlot('P');
+      expect(tooltipEl.innerHTML).toContain(formatPassiveFormula(HERO_MAP.duskbell).formulaText);
+      const ironwallVm = buildSkillBarViewModel(
+        makeHeroUnit({ heroId: 'ironwall', level: 6 }),
+      )!;
+      handle.update(ironwallVm);
+      expect(passiveRowEl.attributes['aria-label']).toBe(
+        `查看被动「${HERO_MAP.ironwall.passive.name}」详情`,
+      );
+      expect(tooltipEl.innerHTML).toContain(formatPassiveFormula(HERO_MAP.ironwall).formulaText);
+
+      // 边界：同英雄 heroDef.id 下原地改为空白被动名亦安全回退默认读屏文案，并可恢复
+      handle.update({
+        ...ironwallVm,
+        heroDef: {
+          ...ironwallVm.heroDef,
+          passive: { ...ironwallVm.heroDef.passive, name: '   ' },
+        },
+      });
+      expect(passiveRowEl.attributes['aria-label']).toBe('查看被动技能详情');
+      handle.update(ironwallVm);
+      expect(passiveRowEl.attributes['aria-label']).toBe(
+        `查看被动「${HERO_MAP.ironwall.passive.name}」详情`,
+      );
+
+      handle.destroy();
+    });
   });
 });
