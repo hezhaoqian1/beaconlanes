@@ -3259,4 +3259,211 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
       slackRaw.targetGridMoveSlack = 0;
     }
   });
+
+  it('[Audit8 P1-1] breaks twin_altar Raider contest stalemate when an ally hero stands on the southern Altar rim (>220px from holding raiders)', () => {
+    const world = new SimWorld({
+      seed: 20261281,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      wave: number;
+      phase: string;
+      altarOwner: string;
+      altarContested: boolean;
+      altarRaiderIds: Set<number>;
+      acquireMinionTarget: (minion: UnitState) => UnitState | null;
+      rebuildMinionTargetGrid: () => void;
+    };
+
+    // Place Wave 2 active combat on twin_altar with an Altar Raider holding at northern rim (600, 738)
+    // and player hero standing inside the southern edge of Altar radius 148 at (600, 962) -> dist = 224 > 220!
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+    raw.wave = 2;
+    raw.phase = 'wave';
+    raw.altarOwner = 'neutral';
+
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    player.pos = { x: 600, y: 962 }; // dist to (600, 820) = 142 <= 148 (inside Altar ring!)
+    for (const u of raw.units) {
+      if (u.kind === 'hero' && u.id !== player.id) {
+        u.pos = { x: 200, y: 1500 }; // keep companions away
+      }
+    }
+
+    const raider: UnitState = {
+      id: 995001,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      name: '星坛袭扰兵',
+      minionArchetype: 'melee',
+      pos: { x: 600, y: 738 }, // dist to (600, 820) = 82 === ALTAR_RAIDER_HOLD_RADIUS; dist to hero = 224 > 220!
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      radius: 13,
+      hp: 400,
+      maxHp: 400,
+      mana: 0,
+      maxMana: 0,
+      shield: 0,
+      attackDamage: 30,
+      abilityPower: 0,
+      armor: 10,
+      magicResist: 10,
+      attackSpeed: 0.9,
+      attackRange: 60,
+      moveSpeed: 120,
+      attackCooldownTicks: 0,
+      alive: true,
+      respawnTicks: 0,
+      waypointIndex: 1,
+      bountyGold: 14,
+      bountyXp: 18,
+      flying: false,
+      accentColor: 0xb85cff,
+      statuses: [],
+    };
+    raw.units.push(raider);
+    raw.unitById.set(raider.id, raider);
+    raw.altarRaiderIds.add(raider.id);
+
+    // Step 2 ticks so updateAstralAltar sets altarContested = true, then verify Raider acquires and marches south toward player!
+    world.step();
+    expect(raw.altarContested).toBe(true);
+    const startY = raider.pos.y;
+    for (let i = 0; i < 15; i++) {
+      world.step();
+    }
+    expect(raider.pos.y).toBeGreaterThan(startY + 5);
+  });
+
+  it('[Audit8 P1-2] applies mutator enemyDamageMult (blood_moon 1.14x) inside invulnerable onHeroDamageTaken & damageTaken telemetry', () => {
+    const blockedSamples: number[] = [];
+    const hooks = {
+      onHeroDamageTaken: (
+        _ctx: unknown,
+        _target: UnitState,
+        _source: UnitState | undefined,
+        amount: number,
+      ) => {
+        blockedSamples.push(amount);
+      },
+    };
+    const world = new SimWorld({
+      seed: 20261282,
+      mode: 'standard_three_lane',
+      mutator: 'blood_moon', // enemyDamageMult = 1.14
+      heroIds: ['lanternkeeper', 'ironwall', 'windplume'],
+      hooks,
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'true' | 'physical' | 'magic';
+        sourceKind: 'basic_attack' | 'skill' | 'other';
+      }) => number;
+    };
+
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    player.statuses.push({
+      id: 'invuln-test',
+      kind: 'invulnerable',
+      sourceId: player.id,
+      remainingTicks: 120,
+      magnitude: 1,
+    });
+    const attacker: UnitState = {
+      ...player,
+      id: 995100,
+      kind: 'minion',
+      team: 'enemy',
+      heroId: undefined,
+      isPlayer: false,
+      statuses: [],
+    };
+    raw.units.push(attacker);
+    raw.unitById.set(attacker.id, attacker);
+
+    // 100 true damage from enemy under blood_moon (1.14x) -> blockedMitigated MUST be 114, not 100!
+    raw.applyDamage({
+      sourceId: attacker.id,
+      targetId: player.id,
+      amount: 100,
+      damageType: 'true',
+      sourceKind: 'basic_attack',
+    });
+    expect(blockedSamples).toHaveLength(1);
+    expect(blockedSamples[0]).toBeCloseTo(114, 4);
+  });
+
+  it('[Audit8 P2-2] applies grove_hunter & blood_moon multipliers consistently to woodland_ambush independent flat true-damage proc', () => {
+    const world = new SimWorld({
+      seed: 20261283,
+      mode: 'standard_three_lane',
+      mutator: 'blood_moon', // allyDamageMult = 1.10
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      activeDoctrines: string[];
+      activeDoctrineSet: Set<string>;
+      doctrineAmbushEmpoweredUntil: Map<number, number>;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'true' | 'physical' | 'magic';
+        sourceKind: 'basic_attack' | 'skill' | 'other';
+      }) => number;
+    };
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+
+    raw.activeDoctrines.push('woodland_ambush', 'grove_hunter');
+    raw.activeDoctrineSet.add('woodland_ambush');
+    raw.activeDoctrineSet.add('grove_hunter');
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    player.level = 5; // base flat ambush true dmg = 65 + 4 * 5 = 85
+    raw.doctrineAmbushEmpoweredUntil.set(player.id, world.getReadOnlyWorldView().tick + 300);
+
+    const bossTarget: UnitState = {
+      ...player,
+      id: 995200,
+      kind: 'boss',
+      team: 'enemy',
+      heroId: undefined,
+      isPlayer: false,
+      hp: 5000,
+      maxHp: 5000,
+      armor: 0,
+      magicResist: 0,
+      shield: 0,
+      statuses: [],
+    };
+    raw.units.push(bossTarget);
+    raw.unitById.set(bossTarget.id, bossTarget);
+
+    // Outer hit: 100 true damage * 1.10 (blood_moon) * 1.15 (grove_hunter vs boss) = 126.5
+    // Independent flat woodland_ambush proc: 85 * 1.10 * 1.15 = 107.525
+    // Total expected HP drop = 126.5 + 107.525 = 234.025 (buggy code dropped multipliers on 85 -> 211.5!)
+    raw.applyDamage({
+      sourceId: player.id,
+      targetId: bossTarget.id,
+      amount: 100,
+      damageType: 'true',
+      sourceKind: 'basic_attack',
+    });
+    const hpLost = 5000 - bossTarget.hp;
+    expect(hpLost).toBeCloseTo(100 * 1.1 * 1.15 + 85 * 1.1 * 1.15, 3);
+  });
 });

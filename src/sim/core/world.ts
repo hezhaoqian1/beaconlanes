@@ -1995,7 +1995,11 @@ export class SimWorld {
     return id;
   }
 
-  private applyDamage(req: DamageRequest, fallbackSourceTeam?: Team): number {
+  private applyDamage(
+    req: DamageRequest,
+    fallbackSourceTeam?: Team,
+    isIndependentFlatProc = false,
+  ): number {
     const target = this.unitById.get(req.targetId);
     if (!target || !target.alive || target.hp <= 0) {
       return 0;
@@ -2030,6 +2034,13 @@ export class SimWorld {
       }
     }
 
+    const effectiveSourceTeam = source?.team ?? fallbackSourceTeam;
+    const isReentrantBonusTrueDmg =
+      !isIndependentFlatProc &&
+      this.damageHookDepth > 0 &&
+      req.damageType === 'true' &&
+      req.sourceKind === 'other';
+
     // Invulnerable units negate all HP/shield damage, but ally heroes still notify
     // onHeroDamageTaken with the post-mitigation blocked amount (e.g. Lanternkeeper R 35% end-heal).
     if (hasActiveStatus(target, 'invulnerable')) {
@@ -2038,9 +2049,20 @@ export class SimWorld {
         this.hooks?.onHeroDamageTaken &&
         this.damageHookDepth < MAX_DAMAGE_HOOK_DEPTH
       ) {
+        let invulnIncoming = incomingAmount;
+        if (source && hasActiveStatus(source, 'beast_buff')) {
+          invulnIncoming *= BEAST_BUFF_DAMAGE_MULT;
+        }
+        if (this.mutator !== DEFAULT_MUTATOR && !isReentrantBonusTrueDmg) {
+          if (effectiveSourceTeam === 'ally' && this.mutatorConfig.allyDamageMult !== 1) {
+            invulnIncoming *= this.mutatorConfig.allyDamageMult;
+          } else if (effectiveSourceTeam === 'enemy' && this.mutatorConfig.enemyDamageMult !== 1) {
+            invulnIncoming *= this.mutatorConfig.enemyDamageMult;
+          }
+        }
         const invulnBonusDef = this.getDoctrineBonusDefense(target, req.damageType);
         const blockedMitigated = calculateMitigatedDamage(
-          incomingAmount,
+          invulnIncoming,
           req.damageType,
           target,
           armorPen,
@@ -2088,10 +2110,7 @@ export class SimWorld {
     // Eclipse Sovereign Crown Shatter vulnerability (+25% incoming damage for 2s).
     // Skip re-entrant post-hit `other` true damage inside onHeroDamageDealt because its
     // base `totalDealt` already received the +25% vulnerability multiplier.
-    if (
-      target.kind === 'boss' &&
-      !(this.damageHookDepth > 0 && req.damageType === 'true' && req.sourceKind === 'other')
-    ) {
+    if (target.kind === 'boss' && !isReentrantBonusTrueDmg) {
       const bState = this.bossStates.get(target.id);
       if (bState && this.tick < bState.vulnerableUntilTick) {
         incomingAmount *= 1.25;
@@ -2099,7 +2118,6 @@ export class SimWorld {
     }
 
     // Phase-3 Spire-Hexer Tower Hex vulnerability (+25% incoming enemy damage for 4s)
-    const effectiveSourceTeam = source?.team ?? fallbackSourceTeam;
     if (
       target.kind === 'tower' &&
       effectiveSourceTeam === 'enemy' &&
@@ -2109,8 +2127,6 @@ export class SimWorld {
     }
 
     // Optional battlefield mutator combat damage modifiers (skip re-entrant post-hit bonus true damage)
-    const isReentrantBonusTrueDmg =
-      this.damageHookDepth > 0 && req.damageType === 'true' && req.sourceKind === 'other';
     if (this.mutator !== DEFAULT_MUTATOR && !isReentrantBonusTrueDmg) {
       if (effectiveSourceTeam === 'ally' && this.mutatorConfig.allyDamageMult !== 1) {
         incomingAmount *= this.mutatorConfig.allyDamageMult;
@@ -2300,13 +2316,17 @@ export class SimWorld {
             const bonusTrue =
               DOCTRINE_PARAMS.ambushBaseTrueDamage +
               DOCTRINE_PARAMS.ambushPerLevelTrueDamage * (source.level ?? 1);
-            this.applyDamage({
-              sourceId: source.id,
-              targetId: target.id,
-              amount: bonusTrue,
-              damageType: 'true',
-              sourceKind: 'other',
-            });
+            this.applyDamage(
+              {
+                sourceId: source.id,
+                targetId: target.id,
+                amount: bonusTrue,
+                damageType: 'true',
+                sourceKind: 'other',
+              },
+              undefined,
+              true,
+            );
           }
         }
       } finally {
@@ -4766,6 +4786,39 @@ export class SimWorld {
             bestMobile = other;
             bestMobileDist = d;
           }
+        }
+      }
+    }
+
+    // 1b. [Audit8 P1-1] Prevent twin_altar contest stalemate: when the Altar is contested, holding
+    // Altar Raiders acquire any living ally hero standing inside the Altar ring even if >220px away.
+    if (
+      bestMobile === null &&
+      this.altarContested &&
+      minion.team === 'enemy' &&
+      this.altarRaiderIds.has(minion.id) &&
+      this.mapConfig.altar !== null
+    ) {
+      const altar = this.mapConfig.altar;
+      const altarRSq = altar.radius * altar.radius;
+      for (let i = 0; i < this.units.length; i++) {
+        const other = this.units[i];
+        if (!other.alive || other.team !== 'ally' || other.kind !== 'hero') {
+          continue;
+        }
+        const adx = other.pos.x - altar.pos.x;
+        const ady = other.pos.y - altar.pos.y;
+        if (adx * adx + ady * ady > altarRSq) {
+          continue;
+        }
+        const d = Math.hypot(other.pos.x - mx, other.pos.y - my);
+        if (
+          bestMobile === null ||
+          d < bestMobileDist ||
+          (d === bestMobileDist && other.id < bestMobile.id)
+        ) {
+          bestMobile = other;
+          bestMobileDist = d;
         }
       }
     }
