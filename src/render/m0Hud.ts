@@ -6963,6 +6963,18 @@ export class M0Hud {
       if (tw.alive) {
         const hpRatio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
         const rad = 3.2 + hpRatio * 2.6;
+        const rawLv = tw.towerLevel;
+        const towerLv =
+          typeof rawLv === 'number' && Number.isFinite(rawLv)
+            ? Math.max(1, Math.min(3, Math.floor(rawLv)))
+            : 1;
+        if (towerLv >= 2) {
+          ctx.strokeStyle = towerLv >= 3 ? '#fff3c4' : '#ffe494';
+          ctx.lineWidth = towerLv >= 3 ? 1.5 : 1.1;
+          ctx.beginPath();
+          ctx.arc(tx, ty, rad + (towerLv >= 3 ? 2.3 : 1.8), 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.fillStyle = '#f2b84b';
         ctx.beginPath();
         ctx.arc(tx, ty, rad, 0, Math.PI * 2);
@@ -6970,6 +6982,12 @@ export class M0Hud {
         ctx.strokeStyle = '#fff1c9';
         ctx.lineWidth = 1;
         ctx.stroke();
+        if (towerLv >= 3) {
+          ctx.fillStyle = '#fffbe6';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else {
         const laneLeaking = tw.lane !== null && alerts[tw.lane].isLeaking;
         if (laneLeaking) {

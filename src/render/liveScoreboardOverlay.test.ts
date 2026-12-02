@@ -1649,12 +1649,15 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         devicePixelRatio: 1,
       };
       try {
-        // Baseline without zones must NOT draw Wayweaver tactical ring colors
+        // Baseline without zones or upgraded towers must NOT draw tactical zone or Lv.2/Lv.3 tower ring colors
         hud.update({ ...baseView, zones: [] }, []);
         expect(strokes).not.toContain('#bef264');
         expect(strokes).not.toContain('#a3e635');
         expect(strokes).not.toContain('#2dd4bf');
         expect(strokes).not.toContain('#ffd966');
+        expect(strokes).not.toContain('#ffe494');
+        expect(strokes).not.toContain('#fff3c4');
+        expect(fills).not.toContain('#fffbe6');
 
         // With Wayweaver R + W + Duskbell R + Lanternkeeper R active (advance 2 frames across 30Hz minimap cadence)
         strokes.length = 0;
@@ -1749,6 +1752,8 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
             (el) => el.classList.contains('bl-hud-tower-cell') && el.title.includes(titleSubstr),
           );
 
+        strokes.length = 0;
+        fills.length = 0;
         hud.update(
           {
             ...baseView,
@@ -1765,6 +1770,27 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
           },
           [],
         );
+
+        // Advance one extra frame across 30Hz minimap cadence so drawMinimap captures Lv.2/Lv.3 tower halos
+        hud.update(
+          {
+            ...baseView,
+            tick: baseView.tick + 5,
+            units: baseView.units.map((u) => {
+              if (u.id === midOuterTower.id) {
+                return { ...u, towerLevel: 2, hp: Math.round(u.maxHp * 0.8) };
+              }
+              if (u.id === leftWallTower.id) {
+                return { ...u, towerLevel: 3, hp: u.maxHp };
+              }
+              return u;
+            }),
+          },
+          [],
+        );
+        expect(strokes).toContain('#ffe494');
+        expect(strokes).toContain('#fff3c4');
+        expect(fills).toContain('#fffbe6');
 
         const midCell = findTowerCell('中路前哨塔')!;
         expect(midCell).not.toBeNull();
@@ -1784,7 +1810,7 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         hud.update(
           {
             ...baseView,
-            tick: baseView.tick + 5,
+            tick: baseView.tick + 6,
             units: baseView.units.map((u) =>
               u.id === leftWallTower.id ? { ...u, towerLevel: 3, alive: false, hp: 0 } : u,
             ),
