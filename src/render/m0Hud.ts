@@ -186,7 +186,10 @@ function toHexColor(colorNum: number, fallback = '#f2b84b'): string {
   return `#${hex}`;
 }
 
-function createHeroSilhouetteSvg(silhouette: HeroSilhouette, accentHex: string): string {
+function createHeroSilhouetteSvg(
+  silhouette: HeroSilhouette | 'compass',
+  accentHex: string,
+): string {
   let shape = '';
   switch (silhouette) {
     case 'shield':
@@ -206,6 +209,9 @@ function createHeroSilhouetteSvg(silhouette: HeroSilhouette, accentHex: string):
       break;
     case 'bell':
       shape = `<circle cx="24" cy="9.5" r="2.8" fill="none" stroke="#fff3d1" stroke-width="2"/><path d="M16,16 C16,12 32,12 32,16 L36,33 L12,33 Z" fill="${accentHex}" stroke="#fff3d1" stroke-width="2.2" stroke-linejoin="round"/><line x1="10" y1="35" x2="38" y2="35" stroke="#fff3d1" stroke-width="2.4" stroke-linecap="round"/><circle cx="24" cy="39.5" r="3" fill="#fff3d1"/>`;
+      break;
+    case 'compass':
+      shape = `<circle cx="24" cy="24" r="15.5" fill="none" stroke="${accentHex}" stroke-width="2.4"/><line x1="24" y1="4.5" x2="24" y2="11" stroke="#fff3d1" stroke-width="2.2" stroke-linecap="round"/><line x1="24" y1="37" x2="24" y2="43.5" stroke="#fff3d1" stroke-width="2.2" stroke-linecap="round"/><line x1="4.5" y1="24" x2="11" y2="24" stroke="#fff3d1" stroke-width="2.2" stroke-linecap="round"/><line x1="37" y1="24" x2="43.5" y2="24" stroke="#fff3d1" stroke-width="2.2" stroke-linecap="round"/><polygon points="24,9.5 28.5,24 24,38.5 19.5,24" fill="${accentHex}" stroke="#fff3d1" stroke-width="1.6"/>`;
       break;
     case 'blade':
     default:
@@ -5276,8 +5282,12 @@ export class M0Hud {
       return;
     }
 
-    const silhouette: HeroSilhouette =
-      hero.heroId === 'duskbell' ? 'bell' : (hero.silhouette ?? 'blade');
+    const silhouette: HeroSilhouette | 'compass' =
+      hero.heroId === 'duskbell'
+        ? 'bell'
+        : hero.heroId === 'wayweaver'
+          ? 'compass'
+          : (hero.silhouette ?? 'blade');
     const accentHex = toHexColor(hero.accentColor, '#f2b84b');
     const badgeKey = `${silhouette}:${accentHex}`;
     if (badgeKey !== this.lastHeroBadgeKey) {

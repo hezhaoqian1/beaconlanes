@@ -39,7 +39,7 @@ export const DEFAULT_SEEDS: readonly number[] = [20261128, 20261129, 20261130];
 export interface BalancePreset {
   readonly id: string;
   readonly label: string;
-  readonly heroIds: readonly [CanonicalHeroId, CanonicalHeroId, CanonicalHeroId];
+  readonly heroIds: readonly [HeroId, HeroId, HeroId];
   readonly companionLanes: readonly [LaneId, LaneId];
 }
 
@@ -92,6 +92,16 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
     heroIds: ['duskbell', 'windplume', 'starspark'],
     companionLanes: ['left', 'right'],
   },
+  ...('wayweaver' in HERO_MAP
+    ? [
+        {
+          id: 'main_wayweaver',
+          label: '织路主控（织路师 / 铁壁左 / 风翎右）',
+          heroIds: ['wayweaver', 'ironwall', 'windplume'] as const,
+          companionLanes: ['left', 'right'] as const,
+        },
+      ]
+    : []),
 ];
 
 export type DoctrinePolicy = 'none' | BattlefieldDoctrineArchetype | 'auto';

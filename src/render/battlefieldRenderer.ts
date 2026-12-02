@@ -5160,8 +5160,12 @@ export class BattlefieldRenderer {
     }
 
     // Distinct heroic silhouette (cape, shoulders, helm, oversized weapon)
-    const silhouette: HeroSilhouette =
-      unit.heroId === 'duskbell' ? 'bell' : (unit.silhouette ?? 'blade');
+    const silhouette: HeroSilhouette | 'compass' =
+      unit.heroId === 'duskbell'
+        ? 'bell'
+        : unit.heroId === 'wayweaver'
+          ? 'compass'
+          : (unit.silhouette ?? 'blade');
     this.drawHeroSilhouette(g, silhouette, x, y, r, cos, sin, accent);
 
     // Windplume restrained 4th-arrow ready cue: ONLY a crisp dark-outlined emerald-ivory broadhead
@@ -5287,7 +5291,7 @@ export class BattlefieldRenderer {
 
   private drawHeroSilhouette(
     g: Phaser.GameObjects.Graphics,
-    silhouette: HeroSilhouette,
+    silhouette: HeroSilhouette | 'compass',
     x: number,
     y: number,
     r: number,
@@ -5429,6 +5433,35 @@ export class BattlefieldRenderer {
         // Hanging warm-ivory clapper below the lip
         g.fillStyle(COLOR_WARM_IVORY, 0.98);
         drawRegularPolygon(g, bx, rimY + r * 0.18, r * 0.16, 6, 0, true, false);
+        break;
+      }
+
+      case 'compass': {
+        // Floating celestial astrolabe compass disc + 4 cardinal ticks + star needle (zero earcut)
+        const cx = x + cos * r * 1.02;
+        const cy = y + sin * r * 1.02;
+        const discR = r * 0.56;
+        // Brass guide arm from shoulder to astrolabe rim
+        g.lineStyle(2.2, COLOR_AMBER_GOLD, 0.9);
+        g.lineBetween(x + px * r * 0.34, y + py * r * 0.34, cx - cos * discR * 0.65, cy - sin * discR * 0.65);
+        // Celadon-jade astrolabe dial & outer compass ring
+        g.fillStyle(accent, 0.28);
+        drawRegularPolygon(g, cx, cy, discR, 14, 0, true, false);
+        g.lineStyle(2.2, accent, 0.98);
+        drawRegularPolygon(g, cx, cy, discR, 14, 0, false, true);
+        // 4 cardinal astrolabe ticks (aligned to hero facing)
+        g.lineStyle(2.0, COLOR_AMBER_GOLD, 0.96);
+        const tickIn = discR * 0.68;
+        const tickOut = discR * 1.24;
+        g.lineBetween(cx + cos * tickIn, cy + sin * tickIn, cx + cos * tickOut, cy + sin * tickOut);
+        g.lineBetween(cx - cos * tickIn, cy - sin * tickIn, cx - cos * tickOut, cy - sin * tickOut);
+        g.lineBetween(cx + px * tickIn, cy + py * tickIn, cx + px * tickOut, cy + py * tickOut);
+        g.lineBetween(cx - px * tickIn, cy - py * tickIn, cx - px * tickOut, cy - py * tickOut);
+        // Luminous warm-ivory compass needle & star pivot
+        g.lineStyle(2.2, COLOR_WARM_IVORY, 0.98);
+        g.lineBetween(cx - cos * discR * 0.52, cy - sin * discR * 0.52, cx + cos * discR * 1.05, cy + sin * discR * 1.05);
+        g.fillStyle(COLOR_WARM_IVORY, 0.98);
+        drawFourPointStar(g, cx, cy, discR * 0.42, discR * 0.14, facing, true, false);
         break;
       }
 

@@ -2234,4 +2234,46 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     renderer.destroy();
   });
+
+  it('renders Wayweaver astrolabe compass silhouette with strictly zero earcut/fillPath calls', () => {
+    const { scene, createdGraphics } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+
+    const world = new SimWorld({
+      seed: 51302,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const wayweaverView: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) =>
+        u.id === player.id
+          ? {
+              ...u,
+              heroId: 'wayweaver',
+              name: '织路师',
+              accentColor: 0xa3e635,
+            }
+          : u,
+      ),
+    };
+    renderer.render(wayweaverView, [], 1 / 60);
+
+    let totalEarcut = 0;
+    let totalFillPath = 0;
+    let totalLineBetween = 0;
+    for (const g of createdGraphics) {
+      const c = g.__counts as { earcutCalls: number; fillPath: number; lineBetween: number };
+      totalEarcut += c.earcutCalls;
+      totalFillPath += c.fillPath;
+      totalLineBetween += c.lineBetween;
+    }
+    expect(totalEarcut).toBe(0);
+    expect(totalFillPath).toBe(0);
+    expect(totalLineBetween).toBeGreaterThan(0);
+
+    renderer.destroy();
+  });
 });
