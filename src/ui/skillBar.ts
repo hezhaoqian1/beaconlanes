@@ -219,6 +219,11 @@ import {
   WINDPLUME_W_SLOW_MAGNITUDE,
   type WindplumeHudSnapshot,
 } from '../sim/heroes/windplume';
+import {
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  heroHasItemPassive,
+} from '../sim/items/passives';
 import { computeEffectiveCooldown } from '../sim/items/stats';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
 import './skillBar.css';
@@ -267,6 +272,8 @@ export interface SkillFormulaLiveStats {
   readonly stanceStoredDamage?: number;
   /** 断潮客是否处于二段「回潮斩」免费窗口（显示 <35% 血 +30% 斩杀估算） */
   readonly tidebreakerQ2Ready?: boolean;
+  /** 是否持有「烽火祝祷炉（薪火相传）」唯一被动（英雄治/盾 +22%、护塔盾 +11%） */
+  readonly hasEmberBlessing?: boolean;
 }
 
 export interface SkillFormulaDisplay {
@@ -290,6 +297,8 @@ export interface PassiveFormulaLiveStats {
   readonly hp?: number;
   /** 是否存活（断潮客阵亡时与实机一致，不计低血增伤；省略时默认存活） */
   readonly alive?: boolean;
+  /** 是否持有「烽火祝祷炉（薪火相传）」唯一被动（铁壁/暮钟被动护盾 +22%） */
+  readonly hasEmberBlessing?: boolean;
 }
 
 export interface FormattedPassiveFormula {
@@ -308,6 +317,7 @@ export interface SkillBarViewModel {
   readonly maxMana: number;
   readonly attackDamage?: number;
   readonly abilityPower?: number;
+  readonly hasEmberBlessing?: boolean;
   readonly xp: number;
   readonly xpToNext: number;
   readonly alive: boolean;
@@ -719,9 +729,19 @@ export function formatSkillFormula(
       const safeAp = finiteNonNegative(liveStats.abilityPower, 0);
       const safeHp = finiteNonNegative(liveStats.maxHp, 0);
       const tbMods = resolveTidebreakerLiveModifiers(def.id, liveStats, isUnlocked);
+      const hasEmberBlessing = Boolean(liveStats.hasEmberBlessing);
+      const emberHeroMult = hasEmberBlessing
+        ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+        : 1;
+      const emberTowerMult = hasEmberBlessing
+        ? 1 + EMBER_BLESSING_TOWER_SHIELD_BONUS
+        : 1;
+      const appliesEmberToTotal = kind === 'heal' || kind === 'shield';
       const rawSubtotal =
         baseVal + safeAd * adRatio + safeAp * apRatio + safeHp * hpRatio + tbMods.extraFlat;
-      const total = Math.round(rawSubtotal * tbMods.mult);
+      const total = Math.round(
+        rawSubtotal * tbMods.mult * (appliesEmberToTotal ? emberHeroMult : 1),
+      );
       estimateValue = total;
 
       const noteParts: string[] = [];
@@ -736,7 +756,9 @@ export function formatSkillFormula(
         noteParts.push(`远距/对空约 ${Math.round(rawSubtotal * WINDPLUME_R_BONUS_MULT)}`);
       }
       if (def.id === 'ironwall_w') {
-        const sharedTowerShield = Math.round(rawSubtotal * IRONWALL_W_TOWER_SHIELD_RATIO);
+        const sharedTowerShield = Math.round(
+          rawSubtotal * IRONWALL_W_TOWER_SHIELD_RATIO * emberTowerMult,
+        );
         noteParts.push(`护塔分盾约 ${sharedTowerShield}`);
       }
       if (def.id === 'ironwall_e') {
@@ -756,7 +778,7 @@ export function formatSkillFormula(
       }
       if (def.id === 'duskbell_w') {
         noteParts.push(
-          `友军约 ${Math.round(rawSubtotal * DUSKBELL_W_ALLY_SHIELD_RATIO)} · 护塔约 ${Math.round(rawSubtotal * DUSKBELL_W_TOWER_SHIELD_RATIO)}`,
+          `友军约 ${Math.round(rawSubtotal * DUSKBELL_W_ALLY_SHIELD_RATIO * emberHeroMult)} · 护塔约 ${Math.round(rawSubtotal * DUSKBELL_W_TOWER_SHIELD_RATIO * emberTowerMult)}`,
         );
       }
       if (def.id === 'duskbell_e') {
@@ -840,13 +862,17 @@ export function formatSkillFormula(
         }
       }
       if (def.id === 'lanternkeeper_q') {
-        const lowHpHeal = Math.round(rawSubtotal * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT);
+        const lowHpHeal = Math.round(
+          rawSubtotal * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT * emberHeroMult,
+        );
         const enemyDmg = Math.round(rawSubtotal * LANTERNKEEPER_Q_DAMAGE_RATIO);
         noteParts.push(`低血约 ${lowHpHeal}`);
         noteParts.push(`对敌 ${enemyDmg} 税前魔伤`);
       }
       if (def.id === 'lanternkeeper_w') {
-        const towerShield = Math.round(rawSubtotal * LANTERNKEEPER_W_TOWER_SHIELD_MULT);
+        const towerShield = Math.round(
+          rawSubtotal * LANTERNKEEPER_W_TOWER_SHIELD_MULT * emberTowerMult,
+        );
         noteParts.push(`护塔约 ${towerShield}`);
       }
       if (def.id === 'lanternkeeper_r') {
@@ -858,9 +884,23 @@ export function formatSkillFormula(
       }
       if (def.id === 'tidebreaker_e') {
         const markHeal = Math.round(
-          TIDEBREAKER_E_MARK_HEAL_BASE + safeHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO,
+          (TIDEBREAKER_E_MARK_HEAL_BASE + safeHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO) *
+            emberHeroMult,
         );
         noteParts.push(`裂浪回血约 +${markHeal}/击`);
+      }
+      if (hasEmberBlessing && appliesEmberToTotal) {
+        const heroPct = formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS);
+        const towerPct = formatPercentRatio(EMBER_BLESSING_TOWER_SHIELD_BONUS);
+        if (
+          def.id === 'ironwall_w' ||
+          def.id === 'lanternkeeper_w' ||
+          def.id === 'duskbell_w'
+        ) {
+          noteParts.push(`含祝祷 +${heroPct}/护塔+${towerPct}`);
+        } else {
+          noteParts.push(`含祝祷 +${heroPct}`);
+        }
       }
       if (tbMods.extraFlat > 0) {
         noteParts.push(`含蓄伤 +${Math.round(tbMods.extraFlat)}`);
@@ -916,7 +956,8 @@ export function formatPassiveFormula(
             ? maxHp
             : Math.min(maxHp, finiteNonNegative(liveStats.hp, maxHp));
         const alive = liveStats.alive !== false;
-        return { level, maxHp, attackDamage, abilityPower, hp, alive };
+        const hasEmberBlessing = Boolean(liveStats.hasEmberBlessing);
+        return { level, maxHp, attackDamage, abilityPower, hp, alive, hasEmberBlessing };
       })()
     : null;
 
@@ -968,12 +1009,19 @@ export function formatPassiveFormula(
       const waveEst = Math.round(
         IRONWALL_PASSIVE_SHOCKWAVE_BASE + safeStats.maxHp * IRONWALL_PASSIVE_SHOCKWAVE_HP_RATIO,
       );
+      const emberMult = safeStats.hasEmberBlessing
+        ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+        : 1;
       const shieldEst = Math.round(
-        IRONWALL_PASSIVE_SHIELD_BASE + safeStats.maxHp * IRONWALL_PASSIVE_SHIELD_HP_RATIO,
+        (IRONWALL_PASSIVE_SHIELD_BASE + safeStats.maxHp * IRONWALL_PASSIVE_SHIELD_HP_RATIO) *
+          emberMult,
       );
+      const emberTag = safeStats.hasEmberBlessing
+        ? `（含祝祷+${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)}）`
+        : '';
       return {
         formulaText,
-        estimateText: `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}`,
+        estimateText: `当前岩波约 ${waveEst}（税前） · 护盾约 ${shieldEst}${emberTag}`,
         tone: 'physical',
       };
     }
@@ -1065,13 +1113,20 @@ export function formatPassiveFormula(
         safeStats.maxHp * DUSKBELL_PASSIVE_HP_RATIO +
         safeStats.abilityPower * DUSKBELL_PASSIVE_AP_RATIO;
       const maxWaveEst = Math.round(perStackDmg * DUSKBELL_MAX_CHIME_STACKS);
+      const emberMult = safeStats.hasEmberBlessing
+        ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+        : 1;
       const maxShieldEst = Math.round(
         (DUSKBELL_PASSIVE_SHIELD_BASE + safeStats.maxHp * DUSKBELL_PASSIVE_SHIELD_HP_RATIO) *
-          (0.65 + 0.35 * DUSKBELL_MAX_CHIME_STACKS),
+          (0.65 + 0.35 * DUSKBELL_MAX_CHIME_STACKS) *
+          emberMult,
       );
+      const emberTag = safeStats.hasEmberBlessing
+        ? `（含祝祷+${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)}）`
+        : '';
       return {
         formulaText,
-        estimateText: `当前 Lv.${safeStats.level} 满${DUSKBELL_MAX_CHIME_STACKS}层约 ${maxWaveEst}（税前） · 护盾约 ${maxShieldEst}`,
+        estimateText: `当前 Lv.${safeStats.level} 满${DUSKBELL_MAX_CHIME_STACKS}层约 ${maxWaveEst}（税前） · 护盾约 ${maxShieldEst}${emberTag}`,
         tone: 'magic',
       };
     }
@@ -1106,6 +1161,7 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
   hp: number;
   alive: boolean;
   stanceStoredDamage: number;
+  hasEmberBlessing: boolean;
 } {
   const safeLevel = sanitizeHeroLevel(vm.level);
   const levelOffset = Math.max(0, safeLevel - 1);
@@ -1133,6 +1189,7 @@ function resolveLiveHeroStats(vm: SkillBarViewModel): {
     hp,
     alive: Boolean(vm.alive),
     stanceStoredDamage: finiteNonNegative(vm.tidebreaker?.stanceStoredDamage, 0),
+    hasEmberBlessing: Boolean(vm.hasEmberBlessing),
   };
 }
 
@@ -1292,6 +1349,7 @@ export function buildSkillBarViewModel(
     maxMana: Math.max(1, Math.round(finiteNonNegative(hero.maxMana, 1))),
     attackDamage: finiteNonNegative(hero.attackDamage, 0),
     abilityPower: finiteNonNegative(hero.abilityPower, 0),
+    hasEmberBlessing: heroHasItemPassive(hero, 'ember_blessing'),
     xp: Math.round(finiteNonNegative(hero.xp, 0)),
     xpToNext: Math.round(finiteNonNegative(hero.xpToNext, 0)),
     alive: Boolean(hero.alive),

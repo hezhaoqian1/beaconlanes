@@ -8,7 +8,15 @@ import {
   type UnitState,
 } from '../sim/contracts';
 import type { IronwallHudSnapshot } from '../sim/heroes/ironwall';
-import { LANTERNKEEPER_E_DURATION_TICKS } from '../sim/heroes/lanternkeeper';
+import {
+  LANTERNKEEPER_E_DURATION_TICKS,
+  LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
+  LANTERNKEEPER_W_TOWER_SHIELD_MULT,
+} from '../sim/heroes/lanternkeeper';
+import {
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+} from '../sim/items/passives';
 import type { TidebreakerHudSnapshot } from '../sim/heroes/tidebreaker';
 import type { WindplumeHudSnapshot } from '../sim/heroes/windplume';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
@@ -2455,6 +2463,218 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(statusTagsEl.innerHTML).toContain('破防 -10%双抗');
       expect(statusTagsEl.innerHTML).toContain('策旗 3.4s');
       expect(statusTagsEl.innerHTML).toContain('天枢 2.9s·再震');
+      handle.destroy();
+    });
+  });
+
+  it('reflects combat-truth beacon_censer (+22% hero heal/shield, +11% tower shield) in live skill & passive tooltips without amplifying damage', () => {
+    // 1. Ironwall Path B (传令祝祷) with beacon_censer vs without (same maxHp = 2000)
+    const iwBase = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 12,
+        hp: 2000,
+        maxHp: 2000,
+        items: ['beacon_horn'],
+      }),
+    )!;
+    const iwCenser = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 12,
+        hp: 2000,
+        maxHp: 2000,
+        items: ['beacon_horn', 'beacon_censer'],
+      }),
+    )!;
+    const iwDupCenser = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 12,
+        hp: 2000,
+        maxHp: 2000,
+        items: ['beacon_censer', 'beacon_censer'],
+      }),
+    )!;
+
+    expect(iwBase.hasEmberBlessing).toBe(false);
+    expect(iwCenser.hasEmberBlessing).toBe(true);
+    expect(iwDupCenser.hasEmberBlessing).toBe(true);
+
+    // W shield: exact combat-truth +22% self shield & +11% shared tower shield (derived from HERO_MAP)
+    const iwWRaw =
+      HERO_MAP.ironwall.skills.W.baseValues[2]! +
+      (HERO_MAP.ironwall.skills.W.hpRatio ?? 0) * 2000;
+    const iwWSelfBase = Math.round(iwWRaw);
+    const iwWSelfCenser = Math.round(iwWRaw * 1.22);
+    const iwWTowerBase = Math.round(iwWRaw * 0.4);
+    const iwWTowerCenser = Math.round(iwWRaw * 0.4 * 1.11);
+    const iwWBase = renderSkillBarTooltipHtml(iwBase, 'W');
+    const iwWCenser = renderSkillBarTooltipHtml(iwCenser, 'W');
+    expect(iwWBase).toContain(`约 ${iwWSelfBase}`);
+    expect(iwWBase).toContain(`护塔分盾约 ${iwWTowerBase}`);
+    expect(iwWBase).not.toContain('祝祷');
+    expect(iwWCenser).toContain(`约 ${iwWSelfCenser}`);
+    expect(iwWCenser).toContain(`护塔分盾约 ${iwWTowerCenser}`);
+    expect(iwWCenser).toContain('含祝祷 +22%/护塔+11%');
+    // Unique passive does not double-stack with 2x beacon_censer
+    expect(renderSkillBarTooltipHtml(iwDupCenser, 'W')).toBe(iwWCenser);
+
+    // Passive: shockwave damage untouched, passive shield boosted +22%
+    const iwPBase = renderSkillBarTooltipHtml(iwBase, 'P');
+    const iwPCenser = renderSkillBarTooltipHtml(iwCenser, 'P');
+    const iwPBaseMatch = /当前岩波约 (\d+)（税前） · 护盾约 (\d+)/.exec(iwPBase);
+    const iwPCenserMatch = /当前岩波约 (\d+)（税前） · 护盾约 (\d+)（含祝祷\+22%）/.exec(
+      iwPCenser,
+    );
+    expect(iwPBaseMatch).not.toBeNull();
+    expect(iwPCenserMatch).not.toBeNull();
+    expect(iwPCenserMatch![1]).toBe(iwPBaseMatch![1]);
+    expect(Number(iwPCenserMatch![2])).toBeGreaterThan(Number(iwPBaseMatch![2]));
+
+    // Damage skill Q untouched by beacon_censer
+    expect(renderSkillBarTooltipHtml(iwCenser, 'Q')).toBe(
+      renderSkillBarTooltipHtml(iwBase, 'Q'),
+    );
+
+    // 2. Lanternkeeper Path A (明灯护垣) with beacon_censer (AP = 150, Lv12)
+    const lkBase = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: '灯语者',
+        silhouette: 'lantern',
+        level: 12,
+        hp: 1600,
+        maxHp: 1600,
+        abilityPower: 150,
+        items: ['beacon_horn'],
+      }),
+    )!;
+    const lkCenser = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: '灯语者',
+        silhouette: 'lantern',
+        level: 12,
+        hp: 1600,
+        maxHp: 1600,
+        abilityPower: 150,
+        items: ['beacon_horn', 'beacon_censer'],
+      }),
+    )!;
+
+    // Q: heal & low-HP heal +22%, enemy magic damage untouched
+    const lkQRaw =
+      HERO_MAP.lanternkeeper.skills.Q.baseValues[2]! +
+      (HERO_MAP.lanternkeeper.skills.Q.apRatio ?? 0) * 150;
+    const lkQBase = renderSkillBarTooltipHtml(lkBase, 'Q');
+    const lkQCenser = renderSkillBarTooltipHtml(lkCenser, 'Q');
+    const lkQBaseDmg = /对敌 (\d+) 税前魔伤/.exec(lkQBase);
+    expect(lkQBaseDmg).not.toBeNull();
+    expect(lkQCenser).toContain(
+      `约 ${Math.round(lkQRaw * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS))}`,
+    );
+    expect(lkQCenser).toContain(
+      `低血约 ${Math.round(lkQRaw * LANTERNKEEPER_Q_LOW_HP_HEAL_MULT * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS))}`,
+    );
+    expect(lkQCenser).toContain(`对敌 ${lkQBaseDmg![1]} 税前魔伤`);
+    expect(lkQCenser).toContain('含祝祷 +22%');
+
+    // W: hero shield +22%, tower shield +11%
+    const lkWRaw =
+      HERO_MAP.lanternkeeper.skills.W.baseValues[2]! +
+      (HERO_MAP.lanternkeeper.skills.W.apRatio ?? 0) * 150;
+    const lkWCenser = renderSkillBarTooltipHtml(lkCenser, 'W');
+    expect(lkWCenser).toContain(
+      `约 ${Math.round(lkWRaw * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS))}`,
+    );
+    expect(lkWCenser).toContain(
+      `护塔约 ${Math.round(lkWRaw * LANTERNKEEPER_W_TOWER_SHIELD_MULT * (1 + EMBER_BLESSING_TOWER_SHIELD_BONUS))}`,
+    );
+    expect(lkWCenser).toContain('含祝祷 +22%/护塔+11%');
+
+    // R: base heal +22%
+    const lkRRaw =
+      HERO_MAP.lanternkeeper.skills.R.baseValues[1]! +
+      (HERO_MAP.lanternkeeper.skills.R.apRatio ?? 0) * 150;
+    const lkRCenser = renderSkillBarTooltipHtml(lkCenser, 'R');
+    expect(lkRCenser).toContain(`约 ${Math.round(lkRRaw * 1.22)}`);
+    expect(lkRCenser).toContain('含祝祷 +22%');
+
+    // 3. Duskbell W + passive and Tidebreaker E mark heal with beacon_censer
+    const dbCenser = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'duskbell',
+        name: '暮钟',
+        silhouette: 'bell',
+        level: 12,
+        hp: 2000,
+        maxHp: 2000,
+        abilityPower: 100,
+        items: ['beacon_censer'],
+      }),
+    )!;
+    const dbWRaw =
+      HERO_MAP.duskbell.skills.W.baseValues[2]! +
+      (HERO_MAP.duskbell.skills.W.hpRatio ?? 0) * 2000 +
+      (HERO_MAP.duskbell.skills.W.apRatio ?? 0) * 100;
+    const dbWCenser = renderSkillBarTooltipHtml(dbCenser, 'W');
+    expect(dbWCenser).toContain(`约 ${Math.round(dbWRaw * 1.22)}`);
+    expect(dbWCenser).toContain(
+      `友军约 ${Math.round(dbWRaw * 0.5 * 1.22)} · 护塔约 ${Math.round(dbWRaw * 0.25 * 1.11)}`,
+    );
+    expect(dbWCenser).toContain('含祝祷 +22%/护塔+11%');
+    expect(renderSkillBarTooltipHtml(dbCenser, 'P')).toContain('含祝祷+22%');
+
+    const tbBase = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: '断潮客',
+        silhouette: 'blade',
+        level: 12,
+        hp: 2000,
+        maxHp: 2000,
+        items: [],
+      }),
+    )!;
+    const tbCenser = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: '断潮客',
+        silhouette: 'blade',
+        level: 12,
+        hp: 2000,
+        maxHp: 2000,
+        items: ['beacon_censer'],
+      }),
+    )!;
+    const tbEBaseHeal = /裂浪回血约 \+(\d+)\/击/.exec(renderSkillBarTooltipHtml(tbBase, 'E'));
+    const tbECenserHeal = /裂浪回血约 \+(\d+)\/击/.exec(
+      renderSkillBarTooltipHtml(tbCenser, 'E'),
+    );
+    expect(tbEBaseHeal).not.toBeNull();
+    expect(tbECenserHeal).not.toBeNull();
+    expect(Number(tbECenserHeal![1])).toBeGreaterThan(Number(tbEBaseHeal![1]));
+
+    // 4. Live mountSkillBar tooltip invalidates immediately upon buying beacon_censer
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const tooltipEl = root.querySelector('[data-role="tooltip"]')!;
+      handle.update(iwBase);
+      handle.setTooltipSlot('W');
+      expect(tooltipEl.innerHTML).toContain(`约 ${iwWSelfBase}`);
+      handle.update(iwCenser);
+      expect(tooltipEl.innerHTML).toContain(`约 ${iwWSelfCenser}`);
+      expect(tooltipEl.innerHTML).toContain('含祝祷 +22%/护塔+11%');
       handle.destroy();
     });
   });
