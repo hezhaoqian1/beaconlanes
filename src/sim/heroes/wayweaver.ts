@@ -215,18 +215,27 @@ export interface WayweaverQPreview {
   readonly center: Vec2;
   readonly radius: number;
   readonly rallyRadius: number;
+  readonly blockedByControl: boolean;
   readonly hitEnemyIds: readonly EntityId[];
   readonly willTriggerRally: boolean;
+  readonly rallyShortfall: number;
   readonly rallyAllyIds: readonly EntityId[];
 }
 
 export interface WayweaverWPreview {
   readonly center: Vec2;
   readonly radius: number;
+  readonly blockedByControl: boolean;
   readonly allyUnitIds: readonly EntityId[];
   readonly allyTowerIds: readonly EntityId[];
   readonly hitEnemyIds: readonly EntityId[];
   readonly armorShredEnemyIds: readonly EntityId[];
+}
+
+export interface WayweaverEPullPreview {
+  readonly targetId: EntityId;
+  readonly fromPos: Vec2;
+  readonly toPos: Vec2;
 }
 
 export interface WayweaverEPreview {
@@ -235,18 +244,25 @@ export interface WayweaverEPreview {
   readonly direction: Vec2;
   readonly range: number;
   readonly halfWidth: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
   readonly hitEnemyIds: readonly EntityId[];
   readonly pullableEnemyIds: readonly EntityId[];
+  readonly pullPreviews: readonly WayweaverEPullPreview[];
 }
 
 export interface WayweaverRPreview {
   readonly center: Vec2;
   readonly radius: number;
   readonly range: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
   readonly hitEnemyIds: readonly EntityId[];
   readonly allyUnitIds: readonly EntityId[];
   readonly allyTowerIds: readonly EntityId[];
   readonly burstsOnExpire: boolean;
+  readonly pulseTotalDamage: number;
+  readonly expiryBurstDamage: number;
 }
 
 export function createWayweaverRuntimeState(): WayweaverRuntimeState {
@@ -1986,6 +2002,7 @@ export function computeWayweaverQPreview(
     }
   }
   const willTriggerRally = hitEnemyIds.length >= WAYWEAVER_Q_RALLY_MIN_ENEMIES;
+  const rallyShortfall = Math.max(0, WAYWEAVER_Q_RALLY_MIN_ENEMIES - hitEnemyIds.length);
   const rallyAllyIds = willTriggerRally
     ? getLivingAlliesInRadiusSorted(
         units,
@@ -1999,8 +2016,10 @@ export function computeWayweaverQPreview(
     center,
     radius: WAYWEAVER_Q_RADIUS,
     rallyRadius: WAYWEAVER_Q_RALLY_RADIUS,
+    blockedByControl: isSkillBlockedByCrowdControl(hero),
     hitEnemyIds,
     willTriggerRally,
+    rallyShortfall,
     rallyAllyIds,
   };
 }
@@ -2049,6 +2068,7 @@ export function computeWayweaverWPreview(
   return {
     center,
     radius: WAYWEAVER_W_RADIUS,
+    blockedByControl: isSkillBlockedByCrowdControl(hero),
     allyUnitIds,
     allyTowerIds,
     hitEnemyIds,
@@ -2073,17 +2093,41 @@ export function computeWayweaverEPreview(
     mapWidth,
     mapHeight,
   );
+  const unlocked = getSkillRankIndex('E', sanitizeHeroLevel(hero.level)) >= 0;
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
   const hostiles = getLivingHostilesSorted(units, hero);
   const hitEnemyIds: EntityId[] = [];
   const pullableEnemyIds: EntityId[] = [];
+  const pullPreviews: WayweaverEPullPreview[] = [];
+  const normalX = -direction.y;
+  const normalY = direction.x;
   for (let i = 0; i < hostiles.length; i += 1) {
     const enemy = hostiles[i]!;
     if (hasActiveStatus(enemy, 'invulnerable')) continue;
     const geom = isUnitInWayweaverECorridor(origin, direction, enemy.pos, enemy.radius);
     if (geom.inside) {
       hitEnemyIds.push(enemy.id);
-      if (isPullableEnemy(enemy) && Math.abs(geom.signedPerp) > 1e-3) {
-        pullableEnemyIds.push(enemy.id);
+      if (isPullableEnemy(enemy)) {
+        const pullMag = Math.min(Math.abs(geom.signedPerp), WAYWEAVER_E_PULL_MAX_DISTANCE);
+        if (pullMag > 1e-3) {
+          const sign = geom.signedPerp > 0 ? -1 : 1;
+          const targetDest = clampToMap(
+            {
+              x: enemy.pos.x + normalX * sign * pullMag,
+              y: enemy.pos.y + normalY * sign * pullMag,
+            },
+            mapWidth,
+            mapHeight,
+          );
+          if (Math.hypot(targetDest.x - enemy.pos.x, targetDest.y - enemy.pos.y) > 1e-3) {
+            pullableEnemyIds.push(enemy.id);
+            pullPreviews.push({
+              targetId: enemy.id,
+              fromPos: { x: enemy.pos.x, y: enemy.pos.y },
+              toPos: targetDest,
+            });
+          }
+        }
       }
     }
   }
@@ -2093,8 +2137,11 @@ export function computeWayweaverEPreview(
     direction,
     range: WAYWEAVER_E_RANGE,
     halfWidth: WAYWEAVER_E_HALF_WIDTH,
+    unlocked,
+    blockedByControl,
     hitEnemyIds,
     pullableEnemyIds,
+    pullPreviews,
   };
 }
 
@@ -2135,14 +2182,40 @@ export function computeWayweaverRPreview(
       hitEnemyIds.push(enemy.id);
     }
   }
-  const rankIdx = getSkillRankIndex('R', sanitizeHeroLevel(hero.level));
+  const rawRankIdx = getSkillRankIndex('R', sanitizeHeroLevel(hero.level));
+  const unlocked = rawRankIdx >= 0;
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  const burstsOnExpire = rawRankIdx >= 1;
+  let pulseTotalDamage = 0;
+  let expiryBurstDamage = 0;
+  if (unlocked) {
+    const skill = getHeroDefinition('wayweaver').skills.R;
+    const rankIdx = clampValue(rawRankIdx, 0, skill.maxRank - 1);
+    const ap = safeNonNegative(hero.abilityPower);
+    const pulseCount = Math.floor(
+      (WAYWEAVER_R_DURATION_TICKS - 1) / WAYWEAVER_R_PULSE_INTERVAL_TICKS,
+    );
+    const pulseBase =
+      WAYWEAVER_R_PULSE_BASE_BY_RANK[
+        clampValue(rankIdx, 0, WAYWEAVER_R_PULSE_BASE_BY_RANK.length - 1)
+      ] ?? 28;
+    pulseTotalDamage = (pulseBase + WAYWEAVER_R_PULSE_AP_RATIO * ap) * pulseCount;
+    if (burstsOnExpire) {
+      const impactDamage = (skill.baseValues[rankIdx] ?? 135) + (skill.apRatio ?? 0.62) * ap;
+      expiryBurstDamage = impactDamage * WAYWEAVER_R_LV12_EXPIRY_RATIO;
+    }
+  }
   return {
     center,
     radius: WAYWEAVER_R_RADIUS,
     range: WAYWEAVER_R_RANGE,
+    unlocked,
+    blockedByControl,
     hitEnemyIds,
     allyUnitIds,
     allyTowerIds,
-    burstsOnExpire: rankIdx >= 1,
+    burstsOnExpire,
+    pulseTotalDamage,
+    expiryBurstDamage,
   };
 }

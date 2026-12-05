@@ -3506,10 +3506,16 @@ function drawTidebreakerPredictabilityOverlay(view: SimWorldView, hero: UnitStat
       label,
       (ePrev.startPos.x + ePrev.endPos.x) * 0.5,
       clampPillY((ePrev.startPos.y + ePrev.endPos.y) * 0.5 - 24),
-      ePrev.pullAndMarkTargetIds.length > 0 ? '#fef08a' : '#ffba7a',
-      ePrev.pullAndMarkTargetIds.length > 0
-        ? 'rgba(254, 240, 138, 0.92)'
-        : 'rgba(230, 126, 34, 0.9)',
+      ePrev.blockedByControl
+        ? '#fca5a5'
+        : ePrev.pullAndMarkTargetIds.length > 0
+          ? '#fef08a'
+          : '#ffba7a',
+      ePrev.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : ePrev.pullAndMarkTargetIds.length > 0
+          ? 'rgba(254, 240, 138, 0.92)'
+          : 'rgba(230, 126, 34, 0.9)',
     );
     return;
   }
@@ -4686,6 +4692,20 @@ function drawWayweaverShapePreview(
         ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
         ctx2d.stroke();
       }
+      for (const pull of ePrev.pullPreviews) {
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.0;
+        ctx2d.setLineDash([4, 3]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        ctx2d.fillStyle = `rgba(253, 230, 138, ${(0.92 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(pull.toPos.x, pull.toPos.y, 4, 0, Math.PI * 2);
+        ctx2d.fill();
+      }
       break;
     }
     case 'R': {
@@ -4851,7 +4871,6 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
   ctx2d.restore();
 
   // 4) Hover tactical single-pill summaries (1:1 with computeWayweaverQ/W/E/RPreview)
-  const heroLv = hero.level ?? 1;
   const clampPillY = (rawY: number) =>
     Math.max(camY - VIEW_H * 0.5 + 80, Math.min(camY + VIEW_H * 0.5 - 32, rawY));
   if (hoveredSkill === 'Q') {
@@ -4862,13 +4881,20 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       view.mapWidth,
       view.mapHeight,
     );
-    const label = `经纬缚阵 ${WAYWEAVER_Q_RADIUS}码 · 禁锢 ${qPrev.hitEnemyIds.length}敌${qPrev.willTriggerRally ? ` · 齐袭激励 ${qPrev.rallyAllyIds.length}友` : ''}`;
+    const rallyTail = qPrev.willTriggerRally
+      ? ` · 齐袭激励 ${qPrev.rallyAllyIds.length}友`
+      : qPrev.hitEnemyIds.length > 0 && qPrev.rallyShortfall > 0
+        ? `（差${qPrev.rallyShortfall}敌齐袭）`
+        : '';
+    const label = qPrev.blockedByControl
+      ? '受控中 · 无法施放'
+      : `经纬缚阵 ${WAYWEAVER_Q_RADIUS}码 · 禁锢 ${qPrev.hitEnemyIds.length}敌${rallyTail}`;
     drawOverlayPillLabel(
       label,
       qPrev.center.x,
       clampPillY(qPrev.center.y - WAYWEAVER_Q_RADIUS - 14),
-      '#ecfccb',
-      'rgba(163, 230, 53, 0.94)',
+      qPrev.blockedByControl ? '#fca5a5' : '#ecfccb',
+      qPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(163, 230, 53, 0.94)',
     );
   } else if (hoveredSkill === 'W') {
     const wPrev = computeWayweaverWPreview(
@@ -4878,7 +4904,10 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       view.mapWidth,
       view.mapHeight,
     );
-    const parts: string[] = [`巡路策旗 ${WAYWEAVER_W_RADIUS}码`];
+    const parts: string[] = [
+      `巡路策旗 ${WAYWEAVER_W_RADIUS}码`,
+      `命中 ${wPrev.hitEnemyIds.length}敌`,
+    ];
     if (wPrev.allyUnitIds.length > 0) parts.push(`增幅 ${wPrev.allyUnitIds.length}友`);
     if (wPrev.allyTowerIds.length > 0) {
       parts.push(`友塔+${Math.round(WAYWEAVER_W_TOWER_AS * 100)}%攻速`);
@@ -4887,11 +4916,11 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       parts.push(`破甲 ${wPrev.armorShredEnemyIds.length}空/重`);
     }
     drawOverlayPillLabel(
-      parts.join(' · '),
+      wPrev.blockedByControl ? '受控中 · 无法施放' : parts.join(' · '),
       wPrev.center.x,
       clampPillY(wPrev.center.y - WAYWEAVER_W_RADIUS - 14),
-      '#ecfccb',
-      'rgba(163, 230, 53, 0.94)',
+      wPrev.blockedByControl ? '#fca5a5' : '#ecfccb',
+      wPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(163, 230, 53, 0.94)',
     );
   } else if (hoveredSkill === 'E') {
     const ePrev = computeWayweaverEPreview(
@@ -4901,16 +4930,17 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       view.mapWidth,
       view.mapHeight,
     );
-    const eLabel =
-      heroLv < 2
-        ? `折纬牵引 · E 2级解锁（${WAYWEAVER_E_RANGE}码牵引廊道）`
-        : `折纬牵引 ${WAYWEAVER_E_RANGE}码 · 命中 ${ePrev.hitEnemyIds.length}敌 · 拉拢 ${ePrev.pullableEnemyIds.length}敌`;
+    const eLabel = !ePrev.unlocked
+      ? `折纬牵引 · E 2级解锁（${WAYWEAVER_E_RANGE}码牵引廊道）`
+      : ePrev.blockedByControl
+        ? '受控中 · 无法施放'
+        : `折纬牵引 ${WAYWEAVER_E_RANGE}码 · 命中 ${ePrev.hitEnemyIds.length}敌 · 拉拢 ${ePrev.pullPreviews.length}敌`;
     drawOverlayPillLabel(
       eLabel,
       hero.pos.x + ePrev.direction.x * 190,
       clampPillY(hero.pos.y + ePrev.direction.y * 190 - 24),
-      '#fde68a',
-      'rgba(163, 230, 53, 0.94)',
+      ePrev.blockedByControl ? '#fca5a5' : '#fde68a',
+      ePrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(163, 230, 53, 0.94)',
     );
   } else if (hoveredSkill === 'R') {
     const rPrev = computeWayweaverRPreview(
@@ -4920,16 +4950,29 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       view.mapWidth,
       view.mapHeight,
     );
-    const rLabel =
-      heroLv < 6
-        ? `天枢驰援阵 · R 6级解锁（${WAYWEAVER_R_RANGE}码跨路驰援）`
-        : `天枢驰援阵 ${WAYWEAVER_R_RADIUS}码 · 定身 ${rPrev.hitEnemyIds.length}敌 · 增幅 ${rPrev.allyUnitIds.length}友/${rPrev.allyTowerIds.length}塔`;
+    let rLabel: string;
+    if (!rPrev.unlocked) {
+      rLabel = `天枢驰援阵 · R 6级解锁（${WAYWEAVER_R_RANGE}码跨路驰援）`;
+    } else if (rPrev.blockedByControl) {
+      rLabel = '受控中 · 无法施放';
+    } else {
+      const rParts: string[] = [
+        `天枢驰援阵 ${WAYWEAVER_R_RADIUS}码`,
+        `定身 ${rPrev.hitEnemyIds.length}敌`,
+        `4跳总伤约 ${Math.round(rPrev.pulseTotalDamage)}`,
+        `增幅 ${rPrev.allyUnitIds.length}友/${rPrev.allyTowerIds.length}塔`,
+      ];
+      if (rPrev.burstsOnExpire) {
+        rParts.push(`12级再震约 ${Math.round(rPrev.expiryBurstDamage)}`);
+      }
+      rLabel = rParts.join(' · ');
+    }
     drawOverlayPillLabel(
       rLabel,
       rPrev.center.x,
       clampPillY(rPrev.center.y - WAYWEAVER_R_RADIUS - 14),
-      '#fde68a',
-      'rgba(242, 184, 75, 0.94)',
+      rPrev.blockedByControl ? '#fca5a5' : '#fde68a',
+      rPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(242, 184, 75, 0.94)',
     );
   }
 }
