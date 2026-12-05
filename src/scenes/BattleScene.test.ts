@@ -69,12 +69,14 @@ function createSceneHarness(
   heroIds: readonly HeroId[],
   seed: number,
   extraOnHeroTick?: NonNullable<HeroModuleHooks['onHeroTick']>,
+  mapId: 'three_lane' | 'twin_altar' = 'three_lane',
 ): TestBattleSceneHarness {
   const heroSystem = createHeroSystem();
   const baseHooks = heroSystem.hooks;
   const world = new SimWorld({
     seed,
     mode: 'standard_three_lane',
+    mapId,
     heroIds,
     companionLanes: ['left', 'right'],
     hooks: extraOnHeroTick
@@ -129,6 +131,7 @@ function createSceneHarness(
     setMatchCounters: () => {},
     setSettlementSummary: () => {},
     notifyOnboardingAction: () => {},
+    pingMinimapPoint: () => {},
     reset: () => {},
     update: () => {},
   };
@@ -1698,5 +1701,63 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(tbHint?.armed).toBe(true);
     expect(tbHint?.windowRatio).toBeGreaterThan(0.5);
     expect(tbHint?.windowRatio).toBeLessThanOrEqual(1);
+  });
+
+  it('pings minimap crosshair on F1/F2/F3 and discrete peekPoint (skipping drag hold) and routes Map-2 peekLane(mid) to Astral Altar', () => {
+    // 1. Three-lane F1/F2/F3 + peekPoint(false) ping minimap, while peekPoint(true) drag-hold skips duplicate ping
+    const threeHarness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261252);
+    const threeInternal = threeHarness.scene as unknown as Record<string, unknown>;
+    const pings: Array<{ pos: Vec2; tick: number | undefined }> = [];
+    (threeInternal.hud as { pingMinimapPoint: (pos: Vec2, tick?: number) => void }).pingMinimapPoint =
+      (pos: Vec2, tick?: number) => {
+        pings.push({ pos: { x: pos.x, y: pos.y }, tick });
+      };
+
+    const quickPeek = threeInternal.quickPeekByFunctionKey as (code: 'F1' | 'F2' | 'F3') => void;
+    const peekPoint = threeInternal.peekPoint as (pos: Vec2, hold?: boolean) => void;
+
+    quickPeek.call(threeHarness.scene, 'F1');
+    expect(pings).toHaveLength(1);
+    expect(pings[0].pos.x).toBeLessThan(500);
+    expect(pings[0].tick).toBe(threeHarness.world.getReadOnlyWorldView().tick);
+
+    // Drag hold (hold = true) must NOT trigger duplicate pingMinimapPoint
+    peekPoint.call(threeHarness.scene, { x: 960, y: 420 }, true);
+    expect(pings).toHaveLength(1);
+
+    // Discrete point focus (hold = false) clamps into map bounds and pings minimap
+    peekPoint.call(threeHarness.scene, { x: 1500, y: -40 }, false);
+    expect(pings).toHaveLength(2);
+    expect(pings[1].pos).toEqual({
+      x: threeHarness.world.getReadOnlyWorldView().mapWidth,
+      y: 0,
+    });
+
+    // 2. Map-2 twin_altar: both direct peekLane('mid') and F2 focus Astral Altar and ping minimap
+    const twinHarness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      20261253,
+      undefined,
+      'twin_altar',
+    );
+    const twinInternal = twinHarness.scene as unknown as Record<string, unknown>;
+    const twinPings: Vec2[] = [];
+    (twinInternal.hud as { pingMinimapPoint: (pos: Vec2) => void }).pingMinimapPoint = (pos: Vec2) => {
+      twinPings.push({ x: pos.x, y: pos.y });
+    };
+    const twinPeekLane = twinInternal.peekLane as (lane: 'left' | 'mid' | 'right') => void;
+    const twinQuickPeek = twinInternal.quickPeekByFunctionKey as (code: 'F1' | 'F2' | 'F3') => void;
+
+    twinPeekLane.call(twinHarness.scene, 'mid');
+    expect(twinInternal.lanePeekTarget).toEqual({
+      x: TWIN_ALTAR_SPEC.pos.x,
+      y: TWIN_ALTAR_SPEC.pos.y,
+    });
+    expect(twinPings).toHaveLength(1);
+    expect(twinPings[0]).toEqual({ x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y });
+
+    twinQuickPeek.call(twinHarness.scene, 'F2');
+    expect(twinPings).toHaveLength(2);
+    expect(twinPings[1]).toEqual({ x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y });
   });
 });
