@@ -10,6 +10,7 @@ import {
   type SimEvent,
   type SimWorldView,
   type SkillSlot,
+  type StatusEffectKind,
   type TowerTier,
   type UnitState,
   type Vec2,
@@ -250,6 +251,144 @@ const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
 ];
 
 const SKILL_SLOTS: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
+const PLAYER_STATUS_MAX_PILLS = 5;
+const SHIELD_ACTIVE_EPSILON = 1e-9;
+
+interface PlayerStatusMeta {
+  readonly kind: StatusEffectKind;
+  readonly label: string;
+  readonly title: string;
+  readonly toneClass: 'is-debuff-cc' | 'is-debuff' | 'is-buff-gold' | 'is-buff-emerald' | 'is-buff-cyan';
+}
+
+const PLAYER_STATUS_SPECS: readonly PlayerStatusMeta[] = Object.freeze([
+  Object.freeze({
+    kind: 'stun',
+    label: '眩晕',
+    title: '眩晕：无法移动、普攻或施放技能',
+    toneClass: 'is-debuff-cc',
+  }),
+  Object.freeze({
+    kind: 'silence',
+    label: '沉默',
+    title: '沉默：无法施放任何技能',
+    toneClass: 'is-debuff-cc',
+  }),
+  Object.freeze({
+    kind: 'taunt',
+    label: '嘲讽',
+    title: '嘲讽：被强制攻击嘲讽源，无法施放技能',
+    toneClass: 'is-debuff-cc',
+  }),
+  Object.freeze({
+    kind: 'root',
+    label: '禁锢',
+    title: '禁锢：无法移动或施放位移技能',
+    toneClass: 'is-debuff-cc',
+  }),
+  Object.freeze({
+    kind: 'slow',
+    label: '减速',
+    title: '减速：移动速度降低',
+    toneClass: 'is-debuff',
+  }),
+  Object.freeze({
+    kind: 'burn',
+    label: '灼烧',
+    title: '灼烧：持续承受魔法灼烧伤害',
+    toneClass: 'is-debuff',
+  }),
+  Object.freeze({
+    kind: 'armor_shred',
+    label: '破甲',
+    title: '破甲：护甲降低，承受更高物理伤害',
+    toneClass: 'is-debuff',
+  }),
+  Object.freeze({
+    kind: 'mr_shred',
+    label: '蚀抗',
+    title: '蚀抗：魔抗降低，承受更高魔法伤害',
+    toneClass: 'is-debuff',
+  }),
+  Object.freeze({
+    kind: 'mark',
+    label: '印记',
+    title: '印记：已被目标锁定标记',
+    toneClass: 'is-debuff',
+  }),
+  Object.freeze({
+    kind: 'invulnerable',
+    label: '无敌',
+    title: '长明无敌：免疫一切伤害',
+    toneClass: 'is-buff-gold',
+  }),
+  Object.freeze({
+    kind: 'damage_reduction',
+    label: '减伤',
+    title: '伤害减免：承受伤害降低',
+    toneClass: 'is-buff-cyan',
+  }),
+  Object.freeze({
+    kind: 'beast_buff',
+    label: '夜佑',
+    title: '星林夜佑：全伤害 +18%、攻速 +22%、移速 +10% 与双回复',
+    toneClass: 'is-buff-emerald',
+  }),
+  Object.freeze({
+    kind: 'attack_speed_buff',
+    label: '攻速',
+    title: '攻速提升：攻击速度提高',
+    toneClass: 'is-buff-gold',
+  }),
+  Object.freeze({
+    kind: 'haste',
+    label: '疾行',
+    title: '疾行：移动速度提高',
+    toneClass: 'is-buff-cyan',
+  }),
+  Object.freeze({
+    kind: 'shield',
+    label: '护盾',
+    title: '护盾：吸收来袭伤害',
+    toneClass: 'is-buff-emerald',
+  }),
+]);
+
+const PLAYER_STATUS_INDEX_BY_KIND: Readonly<Record<StatusEffectKind, number>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<StatusEffectKind, number>, {
+    stun: 0,
+    silence: 1,
+    taunt: 2,
+    root: 3,
+    slow: 4,
+    burn: 5,
+    armor_shred: 6,
+    mr_shred: 7,
+    mark: 8,
+    invulnerable: 9,
+    damage_reduction: 10,
+    beast_buff: 11,
+    attack_speed_buff: 12,
+    haste: 13,
+    shield: 14,
+  } satisfies Record<StatusEffectKind, number>),
+);
+
+/**
+ * Aligns 1:1 with `BattleScene.ts` (`blockedByRoot` + Tidebreaker Q2 exemption) and `SimWorld` (`temp_vanguard` E dash).
+ */
+export function isSkillBlockedByRoot(
+  heroId: string | undefined,
+  slot: SkillSlot,
+  isFreeRecast = false,
+): boolean {
+  if (heroId === 'ironwall') return slot === 'Q';
+  if (heroId === 'windplume') return slot === 'W';
+  if (heroId === 'nightswallow') return slot === 'W';
+  if (heroId === 'tidebreaker') return slot === 'Q' && !isFreeRecast;
+  if (heroId === 'temp_vanguard') return slot === 'E';
+  return false;
+}
 
 const STYLE_ELEMENT_ID = 'bl-m0-hud-styles';
 let activeHudCount = 0;
@@ -608,6 +747,71 @@ const HUD_CSS = `
   color: #8ea5cf;
 }
 
+/* Bottom-center live player buff/debuff status capsule strip (auto-lifts when item-passive strip is visible) */
+.bl-hud-player-statuses {
+  position: absolute;
+  left: 50%;
+  bottom: 108px;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 520px;
+  pointer-events: auto;
+  z-index: 7;
+  transition: bottom 120ms ease;
+}
+.bl-hud-player-statuses.is-visible {
+  display: flex;
+}
+.bl-hud-player-statuses.has-item-passives {
+  bottom: 134px;
+}
+.bl-hud-status-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(154, 182, 232, 0.36);
+  background: rgba(11, 18, 40, 0.92);
+  color: #dbe8ff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.44);
+  cursor: help;
+}
+.bl-hud-status-pill.is-hidden {
+  display: none;
+}
+.bl-hud-status-pill.is-debuff-cc {
+  border-color: #ff3b5c;
+  background: rgba(68, 12, 28, 0.95);
+  color: #ffd8e0;
+  box-shadow: 0 0 10px rgba(255, 59, 92, 0.36), 0 3px 10px rgba(0, 0, 0, 0.48);
+}
+.bl-hud-status-pill.is-debuff {
+  border-color: rgba(255, 59, 92, 0.72);
+  background: rgba(48, 14, 28, 0.94);
+  color: #ffb8c6;
+}
+.bl-hud-status-pill.is-buff-gold {
+  border-color: rgba(242, 184, 75, 0.85);
+  background: rgba(48, 36, 14, 0.94);
+  color: #ffe8a3;
+}
+.bl-hud-status-pill.is-buff-emerald {
+  border-color: rgba(61, 224, 154, 0.8);
+  background: rgba(12, 42, 36, 0.94);
+  color: #8bf7c7;
+}
+.bl-hud-status-pill.is-buff-cyan {
+  border-color: rgba(94, 234, 212, 0.8);
+  background: rgba(12, 36, 48, 0.94);
+  color: #9bf7ee;
+}
+
 /* Bottom-center hero status plate */
 .bl-hud-hero {
   position: absolute;
@@ -801,6 +1005,23 @@ const HUD_CSS = `
   color: #7efce8;
   font-weight: 800;
 }
+.bl-hud-skill-card.is-cc-locked {
+  border-color: rgba(255, 59, 92, 0.84);
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 10px rgba(255, 59, 92, 0.24);
+  cursor: not-allowed;
+}
+.bl-hud-skill-card.is-cc-locked.is-cc-root {
+  border-color: rgba(245, 166, 35, 0.84);
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 10px rgba(245, 166, 35, 0.22);
+}
+.bl-hud-skill-card.is-fallen {
+  border-color: rgba(114, 126, 156, 0.34);
+  background: rgba(10, 14, 26, 0.78);
+  box-shadow: none;
+  filter: saturate(0.22) brightness(0.72);
+  opacity: 0.76;
+  cursor: not-allowed;
+}
 .bl-hud-skill-top {
   width: 100%;
   display: flex;
@@ -859,6 +1080,25 @@ const HUD_CSS = `
 }
 .bl-hud-skill-card.is-cd .bl-hud-skill-cd-text {
   display: flex;
+}
+.bl-hud-skill-card.is-cc-overlay .bl-hud-skill-cd-mask {
+  background: linear-gradient(180deg, rgba(84, 14, 34, 0.84), rgba(44, 10, 22, 0.88));
+  border-top-color: rgba(255, 59, 92, 0.84);
+}
+.bl-hud-skill-card.is-cc-overlay.is-cc-root .bl-hud-skill-cd-mask {
+  background: linear-gradient(180deg, rgba(76, 38, 10, 0.84), rgba(42, 20, 8, 0.88));
+  border-top-color: rgba(245, 166, 35, 0.84);
+}
+.bl-hud-skill-card.is-cc-overlay .bl-hud-skill-cd-text {
+  display: flex;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  color: #ffd6de;
+  text-shadow: 0 2px 8px rgba(32, 4, 12, 0.96);
+}
+.bl-hud-skill-card.is-cc-overlay.is-cc-root .bl-hud-skill-cd-text {
+  color: #ffe3a8;
+  text-shadow: 0 2px 8px rgba(32, 14, 4, 0.96);
 }
 .bl-hud-keyhint {
   pointer-events: none;
@@ -2493,7 +2733,7 @@ const HUD_CSS = `
   transition: border-color 160ms ease, opacity 160ms ease;
 }
 /* Non-wobbling golden spotlight pulse on real HUD targets (Q/F, Repair, hottest Lane pill) */
-.is-guide-pulse {
+.is-guide-pulse:not(.is-cc-locked):not(.is-fallen) {
   border-color: #ffe07d !important;
   box-shadow: 0 0 0 1.5px rgba(255, 224, 125, 0.88), 0 0 18px rgba(242, 184, 75, 0.75) !important;
   animation: bl-guide-glow 1.15s ease-in-out infinite !important;
@@ -2685,6 +2925,10 @@ interface SkillCardRefs {
   lastOom: boolean | null;
   lastJustUnlocked: boolean | null;
   lastFreeRecast: boolean | null;
+  lastCcLocked: boolean | null;
+  lastCcOverlay: boolean | null;
+  lastCcRoot: boolean | null;
+  lastFallen: boolean | null;
   lastCdMaskTransform: string;
   lastCdText: string;
 }
@@ -2817,6 +3061,16 @@ export class M0Hud {
   private readonly itemPassivesEl: HTMLDivElement;
   private readonly itemPassivePills: readonly HTMLSpanElement[];
   private lastItemPassivesKey = '';
+  private itemPassivesVisible = false;
+  private readonly playerStatusesEl: HTMLDivElement;
+  private readonly playerStatusPills: readonly HTMLSpanElement[];
+  private readonly playerStatusMaxTicksScratch = new Float64Array(PLAYER_STATUS_SPECS.length);
+  private readonly playerStatusSelectedIdx = new Int32Array(PLAYER_STATUS_MAX_PILLS);
+  private readonly playerStatusSelectedSec = new Int32Array(PLAYER_STATUS_MAX_PILLS);
+  private readonly lastPlayerStatusIdx = new Int32Array(PLAYER_STATUS_MAX_PILLS);
+  private readonly lastPlayerStatusSec = new Int32Array(PLAYER_STATUS_MAX_PILLS);
+  private lastPlayerStatusCount = 0;
+  private lastPlayerStatusesKey = '';
 
   private readonly skillCards: Record<SkillSlot, SkillCardRefs>;
 
@@ -3493,6 +3747,21 @@ export class M0Hud {
     }
     this.itemPassivePills = passivePills;
 
+    // --- Live player hero buff/debuff status capsules (5 pre-allocated pills, zero 60Hz GC) ---
+    this.playerStatusesEl = document.createElement('div');
+    this.playerStatusesEl.className = 'bl-hud-player-statuses';
+    this.playerStatusesEl.dataset.testid = 'hud-player-statuses';
+    this.swallowPointerDown(this.playerStatusesEl);
+    const statusPills: HTMLSpanElement[] = [];
+    for (let i = 0; i < PLAYER_STATUS_MAX_PILLS; i++) {
+      const pill = document.createElement('span');
+      pill.className = 'bl-hud-status-pill is-hidden';
+      pill.dataset.kind = '';
+      this.playerStatusesEl.append(pill);
+      statusPills.push(pill);
+    }
+    this.playerStatusPills = statusPills;
+
     // --- Bottom-right skill cards + key hint ---
     const skillsWrap = document.createElement('div');
     skillsWrap.className = 'bl-hud-skills-wrap';
@@ -3506,6 +3775,8 @@ export class M0Hud {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `bl-hud-skill-card is-ready${spec.slot === 'R' ? ' is-ult' : ''}`;
+      btn.dataset.slot = spec.slot;
+      btn.dataset.testid = `hud-skill-${spec.slot.toLowerCase()}`;
       this.swallowPointerDown(btn);
 
       const topBar = document.createElement('div');
@@ -3558,6 +3829,10 @@ export class M0Hud {
         lastOom: null,
         lastJustUnlocked: null,
         lastFreeRecast: null,
+        lastCcLocked: null,
+        lastCcOverlay: null,
+        lastCcRoot: null,
+        lastFallen: null,
         lastCdMaskTransform: '',
         lastCdText: '',
       };
@@ -4088,6 +4363,7 @@ export class M0Hud {
       this.edgeAlerts.mid.button,
       this.edgeAlerts.right.button,
       this.onboardingEl,
+      this.playerStatusesEl,
       this.itemPassivesEl,
       heroPanel,
       skillsWrap,
@@ -4169,11 +4445,21 @@ export class M0Hud {
     this.lastTopRightActionStateKey = '';
     this.lastLaneChromeStateKey = '';
     this.lastItemPassivesKey = '';
+    this.itemPassivesVisible = false;
     this.itemPassivesEl.classList.remove('is-visible');
     for (let i = 0; i < this.itemPassivePills.length; i++) {
       this.itemPassivePills[i].className = 'bl-hud-item-passive-pill is-hidden';
       this.itemPassivePills[i].textContent = '';
       this.itemPassivePills[i].title = '';
+    }
+    this.lastPlayerStatusCount = 0;
+    this.lastPlayerStatusesKey = '';
+    this.playerStatusesEl.classList.remove('is-visible', 'has-item-passives');
+    for (let i = 0; i < this.playerStatusPills.length; i++) {
+      this.playerStatusPills[i].className = 'bl-hud-status-pill is-hidden';
+      this.playerStatusPills[i].dataset.kind = '';
+      this.playerStatusPills[i].textContent = '';
+      this.playerStatusPills[i].title = '';
     }
     resetLaneAlertTracker(this.laneAlertTracker);
     for (let l = 0; l < ALL_LANES.length; l++) {
@@ -4215,10 +4501,33 @@ export class M0Hud {
         cardRef.lastDisplayName = cardRef.spec.name;
         cardRef.nameEl.textContent = cardRef.spec.name;
       }
+      if (cardRef.lastManaCost !== cardRef.spec.manaCost) {
+        cardRef.lastManaCost = cardRef.spec.manaCost;
+        cardRef.manaBadge.textContent = `${cardRef.spec.manaCost}`;
+      }
       cardRef.lastFreeRecast = null;
       cardRef.button.classList.remove('is-free-recast');
       cardRef.lastJustUnlocked = null;
       cardRef.button.classList.remove('is-just-unlocked');
+      cardRef.lastReady = null;
+      cardRef.lastOnCdOrLocked = null;
+      cardRef.lastOom = null;
+      cardRef.lastCcLocked = null;
+      cardRef.lastCcOverlay = null;
+      cardRef.lastCcRoot = null;
+      cardRef.lastFallen = null;
+      cardRef.lastCdMaskTransform = '';
+      cardRef.lastCdText = '';
+      cardRef.button.classList.remove(
+        'is-cd',
+        'is-oom',
+        'is-cc-locked',
+        'is-cc-overlay',
+        'is-cc-root',
+        'is-fallen',
+      );
+      cardRef.cdMask.style.transform = 'scaleY(0)';
+      cardRef.cdText.textContent = '';
       this.observedMaxCdTicks[slot] = Math.round(
         this.skillCards[slot].spec.fallbackCooldownSec * SIM_TICK_RATE,
       );
@@ -4577,9 +4886,11 @@ export class M0Hud {
         !snapshot.hasTripleVolley &&
         !snapshot.hasAmbushEdge)
     ) {
-      if (this.lastItemPassivesKey !== 'hidden') {
+      if (this.lastItemPassivesKey !== 'hidden' || this.itemPassivesVisible) {
         this.lastItemPassivesKey = 'hidden';
+        this.itemPassivesVisible = false;
         this.itemPassivesEl.classList.remove('is-visible');
+        this.playerStatusesEl.classList.remove('has-item-passives');
         for (let i = 0; i < this.itemPassivePills.length; i++) {
           this.itemPassivePills[i].className = 'bl-hud-item-passive-pill is-hidden';
           this.itemPassivePills[i].textContent = '';
@@ -4611,6 +4922,10 @@ export class M0Hud {
     }
     this.lastItemPassivesKey = nextKey;
     this.itemPassivesEl.classList.add('is-visible');
+    if (!this.itemPassivesVisible) {
+      this.itemPassivesVisible = true;
+      this.playerStatusesEl.classList.add('has-item-passives');
+    }
 
     const updatePill = (
       idx: number,
@@ -4985,6 +5300,7 @@ export class M0Hud {
     this.updateBeastChip(activeBeast, maxBeastBuffTicks, view.phase);
     this.syncPrepIntelBar(view.phase);
     this.updateHeroPanel(playerHero);
+    this.updatePlayerStatusStrip(playerHero, view.phase);
     this.updateSkillCards(playerHero, view.phase, view.tick);
     this.updateOnboardingCard(view, events, playerHero, alerts, damagedTower);
     this.updatePhaseAnnouncements(view, events);
@@ -5019,7 +5335,7 @@ export class M0Hud {
     this.clearCopySeedFeedback();
     this.destroyed = true;
 
-    if (this.bannerHideTimer !== null) {
+    if (this.bannerHideTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.bannerHideTimer);
       this.bannerHideTimer = null;
     }
@@ -5878,13 +6194,171 @@ export class M0Hud {
     }
   }
 
+  private updatePlayerStatusStrip(hero: UnitState | null, phase: GamePhase): void {
+    const isPlaying = phase === 'prep' || phase === 'wave';
+    const statuses = hero !== null && hero.alive && isPlaying ? hero.statuses : null;
+    if (!statuses || statuses.length === 0) {
+      if (this.lastPlayerStatusesKey !== 'hidden') {
+        this.lastPlayerStatusesKey = 'hidden';
+        this.lastPlayerStatusCount = 0;
+        this.playerStatusesEl.classList.remove('is-visible');
+        for (let i = 0; i < this.playerStatusPills.length; i++) {
+          const pill = this.playerStatusPills[i];
+          pill.className = 'bl-hud-status-pill is-hidden';
+          pill.dataset.kind = '';
+          pill.textContent = '';
+          pill.title = '';
+        }
+      }
+      return;
+    }
+
+    const maxTicks = this.playerStatusMaxTicksScratch;
+    maxTicks.fill(0);
+    let anyActive = false;
+
+    for (let i = 0; i < statuses.length; i++) {
+      const st = statuses[i];
+      if (!st || !Number.isFinite(st.remainingTicks) || st.remainingTicks <= 0) {
+        continue;
+      }
+      if (
+        st.kind === 'shield' &&
+        (!Number.isFinite(st.magnitude) || st.magnitude <= SHIELD_ACTIVE_EPSILON)
+      ) {
+        continue;
+      }
+      const idx: number | undefined = PLAYER_STATUS_INDEX_BY_KIND[st.kind];
+      if (typeof idx !== 'number') {
+        continue;
+      }
+      if (st.remainingTicks > maxTicks[idx]) {
+        maxTicks[idx] = st.remainingTicks;
+        anyActive = true;
+      }
+    }
+
+    if (!anyActive) {
+      if (this.lastPlayerStatusesKey !== 'hidden') {
+        this.lastPlayerStatusesKey = 'hidden';
+        this.lastPlayerStatusCount = 0;
+        this.playerStatusesEl.classList.remove('is-visible');
+        for (let i = 0; i < this.playerStatusPills.length; i++) {
+          const pill = this.playerStatusPills[i];
+          pill.className = 'bl-hud-status-pill is-hidden';
+          pill.dataset.kind = '';
+          pill.textContent = '';
+          pill.title = '';
+        }
+      }
+      return;
+    }
+
+    let count = 0;
+    const selectedIdx = this.playerStatusSelectedIdx;
+    const selectedSec = this.playerStatusSelectedSec;
+    for (let p = 0; p < PLAYER_STATUS_SPECS.length && count < PLAYER_STATUS_MAX_PILLS; p++) {
+      const ticks = maxTicks[p];
+      if (ticks <= 0) {
+        continue;
+      }
+      const sec = Math.max(1, Math.ceil(ticks / SIM_TICK_RATE));
+      selectedIdx[count] = p;
+      selectedSec[count] = sec;
+      count += 1;
+    }
+
+    // Zero-allocation 60Hz fast-path diff before constructing string signature or touching DOM
+    const lastIdx = this.lastPlayerStatusIdx;
+    const lastSec = this.lastPlayerStatusSec;
+    let unchanged =
+      this.lastPlayerStatusesKey !== '' &&
+      this.lastPlayerStatusesKey !== 'hidden' &&
+      count === this.lastPlayerStatusCount;
+    if (unchanged) {
+      for (let i = 0; i < count; i++) {
+        if (selectedIdx[i] !== lastIdx[i] || selectedSec[i] !== lastSec[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) {
+      return;
+    }
+
+    let sig = '';
+    for (let i = 0; i < count; i++) {
+      const p = selectedIdx[i];
+      const sec = selectedSec[i];
+      lastIdx[i] = p;
+      lastSec[i] = sec;
+      sig += i === 0 ? `${p}:${sec}` : `|${p}:${sec}`;
+    }
+    this.lastPlayerStatusCount = count;
+    this.lastPlayerStatusesKey = sig;
+    this.playerStatusesEl.classList.add('is-visible');
+
+    for (let i = 0; i < this.playerStatusPills.length; i++) {
+      const pill = this.playerStatusPills[i];
+      if (i < count) {
+        const spec = PLAYER_STATUS_SPECS[selectedIdx[i]];
+        const sec = selectedSec[i];
+        pill.className = `bl-hud-status-pill ${spec.toneClass}`;
+        pill.dataset.kind = spec.kind;
+        pill.textContent = `${spec.label} ${sec}s`;
+        pill.title = `${spec.title}（剩余 ${sec}s）`;
+      } else {
+        pill.className = 'bl-hud-status-pill is-hidden';
+        pill.dataset.kind = '';
+        pill.textContent = '';
+        pill.title = '';
+      }
+    }
+  }
+
   private updateSkillCards(hero: UnitState | null, phase: GamePhase, tick: number): void {
-    const canAct = hero !== null && hero.alive && (phase === 'prep' || phase === 'wave');
+    const isPlaying = phase === 'prep' || phase === 'wave';
+    const isFallen = hero !== null && !hero.alive;
+    const canAct = hero !== null && hero.alive && isPlaying;
+
+    let stunTicks = 0;
+    let silenceTicks = 0;
+    let tauntTicks = 0;
+    let rootTicks = 0;
+    if (hero !== null && canAct && hero.statuses && hero.statuses.length > 0) {
+      for (let s = 0; s < hero.statuses.length; s++) {
+        const st = hero.statuses[s];
+        if (!st || !Number.isFinite(st.remainingTicks) || st.remainingTicks <= 0) {
+          continue;
+        }
+        if (st.kind === 'stun') {
+          if (st.remainingTicks > stunTicks) stunTicks = st.remainingTicks;
+        } else if (st.kind === 'silence') {
+          if (st.remainingTicks > silenceTicks) silenceTicks = st.remainingTicks;
+        } else if (st.kind === 'taunt') {
+          if (st.remainingTicks > tauntTicks) tauntTicks = st.remainingTicks;
+        } else if (st.kind === 'root') {
+          if (st.remainingTicks > rootTicks) rootTicks = st.remainingTicks;
+        }
+      }
+    }
+
+    const maxHardCcTicks = Math.max(stunTicks, silenceTicks, tauntTicks);
+    let hardCcLabel = '';
+    if (stunTicks > 0) {
+      hardCcLabel = '眩晕';
+    } else if (silenceTicks > 0) {
+      hardCcLabel = '沉默';
+    } else if (tauntTicks > 0) {
+      hardCcLabel = '嘲讽';
+    }
 
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
       const slot = SKILL_SLOTS[i];
       const refs = this.skillCards[slot];
-      const cdTicks = hero?.skillCooldownTicks?.[slot] ?? 0;
+      const rawCdTicks = hero?.skillCooldownTicks?.[slot] ?? 0;
+      const cdTicks = Number.isFinite(rawCdTicks) && rawCdTicks > 0 ? rawCdTicks : 0;
       const prevTicks = this.prevCooldownTicks[slot];
 
       if (cdTicks > prevTicks) {
@@ -5901,6 +6375,7 @@ export class M0Hud {
         this.prevSkillLocked[slot] = isLocked;
       }
       const justUnlocked =
+        canAct &&
         !isLocked &&
         this.skillUnlockFlashUntilTick[slot] >= 0 &&
         tick <= this.skillUnlockFlashUntilTick[slot];
@@ -5914,7 +6389,7 @@ export class M0Hud {
         costs && costs.length > 0
           ? costs[clamp(Math.max(1, rank) - 1, 0, costs.length - 1)]
           : refs.spec.manaCost;
-      const isFreeRecast = !isLocked && !onCd && refs.freeCastOverride;
+      const isFreeRecast = canAct && !isLocked && !onCd && refs.freeCastOverride;
       const effectiveManaCost = isFreeRecast ? 0 : baseManaCost;
       if (effectiveManaCost !== refs.lastManaCost) {
         refs.lastManaCost = effectiveManaCost;
@@ -5929,10 +6404,30 @@ export class M0Hud {
         refs.lastFreeRecast = isFreeRecast;
         refs.button.classList.toggle('is-free-recast', isFreeRecast);
       }
+
+      const rootBlocked =
+        hero !== null &&
+        canAct &&
+        rootTicks > 0 &&
+        isSkillBlockedByRoot(hero.heroId, slot, isFreeRecast);
+      let slotCcLabel = '';
+      let slotCcTicks = 0;
+      let isRootLock = false;
+      if (maxHardCcTicks > 0) {
+        slotCcLabel = hardCcLabel;
+        slotCcTicks = rootBlocked ? Math.max(maxHardCcTicks, rootTicks) : maxHardCcTicks;
+      } else if (rootBlocked) {
+        slotCcLabel = '禁锢';
+        slotCcTicks = rootTicks;
+        isRootLock = true;
+      }
+      const isCcLocked = slotCcTicks > 0;
+      const showCcOverlay = isCcLocked && !isLocked && (!onCd || slotCcTicks >= cdTicks);
+
       const insufficientMana = hero !== null && !isFreeRecast && hero.mana < effectiveManaCost;
-      const isReady = canAct && !isLocked && !onCd && !insufficientMana;
+      const isReady = canAct && !isLocked && !onCd && !insufficientMana && !isCcLocked;
       const onCdOrLocked = onCd || isLocked;
-      const isOom = !isLocked && !onCd && insufficientMana;
+      const isOom = canAct && !isLocked && !onCd && insufficientMana;
 
       if (isReady !== refs.lastReady) {
         refs.lastReady = isReady;
@@ -5946,12 +6441,31 @@ export class M0Hud {
         refs.lastOom = isOom;
         refs.button.classList.toggle('is-oom', isOom);
       }
+      if (isCcLocked !== refs.lastCcLocked) {
+        refs.lastCcLocked = isCcLocked;
+        refs.button.classList.toggle('is-cc-locked', isCcLocked);
+      }
+      if (showCcOverlay !== refs.lastCcOverlay) {
+        refs.lastCcOverlay = showCcOverlay;
+        refs.button.classList.toggle('is-cc-overlay', showCcOverlay);
+      }
+      if (isRootLock !== refs.lastCcRoot) {
+        refs.lastCcRoot = isRootLock;
+        refs.button.classList.toggle('is-cc-root', isRootLock);
+      }
+      if (isFallen !== refs.lastFallen) {
+        refs.lastFallen = isFallen;
+        refs.button.classList.toggle('is-fallen', isFallen);
+      }
 
       let nextMaskTransform: string;
       let nextCdText: string;
       if (isLocked) {
         nextMaskTransform = 'scaleY(1)';
         nextCdText = refs.spec.unlockLevel ? `Lv.${refs.spec.unlockLevel}` : '未解锁';
+      } else if (showCcOverlay) {
+        nextMaskTransform = 'scaleY(1)';
+        nextCdText = slotCcLabel;
       } else if (onCd) {
         const cdSec = cdTicks / SIM_TICK_RATE;
         const ratio = clamp(cdTicks / Math.max(1, this.observedMaxCdTicks[slot]), 0, 1);
@@ -6150,17 +6664,19 @@ export class M0Hud {
     this.bannerEl.classList.toggle('is-danger', danger);
     this.bannerEl.classList.add('is-visible');
 
-    if (this.bannerHideTimer !== null) {
-      window.clearTimeout(this.bannerHideTimer);
+    if (typeof window !== 'undefined') {
+      if (this.bannerHideTimer !== null) {
+        window.clearTimeout(this.bannerHideTimer);
+      }
+      this.bannerHideTimer = window.setTimeout(() => {
+        this.bannerHideTimer = null;
+        this.hideBanner();
+      }, durationMs);
     }
-    this.bannerHideTimer = window.setTimeout(() => {
-      this.bannerHideTimer = null;
-      this.hideBanner();
-    }, durationMs);
   }
 
   private hideBanner(): void {
-    if (this.bannerHideTimer !== null) {
+    if (this.bannerHideTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.bannerHideTimer);
       this.bannerHideTimer = null;
     }
