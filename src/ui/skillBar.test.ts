@@ -1181,12 +1181,12 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(eHtml).toContain('魔法伤害：60 / 105 + 50% 法强（沉默 1.6/2.2s · 55%闪避减伤）');
     expect(eHtml).toContain('当前 2 阶约 135（税前）');
 
-    // R：三段总伤 + 18%/24% 已损血斩杀 + 首领上限 420/620 + 12 级 140 码溢出真伤
+    // R：三段总伤 + 18%/24% 已损血斩杀 + 首领上限 420/620 + 12 级 0.8s 眩晕与 140 码溢出真伤 + 含衔羽起手合计
     const rHtml = renderSkillBarTooltipHtml(nsLv12Vm, 'R');
     expect(rHtml).toContain(
-      '物理伤害：215 / 335 + 100% 攻击（三段总伤 · +18%/24%已损血斩杀，首领上限 420/620 · 12级 140码溢出真伤）',
+      '物理伤害：215 / 335 + 100% 攻击（三段总伤 · +18%/24%已损血斩杀，首领上限 420/620 · 12级0.8s眩晕+140码溢出真伤）',
     );
-    expect(rHtml).toContain('当前 2 阶约 455（税前 · +24%已损血斩杀）');
+    expect(rHtml).toContain('当前 2 阶约 455（税前 · +24%已损血斩杀 · 含衔羽起手约 631 · 12级眩晕 0.8s）');
 
     // DOM 挂载校验：脱战蓄羽倒计时、羽幕+沉默数合并胶囊、残帧 0.1s 保底，以及被动悬停中攻强变动立刻失效重绘
     withSkillBarStubDom((container) => {
@@ -1257,12 +1257,12 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(wHtml).toContain('护盾：98 / 146 / 195 + 44% 法强（4秒护盾 · 护塔+18%盾/+20%攻速 · 友军+25%移速）');
     expect(wHtml).toContain('当前 3 阶约 239（护塔约 282）');
 
-    // R 全图无敌+32%抵挡回血+12级护塔说明与当前阶位无敌时长
+    // R 全图无敌+32%抵挡回血+12级护塔盾/减伤说明与当前阶位无敌时长/护塔实算（210 + 0.52*100 = 262）
     const rHtml = renderSkillBarTooltipHtml(lkActiveVm, 'R');
     expect(rHtml).toContain(
-      '基础回复：120 / 165 + 55% 法强（全图友军 2/2.4s无敌+驱散 · 结束回血+32%抵挡伤害 · 12级 420码护塔+25%减伤）',
+      '基础回复：120 / 165 + 55% 法强（全图友军 2/2.4s无敌+驱散 · 结束回血+32%抵挡伤害 · 12级 420码护塔210+52%法强盾/+25%减伤）',
     );
-    expect(rHtml).toContain('当前 2 阶约 220（2.4s全队无敌）');
+    expect(rHtml).toContain('当前 2 阶约 220（2.4s全队无敌 · 12级护塔约 262）');
 
     // DOM 状态栏：R 生效期（倒计时+挡伤+绝境救下+驱散+星盾护塔计时）-> R 结束战报闪耀（绝境救下+挡伤+回血）
     withSkillBarStubDom((container) => {
@@ -2847,5 +2847,137 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       ambushCooldownRemainingSeconds: 0,
     });
     expect(ambushReadyHtml).toContain('&gt;70% 血精英/首领/巨兽首击 +15% 爆发');
+  });
+
+  it('Slice I4: surfaces 4-ultimate combat-truth DoT/shield/opener estimates and Duskbell passive shield formula', () => {
+    // 1. Lanternkeeper R: Lv6 omits Lv12 tower shield & shows +22% only; Lv12 adds tower shield + 11% censer parity
+    const lkLv6Censer = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: '灯语',
+        silhouette: 'lantern',
+        level: 6,
+        abilityPower: 150,
+        items: ['beacon_censer'],
+      }),
+    )!;
+    const lkLv6RHtml = renderSkillBarTooltipHtml(lkLv6Censer, 'R');
+    expect(lkLv6RHtml).toContain('2s全队无敌');
+    expect(lkLv6RHtml).not.toContain('12级护塔约');
+    expect(lkLv6RHtml).toContain('含祝祷 +22%');
+    expect(lkLv6RHtml).not.toContain('护塔+11%');
+
+    const lkLv12Censer = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'lanternkeeper',
+        name: '灯语',
+        silhouette: 'lantern',
+        level: 12,
+        abilityPower: 150,
+        items: ['beacon_censer'],
+      }),
+    )!;
+    const lkLv12RHtml = renderSkillBarTooltipHtml(lkLv12Censer, 'R');
+    // (210 + 0.52 * 150) * 1.11 = 288 * 1.11 = 319.68 -> 320
+    expect(lkLv12RHtml).toContain('12级 420码护塔210+52%法强盾/+25%减伤');
+    expect(lkLv12RHtml).toContain('12级护塔约 320');
+    expect(lkLv12RHtml).toContain('含祝祷 +22%/护塔+11%');
+
+    // 2. Duskbell R (8-pulse sanctuary total + Lv12 expiry ally shield w/ and w/o beacon_censer) & passive shield formula
+    const dbLv6 = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'duskbell',
+        name: '暮钟',
+        silhouette: 'bell',
+        level: 6,
+        maxHp: 1500,
+        hp: 1500,
+        abilityPower: 100,
+      }),
+    )!;
+    const dbLv6RHtml = renderSkillBarTooltipHtml(dbLv6, 'R');
+    // Lv6 8 pulses: (8 + 0.04*100 + 0.004*1500) * 8 = (8 + 4 + 6) * 8 = 144
+    expect(dbLv6RHtml).toContain('4s结界8跳敌25%减速/友18%减伤');
+    expect(dbLv6RHtml).toContain('12级结束+35%二震及50+3%最大生命护友盾');
+    expect(dbLv6RHtml).toContain('8跳结界总伤约 144');
+    expect(dbLv6RHtml).not.toContain('12级二震约');
+    expect(renderSkillBarTooltipHtml(dbLv6, 'P')).toContain('护盾 28+2.8%最大生命×1/1.35/1.7');
+
+    const dbLv12NoCenser = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'duskbell',
+        name: '暮钟',
+        silhouette: 'bell',
+        level: 12,
+        maxHp: 2000,
+        hp: 2000,
+        abilityPower: 100,
+      }),
+    )!;
+    const dbLv12NoCenserR = renderSkillBarTooltipHtml(dbLv12NoCenser, 'R');
+    // Lv12 8 pulses: (12 + 4 + 8) * 8 = 192; expiry shield = 50 + 60 = 110
+    expect(dbLv12NoCenserR).toContain('8跳结界总伤约 192');
+    expect(dbLv12NoCenserR).toContain('护友盾约 110');
+    expect(dbLv12NoCenserR).not.toContain('含祝祷');
+
+    const dbLv12Censer = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'duskbell',
+        name: '暮钟',
+        silhouette: 'bell',
+        level: 12,
+        maxHp: 2000,
+        hp: 2000,
+        abilityPower: 100,
+        items: ['beacon_censer'],
+      }),
+    )!;
+    const dbLv12CenserR = renderSkillBarTooltipHtml(dbLv12Censer, 'R');
+    // 110 * 1.22 = 134.2 -> 134
+    expect(dbLv12CenserR).toContain('护友盾约 134(含祝祷+22%)');
+
+    // 3. Wayweaver R: 4-pulse domain damage at Lv6 & Lv12
+    const wwLv6 = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'wayweaver',
+        name: '织路师',
+        silhouette: 'compass',
+        level: 6,
+        abilityPower: 100,
+      }),
+    )!;
+    // Lv6 4 pulses: (28 + 14) * 4 = 168
+    expect(renderSkillBarTooltipHtml(wwLv6, 'R')).toContain('4.5s4跳阵压');
+    expect(renderSkillBarTooltipHtml(wwLv6, 'R')).toContain('4跳阵压总伤约 168');
+
+    const wwLv12 = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'wayweaver',
+        name: '织路师',
+        silhouette: 'compass',
+        level: 12,
+        abilityPower: 200,
+      }),
+    )!;
+    // Lv12 4 pulses: (44 + 28) * 4 = 288
+    const wwLv12R = renderSkillBarTooltipHtml(wwLv12, 'R');
+    expect(wwLv12R).toContain('4跳阵压总伤约 288');
+    expect(wwLv12R).toContain('12级收束再震约');
+
+    // 4. Nightswallow R: Lv6 shows Feather opener total without Lv12 stun; Lv12 adds 0.8s stun
+    const nsLv6 = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'nightswallow',
+        name: '夜燕',
+        silhouette: HERO_MAP.nightswallow.silhouette,
+        level: 6,
+        attackDamage: 100,
+        abilityPower: 50,
+      }),
+    )!;
+    const nsLv6R = renderSkillBarTooltipHtml(nsLv6, 'R');
+    // raw = 215 + 100 = 315; passive = 30 + 48 + 24 + 17.5 = 119.5 -> sum = 434.5 -> 435
+    expect(nsLv6R).toContain('含衔羽起手约 435');
+    expect(nsLv6R).not.toContain('12级眩晕');
   });
 });

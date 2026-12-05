@@ -29,6 +29,12 @@ import {
   DUSKBELL_R_ALLY_DR,
   DUSKBELL_R_DURATION_TICKS,
   DUSKBELL_R_EXPIRY_BURST_RATIO,
+  DUSKBELL_R_EXPIRY_SHIELD_BASE,
+  DUSKBELL_R_EXPIRY_SHIELD_HP_RATIO,
+  DUSKBELL_R_PULSE_AP_RATIO,
+  DUSKBELL_R_PULSE_BASE,
+  DUSKBELL_R_PULSE_HP_RATIO,
+  DUSKBELL_R_PULSE_INTERVAL_TICKS,
   DUSKBELL_R_RADIUS,
   DUSKBELL_R_STUN_TICKS_BY_RANK,
   DUSKBELL_R_ZONE_SLOW,
@@ -62,6 +68,9 @@ import {
   WAYWEAVER_R_ALLY_AS_BY_RANK,
   WAYWEAVER_R_DURATION_TICKS,
   WAYWEAVER_R_LV12_EXPIRY_RATIO,
+  WAYWEAVER_R_PULSE_AP_RATIO,
+  WAYWEAVER_R_PULSE_BASE_BY_RANK,
+  WAYWEAVER_R_PULSE_INTERVAL_TICKS,
   WAYWEAVER_R_RADIUS,
   WAYWEAVER_R_RANGE,
   WAYWEAVER_R_ROOT_TICKS_BY_RANK,
@@ -114,6 +123,8 @@ import {
   LANTERNKEEPER_R_BLOCKED_HEAL_RATIO,
   LANTERNKEEPER_R_DURATION_TICKS,
   LANTERNKEEPER_R_LV12_TOWER_DR,
+  LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO,
+  LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE,
   LANTERNKEEPER_R_TOWER_RADIUS,
   LANTERNKEEPER_W_DURATION_TICKS,
   LANTERNKEEPER_W_HERO_HASTE,
@@ -134,6 +145,7 @@ import {
   NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO,
   NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS,
   NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS,
+  NIGHTSWALLOW_R_LV12_STUN_TICKS,
   NIGHTSWALLOW_R_SPLASH_RADIUS,
   type NightswallowHudSnapshot,
 } from '../sim/heroes/nightswallow';
@@ -424,7 +436,8 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
     case 'nightswallow_r': {
       const execPcts = NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS.map(formatPercentRatio).join('/');
       const caps = NIGHTSWALLOW_R_BOSS_EXECUTE_CAPS.map(formatFormulaNumber).join('/');
-      return `（三段总伤 · +${execPcts}已损血斩杀，首领上限 ${caps} · 12级 ${NIGHTSWALLOW_R_SPLASH_RADIUS}码溢出真伤）`;
+      const stunSec = formatFormulaNumber(NIGHTSWALLOW_R_LV12_STUN_TICKS / SIM_TICK_RATE);
+      return `（三段总伤 · +${execPcts}已损血斩杀，首领上限 ${caps} · 12级${stunSec}s眩晕+${NIGHTSWALLOW_R_SPLASH_RADIUS}码溢出真伤）`;
     }
     case 'starspark_q': {
       const delaySec = formatFormulaNumber(STARSPARK_Q_DELAY_TICKS / SIM_TICK_RATE);
@@ -469,7 +482,8 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       ).join('/');
       const blockedPct = formatPercentRatio(LANTERNKEEPER_R_BLOCKED_HEAL_RATIO);
       const towerDr = formatPercentRatio(LANTERNKEEPER_R_LV12_TOWER_DR);
-      return `（全图友军 ${durs}s无敌+驱散 · 结束回血+${blockedPct}抵挡伤害 · 12级 ${LANTERNKEEPER_R_TOWER_RADIUS}码护塔+${towerDr}减伤）`;
+      const towerShieldApPct = formatPercentRatio(LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO);
+      return `（全图友军 ${durs}s无敌+驱散 · 结束回血+${blockedPct}抵挡伤害 · 12级 ${LANTERNKEEPER_R_TOWER_RADIUS}码护塔${LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE}+${towerShieldApPct}法强盾/+${towerDr}减伤）`;
     }
     case 'tidebreaker_q': {
       const execHp = formatPercentRatio(TIDEBREAKER_Q2_EXECUTE_HP_RATIO);
@@ -521,10 +535,12 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
         formatFormulaNumber(t / SIM_TICK_RATE),
       ).join('/');
       const zoneSec = formatFormulaNumber(DUSKBELL_R_DURATION_TICKS / SIM_TICK_RATE);
+      const pulseCount = Math.floor(DUSKBELL_R_DURATION_TICKS / DUSKBELL_R_PULSE_INTERVAL_TICKS);
       const slowPct = formatPercentRatio(DUSKBELL_R_ZONE_SLOW);
       const allyDr = formatPercentRatio(DUSKBELL_R_ALLY_DR);
       const expPct = formatPercentRatio(DUSKBELL_R_EXPIRY_BURST_RATIO);
-      return `（${DUSKBELL_R_RADIUS}码眩晕${stunSecs}s · ${zoneSec}s结界敌${slowPct}减速/友${allyDr}减伤 · 12级结束+${expPct}二震护盾）`;
+      const expShieldHpPct = formatPercentRatio(DUSKBELL_R_EXPIRY_SHIELD_HP_RATIO);
+      return `（${DUSKBELL_R_RADIUS}码眩晕${stunSecs}s · ${zoneSec}s结界${pulseCount}跳敌${slowPct}减速/友${allyDr}减伤 · 12级结束+${expPct}二震及${DUSKBELL_R_EXPIRY_SHIELD_BASE}+${expShieldHpPct}最大生命护友盾）`;
     }
     case 'wayweaver_q': {
       const delaySec = formatFormulaNumber(WAYWEAVER_Q_DELAY_TICKS / SIM_TICK_RATE);
@@ -554,8 +570,11 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       const shreds = WAYWEAVER_R_SHRED_RATIO_BY_RANK.map(formatPercentRatio).join('/');
       const allyAs = WAYWEAVER_R_ALLY_AS_BY_RANK.map(formatPercentRatio).join('/');
       const durSec = formatFormulaNumber(WAYWEAVER_R_DURATION_TICKS / SIM_TICK_RATE);
+      const pulseCount = Math.floor(
+        (WAYWEAVER_R_DURATION_TICKS - 1) / WAYWEAVER_R_PULSE_INTERVAL_TICKS,
+      );
       const expPct = formatPercentRatio(WAYWEAVER_R_LV12_EXPIRY_RATIO);
-      return `（${WAYWEAVER_R_RANGE}码跨路投阵 · ${WAYWEAVER_R_RADIUS}码禁锢${roots}s并削${shreds}双抗 · ${durSec}s友军/小兵/塔+${allyAs}攻速 · 12级结束+${expPct}再震）`;
+      return `（${WAYWEAVER_R_RANGE}码跨路投阵 · ${WAYWEAVER_R_RADIUS}码禁锢${roots}s并削${shreds}双抗 · ${durSec}s${pulseCount}跳阵压/友方+${allyAs}攻速 · 12级结束+${expPct}再震）`;
     }
     default:
       return '';
@@ -796,9 +815,24 @@ export function formatSkillFormula(
           (DUSKBELL_R_STUN_TICKS_BY_RANK[rankIdx] ?? DUSKBELL_R_STUN_TICKS_BY_RANK[0]!) /
             SIM_TICK_RATE,
         );
+        const pulseCount = Math.floor(DUSKBELL_R_DURATION_TICKS / DUSKBELL_R_PULSE_INTERVAL_TICKS);
+        const pulseBase = DUSKBELL_R_PULSE_BASE[rankIdx] ?? DUSKBELL_R_PULSE_BASE[0]!;
+        const pulseTotal =
+          (pulseBase + DUSKBELL_R_PULSE_AP_RATIO * safeAp + DUSKBELL_R_PULSE_HP_RATIO * safeHp) *
+          pulseCount;
         noteParts.push(`眩晕 ${stunSec}s`);
+        noteParts.push(`${pulseCount}跳结界总伤约 ${Math.round(pulseTotal)}`);
         if (rankIdx >= 1) {
-          noteParts.push(`12级二震约 ${Math.round(rawSubtotal * DUSKBELL_R_EXPIRY_BURST_RATIO)}`);
+          const expiryShield = Math.round(
+            (DUSKBELL_R_EXPIRY_SHIELD_BASE + DUSKBELL_R_EXPIRY_SHIELD_HP_RATIO * safeHp) *
+              emberHeroMult,
+          );
+          const emberTag = hasEmberBlessing
+            ? `(含祝祷+${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)})`
+            : '';
+          noteParts.push(
+            `12级二震约 ${Math.round(rawSubtotal * DUSKBELL_R_EXPIRY_BURST_RATIO)} · 护友盾约 ${expiryShield}${emberTag}`,
+          );
         }
       }
       if (def.id === 'wayweaver_q') {
@@ -816,7 +850,14 @@ export function formatSkillFormula(
           (WAYWEAVER_R_ROOT_TICKS_BY_RANK[rankIdx] ?? WAYWEAVER_R_ROOT_TICKS_BY_RANK[0]!) /
             SIM_TICK_RATE,
         );
+        const pulseCount = Math.floor(
+          (WAYWEAVER_R_DURATION_TICKS - 1) / WAYWEAVER_R_PULSE_INTERVAL_TICKS,
+        );
+        const pulseBase =
+          WAYWEAVER_R_PULSE_BASE_BY_RANK[rankIdx] ?? WAYWEAVER_R_PULSE_BASE_BY_RANK[0]!;
+        const pulseTotal = (pulseBase + WAYWEAVER_R_PULSE_AP_RATIO * safeAp) * pulseCount;
         noteParts.push(`禁锢 ${rootSec}s`);
+        noteParts.push(`${pulseCount}跳阵压总伤约 ${Math.round(pulseTotal)}`);
         if (rankIdx >= 1) {
           noteParts.push(`12级收束再震约 ${Math.round(rawSubtotal * WAYWEAVER_R_LV12_EXPIRY_RATIO)}`);
         }
@@ -839,6 +880,19 @@ export function formatSkillFormula(
           NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[rankIdx] ??
           NIGHTSWALLOW_R_EXECUTE_MISSING_RATIOS[0]!;
         noteParts.push(`+${formatPercentRatio(execRatio)}已损血斩杀`);
+        if (liveStats.level !== undefined) {
+          const safeLv = sanitizeHeroLevel(liveStats.level);
+          const passiveRaw =
+            NIGHTSWALLOW_PASSIVE_BASE_DAMAGE +
+            NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE * safeLv +
+            NIGHTSWALLOW_PASSIVE_AD_RATIO * safeAd +
+            NIGHTSWALLOW_PASSIVE_AP_RATIO * safeAp;
+          noteParts.push(`含衔羽起手约 ${Math.round(rawSubtotal + passiveRaw)}`);
+        }
+        if (rankIdx >= 1) {
+          const stunSec = formatFormulaNumber(NIGHTSWALLOW_R_LV12_STUN_TICKS / SIM_TICK_RATE);
+          noteParts.push(`12级眩晕 ${stunSec}s`);
+        }
       }
       if (def.id === 'starspark_w') {
         noteParts.push(`每跳约 ${Math.round(rawSubtotal / STARSPARK_W_TOTAL_PULSES)}`);
@@ -884,6 +938,14 @@ export function formatSkillFormula(
             SIM_TICK_RATE,
         );
         noteParts.push(`${durSec}s全队无敌`);
+        if (rankIdx >= 1) {
+          const lv12TowerShield = Math.round(
+            (LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE +
+              LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * safeAp) *
+              emberTowerMult,
+          );
+          noteParts.push(`12级护塔约 ${lv12TowerShield}`);
+        }
       }
       if (def.id === 'tidebreaker_e') {
         const markHeal = Math.round(
@@ -898,7 +960,8 @@ export function formatSkillFormula(
         if (
           def.id === 'ironwall_w' ||
           def.id === 'lanternkeeper_w' ||
-          def.id === 'duskbell_w'
+          def.id === 'duskbell_w' ||
+          (def.id === 'lanternkeeper_r' && rankIdx >= 1)
         ) {
           noteParts.push(`含祝祷 +${heroPct}/护塔+${towerPct}`);
         } else {
@@ -1106,7 +1169,8 @@ export function formatPassiveFormula(
       const slowSec = formatFormulaNumber(DUSKBELL_PASSIVE_SLOW_TICKS / SIM_TICK_RATE);
       const drPerStackPct = formatPercentRatio(DUSKBELL_PASSIVE_DR_PER_STACK);
       const guardDrPct = formatPercentRatio(DUSKBELL_PASSIVE_GUARD_DR);
-      const formulaText = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 施法/受${DUSKBELL_PASSIVE_HITS_PER_STACK}击叠层每层+${drPerStackPct}减伤 · 刷新盾+${guardDrPct}护体减伤 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s）`;
+      const shieldHpPct = formatPercentRatio(DUSKBELL_PASSIVE_SHIELD_HP_RATIO);
+      const formulaText = `每层钟波：${DUSKBELL_PASSIVE_BASE} + ${DUSKBELL_PASSIVE_LEVEL_DAMAGE}×等级 + ${formatPercentRatio(DUSKBELL_PASSIVE_HP_RATIO)} 最大生命 + ${formatPercentRatio(DUSKBELL_PASSIVE_AP_RATIO)} 法强（${DUSKBELL_PASSIVE_RADIUS}码 · 施法/受${DUSKBELL_PASSIVE_HITS_PER_STACK}击叠层每层+${drPerStackPct}减伤 · 护盾 ${DUSKBELL_PASSIVE_SHIELD_BASE}+${shieldHpPct}最大生命×1/1.35/1.7+${guardDrPct}护体减伤 · 满${DUSKBELL_MAX_CHIME_STACKS}层+${slowPct}减速${slowSec}s）`;
       if (!safeStats) {
         return { formulaText, tone: 'magic' };
       }
