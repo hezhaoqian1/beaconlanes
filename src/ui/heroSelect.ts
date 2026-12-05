@@ -2047,6 +2047,12 @@ export function renderInspectedDossierHtml(
           ? ` style="--bl-hs-build-acc:${activeBuildAcc}"`
           : '';
         const orderBadgeHtml = `<span class="bl-hs-item-order${isPathExclusive ? ' bl-hs-item-order--exclusive' : ''}" data-testid="rec-item-order-${escapeHtml(rec.itemId)}">#${order}</span>`;
+        const passiveName = (rec.item.passiveName ?? '').trim();
+        const passiveTagHtml = passiveName
+          ? `<span class="bl-hs-item-passive${isPathExclusive ? ' bl-hs-item-passive--exclusive' : ''}" data-testid="rec-item-passive-${escapeHtml(rec.itemId)}" title="${escapeHtml(passiveTooltip || passiveName)}">${isPathExclusive ? '变阵·' : ''}${escapeHtml(passiveName)}</span>`
+          : isPathExclusive
+            ? `<span class="bl-hs-item-passive bl-hs-item-passive--exclusive" data-testid="rec-item-passive-${escapeHtml(rec.itemId)}">变阵件</span>`
+            : '';
 
         return `<div class="${cardClass}"${cardStyleAttr} title="${escapeHtml(fullTitle)}" data-testid="rec-item-${escapeHtml(rec.itemId)}"${isPathExclusive ? ' data-route-exclusive="1"' : ''}>
           <div class="bl-hs-item-icon">${renderItemIconSvg(rec.item.iconShape, rec.accentColor, rec.item.tier)}</div>
@@ -2054,6 +2060,7 @@ export function renderInspectedDossierHtml(
             <div class="bl-hs-item-top">
               ${orderBadgeHtml}
               <span class="bl-hs-item-name">${escapeHtml(rec.item.name)}</span>
+              ${passiveTagHtml}
               <span class="bl-hs-item-stats">${escapeHtml(rec.statSummary)}</span>
               <span class="bl-hs-item-cost">${formatCompactNumber(rec.totalCost)}g</span>
             </div>
