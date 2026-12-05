@@ -2406,6 +2406,24 @@ describe('SoundEngine', () => {
     expect(fakeCtx.oscillators.length).toBe(osc0 + 15);
     expect(engine.triggerAlertCue('item_unyielding_proc', 560)).toBe(false);
 
+    // Pause volume preview chime: 2 oscillators, 0.14s cooldown, silent when muted or volumePct === 0
+    fakeCtx.currentTime = 4.0;
+    expect(engine.triggerAlertCue('ui_volume_preview', 600)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 17);
+    fakeCtx.currentTime = 4.05;
+    expect(engine.triggerAlertCue('ui_volume_preview', 603)).toBe(false);
+    fakeCtx.currentTime = 4.16;
+    expect(engine.triggerAlertCue('ui_volume_preview', 610)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 19);
+
+    engine.setMuted(true);
+    fakeCtx.currentTime = 4.5;
+    expect(engine.triggerAlertCue('ui_volume_preview', 630)).toBe(false);
+    engine.setMuted(false);
+    engine.setVolumePct(0);
+    fakeCtx.currentTime = 4.8;
+    expect(engine.triggerAlertCue('ui_volume_preview', 648)).toBe(false);
+
     engine.dispose();
   });
 });

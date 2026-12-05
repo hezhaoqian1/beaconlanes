@@ -512,18 +512,48 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
       expect(sbOpen).toBe(false);
       getKey(87).isDown = false;
 
-      // M key still toggles mute cleanly while paused, and dragging volume slider >0 auto-unmutes
-      fireKey('KeyM');
-      expect(muted).toBe(true);
-
+      // M key still toggles mute cleanly while paused, and dragging volume slider >0 auto-unmutes & previews loudness
+      const alertCues: string[] = [];
       let volumePct = 100;
       (internal.soundEngine as Record<string, unknown>).setVolumePct = (pct: number) => {
-        volumePct = pct;
+        volumePct = Math.round(Math.max(0, Math.min(100, pct)));
       };
       (internal.soundEngine as Record<string, unknown>).getVolumePct = () => volumePct;
+      (internal.soundEngine as Record<string, unknown>).triggerAlertCue = (kind: string) => {
+        alertCues.push(kind);
+        return true;
+      };
+
+      fireKey('KeyM');
+      expect(muted).toBe(true);
+      expect(alertCues).toEqual([]);
+
       (internal.setAudioVolumePct as (pct: number) => void).call(scene, 70);
       expect(volumePct).toBe(70);
       expect(muted).toBe(false);
+      expect(alertCues).toEqual(['ui_volume_preview']);
+
+      // Repeated unchanged volumePct while unmuted skips duplicate preview; dragging to 0% stays silent
+      (internal.setAudioVolumePct as (pct: number) => void).call(scene, 70);
+      expect(alertCues).toEqual(['ui_volume_preview']);
+      (internal.setAudioVolumePct as (pct: number) => void).call(scene, 0);
+      expect(volumePct).toBe(0);
+      expect(alertCues).toEqual(['ui_volume_preview']);
+
+      // Unmuting at 0% emits no preview, while unmuting at >0% confirms sound restoration with one preview chime
+      fireKey('KeyM');
+      expect(muted).toBe(true);
+      fireKey('KeyM');
+      expect(muted).toBe(false);
+      expect(alertCues).toEqual(['ui_volume_preview']);
+
+      (internal.setAudioVolumePct as (pct: number) => void).call(scene, 65);
+      expect(alertCues).toEqual(['ui_volume_preview', 'ui_volume_preview']);
+      fireKey('KeyM');
+      expect(muted).toBe(true);
+      fireKey('KeyM');
+      expect(muted).toBe(false);
+      expect(alertCues).toEqual(['ui_volume_preview', 'ui_volume_preview', 'ui_volume_preview']);
 
       // P key resumes cleanly and remaining 15 ticks match unpaused baseline digest bit-for-bit!
       fireKey('KeyP');
