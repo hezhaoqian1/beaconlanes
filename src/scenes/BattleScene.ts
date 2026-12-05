@@ -1400,6 +1400,12 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     this.soundEngine.unlock();
+    if (lane === 'mid' && !this.latestView.activeLanes.includes('mid')) {
+      const altarPos = this.world.getAltarView?.()?.pos ?? TWIN_ALTAR_SPEC.pos;
+      this.hud?.notifyOnboardingAction?.('focused_lane');
+      this.peekPoint(altarPos, false);
+      return;
+    }
     // Focus on: (1) furthest-down enemy in that lane, (2) deepest destroyed tower gap,
     // (3) outermost living tower, or (4) lane midpoint
     let focus: Vec2 | null = null;
@@ -1438,7 +1444,8 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTarget = { x: focus.x, y: focus.y };
     this.lanePeekHold = false;
     this.lanePeekTimer = LANE_PEEK_DURATION;
-    this.hud.notifyOnboardingAction('focused_lane');
+    this.hud?.notifyOnboardingAction?.('focused_lane');
+    this.hud?.pingMinimapPoint?.(this.lanePeekTarget, this.latestView.tick);
   }
 
   private peekPoint(pos: Vec2, hold = false): void {
@@ -1452,6 +1459,9 @@ export class BattleScene extends Phaser.Scene {
     };
     this.lanePeekHold = hold;
     this.lanePeekTimer = LANE_PEEK_DURATION;
+    if (!hold) {
+      this.hud?.pingMinimapPoint?.(this.lanePeekTarget, this.latestView.tick);
+    }
   }
 
   private recenterCamera(): void {
@@ -2061,8 +2071,8 @@ export class BattleScene extends Phaser.Scene {
       if (activeLanes.includes('mid')) {
         this.peekLane('mid');
       } else {
-        this.hud.notifyOnboardingAction('focused_lane');
-        this.peekPoint(TWIN_ALTAR_SPEC.pos, false);
+        this.hud?.notifyOnboardingAction?.('focused_lane');
+        this.peekPoint(this.world.getAltarView?.()?.pos ?? TWIN_ALTAR_SPEC.pos, false);
       }
     } else {
       const targetLane = activeLanes.includes('right')
@@ -2292,6 +2302,9 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.setMuted(nextMuted);
     this.hud.setMuted(nextMuted);
     this.pauseOverlay?.setMuted(nextMuted);
+    if (!nextMuted && (this.soundEngine.getVolumePct?.() ?? 100) > 0) {
+      this.soundEngine.triggerAlertCue?.('ui_volume_preview', this.latestView.tick);
+    }
   }
 
   private setAudioVolumePct(volumePct: number): void {
@@ -2299,14 +2312,19 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     this.soundEngine.unlock();
+    const prevPct = this.soundEngine.getVolumePct();
+    const wasMuted = this.soundEngine.isMuted();
     this.soundEngine.setVolumePct(volumePct);
     const actualPct = this.soundEngine.getVolumePct();
-    if (actualPct > 0 && this.soundEngine.isMuted()) {
+    if (actualPct > 0 && wasMuted) {
       this.soundEngine.setMuted(false);
       this.hud.setMuted(false);
       this.pauseOverlay?.setMuted(false);
     }
     this.pauseOverlay?.setVolumePct(actualPct);
+    if (actualPct > 0 && (actualPct !== prevPct || wasMuted)) {
+      this.soundEngine.triggerAlertCue?.('ui_volume_preview', this.latestView.tick);
+    }
   }
 
   private buildAimPreview(): AimPreviewState | null {

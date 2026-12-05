@@ -3086,6 +3086,7 @@ export class M0Hud {
       const pill = document.createElement('button');
       pill.type = 'button';
       pill.className = 'bl-hud-lane-pill';
+      pill.dataset.lane = lane;
       pill.textContent = `${LANE_LABELS[lane]}\n稳固`;
       pill.title = `点击或按 ${lanePillHotkeys[lane]} 切镜查看${LANE_LABELS[lane]}防线`;
       this.bindListener(pill, 'click', () => {
@@ -4554,6 +4555,16 @@ export class M0Hud {
     }
   }
 
+  pingMinimapPoint(pos: Vec2, tick?: number): void {
+    if (this.destroyed || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      return;
+    }
+    this.minimapPingPos = { x: pos.x, y: pos.y };
+    this.minimapPingTick =
+      typeof tick === 'number' && Number.isFinite(tick) ? tick : this.lastObservedTick;
+    this.minimapFrameSkip = 0;
+  }
+
   setItemPassivesSnapshot(snapshot: ItemPassivesHudSnapshot | null): void {
     if (this.destroyed) {
       return;
@@ -4703,13 +4714,17 @@ export class M0Hud {
       stateClass = 'is-visible is-contested';
       label = '⚔ 星坛争夺中';
       meta = `${altar.control >= 0 ? '友' : '敌'} ${pct}%`;
-    } else if (altar.control > 0.5) {
+    } else if (altar.active && altar.allyHeroesInside > 0 && altar.control >= 1) {
       stateClass = 'is-visible is-ally';
       label = '✦ 占领星坛中';
       meta = `友方 ${pct}%`;
-    } else if (altar.control < -0.5) {
+    } else if (altar.active && altar.enemiesInside > 0 && altar.control <= -35) {
       stateClass = 'is-visible is-enemy';
       label = '⚠ 敌袭星坛';
+      meta = `夜潮 ${pct}%`;
+    } else if (altar.active && altar.enemiesInside > 0 && altar.control <= -1) {
+      stateClass = 'is-visible';
+      label = '✦ 星渊古坛';
       meta = `夜潮 ${pct}%`;
     }
     const key = `${stateClass}|${label}|${meta}`;
@@ -5631,6 +5646,18 @@ export class M0Hud {
         pill.classList.toggle('is-critical', status.urgency === 'critical');
       } else if (isMultiLane && lane === 'mid' && this.currentAltarView) {
         const av = this.currentAltarView;
+        const enemyCapturing =
+          av.active &&
+          av.owner === 'neutral' &&
+          !av.contested &&
+          av.enemiesInside > 0 &&
+          av.control <= -35;
+        const allyCapturing =
+          av.active &&
+          av.owner === 'neutral' &&
+          !av.contested &&
+          av.allyHeroesInside > 0 &&
+          av.control >= 35;
         const altarTag =
           av.owner === 'ally'
             ? '共鸣'
@@ -5638,7 +5665,7 @@ export class M0Hud {
               ? '失守!'
               : av.contested
                 ? '争夺'
-                : av.control < -0.5
+                : enemyCapturing
                   ? '敌袭!'
                   : av.active
                     ? '中立'
@@ -5649,8 +5676,10 @@ export class M0Hud {
           pill.textContent = pillText;
           pill.title = '点击或按 F2 切镜查看中轴星坛';
         }
-        pill.classList.toggle('is-pressure', av.contested || av.control > 0.5);
-        pill.classList.toggle('is-critical', av.owner === 'enemy' || av.control < -0.5);
+        const isCritical = av.owner === 'enemy' || enemyCapturing;
+        const isPressure = !isCritical && av.owner === 'neutral' && (av.contested || allyCapturing);
+        pill.classList.toggle('is-pressure', isPressure);
+        pill.classList.toggle('is-critical', isCritical);
       }
 
       // 3. Screen-edge offscreen lane / Boss / Map-2 Astral Altar & Beacon danger warnings
@@ -7673,6 +7702,8 @@ export class M0Hud {
         ctx.moveTo(px, py - 3.5);
         ctx.lineTo(px, py + 3.5);
         ctx.stroke();
+      } else if (!this.minimapDragging && (pingAge < 0 || pingAge > MINIMAP_PING_TICKS)) {
+        this.minimapPingPos = null;
       }
     }
 

@@ -2440,4 +2440,198 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       }
     });
   });
+
+  it('draws and expires M0Hud pingMinimapPoint crosshairs immediately and enforces [-100,+100] scale on Map-2 altar lane pill', () => {
+    withFakeDom(({ body }) => {
+      const twinWorld = new SimWorld({
+        seed: 20261251,
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+        companionLanes: ['left', 'right'],
+      });
+      const baseView = twinWorld.getReadOnlyWorldView();
+      const baseAltar = twinWorld.getAltarView()!;
+
+      const gWin = globalThis as unknown as { window?: unknown };
+      const hadWin = 'window' in gWin;
+      const prevWin = gWin.window;
+      gWin.window = {
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        devicePixelRatio: 1,
+      };
+
+      const hud = new M0Hud(
+        {
+          onCastSkill: () => {},
+          onStartWaveEarly: () => {},
+          onRepairTower: () => {},
+          onToggleMute: () => {},
+          onRestart: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+
+      const strokes: string[] = [];
+      let strokeStyle = '';
+      let fillStyle = '';
+      const mockCtx = {
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: string) {
+          strokeStyle = v;
+        },
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: string) {
+          fillStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        save: () => {},
+        restore: () => {},
+        setTransform: () => {},
+        clearRect: () => {},
+        fillRect: () => {},
+        strokeRect: () => {
+          strokes.push(strokeStyle);
+        },
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        fill: () => {},
+        stroke: () => {
+          strokes.push(strokeStyle);
+        },
+        setLineDash: () => {},
+      };
+      (hud as unknown as { minimapCtx: unknown }).minimapCtx = mockCtx;
+
+      try {
+        // 1. Baseline has no reconnaissance crosshair ping (minimapFrameSkip 0 -> drawn -> 1)
+        hud.update({ ...baseView, tick: 10 }, []);
+        expect(strokes.length).toBeGreaterThan(0);
+        expect(strokes.some((s) => s.startsWith('rgba(255, 227, 153,'))).toBe(false);
+
+        // NaN coordinates are ignored even across an actual drawn minimap frame (skip 1 skipped -> 2 drawn -> 3)
+        hud.pingMinimapPoint({ x: Number.NaN, y: 820 }, 11);
+        strokes.length = 0;
+        hud.update({ ...baseView, tick: 11 }, []);
+        hud.update({ ...baseView, tick: 12 }, []);
+        expect(strokes.length).toBeGreaterThan(0);
+        expect(strokes.some((s) => s.startsWith('rgba(255, 227, 153,'))).toBe(false);
+
+        // minimapFrameSkip is now odd (3, which would skip under 30Hz cadence);
+        // valid pingMinimapPoint resets frameSkip to 0 so the very next single update draws immediately
+        hud.pingMinimapPoint({ x: 600, y: 820 }, 13);
+        strokes.length = 0;
+        hud.update({ ...baseView, tick: 13 }, []);
+        expect(strokes.some((s) => s.startsWith('rgba(255, 227, 153,'))).toBe(true);
+
+        // After MINIMAP_PING_TICKS (72), ping expires and clears cleanly
+        strokes.length = 0;
+        hud.update({ ...baseView, tick: 100 }, []);
+        hud.update({ ...baseView, tick: 101 }, []);
+        expect(strokes.some((s) => s.startsWith('rgba(255, 227, 153,'))).toBe(false);
+
+        // reset() clears an active ping before expiration
+        hud.pingMinimapPoint({ x: 240, y: 500 }, 105);
+        hud.reset();
+        strokes.length = 0;
+        hud.update({ ...baseView, tick: 106 }, []);
+        expect(strokes.some((s) => s.startsWith('rgba(255, 227, 153,'))).toBe(false);
+
+        // 2. Map-2 top-right altar lane pill respects [-100, +100] scale and enemiesInside/allyHeroesInside guards
+        const midPill = body.findFirst(
+          (el) => el.classList.contains('bl-hud-lane-pill') && el.dataset.lane === 'mid',
+        )!;
+        expect(midPill).not.toBeNull();
+
+        // Mild -10 drift or stale -60 decay with 0 enemies inside must NOT scream danger crimson
+        hud.setAltarView({
+          ...baseAltar,
+          active: true,
+          owner: 'neutral',
+          contested: false,
+          control: -10,
+          enemiesInside: 1,
+          allyHeroesInside: 0,
+        });
+        hud.update({ ...baseView, tick: 120 }, []);
+        expect(midPill.textContent).toBe('星坛 中立');
+        expect(midPill.classList.contains('is-critical')).toBe(false);
+
+        hud.setAltarView({
+          ...baseAltar,
+          active: true,
+          owner: 'neutral',
+          contested: false,
+          control: -60,
+          enemiesInside: 0,
+          allyHeroesInside: 0,
+        });
+        hud.update({ ...baseView, tick: 122 }, []);
+        expect(midPill.textContent).toBe('星坛 中立');
+        expect(midPill.classList.contains('is-critical')).toBe(false);
+
+        // Active enemy capture <= -35 with enemies inside turns pill critical "星坛 敌袭!"
+        hud.setAltarView({
+          ...baseAltar,
+          active: true,
+          owner: 'neutral',
+          contested: false,
+          control: -40,
+          enemiesInside: 2,
+          allyHeroesInside: 0,
+        });
+        hud.update({ ...baseView, tick: 124 }, []);
+        expect(midPill.textContent).toBe('星坛 敌袭!');
+        expect(midPill.classList.contains('is-critical')).toBe(true);
+        expect(midPill.classList.contains('is-pressure')).toBe(false);
+
+        // When ally contests an altar already at control <= -35, contested state takes priority:
+        // pill shows amber "星坛 争夺" with is-pressure=true and is-critical=false (strictly mutually exclusive)
+        hud.setAltarView({
+          ...baseAltar,
+          active: true,
+          owner: 'neutral',
+          contested: true,
+          control: -40,
+          enemiesInside: 2,
+          allyHeroesInside: 1,
+        });
+        hud.update({ ...baseView, tick: 125 }, []);
+        expect(midPill.textContent).toBe('星坛 争夺');
+        expect(midPill.classList.contains('is-pressure')).toBe(true);
+        expect(midPill.classList.contains('is-critical')).toBe(false);
+
+        // Ally-owned altar shows "星坛 共鸣" with neither pressure nor critical flag even while hero stands inside
+        hud.setAltarView({
+          ...baseAltar,
+          active: true,
+          owner: 'ally',
+          contested: false,
+          control: 100,
+          enemiesInside: 0,
+          allyHeroesInside: 1,
+        });
+        hud.update({ ...baseView, tick: 126 }, []);
+        expect(midPill.textContent).toBe('星坛 共鸣');
+        expect(midPill.classList.contains('is-pressure')).toBe(false);
+        expect(midPill.classList.contains('is-critical')).toBe(false);
+      } finally {
+        hud.destroy();
+        if (hadWin) gWin.window = prevWin;
+        else delete gWin.window;
+      }
+    });
+  });
 });

@@ -35,6 +35,7 @@ export type AudioCueKind =
   | 'hero_revived'
   | 'item_lifeline_proc'
   | 'item_unyielding_proc'
+  | 'ui_volume_preview'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -79,6 +80,7 @@ export type AlertAudioCueKind =
   | 'hero_revived'
   | 'item_lifeline_proc'
   | 'item_unyielding_proc'
+  | 'ui_volume_preview'
   | 'lane_leak'
   | 'sanctuary_cast'
   | 'sanctuary_deflect'
@@ -243,6 +245,7 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   hero_revived: 0.5,
   item_lifeline_proc: 1.0,
   item_unyielding_proc: 1.0,
+  ui_volume_preview: 0.14,
   lane_leak: 5.5,
   sanctuary_cast: 0.25,
   sanctuary_deflect: 0.18,
@@ -288,6 +291,7 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   hero_revived: { gain: 0.86, priority: 74 },
   item_lifeline_proc: { gain: 0.96, priority: 90 },
   item_unyielding_proc: { gain: 0.86, priority: 78 },
+  ui_volume_preview: { gain: 0.72, priority: 70 },
   lane_leak: { gain: 0.9, priority: 88 },
   sanctuary_cast: { gain: 0.94, priority: 86 },
   sanctuary_deflect: { gain: 0.85, priority: 74 },
@@ -1122,6 +1126,8 @@ export class SoundEngine {
           return this.playItemLifelineProc(ctx, bus, t0, gain);
         case 'item_unyielding_proc':
           return this.playItemUnyieldingProc(ctx, bus, t0, gain);
+        case 'ui_volume_preview':
+          return this.playUiVolumePreview(ctx, bus, t0, gain);
         case 'lane_leak':
           return this.playLaneLeak(ctx, bus, t0, gain);
         case 'sanctuary_cast':
@@ -2360,6 +2366,32 @@ export class SoundEngine {
       });
     }
     return 0.54;
+  }
+
+  private playUiVolumePreview(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Crisp bronze-chime fifth (A4 -> E5) for pause volume slider & unmute loudness preview
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.15,
+      freqStart: 440.0,
+      peakGain: 0.13 * gain,
+      attack: 0.008,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.035,
+      duration: 0.18,
+      freqStart: 659.25,
+      peakGain: 0.11 * gain,
+      attack: 0.008,
+    });
+    return 0.22;
   }
 
   private playWaveStart(
