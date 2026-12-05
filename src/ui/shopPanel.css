@@ -533,6 +533,7 @@
   padding-left: 7px;
   border-left: 2px solid var(--bl-build-accent, var(--bl-shop-brass));
   min-width: 0;
+  overflow: hidden;
 }
 
 .bl-shop-build-summary-text {
@@ -950,6 +951,24 @@
   color: #86efac;
 }
 
+.bl-shop-badge--inplace {
+  border-color: rgba(52, 211, 153, 0.85);
+  background: rgba(16, 185, 129, 0.22);
+  color: #a7f3d0;
+  font-variant-numeric: tabular-nums;
+}
+
+.bl-shop-card-lock-tag {
+  padding: 0 4px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.35;
+  color: #ffd09b;
+  background: rgba(255, 170, 92, 0.14);
+  border: 1px solid rgba(255, 170, 92, 0.45);
+  white-space: nowrap;
+}
+
 .bl-shop-badge--rebate {
   border-color: rgba(76, 232, 169, 0.72);
   background: rgba(76, 232, 169, 0.16);
@@ -1096,6 +1115,22 @@
 
 .bl-shop-tree-progress--active {
   color: #86efac;
+}
+
+.bl-shop-comp-status--inplace {
+  color: #6ee7b7;
+  font-weight: 700;
+}
+
+.bl-shop-inplace-hint {
+  padding: 4px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.32;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  font-variant-numeric: tabular-nums;
 }
 
 .bl-shop-tree-svg-wrap {
@@ -1614,6 +1649,11 @@
 .bl-shop-inventory-hint {
   font-size: 11px;
   color: var(--bl-shop-muted);
+}
+
+.bl-shop-inventory-hint--inplace {
+  color: #86efac;
+  font-weight: 700;
 }
 
 .bl-shop-inventory-grid {

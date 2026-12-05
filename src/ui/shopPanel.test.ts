@@ -5003,4 +5003,195 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       else g.HTMLElement = prevHtmlElement;
     }
   });
+
+  it('Slice I5: guides 6/6 full-bag in-place crafting (6→6 & 6→5), prevents panic-selling, and clarifies unbuyable catalog reasons', () => {
+    // 1. 6/6 holding 1 component (iron_blade) -> gale_recurve crafts in-place (6→6); missing swift_bowstring cannot be bought singly
+    const fullOneCompVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: [
+        'iron_blade',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(fullOneCompVm.usedSlots).toBe(6);
+    expect(fullOneCompVm.selectedDetail.resultingSlotCount).toBe(6);
+    expect(fullOneCompVm.recipeTree?.resultingSlotCount).toBe(6);
+    expect(fullOneCompVm.selectedDetail.canBuy).toBe(true);
+
+    const oneCompDetailHtml = renderShopDetailHtml(fullOneCompVm);
+    expect(oneCompDetailHtml).toContain('data-testid="shop-detail-inplace-badge">原位合成 6→6</span>');
+    expect(oneCompDetailHtml).toContain('原位合成(6→6)');
+    expect(oneCompDetailHtml).toContain('data-testid="recipe-inplace-hint"');
+    expect(oneCompDetailHtml).toContain('满格免卖散件：已持 1 件部件');
+    expect(oneCompDetailHtml).toContain('满格免单买 · 点下方直合');
+    expect(oneCompDetailHtml).toContain('>下方原位直合</button>');
+    expect(oneCompDetailHtml).toContain('无需 70% 折价出售');
+    expect(oneCompDetailHtml).toContain('一键合成 · 追风反曲弓（实付 850g · 原位6→6）');
+    expect(oneCompDetailHtml).toContain('data-testid="shop-buy-cta" aria-disabled="false"');
+
+    // 2. 6/6 holding both components (iron_blade + swift_bowstring) -> gale_recurve frees 1 slot (6→5)
+    const fullTwoCompVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: [
+        'iron_blade',
+        'swift_bowstring',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(fullTwoCompVm.selectedDetail.resultingSlotCount).toBe(5);
+    expect(fullTwoCompVm.recipeTree?.resultingSlotCount).toBe(5);
+
+    const twoCompDetailHtml = renderShopDetailHtml(fullTwoCompVm);
+    expect(twoCompDetailHtml).toContain('data-testid="shop-detail-inplace-badge">合1腾1格 6→5</span>');
+    expect(twoCompDetailHtml).toContain('合1腾1格(6→5)');
+    expect(twoCompDetailHtml).toContain('满格免卖散件：已持 2 件部件');
+    expect(twoCompDetailHtml).toContain('一键合成 · 追风反曲弓（实付 550g · 腾1格6→5）');
+
+    // 3. 6/6 holding 1 component but short on gold -> still tells player NOT to panic-sell!
+    const fullShortGoldVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [
+        'iron_blade',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(fullShortGoldVm.selectedDetail.canBuy).toBe(false);
+    expect(fullShortGoldVm.selectedDetail.cannotBuyReason).toBe('insufficient_gold');
+    const shortGoldDetailHtml = renderShopDetailHtml(fullShortGoldVm);
+    expect(shortGoldDetailHtml).toContain('data-testid="shop-detail-inplace-badge">原位合成 6→6</span>');
+    expect(shortGoldDetailHtml).toContain('追风反曲弓 · 差 350g（够钱可原位6→6）');
+    expect(shortGoldDetailHtml).toContain('data-testid="recipe-inplace-hint"');
+    expect(shortGoldDetailHtml).toContain('>下方原位直合</button>');
+
+    // 4. 6/6 holding 0 components of gale_recurve -> NO misleading in-place craft badge/hint
+    const fullZeroCompVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: [
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(fullZeroCompVm.selectedDetail.resultingSlotCount).toBe(7);
+    const zeroCompDetailHtml = renderShopDetailHtml(fullZeroCompVm);
+    expect(zeroCompDetailHtml).not.toContain('shop-detail-inplace-badge');
+    expect(zeroCompDetailHtml).not.toContain('recipe-inplace-hint');
+    expect(zeroCompDetailHtml).not.toContain('下方原位直合');
+
+    // 5. Basic-item builds-into cards at 6/6 show 原位6→6 (1 comp) & 腾1格6→5 (2 comps)
+    const basicFullBagVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: [
+        'iron_blade',
+        'swift_bowstring',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'iron_blade',
+    });
+    const galeUp = basicFullBagVm.buildsInto.find((u) => u.itemId === 'gale_recurve')!;
+    const breakerUp = basicFullBagVm.buildsInto.find((u) => u.itemId === 'breaker_greatsword')!;
+    expect(galeUp.resultingSlotCount).toBe(5);
+    expect(breakerUp.resultingSlotCount).toBe(6);
+    const basicFullHtml = renderShopDetailHtml(basicFullBagVm);
+    expect(basicFullHtml).toContain('data-testid="upgrade-inplace-gale_recurve">腾1格6→5</span>');
+    expect(basicFullHtml).toContain('data-testid="upgrade-inplace-breaker_greatsword">原位6→6</span>');
+    expect(basicFullHtml).toContain('合1腾1格(6→5)，无需卖散件');
+    expect(basicFullHtml).toContain('原位合成(6→6)，无需卖散件');
+
+    // 6. Inventory bar guidance: 6/6 with basic items (open & locked) vs 6/6 all finished items
+    const invBasicOpenHtml = renderShopInventoryBarHtml(fullOneCompVm);
+    expect(invBasicOpenHtml).toContain('bl-shop-inventory-hint--inplace');
+    expect(invBasicOpenHtml).toContain('满格免急卖（出售仅返 70%）');
+    expect(invBasicOpenHtml).toContain('6→6 / 6→5');
+
+    const invBasicLockedHtml = renderShopInventoryBarHtml(
+      buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 1200,
+        inventory: fullOneCompVm.inventory,
+        selectedItemId: 'gale_recurve',
+        shopAccessible: false,
+      }),
+    );
+    expect(invBasicLockedHtml).toContain('备战期可用散件直接原位合成，无需 70% 折价出售');
+
+    const invAllFinishedHtml = renderShopInventoryBarHtml(
+      buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 1200,
+        inventory: [
+          'strider_greaves',
+          'gale_recurve',
+          'breaker_greatsword',
+          'crimson_cleaver',
+          'warden_mantle',
+          'bastion_aegis',
+        ],
+        selectedItemId: 'gale_recurve',
+      }),
+    );
+    expect(invAllFinishedHtml).not.toContain('bl-shop-inventory-hint--inplace');
+    expect(invAllFinishedHtml).toContain('背包已满（6/6 全成品）');
+
+    // 7. Catalog cards: clear unbuyable titles, 满格 lock tag, 5/6→5 NOT mislabeled as 6→5, and .map() index safety
+    const galeCard6to5 = fullTwoCompVm.filteredItems.find((e) => e.itemId === 'gale_recurve')!;
+    const galeCardHtml = renderCatalogCardHtml(galeCard6to5, { usedSlots: 6, maxSlots: 6 });
+    expect(galeCardHtml).toContain('双击合1腾1格(6→5) 追风反曲弓（实付 550g，无需卖散件）');
+    expect(galeCardHtml).not.toContain('shop-card-reason-gale_recurve');
+
+    const fullZeroGaleCard = fullZeroCompVm.filteredItems.find((e) => e.itemId === 'gale_recurve')!;
+    const fullZeroGaleHtml = renderCatalogCardHtml(fullZeroGaleCard, { usedSlots: 6, maxSlots: 6 });
+    expect(fullZeroGaleHtml).toContain('背包已满（6/6）且未持有合成部件，需先腾出 1 格才可购买');
+    expect(fullZeroGaleHtml).toContain('data-testid="shop-card-reason-gale_recurve">满格</span>');
+
+    const fullZeroBasicCard = fullZeroCompVm.filteredItems.find((e) => e.itemId === 'iron_blade')!;
+    const fullZeroBasicHtml = renderCatalogCardHtml(fullZeroBasicCard, { usedSlots: 6, maxSlots: 6 });
+    expect(fullZeroBasicHtml).toContain('无法单买散件；点击查看 2 合 1 去向（已有部件可原位合成）');
+    expect(fullZeroBasicHtml).toContain('data-testid="shop-card-reason-iron_blade">满格</span>');
+
+    const fiveOfSixVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: ['iron_blade', 'oak_buckler', 'oak_buckler', 'oak_buckler', 'oak_buckler'],
+      selectedItemId: 'gale_recurve',
+    });
+    const fiveGale = fiveOfSixVm.filteredItems.find((e) => e.itemId === 'gale_recurve')!;
+    expect(fiveGale.resultingSlotCount).toBe(5);
+    const fiveGaleHtml = renderCatalogCardHtml(fiveGale, { usedSlots: 5, maxSlots: 6 });
+    expect(fiveGaleHtml).not.toContain('原位');
+    expect(fiveGaleHtml).not.toContain('腾1格');
+
+    // Guard against Array.prototype.map(renderCatalogCardHtml) passing numeric index as 2nd argument
+    const mappedHtml = [galeCard6to5].map(
+      renderCatalogCardHtml as unknown as (e: typeof galeCard6to5, idx: number) => string,
+    )[0]!;
+    expect(mappedHtml).not.toContain('原位');
+    expect(mappedHtml).not.toContain('腾1格');
+  });
 });

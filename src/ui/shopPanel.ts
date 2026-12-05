@@ -280,6 +280,7 @@ export interface BasicUpgradeOptionViewModel {
   readonly hasMobilityConflict: boolean;
   readonly cannotBuyReason?: PurchaseFailureReason;
   readonly goldShortfall: number;
+  readonly resultingSlotCount: number;
 }
 
 export interface SelectedItemDetailViewModel {
@@ -298,6 +299,7 @@ export interface SelectedItemDetailViewModel {
   readonly canBuy: boolean;
   readonly cannotBuyReason?: PurchaseFailureReason;
   readonly goldShortfall: number;
+  readonly resultingSlotCount: number;
   readonly statLabels: readonly string[];
   readonly recipeTree: RecipeTreeViewModel | null;
   readonly buildsInto: readonly BasicUpgradeOptionViewModel[];
@@ -852,6 +854,7 @@ function buildBasicUpgradesViewModel(
       hasMobilityConflict,
       ...(tree.reason !== undefined ? { cannotBuyReason: tree.reason } : {}),
       goldShortfall,
+      resultingSlotCount: tree.resultingSlotCount,
     });
   }
 
@@ -1296,6 +1299,7 @@ export function buildShopPanelViewModel(
       ? { cannotBuyReason: selectedEntry.cannotBuyReason }
       : {}),
     goldShortfall: selectedEntry.goldShortfall,
+    resultingSlotCount: selectedEntry.resultingSlotCount,
     statLabels: formatItemStats(selectedDef.stats),
     recipeTree,
     buildsInto,
@@ -1585,7 +1589,71 @@ function describeCompactFailureReason(
   }
 }
 
-export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
+interface FullBagInPlaceCraftInfo {
+  readonly freesSlot: boolean;
+  readonly slotTransition: string;
+  readonly shortBadge: string;
+  readonly detailBadge: string;
+  readonly compactPhrase: string;
+  readonly ctaTag: string;
+}
+
+function resolveFullBagInPlaceCraftInfo(
+  usedSlots: number,
+  maxSlots: number,
+  isFinished: boolean,
+  savedGold: number,
+  resultingSlotCount: number,
+): FullBagInPlaceCraftInfo | null {
+  if (
+    !isFinished ||
+    usedSlots < maxSlots ||
+    savedGold <= 0 ||
+    resultingSlotCount > maxSlots
+  ) {
+    return null;
+  }
+  const freesSlot = resultingSlotCount < maxSlots;
+  const slotTransition = `${usedSlots}→${resultingSlotCount}`;
+  return {
+    freesSlot,
+    slotTransition,
+    shortBadge: freesSlot ? `腾1格${slotTransition}` : `原位${slotTransition}`,
+    detailBadge: freesSlot ? `合1腾1格 ${slotTransition}` : `原位合成 ${slotTransition}`,
+    compactPhrase: freesSlot ? `合1腾1格(${slotTransition})` : `原位合成(${slotTransition})`,
+    ctaTag: freesSlot ? `腾1格${slotTransition}` : `原位${slotTransition}`,
+  };
+}
+
+export interface RenderCatalogCardOptions {
+  readonly usedSlots?: number;
+  readonly maxSlots?: number;
+}
+
+export function renderCatalogCardHtml(
+  entry: ShopCatalogItemViewModel,
+  opts?: RenderCatalogCardOptions,
+): string {
+  const safeOpts = typeof opts === 'object' && opts !== null ? opts : undefined;
+  const usedSlots =
+    typeof safeOpts?.usedSlots === 'number' && Number.isFinite(safeOpts.usedSlots)
+      ? safeOpts.usedSlots
+      : undefined;
+  const maxSlots =
+    typeof safeOpts?.maxSlots === 'number' && Number.isFinite(safeOpts.maxSlots)
+      ? safeOpts.maxSlots
+      : MAX_INVENTORY_SLOTS;
+  const inPlaceInfo =
+    usedSlots !== undefined
+      ? resolveFullBagInPlaceCraftInfo(
+          usedSlots,
+          maxSlots,
+          entry.isFinished,
+          entry.savedGold,
+          entry.resultingSlotCount,
+        )
+      : null;
+
   const isDuplicateOwnedFinished = entry.isFinished && entry.ownedCount >= 1;
   const canSafeQuickBuy =
     entry.canBuy && !isDuplicateOwnedFinished && !entry.hasMobilityConflict;
@@ -1602,13 +1670,28 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
   ]
     .filter(Boolean)
     .join(' ');
-  const cardTitle = canSafeQuickBuy
-    ? `点击查看 · 双击快捷${entry.isFinished && entry.savedGold > 0 ? '合成' : '购买'} ${entry.item.name}（${entry.netCost}g）`
-    : isDuplicateOwnedFinished
-      ? `已持有 ${entry.item.name}（唯一被动不叠加，请于右侧详情确认）`
-      : entry.hasMobilityConflict
-        ? `背包已有鞋履移速装（移速不叠加，请于右侧详情确认）`
-        : `点击查看 ${entry.item.name} 合成路线`;
+  let cardTitle: string;
+  if (canSafeQuickBuy) {
+    cardTitle = inPlaceInfo
+      ? `点击查看 · 双击${inPlaceInfo.compactPhrase} ${entry.item.name}（实付 ${entry.netCost}g，无需卖散件）`
+      : `点击查看 · 双击快捷${entry.isFinished && entry.savedGold > 0 ? '合成' : '购买'} ${entry.item.name}（${entry.netCost}g）`;
+  } else if (isDuplicateOwnedFinished) {
+    cardTitle = `已持有 ${entry.item.name}（唯一被动不叠加，请于右侧详情确认）`;
+  } else if (entry.hasMobilityConflict) {
+    cardTitle = '背包已有鞋履移速装（移速不叠加，请于右侧详情确认）';
+  } else if (!entry.canBuy && entry.cannotBuyReason === 'inventory_full') {
+    cardTitle = entry.isBasic
+      ? `背包已满（${maxSlots}/${maxSlots}），无法单买散件；点击查看 2 合 1 去向（已有部件可原位合成）`
+      : `背包已满（${maxSlots}/${maxSlots}）且未持有合成部件，需先腾出 1 格才可购买`;
+  } else if (!entry.canBuy && entry.cannotBuyReason === 'insufficient_gold') {
+    cardTitle = inPlaceInfo
+      ? `金币不足（实付 ${entry.netCost}g，还差 ${entry.goldShortfall}g；够钱可${inPlaceInfo.compactPhrase}，无需卖散件）`
+      : `金币不足（净价 ${entry.netCost}g，还差 ${entry.goldShortfall}g）· 点击查看合成路线`;
+  } else if (!entry.canBuy && entry.cannotBuyReason === 'shop_unavailable') {
+    cardTitle = `战斗中营市暂锁 · 点击预览 ${entry.item.name} 合成路线（净价 ${entry.netCost}g）`;
+  } else {
+    cardTitle = `点击查看 ${entry.item.name} 合成路线`;
+  }
 
   const pipsHtml = entry.isFinished
     ? `<div class="bl-shop-comp-pips" title="已有合成部件 ${entry.ownedComponentCount}/${entry.totalComponentCount}">
@@ -1674,6 +1757,13 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
     entry.savedGold > 0
       ? `<span class="bl-shop-orig-price">${entry.fullCost}g</span>`
       : '';
+  const fullBagLockTag =
+    !entry.canBuy &&
+    entry.cannotBuyReason === 'inventory_full' &&
+    !isDuplicateOwnedFinished &&
+    !entry.hasMobilityConflict
+      ? `<span class="bl-shop-card-lock-tag" data-testid="shop-card-reason-${escapeHtml(entry.itemId)}">满格</span>`
+      : '';
 
   return `<button type="button" class="${classes}" data-action="select-item" data-catalog-card="1" data-item-id="${escapeHtml(entry.itemId)}" data-testid="shop-card-${escapeHtml(entry.itemId)}" title="${escapeHtml(cardTitle)}" aria-pressed="${entry.isSelected ? 'true' : 'false'}">
     <div class="bl-shop-item-icon">${renderItemIconSvg(entry.item.iconShape, entry.item.accentColor, entry.item.tier)}</div>
@@ -1689,6 +1779,7 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
         <div class="bl-shop-price-group">
           <span class="bl-shop-net-price${entry.canAfford ? '' : ' bl-shop-net-price--short'}">${entry.netCost}g</span>
           ${origPrice}
+          ${fullBagLockTag}
         </div>
         ${pipsHtml}
       </div>
@@ -1696,7 +1787,19 @@ export function renderCatalogCardHtml(entry: ShopCatalogItemViewModel): string {
   </button>`;
 }
 
-function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
+function renderFinishedRecipeSectionHtml(
+  tree: RecipeTreeViewModel,
+  usedSlots = 0,
+  maxSlots = MAX_INVENTORY_SLOTS,
+): string {
+  const inPlaceInfo = resolveFullBagInPlaceCraftInfo(
+    usedSlots,
+    maxSlots,
+    true,
+    tree.savedGold,
+    tree.resultingSlotCount,
+  );
+  const canInPlaceCraft = inPlaceInfo !== null && tree.ownedComponentCount > 0;
   const nodesHtml = tree.components
     .map((node) => {
       const nodeClasses = [
@@ -1710,6 +1813,12 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         .filter(Boolean)
         .join(' ');
 
+      const isInPlaceFullMissing =
+        !node.owned &&
+        !node.canQuickBuy &&
+        node.quickBuyReason === 'inventory_full' &&
+        canInPlaceCraft;
+
       const nameBadge = node.owned
         ? '<span class="bl-shop-comp-owned-badge">✓ 已拥有</span>'
         : `<span class="bl-shop-comp-cost-badge">${node.cost}g</span>`;
@@ -1717,12 +1826,16 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         ? node.matchedSlotIndex !== null
           ? `槽${node.matchedSlotIndex + 1} · 已折抵 ${node.cost}g`
           : `已拥有 · 已折抵 ${node.cost}g`
-        : node.hasMobilityConflict
-          ? `移速不叠 · 已有${node.mobilityConflictNames[0] ?? '鞋履'}`
-          : `未拥有 · 需补 ${node.cost}g`;
+        : isInPlaceFullMissing
+          ? '满格免单买 · 点下方直合'
+          : node.hasMobilityConflict
+            ? `移速不叠 · 已有${node.mobilityConflictNames[0] ?? '鞋履'}`
+            : `未拥有 · 需补 ${node.cost}g`;
       const statusClass = node.owned
         ? 'bl-shop-comp-status bl-shop-comp-status--owned'
-        : 'bl-shop-comp-status bl-shop-comp-status--missing';
+        : isInPlaceFullMissing
+          ? 'bl-shop-comp-status bl-shop-comp-status--inplace'
+          : 'bl-shop-comp-status bl-shop-comp-status--missing';
 
       const isInspectMain = node.owned || !node.canQuickBuy;
       const mainAction = isInspectMain
@@ -1733,12 +1846,16 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
         ? node.hasMobilityConflict
           ? `移速不叠加：已持有 ${node.mobilityConflictNames.join('、')}，重复购入 ${node.item.name}（${node.cost}g）不叠加移速`
           : `快捷购买 ${node.item.name}（${node.cost}g）`
-        : describeFailureReason(node.quickBuyReason, node.goldShortfall);
+        : isInPlaceFullMissing
+          ? `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——直接点下方按钮${inPlaceInfo.compactPhrase}`
+          : describeFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyLabel = node.canQuickBuy
         ? node.hasMobilityConflict
           ? `仍买 ${node.cost}g·移速不叠`
           : `快捷买单件 ${node.cost}g`
-        : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
+        : isInPlaceFullMissing
+          ? '下方原位直合'
+          : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyClasses =
         node.canQuickBuy && node.hasMobilityConflict
           ? 'bl-shop-comp-quickbuy bl-shop-primary-cta--warn'
@@ -1786,11 +1903,13 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
     '<span class="bl-shop-formula-op">+</span>',
   );
   const progressSummaryText =
-    tree.savedGold > 0
-      ? tree.missingComponents.length > 0
-        ? `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g · 含缺件直购）`
-        : `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g）`
-      : `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g（缺件可单买或直购）`;
+    canInPlaceCraft && inPlaceInfo
+      ? `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付 ${tree.netCost}g · ${inPlaceInfo.compactPhrase}`
+      : tree.savedGold > 0
+        ? tree.missingComponents.length > 0
+          ? `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g · 含缺件直购）`
+          : `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 实付差价 ${tree.netCost}g（已抵 ${tree.savedGold}g）`
+        : `已备齐 ${tree.ownedComponentCount}/${tree.totalComponentCount} · 总价 ${tree.fullCost}g（缺件可单买或直购）`;
   const progressSummaryClass =
     tree.savedGold > 0
       ? 'bl-shop-tree-progress bl-shop-tree-progress--active'
@@ -1800,6 +1919,10 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
     tree.savedGold > 0
       ? `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} · 实付 ${tree.netCost}g<em class="bl-shop-formula-saved">（已抵 ${tree.savedGold}g）</em></span>`
       : `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} ${tree.fullCost}g</span>`;
+  const inPlaceHintHtml =
+    canInPlaceCraft && inPlaceInfo
+      ? `<div class="bl-shop-inplace-hint" data-testid="recipe-inplace-hint">✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，直接点下方按钮即可${escapeHtml(inPlaceInfo.compactPhrase)}</div>`
+      : '';
 
   return `<div class="bl-shop-tree-section" data-testid="recipe-tree">
     <div class="bl-shop-tree-label">
@@ -1816,15 +1939,25 @@ function renderFinishedRecipeSectionHtml(tree: RecipeTreeViewModel): string {
       <span class="bl-shop-formula-op">=</span>
       ${resultChipHtml}
     </div>
+    ${inPlaceHintHtml}
   </div>`;
 }
 
 function renderBasicUpgradesSectionHtml(
   selectedItem: ItemDefinition,
   buildsInto: readonly BasicUpgradeOptionViewModel[],
+  usedSlots = 0,
+  maxSlots = MAX_INVENTORY_SLOTS,
 ): string {
   const cardsHtml = buildsInto
     .map((up) => {
+      const inPlaceInfo = resolveFullBagInPlaceCraftInfo(
+        usedSlots,
+        maxSlots,
+        true,
+        up.savedGold,
+        up.resultingSlotCount,
+      );
       const recStar =
         up.isNextRecommended && up.recommendedOrder !== null
           ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="upgrade-next-rec-${escapeHtml(up.itemId)}" title="当前路线第 ${up.recommendedOrder} 件 · 下一件推荐成品">★下件#${up.recommendedOrder}</span>`
@@ -1851,6 +1984,9 @@ function renderBasicUpgradesSectionHtml(
         up.savedGold > 0
           ? `<span class="bl-shop-badge bl-shop-badge--saved">已抵 ${up.savedGold}g</span>`
           : '';
+      const inPlaceBadge = inPlaceInfo
+        ? `<span class="bl-shop-badge bl-shop-badge--inplace" data-testid="upgrade-inplace-${escapeHtml(up.itemId)}">${escapeHtml(inPlaceInfo.shortBadge)}</span>`
+        : '';
       const origPrice =
         up.savedGold > 0
           ? `<span class="bl-shop-orig-price">${up.fullCost}g</span>`
@@ -1868,7 +2004,9 @@ function renderBasicUpgradesSectionHtml(
             : `直购 ${up.netCost}g`;
         const quickCraftTitle =
           up.savedGold > 0
-            ? `一键合成 ${up.item.name}（实付差价 ${up.netCost}g · 已抵 ${up.savedGold}g）`
+            ? inPlaceInfo
+              ? `一键合成 ${up.item.name}（实付差价 ${up.netCost}g · 已抵 ${up.savedGold}g · ${inPlaceInfo.compactPhrase}，无需卖散件）`
+              : `一键合成 ${up.item.name}（实付差价 ${up.netCost}g · 已抵 ${up.savedGold}g）`
             : `直接购买 ${up.item.name}（${up.netCost}g）`;
         const quickCraftClass =
           up.savedGold > 0
@@ -1878,6 +2016,7 @@ function renderBasicUpgradesSectionHtml(
       } else {
         let statusLabel: string;
         let statusWarn = false;
+        let statusTitleAttr = '';
         if (up.ownedCount > 0) {
           statusLabel = '已有';
           statusWarn = true;
@@ -1888,12 +2027,16 @@ function renderBasicUpgradesSectionHtml(
           statusLabel = '营市未开';
         } else if (up.cannotBuyReason === 'inventory_full') {
           statusLabel = '背包已满';
+          statusTitleAttr = ` title="${escapeHtml(`背包已满（${maxSlots}/${maxSlots}）且未持有本路线部件，需先腾出 1 格`)}"`;
         } else if (up.goldShortfall > 0) {
           statusLabel = `差 ${up.goldShortfall}g`;
+          if (inPlaceInfo) {
+            statusTitleAttr = ` title="${escapeHtml(`还差 ${up.goldShortfall}g，够钱后可直接${inPlaceInfo.compactPhrase}，无需卖散件`)}"`;
+          }
         } else {
           statusLabel = '进入合成树 ›';
         }
-        rightActionHtml = `<span class="bl-shop-upgrade-status${statusWarn ? ' bl-shop-upgrade-status--warn' : ''}" data-testid="upgrade-status-${escapeHtml(up.itemId)}">${escapeHtml(statusLabel)}</span>`;
+        rightActionHtml = `<span class="bl-shop-upgrade-status${statusWarn ? ' bl-shop-upgrade-status--warn' : ''}"${statusTitleAttr} data-testid="upgrade-status-${escapeHtml(up.itemId)}">${escapeHtml(statusLabel)}</span>`;
       }
 
       return `<div class="bl-shop-upgrade-card${canQuickCraft ? ' bl-shop-upgrade-card--craftable' : ''}${up.isNextRecommended ? ' bl-shop-upgrade-card--next' : ''}">
@@ -1905,6 +2048,7 @@ function renderBasicUpgradesSectionHtml(
               ${recStar}
               ${ownedWarnBadge}
               ${savedText}
+              ${inPlaceBadge}
             </div>
             <div class="bl-shop-upgrade-partner">
               ${selfChip}
@@ -2058,6 +2202,16 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     nextOrderIdx > 0
       ? `<span class="bl-shop-badge bl-shop-badge--next" data-testid="shop-detail-next-badge">下件 #${nextOrderIdx}</span>`
       : '';
+  const inPlaceInfo = resolveFullBagInPlaceCraftInfo(
+    vm.usedSlots,
+    vm.maxSlots,
+    detail.isFinished,
+    detail.savedGold,
+    detail.resultingSlotCount,
+  );
+  const inPlaceBadge = inPlaceInfo
+    ? `<span class="bl-shop-badge bl-shop-badge--inplace" data-testid="shop-detail-inplace-badge">${escapeHtml(inPlaceInfo.detailBadge)}</span>`
+    : '';
   const savedBadge =
     detail.savedGold > 0
       ? `<span class="bl-shop-badge bl-shop-badge--saved">已折抵 ${detail.savedGold}g</span>`
@@ -2113,8 +2267,8 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
       : '';
 
   const middleSectionHtml = detail.recipeTree
-    ? renderFinishedRecipeSectionHtml(detail.recipeTree)
-    : renderBasicUpgradesSectionHtml(item, detail.buildsInto);
+    ? renderFinishedRecipeSectionHtml(detail.recipeTree, vm.usedSlots, vm.maxSlots)
+    : renderBasicUpgradesSectionHtml(item, detail.buildsInto, vm.usedSlots, vm.maxSlots);
 
   const isSelectedBootMoveSpeed = isBootMoveSpeedItem(item);
   const consumedSlotSet = new Set<number>();
@@ -2155,7 +2309,9 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     } else if (hasMobilityConflict) {
       primaryCtaLabel = `仍要购买 · ${item.name}（${detail.netCost}g · 移速不叠加）`;
     } else if (detail.isFinished && detail.savedGold > 0) {
-      primaryCtaLabel = `一键合成 · ${item.name}（实付差价 ${detail.netCost}g · 已抵 ${detail.savedGold}g）`;
+      primaryCtaLabel = inPlaceInfo
+        ? `一键合成 · ${item.name}（实付 ${detail.netCost}g · ${inPlaceInfo.ctaTag}）`
+        : `一键合成 · ${item.name}（实付差价 ${detail.netCost}g · 已抵 ${detail.savedGold}g）`;
     } else if (detail.isFinished) {
       primaryCtaLabel = `一键购买 · ${item.name}（${detail.netCost}g）`;
     } else {
@@ -2167,7 +2323,9 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     detail.cannotBuyReason === 'insufficient_gold' &&
     detail.goldShortfall > 0
   ) {
-    primaryCtaLabel = `${item.name} · 实付差价 ${detail.netCost}g（还差 ${detail.goldShortfall}g）`;
+    primaryCtaLabel = inPlaceInfo
+      ? `${item.name} · 差 ${detail.goldShortfall}g（够钱可${inPlaceInfo.ctaTag}）`
+      : `${item.name} · 实付差价 ${detail.netCost}g（还差 ${detail.goldShortfall}g）`;
   } else {
     primaryCtaLabel = `${item.name} · ${describeFailureReason(
       detail.cannotBuyReason,
@@ -2200,6 +2358,7 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
           ${recBadge}
           ${nextBadge}
           ${savedBadge}
+          ${inPlaceBadge}
           ${rebateBadge}
           ${ownedBadge}
         </div>
@@ -2250,14 +2409,32 @@ export function renderShopInventoryBarHtml(vm: ShopPanelViewModel): string {
     })
     .join('');
 
-  const inventoryHint = vm.shopAccessible
-    ? `点击装备查看合成路线 · 快捷出售按 ${SELL_REFUND_PERCENT}% 原价返还`
-    : `点击装备预览合成路线 · 备战期可按 ${SELL_REFUND_PERCENT}% 原价快捷出售`;
+  const isFullBag = vm.usedSlots >= vm.maxSlots;
+  const hasBasicInBag =
+    isFullBag && vm.inventorySlots.some((slot) => slot.item?.tier === 1);
+  let inventoryHint: string;
+  if (isFullBag && hasBasicInBag) {
+    inventoryHint = vm.shopAccessible
+      ? `满格免急卖（出售仅返 ${SELL_REFUND_PERCENT}%）：点选散件或目标成品可直接原位合成（${vm.maxSlots}→${vm.maxSlots} / ${vm.maxSlots}→${vm.maxSlots - 1}）`
+      : `背包已满（${vm.usedSlots}/${vm.maxSlots}）· 备战期可用散件直接原位合成，无需 ${SELL_REFUND_PERCENT}% 折价出售`;
+  } else if (isFullBag) {
+    inventoryHint = vm.shopAccessible
+      ? `背包已满（${vm.usedSlots}/${vm.maxSlots} 全成品）· 若需换装可按 ${SELL_REFUND_PERCENT}% 原价快捷出售腾格`
+      : `背包已满（${vm.usedSlots}/${vm.maxSlots} 全成品）· 备战期可按 ${SELL_REFUND_PERCENT}% 原价快捷出售腾格`;
+  } else {
+    inventoryHint = vm.shopAccessible
+      ? `点击装备查看合成路线 · 快捷出售按 ${SELL_REFUND_PERCENT}% 原价返还`
+      : `点击装备预览合成路线 · 备战期可按 ${SELL_REFUND_PERCENT}% 原价快捷出售`;
+  }
+  const inventoryHintClass =
+    isFullBag && hasBasicInBag
+      ? 'bl-shop-inventory-hint bl-shop-inventory-hint--inplace'
+      : 'bl-shop-inventory-hint';
 
   return `
         <div class="bl-shop-inventory-head">
           <span class="bl-shop-inventory-title">随身装备栏（${vm.usedSlots} / ${vm.maxSlots}）</span>
-          <span class="bl-shop-inventory-hint">${inventoryHint}</span>
+          <span class="${inventoryHintClass}" data-testid="shop-inventory-hint">${inventoryHint}</span>
         </div>
         <div class="bl-shop-inventory-grid">${slotsHtml}</div>
       `;
@@ -2714,7 +2891,7 @@ export function mountShopPanel(
                 <span>成品装备（2 合 1）</span>
                 <span>${finishedGroup.length} 件</span>
               </div>
-              <div class="bl-shop-grid">${finishedGroup.map(renderCatalogCardHtml).join('')}</div>
+              <div class="bl-shop-grid">${finishedGroup.map((entry) => renderCatalogCardHtml(entry, { usedSlots: vm.usedSlots, maxSlots: vm.maxSlots })).join('')}</div>
             </div>
           `);
         }
@@ -2725,7 +2902,7 @@ export function mountShopPanel(
                 <span>基础部件（1 阶）</span>
                 <span>${basicGroup.length} 件</span>
               </div>
-              <div class="bl-shop-grid">${basicGroup.map(renderCatalogCardHtml).join('')}</div>
+              <div class="bl-shop-grid">${basicGroup.map((entry) => renderCatalogCardHtml(entry, { usedSlots: vm.usedSlots, maxSlots: vm.maxSlots })).join('')}</div>
             </div>
           `);
         }
