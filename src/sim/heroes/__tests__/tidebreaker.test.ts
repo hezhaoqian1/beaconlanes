@@ -927,6 +927,44 @@ describe('Tidebreaker (逆浪孤锋·断潮客) full kit and HeroModuleHooks beh
     );
     expect(ePrev.qCdReduceSeconds).toBeCloseTo(TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS / SIM_TICK_RATE, 2);
 
+    // Slice I3: beacon_censer (+22% ember_blessing, non-stacking) aligns W expectedHeal & E markHealPerAttack 1:1 with live combat without inflating damage
+    const censerHero = makeTidebreaker(21, { x: 600, y: 1200 }, 12);
+    censerHero.items = ['beacon_censer'];
+    syncHeroUnitStats(censerHero);
+    censerHero.hp = Math.round(censerHero.maxHp * 0.5);
+    censerHero.mana = censerHero.maxMana;
+    const bareSameHp: UnitState = { ...censerHero, items: [] };
+    const wBare = computeTidebreakerWPreview(bareSameHp, units, 200);
+    const wCenser = computeTidebreakerWPreview(censerHero, units, 200);
+    expect(wCenser.expectedHeal).toBeCloseTo(wBare.expectedHeal * 1.22, 4);
+    expect(wCenser.expectedBurstDamage).toBeCloseTo(wBare.expectedBurstDamage, 4);
+
+    const eBare = computeTidebreakerEPreview(bareSameHp, units, { x: 600, y: 700 });
+    const eCenser = computeTidebreakerEPreview(censerHero, units, { x: 600, y: 700 });
+    expect(eCenser.markHealPerAttack).toBeCloseTo(eBare.markHealPerAttack * 1.22, 4);
+    expect(eCenser.expectedDamage).toBeCloseTo(eBare.expectedDamage, 4);
+
+    const dupCenser: UnitState = { ...censerHero, items: ['beacon_censer', 'beacon_censer'] };
+    expect(computeTidebreakerEPreview(dupCenser, units, { x: 600, y: 700 }).markHealPerAttack).toBeCloseTo(
+      eCenser.markHealPerAttack,
+      4,
+    );
+
+    // Live createHeroSystem verification: Tidebreaker E mark basic attack heal matches computeTidebreakerEPreview.markHealPerAttack 1:1
+    const liveSys = createHeroSystem();
+    const liveTb = makeTidebreaker(31, { x: 600, y: 1200 }, 12);
+    liveTb.items = ['beacon_censer'];
+    syncHeroUnitStats(liveTb);
+    liveTb.hp = Math.round(liveTb.maxHp * 0.5);
+    liveTb.mana = liveTb.maxMana;
+    const liveElite = makeEnemy(32, { x: 600, y: 1000 }, { hp: 3000, maxHp: 3000, minionArchetype: 'elite' });
+    const livePrev = computeTidebreakerEPreview(liveTb, [liveTb, liveElite], { x: 600, y: 900 });
+    const liveHarness = createHarness([liveTb, liveElite]);
+    expect(liveSys.hooks.onHeroSkillCast?.(liveHarness.ctx, liveTb, 'E', { x: 600, y: 900 })).toBe(true);
+    const hpBeforeHit = liveTb.hp;
+    liveSys.hooks.onHeroDamageDealt?.(liveHarness.ctx, liveTb, liveElite, 80, 'physical', 'basic_attack');
+    expect(liveTb.hp - hpBeforeHit).toBeCloseTo(livePrev.markHealPerAttack, 3);
+
     // Lv1 hero: E locked
     const lv1Hero = makeTidebreaker(20, { x: 600, y: 1200 }, 1);
     const eLv1 = computeTidebreakerEPreview(lv1Hero, units, { x: 600, y: 700 });

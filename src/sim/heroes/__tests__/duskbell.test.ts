@@ -768,6 +768,104 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
     expect(activeShields[0]!.magnitude).toBeCloseTo(expected3StackAmpShield, 2);
   });
 
+  it('Slice I3: aligns computeDuskbellWPreview self/ally/tower shields 1:1 with live W cast with and without beacon_censer (+22%/+11%, non-stacking)', () => {
+    const makeAllyHero = (id: EntityId, pos: Vec2): UnitState => ({
+      id,
+      kind: 'hero',
+      team: 'ally',
+      lane: 'mid',
+      name: '风翎',
+      heroId: 'windplume',
+      accentColor: 0x4ade80,
+      pos: { ...pos },
+      vel: { x: 0, y: 0 },
+      facing: -Math.PI / 2,
+      radius: 18,
+      hp: 800,
+      maxHp: 800,
+      shield: 0,
+      mana: 300,
+      maxMana: 300,
+      attackDamage: 60,
+      abilityPower: 0,
+      attackSpeed: 1,
+      attackRange: 280,
+      moveSpeed: 195,
+      armor: 20,
+      magicResist: 20,
+      flying: false,
+      attackCooldownTicks: 0,
+      alive: true,
+      statuses: [],
+    });
+    const makeAllyTower = (id: EntityId, pos: Vec2): UnitState => ({
+      id,
+      kind: 'tower',
+      team: 'ally',
+      lane: 'mid',
+      name: '中路外塔',
+      accentColor: 0xf2b84b,
+      pos: { ...pos },
+      vel: { x: 0, y: 0 },
+      facing: -Math.PI / 2,
+      radius: 28,
+      hp: 2000,
+      maxHp: 2000,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage: 75,
+      abilityPower: 0,
+      attackSpeed: 0.9,
+      attackRange: 300,
+      moveSpeed: 0,
+      armor: 35,
+      magicResist: 35,
+      flying: false,
+      attackCooldownTicks: 0,
+      alive: true,
+      statuses: [],
+    });
+
+    // 1. Without beacon_censer: preview matches live cast 1:1; out-of-range returns 0 shared shields
+    const bareHero = makeDuskbell(1, { x: 800, y: 800 }, 9);
+    const ally = makeAllyHero(2, { x: 920, y: 800 });
+    const tower = makeAllyTower(3, { x: 800, y: 960 });
+    const barePrev = computeDuskbellWPreview(bareHero, [bareHero, ally, tower]);
+    const bareAlonePrev = computeDuskbellWPreview(bareHero, [bareHero]);
+    expect(bareAlonePrev.sharedAllyShieldAmount).toBe(0);
+    expect(bareAlonePrev.sharedTowerShieldAmount).toBe(0);
+
+    const bareSys = createHeroSystem();
+    const bareHarness = createMockWorld([bareHero, ally, tower]);
+    expect(bareSys.hooks.onHeroSkillCast?.(bareHarness.ctx, bareHero, 'W')).toBe(true);
+    expect(bareHero.shield).toBeCloseTo(barePrev.selfShieldAmount, 4);
+    expect(ally.shield).toBeCloseTo(barePrev.sharedAllyShieldAmount, 4);
+    expect(tower.shield).toBeCloseTo(barePrev.sharedTowerShieldAmount, 4);
+
+    // 2. With 1x beacon_censer: +22% self & ally shield, +11% tower shield; 2x beacon_censer does not stack
+    const censerHero = makeDuskbell(11, { x: 800, y: 800 }, 9);
+    censerHero.items = ['beacon_censer'];
+    syncHeroUnitStats(censerHero);
+    censerHero.hp = censerHero.maxHp;
+    censerHero.mana = censerHero.maxMana;
+    const ally2 = makeAllyHero(12, { x: 920, y: 800 });
+    const tower2 = makeAllyTower(13, { x: 800, y: 960 });
+    const censerPrev = computeDuskbellWPreview(censerHero, [censerHero, ally2, tower2]);
+
+    const censerSys = createHeroSystem();
+    const censerHarness = createMockWorld([censerHero, ally2, tower2]);
+    expect(censerSys.hooks.onHeroSkillCast?.(censerHarness.ctx, censerHero, 'W')).toBe(true);
+    expect(censerHero.shield).toBeCloseTo(censerPrev.selfShieldAmount, 4);
+    expect(ally2.shield).toBeCloseTo(censerPrev.sharedAllyShieldAmount, 4);
+    expect(tower2.shield).toBeCloseTo(censerPrev.sharedTowerShieldAmount, 4);
+
+    const dupHero: UnitState = { ...censerHero, items: ['beacon_censer', 'beacon_censer'] };
+    const dupPrev = computeDuskbellWPreview(dupHero, [dupHero, ally2, tower2]);
+    expect(dupPrev.selfShieldAmount).toBeCloseTo(censerPrev.selfShieldAmount, 4);
+    expect(dupPrev.sharedTowerShieldAmount).toBeCloseTo(censerPrev.sharedTowerShieldAmount, 4);
+  });
+
   it('[P1-1] emits canonical skill_cast coordinates (pos = hero.pos, targetPos = aim/clamped center for Q/E/R; W self-only)', () => {
     const hero = makeDuskbell(1, { x: 800, y: 800 }, 12);
     const harness = createMockWorld([hero]);

@@ -54,6 +54,8 @@ export interface SquadSelection {
   readonly mainHeroId: HeroId;
   readonly companionHeroIds: readonly [HeroId, HeroId];
   readonly companionLanes: readonly [LaneId, LaneId];
+  /** 主控英雄开局预设出装路线 ID（仅当显式指定或玩家主动选定有效路线时写入，缺省回落路线 A） */
+  readonly mainBuildPathId?: string;
 }
 
 export interface HeroSelectInput {
@@ -62,6 +64,7 @@ export interface HeroSelectInput {
   readonly companionLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null;
   readonly inspectedHeroId?: HeroId | (string & {}) | null;
   readonly activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null;
+  readonly mainBuildPathId?: string | null;
 }
 
 export interface SquadPreset {
@@ -241,6 +244,9 @@ export interface HeroSelectViewModel {
   readonly inspectedHeroId: HeroId;
   readonly selection: SquadSelection;
   readonly activePresetId: SquadPresetId | null;
+  readonly mainBuildPaths: readonly HeroBuildPathPreviewViewModel[];
+  readonly mainBuildPathId: string | null;
+  readonly mainBuildPathName: string | null;
   readonly roster: readonly HeroRosterCardViewModel[];
   readonly inspectedHero: InspectedHeroViewModel;
   readonly squadMembers: readonly [
@@ -278,6 +284,7 @@ export interface HeroSelectHandle {
   inspectSkill(slot: InspectedSkillSlot): void;
   setDossierMode(mode: DossierViewMode): void;
   assignHero(heroId: HeroId, slot: SquadSlot): void;
+  setMainBuildPath(buildPathId: string): void;
   setCompanionLane(companionIndex: CompanionIndex, lane: LaneId): void;
   setActiveLanes(lanes: readonly LaneId[]): void;
   applyPreset(presetId: SquadPresetId): void;
@@ -590,10 +597,16 @@ function cloneSelection(selection: SquadSelection): SquadSelection {
       selection.companionHeroIds[1],
     ],
     companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
+    ...(selection.mainBuildPathId !== undefined
+      ? { mainBuildPathId: selection.mainBuildPathId }
+      : {}),
   };
 }
 
-function areSelectionsEqual(a: SquadSelection, b: SquadSelection): boolean {
+function areSquadCompositionsEqual(
+  a: SquadSelection,
+  b: SquadSelection,
+): boolean {
   return (
     a.mainHeroId === b.mainHeroId &&
     a.companionHeroIds[0] === b.companionHeroIds[0] &&
@@ -601,6 +614,62 @@ function areSelectionsEqual(a: SquadSelection, b: SquadSelection): boolean {
     a.companionLanes[0] === b.companionLanes[0] &&
     a.companionLanes[1] === b.companionLanes[1]
   );
+}
+
+function areSelectionsEqual(a: SquadSelection, b: SquadSelection): boolean {
+  return (
+    areSquadCompositionsEqual(a, b) &&
+    (a.mainBuildPathId ?? undefined) === (b.mainBuildPathId ?? undefined)
+  );
+}
+
+function resolveValidBuildPathIdForHero(
+  heroId: HeroId,
+  rawBuildPathId?: string | null,
+): string | undefined {
+  if (typeof rawBuildPathId !== 'string') {
+    return undefined;
+  }
+  const trimmed = rawBuildPathId.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  const paths = getHeroBuildPaths(HERO_MAP[heroId]);
+  return paths.some((p) => p.id === trimmed) ? trimmed : undefined;
+}
+
+function buildHeroBuildPathPreviews(
+  heroDef: HeroDefinition,
+): readonly HeroBuildPathPreviewViewModel[] {
+  return getHeroBuildPaths(heroDef).map((path) => {
+    const synergyDoctrineLabels: string[] = [];
+    const rawDoctrines: readonly BattlefieldDoctrineId[] = Array.isArray(
+      path.synergyDoctrines,
+    )
+      ? path.synergyDoctrines
+      : [];
+    for (const docId of rawDoctrines) {
+      if (Object.prototype.hasOwnProperty.call(DOCTRINE_CONFIGS, docId)) {
+        const label = DOCTRINE_CONFIGS[docId].label;
+        if (label && !synergyDoctrineLabels.includes(label)) {
+          synergyDoctrineLabels.push(label);
+        }
+      }
+    }
+    return {
+      id: path.id,
+      name: path.name,
+      playstyleTag: path.playstyleTag,
+      accentColor: sanitizeHexColor(
+        path.accentColor ?? heroDef.signatureColor,
+        DEFAULT_BRASS_COLOR,
+      ),
+      summary: path.summary,
+      statHighlights: formatBuildPathStatHighlights(heroDef, path.items, 4),
+      synergyDoctrineLabels,
+      items: buildHeroRecommendedItems(heroDef, path.items),
+    };
+  });
 }
 
 function formatCompactNumber(val: number): string {
@@ -629,7 +698,7 @@ function formatSeries(values: readonly number[], suffix = ''): string {
 export function sanitizeSquadSelection(
   input?: Pick<
     HeroSelectInput,
-    'mainHeroId' | 'companionHeroIds' | 'companionLanes' | 'activeLanes'
+    'mainHeroId' | 'companionHeroIds' | 'companionLanes' | 'activeLanes' | 'mainBuildPathId'
   >,
 ): SquadSelection {
   const mainHeroId: HeroId = isCanonicalHero(input?.mainHeroId)
@@ -689,10 +758,18 @@ export function sanitizeSquadSelection(
     lane1 = activeLanes[activeLanes.length - 1]!;
   }
 
+  const validMainBuildPathId = resolveValidBuildPathIdForHero(
+    mainHeroId,
+    input?.mainBuildPathId,
+  );
+
   return {
     mainHeroId,
     companionHeroIds: [resolved[0]!, resolved[1]!],
     companionLanes: [lane0, lane1],
+    ...(validMainBuildPathId !== undefined
+      ? { mainBuildPathId: validMainBuildPathId }
+      : {}),
   };
 }
 
@@ -719,6 +796,11 @@ export function assignHeroToSlot(
     clean.companionLanes[0],
     clean.companionLanes[1],
   ];
+
+  const keepMainBuildPath =
+    clean.mainBuildPathId !== undefined
+      ? { mainBuildPathId: clean.mainBuildPathId }
+      : {};
 
   switch (targetSlot) {
     case 'main': {
@@ -761,12 +843,14 @@ export function assignHeroToSlot(
           mainHeroId: main,
           companionHeroIds: [comp2, comp1],
           companionLanes: lanes,
+          ...keepMainBuildPath,
         };
       }
       return {
         mainHeroId: main,
         companionHeroIds: [heroId, comp2],
         companionLanes: lanes,
+        ...keepMainBuildPath,
       };
     }
     case 'companion2': {
@@ -785,17 +869,43 @@ export function assignHeroToSlot(
           mainHeroId: main,
           companionHeroIds: [comp2, comp1],
           companionLanes: lanes,
+          ...keepMainBuildPath,
         };
       }
       return {
         mainHeroId: main,
         companionHeroIds: [comp1, heroId],
         companionLanes: lanes,
+        ...keepMainBuildPath,
       };
     }
     default:
       return clean;
   }
+}
+
+/**
+ * 为当前主控英雄设置开局预设出装路线 ID；若 ID 不属于当前主控英雄的合法路线则保持不变。
+ */
+export function setMainBuildPath(
+  selection: SquadSelection,
+  buildPathId: string,
+  activeLanes?: readonly (LaneId | (string & {}) | null | undefined)[] | null,
+): SquadSelection {
+  const clean = sanitizeSquadSelection({
+    ...selection,
+    activeLanes,
+  });
+  const validId = resolveValidBuildPathIdForHero(clean.mainHeroId, buildPathId);
+  if (validId === undefined) {
+    return clean;
+  }
+  return {
+    mainHeroId: clean.mainHeroId,
+    companionHeroIds: [clean.companionHeroIds[0], clean.companionHeroIds[1]],
+    companionLanes: [clean.companionLanes[0], clean.companionLanes[1]],
+    mainBuildPathId: validId,
+  };
 }
 
 /**
@@ -832,6 +942,9 @@ export function setCompanionLane(
     mainHeroId: clean.mainHeroId,
     companionHeroIds: [clean.companionHeroIds[0], clean.companionHeroIds[1]],
     companionLanes: nextLanes,
+    ...(clean.mainBuildPathId !== undefined
+      ? { mainBuildPathId: clean.mainBuildPathId }
+      : {}),
   };
 }
 
@@ -1132,7 +1245,7 @@ function resolveMatchingPresetId(
       companionLanes: preset.companionLanes,
       activeLanes,
     });
-    if (areSelectionsEqual(normalized, selection)) {
+    if (areSquadCompositionsEqual(normalized, selection)) {
       return preset.id;
     }
   }
@@ -1247,40 +1360,24 @@ export function buildHeroSelectViewModel(
     passive: inspectedDef.passive,
     skills: buildHeroSkills(inspectedDef),
     recommendedItems: buildHeroRecommendedItems(inspectedDef),
-    buildPaths: getHeroBuildPaths(inspectedDef).map((path) => {
-      const synergyDoctrineLabels: string[] = [];
-      const rawDoctrines: readonly BattlefieldDoctrineId[] = Array.isArray(
-        path.synergyDoctrines,
-      )
-        ? path.synergyDoctrines
-        : [];
-      for (const docId of rawDoctrines) {
-        if (Object.prototype.hasOwnProperty.call(DOCTRINE_CONFIGS, docId)) {
-          const label = DOCTRINE_CONFIGS[docId].label;
-          if (label && !synergyDoctrineLabels.includes(label)) {
-            synergyDoctrineLabels.push(label);
-          }
-        }
-      }
-      return {
-        id: path.id,
-        name: path.name,
-        playstyleTag: path.playstyleTag,
-        accentColor: sanitizeHexColor(
-          path.accentColor ?? inspectedDef.signatureColor,
-          DEFAULT_BRASS_COLOR,
-        ),
-        summary: path.summary,
-        statHighlights: formatBuildPathStatHighlights(inspectedDef, path.items, 4),
-        synergyDoctrineLabels,
-        items: buildHeroRecommendedItems(inspectedDef, path.items),
-      };
-    }),
+    buildPaths: buildHeroBuildPathPreviews(inspectedDef),
   };
 
   const mainDef = HERO_MAP[mainHeroId];
   const comp1Def = HERO_MAP[companionHeroIds[0]];
   const comp2Def = HERO_MAP[companionHeroIds[1]];
+  const mainBuildPaths =
+    mainHeroId === inspectedHeroId
+      ? inspectedHero.buildPaths
+      : buildHeroBuildPathPreviews(mainDef);
+  const resolvedMainBuildPath =
+    (selection.mainBuildPathId !== undefined
+      ? mainBuildPaths.find((p) => p.id === selection.mainBuildPathId)
+      : undefined) ??
+    mainBuildPaths[0] ??
+    null;
+  const mainBuildPathId = resolvedMainBuildPath?.id ?? null;
+  const mainBuildPathName = resolvedMainBuildPath?.name ?? null;
 
   const squadMembers: readonly [
     SquadMemberViewModel,
@@ -1350,7 +1447,10 @@ export function buildHeroSelectViewModel(
         ? `双随从同守${sharedLabel} · ${LANE_LABELS[uncoveredLanes[0]!]}需主控留意`
         : `双随从同守${sharedLabel} · 其余两路需主控留意`;
   } else {
-    laneDeployNote = `${mainDef.name}主控 · ${comp1Def.name}(${LANE_LABELS[companionLanes[0]]}) · ${comp2Def.name}(${LANE_LABELS[companionLanes[1]]})`;
+    const mainTag = mainBuildPathName
+      ? `${mainDef.name}主控(${mainBuildPathName})`
+      : `${mainDef.name}主控`;
+    laneDeployNote = `${mainTag} · ${comp1Def.name}(${LANE_LABELS[companionLanes[0]]}) · ${comp2Def.name}(${LANE_LABELS[companionLanes[1]]})`;
   }
 
   const coverage = analyzeSquadCoverage(
@@ -1386,6 +1486,9 @@ export function buildHeroSelectViewModel(
     inspectedHeroId,
     selection,
     activePresetId: resolveMatchingPresetId(selection, activeLanes),
+    mainBuildPaths,
+    mainBuildPathId,
+    mainBuildPathName,
     roster,
     inspectedHero,
     squadMembers,
@@ -1662,6 +1765,10 @@ export function renderInspectedDossierHtml(
     })
     .join('<span class="bl-hs-pairing-plus" aria-hidden="true">+</span>');
 
+  const effectiveBuildPathId =
+    activeBuildPathId ??
+    (vm.inspectedHeroId === vm.mainHeroId ? vm.mainBuildPathId : null);
+
   let bodyHtml: string;
   let detailsStatsStripHtml = '';
   if (!isDetails) {
@@ -1687,12 +1794,18 @@ export function renderInspectedDossierHtml(
 
     const overviewBuildPaths: readonly HeroBuildPathPreviewViewModel[] =
       Array.isArray(detail.buildPaths) ? detail.buildPaths : [];
+    const activeOverviewBuildPathId =
+      overviewBuildPaths.length > 0
+        ? (overviewBuildPaths.find((p) => p.id === effectiveBuildPathId)?.id ??
+          overviewBuildPaths[0]!.id)
+        : null;
     const overviewBuildsHtml =
       overviewBuildPaths.length >= 2
         ? `<div class="bl-hs-build-brief" data-testid="overview-build-paths">
           <span class="bl-hs-keycap bl-hs-keycap--build">出装</span>
           <div class="bl-hs-build-brief-pills" role="group" aria-label="双流派推荐出装快捷预览">${overviewBuildPaths
             .map((path) => {
+              const isSelected = path.id === activeOverviewBuildPathId;
               const pathAcc = sanitizeHexColor(path.accentColor, DEFAULT_BRASS_COLOR);
               const statNote =
                 Array.isArray(path.statHighlights) && path.statHighlights.length > 0
@@ -1704,7 +1817,7 @@ export function renderInspectedDossierHtml(
                   ? ` | 契合军策：${path.synergyDoctrineLabels.join('、')}`
                   : '';
               const btnTitle = `${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${docNote}（点击展开该路线 4 件装与合成）`;
-              return `<button type="button" class="bl-hs-build-brief-btn" style="--bl-hs-build-acc:${pathAcc}" data-action="open-build-path-details" data-build-path-id="${escapeHtml(path.id)}" data-testid="overview-build-path-${escapeHtml(path.id)}" title="${escapeHtml(btnTitle)}"><i class="bl-hs-build-brief-dot" aria-hidden="true"></i><strong>${escapeHtml(path.name)}</strong><em>${escapeHtml(path.playstyleTag)}</em></button>`;
+              return `<button type="button" class="bl-hs-build-brief-btn${isSelected ? ' bl-hs-build-brief-btn--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="open-build-path-details" data-build-path-id="${escapeHtml(path.id)}" data-testid="overview-build-path-${escapeHtml(path.id)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(btnTitle)}"><i class="bl-hs-build-brief-dot" aria-hidden="true"></i><strong>${escapeHtml(path.name)}</strong><em>${escapeHtml(path.playstyleTag)}</em></button>`;
             })
             .join('')}</div>
           <span class="bl-hs-passive-brief-more">双路线 ›</span>
@@ -1804,7 +1917,7 @@ export function renderInspectedDossierHtml(
       : [];
     const activeBuildPath: HeroBuildPathPreviewViewModel | null =
       buildPaths.length > 0
-        ? buildPaths.find((p) => p.id === activeBuildPathId) ?? buildPaths[0]!
+        ? buildPaths.find((p) => p.id === effectiveBuildPathId) ?? buildPaths[0]!
         : null;
     const displayItems: readonly HeroRecommendedItemViewModel[] =
       activeBuildPath && activeBuildPath.items.length > 0
@@ -2051,6 +2164,47 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
     activeLaneSet.has(opt.id),
   );
 
+  const mainBuildPaths: readonly HeroBuildPathPreviewViewModel[] = Array.isArray(
+    vm.mainBuildPaths,
+  )
+    ? vm.mainBuildPaths
+    : [];
+  const activeMainBuildPath =
+    mainBuildPaths.find((p) => p.id === vm.mainBuildPathId) ??
+    mainBuildPaths[0] ??
+    null;
+
+  function renderMainBuildPathToggleHtml(): string {
+    if (mainBuildPaths.length < 2 || !activeMainBuildPath) {
+      return '<span class="bl-hs-main-lane-tag">全路游走</span>';
+    }
+    const activeIds = new Set<string>(
+      activeMainBuildPath.items.map((it) => it.itemId),
+    );
+    const btnsHtml = mainBuildPaths
+      .map((path) => {
+        const isActive = path.id === activeMainBuildPath.id;
+        const pathAcc = sanitizeHexColor(path.accentColor, DEFAULT_BRASS_COLOR);
+        const statNote =
+          Array.isArray(path.statHighlights) && path.statHighlights.length > 0
+            ? ` | 满装加成：${path.statHighlights.join(' · ')}`
+            : '';
+        let swapNote = '';
+        if (!isActive) {
+          const swapInNames = path.items
+            .filter((it) => !activeIds.has(it.itemId))
+            .map((it) => it.item.name);
+          if (swapInNames.length > 0) {
+            swapNote = ` | 切换换入：${swapInNames.join('、')}`;
+          }
+        }
+        const tip = `开局出装路线 · ${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${swapNote}`;
+        return `<button type="button" class="bl-hs-main-build-btn${isActive ? ' bl-hs-main-build-btn--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="select-main-build-path" data-main-build-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="footer-main-build-path-${escapeHtml(path.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(tip)}">${escapeHtml(path.name)}</button>`;
+      })
+      .join('');
+    return `<div class="bl-hs-main-build-group" role="group" aria-label="主控开局出装路线" data-testid="footer-main-build-paths">${btnsHtml}</div>`;
+  }
+
   function renderMemberCard(member: SquadMemberViewModel): string {
     const sig = sanitizeHexColor(member.signatureColor, DEFAULT_BRASS_COLOR);
     const acc = sanitizeHexColor(member.accentColor, DEFAULT_IVORY_COLOR);
@@ -2068,13 +2222,18 @@ export function renderSquadFooterHtml(vm: HeroSelectViewModel): string {
             return `<button type="button" class="bl-hs-lane-btn${selected ? ' bl-hs-lane-btn--active' : ''}" data-action="set-lane" data-companion-index="${compIdx}" data-lane="${safeOptId}" data-testid="lane-comp${compIdx + 1}-${safeOptId}" aria-pressed="${selected ? 'true' : 'false'}">${escapeHtml(opt.label)}</button>`;
           }).join('')}
         </div>`
-        : '<span class="bl-hs-main-lane-tag">全路游走</span>';
+        : renderMainBuildPathToggleHtml();
+
+    const slotMetaLabel =
+      member.slot === 'main' && mainBuildPaths.length >= 2
+        ? `主控 · ${member.laneLabel}`
+        : `${member.slotTitle} · ${member.roleLabel}`;
 
     return `<div class="bl-hs-member-card bl-hs-member-card--${slotClass}${member.isInspected ? ' bl-hs-member-card--inspected' : ''}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-hero-id="${escapeHtml(member.heroId)}" data-testid="squad-slot-${slotClass}">
       <button type="button" class="bl-hs-member-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(member.heroId)}" data-testid="squad-inspect-${slotClass}" title="检视 ${escapeHtml(member.hero.name)} 战术档案">
         <div class="bl-hs-member-emblem">${renderHeroSilhouetteSvg(member.hero.silhouette, sig, acc)}</div>
         <div class="bl-hs-member-info">
-          <span class="bl-hs-member-slot">${escapeHtml(member.slotTitle)} · ${escapeHtml(member.roleLabel)}</span>
+          <span class="bl-hs-member-slot">${escapeHtml(slotMetaLabel)}</span>
           <span class="bl-hs-member-name">${escapeHtml(member.hero.name)}</span>
         </div>
       </button>
@@ -2163,8 +2322,31 @@ export function mountHeroSelect(
   let inspectedSkillSlot: InspectedSkillSlot = 'Q';
   let dossierMode: DossierViewMode = 'overview';
   const selectedBuildPathByHero = new Map<HeroId, string>();
+  if (currentVm.selection.mainBuildPathId !== undefined) {
+    selectedBuildPathByHero.set(
+      currentVm.mainHeroId,
+      currentVm.selection.mainBuildPathId,
+    );
+  }
   let isKeyboardMode = false;
   let pendingFocusTestId: string | null = null;
+
+  function withRememberedMainBuildPath(
+    selection: SquadSelection,
+  ): SquadSelection {
+    if (selection.mainBuildPathId !== undefined) {
+      return selection;
+    }
+    const remembered = selectedBuildPathByHero.get(selection.mainHeroId);
+    const valid = resolveValidBuildPathIdForHero(selection.mainHeroId, remembered);
+    if (valid === undefined) {
+      return selection;
+    }
+    return {
+      ...selection,
+      mainBuildPathId: valid,
+    };
+  }
 
   function resolveActiveBuildPathId(vm: HeroSelectViewModel): string | null {
     const paths = vm.inspectedHero.buildPaths;
@@ -2326,7 +2508,8 @@ export function mountHeroSelect(
 
   function render(vm: HeroSelectViewModel): void {
     const focusTestId = captureKeyboardFocusTestId();
-    const squadKey = `${vm.mainHeroId}|${vm.companionHeroIds[0]}:${vm.companionLanes[0]}|${vm.companionHeroIds[1]}:${vm.companionLanes[1]}`;
+    const rosterSquadKey = `${vm.mainHeroId}|${vm.companionHeroIds[0]}:${vm.companionLanes[0]}|${vm.companionHeroIds[1]}:${vm.companionLanes[1]}`;
+    const squadKey = `${vm.mainHeroId}:${vm.mainBuildPathId ?? ''}|${vm.companionHeroIds[0]}:${vm.companionLanes[0]}|${vm.companionHeroIds[1]}:${vm.companionLanes[1]}`;
     const activeLanesKey = normalizeActiveLanes(vm.activeLanes).join(',');
 
     const headerKey = `${squadKey}|${vm.activePresetId ?? ''}|${activeLanesKey}`;
@@ -2335,7 +2518,7 @@ export function mountHeroSelect(
       headerEl.innerHTML = renderHeroSelectHeaderHtml(vm);
     }
 
-    const rosterContentKey = `${squadKey}|${activeLanesKey}`;
+    const rosterContentKey = `${rosterSquadKey}|${activeLanesKey}`;
     if (rosterContentKey !== lastRosterContentKey) {
       lastRosterContentKey = rosterContentKey;
       lastRosterInspectedId = vm.inspectedHeroId;
@@ -2387,9 +2570,7 @@ export function mountHeroSelect(
     }
     inspectedSkillSlot = 'Q';
     currentVm = buildHeroSelectViewModel({
-      mainHeroId: currentVm.mainHeroId,
-      companionHeroIds: currentVm.companionHeroIds,
-      companionLanes: currentVm.companionLanes,
+      ...currentVm.selection,
       inspectedHeroId: heroId,
       activeLanes: currentActiveLanes,
     });
@@ -2434,11 +2615,13 @@ export function mountHeroSelect(
     ) {
       return;
     }
-    const nextSelection = assignHeroToSlot(
-      currentVm.selection,
-      heroId,
-      slot,
-      currentActiveLanes,
+    const nextSelection = withRememberedMainBuildPath(
+      assignHeroToSlot(
+        currentVm.selection,
+        heroId,
+        slot,
+        currentActiveLanes,
+      ),
     );
     const selectionChanged = !areSelectionsEqual(
       currentVm.selection,
@@ -2463,6 +2646,51 @@ export function mountHeroSelect(
     if (selectionChanged) {
       actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
     }
+  }
+
+  function selectMainBuildPath(buildPathId: string): void {
+    if (destroyed) {
+      return;
+    }
+    const validId = resolveValidBuildPathIdForHero(
+      currentVm.mainHeroId,
+      buildPathId,
+    );
+    if (validId === undefined) {
+      return;
+    }
+    selectedBuildPathByHero.set(currentVm.mainHeroId, validId);
+    const nextSelection = setMainBuildPath(
+      currentVm.selection,
+      validId,
+      currentActiveLanes,
+    );
+    if (areSelectionsEqual(currentVm.selection, nextSelection)) {
+      render(currentVm);
+      return;
+    }
+    currentVm = buildHeroSelectViewModel({
+      ...nextSelection,
+      inspectedHeroId: currentVm.inspectedHeroId,
+      activeLanes: currentActiveLanes,
+    });
+    render(currentVm);
+    actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+  }
+
+  function selectInspectedBuildPath(buildPathId: string): void {
+    if (
+      destroyed ||
+      !currentVm.inspectedHero.buildPaths.some((p) => p.id === buildPathId)
+    ) {
+      return;
+    }
+    selectedBuildPathByHero.set(currentVm.inspectedHeroId, buildPathId);
+    if (currentVm.inspectedHeroId === currentVm.mainHeroId) {
+      selectMainBuildPath(buildPathId);
+      return;
+    }
+    render(currentVm);
   }
 
   function updateCompanionLane(
@@ -2512,9 +2740,7 @@ export function mountHeroSelect(
     const prevSelection = currentVm.selection;
     currentActiveLanes = [...nextActiveLanes];
     currentVm = buildHeroSelectViewModel({
-      mainHeroId: currentVm.mainHeroId,
-      companionHeroIds: currentVm.companionHeroIds,
-      companionLanes: currentVm.companionLanes,
+      ...currentVm.selection,
       inspectedHeroId: currentVm.inspectedHeroId,
       activeLanes: currentActiveLanes,
     });
@@ -2528,10 +2754,11 @@ export function mountHeroSelect(
     if (destroyed) {
       return;
     }
-    const nextSelection = applySquadPreset(presetId, currentActiveLanes);
-    if (!nextSelection) {
+    const rawNextSelection = applySquadPreset(presetId, currentActiveLanes);
+    if (!rawNextSelection) {
       return;
     }
+    const nextSelection = withRememberedMainBuildPath(rawNextSelection);
     const selectionChanged = !areSelectionsEqual(
       currentVm.selection,
       nextSelection,
@@ -2564,13 +2791,14 @@ export function mountHeroSelect(
       return;
     }
     const targetHeroId = heroId ?? currentVm.inspectedHeroId;
-    const nextSelection = applyHeroRecommendedPairing(
+    const rawNextSelection = applyHeroRecommendedPairing(
       targetHeroId,
       currentActiveLanes,
     );
-    if (!nextSelection) {
+    if (!rawNextSelection) {
       return;
     }
+    const nextSelection = withRememberedMainBuildPath(rawNextSelection);
     const selectionChanged = !areSelectionsEqual(
       currentVm.selection,
       nextSelection,
@@ -2632,6 +2860,39 @@ export function mountHeroSelect(
     if (!(target instanceof Element)) {
       return;
     }
+    const mainBuildBtnEl = target.closest<HTMLElement>(
+      '[data-action="select-main-build-path"]',
+    );
+    if (
+      mainBuildBtnEl &&
+      mainBuildBtnEl.dataset.mainBuildBtn === '1' &&
+      currentVm.mainBuildPaths.length >= 2
+    ) {
+      const paths = currentVm.mainBuildPaths;
+      const curIdx = paths.findIndex(
+        (p) => p.id === mainBuildBtnEl.dataset.buildPathId,
+      );
+      if (curIdx >= 0) {
+        let nextIdx = -1;
+        if (key === 'ArrowRight') {
+          nextIdx = (curIdx + 1) % paths.length;
+        } else if (key === 'ArrowLeft') {
+          nextIdx = (curIdx - 1 + paths.length) % paths.length;
+        } else if (key === 'Home') {
+          nextIdx = 0;
+        } else if (key === 'End') {
+          nextIdx = paths.length - 1;
+        }
+        if (nextIdx >= 0) {
+          keyEvent.preventDefault();
+          const nextPathId = paths[nextIdx]!.id;
+          pendingFocusTestId = `footer-main-build-path-${nextPathId}`;
+          selectMainBuildPath(nextPathId);
+        }
+      }
+      return;
+    }
+
     const buildBtnEl = target.closest<HTMLElement>(
       '[data-action="select-build-path"]',
     );
@@ -2658,9 +2919,8 @@ export function mountHeroSelect(
         if (nextIdx >= 0) {
           keyEvent.preventDefault();
           const nextPathId = paths[nextIdx]!.id;
-          selectedBuildPathByHero.set(currentVm.inspectedHeroId, nextPathId);
           pendingFocusTestId = `dossier-build-path-${nextPathId}`;
-          render(currentVm);
+          selectInspectedBuildPath(nextPathId);
         }
       }
       return;
@@ -2734,14 +2994,17 @@ export function mountHeroSelect(
         }
         break;
       }
+      case 'select-main-build-path': {
+        const pathId = actionEl.dataset.buildPathId;
+        if (pathId) {
+          selectMainBuildPath(pathId);
+        }
+        break;
+      }
       case 'select-build-path': {
         const pathId = actionEl.dataset.buildPathId;
-        if (
-          pathId &&
-          currentVm.inspectedHero.buildPaths.some((p) => p.id === pathId)
-        ) {
-          selectedBuildPathByHero.set(currentVm.inspectedHeroId, pathId);
-          render(currentVm);
+        if (pathId) {
+          selectInspectedBuildPath(pathId);
         }
         break;
       }
@@ -2755,7 +3018,29 @@ export function mountHeroSelect(
           if (isKeyboardMode || matchesFocusVisible(actionEl)) {
             pendingFocusTestId = `dossier-build-path-${pathId}`;
           }
-          if (dossierMode !== 'details') {
+          if (currentVm.inspectedHeroId === currentVm.mainHeroId) {
+            const nextSel = setMainBuildPath(
+              currentVm.selection,
+              pathId,
+              currentActiveLanes,
+            );
+            const selChanged = !areSelectionsEqual(currentVm.selection, nextSel);
+            if (selChanged) {
+              currentVm = buildHeroSelectViewModel({
+                ...nextSel,
+                inspectedHeroId: currentVm.inspectedHeroId,
+                activeLanes: currentActiveLanes,
+              });
+            }
+            if (dossierMode !== 'details') {
+              setDossierMode('details');
+            } else {
+              render(currentVm);
+            }
+            if (selChanged) {
+              actions.onSelectionChange?.(cloneSelection(currentVm.selection), currentVm);
+            }
+          } else if (dossierMode !== 'details') {
             setDossierMode('details');
           } else {
             render(currentVm);
@@ -2835,6 +3120,11 @@ export function mountHeroSelect(
       if (vm.inspectedHeroId !== currentVm.inspectedHeroId) {
         inspectedSkillSlot = 'Q';
       }
+      if (vm.selection.mainBuildPathId !== undefined) {
+        selectedBuildPathByHero.set(vm.mainHeroId, vm.selection.mainBuildPathId);
+      } else {
+        selectedBuildPathByHero.delete(vm.mainHeroId);
+      }
       currentActiveLanes = [...normalizeActiveLanes(vm.activeLanes)];
       currentVm = vm;
       render(currentVm);
@@ -2855,6 +3145,7 @@ export function mountHeroSelect(
     inspectSkill,
     setDossierMode,
     assignHero,
+    setMainBuildPath: selectMainBuildPath,
     setCompanionLane: updateCompanionLane,
     setActiveLanes,
     applyPreset,

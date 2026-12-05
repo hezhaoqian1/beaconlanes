@@ -148,6 +148,14 @@ export interface ShopBuildPathViewModel {
   readonly nextItemId: ItemId | null;
   /** 当前路线首件未成型成品名称（全部成型时为 null） */
   readonly nextItemName: string | null;
+  /** 下件未成型成品当前折抵背包散件后的实付净价（已成型或无下件为 null） */
+  readonly nextItemNetCost: number | null;
+  /** 下件未成型成品当前仍缺金币数（0 表示金币已足够或已成型） */
+  readonly nextItemGoldShortfall: number;
+  /** 当前金币是否已足够支付下件未成型成品净价（仅计金币，不计格位或战斗锁定） */
+  readonly nextItemCanAfford: boolean;
+  /** 当前是否可立即购入/合成下件未成型成品（同时满足备战期可买 + 金币足 + 格位够） */
+  readonly nextItemCanBuy: boolean;
   /** 相对当前生效路线：切换至本路线后换入的新成品名称（当前路线自身为空数组） */
   readonly swapInNames: readonly string[];
   /** 相对当前生效路线：切换至本路线后替换掉的成品名称（当前路线自身为空数组） */
@@ -998,6 +1006,10 @@ export function buildShopPanelViewModel(
         statHighlights: formatBuildPathStatHighlights(heroDef, validItemIds, 4),
         nextItemId,
         nextItemName,
+        nextItemNetCost: null,
+        nextItemGoldShortfall: 0,
+        nextItemCanAfford: false,
+        nextItemCanBuy: false,
         swapInNames,
         swapOutNames,
         sharedItemCount,
@@ -1132,6 +1144,28 @@ export function buildShopPanelViewModel(
     rawCatalogMap.set(itemId, entry);
     return entry;
   });
+
+  // 复用 rawCatalogMap 精准回填每条路线下一件未成型成品的实付净价、差额与即时可购态（含背包 1 阶散件折抵与满格/战斗期守卫）
+  if (buildPaths.length > 0) {
+    buildPaths = buildPaths.map((path) => {
+      if (path.nextItemId === null) {
+        return path;
+      }
+      const nextEntry = rawCatalogMap.get(path.nextItemId);
+      if (!nextEntry) {
+        return path;
+      }
+      return {
+        ...path,
+        nextItemNetCost: nextEntry.netCost,
+        nextItemGoldShortfall: nextEntry.goldShortfall,
+        nextItemCanAfford: nextEntry.canAfford,
+        nextItemCanBuy: nextEntry.canBuy,
+      };
+    });
+    activeBuildPath =
+      buildPaths.find((path) => path.isActive) ?? buildPaths[0] ?? null;
+  }
 
   // 过滤目录（推荐栏严格保持英雄推荐顺序）
   const filteredDraft: ShopCatalogItemViewModel[] =
@@ -1949,9 +1983,43 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       ? `<span class="bl-shop-build-syn-chip bl-shop-build-syn-chip--hint" data-testid="shop-build-synergy-hint">「${escapeHtml(altSynergyPath.name)}」契合${escapeHtml(altSynergyPath.matchedDoctrineLabels.join(' / '))}</span>`
       : '';
 
+  const nextOrder =
+    active.nextItemId !== null ? active.itemIds.indexOf(active.nextItemId) + 1 : 0;
+  let nextAffordChipHtml = '';
+  if (active.nextItemId !== null && active.nextItemName !== null) {
+    const orderTag = nextOrder > 0 ? `#${nextOrder} ` : '';
+    const netText =
+      active.nextItemNetCost !== null ? `${active.nextItemNetCost}g` : '';
+    if (active.nextItemCanBuy) {
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--ready" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前净价 ${netText}，点击立即聚焦购入/合成`)}">★可购 ${escapeHtml(orderTag)}${escapeHtml(active.nextItemName)}${netText ? ` ${escapeHtml(netText)}` : ''}</button>`;
+    } else if (active.nextItemGoldShortfall > 0) {
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--short" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前折抵后净价 ${netText}，还差 ${active.nextItemGoldShortfall}g；点击查看合成路线`)}">下件 ${escapeHtml(orderTag)}差 ${active.nextItemGoldShortfall}g</button>`;
+    } else if (active.nextItemCanAfford) {
+      const blockedLabel = vm.shopAccessible
+        ? `下件 ${orderTag}满格`
+        : `下件 ${orderTag}待备战`;
+      const blockedTip = vm.shopAccessible
+        ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位`
+        : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），波次结束后即可立即购入`;
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--blocked" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(blockedTip)}">${escapeHtml(blockedLabel)}</button>`;
+    }
+  }
+
+  const progressBtnClass = active.nextItemCanBuy
+    ? 'bl-shop-build-progress bl-shop-build-progress--jump bl-shop-build-progress--ready'
+    : 'bl-shop-build-progress bl-shop-build-progress--jump';
+  const progressTitle =
+    active.nextItemId !== null && active.nextItemName !== null
+      ? active.nextItemCanBuy && active.nextItemNetCost !== null
+        ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，当前可立即购入）`
+        : active.nextItemGoldShortfall > 0 && active.nextItemNetCost !== null
+          ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，还差 ${active.nextItemGoldShortfall}g）`
+          : `点击聚焦下件推荐成品：${active.nextItemName}`
+      : '当前出装路线已全部成型';
+
   const progressHtml =
     active.nextItemId !== null && active.nextItemName !== null
-      ? `<button type="button" class="bl-shop-build-progress bl-shop-build-progress--jump" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-progress" title="${escapeHtml(`点击聚焦下件推荐成品：${active.nextItemName}`)}">已成型 ${active.ownedCount}/${active.totalCount} ▸</button>`
+      ? `<button type="button" class="${progressBtnClass}" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-progress" title="${escapeHtml(progressTitle)}">已成型 ${active.ownedCount}/${active.totalCount} ▸</button>`
       : `<span class="bl-shop-build-progress bl-shop-build-progress--done" data-testid="shop-build-progress" title="当前出装路线已全部成型">已成型 ${active.ownedCount}/${active.totalCount} ✓</span>`;
 
   return `
@@ -1960,7 +2028,7 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       <div class="bl-shop-build-pills" role="group" aria-label="英雄推荐出装路线切换">${pillsHtml}</div>
       ${progressHtml}
     </div>
-    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${summaryPrefixHtml}<span class="bl-shop-build-summary-text" title="${escapeHtml(active.summary)}">${escapeHtml(active.summary)}</span></div>
+    <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${nextAffordChipHtml}${summaryPrefixHtml}<span class="bl-shop-build-summary-text" title="${escapeHtml(active.summary)}">${escapeHtml(active.summary)}</span></div>
   `;
 }
 
@@ -2587,9 +2655,10 @@ export function mountShopPanel(
       statusBannerEl.style.display = 'none';
     }
 
+    const invKey = vm.inventory.join(',');
     const hasMultiBuildPaths = vm.buildPaths.length >= 2 && vm.activeBuildPath !== null;
     const buildPathsKey = hasMultiBuildPaths
-      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}:${p.nextItemId ?? ''}:${p.matchedDoctrineIds.join('+')}`).join(',')}`
+      ? `${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.gold}|${vm.shopAccessible ? 1 : 0}|${invKey}|${vm.buildPaths.map((p) => `${p.id}:${p.ownedCount}:${p.nextItemId ?? ''}:${p.matchedDoctrineIds.join('+')}`).join(',')}`
       : 'none';
     if (buildPathsKey !== lastBuildPathsKey) {
       lastBuildPathsKey = buildPathsKey;
@@ -2623,7 +2692,6 @@ export function mountShopPanel(
       }
     }
 
-    const invKey = vm.inventory.join(',');
     const catalogContentKey = `${vm.filter}|${vm.heroId ?? ''}|${vm.activeBuildPathId ?? ''}|${vm.gold}|${vm.shopAccessible}|${invKey}`;
     if (catalogContentKey !== lastCatalogContentKey) {
       lastCatalogContentKey = catalogContentKey;
