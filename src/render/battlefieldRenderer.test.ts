@@ -3700,4 +3700,1074 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(totalEarcut).toBe(0);
     renderer.destroy();
   });
+
+  const createFullRecordingScene = () => {
+    interface RecordedLine {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      width: number;
+      color: number;
+      alpha: number;
+    }
+    interface RecordedStroke {
+      width: number;
+      color: number;
+      alpha: number;
+    }
+    interface RecordedTriangle {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      x3: number;
+      y3: number;
+      color: number;
+      alpha: number;
+    }
+    interface FullGraphicMock {
+      __counts: {
+        fillPath: number;
+        fillTriangle: number;
+        strokePath: number;
+        lineBetween: number;
+        earcutCalls: number;
+      };
+      __lines: RecordedLine[];
+      __strokes: RecordedStroke[];
+      __triangles: RecordedTriangle[];
+    }
+
+    const createdGraphics: FullGraphicMock[] = [];
+    const makeGraphic = (): FullGraphicMock => {
+      const counts = { fillPath: 0, fillTriangle: 0, strokePath: 0, lineBetween: 0, earcutCalls: 0 };
+      const lines: RecordedLine[] = [];
+      const strokes: RecordedStroke[] = [];
+      const triangles: RecordedTriangle[] = [];
+      const activeLine = { width: 1, color: 0, alpha: 1 };
+      const activeFill = { color: 0, alpha: 1 };
+      const target: Record<string, unknown> = {
+        __counts: counts,
+        __lines: lines,
+        __strokes: strokes,
+        __triangles: triangles,
+      };
+      const proxy: Record<string, unknown> = new Proxy(target, {
+        get(t, prop) {
+          if (
+            prop === '__counts' ||
+            prop === '__lines' ||
+            prop === '__strokes' ||
+            prop === '__triangles'
+          ) {
+            return t[prop];
+          }
+          if (prop === 'destroy') {
+            return () => {};
+          }
+          if (prop === 'clear') {
+            return () => {
+              lines.length = 0;
+              strokes.length = 0;
+              triangles.length = 0;
+              return proxy;
+            };
+          }
+          if (prop === 'lineStyle') {
+            return (width = 1, color = 0, alpha = 1) => {
+              activeLine.width = width;
+              activeLine.color = color;
+              activeLine.alpha = alpha;
+              return proxy;
+            };
+          }
+          if (prop === 'fillStyle') {
+            return (color = 0, alpha = 1) => {
+              activeFill.color = color;
+              activeFill.alpha = alpha;
+              return proxy;
+            };
+          }
+          if (prop === 'fillPath') {
+            return () => {
+              counts.fillPath += 1;
+              counts.earcutCalls += 1;
+              return proxy;
+            };
+          }
+          if (prop === 'fillTriangle') {
+            return (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => {
+              counts.fillTriangle += 1;
+              triangles.push({
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+                color: activeFill.color,
+                alpha: activeFill.alpha,
+              });
+              return proxy;
+            };
+          }
+          if (prop === 'strokePath') {
+            return () => {
+              counts.strokePath += 1;
+              strokes.push({
+                width: activeLine.width,
+                color: activeLine.color,
+                alpha: activeLine.alpha,
+              });
+              return proxy;
+            };
+          }
+          if (prop === 'lineBetween') {
+            return (x1: number, y1: number, x2: number, y2: number) => {
+              counts.lineBetween += 1;
+              lines.push({
+                x1,
+                y1,
+                x2,
+                y2,
+                width: activeLine.width,
+                color: activeLine.color,
+                alpha: activeLine.alpha,
+              });
+              return proxy;
+            };
+          }
+          if (
+            prop === 'fillCircle' ||
+            prop === 'strokeCircle' ||
+            prop === 'fillEllipse' ||
+            prop === 'strokeEllipse' ||
+            prop === 'arc'
+          ) {
+            return () => {
+              counts.earcutCalls += 1;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy as unknown as FullGraphicMock;
+    };
+
+    const base = createMockScene();
+    base.scene.cameras.main.scrollX = 0;
+    base.scene.cameras.main.scrollY = 0;
+    base.scene.cameras.main.width = 1280;
+    base.scene.cameras.main.height = 720;
+    base.scene.cameras.main.zoomX = 1;
+    base.scene.cameras.main.zoomY = 1;
+    base.scene.add.graphics = () => {
+      const g = makeGraphic();
+      createdGraphics.push(g);
+      return g as unknown as Record<string, unknown>;
+    };
+    return { scene: base.scene, createdTexts: base.createdTexts, createdGraphics };
+  };
+
+  it('fixes Map 2 Twin-Altar blind spots: off-screen Beacon hits, lane-null past-Altar leak markers & compass, enemy-seizing/held Altar compass, and 5-tier priority order with zero Earcut', () => {
+    const { scene, createdTexts, createdGraphics } = createFullRecordingScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+    const fxG = createdGraphics[3];
+
+    const world = new SimWorld({
+      seed: 20261298,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const baseAltar = world.getAltarView()!;
+    const beacon = baseView.units.find((u) => u.id === baseView.beaconId)!;
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const rightOuterTower = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+    )!;
+
+    // Position player on Left wing (180, 600) so Beacon, past-Altar raider, Boss, Altar, and Right tower all sit at distinct angles (>260px away)
+    const playerPos = { x: 180, y: 600 };
+    const repositionedUnits = baseView.units.map((u) =>
+      u.id === player.id ? { ...u, pos: { ...playerPos } } : u,
+    );
+    const leakThresholdY = baseAltar.pos.y + baseAltar.radius + 40; // 820 + 148 + 40 = 1008
+
+    const readCompass = () => {
+      const needles = fxG.__lines.filter(
+        (l) => l.color === 0xfff3d1 && Math.hypot(l.x1 - playerPos.x, l.y1 - playerPos.y) < 95,
+      );
+      const tris = fxG.__triangles.filter(
+        (tr) => tr.color !== 0x0b1024 && Math.hypot(tr.x1 - playerPos.x, tr.y1 - playerPos.y) < 95,
+      );
+      if (needles.length === 0) {
+        return null;
+      }
+      expect(needles).toHaveLength(1);
+      expect(tris).toHaveLength(2);
+      const n = needles[0];
+      return {
+        angle: Math.atan2(n.y2 - n.y1, n.x2 - n.x1),
+        color: tris[0].color,
+      };
+    };
+
+    const angleTo = (target: { x: number; y: number }) =>
+      Math.atan2(target.y - playerPos.y, target.x - playerPos.x);
+
+    // 1. Center-axis lane === null enemy below threshold (y = leakThresholdY - 1) & neutral Beast past threshold must NOT light leak marker or compass
+    scene.cameras.main.scrollY = 420; // Viewport covers y = 260..1300 so (600, 1080) is on-screen while Beacon (1620) stays off-screen
+    const preThresholdRaider: UnitState = {
+      ...player,
+      id: 971001,
+      kind: 'minion',
+      team: 'enemy',
+      lane: null,
+      isPlayer: false,
+      heroId: undefined,
+      minionArchetype: 'melee',
+      pos: { x: 600, y: leakThresholdY - 1 },
+      radius: 13,
+      alive: true,
+      statuses: [],
+    };
+    const southNeutralBeast: UnitState = {
+      ...player,
+      id: 971002,
+      kind: 'beast',
+      team: 'neutral',
+      lane: null,
+      isPlayer: false,
+      heroId: undefined,
+      bossId: 'beast_gloom_stag',
+      pos: { x: 600, y: leakThresholdY + 120 },
+      radius: 26,
+      alive: true,
+      statuses: [],
+    };
+    const neutralAltar = { ...baseAltar, active: true, owner: 'neutral' as const, control: 0, contested: false, enemiesInside: 0 };
+
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 100, units: [...repositionedUnits, preThresholdRaider, southNeutralBeast] },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(groundG.__strokes.filter((s) => s.color === 0xff3b5c)).toHaveLength(0);
+    expect(fxG.__strokes.filter((s) => s.color === 0xff3b5c)).toHaveLength(0);
+    expect(readCompass()).toBeNull();
+
+    // 2. Center-axis lane === null raider at exact threshold (y = 1008) & past threshold (y = 1080) lights danger-red leak marker AND crisis compass
+    const exactThresholdRaider: UnitState = {
+      ...preThresholdRaider,
+      id: 971006,
+      pos: { x: 600, y: leakThresholdY },
+    };
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 104, units: [...repositionedUnits, exactThresholdRaider] },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(groundG.__strokes.filter((s) => s.color === 0xff3b5c).length).toBeGreaterThan(0);
+    const exactThresholdCompass = readCompass();
+    expect(exactThresholdCompass).not.toBeNull();
+    expect(exactThresholdCompass!.color).toBe(0xff3b5c);
+    expect(exactThresholdCompass!.angle).toBeCloseTo(angleTo(exactThresholdRaider.pos), 3);
+
+    const leakingRaider: UnitState = {
+      ...preThresholdRaider,
+      id: 971003,
+      pos: { x: 600, y: leakThresholdY + 72 },
+    };
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 105, units: [...repositionedUnits, leakingRaider] },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(groundG.__strokes.filter((s) => s.color === 0xff3b5c).length).toBeGreaterThan(0);
+    expect(fxG.__strokes.filter((s) => s.color === 0xff3b5c).length).toBeGreaterThan(0);
+    expect(
+      fxG.__lines.some(
+        (l) =>
+          l.color === 0xfff3d1 &&
+          Math.hypot(l.x1 - leakingRaider.pos.x, l.y1 - leakingRaider.pos.y) < 80,
+      ),
+    ).toBe(true);
+    const raiderCompass = readCompass();
+    expect(raiderCompass).not.toBeNull();
+    expect(raiderCompass!.color).toBe(0xff3b5c);
+    expect(raiderCompass!.angle).toBeCloseTo(angleTo(leakingRaider.pos), 3);
+
+    // 3. Map 2 Altar compass boundary checks (control <= -35 uncontested with enemiesInside > 0, or owner === 'enemy')
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 120, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...neutralAltar, enemiesInside: 1, control: -34 },
+    );
+    expect(readCompass()).toBeNull();
+
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 121, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...neutralAltar, contested: true, enemiesInside: 2, control: -60 },
+    );
+    expect(readCompass()).toBeNull();
+
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 122, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...neutralAltar, enemiesInside: 0, control: -60 },
+    );
+    expect(readCompass()).toBeNull();
+
+    // Inactive Altar (e.g., Wave 1 before Altar activates) must NOT fire P4 compass even if owner === 'enemy'
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 122, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...baseAltar, active: false, owner: 'enemy', control: -100, contested: false, enemiesInside: 2 },
+    );
+    expect(readCompass()).toBeNull();
+
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 123, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...neutralAltar, enemiesInside: 2, control: -35 },
+    );
+    const seizingAltarCompass = readCompass();
+    expect(seizingAltarCompass).not.toBeNull();
+    expect(seizingAltarCompass!.color).toBe(0xff3b5c);
+    expect(seizingAltarCompass!.angle).toBeCloseTo(angleTo(baseAltar.pos), 3);
+
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 124, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...baseAltar, active: true, owner: 'enemy', control: -100, contested: false, enemiesInside: 0 },
+    );
+    const enemyOwnedAltarCompass = readCompass();
+    expect(enemyOwnedAltarCompass).not.toBeNull();
+    expect(enemyOwnedAltarCompass!.color).toBe(0xff3b5c);
+    expect(enemyOwnedAltarCompass!.angle).toBeCloseTo(angleTo(baseAltar.pos), 3);
+
+    // 4. Full 5-tier priority ladder: Off-screen Beacon hit (P1) > Leaking center raider (P2) > Boss (P3) > Enemy Altar (P4) > Sieged damaged tower (P5)
+    scene.cameras.main.scrollY = 0; // maxY = 880 -> Beacon at y = 1620 is STRICTLY OFF-SCREEN
+    const bossUnit: UnitState = {
+      ...player,
+      id: 971004,
+      kind: 'boss',
+      team: 'enemy',
+      lane: 'right',
+      isPlayer: false,
+      heroId: undefined,
+      bossId: 'boss_ironmaw',
+      pos: { x: 1020, y: 420 },
+      radius: 34,
+      alive: true,
+      name: '裂垣铁颚',
+      statuses: [],
+    };
+    const siegerEnemy: UnitState = {
+      ...preThresholdRaider,
+      id: 971005,
+      lane: 'right',
+      pos: { x: rightOuterTower.pos.x, y: rightOuterTower.pos.y - 60 },
+    };
+    const damagedTowerUnits = repositionedUnits.map((u) =>
+      u.id === rightOuterTower.id ? { ...u, hp: Math.round(u.maxHp * 0.45) } : u,
+    );
+    const enemyAltar = {
+      ...baseAltar,
+      active: true,
+      owner: 'enemy' as const,
+      control: -100,
+      contested: false,
+      enemiesInside: 0,
+    };
+    const offscreenBeaconHit: SimEvent = {
+      type: 'damage',
+      tick: 400,
+      sourceId: leakingRaider.id,
+      targetId: baseView.beaconId,
+      amount: 24,
+      damageType: 'physical',
+      blocked: 0,
+      pos: { ...beacon.pos },
+    };
+
+    // P1: Off-screen Beacon hit recorded BEFORE isVisiblePos check -> compass points at Beacon in 0xff3b5c
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 400,
+        units: [...damagedTowerUnits, leakingRaider, bossUnit, siegerEnemy],
+      },
+      [offscreenBeaconHit],
+      1 / 60,
+      null,
+      null,
+      null,
+      enemyAltar,
+    );
+    expect(createdTexts.some((t) => t.visible && t.text === '★ 烽火台受袭!')).toBe(false);
+    const p1Compass = readCompass();
+    expect(p1Compass).not.toBeNull();
+    expect(p1Compass!.color).toBe(0xff3b5c);
+    expect(p1Compass!.angle).toBeCloseTo(angleTo(beacon.pos), 3);
+
+    // Exact 180-tick persistence boundary (tick = 580 -> age = 180) still points at Beacon
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 580,
+        units: [...damagedTowerUnits, leakingRaider, bossUnit, siegerEnemy],
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      enemyAltar,
+    );
+    const p1EdgeCompass = readCompass();
+    expect(p1EdgeCompass).not.toBeNull();
+    expect(p1EdgeCompass!.color).toBe(0xff3b5c);
+    expect(p1EdgeCompass!.angle).toBeCloseTo(angleTo(beacon.pos), 3);
+
+    // Tick = 581 (age = 181 > 180): Beacon hit expires -> falls through to P2 (leaking lane === null raider)
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 581,
+        units: [...damagedTowerUnits, leakingRaider, bossUnit, siegerEnemy],
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      enemyAltar,
+    );
+    const p2Compass = readCompass();
+    expect(p2Compass).not.toBeNull();
+    expect(p2Compass!.color).toBe(0xff3b5c);
+    expect(p2Compass!.angle).toBeCloseTo(angleTo(leakingRaider.pos), 3);
+
+    // Remove leaking raider -> falls through to P3 (live Milestone Boss, violet-pink 0xf2a8ff)
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 582,
+        units: [...damagedTowerUnits, bossUnit, siegerEnemy],
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      enemyAltar,
+    );
+    const p3Compass = readCompass();
+    expect(p3Compass).not.toBeNull();
+    expect(p3Compass!.color).toBe(0xf2a8ff);
+    expect(p3Compass!.angle).toBeCloseTo(angleTo(bossUnit.pos), 3);
+
+    // Remove Boss -> falls through to P4 (enemy-held Astral Altar, danger red 0xff3b5c)
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 583,
+        units: [...damagedTowerUnits, siegerEnemy],
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      enemyAltar,
+    );
+    const p4Compass = readCompass();
+    expect(p4Compass).not.toBeNull();
+    expect(p4Compass!.color).toBe(0xff3b5c);
+    expect(p4Compass!.angle).toBeCloseTo(angleTo(baseAltar.pos), 3);
+
+    // Flip Altar to ally -> falls through to P5 (damaged sieged Right outer tower, amber-gold 0xffe07d)
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 584,
+        units: [...damagedTowerUnits, siegerEnemy],
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      { ...enemyAltar, owner: 'ally', control: 100 },
+    );
+    const p5Compass = readCompass();
+    expect(p5Compass).not.toBeNull();
+    expect(p5Compass!.color).toBe(0xffe07d);
+    expect(p5Compass!.angle).toBeCloseTo(angleTo(rightOuterTower.pos), 3);
+
+    // Cross-wave transition (wave -> prep -> next wave within < 180 ticks, e.g. start_wave_early) clears stale Beacon hit
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 650, units: repositionedUnits },
+      [{ ...offscreenBeaconHit, tick: 650 }],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(readCompass()).not.toBeNull();
+    renderer.render(
+      { ...baseView, phase: 'prep', tick: 660, units: repositionedUnits },
+      [{ type: 'phase_change', tick: 660, phase: 'prep', wave: 2 }],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 700, units: repositionedUnits },
+      [{ type: 'phase_change', tick: 700, phase: 'wave', wave: 2 }],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(readCompass()).toBeNull();
+
+    // reset() clears lastBeaconHitTick (-99999) so stale off-screen hits never bleed into a fresh run
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 700, units: repositionedUnits },
+      [{ ...offscreenBeaconHit, tick: 700 }],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(readCompass()).not.toBeNull();
+    renderer.reset();
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 710, units: repositionedUnits },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      neutralAltar,
+    );
+    expect(readCompass()).toBeNull();
+
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
+
+  it('renders W20 Eclipse Sovereign 「冠冕碎裂」 golden starburst, one-shot callout, and 2s golden Boss vulnerability ring with strictly zero danger red and zero Earcut', () => {
+    const { scene, createdTexts, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice(0, 28);
+    const unitG = createdGraphics[2];
+    const fxG = createdGraphics[3];
+
+    const world = new SimWorld({
+      seed: 20261299,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Place Eclipse Sovereign within 140px of player hero (<=260px so compass stays quiet) and north of leak threshold
+    const bossPos = { x: 600, y: 540 };
+    const eclipseBoss: UnitState = {
+      ...player,
+      id: 96001,
+      kind: 'boss',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      bossId: 'boss_eclipse_sovereign',
+      pos: { ...bossPos },
+      radius: 42,
+      hp: 5200,
+      maxHp: 10000,
+      shield: 0,
+      alive: true,
+      name: '永夜蚀主',
+      statuses: [],
+    };
+    const unitsWithBoss = [
+      ...baseView.units.map((u) => (u.id === player.id ? { ...u, pos: { x: 600, y: 680 } } : u)),
+      eclipseBoss,
+    ];
+
+    const assertZeroDangerRed = () => {
+      for (const g of createdGraphics) {
+        expect(g.__lines.filter((l) => l.color === 0xff3b5c)).toHaveLength(0);
+        expect(g.__strokes.filter((s) => s.color === 0xff3b5c)).toHaveLength(0);
+        expect(g.__triangles.filter((tr) => tr.color === 0xff3b5c)).toHaveLength(0);
+      }
+      const effects = (
+        renderer as unknown as { effects: Array<{ active: boolean; kind: string; color: number }> }
+      ).effects;
+      expect(effects.some((e) => e.active && e.color === 0xff3b5c)).toBe(false);
+    };
+
+    // Baseline before Crown Shatter: no golden vulnerability ring on Boss
+    renderer.render({ ...baseView, phase: 'wave', tick: 499, units: unitsWithBoss }, [], 1 / 60);
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+    expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(0);
+    assertZeroDangerRed();
+
+    // Frame 1 (tick 500): canonical 24-tick 「冠冕碎裂」 burst zone spawns -> golden burst VFX, one-shot callout & 2s vulnerability ring
+    const shatterZone = {
+      id: 96501,
+      team: 'enemy' as const,
+      sourceId: eclipseBoss.id,
+      pos: { ...bossPos },
+      radius: 78,
+      remainingTicks: 24,
+      totalTicks: 24,
+      color: 0xffd966,
+      isDangerToPlayer: false,
+      label: '冠冕碎裂',
+    };
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 500, units: unitsWithBoss, zones: [shatterZone] },
+      [],
+      1 / 60,
+    );
+
+    const calloutSlots = poolTexts.filter(
+      (t) => t.visible && t.text === '★ 冠冕碎裂 · +25%易伤!',
+    );
+    expect(calloutSlots).toHaveLength(1);
+    expect(calloutSlots[0].style.color).toBe('#ffe58f');
+    const firstCalloutSetCalls = calloutSlots[0].setTextCalls;
+
+    const activeEffects = (
+      renderer as unknown as { effects: Array<{ active: boolean; kind: string; color: number }> }
+    ).effects.filter((e) => e.active);
+    expect(activeEffects.some((e) => e.kind === 'pillar' && e.color === 0xffd966)).toBe(true);
+    expect(activeEffects.some((e) => e.kind === 'ring' && e.color === 0xf5c451)).toBe(true);
+    expect(activeEffects.some((e) => e.kind === 'spark' && e.color === 0xffd966)).toBe(true);
+    expect(activeEffects.some((e) => e.kind === 'spark' && e.color === 0xfff8dc)).toBe(true);
+
+    // Ongoing crown-shatter fracture lines + crystal shards on fxGraphics
+    expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(6);
+    expect(fxG.__lines.filter((l) => l.color === 0xfff8dc).length).toBeGreaterThanOrEqual(6);
+    expect(
+      fxG.__triangles.filter((tr) => tr.color === 0xffd966 || tr.color === 0xfff8dc),
+    ).toHaveLength(12);
+
+    // Boss 2s vulnerability ring: 16 dashed segments (0xffd966) + 4 golden notches (0xf5c451) + 4 star-white highlights (0xfff8dc)
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(4);
+    expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(4);
+    assertZeroDangerRed();
+
+    // Frame 2 (tick 501): same zone id still active -> NO duplicate callout
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 501,
+        units: unitsWithBoss,
+        zones: [{ ...shatterZone, remainingTicks: 23 }],
+      },
+      [],
+      1 / 60,
+    );
+    expect(calloutSlots[0].setTextCalls).toBe(firstCalloutSetCalls);
+
+    // Frame 3 (tick 560, 1.0s elapsed): 24-tick burst zone is gone, yet Boss 2s vulnerability ring persists!
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 560, units: unitsWithBoss, zones: [] },
+      [],
+      1 / 60,
+    );
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(4);
+    expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(4);
+    assertZeroDangerRed();
+
+    // Frame 4 (tick 620, exact 2.0s = 120 ticks elapsed): vulnerability ring expires cleanly
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 620, units: unitsWithBoss, zones: [] },
+      [],
+      1 / 60,
+    );
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+    expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(0);
+
+    // Off-screen crown shatter still records 2s vulnerability ring when camera pans back, and reset() clears it cleanly
+    scene.cameras.main.scrollY = 1200; // Boss at y = 540 is off-screen
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 700,
+        units: unitsWithBoss,
+        zones: [{ ...shatterZone, id: 96502 }],
+      },
+      [],
+      1 / 60,
+    );
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 750, units: unitsWithBoss, zones: [] },
+      [],
+      1 / 60,
+    );
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(4);
+    assertZeroDangerRed();
+
+    // Tick rewind before shatter onset (650 < 700) purges stale window instead of drawing a phantom vulnerability ring
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 650, units: unitsWithBoss, zones: [] },
+      [],
+      1 / 60,
+    );
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+
+    // Re-trigger at tick 700, then verify reset() clears cleanly
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 700,
+        units: unitsWithBoss,
+        zones: [{ ...shatterZone, id: 96503 }],
+      },
+      [],
+      1 / 60,
+    );
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+
+    renderer.reset();
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 760, units: unitsWithBoss, zones: [] },
+      [],
+      1 / 60,
+    );
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
+
+  it('renders distinct zero-Earcut hero hard-CC branches for stun, root, silence, and taunt (tracking taunt source direction) without danger red', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 500;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const unitG = createdGraphics[2];
+
+    const world = new SimWorld({
+      seed: 20261300,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Place enemy taunter directly WEST of player (angle = PI) while player faces EAST (facing = 0)
+    const taunter: UnitState = {
+      ...player,
+      id: 97701,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      minionArchetype: 'melee',
+      pos: { x: player.pos.x - 200, y: player.pos.y },
+      radius: 14,
+      alive: true,
+      statuses: [],
+    };
+
+    const renderWithStatuses = (statuses: UnitState['statuses']) => {
+      const units = [
+        ...baseView.units.map((u) =>
+          u.id === player.id ? { ...u, facing: 0, statuses } : u,
+        ),
+        taunter,
+      ];
+      renderer.render({ ...baseView, phase: 'prep', tick: 80, units }, [], 1 / 60);
+    };
+
+    const countCcMarkers = () => ({
+      stunLines: unitG.__lines.filter((l) => l.color === 0xffc83d).length,
+      stunStarStrokes: unitG.__strokes.filter((s) => s.color === 0xfff5c0).length,
+      stunStarTris: unitG.__triangles.filter((tr) => tr.color === 0xffc83d).length,
+      rootOuterStrokes: unitG.__strokes.filter((s) => s.color === 0xb87cff).length,
+      rootInnerStrokes: unitG.__strokes.filter((s) => s.color === 0x4fd1c5).length,
+      rootPinLines: unitG.__lines.filter((l) => l.color === 0x4fd1c5).length,
+      silenceHexStrokes: unitG.__strokes.filter((s) => s.color === 0x7c8cf8).length,
+      silenceBarLines: unitG.__lines.filter((l) => l.color === 0x7c8cf8),
+      silenceCrossLines: unitG.__lines.filter((l) => l.color === 0x67e8f9),
+      tauntRingLines: unitG.__lines.filter((l) => l.color === 0xe85d3f).length,
+      tauntChevronLines: unitG.__lines.filter((l) => l.color === 0xffa97a).length,
+      tauntTris: unitG.__triangles.filter((tr) => tr.color === 0xe85d3f),
+      dangerRedUnitPrimitives:
+        unitG.__lines.filter((l) => l.color === 0xff3b5c).length +
+        unitG.__strokes.filter((s) => s.color === 0xff3b5c).length +
+        unitG.__triangles.filter((tr) => tr.color === 0xff3b5c).length,
+    });
+
+    // Baseline & expired statuses (remainingTicks === 0) emit ZERO CC primitives
+    renderWithStatuses([]);
+    const baseCounts = countCcMarkers();
+    expect(baseCounts.stunLines).toBe(0);
+    expect(baseCounts.rootOuterStrokes).toBe(0);
+    expect(baseCounts.silenceHexStrokes).toBe(0);
+    expect(baseCounts.tauntRingLines).toBe(0);
+    expect(baseCounts.dangerRedUnitPrimitives).toBe(0);
+
+    renderWithStatuses([
+      { id: 'exp_stun', kind: 'stun', sourceId: taunter.id, remainingTicks: 0, magnitude: 1 },
+      { id: 'exp_root', kind: 'root', sourceId: taunter.id, remainingTicks: 0, magnitude: 1 },
+      { id: 'exp_sil', kind: 'silence', sourceId: taunter.id, remainingTicks: 0, magnitude: 1 },
+      { id: 'exp_tnt', kind: 'taunt', sourceId: taunter.id, remainingTicks: 0, magnitude: 1 },
+    ]);
+    const expiredCounts = countCcMarkers();
+    expect(expiredCounts.stunLines).toBe(0);
+    expect(expiredCounts.rootOuterStrokes).toBe(0);
+    expect(expiredCounts.silenceHexStrokes).toBe(0);
+    expect(expiredCounts.tauntRingLines).toBe(0);
+
+    // 1. Stun branch: bright amber-gold dizzy dashed ring (10) + twin orbiting 4-point stun stars
+    renderWithStatuses([
+      { id: 'cc_stun', kind: 'stun', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+    ]);
+    const stun = countCcMarkers();
+    expect(stun.stunLines).toBe(10);
+    expect(stun.stunStarStrokes).toBe(2);
+    expect(stun.stunStarTris).toBe(16);
+    expect(stun.rootOuterStrokes).toBe(0);
+    expect(stun.silenceHexStrokes).toBe(0);
+    expect(stun.tauntRingLines).toBe(0);
+    expect(stun.dangerRedUnitPrimitives).toBe(0);
+
+    // 2. Root branch: ice-violet outer diamond + dark-cyan inner diamond + 4 corner shackle pins
+    renderWithStatuses([
+      { id: 'cc_root', kind: 'root', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+    ]);
+    const root = countCcMarkers();
+    expect(root.rootOuterStrokes).toBe(1);
+    expect(root.rootInnerStrokes).toBe(1);
+    expect(root.rootPinLines).toBe(4);
+    expect(root.stunLines).toBe(0);
+    expect(root.silenceHexStrokes).toBe(0);
+    expect(root.tauntRingLines).toBe(0);
+    expect(root.dangerRedUnitPrimitives).toBe(0);
+
+    // 3. Silence branch: indigo-violet hex seal ring + 3 vertical seal bars + 2 diagonal ice-cyan cross-slash bars
+    //    drawn cleanly below the Mana bar bottom (`barY + 11.3 = player.pos.y - r - 12.7`) with zero overlap
+    renderWithStatuses([
+      { id: 'cc_sil', kind: 'silence', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+    ]);
+    const silence = countCcMarkers();
+    const heroR = Math.max(player.radius * 1.65, 31);
+    const manaBarBottomY = player.pos.y - heroR - 24 + 11.3;
+    expect(silence.silenceHexStrokes).toBe(1);
+    expect(silence.silenceBarLines).toHaveLength(3);
+    for (const bar of silence.silenceBarLines) {
+      expect(bar.x1).toBeCloseTo(bar.x2, 4);
+      expect(Math.abs(bar.y2 - bar.y1)).toBeGreaterThanOrEqual(8);
+      expect(Math.min(bar.y1, bar.y2)).toBeGreaterThan(manaBarBottomY);
+    }
+    expect(silence.silenceCrossLines).toHaveLength(2);
+    for (const slash of silence.silenceCrossLines) {
+      expect(Math.abs(slash.x2 - slash.x1)).toBeGreaterThanOrEqual(12);
+      expect(Math.abs(slash.y2 - slash.y1)).toBeGreaterThanOrEqual(8);
+      expect(Math.min(slash.y1, slash.y2)).toBeGreaterThan(manaBarBottomY);
+    }
+    expect(silence.stunLines).toBe(0);
+    expect(silence.rootOuterStrokes).toBe(0);
+    expect(silence.tauntRingLines).toBe(0);
+    expect(silence.dangerRedUnitPrimitives).toBe(0);
+
+    // 4. Taunt branch: copper-crimson aggro ring (12) + directional chevron aimed WEST toward taunter (despite facing EAST)
+    renderWithStatuses([
+      { id: 'cc_tnt', kind: 'taunt', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+    ]);
+    const taunt = countCcMarkers();
+    expect(taunt.tauntRingLines).toBe(12);
+    expect(taunt.tauntChevronLines).toBe(3);
+    expect(taunt.tauntTris).toHaveLength(1);
+    expect(taunt.tauntTris[0].x1).toBeLessThan(player.pos.x - 45);
+    expect(taunt.tauntTris[0].y1).toBeCloseTo(player.pos.y, 2);
+    expect(taunt.stunLines).toBe(0);
+    expect(taunt.rootOuterStrokes).toBe(0);
+    expect(taunt.silenceHexStrokes).toBe(0);
+    expect(taunt.dangerRedUnitPrimitives).toBe(0);
+
+    // Taunt with missing sourceId falls back cleanly to unit.facing (EAST -> x1 > player.pos.x + 45)
+    renderWithStatuses([
+      { id: 'cc_tnt_fallback', kind: 'taunt', sourceId: 999999, remainingTicks: 60, magnitude: 1 },
+    ]);
+    const tauntFallback = countCcMarkers();
+    expect(tauntFallback.tauntTris).toHaveLength(1);
+    expect(tauntFallback.tauntTris[0].x1).toBeGreaterThan(player.pos.x + 45);
+
+    // Multi-taunt parity with combat.ts getActiveTauntSourceId: FIRST active taunt wins (WEST taunter beats EAST taunter),
+    // and a dead taunt source falls back cleanly to unit.facing (EAST)
+    const eastTaunter: UnitState = {
+      ...taunter,
+      id: 97702,
+      pos: { x: player.pos.x + 200, y: player.pos.y },
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'prep',
+        tick: 81,
+        units: [
+          ...baseView.units.map((u) =>
+            u.id === player.id
+              ? {
+                  ...u,
+                  facing: 0,
+                  statuses: [
+                    { id: 'cc_tnt_first', kind: 'taunt' as const, sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+                    { id: 'cc_tnt_second', kind: 'taunt' as const, sourceId: eastTaunter.id, remainingTicks: 60, magnitude: 1 },
+                  ],
+                }
+              : u,
+          ),
+          taunter,
+          eastTaunter,
+        ],
+      },
+      [],
+      1 / 60,
+    );
+    const multiTaunt = countCcMarkers();
+    expect(multiTaunt.tauntTris).toHaveLength(1);
+    expect(multiTaunt.tauntTris[0].x1).toBeLessThan(player.pos.x - 45);
+
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'prep',
+        tick: 82,
+        units: [
+          ...baseView.units.map((u) =>
+            u.id === player.id
+              ? {
+                  ...u,
+                  facing: 0,
+                  statuses: [
+                    { id: 'cc_tnt_dead', kind: 'taunt' as const, sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+                  ],
+                }
+              : u,
+          ),
+          { ...taunter, alive: false },
+        ],
+      },
+      [],
+      1 / 60,
+    );
+    const deadTaunterFallback = countCcMarkers();
+    expect(deadTaunterFallback.tauntTris).toHaveLength(1);
+    expect(deadTaunterFallback.tauntTris[0].x1).toBeGreaterThan(player.pos.x + 45);
+
+    // 5. Simultaneous multi-CC (root + silence) renders both distinct motifs concurrently
+    renderWithStatuses([
+      { id: 'cc_root2', kind: 'root', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+      { id: 'cc_sil2', kind: 'silence', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
+    ]);
+    const combo = countCcMarkers();
+    expect(combo.rootOuterStrokes).toBe(1);
+    expect(combo.rootPinLines).toBe(4);
+    expect(combo.silenceHexStrokes).toBe(1);
+    expect(combo.silenceBarLines).toHaveLength(3);
+    expect(combo.silenceCrossLines).toHaveLength(2);
+    expect(combo.dangerRedUnitPrimitives).toBe(0);
+
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
 });
