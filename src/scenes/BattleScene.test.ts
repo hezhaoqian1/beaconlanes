@@ -1760,4 +1760,106 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(twinPings).toHaveLength(2);
     expect(twinPings[1]).toEqual({ x: TWIN_ALTAR_SPEC.pos.x, y: TWIN_ALTAR_SPEC.pos.y });
   });
+
+  it('hands over SquadSelection.mainBuildPathId across HeroSelectScene -> BattleScene.init -> returnToHeroSelect and drops invalid cross-hero IDs', () => {
+    // 1. HeroSelectScene.launchBattle sanitizes and forwards valid mainBuildPathId into BattleScene launch data
+    const started: Array<{ key: string; data: Record<string, unknown> }> = [];
+    const hs = new HeroSelectScene();
+    const hsInternal = hs as unknown as Record<string, unknown>;
+    hsInternal.cleanedUp = false;
+    hsInternal.mapId = 'three_lane';
+    hsInternal.difficulty = 'normal';
+    hsInternal.mutator = 'none';
+    hsInternal.customSeed = null;
+    hsInternal.todayDateKey = '2026-12-06';
+    hsInternal.todayDailySeed = computeDailyChallengeSeed('2026-12-06');
+    hsInternal.initData = {};
+    hsInternal.cleanup = () => {};
+    hsInternal.scene = {
+      start: (key: string, data: Record<string, unknown>) => {
+        started.push({ key, data });
+      },
+    };
+    const launchBattle = hsInternal.launchBattle as (
+      selection: {
+        mainHeroId: 'ironwall' | 'windplume';
+        companionHeroIds: ['windplume' | 'ironwall', 'starspark'];
+        companionLanes: ['left', 'right'];
+        mainBuildPathId?: string;
+      },
+      mode: 'standard' | 'daily',
+    ) => void;
+
+    launchBattle.call(
+      hs,
+      {
+        mainHeroId: 'ironwall',
+        companionHeroIds: ['windplume', 'starspark'],
+        companionLanes: ['left', 'right'],
+        mainBuildPathId: 'ironwall_bastion_aura',
+      },
+      'standard',
+    );
+    expect(started).toHaveLength(1);
+    expect(started[0].key).toBe('BattleScene');
+    expect((started[0].data.squad as Record<string, unknown>).mainBuildPathId).toBe(
+      'ironwall_bastion_aura',
+    );
+
+    // Cross-hero invalid mainBuildPathId is stripped cleanly by sanitizeSquadSelection
+    launchBattle.call(
+      hs,
+      {
+        mainHeroId: 'ironwall',
+        companionHeroIds: ['windplume', 'starspark'],
+        companionLanes: ['left', 'right'],
+        mainBuildPathId: 'tidebreaker_fortress',
+      },
+      'standard',
+    );
+    expect(
+      Object.prototype.hasOwnProperty.call(started[1].data.squad, 'mainBuildPathId'),
+    ).toBe(false);
+
+    // 2. BattleScene.init retains mainBuildPathId and returnToHeroSelect prefers live PrepCampOverlay selection
+    const battle = new BattleScene();
+    battle.init({
+      mode: 'standard_three_lane',
+      seed: 20261260,
+      squad: {
+        mainHeroId: 'ironwall',
+        companionHeroIds: ['windplume', 'starspark'],
+        companionLanes: ['left', 'right'],
+        mainBuildPathId: 'ironwall_bastion_aura',
+      },
+    });
+    const battleInternal = battle as unknown as Record<string, unknown>;
+    expect((battleInternal.selectedSquad as Record<string, unknown>).mainBuildPathId).toBe(
+      'ironwall_bastion_aura',
+    );
+
+    const returned: Array<Record<string, unknown>> = [];
+    battleInternal.cleanedUp = false;
+    battleInternal.scene = {
+      manager: { keys: { HeroSelectScene: {} } },
+      start: (_key: string, data: Record<string, unknown>) => {
+        returned.push(data);
+      },
+    };
+    battleInternal.prepCamp = {
+      getSelectedBuildPathId: () => null,
+    };
+    (battleInternal.returnToHeroSelect as () => void).call(battle);
+    expect(
+      (returned[0]?.initialSquad as Record<string, unknown>)?.mainBuildPathId,
+    ).toBe('ironwall_bastion_aura');
+
+    battleInternal.prepCamp = {
+      getSelectedBuildPathId: () => 'ironwall_bulwark',
+    };
+    (battleInternal.returnToHeroSelect as () => void).call(battle);
+    expect(
+      (returned[1]?.initialSquad as Record<string, unknown>)?.mainBuildPathId,
+    ).toBe('ironwall_bulwark');
+  });
 });

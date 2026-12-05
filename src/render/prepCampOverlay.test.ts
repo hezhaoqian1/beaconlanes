@@ -623,6 +623,26 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       const afterResetHtml = collectHtml(shopCol);
       expect(afterResetHtml).toContain('奔雷行军靴');
 
+      // Preferred build path from Hero Select footer opens Wave 1 directly on Route B and survives same-squad reset()
+      overlay.reset();
+      overlay.setPreferredBuildPathId('tidebreaker_fortress');
+      overlay.setOpen(true, tideBaseView, true);
+      expect(overlay.getSelectedBuildPathId()).toBe('tidebreaker_fortress');
+      expect(overlayPriv.selectedItemId).toBe('beacon_horn');
+      expect(collectHtml(shopCol)).toContain('烽火传令号');
+
+      overlay.reset();
+      overlay.setOpen(true, tideBaseView, true);
+      expect(overlay.getSelectedBuildPathId()).toBe('tidebreaker_fortress');
+
+      // Cross-hero or invalid preferredBuildPathId safely falls back to hero Path 0
+      overlay.reset();
+      overlay.setPreferredBuildPathId('ironwall_bastion_aura');
+      overlay.setOpen(true, tideBaseView, true);
+      expect(overlay.getSelectedBuildPathId()).toBe('tidebreaker_push');
+      expect(overlayPriv.selectedItemId).toBe('strider_greaves');
+
+      overlay.setPreferredBuildPathId(null);
       overlay.destroy();
     } finally {
       if (hadDoc) {

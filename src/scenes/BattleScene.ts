@@ -471,11 +471,17 @@ export class BattleScene extends Phaser.Scene {
       this.currentSeed = parsedSeed;
       this.lastStandardSeed = parsedSeed;
     }
+    const initBuildPathId =
+      typeof data?.squad?.mainBuildPathId === 'string' &&
+      data.squad.mainBuildPathId.trim().length > 0
+        ? data.squad.mainBuildPathId.trim()
+        : undefined;
     this.selectedSquad = data?.squad
       ? {
           mainHeroId: data.squad.mainHeroId,
           companionHeroIds: [data.squad.companionHeroIds[0], data.squad.companionHeroIds[1]],
           companionLanes: [data.squad.companionLanes[0], data.squad.companionLanes[1]],
+          ...(initBuildPathId ? { mainBuildPathId: initBuildPathId } : {}),
         }
       : undefined;
     this.preferredHeroId = this.selectedSquad?.mainHeroId ?? parseInitialHeroId(data?.heroId);
@@ -596,6 +602,7 @@ export class BattleScene extends Phaser.Scene {
         }
       },
     });
+    this.prepCamp.setPreferredBuildPathId(this.selectedSquad?.mainBuildPathId ?? null);
     this.doctrineChooser = new DoctrineChooserOverlay({
       onSelectDoctrine: (doctrineId) => {
         this.requestSelectDoctrine(doctrineId);
@@ -674,7 +681,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       false,
       this.findPlayerHero(this.latestView)?.heroId ?? null,
-      this.prepCamp?.getSelectedBuildPathId() ?? null,
+      this.getActiveMainBuildPathId(),
     );
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
@@ -848,7 +855,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
       this.findPlayerHero(this.latestView)?.heroId ?? null,
-      this.prepCamp?.getSelectedBuildPathId() ?? null,
+      this.getActiveMainBuildPathId(),
     );
     this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
     const onboardingCue = this.prepCamp.isOpen()
@@ -1134,7 +1141,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       false,
       this.findPlayerHero(this.latestView)?.heroId ?? null,
-      this.prepCamp?.getSelectedBuildPathId() ?? null,
+      this.getActiveMainBuildPathId(),
     );
     this.hud.update(this.latestView, [], this.getCameraViewportRect());
     this.battlefieldRenderer.render(
@@ -1351,6 +1358,10 @@ export class BattleScene extends Phaser.Scene {
       : null;
   }
 
+  private getActiveMainBuildPathId(): string | null {
+    return this.prepCamp?.getSelectedBuildPathId?.() ?? this.selectedSquad?.mainBuildPathId ?? null;
+  }
+
   private returnToHeroSelect(): void {
     if (this.cleanedUp) {
       return;
@@ -1369,7 +1380,13 @@ export class BattleScene extends Phaser.Scene {
     const nextStandardSeed = this.dailyChallengeDateKey
       ? this.lastStandardSeed
       : nextDeterministicSeed(this.currentSeed);
-    const initialSquad = this.selectedSquad;
+    const activeBuildPathId = this.getActiveMainBuildPathId();
+    const initialSquad = this.selectedSquad
+      ? {
+          ...this.selectedSquad,
+          ...(activeBuildPathId ? { mainBuildPathId: activeBuildPathId } : {}),
+        }
+      : undefined;
     this.scene.start('HeroSelectScene', {
       forceShow: true,
       seed: nextStandardSeed,
@@ -2244,7 +2261,7 @@ export class BattleScene extends Phaser.Scene {
       this.latestView.doctrines,
       false,
       this.findPlayerHero(this.latestView)?.heroId ?? null,
-      this.prepCamp?.getSelectedBuildPathId() ?? null,
+      this.getActiveMainBuildPathId(),
     );
     if (this.doctrineChooser.hasPendingOffer()) {
       this.doctrineChooser.setOpen(true);
