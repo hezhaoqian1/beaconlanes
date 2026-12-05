@@ -5,6 +5,7 @@ import {
   type SimCommand,
   type SimWorldView,
   type SkillSlot,
+  type StatusEffect,
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
@@ -45,7 +46,12 @@ import {
   resolveHeroSelectDailyContext,
   rollRandomLaunchConfig,
 } from './HeroSelectScene.ts';
-import { computeMinimapProjection, M0Hud, minimapCssToWorld } from '../render/m0Hud.ts';
+import {
+  computeMinimapProjection,
+  M0Hud,
+  minimapCssToWorld,
+  type SkillCastRejectReason,
+} from '../render/m0Hud.ts';
 import { loadOnboardingCompleted, ONBOARDING_STORAGE_KEY } from '../render/onboardingGuide.ts';
 import { buildTowerWorksViewModel } from '../render/prepCampOverlay.ts';
 import { ACTIVE_MUTATORS, getDailyMutatorForDate } from '../sim/core/mutator.ts';
@@ -1861,5 +1867,385 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(
       (returned[1]?.initialSquad as Record<string, unknown>)?.mainBuildPathId,
     ).toBe('ironwall_bulwark');
+  });
+
+  it('closes liveScoreboard when starting wave early via Space or HUD button during prep, without closing it during wave', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261261);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const handleKeyDown = internal.handleKeyDown as (ev: KeyboardEvent) => void;
+    const requestStartWaveEarly = internal.requestStartWaveEarly as () => void;
+
+    let sbOpen = true;
+    const setOpenCalls: boolean[] = [];
+    internal.liveScoreboard = {
+      isOpen: () => sbOpen,
+      setOpen: (open: boolean) => {
+        setOpenCalls.push(open);
+        sbOpen = open;
+      },
+    };
+
+    // 1. Pressing Space during prep closes open liveScoreboard and enqueues start_wave_early
+    let prevented = false;
+    harness.enqueuedCommands.length = 0;
+    handleKeyDown.call(harness.scene, {
+      code: 'Space',
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as KeyboardEvent);
+    expect(prevented).toBe(true);
+    expect(sbOpen).toBe(false);
+    expect(setOpenCalls).toEqual([false]);
+    expect(harness.enqueuedCommands).toEqual([{ type: 'start_wave_early' }]);
+
+    // 2. Direct requestStartWaveEarly (HUD button path) also closes open liveScoreboard during prep
+    sbOpen = true;
+    setOpenCalls.length = 0;
+    harness.enqueuedCommands.length = 0;
+    requestStartWaveEarly.call(harness.scene);
+    expect(sbOpen).toBe(false);
+    expect(setOpenCalls).toEqual([false]);
+    expect(harness.enqueuedCommands).toEqual([{ type: 'start_wave_early' }]);
+
+    // 3. During active wave, Space must NOT close liveScoreboard or enqueue start_wave_early
+    sbOpen = true;
+    setOpenCalls.length = 0;
+    harness.enqueuedCommands.length = 0;
+    internal.latestView = {
+      ...harness.world.getReadOnlyWorldView(),
+      phase: 'wave',
+    };
+    handleKeyDown.call(harness.scene, {
+      code: 'Space',
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {},
+    } as KeyboardEvent);
+    expect(sbOpen).toBe(true);
+    expect(setOpenCalls).toEqual([]);
+    expect(harness.enqueuedCommands).toEqual([]);
+
+    // 4. Already-closed or absent liveScoreboard during prep does not redundantly call setOpen or throw
+    sbOpen = false;
+    setOpenCalls.length = 0;
+    harness.enqueuedCommands.length = 0;
+    internal.latestView = {
+      ...harness.world.getReadOnlyWorldView(),
+      phase: 'prep',
+    };
+    requestStartWaveEarly.call(harness.scene);
+    expect(setOpenCalls).toEqual([]);
+    expect(harness.enqueuedCommands).toEqual([{ type: 'start_wave_early' }]);
+
+    internal.liveScoreboard = undefined;
+    harness.enqueuedCommands.length = 0;
+    expect(() => requestStartWaveEarly.call(harness.scene)).not.toThrow();
+    expect(harness.enqueuedCommands).toEqual([{ type: 'start_wave_early' }]);
+  });
+
+  it('emits exact SkillCastRejectReason to hud.flashSkillCastRejected for fallen/locked/cc/root/cd/oom and respects Tidebreaker Q2 exemption & pause/end guards', () => {
+    const harness = createSceneHarness(['ironwall', 'windplume', 'starspark'], 20261262);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const buildPreview = internal.buildAimPreview as () => unknown;
+
+    const rejected: Array<{ slot: SkillSlot; reason: SkillCastRejectReason }> = [];
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      flashSkillCastRejected: (slot: SkillSlot, reason: SkillCastRejectReason) => {
+        rejected.push({ slot, reason });
+      },
+    };
+
+    const baseView = harness.world.getWorldView();
+    const makeStatus = (
+      id: string,
+      kind: StatusEffect['kind'],
+      remainingTicks: number,
+    ): StatusEffect => ({
+      id,
+      kind,
+      sourceId: 9999,
+      remainingTicks,
+      magnitude: 1,
+    });
+    const setHeroPatch = (
+      patch: Partial<UnitState>,
+      phase: SimWorldView['phase'] = 'wave',
+    ): void => {
+      internal.activeCastPreviewSlot = null;
+      internal.activeCastPreviewTimer = 0;
+      internal.latestView = {
+        ...baseView,
+        phase,
+        units: baseView.units.map((u) =>
+          u.id === baseView.playerHeroId ? { ...u, ...patch } : u,
+        ),
+      };
+    };
+
+    // 1. Fallen hero -> 'fallen' and no cast_skill command enqueued
+    setHeroPatch({ alive: false, hp: 0 });
+    harness.enqueuedCommands.length = 0;
+    rejected.length = 0;
+    harness.castSkill('Q', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'Q', reason: 'fallen' }]);
+    expect(harness.enqueuedCommands).toHaveLength(0);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+
+    // 2. Locked skill (rank <= 0) -> 'locked', no ground cast telegraph, and world.step() emits no skill_cast
+    setHeroPatch({
+      alive: true,
+      level: 1,
+      mana: 300,
+      skillRanks: { Q: 1, W: 1, E: 0, R: 0 },
+      skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+      statuses: [],
+    });
+    rejected.length = 0;
+    harness.castSkill('R', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'R', reason: 'locked' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+    expect(
+      harness.world
+        .step()
+        .some((ev) => ev.type === 'skill_cast' && ev.heroId === baseView.playerHeroId),
+    ).toBe(false);
+
+    // 3. Hard CC (stun / silence / taunt) -> 'cc', taking priority over root even when root appears earlier in statuses
+    for (const kind of ['stun', 'silence', 'taunt'] as const) {
+      setHeroPatch({
+        alive: true,
+        mana: 300,
+        skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
+        skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+        statuses: [makeStatus('root-first', 'root', 90), makeStatus(`cc-${kind}`, kind, 60)],
+      });
+      rejected.length = 0;
+      harness.castSkill('Q', 'keyboard');
+      expect(rejected).toEqual([{ slot: 'Q', reason: 'cc' }]);
+      expect(buildPreview.call(harness.scene)).toBeNull();
+    }
+
+    // 4. Root blocks dash (Ironwall Q -> 'root') while allowing non-dash (Ironwall W -> castable, no reject flash)
+    setHeroPatch({
+      alive: true,
+      mana: 300,
+      skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
+      skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+      statuses: [makeStatus('only-root', 'root', 90)],
+    });
+    rejected.length = 0;
+    harness.castSkill('Q', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'Q', reason: 'root' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+
+    rejected.length = 0;
+    harness.castSkill('W', 'keyboard');
+    expect(rejected).toEqual([]);
+    expect(buildPreview.call(harness.scene)).not.toBeNull();
+
+    // 5. Cooldown -> 'cd' (taking priority over OOM when both apply)
+    setHeroPatch({
+      alive: true,
+      mana: 0,
+      skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
+      skillCooldownTicks: { Q: 120, W: 0, E: 0, R: 0 },
+      statuses: [],
+    });
+    rejected.length = 0;
+    harness.castSkill('Q', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'Q', reason: 'cd' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+
+    // 6. Insufficient mana (and non-finite mana, prep phase, hud click source) -> 'oom'
+    setHeroPatch({
+      alive: true,
+      mana: 10,
+      skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
+      skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+      statuses: [],
+    });
+    rejected.length = 0;
+    harness.castSkill('Q', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'Q', reason: 'oom' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+
+    setHeroPatch(
+      {
+        alive: true,
+        mana: Number.NaN,
+        skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
+        skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+        statuses: [],
+      },
+      'prep',
+    );
+    rejected.length = 0;
+    harness.castSkill('Q', 'hud');
+    expect(rejected).toEqual([{ slot: 'Q', reason: 'oom' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+
+    // 7. Paused or victory/defeat phase suppresses reject flashes completely
+    rejected.length = 0;
+    setHeroPatch({ alive: false, hp: 0 }, 'wave');
+    internal.paused = true;
+    harness.castSkill('Q', 'keyboard');
+    expect(rejected).toEqual([]);
+    internal.paused = false;
+
+    for (const endPhase of ['victory', 'defeat'] as const) {
+      setHeroPatch({ alive: false, hp: 0 }, endPhase);
+      harness.castSkill('Q', 'keyboard');
+    }
+    expect(rejected).toEqual([]);
+
+    // 8. Tidebreaker Q2 free recast exempts both 0 mana and root, while stun still rejects with 'cc'
+    const tbHarness = createSceneHarness(['tidebreaker', 'ironwall', 'starspark'], 20261248);
+    const tbInternal = tbHarness.scene as unknown as Record<string, unknown>;
+    const tbRejected: Array<{ slot: SkillSlot; reason: SkillCastRejectReason }> = [];
+    tbInternal.hud = {
+      ...(tbInternal.hud as Record<string, unknown>),
+      flashSkillCastRejected: (slot: SkillSlot, reason: SkillCastRejectReason) => {
+        tbRejected.push({ slot, reason });
+      },
+    };
+    tbHarness.world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 120; i++) {
+      tbHarness.world.step();
+    }
+    const tbView = tbHarness.world.getWorldView();
+    const tb = tbView.units.find((u) => u.id === tbView.playerHeroId)!;
+    const midEnemy = tbView.units.find((u) => u.alive && u.team === 'enemy' && u.lane === 'mid')!;
+    expect(midEnemy).toBeDefined();
+    const liveTbUnits = (
+      tbHarness.world as unknown as {
+        units: Array<{ id: number; pos: { x: number; y: number }; mana: number }>;
+      }
+    ).units;
+    const liveTb = liveTbUnits.find((u) => u.id === tb.id)!;
+    liveTb.pos.x = midEnemy.pos.x;
+    liveTb.pos.y = midEnemy.pos.y + 90;
+    liveTb.mana = 200;
+    tbHarness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: tb.id,
+      slot: 'Q',
+      targetPos: { x: midEnemy.pos.x, y: midEnemy.pos.y },
+    });
+    tbHarness.world.step();
+
+    const tbAfterQ1 = tbHarness.world.getWorldView();
+    tbInternal.latestView = {
+      ...tbAfterQ1,
+      units: tbAfterQ1.units.map((u) =>
+        u.id === tbAfterQ1.playerHeroId
+          ? {
+              ...u,
+              mana: 0,
+              skillCooldownTicks: { Q: 60, W: 0, E: 0, R: 0 },
+              statuses: [makeStatus('tb-root', 'root', 60)],
+            }
+          : u,
+      ),
+    };
+    tbHarness.castSkill('Q', 'keyboard');
+    expect(tbRejected).toEqual([]);
+
+    tbInternal.latestView = {
+      ...tbAfterQ1,
+      units: tbAfterQ1.units.map((u) =>
+        u.id === tbAfterQ1.playerHeroId
+          ? {
+              ...u,
+              mana: 0,
+              skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+              statuses: [
+                makeStatus('tb-root', 'root', 60),
+                makeStatus('tb-stun', 'stun', 60),
+              ],
+            }
+          : u,
+      ),
+    };
+    tbHarness.castSkill('Q', 'keyboard');
+    expect(tbRejected).toEqual([{ slot: 'Q', reason: 'cc' }]);
+
+    // 9. Real SimWorld rejects OOM/CD/root casts (zero skill_cast emitted), M0 temp_vanguard E honors root, and legacy HUD mocks stay safe
+    const simHarness = createSceneHarness(['ironwall', 'windplume', 'starspark'], 20261263);
+    const simInternal = simHarness.scene as unknown as Record<string, unknown>;
+    const simRejected: Array<{ slot: SkillSlot; reason: SkillCastRejectReason }> = [];
+    simInternal.hud = {
+      ...(simInternal.hud as Record<string, unknown>),
+      flashSkillCastRejected: (slot: SkillSlot, reason: SkillCastRejectReason) => {
+        simRejected.push({ slot, reason });
+      },
+    };
+    const liveUnits = (simHarness.world as unknown as { units: UnitState[] }).units;
+    const liveHero = liveUnits.find(
+      (u) => u.id === simHarness.world.getReadOnlyWorldView().playerHeroId,
+    )!;
+
+    liveHero.mana = 0;
+    simRejected.length = 0;
+    simHarness.castSkill('Q', 'keyboard');
+    expect(simRejected).toEqual([{ slot: 'Q', reason: 'oom' }]);
+    expect(
+      simHarness.world
+        .step()
+        .some((ev) => ev.type === 'skill_cast' && ev.heroId === liveHero.id),
+    ).toBe(false);
+
+    liveHero.mana = liveHero.maxMana;
+    liveHero.skillCooldownTicks = { Q: 120, W: 0, E: 0, R: 0 };
+    simRejected.length = 0;
+    simHarness.castSkill('Q', 'keyboard');
+    expect(simRejected).toEqual([{ slot: 'Q', reason: 'cd' }]);
+    expect(
+      simHarness.world
+        .step()
+        .some((ev) => ev.type === 'skill_cast' && ev.heroId === liveHero.id),
+    ).toBe(false);
+
+    liveHero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    liveHero.statuses = [makeStatus('sim-root', 'root', 60)];
+    simRejected.length = 0;
+    simHarness.castSkill('Q', 'keyboard');
+    expect(simRejected).toEqual([{ slot: 'Q', reason: 'root' }]);
+    expect(
+      simHarness.world
+        .step()
+        .some((ev) => ev.type === 'skill_cast' && ev.heroId === liveHero.id),
+    ).toBe(false);
+
+    // M0 temp_vanguard E dash is blocked by root while non-dash Q remains castable
+    (simInternal.syncHeroSkillMetadata as (heroId: HeroId) => void).call(
+      simHarness.scene,
+      'temp_vanguard',
+    );
+    liveHero.heroId = 'temp_vanguard';
+    liveHero.skillRanks = { Q: 1, W: 1, E: 1, R: 1 };
+    liveHero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    liveHero.mana = 200;
+    liveHero.statuses = [makeStatus('m0-root', 'root', 60)];
+    simRejected.length = 0;
+    simHarness.castSkill('E', 'keyboard');
+    expect(simRejected).toEqual([{ slot: 'E', reason: 'root' }]);
+    simRejected.length = 0;
+    simHarness.castSkill('Q', 'keyboard');
+    expect(simRejected).toEqual([]);
+
+    // Optional chaining compatibility: legacy HUD mock without flashSkillCastRejected never throws
+    delete (simInternal.hud as Record<string, unknown>).flashSkillCastRejected;
+    liveHero.alive = false;
+    expect(() => simHarness.castSkill('Q', 'keyboard')).not.toThrow();
   });
 });

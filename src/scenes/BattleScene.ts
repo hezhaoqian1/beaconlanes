@@ -71,6 +71,7 @@ import {
   MINIMAP_LONG_RANGE_THRESHOLD,
   type MinimapSkillRangePreview,
   type SkillCardSpec,
+  type SkillCastRejectReason,
 } from '../render/m0Hud.ts';
 import type { ViewportRect } from '../render/laneAlerts.ts';
 import {
@@ -137,7 +138,7 @@ const LANE_PEEK_DURATION = 1.65;
 const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
   Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, targetType: 'direction', manaCost: 35, unlockLevel: 1 },
   W: { range: 96, color: 0xf2b84b, targetType: 'self', manaCost: 40, unlockLevel: 1 },
-  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, targetType: 'direction', manaCost: 35, unlockLevel: 1 },
+  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, targetType: 'direction', blockedByRoot: true, manaCost: 35, unlockLevel: 1 },
   R: { range: 420, aoeRadius: 165, color: 0xffa630, targetType: 'point', manaCost: 80, unlockLevel: 1 },
 };
 
@@ -1876,12 +1877,16 @@ export class BattleScene extends Phaser.Scene {
     }
     this.soundEngine.unlock();
 
-    if (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat') {
+    if (this.latestView.phase !== 'prep' && this.latestView.phase !== 'wave') {
       return;
     }
 
     const hero = this.findPlayerHero(this.latestView);
-    if (!hero || !hero.alive) {
+    if (!hero) {
+      return;
+    }
+    if (!hero.alive) {
+      this.hud?.flashSkillCastRejected?.(slot, 'fallen');
       return;
     }
 
@@ -1928,54 +1933,79 @@ export class BattleScene extends Phaser.Scene {
     });
 
     // Only flash ground cast telegraph when the skill is genuinely castable (unlocked, off CD, enough mana, not hard-CC'd)
-    if (this.canPlayerCastSkill(hero, slot)) {
+    const rejectReason = this.getSkillCastRejectReason(hero, slot);
+    if (rejectReason === null) {
       this.activeCastPreviewSlot = slot;
       this.activeCastPreviewTimer = CAST_PREVIEW_DURATION;
       this.activeCastPreviewTarget = this.clampToSkillRange(hero.pos, previewTargetPos, aimMeta.range);
+    } else {
+      this.hud?.flashSkillCastRejected?.(slot, rejectReason);
     }
   }
 
-  private canPlayerCastSkill(hero: UnitState, slot: SkillSlot): boolean {
+  private getSkillCastRejectReason(
+    hero: UnitState,
+    slot: SkillSlot,
+  ): SkillCastRejectReason | null {
     if (!hero.alive) {
-      return false;
+      return 'fallen';
     }
     const aimMeta = this.activeSkillAimMeta[slot];
     if (hero.skillRanks) {
       if ((hero.skillRanks[slot] ?? 0) <= 0) {
-        return false;
+        return 'locked';
       }
     } else if ((hero.level ?? 1) < aimMeta.unlockLevel) {
-      return false;
+      return 'locked';
     }
-    if ((hero.skillCooldownTicks?.[slot] ?? 0) > 0) {
-      return false;
-    }
-    const rank = Math.max(1, hero.skillRanks?.[slot] ?? 1);
-    const rankCosts = aimMeta.manaCosts;
     const tidebreakerQ2Free =
       aimMeta.skillId === 'tidebreaker_q' &&
       this.heroSystem?.getTidebreakerSnapshot?.(hero.id, hero)?.q2Ready === true;
-    const manaCost = tidebreakerQ2Free
+    let hasHardCc = false;
+    let hasRoot = false;
+    const statuses = hero.statuses;
+    if (statuses) {
+      for (let i = 0; i < statuses.length; i++) {
+        const st = statuses[i];
+        if (!st || !Number.isFinite(st.remainingTicks) || st.remainingTicks <= 0) {
+          continue;
+        }
+        if (st.kind === 'stun' || st.kind === 'silence' || st.kind === 'taunt') {
+          hasHardCc = true;
+          break;
+        }
+        if (st.kind === 'root') {
+          hasRoot = true;
+        }
+      }
+    }
+    if (hasHardCc) {
+      return 'cc';
+    }
+    if (hasRoot && aimMeta.blockedByRoot && !tidebreakerQ2Free) {
+      return 'root';
+    }
+    if (!tidebreakerQ2Free && (hero.skillCooldownTicks?.[slot] ?? 0) > 0) {
+      return 'cd';
+    }
+    const rawRank = hero.skillRanks?.[slot];
+    const rank =
+      typeof rawRank === 'number' && Number.isFinite(rawRank)
+        ? Math.max(1, Math.floor(rawRank))
+        : 1;
+    const rankCosts = aimMeta.manaCosts;
+    const effectiveManaCost = tidebreakerQ2Free
       ? 0
       : rankCosts && rankCosts.length > 0
         ? rankCosts[Math.min(rank - 1, rankCosts.length - 1)]
         : aimMeta.manaCost;
-    if (hero.mana + 1e-6 < manaCost) {
-      return false;
+    if (
+      effectiveManaCost > 0 &&
+      (!Number.isFinite(hero.mana) || hero.mana + 1e-6 < effectiveManaCost)
+    ) {
+      return 'oom';
     }
-    for (let i = 0; i < hero.statuses.length; i++) {
-      const st = hero.statuses[i];
-      if (st.remainingTicks <= 0) {
-        continue;
-      }
-      if (st.kind === 'stun' || st.kind === 'silence' || st.kind === 'taunt') {
-        return false;
-      }
-      if (st.kind === 'root' && aimMeta.blockedByRoot && !tidebreakerQ2Free) {
-        return false;
-      }
-    }
-    return true;
+    return null;
   }
 
   private resolveAutoSkillTarget(
@@ -2069,6 +2099,9 @@ export class BattleScene extends Phaser.Scene {
     }
     this.soundEngine.unlock();
     if (this.latestView.phase === 'prep') {
+      if (this.liveScoreboard?.isOpen?.() !== false) {
+        this.liveScoreboard?.setOpen(false);
+      }
       this.world.enqueueCommand({ type: 'start_wave_early' });
     }
   }
