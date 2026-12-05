@@ -69,6 +69,11 @@ export type AudioCueKind =
   | 'nightswallow_r_execute'
   | 'altar_ally_captured'
   | 'altar_enemy_captured'
+  | 'altar_skylance'
+  | 'enemy_channel_alert'
+  | 'enemy_channel_interrupt'
+  | 'boss_danger_telegraph'
+  | 'boss_crown_shatter'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -113,7 +118,12 @@ export type AlertAudioCueKind =
   | 'nightswallow_e_veil'
   | 'nightswallow_r_execute'
   | 'altar_ally_captured'
-  | 'altar_enemy_captured';
+  | 'altar_enemy_captured'
+  | 'altar_skylance'
+  | 'enemy_channel_alert'
+  | 'enemy_channel_interrupt'
+  | 'boss_danger_telegraph'
+  | 'boss_crown_shatter';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -279,6 +289,11 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   nightswallow_r_execute: 0.3,
   altar_ally_captured: 0.5,
   altar_enemy_captured: 0.5,
+  altar_skylance: 1.5,
+  enemy_channel_alert: 1.2,
+  enemy_channel_interrupt: 0.3,
+  boss_danger_telegraph: 0.48,
+  boss_crown_shatter: 0.8,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -325,6 +340,11 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   nightswallow_r_execute: { gain: 0.98, priority: 94 },
   altar_ally_captured: { gain: 0.96, priority: 92 },
   altar_enemy_captured: { gain: 0.96, priority: 92 },
+  altar_skylance: { gain: 0.84, priority: 76 },
+  enemy_channel_alert: { gain: 0.82, priority: 82 },
+  enemy_channel_interrupt: { gain: 0.92, priority: 88 },
+  boss_danger_telegraph: { gain: 0.9, priority: 88 },
+  boss_crown_shatter: { gain: 0.98, priority: 94 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -1194,6 +1214,16 @@ export class SoundEngine {
           return this.playAltarAllyCaptured(ctx, bus, t0, gain);
         case 'altar_enemy_captured':
           return this.playAltarEnemyCaptured(ctx, bus, t0, gain);
+        case 'altar_skylance':
+          return this.playAltarSkylance(ctx, bus, t0, gain);
+        case 'enemy_channel_alert':
+          return this.playEnemyChannelAlert(ctx, bus, t0, gain);
+        case 'enemy_channel_interrupt':
+          return this.playEnemyChannelInterrupt(ctx, bus, t0, gain);
+        case 'boss_danger_telegraph':
+          return this.playBossDangerTelegraph(ctx, bus, t0, gain);
+        case 'boss_crown_shatter':
+          return this.playBossCrownShatter(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -3757,16 +3787,296 @@ export class SoundEngine {
     });
     return 0.72;
   }
+
+  private playAltarSkylance(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Map-2 Astral Altar Sky-Lance ("星坛天矛"): crisp celestial star-lightning bolt piercing downward
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.24,
+      freqStart: 1975.53,
+      freqEnd: 440.0,
+      peakGain: 0.14 * gain,
+      attack: 0.003,
+      filterType: 'lowpass',
+      filterFreqStart: 3400,
+      filterFreqEnd: 960,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.045,
+      duration: 0.34,
+      freqStart: 1318.51,
+      freqEnd: 880.0,
+      peakGain: 0.11 * gain,
+      attack: 0.004,
+      hold: 0.03,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.035,
+      duration: 0.24,
+      freqStart: 155.0,
+      freqEnd: 58.0,
+      peakGain: 0.16 * gain,
+      attack: 0.004,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.15,
+      peakGain: 0.1 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 3000,
+      freqEnd: 1100,
+      q: 2.0,
+    });
+    return 0.42;
+  }
+
+  private playEnemyChannelAlert(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // High-threat enemy channel warning ("蚀塔咏唱" / "唤潮裂隙"): dark ominous tritone double-pulse
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.22,
+      freqStart: 138.59,
+      freqEnd: 130.81,
+      peakGain: 0.14 * gain,
+      attack: 0.012,
+      hold: 0.04,
+      filterType: 'lowpass',
+      filterFreqStart: 680,
+      filterFreqEnd: 280,
+      filterQ: 2.0,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0 + 0.2,
+      duration: 0.28,
+      freqStart: 196.0,
+      freqEnd: 185.0,
+      peakGain: 0.13 * gain,
+      attack: 0.012,
+      hold: 0.05,
+      filterType: 'lowpass',
+      filterFreqStart: 920,
+      filterFreqEnd: 340,
+      filterQ: 2.2,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.46,
+      freqStart: 92.5,
+      freqEnd: 73.42,
+      peakGain: 0.14 * gain,
+      attack: 0.016,
+      hold: 0.12,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0 + 0.02,
+      duration: 0.36,
+      peakGain: 0.055 * gain,
+      attack: 0.02,
+      filterType: 'bandpass',
+      freqStart: 520,
+      freqEnd: 880,
+      q: 2.4,
+    });
+    return 0.5;
+  }
+
+  private playEnemyChannelInterrupt(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Tactical interrupt payoff ("蚀塔打断" / "唤潮打断"): crisp snapped-string & crystal-shatter pop
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.14,
+      freqStart: 1567.98,
+      freqEnd: 587.33,
+      peakGain: 0.17 * gain,
+      attack: 0.003,
+      filterType: 'highpass',
+      filterFreqStart: 420,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.018,
+      duration: 0.22,
+      freqStart: 1760.0,
+      freqEnd: 2349.32,
+      peakGain: 0.14 * gain,
+      attack: 0.003,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.055,
+      duration: 0.24,
+      freqStart: 1174.66,
+      peakGain: 0.11 * gain,
+      attack: 0.004,
+      hold: 0.02,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.085,
+      peakGain: 0.11 * gain,
+      attack: 0.002,
+      filterType: 'bandpass',
+      freqStart: 2600,
+      freqEnd: 3400,
+      q: 2.6,
+    });
+    return 0.32;
+  }
+
+  private playBossDangerTelegraph(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Boss & Beast danger-red heavy telegraph: deep charging sub-swell + rising metallic harmonic hum
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0,
+      duration: 0.42,
+      freqStart: 62.0,
+      freqEnd: 98.0,
+      peakGain: 0.22 * gain,
+      attack: 0.075,
+      hold: 0.1,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.38,
+      freqStart: 123.47,
+      freqEnd: 116.54,
+      peakGain: 0.14 * gain,
+      attack: 0.045,
+      hold: 0.09,
+      filterType: 'lowpass',
+      filterFreqStart: 320,
+      filterFreqEnd: 780,
+      filterQ: 2.4,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0 + 0.025,
+      duration: 0.36,
+      freqStart: 466.16,
+      freqEnd: 523.25,
+      peakGain: 0.095 * gain,
+      attack: 0.055,
+      hold: 0.08,
+      filterType: 'bandpass',
+      filterFreqStart: 560,
+      filterFreqEnd: 1120,
+      filterQ: 2.2,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0 + 0.01,
+      duration: 0.26,
+      peakGain: 0.085 * gain,
+      attack: 0.02,
+      filterType: 'bandpass',
+      freqStart: 420,
+      freqEnd: 1250,
+      q: 1.8,
+    });
+    return 0.45;
+  }
+
+  private playBossCrownShatter(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Eclipse Sovereign Crown Shatter ("冠冕碎裂"): resonant crystal shatter + radiant golden D-major execute burst
+    this.scheduleTone(ctx, bus, {
+      type: 'sawtooth',
+      startTime: t0,
+      duration: 0.56,
+      freqStart: 146.83,
+      freqEnd: 73.42,
+      peakGain: 0.18 * gain,
+      attack: 0.006,
+      hold: 0.06,
+      filterType: 'lowpass',
+      filterFreqStart: 1500,
+      filterFreqEnd: 320,
+      filterQ: 1.4,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.02,
+      duration: 0.66,
+      freqStart: 587.33,
+      peakGain: 0.16 * gain,
+      attack: 0.006,
+      hold: 0.1,
+      filterType: 'lowpass',
+      filterFreqStart: 3200,
+      filterFreqEnd: 1400,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.045,
+      duration: 0.64,
+      freqStart: 739.99,
+      peakGain: 0.14 * gain,
+      attack: 0.006,
+      hold: 0.1,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.07,
+      duration: 0.58,
+      freqStart: 1174.66,
+      freqEnd: 1760.0,
+      peakGain: 0.13 * gain,
+      attack: 0.004,
+      hold: 0.08,
+    });
+    this.scheduleNoise(ctx, bus, {
+      startTime: t0,
+      duration: 0.24,
+      peakGain: 0.14 * gain,
+      attack: 0.003,
+      filterType: 'bandpass',
+      freqStart: 3200,
+      freqEnd: 1400,
+      q: 1.8,
+    });
+    return 0.72;
+  }
 }
 
 /**
- * Inspects active SimWorld zones for unseen hero climax markers across all 8 original heroes
- * (Lanternkeeper 3-beat "不灭长明", Ironwall heavy-tank Q/Passive/R 3-beat, Windplume pierce/snipe,
- * Starspark meteor/chain, Tidebreaker execute/recoil/cleave/shatter, Duskbell bronze bell resonance,
- * Wayweaver celadon-jade astrolabe bind/banner/pull/array, and Nightswallow ice-steel cross-slash /
- * W-reset / silence veil / shadow assassination zones), plays rate-limited bespoke Web Audio cues,
- * prunes expired zone IDs, and returns the caster hero ID (populating `suppressedUltimateHeroIds`)
- * when a bespoke R-cast cue plays so BattleScene suppresses generic `skill_r` without harmonic clash.
+ * Inspects active SimWorld zones for unseen hero climax markers across all 8 original heroes,
+ * Map-2 Astral Altar capture/sky-lance zones, and high-threat enemy channel / interrupt /
+ * Boss & Beast danger telegraph / Eclipse Sovereign crown-shatter zones; plays rate-limited
+ * bespoke Web Audio cues in descending priority order, prunes expired zone IDs, and returns
+ * the caster hero ID (populating `suppressedUltimateHeroIds`) when a bespoke R-cast cue plays
+ * so BattleScene suppresses generic `skill_r` without harmonic clash.
  */
 export function syncHeroZoneAudio(
   zones: readonly ZoneEffectState[],
@@ -3808,10 +4118,15 @@ export function syncHeroZoneAudio(
   let nightswallowRExecuteHeroId: EntityId | null = null;
   let hasAltarAllyCaptured = false;
   let hasAltarEnemyCaptured = false;
+  let hasAltarSkylance = false;
+  let hasEnemyChannelAlert = false;
+  let hasEnemyChannelInterrupt = false;
+  let hasBossDangerTelegraph = false;
+  let hasBossCrownShatter = false;
 
   for (let i = 0; i < zones.length; i++) {
     const zone = zones[i];
-    if (zone.remainingTicks <= 0 || seenZoneIds.has(zone.id)) {
+    if (!(zone.remainingTicks > 0) || seenZoneIds.has(zone.id)) {
       continue;
     }
     switch (zone.label) {
@@ -3950,6 +4265,35 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         hasAltarEnemyCaptured = true;
         break;
+      case '星坛天矛':
+        seenZoneIds.add(zone.id);
+        hasAltarSkylance = true;
+        break;
+      case '蚀塔咏唱':
+      case '唤潮裂隙':
+        seenZoneIds.add(zone.id);
+        hasEnemyChannelAlert = true;
+        break;
+      case '蚀塔打断':
+      case '唤潮打断':
+        seenZoneIds.add(zone.id);
+        hasEnemyChannelInterrupt = true;
+        break;
+      case '破垣重捶':
+      case '甲壳反震':
+      case '黯烬爆发':
+      case '蚀月天陨':
+      case '星角裂震':
+      case '古苔重拍':
+      case '夜星震翼':
+      case '星渊吐息':
+        seenZoneIds.add(zone.id);
+        hasBossDangerTelegraph = true;
+        break;
+      case '冠冕碎裂':
+        seenZoneIds.add(zone.id);
+        hasBossCrownShatter = true;
+        break;
     }
   }
 
@@ -3972,6 +4316,9 @@ export function syncHeroZoneAudio(
     return null;
   }
 
+  if (hasBossCrownShatter) {
+    engine.triggerAlertCue('boss_crown_shatter', tick);
+  }
   if (hasClutchSave) {
     engine.triggerAlertCue('sanctuary_clutch_save', tick);
   }
@@ -4026,26 +4373,38 @@ export function syncHeroZoneAudio(
     playedUltimateHeroId = playedUltimateHeroId ?? nightswallowRExecuteHeroId;
     suppressedUltimateHeroIds?.add(nightswallowRExecuteHeroId);
   }
+  if (hasAltarAllyCaptured) {
+    engine.triggerAlertCue('altar_ally_captured', tick);
+  }
+  if (hasAltarEnemyCaptured) {
+    engine.triggerAlertCue('altar_enemy_captured', tick);
+  }
   if (hasTidebreakerRShatter) {
     engine.triggerAlertCue('tidebreaker_r_shatter', tick);
+  }
+  if (hasEnemyChannelInterrupt) {
+    engine.triggerAlertCue('enemy_channel_interrupt', tick);
+  }
+  if (hasBossDangerTelegraph) {
+    engine.triggerAlertCue('boss_danger_telegraph', tick);
+  }
+  if (hasTidebreakerWBurst) {
+    engine.triggerAlertCue('tidebreaker_w_burst', tick);
+  }
+  if (hasBloom) {
+    engine.triggerAlertCue('sanctuary_bloom', tick);
   }
   if (hasDuskbellESilence) {
     engine.triggerAlertCue('duskbell_e_silence', tick);
   }
-  if (hasDuskbellQWave) {
-    engine.triggerAlertCue('duskbell_q_wave', tick);
+  if (hasTidebreakerQ2Execute) {
+    engine.triggerAlertCue('tidebreaker_q2_execute', tick);
   }
-  if (hasDuskbellChimeBurst) {
-    engine.triggerAlertCue('duskbell_chime_burst', tick);
+  if (hasWindplumeSnipe) {
+    engine.triggerAlertCue('windplume_r_snipe', tick);
   }
   if (hasWayweaverEPull) {
     engine.triggerAlertCue('wayweaver_e_pull', tick);
-  }
-  if (hasWayweaverQBind) {
-    engine.triggerAlertCue('wayweaver_q_bind', tick);
-  }
-  if (hasWayweaverWBanner) {
-    engine.triggerAlertCue('wayweaver_w_banner', tick);
   }
   if (hasNightswallowWReset) {
     engine.triggerAlertCue('nightswallow_w_reset', tick);
@@ -4053,44 +4412,44 @@ export function syncHeroZoneAudio(
   if (hasNightswallowEVeil) {
     engine.triggerAlertCue('nightswallow_e_veil', tick);
   }
+  if (hasEnemyChannelAlert) {
+    engine.triggerAlertCue('enemy_channel_alert', tick);
+  }
+  if (hasDuskbellQWave) {
+    engine.triggerAlertCue('duskbell_q_wave', tick);
+  }
+  if (hasWayweaverQBind) {
+    engine.triggerAlertCue('wayweaver_q_bind', tick);
+  }
+  if (hasStarsparkChain) {
+    engine.triggerAlertCue('starspark_chain_detonate', tick);
+  }
+  if (hasWayweaverWBanner) {
+    engine.triggerAlertCue('wayweaver_w_banner', tick);
+  }
   if (hasNightswallowQDouble) {
     engine.triggerAlertCue('nightswallow_q_double', tick);
-  }
-  if (hasAltarAllyCaptured) {
-    engine.triggerAlertCue('altar_ally_captured', tick);
-  }
-  if (hasAltarEnemyCaptured) {
-    engine.triggerAlertCue('altar_enemy_captured', tick);
-  }
-  if (hasTidebreakerWBurst) {
-    engine.triggerAlertCue('tidebreaker_w_burst', tick);
-  }
-  if (hasTidebreakerQ2Execute) {
-    engine.triggerAlertCue('tidebreaker_q2_execute', tick);
-  }
-  if (hasBloom) {
-    engine.triggerAlertCue('sanctuary_bloom', tick);
   }
   if (hasIronwallQRefund) {
     engine.triggerAlertCue('ironwall_q_refund', tick);
   }
+  if (hasDuskbellChimeBurst) {
+    engine.triggerAlertCue('duskbell_chime_burst', tick);
+  }
   if (hasIronwallRockWave) {
     engine.triggerAlertCue('ironwall_rock_wave', tick);
+  }
+  if (hasWindplumePierce) {
+    engine.triggerAlertCue('windplume_pierce_shot', tick);
+  }
+  if (hasAltarSkylance) {
+    engine.triggerAlertCue('altar_skylance', tick);
   }
   if (hasDeflect) {
     engine.triggerAlertCue('sanctuary_deflect', tick);
   }
   if (hasIronwallRTremor) {
     engine.triggerAlertCue('ironwall_r_tremor', tick);
-  }
-  if (hasWindplumeSnipe) {
-    engine.triggerAlertCue('windplume_r_snipe', tick);
-  }
-  if (hasStarsparkChain) {
-    engine.triggerAlertCue('starspark_chain_detonate', tick);
-  }
-  if (hasWindplumePierce) {
-    engine.triggerAlertCue('windplume_pierce_shot', tick);
   }
 
   return playedUltimateHeroId;
