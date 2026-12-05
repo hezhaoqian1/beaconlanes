@@ -945,6 +945,7 @@ export class PrepCampOverlay {
   private waveInterestMult = 1;
   private selectedFilter: ShopFilter = 'recommended';
   private selectedItemId: ItemId | null = null;
+  private preferredBuildPathId: string | null = null;
   private selectedBuildPathId: string | null = null;
   private lastShopHeroId: string | null = null;
   private lastPhaseKey = '';
@@ -1149,6 +1150,23 @@ export class PrepCampOverlay {
     return this.selectedBuildPathId;
   }
 
+  setPreferredBuildPathId(buildPathId: string | null): void {
+    if (this.destroyed) {
+      return;
+    }
+    const next =
+      typeof buildPathId === 'string' && buildPathId.trim().length > 0
+        ? buildPathId.trim()
+        : null;
+    if (next === this.preferredBuildPathId) {
+      return;
+    }
+    this.preferredBuildPathId = next;
+    if (this.selectedBuildPathId === null) {
+      this.lastShopKey = '';
+    }
+  }
+
   setOpen(
     nextOpen: boolean,
     view?: SimWorldView,
@@ -1255,7 +1273,13 @@ export class PrepCampOverlay {
       heroId !== null &&
       Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)
     ) {
-      effectiveBuildPathId = getHeroBuildPaths(heroId as CanonicalHeroId)[0]?.id ?? null;
+      const heroPaths = getHeroBuildPaths(heroId as CanonicalHeroId);
+      const preferred =
+        this.preferredBuildPathId !== null &&
+        heroPaths.some((p) => p.id === this.preferredBuildPathId)
+          ? this.preferredBuildPathId
+          : null;
+      effectiveBuildPathId = preferred ?? heroPaths[0]?.id ?? null;
     }
     const gold = Math.floor(view.economy.gold);
     const inv = playerHero?.items ?? [];

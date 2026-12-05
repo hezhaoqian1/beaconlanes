@@ -780,6 +780,9 @@ export class HeroSelectScene extends Phaser.Scene {
           companionLanes: this.initData.initialSquad.companionLanes,
           inspectedHeroId: this.initData.initialSquad.mainHeroId,
           activeLanes: initialActiveLanes,
+          ...(this.initData.initialSquad.mainBuildPathId
+            ? { mainBuildPathId: this.initData.initialSquad.mainBuildPathId }
+            : {}),
         }
       : { activeLanes: initialActiveLanes };
 
@@ -1340,6 +1343,7 @@ export class HeroSelectScene extends Phaser.Scene {
       companionHeroIds: [selection.companionHeroIds[0], selection.companionHeroIds[1]],
       companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
       activeLanes,
+      ...(selection.mainBuildPathId ? { mainBuildPathId: selection.mainBuildPathId } : {}),
     });
     const isDaily = mode === 'daily';
     const safeStandardSeed =
