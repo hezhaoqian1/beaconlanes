@@ -402,6 +402,76 @@
   border-color: rgba(74, 222, 128, 0.72);
 }
 
+.bl-shop-build-progress--jump:focus-visible {
+  outline: 1.5px solid #86efac;
+  outline-offset: 1px;
+}
+
+.bl-shop-build-progress--ready {
+  color: #062114;
+  background: linear-gradient(135deg, #86efac, #4ade80);
+  border-color: #dcfce7;
+}
+
+.bl-shop-build-progress--ready:hover {
+  filter: brightness(1.06);
+  color: #062114;
+  background: linear-gradient(135deg, #86efac, #4ade80);
+}
+
+.bl-shop-build-afford {
+  appearance: none;
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  padding: 1px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.bl-shop-build-afford--ready {
+  color: #062114;
+  background: linear-gradient(135deg, #86efac, #4ade80);
+  border-color: #dcfce7;
+}
+
+.bl-shop-build-afford--ready:hover {
+  filter: brightness(1.06);
+}
+
+.bl-shop-build-afford--short {
+  color: #fde68a;
+  background: rgba(52, 38, 16, 0.72);
+  border-color: rgba(242, 184, 75, 0.5);
+}
+
+.bl-shop-build-afford--short:hover {
+  color: #fff3d1;
+  border-color: #f2b84b;
+  background: rgba(74, 52, 20, 0.85);
+}
+
+.bl-shop-build-afford--blocked {
+  color: #ffd09b;
+  background: rgba(68, 38, 12, 0.72);
+  border-color: rgba(255, 170, 92, 0.52);
+}
+
+.bl-shop-build-afford--blocked:hover {
+  color: #fff3d1;
+  border-color: #ffaa5c;
+}
+
+.bl-shop-build-afford:focus-visible {
+  outline: 1.5px solid #f2b84b;
+  outline-offset: 1px;
+}
+
 .bl-shop-build-progress--done {
   color: #bbf7d0;
   background: rgba(22, 101, 52, 0.56);

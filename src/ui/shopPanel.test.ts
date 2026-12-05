@@ -4844,4 +4844,163 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       else g.HTMLElement = prevHtmlElement;
     }
   });
+
+  it('Slice I2: surfaces next build-path item net cost, shortfall, and ready-to-buy CTA with live gold/component cache invalidation', () => {
+    // 1. Shortfall state: Ironwall Path B (#1 beacon_horn = 1050g = wind_boots 260 + oak_buckler 300 + 490) with 600g -> short 450g
+    const vmShort = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 600,
+      inventory: [],
+      filter: 'recommended',
+      buildPathId: 'ironwall_bastion_aura',
+    });
+    expect(vmShort.activeBuildPath!.nextItemId).toBe('beacon_horn');
+    expect(vmShort.activeBuildPath!.nextItemNetCost).toBe(1050);
+    expect(vmShort.activeBuildPath!.nextItemGoldShortfall).toBe(450);
+    expect(vmShort.activeBuildPath!.nextItemCanAfford).toBe(false);
+    expect(vmShort.activeBuildPath!.nextItemCanBuy).toBe(false);
+    const barShortHtml = renderShopBuildPathsHtml(vmShort);
+    expect(barShortHtml).toContain('已成型 0/4 ▸');
+    expect(barShortHtml).toContain('data-testid="shop-build-next-afford"');
+    expect(barShortHtml).toContain('下件 #1 差 450g');
+    expect(barShortHtml).not.toContain('★可购');
+
+    // 2. Owning tier-1 component oak_buckler (300g) deducts netCost to 750g; with 800g -> ready to craft immediately!
+    const vmReady = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 800,
+      inventory: ['oak_buckler'],
+      filter: 'recommended',
+      buildPathId: 'ironwall_bastion_aura',
+    });
+    expect(vmReady.activeBuildPath!.nextItemNetCost).toBe(750);
+    expect(vmReady.activeBuildPath!.nextItemGoldShortfall).toBe(0);
+    expect(vmReady.activeBuildPath!.nextItemCanAfford).toBe(true);
+    expect(vmReady.activeBuildPath!.nextItemCanBuy).toBe(true);
+    const barReadyHtml = renderShopBuildPathsHtml(vmReady);
+    expect(barReadyHtml).toContain('bl-shop-build-progress--ready');
+    expect(barReadyHtml).toContain('★可购 #1 烽火传令号 750g');
+
+    // 3. Combat lock guard: enough gold during wave combat (shopAccessible=false) must NOT show ★可购
+    const vmLocked = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 1200,
+      inventory: ['oak_buckler'],
+      filter: 'recommended',
+      shopAccessible: false,
+      buildPathId: 'ironwall_bastion_aura',
+    });
+    expect(vmLocked.activeBuildPath!.nextItemCanAfford).toBe(true);
+    expect(vmLocked.activeBuildPath!.nextItemCanBuy).toBe(false);
+    const barLockedHtml = renderShopBuildPathsHtml(vmLocked);
+    expect(barLockedHtml).not.toContain('★可购');
+    expect(barLockedHtml).toContain('下件 #1 待备战');
+
+    // 4. 6-slot full bag guard without matching component: canAfford=true but canBuy=false -> shows 满格 instead of ★可购
+    const vmFull = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 2000,
+      inventory: ['iron_blade', 'iron_blade', 'iron_blade', 'iron_blade', 'iron_blade', 'iron_blade'],
+      filter: 'recommended',
+      buildPathId: 'ironwall_bastion_aura',
+    });
+    expect(vmFull.activeBuildPath!.nextItemCanAfford).toBe(true);
+    expect(vmFull.activeBuildPath!.nextItemCanBuy).toBe(false);
+    const barFullHtml = renderShopBuildPathsHtml(vmFull);
+    expect(barFullHtml).not.toContain('★可购');
+    expect(barFullHtml).toContain('下件 #1 满格');
+
+    // 5. All 4 items completed: chip omitted, shows 已成型 4/4 ✓
+    const vmDone = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 1000,
+      inventory: ['beacon_horn', 'beacon_censer', 'warden_mantle', 'bastion_aegis'],
+      filter: 'recommended',
+      buildPathId: 'ironwall_bastion_aura',
+    });
+    expect(vmDone.activeBuildPath!.nextItemNetCost).toBeNull();
+    expect(vmDone.activeBuildPath!.nextItemCanBuy).toBe(false);
+    const barDoneHtml = renderShopBuildPathsHtml(vmDone);
+    expect(barDoneHtml).toContain('已成型 4/4 ✓');
+    expect(barDoneHtml).not.toContain('data-testid="shop-build-next-afford"');
+
+    // 6. Mounted mountShopPanel invalidates buildPathsEl live when gold rises OR tier-1 component is bought (even though ownedCount & nextItemId stay unchanged)
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    class AffordStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: AffordStubEl[] = [];
+      scrollTop = 0;
+      private readonly roleEls = new Map<string, AffordStubEl>();
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: AffordStubEl): AffordStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      setAttribute(): void {}
+      contains(): boolean {
+        return false;
+      }
+      querySelector(sel: string): AffordStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new AffordStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+    }
+    const container = new AffordStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement(tag: string) {
+        return new AffordStubEl(tag);
+      },
+    };
+    g.Element = AffordStubEl;
+    g.HTMLElement = AffordStubEl;
+    try {
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+      });
+      const root = container.children[0]!;
+      const buildPathsEl = root.querySelector('[data-role="build-paths"]')!;
+
+      handle.update(vmShort);
+      expect(buildPathsEl.innerHTML).toContain('下件 #1 差 450g');
+
+      // Buying oak_buckler + gaining gold keeps ownedCount=0 & nextItemId='beacon_horn', yet buildPathsEl updates immediately to ★可购!
+      handle.update(vmReady);
+      expect(buildPathsEl.innerHTML).toContain('★可购 #1 烽火传令号 750g');
+
+      // Entering combat locks shop -> switches immediately to 待备战
+      handle.update(vmLocked);
+      expect(buildPathsEl.innerHTML).toContain('下件 #1 待备战');
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
 });
