@@ -1,11 +1,11 @@
-import { HERO_LIST, getHeroDefinition } from '../data/heroes';
+import { HERO_LIST, getHeroBuildPaths, getHeroDefinition } from '../data/heroes';
 import { getItemDefinition, type ItemId } from '../data/items';
 import type { HeroId } from '../data/types';
 import type { BattlefieldDoctrineId, HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
 import { SimWorld } from '../sim/core/world';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks';
 import { getXpToNextLevel } from '../sim/heroes/leveling';
-import { calculatePrepInterest } from '../sim/items/economy';
+import { RUNTIME_ITEM_PASSIVE_IDS } from '../sim/items/passives';
 import { getItemSellValue, quoteItemPurchase } from '../sim/items/shop';
 import { computeHeroStats } from '../sim/items/stats';
 import { renderHeroSilhouetteSvg } from './icons';
@@ -29,6 +29,7 @@ const shopMountEl = document.getElementById('shop-mount') as HTMLElement;
 const heroControlsEl = document.getElementById('hero-controls') as HTMLElement;
 const levelControlsEl = document.getElementById('level-controls') as HTMLElement;
 const btnAddGold = document.getElementById('btn-add-gold') as HTMLButtonElement;
+const btnEquipRoute = document.getElementById('btn-equip-route') as HTMLButtonElement;
 const btnSettleInterest = document.getElementById('btn-settle-interest') as HTMLButtonElement;
 const btnTogglePhase = document.getElementById('btn-toggle-phase') as HTMLButtonElement;
 const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
@@ -37,6 +38,7 @@ const heroNameEl = document.getElementById('hero-name') as HTMLElement;
 const heroSubEl = document.getElementById('hero-sub') as HTMLElement;
 const heroLevelPillEl = document.getElementById('hero-level-pill') as HTMLElement;
 const heroStatGridEl = document.getElementById('hero-stat-grid') as HTMLElement;
+const heroPassivesStripEl = document.getElementById('hero-passives-strip') as HTMLElement;
 const ledgerListEl = document.getElementById('ledger-list') as HTMLElement;
 const txCountEl = document.getElementById('tx-count') as HTMLElement;
 
@@ -47,6 +49,7 @@ let selectedBuildPathId: string | null = null;
 let selectedItemId: ItemId | null = 'strider_greaves';
 let shopAccessible = true;
 let doctrinePresetIndex = 0;
+let lastComputedInterest = 0;
 let ledger: LedgerEntry[] = [];
 
 const SANDBOX_DOCTRINE_PRESETS: readonly {
@@ -56,6 +59,8 @@ const SANDBOX_DOCTRINE_PRESETS: readonly {
   { label: '军策：无', doctrines: [] },
   { label: '军策：连弩哨塔', doctrines: ['rapid_turrets'] },
   { label: '军策：踏林奔袭', doctrines: ['woodland_ambush'] },
+  { label: '军策：赏金通缉', doctrines: ['bounty_warrant'] },
+  { label: '军策：军需返现', doctrines: ['quartermaster_rebate'] },
   { label: '双军策：连弩+踏林', doctrines: ['rapid_turrets', 'woodland_ambush'] },
 ];
 
@@ -240,6 +245,112 @@ function grantSandboxGold(amount: number, reason: string, ledgerText: string, ki
   renderAll();
 }
 
+function handleEquipCurrentRoute(): void {
+  shopAccessible = true;
+  const heroDef = getHeroDefinition(selectedHeroId);
+  const paths = getHeroBuildPaths(heroDef);
+  const targetPath =
+    paths.find((p) => p.id === selectedBuildPathId) ?? paths[0];
+  if (!targetPath) {
+    return;
+  }
+  const routeItemIds = targetPath.items.filter(
+    (id): id is ItemId => getItemDefinition(id) !== undefined,
+  );
+  if (routeItemIds.length === 0) {
+    return;
+  }
+
+  // Clear existing inventory via canonical SimWorld sell_item
+  let snap = getPlayerHeroFromView();
+  let safety = 0;
+  while (snap.inventory.length > 0 && safety < 12) {
+    simWorld.enqueueCommand({
+      type: 'sell_item',
+      heroId: snap.hero.id,
+      slotIndex: 0,
+    });
+    simWorld.step();
+    snap = getPlayerHeroFromView();
+    safety += 1;
+  }
+
+  // Top up exact gold required for all route items
+  let totalCost = 0;
+  for (const id of routeItemIds) {
+    totalCost += getItemDefinition(id)?.cost ?? 0;
+  }
+  const shortfall = Math.max(0, totalCost - snap.gold);
+  if (shortfall > 0) {
+    pendingGoldDelta += shortfall;
+    pendingGoldReason = 'sandbox_equip_route';
+    simWorld.step();
+  }
+
+  // Purchase every finished item sequentially via canonical SimWorld buy_item
+  const boughtNames: string[] = [];
+  for (const id of routeItemIds) {
+    const cur = getPlayerHeroFromView();
+    simWorld.enqueueCommand({
+      type: 'buy_item',
+      heroId: cur.hero.id,
+      itemId: id,
+    });
+    simWorld.step();
+    boughtNames.push(getItemDefinition(id)?.name ?? id);
+  }
+
+  selectedBuildPathId = targetPath.id;
+  selectedItemId = routeItemIds[0]!;
+  pushLedger({
+    kind: 'craft',
+    text: `一键满装「${targetPath.name}」（${boughtNames.length}件）：${boughtNames.join(' · ')}`,
+  });
+  renderAll();
+}
+
+function renderEquippedPassivesStrip(inventory: readonly ItemId[]): void {
+  const passiveEntries = new Map<
+    string,
+    { name: string; desc: string; count: number; isRuntime: boolean }
+  >();
+  for (const id of inventory) {
+    const def = getItemDefinition(id);
+    if (!def || def.tier !== 2 || !def.passiveId || !def.passiveName) {
+      continue;
+    }
+    const existing = passiveEntries.get(def.passiveId);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      passiveEntries.set(def.passiveId, {
+        name: def.passiveName,
+        desc: def.passiveDesc ?? '',
+        count: 1,
+        isRuntime: RUNTIME_ITEM_PASSIVE_IDS.has(def.passiveId),
+      });
+    }
+  }
+  if (passiveEntries.size === 0) {
+    heroPassivesStripEl.innerHTML =
+      '<span class="passive-chip passive-chip--empty">尚未装备成品唯一被动</span>';
+    return;
+  }
+  heroPassivesStripEl.innerHTML = [...passiveEntries.entries()]
+    .map(([pid, entry]) => {
+      const cls =
+        entry.count > 1
+          ? 'passive-chip passive-chip--dup'
+          : entry.isRuntime
+            ? 'passive-chip'
+            : 'passive-chip passive-chip--stat';
+      const suffix = entry.count > 1 ? ` ×${entry.count} 不叠` : '';
+      const tip = `【${entry.name}】${entry.desc}${entry.count > 1 ? '（已重复持有，唯一被动不叠加）' : ''}`;
+      return `<span class="${cls}" data-testid="equipped-passive-${escapeHtml(pid)}" title="${escapeHtml(tip)}">${escapeHtml(entry.name)}${escapeHtml(suffix)}</span>`;
+    })
+    .join('');
+}
+
 function fmtStat(val: number, digits = 0): string {
   if (!Number.isFinite(val)) return '0';
   return digits === 0 ? String(Math.round(val)) : val.toFixed(digits);
@@ -387,10 +498,14 @@ function renderAll(): void {
   selectedItemId = vm.selectedItemId;
   shopHandle.update(vm);
   renderHeroStatsPanel(hero);
+  renderEquippedPassivesStrip(inventory);
   renderLedger();
 
-  const interest = calculatePrepInterest(gold);
-  btnSettleInterest.textContent = `结算利息 (+${interest}g)`;
+  lastComputedInterest = vm.interest.nextWaveInterest;
+  btnSettleInterest.textContent = `结算利息 (+${lastComputedInterest}g)`;
+  btnEquipRoute.textContent = vm.activeBuildPath
+    ? `一键满装·${vm.activeBuildPath.name}`
+    : '一键满装';
   btnTogglePhase.textContent = shopAccessible ? '当前：备战期可买' : '当前：战斗期只读';
   btnTogglePhase.classList.toggle('ctrl-btn--active', !shopAccessible);
   btnCycleDoctrine.textContent = SANDBOX_DOCTRINE_PRESETS[doctrinePresetIndex]!.label;
@@ -437,10 +552,15 @@ btnAddGold.addEventListener('click', () => {
   grantSandboxGold(500, 'sandbox_loot', '领取波次战利品：+500g', 'interest');
 });
 
+btnEquipRoute.addEventListener('click', () => {
+  btnEquipRoute.blur();
+  handleEquipCurrentRoute();
+});
+
 btnSettleInterest.addEventListener('click', () => {
   btnSettleInterest.blur();
   const { gold } = getPlayerHeroFromView();
-  const interest = calculatePrepInterest(gold);
+  const interest = lastComputedInterest;
   if (interest <= 0) {
     pushLedger({ kind: 'interest', text: `当前持金 ${gold}g 不足 100g，本波备战利息 +0g` });
     renderLedger();
@@ -483,7 +603,42 @@ shopHandle = mountShopPanel(shopMountEl, {
   },
   onSelectBuildPath(pathId) {
     selectedBuildPathId = pathId;
+    const heroDef = getHeroDefinition(selectedHeroId);
+    const chosen = getHeroBuildPaths(heroDef).find((p) => p.id === pathId);
+    btnEquipRoute.textContent = chosen ? `一键满装·${chosen.name}` : '一键满装';
   },
 });
 
-initSession(selectedHeroId, selectedLevel);
+function bootFromUrlParams(): void {
+  const params = new URLSearchParams(window.location.search);
+  const rawHero = params.get('hero');
+  const heroMatch = HERO_LIST.find((h) => h.id === rawHero);
+  const heroId: HeroId = heroMatch ? heroMatch.id : selectedHeroId;
+
+  const rawLv = Number(params.get('lv'));
+  const level =
+    Number.isInteger(rawLv) && rawLv >= 1 && rawLv <= 15 ? rawLv : selectedLevel;
+
+  initSession(heroId, level);
+
+  const rawBuild = params.get('build');
+  if (rawBuild !== null && rawBuild.trim().length > 0) {
+    const paths = getHeroBuildPaths(getHeroDefinition(heroId));
+    const idx = Number(rawBuild);
+    const matched =
+      Number.isInteger(idx) && idx >= 0 && idx < paths.length
+        ? paths[idx]
+        : paths.find((p) => p.id === rawBuild.trim());
+    if (matched) {
+      selectedBuildPathId = matched.id;
+      selectedItemId = (matched.items[0] as ItemId | undefined) ?? selectedItemId;
+      renderAll();
+    }
+  }
+
+  if (params.get('equip') === '1') {
+    handleEquipCurrentRoute();
+  }
+}
+
+bootFromUrlParams();
