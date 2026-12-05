@@ -5078,7 +5078,10 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(shortGoldDetailHtml).toContain('data-testid="shop-detail-inplace-badge">原位合成 6→6</span>');
     expect(shortGoldDetailHtml).toContain('追风反曲弓 · 差 350g（够钱可原位6→6）');
     expect(shortGoldDetailHtml).toContain('data-testid="recipe-inplace-hint"');
-    expect(shortGoldDetailHtml).toContain('>下方原位直合</button>');
+    expect(shortGoldDetailHtml).toContain('还差 350g，攒够即可原位合成(6→6)');
+    expect(shortGoldDetailHtml).not.toContain('直接点下方按钮即可');
+    expect(shortGoldDetailHtml).toContain('满格免单买 · 攒够直合');
+    expect(shortGoldDetailHtml).toContain('>差350g原位合</button>');
 
     // 4. 6/6 holding 0 components of gale_recurve -> NO misleading in-place craft badge/hint
     const fullZeroCompVm = buildShopPanelViewModel({
@@ -5193,5 +5196,199 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     )[0]!;
     expect(mappedHtml).not.toContain('原位');
     expect(mappedHtml).not.toContain('腾1格');
+  });
+
+  it('Slice K2: aligns 6/6 short-gold & combat-locked in-place copy, renders compact catalog in-place badges, and preserves mounted 6/6 zero-redraw contract', () => {
+    const fullBagOneComp = [
+      'iron_blade',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+    ] as const;
+    const fullBagTwoComps = [
+      'iron_blade',
+      'swift_bowstring',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+    ] as const;
+
+    // 1. Combat-locked 6/6 holding 1 comp: hint & missing node never tell player to click disabled CTA
+    const lockedFullVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: [...fullBagOneComp],
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    const lockedDetailHtml = renderShopDetailHtml(lockedFullVm);
+    expect(lockedDetailHtml).toContain('波次结束后备战期即可原位合成(6→6)');
+    expect(lockedDetailHtml).not.toContain('直接点下方按钮即可');
+    expect(lockedDetailHtml).toContain('满格免单买 · 备战直合');
+    expect(lockedDetailHtml).toContain('>备战原位直合</button>');
+
+    // 2. Compact catalog in-place tags: 原位 (6->6) vs 腾1格 (6->5); absent on 5/6, 0-comp, duplicate finished
+    const vm6to6 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: [...fullBagOneComp],
+      selectedItemId: 'gale_recurve',
+    });
+    const vm6to5 = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: [...fullBagTwoComps],
+      selectedItemId: 'gale_recurve',
+    });
+    const card6to6Html = renderCatalogCardHtml(
+      vm6to6.filteredItems.find((e) => e.itemId === 'gale_recurve')!,
+      { usedSlots: 6, maxSlots: 6 },
+    );
+    const card6to5Html = renderCatalogCardHtml(
+      vm6to5.filteredItems.find((e) => e.itemId === 'gale_recurve')!,
+      { usedSlots: 6, maxSlots: 6 },
+    );
+    expect(card6to6Html).toContain('data-testid="shop-card-inplace-gale_recurve">原位</span>');
+    expect(card6to5Html).toContain('data-testid="shop-card-inplace-gale_recurve">腾1格</span>');
+
+    const dupFinishedFullVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1500,
+      inventory: ['gale_recurve', 'iron_blade', 'oak_buckler', 'oak_buckler', 'oak_buckler', 'oak_buckler'],
+      selectedItemId: 'gale_recurve',
+    });
+    const dupCardHtml = renderCatalogCardHtml(
+      dupFinishedFullVm.filteredItems.find((e) => e.itemId === 'gale_recurve')!,
+      { usedSlots: 6, maxSlots: 6 },
+    );
+    expect(dupCardHtml).not.toContain('shop-card-inplace-gale_recurve');
+
+    // 3. Mounted mountShopPanel 6/6 transitions: 5/6 -> 6/6 catalog badges, ready -> short -> locked detail refresh, zero inventory redraw on selection switch
+    const g = globalThis as unknown as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    class FullBagStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: FullBagStubEl[] = [];
+      private readonly roleEls = new Map<string, FullBagStubEl>();
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: FullBagStubEl) {
+        this.children.push(child);
+        return child;
+      }
+      remove() {}
+      addEventListener() {}
+      removeEventListener() {}
+      setAttribute() {}
+      getAttribute() {
+        return null;
+      }
+      classList = { toggle() {}, add() {}, remove() {} };
+      querySelector(sel: string): FullBagStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new FullBagStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+    }
+    const container = new FullBagStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement(tag: string) {
+        return new FullBagStubEl(tag);
+      },
+    };
+    g.Element = FullBagStubEl;
+    g.HTMLElement = FullBagStubEl;
+    try {
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+      });
+      const root = container.children[0]!;
+      const catalogEl = root.querySelector('[data-role="catalog"]')!;
+      const detailEl = root.querySelector('[data-role="detail"]')!;
+      const inventoryEl = root.querySelector('[data-role="inventory"]')!;
+
+      // 5/6 -> no in-place catalog badge yet
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 1500,
+          inventory: ['iron_blade', 'oak_buckler', 'oak_buckler', 'oak_buckler', 'oak_buckler'],
+          selectedItemId: 'gale_recurve',
+          filter: 'all',
+        }),
+      );
+      expect(catalogEl.innerHTML).not.toContain('shop-card-inplace-gale_recurve');
+
+      // 6/6 ready -> catalog gets 原位 on gale_recurve & 满格 on iron_blade; detail shows ready hint
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 1500,
+          inventory: [...fullBagOneComp],
+          selectedItemId: 'gale_recurve',
+          filter: 'all',
+        }),
+      );
+      expect(catalogEl.innerHTML).toContain('data-testid="shop-card-inplace-gale_recurve">原位</span>');
+      expect(catalogEl.innerHTML).toContain('data-testid="shop-card-reason-iron_blade">满格</span>');
+      expect(detailEl.innerHTML).toContain('直接点下方按钮即可原位合成(6→6)');
+      const invHtmlBeforeSelect = inventoryEl.innerHTML;
+      expect(invHtmlBeforeSelect).toContain('满格免急卖（出售仅返 70%）');
+
+      // Switching selectedItemId at 6/6 refreshes detailEl without rewriting inventoryEl
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 500,
+          inventory: [...fullBagOneComp],
+          selectedItemId: 'gale_recurve',
+          filter: 'all',
+        }),
+      );
+      expect(detailEl.innerHTML).toContain('还差 350g，攒够即可原位合成(6→6)');
+      expect(inventoryEl.innerHTML).toBe(invHtmlBeforeSelect);
+
+      // Combat lock updates both detailEl & inventoryEl immediately
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 1500,
+          inventory: [...fullBagOneComp],
+          selectedItemId: 'gale_recurve',
+          filter: 'all',
+          shopAccessible: false,
+        }),
+      );
+      expect(detailEl.innerHTML).toContain('波次结束后备战期即可原位合成(6→6)');
+      expect(inventoryEl.innerHTML).toContain('备战期可用散件直接原位合成');
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
   });
 });

@@ -1764,6 +1764,12 @@ export function renderCatalogCardHtml(
     !entry.hasMobilityConflict
       ? `<span class="bl-shop-card-lock-tag" data-testid="shop-card-reason-${escapeHtml(entry.itemId)}">满格</span>`
       : '';
+  const fullBagInPlaceTag =
+    inPlaceInfo !== null &&
+    !isDuplicateOwnedFinished &&
+    !entry.hasMobilityConflict
+      ? `<span class="bl-shop-card-inplace-tag" data-testid="shop-card-inplace-${escapeHtml(entry.itemId)}">${inPlaceInfo.freesSlot ? '腾1格' : '原位'}</span>`
+      : '';
 
   return `<button type="button" class="${classes}" data-action="select-item" data-catalog-card="1" data-item-id="${escapeHtml(entry.itemId)}" data-testid="shop-card-${escapeHtml(entry.itemId)}" title="${escapeHtml(cardTitle)}" aria-pressed="${entry.isSelected ? 'true' : 'false'}">
     <div class="bl-shop-item-icon">${renderItemIconSvg(entry.item.iconShape, entry.item.accentColor, entry.item.tier)}</div>
@@ -1780,6 +1786,7 @@ export function renderCatalogCardHtml(
           <span class="bl-shop-net-price${entry.canAfford ? '' : ' bl-shop-net-price--short'}">${entry.netCost}g</span>
           ${origPrice}
           ${fullBagLockTag}
+          ${fullBagInPlaceTag}
         </div>
         ${pipsHtml}
       </div>
@@ -1800,6 +1807,13 @@ function renderFinishedRecipeSectionHtml(
     tree.resultingSlotCount,
   );
   const canInPlaceCraft = inPlaceInfo !== null && tree.ownedComponentCount > 0;
+  const isInPlaceShopLocked =
+    canInPlaceCraft && !tree.canBuy && tree.cannotBuyReason === 'shop_unavailable';
+  const isInPlaceShortGold =
+    canInPlaceCraft &&
+    !tree.canBuy &&
+    tree.cannotBuyReason === 'insufficient_gold' &&
+    tree.goldShortfall > 0;
   const nodesHtml = tree.components
     .map((node) => {
       const nodeClasses = [
@@ -1816,7 +1830,7 @@ function renderFinishedRecipeSectionHtml(
       const isInPlaceFullMissing =
         !node.owned &&
         !node.canQuickBuy &&
-        node.quickBuyReason === 'inventory_full' &&
+        (node.quickBuyReason === 'inventory_full' || isInPlaceShopLocked) &&
         canInPlaceCraft;
 
       const nameBadge = node.owned
@@ -1827,7 +1841,11 @@ function renderFinishedRecipeSectionHtml(
           ? `槽${node.matchedSlotIndex + 1} · 已折抵 ${node.cost}g`
           : `已拥有 · 已折抵 ${node.cost}g`
         : isInPlaceFullMissing
-          ? '满格免单买 · 点下方直合'
+          ? isInPlaceShopLocked
+            ? '满格免单买 · 备战直合'
+            : isInPlaceShortGold
+              ? '满格免单买 · 攒够直合'
+              : '满格免单买 · 点下方直合'
           : node.hasMobilityConflict
             ? `移速不叠 · 已有${node.mobilityConflictNames[0] ?? '鞋履'}`
             : `未拥有 · 需补 ${node.cost}g`;
@@ -1847,14 +1865,22 @@ function renderFinishedRecipeSectionHtml(
           ? `移速不叠加：已持有 ${node.mobilityConflictNames.join('、')}，重复购入 ${node.item.name}（${node.cost}g）不叠加移速`
           : `快捷购买 ${node.item.name}（${node.cost}g）`
         : isInPlaceFullMissing
-          ? `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——直接点下方按钮${inPlaceInfo.compactPhrase}`
+          ? isInPlaceShopLocked
+            ? `战斗中营市暂锁且背包已满（${usedSlots}/${maxSlots}）；已持部件，备战期可直接${inPlaceInfo.compactPhrase}，无需 ${SELL_REFUND_PERCENT}% 折价出售`
+            : isInPlaceShortGold
+              ? `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——还差 ${tree.goldShortfall}g，攒够后直接${inPlaceInfo.compactPhrase}`
+              : `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——直接点下方按钮${inPlaceInfo.compactPhrase}`
           : describeFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyLabel = node.canQuickBuy
         ? node.hasMobilityConflict
           ? `仍买 ${node.cost}g·移速不叠`
           : `快捷买单件 ${node.cost}g`
         : isInPlaceFullMissing
-          ? '下方原位直合'
+          ? isInPlaceShopLocked
+            ? '备战原位直合'
+            : isInPlaceShortGold
+              ? `差${tree.goldShortfall}g原位合`
+              : '下方原位直合'
           : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyClasses =
         node.canQuickBuy && node.hasMobilityConflict
@@ -1919,10 +1945,20 @@ function renderFinishedRecipeSectionHtml(
     tree.savedGold > 0
       ? `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} · 实付 ${tree.netCost}g<em class="bl-shop-formula-saved">（已抵 ${tree.savedGold}g）</em></span>`
       : `<span class="bl-shop-formula-chip bl-shop-formula-chip--result">${escapeHtml(tree.target.name)} ${tree.fullCost}g</span>`;
-  const inPlaceHintHtml =
-    canInPlaceCraft && inPlaceInfo
-      ? `<div class="bl-shop-inplace-hint" data-testid="recipe-inplace-hint">✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，直接点下方按钮即可${escapeHtml(inPlaceInfo.compactPhrase)}</div>`
-      : '';
+  let inPlaceHintHtml = '';
+  if (canInPlaceCraft && inPlaceInfo) {
+    let hintText: string;
+    if (tree.canBuy) {
+      hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，直接点下方按钮即可${inPlaceInfo.compactPhrase}`;
+    } else if (isInPlaceShopLocked) {
+      hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，波次结束后备战期即可${inPlaceInfo.compactPhrase}（无需 ${SELL_REFUND_PERCENT}% 折价出售）`;
+    } else if (isInPlaceShortGold) {
+      hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，还差 ${tree.goldShortfall}g，攒够即可${inPlaceInfo.compactPhrase}（无需 ${SELL_REFUND_PERCENT}% 折价出售）`;
+    } else {
+      hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，满足条件后即可${inPlaceInfo.compactPhrase}`;
+    }
+    inPlaceHintHtml = `<div class="bl-shop-inplace-hint" data-testid="recipe-inplace-hint">${escapeHtml(hintText)}</div>`;
+  }
 
   return `<div class="bl-shop-tree-section" data-testid="recipe-tree">
     <div class="bl-shop-tree-label">

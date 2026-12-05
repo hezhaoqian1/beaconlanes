@@ -2831,7 +2831,7 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       );
       handle.setDossierMode('details');
       const dossierEl = container.children[0]!.querySelector('[data-role="dossier"]')!;
-      // Ironwall Path A (ironwall_bulwark) exclusive: fortress_cuirass (棘甲反震), shared: warden_mantle (不屈)
+      // Ironwall Path A (ironwall_bulwark) exclusive: fortress_cuirass (铁壁反震), shared: warden_mantle (不屈)
       expect(dossierEl.innerHTML).toContain('data-testid="rec-item-passive-fortress_cuirass"');
       expect(dossierEl.innerHTML).toContain('>变阵·');
       expect(dossierEl.innerHTML).toContain('data-testid="rec-item-passive-warden_mantle"');
