@@ -29,6 +29,7 @@ import {
   sanitizeHexColor,
   sanitizeSquadSelection,
   setCompanionLane,
+  setMainBuildPath,
   type CompanionIndex,
   type DossierViewMode,
   type HeroDossierMode,
@@ -2547,5 +2548,232 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
     expect(iwHtmlB).not.toContain('data-testid="rec-item-warden_mantle" data-route-exclusive="1"');
     expect(iwHtmlB).not.toContain('data-testid="rec-item-bastion_aegis" data-route-exclusive="1"');
     expect(iwHtmlB).toContain('换装差异：换入 磐步铁靴、烽垣重铠（替换 烽火传令号、烽火祝祷炉） · 共用 2 件');
+  });
+
+  it('Slice I1: supports main-hero starting build-path selection in footer, SquadSelection.mainBuildPathId handover, and bidirectional dossier sync', () => {
+    // 1. sanitizeSquadSelection: preserves 3-key shape when omitted, retains valid mainBuildPathId, strips cross-hero / malformed IDs
+    const plain = sanitizeSquadSelection({ mainHeroId: 'ironwall' });
+    expect('mainBuildPathId' in plain).toBe(false);
+
+    const validPathB = sanitizeSquadSelection({
+      mainHeroId: 'ironwall',
+      mainBuildPathId: 'ironwall_bastion_aura',
+    });
+    expect(validPathB.mainBuildPathId).toBe('ironwall_bastion_aura');
+
+    const crossHeroInvalid = sanitizeSquadSelection({
+      mainHeroId: 'ironwall',
+      mainBuildPathId: 'tidebreaker_fortress',
+    });
+    expect('mainBuildPathId' in crossHeroInvalid).toBe(false);
+
+    const protoInvalid = sanitizeSquadSelection({
+      mainHeroId: 'ironwall',
+      mainBuildPathId: '__proto__',
+    });
+    expect('mainBuildPathId' in protoInvalid).toBe(false);
+
+    // 2. setMainBuildPath / setCompanionLane / assignHeroToSlot preserve vs clear mainBuildPathId safely
+    const withPathB = setMainBuildPath(plain, 'ironwall_bastion_aura');
+    expect(withPathB.mainBuildPathId).toBe('ironwall_bastion_aura');
+    expect(setMainBuildPath(plain, 'invalid_route')).toEqual(plain);
+
+    const laneChanged = setCompanionLane(withPathB, 0, 'mid');
+    expect(laneChanged.mainBuildPathId).toBe('ironwall_bastion_aura');
+
+    const compChanged = assignHeroToSlot(withPathB, 'duskbell', 'companion2');
+    expect(compChanged.mainBuildPathId).toBe('ironwall_bastion_aura');
+
+    const mainChanged = assignHeroToSlot(withPathB, 'tidebreaker', 'main');
+    expect(mainChanged.mainHeroId).toBe('tidebreaker');
+    expect('mainBuildPathId' in mainChanged).toBe(false);
+
+    // 3. All 8 heroes render footer 2-path toggle & route-aware laneDeployNote
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ mainHeroId: hero.id, inspectedHeroId: hero.id });
+      expect(vm.mainBuildPaths).toHaveLength(2);
+      const [pA, pB] = vm.mainBuildPaths;
+      expect(vm.mainBuildPathId).toBe(pA!.id);
+      expect(vm.laneDeployNote).toContain(`${hero.name}主控(${pA!.name})`);
+      const footerHtml = renderSquadFooterHtml(vm);
+      expect(footerHtml).toContain('主控 · 全路游走');
+      expect(footerHtml).toContain('data-testid="footer-main-build-paths"');
+      expect(footerHtml).toContain(`data-testid="footer-main-build-path-${pA!.id}"`);
+      expect(footerHtml).toContain(`data-testid="footer-main-build-path-${pB!.id}"`);
+
+      const vmB = buildHeroSelectViewModel({
+        mainHeroId: hero.id,
+        inspectedHeroId: hero.id,
+        mainBuildPathId: pB!.id,
+      });
+      expect(vmB.mainBuildPathId).toBe(pB!.id);
+      expect(vmB.laneDeployNote).toContain(`${hero.name}主控(${pB!.name})`);
+    }
+
+    // 4. Interactive mountHeroSelect: footer toggle <-> dossier sync, onSelectionChange, onConfirm handover, hero-switch memory, and ArrowRight keyboard navigation
+    withStubDom((doc, container) => {
+      const onConfirm = vi.fn();
+      const onSelectionChange = vi.fn();
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm, onSelectionChange },
+        { mainHeroId: 'ironwall', inspectedHeroId: 'ironwall' },
+      );
+      const root = container.children[0]!;
+      expect('mainBuildPathId' in handle.getSelection()).toBe(false);
+
+      // Click Path B directly in footer
+      const footerPathB = root.querySelector(
+        '[data-testid="footer-main-build-path-ironwall_bastion_aura"]',
+      )!;
+      expect(footerPathB).not.toBeNull();
+      root.dispatch('click', { target: footerPathB });
+
+      expect(handle.getSelection().mainBuildPathId).toBe('ironwall_bastion_aura');
+      expect(onSelectionChange).toHaveBeenCalledTimes(1);
+      expect(onSelectionChange.mock.calls[0]![0].mainBuildPathId).toBe(
+        'ironwall_bastion_aura',
+      );
+      expect(root.querySelector('[data-role="footer"]')!.innerHTML).toContain(
+        '铁壁主控(传令祝祷)',
+      );
+      expect(root.querySelector('[data-role="header"]')!.innerHTML).toContain(
+        '铁壁主控(传令祝祷)',
+      );
+      expect(
+        root
+          .querySelector('[data-testid="overview-build-path-ironwall_bastion_aura"]')!
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      // Opening details dossier reflects Path B automatically
+      handle.setDossierMode('details');
+      expect(root.querySelector('[data-testid="rec-item-beacon_censer"]')).not.toBeNull();
+
+      // Keyboard ArrowRight on footer Path B button cycles back to Path A & restores focus
+      const activeFooterPathB = root.querySelector(
+        '[data-testid="footer-main-build-path-ironwall_bastion_aura"]',
+      )!;
+      activeFooterPathB.focusVisible = true;
+      activeFooterPathB.focus();
+      const preventDefault = vi.fn();
+      root.dispatch('keydown', {
+        target: activeFooterPathB,
+        key: 'ArrowRight',
+        preventDefault,
+      });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(handle.getSelection().mainBuildPathId).toBe('ironwall_bulwark');
+      expect(doc.activeElement?.dataset.testid).toBe(
+        'footer-main-build-path-ironwall_bulwark',
+      );
+      expect(root.querySelector('[data-testid="rec-item-fortress_cuirass"]')).not.toBeNull();
+
+      // Clicking dossier Path B pill while inspecting main hero syncs footer & selection back to Path B
+      const dossierPathB = root.querySelector(
+        '[data-testid="dossier-build-path-ironwall_bastion_aura"]',
+      )!;
+      root.dispatch('click', { target: dossierPathB });
+      expect(handle.getSelection().mainBuildPathId).toBe('ironwall_bastion_aura');
+      expect(
+        root
+          .querySelector('[data-testid="footer-main-build-path-ironwall_bastion_aura"]')!
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      // Switching main hero to tidebreaker clears ironwall's build path; switching back restores it
+      handle.assignHero('tidebreaker', 'main');
+      expect(handle.getSelection().mainHeroId).toBe('tidebreaker');
+      expect('mainBuildPathId' in handle.getSelection()).toBe(false);
+
+      handle.assignHero('ironwall', 'main');
+      expect(handle.getSelection().mainHeroId).toBe('ironwall');
+      expect(handle.getSelection().mainBuildPathId).toBe('ironwall_bastion_aura');
+
+      // Confirm hands over mainBuildPathId cleanly
+      const confirmed = handle.confirm();
+      expect(confirmed.mainBuildPathId).toBe('ironwall_bastion_aura');
+      expect(onConfirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mainHeroId: 'ironwall',
+          mainBuildPathId: 'ironwall_bastion_aura',
+        }),
+      );
+
+      handle.destroy();
+    });
+
+    // 5. Returning to HeroSelect with initialSquad.mainBuildPathId restores Path B immediately
+    withStubDom((_doc, container) => {
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm: vi.fn() },
+        {
+          mainHeroId: 'tidebreaker',
+          inspectedHeroId: 'tidebreaker',
+          mainBuildPathId: 'tidebreaker_fortress',
+        },
+      );
+      const root = container.children[0]!;
+      expect(handle.getSelection().mainBuildPathId).toBe('tidebreaker_fortress');
+      expect(
+        root
+          .querySelector('[data-testid="footer-main-build-path-tidebreaker_fortress"]')!
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+      handle.setDossierMode('details');
+      expect(root.querySelector('[data-testid="rec-item-beacon_horn"]')).not.toBeNull();
+
+      // Controlled update() resetting mainBuildPathId to undefined syncs dossier back to Path A cleanly
+      handle.update(
+        buildHeroSelectViewModel({
+          mainHeroId: 'tidebreaker',
+          inspectedHeroId: 'tidebreaker',
+        }),
+      );
+      expect(root.querySelector('[data-testid="rec-item-strider_greaves"]')).not.toBeNull();
+      handle.destroy();
+    });
+
+    // 6. Preset matching (activePresetId) stays intact when switching main hero's build path (Paths A & B), pure renderHeroSelectHtml syncs dossier automatically, and roster DOM does not churn
+    const presetB = buildHeroSelectViewModel({
+      mainHeroId: 'windplume',
+      companionHeroIds: ['ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      inspectedHeroId: 'windplume',
+      mainBuildPathId: 'windplume_sustain',
+    });
+    expect(presetB.activePresetId).toBe('balanced_lanes');
+    const pureHtmlB = renderHeroSelectHtml(presetB, 'Q', 'details');
+    expect(pureHtmlB).toContain('data-testid="rec-item-crimson_cleaver"');
+    expect(pureHtmlB).toContain('预设：稳健三路守线');
+
+    withStubDom((_doc, container) => {
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm: vi.fn() },
+        { mainHeroId: 'ironwall', inspectedHeroId: 'ironwall' },
+      );
+      const root = container.children[0]!;
+      const rosterEl = root.querySelector('[data-role="roster"]')!;
+
+      // Path A: Apply preset -> switch main build path -> activePresetId stays 'balanced_lanes' & roster does not redraw
+      handle.applyPreset('balanced_lanes');
+      expect(handle.getViewModel().activePresetId).toBe('balanced_lanes');
+      const rosterCardBefore = rosterEl.querySelector('[data-testid="hero-card-windplume"]');
+      handle.setMainBuildPath('windplume_sustain');
+      expect(handle.getViewModel().activePresetId).toBe('balanced_lanes');
+      expect(root.querySelector('[data-role="header"]')!.innerHTML).toContain('预设：稳健三路守线');
+      expect(rosterEl.querySelector('[data-testid="hero-card-windplume"]')).toBe(rosterCardBefore);
+
+      // Path B: Switch to another main hero, then re-apply preset with remembered windplume_sustain -> still matches 'balanced_lanes'
+      handle.assignHero('tidebreaker', 'main');
+      expect(handle.getViewModel().activePresetId).toBeNull();
+      handle.applyPreset('balanced_lanes');
+      expect(handle.getSelection().mainBuildPathId).toBe('windplume_sustain');
+      expect(handle.getViewModel().activePresetId).toBe('balanced_lanes');
+      expect(root.querySelector('[data-role="header"]')!.innerHTML).toContain('预设：稳健三路守线');
+      handle.destroy();
+    });
   });
 });
