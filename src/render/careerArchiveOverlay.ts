@@ -37,6 +37,33 @@ export interface CareerArchiveOptions {
   readonly container?: HTMLElement | null;
 }
 
+export type ArchiveRunsFilter = 'all' | 'victory' | 'three_lane' | 'twin_altar';
+
+export function filterArchivedRuns(
+  runs: readonly RecentRunRecord[],
+  filter: ArchiveRunsFilter,
+  heroId: string | null = null,
+): readonly RecentRunRecord[] {
+  const out: RecentRunRecord[] = [];
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    if (heroId !== null && r.mainHeroId !== heroId) {
+      continue;
+    }
+    if (filter === 'victory' && !r.victory) {
+      continue;
+    }
+    if (filter === 'three_lane' && r.mapId !== 'three_lane') {
+      continue;
+    }
+    if (filter === 'twin_altar' && r.mapId !== 'twin_altar') {
+      continue;
+    }
+    out.push(r);
+  }
+  return out;
+}
+
 interface HeroDisplayMeta {
   readonly name: string;
   readonly accentHex: string;
@@ -239,6 +266,48 @@ const ARCHIVE_CSS = `
   display: flex;
   flex-direction: column;
   gap: 5px;
+  max-height: 224px;
+  overflow-y: auto;
+}
+.bl-arch-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.bl-arch-filter-bar.is-hidden {
+  display: none;
+}
+.bl-arch-filter-btn {
+  cursor: pointer;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(132, 158, 214, 0.34);
+  background: rgba(16, 24, 50, 0.86);
+  color: #a9bee6;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.bl-arch-filter-btn:hover {
+  border-color: rgba(242, 184, 75, 0.65);
+  color: #ffe8a8;
+}
+.bl-arch-filter-btn.is-active {
+  border-color: rgba(246, 200, 92, 0.85);
+  background: rgba(68, 52, 20, 0.88);
+  color: #fff0b8;
+}
+.bl-arch-filter-btn.is-hero-clear {
+  border-color: rgba(110, 224, 196, 0.68);
+  background: rgba(16, 56, 52, 0.82);
+  color: #9bf7df;
+}
+.bl-arch-filter-btn.is-hidden {
+  display: none;
 }
 .bl-arch-empty {
   padding: 18px 12px;
@@ -255,11 +324,24 @@ const ARCHIVE_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
   padding: 5px 8px;
   border-radius: 6px;
   background: rgba(19, 28, 58, 0.78);
   border: 1px solid rgba(132, 158, 214, 0.2);
+  font-family: inherit;
   font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.bl-arch-hero-row:hover {
+  border-color: rgba(242, 184, 75, 0.56);
+  background: rgba(26, 38, 74, 0.88);
+}
+.bl-arch-hero-row.is-selected {
+  border-color: rgba(246, 200, 92, 0.88);
+  background: rgba(56, 44, 18, 0.82);
 }
 .bl-arch-hero-ident {
   display: inline-flex;
@@ -373,6 +455,15 @@ const ARCHIVE_CSS = `
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.bl-arch-matrix-col:hover {
+  border-color: rgba(242, 184, 75, 0.55);
+}
+.bl-arch-matrix-col.is-selected {
+  border-color: rgba(246, 200, 92, 0.9);
+  background: rgba(52, 42, 18, 0.82);
 }
 .bl-arch-matrix-hero {
   display: flex;
@@ -453,8 +544,14 @@ export class CareerArchiveOverlay {
   private readonly heroesListEl: HTMLDivElement;
   private readonly runsListEl: HTMLDivElement;
   private readonly runsMetaEl: HTMLSpanElement;
+  private readonly runsFilterBarEl: HTMLDivElement;
+  private readonly runsFilterBtns: Record<ArchiveRunsFilter, HTMLButtonElement>;
+  private readonly heroFilterClearBtn: HTMLButtonElement;
   private readonly cleanupListeners: Array<() => void> = [];
 
+  private currentProfile: CareerProfile | null = null;
+  private runsFilter: ArchiveRunsFilter = 'all';
+  private selectedHeroId: string | null = null;
   private open = false;
   private destroyed = false;
 
@@ -559,7 +656,7 @@ export class CareerArchiveOverlay {
     heroesTitle.textContent = '英雄出征战绩';
     const heroesMeta = document.createElement('span');
     heroesMeta.className = 'bl-arch-sec-meta';
-    heroesMeta.textContent = '按主控场次排序';
+    heroesMeta.textContent = '按场次排序 · 点击筛选战报';
     heroesHead.append(heroesTitle, heroesMeta);
     this.heroesListEl = document.createElement('div');
     this.heroesListEl.className = 'bl-arch-list';
@@ -576,9 +673,46 @@ export class CareerArchiveOverlay {
     this.runsMetaEl.className = 'bl-arch-sec-meta';
     this.runsMetaEl.textContent = '点击「载入种子」立刻重开复盘';
     runsHead.append(runsTitle, this.runsMetaEl);
+
+    this.runsFilterBarEl = document.createElement('div');
+    this.runsFilterBarEl.className = 'bl-arch-filter-bar is-hidden';
+    this.runsFilterBarEl.dataset.testid = 'archive-runs-filters';
+    const filterSpecs: ReadonlyArray<{ id: ArchiveRunsFilter; label: string }> = [
+      { id: 'all', label: '全部' },
+      { id: 'victory', label: '仅凯旋' },
+      { id: 'three_lane', label: '三路' },
+      { id: 'twin_altar', label: '双翼星坛' },
+    ];
+    const filterBtnsPartial: Partial<Record<ArchiveRunsFilter, HTMLButtonElement>> = {};
+    for (let i = 0; i < filterSpecs.length; i++) {
+      const spec = filterSpecs[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = spec.id === 'all' ? 'bl-arch-filter-btn is-active' : 'bl-arch-filter-btn';
+      btn.dataset.testid = `archive-filter-${spec.id}`;
+      btn.textContent = spec.label;
+      this.bindListener(btn, 'click', () => {
+        btn.blur();
+        this.setRunsFilter(spec.id);
+      });
+      this.runsFilterBarEl.append(btn);
+      filterBtnsPartial[spec.id] = btn;
+    }
+    this.runsFilterBtns = filterBtnsPartial as Record<ArchiveRunsFilter, HTMLButtonElement>;
+
+    this.heroFilterClearBtn = document.createElement('button');
+    this.heroFilterClearBtn.type = 'button';
+    this.heroFilterClearBtn.className = 'bl-arch-filter-btn is-hero-clear is-hidden';
+    this.heroFilterClearBtn.dataset.testid = 'archive-hero-filter-clear';
+    this.bindListener(this.heroFilterClearBtn, 'click', () => {
+      this.heroFilterClearBtn.blur();
+      this.toggleHeroFilter(null);
+    });
+    this.runsFilterBarEl.append(this.heroFilterClearBtn);
+
     this.runsListEl = document.createElement('div');
     this.runsListEl.className = 'bl-arch-list';
-    runsSec.append(runsHead, this.runsListEl);
+    runsSec.append(runsHead, this.runsFilterBarEl, this.runsListEl);
 
     body.append(heroesSec, runsSec);
     card.append(head, badgesSec, matrixSec, body);
@@ -607,9 +741,53 @@ export class CareerArchiveOverlay {
     if (this.destroyed) {
       return;
     }
+    this.currentProfile = profile;
+    this.runsFilter = 'all';
+    this.selectedHeroId = null;
     this.renderProfile(profile);
     this.open = true;
     this.backdropEl.classList.add('is-open');
+  }
+
+  private setRunsFilter(filter: ArchiveRunsFilter): void {
+    if (this.destroyed || this.runsFilter === filter || !this.currentProfile) {
+      return;
+    }
+    this.runsFilter = filter;
+    this.renderRunsSection(this.currentProfile);
+  }
+
+  private hasSourceRuns(profile: CareerProfile): boolean {
+    if (profile.recentRuns && profile.recentRuns.length > 0) {
+      return true;
+    }
+    return Object.keys(profile.dailyRecords).length > 0;
+  }
+
+  private toggleHeroFilter(heroId: string | null): void {
+    if (this.destroyed || !this.currentProfile) {
+      return;
+    }
+    if (heroId !== null && !this.hasSourceRuns(this.currentProfile)) {
+      return;
+    }
+    this.selectedHeroId = heroId !== null && this.selectedHeroId === heroId ? null : heroId;
+    this.syncSelectedHeroHighlight();
+    this.renderRunsSection(this.currentProfile);
+  }
+
+  private syncSelectedHeroHighlight(): void {
+    const selected = this.selectedHeroId;
+    const matrixCols = this.matrixGridEl.children;
+    for (let i = 0; i < matrixCols.length; i++) {
+      const el = matrixCols[i] as HTMLElement;
+      el.classList.toggle('is-selected', selected !== null && el.dataset?.matrixHeroId === selected);
+    }
+    const heroRows = this.heroesListEl.children;
+    for (let i = 0; i < heroRows.length; i++) {
+      const el = heroRows[i] as HTMLElement;
+      el.classList.toggle('is-selected', selected !== null && el.dataset?.heroId === selected);
+    }
   }
 
   close(): void {
@@ -627,6 +805,9 @@ export class CareerArchiveOverlay {
     }
     this.open = false;
     this.destroyed = true;
+    this.currentProfile = null;
+    this.selectedHeroId = null;
+    this.runsFilter = 'all';
 
     for (let i = 0; i < this.cleanupListeners.length; i++) {
       this.cleanupListeners[i]();
@@ -692,8 +873,15 @@ export class CareerArchiveOverlay {
       const heroDef = HERO_LIST[h];
       const meta = getHeroMeta(heroDef.id);
       const col = document.createElement('div');
-      col.className = 'bl-arch-matrix-col';
+      col.className =
+        this.selectedHeroId === heroDef.id
+          ? 'bl-arch-matrix-col is-selected'
+          : 'bl-arch-matrix-col';
       col.dataset.matrixHeroId = heroDef.id;
+      col.title = `点击按「${heroDef.name}」筛选下方战报`;
+      col.addEventListener('click', () => {
+        this.toggleHeroFilter(heroDef.id);
+      });
 
       const heroHead = document.createElement('div');
       heroHead.className = 'bl-arch-matrix-hero';
@@ -785,9 +973,16 @@ export class CareerArchiveOverlay {
         const meta = getHeroMeta(heroId);
         const wr = stats.runs > 0 ? Math.round((stats.wins / stats.runs) * 100) : 0;
 
-        const row = document.createElement('div');
-        row.className = 'bl-arch-hero-row';
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className =
+          this.selectedHeroId === heroId ? 'bl-arch-hero-row is-selected' : 'bl-arch-hero-row';
         row.dataset.heroId = heroId;
+        row.title = `点击按主控「${meta.name}」筛选右侧战报`;
+        row.addEventListener('click', () => {
+          row.blur();
+          this.toggleHeroFilter(heroId);
+        });
 
         const ident = document.createElement('div');
         ident.className = 'bl-arch-hero-ident';
@@ -808,47 +1003,83 @@ export class CareerArchiveOverlay {
       }
     }
 
-    // 3. Recent runs (fallback to dailyRecords for legacy profiles predating recentRuns)
+    // 3. Recent runs (interactive filter pills + per-hero filter + legacy dailyRecords fallback)
+    this.renderRunsSection(profile);
+  }
+
+  private renderRunsSection(profile: CareerProfile): void {
     this.runsListEl.textContent = '';
-    const recentRuns: readonly RecentRunRecord[] = profile.recentRuns ?? [];
-    if (recentRuns.length > 0) {
-      this.runsMetaEl.textContent = `最近 ${Math.min(recentRuns.length, 6)} 局 · 点「载入种子」复盘`;
-      const showCount = Math.min(recentRuns.length, 6);
-      for (let i = 0; i < showCount; i++) {
-        const run = recentRuns[i];
-        this.runsListEl.append(this.buildRecentRunRow(run));
-      }
+
+    const allFilterIds: readonly ArchiveRunsFilter[] = ['all', 'victory', 'three_lane', 'twin_altar'];
+    for (let i = 0; i < allFilterIds.length; i++) {
+      const fid = allFilterIds[i];
+      this.runsFilterBtns[fid].classList.toggle('is-active', this.runsFilter === fid);
+    }
+
+    if (this.selectedHeroId !== null) {
+      this.heroFilterClearBtn.textContent = `× ${getHeroMeta(this.selectedHeroId).name}`;
+      this.heroFilterClearBtn.classList.remove('is-hidden');
     } else {
+      this.heroFilterClearBtn.textContent = '';
+      this.heroFilterClearBtn.classList.add('is-hidden');
+    }
+
+    const recentRuns: readonly RecentRunRecord[] = profile.recentRuns ?? [];
+    let sourceRuns: readonly RecentRunRecord[] = recentRuns;
+    let isLegacyDaily = false;
+    if (sourceRuns.length === 0) {
       const dailyList: DailyChallengeRecord[] = Object.values(profile.dailyRecords).sort((a, b) =>
         a.dateKey < b.dateKey ? 1 : a.dateKey > b.dateKey ? -1 : 0,
       );
       if (dailyList.length > 0) {
-        this.runsMetaEl.textContent = `历史每日挑战 ${Math.min(dailyList.length, 6)} 天`;
-        const showCount = Math.min(dailyList.length, 6);
-        for (let i = 0; i < showCount; i++) {
-          const rec = dailyList[i];
-          this.runsListEl.append(
-            this.buildRecentRunRow({
-              victory: rec.cleared,
-              wave: rec.bestWave,
-              maxWaves: 20,
-              kills: rec.bestKills,
-              mainHeroId: rec.bestHeroId ?? 'windplume',
-              mapId: 'three_lane',
-              difficulty: 'normal',
-              seed: rec.seed,
-              dailyDateKey: rec.dateKey,
-              finishedAtIso: null,
-            }),
-          );
-        }
-      } else {
-        this.runsMetaEl.textContent = '暂无历史对局';
-        const empty = document.createElement('div');
-        empty.className = 'bl-arch-empty';
-        empty.textContent = '完成首场出征后，此处自动保存最近 8 局的地图、难度、波次与确定性种子，随时一键载入复盘。';
-        this.runsListEl.append(empty);
+        isLegacyDaily = true;
+        sourceRuns = dailyList.map((rec) => ({
+          victory: rec.cleared,
+          wave: rec.bestWave,
+          maxWaves: 20,
+          kills: rec.bestKills,
+          mainHeroId: rec.bestHeroId ?? 'windplume',
+          mapId: 'three_lane',
+          difficulty: 'normal',
+          seed: rec.seed,
+          dailyDateKey: rec.dateKey,
+          finishedAtIso: null,
+        }));
       }
+    }
+
+    if (sourceRuns.length === 0) {
+      this.runsFilterBarEl.classList.add('is-hidden');
+      this.runsMetaEl.textContent = '暂无历史对局';
+      const empty = document.createElement('div');
+      empty.className = 'bl-arch-empty';
+      empty.textContent = '完成首场出征后，此处自动保存最近 8 局的地图、难度、波次与确定性种子，随时一键载入复盘。';
+      this.runsListEl.append(empty);
+      return;
+    }
+
+    this.runsFilterBarEl.classList.remove('is-hidden');
+    const filteredRuns = filterArchivedRuns(sourceRuns, this.runsFilter, this.selectedHeroId);
+    const isFiltered = this.runsFilter !== 'all' || this.selectedHeroId !== null;
+    if (isFiltered) {
+      this.runsMetaEl.textContent = `筛选命中 ${filteredRuns.length} / ${sourceRuns.length} 局`;
+    } else if (isLegacyDaily) {
+      this.runsMetaEl.textContent = `历史每日挑战 ${Math.min(sourceRuns.length, 8)} 天`;
+    } else {
+      this.runsMetaEl.textContent = `最近 ${Math.min(sourceRuns.length, 8)} 局 · 点「载入种子」复盘`;
+    }
+
+    if (filteredRuns.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'bl-arch-empty';
+      empty.textContent = '当前筛选条件下暂无匹配战报，可切回「全部」或清除英雄筛选。';
+      this.runsListEl.append(empty);
+      return;
+    }
+
+    const showCount = Math.min(filteredRuns.length, 8);
+    for (let i = 0; i < showCount; i++) {
+      this.runsListEl.append(this.buildRecentRunRow(filteredRuns[i]));
     }
   }
 

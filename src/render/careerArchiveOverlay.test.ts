@@ -10,6 +10,7 @@ import {
 } from '../sim/core/persistence.ts';
 import {
   CareerArchiveOverlay,
+  filterArchivedRuns,
   type LoadArchivedSeedPayload,
 } from './careerArchiveOverlay.ts';
 
@@ -192,6 +193,15 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       expect(badgeCardsEmpty).toHaveLength(MILESTONE_BADGES.length);
       expect(badgeCardsEmpty.every((el) => el.dataset.unlocked === '0')).toBe(true);
       expect(body.findAll((el) => el.classList.contains('bl-arch-empty'))).toHaveLength(2);
+      const filtersBarEmpty = body.findFirst(
+        (el) => el.dataset.testid === 'archive-runs-filters',
+      )!;
+      expect(filtersBarEmpty.classList.contains('is-hidden')).toBe(true);
+      const emptyMatrixCol = body.findFirst(
+        (el) => el.classList.contains('bl-arch-matrix-col') && el.dataset.matrixHeroId === 'windplume',
+      )!;
+      emptyMatrixCol.dispatch('click');
+      expect(emptyMatrixCol.classList.contains('is-selected')).toBe(false);
 
       // 2. Populated profile with Twin-Altar hard run + Three-Lane victory
       let profile: CareerProfile = createEmptyProfile();
@@ -385,6 +395,138 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
           dailyDateKey: null,
         },
       ]);
+
+      archive.destroy();
+    });
+  });
+
+  it('filters recent runs by map/victory pills and clickable hero mastery rows, and resets filters on reopen', () => {
+    withFakeDom(({ body }) => {
+      const archive = new CareerArchiveOverlay(
+        { onLoadRunSeed: () => {} },
+        { container: body as unknown as HTMLElement },
+      );
+
+      let prof = createEmptyProfile();
+      prof = recordMatchResult(prof, {
+        mode: 'standard_three_lane',
+        mapId: 'three_lane',
+        difficulty: 'normal',
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        kills: 1100,
+        lastHits: 280,
+        totalGold: 15000,
+        beaconHp: 2500,
+        beaconMaxHp: 2500,
+        mainHeroId: 'windplume',
+        beastsSlain: 1,
+        seed: 1001,
+      }).profile;
+      prof = recordMatchResult(prof, {
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        difficulty: 'hard',
+        victory: false,
+        wave: 16,
+        maxWaves: 20,
+        kills: 980,
+        lastHits: 240,
+        totalGold: 13200,
+        beaconHp: 0,
+        beaconMaxHp: 2500,
+        mainHeroId: 'ironwall',
+        beastsSlain: 1,
+        seed: 1002,
+      }).profile;
+      prof = recordMatchResult(prof, {
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        difficulty: 'normal',
+        victory: true,
+        wave: 20,
+        maxWaves: 20,
+        kills: 1260,
+        lastHits: 310,
+        totalGold: 16800,
+        beaconHp: 2200,
+        beaconMaxHp: 2500,
+        mainHeroId: 'wayweaver',
+        beastsSlain: 2,
+        seed: 1003,
+      }).profile;
+
+      // Pure helper check
+      expect(filterArchivedRuns(prof.recentRuns, 'all')).toHaveLength(3);
+      expect(filterArchivedRuns(prof.recentRuns, 'victory')).toHaveLength(2);
+      expect(filterArchivedRuns(prof.recentRuns, 'twin_altar')).toHaveLength(2);
+      expect(filterArchivedRuns(prof.recentRuns, 'twin_altar', 'ironwall')).toHaveLength(1);
+
+      archive.openWithProfile(prof);
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(3);
+
+      // Click "仅凯旋" filter -> only 2 victories remain
+      body.findFirst((el) => el.dataset.testid === 'archive-filter-victory')!.dispatch('click');
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(2);
+
+      // Click "三路" filter -> only windplume three_lane run remains
+      body.findFirst((el) => el.dataset.testid === 'archive-filter-three_lane')!.dispatch('click');
+      const threeRows = body.findAll((el) => el.dataset.testid === 'archive-run-row');
+      expect(threeRows).toHaveLength(1);
+      expect(threeRows[0].findFirst((el) => el.classList.contains('bl-arch-run-seed'))!.textContent).toBe(
+        '#1001',
+      );
+
+      // Click ironwall hero row while "三路" filter is active -> 0 matches shows friendly empty notice + hero clear chip
+      const ironRow = body.findFirst(
+        (el) => el.classList.contains('bl-arch-hero-row') && el.dataset.heroId === 'ironwall',
+      )!;
+      ironRow.dispatch('click');
+      expect(ironRow.classList.contains('is-selected')).toBe(true);
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(0);
+      expect(body.findFirst((el) => el.classList.contains('bl-arch-empty'))!.textContent).toContain(
+        '当前筛选条件下暂无匹配战报',
+      );
+      const clearHeroBtn = body.findFirst(
+        (el) => el.dataset.testid === 'archive-hero-filter-clear',
+      )!;
+      expect(clearHeroBtn.classList.contains('is-hidden')).toBe(false);
+      expect(clearHeroBtn.textContent).toBe('× 铁壁');
+
+      // Switch to "全部" while ironwall stays selected -> shows only ironwall #1002
+      body.findFirst((el) => el.dataset.testid === 'archive-filter-all')!.dispatch('click');
+      const ironOnlyRows = body.findAll((el) => el.dataset.testid === 'archive-run-row');
+      expect(ironOnlyRows).toHaveLength(1);
+      expect(
+        ironOnlyRows[0].findFirst((el) => el.classList.contains('bl-arch-run-seed'))!.textContent,
+      ).toBe('#1002');
+
+      // Clicking clear chip removes hero filter and restores all 3 runs
+      clearHeroBtn.dispatch('click');
+      expect(clearHeroBtn.classList.contains('is-hidden')).toBe(true);
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(3);
+
+      // Clicking dual-map matrix column toggles hero filter on and second click toggles off
+      const wayweaverCol = body.findFirst(
+        (el) => el.classList.contains('bl-arch-matrix-col') && el.dataset.matrixHeroId === 'wayweaver',
+      )!;
+      wayweaverCol.dispatch('click');
+      expect(wayweaverCol.classList.contains('is-selected')).toBe(true);
+      const wayRows = body.findAll((el) => el.dataset.testid === 'archive-run-row');
+      expect(wayRows).toHaveLength(1);
+      expect(
+        wayRows[0].findFirst((el) => el.classList.contains('bl-arch-run-seed'))!.textContent,
+      ).toBe('#1003');
+      wayweaverCol.dispatch('click');
+      expect(wayweaverCol.classList.contains('is-selected')).toBe(false);
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(3);
+
+      // Reopening resets active filters cleanly
+      body.findFirst((el) => el.dataset.testid === 'archive-filter-twin_altar')!.dispatch('click');
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(2);
+      archive.openWithProfile(prof);
+      expect(body.findAll((el) => el.dataset.testid === 'archive-run-row')).toHaveLength(3);
 
       archive.destroy();
     });
