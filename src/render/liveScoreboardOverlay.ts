@@ -28,6 +28,41 @@ import {
 } from '../sim/core/matchSummary.ts';
 import type { AltarOwner, AstralAltarView } from '../sim/core/world.ts';
 import { getBattlefieldMapConfig } from '../sim/lanes/map.ts';
+import {
+  AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
+  AMBUSH_EDGE_COOLDOWN_SECONDS,
+  AMBUSH_EDGE_HP_THRESHOLD,
+  CINDER_AURA_BASE_DPS,
+  CINDER_AURA_MAX_HP_RATIO,
+  CINDER_AURA_RADIUS,
+  EMBER_BLESSING_ATTACK_SPEED_BUFF,
+  EMBER_BLESSING_DURATION_SECONDS,
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  IRON_THORNS_AS_SLOW_DURATION_SECONDS,
+  IRON_THORNS_AS_SLOW_RATIO,
+  IRON_THORNS_BASE_DAMAGE,
+  IRON_THORNS_MAX_HP_RATIO,
+  LIFELINE_BASTION_HP_THRESHOLD,
+  LIFELINE_BASTION_SHIELD_BASE,
+  LIFELINE_BASTION_SHIELD_HP_RATIO,
+  SPELLBLADE_VERSE_AP_RATIO,
+  SPELLBLADE_VERSE_BASE_DAMAGE,
+  SPELLBLADE_VERSE_COOLDOWN_SECONDS,
+  TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
+  TRIPLE_VOLLEY_CURRENT_HP_RATIO,
+  TRIPLE_VOLLEY_HIT_INTERVAL,
+  UNYIELDING_MEND_HEAL_HP_RATIO,
+  UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
+  heroHasItemPassive,
+} from '../sim/items/passives.ts';
+import {
+  ASTRAL_AMPLIFY_MULTIPLIER,
+  BLOOD_TIDE_BONUS_AD,
+  BLOOD_TIDE_BONUS_OMNIVAMP,
+  BLOOD_TIDE_HP_THRESHOLD,
+} from '../sim/items/stats.ts';
+import { isRiftCaller, isSpireHexer } from '../sim/lanes/units.ts';
 
 export const LIVE_SCOREBOARD_REFRESH_TICKS = 12;
 
@@ -41,6 +76,9 @@ export interface LiveScoreboardHeaderViewModel {
   readonly maxWaves: number;
   readonly phase: GamePhase;
   readonly phaseLabel: string;
+  readonly aliveEnemies: number;
+  readonly nextSquadSec: number;
+  readonly pacingDetail: string;
   readonly durationText: string;
   readonly gold: number;
   readonly kills: number;
@@ -79,6 +117,10 @@ export interface LiveScoreboardLaneViewModel {
   readonly towersTotal: number;
   readonly towerDamageTaken: number;
   readonly beaconDamageTaken: number;
+  readonly enemyCount: number;
+  readonly allyMinionCount: number;
+  readonly hasBoss: boolean;
+  readonly priorityEnemyCount: number;
   readonly tiers: readonly LiveScoreboardTowerTier[];
 }
 
@@ -136,7 +178,18 @@ export interface LiveScoreboardHeroViewModel {
   readonly abilityPower: number;
   readonly armor: number;
   readonly magicResist: number;
+  readonly ultStatus: 'locked' | 'ready' | 'cd';
+  readonly ultCdSec: number;
+  readonly hasEmberBlessing: boolean;
+  /** Unrounded live hero stats for exact Slice I6 item-passive tooltip valuation parity. */
+  readonly tooltipStats?: LiveScoreboardItemTooltipHeroStats;
   readonly items: readonly LiveScoreboardItemSlot[];
+}
+
+export interface LiveScoreboardItemTooltipHeroStats {
+  readonly maxHp?: number;
+  readonly abilityPower?: number;
+  readonly hasEmberBlessing?: boolean;
 }
 
 export interface LiveScoreboardWaveNode {
@@ -205,6 +258,10 @@ function clamp(v: number, min: number, max: number): number {
   return v;
 }
 
+function finiteNonNegative(val: number | undefined, fallback = 0): number {
+  return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : fallback;
+}
+
 function toHexColor(color: number | undefined, fallback: string): string {
   if (color === undefined || !Number.isFinite(color) || color < 0) {
     return fallback;
@@ -228,7 +285,107 @@ function computeBarPct(value: number, maxValue: number): number {
   return Math.max(4, Math.min(100, Math.round((value / maxValue) * 100)));
 }
 
-function formatItemTooltip(itemId: string): string {
+function formatPercentRatio(ratio: number): string {
+  const pct = Math.round(ratio * 10000) / 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
+}
+
+function isPriorityEnemyUnit(unit: UnitState): boolean {
+  return (
+    unit.kind === 'boss' ||
+    unit.minionArchetype === 'elite' ||
+    unit.minionArchetype === 'siege' ||
+    unit.minionArchetype === 'bomber' ||
+    isSpireHexer(unit) ||
+    isRiftCaller(unit)
+  );
+}
+
+function formatItemPassiveLiveEstimate(
+  passiveId: string | undefined,
+  heroStats: LiveScoreboardItemTooltipHeroStats,
+): string | null {
+  if (!passiveId) {
+    return null;
+  }
+  const hasValidMaxHp =
+    typeof heroStats.maxHp === 'number' &&
+    Number.isFinite(heroStats.maxHp) &&
+    heroStats.maxHp > 0;
+  const hasValidAp =
+    typeof heroStats.abilityPower === 'number' &&
+    Number.isFinite(heroStats.abilityPower) &&
+    heroStats.abilityPower >= 0;
+  const hasEmberBlessing = Boolean(heroStats.hasEmberBlessing);
+  const emberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1;
+  const emberSuffix = hasEmberBlessing
+    ? `，含祝祷+${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)}`
+    : '';
+
+  switch (passiveId) {
+    case 'lifeline_bastion': {
+      if (!hasValidMaxHp) return null;
+      const shield = Math.round(
+        (LIFELINE_BASTION_SHIELD_BASE + heroStats.maxHp! * LIFELINE_BASTION_SHIELD_HP_RATIO) *
+          emberMult,
+      );
+      const triggerHp = Math.round(heroStats.maxHp! * LIFELINE_BASTION_HP_THRESHOLD);
+      return `当前估值：护盾约 ${shield}（血量 <${triggerHp} 触发${emberSuffix}）`;
+    }
+    case 'unyielding_mend': {
+      if (!hasValidMaxHp) return null;
+      const heal = Math.round(heroStats.maxHp! * UNYIELDING_MEND_HEAL_HP_RATIO * emberMult);
+      const heavyHitHp = Math.round(heroStats.maxHp! * UNYIELDING_MEND_HEAVY_HIT_HP_RATIO);
+      return `当前估值：回复约 ${heal}（受控或单次伤 ≥${heavyHitHp} 触发${emberSuffix}）`;
+    }
+    case 'spellblade_verse': {
+      if (!hasValidAp) return null;
+      const bonusMagic = Math.round(
+        SPELLBLADE_VERSE_BASE_DAMAGE + heroStats.abilityPower! * SPELLBLADE_VERSE_AP_RATIO,
+      );
+      return `当前估值：附加魔伤约 ${bonusMagic}（税前，冷却 ${SPELLBLADE_VERSE_COOLDOWN_SECONDS}s）`;
+    }
+    case 'iron_thorns': {
+      if (!hasValidMaxHp) return null;
+      const reflect = Math.round(
+        IRON_THORNS_BASE_DAMAGE + heroStats.maxHp! * IRON_THORNS_MAX_HP_RATIO,
+      );
+      return `当前估值：反震魔伤约 ${reflect}（税前，降攻速 ${formatPercentRatio(IRON_THORNS_AS_SLOW_RATIO)} 持续 ${IRON_THORNS_AS_SLOW_DURATION_SECONDS}s）`;
+    }
+    case 'cinder_aura': {
+      if (!hasValidMaxHp) return null;
+      const burnDps = Math.round(
+        CINDER_AURA_BASE_DPS + heroStats.maxHp! * CINDER_AURA_MAX_HP_RATIO,
+      );
+      return `当前估值：每秒灼烧魔伤约 ${burnDps}（税前，${CINDER_AURA_RADIUS}码内）`;
+    }
+    case 'blood_tide': {
+      if (!hasValidMaxHp) return null;
+      const triggerHp = Math.round(heroStats.maxHp! * BLOOD_TIDE_HP_THRESHOLD);
+      return `当前估值：血量 <${triggerHp} 触发（攻击 +${BLOOD_TIDE_BONUS_AD} · 全能吸血 +${formatPercentRatio(BLOOD_TIDE_BONUS_OMNIVAMP)}）`;
+    }
+    case 'astral_amplify': {
+      if (!hasValidAp || heroStats.abilityPower! <= 0) return null;
+      const bonusAp = Math.round(
+        heroStats.abilityPower! * (1 - 1 / ASTRAL_AMPLIFY_MULTIPLIER),
+      );
+      return `当前估值：增幅已提供约 +${bonusAp} 法强（总法强 +${formatPercentRatio(ASTRAL_AMPLIFY_MULTIPLIER - 1)}）`;
+    }
+    case 'triple_volley':
+      return `当前估值：每 ${TRIPLE_VOLLEY_HIT_INTERVAL} 击附带 ${formatPercentRatio(TRIPLE_VOLLEY_CURRENT_HP_RATIO)} 目标当前生命物伤（单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）`;
+    case 'ambush_edge':
+      return `当前估值：对 >${formatPercentRatio(AMBUSH_EDGE_HP_THRESHOLD)} 血精英/首领/巨兽首击 +${formatPercentRatio(AMBUSH_EDGE_BONUS_DAMAGE_RATIO)} 额外真伤（冷却 ${AMBUSH_EDGE_COOLDOWN_SECONDS}s）`;
+    case 'ember_blessing':
+      return `当前估值：治/盾效果 +${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)}（护塔盾 +${formatPercentRatio(EMBER_BLESSING_TOWER_SHIELD_BONUS)}）· 受助攻速 +${formatPercentRatio(EMBER_BLESSING_ATTACK_SPEED_BUFF)}（${EMBER_BLESSING_DURATION_SECONDS}s）`;
+    default:
+      return null;
+  }
+}
+
+export function formatItemTooltip(
+  itemId: string,
+  heroStats?: LiveScoreboardItemTooltipHeroStats,
+): string {
   const def = getItemDefinition(itemId);
   if (!def) {
     return itemId;
@@ -258,6 +415,12 @@ function formatItemTooltip(itemId: string): string {
   }
   if (def.passiveDesc) {
     lines.push(def.passiveName ? `${def.passiveName}：${def.passiveDesc}` : def.passiveDesc);
+  }
+  if (heroStats && typeof heroStats === 'object') {
+    const liveEstimate = formatItemPassiveLiveEstimate(def.passiveId, heroStats);
+    if (liveEstimate) {
+      lines.push(liveEstimate);
+    }
   }
   return lines.join('\n');
 }
@@ -328,8 +491,22 @@ export function buildLiveScoreboardViewModel(
   let maxHeroBeastBuffTicks = 0;
   let maxDeadHeroBeastBuffTicks = 0;
   let maxTowerBeastBuffTicks = 0;
+  let aliveEnemies = 0;
   const heroById = new Map<EntityId, UnitState>();
   const towerByKey = new Map<string, UnitState>();
+  const laneCounts: Record<
+    LaneId,
+    {
+      enemyCount: number;
+      allyMinionCount: number;
+      hasBoss: boolean;
+      priorityEnemyCount: number;
+    }
+  > = {
+    left: { enemyCount: 0, allyMinionCount: 0, hasBoss: false, priorityEnemyCount: 0 },
+    mid: { enemyCount: 0, allyMinionCount: 0, hasBoss: false, priorityEnemyCount: 0 },
+    right: { enemyCount: 0, allyMinionCount: 0, hasBoss: false, priorityEnemyCount: 0 },
+  };
 
   for (let i = 0; i < view.units.length; i++) {
     const u = view.units[i];
@@ -357,8 +534,31 @@ export function buildLiveScoreboardViewModel(
           }
         }
       }
-    } else if (u.kind === 'beast' && u.alive && !activeBeast) {
-      activeBeast = u;
+    } else if (u.kind === 'beast') {
+      if (u.alive && !activeBeast) {
+        activeBeast = u;
+      }
+    } else if (u.alive) {
+      if (u.team === 'enemy') {
+        aliveEnemies += 1;
+        if (u.lane && Object.prototype.hasOwnProperty.call(laneCounts, u.lane)) {
+          const lc = laneCounts[u.lane];
+          lc.enemyCount += 1;
+          if (u.kind === 'boss') {
+            lc.hasBoss = true;
+          }
+          if (isPriorityEnemyUnit(u)) {
+            lc.priorityEnemyCount += 1;
+          }
+        }
+      } else if (
+        u.team === 'ally' &&
+        u.kind === 'minion' &&
+        u.lane &&
+        Object.prototype.hasOwnProperty.call(laneCounts, u.lane)
+      ) {
+        laneCounts[u.lane].allyMinionCount += 1;
+      }
     }
   }
   const maxBeastBuffTicks =
@@ -377,6 +577,18 @@ export function buildLiveScoreboardViewModel(
     beaconHp > 0
       ? Math.max(1, Math.min(100, Math.round((beaconHp / Math.max(1, beaconMaxHp)) * 100)))
       : 0;
+  const nextSquadSec =
+    view.phase === 'wave' &&
+    Number.isFinite(view.phaseRemainingTicks) &&
+    view.phaseRemainingTicks > 0
+      ? Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE))
+      : 0;
+  const pacingDetail =
+    view.phase === 'wave'
+      ? nextSquadSec > 0
+        ? `余 ${aliveEnemies} 敌 · 下批 ${nextSquadSec}s`
+        : `清缴 · 余 ${aliveEnemies} 敌`
+      : '';
 
   const header: LiveScoreboardHeaderViewModel = {
     mapId: report.mapId,
@@ -388,6 +600,9 @@ export function buildLiveScoreboardViewModel(
     maxWaves: view.maxWaves,
     phase: view.phase,
     phaseLabel: PHASE_LABELS[view.phase],
+    aliveEnemies,
+    nextSquadSec,
+    pacingDetail,
     durationText: formatMatchDuration(view.tick / SIM_TICK_RATE),
     gold: Math.max(0, Math.floor(view.economy.gold)),
     kills: view.economy.kills,
@@ -495,6 +710,7 @@ export function buildLiveScoreboardViewModel(
 
     const towersTotal = tiers.length > 0 ? tiers.length : laneSummary.towersTotal;
     const towersAlive = tiers.length > 0 ? liveAliveCount : laneSummary.towersAlive;
+    const liveLaneCounts = laneCounts[laneSummary.lane];
 
     return {
       lane: laneSummary.lane,
@@ -505,6 +721,10 @@ export function buildLiveScoreboardViewModel(
       towersTotal,
       towerDamageTaken: laneSummary.towerDamageTaken,
       beaconDamageTaken: laneSummary.beaconDamageTaken,
+      enemyCount: liveLaneCounts.enemyCount,
+      allyMinionCount: liveLaneCounts.allyMinionCount,
+      hasBoss: liveLaneCounts.hasBoss,
+      priorityEnemyCount: liveLaneCounts.priorityEnemyCount,
       tiers,
     };
   });
@@ -527,19 +747,67 @@ export function buildLiveScoreboardViewModel(
   const heroes: LiveScoreboardHeroViewModel[] = report.heroes.map((h) => {
     const live = heroById.get(h.entityId) ?? null;
     const alive = live ? live.alive : true;
-    const maxHp = live ? Math.max(1, Math.ceil(live.maxHp)) : 1;
-    const hp = live ? (live.alive ? Math.max(0, Math.ceil(live.hp)) : 0) : maxHp;
+    const rawLiveMaxHp =
+      live && typeof live.maxHp === 'number' && Number.isFinite(live.maxHp) && live.maxHp > 0
+        ? live.maxHp
+        : undefined;
+    const rawLiveHp = live ? finiteNonNegative(live.hp, 0) : undefined;
+    const maxHp = rawLiveMaxHp !== undefined ? Math.max(1, Math.ceil(rawLiveMaxHp)) : 1;
+    const hp = live ? (live.alive ? Math.max(0, Math.ceil(rawLiveHp ?? 0)) : 0) : maxHp;
     const hpPct = live
-      ? live.alive && live.hp > 0
-        ? Math.max(1, Math.min(100, Math.round((live.hp / Math.max(1, live.maxHp)) * 100)))
+      ? live.alive && (rawLiveHp ?? 0) > 0
+        ? Math.max(
+            1,
+            Math.min(100, Math.round(((rawLiveHp ?? 0) / Math.max(1, rawLiveMaxHp ?? 1)) * 100)),
+          )
         : 0
       : 100;
     const respawnSec =
-      live && !live.alive ? Math.max(0, Math.ceil((live.respawnTicks ?? 0) / SIM_TICK_RATE)) : 0;
+      live && !live.alive
+        ? Math.max(0, Math.ceil(finiteNonNegative(live.respawnTicks, 0) / SIM_TICK_RATE))
+        : 0;
     const supportTotal = h.healingDone + h.shieldGranted;
     const hasContribution = h.damageDealt + h.damageTaken + supportTotal > 0;
 
+    const heroLevel =
+      live && typeof live.level === 'number' && Number.isFinite(live.level) ? live.level : h.level;
+    const rawUltRank = live?.skillRanks?.R;
+    const hasUltRank = typeof rawUltRank === 'number' && Number.isFinite(rawUltRank);
+    const ultUnlocked = hasUltRank ? rawUltRank > 0 : heroLevel >= 6;
+    const rawUltCdTicks = live?.skillCooldownTicks?.R;
+    const ultCdTicks =
+      typeof rawUltCdTicks === 'number' && Number.isFinite(rawUltCdTicks) && rawUltCdTicks > 0
+        ? rawUltCdTicks
+        : 0;
+    let ultStatus: 'locked' | 'ready' | 'cd';
+    let ultCdSec: number;
+    if (!ultUnlocked) {
+      ultStatus = 'locked';
+      ultCdSec = 0;
+    } else if (ultCdTicks > 0) {
+      ultStatus = 'cd';
+      ultCdSec = Math.max(1, Math.ceil(ultCdTicks / SIM_TICK_RATE));
+    } else {
+      ultStatus = 'ready';
+      ultCdSec = 0;
+    }
+
     const rawItems = live?.items ?? [];
+    const hasEmberBlessing = heroHasItemPassive({ items: rawItems }, 'ember_blessing');
+    const rawLiveAp =
+      live &&
+      typeof live.abilityPower === 'number' &&
+      Number.isFinite(live.abilityPower) &&
+      live.abilityPower >= 0
+        ? live.abilityPower
+        : undefined;
+    const tooltipStats: LiveScoreboardItemTooltipHeroStats | undefined = live
+      ? {
+          ...(rawLiveMaxHp !== undefined ? { maxHp: rawLiveMaxHp } : {}),
+          ...(rawLiveAp !== undefined ? { abilityPower: rawLiveAp } : {}),
+          hasEmberBlessing,
+        }
+      : undefined;
     const items: LiveScoreboardItemSlot[] = [];
     for (let slotIdx = 0; slotIdx < MAX_ITEM_SLOTS; slotIdx++) {
       const itemId = rawItems[slotIdx];
@@ -569,7 +837,7 @@ export function buildLiveScoreboardViewModel(
       isPlayer: h.isPlayer,
       roleLaneLabel:
         report.mapId === 'twin_altar' && h.isPlayer ? '星坛游走' : LANE_LABELS[h.assignedLane],
-      level: live?.level ?? h.level,
+      level: heroLevel,
       alive,
       hp,
       maxHp,
@@ -587,10 +855,20 @@ export function buildLiveScoreboardViewModel(
       dmgBarPct: computeBarPct(h.damageDealt, maxDmg),
       takenBarPct: computeBarPct(h.damageTaken, maxTaken),
       supportBarPct: computeBarPct(supportTotal, maxSupport),
-      attackDamage: Math.round(live?.attackDamage ?? 0),
-      abilityPower: Math.round(live?.abilityPower ?? 0),
-      armor: Math.round(live?.armor ?? 0),
-      magicResist: Math.round(live?.magicResist ?? 0),
+      attackDamage: Math.round(finiteNonNegative(live?.attackDamage, 0)),
+      abilityPower: Math.round(finiteNonNegative(live?.abilityPower, 0)),
+      armor: Math.round(
+        live && typeof live.armor === 'number' && Number.isFinite(live.armor) ? live.armor : 0,
+      ),
+      magicResist: Math.round(
+        live && typeof live.magicResist === 'number' && Number.isFinite(live.magicResist)
+          ? live.magicResist
+          : 0,
+      ),
+      ultStatus,
+      ultCdSec,
+      hasEmberBlessing,
+      ...(tooltipStats ? { tooltipStats } : {}),
       items,
     };
   });
@@ -687,8 +965,8 @@ const SCOREBOARD_CSS = `
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 10px 14px 9px;
+  gap: 5px;
+  padding: 8px 14px 7px;
   border-radius: 11px;
   border: 1.5px solid rgba(242, 184, 75, 0.6);
   background: linear-gradient(180deg, rgba(12, 18, 40, 0.96), rgba(8, 13, 30, 0.97));
@@ -697,34 +975,37 @@ const SCOREBOARD_CSS = `
 .bl-sb-header {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-bottom: 7px;
+  gap: 5px;
+  padding-bottom: 6px;
   border-bottom: 1px solid rgba(242, 184, 75, 0.26);
 }
 .bl-sb-head-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 .bl-sb-head-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
+  flex: 1 1 auto;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .bl-sb-title {
-  font-size: 15px;
+  flex: 0 0 auto;
+  font-size: 14.5px;
   font-weight: 800;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   color: #ffe39a;
   white-space: nowrap;
 }
 .bl-sb-pill {
+  flex: 0 0 auto;
   font-size: 10.5px;
   font-weight: 700;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 999px;
   border: 1px solid rgba(242, 184, 75, 0.48);
   background: rgba(242, 184, 75, 0.14);
@@ -756,11 +1037,27 @@ const SCOREBOARD_CSS = `
   background: rgba(18, 72, 58, 0.28);
   color: #8bf7c7;
 }
+.bl-sb-pill.is-pacing {
+  border-color: rgba(255, 168, 92, 0.62);
+  background: rgba(112, 46, 18, 0.36);
+  color: #ffd59e;
+  font-variant-numeric: tabular-nums;
+}
+.bl-sb-pill.is-pacing.is-cleanup {
+  border-color: rgba(94, 226, 178, 0.58);
+  background: rgba(18, 74, 58, 0.36);
+  color: #9bf7d2;
+}
+.bl-sb-pill.is-pacing.is-hidden {
+  display: none;
+}
 .bl-sb-pill.is-doctrine {
+  flex: 0 1 175px;
+  min-width: 0;
   border-color: rgba(99, 220, 242, 0.56);
   background: rgba(18, 62, 82, 0.34);
   color: #aef2ff;
-  max-width: 240px;
+  max-width: 175px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -797,6 +1094,7 @@ const SCOREBOARD_CSS = `
 }
 .bl-sb-close-btn {
   appearance: none;
+  flex-shrink: 0;
   cursor: pointer;
   border-radius: 6px;
   border: 1px solid rgba(242, 184, 75, 0.52);
@@ -847,14 +1145,14 @@ const SCOREBOARD_CSS = `
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid rgba(132, 158, 214, 0.28);
   background: rgba(16, 25, 54, 0.84);
   color: #f0f5ff;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   transition: border-color 120ms ease, transform 90ms ease, background 120ms ease;
 }
 .bl-sb-lane-card:hover,
@@ -1002,6 +1300,51 @@ const SCOREBOARD_CSS = `
 }
 .bl-sb-tier.is-rebuilding .bl-sb-tier-fill {
   background: linear-gradient(90deg, #249fc4, #70eeff);
+}
+.bl-sb-lane-pressure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 9.5px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  min-height: 13px;
+}
+.bl-sb-lane-counts {
+  font-weight: 700;
+  color: #9cb5e2;
+  white-space: nowrap;
+}
+.bl-sb-lane-counts.is-hot {
+  color: #ffc58f;
+}
+.bl-sb-lane-threats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.bl-sb-lane-threat-tag {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 0 4px;
+  border-radius: 999px;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.bl-sb-lane-threat-tag.is-boss {
+  border: 1px solid rgba(224, 134, 255, 0.78);
+  background: rgba(114, 30, 166, 0.46);
+  color: #f5ccff;
+}
+.bl-sb-lane-threat-tag.is-priority {
+  border: 1px solid rgba(255, 132, 92, 0.68);
+  background: rgba(128, 36, 22, 0.44);
+  color: #ffc3a8;
+}
+.bl-sb-lane-threat-tag.is-hidden {
+  display: none;
 }
 .bl-sb-lane-foot {
   display: flex;
@@ -1400,16 +1743,16 @@ const SCOREBOARD_CSS = `
 .bl-sb-heroes-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .bl-sb-hero-row {
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-radius: 7px;
   background: rgba(17, 26, 56, 0.84);
   border: 1px solid rgba(132, 158, 214, 0.24);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 .bl-sb-hero-row.is-mvp {
   border-color: rgba(246, 200, 92, 0.62);
@@ -1438,6 +1781,34 @@ const SCOREBOARD_CSS = `
   font-weight: 800;
   color: #f3f7ff;
   white-space: nowrap;
+}
+.bl-sb-hero-ult {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(132, 150, 186, 0.3);
+  background: rgba(24, 32, 56, 0.72);
+  color: #8294b8;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.bl-sb-hero-ult.is-ready {
+  border-color: rgba(246, 206, 94, 0.82);
+  background: linear-gradient(90deg, rgba(168, 122, 26, 0.36), rgba(22, 102, 78, 0.44));
+  color: #b7ffda;
+  box-shadow: 0 0 6px rgba(96, 232, 174, 0.22);
+}
+.bl-sb-hero-ult.is-cd {
+  border-color: rgba(146, 166, 206, 0.46);
+  background: rgba(34, 44, 72, 0.78);
+  color: #bac9e6;
+}
+.bl-sb-hero-ult.is-locked {
+  border-color: rgba(102, 118, 152, 0.28);
+  background: rgba(16, 22, 42, 0.68);
+  color: #6f80a3;
 }
 .bl-sb-hero-tag {
   font-size: 10px;
@@ -1611,6 +1982,9 @@ interface LaneCardDomRefs {
   badgeEl: HTMLSpanElement;
   tiersWrapEl: HTMLDivElement;
   tierRefs: TierDomRefs[];
+  pressureCountsEl: HTMLSpanElement;
+  bossTagEl: HTMLSpanElement;
+  priorityTagEl: HTMLSpanElement;
   towerDmgEl: HTMLSpanElement;
   beaconDmgEl: HTMLSpanElement;
 }
@@ -1634,6 +2008,7 @@ interface HeroRowDomRefs {
   rowEl: HTMLDivElement;
   dotEl: HTMLSpanElement;
   nameEl: HTMLSpanElement;
+  ultTagEl: HTMLSpanElement;
   roleTagEl: HTMLSpanElement;
   laneTagEl: HTMLSpanElement;
   mvpTagEl: HTMLSpanElement;
@@ -1669,6 +2044,7 @@ export class LiveScoreboardOverlay {
   private readonly card: HTMLDivElement;
   private readonly mapDiffPillEl: HTMLSpanElement;
   private readonly phasePillEl: HTMLSpanElement;
+  private readonly pacingPillEl: HTMLSpanElement;
   private readonly doctrinesPillEl: HTMLSpanElement;
   private readonly beaconKpiEl: HTMLSpanElement;
   private readonly goldKpiEl: HTMLSpanElement;
@@ -1753,10 +2129,13 @@ export class LiveScoreboardOverlay {
     this.phasePillEl = document.createElement('span');
     this.phasePillEl.className = 'bl-sb-pill';
     this.phasePillEl.textContent = '第 1/20 波 · 备战 · 00:00';
+    this.pacingPillEl = document.createElement('span');
+    this.pacingPillEl.className = 'bl-sb-pill is-pacing is-hidden';
+    this.pacingPillEl.dataset.testid = 'live-scoreboard-pacing';
     this.doctrinesPillEl = document.createElement('span');
     this.doctrinesPillEl.className = 'bl-sb-pill is-doctrine is-hidden';
     this.doctrinesPillEl.dataset.testid = 'live-scoreboard-doctrines';
-    headLeft.append(titleEl, this.mapDiffPillEl, this.phasePillEl, this.doctrinesPillEl);
+    headLeft.append(titleEl, this.mapDiffPillEl, this.phasePillEl, this.pacingPillEl, this.doctrinesPillEl);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -2063,6 +2442,10 @@ export class LiveScoreboardOverlay {
     this.altarCardRef = null;
     this.timelinePipRefs.length = 0;
     this.heroRowRefs.clear();
+    this.pacingPillEl.textContent = '';
+    this.pacingPillEl.title = '';
+    this.pacingPillEl.classList.add('is-hidden');
+    this.pacingPillEl.classList.remove('is-cleanup');
     this.doctrinesPillEl.textContent = '';
     this.doctrinesPillEl.title = '';
     this.doctrinesPillEl.classList.add('is-hidden');
@@ -2109,7 +2492,7 @@ export class LiveScoreboardOverlay {
   private computeRenderKey(vm: LiveScoreboardViewModel): string {
     const h = vm.header;
     const parts: string[] = [
-      `H:${h.mapId}|${h.mapName}|${h.difficulty}|${h.wave}/${h.maxWaves}|${h.phase}|${h.durationText}|${h.gold}|${h.kills}/${h.lastHits}|${h.beaconHp}/${h.beaconMaxHp}|${h.bossesSlain}|${h.beastsSlain}|${h.fortifiedTowersAlive}`,
+      `H:${h.mapId}|${h.mapName}|${h.difficulty}|${h.wave}/${h.maxWaves}|${h.phase}|${h.aliveEnemies}/${h.nextSquadSec}|${h.pacingDetail}|${h.durationText}|${h.gold}|${h.kills}/${h.lastHits}|${h.beaconHp}/${h.beaconMaxHp}|${h.bossesSlain}|${h.beastsSlain}|${h.fortifiedTowersAlive}`,
       `D:${vm.activeDoctrines.join(',')}`,
     ];
     if (vm.beastStatus) {
@@ -2125,7 +2508,7 @@ export class LiveScoreboardOverlay {
         .map((t) => `${t.tier}:${t.state}:${t.hpPct}:L${t.level}:W${t.rebuildWavesLeft}:X${t.lostWave ?? ''}`)
         .join(',');
       parts.push(
-        `L:${l.lane}|${l.defenderHeroName ?? ''}|${l.status}|${l.towersAlive}/${l.towersTotal}|${l.towerDamageTaken}|${l.beaconDamageTaken}|${tiersStr}`,
+        `L:${l.lane}|${l.defenderHeroName ?? ''}|${l.status}|${l.towersAlive}/${l.towersTotal}|${l.enemyCount}/${l.allyMinionCount}/${l.hasBoss ? 1 : 0}/${l.priorityEnemyCount}|${l.towerDamageTaken}|${l.beaconDamageTaken}|${tiersStr}`,
       );
     }
     if (vm.altar) {
@@ -2145,8 +2528,14 @@ export class LiveScoreboardOverlay {
       const itemsStr = hero.items
         .map((s) => (s.empty ? '_' : s.itemId))
         .join(',');
+      const tipMaxHpKey =
+        hero.tooltipStats?.maxHp !== undefined ? Math.round(hero.tooltipStats.maxHp * 100) : -1;
+      const tipApKey =
+        hero.tooltipStats?.abilityPower !== undefined
+          ? Math.round(hero.tooltipStats.abilityPower * 100)
+          : -1;
       parts.push(
-        `U:${hero.entityId}|${hero.name}|${hero.accentHex}|${hero.isPlayer ? 1 : 0}|${hero.roleLaneLabel}|${hero.level}|${hero.alive ? hero.hpPct : `D${hero.respawnSec}`}|${hero.kills}/${hero.deaths}|${hero.damageDealt}/${hero.damageTaken}/${hero.healingDone}/${hero.shieldGranted}|${hero.isMvp ? 1 : 0}|${hero.attackDamage}/${hero.abilityPower}/${hero.armor}/${hero.magicResist}|${itemsStr}`,
+        `U:${hero.entityId}|${hero.name}|${hero.accentHex}|${hero.isPlayer ? 1 : 0}|${hero.roleLaneLabel}|${hero.level}|${hero.ultStatus}:${hero.ultCdSec}|${hero.alive ? hero.hpPct : `D${hero.respawnSec}`}|${hero.maxHp}|${tipMaxHpKey}/${tipApKey}|${hero.hasEmberBlessing ? 1 : 0}|${hero.kills}/${hero.deaths}|${hero.damageDealt}/${hero.damageTaken}/${hero.healingDone}/${hero.shieldGranted}|${hero.isMvp ? 1 : 0}|${hero.attackDamage}/${hero.abilityPower}/${hero.armor}/${hero.magicResist}|${itemsStr}`,
       );
     }
     return parts.join(';');
@@ -2168,6 +2557,21 @@ export class LiveScoreboardOverlay {
           : h.phase === 'defeat'
             ? 'bl-sb-pill is-defeat'
             : 'bl-sb-pill';
+
+    if (h.pacingDetail) {
+      this.pacingPillEl.textContent = h.pacingDetail;
+      this.pacingPillEl.title =
+        h.nextSquadSec > 0
+          ? '当前波次存活敌军数与下批增援倒计时（不含林地巨兽）'
+          : '本波敌军已全部出动，清缴残敌即可进入备战';
+      this.pacingPillEl.classList.remove('is-hidden');
+      this.pacingPillEl.classList.toggle('is-cleanup', h.nextSquadSec === 0);
+    } else {
+      this.pacingPillEl.textContent = '';
+      this.pacingPillEl.title = '';
+      this.pacingPillEl.classList.add('is-hidden');
+      this.pacingPillEl.classList.remove('is-cleanup');
+    }
 
     if (vm.activeDoctrines.length > 0) {
       const names = vm.activeDoctrines.map((id) => getDoctrineConfig(id).label).join(' · ');
@@ -2385,6 +2789,25 @@ export class LiveScoreboardOverlay {
       tierRefs.push({ rootEl, lblEl, valEl, fillEl });
     }
 
+    const pressureRow = document.createElement('div');
+    pressureRow.className = 'bl-sb-lane-pressure';
+    pressureRow.dataset.testid = 'sb-lane-pressure';
+    pressureRow.dataset.lane = laneVm.lane;
+    const pressureCountsEl = document.createElement('span');
+    pressureCountsEl.className = 'bl-sb-lane-counts';
+    pressureCountsEl.dataset.testid = 'sb-lane-counts';
+    const threatsWrap = document.createElement('span');
+    threatsWrap.className = 'bl-sb-lane-threats';
+    const bossTagEl = document.createElement('span');
+    bossTagEl.className = 'bl-sb-lane-threat-tag is-boss is-hidden';
+    bossTagEl.dataset.testid = 'sb-lane-boss';
+    bossTagEl.textContent = '★首领';
+    const priorityTagEl = document.createElement('span');
+    priorityTagEl.className = 'bl-sb-lane-threat-tag is-priority is-hidden';
+    priorityTagEl.dataset.testid = 'sb-lane-priority';
+    threatsWrap.append(bossTagEl, priorityTagEl);
+    pressureRow.append(pressureCountsEl, threatsWrap);
+
     const foot = document.createElement('div');
     foot.className = 'bl-sb-lane-foot';
     const towerDmgEl = document.createElement('span');
@@ -2392,7 +2815,7 @@ export class LiveScoreboardOverlay {
     beaconDmgEl.className = 'bl-sb-lane-beacon';
     foot.append(towerDmgEl, beaconDmgEl);
 
-    buttonEl.append(top, tiersWrapEl, foot);
+    buttonEl.append(top, tiersWrapEl, pressureRow, foot);
     return {
       buttonEl,
       nameEl,
@@ -2400,6 +2823,9 @@ export class LiveScoreboardOverlay {
       badgeEl,
       tiersWrapEl,
       tierRefs,
+      pressureCountsEl,
+      bossTagEl,
+      priorityTagEl,
       towerDmgEl,
       beaconDmgEl,
     };
@@ -2542,6 +2968,20 @@ export class LiveScoreboardOverlay {
         }
       }
 
+      ref.pressureCountsEl.textContent = `敌 ${l.enemyCount} · 友 ${l.allyMinionCount}`;
+      ref.pressureCountsEl.classList.toggle(
+        'is-hot',
+        l.enemyCount > 0 && (l.enemyCount > l.allyMinionCount || l.hasBoss || l.priorityEnemyCount > 0),
+      );
+      ref.bossTagEl.classList.toggle('is-hidden', !l.hasBoss);
+      if (l.priorityEnemyCount > 0) {
+        ref.priorityTagEl.textContent = `高危 ${l.priorityEnemyCount}`;
+        ref.priorityTagEl.classList.remove('is-hidden');
+      } else {
+        ref.priorityTagEl.textContent = '';
+        ref.priorityTagEl.classList.add('is-hidden');
+      }
+
       ref.towerDmgEl.textContent = `承塔伤 ${formatCompactStat(l.towerDamageTaken)}`;
       ref.beaconDmgEl.classList.toggle('is-hit', l.beaconDamageTaken > 0);
       ref.beaconDmgEl.textContent =
@@ -2606,6 +3046,9 @@ export class LiveScoreboardOverlay {
       dotEl.className = 'bl-sb-hero-dot';
       const nameEl = document.createElement('span');
       nameEl.className = 'bl-sb-hero-name';
+      const ultTagEl = document.createElement('span');
+      ultTagEl.className = 'bl-sb-hero-ult is-locked';
+      ultTagEl.dataset.testid = 'sb-hero-ult';
       const roleTagEl = document.createElement('span');
       roleTagEl.className = 'bl-sb-hero-tag';
       const laneTagEl = document.createElement('span');
@@ -2615,7 +3058,7 @@ export class LiveScoreboardOverlay {
       mvpTagEl.textContent = '★ MVP';
       const vitalEl = document.createElement('span');
       vitalEl.className = 'bl-sb-hero-vital';
-      identEl.append(dotEl, nameEl, roleTagEl, laneTagEl, mvpTagEl, vitalEl);
+      identEl.append(dotEl, nameEl, ultTagEl, roleTagEl, laneTagEl, mvpTagEl, vitalEl);
 
       const rightEl = document.createElement('div');
       rightEl.className = 'bl-sb-hero-right';
@@ -2681,6 +3124,7 @@ export class LiveScoreboardOverlay {
         rowEl,
         dotEl,
         nameEl,
+        ultTagEl,
         roleTagEl,
         laneTagEl,
         mvpTagEl,
@@ -2708,6 +3152,23 @@ export class LiveScoreboardOverlay {
       ref.rowEl.classList.toggle('is-mvp', hero.isMvp);
       ref.dotEl.style.background = hero.accentHex;
       ref.nameEl.textContent = hero.name;
+
+      if (hero.ultStatus === 'ready') {
+        ref.ultTagEl.textContent = 'R 就绪';
+        ref.ultTagEl.className = 'bl-sb-hero-ult is-ready';
+        ref.ultTagEl.dataset.ultStatus = 'ready';
+        ref.ultTagEl.title = '大招 R 已就绪';
+      } else if (hero.ultStatus === 'cd') {
+        ref.ultTagEl.textContent = `R ${hero.ultCdSec}s`;
+        ref.ultTagEl.className = 'bl-sb-hero-ult is-cd';
+        ref.ultTagEl.dataset.ultStatus = 'cd';
+        ref.ultTagEl.title = `大招 R 冷却中（剩余 ${hero.ultCdSec}s）`;
+      } else {
+        ref.ultTagEl.textContent = 'R Lv.6';
+        ref.ultTagEl.className = 'bl-sb-hero-ult is-locked';
+        ref.ultTagEl.dataset.ultStatus = 'locked';
+        ref.ultTagEl.title = '大招 R 将于 6 级解锁';
+      }
 
       ref.roleTagEl.textContent = hero.isPlayer ? '主控' : '随从';
       ref.roleTagEl.classList.toggle('is-player', hero.isPlayer);
@@ -2746,6 +3207,7 @@ export class LiveScoreboardOverlay {
           : formatCompactStat(hero.healingDone);
       ref.supFillEl.style.width = `${hero.supportBarPct}%`;
 
+      const heroTooltipStats = hero.tooltipStats;
       for (let s = 0; s < ref.itemSlots.length; s++) {
         const slotVm = hero.items[s];
         const sRef = ref.itemSlots[s];
@@ -2761,7 +3223,7 @@ export class LiveScoreboardOverlay {
               ? 'bl-sb-item-slot is-filled is-t2'
               : 'bl-sb-item-slot is-filled';
           sRef.slotEl.style.borderLeftColor = slotVm.accentColor;
-          sRef.slotEl.title = formatItemTooltip(slotVm.itemId);
+          sRef.slotEl.title = formatItemTooltip(slotVm.itemId, heroTooltipStats);
           sRef.nameEl.textContent = slotVm.name;
           sRef.tierEl.textContent = slotVm.tier === 2 ? '✦' : '';
         }
