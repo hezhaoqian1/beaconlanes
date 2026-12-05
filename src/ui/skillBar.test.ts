@@ -2980,4 +2980,133 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
     expect(nsLv6R).toContain('含衔羽起手约 435');
     expect(nsLv6R).not.toContain('12级眩晕');
   });
+
+  it('Slice I6: enriches item passive pill tooltips with live AP/HP and Ember Blessing (+22%) estimates while preserving short labels', () => {
+    const snapReady = {
+      hasLifelineBastion: true,
+      lifelineReady: true,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: true,
+      unyieldingReady: true,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: true,
+      spellbladeReady: true,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: true,
+      tripleVolleyHits: 2,
+      tripleVolleyInterval: 3,
+      hasAmbushEdge: true,
+      ambushReady: true,
+      ambushCooldownRemainingSeconds: 0,
+    };
+
+    // 1. Without liveStats -> clean static fallback (no NaN / undefined)
+    const staticHtml = renderItemPassivePillsHtml(snapReady);
+    expect(staticHtml).toContain('title="编年星典「连章」：下次普攻附带额外魔法爆发"');
+    expect(staticHtml).toContain('单次上限 85');
+    expect(staticHtml).toContain('title="星磐卫盾「镇岳」：血量跌破 35% 自动触发护盾"');
+    expect(staticHtml).toContain('title="坚韧战袍「不屈」：受控或吃重击自动回复 6% 最大生命"');
+    expect(staticHtml).not.toContain('当前约');
+
+    // 2. With liveStats (no beacon_censer): AP=200 -> 25+50=75; maxHp=2000 -> lifeline 220+360=580, mend 120
+    const liveBaseHtml = renderItemPassivePillsHtml(snapReady, {
+      abilityPower: 200,
+      maxHp: 2000,
+      hasEmberBlessing: false,
+    });
+    expect(liveBaseHtml).toContain('当前约 75 税前魔伤');
+    expect(liveBaseHtml).toContain('当前约 580');
+    expect(liveBaseHtml).toContain('当前约 120');
+    expect(liveBaseHtml).not.toContain('含祝祷');
+
+    // 3. With beacon_censer (+22%): lifeline 580*1.22=707.6->708; mend 120*1.22=146.4->146; spellblade unaffected (75)
+    const liveCenserHtml = renderItemPassivePillsHtml(snapReady, {
+      abilityPower: 200,
+      maxHp: 2000,
+      hasEmberBlessing: true,
+    });
+    expect(liveCenserHtml).toContain('当前约 75 税前魔伤');
+    expect(liveCenserHtml).toContain('当前约 708，含祝祷+22%');
+    expect(liveCenserHtml).toContain('当前约 146，含祝祷+22%');
+
+    // 4. Cooldown state & non-finite guard
+    const coolingHtml = renderItemPassivePillsHtml(
+      {
+        ...snapReady,
+        spellbladeReady: false,
+        spellbladeCooldownRemainingSeconds: 1.5,
+        lifelineReady: false,
+        lifelineCooldownRemainingSeconds: 22,
+        unyieldingReady: false,
+        unyieldingCooldownRemainingSeconds: 5.2,
+      },
+      { abilityPower: 160, maxHp: 1500, hasEmberBlessing: false },
+    );
+    // 25 + 40 = 65; 220 + 270 = 490; 1500 * 0.06 = 90
+    expect(coolingHtml).toContain('下次触发约 65 税前魔伤');
+    expect(coolingHtml).toContain('就绪护盾约 490');
+    expect(coolingHtml).toContain('就绪回血约 90');
+
+    const nanHtml = renderItemPassivePillsHtml(snapReady, {
+      abilityPower: Number.NaN,
+      maxHp: 0,
+      hasEmberBlessing: true,
+    });
+    expect(nanHtml).not.toContain('NaN');
+    expect(nanHtml).not.toContain('当前约');
+
+    // 5. Mounted SkillBar refreshes status-tag title immediately when hero equips beacon_censer
+    const baseVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 12,
+        maxHp: 2000,
+        hp: 2000,
+        items: ['bastion_aegis', 'warden_mantle'],
+      }),
+      {
+        itemPassives: {
+          ...snapReady,
+          hasSpellbladeVerse: false,
+          hasTripleVolley: false,
+          hasAmbushEdge: false,
+        },
+      },
+    )!;
+    const censerVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 12,
+        maxHp: 2000,
+        hp: 2000,
+        items: ['bastion_aegis', 'warden_mantle', 'beacon_censer'],
+      }),
+      {
+        itemPassives: {
+          ...snapReady,
+          hasSpellbladeVerse: false,
+          hasTripleVolley: false,
+          hasAmbushEdge: false,
+        },
+      },
+    )!;
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const statusTagsEl = container.children[0]!.querySelector('[data-role="status-tags"]')!;
+      handle.update(baseVm);
+      expect(statusTagsEl.innerHTML).toContain('当前约 580');
+      expect(statusTagsEl.innerHTML).toContain('当前约 120');
+      handle.update(censerVm);
+      expect(statusTagsEl.innerHTML).toContain('当前约 708，含祝祷+22%');
+      expect(statusTagsEl.innerHTML).toContain('当前约 146，含祝祷+22%');
+      handle.destroy();
+    });
+  });
 });

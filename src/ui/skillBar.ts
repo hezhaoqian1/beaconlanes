@@ -234,6 +234,14 @@ import {
 import {
   EMBER_BLESSING_HEAL_SHIELD_BONUS,
   EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  LIFELINE_BASTION_HP_THRESHOLD,
+  LIFELINE_BASTION_SHIELD_BASE,
+  LIFELINE_BASTION_SHIELD_HP_RATIO,
+  SPELLBLADE_VERSE_AP_RATIO,
+  SPELLBLADE_VERSE_BASE_DAMAGE,
+  TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
+  TRIPLE_VOLLEY_CURRENT_HP_RATIO,
+  UNYIELDING_MEND_HEAL_HP_RATIO,
   heroHasItemPassive,
   type ItemPassivesHudSnapshot,
 } from '../sim/items/passives';
@@ -1461,26 +1469,61 @@ function formatItemPassiveCooldownText(seconds: number): string {
   return `${Math.max(0.1, safe).toFixed(1)}s`;
 }
 
+export interface ItemPassivePillsLiveStats {
+  readonly maxHp?: number;
+  readonly abilityPower?: number;
+  readonly hasEmberBlessing?: boolean;
+}
+
 /**
  * 渲染已装备核心冷却/计数型成品被动的克制状态胶囊（零空闲杂讯，供战中技能栏与单测复用）。
+ * 传入可选 liveStats 时，在悬停 title 中补充当前法强/生命与烽火祝祷炉（+22%）联动后的实战估值。
  */
 export function renderItemPassivePillsHtml(
   snap: ItemPassivesHudSnapshot | undefined,
+  liveStats?: ItemPassivePillsLiveStats,
 ): string {
   if (!snap) {
     return '';
   }
+  const safeStats = typeof liveStats === 'object' && liveStats !== null ? liveStats : undefined;
+  const hasValidAp =
+    typeof safeStats?.abilityPower === 'number' &&
+    Number.isFinite(safeStats.abilityPower) &&
+    safeStats.abilityPower >= 0;
+  const hasValidMaxHp =
+    typeof safeStats?.maxHp === 'number' &&
+    Number.isFinite(safeStats.maxHp) &&
+    safeStats.maxHp > 0;
+  const hasEmberBlessing = Boolean(safeStats?.hasEmberBlessing);
+  const emberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1;
+  const emberSuffix = hasEmberBlessing
+    ? `，含祝祷+${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)}`
+    : '';
   const pills: string[] = [];
 
   if (snap.hasSpellbladeVerse) {
     const cd = finiteNonNegative(snap.spellbladeCooldownRemainingSeconds, 0);
+    const spellbladeEst = hasValidAp
+      ? Math.round(
+          SPELLBLADE_VERSE_BASE_DAMAGE + safeStats!.abilityPower! * SPELLBLADE_VERSE_AP_RATIO,
+        )
+      : null;
     if (snap.spellbladeReady) {
+      const title =
+        spellbladeEst !== null
+          ? `编年星典「连章」：下次普攻附带额外魔法爆发（当前约 ${spellbladeEst} 税前魔伤）`
+          : '编年星典「连章」：下次普攻附带额外魔法爆发';
       pills.push(
-        '<span class="bl-pill bl-pill--gold" data-testid="item-passive-spellblade" title="编年星典「连章」：下次普攻附带额外魔法爆发">连章就绪!</span>',
+        `<span class="bl-pill bl-pill--gold" data-testid="item-passive-spellblade" title="${escapeHtml(title)}">连章就绪!</span>`,
       );
     } else if (cd > 0) {
+      const title =
+        spellbladeEst !== null
+          ? `编年星典「连章」冷却中（下次触发约 ${spellbladeEst} 税前魔伤）`
+          : '编年星典「连章」冷却中';
       pills.push(
-        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-spellblade" title="编年星典「连章」冷却中">连章 ${formatItemPassiveCooldownText(cd)}</span>`,
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-spellblade" title="${escapeHtml(title)}">连章 ${formatItemPassiveCooldownText(cd)}</span>`,
       );
     }
   }
@@ -1488,13 +1531,14 @@ export function renderItemPassivePillsHtml(
   if (snap.hasTripleVolley) {
     const interval = Math.max(2, Math.round(finiteNonNegative(snap.tripleVolleyInterval, 3)));
     const hits = Math.max(0, Math.min(interval - 1, Math.round(finiteNonNegative(snap.tripleVolleyHits, 0))));
+    const volleyPct = formatPercentRatio(TRIPLE_VOLLEY_CURRENT_HP_RATIO);
     if (hits >= interval - 1) {
       pills.push(
-        '<span class="bl-pill bl-pill--gold" data-testid="item-passive-volley" title="追风反曲弓「连矢」：下一箭触发 4% 当前生命物理附伤">连矢就绪!</span>',
+        `<span class="bl-pill bl-pill--gold" data-testid="item-passive-volley" title="追风反曲弓「连矢」：下一箭触发 ${volleyPct} 当前生命物理附伤（单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）">连矢就绪!</span>`,
       );
     } else if (hits > 0) {
       pills.push(
-        `<span class="bl-pill bl-pill--item" data-testid="item-passive-volley" title="追风反曲弓「连矢」普攻计数">连矢 ${hits}/${interval}</span>`,
+        `<span class="bl-pill bl-pill--item" data-testid="item-passive-volley" title="追风反曲弓「连矢」普攻计数（满 ${interval} 箭触发 ${volleyPct} 当前生命物理附伤，上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）">连矢 ${hits}/${interval}</span>`,
       );
     }
   }
@@ -1514,26 +1558,54 @@ export function renderItemPassivePillsHtml(
 
   if (snap.hasLifelineBastion) {
     const cd = finiteNonNegative(snap.lifelineCooldownRemainingSeconds, 0);
+    const hpThresholdPct = formatPercentRatio(LIFELINE_BASTION_HP_THRESHOLD);
+    const lifelineEst = hasValidMaxHp
+      ? Math.round(
+          (LIFELINE_BASTION_SHIELD_BASE +
+            safeStats!.maxHp! * LIFELINE_BASTION_SHIELD_HP_RATIO) *
+            emberMult,
+        )
+      : null;
     if (snap.lifelineReady && cd <= 0) {
+      const title =
+        lifelineEst !== null
+          ? `星磐卫盾「镇岳」：血量跌破 ${hpThresholdPct} 自动触发护盾（当前约 ${lifelineEst}${emberSuffix}）`
+          : `星磐卫盾「镇岳」：血量跌破 ${hpThresholdPct} 自动触发护盾`;
       pills.push(
-        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-lifeline" title="星磐卫盾「镇岳」：血量跌破 35% 自动触发护盾">镇岳就绪</span>',
+        `<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-lifeline" title="${escapeHtml(title)}">镇岳就绪</span>`,
       );
     } else if (cd > 0) {
+      const title =
+        lifelineEst !== null
+          ? `星磐卫盾「镇岳」冷却中（就绪护盾约 ${lifelineEst}${emberSuffix}）`
+          : '星磐卫盾「镇岳」冷却中';
       pills.push(
-        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-lifeline" title="星磐卫盾「镇岳」冷却中">镇岳 ${formatItemPassiveCooldownText(cd)}</span>`,
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-lifeline" title="${escapeHtml(title)}">镇岳 ${formatItemPassiveCooldownText(cd)}</span>`,
       );
     }
   }
 
   if (snap.hasUnyieldingMend) {
     const cd = finiteNonNegative(snap.unyieldingCooldownRemainingSeconds, 0);
+    const healPct = formatPercentRatio(UNYIELDING_MEND_HEAL_HP_RATIO);
+    const mendEst = hasValidMaxHp
+      ? Math.round(safeStats!.maxHp! * UNYIELDING_MEND_HEAL_HP_RATIO * emberMult)
+      : null;
     if (snap.unyieldingReady && cd <= 0) {
+      const title =
+        mendEst !== null
+          ? `坚韧战袍「不屈」：受控或吃重击自动回复 ${healPct} 最大生命（当前约 ${mendEst}${emberSuffix}）`
+          : `坚韧战袍「不屈」：受控或吃重击自动回复 ${healPct} 最大生命`;
       pills.push(
-        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-unyielding" title="坚韧战袍「不屈」：受控或吃重击自动回复 6% 最大生命">不屈就绪</span>',
+        `<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-unyielding" title="${escapeHtml(title)}">不屈就绪</span>`,
       );
     } else if (cd > 0) {
+      const title =
+        mendEst !== null
+          ? `坚韧战袍「不屈」冷却中（就绪回血约 ${mendEst}${emberSuffix}）`
+          : '坚韧战袍「不屈」冷却中';
       pills.push(
-        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-unyielding" title="坚韧战袍「不屈」冷却中">不屈 ${formatItemPassiveCooldownText(cd)}</span>`,
+        `<span class="bl-pill bl-pill--item-cd" data-testid="item-passive-unyielding" title="${escapeHtml(title)}">不屈 ${formatItemPassiveCooldownText(cd)}</span>`,
       );
     }
   }
@@ -2351,7 +2423,10 @@ export function mountSkillBar(
       stackPipsEl.innerHTML = '';
     }
 
-    const nextTagsHtml = `${heroTagsHtml}${renderItemPassivePillsHtml(vm.itemPassives)}`;
+    const nextTagsHtml = `${heroTagsHtml}${renderItemPassivePillsHtml(
+      vm.itemPassives,
+      resolveLiveHeroStats(vm),
+    )}`;
     if (nextTagsHtml !== lastTagsHtml) {
       lastTagsHtml = nextTagsHtml;
       statusTagsEl.innerHTML = nextTagsHtml;

@@ -291,21 +291,28 @@ function handleEquipCurrentRoute(): void {
   const boughtNames: string[] = [];
   for (const id of routeItemIds) {
     const cur = getPlayerHeroFromView();
+    const beforeCount = cur.inventory.filter((invId) => invId === id).length;
     simWorld.enqueueCommand({
       type: 'buy_item',
       heroId: cur.hero.id,
       itemId: id,
     });
     simWorld.step();
-    boughtNames.push(getItemDefinition(id)?.name ?? id);
+    const after = getPlayerHeroFromView();
+    const afterCount = after.inventory.filter((invId) => invId === id).length;
+    if (afterCount > beforeCount) {
+      boughtNames.push(getItemDefinition(id)?.name ?? id);
+    }
   }
 
   selectedBuildPathId = targetPath.id;
   selectedItemId = routeItemIds[0]!;
-  pushLedger({
-    kind: 'craft',
-    text: `一键满装「${targetPath.name}」（${boughtNames.length}件）：${boughtNames.join(' · ')}`,
-  });
+  if (boughtNames.length > 0) {
+    pushLedger({
+      kind: 'craft',
+      text: `一键满装「${targetPath.name}」（${boughtNames.length}件）：${boughtNames.join(' · ')}`,
+    });
+  }
   renderAll();
 }
 
