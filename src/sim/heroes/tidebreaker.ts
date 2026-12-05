@@ -10,6 +10,10 @@ import {
 } from '../contracts';
 import { calculateMitigatedDamage } from '../core/combat';
 import {
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  heroHasItemPassive,
+} from '../items/passives';
+import {
   BLOOD_TIDE_HP_THRESHOLD,
   computeEffectiveCooldown,
   type ComputeHeroStatsOptions,
@@ -1872,7 +1876,10 @@ export function computeTidebreakerWPreview(
     TIDEBREAKER_W_HEAL_RATIO_BY_RANK[effectiveIdx] ??
     TIDEBREAKER_W_HEAL_RATIO_BY_RANK[TIDEBREAKER_W_HEAL_RATIO_BY_RANK.length - 1] ??
     1;
-  const expectedHeal = sanitizedStoredDamage * healRatio;
+  const emberHealMult = heroHasItemPassive(hero, 'ember_blessing')
+    ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+    : 1;
+  const expectedHeal = sanitizedStoredDamage * healRatio * emberHealMult;
   const durationSeconds = skill.duration?.[effectiveIdx] ?? 1.5;
 
   const hitTargetIds: EntityId[] = [];
@@ -1960,8 +1967,12 @@ export function computeTidebreakerEPreview(
   const slowPercent = Math.round((TIDEBREAKER_E_SLOW_BY_RANK[effectiveIdx] ?? 0.3) * 100);
   const markDurationSeconds = Number((TIDEBREAKER_E_MARK_TICKS / SIM_TICK_RATE).toFixed(2));
   const heroMaxHp = Number.isFinite(hero.maxHp) && hero.maxHp > 0 ? hero.maxHp : 0;
+  const emberHealMult = heroHasItemPassive(hero, 'ember_blessing')
+    ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+    : 1;
   const markHealPerAttack =
-    TIDEBREAKER_E_MARK_HEAL_BASE + heroMaxHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO;
+    (TIDEBREAKER_E_MARK_HEAL_BASE + heroMaxHp * TIDEBREAKER_E_MARK_HEAL_HP_RATIO) *
+    emberHealMult;
   const qCdReduceSeconds = Number(
     (TIDEBREAKER_E_MARK_Q_CD_REDUCE_TICKS / SIM_TICK_RATE).toFixed(2),
   );

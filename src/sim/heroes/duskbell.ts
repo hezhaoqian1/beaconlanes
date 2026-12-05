@@ -7,6 +7,11 @@ import {
   type UnitState,
   type Vec2,
 } from '../contracts';
+import {
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  heroHasItemPassive,
+} from '../items/passives';
 import { computeEffectiveCooldown } from '../items/stats';
 import { shouldSkipDormantNeutralBeast } from './beastGuard';
 import { sanitizeHeroLevel } from './leveling';
@@ -174,6 +179,9 @@ export interface DuskbellWPreview {
   readonly center: Vec2;
   readonly shieldRadius: number;
   readonly enemySlowRadius: number;
+  readonly selfShieldAmount: number;
+  readonly sharedAllyShieldAmount: number;
+  readonly sharedTowerShieldAmount: number;
   readonly allyHeroIds: readonly EntityId[];
   readonly sharedTowerId: EntityId | null;
   readonly slowedEnemyIds: readonly EntityId[];
@@ -1507,10 +1515,35 @@ export function computeDuskbellWPreview(
       slowedEnemyIds.push(unit.id);
     }
   }
+  const level = sanitizeHeroLevel(hero.level);
+  const skillDef = getHeroDefinition('duskbell').skills.W;
+  const rankIdx = Math.max(
+    0,
+    Math.min(skillDef.maxRank - 1, getSkillRankIndex('W', level)),
+  );
+  const heroMaxHp = safeNonNegative(hero.maxHp);
+  const rawSelfShield =
+    (skillDef.baseValues[rankIdx] ?? 0) + heroMaxHp * (skillDef.hpRatio ?? 0);
+  const hasEmberBlessing = heroHasItemPassive(hero, 'ember_blessing');
+  const heroEmberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1;
+  const towerEmberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_TOWER_SHIELD_BONUS : 1;
+  const selfShieldAmount = rawSelfShield * heroEmberMult;
+  const sharedAllyShieldAmount =
+    allyHeroIds.length > 0
+      ? rawSelfShield * DUSKBELL_W_ALLY_SHIELD_RATIO * heroEmberMult
+      : 0;
+  const sharedTowerShieldAmount =
+    sharedTowerId !== null
+      ? rawSelfShield * DUSKBELL_W_TOWER_SHIELD_RATIO * towerEmberMult
+      : 0;
+
   return {
     center: origin,
     shieldRadius: DUSKBELL_W_RADIUS,
     enemySlowRadius: DUSKBELL_W_ENEMY_SLOW_RADIUS,
+    selfShieldAmount,
+    sharedAllyShieldAmount,
+    sharedTowerShieldAmount,
     allyHeroIds,
     sharedTowerId,
     slowedEnemyIds,

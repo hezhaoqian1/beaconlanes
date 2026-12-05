@@ -4396,10 +4396,16 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
     );
   } else if (hoveredSkill === 'W') {
     const wPrev = computeDuskbellWPreview(hero, view.units);
-    const parts: string[] = [`青钟护垣 ${DUSKBELL_W_RADIUS}码`];
-    if (wPrev.allyHeroIds.length > 0) parts.push(`护友 ${wPrev.allyHeroIds.length}`);
+    const parts: string[] = [
+      `青钟护垣 ${DUSKBELL_W_RADIUS}码 · 自盾+${Math.round(wPrev.selfShieldAmount)}`,
+    ];
+    if (wPrev.allyHeroIds.length > 0) {
+      parts.push(
+        `护友${wPrev.allyHeroIds.length}(+${Math.round(wPrev.sharedAllyShieldAmount)})`,
+      );
+    }
     if (wPrev.sharedTowerId !== null) {
-      parts.push(`护塔分盾${Math.round(DUSKBELL_W_TOWER_SHIELD_RATIO * 100)}%`);
+      parts.push(`护塔分盾+${Math.round(wPrev.sharedTowerShieldAmount)}`);
     }
     parts.push(`减速 ${wPrev.slowedEnemyIds.length}敌(${DUSKBELL_W_ENEMY_SLOW_RADIUS}码)`);
     drawOverlayPillLabel(
