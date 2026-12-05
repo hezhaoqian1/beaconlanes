@@ -9,6 +9,7 @@ import {
   syncBattleMilestoneAudio,
   syncHeroZoneAudio,
   syncSanctuaryZoneAudio,
+  type AlertAudioCueKind,
   type AudioCueKind,
   type AudioStorageLike,
 } from './soundEngine.ts';
@@ -2425,5 +2426,587 @@ describe('SoundEngine', () => {
     expect(engine.triggerAlertCue('ui_volume_preview', 648)).toBe(false);
 
     engine.dispose();
+  });
+
+  it('synthesizes enemy channel alert/interrupt, boss danger telegraph, boss crown shatter & altar skylance with cooldown, mute & 8kHz guards', () => {
+    const cueCases: ReadonlyArray<{
+      kind: AlertAudioCueKind;
+      expectedOsc: number;
+      expectedNoise: number;
+      cooldown: number;
+    }> = [
+      { kind: 'enemy_channel_alert', expectedOsc: 3, expectedNoise: 1, cooldown: 1.2 },
+      { kind: 'enemy_channel_interrupt', expectedOsc: 3, expectedNoise: 1, cooldown: 0.3 },
+      { kind: 'boss_danger_telegraph', expectedOsc: 3, expectedNoise: 1, cooldown: 0.48 },
+      { kind: 'boss_crown_shatter', expectedOsc: 4, expectedNoise: 1, cooldown: 0.8 },
+      { kind: 'altar_skylance', expectedOsc: 3, expectedNoise: 1, cooldown: 1.5 },
+    ];
+
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    let now = 1.0;
+    for (let i = 0; i < cueCases.length; i++) {
+      const c = cueCases[i];
+      fakeCtx.currentTime = now;
+      const oscBefore = fakeCtx.oscillators.length;
+      const noiseBefore = fakeCtx.bufferSources.length;
+
+      expect(engine.triggerAlertCue(c.kind, 60 * (i + 1))).toBe(true);
+      expect(fakeCtx.oscillators.length - oscBefore).toBe(c.expectedOsc);
+      expect(fakeCtx.bufferSources.length - noiseBefore).toBe(c.expectedNoise);
+      expect(c.expectedOsc + c.expectedNoise).toBeGreaterThanOrEqual(2);
+      expect(c.expectedOsc + c.expectedNoise).toBeLessThanOrEqual(5);
+
+      // Within per-cue cooldown -> must be throttled with zero new nodes
+      const oscAfterFirst = fakeCtx.oscillators.length;
+      const noiseAfterFirst = fakeCtx.bufferSources.length;
+      fakeCtx.currentTime = now + c.cooldown * 0.5;
+      expect(engine.triggerAlertCue(c.kind, 60 * (i + 1) + 5)).toBe(false);
+      expect(fakeCtx.oscillators.length).toBe(oscAfterFirst);
+      expect(fakeCtx.bufferSources.length).toBe(noiseAfterFirst);
+
+      // Once cooldown elapses -> triggers cleanly again
+      fakeCtx.currentTime = now + c.cooldown + 0.05;
+      expect(engine.triggerAlertCue(c.kind, 60 * (i + 1) + 90)).toBe(true);
+      expect(fakeCtx.oscillators.length - oscAfterFirst).toBe(c.expectedOsc);
+      expect(fakeCtx.bufferSources.length - noiseAfterFirst).toBe(c.expectedNoise);
+
+      now = fakeCtx.currentTime + 2.0;
+    }
+
+    // Mute and 0% volume must suppress all 5 cues with zero leaked nodes
+    const oscBeforeSilence = fakeCtx.oscillators.length;
+    const noiseBeforeSilence = fakeCtx.bufferSources.length;
+    engine.setMuted(true);
+    fakeCtx.currentTime = now + 2.0;
+    for (let i = 0; i < cueCases.length; i++) {
+      expect(engine.triggerAlertCue(cueCases[i].kind, 1000 + i)).toBe(false);
+    }
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeSilence);
+    expect(fakeCtx.bufferSources.length).toBe(noiseBeforeSilence);
+
+    engine.setMuted(false);
+    engine.setVolumePct(0);
+    fakeCtx.currentTime = now + 4.0;
+    for (let i = 0; i < cueCases.length; i++) {
+      expect(engine.triggerAlertCue(cueCases[i].kind, 1100 + i)).toBe(false);
+    }
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeSilence);
+    expect(fakeCtx.bufferSources.length).toBe(noiseBeforeSilence);
+
+    // Master volume scaling: 50% scales masterGain linearly (0.25 * 0.5 = 0.125) and still synthesizes cues
+    fakeCtx.currentTime = now + 6.0;
+    engine.setVolumePct(50);
+    expect(fakeCtx.gains[1].gain.getValueAt(fakeCtx.currentTime + 0.03)).toBeCloseTo(0.125, 6);
+    const oscAtHalfVol = fakeCtx.oscillators.length;
+    expect(engine.triggerAlertCue('boss_crown_shatter', 1150)).toBe(true);
+    expect(fakeCtx.oscillators.length - oscAtHalfVol).toBe(4);
+
+    engine.setVolumePct(100);
+    engine.dispose();
+    expect(engine.triggerAlertCue('boss_crown_shatter', 1200)).toBe(false);
+
+    // 8kHz low-sample-rate safety: all 5 cues synthesize cleanly without exceeding Nyquist or throwing
+    const lowRateCtx = new FakeAudioContext(8000);
+    const lowRateEngine = new SoundEngine({
+      createAudioContext: () => lowRateCtx as unknown as AudioContext,
+    });
+    lowRateEngine.unlock();
+
+    for (let i = 0; i < cueCases.length; i++) {
+      const c = cueCases[i];
+      lowRateCtx.currentTime = i * 2.0;
+      const oscBefore = lowRateCtx.oscillators.length;
+      const noiseBefore = lowRateCtx.bufferSources.length;
+      expect(lowRateEngine.triggerAlertCue(c.kind, 60 * (i + 1))).toBe(true);
+      expect(lowRateCtx.oscillators.length - oscBefore).toBe(c.expectedOsc);
+      expect(lowRateCtx.bufferSources.length - noiseBefore).toBe(c.expectedNoise);
+    }
+
+    // Regression guard: boss_danger_telegraph's metallic bandpass voice uses sawtooth (not odd-only triangle)
+    expect(lowRateCtx.oscillators[6].type).toBe('sine');
+    expect(lowRateCtx.oscillators[7].type).toBe('sawtooth');
+    expect(lowRateCtx.oscillators[8].type).toBe('sawtooth');
+
+    for (const osc of lowRateCtx.oscillators) {
+      expect(osc.startedAt).not.toBeNull();
+      expect(osc.stoppedAt).not.toBeNull();
+      expect(osc.stoppedAt!).toBeGreaterThan(osc.startedAt!);
+      expect(osc.frequency.history.length).toBeGreaterThan(0);
+      for (const rec of osc.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(20);
+        expect(rec.value).toBeLessThanOrEqual(3800);
+      }
+      expect(() => osc.onended?.()).not.toThrow();
+      expect(osc.disconnected).toBe(true);
+    }
+    expect(lowRateCtx.filters.length).toBeGreaterThan(0);
+    for (const filter of lowRateCtx.filters) {
+      expect(filter.frequency.history.length).toBeGreaterThan(0);
+      for (const rec of filter.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(40);
+        expect(rec.value).toBeLessThanOrEqual(3600);
+      }
+    }
+    for (const src of lowRateCtx.bufferSources) {
+      expect(src.startedAt).not.toBeNull();
+      expect(src.stoppedAt).not.toBeNull();
+      expect(src.stoppedAt!).toBeGreaterThan(src.startedAt!);
+      expect(() => src.onended?.()).not.toThrow();
+      expect(src.disconnected).toBe(true);
+    }
+    const noiseOffsets = new Set(lowRateCtx.bufferSources.map((s) => s.startOffset));
+    expect(noiseOffsets.size).toBe(lowRateCtx.bufferSources.length);
+
+    lowRateEngine.dispose();
+  });
+
+  it('syncHeroZoneAudio dispatches all enemy channel, boss/beast telegraph, crown shatter & altar skylance labels with dedup, reset & priority order', () => {
+    const makeZone = (
+      id: number,
+      label: string,
+      remainingTicks = 24,
+      team: ZoneEffectState['team'] = 'enemy',
+      sourceId = 9001,
+    ): ZoneEffectState => ({
+      id,
+      team,
+      sourceId,
+      pos: { x: 600, y: 720 },
+      radius: 140,
+      remainingTicks,
+      totalTicks: Math.max(remainingTicks, 24),
+      color: team === 'ally' ? 0x6ee7b7 : 0xff3b5c,
+      isDangerToPlayer: team !== 'ally',
+      label,
+    });
+
+    const labelExpectations: ReadonlyArray<{
+      label: string;
+      expectedCue: AlertAudioCueKind;
+      team: ZoneEffectState['team'];
+    }> = [
+      { label: '蚀塔咏唱', expectedCue: 'enemy_channel_alert', team: 'enemy' },
+      { label: '唤潮裂隙', expectedCue: 'enemy_channel_alert', team: 'enemy' },
+      { label: '蚀塔打断', expectedCue: 'enemy_channel_interrupt', team: 'enemy' },
+      { label: '唤潮打断', expectedCue: 'enemy_channel_interrupt', team: 'enemy' },
+      { label: '破垣重捶', expectedCue: 'boss_danger_telegraph', team: 'enemy' },
+      { label: '甲壳反震', expectedCue: 'boss_danger_telegraph', team: 'enemy' },
+      { label: '黯烬爆发', expectedCue: 'boss_danger_telegraph', team: 'enemy' },
+      { label: '蚀月天陨', expectedCue: 'boss_danger_telegraph', team: 'enemy' },
+      { label: '星角裂震', expectedCue: 'boss_danger_telegraph', team: 'neutral' },
+      { label: '古苔重拍', expectedCue: 'boss_danger_telegraph', team: 'neutral' },
+      { label: '夜星震翼', expectedCue: 'boss_danger_telegraph', team: 'neutral' },
+      { label: '星渊吐息', expectedCue: 'boss_danger_telegraph', team: 'neutral' },
+      { label: '冠冕碎裂', expectedCue: 'boss_crown_shatter', team: 'enemy' },
+      { label: '星坛天矛', expectedCue: 'altar_skylance', team: 'ally' },
+    ];
+
+    for (let i = 0; i < labelExpectations.length; i++) {
+      const item = labelExpectations[i];
+      const zoneId = 7000 + i;
+      const seen = new Set<number>();
+      const suppressed = new Set<number>();
+      const triggered: AlertAudioCueKind[] = [];
+      const recorder = {
+        triggerAlertCue: (kind: AlertAudioCueKind): boolean => {
+          triggered.push(kind);
+          return true;
+        },
+      };
+
+      // First appearance triggers exact cue without suppressing hero R
+      expect(
+        syncHeroZoneAudio([makeZone(zoneId, item.label, 30, item.team)], 60, seen, recorder, suppressed),
+      ).toBeNull();
+      expect(suppressed.size).toBe(0);
+      expect(triggered).toEqual([item.expectedCue]);
+      expect(seen.has(zoneId)).toBe(true);
+
+      // Same zone ID remaining active across subsequent frames must NOT re-trigger
+      triggered.length = 0;
+      expect(
+        syncHeroZoneAudio([makeZone(zoneId, item.label, 20, item.team)], 70, seen, recorder, suppressed),
+      ).toBeNull();
+      expect(
+        syncHeroZoneAudio([makeZone(zoneId, item.label, 1, item.team)], 89, seen, recorder, suppressed),
+      ).toBeNull();
+      expect(triggered).toEqual([]);
+
+      // Expired zone (remainingTicks <= 0) prunes seenZoneIds without firing
+      expect(
+        syncHeroZoneAudio([makeZone(zoneId, item.label, 0, item.team)], 90, seen, recorder, suppressed),
+      ).toBeNull();
+      expect(triggered).toEqual([]);
+      expect(seen.has(zoneId)).toBe(false);
+
+      // Re-triggers cleanly after expiry/prune and after explicit tracker reset
+      expect(
+        syncHeroZoneAudio([makeZone(zoneId, item.label, 24, item.team)], 120, seen, recorder, suppressed),
+      ).toBeNull();
+      expect(triggered).toEqual([item.expectedCue]);
+
+      triggered.length = 0;
+      seen.clear();
+      expect(
+        syncHeroZoneAudio([makeZone(zoneId, item.label, 18, item.team)], 130, seen, recorder, suppressed),
+      ).toBeNull();
+      expect(triggered).toEqual([item.expectedCue]);
+    }
+
+    // Unrelated enemy zones must not trigger any tactical alert cue
+    const unrelatedSeen = new Set<number>();
+    const unrelatedTriggered: AlertAudioCueKind[] = [];
+    const unrelatedRecorder = {
+      triggerAlertCue: (kind: AlertAudioCueKind): boolean => {
+        unrelatedTriggered.push(kind);
+        return true;
+      },
+    };
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(7501, '焚骸焦土', 60, 'enemy'), makeZone(7502, '夜隙唤潮', 24, 'enemy')],
+        100,
+        unrelatedSeen,
+        unrelatedRecorder,
+      ),
+    ).toBeNull();
+    expect(unrelatedTriggered).toEqual([]);
+    expect(unrelatedSeen.size).toBe(0);
+
+    // NaN remainingTicks is ignored without firing or leaking into seenZoneIds; null/{} engine still tracks & prunes safely
+    const guardSeen = new Set<number>();
+    const guardTriggered: AlertAudioCueKind[] = [];
+    const guardRecorder = {
+      triggerAlertCue: (kind: AlertAudioCueKind): boolean => {
+        guardTriggered.push(kind);
+        return true;
+      },
+    };
+    expect(
+      syncHeroZoneAudio(
+        [makeZone(7550, '冠冕碎裂', Number.NaN, 'enemy')],
+        110,
+        guardSeen,
+        guardRecorder,
+      ),
+    ).toBeNull();
+    expect(guardTriggered).toEqual([]);
+    expect(guardSeen.size).toBe(0);
+    expect(
+      syncHeroZoneAudio([makeZone(7551, '蚀塔咏唱', 30, 'enemy')], 111, guardSeen, {}),
+    ).toBeNull();
+    expect(guardSeen.has(7551)).toBe(true);
+    expect(syncHeroZoneAudio([], 112, guardSeen, null)).toBeNull();
+    expect(guardSeen.size).toBe(0);
+
+    // Simultaneous trigger priority order across new & existing cues:
+    // boss_crown_shatter (94) > altar_ally_captured (92) > enemy_channel_interrupt (88) >
+    // boss_danger_telegraph (88) > enemy_channel_alert (82) > altar_skylance (76) > sanctuary_deflect (74)
+    const prioSeen = new Set<number>();
+    const prioOrder: AlertAudioCueKind[] = [];
+    const prioRecorder = {
+      triggerAlertCue: (kind: AlertAudioCueKind): boolean => {
+        prioOrder.push(kind);
+        return true;
+      },
+    };
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(7600, '长明抵挡', 16, 'ally'),
+          makeZone(7601, '星坛天矛', 18, 'ally'),
+          makeZone(7602, '蚀塔咏唱', 90, 'enemy'),
+          makeZone(7603, '破垣重捶', 66, 'enemy'),
+          makeZone(7604, '蚀塔打断', 24, 'enemy'),
+          makeZone(7605, '星坛共鸣', 36, 'ally'),
+          makeZone(7606, '冠冕碎裂', 24, 'enemy'),
+        ],
+        200,
+        prioSeen,
+        prioRecorder,
+      ),
+    ).toBeNull();
+    expect(prioOrder).toEqual([
+      'boss_crown_shatter',
+      'altar_ally_captured',
+      'enemy_channel_interrupt',
+      'boss_danger_telegraph',
+      'enemy_channel_alert',
+      'altar_skylance',
+      'sanctuary_deflect',
+    ]);
+
+    // End-to-end SoundEngine test: 3 simultaneous '蚀月天陨' zones emit once, dedup across frames, throttle within 0.48s, and re-trigger after reset
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+    const seen = new Set<number>();
+
+    fakeCtx.currentTime = 1.0;
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(8101, '蚀月天陨', 72),
+          makeZone(8102, '蚀月天陨', 72),
+          makeZone(8103, '蚀月天陨', 72),
+        ],
+        60,
+        seen,
+        engine,
+      ),
+    ).toBeNull();
+    expect(seen.size).toBe(3);
+    expect(fakeCtx.oscillators.length).toBe(3);
+    expect(fakeCtx.bufferSources.length).toBe(1);
+
+    // Same 3 Moonfall zones still active past 0.48s cooldown -> zero replay
+    fakeCtx.currentTime = 1.6;
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(8101, '蚀月天陨', 36),
+          makeZone(8102, '蚀月天陨', 36),
+          makeZone(8103, '蚀月天陨', 36),
+        ],
+        96,
+        seen,
+        engine,
+      ),
+    ).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(3);
+    expect(fakeCtx.bufferSources.length).toBe(1);
+
+    // New telegraph after 0.48s triggers; rapid follow-up within 0.48s is throttled and still marked seen
+    fakeCtx.currentTime = 1.7;
+    expect(syncHeroZoneAudio([makeZone(8104, '破垣重捶', 66)], 102, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(6);
+    expect(fakeCtx.bufferSources.length).toBe(2);
+    expect(seen.has(8101)).toBe(false);
+    expect(seen.has(8104)).toBe(true);
+
+    fakeCtx.currentTime = 1.9;
+    expect(
+      syncHeroZoneAudio([makeZone(8105, '星角裂震', 57, 'neutral')], 114, seen, engine),
+    ).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(6);
+    expect(fakeCtx.bufferSources.length).toBe(2);
+    expect(seen.has(8105)).toBe(true);
+
+    // Even after 0.48s passes, already-seen 8105 does not belatedly fire
+    fakeCtx.currentTime = 2.4;
+    expect(
+      syncHeroZoneAudio([makeZone(8105, '星角裂震', 27, 'neutral')], 144, seen, engine),
+    ).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(6);
+    expect(fakeCtx.bufferSources.length).toBe(2);
+
+    // Multi-cue combat frame: crown shatter + interrupt + channel alert + altar skylance all synthesize cleanly
+    fakeCtx.currentTime = 3.0;
+    const suppressed = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(8106, '冠冕碎裂', 24, 'enemy'),
+          makeZone(8107, '唤潮打断', 24, 'enemy'),
+          makeZone(8108, '唤潮裂隙', 72, 'enemy'),
+          makeZone(8109, '星坛天矛', 18, 'ally'),
+        ],
+        180,
+        seen,
+        engine,
+        suppressed,
+      ),
+    ).toBeNull();
+    expect(suppressed.size).toBe(0);
+    expect(fakeCtx.oscillators.length).toBe(19);
+    expect(fakeCtx.bufferSources.length).toBe(6);
+
+    // Clearing seenZoneIds (reset) allows re-triggering once cooldown has elapsed
+    seen.clear();
+    fakeCtx.currentTime = 4.2;
+    expect(syncHeroZoneAudio([makeZone(8106, '冠冕碎裂', 24, 'enemy')], 252, seen, engine)).toBeNull();
+    expect(fakeCtx.oscillators.length).toBe(23);
+    expect(fakeCtx.bufferSources.length).toBe(7);
+
+    engine.dispose();
+  });
+
+  it('enforces HARD_VOICE_CAP (14) and preserves top-priority tactical & altar cues under saturation', () => {
+    const makeZone = (
+      id: number,
+      label: string,
+      remainingTicks = 24,
+      team: ZoneEffectState['team'] = 'enemy',
+      sourceId = 9001,
+    ): ZoneEffectState => ({
+      id,
+      team,
+      sourceId,
+      pos: { x: 600, y: 720 },
+      radius: 140,
+      remainingTicks,
+      totalTicks: Math.max(remainingTicks, 24),
+      color: team === 'ally' ? 0x6ee7b7 : 0xff3b5c,
+      isDangerToPlayer: team !== 'ally',
+      label,
+    });
+
+    // 1) 11 active voices (min end = 1.54s) -> 3 slots free: only top 3 of 5 new cues play (crown shatter + interrupt + danger telegraph)
+    const capCtx = new FakeAudioContext();
+    const capEngine = new SoundEngine({
+      createAudioContext: () => capCtx as unknown as AudioContext,
+    });
+    capEngine.unlock();
+    capCtx.currentTime = 1.0;
+    const elevenFillers: readonly AlertAudioCueKind[] = [
+      'boss_spawned',
+      'beast_awakened',
+      'beacon_under_attack',
+      'hero_revived',
+      'item_lifeline_proc',
+      'item_unyielding_proc',
+      'lane_leak',
+      'sanctuary_cast',
+      'sanctuary_clutch_save',
+      'altar_ally_captured',
+      'altar_enemy_captured',
+    ];
+    for (let i = 0; i < elevenFillers.length; i++) {
+      expect(capEngine.triggerAlertCue(elevenFillers[i], 60 + i)).toBe(true);
+    }
+
+    capCtx.currentTime = 1.1;
+    const oscBeforeFive = capCtx.oscillators.length;
+    const noiseBeforeFive = capCtx.bufferSources.length;
+    const capSeen = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(9101, '星坛天矛', 18, 'ally'),
+          makeZone(9102, '蚀塔咏唱', 90, 'enemy'),
+          makeZone(9103, '破垣重捶', 66, 'enemy'),
+          makeZone(9104, '蚀塔打断', 24, 'enemy'),
+          makeZone(9105, '冠冕碎裂', 24, 'enemy'),
+        ],
+        66,
+        capSeen,
+        capEngine,
+      ),
+    ).toBeNull();
+    expect(capSeen.size).toBe(5);
+    // boss_crown_shatter (4 osc, 1 noise) + enemy_channel_interrupt (3 osc, 1 noise) + boss_danger_telegraph (3 osc, 1 noise) = +10 osc, +3 noise
+    expect(capCtx.oscillators.length - oscBeforeFive).toBe(10);
+    expect(capCtx.bufferSources.length - noiseBeforeFive).toBe(3);
+
+    // At cap 14 (min end = 1.42s), lower-priority alerts remain blocked
+    capCtx.currentTime = 1.15;
+    expect(capEngine.triggerAlertCue('enemy_channel_alert', 69)).toBe(false);
+    expect(capEngine.triggerAlertCue('altar_skylance', 69)).toBe(false);
+    capEngine.dispose();
+
+    // 2) 12 active voices (min end = 1.48s) -> 2 slots free: boss_crown_shatter (94) & altar_ally_captured (92) beat enemy_channel_interrupt (88)
+    const altarCtx = new FakeAudioContext();
+    const altarEngine = new SoundEngine({
+      createAudioContext: () => altarCtx as unknown as AudioContext,
+    });
+    altarEngine.unlock();
+    altarCtx.currentTime = 1.0;
+    const twelveFillers: readonly AlertAudioCueKind[] = [
+      'boss_spawned',
+      'beast_awakened',
+      'beacon_under_attack',
+      'hero_revived',
+      'item_lifeline_proc',
+      'item_unyielding_proc',
+      'lane_leak',
+      'sanctuary_cast',
+      'sanctuary_clutch_save',
+      'ironwall_r_cast',
+      'ironwall_r_detonate',
+      'nightswallow_r_execute',
+    ];
+    for (let i = 0; i < twelveFillers.length; i++) {
+      expect(altarEngine.triggerAlertCue(twelveFillers[i], 60 + i)).toBe(true);
+    }
+
+    altarCtx.currentTime = 1.1;
+    const oscBeforeAltar = altarCtx.oscillators.length;
+    const noiseBeforeAltar = altarCtx.bufferSources.length;
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(9301, '蚀塔打断', 24, 'enemy'),
+          makeZone(9302, '星坛共鸣', 36, 'ally'),
+          makeZone(9303, '冠冕碎裂', 24, 'enemy'),
+        ],
+        66,
+        new Set<number>(),
+        altarEngine,
+      ),
+    ).toBeNull();
+    // boss_crown_shatter (4 osc, 1 noise) + altar_ally_captured (4 osc, 0 noise) = +8 osc, +1 noise
+    expect(altarCtx.oscillators.length - oscBeforeAltar).toBe(8);
+    expect(altarCtx.bufferSources.length - noiseBeforeAltar).toBe(1);
+    altarEngine.dispose();
+
+    // 3) 13 active voices (min end = 1.48s) -> 1 slot free: boss_crown_shatter (94) wins slot 14 over sanctuary_cast (86),
+    //    and subsequent generic skill_r (75) is also blocked at HARD_VOICE_CAP (no duplicate R leak)
+    const ultCtx = new FakeAudioContext();
+    const ultEngine = new SoundEngine({
+      createAudioContext: () => ultCtx as unknown as AudioContext,
+    });
+    ultEngine.unlock();
+    ultCtx.currentTime = 1.0;
+    const thirteenFillers: readonly AlertAudioCueKind[] = [
+      'boss_spawned',
+      'beast_awakened',
+      'beacon_under_attack',
+      'hero_revived',
+      'item_lifeline_proc',
+      'item_unyielding_proc',
+      'lane_leak',
+      'sanctuary_clutch_save',
+      'ironwall_r_cast',
+      'ironwall_r_detonate',
+      'altar_ally_captured',
+      'altar_enemy_captured',
+      'nightswallow_r_execute',
+    ];
+    for (let i = 0; i < thirteenFillers.length; i++) {
+      expect(ultEngine.triggerAlertCue(thirteenFillers[i], 60 + i)).toBe(true);
+    }
+
+    ultCtx.currentTime = 1.1;
+    const oscBeforeUlt = ultCtx.oscillators.length;
+    const noiseBeforeUlt = ultCtx.bufferSources.length;
+    const suppressed = new Set<number>();
+    expect(
+      syncHeroZoneAudio(
+        [
+          makeZone(9201, '长明庇护', 120, 'ally', PLAYER_ID),
+          makeZone(9202, '冠冕碎裂', 24, 'enemy', 9001),
+        ],
+        66,
+        new Set<number>(),
+        ultEngine,
+        suppressed,
+      ),
+    ).toBeNull();
+    expect(suppressed.size).toBe(0);
+    // Only boss_crown_shatter played (+4 osc, +1 noise)
+    expect(ultCtx.oscillators.length - oscBeforeUlt).toBe(4);
+    expect(ultCtx.bufferSources.length - noiseBeforeUlt).toBe(1);
+
+    const oscAfterShatter = ultCtx.oscillators.length;
+    ultEngine.processEvents([makeSkillEvent('R', PLAYER_ID, 66)], PLAYER_ID);
+    expect(ultCtx.oscillators.length).toBe(oscAfterShatter);
+    ultEngine.dispose();
   });
 });

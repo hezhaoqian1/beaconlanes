@@ -1247,6 +1247,35 @@ export class SimWorld {
     };
   }
 
+  /**
+   * Read-only query returning the hero's currently locked basic-attack target ID when that
+   * target is alive, hostile, and (for woodland beasts) non-returning and affectable.
+   * Mirrors `acquireHeroAttackTarget` eligibility without mutating `heroBasicTargets`.
+   */
+  getHeroBasicTargetId(heroId: EntityId): EntityId | null {
+    const hero = this.unitById.get(heroId);
+    if (!hero || hero.kind !== 'hero' || !hero.alive) {
+      return null;
+    }
+    const targetId = this.heroBasicTargets.get(heroId);
+    if (targetId === undefined) {
+      return null;
+    }
+    const target = this.unitById.get(targetId);
+    if (!target || !target.alive || !isHostile(hero.team, target.team)) {
+      return null;
+    }
+    if (target.kind === 'beast') {
+      if (this.beastStates.get(target.id)?.returning) {
+        return null;
+      }
+      if (!this.canHostileAffectBeast(target, hero, hero.pos, false)) {
+        return null;
+      }
+    }
+    return target.id;
+  }
+
   private ensureWaveTelemetry(wave: number) {
     let entry = this.waveTelemetryByWave.get(wave);
     if (!entry) {

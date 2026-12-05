@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SimEvent, SimWorldView } from '../sim/contracts.ts';
+import type { SimEvent, SimWorldView, UnitState } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
 
 vi.mock('phaser', () => ({ default: {} }));
@@ -3226,5 +3226,478 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.destroy();
     // Safe no-op after destroy() and with non-finite coordinates
     expect(() => renderer.showItemPassiveProc({ x: Number.NaN, y: 0 }, 'lifeline')).not.toThrow();
+  });
+
+  const createFocusRecordingScene = () => {
+    interface RecordedLine {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      width: number;
+      color: number;
+      alpha: number;
+    }
+    interface RecordedStroke {
+      width: number;
+      color: number;
+      alpha: number;
+    }
+    interface FocusGraphicMock {
+      __counts: {
+        fillPath: number;
+        fillTriangle: number;
+        strokePath: number;
+        lineBetween: number;
+        earcutCalls: number;
+      };
+      __lines: RecordedLine[];
+      __strokes: RecordedStroke[];
+    }
+
+    const createdGraphics: FocusGraphicMock[] = [];
+    const makeGraphic = (): FocusGraphicMock => {
+      const counts = { fillPath: 0, fillTriangle: 0, strokePath: 0, lineBetween: 0, earcutCalls: 0 };
+      const lines: RecordedLine[] = [];
+      const strokes: RecordedStroke[] = [];
+      const activeStyle = { width: 1, color: 0, alpha: 1 };
+      const target: Record<string, unknown> = {
+        __counts: counts,
+        __lines: lines,
+        __strokes: strokes,
+      };
+      const proxy: Record<string, unknown> = new Proxy(target, {
+        get(t, prop) {
+          if (prop === '__counts' || prop === '__lines' || prop === '__strokes') {
+            return t[prop];
+          }
+          if (prop === 'destroy') {
+            return () => {};
+          }
+          if (prop === 'clear') {
+            return () => {
+              lines.length = 0;
+              strokes.length = 0;
+              return proxy;
+            };
+          }
+          if (prop === 'lineStyle') {
+            return (width = 1, color = 0, alpha = 1) => {
+              activeStyle.width = width;
+              activeStyle.color = color;
+              activeStyle.alpha = alpha;
+              return proxy;
+            };
+          }
+          if (prop === 'fillPath') {
+            return () => {
+              counts.fillPath += 1;
+              counts.earcutCalls += 1;
+              return proxy;
+            };
+          }
+          if (prop === 'fillTriangle') {
+            return () => {
+              counts.fillTriangle += 1;
+              return proxy;
+            };
+          }
+          if (prop === 'strokePath') {
+            return () => {
+              counts.strokePath += 1;
+              strokes.push({
+                width: activeStyle.width,
+                color: activeStyle.color,
+                alpha: activeStyle.alpha,
+              });
+              return proxy;
+            };
+          }
+          if (prop === 'lineBetween') {
+            return (x1: number, y1: number, x2: number, y2: number) => {
+              counts.lineBetween += 1;
+              lines.push({
+                x1,
+                y1,
+                x2,
+                y2,
+                width: activeStyle.width,
+                color: activeStyle.color,
+                alpha: activeStyle.alpha,
+              });
+              return proxy;
+            };
+          }
+          if (
+            prop === 'fillCircle' ||
+            prop === 'strokeCircle' ||
+            prop === 'fillEllipse' ||
+            prop === 'strokeEllipse' ||
+            prop === 'arc'
+          ) {
+            return () => {
+              counts.earcutCalls += 1;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy as unknown as FocusGraphicMock;
+    };
+
+    const base = createMockScene();
+    base.scene.cameras.main.scrollX = 0;
+    base.scene.cameras.main.scrollY = 250;
+    base.scene.cameras.main.width = 1400;
+    base.scene.cameras.main.height = 900;
+    base.scene.add.graphics = () => {
+      const g = makeGraphic();
+      createdGraphics.push(g);
+      return g as unknown as Record<string, unknown>;
+    };
+    return { scene: base.scene, createdGraphics };
+  };
+
+  it('renders amber-gold 0xf5c451 corner brackets for in-range focus targets and omits out-of-range rings with zero fillPath/Earcut', () => {
+    const { scene, createdGraphics } = createFocusRecordingScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+    const fxG = createdGraphics[3];
+
+    const world = new SimWorld({
+      seed: 20261296,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    const inRangeDist = Math.max(24, Math.round(player.attackRange * 0.6));
+    const inRangeEnemy: UnitState = {
+      ...player,
+      id: 970001,
+      team: 'enemy',
+      kind: 'minion',
+      heroId: undefined,
+      isPlayer: false,
+      minionArchetype: 'melee',
+      pos: { x: player.pos.x, y: player.pos.y - inRangeDist },
+      radius: 13,
+      alive: true,
+      statuses: [],
+    };
+    const viewInRange: SimWorldView = {
+      ...baseView,
+      phase: 'wave',
+      units: [...baseView.units, inRangeEnemy],
+    };
+
+    // Baseline frame without focus lock
+    renderer.render(viewInRange, [], 1 / 60, null, null, null);
+    const baselineGroundLines = groundG.__lines.length;
+    expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+
+    // 1. In-range focus lock (dist <= reach): 4 pairs of amber-gold 0xf5c451 L-brackets + faint inner ring
+    renderer.render(viewInRange, [], 1 / 60, null, null, {
+      playerFocusTargetId: inRangeEnemy.id,
+    });
+    const amberLines = fxG.__lines.filter((l) => l.color === 0xf5c451);
+    expect(amberLines).toHaveLength(8);
+    for (const seg of amberLines) {
+      const cornerDist = Math.hypot(seg.x1 - inRangeEnemy.pos.x, seg.y1 - inRangeEnemy.pos.y);
+      expect(cornerDist).toBeGreaterThanOrEqual((inRangeEnemy.radius + 9) * Math.SQRT2 - 0.5);
+      expect(cornerDist).toBeLessThanOrEqual((inRangeEnemy.radius + 11) * Math.SQRT2 + 0.5);
+    }
+    expect(fxG.__strokes.filter((s) => s.color === 0xf5c451 && s.alpha < 0.5)).toHaveLength(1);
+    // Must NOT draw out-of-range ice-blue circle, hero attack-range circle, or danger red
+    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+    expect(fxG.__lines.filter((l) => l.color === 0xff3b5c)).toHaveLength(0);
+    expect(groundG.__lines).toHaveLength(baselineGroundLines);
+
+    // 2. Exact melee reach boundary: reach = Math.max(attackRange, hero.radius + target.radius + 12)
+    //    attackRange=50, hero.radius=20, target.radius=34 -> reach = 66; dist = 66 is IN RANGE!
+    const meleeBoundaryEnemy: UnitState = {
+      ...inRangeEnemy,
+      id: 970002,
+      pos: { x: player.pos.x, y: player.pos.y - 66 },
+      radius: 34,
+    };
+    const meleeBoundaryView: SimWorldView = {
+      ...baseView,
+      phase: 'wave',
+      units: [
+        ...baseView.units.map((u) =>
+          u.id === player.id ? { ...u, attackRange: 50, radius: 20 } : u,
+        ),
+        meleeBoundaryEnemy,
+      ],
+    };
+    renderer.render(meleeBoundaryView, [], 1 / 60, null, null, {
+      playerFocusTargetId: meleeBoundaryEnemy.id,
+    });
+    expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(8);
+    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+    expect(
+      groundG.__lines.filter((l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6),
+    ).toHaveLength(0);
+
+    // 3. Just outside melee reach boundary (dist = 67 > reach = 66): flips to out-of-range ice-blue + attackRange(50) ring
+    const meleeJustOutEnemy: UnitState = {
+      ...meleeBoundaryEnemy,
+      id: 970003,
+      pos: { x: player.pos.x, y: player.pos.y - 67 },
+    };
+    const meleeJustOutView: SimWorldView = {
+      ...meleeBoundaryView,
+      units: [...meleeBoundaryView.units.slice(0, -1), meleeJustOutEnemy],
+    };
+    renderer.render(meleeJustOutView, [], 1 / 60, null, null, {
+      playerFocusTargetId: meleeJustOutEnemy.id,
+    });
+    expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(16);
+    const meleeHeroRangeLines = groundG.__lines.filter(
+      (l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6,
+    );
+    expect(meleeHeroRangeLines.length).toBeGreaterThanOrEqual(18);
+    for (const seg of meleeHeroRangeLines) {
+      expect(Math.hypot(seg.x1 - player.pos.x, seg.y1 - player.pos.y)).toBeCloseTo(50, 1);
+    }
+
+    // Strictly zero fillPath and zero Earcut calls across all 4 Graphics layers
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
+
+  it('renders ice-blue 0x93c5fd dashed lock ring + ticks and player attack-range ring when out of range, skips dead/null/invalid targets, and keeps getHeroBasicTargetId read-only', () => {
+    const { scene, createdGraphics } = createFocusRecordingScene();
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+    const fxG = createdGraphics[3];
+
+    const world = new SimWorld({
+      seed: 20261297,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const allyTower = baseView.units.find((u) => u.kind === 'tower' && u.team === 'ally')!;
+
+    // 1. Out-of-range focus lock (dist = attackRange + 95 > reach):
+    //    draws ice-blue 0x93c5fd dashed ring (12) + 4 centripetal ticks = 16 lines on fxGraphics
+    //    AND faint 0.24-alpha player attackRange dashed ring on groundGraphics
+    const farEnemy: UnitState = {
+      ...player,
+      id: 970101,
+      team: 'enemy',
+      kind: 'minion',
+      heroId: undefined,
+      isPlayer: false,
+      minionArchetype: 'melee',
+      pos: { x: player.pos.x, y: player.pos.y - (player.attackRange + 95) },
+      radius: 13,
+      alive: true,
+      statuses: [],
+    };
+    const farView: SimWorldView = {
+      ...baseView,
+      phase: 'wave',
+      units: [...baseView.units, farEnemy],
+    };
+    renderer.render(farView, [], 1 / 60, null, null, {
+      playerFocusTargetId: farEnemy.id,
+    });
+
+    expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+    expect(fxG.__strokes.filter((s) => s.color === 0xf5c451)).toHaveLength(0);
+    expect(fxG.__lines.filter((l) => l.color === 0xff3b5c)).toHaveLength(0);
+    const iceLines = fxG.__lines.filter((l) => l.color === 0x93c5fd);
+    expect(iceLines).toHaveLength(16);
+    for (const seg of iceLines) {
+      const d = Math.hypot(seg.x1 - farEnemy.pos.x, seg.y1 - farEnemy.pos.y);
+      expect(d).toBeGreaterThanOrEqual(farEnemy.radius + 5);
+      expect(d).toBeLessThanOrEqual(farEnemy.radius + 14.5);
+    }
+
+    const heroRangeLines = groundG.__lines.filter(
+      (l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6,
+    );
+    expect(heroRangeLines.length).toBeGreaterThanOrEqual(18);
+    for (const seg of heroRangeLines) {
+      const rFromHero = Math.hypot(seg.x1 - player.pos.x, seg.y1 - player.pos.y);
+      expect(rFromHero).toBeCloseTo(player.attackRange, 1);
+    }
+
+    // 2. Dead target, absent/null lock, dead player, self-lock, and allied target draw NOTHING
+    const assertNoFocusVisuals = () => {
+      expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
+      expect(fxG.__strokes.filter((s) => s.color === 0xf5c451)).toHaveLength(0);
+      expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+      expect(
+        groundG.__lines.filter((l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6),
+      ).toHaveLength(0);
+    };
+
+    // Dead target
+    renderer.render(
+      { ...farView, units: [...baseView.units, { ...farEnemy, alive: false, hp: 0 }] },
+      [],
+      1 / 60,
+      null,
+      null,
+      { playerFocusTargetId: farEnemy.id },
+    );
+    assertNoFocusVisuals();
+
+    // Null lock
+    renderer.render(farView, [], 1 / 60, null, null, { playerFocusTargetId: null });
+    assertNoFocusVisuals();
+
+    // Dead player hero
+    renderer.render(
+      {
+        ...farView,
+        units: farView.units.map((u) => (u.id === player.id ? { ...u, alive: false, hp: 0 } : u)),
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      { playerFocusTargetId: farEnemy.id },
+    );
+    assertNoFocusVisuals();
+
+    // Self-lock & ally-unit lock
+    renderer.render(farView, [], 1 / 60, null, null, { playerFocusTargetId: player.id });
+    assertNoFocusVisuals();
+    renderer.render(farView, [], 1 / 60, null, null, { playerFocusTargetId: allyTower.id });
+    assertNoFocusVisuals();
+
+    // Victory / defeat phases suppress stale combat focus reticles
+    renderer.render({ ...farView, phase: 'victory' }, [], 1 / 60, null, null, {
+      playerFocusTargetId: farEnemy.id,
+    });
+    assertNoFocusVisuals();
+    renderer.render({ ...farView, phase: 'defeat' }, [], 1 / 60, null, null, {
+      playerFocusTargetId: farEnemy.id,
+    });
+    assertNoFocusVisuals();
+
+    // Non-finite radius / coordinates never throw or emit NaN line endpoints
+    const nanRadiusEnemy: UnitState = {
+      ...farEnemy,
+      id: 970102,
+      pos: { x: player.pos.x, y: player.pos.y - 40 },
+      radius: Number.NaN,
+    };
+    renderer.render(
+      { ...farView, units: [...baseView.units, nanRadiusEnemy] },
+      [],
+      1 / 60,
+      null,
+      null,
+      { playerFocusTargetId: nanRadiusEnemy.id },
+    );
+    const nanRadiusAmber = fxG.__lines.filter((l) => l.color === 0xf5c451);
+    expect(nanRadiusAmber).toHaveLength(8);
+    for (const seg of nanRadiusAmber) {
+      expect(Number.isFinite(seg.x1)).toBe(true);
+      expect(Number.isFinite(seg.y1)).toBe(true);
+      expect(Number.isFinite(seg.x2)).toBe(true);
+      expect(Number.isFinite(seg.y2)).toBe(true);
+    }
+    const nanPosEnemy: UnitState = {
+      ...farEnemy,
+      id: 970103,
+      pos: { x: Number.NaN, y: player.pos.y - 40 },
+    };
+    renderer.render(
+      { ...farView, units: [...baseView.units, nanPosEnemy] },
+      [],
+      1 / 60,
+      null,
+      null,
+      { playerFocusTargetId: nanPosEnemy.id },
+    );
+    assertNoFocusVisuals();
+
+    // 3. SimWorld.getHeroBasicTargetId read-only query alignment (hostile, dead, invalid hero, beast leash & returning)
+    const pid = world.getReadOnlyWorldView().playerHeroId;
+    expect(world.getHeroBasicTargetId(pid)).toBeNull();
+    expect(world.getHeroBasicTargetId(-999)).toBeNull();
+    expect(world.getHeroBasicTargetId(allyTower.id)).toBeNull();
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+    const spawnedEnemy = world.getReadOnlyWorldView().units.find((u) => u.alive && u.team === 'enemy');
+    expect(spawnedEnemy).toBeDefined();
+    world.enqueueCommand({ type: 'basic_attack', heroId: pid, targetId: spawnedEnemy!.id });
+    world.step();
+    expect(world.getHeroBasicTargetId(pid)).toBe(spawnedEnemy!.id);
+
+    const simInternal = world as unknown as {
+      heroBasicTargets: Map<number, number>;
+      unitById: Map<number, UnitState>;
+      beastStates: Map<number, { returning: boolean; engaged: boolean; lairPos: { x: number; y: number } }>;
+    };
+    const liveEnemy = simInternal.unitById.get(spawnedEnemy!.id)!;
+    liveEnemy.alive = false;
+    expect(world.getHeroBasicTargetId(pid)).toBeNull();
+    expect(simInternal.heroBasicTargets.get(pid)).toBe(spawnedEnemy!.id);
+
+    // Woodland beast: dormant out-of-leash -> null; inside leash -> locked; returning -> null (all read-only!)
+    const beastId = 980001;
+    const livePlayer = simInternal.unitById.get(pid)!;
+    const lairPos = { x: livePlayer.pos.x, y: livePlayer.pos.y - 420 };
+    const syntheticBeast: UnitState = {
+      ...player,
+      id: beastId,
+      kind: 'beast',
+      team: 'neutral',
+      isPlayer: false,
+      alive: true,
+      pos: { x: lairPos.x, y: lairPos.y },
+      radius: 28,
+      statuses: [],
+    };
+    simInternal.unitById.set(beastId, syntheticBeast);
+    simInternal.beastStates.set(beastId, { returning: false, engaged: false, lairPos });
+    simInternal.heroBasicTargets.set(pid, beastId);
+
+    expect(world.getHeroBasicTargetId(pid)).toBeNull();
+    expect(simInternal.heroBasicTargets.get(pid)).toBe(beastId);
+
+    livePlayer.pos.y = lairPos.y + 200;
+    expect(world.getHeroBasicTargetId(pid)).toBe(beastId);
+
+    simInternal.beastStates.get(beastId)!.returning = true;
+    expect(world.getHeroBasicTargetId(pid)).toBeNull();
+    expect(simInternal.heroBasicTargets.get(pid)).toBe(beastId);
+
+    // Dead player hero returns null without mutating heroBasicTargets
+    simInternal.beastStates.get(beastId)!.returning = false;
+    livePlayer.alive = false;
+    expect(world.getHeroBasicTargetId(pid)).toBeNull();
+    expect(simInternal.heroBasicTargets.get(pid)).toBe(beastId);
+
+    // Strictly zero fillPath and zero Earcut calls across all 4 Graphics layers
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
   });
 });
