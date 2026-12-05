@@ -1367,4 +1367,127 @@ describe('Duskbell (暮钟 · 守垣青铎) core mechanics & 1:1 previews', () =
     );
     expect(ownShredsAfterE).toHaveLength(1);
   });
+
+  it('Slice J1: computes Duskbell E priority interrupts & control-lock and aligns R preview 8-pulse/Lv12 expiry shield (with beacon_censer) 1:1 with live SimSystem', () => {
+    const lv1Hero = makeDuskbell(1, { x: 800, y: 800 }, 1);
+    expect(computeDuskbellEPreview(lv1Hero, { x: 800, y: 700 }, [lv1Hero]).unlocked).toBe(false);
+    expect(computeDuskbellRPreview(lv1Hero, { x: 800, y: 700 }, [lv1Hero]).unlocked).toBe(false);
+
+    // 1. Duskbell E priority interrupts: bomber / healer / splitter included; regular minion & beast excluded; control-lock reflected on Q/W/E/R
+    const lv12Hero = makeDuskbell(2, { x: 800, y: 800 }, 12);
+    const makeTarget = (
+      id: EntityId,
+      extra: Partial<UnitState>,
+    ): UnitState => ({
+      id,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      name: `target_${id}`,
+      pos: { x: 800, y: 700 },
+      vel: { x: 0, y: 0 },
+      facing: 0,
+      radius: 14,
+      hp: 600,
+      maxHp: 600,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage: 20,
+      abilityPower: 0,
+      attackSpeed: 1,
+      attackRange: 60,
+      moveSpeed: 90,
+      armor: 10,
+      magicResist: 10,
+      flying: false,
+      attackCooldownTicks: 0,
+      alive: true,
+      statuses: [],
+      accentColor: 0xef4444,
+      ...extra,
+    });
+    const bomber = makeTarget(10, { minionArchetype: 'bomber' });
+    const healer = makeTarget(11, { minionArchetype: 'healer' });
+    const splitter = makeTarget(12, { eliteAffix: 'splitter' });
+    const regular = makeTarget(13, { minionArchetype: 'melee' });
+    const beast = makeTarget(14, { kind: 'beast', eliteAffix: 'splitter' });
+    const ePrev = computeDuskbellEPreview(lv12Hero, { x: 800, y: 700 }, [
+      lv12Hero,
+      bomber,
+      healer,
+      splitter,
+      regular,
+      beast,
+    ]);
+    expect(ePrev.unlocked).toBe(true);
+    expect(ePrev.blockedByControl).toBe(false);
+    expect(ePrev.hitEnemyIds).toEqual([10, 11, 12, 13, 14]);
+    expect(ePrev.priorityInterruptTargetIds).toEqual([10, 11, 12]);
+
+    const stunnedHero: UnitState = {
+      ...lv12Hero,
+      statuses: [{ id: 'st1', kind: 'stun', sourceId: 99, remainingTicks: 30, magnitude: 1 }],
+    };
+    expect(computeDuskbellQPreview(stunnedHero, { x: 800, y: 700 }, [stunnedHero]).blockedByControl).toBe(true);
+    expect(computeDuskbellWPreview(stunnedHero, [stunnedHero]).blockedByControl).toBe(true);
+    expect(computeDuskbellEPreview(stunnedHero, { x: 800, y: 700 }, [stunnedHero]).blockedByControl).toBe(true);
+    expect(computeDuskbellRPreview(stunnedHero, { x: 800, y: 700 }, [stunnedHero]).blockedByControl).toBe(true);
+
+    // 2. Duskbell R preview: Lv6 has 8-pulse damage & burstsOnExpire=false; Lv12 expiry ally shield matches createHeroSystem() 1:1 with & without beacon_censer
+    const lv6Hero = makeDuskbell(3, { x: 800, y: 800 }, 6);
+    const lv6Prev = computeDuskbellRPreview(lv6Hero, { x: 800, y: 750 }, [lv6Hero]);
+    expect(lv6Prev.unlocked).toBe(true);
+    expect(lv6Prev.burstsOnExpire).toBe(false);
+    expect(lv6Prev.pulseTotalDamage).toBeGreaterThan(0);
+    expect(lv6Prev.expiryBurstDamage).toBe(0);
+    expect(lv6Prev.expiryAllyShieldAmount).toBe(0);
+
+    // Out-of-radius center with no allies inside -> expiryAllyShieldAmount === 0
+    const farNoAllyPrev = computeDuskbellRPreview(lv12Hero, { x: 800, y: 420 }, [lv12Hero]);
+    expect(farNoAllyPrev.protectedAllyIds).toEqual([]);
+    expect(farNoAllyPrev.expiryAllyShieldAmount).toBe(0);
+
+    // Live 1:1 check via createHeroSystem() WITH beacon_censer (+22%) & non-stacking 2x beacon_censer
+    const censerHero = makeDuskbell(20, { x: 800, y: 800 }, 12);
+    censerHero.items = ['beacon_censer'];
+    syncHeroUnitStats(censerHero);
+    censerHero.hp = censerHero.maxHp;
+    censerHero.mana = censerHero.maxMana;
+    const allyHero: UnitState = {
+      ...makeDuskbell(21, { x: 860, y: 800 }, 12),
+      heroId: 'windplume',
+      name: '风翎',
+      isPlayer: false,
+    };
+
+    const censerRPrev = computeDuskbellRPreview(censerHero, { x: 820, y: 800 }, [
+      censerHero,
+      allyHero,
+    ]);
+    expect(censerRPrev.burstsOnExpire).toBe(true);
+    expect(censerRPrev.protectedAllyIds).toEqual([20, 21]);
+    expect(censerRPrev.expiryAllyShieldAmount).toBeGreaterThan(0);
+
+    const dupCenserHero: UnitState = {
+      ...censerHero,
+      items: ['beacon_censer', 'beacon_censer'],
+    };
+    expect(
+      computeDuskbellRPreview(dupCenserHero, { x: 820, y: 800 }, [dupCenserHero, allyHero])
+        .expiryAllyShieldAmount,
+    ).toBeCloseTo(censerRPrev.expiryAllyShieldAmount, 4);
+
+    const sys = createHeroSystem();
+    const harness = createMockWorld([censerHero, allyHero]);
+    expect(
+      sys.hooks.onHeroSkillCast?.(harness.ctx, censerHero, 'R', { x: 820, y: 800 }),
+    ).toBe(true);
+    for (let t = 0; t <= DUSKBELL_R_DURATION_TICKS; t += 1) {
+      harness.advanceTick(1);
+      sys.hooks.onHeroTick?.(harness.ctx, censerHero);
+    }
+    expect(allyHero.shield).toBeCloseTo(censerRPrev.expiryAllyShieldAmount, 4);
+    expect(censerHero.shield).toBeCloseTo(censerRPrev.expiryAllyShieldAmount, 4);
+  });
 });
