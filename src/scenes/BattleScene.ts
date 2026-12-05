@@ -424,11 +424,18 @@ export class BattleScene extends Phaser.Scene {
     peakColor?: number;
   }> = [{}, {}, {}];
   private cadencePoolUsed = 0;
-  private readonly heroRenderHintsScratch: HeroRenderHints = {
+  private readonly heroRenderHintsScratch: {
+    readonly windplumeByUnitId: ReadonlyMap<EntityId, WindplumeRenderHint>;
+    readonly wayweaverByUnitId: ReadonlyMap<EntityId, WayweaverRenderHint>;
+    readonly starsparkBurnStacksByTarget: ReadonlyMap<EntityId, number>;
+    readonly cadenceByUnitId: ReadonlyMap<EntityId, HeroCadenceRenderHint>;
+    playerFocusTargetId: EntityId | null;
+  } = {
     windplumeByUnitId: this.windplumeHintsScratch,
     wayweaverByUnitId: this.wayweaverHintsScratch,
     starsparkBurnStacksByTarget: this.starsparkBurnStacksScratch,
     cadenceByUnitId: this.cadenceHintsScratch,
+    playerFocusTargetId: null,
   };
   private cachedPlayerHeroIdx = -1;
   private lastIntelWavePhaseKey = '';
@@ -929,6 +936,7 @@ export class BattleScene extends Phaser.Scene {
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
+    this.heroRenderHintsScratch.playerFocusTargetId = null;
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;
@@ -1228,109 +1236,114 @@ export class BattleScene extends Phaser.Scene {
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
     this.cadencePoolUsed = 0;
-    if (!this.heroSystem) {
-      return null;
-    }
-    for (let i = 0; i < view.units.length; i++) {
-      const unit = view.units[i];
-      if (unit.kind !== 'hero') {
-        continue;
-      }
-      if (unit.heroId === 'starspark' && this.heroSystem.getStarsparkSnapshot) {
-        const snap = this.heroSystem.getStarsparkSnapshot(unit.id, view.tick);
-        const byTarget = snap.burnStacksByTarget;
-        if (byTarget) {
-          for (const key in byTarget) {
-            const targetId = Number(key);
-            const stacks = byTarget[targetId];
-            if (!Number.isFinite(targetId) || !Number.isFinite(stacks) || stacks <= 0) {
-              continue;
-            }
-            const prev = this.starsparkBurnStacksScratch.get(targetId) ?? 0;
-            if (stacks > prev) {
-              this.starsparkBurnStacksScratch.set(targetId, stacks);
+    const playerFocusTargetId =
+      view.phase === 'victory' || view.phase === 'defeat'
+        ? null
+        : (this.world?.getHeroBasicTargetId?.(view.playerHeroId) ?? null);
+    this.heroRenderHintsScratch.playerFocusTargetId = playerFocusTargetId;
+    if (this.heroSystem) {
+      for (let i = 0; i < view.units.length; i++) {
+        const unit = view.units[i];
+        if (unit.kind !== 'hero') {
+          continue;
+        }
+        if (unit.heroId === 'starspark' && this.heroSystem.getStarsparkSnapshot) {
+          const snap = this.heroSystem.getStarsparkSnapshot(unit.id, view.tick);
+          const byTarget = snap.burnStacksByTarget;
+          if (byTarget) {
+            for (const key in byTarget) {
+              const targetId = Number(key);
+              const stacks = byTarget[targetId];
+              if (!Number.isFinite(targetId) || !Number.isFinite(stacks) || stacks <= 0) {
+                continue;
+              }
+              const prev = this.starsparkBurnStacksScratch.get(targetId) ?? 0;
+              if (stacks > prev) {
+                this.starsparkBurnStacksScratch.set(targetId, stacks);
+              }
             }
           }
+          continue;
         }
-        continue;
-      }
-      if (!unit.alive) {
-        continue;
-      }
-      if (unit.heroId === 'windplume') {
-        const snap = this.heroSystem.getWindplumeSnapshot(unit.id);
-        if (this.windplumeHintsScratch.size === 0) {
-          this.windplumeHintEntryScratch.shotsUntilPiercing = snap.shotsUntilPiercing;
-          this.windplumeHintEntryScratch.nextShotIsPiercing = snap.nextShotIsPiercing;
-          this.windplumeHintsScratch.set(unit.id, this.windplumeHintEntryScratch);
-        } else {
-          this.windplumeHintsScratch.set(unit.id, {
-            shotsUntilPiercing: snap.shotsUntilPiercing,
-            nextShotIsPiercing: snap.nextShotIsPiercing,
-          });
+        if (!unit.alive) {
+          continue;
         }
-      } else if (unit.heroId === 'wayweaver' && this.heroSystem.getWayweaverSnapshot) {
-        const snap = this.heroSystem.getWayweaverSnapshot(unit.id, unit.alive);
-        if (this.wayweaverHintsScratch.size === 0) {
-          this.wayweaverHintEntryScratch.attacksTowardShuttle = snap.attacksTowardShuttle;
-          this.wayweaverHintEntryScratch.attacksPerShuttle = snap.attacksPerShuttle;
-          this.wayweaverHintEntryScratch.shuttleReady = snap.shuttleReady;
-          this.wayweaverHintsScratch.set(unit.id, this.wayweaverHintEntryScratch);
-        } else {
-          this.wayweaverHintsScratch.set(unit.id, {
-            attacksTowardShuttle: snap.attacksTowardShuttle,
-            attacksPerShuttle: snap.attacksPerShuttle,
-            shuttleReady: snap.shuttleReady,
-          });
-        }
-      } else if (unit.heroId === 'ironwall' && this.heroSystem.getIronwallSnapshot) {
-        const snap = this.heroSystem.getIronwallSnapshot(unit.id);
-        this.putCadenceHint(
-          unit.id,
-          snap.rockStacks,
-          snap.maxRockStacks,
-          undefined,
-          undefined,
-          0xf59e0b,
-          0xfef3c7,
-        );
-      } else if (unit.heroId === 'duskbell' && this.heroSystem.getDuskbellSnapshot) {
-        const snap = this.heroSystem.getDuskbellSnapshot(unit.id);
-        this.putCadenceHint(
-          unit.id,
-          snap.chimeStacks,
-          snap.maxChimeStacks,
-          undefined,
-          undefined,
-          0x5eead4,
-          0xfef3c7,
-        );
-      } else if (unit.heroId === 'tidebreaker' && this.heroSystem.getTidebreakerSnapshot) {
-        const snap = this.heroSystem.getTidebreakerSnapshot(unit.id, unit);
-        if (snap.q2Ready && snap.q2RemainingSeconds > 0) {
+        if (unit.heroId === 'windplume') {
+          const snap = this.heroSystem.getWindplumeSnapshot(unit.id);
+          if (this.windplumeHintsScratch.size === 0) {
+            this.windplumeHintEntryScratch.shotsUntilPiercing = snap.shotsUntilPiercing;
+            this.windplumeHintEntryScratch.nextShotIsPiercing = snap.nextShotIsPiercing;
+            this.windplumeHintsScratch.set(unit.id, this.windplumeHintEntryScratch);
+          } else {
+            this.windplumeHintsScratch.set(unit.id, {
+              shotsUntilPiercing: snap.shotsUntilPiercing,
+              nextShotIsPiercing: snap.nextShotIsPiercing,
+            });
+          }
+        } else if (unit.heroId === 'wayweaver' && this.heroSystem.getWayweaverSnapshot) {
+          const snap = this.heroSystem.getWayweaverSnapshot(unit.id, unit.alive);
+          if (this.wayweaverHintsScratch.size === 0) {
+            this.wayweaverHintEntryScratch.attacksTowardShuttle = snap.attacksTowardShuttle;
+            this.wayweaverHintEntryScratch.attacksPerShuttle = snap.attacksPerShuttle;
+            this.wayweaverHintEntryScratch.shuttleReady = snap.shuttleReady;
+            this.wayweaverHintsScratch.set(unit.id, this.wayweaverHintEntryScratch);
+          } else {
+            this.wayweaverHintsScratch.set(unit.id, {
+              attacksTowardShuttle: snap.attacksTowardShuttle,
+              attacksPerShuttle: snap.attacksPerShuttle,
+              shuttleReady: snap.shuttleReady,
+            });
+          }
+        } else if (unit.heroId === 'ironwall' && this.heroSystem.getIronwallSnapshot) {
+          const snap = this.heroSystem.getIronwallSnapshot(unit.id);
           this.putCadenceHint(
             unit.id,
+            snap.rockStacks,
+            snap.maxRockStacks,
             undefined,
             undefined,
-            true,
-            clamp(snap.q2RemainingSeconds / 3, 0, 1),
-            0xff9f43,
-            0xffe08a,
+            0xf59e0b,
+            0xfef3c7,
           );
-        }
-      } else if (unit.heroId === 'nightswallow' && this.heroSystem.getNightswallowSnapshot) {
-        const snap = this.heroSystem.getNightswallowSnapshot(unit.id, view.tick);
-        if (snap.featherReady) {
-          this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0x38bdf8, 0xe0f2fe);
-        }
-      } else if (unit.heroId === 'lanternkeeper' && this.heroSystem.getLanternkeeperSnapshot) {
-        const snap = this.heroSystem.getLanternkeeperSnapshot(unit.id, view.tick);
-        if (snap.afterglowAttackReady) {
-          this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0xfde68a, 0xfffbeb);
+        } else if (unit.heroId === 'duskbell' && this.heroSystem.getDuskbellSnapshot) {
+          const snap = this.heroSystem.getDuskbellSnapshot(unit.id);
+          this.putCadenceHint(
+            unit.id,
+            snap.chimeStacks,
+            snap.maxChimeStacks,
+            undefined,
+            undefined,
+            0x5eead4,
+            0xfef3c7,
+          );
+        } else if (unit.heroId === 'tidebreaker' && this.heroSystem.getTidebreakerSnapshot) {
+          const snap = this.heroSystem.getTidebreakerSnapshot(unit.id, unit);
+          if (snap.q2Ready && snap.q2RemainingSeconds > 0) {
+            this.putCadenceHint(
+              unit.id,
+              undefined,
+              undefined,
+              true,
+              clamp(snap.q2RemainingSeconds / 3, 0, 1),
+              0xff9f43,
+              0xffe08a,
+            );
+          }
+        } else if (unit.heroId === 'nightswallow' && this.heroSystem.getNightswallowSnapshot) {
+          const snap = this.heroSystem.getNightswallowSnapshot(unit.id, view.tick);
+          if (snap.featherReady) {
+            this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0x38bdf8, 0xe0f2fe);
+          }
+        } else if (unit.heroId === 'lanternkeeper' && this.heroSystem.getLanternkeeperSnapshot) {
+          const snap = this.heroSystem.getLanternkeeperSnapshot(unit.id, view.tick);
+          if (snap.afterglowAttackReady) {
+            this.putCadenceHint(unit.id, undefined, undefined, true, undefined, 0xfde68a, 0xfffbeb);
+          }
         }
       }
     }
-    return this.windplumeHintsScratch.size > 0 ||
+    return playerFocusTargetId !== null ||
+      this.windplumeHintsScratch.size > 0 ||
       this.wayweaverHintsScratch.size > 0 ||
       this.starsparkBurnStacksScratch.size > 0 ||
       this.cadenceHintsScratch.size > 0
@@ -2517,6 +2530,7 @@ export class BattleScene extends Phaser.Scene {
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
+    this.heroRenderHintsScratch.playerFocusTargetId = null;
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;

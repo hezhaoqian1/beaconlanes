@@ -87,6 +87,7 @@ export interface HeroRenderHints {
   readonly wayweaverByUnitId?: ReadonlyMap<EntityId, WayweaverRenderHint>;
   readonly starsparkBurnStacksByTarget?: ReadonlyMap<EntityId, number>;
   readonly cadenceByUnitId?: ReadonlyMap<EntityId, HeroCadenceRenderHint>;
+  readonly playerFocusTargetId?: EntityId | null;
 }
 
 type TransientEffectKind = 'ring' | 'slash' | 'dash' | 'spark' | 'pillar';
@@ -143,6 +144,8 @@ const COLOR_BRASS_BRIGHT = 0xc89a45;
 const COLOR_AMBER_GOLD = 0xf2b84b;
 const COLOR_WARM_IVORY = 0xfff3d1;
 const COLOR_DANGER_RED = 0xff3b5c;
+const COLOR_FOCUS_LOCK_IN_RANGE = 0xf5c451;
+const COLOR_FOCUS_LOCK_OUT_OF_RANGE = 0x93c5fd;
 
 const MAX_TRANSIENT_EFFECTS = 64;
 const FLOATING_TEXT_POOL_SIZE = 28;
@@ -1003,11 +1006,19 @@ export class BattlefieldRenderer {
     elitesOrBosses.length = 0;
     heroes.length = 0;
     let beaconUnit: UnitState | null = null;
+    const focusTargetId =
+      view.phase === 'victory' || view.phase === 'defeat'
+        ? null
+        : (heroHints?.playerFocusTargetId ?? null);
+    let focusTargetUnit: UnitState | null = null;
 
     this.presentUnitIdsScratch.clear();
     for (let i = 0; i < view.units.length; i++) {
       const unit = view.units[i];
       this.presentUnitIdsScratch.add(unit.id);
+      if (focusTargetId !== null && unit.id === focusTargetId) {
+        focusTargetUnit = unit;
+      }
       if (unit.alive && unit.team !== 'ally') {
         aliveEnemies.push(unit);
       }
@@ -1102,6 +1113,16 @@ export class BattlefieldRenderer {
     }
     if (playerHero !== null) {
       this.drawBeaconResonanceLink(view, playerHero, towers, altarView);
+      if (focusTargetUnit !== null) {
+        this.drawPlayerFocusTargetReticle(
+          playerHero,
+          focusTargetUnit,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        );
+      }
       if (onboardingCue?.kind !== 'support_lane') {
         this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
       }
@@ -4766,6 +4787,130 @@ export class BattlefieldRenderer {
     fx.lineBetween(x, badgeY - 4.4, x, badgeY + 0.8);
     fx.fillStyle(COLOR_WARM_IVORY, 0.98);
     fx.fillRect(x - 1.1, badgeY + 2.8, 2.2, 2.2);
+  }
+
+  /**
+   * Persistent focus-lock reticle for the player's explicit left-click basic-attack target:
+   * - In range (`dist <= reach`): slowly pulsing/rotating amber-gold (`0xf5c451`) 4-corner L-brackets + faint inner ring.
+   * - Out of range (`dist > reach`): low-saturation ice-blue (`0x93c5fd`) dashed ring + 4 centripetal ticks on target,
+   *   plus a subtle (`0.24` alpha) basic-attack range dashed ring under the player hero's feet.
+   * Uses strictly `lineBetween` / `drawDashedCircle` / polygonal `strokePath` (zero `fillPath`, zero Earcut, zero danger red).
+   */
+  private drawPlayerFocusTargetReticle(
+    playerHero: UnitState,
+    target: UnitState,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    if (
+      !playerHero.alive ||
+      !target.alive ||
+      target.id === playerHero.id ||
+      target.team === playerHero.team ||
+      (playerHero.team === 'enemy' && target.team === 'neutral')
+    ) {
+      return;
+    }
+
+    const hx = playerHero.pos.x;
+    const hy = playerHero.pos.y;
+    const tx = target.pos.x;
+    const ty = target.pos.y;
+    if (
+      !Number.isFinite(hx) ||
+      !Number.isFinite(hy) ||
+      !Number.isFinite(tx) ||
+      !Number.isFinite(ty)
+    ) {
+      return;
+    }
+
+    const attackRange = Number.isFinite(playerHero.attackRange)
+      ? Math.max(0, playerHero.attackRange)
+      : 0;
+    const heroRadius = Number.isFinite(playerHero.radius) ? Math.max(0, playerHero.radius) : 0;
+    const targetRadius = Number.isFinite(target.radius) ? Math.max(0, target.radius) : 0;
+    const reach = Math.max(attackRange, heroRadius + targetRadius + 12);
+    const dist = Math.hypot(tx - hx, ty - hy);
+    const inRange = dist <= reach;
+
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 4.4) * 0.5 + 0.5;
+    const baseR = targetRadius + 9;
+    const targetPad = baseR + 28;
+    const targetVisible =
+      tx >= minX - targetPad &&
+      tx <= maxX + targetPad &&
+      ty >= minY - targetPad &&
+      ty <= maxY + targetPad;
+
+    if (inRange) {
+      if (!targetVisible) {
+        return;
+      }
+      const fx = this.fxGraphics;
+      const rot = t * 0.45;
+      const r = baseR + pulse * 2.0;
+      const innerR = Math.max(8, targetRadius + 5);
+
+      // Subtle amber-gold inner ring (polygonal strokePath -> strictly zero Earcut / fillPath)
+      fx.lineStyle(1.2, COLOR_FOCUS_LOCK_IN_RANGE, 0.24 + pulse * 0.1);
+      drawRegularPolygon(fx, tx, ty, innerR, 20, -rot * 0.5, false, true);
+
+      // 4 slowly rotating amber-gold L-shaped corner brackets (4 pairs of pure lineBetween segments)
+      const cornerR = r * Math.SQRT2;
+      const armLen = clamp(r * 0.36, 7, 15);
+      fx.lineStyle(2.4, COLOR_FOCUS_LOCK_IN_RANGE, 0.82 + pulse * 0.16);
+      for (let k = 0; k < 4; k++) {
+        const a = rot + Math.PI / 4 + (Math.PI * k) / 2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const cx = tx + ca * cornerR;
+        const cy = ty + sa * cornerR;
+        const a1x = (-ca - sa) * Math.SQRT1_2;
+        const a1y = (ca - sa) * Math.SQRT1_2;
+        const a2x = (-ca + sa) * Math.SQRT1_2;
+        const a2y = (-ca - sa) * Math.SQRT1_2;
+        fx.lineBetween(cx, cy, cx + a1x * armLen, cy + a1y * armLen);
+        fx.lineBetween(cx, cy, cx + a2x * armLen, cy + a2y * armLen);
+      }
+      return;
+    }
+
+    // Out of range: soft ice-blue dashed ring + 4 short centripetal tick marks on target
+    if (targetVisible) {
+      const fx = this.fxGraphics;
+      fx.lineStyle(1.8, COLOR_FOCUS_LOCK_OUT_OF_RANGE, 0.68 + pulse * 0.14);
+      drawDashedCircle(fx, tx, ty, baseR, 12, -t * 0.6);
+
+      const tickIn = Math.max(4, baseR - 3.5);
+      const tickOut = baseR + 4.5;
+      fx.lineStyle(1.8, COLOR_FOCUS_LOCK_OUT_OF_RANGE, 0.78 + pulse * 0.14);
+      for (let k = 0; k < 4; k++) {
+        const a = (Math.PI * k) / 2;
+        const c = Math.cos(a);
+        const s = Math.sin(a);
+        fx.lineBetween(tx + c * tickOut, ty + s * tickOut, tx + c * tickIn, ty + s * tickIn);
+      }
+    }
+
+    // Faint warm-ivory basic-attack range dashed ring under the player hero's feet
+    if (attackRange > 0) {
+      const heroPad = attackRange + 16;
+      if (
+        hx >= minX - heroPad &&
+        hx <= maxX + heroPad &&
+        hy >= minY - heroPad &&
+        hy <= maxY + heroPad
+      ) {
+        const gg = this.groundGraphics;
+        const segs = clamp(Math.round(attackRange / 9), 18, 40);
+        gg.lineStyle(1.4, COLOR_WARM_IVORY, 0.24);
+        drawDashedCircle(gg, hx, hy, attackRange, segs, t * 0.18);
+      }
+    }
   }
 
   /**
