@@ -171,6 +171,7 @@ export interface DuskbellQPreview {
   readonly range: number;
   readonly nearHalfWidth: number;
   readonly farHalfWidth: number;
+  readonly blockedByControl: boolean;
   readonly hitEnemyIds: readonly EntityId[];
   readonly shredEnemyIds: readonly EntityId[];
 }
@@ -179,6 +180,7 @@ export interface DuskbellWPreview {
   readonly center: Vec2;
   readonly shieldRadius: number;
   readonly enemySlowRadius: number;
+  readonly blockedByControl: boolean;
   readonly selfShieldAmount: number;
   readonly sharedAllyShieldAmount: number;
   readonly sharedTowerShieldAmount: number;
@@ -191,13 +193,22 @@ export interface DuskbellEPreview {
   readonly center: Vec2;
   readonly radius: number;
   readonly range: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
   readonly hitEnemyIds: readonly EntityId[];
+  readonly priorityInterruptTargetIds: readonly EntityId[];
 }
 
 export interface DuskbellRPreview {
   readonly center: Vec2;
   readonly radius: number;
   readonly range: number;
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
+  readonly burstsOnExpire: boolean;
+  readonly pulseTotalDamage: number;
+  readonly expiryBurstDamage: number;
+  readonly expiryAllyShieldAmount: number;
   readonly stunnedEnemyIds: readonly EntityId[];
   readonly protectedAllyIds: readonly EntityId[];
 }
@@ -1478,6 +1489,7 @@ export function computeDuskbellQPreview(
     range: DUSKBELL_Q_RANGE,
     nearHalfWidth: DUSKBELL_Q_NEAR_HALF_WIDTH,
     farHalfWidth: DUSKBELL_Q_FAR_HALF_WIDTH,
+    blockedByControl: isSkillBlockedByCrowdControl(hero),
     hitEnemyIds,
     shredEnemyIds,
   };
@@ -1541,6 +1553,7 @@ export function computeDuskbellWPreview(
     center: origin,
     shieldRadius: DUSKBELL_W_RADIUS,
     enemySlowRadius: DUSKBELL_W_ENEMY_SLOW_RADIUS,
+    blockedByControl: isSkillBlockedByCrowdControl(hero),
     selfShieldAmount,
     sharedAllyShieldAmount,
     sharedTowerShieldAmount,
@@ -1558,7 +1571,11 @@ export function computeDuskbellEPreview(
   const origin = sanitizePos(hero.pos);
   const safeHero = { ...hero, pos: origin };
   const center = clampTargetPoint(origin, targetPos, DUSKBELL_E_RANGE);
+  const level = sanitizeHeroLevel(hero.level);
+  const unlocked = getSkillRankIndex('E', level) >= 0;
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
   const hitEnemyIds: EntityId[] = [];
+  const priorityInterruptTargetIds: EntityId[] = [];
   const sorted = [...units].sort((a, b) => a.id - b.id);
   for (let i = 0; i < sorted.length; i += 1) {
     const unit = sorted[i]!;
@@ -1572,13 +1589,24 @@ export function computeDuskbellEPreview(
     }
     if (distanceBetween(center, sanitizePos(unit.pos)) <= DUSKBELL_E_RADIUS + safeNonNegative(unit.radius)) {
       hitEnemyIds.push(unit.id);
+      if (
+        unit.kind !== 'beast' &&
+        (unit.minionArchetype === 'bomber' ||
+          unit.minionArchetype === 'healer' ||
+          unit.eliteAffix === 'splitter')
+      ) {
+        priorityInterruptTargetIds.push(unit.id);
+      }
     }
   }
   return {
     center,
     radius: DUSKBELL_E_RADIUS,
     range: DUSKBELL_E_RANGE,
+    unlocked,
+    blockedByControl,
     hitEnemyIds,
+    priorityInterruptTargetIds,
   };
 }
 
@@ -1590,6 +1618,10 @@ export function computeDuskbellRPreview(
   const origin = sanitizePos(hero.pos);
   const safeHero = { ...hero, pos: origin };
   const center = clampTargetPoint(origin, targetPos, DUSKBELL_R_RANGE);
+  const level = sanitizeHeroLevel(hero.level);
+  const rawRankIdx = getSkillRankIndex('R', level);
+  const unlocked = rawRankIdx >= 0;
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
   const stunnedEnemyIds: EntityId[] = [];
   const protectedAllyIds: EntityId[] = [];
   const sorted = [...units].sort((a, b) => a.id - b.id);
@@ -1611,10 +1643,50 @@ export function computeDuskbellRPreview(
       stunnedEnemyIds.push(unit.id);
     }
   }
+
+  let burstsOnExpire = false;
+  let pulseTotalDamage = 0;
+  let expiryBurstDamage = 0;
+  let expiryAllyShieldAmount = 0;
+  if (unlocked) {
+    const skillDef = getHeroDefinition('duskbell').skills.R;
+    const rankIdx = Math.max(0, Math.min(skillDef.maxRank - 1, rawRankIdx));
+    const heroMaxHp = safeNonNegative(hero.maxHp);
+    const heroAp = safeNonNegative(hero.abilityPower);
+    const pulseCount = Math.floor(DUSKBELL_R_DURATION_TICKS / DUSKBELL_R_PULSE_INTERVAL_TICKS);
+    const pulseDamage =
+      (DUSKBELL_R_PULSE_BASE[rankIdx] ?? DUSKBELL_R_PULSE_BASE[0]!) +
+      heroAp * DUSKBELL_R_PULSE_AP_RATIO +
+      heroMaxHp * DUSKBELL_R_PULSE_HP_RATIO;
+    pulseTotalDamage = pulseDamage * pulseCount;
+    burstsOnExpire = rankIdx >= 1;
+    if (burstsOnExpire) {
+      const impactDamage =
+        (skillDef.baseValues[rankIdx] ?? 0) +
+        heroAp * (skillDef.apRatio ?? 0) +
+        heroMaxHp * (skillDef.hpRatio ?? 0);
+      expiryBurstDamage = impactDamage * DUSKBELL_R_EXPIRY_BURST_RATIO;
+      if (protectedAllyIds.length > 0) {
+        const heroEmberMult = heroHasItemPassive(hero, 'ember_blessing')
+          ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
+          : 1;
+        expiryAllyShieldAmount =
+          (DUSKBELL_R_EXPIRY_SHIELD_BASE + heroMaxHp * DUSKBELL_R_EXPIRY_SHIELD_HP_RATIO) *
+          heroEmberMult;
+      }
+    }
+  }
+
   return {
     center,
     radius: DUSKBELL_R_RADIUS,
     range: DUSKBELL_R_RANGE,
+    unlocked,
+    blockedByControl,
+    burstsOnExpire,
+    pulseTotalDamage,
+    expiryBurstDamage,
+    expiryAllyShieldAmount,
     stunnedEnemyIds,
     protectedAllyIds,
   };

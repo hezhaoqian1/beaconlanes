@@ -692,4 +692,77 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     expect(lowTierAs!.magnitude).toBe(WAYWEAVER_Q_RALLY_AS);
     expect(lowTierAs!.remainingTicks).toBeGreaterThan(115);
   });
+
+  it('Slice J2: aligns Q rallyShortfall, E pullPreviews 1:1 with live pull coordinates, R 4-pulse/Lv12 expiry damage, and control-lock across all 4 previews', () => {
+    const lv1Hero = createWayweaverHero(1, { x: 600, y: 1200 }, 1);
+    expect(computeWayweaverEPreview(lv1Hero, [lv1Hero], { x: 600, y: 900 }).unlocked).toBe(false);
+    expect(computeWayweaverRPreview(lv1Hero, [lv1Hero], { x: 600, y: 900 }).unlocked).toBe(false);
+    expect(computeWayweaverRPreview(lv1Hero, [lv1Hero], { x: 600, y: 900 }).pulseTotalDamage).toBe(0);
+
+    // 1. Q rallyShortfall: 0 hits -> 2, 1 hit -> 1, 2 hits -> 0
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    hero.abilityPower = 200;
+    const e1 = createEnemy(10, { x: 600, y: 1000 });
+    const e2 = createEnemy(11, { x: 620, y: 1000 });
+    expect(computeWayweaverQPreview(hero, [hero], { x: 600, y: 1000 }).rallyShortfall).toBe(2);
+    expect(computeWayweaverQPreview(hero, [hero, e1], { x: 600, y: 1000 }).rallyShortfall).toBe(1);
+    const qTwo = computeWayweaverQPreview(hero, [hero, e1, e2], { x: 600, y: 1000 });
+    expect(qTwo.willTriggerRally).toBe(true);
+    expect(qTwo.rallyShortfall).toBe(0);
+
+    // 2. Control-lock on Q/W/E/R previews
+    const stunned: UnitState = {
+      ...hero,
+      statuses: [{ id: 'st', kind: 'stun', sourceId: 99, remainingTicks: 20, magnitude: 1 }],
+    };
+    expect(computeWayweaverQPreview(stunned, [stunned], { x: 600, y: 1000 }).blockedByControl).toBe(true);
+    expect(computeWayweaverWPreview(stunned, [stunned], { x: 600, y: 1000 }).blockedByControl).toBe(true);
+    expect(computeWayweaverEPreview(stunned, [stunned], { x: 600, y: 1000 }).blockedByControl).toBe(true);
+    expect(computeWayweaverRPreview(stunned, [stunned], { x: 600, y: 1000 }).blockedByControl).toBe(true);
+
+    // 3. E pullPreviews match real castWayweaverSkill('E') post-pull coordinates 1:1 (skipping bosses)
+    const leftEnemy = createEnemy(20, { x: 550, y: 1020 }); // 50px left of aim axis -> pulled 50px right onto x=600
+    const farRightEnemy = createEnemy(21, { x: 670, y: 980 }); // 70px right (within 65+16) -> capped by WAYWEAVER_E_PULL_MAX_DISTANCE (65px)
+    const bossEnemy = createEnemy(22, { x: 560, y: 960 }, { kind: 'boss', maxHp: 3000, hp: 3000 });
+    const ePrev = computeWayweaverEPreview(
+      hero,
+      [hero, leftEnemy, farRightEnemy, bossEnemy],
+      { x: 600, y: 800 },
+      1200,
+      1800,
+    );
+    expect(ePrev.unlocked).toBe(true);
+    expect(ePrev.hitEnemyIds).toEqual([20, 21, 22]);
+    expect(ePrev.pullableEnemyIds).toEqual([20, 21]);
+    expect(ePrev.pullPreviews).toHaveLength(2);
+
+    const h = createHarness([hero, leftEnemy, farRightEnemy, bossEnemy]);
+    const state = createWayweaverRuntimeState();
+    expect(castWayweaverSkill(h.ctx, hero, 'E', state, { x: 600, y: 800 })).toBe(true);
+    const p20 = ePrev.pullPreviews.find((p) => p.targetId === 20)!;
+    const p21 = ePrev.pullPreviews.find((p) => p.targetId === 21)!;
+    expect(leftEnemy.pos.x).toBeCloseTo(p20.toPos.x, 4);
+    expect(leftEnemy.pos.y).toBeCloseTo(p20.toPos.y, 4);
+    expect(farRightEnemy.pos.x).toBeCloseTo(p21.toPos.x, 4);
+    expect(farRightEnemy.pos.y).toBeCloseTo(p21.toPos.y, 4);
+    expect(bossEnemy.pos.x).toBe(560); // boss unpulled
+
+    // 4. R preview: 4-pulse domain damage & Lv12 expiry burst (50% of impact damage)
+    const lv6Hero = createWayweaverHero(2, { x: 600, y: 1200 }, 6);
+    lv6Hero.abilityPower = 100;
+    const rLv6 = computeWayweaverRPreview(lv6Hero, [lv6Hero], { x: 600, y: 700 });
+    expect(rLv6.unlocked).toBe(true);
+    expect(rLv6.burstsOnExpire).toBe(false);
+    // (28 + 0.14 * 100) * 4 = 42 * 4 = 168
+    expect(rLv6.pulseTotalDamage).toBeCloseTo(168, 4);
+    expect(rLv6.expiryBurstDamage).toBe(0);
+
+    hero.abilityPower = 200;
+    const rLv12 = computeWayweaverRPreview(hero, [hero], { x: 600, y: 700 });
+    expect(rLv12.burstsOnExpire).toBe(true);
+    // (44 + 0.14 * 200) * 4 = 72 * 4 = 288
+    expect(rLv12.pulseTotalDamage).toBeCloseTo(288, 4);
+    // (210 + 0.62 * 200) * 0.5 = 334 * 0.5 = 167
+    expect(rLv12.expiryBurstDamage).toBeCloseTo(167, 4);
+  });
 });
