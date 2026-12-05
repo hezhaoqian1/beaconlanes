@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SIM_TICK_RATE } from '../sim/contracts.ts';
 import { createHeroSystem } from '../sim/heroes/hooks.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import {
@@ -645,6 +646,571 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       overlay.setPreferredBuildPathId(null);
       overlay.destroy();
     } finally {
+      if (hadDoc) {
+        g.document = prevDoc;
+      } else {
+        delete g.document;
+      }
+    }
+  });
+
+  it('renders Lv.2/Lv.3 gilded tower cards, shield bars, fortify_craft legend/titles, and companion respawn/low-HP cues in place with zero backdrop-filter', () => {
+    class FakeClassList {
+      private readonly set = new Set<string>();
+      sync(raw: string): void {
+        this.set.clear();
+        for (const token of raw.split(/\s+/)) {
+          if (token) this.set.add(token);
+        }
+      }
+      add(...tokens: string[]): void {
+        for (const t of tokens) if (t) this.set.add(t);
+      }
+      remove(...tokens: string[]): void {
+        for (const t of tokens) this.set.delete(t);
+      }
+      toggle(token: string, force?: boolean): boolean {
+        if (force === true) {
+          this.set.add(token);
+          return true;
+        }
+        if (force === false) {
+          this.set.delete(token);
+          return false;
+        }
+        if (this.set.has(token)) {
+          this.set.delete(token);
+          return false;
+        }
+        this.set.add(token);
+        return true;
+      }
+      contains(token: string): boolean {
+        return this.set.has(token);
+      }
+    }
+
+    class FakeElement {
+      tagName: string;
+      id = '';
+      type = '';
+      title = '';
+      disabled = false;
+      parentNode: FakeElement | null = null;
+      readonly children: FakeElement[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly style: Record<string, string> = {};
+      readonly classList = new FakeClassList();
+      innerHTMLWrites = 0;
+      private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+      private _className = '';
+      private _textContent = '';
+      private _innerHTML = '';
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(val: string) {
+        this._className = val;
+        this.classList.sync(val);
+      }
+      get textContent(): string {
+        return this._textContent;
+      }
+      set textContent(val: string) {
+        this._textContent = val;
+        if (val === '') {
+          for (const child of this.children) child.parentNode = null;
+          this.children.length = 0;
+        }
+      }
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this.innerHTMLWrites += 1;
+        this._innerHTML = val;
+        for (const child of this.children) child.parentNode = null;
+        this.children.length = 0;
+      }
+      get isConnected(): boolean {
+        let cur: FakeElement | null = this;
+        while (cur) {
+          if (cur === rootBody) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      append(...nodes: Array<FakeElement | string>): void {
+        for (const n of nodes) {
+          if (typeof n !== 'string') {
+            n.parentNode = this;
+            this.children.push(n);
+          }
+        }
+      }
+      appendChild(node: FakeElement): FakeElement {
+        node.parentNode = this;
+        this.children.push(node);
+        return node;
+      }
+      remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      setAttribute(): void {}
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      blur(): void {}
+      querySelector(): FakeElement {
+        const stub = new FakeElement('div');
+        this.appendChild(stub);
+        return stub;
+      }
+      querySelectorAll(): FakeElement[] {
+        return [];
+      }
+      findFirst(predicate: (el: FakeElement) => boolean): FakeElement | null {
+        if (predicate(this)) return this;
+        for (const c of this.children) {
+          const hit = c.findFirst(predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAll(predicate: (el: FakeElement) => boolean, acc: FakeElement[] = []): FakeElement[] {
+        if (predicate(this)) acc.push(this);
+        for (const c of this.children) {
+          c.findAll(predicate, acc);
+        }
+        return acc;
+      }
+    }
+
+    const rootHead = new FakeElement('head');
+    const rootBody = new FakeElement('body');
+    const fakeDocument = {
+      head: rootHead,
+      body: rootBody,
+      createElement: (tag: string) => new FakeElement(tag),
+      getElementById: (id: string) => rootHead.findFirst((el) => el.id === id),
+    };
+
+    const g = globalThis as unknown as { document?: unknown };
+    const hadDoc = 'document' in g;
+    const prevDoc = g.document;
+    g.document = fakeDocument;
+
+    let overlay: PrepCampOverlay | null = null;
+    try {
+      overlay = new PrepCampOverlay(
+        {
+          onBuyItem: () => {},
+          onSellItem: () => {},
+          onRepairTower: () => {},
+          onUpgradeTower: () => {},
+          onRebuildTower: () => {},
+          onAssignCompanionLane: () => {},
+          onStartWaveEarly: () => {},
+        },
+        rootBody as unknown as HTMLElement,
+      );
+
+      const world = new SimWorld({
+        seed: 48021,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      const baseView = world.getWorldView();
+      const leftOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'left' && u.towerTier === 'outer',
+      )!;
+      const midOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+      )!;
+      const companionsBase = baseView.units.filter(
+        (u) => u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== baseView.playerHeroId,
+      );
+      expect(companionsBase).toHaveLength(2);
+      const compA = companionsBase[0];
+
+      // 1) Baseline Lv.1 towers: zero fortified count, no is-lv2/is-lv3, shield bar hidden
+      const vmBase = buildTowerWorksViewModel(baseView);
+      expect(vmBase.fortifiedCount).toBe(0);
+      expect(vmBase.hasFortifyCraft).toBe(false);
+      expect(vmBase.lanes.flatMap((l) => l.towers).every((t) => t.shieldPct === 0)).toBe(true);
+
+      overlay.setOpen(true, baseView, true);
+      const worksCol = rootBody.findFirst((el) => el.classList.contains('bl-camp-works-col'))!;
+      const worksSummaryEl = worksCol.findFirst((el) => el.classList.contains('bl-camp-works-summary'))!;
+      const worksLegendEl = worksCol.findFirst((el) => el.classList.contains('bl-camp-works-legend'))!;
+      const repairAllBtn = worksCol.findFirst((el) => el.dataset.testid === 'camp-repair-all-btn')!;
+      const leftCard = worksCol.findFirst((el) => el.dataset.testid === 'camp-tower-left-outer')!;
+      const midCard = worksCol.findFirst((el) => el.dataset.testid === 'camp-tower-mid-outer')!;
+      const leftPill = leftCard.findFirst((el) => el.classList.contains('bl-camp-lv-pill'))!;
+      const midPill = midCard.findFirst((el) => el.classList.contains('bl-camp-lv-pill'))!;
+      const leftShieldBar = leftCard.findFirst((el) => el.classList.contains('bl-camp-bar-shield'))!;
+      const midShieldBar = midCard.findFirst((el) => el.classList.contains('bl-camp-bar-shield'))!;
+      const leftRepairBtn = leftCard.findFirst((el) => el.dataset.worksAction === 'repair')!;
+      const leftUpgradeBtn = leftCard.findFirst((el) => el.dataset.worksAction === 'upgrade')!;
+
+      expect(worksSummaryEl.textContent).toBe('存活 9/9');
+      expect(worksLegendEl.textContent).toBe('修缮 60g(+350) · 加固 120/240g · 重建 180g(2波)');
+      expect(leftCard.classList.contains('is-lv2')).toBe(false);
+      expect(leftCard.classList.contains('is-lv3')).toBe(false);
+      expect(leftShieldBar.classList.contains('is-hidden')).toBe(true);
+      expect(leftRepairBtn.title).not.toContain('+200盾');
+
+      // 2) Lv.2 & Lv.3 gilded classes + fortifiedCount summary + in-place button preservation
+      const fortifiedView = {
+        ...baseView,
+        units: baseView.units.map((u) => {
+          if (u.id === leftOuter.id) return { ...u, towerLevel: 2, maxHp: 2000, hp: 1200, shield: 200 };
+          if (u.id === midOuter.id) return { ...u, towerLevel: 3, maxHp: 2400, hp: 2400, shield: 240 };
+          return u;
+        }),
+      };
+      const vmFortified = buildTowerWorksViewModel(fortifiedView);
+      expect(vmFortified.fortifiedCount).toBe(2);
+      expect(vmFortified.lanes[0].towers[0].shieldPct).toBe(10);
+      expect(vmFortified.lanes[1].towers[0].shieldPct).toBe(10);
+
+      overlay.update(fortifiedView, true);
+      expect(worksSummaryEl.textContent).toBe('存活 9/9 · 加固 2座');
+      expect(leftCard.classList.contains('is-lv2')).toBe(true);
+      expect(leftCard.classList.contains('is-lv3')).toBe(false);
+      expect(leftPill.classList.contains('is-lv2')).toBe(true);
+      expect(leftPill.classList.contains('is-lv3')).toBe(false);
+      expect(leftPill.textContent).toBe('Lv.2');
+
+      expect(midCard.classList.contains('is-lv3')).toBe(true);
+      expect(midCard.classList.contains('is-lv2')).toBe(false);
+      expect(midPill.classList.contains('is-lv3')).toBe(true);
+      expect(midPill.classList.contains('is-lv2')).toBe(false);
+      expect(midPill.textContent).toBe('Lv.3');
+
+      // Shield bars show proportional width and stay inside track even at 100% HP
+      expect(leftShieldBar.classList.contains('is-hidden')).toBe(false);
+      expect(leftShieldBar.style.width).toBe('10%');
+      expect(leftShieldBar.style.left).toBe('60%');
+      expect(midShieldBar.classList.contains('is-hidden')).toBe(false);
+      expect(midShieldBar.style.width).toBe('10%');
+      expect(midShieldBar.style.left).toBe('90%');
+
+      // Buttons must remain the exact same connected DOM nodes
+      expect(leftCard.findFirst((el) => el.dataset.worksAction === 'repair')).toBe(leftRepairBtn);
+      expect(leftCard.findFirst((el) => el.dataset.worksAction === 'upgrade')).toBe(leftUpgradeBtn);
+      expect(leftRepairBtn.isConnected).toBe(true);
+
+      // 3) Activate fortify_craft doctrine only -> worksPreKey triggers live legend & title refresh
+      const fortifyCraftView = {
+        ...fortifiedView,
+        doctrines: {
+          active: ['fortify_craft'] as const,
+          pendingOffer: null,
+        },
+      };
+      const vmDoc = buildTowerWorksViewModel(fortifyCraftView);
+      expect(vmDoc.hasFortifyCraft).toBe(true);
+      overlay.update(fortifyCraftView, true);
+      expect(worksLegendEl.textContent).toBe(
+        '修缮 60g(+350+200盾) · 加固 120/240g · 重建 180g(2波)',
+      );
+      expect(leftRepairBtn.title).toContain('+200盾');
+      expect(repairAllBtn.title).toContain('+200盾');
+      expect(leftCard.findFirst((el) => el.dataset.worksAction === 'repair')).toBe(leftRepairBtn);
+
+      // setTowerRepairProfile keeps +200盾 synchronized immediately on legend & batch button title
+      overlay.setTowerRepairProfile(35, 400);
+      expect(worksLegendEl.textContent).toBe(
+        '修缮 35g(+400+200盾) · 加固 120/240g · 重建 180g(2波)',
+      );
+      expect(repairAllBtn.title).toContain('35g');
+      expect(repairAllBtn.title).toContain('+400');
+      expect(repairAllBtn.title).toContain('+200盾');
+      overlay.update(fortifyCraftView, true);
+      expect(leftRepairBtn.title).toContain('35g');
+      expect(leftRepairBtn.title).toContain('+400');
+      expect(leftRepairBtn.title).toContain('+200盾');
+
+      // Over-shield (shield > maxHp) clamps cleanly to 100% width anchored at left 0%, and non-finite inputs stay finite
+      const overShieldView = {
+        ...fortifyCraftView,
+        units: fortifyCraftView.units.map((u) =>
+          u.id === leftOuter.id ? { ...u, maxHp: 2000, hp: 1200, shield: 3000 } : u,
+        ),
+      };
+      const vmOverShield = buildTowerWorksViewModel(overShieldView);
+      expect(vmOverShield.lanes[0].towers[0].shieldPct).toBe(100);
+      overlay.update(overShieldView, true);
+      expect(leftShieldBar.classList.contains('is-hidden')).toBe(false);
+      expect(leftShieldBar.style.left).toBe('0%');
+      expect(leftShieldBar.style.width).toBe('100%');
+
+      const nanSafeView = {
+        ...baseView,
+        units: baseView.units.map((u) =>
+          u.id === leftOuter.id ? { ...u, maxHp: Number.NaN, hp: Number.NaN, shield: Number.NaN } : u,
+        ),
+      };
+      const vmNanSafe = buildTowerWorksViewModel(nanSafeView);
+      expect(Number.isFinite(vmNanSafe.lanes[0].towers[0].hpPct)).toBe(true);
+      expect(Number.isFinite(vmNanSafe.lanes[0].towers[0].shieldPct)).toBe(true);
+      expect(vmNanSafe.lanes[0].towers[0].shieldPct).toBe(0);
+
+      // 4) Destroying Lv.3 tower immediately strips is-lv3/is-lv2, hides shield bar, and decrements fortifiedCount
+      const midFallView = {
+        ...fortifyCraftView,
+        units: fortifyCraftView.units.map((u) => {
+          if (u.id === midOuter.id) return { ...u, alive: false, hp: 0, towerLevel: 3, shield: 240 };
+          if (u.id === leftOuter.id) return { ...u, shield: 0 };
+          return u;
+        }),
+      };
+      const vmMidFall = buildTowerWorksViewModel(midFallView);
+      expect(vmMidFall.fortifiedCount).toBe(1);
+      expect(vmMidFall.lanes[1].towers[0].shieldPct).toBe(0);
+
+      overlay.update(midFallView, true);
+      expect(worksSummaryEl.textContent).toBe('存活 8/9 · 待建 1 · 加固 1座');
+      expect(worksSummaryEl.title).toBe('存活 8/9 · 待建 1 · 加固 1座');
+      expect(midCard.classList.contains('is-ruined')).toBe(true);
+      expect(midCard.classList.contains('is-lv3')).toBe(false);
+      expect(midCard.classList.contains('is-lv2')).toBe(false);
+      expect(midPill.classList.contains('is-lv3')).toBe(false);
+      expect(midPill.classList.contains('is-lv2')).toBe(false);
+      expect(midPill.classList.contains('is-ruined')).toBe(true);
+      expect(midShieldBar.classList.contains('is-hidden')).toBe(true);
+      expect(midShieldBar.style.width).toBe('0%');
+      // Alive tower with shield decayed to 0 hides shield bar cleanly
+      expect(leftShieldBar.classList.contains('is-hidden')).toBe(true);
+      expect(leftShieldBar.style.width).toBe('0%');
+
+      // All 4 summary segments simultaneously (存活 + 施工 + 待建 + 加固) sync both text & hover title
+      const rightOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'right' && u.towerTier === 'outer',
+      )!;
+      const fourSegSummaryView = {
+        ...midFallView,
+        units: midFallView.units.map((u) => {
+          if (u.id === midOuter.id) return { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 2 };
+          if (u.id === rightOuter.id) return { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 };
+          return u;
+        }),
+      };
+      overlay.update(fourSegSummaryView, true);
+      expect(worksSummaryEl.textContent).toBe('存活 7/9 · 施工 1 · 待建 1 · 加固 1座');
+      expect(worksSummaryEl.title).toBe('存活 7/9 · 施工 1 · 待建 1 · 加固 1座');
+
+      // Rebuilding a formerly Lv.3 tower & destroying Lv.2 tower clears fortified summary completely
+      const allFortifiedLostView = {
+        ...midFallView,
+        units: midFallView.units.map((u) => {
+          if (u.id === midOuter.id) return { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 2 };
+          if (u.id === leftOuter.id) return { ...u, alive: false, hp: 0, towerLevel: 2 };
+          return u;
+        }),
+      };
+      overlay.update(allFortifiedLostView, true);
+      expect(worksSummaryEl.textContent).toBe('存活 7/9 · 施工 1 · 待建 1');
+      expect(worksSummaryEl.textContent).not.toContain('加固');
+      expect(leftCard.classList.contains('is-lv2')).toBe(false);
+      expect(midCard.classList.contains('is-lv3')).toBe(false);
+      expect(midCard.classList.contains('is-building')).toBe(true);
+
+      // 5) Companion respawn countdown & alive low-HP cues update in place without rebuilding lane buttons
+      const compALaneBtnBefore = worksCol.findFirst(
+        (el) => el.dataset.compHero === String(compA.id) && el.dataset.compLane === 'mid',
+      )!;
+      const compLabels = worksCol.findAll((el) => el.classList.contains('bl-camp-companion-label'));
+      const compALabel = compLabels.find((el) => el.textContent.startsWith(compA.name))!;
+      expect(compALabel.textContent).toBe(compA.name);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(false);
+
+      // Alive 56% HP (> 55%): stays clean name without percentage suffix
+      const comp56View = {
+        ...baseView,
+        units: baseView.units.map((u) =>
+          u.id === compA.id ? { ...u, alive: true, maxHp: 1000, hp: 560, respawnTicks: 0 } : u,
+        ),
+      };
+      const compVm56 = buildCompanionLaneViewModel(comp56View).find((c) => c.heroId === compA.id)!;
+      expect(compVm56.hpPct).toBe(56);
+      expect(compVm56.respawnSec).toBe(0);
+      overlay.update(comp56View, true);
+      expect(compALabel.textContent).toBe(compA.name);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(false);
+
+      // Alive 55% HP (exact threshold <= 55%, > 35%): shows compact percentage without low-HP amber warning
+      const comp55View = {
+        ...baseView,
+        units: baseView.units.map((u) =>
+          u.id === compA.id ? { ...u, alive: true, maxHp: 1000, hp: 550, respawnTicks: 0 } : u,
+        ),
+      };
+      const compVm55 = buildCompanionLaneViewModel(comp55View).find((c) => c.heroId === compA.id)!;
+      expect(compVm55.hpPct).toBe(55);
+      expect(compVm55.respawnSec).toBe(0);
+
+      overlay.update(comp55View, true);
+      expect(compALabel.textContent).toBe(`${compA.name} · 55%`);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(false);
+      expect(
+        worksCol.findFirst(
+          (el) => el.dataset.compHero === String(compA.id) && el.dataset.compLane === 'mid',
+        ),
+      ).toBe(compALaneBtnBefore);
+      expect(compALaneBtnBefore.isConnected).toBe(true);
+
+      // Alive 36% HP (just above <= 35% warning threshold): still no .is-low-hp
+      const comp36View = {
+        ...comp55View,
+        units: comp55View.units.map((u) =>
+          u.id === compA.id ? { ...u, alive: true, maxHp: 1000, hp: 360 } : u,
+        ),
+      };
+      overlay.update(comp36View, true);
+      expect(compALabel.textContent).toBe(`${compA.name} · 36%`);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(false);
+
+      // Alive 35% HP (exact <= 35%): attaches soft amber warning class (.is-low-hp)
+      const comp35View = {
+        ...comp36View,
+        units: comp36View.units.map((u) =>
+          u.id === compA.id ? { ...u, alive: true, maxHp: 1000, hp: 350 } : u,
+        ),
+      };
+      overlay.update(comp35View, true);
+      expect(compALabel.textContent).toBe(`${compA.name} · 35%`);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(true);
+      expect(
+        worksCol.findFirst(
+          (el) => el.dataset.compHero === String(compA.id) && el.dataset.compLane === 'mid',
+        ),
+      ).toBe(compALaneBtnBefore);
+
+      // Alive sliver HP (2 / 1000): floors to 1% while alive
+      const compSliverView = {
+        ...comp35View,
+        units: comp35View.units.map((u) =>
+          u.id === compA.id ? { ...u, alive: true, maxHp: 1000, hp: 2 } : u,
+        ),
+      };
+      const compVmSliver = buildCompanionLaneViewModel(compSliverView).find(
+        (c) => c.heroId === compA.id,
+      )!;
+      expect(compVmSliver.hpPct).toBe(1);
+      overlay.update(compSliverView, true);
+      expect(compALabel.textContent).toBe(`${compA.name} · 1%`);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(true);
+
+      // Dead with 7s respawn countdown -> "（重聚 7s）", clears .is-low-hp, keeps same button ref
+      const compDead7sView = {
+        ...compSliverView,
+        units: compSliverView.units.map((u) =>
+          u.id === compA.id
+            ? { ...u, alive: false, hp: 0, respawnTicks: 7 * SIM_TICK_RATE }
+            : u,
+        ),
+      };
+      const compVmDead = buildCompanionLaneViewModel(compDead7sView).find(
+        (c) => c.heroId === compA.id,
+      )!;
+      expect(compVmDead.hpPct).toBe(0);
+      expect(compVmDead.respawnSec).toBe(7);
+
+      overlay.update(compDead7sView, true);
+      expect(compALabel.textContent).toBe(`${compA.name}（重聚 7s）`);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(false);
+      expect(
+        worksCol.findFirst(
+          (el) => el.dataset.compHero === String(compA.id) && el.dataset.compLane === 'mid',
+        ),
+      ).toBe(compALaneBtnBefore);
+
+      // Countdown ticks down to 4s (3*60 + 1 ticks -> ceil = 4s) and then 0 -> fallback "（重聚中）"
+      const compDead4sView = {
+        ...compDead7sView,
+        units: compDead7sView.units.map((u) =>
+          u.id === compA.id ? { ...u, respawnTicks: 3 * SIM_TICK_RATE + 1 } : u,
+        ),
+      };
+      overlay.update(compDead4sView, true);
+      expect(compALabel.textContent).toBe(`${compA.name}（重聚 4s）`);
+
+      const compDeadZeroView = {
+        ...compDead4sView,
+        units: compDead4sView.units.map((u) =>
+          u.id === compA.id ? { ...u, respawnTicks: 0 } : u,
+        ),
+      };
+      overlay.update(compDeadZeroView, true);
+      expect(compALabel.textContent).toBe(`${compA.name}（重聚中）`);
+      expect(
+        worksCol.findFirst(
+          (el) => el.dataset.compHero === String(compA.id) && el.dataset.compLane === 'mid',
+        ),
+      ).toBe(compALaneBtnBefore);
+
+      // Reviving back to full HP clears suffix & warning in place; deactivating fortify_craft clears +200盾 even at 0 damaged towers
+      overlay.update(baseView, true);
+      expect(compALabel.textContent).toBe(compA.name);
+      expect(compALabel.classList.contains('is-low-hp')).toBe(false);
+      expect(
+        worksCol.findFirst(
+          (el) => el.dataset.compHero === String(compA.id) && el.dataset.compLane === 'mid',
+        ),
+      ).toBe(compALaneBtnBefore);
+      expect(worksLegendEl.textContent).toBe('修缮 35g(+400) · 加固 120/240g · 重建 180g(2波)');
+      expect(leftRepairBtn.title).not.toContain('+200盾');
+      expect(repairAllBtn.title).not.toContain('+200盾');
+
+      // 6) Zero dynamic innerHTML across all live Works/Companions DOM nodes (inspected BEFORE reset() detaches them!)
+      overlay.update(fortifyCraftView, true);
+      expect(worksLegendEl.textContent).toBe(
+        '修缮 35g(+400+200盾) · 加固 120/240g · 重建 180g(2波)',
+      );
+      const liveWorksNodes = worksCol.findAll(() => true);
+      expect(liveWorksNodes.length).toBeGreaterThan(50);
+      const totalWorksInnerHtmlWrites = liveWorksNodes.reduce(
+        (sum, el) => sum + el.innerHTMLWrites,
+        0,
+      );
+      expect(totalWorksInnerHtmlWrites).toBe(0);
+
+      // 7) reset() clears active fortify_craft +200盾 legend/titles & custom repair profile without cross-match leakage
+      overlay.reset();
+      expect(worksLegendEl.textContent).toBe('修缮 60g(+350) · 加固 120/240g · 重建 180g(2波)');
+      expect(worksSummaryEl.title).toBe('');
+      expect(repairAllBtn.title).not.toContain('+200盾');
+      expect(repairAllBtn.title).toContain('60g');
+
+      // 8) Zero backdrop-filter in injected CSS + required selectors present
+      const campStyleEl = rootHead.findFirst((el) => el.id === 'beaconlanes-prep-camp-style');
+      expect(campStyleEl).not.toBeNull();
+      expect(campStyleEl!.textContent).not.toContain('backdrop-filter');
+      expect(campStyleEl!.textContent).toContain('.bl-camp-tower-card.is-lv2');
+      expect(campStyleEl!.textContent).toContain('.bl-camp-tower-card.is-lv3');
+      expect(campStyleEl!.textContent).toContain('.bl-camp-lv-pill.is-lv2');
+      expect(campStyleEl!.textContent).toContain('.bl-camp-lv-pill.is-lv3');
+      expect(campStyleEl!.textContent).toContain('.bl-camp-bar-shield');
+      expect(campStyleEl!.textContent).toContain('.bl-camp-companion-label.is-low-hp');
+    } finally {
+      overlay?.destroy();
       if (hadDoc) {
         g.document = prevDoc;
       } else {

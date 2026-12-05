@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SIM_TICK_RATE,
   type CanonicalHeroId,
@@ -6,10 +6,16 @@ import {
   type SkillSlot,
   type StatusEffect,
   type UnitState,
+  type Vec2,
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import { createHeroSystem, type ItemPassivesHudSnapshot } from '../sim/heroes/hooks.ts';
-import { isSkillBlockedByRoot, M0Hud, type SkillCardSpec } from './m0Hud.ts';
+import {
+  isSkillBlockedByRoot,
+  M0Hud,
+  type M0HudCallbacks,
+  type SkillCardSpec,
+} from './m0Hud.ts';
 
 class FakeClassList {
   private readonly set = new Set<string>();
@@ -55,7 +61,6 @@ class FakeElement {
   tagName: string;
   id = '';
   type = '';
-  title = '';
   disabled = false;
   width = 0;
   height = 0;
@@ -73,14 +78,23 @@ class FakeElement {
   innerHTMLWrites = 0;
   classNameWrites = 0;
   textContentWrites = 0;
+  titleWrites = 0;
   private _className = '';
   private _textContent = '';
+  private _title = '';
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
   }
   get childElementCount(): number {
     return this.children.length;
+  }
+  get title(): string {
+    return this._title;
+  }
+  set title(val: string) {
+    this.titleWrites += 1;
+    this._title = val;
   }
   get className(): string {
     return this._className;
@@ -188,7 +202,11 @@ function withFakeDom<T>(fn: (dom: { head: FakeElement; body: FakeElement }) => T
 
 const SLOTS: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
 
-function createTestHud(body: FakeElement, skills?: readonly SkillCardSpec[]): M0Hud {
+function createTestHud(
+  body: FakeElement,
+  skills?: readonly SkillCardSpec[],
+  callbackOverrides?: Partial<M0HudCallbacks>,
+): M0Hud {
   return new M0Hud(
     {
       onCastSkill: () => {},
@@ -196,12 +214,21 @@ function createTestHud(body: FakeElement, skills?: readonly SkillCardSpec[]): M0
       onRepairTower: () => {},
       onToggleMute: () => {},
       onRestart: () => {},
+      ...callbackOverrides,
     },
     {
       container: body as unknown as HTMLElement,
       ...(skills ? { skills } : {}),
     },
   );
+}
+
+function dispatchClick(el: FakeElement): void {
+  const handlers = el.listeners.get('click');
+  expect(handlers).toBeDefined();
+  for (const h of [...handlers!]) {
+    h({ stopPropagation() {}, preventDefault() {} });
+  }
 }
 
 function buildHeroSkillSpecs(heroId: CanonicalHeroId): SkillCardSpec[] {
@@ -955,5 +982,290 @@ describe('M0Hud Skill Bar CC/Fallen Fix & Player Status Capsule Strip', () => {
       hud.destroy();
       expect(head.findFirst((el) => el.id === 'bl-m0-hud-styles')).toBeNull();
     });
+  });
+
+  it('aligns HUD quick-repair tower selection with H hotkey (ratio -> hp -> inner > wall > outer -> id) and shows fortify_craft shield tooltip with 60Hz cache', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const leftOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    const rightOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer',
+    )!;
+    const midWall = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'wall',
+    )!;
+    const rightInner = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'inner',
+    )!;
+    expect(leftOuter).toBeDefined();
+    expect(rightOuter).toBeDefined();
+    expect(midWall).toBeDefined();
+    expect(rightInner).toBeDefined();
+
+    withFakeDom(({ body }) => {
+      const repairedIds: number[] = [];
+      const hud = createTestHud(body, buildHeroSkillSpecs('ironwall'), {
+        onRepairTower: (towerId) => {
+          repairedIds.push(towerId);
+        },
+      });
+      const repairBtn = body.findFirst((el) => el.dataset.testid === 'hud-repair-btn')!;
+      expect(repairBtn).not.toBeNull();
+
+      // 1. Equal HP ratio & equal absolute HP across outer/wall/inner -> inner wins
+      const tieAllTiersView: SimWorldView = {
+        ...baseView,
+        economy: { ...baseView.economy, gold: 500 },
+        doctrines: { active: ['rapid_turrets'], pendingOffer: null },
+        units: baseView.units.map((u) => {
+          if (u.id === leftOuter.id || u.id === midWall.id || u.id === rightInner.id) {
+            return { ...u, hp: 500, maxHp: 1000 };
+          }
+          return u;
+        }),
+      };
+      hud.update(tieAllTiersView, []);
+      expect(repairBtn.classList.contains('is-hidden')).toBe(false);
+      expect(repairBtn.title).not.toContain('筑城+200盾');
+      dispatchClick(repairBtn);
+      expect(repairedIds).toEqual([rightInner.id]);
+
+      // 2. Equal HP ratio & equal absolute HP across outer/wall -> wall beats outer
+      const tieWallOuterView: SimWorldView = {
+        ...tieAllTiersView,
+        tick: tieAllTiersView.tick + 1,
+        units: baseView.units.map((u) => {
+          if (u.id === leftOuter.id || u.id === midWall.id) {
+            return { ...u, hp: 500, maxHp: 1000 };
+          }
+          return u;
+        }),
+      };
+      hud.update(tieWallOuterView, []);
+      dispatchClick(repairBtn);
+      expect(repairedIds).toEqual([rightInner.id, midWall.id]);
+
+      // 3. Equal ratio with lower absolute HP -> lower absolute HP wins (matches H hotkey)
+      const lowerAbsHpView: SimWorldView = {
+        ...tieAllTiersView,
+        tick: tieAllTiersView.tick + 2,
+        units: baseView.units.map((u) => {
+          if (u.id === leftOuter.id) {
+            return { ...u, hp: 500, maxHp: 1000 };
+          }
+          if (u.id === rightInner.id) {
+            return { ...u, hp: 1000, maxHp: 2000 };
+          }
+          return u;
+        }),
+      };
+      hud.update(lowerAbsHpView, []);
+      dispatchClick(repairBtn);
+      expect(repairedIds).toEqual([rightInner.id, midWall.id, leftOuter.id]);
+
+      // 4. Equal ratio, equal HP, equal tier -> lower EntityId wins even when unit order is reversed
+      const [lowOuter, highOuter] =
+        leftOuter.id < rightOuter.id ? [leftOuter, rightOuter] : [rightOuter, leftOuter];
+      const reversedOuterTieUnits = [...baseView.units].reverse().map((u) => {
+        if (u.id === lowOuter.id || u.id === highOuter.id) {
+          return { ...u, hp: 500, maxHp: 1000 };
+        }
+        return u;
+      });
+      hud.update(
+        { ...tieAllTiersView, tick: tieAllTiersView.tick + 3, units: reversedOuterTieUnits },
+        [],
+      );
+      dispatchClick(repairBtn);
+      expect(repairedIds).toEqual([rightInner.id, midWall.id, leftOuter.id, lowOuter.id]);
+
+      // 5. Active fortify_craft doctrine appends ' · 筑城+200盾' to repairBtn.title and caches at 60Hz
+      const fortifyView: SimWorldView = {
+        ...tieAllTiersView,
+        tick: tieAllTiersView.tick + 4,
+        doctrines: { active: ['fortify_craft'], pendingOffer: null },
+      };
+      hud.update(fortifyView, []);
+      expect(repairBtn.title).toContain(' · 筑城+200盾');
+
+      const baselineTitleWrites = repairBtn.titleWrites;
+      hud.update({ ...fortifyView, tick: fortifyView.tick + 1 }, []);
+      expect(repairBtn.titleWrites).toBe(baselineTitleWrites);
+
+      // reset() clears cached repair title so a fresh match without fortify_craft drops the shield hint
+      hud.reset();
+      hud.update({ ...tieAllTiersView, tick: fortifyView.tick + 2 }, []);
+      expect(repairBtn.title).not.toContain('筑城+200盾');
+
+      hud.destroy();
+    });
+  });
+
+  it('focuses beacon position and records focused_lane onboarding on beacon HP bar click, and clears cache on reset()', () => {
+    const baseView = createWaveWorldView('windplume');
+    const beacon = baseView.units.find((u) => u.id === baseView.beaconId)!;
+    expect(beacon).toBeDefined();
+
+    withFakeDom(({ head, body }) => {
+      const focusedPoints: Vec2[] = [];
+      const hud = createTestHud(body, buildHeroSkillSpecs('windplume'), {
+        onFocusPoint: (pos) => {
+          focusedPoints.push(pos);
+        },
+      });
+      const onbSpy = vi.spyOn(hud, 'notifyOnboardingAction');
+      const beaconBlock = body.findFirst((el) => el.dataset.testid === 'hud-beacon-block')!;
+      expect(beaconBlock).not.toBeNull();
+      expect(beaconBlock.classList.contains('is-interactive')).toBe(true);
+      expect(beaconBlock.title).toBe('点击切镜回看烽火台');
+
+      // Preserves swallowPointerDown so pointerdown never leaks into Phaser canvas
+      let stopped = false;
+      for (const h of beaconBlock.listeners.get('pointerdown') ?? []) {
+        h({
+          stopPropagation() {
+            stopped = true;
+          },
+        });
+      }
+      expect(stopped).toBe(true);
+
+      // Clicking before any update has no cached beacon position
+      dispatchClick(beaconBlock);
+      expect(focusedPoints).toEqual([]);
+      expect(onbSpy).not.toHaveBeenCalled();
+
+      // After update, clicking focuses beacon.pos and notifies onboarding
+      hud.update(baseView, []);
+      dispatchClick(beaconBlock);
+      expect(focusedPoints).toEqual([{ x: beacon.pos.x, y: beacon.pos.y }]);
+      expect(onbSpy).toHaveBeenCalledWith('focused_lane');
+
+      // reset() clears currentBeaconPos so stale clicks do not fire before next update
+      hud.reset();
+      dispatchClick(beaconBlock);
+      expect(focusedPoints).toHaveLength(1);
+
+      const styleEl = head.findFirst((el) => el.id === 'bl-m0-hud-styles')!;
+      expect(styleEl.textContent).toContain('.bl-hud-beacon-block.is-interactive');
+      expect(styleEl.textContent).toMatch(/\.bl-hud-beacon-block\.is-interactive\s*\{[^}]*cursor:\s*pointer/);
+      expect(styleEl.textContent).toContain(
+        '.bl-hud-beacon-block.is-interactive:not(.is-under-attack):hover .bl-hud-bar-track',
+      );
+
+      hud.destroy();
+
+      // Without onFocusPoint callback, beacon block stays non-interactive with no click listener
+      const nonInteractiveHud = createTestHud(body, buildHeroSkillSpecs('windplume'));
+      const plainBeaconBlock = body.findFirst((el) => el.dataset.testid === 'hud-beacon-block')!;
+      expect(plainBeaconBlock.classList.contains('is-interactive')).toBe(false);
+      expect(plainBeaconBlock.title).toBe('');
+      expect(plainBeaconBlock.listeners.get('click')).toBeUndefined();
+      nonInteractiveHud.destroy();
+    });
+  });
+
+  it('mounts skill reject feedback classes for 220ms, resets slot timer on repeat trigger, and cleans timers/classes on reset() and destroy()', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const skills = buildHeroSkillSpecs('ironwall');
+
+    vi.useFakeTimers();
+    try {
+      withFakeDom(({ head, body }) => {
+        const hud = createTestHud(body, skills);
+        const qBtn = getSkillCard(body, 'Q').button;
+        const wBtn = getSkillCard(body, 'W').button;
+        const eBtn = getSkillCard(body, 'E').button;
+        const rBtn = getSkillCard(body, 'R').button;
+
+        // 1. Class mapping for all 6 reject reasons
+        hud.flashSkillCastRejected('Q', 'oom');
+        hud.flashSkillCastRejected('W', 'cc');
+        hud.flashSkillCastRejected('E', 'root');
+        hud.flashSkillCastRejected('R', 'fallen');
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(true);
+        expect(wBtn.classList.contains('is-reject-cc')).toBe(true);
+        expect(eBtn.classList.contains('is-reject-cc')).toBe(true);
+        expect(rBtn.classList.contains('is-reject-cc')).toBe(true);
+
+        // 60Hz HUD update must NOT wipe active reject classes
+        hud.update(baseView, []);
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(true);
+        expect(wBtn.classList.contains('is-reject-cc')).toBe(true);
+
+        // Switching reason on same slot replaces previous reject class cleanly
+        hud.flashSkillCastRejected('Q', 'cd');
+        hud.flashSkillCastRejected('W', 'locked');
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(false);
+        expect(qBtn.classList.contains('is-reject-cd')).toBe(true);
+        expect(wBtn.classList.contains('is-reject-cc')).toBe(false);
+        expect(wBtn.classList.contains('is-reject-cd')).toBe(true);
+
+        // 2. Repeat trigger resets timer for that slot while other slots expire at 220ms
+        vi.advanceTimersByTime(150);
+        expect(qBtn.classList.contains('is-reject-cd')).toBe(true);
+        hud.flashSkillCastRejected('Q', 'oom');
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(true);
+        expect(qBtn.classList.contains('is-reject-cd')).toBe(false);
+
+        vi.advanceTimersByTime(100); // t=250ms: W/E/R past 220ms, Q only 100ms into fresh timer
+        expect(wBtn.classList.contains('is-reject-cd')).toBe(false);
+        expect(eBtn.classList.contains('is-reject-cc')).toBe(false);
+        expect(rBtn.classList.contains('is-reject-cc')).toBe(false);
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(true);
+
+        vi.advanceTimersByTime(120); // t=370ms: Q hits 220ms and clears
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // 3. reset() clears all 4 slot timers and removes all reject classes immediately
+        hud.flashSkillCastRejected('Q', 'oom');
+        hud.flashSkillCastRejected('W', 'cc');
+        hud.flashSkillCastRejected('E', 'root');
+        hud.flashSkillCastRejected('R', 'cd');
+        expect(vi.getTimerCount()).toBe(4);
+        hud.reset();
+        expect(vi.getTimerCount()).toBe(0);
+        for (const slot of SLOTS) {
+          const btn = getSkillCard(body, slot).button;
+          expect(btn.classList.contains('is-reject-oom')).toBe(false);
+          expect(btn.classList.contains('is-reject-cc')).toBe(false);
+          expect(btn.classList.contains('is-reject-cd')).toBe(false);
+        }
+
+        // Verify reject CSS rules are injected without backdrop-filter and beat onboarding spotlight / fallen dimness
+        const css = head.findFirst((el) => el.id === 'bl-m0-hud-styles')!.textContent;
+        expect(css).not.toMatch(/backdrop-filter/i);
+        expect(css).toContain('@keyframes bl-skill-reject-shake');
+        expect(css).toContain('.bl-hud-skill-card.is-reject-oom');
+        expect(css).toContain('.bl-hud-skill-card.is-reject-cc');
+        expect(css).toContain('.bl-hud-skill-card.is-fallen.is-reject-cc');
+        expect(css).toContain('.bl-hud-skill-card.is-reject-cd');
+        expect(css).toContain('.bl-hud-skill-card.is-cc-locked.is-cc-root.is-reject-cd');
+        expect(css).toContain(
+          '.is-guide-pulse:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd)',
+        );
+
+        // 4. destroy() clears all 4 slot timers & reject classes and ignores subsequent calls
+        hud.flashSkillCastRejected('Q', 'oom');
+        hud.flashSkillCastRejected('W', 'fallen');
+        hud.flashSkillCastRejected('E', 'locked');
+        hud.flashSkillCastRejected('R', 'cd');
+        expect(vi.getTimerCount()).toBe(4);
+        hud.destroy();
+        expect(vi.getTimerCount()).toBe(0);
+        for (const btn of [qBtn, wBtn, eBtn, rBtn]) {
+          expect(btn.classList.contains('is-reject-oom')).toBe(false);
+          expect(btn.classList.contains('is-reject-cc')).toBe(false);
+          expect(btn.classList.contains('is-reject-cd')).toBe(false);
+        }
+        hud.flashSkillCastRejected('Q', 'oom');
+        expect(vi.getTimerCount()).toBe(0);
+        expect(qBtn.classList.contains('is-reject-oom')).toBe(false);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

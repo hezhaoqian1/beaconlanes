@@ -8,6 +8,7 @@ import type {
   UnitState,
 } from '../sim/contracts.ts';
 import { SIM_TICK_RATE } from '../sim/contracts.ts';
+import { DOCTRINE_PARAMS } from '../sim/core/doctrine.ts';
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import { getHeroBuildPaths, HERO_MAP } from '../data/heroes.ts';
 import type { ItemId } from '../data/items.ts';
@@ -39,6 +40,7 @@ export interface TowerWorksCardViewModel {
   readonly hp: number;
   readonly maxHp: number;
   readonly shield: number;
+  readonly shieldPct: number;
   readonly hpPct: number;
   readonly level: number;
   readonly wavesLeft: number;
@@ -65,6 +67,8 @@ export interface TowerWorksViewModel {
   readonly damagedCount: number;
   readonly ruinedCount: number;
   readonly rebuildingCount: number;
+  readonly fortifiedCount: number;
+  readonly hasFortifyCraft: boolean;
   readonly repairAllTowerIds: readonly EntityId[];
   readonly repairAllTotalCost: number;
   readonly lanes: readonly TowerWorksLaneGroup[];
@@ -75,6 +79,8 @@ export interface CompanionLaneRowViewModel {
   readonly name: string;
   readonly assignedLane: LaneId;
   readonly alive: boolean;
+  readonly hpPct: number;
+  readonly respawnSec: number;
   readonly accentHex: string;
 }
 
@@ -110,10 +116,14 @@ const TIER_REPAIR_PRIORITY: Readonly<Record<TowerTier, number>> = {
 };
 
 const CAMP_STYLE_ID = 'beaconlanes-prep-camp-style';
+const FORTIFY_REPAIR_SHIELD_SEC = Math.max(
+  1,
+  Math.round(DOCTRINE_PARAMS.fortifyRepairShieldTicks / SIM_TICK_RATE),
+);
 let activeCampCount = 0;
 
 function clamp(v: number, min: number, max: number): number {
-  if (v < min) return min;
+  if (Number.isNaN(v) || v < min) return min;
   if (v > max) return max;
   return v;
 }
@@ -127,6 +137,22 @@ function toHexColor(color: number | undefined, fallback: string): string {
     .padStart(6, '0')}`;
 }
 
+function computeCompanionHpPct(u: UnitState): number {
+  if (!u.alive) return 0;
+  const safeMaxHp = Number.isFinite(u.maxHp) && u.maxHp > 0 ? u.maxHp : 1;
+  const safeHp = Number.isFinite(u.hp) ? Math.max(0, u.hp) : 0;
+  return clamp(Math.round((safeHp / Math.max(1, safeMaxHp)) * 100), 1, 100);
+}
+
+function computeCompanionRespawnSec(u: UnitState): number {
+  if (u.alive) return 0;
+  const rawTicks =
+    typeof u.respawnTicks === 'number' && Number.isFinite(u.respawnTicks)
+      ? u.respawnTicks
+      : 0;
+  return Math.max(0, Math.ceil(rawTicks / SIM_TICK_RATE));
+}
+
 export function buildTowerWorksViewModel(
   view: SimWorldView,
   repairCost: number = CAMP_TOWER_REPAIR_COST,
@@ -136,6 +162,7 @@ export function buildTowerWorksViewModel(
   const gold = Math.floor(view.economy.gold);
   const canMaintain = view.phase === 'prep' || view.phase === 'wave';
   const isPrep = view.phase === 'prep';
+  const hasFortifyCraft = Boolean(view.doctrines?.active?.includes('fortify_craft'));
   const towersByLane = new Map<LaneId, UnitState[]>();
 
   let livingCount = 0;
@@ -143,6 +170,7 @@ export function buildTowerWorksViewModel(
   let damagedCount = 0;
   let ruinedCount = 0;
   let rebuildingCount = 0;
+  let fortifiedCount = 0;
   const damagedTowers: Array<{
     id: EntityId;
     ratio: number;
@@ -165,14 +193,20 @@ export function buildTowerWorksViewModel(
 
     if (u.alive) {
       livingCount += 1;
-      const visibleMaxHp = Math.max(1, Math.ceil(u.maxHp));
-      const visibleHp = Math.max(0, Math.ceil(u.hp));
+      const rawLv = u.towerLevel;
+      if (typeof rawLv === 'number' && Number.isFinite(rawLv) && Math.floor(rawLv) >= 2) {
+        fortifiedCount += 1;
+      }
+      const safeMaxHp = Number.isFinite(u.maxHp) && u.maxHp > 0 ? u.maxHp : 1;
+      const safeHp = Number.isFinite(u.hp) ? Math.max(0, u.hp) : 0;
+      const visibleMaxHp = Math.max(1, Math.ceil(safeMaxHp));
+      const visibleHp = Math.max(0, Math.ceil(safeHp));
       if (visibleHp < visibleMaxHp) {
         damagedCount += 1;
         damagedTowers.push({
           id: u.id,
-          ratio: u.hp / Math.max(1, u.maxHp),
-          hp: u.hp,
+          ratio: safeHp / Math.max(1, safeMaxHp),
+          hp: safeHp,
           tierPriority: u.towerTier ? TIER_REPAIR_PRIORITY[u.towerTier] : 0,
         });
       }
@@ -208,17 +242,29 @@ export function buildTowerWorksViewModel(
       if (!tw) {
         continue;
       }
-      const level = tw.towerLevel ?? 1;
+      const rawLv = tw.towerLevel;
+      const level =
+        typeof rawLv === 'number' && Number.isFinite(rawLv)
+          ? Math.max(1, Math.floor(rawLv))
+          : 1;
       const wavesLeft = tw.alive ? 0 : (tw.towerRebuildWavesLeft ?? 0);
       const status: 'alive' | 'ruined' | 'rebuilding' = tw.alive
         ? 'alive'
         : wavesLeft > 0
           ? 'rebuilding'
           : 'ruined';
-      const maxHp = Math.max(1, Math.ceil(tw.maxHp));
-      const hp = tw.alive ? Math.max(0, Math.ceil(tw.hp)) : 0;
-      const shield = tw.alive ? Math.ceil(Math.max(0, tw.shield)) : 0;
-      const hpPct = tw.alive ? Math.round(clamp((tw.hp / Math.max(1, tw.maxHp)) * 100, 0, 100)) : 0;
+      const safeMaxHp = Number.isFinite(tw.maxHp) && tw.maxHp > 0 ? tw.maxHp : 1;
+      const safeHp = Number.isFinite(tw.hp) ? Math.max(0, tw.hp) : 0;
+      const maxHp = Math.max(1, Math.ceil(safeMaxHp));
+      const hp = tw.alive ? Math.max(0, Math.ceil(safeHp)) : 0;
+      const rawShield = Number.isFinite(tw.shield) ? Math.max(0, tw.shield) : 0;
+      const shield = tw.alive ? Math.ceil(rawShield) : 0;
+      const shieldPct = tw.alive
+        ? clamp(Math.round((shield / Math.max(1, maxHp)) * 100), 0, 100)
+        : 0;
+      const hpPct = tw.alive
+        ? Math.round(clamp((safeHp / Math.max(1, safeMaxHp)) * 100, 0, 100))
+        : 0;
       const buildPct = status === 'rebuilding' ? (wavesLeft >= 2 ? 28 : 68) : 0;
       const upgradeCost = tw.alive ? getTowerUpgradeCost(level) : null;
 
@@ -231,6 +277,7 @@ export function buildTowerWorksViewModel(
         hp,
         maxHp,
         shield,
+        shieldPct,
         hpPct,
         level,
         wavesLeft,
@@ -270,6 +317,8 @@ export function buildTowerWorksViewModel(
     damagedCount,
     ruinedCount,
     rebuildingCount,
+    fortifiedCount,
+    hasFortifyCraft,
     repairAllTowerIds,
     repairAllTotalCost,
     lanes,
@@ -280,7 +329,7 @@ export function buildCompanionLaneViewModel(view: SimWorldView): CompanionLaneRo
   const rows: CompanionLaneRowViewModel[] = [];
   for (let i = 0; i < view.units.length; i++) {
     const u = view.units[i];
-    if (u.kind !== 'hero' || u.isPlayer || u.id === view.playerHeroId) {
+    if (u.kind !== 'hero' || u.team !== 'ally' || u.isPlayer || u.id === view.playerHeroId) {
       continue;
     }
     rows.push({
@@ -288,6 +337,8 @@ export function buildCompanionLaneViewModel(view: SimWorldView): CompanionLaneRo
       name: u.name || '随从英雄',
       assignedLane: u.assignedLane ?? u.lane ?? 'mid',
       alive: u.alive,
+      hpPct: computeCompanionHpPct(u),
+      respawnSec: computeCompanionRespawnSec(u),
       accentHex: toHexColor(u.accentColor, '#7fe0c8'),
     });
   }
@@ -527,18 +578,26 @@ const CAMP_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 .bl-camp-works-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
   color: #ffe094;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .bl-camp-works-summary {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   color: #a9d5ff;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 .bl-camp-works-legend {
   font-size: 10px;
@@ -619,6 +678,16 @@ const CAMP_CSS = `
   border: 1px solid rgba(132, 156, 214, 0.24);
   background: rgba(18, 27, 56, 0.78);
 }
+.bl-camp-tower-card.is-lv2 {
+  border-color: rgba(242, 198, 102, 0.62);
+  background: linear-gradient(180deg, rgba(36, 33, 56, 0.86), rgba(20, 27, 54, 0.84));
+  box-shadow: inset 0 1px 0 rgba(255, 227, 153, 0.14);
+}
+.bl-camp-tower-card.is-lv3 {
+  border-color: rgba(255, 232, 163, 0.86);
+  background: linear-gradient(180deg, rgba(52, 42, 58, 0.9), rgba(24, 28, 54, 0.88));
+  box-shadow: inset 0 1px 0 rgba(255, 243, 196, 0.28), 0 0 8px rgba(255, 224, 130, 0.22);
+}
 .bl-camp-tower-card.is-ruined {
   border-style: dashed;
   border-color: rgba(246, 198, 92, 0.7);
@@ -650,6 +719,19 @@ const CAMP_CSS = `
   background: rgba(242, 184, 75, 0.16);
   border: 1px solid rgba(242, 184, 75, 0.4);
   color: #ffd87a;
+}
+.bl-camp-lv-pill.is-lv2 {
+  background: rgba(242, 198, 102, 0.24);
+  border-color: rgba(246, 204, 108, 0.72);
+  color: #ffe399;
+  font-weight: 800;
+}
+.bl-camp-lv-pill.is-lv3 {
+  background: linear-gradient(180deg, rgba(242, 196, 92, 0.44), rgba(168, 118, 32, 0.46));
+  border-color: #fff0b3;
+  color: #fff7d6;
+  font-weight: 800;
+  box-shadow: 0 0 6px rgba(255, 224, 130, 0.34);
 }
 .bl-camp-state-pill {
   font-size: 9px;
@@ -693,6 +775,18 @@ const CAMP_CSS = `
 }
 .bl-camp-bar-fill.is-building {
   background: linear-gradient(90deg, #249fc4, #70eeff 72%, #ffe28c);
+}
+.bl-camp-bar-shield {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #5ce8f5 0%, #c8fbff 48%, #ffe99e 100%);
+  box-shadow: 0 0 4px rgba(132, 242, 255, 0.55);
+  transition: left 120ms linear, width 120ms linear;
+  pointer-events: none;
+}
+.bl-camp-bar-shield.is-hidden {
+  display: none;
 }
 .bl-camp-tower-actions {
   display: flex;
@@ -834,8 +928,22 @@ const CAMP_CSS = `
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   font-weight: 700;
   color: #e4eefc;
+}
+.bl-camp-companion-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.bl-camp-companion-label.is-low-hp {
+  color: #ffd479;
+}
+.bl-camp-companion-label.is-dead {
+  color: #c9b896;
 }
 .bl-camp-companion-dot {
   width: 8px;
@@ -845,6 +953,7 @@ const CAMP_CSS = `
 }
 .bl-camp-lane-switch {
   display: flex;
+  flex: 0 0 auto;
   gap: 4px;
 }
 .bl-camp-lane-btn {
@@ -893,6 +1002,7 @@ interface TowerWorkCardRefs {
   pillEl: HTMLSpanElement;
   hpTextEl: HTMLSpanElement;
   barFillEl: HTMLDivElement;
+  barShieldEl: HTMLDivElement;
   actionsEl: HTMLDivElement;
   repairBtn: HTMLButtonElement;
   upgradeBtn: HTMLButtonElement;
@@ -942,6 +1052,7 @@ export class PrepCampOverlay {
   private currentRepairAllIds: EntityId[] = [];
   private repairCost = CAMP_TOWER_REPAIR_COST;
   private repairHeal = CAMP_TOWER_REPAIR_HEAL;
+  private hasFortifyCraft = false;
   private waveInterestMult = 1;
   private selectedFilter: ShopFilter = 'recommended';
   private selectedItemId: ItemId | null = null;
@@ -1066,7 +1177,7 @@ export class PrepCampOverlay {
     worksTitleRow.append(worksTitle, this.worksSummaryEl);
     this.worksLegendEl = document.createElement('div');
     this.worksLegendEl.className = 'bl-camp-works-legend';
-    this.worksLegendEl.textContent = `修缮 ${this.repairCost}g(+${this.repairHeal}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
+    this.worksLegendEl.textContent = this.formatWorksLegendText();
 
     this.worksBatchRowEl = document.createElement('div');
     this.worksBatchRowEl.className = 'bl-camp-works-batch-row is-hidden';
@@ -1078,6 +1189,7 @@ export class PrepCampOverlay {
     this.repairAllBtn.className = 'bl-camp-batch-btn';
     this.repairAllBtn.dataset.testid = 'camp-repair-all-btn';
     this.repairAllBtn.textContent = '一键修残塔';
+    this.repairAllBtn.title = this.formatRepairAllTitle();
     this.bindListener(this.repairAllBtn, 'click', () => {
       if (this.destroyed || this.repairAllBtn.disabled || this.currentRepairAllIds.length === 0) {
         return;
@@ -1204,6 +1316,9 @@ export class PrepCampOverlay {
     if (this.destroyed) {
       return;
     }
+    this.repairCost = CAMP_TOWER_REPAIR_COST;
+    this.repairHeal = CAMP_TOWER_REPAIR_HEAL;
+    this.hasFortifyCraft = false;
     this.waveInterestMult = 1;
     this.selectedFilter = 'recommended';
     this.selectedItemId = null;
@@ -1222,6 +1337,10 @@ export class PrepCampOverlay {
     this.worksCardRefs.clear();
     this.companionRowRefs.clear();
     this.currentRepairAllIds = [];
+    this.worksSummaryEl.textContent = '存活 9/9';
+    this.worksSummaryEl.title = '';
+    this.worksLegendEl.textContent = this.formatWorksLegendText();
+    this.repairAllBtn.title = this.formatRepairAllTitle();
     this.worksBatchRowEl.classList.add('is-hidden');
     this.worksScrollEl.textContent = '';
     this.companionsListEl.textContent = '';
@@ -1324,14 +1443,23 @@ export class PrepCampOverlay {
     const primaryIntelLane = activeIntel ? activeIntel.primaryLane : null;
     this.renderCampWaveIntel(activeIntel);
 
-    let worksPreKey = `${view.phase}|${gold}|${view.activeLanes.join(',')}`;
+    const hasFortifyCraft = activeDoctrines.includes('fortify_craft');
+    let worksPreKey = `${view.phase}|${gold}|${hasFortifyCraft ? 1 : 0}|${view.activeLanes.join(',')}`;
     let compPreKey = `${view.activeLanes.join(',')}|${primaryIntelLane ?? ''}`;
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       if (u.kind === 'tower' && u.team === 'ally') {
-        worksPreKey += `;${u.id}:${u.alive ? 1 : 0}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:s${Math.ceil(Math.max(0, u.shield))}:${u.towerLevel ?? 1}:${u.towerRebuildWavesLeft ?? 0}`;
+        const safeShield = Number.isFinite(u.shield) ? Math.max(0, u.shield) : 0;
+        worksPreKey += `;${u.id}:${u.alive ? 1 : 0}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:s${Math.ceil(safeShield)}:${u.towerLevel ?? 1}:${u.towerRebuildWavesLeft ?? 0}`;
       } else if (u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== view.playerHeroId) {
-        compPreKey += `;${u.id}:${u.assignedLane ?? u.lane ?? 'mid'}:${u.alive ? 1 : 0}`;
+        let compVitalKey: string;
+        if (u.alive) {
+          const pct = computeCompanionHpPct(u);
+          compVitalKey = pct <= 55 ? `H${pct}` : 'OK';
+        } else {
+          compVitalKey = `D${computeCompanionRespawnSec(u)}`;
+        }
+        compPreKey += `;${u.id}:${u.assignedLane ?? u.lane ?? 'mid'}:${compVitalKey}`;
       }
     }
 
@@ -1354,7 +1482,10 @@ export class PrepCampOverlay {
       this.companionsWrapEl.classList.toggle('is-hidden', !showCompanions);
       if (showCompanions) {
         const compKey = `${view.activeLanes.join(',')}|${primaryIntelLane ?? ''}|${companions
-          .map((c) => `${c.heroId}:${c.name}:${c.accentHex}:${c.assignedLane}:${c.alive ? 1 : 0}`)
+          .map(
+            (c) =>
+              `${c.heroId}:${c.name}:${c.accentHex}:${c.assignedLane}:${c.alive ? (c.hpPct <= 55 ? `H${c.hpPct}` : 'OK') : `D${c.respawnSec}`}`,
+          )
           .join('|')}`;
         if (compKey !== this.lastCompanionsKey) {
           this.lastCompanionsKey = compKey;
@@ -1377,7 +1508,8 @@ export class PrepCampOverlay {
     }
     this.repairCost = nextCost;
     this.repairHeal = nextHeal;
-    this.worksLegendEl.textContent = `修缮 ${this.repairCost}g(+${this.repairHeal}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
+    this.worksLegendEl.textContent = this.formatWorksLegendText();
+    this.repairAllBtn.title = this.formatRepairAllTitle();
     this.lastWorksPreKey = '';
     this.lastWorksKey = '';
   }
@@ -1421,16 +1553,27 @@ export class PrepCampOverlay {
     }
   }
 
+  private formatWorksLegendText(): string {
+    const shieldTag = this.hasFortifyCraft ? `+${DOCTRINE_PARAMS.fortifyRepairShield}盾` : '';
+    return `修缮 ${this.repairCost}g(+${this.repairHeal}${shieldTag}) · 加固 120/240g · 重建 ${CAMP_TOWER_REBUILD_COST}g(2波)`;
+  }
+
+  private formatRepairAllTitle(): string {
+    return this.hasFortifyCraft
+      ? `按最残优先一键修缮（每塔 ${this.repairCost}g：+${this.repairHeal}生命 +${DOCTRINE_PARAMS.fortifyRepairShield}盾）`
+      : `按最残优先一键修缮（每塔 ${this.repairCost}g：+${this.repairHeal}生命）`;
+  }
+
   private computeWorksKey(vm: TowerWorksViewModel): string {
     const parts: string[] = [
-      `${vm.phase}|${vm.gold}|${vm.livingCount}/${vm.totalCount}|d${vm.damagedCount}|r${vm.ruinedCount}|b${vm.rebuildingCount}|all:${vm.repairAllTowerIds.join(',')}`,
+      `${vm.phase}|${vm.gold}|${vm.livingCount}/${vm.totalCount}|f${vm.fortifiedCount}|fc${vm.hasFortifyCraft ? 1 : 0}|d${vm.damagedCount}|r${vm.ruinedCount}|b${vm.rebuildingCount}|all:${vm.repairAllTowerIds.join(',')}`,
     ];
     for (let l = 0; l < vm.lanes.length; l++) {
       const grp = vm.lanes[l];
       for (let t = 0; t < grp.towers.length; t++) {
         const c = grp.towers[t];
         parts.push(
-          `${c.towerId}:${c.status}:${c.hp}/${c.maxHp}:s${c.shield}:L${c.level}:W${c.wavesLeft}:${c.canRepair ? 1 : 0}${c.canUpgrade ? 1 : 0}${c.canRebuild ? 1 : 0}`,
+          `${c.towerId}:${c.status}:${c.hp}/${c.maxHp}:s${c.shield}(${c.shieldPct}):L${c.level}:W${c.wavesLeft}:${c.canRepair ? 1 : 0}${c.canUpgrade ? 1 : 0}${c.canRebuild ? 1 : 0}`,
         );
       }
     }
@@ -1478,7 +1621,9 @@ export class PrepCampOverlay {
         barTrack.className = 'bl-camp-bar-track';
         const barFillEl = document.createElement('div');
         barFillEl.className = 'bl-camp-bar-fill';
-        barTrack.append(barFillEl);
+        const barShieldEl = document.createElement('div');
+        barShieldEl.className = 'bl-camp-bar-shield is-hidden';
+        barTrack.append(barFillEl, barShieldEl);
 
         const actionsEl = document.createElement('div');
         actionsEl.className = 'bl-camp-tower-actions';
@@ -1515,6 +1660,7 @@ export class PrepCampOverlay {
           pillEl,
           hpTextEl,
           barFillEl,
+          barShieldEl,
           actionsEl,
           repairBtn,
           upgradeBtn,
@@ -1528,12 +1674,19 @@ export class PrepCampOverlay {
   }
 
   private renderTowerWorks(vm: TowerWorksViewModel): void {
+    this.hasFortifyCraft = vm.hasFortifyCraft;
+    this.worksLegendEl.textContent = this.formatWorksLegendText();
+
     const summaryParts: string[] = [`存活 ${vm.livingCount}/${vm.totalCount}`];
     if (vm.rebuildingCount > 0) summaryParts.push(`施工 ${vm.rebuildingCount}`);
     if (vm.ruinedCount > 0) summaryParts.push(`待建 ${vm.ruinedCount}`);
-    this.worksSummaryEl.textContent = summaryParts.join(' · ');
+    if (vm.fortifiedCount > 0) summaryParts.push(`加固 ${vm.fortifiedCount}座`);
+    const summaryText = summaryParts.join(' · ');
+    this.worksSummaryEl.textContent = summaryText;
+    this.worksSummaryEl.title = summaryText;
 
     this.currentRepairAllIds = [...vm.repairAllTowerIds];
+    this.repairAllBtn.title = this.formatRepairAllTitle();
     const showBatchRepair = vm.damagedCount > 0 && (vm.phase === 'prep' || vm.phase === 'wave');
     this.worksBatchRowEl.classList.toggle('is-hidden', !showBatchRepair);
     if (showBatchRepair) {
@@ -1577,11 +1730,18 @@ export class PrepCampOverlay {
           continue;
         }
         ref.nameEl.textContent = c.name;
+        ref.cardEl.classList.toggle('is-lv2', c.status === 'alive' && c.level === 2);
+        ref.cardEl.classList.toggle('is-lv3', c.status === 'alive' && c.level >= 3);
         ref.cardEl.classList.toggle('is-building', c.status === 'rebuilding');
         ref.cardEl.classList.toggle('is-ruined', c.status === 'ruined');
 
         if (c.status === 'alive') {
-          ref.pillEl.className = 'bl-camp-lv-pill';
+          ref.pillEl.className =
+            c.level >= 3
+              ? 'bl-camp-lv-pill is-lv3'
+              : c.level === 2
+                ? 'bl-camp-lv-pill is-lv2'
+                : 'bl-camp-lv-pill';
           ref.pillEl.textContent = `Lv.${c.level}`;
           ref.hpTextEl.textContent =
             c.shield > 0 ? `${c.hp} (+${c.shield}) / ${c.maxHp}` : `${c.hp} / ${c.maxHp}`;
@@ -1593,10 +1753,30 @@ export class PrepCampOverlay {
                 : 'bl-camp-bar-fill';
           ref.barFillEl.style.width = `${c.hpPct}%`;
 
+          const showShield = c.shieldPct > 0;
+          ref.barShieldEl.classList.toggle('is-hidden', !showShield);
+          if (showShield) {
+            const shieldLeft = Math.max(0, Math.min(c.hpPct, 100 - c.shieldPct));
+            ref.barShieldEl.style.left = `${shieldLeft}%`;
+            ref.barShieldEl.style.width = `${c.shieldPct}%`;
+          } else {
+            ref.barShieldEl.style.left = '0%';
+            ref.barShieldEl.style.width = '0%';
+          }
+
           ref.actionsEl.classList.remove('is-hidden');
           ref.repairBtn.classList.remove('is-hidden');
           ref.repairBtn.disabled = !c.canRepair;
           ref.repairBtn.textContent = c.hp >= c.maxHp ? '满血' : `修缮 ${c.repairCost}g`;
+          const shieldTitleNote = vm.hasFortifyCraft
+            ? ` +${DOCTRINE_PARAMS.fortifyRepairShield}盾`
+            : '';
+          ref.repairBtn.title =
+            c.hp >= c.maxHp
+              ? `满血无需修缮（修缮 ${c.repairCost}g：+${this.repairHeal}生命${shieldTitleNote}）`
+              : vm.hasFortifyCraft
+                ? `修缮 ${c.repairCost}g：回复 +${this.repairHeal} 生命 +${DOCTRINE_PARAMS.fortifyRepairShield}盾（${FORTIFY_REPAIR_SHIELD_SEC}s 紧急加固）`
+                : `修缮 ${c.repairCost}g：回复 +${this.repairHeal} 生命`;
 
           ref.upgradeBtn.classList.remove('is-hidden');
           ref.upgradeBtn.disabled = !c.canUpgrade;
@@ -1611,6 +1791,9 @@ export class PrepCampOverlay {
           ref.hpTextEl.textContent = `${c.buildPct}%`;
           ref.barFillEl.className = 'bl-camp-bar-fill is-building';
           ref.barFillEl.style.width = `${c.buildPct}%`;
+          ref.barShieldEl.classList.add('is-hidden');
+          ref.barShieldEl.style.left = '0%';
+          ref.barShieldEl.style.width = '0%';
 
           ref.actionsEl.classList.add('is-hidden');
           ref.buildNoteEl.classList.remove('is-hidden');
@@ -1621,6 +1804,9 @@ export class PrepCampOverlay {
           ref.hpTextEl.textContent = `0 / ${c.maxHp}`;
           ref.barFillEl.className = 'bl-camp-bar-fill';
           ref.barFillEl.style.width = '0%';
+          ref.barShieldEl.classList.add('is-hidden');
+          ref.barShieldEl.style.left = '0%';
+          ref.barShieldEl.style.width = '0%';
 
           ref.actionsEl.classList.remove('is-hidden');
           ref.repairBtn.classList.add('is-hidden');
@@ -1660,6 +1846,7 @@ export class PrepCampOverlay {
       dotEl.className = 'bl-camp-companion-dot';
       dotEl.style.background = c.accentHex;
       const labelEl = document.createElement('span');
+      labelEl.className = 'bl-camp-companion-label';
       nameWrap.append(dotEl, labelEl);
 
       const switchWrap = document.createElement('span');
@@ -1754,8 +1941,19 @@ export class PrepCampOverlay {
       if (!ref) {
         continue;
       }
+      const isLowHp = c.alive && c.hpPct <= 35;
       ref.dotEl.style.background = c.accentHex;
-      ref.labelEl.textContent = `${c.name}${c.alive ? '' : '（重聚中）'}`;
+      ref.dotEl.style.opacity = c.alive ? '1' : '0.45';
+      ref.labelEl.classList.toggle('is-low-hp', isLowHp);
+      ref.labelEl.classList.toggle('is-dead', !c.alive);
+      if (!c.alive) {
+        ref.labelEl.textContent =
+          c.respawnSec > 0 ? `${c.name}（重聚 ${c.respawnSec}s）` : `${c.name}（重聚中）`;
+      } else if (c.hpPct <= 55) {
+        ref.labelEl.textContent = `${c.name} · ${c.hpPct}%`;
+      } else {
+        ref.labelEl.textContent = c.name;
+      }
       for (const [lane, btn] of ref.laneBtns) {
         const isPrimary = primaryIntelLane === lane;
         btn.classList.toggle('is-active', c.assignedLane === lane);

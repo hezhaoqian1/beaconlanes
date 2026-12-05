@@ -76,6 +76,8 @@ export interface SkillCardSpec {
   unlockLevel?: number;
 }
 
+export type SkillCastRejectReason = 'fallen' | 'locked' | 'cc' | 'root' | 'cd' | 'oom';
+
 export interface M0HudCallbacks {
   onCastSkill: (slot: SkillSlot) => void;
   onStartWaveEarly: () => void;
@@ -237,6 +239,11 @@ const LANE_LABELS: Readonly<Record<LaneId, string>> = {
   right: '右翼',
 };
 const TOWER_TIERS: readonly TowerTier[] = ['outer', 'wall', 'inner'];
+const TOWER_TIER_REPAIR_PRIORITY: Readonly<Record<TowerTier, number>> = {
+  inner: 3,
+  wall: 2,
+  outer: 1,
+};
 const TIER_SHORT_LABELS: Readonly<Record<TowerTier, string>> = {
   outer: '前',
   wall: '墙',
@@ -251,6 +258,7 @@ const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
 ];
 
 const SKILL_SLOTS: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
+const SKILL_REJECT_FLASH_MS = 220;
 const PLAYER_STATUS_MAX_PILLS = 5;
 const SHIELD_ACTIVE_EPSILON = 1e-9;
 
@@ -570,6 +578,20 @@ const HUD_CSS = `
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.bl-hud-beacon-block.is-interactive {
+  cursor: pointer;
+  padding: 3px 5px;
+  margin: -3px -5px;
+  border-radius: 6px;
+  transition: background 120ms ease, filter 120ms ease;
+}
+.bl-hud-beacon-block.is-interactive:hover {
+  background: rgba(242, 184, 75, 0.12);
+  filter: brightness(1.08);
+}
+.bl-hud-beacon-block.is-interactive:not(.is-under-attack):hover .bl-hud-bar-track {
+  border-color: rgba(255, 224, 138, 0.68);
 }
 .bl-hud-beacon-head {
   display: flex;
@@ -1021,6 +1043,44 @@ const HUD_CSS = `
   filter: saturate(0.22) brightness(0.72);
   opacity: 0.76;
   cursor: not-allowed;
+}
+@keyframes bl-skill-reject-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  22% {
+    transform: translateX(-3px);
+  }
+  50% {
+    transform: translateX(3px);
+  }
+  76% {
+    transform: translateX(-2px);
+  }
+}
+.bl-hud-skill-card.is-reject-oom {
+  border-color: #6ecbff;
+  box-shadow: 0 0 0 1.5px rgba(96, 198, 255, 0.82), 0 0 14px rgba(88, 180, 255, 0.48);
+  animation: bl-skill-reject-shake 220ms ease-out;
+}
+.bl-hud-skill-card.is-reject-cc {
+  border-color: #ff5b73;
+  box-shadow: 0 0 0 1.5px rgba(255, 89, 114, 0.82), 0 0 14px rgba(255, 128, 72, 0.44);
+  animation: bl-skill-reject-shake 220ms ease-out;
+}
+.bl-hud-skill-card.is-cc-root.is-reject-cc {
+  border-color: #ffba49;
+  box-shadow: 0 0 0 1.5px rgba(245, 166, 35, 0.86), 0 0 14px rgba(245, 166, 35, 0.42);
+}
+.bl-hud-skill-card.is-fallen.is-reject-cc {
+  filter: saturate(0.72) brightness(0.9);
+  opacity: 0.92;
+}
+.bl-hud-skill-card.is-reject-cd,
+.bl-hud-skill-card.is-cc-locked.is-cc-root.is-reject-cd {
+  border-color: rgba(178, 194, 224, 0.78);
+  box-shadow: 0 0 0 1px rgba(178, 194, 224, 0.54), 0 0 10px rgba(146, 164, 202, 0.28);
+  animation: bl-skill-reject-shake 220ms ease-out;
 }
 .bl-hud-skill-top {
   width: 100%;
@@ -2733,7 +2793,7 @@ const HUD_CSS = `
   transition: border-color 160ms ease, opacity 160ms ease;
 }
 /* Non-wobbling golden spotlight pulse on real HUD targets (Q/F, Repair, hottest Lane pill) */
-.is-guide-pulse:not(.is-cc-locked):not(.is-fallen) {
+.is-guide-pulse:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd) {
   border-color: #ffe07d !important;
   box-shadow: 0 0 0 1.5px rgba(255, 224, 125, 0.88), 0 0 18px rgba(242, 184, 75, 0.75) !important;
   animation: bl-guide-glow 1.15s ease-in-out infinite !important;
@@ -3187,6 +3247,15 @@ export class M0Hud {
     E: -1,
     R: -1,
   };
+  private readonly skillRejectTimers: Record<
+    SkillSlot,
+    ReturnType<typeof setTimeout> | number | null
+  > = {
+    Q: null,
+    W: null,
+    E: null,
+    R: null,
+  };
   private readonly observedMaxCdTicks: Record<SkillSlot, number>;
   private lastCampBtnText = '营市·修塔 B';
   private lastShopReady = false;
@@ -3204,6 +3273,7 @@ export class M0Hud {
   private lastPhaseIsWave: boolean | null = null;
   private lastGoldText = '';
   private lastKdaText = '';
+  private currentBeaconPos: Vec2 | null = null;
   private lastBeaconHpText = '';
   private lastBeaconHpWidth = '';
   private lastBeaconLow: boolean | null = null;
@@ -3449,7 +3519,25 @@ export class M0Hud {
     statsRow.append(this.goldEl, this.kdaEl);
 
     this.beaconBlockEl = document.createElement('div');
-    this.beaconBlockEl.className = 'bl-hud-beacon-block';
+    this.beaconBlockEl.className = this.callbacks.onFocusPoint
+      ? 'bl-hud-beacon-block is-interactive'
+      : 'bl-hud-beacon-block';
+    this.beaconBlockEl.dataset.testid = 'hud-beacon-block';
+    if (this.callbacks.onFocusPoint) {
+      this.beaconBlockEl.title = '点击切镜回看烽火台';
+      this.beaconBlockEl.setAttribute('role', 'button');
+      this.swallowPointerDown(this.beaconBlockEl);
+      this.bindListener(this.beaconBlockEl, 'click', () => {
+        this.beaconBlockEl.blur();
+        if (this.currentBeaconPos !== null) {
+          this.notifyOnboardingAction('focused_lane');
+          this.callbacks.onFocusPoint?.({
+            x: this.currentBeaconPos.x,
+            y: this.currentBeaconPos.y,
+          });
+        }
+      });
+    }
     const beaconHead = document.createElement('div');
     beaconHead.className = 'bl-hud-beacon-head';
     const beaconTitle = document.createElement('span');
@@ -4406,6 +4494,60 @@ export class M0Hud {
     refs.nameOverride = nameOverride && nameOverride.trim() !== '' ? nameOverride : null;
   }
 
+  flashSkillCastRejected(slot: SkillSlot, reason: SkillCastRejectReason): void {
+    if (this.destroyed) {
+      return;
+    }
+    const refs = this.skillCards[slot];
+    if (!refs) {
+      return;
+    }
+    let rejectClass: 'is-reject-oom' | 'is-reject-cc' | 'is-reject-cd';
+    switch (reason) {
+      case 'oom':
+        rejectClass = 'is-reject-oom';
+        break;
+      case 'cc':
+      case 'root':
+      case 'fallen':
+        rejectClass = 'is-reject-cc';
+        break;
+      case 'cd':
+      case 'locked':
+        rejectClass = 'is-reject-cd';
+        break;
+    }
+    const prevTimer = this.skillRejectTimers[slot];
+    if (prevTimer !== null) {
+      clearTimeout(prevTimer);
+      this.skillRejectTimers[slot] = null;
+    }
+    refs.button.classList.remove('is-reject-oom', 'is-reject-cc', 'is-reject-cd');
+    refs.button.classList.add(rejectClass);
+    this.skillRejectTimers[slot] = setTimeout(() => {
+      this.skillRejectTimers[slot] = null;
+      if (!this.destroyed) {
+        refs.button.classList.remove('is-reject-oom', 'is-reject-cc', 'is-reject-cd');
+      }
+    }, SKILL_REJECT_FLASH_MS);
+  }
+
+  private clearAllSkillRejectFeedback(): void {
+    for (let i = 0; i < SKILL_SLOTS.length; i++) {
+      const slot = SKILL_SLOTS[i];
+      const timer = this.skillRejectTimers[slot];
+      if (timer !== null) {
+        clearTimeout(timer);
+        this.skillRejectTimers[slot] = null;
+      }
+      this.skillCards[slot]?.button.classList.remove(
+        'is-reject-oom',
+        'is-reject-cc',
+        'is-reject-cd',
+      );
+    }
+  }
+
   reset(): void {
     if (this.destroyed) {
       return;
@@ -4437,6 +4579,7 @@ export class M0Hud {
     this.endMinimapDrag(false);
     this.minimapPingPos = null;
     this.minimapPingTick = -99999;
+    this.currentBeaconPos = null;
     this.lastBeaconHitTick = -999999;
     this.lastBeaconUnderAttack = false;
     this.beaconBlockEl.classList.remove('is-under-attack');
@@ -4489,6 +4632,7 @@ export class M0Hud {
         );
       }
     }
+    this.clearAllSkillRejectFeedback();
     for (let i = 0; i < SKILL_SLOTS.length; i++) {
       const slot = SKILL_SLOTS[i];
       this.prevCooldownTicks[slot] = 0;
@@ -5223,7 +5367,9 @@ export class M0Hud {
     let activeBeast: UnitState | null = null;
     let maxBeastBuffTicks = 0;
     let damagedTower: UnitState | null = null;
-    let worstTowerRatio = 1;
+    let worstTowerRatio = Infinity;
+    let worstTowerHp = Infinity;
+    let worstTowerPriority = -1;
     let rebuildReadyTower: UnitState | null = null;
     let rebuildWaitingTower: UnitState | null = null;
     const towers = this.hudTowersScratch;
@@ -5250,11 +5396,27 @@ export class M0Hud {
       }
       if (u.kind === 'tower') {
         towers.push(u);
-        if (u.alive && u.maxHp > 0 && Math.ceil(u.hp) < Math.ceil(u.maxHp)) {
-          const ratio = u.hp / u.maxHp;
-          if (ratio < worstTowerRatio) {
-            worstTowerRatio = ratio;
+        if (
+          u.team === 'ally' &&
+          u.alive &&
+          u.maxHp > 0 &&
+          Math.ceil(u.hp) < Math.ceil(u.maxHp)
+        ) {
+          const ratio = u.hp / Math.max(1, u.maxHp);
+          const prio = u.towerTier ? (TOWER_TIER_REPAIR_PRIORITY[u.towerTier] ?? 0) : 0;
+          const isMoreUrgent =
+            damagedTower === null ||
+            ratio < worstTowerRatio - 1e-4 ||
+            (Math.abs(ratio - worstTowerRatio) <= 1e-4 &&
+              (u.hp < worstTowerHp - 1e-4 ||
+                (Math.abs(u.hp - worstTowerHp) <= 1e-4 &&
+                  (prio > worstTowerPriority ||
+                    (prio === worstTowerPriority && u.id < damagedTower.id)))));
+          if (isMoreUrgent) {
             damagedTower = u;
+            worstTowerRatio = ratio;
+            worstTowerHp = u.hp;
+            worstTowerPriority = prio;
           }
         } else if (!u.alive) {
           const wavesLeft = u.towerRebuildWavesLeft ?? 0;
@@ -5333,6 +5495,8 @@ export class M0Hud {
     }
     this.endMinimapDrag(false);
     this.clearCopySeedFeedback();
+    this.clearAllSkillRejectFeedback();
+    this.currentBeaconPos = null;
     this.destroyed = true;
 
     if (this.bannerHideTimer !== null && typeof window !== 'undefined') {
@@ -5463,6 +5627,17 @@ export class M0Hud {
     }
 
     if (beacon) {
+      if (Number.isFinite(beacon.pos.x) && Number.isFinite(beacon.pos.y)) {
+        if (
+          this.currentBeaconPos === null ||
+          this.currentBeaconPos.x !== beacon.pos.x ||
+          this.currentBeaconPos.y !== beacon.pos.y
+        ) {
+          this.currentBeaconPos = { x: beacon.pos.x, y: beacon.pos.y };
+        }
+      } else {
+        this.currentBeaconPos = null;
+      }
       const hp = Math.max(0, Math.ceil(beacon.hp));
       const maxHp = Math.max(1, Math.ceil(beacon.maxHp));
       const pct = clamp((beacon.hp / maxHp) * 100, 0, 100);
@@ -5490,9 +5665,12 @@ export class M0Hud {
         this.lastBeaconUnderAttack = underAttack;
         this.beaconBlockEl.classList.toggle('is-under-attack', underAttack);
       }
-    } else if (this.lastBeaconUnderAttack) {
-      this.lastBeaconUnderAttack = false;
-      this.beaconBlockEl.classList.remove('is-under-attack');
+    } else {
+      this.currentBeaconPos = null;
+      if (this.lastBeaconUnderAttack) {
+        this.lastBeaconUnderAttack = false;
+        this.beaconBlockEl.classList.remove('is-under-attack');
+      }
     }
 
     // Update live tower HP & rebuild matrix grouped by lane & tier
@@ -5769,8 +5947,12 @@ export class M0Hud {
       this.currentRepairTowerId = damagedTower.id;
       const tag = formatTowerTag(damagedTower);
       const hpPct = Math.max(1, Math.round((damagedTower.hp / Math.max(1, damagedTower.maxHp)) * 100));
+      const hasFortifyCraft = Boolean(view.doctrines?.active?.includes('fortify_craft'));
+      const fortifyHint = hasFortifyCraft
+        ? ` · 筑城+${DOCTRINE_PARAMS.fortifyRepairShield}盾`
+        : '';
       const nextText = `修${tag} ${this.repairCost}g H`;
-      const nextTitle = `按 H 或点击花费 ${this.repairCost}g 紧急修缮${tag}（+${this.repairHeal} 耐久，当前 ${hpPct}%）`;
+      const nextTitle = `按 H 或点击花费 ${this.repairCost}g 紧急修缮${tag}（+${this.repairHeal} 耐久，当前 ${hpPct}%）${fortifyHint}`;
       if (nextText !== this.lastRepairBtnText) {
         this.lastRepairBtnText = nextText;
         this.repairBtn.textContent = nextText;

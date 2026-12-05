@@ -29,6 +29,7 @@ const DOCTRINE_SOURCE_AMBUSH_HASTE: EntityId = -9105;
 const DOCTRINE_SOURCE_GROVE_TOWER_HEAL: EntityId = -9107;
 const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
 const MAX_STARBURN_CHAIN_RINGS_PER_FRAME = 6;
+const CROWN_SHATTER_VULN_TICKS = 2 * SIM_TICK_RATE;
 
 function parseHexColor(hex: string, fallback: number): number {
   if (!/^#?[0-9a-fA-F]{6}$/.test(hex)) {
@@ -522,6 +523,7 @@ export class BattlefieldRenderer {
   private readonly presentUnitIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitPositions = new Map<EntityId, Vec2>();
+  private readonly aliveUnitIds = new Set<EntityId>();
   private readonly aliveEnemyPositionsScratch: Vec2[] = [];
   private readonly allyUnitIds = new Set<EntityId>();
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
@@ -534,6 +536,8 @@ export class BattlefieldRenderer {
   private readonly trackedDetonationZones = new Map<EntityId, TrackedDetonationZone>();
   private readonly activeZoneIdsScratch = new Set<EntityId>();
   private readonly seenCalloutZoneIds = new Set<EntityId>();
+  private readonly crownShatterStartByBossId = new Map<EntityId, number>();
+  private readonly crownShatterUntilByBossId = new Map<EntityId, number>();
   private readonly laneLeakThresholdY: Record<LaneId, number> = {
     left: Infinity,
     mid: Infinity,
@@ -548,6 +552,7 @@ export class BattlefieldRenderer {
 
   private staticLayoutKey = '';
   private prevPlayerLevel: number | null = null;
+  private lastBeaconHitTick = -99999;
   private lastBeaconHitRingTick = -999999;
   private lastBeaconAlertTextTick = -999999;
   private elapsedTime = 0;
@@ -625,11 +630,13 @@ export class BattlefieldRenderer {
     this.floatSpawnsThisFrame = 0;
     this.urgentOverwriteCursor = 0;
     this.unitPositions.clear();
+    this.aliveUnitIds.clear();
     this.allyUnitIds.clear();
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
     this.prevPlayerLevel = null;
+    this.lastBeaconHitTick = -99999;
     this.lastBeaconHitRingTick = -999999;
     this.lastBeaconAlertTextTick = -999999;
     this.heroFacings.clear();
@@ -638,6 +645,8 @@ export class BattlefieldRenderer {
     this.prevAmbushHasteIds.clear();
     this.trackedDetonationZones.clear();
     this.activeZoneIdsScratch.clear();
+    this.crownShatterStartByBossId.clear();
+    this.crownShatterUntilByBossId.clear();
 
     for (let i = 0; i < this.effects.length; i++) {
       this.effects[i].active = false;
@@ -784,12 +793,16 @@ export class BattlefieldRenderer {
 
     // Cache unit positions, ally membership & hero facing for event VFX lookups
     this.unitPositions.clear();
+    this.aliveUnitIds.clear();
     this.aliveEnemyPositionsScratch.length = 0;
     this.allyUnitIds.clear();
     this.heroFacings.clear();
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       this.unitPositions.set(u.id, u.pos);
+      if (u.alive) {
+        this.aliveUnitIds.add(u.id);
+      }
       if (u.team === 'ally') {
         this.allyUnitIds.add(u.id);
       } else if (u.alive) {
@@ -798,6 +811,9 @@ export class BattlefieldRenderer {
       if (u.kind === 'hero') {
         this.heroFacings.set(u.id, u.facing);
       }
+    }
+    if (view.phase !== 'wave') {
+      this.lastBeaconHitTick = -99999;
     }
 
     // Build static background once per layout/seed
@@ -988,7 +1004,7 @@ export class BattlefieldRenderer {
       this.drawAstralAltar(altarView, minX, maxX, minY, maxY);
     }
     this.drawPrepRiftBeacon(view, upcomingIntel, altarView);
-    this.drawZones(view.zones, minX, maxX, minY, maxY);
+    this.drawZones(view.zones, view.tick, minX, maxX, minY, maxY);
     if (aimPreview !== null) {
       this.drawAimPreview(aimPreview);
     }
@@ -1022,9 +1038,14 @@ export class BattlefieldRenderer {
       if (unit.alive && unit.team !== 'ally') {
         aliveEnemies.push(unit);
       }
+      if (unit.id === view.beaconId) {
+        beaconUnit = unit;
+      }
       switch (unit.kind) {
         case 'beacon':
-          beaconUnit = unit;
+          if (beaconUnit === null) {
+            beaconUnit = unit;
+          }
           break;
         case 'tower':
           towers.push(unit);
@@ -1047,6 +1068,21 @@ export class BattlefieldRenderer {
     }
 
     this.computeLaneLeakThresholds(view.activeLanes, towers);
+    if (this.crownShatterUntilByBossId.size > 0) {
+      for (const bossId of this.crownShatterUntilByBossId.keys()) {
+        let bossAlive = false;
+        for (let i = 0; i < elitesOrBosses.length; i++) {
+          if (elitesOrBosses[i].id === bossId && elitesOrBosses[i].kind === 'boss') {
+            bossAlive = true;
+            break;
+          }
+        }
+        if (!bossAlive) {
+          this.crownShatterStartByBossId.delete(bossId);
+          this.crownShatterUntilByBossId.delete(bossId);
+        }
+      }
+    }
 
     this.seenLabelIdsScratch.clear();
     this.minionShadowUsed = 0;
@@ -1082,7 +1118,7 @@ export class BattlefieldRenderer {
           this.drawStarburnOverlay(m, stacks, m.pos.y - Math.max(m.radius * 1.72, 24) - 18);
         }
       }
-      if (m.team === 'enemy' && m.lane !== null && m.pos.y >= this.laneLeakThresholdY[m.lane]) {
+      if (this.isLeakingEnemy(m, altarView)) {
         this.drawLeakingEnemyMarker(m);
       }
     }
@@ -1091,14 +1127,14 @@ export class BattlefieldRenderer {
       if (b.pos.x < minX || b.pos.x > maxX || b.pos.y < minY || b.pos.y > maxY) {
         continue;
       }
-      this.drawBossOrBeast(b);
+      this.drawBossOrBeast(b, view.tick);
       if (b.team !== 'ally' && starburnStacks && starburnStacks.size > 0) {
         const stacks = starburnStacks.get(b.id) ?? 0;
         if (stacks > 0) {
           this.drawStarburnOverlay(b, stacks, b.pos.y - Math.max(b.radius * 1.18, 34) - 44);
         }
       }
-      if (b.team === 'enemy' && b.lane !== null && b.pos.y >= this.laneLeakThresholdY[b.lane]) {
+      if (this.isLeakingEnemy(b, altarView)) {
         this.drawLeakingEnemyMarker(b);
       }
     }
@@ -1124,7 +1160,15 @@ export class BattlefieldRenderer {
         );
       }
       if (onboardingCue?.kind !== 'support_lane') {
-        this.drawPlayerCrisisCompass(view, playerHero, towers, aliveEnemies, elitesOrBosses);
+        this.drawPlayerCrisisCompass(
+          view,
+          playerHero,
+          towers,
+          aliveEnemies,
+          elitesOrBosses,
+          altarView,
+          beaconUnit,
+        );
       }
     }
     this.hideUnseenUnitLabels();
@@ -1181,11 +1225,13 @@ export class BattlefieldRenderer {
     this.seenCalloutZoneIds.clear();
     this.effects.length = 0;
     this.unitPositions.clear();
+    this.aliveUnitIds.clear();
     this.allyUnitIds.clear();
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
     this.prevPlayerLevel = null;
+    this.lastBeaconHitTick = -99999;
     this.lastBeaconHitRingTick = -999999;
     this.lastBeaconAlertTextTick = -999999;
     this.heroFacings.clear();
@@ -1194,6 +1240,8 @@ export class BattlefieldRenderer {
     this.prevAmbushHasteIds.clear();
     this.trackedDetonationZones.clear();
     this.activeZoneIdsScratch.clear();
+    this.crownShatterStartByBossId.clear();
+    this.crownShatterUntilByBossId.clear();
     this.scratchEnemies.length = 0;
     this.scratchTowers.length = 0;
     this.scratchMinions.length = 0;
@@ -2192,6 +2240,7 @@ export class BattlefieldRenderer {
 
   private drawZones(
     zones: readonly ZoneEffectState[],
+    currentTick: number,
     minX: number,
     maxX: number,
     minY: number,
@@ -2204,6 +2253,27 @@ export class BattlefieldRenderer {
       const zone = zones[i];
       if (zone.remainingTicks <= 0) {
         continue;
+      }
+      if (zone.label === '冠冕碎裂' && Number.isFinite(currentTick)) {
+        const safeRem =
+          Number.isFinite(zone.remainingTicks) && zone.remainingTicks > 0 ? zone.remainingTicks : 0;
+        const safeTotal =
+          Number.isFinite(zone.totalTicks) && zone.totalTicks > 0 ? zone.totalTicks : safeRem;
+        const elapsedTicks = Math.max(0, safeTotal - safeRem);
+        const startTick = currentTick - elapsedTicks;
+        const vulnTicks = Math.max(safeTotal, safeRem, CROWN_SHATTER_VULN_TICKS);
+        const untilTick = startTick + vulnTicks;
+        const prevStart = this.crownShatterStartByBossId.get(zone.sourceId);
+        const prevUntil = this.crownShatterUntilByBossId.get(zone.sourceId);
+        if (
+          prevUntil === undefined ||
+          prevStart === undefined ||
+          currentTick < prevStart ||
+          untilTick > prevUntil
+        ) {
+          this.crownShatterStartByBossId.set(zone.sourceId, startTick);
+          this.crownShatterUntilByBossId.set(zone.sourceId, untilTick);
+        }
       }
       const isHexChannelZone = zone.label === '蚀塔咏唱';
       const isCallerPortalZone = zone.label === '唤潮裂隙';
@@ -2305,7 +2375,8 @@ export class BattlefieldRenderer {
         zone.label === '蚀塔打断' ||
         zone.label === '塔基蚀弱' ||
         zone.label === '夜隙唤潮' ||
-        zone.label === '唤潮打断';
+        zone.label === '唤潮打断' ||
+        zone.label === '冠冕碎裂';
       if (isCalloutZone && !this.seenCalloutZoneIds.has(zone.id)) {
         this.seenCalloutZoneIds.add(zone.id);
         if (!isVisible) {
@@ -3087,6 +3158,65 @@ export class BattlefieldRenderer {
             duration: 0.4,
           });
           this.spawnFloatingText(zone.pos.x, zone.pos.y - 42, '唤潮 ×2!', '#ceb8ff', 1.12, 1.05, true);
+        } else if (zone.label === '冠冕碎裂') {
+          // W20 Eclipse Sovereign crown-shatter burst: golden starburst + crystal shatter sparks (zero danger red)
+          this.spawnEffect({
+            kind: 'pillar',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 22,
+            endRadius: zone.radius + 42,
+            color: 0xffd966,
+            duration: 0.48,
+          });
+          this.spawnEffect({
+            kind: 'ring',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0,
+            startRadius: 16,
+            endRadius: zone.radius + 20,
+            color: 0xf5c451,
+            duration: 0.42,
+          });
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0.2,
+            startRadius: 18,
+            endRadius: zone.radius * 0.96,
+            color: 0xffd966,
+            duration: 0.36,
+          });
+          this.spawnEffect({
+            kind: 'spark',
+            x: zone.pos.x,
+            y: zone.pos.y,
+            endX: zone.pos.x,
+            endY: zone.pos.y,
+            angle: 0.2 + Math.PI / 4,
+            startRadius: 14,
+            endRadius: zone.radius * 0.82,
+            color: 0xfff8dc,
+            duration: 0.32,
+          });
+          this.spawnFloatingText(
+            zone.pos.x,
+            zone.pos.y - 68,
+            '★ 冠冕碎裂 · +25%易伤!',
+            '#ffe58f',
+            1.28,
+            1.45,
+            true,
+          );
         } else {
           this.spawnEffect({
             kind: 'ring',
@@ -3824,6 +3954,58 @@ export class BattlefieldRenderer {
         continue;
       }
 
+      // W20 Eclipse Sovereign 「冠冕碎裂」 golden crown-shatter ripple & fracture shards (ally burst window, zero danger red)
+      if (zone.label === '冠冕碎裂') {
+        const fg = this.fxGraphics;
+        const curR = Math.max(24, zone.radius * (0.46 + progress * 0.68));
+        const alpha = Math.max(0.22, remainingRatio * 0.95);
+        g.fillStyle(0xffd966, Math.max(0.03, remainingRatio * 0.13));
+        drawRegularPolygon(g, zone.pos.x, zone.pos.y, curR * 0.86, 20, 0, true, false);
+        fg.lineStyle(3.2 * remainingRatio + 0.8, 0xffd966, alpha);
+        drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 20, progress * 0.35, false, true);
+        fg.lineStyle(1.8, 0xfff8dc, alpha * 0.92);
+        drawFourPointStar(
+          fg,
+          zone.pos.x,
+          zone.pos.y,
+          curR * 0.72,
+          curR * 0.22,
+          Math.PI / 4 + progress * 0.9,
+          false,
+          true,
+        );
+        for (let k = 0; k < 6; k++) {
+          const a = (TAU * k) / 6 + progress * 0.25;
+          const ca = Math.cos(a);
+          const sa = Math.sin(a);
+          const pa = -sa;
+          const pb = ca;
+          const r0 = curR * 0.34;
+          const rMid = curR * 0.68;
+          const r1 = curR * 1.06;
+          const jag = (k % 2 === 0 ? 1 : -1) * 5.5;
+          const mx = zone.pos.x + ca * rMid + pa * jag;
+          const my = zone.pos.y + sa * rMid + pb * jag;
+          fg.lineStyle(2.0 * remainingRatio + 0.5, k % 2 === 0 ? 0xf5c451 : 0xfff8dc, alpha);
+          fg.lineBetween(zone.pos.x + ca * r0, zone.pos.y + sa * r0, mx, my);
+          fg.lineBetween(mx, my, zone.pos.x + ca * r1, zone.pos.y + sa * r1);
+          const shardX = zone.pos.x + ca * (curR * (0.76 + progress * 0.34));
+          const shardY = zone.pos.y + sa * (curR * (0.76 + progress * 0.34));
+          fg.fillStyle(k % 2 === 0 ? 0xffd966 : 0xfff8dc, alpha * 0.92);
+          drawRegularPolygon(
+            fg,
+            shardX,
+            shardY,
+            4.4 * remainingRatio + 1.4,
+            4,
+            a + progress * 2.2,
+            true,
+            false,
+          );
+        }
+        continue;
+      }
+
       const isDelayedDetonation =
         (zone.detonateDamage !== undefined && zone.detonateDamage > 0) ||
         (zone.detonateRootTicks !== undefined && zone.detonateRootTicks > 0) ||
@@ -3956,6 +4138,16 @@ export class BattlefieldRenderer {
         }
         if (!stillActive) {
           this.seenCalloutZoneIds.delete(id);
+        }
+      }
+    }
+
+    if (this.crownShatterUntilByBossId.size > 0) {
+      for (const [bossId, untilTick] of this.crownShatterUntilByBossId.entries()) {
+        const startTick = this.crownShatterStartByBossId.get(bossId) ?? -Infinity;
+        if (!Number.isFinite(currentTick) || untilTick <= currentTick || currentTick < startTick) {
+          this.crownShatterStartByBossId.delete(bossId);
+          this.crownShatterUntilByBossId.delete(bossId);
         }
       }
     }
@@ -4497,6 +4689,19 @@ export class BattlefieldRenderer {
     }
   }
 
+  private isLeakingEnemy(unit: UnitState, altarView: AstralAltarView | null): boolean {
+    if (!unit.alive || unit.team !== 'enemy' || unit.kind === 'beast') {
+      return false;
+    }
+    if (unit.lane !== null) {
+      return unit.pos.y >= this.laneLeakThresholdY[unit.lane];
+    }
+    if (altarView !== null) {
+      return unit.pos.y >= altarView.pos.y + altarView.radius + 40;
+    }
+    return false;
+  }
+
   private ensureMinionSpriteTextures(): boolean {
     if (this.minionSpritesSupported === false) {
       return false;
@@ -4914,11 +5119,13 @@ export class BattlefieldRenderer {
   }
 
   /**
-   * Diegetic Star-Compass chevron orbiting the player hero in 3-lane wave combat,
+   * Diegetic Star-Compass chevron orbiting the player hero in multi-lane wave combat,
    * pointing toward the highest-priority distant (>260px) threat:
-   * 1) Active leaking enemy (danger red #ff3b5c),
-   * 2) Live Milestone Boss (violet-gold 0xf2a8ff),
-   * 3) Damaged ally tower (<78% HP) actively under enemy siege (amber-gold 0xffe07d).
+   * 1) Recently struck Beacon (danger red #ff3b5c),
+   * 2) Active leaking enemy incl. Map 2 center-axis raiders south of the Altar (danger red #ff3b5c),
+   * 3) Live Milestone Boss (violet-pink 0xf2a8ff),
+   * 4) Map 2 enemy-owned or enemy-seizing Astral Altar (danger red #ff3b5c),
+   * 5) Damaged ally tower (<78% HP) actively under enemy siege (amber-gold 0xffe07d).
    */
   private drawPlayerCrisisCompass(
     view: SimWorldView,
@@ -4926,6 +5133,8 @@ export class BattlefieldRenderer {
     towers: readonly UnitState[],
     aliveHostiles: readonly UnitState[],
     elitesOrBosses: readonly UnitState[],
+    altarView: AstralAltarView | null = null,
+    beaconUnit: UnitState | null = null,
   ): void {
     if (!playerHero.alive || view.phase !== 'wave' || view.activeLanes.length <= 1) {
       return;
@@ -4940,29 +5149,50 @@ export class BattlefieldRenderer {
     let found = false;
     let accentColor = COLOR_AMBER_GOLD;
 
-    // Priority 1: nearest distant actively leaking enemy (imminent danger)
-    let bestLeakDistSq = Infinity;
-    for (let i = 0; i < aliveHostiles.length; i++) {
-      const e = aliveHostiles[i];
-      if (!e.alive || e.team !== 'enemy' || e.lane === null) {
-        continue;
-      }
-      if (e.pos.y < this.laneLeakThresholdY[e.lane]) {
-        continue;
-      }
-      const dx = e.pos.x - hx;
-      const dy = e.pos.y - hy;
-      const dSq = dx * dx + dy * dy;
-      if (dSq > minDistSq && dSq < bestLeakDistSq) {
-        bestLeakDistSq = dSq;
-        targetX = e.pos.x;
-        targetY = e.pos.y;
+    // Priority 1: recently struck distant Beacon (even if the strike occurred off-screen)
+    const beacon =
+      beaconUnit ??
+      view.units.find((u) => u.id === view.beaconId || u.kind === 'beacon') ??
+      null;
+    const beaconHitAge = view.tick - this.lastBeaconHitTick;
+    if (
+      beacon !== null &&
+      beacon.alive &&
+      beaconHitAge >= 0 &&
+      beaconHitAge <= 180
+    ) {
+      const dx = beacon.pos.x - hx;
+      const dy = beacon.pos.y - hy;
+      if (dx * dx + dy * dy > minDistSq) {
+        targetX = beacon.pos.x;
+        targetY = beacon.pos.y;
         found = true;
         accentColor = COLOR_DANGER_RED;
       }
     }
 
-    // Priority 2: nearest distant live Milestone Boss
+    // Priority 2: nearest distant actively leaking enemy (including Map 2 center-axis raiders past Altar)
+    if (!found) {
+      let bestLeakDistSq = Infinity;
+      for (let i = 0; i < aliveHostiles.length; i++) {
+        const e = aliveHostiles[i];
+        if (!this.isLeakingEnemy(e, altarView)) {
+          continue;
+        }
+        const dx = e.pos.x - hx;
+        const dy = e.pos.y - hy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > minDistSq && dSq < bestLeakDistSq) {
+          bestLeakDistSq = dSq;
+          targetX = e.pos.x;
+          targetY = e.pos.y;
+          found = true;
+          accentColor = COLOR_DANGER_RED;
+        }
+      }
+    }
+
+    // Priority 3: nearest distant live Milestone Boss
     if (!found) {
       let bestBossDistSq = Infinity;
       for (let i = 0; i < elitesOrBosses.length; i++) {
@@ -4983,7 +5213,28 @@ export class BattlefieldRenderer {
       }
     }
 
-    // Priority 3: most injured distant living ally tower (<78% HP) actively under enemy siege
+    // Priority 4: Map 2 distant enemy-held or uncontested enemy-seizing Astral Altar
+    if (
+      !found &&
+      altarView !== null &&
+      altarView.active &&
+      (altarView.owner === 'enemy' ||
+        (altarView.owner === 'neutral' &&
+          !altarView.contested &&
+          altarView.enemiesInside > 0 &&
+          altarView.control <= -35))
+    ) {
+      const dx = altarView.pos.x - hx;
+      const dy = altarView.pos.y - hy;
+      if (dx * dx + dy * dy > minDistSq) {
+        targetX = altarView.pos.x;
+        targetY = altarView.pos.y;
+        found = true;
+        accentColor = COLOR_DANGER_RED;
+      }
+    }
+
+    // Priority 5: most injured distant living ally tower (<78% HP) actively under enemy siege
     if (!found) {
       let worstTowerRatio = 0.78;
       const siegeRadiusSq = 280 * 280;
@@ -5632,7 +5883,7 @@ export class BattlefieldRenderer {
     }
   }
 
-  private drawBossOrBeast(unit: UnitState): void {
+  private drawBossOrBeast(unit: UnitState, currentTick: number): void {
     const g = this.unitGraphics;
     const x = unit.pos.x;
     const y = unit.pos.y;
@@ -5831,6 +6082,37 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, x, y, r + 11, 20, t * 0.6, false, true);
     }
 
+    // Crown-Shattered 2s vulnerability ring (+25% damage taken; bright gold + star white, zero danger red)
+    const crownShatterUntil = !isBeast ? this.crownShatterUntilByBossId.get(unit.id) : undefined;
+    const crownShatterStart = !isBeast ? this.crownShatterStartByBossId.get(unit.id) : undefined;
+    if (
+      crownShatterUntil !== undefined &&
+      crownShatterStart !== undefined &&
+      currentTick >= crownShatterStart &&
+      currentTick < crownShatterUntil
+    ) {
+      const vulnPulse = Math.sin(t * 10.5) * 0.5 + 0.5;
+      const vulnR = r + 15 + vulnPulse * 2.5;
+      g.lineStyle(2.8, 0xffd966, 0.8 + vulnPulse * 0.2);
+      drawDashedCircle(g, x, y, vulnR, 16, -t * 1.9);
+      const notchIn = vulnR - 6;
+      const notchOut = vulnR + 6;
+      for (let k = 0; k < 4; k++) {
+        const a = Math.PI / 4 + (TAU * k) / 4 + t * 0.45;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        g.lineStyle(2.6, 0xf5c451, 0.88 + vulnPulse * 0.12);
+        g.lineBetween(x + ca * notchIn, y + sa * notchIn, x + ca * notchOut, y + sa * notchOut);
+        g.lineStyle(1.3, 0xfff8dc, 0.95);
+        g.lineBetween(
+          x + ca * (notchIn + 1.5),
+          y + sa * (notchIn + 1.5),
+          x + ca * (notchOut - 1.5),
+          y + sa * (notchOut - 1.5),
+        );
+      }
+    }
+
     // Overhead HP + Shield bar + crisp Boss nameplate
     const barY = y - r - 18;
     this.drawOverheadBar(
@@ -5992,8 +6274,12 @@ export class BattlefieldRenderer {
       drawDashedCircle(g, x, y, r + 13, 14, t * 0.55);
     }
 
-    // Status rings (root/stun/invulnerable/haste/attack_speed_buff/beast_buff/woodland_ambush)
-    let hasControl = false;
+    // Status rings (stun/root/silence/taunt/invulnerable/haste/attack_speed_buff/beast_buff/woodland_ambush)
+    let hasStun = false;
+    let hasRoot = false;
+    let hasSilence = false;
+    let hasTaunt = false;
+    let tauntSourceId: EntityId | null = null;
     let invulnRemainingTicks = 0;
     let hasHaste = false;
     let hasAmbushHaste = false;
@@ -6003,7 +6289,15 @@ export class BattlefieldRenderer {
       const st = unit.statuses[i];
       if (st.remainingTicks <= 0) continue;
       const k = st.kind;
-      if (k === 'root' || k === 'stun') hasControl = true;
+      if (k === 'stun') hasStun = true;
+      else if (k === 'root') hasRoot = true;
+      else if (k === 'silence') hasSilence = true;
+      else if (k === 'taunt') {
+        hasTaunt = true;
+        if (tauntSourceId === null) {
+          tauntSourceId = st.sourceId;
+        }
+      }
       if (k === 'invulnerable') {
         invulnRemainingTicks = Math.max(invulnRemainingTicks, st.remainingTicks);
       }
@@ -6049,9 +6343,72 @@ export class BattlefieldRenderer {
       g.lineStyle(2.0, 0x4ce8a9, 0.72 + pulse * 0.2);
       drawDashedCircle(g, x, y, r + 18, 12, t * 1.8);
     }
-    if (hasControl) {
-      g.lineStyle(2.6, 0xc97aff, 0.92);
-      drawRegularPolygon(g, x, y, r + 8, 4, t * 2, false, true);
+    if (hasStun) {
+      // Stun: bright amber-gold dizzy dashed ring (twin orbiting stun stars render over silhouette below)
+      g.lineStyle(2.4, 0xffc83d, 0.94);
+      drawDashedCircle(g, x, y, r + 9, 10, t * 3.4);
+    }
+    if (hasRoot) {
+      // Root: locked ice-violet binding diamond + inner dark-cyan shackle frame + 4 corner pins
+      const rootR = r + 9;
+      g.lineStyle(2.6, 0xb87cff, 0.94);
+      drawRegularPolygon(g, x, y, rootR, 4, Math.PI / 4, false, true);
+      g.lineStyle(1.8, 0x4fd1c5, 0.88);
+      drawRegularPolygon(g, x, y, r + 5.5, 4, 0, false, true);
+      for (let k = 0; k < 4; k++) {
+        const a = Math.PI / 4 + (TAU * k) / 4;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        g.lineBetween(
+          x + ca * (rootR - 3.5),
+          y + sa * (rootR - 3.5),
+          x + ca * (rootR + 4.5),
+          y + sa * (rootR + 4.5),
+        );
+      }
+    }
+    if (hasSilence) {
+      // Silence: cool cyan-violet hex seal ground ring (overhead seal bars & cross-slash render over silhouette below)
+      g.lineStyle(2.2, 0x7c8cf8, 0.9);
+      drawRegularPolygon(g, x, y, r + 10.5, 6, Math.PI / 6, false, true);
+    }
+    if (hasTaunt) {
+      // Taunt: copper-crimson aggro dashed ring + directional provocation chevron aimed at live taunt source
+      g.lineStyle(2.4, 0xe85d3f, 0.94);
+      drawDashedCircle(g, x, y, r + 11.5, 12, -t * 2.2);
+      const srcPos =
+        tauntSourceId !== null && this.aliveUnitIds.has(tauntSourceId)
+          ? this.unitPositions.get(tauntSourceId)
+          : undefined;
+      let tauntAngle = unit.facing;
+      if (srcPos && Number.isFinite(srcPos.x) && Number.isFinite(srcPos.y)) {
+        const tdx = srcPos.x - x;
+        const tdy = srcPos.y - y;
+        if (tdx * tdx + tdy * tdy > 1) {
+          tauntAngle = Math.atan2(tdy, tdx);
+        }
+      }
+      const tc = Math.cos(tauntAngle);
+      const ts = Math.sin(tauntAngle);
+      const tpx = -ts;
+      const tpy = tc;
+      const ptrBaseR = r + 9.5;
+      const ptrTipR = r + 20.5;
+      const ptrWing = 6.2;
+      const tipX = x + tc * ptrTipR;
+      const tipY = y + ts * ptrTipR;
+      const baseX = x + tc * ptrBaseR;
+      const baseY = y + ts * ptrBaseR;
+      const rightX = baseX + tpx * ptrWing;
+      const rightY = baseY + tpy * ptrWing;
+      const leftX = baseX - tpx * ptrWing;
+      const leftY = baseY - tpy * ptrWing;
+      g.fillStyle(0xe85d3f, 0.94);
+      g.fillTriangle(tipX, tipY, rightX, rightY, leftX, leftY);
+      g.lineStyle(1.8, 0xffa97a, 0.96);
+      g.lineBetween(baseX, baseY, tipX, tipY);
+      g.lineBetween(rightX, rightY, tipX, tipY);
+      g.lineBetween(leftX, leftY, tipX, tipY);
     }
     if (hasInvuln) {
       // Backlit feathered vertical celestial light pillar + sanctuary ground flare behind hero silhouette
@@ -6270,6 +6627,30 @@ export class BattlefieldRenderer {
         true,
         false,
       );
+    }
+
+    // Post-silhouette hard-CC emblems so stun stars & silence seal stay unobstructed by weapons/invuln dome
+    // and cleanly separated below the Mana bar bottom (`barY + 11.3 = y - r - 12.7`).
+    if (hasStun) {
+      const starOrbitR = r + 11.5;
+      for (let k = 0; k < 2; k++) {
+        const sa = t * 3.8 + k * Math.PI;
+        const sx = x + Math.cos(sa) * starOrbitR;
+        const sy = y + Math.sin(sa) * starOrbitR;
+        g.fillStyle(0xffc83d, 0.96);
+        g.lineStyle(1.4, 0xfff5c0, 0.96);
+        drawFourPointStar(g, sx, sy, 5.4, 2.0, sa, true, true);
+      }
+    }
+    if (hasSilence) {
+      const sealY = y - r - 7.0;
+      g.lineStyle(2.0, 0x7c8cf8, 0.94);
+      g.lineBetween(x - 5, sealY - 4.0, x - 5, sealY + 4.0);
+      g.lineBetween(x, sealY - 4.5, x, sealY + 4.5);
+      g.lineBetween(x + 5, sealY - 4.0, x + 5, sealY + 4.0);
+      g.lineStyle(2.2, 0x67e8f9, 0.96);
+      g.lineBetween(x - 7.5, sealY - 4.0, x + 7.5, sealY + 4.0);
+      g.lineBetween(x - 7.5, sealY + 4.0, x + 7.5, sealY - 4.0);
     }
 
     // Wide overhead HP (+Shield), Mana bar, and crisp hero name label
@@ -6863,6 +7244,10 @@ export class BattlefieldRenderer {
           const involvesPlayer = ev.sourceId === playerId || isPlayerTarget;
           const bigHit = ev.amount >= 65;
 
+          if (isBeaconTarget && Number.isFinite(ev.tick)) {
+            this.lastBeaconHitTick = ev.tick;
+          }
+
           if (isBeaconTarget && isVisiblePos(ev.pos)) {
             if (
               ev.tick < this.lastBeaconHitRingTick ||
@@ -7281,7 +7666,12 @@ export class BattlefieldRenderer {
           break;
         }
 
-        case 'phase_change':
+        case 'phase_change': {
+          if (ev.phase !== 'wave') {
+            this.lastBeaconHitTick = -99999;
+          }
+          break;
+        }
         case 'status_applied':
         case 'game_over':
           break;
