@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type CanonicalHeroId,
   type SimWorldView,
   type SkillSlot,
@@ -2495,6 +2496,222 @@ describe('M0Hud Settlement Modal: 6-Slot Hero Items, Damage Share & Active Doctr
       expect(zeroTexts).toEqual(['0', '0', '0']);
       expect(zeroTexts.every((t) => !t.includes('NaN') && !t.includes('%'))).toBe(true);
 
+      // 4. Tiny positive damage (<0.5% share, e.g. 100 / 100,000) renders '100 (<1%)', never '(0%)',
+      // while exact 0.5% rounds to '(1%)' and zero/sub-0.5 damage stays plain '0'
+      const tinyShareReport = {
+        ...baseReport,
+        heroes: [
+          { ...baseReport.heroes[0], damageDealt: 99900 },
+          { ...baseReport.heroes[1], damageDealt: 100 },
+          { ...baseReport.heroes[2], damageDealt: 0 },
+        ],
+      };
+      hud.setSettlementSummary(null, tinyShareReport);
+      hud.update(endView, []);
+      expect(getDamageValueTexts(body)).toEqual(['99.9k (100%)', '100 (<1%)', '0']);
+
+      const boundaryOnePctReport = {
+        ...baseReport,
+        heroes: [
+          { ...baseReport.heroes[0], damageDealt: 99500 },
+          { ...baseReport.heroes[1], damageDealt: 500 },
+          { ...baseReport.heroes[2], damageDealt: 0 },
+        ],
+      };
+      hud.setSettlementSummary(null, boundaryOnePctReport);
+      hud.update(endView, []);
+      expect(getDamageValueTexts(body)).toEqual(['99.5k (100%)', '500 (1%)', '0']);
+
+      const subHalfDamageReport = {
+        ...baseReport,
+        heroes: [
+          { ...baseReport.heroes[0], damageDealt: 99900 },
+          { ...baseReport.heroes[1], damageDealt: 100 },
+          { ...baseReport.heroes[2], damageDealt: 0.2 },
+        ],
+      };
+      hud.setSettlementSummary(null, subHalfDamageReport);
+      hud.update(endView, []);
+      expect(getDamageValueTexts(body)).toEqual(['99.9k (100%)', '100 (<1%)', '0']);
+
+      hud.destroy();
+    });
+  });
+
+  it('guards NaN hero stats/metrics, unknown itemId, duplicate/illegal doctrine IDs, and keeps settlement hero row DOM references stable across identical end-phase frames', () => {
+    const { baseView, baseReport } = createThreeLaneSettlementFixture();
+    const rapidCfg = getDoctrineConfig('rapid_turrets');
+    const groveCfg = getDoctrineConfig('grove_hunter');
+    const [hero0, hero1] = baseReport.heroes;
+
+    const malformedReport = {
+      ...baseReport,
+      heroes: [
+        {
+          ...baseReport.heroes[0],
+          damageDealt: Number.NaN,
+          damageTaken: Number.NaN,
+          healingDone: Number.NaN,
+          shieldGranted: Number.NaN,
+        },
+        {
+          ...baseReport.heroes[1],
+          damageDealt: 1000,
+          damageTaken: 500,
+          healingDone: 200,
+          shieldGranted: 100,
+        },
+        {
+          ...baseReport.heroes[2],
+          damageDealt: 0,
+          damageTaken: 0,
+          healingDone: 0,
+          shieldGranted: 0,
+        },
+      ],
+    };
+
+    const malformedEndView: SimWorldView = {
+      ...baseView,
+      phase: 'victory',
+      wave: 20,
+      tick: 24000,
+      doctrines: {
+        active: [
+          'rapid_turrets',
+          'rapid_turrets',
+          'illegal_doctrine_xyz' as unknown as BattlefieldDoctrineId,
+          'grove_hunter',
+          '' as unknown as BattlefieldDoctrineId,
+        ],
+        pendingOffer: null,
+      },
+      units: baseView.units.map((u) => {
+        if (u.id === hero0.entityId) {
+          return {
+            ...u,
+            maxHp: Number.NaN,
+            abilityPower: Number.NaN,
+            items: ['bastion_aegis', 'chronicle_codex', 'unknown_relic_m2', ''],
+          };
+        }
+        if (u.id === hero1.entityId) {
+          return {
+            ...u,
+            maxHp: 2000,
+            abilityPower: 120,
+            items: ['iron_blade'],
+          };
+        }
+        return u;
+      }),
+    };
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      hud.setSettlementSummary(null, malformedReport);
+      hud.update(malformedEndView, []);
+
+      // 1. NaN hero metrics never leak NaN into text or bar width styles
+      const metricVals = body.findAll((el) => el.classList.contains('bl-hud-hero-metric-val'));
+      const metricFills = body.findAll((el) => el.classList.contains('bl-hud-hero-metric-fill'));
+      expect(metricVals.length).toBeGreaterThan(0);
+      expect(metricVals.every((el) => !el.textContent.includes('NaN'))).toBe(true);
+      expect(metricFills.every((el) => !el.style.width.includes('NaN'))).toBe(true);
+
+      const heroRows = body.findAll((el) => el.classList.contains('bl-hud-hero-row'));
+      expect(heroRows).toHaveLength(3);
+      const h0DmgVal = heroRows[0]
+        .findFirst((el) => el.classList.contains('bl-hud-hero-metrics'))!
+        .children[0].findFirst((el) => el.classList.contains('bl-hud-hero-metric-val'))!;
+      const h1DmgVal = heroRows[1]
+        .findFirst((el) => el.classList.contains('bl-hud-hero-metrics'))!
+        .children[0].findFirst((el) => el.classList.contains('bl-hud-hero-metric-val'))!;
+      expect(h0DmgVal.textContent).toBe('0');
+      expect(h1DmgVal.textContent).toBe('1,000 (100%)');
+
+      // 2. NaN hero stats omit passive valuation safely (zero NaN) & unknown itemId falls back cleanly
+      const h0Chips = heroRows[0].findAll((el) => el.dataset.testid === 'settlement-hero-item');
+      expect(h0Chips).toHaveLength(3);
+      expect(h0Chips[0].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[0].textContent).toBe('✦ 星磐卫盾');
+      expect(h0Chips[0].title).toContain('星磐卫盾（成装 · 1200g）');
+      expect(h0Chips[0].title).not.toContain('终局估值');
+      expect(h0Chips[0].title).not.toContain('NaN');
+
+      expect(h0Chips[1].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[1].textContent).toBe('✦ 编年星典');
+      expect(h0Chips[1].title).toContain('编年星典（成装 · 1100g）');
+      expect(h0Chips[1].title).not.toContain('终局估值');
+      expect(h0Chips[1].title).not.toContain('NaN');
+
+      expect(h0Chips[2].classList.contains('is-t2')).toBe(false);
+      expect(h0Chips[2].dataset.itemId).toBe('unknown_relic_m2');
+      expect(h0Chips[2].textContent).toBe('unknown_relic_m2');
+      expect(h0Chips[2].title).toBe('unknown_relic_m2');
+
+      // 3. Duplicate & illegal doctrine IDs are deduplicated and sanitized in both pills and seed badge
+      const doctrinesEl = body.findFirst((el) => el.dataset.testid === 'settlement-doctrines')!;
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(false);
+      const doctrinePills = doctrinesEl.findAll(
+        (el) => el.dataset.testid === 'settlement-doctrine-pill',
+      );
+      expect(doctrinePills).toHaveLength(2);
+      expect(doctrinePills.map((p) => p.dataset.doctrineId)).toEqual([
+        'rapid_turrets',
+        'grove_hunter',
+      ]);
+      expect(doctrinePills[0].textContent).toBe(`✦ ${rapidCfg.label}`);
+      expect(doctrinePills[1].textContent).toBe(`✦ ${groveCfg.label}`);
+      const seedEl = body.findFirst((el) => el.classList.contains('bl-hud-modal-seed'))!;
+      expect(seedEl.textContent).toContain(`军策·${rapidCfg.label}/${groveCfg.label}`);
+      expect(seedEl.textContent).not.toContain('illegal_doctrine_xyz');
+
+      // 4. Two consecutive identical end-phase SimWorldView frames reuse exact hero row DOM nodes (0 rebuilds)
+      const modalHeroRowsEl = body.findFirst((el) => el.classList.contains('bl-hud-hero-rows'))!;
+      const firstFrameRows = body.findAll((el) => el.classList.contains('bl-hud-hero-row'));
+      const firstFrameItems = body.findAll((el) => el.dataset.testid === 'settlement-hero-item');
+      const firstFramePills = body.findAll((el) => el.dataset.testid === 'settlement-doctrine-pill');
+      const baselineRowClears = modalHeroRowsEl.textContentWrites;
+
+      hud.update(malformedEndView, []);
+      hud.update({ ...malformedEndView }, []);
+
+      expect(modalHeroRowsEl.textContentWrites).toBe(baselineRowClears);
+      const nextFrameRows = body.findAll((el) => el.classList.contains('bl-hud-hero-row'));
+      const nextFrameItems = body.findAll((el) => el.dataset.testid === 'settlement-hero-item');
+      const nextFramePills = body.findAll((el) => el.dataset.testid === 'settlement-doctrine-pill');
+      expect(nextFrameRows).toHaveLength(firstFrameRows.length);
+      for (let i = 0; i < firstFrameRows.length; i++) {
+        expect(nextFrameRows[i]).toBe(firstFrameRows[i]);
+      }
+      expect(nextFrameItems).toHaveLength(firstFrameItems.length);
+      for (let i = 0; i < firstFrameItems.length; i++) {
+        expect(nextFrameItems[i]).toBe(firstFrameItems[i]);
+      }
+      expect(nextFramePills).toHaveLength(firstFramePills.length);
+      for (let i = 0; i < firstFramePills.length; i++) {
+        expect(nextFramePills[i]).toBe(firstFramePills[i]);
+      }
+
+      // 5. Illegal-only doctrines hide container cleanly without throwing
+      hud.update(
+        {
+          ...malformedEndView,
+          doctrines: {
+            active: ['not_a_real_doctrine' as unknown as BattlefieldDoctrineId],
+            pendingOffer: null,
+          },
+        },
+        [],
+      );
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(true);
+      expect(doctrinesEl.children).toHaveLength(0);
+
+      // Zero innerHTML writes anywhere inside settlement modal
+      const modalEl = body.findFirst((el) => el.dataset.testid === 'settlement-modal')!;
+      expect(modalEl.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
+
       hud.destroy();
     });
   });
@@ -2756,6 +2973,81 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       expect(onboardSub).not.toBeNull();
       expect(onboardSub.textContent).toContain('+455 耐久');
       expect(onboardSub.textContent).not.toContain('+350 耐久');
+
+      hud.destroy();
+    });
+  });
+
+  it('[Batch M2] guards setAltarView against NaN control (contested & neutral) with 0% fallback and zero NaN', () => {
+    const baseView = createWaveWorldView('ironwall');
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const altarChip = body.findFirst((el) => el.classList.contains('bl-hud-altar-chip'))!;
+      const altarLabel = altarChip.children[0];
+      const altarMeta = body.findFirst((el) => el.classList.contains('bl-hud-altar-meta'))!;
+      expect(altarChip).not.toBeNull();
+      expect(altarMeta).not.toBeNull();
+
+      hud.update({ ...baseView, wave: 3, phase: 'wave' }, []);
+
+      // 1. Contested altar with NaN control safely falls back to 0% without leaking 'NaN'
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: true,
+        control: Number.NaN,
+        owner: 'neutral',
+        contested: true,
+        buffRemainingTicks: Number.NaN,
+        buffTotalTicks: 0,
+        allyHeroesInside: 1,
+        enemiesInside: 1,
+        allyCaptures: 0,
+        enemyCaptures: 0,
+      });
+      expect(altarChip.classList.contains('is-visible')).toBe(true);
+      expect(altarChip.classList.contains('is-contested')).toBe(true);
+      expect(altarLabel.textContent).toBe('⚔ 星坛争夺中');
+      expect(altarMeta.textContent).toBe('友 0%');
+      expect(altarMeta.textContent).not.toContain('NaN');
+
+      // 2. Uncontested active neutral altar with NaN control stays at '中立 0%'
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: true,
+        control: Number.NaN,
+        owner: 'neutral',
+        contested: false,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 0,
+        allyHeroesInside: 0,
+        enemiesInside: 0,
+        allyCaptures: 0,
+        enemyCaptures: 0,
+      });
+      expect(altarLabel.textContent).toBe('✦ 星渊古坛');
+      expect(altarMeta.textContent).toBe('中立 0%');
+      expect(altarMeta.textContent).not.toContain('NaN');
+
+      // 3. Owned altar with NaN buffRemainingTicks avoids leaking 'NaNs'
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: true,
+        control: Number.NaN,
+        owner: 'ally',
+        contested: false,
+        buffRemainingTicks: Number.NaN,
+        buffTotalTicks: 0,
+        allyHeroesInside: 1,
+        enemiesInside: 0,
+        allyCaptures: 1,
+        enemyCaptures: 0,
+      });
+      expect(altarLabel.textContent).toBe('✦ 星坛共鸣');
+      expect(altarMeta.textContent).toBe('已占领');
+      expect(altarMeta.textContent).not.toContain('NaN');
 
       hud.destroy();
     });

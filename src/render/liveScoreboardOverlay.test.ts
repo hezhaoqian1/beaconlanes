@@ -11,6 +11,7 @@ import {
   LIVE_SCOREBOARD_REFRESH_TICKS,
   LiveScoreboardOverlay,
 } from './liveScoreboardOverlay.ts';
+import { formatHeroItemTooltip, formatItemPassiveValuation } from './itemTooltip.ts';
 import {
   CINDER_AURA_BASE_DPS,
   CINDER_AURA_MAX_HP_RATIO,
@@ -3563,6 +3564,66 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         expect(midOuterNode).not.toBeNull();
         expect(midOuterNode.classList.contains('is-low')).toBe(true);
         expect(midOuterNode.classList.contains('is-mid')).toBe(false);
+      } finally {
+        overlay.destroy();
+      }
+    });
+  });
+
+  it('[Batch M2] shares single-source itemTooltip 10/10 passive valuations with zero innerHTML and zero backdrop-filter', () => {
+    const heroStats = { maxHp: 2000, abilityPower: 236, hasEmberBlessing: true } as const;
+    const allTenPassiveItems: ReadonlyArray<{ readonly itemId: string; readonly passiveId: string }> = [
+      { itemId: 'bastion_aegis', passiveId: 'lifeline_bastion' },
+      { itemId: 'warden_mantle', passiveId: 'unyielding_mend' },
+      { itemId: 'chronicle_codex', passiveId: 'spellblade_verse' },
+      { itemId: 'fortress_cuirass', passiveId: 'iron_thorns' },
+      { itemId: 'ember_heart', passiveId: 'cinder_aura' },
+      { itemId: 'crimson_cleaver', passiveId: 'blood_tide' },
+      { itemId: 'astral_scepter', passiveId: 'astral_amplify' },
+      { itemId: 'gale_recurve', passiveId: 'triple_volley' },
+      { itemId: 'night_stiletto', passiveId: 'ambush_edge' },
+      { itemId: 'beacon_censer', passiveId: 'ember_blessing' },
+    ];
+
+    for (const entry of allTenPassiveItems) {
+      const liveTip = formatItemTooltip(entry.itemId, heroStats);
+      const sharedLiveTip = formatHeroItemTooltip(entry.itemId, heroStats, '当前估值');
+      const sharedEndTip = formatHeroItemTooltip(entry.itemId, heroStats, '终局估值');
+      const liveVal = formatItemPassiveValuation(entry.passiveId, heroStats, '当前估值');
+      const endVal = formatItemPassiveValuation(entry.passiveId, heroStats, '终局估值');
+
+      expect(liveTip).toBe(sharedLiveTip);
+      expect(liveVal).not.toBeNull();
+      expect(endVal).not.toBeNull();
+      expect(liveTip).toContain(liveVal!);
+      expect(sharedEndTip).toContain(endVal!);
+      expect(sharedEndTip).toBe(liveTip.replace('当前估值：', '终局估值：'));
+      expect(formatItemTooltip(entry.itemId)).toBe(formatHeroItemTooltip(entry.itemId));
+      expect(liveTip).not.toContain('NaN');
+      expect(sharedEndTip).not.toContain('NaN');
+    }
+
+    expect(formatItemPassiveValuation(undefined, heroStats)).toBeNull();
+    expect(formatItemPassiveValuation('unknown_passive_id', heroStats)).toBeNull();
+    expect(formatItemPassiveValuation('lifeline_bastion', undefined)).toBeNull();
+
+    // Verify scoreboard stylesheet has zero backdrop-filter and rendered DOM has zero innerHTML writes
+    const world = new SimWorld({
+      seed: 20261288,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['lanternkeeper', 'ironwall', 'starspark'],
+    });
+    const view = world.getReadOnlyWorldView();
+    const report = world.getMatchSummary();
+    withFakeDom(({ head, body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.toggle(view, report, null);
+        const styleEl = head.findFirst((el) => el.id === 'beaconlanes-live-scoreboard-style');
+        expect(styleEl).not.toBeNull();
+        expect(styleEl!.textContent).not.toMatch(/backdrop-filter/i);
+        expect(body.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
       } finally {
         overlay.destroy();
       }
