@@ -733,4 +733,98 @@ describe('M2.2 Woodland Night Beasts (Waves 6 / 12 / 18)', () => {
     expect(beast.hp).toBe(beast.maxHp);
     expect(beastState.engaged).toBe(false);
   });
+
+  it('[Audit11 Bug#5] prevents engaged twin_altar Woodland Beast from clipping inside living wing outer tower plinth', () => {
+    const world = new SimWorld({
+      seed: 20261299,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+    const v6 = fastForwardToWave(world, 6);
+    expect(v6.wave).toBe(6);
+
+    const internal = world as unknown as {
+      units: UnitState[];
+      beastStates: Map<number, { lairPos: { x: number; y: number }; engaged: boolean; returning: boolean }>;
+      applyDamage: (req: DamageRequest) => number;
+    };
+
+    const beast = internal.units.find((u) => u.kind === 'beast' && u.alive)!;
+    const beastState = internal.beastStates.get(beast.id)!;
+    const wingLane = beastState.lairPos.x < 600 ? 'left' : 'right';
+    const wingOuterTower = internal.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === wingLane && u.towerTier === 'outer' && u.alive,
+    )!;
+    const player = internal.units.find((u) => u.id === v6.playerHeroId)!;
+    expect(beast).toBeDefined();
+    expect(wingOuterTower).toBeDefined();
+    expect(
+      Math.hypot(beastState.lairPos.x - wingOuterTower.pos.x, beastState.lairPos.y - wingOuterTower.pos.y),
+    ).toBeLessThan(260);
+
+    // Engage beast via real hero damage and kite behind adjacent wing outer tower plinth (311px <= 315px leash)
+    const kiteX = wingLane === 'left' ? 105 : 1095;
+    player.pos.x = kiteX;
+    player.pos.y = 625;
+    const dmg = internal.applyDamage({
+      sourceId: player.id,
+      targetId: beast.id,
+      amount: 10,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(dmg).toBeGreaterThan(0);
+    expect(beastState.engaged).toBe(true);
+
+    let minTowerDist = Infinity;
+    for (let t = 0; t < 180; t++) {
+      player.pos.x = kiteX;
+      player.pos.y = 625;
+      player.hp = player.maxHp;
+      player.attackCooldownTicks = 99999;
+      if (t % 60 === 0) {
+        internal.applyDamage({
+          sourceId: player.id,
+          targetId: beast.id,
+          amount: 1,
+          damageType: 'physical',
+          sourceKind: 'basic_attack',
+        });
+      }
+      for (const u of internal.units) {
+        if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 600;
+          u.pos.y = 1580;
+        } else if (u.kind === 'minion' && u.alive) {
+          u.hp = 0;
+          u.alive = false;
+        }
+      }
+      world.step();
+      const d = Math.hypot(beast.pos.x - wingOuterTower.pos.x, beast.pos.y - wingOuterTower.pos.y);
+      if (d < minTowerDist) {
+        minTowerDist = d;
+      }
+    }
+
+    expect(beast.alive).toBe(true);
+    expect(minTowerDist).toBeGreaterThanOrEqual(wingOuterTower.radius - 1e-3);
+  });
 });

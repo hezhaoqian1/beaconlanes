@@ -3409,4 +3409,72 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       hud.destroy();
     });
   });
+
+  it('[Audit11 Bug#2] sanitizes non-finite (NaN) tower & Boss HP/maxHp/shield and preserves 60Hz steady-state caches', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const midOuterTower = baseView.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const makeNanView = (tick: number): SimWorldView => ({
+      ...baseView,
+      tick,
+      units: [
+        ...baseView.units.map((u) =>
+          u.id === midOuterTower.id
+            ? { ...u, alive: true, hp: Number.NaN, maxHp: Number.NaN, shield: Number.NaN }
+            : u,
+        ),
+        {
+          ...midOuterTower,
+          id: 9901,
+          kind: 'boss',
+          team: 'enemy',
+          name: '熔甲巨像',
+          lane: 'mid',
+          alive: true,
+          hp: Number.NaN,
+          maxHp: Number.NaN,
+          shield: Number.NaN,
+        },
+      ],
+    });
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const towerRows = body.findAll((el) => el.classList.contains('bl-hud-tower-row'));
+      expect(towerRows).toHaveLength(3);
+      const cell = towerRows[1].findAll((el) => el.classList.contains('bl-hud-tower-cell'))[0];
+      const fill = cell.findFirst((el) => el.classList.contains('bl-hud-tower-fill'))!;
+      const bossBarEl = body.findFirst((el) => el.dataset.testid === 'boss-hp-bar')!;
+      const bossMetaEl = bossBarEl.findFirst((el) => el.classList.contains('bl-hud-bossbar-meta'))!;
+      const bossHpFillEl = bossBarEl.findFirst((el) => el.classList.contains('bl-hud-bossbar-hp'))!;
+      const bossShieldFillEl = bossBarEl.findFirst((el) =>
+        el.classList.contains('bl-hud-bossbar-shield'),
+      )!;
+
+      // Frame 1: NaN stats sanitize cleanly with zero 'NaN' leaking into text, title, or styles
+      hud.update(makeNanView(120), []);
+      expect(cell.title).not.toContain('NaN');
+      expect(fill.style.width).toBe('0%');
+      expect(bossMetaEl.textContent).toBe('0 / 1');
+      expect(bossHpFillEl.style.width).toBe('0.0%');
+      expect(bossShieldFillEl.style.width).toBe('0.0%');
+
+      const baseCellTitleWrites = cell.titleWrites;
+      const baseCellClassWrites = cell.classList.writes;
+      const baseBossMetaWrites = bossMetaEl.textContentWrites;
+      const baseBossHpWidthWrites = bossHpFillEl.stylePropWrites.width ?? 0;
+
+      // Frames 2..20: identical NaN snapshot must hit numeric caches with strictly 0 DOM mutations
+      for (let t = 121; t <= 140; t++) {
+        hud.update(makeNanView(t), []);
+      }
+      expect(cell.titleWrites).toBe(baseCellTitleWrites);
+      expect(cell.classList.writes).toBe(baseCellClassWrites);
+      expect(bossMetaEl.textContentWrites).toBe(baseBossMetaWrites);
+      expect(bossHpFillEl.stylePropWrites.width ?? 0).toBe(baseBossHpWidthWrites);
+
+      hud.destroy();
+    });
+  });
 });

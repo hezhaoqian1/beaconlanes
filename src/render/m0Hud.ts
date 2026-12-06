@@ -469,6 +469,7 @@ const STYLE_ELEMENT_ID = 'bl-m0-hud-styles';
 let activeHudCount = 0;
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   if (value < min) return min;
   if (value > max) return max;
   return value;
@@ -6416,11 +6417,14 @@ export class M0Hud {
             typeof rawLv === 'number' && Number.isFinite(rawLv)
               ? Math.max(1, Math.min(3, Math.floor(rawLv)))
               : 1;
-          const hpCeil = Math.ceil(tw.hp);
-          const maxHpCeil = Math.ceil(tw.maxHp);
-          const shieldCeil = Math.ceil(Math.max(0, tw.shield));
+          const safeHp = Number.isFinite(tw.hp) ? Math.max(0, tw.hp) : 0;
+          const safeMaxHp = Number.isFinite(tw.maxHp) && tw.maxHp > 0 ? tw.maxHp : 0;
+          const safeShield = Number.isFinite(tw.shield) ? Math.max(0, tw.shield) : 0;
+          const hpCeil = Math.ceil(safeHp);
+          const maxHpCeil = Math.ceil(safeMaxHp);
+          const shieldCeil = Math.ceil(safeShield);
           const shieldVisible = shieldCeil > 0;
-          const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
+          const ratio = safeMaxHp > 0 ? clamp(safeHp / safeMaxHp, 0, 1) : 0;
           const pct = Math.round(ratio * 100);
           const isDanger = laneDanger && ratio < 0.99;
           const isWarn = ratio <= 0.6 && ratio > 0.3;
@@ -7685,9 +7689,9 @@ export class M0Hud {
       return;
     }
 
-    const hp = Math.max(0, Math.ceil(boss.hp));
-    const maxHp = Math.max(1, Math.ceil(boss.maxHp));
-    const shield = Math.max(0, Math.ceil(boss.shield));
+    const hp = Number.isFinite(boss.hp) ? Math.max(0, Math.ceil(boss.hp)) : 0;
+    const maxHp = Number.isFinite(boss.maxHp) ? Math.max(1, Math.ceil(boss.maxHp)) : 1;
+    const shield = Number.isFinite(boss.shield) ? Math.max(0, Math.ceil(boss.shield)) : 0;
     const isShielded = shield >= 1;
     const laneTag = boss.lane ? LANE_LABELS[boss.lane] : '全线';
     this.currentBossLane = boss.lane ?? 'mid';

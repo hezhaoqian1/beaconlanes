@@ -4840,14 +4840,14 @@ export class SimWorld {
     }
     }
 
-    // [R7-BUG-2] Also enforce structure hard-floor for rooted/stunned ground minions and bosses;
-    // moving ground bosses use the same deterministic tangential circle-sliding around living
-    // structures as moving minions so a pursuing/taunted boss never deadlocks head-on at dx === 0.
+    // [R7-BUG-2] Also enforce structure hard-floor for rooted/stunned ground minions, bosses, and beasts;
+    // moving ground bosses/beasts use the same deterministic tangential circle-sliding around living
+    // structures as moving minions so they never deadlock head-on or clip into living tower plinths.
     if (structures.length > 0) {
       for (let i = 0; i < this.units.length; i++) {
         const u = this.units[i];
         if (!u.alive || u.flying) continue;
-        if (u.kind === 'boss') {
+        if (u.kind === 'boss' || u.kind === 'beast') {
           const isMoving =
             getEffectiveMoveSpeed(u) > 0 &&
             (Math.abs(u.vel.x) > 1e-4 || Math.abs(u.vel.y) > 1e-4);
@@ -4896,6 +4896,19 @@ export class SimWorld {
               const scale = mag > 2.2 ? 2.2 / mag : 1;
               u.pos.x += pushX * scale;
               u.pos.y += pushY * scale;
+              if (u.kind === 'beast') {
+                const beastState = this.beastStates.get(u.id);
+                if (beastState && beastState.engaged && !beastState.returning) {
+                  const ldx = u.pos.x - beastState.lairPos.x;
+                  const ldy = u.pos.y - beastState.lairPos.y;
+                  const ld = Math.hypot(ldx, ldy);
+                  const maxSelf = BEAST_LEASH_SELF_RADIUS - 10;
+                  if (ld > maxSelf && ld > 1e-4) {
+                    u.pos.x = beastState.lairPos.x + (ldx / ld) * maxSelf;
+                    u.pos.y = beastState.lairPos.y + (ldy / ld) * maxSelf;
+                  }
+                }
+              }
               clampPosInPlace(u.pos, u.radius, this.mode);
             }
           }
