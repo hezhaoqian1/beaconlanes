@@ -189,9 +189,18 @@ const MAX_AMBIENT_SPARKS_PER_FRAME = 6;
 const FLOATING_TEXT_POOL_SIZE = 28;
 const MAX_FLOAT_TEXT_SPAWNS_PER_FRAME = 10;
 const MAX_TEXT_UPLOADS_PER_FRAME = 6;
+const MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME = 3;
+const DAMAGE_MERGE_TEX_COOLDOWN_SEC = 0.14;
 const ALL_LANES: readonly LaneId[] = ['left', 'mid', 'right'];
 const BREACH_LABEL_COUNT_REFRESH_SEC = 0.45;
 const MINION_TEX_SIZE = 96;
+const TOWER_TEX_SIZE = 160;
+const TOWER_TEX_BASE_R = 46;
+const TOWER_BODY_TEX_KEYS: readonly [string, string, string] = [
+  'bl_ms_tower_lv1',
+  'bl_ms_tower_lv2',
+  'bl_ms_tower_lv3',
+];
 const DAMAGE_MERGE_WINDOW_SEC = 0.3;
 const DAMAGE_MIN_SEP_X = 56;
 const DAMAGE_MIN_SEP_Y = 22;
@@ -577,6 +586,7 @@ export class BattlefieldRenderer {
 
   private minionSpritesReady = false;
   private minionSpritesSupported: boolean | null = null;
+  private readonly towerBodyPool: Phaser.GameObjects.Image[] = [];
   private readonly minionShadowPool: Phaser.GameObjects.Image[] = [];
   private readonly minionBodyPool: Phaser.GameObjects.Image[] = [];
   private readonly leakBadgePool: Phaser.GameObjects.Image[] = [];
@@ -584,6 +594,7 @@ export class BattlefieldRenderer {
   private readonly projTrailPool: Phaser.GameObjects.Image[] = [];
   private readonly fxRingPool: Phaser.GameObjects.Image[] = [];
   private readonly fxSparkPool: Phaser.GameObjects.Image[] = [];
+  private towerBodyUsed = 0;
   private minionShadowUsed = 0;
   private minionBodyUsed = 0;
   private leakBadgeUsed = 0;
@@ -601,16 +612,11 @@ export class BattlefieldRenderer {
   private prepBeastLabel: Phaser.GameObjects.Text | null = null;
   private prepAltarLabel: Phaser.GameObjects.Text | null = null;
   private readonly seenLabelIdsScratch = new Set<EntityId>();
-  private readonly presentUnitIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
-  private readonly unitPositions = new Map<EntityId, Vec2>();
   private readonly unitByIdScratch = new Map<EntityId, UnitState>();
-  private readonly aliveUnitIds = new Set<EntityId>();
-  private readonly aliveEnemyPositionsScratch: Vec2[] = [];
+  private readonly towerSiegeFlagsScratch: number[] = [];
   private readonly riftPositionsScratch: Vec2[] = [];
   private readonly fallbackRiftPosScratch: { x: number; y: number } = { x: 0, y: 140 };
-  private readonly allyUnitIds = new Set<EntityId>();
-  private readonly allyTowerIdsScratch = new Set<EntityId>();
   private readonly lastTowerHitTickById = new Map<EntityId, number>();
   private readonly towerTargetIdByTowerId = new Map<EntityId, EntityId>();
   private readonly towerTargetUntilTickByTowerId = new Map<EntityId, number>();
@@ -618,7 +624,6 @@ export class BattlefieldRenderer {
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
   private readonly prevTowerStates = new Map<EntityId, { alive: boolean; hp: number; level: number }>();
   private readonly repairedTowerHealsScratch = new Map<EntityId, number>();
-  private readonly heroFacings = new Map<EntityId, number>();
   private readonly heroMaxRespawnTicks = new Map<EntityId, number>();
   private readonly heroMaxInvulnTicks = new Map<EntityId, number>();
   private readonly prevAmbushHasteIds = new Set<EntityId>();
@@ -729,13 +734,14 @@ export class BattlefieldRenderer {
     this.urgentOverwriteCursor = 0;
     this.floatFlushCursor = 0;
     this.ambientSparksThisFrame = 0;
-    this.unitPositions.clear();
     this.unitByIdScratch.clear();
-    this.aliveUnitIds.clear();
-    this.aliveEnemyPositionsScratch.length = 0;
+    this.towerSiegeFlagsScratch.length = 0;
+    this.scratchEnemies.length = 0;
+    this.scratchTowers.length = 0;
+    this.scratchMinions.length = 0;
+    this.scratchBosses.length = 0;
+    this.scratchHeroes.length = 0;
     this.riftPositionsScratch.length = 0;
-    this.allyUnitIds.clear();
-    this.allyTowerIdsScratch.clear();
     this.lastTowerHitTickById.clear();
     this.towerTargetIdByTowerId.clear();
     this.towerTargetUntilTickByTowerId.clear();
@@ -747,7 +753,6 @@ export class BattlefieldRenderer {
     this.lastBeaconHitTick = -99999;
     this.lastBeaconHitRingTick = -999999;
     this.lastBeaconAlertTextTick = -999999;
-    this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
     this.prevAmbushHasteIds.clear();
@@ -778,10 +783,13 @@ export class BattlefieldRenderer {
     this.unitLabels.clear();
     this.destroyPrepLabels();
     this.seenLabelIdsScratch.clear();
-    this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
     this.breachLabelThrottle.clear();
 
+    for (let i = 0; i < this.towerBodyPool.length; i++) {
+      this.towerBodyPool[i].setVisible(false);
+    }
+    this.towerBodyUsed = 0;
     for (let i = 0; i < this.minionShadowPool.length; i++) {
       this.minionShadowPool[i].setVisible(false);
     }
@@ -918,31 +926,60 @@ export class BattlefieldRenderer {
     this.floatSpawnsThisFrame = 0;
     this.ambientSparksThisFrame = 0;
 
-    // Cache unit positions, lookup table, ally membership & hero facing for event/sightline lookups
-    this.unitPositions.clear();
+    // [R13 BUG-4] Single-pass partition & unitByIdScratch lookup (zero redundant Map/Set rebuilds or extra view.units scans)
     this.unitByIdScratch.clear();
-    this.aliveUnitIds.clear();
-    this.aliveEnemyPositionsScratch.length = 0;
-    this.allyUnitIds.clear();
-    this.allyTowerIdsScratch.clear();
-    this.heroFacings.clear();
+    const aliveEnemies = this.scratchEnemies;
+    const towers = this.scratchTowers;
+    const minions = this.scratchMinions;
+    const elitesOrBosses = this.scratchBosses;
+    const heroes = this.scratchHeroes;
+    aliveEnemies.length = 0;
+    towers.length = 0;
+    minions.length = 0;
+    elitesOrBosses.length = 0;
+    heroes.length = 0;
+    let beaconUnit: UnitState | null = null;
+    const focusTargetId =
+      view.phase === 'victory' || view.phase === 'defeat'
+        ? null
+        : (heroHints?.playerFocusTargetId ?? null);
+    let focusTargetUnit: UnitState | null = null;
+
     for (let i = 0; i < view.units.length; i++) {
-      const u = view.units[i];
-      this.unitPositions.set(u.id, u.pos);
-      this.unitByIdScratch.set(u.id, u);
-      if (u.alive) {
-        this.aliveUnitIds.add(u.id);
+      const unit = view.units[i];
+      this.unitByIdScratch.set(unit.id, unit);
+      if (focusTargetId !== null && unit.id === focusTargetId) {
+        focusTargetUnit = unit;
       }
-      if (u.team === 'ally') {
-        this.allyUnitIds.add(u.id);
-        if (u.kind === 'tower' && u.alive) {
-          this.allyTowerIdsScratch.add(u.id);
-        }
-      } else if (u.alive) {
-        this.aliveEnemyPositionsScratch.push(u.pos);
+      if (unit.alive && unit.team !== 'ally') {
+        aliveEnemies.push(unit);
       }
-      if (u.kind === 'hero') {
-        this.heroFacings.set(u.id, u.facing);
+      if (unit.id === view.beaconId) {
+        beaconUnit = unit;
+      }
+      switch (unit.kind) {
+        case 'beacon':
+          if (beaconUnit === null) {
+            beaconUnit = unit;
+          }
+          break;
+        case 'tower':
+          towers.push(unit);
+          break;
+        case 'minion':
+          if (unit.alive) {
+            minions.push(unit);
+          }
+          break;
+        case 'boss':
+        case 'beast':
+          if (unit.alive) {
+            elitesOrBosses.push(unit);
+          }
+          break;
+        case 'hero':
+          heroes.push(unit);
+          break;
       }
     }
     const hasFiniteTick = Number.isFinite(view.tick);
@@ -978,7 +1015,7 @@ export class BattlefieldRenderer {
           inRange = rdx * rdx + rdy * rdy <= maxRange * maxRange;
         }
         if (
-          !this.allyTowerIdsScratch.has(towerId) ||
+          !this.isAliveAllyTower(towerId) ||
           cachedTarget === undefined ||
           !cachedTarget.alive ||
           cachedTarget.team === 'ally' ||
@@ -1001,7 +1038,7 @@ export class BattlefieldRenderer {
           p.team === 'ally' &&
           targetId !== null &&
           targetId !== undefined &&
-          this.allyTowerIdsScratch.has(p.sourceId)
+          this.isAliveAllyTower(p.sourceId)
         ) {
           const towerUnit = this.unitByIdScratch.get(p.sourceId);
           const targetUnit = this.unitByIdScratch.get(targetId);
@@ -1073,151 +1110,154 @@ export class BattlefieldRenderer {
     }
 
     // Update previous hero & ally-tower snapshots AFTER ingestEvents so E dash and tower repair/upgrade VFX see clean deltas
-    for (let i = 0; i < view.units.length; i++) {
-      const u = view.units[i];
-      if (u.kind === 'hero') {
-        const prev = this.prevHeroPositions.get(u.id);
-        if (prev) {
-          prev.x = u.pos.x;
-          prev.y = u.pos.y;
-        } else {
-          this.prevHeroPositions.set(u.id, { x: u.pos.x, y: u.pos.y });
-        }
-        if (u.team === 'ally') {
-          let hasAmbushHaste = false;
-          if (u.alive) {
-            for (let s = 0; s < u.statuses.length; s++) {
-              const st = u.statuses[s];
-              if (
-                st.kind === 'haste' &&
-                st.sourceId === DOCTRINE_SOURCE_AMBUSH_HASTE &&
-                st.remainingTicks > 0
-              ) {
-                hasAmbushHaste = true;
-                break;
-              }
+    for (let i = 0; i < heroes.length; i++) {
+      const u = heroes[i];
+      const prev = this.prevHeroPositions.get(u.id);
+      if (prev) {
+        prev.x = u.pos.x;
+        prev.y = u.pos.y;
+      } else {
+        this.prevHeroPositions.set(u.id, { x: u.pos.x, y: u.pos.y });
+      }
+      if (u.team === 'ally') {
+        let hasAmbushHaste = false;
+        if (u.alive) {
+          for (let s = 0; s < u.statuses.length; s++) {
+            const st = u.statuses[s];
+            if (
+              st.kind === 'haste' &&
+              st.sourceId === DOCTRINE_SOURCE_AMBUSH_HASTE &&
+              st.remainingTicks > 0
+            ) {
+              hasAmbushHaste = true;
+              break;
             }
           }
-          const hadAmbushHaste = this.prevAmbushHasteIds.has(u.id);
-          if (hasAmbushHaste && !hadAmbushHaste) {
-            this.prevAmbushHasteIds.add(u.id);
-            const isHeroVisible =
-              u.id === view.playerHeroId ||
-              (u.pos.x >= minX && u.pos.x <= maxX && u.pos.y >= minY && u.pos.y <= maxY);
-            if (isHeroVisible) {
-              this.spawnEffect({
-                kind: 'ring',
-                x: u.pos.x,
-                y: u.pos.y,
-                endX: u.pos.x,
-                endY: u.pos.y,
-                angle: 0,
-                startRadius: 16,
-                endRadius: 84,
-                color: 0x63dcf2,
-                duration: 0.48,
-              });
-              if (!this.hasRecentNearbyFloatingLabel('✦ 踏林奔袭!', u.pos.x, u.pos.y - 52)) {
-                this.spawnFloatingText(
-                  u.pos.x,
-                  u.pos.y - 52,
-                  '✦ 踏林奔袭!',
-                  '#8cf7dc',
-                  1.12,
-                  1.1,
-                  u.id === view.playerHeroId,
-                );
-              }
-            }
-          } else if (!hasAmbushHaste && hadAmbushHaste) {
-            this.prevAmbushHasteIds.delete(u.id);
-          }
         }
-        if (u.id === view.playerHeroId) {
-          const lv = u.level ?? 1;
-          if (this.prevPlayerLevel !== null && u.alive && lv > this.prevPlayerLevel) {
-            if (this.prevPlayerLevel < 6 && lv >= 6) {
-              this.spawnEffect({
-                kind: 'pillar',
-                x: u.pos.x,
-                y: u.pos.y,
-                endX: u.pos.x,
-                endY: u.pos.y,
-                angle: 0,
-                startRadius: 20,
-                endRadius: 112,
-                color: COLOR_AMBER_GOLD,
-                duration: 0.65,
-              });
-              this.spawnEffect({
-                kind: 'ring',
-                x: u.pos.x,
-                y: u.pos.y,
-                endX: u.pos.x,
-                endY: u.pos.y,
-                angle: 0,
-                startRadius: 24,
-                endRadius: 118,
-                color: 0x7ef5cf,
-                duration: 0.7,
-              });
+        const hadAmbushHaste = this.prevAmbushHasteIds.has(u.id);
+        if (hasAmbushHaste && !hadAmbushHaste) {
+          this.prevAmbushHasteIds.add(u.id);
+          const isHeroVisible =
+            u.id === view.playerHeroId ||
+            (u.pos.x >= minX && u.pos.x <= maxX && u.pos.y >= minY && u.pos.y <= maxY);
+          if (isHeroVisible) {
+            this.spawnEffect({
+              kind: 'ring',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 16,
+              endRadius: 84,
+              color: 0x63dcf2,
+              duration: 0.48,
+            });
+            if (!this.hasRecentNearbyFloatingLabel('✦ 踏林奔袭!', u.pos.x, u.pos.y - 52)) {
               this.spawnFloatingText(
                 u.pos.x,
-                u.pos.y - 70,
-                '★ 解锁大招 [R]!',
-                '#ffe58f',
-                1.28,
-                1.5,
-                true,
-              );
-            } else if (this.prevPlayerLevel < 2 && lv >= 2) {
-              this.spawnEffect({
-                kind: 'ring',
-                x: u.pos.x,
-                y: u.pos.y,
-                endX: u.pos.x,
-                endY: u.pos.y,
-                angle: 0,
-                startRadius: 18,
-                endRadius: 88,
-                color: 0x5be3b8,
-                duration: 0.56,
-              });
-              this.spawnEffect({
-                kind: 'ring',
-                x: u.pos.x,
-                y: u.pos.y,
-                endX: u.pos.x,
-                endY: u.pos.y,
-                angle: 0,
-                startRadius: 12,
-                endRadius: 60,
-                color: COLOR_AMBER_GOLD,
-                duration: 0.44,
-              });
-              this.spawnFloatingText(
-                u.pos.x,
-                u.pos.y - 68,
-                '★ 解锁 [E] 技能!',
+                u.pos.y - 52,
+                '✦ 踏林奔袭!',
                 '#8cf7dc',
-                1.22,
-                1.35,
-                true,
+                1.12,
+                1.1,
+                u.id === view.playerHeroId,
               );
             }
           }
-          this.prevPlayerLevel = lv;
+        } else if (!hasAmbushHaste && hadAmbushHaste) {
+          this.prevAmbushHasteIds.delete(u.id);
         }
-      } else if (u.kind === 'tower' && u.team === 'ally') {
-        const level = u.towerLevel ?? 1;
-        const prev = this.prevTowerStates.get(u.id);
-        if (prev) {
-          prev.alive = u.alive;
-          prev.hp = u.hp;
-          prev.level = level;
-        } else {
-          this.prevTowerStates.set(u.id, { alive: u.alive, hp: u.hp, level });
+      }
+      if (u.id === view.playerHeroId) {
+        const lv = u.level ?? 1;
+        if (this.prevPlayerLevel !== null && u.alive && lv > this.prevPlayerLevel) {
+          if (this.prevPlayerLevel < 6 && lv >= 6) {
+            this.spawnEffect({
+              kind: 'pillar',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 20,
+              endRadius: 112,
+              color: COLOR_AMBER_GOLD,
+              duration: 0.65,
+            });
+            this.spawnEffect({
+              kind: 'ring',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 24,
+              endRadius: 118,
+              color: 0x7ef5cf,
+              duration: 0.7,
+            });
+            this.spawnFloatingText(
+              u.pos.x,
+              u.pos.y - 70,
+              '★ 解锁大招 [R]!',
+              '#ffe58f',
+              1.28,
+              1.5,
+              true,
+            );
+          } else if (this.prevPlayerLevel < 2 && lv >= 2) {
+            this.spawnEffect({
+              kind: 'ring',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 18,
+              endRadius: 88,
+              color: 0x5be3b8,
+              duration: 0.56,
+            });
+            this.spawnEffect({
+              kind: 'ring',
+              x: u.pos.x,
+              y: u.pos.y,
+              endX: u.pos.x,
+              endY: u.pos.y,
+              angle: 0,
+              startRadius: 12,
+              endRadius: 60,
+              color: COLOR_AMBER_GOLD,
+              duration: 0.44,
+            });
+            this.spawnFloatingText(
+              u.pos.x,
+              u.pos.y - 68,
+              '★ 解锁 [E] 技能!',
+              '#8cf7dc',
+              1.22,
+              1.35,
+              true,
+            );
+          }
         }
+        this.prevPlayerLevel = lv;
+      }
+    }
+    for (let i = 0; i < towers.length; i++) {
+      const u = towers[i];
+      if (u.team !== 'ally') {
+        continue;
+      }
+      const level = u.towerLevel ?? 1;
+      const prev = this.prevTowerStates.get(u.id);
+      if (prev) {
+        prev.alive = u.alive;
+        prev.hp = u.hp;
+        prev.level = level;
+      } else {
+        this.prevTowerStates.set(u.id, { alive: u.alive, hp: u.hp, level });
       }
     }
 
@@ -1237,63 +1277,8 @@ export class BattlefieldRenderer {
       this.drawAimPreview(aimPreview);
     }
 
-    // 2. Dynamic units layer (grouped by semantic z-order for crisp visual hierarchy)
+    // 2. Dynamic units layer (grouped by semantic z-order from single-pass partition above)
     const showAllMinionBars = view.units.length <= 80;
-    const aliveEnemies = this.scratchEnemies;
-    const towers = this.scratchTowers;
-    const minions = this.scratchMinions;
-    const elitesOrBosses = this.scratchBosses;
-    const heroes = this.scratchHeroes;
-    aliveEnemies.length = 0;
-    towers.length = 0;
-    minions.length = 0;
-    elitesOrBosses.length = 0;
-    heroes.length = 0;
-    let beaconUnit: UnitState | null = null;
-    const focusTargetId =
-      view.phase === 'victory' || view.phase === 'defeat'
-        ? null
-        : (heroHints?.playerFocusTargetId ?? null);
-    let focusTargetUnit: UnitState | null = null;
-
-    this.presentUnitIdsScratch.clear();
-    for (let i = 0; i < view.units.length; i++) {
-      const unit = view.units[i];
-      this.presentUnitIdsScratch.add(unit.id);
-      if (focusTargetId !== null && unit.id === focusTargetId) {
-        focusTargetUnit = unit;
-      }
-      if (unit.alive && unit.team !== 'ally') {
-        aliveEnemies.push(unit);
-      }
-      if (unit.id === view.beaconId) {
-        beaconUnit = unit;
-      }
-      switch (unit.kind) {
-        case 'beacon':
-          if (beaconUnit === null) {
-            beaconUnit = unit;
-          }
-          break;
-        case 'tower':
-          towers.push(unit);
-          break;
-        case 'minion':
-          if (unit.alive) {
-            minions.push(unit);
-          }
-          break;
-        case 'boss':
-        case 'beast':
-          if (unit.alive) {
-            elitesOrBosses.push(unit);
-          }
-          break;
-        case 'hero':
-          heroes.push(unit);
-          break;
-      }
-    }
 
     this.computeLaneLeakThresholds(view.activeLanes, towers);
     if (this.crownShatterUntilByBossId.size > 0) {
@@ -1313,10 +1298,15 @@ export class BattlefieldRenderer {
     }
 
     this.seenLabelIdsScratch.clear();
+    this.towerBodyUsed = 0;
     this.minionShadowUsed = 0;
     this.minionBodyUsed = 0;
     this.leakBadgeUsed = 0;
     this.starburnChainRingsUsed = 0;
+    this.towerSiegeFlagsScratch.length = towers.length;
+    for (let i = 0; i < towers.length; i++) {
+      this.towerSiegeFlagsScratch[i] = 0;
+    }
     const starburnStacks = heroHints?.starsparkBurnStacksByTarget;
     if (beaconUnit !== null) {
       this.drawBeaconUnit(beaconUnit);
@@ -1336,7 +1326,7 @@ export class BattlefieldRenderer {
       ) {
         continue;
       }
-      this.drawTower(tw, aliveEnemies, view.phase, view.tick);
+      this.drawTower(tw, i, aliveEnemies, view.phase, view.tick);
     }
     for (let i = 0; i < minions.length; i++) {
       const m = minions[i];
@@ -1443,6 +1433,11 @@ export class BattlefieldRenderer {
     this.unitGraphics.destroy();
     this.fxGraphics.destroy();
 
+    for (let i = 0; i < this.towerBodyPool.length; i++) {
+      this.towerBodyPool[i].destroy();
+    }
+    this.towerBodyPool.length = 0;
+    this.towerBodyUsed = 0;
     for (let i = 0; i < this.minionShadowPool.length; i++) {
       this.minionShadowPool[i].destroy();
     }
@@ -1493,14 +1488,10 @@ export class BattlefieldRenderer {
     this.unitLabels.clear();
     this.destroyPrepLabels();
     this.seenLabelIdsScratch.clear();
-    this.presentUnitIdsScratch.clear();
     this.seenCalloutZoneIds.clear();
     this.effects.length = 0;
-    this.unitPositions.clear();
     this.unitByIdScratch.clear();
-    this.aliveUnitIds.clear();
-    this.allyUnitIds.clear();
-    this.allyTowerIdsScratch.clear();
+    this.towerSiegeFlagsScratch.length = 0;
     this.lastTowerHitTickById.clear();
     this.towerTargetIdByTowerId.clear();
     this.towerTargetUntilTickByTowerId.clear();
@@ -1512,7 +1503,6 @@ export class BattlefieldRenderer {
     this.lastBeaconHitTick = -99999;
     this.lastBeaconHitRingTick = -999999;
     this.lastBeaconAlertTextTick = -999999;
-    this.heroFacings.clear();
     this.heroMaxRespawnTicks.clear();
     this.heroMaxInvulnTicks.clear();
     this.prevAmbushHasteIds.clear();
@@ -1520,7 +1510,6 @@ export class BattlefieldRenderer {
     this.activeZoneIdsScratch.clear();
     this.crownShatterStartByBossId.clear();
     this.crownShatterUntilByBossId.clear();
-    this.aliveEnemyPositionsScratch.length = 0;
     this.riftPositionsScratch.length = 0;
     this.scratchEnemies.length = 0;
     this.scratchTowers.length = 0;
@@ -1587,8 +1576,23 @@ export class BattlefieldRenderer {
     }
   }
 
+  private getHeroFacing(id: EntityId, fallback: number): number {
+    const u = this.unitByIdScratch.get(id);
+    return u !== undefined && u.kind === 'hero' ? u.facing : fallback;
+  }
+
+  private isAliveAllyTower(id: EntityId): boolean {
+    const u = this.unitByIdScratch.get(id);
+    return u !== undefined && u.team === 'ally' && u.kind === 'tower' && u.alive;
+  }
+
+  private isAllyUnit(id: EntityId): boolean {
+    const u = this.unitByIdScratch.get(id);
+    return u !== undefined && u.team === 'ally';
+  }
+
   private getBeaconPosition(view: SimWorldView): Vec2 {
-    const unitPos = this.unitPositions.get(view.beaconId);
+    const unitPos = this.unitByIdScratch.get(view.beaconId)?.pos;
     if (unitPos) {
       return unitPos;
     }
@@ -2247,12 +2251,9 @@ export class BattlefieldRenderer {
     }
     const g = this.groundGraphics;
     let hpRatio = 1;
-    for (let i = 0; i < view.units.length; i++) {
-      if (view.units[i].id === view.beaconId) {
-        const b = view.units[i];
-        hpRatio = b.maxHp > 0 ? clamp(b.hp / b.maxHp, 0, 1) : 0;
-        break;
-      }
+    const beacon = this.unitByIdScratch.get(view.beaconId);
+    if (beacon) {
+      hpRatio = beacon.maxHp > 0 ? clamp(beacon.hp / beacon.maxHp, 0, 1) : 0;
     }
 
     const t = this.elapsedTime;
@@ -2937,7 +2938,7 @@ export class BattlefieldRenderer {
             y: zone.pos.y,
             endX: zone.pos.x,
             endY: zone.pos.y,
-            angle: this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2,
+            angle: this.getHeroFacing(zone.sourceId, -Math.PI / 2),
             startRadius: 24,
             endRadius: Math.max(64, zone.radius * 0.72),
             color: 0xfff3b0,
@@ -3760,7 +3761,7 @@ export class BattlefieldRenderer {
         if (zone.label === '贯风穿刺') {
           // Razor-clean piercing double-chevron wind streak ONLY on actual 4th-shot fire (zero circular bloom!)
           const fg = this.fxGraphics;
-          const ang = this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2;
+          const ang = this.getHeroFacing(zone.sourceId, -Math.PI / 2);
           const cosA = Math.cos(ang);
           const sinA = Math.sin(ang);
           const perpX = -sinA;
@@ -3920,7 +3921,7 @@ export class BattlefieldRenderer {
           drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, true, false);
           fg.lineStyle(3.4 * remainingRatio + 1.0, 0xfff3b0, alpha);
           drawRegularPolygon(fg, zone.pos.x, zone.pos.y, curR, 24, 0, false, true);
-          const ang = this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2;
+          const ang = this.getHeroFacing(zone.sourceId, -Math.PI / 2);
           fg.lineStyle(2.8 * remainingRatio + 0.8, 0xffba7a, alpha);
           drawArcPoly(fg, zone.pos.x, zone.pos.y, curR * 0.84, ang - 1.15, 2.3, 24);
           fg.lineStyle(1.8 * remainingRatio + 0.5, 0xfffbeb, alpha * 0.92);
@@ -4026,7 +4027,7 @@ export class BattlefieldRenderer {
         } else if (zone.label === '鸣铎震波') {
           // Q directional acoustic fan wave: twin expanding bronze-jade wave arcs oriented along caster facing
           const fg = this.fxGraphics;
-          const ang = this.heroFacings.get(zone.sourceId) ?? -Math.PI / 2;
+          const ang = this.getHeroFacing(zone.sourceId, -Math.PI / 2);
           const originX = zone.pos.x - Math.cos(ang) * (zone.radius * 0.62);
           const originY = zone.pos.y - Math.sin(ang) * (zone.radius * 0.62);
           const outerR = Math.max(36, zone.radius * (0.72 + progress * 0.96));
@@ -4433,7 +4434,7 @@ export class BattlefieldRenderer {
 
         // Phase-3 Spire-Hexer danger-red siphon tether beam connecting caster -> targeted tower
         if (isHexChannelZone) {
-          const casterPos = this.unitPositions.get(zone.sourceId);
+          const casterPos = this.unitByIdScratch.get(zone.sourceId)?.pos;
           if (casterPos) {
             const fg = this.fxGraphics;
             const beamPulse = Math.sin(t * 14 + zone.id) * 0.5 + 0.5;
@@ -4459,7 +4460,7 @@ export class BattlefieldRenderer {
           }
         } else if (isCallerPortalZone) {
           // Phase-3b Summoner danger-red summoning portal vortex + caster channel thread
-          const casterPos = this.unitPositions.get(zone.sourceId);
+          const casterPos = this.unitByIdScratch.get(zone.sourceId)?.pos;
           const vortexPulse = Math.sin(t * 12 + zone.id) * 0.5 + 0.5;
           g.fillStyle(0x210828, 0.65);
           drawRegularPolygon(g, zone.pos.x, zone.pos.y, zone.radius * (0.48 + progress * 0.2), 6, -t * 1.8, true, false);
@@ -4660,8 +4661,102 @@ export class BattlefieldRenderer {
     this.syncUnitLabel(unit.id, x, y - r - 31, unit.name || '烽火台', '#ffe296');
   }
 
+  private drawTowerStaticChassis(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    ty: number,
+    r: number,
+    towerLv: 1 | 2 | 3,
+  ): void {
+    // Architectural drop shadow
+    g.fillStyle(0x040712, 0.62);
+    drawPolyEllipse(g, x, y + r * 0.34, r * 2.45, r * 1.42, 12, true, false);
+
+    // 4 heavy diagonal corner buttress pillars (makes it unmistakably read as a fortress watchtower)
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (Math.PI * i) / 2;
+      const bx = x + Math.cos(a) * (r * 0.9);
+      const by = y + Math.sin(a) * (r * 0.9);
+      g.fillStyle(0x2a2420, 1);
+      g.lineStyle(2, COLOR_BRASS_BRIGHT, 0.95);
+      drawRegularPolygon(g, bx, by, r * 0.34, 4, a, true, true);
+      g.fillStyle(COLOR_AMBER_GOLD, 0.78);
+      drawRegularPolygon(g, bx, by, 3.2, 6, 0, true, false);
+    }
+
+    // Base stone-and-brass fortress plinth
+    g.fillStyle(0x232028, 1);
+    drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, true, false);
+    g.lineStyle(3, towerLv >= 2 ? 0xffe494 : COLOR_BRASS_BRIGHT, 0.98);
+    drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, false, true);
+
+    // Lv.2 / Lv.3 fortified bastion outer bezel & 4 cardinal brass buttress chevrons (zero earcut)
+    if (towerLv >= 2) {
+      g.lineStyle(towerLv >= 3 ? 2.2 : 1.7, towerLv >= 3 ? 0xfff3c4 : 0xffe494, 0.88);
+      drawRegularPolygon(g, x, y, r * 1.03, 8, Math.PI / 8, false, true);
+      const spurInner = r * 0.92;
+      const spurTip = r * (towerLv >= 3 ? 1.18 : 1.12);
+      const wingSpread = 0.2;
+      g.lineStyle(2.0, towerLv >= 3 ? 0xfff3c4 : 0xffdc7a, 0.92);
+      for (let i = 0; i < 4; i++) {
+        const a = (Math.PI * i) / 2;
+        const tipX = x + Math.cos(a) * spurTip;
+        const tipY = y + Math.sin(a) * spurTip;
+        g.lineBetween(
+          x + Math.cos(a - wingSpread) * spurInner,
+          y + Math.sin(a - wingSpread) * spurInner,
+          tipX,
+          tipY,
+        );
+        g.lineBetween(
+          x + Math.cos(a + wingSpread) * spurInner,
+          y + Math.sin(a + wingSpread) * spurInner,
+          tipX,
+          tipY,
+        );
+      }
+    }
+
+    // Elevated central turret spire shadow & cylinder (brightens with fortification rank)
+    g.fillStyle(0x0a0d1c, 0.72);
+    drawRegularPolygon(g, x, y + 1, r * 0.68, 14, 0, true, false);
+    g.fillStyle(0x3a3228, 1);
+    g.lineStyle(2.6, towerLv >= 3 ? 0xfff0b3 : towerLv === 2 ? 0xffdb70 : COLOR_AMBER_GOLD, 0.96);
+    drawRegularPolygon(g, x, ty, r * 0.66, 16, 0, true, true);
+
+    // 8 crenellated brass battlements around the watchtower crown
+    g.fillStyle(COLOR_BRASS_BRIGHT, 0.98);
+    for (let i = 0; i < 8; i++) {
+      const a = (TAU * i) / 8 + Math.PI / 8;
+      const mx = x + Math.cos(a) * (r * 0.64);
+      const my = ty + Math.sin(a) * (r * 0.64);
+      drawRegularPolygon(g, mx, my, 4.6, 4, a, true, false);
+    }
+
+    // Inner recessed fire-brazier deck
+    g.fillStyle(0x1b1620, 1);
+    g.lineStyle(1.4, 0xffe296, 0.75);
+    drawRegularPolygon(g, x, ty, r * 0.44, 14, 0, true, true);
+
+    // In-world gilded diamond rank pips on south plinth rim for upgraded Lv.2 / Lv.3 towers
+    if (towerLv >= 2) {
+      const pipSpacing = 9;
+      const startX = x - ((towerLv - 1) * pipSpacing) * 0.5;
+      const pipY = y + r * 0.84;
+      for (let p = 0; p < towerLv; p++) {
+        const px = startX + p * pipSpacing;
+        g.fillStyle(0x14182a, 0.92);
+        drawRegularPolygon(g, px, pipY, 4.4, 4, 0, true, false);
+        g.fillStyle(towerLv >= 3 ? 0xfff3c4 : 0xffdc7a, 0.98);
+        drawRegularPolygon(g, px, pipY, 3.0, 4, 0, true, false);
+      }
+    }
+  }
+
   private drawTower(
     tower: UnitState,
+    towerIdx: number,
     aliveEnemies: readonly UnitState[],
     phase: GamePhase,
     currentTick: number,
@@ -4833,15 +4928,18 @@ export class BattlefieldRenderer {
       return;
     }
 
-    const isCriticalAllyTower =
+    const hasValidHpRatio =
       tower.team === 'ally' &&
       tower.maxHp > 0 &&
       Number.isFinite(tower.hp) &&
-      Number.isFinite(tower.maxHp) &&
-      tower.hp / tower.maxHp <= TOWER_CRITICAL_HP_RATIO;
+      Number.isFinite(tower.maxHp);
+    const towerHpRatio = hasValidHpRatio ? tower.hp / tower.maxHp : 1;
+    const isCriticalAllyTower = hasValidHpRatio && towerHpRatio <= TOWER_CRITICAL_HP_RATIO;
+    const trackSiege = isCriticalAllyTower || (hasValidHpRatio && towerHpRatio < 0.78);
 
     // Check if active enemies are within range (+ buffer) to highlight attack range ring,
-    // and (for critical <=30% ally towers) whether an enemy is actively besieging within 280px.
+    // and (for injured <78% / critical <=30% ally towers) cache active siege status (280px)
+    // so drawPlayerCrisisCompass reuses it in O(1) without a second O(T × E) hostile scan.
     const detectRange = tower.attackRange + 140;
     const detectRangeSq = detectRange * detectRange;
     let enemyNearby = false;
@@ -4855,16 +4953,20 @@ export class BattlefieldRenderer {
         enemyNearby = true;
       }
       if (
-        isCriticalAllyTower &&
+        trackSiege &&
         !enemyBesieging &&
+        e.alive &&
         e.team === 'enemy' &&
         dSq <= TOWER_SIEGE_RADIUS_SQ
       ) {
         enemyBesieging = true;
       }
-      if (enemyNearby && (!isCriticalAllyTower || enemyBesieging)) {
+      if (enemyNearby && (!trackSiege || enemyBesieging)) {
         break;
       }
+    }
+    if (trackSiege && towerIdx >= 0 && towerIdx < this.towerSiegeFlagsScratch.length) {
+      this.towerSiegeFlagsScratch[towerIdx] = enemyBesieging ? 2 : 1;
     }
     let recentlyHit = false;
     if (isCriticalAllyTower && phase === 'wave') {
@@ -4929,70 +5031,29 @@ export class BattlefieldRenderer {
       }
     }
 
-    // Architectural drop shadow
-    g.fillStyle(0x040712, 0.62);
-    drawPolyEllipse(g, x, y + r * 0.34, r * 2.45, r * 1.42, 12, true, false);
-
-    // 4 heavy diagonal corner buttress pillars (makes it unmistakably read as a fortress watchtower)
-    for (let i = 0; i < 4; i++) {
-      const a = Math.PI / 4 + (Math.PI * i) / 2;
-      const bx = x + Math.cos(a) * (r * 0.9);
-      const by = y + Math.sin(a) * (r * 0.9);
-      g.fillStyle(0x2a2420, 1);
-      g.lineStyle(2, COLOR_BRASS_BRIGHT, 0.95);
-      drawRegularPolygon(g, bx, by, r * 0.34, 4, a, true, true);
-      g.fillStyle(COLOR_AMBER_GOLD, 0.78);
-      drawRegularPolygon(g, bx, by, 3.2, 6, 0, true, false);
-    }
-
     const rawLv = tower.towerLevel;
-    const towerLv =
+    const towerLv = (
       typeof rawLv === 'number' && Number.isFinite(rawLv)
         ? Math.max(1, Math.min(3, Math.floor(rawLv)))
-        : 1;
+        : 1
+    ) as 1 | 2 | 3;
 
-    // Base stone-and-brass fortress plinth
-    g.fillStyle(0x232028, 1);
-    drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, true, false);
-    g.lineStyle(3, towerLv >= 2 ? 0xffe494 : COLOR_BRASS_BRIGHT, 0.98);
-    drawRegularPolygon(g, x, y, r * 0.92, 8, Math.PI / 8, false, true);
-
-    // Lv.2 / Lv.3 fortified bastion outer bezel & 4 cardinal brass buttress chevrons (zero earcut)
-    if (towerLv >= 2) {
-      g.lineStyle(towerLv >= 3 ? 2.2 : 1.7, towerLv >= 3 ? 0xfff3c4 : 0xffe494, 0.88);
-      drawRegularPolygon(g, x, y, r * 1.03, 8, Math.PI / 8, false, true);
-      const spurInner = r * 0.92;
-      const spurTip = r * (towerLv >= 3 ? 1.18 : 1.12);
-      const wingSpread = 0.2;
-      g.lineStyle(2.0, towerLv >= 3 ? 0xfff3c4 : 0xffdc7a, 0.92);
-      for (let i = 0; i < 4; i++) {
-        const a = (Math.PI * i) / 2;
-        const tipX = x + Math.cos(a) * spurTip;
-        const tipY = y + Math.sin(a) * spurTip;
-        g.lineBetween(
-          x + Math.cos(a - wingSpread) * spurInner,
-          y + Math.sin(a - wingSpread) * spurInner,
-          tipX,
-          tipY,
-        );
-        g.lineBetween(
-          x + Math.cos(a + wingSpread) * spurInner,
-          y + Math.sin(a + wingSpread) * spurInner,
-          tipX,
-          tipY,
-        );
-      }
+    // [R13 BUG-3] Static fortress chassis rendered via baked GPU texture quad when supported
+    // (1 quad vs ~160 triangles + ~80 stroked paths per tower per frame); headless tests fall back cleanly.
+    const useSprites = this.ensureMinionSpriteTextures();
+    const towerScale = r / TOWER_TEX_BASE_R;
+    const ty = useSprites ? y - 9 * towerScale : y - 9;
+    if (useSprites) {
+      const bodyImg = this.acquirePooledSprite(
+        this.towerBodyPool,
+        this.towerBodyUsed++,
+        17,
+        TOWER_BODY_TEX_KEYS[towerLv - 1],
+      );
+      bodyImg.setPosition(x, y).setRotation(0).setScale(towerScale).setAlpha(1);
+    } else {
+      this.drawTowerStaticChassis(g, x, y, ty, r, towerLv);
     }
-
-    // Elevated central turret spire (shifted up by 9px for crisp top-down 3D tower height!)
-    const ty = y - 9;
-    g.fillStyle(0x0a0d1c, 0.72);
-    drawRegularPolygon(g, x, y + 1, r * 0.68, 14, 0, true, false);
-
-    // Turret stone wall cylinder + brass support bezel (brightens with fortification rank)
-    g.fillStyle(0x3a3228, 1);
-    g.lineStyle(2.6, towerLv >= 3 ? 0xfff0b3 : towerLv === 2 ? 0xffdb70 : COLOR_AMBER_GOLD, 0.96);
-    drawRegularPolygon(g, x, ty, r * 0.66, 16, 0, true, true);
 
     // 3 sharp rock-fissure polylines inside the stone plinth for critical (<=30% HP) living ally towers
     if (isCriticalAllyTower) {
@@ -5026,20 +5087,6 @@ export class BattlefieldRenderer {
       drawRegularPolygon(g, x, ty, r * 0.78, 8, Math.PI / 8 + t * 0.14, false, true);
     }
 
-    // 8 crenellated brass battlements around the watchtower crown
-    g.fillStyle(COLOR_BRASS_BRIGHT, 0.98);
-    for (let i = 0; i < 8; i++) {
-      const a = (TAU * i) / 8 + Math.PI / 8;
-      const mx = x + Math.cos(a) * (r * 0.64);
-      const my = ty + Math.sin(a) * (r * 0.64);
-      drawRegularPolygon(g, mx, my, 4.6, 4, a, true, false);
-    }
-
-    // Inner recessed fire-brazier deck
-    g.fillStyle(0x1b1620, 1);
-    g.lineStyle(1.4, 0xffe296, 0.75);
-    drawRegularPolygon(g, x, ty, r * 0.44, 14, 0, true, true);
-
     // Blazing amber beacon flame core at the turret summit
     const pulse = Math.sin(t * (enemyNearby ? 6.5 : 3.0)) * 0.5 + 0.5;
     g.fillStyle(COLOR_AMBER_GOLD, 0.35 + pulse * 0.2);
@@ -5052,20 +5099,6 @@ export class BattlefieldRenderer {
     }
     g.fillStyle(COLOR_WARM_IVORY, 0.98);
     drawRegularPolygon(g, x, ty, r * 0.16, 8, 0, true, false);
-
-    // In-world gilded diamond rank pips on south plinth rim for upgraded Lv.2 / Lv.3 towers
-    if (towerLv >= 2) {
-      const pipSpacing = 9;
-      const startX = x - ((towerLv - 1) * pipSpacing) * 0.5;
-      const pipY = y + r * 0.84;
-      for (let p = 0; p < towerLv; p++) {
-        const px = startX + p * pipSpacing;
-        g.fillStyle(0x14182a, 0.92);
-        drawRegularPolygon(g, px, pipY, 4.4, 4, 0, true, false);
-        g.fillStyle(towerLv >= 3 ? 0xfff3c4 : 0xffdc7a, 0.98);
-        drawRegularPolygon(g, px, pipY, 3.0, 4, 0, true, false);
-      }
-    }
 
     // Shield aura if shielded
     if (tower.shield > 0) {
@@ -5162,15 +5195,13 @@ export class BattlefieldRenderer {
       !Number.isFinite(untilTick) ||
       currentTick > untilTick ||
       currentTick < untilTick - TOWER_SIGHTLINE_HOLD_TICKS;
-    if (expired || !this.aliveUnitIds.has(targetId)) {
+    const targetUnit = this.unitByIdScratch.get(targetId);
+    if (expired || targetUnit === undefined || !targetUnit.alive) {
       this.towerTargetIdByTowerId.delete(tower.id);
       this.towerTargetUntilTickByTowerId.delete(tower.id);
       return;
     }
-    const targetUnit = this.unitByIdScratch.get(targetId);
     if (
-      targetUnit === undefined ||
-      !targetUnit.alive ||
       targetUnit.team === 'ally' ||
       !Number.isFinite(targetUnit.pos.x) ||
       !Number.isFinite(targetUnit.pos.y) ||
@@ -5552,6 +5583,13 @@ export class BattlefieldRenderer {
         g.fillStyle(0xffffff, 1);
         drawRegularPolygon(g, cx, cy, 2.4, 8, 0, true, false);
       });
+
+      // 5. [R13 BUG-3] Static Lv.1/2/3 ally fortress tower chassis textures (zero Earcut; shared drawTowerStaticChassis)
+      for (const lv of [1, 2, 3] as const) {
+        bake(TOWER_BODY_TEX_KEYS[lv - 1], TOWER_TEX_SIZE, TOWER_TEX_SIZE, (g, cx, cy) => {
+          this.drawTowerStaticChassis(g, cx, cy, cy - 9, TOWER_TEX_BASE_R, lv);
+        });
+      }
     } finally {
       destroyTmp();
     }
@@ -5589,6 +5627,12 @@ export class BattlefieldRenderer {
   }
 
   private hideUnusedPooledSprites(): void {
+    for (let i = this.towerBodyUsed; i < this.towerBodyPool.length; i++) {
+      const img = this.towerBodyPool[i];
+      if (img.visible) {
+        img.setVisible(false);
+      }
+    }
     for (let i = this.minionShadowUsed; i < this.minionShadowPool.length; i++) {
       const img = this.minionShadowPool[i];
       if (img.visible) {
@@ -5907,7 +5951,6 @@ export class BattlefieldRenderer {
     // Priority 5: most injured distant living ally tower (<78% HP) actively under enemy siege
     if (!found) {
       let worstTowerRatio = 0.78;
-      const siegeRadiusSq = 280 * 280;
       for (let i = 0; i < towers.length; i++) {
         const tw = towers[i];
         if (!tw.alive || tw.team !== 'ally' || tw.maxHp <= 0) {
@@ -5922,17 +5965,23 @@ export class BattlefieldRenderer {
         if (dx * dx + dy * dy <= minDistSq) {
           continue;
         }
-        let underFire = false;
-        for (let j = 0; j < aliveHostiles.length; j++) {
-          const e = aliveHostiles[j];
-          if (!e.alive || e.team !== 'enemy') {
-            continue;
+        const cachedSiege = i < this.towerSiegeFlagsScratch.length ? this.towerSiegeFlagsScratch[i] : 0;
+        let underFire = cachedSiege === 2;
+        if (cachedSiege === 0) {
+          for (let j = 0; j < aliveHostiles.length; j++) {
+            const e = aliveHostiles[j];
+            if (!e.alive || e.team !== 'enemy') {
+              continue;
+            }
+            const edx = e.pos.x - tw.pos.x;
+            const edy = e.pos.y - tw.pos.y;
+            if (edx * edx + edy * edy <= TOWER_SIEGE_RADIUS_SQ) {
+              underFire = true;
+              break;
+            }
           }
-          const edx = e.pos.x - tw.pos.x;
-          const edy = e.pos.y - tw.pos.y;
-          if (edx * edx + edy * edy <= siegeRadiusSq) {
-            underFire = true;
-            break;
+          if (i < this.towerSiegeFlagsScratch.length) {
+            this.towerSiegeFlagsScratch[i] = underFire ? 2 : 1;
           }
         }
         if (underFire) {
@@ -7147,10 +7196,9 @@ export class BattlefieldRenderer {
     if (hasTaunt) {
       // Taunt: copper-crimson aggro dashed ring + directional provocation chevron aimed at live taunt source
       drawDashedCircle(g, x, y, r + 11.5, 12, -t * 2.2, 2.4, 0xe85d3f, 0.94);
-      const srcPos =
-        tauntSourceId !== null && this.aliveUnitIds.has(tauntSourceId)
-          ? this.unitPositions.get(tauntSourceId)
-          : undefined;
+      const tauntSrc =
+        tauntSourceId !== null ? this.unitByIdScratch.get(tauntSourceId) : undefined;
+      const srcPos = tauntSrc !== undefined && tauntSrc.alive ? tauntSrc.pos : undefined;
       let tauntAngle = unit.facing;
       if (srcPos && Number.isFinite(srcPos.x) && Number.isFinite(srcPos.y)) {
         const tdx = srcPos.x - x;
@@ -7988,7 +8036,7 @@ export class BattlefieldRenderer {
           const angle =
             distToTarget > 1e-3
               ? Math.atan2(target.y - ev.pos.y, target.x - ev.pos.x)
-              : (this.heroFacings.get(ev.heroId) ?? 0);
+              : this.getHeroFacing(ev.heroId, 0);
           if (ev.slot === 'Q') {
             this.spawnEffect({
               kind: 'slash',
@@ -8054,7 +8102,7 @@ export class BattlefieldRenderer {
               color: 0xffa630,
               duration: 0.48,
             });
-            if (this.allyUnitIds.has(ev.heroId) && hasActiveDoctrine(view, 'ult_aftershock')) {
+            if (this.isAllyUnit(ev.heroId) && hasActiveDoctrine(view, 'ult_aftershock')) {
               this.spawnEffect({
                 kind: 'ring',
                 x: ev.pos.x,
@@ -8102,8 +8150,8 @@ export class BattlefieldRenderer {
             (ev.amount > 0 || ev.blocked > 0) &&
             view.phase === 'wave' &&
             Number.isFinite(ev.tick) &&
-            !this.allyUnitIds.has(ev.sourceId) &&
-            this.allyTowerIdsScratch.has(ev.targetId)
+            !this.isAllyUnit(ev.sourceId) &&
+            this.isAliveAllyTower(ev.targetId)
           ) {
             this.lastTowerHitTickById.set(ev.targetId, ev.tick);
           }
@@ -8254,7 +8302,7 @@ export class BattlefieldRenderer {
             break;
           }
           const isPlayerHeal = ev.targetId === playerId;
-          const isAllyHeal = isPlayerHeal || this.allyUnitIds.has(ev.targetId);
+          const isAllyHeal = isPlayerHeal || this.isAllyUnit(ev.targetId);
           if (
             isAllyHeal &&
             (isPlayerHeal ||
@@ -8312,7 +8360,7 @@ export class BattlefieldRenderer {
         }
 
         case 'level_up': {
-          const heroPos = this.unitPositions.get(ev.heroId);
+          const heroPos = this.unitByIdScratch.get(ev.heroId)?.pos;
           if (heroPos) {
             this.spawnEffect({
               kind: 'ring',
@@ -8453,7 +8501,7 @@ export class BattlefieldRenderer {
         }
 
         case 'doctrine_selected': {
-          const heroPos = this.unitPositions.get(playerId);
+          const heroPos = this.unitByIdScratch.get(playerId)?.pos;
           if (heroPos) {
             const cfg = getDoctrineConfig(ev.doctrineId);
             const accent = parseHexColor(cfg.accentHex, COLOR_AMBER_GOLD);
@@ -8496,7 +8544,7 @@ export class BattlefieldRenderer {
 
         case 'gold_change': {
           if (ev.delta > 0 && ev.reason === 'doctrine_rebate') {
-            const heroPos = this.unitPositions.get(playerId);
+            const heroPos = this.unitByIdScratch.get(playerId)?.pos;
             if (heroPos) {
               this.spawnEffect({
                 kind: 'ring',
@@ -8521,7 +8569,7 @@ export class BattlefieldRenderer {
               );
             }
           } else if (ev.delta > 0 && ev.reason === 'doctrine_salvage') {
-            const pos = lastDestroyedTowerPos ?? this.unitPositions.get(playerId);
+            const pos = lastDestroyedTowerPos ?? this.unitByIdScratch.get(playerId)?.pos;
             if (pos) {
               this.spawnEffect({
                 kind: 'ring',
@@ -8890,7 +8938,7 @@ export class BattlefieldRenderer {
 
   private hideUnseenUnitLabels(): void {
     for (const [unitId, label] of this.unitLabels) {
-      if (!this.presentUnitIdsScratch.has(unitId)) {
+      if (!this.unitByIdScratch.has(unitId)) {
         // [R7-BUG-5] Destroy & prune Phaser.Text backing textures for removed entities (slain Bosses/Beasts)
         label.destroy();
         this.unitLabels.delete(unitId);
@@ -8982,8 +9030,8 @@ export class BattlefieldRenderer {
     let packCount = 0;
     if (!urgent) {
       const targetBodyY = y + 24;
-      for (let i = 0; i < this.aliveEnemyPositionsScratch.length; i++) {
-        const ep = this.aliveEnemyPositionsScratch[i];
+      for (let i = 0; i < this.scratchEnemies.length; i++) {
+        const ep = this.scratchEnemies[i].pos;
         if (Math.abs(ep.x - x) <= 105 && Math.abs(ep.y - targetBodyY) <= 85) {
           if (ep.x < packMinX) packMinX = ep.x;
           if (ep.x > packMaxX) packMaxX = ep.x;
@@ -9187,13 +9235,18 @@ export class BattlefieldRenderer {
       }
     }
 
-    // Pass 1-3: Global per-frame texImage2D upload budget (MAX_TEXT_UPLOADS_PER_FRAME = 6).
+    // Pass 1-3: Global per-frame texImage2D upload budget (MAX_TEXT_UPLOADS_PER_FRAME = 6 total,
+    // MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME = 3 for non-urgent hits/refreshes to halve AoE texImage2D spikes).
     // Priority: (1) urgent newly spawned slots, (2) other newly spawned slots, (3) already-visible merged refreshes.
     // Round-robin via floatFlushCursor guarantees high-index deferred slots never starve under continuous bursts.
     const len = this.floatingTexts.length;
     if (len > 0) {
       let uploadsThisFrame = 0;
+      let nonUrgentUploadsThisFrame = 0;
       for (let pass = 0; pass < 3 && uploadsThisFrame < MAX_TEXT_UPLOADS_PER_FRAME; pass++) {
+        if (pass === 1 && nonUrgentUploadsThisFrame >= MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME) {
+          continue;
+        }
         const start = this.floatFlushCursor % len;
         for (let k = 0; k < len; k++) {
           const idx = (start + k) % len;
@@ -9207,14 +9260,23 @@ export class BattlefieldRenderer {
           if (pass === 1 && !item.needsInitialFlush) {
             continue;
           }
+          if (!item.urgent && nonUrgentUploadsThisFrame >= MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME) {
+            continue;
+          }
           const didUpload = updateTextContentAndColor(item.text, item.pendingText, item.pendingColor);
           item.dirty = false;
           item.needsInitialFlush = false;
-          item.texCooldown = item.mergeKind === 'damage' ? 0.08 : 0;
+          item.texCooldown = item.mergeKind === 'damage' ? DAMAGE_MERGE_TEX_COOLDOWN_SEC : 0;
           if (didUpload) {
             this.floatFlushCursor = (idx + 1) % len;
             uploadsThisFrame += 1;
-            if (uploadsThisFrame >= MAX_TEXT_UPLOADS_PER_FRAME) {
+            if (!item.urgent) {
+              nonUrgentUploadsThisFrame += 1;
+            }
+            if (
+              uploadsThisFrame >= MAX_TEXT_UPLOADS_PER_FRAME ||
+              (pass === 1 && nonUrgentUploadsThisFrame >= MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME)
+            ) {
               break;
             }
           }

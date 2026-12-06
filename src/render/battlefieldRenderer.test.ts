@@ -1195,6 +1195,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       pos: { x: 590 + (i % 3) * 14, y: 410 + Math.floor(i / 3) * 12 },
     }));
     renderer.render(baseView, aoeEvents, 1 / 60, null);
+    expect(poolTexts.filter((t) => t.visible && t.text.startsWith('-'))).toHaveLength(3);
+    renderer.render(baseView, [], 1 / 60, null);
     const activeDamage = poolTexts.filter((t) => t.visible && t.text.startsWith('-'));
     expect(activeDamage.length).toBe(6);
     expect(activeDamage.some((t) => t.x < 575)).toBe(true);
@@ -1271,6 +1273,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       pos: { x: e.pos.x, y: e.pos.y },
     }));
     renderer.render(packView, packEvents, 1 / 60, null);
+    expect(poolTexts.filter((t) => t.visible && t.text.startsWith('-'))).toHaveLength(3);
+    renderer.render(packView, [], 1 / 60, null);
     const packDamageTexts = poolTexts.filter((t) => t.visible && t.text.startsWith('-'));
     expect(packDamageTexts).toHaveLength(4);
     for (const dt of packDamageTexts) {
@@ -1962,8 +1966,10 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     );
     expect(slot!.setTextCalls).toBe(1);
 
-    // After cooldown expires (0.10s >= 0.08s), merged total '-150' flushes in a single upload
-    renderer.render(fightView, [], 0.1);
+    // After cooldown expires (0.16s >= 0.14s across 2 clamped frames), merged total '-150' flushes in a single upload
+    renderer.render(fightView, [], 0.08);
+    expect(slot!.setTextCalls).toBe(1);
+    renderer.render(fightView, [], 0.08);
     expect(slot!.text).toBe('-150');
     expect(slot!.setTextCalls).toBe(2);
 
@@ -5924,7 +5930,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       towerTargetUntilTickByTowerId: Map<number, number>;
       lastSightlineTick: number;
       riftPositionsScratch: Array<{ x: number; y: number }>;
-      aliveEnemyPositionsScratch: Array<{ x: number; y: number }>;
+      unitByIdScratch: Map<number, UnitState>;
+      scratchEnemies: UnitState[];
+      towerSiegeFlagsScratch: number[];
     };
     renderer.render(
       {
@@ -5941,7 +5949,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.reset();
     expect(sightlineInternals.lastSightlineTick).toBe(-Infinity);
     expect(sightlineInternals.riftPositionsScratch).toHaveLength(0);
-    expect(sightlineInternals.aliveEnemyPositionsScratch).toHaveLength(0);
+    expect(sightlineInternals.unitByIdScratch.size).toBe(0);
+    expect(sightlineInternals.scratchEnemies).toHaveLength(0);
+    expect(sightlineInternals.towerSiegeFlagsScratch).toHaveLength(0);
     renderer.render(
       {
         ...baseView,
@@ -7029,7 +7039,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(pools.projTrailPool).toHaveLength(0);
   });
 
-  it('[Render-FPS P1-6] updateFloatingTexts caps uploads to MAX_TEXT_UPLOADS_PER_FRAME=6, prioritizes urgent hits, hides unflushed stale pooled text, and flushes deferred slots next frame', () => {
+  it('[Render-FPS P1-6] updateFloatingTexts caps urgent uploads to 6 and non-urgent uploads to 3 per frame, prioritizes urgent hits, hides unflushed stale pooled text, and flushes deferred slots next frames', () => {
     const { scene, createdTexts } = createMockScene();
     scene.cameras.main.scrollX = 0;
     scene.cameras.main.scrollY = 200;
@@ -7044,7 +7054,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const baseView = world.getWorldView();
     const playerId = baseView.playerHeroId;
 
-    // 1. Pre-seed 10 pool slots with old damage strings ('-111'..'-120'), then let them expire cleanly
+    // 1. Pre-seed 10 pool slots with old damage strings ('-111'..'-120'), flush all (3+3+3+1), then expire cleanly
     const seedEvents: SimEvent[] = Array.from({ length: 10 }, (_, idx) => ({
       type: 'damage',
       tick: 10,
@@ -7056,6 +7066,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       pos: { x: 220 + (idx % 5) * 180, y: 420 + Math.floor(idx / 5) * 120 },
     }));
     renderer.render(baseView, seedEvents, 1 / 60);
+    renderer.render(baseView, [], 1 / 60);
+    renderer.render(baseView, [], 1 / 60);
     renderer.render(baseView, [], 1 / 60);
     for (let f = 0; f < 10; f++) {
       renderer.render(baseView, [], 0.1);
@@ -7099,23 +7111,33 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     ];
     renderer.render(baseView, aoeBurst, 1 / 60);
 
-    // Frame 1: strictly <= 6 uploads, urgent incoming player hit flushes immediately, ZERO stale pooled text visible
-    expect(countUploads()).toBe(6);
+    // Frame 1: 1 urgent + 3 non-urgent = 4 uploads, urgent incoming hit flushes immediately, ZERO stale pooled text visible
+    expect(countUploads()).toBe(4);
     const visibleFrame1 = poolTexts.filter((t) => t.visible);
-    expect(visibleFrame1).toHaveLength(6);
+    expect(visibleFrame1).toHaveLength(4);
     expect(visibleFrame1.some((t) => t.text === '-185')).toBe(true);
     expect(visibleFrame1.some((t) => staleLabels.has(t.text))).toBe(false);
 
-    // Frame 2: remaining 5 deferred newly-spawned slots flush cleanly without exceeding budget
+    // Frames 2..4: remaining 7 deferred non-urgent newly-spawned slots flush 3 + 3 + 1 without exceeding non-urgent cap
     resetUploads();
     renderer.render(baseView, [], 1 / 60);
-    expect(countUploads()).toBe(5);
-    const visibleFrame2 = poolTexts.filter((t) => t.visible);
-    expect(visibleFrame2).toHaveLength(11);
-    expect(visibleFrame2.some((t) => staleLabels.has(t.text))).toBe(false);
+    expect(countUploads()).toBe(3);
+    expect(poolTexts.filter((t) => t.visible)).toHaveLength(7);
+    expect(poolTexts.filter((t) => t.visible).some((t) => staleLabels.has(t.text))).toBe(false);
 
-    // 3. Already-visible merged-damage refresh defers cleanly when 6 fresh spawns saturate the frame budget
-    renderer.render(baseView, [], 0.09); // expire 0.08s texCooldown while inside 0.30s merge window
+    resetUploads();
+    renderer.render(baseView, [], 1 / 60);
+    expect(countUploads()).toBe(3);
+    expect(poolTexts.filter((t) => t.visible)).toHaveLength(10);
+
+    resetUploads();
+    renderer.render(baseView, [], 1 / 60);
+    expect(countUploads()).toBe(1);
+    expect(poolTexts.filter((t) => t.visible)).toHaveLength(11);
+
+    // 3. Already-visible merged-damage refresh defers cleanly when 3+ fresh non-urgent spawns saturate the 3/frame non-urgent budget
+    renderer.render(baseView, [], 0.08);
+    renderer.render(baseView, [], 0.08); // expire 0.14s texCooldown while inside 0.30s merge window
     resetUploads();
     const mergePlusFresh: SimEvent[] = [
       {
@@ -7128,7 +7150,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
         blocked: 0,
         pos: { x: 180, y: 400 },
       },
-      ...Array.from({ length: 6 }, (_, idx) => ({
+      ...Array.from({ length: 3 }, (_, idx) => ({
         type: 'damage' as const,
         tick: 130,
         sourceId: playerId,
@@ -7140,7 +7162,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       })),
     ];
     renderer.render(baseView, mergePlusFresh, 1 / 60);
-    expect(countUploads()).toBe(6);
+    expect(countUploads()).toBe(3);
     expect(poolTexts.some((t) => t.visible && t.text === '-201')).toBe(true);
     expect(poolTexts.some((t) => t.visible && t.text === '-251')).toBe(false);
 
@@ -7149,6 +7171,22 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(baseView, [], 1 / 60);
     expect(countUploads()).toBe(1);
     expect(poolTexts.some((t) => t.visible && t.text === '-251')).toBe(true);
+
+    // 4. Urgent burst still honors the full MAX_TEXT_UPLOADS_PER_FRAME=6 global cap in a single frame
+    for (let f = 0; f < 10; f++) {
+      renderer.render(baseView, [], 0.1);
+    }
+    resetUploads();
+    const urgentBurst: SimEvent[] = Array.from({ length: 7 }, (_, idx) => ({
+      type: 'tower_rebuilt',
+      tick: 200 + idx,
+      towerId: 994000 + idx,
+      lane: 'mid',
+      tier: 'outer',
+      pos: { x: 200 + idx * 120, y: 460 },
+    }));
+    renderer.render(baseView, urgentBurst, 1 / 60);
+    expect(countUploads()).toBe(6);
 
     renderer.destroy();
   });
@@ -7662,61 +7700,61 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       pos: gridPos(gridIdx),
     });
 
-    // 1. High-index starvation & invisible aging regression:
-    //    Frame 1 spawns 6 targets into slots 0..5 (flushed immediately, cursor -> 6)
+    // 1. High-index starvation & invisible aging regression (with MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME = 3):
+    //    Frame 1 spawns 3 targets into slots 0..2 (flushed immediately, cursor -> 3)
     renderer.render(
       baseView,
-      Array.from({ length: 6 }, (_, i) => makePlayerDmg(998100 + i, 401 + i, i, 10)),
+      Array.from({ length: 3 }, (_, i) => makePlayerDmg(998100 + i, 401 + i, i, 10)),
       0.1,
     );
-    expect(internal.floatFlushCursor).toBe(6);
+    expect(internal.floatFlushCursor).toBe(3);
 
-    // Advance 7 frames of 0.1s -> slots 0..5 are at age ~0.70 (< 0.72)
+    // Advance 7 frames of 0.1s -> slots 0..2 are at age ~0.70 (< 0.72)
     for (let f = 0; f < 7; f++) {
       renderer.render(baseView, [], 0.1);
     }
 
-    // Frame 9: spawn 10 new targets into free slots 6..15 while slots 0..5 expire in Pass 0.
-    //          Slots 6..11 flush (cursor -> 12); high-index slots 12..15 stay deferred with age === 0.
+    // Frame 9: spawn 6 new targets into free slots 3..8 while slots 0..2 expire in Pass 0.
+    //          Slots 3..5 flush (cursor -> 6); high-index slots 6..8 stay deferred with age === 0.
     renderer.render(
       baseView,
-      Array.from({ length: 10 }, (_, i) => makePlayerDmg(998200 + i, 501 + i, 6 + i, 20)),
+      Array.from({ length: 6 }, (_, i) => makePlayerDmg(998200 + i, 501 + i, 6 + i, 20)),
       0.1,
     );
-    expect(internal.floatFlushCursor).toBe(12);
-    for (let i = 0; i < 6; i++) {
+    expect(internal.floatFlushCursor).toBe(6);
+    for (let i = 0; i < 3; i++) {
       expect(internal.floatingTexts[i].active).toBe(false);
     }
-    for (let i = 12; i <= 15; i++) {
+    for (let i = 6; i <= 8; i++) {
       expect(internal.floatingTexts[i].active).toBe(true);
       expect(internal.floatingTexts[i].needsInitialFlush).toBe(true);
       expect(internal.floatingTexts[i].age).toBe(0);
       expect(internal.floatingTexts[i].text.visible).toBe(false);
     }
 
-    // Frame 10: 6 brand-new targets refill low-index slots 0..5.
-    //           Rolling floatFlushCursor (starting at 12) MUST flush deferred high-index slots 12..15 FIRST
-    //           with age === 0 (zero invisible aging, zero starvation!), then flush slots 0..1 (cursor -> 2).
+    // Frame 10: 3 brand-new targets refill low-index slots 0..2.
+    //           Rolling floatFlushCursor (starting at 6) MUST flush deferred high-index slots 6..8 FIRST
+    //           with age === 0 (zero invisible aging, zero starvation!), advancing cursor -> 9.
     renderer.render(
       baseView,
-      Array.from({ length: 6 }, (_, i) => makePlayerDmg(998300 + i, 601 + i, 16 + i, 30)),
+      Array.from({ length: 3 }, (_, i) => makePlayerDmg(998300 + i, 601 + i, 16 + i, 30)),
       0.1,
     );
-    expect(internal.floatFlushCursor).toBe(2);
-    for (let i = 12; i <= 15; i++) {
+    expect(internal.floatFlushCursor).toBe(9);
+    for (let i = 6; i <= 8; i++) {
       expect(internal.floatingTexts[i].needsInitialFlush).toBe(false);
       expect(internal.floatingTexts[i].age).toBe(0);
       expect(internal.floatingTexts[i].text.visible).toBe(true);
-      expect(internal.floatingTexts[i].text.text).toBe(`-${501 + (i - 6)}`);
+      expect(internal.floatingTexts[i].text.text).toBe(`-${501 + (i - 3)}`);
     }
-    // Deferred low-index slots 2..5 stay paused at age === 0 and flush cleanly next frame
-    for (let i = 2; i <= 5; i++) {
+    // Deferred low-index slots 0..2 stay paused at age === 0 and flush cleanly next frame
+    for (let i = 0; i <= 2; i++) {
       expect(internal.floatingTexts[i].needsInitialFlush).toBe(true);
       expect(internal.floatingTexts[i].age).toBe(0);
       expect(internal.floatingTexts[i].text.visible).toBe(false);
     }
     renderer.render(baseView, [], 0.1);
-    for (let i = 2; i <= 5; i++) {
+    for (let i = 0; i <= 2; i++) {
       expect(internal.floatingTexts[i].needsInitialFlush).toBe(false);
       expect(internal.floatingTexts[i].age).toBe(0);
       expect(internal.floatingTexts[i].text.visible).toBe(true);
@@ -7914,5 +7952,244 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     }
 
     renderer.destroy();
+  });
+
+  it('[R13 BUG-3/BUG-4] bakes zero-earcut Lv.1/2/3 tower chassis sprites into towerBodyPool, caches shared tower siege flags, and partitions view.units in a single unitByIdScratch pass', () => {
+    interface MockTowerSprite {
+      x: number;
+      y: number;
+      depth: number;
+      visible: boolean;
+      destroyed: boolean;
+      scale: number;
+      rotation: number;
+      alpha: number;
+      originX: number;
+      originY: number;
+      texture: { key: string };
+      setOrigin(ox: number, oy?: number): MockTowerSprite;
+      setDepth(d: number): MockTowerSprite;
+      setTexture(k: string): MockTowerSprite;
+      setVisible(v: boolean): MockTowerSprite;
+      setPosition(x: number, y: number): MockTowerSprite;
+      setRotation(r: number): MockTowerSprite;
+      setScale(s: number): MockTowerSprite;
+      setTint(c: number): MockTowerSprite;
+      clearTint(): MockTowerSprite;
+      setAlpha(a: number): MockTowerSprite;
+      destroy(): void;
+    }
+
+    const bakedTextures = new Map<string, { w: number; h: number }>();
+    const createdImages: MockTowerSprite[] = [];
+    let forbiddenBakeCalls = 0;
+
+    const base = createMockScene();
+    base.scene.cameras.main.scrollX = 0;
+    base.scene.cameras.main.scrollY = 0;
+    base.scene.cameras.main.width = 1280;
+    base.scene.cameras.main.height = 2000;
+
+    const makeBakeGraphics = () => {
+      const proxy: Record<string, unknown> = new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'generateTexture') {
+              return (key: string, w: number, h: number) => {
+                bakedTextures.set(key, { w, h });
+                return proxy;
+              };
+            }
+            if (
+              prop === 'fillPath' ||
+              prop === 'fillCircle' ||
+              prop === 'strokeCircle' ||
+              prop === 'fillEllipse' ||
+              prop === 'strokeEllipse' ||
+              prop === 'arc' ||
+              prop === 'strokeRect'
+            ) {
+              return () => {
+                forbiddenBakeCalls += 1;
+                return proxy;
+              };
+            }
+            return () => proxy;
+          },
+        },
+      );
+      return proxy;
+    };
+
+    const sceneWithSprites = {
+      ...base.scene,
+      textures: {
+        exists: (key: string) => bakedTextures.has(key),
+      },
+      make: {
+        graphics: () => makeBakeGraphics(),
+      },
+      add: {
+        ...base.scene.add,
+        image: (x: number, y: number, key: string): MockTowerSprite => {
+          const sprite: MockTowerSprite = {
+            x,
+            y,
+            depth: 0,
+            visible: true,
+            destroyed: false,
+            scale: 1,
+            rotation: 0,
+            alpha: 1,
+            originX: 0.5,
+            originY: 0.5,
+            texture: { key },
+            setOrigin(ox, oy = ox) {
+              this.originX = ox;
+              this.originY = oy;
+              return this;
+            },
+            setDepth(d) {
+              this.depth = d;
+              return this;
+            },
+            setTexture(k) {
+              this.texture.key = k;
+              return this;
+            },
+            setVisible(v) {
+              this.visible = v;
+              return this;
+            },
+            setPosition(nx, ny) {
+              this.x = nx;
+              this.y = ny;
+              return this;
+            },
+            setRotation(r) {
+              this.rotation = r;
+              return this;
+            },
+            setScale(s) {
+              this.scale = s;
+              return this;
+            },
+            setTint() {
+              return this;
+            },
+            clearTint() {
+              return this;
+            },
+            setAlpha(a) {
+              this.alpha = a;
+              return this;
+            },
+            destroy() {
+              this.destroyed = true;
+            },
+          };
+          createdImages.push(sprite);
+          return sprite;
+        },
+      },
+    };
+
+    const renderer = new BattlefieldRenderer(sceneWithSprites as never);
+    const internals = renderer as unknown as Record<string, unknown> & {
+      unitByIdScratch: Map<number, UnitState>;
+      towerBodyPool: MockTowerSprite[];
+      towerSiegeFlagsScratch: number[];
+      scratchTowers: UnitState[];
+      scratchEnemies: UnitState[];
+      scratchHeroes: UnitState[];
+    };
+
+    // Removed 7 redundant per-frame Map/Set rebuild fields stay gone
+    for (const removedKey of [
+      'unitPositions',
+      'aliveUnitIds',
+      'allyUnitIds',
+      'allyTowerIdsScratch',
+      'heroFacings',
+      'presentUnitIdsScratch',
+      'aliveEnemyPositionsScratch',
+    ]) {
+      expect(removedKey in internals).toBe(false);
+    }
+
+    const world = new SimWorld({
+      seed: 20261513,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const view = world.getWorldView();
+    const towers = view.units.filter((u) => u.kind === 'tower');
+    expect(towers).toHaveLength(9);
+
+    // Set distinct tower ranks (Lv.1, Lv.2, Lv.3) and put 1 injured tower (<78% HP) under active enemy siege
+    towers[0].towerLevel = 1;
+    towers[1].towerLevel = 2;
+    towers[2].towerLevel = 3;
+    towers[1].hp = Math.round(towers[1].maxHp * 0.5); // injured & besieged
+    towers[2].hp = Math.round(towers[2].maxHp * 0.5); // injured & safe
+    const siegeEnemy: UnitState = {
+      ...view.units[0],
+      id: 999501,
+      kind: 'minion',
+      team: 'enemy',
+      lane: towers[1].lane,
+      alive: true,
+      pos: { x: towers[1].pos.x + 120, y: towers[1].pos.y },
+      hp: 200,
+      maxHp: 200,
+      radius: 14,
+      statuses: [],
+    };
+    const viewWithSiege = { ...view, units: [...view.units, siegeEnemy] };
+
+    // Frame 1: bakes all 3 static tower textures (160x160, strictly 0 forbidden Earcut/fillPath calls)
+    renderer.render(viewWithSiege, [], 1 / 60);
+    expect(forbiddenBakeCalls).toBe(0);
+    expect(bakedTextures.get('bl_ms_tower_lv1')).toEqual({ w: 160, h: 160 });
+    expect(bakedTextures.get('bl_ms_tower_lv2')).toEqual({ w: 160, h: 160 });
+    expect(bakedTextures.get('bl_ms_tower_lv3')).toEqual({ w: 160, h: 160 });
+
+    expect(internals.towerBodyPool).toHaveLength(9);
+    expect(internals.towerBodyPool.every((s) => s.visible && s.depth === 17)).toBe(true);
+    expect(internals.towerBodyPool[0].texture.key).toBe('bl_ms_tower_lv1');
+    expect(internals.towerBodyPool[1].texture.key).toBe('bl_ms_tower_lv2');
+    expect(internals.towerBodyPool[2].texture.key).toBe('bl_ms_tower_lv3');
+
+    // Single-pass partition & unitByIdScratch parity
+    expect(internals.unitByIdScratch.size).toBe(viewWithSiege.units.length);
+    expect(internals.scratchTowers).toHaveLength(9);
+    expect(internals.scratchEnemies).toHaveLength(1);
+    expect(internals.scratchHeroes).toHaveLength(3);
+
+    // Shared siege cache records 2 (besieged) for towers[1], 1 (checked safe) for towers[2], 0 (full HP) for towers[0]
+    expect(internals.towerSiegeFlagsScratch[0]).toBe(0);
+    expect(internals.towerSiegeFlagsScratch[1]).toBe(2);
+    expect(internals.towerSiegeFlagsScratch[2]).toBe(1);
+
+    // Frame 2: destroying one tower hides unused 9th sprite and upgrading towers[0] swaps texture in-place (zero pool growth)
+    towers[0].towerLevel = 3;
+    towers[8].alive = false;
+    towers[8].hp = 0;
+    renderer.render(viewWithSiege, [], 1 / 60);
+    expect(internals.towerBodyPool).toHaveLength(9);
+    expect(internals.towerBodyPool.filter((s) => s.visible)).toHaveLength(8);
+    expect(internals.towerBodyPool[8].visible).toBe(false);
+    expect(internals.towerBodyPool[0].texture.key).toBe('bl_ms_tower_lv3');
+
+    // reset() hides all pooled tower sprites & clears scratch; destroy() destroys and empties pool
+    const allTowerSprites = [...internals.towerBodyPool];
+    renderer.reset();
+    expect(allTowerSprites.every((s) => !s.visible)).toBe(true);
+    expect(internals.unitByIdScratch.size).toBe(0);
+    expect(internals.towerSiegeFlagsScratch).toHaveLength(0);
+    renderer.destroy();
+    expect(allTowerSprites.every((s) => s.destroyed)).toBe(true);
+    expect(internals.towerBodyPool).toHaveLength(0);
   });
 });
