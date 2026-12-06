@@ -5391,4 +5391,110 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       else g.HTMLElement = prevHtmlElement;
     }
   });
+
+  it('Audit P1-6: surfaces full-bag block and gold shortfall honestly during combat lock (shopAccessible=false) at 6/6 slots', () => {
+    // Scene A: 6/6 bag with NO component for next recommended item (#1 strider_greaves), enough gold, combat locked
+    const sceneAVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: [
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      filter: 'all',
+      shopAccessible: false,
+    });
+    const buildBarHtmlA = renderShopBuildPathsHtml(sceneAVm);
+    expect(buildBarHtmlA).toContain('下件 #1 满格');
+    expect(buildBarHtmlA).not.toContain('下件 #1 待备战');
+    expect(buildBarHtmlA).not.toContain('波次结束后即可立即购入');
+
+    // Control A2: 6/6 bag WITH 1 component (wind_boots) for #1 strider_greaves (6->6 in-place!), enough gold, combat locked -> genuinely waits for prep
+    const sceneAInPlaceVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: [
+        'wind_boots',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      filter: 'all',
+      shopAccessible: false,
+    });
+    const buildBarHtmlAInPlace = renderShopBuildPathsHtml(sceneAInPlaceVm);
+    expect(buildBarHtmlAInPlace).toContain('下件 #1 待备战');
+    expect(buildBarHtmlAInPlace).toContain('波次结束后即可立即购入');
+
+    // Scene B: 6/6 bag WITH 1 component (iron_blade) for gale_recurve (netCost=850, 6->6), SHORT gold (500g -> shortfall 350g), combat locked
+    const sceneBVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [
+        'iron_blade',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'gale_recurve',
+      filter: 'all',
+      shopAccessible: false,
+    });
+    const detailHtmlB = renderShopDetailHtml(sceneBVm);
+    expect(detailHtmlB).toContain('满格免单买 · 攒够备战合');
+    expect(detailHtmlB).toContain('差350g·备战合');
+    expect(detailHtmlB).toContain('还差 350g，攒够后波次结束备战期即可原位合成(6→6)');
+    expect(detailHtmlB).not.toContain('已持 1 件部件，波次结束后备战期即可原位合成(6→6)');
+    expect(detailHtmlB).toContain('追风反曲弓 · 备战可买（还差 350g');
+
+    // Scene C: 6/6 bag with ZERO components for selected item (night_stiletto 1200g), combat locked -> NEVER promise 备战可买!
+    const sceneCShortVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 650,
+      inventory: [
+        'iron_blade',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'night_stiletto',
+      filter: 'all',
+      shopAccessible: false,
+    });
+    const detailHtmlCShort = renderShopDetailHtml(sceneCShortVm);
+    expect(detailHtmlCShort).toContain('暗夜穿云刺 · 备战需腾格（满格且差 550g）');
+    expect(detailHtmlCShort).not.toContain('备战可买');
+    const nightStilettoCardHtml = renderCatalogCardHtml(
+      sceneCShortVm.filteredItems.find((e) => e.itemId === 'night_stiletto')!,
+      { usedSlots: 6, maxSlots: 6 },
+    );
+    expect(nightStilettoCardHtml).toContain('data-testid="shop-card-reason-night_stiletto">满格</span>');
+
+    const sceneCEvenVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: [
+        'iron_blade',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'night_stiletto',
+      filter: 'all',
+      shopAccessible: false,
+    });
+    expect(renderShopDetailHtml(sceneCEvenVm)).toContain('暗夜穿云刺 · 备战需先腾格（背包已满）');
+  });
 });

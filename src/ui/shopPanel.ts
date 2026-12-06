@@ -156,6 +156,8 @@ export interface ShopBuildPathViewModel {
   readonly nextItemCanAfford: boolean;
   /** 当前是否可立即购入/合成下件未成型成品（同时满足备战期可买 + 金币足 + 格位够） */
   readonly nextItemCanBuy: boolean;
+  /** 下件未成型成品是否被背包满格阻挡（即使战斗期暂锁也真实暴露满格，不虚假承诺波次结束可买） */
+  readonly nextItemBlockedByFullBag: boolean;
   /** 相对当前生效路线：切换至本路线后换入的新成品名称（当前路线自身为空数组） */
   readonly swapInNames: readonly string[];
   /** 相对当前生效路线：切换至本路线后替换掉的成品名称（当前路线自身为空数组） */
@@ -1013,6 +1015,7 @@ export function buildShopPanelViewModel(
         nextItemGoldShortfall: 0,
         nextItemCanAfford: false,
         nextItemCanBuy: false,
+        nextItemBlockedByFullBag: false,
         swapInNames,
         swapOutNames,
         sharedItemCount,
@@ -1164,6 +1167,7 @@ export function buildShopPanelViewModel(
         nextItemGoldShortfall: nextEntry.goldShortfall,
         nextItemCanAfford: nextEntry.canAfford,
         nextItemCanBuy: nextEntry.canBuy,
+        nextItemBlockedByFullBag: nextEntry.resultingSlotCount > MAX_INVENTORY_SLOTS,
       };
     });
     activeBuildPath =
@@ -1759,7 +1763,7 @@ export function renderCatalogCardHtml(
       : '';
   const fullBagLockTag =
     !entry.canBuy &&
-    entry.cannotBuyReason === 'inventory_full' &&
+    (entry.cannotBuyReason === 'inventory_full' || entry.resultingSlotCount > maxSlots) &&
     !isDuplicateOwnedFinished &&
     !entry.hasMobilityConflict
       ? `<span class="bl-shop-card-lock-tag" data-testid="shop-card-reason-${escapeHtml(entry.itemId)}">满格</span>`
@@ -1810,10 +1814,7 @@ function renderFinishedRecipeSectionHtml(
   const isInPlaceShopLocked =
     canInPlaceCraft && !tree.canBuy && tree.cannotBuyReason === 'shop_unavailable';
   const isInPlaceShortGold =
-    canInPlaceCraft &&
-    !tree.canBuy &&
-    tree.cannotBuyReason === 'insufficient_gold' &&
-    tree.goldShortfall > 0;
+    canInPlaceCraft && !tree.canBuy && tree.goldShortfall > 0;
   const nodesHtml = tree.components
     .map((node) => {
       const nodeClasses = [
@@ -1842,7 +1843,9 @@ function renderFinishedRecipeSectionHtml(
           : `已拥有 · 已折抵 ${node.cost}g`
         : isInPlaceFullMissing
           ? isInPlaceShopLocked
-            ? '满格免单买 · 备战直合'
+            ? isInPlaceShortGold
+              ? '满格免单买 · 攒够备战合'
+              : '满格免单买 · 备战直合'
             : isInPlaceShortGold
               ? '满格免单买 · 攒够直合'
               : '满格免单买 · 点下方直合'
@@ -1866,7 +1869,9 @@ function renderFinishedRecipeSectionHtml(
           : `快捷购买 ${node.item.name}（${node.cost}g）`
         : isInPlaceFullMissing
           ? isInPlaceShopLocked
-            ? `战斗中营市暂锁且背包已满（${usedSlots}/${maxSlots}）；已持部件，备战期可直接${inPlaceInfo.compactPhrase}，无需 ${SELL_REFUND_PERCENT}% 折价出售`
+            ? isInPlaceShortGold
+              ? `战斗中营市暂锁且背包已满（${usedSlots}/${maxSlots}）；已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——还差 ${tree.goldShortfall}g，攒够后备战期可直接${inPlaceInfo.compactPhrase}`
+              : `战斗中营市暂锁且背包已满（${usedSlots}/${maxSlots}）；已持部件，备战期可直接${inPlaceInfo.compactPhrase}，无需 ${SELL_REFUND_PERCENT}% 折价出售`
             : isInPlaceShortGold
               ? `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——还差 ${tree.goldShortfall}g，攒够后直接${inPlaceInfo.compactPhrase}`
               : `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——直接点下方按钮${inPlaceInfo.compactPhrase}`
@@ -1877,7 +1882,9 @@ function renderFinishedRecipeSectionHtml(
           : `快捷买单件 ${node.cost}g`
         : isInPlaceFullMissing
           ? isInPlaceShopLocked
-            ? '备战原位直合'
+            ? isInPlaceShortGold
+              ? `差${tree.goldShortfall}g·备战合`
+              : '备战原位直合'
             : isInPlaceShortGold
               ? `差${tree.goldShortfall}g原位合`
               : '下方原位直合'
@@ -1950,6 +1957,8 @@ function renderFinishedRecipeSectionHtml(
     let hintText: string;
     if (tree.canBuy) {
       hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，直接点下方按钮即可${inPlaceInfo.compactPhrase}`;
+    } else if (isInPlaceShopLocked && isInPlaceShortGold) {
+      hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，还差 ${tree.goldShortfall}g，攒够后波次结束备战期即可${inPlaceInfo.compactPhrase}（无需 ${SELL_REFUND_PERCENT}% 折价出售）`;
     } else if (isInPlaceShopLocked) {
       hintText = `✦ 满格免卖散件：已持 ${tree.ownedComponentCount} 件部件，波次结束后备战期即可${inPlaceInfo.compactPhrase}（无需 ${SELL_REFUND_PERCENT}% 折价出售）`;
     } else if (isInPlaceShortGold) {
@@ -2175,11 +2184,13 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
     } else if (active.nextItemGoldShortfall > 0) {
       nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--short" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前折抵后净价 ${netText}，还差 ${active.nextItemGoldShortfall}g；点击查看合成路线`)}">下件 ${escapeHtml(orderTag)}差 ${active.nextItemGoldShortfall}g</button>`;
     } else if (active.nextItemCanAfford) {
-      const blockedLabel = vm.shopAccessible
+      const blockedLabel = active.nextItemBlockedByFullBag
         ? `下件 ${orderTag}满格`
         : `下件 ${orderTag}待备战`;
-      const blockedTip = vm.shopAccessible
-        ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位`
+      const blockedTip = active.nextItemBlockedByFullBag
+        ? vm.shopAccessible
+          ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位`
+          : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，波次结束后需先腾出格位再购入`
         : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），波次结束后即可立即购入`;
       nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--blocked" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(blockedTip)}">${escapeHtml(blockedLabel)}</button>`;
     }
@@ -2353,6 +2364,22 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     } else {
       primaryCtaLabel = `快捷购买 · ${item.name}（${detail.netCost}g）`;
     }
+  } else if (
+    detail.cannotBuyReason === 'shop_unavailable' &&
+    detail.resultingSlotCount > vm.maxSlots
+  ) {
+    primaryCtaLabel =
+      detail.goldShortfall > 0
+        ? `${item.name} · 备战需腾格（满格且差 ${detail.goldShortfall}g）`
+        : `${item.name} · 备战需先腾格（背包已满）`;
+  } else if (
+    detail.cannotBuyReason === 'shop_unavailable' &&
+    detail.goldShortfall > 0
+  ) {
+    primaryCtaLabel =
+      detail.isFinished && detail.savedGold > 0 && inPlaceInfo
+        ? `${item.name} · 备战可买（还差 ${detail.goldShortfall}g · 可${inPlaceInfo.ctaTag}）`
+        : `${item.name} · 备战可买（还差 ${detail.goldShortfall}g）`;
   } else if (
     detail.isFinished &&
     detail.savedGold > 0 &&

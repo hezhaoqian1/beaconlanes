@@ -559,7 +559,7 @@ function getSkillFormulaClarificationSuffix(def: SkillDefinition): string {
       ).join('/');
       const asPct = formatPercentRatio(WAYWEAVER_Q_RALLY_AS);
       const msPct = formatPercentRatio(WAYWEAVER_Q_RALLY_HASTE);
-      return `（${delaySec}s延迟 · ${WAYWEAVER_Q_RADIUS}码禁锢${roots}s · 控≥${WAYWEAVER_Q_RALLY_MIN_ENEMIES}敌反哺友军/小兵+${asPct}攻速/+${msPct}移速）`;
+      return `（${delaySec}s延迟 · ${WAYWEAVER_Q_RADIUS}码禁锢${roots}s · 命中≥${WAYWEAVER_Q_RALLY_MIN_ENEMIES}敌反哺友军/小兵+${asPct}攻速/+${msPct}移速）`;
     }
     case 'wayweaver_w': {
       const durSec = formatFormulaNumber(WAYWEAVER_W_DURATION_TICKS / SIM_TICK_RATE);
