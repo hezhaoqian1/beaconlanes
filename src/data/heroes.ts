@@ -1476,7 +1476,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       summary:
         '施放技能或每 4 次普攻触发「织星梭」（+35 射程、额外魔伤与 120 码 20% 减速）；命中已受控或减速目标额外削弱 10% 双抗并回 12 蓝。',
       detail:
-        '每次施放 Q / F / E / R（持续 7 秒）或每第 4 次普攻，下一次普攻化为「织星梭」：攻击距离提升 35 码并附带 16 + 3×等级 + 17% 法强的额外魔法伤害，同时使目标及周围 120 码敌军减速 20% 持续 2 秒。若主目标受击前已处于禁锢、眩晕、减速、沉默或嘲讽状态，本次织星梭额外削弱其 10% 护甲与 10% 魔抗（下限 6，持续 3.5 秒）并回复自身 12 点法力。',
+        '每次施放 Q / F / E / R（持续 7 秒）或每第 4 次普攻，下一次普攻化为「织星梭」：攻击距离提升 35 码并附带 22 + 4×等级 + 18% 法强的额外魔法伤害，同时使目标及周围 120 码敌军减速 20% 持续 2 秒。若主目标受击前已处于禁锢、眩晕、减速、沉默或嘲讽状态，本次织星梭额外削弱其 10% 护甲与 10% 魔抗（下限 6，持续 3.5 秒）并回复自身 12 点法力。',
     },
     skills: {
       Q: {
@@ -1500,8 +1500,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 135,
         duration: [1.1, 1.35, 1.6],
         damageType: 'magic',
-        baseValues: [44, 66, 92],
-        apRatio: 0.52,
+        baseValues: [62, 95, 132],
+        apRatio: 0.6,
         upgradeNote: '1/4/9 级强化：提高缚阵魔伤、延长禁锢时长并缩短冷却。',
       },
       W: {
@@ -1525,8 +1525,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 185,
         duration: [5.0, 5.0, 5.0],
         damageType: 'magic',
-        baseValues: [70, 105, 145],
-        apRatio: 0.49,
+        baseValues: [100, 150, 210],
+        apRatio: 0.56,
         upgradeNote: '1/4/9 级强化：提高 5 秒总阵伤与友军攻速加成，并缩短冷却。',
       },
       E: {
@@ -1550,8 +1550,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         width: 130,
         duration: [2.5, 2.5],
         damageType: 'magic',
-        baseValues: [48, 78],
-        apRatio: 0.34,
+        baseValues: [68, 112],
+        apRatio: 0.4,
         upgradeNote: '2/9 级强化：提高星轨魔伤并缩短聚束冷却。',
       },
       R: {
@@ -1575,8 +1575,8 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         radius: 240,
         duration: [4.5, 4.5],
         damageType: 'magic',
-        baseValues: [94, 146],
-        apRatio: 0.44,
+        baseValues: [135, 180],
+        apRatio: 0.48,
         upgradeNote:
           '6/12 级强化：延长禁锢至 2.0 秒、双抗削弱升至 25%、友军/塔攻速升至 32%；12 级结阵收束再震 50% 伤害并再禁锢 0.8 秒。',
       },
