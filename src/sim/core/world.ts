@@ -619,6 +619,21 @@ export class SimWorld {
     contested: boolean;
   };
 
+  private readonly liveFullAltarView?: {
+    readonly pos: Readonly<Vec2>;
+    readonly radius: number;
+    active: boolean;
+    control: number;
+    owner: AltarOwner;
+    contested: boolean;
+    buffRemainingTicks: number;
+    buffTotalTicks: number;
+    allyHeroesInside: number;
+    enemiesInside: number;
+    allyCaptures: number;
+    enemyCaptures: number;
+  };
+
   private readonly liveWorldView: {
     readonly seed: number;
     tick: Tick;
@@ -724,13 +739,28 @@ export class SimWorld {
 
     const altarSpec = this.mode === 'standard_three_lane' ? this.mapConfig.altar : null;
     if (altarSpec) {
+      const frozenPos = Object.freeze({ x: altarSpec.pos.x, y: altarSpec.pos.y });
       this.liveAltarView = {
-        pos: Object.freeze({ x: altarSpec.pos.x, y: altarSpec.pos.y }),
+        pos: frozenPos,
         radius: altarSpec.radius,
         active: false,
         control: 0,
         owner: 'neutral',
         contested: false,
+      };
+      this.liveFullAltarView = {
+        pos: frozenPos,
+        radius: altarSpec.radius,
+        active: false,
+        control: 0,
+        owner: 'neutral',
+        contested: false,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 0,
+        allyHeroesInside: 0,
+        enemiesInside: 0,
+        allyCaptures: 0,
+        enemyCaptures: 0,
       };
     }
 
@@ -1225,6 +1255,28 @@ export class SimWorld {
       laneRotationOffset: this.waveLaneOffset,
       woodlandLairs: this.mapConfig.woodlandLairs,
     });
+  }
+
+  /**
+   * Zero-clone live read-only altar telemetry reused across frames for 60Hz HUD/renderer readers.
+   * For isolated snapshots across ticks, use `getAltarView()`.
+   */
+  getReadOnlyAltarView(): AstralAltarView | null {
+    const live = this.liveFullAltarView;
+    if (!live) {
+      return null;
+    }
+    live.active = this.phase === 'wave' && this.wave >= 2;
+    live.control = this.altarControl;
+    live.owner = this.altarOwner;
+    live.contested = this.altarContested;
+    live.buffRemainingTicks = this.altarBuffRemainingTicks;
+    live.buffTotalTicks = this.altarBuffTotalTicks;
+    live.allyHeroesInside = this.altarAllyHeroesInside;
+    live.enemiesInside = this.altarEnemiesInside;
+    live.allyCaptures = this.altarAllyCaptures;
+    live.enemyCaptures = this.altarEnemyCaptures;
+    return live;
   }
 
   getAltarView(): AstralAltarView | null {

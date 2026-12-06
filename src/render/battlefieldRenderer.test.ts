@@ -5309,4 +5309,28 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(totalEarcut).toBe(0);
     renderer.destroy();
   });
+
+  it('[Render-Audit #3] reuses zero-alloc riftPositionsScratch across frames in getLaneRiftPositions', () => {
+    const { scene } = createMockScene();
+    const renderer = new BattlefieldRenderer(scene as unknown as import('phaser').Scene);
+    const world = new SimWorld({
+      seed: 20261298,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const view = world.getReadOnlyWorldView();
+    const getRifts = (
+      renderer as unknown as {
+        getLaneRiftPositions: (v: SimWorldView) => Array<{ x: number; y: number }>;
+      }
+    ).getLaneRiftPositions.bind(renderer);
+
+    const first = getRifts(view);
+    const second = getRifts(view);
+    expect(first).toHaveLength(3); // left, right + twin_altar center raider spawn
+    expect(second).toBe(first);
+
+    renderer.destroy();
+  });
 });

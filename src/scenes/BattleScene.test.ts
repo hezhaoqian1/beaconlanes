@@ -3036,4 +3036,48 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
       }
     }
   });
+
+  it('[Render-Audit #3] reuses zero-alloc read-only altar view and camera viewport scratch across 60Hz BattleScene frames while keeping getAltarView() isolated', () => {
+    const harness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      20261297,
+      undefined,
+      'twin_altar',
+    );
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const observedAltars: unknown[] = [];
+    const observedViewports: unknown[] = [];
+
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      setAltarView: (altar: unknown) => {
+        observedAltars.push(altar);
+      },
+      update: (_view: unknown, _events: unknown, viewport: unknown) => {
+        observedViewports.push(viewport);
+      },
+    };
+    const altarSnapshotSpy = vi.spyOn(harness.world, 'getAltarView');
+
+    harness.updateFrame(17);
+    harness.updateFrame(17);
+
+    // 1. Hot 60Hz update uses zero-alloc read-only altar view (0 calls to snapshot getAltarView, identical reference)
+    expect(altarSnapshotSpy).toHaveBeenCalledTimes(0);
+    expect(observedAltars).toHaveLength(2);
+    expect(observedAltars[0]).not.toBeNull();
+    expect(observedAltars[1]).toBe(observedAltars[0]);
+
+    // 2. getCameraViewportRect reuses scratch object reference across consecutive frames
+    expect(observedViewports).toHaveLength(2);
+    expect(observedViewports[0]).not.toBeNull();
+    expect(observedViewports[1]).toBe(observedViewports[0]);
+
+    // 3. Explicit snapshot getAltarView() still returns an isolated copy distinct from the live read-only view
+    const snapA = harness.world.getAltarView();
+    const snapB = harness.world.getAltarView();
+    expect(snapA).not.toBe(snapB);
+    expect(snapA).not.toBe(observedAltars[0]);
+    expect(snapA).toEqual(observedAltars[0]);
+  });
 });

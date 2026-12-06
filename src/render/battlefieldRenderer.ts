@@ -538,6 +538,8 @@ export class BattlefieldRenderer {
   private readonly unitPositions = new Map<EntityId, Vec2>();
   private readonly aliveUnitIds = new Set<EntityId>();
   private readonly aliveEnemyPositionsScratch: Vec2[] = [];
+  private readonly riftPositionsScratch: Vec2[] = [];
+  private readonly fallbackRiftPosScratch: { x: number; y: number } = { x: 0, y: 140 };
   private readonly allyUnitIds = new Set<EntityId>();
   private readonly allyTowerIdsScratch = new Set<EntityId>();
   private readonly lastTowerHitTickById = new Map<EntityId, number>();
@@ -1344,14 +1346,17 @@ export class BattlefieldRenderer {
   }
 
   private getLaneRiftPositions(view: SimWorldView): Vec2[] {
-    const result: Vec2[] = [];
+    const result = this.riftPositionsScratch;
+    result.length = 0;
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
     for (let i = 0; i < lanes.length; i++) {
       const pts = view.laneWaypoints[lanes[i]];
       if (pts && pts.length > 0) {
         result.push(pts[0]);
       } else {
-        result.push({ x: view.mapWidth * 0.5, y: 140 });
+        this.fallbackRiftPosScratch.x = view.mapWidth * 0.5;
+        this.fallbackRiftPosScratch.y = 140;
+        result.push(this.fallbackRiftPosScratch);
       }
     }
     if (lanes.length === 2 && !lanes.includes('mid')) {

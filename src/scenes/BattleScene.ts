@@ -389,6 +389,12 @@ export class BattleScene extends Phaser.Scene {
   private lanePeekHold = false;
   private readonly tempWorldPoint = new Phaser.Math.Vector2();
   private readonly minimapRangeTargetScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly viewportRectScratch: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } = { x: 0, y: 0, width: 0, height: 0 };
   private readonly minimapRangePreviewScratch: {
     range: number;
     colorHex: string;
@@ -678,7 +684,7 @@ export class BattleScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
 
     // Render opening snapshot immediately on frame 0
-    const altarView = this.world.getAltarView();
+    const altarView = this.world.getReadOnlyAltarView?.() ?? this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
@@ -856,7 +862,7 @@ export class BattleScene extends Phaser.Scene {
     } else {
       this.hud.setMinimapSkillRangePreview?.(null);
     }
-    const altarView = this.world.getAltarView();
+    const altarView = this.world.getReadOnlyAltarView?.() ?? this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     this.syncPlayerSkillOverrides(this.latestView);
@@ -1147,7 +1153,7 @@ export class BattleScene extends Phaser.Scene {
         ? this.currentSeed
         : nextDeterministicSeed(this.currentSeed);
     this.startWorld(retrySeed);
-    const altarView = this.world.getAltarView();
+    const altarView = this.world.getReadOnlyAltarView?.() ?? this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
@@ -1480,7 +1486,12 @@ export class BattleScene extends Phaser.Scene {
     const height = cam.height / zoomY;
     const midX = cam.scrollX + cam.width * 0.5;
     const midY = cam.scrollY + cam.height * 0.5;
-    return { x: midX - width * 0.5, y: midY - height * 0.5, width, height };
+    const rect = this.viewportRectScratch;
+    rect.x = midX - width * 0.5;
+    rect.y = midY - height * 0.5;
+    rect.width = width;
+    rect.height = height;
+    return rect;
   }
 
   private peekLane(lane: LaneId): void {
