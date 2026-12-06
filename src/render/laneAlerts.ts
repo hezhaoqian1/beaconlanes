@@ -87,10 +87,86 @@ const TIER_NAMES: Readonly<Record<TowerTier, string>> = {
   inner: '内城塔',
 };
 
+interface MutableVec2 {
+  x: number;
+  y: number;
+}
+
+interface MutableLaneAlertStatus {
+  lane: LaneId;
+  urgency: LaneUrgency;
+  reason: string;
+  enemyCount: number;
+  allyCount: number;
+  livingTowers: number;
+  missingTowers: number;
+  rebuildingTowers: number;
+  minRebuildWavesLeft: number;
+  breachedTier: TowerTier | null;
+  breachTowerPos: MutableVec2 | null;
+  isLeaking: boolean;
+  leakKind: LaneLeakKind;
+  leakingEnemyCount: number;
+  hasBoss: boolean;
+  bossName: string | null;
+  readonly focusPos: MutableVec2;
+}
+
+interface LaneAlertScratchEntry {
+  readonly statuses: Record<LaneId, MutableLaneAlertStatus>;
+  readonly breachPosBufs: Record<LaneId, MutableVec2>;
+}
+
 const trackerScratchByInstance = new WeakMap<
   LaneAlertTracker,
   Record<LaneId, LaneAccumulator>
 >();
+const trackerResultScratchByInstance = new WeakMap<
+  LaneAlertTracker,
+  LaneAlertScratchEntry
+>();
+
+function createMutableLaneAlertStatus(lane: LaneId): MutableLaneAlertStatus {
+  return {
+    lane,
+    urgency: 'safe',
+    reason: '稳固',
+    enemyCount: 0,
+    allyCount: 0,
+    livingTowers: 0,
+    missingTowers: 0,
+    rebuildingTowers: 0,
+    minRebuildWavesLeft: 0,
+    breachedTier: null,
+    breachTowerPos: null,
+    isLeaking: false,
+    leakKind: 'none',
+    leakingEnemyCount: 0,
+    hasBoss: false,
+    bossName: null,
+    focusPos: { x: 0, y: 0 },
+  };
+}
+
+function acquireScratchResults(tracker: LaneAlertTracker): LaneAlertScratchEntry {
+  let entry = trackerResultScratchByInstance.get(tracker);
+  if (!entry) {
+    entry = {
+      statuses: {
+        left: createMutableLaneAlertStatus('left'),
+        mid: createMutableLaneAlertStatus('mid'),
+        right: createMutableLaneAlertStatus('right'),
+      },
+      breachPosBufs: {
+        left: { x: 0, y: 0 },
+        mid: { x: 0, y: 0 },
+        right: { x: 0, y: 0 },
+      },
+    };
+    trackerResultScratchByInstance.set(tracker, entry);
+  }
+  return entry;
+}
 
 function createLaneAccumulator(): LaneAccumulator {
   return {
@@ -224,10 +300,43 @@ export function recordLaneAlertEvents(
   }
 }
 
+/**
+ * Zero-allocation 60Hz variant of `evaluateLaneAlerts` that writes into per-tracker scratch
+ * objects (valid until the next call with the same `tracker`).
+ */
+export function evaluateLaneAlertsScratch(
+  view: SimWorldView,
+  tracker: LaneAlertTracker,
+): Readonly<Record<LaneId, LaneAlertStatus>> {
+  const entry = acquireScratchResults(tracker);
+  computeLaneAlerts(view, tracker, entry.statuses, entry.breachPosBufs);
+  return entry.statuses;
+}
+
 export function evaluateLaneAlerts(
   view: SimWorldView,
   tracker: LaneAlertTracker,
 ): Record<LaneId, LaneAlertStatus> {
+  const out: Record<LaneId, MutableLaneAlertStatus> = {
+    left: createMutableLaneAlertStatus('left'),
+    mid: createMutableLaneAlertStatus('mid'),
+    right: createMutableLaneAlertStatus('right'),
+  };
+  const breachBufs: Record<LaneId, MutableVec2> = {
+    left: { x: 0, y: 0 },
+    mid: { x: 0, y: 0 },
+    right: { x: 0, y: 0 },
+  };
+  computeLaneAlerts(view, tracker, out, breachBufs);
+  return out;
+}
+
+function computeLaneAlerts(
+  view: SimWorldView,
+  tracker: LaneAlertTracker,
+  result: Record<LaneId, MutableLaneAlertStatus>,
+  breachPosBufs: Record<LaneId, MutableVec2>,
+): void {
   if (tracker.indexedSeed !== null && tracker.indexedSeed !== view.seed) {
     resetLaneAlertTracker(tracker);
   }
@@ -321,17 +430,20 @@ export function evaluateLaneAlerts(
 
   const beaconDelta = view.tick - tracker.beaconHitTick;
   const beaconUnderAttack = beaconDelta >= 0 && beaconDelta <= HIT_ALERT_WINDOW_TICKS;
-  const result = {} as Record<LaneId, LaneAlertStatus>;
 
   for (let i = 0; i < ALL_LANES.length; i++) {
     const lane = ALL_LANES[i];
     const acc = accByLane[lane];
     const isActiveLane = view.activeLanes.includes(lane);
     const waypoints = view.laneWaypoints[lane];
-    const defaultPos =
+    const defaultPosX =
       waypoints && waypoints.length > 0
-        ? waypoints[Math.floor(waypoints.length / 2)]
-        : { x: view.mapWidth * 0.5, y: view.mapHeight * 0.5 };
+        ? waypoints[Math.floor(waypoints.length / 2)].x
+        : view.mapWidth * 0.5;
+    const defaultPosY =
+      waypoints && waypoints.length > 0
+        ? waypoints[Math.floor(waypoints.length / 2)].y
+        : view.mapHeight * 0.5;
 
     // Count enemies actively leaking past a destroyed tower gap OR bypassing the deepest living tower
     let leakingEnemyCount = 0;
@@ -386,8 +498,7 @@ export function evaluateLaneAlerts(
 
     let urgency: LaneUrgency = 'safe';
     let reason = '稳固';
-    let focusPos: Vec2 =
-      acc.deepestEnemyPos ?? acc.breachTowerPos ?? acc.frontTower?.pos ?? defaultPos;
+    let focusPos: Vec2 | null = acc.deepestEnemyPos ?? acc.breachTowerPos ?? acc.frontTower?.pos ?? null;
 
     if (beaconUnderAttack && beacon && (lane === 'mid' || acc.deepestEnemyY >= INNER_DANGER_Y)) {
       urgency = 'critical';
@@ -406,11 +517,11 @@ export function evaluateLaneAlerts(
       } else {
         reason = '前哨缺口·正在漏兵!';
       }
-      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? null;
     } else if (towerJustFell) {
       urgency = 'critical';
       reason = `${TIER_NAMES[acc.breachedTier ?? 'outer']}刚失守·快补防!`;
-      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? null;
     } else if (towerUnderAttack && acc.lastHitLivingTower !== null && acc.enemyCount > 0) {
       urgency = 'critical';
       reason = `${acc.lastHitLivingTower.name}受袭`;
@@ -418,7 +529,7 @@ export function evaluateLaneAlerts(
     } else if (acc.deepestEnemyY >= INNER_DANGER_Y && acc.enemyCount > 0) {
       urgency = 'critical';
       reason = '敌军逼近内城';
-      focusPos = acc.deepestEnemyPos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? null;
     } else if (acc.bossUnit !== null) {
       urgency = 'critical';
       reason = `★ ${acc.bossUnit.name || '首领'}压境!`;
@@ -434,7 +545,7 @@ export function evaluateLaneAlerts(
     } else if (acc.livingTowers === 0 && acc.enemyCount > 0 && isActiveLane) {
       urgency = 'critical';
       reason = '防线失守';
-      focusPos = acc.deepestEnemyPos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? null;
     } else if (isActiveLane && acc.missingTowers > 0) {
       urgency = 'pressure';
       if (acc.rebuildingTowers === acc.missingTowers) {
@@ -446,7 +557,7 @@ export function evaluateLaneAlerts(
       } else {
         reason = '前哨塔失守·防线缺口';
       }
-      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? acc.breachTowerPos ?? null;
     } else if (
       acc.enemyCount > 0 &&
       ((acc.enemyCount - acc.allyCount >= 2 && acc.deepestEnemyY >= MIDFIELD_PRESSURE_Y) ||
@@ -454,33 +565,35 @@ export function evaluateLaneAlerts(
     ) {
       urgency = 'pressure';
       reason = '兵线承压';
-      focusPos = acc.deepestEnemyPos ?? acc.frontTower?.pos ?? defaultPos;
+      focusPos = acc.deepestEnemyPos ?? acc.frontTower?.pos ?? null;
     }
 
-    result[lane] = {
-      lane,
-      urgency,
-      reason,
-      enemyCount: acc.enemyCount,
-      allyCount: acc.allyCount,
-      livingTowers: acc.livingTowers,
-      missingTowers: acc.missingTowers,
-      rebuildingTowers: acc.rebuildingTowers,
-      minRebuildWavesLeft: acc.minRebuildWavesLeft,
-      breachedTier: acc.breachedTier,
-      breachTowerPos: acc.breachTowerPos
-        ? { x: acc.breachTowerPos.x, y: acc.breachTowerPos.y }
-        : null,
-      isLeaking,
-      leakKind,
-      leakingEnemyCount,
-      hasBoss: acc.bossUnit !== null,
-      bossName: acc.bossUnit ? acc.bossUnit.name || '首领' : null,
-      focusPos: { x: focusPos.x, y: focusPos.y },
-    };
+    const slot = result[lane];
+    slot.urgency = urgency;
+    slot.reason = reason;
+    slot.enemyCount = acc.enemyCount;
+    slot.allyCount = acc.allyCount;
+    slot.livingTowers = acc.livingTowers;
+    slot.missingTowers = acc.missingTowers;
+    slot.rebuildingTowers = acc.rebuildingTowers;
+    slot.minRebuildWavesLeft = acc.minRebuildWavesLeft;
+    slot.breachedTier = acc.breachedTier;
+    if (acc.breachTowerPos) {
+      const buf = breachPosBufs[lane];
+      buf.x = acc.breachTowerPos.x;
+      buf.y = acc.breachTowerPos.y;
+      slot.breachTowerPos = buf;
+    } else {
+      slot.breachTowerPos = null;
+    }
+    slot.isLeaking = isLeaking;
+    slot.leakKind = leakKind;
+    slot.leakingEnemyCount = leakingEnemyCount;
+    slot.hasBoss = acc.bossUnit !== null;
+    slot.bossName = acc.bossUnit ? acc.bossUnit.name || '首领' : null;
+    slot.focusPos.x = focusPos ? focusPos.x : defaultPosX;
+    slot.focusPos.y = focusPos ? focusPos.y : defaultPosY;
   }
-
-  return result;
 }
 
 export function isPointOutsideViewport(

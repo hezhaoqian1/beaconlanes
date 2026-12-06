@@ -4349,4 +4349,119 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(internal.heroHintsDirty).toBe(true);
     expect(internal.cachedHeroRenderHints).toBeNull();
   });
+
+  it('[60Hz Cache 2A] routes steps===0 render-only frames to hud.updateViewportOnly, gates setAltarView/doctrineChooser.sync, and reuses aimPreviewScratch', () => {
+    const harness = createSceneHarness(['starspark', 'ironwall', 'windplume'], 20261388);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    let fullUpdateCalls = 0;
+    let viewportOnlyCalls = 0;
+    let setAltarCalls = 0;
+    let doctrineSyncCalls = 0;
+    let intelCalls = 0;
+
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      setAltarView: () => {
+        setAltarCalls += 1;
+      },
+      setUpcomingWaveIntel: () => {
+        intelCalls += 1;
+      },
+      update: () => {
+        fullUpdateCalls += 1;
+      },
+      updateViewportOnly: () => {
+        viewportOnlyCalls += 1;
+      },
+    };
+    internal.doctrineChooser = {
+      isOpen: () => false,
+      setOpen: () => {},
+      sync: () => {
+        doctrineSyncCalls += 1;
+      },
+      reset: () => {},
+      destroy: () => {},
+    };
+
+    const observedAimPreviews: unknown[] = [];
+    internal.battlefieldRenderer = {
+      ...(internal.battlefieldRenderer as Record<string, unknown>),
+      render: (
+        _view: unknown,
+        _events: unknown,
+        _dt: number,
+        aimPreview: unknown,
+      ) => {
+        observedAimPreviews.push(aimPreview);
+      },
+    };
+
+    // Frame 1 (dirty on initial frame even when steps === 0) runs full update once
+    internal.hoveredSkill = 'Q';
+    harness.updateFrame(0);
+    expect(fullUpdateCalls).toBe(1);
+    expect(viewportOnlyCalls).toBe(0);
+    expect(setAltarCalls).toBe(1);
+    expect(doctrineSyncCalls).toBe(1);
+    expect(intelCalls).toBe(1);
+
+    // Next 3 render-only frames (steps === 0) skip full HUD scan, setAltarView, doctrineChooser.sync & intel notify,
+    // routing cleanly through updateViewportOnly while reusing the exact same aimPreviewScratch object!
+    internal.accumulator = 0;
+    for (let i = 0; i < 3; i++) {
+      harness.updateFrame(4);
+    }
+    expect(fullUpdateCalls).toBe(1);
+    expect(viewportOnlyCalls).toBe(3);
+    expect(setAltarCalls).toBe(1);
+    expect(doctrineSyncCalls).toBe(1);
+    expect(intelCalls).toBe(1);
+    expect(observedAimPreviews).toHaveLength(4);
+    const scratchRef = internal.aimPreviewScratch;
+    for (let i = 0; i < observedAimPreviews.length; i++) {
+      expect(observedAimPreviews[i]).toBe(scratchRef);
+    }
+
+    // Stepping frame (steps > 0) triggers full HUD update, setAltarView, and doctrineChooser.sync immediately
+    harness.updateFrame(17);
+    expect(fullUpdateCalls).toBe(2);
+    expect(viewportOnlyCalls).toBe(3);
+    expect(setAltarCalls).toBe(2);
+    expect(doctrineSyncCalls).toBe(2);
+    expect(intelCalls).toBe(1); // same phase/wave/seed -> zero redundant intel notify
+
+    // UI-dirty transition (e.g. unpause) forces full HUD update even on a steps === 0 frame
+    const setPaused = internal.setPaused as (paused: boolean) => void;
+    setPaused.call(harness.scene, true);
+    setPaused.call(harness.scene, false);
+    internal.accumulator = 0;
+    harness.updateFrame(4);
+    expect(fullUpdateCalls).toBe(3);
+    expect(viewportOnlyCalls).toBe(3);
+
+    // Mock HUD without updateViewportOnly falls back seamlessly to hud.update on steps === 0
+    delete (internal.hud as Record<string, unknown>).updateViewportOnly;
+    internal.accumulator = 0;
+    harness.updateFrame(4);
+    expect(fullUpdateCalls).toBe(4);
+
+    // cleanup resets scalar intel/hud dirty & aimPreviewScratch fields cleanly
+    internal.input = { activePointer: { x: 0, y: 0 }, off: () => {} };
+    internal.scale = { off: () => {} };
+    internal.prepCamp = { ...(internal.prepCamp as Record<string, unknown>), destroy: () => {} };
+    internal.battlefieldRenderer = {
+      ...(internal.battlefieldRenderer as Record<string, unknown>),
+      destroy: () => {},
+    };
+    internal.hud = { ...(internal.hud as Record<string, unknown>), destroy: () => {} };
+    internal.soundEngine = {
+      ...(internal.soundEngine as Record<string, unknown>),
+      dispose: () => {},
+    };
+    (internal.cleanup as () => void).call(harness.scene);
+    expect(internal.hudStateDirty).toBe(true);
+    expect(internal.lastIntelWave).toBe(-1);
+    expect(internal.lastAimPreviewColorHex).toBe('#a3e635');
+  });
 });

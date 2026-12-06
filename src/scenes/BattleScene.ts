@@ -7,6 +7,7 @@ import {
   type BattlefieldMutatorId,
   type CanonicalHeroId,
   type EntityId,
+  type GamePhase,
   type HeroId,
   type ItemId,
   type LaneId,
@@ -115,6 +116,7 @@ interface SkillAimMeta {
   aoeRadius?: number;
   corridorWidth?: number;
   color: number;
+  colorHex: string;
   targetType: SkillTargetType;
   disengageAwayFromEnemy?: boolean;
   blockedByRoot?: boolean;
@@ -140,10 +142,10 @@ const TOWER_CRITICAL_ENTER_RATIO = 0.3;
 const TOWER_CRITICAL_EXIT_RATIO = 0.4;
 
 const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
-  Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, targetType: 'direction', manaCost: 35, unlockLevel: 1 },
-  W: { range: 96, color: 0xf2b84b, targetType: 'self', manaCost: 40, unlockLevel: 1 },
-  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, targetType: 'direction', blockedByRoot: true, manaCost: 35, unlockLevel: 1 },
-  R: { range: 420, aoeRadius: 165, color: 0xffa630, targetType: 'point', manaCost: 80, unlockLevel: 1 },
+  Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, colorHex: '#4de0d0', targetType: 'direction', manaCost: 35, unlockLevel: 1 },
+  W: { range: 96, color: 0xf2b84b, colorHex: '#f2b84b', targetType: 'self', manaCost: 40, unlockLevel: 1 },
+  E: { range: 220, aoeRadius: 90, color: 0xf2b84b, colorHex: '#f2b84b', targetType: 'direction', blockedByRoot: true, manaCost: 35, unlockLevel: 1 },
+  R: { range: 420, aoeRadius: 165, color: 0xffa630, colorHex: '#ffa630', targetType: 'point', manaCost: 80, unlockLevel: 1 },
 };
 
 const M0_DEFAULT_SKILL_CARDS: readonly SkillCardSpec[] = [
@@ -406,6 +408,25 @@ export class BattleScene extends Phaser.Scene {
     aoeRadius: number;
     targetPos: Vec2 | null;
   } = { range: 0, colorHex: '#a3e635', aoeRadius: 0, targetPos: null };
+  private readonly aimPreviewTargetScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly aimPreviewScratch: {
+    origin: Vec2;
+    range: number;
+    targetPos: Vec2;
+    aoeRadius?: number;
+    targetType: SkillTargetType;
+    corridorWidth?: number;
+    color: number;
+    alpha: number;
+  } = {
+    origin: { x: 0, y: 0 },
+    range: 0,
+    targetPos: this.aimPreviewTargetScratch,
+    targetType: 'point',
+    color: 0xf2b84b,
+    alpha: 0.42,
+  };
+  private lastAimPreviewColorHex = '#a3e635';
 
   private hoveredSkill: SkillSlot | null = null;
   private activeCastPreviewSlot: SkillSlot | null = null;
@@ -455,9 +476,14 @@ export class BattleScene extends Phaser.Scene {
     playerFocusTargetId: null,
   };
   private heroHintsDirty = true;
+  private hudStateDirty = true;
+  private lastSyncedPrepCampOpen = false;
+  private lastSyncedDoctrineOfferWave = -1;
   private cachedHeroRenderHints: HeroRenderHints | null = null;
   private cachedPlayerHeroIdx = -1;
-  private lastIntelWavePhaseKey = '';
+  private lastIntelPhase: GamePhase | '' = '';
+  private lastIntelWave = -1;
+  private lastIntelSeed = -1;
   private cachedUpcomingWaveIntel: UpcomingWaveIntel | null = null;
 
   private cleanedUp = false;
@@ -521,6 +547,9 @@ export class BattleScene extends Phaser.Scene {
     this.tickEventsScratch.length = 0;
     this.soundEventsScratch.length = 0;
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
+    this.lastSyncedPrepCampOpen = false;
+    this.lastSyncedDoctrineOfferWave = -1;
     this.cachedHeroRenderHints = null;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
@@ -619,6 +648,7 @@ export class BattleScene extends Phaser.Scene {
         this.requestStartWaveEarly();
       },
       onOpenChange: (open) => {
+        this.hudStateDirty = true;
         this.hud.setCampOpen(open);
         if (open) {
           this.liveScoreboard?.setOpen(false);
@@ -635,6 +665,7 @@ export class BattleScene extends Phaser.Scene {
         this.requestSelectDoctrine(doctrineId);
       },
       onOpenChange: (open) => {
+        this.hudStateDirty = true;
         if (open) {
           this.liveScoreboard?.setOpen(false);
           this.prepCamp?.setOpen(false);
@@ -654,6 +685,7 @@ export class BattleScene extends Phaser.Scene {
         this.peekPoint(pos);
       },
       onOpenChange: (open) => {
+        this.hudStateDirty = true;
         if (open) {
           if (this.prepCamp?.isOpen()) {
             this.prepCamp.setOpen(false);
@@ -715,6 +747,9 @@ export class BattleScene extends Phaser.Scene {
       this.latestView,
     );
     this.hud.update(this.latestView, this.tickEventsScratch, this.getCameraViewportRect());
+    this.hudStateDirty = false;
+    this.lastSyncedPrepCampOpen = this.prepCamp.isOpen();
+    this.lastSyncedDoctrineOfferWave = this.latestView.doctrines?.pendingOffer?.wave ?? -1;
     this.battlefieldRenderer.render(
       this.latestView,
       this.tickEventsScratch,
@@ -869,8 +904,9 @@ export class BattleScene extends Phaser.Scene {
 
     this.updateCamera(frameDt);
 
+    const prepCampOpen = this.prepCamp.isOpen();
     const aimPreview =
-      this.prepCamp.isOpen() || this.doctrineChooser?.isOpen() ? null : this.buildAimPreview();
+      prepCampOpen || this.doctrineChooser?.isOpen() ? null : this.buildAimPreview();
     if (
       aimPreview !== null &&
       aimPreview.targetType !== 'self' &&
@@ -879,10 +915,7 @@ export class BattleScene extends Phaser.Scene {
       this.minimapRangeTargetScratch.x = aimPreview.targetPos.x;
       this.minimapRangeTargetScratch.y = aimPreview.targetPos.y;
       this.minimapRangePreviewScratch.range = aimPreview.range;
-      const previewColor = aimPreview.color ?? 0xa3e635;
-      this.minimapRangePreviewScratch.colorHex = `#${((previewColor >>> 0) & 0xffffff)
-        .toString(16)
-        .padStart(6, '0')}`;
+      this.minimapRangePreviewScratch.colorHex = this.lastAimPreviewColorHex;
       this.minimapRangePreviewScratch.aoeRadius = aimPreview.aoeRadius ?? 0;
       this.minimapRangePreviewScratch.targetPos = this.minimapRangeTargetScratch;
       this.hud.setMinimapSkillRangePreview?.(
@@ -891,7 +924,10 @@ export class BattleScene extends Phaser.Scene {
     } else {
       this.hud.setMinimapSkillRangePreview?.(null);
     }
-    this.hud.setAltarView?.(altarView);
+    const simOrUiDirty = steps > 0 || this.heroHintsDirty || this.hudStateDirty;
+    if (simOrUiDirty) {
+      this.hud.setAltarView?.(altarView);
+    }
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     if (steps > 0 || this.heroHintsDirty) {
       this.syncPlayerSkillOverrides(this.latestView);
@@ -899,15 +935,35 @@ export class BattleScene extends Phaser.Scene {
       this.cachedHeroRenderHints = this.collectHeroRenderHints(this.latestView);
       this.heroHintsDirty = false;
     }
-    this.doctrineChooser?.sync(
-      this.latestView.doctrines,
-      !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
-      this.findPlayerHero(this.latestView)?.heroId ?? null,
-      this.getActiveMainBuildPathId(),
-      this.latestView,
-    );
-    this.hud.update(this.latestView, tickEvents, this.getCameraViewportRect());
-    const onboardingCue = this.prepCamp.isOpen()
+    const pendingOfferWave = this.latestView.doctrines?.pendingOffer?.wave ?? -1;
+    if (
+      simOrUiDirty ||
+      prepCampOpen !== this.lastSyncedPrepCampOpen ||
+      pendingOfferWave !== this.lastSyncedDoctrineOfferWave ||
+      this.doctrineChooser?.isOpen()
+    ) {
+      this.lastSyncedPrepCampOpen = prepCampOpen;
+      this.lastSyncedDoctrineOfferWave = pendingOfferWave;
+      this.doctrineChooser?.sync(
+        this.latestView.doctrines,
+        !this.paused && !prepCampOpen && this.latestView.phase === 'prep',
+        this.findPlayerHero(this.latestView)?.heroId ?? null,
+        this.getActiveMainBuildPathId(),
+        this.latestView,
+      );
+    }
+    const viewportRect = this.getCameraViewportRect();
+    if (
+      !simOrUiDirty &&
+      tickEvents.length === 0 &&
+      typeof this.hud.updateViewportOnly === 'function'
+    ) {
+      this.hud.updateViewportOnly(this.latestView, viewportRect);
+    } else {
+      this.hud.update(this.latestView, tickEvents, viewportRect);
+      this.hudStateDirty = false;
+    }
+    const onboardingCue = prepCampOpen
       ? null
       : (this.hud.getOnboardingWorldCue?.() ?? null);
     this.battlefieldRenderer.render(
@@ -920,7 +976,7 @@ export class BattleScene extends Phaser.Scene {
       altarView,
       upcomingIntel,
     );
-    if (this.prepCamp.isOpen()) {
+    if (prepCampOpen) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp(), upcomingIntel);
     }
     if (this.liveScoreboard?.isOpen() && this.liveScoreboard.needsRefresh(this.latestView)) {
@@ -999,12 +1055,18 @@ export class BattleScene extends Phaser.Scene {
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
     this.heroRenderHintsScratch.playerFocusTargetId = null;
+    this.aimPreviewScratch.origin = { x: 0, y: 0 };
+    this.lastAimPreviewColorHex = '#a3e635';
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
+    this.lastSyncedPrepCampOpen = false;
+    this.lastSyncedDoctrineOfferWave = -1;
     this.cachedHeroRenderHints = null;
     this.cachedPlayerHeroIdx = -1;
-    this.lastIntelWavePhaseKey = '';
+    this.lastIntelPhase = '';
+    this.lastIntelWave = -1;
+    this.lastIntelSeed = -1;
     this.cachedUpcomingWaveIntel = null;
-
     this.syncHeroSkillMetadata(playerHeroId);
     const diffCfg = getDifficultyConfig(this.currentDifficulty);
     const mapCfg = getBattlefieldMapConfig(this.currentMapId);
@@ -1046,6 +1108,7 @@ export class BattleScene extends Phaser.Scene {
 
   private recordCompletedMatch(view: SimWorldView): void {
     this.matchRecorded = true;
+    this.hudStateDirty = true;
     const summary = this.world.getMatchSummary();
     this.hud.setMatchCounters({
       bossesSlain: this.bossesSlainThisMatch,
@@ -1100,6 +1163,7 @@ export class BattleScene extends Phaser.Scene {
 
   private syncHeroSkillMetadata(playerHeroId: HeroId): void {
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
     const def = this.heroSystem?.hooks.getHeroDefinition?.(playerHeroId);
     if (!def) {
       this.activeSkillAimMeta = { ...M0_SKILL_AIM_META };
@@ -1111,6 +1175,7 @@ export class BattleScene extends Phaser.Scene {
     const cards: SkillCardSpec[] = [];
     const nextMeta = { ...M0_SKILL_AIM_META };
     const dataDef = HERO_MAP[playerHeroId as CanonicalHeroId];
+    const accentHex = `#${((def.accentColor >>> 0) & 0xffffff).toString(16).padStart(6, '0')}`;
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
       const sk = def.skills[slot];
@@ -1129,6 +1194,7 @@ export class BattleScene extends Phaser.Scene {
         aoeRadius: sk.radius,
         corridorWidth: dataSkill?.width,
         color: def.accentColor,
+        colorHex: accentHex,
         targetType: sk.targetType,
         disengageAwayFromEnemy: sk.id === 'windplume_w',
         // Note: nightswallow_r is conditionally root-blocked in getSkillCastRejectReason when target exceeds melee reach
@@ -1197,6 +1263,9 @@ export class BattleScene extends Phaser.Scene {
     this.tickEventsScratch.length = 0;
     this.soundEventsScratch.length = 0;
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
+    this.lastSyncedPrepCampOpen = false;
+    this.lastSyncedDoctrineOfferWave = -1;
     this.cachedHeroRenderHints = null;
     this.startWorld(retrySeed);
     const altarView = this.getLiveAltarView();
@@ -1214,6 +1283,9 @@ export class BattleScene extends Phaser.Scene {
       this.latestView,
     );
     this.hud.update(this.latestView, this.tickEventsScratch, this.getCameraViewportRect());
+    this.hudStateDirty = false;
+    this.lastSyncedPrepCampOpen = this.prepCamp.isOpen();
+    this.lastSyncedDoctrineOfferWave = this.latestView.doctrines?.pendingOffer?.wave ?? -1;
     this.battlefieldRenderer.render(
       this.latestView,
       this.tickEventsScratch,
@@ -1651,6 +1723,7 @@ export class BattleScene extends Phaser.Scene {
     this.lanePeekTimer = LANE_PEEK_DURATION;
     this.hud?.notifyOnboardingAction?.('focused_lane');
     this.hud?.pingMinimapPoint?.(this.lanePeekTarget, this.latestView.tick);
+    this.hudStateDirty = true;
   }
 
   private peekPoint(pos: Vec2, hold = false): void {
@@ -1667,6 +1740,7 @@ export class BattleScene extends Phaser.Scene {
     if (!hold) {
       this.hud?.pingMinimapPoint?.(this.lanePeekTarget, this.latestView.tick);
     }
+    this.hudStateDirty = true;
   }
 
   private recenterCamera(): void {
@@ -2120,6 +2194,7 @@ export class BattleScene extends Phaser.Scene {
       ...(targetId !== undefined ? { targetId } : {}),
     });
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
 
     // Only flash ground cast telegraph when the skill is genuinely castable (unlocked, off CD, enough mana, not hard-CC'd)
     if (rejectReason === null) {
@@ -2342,6 +2417,7 @@ export class BattleScene extends Phaser.Scene {
         this.liveScoreboard?.setOpen(false);
       }
       this.world.enqueueCommand({ type: 'start_wave_early' });
+      this.hudStateDirty = true;
     }
   }
 
@@ -2352,6 +2428,7 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.unlock();
     if (this.latestView.phase === 'prep' || this.latestView.phase === 'wave') {
       this.world.enqueueCommand({ type: 'repair_tower', towerId });
+      this.hudStateDirty = true;
     }
   }
 
@@ -2408,6 +2485,7 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.unlock();
     if (this.latestView.phase === 'prep') {
       this.world.enqueueCommand({ type: 'rebuild_tower', towerId });
+      this.hudStateDirty = true;
     }
   }
 
@@ -2418,6 +2496,7 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.unlock();
     if (this.latestView.phase === 'prep' || this.latestView.phase === 'wave') {
       this.world.enqueueCommand({ type: 'upgrade_tower', towerId });
+      this.hudStateDirty = true;
     }
   }
 
@@ -2441,6 +2520,7 @@ export class BattleScene extends Phaser.Scene {
         itemId,
       });
       this.heroHintsDirty = true;
+      this.hudStateDirty = true;
     }
   }
 
@@ -2456,6 +2536,7 @@ export class BattleScene extends Phaser.Scene {
         slotIndex,
       });
       this.heroHintsDirty = true;
+      this.hudStateDirty = true;
     }
   }
 
@@ -2473,10 +2554,14 @@ export class BattleScene extends Phaser.Scene {
     view: SimWorldView,
     forceNotify = false,
   ): UpcomingWaveIntel | null {
-    const key = `${view.phase}:${view.wave}:${view.seed}`;
-    const changed = key !== this.lastIntelWavePhaseKey;
+    const changed =
+      view.phase !== this.lastIntelPhase ||
+      view.wave !== this.lastIntelWave ||
+      view.seed !== this.lastIntelSeed;
     if (changed) {
-      this.lastIntelWavePhaseKey = key;
+      this.lastIntelPhase = view.phase;
+      this.lastIntelWave = view.wave;
+      this.lastIntelSeed = view.seed;
       this.cachedUpcomingWaveIntel =
         view.phase === 'prep' ? (this.world.getUpcomingWaveIntel?.() ?? null) : null;
     }
@@ -2553,6 +2638,7 @@ export class BattleScene extends Phaser.Scene {
     this.soundEngine.unlock();
     this.world.enqueueCommand({ type: 'select_doctrine', doctrineId });
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
   }
 
   private setPaused(paused: boolean): void {
@@ -2597,6 +2683,7 @@ export class BattleScene extends Phaser.Scene {
       this.pauseOverlay?.setOpen(false);
     }
     this.hud.setPaused?.(paused);
+    this.hudStateDirty = true;
   }
 
   private toggleMute(): void {
@@ -2644,38 +2731,68 @@ export class BattleScene extends Phaser.Scene {
       // HUD skill cards sit in the bottom-right corner; preview the actual smart auto-target
       // that clicking that HUD card casts toward instead of projecting the bottom-right HUD cursor.
       const resolved = this.resolveAutoSkillTarget(hero, meta);
-      const clampedTarget =
-        meta.targetType === 'self'
-          ? { x: hero.pos.x, y: hero.pos.y }
-          : this.clampToSkillRange(hero.pos, resolved.previewTargetPos, meta.range);
-      return {
-        origin: hero.pos,
-        range: meta.range,
-        targetPos: clampedTarget,
-        aoeRadius: meta.aoeRadius,
-        targetType: meta.targetType,
-        corridorWidth: meta.corridorWidth,
-        color: meta.color,
-        alpha: 0.42,
-      };
+      const outTarget = this.aimPreviewTargetScratch;
+      if (meta.targetType === 'self') {
+        outTarget.x = hero.pos.x;
+        outTarget.y = hero.pos.y;
+      } else {
+        this.clampToSkillRangeInto(hero.pos, resolved.previewTargetPos, meta.range, outTarget);
+      }
+      const out = this.aimPreviewScratch;
+      out.origin = hero.pos;
+      out.range = meta.range;
+      out.targetPos = outTarget;
+      out.aoeRadius = meta.aoeRadius;
+      out.targetType = meta.targetType;
+      out.corridorWidth = meta.corridorWidth;
+      out.color = meta.color;
+      out.alpha = 0.42;
+      this.lastAimPreviewColorHex =
+        meta.colorHex ?? `#${((meta.color >>> 0) & 0xffffff).toString(16).padStart(6, '0')}`;
+      return out;
     }
 
     if (this.activeCastPreviewSlot !== null && this.activeCastPreviewTimer > 0) {
       const meta = this.activeSkillAimMeta[this.activeCastPreviewSlot];
       const fade = clamp(this.activeCastPreviewTimer / CAST_PREVIEW_DURATION, 0, 1);
-      return {
-        origin: hero.pos,
-        range: meta.range,
-        targetPos: this.activeCastPreviewTarget ?? hero.pos,
-        aoeRadius: meta.aoeRadius,
-        targetType: meta.targetType,
-        corridorWidth: meta.corridorWidth,
-        color: meta.color,
-        alpha: 0.38 * fade,
-      };
+      const castTarget = this.activeCastPreviewTarget ?? hero.pos;
+      const outTarget = this.aimPreviewTargetScratch;
+      outTarget.x = castTarget.x;
+      outTarget.y = castTarget.y;
+      const out = this.aimPreviewScratch;
+      out.origin = hero.pos;
+      out.range = meta.range;
+      out.targetPos = outTarget;
+      out.aoeRadius = meta.aoeRadius;
+      out.targetType = meta.targetType;
+      out.corridorWidth = meta.corridorWidth;
+      out.color = meta.color;
+      out.alpha = 0.38 * fade;
+      this.lastAimPreviewColorHex =
+        meta.colorHex ?? `#${((meta.color >>> 0) & 0xffffff).toString(16).padStart(6, '0')}`;
+      return out;
     }
 
     return null;
+  }
+
+  private clampToSkillRangeInto(
+    origin: Vec2,
+    target: Vec2,
+    maxRange: number,
+    out: { x: number; y: number },
+  ): void {
+    const dx = target.x - origin.x;
+    const dy = target.y - origin.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= maxRange || d <= 1e-6) {
+      out.x = target.x;
+      out.y = target.y;
+      return;
+    }
+    const scale = maxRange / d;
+    out.x = origin.x + dx * scale;
+    out.y = origin.y + dy * scale;
   }
 
   private getPointerWorldPos(pointer: Phaser.Input.Pointer): Vec2 {
@@ -2830,10 +2947,17 @@ export class BattleScene extends Phaser.Scene {
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
     this.heroRenderHintsScratch.playerFocusTargetId = null;
+    this.aimPreviewScratch.origin = { x: 0, y: 0 };
+    this.lastAimPreviewColorHex = '#a3e635';
     this.heroHintsDirty = true;
+    this.hudStateDirty = true;
+    this.lastSyncedPrepCampOpen = false;
+    this.lastSyncedDoctrineOfferWave = -1;
     this.cachedHeroRenderHints = null;
     this.cachedPlayerHeroIdx = -1;
-    this.lastIntelWavePhaseKey = '';
+    this.lastIntelPhase = '';
+    this.lastIntelWave = -1;
+    this.lastIntelSeed = -1;
     this.cachedUpcomingWaveIntel = null;
     this.battlefieldRenderer?.destroy();
     this.hud?.destroy();

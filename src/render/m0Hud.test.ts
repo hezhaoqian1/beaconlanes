@@ -37,6 +37,11 @@ import {
   createSpireHexerMinion,
 } from '../sim/lanes/units.ts';
 import {
+  createLaneAlertTracker,
+  evaluateLaneAlerts,
+  evaluateLaneAlertsScratch,
+} from './laneAlerts.ts';
+import {
   isSkillBlockedByRoot,
   M0Hud,
   type M0HudCallbacks,
@@ -3836,6 +3841,214 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       };
       expect(hudScratch.destroyedTowerLabelsScratch).toHaveLength(0);
       expect(hudScratch.rebuiltTowerLabelsScratch).toHaveLength(0);
+
+      hud.destroy();
+    });
+  });
+
+  it('[60Hz Cache 2A] reuses evaluateLaneAlertsScratch with full 17-field parity (zero stale carryover), clears sub-second 0.0 CD text, handles updateViewportOnly edge alerts & minimap dirty redraws, avoids bit-mask collisions, and applies CSS containment', () => {
+    withFakeDom(({ body, head }) => {
+      const world = new SimWorld({
+        seed: 20261399,
+        mode: 'standard_three_lane',
+        heroIds: ['starspark', 'ironwall', 'windplume'],
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 60; i++) {
+        world.step();
+      }
+      const baseView = world.getReadOnlyWorldView();
+      const leftOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+      )!;
+      const bossTemplate = baseView.units.find((u) => u.alive && u.team === 'enemy')!;
+      const breachBossView: SimWorldView = {
+        ...baseView,
+        units: [
+          ...baseView.units.map((u) =>
+            u.id === leftOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 2 } : u,
+          ),
+          {
+            ...bossTemplate,
+            id: 999001,
+            kind: 'boss',
+            lane: 'left',
+            name: '焚夜巨骸',
+            pos: { x: leftOuter.pos.x, y: leftOuter.pos.y + 120 },
+          },
+        ],
+      };
+
+      // 1. evaluateLaneAlertsScratch full 17-field structural parity across breach+Boss -> safe transition (zero stale carryover)
+      const t1 = createLaneAlertTracker();
+      const t2 = createLaneAlertTracker();
+      const freshBreach = evaluateLaneAlerts(breachBossView, t1);
+      const scratchBreach = evaluateLaneAlertsScratch(breachBossView, t2);
+      expect(scratchBreach).toEqual(freshBreach);
+      expect(scratchBreach.left.breachTowerPos).toEqual(leftOuter.pos);
+      expect(scratchBreach.left.hasBoss).toBe(true);
+      expect(scratchBreach.left.bossName).toBe('焚夜巨骸');
+      expect(scratchBreach.left.rebuildingTowers).toBe(1);
+
+      const safePrepView: SimWorldView = {
+        ...baseView,
+        phase: 'prep',
+        units: baseView.units.filter((u) => u.team === 'ally'),
+      };
+      const freshSafe = evaluateLaneAlerts(safePrepView, t1);
+      const scratchSafe = evaluateLaneAlertsScratch(safePrepView, t2);
+      expect(scratchSafe).toBe(scratchBreach);
+      expect(scratchSafe.left).toBe(scratchBreach.left);
+      expect(scratchSafe.mid.focusPos).toBe(scratchBreach.mid.focusPos);
+      expect(scratchSafe).toEqual(freshSafe);
+      expect(scratchSafe.left.breachTowerPos).toBeNull();
+      expect(scratchSafe.left.hasBoss).toBe(false);
+      expect(scratchSafe.left.bossName).toBeNull();
+      expect(scratchSafe.left.rebuildingTowers).toBe(0);
+
+      // 2. M0Hud injects contain: layout style on fixed HUD corner/edge panels
+      const hud = createTestHud(body);
+      const styleEl = head.children.find((el) => el.id === 'bl-m0-hud-styles');
+      expect(styleEl).toBeDefined();
+      expect(styleEl!.textContent).toContain('contain: layout style;');
+
+      // 3. Sub-second skill CD (cdTicks = 2 -> 1 -> 0) transitions '0.0' -> '' cleanly without colliding with ready sentinel 0
+      const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+      const skillQ = body.findFirst((el) => el.dataset.testid === 'hud-skill-q')!;
+      const qCdText = skillQ.findFirst((el) => el.classList.contains('bl-hud-skill-cd-text'))!;
+      const makeCdView = (cdTicks: number, tick: number): SimWorldView => ({
+        ...baseView,
+        tick,
+        units: baseView.units.map((u) =>
+          u.id === playerHero.id
+            ? {
+                ...u,
+                mana: u.maxMana,
+                skillRanks: { Q: 2, W: 1, E: 1, R: 1 },
+                skillCooldownTicks: { Q: cdTicks, W: 0, E: 0, R: 0 },
+              }
+            : u,
+        ),
+      });
+      hud.update(makeCdView(2, 100), []);
+      expect(qCdText.textContent).toBe('0.0');
+      hud.update(makeCdView(1, 101), []);
+      expect(qCdText.textContent).toBe('0.0');
+      hud.update(makeCdView(0, 102), []);
+      expect(qCdText.textContent).toBe('');
+      // Re-entering a 1-tick CD from ready also renders '0.0' instead of colliding with 0
+      hud.update(makeCdView(1, 103), []);
+      expect(qCdText.textContent).toBe('0.0');
+      hud.update(makeCdView(0, 104), []);
+      expect(qCdText.textContent).toBe('');
+
+      // 4. updateViewportOnly genuinely toggles offscreen edge alerts on viewport pan, handles NaN y transitions,
+      //    honors pingMinimapPoint / setMinimapSkillRangePreview redraws, and falls back to full update() after reset()
+      const leftEdgeBtn = body.findFirst(
+        (el) => el.classList.contains('bl-hud-edge-alert') && el.classList.contains('is-left'),
+      )!;
+      const phasePillEl = body.findFirst((e) => e.dataset.testid === 'hud-phase-pill')!;
+      const heroHpTextEl = body.findFirst((e) => e.classList.contains('bl-hud-meter-text'))!;
+      const viewportCoveringLeft = { x: 0, y: 400, width: 1280, height: 720 };
+      const viewportFarRightSouth = { x: 600, y: 1200, width: 600, height: 500 };
+
+      hud.update(breachBossView, [], viewportCoveringLeft);
+      expect(leftEdgeBtn.classList.contains('is-visible')).toBe(false);
+      const phaseWrites0 = phasePillEl.textContentWrites;
+      const heroHpWrites0 = heroHpTextEl.textContentWrites;
+
+      // Pan away via updateViewportOnly -> left edge alert becomes visible while header/hero writes stay 0
+      hud.updateViewportOnly(breachBossView, viewportFarRightSouth);
+      expect(leftEdgeBtn.classList.contains('is-visible')).toBe(true);
+      expect(phasePillEl.textContentWrites).toBe(phaseWrites0);
+      expect(heroHpTextEl.textContentWrites).toBe(heroHpWrites0);
+
+      // NaN viewport.y transition is NOT silently ignored
+      hud.updateViewportOnly(breachBossView, { x: 600, y: Number.NaN, width: 600, height: 500 });
+      expect(Number.isNaN((hud as unknown as { lastViewportY: number }).lastViewportY)).toBe(true);
+      hud.updateViewportOnly(breachBossView, viewportCoveringLeft);
+      expect(leftEdgeBtn.classList.contains('is-visible')).toBe(false);
+
+      // pingMinimapPoint & setMinimapSkillRangePreview trigger drawMinimap on stationary updateViewportOnly
+      const drawMinimapSpy = vi.spyOn(
+        hud as unknown as { drawMinimap: (...args: unknown[]) => void },
+        'drawMinimap',
+      );
+      hud.pingMinimapPoint({ x: 300, y: 700 }, breachBossView.tick);
+      hud.updateViewportOnly(breachBossView, viewportCoveringLeft);
+      expect(drawMinimapSpy).toHaveBeenCalledTimes(1);
+      hud.setMinimapSkillRangePreview({
+        range: 920,
+        colorHex: '#a3e635',
+        aoeRadius: 240,
+        targetPos: { x: 600, y: 700 },
+      });
+      hud.updateViewportOnly(breachBossView, viewportCoveringLeft);
+      expect(drawMinimapSpy).toHaveBeenCalledTimes(2);
+      drawMinimapSpy.mockRestore();
+
+      // After reset(), lastCachedAlerts is null so updateViewportOnly falls back cleanly to full update()
+      hud.reset();
+      const fullUpdateSpy = vi.spyOn(hud, 'update');
+      hud.updateViewportOnly(breachBossView, viewportFarRightSouth);
+      expect(fullUpdateSpy).toHaveBeenCalledTimes(1);
+      expect(leftEdgeBtn.classList.contains('is-visible')).toBe(true);
+      fullUpdateSpy.mockRestore();
+
+      // 5. No 14-bit wrap collision on setAltarView (sec = 0 vs sec = 16384) and no negative hero.level respawn collision
+      const altarMetaEl = body.findFirst((el) => el.classList.contains('bl-hud-altar-meta'))!;
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 132,
+        active: true,
+        control: 100,
+        owner: 'ally',
+        contested: false,
+        allyHeroesInside: 1,
+        enemiesInside: 0,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 1680,
+        allyCaptures: 1,
+        enemyCaptures: 0,
+      });
+      expect(altarMetaEl.textContent).toBe('已占领');
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 132,
+        active: true,
+        control: 100,
+        owner: 'ally',
+        contested: false,
+        allyHeroesInside: 1,
+        enemiesInside: 0,
+        buffRemainingTicks: 16384 * SIM_TICK_RATE,
+        buffTotalTicks: 16384 * SIM_TICK_RATE,
+        allyCaptures: 1,
+        enemyCaptures: 0,
+      });
+      expect(altarMetaEl.textContent).toBe('友军增益 16384s');
+
+      const heroRespawnEl = body.findFirst((el) => el.classList.contains('bl-hud-hero-respawn'))!;
+      hud.update(
+        {
+          ...baseView,
+          units: baseView.units.map((u) =>
+            u.id === playerHero.id ? { ...u, alive: true, level: -2, respawnTicks: 0 } : u,
+          ),
+        },
+        [],
+      );
+      expect(heroRespawnEl.textContent).toBe('Lv.-2');
+      hud.update(
+        {
+          ...baseView,
+          units: baseView.units.map((u) =>
+            u.id === playerHero.id ? { ...u, alive: false, level: -2, respawnTicks: SIM_TICK_RATE } : u,
+          ),
+        },
+        [],
+      );
+      expect(heroRespawnEl.textContent).toBe('重聚 1s');
 
       hud.destroy();
     });

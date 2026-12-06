@@ -73,7 +73,7 @@ import {
 } from '../sim/core/matchSummary.ts';
 import {
   createLaneAlertTracker,
-  evaluateLaneAlerts,
+  evaluateLaneAlertsScratch,
   isPointOutsideViewport,
   recordLaneAlertEvents,
   resetLaneAlertTracker,
@@ -563,6 +563,7 @@ const HUD_CSS = `
   display: flex;
   flex-direction: column;
   gap: 5px;
+  contain: layout style;
 }
 .bl-hud-minimap-title {
   display: flex;
@@ -612,6 +613,7 @@ const HUD_CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
+  contain: layout style;
 }
 .bl-hud-wave-row {
   display: flex;
@@ -954,6 +956,7 @@ const HUD_CSS = `
   display: flex;
   align-items: center;
   gap: 12px;
+  contain: layout style;
 }
 .bl-hud-hero-badge {
   position: relative;
@@ -1074,6 +1077,7 @@ const HUD_CSS = `
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+  contain: layout style;
 }
 .bl-hud-skills-row {
   display: flex;
@@ -1530,6 +1534,7 @@ const HUD_CSS = `
   background: linear-gradient(180deg, rgba(28, 12, 48, 0.92), rgba(14, 10, 32, 0.94));
   box-shadow: 0 0 18px rgba(186, 72, 255, 0.34), 0 8px 24px rgba(4, 7, 18, 0.72);
   transition: top 160ms ease, border-color 140ms ease;
+  contain: layout style;
 }
 .bl-hud-bossbar.is-visible {
   display: flex;
@@ -1633,6 +1638,7 @@ const HUD_CSS = `
   align-items: center;
   gap: 8px;
   pointer-events: none;
+  contain: layout style;
 }
 .bl-hud-breach-strip.is-compact {
   gap: 5px;
@@ -3196,6 +3202,8 @@ interface SkillCardRefs {
   lastFallen: boolean | null;
   lastCdMaskTransform: string;
   lastCdText: string;
+  lastCdMaskStep: number;
+  lastCdTextCode: number;
 }
 
 interface TowerCellRefs {
@@ -3279,6 +3287,17 @@ const TIER_BREACH_SHORT: Readonly<Record<TowerTier, string>> = {
   inner: '内城缺口',
 };
 
+const LANE_ARROW_BY_LANE: Readonly<Record<LaneId, string>> = Object.freeze({
+  left: '◄',
+  mid: '▲',
+  right: '►',
+});
+
+function formatHudTowerTag(tw: UnitState, multiLane: boolean): string {
+  const laneTag = tw.lane && multiLane ? LANE_LABELS[tw.lane] : '';
+  return `${laneTag}${tw.name}`;
+}
+
 /**
  * Clean DOM HUD overlay ("烽火与星图" original visual style).
  * Renders 3-lane minimap + lane urgency alerts, screen-edge offscreen warnings,
@@ -3348,8 +3367,18 @@ export class M0Hud {
   private readonly minimapAllyCoords: number[] = [];
   private readonly minimapEnemyCoords: number[] = [];
   private minimapStaticCanvas: HTMLCanvasElement | null = null;
-  private minimapStaticKey = '';
+  private minimapStaticW = -1;
+  private minimapStaticH = -1;
+  private minimapStaticDpr = -1;
+  private minimapStaticMapW = -1;
+  private minimapStaticMapH = -1;
+  private minimapStaticLaneMask = -1;
+  private minimapDirty = false;
   private lastTowerSummaryText = '';
+  private lastTowerSummaryLiving = -1;
+  private lastTowerSummaryTotal = -1;
+  private lastTowerSummaryRebuilding = -1;
+  private lastTowerSummaryRuined = -1;
   private readonly campBtn: HTMLButtonElement;
   private readonly scoreboardBtn: HTMLButtonElement;
   private readonly startWaveBtn: HTMLButtonElement;
@@ -3456,6 +3485,8 @@ export class M0Hud {
   private readonly altarChipMetaEl: HTMLSpanElement;
   private currentAltarView: AstralAltarView | null = null;
   private lastAltarChipKey = '';
+  private lastAltarModeCode = -1;
+  private lastAltarDisplayNum = Number.NaN;
   private readonly doctrineRowEl: HTMLDivElement;
   private lastDoctrineRowKey = '';
   private hasGroveHunterDoctrine = false;
@@ -3566,28 +3597,59 @@ export class M0Hud {
   private lastRebuildBtnText = '';
   private lastRebuildBtnTitle = '';
   private lastHeroBadgeKey = '';
+  private lastHeroBadgeSilhouette: HeroSilhouette | '' = '';
+  private lastHeroBadgeAccent = Number.NaN;
   private lastWaveLabel = '';
+  private lastWaveNum = Number.NaN;
+  private lastMaxWavesNum = Number.NaN;
   private lastPhaseText = '';
+  private lastPhaseCode = -1;
+  private lastPhaseSecLeft = -1;
+  private lastPhaseEnemyCount = -1;
   private lastPhaseIsWave: boolean | null = null;
   private lastPhaseIsCleanup: boolean | null = null;
   private lastPhaseIsPrepUrgent: boolean | null = null;
   private lastGoldText = '';
+  private lastGoldFloor = Number.NaN;
   private lastKdaText = '';
+  private lastKillsCount = Number.NaN;
+  private lastLastHitsCount = Number.NaN;
   private currentBeaconPos: Vec2 | null = null;
   private lastBeaconHpText = '';
+  private lastBeaconHpCeil = -1;
+  private lastBeaconMaxHpCeil = -1;
   private lastBeaconHpWidth = '';
+  private lastBeaconHalfPct = -1;
   private lastBeaconLow: boolean | null = null;
   private lastBeaconHitTick = -999999;
   private lastBeaconUnderAttack = false;
   private lastHeroName = '';
   private lastHeroLv = '';
+  private lastHeroLvNum = Number.NaN;
   private lastHeroRespawn = '';
+  private lastHeroRespawning: boolean | null = null;
+  private lastHeroRespawnVal = Number.NaN;
   private lastHeroXpWidth = '';
+  private lastHeroXpHalfPct = -1;
   private lastHeroHpWidth = '';
+  private lastHeroHpHalfPct = -1;
   private lastHeroShieldWidth = '';
+  private lastHeroShieldHalfPct = -1;
   private lastHeroHpText = '';
+  private lastHeroHpCeil = -1;
+  private lastHeroShieldCeil = -1;
+  private lastHeroMaxHpCeil = -1;
   private lastHeroManaWidth = '';
+  private lastHeroManaHalfPct = -1;
   private lastHeroManaText = '';
+  private lastHeroManaFloor = -1;
+  private lastHeroMaxManaFloor = -1;
+  private lastCachedAlerts: Readonly<Record<LaneId, LaneAlertStatus>> | null = null;
+  private lastViewportPresent = false;
+  private lastViewportX = Number.NaN;
+  private lastViewportY = Number.NaN;
+  private lastViewportW = Number.NaN;
+  private lastViewportH = Number.NaN;
   private lastAnnouncedPhaseKey = '';
   private readonly rebuiltTowerLabelsScratch: string[] = [];
   private readonly destroyedTowerLabelsScratch: string[] = [];
@@ -3614,8 +3676,8 @@ export class M0Hud {
   private minimapPingTick = -99999;
   private lastObservedTick = 0;
   private lastObservedPhase: GamePhase = 'prep';
-  private lastTopRightActionStateKey = '';
-  private lastLaneChromeStateKey = '';
+  private lastTopRightActionMask = -1;
+  private lastLaneChromeMask = -1;
   private destroyed = false;
 
   constructor(callbacks: M0HudCallbacks, options: M0HudOptions = {}) {
@@ -4249,6 +4311,8 @@ export class M0Hud {
         lastFallen: null,
         lastCdMaskTransform: '',
         lastCdText: '',
+        lastCdMaskStep: -999,
+        lastCdTextCode: -999,
       };
     }
     this.skillCards = cardsBySlot as Record<SkillSlot, SkillCardRefs>;
@@ -4814,6 +4878,8 @@ export class M0Hud {
       this.skillReadyFlashUntilTick[spec.slot] = -1;
       refs.lastJustReady = false;
       refs.button.classList.remove('is-just-ready');
+      refs.lastCdMaskStep = -999;
+      refs.lastCdTextCode = -999;
       this.observedMaxCdTicks[spec.slot] = Math.round(spec.fallbackCooldownSec * SIM_TICK_RATE);
     }
   }
@@ -4905,6 +4971,8 @@ export class M0Hud {
     this.matchDifficulty = DEFAULT_DIFFICULTY;
     this.currentAltarView = null;
     this.lastAltarChipKey = '';
+    this.lastAltarModeCode = -1;
+    this.lastAltarDisplayNum = Number.NaN;
     this.altarChipEl.className = 'bl-hud-altar-chip';
     this.lastRepairBtnTitle = '';
     this.currentRebuildTowerId = null;
@@ -4925,14 +4993,50 @@ export class M0Hud {
     this.beaconBlockEl.classList.remove('is-under-attack');
     this.lastObservedTick = 0;
     this.lastObservedPhase = 'prep';
+    this.lastWaveNum = Number.NaN;
+    this.lastMaxWavesNum = Number.NaN;
+    this.lastPhaseCode = -1;
+    this.lastPhaseSecLeft = -1;
+    this.lastPhaseEnemyCount = -1;
+    this.lastGoldFloor = Number.NaN;
+    this.lastKillsCount = Number.NaN;
+    this.lastLastHitsCount = Number.NaN;
+    this.lastBeaconHpCeil = -1;
+    this.lastBeaconMaxHpCeil = -1;
+    this.lastBeaconHalfPct = -1;
+    this.lastTowerSummaryLiving = -1;
+    this.lastTowerSummaryTotal = -1;
+    this.lastTowerSummaryRebuilding = -1;
+    this.lastTowerSummaryRuined = -1;
+    this.lastHeroBadgeSilhouette = '';
+    this.lastHeroBadgeAccent = Number.NaN;
+    this.lastHeroLvNum = Number.NaN;
+    this.lastHeroRespawning = null;
+    this.lastHeroRespawnVal = Number.NaN;
+    this.lastHeroXpHalfPct = -1;
+    this.lastHeroHpHalfPct = -1;
+    this.lastHeroShieldHalfPct = -1;
+    this.lastHeroHpCeil = -1;
+    this.lastHeroShieldCeil = -1;
+    this.lastHeroMaxHpCeil = -1;
+    this.lastHeroManaHalfPct = -1;
+    this.lastHeroManaFloor = -1;
+    this.lastHeroMaxManaFloor = -1;
+    this.lastCachedAlerts = null;
+    this.minimapDirty = false;
+    this.lastViewportPresent = false;
+    this.lastViewportX = Number.NaN;
+    this.lastViewportY = Number.NaN;
+    this.lastViewportW = Number.NaN;
+    this.lastViewportH = Number.NaN;
     this.lastPhaseText = '';
     this.lastPhaseIsWave = null;
     this.lastPhaseIsCleanup = null;
     this.lastPhaseIsPrepUrgent = null;
     this.phasePillEl.textContent = '备战';
     this.phasePillEl.classList.remove('is-wave', 'is-cleanup', 'is-prep-urgent');
-    this.lastTopRightActionStateKey = '';
-    this.lastLaneChromeStateKey = '';
+    this.lastTopRightActionMask = -1;
+    this.lastLaneChromeMask = -1;
     this.hasLastItemPassivesSnapshot = false;
     this.lastItemPassivesUsedExplicitStats = false;
     this.playerMaxHp = Number.NaN;
@@ -5044,6 +5148,8 @@ export class M0Hud {
       cardRef.lastFallen = null;
       cardRef.lastCdMaskTransform = '';
       cardRef.lastCdText = '';
+      cardRef.lastCdMaskStep = -999;
+      cardRef.lastCdTextCode = -999;
       cardRef.button.classList.remove(
         'is-cd',
         'is-oom',
@@ -5372,6 +5478,7 @@ export class M0Hud {
         this.minimapSkillRangeActive = false;
         this.minimapSkillRangeHasTarget = false;
         this.minimapFrameSkip = 0;
+        this.minimapDirty = true;
       }
       return;
     }
@@ -5408,6 +5515,7 @@ export class M0Hud {
     this.minimapSkillRangeTargetY = nextTy;
     if (changed) {
       this.minimapFrameSkip = 0;
+      this.minimapDirty = true;
     }
   }
 
@@ -5419,6 +5527,7 @@ export class M0Hud {
     this.minimapPingTick =
       typeof tick === 'number' && Number.isFinite(tick) ? tick : this.lastObservedTick;
     this.minimapFrameSkip = 0;
+    this.minimapDirty = true;
   }
 
   setItemPassivesSnapshot(
@@ -5722,7 +5831,9 @@ export class M0Hud {
     }
     this.currentAltarView = altar;
     if (!altar) {
-      if (this.lastAltarChipKey !== 'hidden') {
+      if (this.lastAltarModeCode !== 0 || this.lastAltarChipKey !== 'hidden') {
+        this.lastAltarModeCode = 0;
+        this.lastAltarDisplayNum = Number.NaN;
         this.lastAltarChipKey = 'hidden';
         this.altarChipEl.className = 'bl-hud-altar-chip';
       }
@@ -5733,7 +5844,50 @@ export class M0Hud {
     const safeBuffTicks = Number.isFinite(altar.buffRemainingTicks)
       ? altar.buffRemainingTicks
       : 0;
-    const sec = Math.ceil(safeBuffTicks / SIM_TICK_RATE);
+    const sec = Math.max(0, Math.ceil(safeBuffTicks / SIM_TICK_RATE));
+    // Zero-alloc scalar state check (separate mode + value avoids any bit-width wrap collision)
+    let modeCode = 1;
+    let displayNum = 0;
+    if (!altar.active) {
+      modeCode =
+        this.lastObservedWave < 2
+          ? 1
+          : this.lastObservedPhase === 'prep'
+            ? 2
+            : this.lastObservedPhase === 'victory' || this.lastObservedPhase === 'defeat'
+              ? 3
+              : 4;
+    } else if (altar.owner === 'ally') {
+      modeCode = 5;
+      displayNum = sec;
+    } else if (altar.owner === 'enemy') {
+      modeCode = 6;
+      displayNum = sec;
+    } else if (altar.contested) {
+      modeCode = safeControl >= 0 ? 7 : 8;
+      displayNum = pct;
+    } else if (safeControl >= 1) {
+      modeCode = altar.allyHeroesInside > 0 ? 9 : altar.enemiesInside > 0 ? 10 : 11;
+      displayNum = pct;
+    } else if (safeControl <= -1) {
+      modeCode =
+        altar.allyHeroesInside > 0
+          ? 12
+          : safeControl <= -35
+            ? altar.enemiesInside > 0
+              ? 13
+              : 14
+            : 15;
+      displayNum = pct;
+    } else {
+      modeCode = 16;
+    }
+    if (modeCode === this.lastAltarModeCode && displayNum === this.lastAltarDisplayNum) {
+      return;
+    }
+    this.lastAltarModeCode = modeCode;
+    this.lastAltarDisplayNum = displayNum;
+
     let stateClass = 'is-visible';
     let label = '✦ 星渊古坛';
     let meta = altar.active
@@ -5976,7 +6130,8 @@ export class M0Hud {
     }
 
     recordLaneAlertEvents(this.laneAlertTracker, view, events);
-    const alerts = evaluateLaneAlerts(view, this.laneAlertTracker);
+    const alerts = evaluateLaneAlertsScratch(view, this.laneAlertTracker);
+    this.lastCachedAlerts = alerts;
 
     let playerHero: UnitState | null = null;
     let beaconUnit: UnitState | null = null;
@@ -6152,8 +6307,79 @@ export class M0Hud {
     const minimapInterval = this.minimapDragging ? 1 : view.units.length >= 45 ? 4 : 2;
     if (this.minimapFrameSkip % minimapInterval === 0) {
       this.drawMinimap(view, alerts, viewport);
+      this.minimapDirty = false;
     }
     this.minimapFrameSkip = (this.minimapFrameSkip + 1) % 4;
+    this.recordLastViewport(viewport);
+  }
+
+  private recordLastViewport(viewport: ViewportRect | null): void {
+    if (viewport !== null) {
+      this.lastViewportPresent = true;
+      this.lastViewportX = viewport.x;
+      this.lastViewportY = viewport.y;
+      this.lastViewportW = viewport.width;
+      this.lastViewportH = viewport.height;
+    } else {
+      this.lastViewportPresent = false;
+      this.lastViewportX = Number.NaN;
+      this.lastViewportY = Number.NaN;
+      this.lastViewportW = Number.NaN;
+      this.lastViewportH = Number.NaN;
+    }
+  }
+
+  private hasViewportChanged(viewport: ViewportRect | null): boolean {
+    if (viewport === null) {
+      return this.lastViewportPresent;
+    }
+    if (!this.lastViewportPresent) {
+      return true;
+    }
+    const coordChanged = (cur: number, prev: number): boolean => {
+      const curFin = Number.isFinite(cur);
+      const prevFin = Number.isFinite(prev);
+      if (curFin !== prevFin) {
+        return true;
+      }
+      return curFin && Math.abs(cur - prev) > 1;
+    };
+    return (
+      coordChanged(viewport.x, this.lastViewportX) ||
+      coordChanged(viewport.y, this.lastViewportY) ||
+      coordChanged(viewport.width, this.lastViewportW) ||
+      coordChanged(viewport.height, this.lastViewportH)
+    );
+  }
+
+  /**
+   * Lightweight render-only frame fast path (`steps === 0` with no sim events):
+   * skips full unit scanning and DOM header/hero/skill/tower updates, refreshing ONLY
+   * viewport-dependent edge alerts and minimap when camera moved, preview/ping changed, or dragging.
+   */
+  updateViewportOnly(view: SimWorldView, viewport: ViewportRect | null = null): void {
+    if (this.destroyed) {
+      return;
+    }
+    const alerts = this.lastCachedAlerts;
+    if (alerts === null) {
+      this.update(view, [], viewport);
+      return;
+    }
+    const viewportChanged = this.hasViewportChanged(viewport);
+    if (viewportChanged) {
+      this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
+      this.recordLastViewport(viewport);
+      this.minimapDirty = true;
+    }
+    if (this.minimapDragging || this.minimapDirty) {
+      const minimapInterval = this.minimapDragging ? 1 : view.units.length >= 45 ? 4 : 2;
+      if (this.minimapFrameSkip % minimapInterval === 0) {
+        this.drawMinimap(view, alerts, viewport);
+        this.minimapDirty = false;
+      }
+      this.minimapFrameSkip = (this.minimapFrameSkip + 1) % 4;
+    }
   }
 
   destroy(): void {
@@ -6192,7 +6418,13 @@ export class M0Hud {
     this.minimapAllyCoords.length = 0;
     this.minimapEnemyCoords.length = 0;
     this.minimapStaticCanvas = null;
-    this.minimapStaticKey = '';
+    this.minimapStaticW = -1;
+    this.minimapStaticH = -1;
+    this.minimapStaticDpr = -1;
+    this.minimapStaticMapW = -1;
+    this.minimapStaticMapH = -1;
+    this.minimapStaticLaneMask = -1;
+    this.lastCachedAlerts = null;
 
     activeHudCount = Math.max(0, activeHudCount - 1);
     if (activeHudCount === 0 && typeof document !== 'undefined') {
@@ -6260,65 +6492,97 @@ export class M0Hud {
     alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
     aliveEnemyCount: number,
   ): void {
-    const waveLabel = `第 ${view.wave} / ${view.maxWaves} 波`;
-    if (waveLabel !== this.lastWaveLabel) {
-      this.lastWaveLabel = waveLabel;
-      this.waveLabelEl.textContent = waveLabel;
+    if (view.wave !== this.lastWaveNum || view.maxWaves !== this.lastMaxWavesNum) {
+      this.lastWaveNum = view.wave;
+      this.lastMaxWavesNum = view.maxWaves;
+      const waveLabel = `第 ${view.wave} / ${view.maxWaves} 波`;
+      if (waveLabel !== this.lastWaveLabel) {
+        this.lastWaveLabel = waveLabel;
+        this.waveLabelEl.textContent = waveLabel;
+      }
     }
 
     const rawRemainingTicks = Number.isFinite(view.phaseRemainingTicks)
       ? view.phaseRemainingTicks
       : 0;
     const secLeft = Math.max(0, Math.ceil(rawRemainingTicks / SIM_TICK_RATE));
-    let phaseText: string;
-    let phaseIsWave: boolean;
-    let phaseIsCleanup = false;
-    let phaseIsPrepUrgent = false;
-    if (view.phase === 'prep') {
-      phaseText = `备战 ${secLeft}s`;
-      phaseIsWave = false;
-      phaseIsPrepUrgent = secLeft >= 1 && secLeft <= 3;
-    } else if (view.phase === 'wave') {
-      phaseIsWave = true;
-      if (secLeft > 0) {
+    const phaseCode =
+      view.phase === 'prep'
+        ? 0
+        : view.phase === 'wave'
+          ? secLeft > 0
+            ? 1
+            : 2
+          : view.phase === 'victory'
+            ? 3
+            : 4;
+    const phaseEnemyKey = phaseCode === 1 || phaseCode === 2 ? aliveEnemyCount : -1;
+    const phaseSecKey = phaseCode === 0 || phaseCode === 1 ? secLeft : -1;
+    if (
+      phaseCode !== this.lastPhaseCode ||
+      phaseSecKey !== this.lastPhaseSecLeft ||
+      phaseEnemyKey !== this.lastPhaseEnemyCount
+    ) {
+      this.lastPhaseCode = phaseCode;
+      this.lastPhaseSecLeft = phaseSecKey;
+      this.lastPhaseEnemyCount = phaseEnemyKey;
+      let phaseText: string;
+      let phaseIsWave: boolean;
+      let phaseIsCleanup = false;
+      let phaseIsPrepUrgent = false;
+      if (phaseCode === 0) {
+        phaseText = `备战 ${secLeft}s`;
+        phaseIsWave = false;
+        phaseIsPrepUrgent = secLeft >= 1 && secLeft <= 3;
+      } else if (phaseCode === 1) {
+        phaseIsWave = true;
         phaseText = `余 ${aliveEnemyCount} 敌 · 下批 ${secLeft}s`;
-      } else {
+      } else if (phaseCode === 2) {
+        phaseIsWave = true;
         phaseText = `清缴 · 余 ${aliveEnemyCount} 敌`;
         phaseIsCleanup = true;
+      } else if (phaseCode === 3) {
+        phaseText = '守垣凯旋';
+        phaseIsWave = false;
+      } else {
+        phaseText = '烽火熄灭';
+        phaseIsWave = true;
       }
-    } else if (view.phase === 'victory') {
-      phaseText = '守垣凯旋';
-      phaseIsWave = false;
-    } else {
-      phaseText = '烽火熄灭';
-      phaseIsWave = true;
-    }
-    if (phaseText !== this.lastPhaseText) {
-      this.lastPhaseText = phaseText;
-      this.phasePillEl.textContent = phaseText;
-    }
-    if (phaseIsWave !== this.lastPhaseIsWave) {
-      this.lastPhaseIsWave = phaseIsWave;
-      this.phasePillEl.classList.toggle('is-wave', phaseIsWave);
-    }
-    if (phaseIsCleanup !== this.lastPhaseIsCleanup) {
-      this.lastPhaseIsCleanup = phaseIsCleanup;
-      this.phasePillEl.classList.toggle('is-cleanup', phaseIsCleanup);
-    }
-    if (phaseIsPrepUrgent !== this.lastPhaseIsPrepUrgent) {
-      this.lastPhaseIsPrepUrgent = phaseIsPrepUrgent;
-      this.phasePillEl.classList.toggle('is-prep-urgent', phaseIsPrepUrgent);
+      if (phaseText !== this.lastPhaseText) {
+        this.lastPhaseText = phaseText;
+        this.phasePillEl.textContent = phaseText;
+      }
+      if (phaseIsWave !== this.lastPhaseIsWave) {
+        this.lastPhaseIsWave = phaseIsWave;
+        this.phasePillEl.classList.toggle('is-wave', phaseIsWave);
+      }
+      if (phaseIsCleanup !== this.lastPhaseIsCleanup) {
+        this.lastPhaseIsCleanup = phaseIsCleanup;
+        this.phasePillEl.classList.toggle('is-cleanup', phaseIsCleanup);
+      }
+      if (phaseIsPrepUrgent !== this.lastPhaseIsPrepUrgent) {
+        this.lastPhaseIsPrepUrgent = phaseIsPrepUrgent;
+        this.phasePillEl.classList.toggle('is-prep-urgent', phaseIsPrepUrgent);
+      }
     }
 
-    const goldText = `金币 ${Math.floor(view.economy.gold)}`;
-    if (goldText !== this.lastGoldText) {
-      this.lastGoldText = goldText;
-      this.goldEl.textContent = goldText;
+    const goldFloor = Math.floor(view.economy.gold);
+    if (goldFloor !== this.lastGoldFloor) {
+      this.lastGoldFloor = goldFloor;
+      const goldText = `金币 ${goldFloor}`;
+      if (goldText !== this.lastGoldText) {
+        this.lastGoldText = goldText;
+        this.goldEl.textContent = goldText;
+      }
     }
-    const kdaText = `击杀 ${view.economy.kills} / 补刀 ${view.economy.lastHits}`;
-    if (kdaText !== this.lastKdaText) {
-      this.lastKdaText = kdaText;
-      this.kdaEl.textContent = kdaText;
+    if (view.economy.kills !== this.lastKillsCount || view.economy.lastHits !== this.lastLastHitsCount) {
+      this.lastKillsCount = view.economy.kills;
+      this.lastLastHitsCount = view.economy.lastHits;
+      const kdaText = `击杀 ${view.economy.kills} / 补刀 ${view.economy.lastHits}`;
+      if (kdaText !== this.lastKdaText) {
+        this.lastKdaText = kdaText;
+        this.kdaEl.textContent = kdaText;
+      }
     }
 
     if (beacon) {
@@ -6338,15 +6602,23 @@ export class M0Hud {
       const hp = Math.max(0, Math.ceil(rawBeaconHp));
       const maxHp = Math.max(1, Math.ceil(rawBeaconMaxHp));
       const pct = clamp((Math.max(0, rawBeaconHp) / maxHp) * 100, 0, 100);
-      const hpText = `${hp} / ${maxHp}`;
-      if (hpText !== this.lastBeaconHpText) {
-        this.lastBeaconHpText = hpText;
-        this.beaconHpTextEl.textContent = hpText;
+      if (hp !== this.lastBeaconHpCeil || maxHp !== this.lastBeaconMaxHpCeil) {
+        this.lastBeaconHpCeil = hp;
+        this.lastBeaconMaxHpCeil = maxHp;
+        const hpText = `${hp} / ${maxHp}`;
+        if (hpText !== this.lastBeaconHpText) {
+          this.lastBeaconHpText = hpText;
+          this.beaconHpTextEl.textContent = hpText;
+        }
       }
-      const hpWidth = `${pct.toFixed(1)}%`;
-      if (hpWidth !== this.lastBeaconHpWidth) {
-        this.lastBeaconHpWidth = hpWidth;
-        this.beaconHpFillEl.style.width = hpWidth;
+      const beaconHalfPct = Math.round(pct * 2);
+      if (beaconHalfPct !== this.lastBeaconHalfPct) {
+        this.lastBeaconHalfPct = beaconHalfPct;
+        const hpWidth = `${(beaconHalfPct * 0.5).toFixed(1)}%`;
+        if (hpWidth !== this.lastBeaconHpWidth) {
+          this.lastBeaconHpWidth = hpWidth;
+          this.beaconHpFillEl.style.width = hpWidth;
+        }
       }
       const isLow = pct <= 35;
       if (isLow !== this.lastBeaconLow) {
@@ -6392,12 +6664,23 @@ export class M0Hud {
         this.towerMatrixUnitsScratch[laneIdx * 3 + tierIdx] = tw;
       }
     }
-    let summaryText = `${livingTowers}/${towers.length}`;
-    if (rebuildingCount > 0) summaryText += ` · 施工${rebuildingCount}`;
-    if (ruinedAwaitingCount > 0) summaryText += ` · 待建${ruinedAwaitingCount}`;
-    if (summaryText !== this.lastTowerSummaryText) {
-      this.lastTowerSummaryText = summaryText;
-      this.towerSummaryEl.textContent = summaryText;
+    if (
+      livingTowers !== this.lastTowerSummaryLiving ||
+      towers.length !== this.lastTowerSummaryTotal ||
+      rebuildingCount !== this.lastTowerSummaryRebuilding ||
+      ruinedAwaitingCount !== this.lastTowerSummaryRuined
+    ) {
+      this.lastTowerSummaryLiving = livingTowers;
+      this.lastTowerSummaryTotal = towers.length;
+      this.lastTowerSummaryRebuilding = rebuildingCount;
+      this.lastTowerSummaryRuined = ruinedAwaitingCount;
+      let summaryText = `${livingTowers}/${towers.length}`;
+      if (rebuildingCount > 0) summaryText += ` · 施工${rebuildingCount}`;
+      if (ruinedAwaitingCount > 0) summaryText += ` · 待建${ruinedAwaitingCount}`;
+      if (summaryText !== this.lastTowerSummaryText) {
+        this.lastTowerSummaryText = summaryText;
+        this.towerSummaryEl.textContent = summaryText;
+      }
     }
 
     const canAffordRebuild = view.economy.gold >= this.rebuildCost;
@@ -6713,9 +6996,26 @@ export class M0Hud {
       rebuildMode === 'prep_ready'
         ? !canAffordRebuild || !hasRebuildHandler
         : rebuildMode === 'wave_locked';
-    const actionStateKey = `${showCampBtn ? 1 : 0}|${showScoreboardBtn ? 1 : 0}|${showPauseBtn ? 1 : 0}|${campPrimary ? 1 : 0}|${showStartWaveBtn ? 1 : 0}|${repairVisible ? 1 : 0}|${repairDisabled ? 1 : 0}|${rebuildMode}|${rebuildDisabled ? 1 : 0}`;
-    if (actionStateKey !== this.lastTopRightActionStateKey) {
-      this.lastTopRightActionStateKey = actionStateKey;
+    const rebuildModeCode =
+      rebuildMode === 'hidden'
+        ? 0
+        : rebuildMode === 'prep_ready'
+          ? 1
+          : rebuildMode === 'building'
+            ? 2
+            : 3;
+    const actionStateMask =
+      (showCampBtn ? 1 : 0) |
+      (showScoreboardBtn ? 2 : 0) |
+      (showPauseBtn ? 4 : 0) |
+      (campPrimary ? 8 : 0) |
+      (showStartWaveBtn ? 16 : 0) |
+      (repairVisible ? 32 : 0) |
+      (repairDisabled ? 64 : 0) |
+      (rebuildDisabled ? 128 : 0) |
+      (rebuildModeCode << 8);
+    if (actionStateMask !== this.lastTopRightActionMask) {
+      this.lastTopRightActionMask = actionStateMask;
       this.campBtn.classList.toggle('is-hidden', !showCampBtn);
       this.campBtn.classList.toggle('is-primary', campPrimary);
       this.scoreboardBtn.classList.toggle('is-hidden', !showScoreboardBtn);
@@ -6729,15 +7029,12 @@ export class M0Hud {
       this.rebuildBtn.disabled = rebuildDisabled;
     }
 
-    const formatTowerTag = (tw: UnitState): string => {
-      const laneTag = tw.lane && view.activeLanes.length > 1 ? LANE_LABELS[tw.lane] : '';
-      return `${laneTag}${tw.name}`;
-    };
+    const isMultiLane = view.activeLanes.length > 1;
 
     // Quick [修XX塔 60g H] visible when a living tower is damaged
     if (repairVisible && damagedTower !== null) {
       this.currentRepairTowerId = damagedTower.id;
-      const tag = formatTowerTag(damagedTower);
+      const tag = formatHudTowerTag(damagedTower, isMultiLane);
       const hpPct = Math.max(1, Math.round((damagedTower.hp / Math.max(1, damagedTower.maxHp)) * 100));
       const hasFortifyCraft = Boolean(view.doctrines?.active?.includes('fortify_craft'));
       const fortifyHint = hasFortifyCraft
@@ -6758,42 +7055,35 @@ export class M0Hud {
     }
 
     // Destroyed tower rebuild action button / active 2-wave construction tracker
-    const setRebuildBtnCopy = (text: string, title: string): void => {
-      if (text !== this.lastRebuildBtnText) {
-        this.lastRebuildBtnText = text;
-        this.rebuildBtn.textContent = text;
-      }
-      if (title !== this.lastRebuildBtnTitle) {
-        this.lastRebuildBtnTitle = title;
-        this.rebuildBtn.title = title;
-      }
-    };
+    let rebuildText = '';
+    let rebuildTitle = '';
     if (rebuildMode === 'prep_ready' && rebuildReadyTower !== null) {
       this.currentRebuildTowerId = hasRebuildHandler ? rebuildReadyTower.id : null;
       this.currentRebuildFocusLane = rebuildReadyTower.lane;
-      setRebuildBtnCopy(
-        `重建${formatTowerTag(rebuildReadyTower)} ${this.rebuildCost}g`,
-        `备战期花费 ${this.rebuildCost}g 启动重建，2 波后自动完工`,
-      );
+      rebuildText = `重建${formatHudTowerTag(rebuildReadyTower, isMultiLane)} ${this.rebuildCost}g`;
+      rebuildTitle = `备战期花费 ${this.rebuildCost}g 启动重建，2 波后自动完工`;
     } else if (rebuildMode === 'building' && rebuildWaitingTower !== null) {
       this.currentRebuildTowerId = null;
       this.currentRebuildFocusLane = rebuildWaitingTower.lane;
       const wavesLeft = rebuildWaitingTower.towerRebuildWavesLeft ?? 1;
-      setRebuildBtnCopy(
-        `${formatTowerTag(rebuildWaitingTower)}施工中 · 余${wavesLeft}波`,
-        `已付费施工中，再过 ${wavesLeft} 波自动完工（点击查看）`,
-      );
+      rebuildText = `${formatHudTowerTag(rebuildWaitingTower, isMultiLane)}施工中 · 余${wavesLeft}波`;
+      rebuildTitle = `已付费施工中，再过 ${wavesLeft} 波自动完工（点击查看）`;
     } else if (rebuildMode === 'wave_locked' && rebuildReadyTower !== null) {
       this.currentRebuildTowerId = null;
       this.currentRebuildFocusLane = rebuildReadyTower.lane;
-      setRebuildBtnCopy(
-        `${formatTowerTag(rebuildReadyTower)}已毁 · 备战${this.rebuildCost}g重建`,
-        `等待备战期花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
-      );
+      rebuildText = `${formatHudTowerTag(rebuildReadyTower, isMultiLane)}已毁 · 备战${this.rebuildCost}g重建`;
+      rebuildTitle = `等待备战期花费 ${this.rebuildCost}g 启动重建（2 波后完工）`;
     } else {
       this.currentRebuildTowerId = null;
       this.currentRebuildFocusLane = null;
-      setRebuildBtnCopy('', '');
+    }
+    if (rebuildText !== this.lastRebuildBtnText) {
+      this.lastRebuildBtnText = rebuildText;
+      this.rebuildBtn.textContent = rebuildText;
+    }
+    if (rebuildTitle !== this.lastRebuildBtnTitle) {
+      this.lastRebuildBtnTitle = rebuildTitle;
+      this.rebuildBtn.title = rebuildTitle;
     }
   }
 
@@ -6804,12 +7094,6 @@ export class M0Hud {
   ): void {
     const isMultiLane = view.activeLanes.length > 1;
     const isPlaying = view.phase === 'wave' || view.phase === 'prep';
-
-    const arrowByLane: Record<LaneId, string> = {
-      left: '◄',
-      mid: '▲',
-      right: '►',
-    };
 
     let visibleBreachCount = 0;
     for (let i = 0; i < ALL_LANES.length; i++) {
@@ -7011,12 +7295,12 @@ export class M0Hud {
         if (showEdge) {
           edgeCritical = status.urgency === 'critical';
           edgeTitle = status.isLeaking
-            ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}${status.leakKind === 'bypass' ? '漏怪！' : '漏兵！'}`
+            ? `${LANE_ARROW_BY_LANE[lane]} ${LANE_LABELS[lane]}${status.leakKind === 'bypass' ? '漏怪！' : '漏兵！'}`
             : status.hasBoss && status.reason !== '烽火台受袭'
-              ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}首领！`
+              ? `${LANE_ARROW_BY_LANE[lane]} ${LANE_LABELS[lane]}首领！`
               : status.urgency === 'critical'
-                ? `${arrowByLane[lane]} ${LANE_LABELS[lane]}告急！`
-                : `${arrowByLane[lane]} ${LANE_LABELS[lane]}承压`;
+                ? `${LANE_ARROW_BY_LANE[lane]} ${LANE_LABELS[lane]}告急！`
+                : `${LANE_ARROW_BY_LANE[lane]} ${LANE_LABELS[lane]}承压`;
           edgeSub = status.isLeaking
             ? `${status.reason} (${status.leakingEnemyCount}敌)`
             : status.reason;
@@ -7091,9 +7375,13 @@ export class M0Hud {
       }
     }
 
-    const laneChromeKey = `${isMultiLane ? 1 : 0}|${useCompactBreach ? 1 : 0}|${anyBreachVisible ? 1 : 0}|${topEdgeAlertVisible ? 1 : 0}`;
-    if (laneChromeKey !== this.lastLaneChromeStateKey) {
-      this.lastLaneChromeStateKey = laneChromeKey;
+    const laneChromeMask =
+      (isMultiLane ? 1 : 0) |
+      (useCompactBreach ? 2 : 0) |
+      (anyBreachVisible ? 4 : 0) |
+      (topEdgeAlertVisible ? 8 : 0);
+    if (laneChromeMask !== this.lastLaneChromeMask) {
+      this.lastLaneChromeMask = laneChromeMask;
       this.breachStripEl.classList.toggle('is-visible', anyBreachVisible);
       this.lanePillWrap.classList.toggle('is-hidden', !isMultiLane);
       this.breachStripEl.classList.toggle('is-compact', useCompactBreach);
@@ -7113,11 +7401,19 @@ export class M0Hud {
         : hero.heroId === 'wayweaver'
           ? 'compass'
           : (hero.silhouette ?? 'blade');
-    const accentHex = toHexColor(hero.accentColor, '#f2b84b');
-    const badgeKey = `${silhouette}:${accentHex}`;
-    if (badgeKey !== this.lastHeroBadgeKey) {
-      this.lastHeroBadgeKey = badgeKey;
-      this.heroSvgHost.innerHTML = createHeroSilhouetteSvg(silhouette, accentHex);
+    const safeAccentNum =
+      typeof hero.accentColor === 'number' && Number.isFinite(hero.accentColor) && hero.accentColor >= 0
+        ? Math.floor(hero.accentColor) & 0xffffff
+        : -1;
+    if (silhouette !== this.lastHeroBadgeSilhouette || safeAccentNum !== this.lastHeroBadgeAccent) {
+      this.lastHeroBadgeSilhouette = silhouette;
+      this.lastHeroBadgeAccent = safeAccentNum;
+      const accentHex = toHexColor(hero.accentColor, '#f2b84b');
+      const badgeKey = `${silhouette}:${accentHex}`;
+      if (badgeKey !== this.lastHeroBadgeKey) {
+        this.lastHeroBadgeKey = badgeKey;
+        this.heroSvgHost.innerHTML = createHeroSilhouetteSvg(silhouette, accentHex);
+      }
     }
 
     const heroName = hero.name || '巡垣先锋';
@@ -7127,32 +7423,43 @@ export class M0Hud {
     }
     const safeHeroLevel =
       typeof hero.level === 'number' && Number.isFinite(hero.level) ? hero.level : 1;
-    const heroLv = `${safeHeroLevel}`;
-    if (heroLv !== this.lastHeroLv) {
-      this.lastHeroLv = heroLv;
-      this.heroLvEl.textContent = heroLv;
+    if (safeHeroLevel !== this.lastHeroLvNum) {
+      this.lastHeroLvNum = safeHeroLevel;
+      const heroLv = `${safeHeroLevel}`;
+      if (heroLv !== this.lastHeroLv) {
+        this.lastHeroLv = heroLv;
+        this.heroLvEl.textContent = heroLv;
+      }
     }
 
     const safeRespawnTicks =
       typeof hero.respawnTicks === 'number' && Number.isFinite(hero.respawnTicks)
         ? hero.respawnTicks
         : 0;
-    const respawnText =
-      !hero.alive && safeRespawnTicks > 0
-        ? `重聚 ${Math.ceil(safeRespawnTicks / SIM_TICK_RATE)}s`
-        : `Lv.${safeHeroLevel}`;
-    if (respawnText !== this.lastHeroRespawn) {
-      this.lastHeroRespawn = respawnText;
-      this.heroRespawnEl.textContent = respawnText;
+    const isRespawning = !hero.alive && safeRespawnTicks > 0;
+    const respawnSec = isRespawning ? Math.ceil(safeRespawnTicks / SIM_TICK_RATE) : 0;
+    const respawnVal = isRespawning ? respawnSec : safeHeroLevel;
+    if (isRespawning !== this.lastHeroRespawning || respawnVal !== this.lastHeroRespawnVal) {
+      this.lastHeroRespawning = isRespawning;
+      this.lastHeroRespawnVal = respawnVal;
+      const respawnText = isRespawning ? `重聚 ${respawnSec}s` : `Lv.${safeHeroLevel}`;
+      if (respawnText !== this.lastHeroRespawn) {
+        this.lastHeroRespawn = respawnText;
+        this.heroRespawnEl.textContent = respawnText;
+      }
     }
 
     const xp = hero.xp ?? 0;
     const xpToNext = hero.xpToNext ?? 100;
     const xpPct = xpToNext > 0 ? clamp((xp / xpToNext) * 100, 0, 100) : 100;
-    const xpWidth = `${(Math.round(xpPct * 2) / 2).toFixed(1)}%`;
-    if (xpWidth !== this.lastHeroXpWidth) {
-      this.lastHeroXpWidth = xpWidth;
-      this.heroXpFillEl.style.width = xpWidth;
+    const xpHalfPct = Math.round(xpPct * 2);
+    if (xpHalfPct !== this.lastHeroXpHalfPct) {
+      this.lastHeroXpHalfPct = xpHalfPct;
+      const xpWidth = `${(xpHalfPct * 0.5).toFixed(1)}%`;
+      if (xpWidth !== this.lastHeroXpWidth) {
+        this.lastHeroXpWidth = xpWidth;
+        this.heroXpFillEl.style.width = xpWidth;
+      }
     }
 
     const rawMaxHp = Number.isFinite(hero.maxHp) ? hero.maxHp : 1;
@@ -7165,24 +7472,42 @@ export class M0Hud {
     const hpPct = clamp((hp / totalPool) * 100, 0, 100);
     const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
 
-    const hpWidth = `${(Math.round(hpPct * 2) / 2).toFixed(1)}%`;
-    if (hpWidth !== this.lastHeroHpWidth) {
-      this.lastHeroHpWidth = hpWidth;
-      this.heroHpFillEl.style.width = hpWidth;
-      this.heroShieldFillEl.style.left = hpWidth;
+    const hpHalfPct = Math.round(hpPct * 2);
+    if (hpHalfPct !== this.lastHeroHpHalfPct) {
+      this.lastHeroHpHalfPct = hpHalfPct;
+      const hpWidth = `${(hpHalfPct * 0.5).toFixed(1)}%`;
+      if (hpWidth !== this.lastHeroHpWidth) {
+        this.lastHeroHpWidth = hpWidth;
+        this.heroHpFillEl.style.width = hpWidth;
+        this.heroShieldFillEl.style.left = hpWidth;
+      }
     }
-    const shieldWidth = `${(Math.round(shieldPct * 2) / 2).toFixed(1)}%`;
-    if (shieldWidth !== this.lastHeroShieldWidth) {
-      this.lastHeroShieldWidth = shieldWidth;
-      this.heroShieldFillEl.style.width = shieldWidth;
+    const shieldHalfPct = Math.round(shieldPct * 2);
+    if (shieldHalfPct !== this.lastHeroShieldHalfPct) {
+      this.lastHeroShieldHalfPct = shieldHalfPct;
+      const shieldWidth = `${(shieldHalfPct * 0.5).toFixed(1)}%`;
+      if (shieldWidth !== this.lastHeroShieldWidth) {
+        this.lastHeroShieldWidth = shieldWidth;
+        this.heroShieldFillEl.style.width = shieldWidth;
+      }
     }
-    const hpText =
-      shield >= 1
-        ? `${Math.ceil(hp)} (+${Math.ceil(shield)}) / ${Math.ceil(maxHp)}`
-        : `${Math.ceil(hp)} / ${Math.ceil(maxHp)}`;
-    if (hpText !== this.lastHeroHpText) {
-      this.lastHeroHpText = hpText;
-      this.heroHpTextEl.textContent = hpText;
+    const hpCeil = Math.ceil(hp);
+    const shieldCeil = shield >= 1 ? Math.ceil(shield) : 0;
+    const maxHpCeil = Math.ceil(maxHp);
+    if (
+      hpCeil !== this.lastHeroHpCeil ||
+      shieldCeil !== this.lastHeroShieldCeil ||
+      maxHpCeil !== this.lastHeroMaxHpCeil
+    ) {
+      this.lastHeroHpCeil = hpCeil;
+      this.lastHeroShieldCeil = shieldCeil;
+      this.lastHeroMaxHpCeil = maxHpCeil;
+      const hpText =
+        shieldCeil > 0 ? `${hpCeil} (+${shieldCeil}) / ${maxHpCeil}` : `${hpCeil} / ${maxHpCeil}`;
+      if (hpText !== this.lastHeroHpText) {
+        this.lastHeroHpText = hpText;
+        this.heroHpTextEl.textContent = hpText;
+      }
     }
 
     const rawMaxMana = Number.isFinite(hero.maxMana) ? hero.maxMana : 1;
@@ -7190,15 +7515,25 @@ export class M0Hud {
     const maxMana = Math.max(1, rawMaxMana);
     const mana = Math.max(0, rawMana);
     const manaPct = clamp((mana / maxMana) * 100, 0, 100);
-    const manaWidth = `${(Math.round(manaPct * 2) / 2).toFixed(1)}%`;
-    if (manaWidth !== this.lastHeroManaWidth) {
-      this.lastHeroManaWidth = manaWidth;
-      this.heroManaFillEl.style.width = manaWidth;
+    const manaHalfPct = Math.round(manaPct * 2);
+    if (manaHalfPct !== this.lastHeroManaHalfPct) {
+      this.lastHeroManaHalfPct = manaHalfPct;
+      const manaWidth = `${(manaHalfPct * 0.5).toFixed(1)}%`;
+      if (manaWidth !== this.lastHeroManaWidth) {
+        this.lastHeroManaWidth = manaWidth;
+        this.heroManaFillEl.style.width = manaWidth;
+      }
     }
-    const manaText = `${Math.floor(mana)} / ${Math.floor(maxMana)}`;
-    if (manaText !== this.lastHeroManaText) {
-      this.lastHeroManaText = manaText;
-      this.heroManaTextEl.textContent = manaText;
+    const manaFloor = Math.floor(mana);
+    const maxManaFloor = Math.floor(maxMana);
+    if (manaFloor !== this.lastHeroManaFloor || maxManaFloor !== this.lastHeroMaxManaFloor) {
+      this.lastHeroManaFloor = manaFloor;
+      this.lastHeroMaxManaFloor = maxManaFloor;
+      const manaText = `${manaFloor} / ${maxManaFloor}`;
+      if (manaText !== this.lastHeroManaText) {
+        this.lastHeroManaText = manaText;
+        this.heroManaTextEl.textContent = manaText;
+      }
     }
   }
 
@@ -7492,32 +7827,73 @@ export class M0Hud {
         refs.button.classList.toggle('is-fallen', isFallen);
       }
 
-      let nextMaskTransform: string;
-      let nextCdText: string;
       if (isLocked) {
-        nextMaskTransform = 'scaleY(1)';
-        nextCdText = refs.spec.unlockLevel ? `Lv.${refs.spec.unlockLevel}` : '未解锁';
+        if (refs.lastCdMaskStep !== 50) {
+          refs.lastCdMaskStep = 50;
+          refs.lastCdMaskTransform = 'scaleY(1)';
+          refs.cdMask.style.transform = 'scaleY(1)';
+        }
+        const rawUnlock = refs.spec.unlockLevel;
+        const unlockLv =
+          typeof rawUnlock === 'number' && Number.isFinite(rawUnlock) && rawUnlock > 0
+            ? Math.floor(rawUnlock)
+            : 0;
+        const textCode = -(100 + unlockLv);
+        if (textCode !== refs.lastCdTextCode) {
+          refs.lastCdTextCode = textCode;
+          const nextCdText = unlockLv > 0 ? `Lv.${unlockLv}` : '未解锁';
+          if (nextCdText !== refs.lastCdText) {
+            refs.lastCdText = nextCdText;
+            refs.cdText.textContent = nextCdText;
+          }
+        }
       } else if (showCcOverlay) {
-        nextMaskTransform = 'scaleY(1)';
-        nextCdText = slotCcLabel;
+        if (refs.lastCdMaskStep !== 50) {
+          refs.lastCdMaskStep = 50;
+          refs.lastCdMaskTransform = 'scaleY(1)';
+          refs.cdMask.style.transform = 'scaleY(1)';
+        }
+        refs.lastCdTextCode = -2;
+        if (slotCcLabel !== refs.lastCdText) {
+          refs.lastCdText = slotCcLabel;
+          refs.cdText.textContent = slotCcLabel;
+        }
       } else if (onCd) {
         const cdSec = cdTicks / SIM_TICK_RATE;
         const ratio = clamp(cdTicks / Math.max(1, this.observedMaxCdTicks[slot]), 0, 1);
         // Quantize to 2% steps (~1.2px on 64px card) using GPU-composited scaleY (zero layout recalc)
-        const snapped = Math.round(ratio * 50) / 50;
-        nextMaskTransform = `scaleY(${snapped.toFixed(2)})`;
-        nextCdText = cdSec >= 1 ? `${Math.ceil(cdSec)}` : cdSec.toFixed(1);
+        const step = Math.round(ratio * 50);
+        if (step !== refs.lastCdMaskStep) {
+          refs.lastCdMaskStep = step;
+          const nextMaskTransform = `scaleY(${(step / 50).toFixed(2)})`;
+          if (nextMaskTransform !== refs.lastCdMaskTransform) {
+            refs.lastCdMaskTransform = nextMaskTransform;
+            refs.cdMask.style.transform = nextMaskTransform;
+          }
+        }
+        // Offset sub-second codes by +1 so `0` is exclusively reserved for the ready/empty state
+        const textCode = cdSec >= 1 ? 1000 + Math.ceil(cdSec) : 1 + Math.round(cdSec * 10);
+        if (textCode !== refs.lastCdTextCode) {
+          refs.lastCdTextCode = textCode;
+          const nextCdText = cdSec >= 1 ? `${Math.ceil(cdSec)}` : cdSec.toFixed(1);
+          if (nextCdText !== refs.lastCdText) {
+            refs.lastCdText = nextCdText;
+            refs.cdText.textContent = nextCdText;
+          }
+        }
       } else {
-        nextMaskTransform = 'scaleY(0)';
-        nextCdText = '';
-      }
-      if (nextMaskTransform !== refs.lastCdMaskTransform) {
-        refs.lastCdMaskTransform = nextMaskTransform;
-        refs.cdMask.style.transform = nextMaskTransform;
-      }
-      if (nextCdText !== refs.lastCdText) {
-        refs.lastCdText = nextCdText;
-        refs.cdText.textContent = nextCdText;
+        if (refs.lastCdMaskStep !== 0) {
+          refs.lastCdMaskStep = 0;
+          refs.lastCdMaskTransform = 'scaleY(0)';
+          refs.cdMask.style.transform = 'scaleY(0)';
+        }
+        if (refs.lastCdTextCode !== 0) {
+          refs.lastCdTextCode = 0;
+          if (refs.lastCdText !== '') {
+            refs.lastCdText = '';
+            refs.cdText.textContent = '';
+          }
+        }
       }
     }
   }
@@ -8916,8 +9292,21 @@ export class M0Hud {
     const canUseStaticCache =
       typeof document !== 'undefined' && typeof ctx.drawImage === 'function';
     if (canUseStaticCache) {
-      const staticKey = `${w}x${h}:${dpr}:${view.mapWidth}x${view.mapHeight}:${lanes.join(',')}`;
-      if (!this.minimapStaticCanvas || this.minimapStaticKey !== staticKey) {
+      let laneMask = 0;
+      for (let i = 0; i < lanes.length; i++) {
+        const ln = lanes[i];
+        laneMask = (laneMask << 2) | (ln === 'left' ? 1 : ln === 'mid' ? 2 : 3);
+      }
+      const staticMismatch =
+        !this.minimapStaticCanvas ||
+        this.minimapStaticW !== w ||
+        this.minimapStaticH !== h ||
+        this.minimapStaticDpr !== dpr ||
+        this.minimapStaticMapW !== proj.mapWidth ||
+        this.minimapStaticMapH !== proj.mapHeight ||
+        this.minimapStaticLaneMask !== laneMask;
+      let staticReady = !staticMismatch;
+      if (staticMismatch) {
         const off = this.minimapStaticCanvas ?? document.createElement('canvas');
         off.width = Math.round(w * dpr);
         off.height = Math.round(h * dpr);
@@ -8926,10 +9315,24 @@ export class M0Hud {
           offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
           drawStaticBackdrop(offCtx);
           this.minimapStaticCanvas = off;
-          this.minimapStaticKey = staticKey;
+          this.minimapStaticW = w;
+          this.minimapStaticH = h;
+          this.minimapStaticDpr = dpr;
+          this.minimapStaticMapW = proj.mapWidth;
+          this.minimapStaticMapH = proj.mapHeight;
+          this.minimapStaticLaneMask = laneMask;
+          staticReady = true;
+        } else {
+          this.minimapStaticCanvas = null;
+          this.minimapStaticW = -1;
+          this.minimapStaticH = -1;
+          this.minimapStaticDpr = -1;
+          this.minimapStaticMapW = -1;
+          this.minimapStaticMapH = -1;
+          this.minimapStaticLaneMask = -1;
         }
       }
-      if (this.minimapStaticCanvas && this.minimapStaticKey === staticKey) {
+      if (staticReady && this.minimapStaticCanvas) {
         ctx.drawImage(this.minimapStaticCanvas, 0, 0, w, h);
       } else {
         drawStaticBackdrop(ctx);
