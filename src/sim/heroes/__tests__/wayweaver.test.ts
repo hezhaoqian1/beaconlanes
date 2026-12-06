@@ -26,14 +26,18 @@ import {
   WAYWEAVER_PASSIVE_SHRED_MIN_FLAT,
   WAYWEAVER_PASSIVE_SHRED_TICKS,
   WAYWEAVER_PASSIVE_SLOW_MAGNITUDE,
+  WAYWEAVER_PASSIVE_SLOW_TICKS,
   WAYWEAVER_Q_DELAY_TICKS,
   WAYWEAVER_Q_RADIUS,
   WAYWEAVER_Q_RALLY_AS,
   WAYWEAVER_Q_RALLY_HASTE,
+  WAYWEAVER_Q_RALLY_TICKS,
   WAYWEAVER_Q_ROOT_TICKS_BY_RANK,
   WAYWEAVER_R_ALLY_AS_BY_RANK,
   WAYWEAVER_R_ALLY_HASTE,
+  WAYWEAVER_R_AURA_REFRESH_TICKS,
   WAYWEAVER_R_DURATION_TICKS,
+  WAYWEAVER_R_ENEMY_SLOW,
   WAYWEAVER_R_LV12_ALLY_EXTEND_TICKS,
   WAYWEAVER_R_LV12_EXPIRY_RATIO,
   WAYWEAVER_R_LV12_EXPIRY_ROOT_TICKS,
@@ -45,6 +49,7 @@ import {
   WAYWEAVER_W_ALLY_HASTE,
   WAYWEAVER_W_DURATION_TICKS,
   WAYWEAVER_W_HEAVY_ARMOR_SHRED_MIN_FLAT,
+  WAYWEAVER_W_HEAVY_ARMOR_SHRED_TICKS,
   WAYWEAVER_W_RADIUS,
   WAYWEAVER_W_TOTAL_PULSES,
   WAYWEAVER_W_TOWER_AS,
@@ -826,5 +831,124 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     expect(stateB.attacksTowardShuttle).toBe(WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE - 1);
     expect(isWayweaverShuttleNext(stateB)).toBe(true);
     expect(hero.attackRange).toBe(baseRange + WAYWEAVER_PASSIVE_BONUS_RANGE);
+  });
+
+  it('Audit R7-1: promotes wayweaver pendingFallbacks BEFORE Lv.12 R expiry aftershock damage settles', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    const boss = createEnemy(10, { x: 600, y: 950 }, { kind: 'boss', hp: 50000, maxHp: 50000, armor: 100, magicResist: 100 });
+    const h = createHarness([hero, boss]);
+    const state = createWayweaverRuntimeState();
+
+    // t=100: cast Lv.12 R -> 25 mr_shred for 270t (expires at t=370)
+    expect(castWayweaverSkill(h.ctx, hero, 'R', state, boss.pos)).toBe(true);
+    // Advance 200 ticks to t=300 (R shred has 70t remaining)
+    h.stepTicks(200, hero, state);
+    // Trigger passive shuttle on CC'd/slowed boss -> queues weaker longer mr_shred=10 for 210t (expires at t=510)
+    state.shuttleReady = true;
+    state.shuttleDecayTicks = 240;
+    expect(onWayweaverBasicAttack(h.ctx, hero, boss, state).triggeredShuttle).toBe(true);
+
+    // Advance 69 ticks to t=369, then simulate Step 1 decay on t=370 so R's 25 mr_shred expires right before tickWayweaver
+    h.stepTicks(69, hero, state);
+    for (const s of boss.statuses) s.remainingTicks -= 1;
+    boss.statuses = boss.statuses.filter((s) => s.remainingTicks > 0);
+    expect(boss.statuses.filter((s) => s.kind === 'mr_shred')).toHaveLength(0);
+
+    let observedMrShredOnExpiryBurst = -1;
+    const probeCtx: SimContext = {
+      ...h.ctx,
+      get world() {
+        return { ...h.ctx.world, tick: h.ctx.world.tick + 1 };
+      },
+      applyDamage(req) {
+        if (req.targetId === boss.id && req.sourceKind === 'skill') {
+          observedMrShredOnExpiryBurst = boss.statuses
+            .filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)
+            .reduce((acc, s) => acc + s.magnitude, 0);
+        }
+        return h.ctx.applyDamage(req);
+      },
+    };
+    tickWayweaver(probeCtx, hero, state);
+    expect(observedMrShredOnExpiryBurst).toBeCloseTo(10, 5);
+  });
+
+  it('Audit R7-2: shorter stronger Wayweaver buffs/debuffs queue longer weaker ones instead of extending high magnitude', () => {
+    // Part A: Ally Q rally (+18% AS / +15% haste for 180t) -> 1t later brushes Lv.12 R aura (+32% AS / +22% haste for 38t)
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    const ally = createAllyUnit(2, 'hero', { x: 600, y: 1080 });
+    const e1 = createEnemy(10, { x: 590, y: 1000 }, { hp: 5000, maxHp: 5000 });
+    const e2 = createEnemy(11, { x: 615, y: 1000 }, { hp: 5000, maxHp: 5000 });
+    const h = createHarness([hero, ally, e1, e2]);
+    const state = createWayweaverRuntimeState();
+
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state, { x: 600, y: 1000 })).toBe(true);
+    h.stepTicks(WAYWEAVER_Q_DELAY_TICKS, hero, state);
+    const asAfterQ = ally.statuses.find((s) => s.kind === 'attack_speed_buff');
+    expect(asAfterQ?.magnitude).toBeCloseTo(WAYWEAVER_Q_RALLY_AS, 5);
+    expect(asAfterQ?.remainingTicks).toBe(WAYWEAVER_Q_RALLY_TICKS); // 180
+
+    // 1 tick later: Q rally has 179t left; cast Lv.12 R over ally (grants 38t aura), then move ally out immediately!
+    h.stepTicks(1, hero, state);
+    hero.mana = hero.maxMana;
+    expect(castWayweaverSkill(h.ctx, hero, 'R', state, ally.pos)).toBe(true);
+    ally.pos = { x: 100, y: 1700 }; // leave R array immediately
+    const asAfterR = ally.statuses.find((s) => s.kind === 'attack_speed_buff');
+    const hasteAfterR = ally.statuses.find((s) => s.kind === 'haste');
+    expect(asAfterR?.magnitude).toBeCloseTo(WAYWEAVER_R_ALLY_AS_BY_RANK[1]!, 5);
+    expect(asAfterR?.remainingTicks).toBe(WAYWEAVER_R_AURA_REFRESH_TICKS); // 38, NOT 179!
+    expect(hasteAfterR?.magnitude).toBeCloseTo(WAYWEAVER_R_ALLY_HASTE, 5);
+    expect(hasteAfterR?.remainingTicks).toBe(WAYWEAVER_R_AURA_REFRESH_TICKS); // 38, NOT 179!
+
+    // After 38 ticks, R aura expires and Q rally seamlessly resumes for the remaining 141 ticks
+    h.stepTicks(WAYWEAVER_R_AURA_REFRESH_TICKS, hero, state);
+    const asAfterStepDown = ally.statuses.find((s) => s.kind === 'attack_speed_buff' && s.remainingTicks > 0);
+    const hasteAfterStepDown = ally.statuses.find((s) => s.kind === 'haste' && s.remainingTicks > 0);
+    expect(asAfterStepDown?.magnitude).toBeCloseTo(WAYWEAVER_Q_RALLY_AS, 5);
+    expect(asAfterStepDown?.remainingTicks).toBe(WAYWEAVER_Q_RALLY_TICKS - 1 - WAYWEAVER_R_AURA_REFRESH_TICKS); // 141
+    expect(hasteAfterStepDown?.magnitude).toBeCloseTo(WAYWEAVER_Q_RALLY_HASTE, 5);
+    expect(hasteAfterStepDown?.remainingTicks).toBe(WAYWEAVER_Q_RALLY_TICKS - 1 - WAYWEAVER_R_AURA_REFRESH_TICKS); // 141
+
+    // Part B: Enemy heavy unit gets passive armor_shred(10, 210t) + slow(0.20, 120t), 1t later gets W armor_shred(12, 120t) and R slow(0.30, 38t)
+    const heavy = createEnemy(12, { x: 600, y: 900 }, {
+      minionArchetype: 'shield',
+      hp: 20000,
+      maxHp: 20000,
+      armor: 100,
+      magicResist: 100,
+    });
+    heavy.statuses.push({ id: 'ext_root', kind: 'root', sourceId: 99, remainingTicks: 60, magnitude: 1 });
+    const heroB = createWayweaverHero(3, { x: 600, y: 1150 }, 12);
+    const hB = createHarness([heroB, heavy]);
+    const stateB = createWayweaverRuntimeState();
+    stateB.shuttleReady = true;
+    stateB.shuttleDecayTicks = 240;
+    expect(onWayweaverBasicAttack(hB.ctx, heroB, heavy, stateB).triggeredShuttle).toBe(true);
+    expect(heavy.statuses.find((s) => s.kind === 'armor_shred')?.magnitude).toBe(10);
+    expect(heavy.statuses.find((s) => s.kind === 'armor_shred')?.remainingTicks).toBe(WAYWEAVER_PASSIVE_SHRED_TICKS); // 210
+    expect(heavy.statuses.find((s) => s.kind === 'slow')?.magnitude).toBeCloseTo(WAYWEAVER_PASSIVE_SLOW_MAGNITUDE, 5);
+    expect(heavy.statuses.find((s) => s.kind === 'slow')?.remainingTicks).toBe(WAYWEAVER_PASSIVE_SLOW_TICKS); // 120
+
+    // 1 tick later: hit by W banner (armor_shred 12 for 120t), move out immediately
+    hB.stepTicks(1, heroB, stateB);
+    expect(castWayweaverSkill(hB.ctx, heroB, 'W', stateB, heavy.pos)).toBe(true);
+    heavy.pos = { x: 100, y: 100 }; // leave W banner
+    const shredAfterW = heavy.statuses.find((s) => s.kind === 'armor_shred' && s.remainingTicks > 0);
+    expect(shredAfterW?.magnitude).toBe(12);
+    expect(shredAfterW?.remainingTicks).toBe(WAYWEAVER_W_HEAVY_ARMOR_SHRED_TICKS); // 120, NOT 209!
+
+    // Also brush R slow (0.30 for 38t) at same tick, move away immediately
+    heroB.mana = heroB.maxMana;
+    expect(castWayweaverSkill(hB.ctx, heroB, 'R', stateB, { x: 100, y: 100 })).toBe(true);
+    heavy.pos = { x: 1100, y: 1700 };
+    const slowAfterR = heavy.statuses.find((s) => s.kind === 'slow' && s.remainingTicks > 0);
+    expect(slowAfterR?.magnitude).toBeCloseTo(WAYWEAVER_R_ENEMY_SLOW, 5);
+    expect(slowAfterR?.remainingTicks).toBe(WAYWEAVER_R_AURA_REFRESH_TICKS); // 38, NOT 119!
+
+    // After 38t, slow steps down to 0.20 for remaining 81t
+    hB.stepTicks(WAYWEAVER_R_AURA_REFRESH_TICKS, heroB, stateB);
+    const slowAfterStepDown = heavy.statuses.find((s) => s.kind === 'slow' && s.remainingTicks > 0);
+    expect(slowAfterStepDown?.magnitude).toBeCloseTo(WAYWEAVER_PASSIVE_SLOW_MAGNITUDE, 5);
+    expect(slowAfterStepDown?.remainingTicks).toBe(WAYWEAVER_PASSIVE_SLOW_TICKS - 1 - WAYWEAVER_R_AURA_REFRESH_TICKS); // 81
   });
 });

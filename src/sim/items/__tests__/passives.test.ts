@@ -3995,4 +3995,211 @@ describe('Slice 4 Audit P2-1 / P2-5 / P2-6 Regression Suite', () => {
     expect(activeAfterSell[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
     expect(activeAfterSell[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS - 30);
   });
+
+  it('Audit R7-1: flushes queued void_prism fallback BEFORE Step 2 onHeroSkillCast and Step 3 delayed Lv.12 Wayweaver R expiry burst', () => {
+    // Part A: Step 2 teammate skill cast on exact expiry tick must see promoted mr_shred=15 (not 0)
+    const sysA = createHeroSystem();
+    const wwA = makeHero({ id: 1, heroId: 'wayweaver', level: 12, items: ['void_prism'], pos: { x: 600, y: 1200 } });
+    const allyMage = makeHero({ id: 2, heroId: 'starspark', level: 6, items: [], pos: { x: 600, y: 1120 } });
+    const bossA = makeUnit({ id: 20, kind: 'boss', hp: 10000, maxHp: 10000, magicResist: 100, pos: { x: 600, y: 950 } });
+    const hA = createHarness([wwA, allyMage, bossA], sysA.hooks);
+    hA.setTick(340);
+    // Simulate R 25% shred expiring at t=370 (30t remaining)
+    bossA.statuses.push({
+      id: 'ww_r_25_step2',
+      kind: 'mr_shred',
+      sourceId: wwA.id,
+      remainingTicks: 30,
+      magnitude: 25,
+    });
+    // Skill hit at t=340 queues void_prism fallback { magnitude: 15, expireTick: 520 }
+    hA.ctx.applyDamage({
+      sourceId: wwA.id,
+      targetId: bossA.id,
+      amount: 100,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    // Advance 30 ticks -> t=370 Step 1 removes ww_r_25_step2
+    hA.advanceTicks(30);
+    expect(bossA.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)).toHaveLength(0);
+
+    // Step 2: allyMage casts E immediately on t=370 (before any onHeroTick!)
+    let observedShredDuringStep2Cast = -1;
+    const probeCtx: SimContext = {
+      ...hA.ctx,
+      applyDamage(req) {
+        if (req.targetId === bossA.id) {
+          observedShredDuringStep2Cast = bossA.statuses
+            .filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)
+            .reduce((acc, s) => acc + s.magnitude, 0);
+        }
+        return hA.ctx.applyDamage(req);
+      },
+    };
+    expect(sysA.hooks.onHeroSkillCast?.(probeCtx, allyMage, 'E', bossA.pos)).toBe(true);
+    expect(observedShredDuringStep2Cast).toBeCloseTo(15, 5);
+
+    // Part B: Step 3 Lv.12 Wayweaver R expiry aftershock (归枢余震) at t=370 sees void_prism fallback (15), not 0
+    const sysB = createHeroSystem();
+    const wwB = makeHero({ id: 3, heroId: 'wayweaver', level: 12, items: ['void_prism'], pos: { x: 600, y: 1200 }, mana: 800, maxMana: 800 });
+    const bossB = makeUnit({ id: 21, kind: 'boss', hp: 50000, maxHp: 50000, magicResist: 100, pos: { x: 600, y: 900 } });
+    const hB = createHarness([wwB, bossB], sysB.hooks);
+    hB.setTick(100);
+    expect(sysB.hooks.onHeroSkillCast?.(hB.ctx, wwB, 'R', bossB.pos)).toBe(true);
+    // Advance 269 ticks with onHeroTick so R 4th pulse at t=340 queues void_prism fallback (15, expireTick=520)
+    for (let i = 0; i < 269; i += 1) {
+      hB.advanceTicks(1);
+      sysB.hooks.onHeroTick?.(hB.ctx, wwB);
+    }
+    // Now at t=369 -> advance 1 tick to t=370 (Step 1 clears R's 25 shred, Step 3 triggers Lv.12 R expiry burst)
+    hB.advanceTicks(1);
+    let expiryBurstShred = -1;
+    const burstProbeCtx: SimContext = {
+      ...hB.ctx,
+      applyDamage(req) {
+        if (req.targetId === bossB.id && req.sourceKind === 'skill') {
+          expiryBurstShred = bossB.statuses
+            .filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)
+            .reduce((acc, s) => acc + s.magnitude, 0);
+        }
+        return hB.ctx.applyDamage(req);
+      },
+    };
+    sysB.hooks.onHeroTick?.(burstProbeCtx, wwB);
+    expect(expiryBurstShred).toBeCloseTo(15, 5);
+  });
+
+  it('Audit R7-2: shorter stronger void_prism mr_shred does NOT illegally extend duration of weaker longer shred (direct hit & fallback promotion)', () => {
+    // Part A: Direct hit — target has same-source mr_shred(10, 210t); 1t later void_prism applies 15 for 180t -> 15@180t then fallback 10@29t
+    const sysA = createHeroSystem();
+    const ww = makeHero({ id: 1, heroId: 'wayweaver', level: 12, items: ['void_prism'] });
+    const target = makeUnit({ id: 10, kind: 'boss', hp: 20000, maxHp: 20000, magicResist: 100 });
+    const hA = createHarness([ww, target], sysA.hooks);
+    hA.setTick(100);
+    target.statuses.push({
+      id: 'ww_passive_10',
+      kind: 'mr_shred',
+      sourceId: ww.id,
+      remainingTicks: 210,
+      magnitude: 10,
+    });
+    hA.advanceTicks(1); // t=101, passive rem=209 (expires at t=310)
+    hA.ctx.applyDamage({
+      sourceId: ww.id,
+      targetId: target.id,
+      amount: 100,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    const afterDirect = target.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(afterDirect).toHaveLength(1);
+    expect(afterDirect[0]!.magnitude).toBeCloseTo(15, 5);
+    expect(afterDirect[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS); // 180, NOT 209!
+
+    // Advance 180 ticks -> t=281: 15 expires, weaker 10 takes over for remaining 29 ticks (until t=310)
+    hA.advanceTicks(SHATTER_RESIST_DURATION_TICKS);
+    sysA.hooks.onHeroTick?.(hA.ctx, ww);
+    const afterFallback = target.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(afterFallback).toHaveLength(1);
+    expect(afterFallback[0]!.magnitude).toBeCloseTo(10, 5);
+    expect(afterFallback[0]!.remainingTicks).toBe(29);
+
+    // Part B: Fallback promotion collision — weaker 10 (60t, expire=330) already present when queued void_prism 15 (30t, expire=300) promotes at t=270
+    const sysB = createHeroSystem();
+    const wwB = makeHero({ id: 2, heroId: 'wayweaver', level: 12, items: ['void_prism'] });
+    const targetB = makeUnit({ id: 11, kind: 'boss', hp: 20000, maxHp: 20000, magicResist: 100 });
+    const hB = createHarness([wwB, targetB], sysB.hooks);
+    hB.setTick(120);
+    // R 25% shred expires at t=270 (150t left)
+    targetB.statuses.push({
+      id: 'ww_r_25_col',
+      kind: 'mr_shred',
+      sourceId: wwB.id,
+      remainingTicks: 150,
+      magnitude: 25,
+    });
+    // Skill damage at t=120 queues void_prism 15 expiring at t=300 (30t past R expiry)
+    hB.ctx.applyDamage({
+      sourceId: wwB.id,
+      targetId: targetB.id,
+      amount: 100,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    hB.advanceTicks(150); // t=270, R 25% expired
+    // Simulate wayweaver passive 10 (60t, expire=330) promoted first before passives flush
+    targetB.statuses.push({
+      id: 'ww_passive_10_col',
+      kind: 'mr_shred',
+      sourceId: wwB.id,
+      remainingTicks: 60,
+      magnitude: 10,
+    });
+    sysB.hooks.onHeroTick?.(hB.ctx, wwB);
+    const at270 = targetB.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(at270).toHaveLength(1);
+    expect(at270[0]!.magnitude).toBeCloseTo(15, 5);
+    expect(at270[0]!.remainingTicks).toBe(30); // 30, NOT 60!
+
+    hB.advanceTicks(30); // t=300 -> 15 expires, 10 resumes for remaining 30t
+    sysB.hooks.onHeroTick?.(hB.ctx, wwB);
+    const at300 = targetB.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(at300).toHaveLength(1);
+    expect(at300[0]!.magnitude).toBeCloseTo(10, 5);
+    expect(at300[0]!.remainingTicks).toBe(30);
+
+    // Part C (HeroDiffReviewer Blocking #1): On low-MR target (MR=20 < 40), Wayweaver passive flat floor (6, expire=460)
+    // is STRICTLY stronger than void_prism (20 * 0.15 = 3, expire=520); when R (14) expires at t=370, 6 MUST promote first
+    // (370..460), then step down to 3 (460..520) regardless of flush ordering!
+    const sysC = createHeroSystem();
+    const wwC = makeHero({ id: 3, heroId: 'wayweaver', level: 12, items: ['void_prism'], pos: { x: 600, y: 1200 }, mana: 800, maxMana: 800 });
+    const minionLowMr = makeUnit({ id: 12, kind: 'minion', hp: 50000, maxHp: 50000, magicResist: 20, armor: 20, pos: { x: 600, y: 950 } });
+    const hC = createHarness([wwC, minionLowMr], sysC.hooks);
+    hC.setTick(100);
+    // t=100: Lv.12 R applies mr_shred=14 (floor) for 270t (expires t=370)
+    expect(sysC.hooks.onHeroSkillCast?.(hC.ctx, wwC, 'R', minionLowMr.pos)).toBe(true);
+    for (let i = 0; i < 150; i += 1) {
+      hC.advanceTicks(1);
+      sysC.hooks.onHeroTick?.(hC.ctx, wwC);
+    }
+    // t=250: Wayweaver shuttle on CC'd/slowed minion queues passive mr_shred=6 (210t -> expire=460)
+    // (Casting R already armed shuttleReady; simulate top-level physical basic attack hitting slowed minion)
+    minionLowMr.statuses.push({ id: 'ext_slow_c', kind: 'slow', sourceId: 99, remainingTicks: 60, magnitude: 0.2 });
+    sysC.hooks.onHeroDamageDealt?.(hC.ctx, wwC, minionLowMr, 50, 'physical');
+    // Advance to t=369 (R 4th pulse at t=340 queues void_prism mr_shred=3 -> expire=520)
+    for (let i = 0; i < 119; i += 1) {
+      hC.advanceTicks(1);
+      sysC.hooks.onHeroTick?.(hC.ctx, wwC);
+    }
+    // t=370: R's 14 expires; flushShatterResistFallbacks runs before flushWayweaverPendingFallbacks,
+    // yet stronger passive 6 MUST win for 90t (370..460), without duplicating statuses!
+    hC.advanceTicks(1);
+    let burstShredLowMr = -1;
+    const probeCtxC: SimContext = {
+      ...hC.ctx,
+      applyDamage(req) {
+        if (req.targetId === minionLowMr.id && req.sourceKind === 'skill') {
+          burstShredLowMr = minionLowMr.statuses
+            .filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)
+            .reduce((acc, s) => acc + s.magnitude, 0);
+        }
+        return hC.ctx.applyDamage(req);
+      },
+    };
+    sysC.hooks.onHeroTick?.(probeCtxC, wwC);
+    expect(burstShredLowMr).toBeCloseTo(6, 5);
+    const at370LowMr = minionLowMr.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(at370LowMr).toHaveLength(1);
+    expect(at370LowMr[0]!.magnitude).toBeCloseTo(6, 5);
+    expect(at370LowMr[0]!.remainingTicks).toBe(90);
+
+    // Advance 90t to t=460 -> 6 expires, weaker void_prism 3 (refreshed to expire=550 by t=370 expiry burst, or 520 if unrefreshed) resumes seamlessly
+    hC.advanceTicks(90);
+    sysC.hooks.onHeroTick?.(hC.ctx, wwC);
+    const at460LowMr = minionLowMr.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(at460LowMr).toHaveLength(1);
+    expect(at460LowMr[0]!.magnitude).toBeCloseTo(3, 5);
+    expect(at460LowMr[0]!.remainingTicks).toBe(90); // t=370 expiry burst hit queued void_prism 3 until t=550 -> 550-460=90t!
+  });
 });

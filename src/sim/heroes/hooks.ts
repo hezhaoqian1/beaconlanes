@@ -22,6 +22,7 @@ import {
   createItemPassivesRuntimeState,
   estimatePreHitTargetHpRatio,
   getTotalShieldAmount,
+  flushShatterResistFallbacks,
   hasAnyRuntimeItemPassive,
   heroHasItemPassive,
   onItemPassiveDamageDealt,
@@ -116,6 +117,7 @@ import {
 import {
   castWayweaverSkill,
   createWayweaverRuntimeState,
+  flushWayweaverPendingFallbacks,
   getWayweaverStatOptions,
   onWayweaverBasicAttack,
   snapshotWayweaverRuntime,
@@ -456,6 +458,17 @@ export function createHeroSystem(): HeroSystem {
     }
   }
 
+  function flushPendingFallbacks(ctx: SimContext): void {
+    if (itemPassivesState.shatterResistFallbackByTarget.size > 0) {
+      flushShatterResistFallbacks(ctx, itemPassivesState);
+    }
+    for (const [wwHeroId, wwState] of wayweaverStates) {
+      if (wwState.pendingFallbacks.size > 0) {
+        flushWayweaverPendingFallbacks(ctx, wwHeroId, wwState);
+      }
+    }
+  }
+
   const hooks: HeroModuleHooks = {
     onMatchReset() {
       resetAll();
@@ -478,6 +491,7 @@ export function createHeroSystem(): HeroSystem {
     ): boolean {
       const nowTick = ctx.world.tick;
       syncHeroStatsIfNeeded(hero, nowTick, true);
+      flushPendingFallbacks(ctx);
       if (heroHasItemPassive(hero, 'siege_breaker') || heroHasItemPassive(hero, 'ambush_edge')) {
         syncItemPassivesBeforeSkillCast(ctx, hero, itemPassivesState);
       }
@@ -651,6 +665,7 @@ export function createHeroSystem(): HeroSystem {
     onHeroTick(ctx: SimContext, hero: UnitState): SimCommand[] | void {
       const nowTick = ctx.world.tick;
       syncHeroStatsIfNeeded(hero, nowTick, false);
+      flushPendingFallbacks(ctx);
       const baseReactiveOpts = isCanonicalHeroId(hero.heroId)
         ? getBaseReactiveStatOptions(hero, nowTick)
         : undefined;
