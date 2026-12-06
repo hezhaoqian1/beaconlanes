@@ -34,6 +34,7 @@ const RIFT_SPAWN_CHARGE_WINDOW_TICKS = 3 * SIM_TICK_RATE;
 const TOWER_CRITICAL_HP_RATIO = 0.3;
 const TOWER_SIEGE_RADIUS_SQ = 280 * 280;
 const TOWER_SIEGE_HIT_WINDOW_TICKS = 3 * SIM_TICK_RATE;
+const TOWER_SIGHTLINE_HOLD_TICKS = 18;
 /**
  * 3 asymmetric fracture polylines `[outerAngle, midAngleOffset, innerAngleOffset]` kept strictly
  * inside the octagonal stone plinth inradius (`0.92 * cos(PI/8) ~= 0.85 * r`).
@@ -43,6 +44,26 @@ const TOWER_CRACK_SPECS: ReadonlyArray<readonly [number, number, number]> = [
   [0.68, 0.19, -0.09],
   [-0.58, -0.17, 0.09],
 ];
+
+function isHighThreatHostile(unit: UnitState): boolean {
+  if (unit.team === 'ally') {
+    return false;
+  }
+  if (unit.kind === 'boss' || unit.kind === 'beast') {
+    return true;
+  }
+  if (unit.kind !== 'minion') {
+    return false;
+  }
+  return (
+    isSpireHexer(unit) ||
+    isRiftCaller(unit) ||
+    unit.minionArchetype === 'siege' ||
+    unit.minionArchetype === 'bomber' ||
+    unit.minionArchetype === 'elite' ||
+    unit.eliteAffix !== undefined
+  );
+}
 
 function parseHexColor(hex: string, fallback: number): number {
   if (!/^#?[0-9a-fA-F]{6}$/.test(hex)) {
@@ -536,6 +557,7 @@ export class BattlefieldRenderer {
   private readonly presentUnitIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitPositions = new Map<EntityId, Vec2>();
+  private readonly unitByIdScratch = new Map<EntityId, UnitState>();
   private readonly aliveUnitIds = new Set<EntityId>();
   private readonly aliveEnemyPositionsScratch: Vec2[] = [];
   private readonly riftPositionsScratch: Vec2[] = [];
@@ -543,6 +565,9 @@ export class BattlefieldRenderer {
   private readonly allyUnitIds = new Set<EntityId>();
   private readonly allyTowerIdsScratch = new Set<EntityId>();
   private readonly lastTowerHitTickById = new Map<EntityId, number>();
+  private readonly towerTargetIdByTowerId = new Map<EntityId, EntityId>();
+  private readonly towerTargetUntilTickByTowerId = new Map<EntityId, number>();
+  private lastSightlineTick = -Infinity;
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
   private readonly prevTowerStates = new Map<EntityId, { alive: boolean; hp: number; level: number }>();
   private readonly repairedTowerHealsScratch = new Map<EntityId, number>();
@@ -647,10 +672,16 @@ export class BattlefieldRenderer {
     this.floatSpawnsThisFrame = 0;
     this.urgentOverwriteCursor = 0;
     this.unitPositions.clear();
+    this.unitByIdScratch.clear();
     this.aliveUnitIds.clear();
+    this.aliveEnemyPositionsScratch.length = 0;
+    this.riftPositionsScratch.length = 0;
     this.allyUnitIds.clear();
     this.allyTowerIdsScratch.clear();
     this.lastTowerHitTickById.clear();
+    this.towerTargetIdByTowerId.clear();
+    this.towerTargetUntilTickByTowerId.clear();
+    this.lastSightlineTick = -Infinity;
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
@@ -810,8 +841,9 @@ export class BattlefieldRenderer {
     this.elapsedTime += dt;
     this.floatSpawnsThisFrame = 0;
 
-    // Cache unit positions, ally membership & hero facing for event VFX lookups
+    // Cache unit positions, lookup table, ally membership & hero facing for event/sightline lookups
     this.unitPositions.clear();
+    this.unitByIdScratch.clear();
     this.aliveUnitIds.clear();
     this.aliveEnemyPositionsScratch.length = 0;
     this.allyUnitIds.clear();
@@ -820,6 +852,7 @@ export class BattlefieldRenderer {
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       this.unitPositions.set(u.id, u.pos);
+      this.unitByIdScratch.set(u.id, u);
       if (u.alive) {
         this.aliveUnitIds.add(u.id);
       }
@@ -835,10 +868,90 @@ export class BattlefieldRenderer {
         this.heroFacings.set(u.id, u.facing);
       }
     }
+    const hasFiniteTick = Number.isFinite(view.tick);
     if (view.phase !== 'wave') {
       this.lastBeaconHitTick = -99999;
       this.lastTowerHitTickById.clear();
+      this.towerTargetIdByTowerId.clear();
+      this.towerTargetUntilTickByTowerId.clear();
+    } else if (!hasFiniteTick || view.tick < this.lastSightlineTick) {
+      this.towerTargetIdByTowerId.clear();
+      this.towerTargetUntilTickByTowerId.clear();
+    } else if (this.towerTargetIdByTowerId.size > 0) {
+      for (const towerId of this.towerTargetIdByTowerId.keys()) {
+        const cachedTower = this.unitByIdScratch.get(towerId);
+        const cachedTargetId = this.towerTargetIdByTowerId.get(towerId);
+        const cachedTarget =
+          cachedTargetId !== undefined ? this.unitByIdScratch.get(cachedTargetId) : undefined;
+        const cachedUntil = this.towerTargetUntilTickByTowerId.get(towerId);
+        let inRange = false;
+        if (
+          cachedTower !== undefined &&
+          cachedTarget !== undefined &&
+          Number.isFinite(cachedTower.pos.x) &&
+          Number.isFinite(cachedTower.pos.y) &&
+          Number.isFinite(cachedTower.attackRange) &&
+          cachedTower.attackRange > 0 &&
+          Number.isFinite(cachedTarget.pos.x) &&
+          Number.isFinite(cachedTarget.pos.y)
+        ) {
+          const maxRange = cachedTower.attackRange + 40;
+          const rdx = cachedTarget.pos.x - cachedTower.pos.x;
+          const rdy = cachedTarget.pos.y - cachedTower.pos.y;
+          inRange = rdx * rdx + rdy * rdy <= maxRange * maxRange;
+        }
+        if (
+          !this.allyTowerIdsScratch.has(towerId) ||
+          cachedTarget === undefined ||
+          !cachedTarget.alive ||
+          cachedTarget.team === 'ally' ||
+          cachedUntil === undefined ||
+          !Number.isFinite(cachedUntil) ||
+          cachedUntil < view.tick ||
+          !inRange
+        ) {
+          this.towerTargetIdByTowerId.delete(towerId);
+          this.towerTargetUntilTickByTowerId.delete(towerId);
+        }
+      }
     }
+    if (view.phase === 'wave' && hasFiniteTick) {
+      const untilTick = view.tick + TOWER_SIGHTLINE_HOLD_TICKS;
+      for (let i = 0; i < view.projectiles.length; i++) {
+        const p = view.projectiles[i];
+        const targetId = p.targetId;
+        if (
+          p.team === 'ally' &&
+          targetId !== null &&
+          targetId !== undefined &&
+          this.allyTowerIdsScratch.has(p.sourceId)
+        ) {
+          const towerUnit = this.unitByIdScratch.get(p.sourceId);
+          const targetUnit = this.unitByIdScratch.get(targetId);
+          if (
+            towerUnit !== undefined &&
+            targetUnit !== undefined &&
+            targetUnit.alive &&
+            targetUnit.team !== 'ally' &&
+            Number.isFinite(towerUnit.pos.x) &&
+            Number.isFinite(towerUnit.pos.y) &&
+            Number.isFinite(towerUnit.attackRange) &&
+            towerUnit.attackRange > 0 &&
+            Number.isFinite(targetUnit.pos.x) &&
+            Number.isFinite(targetUnit.pos.y)
+          ) {
+            const maxRange = towerUnit.attackRange + 40;
+            const rdx = targetUnit.pos.x - towerUnit.pos.x;
+            const rdy = targetUnit.pos.y - towerUnit.pos.y;
+            if (rdx * rdx + rdy * rdy <= maxRange * maxRange) {
+              this.towerTargetIdByTowerId.set(p.sourceId, targetId);
+              this.towerTargetUntilTickByTowerId.set(p.sourceId, untilTick);
+            }
+          }
+        }
+      }
+    }
+    this.lastSightlineTick = hasFiniteTick ? view.tick : -Infinity;
 
     // Build static background once per layout/seed
     const layoutKey = `${view.seed}:${view.mapWidth}x${view.mapHeight}:${view.activeLanes.join(',')}`;
@@ -1119,8 +1232,12 @@ export class BattlefieldRenderer {
     }
     for (let i = 0; i < towers.length; i++) {
       const tw = towers[i];
-      const pad = Math.max(220, tw.attackRange + 40);
+      const safeRange =
+        Number.isFinite(tw.attackRange) && tw.attackRange > 0 ? tw.attackRange : 0;
+      const pad = Math.max(220, safeRange + 40);
       if (
+        !Number.isFinite(tw.pos.x) ||
+        !Number.isFinite(tw.pos.y) ||
         tw.pos.x < minX - pad ||
         tw.pos.x > maxX + pad ||
         tw.pos.y < minY - pad ||
@@ -1132,7 +1249,14 @@ export class BattlefieldRenderer {
     }
     for (let i = 0; i < minions.length; i++) {
       const m = minions[i];
-      if (m.pos.x < minX || m.pos.x > maxX || m.pos.y < minY || m.pos.y > maxY) {
+      if (
+        !Number.isFinite(m.pos.x) ||
+        !Number.isFinite(m.pos.y) ||
+        m.pos.x < minX ||
+        m.pos.x > maxX ||
+        m.pos.y < minY ||
+        m.pos.y > maxY
+      ) {
         continue;
       }
       this.drawMinion(m, showAllMinionBars);
@@ -1148,7 +1272,14 @@ export class BattlefieldRenderer {
     }
     for (let i = 0; i < elitesOrBosses.length; i++) {
       const b = elitesOrBosses[i];
-      if (b.pos.x < minX || b.pos.x > maxX || b.pos.y < minY || b.pos.y > maxY) {
+      if (
+        !Number.isFinite(b.pos.x) ||
+        !Number.isFinite(b.pos.y) ||
+        b.pos.x < minX ||
+        b.pos.x > maxX ||
+        b.pos.y < minY ||
+        b.pos.y > maxY
+      ) {
         continue;
       }
       this.drawBossOrBeast(b, view.tick);
@@ -1249,10 +1380,14 @@ export class BattlefieldRenderer {
     this.seenCalloutZoneIds.clear();
     this.effects.length = 0;
     this.unitPositions.clear();
+    this.unitByIdScratch.clear();
     this.aliveUnitIds.clear();
     this.allyUnitIds.clear();
     this.allyTowerIdsScratch.clear();
     this.lastTowerHitTickById.clear();
+    this.towerTargetIdByTowerId.clear();
+    this.towerTargetUntilTickByTowerId.clear();
+    this.lastSightlineTick = -Infinity;
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
@@ -1268,6 +1403,8 @@ export class BattlefieldRenderer {
     this.activeZoneIdsScratch.clear();
     this.crownShatterStartByBossId.clear();
     this.crownShatterUntilByBossId.clear();
+    this.aliveEnemyPositionsScratch.length = 0;
+    this.riftPositionsScratch.length = 0;
     this.scratchEnemies.length = 0;
     this.scratchTowers.length = 0;
     this.scratchMinions.length = 0;
@@ -4373,11 +4510,17 @@ export class BattlefieldRenderer {
     const x = tower.pos.x;
     const y = tower.pos.y;
     const tierScale = tower.towerTier === 'inner' ? 1.16 : tower.towerTier === 'wall' ? 1.08 : 1.0;
-    const r = Math.max(tower.radius * 1.32, 40) * tierScale;
+    const safeTowerRadius =
+      Number.isFinite(tower.radius) && tower.radius > 0 ? tower.radius : 28;
+    const r = Math.max(safeTowerRadius * 1.32, 40) * tierScale;
     const t = this.elapsedTime;
     const towerName = tower.name || '防御塔';
 
     if (!tower.alive) {
+      if (this.towerTargetIdByTowerId.has(tower.id)) {
+        this.towerTargetIdByTowerId.delete(tower.id);
+        this.towerTargetUntilTickByTowerId.delete(tower.id);
+      }
       const wavesLeft = tower.towerRebuildWavesLeft ?? 0;
       const pulse = Math.sin(t * 4.2) * 0.5 + 0.5;
       const leakPulse = Math.sin(t * 7.2) * 0.5 + 0.5;
@@ -4799,11 +4942,113 @@ export class BattlefieldRenderer {
       }
     }
 
+    if (tower.team === 'ally') {
+      this.drawTowerTargetSightline(tower, x, ty, phase, currentTick);
+    }
+
     // Prominent overhead HP bar + plinth-anchored tower nameplate (below base so nearby heroes never collide with tower labels)
     const barY = ty - r * 0.85 - 14;
     this.drawOverheadBar(x, barY, 84, 8, tower.hp, tower.maxHp, tower.shield, 0x45e0a8);
     const towerLabel = towerLv > 1 ? `${tower.name || '防御塔'} Lv.${towerLv}` : tower.name || '防御塔';
     this.syncUnitLabel(tower.id, x, y + r + 14, towerLabel, towerLv >= 3 ? '#fff0b3' : '#ffe399');
+  }
+
+  /**
+   * Renders a restrained zero-Earcut sightline from a living ally tower's top brazier `(x, ty)`
+   * to its active hostile target plus 4 compact 5px right-angle corner lock brackets (`radius + 4`).
+   * Uses warm amber-gold (`0xffe08a`) for normal enemies and bright star-gold (`0xfff0b3`) for
+   * high-threat enemies/Bosses; strictly zero `fillPath`, zero Earcut, zero danger red (`0xff3b5c`).
+   */
+  private drawTowerTargetSightline(
+    tower: UnitState,
+    x: number,
+    ty: number,
+    phase: GamePhase,
+    currentTick: number,
+  ): void {
+    const targetId = this.towerTargetIdByTowerId.get(tower.id);
+    if (targetId === undefined) {
+      return;
+    }
+    if (phase !== 'wave') {
+      this.towerTargetIdByTowerId.delete(tower.id);
+      this.towerTargetUntilTickByTowerId.delete(tower.id);
+      return;
+    }
+    const untilTick = this.towerTargetUntilTickByTowerId.get(tower.id);
+    const expired =
+      untilTick === undefined ||
+      !Number.isFinite(currentTick) ||
+      !Number.isFinite(untilTick) ||
+      currentTick > untilTick ||
+      currentTick < untilTick - TOWER_SIGHTLINE_HOLD_TICKS;
+    if (expired || !this.aliveUnitIds.has(targetId)) {
+      this.towerTargetIdByTowerId.delete(tower.id);
+      this.towerTargetUntilTickByTowerId.delete(tower.id);
+      return;
+    }
+    const targetUnit = this.unitByIdScratch.get(targetId);
+    if (
+      targetUnit === undefined ||
+      !targetUnit.alive ||
+      targetUnit.team === 'ally' ||
+      !Number.isFinite(targetUnit.pos.x) ||
+      !Number.isFinite(targetUnit.pos.y) ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(ty) ||
+      !Number.isFinite(tower.pos.x) ||
+      !Number.isFinite(tower.pos.y) ||
+      !Number.isFinite(tower.attackRange) ||
+      tower.attackRange <= 0
+    ) {
+      this.towerTargetIdByTowerId.delete(tower.id);
+      this.towerTargetUntilTickByTowerId.delete(tower.id);
+      return;
+    }
+
+    const tx = targetUnit.pos.x;
+    const tyTarget = targetUnit.pos.y;
+    const maxRange = tower.attackRange + 40;
+    const rangeDx = tx - tower.pos.x;
+    const rangeDy = tyTarget - tower.pos.y;
+    if (rangeDx * rangeDx + rangeDy * rangeDy > maxRange * maxRange) {
+      this.towerTargetIdByTowerId.delete(tower.id);
+      this.towerTargetUntilTickByTowerId.delete(tower.id);
+      return;
+    }
+
+    const g = this.unitGraphics;
+    const isHighThreat = isHighThreatHostile(targetUnit);
+    const sightColor = isHighThreat ? 0xfff0b3 : 0xffe08a;
+    const sightWidth = isHighThreat ? 1.8 : 1.3;
+    const sightAlpha = isHighThreat ? 0.56 : 0.34;
+
+    const dx = tx - x;
+    const dy = tyTarget - ty;
+    const dist = Math.hypot(dx, dy);
+    if (Number.isFinite(dist) && dist >= 1e-3 && dx * dx + dy * dy > 16) {
+      g.lineStyle(sightWidth, sightColor, sightAlpha);
+      g.lineBetween(x, ty, tx, tyTarget);
+    }
+
+    const targetRadius =
+      Number.isFinite(targetUnit.radius) && targetUnit.radius > 0 ? targetUnit.radius : 12;
+    const lockR = targetRadius + 4;
+    const armLen = 5;
+    const leftX = tx - lockR;
+    const rightX = tx + lockR;
+    const topY = tyTarget - lockR;
+    const botY = tyTarget + lockR;
+
+    g.lineStyle(isHighThreat ? 1.8 : 1.4, sightColor, isHighThreat ? 0.84 : 0.62);
+    g.lineBetween(leftX, topY, leftX + armLen, topY);
+    g.lineBetween(leftX, topY, leftX, topY + armLen);
+    g.lineBetween(rightX, topY, rightX - armLen, topY);
+    g.lineBetween(rightX, topY, rightX, topY + armLen);
+    g.lineBetween(rightX, botY, rightX - armLen, botY);
+    g.lineBetween(rightX, botY, rightX, botY - armLen);
+    g.lineBetween(leftX, botY, leftX + armLen, botY);
+    g.lineBetween(leftX, botY, leftX, botY - armLen);
   }
 
   private computeLaneLeakThresholds(
@@ -5612,19 +5857,20 @@ export class BattlefieldRenderer {
     const isWisp = isRiftWisp(unit);
     const isHexer = isSpireHexer(unit);
     const isCaller = isRiftCaller(unit);
+    const safeRadius = Number.isFinite(unit.radius) && unit.radius > 0 ? unit.radius : 12;
     const r = isWisp
-      ? Math.max(unit.radius * 1.62, 15)
+      ? Math.max(safeRadius * 1.62, 15)
       : isSplitling
-        ? Math.max(unit.radius * 1.65, 17)
+        ? Math.max(safeRadius * 1.65, 17)
         : isCaller
-          ? Math.max(unit.radius * 1.68, 26)
+          ? Math.max(safeRadius * 1.68, 26)
           : isHexer
-            ? Math.max(unit.radius * 1.62, 24)
+            ? Math.max(safeRadius * 1.62, 24)
             : archetype === 'melee'
-              ? Math.max(unit.radius * 1.72, 24)
+              ? Math.max(safeRadius * 1.72, 24)
               : archetype === 'ranged'
-                ? Math.max(unit.radius * 1.68, 22)
-                : Math.max(unit.radius * 1.54, 24);
+                ? Math.max(safeRadius * 1.68, 22)
+                : Math.max(safeRadius * 1.54, 24);
 
     // Ground shadow + pre-baked GPU sprite fast path (1 MultiPipeline quad instead of ~75 Graphics cmds/minion)
     const shadowOffsetY = unit.flying ? r * 0.95 : r * 0.34;
@@ -6314,17 +6560,7 @@ export class BattlefieldRenderer {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r) || r <= 0) {
       return;
     }
-    const eligible =
-      unit.kind === 'boss' ||
-      unit.kind === 'beast' ||
-      (unit.kind === 'minion' &&
-        (isSpireHexer(unit) ||
-          isRiftCaller(unit) ||
-          unit.minionArchetype === 'elite' ||
-          unit.eliteAffix !== undefined ||
-          unit.minionArchetype === 'siege' ||
-          unit.minionArchetype === 'bomber'));
-    if (!eligible) {
+    if (!isHighThreatHostile(unit)) {
       return;
     }
 
@@ -7743,6 +7979,8 @@ export class BattlefieldRenderer {
 
         case 'tower_destroyed': {
           this.lastTowerHitTickById.delete(ev.towerId);
+          this.towerTargetIdByTowerId.delete(ev.towerId);
+          this.towerTargetUntilTickByTowerId.delete(ev.towerId);
           lastDestroyedTowerPos = ev.pos;
           this.spawnEffect({
             kind: 'ring',
@@ -7953,6 +8191,8 @@ export class BattlefieldRenderer {
           if (ev.phase !== 'wave') {
             this.lastBeaconHitTick = -99999;
             this.lastTowerHitTickById.clear();
+            this.towerTargetIdByTowerId.clear();
+            this.towerTargetUntilTickByTowerId.clear();
           }
           break;
         }

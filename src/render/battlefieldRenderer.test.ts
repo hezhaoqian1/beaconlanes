@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SimEvent, SimWorldView, UnitState } from '../sim/contracts.ts';
+import type { ProjectileState, SimEvent, SimWorldView, UnitState } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
 
 vi.mock('phaser', () => ({ default: {} }));
@@ -5070,6 +5070,92 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
     expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
 
+    // 5. Shield full-absorb hit (amount === 0, blocked > 0) still triggers danger-red under-siege ring
+    const shieldAbsorbHit: SimEvent = {
+      ...towerHitEvent,
+      tick: 550,
+      amount: 0,
+      blocked: 60,
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 550,
+        units: unitsWithMidTower({ ...criticalPatch, shield: 200 }),
+      },
+      [shieldAbsorbHit],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(0);
+
+    // 6. tower_destroyed clears lastTowerHitTickById even before the 180-tick window expires
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 555,
+        units: unitsWithMidTower({ alive: false, hp: 0 }),
+      },
+      [
+        {
+          type: 'tower_destroyed',
+          tick: 555,
+          towerId: midOuter.id,
+          lane: 'mid',
+          tier: 'outer',
+          pos: { ...midOuter.pos },
+        },
+      ],
+      1 / 60,
+    );
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 560, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
+    // 7. reset() clears lastTowerHitTickById immediately
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 600, units: unitsWithMidTower(criticalPatch) },
+      [{ ...towerHitEvent, tick: 600 }],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    renderer.reset();
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 610, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
+    // 8. Time rewind (currentTick < lastHitTick) automatically purges stale hit record
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 700, units: unitsWithMidTower(criticalPatch) },
+      [{ ...towerHitEvent, tick: 700 }],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 650, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 720, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
     let totalFillPath = 0;
     let totalEarcut = 0;
     for (const g of createdGraphics) {
@@ -5331,6 +5417,987 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(first).toHaveLength(3); // left, right + twin_altar center raider spawn
     expect(second).toBe(first);
 
+    renderer.destroy();
+    expect(first).toHaveLength(0);
+  });
+
+  it('renders zero-Earcut in-world ally tower target sightlines and 4 right-angle lock brackets (0xffe08a normal vs 0xfff0b3 high-threat/Boss) with 18-tick hold and auto-cleanup', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200; // Mid outer tower at (600, 620) centered on-screen
+    const renderer = new BattlefieldRenderer(scene as never);
+    const unitG = createdGraphics[2];
+
+    const world = new SimWorld({
+      seed: 20261321,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const brazierX = midOuter.pos.x;
+    const brazierY = midOuter.pos.y - 9;
+
+    const makeEnemy = (id: number, overrides: Partial<UnitState> = {}): UnitState => ({
+      ...player,
+      id,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      minionArchetype: 'melee',
+      pos: { x: midOuter.pos.x, y: midOuter.pos.y - 140 },
+      radius: 13,
+      hp: 300,
+      maxHp: 400,
+      shield: 0,
+      alive: true,
+      name: '夜潮步卒',
+      statuses: [],
+      ...overrides,
+    });
+
+    const makeShot = (
+      id: number,
+      sourceId: number,
+      targetId: number | null,
+      team: ProjectileState['team'] = 'ally',
+    ): ProjectileState => ({
+      id,
+      team,
+      sourceId,
+      targetId,
+      pos: { x: brazierX, y: brazierY - 30 },
+      vel: { x: 0, y: -520 },
+      speed: 520,
+      radius: 5,
+      damage: 70,
+      damageType: 'physical',
+      ttlTicks: 24,
+      color: 0xf2b84b,
+    });
+
+    const readSightlines = () => ({
+      normalLines: unitG.__lines.filter((l) => l.color === 0xffe08a),
+      highThreatLines: unitG.__lines.filter((l) => l.color === 0xfff0b3),
+      dangerRedTotal: createdGraphics.reduce(
+        (sum, g) =>
+          sum +
+          g.__lines.filter((l) => l.color === 0xff3b5c).length +
+          g.__strokes.filter((s) => s.color === 0xff3b5c).length +
+          g.__triangles.filter((tr) => tr.color === 0xff3b5c).length,
+        0,
+      ),
+    });
+
+    const assertSightlineGeometry = (
+      lines: typeof unitG.__lines,
+      target: UnitState,
+      expectedWidth: number,
+      expectedAlpha: number,
+    ) => {
+      expect(lines).toHaveLength(9);
+      const beam = lines.find(
+        (l) =>
+          Math.abs(l.x1 - brazierX) < 1e-4 &&
+          Math.abs(l.y1 - brazierY) < 1e-4 &&
+          Math.abs(l.x2 - target.pos.x) < 1e-4 &&
+          Math.abs(l.y2 - target.pos.y) < 1e-4,
+      );
+      expect(beam).toBeDefined();
+      expect(beam!.width).toBeCloseTo(expectedWidth, 4);
+      expect(beam!.alpha).toBeCloseTo(expectedAlpha, 4);
+
+      const brackets = lines.filter((l) => l !== beam);
+      expect(brackets).toHaveLength(8);
+      const expectedLockR = target.radius + 4;
+      let horizCount = 0;
+      let vertCount = 0;
+      for (const seg of brackets) {
+        expect(Math.abs(seg.x1 - target.pos.x)).toBeCloseTo(expectedLockR, 4);
+        expect(Math.abs(seg.y1 - target.pos.y)).toBeCloseTo(expectedLockR, 4);
+        expect(Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1)).toBeCloseTo(5, 4);
+        if (Math.abs(seg.y2 - seg.y1) < 1e-4) horizCount += 1;
+        if (Math.abs(seg.x2 - seg.x1) < 1e-4) vertCount += 1;
+      }
+      expect(horizCount).toBe(4);
+      expect(vertCount).toBe(4);
+    };
+
+    const normalEnemy = makeEnemy(985001);
+    const deadEnemy = makeEnemy(985002, { alive: false, hp: 0 });
+
+    // 1. Baseline & non-qualifying projectiles (no shots, targetId: null, hero shot, dead target, ally target) emit ZERO sightlines
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 90,
+        units: [...baseView.units, normalEnemy, deadEnemy],
+        projectiles: [
+          makeShot(71001, midOuter.id, null),
+          makeShot(71002, player.id, normalEnemy.id),
+          makeShot(71003, midOuter.id, deadEnemy.id),
+          makeShot(71004, midOuter.id, player.id),
+        ],
+      },
+      [],
+      1 / 60,
+    );
+    let sight = readSightlines();
+    expect(sight.normalLines).toHaveLength(0);
+    expect(sight.highThreatLines).toHaveLength(0);
+    expect(sight.dangerRedTotal).toBe(0);
+
+    // 2. Normal enemy targeted by living ally tower -> warm amber-gold 0xffe08a sightline (1.3 / 0.34) + 4 lock corners
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 100,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71010, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    sight = readSightlines();
+    expect(sight.highThreatLines).toHaveLength(0);
+    expect(sight.dangerRedTotal).toBe(0);
+    assertSightlineGeometry(sight.normalLines, normalEnemy, 1.3, 0.34);
+
+    // 3. 18-tick visual hold with projectiles cleared: tracks moving target up to tick 118, auto-expires at tick 119
+    const movedNormal: UnitState = { ...normalEnemy, pos: { x: midOuter.pos.x + 18, y: midOuter.pos.y - 120 } };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 118,
+        units: [...baseView.units, movedNormal],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    sight = readSightlines();
+    assertSightlineGeometry(sight.normalLines, movedNormal, 1.3, 0.34);
+
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 119,
+        units: [...baseView.units, movedNormal],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    sight = readSightlines();
+    expect(sight.normalLines).toHaveLength(0);
+    expect(sight.highThreatLines).toHaveLength(0);
+
+    // 4. All high-threat enemies & Boss -> bright star-gold 0xfff0b3 sightline (1.8 / 0.56) + 4 lock corners, 0 danger red
+    const highThreatTargets: UnitState[] = [
+      makeEnemy(985010, { name: '攻城车', minionArchetype: 'siege', radius: 17 }),
+      makeEnemy(985011, { name: '夜爆体', minionArchetype: 'bomber', radius: 14 }),
+      makeEnemy(985012, { name: '夜潮蚀塔使', minionArchetype: 'healer', radius: 15 }),
+      makeEnemy(985013, { name: '夜隙唤潮者', minionArchetype: 'healer', radius: 16 }),
+      makeEnemy(985014, { name: '夜潮精英', minionArchetype: 'elite', radius: 18 }),
+      makeEnemy(985015, { name: '狂怒步卒', minionArchetype: 'melee', eliteAffix: 'frenzy', radius: 14 }),
+      makeEnemy(985016, {
+        kind: 'boss',
+        name: '裂垣铁颚',
+        bossId: 'boss_ironmaw',
+        minionArchetype: undefined,
+        radius: 34,
+      }),
+    ];
+    for (let idx = 0; idx < highThreatTargets.length; idx++) {
+      const target = highThreatTargets[idx];
+      renderer.render(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 150 + idx,
+          units: [...baseView.units, target],
+          projectiles: [makeShot(71020 + idx, midOuter.id, target.id)],
+        },
+        [],
+        1 / 60,
+      );
+      sight = readSightlines();
+      expect(sight.normalLines).toHaveLength(0);
+      expect(sight.dangerRedTotal).toBe(0);
+      assertSightlineGeometry(sight.highThreatLines, target, 1.8, 0.56);
+    }
+
+    // 5. Overlapping target within <= 4px of tower brazier skips zero-length beam cleanly (no NaN), keeping 8 finite brackets
+    const overlappingEnemy = makeEnemy(985020, { pos: { x: brazierX + 2, y: brazierY - 1 } });
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 190,
+        units: [...baseView.units, overlappingEnemy],
+        projectiles: [makeShot(71030, midOuter.id, overlappingEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    sight = readSightlines();
+    expect(sight.normalLines).toHaveLength(8);
+    for (const seg of sight.normalLines) {
+      expect(Number.isFinite(seg.x1)).toBe(true);
+      expect(Number.isFinite(seg.y1)).toBe(true);
+      expect(Number.isFinite(seg.x2)).toBe(true);
+      expect(Number.isFinite(seg.y2)).toBe(true);
+      expect(Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1)).toBeCloseTo(5, 4);
+    }
+
+    // 6. Target death auto-clears sightline immediately (does not resurrect if id reappears without a new shot)
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 200,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71040, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 205,
+        units: [...baseView.units, { ...normalEnemy, alive: false, hp: 0 }],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 206,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // 7. Switching phase to 'prep' auto-clears sightline immediately even if returning to 'wave' within 18 ticks
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 250,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71050, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'prep',
+        tick: 255,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 260,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // 8. tower_destroyed auto-clears sightline cache immediately
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 300,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71060, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 305,
+        units: [
+          ...baseView.units.map((u) => (u.id === midOuter.id ? { ...u, alive: false, hp: 0 } : u)),
+          normalEnemy,
+        ],
+        projectiles: [],
+      },
+      [
+        {
+          type: 'tower_destroyed',
+          tick: 305,
+          towerId: midOuter.id,
+          lane: 'mid',
+          tier: 'outer',
+          pos: { ...midOuter.pos },
+        },
+      ],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 310,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // 9. Time rewind (currentTick < untilTick - 18) auto-clears and never resurrects on subsequent forward ticks
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 400,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71070, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 399,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 405,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // 10. reset() clears cached tower sightlines and scratch arrays cleanly
+    const sightlineInternals = renderer as unknown as {
+      towerTargetIdByTowerId: Map<number, number>;
+      towerTargetUntilTickByTowerId: Map<number, number>;
+      lastSightlineTick: number;
+      riftPositionsScratch: Array<{ x: number; y: number }>;
+      aliveEnemyPositionsScratch: Array<{ x: number; y: number }>;
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 500,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71080, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.reset();
+    expect(sightlineInternals.lastSightlineTick).toBe(-Infinity);
+    expect(sightlineInternals.riftPositionsScratch).toHaveLength(0);
+    expect(sightlineInternals.aliveEnemyPositionsScratch).toHaveLength(0);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 505,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(readSightlines().highThreatLines).toHaveLength(0);
+    expect(readSightlines().dangerRedTotal).toBe(0);
+
+    // 11. Target out of range (> tower.attackRange + 40) drops sightline and clears cache
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 520,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71090, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(true);
+
+    const outOfRangeEnemy: UnitState = {
+      ...normalEnemy,
+      pos: { x: midOuter.pos.x, y: midOuter.pos.y - (midOuter.attackRange + 45) },
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 525,
+        units: [...baseView.units, outOfRangeEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(readSightlines().highThreatLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    expect(sightlineInternals.towerTargetUntilTickByTowerId.has(midOuter.id)).toBe(false);
+
+    // Returning inside range without a new shot must not resurrect cleared lock
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 526,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // In-flight projectile whose target is already past attackRange + 40 neither draws nor caches
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 530,
+        units: [...baseView.units, outOfRangeEnemy],
+        projectiles: [makeShot(71091, midOuter.id, outOfRangeEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+
+    // 12. Viewport culling + off-screen time rewind (400 -> off-screen 399) + within-window rewind (400 -> 410 -> 405)
+    renderer.reset();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 400,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71095, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+
+    // Pan camera far south so midOuter (y=620) is strictly culled (minY - pad = 1540 > 620)
+    scene.cameras.main.scrollY = 2000;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 401,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(readSightlines().highThreatLines).toHaveLength(0);
+
+    // Panning back within the 18-tick hold window still renders the valid lock
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 402,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+
+    // Off-screen time rewind: 400 -> off-screen 399 invalidates cache so panning back at 405 never resurrects
+    renderer.reset();
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 400,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71096, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    scene.cameras.main.scrollY = 2000;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 399,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    expect(sightlineInternals.towerTargetUntilTickByTowerId.has(midOuter.id)).toBe(false);
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 405,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // Within-window rewind: 400 -> 410 -> 405 clears cache immediately and never resurrects at 412
+    renderer.reset();
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 400,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71097, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 410,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 405,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 412,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // Off-screen target death prunes cached lock immediately before camera pans back
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 420,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [makeShot(71098, midOuter.id, normalEnemy.id)],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(9);
+    scene.cameras.main.scrollY = 2000;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 425,
+        units: [...baseView.units, { ...normalEnemy, alive: false, hp: 0 }],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    scene.cameras.main.scrollY = 200;
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 426,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // 13. Enemy tower & dead ally tower firing never record or draw ally sightlines
+    renderer.reset();
+    scene.cameras.main.scrollY = 200;
+    const enemyTower: UnitState = {
+      ...midOuter,
+      id: 985050,
+      team: 'enemy',
+      pos: { x: midOuter.pos.x + 120, y: midOuter.pos.y - 60 },
+      alive: true,
+      name: '夜潮魔塔',
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 600,
+        units: [...baseView.units, enemyTower, normalEnemy],
+        projectiles: [
+          makeShot(71100, enemyTower.id, player.id, 'enemy'),
+          makeShot(71101, enemyTower.id, normalEnemy.id, 'ally'),
+          makeShot(71102, midOuter.id, normalEnemy.id, 'enemy'),
+        ],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(readSightlines().highThreatLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(enemyTower.id)).toBe(false);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+
+    // Dead ally tower with an in-flight ally projectile neither records nor draws a sightline
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 610,
+        units: [
+          ...baseView.units.map((u) => (u.id === midOuter.id ? { ...u, alive: false, hp: 0 } : u)),
+          normalEnemy,
+        ],
+        projectiles: [makeShot(71103, midOuter.id, normalEnemy.id, 'ally')],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(readSightlines().highThreatLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    expect(sightlineInternals.towerTargetUntilTickByTowerId.has(midOuter.id)).toBe(false);
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 611,
+        units: [...baseView.units, normalEnemy],
+        projectiles: [],
+      },
+      [],
+      1 / 60,
+    );
+    expect(readSightlines().normalLines).toHaveLength(0);
+
+    // 14. Non-finite coordinates / radius / tick and exact zero-distance emit zero NaN segments and do not throw
+    const assertAllSegmentsFinite = () => {
+      for (const g of createdGraphics) {
+        for (const seg of g.__lines) {
+          expect(Number.isFinite(seg.x1)).toBe(true);
+          expect(Number.isFinite(seg.y1)).toBe(true);
+          expect(Number.isFinite(seg.x2)).toBe(true);
+          expect(Number.isFinite(seg.y2)).toBe(true);
+        }
+      }
+    };
+
+    const nanPosTarget = makeEnemy(985060, { pos: { x: Number.NaN, y: midOuter.pos.y - 120 } });
+    expect(() =>
+      renderer.render(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 650,
+          units: [...baseView.units, nanPosTarget],
+          projectiles: [makeShot(71110, midOuter.id, nanPosTarget.id)],
+        },
+        [],
+        1 / 60,
+      ),
+    ).not.toThrow();
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    assertAllSegmentsFinite();
+
+    expect(() =>
+      renderer.render(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 651,
+          units: [
+            ...baseView.units.map((u) =>
+              u.id === midOuter.id ? { ...u, pos: { x: Number.NaN, y: u.pos.y } } : u,
+            ),
+            normalEnemy,
+          ],
+          projectiles: [makeShot(71111, midOuter.id, normalEnemy.id)],
+        },
+        [],
+        1 / 60,
+      ),
+    ).not.toThrow();
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    assertAllSegmentsFinite();
+
+    const nanRadiusTarget = makeEnemy(985061, { radius: Number.NaN });
+    expect(() =>
+      renderer.render(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 652,
+          units: [...baseView.units, nanRadiusTarget],
+          projectiles: [makeShot(71112, midOuter.id, nanRadiusTarget.id)],
+        },
+        [],
+        1 / 60,
+      ),
+    ).not.toThrow();
+    const nanRadiusLines = readSightlines().normalLines;
+    expect(nanRadiusLines).toHaveLength(9);
+    // Fallback sanitized radius (12) -> lockR = 16
+    const nanRadiusBrackets = nanRadiusLines.filter(
+      (l) => !(Math.abs(l.x1 - brazierX) < 1e-4 && Math.abs(l.y1 - brazierY) < 1e-4),
+    );
+    expect(nanRadiusBrackets).toHaveLength(8);
+    for (const seg of nanRadiusBrackets) {
+      expect(Math.abs(seg.x1 - nanRadiusTarget.pos.x)).toBeCloseTo(16, 4);
+      expect(Math.abs(seg.y1 - nanRadiusTarget.pos.y)).toBeCloseTo(16, 4);
+      expect(Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1)).toBeCloseTo(5, 4);
+    }
+    assertAllSegmentsFinite();
+
+    expect(() =>
+      renderer.render(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: Number.NaN,
+          units: [...baseView.units, normalEnemy],
+          projectiles: [makeShot(71113, midOuter.id, normalEnemy.id)],
+        },
+        [],
+        1 / 60,
+      ),
+    ).not.toThrow();
+    expect(readSightlines().normalLines).toHaveLength(0);
+    expect(sightlineInternals.towerTargetIdByTowerId.has(midOuter.id)).toBe(false);
+    assertAllSegmentsFinite();
+
+    const zeroDistTarget = makeEnemy(985062, { pos: { x: brazierX, y: brazierY } });
+    expect(() =>
+      renderer.render(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 660,
+          units: [...baseView.units, zeroDistTarget],
+          projectiles: [makeShot(71114, midOuter.id, zeroDistTarget.id)],
+        },
+        [],
+        1 / 60,
+      ),
+    ).not.toThrow();
+    expect(readSightlines().normalLines).toHaveLength(8);
+    assertAllSegmentsFinite();
+
+    // 15. Real SimWorld end-to-end integration: step genuine wave until an ally tower fires and verify sightline + 4 brackets
+    const liveScenePack = createFullRecordingScene();
+    const liveRenderer = new BattlefieldRenderer(liveScenePack.scene as never);
+    const liveUnitG = liveScenePack.createdGraphics[2];
+    const liveWorld = new SimWorld({
+      seed: 20261322,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    liveWorld.enqueueCommand({ type: 'start_wave_early' });
+
+    let liveSnapshot: SimWorldView | null = null;
+    let liveEvents: SimEvent[] = [];
+    let firingTower: UnitState | null = null;
+    let firingTarget: UnitState | null = null;
+
+    for (let step = 0; step < 600; step++) {
+      const evs = liveWorld.step();
+      const ro = liveWorld.getReadOnlyWorldView();
+      if (ro.phase !== 'wave' || ro.projectiles.length === 0) {
+        continue;
+      }
+      for (let i = 0; i < ro.projectiles.length; i++) {
+        const p = ro.projectiles[i];
+        if (p.team !== 'ally' || p.targetId === null || p.targetId === undefined) {
+          continue;
+        }
+        const src = ro.units.find(
+          (u) => u.id === p.sourceId && u.kind === 'tower' && u.team === 'ally' && u.alive,
+        );
+        const tgt = ro.units.find((u) => u.id === p.targetId && u.alive && u.team !== 'ally');
+        if (src && tgt) {
+          liveSnapshot = liveWorld.getWorldView();
+          liveEvents = evs;
+          firingTower = liveSnapshot.units.find((u) => u.id === src.id) ?? null;
+          firingTarget = liveSnapshot.units.find((u) => u.id === tgt.id) ?? null;
+          break;
+        }
+      }
+      if (liveSnapshot !== null && firingTower !== null && firingTarget !== null) {
+        break;
+      }
+    }
+
+    expect(liveSnapshot).not.toBeNull();
+    expect(firingTower).not.toBeNull();
+    expect(firingTarget).not.toBeNull();
+
+    liveScenePack.scene.cameras.main.scrollX = firingTower!.pos.x - 640;
+    liveScenePack.scene.cameras.main.scrollY = firingTower!.pos.y - 360;
+    liveRenderer.render(liveSnapshot!, liveEvents, 1 / 60);
+
+    const liveSightLines = liveUnitG.__lines.filter(
+      (l) => l.color === 0xffe08a || l.color === 0xfff0b3,
+    );
+    const liveBrazierX = firingTower!.pos.x;
+    const liveBrazierY = firingTower!.pos.y - 9;
+    const liveBeam = liveSightLines.find(
+      (l) =>
+        Math.abs(l.x1 - liveBrazierX) < 1e-4 &&
+        Math.abs(l.y1 - liveBrazierY) < 1e-4 &&
+        Math.abs(l.x2 - firingTarget!.pos.x) < 1e-4 &&
+        Math.abs(l.y2 - firingTarget!.pos.y) < 1e-4,
+    );
+    expect(liveBeam).toBeDefined();
+
+    const expectedLiveRadius =
+      Number.isFinite(firingTarget!.radius) && firingTarget!.radius > 0
+        ? firingTarget!.radius
+        : 12;
+    const liveLockR = expectedLiveRadius + 4;
+    const liveBrackets = liveSightLines.filter(
+      (l) =>
+        l !== liveBeam &&
+        l.color === liveBeam!.color &&
+        Math.abs(Math.abs(l.x1 - firingTarget!.pos.x) - liveLockR) < 1e-4 &&
+        Math.abs(Math.abs(l.y1 - firingTarget!.pos.y) - liveLockR) < 1e-4 &&
+        Math.abs(Math.hypot(l.x2 - l.x1, l.y2 - l.y1) - 5) < 1e-4,
+    );
+    expect(liveBrackets).toHaveLength(8);
+    let liveHoriz = 0;
+    let liveVert = 0;
+    for (const seg of liveBrackets) {
+      if (Math.abs(seg.y2 - seg.y1) < 1e-4) liveHoriz += 1;
+      if (Math.abs(seg.x2 - seg.x1) < 1e-4) liveVert += 1;
+    }
+    expect(liveHoriz).toBe(4);
+    expect(liveVert).toBe(4);
+
+    for (const g of liveScenePack.createdGraphics) {
+      expect(g.__counts.fillPath).toBe(0);
+      expect(g.__counts.earcutCalls).toBe(0);
+      for (const seg of g.__lines) {
+        expect(Number.isFinite(seg.x1)).toBe(true);
+        expect(Number.isFinite(seg.y1)).toBe(true);
+        expect(Number.isFinite(seg.x2)).toBe(true);
+        expect(Number.isFinite(seg.y2)).toBe(true);
+      }
+    }
+    liveRenderer.destroy();
+
+    // 16. Strictly zero fillPath and zero Earcut across all 4 Graphics layers
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
     renderer.destroy();
   });
 });
