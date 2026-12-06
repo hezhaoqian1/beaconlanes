@@ -426,4 +426,73 @@ describe('Audit R6-3: hero skill cast AD/AP safeNonNegative & dead-hero preview 
     expect(wr.pulseTotalDamage).toBe(0);
     expect(wr.expiryBurstDamage).toBe(0);
   });
+
+  it('Audit R7-8b: Windplume E penDelta ignores negative and NaN armor_shred / damage_reduction statuses (matches combat.ts)', () => {
+    const hero = makeHero('windplume', {
+      id: 1,
+      level: 9,
+      attackDamage: 100,
+      mana: 400,
+      maxMana: 400,
+      pos: { x: 600, y: 1000 },
+    });
+    const cleanFlyer = makeUnit({
+      id: 10,
+      flying: true,
+      armor: 60,
+      hp: 5000,
+      maxHp: 5000,
+      pos: { x: 600, y: 820 },
+    });
+    const negDrFlyer = makeUnit({
+      id: 11,
+      flying: true,
+      armor: 60,
+      hp: 5000,
+      maxHp: 5000,
+      pos: { x: 600, y: 820 },
+      statuses: [
+        { id: 'bad_dr', kind: 'damage_reduction', sourceId: 99, remainingTicks: 60, magnitude: -0.5 },
+        { id: 'bad_shred', kind: 'armor_shred', sourceId: 99, remainingTicks: 60, magnitude: -40 },
+      ],
+    });
+    const nanDrFlyer = makeUnit({
+      id: 12,
+      flying: true,
+      armor: 60,
+      hp: 5000,
+      maxHp: 5000,
+      pos: { x: 600, y: 820 },
+      statuses: [
+        { id: 'nan_dr', kind: 'damage_reduction', sourceId: 99, remainingTicks: 60, magnitude: Number.NaN },
+        { id: 'nan_shred', kind: 'armor_shred', sourceId: 99, remainingTicks: 60, magnitude: Number.NaN },
+      ],
+    });
+
+    const measurePenDelta = (target: UnitState): number => {
+      const h = createMockContext([hero, target]);
+      const state = createWindplumeRuntimeState();
+      hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+      hero.mana = hero.maxMana;
+      expect(castWindplumeSkill(h.ctx, hero, 'E', state, 0, 0)).toBe(true);
+      let recordedDelta = 0;
+      onWindplumeBasicAttack(
+        h.ctx,
+        hero,
+        target,
+        state,
+        0,
+        undefined,
+        (_tid, dealt) => {
+          recordedDelta += dealt;
+        },
+      );
+      return recordedDelta;
+    };
+
+    const baseline = measurePenDelta(cleanFlyer);
+    expect(baseline).toBeGreaterThan(0);
+    expect(measurePenDelta(negDrFlyer)).toBeCloseTo(baseline, 5);
+    expect(measurePenDelta(nanDrFlyer)).toBeCloseTo(baseline, 5);
+  });
 });

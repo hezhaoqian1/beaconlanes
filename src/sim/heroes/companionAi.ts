@@ -50,6 +50,7 @@ import {
 } from './tidebreaker';
 import {
   WAYWEAVER_E_RANGE,
+  WAYWEAVER_Q_DELAY_TICKS,
   WAYWEAVER_Q_RADIUS,
   WAYWEAVER_Q_RANGE,
   WAYWEAVER_R_RADIUS,
@@ -135,15 +136,17 @@ const IRONWALL_W_TOWER_RADIUS = 260;
 const IRONWALL_Q_MIN_DIST = 110;
 const IRONWALL_Q_MAX_DIST = 250;
 const IRONWALL_Q_CLUSTER_RADIUS = 140;
-const IRONWALL_R_RADIUS = 280;
+const IRONWALL_R_RADIUS = getHeroDefinition('ironwall').skills.R.radius ?? 300;
 
-// ── 风翎技能决策常量 ──────────────────────────────────────────────────
+// ── 风翎技能决策常量（从英雄定义单一真相源读取）─────────────────────────
 const WINDPLUME_W_PEEL_DISTANCE = 145;
 const WINDPLUME_W_DASH_DISTANCE = 240;
-const WINDPLUME_Q_CAST_RANGE = 350;
+const WINDPLUME_Q_CAST_RANGE = getHeroDefinition('windplume').skills.Q.range;
 const WINDPLUME_E_HIGH_HP_THRESHOLD = 320;
-const WINDPLUME_R_RANGE = 650;
-const WINDPLUME_R_HALF_WIDTH = 57.5;
+const WINDPLUME_R_RANGE = getHeroDefinition('windplume').skills.R.range;
+const WINDPLUME_R_HALF_WIDTH = (getHeroDefinition('windplume').skills.R.width ?? 140) * 0.5;
+// 对齐 world.ts:200 BOMBER_EXPLODE_RADIUS = 135，用于夜燕 E 就绪时避免远距 Q 抢杀贴塔/贴友未沉默自爆体
+const BOMBER_EXPLODE_RADIUS_GUARD = 135;
 
 function zeroVec(): Vec2 {
   return { x: 0, y: 0 };
@@ -326,15 +329,37 @@ function hasActiveStatus(unit: UnitState, kind: StatusEffectKind): boolean {
  * 与 SimWorld.getActiveHostileTaunter 保持一致：
  * 取首个有效 taunt 状态并校验施法者存活且敌对。
  */
-function hasActiveHostileTaunter(ctx: SimContext, hero: UnitState): boolean {
+function hasActiveHostileTaunter(
+  ctx: SimContext,
+  hero: UnitState,
+  minRemainingTicks = 1,
+): boolean {
   for (let i = 0; i < hero.statuses.length; i += 1) {
     const status = hero.statuses[i];
     if (status && status.kind === 'taunt' && status.remainingTicks > 0) {
       const taunter = ctx.getUnit(status.sourceId);
-      return Boolean(taunter && taunter.alive && taunter.hp > 0 && taunter.team !== hero.team);
+      return Boolean(
+        status.remainingTicks >= minRemainingTicks &&
+          taunter &&
+          taunter.alive &&
+          taunter.hp > 0 &&
+          taunter.team !== hero.team,
+      );
     }
   }
   return false;
+}
+
+/**
+ * 与 SimWorld Step 5 读条打断条件（world.ts:6032-6035, 6150-6153）一致：
+ * 任意 remainingTicks > 0 的 stun/silence 或存活敌对 taunt 均会在本帧 Step 5 立刻取消咏唱。
+ */
+function isChannelAlreadyInterrupted(ctx: SimContext, unit: UnitState): boolean {
+  return (
+    hasActiveStatus(unit, 'stun') ||
+    hasActiveStatus(unit, 'silence') ||
+    hasActiveHostileTaunter(ctx, unit)
+  );
 }
 
 function isDashBlockedByRoot(hero: UnitState, slot: SkillSlot): boolean {
@@ -937,13 +962,14 @@ function decideIronwallSkill(
       const enemy = nearbyEnemies[i]!;
       if (
         dist(hero.pos, enemy.pos) <= IRONWALL_E_RADIUS &&
-        !isAlreadyControlled(enemy, ['stun', 'taunt'])
+        !isAlreadyControlled(enemy, ['stun']) &&
+        !hasActiveHostileTaunter(ctx, enemy, CC_OVERLAP_GUARD_TICKS)
       ) {
         countInE += 1;
         if (enemy.kind === 'boss' || enemy.kind === 'beast') {
           majorInE = true;
         }
-        if (activeChannelerIds.has(enemy.id)) {
+        if (activeChannelerIds.has(enemy.id) && !isChannelAlreadyInterrupted(ctx, enemy)) {
           channelerInE = true;
         }
         if (isNearAnyStructure(enemy, allyStructures, IRONWALL_E_TOWER_THREAT_RADIUS)) {
@@ -1061,9 +1087,7 @@ function decideDuskbellSkill(
         continue;
       }
       const isChanneling =
-        activeChannelerIds.has(enemy.id) &&
-        !hasActiveStatus(enemy, 'silence') &&
-        !isAlreadyControlled(enemy, ['stun']);
+        activeChannelerIds.has(enemy.id) && !isChannelAlreadyInterrupted(ctx, enemy);
       // 残血分裂精英仅能靠沉默阻止阵亡裂解（眩晕无法阻止死亡分裂），故只要未沉默即可打断
       const isDyingSplitter =
         enemy.eliteAffix === 'splitter' &&
@@ -1158,6 +1182,7 @@ function decideDuskbellSkill(
         majorDist = d;
       }
     }
+    const rUncontrolled = nearbyEnemies.filter((e) => !isAlreadyControlled(e, ['stun']));
     const rawRCluster = findBestClusterCenter(
       hero.pos,
       nearbyEnemies,
@@ -1165,25 +1190,20 @@ function decideDuskbellSkill(
       DUSKBELL_R_RADIUS,
       true,
     );
-    const scopedRCluster = findScopedThreatCluster(
-      hero.pos,
-      nearbyEnemies,
-      towerThreatEnemies,
-      DUSKBELL_R_RANGE,
-      DUSKBELL_R_RADIUS,
-      rawRCluster,
-      2,
-    );
-    if (
+    const effectiveRawRCluster =
       rawRCluster &&
       rawRCluster.count >= 4 &&
       hasAnyUncontrolledInCircle(rawRCluster.center, DUSKBELL_R_RADIUS, nearbyEnemies, ['stun'])
-    ) {
+        ? rawRCluster
+        : rUncontrolled.length >= 4
+          ? findBestClusterCenter(hero.pos, rUncontrolled, DUSKBELL_R_RANGE, DUSKBELL_R_RADIUS, true)
+          : null;
+    if (effectiveRawRCluster && effectiveRawRCluster.count >= 4) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'R',
-        targetPos: rawRCluster.center,
+        targetPos: effectiveRawRCluster.center,
       };
     }
     if (majorInR) {
@@ -1194,17 +1214,45 @@ function decideDuskbellSkill(
         targetPos: clampPointToRange(hero.pos, majorInR.pos, DUSKBELL_R_RANGE),
       };
     }
-    if (
+    const scopedRCluster = findScopedThreatCluster(
+      hero.pos,
+      nearbyEnemies,
+      towerThreatEnemies,
+      DUSKBELL_R_RANGE,
+      DUSKBELL_R_RADIUS,
+      rawRCluster,
+      2,
+    );
+    const rUncontrolledThreats = towerThreatEnemies.filter(
+      (e) => !isAlreadyControlled(e, ['stun']),
+    );
+    const effectiveScopedRCluster =
       scopedRCluster &&
       scopedRCluster.coversThreat &&
       scopedRCluster.count >= 2 &&
       hasAnyUncontrolledInCircle(scopedRCluster.center, DUSKBELL_R_RADIUS, nearbyEnemies, ['stun'])
+        ? scopedRCluster
+        : rUncontrolled.length >= 2 && rUncontrolledThreats.length > 0
+          ? findScopedThreatCluster(
+              hero.pos,
+              rUncontrolled,
+              rUncontrolledThreats,
+              DUSKBELL_R_RANGE,
+              DUSKBELL_R_RADIUS,
+              null,
+              2,
+            )
+          : null;
+    if (
+      effectiveScopedRCluster &&
+      effectiveScopedRCluster.coversThreat &&
+      effectiveScopedRCluster.count >= 2
     ) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'R',
-        targetPos: scopedRCluster.center,
+        targetPos: effectiveScopedRCluster.center,
       };
     }
   }
@@ -1344,7 +1392,11 @@ function decideWindplumeRSkill(
       const ry = other.pos.y - hero.pos.y;
       const along = rx * aimDir.x + ry * aimDir.y;
       const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
-      if (along >= 0 && along <= WINDPLUME_R_RANGE && perp <= WINDPLUME_R_HALF_WIDTH + other.radius) {
+      if (
+        along >= 0 &&
+        along <= WINDPLUME_R_RANGE &&
+        perp <= WINDPLUME_R_HALF_WIDTH + safeUnitRadius(other)
+      ) {
         hits += 1;
         if (other.kind === 'boss' || other.kind === 'beast' || activeChannelerIds.has(other.id)) {
           hitsPriority = true;
@@ -1747,6 +1799,7 @@ function findBestLineCorridor(
 }
 
 function decideStarsparkSkill(
+  ctx: SimContext,
   hero: UnitState,
   nearbyEnemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
@@ -1764,7 +1817,11 @@ function decideStarsparkSkill(
   for (let i = 0; i < nearbyEnemies.length; i += 1) {
     const e = nearbyEnemies[i]!;
     const info = activeChannelerZones.get(e.id);
-    if (!info || info.remainingTicks < STARSPARK_R_MIN_CHANNEL_ZONE_TICKS) {
+    if (
+      !info ||
+      info.remainingTicks < STARSPARK_R_MIN_CHANNEL_ZONE_TICKS ||
+      isChannelAlreadyInterrupted(ctx, e)
+    ) {
       continue;
     }
     const d = dist(hero.pos, e.pos);
@@ -1828,19 +1885,44 @@ function decideStarsparkSkill(
     }
     if (getReadySkill(hero, 'R', 0.28)) {
       const starRStunGuard = STARSPARK_R_DELAY_TICKS + CC_OVERLAP_GUARD_TICKS;
-      if (
-        scopedRCluster &&
-        (scopedRCluster.count >= 5 || (scopedRCluster.count >= 3 && scopedRCluster.coversThreat)) &&
+      const qualifiesStarR = (c: { center: Vec2; count: number; coversThreat: boolean } | null): boolean =>
+        Boolean(c && (c.count >= 5 || (c.count >= 3 && c.coversThreat)));
+      let effectiveStarR =
+        qualifiesStarR(scopedRCluster) &&
         hasAnyUncontrolledInCircle(
-          scopedRCluster.center,
+          scopedRCluster!.center,
           210,
           nearbyEnemies,
           ['stun'],
           true,
           starRStunGuard,
         )
-      ) {
-        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: scopedRCluster.center };
+          ? scopedRCluster
+          : null;
+      if (!effectiveStarR) {
+        const starRUncontrolled = nearbyEnemies.filter(
+          (e) => !isAlreadyControlled(e, ['stun'], starRStunGuard),
+        );
+        if (starRUncontrolled.length >= 3) {
+          const starRUncontrolledThreats = towerThreatTargets.filter(
+            (e) => !isAlreadyControlled(e, ['stun'], starRStunGuard),
+          );
+          const fallbackRaw = findBestClusterCenter(hero.pos, starRUncontrolled, 460, 210);
+          const fallbackScoped = findScopedThreatCluster(
+            hero.pos,
+            starRUncontrolled,
+            starRUncontrolledThreats,
+            460,
+            210,
+            fallbackRaw,
+          );
+          if (qualifiesStarR(fallbackScoped)) {
+            effectiveStarR = fallbackScoped;
+          }
+        }
+      }
+      if (effectiveStarR) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: effectiveStarR.center };
       }
       if (majorTarget && !isAlreadyControlled(majorTarget, ['stun'], starRStunGuard)) {
         return {
@@ -2373,25 +2455,51 @@ function decideWayweaverSkill(
     }
   }
 
-  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，单高优目标时严格瞄准首领/精英（避免对已硬控 >=0.5s 敌群叠交定身）
+  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，单高优目标时严格瞄准首领/精英（计入 0.35s 延迟防叠控）
   if (getReadySkill(hero, 'Q', 0.2)) {
+    const wayweaverQGuard = WAYWEAVER_Q_DELAY_TICKS + CC_OVERLAP_GUARD_TICKS;
     const qCluster = findBestClusterCenter(
       hero.pos,
       nearbyEnemies,
       WAYWEAVER_Q_RANGE,
       WAYWEAVER_Q_RADIUS,
     );
-    if (
+    let effectiveQCluster =
       qCluster &&
       qCluster.count >= 2 &&
-      hasAnyUncontrolledInCircle(qCluster.center, WAYWEAVER_Q_RADIUS, nearbyEnemies, ['stun', 'root'])
-    ) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: qCluster.center };
+      hasAnyUncontrolledInCircle(
+        qCluster.center,
+        WAYWEAVER_Q_RADIUS,
+        nearbyEnemies,
+        ['stun', 'root'],
+        true,
+        wayweaverQGuard,
+      )
+        ? qCluster
+        : null;
+    if (!effectiveQCluster) {
+      const qUncontrolled = nearbyEnemies.filter(
+        (e) => !isAlreadyControlled(e, ['stun', 'root'], wayweaverQGuard),
+      );
+      if (qUncontrolled.length >= 2) {
+        const fallbackQ = findBestClusterCenter(
+          hero.pos,
+          qUncontrolled,
+          WAYWEAVER_Q_RANGE,
+          WAYWEAVER_Q_RADIUS,
+        );
+        if (fallbackQ && fallbackQ.count >= 2) {
+          effectiveQCluster = fallbackQ;
+        }
+      }
+    }
+    if (effectiveQCluster) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: effectiveQCluster.center };
     }
     const majors = nearbyEnemies.filter(
       (e) =>
         (e.kind === 'boss' || e.kind === 'beast' || e.minionArchetype === 'elite') &&
-        !isAlreadyControlled(e, ['stun', 'root']) &&
+        !isAlreadyControlled(e, ['stun', 'root'], wayweaverQGuard) &&
         dist(hero.pos, e.pos) <= WAYWEAVER_Q_RANGE + WAYWEAVER_Q_RADIUS + safeUnitRadius(e),
     );
     if (majors.length > 0) {
@@ -2837,6 +2945,7 @@ function hasActiveUnsilencedSplitterForHero(
 }
 
 function decideNightswallowSkill(
+  ctx: SimContext,
   hero: UnitState,
   world: SimWorldView,
   lane: LaneId,
@@ -2900,9 +3009,8 @@ function decideNightswallowSkill(
     const hasChannelerInE = nearbyEnemies.some(
       (e) =>
         activeChannelerIds.has(e.id) &&
-        !hasActiveStatus(e, 'silence') &&
-        !isAlreadyControlled(e, ['stun']) &&
-        dist(hero.pos, e.pos) <= 180 + e.radius,
+        !isChannelAlreadyInterrupted(ctx, e) &&
+        dist(hero.pos, e.pos) <= 180 + safeUnitRadius(e),
     );
     if (hasLowHpSplitter || hasBomberInE || hasChannelerInE) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E' };
@@ -2929,18 +3037,37 @@ function decideNightswallowSkill(
     }
   }
 
-  // 若 E 就绪且 360 码内有 <=42% 血未沉默分裂精英，暂缓 Q/W/R 抢杀，避免在沉默触发前直接将其打死裂解
+  const isUnsilencedBomber = (u: UnitState): boolean =>
+    u.minionArchetype === 'bomber' && !hasActiveStatus(u, 'silence');
+
+  // 若 E 就绪且 360 码内有 <=42% 血未沉默分裂精英，或贴近友方防御塔/烽火台/英雄的未沉默自爆体，
+  // 暂缓 Q 远距抢杀，避免在沉默触发前直接引爆/裂解伤及核心目标（空旷处孤立自爆体仍允许安全远距 Q 清除）
   const holdBurstForSplitterSilence = (u: UnitState): boolean =>
     eInterruptReady &&
     u.eliteAffix === 'splitter' &&
     !hasActiveStatus(u, 'silence') &&
     u.hp / Math.max(1, u.maxHp) <= 0.42;
 
-  // 2. R 孤燕绝影：锁定 380 码内高价值残血目标（已沉默分裂精英最优先，其次 <72% 血首领/精英/祭司/自爆体或 <50% 血敌军）
+  const holdBurstForBomberSilence = (u: UnitState): boolean =>
+    eInterruptReady &&
+    isUnsilencedBomber(u) &&
+    world.units.some(
+      (ally) =>
+        ally.alive &&
+        ally.hp > 0 &&
+        ally.team === hero.team &&
+        (ally.kind === 'tower' || ally.kind === 'beacon' || ally.kind === 'hero') &&
+        dist(u.pos, ally.pos) <= BOMBER_EXPLODE_RADIUS_GUARD + safeUnitRadius(ally),
+    );
+
+  const shouldHoldBurstForSilence = (u: UnitState): boolean =>
+    holdBurstForSplitterSilence(u) || holdBurstForBomberSilence(u);
+
+  // 2. R 孤燕绝影：锁定 380 码内高价值残血目标（已沉默分裂精英最优先，严禁对未沉默自爆体 R 贴脸斩杀引爆）
   if (getReadySkill(hero, 'R', 0.1)) {
     const rooted = hasActiveStatus(hero, 'root');
     const rCandidates = nearbyEnemies.filter((e) => {
-      if (holdBurstForSplitterSilence(e)) return false;
+      if (holdBurstForSplitterSilence(e) || isUnsilencedBomber(e)) return false;
       const d = dist(hero.pos, e.pos);
       if (d > 380 + e.radius) return false;
       if (rooted && d > hero.attackRange + e.radius) return false;
@@ -2975,8 +3102,6 @@ function decideNightswallowSkill(
   // 3. W 掠影步：优先切入打断读条敌人/收割已沉默分裂精英或 <55% 血最低血线目标刷重置，或健康血量切后排祭司/弓手；
   //    严禁在目标为未沉默「黯火自爆体」时主动 W 贴脸引爆自残（已沉默自爆体方可安全切入）
   if (getReadySkill(hero, 'W', 0.2)) {
-    const isUnsilencedBomber = (u: UnitState): boolean =>
-      u.minionArchetype === 'bomber' && !hasActiveStatus(u, 'silence');
     let channelerInW: UnitState | undefined;
     let channelerWDist = Infinity;
     let resetTarget: UnitState | undefined;
@@ -3057,7 +3182,7 @@ function decideNightswallowSkill(
     let qTarget: UnitState | undefined = pickSilencedSplitterInRange(NIGHTSWALLOW_Q_RANGE);
     if (
       !qTarget &&
-      !holdBurstForSplitterSilence(primaryTarget) &&
+      !shouldHoldBurstForSilence(primaryTarget) &&
       dist(hero.pos, primaryTarget.pos) <= NIGHTSWALLOW_Q_RANGE
     ) {
       qTarget = primaryTarget;
@@ -3069,7 +3194,7 @@ function decideNightswallowSkill(
       let bestEdgeDist = Infinity;
       for (let i = 0; i < nearbyEnemies.length; i += 1) {
         const e = nearbyEnemies[i]!;
-        if (holdBurstForSplitterSilence(e)) continue;
+        if (shouldHoldBurstForSilence(e)) continue;
         const d = dist(hero.pos, e.pos);
         if (d <= NIGHTSWALLOW_Q_RANGE) {
           if (
@@ -4166,7 +4291,7 @@ export function decideCompanionCommands(
         activeChannelerIds,
       );
     } else if (hero.heroId === 'starspark') {
-      skillCmd = decideStarsparkSkill(hero, nearbyEnemies, allyStructures, activeChannelerZones);
+      skillCmd = decideStarsparkSkill(ctx, hero, nearbyEnemies, allyStructures, activeChannelerZones);
     } else if (hero.heroId === 'lanternkeeper') {
       skillCmd = decideLanternkeeperSkill(
         ctx,
@@ -4187,6 +4312,7 @@ export function decideCompanionCommands(
       );
     } else if (hero.heroId === 'nightswallow') {
       skillCmd = decideNightswallowSkill(
+        ctx,
         hero,
         world,
         lane,

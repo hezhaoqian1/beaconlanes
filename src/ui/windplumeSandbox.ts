@@ -1825,7 +1825,7 @@ function drawIronwallShapePreview(
           ? Math.atan2(qPrev.endPos.y - qPrev.startPos.y, qPrev.endPos.x - qPrev.startPos.x)
           : Math.atan2(qPrev.aimDir.y, qPrev.aimDir.x);
       const halfW = IRONWALL_Q_HALF_WIDTH;
-      const isBlocked = qPrev.blockedByRoot || qPrev.blockedByControl;
+      const isBlocked = !qPrev.canCast || qPrev.blockedByRoot || qPrev.blockedByControl;
       const fillRgb = isBlocked
         ? '239, 68, 68'
         : qPrev.willRefundCd
@@ -1843,7 +1843,7 @@ function drawIronwallShapePreview(
       ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.15 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -halfW, dashLen, halfW * 2);
       ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = qPrev.willRefundCd ? 2.6 : 2;
+      ctx2d.lineWidth = !isBlocked && qPrev.willRefundCd ? 2.6 : 2;
       if (isBlocked) ctx2d.setLineDash([8, 6]);
       ctx2d.strokeRect(0, -halfW, dashLen, halfW * 2);
       ctx2d.beginPath();
@@ -1853,43 +1853,45 @@ function drawIronwallShapePreview(
       ctx2d.setLineDash([]);
       ctx2d.restore();
 
-      // Gather point diamond + pull trajectory vectors
-      ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2;
-      drawRegularPoly(qPrev.gatherPoint.x, qPrev.gatherPoint.y, 10, 4, 0);
-      ctx2d.stroke();
-      for (const pull of qPrev.pullPreviews) {
-        const pdx = pull.toPos.x - pull.fromPos.x;
-        const pdy = pull.toPos.y - pull.fromPos.y;
-        const pd = Math.hypot(pdx, pdy);
-        if (pd < 6) continue;
-        ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.82 * alphaScale).toFixed(3)})`;
+      // Gather point diamond + pull trajectory vectors (hidden when dead/rooted/control-locked)
+      if (!isBlocked) {
+        ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.92 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 2;
-        ctx2d.setLineDash([5, 4]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
-        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+        drawRegularPoly(qPrev.gatherPoint.x, qPrev.gatherPoint.y, 10, 4, 0);
         ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        const pAng = Math.atan2(pdy, pdx);
-        ctx2d.save();
-        ctx2d.translate(pull.toPos.x, pull.toPos.y);
-        ctx2d.rotate(pAng);
-        ctx2d.fillStyle = `rgba(${strokeRgb}, ${(0.94 * alphaScale).toFixed(3)})`;
-        ctx2d.beginPath();
-        ctx2d.moveTo(5, 0);
-        ctx2d.lineTo(-4, -3.5);
-        ctx2d.lineTo(-4, 3.5);
-        ctx2d.closePath();
-        ctx2d.fill();
-        ctx2d.restore();
+        for (const pull of qPrev.pullPreviews) {
+          const pdx = pull.toPos.x - pull.fromPos.x;
+          const pdy = pull.toPos.y - pull.fromPos.y;
+          const pd = Math.hypot(pdx, pdy);
+          if (pd < 6) continue;
+          ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.setLineDash([5, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+          ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          const pAng = Math.atan2(pdy, pdx);
+          ctx2d.save();
+          ctx2d.translate(pull.toPos.x, pull.toPos.y);
+          ctx2d.rotate(pAng);
+          ctx2d.fillStyle = `rgba(${strokeRgb}, ${(0.94 * alphaScale).toFixed(3)})`;
+          ctx2d.beginPath();
+          ctx2d.moveTo(5, 0);
+          ctx2d.lineTo(-4, -3.5);
+          ctx2d.lineTo(-4, 3.5);
+          ctx2d.closePath();
+          ctx2d.fill();
+          ctx2d.restore();
+        }
       }
       break;
     }
     case 'W': {
       // 玄甲壁垒（F）：1:1 260 码护塔分盾半径圈 + 精确最近友塔六角盾与连线
       const wPrev = computeIronwallWPreview(hero, latestView.units);
-      const wDisabled = wPrev.blockedByControl;
+      const wDisabled = !wPrev.canCast || wPrev.blockedByControl;
       ctx2d.fillStyle = wDisabled
         ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
         : `rgba(142, 242, 255, ${(0.07 * alphaScale).toFixed(3)})`;
@@ -1935,7 +1937,7 @@ function drawIronwallShapePreview(
     case 'E': {
       // 战吼聚潮：1:1 220 码金铜嘲讽冲击环 + 牵引连线 + 高危攻塔/精英优先目标红金环
       const ePrev = computeIronwallEPreview(hero, latestView.units);
-      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
+      const eDisabled = !ePrev.canCast || !ePrev.unlocked || ePrev.blockedByControl;
       const prioSet = new Set(ePrev.priorityTargetIds);
       ctx2d.fillStyle = eDisabled
         ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
@@ -1975,7 +1977,7 @@ function drawIronwallShapePreview(
     case 'R': {
       // 千钧封岳：1:1 300 码八角封印岩圈 + 12 级熔金二爆外环 + 定身目标锁定环
       const rPrev = computeIronwallRPreview(hero, latestView.units);
-      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      const rDisabled = !rPrev.canCast || !rPrev.unlocked || rPrev.blockedByControl;
       ctx2d.fillStyle = rDisabled
         ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
         : `rgba(200, 155, 84, ${(0.11 * alphaScale).toFixed(3)})`;
@@ -2539,7 +2541,7 @@ function drawNightswallowShapePreview(
       const rControlLocked = hero.statuses.some(
         (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
       );
-      const rDisabled = (hero.level ?? 1) < 6 || rControlLocked;
+      const rDisabled = !hero.alive || hero.hp <= 0 || (hero.level ?? 1) < 6 || rControlLocked;
       ctx2d.fillStyle = rDisabled
         ? `rgba(239, 68, 68, ${(0.06 * alphaScale).toFixed(3)})`
         : `rgba(56, 189, 248, ${(0.06 * alphaScale).toFixed(3)})`;
@@ -5467,8 +5469,9 @@ function drawSkillShapePreview(
       const qPrev = computeWindplumeQPreview(hero, latestView.units, worldTarget);
       const ang = Math.atan2(qPrev.aimDir.y, qPrev.aimDir.x);
       const spread = (24 * Math.PI) / 180;
-      const fillRgb = qPrev.blockedByControl ? '239, 68, 68' : '74, 222, 128';
-      const strokeRgb = qPrev.blockedByControl ? '248, 113, 113' : '74, 222, 128';
+      const qDisabled = !qPrev.canCast || qPrev.blockedByControl;
+      const fillRgb = qDisabled ? '239, 68, 68' : '74, 222, 128';
+      const strokeRgb = qDisabled ? '248, 113, 113' : '74, 222, 128';
 
       ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.1 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
@@ -5495,7 +5498,7 @@ function drawSkillShapePreview(
         ctx2d.stroke();
       }
 
-      if (!qPrev.blockedByControl) {
+      if (!qDisabled) {
         for (const hit of qPrev.targetHits) {
           const enemy = unitMap.get(hit.targetId);
           if (!enemy) continue;
@@ -5521,7 +5524,7 @@ function drawSkillShapePreview(
         latestView.mapHeight,
         playBounds,
       );
-      const isBlocked = wPrev.blockedByRoot || wPrev.blockedByControl;
+      const isBlocked = !wPrev.canCast || wPrev.blockedByRoot || wPrev.blockedByControl;
       const fillRgb = isBlocked ? '239, 68, 68' : '74, 222, 128';
       const strokeRgb = isBlocked ? '248, 113, 113' : '74, 222, 128';
 
@@ -5597,7 +5600,7 @@ function drawSkillShapePreview(
     case 'E': {
       // 猎风印羽：1:1 真实普攻触达半径 + 对空/攻城车金钻破甲高亮 + 满额高血菱形标注
       const ePrev = computeWindplumeEPreview(hero, latestView.units);
-      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
+      const eDisabled = !ePrev.canCast || !ePrev.unlocked || ePrev.blockedByControl;
       const specialSet = new Set(ePrev.specialPenTargetIds);
       const capSet = new Set(ePrev.highHpCapTargetIds);
       ctx2d.strokeStyle = eDisabled
@@ -5634,7 +5637,7 @@ function drawSkillShapePreview(
     case 'R': {
       // 长风贯岳：1:1 860×140 穿透走廊 + 450 码远狙 +20% 分界线 + 目标/远狙钻锁 + 12 级顺风带流线
       const rPrev = computeWindplumeRPreview(hero, latestView.units, worldTarget);
-      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      const rDisabled = !rPrev.canCast || !rPrev.unlocked || rPrev.blockedByControl;
       const ang = Math.atan2(rPrev.aimDir.y, rPrev.aimDir.x);
       const bonusSet = new Set(rPrev.bonusTargetIds);
 
@@ -6264,7 +6267,10 @@ function drawWorld(): void {
 
   for (const fx of castVfxList) {
     const fade = 1 - fx.age / fx.duration;
-    const ghostHero = hero ? { ...hero, pos: fx.origin } : undefined;
+    // 历史施法淡出残影代表已成功生效的技能，剥离施法后新增的控制/阵亡状态以防瞬间闪红
+    const ghostHero = hero
+      ? { ...hero, pos: fx.origin, alive: true, hp: Math.max(1, hero.hp), statuses: [] }
+      : undefined;
     if (ghostHero) {
       drawSkillShapePreview(ghostHero, fx.heroId, fx.slot, fx.aimDir, fade, fx.isQ2, fx.targetPos);
       if (fx.slot === 'R' && (fx.heroId === 'windplume' || fx.heroId === 'tidebreaker')) {

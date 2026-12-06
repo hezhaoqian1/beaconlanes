@@ -5638,4 +5638,73 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     });
     expect(shortCardHtml).toContain('还差 500g');
   });
+
+  it('Audit R7-7: surfaces full-bag + goldShortfall on combat-locked recipe quickbuy (0 owned parts) and prep-phase inventory_full CTA/upgrade/catalog hints', () => {
+    const fullBag = [
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+    ];
+
+    // 1) Combat-locked (shopAccessible: false) + 6/6 full-bag + 50g gold viewing 0-component finished item gale_recurve (iron_blade 300g, swift_bowstring 300g -> short 250g each)
+    const lockedFullVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 50,
+      inventory: fullBag,
+      filter: 'all',
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    const lockedDetailHtml = renderShopDetailHtml(lockedFullVm);
+    expect(lockedDetailHtml).toContain('data-testid="recipe-comp-quickbuy-0"');
+    expect(lockedDetailHtml).toContain('>满格·差 250g</button>');
+    expect(lockedDetailHtml).toContain('背包已满（6/6）且还差 250g');
+
+    // Combat-locked + 6/6 full-bag + enough gold (500g >= 300g) -> still flags full-bag, not bare 营市未开
+    const lockedFullRichVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: fullBag,
+      filter: 'all',
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    expect(renderShopDetailHtml(lockedFullRichVm)).toContain('>满格·需腾格</button>');
+
+    // 2) Prep phase (shopAccessible: true) + 6/6 full-bag + 50g gold -> CTA, recipe quickbuy, catalog cardTitle, and basic upgrade badge all disclose goldShortfall
+    const prepFullFinishedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 50,
+      inventory: fullBag,
+      filter: 'all',
+      selectedItemId: 'gale_recurve', // 1150g -> short 1100g
+      shopAccessible: true,
+    });
+    const prepDetailHtml = renderShopDetailHtml(prepFullFinishedVm);
+    expect(prepDetailHtml).toContain('追风反曲弓 · 背包已满（6/6 · 另差 1100g）');
+    expect(prepDetailHtml).toContain('>满格·差 250g</button>');
+
+    const galeEntry = prepFullFinishedVm.filteredItems.find((e) => e.itemId === 'gale_recurve')!;
+    const galeCardHtml = renderCatalogCardHtml(galeEntry, {
+      usedSlots: prepFullFinishedVm.usedSlots,
+      maxSlots: prepFullFinishedVm.maxSlots,
+    });
+    expect(galeCardHtml).toContain('背包已满（6/6）');
+    expect(galeCardHtml).toContain('还差 1100g');
+
+    const prepFullBasicVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 50,
+      inventory: fullBag,
+      filter: 'all',
+      selectedItemId: 'iron_blade',
+      shopAccessible: true,
+    });
+    const basicDetailHtml = renderShopDetailHtml(prepFullBasicVm);
+    expect(basicDetailHtml).toContain('data-testid="upgrade-status-gale_recurve">满格·差 1100g</span>');
+    expect(basicDetailHtml).toContain('另差 1100g');
+  });
 });
