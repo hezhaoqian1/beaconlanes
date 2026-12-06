@@ -23,9 +23,9 @@ export const WAYWEAVER_ACCENT_COLOR = 0xecfccb;
 // ── 被动「经纬余脉」常量 ────────────────────────────────────────────
 export const WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE = 4;
 export const WAYWEAVER_PASSIVE_BONUS_RANGE = 35;
-export const WAYWEAVER_PASSIVE_BASE = 16;
-export const WAYWEAVER_PASSIVE_LEVEL_DAMAGE = 3;
-export const WAYWEAVER_PASSIVE_AP_RATIO = 0.17;
+export const WAYWEAVER_PASSIVE_BASE = 22;
+export const WAYWEAVER_PASSIVE_LEVEL_DAMAGE = 4;
+export const WAYWEAVER_PASSIVE_AP_RATIO = 0.18;
 export const WAYWEAVER_PASSIVE_SPLASH_RADIUS = 120;
 export const WAYWEAVER_PASSIVE_SLOW_MAGNITUDE = 0.2;
 export const WAYWEAVER_PASSIVE_SLOW_TICKS = 2 * SIM_TICK_RATE; // 2.0s = 120 ticks
@@ -95,8 +95,8 @@ export const WAYWEAVER_R_SHRED_TICKS = Math.round(4.5 * SIM_TICK_RATE); // 270 t
 export const WAYWEAVER_R_AURA_INTERVAL_TICKS = 30; // 0.5s
 export const WAYWEAVER_R_PULSE_INTERVAL_TICKS = SIM_TICK_RATE; // 1.0s
 export const WAYWEAVER_R_AURA_REFRESH_TICKS = 38;
-export const WAYWEAVER_R_PULSE_BASE_BY_RANK: readonly number[] = Object.freeze([20, 30]);
-export const WAYWEAVER_R_PULSE_AP_RATIO = 0.1;
+export const WAYWEAVER_R_PULSE_BASE_BY_RANK: readonly number[] = Object.freeze([28, 36]);
+export const WAYWEAVER_R_PULSE_AP_RATIO = 0.11;
 export const WAYWEAVER_R_ALLY_AS_BY_RANK: readonly number[] = Object.freeze([0.25, 0.32]);
 export const WAYWEAVER_R_ALLY_HASTE = 0.22;
 export const WAYWEAVER_R_ENEMY_SLOW = 0.3;
@@ -1548,7 +1548,7 @@ export function castWayweaverSkill(
     const dir = resolveAimDirection(hero, center);
     hero.facing = Math.atan2(dir.y, dir.x);
 
-    const damage = (skill.baseValues[rankIdx] ?? 44) + (skill.apRatio ?? 0.52) * ap;
+    const damage = (skill.baseValues[rankIdx] ?? 62) + (skill.apRatio ?? 0.6) * ap;
     const rootTicks =
       WAYWEAVER_Q_ROOT_TICKS_BY_RANK[
         clampValue(rankIdx, 0, WAYWEAVER_Q_ROOT_TICKS_BY_RANK.length - 1)
@@ -1599,7 +1599,7 @@ export function castWayweaverSkill(
     const dir = resolveAimDirection(hero, center);
     hero.facing = Math.atan2(dir.y, dir.x);
 
-    const totalDmg = (skill.baseValues[rankIdx] ?? 70) + (skill.apRatio ?? 0.49) * ap;
+    const totalDmg = (skill.baseValues[rankIdx] ?? 100) + (skill.apRatio ?? 0.56) * ap;
     const pulseDamage = totalDmg / WAYWEAVER_W_TOTAL_PULSES;
     const allyAsBonus =
       WAYWEAVER_W_ALLY_AS_BY_RANK[
@@ -1661,7 +1661,7 @@ export function castWayweaverSkill(
       mapWidth,
       mapHeight,
     );
-    const damage = (skill.baseValues[rankIdx] ?? 48) + (skill.apRatio ?? 0.34) * ap;
+    const damage = (skill.baseValues[rankIdx] ?? 68) + (skill.apRatio ?? 0.4) * ap;
 
     ctx.emitEvent({
       type: 'skill_cast',
@@ -1772,13 +1772,13 @@ export function castWayweaverSkill(
   const dir = resolveAimDirection(hero, center);
   hero.facing = Math.atan2(dir.y, dir.x);
 
-  const impactDamage = (skill.baseValues[rankIdx] ?? 94) + (skill.apRatio ?? 0.44) * ap;
+  const impactDamage = (skill.baseValues[rankIdx] ?? 135) + (skill.apRatio ?? 0.48) * ap;
   const clampedRankIdx = clampValue(rankIdx, 0, WAYWEAVER_R_ROOT_TICKS_BY_RANK.length - 1);
   const rootTicks = WAYWEAVER_R_ROOT_TICKS_BY_RANK[clampedRankIdx] ?? WAYWEAVER_R_ROOT_TICKS_BY_RANK[0]!;
   const shredRatio = WAYWEAVER_R_SHRED_RATIO_BY_RANK[clampedRankIdx] ?? 0.18;
   const shredMinFlat = WAYWEAVER_R_SHRED_MIN_FLAT_BY_RANK[clampedRankIdx] ?? 10;
   const pulseDamage =
-    (WAYWEAVER_R_PULSE_BASE_BY_RANK[clampedRankIdx] ?? 20) + WAYWEAVER_R_PULSE_AP_RATIO * ap;
+    (WAYWEAVER_R_PULSE_BASE_BY_RANK[clampedRankIdx] ?? 28) + WAYWEAVER_R_PULSE_AP_RATIO * ap;
   const allyAsBonus = WAYWEAVER_R_ALLY_AS_BY_RANK[clampedRankIdx] ?? 0.25;
   const burstOnExpire = rankIdx >= 1;
 
@@ -2334,10 +2334,10 @@ export function computeWayweaverRPreview(
     const pulseBase =
       WAYWEAVER_R_PULSE_BASE_BY_RANK[
         clampValue(rankIdx, 0, WAYWEAVER_R_PULSE_BASE_BY_RANK.length - 1)
-      ] ?? 20;
+      ] ?? 28;
     pulseTotalDamage = (pulseBase + WAYWEAVER_R_PULSE_AP_RATIO * ap) * pulseCount;
     if (burstsOnExpire) {
-      const impactDamage = (skill.baseValues[rankIdx] ?? 94) + (skill.apRatio ?? 0.44) * ap;
+      const impactDamage = (skill.baseValues[rankIdx] ?? 135) + (skill.apRatio ?? 0.48) * ap;
       expiryBurstDamage = impactDamage * WAYWEAVER_R_LV12_EXPIRY_RATIO;
     }
   }

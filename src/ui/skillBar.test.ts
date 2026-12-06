@@ -2145,8 +2145,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       },
       wayweaver: {
         tone: 'magic',
-        snippet: '织星梭魔伤：16 + 3×等级 + 17% 法强',
-        estimate: '当前 Lv.12 织星梭约 78（税前） · 受控目标削10%双抗',
+        snippet: '织星梭魔伤：22 + 4×等级 + 18% 法强',
+        estimate: '当前 Lv.12 织星梭约 97（税前） · 受控目标削10%双抗',
       },
     };
 
@@ -2447,7 +2447,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
 
     expect(wwVm.slots.find((s) => s.slot === 'W')!.activeBuffSeconds).toBeCloseTo(3.4, 2);
     expect(wwVm.slots.find((s) => s.slot === 'R')!.activeBuffSeconds).toBeCloseTo(2.9, 2);
-    expect(renderSkillBarTooltipHtml(wwVm, 'P')).toContain('织星梭约 83');
+    expect(renderSkillBarTooltipHtml(wwVm, 'P')).toContain('织星梭约 102');
     expect(renderSkillBarTooltipHtml(wwVm, 'Q')).toContain('135码禁锢1.1/1.35/1.6s');
     expect(renderSkillBarTooltipHtml(wwVm, 'W')).toContain('每跳约');
     expect(renderSkillBarTooltipHtml(wwVm, 'E')).toContain('聚束牵引65码');
@@ -2946,9 +2946,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         abilityPower: 100,
       }),
     )!;
-    // Lv6 4 pulses: (20 + 10) * 4 = 120
+    // Lv6 4 pulses: (28 + 11) * 4 = 156
     expect(renderSkillBarTooltipHtml(wwLv6, 'R')).toContain('4.5s4跳阵压');
-    expect(renderSkillBarTooltipHtml(wwLv6, 'R')).toContain('4跳阵压总伤约 120');
+    expect(renderSkillBarTooltipHtml(wwLv6, 'R')).toContain('4跳阵压总伤约 156');
 
     const wwLv12 = buildSkillBarViewModel(
       makeHeroUnit({
@@ -2959,9 +2959,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         abilityPower: 200,
       }),
     )!;
-    // Lv12 4 pulses: (30 + 20) * 4 = 200
+    // Lv12 4 pulses: (36 + 22) * 4 = 232
     const wwLv12R = renderSkillBarTooltipHtml(wwLv12, 'R');
-    expect(wwLv12R).toContain('4跳阵压总伤约 200');
+    expect(wwLv12R).toContain('4跳阵压总伤约 232');
     expect(wwLv12R).toContain('12级收束再震约');
 
     // 4. Nightswallow R: Lv6 shows Feather opener total without Lv12 stun; Lv12 adds 0.8s stun
