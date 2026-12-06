@@ -3009,4 +3009,238 @@ describe('SoundEngine', () => {
     expect(ultCtx.oscillators.length).toBe(oscAfterShatter);
     ultEngine.dispose();
   });
+
+  it('synthesizes prep_countdown (with pitch scaling & invalid pitch fallback) and ult_ready with cooldown, voice-cap, mute/0% & 8kHz guards', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // 1. prep_countdown: 2-voice triangle + octave sine, ascending pitch scaling (0.94 -> 1.02 -> 1.14), 0.35s cooldown
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const noise0 = fakeCtx.bufferSources.length;
+    expect(engine.triggerAlertCue('prep_countdown', 60, 0.94)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 2);
+    expect(fakeCtx.bufferSources.length).toBe(noise0);
+
+    const tick3Body = fakeCtx.oscillators[osc0];
+    const tick3Overtone = fakeCtx.oscillators[osc0 + 1];
+    expect(tick3Body.type).toBe('triangle');
+    expect(tick3Overtone.type).toBe('sine');
+    expect(tick3Body.frequency.history[0].value).toBeCloseTo(880 * 0.94, 4);
+    expect(tick3Body.frequency.history[1].value).toBeCloseTo(792 * 0.94, 4);
+    expect(tick3Overtone.frequency.history[0].value).toBeCloseTo(1760 * 0.94, 4);
+    expect(tick3Body.stoppedAt!).toBeLessThanOrEqual(1.0 + 0.13 + 1e-6);
+    expect(tick3Overtone.stoppedAt!).toBeLessThanOrEqual(1.0 + 0.13 + 1e-6);
+
+    // Within 0.35s cooldown -> throttled with zero leaked oscillators
+    fakeCtx.currentTime = 1.2;
+    expect(engine.triggerAlertCue('prep_countdown', 72, 1.02)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 2);
+
+    // Past 0.35s cooldown -> pitch 1.02 and 1.14 scale strictly upward
+    fakeCtx.currentTime = 1.4;
+    expect(engine.triggerAlertCue('prep_countdown', 84, 1.02)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 4);
+    const tick2Body = fakeCtx.oscillators[osc0 + 2];
+    const tick2Overtone = fakeCtx.oscillators[osc0 + 3];
+    expect(tick2Body.frequency.history[0].value).toBeCloseTo(880 * 1.02, 4);
+    expect(tick2Overtone.frequency.history[0].value).toBeCloseTo(1760 * 1.02, 4);
+    expect(tick2Body.frequency.history[0].value).toBeGreaterThan(
+      tick3Body.frequency.history[0].value,
+    );
+
+    fakeCtx.currentTime = 1.8;
+    expect(engine.triggerAlertCue('prep_countdown', 108, 1.14)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 6);
+    const tick1Body = fakeCtx.oscillators[osc0 + 4];
+    const tick1Overtone = fakeCtx.oscillators[osc0 + 5];
+    expect(tick1Body.frequency.history[0].value).toBeCloseTo(880 * 1.14, 4);
+    expect(tick1Overtone.frequency.history[0].value).toBeCloseTo(1760 * 1.14, 4);
+    expect(tick1Body.frequency.history[0].value).toBeGreaterThan(
+      tick2Body.frequency.history[0].value,
+    );
+
+    // Omitted / invalid pitch values (undefined, NaN, 0, negative, +/-Infinity) safely fall back to 1.0; out-of-range positive pitches clamp to [0.5, 2.0]
+    const invalidPitches: ReadonlyArray<number | undefined> = [
+      undefined,
+      Number.NaN,
+      0,
+      -1.5,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ];
+    for (let i = 0; i < invalidPitches.length; i++) {
+      fakeCtx.currentTime = 2.2 + i * 0.4;
+      const before = fakeCtx.oscillators.length;
+      expect(engine.triggerAlertCue('prep_countdown', 132 + i * 24, invalidPitches[i])).toBe(true);
+      expect(fakeCtx.oscillators.length).toBe(before + 2);
+      expect(fakeCtx.oscillators[before].frequency.history[0].value).toBeCloseTo(880, 4);
+      expect(fakeCtx.oscillators[before + 1].frequency.history[0].value).toBeCloseTo(1760, 4);
+    }
+
+    fakeCtx.currentTime = 4.6;
+    const beforeLowClamp = fakeCtx.oscillators.length;
+    expect(engine.triggerAlertCue('prep_countdown', 276, 0.1)).toBe(true);
+    expect(fakeCtx.oscillators[beforeLowClamp].frequency.history[0].value).toBeCloseTo(440, 4);
+    expect(fakeCtx.oscillators[beforeLowClamp + 1].frequency.history[0].value).toBeCloseTo(880, 4);
+
+    fakeCtx.currentTime = 5.1;
+    const beforeHighClamp = fakeCtx.oscillators.length;
+    expect(engine.triggerAlertCue('prep_countdown', 306, 5.0)).toBe(true);
+    expect(fakeCtx.oscillators[beforeHighClamp].frequency.history[0].value).toBeCloseTo(1760, 4);
+    expect(fakeCtx.oscillators[beforeHighClamp + 1].frequency.history[0].value).toBeCloseTo(
+      3520,
+      4,
+    );
+
+    // 2. ult_ready: 3-voice warm E4 + ascending E5 -> B5 star-chime, 0.36s duration, 0.6s cooldown
+    fakeCtx.currentTime = 5.6;
+    const oscBeforeUlt = fakeCtx.oscillators.length;
+    const noiseBeforeUlt = fakeCtx.bufferSources.length;
+    expect(engine.triggerAlertCue('ult_ready', 336)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeUlt + 3);
+    expect(fakeCtx.bufferSources.length).toBe(noiseBeforeUlt);
+
+    const ultBed = fakeCtx.oscillators[oscBeforeUlt];
+    const ultRoot = fakeCtx.oscillators[oscBeforeUlt + 1];
+    const ultFifth = fakeCtx.oscillators[oscBeforeUlt + 2];
+    expect(ultBed.type).toBe('triangle');
+    expect(ultRoot.type).toBe('sine');
+    expect(ultFifth.type).toBe('sine');
+    expect(ultBed.frequency.history[0].value).toBeCloseTo(329.63, 2);
+    expect(ultRoot.frequency.history[0].value).toBeCloseTo(659.25, 2);
+    expect(ultFifth.frequency.history[0].value).toBeCloseTo(987.77, 2);
+    expect(ultRoot.startedAt!).toBeGreaterThan(ultBed.startedAt!);
+    expect(ultFifth.startedAt!).toBeGreaterThan(ultRoot.startedAt!);
+    expect(ultFifth.stoppedAt!).toBeLessThanOrEqual(5.6 + 0.36 + 1e-6);
+
+    // Within 0.6s cooldown -> throttled; past 0.6s -> fires again
+    fakeCtx.currentTime = 5.9;
+    expect(engine.triggerAlertCue('ult_ready', 354)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeUlt + 3);
+
+    fakeCtx.currentTime = 6.25;
+    expect(engine.triggerAlertCue('ult_ready', 375)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeUlt + 6);
+
+    // 3. Mute, 0% volume, dispose & suspended AudioContext guards silence both cues without polluting cooldown
+    const oscBeforeSilence = fakeCtx.oscillators.length;
+    engine.setMuted(true);
+    fakeCtx.currentTime = 7.5;
+    expect(engine.triggerAlertCue('prep_countdown', 450, 1.02)).toBe(false);
+    expect(engine.triggerAlertCue('ult_ready', 450)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeSilence);
+
+    engine.setMuted(false);
+    engine.setVolumePct(0);
+    fakeCtx.currentTime = 8.5;
+    expect(engine.triggerAlertCue('prep_countdown', 510, 1.14)).toBe(false);
+    expect(engine.triggerAlertCue('ult_ready', 510)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeSilence);
+
+    engine.setVolumePct(100);
+    engine.dispose();
+    fakeCtx.currentTime = 9.5;
+    expect(engine.triggerAlertCue('prep_countdown', 570, 1.0)).toBe(false);
+    expect(engine.triggerAlertCue('ult_ready', 570)).toBe(false);
+
+    const suspendedCtx = new FakeAudioContext();
+    suspendedCtx.autoRunOnResume = false;
+    const suspendedEngine = new SoundEngine({
+      createAudioContext: () => suspendedCtx as unknown as AudioContext,
+    });
+    suspendedEngine.unlock();
+    suspendedCtx.currentTime = 1.0;
+    expect(suspendedEngine.triggerAlertCue('prep_countdown', 60, 0.94)).toBe(false);
+    expect(suspendedEngine.triggerAlertCue('ult_ready', 60)).toBe(false);
+    expect(suspendedCtx.oscillators).toHaveLength(0);
+    suspendedCtx.state = 'running';
+    expect(suspendedEngine.triggerAlertCue('prep_countdown', 61, 0.94)).toBe(true);
+    expect(suspendedEngine.triggerAlertCue('ult_ready', 61)).toBe(true);
+    expect(suspendedCtx.oscillators).toHaveLength(5);
+    suspendedEngine.dispose();
+
+    // 4. HARD_VOICE_CAP (14) blocks both cues while saturated, then permits them once voices finish
+    const capCtx = new FakeAudioContext();
+    const capEngine = new SoundEngine({
+      createAudioContext: () => capCtx as unknown as AudioContext,
+    });
+    capEngine.unlock();
+    capCtx.currentTime = 1.0;
+    const fourteenFillers: readonly AlertAudioCueKind[] = [
+      'boss_spawned',
+      'beast_awakened',
+      'beacon_under_attack',
+      'hero_revived',
+      'item_lifeline_proc',
+      'item_unyielding_proc',
+      'lane_leak',
+      'sanctuary_clutch_save',
+      'ironwall_r_cast',
+      'ironwall_r_detonate',
+      'altar_ally_captured',
+      'altar_enemy_captured',
+      'nightswallow_r_execute',
+      'boss_crown_shatter',
+    ];
+    for (let i = 0; i < fourteenFillers.length; i++) {
+      expect(capEngine.triggerAlertCue(fourteenFillers[i], 60 + i)).toBe(true);
+    }
+    capCtx.currentTime = 1.1;
+    const oscAtCap = capCtx.oscillators.length;
+    expect(capEngine.triggerAlertCue('prep_countdown', 66, 1.02)).toBe(false);
+    expect(capEngine.triggerAlertCue('ult_ready', 66)).toBe(false);
+    expect(capCtx.oscillators.length).toBe(oscAtCap);
+
+    capCtx.currentTime = 3.0;
+    expect(capEngine.triggerAlertCue('prep_countdown', 180, 1.14)).toBe(true);
+    expect(capEngine.triggerAlertCue('ult_ready', 180)).toBe(true);
+    expect(capCtx.oscillators.length).toBe(oscAtCap + 5);
+    capEngine.dispose();
+
+    // 5. 8kHz low-sample-rate safety across countdown pitches (including max clamped 2.0) and ult_ready
+    const lowRateCtx = new FakeAudioContext(8000);
+    const lowRateEngine = new SoundEngine({
+      createAudioContext: () => lowRateCtx as unknown as AudioContext,
+    });
+    lowRateEngine.unlock();
+
+    const lowRatePitches = [0.94, 1.02, 1.14, 2.0];
+    for (let i = 0; i < lowRatePitches.length; i++) {
+      lowRateCtx.currentTime = 1.0 + i * 0.5;
+      expect(lowRateEngine.triggerAlertCue('prep_countdown', 60 + i * 30, lowRatePitches[i])).toBe(
+        true,
+      );
+    }
+    lowRateCtx.currentTime = 4.0;
+    expect(lowRateEngine.triggerAlertCue('ult_ready', 240)).toBe(true);
+    expect(lowRateCtx.oscillators).toHaveLength(lowRatePitches.length * 2 + 3);
+    expect(lowRateCtx.bufferSources).toHaveLength(0);
+
+    for (const osc of lowRateCtx.oscillators) {
+      expect(osc.startedAt).not.toBeNull();
+      expect(osc.stoppedAt).not.toBeNull();
+      expect(osc.stoppedAt!).toBeGreaterThan(osc.startedAt!);
+      expect(osc.frequency.history.length).toBeGreaterThan(0);
+      for (const rec of osc.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(20);
+        expect(rec.value).toBeLessThanOrEqual(3800);
+      }
+      expect(() => osc.onended?.()).not.toThrow();
+      expect(osc.disconnected).toBe(true);
+    }
+    expect(lowRateCtx.filters.length).toBeGreaterThan(0);
+    for (const filter of lowRateCtx.filters) {
+      expect(filter.frequency.history.length).toBeGreaterThan(0);
+      for (const rec of filter.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(40);
+        expect(rec.value).toBeLessThanOrEqual(3600);
+      }
+    }
+
+    lowRateEngine.dispose();
+  });
 });

@@ -21,8 +21,27 @@ import {
   getBattlefieldMapConfig,
   TWIN_ALTAR_SPEC,
 } from '../sim/lanes/map.ts';
+import {
+  isRiftCaller,
+  isSpireHexer,
+} from '../sim/lanes/units.ts';
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
-import type { ItemPassivesHudSnapshot } from '../sim/heroes/hooks.ts';
+import {
+  AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
+  AMBUSH_EDGE_HP_THRESHOLD,
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  LIFELINE_BASTION_HP_THRESHOLD,
+  LIFELINE_BASTION_SHIELD_BASE,
+  LIFELINE_BASTION_SHIELD_HP_RATIO,
+  SPELLBLADE_VERSE_AP_RATIO,
+  SPELLBLADE_VERSE_BASE_DAMAGE,
+  TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
+  TRIPLE_VOLLEY_CURRENT_HP_RATIO,
+  TRIPLE_VOLLEY_HIT_INTERVAL,
+  UNYIELDING_MEND_HEAL_HP_RATIO,
+  heroHasItemPassive,
+  type ItemPassivesHudSnapshot,
+} from '../sim/items/passives.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
@@ -118,6 +137,12 @@ export interface MinimapSkillRangePreview {
   readonly colorHex: string;
   readonly aoeRadius?: number;
   readonly targetPos?: Vec2 | null;
+}
+
+export interface ItemPassivesLiveStats {
+  readonly maxHp?: number;
+  readonly abilityPower?: number;
+  readonly hasEmberBlessing?: boolean;
 }
 
 export interface MinimapProjection {
@@ -259,8 +284,36 @@ const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
 
 const SKILL_SLOTS: readonly SkillSlot[] = ['Q', 'W', 'E', 'R'];
 const SKILL_REJECT_FLASH_MS = 220;
+const SKILL_READY_FLASH_TICKS = Math.round(0.48 * SIM_TICK_RATE);
+const SKILL_ULT_READY_FLASH_TICKS = Math.round(0.72 * SIM_TICK_RATE);
 const PLAYER_STATUS_MAX_PILLS = 5;
 const SHIELD_ACTIVE_EPSILON = 1e-9;
+
+function formatPercentRatio(ratio: number): string {
+  const pct = Math.round(ratio * 10000) / 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
+}
+
+const LIFELINE_HP_THRESHOLD_PCT = formatPercentRatio(LIFELINE_BASTION_HP_THRESHOLD);
+const UNYIELDING_HEAL_PCT = formatPercentRatio(UNYIELDING_MEND_HEAL_HP_RATIO);
+const EMBER_BLESSING_BONUS_PCT = formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS);
+const TRIPLE_VOLLEY_HP_PCT = formatPercentRatio(TRIPLE_VOLLEY_CURRENT_HP_RATIO);
+const AMBUSH_HP_THRESHOLD_PCT = formatPercentRatio(AMBUSH_EDGE_HP_THRESHOLD);
+const AMBUSH_BONUS_PCT = formatPercentRatio(AMBUSH_EDGE_BONUS_DAMAGE_RATIO);
+
+function isMinimapPriorityEnemy(u: UnitState): boolean {
+  if (u.kind !== 'minion' || u.team !== 'enemy') {
+    return false;
+  }
+  return (
+    isSpireHexer(u) ||
+    isRiftCaller(u) ||
+    u.minionArchetype === 'elite' ||
+    u.eliteAffix !== undefined ||
+    u.minionArchetype === 'siege' ||
+    u.minionArchetype === 'bomber'
+  );
+}
 
 interface PlayerStatusMeta {
   readonly kind: StatusEffectKind;
@@ -525,7 +578,7 @@ const HUD_CSS = `
   top: 14px;
   right: 14px;
   min-width: 274px;
-  max-width: 318px;
+  max-width: 326px;
   padding: 8px 11px;
   display: flex;
   flex-direction: column;
@@ -535,13 +588,15 @@ const HUD_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 .bl-hud-wave-label {
   font-size: 15px;
   font-weight: 700;
   color: #f8e9c4;
   letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .bl-hud-phase-pill {
   font-size: 12px;
@@ -551,11 +606,36 @@ const HUD_CSS = `
   border: 1px solid rgba(242, 184, 75, 0.55);
   background: rgba(242, 184, 75, 0.14);
   color: #ffd87d;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .bl-hud-phase-pill.is-wave {
   border-color: rgba(182, 114, 255, 0.65);
   background: rgba(124, 52, 206, 0.28);
   color: #e4c2ff;
+}
+.bl-hud-phase-pill.is-wave.is-cleanup {
+  border-color: rgba(94, 234, 180, 0.72);
+  background: linear-gradient(90deg, rgba(18, 72, 62, 0.48), rgba(66, 56, 20, 0.44));
+  color: #d8ffea;
+  box-shadow: 0 0 10px rgba(84, 224, 172, 0.22);
+}
+@keyframes bl-prep-urgent-pulse {
+  0%, 100% {
+    border-color: rgba(255, 184, 77, 0.84);
+    box-shadow: 0 0 0 1px rgba(255, 184, 77, 0.36), 0 0 10px rgba(245, 166, 35, 0.28);
+  }
+  50% {
+    border-color: #ffd479;
+    box-shadow: 0 0 0 1.5px rgba(255, 206, 102, 0.72), 0 0 14px rgba(245, 166, 35, 0.52);
+  }
+}
+.bl-hud-phase-pill.is-prep-urgent {
+  border-color: #ffb84d;
+  background: rgba(196, 114, 20, 0.3);
+  color: #ffe8ad;
+  animation: bl-prep-urgent-pulse 0.85s ease-in-out infinite;
 }
 .bl-hud-stats-row {
   display: flex;
@@ -1014,6 +1094,44 @@ const HUD_CSS = `
 }
 .bl-hud-skill-card.is-ult {
   border-color: rgba(242, 184, 75, 0.92);
+}
+@keyframes bl-skill-ready-shimmer {
+  0% {
+    border-color: #fff2b8;
+    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 0 1.5px rgba(255, 228, 138, 0.9), 0 0 18px rgba(242, 184, 75, 0.72);
+  }
+  45% {
+    border-color: #ffe399;
+    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 0 1px rgba(255, 224, 128, 0.65), 0 0 14px rgba(242, 184, 75, 0.45);
+  }
+  100% {
+    border-color: rgba(242, 184, 75, 0.82);
+    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 12px rgba(242, 184, 75, 0.22);
+  }
+}
+@keyframes bl-skill-ult-ready-shimmer {
+  0% {
+    border-color: #fff7cf;
+    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 0 2px rgba(255, 232, 148, 0.95), 0 0 24px rgba(242, 184, 75, 0.85), 0 0 12px rgba(126, 252, 232, 0.36);
+  }
+  45% {
+    border-color: #ffe69e;
+    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 0 1.5px rgba(255, 224, 130, 0.75), 0 0 18px rgba(242, 184, 75, 0.58);
+  }
+  100% {
+    border-color: rgba(242, 184, 75, 0.92);
+    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 12px rgba(242, 184, 75, 0.24);
+  }
+}
+.bl-hud-skill-card.is-just-ready:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd) {
+  border-color: #ffe8a3;
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 0 1.5px rgba(255, 228, 138, 0.85), 0 0 18px rgba(242, 184, 75, 0.66);
+  animation: bl-skill-ready-shimmer 480ms ease-out forwards;
+}
+.bl-hud-skill-card.is-ult.is-just-ready:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd) {
+  border-color: #fff3c4;
+  box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 0 2px rgba(255, 232, 148, 0.92), 0 0 24px rgba(242, 184, 75, 0.82), 0 0 10px rgba(126, 252, 232, 0.32);
+  animation: bl-skill-ult-ready-shimmer 720ms ease-out forwards;
 }
 .bl-hud-skill-card.is-just-unlocked {
   border-color: #8bf7d0;
@@ -2984,6 +3102,7 @@ interface SkillCardRefs {
   lastOnCdOrLocked: boolean | null;
   lastOom: boolean | null;
   lastJustUnlocked: boolean | null;
+  lastJustReady: boolean | null;
   lastFreeRecast: boolean | null;
   lastCcLocked: boolean | null;
   lastCcOverlay: boolean | null;
@@ -3026,6 +3145,24 @@ interface OnboardingStepRowRefs {
   check: HTMLSpanElement;
   text: HTMLSpanElement;
   keyEl: HTMLSpanElement;
+}
+
+interface MutableItemPassivesSnapshot {
+  hasLifelineBastion: boolean;
+  lifelineReady: boolean;
+  lifelineCooldownRemainingSeconds: number;
+  hasUnyieldingMend: boolean;
+  unyieldingReady: boolean;
+  unyieldingCooldownRemainingSeconds: number;
+  hasSpellbladeVerse: boolean;
+  spellbladeReady: boolean;
+  spellbladeCooldownRemainingSeconds: number;
+  hasTripleVolley: boolean;
+  tripleVolleyHits: number;
+  tripleVolleyInterval: number;
+  hasAmbushEdge: boolean;
+  ambushReady: boolean;
+  ambushCooldownRemainingSeconds: number;
 }
 
 const TIER_FULL_NAMES: Readonly<Record<TowerTier, string>> = {
@@ -3094,6 +3231,8 @@ export class M0Hud {
   private readonly minimapTowers: UnitState[] = [];
   private readonly minimapHeroes: UnitState[] = [];
   private readonly minimapMajorUnits: UnitState[] = [];
+  private readonly minimapPriorityEnemies: UnitState[] = [];
+  private readonly minimapChannelingIds = new Set<EntityId>();
   private readonly minimapAllyCoords: number[] = [];
   private readonly minimapEnemyCoords: number[] = [];
   private minimapStaticCanvas: HTMLCanvasElement | null = null;
@@ -3120,6 +3259,29 @@ export class M0Hud {
   private readonly heroManaTextEl: HTMLDivElement;
   private readonly itemPassivesEl: HTMLDivElement;
   private readonly itemPassivePills: readonly HTMLSpanElement[];
+  private readonly lastItemPassivesScratch: MutableItemPassivesSnapshot = {
+    hasLifelineBastion: false,
+    lifelineReady: false,
+    lifelineCooldownRemainingSeconds: 0,
+    hasUnyieldingMend: false,
+    unyieldingReady: false,
+    unyieldingCooldownRemainingSeconds: 0,
+    hasSpellbladeVerse: false,
+    spellbladeReady: false,
+    spellbladeCooldownRemainingSeconds: 0,
+    hasTripleVolley: false,
+    tripleVolleyHits: 0,
+    tripleVolleyInterval: TRIPLE_VOLLEY_HIT_INTERVAL,
+    hasAmbushEdge: false,
+    ambushReady: false,
+    ambushCooldownRemainingSeconds: 0,
+  };
+  private readonly lastItemPassivesNums = new Float64Array(11);
+  private hasLastItemPassivesSnapshot = false;
+  private lastItemPassivesUsedExplicitStats = false;
+  private playerMaxHp = Number.NaN;
+  private playerAbilityPower = Number.NaN;
+  private playerHasEmberBlessing = false;
   private lastItemPassivesKey = '';
   private itemPassivesVisible = false;
   private readonly playerStatusesEl: HTMLDivElement;
@@ -3247,6 +3409,12 @@ export class M0Hud {
     E: -1,
     R: -1,
   };
+  private readonly skillReadyFlashUntilTick: Record<SkillSlot, number> = {
+    Q: -1,
+    W: -1,
+    E: -1,
+    R: -1,
+  };
   private readonly skillRejectTimers: Record<
     SkillSlot,
     ReturnType<typeof setTimeout> | number | null
@@ -3271,6 +3439,8 @@ export class M0Hud {
   private lastWaveLabel = '';
   private lastPhaseText = '';
   private lastPhaseIsWave: boolean | null = null;
+  private lastPhaseIsCleanup: boolean | null = null;
+  private lastPhaseIsPrepUrgent: boolean | null = null;
   private lastGoldText = '';
   private lastKdaText = '';
   private currentBeaconPos: Vec2 | null = null;
@@ -3505,6 +3675,7 @@ export class M0Hud {
     this.waveLabelEl.textContent = '第 1 / 5 波';
     this.phasePillEl = document.createElement('span');
     this.phasePillEl.className = 'bl-hud-phase-pill';
+    this.phasePillEl.dataset.testid = 'hud-phase-pill';
     this.phasePillEl.textContent = '备战';
     waveRow.append(this.waveLabelEl, this.phasePillEl);
 
@@ -3916,6 +4087,7 @@ export class M0Hud {
         lastOnCdOrLocked: null,
         lastOom: null,
         lastJustUnlocked: null,
+        lastJustReady: null,
         lastFreeRecast: null,
         lastCcLocked: null,
         lastCcOverlay: null,
@@ -4478,6 +4650,10 @@ export class M0Hud {
       refs.manaBadge.textContent = `${spec.manaCost}`;
       refs.lastFreeRecast = false;
       refs.button.classList.remove('is-free-recast');
+      this.prevCooldownTicks[spec.slot] = 0;
+      this.skillReadyFlashUntilTick[spec.slot] = -1;
+      refs.lastJustReady = false;
+      refs.button.classList.remove('is-just-ready');
       this.observedMaxCdTicks[spec.slot] = Math.round(spec.fallbackCooldownSec * SIM_TICK_RATE);
     }
   }
@@ -4522,7 +4698,9 @@ export class M0Hud {
       clearTimeout(prevTimer);
       this.skillRejectTimers[slot] = null;
     }
-    refs.button.classList.remove('is-reject-oom', 'is-reject-cc', 'is-reject-cd');
+    this.skillReadyFlashUntilTick[slot] = -1;
+    refs.lastJustReady = false;
+    refs.button.classList.remove('is-just-ready', 'is-reject-oom', 'is-reject-cc', 'is-reject-cd');
     refs.button.classList.add(rejectClass);
     this.skillRejectTimers[slot] = setTimeout(() => {
       this.skillRejectTimers[slot] = null;
@@ -4574,6 +4752,8 @@ export class M0Hud {
     this.lastRebuildBtnText = '';
     this.lastRebuildBtnTitle = '';
     this.minimapFrameSkip = 0;
+    this.minimapPriorityEnemies.length = 0;
+    this.minimapChannelingIds.clear();
     this.minimapSkillRangeActive = false;
     this.minimapSkillRangeHasTarget = false;
     this.endMinimapDrag(false);
@@ -4585,9 +4765,21 @@ export class M0Hud {
     this.beaconBlockEl.classList.remove('is-under-attack');
     this.lastObservedTick = 0;
     this.lastObservedPhase = 'prep';
+    this.lastPhaseText = '';
+    this.lastPhaseIsWave = null;
+    this.lastPhaseIsCleanup = null;
+    this.lastPhaseIsPrepUrgent = null;
+    this.phasePillEl.textContent = '备战';
+    this.phasePillEl.classList.remove('is-wave', 'is-cleanup', 'is-prep-urgent');
     this.lastTopRightActionStateKey = '';
     this.lastLaneChromeStateKey = '';
+    this.hasLastItemPassivesSnapshot = false;
+    this.lastItemPassivesUsedExplicitStats = false;
+    this.playerMaxHp = Number.NaN;
+    this.playerAbilityPower = Number.NaN;
+    this.playerHasEmberBlessing = false;
     this.lastItemPassivesKey = '';
+    this.lastItemPassivesNums.fill(-999);
     this.itemPassivesVisible = false;
     this.itemPassivesEl.classList.remove('is-visible');
     for (let i = 0; i < this.itemPassivePills.length; i++) {
@@ -4638,6 +4830,7 @@ export class M0Hud {
       this.prevCooldownTicks[slot] = 0;
       this.prevSkillLocked[slot] = null;
       this.skillUnlockFlashUntilTick[slot] = -1;
+      this.skillReadyFlashUntilTick[slot] = -1;
       const cardRef = this.skillCards[slot];
       cardRef.freeCastOverride = false;
       cardRef.nameOverride = null;
@@ -4653,6 +4846,8 @@ export class M0Hud {
       cardRef.button.classList.remove('is-free-recast');
       cardRef.lastJustUnlocked = null;
       cardRef.button.classList.remove('is-just-unlocked');
+      cardRef.lastJustReady = null;
+      cardRef.button.classList.remove('is-just-ready');
       cardRef.lastReady = null;
       cardRef.lastOnCdOrLocked = null;
       cardRef.lastOom = null;
@@ -5018,7 +5213,10 @@ export class M0Hud {
     this.minimapFrameSkip = 0;
   }
 
-  setItemPassivesSnapshot(snapshot: ItemPassivesHudSnapshot | null): void {
+  setItemPassivesSnapshot(
+    snapshot: ItemPassivesHudSnapshot | null,
+    liveStats?: ItemPassivesLiveStats,
+  ): void {
     if (this.destroyed) {
       return;
     }
@@ -5030,6 +5228,8 @@ export class M0Hud {
         !snapshot.hasTripleVolley &&
         !snapshot.hasAmbushEdge)
     ) {
+      this.hasLastItemPassivesSnapshot = false;
+      this.lastItemPassivesUsedExplicitStats = false;
       if (this.lastItemPassivesKey !== 'hidden' || this.itemPassivesVisible) {
         this.lastItemPassivesKey = 'hidden';
         this.itemPassivesVisible = false;
@@ -5044,23 +5244,181 @@ export class M0Hud {
       return;
     }
 
-    const lifeCd = Math.max(0, Math.ceil(snapshot.lifelineCooldownRemainingSeconds));
-    const unyieldCd = Math.max(0, Math.ceil(snapshot.unyieldingCooldownRemainingSeconds));
+    const scratch = this.lastItemPassivesScratch;
+    scratch.hasLifelineBastion = snapshot.hasLifelineBastion;
+    scratch.lifelineReady = snapshot.lifelineReady;
+    scratch.lifelineCooldownRemainingSeconds = snapshot.lifelineCooldownRemainingSeconds;
+    scratch.hasUnyieldingMend = snapshot.hasUnyieldingMend;
+    scratch.unyieldingReady = snapshot.unyieldingReady;
+    scratch.unyieldingCooldownRemainingSeconds = snapshot.unyieldingCooldownRemainingSeconds;
+    scratch.hasSpellbladeVerse = snapshot.hasSpellbladeVerse;
+    scratch.spellbladeReady = snapshot.spellbladeReady;
+    scratch.spellbladeCooldownRemainingSeconds = snapshot.spellbladeCooldownRemainingSeconds;
+    scratch.hasTripleVolley = snapshot.hasTripleVolley;
+    scratch.tripleVolleyHits = snapshot.tripleVolleyHits;
+    scratch.tripleVolleyInterval = snapshot.tripleVolleyInterval;
+    scratch.hasAmbushEdge = snapshot.hasAmbushEdge;
+    scratch.ambushReady = snapshot.ambushReady;
+    scratch.ambushCooldownRemainingSeconds = snapshot.ambushCooldownRemainingSeconds;
+    this.hasLastItemPassivesSnapshot = true;
+    this.lastItemPassivesUsedExplicitStats = liveStats !== undefined;
+
+    this.renderItemPassives(scratch, liveStats);
+  }
+
+  private updateItemPassivePill(
+    idx: number,
+    active: boolean,
+    stateClass: 'is-ready' | 'is-armed' | 'is-cd',
+    text: string,
+    title: string,
+  ): void {
+    const pill = this.itemPassivePills[idx];
+    if (!active) {
+      pill.className = 'bl-hud-item-passive-pill is-hidden';
+      pill.textContent = '';
+      pill.title = '';
+      return;
+    }
+    pill.className = `bl-hud-item-passive-pill ${stateClass}`;
+    pill.textContent = text;
+    pill.title = title;
+  }
+
+  private renderItemPassives(
+    snapshot: ItemPassivesHudSnapshot,
+    explicitLiveStats?: ItemPassivesLiveStats,
+  ): void {
+    const safeLifeCdRaw = Number.isFinite(snapshot.lifelineCooldownRemainingSeconds)
+      ? snapshot.lifelineCooldownRemainingSeconds
+      : 0;
+    const lifeCd = Math.max(0, Math.ceil(safeLifeCdRaw));
+    const safeUnyieldCdRaw = Number.isFinite(snapshot.unyieldingCooldownRemainingSeconds)
+      ? snapshot.unyieldingCooldownRemainingSeconds
+      : 0;
+    const unyieldCd = Math.max(0, Math.ceil(safeUnyieldCdRaw));
+    const safeSpellCdRaw = Number.isFinite(snapshot.spellbladeCooldownRemainingSeconds)
+      ? snapshot.spellbladeCooldownRemainingSeconds
+      : 0;
     const spellCdTenths =
-      snapshot.spellbladeCooldownRemainingSeconds > 0
-        ? Math.max(1, Math.ceil(snapshot.spellbladeCooldownRemainingSeconds * 10))
-        : 0;
+      safeSpellCdRaw > 0 ? Math.max(1, Math.ceil(safeSpellCdRaw * 10)) : 0;
+    const spellCdBucket =
+      spellCdTenths >= 10 ? Math.ceil(spellCdTenths / 10) * 10 : spellCdTenths;
+    const safeAmbushCdRaw = Number.isFinite(snapshot.ambushCooldownRemainingSeconds)
+      ? snapshot.ambushCooldownRemainingSeconds
+      : 0;
+    const ambushCd = Math.max(0, Math.ceil(safeAmbushCdRaw));
+    const safeIntervalRaw = Number.isFinite(snapshot.tripleVolleyInterval)
+      ? snapshot.tripleVolleyInterval
+      : TRIPLE_VOLLEY_HIT_INTERVAL;
+    const interval = Math.max(2, Math.floor(safeIntervalRaw));
+    const safeHitsRaw = Number.isFinite(snapshot.tripleVolleyHits)
+      ? snapshot.tripleVolleyHits
+      : 0;
+    const hits = Math.max(0, Math.min(interval - 1, Math.floor(safeHitsRaw)));
+
+    let rawMaxHp: number | undefined;
+    let rawAp: number | undefined;
+    let hasEmberBlessing: boolean;
+    if (explicitLiveStats !== undefined) {
+      const safeStats =
+        typeof explicitLiveStats === 'object' && explicitLiveStats !== null
+          ? explicitLiveStats
+          : undefined;
+      rawMaxHp = safeStats?.maxHp;
+      rawAp = safeStats?.abilityPower;
+      hasEmberBlessing = Boolean(safeStats?.hasEmberBlessing);
+    } else {
+      rawMaxHp = this.playerMaxHp;
+      rawAp = this.playerAbilityPower;
+      hasEmberBlessing = this.playerHasEmberBlessing;
+    }
+
+    const hasValidAp =
+      typeof rawAp === 'number' && Number.isFinite(rawAp) && rawAp >= 0;
+    const hasValidMaxHp =
+      typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0;
+    const emberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1;
+
+    const lifelineEst =
+      snapshot.hasLifelineBastion && hasValidMaxHp
+        ? Math.round(
+            (LIFELINE_BASTION_SHIELD_BASE + rawMaxHp! * LIFELINE_BASTION_SHIELD_HP_RATIO) *
+              emberMult,
+          )
+        : null;
+    const mendEst =
+      snapshot.hasUnyieldingMend && hasValidMaxHp
+        ? Math.round(rawMaxHp! * UNYIELDING_MEND_HEAL_HP_RATIO * emberMult)
+        : null;
+    const spellbladeEst =
+      snapshot.hasSpellbladeVerse && hasValidAp
+        ? Math.round(SPELLBLADE_VERSE_BASE_DAMAGE + rawAp! * SPELLBLADE_VERSE_AP_RATIO)
+        : null;
+
+    const lifelineIsReady = snapshot.lifelineReady && lifeCd <= 0;
+    const unyieldingIsReady = snapshot.unyieldingReady && unyieldCd <= 0;
+    const ambushIsReady = snapshot.ambushReady && ambushCd <= 0;
+
+    // Zero-allocation 60Hz fast-path diff before constructing string signature or touching DOM
+    const k0 = !snapshot.hasLifelineBastion ? -2 : lifelineIsReady ? -1 : lifeCd;
+    const k1 = lifelineEst ?? -1;
+    const k2 = lifelineEst !== null && hasEmberBlessing ? 1 : 0;
+    const k3 = !snapshot.hasUnyieldingMend ? -2 : unyieldingIsReady ? -1 : unyieldCd;
+    const k4 = mendEst ?? -1;
+    const k5 = mendEst !== null && hasEmberBlessing ? 1 : 0;
+    const k6 = !snapshot.hasSpellbladeVerse
+      ? -2
+      : snapshot.spellbladeReady
+        ? -1
+        : spellCdBucket;
+    const k7 = spellbladeEst ?? -1;
+    const k8 = snapshot.hasTripleVolley ? hits : -2;
+    const k9 = snapshot.hasTripleVolley ? interval : -2;
+    const k10 = !snapshot.hasAmbushEdge ? -2 : ambushIsReady ? -1 : ambushCd;
+
+    const nums = this.lastItemPassivesNums;
+    if (
+      this.lastItemPassivesKey !== '' &&
+      this.lastItemPassivesKey !== 'hidden' &&
+      nums[0] === k0 &&
+      nums[1] === k1 &&
+      nums[2] === k2 &&
+      nums[3] === k3 &&
+      nums[4] === k4 &&
+      nums[5] === k5 &&
+      nums[6] === k6 &&
+      nums[7] === k7 &&
+      nums[8] === k8 &&
+      nums[9] === k9 &&
+      nums[10] === k10
+    ) {
+      return;
+    }
+    nums[0] = k0;
+    nums[1] = k1;
+    nums[2] = k2;
+    nums[3] = k3;
+    nums[4] = k4;
+    nums[5] = k5;
+    nums[6] = k6;
+    nums[7] = k7;
+    nums[8] = k8;
+    nums[9] = k9;
+    nums[10] = k10;
+
     const spellCdText =
       spellCdTenths >= 10
         ? `${Math.ceil(spellCdTenths / 10)}s`
         : spellCdTenths > 0
           ? `${(spellCdTenths / 10).toFixed(1)}s`
           : '';
-    const ambushCd = Math.max(0, Math.ceil(snapshot.ambushCooldownRemainingSeconds));
-    const interval = Math.max(2, Math.floor(snapshot.tripleVolleyInterval));
-    const hits = Math.max(0, Math.min(interval - 1, Math.floor(snapshot.tripleVolleyHits)));
-
-    const nextKey = `${snapshot.hasLifelineBastion ? (snapshot.lifelineReady ? 'R' : lifeCd) : '-'}|${snapshot.hasUnyieldingMend ? (snapshot.unyieldingReady ? 'R' : unyieldCd) : '-'}|${snapshot.hasSpellbladeVerse ? (snapshot.spellbladeReady ? 'A' : spellCdText || 'R') : '-'}|${snapshot.hasTripleVolley ? `${hits}/${interval}` : '-'}|${snapshot.hasAmbushEdge ? (snapshot.ambushReady ? 'R' : ambushCd) : '-'}`;
+    const lifeEstKey =
+      lifelineEst !== null ? `${lifelineEst}${hasEmberBlessing ? 'e' : ''}` : '-';
+    const mendEstKey =
+      mendEst !== null ? `${mendEst}${hasEmberBlessing ? 'e' : ''}` : '-';
+    const spellEstKey = spellbladeEst !== null ? `${spellbladeEst}` : '-';
+    const nextKey = `${snapshot.hasLifelineBastion ? `${lifelineIsReady ? 'R' : lifeCd}:${lifeEstKey}` : '-'}|${snapshot.hasUnyieldingMend ? `${unyieldingIsReady ? 'R' : unyieldCd}:${mendEstKey}` : '-'}|${snapshot.hasSpellbladeVerse ? `${snapshot.spellbladeReady ? 'A' : spellCdText || 'R'}:${spellEstKey}` : '-'}|${snapshot.hasTripleVolley ? `${hits}/${interval}` : '-'}|${snapshot.hasAmbushEdge ? (ambushIsReady ? 'R' : ambushCd) : '-'}`;
     if (nextKey === this.lastItemPassivesKey) {
       return;
     }
@@ -5071,44 +5429,59 @@ export class M0Hud {
       this.playerStatusesEl.classList.add('has-item-passives');
     }
 
-    const updatePill = (
-      idx: number,
-      active: boolean,
-      stateClass: 'is-ready' | 'is-armed' | 'is-cd',
-      text: string,
-      title: string,
-    ): void => {
-      const pill = this.itemPassivePills[idx];
-      if (!active) {
-        pill.className = 'bl-hud-item-passive-pill is-hidden';
-        pill.textContent = '';
-        pill.title = '';
-        return;
-      }
-      pill.className = `bl-hud-item-passive-pill ${stateClass}`;
-      pill.textContent = text;
-      pill.title = title;
-    };
+    const emberSuffix = hasEmberBlessing ? `，含祝祷+${EMBER_BLESSING_BONUS_PCT}` : '';
+    const lifelineTitle = lifelineIsReady
+      ? lifelineEst !== null
+        ? `星磐卫盾「镇岳」：血量跌破 ${LIFELINE_HP_THRESHOLD_PCT} 自动触发护盾（当前约 ${lifelineEst}${emberSuffix}）`
+        : `星磐卫盾「镇岳」：血量跌破 ${LIFELINE_HP_THRESHOLD_PCT} 自动触发护盾`
+      : lifelineEst !== null
+        ? `星磐卫盾「镇岳」冷却中（剩余 ${lifeCd}s · 就绪护盾约 ${lifelineEst}${emberSuffix}）`
+        : `星磐卫盾「镇岳」冷却中（剩余 ${lifeCd}s）`;
 
-    updatePill(
+    const unyieldingTitle = unyieldingIsReady
+      ? mendEst !== null
+        ? `坚韧战袍「不屈」：受控或吃重击自动回复 ${UNYIELDING_HEAL_PCT} 最大生命（当前约 ${mendEst}${emberSuffix}）`
+        : `坚韧战袍「不屈」：受控或吃重击自动回复 ${UNYIELDING_HEAL_PCT} 最大生命`
+      : mendEst !== null
+        ? `坚韧战袍「不屈」冷却中（剩余 ${unyieldCd}s · 就绪回血约 ${mendEst}${emberSuffix}）`
+        : `坚韧战袍「不屈」冷却中（剩余 ${unyieldCd}s）`;
+
+    const spellbladeTitle = snapshot.spellbladeReady
+      ? spellbladeEst !== null
+        ? `编年星典「连章」：下次普攻附带额外魔法爆发（当前约 ${spellbladeEst} 税前魔伤）`
+        : '编年星典「连章」：下次普攻附带额外魔法爆发'
+      : spellCdText
+        ? spellbladeEst !== null
+          ? `编年星典「连章」冷却中（剩余 ${spellCdText} · 下次触发约 ${spellbladeEst} 税前魔伤）`
+          : `编年星典「连章」冷却中（剩余 ${spellCdText}）`
+        : spellbladeEst !== null
+          ? `编年星典「连章」：施放技能后强化下次普攻（当前约 ${spellbladeEst} 税前魔伤）`
+          : '编年星典「连章」：施放技能后强化下次普攻';
+
+    const volleyArmed = hits >= interval - 1;
+    const volleyTitle = volleyArmed
+      ? `追风反曲弓「连矢」：下一箭触发 ${TRIPLE_VOLLEY_HP_PCT} 当前生命物理附伤（单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）`
+      : `追风反曲弓「连矢」普攻计数：${hits}/${interval}（满 ${interval} 箭触发 ${TRIPLE_VOLLEY_HP_PCT} 当前生命物理附伤，单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）`;
+
+    const ambushTitle = ambushIsReady
+      ? `暗夜穿云刺「绝影」：对 >${AMBUSH_HP_THRESHOLD_PCT} 血精英/首领/巨兽首击 +${AMBUSH_BONUS_PCT} 爆发`
+      : `暗夜穿云刺「绝影」冷却中（剩余 ${ambushCd}s · 对 >${AMBUSH_HP_THRESHOLD_PCT} 血精英/首领/巨兽首击 +${AMBUSH_BONUS_PCT} 爆发）`;
+
+    this.updateItemPassivePill(
       0,
       snapshot.hasLifelineBastion,
-      snapshot.lifelineReady ? 'is-ready' : 'is-cd',
-      snapshot.lifelineReady ? '镇岳 就绪' : `镇岳 ${lifeCd}s`,
-      snapshot.lifelineReady
-        ? '星磐卫盾·镇岳：受致命伤自动触发救命护盾（已就绪）'
-        : `星磐卫盾·镇岳：护盾冷却中（剩余 ${lifeCd}s）`,
+      lifelineIsReady ? 'is-ready' : 'is-cd',
+      lifelineIsReady ? '镇岳 就绪' : `镇岳 ${lifeCd}s`,
+      lifelineTitle,
     );
-    updatePill(
+    this.updateItemPassivePill(
       1,
       snapshot.hasUnyieldingMend,
-      snapshot.unyieldingReady ? 'is-ready' : 'is-cd',
-      snapshot.unyieldingReady ? '不屈 就绪' : `不屈 ${unyieldCd}s`,
-      snapshot.unyieldingReady
-        ? '坚韧战袍·不屈：受控自动回血（已就绪）'
-        : `坚韧战袍·不屈：回血冷却中（剩余 ${unyieldCd}s）`,
+      unyieldingIsReady ? 'is-ready' : 'is-cd',
+      unyieldingIsReady ? '不屈 就绪' : `不屈 ${unyieldCd}s`,
+      unyieldingTitle,
     );
-    updatePill(
+    this.updateItemPassivePill(
       2,
       snapshot.hasSpellbladeVerse,
       snapshot.spellbladeReady ? 'is-armed' : spellCdText ? 'is-cd' : 'is-ready',
@@ -5117,30 +5490,21 @@ export class M0Hud {
         : spellCdText
           ? `连章 ${spellCdText}`
           : '连章 待发',
-      snapshot.spellbladeReady
-        ? '编年星典·连章：下一次普攻附带额外法术爆发！'
-        : spellCdText
-          ? `编年星典·连章：触发冷却中（剩余 ${spellCdText}）`
-          : '编年星典·连章：施放技能后强化下一次普攻',
+      spellbladeTitle,
     );
-    const volleyArmed = hits >= interval - 1;
-    updatePill(
+    this.updateItemPassivePill(
       3,
       snapshot.hasTripleVolley,
       volleyArmed ? 'is-armed' : 'is-ready',
       volleyArmed ? '✦连矢 下击' : `连矢 ${hits}/${interval}`,
-      volleyArmed
-        ? '追风反曲弓·连矢：下一次普攻触发额外连发！'
-        : `追风反曲弓·连矢计数：${hits}/${interval}（满 ${interval} 击触发额外连发）`,
+      volleyTitle,
     );
-    updatePill(
+    this.updateItemPassivePill(
       4,
       snapshot.hasAmbushEdge,
-      snapshot.ambushReady ? 'is-armed' : 'is-cd',
-      snapshot.ambushReady ? '绝影 就绪' : `绝影 ${ambushCd}s`,
-      snapshot.ambushReady
-        ? '暗夜穿云刺·绝影：下次先手攻击附带爆发伤害（已就绪）'
-        : `暗夜穿云刺·绝影：先手冷却中（剩余 ${ambushCd}s）`,
+      ambushIsReady ? 'is-armed' : 'is-cd',
+      ambushIsReady ? '绝影 就绪' : `绝影 ${ambushCd}s`,
+      ambushTitle,
     );
   }
 
@@ -5365,6 +5729,7 @@ export class M0Hud {
     let beaconUnit: UnitState | null = null;
     let activeBoss: UnitState | null = null;
     let activeBeast: UnitState | null = null;
+    let aliveEnemyCount = 0;
     let maxBeastBuffTicks = 0;
     let damagedTower: UnitState | null = null;
     let worstTowerRatio = Infinity;
@@ -5385,6 +5750,9 @@ export class M0Hud {
         activeBoss = u;
       } else if (u.kind === 'beast' && u.alive && activeBeast === null) {
         activeBeast = u;
+      }
+      if (u.alive && u.team === 'enemy' && u.kind !== 'beast') {
+        aliveEnemyCount += 1;
       }
       if (u.alive && u.team === 'ally' && (u.kind === 'hero' || u.kind === 'tower')) {
         for (let s = 0; s < u.statuses.length; s++) {
@@ -5446,6 +5814,47 @@ export class M0Hud {
       }
     }
 
+    if (playerHero !== null) {
+      const nextMaxHp =
+        typeof playerHero.maxHp === 'number' &&
+        Number.isFinite(playerHero.maxHp) &&
+        playerHero.maxHp > 0
+          ? playerHero.maxHp
+          : Number.NaN;
+      const nextAp =
+        typeof playerHero.abilityPower === 'number' &&
+        Number.isFinite(playerHero.abilityPower) &&
+        playerHero.abilityPower >= 0
+          ? playerHero.abilityPower
+          : Number.NaN;
+      const nextEmber = heroHasItemPassive(playerHero, 'ember_blessing');
+      const maxHpChanged =
+        nextMaxHp !== this.playerMaxHp &&
+        !(Number.isNaN(nextMaxHp) && Number.isNaN(this.playerMaxHp));
+      const apChanged =
+        nextAp !== this.playerAbilityPower &&
+        !(Number.isNaN(nextAp) && Number.isNaN(this.playerAbilityPower));
+      if (maxHpChanged || apChanged || nextEmber !== this.playerHasEmberBlessing) {
+        this.playerMaxHp = nextMaxHp;
+        this.playerAbilityPower = nextAp;
+        this.playerHasEmberBlessing = nextEmber;
+        if (this.hasLastItemPassivesSnapshot && !this.lastItemPassivesUsedExplicitStats) {
+          this.renderItemPassives(this.lastItemPassivesScratch, undefined);
+        }
+      }
+    } else if (
+      !Number.isNaN(this.playerMaxHp) ||
+      !Number.isNaN(this.playerAbilityPower) ||
+      this.playerHasEmberBlessing
+    ) {
+      this.playerMaxHp = Number.NaN;
+      this.playerAbilityPower = Number.NaN;
+      this.playerHasEmberBlessing = false;
+      if (this.hasLastItemPassivesSnapshot && !this.lastItemPassivesUsedExplicitStats) {
+        this.renderItemPassives(this.lastItemPassivesScratch, undefined);
+      }
+    }
+
     this.updateTopRight(
       view,
       beaconUnit,
@@ -5455,6 +5864,7 @@ export class M0Hud {
       rebuildWaitingTower,
       towers,
       alerts,
+      aliveEnemyCount,
     );
     this.updateDoctrineRow(view);
     this.updateLanePillsAndEdgeAlerts(view, alerts, viewport);
@@ -5514,6 +5924,8 @@ export class M0Hud {
     this.minimapTowers.length = 0;
     this.minimapHeroes.length = 0;
     this.minimapMajorUnits.length = 0;
+    this.minimapPriorityEnemies.length = 0;
+    this.minimapChannelingIds.clear();
     this.minimapAllyCoords.length = 0;
     this.minimapEnemyCoords.length = 0;
     this.minimapStaticCanvas = null;
@@ -5583,6 +5995,7 @@ export class M0Hud {
     rebuildWaitingTower: UnitState | null,
     towers: readonly UnitState[],
     alerts: Readonly<Record<LaneId, LaneAlertStatus>>,
+    aliveEnemyCount: number,
   ): void {
     const waveLabel = `第 ${view.wave} / ${view.maxWaves} 波`;
     if (waveLabel !== this.lastWaveLabel) {
@@ -5590,15 +6003,26 @@ export class M0Hud {
       this.waveLabelEl.textContent = waveLabel;
     }
 
-    const secLeft = Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE));
+    const rawRemainingTicks = Number.isFinite(view.phaseRemainingTicks)
+      ? view.phaseRemainingTicks
+      : 0;
+    const secLeft = Math.max(0, Math.ceil(rawRemainingTicks / SIM_TICK_RATE));
     let phaseText: string;
     let phaseIsWave: boolean;
+    let phaseIsCleanup = false;
+    let phaseIsPrepUrgent = false;
     if (view.phase === 'prep') {
       phaseText = `备战 ${secLeft}s`;
       phaseIsWave = false;
+      phaseIsPrepUrgent = secLeft >= 1 && secLeft <= 3;
     } else if (view.phase === 'wave') {
-      phaseText = '夜潮来袭';
       phaseIsWave = true;
+      if (secLeft > 0) {
+        phaseText = `余 ${aliveEnemyCount} 敌 · 下批 ${secLeft}s`;
+      } else {
+        phaseText = `清缴 · 余 ${aliveEnemyCount} 敌`;
+        phaseIsCleanup = true;
+      }
     } else if (view.phase === 'victory') {
       phaseText = '守垣凯旋';
       phaseIsWave = false;
@@ -5613,6 +6037,14 @@ export class M0Hud {
     if (phaseIsWave !== this.lastPhaseIsWave) {
       this.lastPhaseIsWave = phaseIsWave;
       this.phasePillEl.classList.toggle('is-wave', phaseIsWave);
+    }
+    if (phaseIsCleanup !== this.lastPhaseIsCleanup) {
+      this.lastPhaseIsCleanup = phaseIsCleanup;
+      this.phasePillEl.classList.toggle('is-cleanup', phaseIsCleanup);
+    }
+    if (phaseIsPrepUrgent !== this.lastPhaseIsPrepUrgent) {
+      this.lastPhaseIsPrepUrgent = phaseIsPrepUrgent;
+      this.phasePillEl.classList.toggle('is-prep-urgent', phaseIsPrepUrgent);
     }
 
     const goldText = `金币 ${Math.floor(view.economy.gold)}`;
@@ -6611,9 +7043,32 @@ export class M0Hud {
       const onCdOrLocked = onCd || isLocked;
       const isOom = canAct && !isLocked && !onCd && insufficientMana;
 
+      const readyFlashDurationTicks =
+        slot === 'R' ? SKILL_ULT_READY_FLASH_TICKS : SKILL_READY_FLASH_TICKS;
+      const canShimmerReady = isReady && !justUnlocked && !isFreeRecast;
+      if (canShimmerReady && prevTicks > 0 && cdTicks === 0 && Number.isFinite(tick)) {
+        this.skillReadyFlashUntilTick[slot] = tick + readyFlashDurationTicks;
+      } else if (!canShimmerReady) {
+        this.skillReadyFlashUntilTick[slot] = -1;
+      }
+      const flashUntil = this.skillReadyFlashUntilTick[slot];
+      const justReady =
+        canShimmerReady &&
+        Number.isFinite(tick) &&
+        flashUntil >= 0 &&
+        tick < flashUntil &&
+        flashUntil - tick <= readyFlashDurationTicks;
+      if (!justReady && flashUntil >= 0) {
+        this.skillReadyFlashUntilTick[slot] = -1;
+      }
+
       if (isReady !== refs.lastReady) {
         refs.lastReady = isReady;
         refs.button.classList.toggle('is-ready', isReady);
+      }
+      if (justReady !== refs.lastJustReady) {
+        refs.lastJustReady = justReady;
+        refs.button.classList.toggle('is-just-ready', justReady);
       }
       if (onCdOrLocked !== refs.lastOnCdOrLocked) {
         refs.lastOnCdOrLocked = onCdOrLocked;
@@ -7998,9 +8453,20 @@ export class M0Hud {
       ctx.fill();
     }
 
-    // Active allied tactical sanctuaries & Wayweaver rally flags (underneath units/towers for clarity)
+    // Active allied tactical sanctuaries & Wayweaver rally flags (underneath units/towers for clarity),
+    // and collect actively channeling high-threat enemy caster IDs ("蚀塔咏唱" / "唤潮裂隙") in the same pass.
+    const channelingIds = this.minimapChannelingIds ?? new Set<EntityId>();
+    channelingIds.clear();
     for (let i = 0; i < view.zones.length; i++) {
       const z = view.zones[i];
+      if (
+        Number.isFinite(z.remainingTicks) &&
+        z.remainingTicks > 0 &&
+        z.team === 'enemy' &&
+        (z.label === '蚀塔咏唱' || z.label === '唤潮裂隙')
+      ) {
+        channelingIds.add(z.sourceId);
+      }
       const style = classifyMinimapTacticalZone(z);
       if (!style || !Number.isFinite(z.pos.x) || !Number.isFinite(z.pos.y)) {
         continue;
@@ -8069,15 +8535,17 @@ export class M0Hud {
       }
     }
 
-    // Draw units in clear visual priority: batched minions -> boss/beast -> towers -> beacon -> heroes
+    // Draw units in clear visual priority: batched minions -> priority enemy threats -> boss/beast -> towers -> beacon -> heroes
     const towers = this.minimapTowers;
     const heroes = this.minimapHeroes;
     const majorUnits = this.minimapMajorUnits;
+    const priorityEnemies = this.minimapPriorityEnemies ?? [];
     const allyMinionCoords = this.minimapAllyCoords;
     const enemyMinionCoords = this.minimapEnemyCoords;
     towers.length = 0;
     heroes.length = 0;
     majorUnits.length = 0;
+    priorityEnemies.length = 0;
     allyMinionCoords.length = 0;
     enemyMinionCoords.length = 0;
     let beacon: UnitState | null = null;
@@ -8103,12 +8571,14 @@ export class M0Hud {
         majorUnits.push(u);
       } else if (u.team === 'ally') {
         allyMinionCoords.push(mapX(u.pos.x), mapY(u.pos.y));
+      } else if (isMinimapPriorityEnemy(u)) {
+        priorityEnemies.push(u);
       } else {
         enemyMinionCoords.push(mapX(u.pos.x), mapY(u.pos.y));
       }
     }
 
-    // Two batched fillRect passes for minions (fast even at 300+ units)
+    // Two batched fillRect passes for ordinary minions (fast even at 300+ units)
     if (allyMinionCoords.length > 0) {
       ctx.fillStyle = '#39d5bd';
       for (let i = 0; i < allyMinionCoords.length; i += 2) {
@@ -8119,6 +8589,92 @@ export class M0Hud {
       ctx.fillStyle = '#c763ff';
       for (let i = 0; i < enemyMinionCoords.length; i += 2) {
         ctx.fillRect(enemyMinionCoords[i] - 1.8, enemyMinionCoords[i + 1] - 1.8, 3.6, 3.6);
+      }
+    }
+    // Layered high-threat enemy minions above ordinary purple dots (below Boss crown):
+    // 1) Elite / Splitter Elite / Siege / Bomber: 5px amber/magenta diamond
+    // 2) Idle Spire-Hexer / Rift-Caller: luminous violet-white diamond
+    // 3) Actively channeling Spire-Hexer / Rift-Caller: pulsing #ff3b5c danger ring + bright white core diamond
+    if (priorityEnemies.length > 0) {
+      for (let i = 0; i < priorityEnemies.length; i++) {
+        const u = priorityEnemies[i];
+        if (isSpireHexer(u) || isRiftCaller(u)) {
+          continue;
+        }
+        if (!Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
+          continue;
+        }
+        const mx = mapX(u.pos.x);
+        const my = mapY(u.pos.y);
+        const isMagentaThreat = u.minionArchetype === 'bomber' || u.eliteAffix === 'splitter';
+        ctx.fillStyle = isMagentaThreat ? '#f45bff' : '#ffaa3b';
+        ctx.strokeStyle = isMagentaThreat ? '#ffe0f7' : '#fff0c2';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - 2.5);
+        ctx.lineTo(mx + 2.5, my);
+        ctx.lineTo(mx, my + 2.5);
+        ctx.lineTo(mx - 2.5, my);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      for (let i = 0; i < priorityEnemies.length; i++) {
+        const u = priorityEnemies[i];
+        if ((!isSpireHexer(u) && !isRiftCaller(u)) || channelingIds.has(u.id)) {
+          continue;
+        }
+        if (!Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
+          continue;
+        }
+        const mx = mapX(u.pos.x);
+        const my = mapY(u.pos.y);
+        ctx.fillStyle = '#c084fc';
+        ctx.strokeStyle = '#f8f0ff';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - 3.2);
+        ctx.lineTo(mx + 3.2, my);
+        ctx.lineTo(mx, my + 3.2);
+        ctx.lineTo(mx - 3.2, my);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (let i = 0; i < priorityEnemies.length; i++) {
+        const u = priorityEnemies[i];
+        if ((!isSpireHexer(u) && !isRiftCaller(u)) || !channelingIds.has(u.id)) {
+          continue;
+        }
+        if (!Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
+          continue;
+        }
+        const mx = mapX(u.pos.x);
+        const my = mapY(u.pos.y);
+        ctx.fillStyle = `rgba(255, 59, 92, ${(0.22 + pulse * 0.24).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(mx, my, 4.8 + pulse * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ff3b5c';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(mx, my, 5.4 + pulse * 3.4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#ff3b5c';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - 3.5);
+        ctx.lineTo(mx + 3.5, my);
+        ctx.lineTo(mx, my + 3.5);
+        ctx.lineTo(mx - 3.5, my);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
       }
     }
     for (let i = 0; i < majorUnits.length; i++) {

@@ -378,6 +378,8 @@ export class BattleScene extends Phaser.Scene {
   private prevPlayerHeroAlive = true;
   private prevLifelineArmed = false;
   private prevUnyieldingArmed = false;
+  private lastPrepCountdownSec: number | null = null;
+  private prevPlayerUltCdTicks = 0;
 
   private camFocusX = 600;
   private camFocusY = 860;
@@ -496,6 +498,8 @@ export class BattleScene extends Phaser.Scene {
     this.prevPlayerHeroAlive = true;
     this.prevLifelineArmed = false;
     this.prevUnyieldingArmed = false;
+    this.lastPrepCountdownSec = null;
+    this.prevPlayerUltCdTicks = 0;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -791,6 +795,10 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
+    if (steps > 0) {
+      this.syncBattlePacingAudio(this.latestView);
+    }
+
     if (
       !this.matchRecorded &&
       (this.latestView.phase === 'victory' || this.latestView.phase === 'defeat')
@@ -928,6 +936,8 @@ export class BattleScene extends Phaser.Scene {
     this.prevPlayerHeroAlive = true;
     this.prevLifelineArmed = false;
     this.prevUnyieldingArmed = false;
+    this.lastPrepCountdownSec = null;
+    this.prevPlayerUltCdTicks = 0;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -1122,6 +1132,8 @@ export class BattleScene extends Phaser.Scene {
       this.hud.setOnboardingInitiallyDismissed?.(true);
     }
     this.paused = false;
+    this.lastPrepCountdownSec = null;
+    this.prevPlayerUltCdTicks = 0;
     this.hud.reset();
     this.prepCamp.reset();
     this.liveScoreboard?.reset();
@@ -1214,6 +1226,48 @@ export class BattleScene extends Phaser.Scene {
     this.prevLifelineArmed = playerHero.alive && snap.hasLifelineBastion && snap.lifelineReady;
     this.prevUnyieldingArmed = playerHero.alive && snap.hasUnyieldingMend && snap.unyieldingReady;
     this.hud.setItemPassivesSnapshot?.(snap);
+  }
+
+  private syncBattlePacingAudio(view: SimWorldView): void {
+    if (this.cleanedUp || this.paused) {
+      return;
+    }
+
+    // 1. Prep-phase final 3-second ascending countdown (audible even when PrepCamp is open)
+    if (view.phase === 'prep' && Number.isFinite(view.phaseRemainingTicks)) {
+      const secLeft = Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE);
+      if (secLeft >= 1 && secLeft <= 3) {
+        if (secLeft !== this.lastPrepCountdownSec) {
+          this.lastPrepCountdownSec = secLeft;
+          const pitch = secLeft === 3 ? 0.94 : secLeft === 2 ? 1.02 : 1.14;
+          this.soundEngine?.triggerAlertCue?.('prep_countdown', view.tick, pitch);
+        }
+      } else {
+        this.lastPrepCountdownSec = null;
+      }
+    } else {
+      this.lastPrepCountdownSec = null;
+    }
+
+    // 2. Player hero Ultimate (R) cooldown-ready star-chime (strictly unlocked, alive, >0 -> 0)
+    const hero = this.findPlayerHero(view);
+    if ((view.phase === 'prep' || view.phase === 'wave') && hero && hero.alive) {
+      const rUnlocked = hero.skillRanks
+        ? (hero.skillRanks.R ?? 0) > 0
+        : (hero.level ?? 1) >= (this.activeSkillAimMeta?.R?.unlockLevel ?? 6);
+      const rawUltCd = hero.skillCooldownTicks?.R;
+      if (rawUltCd !== undefined && !Number.isFinite(rawUltCd)) {
+        this.prevPlayerUltCdTicks = 0;
+        return;
+      }
+      const curUltCd = rawUltCd !== undefined && rawUltCd > 0 ? rawUltCd : 0;
+      if (rUnlocked && this.prevPlayerUltCdTicks > 0 && curUltCd === 0) {
+        this.soundEngine?.triggerAlertCue?.('ult_ready', view.tick);
+      }
+      this.prevPlayerUltCdTicks = rUnlocked ? curUltCd : 0;
+    } else {
+      this.prevPlayerUltCdTicks = 0;
+    }
   }
 
   private putCadenceHint(
@@ -2569,6 +2623,8 @@ export class BattleScene extends Phaser.Scene {
 
     this.moveKeys = null;
     this.paused = false;
+    this.lastPrepCountdownSec = null;
+    this.prevPlayerUltCdTicks = 0;
     this.lanePeekHold = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;

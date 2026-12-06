@@ -7,9 +7,15 @@ import {
   type StatusEffect,
   type UnitState,
   type Vec2,
+  type ZoneEffectState,
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import { createHeroSystem, type ItemPassivesHudSnapshot } from '../sim/heroes/hooks.ts';
+import {
+  createMinion,
+  createRiftCallerMinion,
+  createSpireHexerMinion,
+} from '../sim/lanes/units.ts';
 import {
   isSkillBlockedByRoot,
   M0Hud,
@@ -1267,5 +1273,934 @@ describe('M0Hud Skill Bar CC/Fallen Fix & Player Status Capsule Strip', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('syncs all 5 item passive pill hover titles with live AP/maxHp and beacon_censer (+22%) estimates while keeping zero 60Hz DOM writes', () => {
+    const baseView = createWaveWorldView('starspark');
+    const skills = buildHeroSkillSpecs('starspark');
+    const allReadySnap: ItemPassivesHudSnapshot = {
+      hasLifelineBastion: true,
+      lifelineReady: true,
+      lifelineCooldownRemainingSeconds: 0,
+      hasUnyieldingMend: true,
+      unyieldingReady: true,
+      unyieldingCooldownRemainingSeconds: 0,
+      hasSpellbladeVerse: true,
+      spellbladeReady: true,
+      spellbladeCooldownRemainingSeconds: 0,
+      hasTripleVolley: true,
+      tripleVolleyHits: 2,
+      tripleVolleyInterval: 3,
+      hasAmbushEdge: true,
+      ambushReady: true,
+      ambushCooldownRemainingSeconds: 0,
+    };
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body, skills);
+      const passivesBar = body.findFirst((el) => el.dataset.testid === 'hud-item-passives')!;
+      expect(passivesBar).not.toBeNull();
+      const [lifelinePill, unyieldingPill, spellbladePill, volleyPill, ambushPill] =
+        passivesBar.children;
+
+      // 1. Single-arg call before any update() -> clean static fallback matching Slice I6 constants
+      hud.setItemPassivesSnapshot(allReadySnap);
+      expect(passivesBar.classList.contains('is-visible')).toBe(true);
+      expect(lifelinePill.title).toBe('星磐卫盾「镇岳」：血量跌破 35% 自动触发护盾');
+      expect(unyieldingPill.title).toBe('坚韧战袍「不屈」：受控或吃重击自动回复 6% 最大生命');
+      expect(spellbladePill.title).toBe('编年星典「连章」：下次普攻附带额外魔法爆发');
+      expect(volleyPill.title).toContain('4% 当前生命物理附伤');
+      expect(volleyPill.title).toContain('单次上限 85');
+      expect(ambushPill.title).toContain('>70%');
+      expect(ambushPill.title).toContain('+15%');
+      expect(lifelinePill.title).not.toContain('当前约');
+
+      // 2. Explicit 2-arg liveStats (no beacon_censer): AP=200 -> 75; maxHp=2000 -> lifeline 580, mend 120
+      hud.setItemPassivesSnapshot(allReadySnap, {
+        abilityPower: 200,
+        maxHp: 2000,
+        hasEmberBlessing: false,
+      });
+      expect(lifelinePill.title).toContain('当前约 580');
+      expect(lifelinePill.title).not.toContain('含祝祷');
+      expect(unyieldingPill.title).toContain('当前约 120');
+      expect(unyieldingPill.title).not.toContain('含祝祷');
+      expect(spellbladePill.title).toContain('当前约 75 税前魔伤');
+
+      // 3. Non-finite / zero guard on explicit liveStats must never emit NaN or stale estimates
+      hud.setItemPassivesSnapshot(allReadySnap, {
+        abilityPower: Number.NaN,
+        maxHp: 0,
+        hasEmberBlessing: true,
+      });
+      for (const pill of passivesBar.children) {
+        expect(pill.title).not.toContain('NaN');
+        expect(pill.title).not.toContain('当前约');
+      }
+
+      // 4. Single-arg BattleScene flow: update() caches playerHero stats and refreshes titles when equipping beacon_censer
+      hud.setItemPassivesSnapshot(allReadySnap);
+      const baseHeroView = withPlayerHeroPatch(
+        baseView,
+        {
+          maxHp: 2000,
+          hp: 2000,
+          abilityPower: 200,
+          items: ['bastion_aegis', 'warden_mantle', 'chronicle_codex'],
+        },
+        { tick: 130 },
+      );
+      hud.update(baseHeroView, []);
+      expect(lifelinePill.title).toContain('当前约 580');
+      expect(lifelinePill.title).not.toContain('含祝祷');
+      expect(unyieldingPill.title).toContain('当前约 120');
+      expect(spellbladePill.title).toContain('当前约 75 税前魔伤');
+
+      // Equip beacon_censer (+22%): lifeline 580*1.22=707.6->708; mend 120*1.22=146.4->146; spellblade unaffected (75)
+      const censerHeroView = withPlayerHeroPatch(
+        baseView,
+        {
+          maxHp: 2000,
+          hp: 2000,
+          abilityPower: 200,
+          items: ['bastion_aegis', 'warden_mantle', 'chronicle_codex', 'beacon_censer'],
+        },
+        { tick: 131 },
+      );
+      hud.update(censerHeroView, []);
+      expect(lifelinePill.title).toContain('当前约 708，含祝祷+22%');
+      expect(unyieldingPill.title).toContain('当前约 146，含祝祷+22%');
+      expect(spellbladePill.title).toContain('当前约 75 税前魔伤');
+
+      // 5. 60Hz steady-state: repeated setItemPassivesSnapshot + update with unchanged stats => ZERO extra DOM writes
+      const baselineTitleWrites = passivesBar.children.map((p) => p.titleWrites);
+      const baselineTextWrites = passivesBar.children.map((p) => p.textContentWrites);
+      const baselineClassWrites = passivesBar.children.map((p) => p.classNameWrites);
+      const baselineBarClassWrites = passivesBar.classList.writes;
+
+      hud.setItemPassivesSnapshot(allReadySnap);
+      hud.update({ ...censerHeroView, tick: 132 }, []);
+      hud.setItemPassivesSnapshot(allReadySnap);
+      hud.update({ ...censerHeroView, tick: 133 }, []);
+
+      expect(passivesBar.children.map((p) => p.titleWrites)).toEqual(baselineTitleWrites);
+      expect(passivesBar.children.map((p) => p.textContentWrites)).toEqual(baselineTextWrites);
+      expect(passivesBar.children.map((p) => p.classNameWrites)).toEqual(baselineClassWrites);
+      expect(passivesBar.classList.writes).toBe(baselineBarClassWrites);
+
+      // 5b. Selling beacon_censer + stat growth via update() drops +22% suffix and recalculates estimates immediately
+      const soldCenserView = withPlayerHeroPatch(
+        baseView,
+        {
+          maxHp: 2400,
+          hp: 2400,
+          abilityPower: 280,
+          items: ['bastion_aegis', 'warden_mantle', 'chronicle_codex'],
+        },
+        { tick: 134 },
+      );
+      hud.update(soldCenserView, []);
+      expect(lifelinePill.title).toContain('当前约 652');
+      expect(lifelinePill.title).not.toContain('含祝祷');
+      expect(unyieldingPill.title).toContain('当前约 144');
+      expect(unyieldingPill.title).not.toContain('含祝祷');
+      expect(spellbladePill.title).toContain('当前约 95 税前魔伤');
+
+      // 6. Cooldown state + malformed ready-with-cd alignment + counting volley + reset() clearing cached player stats
+      hud.setItemPassivesSnapshot(
+        {
+          ...allReadySnap,
+          lifelineReady: true,
+          lifelineCooldownRemainingSeconds: 9.2,
+        },
+        { abilityPower: 160, maxHp: 1500, hasEmberBlessing: false },
+      );
+      expect(lifelinePill.textContent).toBe('镇岳 10s');
+      expect(lifelinePill.classList.contains('is-cd')).toBe(true);
+      expect(lifelinePill.title).toContain('剩余 10s');
+
+      const coolingSnap: ItemPassivesHudSnapshot = {
+        ...allReadySnap,
+        lifelineReady: false,
+        lifelineCooldownRemainingSeconds: 21.4,
+        unyieldingReady: false,
+        unyieldingCooldownRemainingSeconds: 5.2,
+        spellbladeReady: false,
+        spellbladeCooldownRemainingSeconds: 1.5,
+        tripleVolleyHits: 1,
+        ambushReady: false,
+        ambushCooldownRemainingSeconds: 3.3,
+      };
+      hud.setItemPassivesSnapshot(coolingSnap, {
+        abilityPower: 160,
+        maxHp: 1500,
+        hasEmberBlessing: false,
+      });
+      expect(lifelinePill.title).toContain('剩余 22s');
+      expect(lifelinePill.title).toContain('就绪护盾约 490');
+      expect(unyieldingPill.title).toContain('剩余 6s');
+      expect(unyieldingPill.title).toContain('就绪回血约 90');
+      expect(spellbladePill.title).toContain('剩余 2s');
+      expect(spellbladePill.title).toContain('下次触发约 65 税前魔伤');
+      expect(volleyPill.title).toContain('1/3');
+      expect(volleyPill.title).toContain('单次上限 85');
+      expect(ambushPill.title).toContain('剩余 4s');
+      expect(ambushPill.title).toContain('>70%');
+
+      hud.reset();
+      hud.setItemPassivesSnapshot(allReadySnap);
+      expect(lifelinePill.title).toBe('星磐卫盾「镇岳」：血量跌破 35% 自动触发护盾');
+      expect(lifelinePill.title).not.toContain('当前约');
+
+      hud.destroy();
+    });
+  });
+
+  it('mounts .is-just-ready shimmer on cooldown >0 -> 0 (0.48s normal / 0.72s R) and clears cleanly on expiry, CC, death, and reset()', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const skills = buildHeroSkillSpecs('ironwall');
+
+    withFakeDom(({ head, body }) => {
+      const hud = createTestHud(body, skills);
+      const qBtn = getSkillCard(body, 'Q').button;
+      const wBtn = getSkillCard(body, 'W').button;
+      const rBtn = getSkillCard(body, 'R').button;
+
+      // 1. Put Q and R on cooldown (tick 100); W stays at 0
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 30, W: 0, E: 0, R: 60 } },
+          { tick: 100 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(wBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // 2. Both Q and R transition >0 -> 0 at tick 160 -> both mount .is-just-ready; W stays false
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } },
+          { tick: 160 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(true);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(true);
+      expect(wBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // 3. Exact duration bounds: 0.48s = 29t (tick 188 active, tick 189 expired) vs R 0.72s = 43t (tick 202 active, tick 203 expired)
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } },
+          { tick: 188 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(true);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(true);
+
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } },
+          { tick: 189 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(true);
+
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } },
+          { tick: 202 },
+        ),
+        [],
+      );
+      expect(rBtn.classList.contains('is-just-ready')).toBe(true);
+
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } },
+          { tick: 203 },
+        ),
+        [],
+      );
+      expect(rBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // 4. Stun during >0 -> 0 MUST NOT false-flash; stun arriving mid-shimmer clears immediately
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 12, W: 12, E: 0, R: 0 }, statuses: [] },
+          { tick: 210 },
+        ),
+        [],
+      );
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          {
+            skillCooldownTicks: { Q: 0, W: 12, E: 0, R: 0 },
+            statuses: [makeStatus('stun-cd-end', 'stun', 60)],
+          },
+          { tick: 220 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // Clear stun and let W finish CD -> W flashes; stun mid-flash clears W immediately
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 230 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(wBtn.classList.contains('is-just-ready')).toBe(true);
+
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          {
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+            statuses: [makeStatus('stun-mid-flash', 'stun', 60)],
+          },
+          { tick: 235 },
+        ),
+        [],
+      );
+      expect(wBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // 5. Death during >0 -> 0 MUST NOT flash; death mid-shimmer clears immediately
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, skillCooldownTicks: { Q: 15, W: 15, E: 0, R: 0 }, statuses: [] },
+          { tick: 250 },
+        ),
+        [],
+      );
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: false, hp: 0, skillCooldownTicks: { Q: 0, W: 15, E: 0, R: 0 }, statuses: [] },
+          { tick: 260 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 270 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(wBtn.classList.contains('is-just-ready')).toBe(true);
+
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: false, hp: 0, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 275 },
+        ),
+        [],
+      );
+      expect(wBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // 5b. OOM during >0 -> 0 MUST NOT false-flash; free-recast override keeps cyan .is-free-recast unclobbered
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, mana: 0, skillCooldownTicks: { Q: 10, W: 10, E: 0, R: 0 }, statuses: [] },
+          { tick: 280 },
+        ),
+        [],
+      );
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, mana: 0, skillCooldownTicks: { Q: 0, W: 10, E: 0, R: 0 }, statuses: [] },
+          { tick: 285 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-oom')).toBe(true);
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+
+      hud.setSkillSlotOverride('Q', true, '回潮斩');
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, mana: 400, skillCooldownTicks: { Q: 8, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 288 },
+        ),
+        [],
+      );
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, mana: 400, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 290 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-free-recast')).toBe(true);
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      hud.setSkillSlotOverride('Q', false);
+
+      // 5c. setHeroSkills() clears prevCooldownTicks so hero swap never falsely flashes off-CD skills
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, mana: 400, skillCooldownTicks: { Q: 120, W: 0, E: 0, R: 180 }, statuses: [] },
+          { tick: 292 },
+        ),
+        [],
+      );
+      hud.setHeroSkills(buildHeroSkillSpecs('windplume'));
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, mana: 400, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 294 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(false);
+      hud.setHeroSkills(skills);
+
+      // 6. reset() clears active .is-just-ready immediately
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, skillCooldownTicks: { Q: 20, W: 0, E: 0, R: 20 }, statuses: [] },
+          { tick: 300 },
+        ),
+        [],
+      );
+      hud.update(
+        withPlayerHeroPatch(
+          baseView,
+          { alive: true, hp: 1000, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 }, statuses: [] },
+          { tick: 320 },
+        ),
+        [],
+      );
+      expect(qBtn.classList.contains('is-just-ready')).toBe(true);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(true);
+
+      hud.reset();
+      expect(qBtn.classList.contains('is-just-ready')).toBe(false);
+      expect(rBtn.classList.contains('is-just-ready')).toBe(false);
+
+      // 7. CSS audit: excludes CC/fallen/reject, uses forwards fill-mode, and uses zero backdrop-filter or danger red
+      const css = head.findFirst((el) => el.id === 'bl-m0-hud-styles')!.textContent;
+      expect(css).not.toMatch(/backdrop-filter/i);
+      expect(css).toContain(
+        '.bl-hud-skill-card.is-just-ready:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd)',
+      );
+      expect(css).toContain(
+        '.bl-hud-skill-card.is-ult.is-just-ready:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd)',
+      );
+      expect(css).toContain('animation: bl-skill-ready-shimmer 480ms ease-out forwards;');
+      expect(css).toContain('animation: bl-skill-ult-ready-shimmer 720ms ease-out forwards;');
+      const readyRuleMatch = css.match(/\.bl-hud-skill-card\.is-just-ready[^}]*\}/);
+      expect(readyRuleMatch).not.toBeNull();
+      expect(readyRuleMatch![0]).not.toMatch(/#ff3b5c|255,\s*59,\s*92/i);
+
+      hud.destroy();
+    });
+  });
+
+  it('distinguishes ordinary minions, priority enemy threats, channeling #ff3b5c rings, and topmost Boss crown on the minimap', () => {
+    const baseView = createWaveWorldView('windplume');
+    const skills = buildHeroSkillSpecs('windplume');
+
+    const meleeMinion = createMinion(
+      91001,
+      'enemy',
+      'mid',
+      'melee',
+      { x: 600, y: 400 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    const siegeMinion = createMinion(
+      91002,
+      'enemy',
+      'left',
+      'siege',
+      { x: 220, y: 420 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    const bomberMinion = createMinion(
+      91003,
+      'enemy',
+      'right',
+      'bomber',
+      { x: 980, y: 420 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    const splitterElite = createMinion(
+      91004,
+      'enemy',
+      'mid',
+      'elite',
+      { x: 600, y: 500 },
+      1,
+      'splitter',
+      'standard_three_lane',
+    );
+    const frenzyElite = createMinion(
+      91008,
+      'enemy',
+      'left',
+      'elite',
+      { x: 240, y: 480 },
+      1,
+      'frenzy',
+      'standard_three_lane',
+    );
+    const spireHexer = createSpireHexerMinion(
+      91005,
+      'left',
+      { x: 220, y: 520 },
+      1,
+      'standard_three_lane',
+    );
+    const riftCaller = createRiftCallerMinion(
+      91006,
+      'right',
+      { x: 980, y: 520 },
+      1,
+      'standard_three_lane',
+    );
+    const bossUnit: UnitState = {
+      ...meleeMinion,
+      id: 91007,
+      kind: 'boss',
+      name: '裂垣铁颚',
+      pos: { x: 600, y: 320 },
+      hp: 3200,
+      maxHp: 3200,
+    };
+
+    const hexChannelZone: ZoneEffectState = {
+      id: 88001,
+      team: 'enemy',
+      sourceId: spireHexer.id,
+      pos: { x: 220, y: 600 },
+      radius: 54,
+      remainingTicks: 60,
+      totalTicks: 90,
+      color: 0xff3b5c,
+      isDangerToPlayer: true,
+      label: '蚀塔咏唱',
+    };
+    const callerChannelZone: ZoneEffectState = {
+      id: 88002,
+      team: 'enemy',
+      sourceId: riftCaller.id,
+      pos: { x: 980, y: 580 },
+      radius: 48,
+      remainingTicks: 50,
+      totalTicks: 72,
+      color: 0xff3b5c,
+      isDangerToPlayer: true,
+      label: '唤潮裂隙',
+    };
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body, skills);
+
+      const fillRectStyles: string[] = [];
+      const fills: string[] = [];
+      const strokes: string[] = [];
+      const drawEvents: string[] = [];
+      let strokeStyle = '';
+      let fillStyle = '';
+      const mockCtx = {
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: string) {
+          strokeStyle = v;
+        },
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: string) {
+          fillStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        save: () => {},
+        restore: () => {},
+        setTransform: () => {},
+        clearRect: () => {},
+        fillRect: () => {
+          fillRectStyles.push(fillStyle);
+          drawEvents.push(`rect:${fillStyle}`);
+        },
+        strokeRect: () => {
+          strokes.push(strokeStyle);
+          drawEvents.push(`strokeRect:${strokeStyle}`);
+        },
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        fill: () => {
+          fills.push(fillStyle);
+          drawEvents.push(`fill:${fillStyle}`);
+        },
+        stroke: () => {
+          strokes.push(strokeStyle);
+          drawEvents.push(`stroke:${strokeStyle}`);
+        },
+        setLineDash: () => {},
+      };
+      (hud as unknown as { minimapCtx: unknown }).minimapCtx = mockCtx;
+
+      const clearLog = (): void => {
+        fillRectStyles.length = 0;
+        fills.length = 0;
+        strokes.length = 0;
+        drawEvents.length = 0;
+      };
+
+      // 1. Ordinary melee minion only -> batched purple #c763ff square, no priority/channel markers
+      clearLog();
+      hud.update(
+        { ...baseView, tick: 120, units: [...baseView.units, meleeMinion], zones: [] },
+        [],
+      );
+      expect(fillRectStyles.filter((s) => s === '#c763ff')).toHaveLength(1);
+      expect(fills).not.toContain('#ffaa3b');
+      expect(fills).not.toContain('#f45bff');
+      expect(fills).not.toContain('#c084fc');
+      expect(fills).not.toContain('#ffffff');
+      expect(strokes).not.toContain('#ff3b5c');
+
+      // 2. Mixed ordinary + priority enemies WITHOUT active channeling zones
+      hud.reset();
+      clearLog();
+      hud.update(
+        {
+          ...baseView,
+          tick: 124,
+          units: [
+            ...baseView.units,
+            meleeMinion,
+            siegeMinion,
+            bomberMinion,
+            splitterElite,
+            frenzyElite,
+            spireHexer,
+            riftCaller,
+          ],
+          zones: [],
+        },
+        [],
+      );
+      expect(fillRectStyles.filter((s) => s === '#c763ff')).toHaveLength(1);
+      expect(fills.filter((c) => c === '#ffaa3b')).toHaveLength(2);
+      expect(fills.filter((c) => c === '#f45bff')).toHaveLength(2);
+      expect(fills.filter((c) => c === '#c084fc')).toHaveLength(2);
+      expect(strokes).toContain('#f8f0ff');
+      expect(strokes).not.toContain('#ff3b5c');
+      expect(drawEvents.indexOf('fill:#ffaa3b')).toBeGreaterThan(
+        drawEvents.lastIndexOf('rect:#c763ff'),
+      );
+      expect(drawEvents.indexOf('fill:#c084fc')).toBeGreaterThan(
+        drawEvents.lastIndexOf('fill:#f45bff'),
+      );
+
+      // 3. Active channeling zones ("蚀塔咏唱" / "唤潮裂隙") + Boss crown:
+      // Channeling casters get pulsing #ff3b5c ring + #ffffff core diamond; Boss #ff4f86 renders on top
+      hud.reset();
+      clearLog();
+      hud.update(
+        {
+          ...baseView,
+          tick: 128,
+          units: [
+            ...baseView.units,
+            meleeMinion,
+            siegeMinion,
+            bomberMinion,
+            splitterElite,
+            frenzyElite,
+            spireHexer,
+            riftCaller,
+            bossUnit,
+          ],
+          zones: [hexChannelZone, callerChannelZone],
+        },
+        [],
+      );
+      expect(strokes).toContain('#ff3b5c');
+      expect(fills).toContain('#ffffff');
+      expect(fills).not.toContain('#c084fc');
+      expect(drawEvents.indexOf('stroke:#ff3b5c')).toBeGreaterThan(
+        drawEvents.lastIndexOf('fill:#f45bff'),
+      );
+      expect(drawEvents.lastIndexOf('fill:#ff4f86')).toBeGreaterThan(
+        drawEvents.lastIndexOf('stroke:#ff3b5c'),
+      );
+
+      // 4. Expired channeling zones (remainingTicks === 0) must NOT draw #ff3b5c danger rings
+      hud.reset();
+      clearLog();
+      hud.update(
+        {
+          ...baseView,
+          tick: 132,
+          units: [...baseView.units, spireHexer, riftCaller],
+          zones: [
+            { ...hexChannelZone, remainingTicks: 0 },
+            { ...callerChannelZone, remainingTicks: 0 },
+          ],
+        },
+        [],
+      );
+      expect(strokes).not.toContain('#ff3b5c');
+      expect(fills).toContain('#c084fc');
+
+      // 5. reset() and destroy() clear pre-allocated minimap scratch buffers
+      const internal = hud as unknown as {
+        minimapPriorityEnemies: UnitState[];
+        minimapChannelingIds: Set<number>;
+      };
+      expect(internal.minimapPriorityEnemies.length).toBeGreaterThan(0);
+      hud.reset();
+      expect(internal.minimapPriorityEnemies).toHaveLength(0);
+      expect(internal.minimapChannelingIds.size).toBe(0);
+
+      hud.update(
+        {
+          ...baseView,
+          tick: 136,
+          units: [...baseView.units, spireHexer],
+          zones: [hexChannelZone],
+        },
+        [],
+      );
+      expect(internal.minimapPriorityEnemies).toHaveLength(1);
+      expect(internal.minimapChannelingIds.has(spireHexer.id)).toBe(true);
+      hud.destroy();
+      expect(internal.minimapPriorityEnemies).toHaveLength(0);
+      expect(internal.minimapChannelingIds.size).toBe(0);
+    });
+  });
+
+  it('displays wave remaining-enemy/next-squad cadence -> cleanup .is-cleanup (excluding neutral beasts) and prep final 3s .is-prep-urgent', () => {
+    const baseView = createWaveWorldView('windplume');
+    const skills = buildHeroSkillSpecs('windplume');
+    const enemy1 = createMinion(
+      92001,
+      'enemy',
+      'left',
+      'melee',
+      { x: 220, y: 400 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    const enemy2 = createMinion(
+      92002,
+      'enemy',
+      'mid',
+      'ranged',
+      { x: 600, y: 420 },
+      1,
+      undefined,
+      'standard_three_lane',
+    );
+    const deadEnemy: UnitState = {
+      ...createMinion(
+        92003,
+        'enemy',
+        'right',
+        'melee',
+        { x: 980, y: 400 },
+        1,
+        undefined,
+        'standard_three_lane',
+      ),
+      alive: false,
+      hp: 0,
+    };
+    const neutralBeast: UnitState = {
+      ...enemy1,
+      id: 92004,
+      kind: 'beast',
+      team: 'neutral',
+      lane: null,
+      name: '星林夜兽',
+      alive: true,
+    };
+    const enemyKindBeast: UnitState = {
+      ...neutralBeast,
+      id: 92005,
+      team: 'enemy',
+    };
+
+    withFakeDom(({ head, body }) => {
+      const hud = createTestHud(body, skills);
+      const phasePill = body.findFirst((el) => el.dataset.testid === 'hud-phase-pill')!;
+      expect(phasePill).not.toBeNull();
+
+      // 1. Wave phase with pending next squad: counts ONLY living non-beast enemies (2)
+      hud.update(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 120,
+          phaseRemainingTicks: Math.round(7.2 * SIM_TICK_RATE),
+          units: [...baseView.units, enemy1, enemy2, deadEnemy, neutralBeast, enemyKindBeast],
+        },
+        [],
+      );
+      expect(phasePill.textContent).toBe('余 2 敌 · 下批 8s');
+      expect(phasePill.classList.contains('is-wave')).toBe(true);
+      expect(phasePill.classList.contains('is-cleanup')).toBe(false);
+      expect(phasePill.classList.contains('is-prep-urgent')).toBe(false);
+
+      // 1b. 60Hz steady-state within the same rounded second => ZERO redundant DOM writes on phasePill
+      const baselinePhaseTextWrites = phasePill.textContentWrites;
+      const baselinePhaseClassWrites = phasePill.classList.writes;
+      hud.update(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 121,
+          phaseRemainingTicks: Math.round(7.2 * SIM_TICK_RATE) - 1,
+          units: [...baseView.units, enemy1, enemy2, deadEnemy, neutralBeast, enemyKindBeast],
+        },
+        [],
+      );
+      expect(phasePill.textContentWrites).toBe(baselinePhaseTextWrites);
+      expect(phasePill.classList.writes).toBe(baselinePhaseClassWrites);
+
+      // 2. Wave phase with phaseRemainingTicks === 0 -> cleanup text + .is-cleanup (excludes beasts)
+      hud.update(
+        {
+          ...baseView,
+          phase: 'wave',
+          tick: 122,
+          phaseRemainingTicks: 0,
+          units: [...baseView.units, enemy1, deadEnemy, neutralBeast, enemyKindBeast],
+        },
+        [],
+      );
+      expect(phasePill.textContent).toBe('清缴 · 余 1 敌');
+      expect(phasePill.classList.contains('is-wave')).toBe(true);
+      expect(phasePill.classList.contains('is-cleanup')).toBe(true);
+      expect(phasePill.classList.contains('is-prep-urgent')).toBe(false);
+
+      // 3. Prep > 3s (4s): clears .is-wave, .is-cleanup, .is-prep-urgent
+      hud.update(
+        {
+          ...baseView,
+          phase: 'prep',
+          tick: 123,
+          phaseRemainingTicks: 4 * SIM_TICK_RATE,
+          units: baseView.units,
+        },
+        [],
+      );
+      expect(phasePill.textContent).toBe('备战 4s');
+      expect(phasePill.classList.contains('is-wave')).toBe(false);
+      expect(phasePill.classList.contains('is-cleanup')).toBe(false);
+      expect(phasePill.classList.contains('is-prep-urgent')).toBe(false);
+
+      // 4. Prep final 3s..1s -> mounts .is-prep-urgent
+      for (const ticks of [3 * SIM_TICK_RATE, 2 * SIM_TICK_RATE, 1]) {
+        const expectedSec = Math.ceil(ticks / SIM_TICK_RATE);
+        hud.update(
+          {
+            ...baseView,
+            phase: 'prep',
+            tick: 130 + expectedSec,
+            phaseRemainingTicks: ticks,
+            units: baseView.units,
+          },
+          [],
+        );
+        expect(phasePill.textContent).toBe(`备战 ${expectedSec}s`);
+        expect(phasePill.classList.contains('is-prep-urgent')).toBe(true);
+        expect(phasePill.classList.contains('is-cleanup')).toBe(false);
+      }
+
+      // 5. Leaving 1..3s (prep 0s) strips .is-prep-urgent immediately; reset() also clears it
+      hud.update(
+        {
+          ...baseView,
+          phase: 'prep',
+          tick: 140,
+          phaseRemainingTicks: 0,
+          units: baseView.units,
+        },
+        [],
+      );
+      expect(phasePill.textContent).toBe('备战 0s');
+      expect(phasePill.classList.contains('is-prep-urgent')).toBe(false);
+
+      hud.update(
+        {
+          ...baseView,
+          phase: 'prep',
+          tick: 141,
+          phaseRemainingTicks: 2 * SIM_TICK_RATE,
+          units: baseView.units,
+        },
+        [],
+      );
+      expect(phasePill.classList.contains('is-prep-urgent')).toBe(true);
+      hud.reset();
+      expect(phasePill.textContent).toBe('备战');
+      expect(phasePill.classList.contains('is-prep-urgent')).toBe(false);
+      expect(phasePill.classList.contains('is-cleanup')).toBe(false);
+      expect(phasePill.classList.contains('is-wave')).toBe(false);
+
+      // CSS audit: .is-cleanup and .is-prep-urgent use zero danger red and zero backdrop-filter; wave label stays single-line
+      const css = head.findFirst((el) => el.id === 'bl-m0-hud-styles')!.textContent;
+      expect(css).not.toMatch(/backdrop-filter/i);
+      const waveLabelBlock = css.match(/\.bl-hud-wave-label\s*\{[^}]*\}/);
+      expect(waveLabelBlock).not.toBeNull();
+      expect(waveLabelBlock![0]).toContain('white-space: nowrap');
+      const cleanupBlock = css.match(/\.bl-hud-phase-pill\.is-wave\.is-cleanup\s*\{[^}]*\}/);
+      const urgentBlock = css.match(/\.bl-hud-phase-pill\.is-prep-urgent\s*\{[^}]*\}/);
+      expect(cleanupBlock).not.toBeNull();
+      expect(urgentBlock).not.toBeNull();
+      expect(cleanupBlock![0]).not.toMatch(/#ff3b5c|255,\s*59,\s*92/i);
+      expect(urgentBlock![0]).not.toMatch(/#ff3b5c|255,\s*59,\s*92/i);
+
+      hud.destroy();
+    });
   });
 });

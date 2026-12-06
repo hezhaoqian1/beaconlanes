@@ -6,10 +6,34 @@ import { TWIN_ALTAR_SPEC } from '../sim/lanes/map.ts';
 import { HERO_LIST } from '../data/heroes.ts';
 import {
   buildLiveScoreboardViewModel,
+  formatItemTooltip,
   getFallbackHeroAccentHex,
   LIVE_SCOREBOARD_REFRESH_TICKS,
   LiveScoreboardOverlay,
 } from './liveScoreboardOverlay.ts';
+import {
+  CINDER_AURA_BASE_DPS,
+  CINDER_AURA_MAX_HP_RATIO,
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  IRON_THORNS_BASE_DAMAGE,
+  IRON_THORNS_MAX_HP_RATIO,
+  LIFELINE_BASTION_SHIELD_BASE,
+  LIFELINE_BASTION_SHIELD_HP_RATIO,
+  SPELLBLADE_VERSE_AP_RATIO,
+  SPELLBLADE_VERSE_BASE_DAMAGE,
+  TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
+  UNYIELDING_MEND_HEAL_HP_RATIO,
+} from '../sim/items/passives.ts';
+import {
+  ASTRAL_AMPLIFY_MULTIPLIER,
+  BLOOD_TIDE_BONUS_AD,
+  BLOOD_TIDE_HP_THRESHOLD,
+} from '../sim/items/stats.ts';
+import {
+  createMinion,
+  createRiftCallerMinion,
+  createSpireHexerMinion,
+} from '../sim/lanes/units.ts';
 import { classifyMinimapTacticalZone, M0Hud } from './m0Hud.ts';
 import { PauseOverlay } from './pauseOverlay.ts';
 import { CareerArchiveOverlay, getCareerHeroMeta } from './careerArchiveOverlay.ts';
@@ -1237,7 +1261,7 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       heroIds: ['windplume', 'ironwall', 'starspark'],
       companionLanes: ['left', 'right'],
     });
-    const prepView = world.getReadOnlyWorldView();
+    const prepView = world.getWorldView();
     const prepReport = world.getMatchSummary();
     const prepVm = buildLiveScoreboardViewModel(prepView, prepReport, null);
 
@@ -2631,6 +2655,881 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
         hud.destroy();
         if (hadWin) gWin.window = prevWin;
         else delete gWin.window;
+      }
+    });
+  });
+
+  it('tracks live 3-lane enemy/ally minion pressure, Boss & 6 priority enemy classes, excludes beasts/corpses, and updates DOM in place', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261271,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+      hooks: heroSys.hooks,
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const report = world.getMatchSummary();
+    const baseUnits = baseView.units.filter(
+      (u) => u.kind !== 'minion' && u.kind !== 'boss' && u.kind !== 'beast',
+    );
+    const sampleUnit = baseUnits[0];
+
+    const leftMelee1 = createMinion(91001, 'enemy', 'left', 'melee', { x: 240, y: 500 }, 1, undefined, 'standard_three_lane');
+    const leftMelee2 = createMinion(91002, 'enemy', 'left', 'ranged', { x: 250, y: 480 }, 1, undefined, 'standard_three_lane');
+    const leftHexer = createSpireHexerMinion(91003, 'left', { x: 245, y: 460 }, 1, 'standard_three_lane');
+    const leftCaller = createRiftCallerMinion(91004, 'left', { x: 235, y: 440 }, 1, 'standard_three_lane');
+    const leftElite = createMinion(91005, 'enemy', 'left', 'elite', { x: 240, y: 520 }, 1, 'frenzy', 'standard_three_lane');
+    const leftDeadSiege = {
+      ...createMinion(91006, 'enemy', 'left', 'siege', { x: 240, y: 430 }, 1, undefined, 'standard_three_lane'),
+      alive: false,
+      hp: 0,
+    };
+    const leftAlly1 = createMinion(91007, 'ally', 'left', 'melee', { x: 240, y: 760 }, 1, undefined, 'standard_three_lane');
+    const leftAlly2 = createMinion(91008, 'ally', 'left', 'ranged', { x: 240, y: 800 }, 1, undefined, 'standard_three_lane');
+    const leftDeadAlly = {
+      ...createMinion(91009, 'ally', 'left', 'melee', { x: 240, y: 790 }, 1, undefined, 'standard_three_lane'),
+      alive: false,
+      hp: 0,
+    };
+
+    const midBoss = {
+      ...sampleUnit,
+      id: 91010,
+      kind: 'boss' as const,
+      team: 'enemy' as const,
+      lane: 'mid' as const,
+      name: '铁颚裂城兽',
+      pos: { x: 600, y: 420 },
+      hp: 3600,
+      maxHp: 3600,
+      alive: true,
+      statuses: [],
+    };
+    const midSiege = createMinion(91011, 'enemy', 'mid', 'siege', { x: 610, y: 450 }, 1, undefined, 'standard_three_lane');
+    const midBomber = createMinion(91012, 'enemy', 'mid', 'bomber', { x: 590, y: 460 }, 1, undefined, 'standard_three_lane');
+    const midRegularHealer = createMinion(91013, 'enemy', 'mid', 'healer', { x: 605, y: 430 }, 1, undefined, 'standard_three_lane');
+    const midAlly1 = createMinion(91014, 'ally', 'mid', 'melee', { x: 600, y: 780 }, 1, undefined, 'standard_three_lane');
+
+    const rightAlly1 = createMinion(91015, 'ally', 'right', 'melee', { x: 960, y: 760 }, 1, undefined, 'standard_three_lane');
+    const rightAlly2 = createMinion(91016, 'ally', 'right', 'melee', { x: 950, y: 770 }, 1, undefined, 'standard_three_lane');
+    const rightAlly3 = createMinion(91017, 'ally', 'right', 'ranged', { x: 960, y: 800 }, 1, undefined, 'standard_three_lane');
+
+    const neutralBeast = {
+      ...sampleUnit,
+      id: 91018,
+      kind: 'beast' as const,
+      team: 'neutral' as const,
+      lane: null,
+      name: '幽林夜兽',
+      pos: { x: 380, y: 820 },
+      hp: 1200,
+      maxHp: 1200,
+      alive: true,
+      statuses: [],
+    };
+    const hostileTagBeast = {
+      ...neutralBeast,
+      id: 91019,
+      team: 'enemy' as const,
+      lane: 'right' as const,
+    };
+    const altarRaider = {
+      ...createMinion(91020, 'enemy', 'mid', 'melee', { x: 600, y: 820 }, 1, undefined, 'standard_three_lane'),
+      lane: null,
+    };
+
+    const waveView = {
+      ...baseView,
+      phase: 'wave' as const,
+      phaseRemainingTicks: SIM_TICK_RATE * 10,
+      units: [
+        ...baseUnits,
+        leftMelee1,
+        leftMelee2,
+        leftHexer,
+        leftCaller,
+        leftElite,
+        leftDeadSiege,
+        leftAlly1,
+        leftAlly2,
+        leftDeadAlly,
+        midBoss,
+        midSiege,
+        midBomber,
+        midRegularHealer,
+        midAlly1,
+        rightAlly1,
+        rightAlly2,
+        rightAlly3,
+        neutralBeast,
+        hostileTagBeast,
+        altarRaider,
+      ],
+    };
+
+    const vm = buildLiveScoreboardViewModel(waveView, report, null);
+    // 5 left + 4 mid + 0 right + 1 lane-null raider = 10 living enemies (beasts & dead siege excluded)
+    expect(vm.header.aliveEnemies).toBe(10);
+
+    const leftLane = vm.lanes.find((l) => l.lane === 'left')!;
+    expect(leftLane.enemyCount).toBe(5);
+    expect(leftLane.allyMinionCount).toBe(2);
+    expect(leftLane.hasBoss).toBe(false);
+    expect(leftLane.priorityEnemyCount).toBe(3);
+
+    const midLane = vm.lanes.find((l) => l.lane === 'mid')!;
+    expect(midLane.enemyCount).toBe(4);
+    expect(midLane.allyMinionCount).toBe(1);
+    expect(midLane.hasBoss).toBe(true);
+    expect(midLane.priorityEnemyCount).toBe(3);
+
+    const rightLane = vm.lanes.find((l) => l.lane === 'right')!;
+    expect(rightLane.enemyCount).toBe(0);
+    expect(rightLane.allyMinionCount).toBe(3);
+    expect(rightLane.hasBoss).toBe(false);
+    expect(rightLane.priorityEnemyCount).toBe(0);
+
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.toggle(waveView, report, null);
+
+        const leftCard = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-lane-left')!;
+        const midCard = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-lane-mid')!;
+        const rightCard = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-lane-right')!;
+
+        // Existing .bl-sb-tier tower DOM indexing remains completely intact
+        const midTiers = midCard.findAll((el) => el.classList.contains('bl-sb-tier'));
+        expect(midTiers).toHaveLength(3);
+        expect(midTiers[0].children[0]?.children[0]?.textContent).toBe('前哨');
+
+        const leftCounts = leftCard.findFirst((el) => el.dataset.testid === 'sb-lane-counts')!;
+        const leftBoss = leftCard.findFirst((el) => el.dataset.testid === 'sb-lane-boss')!;
+        const leftPrio = leftCard.findFirst((el) => el.dataset.testid === 'sb-lane-priority')!;
+        expect(leftCounts.textContent).toBe('敌 5 · 友 2');
+        expect(leftCounts.classList.contains('is-hot')).toBe(true);
+        expect(leftBoss.classList.contains('is-hidden')).toBe(true);
+        expect(leftPrio.classList.contains('is-hidden')).toBe(false);
+        expect(leftPrio.textContent).toBe('高危 3');
+
+        const midCounts = midCard.findFirst((el) => el.dataset.testid === 'sb-lane-counts')!;
+        const midBossEl = midCard.findFirst((el) => el.dataset.testid === 'sb-lane-boss')!;
+        const midPrio = midCard.findFirst((el) => el.dataset.testid === 'sb-lane-priority')!;
+        expect(midCounts.textContent).toBe('敌 4 · 友 1');
+        expect(midCounts.classList.contains('is-hot')).toBe(true);
+        expect(midBossEl.classList.contains('is-hidden')).toBe(false);
+        expect(midBossEl.textContent).toBe('★首领');
+        expect(midPrio.classList.contains('is-hidden')).toBe(false);
+        expect(midPrio.textContent).toBe('高危 3');
+
+        const rightCounts = rightCard.findFirst((el) => el.dataset.testid === 'sb-lane-counts')!;
+        const rightBossEl = rightCard.findFirst((el) => el.dataset.testid === 'sb-lane-boss')!;
+        const rightPrio = rightCard.findFirst((el) => el.dataset.testid === 'sb-lane-priority')!;
+        expect(rightCounts.textContent).toBe('敌 0 · 友 3');
+        expect(rightCounts.classList.contains('is-hot')).toBe(false);
+        expect(rightBossEl.classList.contains('is-hidden')).toBe(true);
+        expect(rightPrio.classList.contains('is-hidden')).toBe(true);
+
+        // Slaying the mid Boss updates Mid counts & hides ★首领 in place (same DOM elements reused)
+        const afterBossSlainView = {
+          ...waveView,
+          tick: waveView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: waveView.units.map((u) =>
+            u.id === midBoss.id ? { ...u, alive: false, hp: 0 } : u,
+          ),
+        };
+        overlay.update(afterBossSlainView, report, null);
+        expect(midCard.findFirst((el) => el.dataset.testid === 'sb-lane-counts')).toBe(midCounts);
+        expect(midCounts.textContent).toBe('敌 3 · 友 1');
+        expect(midBossEl.classList.contains('is-hidden')).toBe(true);
+        expect(midPrio.textContent).toBe('高危 2');
+
+        // A lone priority enemy facing >= ally minions still highlights lane pressure as hot
+        const rightPriorityThreat = createMinion(
+          91021,
+          'enemy',
+          'right',
+          'siege',
+          { x: 960, y: 460 },
+          1,
+          undefined,
+          'standard_three_lane',
+        );
+        const rightHotView = {
+          ...afterBossSlainView,
+          tick: afterBossSlainView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: [...afterBossSlainView.units, rightPriorityThreat],
+        };
+        overlay.update(rightHotView, report, null);
+        expect(rightCounts.textContent).toBe('敌 1 · 友 3');
+        expect(rightCounts.classList.contains('is-hot')).toBe(true);
+        expect(rightPrio.classList.contains('is-hidden')).toBe(false);
+        expect(rightPrio.textContent).toBe('高危 1');
+
+        expect(body.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
+      } finally {
+        overlay.destroy();
+      }
+    });
+
+    // Twin-Altar Map 2: central Altar Raiders (lane: null) contribute to header.aliveEnemies without inflating wings
+    const twinWorld = new SimWorld({
+      seed: 20261276,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+    const twinBase = twinWorld.getReadOnlyWorldView();
+    const twinReport = twinWorld.getMatchSummary();
+    const twinUnits = twinBase.units.filter(
+      (u) => u.kind !== 'minion' && u.kind !== 'boss' && u.kind !== 'beast',
+    );
+    const twinView = {
+      ...twinBase,
+      phase: 'wave' as const,
+      units: [
+        ...twinUnits,
+        createMinion(91101, 'enemy', 'left', 'melee', { x: 240, y: 500 }, 1, undefined, 'standard_three_lane'),
+        createMinion(91102, 'enemy', 'right', 'elite', { x: 960, y: 500 }, 1, 'fortified', 'standard_three_lane'),
+        {
+          ...createMinion(91103, 'enemy', 'mid', 'melee', { x: 600, y: 820 }, 1, undefined, 'standard_three_lane'),
+          lane: null,
+        },
+      ],
+    };
+    const twinVm = buildLiveScoreboardViewModel(twinView, twinReport, twinWorld.getAltarView());
+    expect(twinVm.header.aliveEnemies).toBe(3);
+    expect(twinVm.lanes).toHaveLength(2);
+    expect(twinVm.lanes.find((l) => l.lane === 'left')?.enemyCount).toBe(1);
+    expect(twinVm.lanes.find((l) => l.lane === 'right')).toMatchObject({
+      enemyCount: 1,
+      priorityEnemyCount: 1,
+    });
+  });
+
+  it('renders squad-wide R ultimate capsules (R 就绪 / R Xs / R Lv.6) with live in-place countdowns and M0 no-skillRanks fallback', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261272,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: heroSys.hooks,
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const report = world.getMatchSummary();
+    const [h0Id, h1Id, h2Id] = report.heroes.map((h) => h.entityId);
+
+    // 1. Opening Lv.1 canonical squad: all 3 heroes locked (skillRanks.R === 0)
+    const openVm = buildLiveScoreboardViewModel(baseView, report, null);
+    expect(openVm.heroes.map((h) => h.ultStatus)).toEqual(['locked', 'locked', 'locked']);
+    expect(openVm.heroes.map((h) => h.ultCdSec)).toEqual([0, 0, 0]);
+
+    // 2. Mixed squad: player R ready, companion 1 R on 15s CD, companion 2 R still locked at Lv.5
+    const mixedView = {
+      ...baseView,
+      tick: baseView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+      units: baseView.units.map((u) => {
+        if (u.id === h0Id) {
+          return {
+            ...u,
+            level: 6,
+            skillRanks: { Q: 2, W: 2, E: 2, R: 1 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+          };
+        }
+        if (u.id === h1Id) {
+          return {
+            ...u,
+            level: 8,
+            skillRanks: { Q: 3, W: 2, E: 2, R: 1 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: SIM_TICK_RATE * 14 + 12 },
+          };
+        }
+        if (u.id === h2Id) {
+          return {
+            ...u,
+            level: 5,
+            skillRanks: { Q: 2, W: 2, E: 1, R: 0 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+          };
+        }
+        return u;
+      }),
+    };
+    const mixedVm = buildLiveScoreboardViewModel(mixedView, report, null);
+    expect(mixedVm.heroes.map((h) => [h.ultStatus, h.ultCdSec])).toEqual([
+      ['ready', 0],
+      ['cd', 15],
+      ['locked', 0],
+    ]);
+
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.toggle(mixedView, report, null);
+        const ultPills = body.findAll((el) => el.dataset.testid === 'sb-hero-ult');
+        expect(ultPills).toHaveLength(3);
+
+        expect(ultPills[0].textContent).toBe('R 就绪');
+        expect(ultPills[0].classList.contains('is-ready')).toBe(true);
+        expect(ultPills[0].dataset.ultStatus).toBe('ready');
+
+        expect(ultPills[1].textContent).toBe('R 15s');
+        expect(ultPills[1].classList.contains('is-cd')).toBe(true);
+        expect(ultPills[1].dataset.ultStatus).toBe('cd');
+
+        expect(ultPills[2].textContent).toBe('R Lv.6');
+        expect(ultPills[2].classList.contains('is-locked')).toBe(true);
+        expect(ultPills[2].dataset.ultStatus).toBe('locked');
+
+        // Sub-second remaining CD (1 tick) floors to R 1s (never R 0s) and reuses exact DOM nodes
+        const subSecondView = {
+          ...mixedView,
+          tick: mixedView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: mixedView.units.map((u) =>
+            u.id === h1Id
+              ? { ...u, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 1 } }
+              : u,
+          ),
+        };
+        overlay.update(subSecondView, report, null);
+        const ultPillsAfter = body.findAll((el) => el.dataset.testid === 'sb-hero-ult');
+        expect(ultPillsAfter[1]).toBe(ultPills[1]);
+        expect(ultPillsAfter[1].textContent).toBe('R 1s');
+        expect(ultPillsAfter[1].classList.contains('is-cd')).toBe(true);
+
+        // Cooldown completes -> R 就绪; companion 2 unlocks R at Lv.6 -> R 就绪
+        const allReadyView = {
+          ...subSecondView,
+          tick: subSecondView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: subSecondView.units.map((u) => {
+            if (u.id === h1Id) {
+              return { ...u, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } };
+            }
+            if (u.id === h2Id) {
+              return {
+                ...u,
+                level: 6,
+                skillRanks: { Q: 2, W: 2, E: 2, R: 1 },
+                skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+              };
+            }
+            return u;
+          }),
+        };
+        overlay.update(allReadyView, report, null);
+        expect(ultPills[1].textContent).toBe('R 就绪');
+        expect(ultPills[1].classList.contains('is-ready')).toBe(true);
+        expect(ultPills[2].textContent).toBe('R 就绪');
+        expect(ultPills[2].classList.contains('is-ready')).toBe(true);
+
+        expect(body.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
+      } finally {
+        overlay.destroy();
+      }
+    });
+
+    // 3. M0 compatibility when hero lacks skillRanks: falls back cleanly to level >= 6
+    const m0World = new SimWorld({
+      seed: 20261273,
+      mode: 'm0_single_lane',
+    });
+    const m0Base = m0World.getReadOnlyWorldView();
+    const m0Report = m0World.getMatchSummary();
+
+    const m0Lv5NoRanks = {
+      ...m0Base,
+      units: m0Base.units.map((u) =>
+        u.id === m0Base.playerHeroId
+          ? { ...u, level: 5, skillRanks: undefined, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } }
+          : u,
+      ),
+    };
+    expect(buildLiveScoreboardViewModel(m0Lv5NoRanks, m0Report, null).heroes[0]).toMatchObject({
+      ultStatus: 'locked',
+      ultCdSec: 0,
+    });
+
+    const m0Lv6Ready = {
+      ...m0Base,
+      units: m0Base.units.map((u) =>
+        u.id === m0Base.playerHeroId
+          ? { ...u, level: 6, skillRanks: undefined, skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 } }
+          : u,
+      ),
+    };
+    expect(buildLiveScoreboardViewModel(m0Lv6Ready, m0Report, null).heroes[0]).toMatchObject({
+      ultStatus: 'ready',
+      ultCdSec: 0,
+    });
+
+    const m0Lv6Cd = {
+      ...m0Base,
+      units: m0Base.units.map((u) =>
+        u.id === m0Base.playerHeroId
+          ? {
+              ...u,
+              level: 6,
+              skillRanks: undefined,
+              skillCooldownTicks: { Q: 0, W: 0, E: 0, R: SIM_TICK_RATE * 9 },
+            }
+          : u,
+      ),
+    };
+    expect(buildLiveScoreboardViewModel(m0Lv6Cd, m0Report, null).heroes[0]).toMatchObject({
+      ultStatus: 'cd',
+      ultCdSec: 9,
+    });
+
+    // Dead hero keeps live R countdown/readiness visible alongside respawn timer; NaN CD sanitizes cleanly to ready
+    const deadAndNanView = {
+      ...mixedView,
+      units: mixedView.units.map((u) => {
+        if (u.id === h1Id) {
+          return {
+            ...u,
+            alive: false,
+            hp: 0,
+            respawnTicks: SIM_TICK_RATE * 3,
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: SIM_TICK_RATE * 11 },
+          };
+        }
+        if (u.id === h0Id) {
+          return {
+            ...u,
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: Number.NaN },
+          };
+        }
+        return u;
+      }),
+    };
+    const deadAndNanVm = buildLiveScoreboardViewModel(deadAndNanView, report, null);
+    expect(deadAndNanVm.heroes[0]).toMatchObject({ ultStatus: 'ready', ultCdSec: 0 });
+    expect(deadAndNanVm.heroes[1]).toMatchObject({
+      alive: false,
+      respawnSec: 3,
+      ultStatus: 'cd',
+      ultCdSec: 11,
+    });
+
+    // 4. Live SimWorld + HeroSystem progression: Lv.1 locked -> grantXp Lv.6 ready -> cast_skill R enters 50s CD
+    const liveHeroSys = createHeroSystem();
+    let grantPlayerLv6 = false;
+    const liveWorld = new SimWorld({
+      seed: 20261277,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...liveHeroSys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && grantPlayerLv6) {
+            grantPlayerLv6 = false;
+            liveHeroSys.grantXp(hero, 1400, ctx);
+          }
+          return liveHeroSys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    expect(
+      buildLiveScoreboardViewModel(liveWorld.getReadOnlyWorldView(), liveWorld.getMatchSummary(), null)
+        .heroes[0],
+    ).toMatchObject({ level: 1, ultStatus: 'locked', ultCdSec: 0 });
+
+    grantPlayerLv6 = true;
+    liveWorld.step();
+    const lv6View = liveWorld.getReadOnlyWorldView();
+    expect(
+      buildLiveScoreboardViewModel(lv6View, liveWorld.getMatchSummary(), null).heroes[0],
+    ).toMatchObject({ level: 6, ultStatus: 'ready', ultCdSec: 0 });
+
+    liveWorld.enqueueCommand({ type: 'cast_skill', heroId: lv6View.playerHeroId, slot: 'R' });
+    liveWorld.step();
+    expect(
+      buildLiveScoreboardViewModel(liveWorld.getReadOnlyWorldView(), liveWorld.getMatchSummary(), null)
+        .heroes[0],
+    ).toMatchObject({ level: 6, ultStatus: 'cd', ultCdSec: 50 });
+  });
+
+  it('displays live wave pacing header (余 N 敌 · 下批 Xs / 清缴 · 余 N 敌) while preserving phaseLabel and hiding in non-wave phases', () => {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261274,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['tidebreaker', 'ironwall', 'lanternkeeper'],
+      companionLanes: ['left', 'right'],
+      hooks: heroSys.hooks,
+    });
+
+    const prepView = world.getWorldView();
+    const prepReport = world.getMatchSummary();
+    const prepVm = buildLiveScoreboardViewModel(prepView, prepReport, null);
+    expect(prepVm.header.phaseLabel).toBe('备战');
+    expect(prepVm.header.aliveEnemies).toBe(0);
+    expect(prepVm.header.nextSquadSec).toBe(0);
+    expect(prepVm.header.pacingDetail).toBe('');
+
+    // Start wave 1 and step a few frames into active spawning
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 30; i++) {
+      world.step();
+    }
+    const waveView = world.getWorldView();
+    const waveReport = world.getMatchSummary();
+    const waveVm = buildLiveScoreboardViewModel(waveView, waveReport, null);
+    expect(waveVm.header.phase).toBe('wave');
+    expect(waveVm.header.phaseLabel).toBe('夜潮来袭');
+    expect(waveVm.header.aliveEnemies).toBeGreaterThan(0);
+    expect(waveVm.header.nextSquadSec).toBeGreaterThan(0);
+    expect(waveVm.header.pacingDetail).toBe(
+      `余 ${waveVm.header.aliveEnemies} 敌 · 下批 ${waveVm.header.nextSquadSec}s`,
+    );
+
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.toggle(prepView, prepReport, null);
+        const pacingPill = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-pacing')!;
+        expect(pacingPill).not.toBeNull();
+        expect(pacingPill.classList.contains('is-hidden')).toBe(true);
+
+        // Transition into active wave with next squad countdown
+        overlay.update(waveView, waveReport, null);
+        expect(pacingPill.classList.contains('is-hidden')).toBe(false);
+        expect(pacingPill.classList.contains('is-cleanup')).toBe(false);
+        expect(pacingPill.textContent).toBe(waveVm.header.pacingDetail);
+
+        // Next squad timer drops by 1s -> computeRenderKey updates pacing pill in place
+        const tickDownView = {
+          ...waveView,
+          tick: waveView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          phaseRemainingTicks: Math.max(1, (waveVm.header.nextSquadSec - 1) * SIM_TICK_RATE),
+        };
+        overlay.update(tickDownView, waveReport, null);
+        expect(pacingPill.textContent).toBe(
+          `余 ${waveVm.header.aliveEnemies} 敌 · 下批 ${Math.max(1, waveVm.header.nextSquadSec - 1)}s`,
+        );
+
+        // Cleanup phase (all squads spawned, phaseRemainingTicks === 0, 2 enemies + 1 beast left)
+        const baseNonEnemyUnits = waveView.units.filter(
+          (u) => u.team !== 'enemy' && u.kind !== 'beast',
+        );
+        const twoEnemies = waveView.units
+          .filter((u) => u.alive && u.team === 'enemy' && u.kind !== 'beast')
+          .slice(0, 2);
+        const beastUnit = {
+          ...waveView.units[0],
+          id: 92099,
+          kind: 'beast' as const,
+          team: 'neutral' as const,
+          lane: null,
+          name: '幽林夜兽',
+          pos: { x: 380, y: 820 },
+          hp: 1000,
+          maxHp: 1000,
+          alive: true,
+          statuses: [],
+        };
+        const cleanupView = {
+          ...waveView,
+          tick: tickDownView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          phaseRemainingTicks: 0,
+          units: [...baseNonEnemyUnits, ...twoEnemies, beastUnit],
+        };
+        const cleanupVm = buildLiveScoreboardViewModel(cleanupView, waveReport, null);
+        expect(cleanupVm.header.aliveEnemies).toBe(2);
+        expect(cleanupVm.header.nextSquadSec).toBe(0);
+        expect(cleanupVm.header.pacingDetail).toBe('清缴 · 余 2 敌');
+
+        overlay.update(cleanupView, waveReport, null);
+        expect(pacingPill.classList.contains('is-hidden')).toBe(false);
+        expect(pacingPill.classList.contains('is-cleanup')).toBe(true);
+        expect(pacingPill.textContent).toBe('清缴 · 余 2 敌');
+
+        // Non-finite or negative phaseRemainingTicks during wave falls back cleanly to cleanup (never NaN)
+        const nanRemainVm = buildLiveScoreboardViewModel(
+          { ...cleanupView, phaseRemainingTicks: Number.NaN },
+          waveReport,
+          null,
+        );
+        expect(nanRemainVm.header.nextSquadSec).toBe(0);
+        expect(nanRemainVm.header.pacingDetail).toBe('清缴 · 余 2 敌');
+
+        // Returning to prep, victory, or defeat hides pacing pill cleanly and reports nextSquadSec === 0
+        const victoryView = {
+          ...cleanupView,
+          phase: 'victory' as const,
+          phaseRemainingTicks: SIM_TICK_RATE * 5,
+        };
+        const victoryVm = buildLiveScoreboardViewModel(victoryView, waveReport, null);
+        expect(victoryVm.header.nextSquadSec).toBe(0);
+        expect(victoryVm.header.pacingDetail).toBe('');
+        overlay.update(victoryView, waveReport, null);
+        expect(pacingPill.classList.contains('is-hidden')).toBe(true);
+        expect(pacingPill.classList.contains('is-cleanup')).toBe(false);
+        expect(pacingPill.title).toBe('');
+
+        const defeatVm = buildLiveScoreboardViewModel(
+          { ...cleanupView, phase: 'defeat' as const, phaseRemainingTicks: SIM_TICK_RATE * 4 },
+          waveReport,
+          null,
+        );
+        expect(defeatVm.header.nextSquadSec).toBe(0);
+        expect(defeatVm.header.pacingDetail).toBe('');
+
+        // Re-enter cleanup and verify reset() clears pacing pill & tooltip
+        overlay.update(cleanupView, waveReport, null);
+        expect(pacingPill.classList.contains('is-hidden')).toBe(false);
+        expect(pacingPill.title).not.toBe('');
+        overlay.reset();
+        expect(pacingPill.classList.contains('is-hidden')).toBe(true);
+        expect(pacingPill.classList.contains('is-cleanup')).toBe(false);
+        expect(pacingPill.textContent).toBe('');
+        expect(pacingPill.title).toBe('');
+      } finally {
+        overlay.destroy();
+      }
+    });
+  });
+
+  it('appends live AP / maxHp / Ember Blessing (+22%) item passive valuations in formatItemTooltip and 6-slot scoreboard DOM', () => {
+    // 1. Backwards-compatible single-arg formatItemTooltip omits live estimate
+    const legacyAegisTip = formatItemTooltip('bastion_aegis');
+    expect(legacyAegisTip).toContain('星磐卫盾');
+    expect(legacyAegisTip).toContain('镇岳');
+    expect(legacyAegisTip).not.toContain('当前估值');
+
+    // 2. Live maxHp / AP / Ember Blessing (+22%) single-source valuations
+    const expectedAegisBase = Math.round(
+      LIFELINE_BASTION_SHIELD_BASE + 2000 * LIFELINE_BASTION_SHIELD_HP_RATIO,
+    );
+    const expectedAegisEmber = Math.round(
+      (LIFELINE_BASTION_SHIELD_BASE + 2000 * LIFELINE_BASTION_SHIELD_HP_RATIO) *
+        (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS),
+    );
+    const aegisBaseTip = formatItemTooltip('bastion_aegis', {
+      maxHp: 2000,
+      abilityPower: 0,
+      hasEmberBlessing: false,
+    });
+    expect(aegisBaseTip).toContain(`当前估值：护盾约 ${expectedAegisBase}`);
+    expect(aegisBaseTip).not.toContain('含祝祷');
+
+    const aegisEmberTip = formatItemTooltip('bastion_aegis', {
+      maxHp: 2000,
+      abilityPower: 0,
+      hasEmberBlessing: true,
+    });
+    expect(aegisEmberTip).toContain(`当前估值：护盾约 ${expectedAegisEmber}`);
+    expect(aegisEmberTip).toContain('含祝祷+22%');
+
+    const expectedMendBase = Math.round(2000 * UNYIELDING_MEND_HEAL_HP_RATIO);
+    const expectedMendEmber = Math.round(
+      2000 * UNYIELDING_MEND_HEAL_HP_RATIO * (1 + EMBER_BLESSING_HEAL_SHIELD_BONUS),
+    );
+    const mendBaseTip = formatItemTooltip('warden_mantle', {
+      maxHp: 2000,
+      hasEmberBlessing: false,
+    });
+    expect(mendBaseTip).toContain(`当前估值：回复约 ${expectedMendBase}`);
+    const mendEmberTip = formatItemTooltip('warden_mantle', {
+      maxHp: 2000,
+      hasEmberBlessing: true,
+    });
+    expect(mendEmberTip).toContain(`当前估值：回复约 ${expectedMendEmber}`);
+    expect(mendEmberTip).toContain('含祝祷+22%');
+
+    const expectedSpellblade = Math.round(
+      SPELLBLADE_VERSE_BASE_DAMAGE + 180 * SPELLBLADE_VERSE_AP_RATIO,
+    );
+    const codexTip = formatItemTooltip('chronicle_codex', {
+      maxHp: 1200,
+      abilityPower: 180,
+      hasEmberBlessing: false,
+    });
+    expect(codexTip).toContain(`当前估值：附加魔伤约 ${expectedSpellblade}`);
+
+    const expectedThorns = Math.round(IRON_THORNS_BASE_DAMAGE + 2000 * IRON_THORNS_MAX_HP_RATIO);
+    expect(formatItemTooltip('fortress_cuirass', { maxHp: 2000 })).toContain(
+      `当前估值：反震魔伤约 ${expectedThorns}`,
+    );
+
+    const expectedCinder = Math.round(CINDER_AURA_BASE_DPS + 2000 * CINDER_AURA_MAX_HP_RATIO);
+    expect(formatItemTooltip('ember_heart', { maxHp: 2000 })).toContain(
+      `当前估值：每秒灼烧魔伤约 ${expectedCinder}`,
+    );
+
+    expect(formatItemTooltip('gale_recurve', { maxHp: 1200 })).toContain(
+      `单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}`,
+    );
+    expect(formatItemTooltip('night_stiletto', { maxHp: 1200 })).toContain('额外真伤');
+
+    const expectedBloodTideHp = Math.round(2000 * BLOOD_TIDE_HP_THRESHOLD);
+    const cleaverTip = formatItemTooltip('crimson_cleaver', { maxHp: 2000 });
+    expect(cleaverTip).toContain(`血量 <${expectedBloodTideHp}`);
+    expect(cleaverTip).toContain(`攻击 +${BLOOD_TIDE_BONUS_AD}`);
+
+    const expectedAstralBonus = Math.round(236 * (1 - 1 / ASTRAL_AMPLIFY_MULTIPLIER));
+    expect(formatItemTooltip('astral_scepter', { abilityPower: 236 })).toContain(
+      `+${expectedAstralBonus} 法强`,
+    );
+    expect(formatItemTooltip('astral_scepter', { abilityPower: 0 })).not.toContain('当前估值');
+
+    // Edge cases: unknown item, basic item, and NaN/invalid stats never emit NaN
+    expect(formatItemTooltip('unknown_item_xyz', { maxHp: 2000 })).toBe('unknown_item_xyz');
+    expect(formatItemTooltip('iron_blade', { maxHp: 2000, abilityPower: 100 })).not.toContain(
+      '当前估值',
+    );
+    const nanTip = formatItemTooltip('bastion_aegis', {
+      maxHp: Number.NaN,
+      abilityPower: Number.NaN,
+      hasEmberBlessing: true,
+    });
+    expect(nanTip).not.toContain('当前估值');
+    expect(nanTip).not.toContain('NaN');
+
+    // 3. Live DOM 6-slot hover tooltips reflect per-hero maxHp, AP, and Ember Blessing isolation + refresh on maxHp change
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261275,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['lanternkeeper', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: heroSys.hooks,
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const report = world.getMatchSummary();
+    const [h0Id, h1Id] = report.heroes.map((h) => h.entityId);
+
+    const equippedView = {
+      ...baseView,
+      units: baseView.units.map((u) => {
+        if (u.id === h0Id) {
+          return {
+            ...u,
+            hp: 2000,
+            maxHp: 2000,
+            abilityPower: 160,
+            items: ['bastion_aegis', 'warden_mantle', 'chronicle_codex', 'beacon_censer'],
+          };
+        }
+        if (u.id === h1Id) {
+          return {
+            ...u,
+            hp: 2000,
+            maxHp: 2000,
+            abilityPower: 0,
+            items: ['bastion_aegis'],
+          };
+        }
+        return u;
+      }),
+    };
+
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.toggle(equippedView, report, null);
+        const heroRows = body.findAll((el) => el.dataset.testid === 'live-scoreboard-hero-row');
+        expect(heroRows).toHaveLength(3);
+
+        const h0Slots = heroRows[0].findAll((el) => el.classList.contains('bl-sb-item-slot'));
+        expect(h0Slots).toHaveLength(6);
+        expect(h0Slots[0].title).toContain(`护盾约 ${expectedAegisEmber}`);
+        expect(h0Slots[0].title).toContain('含祝祷+22%');
+        expect(h0Slots[1].title).toContain(`回复约 ${expectedMendEmber}`);
+        expect(h0Slots[1].title).toContain('含祝祷+22%');
+        const expectedCodex160 = Math.round(
+          SPELLBLADE_VERSE_BASE_DAMAGE + 160 * SPELLBLADE_VERSE_AP_RATIO,
+        );
+        expect(h0Slots[2].title).toContain(`附加魔伤约 ${expectedCodex160}`);
+        expect(h0Slots[3].title).toContain('当前估值');
+        expect(h0Slots[4].title).toBe('空装备槽');
+
+        // Companion hero without beacon_censer does NOT receive Ember Blessing +22%
+        const h1Slots = heroRows[1].findAll((el) => el.classList.contains('bl-sb-item-slot'));
+        expect(h1Slots[0].title).toContain(`护盾约 ${expectedAegisBase}`);
+        expect(h1Slots[0].title).not.toContain('含祝祷');
+
+        // Raising companion maxHp from 2000 -> 3000 at identical 100% HP triggers computeRenderKey & refreshes tooltip in place
+        const scaledHpView = {
+          ...equippedView,
+          tick: equippedView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: equippedView.units.map((u) =>
+            u.id === h1Id ? { ...u, hp: 3000, maxHp: 3000 } : u,
+          ),
+        };
+        overlay.update(scaledHpView, report, null);
+        const expectedAegis3000 = Math.round(
+          LIFELINE_BASTION_SHIELD_BASE + 3000 * LIFELINE_BASTION_SHIELD_HP_RATIO,
+        );
+        expect(h1Slots[0].title).toContain(`护盾约 ${expectedAegis3000}`);
+
+        // Fractional AP (93.5, real Lv.2 Starspark + chronicle_codex) & fractional maxHp (1230.2) must match
+        // Slice I6 exact unrounded math (48 not 49; 441 not 442), and crossing the threshold refreshes in place
+        const fractionalView = {
+          ...scaledHpView,
+          tick: scaledHpView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: scaledHpView.units.map((u) => {
+            if (u.id === h0Id) {
+              return { ...u, abilityPower: 93.5 };
+            }
+            if (u.id === h1Id) {
+              return { ...u, hp: 1230.2, maxHp: 1230.2 };
+            }
+            return u;
+          }),
+        };
+        overlay.update(fractionalView, report, null);
+        const expectedCodex93_5 = Math.round(
+          SPELLBLADE_VERSE_BASE_DAMAGE + 93.5 * SPELLBLADE_VERSE_AP_RATIO,
+        );
+        const expectedAegis1230_2 = Math.round(
+          LIFELINE_BASTION_SHIELD_BASE + 1230.2 * LIFELINE_BASTION_SHIELD_HP_RATIO,
+        );
+        expect(expectedCodex93_5).toBe(48);
+        expect(expectedAegis1230_2).toBe(441);
+        expect(h0Slots[2].title).toContain(`附加魔伤约 ${expectedCodex93_5}`);
+        expect(h1Slots[0].title).toContain(`护盾约 ${expectedAegis1230_2}`);
+
+        // Raising raw AP from 93.5 -> 94.1 (both display as rounded 94!) crosses 48.5 -> 49 and refreshes tooltip
+        const crossedThresholdView = {
+          ...fractionalView,
+          tick: fractionalView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: fractionalView.units.map((u) =>
+            u.id === h0Id ? { ...u, abilityPower: 94.1 } : u,
+          ),
+        };
+        overlay.update(crossedThresholdView, report, null);
+        expect(h0Slots[2].title).toContain('附加魔伤约 49');
+
+        // Corrupted NaN unit stats never leak NaN into hero row stats text or item tooltips
+        const corruptedUnitView = {
+          ...crossedThresholdView,
+          tick: crossedThresholdView.tick + LIVE_SCOREBOARD_REFRESH_TICKS,
+          units: crossedThresholdView.units.map((u) =>
+            u.id === h1Id
+              ? { ...u, maxHp: Number.NaN, hp: Number.NaN, abilityPower: Number.NaN, level: Number.NaN }
+              : u,
+          ),
+        };
+        overlay.update(corruptedUnitView, report, null);
+        expect(h1Slots[0].title).not.toContain('当前估值');
+        expect(h1Slots[0].title).not.toContain('NaN');
+        const h1StatsText = heroRows[1].findFirst((el) => el.classList.contains('bl-sb-hero-stats'))!;
+        expect(h1StatsText.textContent).not.toContain('NaN');
+
+        expect(body.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
+      } finally {
+        overlay.destroy();
       }
     });
   });

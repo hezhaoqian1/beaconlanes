@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  SIM_TICK_RATE,
   type HeroId,
   type HeroModuleHooks,
   type SimCommand,
@@ -9,6 +10,7 @@ import {
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
+import type { AlertAudioCueKind } from '../audio/soundEngine.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import {
   computeDailyChallengeSeed,
@@ -2247,5 +2249,526 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     delete (simInternal.hud as Record<string, unknown>).flashSkillCastRejected;
     liveHero.alive = false;
     expect(() => simHarness.castSkill('Q', 'keyboard')).not.toThrow();
+  });
+
+  it('triggers ascending 3-2-1 prep_countdown cues (even with PrepCamp open) and suppresses them on early wave start, pause, and restart', () => {
+    const createTrackingHarness = (seed: number) => {
+      const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], seed);
+      const internal = harness.scene as unknown as Record<string, unknown>;
+      const alerts: Array<{ kind: AlertAudioCueKind; tick: number; pitch?: number }> = [];
+      let campOpen = false;
+      internal.soundEngine = {
+        unlock: () => {},
+        processEvents: () => {},
+        triggerAlertCue: (kind: AlertAudioCueKind, tick = 0, pitch?: number) => {
+          alerts.push({ kind, tick, pitch });
+          return true;
+        },
+      };
+      internal.prepCamp = {
+        isOpen: () => campOpen,
+        setOpen: (open: boolean) => {
+          campOpen = open;
+        },
+        reset: () => {
+          campOpen = false;
+        },
+        update: () => {},
+      };
+      const stepOneTick = (): void => {
+        internal.accumulator = 0;
+        harness.updateFrame(17);
+      };
+      const fastForwardPrepToTicks = (targetRemainingTicks: number): void => {
+        let guard = 0;
+        while (
+          harness.world.getReadOnlyWorldView().phase === 'prep' &&
+          harness.world.getReadOnlyWorldView().phaseRemainingTicks > targetRemainingTicks &&
+          guard < 1200
+        ) {
+          harness.world.step();
+          guard += 1;
+        }
+        internal.latestView = harness.world.getReadOnlyWorldView();
+      };
+      return {
+        harness,
+        internal,
+        alerts,
+        setCampOpen: (open: boolean) => {
+          campOpen = open;
+        },
+        stepOneTick,
+        fastForwardPrepToTicks,
+      };
+    };
+
+    // 1. Full 4s -> 3s -> 2s -> 1s -> wave progression fires exactly once per final second with ascending pitches (0.94 -> 1.02 -> 1.14), including while PrepCamp is open
+    const full = createTrackingHarness(20261271);
+    full.fastForwardPrepToTicks(4 * SIM_TICK_RATE);
+    expect(full.harness.world.getReadOnlyWorldView().phase).toBe('prep');
+    expect(full.harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(4 * SIM_TICK_RATE);
+
+    const prepAlerts = () => full.alerts.filter((a) => a.kind === 'prep_countdown');
+
+    // 4s band (240 -> 181 remaining): silent
+    for (let i = 0; i < SIM_TICK_RATE - 1; i++) {
+      full.stepOneTick();
+    }
+    expect(full.harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(3 * SIM_TICK_RATE + 1);
+    expect(prepAlerts()).toHaveLength(0);
+
+    // Enters 3s (180 remaining): fires 0.94 once, silent through 121 remaining
+    full.stepOneTick();
+    expect(full.harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(3 * SIM_TICK_RATE);
+    expect(prepAlerts()).toHaveLength(1);
+    expect(prepAlerts()[0].pitch).toBe(0.94);
+    expect(prepAlerts()[0].tick).toBe(full.harness.world.getReadOnlyWorldView().tick);
+
+    for (let i = 0; i < SIM_TICK_RATE - 1; i++) {
+      full.stepOneTick();
+    }
+    expect(prepAlerts()).toHaveLength(1);
+
+    // Enters 2s (120 remaining): fires 1.02 once, silent through 61 remaining
+    full.stepOneTick();
+    expect(full.harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(2 * SIM_TICK_RATE);
+    expect(prepAlerts()).toHaveLength(2);
+    expect(prepAlerts()[1].pitch).toBe(1.02);
+
+    // Open PrepCamp before entering final 1s: countdown must still be audible while shopping
+    full.setCampOpen(true);
+    for (let i = 0; i < SIM_TICK_RATE - 1; i++) {
+      full.stepOneTick();
+    }
+    expect(prepAlerts()).toHaveLength(2);
+
+    // Enters 1s (60 remaining): fires 1.14 once, silent through 1 remaining
+    full.stepOneTick();
+    expect(full.harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(SIM_TICK_RATE);
+    expect(prepAlerts()).toHaveLength(3);
+    expect(prepAlerts()[2].pitch).toBe(1.14);
+
+    for (let i = 0; i < SIM_TICK_RATE - 1; i++) {
+      full.stepOneTick();
+    }
+    expect(prepAlerts()).toHaveLength(3);
+
+    // Transition 1 -> wave: no extra prep_countdown and tracker resets cleanly to null
+    full.stepOneTick();
+    expect(full.harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(prepAlerts().map((a) => a.pitch)).toEqual([0.94, 1.02, 1.14]);
+    expect(full.internal.lastPrepCountdownSec).toBeNull();
+
+    // 2. Starting wave early from 4s emits zero countdown cues; starting early after 3s suppresses 2s & 1s and resets tracker
+    const earlyAt4 = createTrackingHarness(20261272);
+    earlyAt4.fastForwardPrepToTicks(4 * SIM_TICK_RATE);
+    earlyAt4.harness.world.enqueueCommand({ type: 'start_wave_early' });
+    earlyAt4.stepOneTick();
+    expect(earlyAt4.harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(earlyAt4.alerts.filter((a) => a.kind === 'prep_countdown')).toHaveLength(0);
+    expect(earlyAt4.internal.lastPrepCountdownSec).toBeNull();
+
+    const earlyAt3 = createTrackingHarness(20261274);
+    earlyAt3.fastForwardPrepToTicks(3 * SIM_TICK_RATE + 1);
+    earlyAt3.stepOneTick(); // fires 3s (0.94)
+    expect(earlyAt3.alerts.filter((a) => a.kind === 'prep_countdown').map((a) => a.pitch)).toEqual([
+      0.94,
+    ]);
+    earlyAt3.harness.world.enqueueCommand({ type: 'start_wave_early' });
+    earlyAt3.stepOneTick();
+    expect(earlyAt3.harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(earlyAt3.alerts.filter((a) => a.kind === 'prep_countdown')).toHaveLength(1);
+    expect(earlyAt3.internal.lastPrepCountdownSec).toBeNull();
+
+    // 3. Initial frame already inside <= 3s window (e.g., 2.5s left) rings once for that second without duplicate spam
+    const shortPrep = createTrackingHarness(20261275);
+    shortPrep.fastForwardPrepToTicks(150);
+    shortPrep.stepOneTick();
+    expect(shortPrep.alerts.filter((a) => a.kind === 'prep_countdown').map((a) => a.pitch)).toEqual(
+      [0.94],
+    );
+    for (let i = 0; i < 28; i++) {
+      shortPrep.stepOneTick();
+    }
+    expect(shortPrep.alerts.filter((a) => a.kind === 'prep_countdown')).toHaveLength(1);
+    shortPrep.stepOneTick(); // crosses into 2s (120 remaining)
+    expect(shortPrep.alerts.filter((a) => a.kind === 'prep_countdown').map((a) => a.pitch)).toEqual(
+      [0.94, 1.02],
+    );
+
+    // 4. Paused state suppresses syncBattlePacingAudio, and restartBattle / startWorld resets countdown & ult CD state
+    shortPrep.alerts.length = 0;
+    shortPrep.internal.paused = true;
+    const syncPacing = shortPrep.internal.syncBattlePacingAudio as (v: SimWorldView) => void;
+    syncPacing.call(shortPrep.harness.scene, {
+      ...shortPrep.harness.world.getWorldView(),
+      phase: 'prep',
+      phaseRemainingTicks: SIM_TICK_RATE,
+    });
+    expect(shortPrep.alerts).toHaveLength(0);
+    shortPrep.internal.paused = false;
+
+    shortPrep.internal.lastPrepCountdownSec = 1;
+    shortPrep.internal.prevPlayerUltCdTicks = 180;
+    (shortPrep.internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (shortPrep.internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (shortPrep.internal.restartBattle as (keepSeed?: boolean) => void).call(
+      shortPrep.harness.scene,
+      true,
+    );
+    expect(shortPrep.internal.lastPrepCountdownSec).toBeNull();
+    expect(shortPrep.internal.prevPlayerUltCdTicks).toBe(0);
+  });
+
+  it('triggers ult_ready once when unlocked living player R finishes cooldown and never misfires on Lv.1->6 unlock, companion R, death/respawn, or legacy mocks', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261273);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const alerts: Array<{ kind: AlertAudioCueKind; tick: number; pitch?: number }> = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind, tick = 0, pitch?: number) => {
+        alerts.push({ kind, tick, pitch });
+        return true;
+      },
+    };
+    const stepOneTick = (): void => {
+      internal.accumulator = 0;
+      harness.updateFrame(17);
+    };
+
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    stepOneTick();
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+
+    const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+    const livePlayer = liveUnits.find(
+      (u) => u.id === harness.world.getReadOnlyWorldView().playerHeroId,
+    )!;
+    const liveCompanion = liveUnits.find((u) => u.kind === 'hero' && u.id !== livePlayer.id)!;
+    expect(livePlayer).toBeDefined();
+    expect(liveCompanion).toBeDefined();
+
+    // 1. Lv.1 -> Lv.6 first unlock of R (initial 0 CD) must NOT misfire ult_ready
+    alerts.length = 0;
+    expect(livePlayer.level).toBe(1);
+    expect(livePlayer.skillRanks!.R).toBe(0);
+    stepOneTick();
+    stepOneTick();
+    livePlayer.level = 6;
+    livePlayer.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+    livePlayer.skillCooldownTicks!.R = 0;
+    for (let i = 0; i < 4; i++) {
+      stepOneTick();
+    }
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    // 2. Living unlocked player R transitioning >0 -> 0 triggers ult_ready exactly once
+    alerts.length = 0;
+    livePlayer.skillCooldownTicks!.R = 4;
+    stepOneTick(); // R -> 3
+    stepOneTick(); // R -> 2
+    stepOneTick(); // R -> 1
+    expect(livePlayer.skillCooldownTicks!.R).toBe(1);
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    stepOneTick(); // R -> 0 => ult_ready!
+    expect(livePlayer.skillCooldownTicks!.R).toBe(0);
+    const ultAlerts = alerts.filter((a) => a.kind === 'ult_ready');
+    expect(ultAlerts).toHaveLength(1);
+    expect(ultAlerts[0].tick).toBe(harness.world.getReadOnlyWorldView().tick);
+
+    for (let i = 0; i < 4; i++) {
+      stepOneTick();
+    }
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(1);
+
+    // 3. Companion R cooldown expiring to 0 must NOT trigger player ult_ready
+    alerts.length = 0;
+    liveCompanion.level = 6;
+    liveCompanion.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+    liveCompanion.mana = 0;
+    liveCompanion.skillCooldownTicks!.R = 3;
+    for (let i = 0; i < 5; i++) {
+      stepOneTick();
+    }
+    expect(liveCompanion.skillCooldownTicks!.R).toBe(0);
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    // 4a. Player dies while R is on CD and R finishes during death: silent while dead & silent on respawn (no clash with hero_revived)
+    alerts.length = 0;
+    livePlayer.skillCooldownTicks!.R = 3;
+    stepOneTick(); // alive: R -> 2
+    expect(livePlayer.skillCooldownTicks!.R).toBe(2);
+
+    livePlayer.alive = false;
+    livePlayer.hp = 0;
+    livePlayer.respawnTicks = 5;
+
+    stepOneTick(); // dead: R -> 1, respawnTicks -> 4
+    stepOneTick(); // dead: R -> 0, respawnTicks -> 3
+    stepOneTick(); // dead: R = 0, respawnTicks -> 2
+    expect(livePlayer.alive).toBe(false);
+    expect(livePlayer.skillCooldownTicks!.R).toBe(0);
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    stepOneTick(); // dead: respawnTicks -> 1
+    stepOneTick(); // respawns alive with R=0 -> hero_revived plays, ult_ready stays silent
+    expect(livePlayer.alive).toBe(true);
+    expect(alerts.some((a) => a.kind === 'hero_revived')).toBe(true);
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    // 4b. Player dies with longer R CD still remaining after respawn: silent while dead/respawn, then rings once when R finishes alive
+    alerts.length = 0;
+    livePlayer.skillCooldownTicks!.R = 7;
+    stepOneTick(); // alive: R -> 6
+    livePlayer.alive = false;
+    livePlayer.hp = 0;
+    livePlayer.respawnTicks = 3;
+
+    stepOneTick(); // dead: R -> 5, respawnTicks -> 2
+    stepOneTick(); // dead: R -> 4, respawnTicks -> 1
+    stepOneTick(); // respawn: R -> 3, alive = true
+    expect(livePlayer.alive).toBe(true);
+    expect(livePlayer.skillCooldownTicks!.R).toBe(3);
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    stepOneTick(); // alive: R -> 2
+    stepOneTick(); // alive: R -> 1
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+    stepOneTick(); // alive: R -> 0 => ult_ready fires once
+    expect(livePlayer.skillCooldownTicks!.R).toBe(0);
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(1);
+
+    // 5. Voice-cap dispatch order: processEvents runs strictly before syncBattlePacingAudio on the same stepped tick
+    const dispatchOrder: string[] = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: (events: readonly { type: string }[]) => {
+        if (events.length > 0) {
+          dispatchOrder.push('processEvents');
+        }
+      },
+      triggerAlertCue: (kind: AlertAudioCueKind, tick = 0, pitch?: number) => {
+        alerts.push({ kind, tick, pitch });
+        dispatchOrder.push(`alert:${kind}`);
+        return true;
+      },
+    };
+    livePlayer.mana = livePlayer.maxMana;
+    livePlayer.skillCooldownTicks!.Q = 0;
+    livePlayer.skillCooldownTicks!.R = 2;
+    stepOneTick(); // alive: R -> 1
+    dispatchOrder.length = 0;
+    harness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: livePlayer.id,
+      slot: 'Q',
+      targetPos: { x: livePlayer.pos.x, y: livePlayer.pos.y - 160 },
+    });
+    stepOneTick(); // Q emits skill_cast event AND R decrements 1 -> 0 on the same tick
+    const procIdx = dispatchOrder.indexOf('processEvents');
+    const ultIdx = dispatchOrder.indexOf('alert:ult_ready');
+    expect(procIdx).toBeGreaterThanOrEqual(0);
+    expect(ultIdx).toBeGreaterThan(procIdx);
+
+    // 6. Omitted skillRanks fallback honors activeSkillAimMeta.R.unlockLevel (Lv.5 locked -> Lv.6 unlock 0CD silent -> Lv.6 >0->0 rings once)
+    alerts.length = 0;
+    internal.prevPlayerUltCdTicks = 0;
+    const syncPacing = internal.syncBattlePacingAudio as (v: SimWorldView) => void;
+    const waveSnap = harness.world.getWorldView();
+    const makeNoRanksView = (level: number, rCd: number): SimWorldView => ({
+      ...waveSnap,
+      phase: 'wave',
+      units: waveSnap.units.map((u) => {
+        if (u.id !== waveSnap.playerHeroId) {
+          return u;
+        }
+        const copy: UnitState = {
+          ...u,
+          alive: true,
+          level,
+          skillCooldownTicks: { Q: 0, W: 0, E: 0, R: rCd },
+        };
+        delete copy.skillRanks;
+        return copy;
+      }),
+    });
+    syncPacing.call(harness.scene, makeNoRanksView(5, 5));
+    expect(internal.prevPlayerUltCdTicks).toBe(0);
+    syncPacing.call(harness.scene, makeNoRanksView(5, 0));
+    syncPacing.call(harness.scene, makeNoRanksView(6, 0));
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+    syncPacing.call(harness.scene, makeNoRanksView(6, 5));
+    expect(internal.prevPlayerUltCdTicks).toBe(5);
+    syncPacing.call(harness.scene, makeNoRanksView(6, 0));
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(1);
+
+    // 7. Terminal phase (victory/defeat) suppresses ult_ready and resets tracker; legacy soundEngine mocks without triggerAlertCue never throw; cleanup resets & guards fields
+    alerts.length = 0;
+    const makeUltView = (phase: SimWorldView['phase'], rCd: number): SimWorldView => ({
+      ...waveSnap,
+      phase,
+      units: waveSnap.units.map((u) =>
+        u.id === waveSnap.playerHeroId
+          ? {
+              ...u,
+              alive: true,
+              level: 6,
+              skillRanks: { Q: 2, W: 2, E: 1, R: 1 },
+              skillCooldownTicks: { Q: 0, W: 0, E: 0, R: rCd },
+            }
+          : u,
+      ),
+    });
+    syncPacing.call(harness.scene, makeUltView('wave', 10));
+    expect(internal.prevPlayerUltCdTicks).toBe(10);
+    syncPacing.call(harness.scene, makeUltView('victory', 0));
+    expect(alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+    expect(internal.prevPlayerUltCdTicks).toBe(0);
+
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      dispose: () => {},
+    };
+    expect(() => {
+      syncPacing.call(harness.scene, {
+        ...waveSnap,
+        phase: 'prep',
+        phaseRemainingTicks: 2 * SIM_TICK_RATE,
+      });
+      syncPacing.call(harness.scene, makeUltView('wave', 5));
+      syncPacing.call(harness.scene, makeUltView('wave', 0));
+    }).not.toThrow();
+
+    internal.lastPrepCountdownSec = 1;
+    internal.prevPlayerUltCdTicks = 180;
+    internal.input = { activePointer: { x: 0, y: 0 }, off: () => {} };
+    internal.scale = { off: () => {} };
+    internal.battlefieldRenderer = { reset: () => {}, render: () => {}, destroy: () => {} };
+    internal.hud = { ...(internal.hud as Record<string, unknown>), destroy: () => {} };
+    internal.prepCamp = { ...(internal.prepCamp as Record<string, unknown>), destroy: () => {} };
+    (internal.cleanup as () => void).call(harness.scene);
+    expect(internal.lastPrepCountdownSec).toBeNull();
+    expect(internal.prevPlayerUltCdTicks).toBe(0);
+
+    // Post-cleanup calls to syncBattlePacingAudio remain strict no-ops
+    const postCleanupAlerts: AlertAudioCueKind[] = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind) => {
+        postCleanupAlerts.push(kind);
+        return true;
+      },
+    };
+    syncPacing.call(harness.scene, {
+      ...waveSnap,
+      phase: 'prep',
+      phaseRemainingTicks: 2 * SIM_TICK_RATE,
+    });
+    syncPacing.call(harness.scene, makeUltView('wave', 10));
+    expect(postCleanupAlerts).toHaveLength(0);
+    expect(internal.lastPrepCountdownSec).toBeNull();
+    expect(internal.prevPlayerUltCdTicks).toBe(0);
+  });
+
+  it('drives 4s -> 3-2-1 prep_countdown and Lv.1 temp_vanguard R ready audio cleanly in m0_single_lane mode', () => {
+    const m0World = new SimWorld({
+      seed: 20261276,
+      mode: 'm0_single_lane',
+      heroIds: ['temp_vanguard'],
+    });
+    const m0Scene = new BattleScene();
+    const m0Internal = m0Scene as unknown as Record<string, unknown>;
+    const m0Alerts: Array<{ kind: AlertAudioCueKind; tick: number; pitch?: number }> = [];
+    m0Internal.currentMode = 'm0_single_lane';
+    m0Internal.world = m0World;
+    m0Internal.heroSystem = null;
+    m0Internal.latestView = m0World.getReadOnlyWorldView();
+    m0Internal.cleanedUp = false;
+    m0Internal.accumulator = 0;
+    m0Internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind, tick = 0, pitch?: number) => {
+        m0Alerts.push({ kind, tick, pitch });
+        return true;
+      },
+    };
+    m0Internal.hud = {
+      setHeroSkills: () => {},
+      setRunModeBadge: () => {},
+      setMatchCounters: () => {},
+      setSettlementSummary: () => {},
+      reset: () => {},
+      update: () => {},
+    };
+    m0Internal.prepCamp = {
+      isOpen: () => false,
+      setOpen: () => {},
+      reset: () => {},
+      update: () => {},
+    };
+    m0Internal.battlefieldRenderer = {
+      reset: () => {},
+      render: () => {},
+    };
+    m0Internal.cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        width: 1280,
+        height: 720,
+        zoom: 1,
+        centerOn: () => {},
+        getWorldPoint: (_px: number, _py: number, out: Vec2) => out,
+      },
+    };
+    m0Internal.input = { activePointer: { x: 0, y: 0 } };
+    (m0Internal.syncHeroSkillMetadata as (heroId: HeroId) => void).call(m0Scene, 'temp_vanguard');
+
+    const stepM0Tick = (): void => {
+      m0Internal.accumulator = 0;
+      m0Scene.update(0, 17);
+    };
+
+    // Full 4s M0 prep (240 ticks) rings 3 -> 2 -> 1 ascending pitches and transitions cleanly to wave
+    for (let i = 0; i < 4 * SIM_TICK_RATE; i++) {
+      stepM0Tick();
+    }
+    expect(m0World.getReadOnlyWorldView().phase).toBe('wave');
+    expect(m0Alerts.filter((a) => a.kind === 'prep_countdown').map((a) => a.pitch)).toEqual([
+      0.94,
+      1.02,
+      1.14,
+    ]);
+    expect(m0Alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    // Real temp_vanguard Lv.1 R cast sets CD > 0 and emits ult_ready once upon reaching 0
+    m0Alerts.length = 0;
+    const liveM0Units = (m0World as unknown as { units: UnitState[] }).units;
+    const liveM0Hero = liveM0Units.find(
+      (u) => u.id === m0World.getReadOnlyWorldView().playerHeroId,
+    )!;
+    m0World.enqueueCommand({
+      type: 'cast_skill',
+      heroId: liveM0Hero.id,
+      slot: 'R',
+      targetPos: { x: liveM0Hero.pos.x, y: liveM0Hero.pos.y - 180 },
+    });
+    stepM0Tick();
+    expect(liveM0Hero.skillCooldownTicks!.R).toBeGreaterThan(0);
+    expect(m0Internal.prevPlayerUltCdTicks).toBe(liveM0Hero.skillCooldownTicks!.R);
+    expect(m0Alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+
+    liveM0Hero.skillCooldownTicks!.R = 2;
+    stepM0Tick(); // R -> 1
+    expect(m0Alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(0);
+    stepM0Tick(); // R -> 0 => ult_ready once
+    expect(liveM0Hero.skillCooldownTicks!.R).toBe(0);
+    expect(m0Alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(1);
   });
 });

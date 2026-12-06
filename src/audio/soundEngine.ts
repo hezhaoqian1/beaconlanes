@@ -74,6 +74,8 @@ export type AudioCueKind =
   | 'enemy_channel_interrupt'
   | 'boss_danger_telegraph'
   | 'boss_crown_shatter'
+  | 'prep_countdown'
+  | 'ult_ready'
   | 'wave_start'
   | 'victory'
   | 'defeat';
@@ -123,7 +125,9 @@ export type AlertAudioCueKind =
   | 'enemy_channel_alert'
   | 'enemy_channel_interrupt'
   | 'boss_danger_telegraph'
-  | 'boss_crown_shatter';
+  | 'boss_crown_shatter'
+  | 'prep_countdown'
+  | 'ult_ready';
 
 export interface AudioCue {
   kind: AudioCueKind;
@@ -294,6 +298,8 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   enemy_channel_interrupt: 0.3,
   boss_danger_telegraph: 0.48,
   boss_crown_shatter: 0.8,
+  prep_countdown: 0.35,
+  ult_ready: 0.6,
   wave_start: 0.5,
   victory: 1.0,
   defeat: 1.0,
@@ -345,6 +351,8 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   enemy_channel_interrupt: { gain: 0.92, priority: 88 },
   boss_danger_telegraph: { gain: 0.9, priority: 88 },
   boss_crown_shatter: { gain: 0.98, priority: 94 },
+  prep_countdown: { gain: 0.68, priority: 74 },
+  ult_ready: { gain: 0.78, priority: 78 },
 };
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
@@ -913,7 +921,7 @@ export class SoundEngine {
    * or Lanternkeeper 3-beat "不灭长明" climax) while honoring mute state, per-kind
    * cooldown, and hard voice caps.
    */
-  triggerAlertCue(kind: AlertAudioCueKind, tick = 0): boolean {
+  triggerAlertCue(kind: AlertAudioCueKind, tick = 0, pitch = 1.0): boolean {
     if (
       this.disposed ||
       this.muted ||
@@ -940,12 +948,13 @@ export class SoundEngine {
     }
 
     const spec = ALERT_CUE_SPECS[kind];
+    const cleanPitch = Number.isFinite(pitch) && pitch > 0 ? clamp(pitch, 0.5, 2.0) : 1.0;
     const duration = this.synthesizeCue(
       {
         kind,
         gain: spec.gain,
         priority: spec.priority,
-        pitch: 1.0,
+        pitch: cleanPitch,
         tick,
       },
       now,
@@ -1224,6 +1233,10 @@ export class SoundEngine {
           return this.playBossDangerTelegraph(ctx, bus, t0, gain);
         case 'boss_crown_shatter':
           return this.playBossCrownShatter(ctx, bus, t0, gain);
+        case 'prep_countdown':
+          return this.playPrepCountdown(ctx, bus, t0, gain, pitch);
+        case 'ult_ready':
+          return this.playUltReady(ctx, bus, t0, gain);
         case 'wave_start':
           return this.playWaveStart(ctx, bus, t0, gain);
         case 'victory':
@@ -4067,6 +4080,75 @@ export class SoundEngine {
       q: 1.8,
     });
     return 0.72;
+  }
+
+  private playPrepCountdown(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+    pitch: number,
+  ): number {
+    // Crisp restrained 2-voice astral timepiece / woodblock tick (triangle body + octave sine overtone)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.095,
+      freqStart: 880.0 * pitch,
+      freqEnd: 792.0 * pitch,
+      peakGain: 0.14 * gain,
+      attack: 0.003,
+      filterType: 'lowpass',
+      filterFreqStart: 2600,
+      filterFreqEnd: 1050,
+      filterQ: 1.4,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.004,
+      duration: 0.115,
+      freqStart: 1760.0 * pitch,
+      peakGain: 0.075 * gain,
+      attack: 0.003,
+    });
+    return 0.13;
+  }
+
+  private playUltReady(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Soft luminous 3-voice astral star-chime ascending fifth (warm E4 bed + E5 -> B5)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.28,
+      freqStart: 329.63,
+      peakGain: 0.085 * gain,
+      attack: 0.012,
+      filterType: 'lowpass',
+      filterFreqStart: 1500,
+      filterFreqEnd: 680,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.01,
+      duration: 0.24,
+      freqStart: 659.25,
+      peakGain: 0.115 * gain,
+      attack: 0.008,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.085,
+      duration: 0.265,
+      freqStart: 987.77,
+      peakGain: 0.125 * gain,
+      attack: 0.008,
+    });
+    return 0.36;
   }
 }
 
