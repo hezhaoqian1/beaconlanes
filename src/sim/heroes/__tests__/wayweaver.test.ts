@@ -547,7 +547,7 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     expect(state.activeArrays).toHaveLength(0);
     const expiryHit = h.damageLog.slice(dmgCountBeforeExpiry).find((d) => d.sourceKind === 'skill')!;
     expect(expiryHit).toBeDefined();
-    const expectedImpact = 210 + 0.62 * hero.abilityPower;
+    const expectedImpact = 146 + 0.44 * hero.abilityPower;
     expect(expiryHit.amount).toBeCloseTo(expectedImpact * WAYWEAVER_R_LV12_EXPIRY_RATIO, 3);
     expect(boss.statuses.some((s) => s.kind === 'root' && s.remainingTicks === WAYWEAVER_R_LV12_EXPIRY_ROOT_TICKS)).toBe(true);
     expect(farAlly.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_R_ALLY_AS_BY_RANK[1] && s.remainingTicks === WAYWEAVER_R_LV12_ALLY_EXTEND_TICKS)).toBe(true);
@@ -758,17 +758,17 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     const rLv6 = computeWayweaverRPreview(lv6Hero, [lv6Hero], { x: 600, y: 700 });
     expect(rLv6.unlocked).toBe(true);
     expect(rLv6.burstsOnExpire).toBe(false);
-    // (28 + 0.14 * 100) * 4 = 42 * 4 = 168
-    expect(rLv6.pulseTotalDamage).toBeCloseTo(168, 4);
+    // (20 + 0.10 * 100) * 4 = 30 * 4 = 120
+    expect(rLv6.pulseTotalDamage).toBeCloseTo(120, 4);
     expect(rLv6.expiryBurstDamage).toBe(0);
 
     hero.abilityPower = 200;
     const rLv12 = computeWayweaverRPreview(hero, [hero], { x: 600, y: 700 });
     expect(rLv12.burstsOnExpire).toBe(true);
-    // (44 + 0.14 * 200) * 4 = 72 * 4 = 288
-    expect(rLv12.pulseTotalDamage).toBeCloseTo(288, 4);
-    // (210 + 0.62 * 200) * 0.5 = 334 * 0.5 = 167
-    expect(rLv12.expiryBurstDamage).toBeCloseTo(167, 4);
+    // (30 + 0.10 * 200) * 4 = 50 * 4 = 200
+    expect(rLv12.pulseTotalDamage).toBeCloseTo(200, 4);
+    // (146 + 0.44 * 200) * 0.5 = 234 * 0.5 = 117
+    expect(rLv12.expiryBurstDamage).toBeCloseTo(117, 4);
   });
 
   it('Audit P1-1: Q lethal kills on >=2 low-HP enemies still trigger the 180px ally rally buff matching Q preview', () => {
@@ -950,5 +950,32 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     const slowAfterStepDown = heavy.statuses.find((s) => s.kind === 'slow' && s.remainingTicks > 0);
     expect(slowAfterStepDown?.magnitude).toBeCloseTo(WAYWEAVER_PASSIVE_SLOW_MAGNITUDE, 5);
     expect(slowAfterStepDown?.remainingTicks).toBe(WAYWEAVER_PASSIVE_SLOW_TICKS - 1 - WAYWEAVER_R_AURA_REFRESH_TICKS); // 81
+  });
+
+  it('[P0-1] brings Lv.12 full-build total burst down ~30% (<=1.1x Starspark) while preserving CC, 920px cross-lane R, and aura identity', () => {
+    const def = getHeroDefinition('wayweaver');
+    const fullBuildAp = 310; // Lv.12 with beacon_horn + chronicle_codex + void_prism + astral_scepter
+    const passiveOne = WAYWEAVER_PASSIVE_BASE + WAYWEAVER_PASSIVE_LEVEL_DAMAGE * 12 + WAYWEAVER_PASSIVE_AP_RATIO * fullBuildAp;
+    const qDmg = def.skills.Q.baseValues[2]! + (def.skills.Q.apRatio ?? 0) * fullBuildAp;
+    const wDmg = def.skills.W.baseValues[2]! + (def.skills.W.apRatio ?? 0) * fullBuildAp;
+    const eDmg = def.skills.E.baseValues[1]! + (def.skills.E.apRatio ?? 0) * fullBuildAp;
+    const rImpact = def.skills.R.baseValues[1]! + (def.skills.R.apRatio ?? 0) * fullBuildAp;
+    const lv12Hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    lv12Hero.abilityPower = fullBuildAp;
+    const rPrev = computeWayweaverRPreview(lv12Hero, [lv12Hero], { x: 600, y: 700 });
+    const fullComboWithOnePassive = passiveOne + qDmg + wDmg + eDmg + rImpact + rPrev.pulseTotalDamage + rPrev.expiryBurstDamage;
+
+    // Pre-nerf baseline was 2152.7 (~1.44x Starspark 1490); ~30% reduction lands at 1505.8 (~1.01x <= 1.1x)
+    expect(fullComboWithOnePassive).toBeCloseTo(1505.8, 1);
+    expect(fullComboWithOnePassive / 1490).toBeLessThanOrEqual(1.1);
+
+    // Core identity (crowd control, 920px cross-lane R, ally/tower speed auras, E pull) MUST remain intact
+    expect(WAYWEAVER_R_RANGE).toBe(920);
+    expect(WAYWEAVER_Q_ROOT_TICKS_BY_RANK).toEqual([66, 81, 96]);
+    expect(WAYWEAVER_R_ROOT_TICKS_BY_RANK).toEqual([90, 120]);
+    expect(WAYWEAVER_R_LV12_EXPIRY_ROOT_TICKS).toBe(48);
+    expect(WAYWEAVER_E_PULL_MAX_DISTANCE).toBe(65);
+    expect(WAYWEAVER_W_TOWER_AS).toBe(0.15);
+    expect(WAYWEAVER_R_ALLY_AS_BY_RANK).toEqual([0.25, 0.32]);
   });
 });

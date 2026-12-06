@@ -600,7 +600,7 @@ describe('HeroSelect recommended 2-to-1 item routes, Q/F/E/R keycaps & XSS safet
     // 确认第 8 位英雄织路师（wayweaver）主动公式与 920 码跨路投阵准确渲染
     const wwVm = buildHeroSelectViewModel({ inspectedHeroId: 'wayweaver' });
     expect(renderInspectedDossierHtml(wwVm, 'Q', 'details')).toContain(
-      '魔法伤害：62 / 95 / 132 + 75% 法强',
+      '魔法伤害：44 / 66 / 92 + 52% 法强',
     );
     expect(renderInspectedDossierHtml(wwVm, 'R', 'details')).toContain('920码跨路投阵');
 
