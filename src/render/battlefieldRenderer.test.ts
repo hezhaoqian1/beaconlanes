@@ -4770,4 +4770,543 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(totalEarcut).toBe(0);
     renderer.destroy();
   });
+
+  it('renders 3s in-wave rift pre-spawn charge rings and 4 centripetal rays with contraction/culling and suppresses them in prep, clear, >3s, and endgame states', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 0; // Covers y = -160..880 -> all 3 northern rifts (y = 140) visible
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+
+    const world = new SimWorld({
+      seed: 20261311,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+
+    const getChargePrimitives = () => ({
+      purpleLines: groundG.__lines.filter((l) => l.color === 0xc084fc),
+      goldLines: groundG.__lines.filter((l) => l.color === 0xffd27a),
+      dangerRedTotal: createdGraphics.reduce(
+        (sum, g) =>
+          sum +
+          g.__lines.filter((l) => l.color === 0xff3b5c).length +
+          g.__strokes.filter((s) => s.color === 0xff3b5c).length +
+          g.__triangles.filter((tr) => tr.color === 0xff3b5c).length,
+        0,
+      ),
+    });
+
+    // 1. Must NOT draw in prep (even when <= 180 ticks), wave > 180 (240), clear (<= 0), NaN, or victory/defeat
+    const suppressedCases: Array<Partial<SimWorldView>> = [
+      { phase: 'prep', phaseRemainingTicks: 120 },
+      { phase: 'wave', phaseRemainingTicks: 240 },
+      { phase: 'wave', phaseRemainingTicks: 0 },
+      { phase: 'wave', phaseRemainingTicks: -15 },
+      { phase: 'wave', phaseRemainingTicks: Number.NaN },
+      { phase: 'victory', phaseRemainingTicks: 120 },
+      { phase: 'defeat', phaseRemainingTicks: 120 },
+    ];
+    for (const overrides of suppressedCases) {
+      renderer.render({ ...baseView, ...overrides }, [], 1 / 60);
+      const res = getChargePrimitives();
+      expect(res.purpleLines).toHaveLength(0);
+      expect(res.goldLines).toHaveLength(0);
+      expect(res.dangerRedTotal).toBe(0);
+    }
+
+    // 2. Active wave at phaseRemainingTicks = 120 (chargeProgress = 1/3):
+    //    3 visible rifts * (16 violet outer dashes + 12 amber-gold inner dashes + 4 centripetal rays)
+    renderer.render({ ...baseView, phase: 'wave', phaseRemainingTicks: 120 }, [], 1 / 60);
+    const charge120 = getChargePrimitives();
+    expect(charge120.purpleLines).toHaveLength(48);
+    expect(charge120.goldLines).toHaveLength(48);
+    expect(charge120.dangerRedTotal).toBe(0);
+
+    const midPurple120 = charge120.purpleLines.filter((l) => Math.abs(l.x1 - 600) < 120);
+    const midGold120 = charge120.goldLines.filter((l) => Math.abs(l.x1 - 600) < 120);
+    expect(midPurple120).toHaveLength(16);
+    expect(midGold120).toHaveLength(16);
+
+    const midOuterRadius120 = Math.hypot(midPurple120[0].x1 - 600, midPurple120[0].y1 - 140);
+    expect(midOuterRadius120).toBeCloseTo(82, 1);
+    expect(midPurple120[0].alpha).toBeCloseTo(0.28 + 0.62 / 3, 3);
+
+    const midRays120 = midGold120.filter(
+      (l) =>
+        Math.abs(
+          Math.hypot(l.x1 - 600, l.y1 - 140) - Math.hypot(l.x2 - 600, l.y2 - 140),
+        ) > 20,
+    );
+    expect(midRays120).toHaveLength(4);
+
+    // 3. Advancing into final 1s (phaseRemainingTicks = 30, chargeProgress = 5/6):
+    //    ring contracts strictly inward and alpha intensifies monotonically
+    renderer.render({ ...baseView, phase: 'wave', phaseRemainingTicks: 30 }, [], 1 / 60);
+    const charge30 = getChargePrimitives();
+    const midPurple30 = charge30.purpleLines.filter((l) => Math.abs(l.x1 - 600) < 120);
+    const midGold30 = charge30.goldLines.filter((l) => Math.abs(l.x1 - 600) < 120);
+    expect(midPurple30).toHaveLength(16);
+    expect(
+      midGold30.filter(
+        (l) =>
+          Math.abs(
+            Math.hypot(l.x1 - 600, l.y1 - 140) - Math.hypot(l.x2 - 600, l.y2 - 140),
+          ) > 20,
+      ),
+    ).toHaveLength(4);
+    const midOuterRadius30 = Math.hypot(midPurple30[0].x1 - 600, midPurple30[0].y1 - 140);
+    expect(midOuterRadius30).toBeCloseTo(64, 1);
+    expect(midOuterRadius30).toBeLessThan(midOuterRadius120);
+    expect(midPurple30[0].alpha).toBeGreaterThan(midPurple120[0].alpha);
+    expect(charge30.dangerRedTotal).toBe(0);
+
+    // 4. Off-screen viewport culling suppresses charge primitives cleanly
+    scene.cameras.main.scrollY = 900; // minY = 740 -> northern rifts at y = 140 are off-screen
+    renderer.render({ ...baseView, phase: 'wave', phaseRemainingTicks: 60 }, [], 1 / 60);
+    const culled = getChargePrimitives();
+    expect(culled.purpleLines).toHaveLength(0);
+    expect(culled.goldLines).toHaveLength(0);
+
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
+
+  it('renders zero-Earcut plinth cracks and under-siege (0xff3b5c) vs safe-repair (0xffb84d) durability rings ONLY on living ally towers at <=30% HP', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200; // Mid outer tower at (600, 620) centered on-screen
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+    const unitG = createdGraphics[2];
+
+    const world = new SimWorld({
+      seed: 20261312,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const towerRenderR = Math.max(midOuter.radius * 1.32, 40);
+    const plinthInradius = towerRenderR * 0.92 * Math.cos(Math.PI / 8);
+
+    const readTowerDamageCues = () => ({
+      darkCracks: unitG.__lines.filter((l) => l.color === 0x120e16),
+      emberCracks: unitG.__lines.filter((l) => l.color === 0xff9436),
+      dangerRingLines: groundG.__lines.filter((l) => l.color === 0xff3b5c),
+      amberRingLines: groundG.__lines.filter((l) => l.color === 0xffb84d),
+    });
+
+    const unitsWithMidTower = (patch: Partial<UnitState>, extraUnits: UnitState[] = []): UnitState[] => [
+      ...baseView.units.map((u) => (u.id === midOuter.id ? { ...u, ...patch } : u)),
+      ...extraUnits,
+    ];
+
+    // 1. 50% HP and 31% HP living towers, plus destroyed ruins -> ZERO cracks & ZERO low-HP rings
+    for (const patch of [
+      { hp: Math.round(midOuter.maxHp * 0.5) },
+      { hp: Math.ceil(midOuter.maxHp * 0.31) },
+      { alive: false, hp: 0 },
+    ]) {
+      renderer.render(
+        { ...baseView, phase: 'wave', tick: 100, units: unitsWithMidTower(patch) },
+        [],
+        1 / 60,
+      );
+      const cues = readTowerDamageCues();
+      expect(cues.darkCracks).toHaveLength(0);
+      expect(cues.emberCracks).toHaveLength(0);
+      expect(cues.dangerRingLines).toHaveLength(0);
+      expect(cues.amberRingLines).toHaveLength(0);
+    }
+
+    // 2. 25% HP living tower out of siege (no nearby enemy, no recent hit):
+    //    3 sharp 2-segment rock+ember cracks strictly inside plinth octagon + slow amber 0xffb84d ring, ZERO danger red
+    const criticalPatch = { hp: Math.round(midOuter.maxHp * 0.25) };
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 110, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    const safeCues = readTowerDamageCues();
+    expect(safeCues.darkCracks).toHaveLength(6);
+    expect(safeCues.emberCracks).toHaveLength(6);
+    for (const seg of safeCues.darkCracks) {
+      expect(Math.hypot(seg.x1 - midOuter.pos.x, seg.y1 - midOuter.pos.y)).toBeLessThan(plinthInradius);
+      expect(Math.hypot(seg.x2 - midOuter.pos.x, seg.y2 - midOuter.pos.y)).toBeLessThan(plinthInradius);
+    }
+    expect(safeCues.amberRingLines).toHaveLength(14);
+    expect(safeCues.dangerRingLines).toHaveLength(0);
+
+    // Exact 30% HP boundary also renders cracks + warning ring
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 111,
+        units: unitsWithMidTower({ hp: midOuter.maxHp * 0.3 }),
+      },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().darkCracks).toHaveLength(6);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
+    // 3. 25% HP living tower with enemy actively besieging within 280px (north of leak line):
+    //    switches to pulsing danger red 0xff3b5c ring while keeping plinth cracks
+    const besieger: UnitState = {
+      ...player,
+      id: 981001,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      minionArchetype: 'melee',
+      pos: { x: midOuter.pos.x, y: midOuter.pos.y - 120 },
+      radius: 13,
+      alive: true,
+      statuses: [],
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 120,
+        units: unitsWithMidTower(criticalPatch, [besieger]),
+      },
+      [],
+      1 / 60,
+    );
+    const siegeCues = readTowerDamageCues();
+    expect(siegeCues.darkCracks).toHaveLength(6);
+    expect(siegeCues.emberCracks).toHaveLength(6);
+    expect(siegeCues.dangerRingLines).toHaveLength(16);
+    expect(siegeCues.amberRingLines).toHaveLength(0);
+
+    // Neutral woodland beast within 280px must NOT falsely flag danger-red siege
+    const nearbyBeast: UnitState = {
+      ...besieger,
+      id: 981002,
+      kind: 'beast',
+      team: 'neutral',
+      lane: null,
+      minionArchetype: undefined,
+      bossId: 'beast_gloom_stag',
+    };
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        tick: 125,
+        units: unitsWithMidTower(criticalPatch, [nearbyBeast]),
+      },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
+    // 4. 25% HP living tower with NO enemy within 280px, struck by recent enemy damage event:
+    //    triggers danger-red under-siege warning for 180 ticks, then reverts to warm amber 0xffb84d
+    const towerHitEvent: SimEvent = {
+      type: 'damage',
+      tick: 300,
+      sourceId: 981099,
+      targetId: midOuter.id,
+      amount: 45,
+      damageType: 'magic',
+      blocked: 0,
+      pos: { ...midOuter.pos },
+    };
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 300, units: unitsWithMidTower(criticalPatch) },
+      [towerHitEvent],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(0);
+
+    // Exact 180-tick persistence boundary still warns in danger red
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 480, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+
+    // Tick 481 (age 181 > 180): reverts cleanly to warm amber repair prompt
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 481, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
+    // Transitioning to prep clears recent hit memory immediately
+    renderer.render(
+      { ...baseView, phase: 'wave', tick: 500, units: unitsWithMidTower(criticalPatch) },
+      [{ ...towerHitEvent, tick: 500 }],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    renderer.render(
+      { ...baseView, phase: 'prep', tick: 510, units: unitsWithMidTower(criticalPatch) },
+      [],
+      1 / 60,
+    );
+    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
+
+  it('renders zero-Earcut stun/root/silence rings on Bosses, Beasts, and high-threat enemy minions (clear of HP bars) without cluttering regular fodder minions', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200; // Covers y = 40..1080
+    const renderer = new BattlefieldRenderer(scene as never);
+    const unitG = createdGraphics[2];
+
+    const world = new SimWorld({
+      seed: 20261313,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    const targetPos = { x: 600, y: 460 }; // Well north of mid outer tower (620) -> never triggers leak red
+    const readEnemyCc = () => ({
+      stunRingLines: unitG.__lines.filter((l) => l.color === 0xffd966),
+      stunStarTris: unitG.__triangles.filter((tr) => tr.color === 0xffd966),
+      stunStarStrokes: unitG.__strokes.filter((s) => s.color === 0xfff8dc),
+      rootOuterStrokes: unitG.__strokes.filter((s) => s.color === 0x9b8cff),
+      rootInnerStrokes: unitG.__strokes.filter((s) => s.color === 0x5eead4),
+      rootPinLines: unitG.__lines.filter((l) => l.color === 0x5eead4),
+      silenceHexStrokes: unitG.__strokes.filter((s) => s.color === 0x7dd3fc),
+      silenceLines: unitG.__lines.filter((l) => l.color === 0x7dd3fc),
+      dangerRedUnitPrimitives:
+        unitG.__lines.filter((l) => l.color === 0xff3b5c).length +
+        unitG.__strokes.filter((s) => s.color === 0xff3b5c).length +
+        unitG.__triangles.filter((tr) => tr.color === 0xff3b5c).length,
+    });
+
+    const makeBoss = (statuses: UnitState['statuses']): UnitState => ({
+      ...player,
+      id: 982001,
+      kind: 'boss',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      bossId: 'boss_ironmaw',
+      pos: { ...targetPos },
+      radius: 34,
+      hp: 4500,
+      maxHp: 6000,
+      shield: 0,
+      alive: true,
+      name: '裂垣铁颚',
+      statuses,
+    });
+
+    const renderTarget = (extraUnits: UnitState[]) => {
+      renderer.render(
+        { ...baseView, phase: 'wave', tick: 200, units: [...baseView.units, ...extraUnits] },
+        [],
+        1 / 60,
+      );
+    };
+
+    // 1. Boss baseline & expired/non-finite statuses emit ZERO CC primitives
+    renderTarget([makeBoss([])]);
+    let cc = readEnemyCc();
+    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.rootOuterStrokes).toHaveLength(0);
+    expect(cc.silenceLines).toHaveLength(0);
+    expect(cc.dangerRedUnitPrimitives).toBe(0);
+
+    renderTarget([
+      makeBoss([
+        { id: 'exp_s', kind: 'stun', sourceId: player.id, remainingTicks: 0, magnitude: 1 },
+        { id: 'neg_r', kind: 'root', sourceId: player.id, remainingTicks: -4, magnitude: 1 },
+        { id: 'nan_i', kind: 'silence', sourceId: player.id, remainingTicks: Number.NaN, magnitude: 1 },
+      ]),
+    ]);
+    cc = readEnemyCc();
+    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.rootOuterStrokes).toHaveLength(0);
+    expect(cc.silenceLines).toHaveLength(0);
+
+    // 2. Boss individual stun / root / silence branches + silence HP-bar anti-overlap check
+    renderTarget([
+      makeBoss([{ id: 'b_stun', kind: 'stun', sourceId: player.id, remainingTicks: 45, magnitude: 1 }]),
+    ]);
+    cc = readEnemyCc();
+    expect(cc.stunRingLines).toHaveLength(12);
+    expect(cc.stunStarTris).toHaveLength(16);
+    expect(cc.stunStarStrokes).toHaveLength(2);
+    expect(cc.rootOuterStrokes).toHaveLength(0);
+    expect(cc.silenceLines).toHaveLength(0);
+    expect(cc.dangerRedUnitPrimitives).toBe(0);
+
+    renderTarget([
+      makeBoss([{ id: 'b_root', kind: 'root', sourceId: player.id, remainingTicks: 60, magnitude: 1 }]),
+    ]);
+    cc = readEnemyCc();
+    expect(cc.rootOuterStrokes).toHaveLength(1);
+    expect(cc.rootInnerStrokes).toHaveLength(1);
+    expect(cc.rootPinLines).toHaveLength(4);
+    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.silenceLines).toHaveLength(0);
+    expect(cc.dangerRedUnitPrimitives).toBe(0);
+
+    renderTarget([
+      makeBoss([{ id: 'b_sil', kind: 'silence', sourceId: player.id, remainingTicks: 60, magnitude: 1 }]),
+    ]);
+    cc = readEnemyCc();
+    const bossRenderR = Math.max(34 * 1.18, 34);
+    const bossHpBarBottomY = targetPos.y - bossRenderR - 18 + 8.5 + 1;
+    expect(cc.silenceHexStrokes).toHaveLength(1);
+    expect(cc.silenceLines).toHaveLength(5);
+    const verticalBars = cc.silenceLines.filter((l) => Math.abs(l.x1 - l.x2) < 1e-4);
+    const crossSlashes = cc.silenceLines.filter(
+      (l) => Math.abs(l.x2 - l.x1) >= 12 && Math.abs(l.y2 - l.y1) >= 6,
+    );
+    expect(verticalBars).toHaveLength(3);
+    expect(crossSlashes).toHaveLength(2);
+    for (const seg of cc.silenceLines) {
+      expect(Math.min(seg.y1, seg.y2)).toBeGreaterThan(targetPos.y + bossRenderR);
+      expect(Math.min(seg.y1, seg.y2)).toBeGreaterThan(bossHpBarBottomY + 40);
+    }
+    expect(cc.dangerRedUnitPrimitives).toBe(0);
+
+    // 3. Awakened Woodland Beast (kind: 'beast', team: 'neutral') renders all 3 CC rings concurrently
+    const allThreeCc: UnitState['statuses'] = [
+      { id: 'c1', kind: 'stun', sourceId: player.id, remainingTicks: 50, magnitude: 1 },
+      { id: 'c2', kind: 'root', sourceId: player.id, remainingTicks: 50, magnitude: 1 },
+      { id: 'c3', kind: 'silence', sourceId: player.id, remainingTicks: 50, magnitude: 1 },
+    ];
+    const beast: UnitState = {
+      ...makeBoss(allThreeCc),
+      id: 982002,
+      kind: 'beast',
+      team: 'neutral',
+      lane: null,
+      bossId: 'beast_gloom_stag',
+      radius: 28,
+      name: '幽林角兽',
+    };
+    renderTarget([beast]);
+    cc = readEnemyCc();
+    expect(cc.stunRingLines).toHaveLength(12);
+    expect(cc.stunStarTris).toHaveLength(16);
+    expect(cc.rootOuterStrokes).toHaveLength(1);
+    expect(cc.rootPinLines).toHaveLength(4);
+    expect(cc.silenceHexStrokes).toHaveLength(1);
+    expect(cc.silenceLines).toHaveLength(5);
+    expect(cc.dangerRedUnitPrimitives).toBe(0);
+
+    // 4. All 6 high-threat enemy minion categories render CC cleanly & strictly below their HP bar
+    const makeEnemyMinion = (id: number, overrides: Partial<UnitState>): UnitState => ({
+      ...player,
+      id,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      pos: { ...targetPos },
+      radius: 15,
+      hp: 300,
+      maxHp: 400,
+      shield: 0,
+      alive: true,
+      name: '夜潮兵',
+      minionArchetype: 'melee',
+      statuses: allThreeCc,
+      ...overrides,
+    });
+
+    const highThreatCases: UnitState[] = [
+      makeEnemyMinion(982010, { name: '夜潮蚀塔使', minionArchetype: 'healer' }),
+      makeEnemyMinion(982011, { name: '夜隙唤潮者', minionArchetype: 'healer' }),
+      makeEnemyMinion(982012, { name: '夜潮精英', minionArchetype: 'elite' }),
+      makeEnemyMinion(982013, { name: '狂怒步卒', minionArchetype: 'melee', eliteAffix: 'frenzy' }),
+      makeEnemyMinion(982014, { name: '攻城车', minionArchetype: 'siege' }),
+      makeEnemyMinion(982015, { name: '夜爆体', minionArchetype: 'bomber' }),
+    ];
+    for (const unit of highThreatCases) {
+      renderTarget([unit]);
+      cc = readEnemyCc();
+      expect(cc.stunRingLines).toHaveLength(12);
+      expect(cc.stunStarTris).toHaveLength(16);
+      expect(cc.rootOuterStrokes).toHaveLength(1);
+      expect(cc.rootPinLines).toHaveLength(4);
+      expect(cc.silenceHexStrokes).toHaveLength(1);
+      expect(cc.silenceLines).toHaveLength(5);
+      for (const seg of cc.silenceLines) {
+        // Minion HP bar sits at y - r - 9 (bottom y - r - 3.5); silence badge sits strictly below body (y + r + ...)
+        expect(Math.min(seg.y1, seg.y2)).toBeGreaterThan(targetPos.y + 24);
+      }
+      expect(cc.dangerRedUnitPrimitives).toBe(0);
+    }
+
+    // 5. Regular fodder enemy minions & allied minions MUST NOT emit CC rings (zero screen clutter)
+    const fodderAndAllyUnits: UnitState[] = [
+      makeEnemyMinion(982020, { name: '夜潮步卒', minionArchetype: 'melee', pos: { x: 500, y: 450 } }),
+      makeEnemyMinion(982021, { name: '夜潮矢手', minionArchetype: 'ranged', pos: { x: 540, y: 450 } }),
+      makeEnemyMinion(982022, { name: '夜翼蝠', minionArchetype: 'flying', flying: true, pos: { x: 580, y: 450 } }),
+      makeEnemyMinion(982023, { name: '夜盾卫', minionArchetype: 'shield', pos: { x: 620, y: 450 } }),
+      makeEnemyMinion(982024, { name: '烛侍', minionArchetype: 'healer', pos: { x: 660, y: 450 } }),
+      makeEnemyMinion(982025, { name: '夜潮分裂体', minionArchetype: 'melee', pos: { x: 700, y: 450 } }),
+      makeEnemyMinion(982026, { name: '夜隙幼影', minionArchetype: 'melee', pos: { x: 740, y: 450 } }),
+      makeEnemyMinion(982027, {
+        team: 'ally',
+        name: '友军攻城车',
+        minionArchetype: 'siege',
+        pos: { x: 600, y: 500 },
+      }),
+    ];
+    renderTarget(fodderAndAllyUnits);
+    cc = readEnemyCc();
+    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.stunStarTris).toHaveLength(0);
+    expect(cc.rootOuterStrokes).toHaveLength(0);
+    expect(cc.rootPinLines).toHaveLength(0);
+    expect(cc.silenceHexStrokes).toHaveLength(0);
+    expect(cc.silenceLines).toHaveLength(0);
+    expect(cc.dangerRedUnitPrimitives).toBe(0);
+
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+    renderer.destroy();
+  });
 });
