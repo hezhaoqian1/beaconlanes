@@ -188,6 +188,9 @@ export interface StarsparkQPreview {
   readonly chainPrimedTargetIds: readonly EntityId[];
   /** 命中范围内敌军结算后的预计星灼层数（1..3） */
   readonly projectedStacksByTarget: Readonly<Record<number, number>>;
+  readonly expectedDamage: number;
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
 }
 
 export interface StarsparkWPreview {
@@ -621,7 +624,16 @@ export function computeStarsparkQPreview(
   mapHeight = 1800,
   burnStacksByTarget?: Readonly<Record<number, number>>,
 ): StarsparkQPreview {
+  const def = getHeroDefinition('starspark');
+  const skill = def.skills.Q;
+  const level = sanitizeHeroLevel(hero.level);
+  const rank = getHeroSkillRankAtLevel('Q', level);
+  const effectiveIdx = clamp(rank - 1, 0, skill.maxRank - 1);
+  const safeAp = safeNonNegative(hero.abilityPower);
+  const expectedDamage = (skill.baseValues[effectiveIdx] ?? 49) + (skill.apRatio ?? 0.39) * safeAp;
   const originValid = isValidVec2(hero.pos);
+  const blockedByControl = hasControlLock(hero);
+  const canCast = isUnitLiving(hero) && originValid && rank > 0 && !blockedByControl;
   const safeW = Number.isFinite(mapWidth) && mapWidth > 0 ? mapWidth : 1200;
   const safeH = Number.isFinite(mapHeight) && mapHeight > 0 ? mapHeight : 1800;
   const center = resolveStarsparkAimPoint(
@@ -642,6 +654,9 @@ export function computeStarsparkQPreview(
       hitTargetIds: [],
       chainPrimedTargetIds: [],
       projectedStacksByTarget: {},
+      expectedDamage,
+      blockedByControl,
+      canCast: false,
     };
   }
 
@@ -694,6 +709,9 @@ export function computeStarsparkQPreview(
     hitTargetIds,
     chainPrimedTargetIds,
     projectedStacksByTarget,
+    expectedDamage,
+    blockedByControl,
+    canCast,
   };
 }
 

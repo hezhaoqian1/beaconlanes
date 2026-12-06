@@ -232,6 +232,8 @@ import {
   type WindplumeHudSnapshot,
 } from '../sim/heroes/windplume';
 import {
+  AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
+  AMBUSH_EDGE_HP_THRESHOLD,
   EMBER_BLESSING_HEAL_SHIELD_BONUS,
   EMBER_BLESSING_TOWER_SHIELD_BONUS,
   LIFELINE_BASTION_HP_THRESHOLD,
@@ -1545,9 +1547,11 @@ export function renderItemPassivePillsHtml(
 
   if (snap.hasAmbushEdge) {
     const cd = finiteNonNegative(snap.ambushCooldownRemainingSeconds, 0);
+    const hpPct = formatPercentRatio(AMBUSH_EDGE_HP_THRESHOLD);
+    const bonusPct = formatPercentRatio(AMBUSH_EDGE_BONUS_DAMAGE_RATIO);
     if (snap.ambushReady && cd <= 0) {
       pills.push(
-        '<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-ambush" title="暗夜穿云刺「绝影」：对 &gt;70% 血精英/首领/巨兽首击 +15% 爆发">绝影就绪</span>',
+        `<span class="bl-pill bl-pill--item-ready" data-testid="item-passive-ambush" title="暗夜穿云刺「绝影」：对 &gt;${hpPct} 血精英/首领/巨兽首击 +${bonusPct} 爆发">绝影就绪</span>`,
       );
     } else if (cd > 0) {
       pills.push(
@@ -2423,10 +2427,10 @@ export function mountSkillBar(
       stackPipsEl.innerHTML = '';
     }
 
-    const nextTagsHtml = `${heroTagsHtml}${renderItemPassivePillsHtml(
-      vm.itemPassives,
-      resolveLiveHeroStats(vm),
-    )}`;
+    const itemPillsHtml = vm.itemPassives
+      ? renderItemPassivePillsHtml(vm.itemPassives, resolveLiveHeroStats(vm))
+      : '';
+    const nextTagsHtml = `${heroTagsHtml}${itemPillsHtml}`;
     if (nextTagsHtml !== lastTagsHtml) {
       lastTagsHtml = nextTagsHtml;
       statusTagsEl.innerHTML = nextTagsHtml;

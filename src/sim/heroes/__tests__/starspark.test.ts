@@ -1311,4 +1311,50 @@ describe('Starspark (观星焚烬·星火术士) unit kit', () => {
     expect(snapAfterQ.lastQExpanded).toBe(false);
     expect(world.getWorldView().units.find((u) => u.id === outerId)!.hp).toBe(outerHpAfterPrime);
   });
+
+  it('Slice K3: computes Starspark Q expectedDamage/blockedByControl/canCast and aligns R primary/crater/mini-meteor preview numbers 1:1', () => {
+    const hero = createStarsparkUnit(12, { x: 600, y: 1200 });
+    hero.abilityPower = 200;
+    const qDef = getHeroDefinition('starspark').skills.Q;
+    const expectedQ = qDef.baseValues[2]! + (qDef.apRatio ?? 0) * 200;
+
+    const qPrev = computeStarsparkQPreview(hero, [hero], { x: 600, y: 1000 });
+    expect(qPrev.expectedDamage).toBeCloseTo(expectedQ, 4);
+    expect(qPrev.blockedByControl).toBe(false);
+    expect(qPrev.canCast).toBe(true);
+
+    // Non-finite AP safely falls back to base damage; invalid pos & stun set canCast=false
+    const nanApHero: UnitState = { ...hero, abilityPower: Number.NaN };
+    expect(computeStarsparkQPreview(nanApHero, [nanApHero], { x: 600, y: 1000 }).expectedDamage).toBeCloseTo(
+      qDef.baseValues[2]!,
+      4,
+    );
+
+    const invalidPosHero: UnitState = { ...hero, pos: { x: Number.NaN, y: 1200 } };
+    expect(computeStarsparkQPreview(invalidPosHero, [invalidPosHero], { x: 600, y: 1000 }).canCast).toBe(false);
+
+    const stunned: UnitState = {
+      ...hero,
+      statuses: [{ id: 'st1', kind: 'stun', sourceId: 99, remainingTicks: 30, magnitude: 1 }],
+    };
+    const qStunned = computeStarsparkQPreview(stunned, [stunned], { x: 600, y: 1000 });
+    expect(qStunned.blockedByControl).toBe(true);
+    expect(qStunned.canCast).toBe(false);
+
+    // R preview numbers at Lv12 AP=200 match SkillBar formula 1:1
+    const rPrev = computeStarsparkRPreview(hero, [hero], { x: 600, y: 900 });
+    const rDef = getHeroDefinition('starspark').skills.R;
+    const expectedPrimary = rDef.baseValues[1]! + (rDef.apRatio ?? 0) * 200;
+    const craterPulses = Math.floor(
+      STARSPARK_R_CRATER_DURATION_TICKS / STARSPARK_R_CRATER_PULSE_INTERVAL_TICKS,
+    );
+    const expectedCrater =
+      (STARSPARK_R_CRATER_PULSE_BASE + STARSPARK_R_CRATER_PULSE_AP_RATIO * 200) * craterPulses;
+    expect(rPrev.primaryDamage).toBeCloseTo(expectedPrimary, 4);
+    expect(rPrev.craterTotalDamage).toBeCloseTo(expectedCrater, 4);
+    expect(rPrev.miniMeteorDamage).toBeCloseTo(
+      expectedPrimary * STARSPARK_R_MINI_METEOR_DAMAGE_RATIO,
+      4,
+    );
+  });
 });

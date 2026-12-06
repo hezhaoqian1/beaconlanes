@@ -3325,17 +3325,27 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
     Math.max(camY - VIEW_H * 0.5 + 94, Math.min(camY - VIEW_H * 0.5 + 192, rawY));
 
   if (qPreview) {
-    const label = qPreview.willExpand
-      ? qPreview.chainPrimedTargetIds.length > 0
-        ? `Q 扩爆 ${STARSPARK_Q_EXPANDED_RADIUS} 码 · 命中 ${qPreview.hitTargetIds.length} · 满3层殉爆`
-        : `Q 扩爆 ${STARSPARK_Q_EXPANDED_RADIUS} 码 · 命中 ${qPreview.hitTargetIds.length}`
-      : `Q ${STARSPARK_Q_BASE_RADIUS} 码 · 命中 ${qPreview.hitTargetIds.length}`;
+    const label = qPreview.blockedByControl
+      ? '受控中 · 无法施放'
+      : qPreview.willExpand
+        ? qPreview.chainPrimedTargetIds.length > 0
+          ? `Q 扩爆 ${STARSPARK_Q_EXPANDED_RADIUS}码 · 命中 ${qPreview.hitTargetIds.length} · 约 ${Math.round(qPreview.expectedDamage)} · 满3层殉爆`
+          : `Q 扩爆 ${STARSPARK_Q_EXPANDED_RADIUS}码 · 命中 ${qPreview.hitTargetIds.length} · 约 ${Math.round(qPreview.expectedDamage)}`
+        : `Q ${STARSPARK_Q_BASE_RADIUS}码 · 命中 ${qPreview.hitTargetIds.length} · 约 ${Math.round(qPreview.expectedDamage)}`;
     drawOverlayPillLabel(
       label,
       qPreview.center.x,
       clampPillY(qPreview.center.y - qPreview.effectiveRadius - 14),
-      qPreview.willExpand ? '#fef08a' : COLOR_AMBER_GOLD,
-      qPreview.willExpand ? 'rgba(254, 240, 138, 0.92)' : 'rgba(245, 196, 67, 0.85)',
+      qPreview.blockedByControl
+        ? '#fca5a5'
+        : qPreview.willExpand
+          ? '#fef08a'
+          : COLOR_AMBER_GOLD,
+      qPreview.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : qPreview.willExpand
+          ? 'rgba(254, 240, 138, 0.92)'
+          : 'rgba(245, 196, 67, 0.85)',
     );
   } else if (hoveredSkill === 'W') {
     const wPrev = computeStarsparkWPreview(
@@ -3379,8 +3389,16 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       label,
       ePrev.center.x,
       clampPillY(ePrev.center.y - ePrev.radius + 16),
-      ePrev.expectedManaRefund > 0 ? '#fef08a' : COLOR_AMBER_GOLD,
-      ePrev.expectedManaRefund > 0 ? 'rgba(254, 240, 138, 0.95)' : 'rgba(245, 196, 67, 0.88)',
+      !ePrev.unlocked || ePrev.blockedByControl
+        ? '#fca5a5'
+        : ePrev.expectedManaRefund > 0
+          ? '#fef08a'
+          : COLOR_AMBER_GOLD,
+      !ePrev.unlocked || ePrev.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : ePrev.expectedManaRefund > 0
+          ? 'rgba(254, 240, 138, 0.95)'
+          : 'rgba(245, 196, 67, 0.88)',
     );
   } else if (hoveredSkill === 'R') {
     const rPrev = computeStarsparkRPreview(
@@ -3391,20 +3409,23 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       view.mapHeight,
       stacksMap,
     );
-    const miniNote = rPrev.spawnsMiniMeteors ? ' · 含3小星陨' : '';
+    const miniNote = rPrev.spawnsMiniMeteors
+      ? ` · 3小星陨各约 ${Math.round(rPrev.miniMeteorDamage)}`
+      : '';
     const primedNote =
       rPrev.chainPrimedTargetIds.length > 0 ? ` · 满3层×${rPrev.chainPrimedTargetIds.length}` : '';
+    const rBlockedOrLocked = !rPrev.unlocked || rPrev.blockedByControl;
     const label = !rPrev.unlocked
       ? 'R 6级解锁'
       : rPrev.blockedByControl
         ? '受控中 · 无法施放'
-        : `陨星天坠 · 命中 ${rPrev.totalUniqueHitTargetIds.length}敌${miniNote}${primedNote}`;
+        : `陨星天坠 · 命中 ${rPrev.totalUniqueHitTargetIds.length}敌 · 落星约 ${Math.round(rPrev.primaryDamage)} · 陨坑总伤约 ${Math.round(rPrev.craterTotalDamage)}${miniNote}${primedNote}`;
     drawOverlayPillLabel(
       label,
       rPrev.center.x,
       clampPillY(rPrev.center.y - rPrev.primaryRadius + 24),
-      '#fff3b0',
-      'rgba(254, 240, 138, 0.95)',
+      rBlockedOrLocked ? '#fca5a5' : '#fff3b0',
+      rBlockedOrLocked ? 'rgba(239, 68, 68, 0.92)' : 'rgba(254, 240, 138, 0.95)',
     );
   }
 }
