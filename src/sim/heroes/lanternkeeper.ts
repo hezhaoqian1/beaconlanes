@@ -32,14 +32,14 @@ export const LANTERNKEEPER_MARK_DURATION_TICKS = 4 * SIM_TICK_RATE; // 4.0s = 24
 export const LANTERNKEEPER_MARK_ALLY_DMG_AMP = 0.08; // 友军对标记目标 +8% 增伤
 export const LANTERNKEEPER_PASSIVE_BASE_DAMAGE = 28;
 export const LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE = 5;
-export const LANTERNKEEPER_PASSIVE_AP_RATIO = 0.3;
+export const LANTERNKEEPER_PASSIVE_AP_RATIO = 0.5;
 
 // ── Q「明灯甘露」常量 ───────────────────────────────────────────────
 export const LANTERNKEEPER_Q_RANGE = 380;
 export const LANTERNKEEPER_Q_RADIUS = 195;
 export const LANTERNKEEPER_Q_LOW_HP_THRESHOLD = 0.4;
 export const LANTERNKEEPER_Q_LOW_HP_HEAL_MULT = 1.3;
-export const LANTERNKEEPER_Q_DAMAGE_RATIO = 0.72;
+export const LANTERNKEEPER_Q_DAMAGE_RATIO = 0.9;
 export const LANTERNKEEPER_Q_SLOW_MAGNITUDE = 0.25;
 export const LANTERNKEEPER_Q_SLOW_TICKS = 2 * SIM_TICK_RATE; // 2.0s = 120 ticks
 export const LANTERNKEEPER_Q_VFX_TICKS = 24;
@@ -890,7 +890,7 @@ export interface LanternkeeperQPreview {
   readonly normalHealAmount: number;
   /** 低血目标（<40% HP）+30% 急救治疗量（含烽火祝祷炉增幅） */
   readonly lowHpHealAmount: number;
-  /** 对敌税前魔法伤害（72%） */
+  /** 对敌税前魔法伤害（90%） */
   readonly enemyMagicDamage: number;
 }
 
@@ -1016,7 +1016,7 @@ export function computeLanternkeeperEPreview(
   const safeAp = safeNonNegative(hero.abilityPower);
   const idx = unlocked ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
   const expectedTotalDamage = unlocked
-    ? (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.45) * safeAp
+    ? (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.8) * safeAp
     : 0;
   const aimDir = isValidVec2(targetPos)
     ? normalizeDir(targetPos.x - hero.pos.x, targetPos.y - hero.pos.y, hero.facing)
@@ -1508,7 +1508,7 @@ export function castLanternkeeperSkill(
         16,
       );
       const totalDamage =
-        (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.45) * safeAp;
+        (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.8) * safeAp;
       const path: LanternPathInstance = {
         start: startPos,
         end: endPos,
