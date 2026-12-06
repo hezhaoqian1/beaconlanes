@@ -10,6 +10,25 @@ import {
   type ZoneEffectState,
 } from '../sim/contracts.ts';
 import { SimWorld } from '../sim/core/world.ts';
+import { getDoctrineConfig } from '../sim/core/doctrine.ts';
+import {
+  CINDER_AURA_BASE_DPS,
+  CINDER_AURA_MAX_HP_RATIO,
+  EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  IRON_THORNS_BASE_DAMAGE,
+  IRON_THORNS_MAX_HP_RATIO,
+  LIFELINE_BASTION_HP_THRESHOLD,
+  LIFELINE_BASTION_SHIELD_BASE,
+  LIFELINE_BASTION_SHIELD_HP_RATIO,
+  SPELLBLADE_VERSE_AP_RATIO,
+  SPELLBLADE_VERSE_BASE_DAMAGE,
+  UNYIELDING_MEND_HEAL_HP_RATIO,
+} from '../sim/items/passives.ts';
+import {
+  ASTRAL_AMPLIFY_MULTIPLIER,
+  BLOOD_TIDE_BONUS_AD,
+  BLOOD_TIDE_HP_THRESHOLD,
+} from '../sim/items/stats.ts';
 import { createHeroSystem, type ItemPassivesHudSnapshot } from '../sim/heroes/hooks.ts';
 import {
   createMinion,
@@ -2199,6 +2218,372 @@ describe('M0Hud Skill Bar CC/Fallen Fix & Player Status Capsule Strip', () => {
       expect(urgentBlock).not.toBeNull();
       expect(cleanupBlock![0]).not.toMatch(/#ff3b5c|255,\s*59,\s*92/i);
       expect(urgentBlock![0]).not.toMatch(/#ff3b5c|255,\s*59,\s*92/i);
+
+      hud.destroy();
+    });
+  });
+});
+
+describe('M0Hud Settlement Modal: 6-Slot Hero Items, Damage Share & Active Doctrine Pills', () => {
+  function createThreeLaneSettlementFixture() {
+    const heroSys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261241,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      difficulty: 'normal',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+      companionLanes: ['left', 'right'],
+      hooks: heroSys.hooks,
+    });
+    const baseView = world.getReadOnlyWorldView();
+    const baseReport = world.getMatchSummary();
+    return { baseView, baseReport };
+  }
+
+  it('renders 6-slot T2/T1 hero item chips with live AP/maxHp/ember +22% hover valuations, omits zero-item heroes, and handles both call orders', () => {
+    const { baseView, baseReport } = createThreeLaneSettlementFixture();
+    expect(baseReport.heroes).toHaveLength(3);
+    const [hero0, hero1, hero2] = baseReport.heroes;
+
+    const endView: SimWorldView = {
+      ...baseView,
+      phase: 'victory',
+      wave: 20,
+      tick: 24000,
+      units: baseView.units.map((u) => {
+        if (u.id === hero0.entityId) {
+          return {
+            ...u,
+            maxHp: 1400,
+            abilityPower: 180,
+            items: [
+              'chronicle_codex',
+              'gale_recurve',
+              'night_stiletto',
+              'astral_scepter',
+              'iron_blade',
+              'strider_greaves',
+              'oak_buckler', // 7th entry must be clipped at MAX_ITEM_SLOTS (6)
+            ],
+          };
+        }
+        if (u.id === hero1.entityId) {
+          return {
+            ...u,
+            maxHp: 2000,
+            abilityPower: 40,
+            items: [
+              'bastion_aegis',
+              'warden_mantle',
+              'beacon_censer',
+              'fortress_cuirass',
+              'ember_heart',
+              'crimson_cleaver',
+            ],
+          };
+        }
+        if (u.id === hero2.entityId) {
+          return {
+            ...u,
+            maxHp: 1300,
+            abilityPower: 0,
+            items: [],
+          };
+        }
+        return u;
+      }),
+    };
+
+    const assertEquippedSettlementDom = (body: FakeElement): void => {
+      const heroRows = body.findAll((el) => el.classList.contains('bl-hud-hero-row'));
+      expect(heroRows).toHaveLength(3);
+
+      // Only heroes with items mount a settlement-hero-items strip; hero2 (empty bag) takes 0 DOM nodes
+      const allItemStrips = body.findAll((el) => el.dataset.testid === 'settlement-hero-items');
+      expect(allItemStrips).toHaveLength(2);
+      expect(
+        heroRows[2].findFirst((el) => el.dataset.testid === 'settlement-hero-items'),
+      ).toBeNull();
+
+      // Hero 0: 6 clipped slots mixing T2 (.is-t2 + ✦) and T1 (no .is-t2, no ✦) + AP spellblade valuation
+      const h0Strip = heroRows[0].findFirst((el) => el.dataset.testid === 'settlement-hero-items')!;
+      expect(h0Strip).not.toBeNull();
+      const h0Chips = h0Strip.findAll((el) => el.dataset.testid === 'settlement-hero-item');
+      expect(h0Chips).toHaveLength(6);
+
+      expect(h0Chips[0].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[0].textContent).toBe('✦ 编年星典');
+      const expectedSpellblade = Math.round(
+        SPELLBLADE_VERSE_BASE_DAMAGE + 180 * SPELLBLADE_VERSE_AP_RATIO,
+      );
+      expect(h0Chips[0].title).toContain('编年星典（成装 · 1100g）');
+      expect(h0Chips[0].title).toContain('法强 +45');
+      expect(h0Chips[0].title).toContain('连章：');
+      expect(h0Chips[0].title).toContain(`附加魔伤约 ${expectedSpellblade}`);
+
+      expect(h0Chips[1].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[1].textContent).toBe('✦ 追风反曲弓');
+      expect(h0Chips[1].title).toContain('单次上限 85');
+
+      expect(h0Chips[2].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[2].textContent).toBe('✦ 暗夜穿云刺');
+      expect(h0Chips[2].title).toContain('70%');
+
+      expect(h0Chips[3].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[3].textContent).toBe('✦ 星图权杖');
+      const expectedAstralBonusAp = Math.round(180 * (1 - 1 / ASTRAL_AMPLIFY_MULTIPLIER));
+      expect(h0Chips[3].title).toContain(`增幅已提供约 +${expectedAstralBonusAp} 法强`);
+
+      expect(h0Chips[4].classList.contains('is-t2')).toBe(false);
+      expect(h0Chips[4].textContent).toBe('精铁短刃');
+      expect(h0Chips[4].title).toContain('精铁短刃（基础装 · 300g）');
+      expect(h0Chips[4].title).toContain('攻击 +14');
+
+      expect(h0Chips[5].classList.contains('is-t2')).toBe(true);
+      expect(h0Chips[5].textContent).toBe('✦ 奔雷行军靴');
+
+      // Hero 1: maxHp + ember_blessing (+22%) live valuations on all maxHp passives including blood_tide
+      const h1Strip = heroRows[1].findFirst((el) => el.dataset.testid === 'settlement-hero-items')!;
+      const h1Chips = h1Strip.findAll((el) => el.dataset.testid === 'settlement-hero-item');
+      expect(h1Chips).toHaveLength(6);
+
+      const emberMult = 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS;
+      const expectedLifelineShield = Math.round(
+        (LIFELINE_BASTION_SHIELD_BASE + 2000 * LIFELINE_BASTION_SHIELD_HP_RATIO) * emberMult,
+      );
+      const expectedLifelineTriggerHp = Math.round(2000 * LIFELINE_BASTION_HP_THRESHOLD);
+      expect(h1Chips[0].textContent).toBe('✦ 星磐卫盾');
+      expect(h1Chips[0].title).toContain(`护盾约 ${expectedLifelineShield}`);
+      expect(h1Chips[0].title).toContain(`血量 <${expectedLifelineTriggerHp}`);
+      expect(h1Chips[0].title).toContain('含祝祷+22%');
+
+      const expectedMendHeal = Math.round(2000 * UNYIELDING_MEND_HEAL_HP_RATIO * emberMult);
+      expect(h1Chips[1].textContent).toBe('✦ 坚韧战袍');
+      expect(h1Chips[1].title).toContain(`回复约 ${expectedMendHeal}`);
+      expect(h1Chips[1].title).toContain('含祝祷+22%');
+
+      expect(h1Chips[2].textContent).toBe('✦ 烽火祝祷炉');
+      expect(h1Chips[2].title).toContain('+22%');
+
+      const expectedThorns = Math.round(IRON_THORNS_BASE_DAMAGE + 2000 * IRON_THORNS_MAX_HP_RATIO);
+      expect(h1Chips[3].textContent).toBe('✦ 烽垣重铠');
+      expect(h1Chips[3].title).toContain(`反震魔伤约 ${expectedThorns}`);
+
+      const expectedCinder = Math.round(CINDER_AURA_BASE_DPS + 2000 * CINDER_AURA_MAX_HP_RATIO);
+      expect(h1Chips[4].textContent).toBe('✦ 余烬暖心甲');
+      expect(h1Chips[4].title).toContain(`每秒灼烧魔伤约 ${expectedCinder}`);
+
+      const expectedBloodTideHp = Math.round(2000 * BLOOD_TIDE_HP_THRESHOLD);
+      expect(h1Chips[5].textContent).toBe('✦ 赤潮饮血刃');
+      expect(h1Chips[5].title).toContain(`血量 <${expectedBloodTideHp} 触发`);
+      expect(h1Chips[5].title).toContain(`攻击 +${BLOOD_TIDE_BONUS_AD}`);
+    };
+
+    withFakeDom(({ head, body }) => {
+      // Order A: setSettlementSummary BEFORE update(victoryView)
+      const hudA = createTestHud(body);
+      hudA.setSettlementSummary(null, baseReport);
+      // Before view arrives, no item strips are rendered (0px)
+      expect(body.findAll((el) => el.dataset.testid === 'settlement-hero-items')).toHaveLength(0);
+      hudA.update(endView, []);
+      assertEquippedSettlementDom(body);
+
+      // Removing beacon_censer on subsequent update refreshes cached modal key and drops +22% bonus
+      const endViewNoCenser: SimWorldView = {
+        ...endView,
+        units: endView.units.map((u) =>
+          u.id === hero1.entityId ? { ...u, items: ['bastion_aegis'] } : u,
+        ),
+      };
+      hudA.update(endViewNoCenser, []);
+      const updatedRows = body.findAll((el) => el.classList.contains('bl-hud-hero-row'));
+      const aegisNoCenser = updatedRows[1].findFirst(
+        (el) => el.dataset.testid === 'settlement-hero-item',
+      )!;
+      const baseShield = Math.round(
+        LIFELINE_BASTION_SHIELD_BASE + 2000 * LIFELINE_BASTION_SHIELD_HP_RATIO,
+      );
+      expect(aegisNoCenser.title).toContain(`护盾约 ${baseShield}`);
+      expect(aegisNoCenser.title).not.toContain('含祝祷');
+
+      // Zero dynamic innerHTML inside settlement modal & zero backdrop-filter in HUD stylesheet
+      const modalEl = body.findFirst((el) => el.dataset.testid === 'settlement-modal')!;
+      expect(modalEl).not.toBeNull();
+      expect(modalEl.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
+      const css = head.findFirst((el) => el.id === 'bl-m0-hud-styles')!.textContent;
+      expect(css).not.toMatch(/backdrop-filter/i);
+      expect(css).toContain('.bl-hud-hero-items');
+      expect(css).toContain('.bl-hud-hero-item.is-t2');
+      expect(css).toContain('.bl-hud-modal-doctrines.is-hidden');
+
+      hudA.destroy();
+    });
+
+    withFakeDom(({ body }) => {
+      // Order B: update(victoryView) BEFORE setSettlementSummary
+      const hudB = createTestHud(body);
+      hudB.update(endView, []);
+      hudB.setSettlementSummary(null, baseReport);
+      assertEquippedSettlementDom(body);
+      hudB.destroy();
+    });
+  });
+
+  it('displays compact damage share percentages summing to ~100% and guards zero-damage heroes and zero team total', () => {
+    const { baseView, baseReport } = createThreeLaneSettlementFixture();
+    const endView: SimWorldView = {
+      ...baseView,
+      phase: 'victory',
+      wave: 20,
+      tick: 24000,
+    };
+
+    const getDamageValueTexts = (body: FakeElement): string[] => {
+      const heroRows = body.findAll((el) => el.classList.contains('bl-hud-hero-row'));
+      return heroRows.map((row) => {
+        const metrics = row.findFirst((el) => el.classList.contains('bl-hud-hero-metrics'))!;
+        const dmgMetric = metrics.children[0];
+        return dmgMetric.findFirst((el) => el.classList.contains('bl-hud-hero-metric-val'))!
+          .textContent;
+      });
+    };
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+
+      // 1. Standard 3-hero damage distribution: 12400 / 8200 / 5200 (total 25800 -> 48% + 32% + 20% = 100%)
+      const normalReport = {
+        ...baseReport,
+        heroes: [
+          { ...baseReport.heroes[0], damageDealt: 12400 },
+          { ...baseReport.heroes[1], damageDealt: 8200 },
+          { ...baseReport.heroes[2], damageDealt: 5200 },
+        ],
+      };
+      hud.setSettlementSummary(null, normalReport);
+      hud.update(endView, []);
+      const normalTexts = getDamageValueTexts(body);
+      expect(normalTexts).toEqual(['12.4k (48%)', '8,200 (32%)', '5,200 (20%)']);
+      const pctSum = normalTexts.reduce((sum, txt) => {
+        const match = txt.match(/\((\d+)%\)/);
+        return sum + (match ? Number(match[1]) : 0);
+      }, 0);
+      expect(pctSum).toBe(100);
+
+      // 2. One zero-damage hero alongside non-zero teammates keeps plain '0' (no NaN% / 0%)
+      const partialZeroReport = {
+        ...baseReport,
+        heroes: [
+          { ...baseReport.heroes[0], damageDealt: 6000 },
+          { ...baseReport.heroes[1], damageDealt: 4000 },
+          { ...baseReport.heroes[2], damageDealt: 0 },
+        ],
+      };
+      hud.setSettlementSummary(null, partialZeroReport);
+      hud.update(endView, []);
+      expect(getDamageValueTexts(body)).toEqual(['6,000 (60%)', '4,000 (40%)', '0']);
+
+      // 3. All heroes zero damage (teamTotalDamage === 0) renders plain '0' with zero NaN
+      const allZeroReport = {
+        ...baseReport,
+        heroes: baseReport.heroes.map((h) => ({ ...h, damageDealt: 0 })),
+      };
+      hud.setSettlementSummary(null, allZeroReport);
+      hud.update(endView, []);
+      const zeroTexts = getDamageValueTexts(body);
+      expect(zeroTexts).toEqual(['0', '0', '0']);
+      expect(zeroTexts.every((t) => !t.includes('NaN') && !t.includes('%'))).toBe(true);
+
+      hud.destroy();
+    });
+  });
+
+  it('renders active doctrine pills with full detail tooltips, hides when empty, preserves modalSeedEl, and cleans up on setSettlementSummary(null, null) and reset()', () => {
+    const { baseView, baseReport } = createThreeLaneSettlementFixture();
+    const rapidCfg = getDoctrineConfig('rapid_turrets');
+    const groveCfg = getDoctrineConfig('grove_hunter');
+    const ultCfg = getDoctrineConfig('ult_aftershock');
+
+    const endViewWithDoctrines: SimWorldView = {
+      ...baseView,
+      phase: 'victory',
+      wave: 20,
+      tick: 24000,
+      doctrines: {
+        active: ['rapid_turrets', 'grove_hunter'],
+        pendingOffer: null,
+      },
+      units: baseView.units.map((u) =>
+        u.id === baseReport.heroes[0].entityId ? { ...u, items: ['iron_blade'] } : u,
+      ),
+    };
+    const endViewNoDoctrines: SimWorldView = {
+      ...endViewWithDoctrines,
+      doctrines: undefined,
+    };
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const doctrinesEl = body.findFirst((el) => el.dataset.testid === 'settlement-doctrines')!;
+      expect(doctrinesEl).not.toBeNull();
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(true);
+
+      // 1. Active doctrines from view.doctrines.active render compact pills with detail tooltips while preserving modalSeedEl
+      hud.setSettlementSummary(null, baseReport);
+      hud.update(endViewWithDoctrines, []);
+
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(false);
+      const pills = doctrinesEl.findAll((el) => el.dataset.testid === 'settlement-doctrine-pill');
+      expect(pills).toHaveLength(2);
+      expect(pills[0].textContent).toBe(`✦ ${rapidCfg.label}`);
+      expect(pills[0].title).toBe(`${rapidCfg.label}：${rapidCfg.detail}`);
+      expect(pills[1].textContent).toBe(`✦ ${groveCfg.label}`);
+      expect(pills[1].title).toBe(`${groveCfg.label}：${groveCfg.detail}`);
+
+      const seedEl = body.findFirst((el) => el.classList.contains('bl-hud-modal-seed'))!;
+      expect(seedEl.textContent).toContain(`军策·${rapidCfg.label}/${groveCfg.label}`);
+      expect(seedEl.textContent).toContain(`#${baseView.seed}`);
+
+      // 2. Empty/absent doctrines hides container cleanly
+      hud.update(endViewNoDoctrines, []);
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(true);
+      expect(doctrinesEl.children).toHaveLength(0);
+
+      // 3. Optional activeDoctrines carried on report also renders pills when view.doctrines is absent
+      const reportWithDoctrines = {
+        ...baseReport,
+        activeDoctrines: ['ult_aftershock'] as const,
+      };
+      hud.setSettlementSummary(null, reportWithDoctrines);
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(false);
+      const reportPills = doctrinesEl.findAll(
+        (el) => el.dataset.testid === 'settlement-doctrine-pill',
+      );
+      expect(reportPills).toHaveLength(1);
+      expect(reportPills[0].textContent).toBe(`✦ ${ultCfg.label}`);
+      expect(reportPills[0].title).toBe(`${ultCfg.label}：${ultCfg.detail}`);
+
+      // 4. setSettlementSummary(null, null) clears doctrine pills and hero item containers completely
+      hud.setSettlementSummary(null, null);
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(true);
+      expect(doctrinesEl.children).toHaveLength(0);
+      expect(body.findAll((el) => el.dataset.testid === 'settlement-hero-items')).toHaveLength(0);
+
+      // 5. reset() clears doctrine pills and hero item containers completely
+      hud.setSettlementSummary(null, baseReport);
+      hud.update(endViewWithDoctrines, []);
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(false);
+      expect(body.findAll((el) => el.dataset.testid === 'settlement-hero-items')).toHaveLength(1);
+
+      hud.reset();
+      expect(doctrinesEl.classList.contains('is-hidden')).toBe(true);
+      expect(doctrinesEl.children).toHaveLength(0);
+      expect(body.findAll((el) => el.dataset.testid === 'settlement-hero-items')).toHaveLength(0);
+
+      // Zero innerHTML writes anywhere in settlement modal subtree
+      const modalEl = body.findFirst((el) => el.dataset.testid === 'settlement-modal')!;
+      expect(modalEl.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
 
       hud.destroy();
     });
