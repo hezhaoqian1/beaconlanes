@@ -2136,8 +2136,10 @@ export class SimWorld {
     }
 
     const effectiveSourceTeam = source?.team ?? fallbackSourceTeam;
+    const effectiveIndependentFlatProc =
+      isIndependentFlatProc || req.isIndependentFlatProc === true;
     const isReentrantBonusTrueDmg =
-      !isIndependentFlatProc &&
+      !effectiveIndependentFlatProc &&
       this.damageHookDepth > 0 &&
       req.damageType === 'true' &&
       req.sourceKind === 'other';
@@ -2473,6 +2475,7 @@ export class SimWorld {
       } else if (victim.kind === 'beast') {
         const beastState = this.beastStates.get(victim.id);
         if (beastState) {
+          beastState.lastTargetId = null;
           beastState.pendingTelegraphs.length = 0;
         }
         this.cancelUnitWindupZones(victim.id);
@@ -2791,6 +2794,9 @@ export class SimWorld {
       });
       if (victim.team === 'ally' && this.hasDoctrine('fortify_craft')) {
         this.addGold(DOCTRINE_PARAMS.fortifyTowerSalvageGold, 'doctrine_salvage');
+      }
+      if (victim.team === 'ally' && this.doctrineResonanceActiveHeroes.size > 0) {
+        this.pruneDoctrineResonanceMembership();
       }
     } else if (victim.kind === 'hero') {
       this.doctrineResonanceActiveHeroes.delete(victim.id);
@@ -4852,6 +4858,14 @@ export class SimWorld {
             getEffectiveMoveSpeed(u) > 0 &&
             (Math.abs(u.vel.x) > 1e-4 || Math.abs(u.vel.y) > 1e-4);
           if (isMoving) {
+            const beastState = u.kind === 'beast' ? this.beastStates.get(u.id) : undefined;
+            const engagedBeast =
+              beastState !== undefined && beastState.engaged && !beastState.returning;
+            const beastTarget =
+              engagedBeast && beastState.lastTargetId !== null
+                ? this.unitById.get(beastState.lastTargetId)
+                : undefined;
+            const maxBeastSelf = BEAST_LEASH_SELF_RADIUS - 10;
             let pushX = 0;
             let pushY = 0;
             let hitStruct = false;
@@ -4884,8 +4898,34 @@ export class SimWorld {
                 const tx = -ny;
                 const ty = nx;
                 const cross = stepX * tx + stepY * ty;
-                const slideSign =
+                let slideSign =
                   Math.abs(cross) > 1e-4 ? (cross > 0 ? 1 : -1) : u.id % 2 === 0 ? 1 : -1;
+                if (engagedBeast && beastState && beastTarget && beastTarget.alive) {
+                  const lair = beastState.lairPos;
+                  const ax = st.pos.x - lair.x;
+                  const ay = st.pos.y - lair.y;
+                  if (Math.hypot(ax, ay) + st.radius > maxBeastSelf) {
+                    const crossU = ax * (u.pos.y - lair.y) - ay * (u.pos.x - lair.x);
+                    const crossT =
+                      ax * (beastTarget.pos.y - lair.y) - ay * (beastTarget.pos.x - lair.x);
+                    if (crossU * crossT < 0) {
+                      const lairDot = tx * (lair.x - u.pos.x) + ty * (lair.y - u.pos.y);
+                      if (Math.abs(lairDot) > 1e-4) {
+                        slideSign = lairDot > 0 ? 1 : -1;
+                      } else {
+                        const axisCrossT = ax * ty - ay * tx;
+                        if (Math.abs(axisCrossT) > 1e-4) {
+                          slideSign = axisCrossT * crossT > 0 ? 1 : -1;
+                        }
+                      }
+                    } else if (Math.abs(crossU) <= 1e-3 && Math.abs(crossT) > 1e-3) {
+                      const axisCrossT = ax * ty - ay * tx;
+                      if (Math.abs(axisCrossT) > 1e-4) {
+                        slideSign = axisCrossT * crossT > 0 ? 1 : -1;
+                      }
+                    }
+                  }
+                }
                 const slideMag = Math.min(2.2, inwardDot);
                 pushX += tx * slideSign * slideMag;
                 pushY += ty * slideSign * slideMag;
@@ -4896,17 +4936,13 @@ export class SimWorld {
               const scale = mag > 2.2 ? 2.2 / mag : 1;
               u.pos.x += pushX * scale;
               u.pos.y += pushY * scale;
-              if (u.kind === 'beast') {
-                const beastState = this.beastStates.get(u.id);
-                if (beastState && beastState.engaged && !beastState.returning) {
-                  const ldx = u.pos.x - beastState.lairPos.x;
-                  const ldy = u.pos.y - beastState.lairPos.y;
-                  const ld = Math.hypot(ldx, ldy);
-                  const maxSelf = BEAST_LEASH_SELF_RADIUS - 10;
-                  if (ld > maxSelf && ld > 1e-4) {
-                    u.pos.x = beastState.lairPos.x + (ldx / ld) * maxSelf;
-                    u.pos.y = beastState.lairPos.y + (ldy / ld) * maxSelf;
-                  }
+              if (engagedBeast && beastState) {
+                const ldx = u.pos.x - beastState.lairPos.x;
+                const ldy = u.pos.y - beastState.lairPos.y;
+                const ld = Math.hypot(ldx, ldy);
+                if (ld > maxBeastSelf && ld > 1e-4) {
+                  u.pos.x = beastState.lairPos.x + (ldx / ld) * maxBeastSelf;
+                  u.pos.y = beastState.lairPos.y + (ldy / ld) * maxBeastSelf;
                 }
               }
               clampPosInPlace(u.pos, u.radius, this.mode);
@@ -5614,6 +5650,16 @@ export class SimWorld {
         );
       }
     } else {
+      const isRapidSplash = this.doctrineSplashProjectileIds.delete(proj.id);
+      const splashCenter = isRapidSplash ? cloneVec2(hitUnit.pos) : null;
+      const splashTargets =
+        isRapidSplash && splashCenter
+          ? this.getHostileUnitsInRadius(
+              splashCenter,
+              DOCTRINE_PARAMS.rapidTurretsSplashRadius,
+              proj.team,
+            )
+          : null;
       this.applyDamage(
         {
           sourceId: proj.sourceId,
@@ -5625,14 +5671,8 @@ export class SimWorld {
         },
         proj.team,
       );
-      if (this.doctrineSplashProjectileIds.delete(proj.id)) {
-        const center = cloneVec2(hitUnit.pos);
+      if (isRapidSplash && splashCenter && splashTargets) {
         const splashDamage = proj.damage * DOCTRINE_PARAMS.rapidTurretsSplashRatio;
-        const splashTargets = this.getHostileUnitsInRadius(
-          center,
-          DOCTRINE_PARAMS.rapidTurretsSplashRadius,
-          proj.team,
-        );
         for (let i = 0; i < splashTargets.length; i++) {
           const other = splashTargets[i];
           if (other.id === hitUnit.id || !other.alive || other.kind === 'beast') {
@@ -5644,7 +5684,7 @@ export class SimWorld {
               targetId: other.id,
               amount: splashDamage,
               damageType: proj.damageType,
-              originPos: center,
+              originPos: splashCenter,
             },
             proj.team,
           );
@@ -5652,7 +5692,7 @@ export class SimWorld {
         this.spawnZone({
           team: proj.team,
           sourceId: proj.sourceId,
-          pos: center,
+          pos: splashCenter,
           radius: DOCTRINE_PARAMS.rapidTurretsSplashRadius,
           remainingTicks: 10,
           totalTicks: 10,
@@ -5928,30 +5968,8 @@ export class SimWorld {
 
     // Immediately drop Altar-only beacon_resonance membership when leaving wave phase so
     // the first tick of prep never leaks stale Altar Armor/MR/manaRegen.
-    if (this.doctrineResonanceActiveHeroes.size > 0 && this.mapConfig.altar !== null) {
-      const towerRadiusSq =
-        DOCTRINE_PARAMS.resonanceTowerRadius * DOCTRINE_PARAMS.resonanceTowerRadius;
-      for (const heroId of [...this.doctrineResonanceActiveHeroes]) {
-        const hero = this.unitById.get(heroId);
-        let nearTower = false;
-        if (hero && hero.alive) {
-          for (let j = 0; j < this.units.length; j++) {
-            const tw = this.units[j];
-            if (!tw.alive || tw.kind !== 'tower' || tw.team !== 'ally') {
-              continue;
-            }
-            const tdx = hero.pos.x - tw.pos.x;
-            const tdy = hero.pos.y - tw.pos.y;
-            if (tdx * tdx + tdy * tdy <= towerRadiusSq) {
-              nearTower = true;
-              break;
-            }
-          }
-        }
-        if (!nearTower) {
-          this.doctrineResonanceActiveHeroes.delete(heroId);
-        }
-      }
+    if (this.mapConfig.altar !== null) {
+      this.pruneDoctrineResonanceMembership();
     }
 
     if (
@@ -6390,6 +6408,50 @@ export class SimWorld {
     if ((x >= 360 && x <= 450) || (x >= 750 && x <= 840)) return 'woodland';
     if (prevZone) return prevZone;
     return x < 400 ? 'left' : x > 800 ? 'right' : 'mid';
+  }
+
+  private pruneDoctrineResonanceMembership(): void {
+    if (this.doctrineResonanceActiveHeroes.size === 0) {
+      return;
+    }
+    const towerRadiusSq =
+      DOCTRINE_PARAMS.resonanceTowerRadius * DOCTRINE_PARAMS.resonanceTowerRadius;
+    const altar = this.mapConfig.altar;
+    const altarActiveForAlly =
+      altar !== null && this.phase === 'wave' && this.wave >= 2 && this.altarOwner === 'ally';
+    const altarRadius = altar ? altar.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius : 0;
+    const altarRadiusSq = altarRadius * altarRadius;
+
+    for (const heroId of this.doctrineResonanceActiveHeroes) {
+      const hero = this.unitById.get(heroId);
+      let stillInRange = false;
+      if (hero && hero.alive) {
+        if (altarActiveForAlly && altar) {
+          const adx = hero.pos.x - altar.pos.x;
+          const ady = hero.pos.y - altar.pos.y;
+          if (adx * adx + ady * ady <= altarRadiusSq) {
+            stillInRange = true;
+          }
+        }
+        if (!stillInRange) {
+          for (let j = 0; j < this.units.length; j++) {
+            const tw = this.units[j];
+            if (!tw.alive || tw.kind !== 'tower' || tw.team !== 'ally') {
+              continue;
+            }
+            const tdx = hero.pos.x - tw.pos.x;
+            const tdy = hero.pos.y - tw.pos.y;
+            if (tdx * tdx + tdy * tdy <= towerRadiusSq) {
+              stillInRange = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!stillInRange) {
+        this.doctrineResonanceActiveHeroes.delete(heroId);
+      }
+    }
   }
 
   private updateDoctrineAuras(): void {

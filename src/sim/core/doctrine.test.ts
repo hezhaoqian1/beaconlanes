@@ -1155,4 +1155,240 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
       internal.applyDamage({ sourceId: 99999, targetId: hero.id, amount: 200, damageType: 'magic' }),
     ).toBeCloseTo(expectedWithBonusMagic, 2);
   });
+
+  it('[R12 Sim Bug#2] rapid_turrets 4th-shot splash snapshots targets pre-impact (sparing newborn splitlings, ally units, and neutral/engaged beasts while splashing pre-existing enemies)', () => {
+    const world = new SimWorld({
+      seed: 20261302,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    forceSelectDoctrine(world, 'rapid_turrets');
+    const internal = world as unknown as {
+      phase: string;
+      wave: number;
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      doctrineTowerShotCount: Map<number, number>;
+      allocateId: () => number;
+      addUnit: (u: UnitState) => void;
+    };
+
+    internal.phase = 'wave';
+    internal.wave = 7;
+
+    const midOuter = internal.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    expect(midOuter).toBeDefined();
+
+    // Clear extraneous units and park heroes far away so only Mid Outer shoots our controlled cluster
+    for (const u of internal.units) {
+      if (u.kind === 'hero') {
+        u.pos = { x: 600, y: 1620 };
+        u.attackCooldownTicks = 99999;
+      } else if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'tower' && u.id !== midOuter.id) {
+        u.attackCooldownTicks = 99999;
+      }
+    }
+
+    const splitterPos = { x: 600, y: 500 };
+    const splitter: UnitState = {
+      id: internal.allocateId(),
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      name: '裂潮精英',
+      pos: { ...splitterPos },
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      radius: 16,
+      hp: 1,
+      maxHp: 600,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage: 10,
+      abilityPower: 0,
+      armor: 0,
+      magicResist: 0,
+      attackSpeed: 0.5,
+      attackRange: 40,
+      moveSpeed: 0,
+      attackCooldownTicks: 99999,
+      alive: true,
+      respawnTicks: 0,
+      level: 1,
+      xp: 0,
+      bountyGold: 30,
+      bountyXp: 30,
+      statuses: [],
+      flying: false,
+      accentColor: 0xff88aa,
+      minionArchetype: 'elite',
+      eliteAffix: 'splitter',
+    };
+
+    const preExistingEnemy: UnitState = {
+      ...splitter,
+      id: internal.allocateId(),
+      name: '近战小兵',
+      pos: { x: splitterPos.x + 35, y: splitterPos.y },
+      hp: 400,
+      maxHp: 400,
+      minionArchetype: 'melee',
+      eliteAffix: undefined,
+    };
+
+    // Counter-examples right inside the 66px splash radius: an ally minion AND an engaged/friendly-side Woodland Beast
+    const nearbyAllyMinion: UnitState = {
+      ...preExistingEnemy,
+      id: internal.allocateId(),
+      team: 'ally',
+      name: '友方先锋兵',
+      pos: { x: splitterPos.x - 30, y: splitterPos.y },
+      hp: 500,
+      maxHp: 500,
+    };
+    const nearbyNeutralBeast: UnitState = {
+      ...preExistingEnemy,
+      id: internal.allocateId(),
+      kind: 'beast',
+      team: 'neutral',
+      name: '幽林角兽',
+      pos: { x: splitterPos.x, y: splitterPos.y - 35 },
+      radius: 28,
+      hp: 2200,
+      maxHp: 2200,
+      minionArchetype: undefined,
+    };
+    const nearbyAllyBeast: UnitState = {
+      ...nearbyNeutralBeast,
+      id: internal.allocateId(),
+      team: 'ally',
+      name: '友方野怪',
+      pos: { x: splitterPos.x, y: splitterPos.y + 35 },
+      hp: 2200,
+      maxHp: 2200,
+    };
+
+    internal.addUnit(splitter);
+    internal.addUnit(preExistingEnemy);
+    internal.addUnit(nearbyAllyMinion);
+    internal.addUnit(nearbyNeutralBeast);
+    internal.addUnit(nearbyAllyBeast);
+
+    // Prime Mid Outer Tower so its very next shot is shot #4 (rapid_turrets splash)
+    internal.doctrineTowerShotCount.set(midOuter.id, DOCTRINE_PARAMS.rapidTurretsSplashEveryN - 1);
+    midOuter.attackCooldownTicks = 0;
+
+    let sawSplashZone = false;
+    for (let t = 0; t < 45; t++) {
+      for (const u of internal.units) {
+        if (u.kind === 'tower' && u.id !== midOuter.id) {
+          u.attackCooldownTicks = 99999;
+        }
+        if (u.kind === 'minion' && u.id !== splitter.id && u.id !== preExistingEnemy.id && u.id !== nearbyAllyMinion.id) {
+          u.attackCooldownTicks = 99999;
+          u.moveSpeed = 0;
+        }
+      }
+      world.step();
+      if (world.getReadOnlyWorldView().zones.some((z) => z.label === '连弩溅射')) {
+        sawSplashZone = true;
+        break;
+      }
+    }
+
+    expect(sawSplashZone).toBe(true);
+    expect(splitter.alive).toBe(false);
+
+    // 1. Newborn splitlings spawned by splitter death take ZERO splash damage on their birth tick
+    const splitlings = internal.units.filter((u) => u.alive && u.name === '夜潮分裂体');
+    expect(splitlings).toHaveLength(2);
+    for (const s of splitlings) {
+      expect(s.hp).toBe(s.maxHp);
+    }
+
+    // 2. Pre-existing enemy within 66px DOES receive 45% splash damage
+    expect(preExistingEnemy.hp).toBeCloseTo(
+      400 - midOuter.attackDamage * DOCTRINE_PARAMS.rapidTurretsSplashRatio,
+      2,
+    );
+
+    // 3. Counter-example: ally minion, neutral beast, and ally-team beast inside 66px take ZERO splash damage
+    expect(nearbyAllyMinion.hp).toBe(500);
+    expect(nearbyNeutralBeast.hp).toBe(2200);
+    expect(nearbyAllyBeast.hp).toBe(2200);
+  });
+
+  it('[R12 Sim Bug#3] beacon_resonance immediately prunes hero membership when their only nearby ally tower is destroyed', () => {
+    const world = new SimWorld({
+      seed: 20261303,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    forceSelectDoctrine(world, 'beacon_resonance');
+    const internal = world as unknown as {
+      phase: string;
+      wave: number;
+      units: UnitState[];
+      doctrineResonanceActiveHeroes: Set<number>;
+      getDoctrineBonusDefense: (u: UnitState, type: 'physical' | 'magic' | 'true') => number;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'physical' | 'magic' | 'true';
+      }) => number;
+    };
+
+    internal.phase = 'wave';
+    internal.wave = 6;
+
+    const midOuter = internal.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const midWall = internal.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'wall',
+    )!;
+    const player = internal.units.find((u) => u.kind === 'hero' && u.isPlayer)!;
+    const allyHero = internal.units.find((u) => u.kind === 'hero' && !u.isPlayer)!;
+
+    // Player stands 100px from Mid Outer (320px > 280px from Mid Wall); allyHero stands near Mid Wall
+    player.pos = { x: midOuter.pos.x, y: midOuter.pos.y + 100 };
+    allyHero.pos = { x: midWall.pos.x, y: midWall.pos.y + 60 };
+    player.manaRegen = 7;
+    player.mana = 100;
+    player.maxMana = 500;
+
+    world.step();
+    expect(internal.doctrineResonanceActiveHeroes.has(player.id)).toBe(true);
+    expect(internal.doctrineResonanceActiveHeroes.has(allyHero.id)).toBe(true);
+    expect(internal.getDoctrineBonusDefense(player, 'physical')).toBe(
+      DOCTRINE_PARAMS.resonanceBonusArmor,
+    );
+
+    // Destroy Mid Outer Tower; player's resonance must clear immediately (same tick) while allyHero near Mid Wall keeps it
+    internal.applyDamage({
+      sourceId: 99999,
+      targetId: midOuter.id,
+      amount: midOuter.maxHp + 1000,
+      damageType: 'true',
+    });
+    expect(midOuter.alive).toBe(false);
+    expect(internal.doctrineResonanceActiveHeroes.has(player.id)).toBe(false);
+    expect(internal.getDoctrineBonusDefense(player, 'physical')).toBe(0);
+    expect(internal.getDoctrineBonusDefense(player, 'magic')).toBe(0);
+    expect(internal.doctrineResonanceActiveHeroes.has(allyHero.id)).toBe(true);
+
+    // Next tick Step 1 manaRegen must equal base 7/60 with zero +2.5/60 stale leak
+    player.pos = { x: midOuter.pos.x, y: midOuter.pos.y + 100 };
+    const manaBefore = 100;
+    player.mana = manaBefore;
+    world.step();
+    expect(player.mana - manaBefore).toBeCloseTo(7 / SIM_TICK_RATE, 5);
+  });
 });

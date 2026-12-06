@@ -4093,4 +4093,118 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
       4,
     );
   });
+
+  it('[R12 Contract] DamageRequest.isIndependentFlatProc applies blood_moon allyDamageMult to re-entrant true/other procs without infinite hook recursion', () => {
+    let independentFlag = false;
+    let basicHookCalls = 0;
+    let otherHookCalls = 0;
+    let reentrantDealt = 0;
+
+    const world = new SimWorld({
+      seed: 20261304,
+      mode: 'standard_three_lane',
+      mutator: 'blood_moon',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroDamageDealt(ctx, attacker, target, _dealt, _damageType, sourceKind) {
+          if (sourceKind === 'basic_attack') {
+            basicHookCalls += 1;
+            reentrantDealt = ctx.applyDamage({
+              sourceId: attacker.id,
+              targetId: target.id,
+              amount: 100,
+              damageType: 'true',
+              sourceKind: 'other',
+              ...(independentFlag ? { isIndependentFlatProc: true } : {}),
+            });
+          } else if (sourceKind === 'other') {
+            otherHookCalls += 1;
+          }
+        },
+      },
+    });
+
+    const internal = world as unknown as {
+      units: UnitState[];
+      allocateId: () => number;
+      addUnit: (u: UnitState) => void;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'physical' | 'magic' | 'true';
+        sourceKind?: 'basic_attack' | 'skill' | 'other';
+      }) => number;
+    };
+
+    const player = internal.units.find((u) => u.kind === 'hero' && u.isPlayer)!;
+    const dummy: UnitState = {
+      ...player,
+      id: internal.allocateId(),
+      kind: 'minion',
+      team: 'enemy',
+      isPlayer: false,
+      heroId: undefined,
+      name: '靶桩',
+      pos: { x: player.pos.x, y: player.pos.y - 60 },
+      hp: 5000,
+      maxHp: 5000,
+      shield: 0,
+      armor: 0,
+      magicResist: 0,
+      statuses: [],
+      minionArchetype: 'siege',
+    };
+    internal.addUnit(dummy);
+
+    // 1. Default (omitted isIndependentFlatProc): re-entrant true/other skips blood_moon 1.1x -> deals 100
+    independentFlag = false;
+    basicHookCalls = 0;
+    otherHookCalls = 0;
+    reentrantDealt = 0;
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: dummy.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(reentrantDealt).toBeCloseTo(100, 4);
+    expect(basicHookCalls).toBe(1);
+    expect(otherHookCalls).toBe(1);
+
+    // 2. isIndependentFlatProc: true: receives blood_moon allyDamageMult (1.1x -> 110) with same bounded depth
+    independentFlag = true;
+    basicHookCalls = 0;
+    otherHookCalls = 0;
+    reentrantDealt = 0;
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: dummy.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(reentrantDealt).toBeCloseTo(110, 4);
+    expect(basicHookCalls).toBe(1);
+    expect(otherHookCalls).toBe(1);
+
+    // 3. Preserves BEAST_BUFF_DAMAGE_MULT (1.18x) alongside blood_moon (1.1x) -> 100 * 1.18 * 1.1 = 129.8
+    player.statuses.push({
+      id: 'r12_beast_buff',
+      kind: 'beast_buff',
+      sourceId: -999,
+      remainingTicks: 300,
+      magnitude: 0.22,
+    });
+    reentrantDealt = 0;
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: dummy.id,
+      amount: 100,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    expect(reentrantDealt).toBeCloseTo(129.8, 4);
+  });
 });

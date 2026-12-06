@@ -827,4 +827,194 @@ describe('M2.2 Woodland Night Beasts (Waves 6 / 12 / 18)', () => {
     expect(beast.alive).toBe(true);
     expect(minTowerDist).toBeGreaterThanOrEqual(wingOuterTower.radius - 1e-3);
   });
+
+  it('[R12 Sim Bug#1] engaged twin_altar Woodland Beast routes around lair-facing side of wing outer tower instead of pinning at leash corner when kited across axis', () => {
+    const world = new SimWorld({
+      seed: 20261298,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+    const v6 = fastForwardToWave(world, 6);
+    expect(v6.wave).toBe(6);
+
+    const internal = world as unknown as {
+      units: UnitState[];
+      beastStates: Map<
+        number,
+        {
+          lairPos: { x: number; y: number };
+          engaged: boolean;
+          returning: boolean;
+          lastTargetId: number | null;
+          pendingTelegraphs: unknown[];
+        }
+      >;
+      applyDamage: (req: DamageRequest) => number;
+    };
+
+    const beast = internal.units.find((u) => u.kind === 'beast' && u.alive)!;
+    const beastState = internal.beastStates.get(beast.id)!;
+    const wingLane = beastState.lairPos.x < 600 ? 'left' : 'right';
+    const wingOuterTower = internal.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === wingLane && u.towerTier === 'outer' && u.alive,
+    )!;
+    const player = internal.units.find((u) => u.id === v6.playerHeroId)!;
+
+    // Phase 1: Pull beast from lair toward the north rim of the adjacent wing outer tower
+    const phase1X = wingLane === 'left' ? 105 : 1095;
+    player.pos.x = phase1X;
+    player.pos.y = 625;
+    expect(
+      internal.applyDamage({
+        sourceId: player.id,
+        targetId: beast.id,
+        amount: 10,
+        damageType: 'physical',
+        sourceKind: 'basic_attack',
+      }),
+    ).toBeGreaterThan(0);
+    expect(beastState.engaged).toBe(true);
+
+    let minTowerDist = Infinity;
+    for (let t = 0; t < 200; t++) {
+      player.pos.x = phase1X;
+      player.pos.y = 625;
+      player.hp = player.maxHp;
+      player.attackCooldownTicks = 99999;
+      if (t % 60 === 0) {
+        internal.applyDamage({
+          sourceId: player.id,
+          targetId: beast.id,
+          amount: 1,
+          damageType: 'physical',
+          sourceKind: 'basic_attack',
+        });
+      }
+      for (const u of internal.units) {
+        if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 600;
+          u.pos.y = 1580;
+        } else if (u.kind === 'minion' && u.alive) {
+          u.hp = 0;
+          u.alive = false;
+        }
+      }
+      world.step();
+      const d = Math.hypot(beast.pos.x - wingOuterTower.pos.x, beast.pos.y - wingOuterTower.pos.y);
+      if (d < minTowerDist) minTowerDist = d;
+    }
+
+    // Phase 2: Clear leftover Phase-1 telegraphs and kite south across the lair->tower axis
+    // to (160, 710) / (1040, 710) (~311.5px <= 315px leash)
+    beastState.pendingTelegraphs.length = 0;
+    const phase2X = wingLane === 'left' ? 160 : 1040;
+    let beastBasicHits = 0;
+    let minPlayerDist = Infinity;
+    for (let t = 0; t < 420; t++) {
+      player.pos.x = phase2X;
+      player.pos.y = 710;
+      player.hp = player.maxHp;
+      player.attackCooldownTicks = 99999;
+      if (t % 60 === 0) {
+        internal.applyDamage({
+          sourceId: player.id,
+          targetId: beast.id,
+          amount: 1,
+          damageType: 'physical',
+          sourceKind: 'basic_attack',
+        });
+      }
+      for (const u of internal.units) {
+        if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 600;
+          u.pos.y = 1580;
+        } else if (u.kind === 'minion' && u.alive) {
+          u.hp = 0;
+          u.alive = false;
+        }
+      }
+      const evs = world.step();
+      const dToPlayer = Math.hypot(beast.pos.x - player.pos.x, beast.pos.y - player.pos.y);
+      if (dToPlayer < minPlayerDist) minPlayerDist = dToPlayer;
+      for (const ev of evs) {
+        if (
+          ev.type === 'damage' &&
+          ev.sourceId === beast.id &&
+          ev.targetId === player.id &&
+          ev.amount > 0 &&
+          dToPlayer <= beast.attackRange + 2
+        ) {
+          beastBasicHits += 1;
+        }
+      }
+      const d = Math.hypot(beast.pos.x - wingOuterTower.pos.x, beast.pos.y - wingOuterTower.pos.y);
+      if (d < minTowerDist) minTowerDist = d;
+    }
+
+    // Geometric verification: beast genuinely crossed onto the player's side of the lair->tower axis
+    // and closed into melee basic-attack reach (<= 88px vs ~140px when pinned at the north leash corner)
+    const ax = wingOuterTower.pos.x - beastState.lairPos.x;
+    const ay = wingOuterTower.pos.y - beastState.lairPos.y;
+    const crossU = ax * (beast.pos.y - beastState.lairPos.y) - ay * (beast.pos.x - beastState.lairPos.x);
+    const crossT = ax * (player.pos.y - beastState.lairPos.y) - ay * (player.pos.x - beastState.lairPos.x);
+    const finalDistToPlayer = Math.hypot(beast.pos.x - player.pos.x, beast.pos.y - player.pos.y);
+
+    expect(beast.alive).toBe(true);
+    expect(beastState.engaged).toBe(true);
+    expect(beastState.lastTargetId).toBe(player.id);
+    expect(crossU * crossT).toBeGreaterThan(0);
+    expect(minPlayerDist).toBeLessThanOrEqual(beast.attackRange + 2);
+    expect(finalDistToPlayer).toBeLessThanOrEqual(beast.attackRange + 2);
+    expect(minTowerDist).toBeGreaterThanOrEqual(wingOuterTower.radius - 1e-3);
+    expect(beastBasicHits).toBeGreaterThanOrEqual(3);
+
+    // Lifecycle verification: breaking leash clears lastTargetId to null; killing beast also keeps lastTargetId null
+    player.pos.x = 600;
+    player.pos.y = 1580;
+    world.step();
+    expect(beastState.engaged).toBe(false);
+    expect(beastState.lastTargetId).toBeNull();
+
+    // Re-engage then kill beast -> lastTargetId clears to null on death
+    player.pos.x = beastState.lairPos.x;
+    player.pos.y = beastState.lairPos.y;
+    beastState.returning = false;
+    beast.pos.x = beastState.lairPos.x;
+    beast.pos.y = beastState.lairPos.y;
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: beast.id,
+      amount: 10,
+      damageType: 'physical',
+      sourceKind: 'basic_attack',
+    });
+    world.step();
+    expect(beastState.lastTargetId).toBe(player.id);
+    internal.applyDamage({
+      sourceId: player.id,
+      targetId: beast.id,
+      amount: beast.maxHp + 5000,
+      damageType: 'true',
+      sourceKind: 'skill',
+    });
+    expect(beast.alive).toBe(false);
+    expect(beastState.lastTargetId).toBeNull();
+  });
 });

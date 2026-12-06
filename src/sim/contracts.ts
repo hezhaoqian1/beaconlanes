@@ -533,6 +533,14 @@ export interface DamageRequest {
   sourceKind?: DamageSourceKind;
   /** Optional world-space origin of the impact (projectile vector, zone center, pre-dash cast point) for directional checks like Shield front DR. */
   originPos?: Vec2;
+  /**
+   * Optional flag marking a re-entrant `true`/`other` damage proc computed from pre-multiplier
+   * base stats (e.g. Windplume E anti-air/siege `penDelta` or `woodland_ambush`), so
+   * `SimWorld.applyDamage` still applies outgoing combat multipliers (`blood_moon`
+   * `allyDamageMult`, Crown Shatter, `grove_hunter`, `ult_aftershock` shield mult) instead of
+   * treating it as already-multiplied proportional bonus damage.
+   */
+  readonly isIndependentFlatProc?: boolean;
 }
 
 export interface SimContext {

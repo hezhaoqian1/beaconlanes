@@ -148,6 +148,7 @@ export interface BeastRuntimeState {
   engaged: boolean;
   /** True after breaking leash or being forced outside lair; blocks re-aggro until back home. */
   returning: boolean;
+  lastTargetId: EntityId | null;
   cooldown1Ticks: number;
   cooldown2Ticks: number;
   readonly pendingTelegraphs: BeastPendingTelegraph[];
@@ -178,6 +179,7 @@ export function createBeastRuntimeState(
     lairPos: { x: lair.pos.x, y: lair.pos.y },
     engaged: false,
     returning: false,
+    lastTargetId: null,
     cooldown1Ticks: Math.round(2.5 * SIM_TICK_RATE),
     cooldown2Ticks: Math.round(5.0 * SIM_TICK_RATE),
     pendingTelegraphs: [],
@@ -556,6 +558,7 @@ export function tickSingleBeast(
   host: BeastHostContext,
 ): void {
   if (!beast.alive) {
+    state.lastTargetId = null;
     return;
   }
 
@@ -568,6 +571,7 @@ export function tickSingleBeast(
       host.cancelWindupZones(beast.id);
     }
     state.returning = true;
+    state.lastTargetId = null;
     clearReturningBeastCc(beast);
   }
 
@@ -604,6 +608,7 @@ export function tickSingleBeast(
 
   // 2. Dormant / leash return behavior
   if (!state.engaged) {
+    state.lastTargetId = null;
     const homeDist = Math.hypot(state.lairPos.x - beast.pos.x, state.lairPos.y - beast.pos.y);
     if (homeDist <= BEAST_LEASH_HOME_EPS) {
       state.returning = false;
@@ -632,6 +637,7 @@ export function tickSingleBeast(
   const target = findBeastTarget(beast, state, host);
   if (!target || selfLeashDistSq > maxSelfSq) {
     state.engaged = false;
+    state.lastTargetId = null;
     const homeDist = Math.hypot(state.lairPos.x - beast.pos.x, state.lairPos.y - beast.pos.y);
     state.returning = homeDist > BEAST_LEASH_HOME_EPS;
     if (state.returning) {
@@ -652,10 +658,12 @@ export function tickSingleBeast(
     }
     return;
   }
+  state.lastTargetId = target.id;
 
   // 4. Resolve due telegraphs & evaluate signature abilities
   resolvePendingTelegraphs(beast, state, host);
   if (!beast.alive) {
+    state.lastTargetId = null;
     return;
   }
   updateBeastAbilities(beast, state, target, host);
