@@ -1,11 +1,18 @@
 import { getHeroBuildPaths, HERO_MAP } from '../data/heroes.ts';
-import type {
-  BattlefieldDoctrineId,
-  CanonicalHeroId,
-  HeroId,
-  SimDoctrineStateView,
+import {
+  SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
+  type CanonicalHeroId,
+  type GamePhase,
+  type HeroId,
+  type SimDoctrineStateView,
 } from '../sim/contracts.ts';
 import { getDoctrineArchetypeMeta, getDoctrineConfig } from '../sim/core/doctrine.ts';
+
+export type DoctrineChooserTiming = {
+  readonly phase: GamePhase;
+  readonly phaseRemainingTicks: number;
+};
 
 export type DoctrineSynergyMatchKind = 'default' | 'active' | 'alternate';
 
@@ -64,6 +71,43 @@ export function findSynergyBuildPathForDoctrine(
     }
   }
   return null;
+}
+
+interface ActiveHeroBuildAnchor {
+  readonly heroName: string;
+  readonly pathId: string;
+  readonly pathName: string;
+  readonly playstyleTag: string;
+  readonly summary: string;
+  readonly accentHex: string;
+}
+
+function resolveActiveHeroBuildAnchor(
+  heroId: HeroId | null | undefined,
+  selectedBuildPathId?: string | null,
+): ActiveHeroBuildAnchor | null {
+  if (!heroId || !Object.prototype.hasOwnProperty.call(HERO_MAP, heroId)) {
+    return null;
+  }
+  const hero = HERO_MAP[heroId as CanonicalHeroId];
+  const paths = getHeroBuildPaths(hero);
+  if (paths.length === 0) {
+    return null;
+  }
+  const matched = selectedBuildPathId
+    ? (paths.find((p) => p.id === selectedBuildPathId) ?? null)
+    : null;
+  const activePath = matched ?? paths[0];
+  const rawColor = activePath.accentColor ?? hero.signatureColor;
+  const accentHex = SAFE_HEX_COLOR_RE.test(rawColor) ? rawColor : '#ffe399';
+  return {
+    heroName: hero.name,
+    pathId: activePath.id,
+    pathName: activePath.name,
+    playstyleTag: activePath.playstyleTag,
+    summary: activePath.summary,
+    accentHex,
+  };
 }
 
 export interface DoctrineChooserCallbacks {
@@ -146,9 +190,88 @@ const DOCTRINE_CSS = `
   letter-spacing: 0.06em;
   color: #fff2cc;
 }
+.bl-doc-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bl-doc-build-anchor {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--anchor-accent, rgba(110, 231, 183, 0.72));
+  background: rgba(16, 48, 56, 0.76);
+  color: #e6fff5;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.bl-doc-build-anchor.is-hidden {
+  display: none;
+}
 .bl-doc-sub {
   font-size: 12px;
   color: #b7c9ea;
+}
+.bl-doc-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+.bl-doc-timing-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 184, 75, 0.58);
+  background: rgba(242, 184, 75, 0.14);
+  color: #ffe399;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bl-doc-timing-pill.is-hidden {
+  display: none;
+}
+.bl-doc-timing-pill.is-urgent {
+  border-color: rgba(255, 184, 76, 0.92);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fff2c6;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.34);
+  animation: bl-doc-urgent-pulse 1s ease-in-out infinite;
+}
+.bl-doc-timing-pill.is-wave {
+  border-color: rgba(196, 134, 255, 0.68);
+  background: linear-gradient(90deg, rgba(116, 48, 196, 0.34), rgba(180, 128, 36, 0.24));
+  color: #f3dcff;
+}
+@keyframes bl-doc-urgent-pulse {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.26);
+    border-color: rgba(255, 184, 76, 0.76);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(255, 196, 86, 0.56);
+    border-color: rgba(255, 214, 118, 0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bl-doc-timing-pill.is-urgent {
+    animation: none;
+  }
 }
 .bl-doc-defer-btn {
   appearance: none;
@@ -162,6 +285,7 @@ const DOCTRINE_CSS = `
   color: #d6e4ff;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
   transition: transform 90ms ease, border-color 120ms ease, background 120ms ease;
 }
 .bl-doc-defer-btn:hover {
@@ -326,6 +450,9 @@ const DOCTRINE_CSS = `
   color: #ffe399;
 }
 @media (max-width: 780px) {
+  .bl-doc-head {
+    flex-wrap: wrap;
+  }
   .bl-doc-grid {
     grid-template-columns: 1fr;
   }
@@ -336,7 +463,9 @@ export class DoctrineChooserOverlay {
   private readonly callbacks: DoctrineChooserCallbacks;
   private readonly backdropEl: HTMLDivElement;
   private readonly eyebrowEl: HTMLSpanElement;
+  private readonly buildAnchorEl: HTMLSpanElement;
   private readonly subEl: HTMLDivElement;
+  private readonly timingPillEl: HTMLSpanElement;
   private readonly deferBtn: HTMLButtonElement;
   private readonly gridEl: HTMLDivElement;
   private readonly activeRowEl: HTMLDivElement;
@@ -344,8 +473,10 @@ export class DoctrineChooserOverlay {
 
   private open = false;
   private destroyed = false;
+  private pointerDownOnBackdrop = false;
   private currentOptions: BattlefieldDoctrineId[] = [];
   private lastOfferKey = '';
+  private lastTimingKey = 'hidden';
   private lastAutoOpenedWave: number | null = null;
 
   constructor(callbacks: DoctrineChooserCallbacks, options: DoctrineChooserOptions = {}) {
@@ -370,15 +501,43 @@ export class DoctrineChooserOverlay {
     this.backdropEl.setAttribute('aria-modal', 'true');
     this.backdropEl.setAttribute('aria-label', '战地军策三选一');
 
-    // Swallow pointerdown so clicks on chooser never leak into Phaser canvas basic_attack
+    // Swallow pointerdown so clicks on chooser never leak into Phaser canvas basic_attack,
+    // and track whether pointerdown originated directly on backdrop to prevent drag-out mis-closes.
     const swallow = (ev: Event): void => {
-      ev.stopPropagation();
+      ev.stopPropagation?.();
     };
-    this.backdropEl.addEventListener('pointerdown', swallow);
+    const onBackdropPointerDown = (ev: Event): void => {
+      ev.stopPropagation?.();
+      const button = (ev as { button?: unknown }).button;
+      const isPrimaryButton = button === undefined || button === 0;
+      this.pointerDownOnBackdrop = isPrimaryButton && ev.target === this.backdropEl;
+    };
+    const onBackdropPointerUp = (ev: Event): void => {
+      if (ev.target !== this.backdropEl) {
+        this.pointerDownOnBackdrop = false;
+      }
+    };
+    const onBackdropPointerCancel = (): void => {
+      this.pointerDownOnBackdrop = false;
+    };
+    const onBackdropClick = (ev: Event): void => {
+      const shouldClose = this.pointerDownOnBackdrop && ev.target === this.backdropEl;
+      this.pointerDownOnBackdrop = false;
+      if (shouldClose) {
+        this.setOpen(false);
+      }
+    };
+    this.backdropEl.addEventListener('pointerdown', onBackdropPointerDown);
+    this.backdropEl.addEventListener('pointerup', onBackdropPointerUp);
+    this.backdropEl.addEventListener('pointercancel', onBackdropPointerCancel);
     this.backdropEl.addEventListener('mousedown', swallow);
+    this.backdropEl.addEventListener('click', onBackdropClick);
     this.cleanupListeners.push(() => {
-      this.backdropEl.removeEventListener('pointerdown', swallow);
+      this.backdropEl.removeEventListener('pointerdown', onBackdropPointerDown);
+      this.backdropEl.removeEventListener('pointerup', onBackdropPointerUp);
+      this.backdropEl.removeEventListener('pointercancel', onBackdropPointerCancel);
       this.backdropEl.removeEventListener('mousedown', swallow);
+      this.backdropEl.removeEventListener('click', onBackdropClick);
     });
 
     const modal = document.createElement('div');
@@ -400,11 +559,24 @@ export class DoctrineChooserOverlay {
     titleEl.textContent = '战地军策 · 三选一';
     titleRow.append(this.eyebrowEl, titleEl);
 
+    const subRow = document.createElement('div');
+    subRow.className = 'bl-doc-sub-row';
+    this.buildAnchorEl = document.createElement('span');
+    this.buildAnchorEl.className = 'bl-doc-build-anchor is-hidden';
+    this.buildAnchorEl.dataset.testid = 'doctrine-build-anchor';
     this.subEl = document.createElement('div');
     this.subEl.className = 'bl-doc-sub';
     this.subEl.textContent =
       '从阵地工匠 / 狩猎经济 / 游走协同中确立中后期流派（每日挑战同种子同军策池）';
-    headLeft.append(titleRow, this.subEl);
+    subRow.append(this.buildAnchorEl, this.subEl);
+    headLeft.append(titleRow, subRow);
+
+    const headRight = document.createElement('div');
+    headRight.className = 'bl-doc-head-right';
+
+    this.timingPillEl = document.createElement('span');
+    this.timingPillEl.className = 'bl-doc-timing-pill is-hidden';
+    this.timingPillEl.dataset.testid = 'doctrine-timing-pill';
 
     this.deferBtn = document.createElement('button');
     this.deferBtn.type = 'button';
@@ -421,7 +593,8 @@ export class DoctrineChooserOverlay {
       this.deferBtn.removeEventListener('click', onDefer);
     });
 
-    head.append(headLeft, this.deferBtn);
+    headRight.append(this.timingPillEl, this.deferBtn);
+    head.append(headLeft, headRight);
 
     this.gridEl = document.createElement('div');
     this.gridEl.className = 'bl-doc-grid';
@@ -431,7 +604,7 @@ export class DoctrineChooserOverlay {
     this.activeRowEl = document.createElement('div');
     this.activeRowEl.className = 'bl-doc-active-row';
     const keyHint = document.createElement('span');
-    keyHint.textContent = '快捷键：按 1 / 2 / 3 秒选 · 按 Esc 暂收';
+    keyHint.textContent = '快捷键：按 1 / 2 / 3 秒选 · 按 Esc 或点空白暂收';
     foot.append(this.activeRowEl, keyHint);
 
     modal.append(head, this.gridEl, foot);
@@ -452,10 +625,14 @@ export class DoctrineChooserOverlay {
       return;
     }
     const effective = nextOpen && this.currentOptions.length > 0;
+    if (!effective) {
+      this.pointerDownOnBackdrop = false;
+    }
     if (effective === this.open) {
       return;
     }
     this.open = effective;
+    this.pointerDownOnBackdrop = false;
     this.backdropEl.classList.toggle('is-open', effective);
     this.callbacks.onOpenChange?.(effective);
   }
@@ -478,6 +655,7 @@ export class DoctrineChooserOverlay {
     allowAutoOpen: boolean,
     heroId?: HeroId | null,
     selectedBuildPathId?: string | null,
+    timing?: DoctrineChooserTiming | null,
   ): void {
     if (this.destroyed) {
       return;
@@ -488,8 +666,10 @@ export class DoctrineChooserOverlay {
         this.currentOptions = [];
         this.lastOfferKey = '';
         this.gridEl.textContent = '';
+        this.renderBuildAnchor(null, null);
         this.setOpen(false);
       }
+      this.syncTiming(null);
       return;
     }
 
@@ -501,9 +681,12 @@ export class DoctrineChooserOverlay {
       this.lastOfferKey = nextKey;
       this.currentOptions = [...offer.options];
       this.eyebrowEl.textContent = `✦ 第 ${offer.wave} 波军策抉择`;
+      this.renderBuildAnchor(heroId, selectedBuildPathId);
       this.renderCards(offer.options, heroId, selectedBuildPathId);
       this.renderActiveFooter(active);
     }
+
+    this.syncTiming(timing);
 
     if (allowAutoOpen && this.lastAutoOpenedWave !== offer.wave) {
       this.lastAutoOpenedWave = offer.wave;
@@ -518,8 +701,11 @@ export class DoctrineChooserOverlay {
     this.currentOptions = [];
     this.lastOfferKey = '';
     this.lastAutoOpenedWave = null;
+    this.pointerDownOnBackdrop = false;
     this.gridEl.textContent = '';
     this.activeRowEl.textContent = '';
+    this.renderBuildAnchor(null, null);
+    this.syncTiming(null);
     this.setOpen(false);
   }
 
@@ -528,6 +714,7 @@ export class DoctrineChooserOverlay {
       return;
     }
     this.open = false;
+    this.pointerDownOnBackdrop = false;
     this.destroyed = true;
     for (let i = 0; i < this.cleanupListeners.length; i++) {
       this.cleanupListeners[i]();
@@ -539,6 +726,63 @@ export class DoctrineChooserOverlay {
     if (activeChooserCount === 0 && typeof document !== 'undefined') {
       document.getElementById(STYLE_ELEMENT_ID)?.remove();
     }
+  }
+
+  private syncTiming(timing?: DoctrineChooserTiming | null): void {
+    if (!timing || (timing.phase !== 'prep' && timing.phase !== 'wave')) {
+      if (this.lastTimingKey === 'hidden') {
+        return;
+      }
+      this.lastTimingKey = 'hidden';
+      this.timingPillEl.textContent = '';
+      this.timingPillEl.classList.toggle('is-hidden', true);
+      this.timingPillEl.classList.toggle('is-urgent', false);
+      this.timingPillEl.classList.toggle('is-wave', false);
+      return;
+    }
+
+    if (timing.phase === 'wave') {
+      if (this.lastTimingKey === 'wave') {
+        return;
+      }
+      this.lastTimingKey = 'wave';
+      this.timingPillEl.textContent = '夜潮激战中 · 选完即生效';
+      this.timingPillEl.classList.toggle('is-hidden', false);
+      this.timingPillEl.classList.toggle('is-urgent', false);
+      this.timingPillEl.classList.toggle('is-wave', true);
+      return;
+    }
+
+    const rawTicks = Number.isFinite(timing.phaseRemainingTicks) ? timing.phaseRemainingTicks : 0;
+    const secLeft = Math.max(0, Math.ceil(rawTicks / SIM_TICK_RATE));
+    const nextKey = `prep:${secLeft}`;
+    if (nextKey === this.lastTimingKey) {
+      return;
+    }
+    this.lastTimingKey = nextKey;
+    this.timingPillEl.textContent = `备战 ${secLeft}s`;
+    this.timingPillEl.classList.toggle('is-hidden', false);
+    this.timingPillEl.classList.toggle('is-urgent', secLeft >= 1 && secLeft <= 5);
+    this.timingPillEl.classList.toggle('is-wave', false);
+  }
+
+  private renderBuildAnchor(
+    heroId?: HeroId | null,
+    selectedBuildPathId?: string | null,
+  ): void {
+    const anchor = resolveActiveHeroBuildAnchor(heroId, selectedBuildPathId);
+    if (!anchor) {
+      this.buildAnchorEl.textContent = '';
+      this.buildAnchorEl.title = '';
+      delete this.buildAnchorEl.dataset.buildPathId;
+      this.buildAnchorEl.classList.toggle('is-hidden', true);
+      return;
+    }
+    this.buildAnchorEl.textContent = `当前流派：${anchor.heroName} · ${anchor.pathName}`;
+    this.buildAnchorEl.title = `${anchor.heroName}主控流派「${anchor.pathName}」（${anchor.playstyleTag}）：${anchor.summary}`;
+    this.buildAnchorEl.dataset.buildPathId = anchor.pathId;
+    this.buildAnchorEl.style.setProperty('--anchor-accent', anchor.accentHex);
+    this.buildAnchorEl.classList.toggle('is-hidden', false);
   }
 
   private renderCards(
@@ -615,6 +859,9 @@ export class DoctrineChooserOverlay {
         card.append(top, nameEl, summaryEl, detailEl, ctaEl);
       }
       card.addEventListener('click', () => {
+        if (this.destroyed || !this.open) {
+          return;
+        }
         card.blur();
         this.setOpen(false);
         this.callbacks.onSelectDoctrine(id);
