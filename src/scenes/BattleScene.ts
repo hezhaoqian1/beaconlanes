@@ -10,6 +10,7 @@ import {
   type HeroId,
   type ItemId,
   type LaneId,
+  type SimAltarView,
   type SimEvent,
   type SimWorldView,
   type SkillSlot,
@@ -17,7 +18,7 @@ import {
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
-import { SimWorld } from '../sim/core/world.ts';
+import { SimWorld, type AstralAltarView } from '../sim/core/world.ts';
 import {
   DEFAULT_DIFFICULTY,
   getDifficultyConfig,
@@ -134,6 +135,8 @@ const THREE_LANE_DEFAULT_ZOOM = 0.86;
 const MIN_CAMERA_ZOOM = 0.7;
 const MAX_CAMERA_ZOOM = 1.08;
 const LANE_PEEK_DURATION = 1.65;
+const TOWER_CRITICAL_ENTER_RATIO = 0.3;
+const TOWER_CRITICAL_EXIT_RATIO = 0.4;
 
 const M0_SKILL_AIM_META: Readonly<Record<SkillSlot, SkillAimMeta>> = {
   Q: { range: 320, aoeRadius: 95, color: 0x4de0d0, targetType: 'direction', manaCost: 35, unlockLevel: 1 },
@@ -380,6 +383,7 @@ export class BattleScene extends Phaser.Scene {
   private prevUnyieldingArmed = false;
   private lastPrepCountdownSec: number | null = null;
   private prevPlayerUltCdTicks = 0;
+  private prevAltarContested = false;
 
   private camFocusX = 600;
   private camFocusY = 860;
@@ -410,6 +414,7 @@ export class BattleScene extends Phaser.Scene {
   private readonly seenAudioZoneIds = new Set<EntityId>();
   private readonly announcedBossIds = new Set<EntityId>();
   private readonly announcedBeastIds = new Set<EntityId>();
+  private readonly criticalAlertedTowerIds = new Set<EntityId>();
   private readonly suppressedUltHeroIdsScratch = new Set<EntityId>();
   private readonly windplumeHintsScratch = new Map<EntityId, WindplumeRenderHint>();
   private readonly windplumeHintEntryScratch: {
@@ -506,6 +511,8 @@ export class BattleScene extends Phaser.Scene {
     this.prevUnyieldingArmed = false;
     this.lastPrepCountdownSec = null;
     this.prevPlayerUltCdTicks = 0;
+    this.prevAltarContested = false;
+    this.criticalAlertedTowerIds.clear();
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -684,7 +691,7 @@ export class BattleScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
 
     // Render opening snapshot immediately on frame 0
-    const altarView = this.world.getReadOnlyAltarView?.() ?? this.world.getAltarView();
+    const altarView = this.getLiveAltarView();
     this.hud.setAltarView?.(altarView);
     const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
@@ -802,8 +809,9 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
+    const altarView = this.getLiveAltarView();
     if (steps > 0) {
-      this.syncBattlePacingAudio(this.latestView);
+      this.syncBattlePacingAudio(this.latestView, altarView);
     }
 
     if (
@@ -862,7 +870,6 @@ export class BattleScene extends Phaser.Scene {
     } else {
       this.hud.setMinimapSkillRangePreview?.(null);
     }
-    const altarView = this.world.getReadOnlyAltarView?.() ?? this.world.getAltarView();
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
     this.syncPlayerSkillOverrides(this.latestView);
@@ -946,6 +953,7 @@ export class BattleScene extends Phaser.Scene {
     this.prevUnyieldingArmed = false;
     this.lastPrepCountdownSec = null;
     this.prevPlayerUltCdTicks = 0;
+    this.prevAltarContested = false;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -957,6 +965,7 @@ export class BattleScene extends Phaser.Scene {
     this.seenAudioZoneIds.clear();
     this.announcedBossIds.clear();
     this.announcedBeastIds.clear();
+    this.criticalAlertedTowerIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
@@ -997,7 +1006,7 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setTowerRepairProfile?.(repairCost, repairHeal);
     this.prepCamp.setTowerRepairProfile?.(repairCost, repairHeal);
     this.prepCamp.setWaveInterestMult?.(mutCfg.waveInterestMult);
-    this.hud.setAltarView?.(this.world.getAltarView());
+    this.hud.setAltarView?.(this.getLiveAltarView());
     this.hud.setMatchCounters({ bossesSlain: 0, beastsSlain: 0 });
     this.hud.setSettlementSummary(null, null);
 
@@ -1142,6 +1151,8 @@ export class BattleScene extends Phaser.Scene {
     this.paused = false;
     this.lastPrepCountdownSec = null;
     this.prevPlayerUltCdTicks = 0;
+    this.prevAltarContested = false;
+    this.criticalAlertedTowerIds.clear();
     this.hud.reset();
     this.prepCamp.reset();
     this.liveScoreboard?.reset();
@@ -1153,7 +1164,7 @@ export class BattleScene extends Phaser.Scene {
         ? this.currentSeed
         : nextDeterministicSeed(this.currentSeed);
     this.startWorld(retrySeed);
-    const altarView = this.world.getReadOnlyAltarView?.() ?? this.world.getAltarView();
+    const altarView = this.getLiveAltarView();
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
@@ -1237,7 +1248,16 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setItemPassivesSnapshot?.(snap);
   }
 
-  private syncBattlePacingAudio(view: SimWorldView): void {
+  private getLiveAltarView(): AstralAltarView | null {
+    return typeof this.world?.getReadOnlyAltarView === 'function'
+      ? this.world.getReadOnlyAltarView()
+      : (this.world?.getAltarView?.() ?? null);
+  }
+
+  private syncBattlePacingAudio(
+    view: SimWorldView,
+    altarView?: SimAltarView | null,
+  ): void {
     if (this.cleanedUp || this.paused) {
       return;
     }
@@ -1258,7 +1278,43 @@ export class BattleScene extends Phaser.Scene {
       this.lastPrepCountdownSec = null;
     }
 
-    // 2. Player hero Ultimate (R) cooldown-ready star-chime (strictly unlocked, alive, >0 -> 0)
+    // 2. Ally tower critical-HP (<= 30%, hysteresis reset > 40% or destroyed) urgent bronze bell (priority 84)
+    // Track hysteresis across prep so unrepaired critical towers do not false-alarm on Wave N+1 tick 1,
+    // while repairing a tower > 40% during prep cleanly re-arms the alert for the next wave.
+    if (view.phase === 'wave' || view.phase === 'prep') {
+      let shouldTriggerTowerCritical = false;
+      for (let i = 0; i < view.units.length; i++) {
+        const u = view.units[i];
+        if (u.kind !== 'tower' || u.team !== 'ally') {
+          continue;
+        }
+        if (!u.alive) {
+          this.criticalAlertedTowerIds.delete(u.id);
+          continue;
+        }
+        if (!(u.maxHp > 0) || !Number.isFinite(u.hp) || !Number.isFinite(u.maxHp)) {
+          continue;
+        }
+        const ratio = u.hp / u.maxHp;
+        if (ratio <= TOWER_CRITICAL_ENTER_RATIO) {
+          if (!this.criticalAlertedTowerIds.has(u.id)) {
+            this.criticalAlertedTowerIds.add(u.id);
+            if (view.phase === 'wave') {
+              shouldTriggerTowerCritical = true;
+            }
+          }
+        } else if (ratio > TOWER_CRITICAL_EXIT_RATIO) {
+          this.criticalAlertedTowerIds.delete(u.id);
+        }
+      }
+      if (shouldTriggerTowerCritical) {
+        this.soundEngine?.triggerAlertCue?.('tower_critical', view.tick);
+      }
+    } else if (this.criticalAlertedTowerIds.size > 0) {
+      this.criticalAlertedTowerIds.clear();
+    }
+
+    // 3. Player hero Ultimate (R) cooldown-ready star-chime (strictly unlocked, alive, >0 -> 0; priority 78)
     const hero = this.findPlayerHero(view);
     if ((view.phase === 'prep' || view.phase === 'wave') && hero && hero.alive) {
       const rUnlocked = hero.skillRanks
@@ -1267,16 +1323,29 @@ export class BattleScene extends Phaser.Scene {
       const rawUltCd = hero.skillCooldownTicks?.R;
       if (rawUltCd !== undefined && !Number.isFinite(rawUltCd)) {
         this.prevPlayerUltCdTicks = 0;
-        return;
+      } else {
+        const curUltCd = rawUltCd !== undefined && rawUltCd > 0 ? rawUltCd : 0;
+        if (rUnlocked && this.prevPlayerUltCdTicks > 0 && curUltCd === 0) {
+          this.soundEngine?.triggerAlertCue?.('ult_ready', view.tick);
+        }
+        this.prevPlayerUltCdTicks = rUnlocked ? curUltCd : 0;
       }
-      const curUltCd = rawUltCd !== undefined && rawUltCd > 0 ? rawUltCd : 0;
-      if (rUnlocked && this.prevPlayerUltCdTicks > 0 && curUltCd === 0) {
-        this.soundEngine?.triggerAlertCue?.('ult_ready', view.tick);
-      }
-      this.prevPlayerUltCdTicks = rUnlocked ? curUltCd : 0;
     } else {
       this.prevPlayerUltCdTicks = 0;
     }
+
+    // 4. Twin-Altar central Astral Altar contested rising-edge chime (priority 76)
+    const altar =
+      altarView !== undefined
+        ? altarView
+        : (view.altar ?? this.getLiveAltarView());
+    const isContestedNow =
+      view.phase === 'wave' &&
+      Boolean(altar && altar.active && altar.owner === 'neutral' && altar.contested);
+    if (isContestedNow && !this.prevAltarContested) {
+      this.soundEngine?.triggerAlertCue?.('altar_contested', view.tick);
+    }
+    this.prevAltarContested = isContestedNow;
   }
 
   private putCadenceHint(
@@ -2640,12 +2709,14 @@ export class BattleScene extends Phaser.Scene {
     this.paused = false;
     this.lastPrepCountdownSec = null;
     this.prevPlayerUltCdTicks = 0;
+    this.prevAltarContested = false;
     this.lanePeekHold = false;
     this.lanePeekTarget = null;
     this.lanePeekTimer = 0;
     this.seenAudioZoneIds.clear();
     this.announcedBossIds.clear();
     this.announcedBeastIds.clear();
+    this.criticalAlertedTowerIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();

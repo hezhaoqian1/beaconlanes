@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SimEvent, SkillSlot, ZoneEffectState } from '../sim/contracts.ts';
 import {
   AUDIO_PREFS_STORAGE_KEY,
+  getAlertCuePriority,
   loadAudioPrefs,
   planAudioCues,
   saveAudioPrefs,
@@ -3233,6 +3234,265 @@ describe('SoundEngine', () => {
       expect(osc.disconnected).toBe(true);
     }
     expect(lowRateCtx.filters.length).toBeGreaterThan(0);
+    for (const filter of lowRateCtx.filters) {
+      expect(filter.frequency.history.length).toBeGreaterThan(0);
+      for (const rec of filter.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(40);
+        expect(rec.value).toBeLessThanOrEqual(3600);
+      }
+    }
+
+    lowRateEngine.dispose();
+  });
+
+  it('synthesizes tower_critical (3-voice fifth bronze bell, 3.2s CD) and altar_contested (2-voice jade-bronze clash, 3.5s CD) with < 8kHz freqs, monotonic priority, HARD_VOICE_CAP & mute guards', () => {
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // 1. tower_critical: 3-voice ascending fifth double-strike (C5 ~523Hz -> G5 ~784Hz + G6 overtone), 3.2s cooldown
+    fakeCtx.currentTime = 1.0;
+    const osc0 = fakeCtx.oscillators.length;
+    const noise0 = fakeCtx.bufferSources.length;
+    expect(engine.triggerAlertCue('tower_critical', 60)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 3);
+    expect(fakeCtx.bufferSources.length).toBe(noise0);
+
+    const strike1 = fakeCtx.oscillators[osc0];
+    const strike2 = fakeCtx.oscillators[osc0 + 1];
+    const shimmer = fakeCtx.oscillators[osc0 + 2];
+    expect(strike1.type).toBe('triangle');
+    expect(strike2.type).toBe('triangle');
+    expect(shimmer.type).toBe('sine');
+    expect(strike1.frequency.history[0].value).toBeCloseTo(523.25, 2);
+    expect(strike1.frequency.history[1].value).toBeCloseTo(516.0, 2);
+    expect(strike2.frequency.history[0].value).toBeCloseTo(783.99, 2);
+    expect(strike2.frequency.history[1].value).toBeCloseTo(772.0, 2);
+    expect(shimmer.frequency.history[0].value).toBeCloseTo(1567.98, 2);
+    expect(strike2.startedAt!).toBeGreaterThan(strike1.startedAt!);
+    expect(strike1.stoppedAt!).toBeLessThanOrEqual(1.0 + 0.35 + 1e-6);
+    expect(strike2.stoppedAt!).toBeLessThanOrEqual(1.0 + 0.35 + 1e-6);
+    expect(shimmer.stoppedAt!).toBeLessThanOrEqual(1.0 + 0.35 + 1e-6);
+
+    // Within 3.2s cooldown -> throttled with zero leaked nodes
+    fakeCtx.currentTime = 2.5;
+    expect(engine.triggerAlertCue('tower_critical', 150)).toBe(false);
+    fakeCtx.currentTime = 4.15;
+    expect(engine.triggerAlertCue('tower_critical', 249)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 3);
+
+    // Past 3.2s cooldown -> rings cleanly again
+    fakeCtx.currentTime = 4.25;
+    expect(engine.triggerAlertCue('tower_critical', 255)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(osc0 + 6);
+
+    // 2. altar_contested: crisp 2-voice jade-bronze blade-clash fifth (F5->E5 + C6->B5), 3.5s cooldown
+    fakeCtx.currentTime = 5.0;
+    const oscBeforeAltar = fakeCtx.oscillators.length;
+    const noiseBeforeAltar = fakeCtx.bufferSources.length;
+    expect(engine.triggerAlertCue('altar_contested', 300)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeAltar + 2);
+    expect(fakeCtx.bufferSources.length).toBe(noiseBeforeAltar);
+
+    const bladeBody = fakeCtx.oscillators[oscBeforeAltar];
+    const jadeTop = fakeCtx.oscillators[oscBeforeAltar + 1];
+    expect(bladeBody.type).toBe('triangle');
+    expect(jadeTop.type).toBe('sine');
+    expect(bladeBody.frequency.history[0].value).toBeCloseTo(698.46, 2);
+    expect(bladeBody.frequency.history[1].value).toBeCloseTo(659.25, 2);
+    expect(jadeTop.frequency.history[0].value).toBeCloseTo(1046.5, 2);
+    expect(jadeTop.frequency.history[1].value).toBeCloseTo(987.77, 2);
+    expect(jadeTop.startedAt!).toBeGreaterThan(bladeBody.startedAt!);
+    expect(bladeBody.stoppedAt!).toBeLessThanOrEqual(5.0 + 0.26 + 1e-6);
+    expect(jadeTop.stoppedAt!).toBeLessThanOrEqual(5.0 + 0.26 + 1e-6);
+
+    // Every oscillator & filter frequency stays strictly below 8kHz
+    for (const osc of fakeCtx.oscillators) {
+      for (const rec of osc.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(20);
+        expect(rec.value).toBeLessThan(8000);
+      }
+    }
+    for (const filter of fakeCtx.filters) {
+      for (const rec of filter.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(40);
+        expect(rec.value).toBeLessThan(8000);
+      }
+    }
+
+    // Within 3.5s cooldown -> throttled; past 3.5s -> plays again
+    fakeCtx.currentTime = 7.0;
+    expect(engine.triggerAlertCue('altar_contested', 420)).toBe(false);
+    fakeCtx.currentTime = 8.45;
+    expect(engine.triggerAlertCue('altar_contested', 507)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeAltar + 2);
+
+    fakeCtx.currentTime = 8.55;
+    expect(engine.triggerAlertCue('altar_contested', 513)).toBe(true);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeAltar + 4);
+
+    // 3. Priority monotonicity: game_over / boss_spawned / tower_destroyed > tower_critical (84) > altar_contested (76) > UI / kill
+    const gameOverPrio = planAudioCues(
+      [{ type: 'game_over', tick: 10, result: 'victory', wave: 20 }],
+      PLAYER_ID,
+    )[0].priority;
+    const bossSpawnedPrio = getAlertCuePriority('boss_spawned');
+    const beaconUnderAttackPrio = getAlertCuePriority('beacon_under_attack');
+    const altarCapturedPrio = getAlertCuePriority('altar_ally_captured');
+    const towerDestroyedPrio = planAudioCues(
+      [
+        {
+          type: 'tower_destroyed',
+          tick: 10,
+          towerId: 2,
+          lane: 'mid',
+          tier: 'outer',
+          pos: { x: 600, y: 600 },
+        },
+      ],
+      PLAYER_ID,
+    )[0].priority;
+    const towerCriticalPrio = getAlertCuePriority('tower_critical');
+    const altarContestedPrio = getAlertCuePriority('altar_contested');
+    const uiPreviewPrio = getAlertCuePriority('ui_volume_preview');
+    const normalKillPrio = planAudioCues(
+      [
+        {
+          type: 'kill',
+          tick: 10,
+          killerId: COMPANION_ID,
+          victimId: 500,
+          victimKind: 'minion',
+          isLastHitByPlayer: false,
+          goldAwarded: 0,
+          xpAwarded: 15,
+          pos: { x: 0, y: 0 },
+        },
+      ],
+      PLAYER_ID,
+    )[0].priority;
+
+    expect(towerCriticalPrio).toBe(84);
+    expect(altarContestedPrio).toBe(76);
+    expect(gameOverPrio).toBeGreaterThan(bossSpawnedPrio);
+    expect(bossSpawnedPrio).toBeGreaterThan(towerDestroyedPrio);
+    expect(beaconUnderAttackPrio).toBeGreaterThan(towerCriticalPrio);
+    expect(towerDestroyedPrio).toBeGreaterThan(towerCriticalPrio);
+    expect(altarCapturedPrio).toBeGreaterThan(altarContestedPrio);
+    expect(towerCriticalPrio).toBeGreaterThan(altarContestedPrio);
+    expect(altarContestedPrio).toBeGreaterThan(uiPreviewPrio);
+    expect(uiPreviewPrio).toBeGreaterThan(normalKillPrio);
+
+    // 4. Mute, 0% volume, dispose & suspended AudioContext guards silence both cues without polluting cooldown
+    const oscBeforeSilence = fakeCtx.oscillators.length;
+    engine.setMuted(true);
+    fakeCtx.currentTime = 13.0;
+    expect(engine.triggerAlertCue('tower_critical', 780)).toBe(false);
+    expect(engine.triggerAlertCue('altar_contested', 780)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeSilence);
+
+    engine.setMuted(false);
+    engine.setVolumePct(0);
+    fakeCtx.currentTime = 17.0;
+    expect(engine.triggerAlertCue('tower_critical', 1020)).toBe(false);
+    expect(engine.triggerAlertCue('altar_contested', 1020)).toBe(false);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeSilence);
+
+    engine.setVolumePct(100);
+    engine.dispose();
+    fakeCtx.currentTime = 21.0;
+    expect(engine.triggerAlertCue('tower_critical', 1260)).toBe(false);
+    expect(engine.triggerAlertCue('altar_contested', 1260)).toBe(false);
+
+    const suspendedCtx = new FakeAudioContext();
+    suspendedCtx.autoRunOnResume = false;
+    const suspendedEngine = new SoundEngine({
+      createAudioContext: () => suspendedCtx as unknown as AudioContext,
+    });
+    suspendedEngine.unlock();
+    suspendedCtx.currentTime = 1.0;
+    expect(suspendedEngine.triggerAlertCue('tower_critical', 60)).toBe(false);
+    expect(suspendedEngine.triggerAlertCue('altar_contested', 60)).toBe(false);
+    expect(suspendedCtx.oscillators).toHaveLength(0);
+    suspendedCtx.state = 'running';
+    expect(suspendedEngine.triggerAlertCue('tower_critical', 61)).toBe(true);
+    expect(suspendedEngine.triggerAlertCue('altar_contested', 61)).toBe(true);
+    expect(suspendedCtx.oscillators).toHaveLength(5);
+    suspendedEngine.dispose();
+
+    // 5. HARD_VOICE_CAP (14) blocks both cues under saturation while preserving critical game_over breakthrough
+    const capCtx = new FakeAudioContext();
+    const capEngine = new SoundEngine({
+      createAudioContext: () => capCtx as unknown as AudioContext,
+    });
+    capEngine.unlock();
+    capCtx.currentTime = 1.0;
+    const fourteenFillers: readonly AlertAudioCueKind[] = [
+      'boss_spawned',
+      'beast_awakened',
+      'beacon_under_attack',
+      'hero_revived',
+      'item_lifeline_proc',
+      'item_unyielding_proc',
+      'lane_leak',
+      'sanctuary_clutch_save',
+      'ironwall_r_cast',
+      'ironwall_r_detonate',
+      'altar_ally_captured',
+      'altar_enemy_captured',
+      'nightswallow_r_execute',
+      'boss_crown_shatter',
+    ];
+    for (let i = 0; i < fourteenFillers.length; i++) {
+      expect(capEngine.triggerAlertCue(fourteenFillers[i], 60 + i)).toBe(true);
+    }
+    capCtx.currentTime = 1.1;
+    const oscAtCap = capCtx.oscillators.length;
+    expect(capEngine.triggerAlertCue('tower_critical', 66)).toBe(false);
+    expect(capEngine.triggerAlertCue('altar_contested', 66)).toBe(false);
+    expect(capCtx.oscillators.length).toBe(oscAtCap);
+
+    // Critical game_over still breaks through HARD_VOICE_CAP cleanly
+    capEngine.processEvents([{ type: 'game_over', tick: 67, result: 'victory', wave: 20 }], PLAYER_ID);
+    expect(capCtx.oscillators.length).toBeGreaterThan(oscAtCap);
+
+    // Once active voices finish, both cues play cleanly (prior blocked calls did not pollute cooldown)
+    capCtx.currentTime = 3.5;
+    const oscAfterDrain = capCtx.oscillators.length;
+    expect(capEngine.triggerAlertCue('tower_critical', 210)).toBe(true);
+    expect(capEngine.triggerAlertCue('altar_contested', 210)).toBe(true);
+    expect(capCtx.oscillators.length).toBe(oscAfterDrain + 5);
+    capEngine.dispose();
+
+    // 6. 8kHz low-sample-rate safety: zero Nyquist violations, clean node disconnect on ended
+    const lowRateCtx = new FakeAudioContext(8000);
+    const lowRateEngine = new SoundEngine({
+      createAudioContext: () => lowRateCtx as unknown as AudioContext,
+    });
+    lowRateEngine.unlock();
+
+    lowRateCtx.currentTime = 1.0;
+    expect(lowRateEngine.triggerAlertCue('tower_critical', 60)).toBe(true);
+    lowRateCtx.currentTime = 2.0;
+    expect(lowRateEngine.triggerAlertCue('altar_contested', 120)).toBe(true);
+    expect(lowRateCtx.oscillators).toHaveLength(5);
+    expect(lowRateCtx.bufferSources).toHaveLength(0);
+
+    for (const osc of lowRateCtx.oscillators) {
+      expect(osc.startedAt).not.toBeNull();
+      expect(osc.stoppedAt).not.toBeNull();
+      expect(osc.stoppedAt!).toBeGreaterThan(osc.startedAt!);
+      expect(osc.frequency.history.length).toBeGreaterThan(0);
+      for (const rec of osc.frequency.history) {
+        expect(rec.value).toBeGreaterThanOrEqual(20);
+        expect(rec.value).toBeLessThanOrEqual(3800);
+      }
+      expect(() => osc.onended?.()).not.toThrow();
+      expect(osc.disconnected).toBe(true);
+    }
+    expect(lowRateCtx.filters).toHaveLength(3);
     for (const filter of lowRateCtx.filters) {
       expect(filter.frequency.history.length).toBeGreaterThan(0);
       for (const rec of filter.frequency.history) {

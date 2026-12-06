@@ -18,6 +18,7 @@ export type AudioCueKind =
   | 'kill'
   | 'level_up'
   | 'tower_destroyed'
+  | 'tower_critical'
   | 'tower_repaired'
   | 'tower_upgraded'
   | 'tower_rebuild_started'
@@ -70,6 +71,7 @@ export type AudioCueKind =
   | 'altar_ally_captured'
   | 'altar_enemy_captured'
   | 'altar_skylance'
+  | 'altar_contested'
   | 'enemy_channel_alert'
   | 'enemy_channel_interrupt'
   | 'boss_danger_telegraph'
@@ -84,6 +86,7 @@ export type AlertAudioCueKind =
   | 'boss_spawned'
   | 'beast_awakened'
   | 'beacon_under_attack'
+  | 'tower_critical'
   | 'hero_revived'
   | 'item_lifeline_proc'
   | 'item_unyielding_proc'
@@ -122,6 +125,7 @@ export type AlertAudioCueKind =
   | 'altar_ally_captured'
   | 'altar_enemy_captured'
   | 'altar_skylance'
+  | 'altar_contested'
   | 'enemy_channel_alert'
   | 'enemy_channel_interrupt'
   | 'boss_danger_telegraph'
@@ -242,6 +246,7 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   skill_r: 0.15,
   level_up: 0.4,
   tower_destroyed: 0.3,
+  tower_critical: 3.2,
   tower_repaired: 0.16,
   tower_upgraded: 0.22,
   tower_rebuild_started: 0.25,
@@ -294,6 +299,7 @@ const CUE_COOLDOWN_SECONDS: Readonly<Record<AudioCueKind, number>> = {
   altar_ally_captured: 0.5,
   altar_enemy_captured: 0.5,
   altar_skylance: 1.5,
+  altar_contested: 3.5,
   enemy_channel_alert: 1.2,
   enemy_channel_interrupt: 0.3,
   boss_danger_telegraph: 0.48,
@@ -309,6 +315,7 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   boss_spawned: { gain: 1.0, priority: 95 },
   beast_awakened: { gain: 0.9, priority: 88 },
   beacon_under_attack: { gain: 0.96, priority: 95 },
+  tower_critical: { gain: 0.88, priority: 84 },
   hero_revived: { gain: 0.86, priority: 74 },
   item_lifeline_proc: { gain: 0.96, priority: 90 },
   item_unyielding_proc: { gain: 0.86, priority: 78 },
@@ -347,6 +354,7 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   altar_ally_captured: { gain: 0.96, priority: 92 },
   altar_enemy_captured: { gain: 0.96, priority: 92 },
   altar_skylance: { gain: 0.84, priority: 76 },
+  altar_contested: { gain: 0.8, priority: 76 },
   enemy_channel_alert: { gain: 0.82, priority: 82 },
   enemy_channel_interrupt: { gain: 0.92, priority: 88 },
   boss_danger_telegraph: { gain: 0.9, priority: 88 },
@@ -354,6 +362,10 @@ const ALERT_CUE_SPECS: Readonly<Record<AlertAudioCueKind, { gain: number; priori
   prep_countdown: { gain: 0.68, priority: 74 },
   ult_ready: { gain: 0.78, priority: 78 },
 };
+
+export function getAlertCuePriority(kind: AlertAudioCueKind): number {
+  return ALERT_CUE_SPECS[kind].priority;
+}
 
 const SKILL_SLOT_TO_CUE: Readonly<Record<SkillSlot, AudioCueKind>> = {
   Q: 'skill_q',
@@ -1121,6 +1133,8 @@ export class SoundEngine {
           return this.playLevelUp(ctx, bus, t0, gain);
         case 'tower_destroyed':
           return this.playTowerDestroyed(ctx, bus, t0, gain);
+        case 'tower_critical':
+          return this.playTowerCritical(ctx, bus, t0, gain);
         case 'tower_repaired':
           return this.playTowerRepaired(ctx, bus, t0, gain);
         case 'tower_upgraded':
@@ -1225,6 +1239,8 @@ export class SoundEngine {
           return this.playAltarEnemyCaptured(ctx, bus, t0, gain);
         case 'altar_skylance':
           return this.playAltarSkylance(ctx, bus, t0, gain);
+        case 'altar_contested':
+          return this.playAltarContested(ctx, bus, t0, gain);
         case 'enemy_channel_alert':
           return this.playEnemyChannelAlert(ctx, bus, t0, gain);
         case 'enemy_channel_interrupt':
@@ -4149,6 +4165,82 @@ export class SoundEngine {
       attack: 0.008,
     });
     return 0.36;
+  }
+
+  private playTowerCritical(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Urgent ascending fifth double-strike bronze tower bell (C5 ~523Hz -> G5 ~784Hz + G6 overtone, 3 voices, < 8kHz)
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.15,
+      freqStart: 523.25,
+      freqEnd: 516.0,
+      peakGain: 0.18 * gain,
+      attack: 0.004,
+      filterType: 'lowpass',
+      filterFreqStart: 2200,
+      filterFreqEnd: 860,
+      filterQ: 1.5,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0 + 0.11,
+      duration: 0.22,
+      freqStart: 783.99,
+      freqEnd: 772.0,
+      peakGain: 0.2 * gain,
+      attack: 0.004,
+      filterType: 'lowpass',
+      filterFreqStart: 2600,
+      filterFreqEnd: 940,
+      filterQ: 1.6,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.112,
+      duration: 0.19,
+      freqStart: 1567.98,
+      peakGain: 0.075 * gain,
+      attack: 0.004,
+    });
+    return 0.35;
+  }
+
+  private playAltarContested(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    gain: number,
+  ): number {
+    // Crisp 2-voice jade-bronze blade-clash fifth (F5->E5 + C6->B5, < 8kHz) signaling contested Astral Altar deadlock
+    this.scheduleTone(ctx, bus, {
+      type: 'triangle',
+      startTime: t0,
+      duration: 0.17,
+      freqStart: 698.46,
+      freqEnd: 659.25,
+      peakGain: 0.16 * gain,
+      attack: 0.003,
+      filterType: 'lowpass',
+      filterFreqStart: 2800,
+      filterFreqEnd: 1200,
+      filterQ: 1.6,
+    });
+    this.scheduleTone(ctx, bus, {
+      type: 'sine',
+      startTime: t0 + 0.025,
+      duration: 0.21,
+      freqStart: 1046.5,
+      freqEnd: 987.77,
+      peakGain: 0.125 * gain,
+      attack: 0.003,
+    });
+    return 0.26;
   }
 }
 

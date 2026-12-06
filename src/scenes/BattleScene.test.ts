@@ -3069,9 +3069,19 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(observedAltars[1]).toBe(observedAltars[0]);
 
     // 2. getCameraViewportRect reuses scratch object reference across consecutive frames
+    //    and updates coordinates immediately when camera scroll changes
     expect(observedViewports).toHaveLength(2);
     expect(observedViewports[0]).not.toBeNull();
     expect(observedViewports[1]).toBe(observedViewports[0]);
+    const camMain = (
+      internal.cameras as { main: { scrollX: number; scrollY: number } }
+    ).main;
+    const prevViewportX = (observedViewports[1] as { x: number }).x;
+    camMain.scrollX = 240;
+    harness.updateFrame(17);
+    expect(observedViewports).toHaveLength(3);
+    expect(observedViewports[2]).toBe(observedViewports[0]);
+    expect((observedViewports[2] as { x: number }).x).toBeCloseTo(prevViewportX + 240, 4);
 
     // 3. Explicit snapshot getAltarView() still returns an isolated copy distinct from the live read-only view
     const snapA = harness.world.getAltarView();
@@ -3079,5 +3089,398 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(snapA).not.toBe(snapB);
     expect(snapA).not.toBe(observedAltars[0]);
     expect(snapA).toEqual(observedAltars[0]);
+
+    // 4. three_lane map returns null from getReadOnlyAltarView() without falling back to snapshot getAltarView()
+    const threeLaneHarness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      20261298,
+      undefined,
+      'three_lane',
+    );
+    const threeLaneAltarSnapshotSpy = vi.spyOn(threeLaneHarness.world, 'getAltarView');
+    expect(threeLaneHarness.world.getReadOnlyAltarView()).toBeNull();
+    threeLaneHarness.updateFrame(17);
+    expect(threeLaneAltarSnapshotSpy).toHaveBeenCalledTimes(0);
+    expect(threeLaneHarness.world.getAltarView()).toBeNull();
+  });
+
+  it('triggers tower_critical once with >30%->=30% / >40% hysteresis, dedups simultaneous multi-tower drops, clears on prep/terminal/restart/cleanup, and tolerates legacy mocks', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261299);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const alerts: Array<{ kind: AlertAudioCueKind; tick: number }> = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind, tick = 0) => {
+        alerts.push({ kind, tick });
+        return true;
+      },
+    };
+    const stepOneTick = (): void => {
+      internal.accumulator = 0;
+      harness.updateFrame(17);
+    };
+    const criticalAlerts = () => alerts.filter((a) => a.kind === 'tower_critical');
+    const alertedIds = internal.criticalAlertedTowerIds as Set<number>;
+
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    stepOneTick();
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+
+    const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+    const allyTowers = liveUnits.filter(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.alive && u.maxHp > 0,
+    );
+    expect(allyTowers.length).toBeGreaterThanOrEqual(2);
+    const towerA = allyTowers[0];
+    const towerB = allyTowers[1];
+
+    // 1. Above 30% (35% HP) must NOT trigger tower_critical
+    alerts.length = 0;
+    towerA.hp = Math.ceil(towerA.maxHp * 0.35);
+    stepOneTick();
+    expect(criticalAlerts()).toHaveLength(0);
+    expect(alertedIds.has(towerA.id)).toBe(false);
+
+    // 2. Crossing into <= 30% triggers tower_critical exactly once
+    towerA.hp = Math.floor(towerA.maxHp * 0.3);
+    stepOneTick();
+    expect(criticalAlerts()).toHaveLength(1);
+    expect(criticalAlerts()[0].tick).toBe(harness.world.getReadOnlyWorldView().tick);
+    expect(alertedIds.has(towerA.id)).toBe(true);
+
+    // 3. Remaining critical (22%) or healing inside hysteresis band (<= 40%) and dropping again must NOT re-trigger
+    towerA.hp = Math.floor(towerA.maxHp * 0.22);
+    stepOneTick();
+    towerA.hp = Math.floor(towerA.maxHp * 0.4);
+    stepOneTick();
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    towerA.hp = Math.floor(towerA.maxHp * 0.25);
+    stepOneTick();
+    expect(criticalAlerts()).toHaveLength(1);
+
+    // 4. Repairing strictly above 40% clears hysteresis; dropping back <= 30% re-triggers once
+    towerA.hp = Math.ceil(towerA.maxHp * 0.45);
+    stepOneTick();
+    expect(alertedIds.has(towerA.id)).toBe(false);
+    expect(criticalAlerts()).toHaveLength(1);
+
+    towerA.hp = Math.floor(towerA.maxHp * 0.28);
+    stepOneTick();
+    expect(criticalAlerts()).toHaveLength(2);
+    expect(alertedIds.has(towerA.id)).toBe(true);
+
+    // 5. Two towers dropping <= 30% on the exact same tick fire only ONE tower_critical cue and track both IDs
+    alerts.length = 0;
+    towerA.hp = towerA.maxHp;
+    towerB.hp = towerB.maxHp;
+    stepOneTick();
+    expect(alertedIds.size).toBe(0);
+
+    towerA.hp = Math.floor(towerA.maxHp * 0.25);
+    towerB.hp = Math.floor(towerB.maxHp * 0.2);
+    stepOneTick();
+    expect(criticalAlerts()).toHaveLength(1);
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    expect(alertedIds.has(towerB.id)).toBe(true);
+
+    stepOneTick();
+    expect(criticalAlerts()).toHaveLength(1);
+
+    // 6. Tower death removes its ID from criticalAlertedTowerIds without misfiring
+    towerB.alive = false;
+    towerB.hp = 0;
+    stepOneTick();
+    expect(alertedIds.has(towerB.id)).toBe(false);
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    expect(criticalAlerts()).toHaveLength(1);
+
+    // 7. Prep preserves hysteresis for unrepaired critical towers (no Wave N+1 false alarm),
+    //    re-arms when repaired >40% in prep, while terminal phases (victory/defeat) clear tracking
+    const syncPacing = internal.syncBattlePacingAudio as (
+      v: SimWorldView,
+      altarView?: null,
+    ) => void;
+    const waveSnap = harness.world.getWorldView();
+    const makeTowerPhaseView = (phase: SimWorldView['phase'], hpRatio: number): SimWorldView => ({
+      ...waveSnap,
+      phase,
+      units: waveSnap.units.map((u) =>
+        u.id === towerA.id ? { ...u, alive: true, hp: Math.floor(u.maxHp * hpRatio) } : u,
+      ),
+    });
+
+    alerts.length = 0;
+    // Unrepaired tower entering prep stays tracked silently and does NOT false-alarm at Wave N+1 start
+    syncPacing.call(harness.scene, makeTowerPhaseView('prep', 0.2));
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    expect(criticalAlerts()).toHaveLength(0);
+
+    syncPacing.call(harness.scene, makeTowerPhaseView('wave', 0.2));
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    expect(criticalAlerts()).toHaveLength(0);
+
+    // Repairing >40% during prep removes tracking so a later <=30% drop in wave re-triggers once
+    syncPacing.call(harness.scene, makeTowerPhaseView('prep', 0.5));
+    expect(alertedIds.has(towerA.id)).toBe(false);
+    expect(criticalAlerts()).toHaveLength(0);
+
+    syncPacing.call(harness.scene, makeTowerPhaseView('wave', 0.2));
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    expect(criticalAlerts()).toHaveLength(1);
+
+    // Terminal phases clear criticalAlertedTowerIds and suppress cues
+    syncPacing.call(harness.scene, makeTowerPhaseView('victory', 0.2));
+    expect(alertedIds.size).toBe(0);
+    expect(criticalAlerts()).toHaveLength(1);
+
+    syncPacing.call(harness.scene, makeTowerPhaseView('wave', 0.2));
+    expect(alertedIds.has(towerA.id)).toBe(true);
+    expect(criticalAlerts()).toHaveLength(2);
+
+    syncPacing.call(harness.scene, makeTowerPhaseView('defeat', 0.2));
+    expect(alertedIds.size).toBe(0);
+    expect(criticalAlerts()).toHaveLength(2);
+
+    // 8. Legacy soundEngine mocks without triggerAlertCue never throw
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      dispose: () => {},
+    };
+    expect(() => {
+      syncPacing.call(harness.scene, makeTowerPhaseView('wave', 0.2));
+    }).not.toThrow();
+    expect(alertedIds.has(towerA.id)).toBe(true);
+
+    // 9. restartBattle clears criticalAlertedTowerIds cleanly
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.restartBattle as (keepSeed?: boolean) => void).call(harness.scene, true);
+    expect(alertedIds.size).toBe(0);
+
+    // 10. cleanup clears criticalAlertedTowerIds and blocks post-cleanup calls
+    alertedIds.add(towerA.id);
+    internal.input = { activePointer: { x: 0, y: 0 }, off: () => {} };
+    internal.scale = { off: () => {} };
+    internal.battlefieldRenderer = { reset: () => {}, render: () => {}, destroy: () => {} };
+    internal.hud = { ...(internal.hud as Record<string, unknown>), destroy: () => {} };
+    internal.prepCamp = { ...(internal.prepCamp as Record<string, unknown>), destroy: () => {} };
+    (internal.cleanup as () => void).call(harness.scene);
+    expect(alertedIds.size).toBe(0);
+
+    const postCleanupAlerts: AlertAudioCueKind[] = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind) => {
+        postCleanupAlerts.push(kind);
+        return true;
+      },
+    };
+    syncPacing.call(harness.scene, makeTowerPhaseView('wave', 0.15));
+    expect(postCleanupAlerts).toHaveLength(0);
+    expect(alertedIds.size).toBe(0);
+  });
+
+  it('triggers altar_contested on !contested -> contested edge in twin_altar wave 2+, prevents spam, re-triggers after break, enforces priority order, and resets on restart/cleanup', () => {
+    const harness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      20261300,
+      undefined,
+      'twin_altar',
+    );
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    internal.currentMapId = 'twin_altar';
+    const worldInternal = harness.world as unknown as Record<string, unknown>;
+    const alerts: Array<{ kind: AlertAudioCueKind; tick: number }> = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind, tick = 0) => {
+        alerts.push({ kind, tick });
+        return true;
+      },
+    };
+    const altarSnapshotSpy = vi.spyOn(harness.world, 'getAltarView');
+    const stepOneTick = (): void => {
+      internal.accumulator = 0;
+      harness.updateFrame(17);
+    };
+    const altarAlerts = () => alerts.filter((a) => a.kind === 'altar_contested');
+
+    // Enter Wave 2 so the central Astral Altar is active
+    worldInternal.wave = 2;
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    let enemyMinion: UnitState | undefined;
+    for (let i = 0; i < 30 && !enemyMinion; i++) {
+      stepOneTick();
+      const units = (harness.world as unknown as { units: UnitState[] }).units;
+      enemyMinion = units.find((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+    }
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(harness.world.getReadOnlyAltarView()?.active).toBe(true);
+    expect(enemyMinion).toBeDefined();
+
+    const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+    const livePlayer = liveUnits.find(
+      (u) => u.id === harness.world.getReadOnlyWorldView().playerHeroId,
+    )!;
+    livePlayer.attackDamage = 0;
+    livePlayer.pos.x = TWIN_ALTAR_SPEC.pos.x;
+    livePlayer.pos.y = TWIN_ALTAR_SPEC.pos.y;
+    enemyMinion!.moveSpeed = 0;
+    enemyMinion!.attackDamage = 0;
+    enemyMinion!.hp = 5000;
+    enemyMinion!.maxHp = 5000;
+
+    // 1. Only ally hero inside altar (!contested): zero altar_contested cues
+    alerts.length = 0;
+    enemyMinion!.pos.x = 180;
+    enemyMinion!.pos.y = 220;
+    stepOneTick();
+    expect(harness.world.getReadOnlyAltarView()?.contested).toBe(false);
+    expect(internal.prevAltarContested).toBe(false);
+    expect(altarAlerts()).toHaveLength(0);
+
+    // 2. Enemy steps into altar (!contested -> contested): triggers altar_contested exactly ONCE
+    enemyMinion!.pos.x = TWIN_ALTAR_SPEC.pos.x + 12;
+    enemyMinion!.pos.y = TWIN_ALTAR_SPEC.pos.y;
+    stepOneTick();
+    expect(harness.world.getReadOnlyAltarView()?.contested).toBe(true);
+    expect(internal.prevAltarContested).toBe(true);
+    expect(altarAlerts()).toHaveLength(1);
+    expect(altarAlerts()[0].tick).toBe(harness.world.getReadOnlyWorldView().tick);
+
+    // 3. Sustained contested deadlock over consecutive ticks must NOT spam
+    for (let i = 0; i < 6; i++) {
+      stepOneTick();
+    }
+    expect(harness.world.getReadOnlyAltarView()?.contested).toBe(true);
+    expect(altarAlerts()).toHaveLength(1);
+
+    // 4. Deadlock breaks (enemy leaves altar) -> resets tracker; re-entering re-triggers once
+    enemyMinion!.pos.x = 180;
+    enemyMinion!.pos.y = 220;
+    stepOneTick();
+    expect(harness.world.getReadOnlyAltarView()?.contested).toBe(false);
+    expect(internal.prevAltarContested).toBe(false);
+    expect(altarAlerts()).toHaveLength(1);
+
+    enemyMinion!.pos.x = TWIN_ALTAR_SPEC.pos.x + 12;
+    enemyMinion!.pos.y = TWIN_ALTAR_SPEC.pos.y;
+    stepOneTick();
+    expect(harness.world.getReadOnlyAltarView()?.contested).toBe(true);
+    expect(altarAlerts()).toHaveLength(2);
+
+    // Hot 60Hz loop must never allocate via snapshot getAltarView()
+    expect(altarSnapshotSpy).toHaveBeenCalledTimes(0);
+
+    // 5. Non-neutral owner, inactive altar, or non-wave phase suppresses cue & resets prevAltarContested;
+    //    single-arg syncBattlePacingAudio(view) remains backwards-compatible and dispatches in priority order
+    const syncPacing = internal.syncBattlePacingAudio as (
+      v: SimWorldView,
+      altarView?: {
+        pos: Vec2;
+        radius: number;
+        active: boolean;
+        control: number;
+        owner: 'neutral' | 'ally' | 'enemy';
+        contested: boolean;
+      } | null,
+    ) => void;
+    const waveSnap = harness.world.getWorldView();
+    const baseAltar = {
+      pos: { ...TWIN_ALTAR_SPEC.pos },
+      radius: TWIN_ALTAR_SPEC.radius,
+      active: true,
+      control: 0,
+      owner: 'neutral' as const,
+      contested: true,
+    };
+
+    alerts.length = 0;
+    syncPacing.call(harness.scene, waveSnap, { ...baseAltar, owner: 'ally' });
+    expect(internal.prevAltarContested).toBe(false);
+    expect(altarAlerts()).toHaveLength(0);
+
+    syncPacing.call(harness.scene, waveSnap, { ...baseAltar, active: false });
+    expect(internal.prevAltarContested).toBe(false);
+    expect(altarAlerts()).toHaveLength(0);
+
+    // Single-arg call using view.altar triggers tower_critical (84) -> ult_ready (78) -> altar_contested (76)
+    alerts.length = 0;
+    (internal.criticalAlertedTowerIds as Set<number>).clear();
+    internal.prevAltarContested = false;
+    internal.prevPlayerUltCdTicks = 1;
+    const firstTowerId = waveSnap.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.alive,
+    )!.id;
+    const combinedView: SimWorldView = {
+      ...waveSnap,
+      phase: 'wave',
+      altar: baseAltar,
+      units: waveSnap.units.map((u) => {
+        if (u.id === firstTowerId) {
+          return { ...u, alive: true, hp: Math.floor(u.maxHp * 0.25) };
+        }
+        if (u.id === waveSnap.playerHeroId) {
+          return {
+            ...u,
+            alive: true,
+            level: 6,
+            skillRanks: { Q: 2, W: 2, E: 1, R: 1 },
+            skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+          };
+        }
+        return u;
+      }),
+    };
+    syncPacing.call(harness.scene, combinedView);
+    expect(alerts.map((a) => a.kind)).toEqual(['tower_critical', 'ult_ready', 'altar_contested']);
+
+    // Prep phase clears prevAltarContested without firing
+    alerts.length = 0;
+    syncPacing.call(harness.scene, { ...combinedView, phase: 'prep' }, baseAltar);
+    expect(internal.prevAltarContested).toBe(false);
+    expect(altarAlerts()).toHaveLength(0);
+
+    // 6. restartBattle & cleanup reset prevAltarContested, and legacy mocks without triggerAlertCue never throw
+    internal.prevAltarContested = true;
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.restartBattle as (keepSeed?: boolean) => void).call(harness.scene, true);
+    expect(internal.prevAltarContested).toBe(false);
+
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      dispose: () => {},
+    };
+    expect(() => {
+      syncPacing.call(harness.scene, combinedView, baseAltar);
+    }).not.toThrow();
+    expect(internal.prevAltarContested).toBe(true);
+
+    internal.input = { activePointer: { x: 0, y: 0 }, off: () => {} };
+    internal.scale = { off: () => {} };
+    internal.battlefieldRenderer = { reset: () => {}, render: () => {}, destroy: () => {} };
+    internal.hud = { ...(internal.hud as Record<string, unknown>), destroy: () => {} };
+    internal.prepCamp = { ...(internal.prepCamp as Record<string, unknown>), destroy: () => {} };
+    (internal.cleanup as () => void).call(harness.scene);
+    expect(internal.prevAltarContested).toBe(false);
+
+    const postCleanupAlerts: AlertAudioCueKind[] = [];
+    internal.soundEngine = {
+      unlock: () => {},
+      processEvents: () => {},
+      triggerAlertCue: (kind: AlertAudioCueKind) => {
+        postCleanupAlerts.push(kind);
+        return true;
+      },
+    };
+    syncPacing.call(harness.scene, combinedView, baseAltar);
+    expect(postCleanupAlerts).toHaveLength(0);
+    expect(internal.prevAltarContested).toBe(false);
   });
 });
