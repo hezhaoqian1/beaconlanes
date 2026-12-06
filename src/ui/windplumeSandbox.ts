@@ -2945,35 +2945,53 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
   //     clumped secondary/corridor counts aggregated into single clean pills to prevent dense-wave overlap)
   if (hoveredSkill === 'Q') {
     const qPreview = computeNightswallowQPreview(hero, view.units, worldTarget);
-    if (qPreview.primaryConvergeTargetId !== null) {
-      const primary = view.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
-      if (primary) {
+    if (qPreview.blockedByControl) {
+      drawOverlayPillLabel(
+        '受控中 · 无法施放',
+        hero.pos.x,
+        hero.pos.y - hero.radius - 30,
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+    } else {
+      if (qPreview.primaryConvergeTargetId !== null) {
+        const primary = view.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
+        if (primary) {
+          drawOverlayPillLabel(
+            `核心 1.65× (~${Math.round(qPreview.primaryConvergeDamage)})·减速`,
+            primary.pos.x,
+            primary.pos.y - primary.radius - 28,
+            '#e0f2fe',
+            'rgba(56, 189, 248, 0.92)',
+          );
+        }
+      }
+      const secCount = qPreview.secondaryConvergeTargetIds.length;
+      const corCount = qPreview.corridorTargetIds.length;
+      if (secCount > 0 || corCount > 0) {
+        const parts: string[] = [];
+        if (secCount > 0) {
+          parts.push(`副目标 ×${secCount} (${NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT.toFixed(1)}×·减速)`);
+        }
+        if (corCount > 0) {
+          parts.push(`刃路 ×${corCount} (1.0×)`);
+        }
         drawOverlayPillLabel(
-          '核心 1.65×·减速',
-          primary.pos.x,
-          primary.pos.y - primary.radius - 28,
+          parts.join(' · '),
+          qPreview.aimPoint.x,
+          qPreview.aimPoint.y - NIGHTSWALLOW_Q_CONVERGE_RADIUS - 14,
+          '#cbd5e1',
+          'rgba(148, 163, 184, 0.85)',
+        );
+      } else if (qPreview.primaryConvergeTargetId === null) {
+        drawOverlayPillLabel(
+          `双燕穿云 · 单刃约 ${Math.round(qPreview.singleBladeDamage)} · 交汇约 ${Math.round(qPreview.primaryConvergeDamage)}`,
+          qPreview.aimPoint.x,
+          qPreview.aimPoint.y - NIGHTSWALLOW_Q_CONVERGE_RADIUS - 14,
           '#e0f2fe',
-          'rgba(56, 189, 248, 0.92)',
+          'rgba(56, 189, 248, 0.88)',
         );
       }
-    }
-    const secCount = qPreview.secondaryConvergeTargetIds.length;
-    const corCount = qPreview.corridorTargetIds.length;
-    if (secCount > 0 || corCount > 0) {
-      const parts: string[] = [];
-      if (secCount > 0) {
-        parts.push(`副目标 ×${secCount} (${NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT.toFixed(1)}×·减速)`);
-      }
-      if (corCount > 0) {
-        parts.push(`刃路 ×${corCount} (1.0×)`);
-      }
-      drawOverlayPillLabel(
-        parts.join(' · '),
-        qPreview.aimPoint.x,
-        qPreview.aimPoint.y - NIGHTSWALLOW_Q_CONVERGE_RADIUS - 14,
-        '#cbd5e1',
-        'rgba(148, 163, 184, 0.85)',
-      );
     }
   }
 
@@ -3007,20 +3025,28 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
         );
       }
     }
-    const eSummary = !ePreview.canCast
-      ? 'E 未解锁/受控'
-      : ePreview.priorityInterruptTargetIds.length > 0
-        ? `暗羽幕 · 打断 ${ePreview.priorityInterruptTargetIds.length}高危 · 沉默 ${ePreview.affectedTargetIds.length}敌 (${ePreview.silenceDurationSeconds}s)`
-        : ePreview.affectedTargetIds.length > 0
-          ? `暗羽幕 · 沉默 ${ePreview.affectedTargetIds.length}敌 (${ePreview.silenceDurationSeconds}s) · 55%减伤`
-          : '暗羽幕 · 55%减伤 +30%移速';
-    const hasPriority = ePreview.priorityInterruptTargetIds.length > 0;
+    const eBlockedOrLocked = !ePreview.unlocked || ePreview.blockedByControl;
+    const eDmgNote = ` · 约 ${Math.round(ePreview.expectedDamage)}魔伤`;
+    const eSummary = !ePreview.unlocked
+      ? 'E 2级解锁'
+      : ePreview.blockedByControl
+        ? '受控中 · 无法施放'
+        : ePreview.priorityInterruptTargetIds.length > 0
+          ? `暗羽幕 · 打断 ${ePreview.priorityInterruptTargetIds.length}高危 · 沉默 ${ePreview.affectedTargetIds.length}敌 (${ePreview.silenceDurationSeconds}s)${eDmgNote}`
+          : ePreview.affectedTargetIds.length > 0
+            ? `暗羽幕 · 沉默 ${ePreview.affectedTargetIds.length}敌 (${ePreview.silenceDurationSeconds}s)${eDmgNote} · 55%减伤`
+            : `暗羽幕 · 约 ${Math.round(ePreview.expectedDamage)}魔伤 · 55%减伤 +30%移速`;
+    const hasPriority = ePreview.canCast && ePreview.priorityInterruptTargetIds.length > 0;
     drawOverlayPillLabel(
       eSummary,
       hero.pos.x,
       hero.pos.y - hero.radius - 30,
-      hasPriority ? COLOR_AMBER_GOLD : '#a5f3fc',
-      hasPriority ? 'rgba(242, 184, 75, 0.88)' : 'rgba(56, 189, 248, 0.85)',
+      eBlockedOrLocked ? '#fca5a5' : hasPriority ? COLOR_AMBER_GOLD : '#a5f3fc',
+      eBlockedOrLocked
+        ? 'rgba(239, 68, 68, 0.92)'
+        : hasPriority
+          ? 'rgba(242, 184, 75, 0.88)'
+          : 'rgba(56, 189, 248, 0.85)',
     );
   }
 
@@ -3270,7 +3296,9 @@ function drawStarsparkPredictabilityOverlay(view: SimWorldView, hero: UnitState)
           stacksMap,
         )
       : null;
-  const chainPrimedSet = new Set(qPreview?.chainPrimedTargetIds ?? []);
+  const chainPrimedSet = new Set(
+    qPreview?.canCast ? qPreview.chainPrimedTargetIds : [],
+  );
 
   for (const enemy of view.units) {
     if (!enemy.alive || enemy.team === hero.team) continue;

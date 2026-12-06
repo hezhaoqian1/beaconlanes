@@ -943,4 +943,56 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
       ]),
     ).toEqual([151]);
   });
+
+  it('Slice L1: computes Nightswallow Q damage/control-lock and splits E unlocked/blockedByControl/expectedDamage', () => {
+    const lv1 = createHeroUnit(1, { x: 600, y: 1120 });
+    const eLv1 = computeNightswallowEPreview(lv1, [lv1]);
+    expect(eLv1.unlocked).toBe(false);
+    expect(eLv1.blockedByControl).toBe(false);
+    expect(eLv1.canCast).toBe(false);
+    expect(eLv1.expectedDamage).toBe(0);
+
+    const lv12 = createHeroUnit(12, { x: 600, y: 1120 });
+    lv12.attackDamage = 150;
+    lv12.abilityPower = 80;
+    const qPrev = computeNightswallowQPreview(lv12, [lv12], { x: 600, y: 900 });
+    const qDef = getHeroDefinition('nightswallow').skills.Q;
+    const expectedSingle = qDef.baseValues[2]! + (qDef.adRatio ?? 0) * 150;
+    expect(qPrev.blockedByControl).toBe(false);
+    expect(qPrev.canCast).toBe(true);
+    expect(qPrev.singleBladeDamage).toBeCloseTo(expectedSingle, 4);
+    expect(qPrev.primaryConvergeDamage).toBeCloseTo(expectedSingle * 1.65, 4);
+
+    // Non-finite AD/AP fallback cleanly to base values
+    const nanHero: UnitState = { ...lv12, attackDamage: Number.NaN, abilityPower: Number.NaN };
+    expect(computeNightswallowQPreview(nanHero, [nanHero], { x: 600, y: 900 }).singleBladeDamage).toBeCloseTo(
+      qDef.baseValues[2]!,
+      4,
+    );
+    const eDef = getHeroDefinition('nightswallow').skills.E;
+    expect(computeNightswallowEPreview(nanHero, [nanHero]).expectedDamage).toBeCloseTo(
+      eDef.baseValues[1]!,
+      4,
+    );
+
+    const eLv12 = computeNightswallowEPreview(lv12, [lv12]);
+    expect(eLv12.unlocked).toBe(true);
+    expect(eLv12.blockedByControl).toBe(false);
+    expect(eLv12.canCast).toBe(true);
+    expect(eLv12.expectedDamage).toBeCloseTo(eDef.baseValues[1]! + (eDef.apRatio ?? 0) * 80, 4);
+
+    const stunned: UnitState = {
+      ...lv12,
+      statuses: [{ id: 'st', kind: 'stun', sourceId: 99, remainingTicks: 20, magnitude: 1 }],
+    };
+    expect(computeNightswallowQPreview(stunned, [stunned], { x: 600, y: 900 })).toMatchObject({
+      blockedByControl: true,
+      canCast: false,
+    });
+    expect(computeNightswallowEPreview(stunned, [stunned])).toMatchObject({
+      unlocked: true,
+      blockedByControl: true,
+      canCast: false,
+    });
+  });
 });

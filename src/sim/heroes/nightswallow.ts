@@ -154,8 +154,14 @@ export interface NightswallowRExecutePreview {
 }
 
 export interface NightswallowEPreview {
+  /** E 是否已在当前等级解锁（Lv.2 解锁） */
+  readonly unlocked: boolean;
+  /** 是否处于眩晕/沉默硬控态 */
+  readonly blockedByControl: boolean;
   /** 当前是否可施放 E「暗羽幕」（已解锁且未处于眩晕/沉默硬控态） */
   readonly canCast: boolean;
+  /** 当前阶位税前魔法伤害（未解锁为 0） */
+  readonly expectedDamage: number;
   /** 180 码内实际将被沉默并受伤的敌军 ID（严格排除无敌与兽巢外休眠巨兽，与实算 1:1 对齐） */
   readonly affectedTargetIds: readonly EntityId[];
   /** 180 码内高价值打断目标 ID（自爆兵 / 治疗祭司 / 分裂精英） */
@@ -702,16 +708,26 @@ export function computeNightswallowRSplashTargets(
  * 计算夜燕 E「暗羽幕」180 码内将被沉默与命中的敌军列表及高危打断目标（自爆兵 / 治疗祭司 / 分裂精英），与实算 1:1 对齐。
  */
 export function computeNightswallowEPreview(
-  hero: Pick<UnitState, 'pos' | 'team' | 'level' | 'statuses'> & Partial<Pick<UnitState, 'isPlayer'>>,
+  hero: Pick<UnitState, 'pos' | 'team' | 'level' | 'statuses'> &
+    Partial<Pick<UnitState, 'isPlayer' | 'abilityPower'>>,
   units: readonly UnitState[],
 ): NightswallowEPreview {
   const def = getHeroDefinition('nightswallow');
   const skill = def.skills.E;
   const rank = getAuthoritativeSkillRank(hero, 'E');
-  const canCast = rank > 0 && !hasControlLock(hero);
-  const idx = rank > 0 ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
+  const unlocked = rank > 0;
+  const blockedByControl = hasControlLock(hero);
+  const canCast = unlocked && !blockedByControl;
+  const idx = unlocked ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
+  const safeAp =
+    typeof hero.abilityPower === 'number' && Number.isFinite(hero.abilityPower)
+      ? Math.max(0, hero.abilityPower)
+      : 0;
+  const expectedDamage = unlocked
+    ? (skill.baseValues[idx] ?? 60) + (skill.apRatio ?? 0.5) * safeAp
+    : 0;
   const silenceTicks =
-    rank > 0 ? (NIGHTSWALLOW_E_SILENCE_TICKS[idx] ?? NIGHTSWALLOW_E_SILENCE_TICKS[0]!) : 0;
+    unlocked ? (NIGHTSWALLOW_E_SILENCE_TICKS[idx] ?? NIGHTSWALLOW_E_SILENCE_TICKS[0]!) : 0;
   const caster = { isPlayer: hero.isPlayer ?? true, pos: hero.pos };
 
   const affectedTargetIds: EntityId[] = [];
@@ -744,7 +760,10 @@ export function computeNightswallowEPreview(
   affectedTargetIds.sort((a, b) => a - b);
   priorityInterruptTargetIds.sort((a, b) => a - b);
   return {
+    unlocked,
+    blockedByControl,
     canCast,
+    expectedDamage,
     affectedTargetIds,
     priorityInterruptTargetIds,
     silenceDurationSeconds: Number((silenceTicks / SIM_TICK_RATE).toFixed(2)),
@@ -961,6 +980,10 @@ export function computeNightswallowWBlinkPreview(
 }
 
 export interface NightswallowQPreview {
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
+  readonly singleBladeDamage: number;
+  readonly primaryConvergeDamage: number;
   readonly aimPoint: Vec2;
   /** 交汇点 72 码内吃满 1.65× 双刃爆发的核心主目标 ID（距离交汇点最近，同距取小 ID；跳过无敌与休眠野怪）。 */
   readonly primaryConvergeTargetId: EntityId | null;
@@ -1007,10 +1030,25 @@ function resolveNightswallowQAimPoint(
  * 计算夜燕 Q「双燕穿云」在悬停交汇点处的主/副交汇目标（与 castNightswallowSkill('Q') 1:1 对齐）。
  */
 export function computeNightswallowQPreview(
-  hero: Pick<UnitState, 'pos' | 'team' | 'facing'> & Partial<Pick<UnitState, 'isPlayer'>>,
+  hero: Pick<UnitState, 'pos' | 'team' | 'facing'> &
+    Partial<Pick<UnitState, 'isPlayer' | 'level' | 'attackDamage' | 'statuses'>>,
   units: readonly UnitState[],
   targetPos?: Vec2,
 ): NightswallowQPreview {
+  const def = getHeroDefinition('nightswallow');
+  const skill = def.skills.Q;
+  const rank = Math.max(
+    1,
+    getHeroSkillRankAtLevel('Q', sanitizeHeroLevel(hero.level)),
+  );
+  const idx = clamp(rank - 1, 0, skill.maxRank - 1);
+  const safeAd =
+    typeof hero.attackDamage === 'number' && Number.isFinite(hero.attackDamage)
+      ? Math.max(0, hero.attackDamage)
+      : 0;
+  const singleBladeDamage = (skill.baseValues[idx] ?? 58) + (skill.adRatio ?? 0.56) * safeAd;
+  const primaryConvergeDamage = singleBladeDamage * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO);
+  const blockedByControl = hero.statuses ? hasControlLock({ statuses: hero.statuses }) : false;
   const aimPoint = resolveNightswallowQAimPoint(hero, targetPos);
   const caster = { isPlayer: hero.isPlayer ?? true, pos: hero.pos };
 
@@ -1048,6 +1086,10 @@ export function computeNightswallowQPreview(
   inConvergeIds.sort((a, b) => a - b);
   corridorIds.sort((a, b) => a - b);
   return {
+    blockedByControl,
+    canCast: !blockedByControl,
+    singleBladeDamage,
+    primaryConvergeDamage,
     aimPoint,
     primaryConvergeTargetId: primaryId,
     secondaryConvergeTargetIds: inConvergeIds.filter((id) => id !== primaryId),
