@@ -1855,12 +1855,15 @@ export class SimWorld {
       return false;
     }
     if (!beastState.engaged) {
+      if (source?.kind !== 'hero' || source.team !== 'ally') {
+        return false;
+      }
       const selfDx = beast.pos.x - beastState.lairPos.x;
       const selfDy = beast.pos.y - beastState.lairPos.y;
       if (selfDx * selfDx + selfDy * selfDy > BEAST_LEASH_SELF_RADIUS * BEAST_LEASH_SELF_RADIUS) {
         return false;
       }
-      const attackerPos = source?.pos ?? originPos;
+      const attackerPos = source.pos ?? originPos;
       let attackerInLeash = false;
       if (attackerPos && Number.isFinite(attackerPos.x) && Number.isFinite(attackerPos.y)) {
         const adx = attackerPos.x - beastState.lairPos.x;
@@ -1886,7 +1889,7 @@ export class SimWorld {
           return false;
         }
       }
-      if (engageOnSuccess && source?.team === 'ally') {
+      if (engageOnSuccess) {
         beastState.engaged = true;
       }
     }
@@ -2095,6 +2098,9 @@ export class SimWorld {
     fallbackSourceTeam?: Team,
     isIndependentFlatProc = false,
   ): number {
+    if (!Number.isFinite(req.amount) || req.amount <= 0) {
+      return 0;
+    }
     const target = this.unitById.get(req.targetId);
     if (!target || !target.alive || target.hp <= 0) {
       return 0;
@@ -2844,6 +2850,24 @@ export class SimWorld {
       const hpGain = def ? def.growth.hpPerLevel : 72;
       const manaGain = def ? def.growth.manaPerLevel : 28;
       const adGain = def ? def.growth.attackDamagePerLevel : 5;
+      const apGain =
+        def &&
+        typeof def.growth.abilityPowerPerLevel === 'number' &&
+        Number.isFinite(def.growth.abilityPowerPerLevel)
+          ? def.growth.abilityPowerPerLevel
+          : 0;
+      const hpRegenGain =
+        def &&
+        typeof def.growth.hpRegenPerLevel === 'number' &&
+        Number.isFinite(def.growth.hpRegenPerLevel)
+          ? def.growth.hpRegenPerLevel
+          : 0;
+      const manaRegenGain =
+        def &&
+        typeof def.growth.manaRegenPerLevel === 'number' &&
+        Number.isFinite(def.growth.manaRegenPerLevel)
+          ? def.growth.manaRegenPerLevel
+          : 0;
       const armorGain = def ? def.growth.armorPerLevel : 3;
       const mrGain = def ? def.growth.magicResistPerLevel : 2;
       const asGain = def ? def.growth.attackSpeedPerLevel : 0.03;
@@ -2853,6 +2877,15 @@ export class SimWorld {
       hero.maxMana += manaGain;
       hero.mana = Math.min(hero.maxMana, hero.mana + manaGain);
       hero.attackDamage += adGain;
+      if (apGain !== 0) {
+        hero.abilityPower += apGain;
+      }
+      if (hpRegenGain !== 0) {
+        hero.hpRegen = (hero.hpRegen ?? 0) + hpRegenGain;
+      }
+      if (manaRegenGain !== 0) {
+        hero.manaRegen = (hero.manaRegen ?? 0) + manaRegenGain;
+      }
       hero.armor += armorGain;
       hero.magicResist += mrGain;
       hero.attackSpeed += asGain;
@@ -4807,12 +4840,67 @@ export class SimWorld {
     }
     }
 
-    // [R7-BUG-2] Also enforce structure hard-floor for rooted/stunned ground minions and bosses
+    // [R7-BUG-2] Also enforce structure hard-floor for rooted/stunned ground minions and bosses;
+    // moving ground bosses use the same deterministic tangential circle-sliding around living
+    // structures as moving minions so a pursuing/taunted boss never deadlocks head-on at dx === 0.
     if (structures.length > 0) {
       for (let i = 0; i < this.units.length; i++) {
         const u = this.units[i];
         if (!u.alive || u.flying) continue;
-        if (u.kind === 'boss' || (u.kind === 'minion' && getEffectiveMoveSpeed(u) <= 0)) {
+        if (u.kind === 'boss') {
+          const isMoving =
+            getEffectiveMoveSpeed(u) > 0 &&
+            (Math.abs(u.vel.x) > 1e-4 || Math.abs(u.vel.y) > 1e-4);
+          if (isMoving) {
+            let pushX = 0;
+            let pushY = 0;
+            let hitStruct = false;
+            for (let s = 0; s < structures.length; s++) {
+              const st = structures[s];
+              const minDist = st.radius + 1;
+              const dx = u.pos.x - st.pos.x;
+              const dy = u.pos.y - st.pos.y;
+              if (Math.abs(dx) >= minDist || Math.abs(dy) >= minDist) {
+                continue;
+              }
+              const dSq = dx * dx + dy * dy;
+              if (dSq >= minDist * minDist) {
+                continue;
+              }
+              hitStruct = true;
+              const d = dSq > 1e-8 ? Math.sqrt(dSq) : 0;
+              const nx = d > 1e-6 ? dx / d : 0;
+              const ny = d > 1e-6 ? dy / d : -1;
+              const overlap = minDist - d;
+              const outForce = Math.min(2.2, overlap * 0.65);
+              pushX += nx * outForce;
+              pushY += ny * outForce;
+
+              // Redirect only the inward-blocked portion of walking velocity along the circle tangent
+              const stepX = u.vel.x * SIM_DT;
+              const stepY = u.vel.y * SIM_DT;
+              const inwardDot = -(stepX * nx + stepY * ny);
+              if (inwardDot > 1e-4) {
+                const tx = -ny;
+                const ty = nx;
+                const cross = stepX * tx + stepY * ty;
+                const slideSign =
+                  Math.abs(cross) > 1e-4 ? (cross > 0 ? 1 : -1) : u.id % 2 === 0 ? 1 : -1;
+                const slideMag = Math.min(2.2, inwardDot);
+                pushX += tx * slideSign * slideMag;
+                pushY += ty * slideSign * slideMag;
+              }
+            }
+            if (hitStruct && (Math.abs(pushX) > 1e-5 || Math.abs(pushY) > 1e-5)) {
+              const mag = Math.hypot(pushX, pushY);
+              const scale = mag > 2.2 ? 2.2 / mag : 1;
+              u.pos.x += pushX * scale;
+              u.pos.y += pushY * scale;
+              clampPosInPlace(u.pos, u.radius, this.mode);
+            }
+          }
+          this.ejectUnitFromLivingStructures(u, structures);
+        } else if (u.kind === 'minion' && getEffectiveMoveSpeed(u) <= 0) {
           this.ejectUnitFromLivingStructures(u, structures);
         }
       }
@@ -5328,128 +5416,130 @@ export class SimWorld {
         proj.pos.y += proj.vel.y * SIM_DT;
         const nextPos = proj.pos;
 
-        const hitIds = proj.hitIds ?? (proj.hitIds = []);
         let consumed = false;
-        const projSource = this.unitById.get(proj.sourceId);
-        const segMinX = prevPos.x < nextPos.x ? prevPos.x : nextPos.x;
-        const segMaxX = prevPos.x > nextPos.x ? prevPos.x : nextPos.x;
-        const segMinY = prevPos.y < nextPos.y ? prevPos.y : nextPos.y;
-        const segMaxY = prevPos.y > nextPos.y ? prevPos.y : nextPos.y;
-        const useHitSet = hitIds.length >= 6;
-        if (useHitSet) {
-          this.projHitIdSetScratch.clear();
-          for (let h = 0; h < hitIds.length; h++) {
-            this.projHitIdSetScratch.add(hitIds[h]);
-          }
-        }
-
-        if (proj.piercing) {
-          const hits = this.projHitsScratch;
-          hits.length = 0;
-          this.forEachHostileInAabb(
-            segMinX - proj.radius,
-            segMinY - proj.radius,
-            segMaxX + proj.radius,
-            segMaxY + proj.radius,
-            proj.team,
-            true,
-            (unit) => {
-              const hitR = unit.radius + proj.radius;
-              if (
-                unit.pos.x + hitR < segMinX ||
-                unit.pos.x - hitR > segMaxX ||
-                unit.pos.y + hitR < segMinY ||
-                unit.pos.y - hitR > segMaxY
-              ) {
-                return;
-              }
-              if (
-                hitIds.length > 0 &&
-                (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
-              ) {
-                return;
-              }
-              if (
-                unit.kind === 'beast' &&
-                !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
-              ) {
-                return;
-              }
-              const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
-              if (tEnter !== null) {
-                hits.push({ unit, tEnter });
-              }
-            },
-          );
-          if (hits.length > 1) {
-            hits.sort((a, b) => a.tEnter - b.tEnter || a.unit.id - b.unit.id);
-          }
-          for (let h = 0; h < hits.length; h++) {
-            const unit = hits[h].unit;
-            if (!unit.alive) {
-              continue;
+        if (Number.isFinite(proj.damage) && proj.damage > 0) {
+          const hitIds = proj.hitIds ?? (proj.hitIds = []);
+          const projSource = this.unitById.get(proj.sourceId);
+          const segMinX = prevPos.x < nextPos.x ? prevPos.x : nextPos.x;
+          const segMaxX = prevPos.x > nextPos.x ? prevPos.x : nextPos.x;
+          const segMinY = prevPos.y < nextPos.y ? prevPos.y : nextPos.y;
+          const segMaxY = prevPos.y > nextPos.y ? prevPos.y : nextPos.y;
+          const useHitSet = hitIds.length >= 6;
+          if (useHitSet) {
+            this.projHitIdSetScratch.clear();
+            for (let h = 0; h < hitIds.length; h++) {
+              this.projHitIdSetScratch.add(hitIds[h]);
             }
-            hitIds.push(unit.id);
-            this.resolveProjectileImpact(proj, unit);
           }
-          hits.length = 0;
-        } else {
-          // Non-piercing skillshot hits the unit whose hitbox is entered earliest along prevPos -> nextPos
-          let firstHit: UnitState | null = null;
-          let firstHitT = Infinity;
-          let firstHitDistSq = Infinity;
-          this.forEachHostileInAabb(
-            segMinX - proj.radius,
-            segMinY - proj.radius,
-            segMaxX + proj.radius,
-            segMaxY + proj.radius,
-            proj.team,
-            true,
-            (unit) => {
-              const hitR = unit.radius + proj.radius;
-              if (
-                unit.pos.x + hitR < segMinX ||
-                unit.pos.x - hitR > segMaxX ||
-                unit.pos.y + hitR < segMinY ||
-                unit.pos.y - hitR > segMaxY
-              ) {
-                return;
-              }
-              if (
-                hitIds.length > 0 &&
-                (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
-              ) {
-                return;
-              }
-              if (
-                unit.kind === 'beast' &&
-                !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
-              ) {
-                return;
-              }
-              const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
-              if (tEnter !== null) {
-                const dx = unit.pos.x - prevPos.x;
-                const dy = unit.pos.y - prevPos.y;
-                const dSq = dx * dx + dy * dy;
+
+          if (proj.piercing) {
+            const hits = this.projHitsScratch;
+            hits.length = 0;
+            this.forEachHostileInAabb(
+              segMinX - proj.radius,
+              segMinY - proj.radius,
+              segMaxX + proj.radius,
+              segMaxY + proj.radius,
+              proj.team,
+              true,
+              (unit) => {
+                const hitR = unit.radius + proj.radius;
                 if (
-                  firstHit === null ||
-                  tEnter < firstHitT - 1e-9 ||
-                  (Math.abs(tEnter - firstHitT) <= 1e-9 &&
-                    (dSq < firstHitDistSq || (dSq === firstHitDistSq && unit.id < firstHit.id)))
+                  unit.pos.x + hitR < segMinX ||
+                  unit.pos.x - hitR > segMaxX ||
+                  unit.pos.y + hitR < segMinY ||
+                  unit.pos.y - hitR > segMaxY
                 ) {
-                  firstHit = unit;
-                  firstHitT = tEnter;
-                  firstHitDistSq = dSq;
+                  return;
                 }
+                if (
+                  hitIds.length > 0 &&
+                  (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
+                ) {
+                  return;
+                }
+                if (
+                  unit.kind === 'beast' &&
+                  !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
+                ) {
+                  return;
+                }
+                const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
+                if (tEnter !== null) {
+                  hits.push({ unit, tEnter });
+                }
+              },
+            );
+            if (hits.length > 1) {
+              hits.sort((a, b) => a.tEnter - b.tEnter || a.unit.id - b.unit.id);
+            }
+            for (let h = 0; h < hits.length; h++) {
+              const unit = hits[h].unit;
+              if (!unit.alive) {
+                continue;
               }
-            },
-          );
-          if (firstHit) {
-            const hitUnit: UnitState = firstHit;
-            hitIds.push(hitUnit.id);
-            this.resolveProjectileImpact(proj, hitUnit);
-            consumed = true;
+              hitIds.push(unit.id);
+              this.resolveProjectileImpact(proj, unit);
+            }
+            hits.length = 0;
+          } else {
+            // Non-piercing skillshot hits the unit whose hitbox is entered earliest along prevPos -> nextPos
+            let firstHit: UnitState | null = null;
+            let firstHitT = Infinity;
+            let firstHitDistSq = Infinity;
+            this.forEachHostileInAabb(
+              segMinX - proj.radius,
+              segMinY - proj.radius,
+              segMaxX + proj.radius,
+              segMaxY + proj.radius,
+              proj.team,
+              true,
+              (unit) => {
+                const hitR = unit.radius + proj.radius;
+                if (
+                  unit.pos.x + hitR < segMinX ||
+                  unit.pos.x - hitR > segMaxX ||
+                  unit.pos.y + hitR < segMinY ||
+                  unit.pos.y - hitR > segMaxY
+                ) {
+                  return;
+                }
+                if (
+                  hitIds.length > 0 &&
+                  (useHitSet ? this.projHitIdSetScratch.has(unit.id) : hitIds.includes(unit.id))
+                ) {
+                  return;
+                }
+                if (
+                  unit.kind === 'beast' &&
+                  !this.canHostileAffectBeast(unit, projSource, proj.pos, false)
+                ) {
+                  return;
+                }
+                const tEnter = rayCircleEntryT(unit.pos, hitR, prevPos, nextPos);
+                if (tEnter !== null) {
+                  const dx = unit.pos.x - prevPos.x;
+                  const dy = unit.pos.y - prevPos.y;
+                  const dSq = dx * dx + dy * dy;
+                  if (
+                    firstHit === null ||
+                    tEnter < firstHitT - 1e-9 ||
+                    (Math.abs(tEnter - firstHitT) <= 1e-9 &&
+                      (dSq < firstHitDistSq || (dSq === firstHitDistSq && unit.id < firstHit.id)))
+                  ) {
+                    firstHit = unit;
+                    firstHitT = tEnter;
+                    firstHitDistSq = dSq;
+                  }
+                }
+              },
+            );
+            if (firstHit) {
+              const hitUnit: UnitState = firstHit;
+              hitIds.push(hitUnit.id);
+              this.resolveProjectileImpact(proj, hitUnit);
+              consumed = true;
+            }
           }
         }
 
@@ -5532,7 +5622,7 @@ export class SimWorld {
         );
         for (let i = 0; i < splashTargets.length; i++) {
           const other = splashTargets[i];
-          if (other.id === hitUnit.id || !other.alive) {
+          if (other.id === hitUnit.id || !other.alive || other.kind === 'beast') {
             continue;
           }
           this.applyDamage(
@@ -5822,6 +5912,34 @@ export class SimWorld {
     this.phase = 'prep';
     this.phaseRemainingTicks =
       this.mode === 'm0_single_lane' ? PREP_DURATION_TICKS : STANDARD_PREP_DURATION_TICKS;
+
+    // Immediately drop Altar-only beacon_resonance membership when leaving wave phase so
+    // the first tick of prep never leaks stale Altar Armor/MR/manaRegen.
+    if (this.doctrineResonanceActiveHeroes.size > 0 && this.mapConfig.altar !== null) {
+      const towerRadiusSq =
+        DOCTRINE_PARAMS.resonanceTowerRadius * DOCTRINE_PARAMS.resonanceTowerRadius;
+      for (const heroId of [...this.doctrineResonanceActiveHeroes]) {
+        const hero = this.unitById.get(heroId);
+        let nearTower = false;
+        if (hero && hero.alive) {
+          for (let j = 0; j < this.units.length; j++) {
+            const tw = this.units[j];
+            if (!tw.alive || tw.kind !== 'tower' || tw.team !== 'ally') {
+              continue;
+            }
+            const tdx = hero.pos.x - tw.pos.x;
+            const tdy = hero.pos.y - tw.pos.y;
+            if (tdx * tdx + tdy * tdy <= towerRadiusSq) {
+              nearTower = true;
+              break;
+            }
+          }
+        }
+        if (!nearTower) {
+          this.doctrineResonanceActiveHeroes.delete(heroId);
+        }
+      }
+    }
 
     if (
       this.mode === 'standard_three_lane' &&
@@ -6277,7 +6395,8 @@ export class SimWorld {
       const towerRadiusSq =
         DOCTRINE_PARAMS.resonanceTowerRadius * DOCTRINE_PARAMS.resonanceTowerRadius;
       const altar = this.mapConfig.altar;
-      const altarActiveForAlly = altar !== null && this.altarOwner === 'ally';
+      const altarActiveForAlly =
+        altar !== null && this.phase === 'wave' && this.wave >= 2 && this.altarOwner === 'ally';
       const altarRadiusSq = altar
         ? (altar.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius) *
           (altar.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius)

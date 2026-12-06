@@ -387,4 +387,274 @@ describe('M2.1 Milestone Bosses (Waves 5 / 10 / 15 / 20)', () => {
     const digestB = computeWorldDigest(replayRes.world.getWorldView());
     expect(digestB).toBe(digestA);
   });
+
+  it('[Audit10 Bug1] Wave 15 Cinderhusk pressed against Mid Outer Tower with hero behind attacks the tower immediately', () => {
+    const world = new SimWorld({
+      seed: 7151,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 15) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    const v15 = fastForwardToWave(world, 15);
+    expect(v15.wave).toBe(15);
+
+    const raw = world as unknown as { units: UnitState[] };
+    const boss = raw.units.find(
+      (u) => u.alive && u.kind === 'boss' && u.bossId === 'boss_cinderhusk',
+    )!;
+    const midOuterTower = raw.units.find(
+      (u) => u.alive && u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const player = raw.units.find((u) => u.id === v15.playerHeroId)!;
+    expect(boss).toBeDefined();
+    expect(midOuterTower).toBeDefined();
+    expect(midOuterTower.pos.x).toBe(600);
+    expect(midOuterTower.pos.y).toBe(620);
+
+    // Isolate Cinderhusk, Mid Outer Tower, and player behind tower
+    for (const u of raw.units) {
+      if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'hero' && !u.isPlayer) {
+        u.pos = { x: 120, y: 1620 };
+        u.vel = { x: 0, y: 0 };
+      } else if (u.kind === 'tower') {
+        u.attackCooldownTicks = 99999;
+      }
+    }
+
+    boss.pos = { x: 600, y: 590 };
+    boss.vel = { x: 0, y: 0 };
+    boss.attackCooldownTicks = 0;
+    midOuterTower.hp = midOuterTower.maxHp;
+    midOuterTower.shield = 0;
+    player.pos = { x: 600, y: 725 };
+    player.vel = { x: 0, y: 0 };
+    player.attackCooldownTicks = 99999;
+
+    const towerHpBefore = midOuterTower.hp;
+    let towerHits = 0;
+    for (let t = 0; t < 90; t++) {
+      player.pos.x = 600;
+      player.pos.y = 725;
+      for (const u of raw.units) {
+        if (u.kind === 'minion' && u.alive) {
+          u.hp = 0;
+          u.alive = false;
+        } else if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 120;
+          u.pos.y = 1620;
+        }
+      }
+      const evs = world.step();
+      for (const ev of evs) {
+        if (
+          ev.type === 'damage' &&
+          ev.sourceId === boss.id &&
+          ev.targetId === midOuterTower.id &&
+          ev.amount > 0
+        ) {
+          towerHits += 1;
+        }
+      }
+    }
+
+    expect(towerHits).toBeGreaterThanOrEqual(1);
+    expect(midOuterTower.hp).toBeLessThan(towerHpBefore);
+  });
+
+  it('[Audit10 Bug1] Wave 15 Cinderhusk pressed against Beacon with hero behind attacks the Beacon immediately', () => {
+    const world = new SimWorld({
+      seed: 7152,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 15) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    const v15 = fastForwardToWave(world, 15);
+    expect(v15.wave).toBe(15);
+
+    const raw = world as unknown as { units: UnitState[] };
+    const boss = raw.units.find(
+      (u) => u.alive && u.kind === 'boss' && u.bossId === 'boss_cinderhusk',
+    )!;
+    const beacon = raw.units.find((u) => u.id === v15.beaconId)!;
+    const player = raw.units.find((u) => u.id === v15.playerHeroId)!;
+    expect(boss).toBeDefined();
+    expect(beacon).toBeDefined();
+    expect(beacon.pos.x).toBe(600);
+    expect(beacon.pos.y).toBe(1620);
+
+    for (const u of raw.units) {
+      if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'hero' && !u.isPlayer) {
+        u.pos = { x: 120, y: 400 };
+        u.vel = { x: 0, y: 0 };
+      } else if (u.kind === 'tower') {
+        u.attackCooldownTicks = 99999;
+      }
+    }
+
+    // Press Cinderhusk directly north of Beacon (radius 46) with player behind at (600, 1730)
+    boss.pos = { x: 600, y: 1574 };
+    boss.vel = { x: 0, y: 0 };
+    boss.attackCooldownTicks = 0;
+    beacon.hp = beacon.maxHp;
+    beacon.shield = 0;
+    player.pos = { x: 600, y: 1730 };
+    player.vel = { x: 0, y: 0 };
+    player.attackCooldownTicks = 99999;
+
+    const beaconHpBefore = beacon.hp;
+    let beaconHits = 0;
+    for (let t = 0; t < 90; t++) {
+      player.pos.x = 600;
+      player.pos.y = 1730;
+      for (const u of raw.units) {
+        if (u.kind === 'minion' && u.alive) {
+          u.hp = 0;
+          u.alive = false;
+        } else if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 120;
+          u.pos.y = 400;
+        }
+      }
+      const evs = world.step();
+      for (const ev of evs) {
+        if (
+          ev.type === 'damage' &&
+          ev.sourceId === boss.id &&
+          ev.targetId === beacon.id &&
+          ev.amount > 0
+        ) {
+          beaconHits += 1;
+        }
+      }
+    }
+
+    expect(beaconHits).toBeGreaterThanOrEqual(1);
+    expect(beacon.hp).toBeLessThan(beaconHpBefore);
+  });
+
+  it('[Audit10 Bug1] taunted Boss directly north of Mid Outer Tower slides tangentially around the tower instead of pinning at x=600', () => {
+    const world = new SimWorld({
+      seed: 7153,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 5) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    const v5 = fastForwardToWave(world, 5);
+    expect(v5.wave).toBe(5);
+
+    const raw = world as unknown as { units: UnitState[] };
+    const boss = raw.units.find(
+      (u) => u.alive && u.kind === 'boss' && u.bossId === 'boss_ironmaw',
+    )!;
+    const midOuterTower = raw.units.find(
+      (u) => u.alive && u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const player = raw.units.find((u) => u.id === v5.playerHeroId)!;
+    expect(boss).toBeDefined();
+    expect(midOuterTower).toBeDefined();
+
+    for (const u of raw.units) {
+      if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'hero' && !u.isPlayer) {
+        u.pos = { x: 120, y: 1620 };
+        u.vel = { x: 0, y: 0 };
+      } else if (u.kind === 'tower') {
+        u.attackCooldownTicks = 99999;
+      }
+    }
+
+    // Place Boss directly north of Mid Outer Tower on x = 600 and taunter directly south on x = 600
+    boss.pos = { x: 600, y: 588 };
+    boss.vel = { x: 0, y: 0 };
+    player.pos = { x: 600, y: 740 };
+    player.vel = { x: 0, y: 0 };
+    player.attackCooldownTicks = 99999;
+    boss.statuses.push({
+      id: 'audit10_taunt',
+      kind: 'taunt',
+      sourceId: player.id,
+      remainingTicks: 180,
+      magnitude: 1,
+    });
+
+    let minDistToTower = Infinity;
+    for (let t = 0; t < 45; t++) {
+      player.pos.x = 600;
+      player.pos.y = 740;
+      for (const u of raw.units) {
+        if (u.kind === 'minion' && u.alive) {
+          u.hp = 0;
+          u.alive = false;
+        } else if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 120;
+          u.pos.y = 1620;
+        }
+      }
+      world.step();
+      const d = Math.hypot(boss.pos.x - midOuterTower.pos.x, boss.pos.y - midOuterTower.pos.y);
+      if (d < minDistToTower) {
+        minDistToTower = d;
+      }
+    }
+
+    expect(Math.abs(boss.pos.x - 600)).toBeGreaterThan(10);
+    expect(boss.pos.y).toBeGreaterThan(600);
+    expect(minDistToTower).toBeGreaterThanOrEqual(midOuterTower.radius - 0.5);
+  });
 });

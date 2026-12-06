@@ -1,8 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SIM_TICK_RATE, type SimEvent, type SimWorldView, type UnitState } from '../contracts.ts';
+import {
+  SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
+  type DamageRequest,
+  type ProjectileState,
+  type SimEvent,
+  type SimWorldView,
+  type UnitState,
+} from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
 import { WOODLAND_LAIRS } from '../lanes/map.ts';
 import { getEffectiveAttackSpeed, getEffectiveMoveSpeed } from './combat.ts';
+import { DOCTRINE_PARAMS } from './doctrine.ts';
 import {
   BEAST_BUFF_DURATION_TICKS,
   createBeastRuntimeState,
@@ -482,5 +491,246 @@ describe('M2.2 Woodland Night Beasts (Waves 6 / 12 / 18)', () => {
     tickSingleBeast(beast, state, host);
     expect(state.engaged).toBe(false);
     expect(cancelWindupZones).toHaveBeenCalledTimes(1);
+  });
+
+  it('[Audit10 Bug2] keeps dormant Woodland Beast unharmed and unengaged on amount<=0 applyDamage or damage:0 piercing linear visual tracer from 190px away', () => {
+    const world = new SimWorld({
+      seed: 7631,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    const v6 = fastForwardToWave(world, 6);
+    expect(v6.wave).toBe(6);
+
+    const internal = world as unknown as {
+      units: UnitState[];
+      beastStates: Map<
+        number,
+        { engaged: boolean; returning: boolean; lairPos: { x: number; y: number } }
+      >;
+      applyDamage: (req: DamageRequest) => number;
+      spawnProjectile: (spec: Omit<ProjectileState, 'id'>) => number;
+    };
+
+    const beast = internal.units.find((u) => u.alive && u.kind === 'beast')!;
+    const player = internal.units.find((u) => u.id === v6.playerHeroId)!;
+    expect(beast).toBeDefined();
+    const beastState = internal.beastStates.get(beast.id)!;
+    expect(beastState).toBeDefined();
+    expect(beastState.engaged).toBe(false);
+
+    for (const u of internal.units) {
+      if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'hero' && !u.isPlayer) {
+        u.pos = { x: 600, y: 1620 };
+        u.vel = { x: 0, y: 0 };
+      }
+    }
+
+    // Place player 190px from the dormant Beast (inside 315px attacker leash, outside 100px auto-provoke radius)
+    const dirX = beast.pos.x < 600 ? 1 : -1;
+    const startX = beast.pos.x;
+    const startY = beast.pos.y;
+    player.pos = { x: startX + dirX * 190, y: startY };
+    player.vel = { x: 0, y: 0 };
+    player.attackCooldownTicks = 99999;
+
+    // 1) Direct applyDamage({ amount: 0 }) must return 0 and leave Beast dormant
+    const dealtZero = internal.applyDamage({
+      sourceId: player.id,
+      targetId: beast.id,
+      amount: 0,
+      damageType: 'physical',
+      sourceKind: 'skill',
+    });
+    expect(dealtZero).toBe(0);
+    expect(beast.hp).toBe(beast.maxHp);
+    expect(beastState.engaged).toBe(false);
+
+    // 2) Piercing linear damage:0 visual tracer crossing dormant Beast from 190px away must NOT wake it
+    internal.spawnProjectile({
+      team: 'ally',
+      sourceId: player.id,
+      targetId: null,
+      pos: { x: player.pos.x, y: player.pos.y },
+      vel: { x: -dirX * 840, y: 0 },
+      speed: 840,
+      radius: 10,
+      damage: 0,
+      damageType: 'physical',
+      ttlTicks: 24,
+      color: 0x6ee7b7,
+      piercing: true,
+    });
+
+    for (let t = 0; t < 30; t++) {
+      player.pos.x = startX + dirX * 190;
+      player.pos.y = startY;
+      for (const u of internal.units) {
+        if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos.x = 600;
+          u.pos.y = 1620;
+        }
+      }
+      world.step();
+    }
+
+    expect(beast.hp).toBe(beast.maxHp);
+    expect(beastState.engaged).toBe(false);
+    expect(Math.hypot(beast.pos.x - startX, beast.pos.y - startY)).toBeLessThan(1);
+  });
+
+  it('[Audit10 Bug2] rapid_turrets 4th-shot splash from Mid Wall Tower hitting an enemy 42px from a dormant Beast deals 0 damage and keeps engaged === false', () => {
+    const world = new SimWorld({
+      seed: 7632,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    const v6 = fastForwardToWave(world, 6);
+    expect(v6.wave).toBe(6);
+
+    const internal = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      pendingDoctrineOffer: { wave: number; options: BattlefieldDoctrineId[] } | null;
+      doctrineTowerShotCount: Map<number, number>;
+      beastStates: Map<
+        number,
+        { engaged: boolean; returning: boolean; lairPos: { x: number; y: number } }
+      >;
+    };
+
+    internal.pendingDoctrineOffer = { wave: 6, options: ['rapid_turrets'] };
+    world.enqueueCommand({ type: 'select_doctrine', doctrineId: 'rapid_turrets' });
+    world.step();
+
+    const beast = internal.units.find((u) => u.alive && u.kind === 'beast')!;
+    const midWallTower = internal.units.find(
+      (u) => u.alive && u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'wall',
+    )!;
+    expect(beast).toBeDefined();
+    expect(midWallTower).toBeDefined();
+    const beastState = internal.beastStates.get(beast.id)!;
+    expect(beastState.engaged).toBe(false);
+
+    for (const u of internal.units) {
+      if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'hero') {
+        u.pos = { x: 600, y: 1620 };
+        u.vel = { x: 0, y: 0 };
+        u.attackCooldownTicks = 99999;
+      } else if (u.kind === 'tower' && u.id !== midWallTower.id) {
+        u.attackCooldownTicks = 99999;
+      }
+    }
+
+    // Place a stationary enemy 42px from the dormant Beast toward Mid Wall Tower (600, 1040):
+    // 42px <= rapidTurretsSplashRadius (66px), and 291.38 - 42 = 249.38px <= Mid Wall Tower attackRange (280px)
+    const toTowerX = midWallTower.pos.x - beast.pos.x;
+    const toTowerY = midWallTower.pos.y - beast.pos.y;
+    const toTowerDist = Math.hypot(toTowerX, toTowerY);
+    const dummyEnemy: UnitState = {
+      id: 997601,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      pos: {
+        x: beast.pos.x + (toTowerX / toTowerDist) * 42,
+        y: beast.pos.y + (toTowerY / toTowerDist) * 42,
+      },
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      radius: 14,
+      hp: 5000,
+      maxHp: 5000,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage: 0,
+      abilityPower: 0,
+      armor: 0,
+      magicResist: 0,
+      attackSpeed: 0.1,
+      attackRange: 10,
+      moveSpeed: 0,
+      attackCooldownTicks: 99999,
+      alive: true,
+      flying: false,
+      statuses: [],
+      accentColor: 0xff0000,
+      name: 'SplashBait',
+      minionArchetype: 'melee',
+    };
+    internal.units.push(dummyEnemy);
+    internal.unitById.set(dummyEnemy.id, dummyEnemy);
+
+    midWallTower.attackCooldownTicks = 0;
+    internal.doctrineTowerShotCount.set(midWallTower.id, 0);
+
+    const expectedCd = Math.max(
+      1,
+      Math.round(SIM_TICK_RATE / (midWallTower.attackSpeed * DOCTRINE_PARAMS.rapidTurretsAsMult)),
+    );
+    let sawSplashZone = false;
+    for (let t = 0; t < expectedCd * 4 + 45; t++) {
+      for (const u of internal.units) {
+        if (u.kind === 'hero') {
+          u.pos.x = 600;
+          u.pos.y = 1620;
+        } else if (u.kind === 'minion' && u.alive && u.id !== dummyEnemy.id) {
+          u.hp = 0;
+          u.alive = false;
+        } else if (u.kind === 'tower' && u.id !== midWallTower.id) {
+          u.attackCooldownTicks = 99999;
+        }
+      }
+      world.step();
+      if (world.getReadOnlyWorldView().zones.some((z) => z.label === '连弩溅射')) {
+        sawSplashZone = true;
+      }
+    }
+
+    expect(sawSplashZone).toBe(true);
+    expect(dummyEnemy.hp).toBeLessThan(5000);
+    expect(beast.hp).toBe(beast.maxHp);
+    expect(beastState.engaged).toBe(false);
   });
 });

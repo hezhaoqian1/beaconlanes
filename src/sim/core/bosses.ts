@@ -140,6 +140,14 @@ function acquireBossTarget(boss: UnitState, host: BossHostContext): UnitState | 
     return bestStructure;
   }
   if (bestUnit && bestUnitDist <= getBossEffectiveReach(boss, bestUnit) + 70) {
+    if (
+      bestStructure &&
+      bestStructureDist <= getBossEffectiveReach(boss, bestStructure) &&
+      bestUnitDist > getBossEffectiveReach(boss, bestUnit) &&
+      bestUnitDist > bestStructureDist
+    ) {
+      return bestStructure;
+    }
     return bestUnit;
   }
   return bestStructure ?? bestUnit;
