@@ -217,6 +217,7 @@ const SCOREBOARD_STYLE_ID = 'beaconlanes-live-scoreboard-style';
 let activeScoreboardCount = 0;
 
 function clamp(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
   if (v < min) return min;
   if (v > max) return max;
   return v;
@@ -272,15 +273,19 @@ function buildAltarViewModel(
   wave: number,
   phase: GamePhase,
 ): LiveScoreboardAltarViewModel {
-  const control = clamp(altarView.control, -100, 100);
+  const safeControl = Number.isFinite(altarView.control) ? altarView.control : 0;
+  const control = altarView.active ? clamp(safeControl, -100, 100) : 0;
   const absPct = Math.round(Math.abs(control));
+  const safeBuffTicks = Number.isFinite(altarView.buffRemainingTicks)
+    ? altarView.buffRemainingTicks
+    : 0;
   const buffRemainingSec =
-    altarView.buffRemainingTicks > 0
-      ? Math.max(1, Math.ceil(altarView.buffRemainingTicks / SIM_TICK_RATE))
+    altarView.active && safeBuffTicks > 0
+      ? Math.max(1, Math.ceil(safeBuffTicks / SIM_TICK_RATE))
       : 0;
 
   let statusLabel: string;
-  if (!altarView.active && altarView.owner === 'neutral') {
+  if (!altarView.active) {
     if (wave < 2) {
       statusLabel = '第 2 波开启争夺';
     } else if (phase === 'prep') {
@@ -413,8 +418,12 @@ export function buildLiveScoreboardViewModel(
   const diffCfg = getDifficultyConfig(report.difficulty);
   const mapCfg = getBattlefieldMapConfig(report.mapId);
   const mapName = report.mode === 'm0_single_lane' ? '单路演武' : mapCfg.name;
-  const beaconHp = beaconUnit ? Math.max(0, Math.ceil(beaconUnit.hp)) : report.beaconHp;
-  const beaconMaxHp = beaconUnit ? Math.max(1, Math.ceil(beaconUnit.maxHp)) : Math.max(1, report.beaconMaxHp);
+  const beaconHp = beaconUnit
+    ? Math.max(0, Math.ceil(finiteNonNegative(beaconUnit.hp, 0)))
+    : Math.max(0, Math.ceil(finiteNonNegative(report.beaconHp, 0)));
+  const beaconMaxHp = beaconUnit
+    ? Math.max(1, Math.ceil(finiteNonNegative(beaconUnit.maxHp, 1)))
+    : Math.max(1, Math.ceil(finiteNonNegative(report.beaconMaxHp, 1)));
   const beaconPct =
     beaconHp > 0
       ? Math.max(1, Math.min(100, Math.round((beaconHp / Math.max(1, beaconMaxHp)) * 100)))
@@ -469,10 +478,14 @@ export function buildLiveScoreboardViewModel(
   let beastStatus: LiveScoreboardBeastStatus | null = null;
   if (activeBeast) {
     const groveLabel = activeBeast.pos.x < view.mapWidth * 0.5 ? '西林' : '东林';
+    const beastHp = finiteNonNegative(activeBeast.hp, 0);
+    const beastMaxHp = finiteNonNegative(activeBeast.maxHp, 0);
     const hpPct =
-      activeBeast.maxHp > 0
-        ? Math.max(1, Math.min(100, Math.round((activeBeast.hp / activeBeast.maxHp) * 100)))
-        : 100;
+      beastHp > 0
+        ? beastMaxHp > 0
+          ? Math.max(1, Math.min(100, Math.round((beastHp / beastMaxHp) * 100)))
+          : 100
+        : 0;
     beastStatus = {
       state: 'alive',
       label: `${activeBeast.name}（${groveLabel}）`,
@@ -507,10 +520,14 @@ export function buildLiveScoreboardViewModel(
             : 1;
         if (liveTower.alive) {
           state = 'alive';
+          const safeHp = finiteNonNegative(liveTower.hp, 0);
+          const safeMaxHp = finiteNonNegative(liveTower.maxHp, 0);
           hpPct =
-            liveTower.maxHp > 0
-              ? Math.max(1, Math.min(100, Math.round((liveTower.hp / liveTower.maxHp) * 100)))
-              : 100;
+            safeHp > 0
+              ? safeMaxHp > 0
+                ? Math.max(1, Math.min(100, Math.round((safeHp / safeMaxHp) * 100)))
+                : 100
+              : 0;
           liveAliveCount += 1;
           if (level >= 2) {
             fortifiedTowersAlive += 1;
@@ -530,7 +547,7 @@ export function buildLiveScoreboardViewModel(
             ? Math.max(1, Math.min(3, Math.floor(rawFallbackLv)))
             : 1;
         state = tierSummary.alive ? 'alive' : 'ruined';
-        hpPct = tierSummary.alive ? tierSummary.hpPct : 0;
+        hpPct = tierSummary.alive ? clamp(finiteNonNegative(tierSummary.hpPct, 0), 0, 100) : 0;
         if (tierSummary.alive) {
           liveAliveCount += 1;
           if (level >= 2) {
@@ -2837,11 +2854,13 @@ export class LiveScoreboardOverlay {
       const ref = this.altarCardRef;
       this.currentAltarPos = { x: a.pos.x, y: a.pos.y };
 
-      const isAllyTone = a.owner === 'ally' || (a.owner === 'neutral' && !a.contested && a.control > 0.5);
-      const isEnemyTone = a.owner === 'enemy' || (a.owner === 'neutral' && !a.contested && a.control < -0.5);
+      const isAllyTone =
+        a.active && (a.owner === 'ally' || (a.owner === 'neutral' && !a.contested && a.control > 0.5));
+      const isEnemyTone =
+        a.active && (a.owner === 'enemy' || (a.owner === 'neutral' && !a.contested && a.control < -0.5));
       ref.buttonEl.classList.toggle('is-ally', isAllyTone);
       ref.buttonEl.classList.toggle('is-enemy', isEnemyTone);
-      ref.buttonEl.classList.toggle('is-contested', a.owner === 'neutral' && a.contested);
+      ref.buttonEl.classList.toggle('is-contested', a.active && a.owner === 'neutral' && a.contested);
 
       ref.badgeEl.textContent = a.statusLabel;
       ref.insideEl.textContent = `圈内 友 ${a.allyHeroesInside} · 敌 ${a.enemiesInside}`;

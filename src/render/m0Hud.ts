@@ -289,7 +289,21 @@ const TIER_SHORT_LABELS: Readonly<Record<TowerTier, string>> = {
   wall: '墙',
   inner: '内',
 };
+const TOWER_TIER_ANNOUNCEMENT_NAMES: Readonly<Record<TowerTier, string>> = Object.freeze({
+  outer: '前哨塔',
+  wall: '城墙塔',
+  inner: '内城塔',
+});
 const TOWER_TITLE_THROTTLE_TICKS = 15;
+
+function formatTowerAnnouncementLabel(
+  isMultiLane: boolean,
+  lane: LaneId,
+  tier: TowerTier,
+): string {
+  const tierName = TOWER_TIER_ANNOUNCEMENT_NAMES[tier];
+  return isMultiLane ? `${LANE_LABELS[lane]}${tierName}` : tierName;
+}
 
 const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
   { slot: 'Q', name: '星弧斩', manaCost: 35, fallbackCooldownSec: 4.5 },
@@ -3575,6 +3589,8 @@ export class M0Hud {
   private lastHeroManaWidth = '';
   private lastHeroManaText = '';
   private lastAnnouncedPhaseKey = '';
+  private readonly rebuiltTowerLabelsScratch: string[] = [];
+  private readonly destroyedTowerLabelsScratch: string[] = [];
   private lastEndModalKey = '';
   private bannerHideTimer: number | null = null;
   private minimapFrameSkip = 0;
@@ -4585,7 +4601,9 @@ export class M0Hud {
       this.initialOnboardingDismissed = true;
       dismissOnboardingGuide(this.onboardingState);
       this.currentOnboardingWorldCue = null;
-      this.lastOnboardingKey = '';
+      this.currentOnboardingCta = null;
+      this.currentOnboardingCtaLane = null;
+      this.lastOnboardingKey = 'hidden';
       this.onboardingEl.classList.remove('is-visible');
       this.applyOnboardingSpotlight(null, null);
       this.notifyOnboardingCompleteOnce();
@@ -5089,6 +5107,8 @@ export class M0Hud {
     this.lastDoctrineRowKey = '';
     this.hasGroveHunterDoctrine = false;
     this.activeDoctrinesScratch.length = 0;
+    this.rebuiltTowerLabelsScratch.length = 0;
+    this.destroyedTowerLabelsScratch.length = 0;
     resetOnboardingGuideState(this.onboardingState);
     if (this.initialOnboardingDismissed) {
       dismissOnboardingGuide(this.onboardingState);
@@ -5097,7 +5117,7 @@ export class M0Hud {
     this.currentOnboardingCtaLane = null;
     this.currentOnboardingWorldCue = null;
     this.onboardingCompletionNotified = this.initialOnboardingDismissed;
-    this.lastOnboardingKey = '';
+    this.lastOnboardingKey = this.initialOnboardingDismissed ? 'hidden' : '';
     this.lastObservedWave = 1;
     this.onboardingEl.classList.remove('is-visible', 'is-collapsed', 'is-complete');
     this.onboardingSubEl.classList.remove('is-visible');
@@ -5725,42 +5745,44 @@ export class M0Hud {
           : this.lastObservedPhase === 'victory' || this.lastObservedPhase === 'defeat'
             ? '战局已结'
             : '待启';
-    if (altar.owner === 'ally') {
-      stateClass = 'is-visible is-ally';
-      label = '✦ 星坛共鸣';
-      meta = sec > 0 ? `友军增益 ${sec}s` : '已占领';
-    } else if (altar.owner === 'enemy') {
-      stateClass = 'is-visible is-enemy';
-      label = '⚠ 夜潮蚀坛';
-      meta = sec > 0 ? `敌潮狂涌 ${sec}s` : '已失守';
-    } else if (altar.contested) {
-      stateClass = 'is-visible is-contested';
-      label = '⚔ 星坛争夺中';
-      meta = `${safeControl >= 0 ? '友' : '敌'} ${pct}%`;
-    } else if (altar.active && safeControl >= 1) {
-      if (altar.allyHeroesInside > 0) {
+    if (altar.active) {
+      if (altar.owner === 'ally') {
         stateClass = 'is-visible is-ally';
-        label = '✦ 占领星坛中';
-      } else if (altar.enemiesInside > 0) {
-        stateClass = 'is-visible';
-        label = '⚠ 敌逼星坛';
-      } else {
-        stateClass = 'is-visible is-ally';
-        label = '✦ 星渊古坛';
-      }
-      meta = `友方 ${pct}%`;
-    } else if (altar.active && safeControl <= -1) {
-      if (altar.allyHeroesInside > 0) {
-        stateClass = 'is-visible';
-        label = '✦ 反推星坛';
-      } else if (safeControl <= -35) {
+        label = '✦ 星坛共鸣';
+        meta = sec > 0 ? `友军增益 ${sec}s` : '已占领';
+      } else if (altar.owner === 'enemy') {
         stateClass = 'is-visible is-enemy';
-        label = altar.enemiesInside > 0 ? '⚠ 敌袭星坛' : '⚠ 夜潮临坛';
-      } else {
-        stateClass = 'is-visible';
-        label = '✦ 星渊古坛';
+        label = '⚠ 夜潮蚀坛';
+        meta = sec > 0 ? `敌潮狂涌 ${sec}s` : '已失守';
+      } else if (altar.contested) {
+        stateClass = 'is-visible is-contested';
+        label = '⚔ 星坛争夺中';
+        meta = `${safeControl >= 0 ? '友' : '敌'} ${pct}%`;
+      } else if (safeControl >= 1) {
+        if (altar.allyHeroesInside > 0) {
+          stateClass = 'is-visible is-ally';
+          label = '✦ 占领星坛中';
+        } else if (altar.enemiesInside > 0) {
+          stateClass = 'is-visible';
+          label = '⚠ 敌逼星坛';
+        } else {
+          stateClass = 'is-visible is-ally';
+          label = '✦ 星渊古坛';
+        }
+        meta = `友方 ${pct}%`;
+      } else if (safeControl <= -1) {
+        if (altar.allyHeroesInside > 0) {
+          stateClass = 'is-visible';
+          label = '✦ 反推星坛';
+        } else if (safeControl <= -35) {
+          stateClass = 'is-visible is-enemy';
+          label = altar.enemiesInside > 0 ? '⚠ 敌袭星坛' : '⚠ 夜潮临坛';
+        } else {
+          stateClass = 'is-visible';
+          label = '✦ 星渊古坛';
+        }
+        meta = `夜潮 ${pct}%`;
       }
-      meta = `夜潮 ${pct}%`;
     }
     const key = `${stateClass}|${label}|${meta}`;
     if (key !== this.lastAltarChipKey) {
@@ -5872,7 +5894,9 @@ export class M0Hud {
       dismissOnboardingGuide(this.onboardingState);
       this.onboardingCompletionNotified = true;
       this.currentOnboardingWorldCue = null;
-      this.lastOnboardingKey = '';
+      this.currentOnboardingCta = null;
+      this.currentOnboardingCtaLane = null;
+      this.lastOnboardingKey = 'hidden';
       this.onboardingEl.classList.remove('is-visible');
       this.applyOnboardingSpotlight(null, null);
     }
@@ -6158,6 +6182,8 @@ export class M0Hud {
     this.towerMatrixUnitsScratch.fill(null);
     this.hudTowersScratch.length = 0;
     this.activeDoctrinesScratch.length = 0;
+    this.rebuiltTowerLabelsScratch.length = 0;
+    this.destroyedTowerLabelsScratch.length = 0;
     this.minimapTowers.length = 0;
     this.minimapHeroes.length = 0;
     this.minimapMajorUnits.length = 0;
@@ -6307,9 +6333,11 @@ export class M0Hud {
       } else {
         this.currentBeaconPos = null;
       }
-      const hp = Math.max(0, Math.ceil(beacon.hp));
-      const maxHp = Math.max(1, Math.ceil(beacon.maxHp));
-      const pct = clamp((beacon.hp / maxHp) * 100, 0, 100);
+      const rawBeaconHp = Number.isFinite(beacon.hp) ? beacon.hp : 0;
+      const rawBeaconMaxHp = Number.isFinite(beacon.maxHp) ? beacon.maxHp : 1;
+      const hp = Math.max(0, Math.ceil(rawBeaconHp));
+      const maxHp = Math.max(1, Math.ceil(rawBeaconMaxHp));
+      const pct = clamp((Math.max(0, rawBeaconHp) / maxHp) * 100, 0, 100);
       const hpText = `${hp} / ${maxHp}`;
       if (hpText !== this.lastBeaconHpText) {
         this.lastBeaconHpText = hpText;
@@ -6564,18 +6592,19 @@ export class M0Hud {
           } else {
             // Destroyed and awaiting player commission in prep
             const isPrep = view.phase === 'prep';
+            const isPrepAffordable = isPrep && canAffordRebuild;
             const isWaveLeaking = !isPrep && laneLeaking;
             const visualCode =
               (3 << 16) |
               (isPrep ? 8 : 0) |
-              (canAffordRebuild ? 4 : 0) |
+              (isPrepAffordable ? 4 : 0) |
               (hasRebuildHandler ? 2 : 0) |
               (isWaveLeaking ? 1 : 0);
             if (visualCode !== refs.lastVisualCode) {
               refs.lastVisualCode = visualCode;
-              refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
+              refs.canRebuildNow = isPrepAffordable && hasRebuildHandler;
               const classCode =
-                (3 << 8) | (isPrep ? 4 : 0) | (canAffordRebuild ? 2 : 0) | (isWaveLeaking ? 1 : 0);
+                (3 << 8) | (isPrep ? 4 : 0) | (isPrepAffordable ? 2 : 0) | (isWaveLeaking ? 1 : 0);
               if (classCode !== refs.lastClassCode) {
                 refs.lastClassCode = classCode;
                 refs.cell.classList.add('is-ruined');
@@ -6587,7 +6616,7 @@ export class M0Hud {
                   'is-lv3',
                 );
                 refs.cell.classList.toggle('is-rebuildable', isPrep);
-                refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
+                refs.cell.classList.toggle('is-affordable', isPrepAffordable);
                 refs.cell.classList.toggle('is-leaking', isWaveLeaking);
                 refs.fill.classList.remove('is-warn', 'is-low', 'is-building');
               }
@@ -6608,7 +6637,7 @@ export class M0Hud {
               }
             }
             const ruinedTitleFlags =
-              (isPrep ? 4 : 0) | (canAffordRebuild ? 2 : 0) | (isWaveLeaking ? 1 : 0);
+              (isPrep ? 4 : 0) | (isPrepAffordable ? 2 : 0) | (isWaveLeaking ? 1 : 0);
             const leakCount = isWaveLeaking ? laneStatus.leakingEnemyCount : -1;
             if (
               refs.lastTitleMode !== 3 ||
@@ -6927,8 +6956,11 @@ export class M0Hud {
           !av.contested &&
           av.allyHeroesInside > 0 &&
           av.control >= 35;
-        const altarTag =
-          av.owner === 'ally'
+        const altarTag = !av.active
+          ? view.wave < 2
+            ? '待启'
+            : '休眠'
+          : av.owner === 'ally'
             ? '共鸣'
             : av.owner === 'enemy'
               ? '失守!'
@@ -6936,17 +6968,16 @@ export class M0Hud {
                 ? '争夺'
                 : enemyCapturing
                   ? '敌袭!'
-                  : av.active
-                    ? '中立'
-                    : '待启';
+                  : '中立';
         const pillText = `星坛 ${altarTag}`;
         if (pillText !== this.lastLanePillText[lane]) {
           this.lastLanePillText[lane] = pillText;
           pill.textContent = pillText;
           pill.title = '点击或按 F2 切镜查看中轴星坛';
         }
-        const isCritical = av.owner === 'enemy' || enemyCapturing;
-        const isPressure = !isCritical && av.owner === 'neutral' && (av.contested || allyCapturing);
+        const isCritical = av.active && (av.owner === 'enemy' || enemyCapturing);
+        const isPressure =
+          av.active && !isCritical && av.owner === 'neutral' && (av.contested || allyCapturing);
         if (isPressure !== this.lastLanePillPressure[lane]) {
           this.lastLanePillPressure[lane] = isPressure;
           pill.classList.toggle('is-pressure', isPressure);
@@ -7094,16 +7125,22 @@ export class M0Hud {
       this.lastHeroName = heroName;
       this.heroNameEl.textContent = heroName;
     }
-    const heroLv = `${hero.level ?? 1}`;
+    const safeHeroLevel =
+      typeof hero.level === 'number' && Number.isFinite(hero.level) ? hero.level : 1;
+    const heroLv = `${safeHeroLevel}`;
     if (heroLv !== this.lastHeroLv) {
       this.lastHeroLv = heroLv;
       this.heroLvEl.textContent = heroLv;
     }
 
+    const safeRespawnTicks =
+      typeof hero.respawnTicks === 'number' && Number.isFinite(hero.respawnTicks)
+        ? hero.respawnTicks
+        : 0;
     const respawnText =
-      !hero.alive && hero.respawnTicks !== undefined && hero.respawnTicks > 0
-        ? `重聚 ${Math.ceil(hero.respawnTicks / SIM_TICK_RATE)}s`
-        : `Lv.${hero.level ?? 1}`;
+      !hero.alive && safeRespawnTicks > 0
+        ? `重聚 ${Math.ceil(safeRespawnTicks / SIM_TICK_RATE)}s`
+        : `Lv.${safeHeroLevel}`;
     if (respawnText !== this.lastHeroRespawn) {
       this.lastHeroRespawn = respawnText;
       this.heroRespawnEl.textContent = respawnText;
@@ -7118,9 +7155,12 @@ export class M0Hud {
       this.heroXpFillEl.style.width = xpWidth;
     }
 
-    const maxHp = Math.max(1, hero.maxHp);
-    const hp = Math.max(0, hero.hp);
-    const shield = Math.max(0, hero.shield);
+    const rawMaxHp = Number.isFinite(hero.maxHp) ? hero.maxHp : 1;
+    const rawHp = Number.isFinite(hero.hp) ? hero.hp : 0;
+    const rawShield = Number.isFinite(hero.shield) ? hero.shield : 0;
+    const maxHp = Math.max(1, rawMaxHp);
+    const hp = Math.max(0, rawHp);
+    const shield = Math.max(0, rawShield);
     const totalPool = Math.max(maxHp, hp + shield);
     const hpPct = clamp((hp / totalPool) * 100, 0, 100);
     const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
@@ -7145,8 +7185,10 @@ export class M0Hud {
       this.heroHpTextEl.textContent = hpText;
     }
 
-    const maxMana = Math.max(1, hero.maxMana);
-    const mana = Math.max(0, hero.mana);
+    const rawMaxMana = Number.isFinite(hero.maxMana) ? hero.maxMana : 1;
+    const rawMana = Number.isFinite(hero.mana) ? hero.mana : 0;
+    const maxMana = Math.max(1, rawMaxMana);
+    const mana = Math.max(0, rawMana);
     const manaPct = clamp((mana / maxMana) * 100, 0, 100);
     const manaWidth = `${(Math.round(manaPct * 2) / 2).toFixed(1)}%`;
     if (manaWidth !== this.lastHeroManaWidth) {
@@ -7390,7 +7432,10 @@ export class M0Hud {
       const isCcLocked = slotCcTicks > 0;
       const showCcOverlay = isCcLocked && !isLocked && (!onCd || slotCcTicks >= cdTicks);
 
-      const insufficientMana = hero !== null && !isFreeRecast && hero.mana < effectiveManaCost;
+      const insufficientMana =
+        hero !== null &&
+        effectiveManaCost > 0 &&
+        (!Number.isFinite(hero.mana) || hero.mana + 1e-6 < effectiveManaCost);
       const isReady = canAct && !isLocked && !onCd && !insufficientMana && !isCcLocked;
       const onCdOrLocked = onCd || isLocked;
       const isOom = canAct && !isLocked && !onCd && insufficientMana;
@@ -7478,28 +7523,34 @@ export class M0Hud {
   }
 
   private updatePhaseAnnouncements(view: SimWorldView, events: readonly SimEvent[]): void {
-    const tierNames: Readonly<Record<TowerTier, string>> = {
-      outer: '前哨塔',
-      wall: '城墙塔',
-      inner: '内城塔',
-    };
-    const towerLabel = (lane: LaneId, tier: TowerTier): string =>
-      view.activeLanes.length > 1 ? `${LANE_LABELS[lane]}${tierNames[tier]}` : tierNames[tier];
+    if (events.length === 0) {
+      // Show opening banner once on battle start
+      if (this.lastAnnouncedPhaseKey === '' && (view.phase === 'prep' || view.phase === 'wave')) {
+        this.announcePhase(view.phase, view.wave, view.activeLanes.length > 1);
+      }
+      return;
+    }
 
+    const isMultiLane = view.activeLanes.length > 1;
     // Prioritize banners within a single tick: victory/defeat hides banner; else beast_slain > boss_slain > doctrine > rebuilt > destroyed > started > phase_change > companion_fallen
-    let phaseEvent: { phase: GamePhase; wave: number } | null = null;
+    let phaseEventPhase: GamePhase | null = null;
+    let phaseEventWave = 0;
     let beastSlainSec = 0;
     let bossSlain = false;
     let fallenCompanionId: EntityId | null = null;
     let selectedDoctrineId: BattlefieldDoctrineId | null = null;
-    const rebuiltLabels: string[] = [];
-    const destroyedLabels: string[] = [];
-    let startedEvent: { label: string; cost: number; wavesLeft: number } | null = null;
+    let rebuiltLabels: string[] | null = null;
+    let destroyedLabels: string[] | null = null;
+    let hasStartedEvent = false;
+    let startedLabel = '';
+    let startedCost = 0;
+    let startedWavesLeft = 0;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'phase_change') {
-        phaseEvent = { phase: ev.phase, wave: ev.wave };
+        phaseEventPhase = ev.phase;
+        phaseEventWave = ev.wave;
       } else if (ev.type === 'beast_slain') {
         beastSlainSec = Math.max(1, Math.round(ev.buffDurationTicks / SIM_TICK_RATE));
       } else if (ev.type === 'kill') {
@@ -7515,25 +7566,34 @@ export class M0Hud {
       } else if (ev.type === 'doctrine_selected') {
         selectedDoctrineId = ev.doctrineId;
       } else if (ev.type === 'tower_rebuilt') {
-        rebuiltLabels.push(towerLabel(ev.lane, ev.tier));
+        if (rebuiltLabels === null) {
+          rebuiltLabels = this.rebuiltTowerLabelsScratch;
+          rebuiltLabels.length = 0;
+        }
+        rebuiltLabels.push(formatTowerAnnouncementLabel(isMultiLane, ev.lane, ev.tier));
       } else if (ev.type === 'tower_destroyed') {
-        destroyedLabels.push(towerLabel(ev.lane, ev.tier));
+        if (destroyedLabels === null) {
+          destroyedLabels = this.destroyedTowerLabelsScratch;
+          destroyedLabels.length = 0;
+        }
+        destroyedLabels.push(formatTowerAnnouncementLabel(isMultiLane, ev.lane, ev.tier));
       } else if (ev.type === 'tower_rebuild_started') {
-        startedEvent = {
-          label: towerLabel(ev.lane, ev.tier),
-          cost: ev.cost,
-          wavesLeft: ev.wavesLeft,
-        };
+        hasStartedEvent = true;
+        startedLabel = formatTowerAnnouncementLabel(isMultiLane, ev.lane, ev.tier);
+        startedCost = ev.cost;
+        startedWavesLeft = ev.wavesLeft;
       }
     }
 
-    if (phaseEvent) {
-      if (phaseEvent.phase === 'victory' || phaseEvent.phase === 'defeat') {
-        this.lastAnnouncedPhaseKey = `${phaseEvent.phase}:${phaseEvent.wave}`;
+    if (phaseEventPhase !== null) {
+      if (phaseEventPhase === 'victory' || phaseEventPhase === 'defeat') {
+        this.lastAnnouncedPhaseKey = `${phaseEventPhase}:${phaseEventWave}`;
+        if (rebuiltLabels !== null) rebuiltLabels.length = 0;
+        if (destroyedLabels !== null) destroyedLabels.length = 0;
         this.hideBanner();
         return;
       }
-      this.lastAnnouncedPhaseKey = `${phaseEvent.phase}:${phaseEvent.wave}`;
+      this.lastAnnouncedPhaseKey = `${phaseEventPhase}:${phaseEventWave}`;
     }
 
     if (beastSlainSec > 0) {
@@ -7545,41 +7605,41 @@ export class M0Hud {
       );
     } else if (bossSlain && (view.phase === 'wave' || view.phase === 'prep')) {
       const clearedWave =
-        phaseEvent?.phase === 'prep' ? Math.max(1, phaseEvent.wave - 1) : view.wave;
+        phaseEventPhase === 'prep' ? Math.max(1, phaseEventWave - 1) : view.wave;
       const bossSub =
-        phaseEvent?.phase === 'prep'
-          ? `第 ${clearedWave} 波首领伏诛 · 转入第 ${phaseEvent.wave} 波备战整备`
+        phaseEventPhase === 'prep'
+          ? `第 ${clearedWave} 波首领伏诛 · 转入第 ${phaseEventWave} 波备战整备`
           : `第 ${clearedWave} 波首领伏诛 · 继续清缴残余夜潮`;
       this.showBanner('★ 里程碑首领已斩杀！', bossSub, 3200);
     } else if (selectedDoctrineId !== null) {
       const docCfg = getDoctrineConfig(selectedDoctrineId);
       this.showBanner(`✦ 军策激活 · ${docCfg.label}`, docCfg.summary, 3000);
-    } else if (rebuiltLabels.length > 0) {
+    } else if (rebuiltLabels !== null && rebuiltLabels.length > 0) {
       this.showBanner(
         `${rebuiltLabels.join('、')}重建完成！`,
         `第 ${view.wave} 波防线重燃 · 满血恢复运转`,
         3000,
       );
-    } else if (destroyedLabels.length > 0) {
+    } else if (destroyedLabels !== null && destroyedLabels.length > 0) {
       this.showBanner(
         `${destroyedLabels.join('、')}失守！防线缺口`,
         `注意该路漏兵！备战期可花费 ${this.rebuildCost}g 启动重建（2 波后完工）`,
         3400,
         true,
       );
-    } else if (startedEvent !== null) {
+    } else if (hasStartedEvent) {
       this.showBanner(
-        `${startedEvent.label}开工重建`,
-        `已投入 ${startedEvent.cost}g · 再过 ${startedEvent.wavesLeft} 波自动完工`,
+        `${startedLabel}开工重建`,
+        `已投入 ${startedCost}g · 再过 ${startedWavesLeft} 波自动完工`,
         2800,
       );
-    } else if (phaseEvent) {
-      if (phaseEvent.phase === 'wave') {
-        this.showBanner(`第 ${phaseEvent.wave} 波 · 夜潮来袭`, '守住防御塔与烽火台', 2600);
-      } else if (phaseEvent.phase === 'prep') {
+    } else if (phaseEventPhase !== null) {
+      if (phaseEventPhase === 'wave') {
+        this.showBanner(`第 ${phaseEventWave} 波 · 夜潮来袭`, '守住防御塔与烽火台', 2600);
+      } else if (phaseEventPhase === 'prep') {
         this.showBanner(
-          `第 ${phaseEvent.wave} 波 · 备战阶段`,
-          this.getPrepBannerSubtitle(phaseEvent.wave, view.activeLanes.length > 1),
+          `第 ${phaseEventWave} 波 · 备战阶段`,
+          this.getPrepBannerSubtitle(phaseEventWave, isMultiLane),
           2600,
         );
       }
@@ -7601,9 +7661,16 @@ export class M0Hud {
       );
     }
 
+    if (rebuiltLabels !== null) {
+      rebuiltLabels.length = 0;
+    }
+    if (destroyedLabels !== null) {
+      destroyedLabels.length = 0;
+    }
+
     // Show opening banner once on battle start
     if (this.lastAnnouncedPhaseKey === '' && (view.phase === 'prep' || view.phase === 'wave')) {
-      this.announcePhase(view.phase, view.wave, view.activeLanes.length > 1);
+      this.announcePhase(view.phase, view.wave, isMultiLane);
     }
   }
 
@@ -8401,8 +8468,8 @@ export class M0Hud {
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       if (u.id === view.beaconId) {
-        beaconHp = Math.max(0, Math.ceil(u.hp));
-        beaconMaxHp = Math.max(1, Math.ceil(u.maxHp));
+        beaconHp = Math.max(0, Math.ceil(Number.isFinite(u.hp) ? u.hp : 0));
+        beaconMaxHp = Math.max(1, Math.ceil(Number.isFinite(u.maxHp) ? u.maxHp : 1));
       } else if (u.kind === 'tower' && u.lane) {
         laneTotal[u.lane] += 1;
         if (u.alive) {
@@ -8522,7 +8589,7 @@ export class M0Hud {
     spotlight: OnboardingSpotlightKind,
     lane: LaneId | null,
   ): void {
-    const key = `${spotlight ?? 'none'}:${lane ?? ''}`;
+    const key = spotlight === null ? 'none:' : `${spotlight}:${lane ?? ''}`;
     if (key === this.lastOnboardingSpotlightKey) {
       return;
     }
@@ -8549,6 +8616,19 @@ export class M0Hud {
     damagedTower: UnitState | null,
   ): void {
     this.lastObservedWave = view.wave;
+    if (this.onboardingState.dismissed) {
+      if (this.lastOnboardingKey === 'hidden') {
+        return;
+      }
+      this.lastOnboardingKey = 'hidden';
+      this.currentOnboardingWorldCue = null;
+      this.currentOnboardingCta = null;
+      this.currentOnboardingCtaLane = null;
+      this.onboardingEl.classList.remove('is-visible');
+      this.applyOnboardingSpotlight(null, null);
+      return;
+    }
+
     updateOnboardingFromWorld(this.onboardingState, view, events, playerHero, alerts);
     // Only trigger the Wave 2 repair tutorial when a tower has meaningful damage (>=100 HP or <=92%),
     // so a tiny stray-shot scratch never baits a new player into spending 60g prematurely.
@@ -8573,23 +8653,28 @@ export class M0Hud {
 
     this.applyOnboardingSpotlight(vm.visible ? vm.spotlight : null, vm.spotlightLane);
 
+    if (!vm.visible) {
+      if (this.lastOnboardingKey !== 'hidden') {
+        this.lastOnboardingKey = 'hidden';
+        this.onboardingEl.classList.remove('is-visible');
+        this.currentOnboardingCta = null;
+        this.currentOnboardingCtaLane = null;
+      }
+      return;
+    }
+
     let stepKey = '';
     for (let i = 0; i < vm.steps.length; i++) {
       const s = vm.steps[i];
       stepKey += `|${s.id}:${s.completed ? '1' : '0'}:${s.text}:${s.keyHint ?? ''}`;
     }
-    const nextKey = `${vm.visible ? '1' : '0'}|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.subtitle ?? ''}|${vm.progressText}|${vm.ctaLabel ?? ''}|${vm.ctaLane ?? ''}${stepKey}`;
+    const nextKey = `1|${vm.collapsed ? '1' : '0'}|${vm.completedAll ? '1' : '0'}|${vm.stageWave}|${vm.badge}|${vm.title}|${vm.subtitle ?? ''}|${vm.progressText}|${vm.ctaLabel ?? ''}|${vm.ctaLane ?? ''}${stepKey}`;
     if (nextKey === this.lastOnboardingKey) {
       return;
     }
     this.lastOnboardingKey = nextKey;
 
-    this.onboardingEl.classList.toggle('is-visible', vm.visible);
-    if (!vm.visible) {
-      this.currentOnboardingCta = null;
-      this.currentOnboardingCtaLane = null;
-      return;
-    }
+    this.onboardingEl.classList.add('is-visible');
 
     this.onboardingEl.dataset.stageWave = String(vm.stageWave);
     this.onboardingEl.classList.toggle('is-collapsed', vm.collapsed);
@@ -8858,16 +8943,17 @@ export class M0Hud {
       const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
       const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
       const av = this.currentAltarView;
-      const altarColor =
-        av?.owner === 'ally'
+      const altarColor = !av?.active
+        ? '#d6b36a'
+        : av.owner === 'ally'
           ? '#3de09a'
-          : av?.owner === 'enemy'
+          : av.owner === 'enemy'
             ? '#ff3b5c'
-            : av?.contested
+            : av.contested
               ? '#f5c443'
-              : av && av.control > 0
+              : av.control > 0
                 ? '#6ee7b7'
-                : av && av.control < 0
+                : av.control < 0
                   ? '#ff6b86'
                   : '#d6b36a';
       ctx.strokeStyle = altarColor;

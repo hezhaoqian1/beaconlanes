@@ -3477,4 +3477,367 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       hud.destroy();
     });
   });
+
+  it('[R12-P1] gates Altar chip, top-left F2 pill, and minimap styling on altar.active during dormant prep/endgame and restores active display when active=true', () => {
+    const twinWorld = new SimWorld({
+      seed: 20261291,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+    const baseView = twinWorld.getWorldView();
+    const baseAltar = twinWorld.getAltarView()!;
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const strokes: string[] = [];
+      const fills: string[] = [];
+      let strokeStyle = '';
+      let fillStyle = '';
+      const mockCtx = {
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: string) {
+          strokeStyle = v;
+        },
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: string) {
+          fillStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        save: () => {},
+        restore: () => {},
+        setTransform: () => {},
+        clearRect: () => {},
+        fillRect: () => {},
+        strokeRect: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        fill: () => {
+          fills.push(fillStyle);
+        },
+        stroke: () => {
+          strokes.push(strokeStyle);
+        },
+        setLineDash: () => {},
+      };
+      (hud as unknown as { minimapCtx: unknown }).minimapCtx = mockCtx;
+
+      const altarChip = body.findFirst((el) => el.classList.contains('bl-hud-altar-chip'))!;
+      const altarLabel = altarChip.children[0];
+      const altarMeta = body.findFirst((el) => el.classList.contains('bl-hud-altar-meta'))!;
+      const midPill = body.findFirst(
+        (el) => el.classList.contains('bl-hud-lane-pill') && el.dataset.lane === 'mid',
+      )!;
+      expect(altarChip).not.toBeNull();
+      expect(altarMeta).not.toBeNull();
+      expect(midPill).not.toBeNull();
+
+      const drawTwoFrames = (view: SimWorldView): void => {
+        strokes.length = 0;
+        fills.length = 0;
+        hud.update(view, []);
+        hud.update({ ...view, tick: view.tick + 1 }, []);
+      };
+
+      // 1. Wave 3 calm prep with stale enemy capture & frozen 900t buff -> strictly dormant across chip, F2 pill & minimap
+      const prepW3View: SimWorldView = { ...baseView, wave: 3, phase: 'prep', tick: 200 };
+      hud.setAltarView({
+        ...baseAltar,
+        active: false,
+        owner: 'enemy',
+        control: -100,
+        contested: false,
+        buffRemainingTicks: 900,
+        buffTotalTicks: 1320,
+        enemiesInside: 2,
+        enemyCaptures: 1,
+      });
+      drawTwoFrames(prepW3View);
+
+      expect(altarChip.classList.contains('is-visible')).toBe(true);
+      expect(altarChip.classList.contains('is-enemy')).toBe(false);
+      expect(altarChip.classList.contains('is-ally')).toBe(false);
+      expect(altarChip.classList.contains('is-contested')).toBe(false);
+      expect(altarLabel.textContent).toBe('✦ 星渊古坛');
+      expect(altarMeta.textContent).toBe('备战休眠');
+      expect(midPill.textContent).toBe('星坛 休眠');
+      expect(midPill.classList.contains('is-critical')).toBe(false);
+      expect(midPill.classList.contains('is-pressure')).toBe(false);
+      expect(strokes).toContain('#d6b36a');
+      expect(fills).toContain('#d6b36a');
+      expect(strokes).not.toContain('#ff3b5c');
+      expect(fills).not.toContain('#ff3b5c');
+
+      // 2. Wave 3 calm prep with stale ally capture & frozen 900t buff -> still strictly dormant
+      hud.setAltarView({
+        ...baseAltar,
+        active: false,
+        owner: 'ally',
+        control: 100,
+        contested: false,
+        buffRemainingTicks: 900,
+        buffTotalTicks: 1320,
+        allyHeroesInside: 1,
+        allyCaptures: 1,
+      });
+      drawTwoFrames({ ...prepW3View, tick: 210 });
+
+      expect(altarChip.classList.contains('is-ally')).toBe(false);
+      expect(altarLabel.textContent).toBe('✦ 星渊古坛');
+      expect(altarMeta.textContent).toBe('备战休眠');
+      expect(midPill.textContent).toBe('星坛 休眠');
+      expect(midPill.classList.contains('is-critical')).toBe(false);
+      expect(midPill.classList.contains('is-pressure')).toBe(false);
+      expect(strokes).toContain('#d6b36a');
+      expect(strokes).not.toContain('#3de09a');
+      expect(fills).not.toContain('#3de09a');
+
+      // 3. Wave 1 prep with inactive altar shows W1 dormant labels ('W2 开启争夺' / '星坛 待启')
+      drawTwoFrames({ ...baseView, wave: 1, phase: 'prep', tick: 220 });
+      expect(altarMeta.textContent).toBe('W2 开启争夺');
+      expect(midPill.textContent).toBe('星坛 待启');
+      expect(midPill.classList.contains('is-critical')).toBe(false);
+      expect(midPill.classList.contains('is-pressure')).toBe(false);
+
+      // 4. Active Wave 3 enemy capture restores owned/buff chip, critical F2 pill, and crimson minimap styling
+      const waveW3View: SimWorldView = { ...baseView, wave: 3, phase: 'wave', tick: 230 };
+      hud.setAltarView({
+        ...baseAltar,
+        active: true,
+        owner: 'enemy',
+        control: -100,
+        contested: false,
+        buffRemainingTicks: 900,
+        buffTotalTicks: 1320,
+        enemiesInside: 2,
+        enemyCaptures: 1,
+      });
+      drawTwoFrames(waveW3View);
+
+      expect(altarChip.classList.contains('is-enemy')).toBe(true);
+      expect(altarLabel.textContent).toBe('⚠ 夜潮蚀坛');
+      expect(altarMeta.textContent).toBe('敌潮狂涌 15s');
+      expect(midPill.textContent).toBe('星坛 失守!');
+      expect(midPill.classList.contains('is-critical')).toBe(true);
+      expect(midPill.classList.contains('is-pressure')).toBe(false);
+      expect(strokes).toContain('#ff3b5c');
+      expect(fills).toContain('#ff3b5c');
+
+      // 5. Active Wave 3 ally capture restores resonance chip, calm F2 pill, and emerald minimap styling
+      hud.setAltarView({
+        ...baseAltar,
+        active: true,
+        owner: 'ally',
+        control: 100,
+        contested: false,
+        buffRemainingTicks: 900,
+        buffTotalTicks: 1320,
+        allyHeroesInside: 1,
+        allyCaptures: 1,
+      });
+      drawTwoFrames({ ...waveW3View, tick: 240 });
+
+      expect(altarChip.classList.contains('is-ally')).toBe(true);
+      expect(altarLabel.textContent).toBe('✦ 星坛共鸣');
+      expect(altarMeta.textContent).toBe('友军增益 15s');
+      expect(midPill.textContent).toBe('星坛 共鸣');
+      expect(midPill.classList.contains('is-critical')).toBe(false);
+      expect(midPill.classList.contains('is-pressure')).toBe(false);
+      expect(strokes).toContain('#3de09a');
+      expect(fills).toContain('#3de09a');
+
+      hud.destroy();
+    });
+  });
+
+  it('[R12-P2] hardens NaN Beacon/Hero/Skill-OOM/EndModal displays, skips mid-wave Mode-3 ruined tower classList churn, and short-circuits dismissed onboarding/empty announcements', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const midOuterTower = baseView.units.find(
+      (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body, undefined, { onRebuildTower: () => {} });
+      const beaconBlock = body.findFirst((el) => el.classList.contains('bl-hud-beacon-block'))!;
+      const beaconHpText = beaconBlock.children[0].children[1];
+      const beaconHpFill = beaconBlock.findFirst((el) =>
+        el.classList.contains('bl-hud-beacon-fill'),
+      )!;
+      const heroMeterTexts = body.findAll((el) => el.classList.contains('bl-hud-meter-text'));
+      const heroHpText = heroMeterTexts[0];
+      const heroManaText = heroMeterTexts[1];
+      const heroHpFill = body.findFirst((el) => el.classList.contains('bl-hud-meter-hp'))!;
+      const heroShieldFill = body.findFirst((el) => el.classList.contains('bl-hud-meter-shield'))!;
+      const heroManaFill = body.findFirst((el) => el.classList.contains('bl-hud-meter-mana'))!;
+      const heroLvEl = body.findFirst((el) => el.classList.contains('bl-hud-hero-lv'))!;
+      const heroRespawnEl = body.findFirst((el) => el.classList.contains('bl-hud-hero-respawn'))!;
+      const skillQ = body.findFirst((el) => el.dataset.testid === 'hud-skill-q')!;
+      const skillW = body.findFirst((el) => el.dataset.testid === 'hud-skill-w')!;
+      const modalMetaEl = body.findFirst((el) => el.classList.contains('bl-hud-modal-meta'))!;
+      const towerRows = body.findAll((el) => el.classList.contains('bl-hud-tower-row'));
+      const midOuterCell = towerRows[1].findAll((el) => el.classList.contains('bl-hud-tower-cell'))[0];
+      const midOuterFill = midOuterCell.findFirst((el) => el.classList.contains('bl-hud-tower-fill'))!;
+      const midOuterText = midOuterCell.findFirst((el) =>
+        el.classList.contains('bl-hud-tower-cell-text'),
+      )!;
+      const bannerEl = body.findFirst((el) => el.classList.contains('bl-hud-banner'))!;
+      const onboardingEl = body.findFirst((el) => el.dataset.testid === 'onboarding-card')!;
+
+      // 1. Non-finite (NaN) Beacon & Hero stats emit zero 'NaN' and mark mana-cost skills OOM (NOT is-ready)
+      const nanCombatView: SimWorldView = {
+        ...baseView,
+        phase: 'wave',
+        wave: 2,
+        tick: 120,
+        units: baseView.units.map((u) => {
+          if (u.id === baseView.beaconId) {
+            return { ...u, hp: Number.NaN, maxHp: Number.NaN };
+          }
+          if (u.id === baseView.playerHeroId) {
+            return {
+              ...u,
+              alive: true,
+              level: Number.NaN,
+              respawnTicks: Number.NaN,
+              hp: Number.NaN,
+              maxHp: Number.NaN,
+              shield: Number.NaN,
+              mana: Number.NaN,
+              maxMana: Number.NaN,
+              skillRanks: { Q: 1, W: 1, E: 1, R: 1 },
+              skillCooldownTicks: { Q: 0, W: 0, E: 0, R: 0 },
+              statuses: [],
+            };
+          }
+          return u;
+        }),
+      };
+      hud.update(nanCombatView, []);
+
+      expect(beaconHpText.textContent).toBe('0 / 1');
+      expect(beaconHpText.textContent).not.toContain('NaN');
+      expect(beaconHpFill.style.width).toBe('0.0%');
+
+      expect(heroLvEl.textContent).toBe('1');
+      expect(heroRespawnEl.textContent).toBe('Lv.1');
+      expect(heroHpText.textContent).toBe('0 / 1');
+      expect(heroHpText.textContent).not.toContain('NaN');
+      expect(heroHpFill.style.width).toBe('0.0%');
+      expect(heroShieldFill.style.width).toBe('0.0%');
+      expect(heroManaText.textContent).toBe('0 / 1');
+      expect(heroManaText.textContent).not.toContain('NaN');
+      expect(heroManaFill.style.width).toBe('0.0%');
+
+      // Parity with BattleScene.ts:2141 -> NaN mana marks mana-cost skills OOM and NOT ready
+      expect(skillQ.classList.contains('is-oom')).toBe(true);
+      expect(skillQ.classList.contains('is-ready')).toBe(false);
+      expect(skillW.classList.contains('is-oom')).toBe(true);
+      expect(skillW.classList.contains('is-ready')).toBe(false);
+
+      // Zero-cost free recast remains ready even when hero.mana is NaN
+      hud.setSkillSlotOverride('Q', true, '免费二段');
+      hud.update({ ...nanCombatView, tick: 121 }, []);
+      expect(skillQ.classList.contains('is-oom')).toBe(false);
+      expect(skillQ.classList.contains('is-ready')).toBe(true);
+      hud.setSkillSlotOverride('Q', false);
+
+      // Opening banner still fired on empty events[] frame 1
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+
+      // 2. End Modal Beacon HP with NaN emits zero 'NaN'
+      hud.update({ ...nanCombatView, phase: 'defeat', tick: 122 }, []);
+      expect(modalMetaEl.textContent).toContain('烽火台 0/1');
+      expect(modalMetaEl.textContent).not.toContain('NaN');
+
+      // 3. Mode 3 ruined tower crossing rebuildCost (180g) mid-wave performs 0 redundant classList/title writes
+      const makeRuinedWaveView = (tick: number, gold: number, phase: SimWorldView['phase']): SimWorldView => ({
+        ...baseView,
+        phase,
+        wave: 3,
+        tick,
+        economy: { ...baseView.economy, gold },
+        units: baseView.units.map((u) =>
+          u.id === midOuterTower.id
+            ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 }
+            : u,
+        ),
+      });
+
+      hud.update(makeRuinedWaveView(200, 120, 'wave'), []);
+      expect(midOuterCell.classList.contains('is-ruined')).toBe(true);
+      expect(midOuterCell.classList.contains('is-rebuildable')).toBe(false);
+      expect(midOuterCell.classList.contains('is-affordable')).toBe(false);
+      expect(midOuterText.textContent).toBe('缺口');
+
+      const ruinedCellClassWrites = midOuterCell.classList.writes;
+      const ruinedFillClassWrites = midOuterFill.classList.writes;
+      const ruinedTitleWrites = midOuterCell.titleWrites;
+      const ruinedTextWrites = midOuterText.textContentWrites;
+
+      // Cross 180g threshold up and down repeatedly during active wave -> strictly 0 DOM churn
+      hud.update(makeRuinedWaveView(201, 220, 'wave'), []);
+      hud.update(makeRuinedWaveView(202, 150, 'wave'), []);
+      hud.update(makeRuinedWaveView(203, 360, 'wave'), []);
+      expect(midOuterCell.classList.writes).toBe(ruinedCellClassWrites);
+      expect(midOuterFill.classList.writes).toBe(ruinedFillClassWrites);
+      expect(midOuterCell.titleWrites).toBe(ruinedTitleWrites);
+      expect(midOuterText.textContentWrites).toBe(ruinedTextWrites);
+
+      // Entering prep with gold >= 180g immediately lights rebuildable + affordable
+      hud.update(makeRuinedWaveView(204, 220, 'prep'), []);
+      expect(midOuterCell.classList.contains('is-rebuildable')).toBe(true);
+      expect(midOuterCell.classList.contains('is-affordable')).toBe(true);
+      expect(midOuterText.textContent).toBe('建180g');
+
+      // 4. Dismissed onboarding fast-path keeps lastOnboardingKey === 'hidden' with 0 writes across ticks
+      hud.setOnboardingInitiallyDismissed(true);
+      const onboardClassWrites0 = onboardingEl.classList.writes;
+      hud.update(makeRuinedWaveView(205, 220, 'wave'), []);
+      hud.update(makeRuinedWaveView(206, 220, 'wave'), []);
+      expect((hud as unknown as { lastOnboardingKey: string }).lastOnboardingKey).toBe('hidden');
+      expect(onboardingEl.classList.writes).toBe(onboardClassWrites0);
+
+      // 5. Tower announcement banners use hoisted tier labels and clear scratch arrays cleanly
+      hud.update(makeRuinedWaveView(207, 220, 'wave'), [
+        {
+          type: 'tower_destroyed',
+          tick: 207,
+          towerId: midOuterTower.id,
+          lane: 'mid',
+          tier: 'outer',
+          pos: midOuterTower.pos,
+        },
+      ]);
+      expect(bannerEl.children[0].textContent).toBe('中路前哨塔失守！防线缺口');
+      hud.update(makeRuinedWaveView(208, 220, 'prep'), [
+        {
+          type: 'tower_rebuilt',
+          tick: 208,
+          towerId: midOuterTower.id,
+          lane: 'mid',
+          tier: 'outer',
+          pos: midOuterTower.pos,
+        },
+      ]);
+      expect(bannerEl.children[0].textContent).toBe('中路前哨塔重建完成！');
+      const hudScratch = hud as unknown as {
+        rebuiltTowerLabelsScratch: string[];
+        destroyedTowerLabelsScratch: string[];
+      };
+      expect(hudScratch.destroyedTowerLabelsScratch).toHaveLength(0);
+      expect(hudScratch.rebuiltTowerLabelsScratch).toHaveLength(0);
+
+      hud.destroy();
+    });
+  });
 });

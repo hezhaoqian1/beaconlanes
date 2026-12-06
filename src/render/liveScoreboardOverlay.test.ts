@@ -3629,4 +3629,149 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       }
     });
   });
+
+  it('[R12-P1 & P2] gates dormant prep/victory Altar status on altar.active and sanitizes NaN liveTower.hp to finite hpPct=0 with zero NaN text', () => {
+    const twinWorld = new SimWorld({
+      seed: 20261292,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      companionLanes: ['left', 'right'],
+    });
+    const baseView = twinWorld.getReadOnlyWorldView();
+    const report = twinWorld.getMatchSummary();
+    const baseAltar = twinWorld.getAltarView()!;
+
+    // 1. Dormant Wave 3 prep with stale ally/enemy capture & frozen 600t buff shows dormant copy (never '星坛共鸣 · 余 10s' / '夜潮蚀坛 · 余 10s')
+    const prepW3View = { ...baseView, wave: 3, phase: 'prep' as const };
+    const dormantAllyAltar = {
+      ...baseAltar,
+      active: false,
+      owner: 'ally' as const,
+      control: 100,
+      contested: false,
+      buffRemainingTicks: 600,
+      buffTotalTicks: 1320,
+      allyCaptures: 1,
+      enemyCaptures: 0,
+    };
+    const dormantEnemyAltar = {
+      ...baseAltar,
+      active: false,
+      owner: 'enemy' as const,
+      control: -100,
+      contested: false,
+      buffRemainingTicks: 600,
+      buffTotalTicks: 1320,
+      allyCaptures: 0,
+      enemyCaptures: 1,
+    };
+
+    const prepAllyVm = buildLiveScoreboardViewModel(prepW3View, report, dormantAllyAltar);
+    expect(prepAllyVm.altar!.statusLabel).toBe('备战休整 · 开波争夺');
+    expect(prepAllyVm.altar!.buffRemainingSec).toBe(0);
+    expect(prepAllyVm.altar!.control).toBe(0);
+    expect(prepAllyVm.altar!.allyCaptures).toBe(1);
+
+    const prepEnemyVm = buildLiveScoreboardViewModel(prepW3View, report, dormantEnemyAltar);
+    expect(prepEnemyVm.altar!.statusLabel).toBe('备战休整 · 开波争夺');
+    expect(prepEnemyVm.altar!.buffRemainingSec).toBe(0);
+    expect(prepEnemyVm.altar!.control).toBe(0);
+    expect(prepEnemyVm.altar!.enemyCaptures).toBe(1);
+
+    // 2. Dormant victory / defeat with stale capture shows '战局已结', while W1 prep shows '第 2 波开启争夺'
+    const victoryVm = buildLiveScoreboardViewModel(
+      { ...baseView, wave: 5, phase: 'victory' as const },
+      report,
+      dormantAllyAltar,
+    );
+    expect(victoryVm.altar!.statusLabel).toBe('战局已结');
+    expect(victoryVm.altar!.buffRemainingSec).toBe(0);
+
+    const defeatVm = buildLiveScoreboardViewModel(
+      { ...baseView, wave: 5, phase: 'defeat' as const },
+      report,
+      dormantEnemyAltar,
+    );
+    expect(defeatVm.altar!.statusLabel).toBe('战局已结');
+
+    const w1DormantVm = buildLiveScoreboardViewModel(
+      { ...baseView, wave: 1, phase: 'prep' as const },
+      report,
+      dormantAllyAltar,
+    );
+    expect(w1DormantVm.altar!.statusLabel).toBe('第 2 波开启争夺');
+
+    // 3. Active Wave 3 wave restores owned buff countdowns cleanly
+    const activeWaveView = { ...baseView, wave: 3, phase: 'wave' as const };
+    const activeAllyVm = buildLiveScoreboardViewModel(activeWaveView, report, {
+      ...dormantAllyAltar,
+      active: true,
+    });
+    expect(activeAllyVm.altar!.statusLabel).toBe('星坛共鸣 · 余 10s');
+    expect(activeAllyVm.altar!.buffRemainingSec).toBe(10);
+
+    const activeEnemyVm = buildLiveScoreboardViewModel(activeWaveView, report, {
+      ...dormantEnemyAltar,
+      active: true,
+    });
+    expect(activeEnemyVm.altar!.statusLabel).toBe('夜潮蚀坛 · 余 10s');
+    expect(activeEnemyVm.altar!.buffRemainingSec).toBe(10);
+
+    // 4. Non-finite liveTower.hp = NaN (and NaN maxHp / Beacon HP) yields finite hpPct === 0 with zero 'NaN' in DOM
+    const nanTowerView = {
+      ...prepW3View,
+      units: prepW3View.units.map((u) => {
+        if (u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer') {
+          return { ...u, alive: true, hp: Number.NaN };
+        }
+        if (u.kind === 'tower' && u.lane === 'right' && u.towerTier === 'outer') {
+          return { ...u, alive: true, hp: Number.NaN, maxHp: Number.NaN };
+        }
+        if (u.id === prepW3View.beaconId) {
+          return { ...u, hp: Number.NaN, maxHp: Number.NaN };
+        }
+        return u;
+      }),
+    };
+    const nanVm = buildLiveScoreboardViewModel(nanTowerView, report, dormantEnemyAltar);
+    const leftOuter = nanVm.lanes.find((l) => l.lane === 'left')!.tiers.find((t) => t.tier === 'outer')!;
+    const rightOuter = nanVm.lanes.find((l) => l.lane === 'right')!.tiers.find((t) => t.tier === 'outer')!;
+    expect(leftOuter.state).toBe('alive');
+    expect(leftOuter.hpPct).toBe(0);
+    expect(Number.isFinite(leftOuter.hpPct)).toBe(true);
+    expect(rightOuter.hpPct).toBe(0);
+    expect(nanVm.header.beaconHp).toBe(0);
+    expect(nanVm.header.beaconMaxHp).toBe(1);
+    expect(nanVm.header.beaconPct).toBe(0);
+
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.toggle(nanTowerView, report, dormantEnemyAltar);
+        const altarCard = body.findFirst((el) => el.dataset.testid === 'live-scoreboard-altar')!;
+        expect(altarCard).not.toBeNull();
+        expect(altarCard.classList.contains('is-enemy')).toBe(false);
+        expect(altarCard.classList.contains('is-ally')).toBe(false);
+        expect(altarCard.classList.contains('is-contested')).toBe(false);
+        const altarBadge = altarCard.findFirst((el) => el.classList.contains('bl-sb-altar-badge'))!;
+        expect(altarBadge.textContent).toBe('备战休整 · 开波争夺');
+
+        const allNodes = body.findAll(() => true);
+        expect(allNodes.every((el) => !el.textContent.includes('NaN'))).toBe(true);
+        expect(allNodes.every((el) => el.innerHTMLWrites === 0)).toBe(true);
+
+        // Switching to active wave lights ally styling & countdown in place
+        overlay.update(
+          { ...activeWaveView, tick: nanTowerView.tick + LIVE_SCOREBOARD_REFRESH_TICKS },
+          report,
+          { ...dormantAllyAltar, active: true },
+        );
+        expect(altarCard.classList.contains('is-ally')).toBe(true);
+        expect(altarBadge.textContent).toBe('星坛共鸣 · 余 10s');
+      } finally {
+        overlay.destroy();
+      }
+    });
+  });
 });
