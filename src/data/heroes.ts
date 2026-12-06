@@ -1078,7 +1078,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         targetType: 'point',
         summary: '抛出明灯照亮区域，治疗范围内友军英雄与小兵（低血目标 +30%）并伤害减速敌军。',
         detail:
-          '向 380 码内目标点抛出明灯照亮半径 195 码区域，治疗范围内友方英雄与我方小兵（生命值低于 40% 的目标治疗量 +30%），同时对范围内敌军造成等额 72% 的魔法伤害并减速 25% 持续 2 秒。',
+          '向 380 码内目标点抛出明灯照亮半径 195 码区域，治疗范围内友方英雄与我方小兵（生命值低于 40% 的目标治疗量 +30%），同时对范围内敌军造成等额 90% 的魔法伤害并减速 25% 持续 2 秒。',
         whenToCast:
           '我方英雄或兵线血量低于 40% 且与敌兵交火扎堆时，同时吃满 +30% 低血治疗与减速伤敌。',
         whenNotToCast:
@@ -1138,7 +1138,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
         duration: [4.0, 4.0],
         damageType: 'magic',
         baseValues: [75, 130],
-        apRatio: 0.45,
+        apRatio: 0.8,
         upgradeNote: '2/9 级强化：提升通道灼光伤害并缩短冷却时间。',
       },
       R: {

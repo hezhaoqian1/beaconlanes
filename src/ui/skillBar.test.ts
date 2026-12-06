@@ -518,8 +518,8 @@ describe('SkillBar view model & procedural SVG icons', () => {
     expect(lkRTooltip).toContain('当前 1 阶约 175');
 
     const lkETooltip = renderSkillBarTooltipHtml(lkVm, 'E');
-    expect(lkETooltip).toContain('魔法伤害：75 / 130 + 45% 法强');
-    expect(lkETooltip).toContain('当前 1 阶约 120（税前）');
+    expect(lkETooltip).toContain('魔法伤害：75 / 130 + 80% 法强');
+    expect(lkETooltip).toContain('当前 1 阶约 155（税前）');
 
     // 遍历全部 6 英雄 × 4 主动技能：每张浮卡均渲染数值公式，零 NaN、零裸小数 0.03
     for (const hero of HERO_LIST) {
@@ -1055,7 +1055,7 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.setTooltipSlot('W');
       expect(tooltipEl.innerHTML).toContain('当前 2 阶约 344（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
 
-      // 灯语者 Q 双效（治疗 + 72% 对敌魔伤）与多段/持续/二爆技能口径
+      // 灯语者 Q 双效（治疗 + 90% 对敌魔伤）与多段/持续/二爆技能口径
       const lkQFormula = formatSkillFormula(HERO_MAP.lanternkeeper.skills.Q, {
         rank: 2,
         unlocked: true,
@@ -1064,9 +1064,9 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
         maxHp: 800,
       });
       expect(lkQFormula.formulaText).toBe(
-        '治疗：64 / 96 / 132 + 65% 法强（低血治疗+30% · 对敌72%魔伤）',
+        '治疗：64 / 96 / 132 + 65% 法强（低血治疗+30% · 对敌90%魔伤）',
       );
-      expect(lkQFormula.estimateText).toBe('当前 2 阶约 161（低血约 209 · 对敌 116 税前魔伤）');
+      expect(lkQFormula.estimateText).toBe('当前 2 阶约 161（低血约 209 · 对敌 145 税前魔伤）');
 
       expect(formatSkillFormula(HERO_MAP.windplume.skills.Q).formulaText).toContain(
         '（单箭最多穿透3敌 · 5箭贴脸最高 2.4×）',
@@ -1247,10 +1247,10 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       },
     )!;
 
-    // 被动「守望余辉」公式（28 + 5*12 + 0.30*100 = 118）
+    // 被动「守望余辉」公式（28 + 5*12 + 0.50*100 = 138）
     const pHtml = renderSkillBarTooltipHtml(lkActiveVm, 'P');
-    expect(pHtml).toContain('魔法伤害：28 + 5×等级 + 30% 法强（光尘普攻 · 友军+8%增伤 · 3s +15%移速/+6回蓝）');
-    expect(pHtml).toContain('当前 Lv.12 约 118（税前）');
+    expect(pHtml).toContain('魔法伤害：28 + 5×等级 + 50% 法强（光尘普攻 · 友军+8%增伤 · 3s +15%移速/+6回蓝）');
+    expect(pHtml).toContain('当前 Lv.12 约 138（税前）');
 
     // W(F) 护盾与护塔 +18% 实时估算（195 + 44 = 239；护塔 239*1.18 = 282）
     const wHtml = renderSkillBarTooltipHtml(lkActiveVm, 'W');
@@ -1299,10 +1299,10 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
 
       // 被动悬停中法强变动立刻刷新估算
       handle.setTooltipSlot('P');
-      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 118（税前）');
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 138（税前）');
       handle.update({ ...lkActiveVm, abilityPower: 200 });
-      // 28 + 60 + 60 = 148
-      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 148（税前）');
+      // 28 + 60 + 100 = 188
+      expect(tooltipEl.innerHTML).toContain('当前 Lv.12 约 188（税前）');
 
       handle.destroy();
     });
@@ -2135,8 +2135,8 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       },
       lanternkeeper: {
         tone: 'magic',
-        snippet: '魔法伤害：28 + 5×等级 + 30% 法强',
-        estimate: '当前 Lv.12 约 133（税前）',
+        snippet: '魔法伤害：28 + 5×等级 + 50% 法强',
+        estimate: '当前 Lv.12 约 163（税前）',
       },
       duskbell: {
         tone: 'magic',

@@ -24,6 +24,9 @@ import {
   LANTERNKEEPER_E_PULSE_INTERVAL_TICKS,
   LANTERNKEEPER_E_TOTAL_PULSES,
   LANTERNKEEPER_MARK_ALLY_DMG_AMP,
+  LANTERNKEEPER_PASSIVE_AP_RATIO,
+  LANTERNKEEPER_PASSIVE_BASE_DAMAGE,
+  LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE,
   LANTERNKEEPER_Q_DAMAGE_RATIO,
   LANTERNKEEPER_Q_LOW_HP_HEAL_MULT,
   LANTERNKEEPER_Q_RADIUS,
@@ -387,13 +390,13 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(boss.statuses.some((s) => s.kind === 'root')).toBe(false);
     expect(beast.statuses.some((s) => s.kind === 'root')).toBe(false);
 
-    // Advance full 4s -> 5 total radiant pulses matching E rank 2 total damage (130 + 0.45 * AP)
+    // Advance full 4s -> 5 total radiant pulses matching E rank 2 total damage (130 + 0.80 * AP)
     h.stepTicks(LANTERNKEEPER_E_PULSE_INTERVAL_TICKS * LANTERNKEEPER_E_TOTAL_PULSES, hero, state);
     const hits = h.damageLog.filter((d) => d.targetId === 10);
     expect(hits).toHaveLength(LANTERNKEEPER_E_TOTAL_PULSES);
     expect(hits.every((d) => d.sourceKind === 'dot')).toBe(true);
     const total = hits.reduce((s, d) => s + d.dealt, 0);
-    expect(total).toBeCloseTo(130 + 0.45 * hero.abilityPower, 3);
+    expect(total).toBeCloseTo(130 + 0.8 * hero.abilityPower, 3);
     expect(h.damageLog.filter((d) => d.targetId === 12)).toHaveLength(LANTERNKEEPER_E_TOTAL_PULSES);
     // In-place aura refresh never stacked duplicate haste/AS buffs
     expect(ally.statuses.filter((s) => s.kind === 'haste')).toHaveLength(1);
@@ -883,7 +886,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(rLv1.blockedByControl).toBe(false);
     expect(rLv1.canCast).toBe(false);
 
-    // Lv12 with AP=200 & beacon_censer: E total damage = 130 + 0.45*200 = 220; R baseEndHeal includes +22%, tower shield +11%
+    // Lv12 with AP=200 & beacon_censer: E total damage = 130 + 0.80*200 = 290; R baseEndHeal includes +22%, tower shield +11%
     const lv12 = createHeroUnit(2, 'lanternkeeper', 12, { x: 600, y: 1200 });
     lv12.abilityPower = 200;
     lv12.items = ['beacon_censer'];
@@ -891,7 +894,7 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(eLv12.unlocked).toBe(true);
     expect(eLv12.blockedByControl).toBe(false);
     expect(eLv12.canCast).toBe(true);
-    expect(eLv12.expectedTotalDamage).toBeCloseTo(220, 4);
+    expect(eLv12.expectedTotalDamage).toBeCloseTo(290, 4);
 
     const rLv12 = computeLanternkeeperRPreview(lv12, [lv12]);
     expect(rLv12.unlocked).toBe(true);
@@ -980,5 +983,30 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
       expect(Number.isFinite(passiveDmg)).toBe(true);
       expect(passiveDmg).toBeGreaterThan(0);
     }
+  });
+
+  it('[Balance] pure offensive AP/damage ratios lift player waveclear without inflating healing, shields, base values, or companion utility', () => {
+    const def = getHeroDefinition('lanternkeeper');
+    // Only 3 pure offensive ratios updated
+    expect(LANTERNKEEPER_Q_DAMAGE_RATIO).toBe(0.9);
+    expect(def.skills.E.apRatio).toBe(0.8);
+    expect(LANTERNKEEPER_PASSIVE_AP_RATIO).toBe(0.5);
+
+    // Zero heal, shield, invuln, base-damage, base-stat, or cooldown inflation
+    expect(def.baseStats.attackDamage).toBe(50);
+    expect(def.growthStats.attackDamage).toBe(3.2);
+    expect(LANTERNKEEPER_PASSIVE_BASE_DAMAGE).toBe(28);
+    expect(LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE).toBe(5);
+    expect(def.skills.Q.baseValues).toEqual([64, 96, 132]);
+    expect(def.skills.Q.apRatio).toBe(0.65);
+    expect(def.skills.Q.cooldown).toEqual([9.5, 8.8, 8.2]);
+    expect(def.skills.W.baseValues).toEqual([98, 146, 195]);
+    expect(def.skills.W.apRatio).toBe(0.44);
+    expect(def.skills.W.cooldown).toEqual([14, 13, 12.2]);
+    expect(def.skills.E.baseValues).toEqual([75, 130]);
+    expect(def.skills.E.cooldown).toEqual([14, 12]);
+    expect(def.skills.R.baseValues).toEqual([120, 165]);
+    expect(def.skills.R.apRatio).toBe(0.55);
+    expect(def.skills.R.cooldown).toEqual([56, 54]);
   });
 });
