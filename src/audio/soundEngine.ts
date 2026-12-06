@@ -379,6 +379,85 @@ interface PlannedCandidate {
   order: number;
 }
 
+type SimEventCueKind =
+  | 'player_hit'
+  | 'unit_hit'
+  | 'skill_q'
+  | 'skill_w'
+  | 'skill_e'
+  | 'skill_r'
+  | 'last_hit'
+  | 'kill'
+  | 'boss_slain'
+  | 'hero_downed'
+  | 'level_up'
+  | 'tower_destroyed'
+  | 'tower_rebuild_started'
+  | 'tower_rebuilt'
+  | 'wave_start'
+  | 'victory'
+  | 'defeat'
+  | 'beast_slain'
+  | 'tower_repaired'
+  | 'tower_upgraded'
+  | 'item_crafted'
+  | 'item_bought'
+  | 'item_sold'
+  | 'doctrine_selected';
+
+interface CandidateSlot {
+  cue: AudioCue;
+  order: number;
+  active: boolean;
+}
+
+function makeCandidateSlot(kind: SimEventCueKind): CandidateSlot {
+  return {
+    cue: { kind, gain: 0, priority: 0, pitch: 1, tick: 0 },
+    order: 0,
+    active: false,
+  };
+}
+
+function createCandidateSlotPool(): Record<SimEventCueKind, CandidateSlot> {
+  return {
+    player_hit: makeCandidateSlot('player_hit'),
+    unit_hit: makeCandidateSlot('unit_hit'),
+    skill_q: makeCandidateSlot('skill_q'),
+    skill_w: makeCandidateSlot('skill_w'),
+    skill_e: makeCandidateSlot('skill_e'),
+    skill_r: makeCandidateSlot('skill_r'),
+    last_hit: makeCandidateSlot('last_hit'),
+    kill: makeCandidateSlot('kill'),
+    boss_slain: makeCandidateSlot('boss_slain'),
+    hero_downed: makeCandidateSlot('hero_downed'),
+    level_up: makeCandidateSlot('level_up'),
+    tower_destroyed: makeCandidateSlot('tower_destroyed'),
+    tower_rebuild_started: makeCandidateSlot('tower_rebuild_started'),
+    tower_rebuilt: makeCandidateSlot('tower_rebuilt'),
+    wave_start: makeCandidateSlot('wave_start'),
+    victory: makeCandidateSlot('victory'),
+    defeat: makeCandidateSlot('defeat'),
+    beast_slain: makeCandidateSlot('beast_slain'),
+    tower_repaired: makeCandidateSlot('tower_repaired'),
+    tower_upgraded: makeCandidateSlot('tower_upgraded'),
+    item_crafted: makeCandidateSlot('item_crafted'),
+    item_bought: makeCandidateSlot('item_bought'),
+    item_sold: makeCandidateSlot('item_sold'),
+    doctrine_selected: makeCandidateSlot('doctrine_selected'),
+  };
+}
+
+function compareCandidateSlots(a: CandidateSlot, b: CandidateSlot): number {
+  if (b.cue.priority !== a.cue.priority) {
+    return b.cue.priority - a.cue.priority;
+  }
+  if (b.cue.gain !== a.cue.gain) {
+    return b.cue.gain - a.cue.gain;
+  }
+  return a.order - b.order;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   if (value < min) return min;
@@ -753,6 +832,16 @@ export class SoundEngine {
   private noiseOffsetCursor = 0;
   private readonly lastPlayedAt = new Map<AudioCueKind, number>();
   private readonly activeVoiceEnds: number[] = [];
+  private readonly candidateSlots: Record<SimEventCueKind, CandidateSlot> =
+    createCandidateSlotPool();
+  private readonly activeCandidatesScratch: CandidateSlot[] = [];
+  private readonly alertCueScratch: AudioCue = {
+    kind: 'ui_volume_preview',
+    gain: 0,
+    priority: 0,
+    pitch: 1,
+    tick: 0,
+  };
 
   constructor(options?: SoundEngineOptions) {
     const rawMasterVolume = options?.masterVolume;
@@ -876,6 +965,346 @@ export class SoundEngine {
     this.applyMasterGain(this.getEffectiveGain());
   }
 
+  private isCueOnCooldown(kind: AudioCueKind, now: number): boolean {
+    const lastTime = this.lastPlayedAt.get(kind);
+    if (lastTime === undefined) {
+      return false;
+    }
+    return now >= lastTime && now - lastTime < CUE_COOLDOWN_SECONDS[kind];
+  }
+
+  private resetCandidateScratch(): void {
+    const active = this.activeCandidatesScratch;
+    for (let i = 0; i < active.length; i++) {
+      active[i].active = false;
+    }
+    active.length = 0;
+  }
+
+  private recordCandidate(
+    kind: SimEventCueKind,
+    gain: number,
+    priority: number,
+    pitch: number,
+    tick: number,
+    order: number,
+  ): void {
+    const slot = this.candidateSlots[kind];
+    if (!slot.active) {
+      slot.active = true;
+      slot.order = order;
+      slot.cue.gain = gain;
+      slot.cue.priority = priority;
+      slot.cue.pitch = pitch;
+      slot.cue.tick = tick;
+      this.activeCandidatesScratch.push(slot);
+      return;
+    }
+    if (
+      priority > slot.cue.priority ||
+      (priority === slot.cue.priority && gain > slot.cue.gain)
+    ) {
+      slot.cue.gain = gain;
+      slot.cue.priority = priority;
+      slot.cue.pitch = pitch;
+      slot.cue.tick = tick;
+    }
+  }
+
+  private collectEligibleCandidates(
+    events: readonly SimEvent[],
+    playerHeroId: EntityId,
+    now: number,
+  ): void {
+    for (let i = 0; i < events.length; i++) {
+      const event = events[i];
+      if (!event) {
+        continue;
+      }
+
+      switch (event.type) {
+        case 'damage': {
+          const amount = Number.isFinite(event.amount) ? event.amount : 0;
+          const blocked = Number.isFinite(event.blocked) ? event.blocked : 0;
+          if (amount <= 0 && blocked <= 0) {
+            break;
+          }
+          const isPlayerSource = event.sourceId === playerHeroId;
+          const isPlayerTarget = event.targetId === playerHeroId;
+
+          if (isPlayerSource || isPlayerTarget) {
+            if (this.isCueOnCooldown('player_hit', now)) {
+              break;
+            }
+            const slot = this.candidateSlots.player_hit;
+            const priority = isPlayerSource ? 52 : 50;
+            const maxGain = isPlayerSource ? 1.0 : 0.9;
+            if (
+              slot.active &&
+              (priority < slot.cue.priority ||
+                (priority === slot.cue.priority && slot.cue.gain >= maxGain))
+            ) {
+              break;
+            }
+            const effectiveImpact = Math.max(0, amount) + Math.max(0, blocked) * 0.5;
+            const scale = clamp(0.55 + Math.log10(1 + effectiveImpact) * 0.22, 0.55, 1.0);
+            const gain = clamp(isPlayerSource ? scale : scale * 0.9, 0.4, 1.0);
+            if (!slot.active || priority > slot.cue.priority || gain > slot.cue.gain) {
+              this.recordCandidate(
+                'player_hit',
+                gain,
+                priority,
+                deterministicPitch(event.tick, event.targetId, 0.06),
+                event.tick,
+                i,
+              );
+            }
+            break;
+          }
+
+          if (this.isCueOnCooldown('unit_hit', now)) {
+            break;
+          }
+          const slot = this.candidateSlots.unit_hit;
+          if (slot.active && slot.cue.gain >= 0.48) {
+            break;
+          }
+          const effectiveImpact = Math.max(0, amount) + Math.max(0, blocked) * 0.5;
+          const scale = clamp(0.55 + Math.log10(1 + effectiveImpact) * 0.22, 0.55, 1.0);
+          const gain = clamp(scale * 0.48, 0.2, 0.55);
+          if (!slot.active || 20 > slot.cue.priority || gain > slot.cue.gain) {
+            this.recordCandidate(
+              'unit_hit',
+              gain,
+              20,
+              deterministicPitch(event.tick, event.targetId + event.sourceId, 0.08),
+              event.tick,
+              i,
+            );
+          }
+          break;
+        }
+
+        case 'skill_cast': {
+          const kind: SimEventCueKind | null =
+            event.slot === 'Q'
+              ? 'skill_q'
+              : event.slot === 'W'
+                ? 'skill_w'
+                : event.slot === 'E'
+                  ? 'skill_e'
+                  : event.slot === 'R'
+                    ? 'skill_r'
+                    : null;
+          if (kind === null || this.isCueOnCooldown(kind, now)) {
+            break;
+          }
+          const isPlayer = event.heroId === playerHeroId;
+          const isUltimate = event.slot === 'R';
+          const gain = isPlayer ? 1.0 : isUltimate ? 0.58 : 0.42;
+          const priority = isPlayer ? (isUltimate ? 75 : 65) : isUltimate ? 55 : 45;
+          const slot = this.candidateSlots[kind];
+          if (
+            slot.active &&
+            (priority < slot.cue.priority ||
+              (priority === slot.cue.priority && gain <= slot.cue.gain))
+          ) {
+            break;
+          }
+          this.recordCandidate(
+            kind,
+            gain,
+            priority,
+            deterministicPitch(event.tick, event.heroId, 0.03),
+            event.tick,
+            i,
+          );
+          break;
+        }
+
+        case 'kill': {
+          if (event.victimKind === 'boss') {
+            if (!this.isCueOnCooldown('boss_slain', now)) {
+              this.recordCandidate('boss_slain', 1.0, 94, 1.0, event.tick, i);
+            }
+            break;
+          }
+          if (event.isLastHitByPlayer) {
+            if (this.isCueOnCooldown('last_hit', now)) {
+              break;
+            }
+            const slot = this.candidateSlots.last_hit;
+            if (
+              slot.active &&
+              (70 < slot.cue.priority || (70 === slot.cue.priority && 0.95 <= slot.cue.gain))
+            ) {
+              break;
+            }
+            this.recordCandidate(
+              'last_hit',
+              0.95,
+              70,
+              deterministicPitch(event.tick, event.victimId, 0.035),
+              event.tick,
+              i,
+            );
+            break;
+          }
+          if (event.victimKind === 'tower' || event.victimKind === 'beacon') {
+            // Tower collapse is voiced by tower_destroyed; beacon collapse is voiced by game_over.
+            break;
+          }
+          if (event.victimKind === 'hero') {
+            if (this.isCueOnCooldown('hero_downed', now)) {
+              break;
+            }
+            const isPlayerVictim = event.victimId === playerHeroId;
+            this.recordCandidate(
+              'hero_downed',
+              isPlayerVictim ? 0.96 : 0.82,
+              isPlayerVictim ? 84 : 76,
+              1.0,
+              event.tick,
+              i,
+            );
+            break;
+          }
+          if (this.isCueOnCooldown('kill', now)) {
+            break;
+          }
+          const slot = this.candidateSlots.kill;
+          if (
+            slot.active &&
+            (40 < slot.cue.priority || (40 === slot.cue.priority && 0.45 <= slot.cue.gain))
+          ) {
+            break;
+          }
+          this.recordCandidate(
+            'kill',
+            0.45,
+            40,
+            deterministicPitch(event.tick, event.victimId, 0.07),
+            event.tick,
+            i,
+          );
+          break;
+        }
+
+        case 'level_up': {
+          if (event.heroId !== playerHeroId || this.isCueOnCooldown('level_up', now)) {
+            break;
+          }
+          this.recordCandidate('level_up', 1.0, 80, 1.0, event.tick, i);
+          break;
+        }
+
+        case 'tower_destroyed': {
+          if (!this.isCueOnCooldown('tower_destroyed', now)) {
+            this.recordCandidate('tower_destroyed', 1.0, 90, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'tower_rebuild_started': {
+          if (!this.isCueOnCooldown('tower_rebuild_started', now)) {
+            this.recordCandidate('tower_rebuild_started', 0.9, 76, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'tower_rebuilt': {
+          if (!this.isCueOnCooldown('tower_rebuilt', now)) {
+            this.recordCandidate('tower_rebuilt', 1.0, 88, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'phase_change': {
+          if (event.phase === 'wave' && !this.isCueOnCooldown('wave_start', now)) {
+            this.recordCandidate('wave_start', 1.0, 85, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'game_over': {
+          const kind: SimEventCueKind = event.result === 'victory' ? 'victory' : 'defeat';
+          if (!this.isCueOnCooldown(kind, now)) {
+            this.recordCandidate(kind, 1.0, 100, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'beast_slain': {
+          if (!this.isCueOnCooldown('beast_slain', now)) {
+            this.recordCandidate('beast_slain', 1.0, 92, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'gold_change': {
+          if (event.delta < 0 && event.reason === 'repair_tower') {
+            if (!this.isCueOnCooldown('tower_repaired', now)) {
+              this.recordCandidate('tower_repaired', 0.85, 72, 1.0, event.tick, i);
+            }
+            break;
+          }
+          if (event.delta < 0 && event.reason === 'upgrade_tower') {
+            if (!this.isCueOnCooldown('tower_upgraded', now)) {
+              this.recordCandidate('tower_upgraded', 0.95, 82, 1.0, event.tick, i);
+            }
+            break;
+          }
+          if (event.delta < 0 && event.reason.startsWith('buy_item:')) {
+            const itemId = event.reason.slice('buy_item:'.length);
+            const isFinishedCraft = getItemDefinition(itemId)?.tier === 2;
+            const kind: SimEventCueKind = isFinishedCraft ? 'item_crafted' : 'item_bought';
+            if (!this.isCueOnCooldown(kind, now)) {
+              this.recordCandidate(
+                kind,
+                isFinishedCraft ? 0.94 : 0.82,
+                isFinishedCraft ? 84 : 74,
+                1.0,
+                event.tick,
+                i,
+              );
+            }
+            break;
+          }
+          if (event.delta > 0 && event.reason.startsWith('sell_item:')) {
+            if (!this.isCueOnCooldown('item_sold', now)) {
+              this.recordCandidate('item_sold', 0.8, 72, 1.0, event.tick, i);
+            }
+            break;
+          }
+          if (event.delta > 0 && event.reason === 'doctrine_rebate') {
+            if (!this.isCueOnCooldown('last_hit', now)) {
+              this.recordCandidate('last_hit', 0.86, 74, 1.12, event.tick, i);
+            }
+            break;
+          }
+          if (event.delta > 0 && event.reason === 'doctrine_salvage') {
+            if (!this.isCueOnCooldown('last_hit', now)) {
+              this.recordCandidate('last_hit', 0.78, 68, 1.04, event.tick, i);
+            }
+            break;
+          }
+          break;
+        }
+
+        case 'doctrine_selected': {
+          if (!this.isCueOnCooldown('doctrine_selected', now)) {
+            this.recordCandidate('doctrine_selected', 0.94, 90, 1.0, event.tick, i);
+          }
+          break;
+        }
+
+        case 'heal':
+        case 'status_applied':
+          break;
+      }
+    }
+  }
+
   processEvents(events: readonly SimEvent[], playerHeroId: EntityId): void {
     if (this.disposed || this.muted || this.volumePct <= 0 || events.length === 0) {
       return;
@@ -889,42 +1318,48 @@ export class SoundEngine {
       return;
     }
 
-    // Rank all distinct cue kinds before cooldown filtering so on-cooldown cues do not
-    // starve eligible lower-priority cues, while still capping played cues per frame.
-    const cues = rankAudioCues(events, playerHeroId);
-    if (cues.length === 0) {
-      return;
-    }
+    // Collect and rank only off-cooldown distinct cue kinds using pre-allocated scratch
+    // slots (zero per-frame heap churn), so on-cooldown cues never starve eligible
+    // lower-priority cues while still capping played cues per frame.
+    const active = this.activeCandidatesScratch;
+    this.resetCandidateScratch();
 
-    this.pruneEndedVoices(now);
-
-    let playedThisFrame = 0;
-    for (let i = 0; i < cues.length; i++) {
-      if (playedThisFrame >= MAX_CUES_PER_FRAME) {
-        break;
+    try {
+      this.collectEligibleCandidates(events, playerHeroId, now);
+      if (active.length === 0) {
+        return;
       }
 
-      const cue = cues[i];
-      const cooldown = CUE_COOLDOWN_SECONDS[cue.kind];
-      const lastTime = this.lastPlayedAt.get(cue.kind);
-      if (lastTime !== undefined && now >= lastTime && now - lastTime < cooldown) {
-        continue;
+      if (active.length > 1) {
+        active.sort(compareCandidateSlots);
       }
 
-      if (cue.priority < CRITICAL_PRIORITY_THRESHOLD) {
-        const cap =
-          cue.priority >= HIGH_PRIORITY_THRESHOLD ? HARD_VOICE_CAP : SOFT_VOICE_CAP;
-        if (this.activeVoiceEnds.length >= cap) {
-          continue;
+      this.pruneEndedVoices(now);
+
+      let playedThisFrame = 0;
+      for (let i = 0; i < active.length; i++) {
+        if (playedThisFrame >= MAX_CUES_PER_FRAME) {
+          break;
+        }
+
+        const cue = active[i].cue;
+        if (cue.priority < CRITICAL_PRIORITY_THRESHOLD) {
+          const cap =
+            cue.priority >= HIGH_PRIORITY_THRESHOLD ? HARD_VOICE_CAP : SOFT_VOICE_CAP;
+          if (this.activeVoiceEnds.length >= cap) {
+            continue;
+          }
+        }
+
+        const duration = this.synthesizeCue(cue, now);
+        if (duration > 0) {
+          this.lastPlayedAt.set(cue.kind, now);
+          this.activeVoiceEnds.push(now + duration);
+          playedThisFrame++;
         }
       }
-
-      const duration = this.synthesizeCue(cue, now);
-      if (duration > 0) {
-        this.lastPlayedAt.set(cue.kind, now);
-        this.activeVoiceEnds.push(now + duration);
-        playedThisFrame++;
-      }
+    } finally {
+      this.resetCandidateScratch();
     }
   }
 
@@ -950,9 +1385,7 @@ export class SoundEngine {
     }
     this.pruneEndedVoices(now);
 
-    const cooldown = CUE_COOLDOWN_SECONDS[kind];
-    const lastTime = this.lastPlayedAt.get(kind);
-    if (lastTime !== undefined && now >= lastTime && now - lastTime < cooldown) {
+    if (this.isCueOnCooldown(kind, now)) {
       return false;
     }
     if (this.activeVoiceEnds.length >= HARD_VOICE_CAP) {
@@ -961,16 +1394,13 @@ export class SoundEngine {
 
     const spec = ALERT_CUE_SPECS[kind];
     const cleanPitch = Number.isFinite(pitch) && pitch > 0 ? clamp(pitch, 0.5, 2.0) : 1.0;
-    const duration = this.synthesizeCue(
-      {
-        kind,
-        gain: spec.gain,
-        priority: spec.priority,
-        pitch: cleanPitch,
-        tick,
-      },
-      now,
-    );
+    const cue = this.alertCueScratch;
+    cue.kind = kind;
+    cue.gain = spec.gain;
+    cue.priority = spec.priority;
+    cue.pitch = cleanPitch;
+    cue.tick = tick;
+    const duration = this.synthesizeCue(cue, now);
     if (duration > 0) {
       this.lastPlayedAt.set(kind, now);
       this.activeVoiceEnds.push(now + duration);
@@ -986,6 +1416,7 @@ export class SoundEngine {
     this.disposed = true;
     this.lastPlayedAt.clear();
     this.activeVoiceEnds.length = 0;
+    this.resetCandidateScratch();
     this.noiseBuffer = null;
 
     try {
@@ -4244,6 +4675,8 @@ export class SoundEngine {
   }
 }
 
+const activeHeroZoneIdsScratch = new Set<EntityId>();
+
 /**
  * Inspects active SimWorld zones for unseen hero climax markers across all 8 original heroes,
  * Map-2 Astral Altar capture/sky-lance zones, and high-threat enemy channel / interrupt /
@@ -4298,12 +4731,24 @@ export function syncHeroZoneAudio(
   let hasBossDangerTelegraph = false;
   let hasBossCrownShatter = false;
 
-  for (let i = 0; i < zones.length; i++) {
-    const zone = zones[i];
-    if (!(zone.remainingTicks > 0) || seenZoneIds.has(zone.id)) {
-      continue;
-    }
-    switch (zone.label) {
+  const hadSeenZones = seenZoneIds.size > 0;
+  if (hadSeenZones) {
+    activeHeroZoneIdsScratch.clear();
+  }
+
+  try {
+    for (let i = 0; i < zones.length; i++) {
+      const zone = zones[i];
+      if (!(zone.remainingTicks > 0)) {
+        continue;
+      }
+      if (hadSeenZones) {
+        activeHeroZoneIdsScratch.add(zone.id);
+      }
+      if (seenZoneIds.has(zone.id)) {
+        continue;
+      }
+      switch (zone.label) {
       case '长明庇护':
         seenZoneIds.add(zone.id);
         if (sanctuaryCastHeroId === null) sanctuaryCastHeroId = zone.sourceId;
@@ -4468,21 +4913,23 @@ export function syncHeroZoneAudio(
         seenZoneIds.add(zone.id);
         hasBossCrownShatter = true;
         break;
+      }
     }
-  }
 
-  if (seenZoneIds.size > 0) {
-    for (const id of seenZoneIds) {
-      let stillActive = false;
-      for (let i = 0; i < zones.length; i++) {
-        if (zones[i].id === id && zones[i].remainingTicks > 0) {
-          stillActive = true;
-          break;
+    if (hadSeenZones) {
+      if (activeHeroZoneIdsScratch.size === 0) {
+        seenZoneIds.clear();
+      } else {
+        for (const id of seenZoneIds) {
+          if (!activeHeroZoneIdsScratch.has(id)) {
+            seenZoneIds.delete(id);
+          }
         }
       }
-      if (!stillActive) {
-        seenZoneIds.delete(id);
-      }
+    }
+  } finally {
+    if (hadSeenZones) {
+      activeHeroZoneIdsScratch.clear();
     }
   }
 

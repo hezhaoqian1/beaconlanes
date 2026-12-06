@@ -3503,4 +3503,378 @@ describe('SoundEngine', () => {
 
     lowRateEngine.dispose();
   });
+
+  it('handles heavy 150-event 60Hz combat bursts with zero-alloc planner parity, non-starvation, deterministic pitch, voice cap, and clean dispose', () => {
+    const burstTick = 360;
+    const burst150: SimEvent[] = [];
+
+    // 120 minion-vs-minion damage events with a unique highest-impact winner at i = 77
+    for (let i = 0; i < 120; i++) {
+      burst150.push(
+        makeDamageEvent({
+          tick: burstTick,
+          sourceId: 1000 + i,
+          targetId: 2000 + i,
+          amount: i === 77 ? 90 : 10 + (i % 35),
+        }),
+      );
+    }
+
+    // 20 player damage events: 10 player-taken (prio 50) + 10 player-dealt (prio 52, max at i = 9)
+    for (let i = 0; i < 10; i++) {
+      burst150.push(
+        makeDamageEvent({
+          tick: burstTick,
+          sourceId: 3000 + i,
+          targetId: PLAYER_ID,
+          amount: 20 + i * 5,
+        }),
+      );
+    }
+    for (let i = 0; i < 10; i++) {
+      burst150.push(
+        makeDamageEvent({
+          tick: burstTick,
+          sourceId: PLAYER_ID,
+          targetId: 4000 + i,
+          amount: 30 + i * 6,
+        }),
+      );
+    }
+
+    // 5 kills (3 non-player minion kills + 2 player last-hits)
+    for (let i = 0; i < 3; i++) {
+      burst150.push({
+        type: 'kill',
+        tick: burstTick,
+        killerId: COMPANION_ID,
+        victimId: 5000 + i,
+        victimKind: 'minion',
+        isLastHitByPlayer: false,
+        goldAwarded: 0,
+        xpAwarded: 15,
+        pos: { x: 420, y: 320 },
+      });
+    }
+    for (let i = 0; i < 2; i++) {
+      burst150.push({
+        type: 'kill',
+        tick: burstTick,
+        killerId: PLAYER_ID,
+        victimId: 5100 + i,
+        victimKind: 'minion',
+        isLastHitByPlayer: true,
+        goldAwarded: 24,
+        xpAwarded: 30,
+        pos: { x: 430, y: 320 },
+      });
+    }
+
+    // 3 skill_casts (companion Q < player Q < player R) + 1 player level_up + 1 tower_destroyed
+    burst150.push(
+      makeSkillEvent('Q', COMPANION_ID, burstTick),
+      makeSkillEvent('Q', PLAYER_ID, burstTick),
+      makeSkillEvent('R', PLAYER_ID, burstTick),
+      { type: 'level_up', tick: burstTick, heroId: PLAYER_ID, newLevel: 7 },
+      {
+        type: 'tower_destroyed',
+        tick: burstTick,
+        towerId: 888,
+        lane: 'mid',
+        tier: 'outer',
+        pos: { x: 640, y: 400 },
+      },
+    );
+    expect(burst150).toHaveLength(150);
+
+    // 1. Pure planner top-5 parity check
+    const plannedTop5 = planAudioCues(burst150, PLAYER_ID);
+    expect(plannedTop5.map((c) => c.kind)).toEqual([
+      'tower_destroyed',
+      'level_up',
+      'skill_r',
+      'last_hit',
+      'skill_q',
+    ]);
+
+    // 2. Damage-only 140-event subset: verify exact winner selection, deterministic pitch,
+    //    and cooldown fast-skip across two independent engines
+    const damageOnly = burst150.filter((e) => e.type === 'damage');
+    expect(damageOnly).toHaveLength(140);
+    const plannedDamage = planAudioCues(damageOnly, PLAYER_ID);
+    expect(plannedDamage.map((c) => c.kind)).toEqual(['player_hit', 'unit_hit']);
+
+    const ctxA = new FakeAudioContext();
+    const engineA = new SoundEngine({
+      createAudioContext: () => ctxA as unknown as AudioContext,
+    });
+    const ctxB = new FakeAudioContext();
+    const engineB = new SoundEngine({
+      createAudioContext: () => ctxB as unknown as AudioContext,
+    });
+    engineA.unlock();
+    engineB.unlock();
+
+    ctxA.currentTime = 1.0;
+    ctxB.currentTime = 1.0;
+    engineA.processEvents(damageOnly, PLAYER_ID);
+    engineB.processEvents(damageOnly, PLAYER_ID);
+
+    expect(ctxA.oscillators).toHaveLength(2);
+    expect(ctxB.oscillators).toHaveLength(2);
+    expect(ctxA.oscillators[0].type).toBe('triangle');
+    expect(ctxA.oscillators[1].type).toBe('sine');
+    expect(ctxA.oscillators[0].frequency.history[0].value).toBeCloseTo(
+      190 * plannedDamage[0].pitch,
+      6,
+    );
+    expect(ctxA.oscillators[1].frequency.history[0].value).toBeCloseTo(
+      145 * plannedDamage[1].pitch,
+      6,
+    );
+    expect(ctxB.oscillators[0].frequency.history[0].value).toBe(
+      ctxA.oscillators[0].frequency.history[0].value,
+    );
+    expect(ctxB.oscillators[1].frequency.history[0].value).toBe(
+      ctxA.oscillators[1].frequency.history[0].value,
+    );
+
+    // 16.67ms later: both player_hit (0.065s) and unit_hit (0.11s) are on cooldown -> zero synthesis
+    ctxA.currentTime = 1.0 + 1 / 60;
+    engineA.processEvents(damageOnly, PLAYER_ID);
+    expect(ctxA.oscillators).toHaveLength(2);
+
+    // 70ms later: player_hit off cooldown, unit_hit still on cooldown -> only player_hit plays
+    ctxA.currentTime = 1.07;
+    engineA.processEvents(damageOnly, PLAYER_ID);
+    expect(ctxA.oscillators).toHaveLength(3);
+    expect(ctxA.oscillators[2].type).toBe('triangle');
+    expect(ctxA.oscillators[2].frequency.history[0].value).toBeCloseTo(
+      190 * plannedDamage[0].pitch,
+      6,
+    );
+
+    // 120ms later: unit_hit off cooldown (0.12 >= 0.11), player_hit on cooldown (0.05 < 0.065)
+    ctxA.currentTime = 1.12;
+    engineA.processEvents(damageOnly, PLAYER_ID);
+    expect(ctxA.oscillators).toHaveLength(4);
+    expect(ctxA.oscillators[3].type).toBe('sine');
+    expect(ctxA.oscillators[3].frequency.history[0].value).toBeCloseTo(
+      145 * plannedDamage[1].pitch,
+      6,
+    );
+
+    engineA.dispose();
+    engineB.dispose();
+
+    // 3. Full 150-event mixed combat burst repeated across consecutive 60Hz ticks:
+    //    verifies MAX_CUES_PER_FRAME (5), non-starvation when top-5 are on cooldown,
+    //    SOFT_VOICE_CAP (10) compliance without cooldown pollution, and clean dispose()
+    const fakeCtx = new FakeAudioContext();
+    const engine = new SoundEngine({
+      createAudioContext: () => fakeCtx as unknown as AudioContext,
+    });
+    engine.unlock();
+
+    // Frame 0 (t = 1.0): top-5 play (tower_destroyed, level_up, skill_r, last_hit, skill_q)
+    fakeCtx.currentTime = 1.0;
+    engine.processEvents(burst150, PLAYER_ID);
+    const oscAfterFrame0 = fakeCtx.oscillators.length;
+    const noiseAfterFrame0 = fakeCtx.bufferSources.length;
+    expect(oscAfterFrame0).toBe(29);
+    expect(noiseAfterFrame0).toBe(3);
+
+    // Frame 1 (t = 1.0 + 1/60): top-5 are on cooldown; eligible player_hit, kill, unit_hit must NOT starve
+    fakeCtx.currentTime = 1.0 + 1 / 60;
+    engine.processEvents(burst150, PLAYER_ID);
+    const oscAfterFrame1 = fakeCtx.oscillators.length;
+    const noiseAfterFrame1 = fakeCtx.bufferSources.length;
+    expect(oscAfterFrame1).toBe(oscAfterFrame0 + 3);
+    expect(noiseAfterFrame1).toBe(noiseAfterFrame0 + 2);
+    expect(fakeCtx.oscillators[oscAfterFrame0].type).toBe('triangle');
+    expect(fakeCtx.oscillators[oscAfterFrame0].frequency.history[0].value).toBeCloseTo(
+      190 * plannedDamage[0].pitch,
+      6,
+    );
+    expect(fakeCtx.oscillators[oscAfterFrame0 + 1].type).toBe('triangle');
+    expect(fakeCtx.oscillators[oscAfterFrame0 + 2].type).toBe('sine');
+    expect(fakeCtx.oscillators[oscAfterFrame0 + 2].frequency.history[0].value).toBeCloseTo(
+      145 * plannedDamage[1].pitch,
+      6,
+    );
+
+    // Frames 2..4: all 8 distinct cue kinds (including unit_hit) are on cooldown -> zero new nodes
+    for (let f = 2; f <= 4; f++) {
+      fakeCtx.currentTime = 1.0 + f / 60;
+      engine.processEvents(burst150, PLAYER_ID);
+    }
+    expect(fakeCtx.oscillators.length).toBe(oscAfterFrame1);
+    expect(fakeCtx.bufferSources.length).toBe(noiseAfterFrame1);
+
+    // Frame 5 (t = 1.0 + 5/60): last_hit (prio 70) and skill_q (prio 65) take voices 9 & 10;
+    // player_hit (prio 52) is off cooldown but blocked by SOFT_VOICE_CAP (10); unit_hit is on cooldown
+    fakeCtx.currentTime = 1.0 + 5 / 60;
+    engine.processEvents(burst150, PLAYER_ID);
+    const oscAfterFrame5 = fakeCtx.oscillators.length;
+    const noiseAfterFrame5 = fakeCtx.bufferSources.length;
+    expect(oscAfterFrame5).toBe(oscAfterFrame1 + 6);
+    expect(noiseAfterFrame5).toBe(noiseAfterFrame1 + 1);
+
+    // Frame 6 (t = 1.0 + 6/60): all 10 voices still active -> player_hit still capped, unit_hit on cooldown
+    fakeCtx.currentTime = 1.0 + 6 / 60;
+    engine.processEvents(burst150, PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterFrame5);
+    expect(fakeCtx.bufferSources.length).toBe(noiseAfterFrame5);
+
+    // Frame 7 (t = 1.0 + 7/60): Frame 1's unit_hit & player_hit end -> 2 voice slots free;
+    // unpolluted player_hit + off-cooldown kill play while unit_hit (0.10s < 0.11s) remains throttled
+    fakeCtx.currentTime = 1.0 + 7 / 60;
+    engine.processEvents(burst150, PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBe(oscAfterFrame5 + 2);
+    expect(fakeCtx.bufferSources.length).toBe(noiseAfterFrame5 + 2);
+    expect(fakeCtx.oscillators[oscAfterFrame5].frequency.history[0].value).toBeCloseTo(
+      190 * plannedDamage[0].pitch,
+      6,
+    );
+
+    // Continue sustained 60Hz burst through Frame 14 (2,250 raw events total) -> stays bounded
+    for (let f = 8; f <= 14; f++) {
+      fakeCtx.currentTime = 1.0 + f / 60;
+      engine.processEvents(burst150, PLAYER_ID);
+    }
+    expect(fakeCtx.oscillators.length).toBeLessThan(80);
+
+    // Clean teardown: dispose clears scratch/state and subsequent processEvents are safe no-ops
+    const oscBeforeDispose = fakeCtx.oscillators.length;
+    const noiseBeforeDispose = fakeCtx.bufferSources.length;
+    engine.dispose();
+    expect(() => engine.dispose()).not.toThrow();
+
+    fakeCtx.currentTime = 10.0;
+    engine.processEvents(burst150, PLAYER_ID);
+    expect(fakeCtx.oscillators.length).toBe(oscBeforeDispose);
+    expect(fakeCtx.bufferSources.length).toBe(noiseBeforeDispose);
+  });
+
+  it('syncHeroZoneAudio handles 60 concurrent zones with O(Z) staggered expiry pruning and ID reuse re-triggering', () => {
+    const seen = new Set<number>();
+    const dispatched: Array<{ kind: AlertAudioCueKind; tick: number }> = [];
+    const stubEngine: Pick<SoundEngine, 'triggerAlertCue'> = {
+      triggerAlertCue(kind: AlertAudioCueKind, tick = 0): boolean {
+        dispatched.push({ kind, tick });
+        return true;
+      },
+    };
+
+    const makeZone = (
+      id: number,
+      label: string,
+      remainingTicks: number,
+      sourceId = PLAYER_ID,
+    ): ZoneEffectState => ({
+      id,
+      team: 'ally',
+      sourceId,
+      pos: { x: 500 + (id % 10) * 12, y: 620 },
+      radius: 64,
+      remainingTicks,
+      totalTicks: 20,
+      color: 0xfde68a,
+      isDangerToPlayer: false,
+      label,
+    });
+
+    // 60 concurrent recognized zones across 3 staggered lifetime cohorts + 2 non-audio zones
+    const zones: ZoneEffectState[] = [];
+    for (let id = 1; id <= 20; id++) {
+      zones.push(makeZone(id, '长明抵挡', 2));
+    }
+    for (let id = 21; id <= 40; id++) {
+      zones.push(makeZone(id, '贯风穿刺', 4));
+    }
+    for (let id = 41; id <= 60; id++) {
+      zones.push(makeZone(id, '千钧震波', 6));
+    }
+    zones.push(makeZone(901, '普通结界', 10), makeZone(902, '未知光环', 10));
+
+    // Tick 100: all 60 recognized zones registered once; each distinct cue fires exactly once
+    expect(syncHeroZoneAudio(zones, 100, seen, stubEngine)).toBeNull();
+    expect(seen.size).toBe(60);
+    expect(seen.has(901)).toBe(false);
+    expect(seen.has(902)).toBe(false);
+    expect(dispatched).toEqual([
+      { kind: 'windplume_pierce_shot', tick: 100 },
+      { kind: 'sanctuary_deflect', tick: 100 },
+      { kind: 'ironwall_r_tremor', tick: 100 },
+    ]);
+
+    // Tick 101: all 60 still active (remainingTicks > 0) -> zero duplicate dispatches, all 60 retained
+    for (let i = 0; i < zones.length; i++) {
+      zones[i].remainingTicks -= 1;
+    }
+    expect(syncHeroZoneAudio(zones, 101, seen, stubEngine)).toBeNull();
+    expect(dispatched).toHaveLength(3);
+    expect(seen.size).toBe(60);
+
+    // Tick 102: cohort 1 (IDs 1..20) reaches remainingTicks = 0 in-place -> pruned cleanly
+    for (let i = 0; i < zones.length; i++) {
+      zones[i].remainingTicks -= 1;
+    }
+    expect(syncHeroZoneAudio(zones, 102, seen, stubEngine)).toBeNull();
+    expect(dispatched).toHaveLength(3);
+    expect(seen.size).toBe(40);
+    for (let id = 1; id <= 20; id++) {
+      expect(seen.has(id)).toBe(false);
+    }
+    for (let id = 21; id <= 60; id++) {
+      expect(seen.has(id)).toBe(true);
+    }
+
+    // Tick 103: cohort 2 (IDs 21..40) removed while cohort 3 (41..60) persists, and expired
+    // IDs 1 & 5 are reused for fresh active zones -> pruned IDs re-trigger cleanly!
+    const nextZones: ZoneEffectState[] = [];
+    for (let id = 41; id <= 60; id++) {
+      nextZones.push(makeZone(id, '千钧震波', 3));
+    }
+    nextZones.push(
+      makeZone(1, '长明抵挡', 10),
+      makeZone(5, '长明绽放', 10),
+    );
+    expect(syncHeroZoneAudio(nextZones, 103, seen, stubEngine)).toBeNull();
+    expect(seen.size).toBe(22);
+    for (let id = 21; id <= 40; id++) {
+      expect(seen.has(id)).toBe(false);
+    }
+    expect(seen.has(1)).toBe(true);
+    expect(seen.has(5)).toBe(true);
+    expect(dispatched.slice(3)).toEqual([
+      { kind: 'sanctuary_bloom', tick: 103 },
+      { kind: 'sanctuary_deflect', tick: 103 },
+    ]);
+
+    // Tick 104: reused IDs 1 & 5 still active -> must NOT re-trigger
+    expect(syncHeroZoneAudio(nextZones, 104, seen, stubEngine)).toBeNull();
+    expect(dispatched).toHaveLength(5);
+    expect(seen.size).toBe(22);
+
+    // Tick 105: all remaining zones expire -> seenZoneIds fully emptied
+    expect(syncHeroZoneAudio([], 105, seen, stubEngine)).toBeNull();
+    expect(seen.size).toBe(0);
+    expect(dispatched).toHaveLength(5);
+
+    // Tick 106: reusing previously expired ID 41 via syncSanctuaryZoneAudio alias re-triggers cleanly
+    expect(
+      syncSanctuaryZoneAudio([makeZone(41, '千钧震波', 8)], 106, seen, stubEngine),
+    ).toBeNull();
+    expect(seen.size).toBe(1);
+    expect(seen.has(41)).toBe(true);
+    expect(dispatched).toHaveLength(6);
+    expect(dispatched[5]).toEqual({ kind: 'ironwall_r_tremor', tick: 106 });
+
+    // Tick 107: expiry via remainingTicks = 0 clears final ID
+    expect(
+      syncSanctuaryZoneAudio([makeZone(41, '千钧震波', 0)], 107, seen, stubEngine),
+    ).toBeNull();
+    expect(seen.size).toBe(0);
+  });
 });
