@@ -405,4 +405,68 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     }
     expect(seenPathIds.size).toBe(ALL_HERO_PRESETS.length * 2);
   }, 35000);
+
+  it('casts nightswallow_w offensively at >=50% HP and retreats away at <35% HP instead of diving into enemies at low HP', () => {
+    const enemyNorth = { id: 99, pos: { x: 600, y: 740 } };
+    const enemySouth = { id: 100, pos: { x: 600, y: 920 } };
+    const nsW = HERO_MAP.nightswallow.skills.W;
+
+    // 1. Unit contract: healthy (>=50% HP) blinks onto target to arm passive/AS/mana refund;
+    //    low HP (<35% HP) retreats south away from enemies (never diving into enemy.pos)
+    const healthyPlayer = { id: 10, pos: { x: 600, y: 860 }, hp: 440, maxHp: 550 };
+    const lowHpPlayer = { id: 10, pos: { x: 600, y: 860 }, hp: 160, maxHp: 550 };
+
+    const engageCmd = buildBotSkillCastCommand(healthyPlayer, enemyNorth, 'W', nsW);
+    expect(engageCmd.targetId).toBeUndefined();
+    expect(engageCmd.targetPos).toEqual(enemyNorth.pos);
+
+    const retreatFromNorth = buildBotSkillCastCommand(lowHpPlayer, enemyNorth, 'W', nsW);
+    expect(retreatFromNorth.targetId).toBeUndefined();
+    expect(retreatFromNorth.targetPos!.y).toBeGreaterThan(lowHpPlayer.pos.y + 150);
+
+    const retreatFromSouth = buildBotSkillCastCommand(lowHpPlayer, enemySouth, 'W', nsW);
+    expect(retreatFromSouth.targetId).toBeUndefined();
+    expect(retreatFromSouth.targetPos!.y).toBeGreaterThan(lowHpPlayer.pos.y + 150);
+
+    // 2. End-to-end Wave 1-4 dual_carry_roam match: reproduces & guards against the old low-HP face-dive bug
+    const nsPreset = BALANCE_PRESETS.find((p) => p.id === 'dual_carry_roam')!;
+    const wCasts: Array<{
+      hpRatio: number;
+      playerY: number;
+      targetY: number;
+    }> = [];
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      if (cmd.type === 'cast_skill' && cmd.slot === 'W') {
+        const v = this.getReadOnlyWorldView();
+        const p = v.units.find((u) => u.id === v.playerHeroId);
+        if (p && cmd.heroId === p.id && cmd.targetPos) {
+          wCasts.push({
+            hpRatio: p.hp / Math.max(1, p.maxHp),
+            playerY: p.pos.y,
+            targetY: cmd.targetPos.y,
+          });
+        }
+      }
+      return origEnqueue.call(this, cmd);
+    });
+    try {
+      runHeadlessMatch({ preset: nsPreset, seed: 20261128, maxWaves: 4 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(wCasts.length).toBeGreaterThan(0);
+    // Healthy (>=50% HP) engage casts must actually happen (previously 0!)
+    expect(wCasts.some((c) => c.hpRatio >= 0.5)).toBe(true);
+    // Mid-HP deadzone (35%..50%) must not cast W
+    expect(wCasts.every((c) => c.hpRatio < 0.35 || c.hpRatio >= 0.5)).toBe(true);
+    // Every low-HP (<35%) W cast must blink south away from the enemy pack (zero face-dives!)
+    const lowHpCasts = wCasts.filter((c) => c.hpRatio < 0.35);
+    expect(lowHpCasts.length).toBeGreaterThan(0);
+    expect(lowHpCasts.every((c) => c.targetY > c.playerY + 100)).toBe(true);
+  }, 35000);
 });

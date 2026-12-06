@@ -200,10 +200,11 @@ export interface CliConfig {
 /**
  * Builds a SkillTargetType-faithful cast command for the headless player bot, mirroring
  * BattleScene's 5-way contract (`self`, `ally_or_tower`, `unit`, `point`, `direction` +
- * Windplume W peel-away disengage) so supportive and positional skills never pass hostile targetIds.
+ * Windplume W / low-HP Nightswallow W peel-away disengage) so supportive and positional
+ * skills never pass hostile targetIds or blink into enemies when critically low.
  */
 export function buildBotSkillCastCommand(
-  player: Pick<UnitState, 'id' | 'pos'>,
+  player: Pick<UnitState, 'id' | 'pos'> & Partial<Pick<UnitState, 'hp' | 'maxHp'>>,
   target: Pick<UnitState, 'id' | 'pos'>,
   slot: SkillSlot,
   skillMeta?: { readonly id: string; readonly targetType: SkillTargetType | 'enemy_unit' },
@@ -237,6 +238,31 @@ export function buildBotSkillCastCommand(
       targetPos: {
         x: player.pos.x + dirX * 200,
         y: player.pos.y + dirY * 200,
+      },
+    };
+  }
+  if (
+    skillMeta?.id === 'nightswallow_w' &&
+    typeof player.hp === 'number' &&
+    typeof player.maxHp === 'number' &&
+    Number.isFinite(player.hp) &&
+    Number.isFinite(player.maxHp) &&
+    player.maxHp > 0 &&
+    player.hp / player.maxHp < 0.35
+  ) {
+    // Critically low Nightswallow retreats south/away from the enemy pack instead of face-diving.
+    const awayX = player.pos.x - target.pos.x;
+    const awayY = Math.max(90, player.pos.y - target.pos.y);
+    const awayLen = Math.hypot(awayX, awayY);
+    const dirX = awayLen > 1e-4 ? awayX / awayLen : 0;
+    const dirY = awayLen > 1e-4 ? awayY / awayLen : 1;
+    return {
+      type: 'cast_skill',
+      heroId: player.id,
+      slot,
+      targetPos: {
+        x: player.pos.x + dirX * 260,
+        y: player.pos.y + dirY * 260,
       },
     };
   }
@@ -724,7 +750,8 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           const dx = target.pos.x - player.pos.x;
           const dy = target.pos.y - player.pos.y;
           const d = Math.hypot(dx, dy);
-          const lowHp = player.hp / Math.max(1, player.maxHp) < 0.35;
+          const hpRatio = player.hp / Math.max(1, player.maxHp);
+          const lowHp = hpRatio < 0.35;
           if (lowHp && d < 220 && player.attackRange > 130) {
             world.enqueueCommand({
               type: 'move',
@@ -748,7 +775,9 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
                 ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
                 : skillW?.id === 'starspark_w' || skillW?.id === 'wayweaver_w'
                   ? player.mana >= 75
-                  : lowHp;
+                  : skillW?.id === 'nightswallow_w'
+                    ? lowHp || hpRatio >= 0.5
+                    : lowHp;
             const shouldCastR =
               skillR?.id === 'lanternkeeper_r'
                 ? lowHp ||
@@ -757,7 +786,14 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
                 : target.kind === 'boss' ||
                   target.kind === 'beast' ||
                   target.minionArchetype === 'elite';
-            if ((cds?.Q ?? 0) === 0 && player.mana >= 55) {
+            const nightswallowEmergencyRetreatW =
+              skillW?.id === 'nightswallow_w' &&
+              lowHp &&
+              (cds?.W ?? 0) === 0 &&
+              player.mana >= 45;
+            if (nightswallowEmergencyRetreatW) {
+              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+            } else if ((cds?.Q ?? 0) === 0 && player.mana >= 55) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
             } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
