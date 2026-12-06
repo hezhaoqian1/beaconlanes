@@ -1082,10 +1082,20 @@ export class PrepCampOverlay {
     this.swallowInputEvents(this.backdrop);
 
     this.bindListener(this.backdrop, 'pointerdown', (ev) => {
-      this.pointerDownOnBackdrop = ev.target === this.backdrop;
+      const button = (ev as { button?: unknown }).button;
+      const isPrimaryButton = button === undefined || button === 0;
+      this.pointerDownOnBackdrop = isPrimaryButton && ev.target === this.backdrop;
+    });
+    this.bindListener(this.backdrop, 'pointerup', (ev) => {
+      if (ev.target !== this.backdrop) {
+        this.pointerDownOnBackdrop = false;
+      }
+    });
+    this.bindListener(this.backdrop, 'pointercancel', () => {
+      this.pointerDownOnBackdrop = false;
     });
     this.bindListener(this.backdrop, 'click', (ev) => {
-      const shouldClose = this.pointerDownOnBackdrop && ev.target === this.backdrop;
+      const shouldClose = this.pointerDownOnBackdrop && ev.target === this.backdrop && this.open;
       this.pointerDownOnBackdrop = false;
       if (shouldClose) {
         this.setOpen(false);
@@ -1288,6 +1298,9 @@ export class PrepCampOverlay {
     if (this.destroyed) {
       return;
     }
+    if (!nextOpen) {
+      this.pointerDownOnBackdrop = false;
+    }
     if (this.open === nextOpen) {
       if (nextOpen && view) {
         this.update(view, shopEnabled, intel);
@@ -1316,6 +1329,7 @@ export class PrepCampOverlay {
     if (this.destroyed) {
       return;
     }
+    this.pointerDownOnBackdrop = false;
     this.repairCost = CAMP_TOWER_REPAIR_COST;
     this.repairHeal = CAMP_TOWER_REPAIR_HEAL;
     this.hasFortifyCraft = false;
@@ -1532,6 +1546,7 @@ export class PrepCampOverlay {
     }
     this.destroyed = true;
     this.open = false;
+    this.pointerDownOnBackdrop = false;
     this.shopHandle.destroy();
 
     for (let i = 0; i < this.cleanupListeners.length; i++) {

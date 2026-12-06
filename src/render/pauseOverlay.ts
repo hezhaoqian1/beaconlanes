@@ -378,6 +378,7 @@ export class PauseOverlay {
   private readonly cleanupListeners: Array<() => void> = [];
 
   private open = false;
+  private pointerDownOnBackdrop = false;
   private muted = false;
   private volumePct = 100;
   private canRetrySameSeed = true;
@@ -400,9 +401,22 @@ export class PauseOverlay {
 
     this.bindListener(this.backdropEl, 'pointerdown', (ev) => {
       ev.stopPropagation();
+      const button = (ev as { button?: unknown }).button;
+      const isPrimaryButton = button === undefined || button === 0;
+      this.pointerDownOnBackdrop = isPrimaryButton && ev.target === this.backdropEl;
+    });
+    this.bindListener(this.backdropEl, 'pointerup', (ev) => {
+      if (ev.target !== this.backdropEl) {
+        this.pointerDownOnBackdrop = false;
+      }
+    });
+    this.bindListener(this.backdropEl, 'pointercancel', () => {
+      this.pointerDownOnBackdrop = false;
     });
     this.bindListener(this.backdropEl, 'click', (ev) => {
-      if (ev.target === this.backdropEl && this.open) {
+      const shouldResume = this.pointerDownOnBackdrop && ev.target === this.backdropEl && this.open;
+      this.pointerDownOnBackdrop = false;
+      if (shouldResume) {
         this.callbacks.onResume();
       }
     });
@@ -411,6 +425,7 @@ export class PauseOverlay {
     this.cardEl.className = 'bl-pause-card';
     this.cardEl.dataset.testid = 'pause-overlay-card';
     this.bindListener(this.cardEl, 'pointerdown', (ev) => {
+      this.pointerDownOnBackdrop = false;
       ev.stopPropagation();
     });
 
@@ -623,6 +638,7 @@ export class PauseOverlay {
       return;
     }
     this.open = open;
+    this.pointerDownOnBackdrop = false;
     this.backdropEl.classList.toggle('is-open', open);
     if (!open) {
       this.clearCopySeedFeedback();
@@ -675,6 +691,7 @@ export class PauseOverlay {
       return;
     }
     this.open = false;
+    this.pointerDownOnBackdrop = false;
     this.currentSeed = null;
     this.clearCopySeedFeedback();
     this.mutatorStripEl.classList.remove('is-visible');
@@ -689,6 +706,7 @@ export class PauseOverlay {
     }
     this.clearCopySeedFeedback();
     this.open = false;
+    this.pointerDownOnBackdrop = false;
     this.destroyed = true;
 
     for (let i = 0; i < this.cleanupListeners.length; i++) {

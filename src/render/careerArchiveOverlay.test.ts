@@ -531,4 +531,60 @@ describe('Career Archive Overlay (careerArchiveOverlay)', () => {
       archive.destroy();
     });
   });
+
+  it('[Render-Audit #2] requires both primary pointerdown and pointerup on backdrop before closing career archive', () => {
+    withFakeDom(({ body }) => {
+      const archive = new CareerArchiveOverlay(
+        { onLoadRunSeed: () => {} },
+        { container: body as unknown as HTMLElement },
+      );
+      archive.openWithProfile(createEmptyProfile());
+      expect(archive.isOpen()).toBe(true);
+
+      const backdrop = body.findFirst((el) => el.dataset.testid === 'career-archive-backdrop')!;
+      const card = body.findFirst((el) => el.dataset.testid === 'career-archive-card')!;
+
+      // 1) Drag text inside card out to backdrop -> MUST NOT close!
+      backdrop.dispatch('pointerdown', { target: card, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 0 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(archive.isOpen()).toBe(true);
+
+      // 2) Drag from backdrop into card -> MUST NOT close!
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: card, button: 0 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(archive.isOpen()).toBe(true);
+
+      // 3) Right-click or pointercancel -> MUST NOT close!
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 2, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 2 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(archive.isOpen()).toBe(true);
+
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointercancel', { target: backdrop });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(archive.isOpen()).toBe(true);
+
+      // 4) close()/openWithProfile() clears stale backdrop press before reopen
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      archive.close();
+      archive.openWithProfile(createEmptyProfile());
+      backdrop.dispatch('click', { target: backdrop });
+      expect(archive.isOpen()).toBe(true);
+
+      // 5) Clean primary click on backdrop closes cleanly
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 0 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(archive.isOpen()).toBe(false);
+
+      // 6) destroy() removes all backdrop pointer/click listeners cleanly
+      archive.destroy();
+      for (const evt of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+        expect(backdrop.listeners.get(evt)?.size ?? 0).toBe(0);
+      }
+    });
+  });
 });

@@ -553,6 +553,7 @@ export class CareerArchiveOverlay {
   private runsFilter: ArchiveRunsFilter = 'all';
   private selectedHeroId: string | null = null;
   private open = false;
+  private pointerDownOnBackdrop = false;
   private destroyed = false;
 
   constructor(callbacks: CareerArchiveCallbacks, options: CareerArchiveOptions = {}) {
@@ -568,8 +569,23 @@ export class CareerArchiveOverlay {
     this.backdropEl.setAttribute('aria-modal', 'true');
     this.backdropEl.setAttribute('aria-label', '守垣生涯档案');
 
+    this.bindListener(this.backdropEl, 'pointerdown', (ev) => {
+      const button = (ev as { button?: unknown }).button;
+      const isPrimaryButton = button === undefined || button === 0;
+      this.pointerDownOnBackdrop = isPrimaryButton && ev.target === this.backdropEl;
+    });
+    this.bindListener(this.backdropEl, 'pointerup', (ev) => {
+      if (ev.target !== this.backdropEl) {
+        this.pointerDownOnBackdrop = false;
+      }
+    });
+    this.bindListener(this.backdropEl, 'pointercancel', () => {
+      this.pointerDownOnBackdrop = false;
+    });
     this.bindListener(this.backdropEl, 'click', (ev) => {
-      if (ev.target === this.backdropEl && this.open) {
+      const shouldClose = this.pointerDownOnBackdrop && ev.target === this.backdropEl && this.open;
+      this.pointerDownOnBackdrop = false;
+      if (shouldClose) {
         this.close();
       }
     });
@@ -742,6 +758,7 @@ export class CareerArchiveOverlay {
       return;
     }
     this.currentProfile = profile;
+    this.pointerDownOnBackdrop = false;
     this.runsFilter = 'all';
     this.selectedHeroId = null;
     this.renderProfile(profile);
@@ -795,6 +812,7 @@ export class CareerArchiveOverlay {
       return;
     }
     this.open = false;
+    this.pointerDownOnBackdrop = false;
     this.backdropEl.classList.remove('is-open');
     this.callbacks.onClose?.();
   }
@@ -804,6 +822,7 @@ export class CareerArchiveOverlay {
       return;
     }
     this.open = false;
+    this.pointerDownOnBackdrop = false;
     this.destroyed = true;
     this.currentProfile = null;
     this.selectedHeroId = null;

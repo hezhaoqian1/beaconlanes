@@ -272,6 +272,8 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
       body.findFirst((el) => el.dataset.testid === 'pause-change-squad')!.dispatch('click');
       body.findFirst((el) => el.dataset.testid === 'pause-toggle-mute')!.dispatch('click');
       const backdrop = body.findFirst((el) => el.dataset.testid === 'pause-overlay-backdrop')!;
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 0 });
       backdrop.dispatch('click', { target: backdrop });
       expect(events).toEqual(['resume', 'retrySame', 'restart', 'changeSquad', 'mute', 'resume']);
 
@@ -567,6 +569,82 @@ describe('In-Match Tactical Pause Overlay (pauseOverlay)', () => {
       expect(computeWorldDigest(world.getReadOnlyWorldView())).toBe(expectedDigest);
 
       (internal.cleanup as () => void).call(scene);
+    });
+  });
+
+  it('[Render-Audit #2] prevents dragging volume slider/card out to backdrop or dragging backdrop into card from accidentally resuming match', () => {
+    withFakeDom(({ body }) => {
+      let resumeCalls = 0;
+      const overlay = new PauseOverlay(
+        {
+          onResume: () => {
+            resumeCalls += 1;
+          },
+          onRestart: () => {},
+          onToggleMute: () => {},
+          onVolumeChange: () => {},
+        },
+        { container: body as unknown as HTMLElement },
+      );
+      const snap = {
+        mode: 'standard_three_lane' as const,
+        mapId: 'three_lane' as const,
+        difficulty: 'normal' as const,
+        phase: 'wave' as const,
+        wave: 4,
+        maxWaves: 20,
+        durationSec: 120,
+        seed: 20261298,
+        dailyChallengeDateKey: null,
+      };
+      overlay.setOpen(true, snap);
+      const backdrop = body.findFirst((el) => el.dataset.testid === 'pause-overlay-backdrop')!;
+      const card = body.findFirst((el) => el.dataset.testid === 'pause-overlay-card')!;
+      const slider = body.findFirst((el) => el.dataset.testid === 'pause-volume-slider')!;
+      expect(slider).not.toBeNull();
+
+      // 1) Even after a stale backdrop pointerdown (e.g., dragged outside viewport), pressing slider/card clears it -> drag-out MUST NOT resume!
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      card.dispatch('pointerdown', { target: slider, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 0 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(resumeCalls).toBe(0);
+
+      // 2) Drag from backdrop into card -> synthesized click on backdrop MUST NOT resume!
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: card, button: 0 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(resumeCalls).toBe(0);
+
+      // 3) Secondary (right-click) button on backdrop MUST NOT resume!
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 2, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 2 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(resumeCalls).toBe(0);
+
+      // 4) pointercancel and lifecycle reset()/setOpen(false) clear pending backdrop press
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointercancel', { target: backdrop });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(resumeCalls).toBe(0);
+
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      overlay.reset();
+      overlay.setOpen(true, snap);
+      backdrop.dispatch('click', { target: backdrop });
+      expect(resumeCalls).toBe(0);
+
+      // 5) Clean primary click starting AND ending on backdrop resumes once
+      backdrop.dispatch('pointerdown', { target: backdrop, button: 0, stopPropagation: () => {} });
+      backdrop.dispatch('pointerup', { target: backdrop, button: 0 });
+      backdrop.dispatch('click', { target: backdrop });
+      expect(resumeCalls).toBe(1);
+
+      // 6) destroy() removes all backdrop pointer/click listeners cleanly
+      overlay.destroy();
+      for (const evt of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+        expect(backdrop.listeners.get(evt)?.size ?? 0).toBe(0);
+      }
     });
   });
 });

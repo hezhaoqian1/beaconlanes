@@ -1209,6 +1209,60 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       expect(campStyleEl!.textContent).toContain('.bl-camp-lv-pill.is-lv3');
       expect(campStyleEl!.textContent).toContain('.bl-camp-bar-shield');
       expect(campStyleEl!.textContent).toContain('.bl-camp-companion-label.is-low-hp');
+
+      // 9) [Render-Audit #2] Backdrop drag-in / non-primary / pointercancel must not close camp
+      const dispatchOn = (el: FakeElement, type: string, ev: Record<string, unknown>) => {
+        const map = (el as unknown as { listeners: Map<string, Array<(e: unknown) => void>> }).listeners;
+        for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+      };
+      const campBackdrop = rootBody.findFirst((el) => el.classList.contains('bl-camp-backdrop'))!;
+      const campShell = rootBody.findFirst((el) => el.classList.contains('bl-camp-shell'))!;
+      overlay.setOpen(true, baseView, true);
+      expect(overlay.isOpen()).toBe(true);
+
+      // Drag from backdrop INTO shell -> synthesized click on backdrop MUST NOT close camp!
+      dispatchOn(campBackdrop, 'pointerdown', { target: campBackdrop, button: 0, stopPropagation: () => {} });
+      dispatchOn(campBackdrop, 'pointerup', { target: campShell, button: 0 });
+      dispatchOn(campBackdrop, 'click', { target: campBackdrop });
+      expect(overlay.isOpen()).toBe(true);
+
+      // Drag from shell OUT to backdrop -> MUST NOT close camp!
+      dispatchOn(campBackdrop, 'pointerdown', { target: campShell, button: 0, stopPropagation: () => {} });
+      dispatchOn(campBackdrop, 'pointerup', { target: campBackdrop, button: 0 });
+      dispatchOn(campBackdrop, 'click', { target: campBackdrop });
+      expect(overlay.isOpen()).toBe(true);
+
+      // Secondary button or pointercancel -> MUST NOT close camp!
+      dispatchOn(campBackdrop, 'pointerdown', { target: campBackdrop, button: 2, stopPropagation: () => {} });
+      dispatchOn(campBackdrop, 'pointerup', { target: campBackdrop, button: 2 });
+      dispatchOn(campBackdrop, 'click', { target: campBackdrop });
+      expect(overlay.isOpen()).toBe(true);
+
+      dispatchOn(campBackdrop, 'pointerdown', { target: campBackdrop, button: 0, stopPropagation: () => {} });
+      dispatchOn(campBackdrop, 'pointercancel', { target: campBackdrop });
+      dispatchOn(campBackdrop, 'click', { target: campBackdrop });
+      expect(overlay.isOpen()).toBe(true);
+
+      // reset() clears stale backdrop press before reopen
+      dispatchOn(campBackdrop, 'pointerdown', { target: campBackdrop, button: 0, stopPropagation: () => {} });
+      overlay.reset();
+      overlay.setOpen(true, baseView, true);
+      dispatchOn(campBackdrop, 'click', { target: campBackdrop });
+      expect(overlay.isOpen()).toBe(true);
+
+      // Clean primary click on backdrop closes camp cleanly
+      dispatchOn(campBackdrop, 'pointerdown', { target: campBackdrop, button: 0, stopPropagation: () => {} });
+      dispatchOn(campBackdrop, 'pointerup', { target: campBackdrop, button: 0 });
+      dispatchOn(campBackdrop, 'click', { target: campBackdrop });
+      expect(overlay.isOpen()).toBe(false);
+
+      // destroy() detaches all backdrop pointer/click listeners cleanly
+      overlay.destroy();
+      const backdropMap = (campBackdrop as unknown as { listeners: Map<string, Array<(e: unknown) => void>> }).listeners;
+      for (const evt of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+        expect(backdropMap.get(evt)?.length ?? 0).toBe(0);
+      }
+      overlay = null;
     } finally {
       overlay?.destroy();
       if (hadDoc) {
