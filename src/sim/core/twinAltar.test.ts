@@ -447,4 +447,160 @@ describe('Map 2: Twin-Flank Astral Altar (twin_altar)', () => {
       }),
     ).not.toBe(baseDigest);
   });
+
+  it('restores active Ally Astral Resonance buffs onto heroes respawning mid-window (and omits them when expired or enemy-owned)', () => {
+    const world = new SimWorld({
+      seed: 20261209,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer || ctx.world.phase !== 'wave') return;
+          if (ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          } else if (ctx.world.wave === 2) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy' && u.lane === null) {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    const pId = world.getReadOnlyWorldView().playerHeroId;
+    const rawUnits = (world as unknown as {
+      units: Array<{
+        id: number;
+        kind: string;
+        team: string;
+        isPlayer?: boolean;
+        alive: boolean;
+        hp: number;
+        respawnTicks?: number;
+        statuses: Array<{ kind: string; sourceId: number; magnitude: number; remainingTicks: number }>;
+      }>;
+    }).units;
+    const companion = rawUnits.find((u) => u.kind === 'hero' && !u.isPlayer)!;
+
+    // Kill companion BEFORE ally captures Astral Altar, with respawn queued shortly after capture
+    let captured = false;
+    for (let t = 0; t < 2400; t++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      if (v.wave === 2 && v.phase === 'wave') {
+        if (companion.alive) {
+          companion.alive = false;
+          companion.hp = 0;
+          companion.statuses = [];
+          companion.respawnTicks = 9999;
+        }
+        const hero = v.units.find((u) => u.id === pId)!;
+        const dy = TWIN_ALTAR_SPEC.pos.y - hero.pos.y;
+        world.enqueueCommand({
+          type: 'move',
+          heroId: pId,
+          dir: Math.abs(dy) > 8 ? { x: 0, y: dy } : { x: 0, y: 0 },
+        });
+      }
+      world.step();
+      if (world.getAltarView()?.owner === 'ally') {
+        captured = true;
+        break;
+      }
+    }
+    expect(captured).toBe(true);
+    expect(companion.alive).toBe(false);
+
+    // Advance 30 ticks into active Ally Resonance, then respawn companion on tick 35
+    companion.respawnTicks = 35;
+    for (let t = 0; t < 35; t++) {
+      world.step();
+    }
+    expect(companion.alive).toBe(true);
+
+    const player = rawUnits.find((u) => u.id === pId)!;
+    const beaconId = world.getReadOnlyWorldView().beaconId;
+    const playerAs = player.statuses.find(
+      (s) => s.kind === 'attack_speed_buff' && s.sourceId === beaconId,
+    )!;
+    const playerHaste = player.statuses.find(
+      (s) => s.kind === 'haste' && s.sourceId === beaconId,
+    )!;
+    const compAs = companion.statuses.find(
+      (s) => s.kind === 'attack_speed_buff' && s.sourceId === beaconId,
+    );
+    const compHaste = companion.statuses.find(
+      (s) => s.kind === 'haste' && s.sourceId === beaconId,
+    );
+
+    expect(playerAs).toBeDefined();
+    expect(playerHaste).toBeDefined();
+    expect(compAs).toBeDefined();
+    expect(compHaste).toBeDefined();
+    expect(compAs!.magnitude).toBeCloseTo(playerAs.magnitude, 6);
+    expect(compHaste!.magnitude).toBeCloseTo(playerHaste.magnitude, 6);
+    // Exact tick parity with heroes who were alive at capture time
+    expect(compAs!.remainingTicks).toBe(playerAs.remainingTicks);
+    expect(compHaste!.remainingTicks).toBe(playerHaste.remainingTicks);
+
+    // Negative case 1: hero respawning AFTER Resonance expires must NOT receive altar buffs
+    const ticksUntilExpiry = playerAs.remainingTicks + 5;
+    companion.alive = false;
+    companion.hp = 0;
+    companion.statuses = [];
+    companion.respawnTicks = ticksUntilExpiry;
+    for (let t = 0; t < ticksUntilExpiry; t++) {
+      world.step();
+    }
+    expect(companion.alive).toBe(true);
+    expect(
+      companion.statuses.some((s) => s.kind === 'attack_speed_buff' && s.sourceId === beaconId),
+    ).toBe(false);
+    expect(
+      companion.statuses.some((s) => s.kind === 'haste' && s.sourceId === beaconId),
+    ).toBe(false);
+
+    // Negative case 2: hero respawning under ENEMY-owned Altar Night-Surge must NOT receive ally buffs
+    const internalAltar = world as unknown as {
+      altarOwner: 'neutral' | 'ally' | 'enemy';
+      altarBuffRemainingTicks: number;
+      altarAllyBuffUntilTick: number;
+    };
+    internalAltar.altarOwner = 'enemy';
+    internalAltar.altarBuffRemainingTicks = 300;
+    internalAltar.altarAllyBuffUntilTick = world.getReadOnlyWorldView().tick + 300;
+    companion.alive = false;
+    companion.hp = 0;
+    companion.statuses = [];
+    companion.respawnTicks = 2;
+    world.step();
+    world.step();
+    expect(companion.alive).toBe(true);
+    expect(
+      companion.statuses.some((s) => s.kind === 'attack_speed_buff' && s.sourceId === beaconId),
+    ).toBe(false);
+    expect(
+      companion.statuses.some((s) => s.kind === 'haste' && s.sourceId === beaconId),
+    ).toBe(false);
+  });
 });

@@ -250,4 +250,75 @@ describe('Optional Battlefield Mutators (mutator.ts & SimWorld integration)', ()
       );
     }
   });
+
+  it('scales tower upgrade maxHp & heal gain by towerMaxHpMult under fragile_fortress across Lv.1→Lv.2→Lv.3', () => {
+    const baseWorld = new SimWorld({
+      seed: 20261225,
+      mode: 'standard_three_lane',
+      mutator: 'none',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const fragileWorld = new SimWorld({
+      seed: 20261225,
+      mode: 'standard_three_lane',
+      mutator: 'fragile_fortress',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+
+    const baseInternal = baseWorld as unknown as {
+      economy: { gold: number };
+      units: Array<{ id: number; kind: string; lane: string | null; towerTier?: string; hp: number; maxHp: number; towerLevel?: number }>;
+    };
+    const fragileInternal = fragileWorld as unknown as {
+      economy: { gold: number };
+      units: Array<{ id: number; kind: string; lane: string | null; towerTier?: string; hp: number; maxHp: number; towerLevel?: number }>;
+    };
+    baseInternal.economy.gold = 2000;
+    fragileInternal.economy.gold = 2000;
+
+    const baseMid = baseInternal.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const fragileMid = fragileInternal.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const fragileLeft = fragileInternal.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+
+    // Damage left tower before upgrading so we also verify the hp heal gain is scaled (+270, not +300)
+    fragileLeft.hp = 500;
+    const baseLv1Max = baseMid.maxHp;
+    const fragileLv1Max = fragileMid.maxHp;
+    const fragileLeftLv1Max = fragileLeft.maxHp;
+    expect(fragileLv1Max).toBe(Math.round(baseLv1Max * 0.9));
+
+    // Upgrade Lv.1 -> Lv.2
+    baseWorld.enqueueCommand({ type: 'upgrade_tower', towerId: baseMid.id });
+    fragileWorld.enqueueCommand({ type: 'upgrade_tower', towerId: fragileMid.id });
+    fragileWorld.enqueueCommand({ type: 'upgrade_tower', towerId: fragileLeft.id });
+    baseWorld.step();
+    fragileWorld.step();
+
+    expect(baseMid.towerLevel).toBe(2);
+    expect(baseMid.maxHp).toBe(baseLv1Max + 300);
+    expect(fragileMid.towerLevel).toBe(2);
+    expect(fragileMid.maxHp).toBe(fragileLv1Max + 270);
+    expect(fragileMid.hp).toBe(fragileMid.maxHp);
+    expect(fragileMid.maxHp).toBe(Math.round(baseMid.maxHp * 0.9));
+    expect(fragileLeft.maxHp).toBe(fragileLeftLv1Max + 270);
+    expect(fragileLeft.hp).toBe(500 + 270);
+
+    // Upgrade Lv.2 -> Lv.3
+    baseWorld.enqueueCommand({ type: 'upgrade_tower', towerId: baseMid.id });
+    fragileWorld.enqueueCommand({ type: 'upgrade_tower', towerId: fragileMid.id });
+    baseWorld.step();
+    fragileWorld.step();
+
+    expect(baseMid.towerLevel).toBe(3);
+    expect(baseMid.maxHp).toBe(baseLv1Max + 600);
+    expect(fragileMid.towerLevel).toBe(3);
+    expect(fragileMid.maxHp).toBe(fragileLv1Max + 540);
+    expect(fragileMid.maxHp).toBe(Math.round(baseMid.maxHp * 0.9));
+  });
 });

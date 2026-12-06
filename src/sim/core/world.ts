@@ -423,6 +423,7 @@ export class SimWorld {
   private altarOwner: AltarOwner = 'neutral';
   private altarContested = false;
   private altarBuffRemainingTicks = 0;
+  private altarAllyBuffUntilTick: Tick = -1;
   private altarBuffTotalTicks = 0;
   private altarSkyLanceCooldownTicks = 0;
   private altarAllyHeroesInside = 0;
@@ -2942,9 +2943,42 @@ export class SimWorld {
               unit.attackCooldownTicks = 0;
               unit.pos = this.getHeroRespawnPos(unit);
               this.heroMoveDirs.set(unit.id, { x: 0, y: 0 });
-              const remainingBeastTicks = this.teamBeastBuffUntilTick - this.tick;
-              if (remainingBeastTicks > 0) {
-                this.applyOrRefreshBeastBuff(unit, remainingBeastTicks);
+              if (unit.team === 'ally') {
+                const remainingBeastTicks = this.teamBeastBuffUntilTick - this.tick;
+                if (remainingBeastTicks > 0) {
+                  this.applyOrRefreshBeastBuff(unit, remainingBeastTicks);
+                }
+                const remainingAltarTicks = this.altarAllyBuffUntilTick - this.tick;
+                if (
+                  this.altarOwner === 'ally' &&
+                  this.altarBuffRemainingTicks > 0 &&
+                  remainingAltarTicks > 0
+                ) {
+                  this.upsertDoctrineStatus(
+                    unit,
+                    this.beaconId,
+                    'attack_speed_buff',
+                    ALTAR_ALLY_AS_BUFF,
+                    remainingAltarTicks,
+                  );
+                  this.upsertDoctrineStatus(
+                    unit,
+                    this.beaconId,
+                    'haste',
+                    ALTAR_ALLY_HASTE,
+                    remainingAltarTicks,
+                  );
+                }
+                const remainingUltAftershockTicks = this.doctrineUltAftershockUntilTick - this.tick;
+                if (this.hasDoctrine('ult_aftershock') && remainingUltAftershockTicks > 0) {
+                  this.upsertDoctrineStatus(
+                    unit,
+                    DOCTRINE_SOURCE_ULT_AS,
+                    'attack_speed_buff',
+                    DOCTRINE_PARAMS.ultAftershockAsBonus,
+                    remainingUltAftershockTicks,
+                  );
+                }
               }
             }
           }
@@ -3125,9 +3159,13 @@ export class SimWorld {
           return;
         }
         this.addGold(-cost, 'upgrade_tower');
+        const hpGain =
+          this.mutatorConfig.towerMaxHpMult === 1
+            ? 300
+            : Math.max(1, Math.round(300 * this.mutatorConfig.towerMaxHpMult));
         tower.towerLevel = level + 1;
-        tower.maxHp += 300;
-        tower.hp = Math.min(tower.maxHp, tower.hp + 300);
+        tower.maxHp += hpGain;
+        tower.hp = Math.min(tower.maxHp, tower.hp + hpGain);
         tower.attackDamage += 15;
         return;
       }
@@ -3593,6 +3631,7 @@ export class SimWorld {
       this.altarOwner = 'neutral';
       this.altarContested = false;
       this.altarBuffRemainingTicks = 0;
+      this.altarAllyBuffUntilTick = -1;
       this.altarBuffTotalTicks = 0;
       this.altarSkyLanceCooldownTicks = 0;
       this.altarAllyHeroesInside = 0;
@@ -5928,6 +5967,20 @@ export class SimWorld {
             if (remainingBeastTicks > 0) {
               this.applyOrRefreshBeastBuff(u, remainingBeastTicks);
             }
+            const remainingAltarTicks = this.altarAllyBuffUntilTick - this.tick;
+            if (
+              this.altarOwner === 'ally' &&
+              this.altarBuffRemainingTicks > 0 &&
+              remainingAltarTicks > 0
+            ) {
+              this.upsertDoctrineStatus(
+                u,
+                this.beaconId,
+                'attack_speed_buff',
+                ALTAR_ALLY_AS_BUFF,
+                remainingAltarTicks,
+              );
+            }
             // [R7-BUG-2] Eject any living non-flying units standing on the newly rebuilt tower plinth
             for (let j = 0; j < this.units.length; j++) {
               const other = this.units[j];
@@ -6661,6 +6714,7 @@ export class SimWorld {
         this.altarContested = false;
         this.altarAllyCaptures += 1;
         this.altarBuffRemainingTicks = ALTAR_ALLY_BUFF_TICKS;
+        this.altarAllyBuffUntilTick = this.tick + ALTAR_ALLY_BUFF_TICKS;
         this.altarBuffTotalTicks = ALTAR_ALLY_BUFF_TICKS;
         this.altarSkyLanceCooldownTicks = ALTAR_SKYLANCE_INITIAL_TICKS;
 

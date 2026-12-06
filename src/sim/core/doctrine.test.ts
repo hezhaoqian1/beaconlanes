@@ -709,6 +709,63 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
     expect(shieldedBoss.shield).toBeCloseTo(500 - 7 * DOCTRINE_PARAMS.ultAftershockShieldDamageMult, 6);
   });
 
+  it('ult_aftershock restores remaining attack_speed_buff onto heroes respawning mid-window and omits it after expiry', () => {
+    const world = new SimWorld({
+      seed: 7119,
+      mode: 'standard_three_lane',
+      heroIds: ['temp_vanguard', 'ironwall', 'starspark'],
+    });
+    forceSelectDoctrine(world, 'ult_aftershock');
+    const internal = world as unknown as { units: UnitState[] };
+    const player = internal.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    const companion = internal.units.find((u) => u.kind === 'hero' && !u.isPlayer)!;
+    player.level = 6;
+    player.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+    player.mana = 200;
+
+    // Companion is dead when player casts R to activate ult_aftershock
+    companion.alive = false;
+    companion.hp = 0;
+    companion.statuses = [];
+    companion.respawnTicks = 25;
+
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: player.id,
+      slot: 'R',
+      targetPos: { x: player.pos.x, y: player.pos.y - 120 },
+    });
+    for (let t = 0; t < 25; t++) {
+      world.step();
+    }
+
+    expect(companion.alive).toBe(true);
+    const playerAftershock = player.statuses.find(
+      (s) => s.kind === 'attack_speed_buff' && Math.abs(s.magnitude - DOCTRINE_PARAMS.ultAftershockAsBonus) < 1e-6,
+    )!;
+    const compAftershock = companion.statuses.find(
+      (s) => s.kind === 'attack_speed_buff' && s.sourceId === playerAftershock.sourceId,
+    );
+    expect(playerAftershock).toBeDefined();
+    expect(compAftershock).toBeDefined();
+    expect(compAftershock!.magnitude).toBeCloseTo(DOCTRINE_PARAMS.ultAftershockAsBonus, 6);
+    expect(compAftershock!.remainingTicks).toBe(playerAftershock.remainingTicks);
+
+    // Negative case: hero respawning AFTER ult_aftershock expires must NOT receive attack_speed_buff
+    const ticksPastExpiry = playerAftershock.remainingTicks + 5;
+    companion.alive = false;
+    companion.hp = 0;
+    companion.statuses = [];
+    companion.respawnTicks = ticksPastExpiry;
+    for (let t = 0; t < ticksPastExpiry; t++) {
+      world.step();
+    }
+    expect(companion.alive).toBe(true);
+    expect(
+      companion.statuses.some((s) => s.kind === 'attack_speed_buff' && s.sourceId === playerAftershock.sourceId),
+    ).toBe(false);
+  });
+
   it('woodland_ambush triggers haste + bonus true damage on wave lane-crossing with 10s ICD', () => {
     const world = new SimWorld({
       seed: 7109,
