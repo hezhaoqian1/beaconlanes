@@ -641,9 +641,19 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
           // E silences nearby bomber first
           const cmdsE = decideCompanionCommands(ctx, hero);
           expect(cmdsE.some((c) => c.type === 'cast_skill' && c.slot === 'E')).toBe(true);
-          // With E on CD and bomber at 55% HP -> R executes priority bomber
+          // With E on CD and unsilenced bomber at 55% HP -> MUST NOT suicide R-dive; once silenced by E -> R executes priority bomber
           hero.skillCooldownTicks.E = 120;
           liveEnemy.hp = Math.round(liveEnemy.maxHp * 0.55);
+          expect(
+            decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R'),
+          ).toBe(false);
+          liveEnemy.statuses.push({
+            id: 'e_silence_bomber',
+            kind: 'silence',
+            sourceId: hero.id,
+            remainingTicks: 96,
+            magnitude: 1,
+          });
           const cmdsR = decideCompanionCommands(ctx, hero);
           expect(cmdsR.some((c) => c.type === 'cast_skill' && c.slot === 'R')).toBe(true);
           checkedNightswallowRules = true;
@@ -2887,8 +2897,15 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
             decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'E'),
           ).toBe(false);
 
-          // Boss center at 292px (> IRONWALL_R_RADIUS=280, <= 280 + 36) -> MUST NOT cast R!
+          // Boss center at 292px (<= IRONWALL_R_RADIUS=300 SSOT) -> MUST cast R!
           boss.pos = { x: 600, y: 708 };
+          hero.skillCooldownTicks = { Q: 300, W: 300, E: 300, R: 0 };
+          expect(
+            decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R'),
+          ).toBe(true);
+
+          // Boss center at 312px (> IRONWALL_R_RADIUS=300, <= 300 + 36) -> MUST NOT cast R (strict center-to-center)!
+          boss.pos = { x: 600, y: 688 };
           hero.skillCooldownTicks = { Q: 300, W: 300, E: 300, R: 0 };
           expect(
             decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R'),
@@ -6366,7 +6383,7 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
             const pack = enemies.slice(0, 4).map((e) => ctx.getUnit(e.id)!);
             for (let i = 0; i < pack.length; i += 1) {
               pack[i]!.pos = { x: 600 + (i - 1.5) * 20, y: 880 };
-              pack[i]!.statuses = [{ id: `cc_${i}`, kind: 'stun', sourceId: 999, remainingTicks: 50, magnitude: 1 }];
+              pack[i]!.statuses = [{ id: `cc_${i}`, kind: 'stun', sourceId: 999, remainingTicks: 60, magnitude: 1 }];
             }
 
             hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 999, [slot1]: 0 };
@@ -6386,8 +6403,8 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
       world.enqueueCommand({ type: 'start_wave_early' });
       for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
       expect(checked).toBe(true);
-      expect(skill1Stunned, `${heroId} ${slot1} must not overlap 50t stun`).toBeUndefined();
-      expect(skill2Stunned, `${heroId} ${slot2} must not overlap 50t stun`).toBeUndefined();
+      expect(skill1Stunned, `${heroId} ${slot1} must not overlap 60t stun`).toBeUndefined();
+      expect(skill2Stunned, `${heroId} ${slot2} must not overlap 60t stun`).toBeUndefined();
       expect(skill1Ready, `${heroId} ${slot1} chains at 20t`).toBeDefined();
       expect(skill2Ready, `${heroId} ${slot2} chains at 20t`).toBeDefined();
     }
@@ -6519,5 +6536,317 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(checked).toBe(true);
     expect(imminentMoveDirX, 'Must hold Left anchor when own-lane wave is imminent (160px north of outer tower)').toBeLessThanOrEqual(0.1);
     expect(clearLaneMoveDirX, 'Must still rotate to help Mid when own lane is genuinely clear').toBeGreaterThan(0.5);
+  });
+
+  it('Audit R7-3: Starspark R, Duskbell E, Nightswallow E, and Ironwall E skip already-interrupted channelers (silence, short <30t stun, living hostile taunt) while ignoring dead taunters', () => {
+    const checkHeroInterrupt = (
+      heroId: 'starspark' | 'duskbell' | 'nightswallow' | 'ironwall',
+      slot: 'R' | 'E',
+      statusKind: 'silence' | 'stun_short' | 'taunt_alive' | 'taunt_dead',
+      expectedCast: boolean,
+    ) => {
+      const sys = createHeroSystem();
+      let observed: boolean | null = null;
+      const world = new SimWorld({
+        seed: 20262031,
+        mode: 'm0_single_lane',
+        heroIds: ['windplume', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (observed !== null || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+            const playerSnap = ctx.world.units.find((u) => u.isPlayer);
+            if (enemies.length < 1 || !playerSnap) return;
+            for (const extra of enemies.slice(1)) {
+              const live = ctx.getUnit(extra.id);
+              if (live) { live.alive = false; live.hp = 0; }
+            }
+            const hexer = ctx.getUnit(enemies[0]!.id)!;
+            const player = ctx.getUnit(playerSnap.id)!;
+            // Keep far from allied towers so Ironwall E tower-hugger condition does not trigger independently
+            hero.pos = { x: 600, y: 700 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            hero.skillCooldownTicks = { Q: 300, W: 300, E: slot === 'E' ? 0 : 300, R: slot === 'R' ? 0 : 300 };
+            hexer.pos = { x: 600, y: 580 }; // 120px north (inside Ironwall E 220, Nightswallow E 180, Duskbell E 360, Starspark R 460)
+            hexer.minionArchetype = 'healer';
+            hexer.name = '夜潮蚀塔使';
+            hexer.maxHp = 5000;
+            hexer.hp = 5000;
+            if (statusKind === 'silence') {
+              hexer.statuses = [{ id: 'cc_sil', kind: 'silence', sourceId: player.id, remainingTicks: 60, magnitude: 1 }];
+            } else if (statusKind === 'stun_short') {
+              hexer.statuses = [{ id: 'cc_st', kind: 'stun', sourceId: player.id, remainingTicks: 10, magnitude: 1 }];
+            } else if (statusKind === 'taunt_alive') {
+              player.alive = true;
+              player.hp = player.maxHp;
+              hexer.statuses = [{ id: 'cc_ta', kind: 'taunt', sourceId: player.id, remainingTicks: 60, magnitude: 1 }];
+            } else {
+              player.alive = false;
+              player.hp = 0;
+              hexer.statuses = [{ id: 'cc_td', kind: 'taunt', sourceId: player.id, remainingTicks: 60, magnitude: 1 }];
+            }
+            ctx.spawnZone({
+              team: 'enemy',
+              sourceId: hexer.id,
+              pos: { ...hexer.pos },
+              radius: 75,
+              remainingTicks: 75,
+              totalTicks: 75,
+              color: 0xff3b30,
+              label: '蚀塔咏唱',
+              isDangerToPlayer: true,
+            });
+            const cmds = decideCompanionCommands(ctx, hero);
+            observed = cmds.some((c) => c.type === 'cast_skill' && c.slot === slot);
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 4 * SIM_TICK_RATE && observed === null; i += 1) world.step();
+      expect(observed, `${heroId} ${slot} vs ${statusKind}`).toBe(expectedCast);
+    };
+
+    checkHeroInterrupt('starspark', 'R', 'silence', false);
+    checkHeroInterrupt('starspark', 'R', 'stun_short', false);
+    checkHeroInterrupt('starspark', 'R', 'taunt_alive', false);
+    checkHeroInterrupt('starspark', 'R', 'taunt_dead', true);
+    checkHeroInterrupt('duskbell', 'E', 'stun_short', false);
+    checkHeroInterrupt('duskbell', 'E', 'taunt_alive', false);
+    checkHeroInterrupt('duskbell', 'E', 'taunt_dead', true);
+    checkHeroInterrupt('nightswallow', 'E', 'stun_short', false);
+    checkHeroInterrupt('nightswallow', 'E', 'taunt_alive', false);
+    checkHeroInterrupt('nightswallow', 'E', 'taunt_dead', true);
+    checkHeroInterrupt('ironwall', 'E', 'silence', false);
+    checkHeroInterrupt('ironwall', 'E', 'stun_short', false);
+    checkHeroInterrupt('ironwall', 'E', 'taunt_alive', false);
+    checkHeroInterrupt('ironwall', 'E', 'taunt_dead', true);
+  });
+
+  it('Audit R7-4: stunned larger cluster does NOT mask a valid uncontrolled cluster for Duskbell R, Starspark R, or Wayweaver Q', () => {
+    const checkFallbackCluster = (
+      heroId: 'duskbell' | 'starspark' | 'wayweaver',
+      slot: 'R' | 'Q',
+      ccCount: number,
+      freeCount: number,
+      ccKind: 'stun' | 'root',
+      ccTicks: number,
+    ) => {
+      const sys = createHeroSystem();
+      let castTargetX: number | null | undefined;
+      const world = new SimWorld({
+        seed: 20262032,
+        mode: 'm0_single_lane',
+        heroIds: ['windplume', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 12,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (castTargetX !== undefined || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+            if (enemies.length < 1) return;
+            const template = ctx.getUnit(enemies[0]!.id)!;
+            const internalUnits = (world as unknown as { units: UnitState[]; unitById: Map<number, UnitState>; nextEntityId: number });
+            for (const extra of enemies) {
+              const live = ctx.getUnit(extra.id);
+              if (live) { live.alive = false; live.hp = 0; }
+            }
+            const spawnDummy = (x: number, y: number, ccd: boolean) => {
+              const id = (internalUnits.nextEntityId ?? 9500) + 1;
+              internalUnits.nextEntityId = id + 1;
+              const u: UnitState = {
+                ...template,
+                id,
+                pos: { x, y },
+                vel: { x: 0, y: 0 },
+                hp: 3000,
+                maxHp: 3000,
+                alive: true,
+                minionArchetype: 'melee',
+                statuses: ccd ? [{ id: `cc_${id}`, kind: ccKind, sourceId: 1, remainingTicks: ccTicks, magnitude: 1 }] : [],
+              };
+              internalUnits.units.push(u);
+              internalUnits.unitById.set(id, u);
+            };
+            // West cluster (x=340, y=680, 260px west): larger, ALL already CC'd (far from allied outer tower y=1140)
+            for (let i = 0; i < ccCount; i += 1) spawnDummy(335 + (i % 3) * 5, 680, true);
+            // East cluster (x=860, y=680, 260px east, 520px apart from west): smaller, ALL uncontrolled!
+            for (let i = 0; i < freeCount; i += 1) spawnDummy(855 + (i % 3) * 5, 680, false);
+
+            hero.pos = { x: 600, y: 680 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            hero.skillCooldownTicks = { Q: slot === 'Q' ? 0 : 300, W: 300, E: 300, R: slot === 'R' ? 0 : 300 };
+            const cast = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === slot);
+            castTargetX = cast && cast.type === 'cast_skill' && cast.targetPos ? cast.targetPos.x : null;
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 4 * SIM_TICK_RATE && castTargetX === undefined; i += 1) world.step();
+      expect(castTargetX, `${heroId} ${slot} should target east uncontrolled cluster (x~860)`).not.toBeNull();
+      expect(castTargetX!).toBeGreaterThan(760);
+    };
+
+    checkFallbackCluster('duskbell', 'R', 5, 4, 'stun', 60);
+    checkFallbackCluster('starspark', 'R', 6, 5, 'stun', 95);
+    checkFallbackCluster('wayweaver', 'Q', 3, 2, 'root', 60);
+  });
+
+  it('Audit R7-5: Wayweaver Q accounts for 21t delay in CC overlap guard; Windplume R/Q & Ironwall R use SSOT hero definition geometry', () => {
+    // 1) Wayweaver Q delay (21t + 30t = 51t guard): root(40) SHOULD cast Q, root(55) MUST hold Q
+    let wwCastAt40: boolean | null = null;
+    let wwCastAt55: boolean | null = null;
+    const wwSys = createHeroSystem();
+    const wwWorld = new SimWorld({
+      seed: 20262033,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'wayweaver'],
+      hooks: createCompanionHooks(wwSys, {
+        companionStartLevel: 12,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (wwCastAt40 !== null || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          if (enemies.length < 2) return;
+          for (const extra of enemies.slice(2)) {
+            const live = ctx.getUnit(extra.id);
+            if (live) { live.alive = false; live.hp = 0; }
+          }
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          const e1 = ctx.getUnit(enemies[1]!.id)!;
+          hero.pos = { x: 600, y: 1000 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          hero.skillCooldownTicks = { Q: 0, W: 300, E: 300, R: 300 };
+          e0.pos = { x: 590, y: 760 };
+          e1.pos = { x: 610, y: 760 };
+          e0.statuses = [{ id: 'r1', kind: 'root', sourceId: 1, remainingTicks: 40, magnitude: 1 }];
+          e1.statuses = [{ id: 'r2', kind: 'root', sourceId: 1, remainingTicks: 40, magnitude: 1 }];
+          wwCastAt40 = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'Q');
+          e0.statuses = [{ id: 'r1', kind: 'root', sourceId: 1, remainingTicks: 55, magnitude: 1 }];
+          e1.statuses = [{ id: 'r2', kind: 'root', sourceId: 1, remainingTicks: 55, magnitude: 1 }];
+          wwCastAt55 = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'Q');
+        },
+      }),
+    });
+    wwWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && wwCastAt40 === null; i += 1) wwWorld.step();
+    expect(wwCastAt40, 'Wayweaver Q (21t delay) should chain onto root(40)').toBe(true);
+    expect(wwCastAt55, 'Wayweaver Q (21t delay) must still hold onto root(55)').toBe(false);
+
+    // 2) Windplume R (860 range, 70 halfWidth) & Q (430 range)
+    let wpRCastFarBoss: boolean | null = null;
+    let wpRCastWidePair: boolean | null = null;
+    let wpQCast400: boolean | null = null;
+    const wpSys = createHeroSystem();
+    const wpWorld = new SimWorld({
+      seed: 20262034,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'windplume'],
+      hooks: createCompanionHooks(wpSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (wpRCastFarBoss !== null || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          if (enemies.length < 2) return;
+          for (const extra of enemies.slice(2)) {
+            const live = ctx.getUnit(extra.id);
+            if (live) { live.alive = false; live.hp = 0; }
+          }
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          const e1 = ctx.getUnit(enemies[1]!.id)!;
+          hero.pos = { x: 600, y: 1200 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+
+          // Boss at 720px (> old 650, <= real 860)
+          e1.alive = false; e1.hp = 0;
+          e0.kind = 'boss';
+          e0.minionArchetype = undefined;
+          e0.pos = { x: 600, y: 480 };
+          hero.skillCooldownTicks = { Q: 300, W: 300, E: 300, R: 0 };
+          wpRCastFarBoss = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R');
+
+          // Two zero-radius minions with perp=64px (> old 57.5, <= real 70)
+          e0.kind = 'minion'; e0.minionArchetype = 'melee'; e0.radius = 0; e0.pos = { x: 600, y: 900 };
+          e1.alive = true; e1.hp = e1.maxHp; e1.radius = 0; e1.pos = { x: 664, y: 800 };
+          wpRCastWidePair = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R');
+
+          // Q at 400px (> old 350, <= real 430)
+          e1.alive = false; e1.hp = 0;
+          e0.radius = 14; e0.pos = { x: 600, y: 800 };
+          hero.skillCooldownTicks = { Q: 0, W: 300, E: 300, R: 300 };
+          wpQCast400 = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'Q');
+        },
+      }),
+    });
+    wpWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && wpRCastFarBoss === null; i += 1) wpWorld.step();
+    expect(wpRCastFarBoss, 'Windplume R should hit Boss at 720px (<= 860)').toBe(true);
+    expect(wpRCastWidePair, 'Windplume R should cover pair at perp=64px (<= 70)').toBe(true);
+    expect(wpQCast400, 'Windplume Q should cast at 400px (<= 430)').toBe(true);
+  });
+
+  it('Audit Next-AI-1: Nightswallow never R-dives an unsilenced bomber and holds Q when E is ready & bomber threatens an ally/tower', () => {
+    let rOnUnsilenced: boolean | null = null;
+    let rOnSilenced: boolean | null = null;
+    let qHeldNearTowerWithE: boolean | null = null;
+    let qCastInOpenSpace: boolean | null = null;
+    const sys = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20262035,
+      mode: 'm0_single_lane',
+      heroIds: ['windplume', 'nightswallow'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (rOnUnsilenced !== null || ctx.world.phase !== 'wave') return;
+          const towerSnap = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team !== hero.team && u.kind === 'minion');
+          const playerSnap = ctx.world.units.find((u) => u.isPlayer);
+          if (!towerSnap || enemies.length < 1 || !playerSnap) return;
+          for (const extra of enemies.slice(1)) {
+            const live = ctx.getUnit(extra.id);
+            if (live) { live.alive = false; live.hp = 0; }
+          }
+          const bomber = ctx.getUnit(enemies[0]!.id)!;
+          const player = ctx.getUnit(playerSnap.id)!;
+          player.pos = { x: 200, y: 1700 }; // keep player far away from bomber
+          bomber.minionArchetype = 'bomber';
+          bomber.name = '黯火自爆体';
+          bomber.maxHp = 400;
+          bomber.hp = 180; // 45% HP (below both 72% priority and 50% general R threshold)
+          bomber.pos = { x: towerSnap.pos.x, y: towerSnap.pos.y - 85 }; // inside 135px blast radius of tower
+          hero.pos = { x: towerSnap.pos.x, y: towerSnap.pos.y + 215 }; // 300px south of bomber (>180 E, <=360 Q, <=380 R)
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+
+          // 1) E on cooldown + unsilenced bomber -> MUST NOT R-dive into explosion
+          bomber.statuses = [];
+          hero.skillCooldownTicks = { Q: 300, W: 300, E: 300, R: 0 };
+          rOnUnsilenced = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R');
+
+          // 2) Same bomber once silenced -> R execute allowed!
+          bomber.statuses = [{ id: 'sil_b', kind: 'silence', sourceId: hero.id, remainingTicks: 60, magnitude: 1 }];
+          rOnSilenced = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'R');
+
+          // 3) E ready + unsilenced bomber at 85px from tower (300px from hero) -> hold Q so hero closes to E-silence instead of popping bomber on tower
+          bomber.statuses = [];
+          hero.skillCooldownTicks = { Q: 0, W: 300, E: 0, R: 300 };
+          qHeldNearTowerWithE = !decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'Q');
+
+          // 4) E ready + unsilenced bomber in open space (>250px from tower/beacon/allies) -> safe to Q from range!
+          bomber.pos = { x: 600, y: 500 };
+          hero.pos = { x: 600, y: 800 }; // 300px away
+          qCastInOpenSpace = decideCompanionCommands(ctx, hero).some((c) => c.type === 'cast_skill' && c.slot === 'Q');
+        },
+      }),
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 4 * SIM_TICK_RATE && rOnUnsilenced === null; i += 1) world.step();
+    expect(rOnUnsilenced, 'Must NOT R-dive an unsilenced bomber').toBe(false);
+    expect(rOnSilenced, 'Should allow R execute on a silenced bomber').toBe(true);
+    expect(qHeldNearTowerWithE, 'Should hold Q on unsilenced bomber hugging allied tower while E is ready').toBe(true);
+    expect(qCastInOpenSpace, 'May safely cast Q on unsilenced bomber isolated in open lane').toBe(true);
   });
 });
