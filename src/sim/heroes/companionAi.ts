@@ -66,6 +66,7 @@ const BEACON_EMERGENCY_RADIUS = 360;
 const RETREAT_SAFE_HOLD_RADIUS = 360;
 const RETREAT_ANCHOR_RETURN_RADIUS = 450;
 const THREE_LANE_TOWER_ENGAGE_AHEAD = 30; // 三路外塔正常守线：迎击外塔前 30px 以内进犯敌兵（保持第 1 波真实外塔压力）
+const THREE_LANE_IMMINENT_WAVE_AHEAD = 260; // 本路敌兵已逼近外塔前 260px 内时不再跨路驰援邻路，防止跑半程空返往返绕圈
 const THREE_LANE_TOWER_ANCHOR_OFFSET = 35; // 三路模式锚定在外塔前 35px（避免提前截停第 1 波兵线）
 const THREE_LANE_SELF_DEFENSE_RADIUS = 70;
 const THREE_LANE_STALLED_MIN_Y = 260; // 高于敌方裂隙禁区 (y=250)，用于前压清剿滞留的攻城/远程残兵
@@ -97,6 +98,8 @@ const STARSPARK_R_DELAY_TICKS = 51; // 对齐 starspark.ts 0.85s 陨星落地延
 // Core 预警区带 +2 帧余量（zone.remainingTicks === channel.remainingTicks + 2），且 Step 3 施法早于 Step 5 读条递减 (+1 帧)，
 // 故仅当 zone.remainingTicks >= 51 + 3 = 54 时，陨星落地挂眩晕才能抢在读条完成前至少 1 帧生效
 const STARSPARK_R_MIN_CHANNEL_ZONE_TICKS = STARSPARK_R_DELAY_TICKS + 3;
+/** 已带 >= 0.5s 同类/更高优先级硬控时暂缓叠控，保留末段 < 0.5s 无缝接控窗口 */
+const CC_OVERLAP_GUARD_TICKS = 30;
 const TIDEBREAKER_R_LINE_RANGE = 620;
 const TIDEBREAKER_R_LINE_HALF_WIDTH = 82.5;
 const TOWER_LOCAL_THREAT_SCAN_RADIUS = 380;
@@ -171,6 +174,38 @@ function normalize(dx: number, dy: number): Vec2 {
 
 function safeUnitRadius(unit: UnitState): number {
   return Number.isFinite(unit.radius) ? Math.max(0, unit.radius) : 0;
+}
+
+function isAlreadyControlled(
+  unit: UnitState,
+  kinds: readonly StatusEffectKind[],
+  minRemainingTicks = CC_OVERLAP_GUARD_TICKS,
+): boolean {
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const s = unit.statuses[i]!;
+    if (s.remainingTicks >= minRemainingTicks && kinds.includes(s.kind)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasAnyUncontrolledInCircle(
+  center: Vec2,
+  radius: number,
+  enemies: readonly UnitState[],
+  kinds: readonly StatusEffectKind[],
+  includeUnitRadius = true,
+  minRemainingTicks = CC_OVERLAP_GUARD_TICKS,
+): boolean {
+  for (let i = 0; i < enemies.length; i += 1) {
+    const e = enemies[i]!;
+    const reach = includeUnitRadius ? radius + safeUnitRadius(e) : radius;
+    if (dist(center, e.pos) <= reach && !isAlreadyControlled(e, kinds, minRemainingTicks)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function clampPointToRange(origin: Vec2, target: Vec2, maxRange: number): Vec2 {
@@ -709,24 +744,49 @@ function getReadySkill(
 }
 
 function computeRetreatDirection(
-  heroPos: Vec2,
+  ctx: SimContext,
+  hero: UnitState,
   beaconPos: Vec2,
   nearestEnemy: UnitState | null,
   world: SimWorldView,
 ): Vec2 {
+  const heroPos = hero.pos;
   const distToBeacon = dist(heroPos, beaconPos);
-  const enemyNearBeaconOrHero =
-    nearestEnemy !== null &&
-    (dist(nearestEnemy.pos, beaconPos) <= BEACON_SAFE_ENEMY_RADIUS ||
-      dist(nearestEnemy.pos, heroPos) <= 320);
+  const beaconThreats = getLivingHostilesInRadius(
+    ctx,
+    beaconPos,
+    BEACON_SAFE_ENEMY_RADIUS,
+    hero.team,
+  );
+  const enemyNearBeacon = beaconThreats.length > 0;
+  const enemyNearHero = nearestEnemy !== null && dist(nearestEnemy.pos, heroPos) <= 320;
 
-  if (enemyNearBeaconOrHero) {
-    let away = normalize(beaconPos.x - nearestEnemy.pos.x, beaconPos.y - nearestEnemy.pos.y);
-    if (away.x === 0 && away.y === 0) {
-      away = normalize(heroPos.x - nearestEnemy.pos.x, heroPos.y - nearestEnemy.pos.y);
-    }
-    if (away.x === 0 && away.y === 0) {
-      away = { x: 0, y: 1 };
+  if (enemyNearBeacon || enemyNearHero) {
+    let away: Vec2;
+    if (enemyNearBeacon) {
+      // 严格按静态烽火台坐标加权计算威胁质心反方向，与英雄自身微步完全解耦，根除双侧夹击 60Hz 高频抽搐
+      let sumX = 0;
+      let sumY = 0;
+      for (let i = 0; i < beaconThreats.length; i += 1) {
+        const threat = beaconThreats[i]!;
+        const dBeacon = dist(threat.pos, beaconPos);
+        const awayDir = normalize(beaconPos.x - threat.pos.x, beaconPos.y - threat.pos.y);
+        const weight = 1 / Math.max(40, dBeacon);
+        sumX += awayDir.x * weight;
+        sumY += awayDir.y * weight;
+      }
+      away = normalize(sumX, sumY);
+      if (away.x === 0 && away.y === 0) {
+        away = { x: 0, y: 1 };
+      }
+    } else {
+      away = normalize(beaconPos.x - nearestEnemy!.pos.x, beaconPos.y - nearestEnemy!.pos.y);
+      if (away.x === 0 && away.y === 0) {
+        away = normalize(heroPos.x - nearestEnemy!.pos.x, heroPos.y - nearestEnemy!.pos.y);
+      }
+      if (away.x === 0 && away.y === 0) {
+        away = { x: 0, y: 1 };
+      }
     }
     const safePoint = clampToMap(
       {
@@ -740,7 +800,11 @@ function computeRetreatDirection(
       return zeroVec();
     }
     const toSafePoint = normalize(safePoint.x - heroPos.x, safePoint.y - heroPos.y);
-    if (distToBeacon > BEACON_SAFE_STOP_RADIUS + 80 && dist(heroPos, nearestEnemy.pos) <= 280) {
+    if (
+      nearestEnemy !== null &&
+      distToBeacon > BEACON_SAFE_STOP_RADIUS + 80 &&
+      dist(heroPos, nearestEnemy.pos) <= 280
+    ) {
       const awayFromHeroEnemy = normalize(
         heroPos.x - nearestEnemy.pos.x,
         heroPos.y - nearestEnemy.pos.y,
@@ -842,13 +906,16 @@ function decideIronwallSkill(
   activeChannelerIds: ReadonlySet<EntityId>,
   activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
-  // 1. R：半径 280 内有 >= 3 敌军，或有首领/已激怒巨兽时封岳定身
+  // 1. R：半径 280 内有 >= 3 名尚未被硬控（眩晕/定身 >= 0.5s）的敌军，或有未硬控首领/已激怒巨兽时封岳定身
   if (getReadySkill(hero, 'R')) {
     let countInR = 0;
     let majorInR = false;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
       const enemy = nearbyEnemies[i]!;
-      if (dist(hero.pos, enemy.pos) <= IRONWALL_R_RADIUS) {
+      if (
+        dist(hero.pos, enemy.pos) <= IRONWALL_R_RADIUS &&
+        !isAlreadyControlled(enemy, ['stun', 'root'])
+      ) {
         countInR += 1;
         if (enemy.kind === 'boss' || enemy.kind === 'beast') {
           majorInR = true;
@@ -860,7 +927,7 @@ function decideIronwallSkill(
     }
   }
 
-  // 2. E：半径 220 内有 >= 2 敌军、首领/巨兽近身、活跃读条敌人（蚀塔使/唤潮者）或敌军贴塔 180 码内时嘲讽打断/拉仇恨
+  // 2. E：半径 220 内有 >= 2 名未处于眩晕/嘲讽（>= 0.5s）的敌军、首领/巨兽、活跃读条敌人或贴塔敌军时嘲讽接控
   if (getReadySkill(hero, 'E')) {
     let countInE = 0;
     let towerHuggerInE = false;
@@ -868,7 +935,10 @@ function decideIronwallSkill(
     let channelerInE = false;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
       const enemy = nearbyEnemies[i]!;
-      if (dist(hero.pos, enemy.pos) <= IRONWALL_E_RADIUS) {
+      if (
+        dist(hero.pos, enemy.pos) <= IRONWALL_E_RADIUS &&
+        !isAlreadyControlled(enemy, ['stun', 'taunt'])
+      ) {
         countInE += 1;
         if (enemy.kind === 'boss' || enemy.kind === 'beast') {
           majorInE = true;
@@ -990,16 +1060,22 @@ function decideDuskbellSkill(
       if (d > DUSKBELL_E_RANGE + DUSKBELL_E_RADIUS + safeUnitRadius(enemy)) {
         continue;
       }
-      const isChanneling = activeChannelerIds.has(enemy.id) && !hasActiveStatus(enemy, 'silence');
+      const isChanneling =
+        activeChannelerIds.has(enemy.id) &&
+        !hasActiveStatus(enemy, 'silence') &&
+        !isAlreadyControlled(enemy, ['stun']);
+      // 残血分裂精英仅能靠沉默阻止阵亡裂解（眩晕无法阻止死亡分裂），故只要未沉默即可打断
       const isDyingSplitter =
         enemy.eliteAffix === 'splitter' &&
         !hasActiveStatus(enemy, 'silence') &&
         enemy.hp / Math.max(1, enemy.maxHp) <= 0.42;
-      // 夜潮蚀塔使/夜隙唤潮者复用 healer 原型但从不回血，留待其读条时再精准打断，避免提前浪费 E 冷却
+      // 自爆体阵亡引爆与分裂精英同理，仅沉默可阻断（眩晕无法阻止死亡自爆）；常规非读条祭司则避开已眩晕 >=0.5s 目标防叠控
       const isSpecialDisrupt =
         !hasActiveStatus(enemy, 'silence') &&
         (enemy.minionArchetype === 'bomber' ||
-          (enemy.minionArchetype === 'healer' && !isChannelerSpecialUnit(enemy)));
+          (enemy.minionArchetype === 'healer' &&
+            !isChannelerSpecialUnit(enemy) &&
+            !isAlreadyControlled(enemy, ['stun'])));
       if (!isChanneling && !isDyingSplitter && !isSpecialDisrupt) {
         continue;
       }
@@ -1026,40 +1102,51 @@ function decideDuskbellSkill(
     }
 
     if (getReadySkill(hero, 'E', 0.1)) {
-      const rawECluster = findBestClusterCenter(
-        hero.pos,
-        nearbyEnemies,
-        DUSKBELL_E_RANGE,
-        DUSKBELL_E_RADIUS,
-        true,
+      const eUncontrolled = nearbyEnemies.filter(
+        (e) => !isAlreadyControlled(e, ['stun', 'silence']),
       );
-      const scopedECluster = findScopedThreatCluster(
-        hero.pos,
-        nearbyEnemies,
-        towerThreatEnemies,
-        DUSKBELL_E_RANGE,
-        DUSKBELL_E_RADIUS,
-        rawECluster,
-        1,
-      );
-      if (scopedECluster && (scopedECluster.count >= 3 || scopedECluster.coversThreat)) {
-        return {
-          type: 'cast_skill',
-          heroId: hero.id,
-          slot: 'E',
-          targetPos: scopedECluster.center,
-        };
+      if (eUncontrolled.length > 0) {
+        const eThreats = towerThreatEnemies.filter(
+          (e) => !isAlreadyControlled(e, ['stun', 'silence']),
+        );
+        const rawECluster = findBestClusterCenter(
+          hero.pos,
+          eUncontrolled,
+          DUSKBELL_E_RANGE,
+          DUSKBELL_E_RADIUS,
+          true,
+        );
+        const scopedECluster = findScopedThreatCluster(
+          hero.pos,
+          eUncontrolled,
+          eThreats,
+          DUSKBELL_E_RANGE,
+          DUSKBELL_E_RADIUS,
+          rawECluster,
+          1,
+        );
+        if (scopedECluster && (scopedECluster.count >= 3 || scopedECluster.coversThreat)) {
+          return {
+            type: 'cast_skill',
+            heroId: hero.id,
+            slot: 'E',
+            targetPos: scopedECluster.center,
+          };
+        }
       }
     }
   }
 
-  // 2. R「巨钟镇岳」：380 码内有 >=4 敌军、首领/巨兽，或 >=2 敌军威胁防御塔时落钟镇控（留 15% 蓝底线防随从暮钟过频控场）
+  // 2. R「巨钟镇岳」：380 码内有 >=4 敌军、首领/巨兽，或 >=2 敌军威胁防御塔时落钟镇控（留 15% 蓝底线，且至少命中 1 名未带 >=0.5s 眩晕敌军防叠晕）
   if (getReadySkill(hero, 'R', 0.15)) {
     let majorInR: UnitState | null = null;
     let majorDist = Infinity;
     for (let i = 0; i < nearbyEnemies.length; i += 1) {
       const enemy = nearbyEnemies[i]!;
-      if (enemy.kind !== 'boss' && enemy.kind !== 'beast') {
+      if (
+        (enemy.kind !== 'boss' && enemy.kind !== 'beast') ||
+        isAlreadyControlled(enemy, ['stun'])
+      ) {
         continue;
       }
       const d = dist(hero.pos, enemy.pos);
@@ -1087,7 +1174,11 @@ function decideDuskbellSkill(
       rawRCluster,
       2,
     );
-    if (rawRCluster && rawRCluster.count >= 4) {
+    if (
+      rawRCluster &&
+      rawRCluster.count >= 4 &&
+      hasAnyUncontrolledInCircle(rawRCluster.center, DUSKBELL_R_RADIUS, nearbyEnemies, ['stun'])
+    ) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
@@ -1103,7 +1194,12 @@ function decideDuskbellSkill(
         targetPos: clampPointToRange(hero.pos, majorInR.pos, DUSKBELL_R_RANGE),
       };
     }
-    if (scopedRCluster && scopedRCluster.coversThreat && scopedRCluster.count >= 2) {
+    if (
+      scopedRCluster &&
+      scopedRCluster.coversThreat &&
+      scopedRCluster.count >= 2 &&
+      hasAnyUncontrolledInCircle(scopedRCluster.center, DUSKBELL_R_RADIUS, nearbyEnemies, ['stun'])
+    ) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
@@ -1731,13 +1827,22 @@ function decideStarsparkSkill(
       };
     }
     if (getReadySkill(hero, 'R', 0.28)) {
+      const starRStunGuard = STARSPARK_R_DELAY_TICKS + CC_OVERLAP_GUARD_TICKS;
       if (
         scopedRCluster &&
-        (scopedRCluster.count >= 5 || (scopedRCluster.count >= 3 && scopedRCluster.coversThreat))
+        (scopedRCluster.count >= 5 || (scopedRCluster.count >= 3 && scopedRCluster.coversThreat)) &&
+        hasAnyUncontrolledInCircle(
+          scopedRCluster.center,
+          210,
+          nearbyEnemies,
+          ['stun'],
+          true,
+          starRStunGuard,
+        )
       ) {
         return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: scopedRCluster.center };
       }
-      if (majorTarget) {
+      if (majorTarget && !isAlreadyControlled(majorTarget, ['stun'], starRStunGuard)) {
         return {
           type: 'cast_skill',
           heroId: hero.id,
@@ -1907,7 +2012,7 @@ function decideLanternkeeperSkill(
   activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
   // 1. W 烽垣星盾：仅筛选受威胁防御塔（按塔周 380 码敌军判定攻塔/贴塔/蚀塔咏唱，不再受灯语者自身 460 码视野截断）
-  //    或 <85% 血的友方英雄，避免无威胁残血塔遮蔽受伤队友
+  //    或真正处于危险中（<50% 血或周围 420 码内有敌军）的 <85% 血友方英雄，避免给完全安全的 80% 后排浪费护盾冷却
   if (getReadySkill(hero, 'W', 0.2)) {
     const shieldTarget = findSupportAllyOrTowerTarget(hero, world, 400, (unit) => {
       if (unit.kind === 'tower') {
@@ -1919,7 +2024,10 @@ function decideLanternkeeperSkill(
         );
         return isTowerUnderThreat(unit, towerHostiles, activeChannelerZones);
       }
-      return unit.hp < unit.maxHp * 0.85;
+      if (unit.hp >= unit.maxHp * 0.85) {
+        return false;
+      }
+      return unit.hp < unit.maxHp * 0.5 || isAllyHeroInActiveDanger(unit, world);
     });
     if (shieldTarget) {
       return {
@@ -1943,7 +2051,14 @@ function decideLanternkeeperSkill(
       }
       const ratio = u.hp / Math.max(1, u.maxHp);
       if (u.kind === 'hero' && ratio < 0.7) {
-        if (!injuredAllyHero || ratio < injuredAllyHero.hp / Math.max(1, injuredAllyHero.maxHp)) {
+        const prevRatio = injuredAllyHero
+          ? injuredAllyHero.hp / Math.max(1, injuredAllyHero.maxHp)
+          : Infinity;
+        if (
+          !injuredAllyHero ||
+          ratio < prevRatio ||
+          (ratio === prevRatio && u.id < injuredAllyHero.id)
+        ) {
           injuredAllyHero = u;
         }
       } else if (u.kind === 'minion' && ratio < 0.55) {
@@ -2097,6 +2212,7 @@ function decideWayweaverCrossLaneR(
     const center = clampedCount >= anchorCount ? clampedCenter : { x: anchor.pos.x, y: anchor.pos.y };
 
     let hitCount = 0;
+    let hasUncontrolledEnemy = false;
     let hasHighPriorityEnemy = false;
     let threatensStructure = false;
     let engagedNearSelf = false;
@@ -2106,6 +2222,9 @@ function decideWayweaverCrossLaneR(
         continue;
       }
       hitCount += 1;
+      if (!isAlreadyControlled(e, ['stun', 'root'])) {
+        hasUncontrolledEnemy = true;
+      }
       if (
         e.kind === 'boss' ||
         e.kind === 'beast' ||
@@ -2138,8 +2257,9 @@ function decideWayweaverCrossLaneR(
     const hasValidAllySupport =
       buffedOtherCount > 0 || (buffedSelf && (threatensStructure || engagedNearSelf));
     const isValid =
-      (hasValidAllySupport && (hasHighPriorityEnemy || hitCount >= 3)) ||
-      (threatensStructure && hitCount >= 4);
+      hasUncontrolledEnemy &&
+      ((hasValidAllySupport && (hasHighPriorityEnemy || hitCount >= 3)) ||
+        (threatensStructure && hitCount >= 4));
     if (!isValid) {
       continue;
     }
@@ -2253,7 +2373,7 @@ function decideWayweaverSkill(
     }
   }
 
-  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，单高优目标时严格瞄准首领/精英
+  // 3. Q 经纬缚阵：优先控 >=2 敌军触发 180 码友兵/友军攻速移速反哺，单高优目标时严格瞄准首领/精英（避免对已硬控 >=0.5s 敌群叠交定身）
   if (getReadySkill(hero, 'Q', 0.2)) {
     const qCluster = findBestClusterCenter(
       hero.pos,
@@ -2261,12 +2381,17 @@ function decideWayweaverSkill(
       WAYWEAVER_Q_RANGE,
       WAYWEAVER_Q_RADIUS,
     );
-    if (qCluster && qCluster.count >= 2) {
+    if (
+      qCluster &&
+      qCluster.count >= 2 &&
+      hasAnyUncontrolledInCircle(qCluster.center, WAYWEAVER_Q_RADIUS, nearbyEnemies, ['stun', 'root'])
+    ) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: qCluster.center };
     }
     const majors = nearbyEnemies.filter(
       (e) =>
         (e.kind === 'boss' || e.kind === 'beast' || e.minionArchetype === 'elite') &&
+        !isAlreadyControlled(e, ['stun', 'root']) &&
         dist(hero.pos, e.pos) <= WAYWEAVER_Q_RANGE + WAYWEAVER_Q_RADIUS + safeUnitRadius(e),
     );
     if (majors.length > 0) {
@@ -2765,6 +2890,7 @@ function decideNightswallowSkill(
         e.hp / Math.max(1, e.maxHp) <= 0.34 &&
         dist(hero.pos, e.pos) <= 180 + e.radius,
     );
+    // 自爆体阵亡引爆仅沉默可阻断（眩晕无法抑制死亡自爆），故只要未沉默即立刻交 E
     const hasBomberInE = nearbyEnemies.some(
       (e) =>
         e.minionArchetype === 'bomber' &&
@@ -2775,6 +2901,7 @@ function decideNightswallowSkill(
       (e) =>
         activeChannelerIds.has(e.id) &&
         !hasActiveStatus(e, 'silence') &&
+        !isAlreadyControlled(e, ['stun']) &&
         dist(hero.pos, e.pos) <= 180 + e.radius,
     );
     if (hasLowHpSplitter || hasBomberInE || hasChannelerInE) {
@@ -2790,6 +2917,7 @@ function decideNightswallowSkill(
           e.minionArchetype === 'healer' &&
           !isChannelerSpecialUnit(e) &&
           !hasActiveStatus(e, 'silence') &&
+          !isAlreadyControlled(e, ['stun']) &&
           dist(hero.pos, e.pos) <= 180 + e.radius,
       );
     const crowdedThreshold = hasActiveUnsilencedSplitter ? 0.18 : 0.65;
@@ -3006,7 +3134,12 @@ function decideGenericSkill(
 
     switch (skill.targetType) {
       case 'ally_or_tower': {
-        const ally = findSupportAllyOrTowerTarget(hero, world, skill.range);
+        const ally = findSupportAllyOrTowerTarget(
+          hero,
+          world,
+          skill.range,
+          (unit) => unit.hp < unit.maxHp * 0.85,
+        );
         if (ally) {
           return {
             type: 'cast_skill',
@@ -3347,12 +3480,24 @@ export function decideCompanionCommands(
     ? frontLaneTowerY - THREE_LANE_TOWER_ENGAGE_AHEAD
     : -Infinity;
 
-  // 三路/双翼守线纪律：本路尚有推进/攻塔/咏唱「蚀塔咏唱」的敌军时严守本路，绝不抛弃本路防御塔；
-  // 仅当本路当前无威胁时，才允许支援距本路锚点 <=460px 静凸区内的邻路攻塔敌军（杜绝边界往返抖动与左↔右跨翼换路）。
+  // 三路/双翼守线纪律：本路尚有推进/攻塔/咏唱「蚀塔咏唱」或已逼近外塔 260px 内的来袭兵线时严守本路，绝不抛塔空跑邻路；
+  // 仅当本路当前确无临近来敌时，才允许支援距本路锚点 <=460px 静凸区内的邻路攻塔敌军（杜绝边界往返绕圈与左↔右跨翼换路）。
   const hasOwnLanePushThreat =
     applyThreeLaneLeash &&
     hasLanePushThreat(world, hero.team, lane, allyTowers, allyStructures, activeChannelerZones);
-  const canHelpAdjacentLane = applyThreeLaneLeash && !hasOwnLanePushThreat;
+  const hasImminentOwnLaneWave =
+    applyThreeLaneLeash &&
+    world.units.some(
+      (enemy) =>
+        enemy.alive &&
+        enemy.hp > 0 &&
+        enemy.team !== hero.team &&
+        !isDormantNeutralBeast(enemy) &&
+        enemy.lane === lane &&
+        enemy.pos.y >= frontLaneTowerY - THREE_LANE_IMMINENT_WAVE_AHEAD,
+    );
+  const canHelpAdjacentLane =
+    applyThreeLaneLeash && !hasOwnLanePushThreat && !hasImminentOwnLaneWave;
 
   // 双翼星坛（twin_altar）中轴夺坛兵双向协同状态：
   // 1) 外塔期绝不因中轴夺坛兵弃塔；星坛未激活或己方已占坛时不派发常规星坛协防；
@@ -3669,7 +3814,7 @@ export function decideCompanionCommands(
         if (dyingSplitter) {
           const dSp = dist(hero.pos, dyingSplitter.pos);
           if (dSp <= 180 + dyingSplitter.radius) {
-            const retreatDir = computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy, world);
+            const retreatDir = computeRetreatDirection(ctx, hero, beaconPos, nearestRawEnemy, world);
             return [
               { type: 'move', heroId: hero.id, dir: retreatDir },
               { type: 'cast_skill', heroId: hero.id, slot: 'E' },
@@ -3707,7 +3852,7 @@ export function decideCompanionCommands(
       ? anchorSafe
         ? computeBeastSafeMoveDir(hero.pos, anchorPos, world)
         : zeroVec()
-      : computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy, world);
+      : computeRetreatDirection(ctx, hero, beaconPos, nearestRawEnemy, world);
     commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
 
     if (urgentGlobalSkillCmd) {
@@ -3931,12 +4076,18 @@ export function decideCompanionCommands(
         heroId: hero.id,
         dir: computeBeastSafeMoveDir(hero.pos, primaryTarget.pos, world),
       });
-      if (targetDist <= attackReach) {
+      const approachAttackTarget =
+        targetDist <= attackReach
+          ? primaryTarget
+          : nearestDist <= effectiveAttackReach(hero, nearestEnemy)
+            ? nearestEnemy
+            : null;
+      if (approachAttackTarget) {
         commands.push({
           type: 'basic_attack',
           heroId: hero.id,
-          targetId: primaryTarget.id,
-          targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+          targetId: approachAttackTarget.id,
+          targetPos: { x: approachAttackTarget.pos.x, y: approachAttackTarget.pos.y },
         });
       }
     } else {
@@ -3949,7 +4100,7 @@ export function decideCompanionCommands(
       });
     }
   } else {
-    // 近战/坦克/战士/刺客贴身输出
+    // 近战/坦克/战士/刺客贴身输出（前压远距主目标途中若近敌已进入普攻射程，顺手挥砍绝不空跑）
     const stopDist = Math.max(hero.radius + primaryTarget.radius + 8, hero.attackRange * MELEE_STOP_RATIO);
     if (targetDist > stopDist) {
       commands.push({
@@ -3960,12 +4111,18 @@ export function decideCompanionCommands(
     } else {
       commands.push({ type: 'move', heroId: hero.id, dir: zeroVec() });
     }
-    if (targetDist <= attackReach) {
+    const meleeAttackTarget =
+      targetDist <= attackReach
+        ? primaryTarget
+        : nearestDist <= effectiveAttackReach(hero, nearestEnemy)
+          ? nearestEnemy
+          : null;
+    if (meleeAttackTarget) {
       commands.push({
         type: 'basic_attack',
         heroId: hero.id,
-        targetId: primaryTarget.id,
-        targetPos: { x: primaryTarget.pos.x, y: primaryTarget.pos.y },
+        targetId: meleeAttackTarget.id,
+        targetPos: { x: meleeAttackTarget.pos.x, y: meleeAttackTarget.pos.y },
       });
     }
   }

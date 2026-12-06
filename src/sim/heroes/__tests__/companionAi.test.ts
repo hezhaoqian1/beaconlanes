@@ -6083,4 +6083,441 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
       expect(edgeQCmd, `${heroId} Q clamps castRange to hit 430px edge Boss`).toBeDefined();
     }
   });
+
+  it('AI-Inspect-1 (seed 20262002): Beacon-rear retreat under dual flankers settles cleanly without high-frequency oscillation', () => {
+    const sys = createHeroSystem();
+    let initialized = false;
+    let prevDir: { x: number; y: number } | null = null;
+    let reversals = 0;
+    let sampledTicks = 0;
+
+    const world = new SimWorld({
+      seed: 20262002,
+      mode: 'standard_three_lane',
+      heroIds: ['tidebreaker', 'duskbell', 'wayweaver'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (hero.heroId !== 'duskbell' || ctx.world.phase !== 'wave') return;
+          const beacon = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'beacon');
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (!beacon || enemies.length < 2) return;
+
+          if (!initialized) {
+            initialized = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            // Exact wave-6 seed 20262002 dual-flanker Beacon geometry
+            hero.pos = { x: beacon.pos.x + 26, y: beacon.pos.y + 31 };
+            hero.hp = Math.floor(hero.maxHp * 0.24);
+            hero.mana = 0;
+          }
+          if (sampledTicks >= 60) return;
+
+          // Keep flankers pinned at the two Voronoi-bisector coordinates & hero at <28% HP
+          hero.hp = Math.floor(hero.maxHp * 0.24);
+          const f0 = ctx.getUnit(enemies[0]!.id);
+          const f1 = ctx.getUnit(enemies[1]!.id);
+          if (f0) {
+            f0.maxHp = 50000;
+            f0.hp = 50000;
+            f0.pos = { x: beacon.pos.x - 9, y: beacon.pos.y - 71 };
+            f0.attackCooldownTicks = 999;
+          }
+          if (f1) {
+            f1.maxHp = 50000;
+            f1.hp = 50000;
+            f1.pos = { x: beacon.pos.x - 66, y: beacon.pos.y - 25 };
+            f1.attackCooldownTicks = 999;
+          }
+
+          const cmds = decideCompanionCommands(ctx, hero);
+          const move = cmds.find((c) => c.type === 'move');
+          if (move?.type === 'move') {
+            const len = Math.hypot(move.dir.x, move.dir.y);
+            if (len > 0.1) {
+              const nd = { x: move.dir.x / len, y: move.dir.y / len };
+              if (prevDir && prevDir.x * nd.x + prevDir.y * nd.y < -0.5) {
+                reversals += 1;
+              }
+              prevDir = nd;
+            }
+          }
+          sampledTicks += 1;
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && sampledTicks < 60; i += 1) world.step();
+    expect(sampledTicks).toBe(60);
+    expect(reversals, 'Beacon-rear retreat must not oscillate back-and-forth under dual flankers').toBeLessThanOrEqual(1);
+  });
+
+  it('AI-Inspect-2 (seed 20262001): melee and ranged-approach companions basic_attack an in-range blocker while advancing toward a distant primaryTarget', () => {
+    for (const heroId of ['ironwall', 'windplume'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      let attackCmd: SimCommand | undefined;
+      let blockerId = -1;
+
+      const world = new SimWorld({
+        seed: heroId === 'ironwall' ? 20262001 : 20262011,
+        mode: 'm0_single_lane',
+        heroIds: ['duskbell', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== heroId || ctx.world.phase !== 'wave') return;
+            const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!tower || enemies.length < 2) return;
+            checked = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: tower.pos.x, y: tower.pos.y - 420 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 999 };
+            const towerAttacker = ctx.getUnit(enemies[0]!.id)!;
+            const blocker = ctx.getUnit(enemies[1]!.id)!;
+            towerAttacker.pos = { x: tower.pos.x, y: tower.pos.y - 15 }; // 405px south -> primaryTarget outside attackReach
+            towerAttacker.attackRange = 60;
+            // Blocker sits inside effectiveAttackReach (melee: 80px <= 120px; ranged approach: 240px > 173 kite & <= 351 reach)
+            blocker.pos = { x: hero.pos.x, y: hero.pos.y - (heroId === 'ironwall' ? 80 : 240) };
+            blockerId = blocker.id;
+            attackCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'basic_attack');
+          },
+        }),
+      });
+
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(attackCmd, `${heroId} must basic_attack in-range blocker while approaching far primaryTarget`).toBeDefined();
+      expect(attackCmd?.type === 'basic_attack' ? attackCmd.targetId : -1).toBe(blockerId);
+    }
+  });
+
+  it('AI-Inspect-3 (seed 20262002): companions hold overlapping hard CC on already-controlled enemies (>=30t) and chain cleanly (<30t) while still silencing stunned dying Splitters', () => {
+    // 1) Duskbell E(silence) & R(stun): hold on 53t stunned pack, chain at 20t; still silence stunned dying Splitter!
+    {
+      const sys = createHeroSystem();
+      let checked = false;
+      let eWhileStunned: SimCommand | undefined;
+      let eChainReady: SimCommand | undefined;
+      let rWhileStunned: SimCommand | undefined;
+      let rChainReady: SimCommand | undefined;
+      let eOnStunnedSplitter: SimCommand | undefined;
+      let eOnStunnedBomber: SimCommand | undefined;
+
+      const world = new SimWorld({
+        seed: 20262002,
+        mode: 'm0_single_lane',
+        heroIds: ['tidebreaker', 'duskbell'],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== 'duskbell' || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length < 4) return;
+            checked = true;
+            for (let i = 4; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: 600, y: 1000 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            const pack = enemies.slice(0, 4).map((e) => ctx.getUnit(e.id)!);
+            for (let i = 0; i < pack.length; i += 1) {
+              pack[i]!.pos = { x: 600 + (i - 1.5) * 20, y: 820 };
+              pack[i]!.statuses = [{ id: `st_${i}`, kind: 'stun', sourceId: 999, remainingTicks: 53, magnitude: 1 }];
+            }
+
+            // E held while all 4 enemies have 53t stun left
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+            eWhileStunned = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+            // R held while all 4 enemies have 53t stun left
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+            rWhileStunned = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'R');
+
+            // Drop stun to 20t (< 30t chain window): BOTH E and R should chain seamlessly!
+            for (const e of pack) e.statuses[0]!.remainingTicks = 20;
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+            eChainReady = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+            rChainReady = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'R');
+
+            // Dying Splitter stunned 53t (NOT silenced): Duskbell E MUST STILL silence so death-split is suppressed!
+            for (const e of pack) e.statuses[0]!.remainingTicks = 53;
+            pack[0]!.eliteAffix = 'splitter';
+            pack[0]!.hp = Math.floor(pack[0]!.maxHp * 0.25);
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+            eOnStunnedSplitter = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+
+            // Stunned Bomber (53t stun, NOT silenced): Duskbell E MUST STILL silence because stun does NOT stop death-detonation!
+            pack[0]!.eliteAffix = undefined;
+            pack[0]!.hp = pack[0]!.maxHp;
+            pack[0]!.minionArchetype = 'bomber';
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+            eOnStunnedBomber = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+          },
+        }),
+      });
+
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(eWhileStunned, 'Duskbell E must not waste silence on 53t-stunned pack').toBeUndefined();
+      expect(rWhileStunned, 'Duskbell R must not waste stun on 53t-stunned pack').toBeUndefined();
+      expect(eChainReady, 'Duskbell E chains cleanly when stun < 30t').toBeDefined();
+      expect(rChainReady, 'Duskbell R chains cleanly when stun < 30t').toBeDefined();
+      expect(eOnStunnedSplitter, 'Duskbell E still silences stunned dying Splitter').toBeDefined();
+      expect(eOnStunnedBomber, 'Duskbell E still silences stunned Bomber to block death detonation').toBeDefined();
+    }
+
+    // 1b) Nightswallow E: MUST still silence a 53t-stunned Bomber (death-detonation only suppressed by silence!)
+    {
+      const sys = createHeroSystem();
+      let checked = false;
+      let nsEOnStunnedBomber: SimCommand | undefined;
+      const world = new SimWorld({
+        seed: 20262014,
+        mode: 'm0_single_lane',
+        heroIds: ['duskbell', 'nightswallow'],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== 'nightswallow' || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length < 1) return;
+            checked = true;
+            for (let i = 1; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: 600, y: 1000 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+            const bomber = ctx.getUnit(enemies[0]!.id)!;
+            bomber.minionArchetype = 'bomber';
+            bomber.pos = { x: 600, y: 880 };
+            bomber.statuses = [{ id: 'st_bomber', kind: 'stun', sourceId: 999, remainingTicks: 53, magnitude: 1 }];
+            nsEOnStunnedBomber = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(nsEOnStunnedBomber, 'Nightswallow E still silences stunned Bomber to block death detonation').toBeDefined();
+    }
+
+    // 2) Ironwall E(taunt)/R(root) & Wayweaver Q(root)/R(root): hold when all targets already hard-CC'd >= 30t
+    for (const heroId of ['ironwall', 'wayweaver'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      let skill1Stunned: SimCommand | undefined;
+      let skill1Ready: SimCommand | undefined;
+      let skill2Stunned: SimCommand | undefined;
+      let skill2Ready: SimCommand | undefined;
+      const slot1 = heroId === 'ironwall' ? 'E' : 'Q';
+      const slot2 = 'R';
+
+      const world = new SimWorld({
+        seed: heroId === 'ironwall' ? 20262012 : 20262013,
+        mode: 'm0_single_lane',
+        heroIds: ['duskbell', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== heroId || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length < 4) return;
+            checked = true;
+            for (let i = 4; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: 600, y: 1000 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            const pack = enemies.slice(0, 4).map((e) => ctx.getUnit(e.id)!);
+            for (let i = 0; i < pack.length; i += 1) {
+              pack[i]!.pos = { x: 600 + (i - 1.5) * 20, y: 880 };
+              pack[i]!.statuses = [{ id: `cc_${i}`, kind: 'stun', sourceId: 999, remainingTicks: 50, magnitude: 1 }];
+            }
+
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 999, [slot1]: 0 };
+            skill1Stunned = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === slot1);
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+            skill2Stunned = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === slot2);
+
+            for (const e of pack) e.statuses[0]!.remainingTicks = 20;
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 999, [slot1]: 0 };
+            skill1Ready = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === slot1);
+            hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+            skill2Ready = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === slot2);
+          },
+        }),
+      });
+
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(skill1Stunned, `${heroId} ${slot1} must not overlap 50t stun`).toBeUndefined();
+      expect(skill2Stunned, `${heroId} ${slot2} must not overlap 50t stun`).toBeUndefined();
+      expect(skill1Ready, `${heroId} ${slot1} chains at 20t`).toBeDefined();
+      expect(skill2Ready, `${heroId} ${slot2} chains at 20t`).toBeDefined();
+    }
+  });
+
+  it('AI-Inspect-4 (seed 20262008): Lanternkeeper never wastes Q heal on full-HP allies or W shield on safe 80% backliners, while still shielding endangered allies', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let wOnFullHp: SimCommand | undefined;
+    let wOnSafeScratched: SimCommand | undefined;
+    let wOnEndangered: SimCommand | undefined;
+    let qOnFullHp: SimCommand | undefined;
+
+    const world = new SimWorld({
+      seed: 20262008,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'lanternkeeper'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'lanternkeeper' || ctx.world.phase !== 'wave') return;
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (!player || enemies.length < 1) return;
+          checked = true;
+          for (let i = 1; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          hero.pos = { x: 600, y: 1000 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          // Single enemy 350px north of Lanternkeeper; player stands 300px SOUTH (650px away from enemy = completely safe!)
+          e0.pos = { x: 600, y: 650 };
+          player.pos = { x: 600, y: 1300 };
+
+          // 1) Full HP allies + 1 enemy -> NO W and NO Q
+          player.hp = player.maxHp;
+          hero.skillCooldownTicks = { Q: 0, W: 0, E: 999, R: 999 };
+          const cmdsFull = decideCompanionCommands(ctx, hero);
+          wOnFullHp = cmdsFull.find((c) => c.type === 'cast_skill' && c.slot === 'W');
+          qOnFullHp = cmdsFull.find((c) => c.type === 'cast_skill' && c.slot === 'Q');
+
+          // 2) Safe backliner at 80% HP standing 650px away from all enemies -> NO W shield waste!
+          player.hp = Math.floor(player.maxHp * 0.8);
+          hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+          wOnSafeScratched = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'W');
+
+          // 3) Move same 80% HP ally hero into active combat (220px from enemy, <= 420px danger radius) -> MUST shield with W!
+          player.pos = { x: 600, y: 870 };
+          wOnEndangered = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'W');
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(wOnFullHp, 'Lanternkeeper W must not shield full-HP allies').toBeUndefined();
+    expect(qOnFullHp, 'Lanternkeeper Q must not heal full-HP allies vs 1 enemy').toBeUndefined();
+    expect(wOnSafeScratched, 'Lanternkeeper W must not waste shield on safe 80% backliner 650px away from enemies').toBeUndefined();
+    expect(wOnEndangered, 'Lanternkeeper W must shield 80% ally actively near enemies').toBeDefined();
+  });
+
+  it('AI-Inspect-5 (seed 20262001): side-lane companion holds lane against imminent own-lane wave instead of futile adjacent-lane yo-yo circling', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let imminentMoveDirX = 999;
+    let clearLaneMoveDirX = -999;
+
+    const world = new SimWorld({
+      seed: 20262001,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'lanternkeeper'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'ironwall' || ctx.world.phase !== 'wave') return;
+          const leftOuter = ctx.world.units.find(
+            (u) => u.alive && u.team === 'ally' && u.kind === 'tower' && u.lane === 'left',
+          );
+          const midOuter = ctx.world.units.find(
+            (u) => u.alive && u.team === 'ally' && u.kind === 'tower' && u.lane === 'mid',
+          );
+          const leftEnemy = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.kind === 'minion' && u.lane === 'left',
+          );
+          const midEnemy = ctx.world.units.find(
+            (u) => u.alive && u.team === 'enemy' && u.kind === 'minion' && u.lane === 'mid',
+          );
+          if (!leftOuter || !midOuter || !leftEnemy || !midEnemy) return;
+          checked = true;
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team === 'enemy' && u.id !== leftEnemy.id && u.id !== midEnemy.id) {
+              const extra = ctx.getUnit(u.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+          }
+
+          const liveLeft = ctx.getUnit(leftEnemy.id)!;
+          const liveMid = ctx.getUnit(midEnemy.id)!;
+          hero.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 35 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          liveMid.pos = { x: midOuter.pos.x, y: midOuter.pos.y - 20 }; // Mid enemy threatens Mid outer (<=460px of Left anchor)
+
+          // Case A: Own Left wave is ALREADY imminent at y=460 (160px north of Left outer y=620) -> MUST hold Left, NOT run off east to Mid!
+          liveLeft.pos = { x: leftOuter.pos.x, y: leftOuter.pos.y - 160 };
+          const holdCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'move');
+          imminentMoveDirX = holdCmd?.type === 'move' ? holdCmd.dir.x : 999;
+
+          // Case B: Own Left lane is genuinely clear (enemy far north at y=120) -> STILL rotates east to help Mid!
+          liveLeft.pos = { x: leftOuter.pos.x, y: 120 };
+          const helpCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'move');
+          clearLaneMoveDirX = helpCmd?.type === 'move' ? helpCmd.dir.x : -999;
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(imminentMoveDirX, 'Must hold Left anchor when own-lane wave is imminent (160px north of outer tower)').toBeLessThanOrEqual(0.1);
+    expect(clearLaneMoveDirX, 'Must still rotate to help Mid when own lane is genuinely clear').toBeGreaterThan(0.5);
+  });
 });
