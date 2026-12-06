@@ -20,6 +20,7 @@ import {
   type Vec2,
 } from '../sim/contracts.ts';
 import { SimWorld, type AstralAltarView } from '../sim/core/world.ts';
+import { DOCTRINE_PARAMS } from '../sim/core/doctrine.ts';
 import {
   DEFAULT_DIFFICULTY,
   getDifficultyConfig,
@@ -66,6 +67,8 @@ import {
   type AimPreviewState,
   type HeroCadenceRenderHint,
   type HeroRenderHints,
+  type TowerWorkPreview,
+  type TowerWorkPreviewKind,
   type WayweaverRenderHint,
   type WindplumeRenderHint,
 } from '../render/battlefieldRenderer.ts';
@@ -82,7 +85,12 @@ import {
   saveOnboardingCompleted,
   shouldSkipOnboardingForPlayer,
 } from '../render/onboardingGuide.ts';
-import { CAMP_TOWER_REPAIR_COST, PrepCampOverlay } from '../render/prepCampOverlay.ts';
+import {
+  CAMP_TOWER_REBUILD_COST,
+  CAMP_TOWER_REPAIR_COST,
+  CAMP_TOWER_REPAIR_HEAL,
+  PrepCampOverlay,
+} from '../render/prepCampOverlay.ts';
 import { LiveScoreboardOverlay } from '../render/liveScoreboardOverlay.ts';
 import { PauseOverlay } from '../render/pauseOverlay.ts';
 import { DoctrineChooserOverlay } from '../render/doctrineChooserOverlay.ts';
@@ -429,6 +437,19 @@ export class BattleScene extends Phaser.Scene {
   private lastAimPreviewColorHex = '#a3e635';
 
   private hoveredSkill: SkillSlot | null = null;
+  private hasHoveredTowerWork = false;
+  private readonly hoveredTowerWorkScratch: {
+    towerId: EntityId;
+    kind: TowerWorkPreviewKind;
+  } = { towerId: -1, kind: 'inspect' };
+  private readonly towerWorkPreviewScratch: {
+    towerId: EntityId;
+    kind: TowerWorkPreviewKind;
+    healAmount?: number;
+    shieldGain?: number;
+    cost?: number;
+    affordable?: boolean;
+  } = { towerId: -1, kind: 'inspect' };
   private activeCastPreviewSlot: SkillSlot | null = null;
   private activeCastPreviewTimer = 0;
   private activeCastPreviewTarget: Vec2 | null = null;
@@ -552,6 +573,7 @@ export class BattleScene extends Phaser.Scene {
     this.lastSyncedDoctrineOfferWave = -1;
     this.cachedHeroRenderHints = null;
     this.hoveredSkill = null;
+    this.hasHoveredTowerWork = false;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
     this.activeCastPreviewTarget = null;
@@ -615,6 +637,15 @@ export class BattleScene extends Phaser.Scene {
       onSkillHover: (slot) => {
         this.hoveredSkill = slot;
       },
+      onHoverTowerWork: (intent) => {
+        if (intent === null) {
+          this.hasHoveredTowerWork = false;
+          return;
+        }
+        this.hoveredTowerWorkScratch.towerId = intent.towerId;
+        this.hoveredTowerWorkScratch.kind = intent.kind;
+        this.hasHoveredTowerWork = true;
+      },
       onOnboardingComplete: () => {
         if (this.currentMode === 'standard_three_lane') {
           saveOnboardingCompleted(true, this.profileStorage);
@@ -655,6 +686,7 @@ export class BattleScene extends Phaser.Scene {
           this.doctrineChooser?.setOpen(false);
           this.lanePeekHold = false;
           this.hoveredSkill = null;
+          this.hasHoveredTowerWork = false;
           this.pushQuantizedMove(0, 0);
         }
       },
@@ -671,6 +703,7 @@ export class BattleScene extends Phaser.Scene {
           this.prepCamp?.setOpen(false);
           this.lanePeekHold = false;
           this.hoveredSkill = null;
+          this.hasHoveredTowerWork = false;
           this.pushQuantizedMove(0, 0);
         }
       },
@@ -693,6 +726,8 @@ export class BattleScene extends Phaser.Scene {
           if (this.doctrineChooser?.isOpen()) {
             this.doctrineChooser.setOpen(false);
           }
+          this.hoveredSkill = null;
+          this.hasHoveredTowerWork = false;
         }
         this.hud.setScoreboardOpen?.(open);
       },
@@ -966,6 +1001,7 @@ export class BattleScene extends Phaser.Scene {
     const onboardingCue = prepCampOpen
       ? null
       : (this.hud.getOnboardingWorldCue?.() ?? null);
+    const towerWorkPreview = this.resolveTowerWorkPreview(this.latestView, prepCampOpen);
     this.battlefieldRenderer.render(
       this.latestView,
       tickEvents,
@@ -975,6 +1011,7 @@ export class BattleScene extends Phaser.Scene {
       this.cachedHeroRenderHints,
       altarView,
       upcomingIntel,
+      towerWorkPreview,
     );
     if (prepCampOpen) {
       this.prepCamp.update(this.latestView, this.canTradeInCamp(), upcomingIntel);
@@ -1036,6 +1073,7 @@ export class BattleScene extends Phaser.Scene {
     this.prevPlayerUltCdTicks = 0;
     this.prevAltarContested = false;
     this.hoveredSkill = null;
+    this.hasHoveredTowerWork = false;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
     this.activeCastPreviewTarget = null;
@@ -2663,6 +2701,7 @@ export class BattleScene extends Phaser.Scene {
         this.doctrineChooser.setOpen(false);
       }
       this.hoveredSkill = null;
+      this.hasHoveredTowerWork = false;
       this.lanePeekHold = false;
       this.pushQuantizedMove(0, 0);
       this.pauseOverlay?.setOpen(true, {
@@ -2774,6 +2813,78 @@ export class BattleScene extends Phaser.Scene {
     }
 
     return null;
+  }
+
+  private resolveTowerWorkPreview(
+    view: SimWorldView,
+    prepCampOpen: boolean,
+  ): TowerWorkPreview | null {
+    if (
+      !this.hasHoveredTowerWork ||
+      this.paused ||
+      prepCampOpen ||
+      this.liveScoreboard?.isOpen() ||
+      this.doctrineChooser?.isOpen() ||
+      (view.phase !== 'prep' && view.phase !== 'wave')
+    ) {
+      return null;
+    }
+
+    const intent = this.hoveredTowerWorkScratch;
+    let tower: UnitState | null = null;
+    for (let i = 0; i < view.units.length; i++) {
+      const u = view.units[i];
+      if (u.id === intent.towerId) {
+        tower = u;
+        break;
+      }
+    }
+    if (tower === null || tower.kind !== 'tower' || tower.team !== 'ally') {
+      return null;
+    }
+
+    const out = this.towerWorkPreviewScratch;
+    out.towerId = tower.id;
+    out.kind = intent.kind;
+    out.healAmount = undefined;
+    out.shieldGain = undefined;
+    out.cost = undefined;
+    out.affordable = true;
+
+    if (intent.kind === 'repair') {
+      if (!tower.alive || Math.ceil(tower.hp) >= Math.ceil(tower.maxHp)) {
+        return null;
+      }
+      const repairCost =
+        typeof this.world?.getTowerRepairCost === 'function'
+          ? this.world.getTowerRepairCost()
+          : CAMP_TOWER_REPAIR_COST;
+      const repairHeal =
+        typeof this.world?.getTowerRepairHeal === 'function'
+          ? this.world.getTowerRepairHeal()
+          : CAMP_TOWER_REPAIR_HEAL;
+      const hasFortifyCraft = Boolean(view.doctrines?.active?.includes('fortify_craft'));
+      out.cost = repairCost;
+      out.healAmount = repairHeal;
+      out.shieldGain = hasFortifyCraft ? DOCTRINE_PARAMS.fortifyRepairShield : 0;
+      out.affordable = view.economy.gold >= repairCost;
+      return out;
+    }
+
+    if (intent.kind === 'rebuild') {
+      if (
+        view.phase !== 'prep' ||
+        tower.alive ||
+        (tower.towerRebuildWavesLeft !== undefined && tower.towerRebuildWavesLeft > 0)
+      ) {
+        return null;
+      }
+      out.cost = CAMP_TOWER_REBUILD_COST;
+      out.affordable = view.economy.gold >= CAMP_TOWER_REBUILD_COST;
+      return out;
+    }
+
+    return out;
   }
 
   private clampToSkillRangeInto(
@@ -2947,6 +3058,8 @@ export class BattleScene extends Phaser.Scene {
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
     this.heroRenderHintsScratch.playerFocusTargetId = null;
+    this.hoveredSkill = null;
+    this.hasHoveredTowerWork = false;
     this.aimPreviewScratch.origin = { x: 0, y: 0 };
     this.lastAimPreviewColorHex = '#a3e635';
     this.heroHintsDirty = true;

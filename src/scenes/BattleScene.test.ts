@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SIM_TICK_RATE,
   type BattlefieldDoctrineId,
+  type BattlefieldMutatorId,
   type HeroId,
   type HeroModuleHooks,
   type SimCommand,
@@ -85,6 +86,7 @@ function createSceneHarness(
   seed: number,
   extraOnHeroTick?: NonNullable<HeroModuleHooks['onHeroTick']>,
   mapId: 'three_lane' | 'twin_altar' = 'three_lane',
+  mutator?: BattlefieldMutatorId,
 ): TestBattleSceneHarness {
   const heroSystem = createHeroSystem();
   const baseHooks = heroSystem.hooks;
@@ -92,6 +94,7 @@ function createSceneHarness(
     seed,
     mode: 'standard_three_lane',
     mapId,
+    ...(mutator ? { mutator } : {}),
     heroIds,
     companionLanes: ['left', 'right'],
     hooks: extraOnHeroTick
@@ -4463,5 +4466,197 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     expect(internal.hudStateDirty).toBe(true);
     expect(internal.lastIntelWave).toBe(-1);
     expect(internal.lastAimPreviewColorHex).toBe('#a3e635');
+  });
+
+  it('resolves zero-alloc in-world TowerWorkPreview across standard, fortify_craft, fragile_fortress, rebuild, and modal/phase suppression', () => {
+    const harness = createSceneHarness(['windplume', 'ironwall', 'starspark'], 20261522);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const observedPreviews: Array<Record<string, unknown> | null> = [];
+    const observedRefs: unknown[] = [];
+
+    internal.battlefieldRenderer = {
+      ...(internal.battlefieldRenderer as Record<string, unknown>),
+      render: (
+        _view: unknown,
+        _events: unknown,
+        _dt: number,
+        _aim: unknown,
+        _onboarding: unknown,
+        _hints: unknown,
+        _altar: unknown,
+        _intel: unknown,
+        towerWorkPreview: unknown,
+      ) => {
+        observedRefs.push(towerWorkPreview);
+        observedPreviews.push(
+          towerWorkPreview ? { ...(towerWorkPreview as Record<string, unknown>) } : null,
+        );
+      },
+    };
+
+    const simInternal = harness.world as unknown as {
+      units: UnitState[];
+      phase: 'prep' | 'wave' | 'victory' | 'defeat';
+      economy: { gold: number };
+      activeDoctrines: BattlefieldDoctrineId[];
+    };
+    const midOuter = simInternal.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    midOuter.hp = Math.round(midOuter.maxHp * 0.45);
+    simInternal.economy.gold = 200;
+    simInternal.activeDoctrines.push('fortify_craft');
+
+    // Simulate HUD hover callback populating BattleScene hover scratch
+    const scratch = internal.hoveredTowerWorkScratch as { towerId: number; kind: string };
+    scratch.towerId = midOuter.id;
+    scratch.kind = 'repair';
+    internal.hasHoveredTowerWork = true;
+
+    harness.updateFrame(17);
+    harness.updateFrame(17);
+    expect(observedPreviews).toHaveLength(2);
+    expect(observedPreviews[0]).toEqual({
+      towerId: midOuter.id,
+      kind: 'repair',
+      healAmount: 350,
+      shieldGain: 200,
+      cost: 60,
+      affordable: true,
+    });
+    // Reuses exact towerWorkPreviewScratch reference across frames (zero per-frame alloc)
+    expect(observedRefs[0]).toBe(internal.towerWorkPreviewScratch);
+    expect(observedRefs[1]).toBe(observedRefs[0]);
+
+    // Unaffordable when gold < repairCost
+    simInternal.economy.gold = 40;
+    harness.updateFrame(17);
+    expect(observedPreviews[observedPreviews.length - 1]).toEqual({
+      towerId: midOuter.id,
+      kind: 'repair',
+      healAmount: 350,
+      shieldGain: 200,
+      cost: 60,
+      affordable: false,
+    });
+
+    // Suppressed when tower heals to full HP
+    simInternal.economy.gold = 200;
+    midOuter.hp = midOuter.maxHp;
+    harness.updateFrame(17);
+    expect(observedPreviews[observedPreviews.length - 1]).toBeNull();
+
+    // Rebuild preview works in prep when ruined & not yet rebuilding; suppressed in wave or while rebuilding
+    midOuter.alive = false;
+    midOuter.hp = 0;
+    midOuter.towerRebuildWavesLeft = 0;
+    simInternal.phase = 'prep';
+    scratch.kind = 'rebuild';
+    harness.updateFrame(17);
+    expect(observedPreviews[observedPreviews.length - 1]).toEqual({
+      towerId: midOuter.id,
+      kind: 'rebuild',
+      healAmount: undefined,
+      shieldGain: undefined,
+      cost: 180,
+      affordable: true,
+    });
+
+    // Start Wave 1 cleanly -> 'rebuild' preview suppresses during wave phase
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    harness.updateFrame(17);
+    expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+    expect(observedPreviews[observedPreviews.length - 1]).toBeNull();
+
+    // Return to prep while tower is already rebuilding -> 'rebuild' preview stays suppressed
+    simInternal.phase = 'prep';
+    midOuter.towerRebuildWavesLeft = 2;
+    harness.updateFrame(0);
+    expect(observedPreviews[observedPreviews.length - 1]).toBeNull();
+
+    // Suppressed when PrepCamp, LiveScoreboard, or DoctrineChooser is open, or phase is victory
+    midOuter.alive = true;
+    midOuter.hp = Math.round(midOuter.maxHp * 0.5);
+    midOuter.towerRebuildWavesLeft = 0;
+    scratch.kind = 'repair';
+    internal.prepCamp = {
+      ...(internal.prepCamp as Record<string, unknown>),
+      isOpen: () => true,
+      update: () => {},
+    };
+    harness.updateFrame(17);
+    expect(observedPreviews[observedPreviews.length - 1]).toBeNull();
+
+    internal.prepCamp = {
+      ...(internal.prepCamp as Record<string, unknown>),
+      isOpen: () => false,
+      update: () => {},
+    };
+    internal.liveScoreboard = {
+      isOpen: () => true,
+      needsRefresh: () => false,
+      update: () => {},
+      setOpen: () => {},
+    };
+    harness.updateFrame(17);
+    expect(observedPreviews[observedPreviews.length - 1]).toBeNull();
+
+    internal.liveScoreboard = {
+      isOpen: () => false,
+      needsRefresh: () => false,
+      update: () => {},
+      setOpen: () => {},
+    };
+    simInternal.phase = 'victory';
+    harness.updateFrame(17);
+    expect(observedPreviews[observedPreviews.length - 1]).toBeNull();
+
+    // Fragile fortress mutator yields 35g / +455HP repair preview automatically via world profile
+    const fragileHarness = createSceneHarness(
+      ['windplume', 'ironwall', 'starspark'],
+      20261523,
+      undefined,
+      'three_lane',
+      'fragile_fortress',
+    );
+    const fInternal = fragileHarness.scene as unknown as Record<string, unknown>;
+    const fSim = fragileHarness.world as unknown as {
+      units: UnitState[];
+      economy: { gold: number };
+    };
+    const fTower = fSim.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    fTower.hp = Math.round(fTower.maxHp * 0.4);
+    fSim.economy.gold = 35;
+    let fragilePreview: Record<string, unknown> | null = null;
+    fInternal.battlefieldRenderer = {
+      ...(fInternal.battlefieldRenderer as Record<string, unknown>),
+      render: (
+        _v: unknown,
+        _e: unknown,
+        _dt: number,
+        _a: unknown,
+        _o: unknown,
+        _h: unknown,
+        _al: unknown,
+        _in: unknown,
+        p: unknown,
+      ) => {
+        fragilePreview = p ? { ...(p as Record<string, unknown>) } : null;
+      },
+    };
+    (fInternal.hoveredTowerWorkScratch as { towerId: number; kind: string }).towerId = fTower.id;
+    (fInternal.hoveredTowerWorkScratch as { towerId: number; kind: string }).kind = 'repair';
+    fInternal.hasHoveredTowerWork = true;
+    fragileHarness.updateFrame(17);
+    expect(fragilePreview).toEqual({
+      towerId: fTower.id,
+      kind: 'repair',
+      healAmount: 455,
+      shieldGain: 0,
+      cost: 35,
+      affordable: true,
+    });
   });
 });

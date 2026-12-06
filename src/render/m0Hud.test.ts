@@ -4065,4 +4065,146 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       hud.destroy();
     });
   });
+
+  it('emits zero-redundant onHoverTowerWork intents for repair button, rebuild button, and tower matrix cells', () => {
+    withFakeDom(({ body }) => {
+      const world = new SimWorld({
+        seed: 20261521,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      const baseView = world.getWorldView();
+      const midOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+      )!;
+      const leftOuter = baseView.units.find(
+        (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+      )!;
+
+      const emitted: Array<{ towerId: number; kind: string } | null> = [];
+      const hud = new M0Hud({
+        onCastSkill: () => {},
+        onStartWaveEarly: () => {},
+        onRepairTower: () => {},
+        onRebuildTower: () => {},
+        onToggleMute: () => {},
+        onRestart: () => {},
+        onHoverTowerWork: (intent) => {
+          emitted.push(intent ? { towerId: intent.towerId, kind: intent.kind } : null);
+        },
+      });
+
+      const fire = (el: FakeElement, eventType: string) => {
+        const handlers = el.listeners.get(eventType);
+        if (handlers) {
+          for (const fn of handlers) fn({});
+        }
+      };
+
+      const damagedMidView: SimWorldView = {
+        ...baseView,
+        phase: 'wave',
+        economy: { ...baseView.economy, gold: 240 },
+        units: baseView.units.map((u) =>
+          u.id === midOuter.id ? { ...u, hp: Math.round(u.maxHp * 0.5) } : u,
+        ),
+      };
+      hud.update(damagedMidView, []);
+
+      const repairBtn = body.findFirst((el) => el.dataset.testid === 'hud-repair-btn')!;
+      expect(repairBtn).not.toBeNull();
+
+      // 1. Hovering repairBtn emits midOuter repair intent; steady update frames emit 0 duplicates
+      fire(repairBtn, 'mouseenter');
+      expect(emitted).toEqual([{ towerId: midOuter.id, kind: 'repair' }]);
+      hud.update(damagedMidView, []);
+      expect(emitted).toHaveLength(1);
+
+      // 2. While repairBtn remains hovered, switching most-damaged tower re-emits seamlessly
+      const damagedLeftMoreView: SimWorldView = {
+        ...damagedMidView,
+        units: baseView.units.map((u) => {
+          if (u.id === midOuter.id) return { ...u, hp: Math.round(u.maxHp * 0.6) };
+          if (u.id === leftOuter.id) return { ...u, hp: Math.round(u.maxHp * 0.25) };
+          return u;
+        }),
+      };
+      hud.update(damagedLeftMoreView, []);
+      expect(emitted).toEqual([
+        { towerId: midOuter.id, kind: 'repair' },
+        { towerId: leftOuter.id, kind: 'repair' },
+      ]);
+
+      // 3. When all towers heal to full while hovered, emits null
+      hud.update(baseView, []);
+      expect(emitted[emitted.length - 1]).toBeNull();
+
+      // 4. Focus/blur on repairBtn works identically to mouseenter/mouseleave
+      hud.update(damagedMidView, []);
+      fire(repairBtn, 'mouseleave');
+      emitted.length = 0;
+      fire(repairBtn, 'focus');
+      expect(emitted).toEqual([{ towerId: midOuter.id, kind: 'repair' }]);
+      fire(repairBtn, 'blur');
+      expect(emitted).toEqual([{ towerId: midOuter.id, kind: 'repair' }, null]);
+
+      // 5. Rebuild button emits 'rebuild' in prep_ready and 'inspect' when building
+      const ruinedPrepView: SimWorldView = {
+        ...baseView,
+        phase: 'prep',
+        economy: { ...baseView.economy, gold: 300 },
+        units: baseView.units.map((u) =>
+          u.id === midOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+        ),
+      };
+      hud.update(ruinedPrepView, []);
+      const rebuildBtn = body.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('重建'),
+      )!;
+      expect(rebuildBtn).not.toBeNull();
+      emitted.length = 0;
+      fire(rebuildBtn, 'mouseenter');
+      expect(emitted).toEqual([{ towerId: midOuter.id, kind: 'rebuild' }]);
+
+      const buildingView: SimWorldView = {
+        ...ruinedPrepView,
+        units: baseView.units.map((u) =>
+          u.id === midOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 2 } : u,
+        ),
+      };
+      hud.update(buildingView, []);
+      expect(emitted).toEqual([
+        { towerId: midOuter.id, kind: 'rebuild' },
+        { towerId: midOuter.id, kind: 'inspect' },
+      ]);
+      fire(rebuildBtn, 'mouseleave');
+      expect(emitted[emitted.length - 1]).toBeNull();
+
+      // 6. Tower matrix cells emit 'rebuild' when canRebuildNow, otherwise 'inspect'
+      hud.update(ruinedPrepView, []);
+      const towerCells = body.findAll((el) => el.classList.contains('bl-hud-tower-cell'));
+      expect(towerCells).toHaveLength(9);
+      // Row order: left (0..2), mid (3..5), right (6..8); Tier order: outer (0), wall (1), inner (2)
+      const leftOuterCell = towerCells[0];
+      const midOuterCell = towerCells[3];
+      emitted.length = 0;
+      fire(leftOuterCell, 'mouseenter');
+      expect(emitted).toEqual([{ towerId: leftOuter.id, kind: 'inspect' }]);
+      fire(midOuterCell, 'mouseenter');
+      expect(emitted).toEqual([
+        { towerId: leftOuter.id, kind: 'inspect' },
+        { towerId: midOuter.id, kind: 'rebuild' },
+      ]);
+
+      // 7. reset() and destroy() clear active hover cleanly
+      hud.reset();
+      expect(emitted[emitted.length - 1]).toBeNull();
+      hud.update(damagedMidView, []);
+      emitted.length = 0;
+      fire(leftOuterCell, 'mouseenter');
+      expect(emitted).toEqual([{ towerId: leftOuter.id, kind: 'inspect' }]);
+      hud.destroy();
+      expect(emitted).toEqual([{ towerId: leftOuter.id, kind: 'inspect' }, null]);
+    });
+  });
 });

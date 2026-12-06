@@ -4,7 +4,11 @@ import { SimWorld } from '../sim/core/world.ts';
 
 vi.mock('phaser', () => ({ default: {} }));
 
-import { BattlefieldRenderer, drawDashedCircle } from './battlefieldRenderer.ts';
+import {
+  BattlefieldRenderer,
+  drawDashedCircle,
+  type TowerWorkPreview,
+} from './battlefieldRenderer.ts';
 
 interface MockTextStats {
   text: string;
@@ -8197,5 +8201,331 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.destroy();
     expect(allTowerSprites.every((s) => s.destroyed)).toBe(true);
     expect(internals.towerBodyPool).toHaveLength(0);
+  });
+
+  it('renders in-world tower repair/rebuild/inspect hover preview with projected overhead bar, shield cap, off-screen arrow, and zero Earcut/strokeRect/danger red', () => {
+    interface RectRec {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: number;
+      alpha: number;
+    }
+    interface LineRec {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }
+    interface TriRec {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      x3: number;
+      y3: number;
+      color: number;
+      alpha: number;
+    }
+    interface RecordingG {
+      __counts: {
+        fillPath: number;
+        strokeRect: number;
+        earcutCalls: number;
+        dangerRed: number;
+      };
+      __rects: RectRec[];
+      __lines: LineRec[];
+      __tris: TriRec[];
+    }
+
+    const createdGraphics: RecordingG[] = [];
+    const makeRecGraphics = (): RecordingG => {
+      const counts = { fillPath: 0, strokeRect: 0, earcutCalls: 0, dangerRed: 0 };
+      const rects: RectRec[] = [];
+      const lines: LineRec[] = [];
+      const tris: TriRec[] = [];
+      const fillState = { color: 0, alpha: 1 };
+      const lineState = { color: 0, alpha: 1 };
+      const target: Record<string, unknown> = {
+        __counts: counts,
+        __rects: rects,
+        __lines: lines,
+        __tris: tris,
+      };
+      const proxy: Record<string, unknown> = new Proxy(target, {
+        get(t, prop) {
+          if (
+            prop === '__counts' ||
+            prop === '__rects' ||
+            prop === '__lines' ||
+            prop === '__tris'
+          ) {
+            return t[prop];
+          }
+          if (prop === 'destroy') return () => {};
+          if (prop === 'clear') {
+            return () => {
+              rects.length = 0;
+              lines.length = 0;
+              tris.length = 0;
+              return proxy;
+            };
+          }
+          if (prop === 'fillStyle') {
+            return (color = 0, alpha = 1) => {
+              fillState.color = color;
+              fillState.alpha = alpha;
+              if (color === 0xff3b5c) counts.dangerRed += 1;
+              return proxy;
+            };
+          }
+          if (prop === 'lineStyle') {
+            return (_w = 1, color = 0, alpha = 1) => {
+              lineState.color = color;
+              lineState.alpha = alpha;
+              if (color === 0xff3b5c) counts.dangerRed += 1;
+              return proxy;
+            };
+          }
+          if (prop === 'fillRect') {
+            return (x: number, y: number, w: number, h: number) => {
+              rects.push({ x, y, w, h, color: fillState.color, alpha: fillState.alpha });
+              return proxy;
+            };
+          }
+          if (prop === 'lineBetween') {
+            return (x1: number, y1: number, x2: number, y2: number) => {
+              lines.push({ x1, y1, x2, y2, color: lineState.color, alpha: lineState.alpha });
+              return proxy;
+            };
+          }
+          if (prop === 'fillTriangle') {
+            return (
+              x1: number,
+              y1: number,
+              x2: number,
+              y2: number,
+              x3: number,
+              y3: number,
+            ) => {
+              tris.push({
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+                color: fillState.color,
+                alpha: fillState.alpha,
+              });
+              return proxy;
+            };
+          }
+          if (prop === 'strokeRect') {
+            return () => {
+              counts.strokeRect += 1;
+              return proxy;
+            };
+          }
+          if (
+            prop === 'fillPath' ||
+            prop === 'fillCircle' ||
+            prop === 'strokeCircle' ||
+            prop === 'fillEllipse' ||
+            prop === 'strokeEllipse' ||
+            prop === 'arc'
+          ) {
+            return () => {
+              if (prop === 'fillPath') counts.fillPath += 1;
+              counts.earcutCalls += 1;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy as unknown as RecordingG;
+    };
+
+    const { scene, createdTexts } = createMockScene();
+    scene.add.graphics = () => {
+      const g = makeRecGraphics();
+      createdGraphics.push(g);
+      return g as unknown as Record<string, unknown>;
+    };
+
+    const world = new SimWorld({
+      seed: 20261520,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const leftOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // Center camera on midOuter so it is clearly on-screen
+    scene.cameras.main.width = 1280;
+    scene.cameras.main.height = 720;
+    scene.cameras.main.zoomX = 1;
+    scene.cameras.main.zoomY = 1;
+    scene.cameras.main.scrollX = midOuter.pos.x - 640;
+    scene.cameras.main.scrollY = midOuter.pos.y - 360;
+
+    const renderer = new BattlefieldRenderer(scene as never);
+    const fxG = createdGraphics[3]; // 0: bg, 1: ground, 2: unit, 3: fx
+    const getPreviewLabel = () =>
+      (renderer as unknown as { towerPreviewLabel: MockTextStats | null }).towerPreviewLabel;
+
+    // 1. Affordable repair preview with heal + fortify_craft shield on damaged tower
+    const damagedView: SimWorldView = {
+      ...baseView,
+      phase: 'wave',
+      units: baseView.units.map((u) =>
+        u.id === midOuter.id ? { ...u, hp: Math.max(100, u.maxHp - 600), shield: 0 } : u,
+      ),
+    };
+    const repairPreview: TowerWorkPreview = {
+      towerId: midOuter.id,
+      kind: 'repair',
+      healAmount: 350,
+      shieldGain: 200,
+      cost: 60,
+      affordable: true,
+    };
+    renderer.render(damagedView, [], 1 / 60, null, null, null, null, null, repairPreview);
+
+    expect(fxG.__rects.some((r) => r.color === 0x6ef2b8 && r.h === 8 && r.w > 10)).toBe(true);
+    expect(fxG.__rects.some((r) => r.color === 0x7ceeff && r.h === 8 && r.w >= 6)).toBe(true);
+    expect(fxG.__lines.filter((l) => l.color === 0xffe08a).length).toBeGreaterThanOrEqual(8);
+    expect(fxG.__tris.some((tr) => tr.color === 0xffe08a)).toBe(true);
+    const label1 = getPreviewLabel();
+    expect(label1).not.toBeNull();
+    expect(label1!.visible).toBe(true);
+    expect(label1!.text).toBe('修缮 +350HP · +200盾');
+    expect(label1!.style.color).toBe('#b9fce0');
+
+    // 2. Near-full repair uses 3px top-edge cyan shield cap & clamps displayed heal to missing HP
+    const nearFullView: SimWorldView = {
+      ...damagedView,
+      units: baseView.units.map((u) =>
+        u.id === midOuter.id ? { ...u, hp: u.maxHp - 50, shield: 0 } : u,
+      ),
+    };
+    renderer.render(nearFullView, [], 1 / 60, null, null, null, null, null, repairPreview);
+    expect(fxG.__rects.some((r) => r.color === 0x7ceeff && r.h === 3 && r.w >= 14)).toBe(true);
+    expect(getPreviewLabel()!.text).toBe('修缮 +50HP · +200盾');
+
+    // 3. Unaffordable repair uses slate-blue tint (0x93c5fd), zero danger red, cost hint
+    renderer.render(damagedView, [], 1 / 60, null, null, null, null, null, {
+      ...repairPreview,
+      affordable: false,
+    });
+    expect(fxG.__rects.some((r) => r.color === 0x93c5fd && r.h === 8)).toBe(true);
+    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd).length).toBeGreaterThanOrEqual(8);
+    expect(getPreviewLabel()!.text).toBe('修缮需 60g');
+    expect(getPreviewLabel()!.style.color).toBe('#cbd5f5');
+
+    // 4. Rebuild preview on ruined plinth renders sky-cyan ring, brackets & rebuild tag
+    const ruinedView: SimWorldView = {
+      ...baseView,
+      phase: 'prep',
+      units: baseView.units.map((u) =>
+        u.id === midOuter.id ? { ...u, alive: false, hp: 0, towerRebuildWavesLeft: 0 } : u,
+      ),
+    };
+    renderer.render(ruinedView, [], 1 / 60, null, null, null, null, null, {
+      towerId: midOuter.id,
+      kind: 'rebuild',
+      cost: 180,
+      affordable: true,
+    });
+    expect(fxG.__lines.filter((l) => l.color === 0x7ceeff).length).toBeGreaterThanOrEqual(8);
+    expect(getPreviewLabel()!.visible).toBe(true);
+    expect(getPreviewLabel()!.text).toBe('重建 180g · 2波完工');
+
+    // 5. Inspect preview draws brackets/ring without duplicate floating tag
+    renderer.render(damagedView, [], 1 / 60, null, null, null, null, null, {
+      towerId: midOuter.id,
+      kind: 'inspect',
+    });
+    expect(fxG.__lines.filter((l) => l.color === 0xffe08a).length).toBeGreaterThanOrEqual(8);
+    expect(getPreviewLabel()!.visible).toBe(false);
+
+    // 6. Off-screen hovered tower draws orbiting directional chevron around living player hero & hides tower label
+    const offscreenView: SimWorldView = {
+      ...damagedView,
+      units: damagedView.units.map((u) => {
+        if (u.id === leftOuter.id) {
+          return { ...u, pos: { x: 200, y: 200 }, hp: Math.max(100, u.maxHp - 500) };
+        }
+        if (u.id === playerHero.id) {
+          return { ...u, alive: true, pos: { x: 1800, y: 1800 } };
+        }
+        return u;
+      }),
+    };
+    scene.cameras.main.scrollX = 1800 - 640;
+    scene.cameras.main.scrollY = 1800 - 360;
+    renderer.render(offscreenView, [], 1 / 60, null, null, null, null, null, {
+      towerId: leftOuter.id,
+      kind: 'repair',
+      healAmount: 350,
+      cost: 60,
+      affordable: true,
+    });
+    expect(getPreviewLabel()!.visible).toBe(false);
+    // Orbiting chevron near playerHero (1800, 1800) drawn via fillTriangle in accent color
+    const chevronTris = fxG.__tris.filter(
+      (tr) =>
+        tr.color === 0xffe08a &&
+        Math.hypot(tr.x1 - 1800, tr.y1 - 1800) < 140,
+    );
+    expect(chevronTris.length).toBeGreaterThanOrEqual(2);
+
+    // 7. Victory/defeat/null hides preview cleanly
+    scene.cameras.main.scrollX = midOuter.pos.x - 640;
+    scene.cameras.main.scrollY = midOuter.pos.y - 360;
+    renderer.render(
+      { ...damagedView, phase: 'victory' },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      null,
+      null,
+      repairPreview,
+    );
+    expect(getPreviewLabel()!.visible).toBe(false);
+    expect(fxG.__rects.length).toBe(0);
+
+    // 8. Strictly zero fillPath, zero Earcut, zero strokeRect, and zero danger red across fxGraphics
+    expect(fxG.__counts.fillPath).toBe(0);
+    expect(fxG.__counts.earcutCalls).toBe(0);
+    expect(fxG.__counts.strokeRect).toBe(0);
+    expect(fxG.__counts.dangerRed).toBe(0);
+    expect(createdTexts.length).toBeGreaterThan(0);
+
+    // 9. reset() and destroy() destroy and null towerPreviewLabel
+    renderer.render(damagedView, [], 1 / 60, null, null, null, null, null, repairPreview);
+    const liveLabel = getPreviewLabel()!;
+    expect(liveLabel.destroyed).toBe(false);
+    renderer.reset();
+    expect(liveLabel.destroyed).toBe(true);
+    expect(getPreviewLabel()).toBeNull();
+    renderer.render(damagedView, [], 1 / 60, null, null, null, null, null, repairPreview);
+    const secondLabel = getPreviewLabel()!;
+    renderer.destroy();
+    expect(secondLabel.destroyed).toBe(true);
+    expect(getPreviewLabel()).toBeNull();
   });
 });

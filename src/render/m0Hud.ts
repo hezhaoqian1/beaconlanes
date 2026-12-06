@@ -45,6 +45,7 @@ import {
   type ItemPassivesHudSnapshot,
 } from '../sim/items/passives.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
+import type { TowerWorkPreviewKind } from './battlefieldRenderer.ts';
 import {
   BEAST_BUFF_DAMAGE_MULT,
   BEAST_BUFF_MAGNITUDE,
@@ -129,6 +130,7 @@ export interface M0HudCallbacks {
   onRetrySameSeed?: () => void;
   onChangeSquad?: () => void;
   onSkillHover?: (slot: SkillSlot | null) => void;
+  onHoverTowerWork?: (intent: { readonly towerId: EntityId; readonly kind: TowerWorkPreviewKind } | null) => void;
   onOnboardingComplete?: () => void;
 }
 
@@ -3587,9 +3589,15 @@ export class M0Hud {
   private lastShopReady = false;
 
   private currentRepairTowerId: EntityId | null = null;
+  private hoveredTowerWorkSource: 'none' | 'repair' | 'rebuild' | 'cell' = 'none';
+  private hoveredTowerCellRef: TowerCellRefs | null = null;
+  private lastEmittedTowerHoverId: EntityId | null = null;
+  private lastEmittedTowerHoverKind: TowerWorkPreviewKind | null = null;
   private lastRepairBtnText = '';
   private lastRepairBtnTitle = '';
   private currentRebuildTowerId: EntityId | null = null;
+  private currentRebuildPreviewTowerId: EntityId | null = null;
+  private currentRebuildPreviewKind: TowerWorkPreviewKind | null = null;
   private currentRebuildFocusLane: LaneId | null = null;
   private lastRebuildBtnText = '';
   private lastRebuildBtnTitle = '';
@@ -4000,6 +4008,22 @@ export class M0Hud {
             this.callbacks.onFocusLane?.(lane);
           }
         });
+        this.bindListener(cell, 'mouseenter', () => {
+          this.setTowerWorkHoverSource('cell', cellRef);
+        });
+        this.bindListener(cell, 'mouseleave', () => {
+          if (this.hoveredTowerWorkSource === 'cell' && this.hoveredTowerCellRef === cellRef) {
+            this.setTowerWorkHoverSource('none', null);
+          }
+        });
+        this.bindListener(cell, 'focus', () => {
+          this.setTowerWorkHoverSource('cell', cellRef);
+        });
+        this.bindListener(cell, 'blur', () => {
+          if (this.hoveredTowerWorkSource === 'cell' && this.hoveredTowerCellRef === cellRef) {
+            this.setTowerWorkHoverSource('none', null);
+          }
+        });
         tierCells[tier] = cellRef;
       }
 
@@ -4059,6 +4083,22 @@ export class M0Hud {
         this.callbacks.onRepairTower(this.currentRepairTowerId);
       }
     });
+    this.bindListener(this.repairBtn, 'mouseenter', () => {
+      this.setTowerWorkHoverSource('repair', null);
+    });
+    this.bindListener(this.repairBtn, 'mouseleave', () => {
+      if (this.hoveredTowerWorkSource === 'repair') {
+        this.setTowerWorkHoverSource('none', null);
+      }
+    });
+    this.bindListener(this.repairBtn, 'focus', () => {
+      this.setTowerWorkHoverSource('repair', null);
+    });
+    this.bindListener(this.repairBtn, 'blur', () => {
+      if (this.hoveredTowerWorkSource === 'repair') {
+        this.setTowerWorkHoverSource('none', null);
+      }
+    });
 
     this.rebuildBtn = document.createElement('button');
     this.rebuildBtn.type = 'button';
@@ -4070,6 +4110,22 @@ export class M0Hud {
         this.callbacks.onRebuildTower?.(this.currentRebuildTowerId);
       } else if (this.currentRebuildFocusLane !== null) {
         this.callbacks.onFocusLane?.(this.currentRebuildFocusLane);
+      }
+    });
+    this.bindListener(this.rebuildBtn, 'mouseenter', () => {
+      this.setTowerWorkHoverSource('rebuild', null);
+    });
+    this.bindListener(this.rebuildBtn, 'mouseleave', () => {
+      if (this.hoveredTowerWorkSource === 'rebuild') {
+        this.setTowerWorkHoverSource('none', null);
+      }
+    });
+    this.bindListener(this.rebuildBtn, 'focus', () => {
+      this.setTowerWorkHoverSource('rebuild', null);
+    });
+    this.bindListener(this.rebuildBtn, 'blur', () => {
+      if (this.hoveredTowerWorkSource === 'rebuild') {
+        this.setTowerWorkHoverSource('none', null);
       }
     });
 
@@ -4964,6 +5020,10 @@ export class M0Hud {
     this.pauseBtn.textContent = '暂停 Esc';
     this.pauseBtn.classList.remove('is-primary');
     this.currentRepairTowerId = null;
+    this.currentRebuildTowerId = null;
+    this.currentRebuildPreviewTowerId = null;
+    this.currentRebuildPreviewKind = null;
+    this.setTowerWorkHoverSource('none', null);
     this.lastRepairBtnText = '';
     this.matchDifficulty = DEFAULT_DIFFICULTY;
     this.currentAltarView = null;
@@ -6386,6 +6446,11 @@ export class M0Hud {
     this.endMinimapDrag(false);
     this.clearCopySeedFeedback();
     this.clearAllSkillRejectFeedback();
+    this.currentRepairTowerId = null;
+    this.currentRebuildTowerId = null;
+    this.currentRebuildPreviewTowerId = null;
+    this.currentRebuildPreviewKind = null;
+    this.setTowerWorkHoverSource('none', null);
     this.currentBeaconPos = null;
     this.settlementReport = null;
     this.lastEndModalView = null;
@@ -7056,22 +7121,30 @@ export class M0Hud {
     let rebuildTitle = '';
     if (rebuildMode === 'prep_ready' && rebuildReadyTower !== null) {
       this.currentRebuildTowerId = hasRebuildHandler ? rebuildReadyTower.id : null;
+      this.currentRebuildPreviewTowerId = rebuildReadyTower.id;
+      this.currentRebuildPreviewKind = 'rebuild';
       this.currentRebuildFocusLane = rebuildReadyTower.lane;
       rebuildText = `重建${formatHudTowerTag(rebuildReadyTower, isMultiLane)} ${this.rebuildCost}g`;
       rebuildTitle = `备战期花费 ${this.rebuildCost}g 启动重建，2 波后自动完工`;
     } else if (rebuildMode === 'building' && rebuildWaitingTower !== null) {
       this.currentRebuildTowerId = null;
+      this.currentRebuildPreviewTowerId = rebuildWaitingTower.id;
+      this.currentRebuildPreviewKind = 'inspect';
       this.currentRebuildFocusLane = rebuildWaitingTower.lane;
       const wavesLeft = rebuildWaitingTower.towerRebuildWavesLeft ?? 1;
       rebuildText = `${formatHudTowerTag(rebuildWaitingTower, isMultiLane)}施工中 · 余${wavesLeft}波`;
       rebuildTitle = `已付费施工中，再过 ${wavesLeft} 波自动完工（点击查看）`;
     } else if (rebuildMode === 'wave_locked' && rebuildReadyTower !== null) {
       this.currentRebuildTowerId = null;
+      this.currentRebuildPreviewTowerId = rebuildReadyTower.id;
+      this.currentRebuildPreviewKind = 'inspect';
       this.currentRebuildFocusLane = rebuildReadyTower.lane;
       rebuildText = `${formatHudTowerTag(rebuildReadyTower, isMultiLane)}已毁 · 备战${this.rebuildCost}g重建`;
       rebuildTitle = `等待备战期花费 ${this.rebuildCost}g 启动重建（2 波后完工）`;
     } else {
       this.currentRebuildTowerId = null;
+      this.currentRebuildPreviewTowerId = null;
+      this.currentRebuildPreviewKind = null;
       this.currentRebuildFocusLane = null;
     }
     if (rebuildText !== this.lastRebuildBtnText) {
@@ -7081,6 +7154,53 @@ export class M0Hud {
     if (rebuildTitle !== this.lastRebuildBtnTitle) {
       this.lastRebuildBtnTitle = rebuildTitle;
       this.rebuildBtn.title = rebuildTitle;
+    }
+    if (this.hoveredTowerWorkSource !== 'none') {
+      this.syncHoveredTowerWork();
+    }
+  }
+
+  private setTowerWorkHoverSource(
+    source: 'none' | 'repair' | 'rebuild' | 'cell',
+    cellRef: TowerCellRefs | null,
+  ): void {
+    this.hoveredTowerWorkSource = source;
+    this.hoveredTowerCellRef = source === 'cell' ? cellRef : null;
+    this.syncHoveredTowerWork();
+  }
+
+  private syncHoveredTowerWork(): void {
+    let nextId: EntityId | null = null;
+    let nextKind: TowerWorkPreviewKind | null = null;
+    if (this.hoveredTowerWorkSource === 'repair') {
+      if (this.currentRepairTowerId !== null) {
+        nextId = this.currentRepairTowerId;
+        nextKind = 'repair';
+      }
+    } else if (this.hoveredTowerWorkSource === 'rebuild') {
+      if (this.currentRebuildPreviewTowerId !== null && this.currentRebuildPreviewKind !== null) {
+        nextId = this.currentRebuildPreviewTowerId;
+        nextKind = this.currentRebuildPreviewKind;
+      }
+    } else if (this.hoveredTowerWorkSource === 'cell' && this.hoveredTowerCellRef !== null) {
+      const ref = this.hoveredTowerCellRef;
+      if (ref.towerId !== null) {
+        nextId = ref.towerId;
+        nextKind = ref.canRebuildNow ? 'rebuild' : 'inspect';
+      }
+    }
+    if (
+      nextId === this.lastEmittedTowerHoverId &&
+      nextKind === this.lastEmittedTowerHoverKind
+    ) {
+      return;
+    }
+    this.lastEmittedTowerHoverId = nextId;
+    this.lastEmittedTowerHoverKind = nextKind;
+    if (nextId !== null && nextKind !== null) {
+      this.callbacks.onHoverTowerWork?.({ towerId: nextId, kind: nextKind });
+    } else {
+      this.callbacks.onHoverTowerWork?.(null);
     }
   }
 

@@ -97,6 +97,17 @@ export interface AimPreviewState {
   alpha?: number;
 }
 
+export type TowerWorkPreviewKind = 'repair' | 'rebuild' | 'inspect';
+
+export interface TowerWorkPreview {
+  readonly towerId: EntityId;
+  readonly kind: TowerWorkPreviewKind;
+  readonly healAmount?: number;
+  readonly shieldGain?: number;
+  readonly cost?: number;
+  readonly affordable?: boolean;
+}
+
 export interface WindplumeRenderHint {
   readonly shotsUntilPiercing: number;
   readonly nextShotIsPiercing: boolean;
@@ -611,6 +622,7 @@ export class BattlefieldRenderer {
   private prepRiftLabel: Phaser.GameObjects.Text | null = null;
   private prepBeastLabel: Phaser.GameObjects.Text | null = null;
   private prepAltarLabel: Phaser.GameObjects.Text | null = null;
+  private towerPreviewLabel: Phaser.GameObjects.Text | null = null;
   private readonly seenLabelIdsScratch = new Set<EntityId>();
   private readonly effects: TransientEffect[] = [];
   private readonly unitByIdScratch = new Map<EntityId, UnitState>();
@@ -920,6 +932,7 @@ export class BattlefieldRenderer {
     heroHints: HeroRenderHints | null = null,
     altarView: AstralAltarView | null = null,
     upcomingIntel: UpcomingWaveIntel | null = null,
+    towerWorkPreview: TowerWorkPreview | null = null,
   ): void {
     if (this.destroyed) {
       return;
@@ -1106,10 +1119,14 @@ export class BattlefieldRenderer {
     const displayH = cam.height / zoomY;
     const camMidX = cam.scrollX + cam.width * 0.5;
     const camMidY = cam.scrollY + cam.height * 0.5;
-    const minX = camMidX - displayW * 0.5 - CULL_PADDING;
-    const maxX = camMidX + displayW * 0.5 + CULL_PADDING;
-    const minY = camMidY - displayH * 0.5 - CULL_PADDING;
-    const maxY = camMidY + displayH * 0.5 + CULL_PADDING;
+    const viewMinX = camMidX - displayW * 0.5;
+    const viewMaxX = camMidX + displayW * 0.5;
+    const viewMinY = camMidY - displayH * 0.5;
+    const viewMaxY = camMidY + displayH * 0.5;
+    const minX = viewMinX - CULL_PADDING;
+    const maxX = viewMaxX + CULL_PADDING;
+    const minY = viewMinY - CULL_PADDING;
+    const maxY = viewMaxY + CULL_PADDING;
 
     // Ingest per-tick events into pooled VFX and floating combat text (culling off-screen damage chatter)
     if (events.length > 0) {
@@ -1421,6 +1438,19 @@ export class BattlefieldRenderer {
     this.updateAndDrawEffects(dt, minX, maxX, minY, maxY);
     if (onboardingCue !== null) {
       this.drawOnboardingWorldCue(playerHero, onboardingCue, minX, maxX, minY, maxY);
+    }
+    if (towerWorkPreview !== null) {
+      this.drawTowerWorkPreview(
+        view,
+        playerHero,
+        towerWorkPreview,
+        viewMinX,
+        viewMaxX,
+        viewMinY,
+        viewMaxY,
+      );
+    } else {
+      this.towerPreviewLabel?.setVisible(false);
     }
     this.updateFloatingTexts(dt);
   }
@@ -2613,6 +2643,8 @@ export class BattlefieldRenderer {
     this.prepBeastLabel = null;
     this.prepAltarLabel?.destroy();
     this.prepAltarLabel = null;
+    this.towerPreviewLabel?.destroy();
+    this.towerPreviewLabel = null;
   }
 
   private drawZones(
@@ -6159,6 +6191,306 @@ export class BattlefieldRenderer {
       const pipR = step === 1 ? 3.2 : 2.3;
       fx.fillStyle(accent, step === 1 ? 0.62 : 0.36);
       drawRegularPolygon(fx, hx + cos * pipDist, hy + sin * pipDist, pipR, 4, angle, true, false);
+    }
+  }
+
+  /**
+   * Renders an interactive in-world preview when hovering/focusing top-right HUD tower controls
+   * (`[H] 修塔`, `[重建塔]`, or any of the 9 `防线塔血` cells):
+   * - On-screen: pulsing astrolabe dashed ring, 4 crisp right-angle corner brackets, projected
+   *   overhead HP & `fortify_craft` shield overlay (`fillRect` only), and a single-line tag.
+   * - Off-screen: orbiting astrolabe directional chevron around the living player hero.
+   * Strictly zero Earcut, zero `strokeRect`, and zero danger red (`0xff3b5c`).
+   */
+  private drawTowerWorkPreview(
+    view: SimWorldView,
+    playerHero: UnitState | null,
+    preview: TowerWorkPreview,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number,
+  ): void {
+    if (view.phase === 'victory' || view.phase === 'defeat') {
+      this.towerPreviewLabel?.setVisible(false);
+      return;
+    }
+    const tower = this.unitByIdScratch.get(preview.towerId);
+    if (
+      tower === undefined ||
+      tower.kind !== 'tower' ||
+      tower.team !== 'ally' ||
+      !Number.isFinite(tower.pos.x) ||
+      !Number.isFinite(tower.pos.y)
+    ) {
+      this.towerPreviewLabel?.setVisible(false);
+      return;
+    }
+    if (preview.kind === 'repair') {
+      if (!tower.alive || Math.ceil(tower.hp) >= Math.ceil(tower.maxHp)) {
+        this.towerPreviewLabel?.setVisible(false);
+        return;
+      }
+    } else if (preview.kind === 'rebuild') {
+      if (
+        tower.alive ||
+        (tower.towerRebuildWavesLeft !== undefined && tower.towerRebuildWavesLeft > 0)
+      ) {
+        this.towerPreviewLabel?.setVisible(false);
+        return;
+      }
+    }
+
+    const fx = this.fxGraphics;
+    const x = tower.pos.x;
+    const y = tower.pos.y;
+    const tierScale = tower.towerTier === 'inner' ? 1.16 : tower.towerTier === 'wall' ? 1.08 : 1.0;
+    const safeTowerRadius =
+      Number.isFinite(tower.radius) && tower.radius > 0 ? tower.radius : 28;
+    const r = Math.max(safeTowerRadius * 1.32, 40) * tierScale;
+    const useSprites = this.ensureMinionSpriteTextures();
+    const towerScale = r / TOWER_TEX_BASE_R;
+    const ty = useSprites ? y - 9 * towerScale : y - 9;
+    const t = this.elapsedTime;
+    const pulse = Math.sin(t * 5.8) * 0.5 + 0.5;
+    const affordable = preview.affordable !== false;
+
+    const accent =
+      preview.kind === 'repair'
+        ? affordable
+          ? 0xffe08a
+          : 0x93c5fd
+        : preview.kind === 'rebuild'
+          ? affordable
+            ? 0x7ceeff
+            : 0x93c5fd
+          : tower.alive
+            ? 0xffe08a
+            : 0x7ceeff;
+    const healColor = affordable ? 0x6ef2b8 : 0x93c5fd;
+    const shieldColor = 0x7ceeff;
+
+    const inDrawRange =
+      x >= viewMinX - CULL_PADDING &&
+      x <= viewMaxX + CULL_PADDING &&
+      y >= viewMinY - CULL_PADDING &&
+      y <= viewMaxY + CULL_PADDING;
+    const onScreen =
+      x >= viewMinX + 16 &&
+      x <= viewMaxX - 16 &&
+      y >= viewMinY + 16 &&
+      y <= viewMaxY - 16;
+
+    if (inDrawRange) {
+      const ringR = r + 13 + pulse * 3;
+      drawDashedCircle(
+        fx,
+        x,
+        y,
+        ringR,
+        16,
+        (preview.kind === 'rebuild' ? -1 : 1) * t * 1.25,
+        2.4,
+        accent,
+        0.72 + pulse * 0.24,
+      );
+
+      if (preview.kind === 'rebuild') {
+        fx.lineStyle(1.6, accent, 0.45 + pulse * 0.25);
+        drawRegularPolygon(fx, x, y, r * 0.92, 8, Math.PI / 8, false, true);
+      }
+
+      // 4 crisp right-angle corner brackets (pure lineBetween, zero strokeRect)
+      const halfSpan = r + 17 + pulse * 2;
+      const arm = 12;
+      const bx0 = x - halfSpan;
+      const bx1 = x + halfSpan;
+      const by0 = y - halfSpan;
+      const by1 = y + halfSpan;
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass === 0) {
+          fx.lineStyle(4.2, 0x090d1f, 0.78);
+        } else {
+          fx.lineStyle(2.2, accent, 0.94);
+        }
+        // Top-left
+        fx.lineBetween(bx0, by0, bx0 + arm, by0);
+        fx.lineBetween(bx0, by0, bx0, by0 + arm);
+        // Top-right
+        fx.lineBetween(bx1, by0, bx1 - arm, by0);
+        fx.lineBetween(bx1, by0, bx1, by0 + arm);
+        // Bottom-left
+        fx.lineBetween(bx0, by1, bx0 + arm, by1);
+        fx.lineBetween(bx0, by1, bx0, by1 - arm);
+        // Bottom-right
+        fx.lineBetween(bx1, by1, bx1 - arm, by1);
+        fx.lineBetween(bx1, by1, bx1, by1 - arm);
+      }
+
+      if (preview.kind === 'repair') {
+        const barW = 84;
+        const barH = 8;
+        const left = x - barW * 0.5;
+        const barY = ty - r * 0.85 - 14;
+        const safeMax = Math.max(1, Number.isFinite(tower.maxHp) ? tower.maxHp : 1);
+        const curHp = clamp(Number.isFinite(tower.hp) ? tower.hp : 0, 0, safeMax);
+        const curShield = Math.max(0, Number.isFinite(tower.shield) ? tower.shield : 0);
+        const totalPool = Math.max(safeMax, curHp + curShield);
+        const rawHeal =
+          Number.isFinite(preview.healAmount) && (preview.healAmount ?? 0) > 0
+            ? (preview.healAmount as number)
+            : 0;
+        const actualHeal = Math.max(0, Math.min(safeMax - curHp, rawHeal));
+        const rawShieldGain =
+          Number.isFinite(preview.shieldGain) && (preview.shieldGain ?? 0) > 0
+            ? (preview.shieldGain as number)
+            : 0;
+        const curHpW = barW * clamp(curHp / totalPool, 0, 1);
+        const projHpW = barW * clamp((curHp + actualHeal) / totalPool, 0, 1);
+        const healSegW = Math.max(0, projHpW - curHpW);
+
+        // Outer bar highlight frame via 4 fillRect strips (zero strokeRect)
+        fx.fillStyle(accent, 0.65 + pulse * 0.28);
+        fx.fillRect(left - 2, barY - 2, barW + 4, 1.5);
+        fx.fillRect(left - 2, barY + barH + 0.5, barW + 4, 1.5);
+        fx.fillRect(left - 2, barY - 2, 1.5, barH + 4);
+        fx.fillRect(left + barW + 0.5, barY - 2, 1.5, barH + 4);
+
+        if (healSegW > 0.5) {
+          fx.fillStyle(healColor, 0.62 + pulse * 0.3);
+          fx.fillRect(left + curHpW, barY, healSegW, barH);
+          fx.fillStyle(0xffffff, 0.88);
+          fx.fillRect(left + projHpW - 1, barY - 1, 1.5, barH + 2);
+        }
+
+        let hasTopShieldCap = false;
+        if (rawShieldGain > 0 && affordable) {
+          const remainingW = Math.max(0, barW - projHpW);
+          if (remainingW >= 6) {
+            const shieldSegW = Math.min(
+              remainingW,
+              Math.max(6, barW * clamp(rawShieldGain / totalPool, 0, 1)),
+            );
+            fx.fillStyle(shieldColor, 0.68 + pulse * 0.26);
+            fx.fillRect(left + projHpW, barY, shieldSegW, barH);
+          } else {
+            const capW = Math.max(14, barW * clamp(rawShieldGain / safeMax, 0.16, 1));
+            fx.fillStyle(shieldColor, 0.78 + pulse * 0.2);
+            fx.fillRect(left, barY - 4, capW, 3);
+            hasTopShieldCap = true;
+          }
+        }
+
+        if (onScreen) {
+          const displayHeal = Math.round(actualHeal);
+          const displayShield = Math.round(rawShieldGain);
+          const displayCost =
+            Number.isFinite(preview.cost) && (preview.cost ?? 0) > 0
+              ? Math.round(preview.cost as number)
+              : 0;
+          const labelText = affordable
+            ? displayHeal > 0
+              ? displayShield > 0
+                ? `修缮 +${displayHeal}HP · +${displayShield}盾`
+                : `修缮 +${displayHeal}HP`
+              : '修缮目标'
+            : displayCost > 0
+              ? `修缮需 ${displayCost}g`
+              : '金币不足';
+          const labelColor = affordable ? '#b9fce0' : '#cbd5f5';
+          const labelY = hasTopShieldCap ? barY - 19 : barY - 16;
+          this.towerPreviewLabel = this.syncPrepWorldLabel(
+            this.towerPreviewLabel,
+            x,
+            labelY,
+            labelText,
+            labelColor,
+          );
+        }
+      } else if (preview.kind === 'rebuild') {
+        if (onScreen) {
+          const displayCost =
+            Number.isFinite(preview.cost) && (preview.cost ?? 0) > 0
+              ? Math.round(preview.cost as number)
+              : 0;
+          const labelText = affordable
+            ? displayCost > 0
+              ? `重建 ${displayCost}g · 2波完工`
+              : '启动重建 · 2波完工'
+            : displayCost > 0
+              ? `重建需 ${displayCost}g`
+              : '金币不足';
+          const labelColor = affordable ? '#9cf6ff' : '#cbd5f5';
+          this.towerPreviewLabel = this.syncPrepWorldLabel(
+            this.towerPreviewLabel,
+            x,
+            y - r - 36,
+            labelText,
+            labelColor,
+          );
+        }
+      } else {
+        this.towerPreviewLabel?.setVisible(false);
+      }
+    }
+
+    if (!onScreen) {
+      this.towerPreviewLabel?.setVisible(false);
+      if (
+        playerHero !== null &&
+        playerHero.alive &&
+        Number.isFinite(playerHero.pos.x) &&
+        Number.isFinite(playerHero.pos.y)
+      ) {
+        const hx = playerHero.pos.x;
+        const hy = playerHero.pos.y;
+        const dx = x - hx;
+        const dy = y - hy;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > 64 * 64) {
+          const angle = Math.atan2(dy, dx);
+          const cos = Math.cos(angle);
+          const sin = Math.sin(angle);
+          const px = -sin;
+          const py = cos;
+          const orbitR = Math.max(playerHero.radius * 1.45, 24) + 42 + pulse * 5;
+          const tipX = hx + cos * (orbitR + 16);
+          const tipY = hy + sin * (orbitR + 16);
+          const baseX = hx + cos * (orbitR - 3);
+          const baseY = hy + sin * (orbitR - 3);
+          const notchX = hx + cos * (orbitR + 2.5);
+          const notchY = hy + sin * (orbitR + 2.5);
+          const wing = 12;
+
+          fx.lineStyle(2.2, accent, 0.56 + pulse * 0.28);
+          drawArcPoly(fx, hx, hy, orbitR - 4, angle - 0.48, 0.96, 12);
+
+          fx.fillStyle(0x0b1024, 0.86);
+          fx.fillTriangle(
+            tipX + cos * 2,
+            tipY + sin * 2,
+            baseX + px * (wing + 2),
+            baseY + py * (wing + 2),
+            notchX - cos * 1.5,
+            notchY - sin * 1.5,
+          );
+          fx.fillTriangle(
+            tipX + cos * 2,
+            tipY + sin * 2,
+            notchX - cos * 1.5,
+            notchY - sin * 1.5,
+            baseX - px * (wing + 2),
+            baseY - py * (wing + 2),
+          );
+
+          fx.fillStyle(accent, 0.88 + pulse * 0.12);
+          fx.fillTriangle(tipX, tipY, baseX + px * wing, baseY + py * wing, notchX, notchY);
+          fx.fillTriangle(tipX, tipY, notchX, notchY, baseX - px * wing, baseY - py * wing);
+
+          fx.lineStyle(1.6, COLOR_WARM_IVORY, 0.9);
+          fx.lineBetween(notchX + cos * 1.2, notchY + sin * 1.2, tipX - cos * 2.0, tipY - sin * 2.0);
+        }
+      }
     }
   }
 
