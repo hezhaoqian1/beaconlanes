@@ -911,6 +911,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const groundCounts = createdGraphics[1].__counts as {
       strokePath: number;
       lineBetween: number;
+      fillTriangle: number;
       earcutCalls: number;
     };
     const fxCounts = createdGraphics[3].__counts as { strokePath: number; earcutCalls: number };
@@ -1017,6 +1018,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const groundCounts = createdGraphics[1].__counts as {
       strokePath: number;
       lineBetween: number;
+      fillTriangle: number;
       earcutCalls: number;
     };
     const fxCounts = createdGraphics[3].__counts as { strokePath: number; earcutCalls: number };
@@ -1098,10 +1100,12 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     resetEarcut();
     groundCounts.strokePath = 0;
     groundCounts.lineBetween = 0;
+    groundCounts.fillTriangle = 0;
     fxCounts.strokePath = 0;
     renderer.render(tideZonesView, [], 1 / 60, null);
     expect(totalEarcut()).toBe(0);
-    expect(groundCounts.strokePath + groundCounts.lineBetween).toBeGreaterThanOrEqual(4);
+    expect(groundCounts.strokePath + groundCounts.lineBetween).toBeGreaterThanOrEqual(2);
+    expect(groundCounts.fillTriangle).toBeGreaterThanOrEqual(24);
     expect(fxCounts.strokePath).toBeGreaterThanOrEqual(4);
 
     const execTexts = poolTexts.filter((t) => t.text === '★ 破浪斩杀!');
@@ -2143,29 +2147,42 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     const resetCounts = () => {
       for (const g of createdGraphics) {
-        const c = g.__counts as { lineBetween: number; earcutCalls: number; fillPath: number };
+        const c = g.__counts as {
+          lineBetween: number;
+          fillTriangle: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
         c.lineBetween = 0;
+        c.fillTriangle = 0;
         c.earcutCalls = 0;
         c.fillPath = 0;
       }
     };
     const sumCounts = () => {
       let lineBetween = 0;
+      let fillTriangle = 0;
       let earcutCalls = 0;
       let fillPath = 0;
       for (const g of createdGraphics) {
-        const c = g.__counts as { lineBetween: number; earcutCalls: number; fillPath: number };
+        const c = g.__counts as {
+          lineBetween: number;
+          fillTriangle: number;
+          earcutCalls: number;
+          fillPath: number;
+        };
         lineBetween += c.lineBetween;
+        fillTriangle += c.fillTriangle;
         earcutCalls += c.earcutCalls;
         fillPath += c.fillPath;
       }
-      return { lineBetween, earcutCalls, fillPath };
+      return { lineBetween, fillTriangle, earcutCalls, fillPath };
     };
 
     const nearPos = { x: midOuter.pos.x + 120, y: midOuter.pos.y };
     const farPos = { x: 600, y: 120 }; // far from all ally towers (> 280px resonanceTowerRadius)
 
-    // 1. Near tower WITHOUT beacon_resonance -> baseline lineBetween count
+    // 1. Near tower WITHOUT beacon_resonance -> baseline lineBetween/fillTriangle count
     const nearBaseView: SimWorldView = {
       ...baseView,
       units: baseView.units.map((u) => (u.id === player.id ? { ...u, pos: nearPos } : u)),
@@ -2175,7 +2192,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(nearBaseView, [], 1 / 60);
     const baseline = sumCounts();
 
-    // 2. Near tower WITH beacon_resonance -> draws dashed perimeter + tether + hex ring (strictly more lineBetween, 0 earcut)
+    // 2. Near tower WITH beacon_resonance -> draws 28-segment dashed ribbon (+56 fillTriangle) + 1 tether line + hex ring (0 earcut)
     const nearResView: SimWorldView = {
       ...nearBaseView,
       doctrines: { active: ['beacon_resonance'], pendingOffer: null },
@@ -2183,7 +2200,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     resetCounts();
     renderer.render(nearResView, [], 1 / 60);
     const inRange = sumCounts();
-    expect(inRange.lineBetween).toBeGreaterThan(baseline.lineBetween + 10);
+    expect(inRange.lineBetween).toBe(baseline.lineBetween + 1);
+    expect(inRange.fillTriangle).toBe(baseline.fillTriangle + 56);
     expect(inRange.earcutCalls).toBe(0);
     expect(inRange.fillPath).toBe(0);
 
@@ -2204,6 +2222,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.render(farResView, [], 1 / 60);
     const outRange = sumCounts();
     expect(outRange.lineBetween).toBe(farBaseline.lineBetween);
+    expect(outRange.fillTriangle).toBe(farBaseline.fillTriangle);
     expect(outRange.earcutCalls).toBe(0);
     expect(outRange.fillPath).toBe(0);
 
@@ -2228,7 +2247,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     resetCounts();
     renderer.render(farResView, [], 1 / 60, null, null, null, allyAltar);
     const altarRes = sumCounts();
-    expect(altarRes.lineBetween).toBeGreaterThan(altarBaseline.lineBetween + 10);
+    expect(altarRes.lineBetween).toBe(altarBaseline.lineBetween + 1);
+    expect(altarRes.fillTriangle).toBe(altarBaseline.fillTriangle + 56);
     expect(altarRes.earcutCalls).toBe(0);
     expect(altarRes.fillPath).toBe(0);
 
@@ -2354,8 +2374,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const baseView = world.getWorldView();
     const sumStrokes = () =>
       createdGraphics.reduce((acc, g) => {
-        const c = g.__counts as { strokePath: number; lineBetween: number };
-        return acc + c.strokePath + c.lineBetween;
+        const c = g.__counts as { strokePath: number; lineBetween: number; fillTriangle: number };
+        return acc + c.strokePath + c.lineBetween + c.fillTriangle;
       }, 0);
 
     const midOuter = baseView.units.find(
@@ -2635,7 +2655,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const noneStrokes = afterNone.strokePath - beforeNone.strokePath;
     const noneLines = afterNone.lineBetween - beforeNone.lineBetween;
 
-    // 2. 6 enemies at 3-stack Starburn -> draws 6 primed hex halos + 6 ground 140px dashed rings (20-gon = 18 fillTriangles each)
+    // 2. 6 enemies at 3-stack Starburn -> draws 6 primed hex halos + 6 ground 140px disks (18 tris) & 24-dash ribbon rings (48 tris) = 66 tris each, 0 extra lineBetween
     const sixMaxMap = new Map<number, number>();
     for (let i = 0; i < 6; i++) {
       sixMaxMap.set(syntheticEnemies[i].id, 3);
@@ -2648,9 +2668,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const sixTris = afterSix.fillTriangle - beforeSix.fillTriangle;
     const sixStrokes = afterSix.strokePath - beforeSix.strokePath;
     const sixLines = afterSix.lineBetween - beforeSix.lineBetween;
-    expect(sixTris).toBe(noneTris + 6 * 18);
+    expect(sixTris).toBe(noneTris + 6 * 66);
     expect(sixStrokes).toBe(noneStrokes + 6);
-    expect(sixLines).toBeGreaterThanOrEqual(noneLines + 6 * 24);
+    expect(sixLines).toBe(noneLines);
 
     // 3. 8 enemies at 3-stack Starburn -> ground 140px ring count stays capped at 6 (so fillTriangle delta stays flat!)
     const eightMaxMap = new Map<number, number>();
@@ -2663,7 +2683,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     });
     const afterEight = sumCounts();
     const eightTris = afterEight.fillTriangle - beforeEight.fillTriangle;
-    // Cap = 6 rings -> 8 max-stack enemies MUST NOT add 2 more 18-triangle ground blast disks!
+    // Cap = 6 rings -> 8 max-stack enemies MUST NOT add 2 more 66-triangle ground blast disks/rings!
     expect(eightTris).toBe(sixTris);
 
     // 4. Neutral Woodland Night Beast (`kind: 'beast', team: 'neutral'`) ALSO receives Starburn pips & 3-stack ring!
@@ -2693,7 +2713,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       starsparkBurnStacksByTarget: new Map([[neutralBeast.id, 3]]),
     });
     const afterBeastBurn = sumCounts();
-    expect(afterBeastBurn.fillTriangle - beforeBeastBurn.fillTriangle).toBe(beastPlainTris + 18);
+    expect(afterBeastBurn.fillTriangle - beforeBeastBurn.fillTriangle).toBe(beastPlainTris + 66);
     expect(afterBeastBurn.earcutCalls).toBe(0);
     expect(afterBeastBurn.fillPath).toBe(0);
 
@@ -3243,6 +3263,16 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       color: number;
       alpha: number;
     }
+    interface RecordedTriangle {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      x3: number;
+      y3: number;
+      color: number;
+      alpha: number;
+    }
     interface FocusGraphicMock {
       __counts: {
         fillPath: number;
@@ -3253,6 +3283,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       };
       __lines: RecordedLine[];
       __strokes: RecordedStroke[];
+      __triangles: RecordedTriangle[];
     }
 
     const createdGraphics: FocusGraphicMock[] = [];
@@ -3260,15 +3291,23 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       const counts = { fillPath: 0, fillTriangle: 0, strokePath: 0, lineBetween: 0, earcutCalls: 0 };
       const lines: RecordedLine[] = [];
       const strokes: RecordedStroke[] = [];
+      const triangles: RecordedTriangle[] = [];
       const activeStyle = { width: 1, color: 0, alpha: 1 };
+      const activeFill = { color: 0, alpha: 1 };
       const target: Record<string, unknown> = {
         __counts: counts,
         __lines: lines,
         __strokes: strokes,
+        __triangles: triangles,
       };
       const proxy: Record<string, unknown> = new Proxy(target, {
         get(t, prop) {
-          if (prop === '__counts' || prop === '__lines' || prop === '__strokes') {
+          if (
+            prop === '__counts' ||
+            prop === '__lines' ||
+            prop === '__strokes' ||
+            prop === '__triangles'
+          ) {
             return t[prop];
           }
           if (prop === 'destroy') {
@@ -3278,6 +3317,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
             return () => {
               lines.length = 0;
               strokes.length = 0;
+              triangles.length = 0;
               return proxy;
             };
           }
@@ -3289,6 +3329,13 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
               return proxy;
             };
           }
+          if (prop === 'fillStyle') {
+            return (color = 0, alpha = 1) => {
+              activeFill.color = color;
+              activeFill.alpha = alpha;
+              return proxy;
+            };
+          }
           if (prop === 'fillPath') {
             return () => {
               counts.fillPath += 1;
@@ -3297,8 +3344,18 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
             };
           }
           if (prop === 'fillTriangle') {
-            return () => {
+            return (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => {
               counts.fillTriangle += 1;
+              triangles.push({
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+                color: activeFill.color,
+                alpha: activeFill.alpha,
+              });
               return proxy;
             };
           }
@@ -3396,8 +3453,10 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     // Baseline frame without focus lock
     renderer.render(viewInRange, [], 1 / 60, null, null, null);
     const baselineGroundLines = groundG.__lines.length;
+    const baselineGroundTris = groundG.__triangles.length;
     expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
     expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+    expect(fxG.__triangles.filter((tr) => tr.color === 0x93c5fd)).toHaveLength(0);
 
     // 1. In-range focus lock (dist <= reach): 4 pairs of amber-gold 0xf5c451 L-brackets + faint inner ring
     renderer.render(viewInRange, [], 1 / 60, null, null, {
@@ -3413,8 +3472,10 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(fxG.__strokes.filter((s) => s.color === 0xf5c451 && s.alpha < 0.5)).toHaveLength(1);
     // Must NOT draw out-of-range ice-blue circle, hero attack-range circle, or danger red
     expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+    expect(fxG.__triangles.filter((tr) => tr.color === 0x93c5fd)).toHaveLength(0);
     expect(fxG.__lines.filter((l) => l.color === 0xff3b5c)).toHaveLength(0);
     expect(groundG.__lines).toHaveLength(baselineGroundLines);
+    expect(groundG.__triangles).toHaveLength(baselineGroundTris);
 
     // 2. Exact melee reach boundary: reach = Math.max(attackRange, hero.radius + target.radius + 12)
     //    attackRange=50, hero.radius=20, target.radius=34 -> reach = 66; dist = 66 is IN RANGE!
@@ -3439,8 +3500,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     });
     expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(8);
     expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+    expect(fxG.__triangles.filter((tr) => tr.color === 0x93c5fd)).toHaveLength(0);
     expect(
-      groundG.__lines.filter((l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6),
+      groundG.__triangles.filter((tr) => tr.color === 0xfff3d1 && Math.abs(tr.alpha - 0.24) < 1e-6),
     ).toHaveLength(0);
 
     // 3. Just outside melee reach boundary (dist = 67 > reach = 66): flips to out-of-range ice-blue + attackRange(50) ring
@@ -3457,13 +3519,19 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       playerFocusTargetId: meleeJustOutEnemy.id,
     });
     expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
-    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(16);
-    const meleeHeroRangeLines = groundG.__lines.filter(
-      (l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6,
+    // 4 centripetal tick lines + 12 dashed ribbon quads (24 fillTriangles)
+    expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(4);
+    expect(fxG.__triangles.filter((tr) => tr.color === 0x93c5fd)).toHaveLength(24);
+    const meleeHeroRangeTris = groundG.__triangles.filter(
+      (tr) => tr.color === 0xfff3d1 && Math.abs(tr.alpha - 0.24) < 1e-6,
     );
-    expect(meleeHeroRangeLines.length).toBeGreaterThanOrEqual(18);
-    for (const seg of meleeHeroRangeLines) {
-      expect(Math.hypot(seg.x1 - player.pos.x, seg.y1 - player.pos.y)).toBeCloseTo(50, 1);
+    expect(meleeHeroRangeTris.length).toBeGreaterThanOrEqual(36);
+    for (const tr of meleeHeroRangeTris) {
+      const rMid =
+        (Math.hypot(tr.x1 - player.pos.x, tr.y1 - player.pos.y) +
+          Math.hypot(tr.x2 - player.pos.x, tr.y2 - player.pos.y)) *
+        0.5;
+      expect(rMid).toBeCloseTo(50, 1);
     }
 
     // Strictly zero fillPath and zero Earcut calls across all 4 Graphics layers
@@ -3521,20 +3589,33 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
     expect(fxG.__strokes.filter((s) => s.color === 0xf5c451)).toHaveLength(0);
     expect(fxG.__lines.filter((l) => l.color === 0xff3b5c)).toHaveLength(0);
-    const iceLines = fxG.__lines.filter((l) => l.color === 0x93c5fd);
-    expect(iceLines).toHaveLength(16);
-    for (const seg of iceLines) {
+    const iceTickLines = fxG.__lines.filter((l) => l.color === 0x93c5fd);
+    const iceRingTris = fxG.__triangles.filter((tr) => tr.color === 0x93c5fd);
+    expect(iceTickLines).toHaveLength(4);
+    expect(iceRingTris).toHaveLength(24);
+    for (const seg of iceTickLines) {
       const d = Math.hypot(seg.x1 - farEnemy.pos.x, seg.y1 - farEnemy.pos.y);
       expect(d).toBeGreaterThanOrEqual(farEnemy.radius + 5);
       expect(d).toBeLessThanOrEqual(farEnemy.radius + 14.5);
     }
+    for (const tr of iceRingTris) {
+      const dMid =
+        (Math.hypot(tr.x1 - farEnemy.pos.x, tr.y1 - farEnemy.pos.y) +
+          Math.hypot(tr.x2 - farEnemy.pos.x, tr.y2 - farEnemy.pos.y)) *
+        0.5;
+      expect(dMid).toBeGreaterThanOrEqual(farEnemy.radius + 5);
+      expect(dMid).toBeLessThanOrEqual(farEnemy.radius + 14.5);
+    }
 
-    const heroRangeLines = groundG.__lines.filter(
-      (l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6,
+    const heroRangeTris = groundG.__triangles.filter(
+      (tr) => tr.color === 0xfff3d1 && Math.abs(tr.alpha - 0.24) < 1e-6,
     );
-    expect(heroRangeLines.length).toBeGreaterThanOrEqual(18);
-    for (const seg of heroRangeLines) {
-      const rFromHero = Math.hypot(seg.x1 - player.pos.x, seg.y1 - player.pos.y);
+    expect(heroRangeTris.length).toBeGreaterThanOrEqual(36);
+    for (const tr of heroRangeTris) {
+      const rFromHero =
+        (Math.hypot(tr.x1 - player.pos.x, tr.y1 - player.pos.y) +
+          Math.hypot(tr.x2 - player.pos.x, tr.y2 - player.pos.y)) *
+        0.5;
       expect(rFromHero).toBeCloseTo(player.attackRange, 1);
     }
 
@@ -3543,8 +3624,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       expect(fxG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
       expect(fxG.__strokes.filter((s) => s.color === 0xf5c451)).toHaveLength(0);
       expect(fxG.__lines.filter((l) => l.color === 0x93c5fd)).toHaveLength(0);
+      expect(fxG.__triangles.filter((tr) => tr.color === 0x93c5fd)).toHaveLength(0);
       expect(
-        groundG.__lines.filter((l) => l.color === 0xfff3d1 && Math.abs(l.alpha - 0.24) < 1e-6),
+        groundG.__triangles.filter((tr) => tr.color === 0xfff3d1 && Math.abs(tr.alpha - 0.24) < 1e-6),
       ).toHaveLength(0);
     };
 
@@ -4375,7 +4457,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     // Baseline before Crown Shatter: no golden vulnerability ring on Boss
     renderer.render({ ...baseView, phase: 'wave', tick: 499, units: unitsWithBoss }, [], 1 / 60);
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(0);
     assertZeroDangerRed();
@@ -4421,8 +4503,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       fxG.__triangles.filter((tr) => tr.color === 0xffd966 || tr.color === 0xfff8dc),
     ).toHaveLength(12);
 
-    // Boss 2s vulnerability ring: 16 dashed segments (0xffd966) + 4 golden notches (0xf5c451) + 4 star-white highlights (0xfff8dc)
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    // Boss 2s vulnerability ring: 16 dashed ribbon quads (32 fillTriangles in 0xffd966) + 4 golden notches (0xf5c451) + 4 star-white highlights (0xfff8dc)
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(32);
+    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(4);
     expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(4);
     assertZeroDangerRed();
@@ -4447,7 +4530,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(32);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(4);
     expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(4);
     assertZeroDangerRed();
@@ -4458,7 +4541,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xfff8dc)).toHaveLength(0);
 
@@ -4481,7 +4564,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(32);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(4);
     assertZeroDangerRed();
 
@@ -4491,7 +4574,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
 
     // Re-trigger at tick 700, then verify reset() clears cleanly
@@ -4506,7 +4589,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(16);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(32);
 
     renderer.reset();
     renderer.render(
@@ -4514,7 +4597,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(unitG.__lines.filter((l) => l.color === 0xffd966)).toHaveLength(0);
+    expect(unitG.__triangles.filter((tr) => tr.color === 0xffd966)).toHaveLength(0);
     expect(unitG.__lines.filter((l) => l.color === 0xf5c451)).toHaveLength(0);
 
     let totalFillPath = 0;
@@ -4569,32 +4652,43 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       renderer.render({ ...baseView, phase: 'prep', tick: 80, units }, [], 1 / 60);
     };
 
-    const countCcMarkers = () => ({
-      stunLines: unitG.__lines.filter((l) => l.color === 0xffc83d).length,
-      stunStarStrokes: unitG.__strokes.filter((s) => s.color === 0xfff5c0).length,
-      stunStarTris: unitG.__triangles.filter((tr) => tr.color === 0xffc83d).length,
-      rootOuterStrokes: unitG.__strokes.filter((s) => s.color === 0xb87cff).length,
-      rootInnerStrokes: unitG.__strokes.filter((s) => s.color === 0x4fd1c5).length,
-      rootPinLines: unitG.__lines.filter((l) => l.color === 0x4fd1c5).length,
-      silenceHexStrokes: unitG.__strokes.filter((s) => s.color === 0x7c8cf8).length,
-      silenceBarLines: unitG.__lines.filter((l) => l.color === 0x7c8cf8),
-      silenceCrossLines: unitG.__lines.filter((l) => l.color === 0x67e8f9),
-      tauntRingLines: unitG.__lines.filter((l) => l.color === 0xe85d3f).length,
-      tauntChevronLines: unitG.__lines.filter((l) => l.color === 0xffa97a).length,
-      tauntTris: unitG.__triangles.filter((tr) => tr.color === 0xe85d3f),
-      dangerRedUnitPrimitives:
-        unitG.__lines.filter((l) => l.color === 0xff3b5c).length +
-        unitG.__strokes.filter((s) => s.color === 0xff3b5c).length +
-        unitG.__triangles.filter((tr) => tr.color === 0xff3b5c).length,
-    });
+    const heroRenderR = Math.max(player.radius * 1.65, 31);
+    const countCcMarkers = () => {
+      const allTauntTris = unitG.__triangles.filter((tr) => tr.color === 0xe85d3f);
+      const tauntPointerTris = allTauntTris.filter(
+        (tr) => Math.hypot(tr.x1 - player.pos.x, tr.y1 - player.pos.y) > heroRenderR + 16,
+      );
+      return {
+        stunRingTris: unitG.__triangles.filter(
+          (tr) => tr.color === 0xffc83d && Math.abs(tr.alpha - 0.94) < 1e-6,
+        ).length,
+        stunStarStrokes: unitG.__strokes.filter((s) => s.color === 0xfff5c0).length,
+        stunStarTris: unitG.__triangles.filter(
+          (tr) => tr.color === 0xffc83d && Math.abs(tr.alpha - 0.96) < 1e-6,
+        ).length,
+        rootOuterStrokes: unitG.__strokes.filter((s) => s.color === 0xb87cff).length,
+        rootInnerStrokes: unitG.__strokes.filter((s) => s.color === 0x4fd1c5).length,
+        rootPinLines: unitG.__lines.filter((l) => l.color === 0x4fd1c5).length,
+        silenceHexStrokes: unitG.__strokes.filter((s) => s.color === 0x7c8cf8).length,
+        silenceBarLines: unitG.__lines.filter((l) => l.color === 0x7c8cf8),
+        silenceCrossLines: unitG.__lines.filter((l) => l.color === 0x67e8f9),
+        tauntRingTris: allTauntTris.length - tauntPointerTris.length,
+        tauntChevronLines: unitG.__lines.filter((l) => l.color === 0xffa97a).length,
+        tauntTris: tauntPointerTris,
+        dangerRedUnitPrimitives:
+          unitG.__lines.filter((l) => l.color === 0xff3b5c).length +
+          unitG.__strokes.filter((s) => s.color === 0xff3b5c).length +
+          unitG.__triangles.filter((tr) => tr.color === 0xff3b5c).length,
+      };
+    };
 
     // Baseline & expired statuses (remainingTicks === 0) emit ZERO CC primitives
     renderWithStatuses([]);
     const baseCounts = countCcMarkers();
-    expect(baseCounts.stunLines).toBe(0);
+    expect(baseCounts.stunRingTris).toBe(0);
     expect(baseCounts.rootOuterStrokes).toBe(0);
     expect(baseCounts.silenceHexStrokes).toBe(0);
-    expect(baseCounts.tauntRingLines).toBe(0);
+    expect(baseCounts.tauntRingTris).toBe(0);
     expect(baseCounts.dangerRedUnitPrimitives).toBe(0);
 
     renderWithStatuses([
@@ -4604,22 +4698,22 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       { id: 'exp_tnt', kind: 'taunt', sourceId: taunter.id, remainingTicks: 0, magnitude: 1 },
     ]);
     const expiredCounts = countCcMarkers();
-    expect(expiredCounts.stunLines).toBe(0);
+    expect(expiredCounts.stunRingTris).toBe(0);
     expect(expiredCounts.rootOuterStrokes).toBe(0);
     expect(expiredCounts.silenceHexStrokes).toBe(0);
-    expect(expiredCounts.tauntRingLines).toBe(0);
+    expect(expiredCounts.tauntRingTris).toBe(0);
 
-    // 1. Stun branch: bright amber-gold dizzy dashed ring (10) + twin orbiting 4-point stun stars
+    // 1. Stun branch: bright amber-gold dizzy dashed ribbon ring (10 quads = 20 tris) + twin orbiting 4-point stun stars
     renderWithStatuses([
       { id: 'cc_stun', kind: 'stun', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
     ]);
     const stun = countCcMarkers();
-    expect(stun.stunLines).toBe(10);
+    expect(stun.stunRingTris).toBe(20);
     expect(stun.stunStarStrokes).toBe(2);
     expect(stun.stunStarTris).toBe(16);
     expect(stun.rootOuterStrokes).toBe(0);
     expect(stun.silenceHexStrokes).toBe(0);
-    expect(stun.tauntRingLines).toBe(0);
+    expect(stun.tauntRingTris).toBe(0);
     expect(stun.dangerRedUnitPrimitives).toBe(0);
 
     // 2. Root branch: ice-violet outer diamond + dark-cyan inner diamond + 4 corner shackle pins
@@ -4630,9 +4724,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(root.rootOuterStrokes).toBe(1);
     expect(root.rootInnerStrokes).toBe(1);
     expect(root.rootPinLines).toBe(4);
-    expect(root.stunLines).toBe(0);
+    expect(root.stunRingTris).toBe(0);
     expect(root.silenceHexStrokes).toBe(0);
-    expect(root.tauntRingLines).toBe(0);
+    expect(root.tauntRingTris).toBe(0);
     expect(root.dangerRedUnitPrimitives).toBe(0);
 
     // 3. Silence branch: indigo-violet hex seal ring + 3 vertical seal bars + 2 diagonal ice-cyan cross-slash bars
@@ -4656,22 +4750,22 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       expect(Math.abs(slash.y2 - slash.y1)).toBeGreaterThanOrEqual(8);
       expect(Math.min(slash.y1, slash.y2)).toBeGreaterThan(manaBarBottomY);
     }
-    expect(silence.stunLines).toBe(0);
+    expect(silence.stunRingTris).toBe(0);
     expect(silence.rootOuterStrokes).toBe(0);
-    expect(silence.tauntRingLines).toBe(0);
+    expect(silence.tauntRingTris).toBe(0);
     expect(silence.dangerRedUnitPrimitives).toBe(0);
 
-    // 4. Taunt branch: copper-crimson aggro ring (12) + directional chevron aimed WEST toward taunter (despite facing EAST)
+    // 4. Taunt branch: copper-crimson aggro dashed ribbon ring (12 quads = 24 tris) + directional chevron aimed WEST toward taunter (despite facing EAST)
     renderWithStatuses([
       { id: 'cc_tnt', kind: 'taunt', sourceId: taunter.id, remainingTicks: 60, magnitude: 1 },
     ]);
     const taunt = countCcMarkers();
-    expect(taunt.tauntRingLines).toBe(12);
+    expect(taunt.tauntRingTris).toBe(24);
     expect(taunt.tauntChevronLines).toBe(3);
     expect(taunt.tauntTris).toHaveLength(1);
     expect(taunt.tauntTris[0].x1).toBeLessThan(player.pos.x - 45);
     expect(taunt.tauntTris[0].y1).toBeCloseTo(player.pos.y, 2);
-    expect(taunt.stunLines).toBe(0);
+    expect(taunt.stunRingTris).toBe(0);
     expect(taunt.rootOuterStrokes).toBe(0);
     expect(taunt.silenceHexStrokes).toBe(0);
     expect(taunt.dangerRedUnitPrimitives).toBe(0);
@@ -4786,8 +4880,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const baseView = world.getWorldView();
 
     const getChargePrimitives = () => ({
-      purpleLines: groundG.__lines.filter((l) => l.color === 0xc084fc),
-      goldLines: groundG.__lines.filter((l) => l.color === 0xffd27a),
+      purpleTris: groundG.__triangles.filter((tr) => tr.color === 0xc084fc),
+      goldRingTris: groundG.__triangles.filter((tr) => tr.color === 0xffd27a),
+      goldRayLines: groundG.__lines.filter((l) => l.color === 0xffd27a),
       dangerRedTotal: createdGraphics.reduce(
         (sum, g) =>
           sum +
@@ -4811,52 +4906,47 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     for (const overrides of suppressedCases) {
       renderer.render({ ...baseView, ...overrides }, [], 1 / 60);
       const res = getChargePrimitives();
-      expect(res.purpleLines).toHaveLength(0);
-      expect(res.goldLines).toHaveLength(0);
+      expect(res.purpleTris).toHaveLength(0);
+      expect(res.goldRingTris).toHaveLength(0);
+      expect(res.goldRayLines).toHaveLength(0);
       expect(res.dangerRedTotal).toBe(0);
     }
 
     // 2. Active wave at phaseRemainingTicks = 120 (chargeProgress = 1/3):
-    //    3 visible rifts * (16 violet outer dashes + 12 amber-gold inner dashes + 4 centripetal rays)
+    //    3 visible rifts * (16 violet outer ribbon quads [32 tris] + 12 amber-gold inner ribbon quads [24 tris] + 4 centripetal rays)
     renderer.render({ ...baseView, phase: 'wave', phaseRemainingTicks: 120 }, [], 1 / 60);
     const charge120 = getChargePrimitives();
-    expect(charge120.purpleLines).toHaveLength(48);
-    expect(charge120.goldLines).toHaveLength(48);
+    expect(charge120.purpleTris).toHaveLength(96);
+    expect(charge120.goldRingTris).toHaveLength(72);
+    expect(charge120.goldRayLines).toHaveLength(12);
     expect(charge120.dangerRedTotal).toBe(0);
 
-    const midPurple120 = charge120.purpleLines.filter((l) => Math.abs(l.x1 - 600) < 120);
-    const midGold120 = charge120.goldLines.filter((l) => Math.abs(l.x1 - 600) < 120);
-    expect(midPurple120).toHaveLength(16);
-    expect(midGold120).toHaveLength(16);
+    const midPurple120 = charge120.purpleTris.filter((tr) => Math.abs(tr.x1 - 600) < 120);
+    const midGoldRing120 = charge120.goldRingTris.filter((tr) => Math.abs(tr.x1 - 600) < 120);
+    const midRays120 = charge120.goldRayLines.filter((l) => Math.abs(l.x1 - 600) < 120);
+    expect(midPurple120).toHaveLength(32);
+    expect(midGoldRing120).toHaveLength(24);
+    expect(midRays120).toHaveLength(4);
 
-    const midOuterRadius120 = Math.hypot(midPurple120[0].x1 - 600, midPurple120[0].y1 - 140);
+    const midOuterRadius120 =
+      (Math.hypot(midPurple120[0].x1 - 600, midPurple120[0].y1 - 140) +
+        Math.hypot(midPurple120[0].x2 - 600, midPurple120[0].y2 - 140)) *
+      0.5;
     expect(midOuterRadius120).toBeCloseTo(82, 1);
     expect(midPurple120[0].alpha).toBeCloseTo(0.28 + 0.62 / 3, 3);
-
-    const midRays120 = midGold120.filter(
-      (l) =>
-        Math.abs(
-          Math.hypot(l.x1 - 600, l.y1 - 140) - Math.hypot(l.x2 - 600, l.y2 - 140),
-        ) > 20,
-    );
-    expect(midRays120).toHaveLength(4);
 
     // 3. Advancing into final 1s (phaseRemainingTicks = 30, chargeProgress = 5/6):
     //    ring contracts strictly inward and alpha intensifies monotonically
     renderer.render({ ...baseView, phase: 'wave', phaseRemainingTicks: 30 }, [], 1 / 60);
     const charge30 = getChargePrimitives();
-    const midPurple30 = charge30.purpleLines.filter((l) => Math.abs(l.x1 - 600) < 120);
-    const midGold30 = charge30.goldLines.filter((l) => Math.abs(l.x1 - 600) < 120);
-    expect(midPurple30).toHaveLength(16);
-    expect(
-      midGold30.filter(
-        (l) =>
-          Math.abs(
-            Math.hypot(l.x1 - 600, l.y1 - 140) - Math.hypot(l.x2 - 600, l.y2 - 140),
-          ) > 20,
-      ),
-    ).toHaveLength(4);
-    const midOuterRadius30 = Math.hypot(midPurple30[0].x1 - 600, midPurple30[0].y1 - 140);
+    const midPurple30 = charge30.purpleTris.filter((tr) => Math.abs(tr.x1 - 600) < 120);
+    const midRays30 = charge30.goldRayLines.filter((l) => Math.abs(l.x1 - 600) < 120);
+    expect(midPurple30).toHaveLength(32);
+    expect(midRays30).toHaveLength(4);
+    const midOuterRadius30 =
+      (Math.hypot(midPurple30[0].x1 - 600, midPurple30[0].y1 - 140) +
+        Math.hypot(midPurple30[0].x2 - 600, midPurple30[0].y2 - 140)) *
+      0.5;
     expect(midOuterRadius30).toBeCloseTo(64, 1);
     expect(midOuterRadius30).toBeLessThan(midOuterRadius120);
     expect(midPurple30[0].alpha).toBeGreaterThan(midPurple120[0].alpha);
@@ -4866,8 +4956,9 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     scene.cameras.main.scrollY = 900; // minY = 740 -> northern rifts at y = 140 are off-screen
     renderer.render({ ...baseView, phase: 'wave', phaseRemainingTicks: 60 }, [], 1 / 60);
     const culled = getChargePrimitives();
-    expect(culled.purpleLines).toHaveLength(0);
-    expect(culled.goldLines).toHaveLength(0);
+    expect(culled.purpleTris).toHaveLength(0);
+    expect(culled.goldRingTris).toHaveLength(0);
+    expect(culled.goldRayLines).toHaveLength(0);
 
     let totalFillPath = 0;
     let totalEarcut = 0;
@@ -4904,8 +4995,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const readTowerDamageCues = () => ({
       darkCracks: unitG.__lines.filter((l) => l.color === 0x120e16),
       emberCracks: unitG.__lines.filter((l) => l.color === 0xff9436),
-      dangerRingLines: groundG.__lines.filter((l) => l.color === 0xff3b5c),
-      amberRingLines: groundG.__lines.filter((l) => l.color === 0xffb84d),
+      dangerRingTris: groundG.__triangles.filter((tr) => tr.color === 0xff3b5c && tr.alpha >= 0.5),
+      amberRingTris: groundG.__triangles.filter((tr) => tr.color === 0xffb84d && tr.alpha >= 0.4),
     });
 
     const unitsWithMidTower = (patch: Partial<UnitState>, extraUnits: UnitState[] = []): UnitState[] => [
@@ -4927,12 +5018,12 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       const cues = readTowerDamageCues();
       expect(cues.darkCracks).toHaveLength(0);
       expect(cues.emberCracks).toHaveLength(0);
-      expect(cues.dangerRingLines).toHaveLength(0);
-      expect(cues.amberRingLines).toHaveLength(0);
+      expect(cues.dangerRingTris).toHaveLength(0);
+      expect(cues.amberRingTris).toHaveLength(0);
     }
 
     // 2. 25% HP living tower out of siege (no nearby enemy, no recent hit):
-    //    3 sharp 2-segment rock+ember cracks strictly inside plinth octagon + slow amber 0xffb84d ring, ZERO danger red
+    //    3 sharp 2-segment rock+ember cracks strictly inside plinth octagon + slow amber 0xffb84d dashed ribbon ring (14 quads = 28 tris), ZERO danger red
     const criticalPatch = { hp: Math.round(midOuter.maxHp * 0.25) };
     renderer.render(
       { ...baseView, phase: 'wave', tick: 110, units: unitsWithMidTower(criticalPatch) },
@@ -4946,8 +5037,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       expect(Math.hypot(seg.x1 - midOuter.pos.x, seg.y1 - midOuter.pos.y)).toBeLessThan(plinthInradius);
       expect(Math.hypot(seg.x2 - midOuter.pos.x, seg.y2 - midOuter.pos.y)).toBeLessThan(plinthInradius);
     }
-    expect(safeCues.amberRingLines).toHaveLength(14);
-    expect(safeCues.dangerRingLines).toHaveLength(0);
+    expect(safeCues.amberRingTris).toHaveLength(28);
+    expect(safeCues.dangerRingTris).toHaveLength(0);
 
     // Exact 30% HP boundary also renders cracks + warning ring
     renderer.render(
@@ -4961,10 +5052,10 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       1 / 60,
     );
     expect(readTowerDamageCues().darkCracks).toHaveLength(6);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     // 3. 25% HP living tower with enemy actively besieging within 280px (north of leak line):
-    //    switches to pulsing danger red 0xff3b5c ring while keeping plinth cracks
+    //    switches to pulsing danger red 0xff3b5c dashed ribbon ring (16 quads = 32 tris) while keeping plinth cracks
     const besieger: UnitState = {
       ...player,
       id: 981001,
@@ -4992,8 +5083,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     const siegeCues = readTowerDamageCues();
     expect(siegeCues.darkCracks).toHaveLength(6);
     expect(siegeCues.emberCracks).toHaveLength(6);
-    expect(siegeCues.dangerRingLines).toHaveLength(16);
-    expect(siegeCues.amberRingLines).toHaveLength(0);
+    expect(siegeCues.dangerRingTris).toHaveLength(32);
+    expect(siegeCues.amberRingTris).toHaveLength(0);
 
     // Neutral woodland beast within 280px must NOT falsely flag danger-red siege
     const nearbyBeast: UnitState = {
@@ -5015,8 +5106,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     // 4. 25% HP living tower with NO enemy within 280px, struck by recent enemy damage event:
     //    triggers danger-red under-siege warning for 180 ticks, then reverts to warm amber 0xffb84d
@@ -5035,8 +5126,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [towerHitEvent],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(32);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(0);
 
     // Exact 180-tick persistence boundary still warns in danger red
     renderer.render(
@@ -5044,7 +5135,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(32);
 
     // Tick 481 (age 181 > 180): reverts cleanly to warm amber repair prompt
     renderer.render(
@@ -5052,8 +5143,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     // Transitioning to prep clears recent hit memory immediately
     renderer.render(
@@ -5061,14 +5152,14 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [{ ...towerHitEvent, tick: 500 }],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(32);
     renderer.render(
       { ...baseView, phase: 'prep', tick: 510, units: unitsWithMidTower(criticalPatch) },
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     // 5. Shield full-absorb hit (amount === 0, blocked > 0) still triggers danger-red under-siege ring
     const shieldAbsorbHit: SimEvent = {
@@ -5087,8 +5178,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [shieldAbsorbHit],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(0);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(32);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(0);
 
     // 6. tower_destroyed clears lastTowerHitTickById even before the 180-tick window expires
     renderer.render(
@@ -5115,8 +5206,8 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     // 7. reset() clears lastTowerHitTickById immediately
     renderer.render(
@@ -5124,15 +5215,15 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [{ ...towerHitEvent, tick: 600 }],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(32);
     renderer.reset();
     renderer.render(
       { ...baseView, phase: 'wave', tick: 610, units: unitsWithMidTower(criticalPatch) },
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     // 8. Time rewind (currentTick < lastHitTick) automatically purges stale hit record
     renderer.render(
@@ -5140,21 +5231,21 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       [{ ...towerHitEvent, tick: 700 }],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(16);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(32);
     renderer.render(
       { ...baseView, phase: 'wave', tick: 650, units: unitsWithMidTower(criticalPatch) },
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
     renderer.render(
       { ...baseView, phase: 'wave', tick: 720, units: unitsWithMidTower(criticalPatch) },
       [],
       1 / 60,
     );
-    expect(readTowerDamageCues().dangerRingLines).toHaveLength(0);
-    expect(readTowerDamageCues().amberRingLines).toHaveLength(14);
+    expect(readTowerDamageCues().dangerRingTris).toHaveLength(0);
+    expect(readTowerDamageCues().amberRingTris).toHaveLength(28);
 
     let totalFillPath = 0;
     let totalEarcut = 0;
@@ -5184,8 +5275,12 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
 
     const targetPos = { x: 600, y: 460 }; // Well north of mid outer tower (620) -> never triggers leak red
     const readEnemyCc = () => ({
-      stunRingLines: unitG.__lines.filter((l) => l.color === 0xffd966),
-      stunStarTris: unitG.__triangles.filter((tr) => tr.color === 0xffd966),
+      stunRingTris: unitG.__triangles.filter(
+        (tr) => tr.color === 0xffd966 && Math.abs(tr.alpha - 0.94) < 1e-6,
+      ),
+      stunStarTris: unitG.__triangles.filter(
+        (tr) => tr.color === 0xffd966 && Math.abs(tr.alpha - 0.96) < 1e-6,
+      ),
       stunStarStrokes: unitG.__strokes.filter((s) => s.color === 0xfff8dc),
       rootOuterStrokes: unitG.__strokes.filter((s) => s.color === 0x9b8cff),
       rootInnerStrokes: unitG.__strokes.filter((s) => s.color === 0x5eead4),
@@ -5228,7 +5323,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     // 1. Boss baseline & expired/non-finite statuses emit ZERO CC primitives
     renderTarget([makeBoss([])]);
     let cc = readEnemyCc();
-    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.stunRingTris).toHaveLength(0);
     expect(cc.rootOuterStrokes).toHaveLength(0);
     expect(cc.silenceLines).toHaveLength(0);
     expect(cc.dangerRedUnitPrimitives).toBe(0);
@@ -5241,7 +5336,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       ]),
     ]);
     cc = readEnemyCc();
-    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.stunRingTris).toHaveLength(0);
     expect(cc.rootOuterStrokes).toHaveLength(0);
     expect(cc.silenceLines).toHaveLength(0);
 
@@ -5250,7 +5345,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
       makeBoss([{ id: 'b_stun', kind: 'stun', sourceId: player.id, remainingTicks: 45, magnitude: 1 }]),
     ]);
     cc = readEnemyCc();
-    expect(cc.stunRingLines).toHaveLength(12);
+    expect(cc.stunRingTris).toHaveLength(24);
     expect(cc.stunStarTris).toHaveLength(16);
     expect(cc.stunStarStrokes).toHaveLength(2);
     expect(cc.rootOuterStrokes).toHaveLength(0);
@@ -5264,7 +5359,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(cc.rootOuterStrokes).toHaveLength(1);
     expect(cc.rootInnerStrokes).toHaveLength(1);
     expect(cc.rootPinLines).toHaveLength(4);
-    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.stunRingTris).toHaveLength(0);
     expect(cc.silenceLines).toHaveLength(0);
     expect(cc.dangerRedUnitPrimitives).toBe(0);
 
@@ -5306,7 +5401,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     };
     renderTarget([beast]);
     cc = readEnemyCc();
-    expect(cc.stunRingLines).toHaveLength(12);
+    expect(cc.stunRingTris).toHaveLength(24);
     expect(cc.stunStarTris).toHaveLength(16);
     expect(cc.rootOuterStrokes).toHaveLength(1);
     expect(cc.rootPinLines).toHaveLength(4);
@@ -5346,7 +5441,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     for (const unit of highThreatCases) {
       renderTarget([unit]);
       cc = readEnemyCc();
-      expect(cc.stunRingLines).toHaveLength(12);
+      expect(cc.stunRingTris).toHaveLength(24);
       expect(cc.stunStarTris).toHaveLength(16);
       expect(cc.rootOuterStrokes).toHaveLength(1);
       expect(cc.rootPinLines).toHaveLength(4);
@@ -5377,7 +5472,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     ];
     renderTarget(fodderAndAllyUnits);
     cc = readEnemyCc();
-    expect(cc.stunRingLines).toHaveLength(0);
+    expect(cc.stunRingTris).toHaveLength(0);
     expect(cc.stunStarTris).toHaveLength(0);
     expect(cc.rootOuterStrokes).toHaveLength(0);
     expect(cc.rootPinLines).toHaveLength(0);
@@ -6399,5 +6494,733 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(totalFillPath).toBe(0);
     expect(totalEarcut).toBe(0);
     renderer.destroy();
+  });
+
+  it('[Render-FPS P0-1] drawOverheadBar uses zero strokeRect calls (pure fillRect borders) while rendering HP + shield bars cleanly across 150 minions', () => {
+    interface RectRecord {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: number;
+      alpha: number;
+    }
+    interface RectTrackingGraphics {
+      __counts: {
+        fillPath: number;
+        fillRect: number;
+        strokeRect: number;
+        earcutCalls: number;
+      };
+      __rects: RectRecord[];
+    }
+
+    const createdGraphics: RectTrackingGraphics[] = [];
+    const makeRectGraphics = (): RectTrackingGraphics => {
+      const counts = { fillPath: 0, fillRect: 0, strokeRect: 0, earcutCalls: 0 };
+      const rects: RectRecord[] = [];
+      const activeFill = { color: 0, alpha: 1 };
+      const target: Record<string, unknown> = { __counts: counts, __rects: rects };
+      const proxy: Record<string, unknown> = new Proxy(target, {
+        get(t, prop) {
+          if (prop === '__counts' || prop === '__rects') return t[prop];
+          if (prop === 'destroy') return () => {};
+          if (prop === 'clear') {
+            return () => {
+              rects.length = 0;
+              return proxy;
+            };
+          }
+          if (prop === 'fillStyle') {
+            return (color = 0, alpha = 1) => {
+              activeFill.color = color;
+              activeFill.alpha = alpha;
+              return proxy;
+            };
+          }
+          if (prop === 'fillRect') {
+            return (x: number, y: number, w: number, h: number) => {
+              counts.fillRect += 1;
+              rects.push({ x, y, w, h, color: activeFill.color, alpha: activeFill.alpha });
+              return proxy;
+            };
+          }
+          if (prop === 'strokeRect') {
+            return () => {
+              counts.strokeRect += 1;
+              return proxy;
+            };
+          }
+          if (
+            prop === 'fillPath' ||
+            prop === 'fillCircle' ||
+            prop === 'strokeCircle' ||
+            prop === 'fillEllipse' ||
+            prop === 'strokeEllipse' ||
+            prop === 'arc'
+          ) {
+            return () => {
+              if (prop === 'fillPath') counts.fillPath += 1;
+              counts.earcutCalls += 1;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy as unknown as RectTrackingGraphics;
+    };
+
+    const base = createMockScene();
+    base.scene.cameras.main.scrollX = 0;
+    base.scene.cameras.main.scrollY = 200;
+    base.scene.cameras.main.width = 1400;
+    base.scene.cameras.main.height = 900;
+    base.scene.add.graphics = () => {
+      const g = makeRectGraphics();
+      createdGraphics.push(g);
+      return g as unknown as Record<string, unknown>;
+    };
+
+    const renderer = new BattlefieldRenderer(base.scene as never);
+    const unitG = createdGraphics[2];
+    const world = new SimWorld({
+      seed: 20261401,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const proto = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+
+    // 150 visible damaged + shielded minions across all archetypes (forces 150 overhead bars)
+    const crowdMinions: UnitState[] = Array.from({ length: 150 }, (_, idx) => ({
+      ...proto,
+      id: 991000 + idx,
+      kind: 'minion',
+      team: idx % 2 === 0 ? 'enemy' : 'ally',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      minionArchetype: idx % 3 === 0 ? 'ranged' : idx % 3 === 1 ? 'siege' : 'melee',
+      pos: { x: 220 + (idx % 15) * 60, y: 300 + Math.floor(idx / 15) * 40 },
+      radius: 13,
+      hp: 180,
+      maxHp: 300,
+      shield: 80,
+      alive: true,
+      statuses: [],
+    }));
+
+    renderer.render(
+      { ...baseView, phase: 'wave', units: [...baseView.units, ...crowdMinions] },
+      [],
+      1 / 60,
+    );
+
+    let totalStrokeRect = 0;
+    let totalFillPath = 0;
+    let totalEarcut = 0;
+    for (const g of createdGraphics) {
+      totalStrokeRect += g.__counts.strokeRect;
+      totalFillPath += g.__counts.fillPath;
+      totalEarcut += g.__counts.earcutCalls;
+    }
+    expect(totalStrokeRect).toBe(0);
+    expect(totalFillPath).toBe(0);
+    expect(totalEarcut).toBe(0);
+
+    // Every minion draws outer brass border (0x80622d) + dark trough (0x090d1f) + HP fill + shield fill (0xffe596)
+    const brassBorders = unitG.__rects.filter((r) => r.color === 0x80622d);
+    const darkTroughs = unitG.__rects.filter((r) => r.color === 0x090d1f);
+    const shieldFills = unitG.__rects.filter((r) => r.color === 0xffe596);
+    expect(brassBorders.length).toBeGreaterThanOrEqual(150);
+    expect(darkTroughs.length).toBeGreaterThanOrEqual(150);
+    expect(shieldFills.length).toBeGreaterThanOrEqual(150);
+
+    renderer.destroy();
+  });
+
+  it('[Render-FPS P0-2] drawDashedCircle renders zero-alloc fillTriangle ribbons with 0 lineBetween/Earcut, accurate radii, and zero NaN segments', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+
+    const world = new SimWorld({
+      seed: 20261402,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const player = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+
+    // Include a 3-stack Starburn enemy far outside midOuter's attackRange+140 detect radius (140px dashed ring, 24 segments)
+    // + valid idle tower attackRange ring (32 segments) + degenerate NaN attackRange tower (must skip cleanly with zero NaN vertices)
+    const burnedEnemy: UnitState = {
+      ...player,
+      id: 992001,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      isPlayer: false,
+      heroId: undefined,
+      minionArchetype: 'melee',
+      pos: { x: 100, y: 200 },
+      radius: 13,
+      alive: true,
+      statuses: [],
+    };
+    const nanRangeTower: UnitState = {
+      ...midOuter,
+      id: 992002,
+      pos: { x: 420, y: 520 },
+      attackRange: Number.NaN,
+    };
+
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'prep',
+        units: [
+          ...baseView.units.filter((u) => u.team === 'ally' && (u.kind !== 'tower' || u.id === midOuter.id)),
+          burnedEnemy,
+          nanRangeTower,
+        ],
+      },
+      [],
+      1 / 60,
+      null,
+      null,
+      { starsparkBurnStacksByTarget: new Map([[burnedEnemy.id, 3]]) },
+    );
+
+    // Idle tower attackRange dashed ring (32 segments -> 64 fillTriangles in 0x80622d at alpha 0.18, 0 lineBetween)
+    const towerRangeTris = groundG.__triangles.filter(
+      (tr) => tr.color === 0x80622d && Math.abs(tr.alpha - 0.18) < 1e-6,
+    );
+    expect(towerRangeTris).toHaveLength(64);
+    expect(
+      groundG.__lines.filter((l) => l.color === 0x80622d && Math.abs(l.alpha - 0.18) < 1e-6),
+    ).toHaveLength(0);
+    for (const tr of towerRangeTris) {
+      const rMid =
+        (Math.hypot(tr.x1 - midOuter.pos.x, tr.y1 - midOuter.pos.y) +
+          Math.hypot(tr.x2 - midOuter.pos.x, tr.y2 - midOuter.pos.y)) *
+        0.5;
+      expect(rMid).toBeCloseTo(midOuter.attackRange, 1);
+    }
+
+    // Starburn 140px dashed ring (24 segments -> 48 fillTriangles in 0xffb347, 0 lineBetween)
+    const starburnRingTris = groundG.__triangles.filter((tr) => tr.color === 0xffb347);
+    expect(starburnRingTris).toHaveLength(48);
+    expect(groundG.__lines.filter((l) => l.color === 0xffb347)).toHaveLength(0);
+    for (const tr of starburnRingTris) {
+      const rMid =
+        (Math.hypot(tr.x1 - burnedEnemy.pos.x, tr.y1 - burnedEnemy.pos.y) +
+          Math.hypot(tr.x2 - burnedEnemy.pos.x, tr.y2 - burnedEnemy.pos.y)) *
+        0.5;
+      expect(rMid).toBeCloseTo(140, 1);
+    }
+
+    // Zero Earcut / fillPath and 100% finite triangle vertices across all 4 Graphics layers
+    for (const g of createdGraphics) {
+      expect(g.__counts.fillPath).toBe(0);
+      expect(g.__counts.earcutCalls).toBe(0);
+      for (const tr of g.__triangles) {
+        expect(Number.isFinite(tr.x1)).toBe(true);
+        expect(Number.isFinite(tr.y1)).toBe(true);
+        expect(Number.isFinite(tr.x2)).toBe(true);
+        expect(Number.isFinite(tr.y2)).toBe(true);
+        expect(Number.isFinite(tr.x3)).toBe(true);
+        expect(Number.isFinite(tr.y3)).toBe(true);
+      }
+    }
+
+    renderer.destroy();
+  });
+
+  it('[Render-FPS P0-3] drawProjectiles uses pooled GPU Image sprites (0 fxGraphics lineBetween), reuses pool without growth, hides excess sprites, and cleans up on destroy', () => {
+    interface MockImageSprite {
+      texture: { key: string };
+      x: number;
+      y: number;
+      rotation: number;
+      scaleX: number;
+      scaleY: number;
+      tint: number;
+      alpha: number;
+      originX: number;
+      originY: number;
+      depth: number;
+      visible: boolean;
+      destroyed: boolean;
+      setOrigin(ox: number, oy?: number): MockImageSprite;
+      setDepth(d: number): MockImageSprite;
+      setTexture(key: string): MockImageSprite;
+      setVisible(v: boolean): MockImageSprite;
+      setPosition(x: number, y: number): MockImageSprite;
+      setRotation(r: number): MockImageSprite;
+      setScale(sx: number, sy?: number): MockImageSprite;
+      setTint(c: number): MockImageSprite;
+      setAlpha(a: number): MockImageSprite;
+      destroy(): void;
+    }
+
+    const bakedTextures = new Set<string>();
+    const createdImages: MockImageSprite[] = [];
+    let bakeEarcutCalls = 0;
+
+    const base = createMockScene();
+    base.scene.cameras.main.scrollX = 0;
+    base.scene.cameras.main.scrollY = 200;
+    base.scene.cameras.main.width = 1280;
+    base.scene.cameras.main.height = 720;
+
+    const makeBakeGraphics = () => {
+      const proxy: Record<string, unknown> = new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'generateTexture') {
+              return (key: string) => {
+                bakedTextures.add(key);
+                return proxy;
+              };
+            }
+            if (
+              prop === 'fillPath' ||
+              prop === 'fillCircle' ||
+              prop === 'strokeCircle' ||
+              prop === 'arc'
+            ) {
+              return () => {
+                bakeEarcutCalls += 1;
+                return proxy;
+              };
+            }
+            return () => proxy;
+          },
+        },
+      );
+      return proxy;
+    };
+
+    const sceneWithSprites = {
+      ...base.scene,
+      textures: {
+        exists: (key: string) => bakedTextures.has(key),
+      },
+      make: {
+        graphics: () => makeBakeGraphics(),
+      },
+      add: {
+        ...base.scene.add,
+        image: (x: number, y: number, texKey: string) => {
+          const sprite: MockImageSprite = {
+            texture: { key: texKey },
+            x,
+            y,
+            rotation: 0,
+            scaleX: 1,
+            scaleY: 1,
+            tint: 0xffffff,
+            alpha: 1,
+            originX: 0.5,
+            originY: 0.5,
+            depth: 0,
+            visible: true,
+            destroyed: false,
+            setOrigin(ox: number, oy = ox) {
+              this.originX = ox;
+              this.originY = oy;
+              return this;
+            },
+            setDepth(d: number) {
+              this.depth = d;
+              return this;
+            },
+            setTexture(key: string) {
+              this.texture.key = key;
+              return this;
+            },
+            setVisible(v: boolean) {
+              this.visible = v;
+              return this;
+            },
+            setPosition(nx: number, ny: number) {
+              this.x = nx;
+              this.y = ny;
+              return this;
+            },
+            setRotation(r: number) {
+              this.rotation = r;
+              return this;
+            },
+            setScale(sx: number, sy = sx) {
+              this.scaleX = sx;
+              this.scaleY = sy;
+              return this;
+            },
+            setTint(c: number) {
+              this.tint = c;
+              return this;
+            },
+            setAlpha(a: number) {
+              this.alpha = a;
+              return this;
+            },
+            destroy() {
+              this.destroyed = true;
+            },
+          };
+          createdImages.push(sprite);
+          return sprite;
+        },
+      },
+    };
+
+    const renderer = new BattlefieldRenderer(sceneWithSprites as never);
+    const fxCounts = base.createdGraphics[3].__counts as {
+      lineBetween: number;
+      fillTriangle: number;
+      fillPath: number;
+      earcutCalls: number;
+    };
+
+    const world = new SimWorld({
+      seed: 20261403,
+      mode: 'standard_three_lane',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const leftOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'left' && u.towerTier === 'outer',
+    )!;
+    const midOuter = baseView.units.find(
+      (u) => u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    const unitsWithTowerLevels = baseView.units.map((u) =>
+      u.id === midOuter.id ? { ...u, towerLevel: 3 } : u.id === leftOuter.id ? { ...u, towerLevel: 1 } : u,
+    );
+
+    const makeProj = (
+      id: number,
+      x: number,
+      y: number,
+      vx: number,
+      vy: number,
+      color: number,
+      sourceId = leftOuter.id,
+      radius = 5,
+    ): ProjectileState => ({
+      id,
+      team: 'ally',
+      sourceId,
+      targetId: null,
+      pos: { x, y },
+      vel: { x: vx, y: vy },
+      speed: Math.hypot(vx, vy),
+      radius,
+      damage: 80,
+      damageType: 'physical',
+      ttlTicks: 30,
+      color,
+    });
+
+    // Frame 1: 12 visible projectiles (including Lv.1 & Lv.3 tower shots) + 2 off-screen culled + 1 NaN pos
+    const frame1Projs: ProjectileState[] = [
+      makeProj(8001, 560, 480, 0, -520, 0xf2b84b, leftOuter.id, 5), // Lv.1 tower shot
+      makeProj(8002, 600, 480, 300, -400, 0xffe494, midOuter.id, 5), // Lv.3 tower shot
+      ...Array.from({ length: 10 }, (_, idx) =>
+        makeProj(8010 + idx, 360 + idx * 48, 520, 420, -180, 0x5ce6d8, baseView.playerHeroId, 4),
+      ),
+      makeProj(8098, 600, 2600, 0, -500, 0xf2b84b), // off-screen culled
+      makeProj(8099, Number.NaN, 500, 0, -500, 0xf2b84b), // non-finite skipped
+    ];
+
+    fxCounts.lineBetween = 0;
+    fxCounts.fillTriangle = 0;
+    renderer.render(
+      { ...baseView, phase: 'wave', units: unitsWithTowerLevels, projectiles: frame1Projs },
+      [],
+      1 / 60,
+    );
+
+    expect(bakedTextures.has('bl_ms_proj_orb')).toBe(true);
+    expect(bakedTextures.has('bl_ms_proj_trail')).toBe(true);
+    expect(bakeEarcutCalls).toBe(0);
+    expect(fxCounts.lineBetween).toBe(0);
+    expect(fxCounts.fillTriangle).toBe(0);
+    expect(fxCounts.fillPath).toBe(0);
+    expect(fxCounts.earcutCalls).toBe(0);
+
+    const orbSprites = () => createdImages.filter((img) => img.texture.key === 'bl_ms_proj_orb');
+    const trailSprites = () => createdImages.filter((img) => img.texture.key === 'bl_ms_proj_trail');
+    expect(orbSprites()).toHaveLength(12);
+    expect(trailSprites()).toHaveLength(12);
+    expect(orbSprites().filter((s) => s.visible)).toHaveLength(12);
+    expect(trailSprites().filter((s) => s.visible)).toHaveLength(12);
+
+    // Verify exact position, tint, rotation, origin, and Lv.3 tower glow boost
+    const lv1Orb = orbSprites()[0];
+    const lv3Orb = orbSprites()[1];
+    const lv3Trail = trailSprites()[1];
+    expect(lv1Orb.x).toBe(560);
+    expect(lv1Orb.y).toBe(480);
+    expect(lv1Orb.tint).toBe(0xf2b84b);
+    expect(lv3Orb.x).toBe(600);
+    expect(lv3Orb.y).toBe(480);
+    expect(lv3Orb.tint).toBe(0xffe494);
+    expect(lv3Orb.scaleX).toBeGreaterThan(lv1Orb.scaleX);
+    expect(lv3Trail.originX).toBe(1);
+    expect(lv3Trail.originY).toBe(0.5);
+    expect(lv3Trail.tint).toBe(0xffe494);
+    expect(lv3Trail.rotation).toBeCloseTo(Math.atan2(-400, 300), 6);
+
+    // Frame 2: 12 projectiles at moved positions -> zero new sprites allocated (exact pool reuse)
+    const frame2Projs = frame1Projs.slice(0, 12).map((p) => ({
+      ...p,
+      pos: { x: p.pos.x + 15, y: p.pos.y - 20 },
+    }));
+    renderer.render(
+      { ...baseView, phase: 'wave', units: unitsWithTowerLevels, projectiles: frame2Projs },
+      [],
+      1 / 60,
+    );
+    expect(orbSprites()).toHaveLength(12);
+    expect(trailSprites()).toHaveLength(12);
+    expect(orbSprites()[0].x).toBe(575);
+    expect(orbSprites()[0].y).toBe(460);
+
+    // Frame 3: drop to 3 projectiles -> excess 9 orbs & 9 trails hidden, pool size stays 12
+    renderer.render(
+      {
+        ...baseView,
+        phase: 'wave',
+        units: unitsWithTowerLevels,
+        projectiles: frame2Projs.slice(0, 3),
+      },
+      [],
+      1 / 60,
+    );
+    expect(orbSprites()).toHaveLength(12);
+    expect(trailSprites()).toHaveLength(12);
+    expect(orbSprites().filter((s) => s.visible)).toHaveLength(3);
+    expect(trailSprites().filter((s) => s.visible)).toHaveLength(3);
+
+    // reset() hides all pooled projectile sprites
+    renderer.reset();
+    expect(orbSprites().every((s) => !s.visible)).toBe(true);
+    expect(trailSprites().every((s) => !s.visible)).toBe(true);
+
+    // destroy() destroys every pooled projectile sprite and empties pool arrays
+    const pools = renderer as unknown as {
+      projOrbPool: MockImageSprite[];
+      projTrailPool: MockImageSprite[];
+    };
+    const allProjSprites = [...orbSprites(), ...trailSprites()];
+    renderer.destroy();
+    expect(allProjSprites.every((s) => s.destroyed)).toBe(true);
+    expect(pools.projOrbPool).toHaveLength(0);
+    expect(pools.projTrailPool).toHaveLength(0);
+  });
+
+  it('[Render-FPS P1-6] updateFloatingTexts caps uploads to MAX_TEXT_UPLOADS_PER_FRAME=6, prioritizes urgent hits, hides unflushed stale pooled text, and flushes deferred slots next frame', () => {
+    const { scene, createdTexts } = createMockScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice(0, 28);
+
+    const world = new SimWorld({
+      seed: 20261404,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const playerId = baseView.playerHeroId;
+
+    // 1. Pre-seed 10 pool slots with old damage strings ('-111'..'-120'), then let them expire cleanly
+    const seedEvents: SimEvent[] = Array.from({ length: 10 }, (_, idx) => ({
+      type: 'damage',
+      tick: 10,
+      sourceId: playerId,
+      targetId: 993000 + idx,
+      amount: 111 + idx,
+      damageType: 'magic',
+      blocked: 0,
+      pos: { x: 220 + (idx % 5) * 180, y: 420 + Math.floor(idx / 5) * 120 },
+    }));
+    renderer.render(baseView, seedEvents, 1 / 60);
+    renderer.render(baseView, [], 1 / 60);
+    for (let f = 0; f < 10; f++) {
+      renderer.render(baseView, [], 0.1);
+    }
+    expect(poolTexts.every((t) => !t.visible)).toBe(true);
+    const staleLabels = new Set(Array.from({ length: 10 }, (_, i) => `-${111 + i}`));
+
+    // Reset upload counters
+    const resetUploads = () => {
+      for (const t of poolTexts) {
+        t.setTextCalls = 0;
+        t.setColorCalls = 0;
+      }
+    };
+    const countUploads = () =>
+      poolTexts.reduce((sum, t) => sum + t.setTextCalls + t.setColorCalls, 0);
+
+    // 2. Emit 20-target AoE burst (capped to 10 spawns) + 1 urgent incoming hit on player hero (-185)
+    resetUploads();
+    const aoeBurst: SimEvent[] = [
+      ...Array.from({ length: 20 }, (_, idx) => ({
+        type: 'damage' as const,
+        tick: 120,
+        sourceId: playerId,
+        targetId: 993100 + idx,
+        amount: 201 + idx,
+        damageType: 'magic' as const,
+        blocked: 0,
+        pos: { x: 180 + (idx % 5) * 200, y: 400 + Math.floor(idx / 5) * 100 },
+      })),
+      {
+        type: 'damage',
+        tick: 120,
+        sourceId: 8888,
+        targetId: playerId,
+        amount: 185,
+        damageType: 'physical',
+        blocked: 0,
+        pos: { x: 600, y: 780 },
+      },
+    ];
+    renderer.render(baseView, aoeBurst, 1 / 60);
+
+    // Frame 1: strictly <= 6 uploads, urgent incoming player hit flushes immediately, ZERO stale pooled text visible
+    expect(countUploads()).toBe(6);
+    const visibleFrame1 = poolTexts.filter((t) => t.visible);
+    expect(visibleFrame1).toHaveLength(6);
+    expect(visibleFrame1.some((t) => t.text === '-185')).toBe(true);
+    expect(visibleFrame1.some((t) => staleLabels.has(t.text))).toBe(false);
+
+    // Frame 2: remaining 5 deferred newly-spawned slots flush cleanly without exceeding budget
+    resetUploads();
+    renderer.render(baseView, [], 1 / 60);
+    expect(countUploads()).toBe(5);
+    const visibleFrame2 = poolTexts.filter((t) => t.visible);
+    expect(visibleFrame2).toHaveLength(11);
+    expect(visibleFrame2.some((t) => staleLabels.has(t.text))).toBe(false);
+
+    // 3. Already-visible merged-damage refresh defers cleanly when 6 fresh spawns saturate the frame budget
+    renderer.render(baseView, [], 0.09); // expire 0.08s texCooldown while inside 0.30s merge window
+    resetUploads();
+    const mergePlusFresh: SimEvent[] = [
+      {
+        type: 'damage',
+        tick: 130,
+        sourceId: playerId,
+        targetId: 993100, // already visible at '-201'
+        amount: 50,
+        damageType: 'magic',
+        blocked: 0,
+        pos: { x: 180, y: 400 },
+      },
+      ...Array.from({ length: 6 }, (_, idx) => ({
+        type: 'damage' as const,
+        tick: 130,
+        sourceId: playerId,
+        targetId: 993200 + idx,
+        amount: 301 + idx,
+        damageType: 'magic' as const,
+        blocked: 0,
+        pos: { x: 160 + idx * 170, y: 240 },
+      })),
+    ];
+    renderer.render(baseView, mergePlusFresh, 1 / 60);
+    expect(countUploads()).toBe(6);
+    expect(poolTexts.some((t) => t.visible && t.text === '-201')).toBe(true);
+    expect(poolTexts.some((t) => t.visible && t.text === '-251')).toBe(false);
+
+    // Next frame flushes deferred merged total '-251'
+    resetUploads();
+    renderer.render(baseView, [], 1 / 60);
+    expect(countUploads()).toBe(1);
+    expect(poolTexts.some((t) => t.visible && t.text === '-251')).toBe(true);
+
+    renderer.destroy();
+  });
+
+  it('[Render-FPS P2-7] drawZones prunes seenCalloutZoneIds in O(Z) via activeZoneIdsScratch across 60 concurrent zones with staggered expiry', () => {
+    const { scene } = createMockScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const internals = renderer as unknown as {
+      seenCalloutZoneIds: Set<number>;
+      activeZoneIdsScratch: Set<number>;
+    };
+
+    const world = new SimWorld({
+      seed: 20261405,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+
+    const makeCalloutZone = (id: number, remainingTicks: number, offscreen = false) => ({
+      id,
+      team: 'ally' as const,
+      sourceId: baseView.playerHeroId,
+      pos: { x: 300 + (id % 10) * 60, y: offscreen ? 2400 : 380 + ((id % 6) * 50) },
+      radius: 90,
+      remainingTicks,
+      totalTicks: 30,
+      color: 0xf5c443,
+      isDangerToPlayer: false,
+      label: '余烬星链',
+    });
+
+    // Frame 1: 60 concurrent callout zones (mix of on-screen & off-screen) -> all 60 tracked, scratch cleared
+    const sixtyZones = Array.from({ length: 60 }, (_, idx) =>
+      makeCalloutZone(994001 + idx, 30, idx >= 45),
+    );
+    renderer.render({ ...baseView, zones: sixtyZones }, [], 1 / 60);
+    expect(internals.seenCalloutZoneIds.size).toBe(60);
+    expect(internals.activeZoneIdsScratch.size).toBe(0);
+
+    // Frame 2: first 20 expire (remainingTicks: 0), next 15 removed completely, last 25 stay active
+    const staggeredZones = [
+      ...sixtyZones.slice(0, 20).map((z) => ({ ...z, remainingTicks: 0 })),
+      ...sixtyZones.slice(35).map((z) => ({ ...z, remainingTicks: 15 })),
+    ];
+    renderer.render({ ...baseView, zones: staggeredZones }, [], 1 / 60);
+    expect(internals.seenCalloutZoneIds.size).toBe(25);
+    expect(internals.activeZoneIdsScratch.size).toBe(0);
+    for (let idx = 0; idx < 35; idx++) {
+      expect(internals.seenCalloutZoneIds.has(994001 + idx)).toBe(false);
+    }
+    for (let idx = 35; idx < 60; idx++) {
+      expect(internals.seenCalloutZoneIds.has(994001 + idx)).toBe(true);
+    }
+
+    // Frame 3: all previous 25 expire while 5 brand-new callout zones spawn -> only the 5 new zones survive
+    const freshFive = Array.from({ length: 5 }, (_, idx) => makeCalloutZone(994100 + idx, 24));
+    renderer.render({ ...baseView, zones: freshFive }, [], 1 / 60);
+    expect(internals.seenCalloutZoneIds.size).toBe(5);
+    expect(internals.activeZoneIdsScratch.size).toBe(0);
+    for (let idx = 0; idx < 5; idx++) {
+      expect(internals.seenCalloutZoneIds.has(994100 + idx)).toBe(true);
+    }
+
+    // reset() and destroy() leave both sets empty
+    renderer.reset();
+    expect(internals.seenCalloutZoneIds.size).toBe(0);
+    expect(internals.activeZoneIdsScratch.size).toBe(0);
+    renderer.destroy();
+    expect(internals.seenCalloutZoneIds.size).toBe(0);
+    expect(internals.activeZoneIdsScratch.size).toBe(0);
   });
 });
