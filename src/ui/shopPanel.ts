@@ -158,6 +158,10 @@ export interface ShopBuildPathViewModel {
   readonly nextItemCanBuy: boolean;
   /** 下件未成型成品是否被背包满格阻挡（即使战斗期暂锁也真实暴露满格，不虚假承诺波次结束可买） */
   readonly nextItemBlockedByFullBag: boolean;
+  /** 当前路线尚未成型的推荐成品件数（0 表示已全部成型） */
+  readonly remainingItemCount: number;
+  /** 补齐当前路线全部剩余未成型成品所需的精确净金币（按顺位逐件折抵背包散件，不重复计算同一格位） */
+  readonly remainingTotalNetCost: number;
   /** 相对当前生效路线：切换至本路线后换入的新成品名称（当前路线自身为空数组） */
   readonly swapInNames: readonly string[];
   /** 相对当前生效路线：切换至本路线后替换掉的成品名称（当前路线自身为空数组） */
@@ -189,6 +193,23 @@ export interface CatalogComponentSummary {
   readonly owned: boolean;
 }
 
+export interface BasicComponentRouteTarget {
+  readonly order: number;
+  readonly itemId: ItemId;
+  readonly name: string;
+  readonly totalNeed: number;
+  readonly stillNeed: number;
+}
+
+export interface BasicComponentRouteDemand {
+  /** 当前路线剩余未成型成品合计需要该散件的件数 */
+  readonly totalRequiredCount: number;
+  /** 扣除背包已有散件后，当前路线还需再购入该散件的件数（0 表示已备齐） */
+  readonly stillNeededCount: number;
+  /** 需要该散件的当前路线剩余未成型成品顺位列表 */
+  readonly targets: readonly BasicComponentRouteTarget[];
+}
+
 export interface ShopCatalogItemViewModel {
   readonly item: ItemDefinition;
   readonly itemId: ItemId;
@@ -201,6 +222,8 @@ export interface ShopCatalogItemViewModel {
   readonly isNextRecommended: boolean;
   /** 是否为当前出装路线下一件未成型成品当前仍缺失的 1 阶合成散件 */
   readonly isNextComponent: boolean;
+  /** 若为 1 阶散件且当前路线剩余未成型成品需要它，记录跨多件成品的精确需求与是否已备齐 */
+  readonly routeComponentDemand?: BasicComponentRouteDemand;
   /** 若非当前路线推荐，但属于同英雄另一条备选路线的推荐成品，则返回该备选路线引用 */
   readonly altBuildPath: AlternateBuildPathRef | null;
   readonly isSelected: boolean;
@@ -305,6 +328,8 @@ export interface SelectedItemDetailViewModel {
   readonly statLabels: readonly string[];
   readonly recipeTree: RecipeTreeViewModel | null;
   readonly buildsInto: readonly BasicUpgradeOptionViewModel[];
+  /** 若当前选中 1 阶散件属于英雄当前路线剩余成品的配方部件，记录精确需求与是否已备齐 */
+  readonly routeComponentDemand?: BasicComponentRouteDemand;
 }
 
 export interface InventorySlotViewModel {
@@ -444,6 +469,94 @@ function formatNumber(val: number): string {
 
 function isPositiveFinite(val: number | undefined): val is number {
   return typeof val === 'number' && Number.isFinite(val) && val > 0;
+}
+
+function computeBuildPathRemainingPlan(
+  itemIds: readonly ItemId[],
+  inventory: readonly ItemId[],
+): {
+  remainingItemCount: number;
+  remainingTotalNetCost: number;
+  componentDemandByBasicId: Map<ItemId, BasicComponentRouteDemand>;
+} {
+  const availableFinishedCounts = new Map<ItemId, number>();
+  const availableBasicCounts = new Map<ItemId, number>();
+  for (const invId of inventory) {
+    const def = getItemDefinition(invId);
+    if (!def) continue;
+    if (def.tier === 2) {
+      availableFinishedCounts.set(invId, (availableFinishedCounts.get(invId) ?? 0) + 1);
+    } else if (def.tier === 1) {
+      availableBasicCounts.set(invId, (availableBasicCounts.get(invId) ?? 0) + 1);
+    }
+  }
+
+  let remainingItemCount = 0;
+  let remainingTotalNetCost = 0;
+  const demandAccum = new Map<
+    ItemId,
+    { totalRequiredCount: number; stillNeededCount: number; targets: BasicComponentRouteTarget[] }
+  >();
+
+  for (let i = 0; i < itemIds.length; i += 1) {
+    const itemId = itemIds[i]!;
+    const itemDef = getItemDefinition(itemId);
+    if (!itemDef) continue;
+
+    const ownedFinished = availableFinishedCounts.get(itemId) ?? 0;
+    if (ownedFinished > 0) {
+      availableFinishedCounts.set(itemId, ownedFinished - 1);
+      continue;
+    }
+
+    remainingItemCount += 1;
+    let itemNetCost = itemDef.cost;
+    const perBasicForItem = new Map<ItemId, { totalNeed: number; stillNeed: number }>();
+
+    for (const rawCompId of itemDef.recipe) {
+      const compId = rawCompId as ItemId;
+      const compDef = getItemDefinition(compId);
+      if (!compDef) continue;
+      let entry = perBasicForItem.get(compId);
+      if (!entry) {
+        entry = { totalNeed: 0, stillNeed: 0 };
+        perBasicForItem.set(compId, entry);
+      }
+      entry.totalNeed += 1;
+      const availBasic = availableBasicCounts.get(compId) ?? 0;
+      if (availBasic > 0) {
+        availableBasicCounts.set(compId, availBasic - 1);
+        itemNetCost = Math.max(0, itemNetCost - compDef.cost);
+      } else {
+        entry.stillNeed += 1;
+      }
+    }
+
+    remainingTotalNetCost += itemNetCost;
+    const order = i + 1;
+    for (const [compId, counts] of perBasicForItem) {
+      let acc = demandAccum.get(compId);
+      if (!acc) {
+        acc = { totalRequiredCount: 0, stillNeededCount: 0, targets: [] };
+        demandAccum.set(compId, acc);
+      }
+      acc.totalRequiredCount += counts.totalNeed;
+      acc.stillNeededCount += counts.stillNeed;
+      acc.targets.push({
+        order,
+        itemId,
+        name: itemDef.name,
+        totalNeed: counts.totalNeed,
+        stillNeed: counts.stillNeed,
+      });
+    }
+  }
+
+  return {
+    remainingItemCount,
+    remainingTotalNetCost,
+    componentDemandByBasicId: demandAccum,
+  };
 }
 
 export function formatItemStats(stats: ItemStats): readonly string[] {
@@ -992,6 +1105,7 @@ export function buildShopPanelViewModel(
           }
         }
       }
+      const pathRemainingPlan = computeBuildPathRemainingPlan(validItemIds, cleanInventory);
       return {
         id: rawPath.id,
         name: rawPath.name,
@@ -1016,6 +1130,8 @@ export function buildShopPanelViewModel(
         nextItemCanAfford: false,
         nextItemCanBuy: false,
         nextItemBlockedByFullBag: false,
+        remainingItemCount: pathRemainingPlan.remainingItemCount,
+        remainingTotalNetCost: pathRemainingPlan.remainingTotalNetCost,
         swapInNames,
         swapOutNames,
         sharedItemCount,
@@ -1034,6 +1150,7 @@ export function buildShopPanelViewModel(
     recommendedOrderMap.set(recommendedItemIds[i]!, i + 1);
   }
   const activeNextRecommendedId = activeBuildPath?.nextItemId ?? null;
+  const activeRoutePlan = computeBuildPathRemainingPlan(recommendedItemIds, cleanInventory);
   const altBuildPathByItemId = new Map<string, AlternateBuildPathRef>();
   for (const path of buildPaths) {
     if (path.isActive) {
@@ -1115,6 +1232,8 @@ export function buildShopPanelViewModel(
     const hasMobilityConflict =
       getConflictingBootMoveSpeedNames(cleanInventory, item, entryConsumedSlots).length > 0;
     const isRec = recommendedSet.has(itemId);
+    const routeComponentDemand =
+      item.tier === 1 ? activeRoutePlan.componentDemandByBasicId.get(itemId) : undefined;
     const entry: ShopCatalogItemViewModel = {
       item,
       itemId,
@@ -1124,6 +1243,7 @@ export function buildShopPanelViewModel(
       recommendedOrder: recommendedOrderMap.get(itemId) ?? null,
       isNextRecommended: activeNextRecommendedId === itemId,
       isNextComponent: false,
+      ...(routeComponentDemand !== undefined ? { routeComponentDemand } : {}),
       altBuildPath:
         item.tier === 2 && !isRec
           ? (altBuildPathByItemId.get(itemId) ?? null)
@@ -1307,6 +1427,9 @@ export function buildShopPanelViewModel(
     statLabels: formatItemStats(selectedDef.stats),
     recipeTree,
     buildsInto,
+    ...(selectedEntry.routeComponentDemand !== undefined
+      ? { routeComponentDemand: selectedEntry.routeComponentDemand }
+      : {}),
   };
 
   const consumedSlotSet = new Set<number>();
@@ -1705,6 +1828,14 @@ export function renderCatalogCardHtml(
       </div>`
     : '';
 
+  const routeDemand = entry.routeComponentDemand;
+  const routeNeedTargets = routeDemand
+    ? routeDemand.targets.filter((t) => t.stillNeed > 0)
+    : [];
+  const routeNeedOrderLabel = routeNeedTargets.map((t) => t.order).join('/');
+  const routeNeedTargetsDesc = routeNeedTargets
+    .map((t) => `#${t.order} ${t.name}${t.stillNeed > 1 ? `×${t.stillNeed}` : ''}`)
+    .join('、');
   const recBadge = entry.isNextRecommended && entry.recommendedOrder !== null
     ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="shop-next-rec-${escapeHtml(entry.itemId)}" title="当前路线第 ${entry.recommendedOrder} 件 · 下一件推荐成品">★下件#${entry.recommendedOrder}</span>`
     : entry.isRecommended && entry.recommendedOrder !== null
@@ -1712,10 +1843,18 @@ export function renderCatalogCardHtml(
       : entry.isRecommended
         ? '<span class="bl-shop-rec-star" title="当前英雄推荐">★推荐</span>'
         : entry.isNextComponent
-          ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="shop-next-comp-${escapeHtml(entry.itemId)}" title="当前路线下一件成品所需缺件材料">下件材料</span>`
-          : entry.altBuildPath !== null
-            ? `<span class="bl-shop-rec-star bl-shop-rec-star--alt" data-testid="shop-alt-rec-${escapeHtml(entry.itemId)}" title="${escapeHtml(`备选路线「${entry.altBuildPath.name}」（${entry.altBuildPath.playstyleTag}）第 ${entry.altBuildPath.order} 件推荐`)}">◇备选</span>`
-            : '';
+          ? `<span class="bl-shop-rec-star bl-shop-rec-star--next" data-testid="shop-next-comp-${escapeHtml(entry.itemId)}" title="${escapeHtml(
+              routeDemand && routeDemand.stillNeededCount > 1
+                ? `当前路线下件及剩余成品尚需 ${routeDemand.stillNeededCount} 件：${routeNeedTargetsDesc}`
+                : '当前路线下一件成品所需缺件材料',
+            )}">下件材料</span>`
+          : entry.isBasic && routeDemand && routeDemand.stillNeededCount > 0
+            ? `<span class="bl-shop-rec-star bl-shop-rec-star--route-comp" data-testid="shop-route-comp-${escapeHtml(entry.itemId)}" title="${escapeHtml(`当前路线剩余成品尚需 ${routeDemand.stillNeededCount} 件：${routeNeedTargetsDesc}`)}">路线#${escapeHtml(routeNeedOrderLabel)}</span>`
+            : entry.isBasic && routeDemand && routeDemand.totalRequiredCount > 0 && routeDemand.stillNeededCount === 0
+              ? `<span class="bl-shop-rec-star bl-shop-rec-star--route-done" data-testid="shop-route-done-${escapeHtml(entry.itemId)}" title="${escapeHtml(`当前路线剩余成品所需「${entry.item.name}」（共 ${routeDemand.totalRequiredCount} 件）已在背包备齐，无需多买`)}">已备齐</span>`
+              : entry.altBuildPath !== null
+                ? `<span class="bl-shop-rec-star bl-shop-rec-star--alt" data-testid="shop-alt-rec-${escapeHtml(entry.itemId)}" title="${escapeHtml(`备选路线「${entry.altBuildPath.name}」（${entry.altBuildPath.playstyleTag}）第 ${entry.altBuildPath.order} 件推荐`)}">◇备选</span>`
+                : '';
   const ownedBadge =
     entry.ownedCount > 0
       ? isDuplicateOwnedFinished
@@ -1993,6 +2132,7 @@ function renderBasicUpgradesSectionHtml(
   buildsInto: readonly BasicUpgradeOptionViewModel[],
   usedSlots = 0,
   maxSlots = MAX_INVENTORY_SLOTS,
+  routeDemand?: BasicComponentRouteDemand,
 ): string {
   const cardsHtml = buildsInto
     .map((up) => {
@@ -2114,11 +2254,25 @@ function renderBasicUpgradesSectionHtml(
     })
     .join('');
 
+  let routeDemandHtml = '';
+  if (routeDemand && routeDemand.totalRequiredCount > 0) {
+    if (routeDemand.stillNeededCount > 0) {
+      const targetText = routeDemand.targets
+        .filter((t) => t.stillNeed > 0)
+        .map((t) => `#${t.order} ${t.name}${t.stillNeed > 1 ? `×${t.stillNeed}` : ''}`)
+        .join('、');
+      routeDemandHtml = `<div class="bl-shop-basic-route-demand" data-testid="basic-route-demand">★ 当前路线尚需 ${routeDemand.stillNeededCount} 件：${escapeHtml(targetText)}</div>`;
+    } else {
+      routeDemandHtml = `<div class="bl-shop-basic-route-demand bl-shop-basic-route-demand--done" data-testid="basic-route-demand">✓ 当前路线所需「${escapeHtml(selectedItem.name)}」（共 ${routeDemand.totalRequiredCount} 件）已备齐，无需多买</div>`;
+    }
+  }
+
   return `<div class="bl-shop-upgrades-section" data-testid="builds-into">
     <div class="bl-shop-tree-label">
       <span>可合成去向（2 合 1 成品）</span>
       <span>共 ${buildsInto.length} 条路线</span>
     </div>
+    ${routeDemandHtml}
     <div class="bl-shop-upgrades-list">${cardsHtml}</div>
   </div>`;
 }
@@ -2155,7 +2309,11 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
         !path.isActive && path.swapInNames.length > 0
           ? ` | 换装差异：换入 ${path.swapInNames.join('、')}${path.swapOutNames.length > 0 ? `（替换 ${path.swapOutNames.join('、')}）` : ''}${path.sharedItemCount > 0 ? ` · 共用 ${path.sharedItemCount} 件` : ''}`
           : '';
-      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${swapNote}${synNote}`)}">
+      const remainNote =
+        path.remainingItemCount > 0
+          ? ` | 剩余 ${path.remainingItemCount} 件需净金 ${path.remainingTotalNetCost}g`
+          : ' | 已满装成型';
+      return `<button type="button" class="${classes}" style="--bl-build-accent:${accent}" data-action="select-build-path" data-build-path-btn="1" data-build-path-id="${escapeHtml(path.id)}" data-testid="shop-build-path-${escapeHtml(path.id)}" aria-pressed="${path.isActive ? 'true' : 'false'}" title="${escapeHtml(`${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${swapNote}${remainNote}${synNote}`)}">
         <span class="bl-shop-build-name">${escapeHtml(path.name)}</span>
         <span class="bl-shop-build-tag">${escapeHtml(path.playstyleTag)}</span>
         ${synBadge}
@@ -2174,24 +2332,28 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
 
   const nextOrder =
     active.nextItemId !== null ? active.itemIds.indexOf(active.nextItemId) + 1 : 0;
+  const fullRemainSuffix =
+    active.remainingItemCount > 0
+      ? `｜整套剩余 ${active.remainingItemCount} 件共需净金 ${active.remainingTotalNetCost}g`
+      : '';
   let nextAffordChipHtml = '';
   if (active.nextItemId !== null && active.nextItemName !== null) {
     const orderTag = nextOrder > 0 ? `#${nextOrder} ` : '';
     const netText =
       active.nextItemNetCost !== null ? `${active.nextItemNetCost}g` : '';
     if (active.nextItemCanBuy) {
-      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--ready" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前净价 ${netText}，点击立即聚焦购入/合成`)}">★可购 ${escapeHtml(orderTag)}${escapeHtml(active.nextItemName)}${netText ? ` ${escapeHtml(netText)}` : ''}</button>`;
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--ready" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前净价 ${netText}，点击立即聚焦购入/合成${fullRemainSuffix}`)}">★可购 ${escapeHtml(orderTag)}${escapeHtml(active.nextItemName)}${netText ? ` ${escapeHtml(netText)}` : ''}</button>`;
     } else if (active.nextItemGoldShortfall > 0) {
-      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--short" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前折抵后净价 ${netText}，还差 ${active.nextItemGoldShortfall}g；点击查看合成路线`)}">下件 ${escapeHtml(orderTag)}差 ${active.nextItemGoldShortfall}g</button>`;
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--short" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前折抵后净价 ${netText}，还差 ${active.nextItemGoldShortfall}g；点击查看合成路线${fullRemainSuffix}`)}">下件 ${escapeHtml(orderTag)}差 ${active.nextItemGoldShortfall}g</button>`;
     } else if (active.nextItemCanAfford) {
       const blockedLabel = active.nextItemBlockedByFullBag
         ? `下件 ${orderTag}满格`
         : `下件 ${orderTag}待备战`;
       const blockedTip = active.nextItemBlockedByFullBag
         ? vm.shopAccessible
-          ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位`
-          : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，波次结束后需先腾出格位再购入`
-        : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），波次结束后即可立即购入`;
+          ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位${fullRemainSuffix}`
+          : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，波次结束后需先腾出格位再购入${fullRemainSuffix}`
+        : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），波次结束后即可立即购入${fullRemainSuffix}`;
       nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--blocked" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(blockedTip)}">${escapeHtml(blockedLabel)}</button>`;
     }
   }
@@ -2202,10 +2364,10 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
   const progressTitle =
     active.nextItemId !== null && active.nextItemName !== null
       ? active.nextItemCanBuy && active.nextItemNetCost !== null
-        ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，当前可立即购入）`
+        ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，当前可立即购入）${fullRemainSuffix}`
         : active.nextItemGoldShortfall > 0 && active.nextItemNetCost !== null
-          ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，还差 ${active.nextItemGoldShortfall}g）`
-          : `点击聚焦下件推荐成品：${active.nextItemName}`
+          ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，还差 ${active.nextItemGoldShortfall}g）${fullRemainSuffix}`
+          : `点击聚焦下件推荐成品：${active.nextItemName}${fullRemainSuffix}`
       : '当前出装路线已全部成型';
 
   const progressHtml =
@@ -2315,7 +2477,13 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
 
   const middleSectionHtml = detail.recipeTree
     ? renderFinishedRecipeSectionHtml(detail.recipeTree, vm.usedSlots, vm.maxSlots)
-    : renderBasicUpgradesSectionHtml(item, detail.buildsInto, vm.usedSlots, vm.maxSlots);
+    : renderBasicUpgradesSectionHtml(
+        item,
+        detail.buildsInto,
+        vm.usedSlots,
+        vm.maxSlots,
+        detail.routeComponentDemand,
+      );
 
   const isSelectedBootMoveSpeed = isBootMoveSpeedItem(item);
   const consumedSlotSet = new Set<number>();

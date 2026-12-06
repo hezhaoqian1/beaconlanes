@@ -5497,4 +5497,81 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     });
     expect(renderShopDetailHtml(sceneCEvenVm)).toContain('暗夜穿云刺 · 备战需先腾格（背包已满）');
   });
+
+  it('Block L2: computes sequential non-double-counted remaining full-route net gold and surfaces multi-item basic component demand & fulfilled badges', () => {
+    // Windplume Route A (windplume_siege):
+    // #1 strider_greaves (1000: wind_boots 260 + swift_bowstring 300)
+    // #2 gale_recurve (1150: iron_blade 300 + swift_bowstring 300)
+    // #3 breaker_greatsword (1200: iron_blade 300 + iron_blade 300)
+    // #4 night_stiletto (1200: swift_bowstring 300 + ember_fang 300)
+    // Full 4-item cost = 4550g
+    const emptyVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: [],
+      filter: 'basic',
+      selectedItemId: 'iron_blade',
+    });
+    const activeEmpty = emptyVm.activeBuildPath!;
+    expect(activeEmpty.remainingItemCount).toBe(4);
+    expect(activeEmpty.remainingTotalNetCost).toBe(4550);
+    const barHtmlEmpty = renderShopBuildPathsHtml(emptyVm);
+    expect(barHtmlEmpty).toContain('剩余 4 件需净金 4550g');
+    expect(barHtmlEmpty).toContain('整套剩余 4 件共需净金 4550g');
+
+    // iron_blade is NOT in #1 strider_greaves, but IS needed by #2 gale_recurve (x1) & #3 breaker_greatsword (x2) = 3 total!
+    const ironBladeEmpty = emptyVm.filteredItems.find((e) => e.itemId === 'iron_blade')!;
+    expect(ironBladeEmpty.routeComponentDemand?.totalRequiredCount).toBe(3);
+    expect(ironBladeEmpty.routeComponentDemand?.stillNeededCount).toBe(3);
+    const ironBladeCardHtml = renderCatalogCardHtml(ironBladeEmpty);
+    expect(ironBladeCardHtml).toContain('data-testid="shop-route-comp-iron_blade"');
+    expect(ironBladeCardHtml).toContain('>路线#2/3</span>');
+    const ironBladeDetailHtml = renderShopDetailHtml(emptyVm);
+    expect(ironBladeDetailHtml).toContain('data-testid="basic-route-demand"');
+    expect(ironBladeDetailHtml).toContain('★ 当前路线尚需 3 件：#2 追风反曲弓、#3 破城重剑×2');
+
+    // Sequential deduction with NO double-counting: own #1 strider_greaves + 2x iron_blade -> remaining 3 items (3550g) - 600g = 2950g!
+    // iron_blade still needs 1 more copy for #3 breaker_greatsword (only #3, NOT #2!)
+    const partialVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: ['strider_greaves', 'iron_blade', 'iron_blade'],
+      filter: 'basic',
+      selectedItemId: 'iron_blade',
+    });
+    expect(partialVm.activeBuildPath!.remainingItemCount).toBe(3);
+    expect(partialVm.activeBuildPath!.remainingTotalNetCost).toBe(2950);
+    const ironBladePartial = partialVm.filteredItems.find((e) => e.itemId === 'iron_blade')!;
+    expect(ironBladePartial.routeComponentDemand?.totalRequiredCount).toBe(3);
+    expect(ironBladePartial.routeComponentDemand?.stillNeededCount).toBe(1);
+    expect(renderShopDetailHtml(partialVm)).toContain('★ 当前路线尚需 1 件：#3 破城重剑');
+
+    // Own 3x iron_blade -> ALL 3 copies for #2 + #3 are now covered! Shows 已备齐 badge & anti-overbuy strip!
+    const fulfilledVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: ['strider_greaves', 'iron_blade', 'iron_blade', 'iron_blade'],
+      filter: 'basic',
+      selectedItemId: 'iron_blade',
+    });
+    expect(fulfilledVm.activeBuildPath!.remainingTotalNetCost).toBe(2650);
+    const ironBladeFulfilled = fulfilledVm.filteredItems.find((e) => e.itemId === 'iron_blade')!;
+    expect(ironBladeFulfilled.routeComponentDemand?.stillNeededCount).toBe(0);
+    expect(renderCatalogCardHtml(ironBladeFulfilled)).toContain('data-testid="shop-route-done-iron_blade"');
+    expect(renderCatalogCardHtml(ironBladeFulfilled)).toContain('>已备齐</span>');
+    expect(renderShopDetailHtml(fulfilledVm)).toContain('✓ 当前路线所需「精铁短刃」（共 3 件）已备齐，无需多买');
+
+    // Own all 4 route items -> remainingItemCount === 0, remainingTotalNetCost === 0, shows 已满装成型
+    const completeVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: ['strider_greaves', 'gale_recurve', 'breaker_greatsword', 'night_stiletto'],
+      filter: 'basic',
+      selectedItemId: 'iron_blade',
+    });
+    expect(completeVm.activeBuildPath!.remainingItemCount).toBe(0);
+    expect(completeVm.activeBuildPath!.remainingTotalNetCost).toBe(0);
+    expect(renderShopBuildPathsHtml(completeVm)).toContain('已满装成型');
+    expect(renderShopDetailHtml(completeVm)).not.toContain('data-testid="basic-route-demand"');
+  });
 });

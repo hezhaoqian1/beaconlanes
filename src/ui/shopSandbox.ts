@@ -2,6 +2,7 @@ import { HERO_LIST, getHeroBuildPaths, getHeroDefinition } from '../data/heroes'
 import { getItemDefinition, type ItemId } from '../data/items';
 import type { HeroId } from '../data/types';
 import type { BattlefieldDoctrineId, HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
+import { DOCTRINE_PARAMS } from '../sim/core/doctrine';
 import { SimWorld } from '../sim/core/world';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks';
 import { getXpToNextLevel } from '../sim/heroes/leveling';
@@ -152,6 +153,13 @@ function getPlayerHeroFromView(): {
   };
 }
 
+function getActiveQuartermasterRebateGold(): number {
+  const preset = SANDBOX_DOCTRINE_PRESETS[doctrinePresetIndex];
+  return preset?.doctrines.includes('quartermaster_rebate')
+    ? DOCTRINE_PARAMS.quartermasterRebateGold
+    : 0;
+}
+
 function pushLedger(entry: LedgerEntry): void {
   ledger = [entry, ...ledger].slice(0, MAX_LEDGER_ITEMS);
 }
@@ -189,6 +197,13 @@ function handleBuyItem(itemId: ItemId): void {
     after.inventory.length !== before.inventory.length ||
     after.inventory.join(',') !== before.inventory.join(',')
   ) {
+    const rebateGold = itemDef.tier === 2 ? getActiveQuartermasterRebateGold() : 0;
+    if (rebateGold > 0) {
+      pendingGoldDelta += rebateGold;
+      pendingGoldReason = 'quartermaster_rebate';
+      simWorld.step();
+    }
+    const rebateSuffix = rebateGold > 0 ? `（军需返现 +${rebateGold}g）` : '';
     const saved = Math.max(0, itemDef.cost - quote.netCost);
     if (itemDef.tier === 2 && saved > 0) {
       const consumedNames = quote.consumedItemIds
@@ -196,12 +211,12 @@ function handleBuyItem(itemId: ItemId): void {
         .join(' + ');
       pushLedger({
         kind: 'craft',
-        text: `合成「${itemDef.name}」：净付 ${quote.netCost}g（自动折抵 ${consumedNames} 省 ${saved}g）`,
+        text: `合成「${itemDef.name}」：净付 ${quote.netCost}g（自动折抵 ${consumedNames} 省 ${saved}g）${rebateSuffix}`,
       });
     } else {
       pushLedger({
         kind: itemDef.tier === 2 ? 'craft' : 'buy',
-        text: `购入「${itemDef.name}」：花费 ${quote.netCost}g（背包 ${after.inventory.length}/6）`,
+        text: `购入「${itemDef.name}」：花费 ${quote.netCost}g（背包 ${after.inventory.length}/6）${rebateSuffix}`,
       });
     }
   }
@@ -288,7 +303,9 @@ function handleEquipCurrentRoute(): void {
   }
 
   // Purchase every finished item sequentially via canonical SimWorld buy_item
+  const rebatePerItem = getActiveQuartermasterRebateGold();
   const boughtNames: string[] = [];
+  let totalRebateGold = 0;
   for (const id of routeItemIds) {
     const cur = getPlayerHeroFromView();
     const beforeCount = cur.inventory.filter((invId) => invId === id).length;
@@ -301,16 +318,26 @@ function handleEquipCurrentRoute(): void {
     const after = getPlayerHeroFromView();
     const afterCount = after.inventory.filter((invId) => invId === id).length;
     if (afterCount > beforeCount) {
-      boughtNames.push(getItemDefinition(id)?.name ?? id);
+      const boughtDef = getItemDefinition(id);
+      boughtNames.push(boughtDef?.name ?? id);
+      if (boughtDef?.tier === 2 && rebatePerItem > 0) {
+        totalRebateGold += rebatePerItem;
+      }
     }
+  }
+  if (totalRebateGold > 0) {
+    pendingGoldDelta += totalRebateGold;
+    pendingGoldReason = 'quartermaster_rebate';
+    simWorld.step();
   }
 
   selectedBuildPathId = targetPath.id;
   selectedItemId = routeItemIds[0]!;
   if (boughtNames.length > 0) {
+    const rebateSuffix = totalRebateGold > 0 ? `（军需返现 +${totalRebateGold}g）` : '';
     pushLedger({
       kind: 'craft',
-      text: `一键满装「${targetPath.name}」（${boughtNames.length}件）：${boughtNames.join(' · ')}`,
+      text: `一键满装「${targetPath.name}」（${boughtNames.length}件）：${boughtNames.join(' · ')}${rebateSuffix}`,
     });
   }
   renderAll();

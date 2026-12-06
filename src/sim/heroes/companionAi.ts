@@ -792,7 +792,33 @@ function isWindplumeEHighValueTarget(unit: UnitState): boolean {
   );
 }
 
+function hasThreatenedTowerInShareRadius(
+  ctx: SimContext,
+  hero: UnitState,
+  allyTowers: readonly UnitState[],
+  shareRadius: number,
+  activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
+): boolean {
+  for (let i = 0; i < allyTowers.length; i += 1) {
+    const tower = allyTowers[i]!;
+    if (dist(hero.pos, tower.pos) > shareRadius) {
+      continue;
+    }
+    const localThreats = getLivingHostilesInRadius(
+      ctx,
+      tower.pos,
+      TOWER_LOCAL_THREAT_SCAN_RADIUS,
+      hero.team,
+    );
+    if (isTowerUnderThreat(tower, localThreats, activeChannelerZones)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function decideIronwallSkill(
+  ctx: SimContext,
   hero: UnitState,
   hpRatio: number,
   nearbyEnemies: readonly UnitState[],
@@ -845,19 +871,15 @@ function decideIronwallSkill(
     }
   }
 
-  // 3. W：自身血量 < 75%，或附近 260 码内我方防御塔正在受敌军威胁（攻塔/贴塔/蚀塔咏唱）时护盾分担
+  // 3. W：自身血量 < 75%，或附近 260 码内我方防御塔周围正在受敌军威胁（塔周独立扫描防 460 码视野盲区）时护盾分担
   if (getReadySkill(hero, 'W')) {
-    let nearbyTowerNeedsShield = false;
-    for (let i = 0; i < allyTowers.length; i += 1) {
-      const tower = allyTowers[i]!;
-      if (dist(hero.pos, tower.pos) > IRONWALL_W_TOWER_RADIUS) {
-        continue;
-      }
-      if (isTowerUnderThreat(tower, nearbyEnemies, activeChannelerZones)) {
-        nearbyTowerNeedsShield = true;
-        break;
-      }
-    }
+    const nearbyTowerNeedsShield = hasThreatenedTowerInShareRadius(
+      ctx,
+      hero,
+      allyTowers,
+      IRONWALL_W_TOWER_RADIUS,
+      activeChannelerZones,
+    );
 
     if (hpRatio < IRONWALL_W_HP_THRESHOLD || nearbyTowerNeedsShield) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W' };
@@ -926,6 +948,7 @@ function decideIronwallSkill(
  * 4. Q「鸣铎震波」沿 300 码扇形震退护塔、削减精英/攻城/首领魔抗并叠加被动「钟韵」（至少 score >= 2）。
  */
 function decideDuskbellSkill(
+  ctx: SimContext,
   hero: UnitState,
   world: SimWorldView,
   hpRatio: number,
@@ -1082,17 +1105,13 @@ function decideDuskbellSkill(
       }
     }
 
-    let nearbyTowerNeedsShield = false;
-    for (let i = 0; i < allyTowers.length; i += 1) {
-      const tower = allyTowers[i]!;
-      if (dist(hero.pos, tower.pos) > DUSKBELL_W_RADIUS) {
-        continue;
-      }
-      if (isTowerUnderThreat(tower, nearbyEnemies, activeChannelerZones)) {
-        nearbyTowerNeedsShield = true;
-        break;
-      }
-    }
+    const nearbyTowerNeedsShield = hasThreatenedTowerInShareRadius(
+      ctx,
+      hero,
+      allyTowers,
+      DUSKBELL_W_RADIUS,
+      activeChannelerZones,
+    );
 
     let nearbyAllyNeedsShield = false;
     if (closeEnemiesInW > 0) {
@@ -1178,6 +1197,69 @@ function decideDuskbellSkill(
   return null;
 }
 
+function decideWindplumeRSkill(
+  hero: UnitState,
+  rCandidates: readonly UnitState[],
+  activeChannelerIds: ReadonlySet<EntityId>,
+): SimCommand | null {
+  if (!getReadySkill(hero, 'R') || rCandidates.length === 0) {
+    return null;
+  }
+  const rAnchors = selectClusterAnchors(hero.pos, rCandidates, MAX_CLUSTER_ANCHORS);
+  let bestTarget: UnitState | null = null;
+  let bestHitsPriority = false;
+  let bestHits = 0;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < rAnchors.length; i += 1) {
+    const candidate = rAnchors[i]!;
+    const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
+    if (aimDir.x === 0 && aimDir.y === 0) {
+      continue;
+    }
+    let hits = 0;
+    let hitsPriority = false;
+    for (let j = 0; j < rCandidates.length; j += 1) {
+      const other = rCandidates[j]!;
+      const rx = other.pos.x - hero.pos.x;
+      const ry = other.pos.y - hero.pos.y;
+      const along = rx * aimDir.x + ry * aimDir.y;
+      const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
+      if (along >= 0 && along <= WINDPLUME_R_RANGE && perp <= WINDPLUME_R_HALF_WIDTH + other.radius) {
+        hits += 1;
+        if (other.kind === 'boss' || other.kind === 'beast' || activeChannelerIds.has(other.id)) {
+          hitsPriority = true;
+        }
+      }
+    }
+    if (hits < 2 && !hitsPriority) {
+      continue;
+    }
+    const d = dist(hero.pos, candidate.pos);
+    const better =
+      bestTarget === null ||
+      (hitsPriority && !bestHitsPriority) ||
+      (hitsPriority === bestHitsPriority && hits > bestHits) ||
+      (hitsPriority === bestHitsPriority && hits === bestHits && d < bestDist) ||
+      (hitsPriority === bestHitsPriority && hits === bestHits && d === bestDist && candidate.id < bestTarget.id);
+    if (better) {
+      bestTarget = candidate;
+      bestHitsPriority = hitsPriority;
+      bestHits = hits;
+      bestDist = d;
+    }
+  }
+
+  return bestTarget
+    ? {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: { x: bestTarget.pos.x, y: bestTarget.pos.y },
+      }
+    : null;
+}
+
 function decideWindplumeSkill(
   hero: UnitState,
   primaryTarget: UnitState,
@@ -1203,60 +1285,9 @@ function decideWindplumeSkill(
   }
 
   // 2. R：直线 650 码内有 >= 2 敌军、首领或活跃读条敌人（蚀塔使/唤潮者）时释放穿透巨箭（严格服从三路栓绳/星坛边界）
-  if (getReadySkill(hero, 'R') && rCandidates.length > 0) {
-    const rAnchors = selectClusterAnchors(hero.pos, rCandidates, MAX_CLUSTER_ANCHORS);
-    let bestTarget: UnitState | null = null;
-    let bestHitsPriority = false;
-    let bestHits = 0;
-    let bestDist = Infinity;
-
-    for (let i = 0; i < rAnchors.length; i += 1) {
-      const candidate = rAnchors[i]!;
-      const aimDir = normalize(candidate.pos.x - hero.pos.x, candidate.pos.y - hero.pos.y);
-      if (aimDir.x === 0 && aimDir.y === 0) {
-        continue;
-      }
-      let hits = 0;
-      let hitsPriority = false;
-      for (let j = 0; j < rCandidates.length; j += 1) {
-        const other = rCandidates[j]!;
-        const rx = other.pos.x - hero.pos.x;
-        const ry = other.pos.y - hero.pos.y;
-        const along = rx * aimDir.x + ry * aimDir.y;
-        const perp = Math.abs(rx * -aimDir.y + ry * aimDir.x);
-        if (along >= 0 && along <= WINDPLUME_R_RANGE && perp <= WINDPLUME_R_HALF_WIDTH + other.radius) {
-          hits += 1;
-          if (other.kind === 'boss' || other.kind === 'beast' || activeChannelerIds.has(other.id)) {
-            hitsPriority = true;
-          }
-        }
-      }
-      if (hits < 2 && !hitsPriority) {
-        continue;
-      }
-      const d = dist(hero.pos, candidate.pos);
-      const better =
-        bestTarget === null ||
-        (hitsPriority && !bestHitsPriority) ||
-        (hitsPriority === bestHitsPriority && hits > bestHits) ||
-        (hitsPriority === bestHitsPriority && hits === bestHits && d < bestDist) ||
-        (hitsPriority === bestHitsPriority && hits === bestHits && d === bestDist && candidate.id < bestTarget.id);
-      if (better) {
-        bestTarget = candidate;
-        bestHitsPriority = hitsPriority;
-        bestHits = hits;
-        bestDist = d;
-      }
-    }
-
-    if (bestTarget) {
-      return {
-        type: 'cast_skill',
-        heroId: hero.id,
-        slot: 'R',
-        targetPos: { x: bestTarget.pos.x, y: bestTarget.pos.y },
-      };
-    }
+  const rCmd = decideWindplumeRSkill(hero, rCandidates, activeChannelerIds);
+  if (rCmd) {
+    return rCmd;
   }
 
   // 3. E：面对高血/攻城/飞行/首领目标且在射程内开启猎风印羽
@@ -1441,25 +1472,98 @@ function findScopedThreatCluster(
   clusterRadius: number,
   baseCluster: { center: Vec2; count: number } | null,
 ): { center: Vec2; count: number; coversThreat: boolean } | null {
-  if (baseCluster && threatTargets.length > 0 && clusterCoversAny(baseCluster.center, clusterRadius, threatTargets)) {
+  const baseCoversThreat =
+    baseCluster !== null &&
+    threatTargets.length > 0 &&
+    clusterCoversAny(baseCluster.center, clusterRadius, threatTargets);
+  if (baseCluster && baseCluster.count >= 3 && baseCoversThreat) {
     return { ...baseCluster, coversThreat: true };
   }
   if (threatTargets.length > 0) {
-    const threatCluster = findBestClusterCenter(heroPos, threatTargets, castRange, clusterRadius);
-    if (threatCluster) {
+    const threatAnchors = selectClusterAnchors(heroPos, threatTargets, MAX_CLUSTER_ANCHORS);
+    const enemyAnchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
+    const seen = new Set<EntityId>();
+    const anchors: UnitState[] = [];
+    for (let i = 0; i < threatAnchors.length; i += 1) {
+      const a = threatAnchors[i]!;
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        anchors.push(a);
+      }
+    }
+    for (let i = 0; i < enemyAnchors.length; i += 1) {
+      const a = enemyAnchors[i]!;
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        anchors.push(a);
+      }
+    }
+
+    let bestCenter: Vec2 | null = null;
+    let bestCount = 0;
+    let bestDist = Infinity;
+    let bestId = Infinity;
+
+    const considerCandidate = (center: Vec2, anchorId: EntityId): void => {
+      if (!clusterCoversAny(center, clusterRadius, threatTargets)) {
+        return;
+      }
       let totalCovered = 0;
-      for (let i = 0; i < enemies.length; i += 1) {
-        const e = enemies[i]!;
-        if (dist(threatCluster.center, e.pos) <= clusterRadius + safeUnitRadius(e)) {
+      for (let j = 0; j < enemies.length; j += 1) {
+        const other = enemies[j]!;
+        if (dist(center, other.pos) <= clusterRadius + safeUnitRadius(other)) {
           totalCovered += 1;
         }
       }
-      if (totalCovered >= 3) {
-        return { center: threatCluster.center, count: totalCovered, coversThreat: true };
+      if (totalCovered < 3) {
+        return;
+      }
+      const d = dist(heroPos, center);
+      if (
+        totalCovered > bestCount ||
+        (totalCovered === bestCount && (d < bestDist || (d === bestDist && anchorId < bestId)))
+      ) {
+        bestCount = totalCovered;
+        bestDist = d;
+        bestId = anchorId;
+        bestCenter = center;
+      }
+    };
+
+    for (let i = 0; i < anchors.length; i += 1) {
+      const anchor = anchors[i]!;
+      if (dist(heroPos, anchor.pos) > castRange + clusterRadius + safeUnitRadius(anchor)) {
+        continue;
+      }
+      const clampedAnchor = clampPointToRange(heroPos, anchor.pos, castRange);
+      considerCandidate(clampedAnchor, anchor.id);
+
+      let sumX = 0;
+      let sumY = 0;
+      let nearCount = 0;
+      for (let j = 0; j < enemies.length; j += 1) {
+        const other = enemies[j]!;
+        if (dist(clampedAnchor, other.pos) <= clusterRadius + safeUnitRadius(other)) {
+          sumX += other.pos.x;
+          sumY += other.pos.y;
+          nearCount += 1;
+        }
+      }
+      if (nearCount >= 3) {
+        const clampedCentroid = clampPointToRange(
+          heroPos,
+          { x: sumX / nearCount, y: sumY / nearCount },
+          castRange,
+        );
+        considerCandidate(clampedCentroid, anchor.id);
       }
     }
+
+    if (bestCenter) {
+      return { center: bestCenter, count: bestCount, coversThreat: true };
+    }
   }
-  return baseCluster ? { ...baseCluster, coversThreat: false } : null;
+  return baseCluster ? { ...baseCluster, coversThreat: baseCoversThreat } : null;
 }
 
 function findBestLineCorridor(
@@ -1468,6 +1572,7 @@ function findBestLineCorridor(
   range: number,
   halfWidth: number,
   priorityIds?: ReadonlySet<EntityId>,
+  isQualified?: (hits: number, priorityHits: number) => boolean,
 ): { targetPos: Vec2; hits: number; priorityHits: number } | null {
   const anchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
   let bestTarget: Vec2 | null = null;
@@ -1499,6 +1604,7 @@ function findBestLineCorridor(
       }
     }
     if (hits === 0) continue;
+    if (isQualified && !isQualified(hits, priorityHits)) continue;
 
     const better =
       bestTarget === null ||
@@ -1621,8 +1727,9 @@ function decideStarsparkSkill(
       STARSPARK_W_RANGE,
       STARSPARK_W_HALF_WIDTH,
       towerThreatIdSet,
+      (hits, priorityHits) => hits >= 4 || (hits >= 3 && priorityHits > 0),
     );
-    if (wCorridor && (wCorridor.hits >= 4 || (wCorridor.hits >= 3 && wCorridor.priorityHits > 0))) {
+    if (wCorridor) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: wCorridor.targetPos };
     }
     const rawWCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
@@ -1857,8 +1964,9 @@ function decideLanternkeeperSkill(
       LANTERNKEEPER_E_RANGE,
       LANTERNKEEPER_E_HALF_WIDTH,
       towerThreatIds,
+      (hits, priorityHits) => hits >= 3 || priorityHits > 0,
     );
-    if (corridor && (corridor.hits >= 3 || corridor.priorityHits > 0)) {
+    if (corridor) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: corridor.targetPos };
     }
   }
@@ -3326,7 +3434,7 @@ export function decideCompanionCommands(
             {
               type: 'move',
               heroId: hero.id,
-              dir: normalize(dyingSplitter.pos.x - hero.pos.x, dyingSplitter.pos.y - hero.pos.y),
+              dir: computeBeastSafeMoveDir(hero.pos, dyingSplitter.pos, world),
             },
           ];
         }
@@ -3445,25 +3553,39 @@ export function decideCompanionCommands(
   }
 
   // 4a. 守线范围内无敌军：先检查烽火台 360 码受袭、同路漏兵/双翼星坛中轴突破与空闲协防，再回归防守锚点驻守
-  //     同时放行灯语者脱战/备战 Q 治疗、塔周视野盲区 W 护塔及断潮客 460~580 码远距 R（始终伴随 move 指令防止默认 AI 接管）
+  //     同时放行灯语者脱战/备战 Q 治疗、铁壁/暮钟/灯语者塔周视野盲区 W 护塔，及风翎/断潮客/织路师远距 R（始终伴随 move 指令防止默认 AI 接管）
   if (nearbyEnemies.length === 0 || !nearestEnemy) {
     const oocSkillCmd =
       urgentGlobalSkillCmd ??
       (hero.heroId === 'lanternkeeper'
         ? decideLanternkeeperOutOfCombatSkill(ctx, hero, world, activeChannelerZones)
-        : hero.heroId === 'tidebreaker'
-          ? decideTidebreakerRSkill(hero, hpRatio, getTidebreakerRCandidates())
-          : hero.heroId === 'wayweaver'
-            ? decideWayweaverCrossLaneR(
-                ctx,
-                hero,
-                world,
-                allyTowers,
-                allyStructures,
-                activeChannelerIds,
-                activeChannelerZones,
-              )
-            : null);
+        : world.phase !== 'wave'
+          ? null
+          : hero.heroId === 'windplume'
+            ? decideWindplumeRSkill(hero, getWindplumeRCandidates(), activeChannelerIds)
+            : hero.heroId === 'tidebreaker'
+              ? decideTidebreakerRSkill(hero, hpRatio, getTidebreakerRCandidates())
+              : hero.heroId === 'wayweaver'
+                ? decideWayweaverCrossLaneR(
+                    ctx,
+                    hero,
+                    world,
+                    allyTowers,
+                    allyStructures,
+                    activeChannelerIds,
+                    activeChannelerZones,
+                  )
+                : (hero.heroId === 'ironwall' || hero.heroId === 'duskbell') &&
+                    getReadySkill(hero, 'W') !== null &&
+                    hasThreatenedTowerInShareRadius(
+                      ctx,
+                      hero,
+                      allyTowers,
+                      hero.heroId === 'ironwall' ? IRONWALL_W_TOWER_RADIUS : DUSKBELL_W_RADIUS,
+                      activeChannelerZones,
+                    )
+                  ? { type: 'cast_skill', heroId: hero.id, slot: 'W' }
+                  : null);
     if (beacon) {
       const beaconThreats = getLivingHostilesInRadius(
         ctx,
@@ -3602,6 +3724,7 @@ export function decideCompanionCommands(
   if (!skillCmd) {
     if (hero.heroId === 'ironwall') {
       skillCmd = decideIronwallSkill(
+        ctx,
         hero,
         hpRatio,
         nearbyEnemies,
@@ -3612,6 +3735,7 @@ export function decideCompanionCommands(
       );
     } else if (hero.heroId === 'duskbell') {
       skillCmd = decideDuskbellSkill(
+        ctx,
         hero,
         world,
         hpRatio,
