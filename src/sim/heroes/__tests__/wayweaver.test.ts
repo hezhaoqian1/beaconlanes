@@ -765,4 +765,66 @@ describe('Wayweaver (织路师 · 经纬司阵) unit kit', () => {
     // (210 + 0.62 * 200) * 0.5 = 334 * 0.5 = 167
     expect(rLv12.expiryBurstDamage).toBeCloseTo(167, 4);
   });
+
+  it('Audit P1-1: Q lethal kills on >=2 low-HP enemies still trigger the 180px ally rally buff matching Q preview', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 9);
+    const ally = createAllyUnit(2, 'minion', { x: 600, y: 1080 });
+    const e1 = createEnemy(10, { x: 590, y: 1000 }, { hp: 40, maxHp: 40, magicResist: 0 });
+    const e2 = createEnemy(11, { x: 615, y: 1000 }, { hp: 40, maxHp: 40, magicResist: 0 });
+
+    const preview = computeWayweaverQPreview(hero, [hero, ally, e1, e2], { x: 600, y: 1000 });
+    expect(preview.willTriggerRally).toBe(true);
+
+    const h = createHarness([hero, ally, e1, e2]);
+    const state = createWayweaverRuntimeState();
+    expect(castWayweaverSkill(h.ctx, hero, 'Q', state, { x: 600, y: 1000 })).toBe(true);
+    h.stepTicks(WAYWEAVER_Q_DELAY_TICKS, hero, state);
+
+    expect(e1.alive).toBe(false);
+    expect(e2.alive).toBe(false);
+    const snap = snapshotWayweaverRuntime(state);
+    expect(snap.lastQRootedCount).toBe(2);
+    expect(snap.lastQRallyTriggered).toBe(true);
+    expect(ally.statuses.some((s) => s.kind === 'attack_speed_buff' && s.magnitude === WAYWEAVER_Q_RALLY_AS)).toBe(true);
+    expect(ally.statuses.some((s) => s.kind === 'haste' && s.magnitude === WAYWEAVER_Q_RALLY_HASTE)).toBe(true);
+  });
+
+  it('Audit P2-1: restores shuttleReady, attack counter, and +35 attackRange when shuttle bonus damage is denied (dealt === 0)', () => {
+    const hero = createWayweaverHero(1, { x: 600, y: 1200 }, 12);
+    const baseRange = hero.attackRange;
+    const target = createEnemy(10, { x: 600, y: 950 }, { hp: 120, maxHp: 120 });
+
+    // Case A: skill-armed shuttleReady denied by late invulnerability / beast-leash (applyDamage returns 0)
+    const state = createWayweaverRuntimeState();
+    state.shuttleReady = true;
+    state.shuttleDecayTicks = 240;
+    state.shuttleDecayUpdatedTick = 100;
+    syncHeroUnitStats(hero, getWayweaverStatOptions(state));
+    expect(hero.attackRange).toBe(baseRange + WAYWEAVER_PASSIVE_BONUS_RANGE);
+
+    const h = createHarness([hero, target]);
+    const deniedCtx: SimContext = {
+      ...h.ctx,
+      applyDamage: () => 0,
+    };
+    const res = onWayweaverBasicAttack(deniedCtx, hero, target, state);
+    expect(res.triggeredShuttle).toBe(false);
+    expect(state.shuttleReady).toBe(true);
+    expect(state.shuttleDecayTicks).toBe(240);
+    expect(state.shuttleDecayUpdatedTick).toBe(100);
+    expect(isWayweaverShuttleNext(state)).toBe(true);
+    expect(hero.attackRange).toBe(baseRange + WAYWEAVER_PASSIVE_BONUS_RANGE);
+
+    // Case B: 4th basic attack cadence denied -> preserves attacksTowardShuttle === 3 & +35 range
+    const stateB = createWayweaverRuntimeState();
+    stateB.attacksTowardShuttle = WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE - 1;
+    syncHeroUnitStats(hero, getWayweaverStatOptions(stateB));
+    expect(hero.attackRange).toBe(baseRange + WAYWEAVER_PASSIVE_BONUS_RANGE);
+
+    const resB = onWayweaverBasicAttack(deniedCtx, hero, target, stateB);
+    expect(resB.triggeredShuttle).toBe(false);
+    expect(stateB.attacksTowardShuttle).toBe(WAYWEAVER_PASSIVE_ATTACKS_PER_SHUTTLE - 1);
+    expect(isWayweaverShuttleNext(stateB)).toBe(true);
+    expect(hero.attackRange).toBe(baseRange + WAYWEAVER_PASSIVE_BONUS_RANGE);
+  });
 });

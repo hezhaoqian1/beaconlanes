@@ -1001,7 +1001,6 @@ export function createHeroSystem(): HeroSystem {
         const { magicPen } = getHeroComputedCombatCaps(hero, ctx.world.tick);
         const reactiveOpts = getBaseReactiveStatOptions(hero, ctx.world.tick);
         internalSkillOrProcDepth += 1;
-        itemProcDepth += 1;
         try {
           onWayweaverBasicAttack(
             heroCtx,
@@ -1014,7 +1013,6 @@ export function createHeroSystem(): HeroSystem {
             true,
           );
         } finally {
-          itemProcDepth -= 1;
           internalSkillOrProcDepth -= 1;
         }
       }
