@@ -93,24 +93,52 @@ class FakeElement {
   parentNode: FakeElement | null = null;
   readonly children: FakeElement[] = [];
   readonly dataset: Record<string, string> = {};
-  readonly style: Record<string, string> & { setProperty: (name: string, value: string) => void } =
-    Object.assign(Object.create(null) as Record<string, string>, {
-      setProperty(this: Record<string, string>, name: string, value: string): void {
-        this[name] = value;
-      },
-    });
+  readonly style: Record<string, string> & { setProperty: (name: string, value: string) => void };
   readonly classList = new FakeClassList();
   readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
   innerHTMLWrites = 0;
   classNameWrites = 0;
   textContentWrites = 0;
   titleWrites = 0;
+  styleWrites = 0;
+  readonly stylePropWrites: Record<string, number> = Object.create(null) as Record<string, number>;
   private _className = '';
   private _textContent = '';
   private _title = '';
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+    const store = Object.create(null) as Record<string, string>;
+    const propWrites = this.stylePropWrites;
+    const setProperty = (name: string, value: string): void => {
+      this.styleWrites += 1;
+      propWrites[name] = (propWrites[name] ?? 0) + 1;
+      store[name] = value;
+    };
+    const self = this;
+    this.style = new Proxy(
+      store as Record<string, string> & { setProperty: (name: string, value: string) => void },
+      {
+        get(target, prop): unknown {
+          if (prop === 'setProperty') {
+            return setProperty;
+          }
+          if (typeof prop === 'string') {
+            return store[prop];
+          }
+          return Reflect.get(target, prop);
+        },
+        set(target, prop, value: unknown): boolean {
+          if (typeof prop === 'string' && prop !== 'setProperty') {
+            self.styleWrites += 1;
+            propWrites[prop] = (propWrites[prop] ?? 0) + 1;
+            store[prop] = String(value);
+            return true;
+          }
+          return Reflect.set(target, prop, value);
+        },
+      },
+    );
   }
   get childElementCount(): number {
     return this.children.length;
@@ -3048,6 +3076,335 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       expect(altarLabel.textContent).toBe('✦ 星坛共鸣');
       expect(altarMeta.textContent).toBe('已占领');
       expect(altarMeta.textContent).not.toContain('NaN');
+
+      hud.destroy();
+    });
+  });
+
+  it('[P2-8 Perf] eliminates 60Hz tower matrix classList/title churn during chip damage while preserving threshold/upgrade/rebuild/throttled tooltip accuracy and clean reset', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const makeTowerView = (
+      tick: number,
+      towerPatch: Partial<UnitState>,
+      phase: SimWorldView['phase'] = 'wave',
+    ): SimWorldView => ({
+      ...baseView,
+      phase,
+      tick,
+      units: baseView.units.map((u) =>
+        u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer'
+          ? { ...u, maxHp: 2000, ...towerPatch }
+          : u,
+      ),
+    });
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const towerRows = body.findAll((el) => el.classList.contains('bl-hud-tower-row'));
+      expect(towerRows).toHaveLength(3);
+      const midOuterCell = towerRows[1].findAll((el) => el.classList.contains('bl-hud-tower-cell'))[0];
+      const midOuterFill = midOuterCell.findFirst((el) => el.classList.contains('bl-hud-tower-fill'))!;
+      const midOuterText = midOuterCell.findFirst((el) =>
+        el.classList.contains('bl-hud-tower-cell-text'),
+      )!;
+      expect(midOuterCell).toBeDefined();
+      expect(midOuterFill).not.toBeNull();
+      expect(midOuterText).not.toBeNull();
+
+      // 1. Warmup frame at 90% HP (1800/2000)
+      hud.update(makeTowerView(120, { hp: 1800, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterFill.style.width).toBe('90%');
+      expect(midOuterText.textContent).toBe('前 90%');
+      expect(midOuterCell.title).toContain('生命 1800/2000');
+
+      const cellClassWrites0 = midOuterCell.classList.writes;
+      const fillClassWrites0 = midOuterFill.classList.writes;
+      const fillWidthWrites0 = midOuterFill.stylePropWrites.width ?? 0;
+      const textWrites0 = midOuterText.textContentWrites;
+      const titleWrites0 = midOuterCell.titleWrites;
+
+      // 2. Continuous 60Hz chip damage within same 90% bucket across ticks 121..129 (< 15 ticks)
+      for (let step = 1; step <= 9; step++) {
+        hud.update(
+          makeTowerView(120 + step, { hp: 1800 - step, shield: 0, towerLevel: 1, alive: true }),
+          [],
+        );
+      }
+      expect(midOuterCell.classList.writes).toBe(cellClassWrites0);
+      expect(midOuterFill.classList.writes).toBe(fillClassWrites0);
+      expect(midOuterFill.stylePropWrites.width ?? 0).toBe(fillWidthWrites0);
+      expect(midOuterText.textContentWrites).toBe(textWrites0);
+      expect(midOuterCell.titleWrites).toBe(titleWrites0);
+
+      // 3. After >= 15 ticks with chip HP change (still 90%), title refreshes once while visuals stay untouched
+      hud.update(makeTowerView(135, { hp: 1791, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterCell.classList.writes).toBe(cellClassWrites0);
+      expect(midOuterFill.classList.writes).toBe(fillClassWrites0);
+      expect(midOuterFill.stylePropWrites.width ?? 0).toBe(fillWidthWrites0);
+      expect(midOuterText.textContentWrites).toBe(textWrites0);
+      expect(midOuterCell.titleWrites).toBe(titleWrites0 + 1);
+      expect(midOuterCell.title).toContain('生命 1791/2000');
+
+      // 4. Dropping pct% (90% -> 89%) immediately updates fill/text/title even 1 tick later, without redundant classList churn
+      hud.update(makeTowerView(136, { hp: 1780, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterFill.style.width).toBe('89%');
+      expect(midOuterFill.stylePropWrites.width).toBe(fillWidthWrites0 + 1);
+      expect(midOuterText.textContent).toBe('前 89%');
+      expect(midOuterText.textContentWrites).toBe(textWrites0 + 1);
+      expect(midOuterCell.titleWrites).toBe(titleWrites0 + 2);
+      expect(midOuterCell.title).toContain('生命 1780/2000');
+      expect(midOuterCell.classList.writes).toBe(cellClassWrites0);
+      expect(midOuterFill.classList.writes).toBe(fillClassWrites0);
+
+      // Steady-state >= 15 ticks later with NO HP change must keep titleWrites strictly at 0 delta
+      hud.update(makeTowerView(151, { hp: 1780, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterCell.titleWrites).toBe(titleWrites0 + 2);
+
+      // 5. Crossing <= 30% threshold within the same 30% pct bucket (602/2000 -> 600/2000) toggles is-warn -> is-low
+      hud.update(makeTowerView(152, { hp: 602, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterFill.classList.contains('is-warn')).toBe(true);
+      expect(midOuterFill.classList.contains('is-low')).toBe(false);
+      const fillWritesBeforeLow = midOuterFill.classList.writes;
+
+      hud.update(makeTowerView(153, { hp: 600, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterFill.classList.writes).toBeGreaterThan(fillWritesBeforeLow);
+      expect(midOuterFill.classList.contains('is-warn')).toBe(false);
+      expect(midOuterFill.classList.contains('is-low')).toBe(true);
+
+      // 6. Tower upgrade updates level class, text superscript, and title immediately
+      hud.update(makeTowerView(154, { hp: 600, shield: 0, towerLevel: 2, alive: true }), []);
+      expect(midOuterCell.classList.contains('is-lv2')).toBe(true);
+      expect(midOuterText.textContent).toBe('前² 30%');
+      expect(midOuterCell.title).toContain('Lv.2');
+
+      // 7. Tower ruined -> rebuilding -> rebuilt alive transitions update classes/fill/text/title cleanly
+      hud.update(
+        makeTowerView(155, { hp: 0, alive: false, towerRebuildWavesLeft: 0 }, 'wave'),
+        [],
+      );
+      expect(midOuterCell.classList.contains('is-ruined')).toBe(true);
+      expect(midOuterCell.classList.contains('is-lv2')).toBe(false);
+      expect(midOuterFill.style.width).toBe('0%');
+      expect(midOuterText.textContent).toBe('缺口');
+
+      hud.update(
+        makeTowerView(156, { hp: 0, alive: false, towerRebuildWavesLeft: 2 }, 'wave'),
+        [],
+      );
+      expect(midOuterCell.classList.contains('is-building')).toBe(true);
+      expect(midOuterCell.classList.contains('is-ruined')).toBe(false);
+      expect(midOuterFill.classList.contains('is-building')).toBe(true);
+      expect(midOuterFill.style.width).toBe('28%');
+      expect(midOuterText.textContent).toBe('工·余2波');
+      expect(midOuterCell.title).toContain('再过 2 波自动完工');
+
+      const rebuildClassWrites = midOuterCell.classList.writes;
+      const rebuildTitleWrites = midOuterCell.titleWrites;
+      hud.update(
+        makeTowerView(157, { hp: 0, alive: false, towerRebuildWavesLeft: 2 }, 'wave'),
+        [],
+      );
+      expect(midOuterCell.classList.writes).toBe(rebuildClassWrites);
+      expect(midOuterCell.titleWrites).toBe(rebuildTitleWrites);
+
+      hud.update(
+        makeTowerView(158, { hp: 2000, alive: true, towerLevel: 1, towerRebuildWavesLeft: 0 }),
+        [],
+      );
+      expect(midOuterCell.classList.contains('is-building')).toBe(false);
+      expect(midOuterFill.classList.contains('is-building')).toBe(false);
+      expect(midOuterFill.style.width).toBe('100%');
+      expect(midOuterText.textContent).toBe('前');
+      expect(midOuterCell.title).toContain('生命 2000/2000');
+
+      // 8. reset() clears towerMatrixUnitsScratch and per-cell caches cleanly (including title throttle tick)
+      hud.reset();
+      const scratchAfterReset = (
+        hud as unknown as { towerMatrixUnitsScratch: Array<UnitState | null> }
+      ).towerMatrixUnitsScratch;
+      expect(scratchAfterReset).toHaveLength(9);
+      expect(scratchAfterReset.every((slot) => slot === null)).toBe(true);
+      expect(midOuterCell.title).toBe('');
+
+      hud.update(makeTowerView(1, { hp: 1800, shield: 0, towerLevel: 1, alive: true }), []);
+      expect(midOuterFill.style.width).toBe('90%');
+      expect(midOuterText.textContent).toBe('前 90%');
+      expect(midOuterCell.title).toContain('生命 1800/2000');
+      expect(midOuterCell.innerHTMLWrites).toBe(0);
+
+      hud.destroy();
+      expect(scratchAfterReset.every((slot) => slot === null)).toBe(true);
+    });
+  });
+
+  it('[P2-8 Perf] quantizes Boss bar widths to 0.5% and skips redundant name/classList/style writes during 60Hz chip damage while clearing all caches and activeDoctrinesScratch on reset', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const bossTemplate = createMinion(
+      92001,
+      'enemy',
+      'mid',
+      'melee',
+      { x: 600, y: 320 },
+      5,
+      undefined,
+      'standard_three_lane',
+    );
+    const makeBossView = (
+      tick: number,
+      bossPatch: Partial<UnitState> | null,
+      activeDoctrines: readonly BattlefieldDoctrineId[] = ['grove_hunter'],
+    ): SimWorldView => ({
+      ...baseView,
+      phase: 'wave',
+      wave: 5,
+      tick,
+      doctrines: { active: [...activeDoctrines], pendingOffer: null },
+      units:
+        bossPatch === null
+          ? baseView.units
+          : [
+              ...baseView.units,
+              {
+                ...bossTemplate,
+                id: 92001,
+                kind: 'boss',
+                team: 'enemy',
+                lane: 'mid',
+                name: '裂垣铁颚',
+                alive: true,
+                hp: 4000,
+                maxHp: 4000,
+                shield: 0,
+                ...bossPatch,
+              },
+            ],
+    });
+
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const rootEl = body.findFirst((el) => el.classList.contains('bl-hud-root'))!;
+      const bossBarEl = body.findFirst((el) => el.dataset.testid === 'boss-hp-bar')!;
+      const bossNameEl = bossBarEl.findFirst((el) => el.classList.contains('bl-hud-bossbar-name'))!;
+      const bossMetaEl = bossBarEl.findFirst((el) => el.classList.contains('bl-hud-bossbar-meta'))!;
+      const bossHpFillEl = bossBarEl.findFirst((el) => el.classList.contains('bl-hud-bossbar-hp'))!;
+      const bossShieldFillEl = bossBarEl.findFirst((el) =>
+        el.classList.contains('bl-hud-bossbar-shield'),
+      )!;
+
+      // 1. Initial Boss frame (4000/4000 -> 100.0%)
+      hud.update(makeBossView(120, { hp: 4000, shield: 0 }), []);
+      expect(bossBarEl.classList.contains('is-visible')).toBe(true);
+      expect(rootEl.classList.contains('has-boss-bar')).toBe(true);
+      expect(bossNameEl.textContent).toBe('首领 · 裂垣铁颚（中路）');
+      expect(bossMetaEl.textContent).toBe('4000 / 4000');
+      expect(bossHpFillEl.style.width).toBe('100.0%');
+      expect(bossShieldFillEl.style.left).toBe('100.0%');
+      expect(bossShieldFillEl.style.width).toBe('0.0%');
+
+      const barClassWrites0 = bossBarEl.classList.writes;
+      const rootClassWrites0 = rootEl.classList.writes;
+      const nameWrites0 = bossNameEl.textContentWrites;
+      const metaWrites0 = bossMetaEl.textContentWrites;
+      const hpWidthWrites0 = bossHpFillEl.stylePropWrites.width ?? 0;
+      const shieldLeftWrites0 = bossShieldFillEl.stylePropWrites.left ?? 0;
+      const shieldWidthWrites0 = bossShieldFillEl.stylePropWrites.width ?? 0;
+
+      // 2. Continuous 60Hz chip damage within same 0.5% bucket (3998 -> 3995 -> 3992 still round to 100.0%)
+      hud.update(makeBossView(121, { hp: 3998, shield: 0 }), []);
+      hud.update(makeBossView(122, { hp: 3995, shield: 0 }), []);
+      hud.update(makeBossView(123, { hp: 3992, shield: 0 }), []);
+
+      expect(bossMetaEl.textContent).toBe('3992 / 4000');
+      expect(bossMetaEl.textContentWrites).toBe(metaWrites0 + 3);
+      expect(bossNameEl.textContentWrites).toBe(nameWrites0);
+      expect(bossBarEl.classList.writes).toBe(barClassWrites0);
+      expect(rootEl.classList.writes).toBe(rootClassWrites0);
+      expect(bossHpFillEl.stylePropWrites.width ?? 0).toBe(hpWidthWrites0);
+      expect(bossShieldFillEl.stylePropWrites.left ?? 0).toBe(shieldLeftWrites0);
+      expect(bossShieldFillEl.stylePropWrites.width ?? 0).toBe(shieldWidthWrites0);
+
+      // 3. Crossing into 99.5% bucket (3980/4000 = 99.5%) updates HP width & shield left, still skipping name/classList/shield width
+      hud.update(makeBossView(124, { hp: 3980, shield: 0 }), []);
+      expect(bossMetaEl.textContent).toBe('3980 / 4000');
+      expect(bossHpFillEl.style.width).toBe('99.5%');
+      expect(bossShieldFillEl.style.left).toBe('99.5%');
+      expect(bossHpFillEl.stylePropWrites.width).toBe(hpWidthWrites0 + 1);
+      expect(bossShieldFillEl.stylePropWrites.left).toBe(shieldLeftWrites0 + 1);
+      expect(bossShieldFillEl.stylePropWrites.width ?? 0).toBe(shieldWidthWrites0);
+      expect(bossNameEl.textContentWrites).toBe(nameWrites0);
+      expect(bossBarEl.classList.writes).toBe(barClassWrites0);
+
+      // 4. Boss gains shield (3980 HP + 1020 shield -> 79.5% HP / 20.5% shield)
+      hud.update(makeBossView(125, { hp: 3980, shield: 1020 }), []);
+      expect(bossBarEl.classList.contains('is-shielded')).toBe(true);
+      expect(bossNameEl.textContent).toBe('首领 · 裂垣铁颚（中路 · 集火破盾!）');
+      expect(bossMetaEl.textContent).toBe('3980 (+1020) / 4000');
+      expect(bossHpFillEl.style.width).toBe('79.5%');
+      expect(bossShieldFillEl.style.left).toBe('79.5%');
+      expect(bossShieldFillEl.style.width).toBe('20.5%');
+
+      const shieldedNameWrites = bossNameEl.textContentWrites;
+      const shieldedBarClassWrites = bossBarEl.classList.writes;
+      const shieldedHpWidthWrites = bossHpFillEl.stylePropWrites.width ?? 0;
+      const shieldedLeftWrites = bossShieldFillEl.stylePropWrites.left ?? 0;
+      const shieldedWidthWrites = bossShieldFillEl.stylePropWrites.width ?? 0;
+
+      // Tiny shield chip within same 0.5% bucket only updates bossMetaEl
+      hud.update(makeBossView(126, { hp: 3980, shield: 1018 }), []);
+      expect(bossMetaEl.textContent).toBe('3980 (+1018) / 4000');
+      expect(bossNameEl.textContentWrites).toBe(shieldedNameWrites);
+      expect(bossBarEl.classList.writes).toBe(shieldedBarClassWrites);
+      expect(bossHpFillEl.stylePropWrites.width ?? 0).toBe(shieldedHpWidthWrites);
+      expect(bossShieldFillEl.stylePropWrites.left ?? 0).toBe(shieldedLeftWrites);
+      expect(bossShieldFillEl.stylePropWrites.width ?? 0).toBe(shieldedWidthWrites);
+
+      // 5. Boss disappears while shielded, then unshielded same-name boss reappears -> name must drop '集火破盾!'
+      hud.update(makeBossView(127, null), []);
+      expect(bossBarEl.classList.contains('is-visible')).toBe(false);
+      expect(bossBarEl.classList.contains('is-shielded')).toBe(false);
+      hud.update(makeBossView(128, { hp: 4000, shield: 0 }), []);
+      expect(bossBarEl.classList.contains('is-visible')).toBe(true);
+      expect(bossBarEl.classList.contains('is-shielded')).toBe(false);
+      expect(bossNameEl.textContent).toBe('首领 · 裂垣铁颚（中路）');
+
+      // 6. reset() clears all Boss caches and activeDoctrinesScratch cleanly
+      const hudInternals = hud as unknown as {
+        activeDoctrinesScratch: BattlefieldDoctrineId[];
+        lastBossVisible: boolean | null;
+        lastBossShielded: boolean | null;
+        lastBossName: string;
+        lastBossMeta: string;
+        lastBossHpWidth: string;
+        lastBossShieldLeft: string;
+        lastBossShieldWidth: string;
+      };
+      expect(hudInternals.activeDoctrinesScratch).toEqual(['grove_hunter']);
+
+      hud.reset();
+      expect(hudInternals.activeDoctrinesScratch).toHaveLength(0);
+      expect(hudInternals.lastBossVisible).toBeNull();
+      expect(hudInternals.lastBossShielded).toBeNull();
+      expect(hudInternals.lastBossName).toBe('');
+      expect(hudInternals.lastBossMeta).toBe('');
+      expect(hudInternals.lastBossHpWidth).toBe('');
+      expect(hudInternals.lastBossShieldLeft).toBe('');
+      expect(hudInternals.lastBossShieldWidth).toBe('');
+
+      const postResetNameWrites = bossNameEl.textContentWrites;
+      const postResetMetaWrites = bossMetaEl.textContentWrites;
+      const postResetHpWidthWrites = bossHpFillEl.stylePropWrites.width ?? 0;
+      const postResetShieldLeftWrites = bossShieldFillEl.stylePropWrites.left ?? 0;
+      const postResetShieldWidthWrites = bossShieldFillEl.stylePropWrites.width ?? 0;
+
+      // Re-rendering the exact same Boss after reset() freshly syncs every Boss DOM property
+      hud.update(makeBossView(129, { hp: 4000, shield: 0 }), []);
+      expect(bossBarEl.classList.contains('is-visible')).toBe(true);
+      expect(bossNameEl.textContentWrites).toBe(postResetNameWrites + 1);
+      expect(bossMetaEl.textContentWrites).toBe(postResetMetaWrites + 1);
+      expect(bossHpFillEl.stylePropWrites.width).toBe(postResetHpWidthWrites + 1);
+      expect(bossShieldFillEl.stylePropWrites.left).toBe(postResetShieldLeftWrites + 1);
+      expect(bossShieldFillEl.stylePropWrites.width).toBe(postResetShieldWidthWrites + 1);
+      expect(bossBarEl.findAll(() => true).every((el) => el.innerHTMLWrites === 0)).toBe(true);
 
       hud.destroy();
     });
