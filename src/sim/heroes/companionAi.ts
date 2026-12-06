@@ -24,6 +24,7 @@ import {
   DUSKBELL_W_RADIUS,
   isUnitInDuskbellQFan,
 } from './duskbell';
+import { LANTERNKEEPER_Q_RADIUS, LANTERNKEEPER_Q_RANGE } from './lanternkeeper';
 import {
   WAYWEAVER_E_RANGE,
   WAYWEAVER_Q_RADIUS,
@@ -1636,12 +1637,10 @@ function decideLanternkeeperSkill(
   // 2. Q 明灯甘露：380 码内有 <70% 血友方英雄、或 >=2 只 <55% 血友军小兵交战、或 >=3 敌压塔时施放
   if (getReadySkill(hero, 'Q', 0.25)) {
     let injuredAllyHero: UnitState | null = null;
-    let lowMinionSumX = 0;
-    let lowMinionSumY = 0;
-    let lowMinionCount = 0;
+    const lowMinions: UnitState[] = [];
     for (let i = 0; i < world.units.length; i += 1) {
       const u = world.units[i]!;
-      if (!u.alive || u.hp <= 0 || u.team !== hero.team || dist(hero.pos, u.pos) > 380) {
+      if (!u.alive || u.hp <= 0 || u.team !== hero.team || dist(hero.pos, u.pos) > LANTERNKEEPER_Q_RANGE) {
         continue;
       }
       const ratio = u.hp / Math.max(1, u.maxHp);
@@ -1650,9 +1649,7 @@ function decideLanternkeeperSkill(
           injuredAllyHero = u;
         }
       } else if (u.kind === 'minion' && ratio < 0.55) {
-        lowMinionCount += 1;
-        lowMinionSumX += u.pos.x;
-        lowMinionSumY += u.pos.y;
+        lowMinions.push(u);
       }
     }
     if (injuredAllyHero) {
@@ -1663,13 +1660,22 @@ function decideLanternkeeperSkill(
         targetPos: { x: injuredAllyHero.pos.x, y: injuredAllyHero.pos.y },
       };
     }
-    if (lowMinionCount >= 2 && nearbyEnemies.length > 0) {
-      return {
-        type: 'cast_skill',
-        heroId: hero.id,
-        slot: 'Q',
-        targetPos: { x: lowMinionSumX / lowMinionCount, y: lowMinionSumY / lowMinionCount },
-      };
+    if (lowMinions.length >= 2 && nearbyEnemies.length > 0) {
+      const minionCluster = findBestClusterCenter(
+        hero.pos,
+        lowMinions,
+        LANTERNKEEPER_Q_RANGE,
+        LANTERNKEEPER_Q_RADIUS,
+        true,
+      );
+      if (minionCluster && minionCluster.count >= 2) {
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'Q',
+          targetPos: minionCluster.center,
+        };
+      }
     }
     const enemyCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 155);
     const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
@@ -2322,7 +2328,10 @@ function decideNightswallowSkill(
         dist(hero.pos, e.pos) <= 180 + e.radius,
     );
     const hasBomberInE = nearbyEnemies.some(
-      (e) => e.minionArchetype === 'bomber' && dist(hero.pos, e.pos) <= 180 + e.radius,
+      (e) =>
+        e.minionArchetype === 'bomber' &&
+        !hasActiveStatus(e, 'silence') &&
+        dist(hero.pos, e.pos) <= 180 + e.radius,
     );
     const hasChannelerInE = nearbyEnemies.some(
       (e) =>
@@ -2342,6 +2351,7 @@ function decideNightswallowSkill(
         (e) =>
           e.minionArchetype === 'healer' &&
           !isChannelerSpecialUnit(e) &&
+          !hasActiveStatus(e, 'silence') &&
           dist(hero.pos, e.pos) <= 180 + e.radius,
       );
     const crowdedThreshold = hasActiveUnsilencedSplitter ? 0.18 : 0.65;
@@ -3238,6 +3248,13 @@ export function decideCompanionCommands(
           });
         }
       }
+    } else if (hero.heroId === 'lanternkeeper' && getReadySkill(hero, 'Q', 0)) {
+      commands.push({
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'Q',
+        targetPos: { x: hero.pos.x, y: hero.pos.y },
+      });
     }
     return commands;
   }

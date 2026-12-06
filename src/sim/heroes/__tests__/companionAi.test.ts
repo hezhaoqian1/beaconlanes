@@ -4772,4 +4772,203 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(lkETargetY).toBeGreaterThan(0);
     expect(lkETargetY).toBeLessThan(1200);
   });
+
+  it('Audit P1-3: Lanternkeeper <28% HP retreat self-heals with Q when safeFromAllEnemies (no enemies or >360px away)', () => {
+    const p13Sys = createHeroSystem();
+    let p13Checked = false;
+    let p13NoEnemyQ: SimCommand | undefined;
+    let p13SafeEnemyQ: SimCommand | undefined;
+    const p13World = new SimWorld({
+      seed: 20261261,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'lanternkeeper'],
+      hooks: createCompanionHooks(p13Sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (p13Checked || hero.heroId !== 'lanternkeeper' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 1) return;
+          p13Checked = true;
+          for (let i = 1; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          hero.pos = { x: 600, y: 1200 };
+          hero.hp = Math.round(hero.maxHp * 0.13); // 13% < 28% retreat threshold
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+
+          // 1a) Enemy 400px north (> 360px safe hold radius) with R on cooldown -> must cast Q self-heal
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 999 };
+          e0.pos = { x: 600, y: 800 };
+          p13SafeEnemyQ = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+
+          // 1b) No enemies alive (OOC / post-wave), even with R ready -> must cast Q self-heal (not R, not idle)
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+          e0.alive = false;
+          e0.hp = 0;
+          p13NoEnemyQ = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+        },
+      }),
+    });
+    p13World.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !p13Checked; i += 1) p13World.step();
+    expect(p13Checked).toBe(true);
+    expect(p13SafeEnemyQ).toBeDefined();
+    expect(p13NoEnemyQ).toBeDefined();
+  });
+
+  it('Audit P1-4: Lanternkeeper Q for <55% ally minions uses real 195+radius cluster instead of empty 760px midpoint', () => {
+    const p14Sys = createHeroSystem();
+    let p14Checked = false;
+    let p14SplitQ: SimCommand | undefined;
+    let p14ClusterQ: SimCommand | undefined;
+    let p14ClusterHitsCount = 0;
+    const p14World = new SimWorld({
+      seed: 20261262,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'lanternkeeper'],
+      hooks: createCompanionHooks(p14Sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (p14Checked || hero.heroId !== 'lanternkeeper' || ctx.world.phase !== 'wave') return;
+          const allyMinions = ctx.world.units.filter((u) => u.alive && u.team === 'ally' && u.kind === 'minion');
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (allyMinions.length < 2 || enemies.length < 1) return;
+          p14Checked = true;
+          for (let i = 2; i < allyMinions.length; i += 1) {
+            const extra = ctx.getUnit(allyMinions[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          for (let i = 1; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (player) {
+            player.hp = player.maxHp;
+            player.pos = { x: 600, y: 1500 };
+          }
+          hero.pos = { x: 600, y: 700 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 999, E: 999, R: 999 };
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          e0.pos = { x: 600, y: 400 };
+          const m0 = ctx.getUnit(allyMinions[0]!.id)!;
+          const m1 = ctx.getUnit(allyMinions[1]!.id)!;
+          m0.hp = Math.round(m0.maxHp * 0.4);
+          m1.hp = Math.round(m1.maxHp * 0.4);
+
+          // 2a) Split 560px apart (north y=420, south y=980): midpoint (600, 700) heals 0 minions -> MUST NOT cast Q!
+          m0.pos = { x: 600, y: 420 };
+          m1.pos = { x: 600, y: 980 };
+          p14SplitQ = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+
+          // 2b) Clustered 60px apart (y=440, y=500): MUST cast Q covering both minions!
+          m0.pos = { x: 600, y: 440 };
+          m1.pos = { x: 600, y: 500 };
+          p14ClusterQ = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+          if (p14ClusterQ && p14ClusterQ.type === 'cast_skill' && p14ClusterQ.targetPos) {
+            const tp = p14ClusterQ.targetPos;
+            p14ClusterHitsCount = [m0, m1].filter(
+              (m) => dist(tp, m.pos) <= 195 + m.radius,
+            ).length;
+          }
+        },
+      }),
+    });
+    p14World.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !p14Checked; i += 1) p14World.step();
+    expect(p14Checked).toBe(true);
+    expect(p14SplitQ).toBeUndefined();
+    expect(p14ClusterQ).toBeDefined();
+    expect(p14ClusterHitsCount).toBe(2);
+  });
+
+  it('Audit P1-5: Nightswallow E skips already-silenced bomber and healer while still interrupting unsilenced ones', () => {
+    const p15Sys = createHeroSystem();
+    let p15Checked = false;
+    let p15SilencedBomberE: SimCommand | undefined;
+    let p15UnsilencedBomberE: SimCommand | undefined;
+    let p15SilencedHealerE: SimCommand | undefined;
+    let p15UnsilencedHealerE: SimCommand | undefined;
+    const p15World = new SimWorld({
+      seed: 20261263,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'nightswallow'],
+      hooks: createCompanionHooks(p15Sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (p15Checked || hero.heroId !== 'nightswallow' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 1) return;
+          p15Checked = true;
+          for (let i = 1; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          hero.pos = { x: 600, y: 600 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+          e0.pos = { x: 600, y: 500 };
+
+          // 3a) Silenced bomber -> MUST hold E
+          e0.minionArchetype = 'bomber';
+          e0.statuses = [{ id: 'sil_b', kind: 'silence', sourceId: 99, remainingTicks: 90, magnitude: 1 }];
+          p15SilencedBomberE = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+          // 3b) Unsilenced bomber -> MUST cast E
+          e0.statuses = [];
+          p15UnsilencedBomberE = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+
+          // 3c) Silenced plain healer -> MUST hold E
+          e0.minionArchetype = 'healer';
+          e0.name = '幽烛祭司';
+          e0.statuses = [{ id: 'sil_h', kind: 'silence', sourceId: 99, remainingTicks: 90, magnitude: 1 }];
+          p15SilencedHealerE = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+          // 3d) Unsilenced plain healer -> MUST cast E
+          e0.statuses = [];
+          p15UnsilencedHealerE = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+        },
+      }),
+    });
+    p15World.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !p15Checked; i += 1) p15World.step();
+    expect(p15Checked).toBe(true);
+    expect(p15SilencedBomberE).toBeUndefined();
+    expect(p15UnsilencedBomberE).toBeDefined();
+    expect(p15SilencedHealerE).toBeUndefined();
+    expect(p15UnsilencedHealerE).toBeDefined();
+  });
 });
