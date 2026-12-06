@@ -495,6 +495,37 @@
   border: 1px solid rgba(125, 165, 224, 0.45);
 }
 
+.bl-shop-rec-star.bl-shop-rec-star--route-comp {
+  color: #fde68a;
+  background: rgba(92, 66, 16, 0.72);
+  border: 1px solid rgba(235, 196, 111, 0.52);
+}
+
+.bl-shop-rec-star.bl-shop-rec-star--route-done {
+  color: #a7f3d0;
+  background: rgba(16, 62, 43, 0.72);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.bl-shop-basic-route-demand {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #fef3c7;
+  background: rgba(92, 66, 16, 0.42);
+  border: 1px solid rgba(235, 196, 111, 0.48);
+  border-left: 2.5px solid #ebc46f;
+}
+
+.bl-shop-basic-route-demand--done {
+  color: #bbf7d0;
+  background: rgba(16, 62, 43, 0.44);
+  border-color: rgba(74, 222, 128, 0.45);
+  border-left-color: #4ade80;
+}
+
 .bl-shop-badge.bl-shop-badge--next {
   color: #bbf7d0;
   background: rgba(20, 83, 45, 0.72);
