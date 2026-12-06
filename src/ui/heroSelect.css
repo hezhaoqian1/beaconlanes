@@ -1723,6 +1723,24 @@
   font-weight: 800;
 }
 
+.bl-hs-item-passive {
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #cbd5f5;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bl-hs-item-passive--exclusive {
+  color: #fff3d1;
+  background: rgba(30, 44, 82, 0.94);
+  border-color: var(--bl-hs-build-acc, var(--bl-hs-brass-bright));
+}
+
 /* 底部出征编队栏 */
 .bl-hs-footer {
   display: flex;

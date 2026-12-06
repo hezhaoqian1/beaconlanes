@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { HERO_LIST, HERO_MAP } from '../data/heroes';
+import { getItemDefinition } from '../data/items';
 import type { HeroId, LaneId } from '../data/types';
 import {
   BEGINNER_RECOMMENDED_HERO_ID,
@@ -2773,6 +2774,71 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       expect(handle.getSelection().mainBuildPathId).toBe('windplume_sustain');
       expect(handle.getViewModel().activePresetId).toBe('balanced_lanes');
       expect(root.querySelector('[data-role="header"]')!.innerHTML).toContain('预设：稳健三路守线');
+      handle.destroy();
+    });
+  });
+
+  it('Slice J3: surfaces explicit unique passive name and 变阵· exclusive tags on dossier item cards across all 8 heroes x 2 routes', () => {
+    for (const hero of HERO_LIST) {
+      const paths = hero.buildPaths ?? [];
+      expect(paths.length).toBeGreaterThanOrEqual(2);
+      const otherIdsByPath = [
+        new Set<string>(paths[1]!.items),
+        new Set<string>(paths[0]!.items),
+      ];
+
+      for (let pIdx = 0; pIdx < 2; pIdx += 1) {
+        const path = paths[pIdx]!;
+        const otherSet = otherIdsByPath[pIdx]!;
+        const vm = buildHeroSelectViewModel({
+          mainHeroId: hero.id,
+          inspectedHeroId: hero.id,
+          mainBuildPathId: path.id,
+        });
+        const html = renderHeroSelectHtml(vm, 'P', 'details');
+
+        for (const itemId of path.items) {
+          const itemDef = getItemDefinition(itemId)!;
+          const isExclusive = !otherSet.has(itemId);
+          const expectedText = isExclusive
+            ? `变阵·${itemDef.passiveName}`
+            : itemDef.passiveName!;
+          expect(html, `${hero.id}/${path.id}/${itemId}`).toContain(
+            `data-testid="rec-item-passive-${itemId}"`,
+          );
+          expect(html, `${hero.id}/${path.id}/${itemId}`).toContain(
+            `>${expectedText}</span>`,
+          );
+          if (isExclusive) {
+            expect(html, `${hero.id}/${path.id}/${itemId}`).toContain(
+              `class="bl-hs-item-passive bl-hs-item-passive--exclusive" data-testid="rec-item-passive-${itemId}"`,
+            );
+          } else {
+            expect(html, `${hero.id}/${path.id}/${itemId}`).toContain(
+              `class="bl-hs-item-passive" data-testid="rec-item-passive-${itemId}"`,
+            );
+          }
+        }
+      }
+    }
+
+    // Switching Path A -> Path B on mounted HeroSelect updates exclusive passive tags dynamically
+    withStubDom((_doc, container) => {
+      const handle = mountHeroSelect(
+        container as unknown as HTMLElement,
+        { onConfirm: vi.fn() },
+        { mainHeroId: 'ironwall', inspectedHeroId: 'ironwall' },
+      );
+      handle.setDossierMode('details');
+      const dossierEl = container.children[0]!.querySelector('[data-role="dossier"]')!;
+      // Ironwall Path A (ironwall_bulwark) exclusive: fortress_cuirass (铁壁反震), shared: warden_mantle (不屈)
+      expect(dossierEl.innerHTML).toContain('data-testid="rec-item-passive-fortress_cuirass"');
+      expect(dossierEl.innerHTML).toContain('>变阵·');
+      expect(dossierEl.innerHTML).toContain('data-testid="rec-item-passive-warden_mantle"');
+
+      // Switch to Path B (ironwall_bastion_aura): beacon_censer (薪火相传) becomes exclusive 变阵·薪火相传
+      handle.setMainBuildPath('ironwall_bastion_aura');
+      expect(dossierEl.innerHTML).toContain('>变阵·薪火相传</span>');
       handle.destroy();
     });
   });

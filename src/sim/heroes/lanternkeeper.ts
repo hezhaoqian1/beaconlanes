@@ -873,6 +873,8 @@ export function tickLanternkeeper(
 }
 
 export interface LanternkeeperQPreview {
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
   readonly aimPoint: Vec2;
   /** 195 码内将被治疗的友方英雄/小兵 ID（升序） */
   readonly allyTargetIds: readonly EntityId[];
@@ -889,7 +891,10 @@ export interface LanternkeeperQPreview {
 }
 
 export interface LanternkeeperEPreview {
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
   readonly canCast: boolean;
+  readonly expectedTotalDamage: number;
   readonly start: Vec2;
   readonly end: Vec2;
   /** 440×140 通道内享受 +30% 移速与 +15% 攻速的友军 ID */
@@ -901,6 +906,8 @@ export interface LanternkeeperEPreview {
 }
 
 export interface LanternkeeperRPreview {
+  readonly unlocked: boolean;
+  readonly blockedByControl: boolean;
   readonly canCast: boolean;
   readonly invulnDurationSeconds: number;
   readonly baseEndHeal: number;
@@ -971,7 +978,10 @@ export function computeLanternkeeperQPreview(
   allyTargetIds.sort((a, b) => a - b);
   criticalAllyTargetIds.sort((a, b) => a - b);
   enemyTargetIds.sort((a, b) => a - b);
+  const blockedByControl = hasControlLock(hero);
   return {
+    blockedByControl,
+    canCast: !blockedByControl,
     aimPoint,
     allyTargetIds,
     criticalAllyTargetIds,
@@ -992,8 +1002,17 @@ export function computeLanternkeeperEPreview(
   mapWidth = 1200,
   mapHeight = 1800,
 ): LanternkeeperEPreview {
+  const def = getHeroDefinition('lanternkeeper');
+  const skill = def.skills.E;
   const rank = getHeroSkillRankAtLevel('E', sanitizeHeroLevel(hero.level));
-  const canCast = rank > 0 && !hasControlLock(hero);
+  const unlocked = rank > 0;
+  const blockedByControl = hasControlLock(hero);
+  const canCast = unlocked && !blockedByControl;
+  const safeAp = Number.isFinite(hero.abilityPower) ? Math.max(0, hero.abilityPower) : 0;
+  const idx = unlocked ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
+  const expectedTotalDamage = unlocked
+    ? (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.45) * safeAp
+    : 0;
   const aimDir = isValidVec2(targetPos)
     ? normalizeDir(targetPos.x - hero.pos.x, targetPos.y - hero.pos.y, hero.facing)
     : normalizeDir(0, 0, hero.facing);
@@ -1031,7 +1050,10 @@ export function computeLanternkeeperEPreview(
   enemyTargetIds.sort((a, b) => a - b);
   interruptibleEnemyIds.sort((a, b) => a - b);
   return {
+    unlocked,
+    blockedByControl,
     canCast,
+    expectedTotalDamage,
     start,
     end,
     allyTargetIds,
@@ -1050,7 +1072,9 @@ export function computeLanternkeeperRPreview(
   const def = getHeroDefinition('lanternkeeper');
   const skill = def.skills.R;
   const rank = getHeroSkillRankAtLevel('R', sanitizeHeroLevel(hero.level));
-  const canCast = rank > 0 && !hasControlLock(hero);
+  const unlocked = rank > 0;
+  const blockedByControl = hasControlLock(hero);
+  const canCast = unlocked && !blockedByControl;
   const idx = rank > 0 ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
   const invulnTicks =
     rank > 0 ? (LANTERNKEEPER_R_DURATION_TICKS[idx] ?? LANTERNKEEPER_R_DURATION_TICKS[0]!) : 0;
@@ -1114,6 +1138,8 @@ export function computeLanternkeeperRPreview(
   fortifiedTowerIds.sort((a, b) => a - b);
 
   return {
+    unlocked,
+    blockedByControl,
     canCast,
     invulnDurationSeconds: Number((invulnTicks / SIM_TICK_RATE).toFixed(2)),
     baseEndHeal,
@@ -1127,6 +1153,8 @@ export function computeLanternkeeperRPreview(
 }
 
 export interface LanternkeeperWPreview {
+  readonly blockedByControl: boolean;
+  readonly canCast: boolean;
   readonly targetId: EntityId;
   readonly targetKind: 'tower' | 'hero';
   readonly shieldAmount: number;
@@ -1214,7 +1242,10 @@ export function computeLanternkeeperWPreview(
   const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
     ? 1 + (isTower ? EMBER_BLESSING_TOWER_SHIELD_BONUS : EMBER_BLESSING_HEAL_SHIELD_BONUS)
     : 1;
+  const blockedByControl = hasControlLock(hero);
   return {
+    blockedByControl,
+    canCast: !blockedByControl,
     targetId: target.id,
     targetKind: isTower ? 'tower' : 'hero',
     shieldAmount: rawShield * emberAmp,

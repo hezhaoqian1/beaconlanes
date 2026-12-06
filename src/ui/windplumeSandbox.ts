@@ -2980,22 +2980,32 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
   // 0c) Top-layer E「暗羽幕」silence count & priority-interrupt callouts (bomber / healer / splitter)
   if (hoveredSkill === 'E') {
     const ePreview = computeNightswallowEPreview(hero, view.units);
-    for (const priorityId of ePreview.priorityInterruptTargetIds) {
-      const enemy = view.units.find((u) => u.id === priorityId && u.alive);
-      if (!enemy) continue;
-      const interruptTag =
-        enemy.minionArchetype === 'bomber'
-          ? '打断自爆'
-          : enemy.minionArchetype === 'healer'
-            ? '打断治疗'
-            : '禁分裂';
-      drawOverlayPillLabel(
-        interruptTag,
-        enemy.pos.x,
-        enemy.pos.y - enemy.radius - 28,
-        COLOR_AMBER_GOLD,
-        'rgba(242, 184, 75, 0.9)',
-      );
+    if (ePreview.canCast) {
+      const placedPills: Array<{ x: number; y: number }> = [];
+      for (const priorityId of ePreview.priorityInterruptTargetIds) {
+        const enemy = view.units.find((u) => u.id === priorityId && u.alive);
+        if (!enemy) continue;
+        const interruptTag =
+          enemy.minionArchetype === 'bomber'
+            ? '打断自爆'
+            : enemy.minionArchetype === 'healer'
+              ? '打断治疗'
+              : '禁分裂';
+        let pillY = enemy.pos.y - enemy.radius - 28;
+        while (
+          placedPills.some((p) => Math.abs(p.x - enemy.pos.x) < 62 && Math.abs(p.y - pillY) < 20)
+        ) {
+          pillY -= 20;
+        }
+        placedPills.push({ x: enemy.pos.x, y: pillY });
+        drawOverlayPillLabel(
+          interruptTag,
+          enemy.pos.x,
+          pillY,
+          COLOR_AMBER_GOLD,
+          'rgba(242, 184, 75, 0.9)',
+        );
+      }
     }
     const eSummary = !ePreview.canCast
       ? 'E 未解锁/受控'
@@ -3629,8 +3639,20 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
   }
 
   // 2) Hover previews for Q / W(F) / E / R
+  const clampLkPillY = (rawY: number) =>
+    Math.max(camY - VIEW_H * 0.5 + 80, Math.min(camY + VIEW_H * 0.5 - 32, rawY));
   if (hoveredSkill === 'W') {
     const preview = computeLanternkeeperWPreview(hero, view.units, worldTarget);
+    if (preview.blockedByControl) {
+      drawOverlayPillLabel(
+        '受控中 · 无法施放',
+        hero.pos.x,
+        clampLkPillY(hero.pos.y - hero.radius - 30),
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+      return;
+    }
     const target = view.units.find((u) => u.id === preview.targetId && u.alive);
     if (!target) return;
     const shieldVal = Math.round(preview.shieldAmount);
@@ -3641,7 +3663,7 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
     drawOverlayPillLabel(
       text,
       target.pos.x,
-      target.pos.y - target.radius - 30,
+      clampLkPillY(target.pos.y - target.radius - 30),
       preview.targetKind === 'tower' ? '#fff3b0' : COLOR_SHIELD_CYAN,
       preview.targetKind === 'tower' ? 'rgba(253, 186, 116, 0.92)' : 'rgba(142, 242, 255, 0.88)',
     );
@@ -3656,13 +3678,23 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
       view.mapWidth,
       view.mapHeight,
     );
+    if (qPrev.blockedByControl) {
+      drawOverlayPillLabel(
+        '受控中 · 无法施放',
+        hero.pos.x,
+        clampLkPillY(hero.pos.y - hero.radius - 30),
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+      return;
+    }
     for (const critId of qPrev.criticalAllyTargetIds) {
       const ally = view.units.find((u) => u.id === critId && u.alive);
       if (!ally) continue;
       drawOverlayPillLabel(
         `低血急救 +${Math.round(qPrev.lowHpHealAmount)} (+30%)`,
         ally.pos.x,
-        ally.pos.y - ally.radius - 30,
+        clampLkPillY(ally.pos.y - ally.radius - 30),
         '#86efac',
         'rgba(74, 222, 128, 0.92)',
       );
@@ -3672,17 +3704,19 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
       qSummaryParts.push(`治疗 ${qPrev.allyTargetIds.length}友 (+${Math.round(qPrev.normalHealAmount)})`);
     }
     if (qPrev.enemyTargetIds.length > 0) {
-      qSummaryParts.push(`伤敌减速 ${qPrev.enemyTargetIds.length}敌`);
+      qSummaryParts.push(`伤敌 ${qPrev.enemyTargetIds.length}敌 (~${Math.round(qPrev.enemyMagicDamage)}魔伤)`);
     }
-    if (qSummaryParts.length > 0) {
-      drawOverlayPillLabel(
-        qSummaryParts.join(' · '),
-        qPrev.aimPoint.x,
-        qPrev.aimPoint.y - LANTERNKEEPER_Q_RADIUS - 14,
-        '#fff3b0',
-        'rgba(253, 186, 116, 0.88)',
-      );
-    }
+    const qLabel =
+      qSummaryParts.length > 0
+        ? qSummaryParts.join(' · ')
+        : `明灯甘露 ${LANTERNKEEPER_Q_RADIUS}码 · 治疗+${Math.round(qPrev.normalHealAmount)} / 魔伤${Math.round(qPrev.enemyMagicDamage)}`;
+    drawOverlayPillLabel(
+      qLabel,
+      qPrev.aimPoint.x,
+      clampLkPillY(qPrev.aimPoint.y - LANTERNKEEPER_Q_RADIUS - 14),
+      '#fff3b0',
+      'rgba(253, 186, 116, 0.88)',
+    );
     return;
   }
 
@@ -3694,16 +3728,26 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
       view.mapWidth,
       view.mapHeight,
     );
-    const eParts: string[] = [];
+    if (!ePrev.unlocked || ePrev.blockedByControl) {
+      drawOverlayPillLabel(
+        !ePrev.unlocked ? 'E 2级解锁' : '受控中 · 无法施放',
+        hero.pos.x,
+        clampLkPillY(hero.pos.y - hero.radius - 30),
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+      return;
+    }
+    const eParts: string[] = [`5跳总伤约 ${Math.round(ePrev.expectedTotalDamage)}`];
     if (ePrev.allyTargetIds.length > 0) eParts.push(`加速 ${ePrev.allyTargetIds.length}友`);
     if (ePrev.enemyTargetIds.length > 0) eParts.push(`减速 ${ePrev.enemyTargetIds.length}敌`);
     if (ePrev.interruptibleEnemyIds.length > 0) {
       eParts.push(`打断冲锋 ${ePrev.interruptibleEnemyIds.length}敌`);
     }
     drawOverlayPillLabel(
-      eParts.length > 0 ? `引路风灯 · ${eParts.join(' · ')}` : '引路风灯 · +30%移速/+15%攻速',
+      `引路风灯 · ${eParts.join(' · ')}`,
       (ePrev.start.x + ePrev.end.x) * 0.5,
-      Math.min(ePrev.start.y, ePrev.end.y) - 18,
+      clampLkPillY(Math.min(ePrev.start.y, ePrev.end.y) - 18),
       '#fff3b0',
       'rgba(253, 186, 116, 0.88)',
     );
@@ -3712,13 +3756,23 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
 
   if (hoveredSkill === 'R') {
     const rPrev = computeLanternkeeperRPreview(hero, view.units);
+    if (!rPrev.unlocked || rPrev.blockedByControl) {
+      drawOverlayPillLabel(
+        !rPrev.unlocked ? 'R 6级解锁' : '受控中 · 无法施放',
+        hero.pos.x,
+        clampLkPillY(hero.pos.y - hero.radius - 34),
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+      return;
+    }
     for (const critId of rPrev.criticalAllyHeroIds) {
       const ally = view.units.find((u) => u.id === critId && u.alive);
       if (!ally) continue;
       drawOverlayPillLabel(
         '濒危待救 · 立即无敌!',
         ally.pos.x,
-        ally.pos.y - ally.radius - 32,
+        clampLkPillY(ally.pos.y - ally.radius - 32),
         '#fff3b0',
         'rgba(242, 184, 75, 0.95)',
       );
@@ -3729,13 +3783,14 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
       drawOverlayPillLabel(
         `12级护塔盾 +${Math.round(rPrev.lv12TowerShieldAmount)} · 25%减伤`,
         tower.pos.x,
-        tower.pos.y - tower.radius - 30,
+        clampLkPillY(tower.pos.y - tower.radius - 30),
         '#fff3b0',
         'rgba(253, 186, 116, 0.92)',
       );
     }
     const rParts: string[] = [
       `全图庇护 ${rPrev.allyHeroIds.length}友 (${rPrev.invulnDurationSeconds.toFixed(1).replace(/\.0$/, '')}s无敌)`,
+      `结束回血+${Math.round(rPrev.baseEndHeal)}`,
     ];
     if (rPrev.criticalAllyHeroIds.length > 0) {
       rParts.push(`急救 ${rPrev.criticalAllyHeroIds.length}残血`);
@@ -3744,12 +3799,12 @@ function drawLanternkeeperPredictabilityOverlay(view: SimWorldView, hero: UnitSt
       rParts.push(`驱散 ${rPrev.totalCleansableStatuses}控`);
     }
     if (rPrev.fortifiedTowerIds.length > 0) {
-      rParts.push(`护塔 ${rPrev.fortifiedTowerIds.length}座`);
+      rParts.push(`护塔 ${rPrev.fortifiedTowerIds.length}座(+${Math.round(rPrev.lv12TowerShieldAmount)})`);
     }
     drawOverlayPillLabel(
-      rPrev.canCast ? rParts.join(' · ') : 'R 未解锁/受控',
+      rParts.join(' · '),
       hero.pos.x,
-      hero.pos.y - hero.radius - 34,
+      clampLkPillY(hero.pos.y - hero.radius - 34),
       '#fff3b0',
       'rgba(253, 186, 116, 0.94)',
     );
@@ -3882,16 +3937,22 @@ function drawIronwallPredictabilityOverlay(view: SimWorldView, hero: UnitState):
     );
   } else if (hoveredSkill === 'W') {
     const wPrev = computeIronwallWPreview(hero, view.units);
-    const label = wPrev.sharedTowerPos
-      ? `自盾 +${Math.round(wPrev.selfShield)} · 护塔分盾 +${Math.round(wPrev.sharedTowerShield)}`
-      : `自盾 +${Math.round(wPrev.selfShield)} · ${wPrev.damageReductionPercent}%减伤（260码内无友塔）`;
+    const label = wPrev.blockedByControl
+      ? '受控中 · 无法施放'
+      : wPrev.sharedTowerPos
+        ? `自盾 +${Math.round(wPrev.selfShield)} · 护塔分盾 +${Math.round(wPrev.sharedTowerShield)}`
+        : `自盾 +${Math.round(wPrev.selfShield)} · ${wPrev.damageReductionPercent}%减伤（260码内无友塔）`;
     const wPillY = Math.max(camY - VIEW_H * 0.5 + 94, hero.pos.y - wPrev.shareRadius + 24);
     drawOverlayPillLabel(
       label,
       hero.pos.x,
       wPillY,
-      wPrev.sharedTowerPos ? '#c8f8ff' : '#f3d08a',
-      wPrev.sharedTowerPos ? 'rgba(142, 242, 255, 0.94)' : 'rgba(200, 155, 84, 0.9)',
+      wPrev.blockedByControl ? '#fca5a5' : wPrev.sharedTowerPos ? '#c8f8ff' : '#f3d08a',
+      wPrev.blockedByControl
+        ? 'rgba(239, 68, 68, 0.92)'
+        : wPrev.sharedTowerPos
+          ? 'rgba(142, 242, 255, 0.94)'
+          : 'rgba(200, 155, 84, 0.9)',
     );
   } else if (hoveredSkill === 'E') {
     const ePrev = computeIronwallEPreview(hero, view.units);
@@ -4427,6 +4488,7 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
   } else if (hoveredSkill === 'E') {
     const ePrev = computeDuskbellEPreview(hero, worldTarget, view.units);
     if (ePrev.unlocked && !ePrev.blockedByControl) {
+      const placedPills: Array<{ x: number; y: number }> = [];
       for (const priorityId of ePrev.priorityInterruptTargetIds) {
         const enemy = view.units.find((u) => u.id === priorityId && u.alive);
         if (!enemy) continue;
@@ -4436,10 +4498,17 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
             : enemy.minionArchetype === 'healer'
               ? '打断治疗'
               : '禁分裂';
+        let pillY = enemy.pos.y - enemy.radius - 26;
+        while (
+          placedPills.some((p) => Math.abs(p.x - enemy.pos.x) < 62 && Math.abs(p.y - pillY) < 20)
+        ) {
+          pillY -= 20;
+        }
+        placedPills.push({ x: enemy.pos.x, y: pillY });
         drawOverlayPillLabel(
           interruptTag,
           enemy.pos.x,
-          clampPillY(enemy.pos.y - enemy.radius - 26),
+          clampPillY(pillY),
           COLOR_AMBER_GOLD,
           'rgba(242, 184, 75, 0.92)',
         );

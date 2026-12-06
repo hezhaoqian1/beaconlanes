@@ -864,4 +864,66 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
     expect(h.damageLog.map((e) => e.targetId)).toEqual([10]);
     expect(h.zones[0]?.radius).toBe(LANTERNKEEPER_Q_RADIUS);
   });
+
+  it('Slice K1: splits unlocked/blockedByControl on Lanternkeeper Q/W/E/R previews and computes exact E expectedTotalDamage', () => {
+    const lv1 = createHeroUnit(1, 'lanternkeeper', 1, { x: 600, y: 1200 });
+    const qLv1 = computeLanternkeeperQPreview(lv1, [lv1], { x: 600, y: 1000 });
+    const wLv1 = computeLanternkeeperWPreview(lv1, [lv1]);
+    const eLv1 = computeLanternkeeperEPreview(lv1, [lv1], { x: 600, y: 900 });
+    const rLv1 = computeLanternkeeperRPreview(lv1, [lv1]);
+    expect(qLv1.blockedByControl).toBe(false);
+    expect(qLv1.canCast).toBe(true);
+    expect(wLv1.blockedByControl).toBe(false);
+    expect(wLv1.canCast).toBe(true);
+    expect(eLv1.unlocked).toBe(false);
+    expect(eLv1.blockedByControl).toBe(false);
+    expect(eLv1.canCast).toBe(false);
+    expect(eLv1.expectedTotalDamage).toBe(0);
+    expect(rLv1.unlocked).toBe(false);
+    expect(rLv1.blockedByControl).toBe(false);
+    expect(rLv1.canCast).toBe(false);
+
+    // Lv12 with AP=200 & beacon_censer: E total damage = 130 + 0.45*200 = 220; R baseEndHeal includes +22%, tower shield +11%
+    const lv12 = createHeroUnit(2, 'lanternkeeper', 12, { x: 600, y: 1200 });
+    lv12.abilityPower = 200;
+    lv12.items = ['beacon_censer'];
+    const eLv12 = computeLanternkeeperEPreview(lv12, [lv12], { x: 600, y: 900 });
+    expect(eLv12.unlocked).toBe(true);
+    expect(eLv12.blockedByControl).toBe(false);
+    expect(eLv12.canCast).toBe(true);
+    expect(eLv12.expectedTotalDamage).toBeCloseTo(220, 4);
+
+    const rLv12 = computeLanternkeeperRPreview(lv12, [lv12]);
+    expect(rLv12.unlocked).toBe(true);
+    expect(rLv12.blockedByControl).toBe(false);
+    expect(rLv12.canCast).toBe(true);
+    // (165 + 0.55 * 200) * 1.22 = 275 * 1.22 = 335.5
+    expect(rLv12.baseEndHeal).toBeCloseTo(335.5, 4);
+    // (210 + 0.52 * 200) * 1.11 = 314 * 1.11 = 348.54
+    expect(rLv12.lv12TowerShieldAmount).toBeCloseTo(348.54, 4);
+
+    // Stunned Lv12: unlocked stays true on E/R while blockedByControl=true & canCast=false on all 4 skills
+    const stunned: UnitState = {
+      ...lv12,
+      statuses: [{ id: 'st1', kind: 'stun', sourceId: 99, remainingTicks: 30, magnitude: 1 }],
+    };
+    expect(computeLanternkeeperQPreview(stunned, [stunned], { x: 600, y: 1000 })).toMatchObject({
+      blockedByControl: true,
+      canCast: false,
+    });
+    expect(computeLanternkeeperWPreview(stunned, [stunned])).toMatchObject({
+      blockedByControl: true,
+      canCast: false,
+    });
+    expect(computeLanternkeeperEPreview(stunned, [stunned], { x: 600, y: 900 })).toMatchObject({
+      unlocked: true,
+      blockedByControl: true,
+      canCast: false,
+    });
+    expect(computeLanternkeeperRPreview(stunned, [stunned])).toMatchObject({
+      unlocked: true,
+      blockedByControl: true,
+      canCast: false,
+    });
+  });
 });

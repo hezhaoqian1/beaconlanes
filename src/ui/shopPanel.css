@@ -969,6 +969,17 @@
   white-space: nowrap;
 }
 
+.bl-shop-card-inplace-tag {
+  padding: 0 4px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.35;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.65);
+  white-space: nowrap;
+}
+
 .bl-shop-badge--rebate {
   border-color: rgba(76, 232, 169, 0.72);
   background: rgba(76, 232, 169, 0.16);
