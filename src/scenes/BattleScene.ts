@@ -54,6 +54,7 @@ import {
 } from '../sim/core/persistence.ts';
 import { HERO_MAP } from '../data/heroes.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
+import { NIGHTSWALLOW_R_AIM_PICK_RADIUS } from '../sim/heroes/nightswallow.ts';
 import {
   SoundEngine,
   syncBattleMilestoneAudio,
@@ -416,6 +417,8 @@ export class BattleScene extends Phaser.Scene {
   private readonly announcedBeastIds = new Set<EntityId>();
   private readonly criticalAlertedTowerIds = new Set<EntityId>();
   private readonly suppressedUltHeroIdsScratch = new Set<EntityId>();
+  private readonly tickEventsScratch: SimEvent[] = [];
+  private readonly soundEventsScratch: SimEvent[] = [];
   private readonly windplumeHintsScratch = new Map<EntityId, WindplumeRenderHint>();
   private readonly windplumeHintEntryScratch: {
     shotsUntilPiercing: number;
@@ -451,6 +454,8 @@ export class BattleScene extends Phaser.Scene {
     cadenceByUnitId: this.cadenceHintsScratch,
     playerFocusTargetId: null,
   };
+  private heroHintsDirty = true;
+  private cachedHeroRenderHints: HeroRenderHints | null = null;
   private cachedPlayerHeroIdx = -1;
   private lastIntelWavePhaseKey = '';
   private cachedUpcomingWaveIntel: UpcomingWaveIntel | null = null;
@@ -513,6 +518,10 @@ export class BattleScene extends Phaser.Scene {
     this.prevPlayerUltCdTicks = 0;
     this.prevAltarContested = false;
     this.criticalAlertedTowerIds.clear();
+    this.tickEventsScratch.length = 0;
+    this.soundEventsScratch.length = 0;
+    this.heroHintsDirty = true;
+    this.cachedHeroRenderHints = null;
     this.hoveredSkill = null;
     this.activeCastPreviewSlot = null;
     this.activeCastPreviewTimer = 0;
@@ -695,6 +704,9 @@ export class BattleScene extends Phaser.Scene {
     this.hud.setAltarView?.(altarView);
     const openingUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
+    this.syncPlayerItemPassivesHud(this.latestView);
+    this.cachedHeroRenderHints = this.collectHeroRenderHints(this.latestView);
+    this.heroHintsDirty = false;
     this.doctrineChooser?.sync(
       this.latestView.doctrines,
       false,
@@ -702,14 +714,14 @@ export class BattleScene extends Phaser.Scene {
       this.getActiveMainBuildPathId(),
       this.latestView,
     );
-    this.hud.update(this.latestView, [], this.getCameraViewportRect());
+    this.hud.update(this.latestView, this.tickEventsScratch, this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
-      [],
+      this.tickEventsScratch,
       0,
       null,
       this.hud.getOnboardingWorldCue?.() ?? null,
-      this.collectHeroRenderHints(this.latestView),
+      this.cachedHeroRenderHints,
       altarView,
       openingUpcomingIntel,
     );
@@ -732,7 +744,9 @@ export class BattleScene extends Phaser.Scene {
 
     this.syncMovementInput();
 
-    const tickEvents: SimEvent[] = [];
+    const tickEvents = this.tickEventsScratch;
+    tickEvents.length = 0;
+    this.soundEventsScratch.length = 0;
     let steps = 0;
     while (this.accumulator >= SIM_DT && steps < MAX_STEPS_PER_FRAME) {
       this.accumulator -= SIM_DT;
@@ -769,17 +783,24 @@ export class BattleScene extends Phaser.Scene {
     }
 
     if (tickEvents.length > 0) {
-      const soundEvents =
-        this.suppressedUltHeroIdsScratch.size > 0
-          ? tickEvents.filter(
-              (ev) =>
-                !(
-                  ev.type === 'skill_cast' &&
-                  ev.slot === 'R' &&
-                  this.suppressedUltHeroIdsScratch.has(ev.heroId)
-                ),
+      let soundEvents: readonly SimEvent[] = tickEvents;
+      if (this.suppressedUltHeroIdsScratch.size > 0) {
+        const filtered = this.soundEventsScratch;
+        filtered.length = 0;
+        for (let i = 0; i < tickEvents.length; i++) {
+          const ev = tickEvents[i];
+          if (
+            !(
+              ev.type === 'skill_cast' &&
+              ev.slot === 'R' &&
+              this.suppressedUltHeroIdsScratch.has(ev.heroId)
             )
-          : tickEvents;
+          ) {
+            filtered.push(ev);
+          }
+        }
+        soundEvents = filtered;
+      }
       if (soundEvents.length > 0) {
         this.soundEngine.processEvents(soundEvents, this.latestView.playerHeroId);
       }
@@ -872,8 +893,12 @@ export class BattleScene extends Phaser.Scene {
     }
     this.hud.setAltarView?.(altarView);
     const upcomingIntel = this.syncUpcomingWaveIntel(this.latestView);
-    this.syncPlayerSkillOverrides(this.latestView);
-    this.syncPlayerItemPassivesHud(this.latestView);
+    if (steps > 0 || this.heroHintsDirty) {
+      this.syncPlayerSkillOverrides(this.latestView);
+      this.syncPlayerItemPassivesHud(this.latestView);
+      this.cachedHeroRenderHints = this.collectHeroRenderHints(this.latestView);
+      this.heroHintsDirty = false;
+    }
     this.doctrineChooser?.sync(
       this.latestView.doctrines,
       !this.paused && !this.prepCamp.isOpen() && this.latestView.phase === 'prep',
@@ -891,7 +916,7 @@ export class BattleScene extends Phaser.Scene {
       frameDt,
       aimPreview,
       onboardingCue,
-      this.collectHeroRenderHints(this.latestView),
+      this.cachedHeroRenderHints,
       altarView,
       upcomingIntel,
     );
@@ -967,11 +992,15 @@ export class BattleScene extends Phaser.Scene {
     this.announcedBeastIds.clear();
     this.criticalAlertedTowerIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
+    this.tickEventsScratch.length = 0;
+    this.soundEventsScratch.length = 0;
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
     this.heroRenderHintsScratch.playerFocusTargetId = null;
+    this.heroHintsDirty = true;
+    this.cachedHeroRenderHints = null;
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;
@@ -1070,6 +1099,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private syncHeroSkillMetadata(playerHeroId: HeroId): void {
+    this.heroHintsDirty = true;
     const def = this.heroSystem?.hooks.getHeroDefinition?.(playerHeroId);
     if (!def) {
       this.activeSkillAimMeta = { ...M0_SKILL_AIM_META };
@@ -1101,6 +1131,7 @@ export class BattleScene extends Phaser.Scene {
         color: def.accentColor,
         targetType: sk.targetType,
         disengageAwayFromEnemy: sk.id === 'windplume_w',
+        // Note: nightswallow_r is conditionally root-blocked in getSkillCastRejectReason when target exceeds melee reach
         blockedByRoot:
           sk.id === 'ironwall_q' ||
           sk.id === 'windplume_w' ||
@@ -1163,12 +1194,18 @@ export class BattleScene extends Phaser.Scene {
       : keepSeed
         ? this.currentSeed
         : nextDeterministicSeed(this.currentSeed);
+    this.tickEventsScratch.length = 0;
+    this.soundEventsScratch.length = 0;
+    this.heroHintsDirty = true;
+    this.cachedHeroRenderHints = null;
     this.startWorld(retrySeed);
     const altarView = this.getLiveAltarView();
     this.hud.setAltarView?.(altarView);
     const retryUpcomingIntel = this.syncUpcomingWaveIntel(this.latestView, true);
     this.syncPlayerSkillOverrides(this.latestView);
     this.syncPlayerItemPassivesHud(this.latestView);
+    this.cachedHeroRenderHints = this.collectHeroRenderHints(this.latestView);
+    this.heroHintsDirty = false;
     this.doctrineChooser?.sync(
       this.latestView.doctrines,
       false,
@@ -1176,14 +1213,14 @@ export class BattleScene extends Phaser.Scene {
       this.getActiveMainBuildPathId(),
       this.latestView,
     );
-    this.hud.update(this.latestView, [], this.getCameraViewportRect());
+    this.hud.update(this.latestView, this.tickEventsScratch, this.getCameraViewportRect());
     this.battlefieldRenderer.render(
       this.latestView,
-      [],
+      this.tickEventsScratch,
       0,
       null,
       this.hud.getOnboardingWorldCue?.() ?? null,
-      this.collectHeroRenderHints(this.latestView),
+      this.cachedHeroRenderHints,
       altarView,
       retryUpcomingIntel,
     );
@@ -1855,6 +1892,7 @@ export class BattleScene extends Phaser.Scene {
         targetPos: worldPos,
       });
     }
+    this.heroHintsDirty = true;
   }
 
   private handleKeyDown(event: KeyboardEvent): void {
@@ -2061,6 +2099,19 @@ export class BattleScene extends Phaser.Scene {
       previewTargetPos = targetPos;
     }
 
+    const rejectReason = this.getSkillCastRejectReason(
+      hero,
+      slot,
+      aimMeta,
+      this.latestView,
+      targetId,
+      targetPos,
+    );
+    if (rejectReason === 'root') {
+      this.hud?.flashSkillCastRejected?.(slot, rejectReason);
+      return;
+    }
+
     this.world.enqueueCommand({
       type: 'cast_skill',
       heroId: hero.id,
@@ -2068,9 +2119,9 @@ export class BattleScene extends Phaser.Scene {
       ...(targetPos !== undefined ? { targetPos } : {}),
       ...(targetId !== undefined ? { targetId } : {}),
     });
+    this.heroHintsDirty = true;
 
     // Only flash ground cast telegraph when the skill is genuinely castable (unlocked, off CD, enough mana, not hard-CC'd)
-    const rejectReason = this.getSkillCastRejectReason(hero, slot);
     if (rejectReason === null) {
       this.activeCastPreviewSlot = slot;
       this.activeCastPreviewTimer = CAST_PREVIEW_DURATION;
@@ -2083,11 +2134,14 @@ export class BattleScene extends Phaser.Scene {
   private getSkillCastRejectReason(
     hero: UnitState,
     slot: SkillSlot,
+    aimMeta: SkillAimMeta = this.activeSkillAimMeta[slot],
+    view: SimWorldView = this.latestView,
+    targetId?: EntityId,
+    targetPos?: Vec2,
   ): SkillCastRejectReason | null {
     if (!hero.alive) {
       return 'fallen';
     }
-    const aimMeta = this.activeSkillAimMeta[slot];
     if (hero.skillRanks) {
       if ((hero.skillRanks[slot] ?? 0) <= 0) {
         return 'locked';
@@ -2122,6 +2176,13 @@ export class BattleScene extends Phaser.Scene {
     if (hasRoot && aimMeta.blockedByRoot && !tidebreakerQ2Free) {
       return 'root';
     }
+    if (
+      hasRoot &&
+      aimMeta.skillId === 'nightswallow_r' &&
+      this.isRootedNightswallowRBlocked(hero, aimMeta, view, targetId, targetPos)
+    ) {
+      return 'root';
+    }
     if (!tidebreakerQ2Free && (hero.skillCooldownTicks?.[slot] ?? 0) > 0) {
       return 'cd';
     }
@@ -2143,6 +2204,90 @@ export class BattleScene extends Phaser.Scene {
       return 'oom';
     }
     return null;
+  }
+
+  private isRootedNightswallowRBlocked(
+    hero: UnitState,
+    aimMeta: SkillAimMeta,
+    view: SimWorldView | undefined,
+    targetId?: EntityId,
+    targetPos?: Vec2,
+  ): boolean {
+    const units = view?.units;
+    if (!units || units.length === 0) {
+      return true;
+    }
+    const attackRange = Number.isFinite(hero.attackRange) ? Math.max(0, hero.attackRange) : 0;
+    const maxRRange = Number.isFinite(aimMeta.range) ? aimMeta.range : 380;
+
+    // 1. Explicit targetId takes precedence when it refers to a valid living hostile unit
+    let resolvedTarget: UnitState | null = null;
+    if (targetId !== undefined) {
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (
+          u.id === targetId &&
+          u.alive &&
+          Number.isFinite(u.hp) &&
+          u.hp > 0 &&
+          u.team !== hero.team
+        ) {
+          resolvedTarget = u;
+          break;
+        }
+      }
+    }
+
+    // 2. Otherwise resolve via targetPos matching BattleScene unit-target + Nightswallow R cursor pick radius
+    if (
+      resolvedTarget === null &&
+      targetPos !== undefined &&
+      Number.isFinite(targetPos.x) &&
+      Number.isFinite(targetPos.y)
+    ) {
+      const pickRadius = Math.max(CLICK_ASSIST_PADDING, NIGHTSWALLOW_R_AIM_PICK_RADIUS);
+      let bestCursorDist = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (!u.alive || !Number.isFinite(u.hp) || u.hp <= 0 || u.team === hero.team) {
+          continue;
+        }
+        const heroDist = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
+        if (heroDist > maxRRange + u.radius + 1e-6) {
+          continue;
+        }
+        const cursorDist = Math.hypot(u.pos.x - targetPos.x, u.pos.y - targetPos.y);
+        if (cursorDist > pickRadius + u.radius) {
+          continue;
+        }
+        if (
+          resolvedTarget === null ||
+          cursorDist < bestCursorDist - 1e-4 ||
+          (Math.abs(cursorDist - bestCursorDist) <= 1e-4 && u.id < resolvedTarget.id)
+        ) {
+          bestCursorDist = cursorDist;
+          resolvedTarget = u;
+        }
+      }
+    }
+
+    if (resolvedTarget !== null) {
+      const dist = Math.hypot(resolvedTarget.pos.x - hero.pos.x, resolvedTarget.pos.y - hero.pos.y);
+      return !Number.isFinite(dist) || dist > attackRange + resolvedTarget.radius + 1e-6;
+    }
+
+    // 3. No target resolved: reject as 'root' unless a living hostile target already stands within melee reach
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (!u.alive || !Number.isFinite(u.hp) || u.hp <= 0 || u.team === hero.team) {
+        continue;
+      }
+      const dist = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
+      if (Number.isFinite(dist) && dist <= attackRange + u.radius + 1e-6) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private resolveAutoSkillTarget(
@@ -2338,6 +2483,7 @@ export class BattleScene extends Phaser.Scene {
         heroId: this.latestView.playerHeroId,
         itemId,
       });
+      this.heroHintsDirty = true;
     }
   }
 
@@ -2352,6 +2498,7 @@ export class BattleScene extends Phaser.Scene {
         heroId: this.latestView.playerHeroId,
         slotIndex,
       });
+      this.heroHintsDirty = true;
     }
   }
 
@@ -2448,6 +2595,7 @@ export class BattleScene extends Phaser.Scene {
     }
     this.soundEngine.unlock();
     this.world.enqueueCommand({ type: 'select_doctrine', doctrineId });
+    this.heroHintsDirty = true;
   }
 
   private setPaused(paused: boolean): void {
@@ -2718,11 +2866,15 @@ export class BattleScene extends Phaser.Scene {
     this.announcedBeastIds.clear();
     this.criticalAlertedTowerIds.clear();
     this.suppressedUltHeroIdsScratch.clear();
+    this.tickEventsScratch.length = 0;
+    this.soundEventsScratch.length = 0;
     this.windplumeHintsScratch.clear();
     this.wayweaverHintsScratch.clear();
     this.starsparkBurnStacksScratch.clear();
     this.cadenceHintsScratch.clear();
     this.heroRenderHintsScratch.playerFocusTargetId = null;
+    this.heroHintsDirty = true;
+    this.cachedHeroRenderHints = null;
     this.cachedPlayerHeroIdx = -1;
     this.lastIntelWavePhaseKey = '';
     this.cachedUpcomingWaveIntel = null;

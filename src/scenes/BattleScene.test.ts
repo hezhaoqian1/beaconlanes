@@ -21,7 +21,7 @@ import {
   type MatchRecordOutcome,
   type StorageLike,
 } from '../sim/core/persistence.ts';
-import { createHeroSystem } from '../sim/heroes/hooks.ts';
+import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
 
 vi.mock('phaser', () => ({
   default: {
@@ -3482,5 +3482,326 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     syncPacing.call(harness.scene, combinedView, baseAltar);
     expect(postCleanupAlerts).toHaveLength(0);
     expect(internal.prevAltarContested).toBe(false);
+  });
+
+  it('[R12-P1] enforces rooted Nightswallow R melee-reach reject parity with nightswallow.ts (rejects 250px without preview/enqueue, allows melee reach)', () => {
+    const harness = createSceneHarness(['nightswallow', 'ironwall', 'starspark'], 20261312);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const buildPreview = internal.buildAimPreview as () => unknown;
+    const getRejectReason = internal.getSkillCastRejectReason as (
+      hero: UnitState,
+      slot: SkillSlot,
+      aimMeta?: unknown,
+      view?: SimWorldView,
+      targetId?: number,
+      targetPos?: Vec2,
+    ) => SkillCastRejectReason | null;
+
+    const rejected: Array<{ slot: SkillSlot; reason: SkillCastRejectReason }> = [];
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      flashSkillCastRejected: (slot: SkillSlot, reason: SkillCastRejectReason) => {
+        rejected.push({ slot, reason });
+      },
+    };
+
+    // Enter Wave 1 and wait until at least 2 living enemy minions have spawned
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    let liveEnemies: UnitState[] = [];
+    for (let i = 0; i < 90 && liveEnemies.length < 2; i++) {
+      harness.world.step();
+      const allUnits = (harness.world as unknown as { units: UnitState[] }).units;
+      liveEnemies = allUnits.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+    }
+    expect(liveEnemies.length).toBeGreaterThanOrEqual(2);
+
+    const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+    const liveHero = liveUnits.find(
+      (u) => u.id === harness.world.getReadOnlyWorldView().playerHeroId,
+    )!;
+    expect(liveHero.heroId).toBe('nightswallow');
+
+    // Keep test geometry deterministic: disable extra enemies & park companions far away
+    const farEnemy = liveEnemies[0];
+    const meleeEnemy = liveEnemies[1];
+    for (let i = 0; i < liveUnits.length; i++) {
+      const u = liveUnits[i];
+      if (u.team === 'enemy' && u.id !== farEnemy.id && u.id !== meleeEnemy.id) {
+        u.alive = false;
+        u.hp = 0;
+      } else if (u.kind === 'hero' && u.id !== liveHero.id) {
+        u.pos.x = 200;
+        u.pos.y = 1650;
+        u.attackDamage = 0;
+      }
+    }
+
+    // Level Nightswallow to Lv.6 with R unlocked, off CD, full mana, and rooted
+    liveHero.level = 6;
+    liveHero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+    liveHero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    liveHero.mana = liveHero.maxMana;
+    liveHero.pos.x = 600;
+    liveHero.pos.y = 900;
+    liveHero.statuses = [
+      {
+        id: 'r12-root',
+        kind: 'root',
+        sourceId: 9999,
+        remainingTicks: 180,
+        magnitude: 1,
+      },
+    ];
+
+    // Place farEnemy at 250px (> attackRange + radius, <= 380px) and keep meleeEnemy dead first
+    farEnemy.pos.x = 600;
+    farEnemy.pos.y = 650;
+    farEnemy.moveSpeed = 0;
+    farEnemy.attackDamage = 0;
+    farEnemy.hp = 5000;
+    farEnemy.maxHp = 5000;
+    meleeEnemy.alive = false;
+    meleeEnemy.hp = 0;
+
+    const farDist = Math.hypot(farEnemy.pos.x - liveHero.pos.x, farEnemy.pos.y - liveHero.pos.y);
+    expect(farDist).toBe(250);
+    expect(farDist).toBeGreaterThan(liveHero.attackRange + farEnemy.radius);
+    expect(farDist).toBeLessThanOrEqual(380);
+
+    internal.latestView = harness.world.getReadOnlyWorldView();
+
+    // 1. Keyboard R targeting 250px enemy while rooted -> flashes 'root', NO ground preview, NO enqueued cast_skill
+    harness.setHasPointerMoved(true);
+    harness.pointerWorld.x = farEnemy.pos.x;
+    harness.pointerWorld.y = farEnemy.pos.y;
+    internal.activeCastPreviewSlot = null;
+    internal.activeCastPreviewTimer = 0;
+    rejected.length = 0;
+    harness.enqueuedCommands.length = 0;
+
+    harness.castSkill('R', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'R', reason: 'root' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+    expect(harness.enqueuedCommands).toHaveLength(0);
+
+    // 2. Cursor outside 46px click-assist (so targetId is omitted) but inside 80px R pick radius,
+    //    and HUD auto-target click BOTH reject with 'root' without flashing preview or enqueueing
+    harness.pointerWorld.x = farEnemy.pos.x + 46 + farEnemy.radius + 10;
+    harness.pointerWorld.y = farEnemy.pos.y;
+    rejected.length = 0;
+    harness.enqueuedCommands.length = 0;
+    harness.castSkill('R', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'R', reason: 'root' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+    expect(harness.enqueuedCommands).toHaveLength(0);
+
+    rejected.length = 0;
+    harness.enqueuedCommands.length = 0;
+    harness.castSkill('R', 'hud');
+    expect(rejected).toEqual([{ slot: 'R', reason: 'root' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+    expect(harness.enqueuedCommands).toHaveLength(0);
+
+    // Backward-compatible 2-arg call with no enemy in melee reach returns 'root'
+    expect(getRejectReason.call(harness.scene, liveHero, 'R')).toBe('root');
+
+    // 3. Revive meleeEnemy within melee reach (70px <= attackRange + radius) alongside the 250px farEnemy:
+    //    - Targeting the 250px enemy STILL rejects with 'root' and skips enqueue
+    //    - Direct 2-arg call now sees a living hostile within melee reach and returns null
+    meleeEnemy.alive = true;
+    meleeEnemy.hp = 5000;
+    meleeEnemy.maxHp = 5000;
+    meleeEnemy.moveSpeed = 0;
+    meleeEnemy.attackDamage = 0;
+    meleeEnemy.pos.x = 600;
+    meleeEnemy.pos.y = 830;
+    const meleeDist = Math.hypot(
+      meleeEnemy.pos.x - liveHero.pos.x,
+      meleeEnemy.pos.y - liveHero.pos.y,
+    );
+    expect(meleeDist).toBe(70);
+    expect(meleeDist).toBeLessThanOrEqual(liveHero.attackRange + meleeEnemy.radius);
+
+    harness.pointerWorld.x = farEnemy.pos.x;
+    harness.pointerWorld.y = farEnemy.pos.y;
+    rejected.length = 0;
+    harness.enqueuedCommands.length = 0;
+    harness.castSkill('R', 'keyboard');
+    expect(rejected).toEqual([{ slot: 'R', reason: 'root' }]);
+    expect(buildPreview.call(harness.scene)).toBeNull();
+    expect(harness.enqueuedCommands).toHaveLength(0);
+    expect(getRejectReason.call(harness.scene, liveHero, 'R')).toBeNull();
+
+    // 4. Targeting the melee-reach enemy while rooted succeeds cleanly (no 'root' reject, enqueues & executes in-place in SimWorld)
+    harness.pointerWorld.x = meleeEnemy.pos.x;
+    harness.pointerWorld.y = meleeEnemy.pos.y;
+    rejected.length = 0;
+    harness.enqueuedCommands.length = 0;
+    harness.castSkill('R', 'keyboard');
+    expect(rejected).toEqual([]);
+    expect(buildPreview.call(harness.scene)).not.toBeNull();
+    const rCmd = harness.enqueuedCommands.find(
+      (c): c is Extract<SimCommand, { type: 'cast_skill' }> =>
+        c.type === 'cast_skill' && c.slot === 'R',
+    );
+    expect(rCmd).toBeDefined();
+    expect(rCmd!.targetId).toBe(meleeEnemy.id);
+
+    const meleeHpBefore = meleeEnemy.hp;
+    const stepEvents = harness.world.step();
+    expect(
+      stepEvents.some(
+        (ev) => ev.type === 'skill_cast' && ev.heroId === liveHero.id && ev.slot === 'R',
+      ),
+    ).toBe(true);
+    expect(meleeEnemy.hp).toBeLessThan(meleeHpBefore - 100);
+    // Rooted R executes in place without dashing behind the target
+    expect(liveHero.pos.x).toBeCloseTo(600, 1);
+    expect(liveHero.pos.y).toBeCloseTo(900, 1);
+  });
+
+  it('[R12-P2] reuses tickEventsScratch across updates and gates hero render hints & item passives sync on steps > 0 or dirty/restart', () => {
+    const harness = createSceneHarness(['starspark', 'ironwall', 'windplume'], 20261313);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    internal.currentMode = 'standard_three_lane';
+    internal.currentMapId = 'three_lane';
+    internal.currentDifficulty = 'normal';
+    internal.currentMutator = 'none';
+    internal.currentSeed = 20261313;
+    internal.dailyChallengeDateKey = null;
+    internal.preferredHeroId = 'starspark';
+    (internal.cameras as { main: Record<string, unknown> }).main.setZoom = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.setBounds = () => {};
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomX = 0.86;
+    (internal.cameras as { main: Record<string, unknown> }).main.zoomY = 0.86;
+
+    // Equip an item on player Starspark so syncPlayerItemPassivesHud exercises getItemPassivesSnapshot
+    const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+    const livePlayer = liveUnits.find(
+      (u) => u.id === harness.world.getReadOnlyWorldView().playerHeroId,
+    )!;
+    livePlayer.items = ['ember_heart'];
+
+    const observedHudEvents: unknown[] = [];
+    const observedRenderEvents: unknown[] = [];
+    const observedRenderHints: unknown[] = [];
+    internal.hud = {
+      ...(internal.hud as Record<string, unknown>),
+      setItemPassivesSnapshot: () => {},
+      update: (_view: unknown, events: unknown) => {
+        observedHudEvents.push(events);
+      },
+      destroy: () => {},
+    };
+    internal.battlefieldRenderer = {
+      reset: () => {},
+      render: (
+        _view: unknown,
+        events: unknown,
+        _dt: number,
+        _aim: unknown,
+        _onb: unknown,
+        hints: unknown,
+      ) => {
+        observedRenderEvents.push(events);
+        observedRenderHints.push(hints);
+      },
+      destroy: () => {},
+    };
+
+    const initialHeroSystem = internal.heroSystem as HeroSystem;
+    const collectHintsSpy = vi.spyOn(
+      harness.scene as unknown as { collectHeroRenderHints: (v: SimWorldView) => unknown },
+      'collectHeroRenderHints',
+    );
+    const syncItemPassivesSpy = vi.spyOn(
+      harness.scene as unknown as { syncPlayerItemPassivesHud: (v: SimWorldView) => void },
+      'syncPlayerItemPassivesHud',
+    );
+    const starsparkSnapSpy = vi.spyOn(initialHeroSystem, 'getStarsparkSnapshot');
+    const itemPassivesSnapSpy = vi.spyOn(initialHeroSystem, 'getItemPassivesSnapshot');
+    const scratchEventsRef = internal.tickEventsScratch;
+    const scratchHintsRef = internal.heroRenderHintsScratch;
+
+    // 1. First frame (even with steps === 0) populates initial hints & item passives because heroHintsDirty starts true
+    expect(internal.heroHintsDirty).toBe(true);
+    harness.updateFrame(0);
+    expect(internal.heroHintsDirty).toBe(false);
+    expect(collectHintsSpy).toHaveBeenCalledTimes(1);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(1);
+    expect(starsparkSnapSpy).toHaveBeenCalledTimes(1);
+    expect(itemPassivesSnapSpy).toHaveBeenCalledTimes(1);
+    expect(observedRenderHints[0]).toBe(scratchHintsRef);
+    expect(observedHudEvents[0]).toBe(scratchEventsRef);
+    expect(observedRenderEvents[0]).toBe(scratchEventsRef);
+
+    // 2. Subsequent steps === 0 render-only frames (3 x 4ms = 12ms < SIM_DT) reuse tickEventsScratch & cached hints with 0 snapshot calls
+    for (let i = 0; i < 3; i++) {
+      harness.updateFrame(4);
+    }
+    expect(collectHintsSpy).toHaveBeenCalledTimes(1);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(1);
+    expect(starsparkSnapSpy).toHaveBeenCalledTimes(1);
+    expect(itemPassivesSnapSpy).toHaveBeenCalledTimes(1);
+    expect(observedRenderHints).toHaveLength(4);
+    for (let i = 0; i < observedRenderHints.length; i++) {
+      expect(observedRenderHints[i]).toBe(scratchHintsRef);
+      expect(observedHudEvents[i]).toBe(scratchEventsRef);
+      expect(observedRenderEvents[i]).toBe(scratchEventsRef);
+    }
+
+    // 3. Stepping frame (steps > 0) refreshes hints, Starspark snapshot, and item passives immediately while still reusing tickEventsScratch
+    harness.updateFrame(17);
+    expect(collectHintsSpy).toHaveBeenCalledTimes(2);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(2);
+    expect(starsparkSnapSpy).toHaveBeenCalledTimes(2);
+    expect(itemPassivesSnapSpy).toHaveBeenCalledTimes(2);
+    expect(observedHudEvents[observedHudEvents.length - 1]).toBe(scratchEventsRef);
+    expect(observedRenderEvents[observedRenderEvents.length - 1]).toBe(scratchEventsRef);
+    expect(observedRenderHints[observedRenderHints.length - 1]).toBe(scratchHintsRef);
+
+    // 4. Another render-only frame (steps === 0) skips redundant sync again
+    internal.accumulator = 0;
+    harness.updateFrame(4);
+    expect(collectHintsSpy).toHaveBeenCalledTimes(2);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(2);
+    expect(starsparkSnapSpy).toHaveBeenCalledTimes(2);
+    expect(itemPassivesSnapSpy).toHaveBeenCalledTimes(2);
+
+    // 5. restartBattle immediately refreshes frame 0 hints & item passives and clears tickEventsScratch
+    const restartBattle = internal.restartBattle as (keepSeed?: boolean) => void;
+    restartBattle.call(harness.scene, true);
+    expect(collectHintsSpy).toHaveBeenCalledTimes(3);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(3);
+    expect((internal.tickEventsScratch as unknown[]).length).toBe(0);
+    expect(internal.heroHintsDirty).toBe(false);
+    expect(observedRenderHints[observedRenderHints.length - 1]).toBe(scratchHintsRef);
+
+    const restartedHeroSystem = internal.heroSystem as HeroSystem;
+    const restartedStarsparkSpy = vi.spyOn(restartedHeroSystem, 'getStarsparkSnapshot');
+
+    // Render-only frame right after restart skips redundant sync; next sim tick refreshes immediately
+    harness.updateFrame(4);
+    expect(collectHintsSpy).toHaveBeenCalledTimes(3);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(3);
+    expect(restartedStarsparkSpy).toHaveBeenCalledTimes(0);
+
+    harness.updateFrame(17);
+    expect(collectHintsSpy).toHaveBeenCalledTimes(4);
+    expect(syncItemPassivesSpy).toHaveBeenCalledTimes(4);
+    expect(restartedStarsparkSpy).toHaveBeenCalledTimes(1);
+
+    // 6. cleanup clears tickEventsScratch and resets dirty/cached hint state
+    internal.input = { activePointer: { x: 0, y: 0 }, off: () => {} };
+    internal.scale = { off: () => {} };
+    internal.prepCamp = { ...(internal.prepCamp as Record<string, unknown>), destroy: () => {} };
+    internal.soundEngine = {
+      ...(internal.soundEngine as Record<string, unknown>),
+      dispose: () => {},
+    };
+    (internal.cleanup as () => void).call(harness.scene);
+    expect((internal.tickEventsScratch as unknown[]).length).toBe(0);
+    expect(internal.heroHintsDirty).toBe(true);
+    expect(internal.cachedHeroRenderHints).toBeNull();
   });
 });
