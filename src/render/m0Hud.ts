@@ -289,6 +289,7 @@ const TIER_SHORT_LABELS: Readonly<Record<TowerTier, string>> = {
   wall: '墙',
   inner: '内',
 };
+const TOWER_TITLE_THROTTLE_TICKS = 15;
 
 const DEFAULT_SKILLS: readonly SkillCardSpec[] = [
   { slot: 'Q', name: '星弧斩', manaCost: 35, fallbackCooldownSec: 4.5 },
@@ -468,6 +469,7 @@ const STYLE_ELEMENT_ID = 'bl-m0-hud-styles';
 let activeHudCount = 0;
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   if (value < min) return min;
   if (value > max) return max;
   return value;
@@ -3189,9 +3191,23 @@ interface TowerCellRefs {
   towerId: EntityId | null;
   towerPos: Vec2 | null;
   canRebuildNow: boolean;
-  lastStateKey: string;
+  lastVisualCode: number;
+  lastClassCode: number;
   lastText: string;
   lastTitle: string;
+  lastTitleMode: number;
+  lastTitleTowerId: EntityId | null;
+  lastTitleName: string;
+  lastTitleLv: number;
+  lastTitlePct: number;
+  lastTitleHp: number;
+  lastTitleMaxHp: number;
+  lastTitleShield: number;
+  lastTitleShieldVisible: boolean;
+  lastTitleTick: number;
+  lastTitleWavesLeft: number;
+  lastTitleRuinedFlags: number;
+  lastTitleLeakCount: number;
   lastPct: number;
 }
 
@@ -3281,7 +3297,7 @@ export class M0Hud {
   private readonly towerRows: Record<LaneId, HTMLDivElement>;
   private readonly towerLaneTags: Record<LaneId, HTMLSpanElement>;
   private readonly towerCells: Record<LaneId, Record<TowerTier, TowerCellRefs>>;
-  private readonly towerByKey = new Map<string, UnitState>();
+  private readonly towerMatrixUnitsScratch: (UnitState | null)[] = new Array(9).fill(null);
   private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
   private readonly lastLanePillPressure: Record<LaneId, boolean> = {
     left: false,
@@ -3388,7 +3404,22 @@ export class M0Hud {
   private readonly bossHpFillEl: HTMLDivElement;
   private readonly bossShieldFillEl: HTMLDivElement;
   private currentBossLane: LaneId | null = null;
-  private lastBossBarKey = '';
+  private lastBossVisible: boolean | null = null;
+  private lastBossShielded: boolean | null = null;
+  private lastBossNameShielded: boolean | null = null;
+  private lastBossId: EntityId | null = null;
+  private lastBossRawName = '';
+  private lastBossLaneTag = '';
+  private lastBossHp = -1;
+  private lastBossMaxHp = -1;
+  private lastBossShield = -1;
+  private lastBossHpPctQ = -1;
+  private lastBossShieldPctQ = -1;
+  private lastBossName = '';
+  private lastBossMeta = '';
+  private lastBossHpWidth = '';
+  private lastBossShieldLeft = '';
+  private lastBossShieldWidth = '';
 
   private readonly prepIntelEl: HTMLDivElement;
   private readonly prepIntelTitleEl: HTMLSpanElement;
@@ -3864,9 +3895,23 @@ export class M0Hud {
           towerId: null,
           towerPos: null,
           canRebuildNow: false,
-          lastStateKey: '',
+          lastVisualCode: -1,
+          lastClassCode: -1,
           lastText: TIER_SHORT_LABELS[tier],
           lastTitle: '',
+          lastTitleMode: -1,
+          lastTitleTowerId: null,
+          lastTitleName: '',
+          lastTitleLv: 0,
+          lastTitlePct: -1,
+          lastTitleHp: -1,
+          lastTitleMaxHp: -1,
+          lastTitleShield: -1,
+          lastTitleShieldVisible: false,
+          lastTitleTick: -99999,
+          lastTitleWavesLeft: -1,
+          lastTitleRuinedFlags: -1,
+          lastTitleLeakCount: -1,
           lastPct: 100,
         };
         this.bindListener(cell, 'click', () => {
@@ -4894,6 +4939,8 @@ export class M0Hud {
       this.playerStatusPills[i].title = '';
     }
     resetLaneAlertTracker(this.laneAlertTracker);
+    this.towerMatrixUnitsScratch.fill(null);
+    this.lastTowerSummaryText = '';
     for (let l = 0; l < ALL_LANES.length; l++) {
       const lane = ALL_LANES[l];
       this.towerLaneTags[lane].classList.remove('is-leaking');
@@ -4906,12 +4953,35 @@ export class M0Hud {
       this.prevLeakingByLane[lane] = false;
       this.lastLeakAlertTickByLane[lane] = -99999;
       for (let t = 0; t < TOWER_TIERS.length; t++) {
-        const cellRef = this.towerCells[lane][TOWER_TIERS[t]];
+        const tier = TOWER_TIERS[t];
+        const cellRef = this.towerCells[lane][tier];
         cellRef.towerId = null;
         cellRef.towerPos = null;
         cellRef.canRebuildNow = false;
-        cellRef.lastStateKey = '';
+        cellRef.lastVisualCode = -1;
+        cellRef.lastClassCode = -1;
+        cellRef.lastTitleMode = -1;
+        cellRef.lastTitleTowerId = null;
+        cellRef.lastTitleName = '';
+        cellRef.lastTitleLv = 0;
+        cellRef.lastTitlePct = -1;
+        cellRef.lastTitleHp = -1;
+        cellRef.lastTitleMaxHp = -1;
+        cellRef.lastTitleShield = -1;
+        cellRef.lastTitleShieldVisible = false;
+        cellRef.lastTitleTick = -99999;
+        cellRef.lastTitleWavesLeft = -1;
+        cellRef.lastTitleRuinedFlags = -1;
+        cellRef.lastTitleLeakCount = -1;
+        cellRef.lastTitle = '';
+        cellRef.cell.title = '';
+        cellRef.lastPct = 100;
+        cellRef.fill.style.width = '100%';
+        cellRef.fill.classList.remove('is-warn', 'is-low', 'is-building');
+        cellRef.lastText = TIER_SHORT_LABELS[tier];
+        cellRef.text.textContent = TIER_SHORT_LABELS[tier];
         cellRef.cell.classList.remove(
+          'is-hidden',
           'is-ruined',
           'is-rebuildable',
           'is-affordable',
@@ -4992,7 +5062,22 @@ export class M0Hud {
     );
     this.bossBarEl.classList.remove('is-visible', 'is-shielded');
     this.currentBossLane = null;
-    this.lastBossBarKey = '';
+    this.lastBossVisible = null;
+    this.lastBossShielded = null;
+    this.lastBossNameShielded = null;
+    this.lastBossId = null;
+    this.lastBossRawName = '';
+    this.lastBossLaneTag = '';
+    this.lastBossHp = -1;
+    this.lastBossMaxHp = -1;
+    this.lastBossShield = -1;
+    this.lastBossHpPctQ = -1;
+    this.lastBossShieldPctQ = -1;
+    this.lastBossName = '';
+    this.lastBossMeta = '';
+    this.lastBossHpWidth = '';
+    this.lastBossShieldLeft = '';
+    this.lastBossShieldWidth = '';
     this.upcomingWaveIntel = null;
     this.lastPrepIntelKey = '';
     this.prepIntelEl.classList.remove('is-visible', 'is-boss-wave');
@@ -5003,6 +5088,7 @@ export class M0Hud {
     this.doctrineRowEl.textContent = '';
     this.lastDoctrineRowKey = '';
     this.hasGroveHunterDoctrine = false;
+    this.activeDoctrinesScratch.length = 0;
     resetOnboardingGuideState(this.onboardingState);
     if (this.initialOnboardingDismissed) {
       dismissOnboardingGuide(this.onboardingState);
@@ -6069,6 +6155,7 @@ export class M0Hud {
     this.cleanupListeners.length = 0;
 
     this.root.remove();
+    this.towerMatrixUnitsScratch.fill(null);
     this.hudTowersScratch.length = 0;
     this.activeDoctrinesScratch.length = 0;
     this.minimapTowers.length = 0;
@@ -6259,7 +6346,7 @@ export class M0Hud {
     let livingTowers = 0;
     let ruinedAwaitingCount = 0;
     let rebuildingCount = 0;
-    this.towerByKey.clear();
+    this.towerMatrixUnitsScratch.fill(null);
     for (let i = 0; i < towers.length; i++) {
       const tw = towers[i];
       if (tw.alive) {
@@ -6269,14 +6356,17 @@ export class M0Hud {
       } else {
         ruinedAwaitingCount += 1;
       }
-      if (tw.lane && tw.towerTier) {
-        this.towerByKey.set(`${tw.lane}:${tw.towerTier}`, tw);
+      const laneIdx =
+        tw.lane === 'left' ? 0 : tw.lane === 'mid' ? 1 : tw.lane === 'right' ? 2 : -1;
+      const tierIdx =
+        tw.towerTier === 'outer' ? 0 : tw.towerTier === 'wall' ? 1 : tw.towerTier === 'inner' ? 2 : -1;
+      if (laneIdx >= 0 && tierIdx >= 0) {
+        this.towerMatrixUnitsScratch[laneIdx * 3 + tierIdx] = tw;
       }
     }
-    const summaryParts: string[] = [`${livingTowers}/${towers.length}`];
-    if (rebuildingCount > 0) summaryParts.push(`施工${rebuildingCount}`);
-    if (ruinedAwaitingCount > 0) summaryParts.push(`待建${ruinedAwaitingCount}`);
-    const summaryText = summaryParts.join(' · ');
+    let summaryText = `${livingTowers}/${towers.length}`;
+    if (rebuildingCount > 0) summaryText += ` · 施工${rebuildingCount}`;
+    if (ruinedAwaitingCount > 0) summaryText += ` · 待建${ruinedAwaitingCount}`;
     if (summaryText !== this.lastTowerSummaryText) {
       this.lastTowerSummaryText = summaryText;
       this.towerSummaryEl.textContent = summaryText;
@@ -6304,10 +6394,13 @@ export class M0Hud {
       for (let t = 0; t < TOWER_TIERS.length; t++) {
         const tier = TOWER_TIERS[t];
         const refs = this.towerCells[lane][tier];
-        const tw = this.towerByKey.get(`${lane}:${tier}`);
+        const tw = this.towerMatrixUnitsScratch[l * 3 + t];
         if (!tw) {
-          if (refs.lastStateKey !== 'missing') {
-            refs.lastStateKey = 'missing';
+          if (refs.lastVisualCode !== 0) {
+            refs.lastVisualCode = 0;
+            refs.lastClassCode = 0;
+            refs.lastTitleMode = 0;
+            refs.lastTitleTowerId = null;
             refs.towerId = null;
             refs.towerPos = null;
             refs.canRebuildNow = false;
@@ -6324,134 +6417,222 @@ export class M0Hud {
             typeof rawLv === 'number' && Number.isFinite(rawLv)
               ? Math.max(1, Math.min(3, Math.floor(rawLv)))
               : 1;
-          const hpCeil = Math.ceil(tw.hp);
-          const maxHpCeil = Math.ceil(tw.maxHp);
-          const shieldCeil = Math.ceil(Math.max(0, tw.shield));
-          const ratio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
+          const safeHp = Number.isFinite(tw.hp) ? Math.max(0, tw.hp) : 0;
+          const safeMaxHp = Number.isFinite(tw.maxHp) && tw.maxHp > 0 ? tw.maxHp : 0;
+          const safeShield = Number.isFinite(tw.shield) ? Math.max(0, tw.shield) : 0;
+          const hpCeil = Math.ceil(safeHp);
+          const maxHpCeil = Math.ceil(safeMaxHp);
+          const shieldCeil = Math.ceil(safeShield);
+          const shieldVisible = shieldCeil > 0;
+          const ratio = safeMaxHp > 0 ? clamp(safeHp / safeMaxHp, 0, 1) : 0;
           const pct = Math.round(ratio * 100);
           const isDanger = laneDanger && ratio < 0.99;
           const isWarn = ratio <= 0.6 && ratio > 0.3;
           const isLow = ratio <= 0.3;
-          const stateKey = `a|${tw.id}|L${towerLv}|${hpCeil}/${maxHpCeil}|s${shieldCeil}|${pct}|${isDanger ? 1 : 0}|${isWarn ? 1 : 0}|${isLow ? 1 : 0}`;
-          if (stateKey === refs.lastStateKey) {
-            continue;
+          const visualCode =
+            (1 << 16) |
+            (towerLv << 10) |
+            (pct << 3) |
+            (isDanger ? 4 : 0) |
+            (isWarn ? 2 : 0) |
+            (isLow ? 1 : 0);
+          if (visualCode !== refs.lastVisualCode) {
+            refs.lastVisualCode = visualCode;
+            refs.canRebuildNow = false;
+            const classCode =
+              (1 << 8) | (towerLv << 3) | (isDanger ? 4 : 0) | (isWarn ? 2 : 0) | (isLow ? 1 : 0);
+            if (classCode !== refs.lastClassCode) {
+              refs.lastClassCode = classCode;
+              refs.cell.classList.remove(
+                'is-hidden',
+                'is-ruined',
+                'is-rebuildable',
+                'is-affordable',
+                'is-building',
+                'is-leaking',
+              );
+              refs.cell.classList.toggle('is-lv2', towerLv === 2);
+              refs.cell.classList.toggle('is-lv3', towerLv >= 3);
+              refs.cell.classList.toggle('is-danger', isDanger);
+              refs.fill.classList.remove('is-building');
+              refs.fill.classList.toggle('is-warn', isWarn);
+              refs.fill.classList.toggle('is-low', isLow);
+            }
+            if (pct !== refs.lastPct) {
+              refs.lastPct = pct;
+              refs.fill.style.width = `${pct}%`;
+            }
+            const rankSup = towerLv === 2 ? '²' : towerLv >= 3 ? '³' : '';
+            const tierLabel = `${TIER_SHORT_LABELS[tier]}${rankSup}`;
+            const nextText = pct < 100 ? `${tierLabel} ${pct}%` : tierLabel;
+            if (nextText !== refs.lastText) {
+              refs.lastText = nextText;
+              refs.text.textContent = nextText;
+            }
           }
-          refs.lastStateKey = stateKey;
-          refs.canRebuildNow = false;
-          refs.cell.classList.remove(
-            'is-hidden',
-            'is-ruined',
-            'is-rebuildable',
-            'is-affordable',
-            'is-building',
-            'is-leaking',
-          );
-          refs.cell.classList.toggle('is-lv2', towerLv === 2);
-          refs.cell.classList.toggle('is-lv3', towerLv >= 3);
-          refs.cell.classList.toggle('is-danger', isDanger);
-          refs.fill.classList.remove('is-building');
-          if (pct !== refs.lastPct) {
-            refs.lastPct = pct;
-            refs.fill.style.width = `${pct}%`;
-          }
-          refs.fill.classList.toggle('is-warn', isWarn);
-          refs.fill.classList.toggle('is-low', isLow);
-          const rankSup = towerLv === 2 ? '²' : towerLv >= 3 ? '³' : '';
-          const tierLabel = `${TIER_SHORT_LABELS[tier]}${rankSup}`;
-          const nextText = pct < 100 ? `${tierLabel} ${pct}%` : tierLabel;
-          if (nextText !== refs.lastText) {
-            refs.lastText = nextText;
-            refs.text.textContent = nextText;
-          }
-          const lvTag = towerLv > 1 ? ` Lv.${towerLv}` : '';
-          const shieldTag = shieldCeil > 0 ? ` · 护盾 +${shieldCeil}` : '';
-          const nextTitle = `${LANE_LABELS[lane]}${tw.name}${lvTag} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击定位该塔）`;
-          if (nextTitle !== refs.lastTitle) {
-            refs.lastTitle = nextTitle;
-            refs.cell.title = nextTitle;
+          const titleStructureChanged =
+            refs.lastTitleMode !== 1 ||
+            refs.lastTitleTowerId !== tw.id ||
+            refs.lastTitleName !== tw.name ||
+            refs.lastTitleLv !== towerLv ||
+            refs.lastTitlePct !== pct ||
+            refs.lastTitleMaxHp !== maxHpCeil ||
+            refs.lastTitleShieldVisible !== shieldVisible;
+          const titleHpOrShieldChanged =
+            hpCeil !== refs.lastTitleHp || shieldCeil !== refs.lastTitleShield;
+          const titleTickDue =
+            view.tick - refs.lastTitleTick >= TOWER_TITLE_THROTTLE_TICKS ||
+            view.tick < refs.lastTitleTick;
+          if (titleStructureChanged || (titleHpOrShieldChanged && titleTickDue)) {
+            refs.lastTitleMode = 1;
+            refs.lastTitleTowerId = tw.id;
+            refs.lastTitleName = tw.name;
+            refs.lastTitleLv = towerLv;
+            refs.lastTitlePct = pct;
+            refs.lastTitleHp = hpCeil;
+            refs.lastTitleMaxHp = maxHpCeil;
+            refs.lastTitleShield = shieldCeil;
+            refs.lastTitleShieldVisible = shieldVisible;
+            refs.lastTitleTick = view.tick;
+            const lvTag = towerLv > 1 ? ` Lv.${towerLv}` : '';
+            const shieldTag = shieldCeil > 0 ? ` · 护盾 +${shieldCeil}` : '';
+            const nextTitle = `${LANE_LABELS[lane]}${tw.name}${lvTag} · 生命 ${hpCeil}/${maxHpCeil}${shieldTag}（点击定位该塔）`;
+            if (nextTitle !== refs.lastTitle) {
+              refs.lastTitle = nextTitle;
+              refs.cell.title = nextTitle;
+            }
           }
         } else {
           const wavesLeft = tw.towerRebuildWavesLeft ?? 0;
           if (wavesLeft > 0) {
             // Paid and actively rebuilding — 2 waves to complete
             const isWaveLeaking = laneLeaking && view.phase === 'wave';
-            const stateKey = `b|${tw.id}|${wavesLeft}|${isWaveLeaking ? 1 : 0}|${laneLeaking ? laneStatus.leakingEnemyCount : 0}`;
-            if (stateKey === refs.lastStateKey) {
-              continue;
+            const clampedWavesLeft = Math.max(1, Math.min(255, Math.floor(wavesLeft)));
+            const visualCode = (2 << 16) | (clampedWavesLeft << 1) | (isWaveLeaking ? 1 : 0);
+            if (visualCode !== refs.lastVisualCode) {
+              refs.lastVisualCode = visualCode;
+              const buildPct = wavesLeft >= 2 ? 28 : 68;
+              refs.canRebuildNow = false;
+              const classCode = (2 << 8) | (isWaveLeaking ? 1 : 0);
+              if (classCode !== refs.lastClassCode) {
+                refs.lastClassCode = classCode;
+                refs.cell.classList.remove(
+                  'is-hidden',
+                  'is-danger',
+                  'is-ruined',
+                  'is-rebuildable',
+                  'is-affordable',
+                  'is-lv2',
+                  'is-lv3',
+                );
+                refs.cell.classList.add('is-building');
+                refs.cell.classList.toggle('is-leaking', isWaveLeaking);
+                refs.fill.classList.remove('is-warn', 'is-low');
+                refs.fill.classList.add('is-building');
+              }
+              if (refs.lastPct !== buildPct) {
+                refs.lastPct = buildPct;
+                refs.fill.style.width = `${buildPct}%`;
+              }
+              const nextText = `工·余${wavesLeft}波`;
+              if (nextText !== refs.lastText) {
+                refs.lastText = nextText;
+                refs.text.textContent = nextText;
+              }
             }
-            refs.lastStateKey = stateKey;
-            const buildPct = wavesLeft >= 2 ? 28 : 68;
-            refs.canRebuildNow = false;
-            refs.cell.classList.remove(
-              'is-hidden',
-              'is-danger',
-              'is-ruined',
-              'is-rebuildable',
-              'is-affordable',
-              'is-lv2',
-              'is-lv3',
-            );
-            refs.cell.classList.add('is-building');
-            refs.cell.classList.toggle('is-leaking', isWaveLeaking);
-            refs.fill.classList.remove('is-warn', 'is-low');
-            refs.fill.classList.add('is-building');
-            if (refs.lastPct !== buildPct) {
-              refs.lastPct = buildPct;
-              refs.fill.style.width = `${buildPct}%`;
-            }
-            const nextText = `工·余${wavesLeft}波`;
-            if (nextText !== refs.lastText) {
-              refs.lastText = nextText;
-              refs.text.textContent = nextText;
-            }
-            const nextTitle = laneLeaking
-              ? `${LANE_LABELS[lane]}${tw.name}施工中且正在漏兵（${laneStatus.leakingEnemyCount}敌突破）！点击查看`
-              : `${LANE_LABELS[lane]}${tw.name}重建施工中 · 再过 ${wavesLeft} 波自动完工（点击查看）`;
-            if (nextTitle !== refs.lastTitle) {
-              refs.lastTitle = nextTitle;
-              refs.cell.title = nextTitle;
+            const leakCount = laneLeaking ? laneStatus.leakingEnemyCount : -1;
+            if (
+              refs.lastTitleMode !== 2 ||
+              refs.lastTitleTowerId !== tw.id ||
+              refs.lastTitleName !== tw.name ||
+              refs.lastTitleWavesLeft !== wavesLeft ||
+              refs.lastTitleLeakCount !== leakCount
+            ) {
+              refs.lastTitleMode = 2;
+              refs.lastTitleTowerId = tw.id;
+              refs.lastTitleName = tw.name;
+              refs.lastTitleWavesLeft = wavesLeft;
+              refs.lastTitleLeakCount = leakCount;
+              const nextTitle = laneLeaking
+                ? `${LANE_LABELS[lane]}${tw.name}施工中且正在漏兵（${laneStatus.leakingEnemyCount}敌突破）！点击查看`
+                : `${LANE_LABELS[lane]}${tw.name}重建施工中 · 再过 ${wavesLeft} 波自动完工（点击查看）`;
+              if (nextTitle !== refs.lastTitle) {
+                refs.lastTitle = nextTitle;
+                refs.cell.title = nextTitle;
+              }
             }
           } else {
             // Destroyed and awaiting player commission in prep
             const isPrep = view.phase === 'prep';
             const isWaveLeaking = !isPrep && laneLeaking;
-            const stateKey = `r|${tw.id}|${isPrep ? 1 : 0}|${canAffordRebuild ? 1 : 0}|${hasRebuildHandler ? 1 : 0}|${isWaveLeaking ? laneStatus.leakingEnemyCount : 0}`;
-            if (stateKey === refs.lastStateKey) {
-              continue;
+            const visualCode =
+              (3 << 16) |
+              (isPrep ? 8 : 0) |
+              (canAffordRebuild ? 4 : 0) |
+              (hasRebuildHandler ? 2 : 0) |
+              (isWaveLeaking ? 1 : 0);
+            if (visualCode !== refs.lastVisualCode) {
+              refs.lastVisualCode = visualCode;
+              refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
+              const classCode =
+                (3 << 8) | (isPrep ? 4 : 0) | (canAffordRebuild ? 2 : 0) | (isWaveLeaking ? 1 : 0);
+              if (classCode !== refs.lastClassCode) {
+                refs.lastClassCode = classCode;
+                refs.cell.classList.add('is-ruined');
+                refs.cell.classList.remove(
+                  'is-hidden',
+                  'is-danger',
+                  'is-building',
+                  'is-lv2',
+                  'is-lv3',
+                );
+                refs.cell.classList.toggle('is-rebuildable', isPrep);
+                refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
+                refs.cell.classList.toggle('is-leaking', isWaveLeaking);
+                refs.fill.classList.remove('is-warn', 'is-low', 'is-building');
+              }
+              if (refs.lastPct !== 0) {
+                refs.lastPct = 0;
+                refs.fill.style.width = '0%';
+              }
+              const nextText = isPrep
+                ? canAffordRebuild
+                  ? `建${this.rebuildCost}g`
+                  : `${this.rebuildCost}g`
+                : isWaveLeaking
+                  ? '漏兵!'
+                  : '缺口';
+              if (nextText !== refs.lastText) {
+                refs.lastText = nextText;
+                refs.text.textContent = nextText;
+              }
             }
-            refs.lastStateKey = stateKey;
-            refs.canRebuildNow = isPrep && canAffordRebuild && hasRebuildHandler;
-            refs.cell.classList.add('is-ruined');
-            refs.cell.classList.remove('is-hidden', 'is-danger', 'is-building', 'is-lv2', 'is-lv3');
-            refs.cell.classList.toggle('is-rebuildable', isPrep);
-            refs.cell.classList.toggle('is-affordable', isPrep && canAffordRebuild);
-            refs.cell.classList.toggle('is-leaking', isWaveLeaking);
-            refs.fill.classList.remove('is-warn', 'is-low', 'is-building');
-            if (refs.lastPct !== 0) {
-              refs.lastPct = 0;
-              refs.fill.style.width = '0%';
-            }
-            const nextText = isPrep
-              ? canAffordRebuild
-                ? `建${this.rebuildCost}g`
-                : `${this.rebuildCost}g`
-              : isWaveLeaking
-                ? '漏兵!'
-                : '缺口';
-            if (nextText !== refs.lastText) {
-              refs.lastText = nextText;
-              refs.text.textContent = nextText;
-            }
-            const nextTitle = isPrep
-              ? canAffordRebuild
-                ? `点击花费 ${this.rebuildCost}g 启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
-                : `需要 ${this.rebuildCost}g 在备战期启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
-              : isWaveLeaking
-                ? `${LANE_LABELS[lane]}${tw.name}失守且正在漏兵（${laneStatus.leakingEnemyCount}敌突破）！点击查看该路`
-                : `${LANE_LABELS[lane]}${tw.name}已摧毁 · 防线出现缺口，备战期可花费 ${this.rebuildCost}g 重建`;
-            if (nextTitle !== refs.lastTitle) {
-              refs.lastTitle = nextTitle;
-              refs.cell.title = nextTitle;
+            const ruinedTitleFlags =
+              (isPrep ? 4 : 0) | (canAffordRebuild ? 2 : 0) | (isWaveLeaking ? 1 : 0);
+            const leakCount = isWaveLeaking ? laneStatus.leakingEnemyCount : -1;
+            if (
+              refs.lastTitleMode !== 3 ||
+              refs.lastTitleTowerId !== tw.id ||
+              refs.lastTitleName !== tw.name ||
+              refs.lastTitleRuinedFlags !== ruinedTitleFlags ||
+              refs.lastTitleLeakCount !== leakCount
+            ) {
+              refs.lastTitleMode = 3;
+              refs.lastTitleTowerId = tw.id;
+              refs.lastTitleName = tw.name;
+              refs.lastTitleRuinedFlags = ruinedTitleFlags;
+              refs.lastTitleLeakCount = leakCount;
+              const nextTitle = isPrep
+                ? canAffordRebuild
+                  ? `点击花费 ${this.rebuildCost}g 启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
+                  : `需要 ${this.rebuildCost}g 在备战期启动${LANE_LABELS[lane]}${tw.name}重建（2 波后完工）`
+                : isWaveLeaking
+                  ? `${LANE_LABELS[lane]}${tw.name}失守且正在漏兵（${laneStatus.leakingEnemyCount}敌突破）！点击查看该路`
+                  : `${LANE_LABELS[lane]}${tw.name}已摧毁 · 防线出现缺口，备战期可花费 ${this.rebuildCost}g 重建`;
+              if (nextTitle !== refs.lastTitle) {
+                refs.lastTitle = nextTitle;
+                refs.cell.title = nextTitle;
+              }
             }
           }
         }
@@ -7494,8 +7675,13 @@ export class M0Hud {
   private updateBossBar(boss: UnitState | null): void {
     const visible = boss !== null && boss.alive;
     if (!visible || !boss) {
-      if (this.lastBossBarKey !== 'hidden') {
-        this.lastBossBarKey = 'hidden';
+      if (this.lastBossVisible !== false) {
+        this.lastBossVisible = false;
+        this.lastBossShielded = false;
+        this.lastBossId = null;
+        this.lastBossHp = -1;
+        this.lastBossMaxHp = -1;
+        this.lastBossShield = -1;
         this.currentBossLane = null;
         this.bossBarEl.classList.remove('is-visible', 'is-shielded');
         this.root.classList.remove('has-boss-bar');
@@ -7503,32 +7689,101 @@ export class M0Hud {
       return;
     }
 
-    const hp = Math.max(0, Math.ceil(boss.hp));
-    const maxHp = Math.max(1, Math.ceil(boss.maxHp));
-    const shield = Math.max(0, Math.ceil(boss.shield));
+    const hp = Number.isFinite(boss.hp) ? Math.max(0, Math.ceil(boss.hp)) : 0;
+    const maxHp = Number.isFinite(boss.maxHp) ? Math.max(1, Math.ceil(boss.maxHp)) : 1;
+    const shield = Number.isFinite(boss.shield) ? Math.max(0, Math.ceil(boss.shield)) : 0;
     const isShielded = shield >= 1;
     const laneTag = boss.lane ? LANE_LABELS[boss.lane] : '全线';
-    const nextKey = `${boss.id}|${hp}|${maxHp}|${shield}|${laneTag}`;
-    if (nextKey === this.lastBossBarKey) {
+    this.currentBossLane = boss.lane ?? 'mid';
+
+    if (
+      this.lastBossVisible === true &&
+      this.lastBossId === boss.id &&
+      this.lastBossHp === hp &&
+      this.lastBossMaxHp === maxHp &&
+      this.lastBossShield === shield &&
+      this.lastBossRawName === boss.name &&
+      this.lastBossLaneTag === laneTag
+    ) {
       return;
     }
-    this.lastBossBarKey = nextKey;
-    this.currentBossLane = boss.lane ?? 'mid';
+
+    if (this.lastBossVisible !== true) {
+      this.lastBossVisible = true;
+      this.bossBarEl.classList.add('is-visible');
+      this.root.classList.add('has-boss-bar');
+    }
+    if (this.lastBossShielded !== isShielded) {
+      this.lastBossShielded = isShielded;
+      this.bossBarEl.classList.toggle('is-shielded', isShielded);
+    }
+
+    if (
+      this.lastBossNameShielded !== isShielded ||
+      this.lastBossRawName !== boss.name ||
+      this.lastBossLaneTag !== laneTag ||
+      this.lastBossName === ''
+    ) {
+      this.lastBossNameShielded = isShielded;
+      this.lastBossRawName = boss.name;
+      this.lastBossLaneTag = laneTag;
+      const nextBossName = isShielded
+        ? `首领 · ${boss.name}（${laneTag} · 集火破盾!）`
+        : `首领 · ${boss.name}（${laneTag}）`;
+      if (nextBossName !== this.lastBossName) {
+        this.lastBossName = nextBossName;
+        this.bossNameEl.textContent = nextBossName;
+      }
+    }
+
+    if (
+      this.lastBossHp !== hp ||
+      this.lastBossMaxHp !== maxHp ||
+      this.lastBossShield !== shield ||
+      this.lastBossMeta === ''
+    ) {
+      const nextBossMeta = isShielded ? `${hp} (+${shield}) / ${maxHp}` : `${hp} / ${maxHp}`;
+      if (nextBossMeta !== this.lastBossMeta) {
+        this.lastBossMeta = nextBossMeta;
+        this.bossMetaEl.textContent = nextBossMeta;
+      }
+    }
 
     const totalPool = Math.max(maxHp, hp + shield);
     const hpPct = clamp((hp / totalPool) * 100, 0, 100);
     const shieldPct = clamp((shield / totalPool) * 100, 0, 100 - hpPct);
+    const hpPctQ = Math.round(hpPct * 2) / 2;
+    const shieldPctQ = Math.min(100 - hpPctQ, Math.round(shieldPct * 2) / 2);
 
-    this.bossBarEl.classList.add('is-visible');
-    this.bossBarEl.classList.toggle('is-shielded', isShielded);
-    this.root.classList.add('has-boss-bar');
-    this.bossNameEl.textContent = isShielded
-      ? `首领 · ${boss.name}（${laneTag} · 集火破盾!）`
-      : `首领 · ${boss.name}（${laneTag}）`;
-    this.bossMetaEl.textContent = isShielded ? `${hp} (+${shield}) / ${maxHp}` : `${hp} / ${maxHp}`;
-    this.bossHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
-    this.bossShieldFillEl.style.left = `${hpPct.toFixed(1)}%`;
-    this.bossShieldFillEl.style.width = `${shieldPct.toFixed(1)}%`;
+    if (
+      hpPctQ !== this.lastBossHpPctQ ||
+      this.lastBossHpWidth === '' ||
+      this.lastBossShieldLeft === ''
+    ) {
+      this.lastBossHpPctQ = hpPctQ;
+      const nextHpWidth = `${hpPctQ.toFixed(1)}%`;
+      if (nextHpWidth !== this.lastBossHpWidth) {
+        this.lastBossHpWidth = nextHpWidth;
+        this.bossHpFillEl.style.width = nextHpWidth;
+      }
+      if (nextHpWidth !== this.lastBossShieldLeft) {
+        this.lastBossShieldLeft = nextHpWidth;
+        this.bossShieldFillEl.style.left = nextHpWidth;
+      }
+    }
+    if (shieldPctQ !== this.lastBossShieldPctQ || this.lastBossShieldWidth === '') {
+      this.lastBossShieldPctQ = shieldPctQ;
+      const nextShieldWidth = `${shieldPctQ.toFixed(1)}%`;
+      if (nextShieldWidth !== this.lastBossShieldWidth) {
+        this.lastBossShieldWidth = nextShieldWidth;
+        this.bossShieldFillEl.style.width = nextShieldWidth;
+      }
+    }
+
+    this.lastBossId = boss.id;
+    this.lastBossHp = hp;
+    this.lastBossMaxHp = maxHp;
+    this.lastBossShield = shield;
   }
 
   private updateDoctrineRow(view: SimWorldView): void {

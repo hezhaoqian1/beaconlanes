@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getContractHeroDefinition } from '../../data/contractsAdapter.ts';
 import { SIM_TICK_RATE, type HeroModuleHooks, type SimEvent, type UnitState } from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
 import { isDormantNeutralBeast } from '../heroes/beastGuard.ts';
@@ -3916,5 +3917,180 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     // Expected: full unmitigated E (125) + woodland_ambush (85) = 210 exact!
     expect(ePlayerDmgs.reduce((a, b) => a + b, 0)).toBeCloseTo(125 + 85, 3);
     expect(raw.doctrineAmbushEmpoweredUntil.has(player.id)).toBe(false);
+  });
+
+  it('[Audit10 Bug3] applies abilityPowerPerLevel, hpRegenPerLevel, and manaRegenPerLevel inside SimWorld.grantHeroXp (standalone and next-tick cast_skill after tower kill without double-counting)', () => {
+    const starDef = getContractHeroDefinition('starspark')!;
+    expect(starDef.growth.abilityPowerPerLevel).toBeGreaterThan(0);
+    expect(starDef.growth.hpRegenPerLevel).toBeGreaterThan(0);
+    expect(starDef.growth.manaRegenPerLevel).toBeGreaterThan(0);
+
+    // Part A: Standalone SimWorld (getHeroDefinition only, no createHeroSystem syncHeroUnitStats)
+    const standalone = new SimWorld({
+      seed: 20261301,
+      mode: 'm0_single_lane',
+      heroIds: ['starspark'],
+      hooks: {
+        getHeroDefinition: getContractHeroDefinition,
+      },
+    });
+    const standaloneRaw = standalone as unknown as {
+      units: UnitState[];
+      grantHeroXp: (hero: UnitState, xpGain: number) => void;
+    };
+    const standaloneHero = standaloneRaw.units.find(
+      (u) => u.id === standalone.getReadOnlyWorldView().playerHeroId,
+    )!;
+    expect(standaloneHero.level).toBe(1);
+    expect(standaloneHero.abilityPower).toBeCloseTo(starDef.baseStats.abilityPower, 4);
+    expect(standaloneHero.hpRegen).toBeCloseTo(starDef.baseStats.hpRegen, 4);
+    expect(standaloneHero.manaRegen).toBeCloseTo(starDef.baseStats.manaRegen, 4);
+
+    const xpForLv3 = getXpToNextLevel(1) + getXpToNextLevel(2);
+    standaloneRaw.grantHeroXp(standaloneHero, xpForLv3);
+    const expectedLv3Ap = starDef.baseStats.abilityPower + 2 * starDef.growth.abilityPowerPerLevel!;
+    const expectedLv3HpRegen = starDef.baseStats.hpRegen + 2 * starDef.growth.hpRegenPerLevel!;
+    const expectedLv3ManaRegen =
+      starDef.baseStats.manaRegen + 2 * starDef.growth.manaRegenPerLevel!;
+    expect(standaloneHero.level).toBe(3);
+    expect(standaloneHero.abilityPower).toBeCloseTo(expectedLv3Ap, 4);
+    expect(standaloneHero.hpRegen).toBeCloseTo(expectedLv3HpRegen, 4);
+    expect(standaloneHero.manaRegen).toBeCloseTo(expectedLv3ManaRegen, 4);
+
+    // Part B: Full createHeroSystem() match where a tower kill (no onHeroKill) levels up Starspark
+    // to Lv3 at Step 6, and the very next tick's Step 2 cast_skill (BEFORE Step 3 onHeroTick sync)
+    // uses the new Lv3 AP with zero double-counting after onHeroTick syncHeroUnitStats runs
+    const heroSys = createHeroSystem();
+    const match = new SimWorld({
+      seed: 20261302,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+      hooks: heroSys.hooks,
+    });
+    match.enqueueCommand({ type: 'start_wave_early' });
+    match.step();
+
+    const raw = match as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+    };
+    const player = raw.units.find((u) => u.id === match.getReadOnlyWorldView().playerHeroId)!;
+    const midOuterTower = raw.units.find(
+      (u) => u.alive && u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer',
+    )!;
+    expect(player.heroId).toBe('starspark');
+    expect(player.level).toBe(1);
+    expect(midOuterTower).toBeDefined();
+
+    for (const u of raw.units) {
+      if (u.kind === 'minion' && u.alive) {
+        u.hp = 0;
+        u.alive = false;
+      } else if (u.kind === 'hero' && !u.isPlayer) {
+        u.pos = { x: 120, y: 1620 };
+        u.vel = { x: 0, y: 0 };
+      } else if (u.kind === 'tower' && u.id !== midOuterTower.id) {
+        u.attackCooldownTicks = 99999;
+      }
+    }
+
+    // Starspark at (600, 900): dummy at (600, 1210) is 310px away (> 275px AA range, <= 360px E range)
+    player.pos = { x: 600, y: 900 };
+    player.vel = { x: 0, y: 0 };
+    player.mana = player.maxMana;
+    player.attackCooldownTicks = 99999;
+
+    const fodder: UnitState = {
+      id: 997301,
+      kind: 'minion',
+      team: 'enemy',
+      lane: 'mid',
+      pos: { x: midOuterTower.pos.x, y: midOuterTower.pos.y - 40 },
+      vel: { x: 0, y: 0 },
+      facing: Math.PI / 2,
+      radius: 14,
+      hp: 1,
+      maxHp: 100,
+      shield: 0,
+      mana: 0,
+      maxMana: 0,
+      attackDamage: 0,
+      abilityPower: 0,
+      armor: 0,
+      magicResist: 0,
+      attackSpeed: 0.1,
+      attackRange: 10,
+      moveSpeed: 0,
+      attackCooldownTicks: 99999,
+      alive: true,
+      flying: false,
+      statuses: [],
+      accentColor: 0xff0000,
+      name: 'TowerXpFodder',
+      minionArchetype: 'melee',
+      bountyXp: xpForLv3,
+      bountyGold: 0,
+    };
+    const dummy: UnitState = {
+      ...fodder,
+      id: 997302,
+      pos: { x: 600, y: 1210 },
+      hp: 2000,
+      maxHp: 2000,
+      bountyXp: 0,
+      name: 'StarsparkEDummy',
+    };
+    raw.units.push(fodder, dummy);
+    raw.unitById.set(fodder.id, fodder);
+    raw.unitById.set(dummy.id, dummy);
+    midOuterTower.attackCooldownTicks = 0;
+
+    let leveledByTower = false;
+    for (let t = 0; t < 30; t++) {
+      const evs = match.step();
+      if (
+        evs.some((ev) => ev.type === 'level_up' && ev.heroId === player.id && ev.newLevel === 3)
+      ) {
+        leveledByTower = true;
+        break;
+      }
+    }
+    expect(leveledByTower).toBe(true);
+    expect(player.level).toBe(3);
+    expect(player.abilityPower).toBeCloseTo(expectedLv3Ap, 4);
+    expect(player.hpRegen).toBeCloseTo(expectedLv3HpRegen, 4);
+    expect(player.manaRegen).toBeCloseTo(expectedLv3ManaRegen, 4);
+
+    // Cast Starspark E on the very next tick: Step 2 executeCommand runs BEFORE Step 3 onHeroTick sync!
+    match.enqueueCommand({
+      type: 'cast_skill',
+      heroId: player.id,
+      slot: 'E',
+      targetPos: { x: dummy.pos.x, y: dummy.pos.y },
+    });
+    const castEvs = match.step();
+    const eHit = castEvs.find(
+      (ev) => ev.type === 'damage' && ev.sourceId === player.id && ev.targetId === dummy.id,
+    );
+    expect(eHit).toBeDefined();
+    // Starspark E Rank 1 on 0-MR dummy: base 56 + 0.34 * Lv3 AP (55) = 74.70 (vs stale Lv1 70.28)
+    const expectedEDmg = 56 + 0.34 * expectedLv3Ap;
+    if (eHit && eHit.type === 'damage') {
+      expect(eHit.amount).toBeCloseTo(expectedEDmg, 2);
+    }
+
+    // Verify ZERO double-counting after Step 3 onHeroTick syncHeroUnitStats ran
+    expect(player.abilityPower).toBeCloseTo(expectedLv3Ap, 4);
+    expect(player.hpRegen).toBeCloseTo(expectedLv3HpRegen, 4);
+    expect(player.manaRegen).toBeCloseTo(expectedLv3ManaRegen, 4);
+    expect(player.maxHp).toBeCloseTo(starDef.baseStats.maxHp + 2 * starDef.growth.hpPerLevel, 4);
+    expect(player.maxMana).toBeCloseTo(
+      starDef.baseStats.maxMana + 2 * starDef.growth.manaPerLevel,
+      4,
+    );
+    expect(player.attackDamage).toBeCloseTo(
+      starDef.baseStats.attackDamage + 2 * starDef.growth.attackDamagePerLevel,
+      4,
+    );
   });
 });

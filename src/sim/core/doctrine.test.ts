@@ -981,4 +981,178 @@ describe('Battlefield Doctrines (Option A mid-game playstyle choices)', () => {
       computeWorldDigest(r2.world.getWorldView()),
     );
   });
+
+  it('[Audit10 Bug4] beacon_resonance ignores twin_altar inactive Altar during prep after Wave 6 ally capture and resumes cleanly on Wave 7 recapture', () => {
+    const world = new SimWorld({
+      seed: 7120,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['duskbell', 'ironwall', 'starspark'],
+    });
+    const internal = world as unknown as {
+      units: UnitState[];
+      doctrineResonanceShieldNextTick: Map<number, number>;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'physical' | 'magic';
+      }) => number;
+    };
+
+    // Reach Wave 6 prep, select beacon_resonance, and launch Wave 6
+    advanceToPrepWave(world, 6);
+    forceSelectDoctrine(world, 'beacon_resonance', 6);
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+
+    const playerId = world.getReadOnlyWorldView().playerHeroId;
+    const hero = internal.units.find((u) => u.id === playerId)!;
+    const altarPos = { x: 600, y: 820 };
+
+    // Capture the central Altar for allies during Wave 6 while keeping enemies out of the Altar circle
+    for (let guard = 0; guard < 600; guard++) {
+      hero.pos = { x: altarPos.x, y: altarPos.y };
+      hero.vel = { x: 0, y: 0 };
+      for (const u of internal.units) {
+        if (u.alive && u.team === 'enemy') {
+          u.pos = { x: 180, y: 220 };
+          u.hp = u.maxHp;
+          u.attackCooldownTicks = 999;
+        } else if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos = { x: 600, y: 1620 };
+        }
+      }
+      world.step();
+      const after = world.getReadOnlyWorldView();
+      if (after.altar?.active && after.altar.owner === 'ally') {
+        break;
+      }
+    }
+    const w6CapturedView = world.getReadOnlyWorldView();
+    expect(w6CapturedView.phase).toBe('wave');
+    expect(w6CapturedView.wave).toBe(6);
+    expect(w6CapturedView.altar?.active).toBe(true);
+    expect(w6CapturedView.altar?.owner).toBe('ally');
+
+    // Clear Wave 6 into Wave 7 prep — Altar is now inactive (active === false) even though
+    // prior-wave owner still holds 'ally' until Wave 7 starts
+    advanceToPrepWave(world, 7);
+    const prepView = world.getReadOnlyWorldView();
+    expect(prepView.phase).toBe('prep');
+    expect(prepView.wave).toBe(7);
+    expect(prepView.altar?.active).toBe(false);
+
+    // Strip prior Wave-6 shield/status and reset resonance shield timer so any buggy prep activation
+    // would immediately grant the 75 shield, +2.5/s mana regen, and +10 Armor/MR at (600, 820)
+    hero.pos = { x: altarPos.x, y: altarPos.y };
+    hero.vel = { x: 0, y: 0 };
+    hero.statuses = [];
+    hero.shield = 0;
+    hero.hp = hero.maxHp;
+    hero.mana = 50;
+    hero.maxMana = 300;
+    hero.manaRegen = 0;
+    internal.doctrineResonanceShieldNextTick.delete(hero.id);
+
+    for (let t = 0; t < SIM_TICK_RATE; t++) {
+      hero.pos = { x: altarPos.x, y: altarPos.y };
+      world.step();
+    }
+    expect(world.getReadOnlyWorldView().phase).toBe('prep');
+    expect(hero.shield).toBe(0);
+    expect(hero.mana).toBeCloseTo(50, 4);
+
+    const expectedNoBonusPhys = calculateMitigatedDamage(200, 'physical', hero, 0, 0, false, 0);
+    const expectedNoBonusMagic = calculateMitigatedDamage(200, 'magic', hero, 0, 0, false, 0);
+    expect(
+      internal.applyDamage({ sourceId: 99999, targetId: hero.id, amount: 200, damageType: 'physical' }),
+    ).toBeCloseTo(expectedNoBonusPhys, 2);
+    hero.hp = hero.maxHp;
+    expect(
+      internal.applyDamage({ sourceId: 99999, targetId: hero.id, amount: 200, damageType: 'magic' }),
+    ).toBeCloseTo(expectedNoBonusMagic, 2);
+    hero.hp = hero.maxHp;
+
+    // Launch Wave 7: Altar becomes active & neutral; still NO resonance before recapture
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+    const w7StartView = world.getReadOnlyWorldView();
+    expect(w7StartView.phase).toBe('wave');
+    expect(w7StartView.wave).toBe(7);
+    expect(w7StartView.altar?.active).toBe(true);
+    expect(w7StartView.altar?.owner).toBe('neutral');
+    expect(hero.shield).toBe(0);
+
+    // Hold central Altar (600, 820) until allies recapture it in Wave 7, then step 1 tick for Step 5 aura
+    for (let guard = 0; guard < 600; guard++) {
+      hero.pos = { x: altarPos.x, y: altarPos.y };
+      hero.vel = { x: 0, y: 0 };
+      for (const u of internal.units) {
+        if (u.alive && u.team === 'enemy') {
+          u.pos = { x: 180, y: 220 };
+          u.hp = u.maxHp;
+          u.attackCooldownTicks = 999;
+        } else if (u.kind === 'hero' && !u.isPlayer) {
+          u.pos = { x: 600, y: 1620 };
+        }
+      }
+      world.step();
+      const after = world.getReadOnlyWorldView();
+      if (after.altar?.active && after.altar.owner === 'ally') {
+        hero.pos = { x: altarPos.x, y: altarPos.y };
+        world.step();
+        break;
+      }
+    }
+    const w7CapturedView = world.getReadOnlyWorldView();
+    expect(w7CapturedView.phase).toBe('wave');
+    expect(w7CapturedView.wave).toBe(7);
+    expect(w7CapturedView.altar?.active).toBe(true);
+    expect(w7CapturedView.altar?.owner).toBe('ally');
+
+    // Recaptured Wave-7 Altar cleanly restores resonance shield (75), manaRegen (+2.5/s), and +10 Armor/MR
+    expect(hero.shield).toBeCloseTo(DOCTRINE_PARAMS.resonanceShieldAmount, 1);
+
+    hero.mana = 50;
+    for (let t = 0; t < SIM_TICK_RATE; t++) {
+      hero.pos = { x: altarPos.x, y: altarPos.y };
+      for (const u of internal.units) {
+        if (u.alive && u.team === 'enemy') {
+          u.pos = { x: 180, y: 220 };
+          u.hp = u.maxHp;
+          u.attackCooldownTicks = 999;
+        }
+      }
+      world.step();
+    }
+    expect(hero.mana - 50).toBeCloseTo(DOCTRINE_PARAMS.resonanceManaRegenPerSec, 1);
+
+    const expectedWithBonusPhys = calculateMitigatedDamage(
+      200,
+      'physical',
+      hero,
+      0,
+      0,
+      false,
+      DOCTRINE_PARAMS.resonanceBonusArmor,
+    );
+    const expectedWithBonusMagic = calculateMitigatedDamage(
+      200,
+      'magic',
+      hero,
+      0,
+      0,
+      false,
+      DOCTRINE_PARAMS.resonanceBonusMr,
+    );
+    hero.hp = hero.maxHp;
+    expect(
+      internal.applyDamage({ sourceId: 99999, targetId: hero.id, amount: 200, damageType: 'physical' }),
+    ).toBeCloseTo(expectedWithBonusPhys, 2);
+    hero.hp = hero.maxHp;
+    expect(
+      internal.applyDamage({ sourceId: 99999, targetId: hero.id, amount: 200, damageType: 'magic' }),
+    ).toBeCloseTo(expectedWithBonusMagic, 2);
+  });
 });
