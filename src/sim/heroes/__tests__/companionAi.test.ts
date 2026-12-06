@@ -5465,4 +5465,303 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     // Must apply tangential detour (|x| > 0.2) rather than straight { x: 0, y: -1 } through the dormant beast!
     expect(Math.abs(chaseDir!.x)).toBeGreaterThan(0.2);
   });
+
+  it('Audit R4 AI-1: findBestLineCorridor filters unqualified priority corridors so isolated elites never cancel Starspark W on valid 4-minion or 1-elite+2-minion columns', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let caseACmd: SimCommand | undefined;
+    let caseBCmd: SimCommand | undefined;
+
+    const world = new SimWorld({
+      seed: 20261291,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'starspark'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'starspark' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 5) return;
+          checked = true;
+          for (let i = 5; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          hero.pos = { x: 600, y: 800 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+
+          const [e0, e1, e2, e3, e4] = enemies.slice(0, 5).map((u) => ctx.getUnit(u.id)!);
+
+          // Case A: 4 normal minions in east line (80/170/260/350px east, spread 270px so cluster alone fails!) + 1 isolated elite 150px west
+          e0!.minionArchetype = 'melee';
+          e0!.pos = { x: 680, y: 800 };
+          e1!.minionArchetype = 'melee';
+          e1!.pos = { x: 770, y: 800 };
+          e2!.minionArchetype = 'melee';
+          e2!.pos = { x: 860, y: 800 };
+          e3!.minionArchetype = 'melee';
+          e3!.pos = { x: 950, y: 800 };
+          e4!.minionArchetype = 'elite';
+          e4!.pos = { x: 450, y: 800 };
+          caseACmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'W',
+          );
+
+          // Case B: 1 elite + 2 normal minions in east line (80/200/320px east) + 2 isolated elites west (140/260px west)
+          e0!.minionArchetype = 'elite';
+          e0!.pos = { x: 680, y: 800 };
+          e1!.minionArchetype = 'melee';
+          e1!.pos = { x: 800, y: 800 };
+          e2!.minionArchetype = 'melee';
+          e2!.pos = { x: 920, y: 800 };
+          e3!.minionArchetype = 'elite';
+          e3!.pos = { x: 460, y: 800 };
+          e4!.minionArchetype = 'elite';
+          e4!.pos = { x: 340, y: 800 };
+          caseBCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'W',
+          );
+        },
+      }),
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(caseACmd).toBeDefined();
+    expect(caseACmd?.type === 'cast_skill' ? caseACmd.targetPos?.x : 0).toBeGreaterThan(600);
+    expect(caseBCmd).toBeDefined();
+    expect(caseBCmd?.type === 'cast_skill' ? caseBCmd.targetPos?.x : 0).toBeGreaterThan(600);
+  });
+
+  it('Audit R4 AI-2: findScopedThreatCluster finds valid >=3 threat clusters even when shadowed by 2 isolated elites or when the threat sits at edge castRange+radius', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let caseACmd: SimCommand | undefined;
+    let caseBCmd: SimCommand | undefined;
+    let caseCCmd: SimCommand | undefined;
+
+    const world = new SimWorld({
+      seed: 20261292,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'starspark', 'duskbell'],
+      companionLanes: ['mid', 'right'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'starspark' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 8) return;
+          checked = true;
+          for (let i = 8; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          // Stand mid-way between mid outer (620) and wall (1040) towers so harmless minions never touch any tower
+          hero.pos = { x: 600, y: 830 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 999, E: 999, R: 999 };
+
+          const es = enemies.slice(0, 8).map((u) => ctx.getUnit(u.id)!);
+          for (const e of es) {
+            e.lane = 'mid';
+            e.attackRange = 45;
+          }
+
+          // Case A: South 3 harmless minions (80px away, far from towers -> wins rawQCluster) + West 2 isolated elites (count=2) + East 1 elite + 2 minions (count=3)
+          es[0]!.minionArchetype = 'melee';
+          es[0]!.pos = { x: 600, y: 890 };
+          es[1]!.minionArchetype = 'melee';
+          es[1]!.pos = { x: 590, y: 880 };
+          es[2]!.minionArchetype = 'melee';
+          es[2]!.pos = { x: 610, y: 880 };
+          es[3]!.minionArchetype = 'elite';
+          es[3]!.pos = { x: 350, y: 830 };
+          es[4]!.minionArchetype = 'elite';
+          es[4]!.pos = { x: 330, y: 840 };
+          es[5]!.minionArchetype = 'elite';
+          es[5]!.pos = { x: 880, y: 830 };
+          es[6]!.minionArchetype = 'melee';
+          es[6]!.pos = { x: 890, y: 845 };
+          es[7]!.minionArchetype = 'melee';
+          es[7]!.pos = { x: 870, y: 845 };
+          caseACmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+
+          // Case B: South 3 harmless minions (rawQCluster) + East edge elite at 420px (>380 Q range, <=380+130+r) with 2 adjacent minions at 350px
+          es[3]!.alive = false;
+          es[3]!.hp = 0;
+          es[4]!.alive = false;
+          es[4]!.hp = 0;
+          es[5]!.minionArchetype = 'elite';
+          es[5]!.pos = { x: 1020, y: 830 }; // 420px east of hero
+          es[6]!.minionArchetype = 'melee';
+          es[6]!.pos = { x: 950, y: 830 }; // 350px east
+          es[7]!.minionArchetype = 'melee';
+          es[7]!.pos = { x: 960, y: 850 }; // ~361px east
+          caseBCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+
+          // Case C (HeroDiffReviewer catch): No south harmless cluster; 1 isolated in-range elite west (count=1, coversThreat=true!)
+          // + east edge cluster (1 elite at 420px + 2 minions at 395/400px > 380px Q range so rawQCluster only sees the west elite!)
+          es[0]!.alive = false;
+          es[0]!.hp = 0;
+          es[1]!.alive = false;
+          es[1]!.hp = 0;
+          es[2]!.alive = false;
+          es[2]!.hp = 0;
+          es[3]!.alive = true;
+          es[3]!.hp = es[3]!.maxHp;
+          es[3]!.minionArchetype = 'elite';
+          es[3]!.pos = { x: 450, y: 830 }; // 150px west (only unit inside 380px Q range!)
+          es[5]!.pos = { x: 1020, y: 830 }; // 420px east
+          es[6]!.pos = { x: 995, y: 830 }; // 395px east (>380px castRange!)
+          es[7]!.pos = { x: 1000, y: 850 }; // ~400px east (>380px castRange!)
+          caseCCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'Q',
+          );
+        },
+      }),
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 10 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(caseACmd).toBeDefined();
+    expect(caseACmd?.type === 'cast_skill' ? caseACmd.targetPos?.x : 0).toBeGreaterThan(750);
+    expect(caseBCmd).toBeDefined();
+    expect(caseBCmd?.type === 'cast_skill' ? caseBCmd.targetPos?.x : 0).toBeGreaterThan(850);
+    expect(caseCCmd).toBeDefined();
+    expect(caseCCmd?.type === 'cast_skill' ? caseCCmd.targetPos?.x : 0).toBeGreaterThan(850);
+  });
+
+  it('Audit R4 AI-3: Windplume, Tidebreaker, and Wayweaver never fire long-range OOC R during prep phase', () => {
+    for (const heroId of ['windplume', 'tidebreaker', 'wayweaver'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      let prepRCmd: SimCommand | undefined;
+      let waveRCmd: SimCommand | undefined;
+
+      const world = new SimWorld({
+        seed: heroId === 'windplume' ? 20261293 : heroId === 'tidebreaker' ? 20261294 : 20261295,
+        mode: 'm0_single_lane',
+        heroIds: ['ironwall', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== heroId || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            const playerSnap = ctx.world.units.find((u) => u.alive && u.isPlayer);
+            if (enemies.length < 2 || !playerSnap) return;
+            checked = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: 600, y: 1200 };
+            hero.hp = Math.floor(hero.maxHp * 0.65);
+            hero.mana = hero.maxMana;
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+
+            // High-value hostile boss + backup enemy 520px north (>460px vision, inside 560/650/920px R) with player brawling nearby
+            const e0 = ctx.getUnit(enemies[0]!.id)!;
+            const e1 = ctx.getUnit(enemies[1]!.id)!;
+            e0.kind = 'boss';
+            e0.hp = Math.floor(e0.maxHp * 0.7);
+            e0.pos = { x: 600, y: 680 };
+            e1.pos = { x: 600, y: 640 };
+            const player = ctx.getUnit(playerSnap.id)!;
+            player.pos = { x: 600, y: 710 };
+            player.hp = Math.floor(player.maxHp * 0.5);
+
+            const prepCtx: SimContext = { ...ctx, world: { ...ctx.world, phase: 'prep' } };
+            prepRCmd = decideCompanionCommands(prepCtx, hero).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'R',
+            );
+            waveRCmd = decideCompanionCommands(ctx, hero).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'R',
+            );
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked, `${heroId} checked`).toBe(true);
+      expect(prepRCmd, `${heroId} prep R`).toBeUndefined();
+      expect(waveRCmd, `${heroId} wave R`).toBeDefined();
+    }
+
+    // Also verify Ironwall & Duskbell hold OOC tower-shield W during prep phase
+    for (const heroId of ['ironwall', 'duskbell'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      let prepWCmd: SimCommand | undefined;
+      let waveWCmd: SimCommand | undefined;
+      const world = new SimWorld({
+        seed: heroId === 'ironwall' ? 20261296 : 20261297,
+        mode: 'm0_single_lane',
+        heroIds: ['windplume', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== heroId || ctx.world.phase !== 'wave') return;
+            const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!tower || enemies.length < 1) return;
+            checked = true;
+            for (let i = 1; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: tower.pos.x, y: tower.pos.y + 240 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+            const hexer = ctx.getUnit(enemies[0]!.id)!;
+            hexer.name = '夜潮蚀塔使';
+            hexer.minionArchetype = 'healer';
+            hexer.pos = { x: tower.pos.x, y: tower.pos.y - 300 };
+            ctx.spawnZone({
+              team: 'enemy',
+              sourceId: hexer.id,
+              pos: { x: hexer.pos.x, y: hexer.pos.y },
+              radius: 75,
+              remainingTicks: 120,
+              totalTicks: 120,
+              color: 0xff3b5c,
+              isDangerToPlayer: true,
+              label: '蚀塔咏唱',
+            });
+            const prepCtx: SimContext = { ...ctx, world: { ...ctx.world, phase: 'prep' } };
+            prepWCmd = decideCompanionCommands(prepCtx, hero).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'W',
+            );
+            waveWCmd = decideCompanionCommands(ctx, hero).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'W',
+            );
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked, `${heroId} W checked`).toBe(true);
+      expect(prepWCmd, `${heroId} prep W`).toBeUndefined();
+      expect(waveWCmd, `${heroId} wave W`).toBeDefined();
+    }
+  });
 });

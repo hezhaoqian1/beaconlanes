@@ -318,6 +318,10 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function safeNonNegative(v: number): number {
+  return Number.isFinite(v) ? Math.max(0, v) : 0;
+}
+
 function clampToMap(pos: Vec2, mapWidth: number, mapHeight: number, pad = 16): Vec2 {
   return {
     x: clamp(pos.x, pad, mapWidth - pad),
@@ -541,7 +545,7 @@ export function onLanternkeeperBasicAttack(
   const bonusMagic =
     LANTERNKEEPER_PASSIVE_BASE_DAMAGE +
     LANTERNKEEPER_PASSIVE_LEVEL_DAMAGE * level +
-    LANTERNKEEPER_PASSIVE_AP_RATIO * hero.abilityPower;
+    LANTERNKEEPER_PASSIVE_AP_RATIO * safeNonNegative(hero.abilityPower);
   return ctx.applyDamage({
     sourceId: hero.id,
     targetId: target.id,
@@ -950,7 +954,8 @@ export function computeLanternkeeperQPreview(
   const skill = def.skills.Q;
   const rank = Math.max(1, getHeroSkillRankAtLevel('Q', sanitizeHeroLevel(hero.level)));
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.65) * hero.abilityPower;
+  const safeAp = safeNonNegative(hero.abilityPower);
+  const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.65) * safeAp;
   const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
     ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS
     : 1;
@@ -981,7 +986,7 @@ export function computeLanternkeeperQPreview(
   const blockedByControl = hasControlLock(hero);
   return {
     blockedByControl,
-    canCast: !blockedByControl,
+    canCast: isUnitLiving(hero) && !blockedByControl,
     aimPoint,
     allyTargetIds,
     criticalAllyTargetIds,
@@ -1007,8 +1012,8 @@ export function computeLanternkeeperEPreview(
   const rank = getHeroSkillRankAtLevel('E', sanitizeHeroLevel(hero.level));
   const unlocked = rank > 0;
   const blockedByControl = hasControlLock(hero);
-  const canCast = unlocked && !blockedByControl;
-  const safeAp = Number.isFinite(hero.abilityPower) ? Math.max(0, hero.abilityPower) : 0;
+  const canCast = isUnitLiving(hero) && unlocked && !blockedByControl;
+  const safeAp = safeNonNegative(hero.abilityPower);
   const idx = unlocked ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
   const expectedTotalDamage = unlocked
     ? (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.45) * safeAp
@@ -1074,7 +1079,8 @@ export function computeLanternkeeperRPreview(
   const rank = getHeroSkillRankAtLevel('R', sanitizeHeroLevel(hero.level));
   const unlocked = rank > 0;
   const blockedByControl = hasControlLock(hero);
-  const canCast = unlocked && !blockedByControl;
+  const canCast = isUnitLiving(hero) && unlocked && !blockedByControl;
+  const safeAp = safeNonNegative(hero.abilityPower);
   const idx = rank > 0 ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
   const invulnTicks =
     rank > 0 ? (LANTERNKEEPER_R_DURATION_TICKS[idx] ?? LANTERNKEEPER_R_DURATION_TICKS[0]!) : 0;
@@ -1086,12 +1092,12 @@ export function computeLanternkeeperRPreview(
     : 1;
   const baseEndHeal =
     rank > 0
-      ? ((skill.baseValues[idx] ?? 120) + (skill.apRatio ?? 0.55) * hero.abilityPower) * emberHealAmp
+      ? ((skill.baseValues[idx] ?? 120) + (skill.apRatio ?? 0.55) * safeAp) * emberHealAmp
       : 0;
   const lv12TowerShieldAmount =
     rank >= 2
       ? (LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE +
-          LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * hero.abilityPower) *
+          LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * safeAp) *
         emberTowerAmp
       : 0;
 
@@ -1236,7 +1242,8 @@ export function computeLanternkeeperWPreview(
   const level = sanitizeHeroLevel(hero.level);
   const rank = Math.max(1, getHeroSkillRankAtLevel('W', level));
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const baseShield = (skill.baseValues[idx] ?? 98) + (skill.apRatio ?? 0.44) * hero.abilityPower;
+  const safeAp = safeNonNegative(hero.abilityPower);
+  const baseShield = (skill.baseValues[idx] ?? 98) + (skill.apRatio ?? 0.44) * safeAp;
   const isTower = target.kind === 'tower';
   const rawShield = isTower ? baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT : baseShield;
   const emberAmp = heroHasItemPassive(hero, 'ember_blessing')
@@ -1245,7 +1252,7 @@ export function computeLanternkeeperWPreview(
   const blockedByControl = hasControlLock(hero);
   return {
     blockedByControl,
-    canCast: !blockedByControl,
+    canCast: isUnitLiving(hero) && !blockedByControl,
     targetId: target.id,
     targetKind: isTower ? 'tower' : 'hero',
     shieldAmount: rawShield * emberAmp,
@@ -1311,6 +1318,7 @@ export function castLanternkeeperSkill(
   const cdTicks = Math.max(1, Math.round(cdSec * SIM_TICK_RATE));
   const nowTick = ctx.world.tick;
   state.lastKnownTick = nowTick;
+  const safeAp = safeNonNegative(hero.abilityPower);
 
   switch (slot) {
     case 'Q': {
@@ -1337,7 +1345,7 @@ export function castLanternkeeperSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'Q', cdTicks);
 
-      const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.65) * hero.abilityPower;
+      const basePower = (skill.baseValues[idx] ?? 64) + (skill.apRatio ?? 0.65) * safeAp;
       const enemyDamage = basePower * LANTERNKEEPER_Q_DAMAGE_RATIO;
 
       const units = ctx
@@ -1410,7 +1418,7 @@ export function castLanternkeeperSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'W', cdTicks);
 
-      const baseShield = (skill.baseValues[idx] ?? 98) + (skill.apRatio ?? 0.44) * hero.abilityPower;
+      const baseShield = (skill.baseValues[idx] ?? 98) + (skill.apRatio ?? 0.44) * safeAp;
       if (target.kind === 'tower') {
         const towerShield = baseShield * LANTERNKEEPER_W_TOWER_SHIELD_MULT;
         upsertMapTrackedStatus(
@@ -1500,7 +1508,7 @@ export function castLanternkeeperSkill(
         16,
       );
       const totalDamage =
-        (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.45) * hero.abilityPower;
+        (skill.baseValues[idx] ?? 75) + (skill.apRatio ?? 0.45) * safeAp;
       const path: LanternPathInstance = {
         start: startPos,
         end: endPos,
@@ -1557,7 +1565,7 @@ export function castLanternkeeperSkill(
 
       const invulnTicks =
         LANTERNKEEPER_R_DURATION_TICKS[idx] ?? LANTERNKEEPER_R_DURATION_TICKS[0]!;
-      const baseHeal = (skill.baseValues[idx] ?? 120) + (skill.apRatio ?? 0.55) * hero.abilityPower;
+      const baseHeal = (skill.baseValues[idx] ?? 120) + (skill.apRatio ?? 0.55) * safeAp;
 
       let totalCleansed = 0;
       const allyHeroIds = ctx.world.units
@@ -1626,7 +1634,7 @@ export function castLanternkeeperSkill(
       if (rank >= 2) {
         const towerShield =
           LANTERNKEEPER_R_LV12_TOWER_SHIELD_BASE +
-          LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * hero.abilityPower;
+          LANTERNKEEPER_R_LV12_TOWER_SHIELD_AP_RATIO * safeAp;
         const nearbyTowers = ctx
           .getUnitsInRadius(hero.pos, LANTERNKEEPER_R_TOWER_RADIUS + 48, hero.team)
           .filter(

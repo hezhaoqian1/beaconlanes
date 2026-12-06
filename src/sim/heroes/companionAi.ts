@@ -1472,25 +1472,98 @@ function findScopedThreatCluster(
   clusterRadius: number,
   baseCluster: { center: Vec2; count: number } | null,
 ): { center: Vec2; count: number; coversThreat: boolean } | null {
-  if (baseCluster && threatTargets.length > 0 && clusterCoversAny(baseCluster.center, clusterRadius, threatTargets)) {
+  const baseCoversThreat =
+    baseCluster !== null &&
+    threatTargets.length > 0 &&
+    clusterCoversAny(baseCluster.center, clusterRadius, threatTargets);
+  if (baseCluster && baseCluster.count >= 3 && baseCoversThreat) {
     return { ...baseCluster, coversThreat: true };
   }
   if (threatTargets.length > 0) {
-    const threatCluster = findBestClusterCenter(heroPos, threatTargets, castRange, clusterRadius);
-    if (threatCluster) {
+    const threatAnchors = selectClusterAnchors(heroPos, threatTargets, MAX_CLUSTER_ANCHORS);
+    const enemyAnchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
+    const seen = new Set<EntityId>();
+    const anchors: UnitState[] = [];
+    for (let i = 0; i < threatAnchors.length; i += 1) {
+      const a = threatAnchors[i]!;
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        anchors.push(a);
+      }
+    }
+    for (let i = 0; i < enemyAnchors.length; i += 1) {
+      const a = enemyAnchors[i]!;
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        anchors.push(a);
+      }
+    }
+
+    let bestCenter: Vec2 | null = null;
+    let bestCount = 0;
+    let bestDist = Infinity;
+    let bestId = Infinity;
+
+    const considerCandidate = (center: Vec2, anchorId: EntityId): void => {
+      if (!clusterCoversAny(center, clusterRadius, threatTargets)) {
+        return;
+      }
       let totalCovered = 0;
-      for (let i = 0; i < enemies.length; i += 1) {
-        const e = enemies[i]!;
-        if (dist(threatCluster.center, e.pos) <= clusterRadius + safeUnitRadius(e)) {
+      for (let j = 0; j < enemies.length; j += 1) {
+        const other = enemies[j]!;
+        if (dist(center, other.pos) <= clusterRadius + safeUnitRadius(other)) {
           totalCovered += 1;
         }
       }
-      if (totalCovered >= 3) {
-        return { center: threatCluster.center, count: totalCovered, coversThreat: true };
+      if (totalCovered < 3) {
+        return;
+      }
+      const d = dist(heroPos, center);
+      if (
+        totalCovered > bestCount ||
+        (totalCovered === bestCount && (d < bestDist || (d === bestDist && anchorId < bestId)))
+      ) {
+        bestCount = totalCovered;
+        bestDist = d;
+        bestId = anchorId;
+        bestCenter = center;
+      }
+    };
+
+    for (let i = 0; i < anchors.length; i += 1) {
+      const anchor = anchors[i]!;
+      if (dist(heroPos, anchor.pos) > castRange + clusterRadius + safeUnitRadius(anchor)) {
+        continue;
+      }
+      const clampedAnchor = clampPointToRange(heroPos, anchor.pos, castRange);
+      considerCandidate(clampedAnchor, anchor.id);
+
+      let sumX = 0;
+      let sumY = 0;
+      let nearCount = 0;
+      for (let j = 0; j < enemies.length; j += 1) {
+        const other = enemies[j]!;
+        if (dist(clampedAnchor, other.pos) <= clusterRadius + safeUnitRadius(other)) {
+          sumX += other.pos.x;
+          sumY += other.pos.y;
+          nearCount += 1;
+        }
+      }
+      if (nearCount >= 3) {
+        const clampedCentroid = clampPointToRange(
+          heroPos,
+          { x: sumX / nearCount, y: sumY / nearCount },
+          castRange,
+        );
+        considerCandidate(clampedCentroid, anchor.id);
       }
     }
+
+    if (bestCenter) {
+      return { center: bestCenter, count: bestCount, coversThreat: true };
+    }
   }
-  return baseCluster ? { ...baseCluster, coversThreat: false } : null;
+  return baseCluster ? { ...baseCluster, coversThreat: baseCoversThreat } : null;
 }
 
 function findBestLineCorridor(
@@ -1499,6 +1572,7 @@ function findBestLineCorridor(
   range: number,
   halfWidth: number,
   priorityIds?: ReadonlySet<EntityId>,
+  isQualified?: (hits: number, priorityHits: number) => boolean,
 ): { targetPos: Vec2; hits: number; priorityHits: number } | null {
   const anchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
   let bestTarget: Vec2 | null = null;
@@ -1530,6 +1604,7 @@ function findBestLineCorridor(
       }
     }
     if (hits === 0) continue;
+    if (isQualified && !isQualified(hits, priorityHits)) continue;
 
     const better =
       bestTarget === null ||
@@ -1652,8 +1727,9 @@ function decideStarsparkSkill(
       STARSPARK_W_RANGE,
       STARSPARK_W_HALF_WIDTH,
       towerThreatIdSet,
+      (hits, priorityHits) => hits >= 4 || (hits >= 3 && priorityHits > 0),
     );
-    if (wCorridor && (wCorridor.hits >= 4 || (wCorridor.hits >= 3 && wCorridor.priorityHits > 0))) {
+    if (wCorridor) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: wCorridor.targetPos };
     }
     const rawWCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
@@ -1888,8 +1964,9 @@ function decideLanternkeeperSkill(
       LANTERNKEEPER_E_RANGE,
       LANTERNKEEPER_E_HALF_WIDTH,
       towerThreatIds,
+      (hits, priorityHits) => hits >= 3 || priorityHits > 0,
     );
-    if (corridor && (corridor.hits >= 3 || corridor.priorityHits > 0)) {
+    if (corridor) {
       return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: corridor.targetPos };
     }
   }
@@ -3482,32 +3559,33 @@ export function decideCompanionCommands(
       urgentGlobalSkillCmd ??
       (hero.heroId === 'lanternkeeper'
         ? decideLanternkeeperOutOfCombatSkill(ctx, hero, world, activeChannelerZones)
-        : hero.heroId === 'windplume'
-          ? decideWindplumeRSkill(hero, getWindplumeRCandidates(), activeChannelerIds)
-          : hero.heroId === 'tidebreaker'
-            ? decideTidebreakerRSkill(hero, hpRatio, getTidebreakerRCandidates())
-            : hero.heroId === 'wayweaver'
-              ? decideWayweaverCrossLaneR(
-                  ctx,
-                  hero,
-                  world,
-                  allyTowers,
-                  allyStructures,
-                  activeChannelerIds,
-                  activeChannelerZones,
-                )
-              : world.phase === 'wave' &&
-                  (hero.heroId === 'ironwall' || hero.heroId === 'duskbell') &&
-                  getReadySkill(hero, 'W') !== null &&
-                  hasThreatenedTowerInShareRadius(
+        : world.phase !== 'wave'
+          ? null
+          : hero.heroId === 'windplume'
+            ? decideWindplumeRSkill(hero, getWindplumeRCandidates(), activeChannelerIds)
+            : hero.heroId === 'tidebreaker'
+              ? decideTidebreakerRSkill(hero, hpRatio, getTidebreakerRCandidates())
+              : hero.heroId === 'wayweaver'
+                ? decideWayweaverCrossLaneR(
                     ctx,
                     hero,
+                    world,
                     allyTowers,
-                    hero.heroId === 'ironwall' ? IRONWALL_W_TOWER_RADIUS : DUSKBELL_W_RADIUS,
+                    allyStructures,
+                    activeChannelerIds,
                     activeChannelerZones,
                   )
-                ? { type: 'cast_skill', heroId: hero.id, slot: 'W' }
-                : null);
+                : (hero.heroId === 'ironwall' || hero.heroId === 'duskbell') &&
+                    getReadySkill(hero, 'W') !== null &&
+                    hasThreatenedTowerInShareRadius(
+                      ctx,
+                      hero,
+                      allyTowers,
+                      hero.heroId === 'ironwall' ? IRONWALL_W_TOWER_RADIUS : DUSKBELL_W_RADIUS,
+                      activeChannelerZones,
+                    )
+                  ? { type: 'cast_skill', heroId: hero.id, slot: 'W' }
+                  : null);
     if (beacon) {
       const beaconThreats = getLivingHostilesInRadius(
         ctx,

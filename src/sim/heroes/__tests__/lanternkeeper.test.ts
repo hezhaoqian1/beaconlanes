@@ -926,4 +926,59 @@ describe('Lanternkeeper (灯语者) unit kit', () => {
       canCast: false,
     });
   });
+
+  it('Audit R4 SIM-2: Lanternkeeper Q/W/E/R previews require living hero for canCast and sanitize NaN/negative AP to 0', () => {
+    const baseHero = createHeroUnit(1, 'lanternkeeper', 12, { x: 600, y: 1200 });
+    baseHero.abilityPower = 0;
+    const baseQ = computeLanternkeeperQPreview(baseHero, [baseHero], { x: 600, y: 1000 });
+    const baseW = computeLanternkeeperWPreview(baseHero, [baseHero]);
+    const baseE = computeLanternkeeperEPreview(baseHero, [baseHero], { x: 600, y: 900 });
+    const baseR = computeLanternkeeperRPreview(baseHero, [baseHero]);
+
+    // 1) Dead hero MUST report canCast: false across all 4 previews
+    const deadHero: UnitState = { ...baseHero, alive: false, hp: 0 };
+    expect(computeLanternkeeperQPreview(deadHero, [deadHero], { x: 600, y: 1000 }).canCast).toBe(false);
+    expect(computeLanternkeeperWPreview(deadHero, [deadHero]).canCast).toBe(false);
+    expect(computeLanternkeeperEPreview(deadHero, [deadHero], { x: 600, y: 900 }).canCast).toBe(false);
+    expect(computeLanternkeeperRPreview(deadHero, [deadHero]).canCast).toBe(false);
+
+    // 2) NaN & negative abilityPower MUST sanitize to 0 AP across Q/W/E/R previews
+    for (const badAp of [Number.NaN, -80]) {
+      const badHero: UnitState = { ...baseHero, abilityPower: badAp };
+      const q = computeLanternkeeperQPreview(badHero, [badHero], { x: 600, y: 1000 });
+      const w = computeLanternkeeperWPreview(badHero, [badHero]);
+      const e = computeLanternkeeperEPreview(badHero, [badHero], { x: 600, y: 900 });
+      const r = computeLanternkeeperRPreview(badHero, [badHero]);
+
+      expect(Number.isFinite(q.normalHealAmount)).toBe(true);
+      expect(q.normalHealAmount).toBeCloseTo(baseQ.normalHealAmount, 4);
+      expect(q.lowHpHealAmount).toBeCloseTo(baseQ.lowHpHealAmount, 4);
+      expect(q.enemyMagicDamage).toBeCloseTo(baseQ.enemyMagicDamage, 4);
+
+      expect(Number.isFinite(w.shieldAmount)).toBe(true);
+      expect(w.shieldAmount).toBeCloseTo(baseW.shieldAmount, 4);
+
+      expect(Number.isFinite(e.expectedTotalDamage)).toBe(true);
+      expect(e.expectedTotalDamage).toBeCloseTo(baseE.expectedTotalDamage, 4);
+
+      expect(Number.isFinite(r.baseEndHeal)).toBe(true);
+      expect(r.baseEndHeal).toBeCloseTo(baseR.baseEndHeal, 4);
+      expect(Number.isFinite(r.lv12TowerShieldAmount)).toBe(true);
+      expect(r.lv12TowerShieldAmount).toBeCloseTo(baseR.lv12TowerShieldAmount, 4);
+
+      // Sim-side cast parity: Q heal/damage, W shield, and passive light-dust must also sanitize NaN/negative AP to 0
+      const simHero = createHeroUnit(20, 'lanternkeeper', 12, { x: 600, y: 1200 });
+      simHero.abilityPower = badAp;
+      simHero.hp = simHero.maxHp * 0.6;
+      const simEnemy = createEnemy(21, { x: 600, y: 1050 });
+      const h = createHarness([simHero, simEnemy]);
+      const st = createLanternkeeperRuntimeState();
+      expect(castLanternkeeperSkill(h.ctx, simHero, 'Q', st, 0, 0, { x: 600, y: 1120 })).toBe(true);
+      expect(h.healLog[0]?.amount).toBeCloseTo(baseQ.normalHealAmount, 4);
+      expect(h.damageLog[0]?.amount).toBeCloseTo(baseQ.enemyMagicDamage, 4);
+      const passiveDmg = onLanternkeeperBasicAttack(h.ctx, simHero, simEnemy, st, 0);
+      expect(Number.isFinite(passiveDmg)).toBe(true);
+      expect(passiveDmg).toBeGreaterThan(0);
+    }
+  });
 });
