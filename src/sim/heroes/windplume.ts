@@ -647,25 +647,38 @@ export function onWindplumeBasicAttack(
       const isSpecialTarget = target.flying || target.minionArchetype === 'siege';
       const extraPen = isSpecialTarget ? activeSpecialArmorPen : 0;
 
-      // 补齐普攻本体对飞行/攻城目标吃到的额外护穿差额（避免普攻本体漏吃 E 护穿）
+      // 补齐普攻本体对飞行/攻城目标吃到的额外护穿差额（避免普攻本体漏吃 E 护穿；对齐 combat.ts 过滤非有限与 <=0 状态幅值）
       if (extraPen > 0 && Number.isFinite(target.armor) && target.armor > 0) {
         const shred = target.statuses
-          .filter((s) => s.kind === 'armor_shred' && s.remainingTicks > 0)
+          .filter(
+            (s) =>
+              s.kind === 'armor_shred' &&
+              s.remainingTicks > 0 &&
+              Number.isFinite(s.magnitude) &&
+              s.magnitude > 0,
+          )
           .reduce((acc, s) => acc + s.magnitude, 0);
-        const effWithout = Math.max(0, target.armor - shred - baseArmorPen);
-        const effWith = Math.max(0, target.armor - shred - (baseArmorPen + extraPen));
+        const safeBaseArmorPen = safeNonNegative(baseArmorPen);
+        const effWithout = Math.max(0, target.armor - shred - safeBaseArmorPen);
+        const effWith = Math.max(0, target.armor - shred - (safeBaseArmorPen + extraPen));
         if (effWithout > effWith) {
           const dr = Math.min(
             0.8,
             target.statuses
-              .filter((s) => s.kind === 'damage_reduction' && s.remainingTicks > 0)
+              .filter(
+                (s) =>
+                  s.kind === 'damage_reduction' &&
+                  s.remainingTicks > 0 &&
+                  Number.isFinite(s.magnitude) &&
+                  s.magnitude > 0,
+              )
               .reduce((acc, s) => acc + s.magnitude, 0),
           );
           const penDelta =
             safeNonNegative(hero.attackDamage) *
             (100 / (100 + effWith) - 100 / (100 + effWithout)) *
             (1 - dr);
-          if (penDelta > 0) {
+          if (Number.isFinite(penDelta) && penDelta > 0) {
             const penDeltaDealt = ctx.applyDamage({
               sourceId: hero.id,
               targetId: target.id,

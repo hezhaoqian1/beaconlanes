@@ -1807,9 +1807,10 @@ export function renderCatalogCardHtml(
   } else if (entry.hasMobilityConflict) {
     cardTitle = '背包已有鞋履移速装（移速不叠加，请于右侧详情确认）';
   } else if (!entry.canBuy && entry.cannotBuyReason === 'inventory_full') {
+    const shortfallSuffix = entry.goldShortfall > 0 ? `，同时还差 ${entry.goldShortfall}g` : '';
     cardTitle = entry.isBasic
-      ? `背包已满（${maxSlots}/${maxSlots}），无法单买散件；点击查看 2 合 1 去向（已有部件可原位合成）`
-      : `背包已满（${maxSlots}/${maxSlots}）且未持有合成部件，需先腾出 1 格才可购买`;
+      ? `背包已满（${maxSlots}/${maxSlots}），无法单买散件${shortfallSuffix}；点击查看 2 合 1 去向（已有部件可原位合成）`
+      : `背包已满（${maxSlots}/${maxSlots}）且未持有合成部件${shortfallSuffix}，需先腾出 1 格才可购买`;
   } else if (!entry.canBuy && entry.cannotBuyReason === 'insufficient_gold') {
     cardTitle = inPlaceInfo
       ? `金币不足（实付 ${entry.netCost}g，还差 ${entry.goldShortfall}g；够钱可${inPlaceInfo.compactPhrase}，无需卖散件）`
@@ -2027,7 +2028,13 @@ function renderFinishedRecipeSectionHtml(
             : isInPlaceShortGold
               ? `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——还差 ${tree.goldShortfall}g，攒够后直接${inPlaceInfo.compactPhrase}`
               : `背包已满（${usedSlots}/${maxSlots}）不可单买散件，但已持部件，无需 ${SELL_REFUND_PERCENT}% 折价出售——直接点下方按钮${inPlaceInfo.compactPhrase}`
-          : describeFailureReason(node.quickBuyReason, node.goldShortfall);
+          : node.quickBuyReason === 'shop_unavailable' && usedSlots >= maxSlots
+            ? node.goldShortfall > 0
+              ? `战斗中营市暂锁 · 背包已满（${usedSlots}/${maxSlots}）且还差 ${node.goldShortfall}g，波次结束后需先腾格并补齐金币`
+              : `战斗中营市暂锁 · 背包已满（${usedSlots}/${maxSlots}），波次结束后需先腾出 1 格`
+            : node.quickBuyReason === 'inventory_full' && node.goldShortfall > 0
+              ? `背包已满（${usedSlots}/${maxSlots}）且还差 ${node.goldShortfall}g，需先腾格并补齐金币`
+              : describeFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyLabel = node.canQuickBuy
         ? node.hasMobilityConflict
           ? `仍买 ${node.cost}g·移速不叠`
@@ -2040,7 +2047,13 @@ function renderFinishedRecipeSectionHtml(
             : isInPlaceShortGold
               ? `差${tree.goldShortfall}g原位合`
               : '下方原位直合'
-          : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
+          : node.quickBuyReason === 'shop_unavailable' && usedSlots >= maxSlots
+            ? node.goldShortfall > 0
+              ? `满格·差 ${node.goldShortfall}g`
+              : '满格·需腾格'
+            : node.quickBuyReason === 'inventory_full' && node.goldShortfall > 0
+              ? `满格·差 ${node.goldShortfall}g`
+              : describeCompactFailureReason(node.quickBuyReason, node.goldShortfall);
       const quickBuyClasses =
         node.canQuickBuy && node.hasMobilityConflict
           ? 'bl-shop-comp-quickbuy bl-shop-primary-cta--warn'
@@ -2246,8 +2259,12 @@ function renderBasicUpgradesSectionHtml(
             )}"`;
           }
         } else if (up.cannotBuyReason === 'inventory_full') {
-          statusLabel = '背包已满';
-          statusTitleAttr = ` title="${escapeHtml(`背包已满（${maxSlots}/${maxSlots}）且未持有本路线部件，需先腾出 1 格`)}"`;
+          statusLabel = up.goldShortfall > 0 ? `满格·差 ${up.goldShortfall}g` : '背包已满';
+          statusTitleAttr = ` title="${escapeHtml(
+            up.goldShortfall > 0
+              ? `背包已满（${maxSlots}/${maxSlots}）且未持有本路线部件，需先腾出 1 格（另差 ${up.goldShortfall}g）`
+              : `背包已满（${maxSlots}/${maxSlots}）且未持有本路线部件，需先腾出 1 格`,
+          )}"`;
         } else if (up.goldShortfall > 0) {
           statusLabel = `差 ${up.goldShortfall}g`;
           if (inPlaceInfo) {
@@ -2603,6 +2620,8 @@ export function renderShopDetailHtml(vm: ShopPanelViewModel): string {
     primaryCtaLabel = inPlaceInfo
       ? `${item.name} · 差 ${detail.goldShortfall}g（够钱可${inPlaceInfo.ctaTag}）`
       : `${item.name} · 实付差价 ${detail.netCost}g（还差 ${detail.goldShortfall}g）`;
+  } else if (detail.cannotBuyReason === 'inventory_full' && detail.goldShortfall > 0) {
+    primaryCtaLabel = `${item.name} · 背包已满（${vm.usedSlots}/${vm.maxSlots} · 另差 ${detail.goldShortfall}g）`;
   } else {
     primaryCtaLabel = `${item.name} · ${describeFailureReason(
       detail.cannotBuyReason,
