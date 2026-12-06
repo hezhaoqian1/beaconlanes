@@ -519,4 +519,89 @@ describe('Wayweaver (织路师 · 经纬司阵) real SimWorld integration', () =
     expect(nsTargetAliveAfter).toBe(false);
     expect(nsWCdAfter).toBe(0);
   });
+
+  it('Audit P1-2: Wayweaver Star-Shuttle passive (sourceKind=skill) triggers void_prism 15% MR shred without stacking duplicate shreds', () => {
+    const sys = createHeroSystem();
+    let testedUncontrolled = false;
+    let uncontrolledMrShreds: { magnitude: number; remainingTicks: number }[] = [];
+    let testedSlowed = false;
+    let slowedMrShreds: { magnitude: number; remainingTicks: number }[] = [];
+
+    const world = new SimWorld({
+      seed: 20261243,
+      mode: 'standard_three_lane',
+      heroIds: ['wayweaver', 'ironwall', 'windplume'],
+      hooks: {
+        ...sys.hooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && hero.heroId === 'wayweaver' && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!testedUncontrolled && enemies.length >= 2) {
+              const target1 = ctx.getUnit(enemies[0]!.id);
+              const target2 = ctx.getUnit(enemies[1]!.id);
+              if (target1 && target2) {
+                testedUncontrolled = true;
+                hero.items = ['void_prism'];
+                syncHeroUnitStats(hero);
+                hero.mana = hero.maxMana;
+                hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+
+                // 1) Uncontrolled enemy (magicResist=60): arm shuttle via empty-ground Q, hit with basic_attack -> void_prism 15% (=9) MR shred must proc!
+                sys.hooks.onHeroSkillCast?.(ctx, hero, 'Q', { x: 100, y: 1650 });
+                target1.statuses = [];
+                target1.magicResist = 60;
+                target1.maxHp = 800;
+                target1.hp = 800;
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: target1.id,
+                  amount: 30,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                uncontrolledMrShreds = target1.statuses
+                  .filter((s) => s.kind === 'mr_shred')
+                  .map((s) => ({ magnitude: s.magnitude, remainingTicks: s.remainingTicks }));
+
+                // 2) Already-slowed enemy (magicResist=60): arm shuttle via empty-ground W, hit -> void_prism 15% (9) and shuttle 10% (6) fuse into single max mr_shred (9), zero double-stacking!
+                testedSlowed = true;
+                sys.hooks.onHeroSkillCast?.(ctx, hero, 'W', { x: 100, y: 1650 });
+                target2.statuses = [
+                  { id: 'pre_slow', kind: 'slow', sourceId: 999, remainingTicks: 120, magnitude: 0.25 },
+                ];
+                target2.magicResist = 60;
+                target2.maxHp = 800;
+                target2.hp = 800;
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: target2.id,
+                  amount: 30,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                slowedMrShreds = target2.statuses
+                  .filter((s) => s.kind === 'mr_shred')
+                  .map((s) => ({ magnitude: s.magnitude, remainingTicks: s.remainingTicks }));
+              }
+            }
+          }
+          return sys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !testedSlowed; i += 1) {
+      world.step();
+    }
+
+    expect(testedUncontrolled).toBe(true);
+    expect(uncontrolledMrShreds).toHaveLength(1);
+    expect(uncontrolledMrShreds[0]!.magnitude).toBeCloseTo(9, 4);
+    expect(uncontrolledMrShreds[0]!.remainingTicks).toBe(180);
+
+    expect(testedSlowed).toBe(true);
+    expect(slowedMrShreds).toHaveLength(1);
+    expect(slowedMrShreds[0]!.magnitude).toBeCloseTo(9, 4);
+  });
 });

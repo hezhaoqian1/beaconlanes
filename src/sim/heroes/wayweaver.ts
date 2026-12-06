@@ -982,6 +982,10 @@ export function onWayweaverBasicAttack(
     };
   }
 
+  const prevShuttleReady = state.shuttleReady;
+  const prevAttacksTowardShuttle = state.attacksTowardShuttle;
+  const prevShuttleDecayTicks = state.shuttleDecayTicks;
+  const prevShuttleDecayUpdatedTick = state.shuttleDecayUpdatedTick;
   const prevShuttleNext = isWayweaverShuttleNext(state);
   let triggered = state.shuttleReady;
   if (!triggered) {
@@ -1043,6 +1047,11 @@ export function onWayweaverBasicAttack(
   // already slew the target (targetHadHp === false), the lethal hit already connected cleanly.
   const shuttleConnected = !targetHadHp || bonusDamageDealt > 0;
   if (!shuttleConnected) {
+    state.shuttleReady = prevShuttleReady;
+    state.attacksTowardShuttle = prevAttacksTowardShuttle;
+    state.shuttleDecayTicks = prevShuttleDecayTicks;
+    state.shuttleDecayUpdatedTick = prevShuttleDecayUpdatedTick;
+    syncWayweaverDynamicStats(hero, state, reactiveOpts);
     return {
       triggeredShuttle: false,
       slowedEnemyIds: [],
@@ -1333,14 +1342,16 @@ function detonatePendingQ(
       sourceKind: 'skill',
       originPos: pending.center,
     });
-    if (dealt > 0 && isUnitLiving(enemy)) {
-      ctx.applyStatus(enemy.id, {
-        kind: 'root',
-        sourceId: hero.id,
-        remainingTicks: pending.rootTicks,
-        magnitude: 1,
-      });
+    if (dealt > 0) {
       rootedCount += 1;
+      if (isUnitLiving(enemy)) {
+        ctx.applyStatus(enemy.id, {
+          kind: 'root',
+          sourceId: hero.id,
+          remainingTicks: pending.rootTicks,
+          magnitude: 1,
+        });
+      }
     }
   }
 
