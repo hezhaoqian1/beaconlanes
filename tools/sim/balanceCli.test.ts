@@ -469,4 +469,57 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(lowHpCasts.length).toBeGreaterThan(0);
     expect(lowHpCasts.every((c) => c.targetY > c.playerY + 100)).toBe(true);
   }, 35000);
+
+  it('prioritizes ironwall_w shield over ironwall_q forward dash at <35% HP and holds unshielded low-HP Q dives', () => {
+    const iwPreset = ALL_HERO_PRESETS.find((p) => p.id === 'main_ironwall')!;
+    const wCosts = HERO_MAP.ironwall.skills.W.manaCost;
+    let healthyQCasts = 0;
+    let lowWCasts = 0;
+    let lowQBeforeReadyW = 0;
+    let lowQUnshielded = 0;
+
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      if (cmd.type === 'cast_skill') {
+        const v = this.getReadOnlyWorldView();
+        const p = v.units.find((u) => u.id === v.playerHeroId);
+        if (p && cmd.heroId === p.id) {
+          const hpRatio = p.hp / Math.max(1, p.maxHp);
+          if (hpRatio < 0.35) {
+            if (cmd.slot === 'W') {
+              lowWCasts += 1;
+            } else if (cmd.slot === 'Q') {
+              const wRankIdx = Math.min(
+                wCosts.length - 1,
+                Math.max(0, (p.skillRanks?.W ?? 1) - 1),
+              );
+              const wCost = wCosts[wRankIdx] ?? 65;
+              if ((p.skillCooldownTicks?.W ?? 0) === 0 && p.mana >= wCost) {
+                lowQBeforeReadyW += 1;
+              }
+              if (p.shield <= 0) {
+                lowQUnshielded += 1;
+              }
+            }
+          } else if (cmd.slot === 'Q') {
+            healthyQCasts += 1;
+          }
+        }
+      }
+      return origEnqueue.call(this, cmd);
+    });
+    try {
+      runHeadlessMatch({ preset: iwPreset, seed: 20261128, maxWaves: 6 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(healthyQCasts).toBeGreaterThan(0);
+    expect(lowWCasts).toBeGreaterThan(0);
+    expect(lowQBeforeReadyW).toBe(0);
+    expect(lowQUnshielded).toBe(0);
+  }, 35000);
 });

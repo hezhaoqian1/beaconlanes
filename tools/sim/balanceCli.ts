@@ -791,9 +791,26 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
               lowHp &&
               (cds?.W ?? 0) === 0 &&
               player.mana >= 45;
-            if (nightswallowEmergencyRetreatW) {
+            const ironwallWCost =
+              skillW?.id === 'ironwall_w'
+                ? (skillW.manaCost[
+                    Math.min(skillW.manaCost.length - 1, Math.max(0, (ranks?.W ?? 1) - 1))
+                  ] ?? 65)
+                : 65;
+            const ironwallEmergencyShieldW =
+              skillW?.id === 'ironwall_w' &&
+              lowHp &&
+              (cds?.W ?? 0) === 0 &&
+              player.mana >= ironwallWCost;
+            const blockIronwallUnshieldedLowHpQ =
+              skillQ?.id === 'ironwall_q' && lowHp && player.shield <= 0;
+            if (nightswallowEmergencyRetreatW || ironwallEmergencyShieldW) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
-            } else if ((cds?.Q ?? 0) === 0 && player.mana >= 55) {
+            } else if (
+              (cds?.Q ?? 0) === 0 &&
+              player.mana >= 55 &&
+              !blockIronwallUnshieldedLowHpQ
+            ) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
             } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
