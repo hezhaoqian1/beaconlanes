@@ -153,10 +153,18 @@ export interface AttackSpeedSlowEntry {
   expiresTick: number;
 }
 
+export interface ShatterResistFallbackEntry {
+  readonly sourceId: EntityId;
+  readonly magnitude: number;
+  readonly expireTick: number;
+}
+
 export interface ItemPassivesRuntimeState {
   readonly perHero: Map<EntityId, HeroItemPassiveState>;
   /** 全局非叠加魔抗削弱状态 ID 追踪（`shatter_resist`）。 */
   readonly shatterResistStatusByTarget: Map<EntityId, string>;
+  /** 强魔抗削弱（如织路师 R 25%）提前到期时的 `shatter_resist` 15% 降级接管队列，防止 3 秒装备被动被静默吞掉。 */
+  readonly shatterResistFallbackByTarget: Map<EntityId, ShatterResistFallbackEntry>;
   /** 全局非叠加受助攻速增益状态 ID 追踪（`ember_blessing`）。 */
   readonly emberBlessingAsStatusByTarget: Map<EntityId, string>;
   /** 全局非叠加攻击者攻速降低追踪（`iron_thorns`）。 */
@@ -168,6 +176,7 @@ export interface ItemPassivesRuntimeState {
   /** 上次快照时仍持有护盾的敌方单位护盾总量，确保击破护盾当击准确触发 `siege_breaker` 并精确反推 `ambush_edge` 受击前血量。 */
   readonly knownShieldAmounts: Map<EntityId, number>;
   lastGlobalMaintenanceTick: number;
+  lastShatterFallbackTick: number;
   lastShieldScanTick: number;
 }
 
@@ -299,12 +308,14 @@ export function createItemPassivesRuntimeState(): ItemPassivesRuntimeState {
   return {
     perHero: new Map(),
     shatterResistStatusByTarget: new Map(),
+    shatterResistFallbackByTarget: new Map(),
     emberBlessingAsStatusByTarget: new Map(),
     attackSpeedSlows: new Map(),
     rallyAllyHasteStatusByTarget: new Map(),
     rallyTowerAsStatusByTarget: new Map(),
     knownShieldAmounts: new Map(),
     lastGlobalMaintenanceTick: Number.NEGATIVE_INFINITY,
+    lastShatterFallbackTick: Number.NEGATIVE_INFINITY,
     lastShieldScanTick: Number.NEGATIVE_INFINITY,
   };
 }
@@ -312,12 +323,14 @@ export function createItemPassivesRuntimeState(): ItemPassivesRuntimeState {
 export function resetItemPassivesRuntimeState(state: ItemPassivesRuntimeState): void {
   state.perHero.clear();
   state.shatterResistStatusByTarget.clear();
+  state.shatterResistFallbackByTarget.clear();
   state.emberBlessingAsStatusByTarget.clear();
   state.attackSpeedSlows.clear();
   state.rallyAllyHasteStatusByTarget.clear();
   state.rallyTowerAsStatusByTarget.clear();
   state.knownShieldAmounts.clear();
   state.lastGlobalMaintenanceTick = Number.NEGATIVE_INFINITY;
+  state.lastShatterFallbackTick = Number.NEGATIVE_INFINITY;
   state.lastShieldScanTick = Number.NEGATIVE_INFINITY;
 }
 
@@ -1105,6 +1118,66 @@ export function syncItemPassivesBeforeHeroTick(
  * - 英雄阵亡时立即停止所有光环/灼烧/触发并重置临时态；
  * - 驱动 `siege_breaker` 护盾缓存、`lifeline_bastion` 双检、`unyielding_mend` 受控检测、`cinder_aura` 每秒灼烧与 `rally_aura` 光环。
  */
+function maintainGlobalShatterResistFallbacks(
+  ctx: SimContext,
+  state: ItemPassivesRuntimeState,
+): void {
+  if (state.shatterResistFallbackByTarget.size === 0) {
+    return;
+  }
+  const nowTick = ctx.world.tick;
+  if (state.lastShatterFallbackTick === nowTick) {
+    return;
+  }
+  state.lastShatterFallbackTick = nowTick;
+
+  for (const [targetId, fb] of state.shatterResistFallbackByTarget) {
+    const unit = ctx.getUnit(targetId);
+    if (!unit || !isUnitLiving(unit) || fb.expireTick <= nowTick) {
+      state.shatterResistFallbackByTarget.delete(targetId);
+      continue;
+    }
+    const trackedId = state.shatterResistStatusByTarget.get(targetId);
+    const activeTracked = trackedId
+      ? unit.statuses.find(
+          (s) => s.id === trackedId && s.kind === 'mr_shred' && s.remainingTicks > 0,
+        )
+      : undefined;
+    if (activeTracked && safeNonNegative(activeTracked.magnitude) > fb.magnitude + 1e-6) {
+      continue;
+    }
+    const strongerSameSource = unit.statuses.find(
+      (s) =>
+        s.kind === 'mr_shred' &&
+        s.sourceId === fb.sourceId &&
+        s.remainingTicks > 0 &&
+        safeNonNegative(s.magnitude) > fb.magnitude + 1e-6,
+    );
+    if (strongerSameSource) {
+      state.shatterResistStatusByTarget.set(targetId, strongerSameSource.id);
+      continue;
+    }
+    if (unit.statuses.some((s) => s.kind === 'invulnerable' && s.remainingTicks > 0)) {
+      continue;
+    }
+    state.shatterResistFallbackByTarget.delete(targetId);
+    const remTicks = fb.expireTick - nowTick;
+    if (remTicks > 0) {
+      upsertTrackedMapStatus(
+        ctx,
+        unit,
+        state.shatterResistStatusByTarget,
+        'mr_shred',
+        fb.sourceId,
+        remTicks,
+        fb.magnitude,
+        false,
+        true,
+      );
+    }
+  }
+}
+
 export function onItemPassiveTick(
   ctx: SimContext,
   hero: UnitState,
@@ -1112,6 +1185,7 @@ export function onItemPassiveTick(
   magicPen: number,
 ): void {
   maintainGlobalAttackSpeedSlows(ctx, state);
+  maintainGlobalShatterResistFallbacks(ctx, state);
 
   if (!isUnitLiving(hero)) {
     const heroState = state.perHero.get(hero.id);
@@ -1283,7 +1357,8 @@ export function onItemPassiveDamageDealt(
   const isBasicAttack = effectiveSourceKind === 'basic_attack';
   const isSkillHit = effectiveSourceKind === 'skill';
 
-  // 4. 破界星棱 (`shatter_resist`)：技能及持续法伤（星火 W/R 陨坑、灯语者 E）命中敌人 3 秒内降低其 15% 魔抗（原地刷新不叠加）
+  // 4. 破界星棱 (`shatter_resist`)：技能及持续法伤（星火 W/R 陨坑、灯语者 E）命中敌人 3 秒内降低其 15% 魔抗（原地刷新不叠加；
+  //    若已有更强同源/已追踪减抗且剩余时长更短，则绝不延长强减抗，而是入队待强减抗到期当帧无缝接管剩余 15% 时长）
   if (
     (isSkillHit || effectiveSourceKind === 'dot') &&
     isUnitLiving(target) &&
@@ -1291,17 +1366,61 @@ export function onItemPassiveDamageDealt(
   ) {
     const mrShred = safeNonNegative(target.magicResist) * SHATTER_RESIST_MR_SHRED_RATIO;
     if (mrShred > 0) {
-      upsertTrackedMapStatus(
-        ctx,
-        target,
-        state.shatterResistStatusByTarget,
-        'mr_shred',
-        hero.id,
-        SHATTER_RESIST_DURATION_TICKS,
-        mrShred,
-        false,
-        true,
-      );
+      const trackedId = state.shatterResistStatusByTarget.get(target.id);
+      let existing = trackedId
+        ? target.statuses.find(
+            (s) => s.id === trackedId && s.kind === 'mr_shred' && s.remainingTicks > 0,
+          )
+        : undefined;
+      if (!existing) {
+        if (trackedId) {
+          state.shatterResistStatusByTarget.delete(target.id);
+        }
+        existing = target.statuses.find(
+          (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
+        );
+      }
+      if (existing && safeNonNegative(existing.magnitude) > mrShred + 1e-6) {
+        state.shatterResistStatusByTarget.set(target.id, existing.id);
+        const existingRem = Number.isFinite(existing.remainingTicks)
+          ? safeNonNegative(existing.remainingTicks)
+          : SHATTER_RESIST_DURATION_TICKS;
+        if (SHATTER_RESIST_DURATION_TICKS > existingRem) {
+          const candidateExpire = nowTick + SHATTER_RESIST_DURATION_TICKS;
+          const prevFb = state.shatterResistFallbackByTarget.get(target.id);
+          if (
+            !prevFb ||
+            candidateExpire > prevFb.expireTick ||
+            (candidateExpire === prevFb.expireTick && mrShred >= prevFb.magnitude)
+          ) {
+            state.shatterResistFallbackByTarget.set(target.id, {
+              sourceId: hero.id,
+              magnitude: mrShred,
+              expireTick: candidateExpire,
+            });
+          }
+        }
+      } else {
+        upsertTrackedMapStatus(
+          ctx,
+          target,
+          state.shatterResistStatusByTarget,
+          'mr_shred',
+          hero.id,
+          SHATTER_RESIST_DURATION_TICKS,
+          mrShred,
+          false,
+          true,
+        );
+        const prevFb = state.shatterResistFallbackByTarget.get(target.id);
+        if (
+          prevFb &&
+          prevFb.expireTick <= nowTick + SHATTER_RESIST_DURATION_TICKS &&
+          prevFb.magnitude <= mrShred + 1e-6
+        ) {
+          state.shatterResistFallbackByTarget.delete(target.id);
+        }
+      }
     }
   }
 

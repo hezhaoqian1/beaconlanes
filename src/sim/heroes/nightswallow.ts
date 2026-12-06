@@ -133,10 +133,12 @@ export interface NightswallowPlayBounds {
 }
 
 export interface NightswallowRExecutePreview {
-  /** 当前是否可成功施放 R（已解锁、在 380 码射程内、未被定身阻断于近战距离外、且未处于眩晕/沉默硬控态） */
+  /** 当前是否可成功施放 R（存活、已解锁、在 380 码射程内、未被定身阻断于近战距离外、且未处于眩晕/沉默硬控态） */
   readonly canCast: boolean;
   /** 是否处于定身态且目标超出近战攻击距离（此时按 R 会被拦截，防误报可斩杀） */
   readonly blockedByRoot: boolean;
+  /** 是否处于眩晕/沉默硬控态 */
+  readonly blockedByControl: boolean;
   /** 目标是否处于无敌态（此时 R 三段与斩杀均被完全免疫，避免误标斩杀线为 0） */
   readonly targetInvulnerable: boolean;
   /** 目标是否处于 R 380 码锁定射程内 */
@@ -171,10 +173,12 @@ export interface NightswallowEPreview {
 }
 
 export interface NightswallowWBlinkPreview {
-  /** 当前是否允许施放 F「掠影步」（非定身且已解锁） */
+  /** 当前是否允许施放 F「掠影步」（存活、非定身、非硬控且已解锁） */
   readonly canCast: boolean;
   /** 是否因定身禁止瞬步 */
   readonly blockedByRoot: boolean;
+  /** 是否处于眩晕/沉默硬控态 */
+  readonly blockedByControl: boolean;
   /** 施放 F 后的明确瞬步落点（严格跟随玩家鼠标落点并按 320 码与可通行边界裁剪，绝不磁吸劫持） */
   readonly blinkDest: Vec2;
   /** 落地 90 码内将触发背刺或印记爆发的目标 EntityId（无触发时为 null） */
@@ -344,6 +348,10 @@ function isValidVec2(v?: Vec2): v is Vec2 {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function safeNonNegative(v: number | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
 }
 
 function normalizeDir(dx: number, dy: number, fallbackFacing: number): Vec2 {
@@ -562,7 +570,7 @@ export function computeNightswallowRExecuteThreshold(
   const distToTarget = Math.hypot(target.pos.x - hero.pos.x, target.pos.y - hero.pos.y);
   const inRange = distToTarget <= NIGHTSWALLOW_R_RANGE + target.radius;
   const blockedByRoot = isRooted && distToTarget > hero.attackRange + target.radius;
-  const canCast = rank > 0 && inRange && !blockedByRoot && !isControlLocked;
+  const canCast = isUnitLiving(hero) && rank > 0 && inRange && !blockedByRoot && !isControlLocked;
 
   const offset = target.radius + hero.radius + 8;
   const rawBlinkDest: Vec2 = isRooted
@@ -579,6 +587,7 @@ export function computeNightswallowRExecuteThreshold(
     return {
       canCast: false,
       blockedByRoot,
+      blockedByControl: isControlLocked,
       targetInvulnerable,
       inRange,
       totalExpectedDamage: 0,
@@ -589,7 +598,7 @@ export function computeNightswallowRExecuteThreshold(
     };
   }
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const totalBase = (skill.baseValues[idx] ?? 215) + (skill.adRatio ?? 1.0) * hero.attackDamage;
+  const totalBase = (skill.baseValues[idx] ?? 215) + (skill.adRatio ?? 1.0) * safeNonNegative(hero.attackDamage);
   const strike1Amt = totalBase * 0.3;
   const strike2Amt = totalBase * 0.3;
   const strike3BaseAmt = totalBase * 0.4;
@@ -664,6 +673,7 @@ export function computeNightswallowRExecuteThreshold(
   return {
     canCast,
     blockedByRoot,
+    blockedByControl: isControlLocked,
     targetInvulnerable,
     inRange,
     totalExpectedDamage,
@@ -709,7 +719,7 @@ export function computeNightswallowRSplashTargets(
  */
 export function computeNightswallowEPreview(
   hero: Pick<UnitState, 'pos' | 'team' | 'level' | 'statuses'> &
-    Partial<Pick<UnitState, 'isPlayer' | 'abilityPower'>>,
+    Partial<Pick<UnitState, 'isPlayer' | 'abilityPower' | 'alive' | 'hp'>>,
   units: readonly UnitState[],
 ): NightswallowEPreview {
   const def = getHeroDefinition('nightswallow');
@@ -717,12 +727,11 @@ export function computeNightswallowEPreview(
   const rank = getAuthoritativeSkillRank(hero, 'E');
   const unlocked = rank > 0;
   const blockedByControl = hasControlLock(hero);
-  const canCast = unlocked && !blockedByControl;
+  const heroLiving =
+    (hero.alive ?? true) && (hero.hp === undefined || (Number.isFinite(hero.hp) && hero.hp > 0));
+  const canCast = heroLiving && unlocked && !blockedByControl;
   const idx = unlocked ? clamp(rank - 1, 0, skill.maxRank - 1) : 0;
-  const safeAp =
-    typeof hero.abilityPower === 'number' && Number.isFinite(hero.abilityPower)
-      ? Math.max(0, hero.abilityPower)
-      : 0;
+  const safeAp = safeNonNegative(hero.abilityPower);
   const expectedDamage = unlocked
     ? (skill.baseValues[idx] ?? 60) + (skill.apRatio ?? 0.5) * safeAp
     : 0;
@@ -852,10 +861,11 @@ export function computeNightswallowWBlinkPreview(
   const rank = getAuthoritativeSkillRank(hero, 'W');
   const blockedByRoot = hasRootStatus(hero);
   const blockedByControl = hasControlLock(hero);
-  if (rank <= 0 || blockedByRoot || blockedByControl) {
+  if (!isUnitLiving(hero) || rank <= 0 || blockedByRoot || blockedByControl) {
     return {
       canCast: false,
       blockedByRoot,
+      blockedByControl,
       blinkDest: { x: hero.pos.x, y: hero.pos.y },
       strikeTargetId: null,
       snappedTargetId: null,
@@ -930,6 +940,7 @@ export function computeNightswallowWBlinkPreview(
     return {
       canCast: true,
       blockedByRoot: false,
+      blockedByControl: false,
       blinkDest,
       strikeTargetId: null,
       snappedTargetId: null,
@@ -954,8 +965,8 @@ export function computeNightswallowWBlinkPreview(
   );
   const bonusBurst =
     (skill.baseValues[idx] ?? 54) +
-    (skill.adRatio ?? 0.36) * hero.attackDamage +
-    (skill.apRatio ?? 0.45) * hero.abilityPower;
+    (skill.adRatio ?? 0.36) * safeNonNegative(hero.attackDamage) +
+    (skill.apRatio ?? 0.45) * safeNonNegative(hero.abilityPower);
   const burstExpected = estimateMitigatedDamage(
     bonusBurst * beastMult,
     'magic',
@@ -969,6 +980,7 @@ export function computeNightswallowWBlinkPreview(
   return {
     canCast: true,
     blockedByRoot: false,
+    blockedByControl: false,
     blinkDest,
     strikeTargetId: strikeTarget.id,
     snappedTargetId: strikeTarget.id,
@@ -1031,7 +1043,7 @@ function resolveNightswallowQAimPoint(
  */
 export function computeNightswallowQPreview(
   hero: Pick<UnitState, 'pos' | 'team' | 'facing'> &
-    Partial<Pick<UnitState, 'isPlayer' | 'level' | 'attackDamage' | 'statuses'>>,
+    Partial<Pick<UnitState, 'isPlayer' | 'level' | 'attackDamage' | 'statuses' | 'alive' | 'hp'>>,
   units: readonly UnitState[],
   targetPos?: Vec2,
 ): NightswallowQPreview {
@@ -1042,13 +1054,12 @@ export function computeNightswallowQPreview(
     getHeroSkillRankAtLevel('Q', sanitizeHeroLevel(hero.level)),
   );
   const idx = clamp(rank - 1, 0, skill.maxRank - 1);
-  const safeAd =
-    typeof hero.attackDamage === 'number' && Number.isFinite(hero.attackDamage)
-      ? Math.max(0, hero.attackDamage)
-      : 0;
+  const safeAd = safeNonNegative(hero.attackDamage);
   const singleBladeDamage = (skill.baseValues[idx] ?? 58) + (skill.adRatio ?? 0.56) * safeAd;
   const primaryConvergeDamage = singleBladeDamage * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO);
   const blockedByControl = hero.statuses ? hasControlLock({ statuses: hero.statuses }) : false;
+  const heroLiving =
+    (hero.alive ?? true) && (hero.hp === undefined || (Number.isFinite(hero.hp) && hero.hp > 0));
   const aimPoint = resolveNightswallowQAimPoint(hero, targetPos);
   const caster = { isPlayer: hero.isPlayer ?? true, pos: hero.pos };
 
@@ -1087,7 +1098,7 @@ export function computeNightswallowQPreview(
   corridorIds.sort((a, b) => a - b);
   return {
     blockedByControl,
-    canCast: !blockedByControl,
+    canCast: heroLiving && !blockedByControl,
     singleBladeDamage,
     primaryConvergeDamage,
     aimPoint,
@@ -1168,8 +1179,8 @@ function computeFeatherPassiveDamage(hero: UnitState): number {
   return (
     NIGHTSWALLOW_PASSIVE_BASE_DAMAGE +
     NIGHTSWALLOW_PASSIVE_LEVEL_DAMAGE * level +
-    NIGHTSWALLOW_PASSIVE_AD_RATIO * hero.attackDamage +
-    NIGHTSWALLOW_PASSIVE_AP_RATIO * hero.abilityPower
+    NIGHTSWALLOW_PASSIVE_AD_RATIO * safeNonNegative(hero.attackDamage) +
+    NIGHTSWALLOW_PASSIVE_AP_RATIO * safeNonNegative(hero.abilityPower)
   );
 }
 
@@ -1482,7 +1493,7 @@ export function castNightswallowSkill(
       setSkillCooldown(hero, 'Q', cdTicks);
       state.lastCombatTick = ctx.world.tick;
 
-      const baseDamage = (skill.baseValues[idx] ?? 58) + (skill.adRatio ?? 0.56) * hero.attackDamage;
+      const baseDamage = (skill.baseValues[idx] ?? 58) + (skill.adRatio ?? 0.56) * safeNonNegative(hero.attackDamage);
       const doubleDamage = baseDamage * (1 + NIGHTSWALLOW_Q_DOUBLE_BONUS_RATIO);
 
       const searchCenter: Vec2 = {
@@ -1740,8 +1751,8 @@ export function castNightswallowSkill(
         if (isUnitLiving(strikeTarget)) {
           const bonusBurst =
             (skill.baseValues[idx] ?? 54) +
-            (skill.adRatio ?? 0.36) * hero.attackDamage +
-            (skill.apRatio ?? 0.45) * hero.abilityPower;
+            (skill.adRatio ?? 0.36) * safeNonNegative(hero.attackDamage) +
+            (skill.apRatio ?? 0.45) * safeNonNegative(hero.abilityPower);
           ctx.applyDamage({
             sourceId: hero.id,
             targetId: strikeTarget.id,
@@ -1808,7 +1819,7 @@ export function castNightswallowSkill(
 
       const silenceTicks =
         NIGHTSWALLOW_E_SILENCE_TICKS[idx] ?? NIGHTSWALLOW_E_SILENCE_TICKS[0]!;
-      const damage = (skill.baseValues[idx] ?? 60) + (skill.apRatio ?? 0.5) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 60) + (skill.apRatio ?? 0.5) * safeNonNegative(hero.abilityPower);
       const enemies = ctx
         .getUnitsInRadius(hero.pos, NIGHTSWALLOW_E_RADIUS + 48)
         .filter(
@@ -1933,7 +1944,7 @@ export function castNightswallowSkill(
         });
       }
 
-      const totalBase = (skill.baseValues[idx] ?? 215) + (skill.adRatio ?? 1.0) * hero.attackDamage;
+      const totalBase = (skill.baseValues[idx] ?? 215) + (skill.adRatio ?? 1.0) * safeNonNegative(hero.attackDamage);
       const strike1Amt = totalBase * 0.3;
       const strike2Amt = totalBase * 0.3;
       const strike3BaseAmt = totalBase * 0.4;

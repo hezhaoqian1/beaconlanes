@@ -995,4 +995,61 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
       canCast: false,
     });
   });
+
+  it('Audit R5 BUG-1: Nightswallow Q/W/E/R previews require living hero, expose blockedByControl on R/W, and sanitize NaN/negative AD & AP', () => {
+    const hero = createHeroUnit(12, { x: 600, y: 1120 });
+    hero.attackDamage = 0;
+    hero.abilityPower = 0;
+    const lowEnemy = createEnemy(90, { x: 600, y: 980 }, { hp: 80, maxHp: 800, facing: Math.PI / 2 }); // 140px north, facing south -> lethal for W & R when alive
+
+    const baseW = computeNightswallowWBlinkPreview(hero, { x: 600, y: 950 }, [lowEnemy], 0, 1200, 1800, lowEnemy.id);
+    const baseR = computeNightswallowRExecuteThreshold(hero, lowEnemy, 0, 0, true);
+    expect(baseW.canCast).toBe(true);
+    expect(baseW.canKillForReset).toBe(true);
+    expect(baseR.canCast).toBe(true);
+    expect(baseR.canExecute).toBe(true);
+
+    // 1) Dead Nightswallow MUST report canCast: false across Q/W/E/R, and never report canExecute / canKillForReset
+    const deadHero: UnitState = { ...hero, alive: false, hp: 0 };
+    expect(computeNightswallowQPreview(deadHero, [lowEnemy], lowEnemy.pos).canCast).toBe(false);
+    expect(computeNightswallowEPreview(deadHero, [lowEnemy]).canCast).toBe(false);
+    const deadW = computeNightswallowWBlinkPreview(deadHero, { x: 600, y: 950 }, [lowEnemy], 0, 1200, 1800, lowEnemy.id);
+    expect(deadW.canCast).toBe(false);
+    expect(deadW.triggersBurst).toBe(false);
+    expect(deadW.canKillForReset).toBe(false);
+    const deadR = computeNightswallowRExecuteThreshold(deadHero, lowEnemy, 0, 0, true);
+    expect(deadR.canCast).toBe(false);
+    expect(deadR.canExecute).toBe(false);
+    expect(deadR.expectedOverkillDamage).toBe(0);
+
+    // 2) Stunned Nightswallow exposes blockedByControl: true on R & W previews
+    const stunned: UnitState = {
+      ...hero,
+      statuses: [{ id: 'st_r5', kind: 'stun', sourceId: 99, remainingTicks: 30, magnitude: 1 }],
+    };
+    expect(computeNightswallowRExecuteThreshold(stunned, lowEnemy, 0, 0, true)).toMatchObject({
+      canCast: false,
+      blockedByControl: true,
+      canExecute: false,
+    });
+    expect(
+      computeNightswallowWBlinkPreview(stunned, { x: 600, y: 950 }, [lowEnemy], 0, 1200, 1800, lowEnemy.id),
+    ).toMatchObject({
+      canCast: false,
+      blockedByControl: true,
+    });
+
+    // 3) NaN & negative AD/AP sanitize cleanly to 0 across W & R previews (and passive formula)
+    for (const badStat of [Number.NaN, -60]) {
+      const badHero: UnitState = { ...hero, attackDamage: badStat, abilityPower: badStat };
+      const wBad = computeNightswallowWBlinkPreview(badHero, { x: 600, y: 950 }, [lowEnemy], 0, 1200, 1800, lowEnemy.id);
+      const rBad = computeNightswallowRExecuteThreshold(badHero, lowEnemy, 0, 0, true);
+      expect(Number.isFinite(wBad.totalExpectedDamage)).toBe(true);
+      expect(wBad.totalExpectedDamage).toBeCloseTo(baseW.totalExpectedDamage, 4);
+      expect(Number.isFinite(rBad.totalExpectedDamage)).toBe(true);
+      expect(rBad.totalExpectedDamage).toBeCloseTo(baseR.totalExpectedDamage, 4);
+      expect(Number.isFinite(rBad.executeHpThreshold)).toBe(true);
+      expect(rBad.executeHpThreshold).toBeCloseTo(baseR.executeHpThreshold, 4);
+    }
+  });
 });

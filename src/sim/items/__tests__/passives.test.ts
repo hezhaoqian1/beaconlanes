@@ -84,6 +84,7 @@ import {
   UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
   createItemPassivesRuntimeState,
   onItemPassiveDamageDealt,
+  onItemPassiveTick,
   wrapContextWithItemPassives,
 } from '../passives';
 
@@ -3877,5 +3878,121 @@ describe('Slice 4 Audit P2-1 / P2-5 / P2-6 Regression Suite', () => {
     expect(sEmpty.hasLifelineBastion).toBe(false);
     expect(sEmpty.hasTripleVolley).toBe(false);
     expect(sEmpty.lifelineCooldownRemainingSeconds).toBe(0);
+  });
+
+  it('Audit R5 BUG-2: void_prism queues fallback when stronger mr_shred expires sooner so late-window procs never evaporate (single hero & dual void_prism)', () => {
+    const state = createItemPassivesRuntimeState();
+    const wayweaver = makeHero({ id: 3, heroId: 'wayweaver', items: ['void_prism'] });
+    const starspark = makeHero({ id: 4, heroId: 'starspark', items: ['void_prism'] });
+    const boss = makeUnit({ id: 10, kind: 'boss', hp: 10000, maxHp: 10000, magicResist: 60 });
+    const h = createHarness([wayweaver, starspark, boss]);
+    h.setTick(240);
+
+    // 1) Wayweaver R stronger 25% shred (mag=15) has only 30 ticks remaining; Wayweaver hits Q with void_prism (15% = 9, 180 ticks)
+    boss.statuses.push({
+      id: 'ww_r_shred_25',
+      kind: 'mr_shred',
+      sourceId: wayweaver.id,
+      remainingTicks: 30,
+      magnitude: 15,
+    });
+    onItemPassiveDamageDealt(h.ctx, wayweaver, boss, 120, 'skill', state, { armorPen: 0, magicPen: 0 });
+    // Immediately after hit: MUST NOT extend 25% shred beyond 30 ticks or double-stack
+    let activeShreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeShreds).toHaveLength(1);
+    expect(activeShreds[0]!.magnitude).toBe(15);
+    expect(activeShreds[0]!.remainingTicks).toBe(30);
+
+    // Advance 30 ticks so 25% shred expires -> onItemPassiveTick MUST seamlessly promote void_prism 15% (mag=9) for the remaining 150 ticks!
+    h.advanceTicks(30);
+    onItemPassiveTick(h.ctx, wayweaver, state, 0);
+    activeShreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeShreds).toHaveLength(1);
+    expect(activeShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(activeShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS - 30);
+
+    // 2) Dual-void_prism: Starspark hits with void_prism while Wayweaver's tracked 25% shred has 20 ticks left -> Starspark's 15% takes over cleanly for 160 ticks!
+    boss.statuses.length = 0;
+    state.shatterResistStatusByTarget.clear();
+    h.setTick(500);
+    boss.statuses.push({
+      id: 'ww_r_shred_dual',
+      kind: 'mr_shred',
+      sourceId: wayweaver.id,
+      remainingTicks: 20,
+      magnitude: 15,
+    });
+    state.shatterResistStatusByTarget.set(boss.id, 'ww_r_shred_dual');
+    onItemPassiveDamageDealt(h.ctx, starspark, boss, 90, 'skill', state, { armorPen: 0, magicPen: 0 });
+    expect(boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)).toHaveLength(1);
+    expect(boss.statuses[0]!.remainingTicks).toBe(20);
+
+    h.advanceTicks(20);
+    onItemPassiveTick(h.ctx, starspark, state, 0);
+    activeShreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeShreds).toHaveLength(1);
+    expect(activeShreds[0]!.sourceId).toBe(starspark.id);
+    expect(activeShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(activeShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS - 20);
+  });
+
+  it('Audit R6-1 & R6-4: hooks.onHeroSkillCast syncs non-hero-kill level-up ranks/AP & <50% crimson_cleaver AD immediately, and selling void_prism still drains pending shatterResist fallback', () => {
+    // Part 1 (R6-1): Non-hero-kill level-up (Lv3 -> Lv4) + astral_scepter & <50% HP crimson_cleaver before onHeroTick
+    const sys = createHeroSystem();
+    const starspark = makeHero({
+      id: 1,
+      heroId: 'starspark',
+      level: 3,
+      items: ['astral_scepter', 'crimson_cleaver'],
+      skillRanks: { Q: 1, W: 1, E: 1, R: 0 },
+    });
+    const enemy = makeUnit({ id: 10, hp: 5000, maxHp: 5000, pos: { x: 600, y: 1000 } });
+    const h = createHarness([starspark, enemy], sys.hooks);
+    // Initial tick at Lv3 full HP establishes syncedHeroLevels=3, belowHalf=false
+    sys.hooks.onHeroTick?.(h.ctx, starspark);
+    expect(starspark.skillRanks?.Q).toBe(1);
+    const lv3FullHpAd = starspark.attackDamage;
+
+    // Simulate SimWorld.grantHeroXp (Step 5 tower kill -> Lv4 without touching skillRanks 1->2 or astral_scepter 1.18x)
+    // AND enemy hit dropping hero below 50% HP right before next tick Step 2 onHeroSkillCast
+    starspark.level = 4;
+    starspark.hp = Math.floor(starspark.maxHp * 0.4);
+    h.advanceTicks(1);
+    const casted = sys.hooks.onHeroSkillCast?.(h.ctx, starspark, 'Q', enemy.pos);
+    expect(casted).toBe(true);
+    // Must ALREADY be synced to Lv4 (Q rank 2!) and include crimson_cleaver <50% HP +10 AD + Lv4 AD growth!
+    expect(starspark.skillRanks?.Q).toBe(2);
+    expect(starspark.attackDamage).toBeGreaterThan(lv3FullHpAd + 10);
+
+    // Part 2 (R6-4): Selling sole void_prism after queuing shatterResistFallbackByTarget MUST still promote fallback via hooks.onHeroTick
+    const sys2 = createHeroSystem();
+    const ww = makeHero({ id: 2, heroId: 'wayweaver', level: 12, items: ['void_prism'] });
+    const boss = makeUnit({ id: 20, kind: 'boss', hp: 10000, maxHp: 10000, magicResist: 60, pos: { x: 600, y: 1000 } });
+    const h2 = createHarness([ww, boss], sys2.hooks);
+    h2.setTick(200);
+    boss.statuses.push({
+      id: 'ww_r_25_sell',
+      kind: 'mr_shred',
+      sourceId: ww.id,
+      remainingTicks: 30,
+      magnitude: 15,
+    });
+    // Skill damage queues 15% void_prism fallback (180t) while keeping 25% shred at 30t
+    h2.ctx.applyDamage({
+      sourceId: ww.id,
+      targetId: boss.id,
+      amount: 100,
+      damageType: 'magic',
+      sourceKind: 'skill',
+    });
+    expect(boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)).toHaveLength(1);
+    // Sell void_prism immediately (hero now has 0 runtime item passives and 0 perHero state!)
+    ww.items = [];
+    h2.advanceTicks(30);
+    sys2.hooks.onHeroTick?.(h2.ctx, ww);
+    const activeAfterSell = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeAfterSell).toHaveLength(1);
+    expect(activeAfterSell[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(activeAfterSell[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS - 30);
   });
 });

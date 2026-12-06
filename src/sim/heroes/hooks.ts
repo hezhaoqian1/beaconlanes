@@ -413,6 +413,49 @@ export function createHeroSystem(): HeroSystem {
     }
   }
 
+  function syncHeroStatsIfNeeded(hero: UnitState, nowTick: number, onlyIfTracked = false): void {
+    if (!isCanonicalHeroId(hero.heroId)) {
+      return;
+    }
+    const trackedLevel = syncedHeroLevels.get(hero.id);
+    if (onlyIfTracked && trackedLevel === undefined) {
+      return;
+    }
+    const curLevel = sanitizeHeroLevel(hero.level);
+    const lastCombat = heroLastCombatTick.get(hero.id);
+    const oocSeconds =
+      lastCombat === undefined ? 10 : Math.max(0, (nowTick - lastCombat) / SIM_TICK_RATE);
+    const oocTier =
+      !hero.alive || oocSeconds < OUT_OF_COMBAT_GRACE_SECONDS
+        ? 0
+        : oocSeconds >= 3
+          ? 2
+          : 1;
+    const isBelowHalf = hero.alive && hero.maxHp > 0 && hero.hp / hero.maxHp < 0.5;
+    const hasReactiveItem = Boolean(
+      hero.items &&
+        hero.items.some(
+          (id) =>
+            id === 'crimson_cleaver' ||
+            id === 'strider_greaves' ||
+            id === 'starstep_boots' ||
+            id === 'steadfast_treads',
+        ),
+    );
+    const needsSync =
+      trackedLevel !== curLevel ||
+      (hasReactiveItem &&
+        (heroLastOocTier.get(hero.id) !== oocTier ||
+          heroLastBelowHalfHp.get(hero.id) !== isBelowHalf));
+    if (needsSync) {
+      const runtimeOpts = getRuntimeStatOptions(hero, nowTick);
+      syncHeroUnitStats(hero, runtimeOpts);
+      syncedHeroLevels.set(hero.id, curLevel);
+      heroLastOocTier.set(hero.id, oocTier);
+      heroLastBelowHalfHp.set(hero.id, isBelowHalf);
+    }
+  }
+
   const hooks: HeroModuleHooks = {
     onMatchReset() {
       resetAll();
@@ -434,6 +477,7 @@ export function createHeroSystem(): HeroSystem {
       targetId?: EntityId,
     ): boolean {
       const nowTick = ctx.world.tick;
+      syncHeroStatsIfNeeded(hero, nowTick, true);
       if (heroHasItemPassive(hero, 'siege_breaker') || heroHasItemPassive(hero, 'ambush_edge')) {
         syncItemPassivesBeforeSkillCast(ctx, hero, itemPassivesState);
       }
@@ -606,44 +650,7 @@ export function createHeroSystem(): HeroSystem {
 
     onHeroTick(ctx: SimContext, hero: UnitState): SimCommand[] | void {
       const nowTick = ctx.world.tick;
-      const runtimeOpts = isCanonicalHeroId(hero.heroId)
-        ? getRuntimeStatOptions(hero, nowTick)
-        : undefined;
-      if (isCanonicalHeroId(hero.heroId)) {
-        const curLevel = sanitizeHeroLevel(hero.level);
-        const lastCombat = heroLastCombatTick.get(hero.id);
-        const oocSeconds =
-          lastCombat === undefined ? 10 : Math.max(0, (nowTick - lastCombat) / SIM_TICK_RATE);
-        const oocTier =
-          !hero.alive || oocSeconds < OUT_OF_COMBAT_GRACE_SECONDS
-            ? 0
-            : oocSeconds >= 3
-              ? 2
-              : 1;
-        const isBelowHalf =
-          hero.alive && hero.maxHp > 0 && hero.hp / hero.maxHp < 0.5;
-        const hasReactiveItem = Boolean(
-          hero.items &&
-            hero.items.some(
-              (id) =>
-                id === 'crimson_cleaver' ||
-                id === 'strider_greaves' ||
-                id === 'starstep_boots' ||
-                id === 'steadfast_treads',
-            ),
-        );
-        const needsSync =
-          syncedHeroLevels.get(hero.id) !== curLevel ||
-          (hasReactiveItem &&
-            (heroLastOocTier.get(hero.id) !== oocTier ||
-              heroLastBelowHalfHp.get(hero.id) !== isBelowHalf));
-        if (needsSync) {
-          syncHeroUnitStats(hero, runtimeOpts);
-          syncedHeroLevels.set(hero.id, curLevel);
-          heroLastOocTier.set(hero.id, oocTier);
-          heroLastBelowHalfHp.set(hero.id, isBelowHalf);
-        }
-      }
+      syncHeroStatsIfNeeded(hero, nowTick, false);
       const baseReactiveOpts = isCanonicalHeroId(hero.heroId)
         ? getBaseReactiveStatOptions(hero, nowTick)
         : undefined;
@@ -710,6 +717,7 @@ export function createHeroSystem(): HeroSystem {
       if (
         hasAnyRuntimeItemPassive(hero) ||
         itemPassivesState.attackSpeedSlows.size > 0 ||
+        itemPassivesState.shatterResistFallbackByTarget.size > 0 ||
         itemPassivesState.perHero.has(hero.id)
       ) {
         const magicPen = heroHasItemPassive(hero, 'cinder_aura')
@@ -1135,6 +1143,9 @@ export function createHeroSystem(): HeroSystem {
       }
       hero.items = [...res.economy.inventory];
       syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
+      if (isCanonicalHeroId(hero.heroId)) {
+        syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
+      }
       onItemPassiveInventoryChanged(hero, itemPassivesState);
       heroLastOocTier.delete(hero.id);
       heroLastBelowHalfHp.delete(hero.id);
@@ -1162,6 +1173,9 @@ export function createHeroSystem(): HeroSystem {
       }
       hero.items = [...res.economy.inventory];
       syncHeroUnitStats(hero, getRuntimeStatOptions(hero, ctx.world.tick));
+      if (isCanonicalHeroId(hero.heroId)) {
+        syncedHeroLevels.set(hero.id, sanitizeHeroLevel(hero.level));
+      }
       onItemPassiveInventoryChanged(hero, itemPassivesState);
       heroLastOocTier.delete(hero.id);
       heroLastBelowHalfHp.delete(hero.id);
