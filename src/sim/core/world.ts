@@ -3233,6 +3233,8 @@ export class SimWorld {
             targetId: victims[i].id,
             amount: damage,
             damageType: 'magic',
+            sourceKind: 'skill',
+            originPos: point,
           });
         }
 
@@ -3316,6 +3318,8 @@ export class SimWorld {
             targetId: victims[i].id,
             amount: damage,
             damageType: 'physical',
+            sourceKind: 'skill',
+            originPos: landingPos,
           });
         }
 
@@ -4784,6 +4788,7 @@ export class SimWorld {
     let bestStructureDist = Infinity;
 
     // 1. Check nearby hostile mobile units via O(1) spatial hash grid cells
+    this.ensureActiveTargetGrid();
     const hostileGrid = minion.team === 'ally' ? this.enemyMobileGrid : this.allyMobileGrid;
     const maxHostileR =
       minion.team === 'ally' ? this.maxEnemyMobileRadius : this.maxAllyMobileRadius;

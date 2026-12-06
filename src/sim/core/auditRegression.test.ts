@@ -3746,4 +3746,175 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     expect(getEffectiveMoveSpeed(player)).toBeCloseTo(player.moveSpeed * 1.14, 3);
     expect(getEffectiveAttackSpeed(livingTower)).toBeCloseTo(livingTower.attackSpeed * 1.18, 3);
   });
+
+  it('[Audit9 P2-2] refreshes dirty minion target grid inside acquireMinionTarget after mid-tick displaceUnit so subsequent minions acquire the displaced enemy same-tick', () => {
+    let displaced = false;
+    const world = new SimWorld({
+      seed: 20261295,
+      mode: 'm0_single_lane',
+      hooks: {
+        onHeroDamageTaken(ctx, _target, source) {
+          if (!displaced && source && source.id === 996301) {
+            displaced = true;
+            // Knock enemyA from (600, 1200) -> (600, 700), right next to allyMinionB!
+            ctx.displaceUnit?.(source.id, { x: 0, y: -500 });
+          }
+        },
+      },
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+    };
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+
+    // Clear existing minions so only our controlled units participate
+    for (const u of raw.units) {
+      if (u.kind === 'minion') {
+        u.alive = false;
+        u.hp = 0;
+      }
+    }
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    player.pos = { x: 600, y: 1200 };
+    player.hp = 2000;
+    player.maxHp = 2000;
+    player.attackCooldownTicks = 999;
+
+    // enemyA appears BEFORE allyMinionB in raw.units; hits player on tick -> gets displaced to (600, 700)
+    const enemyA: UnitState = {
+      ...player,
+      id: 996301,
+      kind: 'minion',
+      minionArchetype: 'melee',
+      team: 'enemy',
+      lane: 'mid',
+      waypointIndex: 2,
+      heroId: undefined,
+      isPlayer: false,
+      pos: { x: 600, y: 1180 },
+      hp: 800,
+      maxHp: 800,
+      attackDamage: 20,
+      attackRange: 60,
+      attackCooldownTicks: 0,
+      statuses: [],
+    };
+    // allyMinionB sits at (600, 740) (>400px from enemyA's original pos, 40px from landing pos!)
+    const allyMinionB: UnitState = {
+      ...enemyA,
+      id: 996302,
+      team: 'ally',
+      minionArchetype: 'ranged',
+      waypointIndex: 1,
+      pos: { x: 600, y: 740 },
+      attackDamage: 30,
+      attackRange: 180,
+      attackCooldownTicks: 0,
+      statuses: [],
+    };
+    raw.units.push(enemyA, allyMinionB);
+    raw.unitById.set(enemyA.id, enemyA);
+    raw.unitById.set(allyMinionB.id, allyMinionB);
+
+    world.step();
+    expect(displaced).toBe(true);
+    expect(enemyA.pos.y).toBeCloseTo(680, 1);
+    // allyMinionB MUST have acquired & fired at displaced enemyA on the SAME tick (attackCooldownTicks > 0 & projectile spawned)
+    expect(allyMinionB.attackCooldownTicks).toBeGreaterThan(0);
+    const spawnedShot = world
+      .getReadOnlyWorldView()
+      .projectiles.some((p) => p.sourceId === allyMinionB.id && p.targetId === enemyA.id);
+    expect(spawnedShot).toBe(true);
+  });
+
+  it('[Audit9 P2-3] passes sourceKind=skill and AoE originPos on temp_vanguard Q/E so woodland_ambush procs and shieldbearer directional mitigation uses AoE center', () => {
+    const world = new SimWorld({
+      seed: 20261296,
+      mode: 'standard_three_lane',
+      // Default fallback temp_vanguard hero (no heroIds / no hooks)
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      activeDoctrines: string[];
+      activeDoctrineSet: Set<string>;
+      doctrineAmbushEmpoweredUntil: Map<number, number>;
+    };
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+
+    raw.activeDoctrines.push('woodland_ambush');
+    raw.activeDoctrineSet.add('woodland_ambush');
+
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    player.level = 5; // woodland_ambush flat true dmg = 65 + 4 * 5 = 85
+    player.mana = player.maxMana;
+    player.abilityPower = 0; // Q base magic dmg = 95
+    player.attackDamage = 100; // E base phys dmg = 65 + 0.6 * 100 = 125
+    player.pos = { x: 600, y: 1220 };
+    player.attackCooldownTicks = 999;
+
+    // South-facing shieldbearer north of player on open causeway at (600, 1160) with 0 armor & 0 MR
+    const shieldMinion: UnitState = {
+      ...player,
+      id: 996401,
+      kind: 'minion',
+      minionArchetype: 'shield',
+      team: 'enemy',
+      lane: 'mid',
+      waypointIndex: 2,
+      heroId: undefined,
+      isPlayer: false,
+      pos: { x: 600, y: 1160 },
+      facing: Math.PI / 2, // Facing south toward player
+      hp: 3000,
+      maxHp: 3000,
+      armor: 0,
+      magicResist: 0,
+      shield: 0,
+      moveSpeed: 0,
+      attackCooldownTicks: 999,
+      statuses: [],
+    };
+    raw.units.push(shieldMinion);
+    raw.unitById.set(shieldMinion.id, shieldMinion);
+
+    // 1) Empower woodland_ambush and cast Q centered BEHIND shieldMinion at (600, 1120)
+    raw.doctrineAmbushEmpoweredUntil.set(player.id, world.getReadOnlyWorldView().tick + 300);
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: player.id,
+      slot: 'Q',
+      targetPos: { x: 600, y: 1120 },
+    });
+    const evsQ = world.step();
+    const qPlayerDmgs = evsQ
+      .filter((ev) => ev.type === 'damage' && ev.sourceId === player.id && ev.targetId === shieldMinion.id)
+      .map((ev) => (ev.type === 'damage' ? ev.amount : 0));
+
+    // Expected: full unmitigated Q (95, NO 45% front shield reduction!) + woodland_ambush (85) = 180 exact!
+    expect(qPlayerDmgs.reduce((a, b) => a + b, 0)).toBeCloseTo(95 + 85, 3);
+    expect(raw.doctrineAmbushEmpoweredUntil.has(player.id)).toBe(false);
+
+    // 2) Re-empower woodland_ambush and cast E landing BEHIND shieldMinion at (600, 1120)
+    shieldMinion.facing = Math.PI / 2;
+    player.mana = player.maxMana;
+    raw.doctrineAmbushEmpoweredUntil.set(player.id, world.getReadOnlyWorldView().tick + 300);
+    world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: player.id,
+      slot: 'E',
+      targetPos: { x: 600, y: 1120 },
+    });
+    const evsE = world.step();
+    const ePlayerDmgs = evsE
+      .filter((ev) => ev.type === 'damage' && ev.sourceId === player.id && ev.targetId === shieldMinion.id)
+      .map((ev) => (ev.type === 'damage' ? ev.amount : 0));
+
+    // Expected: full unmitigated E (125) + woodland_ambush (85) = 210 exact!
+    expect(ePlayerDmgs.reduce((a, b) => a + b, 0)).toBeCloseTo(125 + 85, 3);
+    expect(raw.doctrineAmbushEmpoweredUntil.has(player.id)).toBe(false);
+  });
 });

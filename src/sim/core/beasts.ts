@@ -330,7 +330,8 @@ function findBeastTarget(
       taunter.alive &&
       taunter.team === 'ally' &&
       taunter.kind === 'hero' &&
-      isHeroWithinBeastLeash(beast, state, taunter, host)
+      distSq(state.lairPos, taunter.pos) <=
+        BEAST_LEASH_ATTACKER_RADIUS * BEAST_LEASH_ATTACKER_RADIUS
     ) {
       return taunter;
     }
