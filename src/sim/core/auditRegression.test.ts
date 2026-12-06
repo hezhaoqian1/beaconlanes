@@ -4,13 +4,13 @@ import { createHeroSystem } from '../heroes/hooks.ts';
 import { isDormantNeutralBeast } from '../heroes/beastGuard.ts';
 import { LANTERNKEEPER_R_DURATION_TICKS } from '../heroes/lanternkeeper.ts';
 import { getXpToNextLevel } from '../heroes/leveling.ts';
-import { BEACON_POS, LANE_WAYPOINTS, WOODLAND_LAIRS } from '../lanes/map.ts';
+import { BEACON_POS, LANE_WAYPOINTS, TWIN_ALTAR_SPEC, WOODLAND_LAIRS } from '../lanes/map.ts';
 import { isRiftCaller, isRiftWisp, isSpireHexer } from '../lanes/units.ts';
 import {
   createLaneAlertTracker,
   evaluateLaneAlerts,
 } from '../../render/laneAlerts.ts';
-import { getEffectiveAttackSpeed, tickUnitStatuses } from './combat.ts';
+import { getEffectiveAttackSpeed, getEffectiveMoveSpeed, tickUnitStatuses } from './combat.ts';
 import { computeWorldDigest, runReplay } from './replay.ts';
 import {
   RIFT_CALLER_CHANNEL_TICKS,
@@ -3465,5 +3465,285 @@ describe('Quality Audit Regression Suite (repro-first)', () => {
     });
     const hpLost = 5000 - bossTarget.hp;
     expect(hpLost).toBeCloseTo(100 * 1.1 * 1.15 + 85 * 1.1 * 1.15, 3);
+  });
+
+  it('[Audit9 P1-1] locks cross-module BEAST_BUFF_DAMAGE_MULT (1.18x) contract with createHeroSystem passives (siege_breaker +20% and ambush_edge +15% neither double-scaled nor under-scaled)', () => {
+    const heroSystem = createHeroSystem();
+    const world = new SimWorld({
+      seed: 20261291,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+      hooks: heroSystem.hooks,
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      applyStatus: (
+        targetId: number,
+        effect: { kind: string; sourceId: number; remainingTicks: number; magnitude: number },
+      ) => unknown;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'true' | 'physical' | 'magic';
+        sourceKind?: 'basic_attack' | 'skill' | 'dot' | 'other';
+      }) => number;
+    };
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    raw.applyStatus(player.id, {
+      kind: 'beast_buff',
+      sourceId: player.id,
+      remainingTicks: 300,
+      magnitude: 0.22,
+    });
+
+    // 1) siege_breaker (breaker_greatsword +20% vs siege): 100 base -> 118 + (118 * 0.20 = 23.6) = 141.6 exact
+    player.items = ['breaker_greatsword'];
+    const siegeTarget: UnitState = {
+      ...player,
+      id: 996100,
+      kind: 'minion',
+      minionArchetype: 'siege',
+      team: 'enemy',
+      heroId: undefined,
+      isPlayer: false,
+      hp: 5000,
+      maxHp: 5000,
+      armor: 0,
+      magicResist: 0,
+      shield: 0,
+      statuses: [],
+    };
+    raw.units.push(siegeTarget);
+    raw.unitById.set(siegeTarget.id, siegeTarget);
+    raw.applyDamage({
+      sourceId: player.id,
+      targetId: siegeTarget.id,
+      amount: 100,
+      damageType: 'true',
+      sourceKind: 'basic_attack',
+    });
+    expect(5000 - siegeTarget.hp).toBeCloseTo(141.6, 4);
+
+    // 2) ambush_edge (night_stiletto +15% vs >70% HP elite): 100 base -> 118 + (118 * 0.15 = 17.7) = 135.7 exact
+    player.items = ['night_stiletto'];
+    const eliteTarget: UnitState = {
+      ...player,
+      id: 996101,
+      kind: 'minion',
+      minionArchetype: 'elite',
+      team: 'enemy',
+      heroId: undefined,
+      isPlayer: false,
+      hp: 5000,
+      maxHp: 5000,
+      armor: 0,
+      magicResist: 0,
+      shield: 0,
+      statuses: [],
+    };
+    raw.units.push(eliteTarget);
+    raw.unitById.set(eliteTarget.id, eliteTarget);
+    raw.applyDamage({
+      sourceId: player.id,
+      targetId: eliteTarget.id,
+      amount: 100,
+      damageType: 'true',
+      sourceKind: 'basic_attack',
+    });
+    expect(5000 - eliteTarget.hp).toBeCloseTo(135.7, 4);
+  });
+
+  it('[Audit9 P1-2] preserves burn DoT source team after dead caster is pruned so blood_moon (1.14x) remains consistent across ticks', () => {
+    const world = new SimWorld({
+      seed: 20261293,
+      mode: 'standard_three_lane',
+      mutator: 'blood_moon', // enemyDamageMult = 1.14
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+    });
+    const raw = world as unknown as {
+      units: UnitState[];
+      unitById: Map<number, UnitState>;
+      applyStatus: (
+        targetId: number,
+        effect: { kind: string; sourceId: number; remainingTicks: number; magnitude: number },
+      ) => unknown;
+      applyDamage: (req: {
+        sourceId: number;
+        targetId: number;
+        amount: number;
+        damageType: 'true' | 'physical' | 'magic';
+        sourceKind?: 'basic_attack' | 'skill' | 'dot' | 'other';
+      }) => number;
+    };
+    world.enqueueCommand({ type: 'start_wave_early' });
+    world.step();
+
+    const player = raw.units.find((u) => u.id === world.getReadOnlyWorldView().playerHeroId)!;
+    // Park player safely at Beacon with 0 MR & 0 regen so burn damage is exact and isolated
+    player.pos = { x: BEACON_POS.x, y: BEACON_POS.y };
+    player.hp = 2000;
+    player.maxHp = 2000;
+    player.hpRegen = 0;
+    player.magicResist = 0;
+    player.shield = 0;
+
+    // Create an enemy caster (minion/boss) far away so it won't basic-attack player, then apply burn (40 dps -> 20 base / 30 ticks)
+    const enemyCaster: UnitState = {
+      ...player,
+      id: 996200,
+      kind: 'minion',
+      team: 'enemy',
+      heroId: undefined,
+      isPlayer: false,
+      pos: { x: 600, y: 120 },
+      hp: 100,
+      maxHp: 100,
+      statuses: [],
+    };
+    raw.units.push(enemyCaster);
+    raw.unitById.set(enemyCaster.id, enemyCaster);
+
+    raw.applyStatus(player.id, {
+      kind: 'burn',
+      sourceId: enemyCaster.id,
+      remainingTicks: 90,
+      magnitude: 40,
+    });
+
+    // Tick 1..30: caster is alive -> tick #1 damage = 20 * 1.14 = 22.8
+    const evs1 = stepMany(world, 30);
+    const tick1Burn = evs1.find(
+      (ev) => ev.type === 'damage' && ev.targetId === player.id && ev.sourceId === enemyCaster.id,
+    );
+    expect(tick1Burn?.type === 'damage' ? tick1Burn.amount : 0).toBeCloseTo(22.8, 4);
+
+    // Kill enemyCaster and advance 1 tick so cleanupDeadMinions() prunes it from unitById
+    raw.applyDamage({
+      sourceId: player.id,
+      targetId: enemyCaster.id,
+      amount: 9999,
+      damageType: 'true',
+      sourceKind: 'skill',
+    });
+    const evsPrune = stepMany(world, 1);
+    expect(raw.unitById.has(enemyCaster.id)).toBe(false);
+
+    // Advance remaining 29 ticks -> tick #2 burn MUST still apply blood_moon 1.14x = 22.8 (not drop to 20!)
+    const evs2 = [...evsPrune, ...stepMany(world, 29)];
+    const tick2Burn = evs2.find(
+      (ev) => ev.type === 'damage' && ev.targetId === player.id && ev.sourceId === enemyCaster.id,
+    );
+    expect(tick2Burn?.type === 'damage' ? tick2Burn.amount : 0).toBeCloseTo(22.8, 4);
+  });
+
+  it('[Audit9 P1-3] refreshes Twin Altar ally resonance buff across consecutive waves instead of double-stacking +36% AS / +28% MS', () => {
+    let phaseStage: 'skip_w1' | 'capture_w2' | 'clear_w2' | 'capture_w3' = 'skip_w1';
+    const world = new SimWorld({
+      seed: 20261294,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['windplume', 'ironwall', 'starspark'],
+      hooks: {
+        onHeroTick(ctx, hero) {
+          if (!hero.isPlayer) {
+            // Keep companions at base so only player captures cleanly
+            hero.pos.x = BEACON_POS.x;
+            hero.pos.y = BEACON_POS.y - 60;
+            return;
+          }
+          if (phaseStage === 'skip_w1' && ctx.world.phase === 'wave' && ctx.world.wave === 1) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          if (phaseStage === 'capture_w2' || phaseStage === 'capture_w3') {
+            hero.pos.x = TWIN_ALTAR_SPEC.pos.x;
+            hero.pos.y = TWIN_ALTAR_SPEC.pos.y;
+            hero.hp = hero.maxHp;
+            // Keep altar clear of enemies so capture progresses smoothly
+            for (const u of ctx.world.units) {
+              if (
+                u.alive &&
+                u.team === 'enemy' &&
+                Math.hypot(u.pos.x - TWIN_ALTAR_SPEC.pos.x, u.pos.y - TWIN_ALTAR_SPEC.pos.y) < 260
+              ) {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+            return;
+          }
+          if (phaseStage === 'clear_w2' && ctx.world.phase === 'wave' && ctx.world.wave === 2) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({ sourceId: hero.id, targetId: u.id, amount: 999999, damageType: 'true' });
+              }
+            }
+          }
+        },
+      },
+    });
+
+    // Advance into Wave 2
+    for (let guard = 0; guard < 12000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 2 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    expect(world.getReadOnlyWorldView().wave).toBe(2);
+
+    // Capture altar in Wave 2
+    phaseStage = 'capture_w2';
+    for (let guard = 0; guard < 1200; guard++) {
+      world.step();
+      if (world.getAltarView()?.owner === 'ally') break;
+    }
+    expect(world.getAltarView()?.owner).toBe('ally');
+
+    // Immediately clear Wave 2 and start Wave 3 early while Wave 2's 28s resonance buff is still active!
+    phaseStage = 'clear_w2';
+    for (let guard = 0; guard < 6000; guard++) {
+      const v = world.getReadOnlyWorldView();
+      if (v.wave === 3 && v.phase === 'wave') break;
+      if (v.phase === 'prep') world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+    }
+    expect(world.getReadOnlyWorldView().wave).toBe(3);
+
+    // Capture altar again in Wave 3 while Wave 2's 28s buff has >15s left
+    phaseStage = 'capture_w3';
+    for (let guard = 0; guard < 1200; guard++) {
+      world.step();
+      if (world.getAltarView()?.owner === 'ally') break;
+    }
+    expect(world.getAltarView()?.owner).toBe('ally');
+
+    const view = world.getWorldView();
+    const player = view.units.find((u) => u.id === view.playerHeroId)!;
+    const livingTower = view.units.find((u) => u.kind === 'tower' && u.team === 'ally' && u.alive)!;
+
+    const playerAltarHaste = player.statuses.filter(
+      (s) => s.kind === 'haste' && s.sourceId === view.beaconId,
+    );
+    const playerAltarAs = player.statuses.filter(
+      (s) => s.kind === 'attack_speed_buff' && s.sourceId === view.beaconId,
+    );
+    const towerAltarAs = livingTower.statuses.filter(
+      (s) => s.kind === 'attack_speed_buff' && s.sourceId === view.beaconId,
+    );
+
+    expect(playerAltarHaste).toHaveLength(1);
+    expect(playerAltarAs).toHaveLength(1);
+    expect(towerAltarAs).toHaveLength(1);
+    expect(getEffectiveMoveSpeed(player)).toBeCloseTo(player.moveSpeed * 1.14, 3);
+    expect(getEffectiveAttackSpeed(livingTower)).toBeCloseTo(livingTower.attackSpeed * 1.18, 3);
   });
 });
