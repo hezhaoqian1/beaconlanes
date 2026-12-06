@@ -4,7 +4,7 @@ import { SimWorld } from '../sim/core/world.ts';
 
 vi.mock('phaser', () => ({ default: {} }));
 
-import { BattlefieldRenderer } from './battlefieldRenderer.ts';
+import { BattlefieldRenderer, drawDashedCircle } from './battlefieldRenderer.ts';
 
 interface MockTextStats {
   text: string;
@@ -2056,7 +2056,7 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     expect(labels1).toContain('✦ 军需返现 +85g');
     expect(labels1).toContain('✦ 战损回收 +75g');
     expect(labels1).toContain('+150 猎手修塔');
-    expect(labels1).toContain('✦ 决战余波 +18%攻速');
+    expect(labels1).toContain('✦ 破阵余波 +18%攻速');
 
     // 2. fortify_craft repair callout includes +200 shield suffix
     const repairedView: SimWorldView = {
@@ -7222,5 +7222,697 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     renderer.destroy();
     expect(internals.seenCalloutZoneIds.size).toBe(0);
     expect(internals.activeZoneIdsScratch.size).toBe(0);
+  });
+
+  it('[R12-P0/P1] updateAndDrawEffects uses GPU sprite pools (fxRingPool/fxSparkPool, 0 fxGraphics commands), caps ambient sparks to 6/frame, preserves ability VFX during eviction, syncs pooled origins, and guards drawDashedCircle(..., Infinity)', () => {
+    interface MockFxSprite {
+      texture: { key: string };
+      x: number;
+      y: number;
+      rotation: number;
+      scaleX: number;
+      scaleY: number;
+      tint: number;
+      alpha: number;
+      originX: number;
+      originY: number;
+      depth: number;
+      visible: boolean;
+      destroyed: boolean;
+      setOrigin(ox: number, oy?: number): MockFxSprite;
+      setDepth(d: number): MockFxSprite;
+      setTexture(key: string): MockFxSprite;
+      setVisible(v: boolean): MockFxSprite;
+      setPosition(x: number, y: number): MockFxSprite;
+      setRotation(r: number): MockFxSprite;
+      setScale(sx: number, sy?: number): MockFxSprite;
+      setTint(c: number): MockFxSprite;
+      setAlpha(a: number): MockFxSprite;
+      destroy(): void;
+    }
+
+    const bakedTextures = new Set<string>();
+    const createdImages: MockFxSprite[] = [];
+    let bakeEarcutCalls = 0;
+
+    const base = createMockScene();
+    base.scene.cameras.main.scrollX = 0;
+    base.scene.cameras.main.scrollY = 200;
+    base.scene.cameras.main.width = 1280;
+    base.scene.cameras.main.height = 720;
+
+    const makeBakeGraphics = () => {
+      const proxy: Record<string, unknown> = new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'generateTexture') {
+              return (key: string) => {
+                bakedTextures.add(key);
+                return proxy;
+              };
+            }
+            if (
+              prop === 'fillPath' ||
+              prop === 'fillCircle' ||
+              prop === 'strokeCircle' ||
+              prop === 'fillEllipse' ||
+              prop === 'strokeEllipse' ||
+              prop === 'arc'
+            ) {
+              return () => {
+                bakeEarcutCalls += 1;
+                return proxy;
+              };
+            }
+            return () => proxy;
+          },
+        },
+      );
+      return proxy;
+    };
+
+    const sceneWithSprites = {
+      ...base.scene,
+      textures: {
+        exists: (key: string) => bakedTextures.has(key),
+      },
+      make: {
+        graphics: () => makeBakeGraphics(),
+      },
+      add: {
+        ...base.scene.add,
+        image: (x: number, y: number, texKey: string) => {
+          const sprite: MockFxSprite = {
+            texture: { key: texKey },
+            x,
+            y,
+            rotation: 0,
+            scaleX: 1,
+            scaleY: 1,
+            tint: 0xffffff,
+            alpha: 1,
+            originX: 0.5,
+            originY: 0.5,
+            depth: 0,
+            visible: true,
+            destroyed: false,
+            setOrigin(ox: number, oy = ox) {
+              this.originX = ox;
+              this.originY = oy;
+              return this;
+            },
+            setDepth(d: number) {
+              this.depth = d;
+              return this;
+            },
+            setTexture(key: string) {
+              this.texture.key = key;
+              return this;
+            },
+            setVisible(v: boolean) {
+              this.visible = v;
+              return this;
+            },
+            setPosition(nx: number, ny: number) {
+              this.x = nx;
+              this.y = ny;
+              return this;
+            },
+            setRotation(r: number) {
+              this.rotation = r;
+              return this;
+            },
+            setScale(sx: number, sy = sx) {
+              this.scaleX = sx;
+              this.scaleY = sy;
+              return this;
+            },
+            setTint(c: number) {
+              this.tint = c;
+              return this;
+            },
+            setAlpha(a: number) {
+              this.alpha = a;
+              return this;
+            },
+            destroy() {
+              this.destroyed = true;
+            },
+          };
+          createdImages.push(sprite);
+          return sprite;
+        },
+      },
+    };
+
+    const renderer = new BattlefieldRenderer(sceneWithSprites as never);
+    const fxCounts = base.createdGraphics[3].__counts as {
+      lineBetween: number;
+      strokePath: number;
+      fillTriangle: number;
+      fillPath: number;
+      earcutCalls: number;
+    };
+    const internals = renderer as unknown as {
+      effects: Array<{ active: boolean; kind: string; color: number; age: number }>;
+      fxRingPool: MockFxSprite[];
+      fxSparkPool: MockFxSprite[];
+      acquirePooledSprite: (
+        pool: MockFxSprite[],
+        usedIdx: number,
+        depth: number,
+        texKey: string,
+        originX?: number,
+        originY?: number,
+      ) => MockFxSprite;
+    };
+
+    const world = new SimWorld({
+      seed: 20261501,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const waveView: SimWorldView = { ...baseView, phase: 'wave', projectiles: [], zones: [] };
+    const playerId = baseView.playerHeroId;
+
+    const fxRingSprites = () => createdImages.filter((img) => img.texture.key === 'bl_ms_fx_ring');
+    const fxSparkSprites = () => createdImages.filter((img) => img.texture.key === 'bl_ms_fx_spark');
+
+    // 1. GPU sprite pool fast path for 'ring' & 'spark': 0 fxGraphics commands, reuse without growth, hide on expiry
+    renderer.showTargetPulse({ x: 520, y: 500 }, true);
+    renderer.showTargetPulse({ x: 640, y: 520 }, false);
+    const playerSparkEvents: SimEvent[] = [
+      {
+        type: 'damage',
+        tick: 10,
+        sourceId: playerId,
+        targetId: 995001,
+        amount: 45,
+        damageType: 'magic',
+        blocked: 0,
+        pos: { x: 540, y: 500 },
+      },
+      {
+        type: 'damage',
+        tick: 10,
+        sourceId: playerId,
+        targetId: 995002,
+        amount: 50,
+        damageType: 'physical',
+        blocked: 0,
+        pos: { x: 620, y: 520 },
+      },
+    ];
+    fxCounts.lineBetween = 0;
+    fxCounts.strokePath = 0;
+    fxCounts.fillTriangle = 0;
+    fxCounts.fillPath = 0;
+    fxCounts.earcutCalls = 0;
+    renderer.render(waveView, playerSparkEvents, 1 / 60);
+
+    expect(bakedTextures.has('bl_ms_fx_ring')).toBe(true);
+    expect(bakedTextures.has('bl_ms_fx_spark')).toBe(true);
+    expect(bakeEarcutCalls).toBe(0);
+    expect(fxCounts.lineBetween).toBe(0);
+    expect(fxCounts.strokePath).toBe(0);
+    expect(fxCounts.fillTriangle).toBe(0);
+    expect(fxCounts.fillPath).toBe(0);
+    expect(fxCounts.earcutCalls).toBe(0);
+
+    expect(fxRingSprites()).toHaveLength(2);
+    expect(fxSparkSprites()).toHaveLength(2);
+    expect(fxRingSprites().filter((s) => s.visible)).toHaveLength(2);
+    expect(fxSparkSprites().filter((s) => s.visible)).toHaveLength(2);
+    for (const s of [...fxRingSprites(), ...fxSparkSprites()]) {
+      expect(s.depth).toBe(29);
+      expect(Number.isFinite(s.scaleX) && s.scaleX > 0).toBe(true);
+      expect(Number.isFinite(s.alpha) && s.alpha > 0).toBe(true);
+    }
+    expect(fxRingSprites()[0].tint).toBe(0xf2b84b);
+    expect(fxRingSprites()[1].tint).toBe(0x5ce6d8);
+    expect(fxSparkSprites()[0].tint).toBe(0x8fd3ff);
+    expect(fxSparkSprites()[1].tint).toBe(0xf2b84b);
+
+    // Frame 2: reused without growing pools
+    renderer.render(waveView, [], 0.05);
+    expect(fxRingSprites()).toHaveLength(2);
+    expect(fxSparkSprites()).toHaveLength(2);
+    expect(fxRingSprites().filter((s) => s.visible)).toHaveLength(2);
+    expect(fxSparkSprites().filter((s) => s.visible)).toHaveLength(2);
+
+    // Advance past spark duration (0.20s) -> sparks hide while rings (0.24s) stay visible
+    renderer.render(waveView, [], 0.08);
+    renderer.render(waveView, [], 0.08);
+    expect(fxSparkSprites().filter((s) => s.visible)).toHaveLength(0);
+    expect(fxRingSprites().filter((s) => s.visible)).toHaveLength(2);
+    // Advance past ring duration (0.24s) -> rings hide too, pool sizes stay unchanged
+    renderer.render(waveView, [], 0.08);
+    expect(fxRingSprites().filter((s) => s.visible)).toHaveLength(0);
+    expect(fxRingSprites()).toHaveLength(2);
+    expect(fxSparkSprites()).toHaveLength(2);
+
+    // 2. MAX_AMBIENT_SPARKS_PER_FRAME = 6 caps non-priority bigHit sparks while NEVER capping player or Beacon hits
+    renderer.reset();
+    const ambientBurst: SimEvent[] = [
+      ...Array.from({ length: 15 }, (_, idx) => ({
+        type: 'damage' as const,
+        tick: 50,
+        sourceId: 7701,
+        targetId: 996000 + idx,
+        amount: 120,
+        damageType: 'physical' as const,
+        blocked: 0,
+        pos: { x: 220 + (idx % 5) * 160, y: 360 + Math.floor(idx / 5) * 120 },
+      })),
+      {
+        type: 'damage',
+        tick: 50,
+        sourceId: playerId,
+        targetId: 996100,
+        amount: 40,
+        damageType: 'magic',
+        blocked: 0,
+        pos: { x: 560, y: 500 },
+      },
+      {
+        type: 'damage',
+        tick: 50,
+        sourceId: 7702,
+        targetId: baseView.beaconId,
+        amount: 35,
+        damageType: 'physical',
+        blocked: 0,
+        pos: { x: 600, y: 500 },
+      },
+    ];
+    renderer.render(waveView, ambientBurst, 1 / 60);
+    // 6 capped ambient bigHits + 1 player spark + 1 Beacon spark = 8 total sparks (+ 1 Beacon danger ring)
+    expect(fxSparkSprites().filter((s) => s.visible)).toHaveLength(8);
+    expect(fxRingSprites().filter((s) => s.visible)).toHaveLength(1);
+
+    // 3. Priority-preserving eviction in spawnEffect():
+    //    (a) 64 active skill rings must NOT be overwritten by sparks
+    renderer.reset();
+    for (let i = 0; i < 64; i++) {
+      renderer.showTargetPulse({ x: 460 + (i % 8) * 32, y: 360 + Math.floor(i / 8) * 32 }, true);
+    }
+    renderer.render(waveView, [], 1 / 60);
+    expect(internals.effects.filter((e) => e.active && e.kind === 'ring')).toHaveLength(64);
+
+    const fiveSparks: SimEvent[] = Array.from({ length: 5 }, (_, idx) => ({
+      type: 'damage' as const,
+      tick: 80,
+      sourceId: idx === 0 ? playerId : 7701,
+      targetId: 996200 + idx,
+      amount: 110,
+      damageType: 'physical' as const,
+      blocked: 0,
+      pos: { x: 500 + idx * 40, y: 480 },
+    }));
+    renderer.render(waveView, fiveSparks, 1 / 60);
+    expect(internals.effects.filter((e) => e.active && e.kind === 'ring')).toHaveLength(64);
+    expect(internals.effects.filter((e) => e.active && e.kind === 'spark')).toHaveLength(0);
+
+    //    (b) Younger sparks ARE evicted BEFORE older skill rings when a new skill ring spawns
+    renderer.reset();
+    for (let i = 0; i < 62; i++) {
+      renderer.showTargetPulse({ x: 460 + (i % 8) * 32, y: 360 + Math.floor(i / 8) * 32 }, true);
+    }
+    renderer.render(waveView, [], 0.05);
+    renderer.render(waveView, [], 0.05); // 62 rings at age 0.10
+    renderer.render(
+      waveView,
+      [
+        {
+          type: 'damage',
+          tick: 90,
+          sourceId: playerId,
+          targetId: 996301,
+          amount: 55,
+          damageType: 'magic',
+          blocked: 0,
+          pos: { x: 520, y: 500 },
+        },
+        {
+          type: 'damage',
+          tick: 90,
+          sourceId: playerId,
+          targetId: 996302,
+          amount: 55,
+          damageType: 'magic',
+          blocked: 0,
+          pos: { x: 560, y: 500 },
+        },
+      ],
+      0.01,
+    ); // 62 rings at age 0.11, 2 sparks at age 0.01
+    expect(internals.effects.filter((e) => e.active && e.kind === 'ring')).toHaveLength(62);
+    expect(internals.effects.filter((e) => e.active && e.kind === 'spark')).toHaveLength(2);
+
+    // Spawning a new cyan ring (0x5ce6d8) evicts one of the younger sparks rather than any older gold ring
+    renderer.showTargetPulse({ x: 610, y: 480 }, false);
+    expect(internals.effects.filter((e) => e.active && e.kind === 'ring')).toHaveLength(63);
+    expect(internals.effects.filter((e) => e.active && e.kind === 'spark')).toHaveLength(1);
+    expect(internals.effects.some((e) => e.active && e.kind === 'ring' && e.color === 0x5ce6d8)).toBe(
+      true,
+    );
+
+    // 4. acquirePooledSprite syncs origin when reusing an existing pooled sprite
+    const reusedRing = internals.acquirePooledSprite(
+      internals.fxRingPool,
+      0,
+      29,
+      'bl_ms_fx_ring',
+      1,
+      0.25,
+    );
+    expect(reusedRing.originX).toBe(1);
+    expect(reusedRing.originY).toBe(0.25);
+
+    // 5. reset() hides all pooled FX sprites; destroy() destroys them and clears pool arrays
+    renderer.reset();
+    expect(fxRingSprites().every((s) => !s.visible)).toBe(true);
+    expect(fxSparkSprites().every((s) => !s.visible)).toBe(true);
+    const allFxSprites = [...fxRingSprites(), ...fxSparkSprites()];
+    renderer.destroy();
+    expect(allFxSprites.every((s) => s.destroyed)).toBe(true);
+    expect(internals.fxRingPool).toHaveLength(0);
+    expect(internals.fxSparkPool).toHaveLength(0);
+
+    // 6. drawDashedCircle guards non-finite segments (Infinity / -Infinity / NaN) with 0 triangles
+    const { scene: recScene, createdGraphics: recGraphics } = createFullRecordingScene();
+    recScene.add.graphics();
+    const recG = recGraphics[0];
+    drawDashedCircle(recG as never, 100, 100, 50, Number.POSITIVE_INFINITY);
+    drawDashedCircle(recG as never, 100, 100, 50, Number.NEGATIVE_INFINITY);
+    drawDashedCircle(recG as never, 100, 100, 50, Number.NaN);
+    expect(recG.__counts.fillTriangle).toBe(0);
+    expect(recG.__triangles).toHaveLength(0);
+  });
+
+  it('[R12-P1] floating-text deferred slots pause age until flushed via rolling floatFlushCursor (no high-index starvation) and non-urgent bursts NEVER evict urgent callouts', () => {
+    const { scene, createdTexts } = createMockScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 200;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const poolTexts = createdTexts.slice(0, 28);
+    expect(poolTexts).toHaveLength(28);
+
+    const internal = renderer as unknown as {
+      floatingTexts: Array<{
+        active: boolean;
+        age: number;
+        duration: number;
+        pendingText: string;
+        urgent: boolean;
+        needsInitialFlush: boolean;
+        text: MockTextStats;
+      }>;
+      floatFlushCursor: number;
+    };
+
+    const world = new SimWorld({
+      seed: 20261502,
+      mode: 'standard_three_lane',
+      heroIds: ['starspark', 'ironwall', 'windplume'],
+    });
+    const baseView = world.getWorldView();
+    const playerId = baseView.playerHeroId;
+
+    // 6x8 disjoint grid inside camera bounds so every target passes flank separation checks cleanly
+    const gridPos = (idx: number) => ({
+      x: 100 + (idx % 6) * 200,
+      y: 200 + Math.floor(idx / 6) * 90,
+    });
+    const makePlayerDmg = (
+      targetId: number,
+      amount: number,
+      gridIdx: number,
+      tick: number,
+    ): SimEvent => ({
+      type: 'damage',
+      tick,
+      sourceId: playerId,
+      targetId,
+      amount,
+      damageType: 'magic',
+      blocked: 0,
+      pos: gridPos(gridIdx),
+    });
+
+    // 1. High-index starvation & invisible aging regression:
+    //    Frame 1 spawns 6 targets into slots 0..5 (flushed immediately, cursor -> 6)
+    renderer.render(
+      baseView,
+      Array.from({ length: 6 }, (_, i) => makePlayerDmg(998100 + i, 401 + i, i, 10)),
+      0.1,
+    );
+    expect(internal.floatFlushCursor).toBe(6);
+
+    // Advance 7 frames of 0.1s -> slots 0..5 are at age ~0.70 (< 0.72)
+    for (let f = 0; f < 7; f++) {
+      renderer.render(baseView, [], 0.1);
+    }
+
+    // Frame 9: spawn 10 new targets into free slots 6..15 while slots 0..5 expire in Pass 0.
+    //          Slots 6..11 flush (cursor -> 12); high-index slots 12..15 stay deferred with age === 0.
+    renderer.render(
+      baseView,
+      Array.from({ length: 10 }, (_, i) => makePlayerDmg(998200 + i, 501 + i, 6 + i, 20)),
+      0.1,
+    );
+    expect(internal.floatFlushCursor).toBe(12);
+    for (let i = 0; i < 6; i++) {
+      expect(internal.floatingTexts[i].active).toBe(false);
+    }
+    for (let i = 12; i <= 15; i++) {
+      expect(internal.floatingTexts[i].active).toBe(true);
+      expect(internal.floatingTexts[i].needsInitialFlush).toBe(true);
+      expect(internal.floatingTexts[i].age).toBe(0);
+      expect(internal.floatingTexts[i].text.visible).toBe(false);
+    }
+
+    // Frame 10: 6 brand-new targets refill low-index slots 0..5.
+    //           Rolling floatFlushCursor (starting at 12) MUST flush deferred high-index slots 12..15 FIRST
+    //           with age === 0 (zero invisible aging, zero starvation!), then flush slots 0..1 (cursor -> 2).
+    renderer.render(
+      baseView,
+      Array.from({ length: 6 }, (_, i) => makePlayerDmg(998300 + i, 601 + i, 16 + i, 30)),
+      0.1,
+    );
+    expect(internal.floatFlushCursor).toBe(2);
+    for (let i = 12; i <= 15; i++) {
+      expect(internal.floatingTexts[i].needsInitialFlush).toBe(false);
+      expect(internal.floatingTexts[i].age).toBe(0);
+      expect(internal.floatingTexts[i].text.visible).toBe(true);
+      expect(internal.floatingTexts[i].text.text).toBe(`-${501 + (i - 6)}`);
+    }
+    // Deferred low-index slots 2..5 stay paused at age === 0 and flush cleanly next frame
+    for (let i = 2; i <= 5; i++) {
+      expect(internal.floatingTexts[i].needsInitialFlush).toBe(true);
+      expect(internal.floatingTexts[i].age).toBe(0);
+      expect(internal.floatingTexts[i].text.visible).toBe(false);
+    }
+    renderer.render(baseView, [], 0.1);
+    for (let i = 2; i <= 5; i++) {
+      expect(internal.floatingTexts[i].needsInitialFlush).toBe(false);
+      expect(internal.floatingTexts[i].age).toBe(0);
+      expect(internal.floatingTexts[i].text.visible).toBe(true);
+    }
+
+    // 2. Non-urgent bursts NEVER evict an older urgent milestone callout ('★ 解锁大招 [R]!')
+    renderer.reset();
+    expect(internal.floatFlushCursor).toBe(0);
+    const lv5View: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => (u.id === playerId ? { ...u, level: 5 } : u)),
+    };
+    const lv6View: SimWorldView = {
+      ...baseView,
+      units: baseView.units.map((u) => (u.id === playerId ? { ...u, level: 6 } : u)),
+    };
+    renderer.render(lv5View, [], 1 / 60);
+    renderer.render(lv6View, [], 1 / 60);
+    expect(internal.floatingTexts[0].urgent).toBe(true);
+    expect(internal.floatingTexts[0].text.text).toBe('★ 解锁大招 [R]!');
+    expect(internal.floatingTexts[0].text.visible).toBe(true);
+
+    // Age slot 0 to 0.24s so it is strictly the OLDEST active slot in the entire 28-slot pool
+    renderer.render(lv6View, [], 0.08);
+    renderer.render(lv6View, [], 0.08);
+    renderer.render(lv6View, [], 0.08);
+    expect(internal.floatingTexts[0].age).toBeCloseTo(0.24, 4);
+
+    // Saturate all remaining 27 slots and overflow with 40 non-urgent damage numbers across 4 frames
+    for (let wave = 0; wave < 4; wave++) {
+      const burst = Array.from({ length: 10 }, (_, i) =>
+        makePlayerDmg(998500 + wave * 10 + i, 700 + wave * 10 + i, wave * 10 + i, 50 + wave),
+      );
+      renderer.render(lv6View, burst, 0.02);
+    }
+    expect(internal.floatingTexts[0].active).toBe(true);
+    expect(internal.floatingTexts[0].urgent).toBe(true);
+    expect(internal.floatingTexts[0].pendingText).toBe('★ 解锁大招 [R]!');
+    expect(internal.floatingTexts[0].text.visible).toBe(true);
+    expect(internal.floatingTexts[0].text.text).toBe('★ 解锁大招 [R]!');
+
+    // 3. When ALL 28 slots are urgent, non-urgent damage returns null (evicts 0 urgent slots),
+    //    while a new urgent callout can still break through
+    renderer.reset();
+    for (let i = 0; i < 28; i++) {
+      renderer.showItemPassiveProc({ x: 300 + i * 20, y: 500 }, 'lifeline');
+    }
+    for (let f = 0; f < 6; f++) {
+      renderer.render(baseView, [], 0.05);
+    }
+    expect(
+      internal.floatingTexts.every(
+        (item) => item.active && item.urgent && item.age > 0 && item.pendingText === '★ 镇岳护盾!',
+      ),
+    ).toBe(true);
+
+    // Emit 10 spaced non-urgent hits far from y=436 (y=200 & y=740) -> all 28 urgent slots survive intact
+    const nonUrgentWhileAllUrgent: SimEvent[] = Array.from({ length: 10 }, (_, i) => ({
+      type: 'damage',
+      tick: 120,
+      sourceId: playerId,
+      targetId: 999000 + i,
+      amount: 88 + i,
+      damageType: 'magic',
+      blocked: 0,
+      pos: { x: 100 + (i % 5) * 200, y: i < 5 ? 200 : 740 },
+    }));
+    renderer.render(baseView, nonUrgentWhileAllUrgent, 1 / 60);
+    expect(
+      internal.floatingTexts.every(
+        (item) => item.active && item.urgent && item.pendingText === '★ 镇岳护盾!',
+      ),
+    ).toBe(true);
+
+    // Urgent callout CAN still supersede when all 28 slots are urgent
+    renderer.showItemPassiveProc({ x: 600, y: 500 }, 'unyielding');
+    renderer.render(baseView, [], 1 / 60);
+    expect(
+      internal.floatingTexts.some(
+        (item) => item.active && item.urgent && item.pendingText === '✦ 不屈回春!',
+      ),
+    ).toBe(true);
+
+    renderer.reset();
+    expect(internal.floatFlushCursor).toBe(0);
+    renderer.destroy();
+    expect(internal.floatFlushCursor).toBe(0);
+  });
+
+  it('[R12-P1] dormant prep Astral Altar (active=false) suppresses beacon_resonance tether/ring and uses neutral dormant altar visuals while active=true renders owned glow, buff arc & tether', () => {
+    const { scene, createdGraphics } = createFullRecordingScene();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = 400;
+    const renderer = new BattlefieldRenderer(scene as never);
+    const groundG = createdGraphics[1];
+
+    const world = new SimWorld({
+      seed: 20261503,
+      mode: 'standard_three_lane',
+      mapId: 'twin_altar',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const baseAltar = world.getAltarView()!;
+    const playerId = baseView.playerHeroId;
+
+    // Stand right beside the central Astral Altar (600, 860) — inside Altar resonance (288px) and >420px from all wing towers
+    const viewWithResonance: SimWorldView = {
+      ...baseView,
+      phase: 'prep',
+      doctrines: {
+        active: ['beacon_resonance'],
+        pendingOffer: null,
+      },
+      units: baseView.units.map((u) =>
+        u.id === playerId ? { ...u, pos: { x: baseAltar.pos.x, y: baseAltar.pos.y + 40 } } : u,
+      ),
+    };
+
+    // 1. Dormant prep Altar carrying stale ally ownership & frozen buff timer -> 0 resonance tether/ring & neutral dormant visuals
+    const dormantAllyAltar = {
+      ...baseAltar,
+      active: false,
+      owner: 'ally' as const,
+      control: 100,
+      contested: false,
+      buffRemainingTicks: 900,
+      buffTotalTicks: 1680,
+    };
+    renderer.render(viewWithResonance, [], 1 / 60, null, null, null, dormantAllyAltar);
+
+    // Zero beacon_resonance golden tether, dashed radius ring, or hex foot ring
+    expect(
+      groundG.__lines.filter(
+        (l) => l.color === 0xf2b84b && l.x1 === baseAltar.pos.x && l.y1 === baseAltar.pos.y,
+      ),
+    ).toHaveLength(0);
+    expect(
+      groundG.__triangles.filter((tr) => tr.color === 0xf2b84b && tr.alpha >= 0.15),
+    ).toHaveLength(0);
+    expect(
+      groundG.__strokes.filter((s) => s.color === 0xffe494 && Math.abs(s.width - 1.8) < 1e-6),
+    ).toHaveLength(0);
+
+    // Zero stale emerald owned glow / buff countdown arc; neutral dormant navy interior (34 tris) + dim brass inner ring (40 tris)
+    expect(groundG.__triangles.filter((tr) => tr.color === 0x3de09a)).toHaveLength(0);
+    expect(groundG.__strokes.filter((s) => s.color === 0x3de09a)).toHaveLength(0);
+    expect(
+      groundG.__triangles.filter((tr) => tr.color === 0x2b4570 && Math.abs(tr.alpha - 0.025) < 1e-6),
+    ).toHaveLength(34);
+    expect(
+      groundG.__triangles.filter((tr) => tr.color === 0xc89a45 && Math.abs(tr.alpha - 0.22) < 1e-6),
+    ).toHaveLength(40);
+
+    // 2. Dormant enemy-owned Altar must also stay neutral (zero danger-red 0xff3b5c glow/arc)
+    renderer.render(viewWithResonance, [], 1 / 60, null, null, null, {
+      ...dormantAllyAltar,
+      owner: 'enemy' as const,
+      control: -100,
+    });
+    expect(groundG.__triangles.filter((tr) => tr.color === 0xff3b5c)).toHaveLength(0);
+    expect(groundG.__strokes.filter((s) => s.color === 0xff3b5c)).toHaveLength(0);
+
+    // 3. Active ally-owned Altar (active=true) renders golden beacon_resonance tether/ring + emerald owned glow & buff countdown arc
+    const activeAllyAltar = { ...dormantAllyAltar, active: true };
+    renderer.render(
+      { ...viewWithResonance, phase: 'wave' },
+      [],
+      1 / 60,
+      null,
+      null,
+      null,
+      activeAllyAltar,
+    );
+    expect(
+      groundG.__lines.filter(
+        (l) => l.color === 0xf2b84b && l.x1 === baseAltar.pos.x && l.y1 === baseAltar.pos.y,
+      ),
+    ).toHaveLength(1);
+    expect(
+      groundG.__triangles.filter((tr) => tr.color === 0xf2b84b && tr.alpha >= 0.15),
+    ).toHaveLength(56);
+    expect(
+      groundG.__strokes.filter((s) => s.color === 0xffe494 && Math.abs(s.width - 1.8) < 1e-6),
+    ).toHaveLength(1);
+    // Emerald interior (34 tris) + emerald inner dashed circle (40 tris) = 74 tris, plus emerald countdown arc (width 3.4)
+    expect(groundG.__triangles.filter((tr) => tr.color === 0x3de09a)).toHaveLength(74);
+    expect(
+      groundG.__strokes.filter((s) => s.color === 0x3de09a && Math.abs(s.width - 3.4) < 1e-6),
+    ).toHaveLength(1);
+
+    for (const g of createdGraphics) {
+      expect(g.__counts.fillPath).toBe(0);
+      expect(g.__counts.earcutCalls).toBe(0);
+    }
+
+    renderer.destroy();
   });
 });

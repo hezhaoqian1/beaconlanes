@@ -185,6 +185,7 @@ const COLOR_FOCUS_LOCK_IN_RANGE = 0xf5c451;
 const COLOR_FOCUS_LOCK_OUT_OF_RANGE = 0x93c5fd;
 
 const MAX_TRANSIENT_EFFECTS = 64;
+const MAX_AMBIENT_SPARKS_PER_FRAME = 6;
 const FLOATING_TEXT_POOL_SIZE = 28;
 const MAX_FLOAT_TEXT_SPAWNS_PER_FRAME = 10;
 const MAX_TEXT_UPLOADS_PER_FRAME = 6;
@@ -417,7 +418,7 @@ function drawArcPoly(
   g.strokePath();
 }
 
-function drawDashedCircle(
+export function drawDashedCircle(
   g: Phaser.GameObjects.Graphics,
   cx: number,
   cy: number,
@@ -429,6 +430,7 @@ function drawDashedCircle(
   alpha = 1,
 ): void {
   if (
+    !Number.isFinite(segments) ||
     segments <= 0 ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -580,11 +582,16 @@ export class BattlefieldRenderer {
   private readonly leakBadgePool: Phaser.GameObjects.Image[] = [];
   private readonly projOrbPool: Phaser.GameObjects.Image[] = [];
   private readonly projTrailPool: Phaser.GameObjects.Image[] = [];
+  private readonly fxRingPool: Phaser.GameObjects.Image[] = [];
+  private readonly fxSparkPool: Phaser.GameObjects.Image[] = [];
   private minionShadowUsed = 0;
   private minionBodyUsed = 0;
   private leakBadgeUsed = 0;
   private projOrbUsed = 0;
   private projTrailUsed = 0;
+  private fxRingUsed = 0;
+  private fxSparkUsed = 0;
+  private ambientSparksThisFrame = 0;
   private starburnChainRingsUsed = 0;
   private readonly breachLabelThrottle = new Map<EntityId, { count: number; updatedAt: number }>();
 
@@ -644,6 +651,7 @@ export class BattlefieldRenderer {
   private floatSpawnCounter = 0;
   private floatSpawnsThisFrame = 0;
   private urgentOverwriteCursor = 0;
+  private floatFlushCursor = 0;
   private destroyed = false;
 
   constructor(scene: Phaser.Scene) {
@@ -719,6 +727,8 @@ export class BattlefieldRenderer {
     this.elapsedTime = 0;
     this.floatSpawnsThisFrame = 0;
     this.urgentOverwriteCursor = 0;
+    this.floatFlushCursor = 0;
+    this.ambientSparksThisFrame = 0;
     this.unitPositions.clear();
     this.unitByIdScratch.clear();
     this.aliveUnitIds.clear();
@@ -787,11 +797,19 @@ export class BattlefieldRenderer {
     for (let i = 0; i < this.projTrailPool.length; i++) {
       this.projTrailPool[i].setVisible(false);
     }
+    for (let i = 0; i < this.fxRingPool.length; i++) {
+      this.fxRingPool[i].setVisible(false);
+    }
+    for (let i = 0; i < this.fxSparkPool.length; i++) {
+      this.fxSparkPool[i].setVisible(false);
+    }
     this.minionShadowUsed = 0;
     this.minionBodyUsed = 0;
     this.leakBadgeUsed = 0;
     this.projOrbUsed = 0;
     this.projTrailUsed = 0;
+    this.fxRingUsed = 0;
+    this.fxSparkUsed = 0;
 
     if (this.bgRenderTexture) {
       this.bgRenderTexture.destroy();
@@ -898,6 +916,7 @@ export class BattlefieldRenderer {
     const dt = clamp(Number.isFinite(frameDt) ? frameDt : 1 / 60, 0, 0.1);
     this.elapsedTime += dt;
     this.floatSpawnsThisFrame = 0;
+    this.ambientSparksThisFrame = 0;
 
     // Cache unit positions, lookup table, ally membership & hero facing for event/sightline lookups
     this.unitPositions.clear();
@@ -1444,8 +1463,20 @@ export class BattlefieldRenderer {
       this.projTrailPool[i].destroy();
     }
     this.projTrailPool.length = 0;
+    for (let i = 0; i < this.fxRingPool.length; i++) {
+      this.fxRingPool[i].destroy();
+    }
+    this.fxRingPool.length = 0;
+    for (let i = 0; i < this.fxSparkPool.length; i++) {
+      this.fxSparkPool[i].destroy();
+    }
+    this.fxSparkPool.length = 0;
     this.projOrbUsed = 0;
     this.projTrailUsed = 0;
+    this.fxRingUsed = 0;
+    this.fxSparkUsed = 0;
+    this.ambientSparksThisFrame = 0;
+    this.floatFlushCursor = 0;
     this.lastLayoutSeed = 0;
     this.lastLayoutWidth = -1;
     this.lastLayoutHeight = -1;
@@ -2281,7 +2312,7 @@ export class BattlefieldRenderer {
       }
     }
 
-    if (altarView !== null && altarView.owner === 'ally') {
+    if (altarView !== null && altarView.active && altarView.owner === 'ally') {
       const altarR = altarView.radius + DOCTRINE_PARAMS.resonanceAltarExtraRadius;
       const dx = px - altarView.pos.x;
       const dy = py - altarView.pos.y;
@@ -2334,26 +2365,28 @@ export class BattlefieldRenderer {
     let ringColor = COLOR_BRASS_BRIGHT;
     let fillColor = 0x2b4570;
     let fillAlpha = altar.active ? 0.05 : 0.025;
-    if (altar.owner === 'ally') {
-      ringColor = 0x3de09a;
-      fillColor = 0x3de09a;
-      fillAlpha = 0.065 + pulse * 0.025;
-    } else if (altar.owner === 'enemy') {
-      ringColor = COLOR_DANGER_RED;
-      fillColor = COLOR_DANGER_RED;
-      fillAlpha = 0.075 + pulse * 0.03;
-    } else if (altar.contested) {
-      ringColor = COLOR_AMBER_GOLD;
-      fillColor = COLOR_AMBER_GOLD;
-      fillAlpha = 0.06 + pulse * 0.035;
-    } else if (altar.control > 0) {
-      ringColor = 0x6ee7b7;
-      fillColor = 0x3de09a;
-      fillAlpha = 0.045 + (altar.control / 100) * 0.035;
-    } else if (altar.control < 0) {
-      ringColor = COLOR_DANGER_RED;
-      fillColor = COLOR_DANGER_RED;
-      fillAlpha = 0.045 + (Math.abs(altar.control) / 100) * 0.04;
+    if (altar.active) {
+      if (altar.owner === 'ally') {
+        ringColor = 0x3de09a;
+        fillColor = 0x3de09a;
+        fillAlpha = 0.065 + pulse * 0.025;
+      } else if (altar.owner === 'enemy') {
+        ringColor = COLOR_DANGER_RED;
+        fillColor = COLOR_DANGER_RED;
+        fillAlpha = 0.075 + pulse * 0.03;
+      } else if (altar.contested) {
+        ringColor = COLOR_AMBER_GOLD;
+        fillColor = COLOR_AMBER_GOLD;
+        fillAlpha = 0.06 + pulse * 0.035;
+      } else if (altar.control > 0) {
+        ringColor = 0x6ee7b7;
+        fillColor = 0x3de09a;
+        fillAlpha = 0.045 + (altar.control / 100) * 0.035;
+      } else if (altar.control < 0) {
+        ringColor = COLOR_DANGER_RED;
+        fillColor = COLOR_DANGER_RED;
+        fillAlpha = 0.045 + (Math.abs(altar.control) / 100) * 0.04;
+      }
     }
 
     // Translucent interior tint so heroes & raiders contesting inside remain 100% readable
@@ -2369,7 +2402,7 @@ export class BattlefieldRenderer {
       y,
       r * 0.72,
       20,
-      t * (altar.owner === 'enemy' ? -0.9 : 0.55),
+      t * (altar.active && altar.owner === 'enemy' ? -0.9 : 0.55),
       1.4,
       ringColor,
       altar.active ? 0.48 : 0.22,
@@ -2379,19 +2412,21 @@ export class BattlefieldRenderer {
     g.lineStyle(1.8, ringColor, altar.active ? 0.65 + pulse * 0.2 : 0.3);
     drawFourPointStar(g, x, y, 24 + pulse * 3, 9, t * 0.7, false, true);
 
-    // Outer clockwise progress or active buff countdown arc
-    const arcR = r + 7;
-    if (altar.owner === 'neutral' && Math.abs(altar.control) > 0.5) {
-      const frac = clamp(Math.abs(altar.control) / 100, 0, 1);
-      const progCol = altar.control > 0 ? 0x3de09a : COLOR_DANGER_RED;
-      g.lineStyle(4.0, progCol, 0.94);
-      drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * frac, 44);
-    } else if (altar.owner !== 'neutral' && altar.buffTotalTicks > 0 && altar.buffRemainingTicks > 0) {
-      const frac = clamp(altar.buffRemainingTicks / altar.buffTotalTicks, 0, 1);
-      g.lineStyle(3.4, ringColor, 0.9);
-      drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * frac, 44);
-    } else if (altar.contested) {
-      drawDashedCircle(g, x, y, arcR, 18, t * 1.8, 3.2, COLOR_AMBER_GOLD, 0.65 + pulse * 0.3);
+    // Outer clockwise progress or active buff countdown arc (strictly gated on altar.active)
+    if (altar.active) {
+      const arcR = r + 7;
+      if (altar.owner === 'neutral' && Math.abs(altar.control) > 0.5) {
+        const frac = clamp(Math.abs(altar.control) / 100, 0, 1);
+        const progCol = altar.control > 0 ? 0x3de09a : COLOR_DANGER_RED;
+        g.lineStyle(4.0, progCol, 0.94);
+        drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * frac, 44);
+      } else if (altar.owner !== 'neutral' && altar.buffTotalTicks > 0 && altar.buffRemainingTicks > 0) {
+        const frac = clamp(altar.buffRemainingTicks / altar.buffTotalTicks, 0, 1);
+        g.lineStyle(3.4, ringColor, 0.9);
+        drawArcPoly(g, x, y, arcR, -Math.PI / 2, TAU * frac, 44);
+      } else if (altar.contested) {
+        drawDashedCircle(g, x, y, arcR, 18, t * 1.8, 3.2, COLOR_AMBER_GOLD, 0.65 + pulse * 0.3);
+      }
     }
   }
 
@@ -5478,6 +5513,45 @@ export class BattlefieldRenderer {
         g.fillTriangle(20, cy - 0.3, 48, cy - 1.5, 48, cy + 1.5);
         g.fillTriangle(20, cy - 0.3, 48, cy + 1.5, 20, cy + 0.3);
       });
+
+      // 4. White procedural transient FX ring & spark textures (tinted via WebGL setTint at draw time)
+      bake('bl_ms_fx_ring', 64, 64, (g, cx, cy) => {
+        const lut = getUnitCircleLut(24);
+        const fillRingStrip = (rIn: number, rOut: number, alpha: number): void => {
+          g.fillStyle(0xffffff, alpha);
+          for (let i = 0; i < 24; i++) {
+            const i0 = i * 2;
+            const i1 = ((i + 1) % 24) * 2;
+            const c0 = lut[i0];
+            const s0 = lut[i0 + 1];
+            const c1 = lut[i1];
+            const s1 = lut[i1 + 1];
+            const ix0 = cx + c0 * rIn;
+            const iy0 = cy + s0 * rIn;
+            const ox0 = cx + c0 * rOut;
+            const oy0 = cy + s0 * rOut;
+            const ox1 = cx + c1 * rOut;
+            const oy1 = cy + s1 * rOut;
+            const ix1 = cx + c1 * rIn;
+            const iy1 = cy + s1 * rIn;
+            g.fillTriangle(ix0, iy0, ox0, oy0, ox1, oy1);
+            g.fillTriangle(ix0, iy0, ox1, oy1, ix1, iy1);
+          }
+        };
+        // Subtle glow band + crisp white annular ring at radius ~27px (inner 24.5, outer 29.5) + inner harmonic echo
+        fillRingStrip(22.0, 31.2, 0.28);
+        fillRingStrip(24.5, 29.5, 0.96);
+        fillRingStrip(18.6, 20.2, 0.45);
+      });
+
+      bake('bl_ms_fx_spark', 24, 24, (g, cx, cy) => {
+        g.fillStyle(0xffffff, 0.32);
+        drawFourPointStar(g, cx, cy, 11.2, 3.2, 0, true, false);
+        g.fillStyle(0xffffff, 0.96);
+        drawFourPointStar(g, cx, cy, 10.0, 1.9, 0, true, false);
+        g.fillStyle(0xffffff, 1);
+        drawRegularPolygon(g, cx, cy, 2.4, 8, 0, true, false);
+      });
     } finally {
       destroyTmp();
     }
@@ -5497,8 +5571,16 @@ export class BattlefieldRenderer {
     if (!img) {
       img = this.scene.add.image(0, 0, texKey).setOrigin(originX, originY).setDepth(depth);
       pool.push(img);
-    } else if (img.texture.key !== texKey) {
-      img.setTexture(texKey);
+    } else {
+      if (img.texture.key !== texKey) {
+        img.setTexture(texKey);
+      }
+      if (
+        typeof img.setOrigin === 'function' &&
+        (img.originX !== originX || img.originY !== originY)
+      ) {
+        img.setOrigin(originX, originY);
+      }
     }
     if (!img.visible) {
       img.setVisible(true);
@@ -7985,15 +8067,16 @@ export class BattlefieldRenderer {
                 color: 0x63dcf2,
                 duration: 0.56,
               });
+              const aftershockLabel = `✦ ${getDoctrineConfig('ult_aftershock').label} +${Math.round(DOCTRINE_PARAMS.ultAftershockAsBonus * 100)}%攻速`;
               if (
                 (ev.heroId === playerId ||
                   (ev.pos.x >= minX && ev.pos.x <= maxX && ev.pos.y >= minY && ev.pos.y <= maxY)) &&
-                !this.hasRecentNearbyFloatingLabel('✦ 决战余波 +18%攻速', ev.pos.x, ev.pos.y - 60)
+                !this.hasRecentNearbyFloatingLabel(aftershockLabel, ev.pos.x, ev.pos.y - 60)
               ) {
                 this.spawnFloatingText(
                   ev.pos.x,
                   ev.pos.y - 60,
-                  '✦ 决战余波 +18%攻速',
+                  aftershockLabel,
                   '#aef2ff',
                   1.16,
                   1.25,
@@ -8068,25 +8151,31 @@ export class BattlefieldRenderer {
             (involvesPlayer || bigHit || isBeaconTarget) &&
             (involvesPlayer || isPosVisible)
           ) {
-            this.spawnEffect({
-              kind: 'spark',
-              x: ev.pos.x,
-              y: ev.pos.y,
-              endX: ev.pos.x,
-              endY: ev.pos.y,
-              angle: (ev.tick * 0.7 + ev.targetId) % TAU,
-              startRadius: 6,
-              endRadius: bigHit || isBeaconTarget ? 32 : 20,
-              color:
-                isBeaconTarget
-                  ? COLOR_DANGER_RED
-                  : ev.damageType === 'magic'
-                    ? 0x8fd3ff
-                    : ev.damageType === 'true'
-                      ? 0xffffff
-                      : COLOR_AMBER_GOLD,
-              duration: 0.2,
-            });
+            const isPrioritySpark = involvesPlayer || isBeaconTarget;
+            if (isPrioritySpark || this.ambientSparksThisFrame < MAX_AMBIENT_SPARKS_PER_FRAME) {
+              if (!isPrioritySpark) {
+                this.ambientSparksThisFrame += 1;
+              }
+              this.spawnEffect({
+                kind: 'spark',
+                x: ev.pos.x,
+                y: ev.pos.y,
+                endX: ev.pos.x,
+                endY: ev.pos.y,
+                angle: (ev.tick * 0.7 + ev.targetId) % TAU,
+                startRadius: 6,
+                endRadius: bigHit || isBeaconTarget ? 32 : 20,
+                color:
+                  isBeaconTarget
+                    ? COLOR_DANGER_RED
+                    : ev.damageType === 'magic'
+                      ? 0x8fd3ff
+                      : ev.damageType === 'true'
+                        ? 0xffffff
+                        : COLOR_AMBER_GOLD,
+                duration: 0.2,
+              });
+            }
 
             if (ev.amount >= 1) {
               const color =
@@ -8572,8 +8661,14 @@ export class BattlefieldRenderer {
   }
 
   private spawnEffect(spec: Omit<TransientEffect, 'active' | 'age'>): void {
-    let slot = this.effects[0];
-    let oldestAge = -1;
+    if (this.effects.length === 0) {
+      return;
+    }
+    let slot: TransientEffect | null = null;
+    let oldestSparkSlot: TransientEffect | null = null;
+    let oldestSparkAge = -1;
+    let oldestAnySlot: TransientEffect | null = null;
+    let oldestAnyAge = -1;
 
     for (let i = 0; i < this.effects.length; i++) {
       const candidate = this.effects[i];
@@ -8581,10 +8676,28 @@ export class BattlefieldRenderer {
         slot = candidate;
         break;
       }
-      if (candidate.age > oldestAge) {
-        oldestAge = candidate.age;
-        slot = candidate;
+      if (candidate.kind === 'spark' && candidate.age > oldestSparkAge) {
+        oldestSparkAge = candidate.age;
+        oldestSparkSlot = candidate;
       }
+      if (candidate.age > oldestAnyAge) {
+        oldestAnyAge = candidate.age;
+        oldestAnySlot = candidate;
+      }
+    }
+
+    if (slot === null) {
+      if (oldestSparkSlot !== null) {
+        slot = oldestSparkSlot;
+      } else if (spec.kind === 'spark') {
+        // All 64 slots hold non-spark ability VFX; skip routine spark instead of cutting off a skill ring/pillar
+        return;
+      } else {
+        slot = oldestAnySlot;
+      }
+    }
+    if (slot === null) {
+      return;
     }
 
     slot.active = true;
@@ -8608,6 +8721,9 @@ export class BattlefieldRenderer {
     minY: number,
     maxY: number,
   ): void {
+    this.fxRingUsed = 0;
+    this.fxSparkUsed = 0;
+    const useSprites = this.ensureMinionSpriteTextures();
     const g = this.fxGraphics;
 
     for (let i = 0; i < this.effects.length; i++) {
@@ -8637,10 +8753,28 @@ export class BattlefieldRenderer {
 
       switch (fx.kind) {
         case 'ring': {
-          g.lineStyle(3 * (1 - p * 0.5), fx.color, alpha);
-          drawRegularPolygon(g, fx.x, fx.y, r, 20, 0, false, true);
-          g.lineStyle(1.4, COLOR_WARM_IVORY, alpha * 0.65);
-          drawRegularPolygon(g, fx.x, fx.y, r * 0.72, 16, 0, false, true);
+          if (useSprites) {
+            if (Number.isFinite(fx.x) && Number.isFinite(fx.y) && Number.isFinite(r) && r > 0.1) {
+              const ringImg = this.acquirePooledSprite(
+                this.fxRingPool,
+                this.fxRingUsed++,
+                29,
+                'bl_ms_fx_ring',
+              );
+              const scale = Math.max(0.02, r / 27);
+              ringImg
+                .setPosition(fx.x, fx.y)
+                .setRotation(0)
+                .setScale(scale)
+                .setTint(fx.color)
+                .setAlpha(alpha);
+            }
+          } else {
+            g.lineStyle(3 * (1 - p * 0.5), fx.color, alpha);
+            drawRegularPolygon(g, fx.x, fx.y, r, 20, 0, false, true);
+            g.lineStyle(1.4, COLOR_WARM_IVORY, alpha * 0.65);
+            drawRegularPolygon(g, fx.x, fx.y, r * 0.72, 16, 0, false, true);
+          }
           break;
         }
 
@@ -8674,18 +8808,52 @@ export class BattlefieldRenderer {
         }
 
         case 'spark': {
-          g.lineStyle(2, fx.color, alpha);
-          for (let k = 0; k < 4; k++) {
-            const a = fx.angle + (Math.PI * k) / 2;
-            const inner = r * 0.35;
-            g.lineBetween(
-              fx.x + Math.cos(a) * inner,
-              fx.y + Math.sin(a) * inner,
-              fx.x + Math.cos(a) * r,
-              fx.y + Math.sin(a) * r,
-            );
+          if (useSprites) {
+            if (Number.isFinite(fx.x) && Number.isFinite(fx.y) && Number.isFinite(r) && r > 0.1) {
+              const sparkImg = this.acquirePooledSprite(
+                this.fxSparkPool,
+                this.fxSparkUsed++,
+                29,
+                'bl_ms_fx_spark',
+              );
+              const scale = Math.max(0.05, r / 10);
+              const rot = Number.isFinite(fx.angle) ? fx.angle : 0;
+              sparkImg
+                .setPosition(fx.x, fx.y)
+                .setRotation(rot)
+                .setScale(scale)
+                .setTint(fx.color)
+                .setAlpha(alpha);
+            }
+          } else {
+            g.lineStyle(2, fx.color, alpha);
+            for (let k = 0; k < 4; k++) {
+              const a = fx.angle + (Math.PI * k) / 2;
+              const inner = r * 0.35;
+              g.lineBetween(
+                fx.x + Math.cos(a) * inner,
+                fx.y + Math.sin(a) * inner,
+                fx.x + Math.cos(a) * r,
+                fx.y + Math.sin(a) * r,
+              );
+            }
           }
           break;
+        }
+      }
+    }
+
+    if (useSprites) {
+      for (let i = this.fxRingUsed; i < this.fxRingPool.length; i++) {
+        const img = this.fxRingPool[i];
+        if (img.visible) {
+          img.setVisible(false);
+        }
+      }
+      for (let i = this.fxSparkUsed; i < this.fxSparkPool.length; i++) {
+        const img = this.fxSparkPool[i];
+        if (img.visible) {
+          img.setVisible(false);
         }
       }
     }
@@ -8918,7 +9086,12 @@ export class BattlefieldRenderer {
     }
 
     let slot: FloatingTextItem | null = null;
-    let oldestAge = 0;
+    let oldestNonUrgentSlot: FloatingTextItem | null = null;
+    let oldestNonUrgentAge = 0;
+    let anyNonUrgentSlot: FloatingTextItem | null = null;
+    let oldestUrgentSlot: FloatingTextItem | null = null;
+    let oldestUrgentAge = 0;
+
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const candidate = this.floatingTexts[i];
       if (!candidate.active) {
@@ -8926,18 +9099,34 @@ export class BattlefieldRenderer {
         break;
       }
       // Strictly > 0 so fresh slots created in this same frame are never overwritten in a slot-0 storm
-      if (candidate.age > oldestAge) {
-        oldestAge = candidate.age;
-        slot = candidate;
+      if (!candidate.urgent) {
+        if (anyNonUrgentSlot === null) {
+          anyNonUrgentSlot = candidate;
+        }
+        if (candidate.age > oldestNonUrgentAge) {
+          oldestNonUrgentAge = candidate.age;
+          oldestNonUrgentSlot = candidate;
+        }
+      } else if (urgent && candidate.age > oldestUrgentAge) {
+        oldestUrgentAge = candidate.age;
+        oldestUrgentSlot = candidate;
       }
     }
 
     if (slot === null) {
       if (!urgent) {
-        return null;
+        // Non-urgent text must NEVER evict an active urgent milestone callout
+        slot = oldestNonUrgentSlot;
+        if (slot === null) {
+          return null;
+        }
+      } else {
+        slot = oldestNonUrgentSlot ?? anyNonUrgentSlot ?? oldestUrgentSlot;
+        if (slot === null) {
+          slot = this.floatingTexts[this.urgentOverwriteCursor];
+          this.urgentOverwriteCursor = (this.urgentOverwriteCursor + 1) % this.floatingTexts.length;
+        }
       }
-      slot = this.floatingTexts[this.urgentOverwriteCursor];
-      this.urgentOverwriteCursor = (this.urgentOverwriteCursor + 1) % this.floatingTexts.length;
     }
 
     this.floatSpawnsThisFrame += 1;
@@ -8969,25 +9158,29 @@ export class BattlefieldRenderer {
   }
 
   private updateFloatingTexts(dt: number): void {
-    // Pass 0: advance ages, expire finished slots, and tick per-slot merged-damage cooldowns
+    // Pass 0: advance ages, expire finished slots, and tick per-slot merged-damage cooldowns.
+    // Deferred newly-spawned slots (needsInitialFlush === true) stay paused until their first flush
+    // so they never age invisibly or expire without displaying on screen.
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const item = this.floatingTexts[i];
       if (!item.active) {
         continue;
       }
-      item.age += dt;
-      if (item.age >= item.duration) {
-        item.active = false;
-        item.mergeTargetId = null;
-        item.mergeKind = null;
-        item.accumulatedAmount = 0;
-        item.pendingText = '';
-        item.dirty = false;
-        item.urgent = false;
-        item.needsInitialFlush = false;
-        item.texCooldown = 0;
-        item.text.setVisible(false);
-        continue;
+      if (!item.needsInitialFlush) {
+        item.age += dt;
+        if (item.age >= item.duration) {
+          item.active = false;
+          item.mergeTargetId = null;
+          item.mergeKind = null;
+          item.accumulatedAmount = 0;
+          item.pendingText = '';
+          item.dirty = false;
+          item.urgent = false;
+          item.needsInitialFlush = false;
+          item.texCooldown = 0;
+          item.text.setVisible(false);
+          continue;
+        }
       }
       if (item.texCooldown > 0) {
         item.texCooldown = Math.max(0, item.texCooldown - dt);
@@ -8996,27 +9189,34 @@ export class BattlefieldRenderer {
 
     // Pass 1-3: Global per-frame texImage2D upload budget (MAX_TEXT_UPLOADS_PER_FRAME = 6).
     // Priority: (1) urgent newly spawned slots, (2) other newly spawned slots, (3) already-visible merged refreshes.
-    let uploadsThisFrame = 0;
-    for (let pass = 0; pass < 3 && uploadsThisFrame < MAX_TEXT_UPLOADS_PER_FRAME; pass++) {
-      for (let i = 0; i < this.floatingTexts.length; i++) {
-        const item = this.floatingTexts[i];
-        if (!item.active || !item.dirty || item.texCooldown > 0) {
-          continue;
-        }
-        if (pass === 0 && (!item.urgent || !item.needsInitialFlush)) {
-          continue;
-        }
-        if (pass === 1 && !item.needsInitialFlush) {
-          continue;
-        }
-        const didUpload = updateTextContentAndColor(item.text, item.pendingText, item.pendingColor);
-        item.dirty = false;
-        item.needsInitialFlush = false;
-        item.texCooldown = item.mergeKind === 'damage' ? 0.08 : 0;
-        if (didUpload) {
-          uploadsThisFrame += 1;
-          if (uploadsThisFrame >= MAX_TEXT_UPLOADS_PER_FRAME) {
-            break;
+    // Round-robin via floatFlushCursor guarantees high-index deferred slots never starve under continuous bursts.
+    const len = this.floatingTexts.length;
+    if (len > 0) {
+      let uploadsThisFrame = 0;
+      for (let pass = 0; pass < 3 && uploadsThisFrame < MAX_TEXT_UPLOADS_PER_FRAME; pass++) {
+        const start = this.floatFlushCursor % len;
+        for (let k = 0; k < len; k++) {
+          const idx = (start + k) % len;
+          const item = this.floatingTexts[idx];
+          if (!item.active || !item.dirty || item.texCooldown > 0) {
+            continue;
+          }
+          if (pass === 0 && (!item.urgent || !item.needsInitialFlush)) {
+            continue;
+          }
+          if (pass === 1 && !item.needsInitialFlush) {
+            continue;
+          }
+          const didUpload = updateTextContentAndColor(item.text, item.pendingText, item.pendingColor);
+          item.dirty = false;
+          item.needsInitialFlush = false;
+          item.texCooldown = item.mergeKind === 'damage' ? 0.08 : 0;
+          if (didUpload) {
+            this.floatFlushCursor = (idx + 1) % len;
+            uploadsThisFrame += 1;
+            if (uploadsThisFrame >= MAX_TEXT_UPLOADS_PER_FRAME) {
+              break;
+            }
           }
         }
       }
