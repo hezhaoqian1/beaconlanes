@@ -139,7 +139,15 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(ssW.targetId).toBeUndefined();
     expect(ssW.targetPos).toEqual(enemyNorth.pos);
 
-    // Live main_lanternkeeper Wave 1-3 run: W cast commands omit both targetId and targetPos
+    // Live main_lanternkeeper Wave 1-3 run: preset aligns with heroes.ts recommendedPairing and W cast commands omit both targetId and targetPos
+    const lkPreset = ALL_HERO_PRESETS.find((p) => p.id === 'main_lanternkeeper')!;
+    expect(lkPreset.heroIds).toEqual([
+      'lanternkeeper',
+      ...HERO_MAP.lanternkeeper.recommendedPairing.companionHeroIds,
+    ]);
+    expect(lkPreset.companionLanes).toEqual(
+      HERO_MAP.lanternkeeper.recommendedPairing.companionLanes,
+    );
     const lkWCasts: Array<Extract<SimCommand, { type: 'cast_skill' }>> = [];
     const origEnqueue = SimWorld.prototype.enqueueCommand;
     const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
@@ -152,7 +160,6 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
       return origEnqueue.call(this, cmd);
     });
     try {
-      const lkPreset = ALL_HERO_PRESETS.find((p) => p.id === 'main_lanternkeeper')!;
       runHeadlessMatch({ preset: lkPreset, seed: 20261128, maxWaves: 3 });
     } finally {
       spy.mockRestore();

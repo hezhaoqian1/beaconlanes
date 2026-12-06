@@ -82,8 +82,8 @@ export const ALL_HERO_PRESETS: readonly BalancePreset[] = [
   },
   {
     id: 'main_lanternkeeper',
-    label: '灯语主控（灯语者 / 铁壁左 / 断潮客右）',
-    heroIds: ['lanternkeeper', 'ironwall', 'tidebreaker'],
+    label: '灯语主控（灯语者 / 铁壁左 / 风翎右）',
+    heroIds: ['lanternkeeper', 'ironwall', 'windplume'],
     companionLanes: ['left', 'right'],
   },
   {
