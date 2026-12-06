@@ -662,7 +662,9 @@ export function onWindplumeBasicAttack(
               .reduce((acc, s) => acc + s.magnitude, 0),
           );
           const penDelta =
-            hero.attackDamage * (100 / (100 + effWith) - 100 / (100 + effWithout)) * (1 - dr);
+            safeNonNegative(hero.attackDamage) *
+            (100 / (100 + effWith) - 100 / (100 + effWithout)) *
+            (1 - dr);
           if (penDelta > 0) {
             const penDeltaDealt = ctx.applyDamage({
               sourceId: hero.id,
@@ -702,7 +704,7 @@ export function onWindplumeBasicAttack(
   if (triggeredPiercingShot) {
     const dir = resolveAimDirection(hero, target.pos);
     const pierceLength = hero.attackRange + WINDPLUME_PIERCE_EXTRA_RANGE;
-    const pierceDamage = hero.attackDamage * WINDPLUME_PIERCING_SHOT_AD_RATIO;
+    const pierceDamage = safeNonNegative(hero.attackDamage) * WINDPLUME_PIERCING_SHOT_AD_RATIO;
 
     ctx.spawnProjectile({
       team: hero.team,
@@ -798,6 +800,7 @@ export function castWindplumeSkill(
   const def = getHeroDefinition('windplume');
   const skill = def.skills[slot];
   const { rankIdx, manaCost, baseCd } = check;
+  const safeAd = safeNonNegative(hero.attackDamage);
   const aimDir = resolveAimDirection(hero, targetPos);
   hero.facing = Math.atan2(aimDir.y, aimDir.x);
 
@@ -807,7 +810,7 @@ export function castWindplumeSkill(
       commitSkillCostAndCooldown(ctx, hero, 'Q', manaCost, baseCd, cdr, targetPos);
 
       const baseArrowDmg =
-        (skill.baseValues[rankIdx] ?? 76) + hero.attackDamage * (skill.adRatio ?? 0.62);
+        (skill.baseValues[rankIdx] ?? 76) + safeAd * (skill.adRatio ?? 0.62);
       const slowTicks = Math.round((skill.duration?.[rankIdx] ?? 1.5) * SIM_TICK_RATE);
       const range = skill.range;
       const enemies = getLiveEnemies(ctx, hero);
@@ -909,7 +912,7 @@ export function castWindplumeSkill(
       const cycloneRadius = skill.radius ?? 125;
       const cycloneTicks = Math.round((skill.duration?.[rankIdx] ?? 2.5) * SIM_TICK_RATE);
       const cycloneDamage =
-        (skill.baseValues[rankIdx] ?? 50) + hero.attackDamage * (skill.adRatio ?? 0.4);
+        (skill.baseValues[rankIdx] ?? 50) + safeAd * (skill.adRatio ?? 0.4);
 
       ctx.spawnZone({
         team: hero.team,
@@ -1018,7 +1021,7 @@ export function castWindplumeSkill(
       const range = skill.range;
       const halfWidth = (skill.width ?? 140) / 2;
       const baseUltDmg =
-        (skill.baseValues[rankIdx] ?? 225) + hero.attackDamage * (skill.adRatio ?? 0.95);
+        (skill.baseValues[rankIdx] ?? 225) + safeAd * (skill.adRatio ?? 0.95);
 
       // Visual piercing lance projectile
       ctx.spawnProjectile({
