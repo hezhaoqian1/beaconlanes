@@ -2042,26 +2042,35 @@ function drawTidebreakerShapePreview(
         playBounds,
       );
       if (qPrev.isQ2) {
-        // 二段回潮斩：1:1 145 码环斩 + <35% 血斩杀目标金环高亮
+        // 二段回潮斩：1:1 145 码环斩 + <35% 血斩杀目标金环高亮（禁放态退化为暗红虚线，不绘命中环）
+        const q2Disabled = !qPrev.canCast || qPrev.blockedByControl;
         const execSet = new Set(qPrev.executeTargetIds);
-        ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.16 * alphaScale).toFixed(3)})`;
+        ctx2d.fillStyle = q2Disabled
+          ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+          : `rgba(255, 186, 122, ${(0.16 * alphaScale).toFixed(3)})`;
         ctx2d.beginPath();
         ctx2d.arc(qPrev.startPos.x, qPrev.startPos.y, qPrev.radius, 0, Math.PI * 2);
         ctx2d.fill();
-        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.92 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.6;
+        ctx2d.strokeStyle = q2Disabled
+          ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+          : `rgba(255, 243, 209, ${(0.92 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = q2Disabled ? 2 : 2.6;
+        if (q2Disabled) ctx2d.setLineDash([8, 6]);
         ctx2d.stroke();
-        for (const tid of qPrev.hitTargetIds) {
-          const u = unitMap.get(tid);
-          if (!u) continue;
-          const isExec = execSet.has(tid);
-          ctx2d.strokeStyle = isExec
-            ? `rgba(254, 240, 138, ${(0.96 * alphaScale).toFixed(3)})`
-            : `rgba(255, 186, 122, ${(0.82 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = isExec ? 2.6 : 1.7;
-          ctx2d.beginPath();
-          ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isExec ? 8 : 5), 0, Math.PI * 2);
-          ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        if (!q2Disabled) {
+          for (const tid of qPrev.hitTargetIds) {
+            const u = unitMap.get(tid);
+            if (!u) continue;
+            const isExec = execSet.has(tid);
+            ctx2d.strokeStyle = isExec
+              ? `rgba(254, 240, 138, ${(0.96 * alphaScale).toFixed(3)})`
+              : `rgba(255, 186, 122, ${(0.82 * alphaScale).toFixed(3)})`;
+            ctx2d.lineWidth = isExec ? 2.6 : 1.7;
+            ctx2d.beginPath();
+            ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isExec ? 8 : 5), 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
         }
       } else {
         // 一段踏浪斩：1:1 动态收放 [80, 250] 码（含 playBounds 钳位与定身态拦截）+ 终点 135 码斩弧
@@ -2070,7 +2079,7 @@ function drawTidebreakerShapePreview(
           dashLen > 1e-4
             ? Math.atan2(qPrev.endPos.y - qPrev.startPos.y, qPrev.endPos.x - qPrev.startPos.x)
             : Math.atan2(qPrev.aimDir.y, qPrev.aimDir.x);
-        const isBlocked = qPrev.blockedByRoot || qPrev.blockedByControl;
+        const isBlocked = !qPrev.canCast || qPrev.blockedByRoot || qPrev.blockedByControl;
         const fillRgb = isBlocked ? '239, 68, 68' : '230, 126, 34';
         const strokeRgb = isBlocked ? '248, 113, 113' : '255, 186, 122';
 
@@ -2087,14 +2096,14 @@ function drawTidebreakerShapePreview(
         ctx2d.save();
         ctx2d.translate(qPrev.startPos.x, qPrev.startPos.y);
         ctx2d.rotate(ang);
-        ctx2d.fillStyle = `rgba(${fillRgb}, ${(0.14 * alphaScale).toFixed(3)})`;
+        ctx2d.fillStyle = `rgba(${fillRgb}, ${((isBlocked ? 0.08 : 0.14) * alphaScale).toFixed(3)})`;
         ctx2d.fillRect(
           0,
           -TIDEBREAKER_Q_CAPSULE_HALF_WIDTH,
           dashLen,
           TIDEBREAKER_Q_CAPSULE_HALF_WIDTH * 2,
         );
-        ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.strokeStyle = `rgba(${strokeRgb}, ${((isBlocked ? 0.72 : 0.9) * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 2.2;
         if (isBlocked) ctx2d.setLineDash([8, 6]);
         ctx2d.strokeRect(
@@ -2109,43 +2118,52 @@ function drawTidebreakerShapePreview(
         ctx2d.setLineDash([]);
         ctx2d.restore();
 
-        for (const tid of qPrev.hitTargetIds) {
-          const u = unitMap.get(tid);
-          if (!u) continue;
-          ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.88 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = 2;
-          ctx2d.beginPath();
-          ctx2d.arc(u.pos.x, u.pos.y, u.radius + 6, 0, Math.PI * 2);
-          ctx2d.stroke();
+        if (!isBlocked) {
+          for (const tid of qPrev.hitTargetIds) {
+            const u = unitMap.get(tid);
+            if (!u) continue;
+            ctx2d.strokeStyle = `rgba(${strokeRgb}, ${(0.88 * alphaScale).toFixed(3)})`;
+            ctx2d.lineWidth = 2;
+            ctx2d.beginPath();
+            ctx2d.arc(u.pos.x, u.pos.y, u.radius + 6, 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
         }
       }
       break;
     }
     case 'W': {
-      // 饮潮架势（F）：1:1 190 码蓄势反震环 + 命中目标外环
+      // 饮潮架势（F）：1:1 190 码蓄势反震环 + 命中目标外环（受控/阵亡态暗红虚线，不绘命中环）
       const wPrev = computeTidebreakerWPreview(hero, latestView.units, tbSnap.stanceStoredDamage);
-      ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.11 * alphaScale).toFixed(3)})`;
+      const wDisabled = !wPrev.canCast || wPrev.blockedByControl;
+      ctx2d.fillStyle = wDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(255, 186, 122, ${(0.11 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(230, 126, 34, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.5;
-      ctx2d.setLineDash([10, 6]);
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(230, 126, 34, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = wDisabled ? 2 : 2.5;
+      ctx2d.setLineDash(wDisabled ? [8, 6] : [10, 6]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.48 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.4;
-      ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.radius * 0.62, 0, Math.PI * 2);
-      ctx2d.stroke();
-      for (const tid of wPrev.hitTargetIds) {
-        const u = unitMap.get(tid);
-        if (!u) continue;
-        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.86 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2;
+      if (!wDisabled) {
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.48 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
         ctx2d.beginPath();
-        ctx2d.arc(u.pos.x, u.pos.y, u.radius + 6, 0, Math.PI * 2);
+        ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.radius * 0.62, 0, Math.PI * 2);
         ctx2d.stroke();
+        for (const tid of wPrev.hitTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.86 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.beginPath();
+          ctx2d.arc(u.pos.x, u.pos.y, u.radius + 6, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -2159,94 +2177,114 @@ function drawTidebreakerShapePreview(
         latestView.mapHeight,
         playBounds,
       );
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl || !ePrev.canCast;
       const ang = Math.atan2(ePrev.aimDir.y, ePrev.aimDir.x);
       const prioSet = new Set(ePrev.pullAndMarkTargetIds);
       ctx2d.save();
       ctx2d.translate(ePrev.startPos.x, ePrev.startPos.y);
       ctx2d.rotate(ang);
-      ctx2d.fillStyle = `rgba(255, 186, 122, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(255, 186, 122, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
-      ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(255, 186, 122, ${(0.9 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
+      if (eDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.strokeRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
+      ctx2d.setLineDash([]);
       ctx2d.restore();
 
-      for (const tid of ePrev.hitTargetIds) {
-        const u = unitMap.get(tid);
-        if (!u) continue;
-        const isPrio = prioSet.has(tid);
-        ctx2d.strokeStyle = isPrio
-          ? `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(255, 186, 122, ${(0.78 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isPrio ? 2.5 : 1.7;
-        ctx2d.beginPath();
-        ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isPrio ? 8 : 5), 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const pull of ePrev.pullPreviews) {
-        const pdx = pull.toPos.x - pull.fromPos.x;
-        const pdy = pull.toPos.y - pull.fromPos.y;
-        const pd = Math.hypot(pdx, pdy);
-        if (pd < 6) continue;
-        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.2;
-        ctx2d.setLineDash([5, 4]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
-        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        const pAng = Math.atan2(pdy, pdx);
-        ctx2d.save();
-        ctx2d.translate(pull.toPos.x, pull.toPos.y);
-        ctx2d.rotate(pAng);
-        ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.beginPath();
-        ctx2d.moveTo(6, 0);
-        ctx2d.lineTo(-4, -4);
-        ctx2d.lineTo(-4, 4);
-        ctx2d.closePath();
-        ctx2d.fill();
-        ctx2d.restore();
+      if (!eDisabled) {
+        for (const tid of ePrev.hitTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          const isPrio = prioSet.has(tid);
+          ctx2d.strokeStyle = isPrio
+            ? `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(255, 186, 122, ${(0.78 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isPrio ? 2.5 : 1.7;
+          ctx2d.beginPath();
+          ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isPrio ? 8 : 5), 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const pull of ePrev.pullPreviews) {
+          const pdx = pull.toPos.x - pull.fromPos.x;
+          const pdy = pull.toPos.y - pull.fromPos.y;
+          const pd = Math.hypot(pdx, pdy);
+          if (pd < 6) continue;
+          ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.2;
+          ctx2d.setLineDash([5, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+          ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          const pAng = Math.atan2(pdy, pdx);
+          ctx2d.save();
+          ctx2d.translate(pull.toPos.x, pull.toPos.y);
+          ctx2d.rotate(pAng);
+          ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.beginPath();
+          ctx2d.moveTo(6, 0);
+          ctx2d.lineTo(-4, -4);
+          ctx2d.lineTo(-4, 4);
+          ctx2d.closePath();
+          ctx2d.fill();
+          ctx2d.restore();
+        }
       }
       break;
     }
     case 'R': {
       // 沧海一断：1:1 620×165 宽幅贯路潮刃横扫整条兵线 + 破盾/斩杀锁定环
       const rPrev = computeTidebreakerRPreview(hero, latestView.units, worldTarget);
+      const rDisabled = !rPrev.canCast;
       const ang = Math.atan2(rPrev.endPos.y - rPrev.startPos.y, rPrev.endPos.x - rPrev.startPos.x);
       const halfW = TIDEBREAKER_R_HALF_WIDTH;
       ctx2d.save();
       ctx2d.translate(rPrev.startPos.x, rPrev.startPos.y);
       ctx2d.rotate(ang);
-      ctx2d.fillStyle = `rgba(230, 126, 34, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(230, 126, 34, ${(0.16 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -halfW, TIDEBREAKER_R_RANGE, halfW * 2);
-      ctx2d.strokeStyle = `rgba(255, 186, 122, ${(0.95 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.8;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(255, 186, 122, ${(0.95 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rDisabled ? 2.2 : 2.8;
+      if (rDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.strokeRect(0, -halfW, TIDEBREAKER_R_RANGE, halfW * 2);
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.75 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2;
-      for (let d = 110; d < TIDEBREAKER_R_RANGE - 30; d += 120) {
-        ctx2d.beginPath();
-        ctx2d.moveTo(d - 24, -halfW + 14);
-        ctx2d.lineTo(d + 16, 0);
-        ctx2d.lineTo(d - 24, halfW - 14);
-        ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      if (!rDisabled) {
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.75 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        for (let d = 110; d < TIDEBREAKER_R_RANGE - 30; d += 120) {
+          ctx2d.beginPath();
+          ctx2d.moveTo(d - 24, -halfW + 14);
+          ctx2d.lineTo(d + 16, 0);
+          ctx2d.lineTo(d - 24, halfW - 14);
+          ctx2d.stroke();
+        }
       }
       ctx2d.restore();
 
-      for (const t of rPrev.targets) {
-        const u = unitMap.get(t.unitId);
-        if (!u) continue;
-        ctx2d.strokeStyle = t.shattersShieldOrDr
-          ? `rgba(142, 242, 255, ${(0.95 * alphaScale).toFixed(3)})`
-          : t.willKill
-            ? `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`
-            : `rgba(255, 186, 122, ${(0.82 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = t.willKill || t.shattersShieldOrDr ? 2.6 : 1.8;
-        ctx2d.beginPath();
-        ctx2d.arc(u.pos.x, u.pos.y, u.radius + (t.willKill || t.shattersShieldOrDr ? 8 : 5), 0, Math.PI * 2);
-        ctx2d.stroke();
+      if (!rDisabled) {
+        for (const t of rPrev.targets) {
+          const u = unitMap.get(t.unitId);
+          if (!u) continue;
+          ctx2d.strokeStyle = t.shattersShieldOrDr
+            ? `rgba(142, 242, 255, ${(0.95 * alphaScale).toFixed(3)})`
+            : t.willKill
+              ? `rgba(254, 240, 138, ${(0.95 * alphaScale).toFixed(3)})`
+              : `rgba(255, 186, 122, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = t.willKill || t.shattersShieldOrDr ? 2.6 : 1.8;
+          ctx2d.beginPath();
+          ctx2d.arc(u.pos.x, u.pos.y, u.radius + (t.willKill || t.shattersShieldOrDr ? 8 : 5), 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -2406,26 +2444,29 @@ function drawNightswallowShapePreview(
         getM0PlayBounds(latestView),
       );
       const { blinkDest } = wPreview;
+      const wDisabled = !wPreview.canCast;
       // Outer 320px W blink range ring
-      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.45 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.36 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.45 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.6;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_W_RANGE, 0, Math.PI * 2);
       ctx2d.stroke();
       // Dashed trajectory to exact player-aimed blink destination (zero auto-snap)
-      ctx2d.strokeStyle = !wPreview.canCast
-        ? `rgba(242, 184, 75, ${(0.85 * alphaScale).toFixed(3)})`
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.68 * alphaScale).toFixed(3)})`
         : `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.6;
+      ctx2d.lineWidth = wDisabled ? 2 : 2.6;
       ctx2d.setLineDash([7, 5]);
       ctx2d.beginPath();
       ctx2d.moveTo(hero.pos.x, hero.pos.y);
       ctx2d.lineTo(blinkDest.x, blinkDest.y);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      // Explicit blink landing ring + 90px backstab/mark strike zone
-      if (wPreview.canCast) {
+      // Explicit blink landing ring + 90px backstab/mark strike zone (muted red outline when disabled)
+      if (!wDisabled) {
         ctx2d.fillStyle = wPreview.triggersBurst
           ? `rgba(242, 184, 75, ${(0.14 * alphaScale).toFixed(3)})`
           : `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
@@ -2438,13 +2479,19 @@ function drawNightswallowShapePreview(
         ctx2d.lineWidth = 1.8;
         ctx2d.stroke();
       }
-      ctx2d.fillStyle = `rgba(165, 243, 252, ${(0.28 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = wDisabled
+        ? `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`
+        : `rgba(165, 243, 252, ${(0.28 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(blinkDest.x, blinkDest.y, hero.radius + 4, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = wDisabled ? 1.8 : 2.2;
+      if (wDisabled) ctx2d.setLineDash([6, 4]);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
       break;
     }
     case 'E': {
@@ -2528,15 +2575,6 @@ function drawStarsparkShapePreview(
   ctx2d.save();
   switch (slot) {
     case 'Q': {
-      // Faint 380px cast reach ring around Starspark
-      ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.36 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.4;
-      ctx2d.setLineDash([8, 6]);
-      ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, STARSPARK_Q_RANGE, 0, Math.PI * 2);
-      ctx2d.stroke();
-      ctx2d.setLineDash([]);
-
       const qPreview = computeStarsparkQPreview(
         hero,
         latestView.units,
@@ -2545,8 +2583,30 @@ function drawStarsparkShapePreview(
         latestView.mapHeight,
         ssSnap.burnStacksByTarget,
       );
+      const qDisabled = !qPreview.canCast || qPreview.blockedByControl;
+      // Faint 380px cast reach ring around Starspark
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(245, 196, 67, ${(0.36 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = 1.4;
+      ctx2d.setLineDash([8, 6]);
+      ctx2d.beginPath();
+      ctx2d.arc(hero.pos.x, hero.pos.y, STARSPARK_Q_RANGE, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+
       const { center, effectiveRadius, willExpand } = qPreview;
-      if (willExpand) {
+      if (qDisabled) {
+        ctx2d.fillStyle = `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`;
+        ctx2d.beginPath();
+        ctx2d.arc(center.x, center.y, STARSPARK_Q_BASE_RADIUS, 0, Math.PI * 2);
+        ctx2d.fill();
+        ctx2d.strokeStyle = `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.setLineDash([8, 6]);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+      } else if (willExpand) {
         ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.14 * alphaScale).toFixed(3)})`;
         ctx2d.beginPath();
         ctx2d.arc(center.x, center.y, effectiveRadius, 0, Math.PI * 2);
@@ -2582,6 +2642,7 @@ function drawStarsparkShapePreview(
         latestView.mapHeight,
         ssSnap.burnStacksByTarget,
       );
+      const wDisabled = !wPrev.canCast || wPrev.blockedByControl;
       const trailLen = Math.hypot(
         wPrev.endPos.x - wPrev.startPos.x,
         wPrev.endPos.y - wPrev.startPos.y,
@@ -2593,25 +2654,33 @@ function drawStarsparkShapePreview(
       ctx2d.save();
       ctx2d.translate(wPrev.startPos.x, wPrev.startPos.y);
       ctx2d.rotate(ang);
-      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = wDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(245, 196, 67, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -wPrev.halfWidth, trailLen, wPrev.halfWidth * 2);
-      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(254, 240, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = wDisabled ? 2 : 2.2;
+      if (wDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.strokeRect(0, -wPrev.halfWidth, trailLen, wPrev.halfWidth * 2);
+      ctx2d.setLineDash([]);
       ctx2d.restore();
 
-      const maxBurnSet = new Set(wPrev.willReachMaxBurnTargetIds);
-      for (const tid of wPrev.hitTargetIds) {
-        const enemy = unitMap.get(tid);
-        if (!enemy) continue;
-        const hitsMax = maxBurnSet.has(tid);
-        ctx2d.strokeStyle = hitsMax
-          ? `rgba(254, 240, 138, ${(0.96 * alphaScale).toFixed(3)})`
-          : `rgba(245, 196, 67, ${(0.82 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = hitsMax ? 2.4 : 1.7;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + (hitsMax ? 7 : 5), 0, Math.PI * 2);
-        ctx2d.stroke();
+      if (!wDisabled) {
+        const maxBurnSet = new Set(wPrev.willReachMaxBurnTargetIds);
+        for (const tid of wPrev.hitTargetIds) {
+          const enemy = unitMap.get(tid);
+          if (!enemy) continue;
+          const hitsMax = maxBurnSet.has(tid);
+          ctx2d.strokeStyle = hitsMax
+            ? `rgba(254, 240, 138, ${(0.96 * alphaScale).toFixed(3)})`
+            : `rgba(245, 196, 67, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = hitsMax ? 2.4 : 1.7;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + (hitsMax ? 7 : 5), 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -2626,7 +2695,10 @@ function drawStarsparkShapePreview(
         getM0PlayBounds(latestView),
         ssSnap.burnStacksByTarget,
       );
-      ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.34 * alphaScale).toFixed(3)})`;
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl || !ePrev.canCast;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(245, 196, 67, ${(0.34 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
@@ -2634,40 +2706,46 @@ function drawStarsparkShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(245, 196, 67, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(ePrev.center.x, ePrev.center.y, ePrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(254, 240, 138, ${(0.92 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
-      ctx2d.setLineDash([7, 5]);
+      ctx2d.setLineDash(eDisabled ? [8, 6] : [7, 5]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      for (const pull of ePrev.pullPreviews) {
-        const pdx = pull.toPos.x - pull.fromPos.x;
-        const pdy = pull.toPos.y - pull.fromPos.y;
-        if (Math.hypot(pdx, pdy) < 6) continue;
-        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.84 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2;
-        ctx2d.setLineDash([5, 4]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
-        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        const pAng = Math.atan2(pdy, pdx);
-        ctx2d.save();
-        ctx2d.translate(pull.toPos.x, pull.toPos.y);
-        ctx2d.rotate(pAng);
-        ctx2d.fillStyle = `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
-        ctx2d.beginPath();
-        ctx2d.moveTo(5, 0);
-        ctx2d.lineTo(-4, -3.5);
-        ctx2d.lineTo(-4, 3.5);
-        ctx2d.closePath();
-        ctx2d.fill();
-        ctx2d.restore();
+      if (!eDisabled) {
+        for (const pull of ePrev.pullPreviews) {
+          const pdx = pull.toPos.x - pull.fromPos.x;
+          const pdy = pull.toPos.y - pull.fromPos.y;
+          if (Math.hypot(pdx, pdy) < 6) continue;
+          ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.84 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.setLineDash([5, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+          ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          const pAng = Math.atan2(pdy, pdx);
+          ctx2d.save();
+          ctx2d.translate(pull.toPos.x, pull.toPos.y);
+          ctx2d.rotate(pAng);
+          ctx2d.fillStyle = `rgba(255, 243, 209, ${(0.94 * alphaScale).toFixed(3)})`;
+          ctx2d.beginPath();
+          ctx2d.moveTo(5, 0);
+          ctx2d.lineTo(-4, -3.5);
+          ctx2d.lineTo(-4, 3.5);
+          ctx2d.closePath();
+          ctx2d.fill();
+          ctx2d.restore();
+        }
       }
       break;
     }
@@ -2681,7 +2759,10 @@ function drawStarsparkShapePreview(
         latestView.mapHeight,
         ssSnap.burnStacksByTarget,
       );
-      ctx2d.strokeStyle = `rgba(245, 196, 67, ${(0.34 * alphaScale).toFixed(3)})`;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl || !rPrev.canCast;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(245, 196, 67, ${(0.34 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
@@ -2689,40 +2770,51 @@ function drawStarsparkShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      // Lv12 3 deterministic mini-meteors drawn first beneath primary impact
-      for (const mini of rPrev.miniMeteors) {
-        ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.08 * alphaScale).toFixed(3)})`;
-        ctx2d.beginPath();
-        ctx2d.arc(mini.pos.x, mini.pos.y, mini.radius, 0, Math.PI * 2);
-        ctx2d.fill();
-        ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.78 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.8;
-        ctx2d.setLineDash([6, 5]);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
+      // Lv12 3 deterministic mini-meteors drawn first beneath primary impact (active castable state only)
+      if (!rDisabled) {
+        for (const mini of rPrev.miniMeteors) {
+          ctx2d.fillStyle = `rgba(254, 240, 138, ${(0.08 * alphaScale).toFixed(3)})`;
+          ctx2d.beginPath();
+          ctx2d.arc(mini.pos.x, mini.pos.y, mini.radius, 0, Math.PI * 2);
+          ctx2d.fill();
+          ctx2d.strokeStyle = `rgba(254, 240, 138, ${(0.78 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.8;
+          ctx2d.setLineDash([6, 5]);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+        }
       }
 
-      ctx2d.fillStyle = `rgba(245, 196, 67, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(245, 196, 67, ${(0.16 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.primaryRadius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.95 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 3;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 209, ${(0.95 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rDisabled ? 2.2 : 3;
+      if (rDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
-      drawFourPointStar(rPrev.center.x, rPrev.center.y, 28, 12, elapsedTime);
-      ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-      const primedSet = new Set(rPrev.chainPrimedTargetIds);
-      for (const tid of rPrev.totalUniqueHitTargetIds) {
-        const enemy = unitMap.get(tid);
-        if (!enemy) continue;
-        const isPrimed = primedSet.has(tid);
-        ctx2d.strokeStyle = isPrimed
-          ? `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(245, 196, 67, ${(0.82 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isPrimed ? 2.4 : 1.7;
-        drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + (isPrimed ? 8 : 5), 4, Math.PI / 4);
+      if (!rDisabled) {
+        drawFourPointStar(rPrev.center.x, rPrev.center.y, 28, 12, elapsedTime);
         ctx2d.stroke();
+
+        const primedSet = new Set(rPrev.chainPrimedTargetIds);
+        for (const tid of rPrev.totalUniqueHitTargetIds) {
+          const enemy = unitMap.get(tid);
+          if (!enemy) continue;
+          const isPrimed = primedSet.has(tid);
+          ctx2d.strokeStyle = isPrimed
+            ? `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(245, 196, 67, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isPrimed ? 2.4 : 1.7;
+          drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + (isPrimed ? 8 : 5), 4, Math.PI / 4);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -2749,9 +2841,12 @@ function drawLanternkeeperShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
+      const qDisabled = !qPrev.canCast || qPrev.blockedByControl;
       const { x: cx, y: cy } = qPrev.aimPoint;
       // Faint 380px Q throw reach ring
-      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.34 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 176, ${(0.34 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
@@ -2759,63 +2854,76 @@ function drawLanternkeeperShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = qDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 176, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(cx, cy, LANTERNKEEPER_Q_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.4;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(253, 186, 116, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = qDisabled ? 2 : 2.4;
+      if (qDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-      const critSet = new Set(qPrev.criticalAllyTargetIds);
-      for (const allyId of qPrev.allyTargetIds) {
-        const ally = latestView.units.find((u) => u.id === allyId && u.alive);
-        if (!ally) continue;
-        ctx2d.strokeStyle = critSet.has(allyId)
-          ? `rgba(74, 222, 128, ${(0.96 * alphaScale).toFixed(3)})`
-          : `rgba(167, 243, 208, ${(0.76 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = critSet.has(allyId) ? 2.6 : 1.7;
-        ctx2d.beginPath();
-        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + (critSet.has(allyId) ? 9 : 6), 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const enemyId of qPrev.enemyTargetIds) {
-        const enemy = latestView.units.find((u) => u.id === enemyId && u.alive);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.78 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.6;
-        ctx2d.setLineDash([4, 3]);
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
+      if (!qDisabled) {
+        const critSet = new Set(qPrev.criticalAllyTargetIds);
+        for (const allyId of qPrev.allyTargetIds) {
+          const ally = latestView.units.find((u) => u.id === allyId && u.alive);
+          if (!ally) continue;
+          ctx2d.strokeStyle = critSet.has(allyId)
+            ? `rgba(74, 222, 128, ${(0.96 * alphaScale).toFixed(3)})`
+            : `rgba(167, 243, 208, ${(0.76 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = critSet.has(allyId) ? 2.6 : 1.7;
+          ctx2d.beginPath();
+          ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + (critSet.has(allyId) ? 9 : 6), 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const enemyId of qPrev.enemyTargetIds) {
+          const enemy = latestView.units.find((u) => u.id === enemyId && u.alive);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.78 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.6;
+          ctx2d.setLineDash([4, 3]);
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+        }
       }
       break;
     }
     case 'W': {
-      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.72 * alphaScale).toFixed(3)})`;
+      const wPreview = computeLanternkeeperWPreview(hero, latestView.units, worldTarget);
+      const wDisabled = !wPreview.canCast || wPreview.blockedByControl;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.68 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 176, ${(0.72 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_W_RANGE, 0, Math.PI * 2);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      const wPreview = computeLanternkeeperWPreview(hero, latestView.units, worldTarget);
-      const wTarget = latestView.units.find((u) => u.id === wPreview.targetId && u.alive);
-      if (wTarget) {
-        const isTower = wPreview.targetKind === 'tower';
-        ctx2d.strokeStyle = isTower
-          ? `rgba(253, 186, 116, ${(0.96 * alphaScale).toFixed(3)})`
-          : `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 3;
-        if (wTarget.id !== hero.id) {
-          ctx2d.beginPath();
-          ctx2d.moveTo(hero.pos.x, hero.pos.y);
-          ctx2d.lineTo(wTarget.pos.x, wTarget.pos.y);
+      if (!wDisabled) {
+        const wTarget = latestView.units.find((u) => u.id === wPreview.targetId && u.alive);
+        if (wTarget) {
+          const isTower = wPreview.targetKind === 'tower';
+          ctx2d.strokeStyle = isTower
+            ? `rgba(253, 186, 116, ${(0.96 * alphaScale).toFixed(3)})`
+            : `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 3;
+          if (wTarget.id !== hero.id) {
+            ctx2d.beginPath();
+            ctx2d.moveTo(hero.pos.x, hero.pos.y);
+            ctx2d.lineTo(wTarget.pos.x, wTarget.pos.y);
+            ctx2d.stroke();
+          }
+          drawRegularPoly(wTarget.pos.x, wTarget.pos.y, wTarget.radius + 14, 6, elapsedTime);
           ctx2d.stroke();
         }
-        drawRegularPoly(wTarget.pos.x, wTarget.pos.y, wTarget.radius + 14, 6, elapsedTime);
-        ctx2d.stroke();
       }
       break;
     }
@@ -2827,83 +2935,99 @@ function drawLanternkeeperShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl || !ePrev.canCast;
       ctx2d.save();
       ctx2d.translate(hero.pos.x, hero.pos.y);
       ctx2d.rotate(angle);
-      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 176, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
-      ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(253, 186, 116, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = eDisabled ? 2 : 2.2;
+      if (eDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.strokeRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
+      ctx2d.setLineDash([]);
       ctx2d.restore();
 
-      const intSet = new Set(ePrev.interruptibleEnemyIds);
-      for (const allyId of ePrev.allyTargetIds) {
-        const ally = latestView.units.find((u) => u.id === allyId && u.alive);
-        if (!ally || ally.id === hero.id) continue;
-        ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.88 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.1;
-        ctx2d.beginPath();
-        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const enemyId of ePrev.enemyTargetIds) {
-        const enemy = latestView.units.find((u) => u.id === enemyId && u.alive);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = intSet.has(enemyId)
-          ? `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`
-          : `rgba(253, 186, 116, ${(0.76 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = intSet.has(enemyId) ? 2.2 : 1.5;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
-        ctx2d.stroke();
+      if (!eDisabled) {
+        const intSet = new Set(ePrev.interruptibleEnemyIds);
+        for (const allyId of ePrev.allyTargetIds) {
+          const ally = latestView.units.find((u) => u.id === allyId && u.alive);
+          if (!ally || ally.id === hero.id) continue;
+          ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.88 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.1;
+          ctx2d.beginPath();
+          ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const enemyId of ePrev.enemyTargetIds) {
+          const enemy = latestView.units.find((u) => u.id === enemyId && u.alive);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = intSet.has(enemyId)
+            ? `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`
+            : `rgba(253, 186, 116, ${(0.76 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = intSet.has(enemyId) ? 2.2 : 1.5;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'R': {
       const rPrev = computeLanternkeeperRPreview(hero, latestView.units);
-      ctx2d.fillStyle = `rgba(255, 243, 176, ${(0.09 * alphaScale).toFixed(3)})`;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl || !rPrev.canCast;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 176, ${(0.09 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, LANTERNKEEPER_R_TOWER_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(255, 243, 176, ${(0.88 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.6;
-      ctx2d.setLineDash([10, 6]);
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(255, 243, 176, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rDisabled ? 2.2 : 2.6;
+      ctx2d.setLineDash(rDisabled ? [8, 6] : [10, 6]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      // Shimmering global sanctuary tethers & halos to every living allied hero
-      const critSet = new Set(rPrev.criticalAllyHeroIds);
-      for (const allyId of rPrev.allyHeroIds) {
-        const ally = latestView.units.find((u) => u.id === allyId && u.alive);
-        if (!ally) continue;
-        const isCrit = critSet.has(allyId);
-        if (ally.id !== hero.id) {
+      if (!rDisabled) {
+        // Shimmering global sanctuary tethers & halos to every living allied hero
+        const critSet = new Set(rPrev.criticalAllyHeroIds);
+        for (const allyId of rPrev.allyHeroIds) {
+          const ally = latestView.units.find((u) => u.id === allyId && u.alive);
+          if (!ally) continue;
+          const isCrit = critSet.has(allyId);
+          if (ally.id !== hero.id) {
+            ctx2d.strokeStyle = isCrit
+              ? `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`
+              : `rgba(253, 186, 116, ${(0.72 * alphaScale).toFixed(3)})`;
+            ctx2d.lineWidth = isCrit ? 2.8 : 1.9;
+            ctx2d.setLineDash([8, 5]);
+            ctx2d.beginPath();
+            ctx2d.moveTo(hero.pos.x, hero.pos.y);
+            ctx2d.lineTo(ally.pos.x, ally.pos.y);
+            ctx2d.stroke();
+            ctx2d.setLineDash([]);
+          }
           ctx2d.strokeStyle = isCrit
-            ? `rgba(255, 243, 176, ${(0.95 * alphaScale).toFixed(3)})`
-            : `rgba(253, 186, 116, ${(0.72 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = isCrit ? 2.8 : 1.9;
-          ctx2d.setLineDash([8, 5]);
-          ctx2d.beginPath();
-          ctx2d.moveTo(hero.pos.x, hero.pos.y);
-          ctx2d.lineTo(ally.pos.x, ally.pos.y);
+            ? `rgba(255, 243, 176, ${(0.98 * alphaScale).toFixed(3)})`
+            : `rgba(253, 186, 116, ${(0.85 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isCrit ? 3 : 2.2;
+          drawRegularPoly(ally.pos.x, ally.pos.y, ally.radius + (isCrit ? 15 : 12), 8, elapsedTime * 0.9);
           ctx2d.stroke();
-          ctx2d.setLineDash([]);
         }
-        ctx2d.strokeStyle = isCrit
-          ? `rgba(255, 243, 176, ${(0.98 * alphaScale).toFixed(3)})`
-          : `rgba(253, 186, 116, ${(0.85 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isCrit ? 3 : 2.2;
-        drawRegularPoly(ally.pos.x, ally.pos.y, ally.radius + (isCrit ? 15 : 12), 8, elapsedTime * 0.9);
-        ctx2d.stroke();
-      }
-      for (const towerId of rPrev.fortifiedTowerIds) {
-        const tower = latestView.units.find((u) => u.id === towerId && u.alive);
-        if (!tower) continue;
-        ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.8;
-        drawRegularPoly(tower.pos.x, tower.pos.y, tower.radius + 15, 6, -elapsedTime * 0.7);
-        ctx2d.stroke();
+        for (const towerId of rPrev.fortifiedTowerIds) {
+          const tower = latestView.units.find((u) => u.id === towerId && u.alive);
+          if (!tower) continue;
+          ctx2d.strokeStyle = `rgba(253, 186, 116, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.8;
+          drawRegularPoly(tower.pos.x, tower.pos.y, tower.radius + 15, 6, -elapsedTime * 0.7);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -2976,10 +3100,14 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
           : wPreview.triggersBurst
             ? `F 落点 · ${burstTag} (${Math.round(wPreview.totalExpectedDamage)})`
             : 'F 手动位移落点';
-    const pillColor =
-      !wPreview.canCast || wPreview.canKillForReset ? COLOR_AMBER_GOLD : '#a5f3fc';
-    const borderColor =
-      !wPreview.canCast || wPreview.canKillForReset
+    const pillColor = !wPreview.canCast
+      ? '#fca5a5'
+      : wPreview.canKillForReset
+        ? COLOR_AMBER_GOLD
+        : '#a5f3fc';
+    const borderColor = !wPreview.canCast
+      ? 'rgba(239, 68, 68, 0.92)'
+      : wPreview.canKillForReset
         ? 'rgba(242, 184, 75, 0.85)'
         : 'rgba(56, 189, 248, 0.85)';
     drawOverlayPillLabel(
@@ -3101,6 +3229,15 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
   }
 
   if ((hero.level ?? 1) < 6) {
+    if (hoveredSkill === 'R') {
+      drawOverlayPillLabel(
+        'R 6级解锁',
+        hero.pos.x,
+        hero.pos.y - hero.radius - 30,
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+    }
     return;
   }
 
@@ -3182,8 +3319,31 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     ctx2d.restore();
   }
 
-  // 2b) Explicit 80px manual cursor aim reticle while hovering R (proves manual targeting, NOT auto-aim!)
+  // 2b) Explicit 80px manual cursor aim reticle while hovering R (proves manual targeting, NOT auto-aim!);
+  //     when stunned/silenced, show red control-lock pill immediately even over empty ground.
+  const rBlockedByControl = hero.statuses.some(
+    (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
+  );
   if (hoveredSkill === 'R') {
+    if (rBlockedByControl) {
+      ctx2d.save();
+      ctx2d.strokeStyle = 'rgba(248, 113, 113, 0.65)';
+      ctx2d.lineWidth = 1.6;
+      ctx2d.setLineDash([5, 4]);
+      ctx2d.beginPath();
+      ctx2d.arc(worldTarget.x, worldTarget.y, NIGHTSWALLOW_R_AIM_PICK_RADIUS, 0, Math.PI * 2);
+      ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      ctx2d.restore();
+      drawOverlayPillLabel(
+        'R 受控 · 无法施放',
+        hero.pos.x,
+        hero.pos.y - hero.radius - 30,
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+      return;
+    }
     ctx2d.save();
     ctx2d.strokeStyle = lockedTarget ? 'rgba(56, 189, 248, 0.9)' : 'rgba(242, 184, 75, 0.72)';
     ctx2d.lineWidth = 1.6;
@@ -3622,16 +3782,17 @@ function drawTidebreakerPredictabilityOverlay(view: SimWorldView, hero: UnitStat
       : ePrev.blockedByControl
         ? '受控中 · 无法施放'
         : `断流锁刃 · 命中 ${ePrev.hitTargetIds.length}敌 · ${ePrev.slowPercent}%减速${pullNote}`;
+    const eAlert = !ePrev.unlocked || ePrev.blockedByControl;
     drawOverlayPillLabel(
       label,
       (ePrev.startPos.x + ePrev.endPos.x) * 0.5,
       clampPillY((ePrev.startPos.y + ePrev.endPos.y) * 0.5 - 24),
-      ePrev.blockedByControl
+      eAlert
         ? '#fca5a5'
         : ePrev.pullAndMarkTargetIds.length > 0
           ? '#fef08a'
           : '#ffba7a',
-      ePrev.blockedByControl
+      eAlert
         ? 'rgba(239, 68, 68, 0.92)'
         : ePrev.pullAndMarkTargetIds.length > 0
           ? 'rgba(254, 240, 138, 0.92)'
@@ -4298,6 +4459,7 @@ function drawDuskbellShapePreview(
     case 'Q': {
       // 1:1 鸣铎震波梯形扇（近半宽 50 -> 远半宽 95，射程 300）
       const qPrev = computeDuskbellQPreview(hero, worldTarget, latestView.units);
+      const qDisabled = qPrev.blockedByControl || !hero.alive || hero.hp <= 0;
       const d = qPrev.direction;
       const px = -d.y;
       const py = d.x;
@@ -4312,7 +4474,9 @@ function drawDuskbellShapePreview(
       const p3x = farX + px * qPrev.farHalfWidth;
       const p3y = farY + py * qPrev.farHalfWidth;
 
-      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = qDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(45, 212, 191, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.moveTo(p0x, p0y);
       ctx2d.lineTo(p3x, p3y);
@@ -4321,94 +4485,105 @@ function drawDuskbellShapePreview(
       ctx2d.closePath();
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.85 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(153, 246, 228, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = qDisabled ? 2 : 2.2;
       ctx2d.setLineDash([8, 5]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      // 3 道青铜音波弧线
-      const ang = Math.atan2(d.y, d.x);
-      for (const frac of [0.35, 0.65, 0.92]) {
-        ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.52 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.6;
-        ctx2d.beginPath();
-        ctx2d.arc(qPrev.origin.x, qPrev.origin.y, qPrev.range * frac, ang - 0.34, ang + 0.34);
-        ctx2d.stroke();
-      }
+      if (!qDisabled) {
+        // 3 道青铜音波弧线
+        const ang = Math.atan2(d.y, d.x);
+        for (const frac of [0.35, 0.65, 0.92]) {
+          ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.52 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.6;
+          ctx2d.beginPath();
+          ctx2d.arc(qPrev.origin.x, qPrev.origin.y, qPrev.range * frac, ang - 0.34, ang + 0.34);
+          ctx2d.stroke();
+        }
 
-      const shredSet = new Set(qPrev.shredEnemyIds);
-      for (const id of qPrev.hitEnemyIds) {
-        const enemy = unitMap.get(id);
-        if (!enemy) continue;
-        const isShred = shredSet.has(id);
-        ctx2d.strokeStyle = isShred
-          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(153, 246, 228, ${(0.9 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isShred ? 2.8 : 2.1;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
+        const shredSet = new Set(qPrev.shredEnemyIds);
+        for (const id of qPrev.hitEnemyIds) {
+          const enemy = unitMap.get(id);
+          if (!enemy) continue;
+          const isShred = shredSet.has(id);
+          ctx2d.strokeStyle = isShred
+            ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(153, 246, 228, ${(0.9 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isShred ? 2.8 : 2.1;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'W': {
       // 1:1 青钟护垣：260 码护友/护塔分盾环 + 220 码敌军减速内环
       const wPrev = computeDuskbellWPreview(hero, latestView.units);
-      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.1 * alphaScale).toFixed(3)})`;
+      const wDisabled = wPrev.blockedByControl || !hero.alive || hero.hp <= 0;
+      ctx2d.fillStyle = wDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(45, 212, 191, ${(0.1 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.shieldRadius, 0, Math.PI * 2);
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.85 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(153, 246, 228, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = wDisabled ? 2 : 2.2;
       ctx2d.setLineDash([8, 5]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.55 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.6;
-      ctx2d.beginPath();
-      ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.enemySlowRadius, 0, Math.PI * 2);
-      ctx2d.stroke();
+      if (!wDisabled) {
+        ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.55 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.6;
+        ctx2d.beginPath();
+        ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.enemySlowRadius, 0, Math.PI * 2);
+        ctx2d.stroke();
 
-      const drawShieldLink = (target: UnitState, color: string) => {
-        ctx2d.strokeStyle = color;
-        ctx2d.lineWidth = 2.4;
-        ctx2d.setLineDash([6, 4]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(hero.pos.x, hero.pos.y);
-        ctx2d.lineTo(target.pos.x, target.pos.y);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        ctx2d.beginPath();
-        ctx2d.arc(target.pos.x, target.pos.y, target.radius + 8, 0, Math.PI * 2);
-        ctx2d.stroke();
-      };
+        const drawShieldLink = (target: UnitState, color: string) => {
+          ctx2d.strokeStyle = color;
+          ctx2d.lineWidth = 2.4;
+          ctx2d.setLineDash([6, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(hero.pos.x, hero.pos.y);
+          ctx2d.lineTo(target.pos.x, target.pos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          ctx2d.beginPath();
+          ctx2d.arc(target.pos.x, target.pos.y, target.radius + 8, 0, Math.PI * 2);
+          ctx2d.stroke();
+        };
 
-      for (const allyId of wPrev.allyHeroIds) {
-        const ally = unitMap.get(allyId);
-        if (ally) drawShieldLink(ally, `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`);
-      }
-      if (wPrev.sharedTowerId !== null) {
-        const tower = unitMap.get(wPrev.sharedTowerId);
-        if (tower) drawShieldLink(tower, `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`);
-      }
-      for (const enemyId of wPrev.slowedEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.86 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
-        ctx2d.stroke();
+        for (const allyId of wPrev.allyHeroIds) {
+          const ally = unitMap.get(allyId);
+          if (ally) drawShieldLink(ally, `rgba(142, 242, 255, ${(0.92 * alphaScale).toFixed(3)})`);
+        }
+        if (wPrev.sharedTowerId !== null) {
+          const tower = unitMap.get(wPrev.sharedTowerId);
+          if (tower) drawShieldLink(tower, `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`);
+        }
+        for (const enemyId of wPrev.slowedEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = `rgba(45, 212, 191, ${(0.86 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'E': {
       // 1:1 定音镇魂：360 码施法半径 + 150 码瞬发沉默/拉拢钟印
       const ePrev = computeDuskbellEPreview(hero, worldTarget, latestView.units);
-      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl || !hero.alive || hero.hp <= 0;
       ctx2d.strokeStyle = eDisabled
         ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
         : `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
@@ -4465,7 +4640,7 @@ function drawDuskbellShapePreview(
     case 'R': {
       // 1:1 巨钟镇岳：380 码施法半径 + 230 码眩晕/减伤结界
       const rPrev = computeDuskbellRPreview(hero, worldTarget, latestView.units);
-      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl || !hero.alive || hero.hp <= 0;
       ctx2d.strokeStyle = rDisabled
         ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
         : `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
@@ -4737,7 +4912,10 @@ function drawWayweaverShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
-      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.28 * alphaScale).toFixed(3)})`;
+      const qDisabled = qPrev.blockedByControl || !hero.alive || hero.hp <= 0;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.28 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([5, 7]);
       ctx2d.beginPath();
@@ -4745,7 +4923,7 @@ function drawWayweaverShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      if (qPrev.willTriggerRally) {
+      if (!qDisabled && qPrev.willTriggerRally) {
         ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.62 * alphaScale).toFixed(3)})`;
         ctx2d.lineWidth = 1.8;
         ctx2d.setLineDash([8, 5]);
@@ -4755,42 +4933,50 @@ function drawWayweaverShapePreview(
         ctx2d.setLineDash([]);
       }
 
-      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.18 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = qDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.18 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(qPrev.center.x, qPrev.center.y, qPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.4;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(236, 252, 203, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = qDisabled ? 2 : 2.4;
+      if (qDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-      // 十字经纬刻度线
-      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.55 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.4;
-      ctx2d.beginPath();
-      ctx2d.moveTo(qPrev.center.x - qPrev.radius * 0.72, qPrev.center.y);
-      ctx2d.lineTo(qPrev.center.x + qPrev.radius * 0.72, qPrev.center.y);
-      ctx2d.moveTo(qPrev.center.x, qPrev.center.y - qPrev.radius * 0.72);
-      ctx2d.lineTo(qPrev.center.x, qPrev.center.y + qPrev.radius * 0.72);
-      ctx2d.stroke();
+      if (!qDisabled) {
+        // 十字经纬刻度线
+        ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.55 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
+        ctx2d.beginPath();
+        ctx2d.moveTo(qPrev.center.x - qPrev.radius * 0.72, qPrev.center.y);
+        ctx2d.lineTo(qPrev.center.x + qPrev.radius * 0.72, qPrev.center.y);
+        ctx2d.moveTo(qPrev.center.x, qPrev.center.y - qPrev.radius * 0.72);
+        ctx2d.lineTo(qPrev.center.x, qPrev.center.y + qPrev.radius * 0.72);
+        ctx2d.stroke();
 
-      for (const enemyId of qPrev.hitEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.6;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const allyId of qPrev.rallyAllyIds) {
-        const ally = unitMap.get(allyId);
-        if (!ally) continue;
-        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.9 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.2;
-        ctx2d.beginPath();
-        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
+        for (const enemyId of qPrev.hitEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.6;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const allyId of qPrev.rallyAllyIds) {
+          const ally = unitMap.get(allyId);
+          if (!ally) continue;
+          ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.9 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.2;
+          ctx2d.beginPath();
+          ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -4803,7 +4989,10 @@ function drawWayweaverShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
-      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.28 * alphaScale).toFixed(3)})`;
+      const wDisabled = wPrev.blockedByControl || !hero.alive || hero.hp <= 0;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.28 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([5, 7]);
       ctx2d.beginPath();
@@ -4811,45 +5000,53 @@ function drawWayweaverShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.14 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = wDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.14 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(wPrev.center.x, wPrev.center.y, wPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.88 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.4;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(236, 252, 203, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = wDisabled ? 2 : 2.4;
+      if (wDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-      for (const towerId of wPrev.allyTowerIds) {
-        const tower = unitMap.get(towerId);
-        if (!tower) continue;
-        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.8;
-        ctx2d.beginPath();
-        ctx2d.arc(tower.pos.x, tower.pos.y, tower.radius + 9, 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const allyId of wPrev.allyUnitIds) {
-        const ally = unitMap.get(allyId);
-        if (!ally) continue;
-        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.9 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.2;
-        ctx2d.beginPath();
-        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      const shredSet = new Set(wPrev.armorShredEnemyIds);
-      for (const enemyId of wPrev.hitEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        const isShred = shredSet.has(enemyId);
-        ctx2d.strokeStyle = isShred
-          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(163, 230, 53, ${(0.85 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isShred ? 2.8 : 2.0;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
-        ctx2d.stroke();
+      if (!wDisabled) {
+        for (const towerId of wPrev.allyTowerIds) {
+          const tower = unitMap.get(towerId);
+          if (!tower) continue;
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.8;
+          ctx2d.beginPath();
+          ctx2d.arc(tower.pos.x, tower.pos.y, tower.radius + 9, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const allyId of wPrev.allyUnitIds) {
+          const ally = unitMap.get(allyId);
+          if (!ally) continue;
+          ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.9 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.2;
+          ctx2d.beginPath();
+          ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        const shredSet = new Set(wPrev.armorShredEnemyIds);
+        for (const enemyId of wPrev.hitEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          const isShred = shredSet.has(enemyId);
+          ctx2d.strokeStyle = isShred
+            ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(163, 230, 53, ${(0.85 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isShred ? 2.8 : 2.0;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -4862,7 +5059,7 @@ function drawWayweaverShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
-      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl || !hero.alive || hero.hp <= 0;
       const ang = Math.atan2(ePrev.direction.y, ePrev.direction.x);
       ctx2d.save();
       ctx2d.translate(ePrev.start.x, ePrev.start.y);
@@ -4943,7 +5140,7 @@ function drawWayweaverShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
-      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl || !hero.alive || hero.hp <= 0;
       ctx2d.strokeStyle = rDisabled
         ? `rgba(248, 113, 113, ${(0.3 * alphaScale).toFixed(3)})`
         : `rgba(163, 230, 53, ${(0.24 * alphaScale).toFixed(3)})`;
