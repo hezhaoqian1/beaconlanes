@@ -524,7 +524,12 @@ function queueStatusFallback(
   isTrackedBuff: boolean,
   nowTick: number,
 ): void {
-  if (expireTick <= nowTick) {
+  if (
+    !Number.isFinite(magnitude) ||
+    magnitude <= 0 ||
+    !Number.isFinite(expireTick) ||
+    expireTick <= nowTick
+  ) {
     return;
   }
   const key = fallbackKey(targetId, kind);
@@ -585,9 +590,17 @@ function pruneDominatedFallback(
   }
 }
 
+export function flushWayweaverPendingFallbacks(
+  ctx: SimContext,
+  heroId: EntityId,
+  state: WayweaverRuntimeState,
+): void {
+  promotePendingFallbacks(ctx, heroId, state, ctx.world.tick);
+}
+
 function promotePendingFallbacks(
   ctx: SimContext,
-  hero: UnitState,
+  heroId: EntityId,
   state: WayweaverRuntimeState,
   nowTick: number,
 ): void {
@@ -640,7 +653,7 @@ function promotePendingFallbacks(
             trackedMap,
             liveTarget,
             kind,
-            hero.id,
+            heroId,
             promoted.magnitude,
             rem,
             state,
@@ -648,10 +661,14 @@ function promotePendingFallbacks(
         }
       }
     } else {
-      const stillActive = liveTarget.statuses.some(
-        (s) => s.kind === head.kind && s.sourceId === hero.id && s.remainingTicks > 0,
+      const existing = liveTarget.statuses.find(
+        (s) => s.kind === head.kind && s.sourceId === heroId && s.remainingTicks > 0,
       );
-      if (!stillActive) {
+      const prevMag = existing ? safeNonNegative(existing.magnitude) : 0;
+      const prevRem = existing ? safeNonNegative(existing.remainingTicks) : 0;
+      if (existing && prevMag >= head.magnitude - 1e-6) {
+        pruneDominatedFallback(state, head.targetId, head.kind, prevMag, nowTick + prevRem);
+      } else {
         if (hasActiveStatus(liveTarget, 'invulnerable')) {
           // 目标处于无敌态：不施加敌对减益，待无敌结束若仍在有效期内再接管
           continue;
@@ -662,20 +679,54 @@ function promotePendingFallbacks(
         }
         const rem = promoted.expireTick - nowTick;
         if (rem > 0) {
-          const prevLen = liveTarget.statuses.length;
-          ctx.applyStatus(liveTarget.id, {
-            kind: promoted.kind,
-            sourceId: hero.id,
-            remainingTicks: rem,
-            magnitude: promoted.magnitude,
-          });
-          // expireTick 已在入队时折算过韧性，此处回写精准残余帧避免对 slow 二次乘算韧性
-          if (promoted.kind === 'slow') {
-            for (let k = liveTarget.statuses.length - 1; k >= prevLen; k -= 1) {
-              const added = liveTarget.statuses[k];
-              if (added && added.kind === 'slow' && added.sourceId === hero.id) {
-                added.remainingTicks = rem;
-                break;
+          if (existing) {
+            existing.magnitude = promoted.magnitude;
+            if (rem < prevRem) {
+              existing.remainingTicks = rem;
+              pruneDominatedFallback(
+                state,
+                head.targetId,
+                head.kind,
+                promoted.magnitude,
+                nowTick + rem,
+              );
+              if (prevMag > 0) {
+                queueStatusFallback(
+                  state,
+                  head.targetId,
+                  head.kind,
+                  prevMag,
+                  nowTick + prevRem,
+                  false,
+                  nowTick,
+                );
+              }
+            } else {
+              existing.remainingTicks = Math.max(prevRem, rem);
+              pruneDominatedFallback(
+                state,
+                head.targetId,
+                head.kind,
+                promoted.magnitude,
+                nowTick + existing.remainingTicks,
+              );
+            }
+          } else {
+            const prevLen = liveTarget.statuses.length;
+            ctx.applyStatus(liveTarget.id, {
+              kind: promoted.kind,
+              sourceId: heroId,
+              remainingTicks: rem,
+              magnitude: promoted.magnitude,
+            });
+            // expireTick 已在入队时折算过韧性，此处回写精准残余帧避免对 slow 二次乘算韧性
+            if (promoted.kind === 'slow') {
+              for (let k = liveTarget.statuses.length - 1; k >= prevLen; k -= 1) {
+                const added = liveTarget.statuses[k];
+                if (added && added.kind === 'slow' && added.sourceId === heroId) {
+                  added.remainingTicks = rem;
+                  break;
+                }
               }
             }
           }
@@ -726,9 +777,19 @@ function upsertStatusBySourceMax(
   );
   if (existing) {
     const prevMag = safeNonNegative(existing.magnitude);
-    if (magnitude >= prevMag - 1e-6) {
+    const prevRem = safeNonNegative(existing.remainingTicks);
+    if (magnitude > prevMag + 1e-6 && effectiveTicks < prevRem) {
+      existing.magnitude = magnitude;
+      existing.remainingTicks = effectiveTicks;
+      if (state) {
+        pruneDominatedFallback(state, target.id, kind, magnitude, nowTick + effectiveTicks);
+        if (prevMag > 0) {
+          queueStatusFallback(state, target.id, kind, prevMag, nowTick + prevRem, false, nowTick);
+        }
+      }
+    } else if (magnitude >= prevMag - 1e-6) {
       existing.magnitude = Math.max(prevMag, magnitude);
-      existing.remainingTicks = Math.max(safeNonNegative(existing.remainingTicks), effectiveTicks);
+      existing.remainingTicks = Math.max(prevRem, effectiveTicks);
       if (state) {
         pruneDominatedFallback(
           state,
@@ -738,7 +799,7 @@ function upsertStatusBySourceMax(
           nowTick + existing.remainingTicks,
         );
       }
-    } else if (state && effectiveTicks > safeNonNegative(existing.remainingTicks)) {
+    } else if (state && effectiveTicks > prevRem) {
       queueStatusFallback(
         state,
         target.id,
@@ -797,9 +858,19 @@ function upsertTrackedHeroBuff(
     );
     if (existing) {
       const prevMag = safeNonNegative(existing.magnitude);
-      if (magnitude >= prevMag - 1e-6) {
+      const prevRem = safeNonNegative(existing.remainingTicks);
+      if (magnitude > prevMag + 1e-6 && roundedTicks < prevRem) {
+        existing.magnitude = magnitude;
+        existing.remainingTicks = roundedTicks;
+        if (state) {
+          pruneDominatedFallback(state, target.id, kind, magnitude, nowTick + roundedTicks);
+          if (prevMag > 0) {
+            queueStatusFallback(state, target.id, kind, prevMag, nowTick + prevRem, true, nowTick);
+          }
+        }
+      } else if (magnitude >= prevMag - 1e-6) {
         existing.magnitude = Math.max(prevMag, magnitude);
-        existing.remainingTicks = Math.max(safeNonNegative(existing.remainingTicks), roundedTicks);
+        existing.remainingTicks = Math.max(prevRem, roundedTicks);
         if (state) {
           pruneDominatedFallback(
             state,
@@ -809,7 +880,7 @@ function upsertTrackedHeroBuff(
             nowTick + existing.remainingTicks,
           );
         }
-      } else if (state && roundedTicks > safeNonNegative(existing.remainingTicks)) {
+      } else if (state && roundedTicks > prevRem) {
         queueStatusFallback(
           state,
           target.id,
@@ -1850,6 +1921,9 @@ export function tickWayweaver(
     state.rExpiryFlashTicks -= 1;
   }
 
+  // 0. Promote any queued longer lower-magnitude buff/debuff fallbacks BEFORE delayed Q/W/R & Lv.12 R expiry damage
+  promotePendingFallbacks(ctx, liveHero.id, state, nowTick);
+
   // 1. Pending Q snares (0.35s delay)
   for (let i = state.pendingQs.length - 1; i >= 0; i -= 1) {
     const q = state.pendingQs[i]!;
@@ -1979,9 +2053,6 @@ export function tickWayweaver(
       }
     }
   }
-
-  // 4. Promote any queued longer lower-magnitude buff/debuff fallbacks whose stronger counterpart just expired
-  promotePendingFallbacks(ctx, liveHero, state, nowTick);
 }
 
 // ── 1:1 预览助手（与实算共享唯一几何/过滤事实源） ───────────────────

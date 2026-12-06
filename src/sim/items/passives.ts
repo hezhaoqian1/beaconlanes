@@ -1118,7 +1118,170 @@ export function syncItemPassivesBeforeHeroTick(
  * - 英雄阵亡时立即停止所有光环/灼烧/触发并重置临时态；
  * - 驱动 `siege_breaker` 护盾缓存、`lifeline_bastion` 双检、`unyielding_mend` 受控检测、`cinder_aura` 每秒灼烧与 `rally_aura` 光环。
  */
-function maintainGlobalShatterResistFallbacks(
+function queueShatterResistFallback(
+  state: ItemPassivesRuntimeState,
+  targetId: EntityId,
+  sourceId: EntityId,
+  magnitude: number,
+  expireTick: number,
+  nowTick: number,
+): void {
+  if (
+    !Number.isFinite(magnitude) ||
+    magnitude <= 0 ||
+    !Number.isFinite(expireTick) ||
+    expireTick <= nowTick
+  ) {
+    return;
+  }
+  const prevFb = state.shatterResistFallbackByTarget.get(targetId);
+  if (
+    !prevFb ||
+    expireTick > prevFb.expireTick ||
+    (expireTick === prevFb.expireTick && magnitude >= prevFb.magnitude)
+  ) {
+    state.shatterResistFallbackByTarget.set(targetId, {
+      sourceId,
+      magnitude,
+      expireTick,
+    });
+  }
+}
+
+function pruneDominatedShatterResistFallback(
+  state: ItemPassivesRuntimeState,
+  targetId: EntityId,
+  magnitude: number,
+  expireTick: number,
+): void {
+  const prevFb = state.shatterResistFallbackByTarget.get(targetId);
+  if (
+    prevFb &&
+    prevFb.expireTick <= expireTick &&
+    prevFb.magnitude <= magnitude + 1e-6
+  ) {
+    state.shatterResistFallbackByTarget.delete(targetId);
+  }
+}
+
+/**
+ * 统一写入 `void_prism` `mr_shred`（同时支持直接命中与 fallback 晋升）：
+ * - 弱于当前激活减抗且更长 -> 保持强值不变，将弱值记入 `shatterResistFallbackByTarget`；
+ * - 强于当前激活减抗且更短 -> 先将旧弱值剩余时长记入 `shatterResistFallbackByTarget`，再切换为短时强值，严防非法续期；
+ * - 其余情况 -> 原地刷新并清理被完全支配的旧 fallback。
+ */
+function applyShatterResistStatus(
+  ctx: SimContext,
+  state: ItemPassivesRuntimeState,
+  target: UnitState,
+  sourceId: EntityId,
+  magnitude: number,
+  durationTicks: number,
+  nowTick: number,
+): void {
+  if (
+    !isUnitLiving(target) ||
+    !Number.isFinite(magnitude) ||
+    magnitude <= 0 ||
+    !Number.isFinite(durationTicks) ||
+    durationTicks <= 0
+  ) {
+    return;
+  }
+  const roundedDuration = Math.max(1, Math.round(durationTicks));
+  const trackedId = state.shatterResistStatusByTarget.get(target.id);
+  let existing = trackedId
+    ? target.statuses.find(
+        (s) => s.id === trackedId && s.kind === 'mr_shred' && s.remainingTicks > 0,
+      )
+    : undefined;
+  if (!existing) {
+    if (trackedId) {
+      state.shatterResistStatusByTarget.delete(target.id);
+    }
+    existing = target.statuses.find(
+      (s) => s.kind === 'mr_shred' && s.sourceId === sourceId && s.remainingTicks > 0,
+    );
+  }
+  if (existing) {
+    state.shatterResistStatusByTarget.set(target.id, existing.id);
+    const prevMag = safeNonNegative(existing.magnitude);
+    const existingRem = Number.isFinite(existing.remainingTicks)
+      ? safeNonNegative(existing.remainingTicks)
+      : roundedDuration;
+    if (prevMag > magnitude + 1e-6) {
+      if (roundedDuration > existingRem) {
+        queueShatterResistFallback(
+          state,
+          target.id,
+          sourceId,
+          magnitude,
+          nowTick + roundedDuration,
+          nowTick,
+        );
+      }
+      return;
+    }
+    if (magnitude > prevMag + 1e-6 && roundedDuration < existingRem) {
+      const prevSourceId = existing.sourceId;
+      existing.magnitude = magnitude;
+      existing.remainingTicks = roundedDuration;
+      existing.sourceId = sourceId;
+      pruneDominatedShatterResistFallback(
+        state,
+        target.id,
+        magnitude,
+        nowTick + roundedDuration,
+      );
+      if (prevMag > 0 && prevSourceId !== undefined) {
+        queueShatterResistFallback(
+          state,
+          target.id,
+          prevSourceId,
+          prevMag,
+          nowTick + existingRem,
+          nowTick,
+        );
+      }
+      return;
+    }
+    existing.magnitude = Math.max(prevMag, magnitude);
+    existing.remainingTicks = Math.max(existingRem, roundedDuration);
+    existing.sourceId = sourceId;
+    pruneDominatedShatterResistFallback(
+      state,
+      target.id,
+      existing.magnitude,
+      nowTick + existing.remainingTicks,
+    );
+    return;
+  }
+
+  upsertTrackedMapStatus(
+    ctx,
+    target,
+    state.shatterResistStatusByTarget,
+    'mr_shred',
+    sourceId,
+    roundedDuration,
+    magnitude,
+    false,
+    true,
+  );
+  pruneDominatedShatterResistFallback(
+    state,
+    target.id,
+    magnitude,
+    nowTick + roundedDuration,
+  );
+}
+
+/**
+ * 幂等排空 `void_prism` 到期减抗降级接管队列（每 tick 至多扫描一次）：
+ * 供 `hooks.ts` 在 Step 2 `onHeroSkillCast` 与 Step 3 `onHeroTick` 英雄延时结算前提前调用，
+ * 消除强减抗到期当帧的 0 减抗空窗。
+ */
+export function flushShatterResistFallbacks(
   ctx: SimContext,
   state: ItemPassivesRuntimeState,
 ): void {
@@ -1131,7 +1294,9 @@ function maintainGlobalShatterResistFallbacks(
   }
   state.lastShatterFallbackTick = nowTick;
 
-  for (const [targetId, fb] of state.shatterResistFallbackByTarget) {
+  const entries = Array.from(state.shatterResistFallbackByTarget.entries());
+  for (let i = 0; i < entries.length; i += 1) {
+    const [targetId, fb] = entries[i]!;
     const unit = ctx.getUnit(targetId);
     if (!unit || !isUnitLiving(unit) || fb.expireTick <= nowTick) {
       state.shatterResistFallbackByTarget.delete(targetId);
@@ -1163,16 +1328,14 @@ function maintainGlobalShatterResistFallbacks(
     state.shatterResistFallbackByTarget.delete(targetId);
     const remTicks = fb.expireTick - nowTick;
     if (remTicks > 0) {
-      upsertTrackedMapStatus(
+      applyShatterResistStatus(
         ctx,
+        state,
         unit,
-        state.shatterResistStatusByTarget,
-        'mr_shred',
         fb.sourceId,
-        remTicks,
         fb.magnitude,
-        false,
-        true,
+        remTicks,
+        nowTick,
       );
     }
   }
@@ -1185,7 +1348,7 @@ export function onItemPassiveTick(
   magicPen: number,
 ): void {
   maintainGlobalAttackSpeedSlows(ctx, state);
-  maintainGlobalShatterResistFallbacks(ctx, state);
+  flushShatterResistFallbacks(ctx, state);
 
   if (!isUnitLiving(hero)) {
     const heroState = state.perHero.get(hero.id);
@@ -1366,61 +1529,15 @@ export function onItemPassiveDamageDealt(
   ) {
     const mrShred = safeNonNegative(target.magicResist) * SHATTER_RESIST_MR_SHRED_RATIO;
     if (mrShred > 0) {
-      const trackedId = state.shatterResistStatusByTarget.get(target.id);
-      let existing = trackedId
-        ? target.statuses.find(
-            (s) => s.id === trackedId && s.kind === 'mr_shred' && s.remainingTicks > 0,
-          )
-        : undefined;
-      if (!existing) {
-        if (trackedId) {
-          state.shatterResistStatusByTarget.delete(target.id);
-        }
-        existing = target.statuses.find(
-          (s) => s.kind === 'mr_shred' && s.sourceId === hero.id && s.remainingTicks > 0,
-        );
-      }
-      if (existing && safeNonNegative(existing.magnitude) > mrShred + 1e-6) {
-        state.shatterResistStatusByTarget.set(target.id, existing.id);
-        const existingRem = Number.isFinite(existing.remainingTicks)
-          ? safeNonNegative(existing.remainingTicks)
-          : SHATTER_RESIST_DURATION_TICKS;
-        if (SHATTER_RESIST_DURATION_TICKS > existingRem) {
-          const candidateExpire = nowTick + SHATTER_RESIST_DURATION_TICKS;
-          const prevFb = state.shatterResistFallbackByTarget.get(target.id);
-          if (
-            !prevFb ||
-            candidateExpire > prevFb.expireTick ||
-            (candidateExpire === prevFb.expireTick && mrShred >= prevFb.magnitude)
-          ) {
-            state.shatterResistFallbackByTarget.set(target.id, {
-              sourceId: hero.id,
-              magnitude: mrShred,
-              expireTick: candidateExpire,
-            });
-          }
-        }
-      } else {
-        upsertTrackedMapStatus(
-          ctx,
-          target,
-          state.shatterResistStatusByTarget,
-          'mr_shred',
-          hero.id,
-          SHATTER_RESIST_DURATION_TICKS,
-          mrShred,
-          false,
-          true,
-        );
-        const prevFb = state.shatterResistFallbackByTarget.get(target.id);
-        if (
-          prevFb &&
-          prevFb.expireTick <= nowTick + SHATTER_RESIST_DURATION_TICKS &&
-          prevFb.magnitude <= mrShred + 1e-6
-        ) {
-          state.shatterResistFallbackByTarget.delete(target.id);
-        }
-      }
+      applyShatterResistStatus(
+        ctx,
+        state,
+        target,
+        hero.id,
+        mrShred,
+        SHATTER_RESIST_DURATION_TICKS,
+        nowTick,
+      );
     }
   }
 
