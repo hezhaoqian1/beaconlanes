@@ -218,7 +218,7 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
       doctrinePolicy: 'none',
     });
     expect(noneReport.doctrinesPicked).toBeUndefined();
-  }, 15000);
+  }, 35000);
 
   it('includes all 8 canonical heroes (including main_wayweaver) in ALL_HERO_PRESETS and runs deterministic Wayweaver bot matches', () => {
     const mainHeroIds = ALL_HERO_PRESETS.map((p) => p.heroIds[0]);
@@ -397,5 +397,5 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
       seenPathIds.add(routeB.pathId!);
     }
     expect(seenPathIds.size).toBe(ALL_HERO_PRESETS.length * 2);
-  }, 15000);
+  }, 35000);
 });

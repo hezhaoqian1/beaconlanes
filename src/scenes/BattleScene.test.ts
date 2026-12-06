@@ -22,6 +22,10 @@ import {
   type StorageLike,
 } from '../sim/core/persistence.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
+import {
+  computeNightswallowRExecuteThreshold,
+  resolveNightswallowRTarget,
+} from '../sim/heroes/nightswallow.ts';
 
 vi.mock('phaser', () => ({
   default: {
@@ -3656,6 +3660,547 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     ).toBe(true);
     expect(meleeEnemy.hp).toBeLessThan(meleeHpBefore - 100);
     // Rooted R executes in place without dashing behind the target
+    expect(liveHero.pos.x).toBeCloseTo(600, 1);
+    expect(liveHero.pos.y).toBeCloseTo(900, 1);
+  });
+
+  interface NightswallowRParityCase {
+    readonly label: string;
+    readonly mapId: 'three_lane' | 'twin_altar';
+    readonly heroPos: Vec2;
+    readonly targetOffset: Vec2;
+    readonly targetRadius: number;
+    readonly targetFacing?: number;
+    readonly ccKind: 'root' | 'stun' | 'silence' | 'slow' | 'none';
+    readonly castSource: 'keyboard' | 'hud';
+    readonly cursorMode: 'on_target' | 'pick_ring_68px' | 'empty_ground_240px';
+    readonly withMeleeDecoy?: boolean;
+    readonly expectedReject: SkillCastRejectReason | null;
+    readonly expectedSimCast: boolean;
+    readonly expectedInPlace: boolean;
+  }
+
+  const NS_CANONICAL_RANGE = HERO_MAP.nightswallow.baseStats.attackRange; // 78
+  const NIGHTSWALLOW_R_PARITY_CASES: readonly NightswallowRParityCase[] = [
+    {
+      label: 'three_lane mid · rooted · minion clearly inside melee reach (60px <= 78+12)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -60 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · exact melee boundary (attackRange + radius = 90px)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -(NS_CANONICAL_RANGE + 12) },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · 1px outside melee boundary (91px > 90px)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -(NS_CANONICAL_RANGE + 13) },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: 'root',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · diagonal stance exact 3-4-5 triangle inside reach (dx=54, dy=-72 -> 90px)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 54, y: -72 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · diagonal stance 1.9px over reach (dx=65, dy=-65 -> 91.92px > 90px)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 65, y: -65 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: 'root',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid wall tower plinth (600,1040) · rooted · large boss/beast radius=34 inside edge reach (108px <= 112px)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 1110 },
+      targetOffset: { x: 0, y: -(NS_CANONICAL_RANGE + 30) },
+      targetRadius: 34,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane west woodland crossing (398,830) · rooted · large radius=34 outside edge reach (114px > 112px)',
+      mapId: 'three_lane',
+      heroPos: { x: 398, y: 830 },
+      targetOffset: { x: 0, y: -(NS_CANONICAL_RANGE + 36) },
+      targetRadius: 34,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: 'root',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · cursor in 80px R pick ring (outside 46px click-assist) on melee target (82px <= 90px)',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -(NS_CANONICAL_RANGE + 4) },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'pick_ring_68px',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · cursor on empty ground 240px away while melee decoy stands 70px away',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -260 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'empty_ground_240px',
+      withMeleeDecoy: true,
+      expectedReject: 'root',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · target outside 380px R max range (420px) while melee decoy stands 70px away',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -420 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      withMeleeDecoy: true,
+      expectedReject: 'root',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · rooted · HUD auto-target picks nearest melee enemy over farther target',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -260 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'hud',
+      cursorMode: 'on_target',
+      withMeleeDecoy: true,
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · hard CC (stun) blocks even at 60px melee distance',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -60 },
+      targetRadius: 12,
+      ccKind: 'stun',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: 'cc',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · hard CC (silence) blocks even at 60px melee distance',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -60 },
+      targetRadius: 12,
+      ccKind: 'silence',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: 'cc',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'three_lane mid · soft CC (slow) allows ranged 260px R and dashes behind target',
+      mapId: 'three_lane',
+      heroPos: { x: 600, y: 900 },
+      targetOffset: { x: 0, y: -260 },
+      targetRadius: 12,
+      ccKind: 'slow',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: false,
+    },
+    {
+      label: 'twin_altar central Astral Altar (600,820) · rooted · across rim inside melee reach (84px <= 90px)',
+      mapId: 'twin_altar',
+      heroPos: { x: 600, y: 880 },
+      targetOffset: { x: 0, y: -(NS_CANONICAL_RANGE + 6) },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: true,
+    },
+    {
+      label: 'twin_altar central Astral Altar (600,820) · rooted · across rim beyond melee reach (150px > 90px)',
+      mapId: 'twin_altar',
+      heroPos: { x: 600, y: 880 },
+      targetOffset: { x: 0, y: -150 },
+      targetRadius: 12,
+      ccKind: 'root',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: 'root',
+      expectedSimCast: false,
+      expectedInPlace: true,
+    },
+    {
+      label: 'twin_altar west boundary wall (65,780) · unrooted · ranged R dashes behind target clamped inside playable bounds',
+      mapId: 'twin_altar',
+      heroPos: { x: 240, y: 780 },
+      targetOffset: { x: -175, y: 0 },
+      targetRadius: 12,
+      targetFacing: 0,
+      ccKind: 'none',
+      castSource: 'keyboard',
+      cursorMode: 'on_target',
+      expectedReject: null,
+      expectedSimCast: true,
+      expectedInPlace: false,
+    },
+  ];
+
+  it.each(NIGHTSWALLOW_R_PARITY_CASES)(
+    '[Nightswallow-R Parity Table] $label',
+    (tc) => {
+      const harness = createSceneHarness(
+        ['nightswallow', 'ironwall', 'starspark'],
+        20261340,
+        undefined,
+        tc.mapId,
+      );
+      const internal = harness.scene as unknown as Record<string, unknown>;
+      const buildPreview = internal.buildAimPreview as () => unknown;
+      const rejected: Array<{ slot: SkillSlot; reason: SkillCastRejectReason }> = [];
+      internal.hud = {
+        ...(internal.hud as Record<string, unknown>),
+        flashSkillCastRejected: (slot: SkillSlot, reason: SkillCastRejectReason) => {
+          rejected.push({ slot, reason });
+        },
+      };
+
+      harness.world.enqueueCommand({ type: 'start_wave_early' });
+      let liveEnemies: UnitState[] = [];
+      for (let i = 0; i < 90 && liveEnemies.length < 2; i++) {
+        harness.world.step();
+        const allUnits = (harness.world as unknown as { units: UnitState[] }).units;
+        liveEnemies = allUnits.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+      }
+      expect(liveEnemies.length).toBeGreaterThanOrEqual(2);
+
+      const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+      const liveHero = liveUnits.find(
+        (u) => u.id === harness.world.getReadOnlyWorldView().playerHeroId,
+      )!;
+      const primaryEnemy = liveEnemies[0];
+      const decoyEnemy = liveEnemies[1];
+
+      for (let i = 0; i < liveUnits.length; i++) {
+        const u = liveUnits[i];
+        if (u.team === 'enemy' && u.id !== primaryEnemy.id && u.id !== decoyEnemy.id) {
+          u.alive = false;
+          u.hp = 0;
+        } else if (u.kind === 'hero' && u.id !== liveHero.id) {
+          u.pos.x = 1080;
+          u.pos.y = 1650;
+          u.attackDamage = 0;
+        } else if (u.kind === 'tower') {
+          // Keep towers alive as terrain landmarks without interfering with target HP assertions
+          u.attackDamage = 0;
+        }
+      }
+
+      // Deterministic Nightswallow Lv.6 setup using real canonical attackRange (78) from HERO_MAP
+      liveHero.level = 6;
+      expect(liveHero.attackRange).toBe(NS_CANONICAL_RANGE);
+      liveHero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+      liveHero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+      liveHero.attackCooldownTicks = 60; // Isolate R skill damage from basic attacks (e.g., while silenced)
+      liveHero.mana = liveHero.maxMana;
+      liveHero.pos.x = tc.heroPos.x;
+      liveHero.pos.y = tc.heroPos.y;
+      liveHero.statuses =
+        tc.ccKind === 'none'
+          ? []
+          : [
+              {
+                id: `parity-${tc.ccKind}`,
+                kind: tc.ccKind,
+                sourceId: 9999,
+                remainingTicks: 180,
+                magnitude: tc.ccKind === 'slow' ? 0.35 : 1,
+              },
+            ];
+
+      primaryEnemy.alive = true;
+      primaryEnemy.hp = 5000;
+      primaryEnemy.maxHp = 5000;
+      primaryEnemy.moveSpeed = 0;
+      primaryEnemy.attackDamage = 0;
+      primaryEnemy.radius = tc.targetRadius;
+      primaryEnemy.pos.x = tc.heroPos.x + tc.targetOffset.x;
+      primaryEnemy.pos.y = tc.heroPos.y + tc.targetOffset.y;
+      if (tc.targetFacing !== undefined) {
+        primaryEnemy.facing = tc.targetFacing;
+      }
+
+      if (tc.withMeleeDecoy) {
+        decoyEnemy.alive = true;
+        decoyEnemy.hp = 5000;
+        decoyEnemy.maxHp = 5000;
+        decoyEnemy.moveSpeed = 0;
+        decoyEnemy.attackDamage = 0;
+        decoyEnemy.radius = 12;
+        decoyEnemy.pos.x = tc.heroPos.x;
+        decoyEnemy.pos.y = tc.heroPos.y + 70;
+      } else {
+        decoyEnemy.alive = false;
+        decoyEnemy.hp = 0;
+      }
+
+      internal.latestView = harness.world.getReadOnlyWorldView();
+      harness.setHasPointerMoved(tc.castSource === 'keyboard');
+      if (tc.cursorMode === 'on_target') {
+        harness.pointerWorld.x = primaryEnemy.pos.x;
+        harness.pointerWorld.y = primaryEnemy.pos.y;
+      } else if (tc.cursorMode === 'pick_ring_68px') {
+        // 68px offset: outside CLICK_ASSIST_PADDING (46 + 12 = 58px) so targetId is omitted,
+        // inside NIGHTSWALLOW_R_AIM_PICK_RADIUS (80 + 12 = 92px) so R resolver still snaps target.
+        harness.pointerWorld.x = primaryEnemy.pos.x + 68;
+        harness.pointerWorld.y = primaryEnemy.pos.y;
+      } else {
+        // Empty ground 240px east of hero (no living enemy within 80px + radius)
+        harness.pointerWorld.x = tc.heroPos.x + 240;
+        harness.pointerWorld.y = tc.heroPos.y;
+      }
+
+      internal.activeCastPreviewSlot = null;
+      internal.activeCastPreviewTimer = 0;
+      rejected.length = 0;
+      harness.enqueuedCommands.length = 0;
+
+      harness.castSkill('R', tc.castSource);
+
+      // 1. BattleScene rejection + preview + command-enqueue parity
+      if (tc.expectedReject !== null) {
+        expect(rejected).toEqual([{ slot: 'R', reason: tc.expectedReject }]);
+        expect(buildPreview.call(harness.scene)).toBeNull();
+        if (tc.expectedReject === 'root') {
+          expect(harness.enqueuedCommands).toHaveLength(0);
+        }
+      } else {
+        expect(rejected).toEqual([]);
+        expect(buildPreview.call(harness.scene)).not.toBeNull();
+        expect(
+          harness.enqueuedCommands.some((c) => c.type === 'cast_skill' && c.slot === 'R'),
+        ).toBe(true);
+      }
+
+      // 2. Cross-check single-source nightswallow.ts preview model when a target resolves
+      const expectedTarget =
+        tc.castSource === 'hud' && tc.withMeleeDecoy
+          ? decoyEnemy
+          : resolveNightswallowRTarget(
+              liveHero,
+              harness.world.getReadOnlyWorldView().units,
+              harness.pointerWorld,
+              undefined,
+            );
+      if (expectedTarget) {
+        const preview = computeNightswallowRExecuteThreshold(liveHero, expectedTarget);
+        expect(preview.canCast).toBe(tc.expectedSimCast);
+        expect(preview.blockedByRoot).toBe(tc.expectedReject === 'root');
+        expect(preview.blockedByControl).toBe(tc.expectedReject === 'cc');
+      }
+
+      // 3. Live SimWorld.step() execution parity (even if we forcibly enqueue when scene blocked)
+      const hpTarget = tc.castSource === 'hud' && tc.withMeleeDecoy ? decoyEnemy : primaryEnemy;
+      const hpBefore = hpTarget.hp;
+      if (!tc.expectedSimCast && harness.enqueuedCommands.length === 0) {
+        // Prove SimWorld itself ALSO rejects the exact same cast command!
+        harness.world.enqueueCommand({
+          type: 'cast_skill',
+          heroId: liveHero.id,
+          slot: 'R',
+          targetPos: { x: harness.pointerWorld.x, y: harness.pointerWorld.y },
+        });
+      }
+      const stepEvents = harness.world.step();
+      const didCastR = stepEvents.some(
+        (ev) => ev.type === 'skill_cast' && ev.heroId === liveHero.id && ev.slot === 'R',
+      );
+      expect(didCastR).toBe(tc.expectedSimCast);
+
+      if (tc.expectedSimCast) {
+        expect(hpTarget.hp).toBeLessThan(hpBefore - 100);
+        if (tc.expectedInPlace) {
+          expect(liveHero.pos.x).toBeCloseTo(tc.heroPos.x, 1);
+          expect(liveHero.pos.y).toBeCloseTo(tc.heroPos.y, 1);
+        } else {
+          const movedDist = Math.hypot(
+            liveHero.pos.x - tc.heroPos.x,
+            liveHero.pos.y - tc.heroPos.y,
+          );
+          expect(movedDist).toBeGreaterThan(100);
+          // Must remain strictly inside playable map bounds even next to west boundary wall
+          expect(liveHero.pos.x).toBeGreaterThanOrEqual(40 + liveHero.radius - 1);
+          expect(liveHero.pos.x).toBeLessThanOrEqual(1200 - 40 - liveHero.radius + 1);
+        }
+      } else {
+        expect(hpTarget.hp).toBe(hpBefore);
+        expect(liveHero.pos.x).toBeCloseTo(tc.heroPos.x, 1);
+        expect(liveHero.pos.y).toBeCloseTo(tc.heroPos.y, 1);
+      }
+    },
+  );
+
+  it('[Nightswallow-R Parity] matches nightswallow.ts fallback when explicit targetId is out of 380px range but targetPos covers a melee enemy', () => {
+    const harness = createSceneHarness(['nightswallow', 'ironwall', 'starspark'], 20261349);
+    const internal = harness.scene as unknown as Record<string, unknown>;
+    const getRejectReason = internal.getSkillCastRejectReason as (
+      hero: UnitState,
+      slot: SkillSlot,
+      aimMeta?: unknown,
+      view?: SimWorldView,
+      targetId?: number,
+      targetPos?: Vec2,
+    ) => SkillCastRejectReason | null;
+
+    harness.world.enqueueCommand({ type: 'start_wave_early' });
+    let liveEnemies: UnitState[] = [];
+    for (let i = 0; i < 90 && liveEnemies.length < 2; i++) {
+      harness.world.step();
+      const allUnits = (harness.world as unknown as { units: UnitState[] }).units;
+      liveEnemies = allUnits.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+    }
+    const liveUnits = (harness.world as unknown as { units: UnitState[] }).units;
+    const liveHero = liveUnits.find(
+      (u) => u.id === harness.world.getReadOnlyWorldView().playerHeroId,
+    )!;
+    const outOfRangeEnemy = liveEnemies[0];
+    const meleeEnemy = liveEnemies[1];
+    for (let i = 0; i < liveUnits.length; i++) {
+      const u = liveUnits[i];
+      if (u.team === 'enemy' && u.id !== outOfRangeEnemy.id && u.id !== meleeEnemy.id) {
+        u.alive = false;
+        u.hp = 0;
+      } else if (u.kind === 'hero' && u.id !== liveHero.id) {
+        u.pos.x = 1080;
+        u.pos.y = 1650;
+        u.attackDamage = 0;
+      } else if (u.kind === 'tower') {
+        u.attackDamage = 0;
+      }
+    }
+
+    liveHero.level = 6;
+    liveHero.skillRanks = { Q: 2, W: 2, E: 1, R: 1 };
+    liveHero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+    liveHero.mana = liveHero.maxMana;
+    liveHero.pos.x = 600;
+    liveHero.pos.y = 900;
+    liveHero.statuses = [
+      { id: 'fallback-root', kind: 'root', sourceId: 9999, remainingTicks: 180, magnitude: 1 },
+    ];
+
+    outOfRangeEnemy.alive = true;
+    outOfRangeEnemy.hp = 5000;
+    outOfRangeEnemy.maxHp = 5000;
+    outOfRangeEnemy.moveSpeed = 0;
+    outOfRangeEnemy.attackDamage = 0;
+    outOfRangeEnemy.radius = 12;
+    outOfRangeEnemy.pos.x = 600;
+    outOfRangeEnemy.pos.y = 450; // 450px > 380 + 12 (out of R range)
+
+    meleeEnemy.alive = true;
+    meleeEnemy.hp = 5000;
+    meleeEnemy.maxHp = 5000;
+    meleeEnemy.moveSpeed = 0;
+    meleeEnemy.attackDamage = 0;
+    meleeEnemy.radius = 12;
+    meleeEnemy.pos.x = 600;
+    meleeEnemy.pos.y = 830; // 70px <= 78 + 12 (melee reach)
+
+    const view = harness.world.getReadOnlyWorldView();
+    internal.latestView = view;
+    const aimMeta = (internal.activeSkillAimMeta as Record<SkillSlot, unknown>).R;
+    const meleeAimPos: Vec2 = { x: 600, y: 830 };
+
+    // Out-of-range explicit targetId falls back to targetPos (meleeEnemy) in BOTH BattleScene and SimWorld!
+    expect(
+      getRejectReason.call(
+        harness.scene,
+        liveHero,
+        'R',
+        aimMeta,
+        view,
+        outOfRangeEnemy.id,
+        meleeAimPos,
+      ),
+    ).toBeNull();
+
+    const meleeHpBefore = meleeEnemy.hp;
+    harness.world.enqueueCommand({
+      type: 'cast_skill',
+      heroId: liveHero.id,
+      slot: 'R',
+      targetId: outOfRangeEnemy.id,
+      targetPos: meleeAimPos,
+    });
+    const events = harness.world.step();
+    expect(
+      events.some((ev) => ev.type === 'skill_cast' && ev.heroId === liveHero.id && ev.slot === 'R'),
+    ).toBe(true);
+    expect(meleeEnemy.hp).toBeLessThan(meleeHpBefore - 100);
     expect(liveHero.pos.x).toBeCloseTo(600, 1);
     expect(liveHero.pos.y).toBeCloseTo(900, 1);
   });

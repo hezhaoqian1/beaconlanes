@@ -54,7 +54,7 @@ import {
 } from '../sim/core/persistence.ts';
 import { HERO_MAP } from '../data/heroes.ts';
 import { createHeroSystem, type HeroSystem } from '../sim/heroes/hooks.ts';
-import { NIGHTSWALLOW_R_AIM_PICK_RADIUS } from '../sim/heroes/nightswallow.ts';
+import { resolveNightswallowRTarget } from '../sim/heroes/nightswallow.ts';
 import {
   SoundEngine,
   syncBattleMilestoneAudio,
@@ -2179,7 +2179,7 @@ export class BattleScene extends Phaser.Scene {
     if (
       hasRoot &&
       aimMeta.skillId === 'nightswallow_r' &&
-      this.isRootedNightswallowRBlocked(hero, aimMeta, view, targetId, targetPos)
+      this.isRootedNightswallowRBlocked(hero, view, targetId, targetPos)
     ) {
       return 'root';
     }
@@ -2208,7 +2208,6 @@ export class BattleScene extends Phaser.Scene {
 
   private isRootedNightswallowRBlocked(
     hero: UnitState,
-    aimMeta: SkillAimMeta,
     view: SimWorldView | undefined,
     targetId?: EntityId,
     targetPos?: Vec2,
@@ -2218,72 +2217,30 @@ export class BattleScene extends Phaser.Scene {
       return true;
     }
     const attackRange = Number.isFinite(hero.attackRange) ? Math.max(0, hero.attackRange) : 0;
-    const maxRRange = Number.isFinite(aimMeta.range) ? aimMeta.range : 380;
 
-    // 1. Explicit targetId takes precedence when it refers to a valid living hostile unit
-    let resolvedTarget: UnitState | null = null;
-    if (targetId !== undefined) {
-      for (let i = 0; i < units.length; i++) {
-        const u = units[i];
-        if (
-          u.id === targetId &&
-          u.alive &&
-          Number.isFinite(u.hp) &&
-          u.hp > 0 &&
-          u.team !== hero.team
-        ) {
-          resolvedTarget = u;
-          break;
-        }
+    // Explicit cast aim (keyboard cursor or HUD auto-target): delegate target resolution to
+    // Nightswallow's single-source resolver so BattleScene matches castNightswallowSkill('R') 1:1.
+    if (targetId !== undefined || targetPos !== undefined) {
+      const resolvedTarget = resolveNightswallowRTarget(hero, units, targetPos, targetId);
+      if (!resolvedTarget) {
+        return true;
       }
-    }
-
-    // 2. Otherwise resolve via targetPos matching BattleScene unit-target + Nightswallow R cursor pick radius
-    if (
-      resolvedTarget === null &&
-      targetPos !== undefined &&
-      Number.isFinite(targetPos.x) &&
-      Number.isFinite(targetPos.y)
-    ) {
-      const pickRadius = Math.max(CLICK_ASSIST_PADDING, NIGHTSWALLOW_R_AIM_PICK_RADIUS);
-      let bestCursorDist = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < units.length; i++) {
-        const u = units[i];
-        if (!u.alive || !Number.isFinite(u.hp) || u.hp <= 0 || u.team === hero.team) {
-          continue;
-        }
-        const heroDist = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
-        if (heroDist > maxRRange + u.radius + 1e-6) {
-          continue;
-        }
-        const cursorDist = Math.hypot(u.pos.x - targetPos.x, u.pos.y - targetPos.y);
-        if (cursorDist > pickRadius + u.radius) {
-          continue;
-        }
-        if (
-          resolvedTarget === null ||
-          cursorDist < bestCursorDist - 1e-4 ||
-          (Math.abs(cursorDist - bestCursorDist) <= 1e-4 && u.id < resolvedTarget.id)
-        ) {
-          bestCursorDist = cursorDist;
-          resolvedTarget = u;
-        }
-      }
-    }
-
-    if (resolvedTarget !== null) {
       const dist = Math.hypot(resolvedTarget.pos.x - hero.pos.x, resolvedTarget.pos.y - hero.pos.y);
-      return !Number.isFinite(dist) || dist > attackRange + resolvedTarget.radius + 1e-6;
+      const targetRadius = Number.isFinite(resolvedTarget.radius)
+        ? Math.max(0, resolvedTarget.radius)
+        : 0;
+      return !Number.isFinite(dist) || dist > attackRange + targetRadius;
     }
 
-    // 3. No target resolved: reject as 'root' unless a living hostile target already stands within melee reach
+    // Generic availability query (no explicit aim): allowed iff any living hostile stands inside melee reach.
     for (let i = 0; i < units.length; i++) {
       const u = units[i];
       if (!u.alive || !Number.isFinite(u.hp) || u.hp <= 0 || u.team === hero.team) {
         continue;
       }
       const dist = Math.hypot(u.pos.x - hero.pos.x, u.pos.y - hero.pos.y);
-      if (Number.isFinite(dist) && dist <= attackRange + u.radius + 1e-6) {
+      const targetRadius = Number.isFinite(u.radius) ? Math.max(0, u.radius) : 0;
+      if (Number.isFinite(dist) && dist <= attackRange + targetRadius) {
         return false;
       }
     }
