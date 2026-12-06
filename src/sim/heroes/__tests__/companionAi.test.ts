@@ -5764,4 +5764,101 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
       expect(waveWCmd, `${heroId} wave W`).toBeDefined();
     }
   });
+
+  it('Audit R5 BUG-5: Duskbell E and R save threatened towers even when out-counted by harmless lane minions or when tower attackers sit at outer castRange+radius edge', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let rHijackCmd: SimCommand | undefined;
+    let eHijackCmd: SimCommand | undefined;
+    let rEdgeCmd: SimCommand | undefined;
+    let eEdgeCmd: SimCommand | undefined;
+
+    const world = new SimWorld({
+      seed: 20261298,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'duskbell', 'starspark'],
+      companionLanes: ['mid', 'right'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'duskbell' || ctx.world.phase !== 'wave') return;
+          const tower = ctx.world.units.find(
+            (u) => u.alive && u.team === 'ally' && u.kind === 'tower' && u.lane === 'mid' && u.pos.y >= 1000 && u.pos.y <= 1100,
+          );
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (!tower || enemies.length < 5) return;
+          checked = true;
+          for (let i = 5; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          const es = enemies.slice(0, 5).map((u) => ctx.getUnit(u.id)!);
+          for (const e of es) {
+            e.lane = 'mid';
+            e.minionArchetype = 'melee';
+            e.attackRange = 55;
+            e.statuses = [];
+          }
+          // Hero stands 240px north of mid wall tower (1040) -> y = 800 (well south of mid outer tower 620)
+          hero.pos = { x: tower.pos.x, y: tower.pos.y - 240 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+
+          // Case 1 (R hijacked): 3 harmless lane minions 60px north of hero (y = 740, far from both outer 620 & wall 1040) + 2 attackers hammering wall tower (y = 1010, 210px south of hero)
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+          es[0]!.pos = { x: tower.pos.x, y: hero.pos.y - 60 };
+          es[1]!.pos = { x: tower.pos.x - 15, y: hero.pos.y - 50 };
+          es[2]!.pos = { x: tower.pos.x + 15, y: hero.pos.y - 50 };
+          es[3]!.pos = { x: tower.pos.x - 12, y: tower.pos.y - 30 };
+          es[4]!.pos = { x: tower.pos.x + 12, y: tower.pos.y - 30 };
+          rHijackCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'R',
+          );
+
+          // Case 2 (E hijacked): 2 harmless lane minions north + 1 attacker hammering wall tower
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+          es[2]!.alive = false;
+          es[2]!.hp = 0;
+          es[4]!.alive = false;
+          es[4]!.hp = 0;
+          eHijackCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+
+          // Case 3 (Outer edge range): Hero stands 450px north of wall tower (y = 590); 2 attackers hammering wall tower at y = 1010 (420px south -> >360 E range & >380 R range, <= 460 vision & <= range+radius!)
+          hero.pos = { x: tower.pos.x, y: tower.pos.y - 450 };
+          es[0]!.alive = false;
+          es[0]!.hp = 0;
+          es[1]!.alive = false;
+          es[1]!.hp = 0;
+          es[4]!.alive = true;
+          es[4]!.hp = es[4]!.maxHp;
+          es[3]!.pos = { x: tower.pos.x - 12, y: tower.pos.y - 30 };
+          es[4]!.pos = { x: tower.pos.x + 12, y: tower.pos.y - 30 };
+
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+          rEdgeCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'R',
+          );
+
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+          eEdgeCmd = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+        },
+      }),
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 10 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(rHijackCmd, 'R saves tower past 3 harmless minions').toBeDefined();
+    expect(rHijackCmd?.type === 'cast_skill' ? rHijackCmd.targetPos?.y : 0).toBeGreaterThan(950);
+    expect(eHijackCmd, 'E saves tower past 2 harmless minions').toBeDefined();
+    expect(eHijackCmd?.type === 'cast_skill' ? eHijackCmd.targetPos?.y : 0).toBeGreaterThan(950);
+    expect(rEdgeCmd, 'R clamps to castRange for 420px edge tower attackers').toBeDefined();
+    expect(eEdgeCmd, 'E clamps to castRange for 420px edge tower attackers').toBeDefined();
+  });
 });

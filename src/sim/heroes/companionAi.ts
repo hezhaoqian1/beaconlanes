@@ -959,6 +959,10 @@ function decideDuskbellSkill(
   activeChannelerIds: ReadonlySet<EntityId>,
   activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
+  const towerThreatEnemies = nearbyEnemies.filter((e) =>
+    isThreateningStructure(e, allyStructures),
+  );
+
   // 1. E「定音镇魂」：优先打断活跃读条（蚀塔使/唤潮者，豁免留蓝）与压制残血未沉默分裂精英
   if (getReadySkill(hero, 'E')) {
     let priorityInterrupt: UnitState | null = null;
@@ -1007,27 +1011,29 @@ function decideDuskbellSkill(
     }
 
     if (getReadySkill(hero, 'E', 0.1)) {
-      const eCluster = findBestClusterCenter(
+      const rawECluster = findBestClusterCenter(
         hero.pos,
         nearbyEnemies,
         DUSKBELL_E_RANGE,
         DUSKBELL_E_RADIUS,
         true,
       );
-      if (eCluster) {
-        const towerThreatCovered = nearbyEnemies.some(
-          (enemy) =>
-            dist(eCluster.center, enemy.pos) <= DUSKBELL_E_RADIUS + safeUnitRadius(enemy) &&
-            isThreateningStructure(enemy, allyStructures),
-        );
-        if (eCluster.count >= 3 || towerThreatCovered) {
-          return {
-            type: 'cast_skill',
-            heroId: hero.id,
-            slot: 'E',
-            targetPos: eCluster.center,
-          };
-        }
+      const scopedECluster = findScopedThreatCluster(
+        hero.pos,
+        nearbyEnemies,
+        towerThreatEnemies,
+        DUSKBELL_E_RANGE,
+        DUSKBELL_E_RADIUS,
+        rawECluster,
+        1,
+      );
+      if (scopedECluster && (scopedECluster.count >= 3 || scopedECluster.coversThreat)) {
+        return {
+          type: 'cast_skill',
+          heroId: hero.id,
+          slot: 'E',
+          targetPos: scopedECluster.center,
+        };
       }
     }
   }
@@ -1050,19 +1056,28 @@ function decideDuskbellSkill(
         majorDist = d;
       }
     }
-    const rCluster = findBestClusterCenter(
+    const rawRCluster = findBestClusterCenter(
       hero.pos,
       nearbyEnemies,
       DUSKBELL_R_RANGE,
       DUSKBELL_R_RADIUS,
       true,
     );
-    if (rCluster && rCluster.count >= 4) {
+    const scopedRCluster = findScopedThreatCluster(
+      hero.pos,
+      nearbyEnemies,
+      towerThreatEnemies,
+      DUSKBELL_R_RANGE,
+      DUSKBELL_R_RADIUS,
+      rawRCluster,
+      2,
+    );
+    if (rawRCluster && rawRCluster.count >= 4) {
       return {
         type: 'cast_skill',
         heroId: hero.id,
         slot: 'R',
-        targetPos: rCluster.center,
+        targetPos: rawRCluster.center,
       };
     }
     if (majorInR) {
@@ -1073,20 +1088,13 @@ function decideDuskbellSkill(
         targetPos: clampPointToRange(hero.pos, majorInR.pos, DUSKBELL_R_RANGE),
       };
     }
-    if (rCluster && rCluster.count >= 2) {
-      const threateningCluster = nearbyEnemies.some(
-        (enemy) =>
-          dist(rCluster.center, enemy.pos) <= DUSKBELL_R_RADIUS + safeUnitRadius(enemy) &&
-          isThreateningStructure(enemy, allyStructures),
-      );
-      if (threateningCluster) {
-        return {
-          type: 'cast_skill',
-          heroId: hero.id,
-          slot: 'R',
-          targetPos: rCluster.center,
-        };
-      }
+    if (scopedRCluster && scopedRCluster.coversThreat && scopedRCluster.count >= 2) {
+      return {
+        type: 'cast_skill',
+        heroId: hero.id,
+        slot: 'R',
+        targetPos: scopedRCluster.center,
+      };
     }
   }
 
@@ -1471,12 +1479,13 @@ function findScopedThreatCluster(
   castRange: number,
   clusterRadius: number,
   baseCluster: { center: Vec2; count: number } | null,
+  minTotal = 3,
 ): { center: Vec2; count: number; coversThreat: boolean } | null {
   const baseCoversThreat =
     baseCluster !== null &&
     threatTargets.length > 0 &&
     clusterCoversAny(baseCluster.center, clusterRadius, threatTargets);
-  if (baseCluster && baseCluster.count >= 3 && baseCoversThreat) {
+  if (baseCluster && baseCluster.count >= minTotal && baseCoversThreat) {
     return { ...baseCluster, coversThreat: true };
   }
   if (threatTargets.length > 0) {
@@ -1515,7 +1524,7 @@ function findScopedThreatCluster(
           totalCovered += 1;
         }
       }
-      if (totalCovered < 3) {
+      if (totalCovered < minTotal) {
         return;
       }
       const d = dist(heroPos, center);
@@ -1549,7 +1558,7 @@ function findScopedThreatCluster(
           nearCount += 1;
         }
       }
-      if (nearCount >= 3) {
+      if (nearCount >= minTotal) {
         const clampedCentroid = clampPointToRange(
           heroPos,
           { x: sumX / nearCount, y: sumY / nearCount },

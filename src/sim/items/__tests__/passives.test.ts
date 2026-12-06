@@ -84,6 +84,7 @@ import {
   UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
   createItemPassivesRuntimeState,
   onItemPassiveDamageDealt,
+  onItemPassiveTick,
   wrapContextWithItemPassives,
 } from '../passives';
 
@@ -3877,5 +3878,61 @@ describe('Slice 4 Audit P2-1 / P2-5 / P2-6 Regression Suite', () => {
     expect(sEmpty.hasLifelineBastion).toBe(false);
     expect(sEmpty.hasTripleVolley).toBe(false);
     expect(sEmpty.lifelineCooldownRemainingSeconds).toBe(0);
+  });
+
+  it('Audit R5 BUG-2: void_prism queues fallback when stronger mr_shred expires sooner so late-window procs never evaporate (single hero & dual void_prism)', () => {
+    const state = createItemPassivesRuntimeState();
+    const wayweaver = makeHero({ id: 3, heroId: 'wayweaver', items: ['void_prism'] });
+    const starspark = makeHero({ id: 4, heroId: 'starspark', items: ['void_prism'] });
+    const boss = makeUnit({ id: 10, kind: 'boss', hp: 10000, maxHp: 10000, magicResist: 60 });
+    const h = createHarness([wayweaver, starspark, boss]);
+    h.setTick(240);
+
+    // 1) Wayweaver R stronger 25% shred (mag=15) has only 30 ticks remaining; Wayweaver hits Q with void_prism (15% = 9, 180 ticks)
+    boss.statuses.push({
+      id: 'ww_r_shred_25',
+      kind: 'mr_shred',
+      sourceId: wayweaver.id,
+      remainingTicks: 30,
+      magnitude: 15,
+    });
+    onItemPassiveDamageDealt(h.ctx, wayweaver, boss, 120, 'skill', state, { armorPen: 0, magicPen: 0 });
+    // Immediately after hit: MUST NOT extend 25% shred beyond 30 ticks or double-stack
+    let activeShreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeShreds).toHaveLength(1);
+    expect(activeShreds[0]!.magnitude).toBe(15);
+    expect(activeShreds[0]!.remainingTicks).toBe(30);
+
+    // Advance 30 ticks so 25% shred expires -> onItemPassiveTick MUST seamlessly promote void_prism 15% (mag=9) for the remaining 150 ticks!
+    h.advanceTicks(30);
+    onItemPassiveTick(h.ctx, wayweaver, state, 0);
+    activeShreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeShreds).toHaveLength(1);
+    expect(activeShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(activeShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS - 30);
+
+    // 2) Dual-void_prism: Starspark hits with void_prism while Wayweaver's tracked 25% shred has 20 ticks left -> Starspark's 15% takes over cleanly for 160 ticks!
+    boss.statuses.length = 0;
+    state.shatterResistStatusByTarget.clear();
+    h.setTick(500);
+    boss.statuses.push({
+      id: 'ww_r_shred_dual',
+      kind: 'mr_shred',
+      sourceId: wayweaver.id,
+      remainingTicks: 20,
+      magnitude: 15,
+    });
+    state.shatterResistStatusByTarget.set(boss.id, 'ww_r_shred_dual');
+    onItemPassiveDamageDealt(h.ctx, starspark, boss, 90, 'skill', state, { armorPen: 0, magicPen: 0 });
+    expect(boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0)).toHaveLength(1);
+    expect(boss.statuses[0]!.remainingTicks).toBe(20);
+
+    h.advanceTicks(20);
+    onItemPassiveTick(h.ctx, starspark, state, 0);
+    activeShreds = boss.statuses.filter((s) => s.kind === 'mr_shred' && s.remainingTicks > 0);
+    expect(activeShreds).toHaveLength(1);
+    expect(activeShreds[0]!.sourceId).toBe(starspark.id);
+    expect(activeShreds[0]!.magnitude).toBeCloseTo(60 * SHATTER_RESIST_MR_SHRED_RATIO, 5);
+    expect(activeShreds[0]!.remainingTicks).toBe(SHATTER_RESIST_DURATION_TICKS - 20);
   });
 });
