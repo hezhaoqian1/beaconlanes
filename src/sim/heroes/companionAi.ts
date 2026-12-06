@@ -24,7 +24,13 @@ import {
   DUSKBELL_W_RADIUS,
   isUnitInDuskbellQFan,
 } from './duskbell';
-import { LANTERNKEEPER_Q_RADIUS, LANTERNKEEPER_Q_RANGE } from './lanternkeeper';
+import {
+  LANTERNKEEPER_E_HALF_WIDTH,
+  LANTERNKEEPER_E_RANGE,
+  LANTERNKEEPER_Q_RADIUS,
+  LANTERNKEEPER_Q_RANGE,
+} from './lanternkeeper';
+import { STARSPARK_W_HALF_WIDTH, STARSPARK_W_RANGE } from './starspark';
 import {
   WAYWEAVER_E_RANGE,
   WAYWEAVER_Q_RADIUS,
@@ -181,18 +187,17 @@ function isInTwinAltarAssistZone(pos: Vec2): boolean {
 }
 
 /**
- * 双翼星坛跨翼协防/回位时绕开休眠林地夜幕巨兽（兽巢激怒半径 100px）：
+ * 全图休眠夜幕巨兽（第 6/12/18 波，兽巢激怒半径 100px）安全避让方向计算：
  * 若直达线段距任一存活休眠巨兽 <= 120px，则沿 132px 安全圆切线平滑绕开兽巢，绝不直线穿巢误拉。
- * 图一三路/M0（isTwinAltar === false）零改动直通。
+ * 当场上无休眠巨兽（如 1–5 波或 M0）时零改动直通 `directDir`。
  */
-function computeTwinAltarSafeMoveDir(
+function computeBeastSafeMoveDir(
   heroPos: Vec2,
   targetPos: Vec2,
   world: SimWorldView,
-  isTwinAltar: boolean,
 ): Vec2 {
   const directDir = normalize(targetPos.x - heroPos.x, targetPos.y - heroPos.y);
-  if (!isTwinAltar || (directDir.x === 0 && directDir.y === 0)) {
+  if (directDir.x === 0 && directDir.y === 0) {
     return directDir;
   }
   let blockingBeast: UnitState | null = null;
@@ -715,7 +720,8 @@ function computeRetreatDirection(
       },
       world,
     );
-    if (dist(heroPos, safePoint) <= BEACON_SAFE_POINT_STOP_RADIUS) {
+    const safeDist = dist(heroPos, safePoint);
+    if (safeDist <= BEACON_SAFE_POINT_STOP_RADIUS) {
       return zeroVec();
     }
     const toSafePoint = normalize(safePoint.x - heroPos.x, safePoint.y - heroPos.y);
@@ -729,17 +735,21 @@ function computeRetreatDirection(
         toSafePoint.y * 0.7 + awayFromHeroEnemy.y * 0.3,
       );
       if (blended.x !== 0 || blended.y !== 0) {
-        return blended;
+        return computeBeastSafeMoveDir(
+          heroPos,
+          { x: heroPos.x + blended.x * safeDist, y: heroPos.y + blended.y * safeDist },
+          world,
+        );
       }
     }
-    return toSafePoint;
+    return computeBeastSafeMoveDir(heroPos, safePoint, world);
   }
 
   if (distToBeacon <= BEACON_SAFE_STOP_RADIUS) {
     return zeroVec();
   }
 
-  return normalize(beaconPos.x - heroPos.x, beaconPos.y - heroPos.y);
+  return computeBeastSafeMoveDir(heroPos, beaconPos, world);
 }
 
 function computeWindplumePeelDirection(
@@ -1169,12 +1179,12 @@ function decideDuskbellSkill(
 }
 
 function decideWindplumeSkill(
-  ctx: SimContext,
   hero: UnitState,
   primaryTarget: UnitState,
   nearestEnemy: UnitState,
   nearestDist: number,
   nearbyEnemies: readonly UnitState[],
+  rCandidates: readonly UnitState[],
   beaconPos: Vec2,
   activeChannelerIds: ReadonlySet<EntityId>,
 ): SimCommand | null {
@@ -1192,9 +1202,8 @@ function decideWindplumeSkill(
     };
   }
 
-  // 2. R：直线 650 码内有 >= 2 敌军、首领或活跃读条敌人（蚀塔使/唤潮者）时释放穿透巨箭
-  if (getReadySkill(hero, 'R')) {
-    const rCandidates = getLivingHostilesInRadius(ctx, hero.pos, WINDPLUME_R_RANGE, hero.team);
+  // 2. R：直线 650 码内有 >= 2 敌军、首领或活跃读条敌人（蚀塔使/唤潮者）时释放穿透巨箭（严格服从三路栓绳/星坛边界）
+  if (getReadySkill(hero, 'R') && rCandidates.length > 0) {
     const rAnchors = selectClusterAnchors(hero.pos, rCandidates, MAX_CLUSTER_ANCHORS);
     let bestTarget: UnitState | null = null;
     let bestHitsPriority = false;
@@ -1410,15 +1419,117 @@ function findBestClusterCenter(
  * 星火术士随从克制放招：严格遵守 heroes.ts 何时施放/何时留手规则，
  * 不对零散小兵挥霍 E/W/Q 耗空法力或前期直接秒空整波，聚焦 >=4/5 敌聚团、读条打断或首领威胁。
  */
+function clusterCoversAny(
+  center: Vec2,
+  radius: number,
+  targets: readonly UnitState[],
+): boolean {
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i]!;
+    if (dist(center, t.pos) <= radius + safeUnitRadius(t)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findScopedThreatCluster(
+  heroPos: Vec2,
+  enemies: readonly UnitState[],
+  threatTargets: readonly UnitState[],
+  castRange: number,
+  clusterRadius: number,
+  baseCluster: { center: Vec2; count: number } | null,
+): { center: Vec2; count: number; coversThreat: boolean } | null {
+  if (baseCluster && threatTargets.length > 0 && clusterCoversAny(baseCluster.center, clusterRadius, threatTargets)) {
+    return { ...baseCluster, coversThreat: true };
+  }
+  if (threatTargets.length > 0) {
+    const threatCluster = findBestClusterCenter(heroPos, threatTargets, castRange, clusterRadius);
+    if (threatCluster) {
+      let totalCovered = 0;
+      for (let i = 0; i < enemies.length; i += 1) {
+        const e = enemies[i]!;
+        if (dist(threatCluster.center, e.pos) <= clusterRadius + safeUnitRadius(e)) {
+          totalCovered += 1;
+        }
+      }
+      if (totalCovered >= 3) {
+        return { center: threatCluster.center, count: totalCovered, coversThreat: true };
+      }
+    }
+  }
+  return baseCluster ? { ...baseCluster, coversThreat: false } : null;
+}
+
+function findBestLineCorridor(
+  heroPos: Vec2,
+  enemies: readonly UnitState[],
+  range: number,
+  halfWidth: number,
+  priorityIds?: ReadonlySet<EntityId>,
+): { targetPos: Vec2; hits: number; priorityHits: number } | null {
+  const anchors = selectClusterAnchors(heroPos, enemies, MAX_CLUSTER_ANCHORS);
+  let bestTarget: Vec2 | null = null;
+  let bestHits = 0;
+  let bestPriorityHits = 0;
+  let bestDist = Infinity;
+  let bestId = Infinity;
+
+  for (let i = 0; i < anchors.length; i += 1) {
+    const anchor = anchors[i]!;
+    const d = dist(heroPos, anchor.pos);
+    if (d > range + safeUnitRadius(anchor)) continue;
+    const dir = normalize(anchor.pos.x - heroPos.x, anchor.pos.y - heroPos.y);
+    if (dir.x === 0 && dir.y === 0) continue;
+
+    let hits = 0;
+    let priorityHits = 0;
+    for (let j = 0; j < enemies.length; j += 1) {
+      const other = enemies[j]!;
+      const rx = other.pos.x - heroPos.x;
+      const ry = other.pos.y - heroPos.y;
+      const along = rx * dir.x + ry * dir.y;
+      const perp = Math.abs(rx * -dir.y + ry * dir.x);
+      if (along >= 0 && along <= range && perp <= halfWidth + safeUnitRadius(other)) {
+        hits += 1;
+        if (priorityIds?.has(other.id)) {
+          priorityHits += 1;
+        }
+      }
+    }
+    if (hits === 0) continue;
+
+    const better =
+      bestTarget === null ||
+      priorityHits > bestPriorityHits ||
+      (priorityHits === bestPriorityHits && hits > bestHits) ||
+      (priorityHits === bestPriorityHits &&
+        hits === bestHits &&
+        (d < bestDist || (d === bestDist && anchor.id < bestId)));
+    if (better) {
+      bestTarget = { x: anchor.pos.x, y: anchor.pos.y };
+      bestHits = hits;
+      bestPriorityHits = priorityHits;
+      bestDist = d;
+      bestId = anchor.id;
+    }
+  }
+  return bestTarget
+    ? { targetPos: bestTarget, hits: bestHits, priorityHits: bestPriorityHits }
+    : null;
+}
+
 function decideStarsparkSkill(
   hero: UnitState,
   nearbyEnemies: readonly UnitState[],
   allyStructures: readonly UnitState[],
   activeChannelerZones: ReadonlyMap<EntityId, ActiveChannelerZoneInfo>,
 ): SimCommand | null {
-  const towerThreat = nearbyEnemies.some(
+  const towerThreatTargets = nearbyEnemies.filter(
     (e) => isThreateningStructure(e, allyStructures) || isEliteOrBoss(e),
   );
+  const towerThreatIdSet = new Set<EntityId>(towerThreatTargets.map((e) => e.id));
   // 陨星天坠需在读条完成前落地挂眩晕：要求预警区剩余 >= STARSPARK_R_MIN_CHANNEL_ZONE_TICKS (54 tick = 51 落地 + 2 预警余量 + 1 帧序)，
   // 多读条怪同框时确定性优先打断「蚀塔咏唱」，同类别取更近/更小 ID
   let channelerTarget: UnitState | null = null;
@@ -1450,16 +1561,24 @@ function decideStarsparkSkill(
     (e) => (e.kind === 'boss' || e.kind === 'beast') && dist(hero.pos, e.pos) <= 460,
   );
 
-  // 1. R 陨星天坠：优先及时打断可来得及落地的活跃读条怪（读条打断豁免留蓝底线），其次 >=5 敌聚集、>=3 敌攻塔/精英威胁或单体首领/巨兽（保留 28% 法力底线，防止随从星火过度抢清线）
+  // 1. R 陨星天坠：优先及时打断可来得及落地的活跃读条怪（读条打断豁免留蓝底线），其次 >=5 敌聚集、>=3 敌且真实覆盖攻塔/精英威胁或单体首领/巨兽（保留 28% 法力底线，防止随从星火过度抢清线）
   if (getReadySkill(hero, 'R')) {
-    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
+    const rawRCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 460, 210);
+    const scopedRCluster = findScopedThreatCluster(
+      hero.pos,
+      nearbyEnemies,
+      towerThreatTargets,
+      460,
+      210,
+      rawRCluster,
+    );
     if (channelerTarget) {
       if (
-        cluster &&
-        (cluster.count >= 5 || (cluster.count >= 3 && towerThreat)) &&
-        dist(cluster.center, channelerTarget.pos) <= 210 + channelerTarget.radius
+        scopedRCluster &&
+        (scopedRCluster.count >= 5 || (scopedRCluster.count >= 3 && scopedRCluster.coversThreat)) &&
+        dist(scopedRCluster.center, channelerTarget.pos) <= 210 + channelerTarget.radius
       ) {
-        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: scopedRCluster.center };
       }
       return {
         type: 'cast_skill',
@@ -1469,8 +1588,11 @@ function decideStarsparkSkill(
       };
     }
     if (getReadySkill(hero, 'R', 0.28)) {
-      if (cluster && (cluster.count >= 5 || (cluster.count >= 3 && towerThreat))) {
-        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: cluster.center };
+      if (
+        scopedRCluster &&
+        (scopedRCluster.count >= 5 || (scopedRCluster.count >= 3 && scopedRCluster.coversThreat))
+      ) {
+        return { type: 'cast_skill', heroId: hero.id, slot: 'R', targetPos: scopedRCluster.center };
       }
       if (majorTarget) {
         return {
@@ -1491,11 +1613,32 @@ function decideStarsparkSkill(
     }
   }
 
-  // 3. W 炽焰星轨：>= 4 敌聚团或 >= 3 敌压塔/精英威胁，或 380 码内单体首领/巨兽持续灼烧叠层时铺焦土（保留 36% 法力底线防后期连铺）
+  // 3. W 炽焰星轨（400×120 直线焦土）：优先按真实直线走廊识别纵队 >= 4 敌或 >= 3 敌且覆盖压塔/精英，其次按 380/160 预判进圈聚团（严格绑定局部威胁），或 380 码内单体首领/巨兽
   if (getReadySkill(hero, 'W', 0.36)) {
-    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
-    if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: cluster.center };
+    const wCorridor = findBestLineCorridor(
+      hero.pos,
+      nearbyEnemies,
+      STARSPARK_W_RANGE,
+      STARSPARK_W_HALF_WIDTH,
+      towerThreatIdSet,
+    );
+    if (wCorridor && (wCorridor.hits >= 4 || (wCorridor.hits >= 3 && wCorridor.priorityHits > 0))) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: wCorridor.targetPos };
+    }
+    const rawWCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 160);
+    const scopedWCluster = findScopedThreatCluster(
+      hero.pos,
+      nearbyEnemies,
+      towerThreatTargets,
+      380,
+      160,
+      rawWCluster,
+    );
+    if (
+      scopedWCluster &&
+      (scopedWCluster.count >= 4 || (scopedWCluster.count >= 3 && scopedWCluster.coversThreat))
+    ) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'W', targetPos: scopedWCluster.center };
     }
     if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {
       return {
@@ -1507,11 +1650,22 @@ function decideStarsparkSkill(
     }
   }
 
-  // 4. Q 星弧爆裂：>= 4 敌聚团、>= 3 敌贴塔/精英威胁，或 380 码内单体首领/巨兽时投放（留蓝不砸零散小兵）
+  // 4. Q 星弧爆裂：>= 4 敌聚团、>= 3 敌且真实覆盖贴塔/精英威胁，或 380 码内单体首领/巨兽时投放（留蓝不砸零散小兵）
   if (getReadySkill(hero, 'Q', 0.44)) {
-    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 130);
-    if (cluster && (cluster.count >= 4 || (cluster.count >= 3 && towerThreat))) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: cluster.center };
+    const rawQCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 130);
+    const scopedQCluster = findScopedThreatCluster(
+      hero.pos,
+      nearbyEnemies,
+      towerThreatTargets,
+      380,
+      130,
+      rawQCluster,
+    );
+    if (
+      scopedQCluster &&
+      (scopedQCluster.count >= 4 || (scopedQCluster.count >= 3 && scopedQCluster.coversThreat))
+    ) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: scopedQCluster.center };
     }
     if (majorTarget && dist(hero.pos, majorTarget.pos) <= 380) {
       return {
@@ -1677,27 +1831,35 @@ function decideLanternkeeperSkill(
         };
       }
     }
-    const enemyCluster = findBestClusterCenter(hero.pos, nearbyEnemies, 380, 155);
-    const towerThreat = nearbyEnemies.some((e) => isThreateningStructure(e, allyStructures));
-    if (enemyCluster && enemyCluster.count >= 3 && towerThreat) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: enemyCluster.center };
+    const towerThreats = nearbyEnemies.filter((e) => isThreateningStructure(e, allyStructures));
+    const rawEnemyCluster = findBestClusterCenter(hero.pos, nearbyEnemies, LANTERNKEEPER_Q_RANGE, 155);
+    const scopedEnemyCluster = findScopedThreatCluster(
+      hero.pos,
+      nearbyEnemies,
+      towerThreats,
+      LANTERNKEEPER_Q_RANGE,
+      155,
+      rawEnemyCluster,
+    );
+    if (scopedEnemyCluster && scopedEnemyCluster.count >= 3 && scopedEnemyCluster.coversThreat) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'Q', targetPos: scopedEnemyCluster.center };
     }
   }
 
-  // 3. E 引路风灯：>= 3 敌推进或压塔时铺设减速打断通道（压塔单/双敌严格瞄准真实压塔威胁）
+  // 3. E 引路风灯（440×140 直线走廊）：真实走廊内 >= 3 敌推进或命中压塔威胁时铺设减速打断通道
   if (getReadySkill(hero, 'E', 0.25)) {
-    const cluster = findBestClusterCenter(hero.pos, nearbyEnemies, 420, 140);
-    if (cluster && cluster.count >= 3) {
-      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: cluster.center };
-    }
-    const towerThreats = nearbyEnemies.filter(
-      (e) => isThreateningStructure(e, allyStructures) && dist(hero.pos, e.pos) <= 420,
+    const towerThreatIds = new Set<EntityId>(
+      nearbyEnemies.filter((e) => isThreateningStructure(e, allyStructures)).map((e) => e.id),
     );
-    if (towerThreats.length > 0) {
-      const threatCluster = findBestClusterCenter(hero.pos, towerThreats, 420, 140);
-      if (threatCluster) {
-        return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: threatCluster.center };
-      }
+    const corridor = findBestLineCorridor(
+      hero.pos,
+      nearbyEnemies,
+      LANTERNKEEPER_E_RANGE,
+      LANTERNKEEPER_E_HALF_WIDTH,
+      towerThreatIds,
+    );
+    if (corridor && (corridor.hits >= 3 || corridor.priorityHits > 0)) {
+      return { type: 'cast_skill', heroId: hero.id, slot: 'E', targetPos: corridor.targetPos };
     }
   }
 
@@ -3070,6 +3232,29 @@ export function decideCompanionCommands(
     }
   }
 
+  const getWindplumeRCandidates = (): readonly UnitState[] => {
+    if (!getReadySkill(hero, 'R')) {
+      return [];
+    }
+    const rawLongRange = getLivingHostilesInRadius(ctx, hero.pos, WINDPLUME_R_RANGE, hero.team);
+    const filtered = applyThreeLaneLeash
+      ? rawLongRange.filter(matchesThreeLaneLeash)
+      : rawLongRange;
+    if (nearbyEnemies.length === 0) {
+      return filtered;
+    }
+    const seen = new Set<EntityId>(filtered.map((u) => u.id));
+    const combined: UnitState[] = [...filtered];
+    for (let i = 0; i < nearbyEnemies.length; i += 1) {
+      const e = nearbyEnemies[i]!;
+      if (!seen.has(e.id)) {
+        seen.add(e.id);
+        combined.push(e);
+      }
+    }
+    return combined;
+  };
+
   const getTidebreakerRCandidates = (): readonly UnitState[] => {
     if (!getReadySkill(hero, 'R', 0.15)) {
       return [];
@@ -3167,7 +3352,7 @@ export function decideCompanionCommands(
       );
     const retreatDir = safeFromAllEnemies
       ? anchorSafe
-        ? computeTwinAltarSafeMoveDir(hero.pos, anchorPos, world, isTwinAltar)
+        ? computeBeastSafeMoveDir(hero.pos, anchorPos, world)
         : zeroVec()
       : computeRetreatDirection(hero.pos, beaconPos, nearestRawEnemy, world);
     commands.push({ type: 'move', heroId: hero.id, dir: retreatDir });
@@ -3291,7 +3476,7 @@ export function decideCompanionCommands(
         const moveCmd: SimCommand = {
           type: 'move',
           heroId: hero.id,
-          dir: computeTwinAltarSafeMoveDir(hero.pos, urgentThreat.pos, world, isTwinAltar),
+          dir: computeBeastSafeMoveDir(hero.pos, urgentThreat.pos, world),
         };
         return oocSkillCmd ? [moveCmd, oocSkillCmd] : [moveCmd];
       }
@@ -3326,7 +3511,7 @@ export function decideCompanionCommands(
       const moveCmd: SimCommand = {
         type: 'move',
         heroId: hero.id,
-        dir: computeTwinAltarSafeMoveDir(hero.pos, leakedBackliner.pos, world, isTwinAltar),
+        dir: computeBeastSafeMoveDir(hero.pos, leakedBackliner.pos, world),
       };
       return oocSkillCmd ? [moveCmd, oocSkillCmd] : [moveCmd];
     }
@@ -3336,7 +3521,7 @@ export function decideCompanionCommands(
         : {
             type: 'move',
             heroId: hero.id,
-            dir: computeTwinAltarSafeMoveDir(hero.pos, anchorPos, world, isTwinAltar),
+            dir: computeBeastSafeMoveDir(hero.pos, anchorPos, world),
           };
     return oocSkillCmd ? [anchorMoveCmd, oocSkillCmd] : [anchorMoveCmd];
   }
@@ -3352,7 +3537,12 @@ export function decideCompanionCommands(
   if (hero.attackRange > RANGED_ATTACK_THRESHOLD) {
     // 远程/射手/法师/辅助风筝走位
     if (nearestDist < hero.attackRange * RANGED_KITE_RATIO) {
-      const kiteDir = computeWindplumePeelDirection(hero.pos, nearestEnemy, beaconPos);
+      const rawKiteDir = computeWindplumePeelDirection(hero.pos, nearestEnemy, beaconPos);
+      const kiteDir = computeBeastSafeMoveDir(
+        hero.pos,
+        { x: hero.pos.x + rawKiteDir.x * 180, y: hero.pos.y + rawKiteDir.y * 180 },
+        world,
+      );
       commands.push({ type: 'move', heroId: hero.id, dir: kiteDir });
       if (targetDist <= attackReach) {
         commands.push({
@@ -3366,7 +3556,7 @@ export function decideCompanionCommands(
       commands.push({
         type: 'move',
         heroId: hero.id,
-        dir: computeTwinAltarSafeMoveDir(hero.pos, primaryTarget.pos, world, isTwinAltar),
+        dir: computeBeastSafeMoveDir(hero.pos, primaryTarget.pos, world),
       });
       if (targetDist <= attackReach) {
         commands.push({
@@ -3392,7 +3582,7 @@ export function decideCompanionCommands(
       commands.push({
         type: 'move',
         heroId: hero.id,
-        dir: computeTwinAltarSafeMoveDir(hero.pos, primaryTarget.pos, world, isTwinAltar),
+        dir: computeBeastSafeMoveDir(hero.pos, primaryTarget.pos, world),
       });
     } else {
       commands.push({ type: 'move', heroId: hero.id, dir: zeroVec() });
@@ -3434,12 +3624,12 @@ export function decideCompanionCommands(
       );
     } else if (hero.heroId === 'windplume') {
       skillCmd = decideWindplumeSkill(
-        ctx,
         hero,
         primaryTarget,
         nearestEnemy,
         nearestDist,
         nearbyEnemies,
+        getWindplumeRCandidates(),
         beaconPos,
         activeChannelerIds,
       );

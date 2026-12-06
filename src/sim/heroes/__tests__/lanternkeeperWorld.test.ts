@@ -8,7 +8,7 @@ import {
 import { computeWorldDigest, runReplay } from '../../core/replay';
 import { SimWorld } from '../../core/world';
 import { createHeroSystem } from '../hooks';
-import { getXpToNextLevel } from '../leveling';
+import { getXpToNextLevel, syncHeroUnitStats } from '../leveling';
 import { HERO_LIST, getHeroDefinition } from '../../../data/heroes';
 import { toContractHeroDefinition } from '../../../data/contractsAdapter';
 import {
@@ -495,5 +495,96 @@ describe('Lanternkeeper (灯语者) real SimWorld M1 integration', () => {
         expect(unit!.radius).toBe(getHeroDefinition(hid).baseStats.radius);
       }
     }
+  });
+
+  it('Audit R2-P1-1: Lanternkeeper passive light-mote (sourceKind=skill) triggers void_prism MR shred while +8% mark amp remains guarded from item passives', () => {
+    const sys = createHeroSystem();
+    let tested = false;
+    let mrShredAfterLkBasic: { magnitude: number; remainingTicks: number; sourceId: number } | undefined;
+    let damageEventsOnFirstHit: Array<{ damageType: string; amount: number }> = [];
+    let allyMrShredAfterMarkedBasic: { magnitude: number; remainingTicks: number } | undefined;
+
+    const world = new SimWorld({
+      seed: 20261271,
+      mode: 'standard_three_lane',
+      heroIds: ['lanternkeeper', 'ironwall', 'windplume'],
+      hooks: {
+        ...sys.hooks,
+        onHeroTick(ctx, hero) {
+          if (!tested && hero.isPlayer && hero.heroId === 'lanternkeeper' && ctx.world.phase === 'wave') {
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            const allySnap = ctx.world.units.find((u) => u.alive && u.heroId === 'ironwall');
+            if (enemies.length >= 2 && allySnap) {
+              const e1 = ctx.getUnit(enemies[0]!.id);
+              const e2 = ctx.getUnit(enemies[1]!.id);
+              const ally = ctx.getUnit(allySnap.id);
+              if (e1 && e2 && ally) {
+                tested = true;
+                hero.level = 12;
+                hero.items = ['void_prism'];
+                syncHeroUnitStats(hero);
+                hero.mana = hero.maxMana;
+                hero.skillCooldownTicks = { Q: 0, W: 0, E: 0, R: 0 };
+                // Shield self with W to arm「守望余辉」enhanced light-mote attack
+                sys.hooks.onHeroSkillCast?.(ctx, hero, 'W', hero.pos, hero.id);
+                e1.statuses = [];
+                e1.magicResist = 60;
+                e1.maxHp = 2000;
+                e1.hp = 2000;
+
+                // 1) Lanternkeeper basic attack -> triggers light-mote (sourceKind='skill') -> MUST trigger void_prism 15% (9) MR shred, WITHOUT self-triggering +8% true mark amp on first hit!
+                const hpBefore = e1.hp;
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: e1.id,
+                  amount: 40,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                const mrShred = e1.statuses.find((s) => s.kind === 'mr_shred' && s.sourceId === hero.id);
+                mrShredAfterLkBasic = mrShred
+                  ? { magnitude: mrShred.magnitude, remainingTicks: mrShred.remainingTicks, sourceId: mrShred.sourceId }
+                  : undefined;
+                damageEventsOnFirstHit = [{ damageType: 'total', amount: hpBefore - e1.hp }];
+
+                // 2) Ally wearing void_prism basic-attacks a pre-marked enemy -> +8% mark amp (sourceKind='other') MUST NOT trigger void_prism!
+                ally.items = ['void_prism'];
+                syncHeroUnitStats(ally);
+                e2.statuses = [
+                  { id: 'lk_mark', kind: 'mark', sourceId: hero.id, remainingTicks: 240, magnitude: 1 },
+                ];
+                e2.magicResist = 60;
+                e2.maxHp = 2000;
+                e2.hp = 2000;
+                ctx.applyDamage({
+                  sourceId: ally.id,
+                  targetId: e2.id,
+                  amount: 50,
+                  damageType: 'physical',
+                  sourceKind: 'basic_attack',
+                });
+                const allyShred = e2.statuses.find((s) => s.kind === 'mr_shred');
+                allyMrShredAfterMarkedBasic = allyShred
+                  ? { magnitude: allyShred.magnitude, remainingTicks: allyShred.remainingTicks }
+                  : undefined;
+              }
+            }
+          }
+          return sys.hooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !tested; i += 1) {
+      world.step();
+    }
+
+    expect(tested).toBe(true);
+    expect(damageEventsOnFirstHit[0]!.amount).toBeGreaterThan(40);
+    expect(mrShredAfterLkBasic).toBeDefined();
+    expect(mrShredAfterLkBasic!.magnitude).toBeCloseTo(9, 4);
+    expect(mrShredAfterLkBasic!.remainingTicks).toBe(180);
+    expect(allyMrShredAfterMarkedBasic).toBeUndefined();
   });
 });

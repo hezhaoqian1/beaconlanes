@@ -4971,4 +4971,308 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(p15SilencedHealerE).toBeUndefined();
     expect(p15UnsilencedHealerE).toBeDefined();
   });
+
+  it('Audit R2-P1-2: Windplume R (650px) obeys three-lane leash and refuses cross-lane casts while still firing down own lane', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let crossLaneR: SimCommand | undefined;
+    let sameLaneR: SimCommand | undefined;
+
+    const world = new SimWorld({
+      seed: 20261272,
+      mode: 'standard_three_lane',
+      heroIds: ['ironwall', 'windplume', 'lanternkeeper'],
+      companionLanes: ['right', 'left'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'windplume' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 2) return;
+          checked = true;
+          for (let i = 2; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          hero.pos = { x: 1008, y: 480 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+
+          // 1) Pressured right lane (enemy at 1008, 560) + channeling Spire-Hexer in MID lane (600, 305, dist 444 <= 650) -> MUST NOT cross-lane R!
+          const rightPush = ctx.getUnit(enemies[0]!.id)!;
+          rightPush.lane = 'right';
+          rightPush.pos = { x: 1008, y: 560 };
+          const midHexer = ctx.getUnit(enemies[1]!.id)!;
+          midHexer.lane = 'mid';
+          midHexer.name = '夜潮蚀塔使';
+          midHexer.minionArchetype = 'healer';
+          midHexer.pos = { x: 600, y: 305 };
+          ctx.spawnZone({
+            team: 'enemy',
+            sourceId: midHexer.id,
+            pos: { x: 600, y: 305 },
+            radius: 75,
+            remainingTicks: 120,
+            totalTicks: 120,
+            color: 0xff3b5c,
+            isDangerToPlayer: true,
+            label: '蚀塔咏唱',
+          });
+          crossLaneR = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'R',
+          );
+
+          // 2) Move the channeling Spire-Hexer onto Windplume's OWN right lane (1008, 305) -> MUST fire R!
+          midHexer.lane = 'right';
+          midHexer.pos = { x: 1008, y: 305 };
+          sameLaneR = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'R',
+          );
+        },
+      }),
+    });
+
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(crossLaneR).toBeUndefined();
+    expect(sameLaneR).toBeDefined();
+  });
+
+  it('Audit R2-P1-3: retreating side-lane companion in three_lane steers around dormant Wave 6 Woodland Night Beast (>100px) without waking it', () => {
+    const sys = createHeroSystem();
+    let scenarioStarted = false;
+    let ticksRun = 0;
+    let beastId = -1;
+    let beastOrigin: { x: number; y: number } | null = null;
+    let minHeroDistToBeast = Infinity;
+    let maxBeastDisplacement = 0;
+    let retreatHeroId = -1;
+    let pursuerId = -1;
+
+    const baseHooks = createCompanionHooks(sys, {
+      companionStartLevel: 6,
+      onCompanionTickBeforeAi(ctx, hero) {
+        if (hero.heroId !== 'windplume') return;
+        if (!scenarioStarted && ctx.world.wave >= 6 && ctx.world.phase === 'wave') {
+          const beast = ctx.world.units.find((u) => u.alive && u.kind === 'beast');
+          const enemies = ctx.world.units.filter(
+            (u) => u.alive && u.team === 'enemy' && u.kind === 'minion',
+          );
+          if (!beast || enemies.length < 1) return;
+          scenarioStarted = true;
+          beastId = beast.id;
+          beastOrigin = { x: beast.pos.x, y: beast.pos.y };
+          retreatHeroId = hero.id;
+          const isWest = beast.pos.x < 600;
+          const startX = isWest ? 240 : 960;
+
+          // Keep player & other companion far out of beast lair
+          const player = ctx.getUnit(ctx.world.playerHeroId);
+          if (player) player.pos = { x: 600, y: 1580 };
+          for (const u of ctx.world.units) {
+            if (u.alive && u.team === 'enemy' && u.kind === 'minion' && u.id !== enemies[0]!.id) {
+              const live = ctx.getUnit(u.id);
+              if (live) {
+                live.alive = false;
+                live.hp = 0;
+              }
+            }
+          }
+          const pursuer = ctx.getUnit(enemies[0]!.id)!;
+          pursuerId = pursuer.id;
+          pursuer.lane = isWest ? 'left' : 'right';
+          pursuer.pos = { x: startX, y: 290 };
+          pursuer.moveSpeed = 0;
+          pursuer.maxHp = 50000;
+          pursuer.hp = 50000;
+          hero.pos = { x: startX, y: 620 };
+          hero.hp = Math.floor(hero.maxHp * 0.2);
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 999 };
+          return;
+        }
+
+        if (scenarioStarted && ticksRun < 180) {
+          // Keep hero below 28% retreat threshold & keep a pursuer behind her so she continuously retreats toward Beacon past west_grove
+          hero.hp = Math.min(hero.hp, Math.floor(hero.maxHp * 0.2));
+          const pursuer = ctx.getUnit(pursuerId);
+          if (pursuer && pursuer.alive) {
+            pursuer.pos = { x: hero.pos.x, y: Math.max(260, hero.pos.y - 310) };
+          }
+          const beast = ctx.getUnit(beastId);
+          if (beast && beastOrigin) {
+            minHeroDistToBeast = Math.min(minHeroDistToBeast, dist(hero.pos, beast.pos));
+            maxBeastDisplacement = Math.max(maxBeastDisplacement, dist(beast.pos, beastOrigin));
+          }
+          ticksRun += 1;
+        }
+      },
+    });
+    const world = new SimWorld({
+      seed: 20261273,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...baseHooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          return baseHooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+
+    for (let i = 0; i < 200 * SIM_TICK_RATE && (!scenarioStarted || ticksRun < 180); i += 1) {
+      const view = world.getReadOnlyWorldView();
+      if (view.phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      world.step();
+    }
+    expect(retreatHeroId).toBeGreaterThan(-1);
+    expect(scenarioStarted).toBe(true);
+    expect(ticksRun).toBe(180);
+    expect(minHeroDistToBeast).toBeGreaterThan(100);
+    expect(maxBeastDisplacement).toBeLessThanOrEqual(1);
+  });
+
+  it('Audit R2-P2-1: scopes Starspark/Lanternkeeper towerThreat to actual cluster and aligns Starspark W & Lanternkeeper E straight corridor geometry', () => {
+    // 1) Starspark: scoped towerThreat on R (must NOT cast R at 3 harmless northern minions ignoring tower-attacking elite) + 4-enemy column triggers 400x120 W
+    const spSys = createHeroSystem();
+    let spChecked = false;
+    let spLeakedR: SimCommand | undefined;
+    let spColumnW: SimCommand | undefined;
+    const spWorld = new SimWorld({
+      seed: 20261274,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'starspark'],
+      hooks: createCompanionHooks(spSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (spChecked || hero.heroId !== 'starspark' || ctx.world.phase !== 'wave') return;
+          const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (!tower || enemies.length < 4) return;
+          spChecked = true;
+          for (let i = 4; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          hero.pos = { x: tower.pos.x, y: tower.pos.y - 120 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          const e1 = ctx.getUnit(enemies[1]!.id)!;
+          const e2 = ctx.getUnit(enemies[2]!.id)!;
+          const e3 = ctx.getUnit(enemies[3]!.id)!;
+
+          // 1a) 1 elite attacking tower south (y = tower.y - 20) + 3 harmless normal minions 410px north -> MUST NOT fire R at the 3 harmless minions!
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+          e0.minionArchetype = 'elite';
+          e0.pos = { x: tower.pos.x, y: tower.pos.y - 20 };
+          e1.minionArchetype = 'melee';
+          e1.pos = { x: tower.pos.x, y: hero.pos.y - 310 };
+          e2.minionArchetype = 'melee';
+          e2.pos = { x: tower.pos.x - 15, y: hero.pos.y - 300 };
+          e3.minionArchetype = 'melee';
+          e3.pos = { x: tower.pos.x + 15, y: hero.pos.y - 300 };
+          spLeakedR = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'R',
+          );
+
+          // 1b) 4 normal minions in a straight vertical column inside 400x120 W corridor (60, 160, 260, 360px north) -> MUST cast W!
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+          e0.minionArchetype = 'melee';
+          e0.pos = { x: hero.pos.x, y: hero.pos.y - 60 };
+          e1.pos = { x: hero.pos.x, y: hero.pos.y - 160 };
+          e2.pos = { x: hero.pos.x, y: hero.pos.y - 260 };
+          e3.pos = { x: hero.pos.x, y: hero.pos.y - 360 };
+          spColumnW = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'W',
+          );
+        },
+      }),
+    });
+    spWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !spChecked; i += 1) spWorld.step();
+    expect(spChecked).toBe(true);
+    expect(spLeakedR).toBeUndefined();
+    expect(spColumnW).toBeDefined();
+
+    // 2) Lanternkeeper: horizontal spread 220px wide (perp 110px > E half-width 70+16) MUST NOT waste 440x140 E!
+    const lkSys = createHeroSystem();
+    let lkChecked = false;
+    let lkWideSpreadE: SimCommand | undefined;
+    let lkColumnE: SimCommand | undefined;
+    const lkWorld = new SimWorld({
+      seed: 20261275,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'lanternkeeper'],
+      hooks: createCompanionHooks(lkSys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (lkChecked || hero.heroId !== 'lanternkeeper' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 3) return;
+          lkChecked = true;
+          for (let i = 3; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          hero.pos = { x: 600, y: 1020 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          const e1 = ctx.getUnit(enemies[1]!.id)!;
+          const e2 = ctx.getUnit(enemies[2]!.id)!;
+
+          // 2a) Horizontal spread +-110px at y=760 -> only 1 hit per E corridor -> MUST hold E!
+          e0.pos = { x: 490, y: 760 };
+          e1.pos = { x: 600, y: 760 };
+          e2.pos = { x: 710, y: 760 };
+          lkWideSpreadE = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+
+          // 2b) Straight vertical column (100, 220, 340px north) -> all 3 inside 440x140 E corridor -> MUST cast E!
+          e0.pos = { x: 600, y: 920 };
+          e1.pos = { x: 600, y: 800 };
+          e2.pos = { x: 600, y: 680 };
+          lkColumnE = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'E',
+          );
+        },
+      }),
+    });
+    lkWorld.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !lkChecked; i += 1) lkWorld.step();
+    expect(lkChecked).toBe(true);
+    expect(lkWideSpreadE).toBeUndefined();
+    expect(lkColumnE).toBeDefined();
+  });
 });

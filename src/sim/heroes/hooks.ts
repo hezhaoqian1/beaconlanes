@@ -849,6 +849,7 @@ export function createHeroSystem(): HeroSystem {
           : 1;
         lanternAmpDepth += 1;
         internalSkillOrProcDepth += 1;
+        itemProcDepth += 1;
         try {
           ctx.applyDamage({
             sourceId: hero.id,
@@ -859,6 +860,7 @@ export function createHeroSystem(): HeroSystem {
             originPos: { x: hero.pos.x, y: hero.pos.y },
           });
         } finally {
+          itemProcDepth -= 1;
           internalSkillOrProcDepth -= 1;
           lanternAmpDepth -= 1;
         }
@@ -868,7 +870,6 @@ export function createHeroSystem(): HeroSystem {
       // claims ambush_edge (6s CD) rather than a micro armor-pen delta or sub-proc, while guarded against recursion.
       if (
         itemProcDepth === 0 &&
-        lanternAmpDepth === 0 &&
         target.team !== hero.team &&
         hasAnyRuntimeItemPassive(hero)
       ) {
