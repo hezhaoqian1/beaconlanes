@@ -539,28 +539,45 @@ export function updateOnboardingFromWorld(
   }
 }
 
+const EMPTY_STEPS: readonly OnboardingStepViewModel[] = Object.freeze([]);
+const HIDDEN_CARD_SINGLETONS: readonly OnboardingCardViewModel[] = (() => {
+  const out: OnboardingCardViewModel[] = [];
+  for (let stage = 1; stage <= 4; stage++) {
+    for (let collapsed = 0; collapsed <= 1; collapsed++) {
+      for (let completedAll = 0; completedAll <= 1; completedAll++) {
+        out.push(
+          Object.freeze({
+            visible: false,
+            collapsed: collapsed === 1,
+            completedAll: completedAll === 1,
+            stageWave: stage as 1 | 2 | 3 | 4,
+            badge: '',
+            title: '',
+            subtitle: null,
+            progressText: '',
+            steps: EMPTY_STEPS,
+            ctaLabel: null,
+            ctaAction: null,
+            ctaLane: null,
+            spotlight: null,
+            spotlightLane: null,
+            worldCue: null,
+          }),
+        );
+      }
+    }
+  }
+  return Object.freeze(out);
+})();
+
 function makeHiddenCard(
   state: OnboardingGuideState,
   stageWave: 1 | 2 | 3 | 4,
   completedAll: boolean,
 ): OnboardingCardViewModel {
-  return {
-    visible: false,
-    collapsed: state.collapsed,
-    completedAll,
-    stageWave,
-    badge: '',
-    title: '',
-    subtitle: null,
-    progressText: '',
-    steps: [],
-    ctaLabel: null,
-    ctaAction: null,
-    ctaLane: null,
-    spotlight: null,
-    spotlightLane: null,
-    worldCue: null,
-  };
+  const idx =
+    (stageWave - 1) * 4 + (state.collapsed ? 2 : 0) + (completedAll ? 1 : 0);
+  return HIDDEN_CARD_SINGLETONS[idx];
 }
 
 export function evaluateOnboardingCard(
@@ -570,6 +587,7 @@ export function evaluateOnboardingCard(
   hasDamagedTower = false,
   repairCost = 60,
   damagedTowerPos: Readonly<Vec2> | null = null,
+  repairHeal = 350,
 ): OnboardingCardViewModel {
   const clampedStage = (view.wave >= 4 ? 4 : Math.max(1, Math.min(3, view.wave))) as 1 | 2 | 3 | 4;
   if (state.dismissed || view.phase === 'victory' || view.phase === 'defeat') {
@@ -800,7 +818,7 @@ export function evaluateOnboardingCard(
       stageWave: 2,
       badge: '2/3 · 修塔',
       title: '塔掉血 · 按 H 或点修塔',
-      subtitle: '每次 +350 耐久 · 按 H / 点右上修塔 / B 营市',
+      subtitle: `每次 +${Math.max(1, Math.round(Number.isFinite(repairHeal) ? repairHeal : 350))} 耐久 · 按 H / 点右上修塔 / B 营市`,
       progressText: '1 / 1',
       steps: [
         {

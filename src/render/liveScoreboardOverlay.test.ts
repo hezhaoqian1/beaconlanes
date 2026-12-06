@@ -3533,4 +3533,39 @@ describe('In-Match Live Tactical Scoreboard (liveScoreboardOverlay)', () => {
       }
     });
   });
+
+  it('[Render-Audit #6] aligns tower low-HP red threshold to <=30% (28% renders is-low, not is-mid)', () => {
+    const world = new SimWorld({
+      seed: 20261299,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['ironwall', 'windplume', 'starspark'],
+    });
+    const baseView = world.getWorldView();
+    const report = world.getMatchSummary();
+    const view28Pct = {
+      ...baseView,
+      units: baseView.units.map((u) =>
+        u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer'
+          ? { ...u, hp: 280, maxHp: 1000 }
+          : u,
+      ),
+    };
+
+    withFakeDom(({ body }) => {
+      const overlay = new LiveScoreboardOverlay({}, { container: body as unknown as HTMLElement });
+      try {
+        overlay.setOpen(true);
+        overlay.update(view28Pct, report, null);
+        const midOuterNode = body
+          .findAll((el) => el.classList.contains('bl-sb-tier'))
+          .find((el) => el.findFirst((c) => c.classList.contains('bl-sb-tier-val'))?.textContent === '28%')!;
+        expect(midOuterNode).not.toBeNull();
+        expect(midOuterNode.classList.contains('is-low')).toBe(true);
+        expect(midOuterNode.classList.contains('is-mid')).toBe(false);
+      } finally {
+        overlay.destroy();
+      }
+    });
+  });
 });

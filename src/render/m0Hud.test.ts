@@ -2589,3 +2589,175 @@ describe('M0Hud Settlement Modal: 6-Slot Hero Items, Damage Share & Active Doctr
     });
   });
 });
+
+describe('M0Hud Quality Audit Regressions (repro-first)', () => {
+  it('[Render-Audit #1] reflects non-zero Altar progress on empty ring & pushback and drops W2-start copy after Wave 1', () => {
+    const baseView = createWaveWorldView('ironwall');
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      const altarChip = body.findFirst((el) => el.classList.contains('bl-hud-altar-chip'))!;
+      const altarLabel = altarChip.children[0];
+      const altarMeta = body.findFirst((el) => el.classList.contains('bl-hud-altar-meta'))!;
+      expect(altarMeta).not.toBeNull();
+
+      // W1 prep: inactive altar genuinely announces W2 activation
+      hud.update({ ...baseView, wave: 1, phase: 'prep' }, []);
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: false,
+        control: 0,
+        owner: 'neutral',
+        contested: false,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 0,
+        allyHeroesInside: 0,
+        enemiesInside: 0,
+        allyCaptures: 0,
+        enemyCaptures: 0,
+      });
+      expect(altarMeta.textContent).toBe('W2 开启争夺');
+
+      // Path A: Empty ring holding -90% enemy progress must NOT falsely show '中立 0%'
+      hud.update({ ...baseView, wave: 3, phase: 'wave' }, []);
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: true,
+        control: -90,
+        owner: 'neutral',
+        contested: false,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 0,
+        allyHeroesInside: 0,
+        enemiesInside: 0,
+        allyCaptures: 0,
+        enemyCaptures: 0,
+      });
+      expect(altarMeta.textContent).toContain('90%');
+      expect(altarMeta.textContent).not.toBe('中立 0%');
+
+      // Path B: Ally hero pushing back enemy -80% progress must NOT falsely show '中立 0%'
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: true,
+        control: -80,
+        owner: 'neutral',
+        contested: false,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 0,
+        allyHeroesInside: 1,
+        enemiesInside: 0,
+        allyCaptures: 0,
+        enemyCaptures: 0,
+      });
+      expect(altarMeta.textContent).toContain('80%');
+      expect(altarMeta.textContent).not.toBe('中立 0%');
+      expect(altarLabel.textContent).not.toBe('');
+
+      // Path C: Wave 10 prep with inactive neutral altar must NOT show stale 'W2 开启争夺'
+      hud.update({ ...baseView, wave: 10, phase: 'prep' }, []);
+      hud.setAltarView({
+        pos: { x: 600, y: 820 },
+        radius: 135,
+        active: false,
+        control: 0,
+        owner: 'neutral',
+        contested: false,
+        buffRemainingTicks: 0,
+        buffTotalTicks: 0,
+        allyHeroesInside: 0,
+        enemiesInside: 0,
+        allyCaptures: 0,
+        enemyCaptures: 0,
+      });
+      expect(altarMeta.textContent).not.toBe('W2 开启争夺');
+
+      hud.destroy();
+    });
+  });
+
+  it('[Render-Audit #3 & #4] skips steady-state lane-pill/edge-alert classList.toggle writes and reuses cached minimap projection', () => {
+    const baseView = createWaveWorldView('ironwall');
+    const viewport = { x: 0, y: 0, width: 1280, height: 720 };
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      // Warmup frame
+      hud.update(baseView, [], viewport);
+
+      const projBefore = (hud as unknown as { lastMinimapProjection: unknown })
+        .lastMinimapProjection;
+      const lanePills = body.findAll((el) => el.classList.contains('bl-hud-lane-pill'));
+      const edgeAlerts = body.findAll((el) => el.classList.contains('bl-hud-edge-alert'));
+      expect(lanePills).toHaveLength(3);
+      expect(edgeAlerts).toHaveLength(3);
+
+      const baselineWrites = [
+        ...lanePills.map((el) => el.classList.writes),
+        ...edgeAlerts.map((el) => el.classList.writes),
+      ];
+
+      // Steady-state frame with identical view & map dimensions
+      hud.update(baseView, [], viewport);
+
+      const afterWrites = [
+        ...lanePills.map((el) => el.classList.writes),
+        ...edgeAlerts.map((el) => el.classList.writes),
+      ];
+      expect(afterWrites).toEqual(baselineWrites);
+
+      const projAfter = (hud as unknown as { lastMinimapProjection: unknown })
+        .lastMinimapProjection;
+      expect(projAfter).toBe(projBefore);
+
+      hud.destroy();
+    });
+  });
+
+  it('[Render-Audit #5 & #7] shows +22% move speed in beast_buff status tooltip and propagates fragile_fortress +455 repairHeal into W2 onboarding card', () => {
+    const baseView = createWaveWorldView('ironwall');
+    withFakeDom(({ body }) => {
+      const hud = createTestHud(body);
+      hud.setTowerRepairProfile(35, 455);
+
+      const damagedTowerView: SimWorldView = {
+        ...withPlayerHeroPatch(baseView, {
+          statuses: [makeStatus('beast-live', 'beast_buff', SIM_TICK_RATE * 30, 0.22)],
+        }),
+        wave: 2,
+        phase: 'wave',
+        units: baseView.units.map((u) => {
+          if (u.id === baseView.playerHeroId) {
+            return {
+              ...u,
+              statuses: [makeStatus('beast-live', 'beast_buff', SIM_TICK_RATE * 30, 0.22)],
+            };
+          }
+          if (u.kind === 'tower' && u.lane === 'mid' && u.towerTier === 'outer') {
+            return { ...u, hp: Math.max(100, u.maxHp - 240) };
+          }
+          return u;
+        }),
+      };
+
+      hud.update(damagedTowerView, []);
+
+      // #5: beast_buff tooltip matches BEAST_BUFF_MAGNITUDE (+22% AS & +22% MS, never stale +10%)
+      const beastPill = body.findFirst(
+        (el) => el.classList.contains('bl-hud-status-pill') && el.dataset.kind === 'beast_buff',
+      )!;
+      expect(beastPill).not.toBeNull();
+      expect(beastPill.title).toContain('移速 +22%');
+      expect(beastPill.title).not.toContain('移速 +10%');
+
+      // #7: W2 repair onboarding card reflects fragile_fortress +455 durability instead of hardcoded +350
+      const onboardSub = body.findFirst((el) => el.classList.contains('bl-hud-onboarding-sub'))!;
+      expect(onboardSub).not.toBeNull();
+      expect(onboardSub.textContent).toContain('+455 耐久');
+      expect(onboardSub.textContent).not.toContain('+350 耐久');
+
+      hud.destroy();
+    });
+  });
+});

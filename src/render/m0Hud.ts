@@ -64,6 +64,10 @@ import {
   BLOOD_TIDE_HP_THRESHOLD,
 } from '../sim/items/stats.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
+import {
+  BEAST_BUFF_DAMAGE_MULT,
+  BEAST_BUFF_MAGNITUDE,
+} from '../sim/core/beasts.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
   DEFAULT_DIFFICULTY,
@@ -478,6 +482,9 @@ interface PlayerStatusMeta {
   readonly toneClass: 'is-debuff-cc' | 'is-debuff' | 'is-buff-gold' | 'is-buff-emerald' | 'is-buff-cyan';
 }
 
+const BEAST_BUFF_DMG_PCT = Math.round((BEAST_BUFF_DAMAGE_MULT - 1) * 100);
+const BEAST_BUFF_STAT_PCT = Math.round(BEAST_BUFF_MAGNITUDE * 100);
+
 const PLAYER_STATUS_SPECS: readonly PlayerStatusMeta[] = Object.freeze([
   Object.freeze({
     kind: 'stun',
@@ -548,7 +555,7 @@ const PLAYER_STATUS_SPECS: readonly PlayerStatusMeta[] = Object.freeze([
   Object.freeze({
     kind: 'beast_buff',
     label: '夜佑',
-    title: '星林夜佑：全伤害 +18%、攻速 +22%、移速 +10% 与双回复',
+    title: `星林夜佑：全伤害 +${BEAST_BUFF_DMG_PCT}%、攻速 +${BEAST_BUFF_STAT_PCT}%、移速 +${BEAST_BUFF_STAT_PCT}% 与双回复`,
     toneClass: 'is-buff-emerald',
   }),
   Object.freeze({
@@ -3343,6 +3350,8 @@ interface EdgeAlertRefs {
   titleEl: HTMLSpanElement;
   subEl: HTMLSpanElement;
   lastKey: string;
+  lastVisible: boolean;
+  lastCritical: boolean;
   focusPos: Vec2 | null;
 }
 
@@ -3424,6 +3433,16 @@ export class M0Hud {
   private readonly towerCells: Record<LaneId, Record<TowerTier, TowerCellRefs>>;
   private readonly towerByKey = new Map<string, UnitState>();
   private readonly lastLanePillText: Record<LaneId, string> = { left: '', mid: '', right: '' };
+  private readonly lastLanePillPressure: Record<LaneId, boolean> = {
+    left: false,
+    mid: false,
+    right: false,
+  };
+  private readonly lastLanePillCritical: Record<LaneId, boolean> = {
+    left: false,
+    mid: false,
+    right: false,
+  };
   private readonly lastTowerRowHidden: Record<LaneId, boolean | null> = {
     left: null,
     mid: null,
@@ -3841,7 +3860,15 @@ export class M0Hud {
         }
         this.callbacks.onFocusLane?.(lane);
       });
-      edgePartial[lane] = { button: alertBtn, titleEl, subEl, lastKey: '', focusPos: null };
+      edgePartial[lane] = {
+        button: alertBtn,
+        titleEl,
+        subEl,
+        lastKey: '',
+        lastVisible: false,
+        lastCritical: false,
+        focusPos: null,
+      };
     }
     this.edgeAlerts = edgePartial as Record<LaneId, EdgeAlertRefs>;
 
@@ -5021,6 +5048,8 @@ export class M0Hud {
       this.towerLaneTags[lane].classList.remove('is-leaking');
       this.lanePills[lane].classList.remove('is-pressure', 'is-critical');
       this.lastLanePillText[lane] = '';
+      this.lastLanePillPressure[lane] = false;
+      this.lastLanePillCritical[lane] = false;
       this.lastTowerRowHidden[lane] = null;
       this.lastTowerLaneLeaking[lane] = null;
       this.prevLeakingByLane[lane] = false;
@@ -5095,6 +5124,8 @@ export class M0Hud {
       const edgeRef = this.edgeAlerts[lane];
       edgeRef.button.classList.remove('is-visible', 'is-critical');
       edgeRef.lastKey = '';
+      edgeRef.lastVisible = false;
+      edgeRef.lastCritical = false;
       edgeRef.focusPos = null;
       const chipRef = this.breachChips[lane];
       chipRef.button.classList.remove('is-visible', 'is-leaking', 'is-rebuilding');
@@ -5744,7 +5775,15 @@ export class M0Hud {
     const sec = Math.ceil(altar.buffRemainingTicks / SIM_TICK_RATE);
     let stateClass = 'is-visible';
     let label = '✦ 星渊古坛';
-    let meta = altar.active ? '中立 0%' : 'W2 开启争夺';
+    let meta = altar.active
+      ? '中立 0%'
+      : this.lastObservedWave < 2
+        ? 'W2 开启争夺'
+        : this.lastObservedPhase === 'prep'
+          ? '备战休眠'
+          : this.lastObservedPhase === 'victory' || this.lastObservedPhase === 'defeat'
+            ? '战局已结'
+            : '待启';
     if (altar.owner === 'ally') {
       stateClass = 'is-visible is-ally';
       label = '✦ 星坛共鸣';
@@ -5757,17 +5796,29 @@ export class M0Hud {
       stateClass = 'is-visible is-contested';
       label = '⚔ 星坛争夺中';
       meta = `${altar.control >= 0 ? '友' : '敌'} ${pct}%`;
-    } else if (altar.active && altar.allyHeroesInside > 0 && altar.control >= 1) {
-      stateClass = 'is-visible is-ally';
-      label = '✦ 占领星坛中';
+    } else if (altar.active && altar.control >= 1) {
+      if (altar.allyHeroesInside > 0) {
+        stateClass = 'is-visible is-ally';
+        label = '✦ 占领星坛中';
+      } else if (altar.enemiesInside > 0) {
+        stateClass = 'is-visible';
+        label = '⚠ 敌逼星坛';
+      } else {
+        stateClass = 'is-visible is-ally';
+        label = '✦ 星渊古坛';
+      }
       meta = `友方 ${pct}%`;
-    } else if (altar.active && altar.enemiesInside > 0 && altar.control <= -35) {
-      stateClass = 'is-visible is-enemy';
-      label = '⚠ 敌袭星坛';
-      meta = `夜潮 ${pct}%`;
-    } else if (altar.active && altar.enemiesInside > 0 && altar.control <= -1) {
-      stateClass = 'is-visible';
-      label = '✦ 星渊古坛';
+    } else if (altar.active && altar.control <= -1) {
+      if (altar.allyHeroesInside > 0) {
+        stateClass = 'is-visible';
+        label = '✦ 反推星坛';
+      } else if (altar.control <= -35) {
+        stateClass = 'is-visible is-enemy';
+        label = altar.enemiesInside > 0 ? '⚠ 敌袭星坛' : '⚠ 夜潮临坛';
+      } else {
+        stateClass = 'is-visible';
+        label = '✦ 星渊古坛';
+      }
       meta = `夜潮 ${pct}%`;
     }
     const key = `${stateClass}|${label}|${meta}`;
@@ -5948,6 +5999,17 @@ export class M0Hud {
       return;
     }
 
+    const prevObservedWave = this.lastObservedWave;
+    const prevObservedPhase = this.lastObservedPhase;
+    this.lastObservedWave = view.wave;
+    this.lastObservedPhase = view.phase;
+    if (
+      this.currentAltarView !== null &&
+      (prevObservedWave !== view.wave || prevObservedPhase !== view.phase)
+    ) {
+      this.setAltarView(this.currentAltarView);
+    }
+
     recordLaneAlertEvents(this.laneAlertTracker, view, events);
     const alerts = evaluateLaneAlerts(view, this.laneAlertTracker);
 
@@ -6105,13 +6167,17 @@ export class M0Hud {
     this.updateEndModal(view);
 
     this.lastObservedTick = view.tick;
-    this.lastObservedPhase = view.phase;
-    this.lastMinimapProjection = computeMinimapProjection(
-      MINIMAP_CSS_W,
-      MINIMAP_CSS_H,
-      view.mapWidth,
-      view.mapHeight,
-    );
+    if (
+      this.lastMinimapProjection.mapWidth !== view.mapWidth ||
+      this.lastMinimapProjection.mapHeight !== view.mapHeight
+    ) {
+      this.lastMinimapProjection = computeMinimapProjection(
+        MINIMAP_CSS_W,
+        MINIMAP_CSS_H,
+        view.mapWidth,
+        view.mapHeight,
+      );
+    }
     if (this.minimapDragging && (view.phase === 'victory' || view.phase === 'defeat')) {
       this.endMinimapDrag(false);
     }
@@ -6133,6 +6199,7 @@ export class M0Hud {
     this.clearCopySeedFeedback();
     this.clearAllSkillRejectFeedback();
     this.currentBeaconPos = null;
+    this.settlementReport = null;
     this.lastEndModalView = null;
     this.destroyed = true;
 
@@ -6799,8 +6866,16 @@ export class M0Hud {
           const hotkey = lane === 'left' ? 'F1' : lane === 'mid' ? 'F2' : 'F3';
           pill.title = `点击或按 ${hotkey} 切镜查看${LANE_LABELS[lane]}防线`;
         }
-        pill.classList.toggle('is-pressure', status.urgency === 'pressure');
-        pill.classList.toggle('is-critical', status.urgency === 'critical');
+        const nextPressure = status.urgency === 'pressure';
+        const nextCritical = status.urgency === 'critical';
+        if (nextPressure !== this.lastLanePillPressure[lane]) {
+          this.lastLanePillPressure[lane] = nextPressure;
+          pill.classList.toggle('is-pressure', nextPressure);
+        }
+        if (nextCritical !== this.lastLanePillCritical[lane]) {
+          this.lastLanePillCritical[lane] = nextCritical;
+          pill.classList.toggle('is-critical', nextCritical);
+        }
       } else if (isMultiLane && lane === 'mid' && this.currentAltarView) {
         const av = this.currentAltarView;
         const enemyCapturing =
@@ -6835,8 +6910,14 @@ export class M0Hud {
         }
         const isCritical = av.owner === 'enemy' || enemyCapturing;
         const isPressure = !isCritical && av.owner === 'neutral' && (av.contested || allyCapturing);
-        pill.classList.toggle('is-pressure', isPressure);
-        pill.classList.toggle('is-critical', isCritical);
+        if (isPressure !== this.lastLanePillPressure[lane]) {
+          this.lastLanePillPressure[lane] = isPressure;
+          pill.classList.toggle('is-pressure', isPressure);
+        }
+        if (isCritical !== this.lastLanePillCritical[lane]) {
+          this.lastLanePillCritical[lane] = isCritical;
+          pill.classList.toggle('is-critical', isCritical);
+        }
       }
 
       // 3. Screen-edge offscreen lane / Boss / Map-2 Astral Altar & Beacon danger warnings
@@ -6923,8 +7004,15 @@ export class M0Hud {
       }
 
       edgeRef.focusPos = showEdge ? edgeFocusPos : null;
-      edgeRef.button.classList.toggle('is-visible', showEdge);
-      edgeRef.button.classList.toggle('is-critical', showEdge && edgeCritical);
+      const nextEdgeCritical = showEdge && edgeCritical;
+      if (showEdge !== edgeRef.lastVisible) {
+        edgeRef.lastVisible = showEdge;
+        edgeRef.button.classList.toggle('is-visible', showEdge);
+      }
+      if (nextEdgeCritical !== edgeRef.lastCritical) {
+        edgeRef.lastCritical = nextEdgeCritical;
+        edgeRef.button.classList.toggle('is-critical', nextEdgeCritical);
+      }
       if (showEdge) {
         const nextKey = `${edgeTitle}|${edgeSub}`;
         if (nextKey !== edgeRef.lastKey) {
@@ -8351,6 +8439,7 @@ export class M0Hud {
       meaningfulTowerDamage,
       this.repairCost,
       meaningfulTowerDamage && damagedTower ? damagedTower.pos : null,
+      this.repairHeal,
     );
 
     this.currentOnboardingWorldCue = vm.visible ? vm.worldCue : null;

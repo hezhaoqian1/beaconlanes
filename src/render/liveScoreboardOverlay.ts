@@ -2952,9 +2952,9 @@ export class LiveScoreboardOverlay {
         tRef.rootEl.classList.toggle('is-ruined', tier.state === 'ruined');
         tRef.rootEl.classList.toggle(
           'is-mid',
-          tier.state === 'alive' && tier.hpPct > 25 && tier.hpPct <= 60,
+          tier.state === 'alive' && tier.hpPct > 30 && tier.hpPct <= 60,
         );
-        tRef.rootEl.classList.toggle('is-low', tier.state === 'alive' && tier.hpPct <= 25);
+        tRef.rootEl.classList.toggle('is-low', tier.state === 'alive' && tier.hpPct <= 30);
 
         if (tier.state === 'alive') {
           tRef.valEl.textContent = `${tier.hpPct}%`;

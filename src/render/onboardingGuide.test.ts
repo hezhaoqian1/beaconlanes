@@ -525,4 +525,30 @@ describe('Progressive just-in-time Wave 1-3 onboarding guide (W1 move->skill, W2
     expect(loadOnboardingCompleted(brokenStorage)).toBe(false);
     expect(saveOnboardingCompleted(true, brokenStorage)).toBe(false);
   });
+
+  it('[Render-Audit #3 & #7] renders custom repairHeal (+455) in Wave 2 repair subtitle and reuses shared hidden card singleton in retired/dismissed state', () => {
+    const state = createOnboardingGuideState();
+    const w2View = makeMockView({ phase: 'wave', wave: 2, tick: 3600 });
+    const card = evaluateOnboardingCard(
+      state,
+      w2View,
+      undefined,
+      true,
+      35,
+      { x: 600, y: 600 },
+      455,
+    );
+    expect(card.visible).toBe(true);
+    expect(card.ctaLabel).toBe('修塔 35g (H)');
+    expect(card.subtitle).toContain('+455 耐久');
+    expect(card.subtitle).not.toContain('+350 耐久');
+
+    // Retired / dismissed hidden view models must reuse a frozen singleton (0 per-frame allocation)
+    dismissOnboardingGuide(state);
+    const w10View = makeMockView({ phase: 'wave', wave: 10, tick: 18000 });
+    const hiddenA = evaluateOnboardingCard(state, w10View);
+    const hiddenB = evaluateOnboardingCard(state, w10View);
+    expect(hiddenA.visible).toBe(false);
+    expect(hiddenA).toBe(hiddenB);
+  });
 });
