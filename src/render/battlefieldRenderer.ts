@@ -30,6 +30,19 @@ const DOCTRINE_SOURCE_GROVE_TOWER_HEAL: EntityId = -9107;
 const STARSPARK_CHAIN_DETONATE_RADIUS = 140;
 const MAX_STARBURN_CHAIN_RINGS_PER_FRAME = 6;
 const CROWN_SHATTER_VULN_TICKS = 2 * SIM_TICK_RATE;
+const RIFT_SPAWN_CHARGE_WINDOW_TICKS = 3 * SIM_TICK_RATE;
+const TOWER_CRITICAL_HP_RATIO = 0.3;
+const TOWER_SIEGE_RADIUS_SQ = 280 * 280;
+const TOWER_SIEGE_HIT_WINDOW_TICKS = 3 * SIM_TICK_RATE;
+/**
+ * 3 asymmetric fracture polylines `[outerAngle, midAngleOffset, innerAngleOffset]` kept strictly
+ * inside the octagonal stone plinth inradius (`0.92 * cos(PI/8) ~= 0.85 * r`).
+ */
+const TOWER_CRACK_SPECS: ReadonlyArray<readonly [number, number, number]> = [
+  [2.38, -0.18, 0.08],
+  [0.68, 0.19, -0.09],
+  [-0.58, -0.17, 0.09],
+];
 
 function parseHexColor(hex: string, fallback: number): number {
   if (!/^#?[0-9a-fA-F]{6}$/.test(hex)) {
@@ -526,6 +539,8 @@ export class BattlefieldRenderer {
   private readonly aliveUnitIds = new Set<EntityId>();
   private readonly aliveEnemyPositionsScratch: Vec2[] = [];
   private readonly allyUnitIds = new Set<EntityId>();
+  private readonly allyTowerIdsScratch = new Set<EntityId>();
+  private readonly lastTowerHitTickById = new Map<EntityId, number>();
   private readonly prevHeroPositions = new Map<EntityId, Vec2>();
   private readonly prevTowerStates = new Map<EntityId, { alive: boolean; hp: number; level: number }>();
   private readonly repairedTowerHealsScratch = new Map<EntityId, number>();
@@ -632,6 +647,8 @@ export class BattlefieldRenderer {
     this.unitPositions.clear();
     this.aliveUnitIds.clear();
     this.allyUnitIds.clear();
+    this.allyTowerIdsScratch.clear();
+    this.lastTowerHitTickById.clear();
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
@@ -796,6 +813,7 @@ export class BattlefieldRenderer {
     this.aliveUnitIds.clear();
     this.aliveEnemyPositionsScratch.length = 0;
     this.allyUnitIds.clear();
+    this.allyTowerIdsScratch.clear();
     this.heroFacings.clear();
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
@@ -805,6 +823,9 @@ export class BattlefieldRenderer {
       }
       if (u.team === 'ally') {
         this.allyUnitIds.add(u.id);
+        if (u.kind === 'tower' && u.alive) {
+          this.allyTowerIdsScratch.add(u.id);
+        }
       } else if (u.alive) {
         this.aliveEnemyPositionsScratch.push(u.pos);
       }
@@ -814,6 +835,7 @@ export class BattlefieldRenderer {
     }
     if (view.phase !== 'wave') {
       this.lastBeaconHitTick = -99999;
+      this.lastTowerHitTickById.clear();
     }
 
     // Build static background once per layout/seed
@@ -1104,7 +1126,7 @@ export class BattlefieldRenderer {
       ) {
         continue;
       }
-      this.drawTower(tw, aliveEnemies, view.phase);
+      this.drawTower(tw, aliveEnemies, view.phase, view.tick);
     }
     for (let i = 0; i < minions.length; i++) {
       const m = minions[i];
@@ -1227,6 +1249,8 @@ export class BattlefieldRenderer {
     this.unitPositions.clear();
     this.aliveUnitIds.clear();
     this.allyUnitIds.clear();
+    this.allyTowerIdsScratch.clear();
+    this.lastTowerHitTickById.clear();
     this.prevHeroPositions.clear();
     this.prevTowerStates.clear();
     this.repairedTowerHealsScratch.clear();
@@ -1833,10 +1857,28 @@ export class BattlefieldRenderer {
     const t = this.elapsedTime;
     const rifts = this.getLaneRiftPositions(view);
     const waveIntensity = view.phase === 'wave' ? 1 : 0.65;
+    const showSpawnCharge =
+      view.phase === 'wave' &&
+      Number.isFinite(view.phaseRemainingTicks) &&
+      view.phaseRemainingTicks > 0 &&
+      view.phaseRemainingTicks <= RIFT_SPAWN_CHARGE_WINDOW_TICKS;
+    const chargeProgress = showSpawnCharge
+      ? clamp(1 - view.phaseRemainingTicks / RIFT_SPAWN_CHARGE_WINDOW_TICKS, 0, 1)
+      : 0;
+    const finalSecBoost =
+      showSpawnCharge && view.phaseRemainingTicks <= SIM_TICK_RATE
+        ? clamp(1 - view.phaseRemainingTicks / SIM_TICK_RATE, 0, 1)
+        : 0;
+    const cullPad = showSpawnCharge ? 116 : 96;
 
     for (let i = 0; i < rifts.length; i++) {
       const p = rifts[i];
-      if (p.x < minX - 96 || p.x > maxX + 96 || p.y < minY - 96 || p.y > maxY + 96) {
+      if (
+        p.x < minX - cullPad ||
+        p.x > maxX + cullPad ||
+        p.y < minY - cullPad ||
+        p.y > maxY + cullPad
+      ) {
         continue;
       }
       const pulse = Math.sin(t * 3.1 + i) * 0.5 + 0.5;
@@ -1874,6 +1916,38 @@ export class BattlefieldRenderer {
         const sx = p.x + Math.cos(a) * 50;
         const sy = p.y + Math.sin(a) * 50;
         drawRegularPolygon(g, sx, sy, 4.2, 4, a, true, false);
+      }
+
+      // In-wave 3s pre-spawn charge telegraph: converging night-tide violet & warning amber-gold
+      // dashed rings + 4 centripetal flux rays with smooth final-1s spin acceleration (zero Earcut).
+      if (showSpawnCharge) {
+        const spinAngle = t * 1.35 + finalSecBoost * finalSecBoost * 1.8 + i * 0.7;
+        const outerChargeR = 94 - chargeProgress * 36;
+        const innerChargeR = 80 - chargeProgress * 34;
+        const purpleAlpha = 0.28 + chargeProgress * 0.62;
+        const goldAlpha = 0.24 + chargeProgress * 0.68;
+
+        g.lineStyle(1.8 + chargeProgress * 1.2, 0xc084fc, purpleAlpha);
+        drawDashedCircle(g, p.x, p.y, outerChargeR, 16, spinAngle);
+
+        g.lineStyle(1.4 + chargeProgress * 1.0, 0xffd27a, goldAlpha);
+        drawDashedCircle(g, p.x, p.y, innerChargeR, 12, -spinAngle * 0.85);
+
+        const rayOuterR = outerChargeR + 14 - chargeProgress * 4;
+        const rayInnerR = Math.max(26, innerChargeR - 10);
+        g.lineStyle(2.0 + chargeProgress * 0.8, 0xffd27a, 0.36 + chargeProgress * 0.58);
+        const rayBaseAngle = spinAngle * 0.6 + Math.PI / 4;
+        for (let k = 0; k < 4; k++) {
+          const ra = rayBaseAngle + (TAU * k) / 4;
+          const ca = Math.cos(ra);
+          const sa = Math.sin(ra);
+          g.lineBetween(
+            p.x + ca * rayOuterR,
+            p.y + sa * rayOuterR,
+            p.x + ca * rayInnerR,
+            p.y + sa * rayInnerR,
+          );
+        }
       }
     }
   }
@@ -4284,7 +4358,12 @@ export class BattlefieldRenderer {
     this.syncUnitLabel(unit.id, x, y - r - 31, unit.name || '烽火台', '#ffe296');
   }
 
-  private drawTower(tower: UnitState, aliveEnemies: readonly UnitState[], phase: GamePhase): void {
+  private drawTower(
+    tower: UnitState,
+    aliveEnemies: readonly UnitState[],
+    phase: GamePhase,
+    currentTick: number,
+  ): void {
     const g = this.unitGraphics;
     const x = tower.pos.x;
     const y = tower.pos.y;
@@ -4450,19 +4529,52 @@ export class BattlefieldRenderer {
       return;
     }
 
-    // Check if active enemies are within range (+ buffer) to highlight attack range ring
+    const isCriticalAllyTower =
+      tower.team === 'ally' &&
+      tower.maxHp > 0 &&
+      Number.isFinite(tower.hp) &&
+      Number.isFinite(tower.maxHp) &&
+      tower.hp / tower.maxHp <= TOWER_CRITICAL_HP_RATIO;
+
+    // Check if active enemies are within range (+ buffer) to highlight attack range ring,
+    // and (for critical <=30% ally towers) whether an enemy is actively besieging within 280px.
     const detectRange = tower.attackRange + 140;
     const detectRangeSq = detectRange * detectRange;
     let enemyNearby = false;
+    let enemyBesieging = false;
     for (let i = 0; i < aliveEnemies.length; i++) {
       const e = aliveEnemies[i];
       const dx = e.pos.x - x;
       const dy = e.pos.y - y;
-      if (dx * dx + dy * dy <= detectRangeSq) {
+      const dSq = dx * dx + dy * dy;
+      if (!enemyNearby && dSq <= detectRangeSq) {
         enemyNearby = true;
+      }
+      if (
+        isCriticalAllyTower &&
+        !enemyBesieging &&
+        e.team === 'enemy' &&
+        dSq <= TOWER_SIEGE_RADIUS_SQ
+      ) {
+        enemyBesieging = true;
+      }
+      if (enemyNearby && (!isCriticalAllyTower || enemyBesieging)) {
         break;
       }
     }
+    let recentlyHit = false;
+    if (isCriticalAllyTower && phase === 'wave') {
+      const lastHitTick = this.lastTowerHitTickById.get(tower.id);
+      if (lastHitTick !== undefined) {
+        const hitAge = currentTick - lastHitTick;
+        if (hitAge >= 0 && hitAge <= TOWER_SIEGE_HIT_WINDOW_TICKS) {
+          recentlyHit = true;
+        } else {
+          this.lastTowerHitTickById.delete(tower.id);
+        }
+      }
+    }
+    const underSiege = isCriticalAllyTower && (enemyBesieging || recentlyHit);
 
     // Ground warm lantern pool + dashed attack-range ring so the tower clearly anchors the lane
     const gg = this.groundGraphics;
@@ -4475,6 +4587,25 @@ export class BattlefieldRenderer {
       } else {
         gg.lineStyle(1.1, COLOR_BRASS_DARK, 0.18);
         drawDashedCircle(gg, x, y, tower.attackRange, 32, 0);
+      }
+    }
+
+    // Critical living ally tower (<=30% HP) ground durability warning ring:
+    // - Actively besieged / recently struck -> pulsing danger red (0xff3b5c)
+    // - Safe / out of siege -> slow warm-amber (0xffb84d) pulse cueing "[H] Repair"
+    if (isCriticalAllyTower) {
+      if (underSiege) {
+        const dangerPulse = Math.sin(t * 7.8) * 0.5 + 0.5;
+        gg.fillStyle(COLOR_DANGER_RED, 0.06 + dangerPulse * 0.06);
+        drawRegularPolygon(gg, x, y, r * 1.26, 16, 0, true, false);
+        gg.lineStyle(2.6, COLOR_DANGER_RED, 0.62 + dangerPulse * 0.34);
+        drawDashedCircle(gg, x, y, r * 1.26 + dangerPulse * 4, 16, -t * 1.35);
+      } else {
+        const repairPulse = Math.sin(t * 2.8) * 0.5 + 0.5;
+        gg.fillStyle(0xffb84d, 0.04 + repairPulse * 0.04);
+        drawRegularPolygon(gg, x, y, r * 1.22, 16, 0, true, false);
+        gg.lineStyle(2.2, 0xffb84d, 0.42 + repairPulse * 0.38);
+        drawDashedCircle(gg, x, y, r * 1.24 + repairPulse * 2.5, 14, t * 0.42);
       }
     }
 
@@ -4542,6 +4673,32 @@ export class BattlefieldRenderer {
     g.fillStyle(0x3a3228, 1);
     g.lineStyle(2.6, towerLv >= 3 ? 0xfff0b3 : towerLv === 2 ? 0xffdb70 : COLOR_AMBER_GOLD, 0.96);
     drawRegularPolygon(g, x, ty, r * 0.66, 16, 0, true, true);
+
+    // 3 sharp rock-fissure polylines inside the stone plinth for critical (<=30% HP) living ally towers
+    if (isCriticalAllyTower) {
+      const emberPulse = Math.sin(t * (underSiege ? 8.2 : 3.2)) * 0.5 + 0.5;
+      const outerCrackR = r * 0.82;
+      const midCrackR = r * 0.65;
+      const innerCrackR = r * 0.48;
+      for (let c = 0; c < TOWER_CRACK_SPECS.length; c++) {
+        const spec = TOWER_CRACK_SPECS[c];
+        const a0 = spec[0];
+        const a1 = a0 + spec[1];
+        const a2 = a0 + spec[2];
+        const x0 = x + Math.cos(a0) * outerCrackR;
+        const y0 = y + Math.sin(a0) * outerCrackR;
+        const x1 = x + Math.cos(a1) * midCrackR;
+        const y1 = y + Math.sin(a1) * midCrackR;
+        const x2 = x + Math.cos(a2) * innerCrackR;
+        const y2 = y + Math.sin(a2) * innerCrackR;
+        g.lineStyle(3.2, 0x120e16, 0.94);
+        g.lineBetween(x0, y0, x1, y1);
+        g.lineBetween(x1, y1, x2, y2);
+        g.lineStyle(1.2, 0xff9436, 0.56 + emberPulse * 0.3);
+        g.lineBetween(x0, y0, x1, y1);
+        g.lineBetween(x1, y1, x2, y2);
+      }
+    }
 
     // Lv.3 imperial astrolabe crown octagon rotating gently around the turret summit
     if (towerLv >= 3) {
@@ -5872,6 +6029,8 @@ export class BattlefieldRenderer {
         g.lineStyle(1.6, 0xbef264, 0.82);
         drawArcPoly(g, x, y, r + 3.5, unit.facing - 0.85, 1.7, 6);
       }
+    } else {
+      this.drawEnemyHardCcIndicators(unit, r, this.elapsedTime);
     }
 
     const isDamaged = unit.hp < unit.maxHp - 0.5 || unit.shield > 0;
@@ -6113,6 +6272,8 @@ export class BattlefieldRenderer {
       }
     }
 
+    this.drawEnemyHardCcIndicators(unit, r, t);
+
     // Overhead HP + Shield bar + crisp Boss nameplate
     const barY = y - r - 18;
     this.drawOverheadBar(
@@ -6132,6 +6293,113 @@ export class BattlefieldRenderer {
       unit.name || (isBeast ? '夜幕巨兽' : '夜潮首领'),
       isBeast ? '#9bf5dd' : '#ffd8f0',
     );
+  }
+
+  /**
+   * Renders concise zero-Earcut hard-CC indicators (stun / root / silence) on enemy Bosses,
+   * awakened Woodland Beasts, and high-threat enemy minions (Spire-Hexer, Rift Caller, Elite,
+   * affixed, Siege, Bomber) while skipping regular fodder minions to keep waves clutter-free.
+   */
+  private drawEnemyHardCcIndicators(unit: UnitState, r: number, timeSec: number): void {
+    if (!unit.alive || unit.team === 'ally' || unit.statuses.length === 0) {
+      return;
+    }
+    const x = unit.pos.x;
+    const y = unit.pos.y;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r) || r <= 0) {
+      return;
+    }
+    const eligible =
+      unit.kind === 'boss' ||
+      unit.kind === 'beast' ||
+      (unit.kind === 'minion' &&
+        (isSpireHexer(unit) ||
+          isRiftCaller(unit) ||
+          unit.minionArchetype === 'elite' ||
+          unit.eliteAffix !== undefined ||
+          unit.minionArchetype === 'siege' ||
+          unit.minionArchetype === 'bomber'));
+    if (!eligible) {
+      return;
+    }
+
+    let hasStun = false;
+    let hasRoot = false;
+    let hasSilence = false;
+    for (let i = 0; i < unit.statuses.length; i++) {
+      const st = unit.statuses[i];
+      if (!Number.isFinite(st.remainingTicks) || st.remainingTicks <= 0) {
+        continue;
+      }
+      if (st.kind === 'stun') {
+        hasStun = true;
+      } else if (st.kind === 'root') {
+        hasRoot = true;
+      } else if (st.kind === 'silence') {
+        hasSilence = true;
+      }
+    }
+    if (!hasStun && !hasRoot && !hasSilence) {
+      return;
+    }
+
+    const g = this.unitGraphics;
+
+    if (hasStun) {
+      // Stun: bright gold 0xffd966 dashed dizzy ring + twin orbiting 4-point stars
+      const stunRingR = r + 6.5;
+      g.lineStyle(2.2, 0xffd966, 0.94);
+      drawDashedCircle(g, x, y, stunRingR, 12, timeSec * 3.2);
+
+      const starOrbitR = r + 9;
+      const starOuter = clamp(r * 0.22, 4.4, 7.2);
+      const starInner = starOuter * 0.38;
+      for (let k = 0; k < 2; k++) {
+        const sa = timeSec * 3.8 + k * Math.PI;
+        const sx = x + Math.cos(sa) * starOrbitR;
+        const sy = y + Math.sin(sa) * starOrbitR;
+        g.fillStyle(0xffd966, 0.96);
+        g.lineStyle(1.3, 0xfff8dc, 0.94);
+        drawFourPointStar(g, sx, sy, starOuter, starInner, sa, true, true);
+      }
+    }
+
+    if (hasRoot) {
+      // Root: ice-violet 0x9b8cff outer diamond lock frame + star-cyan inner frame & 4 lock pins
+      const rootR = r + 8;
+      g.lineStyle(2.4, 0x9b8cff, 0.94);
+      drawRegularPolygon(g, x, y, rootR, 4, Math.PI / 4, false, true);
+      g.lineStyle(1.6, 0x5eead4, 0.88);
+      drawRegularPolygon(g, x, y, r + 4.5, 4, 0, false, true);
+      for (let k = 0; k < 4; k++) {
+        const a = Math.PI / 4 + (TAU * k) / 4;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        g.lineBetween(
+          x + ca * (rootR - 3),
+          y + sa * (rootR - 3),
+          x + ca * (rootR + 4),
+          y + sa * (rootR + 4),
+        );
+      }
+    }
+
+    if (hasSilence) {
+      // Silence: ice-blue 0x7dd3fc 3 vertical seal bars + diagonal cross-slash anchored cleanly
+      // BELOW the unit body (never overlapping overhead HP bar / Boss nameplate / Starburn pips).
+      const sealY = y + r + 14;
+      g.fillStyle(0x091326, 0.78);
+      drawRegularPolygon(g, x, sealY, 10.5, 6, 0, true, false);
+      g.lineStyle(1.4, 0x7dd3fc, 0.82);
+      drawRegularPolygon(g, x, sealY, 10.5, 6, 0, false, true);
+      g.lineStyle(2.0, 0x7dd3fc, 0.96);
+      g.lineBetween(x - 5, sealY - 4.0, x - 5, sealY + 4.0);
+      g.lineBetween(x, sealY - 4.8, x, sealY + 4.8);
+      g.lineBetween(x + 5, sealY - 4.0, x + 5, sealY + 4.0);
+      g.lineStyle(2.2, 0x7dd3fc, 0.98);
+      g.lineBetween(x - 7.5, sealY - 4.2, x + 7.5, sealY + 4.2);
+      g.lineBetween(x - 7.5, sealY + 4.2, x + 7.5, sealY - 4.2);
+    }
   }
 
   /**
@@ -7247,6 +7515,15 @@ export class BattlefieldRenderer {
           if (isBeaconTarget && Number.isFinite(ev.tick)) {
             this.lastBeaconHitTick = ev.tick;
           }
+          if (
+            (ev.amount > 0 || ev.blocked > 0) &&
+            view.phase === 'wave' &&
+            Number.isFinite(ev.tick) &&
+            !this.allyUnitIds.has(ev.sourceId) &&
+            this.allyTowerIdsScratch.has(ev.targetId)
+          ) {
+            this.lastTowerHitTickById.set(ev.targetId, ev.tick);
+          }
 
           if (isBeaconTarget && isVisiblePos(ev.pos)) {
             if (
@@ -7460,6 +7737,7 @@ export class BattlefieldRenderer {
         }
 
         case 'tower_destroyed': {
+          this.lastTowerHitTickById.delete(ev.towerId);
           lastDestroyedTowerPos = ev.pos;
           this.spawnEffect({
             kind: 'ring',
@@ -7669,6 +7947,7 @@ export class BattlefieldRenderer {
         case 'phase_change': {
           if (ev.phase !== 'wave') {
             this.lastBeaconHitTick = -99999;
+            this.lastTowerHitTickById.clear();
           }
           break;
         }

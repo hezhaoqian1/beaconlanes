@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   SIM_TICK_RATE,
+  type BattlefieldDoctrineId,
   type HeroId,
   type HeroModuleHooks,
   type SimCommand,
@@ -10,6 +11,7 @@ import {
   type UnitState,
   type Vec2,
 } from '../sim/contracts.ts';
+import { getHeroBuildPaths, HERO_MAP } from '../data/heroes.ts';
 import type { AlertAudioCueKind } from '../audio/soundEngine.ts';
 import { SimWorld } from '../sim/core/world.ts';
 import {
@@ -55,6 +57,7 @@ import {
   type SkillCastRejectReason,
 } from '../render/m0Hud.ts';
 import { loadOnboardingCompleted, ONBOARDING_STORAGE_KEY } from '../render/onboardingGuide.ts';
+import { DoctrineChooserOverlay } from '../render/doctrineChooserOverlay.ts';
 import { buildTowerWorksViewModel } from '../render/prepCampOverlay.ts';
 import { ACTIVE_MUTATORS, getDailyMutatorForDate } from '../sim/core/mutator.ts';
 
@@ -2770,5 +2773,267 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
     stepM0Tick(); // R -> 0 => ult_ready once
     expect(liveM0Hero.skillCooldownTicks!.R).toBe(0);
     expect(m0Alerts.filter((a) => a.kind === 'ult_ready')).toHaveLength(1);
+  });
+
+  it('syncs W6 DoctrineChooserOverlay live prep countdown and active build-path anchor, auto-closes on wave start, and reopens with wave timing', () => {
+    class MiniClassList {
+      private readonly tokens = new Set<string>();
+      sync(raw: string): void {
+        this.tokens.clear();
+        for (const token of raw.split(/\s+/)) {
+          if (token) this.tokens.add(token);
+        }
+      }
+      toggle(token: string, force?: boolean): boolean {
+        if (force !== undefined) {
+          if (force) this.tokens.add(token);
+          else this.tokens.delete(token);
+          return force;
+        }
+        if (this.tokens.has(token)) {
+          this.tokens.delete(token);
+          return false;
+        }
+        this.tokens.add(token);
+        return true;
+      }
+      contains(token: string): boolean {
+        return this.tokens.has(token);
+      }
+    }
+
+    class MiniElement {
+      tagName: string;
+      id = '';
+      type = '';
+      title = '';
+      parentNode: MiniElement | null = null;
+      readonly children: MiniElement[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly styleProps: Record<string, string> = {};
+      readonly style = {
+        setProperty: (k: string, v: string): void => {
+          this.styleProps[k] = v;
+        },
+      };
+      readonly classList = new MiniClassList();
+      readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+      private _className = '';
+      private _textContent = '';
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(val: string) {
+        this._className = val;
+        this.classList.sync(val);
+      }
+      get textContent(): string {
+        return this._textContent;
+      }
+      set textContent(val: string) {
+        this._textContent = val;
+        if (val === '') {
+          for (const c of this.children) c.parentNode = null;
+          this.children.length = 0;
+        }
+      }
+      append(...nodes: Array<MiniElement | string>): void {
+        for (const n of nodes) {
+          if (typeof n !== 'string') {
+            n.parentNode = this;
+            this.children.push(n);
+          }
+        }
+      }
+      remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      setAttribute(): void {}
+      addEventListener(type: string, handler: (ev: unknown) => void): void {
+        let bucket = this.listeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          this.listeners.set(type, bucket);
+        }
+        bucket.add(handler);
+      }
+      removeEventListener(type: string, handler: (ev: unknown) => void): void {
+        this.listeners.get(type)?.delete(handler);
+      }
+      blur(): void {}
+      findFirst(predicate: (el: MiniElement) => boolean): MiniElement | null {
+        if (predicate(this)) return this;
+        for (const c of this.children) {
+          const hit = c.findFirst(predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAll(predicate: (el: MiniElement) => boolean, acc: MiniElement[] = []): MiniElement[] {
+        if (predicate(this)) acc.push(this);
+        for (const c of this.children) c.findAll(predicate, acc);
+        return acc;
+      }
+    }
+
+    const head = new MiniElement('head');
+    const body = new MiniElement('body');
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      head,
+      body,
+      createElement: (tag: string) => new MiniElement(tag),
+      getElementById: (id: string) =>
+        head.findFirst((el) => el.id === id) ?? body.findFirst((el) => el.id === id),
+    };
+
+    let overlay: DoctrineChooserOverlay | null = null;
+    try {
+      const wwPaths = getHeroBuildPaths('wayweaver');
+      const wwName = HERO_MAP.wayweaver.name;
+      const routeADoc = wwPaths[0].synergyDoctrines![0];
+      const routeBDoc = wwPaths[1].synergyDoctrines![0];
+      const thirdDoc = (
+        [
+          'rapid_turrets',
+          'quartermaster_rebate',
+          'bounty_warrant',
+          'fortify_craft',
+          'beacon_resonance',
+        ] as const
+      ).find((d) => d !== routeADoc && d !== routeBDoc)!;
+
+      const harness = createSceneHarness(['wayweaver', 'ironwall', 'starspark'], 20261280);
+      const internal = harness.scene as unknown as Record<string, unknown>;
+      const worldInternal = harness.world as unknown as Record<string, unknown>;
+
+      let campSelectedBuildPathId: string | null = null;
+      internal.selectedSquad = {
+        mainHeroId: 'wayweaver',
+        companionHeroIds: ['ironwall', 'starspark'],
+        companionLanes: ['left', 'right'],
+        mainBuildPathId: wwPaths[1].id,
+      };
+      internal.prepCamp = {
+        ...(internal.prepCamp as Record<string, unknown>),
+        getSelectedBuildPathId: () => campSelectedBuildPathId,
+      };
+
+      overlay = new DoctrineChooserOverlay({
+        onSelectDoctrine: (doctrineId) => {
+          (internal.requestSelectDoctrine as (id: BattlefieldDoctrineId) => void).call(
+            harness.scene,
+            doctrineId,
+          );
+        },
+      });
+      internal.doctrineChooser = overlay;
+
+      // Put SimWorld into W6 prep with 6s + 1 tick remaining and a pending 3-option doctrine offer
+      worldInternal.wave = 6;
+      worldInternal.phase = 'prep';
+      worldInternal.phaseRemainingTicks = 6 * SIM_TICK_RATE + 1;
+      worldInternal.pendingDoctrineOffer = {
+        wave: 6,
+        options: [routeADoc, routeBDoc, thirdDoc] as BattlefieldDoctrineId[],
+      };
+      internal.latestView = harness.world.getReadOnlyWorldView();
+
+      const stepOneTick = (): void => {
+        internal.accumulator = 0;
+        harness.updateFrame(17);
+      };
+
+      // 1. Frame at exact 6s: auto-opens W6 chooser, shows '备战 6s' (non-urgent) & active Route B anchor
+      stepOneTick();
+      expect(harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(6 * SIM_TICK_RATE);
+      expect(overlay.isOpen()).toBe(true);
+
+      const timingPill = body.findFirst((el) => el.dataset.testid === 'doctrine-timing-pill')!;
+      const buildAnchor = body.findFirst((el) => el.dataset.testid === 'doctrine-build-anchor')!;
+      expect(timingPill.classList.contains('is-hidden')).toBe(false);
+      expect(timingPill.textContent).toBe('备战 6s');
+      expect(timingPill.classList.contains('is-urgent')).toBe(false);
+      expect(timingPill.classList.contains('is-wave')).toBe(false);
+      expect(buildAnchor.classList.contains('is-hidden')).toBe(false);
+      expect(buildAnchor.textContent).toBe(`当前流派：${wwName} · ${wwPaths[1].name}`);
+      expect(buildAnchor.dataset.buildPathId).toBe(wwPaths[1].id);
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-1')!.dataset.synergyMatch,
+      ).toBe('active');
+
+      const cardsAt6s = body.findAll((el) =>
+        (el.dataset.testid ?? '').startsWith('doctrine-option-'),
+      );
+      expect(cardsAt6s).toHaveLength(3);
+
+      // 2. Step 60 ticks into 5s (300 ticks): pill flips to '备战 5s' with .is-urgent without rebuilding cards
+      for (let i = 0; i < SIM_TICK_RATE; i++) {
+        stepOneTick();
+      }
+      expect(harness.world.getReadOnlyWorldView().phaseRemainingTicks).toBe(5 * SIM_TICK_RATE);
+      expect(timingPill.textContent).toBe('备战 5s');
+      expect(timingPill.classList.contains('is-urgent')).toBe(true);
+      expect(timingPill.classList.contains('is-wave')).toBe(false);
+      const cardsAt5s = body.findAll((el) =>
+        (el.dataset.testid ?? '').startsWith('doctrine-option-'),
+      );
+      for (let i = 0; i < 3; i++) {
+        expect(cardsAt5s[i]).toBe(cardsAt6s[i]);
+      }
+
+      // 3. Countdown finishes -> enters Wave 6: BattleScene auto-closes chooser & switches pill to wave wording
+      for (let i = 0; i < 5 * SIM_TICK_RATE - 1; i++) {
+        stepOneTick();
+      }
+      expect(harness.world.getReadOnlyWorldView().phase).toBe('prep');
+      expect(timingPill.textContent).toBe('备战 1s');
+      expect(timingPill.classList.contains('is-urgent')).toBe(true);
+      expect(overlay.isOpen()).toBe(true);
+
+      stepOneTick();
+      expect(harness.world.getReadOnlyWorldView().phase).toBe('wave');
+      expect(overlay.isOpen()).toBe(false);
+      expect(overlay.hasPendingOffer()).toBe(true);
+      expect(timingPill.classList.contains('is-hidden')).toBe(false);
+      expect(timingPill.classList.contains('is-urgent')).toBe(false);
+      expect(timingPill.classList.contains('is-wave')).toBe(true);
+      expect(timingPill.textContent).toBe('夜潮激战中 · 选完即生效');
+
+      // 4. Reopening via openDoctrineChooser mid-wave reflects switched Camp build path & wave timing pill
+      campSelectedBuildPathId = wwPaths[0].id;
+      (internal.openDoctrineChooser as () => void).call(harness.scene);
+      expect(overlay.isOpen()).toBe(true);
+      expect(timingPill.classList.contains('is-wave')).toBe(true);
+      expect(timingPill.textContent).toBe('夜潮激战中 · 选完即生效');
+      expect(buildAnchor.textContent).toBe(`当前流派：${wwName} · ${wwPaths[0].name}`);
+      expect(buildAnchor.dataset.buildPathId).toBe(wwPaths[0].id);
+      expect(
+        body.findFirst((el) => el.dataset.testid === 'doctrine-synergy-0')!.dataset.synergyMatch,
+      ).toBe('active');
+
+      // 5. Picking option 0 mid-wave applies doctrine immediately and hides timing pill & build anchor
+      expect(overlay.selectByIndex(0)).toBe(true);
+      expect(overlay.isOpen()).toBe(false);
+      stepOneTick();
+      expect(harness.world.getReadOnlyWorldView().doctrines?.active).toContain(routeADoc);
+      expect(overlay.hasPendingOffer()).toBe(false);
+      expect(timingPill.classList.contains('is-hidden')).toBe(true);
+      expect(buildAnchor.classList.contains('is-hidden')).toBe(true);
+    } finally {
+      overlay?.destroy();
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
   });
 });

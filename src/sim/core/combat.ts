@@ -242,7 +242,7 @@ export function getEffectiveAttackSpeed(unit: UnitState): number {
 
 export function tickUnitStatuses(
   unit: UnitState,
-  onBurnTick?: (sourceId: EntityId, damage: number) => void,
+  onBurnTick?: (sourceId: EntityId, damage: number, status?: StatusEffect) => void,
 ): void {
   const statuses = unit.statuses;
   const len = statuses.length;
@@ -253,7 +253,7 @@ export function tickUnitStatuses(
     return;
   }
 
-  let burnTicks: Array<{ sourceId: EntityId; damage: number }> | null = null;
+  let burnTicks: Array<{ sourceId: EntityId; damage: number; status: StatusEffect }> | null = null;
   let needsCompact = false;
 
   for (let i = 0; i < len; i++) {
@@ -277,6 +277,7 @@ export function tickUnitStatuses(
         burnTicks.push({
           sourceId: status.sourceId,
           damage: status.magnitude * 0.5,
+          status,
         });
       }
       if (status.remainingTicks <= 0) {
@@ -314,7 +315,7 @@ export function tickUnitStatuses(
         break;
       }
       const burn = burnTicks[i];
-      onBurnTick(burn.sourceId, burn.damage);
+      onBurnTick(burn.sourceId, burn.damage, burn.status);
     }
   }
 }

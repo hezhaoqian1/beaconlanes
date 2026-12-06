@@ -1,11 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { SIM_TICK_RATE, type SimEvent, type SimWorldView } from '../contracts.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { SIM_TICK_RATE, type SimEvent, type SimWorldView, type UnitState } from '../contracts.ts';
 import { createHeroSystem } from '../heroes/hooks.ts';
+import { WOODLAND_LAIRS } from '../lanes/map.ts';
 import { getEffectiveAttackSpeed, getEffectiveMoveSpeed } from './combat.ts';
 import {
   BEAST_BUFF_DURATION_TICKS,
+  createBeastRuntimeState,
   getBeastForWave,
   pickBeastLair,
+  tickSingleBeast,
+  type BeastHostContext,
 } from './beasts.ts';
 import { computeWorldDigest, runReplay } from './replay.ts';
 import { SimWorld } from './world.ts';
@@ -388,5 +392,95 @@ describe('M2.2 Woodland Night Beasts (Waves 6 / 12 / 18)', () => {
     const digestA = computeWorldDigest(viewA);
     const replayRes = runReplay(worldA.getReplayLog(), viewA.tick, makeHuntHooks());
     expect(computeWorldDigest(replayRes.world.getWorldView())).toBe(digestA);
+  });
+
+  it('[Audit9 P2-1] honors dormant taunt within 200..315px without damage credit (no per-tick engaged oscillation) while still rejecting >315px taunt', () => {
+    const lair = WOODLAND_LAIRS[0];
+    const state = createBeastRuntimeState('beast_gloom_stag', lair);
+    const beast: UnitState = {
+      id: 9001,
+      kind: 'beast',
+      team: 'neutral',
+      lane: null,
+      flying: false,
+      accentColor: 0x3de09a,
+      name: '幽林星鹿',
+      bossId: 'beast_gloom_stag',
+      pos: { x: lair.pos.x, y: lair.pos.y },
+      vel: { x: 0, y: 0 },
+      facing: 0,
+      radius: 26,
+      hp: 2400,
+      maxHp: 2400,
+      mana: 0,
+      maxMana: 0,
+      shield: 0,
+      attackDamage: 70,
+      abilityPower: 0,
+      armor: 20,
+      magicResist: 20,
+      moveSpeed: 160,
+      attackSpeed: 0.9,
+      attackRange: 62,
+      attackCooldownTicks: 0,
+      alive: true,
+      statuses: [
+        {
+          id: 'taunt_repro',
+          kind: 'taunt',
+          sourceId: 101,
+          remainingTicks: 120,
+          magnitude: 1,
+        },
+      ],
+    };
+    const taunter: UnitState = {
+      ...beast,
+      id: 101,
+      kind: 'hero',
+      team: 'ally',
+      heroId: 'ironwall',
+      name: '铁壁',
+      bossId: undefined,
+      isPlayer: true,
+      pos: { x: lair.pos.x + 250, y: lair.pos.y }, // 200 < 250 <= 315
+      radius: 18,
+      statuses: [],
+    };
+    const cancelWindupZones = vi.fn();
+    let tick = 100;
+    const host: BeastHostContext = {
+      get tick() {
+        return tick;
+      },
+      units: [beast, taunter],
+      getUnit: (id) => (id === beast.id ? beast : id === taunter.id ? taunter : undefined),
+      getAllyHeroesInRadius: () => [],
+      hasRecentHeroDamageCredit: () => false, // Pure taunt without recent damage credit
+      applyDamage: () => 0,
+      applyStatus: () => {},
+      displaceUnit: () => {},
+      spawnZone: () => 1,
+      cancelWindupZones,
+      spawnBeastProjectile: () => {},
+      clampPos: (p) => p,
+    };
+
+    for (let i = 0; i < 10; i++) {
+      tick += 1;
+      tickSingleBeast(beast, state, host);
+    }
+
+    expect(state.engaged).toBe(true);
+    expect(state.returning).toBe(false);
+    expect(cancelWindupZones).toHaveBeenCalledTimes(0);
+    expect(beast.pos.x).toBeGreaterThan(lair.pos.x + 15);
+
+    // Moving taunter beyond BEAST_LEASH_ATTACKER_RADIUS (315px) must disengage cleanly
+    taunter.pos.x = lair.pos.x + 340;
+    tick += 1;
+    tickSingleBeast(beast, state, host);
+    expect(state.engaged).toBe(false);
+    expect(cancelWindupZones).toHaveBeenCalledTimes(1);
   });
 });

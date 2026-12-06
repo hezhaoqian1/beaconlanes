@@ -1,4 +1,5 @@
 import {
+  MAX_ITEM_SLOTS,
   SIM_TICK_RATE,
   type BattlefieldDoctrineId,
   type BattlefieldMutatorId,
@@ -17,6 +18,7 @@ import {
   type ZoneEffectState,
 } from '../sim/contracts.ts';
 import { HERO_MAP } from '../data/heroes.ts';
+import { getItemDefinition } from '../data/items.ts';
 import {
   getBattlefieldMapConfig,
   TWIN_ALTAR_SPEC,
@@ -28,20 +30,39 @@ import {
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import {
   AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
+  AMBUSH_EDGE_COOLDOWN_SECONDS,
   AMBUSH_EDGE_HP_THRESHOLD,
+  CINDER_AURA_BASE_DPS,
+  CINDER_AURA_MAX_HP_RATIO,
+  CINDER_AURA_RADIUS,
+  EMBER_BLESSING_ATTACK_SPEED_BUFF,
+  EMBER_BLESSING_DURATION_SECONDS,
   EMBER_BLESSING_HEAL_SHIELD_BONUS,
+  EMBER_BLESSING_TOWER_SHIELD_BONUS,
+  IRON_THORNS_AS_SLOW_DURATION_SECONDS,
+  IRON_THORNS_AS_SLOW_RATIO,
+  IRON_THORNS_BASE_DAMAGE,
+  IRON_THORNS_MAX_HP_RATIO,
   LIFELINE_BASTION_HP_THRESHOLD,
   LIFELINE_BASTION_SHIELD_BASE,
   LIFELINE_BASTION_SHIELD_HP_RATIO,
   SPELLBLADE_VERSE_AP_RATIO,
   SPELLBLADE_VERSE_BASE_DAMAGE,
+  SPELLBLADE_VERSE_COOLDOWN_SECONDS,
   TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
   TRIPLE_VOLLEY_CURRENT_HP_RATIO,
   TRIPLE_VOLLEY_HIT_INTERVAL,
   UNYIELDING_MEND_HEAL_HP_RATIO,
+  UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
   heroHasItemPassive,
   type ItemPassivesHudSnapshot,
 } from '../sim/items/passives.ts';
+import {
+  ASTRAL_AMPLIFY_MULTIPLIER,
+  BLOOD_TIDE_BONUS_AD,
+  BLOOD_TIDE_BONUS_OMNIVAMP,
+  BLOOD_TIDE_HP_THRESHOLD,
+} from '../sim/items/stats.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
 import { MILESTONE_BADGES, type MatchRecordOutcome } from '../sim/core/persistence.ts';
 import {
@@ -55,7 +76,11 @@ import {
   getMutatorConfig,
   parseMutator,
 } from '../sim/core/mutator.ts';
-import { DOCTRINE_PARAMS, getDoctrineConfig } from '../sim/core/doctrine.ts';
+import {
+  DOCTRINE_PARAMS,
+  getDoctrineConfig,
+  isBattlefieldDoctrineId,
+} from '../sim/core/doctrine.ts';
 import {
   formatCompactStat,
   formatMatchDuration,
@@ -297,9 +322,140 @@ function formatPercentRatio(ratio: number): string {
 const LIFELINE_HP_THRESHOLD_PCT = formatPercentRatio(LIFELINE_BASTION_HP_THRESHOLD);
 const UNYIELDING_HEAL_PCT = formatPercentRatio(UNYIELDING_MEND_HEAL_HP_RATIO);
 const EMBER_BLESSING_BONUS_PCT = formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS);
+const EMBER_BLESSING_TOWER_SHIELD_PCT = formatPercentRatio(EMBER_BLESSING_TOWER_SHIELD_BONUS);
+const EMBER_BLESSING_AS_PCT = formatPercentRatio(EMBER_BLESSING_ATTACK_SPEED_BUFF);
+const IRON_THORNS_SLOW_PCT = formatPercentRatio(IRON_THORNS_AS_SLOW_RATIO);
+const BLOOD_TIDE_OMNIVAMP_PCT = formatPercentRatio(BLOOD_TIDE_BONUS_OMNIVAMP);
+const ASTRAL_AMPLIFY_PCT = formatPercentRatio(ASTRAL_AMPLIFY_MULTIPLIER - 1);
 const TRIPLE_VOLLEY_HP_PCT = formatPercentRatio(TRIPLE_VOLLEY_CURRENT_HP_RATIO);
 const AMBUSH_HP_THRESHOLD_PCT = formatPercentRatio(AMBUSH_EDGE_HP_THRESHOLD);
 const AMBUSH_BONUS_PCT = formatPercentRatio(AMBUSH_EDGE_BONUS_DAMAGE_RATIO);
+
+interface SettlementItemHeroContext {
+  readonly maxHp?: number;
+  readonly abilityPower?: number;
+  readonly hasEmberBlessing?: boolean;
+}
+
+function formatSettlementPassiveEstimate(
+  passiveId: string | undefined,
+  heroCtx: SettlementItemHeroContext | undefined,
+): string | null {
+  if (!passiveId || !heroCtx) {
+    return null;
+  }
+  const hasValidMaxHp =
+    typeof heroCtx.maxHp === 'number' &&
+    Number.isFinite(heroCtx.maxHp) &&
+    heroCtx.maxHp > 0;
+  const hasValidAp =
+    typeof heroCtx.abilityPower === 'number' &&
+    Number.isFinite(heroCtx.abilityPower) &&
+    heroCtx.abilityPower >= 0;
+  const hasEmberBlessing = Boolean(heroCtx.hasEmberBlessing);
+  const emberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1;
+  const emberSuffix = hasEmberBlessing ? `，含祝祷+${EMBER_BLESSING_BONUS_PCT}` : '';
+
+  switch (passiveId) {
+    case 'lifeline_bastion': {
+      if (!hasValidMaxHp) return null;
+      const shield = Math.round(
+        (LIFELINE_BASTION_SHIELD_BASE + heroCtx.maxHp! * LIFELINE_BASTION_SHIELD_HP_RATIO) *
+          emberMult,
+      );
+      const triggerHp = Math.round(heroCtx.maxHp! * LIFELINE_BASTION_HP_THRESHOLD);
+      return `终局估值：护盾约 ${shield}（血量 <${triggerHp} 触发${emberSuffix}）`;
+    }
+    case 'unyielding_mend': {
+      if (!hasValidMaxHp) return null;
+      const heal = Math.round(heroCtx.maxHp! * UNYIELDING_MEND_HEAL_HP_RATIO * emberMult);
+      const heavyHitHp = Math.round(heroCtx.maxHp! * UNYIELDING_MEND_HEAVY_HIT_HP_RATIO);
+      return `终局估值：回复约 ${heal}（受控或单次伤 ≥${heavyHitHp} 触发${emberSuffix}）`;
+    }
+    case 'spellblade_verse': {
+      if (!hasValidAp) return null;
+      const bonusMagic = Math.round(
+        SPELLBLADE_VERSE_BASE_DAMAGE + heroCtx.abilityPower! * SPELLBLADE_VERSE_AP_RATIO,
+      );
+      return `终局估值：附加魔伤约 ${bonusMagic}（税前，冷却 ${SPELLBLADE_VERSE_COOLDOWN_SECONDS}s）`;
+    }
+    case 'iron_thorns': {
+      if (!hasValidMaxHp) return null;
+      const reflect = Math.round(
+        IRON_THORNS_BASE_DAMAGE + heroCtx.maxHp! * IRON_THORNS_MAX_HP_RATIO,
+      );
+      return `终局估值：反震魔伤约 ${reflect}（税前，降攻速 ${IRON_THORNS_SLOW_PCT} 持续 ${IRON_THORNS_AS_SLOW_DURATION_SECONDS}s）`;
+    }
+    case 'cinder_aura': {
+      if (!hasValidMaxHp) return null;
+      const burnDps = Math.round(
+        CINDER_AURA_BASE_DPS + heroCtx.maxHp! * CINDER_AURA_MAX_HP_RATIO,
+      );
+      return `终局估值：每秒灼烧魔伤约 ${burnDps}（税前，${CINDER_AURA_RADIUS}码内）`;
+    }
+    case 'blood_tide': {
+      if (!hasValidMaxHp) return null;
+      const triggerHp = Math.round(heroCtx.maxHp! * BLOOD_TIDE_HP_THRESHOLD);
+      return `终局估值：血量 <${triggerHp} 触发（攻击 +${BLOOD_TIDE_BONUS_AD} · 全能吸血 +${BLOOD_TIDE_OMNIVAMP_PCT}）`;
+    }
+    case 'astral_amplify': {
+      if (!hasValidAp || heroCtx.abilityPower! <= 0) return null;
+      const bonusAp = Math.round(
+        heroCtx.abilityPower! * (1 - 1 / ASTRAL_AMPLIFY_MULTIPLIER),
+      );
+      return `终局估值：增幅已提供约 +${bonusAp} 法强（总法强 +${ASTRAL_AMPLIFY_PCT}）`;
+    }
+    case 'triple_volley':
+      return `终局估值：每 ${TRIPLE_VOLLEY_HIT_INTERVAL} 击附带 ${TRIPLE_VOLLEY_HP_PCT} 目标当前生命物伤（单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）`;
+    case 'ambush_edge':
+      return `终局估值：对 >${AMBUSH_HP_THRESHOLD_PCT} 血精英/首领/巨兽首击 +${AMBUSH_BONUS_PCT} 额外真伤（冷却 ${AMBUSH_EDGE_COOLDOWN_SECONDS}s）`;
+    case 'ember_blessing':
+      return `终局估值：治/盾效果 +${EMBER_BLESSING_BONUS_PCT}（护塔盾 +${EMBER_BLESSING_TOWER_SHIELD_PCT}）· 受助攻速 +${EMBER_BLESSING_AS_PCT}（${EMBER_BLESSING_DURATION_SECONDS}s）`;
+    default:
+      return null;
+  }
+}
+
+function formatSettlementItemTooltip(
+  itemId: string,
+  heroCtx?: SettlementItemHeroContext,
+): string {
+  const def = getItemDefinition(itemId);
+  if (!def) {
+    return itemId;
+  }
+  const tierLabel = def.tier === 2 ? '成装' : '基础装';
+  const statParts: string[] = [];
+  const s = def.stats;
+  if (s.attackDamage) statParts.push(`攻击 +${s.attackDamage}`);
+  if (s.abilityPower) statParts.push(`法强 +${s.abilityPower}`);
+  if (s.maxHp) statParts.push(`生命 +${s.maxHp}`);
+  if (s.armor) statParts.push(`护甲 +${s.armor}`);
+  if (s.magicResist) statParts.push(`魔抗 +${s.magicResist}`);
+  if (s.attackSpeedPct) statParts.push(`攻速 +${Math.round(s.attackSpeedPct * 100)}%`);
+  if (s.moveSpeed) statParts.push(`移速 +${s.moveSpeed}`);
+  if (s.maxMana) statParts.push(`法力 +${s.maxMana}`);
+  if (s.hpRegen) statParts.push(`回血 +${s.hpRegen}/s`);
+  if (s.manaRegen) statParts.push(`回蓝 +${s.manaRegen}/s`);
+  if (s.cdr) statParts.push(`冷却 +${Math.round(s.cdr * 100)}%`);
+  if (s.omnivamp) statParts.push(`全能吸血 +${Math.round(s.omnivamp * 100)}%`);
+  if (s.armorPen) statParts.push(`物穿 +${s.armorPen}`);
+  if (s.magicPen) statParts.push(`法穿 +${s.magicPen}`);
+  if (s.tenacity) statParts.push(`韧性 +${Math.round(s.tenacity * 100)}%`);
+
+  const lines: string[] = [`${def.name}（${tierLabel} · ${def.cost}g）`];
+  if (statParts.length > 0) {
+    lines.push(statParts.join(' · '));
+  }
+  if (def.passiveDesc) {
+    lines.push(def.passiveName ? `${def.passiveName}：${def.passiveDesc}` : def.passiveDesc);
+  }
+  const liveEstimate = formatSettlementPassiveEstimate(def.passiveId, heroCtx);
+  if (liveEstimate) {
+    lines.push(liveEstimate);
+  }
+  return lines.join('\n');
+}
 
 function isMinimapPriorityEnemy(u: UnitState): boolean {
   if (u.kind !== 'minion' || u.team !== 'enemy') {
@@ -1724,11 +1880,11 @@ const HUD_CSS = `
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 28px);
   overflow-y: auto;
-  padding: 18px 22px 16px;
+  padding: 12px 18px 11px;
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   border-color: rgba(246, 200, 92, 0.65);
   background:
     radial-gradient(ellipse at 50% 0%, rgba(246, 198, 92, 0.14) 0%, rgba(12, 18, 40, 0) 54%),
@@ -1747,13 +1903,13 @@ const HUD_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding-bottom: 8px;
+  padding-bottom: 5px;
   border-bottom: 1px solid rgba(132, 158, 214, 0.22);
 }
 .bl-hud-modal-head-left {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 .bl-hud-modal-title-row {
@@ -1798,6 +1954,33 @@ const HUD_CSS = `
   color: #c5d6f4;
   line-height: 1.35;
 }
+.bl-hud-modal-doctrines {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 0;
+}
+.bl-hud-modal-doctrines.is-hidden {
+  display: none;
+}
+.bl-hud-modal-doctrine-pill {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--doc-accent, rgba(242, 184, 75, 0.62));
+  background: rgba(14, 22, 48, 0.9);
+  color: var(--doc-accent, #ffe399);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: help;
+}
 .bl-hud-modal-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(76px, auto));
@@ -1838,8 +2021,8 @@ const HUD_CSS = `
 .bl-hud-modal-defense {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 12px;
+  gap: 5px;
+  padding: 6px 10px;
   border-radius: 8px;
   background: rgba(14, 21, 46, 0.88);
   border: 1px solid rgba(132, 158, 214, 0.26);
@@ -1847,10 +2030,10 @@ const HUD_CSS = `
 .bl-hud-modal-lanes {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 9px;
+  gap: 8px;
 }
 .bl-hud-modal-lane-chip {
-  padding: 8px 10px;
+  padding: 6px 9px;
   border-radius: 7px;
   border: 1px solid rgba(61, 224, 154, 0.42);
   background: rgba(16, 44, 42, 0.45);
@@ -1858,7 +2041,7 @@ const HUD_CSS = `
   font-size: 11.5px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   text-align: left;
   font-variant-numeric: tabular-nums;
 }
@@ -1917,8 +2100,8 @@ const HUD_CSS = `
 .bl-hud-wave-timeline {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding-top: 7px;
+  gap: 4px;
+  padding-top: 5px;
   border-top: 1px solid rgba(132, 158, 214, 0.22);
 }
 .bl-hud-wave-timeline.is-hidden {
@@ -2034,7 +2217,7 @@ const HUD_CSS = `
   appearance: none;
   pointer-events: auto;
   cursor: default;
-  height: 22px;
+  height: 20px;
   padding: 0;
   border-radius: 4px;
   border: 1px solid rgba(110, 132, 184, 0.24);
@@ -2218,13 +2401,13 @@ const HUD_CSS = `
   align-items: stretch;
 }
 .bl-hud-modal-panel-box {
-  padding: 10px 12px;
+  padding: 7px 10px;
   border-radius: 8px;
   background: rgba(14, 21, 46, 0.88);
   border: 1px solid rgba(132, 158, 214, 0.26);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 .bl-hud-hero-legend {
   display: flex;
@@ -2251,16 +2434,16 @@ const HUD_CSS = `
 .bl-hud-hero-rows {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
 }
 .bl-hud-hero-row {
-  padding: 7px 10px;
+  padding: 4px 8px;
   border-radius: 7px;
   background: rgba(20, 30, 62, 0.78);
   border: 1px solid rgba(132, 158, 214, 0.22);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 .bl-hud-hero-row.is-mvp {
   border-color: rgba(246, 200, 92, 0.56);
@@ -2354,6 +2537,36 @@ const HUD_CSS = `
 .bl-hud-hero-metric-fill.is-dmg { background: linear-gradient(90deg, #d89b32, #ffd976); }
 .bl-hud-hero-metric-fill.is-taken { background: linear-gradient(90deg, #3c86d8, #7ad0ff); }
 .bl-hud-hero-metric-fill.is-heal { background: linear-gradient(90deg, #2cb67d, #74f5be); }
+.bl-hud-hero-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+}
+.bl-hud-hero-item {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 17px;
+  line-height: 15px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(132, 162, 220, 0.34);
+  background: rgba(24, 36, 70, 0.84);
+  color: #c2d4f4;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+}
+.bl-hud-hero-item.is-t2 {
+  border-color: rgba(246, 200, 92, 0.62);
+  background: linear-gradient(90deg, rgba(64, 48, 18, 0.72), rgba(26, 36, 70, 0.9));
+  color: #ffe9ad;
+}
 .bl-hud-moment-list {
   display: flex;
   flex-direction: column;
@@ -2493,8 +2706,8 @@ const HUD_CSS = `
 .bl-hud-modal-progress {
   display: none;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 11px;
+  gap: 3px;
+  padding: 5px 10px;
   border-radius: 7px;
   background: rgba(14, 21, 46, 0.84);
   border: 1px solid rgba(242, 184, 75, 0.28);
@@ -3359,6 +3572,7 @@ export class M0Hud {
   private readonly modalTitleEl: HTMLDivElement;
   private readonly modalDifficultyEl: HTMLSpanElement;
   private readonly modalSubEl: HTMLDivElement;
+  private readonly modalDoctrinesEl: HTMLDivElement;
   private readonly modalWaveEl: HTMLDivElement;
   private readonly modalDurationEl: HTMLDivElement;
   private readonly modalKillsEl: HTMLDivElement;
@@ -3394,6 +3608,7 @@ export class M0Hud {
   private matchDifficulty: GameDifficulty = DEFAULT_DIFFICULTY;
   private matchMutator: BattlefieldMutatorId = DEFAULT_MUTATOR;
   private settlementReport: MatchSummaryReport | null = null;
+  private lastEndModalView: SimWorldView | null = null;
 
   private readonly cleanupListeners: Array<() => void> = [];
   private readonly prevCooldownTicks: Record<SkillSlot, number> = { Q: 0, W: 0, E: 0, R: 0 };
@@ -4142,7 +4357,11 @@ export class M0Hud {
     modalTitleRow.append(this.modalTitleEl, this.modalDifficultyEl);
     this.modalSubEl = document.createElement('div');
     this.modalSubEl.className = 'bl-hud-modal-sub';
-    modalHeadLeft.append(modalTitleRow, this.modalSubEl);
+    this.modalDoctrinesEl = document.createElement('div');
+    this.modalDoctrinesEl.className = 'bl-hud-modal-doctrines is-hidden';
+    this.modalDoctrinesEl.dataset.testid = 'settlement-doctrines';
+    this.modalDoctrinesEl.setAttribute('aria-label', '本局激活军策');
+    modalHeadLeft.append(modalTitleRow, this.modalSubEl, this.modalDoctrinesEl);
 
     const grid = document.createElement('div');
     grid.className = 'bl-hud-modal-grid';
@@ -4917,6 +5136,7 @@ export class M0Hud {
     this.onboardingSubEl.textContent = '';
     this.applyOnboardingSpotlight(null, null);
     this.setRunModeBadge(null);
+    this.lastEndModalView = null;
     this.setSettlementSummary(null);
     this.matchBossesSlain = 0;
     this.matchBeastsSlain = 0;
@@ -5574,8 +5794,13 @@ export class M0Hud {
     this.modalCareerEl.textContent = '';
 
     if (report) {
-      this.renderSettlementReportDetails(report);
+      if (this.lastEndModalView) {
+        this.updateEndModal(this.lastEndModalView);
+      } else {
+        this.renderSettlementReportDetails(report);
+      }
     } else {
+      this.lastEndModalView = null;
       this.modalHeroRowsEl.textContent = '';
       this.modalMomentsEl.textContent = '';
       this.modalTimelineGridEl.textContent = '';
@@ -5585,6 +5810,7 @@ export class M0Hud {
       this.modalTimelineReadoutEl.textContent = '';
       this.modalTimelineReadoutEl.classList.remove('is-visible');
       this.modalTimelineLegendEl.classList.remove('is-hidden');
+      this.renderSettlementDoctrines([]);
     }
 
     if (!outcome) {
@@ -5907,6 +6133,7 @@ export class M0Hud {
     this.clearCopySeedFeedback();
     this.clearAllSkillRejectFeedback();
     this.currentBeaconPos = null;
+    this.lastEndModalView = null;
     this.destroyed = true;
 
     if (this.bannerHideTimer !== null && typeof window !== 'undefined') {
@@ -7466,7 +7693,69 @@ export class M0Hud {
     return '#8bb4ff';
   }
 
-  private renderSettlementReportDetails(report: MatchSummaryReport): void {
+  private resolveSettlementDoctrines(
+    report: MatchSummaryReport | null,
+    view?: SimWorldView | null,
+  ): readonly BattlefieldDoctrineId[] {
+    const collectValid = (raw: unknown): BattlefieldDoctrineId[] => {
+      if (!Array.isArray(raw) || raw.length === 0) {
+        return [];
+      }
+      const seen = new Set<BattlefieldDoctrineId>();
+      const valid: BattlefieldDoctrineId[] = [];
+      for (let i = 0; i < raw.length; i++) {
+        const id = raw[i];
+        if (isBattlefieldDoctrineId(id) && !seen.has(id)) {
+          seen.add(id);
+          valid.push(id);
+        }
+      }
+      return valid;
+    };
+
+    const reportDoctrines = collectValid(
+      (
+        report as
+          | (MatchSummaryReport & { readonly activeDoctrines?: readonly BattlefieldDoctrineId[] })
+          | null
+      )?.activeDoctrines,
+    );
+    if (reportDoctrines.length > 0) {
+      return reportDoctrines;
+    }
+    return collectValid(view?.doctrines?.active);
+  }
+
+  private renderSettlementDoctrines(doctrines: readonly BattlefieldDoctrineId[]): void {
+    this.modalDoctrinesEl.textContent = '';
+    if (doctrines.length === 0) {
+      this.modalDoctrinesEl.classList.add('is-hidden');
+      return;
+    }
+    const seen = new Set<BattlefieldDoctrineId>();
+    let rendered = 0;
+    for (let i = 0; i < doctrines.length; i++) {
+      const id = doctrines[i];
+      if (!isBattlefieldDoctrineId(id) || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const cfg = getDoctrineConfig(id);
+      const pill = document.createElement('span');
+      pill.className = 'bl-hud-modal-doctrine-pill';
+      pill.dataset.testid = 'settlement-doctrine-pill';
+      pill.dataset.doctrineId = cfg.id;
+      pill.style.setProperty('--doc-accent', cfg.accentHex);
+      pill.textContent = `✦ ${cfg.label}`;
+      pill.title = `${cfg.label}：${cfg.detail}`;
+      this.modalDoctrinesEl.append(pill);
+      rendered += 1;
+    }
+    this.modalDoctrinesEl.classList.toggle('is-hidden', rendered === 0);
+  }
+
+  private renderSettlementReportDetails(report: MatchSummaryReport, view?: SimWorldView): void {
+    this.renderSettlementDoctrines(this.resolveSettlementDoctrines(report, view));
     const TIER_SHORT: Record<TowerTier, string> = {
       outer: '前哨',
       wall: '城墙',
@@ -7683,9 +7972,32 @@ export class M0Hud {
       this.modalTimelinePeakEl.className = 'bl-hud-wave-timeline-peak is-hidden';
     }
 
-    // 2. Hero performance breakdown (Damage Dealt / Damage Taken / Healing + Shield)
+    // 2. Hero performance breakdown (Damage Dealt / Damage Taken / Healing + Shield + 6-slot items)
     this.modalHeroRowsEl.textContent = '';
-    const maxDmg = Math.max(1, ...report.heroes.map((h) => h.damageDealt));
+    const heroUnitsById = new Map<EntityId, UnitState>();
+    if (view) {
+      for (let i = 0; i < view.units.length; i++) {
+        const u = view.units[i];
+        if (u.kind === 'hero' && u.team === 'ally') {
+          heroUnitsById.set(u.id, u);
+        }
+      }
+    }
+    let teamTotalDamage = 0;
+    for (let i = 0; i < report.heroes.length; i++) {
+      const dmg = report.heroes[i].damageDealt;
+      if (typeof dmg === 'number' && Number.isFinite(dmg) && dmg > 0) {
+        teamTotalDamage += dmg;
+      }
+    }
+    const maxDmg = Math.max(
+      1,
+      ...report.heroes.map((h) =>
+        typeof h.damageDealt === 'number' && Number.isFinite(h.damageDealt) && h.damageDealt > 0
+          ? h.damageDealt
+          : 0,
+      ),
+    );
     const maxTaken = Math.max(1, ...report.heroes.map((h) => h.damageTaken));
     const maxSupport = Math.max(1, ...report.heroes.map((h) => h.healingDone + h.shieldGranted));
 
@@ -7765,7 +8077,17 @@ export class M0Hud {
 
       const metrics = document.createElement('div');
       metrics.className = 'bl-hud-hero-metrics';
-      addMetric(metrics, '输出', formatCompactStat(hero.damageDealt), hero.damageDealt / maxDmg, 'is-dmg');
+      const safeDmg =
+        typeof hero.damageDealt === 'number' &&
+        Number.isFinite(hero.damageDealt) &&
+        hero.damageDealt > 0
+          ? hero.damageDealt
+          : 0;
+      const dmgValText =
+        teamTotalDamage > 0 && Math.round(safeDmg) > 0
+          ? `${formatCompactStat(safeDmg)} (${Math.round((safeDmg / teamTotalDamage) * 100)}%)`
+          : formatCompactStat(hero.damageDealt);
+      addMetric(metrics, '输出', dmgValText, safeDmg / maxDmg, 'is-dmg');
       addMetric(metrics, '承伤', formatCompactStat(hero.damageTaken), hero.damageTaken / maxTaken, 'is-taken');
       const supportTotal = hero.healingDone + hero.shieldGranted;
       const healLabel = hero.shieldGranted > 0 ? '治 / 盾' : '治疗';
@@ -7776,6 +8098,43 @@ export class M0Hud {
       addMetric(metrics, healLabel, healVal, supportTotal / maxSupport, 'is-heal');
 
       row.append(head, metrics);
+
+      const unit = heroUnitsById.get(hero.entityId);
+      const rawItems = unit?.items;
+      if (unit && Array.isArray(rawItems) && rawItems.length > 0) {
+        const equippedItems: string[] = [];
+        for (let s = 0; s < rawItems.length && equippedItems.length < MAX_ITEM_SLOTS; s++) {
+          const itemId = rawItems[s];
+          if (typeof itemId === 'string' && itemId.length > 0) {
+            equippedItems.push(itemId);
+          }
+        }
+        if (equippedItems.length > 0) {
+          const heroCtx: SettlementItemHeroContext = {
+            maxHp: unit.maxHp,
+            abilityPower: unit.abilityPower,
+            hasEmberBlessing: heroHasItemPassive({ items: equippedItems }, 'ember_blessing'),
+          };
+          const itemsEl = document.createElement('div');
+          itemsEl.className = 'bl-hud-hero-items';
+          itemsEl.dataset.testid = 'settlement-hero-items';
+          for (let s = 0; s < equippedItems.length; s++) {
+            const itemId = equippedItems[s];
+            const def = getItemDefinition(itemId);
+            const isTier2 = def !== undefined && def.tier === 2;
+            const itemName = def ? def.name : itemId;
+            const chip = document.createElement('span');
+            chip.className = isTier2 ? 'bl-hud-hero-item is-t2' : 'bl-hud-hero-item';
+            chip.dataset.testid = 'settlement-hero-item';
+            chip.dataset.itemId = itemId;
+            chip.textContent = isTier2 ? `✦ ${itemName}` : itemName;
+            chip.title = formatSettlementItemTooltip(itemId, heroCtx);
+            itemsEl.append(chip);
+          }
+          row.append(itemsEl);
+        }
+      }
+
       this.modalHeroRowsEl.append(row);
     }
 
@@ -7811,17 +8170,22 @@ export class M0Hud {
     if (!isEnded) {
       if (this.lastEndModalKey !== 'closed') {
         this.lastEndModalKey = 'closed';
+        this.lastEndModalView = null;
         this.currentModalSeed = null;
         this.clearCopySeedFeedback();
+        this.renderSettlementDoctrines([]);
         this.modalBackdropEl.classList.remove('is-open');
       }
       return;
     }
 
+    this.lastEndModalView = view;
+
     let beaconHp = 0;
     let beaconMaxHp = 2500;
     const laneAlive: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
     const laneTotal: Record<LaneId, number> = { left: 0, mid: 0, right: 0 };
+    let heroEquipSig = '';
     for (let i = 0; i < view.units.length; i++) {
       const u = view.units[i];
       if (u.id === view.beaconId) {
@@ -7832,14 +8196,23 @@ export class M0Hud {
         if (u.alive) {
           laneAlive[u.lane] += 1;
         }
+      } else if (u.kind === 'hero' && u.team === 'ally') {
+        const itemsStr = Array.isArray(u.items) && u.items.length > 0 ? u.items.join(',') : '';
+        const hpKey =
+          typeof u.maxHp === 'number' && Number.isFinite(u.maxHp) ? Math.round(u.maxHp * 100) : -1;
+        const apKey =
+          typeof u.abilityPower === 'number' && Number.isFinite(u.abilityPower)
+            ? Math.round(u.abilityPower * 100)
+            : -1;
+        heroEquipSig += `${heroEquipSig ? ';' : ''}${u.id}:${itemsStr}:${hpKey}:${apKey}`;
       }
     }
 
     const report = this.settlementReport;
     const activeDifficulty: GameDifficulty = report?.difficulty ?? this.matchDifficulty;
     const diffCfg = getDifficultyConfig(activeDifficulty);
-    const activeDoctrines = view.doctrines?.active ?? [];
-    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? `r1:f${report.fortifiedTowersAlive}` : 'r0'}`;
+    const activeDoctrines = this.resolveSettlementDoctrines(report, view);
+    const nextKey = `${view.phase}|${activeDifficulty}|${this.matchMutator}|D:${activeDoctrines.join(',')}|E:${heroEquipSig}|${view.activeLanes.join(',')}|${view.wave}/${view.maxWaves}|${view.economy.kills}|${view.economy.lastHits}|${Math.floor(view.economy.totalEarned)}|${view.seed}|${beaconHp}/${beaconMaxHp}|${laneAlive.left}/${laneTotal.left},${laneAlive.mid}/${laneTotal.mid},${laneAlive.right}/${laneTotal.right}|${this.matchBossesSlain}|${this.matchBeastsSlain}|${report ? `r1:f${report.fortifiedTowersAlive}` : 'r0'}`;
     if (nextKey === this.lastEndModalKey) {
       return;
     }
@@ -7878,8 +8251,9 @@ export class M0Hud {
           ? '双翼防线守御'
           : '三路防线守御';
     if (report) {
-      this.renderSettlementReportDetails(report);
+      this.renderSettlementReportDetails(report, view);
     } else {
+      this.renderSettlementDoctrines(activeDoctrines);
       const multiLane = view.activeLanes.length > 1;
       this.modalLanesEl.style.display = multiLane ? 'grid' : 'none';
       if (multiLane) {

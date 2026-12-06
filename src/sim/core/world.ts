@@ -483,6 +483,7 @@ export class SimWorld {
   private readonly bossHost: BossHostContext;
   private readonly beastStates = new Map<EntityId, BeastRuntimeState>();
   private readonly beastHost: BeastHostContext;
+  private readonly burnSourceTeam = new WeakMap<StatusEffect, Team>();
   private teamBeastBuffUntilTick: Tick = 0;
   private activeCompanionTickHeroId: EntityId | null = null;
 
@@ -1888,6 +1889,13 @@ export class SimWorld {
       remainingTicks: durationTicks,
     };
 
+    if (status.kind === 'burn') {
+      const burnSource = this.unitById.get(status.sourceId);
+      if (burnSource) {
+        this.burnSourceTeam.set(status, burnSource.team);
+      }
+    }
+
     target.statuses.push(status);
     if (status.kind === 'shield') {
       recomputeUnitShield(target);
@@ -2137,7 +2145,11 @@ export class SimWorld {
       return 0;
     }
 
-    // Teamwide Woodland Night Beast blessing (+18% outgoing damage for 60s)
+    // Teamwide Woodland Night Beast blessing (+18% outgoing damage for 60s).
+    // NOTE: Cross-module invariant — `src/sim/items/passives.ts` (siege_breaker / ambush_edge) and
+    // `src/sim/heroes/hooks.ts` (lanternkeeper mark) explicitly divide re-entrant proportional true
+    // damage by `beastBuffDivisor = BEAST_BUFF_DAMAGE_MULT` (1.18). Do NOT add `!isReentrantBonusTrueDmg`
+    // here unilaterally or those 3 passives will be double-divided (-15.25%) under beast_buff.
     if (source && hasActiveStatus(source, 'beast_buff')) {
       incomingAmount *= BEAST_BUFF_DAMAGE_MULT;
     }
@@ -2877,14 +2889,18 @@ export class SimWorld {
       }
 
       if (unit.statuses.length > 0) {
-        tickUnitStatuses(unit, (sourceId, damage) => {
-          this.applyDamage({
-            sourceId,
-            targetId: unit.id,
-            amount: damage,
-            damageType: 'magic',
-            sourceKind: 'dot',
-          });
+        tickUnitStatuses(unit, (sourceId, damage, status) => {
+          const fallbackTeam = status ? this.burnSourceTeam.get(status) : undefined;
+          this.applyDamage(
+            {
+              sourceId,
+              targetId: unit.id,
+              amount: damage,
+              damageType: 'magic',
+              sourceKind: 'dot',
+            },
+            fallbackTeam,
+          );
         });
       }
     }
@@ -3217,6 +3233,8 @@ export class SimWorld {
             targetId: victims[i].id,
             amount: damage,
             damageType: 'magic',
+            sourceKind: 'skill',
+            originPos: point,
           });
         }
 
@@ -3300,6 +3318,8 @@ export class SimWorld {
             targetId: victims[i].id,
             amount: damage,
             damageType: 'physical',
+            sourceKind: 'skill',
+            originPos: landingPos,
           });
         }
 
@@ -4768,6 +4788,7 @@ export class SimWorld {
     let bestStructureDist = Infinity;
 
     // 1. Check nearby hostile mobile units via O(1) spatial hash grid cells
+    this.ensureActiveTargetGrid();
     const hostileGrid = minion.team === 'ally' ? this.enemyMobileGrid : this.allyMobileGrid;
     const maxHostileR =
       minion.team === 'ally' ? this.maxEnemyMobileRadius : this.maxAllyMobileRadius;
@@ -6424,25 +6445,28 @@ export class SimWorld {
           }
         }
 
-        // Apply 28s teamwide Astral Resonance (+18% AS to heroes & towers, +14% MS to heroes)
+        // Apply or refresh 28s teamwide Astral Resonance (+18% AS to heroes & towers, +14% MS to heroes)
+        // without double-stacking across consecutive waves.
         for (let i = 0; i < this.units.length; i++) {
           const u = this.units[i];
           if (!u.alive || u.team !== 'ally') continue;
           if (u.kind === 'hero' || u.kind === 'tower') {
-            this.applyStatus(u.id, {
-              kind: 'attack_speed_buff',
-              sourceId: this.beaconId,
-              remainingTicks: ALTAR_ALLY_BUFF_TICKS,
-              magnitude: ALTAR_ALLY_AS_BUFF,
-            });
+            this.upsertDoctrineStatus(
+              u,
+              this.beaconId,
+              'attack_speed_buff',
+              ALTAR_ALLY_AS_BUFF,
+              ALTAR_ALLY_BUFF_TICKS,
+            );
           }
           if (u.kind === 'hero') {
-            this.applyStatus(u.id, {
-              kind: 'haste',
-              sourceId: this.beaconId,
-              remainingTicks: ALTAR_ALLY_BUFF_TICKS,
-              magnitude: ALTAR_ALLY_HASTE,
-            });
+            this.upsertDoctrineStatus(
+              u,
+              this.beaconId,
+              'haste',
+              ALTAR_ALLY_HASTE,
+              ALTAR_ALLY_BUFF_TICKS,
+            );
           }
         }
 
@@ -6473,23 +6497,25 @@ export class SimWorld {
         this.altarBuffRemainingTicks = ALTAR_ENEMY_BUFF_TICKS;
         this.altarBuffTotalTicks = ALTAR_ENEMY_BUFF_TICKS;
 
-        // Apply 22s Night-Surge (+16% MS & +14% AS) to all living enemies & launch Altar Raiders at Beacon
+        // Apply or refresh 22s Night-Surge (+16% MS & +14% AS) to all living enemies & launch Altar Raiders at Beacon
         for (let i = 0; i < this.units.length; i++) {
           const u = this.units[i];
           if (!u.alive || u.team !== 'enemy') continue;
           if (u.kind === 'minion' || u.kind === 'boss') {
-            this.applyStatus(u.id, {
-              kind: 'haste',
-              sourceId: this.beaconId,
-              remainingTicks: ALTAR_ENEMY_BUFF_TICKS,
-              magnitude: ALTAR_ENEMY_HASTE,
-            });
-            this.applyStatus(u.id, {
-              kind: 'attack_speed_buff',
-              sourceId: this.beaconId,
-              remainingTicks: ALTAR_ENEMY_BUFF_TICKS,
-              magnitude: ALTAR_ENEMY_AS_BUFF,
-            });
+            this.upsertDoctrineStatus(
+              u,
+              this.beaconId,
+              'haste',
+              ALTAR_ENEMY_HASTE,
+              ALTAR_ENEMY_BUFF_TICKS,
+            );
+            this.upsertDoctrineStatus(
+              u,
+              this.beaconId,
+              'attack_speed_buff',
+              ALTAR_ENEMY_AS_BUFF,
+              ALTAR_ENEMY_BUFF_TICKS,
+            );
           }
           if (this.altarRaiderIds.has(u.id)) {
             u.waypointIndex = findInitialWaypointIndex(u.pos, altar.surgeWaypoints);
