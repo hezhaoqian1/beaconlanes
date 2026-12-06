@@ -30,39 +30,20 @@ import {
 import type { UpcomingWaveIntel } from '../sim/lanes/waves.ts';
 import {
   AMBUSH_EDGE_BONUS_DAMAGE_RATIO,
-  AMBUSH_EDGE_COOLDOWN_SECONDS,
   AMBUSH_EDGE_HP_THRESHOLD,
-  CINDER_AURA_BASE_DPS,
-  CINDER_AURA_MAX_HP_RATIO,
-  CINDER_AURA_RADIUS,
-  EMBER_BLESSING_ATTACK_SPEED_BUFF,
-  EMBER_BLESSING_DURATION_SECONDS,
   EMBER_BLESSING_HEAL_SHIELD_BONUS,
-  EMBER_BLESSING_TOWER_SHIELD_BONUS,
-  IRON_THORNS_AS_SLOW_DURATION_SECONDS,
-  IRON_THORNS_AS_SLOW_RATIO,
-  IRON_THORNS_BASE_DAMAGE,
-  IRON_THORNS_MAX_HP_RATIO,
   LIFELINE_BASTION_HP_THRESHOLD,
   LIFELINE_BASTION_SHIELD_BASE,
   LIFELINE_BASTION_SHIELD_HP_RATIO,
   SPELLBLADE_VERSE_AP_RATIO,
   SPELLBLADE_VERSE_BASE_DAMAGE,
-  SPELLBLADE_VERSE_COOLDOWN_SECONDS,
   TRIPLE_VOLLEY_BOSS_DAMAGE_CAP,
   TRIPLE_VOLLEY_CURRENT_HP_RATIO,
   TRIPLE_VOLLEY_HIT_INTERVAL,
   UNYIELDING_MEND_HEAL_HP_RATIO,
-  UNYIELDING_MEND_HEAVY_HIT_HP_RATIO,
   heroHasItemPassive,
   type ItemPassivesHudSnapshot,
 } from '../sim/items/passives.ts';
-import {
-  ASTRAL_AMPLIFY_MULTIPLIER,
-  BLOOD_TIDE_BONUS_AD,
-  BLOOD_TIDE_BONUS_OMNIVAMP,
-  BLOOD_TIDE_HP_THRESHOLD,
-} from '../sim/items/stats.ts';
 import type { AstralAltarView } from '../sim/core/world.ts';
 import {
   BEAST_BUFF_DAMAGE_MULT,
@@ -114,6 +95,11 @@ import {
   type OnboardingSpotlightKind,
   type OnboardingWorldCue,
 } from './onboardingGuide.ts';
+import {
+  formatHeroItemTooltip,
+  formatPercentRatio,
+  type ItemTooltipHeroStats,
+} from './itemTooltip.ts';
 
 export interface SkillCardSpec {
   slot: SkillSlot;
@@ -318,148 +304,12 @@ const SKILL_ULT_READY_FLASH_TICKS = Math.round(0.72 * SIM_TICK_RATE);
 const PLAYER_STATUS_MAX_PILLS = 5;
 const SHIELD_ACTIVE_EPSILON = 1e-9;
 
-function formatPercentRatio(ratio: number): string {
-  const pct = Math.round(ratio * 10000) / 100;
-  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(2))}%`;
-}
-
 const LIFELINE_HP_THRESHOLD_PCT = formatPercentRatio(LIFELINE_BASTION_HP_THRESHOLD);
 const UNYIELDING_HEAL_PCT = formatPercentRatio(UNYIELDING_MEND_HEAL_HP_RATIO);
 const EMBER_BLESSING_BONUS_PCT = formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS);
-const EMBER_BLESSING_TOWER_SHIELD_PCT = formatPercentRatio(EMBER_BLESSING_TOWER_SHIELD_BONUS);
-const EMBER_BLESSING_AS_PCT = formatPercentRatio(EMBER_BLESSING_ATTACK_SPEED_BUFF);
-const IRON_THORNS_SLOW_PCT = formatPercentRatio(IRON_THORNS_AS_SLOW_RATIO);
-const BLOOD_TIDE_OMNIVAMP_PCT = formatPercentRatio(BLOOD_TIDE_BONUS_OMNIVAMP);
-const ASTRAL_AMPLIFY_PCT = formatPercentRatio(ASTRAL_AMPLIFY_MULTIPLIER - 1);
 const TRIPLE_VOLLEY_HP_PCT = formatPercentRatio(TRIPLE_VOLLEY_CURRENT_HP_RATIO);
 const AMBUSH_HP_THRESHOLD_PCT = formatPercentRatio(AMBUSH_EDGE_HP_THRESHOLD);
 const AMBUSH_BONUS_PCT = formatPercentRatio(AMBUSH_EDGE_BONUS_DAMAGE_RATIO);
-
-interface SettlementItemHeroContext {
-  readonly maxHp?: number;
-  readonly abilityPower?: number;
-  readonly hasEmberBlessing?: boolean;
-}
-
-function formatSettlementPassiveEstimate(
-  passiveId: string | undefined,
-  heroCtx: SettlementItemHeroContext | undefined,
-): string | null {
-  if (!passiveId || !heroCtx) {
-    return null;
-  }
-  const hasValidMaxHp =
-    typeof heroCtx.maxHp === 'number' &&
-    Number.isFinite(heroCtx.maxHp) &&
-    heroCtx.maxHp > 0;
-  const hasValidAp =
-    typeof heroCtx.abilityPower === 'number' &&
-    Number.isFinite(heroCtx.abilityPower) &&
-    heroCtx.abilityPower >= 0;
-  const hasEmberBlessing = Boolean(heroCtx.hasEmberBlessing);
-  const emberMult = hasEmberBlessing ? 1 + EMBER_BLESSING_HEAL_SHIELD_BONUS : 1;
-  const emberSuffix = hasEmberBlessing ? `，含祝祷+${EMBER_BLESSING_BONUS_PCT}` : '';
-
-  switch (passiveId) {
-    case 'lifeline_bastion': {
-      if (!hasValidMaxHp) return null;
-      const shield = Math.round(
-        (LIFELINE_BASTION_SHIELD_BASE + heroCtx.maxHp! * LIFELINE_BASTION_SHIELD_HP_RATIO) *
-          emberMult,
-      );
-      const triggerHp = Math.round(heroCtx.maxHp! * LIFELINE_BASTION_HP_THRESHOLD);
-      return `终局估值：护盾约 ${shield}（血量 <${triggerHp} 触发${emberSuffix}）`;
-    }
-    case 'unyielding_mend': {
-      if (!hasValidMaxHp) return null;
-      const heal = Math.round(heroCtx.maxHp! * UNYIELDING_MEND_HEAL_HP_RATIO * emberMult);
-      const heavyHitHp = Math.round(heroCtx.maxHp! * UNYIELDING_MEND_HEAVY_HIT_HP_RATIO);
-      return `终局估值：回复约 ${heal}（受控或单次伤 ≥${heavyHitHp} 触发${emberSuffix}）`;
-    }
-    case 'spellblade_verse': {
-      if (!hasValidAp) return null;
-      const bonusMagic = Math.round(
-        SPELLBLADE_VERSE_BASE_DAMAGE + heroCtx.abilityPower! * SPELLBLADE_VERSE_AP_RATIO,
-      );
-      return `终局估值：附加魔伤约 ${bonusMagic}（税前，冷却 ${SPELLBLADE_VERSE_COOLDOWN_SECONDS}s）`;
-    }
-    case 'iron_thorns': {
-      if (!hasValidMaxHp) return null;
-      const reflect = Math.round(
-        IRON_THORNS_BASE_DAMAGE + heroCtx.maxHp! * IRON_THORNS_MAX_HP_RATIO,
-      );
-      return `终局估值：反震魔伤约 ${reflect}（税前，降攻速 ${IRON_THORNS_SLOW_PCT} 持续 ${IRON_THORNS_AS_SLOW_DURATION_SECONDS}s）`;
-    }
-    case 'cinder_aura': {
-      if (!hasValidMaxHp) return null;
-      const burnDps = Math.round(
-        CINDER_AURA_BASE_DPS + heroCtx.maxHp! * CINDER_AURA_MAX_HP_RATIO,
-      );
-      return `终局估值：每秒灼烧魔伤约 ${burnDps}（税前，${CINDER_AURA_RADIUS}码内）`;
-    }
-    case 'blood_tide': {
-      if (!hasValidMaxHp) return null;
-      const triggerHp = Math.round(heroCtx.maxHp! * BLOOD_TIDE_HP_THRESHOLD);
-      return `终局估值：血量 <${triggerHp} 触发（攻击 +${BLOOD_TIDE_BONUS_AD} · 全能吸血 +${BLOOD_TIDE_OMNIVAMP_PCT}）`;
-    }
-    case 'astral_amplify': {
-      if (!hasValidAp || heroCtx.abilityPower! <= 0) return null;
-      const bonusAp = Math.round(
-        heroCtx.abilityPower! * (1 - 1 / ASTRAL_AMPLIFY_MULTIPLIER),
-      );
-      return `终局估值：增幅已提供约 +${bonusAp} 法强（总法强 +${ASTRAL_AMPLIFY_PCT}）`;
-    }
-    case 'triple_volley':
-      return `终局估值：每 ${TRIPLE_VOLLEY_HIT_INTERVAL} 击附带 ${TRIPLE_VOLLEY_HP_PCT} 目标当前生命物伤（单次上限 ${TRIPLE_VOLLEY_BOSS_DAMAGE_CAP}）`;
-    case 'ambush_edge':
-      return `终局估值：对 >${AMBUSH_HP_THRESHOLD_PCT} 血精英/首领/巨兽首击 +${AMBUSH_BONUS_PCT} 额外真伤（冷却 ${AMBUSH_EDGE_COOLDOWN_SECONDS}s）`;
-    case 'ember_blessing':
-      return `终局估值：治/盾效果 +${EMBER_BLESSING_BONUS_PCT}（护塔盾 +${EMBER_BLESSING_TOWER_SHIELD_PCT}）· 受助攻速 +${EMBER_BLESSING_AS_PCT}（${EMBER_BLESSING_DURATION_SECONDS}s）`;
-    default:
-      return null;
-  }
-}
-
-function formatSettlementItemTooltip(
-  itemId: string,
-  heroCtx?: SettlementItemHeroContext,
-): string {
-  const def = getItemDefinition(itemId);
-  if (!def) {
-    return itemId;
-  }
-  const tierLabel = def.tier === 2 ? '成装' : '基础装';
-  const statParts: string[] = [];
-  const s = def.stats;
-  if (s.attackDamage) statParts.push(`攻击 +${s.attackDamage}`);
-  if (s.abilityPower) statParts.push(`法强 +${s.abilityPower}`);
-  if (s.maxHp) statParts.push(`生命 +${s.maxHp}`);
-  if (s.armor) statParts.push(`护甲 +${s.armor}`);
-  if (s.magicResist) statParts.push(`魔抗 +${s.magicResist}`);
-  if (s.attackSpeedPct) statParts.push(`攻速 +${Math.round(s.attackSpeedPct * 100)}%`);
-  if (s.moveSpeed) statParts.push(`移速 +${s.moveSpeed}`);
-  if (s.maxMana) statParts.push(`法力 +${s.maxMana}`);
-  if (s.hpRegen) statParts.push(`回血 +${s.hpRegen}/s`);
-  if (s.manaRegen) statParts.push(`回蓝 +${s.manaRegen}/s`);
-  if (s.cdr) statParts.push(`冷却 +${Math.round(s.cdr * 100)}%`);
-  if (s.omnivamp) statParts.push(`全能吸血 +${Math.round(s.omnivamp * 100)}%`);
-  if (s.armorPen) statParts.push(`物穿 +${s.armorPen}`);
-  if (s.magicPen) statParts.push(`法穿 +${s.magicPen}`);
-  if (s.tenacity) statParts.push(`韧性 +${Math.round(s.tenacity * 100)}%`);
-
-  const lines: string[] = [`${def.name}（${tierLabel} · ${def.cost}g）`];
-  if (statParts.length > 0) {
-    lines.push(statParts.join(' · '));
-  }
-  if (def.passiveDesc) {
-    lines.push(def.passiveName ? `${def.passiveName}：${def.passiveDesc}` : def.passiveDesc);
-  }
-  const liveEstimate = formatSettlementPassiveEstimate(def.passiveId, heroCtx);
-  if (liveEstimate) {
-    lines.push(liveEstimate);
-  }
-  return lines.join('\n');
-}
 
 function isMinimapPriorityEnemy(u: UnitState): boolean {
   if (u.kind !== 'minion' || u.team !== 'enemy') {
@@ -3564,6 +3414,7 @@ export class M0Hud {
   private readonly doctrineRowEl: HTMLDivElement;
   private lastDoctrineRowKey = '';
   private hasGroveHunterDoctrine = false;
+  private readonly activeDoctrinesScratch: BattlefieldDoctrineId[] = [];
 
   private readonly onboardingEl: HTMLElement;
   private readonly onboardingBadgeEl: HTMLSpanElement;
@@ -5771,8 +5622,12 @@ export class M0Hud {
       }
       return;
     }
-    const pct = Math.round(Math.abs(altar.control));
-    const sec = Math.ceil(altar.buffRemainingTicks / SIM_TICK_RATE);
+    const safeControl = Number.isFinite(altar.control) ? altar.control : 0;
+    const pct = Math.round(Math.abs(safeControl));
+    const safeBuffTicks = Number.isFinite(altar.buffRemainingTicks)
+      ? altar.buffRemainingTicks
+      : 0;
+    const sec = Math.ceil(safeBuffTicks / SIM_TICK_RATE);
     let stateClass = 'is-visible';
     let label = '✦ 星渊古坛';
     let meta = altar.active
@@ -5795,8 +5650,8 @@ export class M0Hud {
     } else if (altar.contested) {
       stateClass = 'is-visible is-contested';
       label = '⚔ 星坛争夺中';
-      meta = `${altar.control >= 0 ? '友' : '敌'} ${pct}%`;
-    } else if (altar.active && altar.control >= 1) {
+      meta = `${safeControl >= 0 ? '友' : '敌'} ${pct}%`;
+    } else if (altar.active && safeControl >= 1) {
       if (altar.allyHeroesInside > 0) {
         stateClass = 'is-visible is-ally';
         label = '✦ 占领星坛中';
@@ -5808,11 +5663,11 @@ export class M0Hud {
         label = '✦ 星渊古坛';
       }
       meta = `友方 ${pct}%`;
-    } else if (altar.active && altar.control <= -1) {
+    } else if (altar.active && safeControl <= -1) {
       if (altar.allyHeroesInside > 0) {
         stateClass = 'is-visible';
         label = '✦ 反推星坛';
-      } else if (altar.control <= -35) {
+      } else if (safeControl <= -35) {
         stateClass = 'is-visible is-enemy';
         label = altar.enemiesInside > 0 ? '⚠ 敌袭星坛' : '⚠ 夜潮临坛';
       } else {
@@ -6215,6 +6070,7 @@ export class M0Hud {
 
     this.root.remove();
     this.hudTowersScratch.length = 0;
+    this.activeDoctrinesScratch.length = 0;
     this.minimapTowers.length = 0;
     this.minimapHeroes.length = 0;
     this.minimapMajorUnits.length = 0;
@@ -7676,10 +7532,23 @@ export class M0Hud {
   }
 
   private updateDoctrineRow(view: SimWorldView): void {
-    const active = view.doctrines?.active ?? [];
+    const rawActive = view.doctrines?.active;
+    const active = this.activeDoctrinesScratch;
+    active.length = 0;
+    let hasGrove = false;
+    if (Array.isArray(rawActive) && rawActive.length > 0) {
+      for (let i = 0; i < rawActive.length; i++) {
+        const id = rawActive[i];
+        if (isBattlefieldDoctrineId(id) && !active.includes(id)) {
+          active.push(id);
+          if (id === 'grove_hunter') {
+            hasGrove = true;
+          }
+        }
+      }
+    }
     const pending =
       view.phase === 'prep' || view.phase === 'wave' ? (view.doctrines?.pendingOffer ?? null) : null;
-    const hasGrove = active.includes('grove_hunter');
     if (hasGrove !== this.hasGroveHunterDoctrine) {
       this.hasGroveHunterDoctrine = hasGrove;
       this.lastBeastChipKey = '';
@@ -8071,23 +7940,18 @@ export class M0Hud {
         }
       }
     }
+    const finitePos = (n: number): number =>
+      typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
     let teamTotalDamage = 0;
     for (let i = 0; i < report.heroes.length; i++) {
-      const dmg = report.heroes[i].damageDealt;
-      if (typeof dmg === 'number' && Number.isFinite(dmg) && dmg > 0) {
-        teamTotalDamage += dmg;
-      }
+      teamTotalDamage += finitePos(report.heroes[i].damageDealt);
     }
-    const maxDmg = Math.max(
+    const maxDmg = Math.max(1, ...report.heroes.map((h) => finitePos(h.damageDealt)));
+    const maxTaken = Math.max(1, ...report.heroes.map((h) => finitePos(h.damageTaken)));
+    const maxSupport = Math.max(
       1,
-      ...report.heroes.map((h) =>
-        typeof h.damageDealt === 'number' && Number.isFinite(h.damageDealt) && h.damageDealt > 0
-          ? h.damageDealt
-          : 0,
-      ),
+      ...report.heroes.map((h) => finitePos(h.healingDone) + finitePos(h.shieldGranted)),
     );
-    const maxTaken = Math.max(1, ...report.heroes.map((h) => h.damageTaken));
-    const maxSupport = Math.max(1, ...report.heroes.map((h) => h.healingDone + h.shieldGranted));
 
     const addMetric = (
       container: HTMLElement,
@@ -8112,7 +7976,10 @@ export class M0Hud {
       bar.className = 'bl-hud-hero-metric-bar';
       const fill = document.createElement('div');
       fill.className = `bl-hud-hero-metric-fill ${fillClass}`;
-      const pct = ratio <= 0 ? 0 : Math.max(4, Math.min(100, Math.round(ratio * 100)));
+      const pct =
+        !Number.isFinite(ratio) || ratio <= 0
+          ? 0
+          : Math.max(4, Math.min(100, Math.round(ratio * 100)));
       fill.style.width = `${pct}%`;
       bar.append(fill);
 
@@ -8165,24 +8032,26 @@ export class M0Hud {
 
       const metrics = document.createElement('div');
       metrics.className = 'bl-hud-hero-metrics';
-      const safeDmg =
-        typeof hero.damageDealt === 'number' &&
-        Number.isFinite(hero.damageDealt) &&
-        hero.damageDealt > 0
-          ? hero.damageDealt
-          : 0;
-      const dmgValText =
-        teamTotalDamage > 0 && Math.round(safeDmg) > 0
-          ? `${formatCompactStat(safeDmg)} (${Math.round((safeDmg / teamTotalDamage) * 100)}%)`
-          : formatCompactStat(hero.damageDealt);
+      const safeDmg = finitePos(hero.damageDealt);
+      let dmgValText: string;
+      if (teamTotalDamage > 0 && Math.round(safeDmg) > 0) {
+        const sharePct = Math.round((safeDmg / teamTotalDamage) * 100);
+        const shareLabel = sharePct === 0 ? '<1%' : `${sharePct}%`;
+        dmgValText = `${formatCompactStat(safeDmg)} (${shareLabel})`;
+      } else {
+        dmgValText = formatCompactStat(safeDmg);
+      }
       addMetric(metrics, '输出', dmgValText, safeDmg / maxDmg, 'is-dmg');
-      addMetric(metrics, '承伤', formatCompactStat(hero.damageTaken), hero.damageTaken / maxTaken, 'is-taken');
-      const supportTotal = hero.healingDone + hero.shieldGranted;
-      const healLabel = hero.shieldGranted > 0 ? '治 / 盾' : '治疗';
+      const safeTaken = finitePos(hero.damageTaken);
+      addMetric(metrics, '承伤', formatCompactStat(safeTaken), safeTaken / maxTaken, 'is-taken');
+      const safeHeal = finitePos(hero.healingDone);
+      const safeShield = finitePos(hero.shieldGranted);
+      const supportTotal = safeHeal + safeShield;
+      const healLabel = safeShield > 0 ? '治 / 盾' : '治疗';
       const healVal =
-        hero.shieldGranted > 0
-          ? `${formatCompactStat(hero.healingDone)} +${formatCompactStat(hero.shieldGranted)}`
-          : formatCompactStat(hero.healingDone);
+        safeShield > 0
+          ? `${formatCompactStat(safeHeal)} +${formatCompactStat(safeShield)}`
+          : formatCompactStat(safeHeal);
       addMetric(metrics, healLabel, healVal, supportTotal / maxSupport, 'is-heal');
 
       row.append(head, metrics);
@@ -8198,7 +8067,7 @@ export class M0Hud {
           }
         }
         if (equippedItems.length > 0) {
-          const heroCtx: SettlementItemHeroContext = {
+          const heroCtx: ItemTooltipHeroStats = {
             maxHp: unit.maxHp,
             abilityPower: unit.abilityPower,
             hasEmberBlessing: heroHasItemPassive({ items: equippedItems }, 'ember_blessing'),
@@ -8216,7 +8085,7 @@ export class M0Hud {
             chip.dataset.testid = 'settlement-hero-item';
             chip.dataset.itemId = itemId;
             chip.textContent = isTier2 ? `✦ ${itemName}` : itemName;
-            chip.title = formatSettlementItemTooltip(itemId, heroCtx);
+            chip.title = formatHeroItemTooltip(itemId, heroCtx, '终局估值');
             itemsEl.append(chip);
           }
           row.append(itemsEl);
