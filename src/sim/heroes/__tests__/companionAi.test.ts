@@ -5861,4 +5861,226 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(rEdgeCmd, 'R clamps to castRange for 420px edge tower attackers').toBeDefined();
     expect(eEdgeCmd, 'E clamps to castRange for 420px edge tower attackers').toBeDefined();
   });
+
+  it('Audit R6-6 & R6-7: ranged kiting attacks diving nearestEnemy, Tidebreaker E/Q1 & Nightswallow W/Q pick deterministically across full reach, and Starspark/Wayweaver clamp edge-range Boss Q', () => {
+    // 1) R6-6: Ranged Windplume kiting a 90px diver while primaryTarget (tower attacker) is 390px away MUST basic_attack the diver
+    {
+      const sys = createHeroSystem();
+      let checked = false;
+      let kiteAttackCmd: SimCommand | undefined;
+      let diverId = -1;
+      const world = new SimWorld({
+        seed: 20261301,
+        mode: 'm0_single_lane',
+        heroIds: ['ironwall', 'windplume'],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== 'windplume' || ctx.world.phase !== 'wave') return;
+            const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!tower || enemies.length < 2) return;
+            checked = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            // Hero stands 380px north of M0 tower; e0 attacks tower (primaryTarget, 380px > 315+r reach), e1 dives hero at 90px
+            hero.pos = { x: tower.pos.x, y: tower.pos.y - 380 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 999 };
+            const towerAttacker = ctx.getUnit(enemies[0]!.id)!;
+            const diver = ctx.getUnit(enemies[1]!.id)!;
+            towerAttacker.pos = { x: tower.pos.x, y: tower.pos.y - 20 }; // 360px away -> >315+16=331 reach, attacking tower -> primaryTarget!
+            towerAttacker.attackRange = 60;
+            diver.pos = { x: hero.pos.x, y: hero.pos.y - 90 }; // 90px away -> triggers kite (< 315 * 0.55 = 173)!
+            diverId = diver.id;
+            kiteAttackCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'basic_attack');
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(kiteAttackCmd, 'Ranged kiting must basic_attack in-range diver').toBeDefined();
+      expect(kiteAttackCmd?.type === 'basic_attack' ? kiteAttackCmd.targetId : -1).toBe(diverId);
+    }
+
+    // 2) R6-7a: Tidebreaker E hits 375px elite (361..380+r) & Q1 falls back to 150px enemy when primaryTarget is 360px away
+    {
+      const sys = createHeroSystem();
+      let checked = false;
+      let edgeECmd: SimCommand | undefined;
+      let fallbackQ1Cmd: SimCommand | undefined;
+      let q2WhiffCmd: SimCommand | undefined;
+      let q2HitCmd: SimCommand | undefined;
+      const world = new SimWorld({
+        seed: 20261302,
+        mode: 'm0_single_lane',
+        heroIds: ['ironwall', 'tidebreaker'],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== 'tidebreaker' || ctx.world.phase !== 'wave') return;
+            const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!tower || enemies.length < 2) return;
+            checked = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: tower.pos.x, y: tower.pos.y - 420 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            const e0 = ctx.getUnit(enemies[0]!.id)!;
+            const e1 = ctx.getUnit(enemies[1]!.id)!;
+
+            // Edge E: elite at 375px (> old hardcoded 360, <= TIDEBREAKER_E_RANGE 380)
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+            e0.minionArchetype = 'elite';
+            e0.pos = { x: hero.pos.x, y: hero.pos.y - 375 };
+            e1.alive = false;
+            e1.hp = 0;
+            edgeECmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'E');
+
+            // Fallback Q1: primaryTarget attacking tower at 405px (>250), second minion at 150px north -> MUST cast Q1!
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 999, E: 999, R: 999 };
+            e0.minionArchetype = 'melee';
+            e0.attackRange = 60;
+            e0.pos = { x: tower.pos.x, y: tower.pos.y - 15 }; // 405px south -> primaryTarget
+            e1.alive = true;
+            e1.hp = e1.maxHp;
+            e1.pos = { x: hero.pos.x, y: hero.pos.y - 150 }; // 150px north
+            fallbackQ1Cmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'Q');
+
+            // Q2 center-to-center boundary (145px): 155px (>145, <=145+radius) MUST NOT whiff; 140px (<=145) MUST cast!
+            e0.alive = false;
+            e0.hp = 0;
+            e1.pos = { x: hero.pos.x, y: hero.pos.y - 155 };
+            q2WhiffCmd = decideCompanionCommands(ctx, hero, { tidebreakerQ2Ready: true }).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'Q',
+            );
+            e1.pos = { x: hero.pos.x, y: hero.pos.y - 140 };
+            q2HitCmd = decideCompanionCommands(ctx, hero, { tidebreakerQ2Ready: true }).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'Q',
+            );
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(edgeECmd, 'Tidebreaker E pulls 375px elite').toBeDefined();
+      expect(fallbackQ1Cmd, 'Tidebreaker Q1 casts on in-range enemy when primaryTarget is far').toBeDefined();
+      expect(q2WhiffCmd, 'Tidebreaker Q2 must not whiff on 155px enemy beyond 145px center radius').toBeUndefined();
+      expect(q2HitCmd, 'Tidebreaker Q2 must cast on 140px enemy inside 145px center radius').toBeDefined();
+    }
+
+    // 3) R6-7b: Nightswallow W deterministically picks 10% HP reset target over array-earlier 52% HP target, and Q falls back when primaryTarget is >360px
+    {
+      const sys = createHeroSystem();
+      let checked = false;
+      let wCmd: SimCommand | undefined;
+      let qFallbackCmd: SimCommand | undefined;
+      let lowTargetId = -1;
+      const world = new SimWorld({
+        seed: 20261303,
+        mode: 'm0_single_lane',
+        heroIds: ['ironwall', 'nightswallow'],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== 'nightswallow' || ctx.world.phase !== 'wave') return;
+            const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!tower || enemies.length < 2) return;
+            checked = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: tower.pos.x, y: tower.pos.y - 430 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            const e0 = ctx.getUnit(enemies[0]!.id)!;
+            const e1 = ctx.getUnit(enemies[1]!.id)!;
+
+            // W reset target deterministic pick: e0 at 52% HP (earlier in array), e1 at 10% HP (later in array)
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+            e0.minionArchetype = 'melee';
+            e0.pos = { x: hero.pos.x - 120, y: hero.pos.y - 100 };
+            e0.hp = Math.floor(e0.maxHp * 0.52);
+            e1.minionArchetype = 'melee';
+            e1.pos = { x: hero.pos.x + 120, y: hero.pos.y - 100 };
+            e1.hp = Math.floor(e1.maxHp * 0.10);
+            lowTargetId = e1.id;
+            wCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'W');
+
+            // Q fallback: primaryTarget attacking tower at 420px (>360), safe minion e1 at 180px north -> MUST cast Q!
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 999, E: 999, R: 999 };
+            e0.attackRange = 60;
+            e0.pos = { x: tower.pos.x, y: tower.pos.y - 10 }; // 420px south
+            e1.pos = { x: hero.pos.x, y: hero.pos.y - 180 };
+            qFallbackCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'Q');
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(wCmd?.type === 'cast_skill' ? wCmd.targetId : -1).toBe(lowTargetId);
+      expect(qFallbackCmd, 'Nightswallow Q falls back to in-range enemy').toBeDefined();
+    }
+
+    // 4) R6-7c: Starspark Q (380+115) & Wayweaver Q (400+135) clamp castRange to hit solo Boss at 430px (inside 460 vision)
+    for (const heroId of ['starspark', 'wayweaver'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      let edgeQCmd: SimCommand | undefined;
+      const world = new SimWorld({
+        seed: heroId === 'starspark' ? 20261304 : 20261305,
+        mode: 'm0_single_lane',
+        heroIds: ['ironwall', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== heroId || ctx.world.phase !== 'wave') return;
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (enemies.length < 1) return;
+            checked = true;
+            for (let i = 1; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            hero.pos = { x: 600, y: 1000 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 0, W: 999, E: 999, R: 999 };
+            const boss = ctx.getUnit(enemies[0]!.id)!;
+            boss.kind = 'boss';
+            boss.pos = { x: 600, y: 570 }; // 430px north (>380 Starspark Q & >400 Wayweaver Q, inside 460 vision!)
+            edgeQCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'cast_skill' && c.slot === 'Q');
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(edgeQCmd, `${heroId} Q clamps castRange to hit 430px edge Boss`).toBeDefined();
+    }
+  });
 });
