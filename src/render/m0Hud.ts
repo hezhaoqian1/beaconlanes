@@ -654,18 +654,20 @@ const HUD_CSS = `
 }
 @keyframes bl-prep-urgent-pulse {
   0%, 100% {
-    border-color: rgba(255, 184, 77, 0.84);
-    box-shadow: 0 0 0 1px rgba(255, 184, 77, 0.36), 0 0 10px rgba(245, 166, 35, 0.28);
+    opacity: 0.88;
+    transform: scale(1);
   }
   50% {
-    border-color: #ffd479;
-    box-shadow: 0 0 0 1.5px rgba(255, 206, 102, 0.72), 0 0 14px rgba(245, 166, 35, 0.52);
+    opacity: 1;
+    transform: scale(1.02);
   }
 }
 .bl-hud-phase-pill.is-prep-urgent {
-  border-color: #ffb84d;
+  border-color: #ffd479;
   background: rgba(196, 114, 20, 0.3);
   color: #ffe8ad;
+  box-shadow: 0 0 0 1px rgba(255, 206, 102, 0.56), 0 0 12px rgba(245, 166, 35, 0.42);
+  will-change: opacity, transform;
   animation: bl-prep-urgent-pulse 0.85s ease-in-out infinite;
 }
 .bl-hud-stats-row {
@@ -721,7 +723,6 @@ const HUD_CSS = `
 }
 .bl-hud-bar-fill {
   height: 100%;
-  transition: width 80ms linear;
 }
 .bl-hud-beacon-fill {
   background: linear-gradient(90deg, #cf8f2a 0%, #f5c356 65%, #fff0b8 100%);
@@ -1020,7 +1021,6 @@ const HUD_CSS = `
 .bl-hud-xp-fill {
   height: 100%;
   background: linear-gradient(90deg, #b88732, #ffe08a);
-  transition: width 120ms ease;
 }
 .bl-hud-meter {
   position: relative;
@@ -1037,14 +1037,12 @@ const HUD_CSS = `
   left: 0;
   bottom: 0;
   background: linear-gradient(90deg, #1f9d78 0%, #3de09a 100%);
-  transition: width 70ms linear;
 }
 .bl-hud-meter-shield {
   position: absolute;
   top: 0;
   bottom: 0;
   background: linear-gradient(90deg, #f3cd6d 0%, #fff4cc 100%);
-  transition: left 70ms linear, width 70ms linear;
 }
 .bl-hud-meter-mana {
   position: absolute;
@@ -1052,7 +1050,6 @@ const HUD_CSS = `
   left: 0;
   bottom: 0;
   background: linear-gradient(90deg, #2768c7 0%, #58b4ff 100%);
-  transition: width 70ms linear;
 }
 .bl-hud-meter-text {
   position: relative;
@@ -1130,30 +1127,30 @@ const HUD_CSS = `
 }
 @keyframes bl-skill-ready-shimmer {
   0% {
-    border-color: #fff2b8;
-    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 0 1.5px rgba(255, 228, 138, 0.9), 0 0 18px rgba(242, 184, 75, 0.72);
+    transform: scale(1.04);
+    opacity: 1;
   }
   45% {
-    border-color: #ffe399;
-    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 0 1px rgba(255, 224, 128, 0.65), 0 0 14px rgba(242, 184, 75, 0.45);
+    transform: scale(1.015);
+    opacity: 0.96;
   }
   100% {
-    border-color: rgba(242, 184, 75, 0.82);
-    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 12px rgba(242, 184, 75, 0.22);
+    transform: scale(1);
+    opacity: 1;
   }
 }
 @keyframes bl-skill-ult-ready-shimmer {
   0% {
-    border-color: #fff7cf;
-    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 0 2px rgba(255, 232, 148, 0.95), 0 0 24px rgba(242, 184, 75, 0.85), 0 0 12px rgba(126, 252, 232, 0.36);
+    transform: scale(1.055);
+    opacity: 1;
   }
   45% {
-    border-color: #ffe69e;
-    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.62), 0 0 0 1.5px rgba(255, 224, 130, 0.75), 0 0 18px rgba(242, 184, 75, 0.58);
+    transform: scale(1.02);
+    opacity: 0.97;
   }
   100% {
-    border-color: rgba(242, 184, 75, 0.92);
-    box-shadow: 0 6px 18px rgba(4, 7, 18, 0.6), 0 0 12px rgba(242, 184, 75, 0.24);
+    transform: scale(1);
+    opacity: 1;
   }
 }
 .bl-hud-skill-card.is-just-ready:not(.is-cc-locked):not(.is-fallen):not(.is-reject-oom):not(.is-reject-cc):not(.is-reject-cd) {
@@ -1338,7 +1335,9 @@ const HUD_CSS = `
   box-shadow: 0 10px 30px rgba(4, 7, 18, 0.65);
   text-align: center;
   opacity: 0;
-  transition: opacity 260ms ease, transform 260ms ease, top 180ms ease;
+  contain: layout style;
+  will-change: opacity, transform;
+  transition: opacity 260ms ease, transform 260ms ease;
 }
 .bl-hud-root.has-breach-strip .bl-hud-banner {
   top: 56px;
@@ -1404,7 +1403,8 @@ const HUD_CSS = `
   box-shadow: 0 8px 24px rgba(4, 7, 18, 0.68), inset 0 1px 0 rgba(255, 238, 196, 0.14);
   white-space: nowrap;
   overflow: hidden;
-  transition: top 160ms ease, border-color 140ms ease;
+  contain: layout style;
+  transition: border-color 140ms ease;
 }
 .bl-hud-prep-intel.is-visible {
   display: flex;
@@ -1533,7 +1533,7 @@ const HUD_CSS = `
   border-color: rgba(214, 114, 255, 0.72);
   background: linear-gradient(180deg, rgba(28, 12, 48, 0.92), rgba(14, 10, 32, 0.94));
   box-shadow: 0 0 18px rgba(186, 72, 255, 0.34), 0 8px 24px rgba(4, 7, 18, 0.72);
-  transition: top 160ms ease, border-color 140ms ease;
+  transition: border-color 140ms ease;
   contain: layout style;
 }
 .bl-hud-bossbar.is-visible {
@@ -1586,14 +1586,12 @@ const HUD_CSS = `
   left: 0;
   bottom: 0;
   background: linear-gradient(90deg, #9824c8 0%, #df4fff 58%, #ff6b9f 100%);
-  transition: width 70ms linear;
 }
 .bl-hud-bossbar-shield {
   position: absolute;
   top: 0;
   bottom: 0;
   background: linear-gradient(90deg, #f3cd6d 0%, #fff4cc 100%);
-  transition: left 70ms linear, width 70ms linear;
 }
 .bl-hud-banner.is-visible {
   opacity: 1;
@@ -2785,7 +2783,6 @@ const HUD_CSS = `
 .bl-hud-tower-fill {
   height: 100%;
   background: linear-gradient(90deg, #2ec995, #56ebb5);
-  transition: width 120ms linear;
 }
 .bl-hud-tower-fill.is-warn {
   background: linear-gradient(90deg, #d98e2b, #ffd066);
@@ -2911,6 +2908,7 @@ const HUD_CSS = `
   border: 2px solid rgba(255, 190, 66, 0.9);
   color: #ffe399;
   box-shadow: 0 8px 24px rgba(4, 7, 18, 0.72);
+  contain: layout style;
   z-index: 25;
 }
 .bl-hud-edge-alert.is-visible {
@@ -2937,7 +2935,6 @@ const HUD_CSS = `
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  transition: top 160ms ease;
 }
 .bl-hud-root.has-breach-strip .bl-hud-edge-alert.is-top {
   top: 54px;

@@ -719,6 +719,10 @@ export class BattlefieldRenderer {
         texCooldown: 0,
       });
     }
+
+    // [Slice 2C] Pre-warm procedural GPU sprite atlas during scene creation so the first live
+    // combat frame never stalls on synchronous generateTexture / FBO readbacks.
+    this.ensureMinionSpriteTextures();
   }
 
   reset(): void {
@@ -1015,7 +1019,10 @@ export class BattlefieldRenderer {
           inRange = rdx * rdx + rdy * rdy <= maxRange * maxRange;
         }
         if (
-          !this.isAliveAllyTower(towerId) ||
+          cachedTower === undefined ||
+          cachedTower.team !== 'ally' ||
+          cachedTower.kind !== 'tower' ||
+          !cachedTower.alive ||
           cachedTarget === undefined ||
           !cachedTarget.alive ||
           cachedTarget.team === 'ally' ||
@@ -1578,7 +1585,7 @@ export class BattlefieldRenderer {
 
   private getHeroFacing(id: EntityId, fallback: number): number {
     const u = this.unitByIdScratch.get(id);
-    return u !== undefined && u.kind === 'hero' ? u.facing : fallback;
+    return u !== undefined && u.kind === 'hero' ? (u.facing ?? fallback) : fallback;
   }
 
   private isAliveAllyTower(id: EntityId): boolean {
@@ -8615,9 +8622,9 @@ export class BattlefieldRenderer {
     if (sawTowerRepair || sawTowerUpgrade) {
       const hasFortifyCraft = hasActiveDoctrine(view, 'fortify_craft');
       const hasAuthoritativeRepairHeals = this.repairedTowerHealsScratch.size > 0;
-      for (let i = 0; i < view.units.length; i++) {
-        const u = view.units[i];
-        if (u.kind !== 'tower' || u.team !== 'ally' || !u.alive) {
+      for (let i = 0; i < this.scratchTowers.length; i++) {
+        const u = this.scratchTowers[i];
+        if (u.team !== 'ally' || !u.alive) {
           continue;
         }
         const prev = this.prevTowerStates.get(u.id);
@@ -9244,9 +9251,6 @@ export class BattlefieldRenderer {
       let uploadsThisFrame = 0;
       let nonUrgentUploadsThisFrame = 0;
       for (let pass = 0; pass < 3 && uploadsThisFrame < MAX_TEXT_UPLOADS_PER_FRAME; pass++) {
-        if (pass === 1 && nonUrgentUploadsThisFrame >= MAX_NON_URGENT_TEXT_UPLOADS_PER_FRAME) {
-          continue;
-        }
         const start = this.floatFlushCursor % len;
         for (let k = 0; k < len; k++) {
           const idx = (start + k) % len;

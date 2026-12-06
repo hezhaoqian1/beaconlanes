@@ -8096,6 +8096,12 @@ describe('BattlefieldRenderer floating text pool performance [Audit BUG-5]', () 
     };
 
     const renderer = new BattlefieldRenderer(sceneWithSprites as never);
+    // [Slice 2C] Sprite atlas pre-warms eagerly during construction (before first combat render) with 0 forbidden Earcut calls
+    expect(forbiddenBakeCalls).toBe(0);
+    expect(bakedTextures.get('bl_ms_tower_lv1')).toEqual({ w: 160, h: 160 });
+    expect(bakedTextures.get('bl_ms_tower_lv2')).toEqual({ w: 160, h: 160 });
+    expect(bakedTextures.get('bl_ms_tower_lv3')).toEqual({ w: 160, h: 160 });
+    expect(bakedTextures.has('bl_ms_fx_ring')).toBe(true);
     const internals = renderer as unknown as Record<string, unknown> & {
       unitByIdScratch: Map<number, UnitState>;
       towerBodyPool: MockTowerSprite[];

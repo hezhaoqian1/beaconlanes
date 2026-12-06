@@ -3906,11 +3906,23 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       expect(scratchSafe.left.bossName).toBeNull();
       expect(scratchSafe.left.rebuildingTowers).toBe(0);
 
-      // 2. M0Hud injects contain: layout style on fixed HUD corner/edge panels
+      // 2. M0Hud injects contain: layout style on fixed HUD panels and avoids layout-thrashing width/left/top transitions & box-shadow keyframes
       const hud = createTestHud(body);
       const styleEl = head.children.find((el) => el.id === 'bl-m0-hud-styles');
       expect(styleEl).toBeDefined();
-      expect(styleEl!.textContent).toContain('contain: layout style;');
+      const hudCss = styleEl!.textContent ?? '';
+      expect(hudCss).toContain('contain: layout style;');
+      expect(hudCss).not.toMatch(/transition:[^;]*\b(width|left|top)\b/);
+      for (const kfName of [
+        'bl-prep-urgent-pulse',
+        'bl-skill-ready-shimmer',
+        'bl-skill-ult-ready-shimmer',
+      ]) {
+        const kfStart = hudCss.indexOf(`@keyframes ${kfName}`);
+        expect(kfStart).toBeGreaterThan(-1);
+        const kfSlice = hudCss.slice(kfStart, hudCss.indexOf('\n}', kfStart) + 2);
+        expect(kfSlice).not.toContain('box-shadow');
+      }
 
       // 3. Sub-second skill CD (cdTicks = 2 -> 1 -> 0) transitions '0.0' -> '' cleanly without colliding with ready sentinel 0
       const playerHero = baseView.units.find((u) => u.id === baseView.playerHeroId)!;
