@@ -1092,8 +1092,9 @@ function applyStarBurnStacks(
   const prev = state.burnTargets.get(target.id);
   const activePrevStacks = prev && prev.expiresTick >= nowTick ? prev.stacks : 0;
   const nextStacks = clamp(activePrevStacks + Math.max(0, addStacks), 1, STARSPARK_MAX_BURN_STACKS);
+  const safeHeroAp = safeNonNegative(heroAp);
   const totalBurnDps =
-    nextStacks * (STARSPARK_BURN_DPS_PER_STACK_BASE + STARSPARK_BURN_DPS_PER_STACK_AP_RATIO * heroAp);
+    nextStacks * (STARSPARK_BURN_DPS_PER_STACK_BASE + STARSPARK_BURN_DPS_PER_STACK_AP_RATIO * safeHeroAp);
 
   let burnStatusId = prev?.burnStatusId ?? null;
   let refreshed = false;
@@ -1130,7 +1131,7 @@ function applyStarBurnStacks(
     burnStatusId,
     magicPen,
     heroLevel,
-    heroAp,
+    heroAp: safeHeroAp,
   });
   return nextStacks;
 }
@@ -1273,7 +1274,7 @@ function commitStarsparkHit(
       burnStatusId: null,
       magicPen,
       heroLevel,
-      heroAp,
+      heroAp: safeNonNegative(heroAp),
     });
   } else if (finalStacks < STARSPARK_MAX_BURN_STACKS) {
     state.burnTargets.delete(enemy.id);
@@ -1761,6 +1762,7 @@ export function castStarsparkSkill(
   const cdTicks = Math.max(1, Math.round(cdSec * SIM_TICK_RATE));
   const nowTick = ctx.world.tick;
   state.lastKnownTick = nowTick;
+  const safeAp = safeNonNegative(hero.abilityPower);
 
   switch (slot) {
     case 'Q': {
@@ -1771,14 +1773,14 @@ export function castStarsparkSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'Q', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 49) + (skill.apRatio ?? 0.39) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 49) + (skill.apRatio ?? 0.39) * safeAp;
       state.pendingOrbs.push({
         pos: aimPoint,
         detonateTick: nowTick + STARSPARK_Q_DELAY_TICKS,
         damage,
         magicPen,
         heroLevel: level,
-        heroAp: hero.abilityPower,
+        heroAp: safeAp,
       });
 
       ctx.spawnZone({
@@ -1822,7 +1824,7 @@ export function castStarsparkSkill(
         16,
       );
       const totalDamage =
-        (skill.baseValues[idx] ?? 55) + (skill.apRatio ?? 0.37) * hero.abilityPower;
+        (skill.baseValues[idx] ?? 55) + (skill.apRatio ?? 0.37) * safeAp;
       const trail: StarsparkTrail = {
         start: startPos,
         end: endPos,
@@ -1832,7 +1834,7 @@ export function castStarsparkSkill(
         damagePerPulse: totalDamage / STARSPARK_W_TOTAL_PULSES,
         magicPen,
         heroLevel: level,
-        heroAp: hero.abilityPower,
+        heroAp: safeAp,
       };
       // Immediate pulse 0 so enemies standing on the scorched track feel instant impact & slow
       pulseScorchedTrail(ctx, hero, { ...trail, pulseIndex: 0 }, state);
@@ -1879,7 +1881,7 @@ export function castStarsparkSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'E', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 56) + (skill.apRatio ?? 0.34) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 56) + (skill.apRatio ?? 0.34) * safeAp;
       const enemies = ctx
         .getUnitsInRadius(vortexPos, STARSPARK_E_RADIUS + 48)
         .filter(
@@ -1938,7 +1940,7 @@ export function castStarsparkSkill(
           },
           1,
           level,
-          hero.abilityPower,
+          safeAp,
           magicPen,
         );
         if (hit) {
@@ -1984,7 +1986,7 @@ export function castStarsparkSkill(
       hero.mana = Math.max(0, hero.mana - manaCost);
       setSkillCooldown(hero, 'R', cdTicks);
 
-      const damage = (skill.baseValues[idx] ?? 180) + (skill.apRatio ?? 0.66) * hero.abilityPower;
+      const damage = (skill.baseValues[idx] ?? 180) + (skill.apRatio ?? 0.66) * safeAp;
       state.pendingMeteors.push({
         pos: impactPos,
         impactTick: nowTick + STARSPARK_R_DELAY_TICKS,
@@ -1992,7 +1994,7 @@ export function castStarsparkSkill(
         damage,
         magicPen,
         heroLevel: level,
-        heroAp: hero.abilityPower,
+        heroAp: safeAp,
         isPrimary: true,
         spawnMiniMeteors: rank >= 2,
       });

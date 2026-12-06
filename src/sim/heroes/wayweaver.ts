@@ -2001,6 +2001,19 @@ export function computeWayweaverQPreview(
     mapWidth,
     mapHeight,
   );
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      center,
+      radius: WAYWEAVER_Q_RADIUS,
+      rallyRadius: WAYWEAVER_Q_RALLY_RADIUS,
+      blockedByControl,
+      hitEnemyIds: [],
+      willTriggerRally: false,
+      rallyShortfall: WAYWEAVER_Q_RALLY_MIN_ENEMIES,
+      rallyAllyIds: [],
+    };
+  }
   const hostiles = getLivingHostilesSorted(units, hero);
   const hitEnemyIds: EntityId[] = [];
   for (let i = 0; i < hostiles.length; i += 1) {
@@ -2027,7 +2040,7 @@ export function computeWayweaverQPreview(
     center,
     radius: WAYWEAVER_Q_RADIUS,
     rallyRadius: WAYWEAVER_Q_RALLY_RADIUS,
-    blockedByControl: isSkillBlockedByCrowdControl(hero),
+    blockedByControl,
     hitEnemyIds,
     willTriggerRally,
     rallyShortfall,
@@ -2050,6 +2063,18 @@ export function computeWayweaverWPreview(
     mapWidth,
     mapHeight,
   );
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      center,
+      radius: WAYWEAVER_W_RADIUS,
+      blockedByControl,
+      allyUnitIds: [],
+      allyTowerIds: [],
+      hitEnemyIds: [],
+      armorShredEnemyIds: [],
+    };
+  }
   const allies = getLivingAlliesInRadiusSorted(units, hero.team, center, WAYWEAVER_W_RADIUS, true);
   const allyUnitIds: EntityId[] = [];
   const allyTowerIds: EntityId[] = [];
@@ -2079,7 +2104,7 @@ export function computeWayweaverWPreview(
   return {
     center,
     radius: WAYWEAVER_W_RADIUS,
-    blockedByControl: isSkillBlockedByCrowdControl(hero),
+    blockedByControl,
     allyUnitIds,
     allyTowerIds,
     hitEnemyIds,
@@ -2106,6 +2131,20 @@ export function computeWayweaverEPreview(
   );
   const unlocked = getSkillRankIndex('E', sanitizeHeroLevel(hero.level)) >= 0;
   const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      start: origin,
+      end,
+      direction,
+      range: WAYWEAVER_E_RANGE,
+      halfWidth: WAYWEAVER_E_HALF_WIDTH,
+      unlocked,
+      blockedByControl,
+      hitEnemyIds: [],
+      pullableEnemyIds: [],
+      pullPreviews: [],
+    };
+  }
   const hostiles = getLivingHostilesSorted(units, hero);
   const hitEnemyIds: EntityId[] = [];
   const pullableEnemyIds: EntityId[] = [];
@@ -2171,6 +2210,24 @@ export function computeWayweaverRPreview(
     mapWidth,
     mapHeight,
   );
+  const rawRankIdx = getSkillRankIndex('R', sanitizeHeroLevel(hero.level));
+  const unlocked = rawRankIdx >= 0;
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      center,
+      radius: WAYWEAVER_R_RADIUS,
+      range: WAYWEAVER_R_RANGE,
+      unlocked,
+      blockedByControl,
+      hitEnemyIds: [],
+      allyUnitIds: [],
+      allyTowerIds: [],
+      burstsOnExpire: false,
+      pulseTotalDamage: 0,
+      expiryBurstDamage: 0,
+    };
+  }
   const allies = getLivingAlliesInRadiusSorted(units, hero.team, center, WAYWEAVER_R_RADIUS, true);
   const allyUnitIds: EntityId[] = [];
   const allyTowerIds: EntityId[] = [];
@@ -2193,9 +2250,6 @@ export function computeWayweaverRPreview(
       hitEnemyIds.push(enemy.id);
     }
   }
-  const rawRankIdx = getSkillRankIndex('R', sanitizeHeroLevel(hero.level));
-  const unlocked = rawRankIdx >= 0;
-  const blockedByControl = isSkillBlockedByCrowdControl(hero);
   const burstsOnExpire = rawRankIdx >= 1;
   let pulseTotalDamage = 0;
   let expiryBurstDamage = 0;

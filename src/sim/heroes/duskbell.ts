@@ -1463,6 +1463,19 @@ export function computeDuskbellQPreview(
   const origin = sanitizePos(hero.pos);
   const safeHero = { ...hero, pos: origin };
   const dir = resolveAimDirection(safeHero, targetPos);
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      origin,
+      direction: dir,
+      range: DUSKBELL_Q_RANGE,
+      nearHalfWidth: DUSKBELL_Q_NEAR_HALF_WIDTH,
+      farHalfWidth: DUSKBELL_Q_FAR_HALF_WIDTH,
+      blockedByControl,
+      hitEnemyIds: [],
+      shredEnemyIds: [],
+    };
+  }
   const hitEnemyIds: EntityId[] = [];
   const shredEnemyIds: EntityId[] = [];
   const sorted = [...units].sort((a, b) => a.id - b.id);
@@ -1489,7 +1502,7 @@ export function computeDuskbellQPreview(
     range: DUSKBELL_Q_RANGE,
     nearHalfWidth: DUSKBELL_Q_NEAR_HALF_WIDTH,
     farHalfWidth: DUSKBELL_Q_FAR_HALF_WIDTH,
-    blockedByControl: isSkillBlockedByCrowdControl(hero),
+    blockedByControl,
     hitEnemyIds,
     shredEnemyIds,
   };
@@ -1501,6 +1514,21 @@ export function computeDuskbellWPreview(
 ): DuskbellWPreview {
   const origin = sanitizePos(hero.pos);
   const safeHero = { ...hero, pos: origin };
+  const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      center: origin,
+      shieldRadius: DUSKBELL_W_RADIUS,
+      enemySlowRadius: DUSKBELL_W_ENEMY_SLOW_RADIUS,
+      blockedByControl,
+      selfShieldAmount: 0,
+      sharedAllyShieldAmount: 0,
+      sharedTowerShieldAmount: 0,
+      allyHeroIds: [],
+      sharedTowerId: null,
+      slowedEnemyIds: [],
+    };
+  }
   const allyHeroIds: EntityId[] = [];
   const slowedEnemyIds: EntityId[] = [];
   let sharedTowerId: EntityId | null = null;
@@ -1553,7 +1581,7 @@ export function computeDuskbellWPreview(
     center: origin,
     shieldRadius: DUSKBELL_W_RADIUS,
     enemySlowRadius: DUSKBELL_W_ENEMY_SLOW_RADIUS,
-    blockedByControl: isSkillBlockedByCrowdControl(hero),
+    blockedByControl,
     selfShieldAmount,
     sharedAllyShieldAmount,
     sharedTowerShieldAmount,
@@ -1574,6 +1602,17 @@ export function computeDuskbellEPreview(
   const level = sanitizeHeroLevel(hero.level);
   const unlocked = getSkillRankIndex('E', level) >= 0;
   const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      center,
+      radius: DUSKBELL_E_RADIUS,
+      range: DUSKBELL_E_RANGE,
+      unlocked,
+      blockedByControl,
+      hitEnemyIds: [],
+      priorityInterruptTargetIds: [],
+    };
+  }
   const hitEnemyIds: EntityId[] = [];
   const priorityInterruptTargetIds: EntityId[] = [];
   const sorted = [...units].sort((a, b) => a.id - b.id);
@@ -1622,6 +1661,21 @@ export function computeDuskbellRPreview(
   const rawRankIdx = getSkillRankIndex('R', level);
   const unlocked = rawRankIdx >= 0;
   const blockedByControl = isSkillBlockedByCrowdControl(hero);
+  if (!isUnitLiving(hero)) {
+    return {
+      center,
+      radius: DUSKBELL_R_RADIUS,
+      range: DUSKBELL_R_RANGE,
+      unlocked,
+      blockedByControl,
+      burstsOnExpire: false,
+      pulseTotalDamage: 0,
+      expiryBurstDamage: 0,
+      expiryAllyShieldAmount: 0,
+      stunnedEnemyIds: [],
+      protectedAllyIds: [],
+    };
+  }
   const stunnedEnemyIds: EntityId[] = [];
   const protectedAllyIds: EntityId[] = [];
   const sorted = [...units].sort((a, b) => a.id - b.id);

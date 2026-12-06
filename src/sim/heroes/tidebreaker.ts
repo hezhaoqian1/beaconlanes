@@ -779,7 +779,9 @@ function fireStanceCounterBurst(
 
   const { damageMult } = getTidebreakerPassiveBonuses(hero);
   const rawBurst =
-    ((wSkill.baseValues[rankIdx] ?? 58) + hero.attackDamage * (wSkill.adRatio ?? 0.4) + stored) *
+    ((wSkill.baseValues[rankIdx] ?? 58) +
+      safeNonNegative(hero.attackDamage) * (wSkill.adRatio ?? 0.4) +
+      stored) *
     damageMult;
 
   const enemies = queryHostilesInRadius(ctx, hero.pos, TIDEBREAKER_W_BURST_RADIUS, hero, {
@@ -918,7 +920,7 @@ export function onTidebreakerBasicAttack(
 
   let passiveBonusDamageDealt = 0;
   if (damageMult > 1 && isUnitAlive(ctx, liveTarget)) {
-    const bonusRaw = liveHero.attackDamage * (damageMult - 1);
+    const bonusRaw = safeNonNegative(liveHero.attackDamage) * (damageMult - 1);
     if (bonusRaw > 0) {
       passiveBonusDamageDealt = ctx.applyDamage({
         sourceId: liveHero.id,
@@ -1088,6 +1090,7 @@ export function castTidebreakerSkill(
   const cds = ensureSkillCooldownRecord(liveHero);
   const aimDir = resolveAimDirection(liveHero, targetPos);
   const { missingHpRatio, damageMult } = getTidebreakerPassiveBonuses(liveHero);
+  const safeAd = safeNonNegative(liveHero.attackDamage);
 
   switch (slot) {
     case 'Q': {
@@ -1111,7 +1114,7 @@ export function castTidebreakerSkill(
         });
 
         const baseSlash =
-          ((skill.baseValues[q2RankIdx] ?? 60) + liveHero.attackDamage * (skill.adRatio ?? 0.54)) *
+          ((skill.baseValues[q2RankIdx] ?? 60) + safeAd * (skill.adRatio ?? 0.54)) *
           damageMult;
         const targets = queryHostilesInRadius(ctx, liveHero.pos, TIDEBREAKER_Q2_RADIUS, liveHero, {
           isSelfCenteredAoe: true,
@@ -1216,7 +1219,7 @@ export function castTidebreakerSkill(
         40;
       const candidates = queryHostilesInRadius(ctx, midPos, searchRadius, liveHero);
       const slashDmg =
-        ((skill.baseValues[rankIdx] ?? 60) + liveHero.attackDamage * (skill.adRatio ?? 0.54)) *
+        ((skill.baseValues[rankIdx] ?? 60) + safeAd * (skill.adRatio ?? 0.54)) *
         damageMult;
 
       let hitCount = 0;
@@ -1366,7 +1369,7 @@ export function castTidebreakerSkill(
         liveHero,
       );
       const chainDmg =
-        ((skill.baseValues[rankIdx] ?? 72) + liveHero.attackDamage * (skill.adRatio ?? 0.56)) *
+        ((skill.baseValues[rankIdx] ?? 72) + safeAd * (skill.adRatio ?? 0.56)) *
         damageMult;
       const slowMag = TIDEBREAKER_E_SLOW_BY_RANK[rankIdx] ?? 0.3;
 
@@ -1464,7 +1467,7 @@ export function castTidebreakerSkill(
         (missingHpRatio / TIDEBREAKER_MAX_MISSING_HP_RATIO) * TIDEBREAKER_R_MAX_MISSING_BONUS;
       // 被动低血增伤与大招额外低血增伤采用相加而非双乘区叠乘，防止残血破盾一击超模
       const baseUltDamage =
-        ((skill.baseValues[rankIdx] ?? 195) + liveHero.attackDamage * (skill.adRatio ?? 0.92)) *
+        ((skill.baseValues[rankIdx] ?? 195) + safeAd * (skill.adRatio ?? 0.92)) *
         (damageMult + ultExtraMissingBonus);
 
       const targetsInCorridor: Array<{ unit: UnitState; t: number }> = [];
