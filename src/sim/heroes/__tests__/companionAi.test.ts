@@ -5275,4 +5275,194 @@ describe('companionAi — deterministic SimWorld companion hero AI', () => {
     expect(lkWideSpreadE).toBeUndefined();
     expect(lkColumnE).toBeDefined();
   });
+
+  it('Audit R3-P1-1: Windplume casts 461-650px long-range R in OOC (4a) when no enemies are inside 460px vision', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let oocR: SimCommand | undefined;
+    const world = new SimWorld({
+      seed: 20261281,
+      mode: 'm0_single_lane',
+      heroIds: ['ironwall', 'windplume'],
+      hooks: createCompanionHooks(sys, {
+        companionStartLevel: 6,
+        onCompanionTickBeforeAi(ctx, hero) {
+          if (checked || hero.heroId !== 'windplume' || ctx.world.phase !== 'wave') return;
+          const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+          if (enemies.length < 2) return;
+          checked = true;
+          for (let i = 2; i < enemies.length; i += 1) {
+            const extra = ctx.getUnit(enemies[i]!.id);
+            if (extra) {
+              extra.alive = false;
+              extra.hp = 0;
+            }
+          }
+          hero.pos = { x: 600, y: 1200 };
+          hero.hp = hero.maxHp;
+          hero.mana = hero.maxMana;
+          if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 999, R: 0 };
+          // 2 enemies lined up 560px and 600px north (>460px vision, <=650px R range!)
+          const e0 = ctx.getUnit(enemies[0]!.id)!;
+          const e1 = ctx.getUnit(enemies[1]!.id)!;
+          e0.pos = { x: 600, y: 640 };
+          e1.pos = { x: 600, y: 600 };
+          oocR = decideCompanionCommands(ctx, hero).find(
+            (c) => c.type === 'cast_skill' && c.slot === 'R',
+          );
+        },
+      }),
+    });
+    world.enqueueCommand({ type: 'start_wave_early' });
+    for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+    expect(checked).toBe(true);
+    expect(oocR).toBeDefined();
+  });
+
+  it('Audit R3-P1-2: Ironwall and Duskbell W share shield with tower under north-side Spire-Hexer threat beyond hero 460px vision (both OOC and with unrelated south minion)', () => {
+    for (const heroId of ['ironwall', 'duskbell'] as const) {
+      const sys = createHeroSystem();
+      let checked = false;
+      let oocTowerW: SimCommand | undefined;
+      let combatBlindSpotTowerW: SimCommand | undefined;
+      const world = new SimWorld({
+        seed: heroId === 'ironwall' ? 20261282 : 20261283,
+        mode: 'm0_single_lane',
+        heroIds: ['windplume', heroId],
+        hooks: createCompanionHooks(sys, {
+          companionStartLevel: 6,
+          onCompanionTickBeforeAi(ctx, hero) {
+            if (checked || hero.heroId !== heroId || ctx.world.phase !== 'wave') return;
+            const tower = ctx.world.units.find((u) => u.alive && u.team === 'ally' && u.kind === 'tower');
+            const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+            if (!tower || enemies.length < 2) return;
+            checked = true;
+            for (let i = 2; i < enemies.length; i += 1) {
+              const extra = ctx.getUnit(enemies[i]!.id);
+              if (extra) {
+                extra.alive = false;
+                extra.hp = 0;
+              }
+            }
+            // Hero stands 240px south of tower (inside 260px W share radius), full HP
+            hero.pos = { x: tower.pos.x, y: tower.pos.y + 240 };
+            hero.hp = hero.maxHp;
+            hero.mana = hero.maxMana;
+            if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 0, E: 999, R: 999 };
+
+            // Channeling Spire-Hexer 300px north of tower (<=340px tower threat, 540px > 460px from hero!)
+            const hexer = ctx.getUnit(enemies[0]!.id)!;
+            hexer.name = '夜潮蚀塔使';
+            hexer.minionArchetype = 'healer';
+            hexer.pos = { x: tower.pos.x, y: tower.pos.y - 300 };
+            ctx.spawnZone({
+              team: 'enemy',
+              sourceId: hexer.id,
+              pos: { x: hexer.pos.x, y: hexer.pos.y },
+              radius: 75,
+              remainingTicks: 120,
+              totalTicks: 120,
+              color: 0xff3b5c,
+              isDangerToPlayer: true,
+              label: '蚀塔咏唱',
+            });
+
+            // 1) OOC case: no enemies inside hero's 460px vision
+            const southMinion = ctx.getUnit(enemies[1]!.id)!;
+            southMinion.alive = false;
+            southMinion.hp = 0;
+            oocTowerW = decideCompanionCommands(ctx, hero).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'W',
+            );
+
+            // 2) Combat blind-spot case: unrelated minion 310px south of hero (inside 460px, not threatening tower)
+            southMinion.alive = true;
+            southMinion.hp = southMinion.maxHp;
+            southMinion.pos = { x: tower.pos.x, y: hero.pos.y + 310 };
+            combatBlindSpotTowerW = decideCompanionCommands(ctx, hero).find(
+              (c) => c.type === 'cast_skill' && c.slot === 'W',
+            );
+          },
+        }),
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      for (let i = 0; i < 6 * SIM_TICK_RATE && !checked; i += 1) world.step();
+      expect(checked).toBe(true);
+      expect(oocTowerW).toBeDefined();
+      expect(combatBlindSpotTowerW).toBeDefined();
+    }
+  });
+
+  it('Audit R3-P1-3: Nightswallow low-HP chase-splitter branch steers around dormant Wave 6 Woodland Night Beast instead of walking straight through it', () => {
+    const sys = createHeroSystem();
+    let checked = false;
+    let chaseDir: { x: number; y: number } | null = null;
+    const baseHooks = createCompanionHooks(sys, {
+      companionStartLevel: 6,
+      onCompanionTickBeforeAi(ctx, hero) {
+        if (checked || hero.heroId !== 'nightswallow' || ctx.world.wave < 6 || ctx.world.phase !== 'wave') return;
+        const beast = ctx.world.units.find((u) => u.alive && u.kind === 'beast');
+        const enemies = ctx.world.units.filter((u) => u.alive && u.team === 'enemy' && u.kind === 'minion');
+        if (!beast || enemies.length < 1) return;
+        checked = true;
+        for (let i = 1; i < enemies.length; i += 1) {
+          const extra = ctx.getUnit(enemies[i]!.id);
+          if (extra) {
+            extra.alive = false;
+            extra.hp = 0;
+          }
+        }
+        // Place Nightswallow 180px south of dormant beast and dying unsilenced splitter 180px north of beast (total 360px, inside 460px vision & >180+r E range)
+        hero.pos = { x: beast.pos.x, y: beast.pos.y + 180 };
+        hero.hp = Math.floor(hero.maxHp * 0.22); // 22% in [16%, 28%)
+        hero.mana = hero.maxMana;
+        if (hero.skillCooldownTicks) hero.skillCooldownTicks = { Q: 999, W: 999, E: 0, R: 999 };
+        const splitter = ctx.getUnit(enemies[0]!.id)!;
+        splitter.eliteAffix = 'splitter';
+        splitter.statuses = [];
+        splitter.hp = Math.floor(splitter.maxHp * 0.25);
+        splitter.pos = { x: beast.pos.x, y: beast.pos.y - 180 };
+        const moveCmd = decideCompanionCommands(ctx, hero).find((c) => c.type === 'move');
+        if (moveCmd && moveCmd.type === 'move') {
+          chaseDir = { ...moveCmd.dir };
+        }
+      },
+    });
+    const world = new SimWorld({
+      seed: 20261284,
+      mode: 'standard_three_lane',
+      mapId: 'three_lane',
+      heroIds: ['ironwall', 'nightswallow', 'starspark'],
+      companionLanes: ['left', 'right'],
+      hooks: {
+        ...baseHooks,
+        onHeroTick(ctx, hero) {
+          if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+            for (const u of ctx.world.units) {
+              if (u.alive && u.team === 'enemy') {
+                ctx.applyDamage({
+                  sourceId: hero.id,
+                  targetId: u.id,
+                  amount: 999999,
+                  damageType: 'true',
+                });
+              }
+            }
+            return;
+          }
+          return baseHooks.onHeroTick?.(ctx, hero);
+        },
+      },
+    });
+    for (let i = 0; i < 200 * SIM_TICK_RATE && !checked; i += 1) {
+      if (world.getReadOnlyWorldView().phase === 'prep') {
+        world.enqueueCommand({ type: 'start_wave_early' });
+      }
+      world.step();
+    }
+    expect(checked).toBe(true);
+    expect(chaseDir).not.toBeNull();
+    // Must apply tangential detour (|x| > 0.2) rather than straight { x: 0, y: -1 } through the dormant beast!
+    expect(Math.abs(chaseDir!.x)).toBeGreaterThan(0.2);
+  });
 });
