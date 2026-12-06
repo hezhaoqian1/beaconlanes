@@ -1815,7 +1815,20 @@ export function renderCatalogCardHtml(
       ? `金币不足（实付 ${entry.netCost}g，还差 ${entry.goldShortfall}g；够钱可${inPlaceInfo.compactPhrase}，无需卖散件）`
       : `金币不足（净价 ${entry.netCost}g，还差 ${entry.goldShortfall}g）· 点击查看合成路线`;
   } else if (!entry.canBuy && entry.cannotBuyReason === 'shop_unavailable') {
-    cardTitle = `战斗中营市暂锁 · 点击预览 ${entry.item.name} 合成路线（净价 ${entry.netCost}g）`;
+    if (entry.resultingSlotCount > maxSlots) {
+      cardTitle =
+        entry.goldShortfall > 0
+          ? `战斗中营市暂锁 · 背包已满（${maxSlots}/${maxSlots}）且无部件可折抵、还差 ${entry.goldShortfall}g，波次结束后需先腾格并补齐金币`
+          : `战斗中营市暂锁 · 背包已满（${maxSlots}/${maxSlots}）且无部件可原位合成，波次结束后需先腾出 1 格`;
+    } else if (entry.goldShortfall > 0) {
+      cardTitle = inPlaceInfo
+        ? `战斗中营市暂锁 · 实付 ${entry.netCost}g，还差 ${entry.goldShortfall}g（波次结束后够钱可${inPlaceInfo.compactPhrase}，无需卖散件）`
+        : `战斗中营市暂锁 · 净价 ${entry.netCost}g，还差 ${entry.goldShortfall}g · 点击预览 ${entry.item.name} 合成路线`;
+    } else {
+      cardTitle = inPlaceInfo
+        ? `战斗中营市暂锁 · 金币已够（实付 ${entry.netCost}g，波次结束后可${inPlaceInfo.compactPhrase}）`
+        : `战斗中营市暂锁 · 点击预览 ${entry.item.name} 合成路线（净价 ${entry.netCost}g）`;
+    }
   } else {
     cardTitle = `点击查看 ${entry.item.name} 合成路线`;
   }
@@ -2209,7 +2222,29 @@ function renderBasicUpgradesSectionHtml(
           statusLabel = '移速不叠';
           statusWarn = true;
         } else if (up.cannotBuyReason === 'shop_unavailable') {
-          statusLabel = '营市未开';
+          if (up.resultingSlotCount > maxSlots) {
+            statusLabel = '需腾格';
+            statusWarn = true;
+            statusTitleAttr = ` title="${escapeHtml(
+              up.goldShortfall > 0
+                ? `战斗中营市暂锁；且当前背包已满（${maxSlots}/${maxSlots}）无本路线部件，另差 ${up.goldShortfall}g，波次结束后需先腾格并补齐金币`
+                : `战斗中营市暂锁；且当前背包已满（${maxSlots}/${maxSlots}）无本路线部件，波次结束后需先腾出 1 格才可购入`,
+            )}"`;
+          } else if (up.goldShortfall > 0) {
+            statusLabel = `备战差 ${up.goldShortfall}g`;
+            statusTitleAttr = ` title="${escapeHtml(
+              inPlaceInfo
+                ? `战斗中营市暂锁 · 还差 ${up.goldShortfall}g；波次结束后够钱可直接${inPlaceInfo.compactPhrase}，无需卖散件`
+                : `战斗中营市暂锁 · 当前净价 ${up.netCost}g，还差 ${up.goldShortfall}g`,
+            )}"`;
+          } else {
+            statusLabel = '营市未开';
+            statusTitleAttr = ` title="${escapeHtml(
+              inPlaceInfo
+                ? `战斗中营市暂锁 · 金币已够（实付 ${up.netCost}g），波次结束后可直接${inPlaceInfo.compactPhrase}`
+                : `战斗中营市暂锁 · 金币已够（净价 ${up.netCost}g），波次结束后即可购买`,
+            )}"`;
+          }
         } else if (up.cannotBuyReason === 'inventory_full') {
           statusLabel = '背包已满';
           statusTitleAttr = ` title="${escapeHtml(`背包已满（${maxSlots}/${maxSlots}）且未持有本路线部件，需先腾出 1 格`)}"`;
@@ -2343,18 +2378,25 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       active.nextItemNetCost !== null ? `${active.nextItemNetCost}g` : '';
     if (active.nextItemCanBuy) {
       nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--ready" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前净价 ${netText}，点击立即聚焦购入/合成${fullRemainSuffix}`)}">★可购 ${escapeHtml(orderTag)}${escapeHtml(active.nextItemName)}${netText ? ` ${escapeHtml(netText)}` : ''}</button>`;
+    } else if (active.nextItemBlockedByFullBag) {
+      const blockedLabel =
+        active.nextItemGoldShortfall > 0
+          ? `下件 ${orderTag}满格·差 ${active.nextItemGoldShortfall}g`
+          : `下件 ${orderTag}满格`;
+      const blockedTip =
+        active.nextItemGoldShortfall > 0
+          ? vm.shopAccessible
+            ? `下件推荐成品「${active.nextItemName}」净价 ${netText}，当前背包已满且无散件可折抵、同时还差 ${active.nextItemGoldShortfall}g，请先腾出格位并补齐金币${fullRemainSuffix}`
+            : `下件推荐成品「${active.nextItemName}」净价 ${netText}，当前背包已满且无散件可折抵、同时还差 ${active.nextItemGoldShortfall}g，波次结束后需先腾格并补齐金币${fullRemainSuffix}`
+          : vm.shopAccessible
+            ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位${fullRemainSuffix}`
+            : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，波次结束后需先腾出格位再购入${fullRemainSuffix}`;
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--blocked" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(blockedTip)}">${escapeHtml(blockedLabel)}</button>`;
     } else if (active.nextItemGoldShortfall > 0) {
       nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--short" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(`下件推荐成品「${active.nextItemName}」当前折抵后净价 ${netText}，还差 ${active.nextItemGoldShortfall}g；点击查看合成路线${fullRemainSuffix}`)}">下件 ${escapeHtml(orderTag)}差 ${active.nextItemGoldShortfall}g</button>`;
     } else if (active.nextItemCanAfford) {
-      const blockedLabel = active.nextItemBlockedByFullBag
-        ? `下件 ${orderTag}满格`
-        : `下件 ${orderTag}待备战`;
-      const blockedTip = active.nextItemBlockedByFullBag
-        ? vm.shopAccessible
-          ? `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，请先腾出格位${fullRemainSuffix}`
-          : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），但当前背包已满且无散件可折抵，波次结束后需先腾出格位再购入${fullRemainSuffix}`
-        : `下件推荐成品「${active.nextItemName}」金币已够（${netText}），波次结束后即可立即购入${fullRemainSuffix}`;
-      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--blocked" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(blockedTip)}">${escapeHtml(blockedLabel)}</button>`;
+      const blockedTip = `下件推荐成品「${active.nextItemName}」金币已够（${netText}），波次结束后即可立即购入${fullRemainSuffix}`;
+      nextAffordChipHtml = `<button type="button" class="bl-shop-build-afford bl-shop-build-afford--blocked" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-next-afford" title="${escapeHtml(blockedTip)}">下件 ${escapeHtml(orderTag)}待备战</button>`;
     }
   }
 
@@ -2365,9 +2407,13 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
     active.nextItemId !== null && active.nextItemName !== null
       ? active.nextItemCanBuy && active.nextItemNetCost !== null
         ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，当前可立即购入）${fullRemainSuffix}`
-        : active.nextItemGoldShortfall > 0 && active.nextItemNetCost !== null
-          ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，还差 ${active.nextItemGoldShortfall}g）${fullRemainSuffix}`
-          : `点击聚焦下件推荐成品：${active.nextItemName}${fullRemainSuffix}`
+        : active.nextItemBlockedByFullBag && active.nextItemNetCost !== null
+          ? active.nextItemGoldShortfall > 0
+            ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，背包已满需腾格且还差 ${active.nextItemGoldShortfall}g）${fullRemainSuffix}`
+            : `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，背包已满需腾格）${fullRemainSuffix}`
+          : active.nextItemGoldShortfall > 0 && active.nextItemNetCost !== null
+            ? `点击聚焦下件推荐成品：${active.nextItemName}（净价 ${active.nextItemNetCost}g，还差 ${active.nextItemGoldShortfall}g）${fullRemainSuffix}`
+            : `点击聚焦下件推荐成品：${active.nextItemName}${fullRemainSuffix}`
       : '当前出装路线已全部成型';
 
   const progressHtml =

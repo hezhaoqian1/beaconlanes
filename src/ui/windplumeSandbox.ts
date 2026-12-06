@@ -1889,98 +1889,123 @@ function drawIronwallShapePreview(
     case 'W': {
       // 玄甲壁垒（F）：1:1 260 码护塔分盾半径圈 + 精确最近友塔六角盾与连线
       const wPrev = computeIronwallWPreview(hero, latestView.units);
-      ctx2d.fillStyle = `rgba(142, 242, 255, ${(0.07 * alphaScale).toFixed(3)})`;
+      const wDisabled = wPrev.blockedByControl;
+      ctx2d.fillStyle = wDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(142, 242, 255, ${(0.07 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, wPrev.shareRadius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(142, 242, 255, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = wDisabled
+        ? `rgba(248, 113, 113, ${(0.68 * alphaScale).toFixed(3)})`
+        : `rgba(142, 242, 255, ${(0.85 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
       ctx2d.setLineDash([10, 6]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      // Self bronze-cyan bastion halo
-      ctx2d.strokeStyle = `rgba(243, 208, 138, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.6;
-      drawRegularPoly(hero.pos.x, hero.pos.y, hero.radius + 12, 6, -elapsedTime * 0.8);
-      ctx2d.stroke();
+      if (!wDisabled) {
+        // Self bronze-cyan bastion halo
+        ctx2d.strokeStyle = `rgba(243, 208, 138, ${(0.9 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.6;
+        drawRegularPoly(hero.pos.x, hero.pos.y, hero.radius + 12, 6, -elapsedTime * 0.8);
+        ctx2d.stroke();
 
-      if (wPrev.sharedTowerId !== null && wPrev.sharedTowerPos) {
-        const tower = unitMap.get(wPrev.sharedTowerId);
-        const towerR = tower ? tower.radius : 28;
-        ctx2d.strokeStyle = `rgba(142, 242, 255, ${(0.94 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 3.2;
-        ctx2d.beginPath();
-        ctx2d.moveTo(hero.pos.x, hero.pos.y);
-        ctx2d.lineTo(wPrev.sharedTowerPos.x, wPrev.sharedTowerPos.y);
-        ctx2d.stroke();
-        drawRegularPoly(
-          wPrev.sharedTowerPos.x,
-          wPrev.sharedTowerPos.y,
-          towerR + 14,
-          6,
-          elapsedTime,
-        );
-        ctx2d.stroke();
+        if (wPrev.sharedTowerId !== null && wPrev.sharedTowerPos) {
+          const tower = unitMap.get(wPrev.sharedTowerId);
+          const towerR = tower ? tower.radius : 28;
+          ctx2d.strokeStyle = `rgba(142, 242, 255, ${(0.94 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 3.2;
+          ctx2d.beginPath();
+          ctx2d.moveTo(hero.pos.x, hero.pos.y);
+          ctx2d.lineTo(wPrev.sharedTowerPos.x, wPrev.sharedTowerPos.y);
+          ctx2d.stroke();
+          drawRegularPoly(
+            wPrev.sharedTowerPos.x,
+            wPrev.sharedTowerPos.y,
+            towerR + 14,
+            6,
+            elapsedTime,
+          );
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'E': {
       // 战吼聚潮：1:1 220 码金铜嘲讽冲击环 + 牵引连线 + 高危攻塔/精英优先目标红金环
       const ePrev = computeIronwallEPreview(hero, latestView.units);
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
       const prioSet = new Set(ePrev.priorityTargetIds);
-      ctx2d.fillStyle = `rgba(242, 184, 75, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(242, 184, 75, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, ePrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.8;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.7 * alphaScale).toFixed(3)})`
+        : `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = eDisabled ? 2.0 : 2.8;
+      if (eDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
-      for (const tid of ePrev.tauntTargetIds) {
-        const u = unitMap.get(tid);
-        if (!u) continue;
-        const isPrio = prioSet.has(tid);
-        ctx2d.strokeStyle = isPrio
-          ? `rgba(255, 198, 102, ${(0.94 * alphaScale).toFixed(3)})`
-          : `rgba(255, 243, 209, ${(0.78 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isPrio ? 2.4 : 1.7;
-        ctx2d.setLineDash([5, 4]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(u.pos.x, u.pos.y);
-        ctx2d.lineTo(hero.pos.x, hero.pos.y);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        ctx2d.beginPath();
-        ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isPrio ? 7 : 4), 0, Math.PI * 2);
-        ctx2d.stroke();
+      ctx2d.setLineDash([]);
+      if (!eDisabled) {
+        for (const tid of ePrev.tauntTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          const isPrio = prioSet.has(tid);
+          ctx2d.strokeStyle = isPrio
+            ? `rgba(255, 198, 102, ${(0.94 * alphaScale).toFixed(3)})`
+            : `rgba(255, 243, 209, ${(0.78 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isPrio ? 2.4 : 1.7;
+          ctx2d.setLineDash([5, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(u.pos.x, u.pos.y);
+          ctx2d.lineTo(hero.pos.x, hero.pos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          ctx2d.beginPath();
+          ctx2d.arc(u.pos.x, u.pos.y, u.radius + (isPrio ? 7 : 4), 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'R': {
       // 千钧封岳：1:1 300 码八角封印岩圈 + 12 级熔金二爆外环 + 定身目标锁定环
       const rPrev = computeIronwallRPreview(hero, latestView.units);
-      ctx2d.fillStyle = `rgba(200, 155, 84, ${(0.11 * alphaScale).toFixed(3)})`;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(200, 155, 84, ${(0.11 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = rPrev.detonatesOnExpire
-        ? `rgba(255, 224, 130, ${(0.95 * alphaScale).toFixed(3)})`
-        : `rgba(243, 208, 138, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = rPrev.detonatesOnExpire ? 3.8 : 3.0;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.7 * alphaScale).toFixed(3)})`
+        : rPrev.detonatesOnExpire
+          ? `rgba(255, 224, 130, ${(0.95 * alphaScale).toFixed(3)})`
+          : `rgba(243, 208, 138, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rDisabled ? 2.0 : rPrev.detonatesOnExpire ? 3.8 : 3.0;
+      if (rDisabled) ctx2d.setLineDash([8, 6]);
       drawRegularPoly(hero.pos.x, hero.pos.y, rPrev.radius, 8, Math.PI / 8);
       ctx2d.stroke();
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.55 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.4;
-      ctx2d.beginPath();
-      ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.radius * 0.72, 0, Math.PI * 2);
-      ctx2d.stroke();
-      for (const tid of rPrev.rootTargetIds) {
-        const u = unitMap.get(tid);
-        if (!u) continue;
-        ctx2d.strokeStyle = `rgba(255, 232, 163, ${(0.88 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.2;
-        drawRegularPoly(u.pos.x, u.pos.y, u.radius + 7, 4, Math.PI / 4);
+      ctx2d.setLineDash([]);
+      if (!rDisabled) {
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.55 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.4;
+        ctx2d.beginPath();
+        ctx2d.arc(hero.pos.x, hero.pos.y, rPrev.radius * 0.72, 0, Math.PI * 2);
         ctx2d.stroke();
+        for (const tid of rPrev.rootTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          ctx2d.strokeStyle = `rgba(255, 232, 163, ${(0.88 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.2;
+          drawRegularPoly(u.pos.x, u.pos.y, u.radius + 7, 4, Math.PI / 4);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -2279,6 +2304,7 @@ function drawNightswallowShapePreview(
   switch (slot) {
     case 'Q': {
       const qPreview = computeNightswallowQPreview(hero, latestView.units, worldTarget);
+      const qDisabled = !qPreview.canCast;
       const cx = qPreview.aimPoint.x;
       const cy = qPreview.aimPoint.y;
       const qdx = cx - hero.pos.x;
@@ -2287,7 +2313,9 @@ function drawNightswallowShapePreview(
       const qDir = qLen > 1e-4 ? { x: qdx / qLen, y: qdy / qLen } : aimDir;
 
       // Faint outer 360px Q reach ring so convergence cast range is crystal clear
-      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.34 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.38 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.34 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([8, 6]);
       ctx2d.beginPath();
@@ -2295,8 +2323,11 @@ function drawNightswallowShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.82 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = qDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.82 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
+      if (qDisabled) ctx2d.setLineDash([6, 4]);
       ctx2d.beginPath();
       ctx2d.moveTo(hero.pos.x, hero.pos.y);
       ctx2d.quadraticCurveTo(
@@ -2313,48 +2344,53 @@ function drawNightswallowShapePreview(
         cy,
       );
       ctx2d.stroke();
-      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = qDisabled
+        ? `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.16 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(cx, cy, NIGHTSWALLOW_Q_CONVERGE_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-      // 地面层仅绘高亮锁定环；「核心 1.65× / 副目标 / 刃路」文字胶囊在 Step 5b 顶层叠加绘制，杜绝被敌军血条遮挡
-      if (qPreview.primaryConvergeTargetId !== null) {
-        const primary = latestView.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
-        if (primary) {
-          ctx2d.strokeStyle = `rgba(125, 211, 252, ${(0.95 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = 2.4;
-          ctx2d.beginPath();
-          ctx2d.arc(primary.pos.x, primary.pos.y, primary.radius + 7, 0, Math.PI * 2);
-          ctx2d.stroke();
+      // 地面层仅在可施放时绘高亮锁定环，避免受控态与顶层红色禁施胶囊视觉打架
+      if (qPreview.canCast) {
+        if (qPreview.primaryConvergeTargetId !== null) {
+          const primary = latestView.units.find((u) => u.id === qPreview.primaryConvergeTargetId);
+          if (primary) {
+            ctx2d.strokeStyle = `rgba(125, 211, 252, ${(0.95 * alphaScale).toFixed(3)})`;
+            ctx2d.lineWidth = 2.4;
+            ctx2d.beginPath();
+            ctx2d.arc(primary.pos.x, primary.pos.y, primary.radius + 7, 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
         }
-      }
-      if (qPreview.secondaryConvergeTargetIds.length > 0) {
-        ctx2d.setLineDash([4, 3]);
-        ctx2d.strokeStyle = `rgba(148, 163, 184, ${(0.82 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.5;
-        for (const secId of qPreview.secondaryConvergeTargetIds) {
-          const sec = latestView.units.find((u) => u.id === secId);
-          if (!sec) continue;
-          ctx2d.beginPath();
-          ctx2d.arc(sec.pos.x, sec.pos.y, sec.radius + 5, 0, Math.PI * 2);
-          ctx2d.stroke();
+        if (qPreview.secondaryConvergeTargetIds.length > 0) {
+          ctx2d.setLineDash([4, 3]);
+          ctx2d.strokeStyle = `rgba(148, 163, 184, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.5;
+          for (const secId of qPreview.secondaryConvergeTargetIds) {
+            const sec = latestView.units.find((u) => u.id === secId);
+            if (!sec) continue;
+            ctx2d.beginPath();
+            ctx2d.arc(sec.pos.x, sec.pos.y, sec.radius + 5, 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
+          ctx2d.setLineDash([]);
         }
-        ctx2d.setLineDash([]);
-      }
-      if (qPreview.corridorTargetIds.length > 0) {
-        ctx2d.setLineDash([2, 3]);
-        ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.72 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.4;
-        for (const corId of qPreview.corridorTargetIds) {
-          const cor = latestView.units.find((u) => u.id === corId);
-          if (!cor) continue;
-          ctx2d.beginPath();
-          ctx2d.arc(cor.pos.x, cor.pos.y, cor.radius + 4, 0, Math.PI * 2);
-          ctx2d.stroke();
+        if (qPreview.corridorTargetIds.length > 0) {
+          ctx2d.setLineDash([2, 3]);
+          ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.72 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.4;
+          for (const corId of qPreview.corridorTargetIds) {
+            const cor = latestView.units.find((u) => u.id === corId);
+            if (!cor) continue;
+            ctx2d.beginPath();
+            ctx2d.arc(cor.pos.x, cor.pos.y, cor.radius + 4, 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
+          ctx2d.setLineDash([]);
         }
-        ctx2d.setLineDash([]);
       }
       break;
     }
@@ -2413,45 +2449,59 @@ function drawNightswallowShapePreview(
     }
     case 'E': {
       const ePreview = computeNightswallowEPreview(hero, latestView.units);
+      const eDisabled = !ePreview.canCast;
       const prioritySet = new Set(ePreview.priorityInterruptTargetIds);
-      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.12 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_E_RADIUS, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle =
-        prioritySet.size > 0
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : prioritySet.size > 0
           ? `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`
           : `rgba(165, 243, 252, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.5;
+      ctx2d.lineWidth = eDisabled ? 2.0 : 2.5;
       ctx2d.setLineDash([8, 5]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      for (const targetId of ePreview.affectedTargetIds) {
-        const enemy = latestView.units.find((u) => u.id === targetId && u.alive);
-        if (!enemy) continue;
-        if (prioritySet.has(targetId)) {
-          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.96 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = 2.4;
-          drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + 9, 4, Math.PI / 4);
-          ctx2d.stroke();
-        } else {
-          ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.82 * alphaScale).toFixed(3)})`;
-          ctx2d.lineWidth = 1.6;
-          ctx2d.beginPath();
-          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
-          ctx2d.stroke();
+      if (ePreview.canCast) {
+        for (const targetId of ePreview.affectedTargetIds) {
+          const enemy = latestView.units.find((u) => u.id === targetId && u.alive);
+          if (!enemy) continue;
+          if (prioritySet.has(targetId)) {
+            ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.96 * alphaScale).toFixed(3)})`;
+            ctx2d.lineWidth = 2.4;
+            drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + 9, 4, Math.PI / 4);
+            ctx2d.stroke();
+          } else {
+            ctx2d.strokeStyle = `rgba(165, 243, 252, ${(0.82 * alphaScale).toFixed(3)})`;
+            ctx2d.lineWidth = 1.6;
+            ctx2d.beginPath();
+            ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 5, 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
         }
       }
       break;
     }
     case 'R': {
-      // 孤燕绝影：明确标出 380 码锁定范围（详细位移落点与斩杀线由 drawNightswallowExecuteOverlay 绘制在顶层）
-      ctx2d.fillStyle = `rgba(56, 189, 248, ${(0.06 * alphaScale).toFixed(3)})`;
+      // 孤燕绝影：明确标出 380 码锁定范围（未解锁/受控时统一切换警示红虚环）
+      const rControlLocked = hero.statuses.some(
+        (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
+      );
+      const rDisabled = (hero.level ?? 1) < 6 || rControlLocked;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.06 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.06 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, NIGHTSWALLOW_R_RANGE, 0, Math.PI * 2);
       ctx2d.fill();
-      ctx2d.strokeStyle = `rgba(56, 189, 248, ${(0.85 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(56, 189, 248, ${(0.85 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2.2;
       ctx2d.setLineDash([10, 6]);
       ctx2d.stroke();
@@ -3172,6 +3222,17 @@ function drawNightswallowExecuteOverlay(view: SimWorldView, hero: UnitState): vo
     const alpha = isStrong ? 0.95 : 0.62;
 
     ctx2d.save();
+    if (preview.blockedByControl) {
+      drawOverlayPillLabel(
+        'R 受控 · 无法施放',
+        hero.pos.x,
+        hero.pos.y - hero.radius - 30,
+        '#fca5a5',
+        'rgba(239, 68, 68, 0.92)',
+      );
+      ctx2d.restore();
+      return;
+    }
     if (!preview.blockedByRoot) {
       // Dashed blink trajectory from hero -> blinkDest
       ctx2d.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(2)})`;
@@ -4005,6 +4066,7 @@ function drawIronwallPredictabilityOverlay(view: SimWorldView, hero: UnitState):
     );
   } else if (hoveredSkill === 'E') {
     const ePrev = computeIronwallEPreview(hero, view.units);
+    const eBlocked = !ePrev.unlocked || ePrev.blockedByControl;
     const prioNote =
       ePrev.priorityTargetIds.length > 0 ? ` · 高危${ePrev.priorityTargetIds.length}` : '';
     const label = !ePrev.unlocked
@@ -4017,11 +4079,12 @@ function drawIronwallPredictabilityOverlay(view: SimWorldView, hero: UnitState):
       label,
       hero.pos.x,
       ePillY,
-      '#fef3c7',
-      'rgba(245, 158, 11, 0.94)',
+      eBlocked ? '#fca5a5' : '#fef3c7',
+      eBlocked ? 'rgba(239, 68, 68, 0.92)' : 'rgba(245, 158, 11, 0.94)',
     );
   } else if (hoveredSkill === 'R') {
     const rPrev = computeIronwallRPreview(hero, view.units);
+    const rBlocked = !rPrev.unlocked || rPrev.blockedByControl;
     const detNote = rPrev.detonatesOnExpire
       ? ` · 12级二爆 ~${Math.round(rPrev.detonateDamage)}`
       : '';
@@ -4035,8 +4098,12 @@ function drawIronwallPredictabilityOverlay(view: SimWorldView, hero: UnitState):
       label,
       hero.pos.x,
       rPillY,
-      rPrev.detonatesOnExpire ? '#fff3b0' : '#f3d08a',
-      rPrev.detonatesOnExpire ? 'rgba(255, 200, 87, 0.95)' : 'rgba(200, 155, 84, 0.92)',
+      rBlocked ? '#fca5a5' : rPrev.detonatesOnExpire ? '#fff3b0' : '#f3d08a',
+      rBlocked
+        ? 'rgba(239, 68, 68, 0.92)'
+        : rPrev.detonatesOnExpire
+          ? 'rgba(255, 200, 87, 0.95)'
+          : 'rgba(200, 155, 84, 0.92)',
     );
   }
 }
@@ -4166,6 +4233,7 @@ function drawWindplumePredictabilityOverlay(view: SimWorldView, hero: UnitState)
     );
   } else if (hoveredSkill === 'E') {
     const ePrev = computeWindplumeEPreview(hero, view.units);
+    const eBlocked = !ePrev.unlocked || ePrev.blockedByControl;
     const specialNote =
       ePrev.specialPenTargetIds.length > 0
         ? ` · 破甲特攻${ePrev.specialPenTargetIds.length}`
@@ -4179,13 +4247,16 @@ function drawWindplumePredictabilityOverlay(view: SimWorldView, hero: UnitState)
       label,
       hero.pos.x,
       clampPillY(hero.pos.y - ePrev.attackRange * 0.45),
-      ePrev.specialPenTargetIds.length > 0 ? '#fef08a' : '#bbf7d0',
-      ePrev.specialPenTargetIds.length > 0
-        ? 'rgba(242, 184, 75, 0.94)'
-        : 'rgba(74, 222, 128, 0.9)',
+      eBlocked ? '#fca5a5' : ePrev.specialPenTargetIds.length > 0 ? '#fef08a' : '#bbf7d0',
+      eBlocked
+        ? 'rgba(239, 68, 68, 0.92)'
+        : ePrev.specialPenTargetIds.length > 0
+          ? 'rgba(242, 184, 75, 0.94)'
+          : 'rgba(74, 222, 128, 0.9)',
     );
   } else if (hoveredSkill === 'R') {
     const rPrev = computeWindplumeRPreview(hero, view.units, worldTarget);
+    const rBlocked = !rPrev.unlocked || rPrev.blockedByControl;
     const bonusNote =
       rPrev.bonusTargetIds.length > 0 ? ` · 远狙+20% ×${rPrev.bonusTargetIds.length}` : '';
     const twNote =
@@ -4199,10 +4270,12 @@ function drawWindplumePredictabilityOverlay(view: SimWorldView, hero: UnitState)
       label,
       hero.pos.x + rPrev.aimDir.x * 160,
       clampPillY(hero.pos.y + rPrev.aimDir.y * 160 - 24),
-      rPrev.bonusTargetIds.length > 0 ? '#fff3b0' : '#bbf7d0',
-      rPrev.bonusTargetIds.length > 0
-        ? 'rgba(242, 184, 75, 0.95)'
-        : 'rgba(74, 222, 128, 0.92)',
+      rBlocked ? '#fca5a5' : rPrev.bonusTargetIds.length > 0 ? '#fff3b0' : '#bbf7d0',
+      rBlocked
+        ? 'rgba(239, 68, 68, 0.92)'
+        : rPrev.bonusTargetIds.length > 0
+          ? 'rgba(242, 184, 75, 0.95)'
+          : 'rgba(74, 222, 128, 0.92)',
     );
   }
 }
@@ -4335,7 +4408,10 @@ function drawDuskbellShapePreview(
     case 'E': {
       // 1:1 定音镇魂：360 码施法半径 + 150 码瞬发沉默/拉拢钟印
       const ePrev = computeDuskbellEPreview(hero, worldTarget, latestView.units);
-      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([5, 7]);
       ctx2d.beginPath();
@@ -4343,45 +4419,56 @@ function drawDuskbellShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.18 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`
+        : `rgba(45, 212, 191, ${(0.18 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(ePrev.center.x, ePrev.center.y, ePrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.4;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(153, 246, 228, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = eDisabled ? 2.0 : 2.4;
+      if (eDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
+      ctx2d.setLineDash([]);
 
-      // 4 向心聚拢箭头
-      for (let k = 0; k < 4; k += 1) {
-        const a = (k * Math.PI) / 2;
-        const ox = ePrev.center.x + Math.cos(a) * (ePrev.radius - 10);
-        const oy = ePrev.center.y + Math.sin(a) * (ePrev.radius - 10);
-        const ix = ePrev.center.x + Math.cos(a) * (ePrev.radius - 34);
-        const iy = ePrev.center.y + Math.sin(a) * (ePrev.radius - 34);
-        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.75 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2;
-        ctx2d.beginPath();
-        ctx2d.moveTo(ox, oy);
-        ctx2d.lineTo(ix, iy);
-        ctx2d.stroke();
-      }
+      if (!eDisabled) {
+        // 4 向心聚拢箭头
+        for (let k = 0; k < 4; k += 1) {
+          const a = (k * Math.PI) / 2;
+          const ox = ePrev.center.x + Math.cos(a) * (ePrev.radius - 10);
+          const oy = ePrev.center.y + Math.sin(a) * (ePrev.radius - 10);
+          const ix = ePrev.center.x + Math.cos(a) * (ePrev.radius - 34);
+          const iy = ePrev.center.y + Math.sin(a) * (ePrev.radius - 34);
+          ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.75 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.beginPath();
+          ctx2d.moveTo(ox, oy);
+          ctx2d.lineTo(ix, iy);
+          ctx2d.stroke();
+        }
 
-      for (const enemyId of ePrev.hitEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.6;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
+        for (const enemyId of ePrev.hitEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.6;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'R': {
       // 1:1 巨钟镇岳：380 码施法半径 + 230 码眩晕/减伤结界
       const rPrev = computeDuskbellRPreview(hero, worldTarget, latestView.units);
-      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.32 * alphaScale).toFixed(3)})`
+        : `rgba(153, 246, 228, ${(0.3 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.4;
       ctx2d.setLineDash([5, 7]);
       ctx2d.beginPath();
@@ -4389,40 +4476,48 @@ function drawDuskbellShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.fillStyle = `rgba(45, 212, 191, ${(0.15 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`
+        : `rgba(45, 212, 191, ${(0.15 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.9 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.6;
-      ctx2d.stroke();
-
-      ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.65 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.8;
-      ctx2d.setLineDash([10, 6]);
-      ctx2d.beginPath();
-      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius * 0.78, 0, Math.PI * 2);
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(242, 184, 75, ${(0.9 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rDisabled ? 2.0 : 2.6;
+      if (rDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      for (const enemyId of rPrev.stunnedEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.8;
+      if (!rDisabled) {
+        ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.65 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.setLineDash([10, 6]);
         ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 0, Math.PI * 2);
+        ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius * 0.78, 0, Math.PI * 2);
         ctx2d.stroke();
-      }
-      for (const allyId of rPrev.protectedAllyIds) {
-        const ally = unitMap.get(allyId);
-        if (!ally) continue;
-        ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.92 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.4;
-        ctx2d.beginPath();
-        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 8, 0, Math.PI * 2);
-        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+
+        for (const enemyId of rPrev.stunnedEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.8;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const allyId of rPrev.protectedAllyIds) {
+          const ally = unitMap.get(allyId);
+          if (!ally) continue;
+          ctx2d.strokeStyle = `rgba(153, 246, 228, ${(0.92 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.4;
+          ctx2d.beginPath();
+          ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 8, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -4572,12 +4667,13 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
       : ePrev.blockedByControl
         ? '受控中 · 无法施放'
         : `定音镇魂 ${DUSKBELL_E_RADIUS}码${priorityPart} · 沉默 ${ePrev.hitEnemyIds.length}敌 · 聚拢${DUSKBELL_E_PULL_DISTANCE}码`;
+    const eBlocked = !ePrev.unlocked || ePrev.blockedByControl;
     drawOverlayPillLabel(
       eLabel,
       ePrev.center.x,
       clampPillY(ePrev.center.y - DUSKBELL_E_RADIUS - 14),
-      ePrev.blockedByControl ? '#fca5a5' : '#fde68a',
-      ePrev.blockedByControl
+      eBlocked ? '#fca5a5' : '#fde68a',
+      eBlocked
         ? 'rgba(239, 68, 68, 0.92)'
         : ePrev.priorityInterruptTargetIds.length > 0
           ? 'rgba(242, 184, 75, 0.94)'
@@ -4585,6 +4681,7 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
     );
   } else if (hoveredSkill === 'R') {
     const rPrev = computeDuskbellRPreview(hero, worldTarget, view.units);
+    const rBlocked = !rPrev.unlocked || rPrev.blockedByControl;
     let rLabel: string;
     if (!rPrev.unlocked) {
       rLabel = `巨钟镇岳 · R 6级解锁（${DUSKBELL_R_RADIUS}码镇垣结界）`;
@@ -4610,8 +4707,8 @@ function drawDuskbellPredictabilityOverlay(view: SimWorldView, hero: UnitState):
       rLabel,
       rPrev.center.x,
       clampPillY(rPrev.center.y - DUSKBELL_R_RADIUS - 14),
-      rPrev.blockedByControl ? '#fca5a5' : '#fde68a',
-      rPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(242, 184, 75, 0.94)',
+      rBlocked ? '#fca5a5' : '#fde68a',
+      rBlocked ? 'rgba(239, 68, 68, 0.92)' : 'rgba(242, 184, 75, 0.94)',
     );
   }
 }
@@ -4765,64 +4862,75 @@ function drawWayweaverShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
       const ang = Math.atan2(ePrev.direction.y, ePrev.direction.x);
       ctx2d.save();
       ctx2d.translate(ePrev.start.x, ePrev.start.y);
       ctx2d.rotate(ang);
-      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.16 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = eDisabled
+        ? `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.16 * alphaScale).toFixed(3)})`;
       ctx2d.fillRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
-      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.88 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(236, 252, 203, ${(0.88 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = eDisabled ? 2.0 : 2.2;
+      if (eDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.strokeRect(0, -ePrev.halfWidth, ePrev.range, ePrev.halfWidth * 2);
-
-      // 中心纬线与向内牵引短矢
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.75 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.6;
-      ctx2d.setLineDash([8, 6]);
-      ctx2d.beginPath();
-      ctx2d.moveTo(0, 0);
-      ctx2d.lineTo(ePrev.range, 0);
-      ctx2d.stroke();
       ctx2d.setLineDash([]);
-      for (const frac of [0.25, 0.5, 0.75]) {
-        const lx = ePrev.range * frac;
-        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.7 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.8;
+
+      if (!eDisabled) {
+        // 中心纬线与向内牵引短矢
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.75 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.6;
+        ctx2d.setLineDash([8, 6]);
         ctx2d.beginPath();
-        ctx2d.moveTo(lx, -ePrev.halfWidth + 8);
-        ctx2d.lineTo(lx, -14);
-        ctx2d.moveTo(lx, ePrev.halfWidth - 8);
-        ctx2d.lineTo(lx, 14);
+        ctx2d.moveTo(0, 0);
+        ctx2d.lineTo(ePrev.range, 0);
         ctx2d.stroke();
+        ctx2d.setLineDash([]);
+        for (const frac of [0.25, 0.5, 0.75]) {
+          const lx = ePrev.range * frac;
+          ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.7 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.8;
+          ctx2d.beginPath();
+          ctx2d.moveTo(lx, -ePrev.halfWidth + 8);
+          ctx2d.lineTo(lx, -14);
+          ctx2d.moveTo(lx, ePrev.halfWidth - 8);
+          ctx2d.lineTo(lx, 14);
+          ctx2d.stroke();
+        }
       }
       ctx2d.restore();
 
-      const pullSet = new Set(ePrev.pullableEnemyIds);
-      for (const enemyId of ePrev.hitEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        const canPull = pullSet.has(enemyId);
-        ctx2d.strokeStyle = canPull
-          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(163, 230, 53, ${(0.82 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = canPull ? 2.6 : 2.0;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const pull of ePrev.pullPreviews) {
-        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.9 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.0;
-        ctx2d.setLineDash([4, 3]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
-        ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        ctx2d.fillStyle = `rgba(253, 230, 138, ${(0.92 * alphaScale).toFixed(3)})`;
-        ctx2d.beginPath();
-        ctx2d.arc(pull.toPos.x, pull.toPos.y, 4, 0, Math.PI * 2);
-        ctx2d.fill();
+      if (!eDisabled) {
+        const pullSet = new Set(ePrev.pullableEnemyIds);
+        for (const enemyId of ePrev.hitEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          const canPull = pullSet.has(enemyId);
+          ctx2d.strokeStyle = canPull
+            ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(163, 230, 53, ${(0.82 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = canPull ? 2.6 : 2.0;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 7, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const pull of ePrev.pullPreviews) {
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.9 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.0;
+          ctx2d.setLineDash([4, 3]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(pull.fromPos.x, pull.fromPos.y);
+          ctx2d.lineTo(pull.toPos.x, pull.toPos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          ctx2d.fillStyle = `rgba(253, 230, 138, ${(0.92 * alphaScale).toFixed(3)})`;
+          ctx2d.beginPath();
+          ctx2d.arc(pull.toPos.x, pull.toPos.y, 4, 0, Math.PI * 2);
+          ctx2d.fill();
+        }
       }
       break;
     }
@@ -4835,7 +4943,10 @@ function drawWayweaverShapePreview(
         latestView.mapWidth,
         latestView.mapHeight,
       );
-      ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.24 * alphaScale).toFixed(3)})`;
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.3 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.24 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 1.5;
       ctx2d.setLineDash([7, 9]);
       ctx2d.beginPath();
@@ -4843,49 +4954,57 @@ function drawWayweaverShapePreview(
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      ctx2d.fillStyle = `rgba(163, 230, 53, ${(0.15 * alphaScale).toFixed(3)})`;
+      ctx2d.fillStyle = rDisabled
+        ? `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`
+        : `rgba(163, 230, 53, ${(0.15 * alphaScale).toFixed(3)})`;
       ctx2d.beginPath();
       ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius, 0, Math.PI * 2);
       ctx2d.fill();
 
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.8;
-      ctx2d.stroke();
-
-      ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.72 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 1.8;
-      ctx2d.setLineDash([10, 6]);
-      ctx2d.beginPath();
-      ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius * 0.72, 0, Math.PI * 2);
+      ctx2d.strokeStyle = rDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(242, 184, 75, ${(0.92 * alphaScale).toFixed(3)})`;
+      ctx2d.lineWidth = rDisabled ? 2.0 : 2.8;
+      if (rDisabled) ctx2d.setLineDash([8, 6]);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      for (const enemyId of rPrev.hitEnemyIds) {
-        const enemy = unitMap.get(enemyId);
-        if (!enemy) continue;
-        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.8;
+      if (!rDisabled) {
+        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.72 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.setLineDash([10, 6]);
         ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 0, Math.PI * 2);
+        ctx2d.arc(rPrev.center.x, rPrev.center.y, rPrev.radius * 0.72, 0, Math.PI * 2);
         ctx2d.stroke();
-      }
-      for (const towerId of rPrev.allyTowerIds) {
-        const tower = unitMap.get(towerId);
-        if (!tower) continue;
-        ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.8;
-        ctx2d.beginPath();
-        ctx2d.arc(tower.pos.x, tower.pos.y, tower.radius + 10, 0, Math.PI * 2);
-        ctx2d.stroke();
-      }
-      for (const allyId of rPrev.allyUnitIds) {
-        const ally = unitMap.get(allyId);
-        if (!ally) continue;
-        ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.92 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2.4;
-        ctx2d.beginPath();
-        ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 8, 0, Math.PI * 2);
-        ctx2d.stroke();
+        ctx2d.setLineDash([]);
+
+        for (const enemyId of rPrev.hitEnemyIds) {
+          const enemy = unitMap.get(enemyId);
+          if (!enemy) continue;
+          ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.8;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const towerId of rPrev.allyTowerIds) {
+          const tower = unitMap.get(towerId);
+          if (!tower) continue;
+          ctx2d.strokeStyle = `rgba(236, 252, 203, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.8;
+          ctx2d.beginPath();
+          ctx2d.arc(tower.pos.x, tower.pos.y, tower.radius + 10, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
+        for (const allyId of rPrev.allyUnitIds) {
+          const ally = unitMap.get(allyId);
+          if (!ally) continue;
+          ctx2d.strokeStyle = `rgba(163, 230, 53, ${(0.92 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2.4;
+          ctx2d.beginPath();
+          ctx2d.arc(ally.pos.x, ally.pos.y, ally.radius + 8, 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -5053,12 +5172,13 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       : ePrev.blockedByControl
         ? '受控中 · 无法施放'
         : `折纬牵引 ${WAYWEAVER_E_RANGE}码 · 命中 ${ePrev.hitEnemyIds.length}敌 · 拉拢 ${ePrev.pullPreviews.length}敌`;
+    const eBlocked = !ePrev.unlocked || ePrev.blockedByControl;
     drawOverlayPillLabel(
       eLabel,
       hero.pos.x + ePrev.direction.x * 190,
       clampPillY(hero.pos.y + ePrev.direction.y * 190 - 24),
-      ePrev.blockedByControl ? '#fca5a5' : '#fde68a',
-      ePrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(163, 230, 53, 0.94)',
+      eBlocked ? '#fca5a5' : '#fde68a',
+      eBlocked ? 'rgba(239, 68, 68, 0.92)' : 'rgba(163, 230, 53, 0.94)',
     );
   } else if (hoveredSkill === 'R') {
     const rPrev = computeWayweaverRPreview(
@@ -5068,6 +5188,7 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       view.mapWidth,
       view.mapHeight,
     );
+    const rBlocked = !rPrev.unlocked || rPrev.blockedByControl;
     let rLabel: string;
     if (!rPrev.unlocked) {
       rLabel = `天枢驰援阵 · R 6级解锁（${WAYWEAVER_R_RANGE}码跨路驰援）`;
@@ -5089,8 +5210,8 @@ function drawWayweaverPredictabilityOverlay(view: SimWorldView, hero: UnitState)
       rLabel,
       rPrev.center.x,
       clampPillY(rPrev.center.y - WAYWEAVER_R_RADIUS - 14),
-      rPrev.blockedByControl ? '#fca5a5' : '#fde68a',
-      rPrev.blockedByControl ? 'rgba(239, 68, 68, 0.92)' : 'rgba(242, 184, 75, 0.94)',
+      rBlocked ? '#fca5a5' : '#fde68a',
+      rBlocked ? 'rgba(239, 68, 68, 0.92)' : 'rgba(242, 184, 75, 0.94)',
     );
   }
 }
@@ -5177,17 +5298,19 @@ function drawSkillShapePreview(
         ctx2d.stroke();
       }
 
-      for (const hit of qPrev.targetHits) {
-        const enemy = unitMap.get(hit.targetId);
-        if (!enemy) continue;
-        const multi = hit.arrowCount >= 2;
-        ctx2d.strokeStyle = multi
-          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
-          : `rgba(74, 222, 128, ${(0.88 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = multi ? 2.5 : 1.8;
-        ctx2d.beginPath();
-        ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + (multi ? 8 : 5), 0, Math.PI * 2);
-        ctx2d.stroke();
+      if (!qPrev.blockedByControl) {
+        for (const hit of qPrev.targetHits) {
+          const enemy = unitMap.get(hit.targetId);
+          if (!enemy) continue;
+          const multi = hit.arrowCount >= 2;
+          ctx2d.strokeStyle = multi
+            ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+            : `rgba(74, 222, 128, ${(0.88 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = multi ? 2.5 : 1.8;
+          ctx2d.beginPath();
+          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + (multi ? 8 : 5), 0, Math.PI * 2);
+          ctx2d.stroke();
+        }
       }
       break;
     }
@@ -5243,128 +5366,148 @@ function drawSkillShapePreview(
       ctx2d.arc(wPrev.endPos.x, wPrev.endPos.y, 7, 0, Math.PI * 2);
       ctx2d.fill();
 
-      // Knockback destination arrows for nearby divers
-      for (const kb of wPrev.knockbackPreviews) {
-        const kdx = kb.toPos.x - kb.fromPos.x;
-        const kdy = kb.toPos.y - kb.fromPos.y;
-        const kd = Math.hypot(kdx, kdy);
-        if (kd < 6) continue;
-        ctx2d.strokeStyle = `rgba(187, 247, 208, ${(0.85 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 2;
-        ctx2d.setLineDash([5, 4]);
-        ctx2d.beginPath();
-        ctx2d.moveTo(kb.fromPos.x, kb.fromPos.y);
-        ctx2d.lineTo(kb.toPos.x, kb.toPos.y);
-        ctx2d.stroke();
-        ctx2d.setLineDash([]);
-        const kAng = Math.atan2(kdy, kdx);
-        ctx2d.save();
-        ctx2d.translate(kb.toPos.x, kb.toPos.y);
-        ctx2d.rotate(kAng);
-        ctx2d.fillStyle = `rgba(187, 247, 208, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx2d.beginPath();
-        ctx2d.moveTo(5, 0);
-        ctx2d.lineTo(-4, -3.5);
-        ctx2d.lineTo(-4, 3.5);
-        ctx2d.closePath();
-        ctx2d.fill();
-        ctx2d.restore();
+      // Knockback destination arrows for nearby divers (skip when blocked)
+      if (!isBlocked) {
+        for (const kb of wPrev.knockbackPreviews) {
+          const kdx = kb.toPos.x - kb.fromPos.x;
+          const kdy = kb.toPos.y - kb.fromPos.y;
+          const kd = Math.hypot(kdx, kdy);
+          if (kd < 6) continue;
+          ctx2d.strokeStyle = `rgba(187, 247, 208, ${(0.85 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 2;
+          ctx2d.setLineDash([5, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(kb.fromPos.x, kb.fromPos.y);
+          ctx2d.lineTo(kb.toPos.x, kb.toPos.y);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+          const kAng = Math.atan2(kdy, kdx);
+          ctx2d.save();
+          ctx2d.translate(kb.toPos.x, kb.toPos.y);
+          ctx2d.rotate(kAng);
+          ctx2d.fillStyle = `rgba(187, 247, 208, ${(0.95 * alphaScale).toFixed(3)})`;
+          ctx2d.beginPath();
+          ctx2d.moveTo(5, 0);
+          ctx2d.lineTo(-4, -3.5);
+          ctx2d.lineTo(-4, 3.5);
+          ctx2d.closePath();
+          ctx2d.fill();
+          ctx2d.restore();
+        }
       }
       break;
     }
     case 'E': {
       // 猎风印羽：1:1 真实普攻触达半径 + 对空/攻城车金钻破甲高亮 + 满额高血菱形标注
       const ePrev = computeWindplumeEPreview(hero, latestView.units);
+      const eDisabled = !ePrev.unlocked || ePrev.blockedByControl;
       const specialSet = new Set(ePrev.specialPenTargetIds);
       const capSet = new Set(ePrev.highHpCapTargetIds);
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.76 * alphaScale).toFixed(3)})`;
+      ctx2d.strokeStyle = eDisabled
+        ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
+        : `rgba(242, 184, 75, ${(0.76 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([6, 6]);
       ctx2d.beginPath();
       ctx2d.arc(hero.pos.x, hero.pos.y, ePrev.attackRange, 0, Math.PI * 2);
       ctx2d.stroke();
       ctx2d.setLineDash([]);
-      drawFourPointStar(hero.pos.x, hero.pos.y, hero.radius + 18, hero.radius + 9, elapsedTime * 1.4);
-      ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.68 * alphaScale).toFixed(3)})`;
-      ctx2d.stroke();
-
-      for (const tid of ePrev.inRangeTargetIds) {
-        const u = unitMap.get(tid);
-        if (!u) continue;
-        const isSpecial = specialSet.has(tid);
-        const isCap = capSet.has(tid);
-        ctx2d.strokeStyle = isSpecial
-          ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
-          : isCap
-            ? `rgba(187, 247, 208, ${(0.88 * alphaScale).toFixed(3)})`
-            : `rgba(74, 222, 128, ${(0.68 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isSpecial ? 2.4 : 1.6;
-        drawRegularPoly(u.pos.x, u.pos.y, u.radius + (isSpecial ? 9 : 6), 4, Math.PI / 4);
+      if (!eDisabled) {
+        drawFourPointStar(hero.pos.x, hero.pos.y, hero.radius + 18, hero.radius + 9, elapsedTime * 1.4);
+        ctx2d.strokeStyle = `rgba(255, 243, 209, ${(0.68 * alphaScale).toFixed(3)})`;
         ctx2d.stroke();
+
+        for (const tid of ePrev.inRangeTargetIds) {
+          const u = unitMap.get(tid);
+          if (!u) continue;
+          const isSpecial = specialSet.has(tid);
+          const isCap = capSet.has(tid);
+          ctx2d.strokeStyle = isSpecial
+            ? `rgba(242, 184, 75, ${(0.95 * alphaScale).toFixed(3)})`
+            : isCap
+              ? `rgba(187, 247, 208, ${(0.88 * alphaScale).toFixed(3)})`
+              : `rgba(74, 222, 128, ${(0.68 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isSpecial ? 2.4 : 1.6;
+          drawRegularPoly(u.pos.x, u.pos.y, u.radius + (isSpecial ? 9 : 6), 4, Math.PI / 4);
+          ctx2d.stroke();
+        }
       }
       break;
     }
     case 'R': {
       // 长风贯岳：1:1 860×140 穿透走廊 + 450 码远狙 +20% 分界线 + 目标/远狙钻锁 + 12 级顺风带流线
       const rPrev = computeWindplumeRPreview(hero, latestView.units, worldTarget);
+      const rDisabled = !rPrev.unlocked || rPrev.blockedByControl;
       const ang = Math.atan2(rPrev.aimDir.y, rPrev.aimDir.x);
       const bonusSet = new Set(rPrev.bonusTargetIds);
 
       ctx2d.save();
       ctx2d.translate(rPrev.origin.x, rPrev.origin.y);
       ctx2d.rotate(ang);
-      ctx2d.fillStyle = `rgba(74, 222, 128, ${(0.1 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(0, -rPrev.halfWidth, rPrev.longRangeThreshold, rPrev.halfWidth * 2);
-      ctx2d.fillStyle = `rgba(242, 184, 75, ${(0.14 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(
-        rPrev.longRangeThreshold,
-        -rPrev.halfWidth,
-        rPrev.range - rPrev.longRangeThreshold,
-        rPrev.halfWidth * 2,
-      );
-      ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.85 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2;
-      ctx2d.strokeRect(0, -rPrev.halfWidth, rPrev.range, rPrev.halfWidth * 2);
+      if (rDisabled) {
+        ctx2d.fillStyle = `rgba(239, 68, 68, ${(0.08 * alphaScale).toFixed(3)})`;
+        ctx2d.fillRect(0, -rPrev.halfWidth, rPrev.range, rPrev.halfWidth * 2);
+        ctx2d.strokeStyle = `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.setLineDash([8, 6]);
+        ctx2d.strokeRect(0, -rPrev.halfWidth, rPrev.range, rPrev.halfWidth * 2);
+        ctx2d.setLineDash([]);
+      } else {
+        ctx2d.fillStyle = `rgba(74, 222, 128, ${(0.1 * alphaScale).toFixed(3)})`;
+        ctx2d.fillRect(0, -rPrev.halfWidth, rPrev.longRangeThreshold, rPrev.halfWidth * 2);
+        ctx2d.fillStyle = `rgba(242, 184, 75, ${(0.14 * alphaScale).toFixed(3)})`;
+        ctx2d.fillRect(
+          rPrev.longRangeThreshold,
+          -rPrev.halfWidth,
+          rPrev.range - rPrev.longRangeThreshold,
+          rPrev.halfWidth * 2,
+        );
+        ctx2d.strokeStyle = `rgba(74, 222, 128, ${(0.85 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2;
+        ctx2d.strokeRect(0, -rPrev.halfWidth, rPrev.range, rPrev.halfWidth * 2);
 
-      // 450px long-range +20% threshold divider
-      ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`;
-      ctx2d.lineWidth = 2.2;
-      ctx2d.setLineDash([6, 4]);
-      ctx2d.beginPath();
-      ctx2d.moveTo(rPrev.longRangeThreshold, -rPrev.halfWidth);
-      ctx2d.lineTo(rPrev.longRangeThreshold, rPrev.halfWidth);
-      ctx2d.stroke();
-      ctx2d.setLineDash([]);
+        // 450px long-range +20% threshold divider
+        ctx2d.strokeStyle = `rgba(242, 184, 75, ${(0.94 * alphaScale).toFixed(3)})`;
+        ctx2d.lineWidth = 2.2;
+        ctx2d.setLineDash([6, 4]);
+        ctx2d.beginPath();
+        ctx2d.moveTo(rPrev.longRangeThreshold, -rPrev.halfWidth);
+        ctx2d.lineTo(rPrev.longRangeThreshold, rPrev.halfWidth);
+        ctx2d.stroke();
+        ctx2d.setLineDash([]);
 
-      // Lv12 tailwind directional wind chevrons along the corridor
-      if (rPrev.createsTailwind) {
-        ctx2d.strokeStyle = `rgba(187, 247, 208, ${(0.58 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = 1.8;
-        for (let d = 120; d < rPrev.range - 40; d += 150) {
-          ctx2d.beginPath();
-          ctx2d.moveTo(d - 16, -rPrev.halfWidth * 0.45);
-          ctx2d.lineTo(d + 10, 0);
-          ctx2d.lineTo(d - 16, rPrev.halfWidth * 0.45);
-          ctx2d.stroke();
+        // Lv12 tailwind directional wind chevrons along the corridor
+        if (rPrev.createsTailwind) {
+          ctx2d.strokeStyle = `rgba(187, 247, 208, ${(0.58 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = 1.8;
+          for (let d = 120; d < rPrev.range - 40; d += 150) {
+            ctx2d.beginPath();
+            ctx2d.moveTo(d - 16, -rPrev.halfWidth * 0.45);
+            ctx2d.lineTo(d + 10, 0);
+            ctx2d.lineTo(d - 16, rPrev.halfWidth * 0.45);
+            ctx2d.stroke();
+          }
         }
       }
       ctx2d.restore();
 
-      for (const tid of rPrev.hitTargetIds) {
-        const enemy = unitMap.get(tid);
-        if (!enemy) continue;
-        const isBonus = bonusSet.has(tid);
-        ctx2d.strokeStyle = isBonus
-          ? `rgba(242, 184, 75, ${(0.96 * alphaScale).toFixed(3)})`
-          : `rgba(134, 239, 172, ${(0.86 * alphaScale).toFixed(3)})`;
-        ctx2d.lineWidth = isBonus ? 2.5 : 1.8;
-        if (isBonus) {
-          drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 4, Math.PI / 4);
-        } else {
-          ctx2d.beginPath();
-          ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+      if (!rDisabled) {
+        for (const tid of rPrev.hitTargetIds) {
+          const enemy = unitMap.get(tid);
+          if (!enemy) continue;
+          const isBonus = bonusSet.has(tid);
+          ctx2d.strokeStyle = isBonus
+            ? `rgba(242, 184, 75, ${(0.96 * alphaScale).toFixed(3)})`
+            : `rgba(134, 239, 172, ${(0.86 * alphaScale).toFixed(3)})`;
+          ctx2d.lineWidth = isBonus ? 2.5 : 1.8;
+          if (isBonus) {
+            drawRegularPoly(enemy.pos.x, enemy.pos.y, enemy.radius + 8, 4, Math.PI / 4);
+          } else {
+            ctx2d.beginPath();
+            ctx2d.arc(enemy.pos.x, enemy.pos.y, enemy.radius + 6, 0, Math.PI * 2);
+          }
+          ctx2d.stroke();
         }
-        ctx2d.stroke();
       }
       break;
     }

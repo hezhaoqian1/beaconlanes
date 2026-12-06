@@ -5574,4 +5574,68 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(renderShopBuildPathsHtml(completeVm)).toContain('已满装成型');
     expect(renderShopDetailHtml(completeVm)).not.toContain('data-testid="basic-route-demand"');
   });
+
+  it('Audit R5 BUG-4: keeps top build chip, catalog cardTitle, and basic upgrade cards honest on 6/6 full-bag + shortfall and combat-locked shop', () => {
+    const fullBag = [
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+      'oak_buckler',
+    ];
+
+    // 1) 6/6 full-bag + 50g short for #1 strider_greaves (1000g, 0 components) — both prep & combat-locked!
+    for (const shopAccessible of [true, false]) {
+      const vm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 950,
+        inventory: fullBag,
+        filter: 'all',
+        selectedItemId: 'iron_blade',
+        shopAccessible,
+      });
+      const pathsHtml = renderShopBuildPathsHtml(vm);
+      expect(pathsHtml).toContain('bl-shop-build-afford--blocked');
+      expect(pathsHtml).toContain('>下件 #1 满格·差 50g</button>');
+      expect(pathsHtml).toContain('当前背包已满且无散件可折抵、同时还差 50g');
+      expect(pathsHtml).toContain('整套剩余 4 件共需净金 4550g');
+
+      if (!shopAccessible) {
+        // Catalog card title must match the visible red 满格 tag + shortfall instead of hiding behind generic 战斗中营市暂锁
+        const striderEntry = vm.filteredItems.find((e) => e.itemId === 'strider_greaves')!;
+        const cardHtml = renderCatalogCardHtml(striderEntry, {
+          usedSlots: vm.usedSlots,
+          maxSlots: vm.maxSlots,
+        });
+        expect(cardHtml).toContain('背包已满（6/6）');
+        expect(cardHtml).toContain('还差 50g');
+
+        // Basic upgrade card under combat-lock + 6/6 full-bag must show 需腾格 warn badge (NOT bare 营市未开)
+        const detailHtml = renderShopDetailHtml(vm);
+        expect(detailHtml).toContain('bl-shop-upgrade-status--warn');
+        expect(detailHtml).toContain('data-testid="upgrade-status-gale_recurve">需腾格</span>');
+        expect(detailHtml).toContain('另差 200g');
+      }
+    }
+
+    // 2) Combat-locked non-full bag with gold shortfall -> basic upgrade shows 备战差 Xg & catalog cardTitle notes shortfall
+    const shortLockedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: ['iron_blade'],
+      filter: 'all',
+      selectedItemId: 'iron_blade',
+      shopAccessible: false,
+    });
+    const shortDetailHtml = renderShopDetailHtml(shortLockedVm);
+    // gale_recurve = 1150g - 300g (iron_blade) = 850g net -> short 350g
+    expect(shortDetailHtml).toContain('data-testid="upgrade-status-gale_recurve">备战差 350g</span>');
+    const shortStriderEntry = shortLockedVm.filteredItems.find((e) => e.itemId === 'strider_greaves')!;
+    const shortCardHtml = renderCatalogCardHtml(shortStriderEntry, {
+      usedSlots: shortLockedVm.usedSlots,
+      maxSlots: shortLockedVm.maxSlots,
+    });
+    expect(shortCardHtml).toContain('还差 500g');
+  });
 });
