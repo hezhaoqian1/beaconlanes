@@ -8,10 +8,12 @@ import type {
   HeroId,
   HeroRole,
   ItemDefinition,
+  ItemStats,
   LaneId,
   PassiveDefinition,
   SkillDefinition,
   SkillSlot,
+  SkillTargetType,
 } from '../data/types';
 import { renderHeroSilhouetteSvg, renderSkillGlyphSvg } from './icons';
 import {
@@ -144,6 +146,7 @@ export interface HeroRosterCardViewModel {
   readonly hero: HeroDefinition;
   readonly heroId: HeroId;
   readonly roleLabel: string;
+  readonly archetypeTag: string;
   readonly oneLineRole: string;
   readonly difficulty: HeroDifficulty;
   readonly difficultyStars: string;
@@ -166,6 +169,8 @@ export interface HeroSkillViewModel {
   readonly manaCostFull: string;
   readonly cooldownShort: string;
   readonly cooldownFull: string;
+  readonly castFeelLabel: string;
+  readonly rangeShort: string;
   readonly rangeLabel: string;
   readonly unlockLabel: string;
   readonly formulaText: string;
@@ -205,6 +210,7 @@ export interface InspectedHeroViewModel {
   readonly hero: HeroDefinition;
   readonly heroId: HeroId;
   readonly roleLabel: string;
+  readonly archetypeTag: string;
   readonly oneLineRole: string;
   readonly difficulty: HeroDifficulty;
   readonly difficultyStars: string;
@@ -392,6 +398,304 @@ export const ROLE_LABELS: Readonly<Record<HeroRole, string>> = Object.freeze({
   marksman: '射手',
   support: '辅助',
 });
+
+export const HERO_ARCHETYPE_TAGS: Readonly<Record<HeroId, string>> =
+  Object.freeze({
+    ironwall: '重盾强控',
+    duskbell: '阵地反制',
+    tidebreaker: '残血反打',
+    nightswallow: '切后斩首',
+    starspark: '爆破清潮',
+    wayweaver: '跨路控阵',
+    windplume: '走A速射',
+    lanternkeeper: '护塔无敌',
+  });
+
+/**
+ * 返回指定英雄的 4 字原创细分定位标签，用于在名册与档案头一眼区分同职业双英雄（如双坦 / 双法）。
+ */
+export function getHeroArchetypeTag(heroId: HeroId | (string & {})): string {
+  if (
+    typeof heroId === 'string' &&
+    Object.prototype.hasOwnProperty.call(HERO_ARCHETYPE_TAGS, heroId)
+  ) {
+    return HERO_ARCHETYPE_TAGS[heroId as HeroId];
+  }
+  return '';
+}
+
+export const SKILL_TARGET_FEEL_LABELS: Readonly<Record<SkillTargetType, string>> =
+  Object.freeze({
+    direction: '方向',
+    point: '落点',
+    self: '自身',
+    enemy_unit: '锁敌',
+    ally_or_tower: '友/塔',
+  });
+
+const VALID_FORMULA_TONES: ReadonlySet<SkillFormulaTone> = new Set<SkillFormulaTone>([
+  'physical',
+  'magic',
+  'true',
+  'shield',
+  'heal',
+  'utility',
+]);
+
+function safeRoleClass(role: unknown): HeroRole | null {
+  if (
+    typeof role === 'string' &&
+    Object.prototype.hasOwnProperty.call(ROLE_LABELS, role)
+  ) {
+    return role as HeroRole;
+  }
+  return null;
+}
+
+function safeFormulaTone(tone: unknown): SkillFormulaTone {
+  if (typeof tone === 'string' && VALID_FORMULA_TONES.has(tone as SkillFormulaTone)) {
+    return tone as SkillFormulaTone;
+  }
+  return 'utility';
+}
+
+function resolveSkillCastFeelLabel(def: Pick<SkillDefinition, 'targetType'>): string {
+  if (
+    typeof def.targetType === 'string' &&
+    Object.prototype.hasOwnProperty.call(SKILL_TARGET_FEEL_LABELS, def.targetType)
+  ) {
+    return SKILL_TARGET_FEEL_LABELS[def.targetType];
+  }
+  return '指向';
+}
+
+function resolveSkillRangeShort(
+  def: Pick<SkillDefinition, 'targetType' | 'range' | 'radius'>,
+): string {
+  if (def.range <= 0) {
+    return '全图';
+  }
+  if (def.targetType === 'self') {
+    return def.radius && def.radius > 0
+      ? `${formatCompactNumber(def.radius)}码`
+      : '强化';
+  }
+  return `${formatCompactNumber(def.range)}码`;
+}
+
+function resolveHeroPrimaryScaling(hero: HeroDefinition): {
+  readonly label: '物理' | '法术' | '生命护盾';
+  readonly tone: 'physical' | 'magic' | 'shield';
+} {
+  const skills = Object.values(hero.skills);
+  const hasHpRatio = skills.some((sk) => (sk.hpRatio ?? 0) > 0);
+  if (hero.role === 'tank' || hasHpRatio) {
+    return { label: '生命护盾', tone: 'shield' };
+  }
+  let adTotal = 0;
+  let apTotal = 0;
+  for (const sk of skills) {
+    adTotal += sk.adRatio ?? 0;
+    apTotal += sk.apRatio ?? 0;
+  }
+  if (
+    apTotal > adTotal ||
+    (apTotal === 0 && adTotal === 0 && hero.baseStats.abilityPower > 0)
+  ) {
+    return { label: '法术', tone: 'magic' };
+  }
+  return { label: '物理', tone: 'physical' };
+}
+
+function extractConciseTacticalTakeaway(hero: HeroDefinition): {
+  readonly shortText: string;
+  readonly fullText: string;
+} {
+  const rawPrimary =
+    (Array.isArray(hero.strengths) && typeof hero.strengths[0] === 'string'
+      ? hero.strengths[0].trim()
+      : '') || (hero.tradeoff ?? '').trim();
+  if (!rawPrimary) {
+    return { shortText: '', fullText: '' };
+  }
+  const firstClause = rawPrimary.split(/[，。；]/)[0]?.trim() || rawPrimary;
+  let shortText = firstClause;
+  if (shortText.length > 16) {
+    const beforeOr = shortText.split('或')[0]?.trim();
+    if (beforeOr && beforeOr.length >= 6) {
+      shortText = beforeOr;
+    }
+  }
+  const fullText = hero.tradeoff
+    ? `优势：${rawPrimary} | 短板：${hero.tradeoff}`
+    : rawPrimary;
+  return { shortText, fullText };
+}
+
+type CompactStatKey = keyof ItemStats;
+
+const COMPACT_STAT_ORDER_BY_CATEGORY: Readonly<
+  Record<ItemDefinition['category'], readonly CompactStatKey[]>
+> = Object.freeze({
+  mobility: Object.freeze([
+    'moveSpeed',
+    'attackSpeedPct',
+    'tenacity',
+    'cdr',
+    'armor',
+    'magicResist',
+    'abilityPower',
+    'attackDamage',
+    'maxHp',
+    'maxMana',
+    'manaRegen',
+  ] as const),
+  magic: Object.freeze([
+    'abilityPower',
+    'magicPen',
+    'cdr',
+    'maxMana',
+    'omnivamp',
+    'manaRegen',
+    'maxHp',
+    'attackDamage',
+  ] as const),
+  attack: Object.freeze([
+    'attackDamage',
+    'attackSpeedPct',
+    'armorPen',
+    'omnivamp',
+    'cdr',
+    'moveSpeed',
+    'maxHp',
+  ] as const),
+  defense: Object.freeze([
+    'maxHp',
+    'armor',
+    'magicResist',
+    'cdr',
+    'tenacity',
+    'attackDamage',
+    'omnivamp',
+    'maxMana',
+    'moveSpeed',
+    'hpRegen',
+    'manaRegen',
+  ] as const),
+  utility: Object.freeze([
+    'maxHp',
+    'cdr',
+    'moveSpeed',
+    'maxMana',
+    'manaRegen',
+    'abilityPower',
+    'attackDamage',
+    'omnivamp',
+    'armor',
+    'magicResist',
+  ] as const),
+});
+
+function formatSingleCompactStatToken(
+  key: CompactStatKey,
+  val: number,
+): string | null {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+    return null;
+  }
+  switch (key) {
+    case 'attackDamage':
+      return `攻击+${formatCompactNumber(val)}`;
+    case 'abilityPower':
+      return `法强+${formatCompactNumber(val)}`;
+    case 'attackSpeedPct':
+      return `攻速+${Math.round(val * 100)}%`;
+    case 'maxHp':
+      return `生命+${formatCompactNumber(val)}`;
+    case 'hpRegen':
+      return `回血+${formatCompactNumber(val)}`;
+    case 'armor':
+      return `护甲+${formatCompactNumber(val)}`;
+    case 'magicResist':
+      return `魔抗+${formatCompactNumber(val)}`;
+    case 'maxMana':
+      return `法力+${formatCompactNumber(val)}`;
+    case 'manaRegen':
+      return `回蓝+${formatCompactNumber(val)}`;
+    case 'cdr':
+      return `冷却+${Math.round(val * 100)}%`;
+    case 'moveSpeed':
+      return `移速+${formatCompactNumber(val)}`;
+    case 'omnivamp':
+      return `吸血+${Math.round(val * 100)}%`;
+    case 'armorPen':
+      return `物穿+${formatCompactNumber(val)}`;
+    case 'magicPen':
+      return `法穿+${formatCompactNumber(val)}`;
+    case 'tenacity':
+      return `韧性+${Math.round(val * 100)}%`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * 为详情出装卡片生成紧凑双核心属性速览（如「生命+280 冷却+10%」），确保 720p 下与「变阵·被动」徽章同行零截断。
+ */
+export function formatCompactItemStats(
+  item: Pick<ItemDefinition, 'category' | 'stats'>,
+  maxTokens = 2,
+): string {
+  const stats = item?.stats;
+  if (!stats || typeof stats !== 'object') {
+    return '';
+  }
+  const order =
+    COMPACT_STAT_ORDER_BY_CATEGORY[item.category] ??
+    COMPACT_STAT_ORDER_BY_CATEGORY.utility;
+  const tokens: string[] = [];
+  const limit = Math.max(1, Math.floor(maxTokens));
+  for (const key of order) {
+    const rawVal = stats[key];
+    if (rawVal === undefined) {
+      continue;
+    }
+    const token = formatSingleCompactStatToken(key, rawVal);
+    if (token) {
+      tokens.push(token);
+      if (tokens.length >= limit) {
+        break;
+      }
+    }
+  }
+  return tokens.join(' ');
+}
+
+function formatOverviewBuildHint(
+  path: HeroBuildPathPreviewViewModel,
+  allPaths: readonly HeroBuildPathPreviewViewModel[],
+): string {
+  if (Array.isArray(path.statHighlights) && path.statHighlights.length > 0) {
+    return path.statHighlights
+      .slice(0, 2)
+      .map((entry) => entry.replace(/\s+\+/g, '+'))
+      .join(' ');
+  }
+  const otherIds = new Set<string>();
+  for (const other of allPaths) {
+    if (other.id === path.id) {
+      continue;
+    }
+    for (const it of other.items) {
+      otherIds.add(it.itemId);
+    }
+  }
+  const exclusive = path.items.find((it) => !otherIds.has(it.itemId));
+  if (exclusive) {
+    return (exclusive.item.passiveName ?? '').trim() || exclusive.item.name;
+  }
+  return (path.summary ?? '').trim();
+}
 
 export const HERO_DIFFICULTY_LABELS: Readonly<Record<HeroDifficulty, string>> =
   Object.freeze({
@@ -1176,7 +1480,12 @@ export function buildHeroRecommendedItems(
       routeParts.length > 0 ? routeParts.join(' + ') : `直购 ${item.cost}g`;
 
     const statLabels = formatItemStats(item.stats);
-    const statSummary = statLabels.slice(0, 3).join(' · ');
+    const statSummary =
+      formatCompactItemStats(item, 2) ||
+      statLabels
+        .slice(0, 2)
+        .map((s) => s.replace(/\s+\+/g, '+'))
+        .join(' ');
 
     results.push({
       itemId: item.id as ItemId,
@@ -1217,6 +1526,8 @@ function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[]
           : '开局可用';
 
     const formula = formatSkillFormula(def);
+    const castFeelLabel = resolveSkillCastFeelLabel(def);
+    const rangeShort = resolveSkillRangeShort(def);
 
     return {
       slot,
@@ -1226,6 +1537,8 @@ function buildHeroSkills(heroDef: HeroDefinition): readonly HeroSkillViewModel[]
       manaCostFull: formatSeries(def.manaCost),
       cooldownShort: `${formatCompactNumber(firstCd)}s`,
       cooldownFull: formatSeries(def.cooldown, 's'),
+      castFeelLabel,
+      rangeShort,
       rangeLabel,
       unlockLabel,
       formulaText: formula.formulaText,
@@ -1309,6 +1622,7 @@ export function buildHeroSelectViewModel(
       hero,
       heroId: hero.id,
       roleLabel: ROLE_LABELS[hero.role],
+      archetypeTag: getHeroArchetypeTag(hero.id),
       oneLineRole: hero.oneLineRole,
       difficulty: diff.level,
       difficultyStars: diff.starsText,
@@ -1337,6 +1651,7 @@ export function buildHeroSelectViewModel(
     hero: inspectedDef,
     heroId: inspectedDef.id,
     roleLabel: ROLE_LABELS[inspectedDef.role],
+    archetypeTag: getHeroArchetypeTag(inspectedDef.id),
     oneLineRole: inspectedDef.oneLineRole,
     difficulty: inspectedDiff.level,
     difficultyStars: inspectedDiff.starsText,
@@ -1590,12 +1905,22 @@ export function renderRosterPaneHtml(vm: HeroSelectViewModel): string {
       const beginnerTagHtml = entry.isBeginnerRecommended
         ? `<span class="bl-hs-beginner-badge" data-testid="beginner-recommended-badge-${escapeHtml(entry.heroId)}">新手推荐</span>`
         : '';
+      const roleClass = safeRoleClass(entry.hero.role);
+      const roleTagClass = roleClass
+        ? `bl-hs-role-tag bl-hs-role-tag--${roleClass}`
+        : 'bl-hs-role-tag';
+      const roleDataAttr = roleClass ? ` data-role="${roleClass}"` : '';
+      const archetypeTag =
+        (entry.archetypeTag ?? '').trim() || getHeroArchetypeTag(entry.heroId);
+      const archetypeInlineHtml = archetypeTag
+        ? `<span class="bl-hs-archetype-sep" aria-hidden="true">·</span><span class="bl-hs-archetype-tag" data-testid="hero-archetype-tag-${escapeHtml(entry.heroId)}">${escapeHtml(archetypeTag)}</span>`
+        : '';
 
       return `<article class="${cardClasses}" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="hero-card-${escapeHtml(entry.heroId)}">
         <button type="button" class="bl-hs-card-inspect" data-action="inspect-hero" data-hero-id="${escapeHtml(entry.heroId)}" data-testid="inspect-hero-${escapeHtml(entry.heroId)}" aria-pressed="${entry.isInspected ? 'true' : 'false'}">
           <div class="bl-hs-card-top">
             <div class="bl-hs-card-top-left">
-              <span class="bl-hs-role-tag">${escapeHtml(entry.roleLabel)}</span>
+              <span class="${roleTagClass}"${roleDataAttr}>${escapeHtml(entry.roleLabel)}${archetypeInlineHtml}</span>
               <span class="bl-hs-card-diff" role="img" data-testid="hero-difficulty-${escapeHtml(entry.heroId)}" title="操作难度：${diff.level}/5 星（${escapeHtml(diff.label)}）" aria-label="难度 ${diff.level}/5 星，${escapeHtml(diff.label)}">${renderDifficultyStarsHtml(diff.level)}</span>
             </div>
             <span class="${slotBadgeClass}" data-testid="hero-slot-badge-${escapeHtml(entry.heroId)}">${escapeHtml(slotBadgeText)}</span>
@@ -1710,11 +2035,15 @@ export function renderSkillDetailHtml(
         <span class="bl-hs-skill-upgrade-text">${escapeHtml(upgradeNoteText)}</span>
       </div>`
     : '';
+  const focusedCastFeel =
+    (focusedSkill.castFeelLabel ?? '').trim() ||
+    resolveSkillCastFeelLabel(focusedSkill.def);
+  const focusedTone = safeFormulaTone(formula.tone);
   return `
     <div id="bl-hs-skill-tabpanel" class="bl-hs-skill-detail" role="tabpanel" aria-labelledby="bl-hs-tab-${safeFocusedSlot}" data-testid="skill-detail-panel">
       <div class="bl-hs-skill-detail-head">
         <span class="bl-hs-skill-detail-title">[${safeFocusedKey}] ${escapeHtml(focusedSkill.def.name)}</span>
-        <span class="bl-hs-skill-detail-meta">法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
+        <span class="bl-hs-skill-detail-meta"><span class="bl-hs-detail-feel-chip bl-hs-detail-feel-chip--${focusedTone}" data-testid="detail-skill-feel">${escapeHtml(focusedCastFeel)}</span>法力 ${escapeHtml(focusedSkill.manaCostFull)} · 冷却 ${escapeHtml(focusedSkill.cooldownFull)} · ${escapeHtml(focusedSkill.rangeLabel)}</span>
       </div>
       ${formulaHtml}
       <p class="bl-hs-skill-detail-summary" data-testid="skill-detail-text">${escapeHtml(detailText)}</p>
@@ -1778,16 +2107,27 @@ export function renderInspectedDossierHtml(
         const iconColor = isUlt ? '#f2b84b' : sig;
         const safeSlot = escapeHtml(sk.slot);
         const safeKey = escapeHtml(SKILL_KEY_LABEL[sk.slot] ?? sk.keyLabel);
-        return `<button type="button" class="bl-hs-brief-row${isUlt ? ' bl-hs-brief-row--ult' : ''}" data-action="open-skill-details" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-testid="skill-brief-${safeSlot}" title="点击查看 [${safeKey}] ${escapeHtml(sk.def.name)} 详细数据">
+        const safeTone = safeFormulaTone(sk.formulaTone);
+        const castFeel =
+          (sk.castFeelLabel ?? '').trim() || resolveSkillCastFeelLabel(sk.def);
+        const rangeShort =
+          (sk.rangeShort ?? '').trim() || resolveSkillRangeShort(sk.def);
+        const briefMetaText = `${castFeel} · ${rangeShort} · ${sk.cooldownShort}`;
+        return `<button type="button" class="bl-hs-brief-row bl-hs-brief-row--${safeTone}${isUlt ? ' bl-hs-brief-row--ult' : ''}" data-action="open-skill-details" data-skill-slot="${safeSlot}" data-key-label="${safeKey}" data-formula-tone="${safeTone}" data-testid="skill-brief-${safeSlot}" title="点击查看 [${safeKey}] ${escapeHtml(sk.def.name)} 详细数据">
           <div class="bl-hs-brief-left">
             <span class="bl-hs-keycap${isUlt ? ' bl-hs-keycap--ult' : ''}">${safeKey}</span>
             <span class="bl-hs-brief-svg">${renderSkillGlyphSvg(hero.id, sk.slot, iconColor)}</span>
-            <div class="bl-hs-brief-meta">
-              <span class="bl-hs-brief-name">${escapeHtml(sk.def.name)}</span>
-              <span class="bl-hs-brief-unlock">${escapeHtml(sk.unlockLabel)}</span>
-            </div>
           </div>
-          <span class="bl-hs-brief-text">${escapeHtml(sk.def.summary)}</span>
+          <div class="bl-hs-brief-main">
+            <div class="bl-hs-brief-head">
+              <div class="bl-hs-brief-title-group">
+                <span class="bl-hs-brief-name">${escapeHtml(sk.def.name)}</span>
+                <span class="bl-hs-brief-unlock">${escapeHtml(sk.unlockLabel)}</span>
+              </div>
+              <span class="bl-hs-brief-skill-meta bl-hs-brief-skill-meta--${safeTone}" data-testid="brief-skill-meta-${safeSlot}">${escapeHtml(briefMetaText)}</span>
+            </div>
+            <span class="bl-hs-brief-text">${escapeHtml(sk.def.summary)}</span>
+          </div>
         </button>`;
       })
       .join('');
@@ -1817,7 +2157,11 @@ export function renderInspectedDossierHtml(
                   ? ` | 契合军策：${path.synergyDoctrineLabels.join('、')}`
                   : '';
               const btnTitle = `${path.name}（${path.playstyleTag}）：${path.summary}${statNote}${docNote}（点击展开该路线 4 件装与合成）`;
-              return `<button type="button" class="bl-hs-build-brief-btn${isSelected ? ' bl-hs-build-brief-btn--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="open-build-path-details" data-build-path-id="${escapeHtml(path.id)}" data-testid="overview-build-path-${escapeHtml(path.id)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(btnTitle)}"><i class="bl-hs-build-brief-dot" aria-hidden="true"></i><strong>${escapeHtml(path.name)}</strong><em>${escapeHtml(path.playstyleTag)}</em></button>`;
+              const hintText = formatOverviewBuildHint(path, overviewBuildPaths);
+              const hintHtml = hintText
+                ? `<span class="bl-hs-build-brief-hint" data-testid="overview-build-hint-${escapeHtml(path.id)}">${escapeHtml(hintText)}</span>`
+                : '';
+              return `<button type="button" class="bl-hs-build-brief-btn${isSelected ? ' bl-hs-build-brief-btn--active' : ''}" style="--bl-hs-build-acc:${pathAcc}" data-action="open-build-path-details" data-build-path-id="${escapeHtml(path.id)}" data-testid="overview-build-path-${escapeHtml(path.id)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(btnTitle)}"><i class="bl-hs-build-brief-dot" aria-hidden="true"></i><strong>${escapeHtml(path.name)}</strong><em>${escapeHtml(path.playstyleTag)}</em>${hintHtml}</button>`;
             })
             .join('')}</div>
           <span class="bl-hs-passive-brief-more">双路线 ›</span>
@@ -2061,7 +2405,7 @@ export function renderInspectedDossierHtml(
               ${orderBadgeHtml}
               <span class="bl-hs-item-name">${escapeHtml(rec.item.name)}</span>
               ${passiveTagHtml}
-              <span class="bl-hs-item-stats">${escapeHtml(rec.statSummary)}</span>
+              <span class="bl-hs-item-stats" data-testid="rec-item-stats-${escapeHtml(rec.itemId)}">${escapeHtml(rec.statSummary)}</span>
               <span class="bl-hs-item-cost">${formatCompactNumber(rec.totalCost)}g</span>
             </div>
             <div class="bl-hs-item-route" data-testid="rec-item-route-${escapeHtml(rec.itemId)}">${routeChipsHtml}</div>
@@ -2096,6 +2440,30 @@ export function renderInspectedDossierHtml(
     ? `<div class="bl-hs-stats-strip" data-testid="dossier-stats-strip" aria-label="基础面板属性">${detailsStatsStripHtml}</div>`
     : '<span class="bl-hs-section-title">核心技能简介（点击任意技能可展开公式）</span>';
 
+  const dossierRoleClass = safeRoleClass(hero.role);
+  const dossierRoleTagClass = dossierRoleClass
+    ? `bl-hs-role-tag bl-hs-role-tag--dossier bl-hs-role-tag--${dossierRoleClass}`
+    : 'bl-hs-role-tag bl-hs-role-tag--dossier';
+  const dossierRoleDataAttr = dossierRoleClass
+    ? ` data-role="${dossierRoleClass}"`
+    : '';
+  const dossierArchetypeTag =
+    (detail.archetypeTag ?? '').trim() || getHeroArchetypeTag(detail.heroId);
+  const dossierArchetypeInlineHtml = dossierArchetypeTag
+    ? `<span class="bl-hs-archetype-sep" aria-hidden="true">·</span><span class="bl-hs-archetype-tag" data-testid="hero-archetype-tag">${escapeHtml(dossierArchetypeTag)}</span>`
+    : '';
+
+  let dossierIdentityPillsHtml = '';
+  if (isDetails) {
+    const rangeKind = hero.baseStats.attackRange > 150 ? '远程' : '近战';
+    const scaling = resolveHeroPrimaryScaling(hero);
+    const takeaway = extractConciseTacticalTakeaway(hero);
+    const takeawayPillHtml = takeaway.shortText
+      ? `<span class="bl-hs-identity-pill bl-hs-identity-pill--takeaway" data-testid="dossier-takeaway-pill" title="${escapeHtml(takeaway.fullText)}">✦ ${escapeHtml(takeaway.shortText)}</span>`
+      : '';
+    dossierIdentityPillsHtml = `<span class="bl-hs-dossier-identity-pills" data-testid="dossier-identity-pills"><span class="bl-hs-identity-pill bl-hs-identity-pill--range" data-testid="dossier-range-pill">${rangeKind}</span><span class="bl-hs-identity-pill bl-hs-identity-pill--${scaling.tone}" data-testid="dossier-scaling-pill">${scaling.label}</span>${takeawayPillHtml}</span>`;
+  }
+
   return `
     <div class="bl-hs-dossier-head" style="--bl-hs-sig:${sig};--bl-hs-acc:${acc}">
       <div class="bl-hs-dossier-emblem">${renderHeroSilhouetteSvg(hero.silhouette, sig, acc)}</div>
@@ -2104,7 +2472,7 @@ export function renderInspectedDossierHtml(
           <div class="bl-hs-dossier-title-row">
             <h2 class="bl-hs-dossier-name">${escapeHtml(hero.name)}</h2>
             <span class="bl-hs-dossier-title">${escapeHtml(hero.title)}</span>
-            <span class="bl-hs-role-tag bl-hs-role-tag--dossier">${escapeHtml(detail.roleLabel)}</span>
+            <span class="${dossierRoleTagClass}"${dossierRoleDataAttr}>${escapeHtml(detail.roleLabel)}${dossierArchetypeInlineHtml}</span>
             <span class="bl-hs-diff-pill" role="img" data-testid="dossier-difficulty" title="操作难度：${diff.level}/5 星（${escapeHtml(diff.label)}）" aria-label="难度 ${diff.level}/5 星，${escapeHtml(diff.label)}">${renderDifficultyStarsHtml(diff.level)}<em>${escapeHtml(diff.label)}</em></span>
             ${beginnerDossierBadgeHtml}
             <span class="bl-hs-slot-badge ${assignedSlotClass ? `bl-hs-slot-badge--${assignedSlotClass}` : 'bl-hs-slot-badge--bench'}">${escapeHtml(detail.slotLabel)}</span>
@@ -2115,7 +2483,7 @@ export function renderInspectedDossierHtml(
             <button type="button" class="bl-hs-dossier-btn${c2Active ? ' bl-hs-dossier-btn--active-comp' : ''}" data-action="assign-hero" data-hero-id="${escapeHtml(detail.heroId)}" data-slot="companion2" data-testid="dossier-assign-companion2" aria-pressed="${c2Active ? 'true' : 'false'}">${c2Active ? '已在随从2' : '编入随从2'}</button>
           </div>
         </div>
-        <p class="bl-hs-dossier-summary" data-testid="dossier-oneliner" title="${escapeHtml(hero.summary)}"><span class="bl-hs-oneliner-tag">定位</span><span>${escapeHtml(oneLiner)}</span></p>
+        <p class="bl-hs-dossier-summary" data-testid="dossier-oneliner" title="${escapeHtml(hero.summary)}"><span class="bl-hs-oneliner-tag">定位</span><span class="bl-hs-dossier-oneliner-text">${escapeHtml(oneLiner)}</span>${dossierIdentityPillsHtml}</p>
       </div>
     </div>
 
