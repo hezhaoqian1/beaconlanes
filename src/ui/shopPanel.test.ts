@@ -6424,4 +6424,66 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
       else g.HTMLElement = prevHtmlElement;
     }
   });
+
+  it('R8-UI-2: does not mislabel affordable recipe branch tags as 缺 Xg under combat lock, full bag, or ready in-place craft', () => {
+    // 1) Combat lock with 1200g -> must show 待备战 300g, never 缺 300g
+    const lockedHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        gold: 1200,
+        inventory: [],
+        selectedItemId: 'gale_recurve',
+        shopAccessible: false,
+      }),
+    );
+    expect(lockedHtml).not.toContain('data-testid="tree-branch-tag-0">缺 300g</span>');
+    expect(lockedHtml).toContain('data-testid="tree-branch-tag-0">待备战 300g</span>');
+
+    // 2) Full 6/6 bag with 1/2 component & 1200g (in-place craft ready) -> 直合 +300g & amber leg (#e0a458)
+    const inPlaceHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        gold: 1200,
+        inventory: [
+          'iron_blade',
+          'oak_buckler',
+          'bronze_plate',
+          'star_shard',
+          'mana_bell',
+          'wind_boots',
+        ],
+        selectedItemId: 'gale_recurve',
+      }),
+    );
+    expect(inPlaceHtml).toContain('bl-shop-tree-apex bl-shop-tree-apex--ready');
+    expect(inPlaceHtml).not.toContain('data-testid="tree-branch-tag-1">缺 300g</span>');
+    expect(inPlaceHtml).toContain('bl-shop-branch-tag--buyable" data-testid="tree-branch-tag-1">直合 +300g</span>');
+    expect(inPlaceHtml).toContain('stroke="#e0a458"');
+
+    // 3) Full 6/6 bag with 0/2 components & 1200g -> 满格 300g, never 缺 300g
+    const fullHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        gold: 1200,
+        inventory: [
+          'oak_buckler',
+          'bronze_plate',
+          'star_shard',
+          'mana_bell',
+          'wind_boots',
+          'ember_fang',
+        ],
+        selectedItemId: 'gale_recurve',
+      }),
+    );
+    expect(fullHtml).not.toContain('data-testid="tree-branch-tag-0">缺 300g</span>');
+    expect(fullHtml).toContain('data-testid="tree-branch-tag-0">满格 300g</span>');
+
+    // 4) Truly unaffordable (100g) still shows 缺 300g
+    const poorHtml = renderShopDetailHtml(
+      buildShopPanelViewModel({
+        gold: 100,
+        inventory: [],
+        selectedItemId: 'gale_recurve',
+      }),
+    );
+    expect(poorHtml).toContain('data-testid="tree-branch-tag-0">缺 300g</span>');
+  });
 });

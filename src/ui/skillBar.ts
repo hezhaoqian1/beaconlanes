@@ -496,6 +496,10 @@ function resolveSkillRangeLabel(def: SkillDefinition, isFreeQ2: boolean): string
   if (def.id === 'lanternkeeper_r') {
     return `${shapeLabel} · 全图`;
   }
+  if (def.targetType === 'self') {
+    const safeRadius = finiteNonNegative(def.radius, 0);
+    return safeRadius > 0 ? `${shapeLabel} · ${Math.round(safeRadius)}码` : `${shapeLabel} · 强化`;
+  }
   const safeRange = finiteNonNegative(def.range, 0);
   if (safeRange > 0) {
     return `${shapeLabel} · ${Math.round(safeRange)}码`;
@@ -2740,10 +2744,7 @@ export function mountSkillBar(
       els.button.classList.toggle('bl-skill-btn--locked', !slotVm.unlocked);
       els.button.classList.toggle('bl-skill-btn--control', isControlBlocked);
       els.button.classList.toggle('bl-skill-btn--root', isRootBlocked);
-      els.button.classList.toggle(
-        'bl-skill-btn--oom',
-        vm.alive && slotVm.unlocked && !slotVm.hasEnoughMana,
-      );
+      els.button.classList.toggle('bl-skill-btn--oom', effectiveBlockedReason === 'oom');
       els.button.classList.toggle('bl-skill-btn--cooldown', slotVm.unlocked && onCd);
       els.button.classList.toggle('bl-skill-btn--buff-active', hasActiveBuff);
       els.button.classList.toggle('bl-skill-btn--recast-active', hasActiveBuff && isFreeRecast);

@@ -1905,13 +1905,13 @@ function renderShopEmblemSvg(): string {
   </svg>`;
 }
 
-function renderCraftingTreeSvg(tree: RecipeTreeViewModel): string {
+function renderCraftingTreeSvg(tree: RecipeTreeViewModel, inPlaceReady = false): string {
   const leftComp = tree.components[0];
   const rightComp = tree.components[1];
   const leftOwned = leftComp?.owned ?? false;
   const rightOwned = rightComp?.owned ?? false;
-  const leftBuyable = !leftOwned && Boolean(leftComp?.canQuickBuy);
-  const rightBuyable = !rightOwned && Boolean(rightComp?.canQuickBuy);
+  const leftBuyable = !leftOwned && (Boolean(leftComp?.canQuickBuy) || inPlaceReady);
+  const rightBuyable = !rightOwned && (Boolean(rightComp?.canQuickBuy) || inPlaceReady);
 
   const renderBranch = (
     pathD: string,
@@ -2435,20 +2435,33 @@ function renderFinishedRecipeSectionHtml(
     </div>
   </div>`;
 
+  const inPlaceCraftReady = canInPlaceCraft && !isInPlaceShopLocked && !isInPlaceShortGold;
   const branchTagsHtml = tree.components
     .slice(0, 2)
     .map((node, idx) => {
       const sideClass = idx === 0 ? 'bl-shop-branch-tag--left' : 'bl-shop-branch-tag--right';
+      const isInPlaceFullMissing =
+        !node.owned &&
+        !node.canQuickBuy &&
+        (node.quickBuyReason === 'inventory_full' || isInPlaceShopLocked) &&
+        canInPlaceCraft;
+      const isNodeInPlaceReady = isInPlaceFullMissing && inPlaceCraftReady;
       const stateClass = node.owned
         ? 'bl-shop-branch-tag--owned'
-        : node.canQuickBuy
+        : node.canQuickBuy || isNodeInPlaceReady
           ? 'bl-shop-branch-tag--buyable'
           : 'bl-shop-branch-tag--blocked';
       const label = node.owned
         ? `✓ -${node.cost}g`
         : node.canQuickBuy
           ? `+${node.cost}g`
-          : `缺 ${node.cost}g`;
+          : isNodeInPlaceReady
+            ? `直合 +${node.cost}g`
+            : node.quickBuyReason === 'shop_unavailable' && node.canAfford
+              ? `待备战 ${node.cost}g`
+              : node.quickBuyReason === 'inventory_full' && node.canAfford
+                ? `满格 ${node.cost}g`
+                : `缺 ${node.cost}g`;
       return `<span class="bl-shop-branch-tag ${sideClass} ${stateClass}" data-testid="tree-branch-tag-${idx}">${escapeHtml(label)}</span>`;
     })
     .join('');
@@ -2460,7 +2473,7 @@ function renderFinishedRecipeSectionHtml(
     </div>
     ${apexHtml}
     <div class="bl-shop-tree-svg-wrap">
-      ${renderCraftingTreeSvg(tree)}
+      ${renderCraftingTreeSvg(tree, inPlaceCraftReady)}
       ${branchTagsHtml}
       <div class="bl-shop-combine-pill">+ 合成差价 ${tree.combineCost}g</div>
     </div>

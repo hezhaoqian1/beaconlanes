@@ -3677,4 +3677,48 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.destroy();
     });
   });
+
+  it('R8-UI-3: aligns Windplume E range label with HeroSelect (自身 · 强化) and keeps OOM class from clobbering CC/root buttons', () => {
+    const wpVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 6 }))!;
+    const wpEHtml = renderSkillBarTooltipHtml(wpVm, 'E');
+    expect(wpEHtml).toContain('data-testid="tooltip-shape-range">自身 · 强化<');
+    expect(wpEHtml).not.toContain('315码');
+
+    const stunnedOomVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 6,
+        mana: 10,
+        maxMana: 300,
+        statuses: [{ id: 'st-1', kind: 'stun', sourceId: 99, remainingTicks: 60, magnitude: 1 }],
+      }),
+    )!;
+    const rootedOomVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 6,
+        mana: 10,
+        maxMana: 300,
+        statuses: [{ id: 'st-2', kind: 'root', sourceId: 99, remainingTicks: 60, magnitude: 1 }],
+      }),
+    )!;
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, { onCastSkill: () => {} });
+      const root = container.children[0]!;
+      const qBtn = root.querySelector('[data-testid="skill-btn-Q"]')!;
+      const wBtn = root.querySelector('[data-testid="skill-btn-W"]')!;
+
+      handle.update(stunnedOomVm);
+      expect(qBtn.classList.contains('bl-skill-btn--control')).toBe(true);
+      expect(qBtn.classList.contains('bl-skill-btn--oom')).toBe(false);
+
+      handle.update(rootedOomVm);
+      expect(qBtn.classList.contains('bl-skill-btn--root')).toBe(true);
+      expect(qBtn.classList.contains('bl-skill-btn--oom')).toBe(false);
+      expect(wBtn.classList.contains('bl-skill-btn--oom')).toBe(true);
+
+      handle.destroy();
+    });
+  });
 });
