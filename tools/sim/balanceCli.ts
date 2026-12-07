@@ -59,8 +59,8 @@ export const BALANCE_PRESETS: readonly BalancePreset[] = [
   },
   {
     id: 'dual_carry_roam',
-    label: '双核游走（夜燕 / 星火左 / 灯语者右）',
-    heroIds: ['nightswallow', 'starspark', 'lanternkeeper'],
+    label: '双核游走（夜燕 / 铁壁左 / 星火右）',
+    heroIds: ['nightswallow', 'ironwall', 'starspark'],
     companionLanes: ['left', 'right'],
   },
 ];

@@ -712,4 +712,24 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(retreatWCasts).toBeGreaterThan(0);
     expect(postRetreatNorthCharges).toBe(0);
   }, 35000);
+
+  it('aligns dual_carry_roam with nightswallow recommended tank pairing and guarantees every hero preset includes a frontline tank', () => {
+    const nsPreset = BALANCE_PRESETS.find((p) => p.id === 'dual_carry_roam')!;
+    expect(nsPreset.heroIds).toEqual([
+      'nightswallow',
+      ...HERO_MAP.nightswallow.recommendedPairing.companionHeroIds,
+    ]);
+    expect(nsPreset.companionLanes).toEqual(
+      HERO_MAP.nightswallow.recommendedPairing.companionLanes,
+    );
+    expect(nsPreset.label).toContain('铁壁');
+    expect(nsPreset.label).toContain('星火');
+
+    for (const preset of ALL_HERO_PRESETS) {
+      const hasFrontlineTank = preset.heroIds.some(
+        (id) => HERO_MAP[id as keyof typeof HERO_MAP]?.role === 'tank',
+      );
+      expect(hasFrontlineTank, `preset ${preset.id} must include a frontline tank`).toBe(true);
+    }
+  });
 });
