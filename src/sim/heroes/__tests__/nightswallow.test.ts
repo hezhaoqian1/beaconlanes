@@ -1052,4 +1052,26 @@ describe('Nightswallow (掠影暗羽·夜燕) unit kit', () => {
       expect(rBad.executeHpThreshold).toBeCloseTo(baseR.executeHpThreshold, 4);
     }
   });
+
+  it('[Balance] aligns melee maxHp survivability (595/+56 -> Lv.12 1211) without inflating attackSpeed, Q secondary splash, or burst scaling', () => {
+    const def = getHeroDefinition('nightswallow');
+    expect(def.baseStats.maxHp).toBe(595);
+    expect(def.growthStats.maxHp).toBe(56);
+    expect(def.baseStats.maxHp + 11 * def.growthStats.maxHp).toBe(1211);
+
+    // Explicitly guard zero offensive/boss-TTK inflation: attackSpeed, Q secondary, armor, AD, and all skill formulas untouched
+    expect(def.baseStats.attackSpeed).toBe(0.9);
+    expect(def.growthStats.attackSpeed).toBe(0.013);
+    expect(def.baseStats.armor).toBe(22);
+    expect(def.baseStats.attackDamage).toBe(64);
+    expect(def.growthStats.attackDamage).toBe(4.0);
+    expect(NIGHTSWALLOW_Q_SECONDARY_CONVERGE_MULT).toBe(1);
+    expect(def.skills.Q.cooldown).toEqual([8.8, 7.8, 7.0]);
+    expect(def.skills.Q.baseValues).toEqual([58, 88, 124]);
+    expect(def.skills.Q.adRatio).toBe(0.56);
+    expect(def.skills.W.baseValues).toEqual([54, 86, 122]);
+    expect(def.skills.E.baseValues).toEqual([60, 105]);
+    expect(def.skills.R.baseValues).toEqual([215, 335]);
+    expect(def.skills.R.adRatio).toBe(1.0);
+  });
 });

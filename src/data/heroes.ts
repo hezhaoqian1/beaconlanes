@@ -442,7 +442,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
     ],
     tradeoff: '身板脆弱且缺乏大规模清杂兵手段，技能落空或未触发击杀刷新时容易陷入被动。',
     baseStats: {
-      maxHp: 550,
+      maxHp: 595,
       maxMana: 320,
       hpRegen: 5.5,
       manaRegen: 6.0,
@@ -456,7 +456,7 @@ const HERO_DEFINITIONS: readonly HeroDefinition[] = [
       radius: 17,
     },
     growthStats: {
-      maxHp: 52,
+      maxHp: 56,
       maxMana: 24,
       hpRegen: 0.45,
       manaRegen: 0.45,
