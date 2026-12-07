@@ -1017,4 +1017,146 @@ describe('M2.2 Woodland Night Beasts (Waves 6 / 12 / 18)', () => {
     expect(beast.alive).toBe(false);
     expect(beastState.lastTargetId).toBeNull();
   });
+
+  it('[Audit12 Bug2.1] cancels opposing tangential step so engaged twin_altar Beast escapes both north and south outer-tower leash corners into melee reach', () => {
+    const scenarios = [
+      {
+        label: 'north-corner-to-southwest-kiter',
+        beastLeftPos: { x: 166, y: 570 },
+        playerLeftPos: { x: 111, y: 640 },
+      },
+      {
+        label: 'south-corner-to-northwest-kiter',
+        beastLeftPos: { x: 190, y: 622 },
+        playerLeftPos: { x: 99, y: 620 },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const world = new SimWorld({
+        seed: 20261301,
+        mode: 'standard_three_lane',
+        mapId: 'twin_altar',
+        heroIds: ['ironwall', 'windplume', 'starspark'],
+        hooks: {
+          onHeroTick(ctx, hero) {
+            if (hero.isPlayer && ctx.world.phase === 'wave' && ctx.world.wave < 6) {
+              for (const u of ctx.world.units) {
+                if (u.alive && u.team === 'enemy') {
+                  ctx.applyDamage({
+                    sourceId: hero.id,
+                    targetId: u.id,
+                    amount: 999999,
+                    damageType: 'true',
+                  });
+                }
+              }
+            }
+          },
+        },
+      });
+      const v6 = fastForwardToWave(world, 6);
+      expect(v6.wave).toBe(6);
+
+      const internal = world as unknown as {
+        units: UnitState[];
+        beastStates: Map<
+          number,
+          {
+            lairPos: { x: number; y: number };
+            engaged: boolean;
+            returning: boolean;
+            lastTargetId: number | null;
+            pendingTelegraphs: unknown[];
+          }
+        >;
+        applyDamage: (req: DamageRequest) => number;
+      };
+
+      const beast = internal.units.find((u) => u.kind === 'beast' && u.alive)!;
+      const beastState = internal.beastStates.get(beast.id)!;
+      const wingLane = beastState.lairPos.x < 600 ? 'left' : 'right';
+      const mirrorX = (leftX: number) => (wingLane === 'left' ? leftX : 1200 - leftX);
+      const wingOuterTower = internal.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === wingLane && u.towerTier === 'outer' && u.alive,
+      )!;
+      const player = internal.units.find((u) => u.id === v6.playerHeroId)!;
+
+      // Place engaged Beast directly in the leash-vs-tower corner pocket, with hero across the lair->tower axis
+      const targetX = mirrorX(sc.playerLeftPos.x);
+      const targetY = sc.playerLeftPos.y;
+      beast.pos.x = mirrorX(sc.beastLeftPos.x);
+      beast.pos.y = sc.beastLeftPos.y;
+      player.pos.x = targetX;
+      player.pos.y = targetY;
+
+      expect(
+        internal.applyDamage({
+          sourceId: player.id,
+          targetId: beast.id,
+          amount: 10,
+          damageType: 'physical',
+          sourceKind: 'basic_attack',
+        }),
+      ).toBeGreaterThan(0);
+      expect(beastState.engaged).toBe(true);
+
+      let minPlayerDist = Infinity;
+      let minTowerDist = Infinity;
+      let beastBasicHits = 0;
+
+      for (let t = 0; t < 240; t++) {
+        player.pos.x = targetX;
+        player.pos.y = targetY;
+        player.hp = player.maxHp;
+        player.attackCooldownTicks = 99999;
+        if (t % 60 === 0) {
+          internal.applyDamage({
+            sourceId: player.id,
+            targetId: beast.id,
+            amount: 1,
+            damageType: 'physical',
+            sourceKind: 'basic_attack',
+          });
+        }
+        for (const u of internal.units) {
+          if (u.kind === 'hero' && !u.isPlayer) {
+            u.pos.x = 600;
+            u.pos.y = 1580;
+          } else if (u.kind === 'minion' && u.alive) {
+            u.hp = 0;
+            u.alive = false;
+          }
+        }
+        const evs = world.step();
+        const dToPlayer = Math.hypot(beast.pos.x - player.pos.x, beast.pos.y - player.pos.y);
+        if (dToPlayer < minPlayerDist) minPlayerDist = dToPlayer;
+        const dToTower = Math.hypot(beast.pos.x - wingOuterTower.pos.x, beast.pos.y - wingOuterTower.pos.y);
+        if (dToTower < minTowerDist) minTowerDist = dToTower;
+        for (const ev of evs) {
+          if (
+            ev.type === 'damage' &&
+            ev.sourceId === beast.id &&
+            ev.targetId === player.id &&
+            ev.amount > 0 &&
+            dToPlayer <= beast.attackRange + 2
+          ) {
+            beastBasicHits += 1;
+          }
+        }
+      }
+
+      const ax = wingOuterTower.pos.x - beastState.lairPos.x;
+      const ay = wingOuterTower.pos.y - beastState.lairPos.y;
+      const crossU = ax * (beast.pos.y - beastState.lairPos.y) - ay * (beast.pos.x - beastState.lairPos.x);
+      const crossT = ax * (player.pos.y - beastState.lairPos.y) - ay * (player.pos.x - beastState.lairPos.x);
+
+      expect(beast.alive, sc.label).toBe(true);
+      expect(beastState.engaged, sc.label).toBe(true);
+      expect(crossU * crossT, sc.label).toBeGreaterThan(0);
+      expect(minPlayerDist, sc.label).toBeLessThanOrEqual(beast.attackRange + 2);
+      expect(beastBasicHits, sc.label).toBeGreaterThanOrEqual(2);
+      expect(minTowerDist, sc.label).toBeGreaterThanOrEqual(wingOuterTower.radius - 1e-3);
+    }
+  });
 });

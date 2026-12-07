@@ -4908,6 +4908,7 @@ export class SimWorld {
             let pushX = 0;
             let pushY = 0;
             let hitStruct = false;
+            let extraSlideBudget = 0;
             for (let s = 0; s < structures.length; s++) {
               const st = structures[s];
               const minDist = st.radius + 1;
@@ -4965,14 +4966,21 @@ export class SimWorld {
                     }
                   }
                 }
-                const slideMag = Math.min(2.2, inwardDot);
+                const opposingTangent = cross * slideSign < 0 ? -cross * slideSign : 0;
+                const desiredSlide = Math.min(2.2, inwardDot);
+                const slideMag =
+                  opposingTangent > 0 ? opposingTangent + desiredSlide : desiredSlide;
+                if (opposingTangent > extraSlideBudget) {
+                  extraSlideBudget = opposingTangent;
+                }
                 pushX += tx * slideSign * slideMag;
                 pushY += ty * slideSign * slideMag;
               }
             }
             if (hitStruct && (Math.abs(pushX) > 1e-5 || Math.abs(pushY) > 1e-5)) {
               const mag = Math.hypot(pushX, pushY);
-              const scale = mag > 2.2 ? 2.2 / mag : 1;
+              const maxPush = 2.2 + extraSlideBudget;
+              const scale = mag > maxPush ? maxPush / mag : 1;
               u.pos.x += pushX * scale;
               u.pos.y += pushY * scale;
               if (engagedBeast && beastState) {
