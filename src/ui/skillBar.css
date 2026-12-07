@@ -47,9 +47,14 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  min-width: 256px;
+  min-width: 276px;
   padding-right: 12px;
   border-right: 1px solid rgba(216, 162, 74, 0.24);
+}
+
+.bl-hero-panel--dead .bl-hero-emblem {
+  filter: grayscale(0.85) brightness(0.68);
+  border-color: rgba(154, 167, 199, 0.45);
 }
 
 .bl-hero-emblem-wrap {
@@ -101,21 +106,93 @@
 
 .bl-hero-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+}
+
+.bl-hero-identity {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 
 .bl-hero-name {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.bl-hero-role {
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 1.3;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  color: #e2e8f0;
+  background: rgba(30, 41, 78, 0.9);
+  border: 1px solid rgba(154, 167, 199, 0.4);
+}
+
+.bl-hero-role--tank {
+  color: #fde68a;
+  background: rgba(113, 63, 18, 0.56);
+  border-color: rgba(216, 162, 74, 0.68);
+}
+
+.bl-hero-role--fighter {
+  color: #fed7aa;
+  background: rgba(124, 45, 18, 0.58);
+  border-color: rgba(251, 146, 60, 0.65);
+}
+
+.bl-hero-role--assassin {
+  color: #bae6fd;
+  background: rgba(12, 74, 110, 0.62);
+  border-color: rgba(56, 189, 248, 0.68);
+}
+
+.bl-hero-role--mage {
+  color: #fef08a;
+  background: rgba(88, 28, 135, 0.54);
+  border-color: rgba(245, 196, 67, 0.65);
+}
+
+.bl-hero-role--marksman {
+  color: #bbf7d0;
+  background: rgba(20, 83, 45, 0.62);
+  border-color: rgba(74, 222, 128, 0.65);
+}
+
+.bl-hero-role--support {
+  color: #fef3c7;
+  background: rgba(120, 53, 15, 0.54);
+  border-color: rgba(253, 186, 116, 0.68);
+}
+
+.bl-hero-dead-pill {
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 1.3;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  color: #ffe4e6;
+  background: rgba(190, 18, 60, 0.92);
+  border: 1px solid rgba(253, 164, 175, 0.85);
 }
 
 .bl-hero-title {
   font-size: 11px;
   color: var(--bl-brass);
   letter-spacing: 0.06em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bl-bar-track {
@@ -304,17 +381,22 @@
 .bl-skill-btn {
   position: relative;
   width: 100%;
-  padding: 8px 8px 7px;
+  padding: 7px 7px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   background: var(--bl-bg-card);
   border: 1.5px solid rgba(216, 162, 74, 0.42);
   color: var(--bl-ivory);
   cursor: pointer;
   overflow: hidden;
-  transition: border-color 120ms ease, transform 90ms ease, box-shadow 120ms ease;
+  transition:
+    border-color 120ms ease,
+    transform 90ms ease,
+    box-shadow 120ms ease,
+    filter 120ms ease,
+    opacity 120ms ease;
 }
 
 .bl-skill-btn:hover:not([aria-disabled='true']) {
@@ -341,8 +423,29 @@
   cursor: not-allowed;
 }
 
+.bl-skill-btn--dead {
+  filter: grayscale(0.85) saturate(0.25);
+  opacity: 0.56;
+  border-color: rgba(148, 163, 184, 0.28);
+  cursor: not-allowed;
+}
+
+.bl-skill-btn--control {
+  border-color: rgba(244, 63, 94, 0.78);
+  background: linear-gradient(180deg, rgba(64, 18, 34, 0.94) 0%, rgba(28, 12, 24, 0.96) 100%);
+  box-shadow: inset 0 0 12px rgba(244, 63, 94, 0.28);
+}
+
+.bl-skill-btn--root {
+  border-color: rgba(245, 158, 11, 0.82);
+  background: linear-gradient(180deg, rgba(62, 28, 16, 0.92) 0%, rgba(28, 16, 14, 0.96) 100%);
+  box-shadow: inset 0 0 12px rgba(245, 158, 11, 0.24);
+}
+
 .bl-skill-btn--oom {
-  border-color: rgba(78, 168, 255, 0.45);
+  border-color: rgba(96, 165, 250, 0.72);
+  background: linear-gradient(180deg, rgba(16, 40, 78, 0.92) 0%, rgba(12, 24, 52, 0.96) 100%);
+  box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.24);
 }
 
 .bl-skill-btn--cooldown {
@@ -354,7 +457,16 @@
   box-shadow: 0 0 14px rgba(242, 184, 75, 0.45);
 }
 
+.bl-skill-btn--recast-active {
+  border-color: #f2b84b;
+  box-shadow:
+    0 0 16px rgba(242, 184, 75, 0.6),
+    inset 0 0 10px rgba(242, 184, 75, 0.2);
+}
+
 .bl-skill-top {
+  position: relative;
+  z-index: 5;
   width: 100%;
   display: flex;
   align-items: center;
@@ -397,11 +509,31 @@
   white-space: nowrap;
 }
 
+.bl-skill-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 14px;
+}
+
 .bl-rank-dots {
   display: flex;
   gap: 3px;
   height: 6px;
   align-items: center;
+}
+
+.bl-shape-tag {
+  padding: 0 4px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #c7d5f0;
+  background: rgba(10, 17, 36, 0.88);
+  border: 1px solid rgba(154, 167, 199, 0.28);
+  white-space: nowrap;
 }
 
 .bl-rank-dot {
@@ -426,6 +558,7 @@
   place-items: center;
   background: rgba(6, 10, 22, 0.78);
   pointer-events: none;
+  z-index: 4;
 }
 
 .bl-cd-bar {
@@ -445,14 +578,105 @@
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
 }
 
-/* 战术提示浮卡：位于 clip-path 外层，紧凑贴靠技能栏上方防遮挡战场边缘提示 */
-.bl-tooltip {
+.bl-block-badge {
   position: absolute;
   left: 50%;
+  top: 23px;
   transform: translateX(-50%);
-  width: min(560px, 100%);
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  font-size: 10px;
+  line-height: 1.35;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 7;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.78);
+}
+
+.bl-block-badge--control {
+  color: #fff1f2;
+  background: rgba(190, 18, 60, 0.94);
+  border: 1px solid rgba(253, 164, 175, 0.88);
+}
+
+.bl-block-badge--root {
+  color: #fffbeb;
+  background: rgba(180, 68, 12, 0.94);
+  border: 1px solid rgba(252, 211, 77, 0.88);
+}
+
+.bl-skill-btn--buff-active .bl-shape-tag,
+.bl-skill-btn--recast-active .bl-shape-tag {
+  opacity: 0;
+}
+
+.bl-buff-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #052e16;
+  background: linear-gradient(90deg, #4ade80, #86efac);
+  border: 1px solid #dcfce7;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.82),
+    0 0 8px rgba(74, 222, 128, 0.45);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.bl-buff-badge--recast {
+  color: #1c1202;
+  background: linear-gradient(90deg, #f2b84b, #fde68a);
+  border-color: #fffbeb;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.84),
+    0 0 10px rgba(242, 184, 75, 0.65);
+}
+
+.bl-buff-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(5, 10, 22, 0.84);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.bl-buff-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22c55e, #86efac);
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.85);
+  transition: width 80ms linear;
+}
+
+.bl-buff-progress-fill--recast {
+  background: linear-gradient(90deg, #d8a24a, #fde68a);
+  box-shadow: 0 0 10px rgba(242, 184, 75, 0.92);
+}
+
+/* 战术提示浮卡：右置停靠于技能栏上方，避免遮挡屏幕中央英雄与瞄准预示 */
+.bl-tooltip {
+  position: absolute;
+  right: 0;
+  left: auto;
+  transform: none;
+  width: min(410px, 46vw);
   bottom: calc(100% + 10px);
-  padding: 10px 13px;
+  padding: 9px 11px;
   background: rgba(11, 16, 36, 0.97);
   border: 1.5px solid var(--bl-brass);
   box-shadow:
@@ -471,17 +695,37 @@
 
 .bl-tooltip-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   border-bottom: 1px solid rgba(216, 162, 74, 0.25);
   padding-bottom: 5px;
 }
 
+.bl-tooltip-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .bl-tooltip-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   color: #f2b84b;
+}
+
+.bl-tooltip-shape {
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #dbeafe;
+  background: rgba(30, 58, 110, 0.86);
+  border: 1px solid rgba(96, 165, 250, 0.52);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .bl-tooltip-meta {
@@ -600,14 +844,14 @@
 .bl-tooltip-tactics {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
   margin-top: 2px;
 }
 
 .bl-tactic-box {
-  padding: 7px 9px;
-  font-size: 11.5px;
-  line-height: 1.45;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.4;
   background: rgba(19, 28, 56, 0.94);
   border-left: 2.5px solid var(--bl-brass);
 }
