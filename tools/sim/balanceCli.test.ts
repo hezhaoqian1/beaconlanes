@@ -662,4 +662,54 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(kiteBlockedR).toBe(0);
     expect(kiteBlockedW).toBe(0);
   }, 45000);
+
+  it('holds melee nightswallow back after a low-HP W south retreat instead of charging back north 0.17s later while still <50% HP', () => {
+    const nsPreset = BALANCE_PRESETS.find((p) => p.id === 'dual_carry_roam')!;
+    let retreatWCasts = 0;
+    let lastRetreatTick = -9999;
+    let lastRetreatWave = -1;
+    let postRetreatNorthCharges = 0;
+
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      const v = this.getReadOnlyWorldView();
+      const p = v.units.find((u) => u.id === v.playerHeroId);
+      if (p && p.alive && 'heroId' in cmd && cmd.heroId === p.id) {
+        const hpRatio = p.hp / Math.max(1, p.maxHp);
+        if (
+          cmd.type === 'cast_skill' &&
+          cmd.slot === 'W' &&
+          hpRatio < 0.35 &&
+          cmd.targetPos &&
+          cmd.targetPos.y > p.pos.y + 100
+        ) {
+          retreatWCasts += 1;
+          lastRetreatTick = v.tick;
+          lastRetreatWave = v.wave;
+        } else if (
+          cmd.type === 'move' &&
+          v.phase === 'wave' &&
+          v.wave === lastRetreatWave &&
+          v.tick > lastRetreatTick &&
+          v.tick <= lastRetreatTick + 60 &&
+          hpRatio < 0.5 &&
+          cmd.dir.y < -10
+        ) {
+          postRetreatNorthCharges += 1;
+        }
+      }
+      return origEnqueue.call(this, cmd);
+    });
+    try {
+      runHeadlessMatch({ preset: nsPreset, seed: 20261128, maxWaves: 6 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(retreatWCasts).toBeGreaterThan(0);
+    expect(postRetreatNorthCharges).toBe(0);
+  }, 35000);
 });

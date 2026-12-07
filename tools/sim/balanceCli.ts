@@ -252,7 +252,7 @@ export function buildBotSkillCastCommand(
   ) {
     // Critically low Nightswallow retreats south/away from the enemy pack instead of face-diving.
     const awayX = player.pos.x - target.pos.x;
-    const awayY = Math.max(90, player.pos.y - target.pos.y);
+    const awayY = Math.max(90, Math.abs(awayX), player.pos.y - target.pos.y);
     const awayLen = Math.hypot(awayX, awayY);
     const dirX = awayLen > 1e-4 ? awayX / awayLen : 0;
     const dirY = awayLen > 1e-4 ? awayY / awayLen : 1;
@@ -553,6 +553,7 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
   let bossesSlain = 0;
   let lastPrepWave = -1;
   let prepActionTicksThisWave = 0;
+  let nightswallowRetreatUntilTick = -1;
 
   for (let tick = 0; tick < maxTicks; tick++) {
     const v = world.getReadOnlyWorldView();
@@ -614,11 +615,13 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
     if (player) {
       if (prevPlayerAlive && !player.alive) {
         playerDeaths += 1;
+        nightswallowRetreatUntilTick = -1;
       }
       prevPlayerAlive = player.alive;
     }
 
     if (v.phase === 'prep') {
+      nightswallowRetreatUntilTick = -1;
       if (v.wave !== lastPrepWave) {
         lastPrepWave = v.wave;
         prepActionTicksThisWave = 0;
@@ -732,7 +735,15 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
         }
       }
 
-      if (moveToAltarOnly && altarView) {
+      const playerHpRatio = player.hp / Math.max(1, player.maxHp);
+      if (playerHpRatio >= 0.5) {
+        nightswallowRetreatUntilTick = -1;
+      }
+      const nightswallowRetreating =
+        player.heroId === 'nightswallow' &&
+        v.tick < nightswallowRetreatUntilTick &&
+        playerHpRatio < 0.5;
+      if (moveToAltarOnly && altarView && !nightswallowRetreating) {
         const dx = altarView.pos.x - player.pos.x;
         const dy = altarView.pos.y - player.pos.y;
         if (Math.hypot(dx, dy) > 22) {
@@ -789,6 +800,16 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
                 (s.kind === 'root' || s.kind === 'stun' || s.kind === 'silence') &&
                 s.remainingTicks > 0,
             );
+          const nightswallowEmergencyRetreatW =
+            skillW?.id === 'nightswallow_w' &&
+            lowHp &&
+            (cds?.W ?? 0) === 0 &&
+            player.mana >= 45 &&
+            !player.statuses.some(
+              (s) =>
+                (s.kind === 'root' || s.kind === 'stun' || s.kind === 'silence') &&
+                s.remainingTicks > 0,
+            );
           const lanternkeeperCcFree =
             (skillR?.id === 'lanternkeeper_r' || skillW?.id === 'lanternkeeper_w') &&
             !player.statuses.some(
@@ -831,7 +852,31 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
             );
             castLanternkeeperEmergency = true;
           }
-          if (lowHp && d < 220 && player.attackRange > 130) {
+          if (
+            nightswallowEmergencyRetreatW &&
+            (d < 220 || hasEnemyWithinRange(v.units, player.pos, 220))
+          ) {
+            world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+            nightswallowRetreatUntilTick = v.tick + 180;
+            world.enqueueCommand({
+              type: 'move',
+              heroId: player.id,
+              dir: { x: -dx, y: Math.max(90, -dy) },
+            });
+          } else if (nightswallowRetreating) {
+            if (d < 240) {
+              world.enqueueCommand({
+                type: 'move',
+                heroId: player.id,
+                dir: { x: -dx, y: Math.max(90, -dy) },
+              });
+            } else {
+              world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: 0, y: 0 } });
+              if ((cds?.Q ?? 0) === 0 && player.mana >= 55 && d <= (skillQ?.range ?? 360)) {
+                world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
+              }
+            }
+          } else if (lowHp && d < 220 && player.attackRange > 130) {
             if (windplumeEmergencyPeelW) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
             }
@@ -864,11 +909,6 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
                   : target.kind === 'boss' ||
                     target.kind === 'beast' ||
                     target.minionArchetype === 'elite';
-              const nightswallowEmergencyRetreatW =
-                skillW?.id === 'nightswallow_w' &&
-                lowHp &&
-                (cds?.W ?? 0) === 0 &&
-                player.mana >= 45;
               const ironwallWCost =
                 skillW?.id === 'ironwall_w'
                   ? (skillW.manaCost[
@@ -888,6 +928,9 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
                 windplumeEmergencyPeelW
               ) {
                 world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+                if (nightswallowEmergencyRetreatW) {
+                  nightswallowRetreatUntilTick = v.tick + 180;
+                }
               } else if (
                 (cds?.Q ?? 0) === 0 &&
                 player.mana >= 55 &&
