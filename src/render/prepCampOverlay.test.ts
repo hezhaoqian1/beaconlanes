@@ -1272,4 +1272,212 @@ describe('PrepCampOverlay Tower Works & Companion ViewModels', () => {
       }
     }
   });
+
+  it('[Audit12 Bug3.1] eliminates layout-reflow bar transitions, isolates bar/card layout containment, and scans view.units in a single pass on steady wave frames', () => {
+    class FakeClassList {
+      private readonly set = new Set<string>();
+      sync(raw: string): void {
+        this.set.clear();
+        for (const token of raw.split(/\s+/)) if (token) this.set.add(token);
+      }
+      add(...tokens: string[]): void {
+        for (const t of tokens) if (t) this.set.add(t);
+      }
+      remove(...tokens: string[]): void {
+        for (const t of tokens) this.set.delete(t);
+      }
+      toggle(token: string, force?: boolean): boolean {
+        if (force === true) {
+          this.set.add(token);
+          return true;
+        }
+        if (force === false) {
+          this.set.delete(token);
+          return false;
+        }
+        if (this.set.has(token)) {
+          this.set.delete(token);
+          return false;
+        }
+        this.set.add(token);
+        return true;
+      }
+      contains(token: string): boolean {
+        return this.set.has(token);
+      }
+    }
+
+    class FakeElement {
+      tagName: string;
+      id = '';
+      type = '';
+      title = '';
+      disabled = false;
+      parentNode: FakeElement | null = null;
+      readonly children: FakeElement[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly style: Record<string, string> = {};
+      readonly classList = new FakeClassList();
+      private _className = '';
+      private _textContent = '';
+      private _innerHTML = '';
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(val: string) {
+        this._className = val;
+        this.classList.sync(val);
+      }
+      get textContent(): string {
+        return this._textContent;
+      }
+      set textContent(val: string) {
+        this._textContent = val;
+        if (val === '') {
+          for (const c of this.children) c.parentNode = null;
+          this.children.length = 0;
+        }
+      }
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this._innerHTML = val;
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+      }
+      append(...nodes: Array<FakeElement | string>): void {
+        for (const n of nodes) {
+          if (typeof n !== 'string') {
+            n.parentNode = this;
+            this.children.push(n);
+          }
+        }
+      }
+      appendChild(node: FakeElement): FakeElement {
+        node.parentNode = this;
+        this.children.push(node);
+        return node;
+      }
+      remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      setAttribute(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      blur(): void {}
+      querySelector(): FakeElement {
+        const stub = new FakeElement('div');
+        this.appendChild(stub);
+        return stub;
+      }
+      querySelectorAll(): FakeElement[] {
+        return [];
+      }
+      findFirst(predicate: (el: FakeElement) => boolean): FakeElement | null {
+        if (predicate(this)) return this;
+        for (const c of this.children) {
+          const hit = c.findFirst(predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+    }
+
+    const rootHead = new FakeElement('head');
+    const rootBody = new FakeElement('body');
+    const fakeDocument = {
+      head: rootHead,
+      body: rootBody,
+      createElement: (tag: string) => new FakeElement(tag),
+      getElementById: (id: string) => rootHead.findFirst((el) => el.id === id),
+    };
+
+    const g = globalThis as unknown as { document?: unknown };
+    const hadDoc = 'document' in g;
+    const prevDoc = g.document;
+    g.document = fakeDocument;
+
+    let overlay: PrepCampOverlay | null = null;
+    try {
+      overlay = new PrepCampOverlay(
+        {
+          onBuyItem: () => {},
+          onSellItem: () => {},
+          onRepairTower: () => {},
+          onUpgradeTower: () => {},
+          onRebuildTower: () => {},
+          onAssignCompanionLane: () => {},
+          onStartWaveEarly: () => {},
+        },
+        rootBody as unknown as HTMLElement,
+      );
+
+      // 1. CSS hygiene: no layout-triggering width/left transitions on live-wave bars, plus layout containment
+      const css = rootHead.findFirst((el) => el.id === 'beaconlanes-prep-camp-style')!.textContent;
+      const barFillRule = css.match(/\.bl-camp-bar-fill\s*\{[^}]*\}/)?.[0] ?? '';
+      const barShieldRule = css.match(/\.bl-camp-bar-shield\s*\{[^}]*\}/)?.[0] ?? '';
+      const barTrackRule = css.match(/\.bl-camp-bar-track\s*\{[^}]*\}/)?.[0] ?? '';
+      const towerCardRule = css.match(/\.bl-camp-tower-card\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(barFillRule).not.toMatch(/transition\s*:[^;]*(width|left)/i);
+      expect(barShieldRule).not.toMatch(/transition\s*:[^;]*(width|left)/i);
+      expect(barTrackRule).toMatch(/contain\s*:\s*layout\s+style/i);
+      expect(towerCardRule).toMatch(/contain\s*:\s*layout\s+style/i);
+
+      // 2. Single-pass view.units scan on steady 60Hz wave updates + immediate reactivity on same-tick mutations
+      const world = new SimWorld({
+        seed: 48099,
+        mode: 'standard_three_lane',
+        heroIds: ['windplume', 'ironwall', 'starspark'],
+      });
+      world.enqueueCommand({ type: 'start_wave_early' });
+      world.step();
+      const waveView = world.getWorldView();
+      expect(waveView.phase).toBe('wave');
+
+      overlay.setOpen(true, waveView, true);
+
+      let firstUnitReads = 0;
+      const trackedUnits = new Proxy(waveView.units, {
+        get(target, prop, receiver) {
+          if (prop === '0') firstUnitReads += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const trackedView = { ...waveView, units: trackedUnits };
+
+      // Steady unchanged wave frame must touch view.units in strictly ONE linear pass
+      overlay.update(trackedView, true);
+      expect(firstUnitReads).toBe(1);
+
+      // Mutating tower HP on the exact same tick must still refresh DOM immediately
+      const leftOuter = waveView.units.find(
+        (u) => u.kind === 'tower' && u.team === 'ally' && u.lane === 'left' && u.towerTier === 'outer',
+      )!;
+      const leftCard = rootBody.findFirst((el) => el.dataset.testid === 'camp-tower-left-outer')!;
+      const leftHpText = leftCard.findFirst((el) => el.classList.contains('bl-camp-tower-hp-text'))!;
+      const damagedView = {
+        ...waveView,
+        units: waveView.units.map((u) => (u.id === leftOuter.id ? { ...u, hp: 700, shield: 150 } : u)),
+      };
+      overlay.update(damagedView, true);
+      expect(leftHpText.textContent).toBe(`700 (+150) / ${Math.ceil(leftOuter.maxHp)}`);
+
+      overlay.destroy();
+      overlay = null;
+    } finally {
+      overlay?.destroy();
+      if (hadDoc) {
+        g.document = prevDoc;
+      } else {
+        delete g.document;
+      }
+    }
+  });
 });

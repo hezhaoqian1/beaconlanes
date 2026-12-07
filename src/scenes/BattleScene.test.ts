@@ -4659,4 +4659,82 @@ describe('BattleScene Input & Skill Targeting Regression Suite (Audit Round 3)',
       affordable: true,
     });
   });
+
+  it('[Audit12 Bug3.3] HeroSelectScene.drawBackdropAstrolabe renders segmented polygon rings with zero forbidden strokeCircle calls', () => {
+    const hs = new HeroSelectScene();
+    const internal = hs as unknown as {
+      scale: { width: number; height: number };
+      add: { graphics: () => unknown };
+      drawBackdropAstrolabe: () => void;
+    };
+
+    const calls = {
+      lineStyle: 0,
+      beginPath: 0,
+      moveTo: 0,
+      lineTo: 0,
+      closePath: 0,
+      strokePath: 0,
+      strokeCircle: 0,
+      fillCircle: 0,
+      arc: 0,
+    };
+    const ringRadii: number[] = [];
+    const cx = 640;
+    const cy = 360;
+    const mockGraphics = {
+      lineStyle: () => {
+        calls.lineStyle += 1;
+        return mockGraphics;
+      },
+      beginPath: () => {
+        calls.beginPath += 1;
+        return mockGraphics;
+      },
+      moveTo: (x: number, y: number) => {
+        calls.moveTo += 1;
+        expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
+        ringRadii.push(Math.round(Math.hypot(x - cx, y - cy)));
+        return mockGraphics;
+      },
+      lineTo: (x: number, y: number) => {
+        calls.lineTo += 1;
+        expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
+        return mockGraphics;
+      },
+      closePath: () => {
+        calls.closePath += 1;
+        return mockGraphics;
+      },
+      strokePath: () => {
+        calls.strokePath += 1;
+        return mockGraphics;
+      },
+      strokeCircle: () => {
+        calls.strokeCircle += 1;
+        return mockGraphics;
+      },
+      fillCircle: () => {
+        calls.fillCircle += 1;
+        return mockGraphics;
+      },
+      arc: () => {
+        calls.arc += 1;
+        return mockGraphics;
+      },
+    };
+
+    internal.scale = { width: 1280, height: 720 };
+    internal.add = { graphics: () => mockGraphics };
+    internal.drawBackdropAstrolabe();
+
+    expect(calls.strokeCircle).toBe(0);
+    expect(calls.fillCircle).toBe(0);
+    expect(calls.arc).toBe(0);
+    expect(calls.beginPath).toBe(3);
+    expect(calls.closePath).toBe(3);
+    expect(calls.strokePath).toBe(3);
+    expect(calls.lineTo).toBeGreaterThanOrEqual(3 * 36);
+    expect(ringRadii).toEqual([240, 380, 520]);
+  });
 });

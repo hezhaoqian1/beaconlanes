@@ -677,6 +677,7 @@ const CAMP_CSS = `
   border-radius: 6px;
   border: 1px solid rgba(132, 156, 214, 0.24);
   background: rgba(18, 27, 56, 0.78);
+  contain: layout style;
 }
 .bl-camp-tower-card.is-lv2 {
   border-color: rgba(242, 198, 102, 0.62);
@@ -761,11 +762,11 @@ const CAMP_CSS = `
   overflow: hidden;
   background: rgba(7, 11, 24, 0.92);
   border: 1px solid rgba(132, 156, 214, 0.22);
+  contain: layout style;
 }
 .bl-camp-bar-fill {
   height: 100%;
   background: linear-gradient(90deg, #2cc793, #5beab8);
-  transition: width 120ms linear;
 }
 .bl-camp-bar-fill.is-warn {
   background: linear-gradient(90deg, #d98e2b, #ffd066);
@@ -782,7 +783,6 @@ const CAMP_CSS = `
   bottom: 0;
   background: linear-gradient(90deg, #5ce8f5 0%, #c8fbff 48%, #ffe99e 100%);
   box-shadow: 0 0 4px rgba(132, 242, 255, 0.55);
-  transition: left 120ms linear, width 120ms linear;
   pointer-events: none;
 }
 .bl-camp-bar-shield.is-hidden {
@@ -1016,6 +1016,37 @@ interface CompanionRowRefs {
   laneBtns: Map<LaneId, HTMLButtonElement>;
 }
 
+function mixCampHash1(h: number, v: number): number {
+  return Math.imul(h ^ (v | 0), 16777619) | 0;
+}
+
+function mixCampHash2(h: number, v: number): number {
+  return Math.imul(h ^ (v | 0), 2246822519) | 0;
+}
+
+function encodeLaneCode(lane: LaneId | null | undefined): number {
+  return lane === 'left' ? 1 : lane === 'mid' ? 2 : lane === 'right' ? 3 : 0;
+}
+
+function sameReadonlyStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function copyStringsInto(src: readonly string[], dst: string[]): void {
+  dst.length = src.length;
+  for (let i = 0; i < src.length; i++) {
+    dst[i] = src[i];
+  }
+}
+
 /**
  * Unified Prep-Phase Camp Market & Citadel Tower Works overlay ("烽火与星图" original style).
  * Mounts Heroes Team's 2-to-1 Camp Shop alongside live 3-lane Tower Repair/Upgrade/Rebuild
@@ -1059,15 +1090,31 @@ export class PrepCampOverlay {
   private preferredBuildPathId: string | null = null;
   private selectedBuildPathId: string | null = null;
   private lastShopHeroId: string | null = null;
-  private lastPhaseKey = '';
-  private lastShopKey = '';
+  private lastPhaseWave = -1;
+  private lastPhaseMaxWaves = -1;
+  private lastPhaseName = '';
+  private lastPhaseSec = -1;
+  private lastPhaseShopEnabled = false;
+  private shopStateSynced = false;
+  private lastShopGold = -1;
+  private lastShopFilter: ShopFilter = 'recommended';
+  private lastShopItemId: ItemId | null = null;
+  private lastShopBuildPathId: string | null = null;
+  private lastShopAccessible = false;
+  private lastShopInterestMult = 1;
+  private readonly lastShopInv: string[] = [];
+  private readonly lastShopDoctrines: string[] = [];
   private lastWorksStructureKey = '';
   private lastWorksKey = '';
-  private lastWorksPreKey = '';
+  private lastWorksPreH1 = 0;
+  private lastWorksPreH2 = 0;
+  private lastWorksPreCount = -1;
   private lastIntelKey = '';
   private lastCompanionsStructureKey = '';
   private lastCompanionsKey = '';
-  private lastCompanionsPreKey = '';
+  private lastCompPreH1 = 0;
+  private lastCompPreH2 = 0;
+  private lastCompPreCount = -1;
 
   constructor(callbacks: PrepCampCallbacks, mountTarget?: HTMLElement) {
     this.callbacks = callbacks;
@@ -1285,7 +1332,7 @@ export class PrepCampOverlay {
     }
     this.preferredBuildPathId = next;
     if (this.selectedBuildPathId === null) {
-      this.lastShopKey = '';
+      this.shopStateSynced = false;
     }
   }
 
@@ -1338,15 +1385,31 @@ export class PrepCampOverlay {
     this.selectedItemId = null;
     this.selectedBuildPathId = null;
     this.lastShopHeroId = null;
-    this.lastPhaseKey = '';
-    this.lastShopKey = '';
+    this.lastPhaseWave = -1;
+    this.lastPhaseMaxWaves = -1;
+    this.lastPhaseName = '';
+    this.lastPhaseSec = -1;
+    this.lastPhaseShopEnabled = false;
+    this.shopStateSynced = false;
+    this.lastShopGold = -1;
+    this.lastShopFilter = 'recommended';
+    this.lastShopItemId = null;
+    this.lastShopBuildPathId = null;
+    this.lastShopAccessible = false;
+    this.lastShopInterestMult = 1;
+    this.lastShopInv.length = 0;
+    this.lastShopDoctrines.length = 0;
     this.lastWorksStructureKey = '';
     this.lastWorksKey = '';
-    this.lastWorksPreKey = '';
+    this.lastWorksPreH1 = 0;
+    this.lastWorksPreH2 = 0;
+    this.lastWorksPreCount = -1;
     this.lastIntelKey = '';
     this.lastCompanionsStructureKey = '';
     this.lastCompanionsKey = '';
-    this.lastCompanionsPreKey = '';
+    this.lastCompPreH1 = 0;
+    this.lastCompPreH2 = 0;
+    this.lastCompPreCount = -1;
     this.worksLaneCountEls.clear();
     this.worksCardRefs.clear();
     this.companionRowRefs.clear();
@@ -1378,11 +1441,20 @@ export class PrepCampOverlay {
       return;
     }
 
-    const secLeft = Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE));
-    const phaseKey = `${view.wave}/${view.maxWaves}|${view.phase}|${view.phase === 'prep' ? secLeft : 0}|${shopEnabled ? 1 : 0}`;
-    if (phaseKey !== this.lastPhaseKey) {
-      this.lastPhaseKey = phaseKey;
-      const isPrep = view.phase === 'prep';
+    const isPrep = view.phase === 'prep';
+    const secLeft = isPrep ? Math.max(0, Math.ceil(view.phaseRemainingTicks / SIM_TICK_RATE)) : 0;
+    if (
+      view.wave !== this.lastPhaseWave ||
+      view.maxWaves !== this.lastPhaseMaxWaves ||
+      view.phase !== this.lastPhaseName ||
+      secLeft !== this.lastPhaseSec ||
+      shopEnabled !== this.lastPhaseShopEnabled
+    ) {
+      this.lastPhaseWave = view.wave;
+      this.lastPhaseMaxWaves = view.maxWaves;
+      this.lastPhaseName = view.phase;
+      this.lastPhaseSec = secLeft;
+      this.lastPhaseShopEnabled = shopEnabled;
       this.phaseBadgeEl.textContent = isPrep
         ? shopEnabled
           ? `第 ${view.wave} / ${view.maxWaves} 波 · 备战 ${secLeft}s`
@@ -1392,13 +1464,95 @@ export class PrepCampOverlay {
       this.startWaveBtn.classList.toggle('is-hidden', !isPrep);
     }
 
+    const gold = Math.floor(view.economy.gold);
+    const activeDoctrines = view.doctrines?.active ?? [];
+    let hasFortifyCraft = false;
+    for (let i = 0; i < activeDoctrines.length; i++) {
+      if (activeDoctrines[i] === 'fortify_craft') {
+        hasFortifyCraft = true;
+        break;
+      }
+    }
+
+    let laneMask = 0;
+    for (let i = 0; i < view.activeLanes.length; i++) {
+      laneMask = (laneMask << 2) | encodeLaneCode(view.activeLanes[i]);
+    }
+
+    const activeIntel = isPrep && intel ? intel : null;
+    const primaryIntelLane = activeIntel ? activeIntel.primaryLane : null;
+    const phaseCode = isPrep ? 1 : 2;
+
+    // Single linear scan over view.units: locate playerHero and compute zero-allocation 64-bit
+    // tower & companion pre-check signatures so steady 60Hz live-wave frames allocate zero strings.
+    let playerHero: UnitState | null = null;
+    let worksH1 = mixCampHash1(2166136261 | 0, phaseCode);
+    let worksH2 = mixCampHash2(2654435761 | 0, phaseCode);
+    worksH1 = mixCampHash1(worksH1, gold);
+    worksH2 = mixCampHash2(worksH2, gold);
+    worksH1 = mixCampHash1(worksH1, hasFortifyCraft ? 1 : 0);
+    worksH2 = mixCampHash2(worksH2, hasFortifyCraft ? 1 : 0);
+    worksH1 = mixCampHash1(worksH1, laneMask);
+    worksH2 = mixCampHash2(worksH2, laneMask);
+    let worksCount = 0;
+
+    let compH1 = mixCampHash1(2166136261 | 0, laneMask);
+    let compH2 = mixCampHash2(2654435761 | 0, laneMask);
+    const intelLaneCode = encodeLaneCode(primaryIntelLane);
+    compH1 = mixCampHash1(compH1, intelLaneCode);
+    compH2 = mixCampHash2(compH2, intelLaneCode);
+    let compCount = 0;
+
+    const units = view.units;
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (u.id === view.playerHeroId) {
+        playerHero = u;
+      }
+      if (u.kind === 'tower' && u.team === 'ally') {
+        worksCount += 1;
+        const hpCeil = Number.isFinite(u.hp) ? Math.ceil(u.hp) : 0;
+        const maxHpCeil = Number.isFinite(u.maxHp) ? Math.ceil(u.maxHp) : 0;
+        const shieldCeil = Number.isFinite(u.shield) && u.shield > 0 ? Math.ceil(u.shield) : 0;
+        const towerLv = u.towerLevel ?? 1;
+        const rebuildLeft = u.towerRebuildWavesLeft ?? 0;
+        const packedFlags = (u.alive ? 1 : 0) | ((towerLv & 7) << 1) | ((rebuildLeft & 15) << 4);
+        worksH1 = mixCampHash1(worksH1, u.id);
+        worksH2 = mixCampHash2(worksH2, u.id);
+        worksH1 = mixCampHash1(worksH1, packedFlags);
+        worksH2 = mixCampHash2(worksH2, packedFlags);
+        worksH1 = mixCampHash1(worksH1, hpCeil);
+        worksH2 = mixCampHash2(worksH2, hpCeil);
+        worksH1 = mixCampHash1(worksH1, maxHpCeil);
+        worksH2 = mixCampHash2(worksH2, maxHpCeil);
+        worksH1 = mixCampHash1(worksH1, shieldCeil);
+        worksH2 = mixCampHash2(worksH2, shieldCeil);
+      } else if (u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== view.playerHeroId) {
+        compCount += 1;
+        const laneCode = encodeLaneCode(u.assignedLane ?? u.lane ?? 'mid');
+        let vitalCode: number;
+        if (u.alive) {
+          const pct = computeCompanionHpPct(u);
+          vitalCode = pct <= 55 ? 1000 + pct : 2000;
+        } else {
+          vitalCode = 3000 + computeCompanionRespawnSec(u);
+        }
+        compH1 = mixCampHash1(compH1, u.id);
+        compH2 = mixCampHash2(compH2, u.id);
+        compH1 = mixCampHash1(compH1, laneCode);
+        compH2 = mixCampHash2(compH2, laneCode);
+        compH1 = mixCampHash1(compH1, vitalCode);
+        compH2 = mixCampHash2(compH2, vitalCode);
+      }
+    }
+
     // 1) Update Heroes Team's mounted 2-to-1 Camp Shop panel
-    const playerHero = view.units.find((u) => u.id === view.playerHeroId) ?? null;
     const heroId = playerHero?.heroId ?? null;
     if (heroId !== this.lastShopHeroId) {
       this.lastShopHeroId = heroId;
       this.selectedBuildPathId = null;
       this.selectedItemId = null;
+      this.shopStateSynced = false;
     }
     let effectiveBuildPathId = this.selectedBuildPathId;
     if (
@@ -1414,13 +1568,19 @@ export class PrepCampOverlay {
           : null;
       effectiveBuildPathId = preferred ?? heroPaths[0]?.id ?? null;
     }
-    const gold = Math.floor(view.economy.gold);
     const inv = playerHero?.items ?? [];
-    const shopAccessible = view.phase === 'prep' && shopEnabled;
-    const activeDoctrines = view.doctrines?.active ?? [];
-    const activeDoctrinesKey = activeDoctrines.join(',');
-    const shopKey = `${heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|B:${effectiveBuildPathId ?? ''}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
-    if (shopKey !== this.lastShopKey) {
+    const shopAccessible = isPrep && shopEnabled;
+    const shopChanged =
+      !this.shopStateSynced ||
+      gold !== this.lastShopGold ||
+      this.selectedFilter !== this.lastShopFilter ||
+      this.selectedItemId !== this.lastShopItemId ||
+      effectiveBuildPathId !== this.lastShopBuildPathId ||
+      shopAccessible !== this.lastShopAccessible ||
+      this.waveInterestMult !== this.lastShopInterestMult ||
+      !sameReadonlyStrings(inv, this.lastShopInv) ||
+      !sameReadonlyStrings(activeDoctrines, this.lastShopDoctrines);
+    if (shopChanged) {
       let shopVm = buildShopPanelViewModel({
         heroId,
         gold,
@@ -1448,38 +1608,30 @@ export class PrepCampOverlay {
       }
       this.selectedItemId = shopVm.selectedItemId;
       this.selectedBuildPathId = shopVm.activeBuildPathId;
-      this.lastShopKey = `${heroId ?? ''}|${gold}|${inv.join(',')}|${this.selectedFilter}|${this.selectedItemId ?? ''}|${shopAccessible ? 1 : 0}|B:${this.selectedBuildPathId ?? ''}|D:${activeDoctrinesKey}|I:${this.waveInterestMult}`;
+      this.shopStateSynced = true;
+      this.lastShopGold = gold;
+      this.lastShopFilter = this.selectedFilter;
+      this.lastShopItemId = this.selectedItemId;
+      this.lastShopBuildPathId = this.selectedBuildPathId;
+      this.lastShopAccessible = shopAccessible;
+      this.lastShopInterestMult = this.waveInterestMult;
+      copyStringsInto(inv, this.lastShopInv);
+      copyStringsInto(activeDoctrines, this.lastShopDoctrines);
       this.shopHandle.update(shopVm);
     }
 
-    // 2) Pre-compute lightweight tower & companion signatures in one linear scan to skip 60Hz VM allocations
-    const activeIntel = view.phase === 'prep' && intel ? intel : null;
-    const primaryIntelLane = activeIntel ? activeIntel.primaryLane : null;
+    // 2) Update Wave Intel banner
     this.renderCampWaveIntel(activeIntel);
 
-    const hasFortifyCraft = activeDoctrines.includes('fortify_craft');
-    let worksPreKey = `${view.phase}|${gold}|${hasFortifyCraft ? 1 : 0}|${view.activeLanes.join(',')}`;
-    let compPreKey = `${view.activeLanes.join(',')}|${primaryIntelLane ?? ''}`;
-    for (let i = 0; i < view.units.length; i++) {
-      const u = view.units[i];
-      if (u.kind === 'tower' && u.team === 'ally') {
-        const safeShield = Number.isFinite(u.shield) ? Math.max(0, u.shield) : 0;
-        worksPreKey += `;${u.id}:${u.alive ? 1 : 0}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:s${Math.ceil(safeShield)}:${u.towerLevel ?? 1}:${u.towerRebuildWavesLeft ?? 0}`;
-      } else if (u.kind === 'hero' && u.team === 'ally' && !u.isPlayer && u.id !== view.playerHeroId) {
-        let compVitalKey: string;
-        if (u.alive) {
-          const pct = computeCompanionHpPct(u);
-          compVitalKey = pct <= 55 ? `H${pct}` : 'OK';
-        } else {
-          compVitalKey = `D${computeCompanionRespawnSec(u)}`;
-        }
-        compPreKey += `;${u.id}:${u.assignedLane ?? u.lane ?? 'mid'}:${compVitalKey}`;
-      }
-    }
-
     // 2a) Update Tower Works panel only when tower/gold/phase signature changed
-    if (worksPreKey !== this.lastWorksPreKey) {
-      this.lastWorksPreKey = worksPreKey;
+    if (
+      worksCount !== this.lastWorksPreCount ||
+      worksH1 !== this.lastWorksPreH1 ||
+      worksH2 !== this.lastWorksPreH2
+    ) {
+      this.lastWorksPreCount = worksCount;
+      this.lastWorksPreH1 = worksH1;
+      this.lastWorksPreH2 = worksH2;
       const worksVm = buildTowerWorksViewModel(view, this.repairCost);
       const worksKey = this.computeWorksKey(worksVm);
       if (worksKey !== this.lastWorksKey) {
@@ -1489,8 +1641,14 @@ export class PrepCampOverlay {
     }
 
     // 3) Update Companion Lane Switcher only when companion/lane signature changed
-    if (compPreKey !== this.lastCompanionsPreKey) {
-      this.lastCompanionsPreKey = compPreKey;
+    if (
+      compCount !== this.lastCompPreCount ||
+      compH1 !== this.lastCompPreH1 ||
+      compH2 !== this.lastCompPreH2
+    ) {
+      this.lastCompPreCount = compCount;
+      this.lastCompPreH1 = compH1;
+      this.lastCompPreH2 = compH2;
       const companions = buildCompanionLaneViewModel(view);
       const showCompanions = view.activeLanes.length > 1 && companions.length > 0;
       this.companionsWrapEl.classList.toggle('is-hidden', !showCompanions);
@@ -1524,7 +1682,7 @@ export class PrepCampOverlay {
     this.repairHeal = nextHeal;
     this.worksLegendEl.textContent = this.formatWorksLegendText();
     this.repairAllBtn.title = this.formatRepairAllTitle();
-    this.lastWorksPreKey = '';
+    this.lastWorksPreCount = -1;
     this.lastWorksKey = '';
   }
 
@@ -1537,7 +1695,7 @@ export class PrepCampOverlay {
       return;
     }
     this.waveInterestMult = next;
-    this.lastShopKey = '';
+    this.shopStateSynced = false;
   }
 
   destroy(): void {

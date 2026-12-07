@@ -1327,10 +1327,22 @@ export class HeroSelectScene extends Phaser.Scene {
     const g = this.add.graphics();
     const cx = this.scale.width * 0.5;
     const cy = this.scale.height * 0.5;
+    const rings = [240, 380, 520];
+    const segments = 64;
     g.lineStyle(1, 0x2a3b6e, 0.25);
-    g.strokeCircle(cx, cy, 240);
-    g.strokeCircle(cx, cy, 380);
-    g.strokeCircle(cx, cy, 520);
+    for (let r = 0; r < rings.length; r++) {
+      const radius = rings[r];
+      g.beginPath();
+      for (let i = 0; i < segments; i++) {
+        const ang = (i / segments) * Math.PI * 2;
+        const px = cx + Math.cos(ang) * radius;
+        const py = cy + Math.sin(ang) * radius;
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.closePath();
+      g.strokePath();
+    }
   }
 
   private launchBattle(selection: SquadSelection, mode: RunLaunchMode): void {

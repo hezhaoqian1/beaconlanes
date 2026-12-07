@@ -193,6 +193,63 @@ export function computeMinimapProjection(
   };
 }
 
+export function drawMinimapStaticBackdrop(
+  targetCtx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  lanes: readonly LaneId[],
+  isTwinAltar: boolean,
+  scale: number,
+  offsetX: number,
+  offsetY: number,
+): void {
+  targetCtx.fillStyle = '#090e20';
+  targetCtx.fillRect(0, 0, w, h);
+
+  targetCtx.strokeStyle = 'rgba(56, 80, 138, 0.28)';
+  targetCtx.lineWidth = 1;
+  targetCtx.beginPath();
+  targetCtx.moveTo(w * 0.5, 6);
+  targetCtx.lineTo(w * 0.5, h - 6);
+  targetCtx.moveTo(6, h * 0.5);
+  targetCtx.lineTo(w - 6, h * 0.5);
+  targetCtx.stroke();
+
+  if (lanes.length > 1) {
+    const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
+    targetCtx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
+    targetCtx.lineWidth = 2;
+    for (let c = 0; c < mapCfg.woodlandCrossings.length; c++) {
+      const path = mapCfg.woodlandCrossings[c];
+      targetCtx.beginPath();
+      for (let p = 0; p < path.length; p++) {
+        const px = offsetX + path[p].x * scale;
+        const py = offsetY + path[p].y * scale;
+        if (p === 0) targetCtx.moveTo(px, py);
+        else targetCtx.lineTo(px, py);
+      }
+      targetCtx.stroke();
+    }
+    if (isTwinAltar) {
+      const ax = offsetX + TWIN_ALTAR_SPEC.pos.x * scale;
+      const ay = offsetY + TWIN_ALTAR_SPEC.pos.y * scale;
+      const rx = offsetX + TWIN_ALTAR_SPEC.raiderSpawnPos.x * scale;
+      const ry = offsetY + TWIN_ALTAR_SPEC.raiderSpawnPos.y * scale;
+      targetCtx.strokeStyle = 'rgba(130, 96, 198, 0.35)';
+      targetCtx.lineWidth = 1.5;
+      targetCtx.beginPath();
+      targetCtx.moveTo(rx, ry);
+      targetCtx.lineTo(ax, ay);
+      targetCtx.stroke();
+
+      targetCtx.fillStyle = '#9c5cff';
+      targetCtx.beginPath();
+      targetCtx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+  }
+}
+
 export function minimapCssToWorld(cssX: number, cssY: number, proj: MinimapProjection): Vec2 {
   const safeScale = proj.scale > 1e-6 ? proj.scale : 1;
   const rawX = (cssX - proj.offsetX) / safeScale;
@@ -896,13 +953,13 @@ const HUD_CSS = `
   max-width: 520px;
   pointer-events: auto;
   z-index: 7;
-  transition: bottom 120ms ease;
+  transition: transform 120ms ease;
 }
 .bl-hud-player-statuses.is-visible {
   display: flex;
 }
 .bl-hud-player-statuses.has-item-passives {
-  bottom: 134px;
+  transform: translateX(-50%) translateY(-26px);
 }
 .bl-hud-status-pill {
   padding: 2px 8px;
@@ -9349,8 +9406,6 @@ export class M0Hud {
         : computeMinimapProjection(w, h, view.mapWidth, view.mapHeight);
     this.lastMinimapProjection = proj;
     const { scale, offsetX, offsetY } = proj;
-    const mapX = (wx: number) => offsetX + wx * scale;
-    const mapY = (wy: number) => offsetY + wy * scale;
 
     // Cross-lane woodland footpaths on multi-lane minimap
     const lanes: readonly LaneId[] = view.activeLanes.length > 0 ? view.activeLanes : ['mid'];
@@ -9358,54 +9413,6 @@ export class M0Hud {
     const activePrepIntel = view.phase === 'prep' ? this.upcomingWaveIntel : null;
 
     // Cache static minimap backdrop (sky, crosshairs, woodland crossings, Twin-Altar axis) once per layout
-    const drawStaticBackdrop = (targetCtx: CanvasRenderingContext2D): void => {
-      targetCtx.fillStyle = '#090e20';
-      targetCtx.fillRect(0, 0, w, h);
-
-      targetCtx.strokeStyle = 'rgba(56, 80, 138, 0.28)';
-      targetCtx.lineWidth = 1;
-      targetCtx.beginPath();
-      targetCtx.moveTo(w * 0.5, 6);
-      targetCtx.lineTo(w * 0.5, h - 6);
-      targetCtx.moveTo(6, h * 0.5);
-      targetCtx.lineTo(w - 6, h * 0.5);
-      targetCtx.stroke();
-
-      if (lanes.length > 1) {
-        const mapCfg = getBattlefieldMapConfig(isTwinAltar ? 'twin_altar' : 'three_lane');
-        targetCtx.strokeStyle = 'rgba(54, 94, 112, 0.42)';
-        targetCtx.lineWidth = 2;
-        for (let c = 0; c < mapCfg.woodlandCrossings.length; c++) {
-          const path = mapCfg.woodlandCrossings[c];
-          targetCtx.beginPath();
-          for (let p = 0; p < path.length; p++) {
-            const px = mapX(path[p].x);
-            const py = mapY(path[p].y);
-            if (p === 0) targetCtx.moveTo(px, py);
-            else targetCtx.lineTo(px, py);
-          }
-          targetCtx.stroke();
-        }
-        if (isTwinAltar) {
-          const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
-          const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
-          const rx = mapX(TWIN_ALTAR_SPEC.raiderSpawnPos.x);
-          const ry = mapY(TWIN_ALTAR_SPEC.raiderSpawnPos.y);
-          targetCtx.strokeStyle = 'rgba(130, 96, 198, 0.35)';
-          targetCtx.lineWidth = 1.5;
-          targetCtx.beginPath();
-          targetCtx.moveTo(rx, ry);
-          targetCtx.lineTo(ax, ay);
-          targetCtx.stroke();
-
-          targetCtx.fillStyle = '#9c5cff';
-          targetCtx.beginPath();
-          targetCtx.arc(rx, ry, 3.6, 0, Math.PI * 2);
-          targetCtx.fill();
-        }
-      }
-    };
-
     const canUseStaticCache =
       typeof document !== 'undefined' && typeof ctx.drawImage === 'function';
     if (canUseStaticCache) {
@@ -9430,7 +9437,7 @@ export class M0Hud {
         const offCtx = off.getContext('2d');
         if (offCtx) {
           offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          drawStaticBackdrop(offCtx);
+          drawMinimapStaticBackdrop(offCtx, w, h, lanes, isTwinAltar, scale, offsetX, offsetY);
           this.minimapStaticCanvas = off;
           this.minimapStaticW = w;
           this.minimapStaticH = h;
@@ -9452,16 +9459,16 @@ export class M0Hud {
       if (staticReady && this.minimapStaticCanvas) {
         ctx.drawImage(this.minimapStaticCanvas, 0, 0, w, h);
       } else {
-        drawStaticBackdrop(ctx);
+        drawMinimapStaticBackdrop(ctx, w, h, lanes, isTwinAltar, scale, offsetX, offsetY);
       }
     } else {
-      drawStaticBackdrop(ctx);
+      drawMinimapStaticBackdrop(ctx, w, h, lanes, isTwinAltar, scale, offsetX, offsetY);
     }
 
     if (lanes.length > 1 && isTwinAltar) {
       // Live Central Astral Altar ring/diamond
-      const ax = mapX(TWIN_ALTAR_SPEC.pos.x);
-      const ay = mapY(TWIN_ALTAR_SPEC.pos.y);
+      const ax = offsetX + TWIN_ALTAR_SPEC.pos.x * scale;
+      const ay = offsetY + TWIN_ALTAR_SPEC.pos.y * scale;
       const av = this.currentAltarView;
       const altarColor = !av?.active
         ? '#d6b36a'
@@ -9519,8 +9526,8 @@ export class M0Hud {
         ctx.lineJoin = 'round';
         ctx.beginPath();
         for (let p = 0; p < pts.length; p++) {
-          const px = mapX(pts[p].x);
-          const py = mapY(pts[p].y);
+          const px = offsetX + pts[p].x * scale;
+          const py = offsetY + pts[p].y * scale;
           if (p === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
@@ -9534,8 +9541,8 @@ export class M0Hud {
       ctx.lineJoin = 'round';
       ctx.beginPath();
       for (let p = 0; p < pts.length; p++) {
-        const px = mapX(pts[p].x);
-        const py = mapY(pts[p].y);
+        const px = offsetX + pts[p].x * scale;
+        const py = offsetY + pts[p].y * scale;
         if (p === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
@@ -9579,8 +9586,8 @@ export class M0Hud {
             const p1 = pts[segIdx + 1];
             const wx = p0.x + (p1.x - p0.x) * t;
             const wy = p0.y + (p1.y - p0.y) * t;
-            const cx = mapX(wx);
-            const cy = mapY(wy);
+            const cx = offsetX + wx * scale;
+            const cy = offsetY + wy * scale;
             const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
             const wing = 4.2;
             const spread = 2.38; // ~136 deg back-wings for crisp chevron pointing along ang
@@ -9594,8 +9601,8 @@ export class M0Hud {
       }
 
       // Rift vortex marker at top waypoint (violet) + prep-phase primary-assault halo
-      const rx = mapX(pts[0].x);
-      const ry = mapY(pts[0].y);
+      const rx = offsetX + pts[0].x * scale;
+      const ry = offsetY + pts[0].y * scale;
       if (
         activePrepIntel &&
         lane === activePrepIntel.primaryLane &&
@@ -9629,8 +9636,8 @@ export class M0Hud {
 
     // Prep-phase Night-Beast lair awakening beacon on minimap (W6 / W12 / W18)
     if (activePrepIntel?.beast) {
-      const bx = mapX(activePrepIntel.beast.pos.x);
-      const by = mapY(activePrepIntel.beast.pos.y);
+      const bx = offsetX + activePrepIntel.beast.pos.x * scale;
+      const by = offsetY + activePrepIntel.beast.pos.y * scale;
       ctx.strokeStyle = `rgba(98, 230, 197, ${(0.52 + pulse * 0.38).toFixed(2)})`;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -9664,8 +9671,8 @@ export class M0Hud {
       if (!style || !Number.isFinite(z.pos.x) || !Number.isFinite(z.pos.y)) {
         continue;
       }
-      const zx = mapX(z.pos.x);
-      const zy = mapY(z.pos.y);
+      const zx = offsetX + z.pos.x * scale;
+      const zy = offsetY + z.pos.y * scale;
       const zr = clamp(z.radius * scale, 7, 34);
       const frac = z.totalTicks > 0 ? clamp(z.remainingTicks / z.totalTicks, 0, 1) : 1;
 
@@ -9763,11 +9770,11 @@ export class M0Hud {
       if (u.kind === 'boss' || u.kind === 'beast') {
         majorUnits.push(u);
       } else if (u.team === 'ally') {
-        allyMinionCoords.push(mapX(u.pos.x), mapY(u.pos.y));
+        allyMinionCoords.push(offsetX + u.pos.x * scale, offsetY + u.pos.y * scale);
       } else if (isMinimapPriorityEnemy(u)) {
         priorityEnemies.push(u);
       } else {
-        enemyMinionCoords.push(mapX(u.pos.x), mapY(u.pos.y));
+        enemyMinionCoords.push(offsetX + u.pos.x * scale, offsetY + u.pos.y * scale);
       }
     }
 
@@ -9797,8 +9804,8 @@ export class M0Hud {
         if (!Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
           continue;
         }
-        const mx = mapX(u.pos.x);
-        const my = mapY(u.pos.y);
+        const mx = offsetX + u.pos.x * scale;
+        const my = offsetY + u.pos.y * scale;
         const isMagentaThreat = u.minionArchetype === 'bomber' || u.eliteAffix === 'splitter';
         ctx.fillStyle = isMagentaThreat ? '#f45bff' : '#ffaa3b';
         ctx.strokeStyle = isMagentaThreat ? '#ffe0f7' : '#fff0c2';
@@ -9820,8 +9827,8 @@ export class M0Hud {
         if (!Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
           continue;
         }
-        const mx = mapX(u.pos.x);
-        const my = mapY(u.pos.y);
+        const mx = offsetX + u.pos.x * scale;
+        const my = offsetY + u.pos.y * scale;
         ctx.fillStyle = '#c084fc';
         ctx.strokeStyle = '#f8f0ff';
         ctx.lineWidth = 1.1;
@@ -9846,8 +9853,8 @@ export class M0Hud {
         if (!Number.isFinite(u.pos.x) || !Number.isFinite(u.pos.y)) {
           continue;
         }
-        const mx = mapX(u.pos.x);
-        const my = mapY(u.pos.y);
+        const mx = offsetX + u.pos.x * scale;
+        const my = offsetY + u.pos.y * scale;
         ctx.fillStyle = `rgba(255, 59, 92, ${(0.22 + pulse * 0.24).toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(mx, my, 4.8 + pulse * 2.2, 0, Math.PI * 2);
@@ -9872,8 +9879,8 @@ export class M0Hud {
     }
     for (let i = 0; i < majorUnits.length; i++) {
       const u = majorUnits[i];
-      const mx = mapX(u.pos.x);
-      const my = mapY(u.pos.y);
+      const mx = offsetX + u.pos.x * scale;
+      const my = offsetY + u.pos.y * scale;
       if (u.kind === 'beast') {
         ctx.strokeStyle = `rgba(98, 230, 197, ${(0.85 - pulse * 0.4).toFixed(2)})`;
         ctx.lineWidth = 1.6;
@@ -9912,8 +9919,8 @@ export class M0Hud {
     // Towers (amber dot scaled by HP ratio; crimson breach pulse when lane is leaking)
     for (let i = 0; i < towers.length; i++) {
       const tw = towers[i];
-      const tx = mapX(tw.pos.x);
-      const ty = mapY(tw.pos.y);
+      const tx = offsetX + tw.pos.x * scale;
+      const ty = offsetY + tw.pos.y * scale;
       if (tw.alive) {
         const hpRatio = tw.maxHp > 0 ? clamp(tw.hp / tw.maxHp, 0, 1) : 0;
         const rad = 3.2 + hpRatio * 2.6;
@@ -9990,8 +9997,8 @@ export class M0Hud {
 
     // Beacon (gold square + urgent danger-red expanding pulse ring when struck or <=35% HP)
     if (beacon) {
-      const bx = mapX(beacon.pos.x);
-      const by = mapY(beacon.pos.y);
+      const bx = offsetX + beacon.pos.x * scale;
+      const by = offsetY + beacon.pos.y * scale;
       const beaconRecentHit =
         beacon.alive &&
         view.phase === 'wave' &&
@@ -10020,8 +10027,8 @@ export class M0Hud {
     // Heroes (player hero = bright cyan-white marker with halo; companions show low-HP amber halo & fallen cross)
     for (let i = 0; i < heroes.length; i++) {
       const hr = heroes[i];
-      const hx = mapX(hr.pos.x);
-      const hy = mapY(hr.pos.y);
+      const hx = offsetX + hr.pos.x * scale;
+      const hy = offsetY + hr.pos.y * scale;
       const isPlayerHero = Boolean(hr.isPlayer || hr.id === view.playerHeroId);
       if (!hr.alive) {
         ctx.strokeStyle = isPlayerHero ? '#8cecff' : '#9aa8cc';
@@ -10061,8 +10068,8 @@ export class M0Hud {
             ctx.setLineDash?.([]);
 
             if (this.minimapSkillRangeHasTarget) {
-              const tx = mapX(this.minimapSkillRangeTargetX);
-              const ty = mapY(this.minimapSkillRangeTargetY);
+              const tx = offsetX + this.minimapSkillRangeTargetX * scale;
+              const ty = offsetY + this.minimapSkillRangeTargetY * scale;
               ctx.globalAlpha = 0.36;
               ctx.lineWidth = 1;
               ctx.beginPath();
@@ -10117,8 +10124,8 @@ export class M0Hud {
     for (let i = 0; i < lanes.length; i++) {
       const status = alerts[lanes[i]];
       if (status.urgency === 'safe') continue;
-      const fx = mapX(status.focusPos.x);
-      const fy = mapY(status.focusPos.y);
+      const fx = offsetX + status.focusPos.x * scale;
+      const fy = offsetY + status.focusPos.y * scale;
       const ringR = 5 + pulse * 7;
       ctx.strokeStyle =
         status.urgency === 'critical'
@@ -10134,8 +10141,8 @@ export class M0Hud {
     if (this.minimapPingPos !== null) {
       const pingAge = view.tick - this.minimapPingTick;
       if (this.minimapDragging || (pingAge >= 0 && pingAge <= MINIMAP_PING_TICKS)) {
-        const px = mapX(this.minimapPingPos.x);
-        const py = mapY(this.minimapPingPos.y);
+        const px = offsetX + this.minimapPingPos.x * scale;
+        const py = offsetY + this.minimapPingPos.y * scale;
         const alpha = this.minimapDragging ? 0.92 : clamp(1 - pingAge / MINIMAP_PING_TICKS, 0, 1);
         const ringR = this.minimapDragging ? 6.5 : 5 + (pingAge / MINIMAP_PING_TICKS) * 7;
         ctx.strokeStyle = `rgba(255, 227, 153, ${alpha.toFixed(2)})`;
@@ -10160,10 +10167,10 @@ export class M0Hud {
       const right = clamp(viewport.x + viewport.width, 0, view.mapWidth);
       const top = clamp(viewport.y, 0, view.mapHeight);
       const bottom = clamp(viewport.y + viewport.height, 0, view.mapHeight);
-      const vx = mapX(left);
-      const vy = mapY(top);
-      const vw = Math.max(8, mapX(right) - vx);
-      const vh = Math.max(8, mapY(bottom) - vy);
+      const vx = offsetX + left * scale;
+      const vy = offsetY + top * scale;
+      const vw = Math.max(8, offsetX + right * scale - vx);
+      const vh = Math.max(8, offsetY + bottom * scale - vy);
       ctx.strokeStyle = this.minimapDragging ? '#ffe399' : 'rgba(255, 243, 209, 0.58)';
       ctx.lineWidth = this.minimapDragging ? 1.6 : 1.1;
       ctx.strokeRect(vx, vy, vw, vh);

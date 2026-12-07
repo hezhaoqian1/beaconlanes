@@ -42,6 +42,8 @@ import {
   evaluateLaneAlertsScratch,
 } from './laneAlerts.ts';
 import {
+  computeMinimapProjection,
+  drawMinimapStaticBackdrop,
   isSkillBlockedByRoot,
   M0Hud,
   type M0HudCallbacks,
@@ -1026,7 +1028,9 @@ describe('M0Hud Skill Bar CC/Fallen Fix & Player Status Capsule Strip', () => {
       expect(css).not.toMatch(/backdrop-filter/i);
       expect(css).toContain('.bl-hud-player-statuses');
       expect(css).toMatch(/\.bl-hud-player-statuses\s*\{[^}]*bottom:\s*108px/);
-      expect(css).toMatch(/\.bl-hud-player-statuses\.has-item-passives\s*\{[^}]*bottom:\s*134px/);
+      expect(css).toMatch(
+        /\.bl-hud-player-statuses\.has-item-passives\s*\{[^}]*transform:\s*translateX\(-50%\)\s*translateY\(-26px\)/,
+      );
       expect(css).toContain('.is-guide-pulse:not(.is-cc-locked):not(.is-fallen)');
 
       // Positive buff capsule classes must never use danger red (#ff3b5c / 255, 59, 92)
@@ -4205,6 +4209,63 @@ describe('M0Hud Quality Audit Regressions (repro-first)', () => {
       expect(emitted).toEqual([{ towerId: leftOuter.id, kind: 'inspect' }]);
       hud.destroy();
       expect(emitted).toEqual([{ towerId: leftOuter.id, kind: 'inspect' }, null]);
+    });
+  });
+
+  it('[Audit12 Bug3.2 & Bug3.3] lifts player status strip via compositor-only transform (no transition: bottom) and hoists minimap static backdrop helper off drawMinimap', () => {
+    const skills = buildHeroSkillSpecs('windplume');
+    withFakeDom(({ head, body }) => {
+      const hud = createTestHud(body, skills);
+
+      // 1. Bug 3.2: .bl-hud-player-statuses uses compositor-only transform lift instead of layout-reflow transition: bottom
+      const css = head.findFirst((el) => el.id === 'bl-m0-hud-styles')!.textContent;
+      const baseRule = css.match(/\.bl-hud-player-statuses\s*\{[^}]*\}/)?.[0] ?? '';
+      const liftRule = css.match(/\.bl-hud-player-statuses\.has-item-passives\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(baseRule).not.toMatch(/transition\s*:[^;]*bottom/i);
+      expect(baseRule).toMatch(/transition\s*:\s*transform\s+120ms\s+ease/i);
+      expect(liftRule).not.toMatch(/\bbottom\s*:/i);
+      expect(liftRule).toMatch(/transform\s*:\s*translateX\(-50%\)\s*translateY\(-26px\)/i);
+
+      // 2. Bug 3.3: drawMinimap delegates static backdrop drawing to hoisted module helper (no per-redraw closures)
+      const proj = computeMinimapProjection(164, 224, 1200, 1800);
+      const strokes: string[] = [];
+      const fills: string[] = [];
+      let fillStyle = '';
+      let strokeStyle = '';
+      const mockCtx = {
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: string) {
+          fillStyle = v;
+        },
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: string) {
+          strokeStyle = v;
+        },
+        lineWidth: 1,
+        fillRect: () => fills.push(fillStyle),
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        stroke: () => strokes.push(strokeStyle),
+        fill: () => fills.push(fillStyle),
+      } as unknown as CanvasRenderingContext2D;
+      drawMinimapStaticBackdrop(mockCtx, 164, 224, ['left', 'right'], true, proj.scale, proj.offsetX, proj.offsetY);
+      expect(fills).toContain('#090e20');
+      expect(fills).toContain('#9c5cff');
+      expect(strokes).toContain('rgba(54, 94, 112, 0.42)');
+      expect(strokes).toContain('rgba(130, 96, 198, 0.35)');
+      const drawMinimapSource = String(
+        (M0Hud.prototype as unknown as Record<string, unknown>).drawMinimap,
+      );
+      expect(drawMinimapSource).not.toMatch(/\bdrawStaticBackdrop\s*=/);
+      expect(drawMinimapSource).not.toMatch(/\bmapX\s*=/);
+
+      hud.destroy();
     });
   });
 });
