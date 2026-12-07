@@ -227,7 +227,7 @@ export function buildBotSkillCastCommand(
   }
   if (skillMeta?.id === 'windplume_w') {
     const awayX = player.pos.x - target.pos.x;
-    const awayY = player.pos.y - target.pos.y;
+    const awayY = Math.max(90, player.pos.y - target.pos.y);
     const awayLen = Math.hypot(awayX, awayY);
     const dirX = awayLen > 1e-4 ? awayX / awayLen : 0;
     const dirY = awayLen > 1e-4 ? awayY / awayLen : 1;
@@ -752,7 +752,27 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           const d = Math.hypot(dx, dy);
           const hpRatio = player.hp / Math.max(1, player.maxHp);
           const lowHp = hpRatio < 0.35;
+          const cds = player.skillCooldownTicks;
+          const ranks = player.skillRanks;
+          const heroDef = player.heroId ? HERO_MAP[player.heroId as CanonicalHeroId] : undefined;
+          const skillQ = heroDef?.skills.Q;
+          const skillW = heroDef?.skills.W;
+          const skillE = heroDef?.skills.E;
+          const skillR = heroDef?.skills.R;
+          const windplumeEmergencyPeelW =
+            skillW?.id === 'windplume_w' &&
+            lowHp &&
+            (cds?.W ?? 0) === 0 &&
+            player.mana >= 50 &&
+            !player.statuses.some(
+              (s) =>
+                (s.kind === 'root' || s.kind === 'stun' || s.kind === 'silence') &&
+                s.remainingTicks > 0,
+            );
           if (lowHp && d < 220 && player.attackRange > 130) {
+            if (windplumeEmergencyPeelW) {
+              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+            }
             world.enqueueCommand({
               type: 'move',
               heroId: player.id,
@@ -763,13 +783,6 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           } else {
             world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: 0, y: 0 } });
             world.enqueueCommand({ type: 'basic_attack', heroId: player.id, targetId: target.id });
-            const cds = player.skillCooldownTicks;
-            const ranks = player.skillRanks;
-            const heroDef = player.heroId ? HERO_MAP[player.heroId as CanonicalHeroId] : undefined;
-            const skillQ = heroDef?.skills.Q;
-            const skillW = heroDef?.skills.W;
-            const skillE = heroDef?.skills.E;
-            const skillR = heroDef?.skills.R;
             const shouldCastW =
               skillW?.targetType === 'ally_or_tower'
                 ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
@@ -804,7 +817,11 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
               player.mana >= ironwallWCost;
             const blockIronwallUnshieldedLowHpQ =
               skillQ?.id === 'ironwall_q' && lowHp && player.shield <= 0;
-            if (nightswallowEmergencyRetreatW || ironwallEmergencyShieldW) {
+            if (
+              nightswallowEmergencyRetreatW ||
+              ironwallEmergencyShieldW ||
+              windplumeEmergencyPeelW
+            ) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
             } else if (
               (cds?.Q ?? 0) === 0 &&

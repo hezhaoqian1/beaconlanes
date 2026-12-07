@@ -522,4 +522,80 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(lowQBeforeReadyW).toBe(0);
     expect(lowQUnshielded).toBe(0);
   }, 35000);
+
+  it('peels windplume_w strictly southward even against leaked south enemies and fires it immediately during low-HP kiting ahead of Q', () => {
+    const wpW = HERO_MAP.windplume.skills.W;
+    const player = { id: 10, pos: { x: 600, y: 860 }, hp: 150, maxHp: 570 };
+    const enemyNorth = { id: 99, pos: { x: 600, y: 740 } };
+    const enemySouth = { id: 100, pos: { x: 600, y: 920 } };
+
+    // 1. Unit contract: south-safe disengage even when enemy leaked south of Windplume
+    const peelFromNorth = buildBotSkillCastCommand(player, enemyNorth, 'W', wpW);
+    expect(peelFromNorth.targetId).toBeUndefined();
+    expect(peelFromNorth.targetPos!.y).toBeGreaterThan(player.pos.y + 120);
+
+    const peelFromSouth = buildBotSkillCastCommand(player, enemySouth, 'W', wpW);
+    expect(peelFromSouth.targetId).toBeUndefined();
+    expect(peelFromSouth.targetPos!.y).toBeGreaterThan(player.pos.y + 120);
+
+    // 2. E2E Wave 1-12 balanced_lanes match: reproduces & guards against northward W dashes, kite-blocked W, and Q stealing low-HP W
+    const wpPreset = BALANCE_PRESETS.find((p) => p.id === 'balanced_lanes')!;
+    let lowWCasts = 0;
+    let northwardWCasts = 0;
+    let lowQBeforeW = 0;
+    let kiteBlockedW = 0;
+    const wCastTicks = new Set<number>();
+
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      const v = this.getReadOnlyWorldView();
+      const p = v.units.find((u) => u.id === v.playerHeroId);
+      if (p && 'heroId' in cmd && cmd.heroId === p.id) {
+        const low = p.hp / Math.max(1, p.maxHp) < 0.35;
+        const isCcBlocked = p.statuses.some(
+          (s) =>
+            (s.kind === 'root' || s.kind === 'stun' || s.kind === 'silence') &&
+            s.remainingTicks > 0,
+        );
+        const wReady = (p.skillCooldownTicks?.W ?? 0) === 0 && p.mana >= 50 && !isCcBlocked;
+        if (cmd.type === 'cast_skill' && cmd.slot === 'W') {
+          wCastTicks.add(v.tick);
+          if (low) lowWCasts += 1;
+          if (cmd.targetPos && cmd.targetPos.y <= p.pos.y) {
+            northwardWCasts += 1;
+          }
+        } else if (cmd.type === 'cast_skill' && cmd.slot === 'Q' && low && wReady) {
+          lowQBeforeW += 1;
+        } else if (
+          cmd.type === 'move' &&
+          low &&
+          cmd.dir.y > 0 &&
+          wReady &&
+          !wCastTicks.has(v.tick) &&
+          v.units.some(
+            (u) =>
+              u.alive &&
+              u.team === 'enemy' &&
+              Math.hypot(u.pos.x - p.pos.x, u.pos.y - p.pos.y) < 220,
+          )
+        ) {
+          kiteBlockedW += 1;
+        }
+      }
+      return origEnqueue.call(this, cmd);
+    });
+    try {
+      runHeadlessMatch({ preset: wpPreset, seed: 20261128, maxWaves: 12 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(lowWCasts).toBeGreaterThan(0);
+    expect(northwardWCasts).toBe(0);
+    expect(lowQBeforeW).toBe(0);
+    expect(kiteBlockedW).toBe(0);
+  }, 35000);
 });
