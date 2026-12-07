@@ -307,6 +307,26 @@ function hasDamagedAllyOrTowerInRange(
   return false;
 }
 
+function hasEnemyWithinRange(
+  units: readonly UnitState[],
+  origin: UnitState['pos'],
+  range: number,
+): boolean {
+  const rangeSq = range * range;
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u.alive || u.team !== 'enemy') {
+      continue;
+    }
+    const dx = u.pos.x - origin.x;
+    const dy = u.pos.y - origin.y;
+    if (dx * dx + dy * dy < rangeSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasCriticalAllyHero(units: readonly UnitState[], hpRatioThreshold = 0.45): boolean {
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
@@ -769,6 +789,48 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
                 (s.kind === 'root' || s.kind === 'stun' || s.kind === 'silence') &&
                 s.remainingTicks > 0,
             );
+          const lanternkeeperCcFree =
+            (skillR?.id === 'lanternkeeper_r' || skillW?.id === 'lanternkeeper_w') &&
+            !player.statuses.some(
+              (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
+            );
+          const lanternkeeperRCost =
+            skillR?.id === 'lanternkeeper_r'
+              ? (skillR.manaCost[
+                  Math.min(skillR.manaCost.length - 1, Math.max(0, (ranks?.R ?? 1) - 1))
+                ] ?? 125)
+              : 125;
+          const lanternkeeperWCost =
+            skillW?.id === 'lanternkeeper_w'
+              ? (skillW.manaCost[
+                  Math.min(skillW.manaCost.length - 1, Math.max(0, (ranks?.W ?? 1) - 1))
+                ] ?? 76)
+              : 76;
+          const lanternkeeperEmergencyR =
+            skillR?.id === 'lanternkeeper_r' &&
+            lowHp &&
+            (ranks?.R ?? 0) > 0 &&
+            (cds?.R ?? 0) === 0 &&
+            player.mana >= lanternkeeperRCost &&
+            lanternkeeperCcFree;
+          const lanternkeeperEmergencyW =
+            skillW?.id === 'lanternkeeper_w' &&
+            lowHp &&
+            (cds?.W ?? 0) === 0 &&
+            player.mana >= lanternkeeperWCost &&
+            lanternkeeperCcFree;
+          let castLanternkeeperEmergency = false;
+          if (
+            (lanternkeeperEmergencyR || lanternkeeperEmergencyW) &&
+            (d < 220 || hasEnemyWithinRange(v.units, player.pos, 220))
+          ) {
+            world.enqueueCommand(
+              lanternkeeperEmergencyR
+                ? buildBotSkillCastCommand(player, target, 'R', skillR)
+                : buildBotSkillCastCommand(player, target, 'W', skillW),
+            );
+            castLanternkeeperEmergency = true;
+          }
           if (lowHp && d < 220 && player.attackRange > 130) {
             if (windplumeEmergencyPeelW) {
               world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
@@ -783,58 +845,67 @@ export function runHeadlessMatch(options: HeadlessMatchOptions): HeadlessMatchRe
           } else {
             world.enqueueCommand({ type: 'move', heroId: player.id, dir: { x: 0, y: 0 } });
             world.enqueueCommand({ type: 'basic_attack', heroId: player.id, targetId: target.id });
-            const shouldCastW =
-              skillW?.targetType === 'ally_or_tower'
-                ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
-                : skillW?.id === 'starspark_w' || skillW?.id === 'wayweaver_w'
-                  ? player.mana >= 75
-                  : skillW?.id === 'nightswallow_w'
-                    ? lowHp || hpRatio >= 0.5
-                    : lowHp;
-            const shouldCastR =
-              skillR?.id === 'lanternkeeper_r'
-                ? lowHp ||
-                  hasCriticalAllyHero(v.units, 0.45) ||
-                  target.kind === 'boss'
-                : target.kind === 'boss' ||
-                  target.kind === 'beast' ||
-                  target.minionArchetype === 'elite';
-            const nightswallowEmergencyRetreatW =
-              skillW?.id === 'nightswallow_w' &&
-              lowHp &&
-              (cds?.W ?? 0) === 0 &&
-              player.mana >= 45;
-            const ironwallWCost =
-              skillW?.id === 'ironwall_w'
-                ? (skillW.manaCost[
-                    Math.min(skillW.manaCost.length - 1, Math.max(0, (ranks?.W ?? 1) - 1))
-                  ] ?? 65)
-                : 65;
-            const ironwallEmergencyShieldW =
-              skillW?.id === 'ironwall_w' &&
-              lowHp &&
-              (cds?.W ?? 0) === 0 &&
-              player.mana >= ironwallWCost;
-            const blockIronwallUnshieldedLowHpQ =
-              skillQ?.id === 'ironwall_q' && lowHp && player.shield <= 0;
-            if (
-              nightswallowEmergencyRetreatW ||
-              ironwallEmergencyShieldW ||
-              windplumeEmergencyPeelW
-            ) {
-              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
-            } else if (
-              (cds?.Q ?? 0) === 0 &&
-              player.mana >= 55 &&
-              !blockIronwallUnshieldedLowHpQ
-            ) {
-              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
-            } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
-              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
-            } else if ((cds?.E ?? 0) === 0 && player.mana >= 60 && (ranks?.E ?? 0) > 0) {
-              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'E', skillE));
-            } else if ((cds?.R ?? 0) === 0 && player.mana >= 100 && (ranks?.R ?? 0) > 0 && shouldCastR) {
-              world.enqueueCommand(buildBotSkillCastCommand(player, target, 'R', skillR));
+            if (castLanternkeeperEmergency) {
+              // Emergency R/W already enqueued this tick; skip redundant skill cast
+            } else {
+              const shouldCastW =
+                skillW?.targetType === 'ally_or_tower'
+                  ? lowHp || hasDamagedAllyOrTowerInRange(v.units, player.pos, skillW.range, 0.85)
+                  : skillW?.id === 'starspark_w' || skillW?.id === 'wayweaver_w'
+                    ? player.mana >= 75
+                    : skillW?.id === 'nightswallow_w'
+                      ? lowHp || hpRatio >= 0.5
+                      : lowHp;
+              const shouldCastR =
+                skillR?.id === 'lanternkeeper_r'
+                  ? lowHp ||
+                    hasCriticalAllyHero(v.units, 0.45) ||
+                    target.kind === 'boss'
+                  : target.kind === 'boss' ||
+                    target.kind === 'beast' ||
+                    target.minionArchetype === 'elite';
+              const nightswallowEmergencyRetreatW =
+                skillW?.id === 'nightswallow_w' &&
+                lowHp &&
+                (cds?.W ?? 0) === 0 &&
+                player.mana >= 45;
+              const ironwallWCost =
+                skillW?.id === 'ironwall_w'
+                  ? (skillW.manaCost[
+                      Math.min(skillW.manaCost.length - 1, Math.max(0, (ranks?.W ?? 1) - 1))
+                    ] ?? 65)
+                  : 65;
+              const ironwallEmergencyShieldW =
+                skillW?.id === 'ironwall_w' &&
+                lowHp &&
+                (cds?.W ?? 0) === 0 &&
+                player.mana >= ironwallWCost;
+              const blockIronwallUnshieldedLowHpQ =
+                skillQ?.id === 'ironwall_q' && lowHp && player.shield <= 0;
+              if (
+                nightswallowEmergencyRetreatW ||
+                ironwallEmergencyShieldW ||
+                windplumeEmergencyPeelW
+              ) {
+                world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+              } else if (
+                (cds?.Q ?? 0) === 0 &&
+                player.mana >= 55 &&
+                !blockIronwallUnshieldedLowHpQ
+              ) {
+                world.enqueueCommand(buildBotSkillCastCommand(player, target, 'Q', skillQ));
+              } else if ((cds?.W ?? 0) === 0 && player.mana >= 60 && shouldCastW) {
+                world.enqueueCommand(buildBotSkillCastCommand(player, target, 'W', skillW));
+              } else if ((cds?.E ?? 0) === 0 && player.mana >= 60 && (ranks?.E ?? 0) > 0) {
+                world.enqueueCommand(buildBotSkillCastCommand(player, target, 'E', skillE));
+              } else if (
+                (cds?.R ?? 0) === 0 &&
+                player.mana >= 100 &&
+                (ranks?.R ?? 0) > 0 &&
+                shouldCastR
+              ) {
+                world.enqueueCommand(buildBotSkillCastCommand(player, target, 'R', skillR));
+              }
             }
           }
         }

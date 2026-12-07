@@ -598,4 +598,68 @@ describe('M1.5c Headless Balance Simulator CLI (tools/sim/balanceCli.ts)', () =>
     expect(lowQBeforeW).toBe(0);
     expect(kiteBlockedW).toBe(0);
   }, 35000);
+
+  it('casts lanternkeeper_r invuln and lanternkeeper_w shield during low-HP kiting instead of deadlocking at <35% HP', () => {
+    const lkPreset = ALL_HERO_PRESETS.find((p) => p.id === 'main_lanternkeeper')!;
+    const rCosts = HERO_MAP.lanternkeeper.skills.R.manaCost;
+    const wCosts = HERO_MAP.lanternkeeper.skills.W.manaCost;
+    let lowWCasts = 0;
+    let lowRCasts = 0;
+    let kiteBlockedR = 0;
+    let kiteBlockedW = 0;
+    const defensiveCastTicks = new Set<number>();
+
+    const origEnqueue = SimWorld.prototype.enqueueCommand;
+    const spy = vi.spyOn(SimWorld.prototype, 'enqueueCommand').mockImplementation(function (
+      this: SimWorld,
+      cmd: SimCommand,
+    ) {
+      const v = this.getReadOnlyWorldView();
+      const p = v.units.find((u) => u.id === v.playerHeroId);
+      if (p && 'heroId' in cmd && cmd.heroId === p.id) {
+        const low = p.hp / Math.max(1, p.maxHp) < 0.35;
+        const ccLocked = p.statuses.some(
+          (s) => (s.kind === 'stun' || s.kind === 'silence') && s.remainingTicks > 0,
+        );
+        const rRank = p.skillRanks?.R ?? 0;
+        const rCost = rCosts[Math.min(rCosts.length - 1, Math.max(0, rRank - 1))] ?? 125;
+        const wRank = p.skillRanks?.W ?? 1;
+        const wCost = wCosts[Math.min(wCosts.length - 1, Math.max(0, wRank - 1))] ?? 76;
+        const rReady = rRank > 0 && (p.skillCooldownTicks?.R ?? 0) === 0 && p.mana >= rCost && !ccLocked;
+        const wReady = (p.skillCooldownTicks?.W ?? 0) === 0 && p.mana >= wCost && !ccLocked;
+        if (cmd.type === 'cast_skill' && (cmd.slot === 'R' || cmd.slot === 'W')) {
+          defensiveCastTicks.add(v.tick);
+          if (low) {
+            if (cmd.slot === 'R') lowRCasts += 1;
+            else lowWCasts += 1;
+          }
+        } else if (
+          cmd.type === 'move' &&
+          low &&
+          cmd.dir.y > 0 &&
+          !defensiveCastTicks.has(v.tick) &&
+          v.units.some(
+            (u) =>
+              u.alive &&
+              u.team === 'enemy' &&
+              Math.hypot(u.pos.x - p.pos.x, u.pos.y - p.pos.y) < 220,
+          )
+        ) {
+          if (rReady) kiteBlockedR += 1;
+          else if (wReady) kiteBlockedW += 1;
+        }
+      }
+      return origEnqueue.call(this, cmd);
+    });
+    try {
+      runHeadlessMatch({ preset: lkPreset, seed: 20261128, maxWaves: 10 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(lowWCasts).toBeGreaterThan(0);
+    expect(lowRCasts).toBeGreaterThan(0);
+    expect(kiteBlockedR).toBe(0);
+    expect(kiteBlockedW).toBe(0);
+  }, 45000);
 });
