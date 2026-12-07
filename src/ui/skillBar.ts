@@ -1,5 +1,12 @@
 import { getHeroDefinition, getSkillRankIndex } from '../data/heroes';
-import type { HeroDefinition, HeroId, SkillDefinition, SkillSlot } from '../data/types';
+import type {
+  HeroDefinition,
+  HeroId,
+  HeroRole,
+  SkillDefinition,
+  SkillSlot,
+  SkillTargetType,
+} from '../data/types';
 import {
   SIM_TICK_RATE,
   type SimWorldView,
@@ -263,6 +270,14 @@ export interface HeroHudSnapshots {
   readonly itemPassives?: ItemPassivesHudSnapshot;
 }
 
+export type SkillBlockedReason =
+  | 'dead'
+  | 'locked'
+  | 'control'
+  | 'root'
+  | 'cooldown'
+  | 'oom';
+
 export interface SkillSlotViewModel {
   readonly slot: SkillSlot;
   readonly keyLabel: 'Q' | 'F' | 'E' | 'R';
@@ -275,6 +290,12 @@ export interface SkillSlotViewModel {
   readonly cooldownSeconds: number;
   readonly maxCooldownSeconds: number;
   readonly activeBuffSeconds: number;
+  readonly activeBuffMaxSeconds?: number;
+  readonly freeRecast?: boolean;
+  readonly blockedReason: SkillBlockedReason | null;
+  readonly ready: boolean;
+  readonly castShapeTag?: string;
+  readonly rangeLabel?: string;
 }
 
 export type SkillFormulaKind = 'damage' | 'shield' | 'heal' | 'percent_hp' | 'utility';
@@ -379,6 +400,112 @@ export const SKILL_KEY_LABEL: Readonly<Record<SkillSlot, 'Q' | 'F' | 'E' | 'R'>>
   E: 'E',
   R: 'R',
 });
+
+const ALL_HERO_ROLES: readonly HeroRole[] = [
+  'tank',
+  'fighter',
+  'assassin',
+  'mage',
+  'marksman',
+  'support',
+];
+
+const SKILLBAR_ROLE_LABELS: Readonly<Record<HeroRole, string>> = Object.freeze({
+  tank: '坦克',
+  fighter: '战士',
+  assassin: '刺客',
+  mage: '法师',
+  marksman: '射手',
+  support: '辅助',
+});
+
+const ROOT_BLOCKED_MOBILITY_SKILL_IDS: ReadonlySet<string> = new Set([
+  'ironwall_q',
+  'tidebreaker_q',
+  'windplume_w',
+  'nightswallow_w',
+]);
+
+const CONE_CAST_SKILL_IDS: ReadonlySet<string> = new Set([
+  'windplume_q',
+  'duskbell_q',
+]);
+
+const TARGET_TYPE_TOOLTIP_LABELS: Readonly<Record<SkillTargetType, string>> = Object.freeze({
+  direction: '方向',
+  point: '落点',
+  self: '自身',
+  enemy_unit: '锁敌',
+  ally_or_tower: '友军/塔',
+});
+
+function hasActiveHeroStatus(
+  hero: Pick<UnitState, 'statuses'>,
+  kind: 'stun' | 'silence' | 'root',
+): boolean {
+  if (!Array.isArray(hero.statuses)) {
+    return false;
+  }
+  for (let i = 0; i < hero.statuses.length; i += 1) {
+    const st = hero.statuses[i];
+    if (st && st.kind === kind && Number.isFinite(st.remainingTicks) && st.remainingTicks > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSkillBlockedByRoot(def: SkillDefinition, isFreeQ2: boolean): boolean {
+  if (def.id === 'tidebreaker_q' && isFreeQ2) {
+    return false;
+  }
+  return ROOT_BLOCKED_MOBILITY_SKILL_IDS.has(def.id);
+}
+
+function resolveSkillCastShapeTag(def: SkillDefinition, isFreeQ2: boolean): string {
+  if (def.id === 'tidebreaker_q' && isFreeQ2) {
+    return '自身';
+  }
+  if (ROOT_BLOCKED_MOBILITY_SKILL_IDS.has(def.id)) {
+    return '突进';
+  }
+  if (CONE_CAST_SKILL_IDS.has(def.id)) {
+    return '扇形';
+  }
+  switch (def.targetType) {
+    case 'direction':
+      return '方向';
+    case 'point':
+      return '落点';
+    case 'self':
+      return '自身';
+    case 'enemy_unit':
+      return '锁敌';
+    case 'ally_or_tower':
+      return '护友';
+    default:
+      return '技能';
+  }
+}
+
+function resolveSkillRangeLabel(def: SkillDefinition, isFreeQ2: boolean): string {
+  if (def.id === 'tidebreaker_q' && isFreeQ2) {
+    return `自身 · ${TIDEBREAKER_Q2_RADIUS}码`;
+  }
+  const shapeLabel = TARGET_TYPE_TOOLTIP_LABELS[def.targetType] ?? '技能';
+  if (def.id === 'lanternkeeper_r') {
+    return `${shapeLabel} · 全图`;
+  }
+  const safeRange = finiteNonNegative(def.range, 0);
+  if (safeRange > 0) {
+    return `${shapeLabel} · ${Math.round(safeRange)}码`;
+  }
+  const safeRadius = finiteNonNegative(def.radius, 0);
+  if (safeRadius > 0) {
+    return `${shapeLabel} · ${Math.round(safeRadius)}码`;
+  }
+  return shapeLabel;
+}
 
 function finiteNonNegative(val: number | undefined, fallback = 0): number {
   return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : fallback;
@@ -942,6 +1069,9 @@ export function formatSkillFormula(
         );
         noteParts.push(`护塔约 ${towerShield}`);
       }
+      if (def.id === 'lanternkeeper_e') {
+        noteParts.push(`每跳约 ${Math.round(rawSubtotal / LANTERNKEEPER_E_TOTAL_PULSES)}`);
+      }
       if (def.id === 'lanternkeeper_r') {
         const durSec = formatFormulaNumber(
           (LANTERNKEEPER_R_DURATION_TICKS[rankIdx] ?? LANTERNKEEPER_R_DURATION_TICKS[0]!) /
@@ -980,6 +1110,17 @@ export function formatSkillFormula(
       }
       if (tbMods.extraFlat > 0) {
         noteParts.push(`含蓄伤 +${Math.round(tbMods.extraFlat)}`);
+        if (def.id === 'tidebreaker_w') {
+          const healRatio =
+            TIDEBREAKER_W_HEAL_RATIO_BY_RANK[
+              Math.min(rankIdx, TIDEBREAKER_W_HEAL_RATIO_BY_RANK.length - 1)
+            ] ?? 1;
+          const expectedHeal = Math.round(tbMods.extraFlat * healRatio * emberHeroMult);
+          const emberTag = hasEmberBlessing
+            ? `(含祝祷+${formatPercentRatio(EMBER_BLESSING_HEAL_SHIELD_BONUS)})`
+            : '';
+          noteParts.push(`预计回血约 ${expectedHeal}${emberTag}`);
+        }
       }
       if (tbMods.passiveBonusPct > 0 && tbMods.ultBonusPct > 0) {
         noteParts.push(`含逆潮 +${tbMods.passiveBonusPct}% & 残血 +${tbMods.ultBonusPct}%`);
@@ -1304,13 +1445,18 @@ export function buildSkillBarViewModel(
   const duskbell = heroDef.id === 'duskbell' ? snaps.duskbell : undefined;
   const wayweaver = heroDef.id === 'wayweaver' ? snaps.wayweaver : undefined;
 
+  const isAlive = Boolean(hero.alive);
+  const hasHardControl =
+    hasActiveHeroStatus(hero, 'stun') || hasActiveHeroStatus(hero, 'silence');
+  const hasRoot = hasActiveHeroStatus(hero, 'root');
+
   const slots: SkillSlotViewModel[] = SLOTS.map((slot) => {
     const def = heroDef.skills[slot];
     const rankIdx = getSkillRankIndex(slot, level);
     const unlocked = rankIdx >= 0;
     const rank = unlocked ? rankIdx + 1 : 0;
     const isFreeQ2 =
-      Boolean(hero.alive) &&
+      isAlive &&
       heroDef.id === 'tidebreaker' &&
       slot === 'Q' &&
       Boolean(tidebreaker?.q2Ready);
@@ -1323,41 +1469,92 @@ export function buildSkillBarViewModel(
     const maxCooldownSeconds = Math.max(0.01, computeEffectiveCooldown(baseCd, cdr));
     const cdTicks = finiteNonNegative(cooldowns[slot], 0);
     const cooldownSeconds = cdTicks / SIM_TICK_RATE;
+    const hasEnoughMana = safeMana >= manaCost;
+    const blockedByRoot = hasRoot && isSkillBlockedByRoot(def, isFreeQ2);
+    const blockedReason: SkillBlockedReason | null = !isAlive
+      ? 'dead'
+      : !unlocked
+        ? 'locked'
+        : hasHardControl
+          ? 'control'
+          : blockedByRoot
+            ? 'root'
+            : cooldownSeconds > 0
+              ? 'cooldown'
+              : !hasEnoughMana
+                ? 'oom'
+                : null;
+    const ready = blockedReason === null;
 
     let activeBuffSeconds = 0;
+    let activeBuffMaxSeconds = 0;
+    const rankDurationFallback = unlocked
+      ? finiteNonNegative(def.duration?.[rankIdx], 0)
+      : finiteNonNegative(def.duration?.[0], 0);
     if (windplume) {
-      if (slot === 'W') activeBuffSeconds = finiteNonNegative(windplume.wRangeBuffRemainingSeconds);
-      if (slot === 'E') activeBuffSeconds = finiteNonNegative(windplume.eBuffRemainingSeconds);
+      if (slot === 'W') {
+        activeBuffSeconds = finiteNonNegative(windplume.wRangeBuffRemainingSeconds);
+        activeBuffMaxSeconds = WINDPLUME_W_RANGE_BUFF_TICKS / SIM_TICK_RATE;
+      }
+      if (slot === 'E') {
+        activeBuffSeconds = finiteNonNegative(windplume.eBuffRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 6;
+      }
       if (slot === 'R' && windplume.activeTailwinds > 0) {
         activeBuffSeconds = Math.max(
           0.1,
           finiteNonNegative(windplume.tailwindRemainingSeconds, 1),
         );
+        activeBuffMaxSeconds = WINDPLUME_R_TAILWIND_TICKS / SIM_TICK_RATE;
       }
     } else if (ironwall) {
-      if (slot === 'W') activeBuffSeconds = finiteNonNegative(ironwall.wFortifyRemainingSeconds);
-      if (slot === 'E') activeBuffSeconds = finiteNonNegative(ironwall.tauntRemainingSeconds);
+      if (slot === 'W') {
+        activeBuffSeconds = finiteNonNegative(ironwall.wFortifyRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 3.5;
+      }
+      if (slot === 'E') {
+        activeBuffSeconds = finiteNonNegative(ironwall.tauntRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 2.8;
+      }
       if (slot === 'R' && ironwall.activeSealRings > 0) {
         activeBuffSeconds = Math.max(
           0.1,
           finiteNonNegative(ironwall.sealRingRemainingSeconds, 1),
         );
+        activeBuffMaxSeconds =
+          finiteNonNegative(ironwall.sealRingTotalDurationSeconds, 0) ||
+          rankDurationFallback ||
+          3.8;
       }
     } else if (tidebreaker) {
-      if (slot === 'Q' && Boolean(hero.alive) && tidebreaker.q2Ready) {
+      if (slot === 'Q' && isAlive && tidebreaker.q2Ready) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(tidebreaker.q2RemainingSeconds));
+        activeBuffMaxSeconds = rankDurationFallback || 3;
       }
-      if (slot === 'W') activeBuffSeconds = finiteNonNegative(tidebreaker.stanceRemainingSeconds);
+      if (slot === 'W') {
+        activeBuffSeconds = finiteNonNegative(tidebreaker.stanceRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 1.5;
+      }
     } else if (nightswallow) {
-      if (slot === 'W') activeBuffSeconds = finiteNonNegative(nightswallow.wBuffRemainingSeconds);
-      if (slot === 'E') activeBuffSeconds = finiteNonNegative(nightswallow.eVeilRemainingSeconds);
-      if (slot === 'R') activeBuffSeconds = finiteNonNegative(nightswallow.rEscapeRemainingSeconds);
+      if (slot === 'W') {
+        activeBuffSeconds = finiteNonNegative(nightswallow.wBuffRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 2.5;
+      }
+      if (slot === 'E') {
+        activeBuffSeconds = finiteNonNegative(nightswallow.eVeilRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 1.5;
+      }
+      if (slot === 'R') {
+        activeBuffSeconds = finiteNonNegative(nightswallow.rEscapeRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 2.5;
+      }
     } else if (starspark) {
       if (slot === 'W' && starspark.activeTrailCount > 0) {
         activeBuffSeconds = Math.max(
           0.1,
           finiteNonNegative(starspark.activeTrailRemainingSeconds, 1),
         );
+        activeBuffMaxSeconds = STARSPARK_W_DURATION_TICKS / SIM_TICK_RATE;
       }
       if (slot === 'R') {
         if (starspark.pendingMeteorCount > 0) {
@@ -1365,40 +1562,64 @@ export function buildSkillBarViewModel(
             0.1,
             finiteNonNegative(starspark.activeMeteorCountdownSeconds, 1),
           );
+          activeBuffMaxSeconds = STARSPARK_R_DELAY_TICKS / SIM_TICK_RATE;
         } else if (starspark.activeCraterCount > 0) {
           activeBuffSeconds = Math.max(
             0.1,
             finiteNonNegative(starspark.activeCraterRemainingSeconds, 1),
           );
+          activeBuffMaxSeconds = STARSPARK_R_CRATER_DURATION_TICKS / SIM_TICK_RATE;
         }
       }
     } else if (lanternkeeper) {
       if (slot === 'W') {
         activeBuffSeconds = finiteNonNegative(lanternkeeper.wShieldRemainingSeconds);
+        activeBuffMaxSeconds = LANTERNKEEPER_W_DURATION_TICKS / SIM_TICK_RATE;
       }
       if (slot === 'E' && lanternkeeper.activePathCount > 0) {
         activeBuffSeconds = Math.max(
           0.1,
           finiteNonNegative(lanternkeeper.activePathRemainingSeconds, 1),
         );
+        activeBuffMaxSeconds = LANTERNKEEPER_E_DURATION_TICKS / SIM_TICK_RATE;
       }
       if (slot === 'R' && lanternkeeper.eternalInvulnActiveCount > 0) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(lanternkeeper.eternalRemainingSeconds, 1));
+        activeBuffMaxSeconds =
+          finiteNonNegative(lanternkeeper.eternalTotalDurationSeconds, 0) ||
+          (LANTERNKEEPER_R_DURATION_TICKS[Math.max(0, rankIdx)] ??
+            LANTERNKEEPER_R_DURATION_TICKS[0]!) /
+            SIM_TICK_RATE;
       }
     } else if (duskbell) {
       if (slot === 'W') {
         activeBuffSeconds = finiteNonNegative(duskbell.wFortifyRemainingSeconds);
+        activeBuffMaxSeconds = rankDurationFallback || 3.5;
       }
       if (slot === 'R' && duskbell.activeSanctuaries > 0) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(duskbell.sanctuaryRemainingSeconds, 1));
+        activeBuffMaxSeconds =
+          finiteNonNegative(duskbell.sanctuaryTotalDurationSeconds, 0) ||
+          DUSKBELL_R_DURATION_TICKS / SIM_TICK_RATE;
       }
     } else if (wayweaver) {
       if (slot === 'W' && wayweaver.bannerActive) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(wayweaver.bannerRemainingSeconds, 1));
+        activeBuffMaxSeconds =
+          finiteNonNegative(wayweaver.bannerTotalDurationSeconds, 0) ||
+          WAYWEAVER_W_DURATION_TICKS / SIM_TICK_RATE;
       }
       if (slot === 'R' && wayweaver.activeArrays > 0) {
         activeBuffSeconds = Math.max(0.1, finiteNonNegative(wayweaver.arrayRemainingSeconds, 1));
+        activeBuffMaxSeconds =
+          finiteNonNegative(wayweaver.arrayTotalDurationSeconds, 0) ||
+          WAYWEAVER_R_DURATION_TICKS / SIM_TICK_RATE;
       }
+    }
+    if (activeBuffSeconds > 0) {
+      activeBuffMaxSeconds = Math.max(activeBuffSeconds, activeBuffMaxSeconds, 0.1);
+    } else {
+      activeBuffMaxSeconds = 0;
     }
 
     return {
@@ -1409,10 +1630,16 @@ export function buildSkillBarViewModel(
       rank,
       maxRank: def.maxRank,
       manaCost,
-      hasEnoughMana: safeMana >= manaCost,
+      hasEnoughMana,
       cooldownSeconds,
       maxCooldownSeconds,
       activeBuffSeconds,
+      activeBuffMaxSeconds,
+      freeRecast: isFreeQ2,
+      blockedReason,
+      ready,
+      castShapeTag: resolveSkillCastShapeTag(def, isFreeQ2),
+      rangeLabel: resolveSkillRangeLabel(def, isFreeQ2),
     };
   });
 
@@ -1692,6 +1919,10 @@ export function renderSkillBarTooltipHtml(
       </div>`
     : '';
   const keyLabel = escapeHtml(SKILL_KEY_LABEL[slotVm.slot] ?? slotVm.keyLabel ?? '');
+  const shapeRangeText = resolveSkillRangeLabel(slotVm.def, isTidebreakerQ2);
+  const shapeRangeHtml = shapeRangeText
+    ? `<span class="bl-tooltip-shape" data-testid="tooltip-shape-range">${escapeHtml(shapeRangeText)}</span>`
+    : '';
   const liveStats = resolveLiveHeroStats(vm);
   const formula = formatSkillFormula(slotVm.def, {
     rank: safeRank,
@@ -1712,7 +1943,10 @@ export function renderSkillBarTooltipHtml(
 
   return `
     <div class="bl-tooltip-head">
-      <span class="bl-tooltip-title">[${keyLabel}] ${escapeHtml(displayName)}</span>
+      <div class="bl-tooltip-title-row">
+        <span class="bl-tooltip-title">[${keyLabel}] ${escapeHtml(displayName)}</span>
+        ${shapeRangeHtml}
+      </div>
       <span class="bl-tooltip-meta">${rankLabel} · ${metaTail}</span>
     </div>
     ${formulaHtml}
@@ -1744,7 +1978,7 @@ export function mountSkillBar(
   root.innerHTML = `
     <div class="bl-tooltip" data-role="tooltip" aria-live="polite"></div>
     <div class="bl-skillbar-shell" data-testid="skillbar-shell">
-      <div class="bl-hero-panel">
+      <div class="bl-hero-panel" data-role="hero-panel">
         <div class="bl-hero-emblem-wrap">
           <div class="bl-hero-emblem" data-role="emblem">
             <div data-role="emblem-svg"></div>
@@ -1753,7 +1987,11 @@ export function mountSkillBar(
         </div>
         <div class="bl-hero-vitals">
           <div class="bl-hero-header">
-            <span class="bl-hero-name" data-role="hero-name"></span>
+            <div class="bl-hero-identity">
+              <span class="bl-hero-name" data-role="hero-name"></span>
+              <span class="bl-hero-role" data-role="hero-role" data-testid="skillbar-hero-role"></span>
+              <span class="bl-hero-dead-pill" data-role="hero-dead" data-testid="skillbar-hero-dead" style="display:none">阵亡</span>
+            </div>
             <span class="bl-hero-title" data-role="hero-title"></span>
           </div>
           <div class="bl-bar-track">
@@ -1788,10 +2026,14 @@ export function mountSkillBar(
   container.appendChild(root);
 
   const shell = root.querySelector<HTMLElement>('[data-testid="skillbar-shell"]')!;
+  const heroPanelEl = root.querySelector<HTMLElement>('[data-role="hero-panel"]')!;
   const tooltipEl = root.querySelector<HTMLElement>('[data-role="tooltip"]')!;
   const emblemSvgEl = root.querySelector<HTMLElement>('[data-role="emblem-svg"]')!;
   const levelEl = root.querySelector<HTMLElement>('[data-role="level"]')!;
   const heroNameEl = root.querySelector<HTMLElement>('[data-role="hero-name"]')!;
+  const heroRoleEl = root.querySelector<HTMLElement>('[data-role="hero-role"]')!;
+  const heroDeadEl = root.querySelector<HTMLElement>('[data-role="hero-dead"]')!;
+  heroDeadEl.textContent = '阵亡';
   const heroTitleEl = root.querySelector<HTMLElement>('[data-role="hero-title"]')!;
   const hpFillEl = root.querySelector<HTMLElement>('[data-role="hp-fill"]')!;
   const shieldFillEl = root.querySelector<HTMLElement>('[data-role="shield-fill"]')!;
@@ -1820,10 +2062,15 @@ export function mountSkillBar(
     manaEl: HTMLElement;
     iconEl: HTMLElement;
     nameEl: HTMLElement;
+    shapeTagEl: HTMLElement;
     ranksEl: HTMLElement;
     cdCurtainEl: HTMLElement;
     cdBarEl: HTMLElement;
     cdTextEl: HTMLElement;
+    blockBadgeEl: HTMLElement;
+    buffBadgeEl: HTMLElement;
+    buffProgressEl: HTMLElement;
+    buffProgressFillEl: HTMLElement;
     ready: boolean;
     lastRankKey: string;
   }
@@ -1864,10 +2111,18 @@ export function mountSkillBar(
       </div>
       <div class="bl-skill-icon" data-role="icon"></div>
       <div class="bl-skill-name" data-role="name"></div>
-      <div class="bl-rank-dots" data-role="ranks"></div>
+      <div class="bl-skill-footer">
+        <div class="bl-rank-dots" data-role="ranks"></div>
+        <span class="bl-shape-tag" data-role="shape-tag" data-testid="skill-shape-tag-${slot}"></span>
+      </div>
       <div class="bl-cd-curtain" data-role="cd-curtain" style="display:none">
         <div class="bl-cd-bar" data-role="cd-bar" style="height:0%"></div>
         <span class="bl-cd-text" data-role="cd-text"></span>
+      </div>
+      <span class="bl-block-badge" data-role="block-badge" data-testid="skill-block-badge-${slot}" style="display:none"></span>
+      <span class="bl-buff-badge" data-role="buff-badge" data-testid="skill-buff-badge-${slot}" style="display:none"></span>
+      <div class="bl-buff-progress" data-role="buff-progress" style="display:none">
+        <div class="bl-buff-progress-fill" data-role="buff-progress-fill" style="width:0%"></div>
       </div>
     `;
 
@@ -1876,10 +2131,15 @@ export function mountSkillBar(
       manaEl: btn.querySelector<HTMLElement>('[data-role="mana"]')!,
       iconEl: btn.querySelector<HTMLElement>('[data-role="icon"]')!,
       nameEl: btn.querySelector<HTMLElement>('[data-role="name"]')!,
+      shapeTagEl: btn.querySelector<HTMLElement>('[data-role="shape-tag"]')!,
       ranksEl: btn.querySelector<HTMLElement>('[data-role="ranks"]')!,
       cdCurtainEl: btn.querySelector<HTMLElement>('[data-role="cd-curtain"]')!,
       cdBarEl: btn.querySelector<HTMLElement>('[data-role="cd-bar"]')!,
       cdTextEl: btn.querySelector<HTMLElement>('[data-role="cd-text"]')!,
+      blockBadgeEl: btn.querySelector<HTMLElement>('[data-role="block-badge"]')!,
+      buffBadgeEl: btn.querySelector<HTMLElement>('[data-role="buff-badge"]')!,
+      buffProgressEl: btn.querySelector<HTMLElement>('[data-role="buff-progress"]')!,
+      buffProgressFillEl: btn.querySelector<HTMLElement>('[data-role="buff-progress-fill"]')!,
       ready: false,
       lastRankKey: '',
     };
@@ -1946,7 +2206,8 @@ export function mountSkillBar(
       ...liveStats,
       tidebreakerQ2Ready: isTidebreakerQ2,
     });
-    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${q2RemKey}:${formula.formulaText}:${formula.estimateText ?? ''}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
+    const shapeRangeKey = resolveSkillRangeLabel(slotVm.def, isTidebreakerQ2);
+    const tooltipKey = `${lastVm.heroDef.id}:${slotVm.slot}:${displayName}:${shapeRangeKey}:${slotVm.unlocked}:${slotVm.rank}:${slotVm.manaCost}:${q2RemKey}:${formula.formulaText}:${formula.estimateText ?? ''}:${slotVm.def.detail}:${slotVm.def.upgradeNote}`;
     if (tooltipKey === lastTooltipKey) {
       tooltipEl.classList.add('bl-tooltip--visible');
       return;
@@ -1974,6 +2235,10 @@ export function mountSkillBar(
         vm.heroDef.accentColor,
       );
       heroNameEl.textContent = vm.heroDef.name;
+      heroRoleEl.textContent = SKILLBAR_ROLE_LABELS[vm.heroDef.role] ?? vm.heroDef.role;
+      for (const r of ALL_HERO_ROLES) {
+        heroRoleEl.classList.toggle(`bl-hero-role--${r}`, r === vm.heroDef.role);
+      }
       heroTitleEl.textContent = vm.heroDef.title;
       passiveSvgEl.innerHTML = renderSkillGlyphSvg(
         vm.heroDef.id,
@@ -2008,6 +2273,8 @@ export function mountSkillBar(
       passiveRowEl.setAttribute('aria-label', nextPassiveAriaLabel);
     }
 
+    heroPanelEl.classList.toggle('bl-hero-panel--dead', !vm.alive);
+    heroDeadEl.style.display = vm.alive ? 'none' : 'inline-flex';
     levelEl.textContent = `Lv.${vm.level}`;
     const safeMaxHp = Math.max(1, finiteNonNegative(vm.maxHp, 1));
     const safeHp = finiteNonNegative(vm.hp, 0);
@@ -2440,22 +2707,46 @@ export function mountSkillBar(
       const els = slotElements.get(slotVm.slot);
       if (!els) continue;
 
+      const isTidebreakerQ2 =
+        Boolean(vm.alive) &&
+        vm.heroDef.id === 'tidebreaker' &&
+        slotVm.slot === 'Q' &&
+        Boolean(vm.tidebreaker?.q2Ready);
       const onCd = slotVm.cooldownSeconds > 0;
-      const ready = vm.alive && slotVm.unlocked && !onCd && slotVm.hasEnoughMana;
+      const effectiveBlockedReason: SkillBlockedReason | null = !vm.alive
+        ? 'dead'
+        : !slotVm.unlocked
+          ? 'locked'
+          : slotVm.blockedReason === 'control' || slotVm.blockedReason === 'root'
+            ? slotVm.blockedReason
+            : onCd
+              ? 'cooldown'
+              : !slotVm.hasEnoughMana
+                ? 'oom'
+                : null;
+      const ready = effectiveBlockedReason === null;
+      const isControlBlocked = effectiveBlockedReason === 'control';
+      const isRootBlocked = effectiveBlockedReason === 'root';
+      const isDeadBlocked = effectiveBlockedReason === 'dead';
+      const isFreeRecast = Boolean(vm.alive) && Boolean(slotVm.freeRecast ?? isTidebreakerQ2);
+      const activeBuffSec =
+        !vm.alive && slotVm.freeRecast ? 0 : finiteNonNegative(slotVm.activeBuffSeconds, 0);
+      const hasActiveBuff = activeBuffSec > 0;
       els.ready = ready;
 
       els.button.setAttribute('aria-disabled', ready ? 'false' : 'true');
       els.button.classList.toggle('bl-skill-btn--unavailable', !ready);
+      els.button.classList.toggle('bl-skill-btn--dead', isDeadBlocked);
       els.button.classList.toggle('bl-skill-btn--locked', !slotVm.unlocked);
+      els.button.classList.toggle('bl-skill-btn--control', isControlBlocked);
+      els.button.classList.toggle('bl-skill-btn--root', isRootBlocked);
       els.button.classList.toggle(
         'bl-skill-btn--oom',
-        slotVm.unlocked && !slotVm.hasEnoughMana,
+        vm.alive && slotVm.unlocked && !slotVm.hasEnoughMana,
       );
       els.button.classList.toggle('bl-skill-btn--cooldown', slotVm.unlocked && onCd);
-      els.button.classList.toggle(
-        'bl-skill-btn--buff-active',
-        slotVm.activeBuffSeconds > 0,
-      );
+      els.button.classList.toggle('bl-skill-btn--buff-active', hasActiveBuff);
+      els.button.classList.toggle('bl-skill-btn--recast-active', hasActiveBuff && isFreeRecast);
 
       els.manaEl.textContent = `${Math.round(finiteNonNegative(slotVm.manaCost, 0))}`;
       els.manaEl.classList.toggle(
@@ -2464,7 +2755,11 @@ export function mountSkillBar(
       );
 
       if (vm.heroDef.id === 'tidebreaker' && slotVm.slot === 'Q') {
-        els.nameEl.textContent = vm.alive && vm.tidebreaker?.q2Ready ? '回潮斩' : slotVm.def.name;
+        els.nameEl.textContent = isTidebreakerQ2 ? '回潮斩' : slotVm.def.name;
+        els.shapeTagEl.textContent = resolveSkillCastShapeTag(slotVm.def, isTidebreakerQ2);
+      } else {
+        els.shapeTagEl.textContent =
+          slotVm.castShapeTag ?? resolveSkillCastShapeTag(slotVm.def, false);
       }
 
       const rankKey = slotVm.unlocked
@@ -2496,6 +2791,45 @@ export function mountSkillBar(
             : Math.max(0.1, slotVm.cooldownSeconds).toFixed(1);
       } else {
         els.cdCurtainEl.style.display = 'none';
+      }
+
+      els.blockBadgeEl.classList.toggle('bl-block-badge--control', isControlBlocked);
+      els.blockBadgeEl.classList.toggle('bl-block-badge--root', isRootBlocked);
+      if (isControlBlocked) {
+        els.blockBadgeEl.style.display = 'inline-flex';
+        els.blockBadgeEl.textContent = '受控';
+      } else if (isRootBlocked) {
+        els.blockBadgeEl.style.display = 'inline-flex';
+        els.blockBadgeEl.textContent = '定身';
+      } else {
+        els.blockBadgeEl.style.display = 'none';
+        els.blockBadgeEl.textContent = '';
+      }
+
+      els.buffBadgeEl.classList.toggle('bl-buff-badge--recast', hasActiveBuff && isFreeRecast);
+      els.buffProgressFillEl.classList.toggle(
+        'bl-buff-progress-fill--recast',
+        hasActiveBuff && isFreeRecast,
+      );
+      if (hasActiveBuff) {
+        const buffSecText = `${Math.max(0.1, activeBuffSec).toFixed(1)}s`;
+        const maxBuffSec = Math.max(
+          activeBuffSec,
+          finiteNonNegative(slotVm.activeBuffMaxSeconds, activeBuffSec),
+          0.1,
+        );
+        const buffPct = Math.min(100, Math.max(0, (activeBuffSec / maxBuffSec) * 100));
+        els.buffBadgeEl.style.display = 'inline-flex';
+        els.buffBadgeEl.textContent = isFreeRecast
+          ? `免费 ${buffSecText}`
+          : `生效 ${buffSecText}`;
+        els.buffProgressEl.style.display = 'block';
+        els.buffProgressFillEl.style.width = `${buffPct.toFixed(1)}%`;
+      } else {
+        els.buffBadgeEl.style.display = 'none';
+        els.buffBadgeEl.textContent = '';
+        els.buffProgressEl.style.display = 'none';
+        els.buffProgressFillEl.style.width = '0%';
       }
     }
 

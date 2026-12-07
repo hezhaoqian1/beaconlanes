@@ -1,6 +1,6 @@
 import { HERO_LIST, getHeroBuildPaths, getHeroDefinition } from '../data/heroes';
 import { getItemDefinition, type ItemId } from '../data/items';
-import type { HeroId } from '../data/types';
+import { MAX_INVENTORY_SLOTS, type HeroId } from '../data/types';
 import type { BattlefieldDoctrineId, HeroModuleHooks, SimContext, UnitState } from '../sim/contracts';
 import { DOCTRINE_PARAMS } from '../sim/core/doctrine';
 import { SimWorld } from '../sim/core/world';
@@ -11,6 +11,7 @@ import { getItemSellValue, quoteItemPurchase } from '../sim/items/shop';
 import { computeHeroStats } from '../sim/items/stats';
 import { renderHeroSilhouetteSvg } from './icons';
 import {
+  SHOP_FILTERS,
   buildShopPanelViewModel,
   escapeHtml,
   mountShopPanel,
@@ -655,6 +656,8 @@ function bootFromUrlParams(): void {
 
   initSession(heroId, level);
 
+  let needsRender = false;
+
   const rawBuild = params.get('build');
   if (rawBuild !== null && rawBuild.trim().length > 0) {
     const paths = getHeroBuildPaths(getHeroDefinition(heroId));
@@ -666,12 +669,91 @@ function bootFromUrlParams(): void {
     if (matched) {
       selectedBuildPathId = matched.id;
       selectedItemId = (matched.items[0] as ItemId | undefined) ?? selectedItemId;
-      renderAll();
+      needsRender = true;
     }
   }
 
-  if (params.get('equip') === '1') {
+  const equipFlag = params.get('equip') === '1';
+  if (equipFlag) {
     handleEquipCurrentRoute();
+    needsRender = false;
+  }
+
+  const rawInv = params.get('inv');
+  if (!equipFlag && rawInv !== null && rawInv.trim().length > 0) {
+    const parsedIds = rawInv
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s): s is ItemId => s.length > 0 && getItemDefinition(s) !== undefined)
+      .slice(0, MAX_INVENTORY_SLOTS);
+    if (parsedIds.length > 0) {
+      const tier2Ids: ItemId[] = [];
+      const tier1Ids: ItemId[] = [];
+      for (const id of parsedIds) {
+        const def = getItemDefinition(id);
+        if (def?.tier === 2) {
+          tier2Ids.push(id);
+        } else if (def) {
+          tier1Ids.push(id);
+        }
+      }
+      const orderedIds = [...tier2Ids, ...tier1Ids];
+      const beforeGold = getPlayerHeroFromView().gold;
+      const totalSeedCost = orderedIds.reduce(
+        (sum, id) => sum + (getItemDefinition(id)?.cost ?? 0),
+        0,
+      );
+      if (totalSeedCost > beforeGold) {
+        pendingGoldDelta += totalSeedCost - beforeGold;
+        pendingGoldReason = 'sandbox_url_inv_seed';
+        simWorld.step();
+      }
+      for (const id of orderedIds) {
+        const cur = getPlayerHeroFromView();
+        simWorld.enqueueCommand({
+          type: 'buy_item',
+          heroId: cur.hero.id,
+          itemId: id,
+        });
+        simWorld.step();
+      }
+      needsRender = true;
+    }
+  }
+
+  const rawGold = params.get('gold');
+  if (rawGold !== null && rawGold.trim().length > 0) {
+    const parsedGold = Number(rawGold.trim());
+    if (Number.isFinite(parsedGold) && parsedGold >= 0) {
+      const targetGold = Math.floor(parsedGold);
+      const curGold = getPlayerHeroFromView().gold;
+      const delta = targetGold - curGold;
+      if (delta !== 0) {
+        pendingGoldDelta += delta;
+        pendingGoldReason = 'sandbox_url_gold';
+        simWorld.step();
+      }
+      needsRender = true;
+    }
+  }
+
+  const rawFilter = params.get('filter')?.trim();
+  const rawItem = params.get('item')?.trim();
+  if (rawFilter && SHOP_FILTERS.some((f) => f.id === rawFilter)) {
+    selectedFilter = rawFilter as ShopFilter;
+    if (!rawItem) {
+      selectedItemId = null;
+    }
+    needsRender = true;
+  }
+
+  if (rawItem && getItemDefinition(rawItem) !== undefined) {
+    selectedItemId = rawItem as ItemId;
+    needsRender = true;
+  }
+
+  if (needsRender) {
+    renderAll();
   }
 }
 

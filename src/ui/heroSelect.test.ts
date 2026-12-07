@@ -2,14 +2,17 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { HERO_LIST, HERO_MAP } from '../data/heroes';
 import { getItemDefinition } from '../data/items';
-import type { HeroId, LaneId } from '../data/types';
+import type { HeroId, HeroRole, LaneId } from '../data/types';
 import {
   BEGINNER_RECOMMENDED_HERO_ID,
   COVERAGE_DIMENSIONS,
   DEFAULT_COMPANION_HERO_IDS,
   DEFAULT_COMPANION_LANES,
   DEFAULT_MAIN_HERO_ID,
+  HERO_ARCHETYPE_TAGS,
   HERO_DIFFICULTY_LABELS,
+  ROLE_LABELS,
+  SKILL_TARGET_FEEL_LABELS,
   SQUAD_PRESETS,
   analyzeSquadCoverage,
   applyHeroRecommendedPairing,
@@ -18,7 +21,9 @@ import {
   buildHeroRecommendedItems,
   buildHeroSelectViewModel,
   escapeHtml,
+  formatCompactItemStats,
   formatDifficultyStars,
+  getHeroArchetypeTag,
   mountHeroSelect,
   renderHeroSelectHeaderHtml,
   renderHeroSelectHtml,
@@ -2841,5 +2846,249 @@ describe('HeroSelect mountHeroSelect DOM interactions, keyboard focus & callback
       expect(dossierEl.innerHTML).toContain('>变阵·薪火相传</span>');
       handle.destroy();
     });
+  });
+
+  it('Slice P3: renders semantic role color classes and 8 distinct 4-char sub-archetype tags across roster and dossier', () => {
+    const seenTags = new Set<string>();
+    const expectedArchetypes: Record<HeroId, string> = {
+      ironwall: '重盾强控',
+      duskbell: '阵地反制',
+      tidebreaker: '残血反打',
+      nightswallow: '切后斩首',
+      starspark: '爆破清潮',
+      wayweaver: '跨路控阵',
+      windplume: '走A速射',
+      lanternkeeper: '护塔无敌',
+    };
+
+    for (const hero of HERO_LIST) {
+      const tag = getHeroArchetypeTag(hero.id);
+      expect(tag).toBe(expectedArchetypes[hero.id]);
+      expect(HERO_ARCHETYPE_TAGS[hero.id]).toBe(tag);
+      expect(tag.length).toBe(4);
+      seenTags.add(tag);
+
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      const rosterCard = vm.roster.find((entry) => entry.heroId === hero.id)!;
+      expect(rosterCard.archetypeTag).toBe(tag);
+      expect(vm.inspectedHero.archetypeTag).toBe(tag);
+
+      const rosterHtml = renderRosterPaneHtml(vm);
+      expect(rosterHtml).toContain(`bl-hs-role-tag--${hero.role}`);
+      expect(rosterHtml).toContain(`data-role="${hero.role}"`);
+      expect(rosterHtml).toContain(ROLE_LABELS[hero.role]);
+      expect(rosterHtml).toContain(
+        `data-testid="hero-archetype-tag-${hero.id}">${tag}</span>`,
+      );
+
+      const dossierHtml = renderInspectedDossierHtml(vm, 'Q', 'overview');
+      expect(dossierHtml).toContain(
+        `class="bl-hs-role-tag bl-hs-role-tag--dossier bl-hs-role-tag--${hero.role}" data-role="${hero.role}"`,
+      );
+      expect(dossierHtml).toContain(
+        `data-testid="hero-archetype-tag">${tag}</span>`,
+      );
+    }
+
+    // All 8 heroes have strictly unique sub-archetypes (distinguishing tank & mage pairs)
+    expect(seenTags.size).toBe(8);
+    expect(getHeroArchetypeTag('__proto__')).toBe('');
+    expect(getHeroArchetypeTag('unknown_hero')).toBe('');
+
+    // CSS defines all 6 semantic HeroRole color classes
+    const cssText = readFileSync(
+      new URL('./heroSelect.css', import.meta.url),
+      'utf8',
+    );
+    for (const role of [
+      'tank',
+      'fighter',
+      'assassin',
+      'mage',
+      'marksman',
+      'support',
+    ] as const) {
+      expect(cssText).toContain(`.bl-hs-role-tag--${role}`);
+    }
+  });
+
+  it('Slice P3: renders formulaTone accent classes, cast-feel/range/CD micro-chips, and build-path stat hints in overview mode', () => {
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+      const overviewHtml = renderInspectedDossierHtml(vm, 'Q', 'overview');
+
+      for (const sk of vm.inspectedHero.skills) {
+        expect(sk.castFeelLabel).toBe(SKILL_TARGET_FEEL_LABELS[sk.def.targetType]);
+        expect(overviewHtml).toContain(`bl-hs-brief-row--${sk.formulaTone}`);
+        expect(overviewHtml).toContain(`data-formula-tone="${sk.formulaTone}"`);
+        expect(overviewHtml).toContain(
+          `data-testid="brief-skill-meta-${sk.slot}">${sk.castFeelLabel} · ${sk.rangeShort} · ${sk.cooldownShort}</span>`,
+        );
+      }
+
+      for (const path of vm.inspectedHero.buildPaths) {
+        expect(overviewHtml).toContain(`data-testid="overview-build-hint-${path.id}"`);
+        const firstCompactStat = path.statHighlights[0]!.replace(/\s+\+/g, '+');
+        expect(overviewHtml).toContain(firstCompactStat);
+      }
+
+      // Overview stays clean: no details-only identity pills or formulas
+      expect(overviewHtml).not.toContain('data-testid="dossier-identity-pills"');
+      expect(overviewHtml).not.toContain('data-testid="skill-detail-formula"');
+    }
+
+    // Spot-check key cast-feel + range + CD cues across distinct skill types
+    const iwOverview = renderInspectedDossierHtml(
+      buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' }),
+      'Q',
+      'overview',
+    );
+    expect(iwOverview).toContain('data-testid="brief-skill-meta-Q">方向 · 260码 · 9s</span>');
+    expect(iwOverview).toContain('data-testid="brief-skill-meta-W">自身 · 260码 · 15.5s</span>');
+
+    const wwOverview = renderInspectedDossierHtml(
+      buildHeroSelectViewModel({ inspectedHeroId: 'wayweaver' }),
+      'Q',
+      'overview',
+    );
+    expect(wwOverview).toContain('data-testid="brief-skill-meta-R">落点 · 920码 · 50s</span>');
+
+    const nsOverview = renderInspectedDossierHtml(
+      buildHeroSelectViewModel({ inspectedHeroId: 'nightswallow' }),
+      'Q',
+      'overview',
+    );
+    expect(nsOverview).toContain('data-testid="brief-skill-meta-R">锁敌 · 380码 · 44s</span>');
+
+    const wpOverview = renderInspectedDossierHtml(
+      buildHeroSelectViewModel({ inspectedHeroId: 'windplume' }),
+      'Q',
+      'overview',
+    );
+    expect(wpOverview).toContain('data-testid="brief-skill-meta-E">自身 · 强化 · 17s</span>');
+    expect(wpOverview).not.toContain('315码');
+
+    const lkOverview = renderInspectedDossierHtml(
+      buildHeroSelectViewModel({ inspectedHeroId: 'lanternkeeper' }),
+      'Q',
+      'overview',
+    );
+    expect(lkOverview).toContain('data-testid="brief-skill-meta-W">友/塔 · 400码 · 14s</span>');
+    expect(lkOverview).toContain('data-testid="brief-skill-meta-R">自身 · 全图 · 56s</span>');
+  });
+
+  it('Slice P3: renders details-mode identity pills, inline cast-feel chip, compact non-truncating item stats with passive badge, and sanitizes tampered role/tone', () => {
+    const expectedRange: Record<HeroId, '近战' | '远程'> = {
+      ironwall: '近战',
+      duskbell: '近战',
+      tidebreaker: '近战',
+      nightswallow: '近战',
+      starspark: '远程',
+      wayweaver: '远程',
+      windplume: '远程',
+      lanternkeeper: '远程',
+    };
+    const expectedScaling: Record<HeroId, '物理' | '法术' | '生命护盾'> = {
+      ironwall: '生命护盾',
+      duskbell: '生命护盾',
+      tidebreaker: '物理',
+      nightswallow: '物理',
+      windplume: '物理',
+      starspark: '法术',
+      wayweaver: '法术',
+      lanternkeeper: '法术',
+    };
+
+    for (const hero of HERO_LIST) {
+      const vm = buildHeroSelectViewModel({ inspectedHeroId: hero.id });
+
+      for (const path of vm.inspectedHero.buildPaths) {
+        const detailsHtml = renderInspectedDossierHtml(vm, 'Q', 'details', path.id);
+
+        // Top summary row identity pills (range + primary scaling + concise tactical takeaway)
+        expect(detailsHtml).toContain('data-testid="dossier-identity-pills"');
+        expect(detailsHtml).toContain(
+          `data-testid="dossier-range-pill">${expectedRange[hero.id]}</span>`,
+        );
+        expect(detailsHtml).toContain(
+          `data-testid="dossier-scaling-pill">${expectedScaling[hero.id]}</span>`,
+        );
+        expect(detailsHtml).toContain('data-testid="dossier-takeaway-pill"');
+
+        // All 4 item cards show >= 2 compact readable stat tokens without verbose prefixes while preserving passive badge
+        for (const rec of path.items) {
+          const compact = formatCompactItemStats(rec.item);
+          expect(compact).toBe(rec.statSummary);
+          const statTokens = compact.split(' ').filter(Boolean);
+          expect(statTokens.length).toBeGreaterThanOrEqual(2);
+          expect(compact.length).toBeLessThanOrEqual(16);
+          expect(compact).not.toContain(' · ');
+          expect(compact).not.toContain('冷却缩减');
+          expect(compact).not.toContain('全能吸血');
+          expect(compact).not.toContain('护甲穿透');
+          expect(compact).not.toContain('法术穿透');
+          expect(detailsHtml).toContain(
+            `data-testid="rec-item-stats-${rec.itemId}">${compact}</span>`,
+          );
+          expect(detailsHtml).toContain(`data-testid="rec-item-passive-${rec.itemId}"`);
+        }
+      }
+
+      // Details skill header includes inline cast-feel chip for active skills Q/W/E/R, omitted for passive P
+      for (const sk of vm.inspectedHero.skills) {
+        const skillHtml = renderSkillDetailHtml(vm.inspectedHero, sk.slot);
+        expect(skillHtml).toContain(
+          `data-testid="detail-skill-feel">${sk.castFeelLabel}</span>`,
+        );
+      }
+      const passiveHtml = renderSkillDetailHtml(vm.inspectedHero, 'P');
+      expect(passiveHtml).not.toContain('data-testid="detail-skill-feel"');
+    }
+
+    // Specific regression check for ironwall Path B (20261206-0632)
+    const iwPathB = renderInspectedDossierHtml(
+      buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' }),
+      'W',
+      'details',
+      'ironwall_bastion_aura',
+    );
+    expect(iwPathB).toContain('data-testid="rec-item-stats-beacon_horn">生命+280 冷却+10%</span>');
+    expect(iwPathB).toContain('data-testid="rec-item-stats-beacon_censer">生命+300 冷却+16%</span>');
+    expect(iwPathB).toContain('data-testid="rec-item-stats-warden_mantle">生命+300 冷却+10%</span>');
+    expect(iwPathB).toContain('data-testid="rec-item-stats-bastion_aegis">生命+240 护甲+48</span>');
+    expect(iwPathB).toContain('>变阵·驰援光环</span>');
+    expect(iwPathB).toContain('>变阵·薪火相传</span>');
+
+    // Tampered role/formulaTone/strengths cannot inject unescaped attributes or scripts
+    const xss = `" onclick="alert(1)"><script>x</script>`;
+    const baseVm = buildHeroSelectViewModel({ inspectedHeroId: 'ironwall' });
+    const tamperedVm: HeroSelectViewModel = {
+      ...baseVm,
+      inspectedHero: {
+        ...baseVm.inspectedHero,
+        hero: {
+          ...baseVm.inspectedHero.hero,
+          role: xss as unknown as HeroRole,
+          strengths: [xss],
+        },
+        skills: baseVm.inspectedHero.skills.map((sk) => ({
+          ...sk,
+          formulaTone: xss as unknown as typeof sk.formulaTone,
+        })),
+      },
+    };
+    const tamperedOverview = renderInspectedDossierHtml(tamperedVm, 'Q', 'overview');
+    const tamperedDetails = renderInspectedDossierHtml(tamperedVm, 'Q', 'details');
+    for (const html of [tamperedOverview, tamperedDetails]) {
+      expect(html).not.toContain('onclick="alert(1)"');
+      expect(html).not.toContain('<script>');
+    }
+
+    // Sandbox records mainBuildPathId on lastConfirmed without stripping it
+    const sandboxTs = readFileSync(
+      new URL('./heroSelectSandbox.ts', import.meta.url),
+      'utf8',
+    );
+    expect(sandboxTs).toContain('mainBuildPathId');
   });
 });

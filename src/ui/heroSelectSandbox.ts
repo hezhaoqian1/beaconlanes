@@ -1,4 +1,4 @@
-import { getHeroDefinition } from '../data/heroes';
+import { getHeroBuildPaths, getHeroDefinition } from '../data/heroes';
 import type { HeroId, LaneId } from '../data/types';
 import {
   DEFAULT_COMPANION_HERO_IDS,
@@ -65,13 +65,36 @@ if (!mountEl) {
 let confirmCount = 0;
 let lastConfirmed: SquadSelection | null = null;
 
+function cloneConfirmedSelection(selection: SquadSelection): SquadSelection {
+  return {
+    mainHeroId: selection.mainHeroId,
+    companionHeroIds: [
+      selection.companionHeroIds[0],
+      selection.companionHeroIds[1],
+    ],
+    companionLanes: [selection.companionLanes[0], selection.companionLanes[1]],
+    ...(selection.mainBuildPathId !== undefined
+      ? { mainBuildPathId: selection.mainBuildPathId }
+      : {}),
+  };
+}
+
 function formatConfirmedText(selection: SquadSelection): string {
   const mainDef = getHeroDefinition(selection.mainHeroId);
   const comp1Def = getHeroDefinition(selection.companionHeroIds[0]);
   const comp2Def = getHeroDefinition(selection.companionHeroIds[1]);
   const lane1 = LANE_LABELS[selection.companionLanes[0]];
   const lane2 = LANE_LABELS[selection.companionLanes[1]];
-  return `主控 ${mainDef.name} · 随从1 ${comp1Def.name}（${lane1}） · 随从2 ${comp2Def.name}（${lane2}）`;
+  const buildPath =
+    selection.mainBuildPathId !== undefined
+      ? getHeroBuildPaths(mainDef).find(
+          (path) => path.id === selection.mainBuildPathId,
+        )
+      : undefined;
+  const mainLabel = buildPath
+    ? `${mainDef.name}（${buildPath.name}）`
+    : mainDef.name;
+  return `主控 ${mainLabel} · 随从1 ${comp1Def.name}（${lane1}） · 随从2 ${comp2Def.name}（${lane2}）`;
 }
 
 function renderConfirmToast(): void {
@@ -105,17 +128,7 @@ const handle = mountHeroSelect(
   {
     onConfirm(selection) {
       confirmCount += 1;
-      lastConfirmed = {
-        mainHeroId: selection.mainHeroId,
-        companionHeroIds: [
-          selection.companionHeroIds[0],
-          selection.companionHeroIds[1],
-        ],
-        companionLanes: [
-          selection.companionLanes[0],
-          selection.companionLanes[1],
-        ],
-      };
+      lastConfirmed = cloneConfirmedSelection(selection);
       renderConfirmToast();
     },
   },
@@ -143,19 +156,7 @@ function snapshotState(): HeroSelectSandboxState {
     coverageTotal: vm.coverage.totalCount,
     coverageWarnings: [...vm.coverage.warnings],
     confirmCount,
-    lastConfirmed: lastConfirmed
-      ? {
-          mainHeroId: lastConfirmed.mainHeroId,
-          companionHeroIds: [
-            lastConfirmed.companionHeroIds[0],
-            lastConfirmed.companionHeroIds[1],
-          ],
-          companionLanes: [
-            lastConfirmed.companionLanes[0],
-            lastConfirmed.companionLanes[1],
-          ],
-        }
-      : null,
+    lastConfirmed: lastConfirmed ? cloneConfirmedSelection(lastConfirmed) : null,
   };
 }
 

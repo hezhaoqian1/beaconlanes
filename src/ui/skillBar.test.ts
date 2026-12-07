@@ -519,7 +519,7 @@ describe('SkillBar view model & procedural SVG icons', () => {
 
     const lkETooltip = renderSkillBarTooltipHtml(lkVm, 'E');
     expect(lkETooltip).toContain('魔法伤害：75 / 130 + 80% 法强');
-    expect(lkETooltip).toContain('当前 1 阶约 155（税前）');
+    expect(lkETooltip).toContain('当前 1 阶约 155（税前 · 每跳约 31）');
 
     // 遍历全部 6 英雄 × 4 主动技能：每张浮卡均渲染数值公式，零 NaN、零裸小数 0.03
     for (const hero of HERO_LIST) {
@@ -1050,10 +1050,10 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       expect(tooltipEl.innerHTML).toContain('当前 1 阶约 238（税前）');
       expect(tooltipEl.innerHTML).not.toContain('含逆潮');
 
-      // 断潮客 W 残血 + 蓄伤 140：2 阶 (82 + 85*0.39 + 140) * 1.35 = 255.15 * 1.35 = 344.45 -> 344
+      // 断潮客 W 残血 + 蓄伤 140：2 阶 (82 + 85*0.39 + 140) * 1.35 = 255.15 * 1.35 = 344.45 -> 344；2 阶回血 140 * 0.8 = 112
       handle.update(tbLowHpVm);
       handle.setTooltipSlot('W');
-      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 344（税前 · 含蓄伤 +140 · 含逆潮 +35%）');
+      expect(tooltipEl.innerHTML).toContain('当前 2 阶约 344（税前 · 含蓄伤 +140 · 预计回血约 112 · 含逆潮 +35%）');
 
       // 灯语者 Q 双效（治疗 + 90% 对敌魔伤）与多段/持续/二爆技能口径
       const lkQFormula = formatSkillFormula(HERO_MAP.lanternkeeper.skills.Q, {
@@ -3106,6 +3106,574 @@ describe('mountSkillBar DOM status pills & tooltip rendering', () => {
       handle.update(censerVm);
       expect(statusTagsEl.innerHTML).toContain('当前约 708，含祝祷+22%');
       expect(statusTagsEl.innerHTML).toContain('当前约 146，含祝祷+22%');
+      handle.destroy();
+    });
+  });
+
+  it('Slice P2: detects stun/silence/root/dead/oom cast-block states accurately and renders unmistakable overlays & click guards', () => {
+    const stunnedHero = makeHeroUnit({
+      heroId: 'ironwall',
+      name: '铁壁',
+      silhouette: 'shield',
+      level: 6,
+      mana: 300,
+      maxMana: 300,
+      statuses: [
+        { id: 'st-stun', kind: 'stun', sourceId: 99, remainingTicks: 30, magnitude: 1 },
+      ],
+    });
+    const stunnedVm = buildSkillBarViewModel(stunnedHero)!;
+    for (const s of stunnedVm.slots) {
+      expect(s.blockedReason).toBe('control');
+      expect(s.ready).toBe(false);
+    }
+
+    const silencedVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'starspark',
+        name: '星火术士',
+        silhouette: 'star',
+        level: 6,
+        mana: 400,
+        maxMana: 400,
+        statuses: [
+          { id: 'st-sil', kind: 'silence', sourceId: 99, remainingTicks: 45, magnitude: 1 },
+        ],
+      }),
+    )!;
+    for (const s of silencedVm.slots) {
+      expect(s.blockedReason).toBe('control');
+      expect(s.ready).toBe(false);
+    }
+
+    // Expired statuses (remainingTicks <= 0) do not block casting
+    const expiredControlVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 6,
+        mana: 300,
+        maxMana: 300,
+        statuses: [
+          { id: 'st-exp', kind: 'stun', sourceId: 99, remainingTicks: 0, magnitude: 1 },
+        ],
+      }),
+    )!;
+    for (const s of expiredControlVm.slots) {
+      expect(s.blockedReason).toBeNull();
+      expect(s.ready).toBe(true);
+    }
+
+    // Lv.1 hero under stun: unlocked Q/W are control-blocked, locked E/R retain locked state
+    const lv1StunnedVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 1,
+        mana: 300,
+        maxMana: 300,
+        statuses: [
+          { id: 'st-lv1', kind: 'stun', sourceId: 99, remainingTicks: 20, magnitude: 1 },
+        ],
+      }),
+    )!;
+    expect(lv1StunnedVm.slots.map((s) => s.blockedReason)).toEqual([
+      'control',
+      'control',
+      'locked',
+      'locked',
+    ]);
+
+    // Root blocks ONLY mobility cast skills (ironwall_q, tidebreaker_q Q1, windplume_w, nightswallow_w)
+    const rootStatus = [
+      { id: 'st-root', kind: 'root' as const, sourceId: 99, remainingTicks: 60, magnitude: 1 },
+    ];
+    const iwRootVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'ironwall', level: 6, mana: 300, maxMana: 300, statuses: rootStatus }),
+    )!;
+    expect(iwRootVm.slots.map((s) => s.blockedReason)).toEqual(['root', null, null, null]);
+    expect(iwRootVm.slots.map((s) => s.ready)).toEqual([false, true, true, true]);
+
+    const wpRootVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'windplume', level: 6, mana: 300, maxMana: 300, statuses: rootStatus }),
+    )!;
+    expect(wpRootVm.slots.map((s) => s.blockedReason)).toEqual([null, 'root', null, null]);
+    expect(wpRootVm.slots.map((s) => s.ready)).toEqual([true, false, true, true]);
+
+    const nsRootVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'nightswallow', level: 6, mana: 300, maxMana: 300, statuses: rootStatus }),
+    )!;
+    expect(nsRootVm.slots.map((s) => s.blockedReason)).toEqual([null, 'root', null, null]);
+    expect(nsRootVm.slots.map((s) => s.ready)).toEqual([true, false, true, true]);
+
+    // Tidebreaker Q1 is root-blocked, whereas Q2 free recast window is NOT root-blocked (1:1 sim parity)
+    const tbRootQ1Vm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'tidebreaker', level: 6, mana: 300, maxMana: 300, statuses: rootStatus }),
+      {
+        tidebreaker: {
+          missingHpPercent: 0,
+          passiveDamageBonusPercent: 0,
+          passiveAttackSpeedBonusPercent: 0,
+          q2Ready: false,
+          q2RemainingSeconds: 0,
+          stanceRemainingSeconds: 0,
+          stanceStoredDamage: 0,
+          lastRKillCount: 0,
+          lastRRefundPercent: 0,
+        },
+      },
+    )!;
+    expect(tbRootQ1Vm.slots.map((s) => s.blockedReason)).toEqual(['root', null, null, null]);
+
+    const tbRootQ2Vm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'tidebreaker', level: 6, mana: 0, maxMana: 300, statuses: rootStatus }),
+      {
+        tidebreaker: {
+          missingHpPercent: 0,
+          passiveDamageBonusPercent: 0,
+          passiveAttackSpeedBonusPercent: 0,
+          q2Ready: true,
+          q2RemainingSeconds: 2.4,
+          stanceRemainingSeconds: 0,
+          stanceStoredDamage: 0,
+          lastRKillCount: 0,
+          lastRRefundPercent: 0,
+        },
+      },
+    )!;
+    expect(tbRootQ2Vm.slots[0]?.blockedReason).toBeNull();
+    expect(tbRootQ2Vm.slots[0]?.ready).toBe(true);
+    expect(tbRootQ2Vm.slots[0]?.freeRecast).toBe(true);
+
+    // Non-mobility hero under root keeps all 4 skills ready
+    const wwRootVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'wayweaver', level: 6, mana: 400, maxMana: 400, statuses: rootStatus }),
+    )!;
+    expect(wwRootVm.slots.every((s) => s.blockedReason === null && s.ready)).toBe(true);
+
+    // Dead hero overrides all slots to blockedReason: 'dead' even with stale stun status
+    const deadVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        level: 6,
+        hp: 0,
+        alive: false,
+        statuses: [
+          { id: 'st-dead-stun', kind: 'stun', sourceId: 99, remainingTicks: 30, magnitude: 1 },
+        ],
+      }),
+    )!;
+    expect(deadVm.slots.every((s) => s.blockedReason === 'dead' && !s.ready)).toBe(true);
+
+    // OOM state sets blockedReason: 'oom' and ready: false
+    const oomVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'ironwall', level: 6, mana: 10, maxMana: 300 }),
+    )!;
+    expect(oomVm.slots.every((s) => s.blockedReason === 'oom' && !s.ready)).toBe(true);
+
+    // DOM overlay, aria-disabled, click-guard, and hero header dead pill assertions
+    const castCalls: SkillSlot[] = [];
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: (slot) => castCalls.push(slot),
+      });
+      const root = container.children[0]!;
+      const heroDeadEl = root.querySelector('[data-testid="skillbar-hero-dead"]')!;
+      const qBtn = root.querySelector('[data-testid="skill-btn-Q"]')!;
+      const wBtn = root.querySelector('[data-testid="skill-btn-W"]')!;
+      const qBadge = root.querySelector('[data-testid="skill-block-badge-Q"]')!;
+      const wBadge = root.querySelector('[data-testid="skill-block-badge-W"]')!;
+
+      // 1) Stunned: all 4 slots aria-disabled, 受控 badge shown, click blocked
+      handle.update(stunnedVm);
+      expect(heroDeadEl.style.display).toBe('none');
+      expect(qBtn.attributes['aria-disabled']).toBe('true');
+      expect(qBtn.classList.contains('bl-skill-btn--control')).toBe(true);
+      expect(qBadge.style.display).toBe('inline-flex');
+      expect(qBadge.textContent).toBe('受控');
+      expect(wBadge.textContent).toBe('受控');
+      qBtn.dispatchEvent('click');
+      expect(castCalls).toHaveLength(0);
+
+      // 2) Rooted on Ironwall: Q shows 定身 & blocks click, W stays ready & fires onCastSkill
+      handle.update(iwRootVm);
+      expect(qBtn.attributes['aria-disabled']).toBe('true');
+      expect(qBtn.classList.contains('bl-skill-btn--root')).toBe(true);
+      expect(qBadge.style.display).toBe('inline-flex');
+      expect(qBadge.textContent).toBe('定身');
+      expect(wBtn.attributes['aria-disabled']).toBe('false');
+      expect(wBadge.style.display).toBe('none');
+      qBtn.dispatchEvent('click');
+      wBtn.dispatchEvent('click');
+      expect(castCalls).toEqual(['W']);
+
+      // 3) Rooted Tidebreaker Q2: Q is ready & no 定身 badge
+      handle.update(tbRootQ2Vm);
+      expect(qBtn.attributes['aria-disabled']).toBe('false');
+      expect(qBtn.classList.contains('bl-skill-btn--root')).toBe(false);
+      expect(qBadge.style.display).toBe('none');
+      qBtn.dispatchEvent('click');
+      expect(castCalls).toEqual(['W', 'Q']);
+
+      // 4) Dead hero: desaturated dead class + 阵亡 pill, no stale 受控 badge
+      handle.update(deadVm);
+      expect(heroDeadEl.style.display).toBe('inline-flex');
+      expect(heroDeadEl.textContent).toBe('阵亡');
+      expect(qBtn.attributes['aria-disabled']).toBe('true');
+      expect(qBtn.classList.contains('bl-skill-btn--dead')).toBe(true);
+      expect(qBadge.style.display).toBe('none');
+
+      // 5) OOM hero: icy-blue oom class, aria-disabled, mana text preserved
+      handle.update(oomVm);
+      expect(heroDeadEl.style.display).toBe('none');
+      expect(qBtn.attributes['aria-disabled']).toBe('true');
+      expect(qBtn.classList.contains('bl-skill-btn--oom')).toBe(true);
+      expect(qBtn.classList.contains('bl-skill-btn--dead')).toBe(false);
+      expect(qBtn.querySelector('[data-role="mana"]')!.textContent).toBe('50');
+
+      handle.destroy();
+    });
+  });
+
+  it('Slice P2: renders above-curtain active-buff & Tidebreaker Q2 free-recast badges with progress bar and non-occluding right-docked tooltip CSS', () => {
+    // CSS regression guards for above-curtain z-index hierarchy and right-docked tooltip
+    const cssText = readFileSync(new URL('./skillBar.css', import.meta.url), 'utf8');
+    const cdCurtainRule = /\.bl-cd-curtain\s*\{([^}]*)\}/.exec(cssText);
+    const buffBadgeRule = /\.bl-buff-badge\s*\{([^}]*)\}/.exec(cssText);
+    const buffProgressRule = /\.bl-buff-progress\s*\{([^}]*)\}/.exec(cssText);
+    const tooltipRule = /\.bl-tooltip\s*\{([^}]*)\}/.exec(cssText);
+    expect(cdCurtainRule).not.toBeNull();
+    expect(buffBadgeRule).not.toBeNull();
+    expect(buffProgressRule).not.toBeNull();
+    expect(tooltipRule).not.toBeNull();
+
+    const cdZ = Number(/z-index\s*:\s*(\d+)/.exec(cdCurtainRule![1]!)?.[1] ?? 0);
+    const badgeZ = Number(/z-index\s*:\s*(\d+)/.exec(buffBadgeRule![1]!)?.[1] ?? 0);
+    const progZ = Number(/z-index\s*:\s*(\d+)/.exec(buffProgressRule![1]!)?.[1] ?? 0);
+    expect(badgeZ).toBeGreaterThan(cdZ);
+    expect(progZ).toBeGreaterThan(cdZ);
+
+    const tooltipBody = tooltipRule![1]!;
+    expect(tooltipBody).toMatch(/\bright\s*:\s*0\b/);
+    expect(tooltipBody).toMatch(/\bleft\s*:\s*auto\b/);
+    expect(tooltipBody).toMatch(/\btransform\s*:\s*none\b/);
+    expect(tooltipBody).toContain('width: min(410px, 46vw)');
+
+    const wwActiveVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'wayweaver',
+        name: '织路师',
+        silhouette: 'compass',
+        level: 12,
+        skillCooldownTicks: { Q: 0, W: 8 * SIM_TICK_RATE, E: 0, R: 0 },
+      }),
+      {
+        wayweaver: {
+          attacksTowardShuttle: 0,
+          attacksPerShuttle: 4,
+          shuttleReady: false,
+          shuttleDecayRemainingSeconds: 0,
+          passiveFlashRemainingSeconds: 0,
+          lastPassiveShredApplied: false,
+          pendingQCount: 0,
+          lastQRootedCount: 0,
+          lastQRallyTriggered: false,
+          bannerActive: true,
+          bannerRemainingSeconds: 3.4,
+          bannerTotalDurationSeconds: 5.0,
+          bannerPos: { x: 600, y: 800 },
+          lastEPulledCount: 0,
+          activeArrays: 0,
+          arrayRemainingSeconds: 0,
+          arrayTotalDurationSeconds: 0,
+          arrayBurstsOnExpire: false,
+          lastRRootedCount: 0,
+          rExpiryFlashRemainingSeconds: 0,
+          lastRExpiryHitCount: 0,
+        },
+      },
+    )!;
+
+    const iwActiveVm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'ironwall',
+        name: '铁壁',
+        silhouette: 'shield',
+        level: 6,
+        skillCooldownTicks: { Q: 0, W: 10 * SIM_TICK_RATE, E: 0, R: 0 },
+      }),
+      {
+        ironwall: {
+          rockStacks: 3,
+          maxRockStacks: 10,
+          rockDecayRemainingSeconds: 2.0,
+          passiveDrPercent: 3,
+          wFortifyRemainingSeconds: 2.8,
+          towerShieldShareActive: false,
+          lastSharedTowerId: null,
+          lastQHitCount: 0,
+          lastQRefunded: false,
+          lastTauntCount: 0,
+          activeSealRings: 0,
+          shockwaveFlashRemainingSeconds: 0,
+        },
+      },
+    )!;
+
+    const tbQ2Vm = buildSkillBarViewModel(
+      makeHeroUnit({
+        heroId: 'tidebreaker',
+        name: '断潮客',
+        silhouette: 'blade',
+        level: 6,
+      }),
+      {
+        tidebreaker: {
+          missingHpPercent: 0,
+          passiveDamageBonusPercent: 0,
+          passiveAttackSpeedBonusPercent: 0,
+          q2Ready: true,
+          q2RemainingSeconds: 2.4,
+          stanceRemainingSeconds: 0,
+          stanceStoredDamage: 0,
+          lastRKillCount: 0,
+          lastRRefundPercent: 0,
+        },
+      },
+    )!;
+
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const qBtn = root.querySelector('[data-testid="skill-btn-Q"]')!;
+      const wBtn = root.querySelector('[data-testid="skill-btn-W"]')!;
+      const qBuffBadge = root.querySelector('[data-testid="skill-buff-badge-Q"]')!;
+      const wBuffBadge = root.querySelector('[data-testid="skill-buff-badge-W"]')!;
+      const wCdCurtain = wBtn.querySelector('[data-role="cd-curtain"]')!;
+      const wBuffProgress = wBtn.querySelector('[data-role="buff-progress"]')!;
+      const wBuffFill = wBtn.querySelector('[data-role="buff-progress-fill"]')!;
+      const qShapeTag = root.querySelector('[data-testid="skill-shape-tag-Q"]')!;
+
+      // 1) Wayweaver W active banner while on cooldown -> both curtain & above-curtain 生效 3.4s visible
+      handle.update(wwActiveVm);
+      expect(wCdCurtain.style.display).toBe('grid');
+      expect(wBuffBadge.style.display).toBe('inline-flex');
+      expect(wBuffBadge.textContent).toBe('生效 3.4s');
+      expect(wBuffBadge.classList.contains('bl-buff-badge--recast')).toBe(false);
+      expect(wBuffProgress.style.display).toBe('block');
+      expect(wBuffFill.style.width).toBe('68.0%');
+
+      // 2) Ironwall W active fortify while on cooldown -> 生效 2.8s (2.8 / 3.5 = 80.0%)
+      handle.update(iwActiveVm);
+      expect(wCdCurtain.style.display).toBe('grid');
+      expect(wBuffBadge.style.display).toBe('inline-flex');
+      expect(wBuffBadge.textContent).toBe('生效 2.8s');
+      expect(wBuffFill.style.width).toBe('80.0%');
+
+      // 3) Tidebreaker Q2 free recast -> golden 免费 2.4s badge & Q shape switches to 自身
+      handle.update(tbQ2Vm);
+      expect(qBtn.classList.contains('bl-skill-btn--recast-active')).toBe(true);
+      expect(qBuffBadge.style.display).toBe('inline-flex');
+      expect(qBuffBadge.classList.contains('bl-buff-badge--recast')).toBe(true);
+      expect(qBuffBadge.textContent).toBe('免费 2.4s');
+      expect(qShapeTag.textContent).toBe('自身');
+      expect(wBuffBadge.style.display).toBe('none');
+
+      // Sub-0.05s residual floors to 0.1s; 0s hides badge cleanly
+      handle.update({
+        ...iwActiveVm,
+        slots: iwActiveVm.slots.map((s) =>
+          s.slot === 'W' ? { ...s, activeBuffSeconds: 0.02 } : s,
+        ),
+      });
+      expect(wBuffBadge.textContent).toBe('生效 0.1s');
+      expect(wBuffBadge.textContent).not.toContain('0.0s');
+
+      handle.update({
+        ...iwActiveVm,
+        slots: iwActiveVm.slots.map((s) =>
+          s.slot === 'W' ? { ...s, activeBuffSeconds: 0 } : s,
+        ),
+      });
+      expect(wBuffBadge.style.display).toBe('none');
+      expect(wBuffProgress.style.display).toBe('none');
+
+      handle.destroy();
+    });
+  });
+
+  it('Slice P2: renders hero role pill, cast-shape tags, tooltip shape/range chip, Lanternkeeper E per-pulse estimate, and Tidebreaker W expected heal with Ember Blessing parity', () => {
+    // 1) Tooltip shape-range chip across all 5 target types + Tidebreaker Q2 + global Lanternkeeper R
+    const wwVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'wayweaver', level: 12 }))!;
+    expect(renderSkillBarTooltipHtml(wwVm, 'E')).toContain(
+      'data-testid="tooltip-shape-range">方向 · 460码<',
+    );
+    expect(renderSkillBarTooltipHtml(wwVm, 'R')).toContain(
+      'data-testid="tooltip-shape-range">落点 · 920码<',
+    );
+
+    const iwVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'ironwall', level: 12 }))!;
+    expect(renderSkillBarTooltipHtml(iwVm, 'E')).toContain(
+      'data-testid="tooltip-shape-range">自身 · 220码<',
+    );
+
+    const nsVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'nightswallow', level: 12 }))!;
+    expect(renderSkillBarTooltipHtml(nsVm, 'R')).toContain(
+      'data-testid="tooltip-shape-range">锁敌 · 380码<',
+    );
+
+    const lkVm = buildSkillBarViewModel(
+      makeHeroUnit({ heroId: 'lanternkeeper', level: 12, abilityPower: 150 }),
+    )!;
+    expect(renderSkillBarTooltipHtml(lkVm, 'W')).toContain(
+      'data-testid="tooltip-shape-range">友军/塔 · 400码<',
+    );
+    const lkRHtml = renderSkillBarTooltipHtml(lkVm, 'R');
+    expect(lkRHtml).toContain('data-testid="tooltip-shape-range">自身 · 全图<');
+    expect(lkRHtml).not.toContain('· 0码');
+
+    const tbQ1Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'tidebreaker', level: 6 }))!;
+    expect(renderSkillBarTooltipHtml(tbQ1Vm, 'Q')).toContain(
+      'data-testid="tooltip-shape-range">方向 · 250码<',
+    );
+    const tbQ2Vm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'tidebreaker', level: 6 }), {
+      tidebreaker: {
+        missingHpPercent: 0,
+        passiveDamageBonusPercent: 0,
+        passiveAttackSpeedBonusPercent: 0,
+        q2Ready: true,
+        q2RemainingSeconds: 2.1,
+        stanceRemainingSeconds: 0,
+        stanceStoredDamage: 0,
+        lastRKillCount: 0,
+        lastRRefundPercent: 0,
+      },
+    })!;
+    expect(renderSkillBarTooltipHtml(tbQ2Vm, 'Q')).toContain(
+      'data-testid="tooltip-shape-range">自身 · 145码<',
+    );
+
+    // 2) Lanternkeeper E per-pulse estimate (5 pulses): Lv12 AP=150 -> total 130+120=250, per pulse = 50
+    const lkEHtml = renderSkillBarTooltipHtml(lkVm, 'E');
+    expect(lkEHtml).toContain('当前 2 阶约 250（税前 · 每跳约 50）');
+
+    // 3) Tidebreaker W expected heal (60%/80%/100% by rank, ×1.22 with ember_blessing, damage unaffected)
+    const tbWBaseR1 = formatSkillFormula(HERO_MAP.tidebreaker.skills.W, {
+      rank: 1,
+      unlocked: true,
+      attackDamage: 80,
+      abilityPower: 0,
+      maxHp: 1200,
+      hp: 1200,
+      alive: true,
+      stanceStoredDamage: 100,
+      hasEmberBlessing: false,
+    });
+    expect(tbWBaseR1.estimateText).toContain('含蓄伤 +100 · 预计回血约 60');
+    expect(tbWBaseR1.estimateText).not.toContain('含祝祷');
+
+    const tbWCenserR1 = formatSkillFormula(HERO_MAP.tidebreaker.skills.W, {
+      rank: 1,
+      unlocked: true,
+      attackDamage: 80,
+      abilityPower: 0,
+      maxHp: 1200,
+      hp: 1200,
+      alive: true,
+      stanceStoredDamage: 100,
+      hasEmberBlessing: true,
+    });
+    expect(tbWCenserR1.estimateValue).toBe(tbWBaseR1.estimateValue);
+    expect(tbWCenserR1.estimateText).toContain('含蓄伤 +100 · 预计回血约 73(含祝祷+22%)');
+
+    const tbWBaseR3 = formatSkillFormula(HERO_MAP.tidebreaker.skills.W, {
+      rank: 3,
+      unlocked: true,
+      attackDamage: 120,
+      abilityPower: 0,
+      maxHp: 2000,
+      hp: 2000,
+      alive: true,
+      stanceStoredDamage: 200,
+      hasEmberBlessing: false,
+    });
+    expect(tbWBaseR3.estimateText).toContain('含蓄伤 +200 · 预计回血约 200');
+
+    const tbWCenserR3 = formatSkillFormula(HERO_MAP.tidebreaker.skills.W, {
+      rank: 3,
+      unlocked: true,
+      attackDamage: 120,
+      abilityPower: 0,
+      maxHp: 2000,
+      hp: 2000,
+      alive: true,
+      stanceStoredDamage: 200,
+      hasEmberBlessing: true,
+    });
+    expect(tbWCenserR3.estimateValue).toBe(tbWBaseR3.estimateValue);
+    expect(tbWCenserR3.estimateText).toContain('含蓄伤 +200 · 预计回血约 244(含祝祷+22%)');
+
+    // Stored damage === 0 or dead hero omits 预计回血约
+    const tbWEmpty = formatSkillFormula(HERO_MAP.tidebreaker.skills.W, {
+      rank: 2,
+      unlocked: true,
+      attackDamage: 100,
+      abilityPower: 0,
+      maxHp: 1500,
+      hp: 1500,
+      alive: true,
+      stanceStoredDamage: 0,
+      hasEmberBlessing: true,
+    });
+    expect(tbWEmpty.estimateText).not.toContain('预计回血约');
+
+    const tbWDead = formatSkillFormula(HERO_MAP.tidebreaker.skills.W, {
+      rank: 2,
+      unlocked: true,
+      attackDamage: 100,
+      abilityPower: 0,
+      maxHp: 1500,
+      hp: 0,
+      alive: false,
+      stanceStoredDamage: 150,
+      hasEmberBlessing: true,
+    });
+    expect(tbWDead.estimateText).not.toContain('预计回血约');
+
+    // 4) Mounted SkillBar renders hero role pill & slot cast-shape micro-tags across hero switches
+    withSkillBarStubDom((container) => {
+      const handle = mountSkillBar(container as unknown as HTMLElement, {
+        onCastSkill: () => {},
+      });
+      const root = container.children[0]!;
+      const heroRoleEl = root.querySelector('[data-testid="skillbar-hero-role"]')!;
+      const qShape = root.querySelector('[data-testid="skill-shape-tag-Q"]')!;
+      const wShape = root.querySelector('[data-testid="skill-shape-tag-W"]')!;
+      const rShape = root.querySelector('[data-testid="skill-shape-tag-R"]')!;
+
+      handle.update(iwVm);
+      expect(heroRoleEl.textContent).toBe('坦克');
+      expect(heroRoleEl.classList.contains('bl-hero-role--tank')).toBe(true);
+      expect(qShape.textContent).toBe('突进');
+      expect(wShape.textContent).toBe('自身');
+
+      handle.update(nsVm);
+      expect(heroRoleEl.textContent).toBe('刺客');
+      expect(heroRoleEl.classList.contains('bl-hero-role--assassin')).toBe(true);
+      expect(wShape.textContent).toBe('突进');
+      expect(rShape.textContent).toBe('锁敌');
+
+      handle.update(lkVm);
+      expect(heroRoleEl.textContent).toBe('辅助');
+      expect(heroRoleEl.classList.contains('bl-hero-role--support')).toBe(true);
+      expect(wShape.textContent).toBe('护友');
+
+      const wpVm = buildSkillBarViewModel(makeHeroUnit({ heroId: 'windplume', level: 12 }))!;
+      handle.update(wpVm);
+      expect(heroRoleEl.textContent).toBe('射手');
+      expect(qShape.textContent).toBe('扇形');
+      expect(wShape.textContent).toBe('突进');
+
       handle.destroy();
     });
   });

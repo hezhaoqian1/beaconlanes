@@ -129,6 +129,26 @@ export interface AlternateBuildPathRef {
   readonly order: number;
 }
 
+export type ShopBuildStepStatus =
+  | 'owned'
+  | 'next_ready'
+  | 'next_short'
+  | 'next_blocked'
+  | 'upcoming';
+
+export interface ShopBuildStepViewModel {
+  readonly order: number;
+  readonly itemId: ItemId;
+  readonly item: ItemDefinition;
+  readonly status: ShopBuildStepStatus;
+  readonly ownedComponentCount: number;
+  readonly totalComponentCount: number;
+  readonly netCost: number;
+  readonly goldShortfall: number;
+  readonly canBuy: boolean;
+  readonly isSelected: boolean;
+}
+
 export interface ShopBuildPathViewModel {
   readonly id: string;
   readonly name: string;
@@ -136,6 +156,7 @@ export interface ShopBuildPathViewModel {
   readonly accentColor: string;
   readonly summary: string;
   readonly itemIds: readonly ItemId[];
+  readonly steps: readonly ShopBuildStepViewModel[];
   readonly isActive: boolean;
   readonly ownedCount: number;
   readonly totalCount: number;
@@ -295,6 +316,8 @@ export interface BasicUpgradeOptionViewModel {
   readonly partnerItem: ItemDefinition;
   readonly partnerId: ItemId;
   readonly partnerOwned: boolean;
+  readonly partnerCanQuickBuy: boolean;
+  readonly primaryHook: string;
   readonly combineCost: number;
   readonly fullCost: number;
   readonly netCost: number;
@@ -332,6 +355,12 @@ export interface SelectedItemDetailViewModel {
   readonly routeComponentDemand?: BasicComponentRouteDemand;
 }
 
+export type InventorySlotRouteRole =
+  | 'completed'
+  | 'feeds_next'
+  | 'feeds_future'
+  | 'off_route';
+
 export interface InventorySlotViewModel {
   readonly slotIndex: number;
   readonly item: ItemDefinition | null;
@@ -340,6 +369,11 @@ export interface InventorySlotViewModel {
   readonly sellRefundPercent: number;
   readonly isSelected: boolean;
   readonly isConsumedBySelected: boolean;
+  readonly routeRole?: InventorySlotRouteRole;
+  readonly routeOrder?: number | null;
+  readonly routeTargetItemId?: ItemId | null;
+  readonly routeTargetName?: string | null;
+  readonly routeTargetCanCraftNow?: boolean;
 }
 
 export interface ShopPanelViewModel {
@@ -557,6 +591,146 @@ function computeBuildPathRemainingPlan(
     remainingTotalNetCost,
     componentDemandByBasicId: demandAccum,
   };
+}
+
+interface InventorySlotRouteAssignment {
+  readonly routeRole: InventorySlotRouteRole;
+  readonly routeOrder: number | null;
+  readonly routeTargetItemId: ItemId | null;
+  readonly routeTargetName: string | null;
+  readonly routeTargetCanCraftNow: boolean;
+}
+
+function computeInventoryRouteAssignments(
+  activeBuildPath: ShopBuildPathViewModel | null,
+  inventory: readonly ItemId[],
+  rawCatalogMap: ReadonlyMap<ItemId, ShopCatalogItemViewModel>,
+): readonly (InventorySlotRouteAssignment | null)[] {
+  const assignments: Array<InventorySlotRouteAssignment | null> = new Array(
+    inventory.length,
+  ).fill(null);
+  if (!activeBuildPath || inventory.length === 0) {
+    return assignments;
+  }
+
+  const claimedSlots = new Set<number>();
+
+  for (let i = 0; i < activeBuildPath.itemIds.length; i += 1) {
+    const targetId = activeBuildPath.itemIds[i]!;
+    const targetDef = getItemDefinition(targetId);
+    if (!targetDef) {
+      continue;
+    }
+    const order = i + 1;
+
+    // 1. 若背包已持有该成品，按顺位优先认领首个未占用的同名成品槽位
+    let completedSlot = -1;
+    for (let s = 0; s < inventory.length; s += 1) {
+      if (!claimedSlots.has(s) && inventory[s] === targetId) {
+        completedSlot = s;
+        break;
+      }
+    }
+    if (completedSlot >= 0) {
+      claimedSlots.add(completedSlot);
+      assignments[completedSlot] = {
+        routeRole: 'completed',
+        routeOrder: order,
+        routeTargetItemId: targetId,
+        routeTargetName: targetDef.name,
+        routeTargetCanCraftNow: false,
+      };
+      continue;
+    }
+
+    // 2. 未成型步骤：按配方逐格认领背包中的 1 阶散件（绝不重复计数同一槽位）
+    const isNextTarget = targetId === activeBuildPath.nextItemId;
+    const targetCatalogEntry = rawCatalogMap.get(targetId);
+    const canCraftNow = isNextTarget && Boolean(targetCatalogEntry?.canBuy);
+
+    for (const rawCompId of targetDef.recipe) {
+      for (let s = 0; s < inventory.length; s += 1) {
+        if (!claimedSlots.has(s) && inventory[s] === rawCompId) {
+          claimedSlots.add(s);
+          assignments[s] = {
+            routeRole: isNextTarget ? 'feeds_next' : 'feeds_future',
+            routeOrder: order,
+            routeTargetItemId: targetId,
+            routeTargetName: targetDef.name,
+            routeTargetCanCraftNow: canCraftNow,
+          };
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. 其余未被当前路线剩余步骤认领的 1 阶散件标为「路线外」
+  for (let s = 0; s < inventory.length; s += 1) {
+    if (claimedSlots.has(s)) {
+      continue;
+    }
+    const slotDef = getItemDefinition(inventory[s]!);
+    if (slotDef?.tier === 1) {
+      assignments[s] = {
+        routeRole: 'off_route',
+        routeOrder: null,
+        routeTargetItemId: null,
+        routeTargetName: null,
+        routeTargetCanCraftNow: false,
+      };
+    }
+  }
+
+  return assignments;
+}
+
+function formatUpgradePrimaryHook(item: ItemDefinition): string {
+  const stats = item.stats ?? {};
+  const candidates: Array<{ label: string; score: number; order: number }> = [];
+
+  const push = (
+    val: number | undefined,
+    scale: number,
+    order: number,
+    fmt: (v: number) => string,
+  ): void => {
+    if (!isPositiveFinite(val)) {
+      return;
+    }
+    candidates.push({ label: fmt(val), score: val / scale, order });
+  };
+
+  if (isPositiveFinite(stats.armor) && isPositiveFinite(stats.magicResist)) {
+    candidates.push({
+      label: `双抗+${formatNumber(stats.armor)}/${formatNumber(stats.magicResist)}`,
+      score: stats.armor / 36 + stats.magicResist / 36,
+      order: 0,
+    });
+  } else {
+    push(stats.armor, 28, 3, (v) => `护甲+${formatNumber(v)}`);
+    push(stats.magicResist, 26, 4, (v) => `魔抗+${formatNumber(v)}`);
+  }
+
+  push(stats.attackSpeedPct, 0.22, 1, (v) => `攻速+${Math.round(v * 100)}%`);
+  push(stats.attackDamage, 30, 2, (v) => `攻击+${formatNumber(v)}`);
+  push(stats.abilityPower, 45, 5, (v) => `法强+${formatNumber(v)}`);
+  push(stats.armorPen, 12, 6, (v) => `物穿+${formatNumber(v)}`);
+  push(stats.magicPen, 12, 7, (v) => `法穿+${formatNumber(v)}`);
+  push(stats.cdr, 0.14, 8, (v) => `冷却+${Math.round(v * 100)}%`);
+  push(stats.tenacity, 0.18, 9, (v) => `韧性+${Math.round(v * 100)}%`);
+  push(stats.omnivamp, 0.08, 10, (v) => `吸血+${Math.round(v * 100)}%`);
+  push(stats.maxHp, 320, 11, (v) => `生命+${formatNumber(v)}`);
+  push(stats.moveSpeed, 50, 12, (v) => `移速+${formatNumber(v)}`);
+  push(stats.maxMana, 260, 13, (v) => `法力+${formatNumber(v)}`);
+
+  candidates.sort((a, b) => b.score - a.score || a.order - b.order);
+  const statSummary = candidates[0]?.label ?? '';
+  const passiveName = item.passiveName?.trim() ?? '';
+  if (statSummary && passiveName) {
+    return `${statSummary}·${passiveName}`;
+  }
+  return statSummary || passiveName;
 }
 
 export function formatItemStats(stats: ItemStats): readonly string[] {
@@ -945,6 +1119,21 @@ function buildBasicUpgradesViewModel(
     const goldShortfall = Math.max(0, tree.netCost - economy.gold);
     const canQuickCraft =
       tree.canBuyNow && ownedCount === 0 && !hasMobilityConflict;
+    const partnerQuote = partnerComp.owned
+      ? null
+      : quoteItemPurchase(economy, partnerComp.item.id, { shopAccessible });
+    const partnerMobilityConflict =
+      !partnerComp.owned &&
+      getConflictingBootMoveSpeedNames(
+        economy.inventory,
+        partnerComp.item,
+        new Set(),
+      ).length > 0;
+    const partnerCanQuickBuy =
+      !partnerComp.owned &&
+      Boolean(partnerQuote?.canBuy) &&
+      !partnerMobilityConflict;
+    const primaryHook = formatUpgradePrimaryHook(finished);
 
     const isRec = recommendedSet.has(finished.id);
     options.push({
@@ -959,6 +1148,8 @@ function buildBasicUpgradesViewModel(
       partnerItem: partnerComp.item,
       partnerId: partnerComp.item.id as ItemId,
       partnerOwned: partnerComp.owned,
+      partnerCanQuickBuy,
+      primaryHook,
       combineCost: tree.combineCost,
       fullCost: finished.cost,
       netCost: tree.netCost,
@@ -1116,6 +1307,7 @@ export function buildShopPanelViewModel(
         ),
         summary: rawPath.summary,
         itemIds: validItemIds,
+        steps: [],
         isActive: isActivePath,
         ownedCount,
         totalCount: validItemIds.length,
@@ -1271,29 +1463,6 @@ export function buildShopPanelViewModel(
     return entry;
   });
 
-  // 复用 rawCatalogMap 精准回填每条路线下一件未成型成品的实付净价、差额与即时可购态（含背包 1 阶散件折抵与满格/战斗期守卫）
-  if (buildPaths.length > 0) {
-    buildPaths = buildPaths.map((path) => {
-      if (path.nextItemId === null) {
-        return path;
-      }
-      const nextEntry = rawCatalogMap.get(path.nextItemId);
-      if (!nextEntry) {
-        return path;
-      }
-      return {
-        ...path,
-        nextItemNetCost: nextEntry.netCost,
-        nextItemGoldShortfall: nextEntry.goldShortfall,
-        nextItemCanAfford: nextEntry.canAfford,
-        nextItemCanBuy: nextEntry.canBuy,
-        nextItemBlockedByFullBag: nextEntry.resultingSlotCount > MAX_INVENTORY_SLOTS,
-      };
-    });
-    activeBuildPath =
-      buildPaths.find((path) => path.isActive) ?? buildPaths[0] ?? null;
-  }
-
   // 过滤目录（推荐栏严格保持英雄推荐顺序）
   const filteredDraft: ShopCatalogItemViewModel[] =
     filter === 'recommended'
@@ -1329,6 +1498,69 @@ export function buildShopPanelViewModel(
       filteredDraft[0];
     selectedItemId =
       preferred?.itemId ?? (FINISHED_ITEMS[0]!.id as ItemId);
+  }
+
+  // 复用 rawCatalogMap 精准回填每条路线下件净价/差额与 4 步交互轨道（含散件折抵、满格/战斗期守卫与当前选中态）
+  if (buildPaths.length > 0) {
+    buildPaths = buildPaths.map((path) => {
+      const steps: ShopBuildStepViewModel[] = [];
+      for (let i = 0; i < path.itemIds.length; i += 1) {
+        const stepItemId = path.itemIds[i]!;
+        const stepEntry = rawCatalogMap.get(stepItemId);
+        if (!stepEntry) {
+          continue;
+        }
+        const isOwned = (ownedCountMap.get(stepItemId) ?? 0) > 0;
+        let status: ShopBuildStepStatus;
+        if (isOwned) {
+          status = 'owned';
+        } else if (stepItemId === path.nextItemId) {
+          if (stepEntry.canBuy) {
+            status = 'next_ready';
+          } else if (stepEntry.resultingSlotCount > MAX_INVENTORY_SLOTS) {
+            status = 'next_blocked';
+          } else if (stepEntry.goldShortfall > 0) {
+            status = 'next_short';
+          } else {
+            status = 'next_blocked';
+          }
+        } else {
+          status = 'upcoming';
+        }
+        steps.push({
+          order: i + 1,
+          itemId: stepItemId,
+          item: stepEntry.item,
+          status,
+          ownedComponentCount: stepEntry.ownedComponentCount,
+          totalComponentCount: stepEntry.totalComponentCount,
+          netCost: stepEntry.netCost,
+          goldShortfall: stepEntry.goldShortfall,
+          canBuy: stepEntry.canBuy,
+          isSelected: stepItemId === selectedItemId,
+        });
+      }
+
+      const nextEntry =
+        path.nextItemId !== null ? rawCatalogMap.get(path.nextItemId) : undefined;
+      if (!nextEntry) {
+        return {
+          ...path,
+          steps,
+        };
+      }
+      return {
+        ...path,
+        steps,
+        nextItemNetCost: nextEntry.netCost,
+        nextItemGoldShortfall: nextEntry.goldShortfall,
+        nextItemCanAfford: nextEntry.canAfford,
+        nextItemCanBuy: nextEntry.canBuy,
+        nextItemBlockedByFullBag: nextEntry.resultingSlotCount > MAX_INVENTORY_SLOTS,
+      };
+    });
+    activeBuildPath =
+      buildPaths.find((path) => path.isActive) ?? buildPaths[0] ?? null;
   }
 
   const selectedDraft =
@@ -1441,10 +1673,17 @@ export function buildShopPanelViewModel(
     }
   }
 
+  const inventoryRouteAssignments = computeInventoryRouteAssignments(
+    activeBuildPath,
+    cleanInventory,
+    rawCatalogMap,
+  );
+
   const inventorySlots: InventorySlotViewModel[] = [];
   for (let slotIndex = 0; slotIndex < MAX_INVENTORY_SLOTS; slotIndex += 1) {
     const invId = cleanInventory[slotIndex];
     const item = invId !== undefined ? getItemDefinition(invId) ?? null : null;
+    const routeInfo = inventoryRouteAssignments[slotIndex] ?? null;
     inventorySlots.push({
       slotIndex,
       item,
@@ -1453,6 +1692,15 @@ export function buildShopPanelViewModel(
       sellRefundPercent: SELL_REFUND_PERCENT,
       isSelected: item !== null && item.id === selectedItemId,
       isConsumedBySelected: consumedSlotSet.has(slotIndex),
+      ...(routeInfo !== null
+        ? {
+            routeRole: routeInfo.routeRole,
+            routeOrder: routeInfo.routeOrder,
+            routeTargetItemId: routeInfo.routeTargetItemId,
+            routeTargetName: routeInfo.routeTargetName,
+            routeTargetCanCraftNow: routeInfo.routeTargetCanCraftNow,
+          }
+        : {}),
     });
   }
 
@@ -1658,25 +1906,56 @@ function renderShopEmblemSvg(): string {
 }
 
 function renderCraftingTreeSvg(tree: RecipeTreeViewModel): string {
-  const leftOwned = tree.components[0]?.owned ?? false;
-  const rightOwned = tree.components[1]?.owned ?? false;
-  const leftColor = leftOwned ? '#4ade80' : '#c89a45';
-  const rightColor = rightOwned ? '#4ade80' : '#c89a45';
-  const stemColor =
-    leftOwned && rightOwned
-      ? '#4ade80'
-      : leftOwned || rightOwned
-        ? '#f2b84b'
-        : '#c89a45';
+  const leftComp = tree.components[0];
+  const rightComp = tree.components[1];
+  const leftOwned = leftComp?.owned ?? false;
+  const rightOwned = rightComp?.owned ?? false;
+  const leftBuyable = !leftOwned && Boolean(leftComp?.canQuickBuy);
+  const rightBuyable = !rightOwned && Boolean(rightComp?.canQuickBuy);
+
+  const renderBranch = (
+    pathD: string,
+    anchorX: number,
+    owned: boolean,
+    buyable: boolean,
+  ): string => {
+    if (owned) {
+      return `
+        <path d="${pathD}" fill="none" stroke="#4ade80" stroke-width="6.5" stroke-opacity="0.22" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+        <path d="${pathD}" fill="none" stroke="#4ade80" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+        <polygon points="${anchorX},55 ${anchorX + 5},60 ${anchorX},64 ${anchorX - 5},60" fill="#4ade80"/>`;
+    }
+    if (buyable) {
+      return `
+        <path d="${pathD}" fill="none" stroke="#e0a458" stroke-width="2" stroke-dasharray="5 3.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+        <circle cx="${anchorX}" cy="59" r="3.6" fill="#0b1024" stroke="#e0a458" stroke-width="1.8" vector-effect="non-scaling-stroke"/>`;
+    }
+    return `
+      <path d="${pathD}" fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="4 4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      <circle cx="${anchorX}" cy="59" r="3.6" fill="#0b1024" stroke="#64748b" stroke-width="1.8" vector-effect="non-scaling-stroke"/>`;
+  };
+
+  let stemHtml: string;
+  if (leftOwned && rightOwned) {
+    stemHtml = `
+      <line x1="180" y1="34" x2="180" y2="10" stroke="#4ade80" stroke-width="6.5" stroke-opacity="0.22" vector-effect="non-scaling-stroke"/>
+      <line x1="180" y1="34" x2="180" y2="10" stroke="#4ade80" stroke-width="2.6" vector-effect="non-scaling-stroke"/>
+      <polygon points="180,1 173,11 187,11" fill="#4ade80"/>`;
+  } else if (leftOwned || rightOwned) {
+    stemHtml = `
+      <line x1="180" y1="34" x2="180" y2="10" stroke="#f2b84b" stroke-width="2.4" vector-effect="non-scaling-stroke"/>
+      <polygon points="180,1 173,11 187,11" fill="#f2b84b"/>`;
+  } else {
+    const stemColor = tree.canAfford ? '#e0a458' : '#64748b';
+    stemHtml = `
+      <line x1="180" y1="34" x2="180" y2="10" stroke="${stemColor}" stroke-width="2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>
+      <polygon points="180,1 173,11 187,11" fill="${stemColor}"/>`;
+  }
 
   return `<svg class="bl-shop-tree-svg" viewBox="0 0 360 64" preserveAspectRatio="none" aria-hidden="true">
-    <path d="M90,64 L90,42 L100,34 L180,34" fill="none" stroke="${leftColor}" stroke-width="2.4" stroke-linejoin="round"/>
-    <path d="M270,64 L270,42 L260,34 L180,34" fill="none" stroke="${rightColor}" stroke-width="2.4" stroke-linejoin="round"/>
-    <line x1="180" y1="34" x2="180" y2="11" stroke="${stemColor}" stroke-width="2.6"/>
-    <polygon points="180,2 173,12 187,12" fill="${stemColor}"/>
-    <polygon points="90,57 94,61 90,64 86,61" fill="${leftColor}"/>
-    <polygon points="270,57 274,61 270,64 266,61" fill="${rightColor}"/>
-    <circle cx="180" cy="34" r="4.5" fill="#0b1024" stroke="${stemColor}" stroke-width="2"/>
+    ${renderBranch('M90,60 L90,40 L100,34 L180,34', 90, leftOwned, leftBuyable)}
+    ${renderBranch('M270,60 L270,40 L260,34 L180,34', 270, rightOwned, rightBuyable)}
+    ${stemHtml}
   </svg>`;
 }
 
@@ -2134,20 +2413,61 @@ function renderFinishedRecipeSectionHtml(
     inPlaceHintHtml = `<div class="bl-shop-inplace-hint" data-testid="recipe-inplace-hint">${escapeHtml(hintText)}</div>`;
   }
 
+  const apexPayHtml =
+    tree.ownedComponentCount >= tree.totalComponentCount
+      ? `<span class="bl-shop-tree-apex-pay bl-shop-tree-apex-pay--ready">部件齐·仅付 ${tree.combineCost}g</span>`
+      : tree.savedGold > 0
+        ? `<span class="bl-shop-tree-apex-pay bl-shop-tree-apex-pay--disc">实付 ${tree.netCost}g<em class="bl-shop-tree-apex-save">省${tree.savedGold}g</em></span>`
+        : `<span class="bl-shop-tree-apex-pay">总价 ${tree.fullCost}g</span>`;
+
+  const apexHtml = `<div class="bl-shop-tree-apex${tree.canBuy ? ' bl-shop-tree-apex--ready' : ''}" data-testid="recipe-tree-apex">
+    <div class="bl-shop-tree-apex-left">
+      <div class="bl-shop-tree-apex-icon">${renderItemIconSvg(tree.target.iconShape, tree.target.accentColor, tree.target.tier)}</div>
+      <span class="bl-shop-tree-apex-name">${escapeHtml(tree.target.name)}</span>
+    </div>
+    <div class="bl-shop-tree-apex-right">
+      <span class="bl-shop-tree-apex-dots" title="已有合成部件 ${tree.ownedComponentCount}/${tree.totalComponentCount}">
+        <span class="bl-shop-apex-dot${tree.ownedComponentCount >= 1 ? ' bl-shop-apex-dot--owned' : ''}"></span>
+        <span class="bl-shop-apex-dot${tree.ownedComponentCount >= 2 ? ' bl-shop-apex-dot--owned' : ''}"></span>
+        <span class="bl-shop-apex-count">${tree.ownedComponentCount}/${tree.totalComponentCount}</span>
+      </span>
+      ${apexPayHtml}
+    </div>
+  </div>`;
+
+  const branchTagsHtml = tree.components
+    .slice(0, 2)
+    .map((node, idx) => {
+      const sideClass = idx === 0 ? 'bl-shop-branch-tag--left' : 'bl-shop-branch-tag--right';
+      const stateClass = node.owned
+        ? 'bl-shop-branch-tag--owned'
+        : node.canQuickBuy
+          ? 'bl-shop-branch-tag--buyable'
+          : 'bl-shop-branch-tag--blocked';
+      const label = node.owned
+        ? `✓ -${node.cost}g`
+        : node.canQuickBuy
+          ? `+${node.cost}g`
+          : `缺 ${node.cost}g`;
+      return `<span class="bl-shop-branch-tag ${sideClass} ${stateClass}" data-testid="tree-branch-tag-${idx}">${escapeHtml(label)}</span>`;
+    })
+    .join('');
+
   return `<div class="bl-shop-tree-section" data-testid="recipe-tree">
     <div class="bl-shop-tree-label">
       <span class="bl-shop-tree-title">2合1 路线</span>
       ${progressSummary}
     </div>
+    ${apexHtml}
     <div class="bl-shop-tree-svg-wrap">
       ${renderCraftingTreeSvg(tree)}
+      ${branchTagsHtml}
       <div class="bl-shop-combine-pill">+ 合成差价 ${tree.combineCost}g</div>
     </div>
     <div class="bl-shop-tree-nodes">${nodesHtml}</div>
     <div class="bl-shop-formula-strip" data-testid="recipe-formula">
       ${formulaLeftHtml}
-      <span class="bl-shop-formula-op">=</span>
-      ${resultChipHtml}
+      <span class="bl-shop-formula-result-group"><span class="bl-shop-formula-op">=</span>${resultChipHtml}</span>
     </div>
     ${inPlaceHintHtml}
   </div>`;
@@ -2273,8 +2593,24 @@ function renderBasicUpgradesSectionHtml(
         } else {
           statusLabel = '进入合成树 ›';
         }
-        rightActionHtml = `<span class="bl-shop-upgrade-status${statusWarn ? ' bl-shop-upgrade-status--warn' : ''}"${statusTitleAttr} data-testid="upgrade-status-${escapeHtml(up.itemId)}">${escapeHtml(statusLabel)}</span>`;
+        const statusSpanHtml = `<span class="bl-shop-upgrade-status${statusWarn ? ' bl-shop-upgrade-status--warn' : ''}"${statusTitleAttr} data-testid="upgrade-status-${escapeHtml(up.itemId)}">${escapeHtml(statusLabel)}</span>`;
+        const canBuyPartnerNow =
+          up.selfOwned &&
+          !up.partnerOwned &&
+          up.partnerCanQuickBuy &&
+          up.ownedCount === 0 &&
+          !up.hasMobilityConflict;
+        if (canBuyPartnerNow) {
+          const buyPartnerBtnHtml = `<button type="button" class="bl-shop-upgrade-partner-buy" data-action="quick-buy-upgrade-partner" data-item-id="${escapeHtml(up.partnerId)}" data-upgrade-id="${escapeHtml(up.itemId)}" data-testid="upgrade-buy-partner-${escapeHtml(up.itemId)}" title="${escapeHtml(`快捷补齐搭档部件「${up.partnerItem.name}」（${up.partnerItem.cost}g）`)}">补搭档 ${up.partnerItem.cost}g</button>`;
+          rightActionHtml = `<div class="bl-shop-upgrade-actions-row">${buyPartnerBtnHtml}${statusSpanHtml}</div>`;
+        } else {
+          rightActionHtml = statusSpanHtml;
+        }
       }
+
+      const hookHtml = up.primaryHook
+        ? `<span class="bl-shop-upgrade-hook" data-testid="upgrade-hook-${escapeHtml(up.itemId)}">${escapeHtml(up.primaryHook)}</span>`
+        : '';
 
       return `<div class="bl-shop-upgrade-card${canQuickCraft ? ' bl-shop-upgrade-card--craftable' : ''}${up.isNextRecommended ? ' bl-shop-upgrade-card--next' : ''}">
         <button type="button" class="bl-shop-upgrade-main" data-action="select-item" data-item-id="${escapeHtml(up.itemId)}" data-testid="upgrade-card-${escapeHtml(up.itemId)}" title="查看 ${escapeHtml(up.item.name)} 合成路线">
@@ -2282,6 +2618,7 @@ function renderBasicUpgradesSectionHtml(
           <div class="bl-shop-upgrade-mid">
             <div class="bl-shop-upgrade-title">
               <span>${escapeHtml(up.item.name)}</span>
+              ${hookHtml}
               ${recStar}
               ${ownedWarnBadge}
               ${savedText}
@@ -2294,6 +2631,7 @@ function renderBasicUpgradesSectionHtml(
               <span class="bl-shop-partner-fee">+ 差价 ${up.combineCost}g</span>
             </div>
           </div>
+          <span class="bl-shop-upgrade-chevron" aria-hidden="true">›</span>
         </button>
         <div class="bl-shop-upgrade-right">
           <div class="bl-shop-price-group">
@@ -2319,13 +2657,18 @@ function renderBasicUpgradesSectionHtml(
     }
   }
 
+  const listClass =
+    buildsInto.length >= 4
+      ? 'bl-shop-upgrades-list bl-shop-upgrades-list--dense'
+      : 'bl-shop-upgrades-list';
+
   return `<div class="bl-shop-upgrades-section" data-testid="builds-into">
     <div class="bl-shop-tree-label">
       <span>可合成去向（2 合 1 成品）</span>
       <span>共 ${buildsInto.length} 条路线</span>
     </div>
     ${routeDemandHtml}
-    <div class="bl-shop-upgrades-list">${cardsHtml}</div>
+    <div class="${listClass}">${cardsHtml}</div>
   </div>`;
 }
 
@@ -2438,12 +2781,70 @@ export function renderShopBuildPathsHtml(vm: ShopPanelViewModel): string {
       ? `<button type="button" class="${progressBtnClass}" data-action="select-item" data-item-id="${escapeHtml(active.nextItemId)}" data-testid="shop-build-progress" title="${escapeHtml(progressTitle)}">已成型 ${active.ownedCount}/${active.totalCount} ▸</button>`
       : `<span class="bl-shop-build-progress bl-shop-build-progress--done" data-testid="shop-build-progress" title="当前出装路线已全部成型">已成型 ${active.ownedCount}/${active.totalCount} ✓</span>`;
 
+  const steps = active.steps ?? [];
+  const railHtml =
+    steps.length > 0
+      ? `<div class="bl-shop-build-rail" data-testid="shop-build-rail">${steps
+          .map((step, idx) => {
+            const statusModClass = `bl-shop-rail-step--${step.status.replace('_', '-')}`;
+            const stepClasses = [
+              'bl-shop-rail-step',
+              statusModClass,
+              step.isSelected ? 'is-selected' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            const statusText =
+              step.status === 'owned'
+                ? '✓已成'
+                : step.status === 'next_ready'
+                  ? '可合'
+                  : `${step.netCost}g`;
+            const dotsHtml =
+              step.status !== 'owned' && step.totalComponentCount > 0
+                ? `<span class="bl-shop-rail-dots" aria-hidden="true">${Array.from(
+                    { length: step.totalComponentCount },
+                    (_, dIdx) =>
+                      `<span class="bl-shop-rail-dot${dIdx < step.ownedComponentCount ? ' bl-shop-rail-dot--owned' : ''}"></span>`,
+                  ).join('')}</span>`
+                : '';
+            const stepTip =
+              step.status === 'owned'
+                ? `#${step.order} ${step.item.name}（已成型）· 点击查看详情`
+                : step.status === 'next_ready'
+                  ? `#${step.order} ${step.item.name}（净价 ${step.netCost}g，当前可立即合成）· 点击查看合成树`
+                  : step.status === 'next_short'
+                    ? `#${step.order} ${step.item.name}（净价 ${step.netCost}g，还差 ${step.goldShortfall}g，已有部件 ${step.ownedComponentCount}/${step.totalComponentCount}）· 点击查看合成树`
+                    : step.status === 'next_blocked'
+                      ? `#${step.order} ${step.item.name}（净价 ${step.netCost}g，当前受格位或营市状态限制）· 点击查看合成树`
+                      : `#${step.order} ${step.item.name}（净价 ${step.netCost}g，已有部件 ${step.ownedComponentCount}/${step.totalComponentCount}）· 点击查看合成树`;
+            const stepBtn = `<button type="button" class="${stepClasses}" data-action="select-item" data-item-id="${escapeHtml(step.itemId)}" data-rail-step="1" data-step-status="${step.status}" data-testid="shop-build-step-${step.order}" aria-pressed="${step.isSelected ? 'true' : 'false'}" title="${escapeHtml(stepTip)}">
+              <span class="bl-shop-rail-top">
+                <span class="bl-shop-rail-order">#${step.order}</span>
+                <span class="bl-shop-rail-icon">${renderItemIconSvg(step.item.iconShape, step.item.accentColor, step.item.tier)}</span>
+                <span class="bl-shop-rail-meta">
+                  <span class="bl-shop-rail-status">${escapeHtml(statusText)}</span>
+                  ${dotsHtml}
+                </span>
+              </span>
+              <span class="bl-shop-rail-name">${escapeHtml(step.item.name)}</span>
+            </button>`;
+            const arrowHtml =
+              idx < steps.length - 1
+                ? `<span class="bl-shop-rail-arrow${step.status === 'owned' ? ' bl-shop-rail-arrow--lit' : ''}" aria-hidden="true">›</span>`
+                : '';
+            return `${stepBtn}${arrowHtml}`;
+          })
+          .join('')}</div>`
+      : '';
+
   return `
     <div class="bl-shop-build-top">
       <span class="bl-shop-build-label">出装路线</span>
       <div class="bl-shop-build-pills" role="group" aria-label="英雄推荐出装路线切换">${pillsHtml}</div>
       ${progressHtml}
     </div>
+    ${railHtml}
     <div class="bl-shop-build-summary" style="--bl-build-accent:${sanitizeHexColor(active.accentColor)}" data-testid="shop-build-summary">${nextAffordChipHtml}${summaryPrefixHtml}<span class="bl-shop-build-summary-text" title="${escapeHtml(active.summary)}">${escapeHtml(active.summary)}</span></div>
   `;
 }
@@ -2689,6 +3090,40 @@ export function renderShopInventoryBarHtml(vm: ShopPanelViewModel): string {
         .filter(Boolean)
         .join(' ');
       const consumedBadge = `<span class="bl-shop-inv-consumed-tag" aria-hidden="${slot.isConsumedBySelected ? 'false' : 'true'}">折抵</span>`;
+      let routeTagHtml = '';
+      if (slot.routeRole) {
+        let routeTagLabel = '';
+        let routeTagClass = 'bl-shop-inv-route-tag';
+        let routeTagTitle = '';
+        const orderNum = slot.routeOrder ?? 0;
+        const targetLabel = slot.routeTargetName ?? '';
+        if (slot.routeRole === 'completed' && orderNum > 0) {
+          routeTagLabel = `#${orderNum}✓`;
+          routeTagClass += ' bl-shop-inv-route-tag--done';
+          routeTagTitle = `当前路线第 ${orderNum} 件已成型：${targetLabel}`;
+        } else if (slot.routeRole === 'feeds_next' && orderNum > 0) {
+          if (slot.routeTargetCanCraftNow) {
+            routeTagLabel = `可合#${orderNum}`;
+            routeTagClass += ' bl-shop-inv-route-tag--craftable';
+            routeTagTitle = `可立即合成当前路线下件 #${orderNum} ${targetLabel}`;
+          } else {
+            routeTagLabel = `→#${orderNum}`;
+            routeTagClass += ' bl-shop-inv-route-tag--next';
+            routeTagTitle = `用于合成当前路线下件 #${orderNum} ${targetLabel}`;
+          }
+        } else if (slot.routeRole === 'feeds_future' && orderNum > 0) {
+          routeTagLabel = `→#${orderNum}`;
+          routeTagClass += ' bl-shop-inv-route-tag--future';
+          routeTagTitle = `用于合成当前路线后续件 #${orderNum} ${targetLabel}`;
+        } else if (slot.routeRole === 'off_route') {
+          routeTagLabel = '路线外';
+          routeTagClass += ' bl-shop-inv-route-tag--off';
+          routeTagTitle = '不在当前推荐路线剩余配方中（可查看其他合成去向或出售）';
+        }
+        if (routeTagLabel) {
+          routeTagHtml = `<span class="${routeTagClass}" data-testid="inv-route-tag-${slot.slotIndex}" aria-hidden="${slot.isConsumedBySelected ? 'true' : 'false'}" title="${escapeHtml(routeTagTitle)}">${escapeHtml(routeTagLabel)}</span>`;
+        }
+      }
       const sellTitle = vm.shopAccessible
         ? `出售 ${slot.item.name}（返还 ${slot.sellValue}g）`
         : '当前不可开启营市（战斗中仅可预览）';
@@ -2696,6 +3131,7 @@ export function renderShopInventoryBarHtml(vm: ShopPanelViewModel): string {
       return `<div class="${slotClasses}" data-slot-index="${slot.slotIndex}" data-testid="inv-slot-${slot.slotIndex}">
             <span class="bl-shop-inv-index">${slot.slotIndex + 1}</span>
             ${consumedBadge}
+            ${routeTagHtml}
             <button type="button" class="bl-shop-inv-select" data-action="select-item" data-item-id="${escapeHtml(slot.itemId)}" data-testid="inv-select-${slot.slotIndex}" title="查看 ${escapeHtml(slot.item.name)}" aria-pressed="${slot.isSelected ? 'true' : 'false'}">
               <div class="bl-shop-inv-icon">${renderItemIconSvg(slot.item.iconShape, slot.item.accentColor, slot.item.tier)}</div>
               <span class="bl-shop-inv-name">${escapeHtml(slot.item.name)}</span>
@@ -2801,6 +3237,7 @@ export function mountShopPanel(
   const selectedBuildPathByHero = new Map<string, string>();
   let lastHeaderKey = '';
   let lastBuildPathsKey = '';
+  let lastBuildRailSelectedId: ItemId | null = null;
   let filtersRendered = false;
   let lastFilterTab: ShopFilter | null = null;
   let lastCatalogContentKey = '';
@@ -3135,12 +3572,24 @@ export function mountShopPanel(
       : 'none';
     if (buildPathsKey !== lastBuildPathsKey) {
       lastBuildPathsKey = buildPathsKey;
+      lastBuildRailSelectedId = hasMultiBuildPaths ? vm.selectedItemId : null;
       if (hasMultiBuildPaths) {
         buildPathsEl.style.display = '';
         buildPathsEl.innerHTML = renderShopBuildPathsHtml(vm);
       } else {
         buildPathsEl.style.display = 'none';
         buildPathsEl.innerHTML = '';
+      }
+    } else if (hasMultiBuildPaths && lastBuildRailSelectedId !== vm.selectedItemId) {
+      lastBuildRailSelectedId = vm.selectedItemId;
+      if (typeof buildPathsEl.querySelectorAll === 'function') {
+        const stepBtns = buildPathsEl.querySelectorAll<HTMLElement>('[data-rail-step="1"]');
+        for (let i = 0; i < stepBtns.length; i += 1) {
+          const stepBtn = stepBtns[i]!;
+          const isSelected = stepBtn.dataset.itemId === vm.selectedItemId;
+          stepBtn.classList?.toggle('is-selected', isSelected);
+          stepBtn.setAttribute?.('aria-pressed', isSelected ? 'true' : 'false');
+        }
       }
     }
 
@@ -3254,7 +3703,7 @@ export function mountShopPanel(
       }
     }
 
-    const inventoryContentKey = `${invKey}|${vm.shopAccessible}`;
+    const inventoryContentKey = `${invKey}|${vm.shopAccessible}|${vm.activeBuildPathId ?? ''}|${vm.gold}`;
     if (inventoryContentKey !== lastInventoryContentKey) {
       lastInventoryContentKey = inventoryContentKey;
       lastInventorySelectedId = vm.selectedItemId;
@@ -3274,6 +3723,8 @@ export function mountShopPanel(
           slotEl.classList?.toggle('bl-shop-inv-slot--consumed', slotVm.isConsumedBySelected);
           const consumedTag = slotEl.querySelector?.<HTMLElement>('.bl-shop-inv-consumed-tag');
           consumedTag?.setAttribute?.('aria-hidden', slotVm.isConsumedBySelected ? 'false' : 'true');
+          const routeTag = slotEl.querySelector?.<HTMLElement>('.bl-shop-inv-route-tag');
+          routeTag?.setAttribute?.('aria-hidden', slotVm.isConsumedBySelected ? 'true' : 'false');
           const selectBtn = slotEl.querySelector?.<HTMLElement>('.bl-shop-inv-select');
           selectBtn?.setAttribute?.('aria-pressed', slotVm.isSelected ? 'true' : 'false');
         }
@@ -3449,6 +3900,31 @@ export function mountShopPanel(
           !upgrade.hasMobilityConflict
         ) {
           actions.onBuyItem(upgrade.itemId);
+        }
+        break;
+      }
+      case 'quick-buy-upgrade-partner': {
+        if (!currentVm || !currentVm.shopAccessible) {
+          return;
+        }
+        const partnerId = actionEl.dataset.itemId;
+        if (!partnerId) {
+          return;
+        }
+        const upgradeId = actionEl.dataset.upgradeId;
+        const matchedUpgrade = currentVm.buildsInto.find(
+          (u) =>
+            u.partnerId === partnerId &&
+            (upgradeId === undefined || u.itemId === upgradeId) &&
+            !u.canQuickCraft &&
+            u.selfOwned &&
+            !u.partnerOwned &&
+            u.partnerCanQuickBuy &&
+            u.ownedCount === 0 &&
+            !u.hasMobilityConflict,
+        );
+        if (matchedUpgrade) {
+          actions.onBuyItem(matchedUpgrade.partnerId);
         }
         break;
       }

@@ -5707,4 +5707,721 @@ describe('Camp Market end-to-end SimWorld buy / craft / sell flow', () => {
     expect(basicDetailHtml).toContain('data-testid="upgrade-status-gale_recurve">满格·差 1100g</span>');
     expect(basicDetailHtml).toContain('另差 1100g');
   });
+
+  it('Slice P1-1: renders 4-step interactive build-path rail statuses, arrow glow, and syncs is-selected in-place with zero build-bar redraw', () => {
+    // 1. Windplume Path A: #1 strider_greaves (owned), #2 gale_recurve (next_ready, 1/2 comp, 850g <= 900g), #3 breaker_greatsword (upcoming), #4 night_stiletto (upcoming)
+    const readyVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 900,
+      inventory: ['strider_greaves', 'iron_blade'],
+      filter: 'recommended',
+      selectedItemId: 'gale_recurve',
+    });
+    const steps = readyVm.activeBuildPath!.steps;
+    expect(steps).toHaveLength(4);
+    expect(steps[0]).toMatchObject({
+      order: 1,
+      itemId: 'strider_greaves',
+      status: 'owned',
+      isSelected: false,
+    });
+    expect(steps[1]).toMatchObject({
+      order: 2,
+      itemId: 'gale_recurve',
+      status: 'next_ready',
+      ownedComponentCount: 1,
+      totalComponentCount: 2,
+      netCost: 850,
+      goldShortfall: 0,
+      canBuy: true,
+      isSelected: true,
+    });
+    expect(steps[2]).toMatchObject({
+      order: 3,
+      itemId: 'breaker_greatsword',
+      status: 'upcoming',
+      ownedComponentCount: 1,
+      totalComponentCount: 2,
+      netCost: 900,
+      isSelected: false,
+    });
+    expect(steps[3]).toMatchObject({
+      order: 4,
+      itemId: 'night_stiletto',
+      status: 'upcoming',
+      ownedComponentCount: 0,
+      totalComponentCount: 2,
+      netCost: 1200,
+      isSelected: false,
+    });
+
+    const readyBarHtml = renderShopBuildPathsHtml(readyVm);
+    expect(readyBarHtml).toContain('data-testid="shop-build-rail"');
+    expect(readyBarHtml).toContain('data-testid="shop-build-step-1"');
+    expect(readyBarHtml).toContain('data-testid="shop-build-step-2"');
+    expect(readyBarHtml).toContain('data-testid="shop-build-step-3"');
+    expect(readyBarHtml).toContain('data-testid="shop-build-step-4"');
+    expect(readyBarHtml).toContain('✓已成');
+    expect(readyBarHtml).toContain('>可合</span>');
+    expect(readyBarHtml).toContain('bl-shop-rail-step--next-ready is-selected');
+    // Arrow after owned step #1 glows emerald; arrows after unowned #2/#3 stay unlit
+    expect(readyBarHtml.match(/bl-shop-rail-arrow--lit/g)).toHaveLength(1);
+    expect(readyBarHtml.match(/class="bl-shop-rail-arrow"/g)).toHaveLength(2);
+
+    // 2. next_short vs next_blocked (combat-locked & 6/6 full bag)
+    const shortVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: ['strider_greaves', 'iron_blade'],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(shortVm.activeBuildPath!.steps[1]).toMatchObject({
+      status: 'next_short',
+      netCost: 850,
+      goldShortfall: 350,
+      canBuy: false,
+    });
+    expect(renderShopBuildPathsHtml(shortVm)).toContain('bl-shop-rail-step--next-short');
+
+    const combatLockedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 1200,
+      inventory: ['strider_greaves', 'iron_blade'],
+      selectedItemId: 'gale_recurve',
+      shopAccessible: false,
+    });
+    expect(combatLockedVm.activeBuildPath!.steps[1]).toMatchObject({
+      status: 'next_blocked',
+      canBuy: false,
+    });
+
+    const fullBagBlockedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 2000,
+      inventory: [
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+        'oak_buckler',
+      ],
+      selectedItemId: 'strider_greaves',
+    });
+    expect(fullBagBlockedVm.activeBuildPath!.steps[0]).toMatchObject({
+      status: 'next_blocked',
+      canBuy: false,
+    });
+
+    // 3. Mounted zero-redraw selection sync on buildPathsEl (is-selected & aria-pressed toggle in-place)
+    class RailStubEl {
+      tagName: string;
+      className = '';
+      private _innerHTML = '';
+      innerHTMLSetCount = 0;
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      attrs: Record<string, string> = {};
+      classes = new Set<string>();
+      classList = {
+        toggle: (cls: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(cls);
+          if (next) this.classes.add(cls);
+          else this.classes.delete(cls);
+          return next;
+        },
+        contains: (cls: string) => this.classes.has(cls),
+      };
+      children: RailStubEl[] = [];
+      listeners = new Map<string, ((ev: Event) => void)[]>();
+      private readonly roleEls = new Map<string, RailStubEl>();
+      private railSteps: RailStubEl[] = [];
+
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      get innerHTML(): string {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this._innerHTML = val;
+        this.innerHTMLSetCount += 1;
+        this.railSteps = [];
+        const stepRe =
+          /<button[^>]*class="([^"]*bl-shop-rail-step[^"]*)"[^>]*data-item-id="([^"]+)"[^>]*data-rail-step="1"[^>]*aria-pressed="(true|false)"/g;
+        let match: RegExpExecArray | null;
+        while ((match = stepRe.exec(val)) !== null) {
+          const btn = new RailStubEl('button');
+          for (const c of match[1]!.split(/\s+/).filter(Boolean)) {
+            btn.classes.add(c);
+          }
+          btn.dataset = { action: 'select-item', itemId: match[2]!, railStep: '1' };
+          btn.attrs['aria-pressed'] = match[3]!;
+          this.railSteps.push(btn);
+        }
+      }
+      setAttribute(name: string, value: string): void {
+        this.attrs[name] = value;
+      }
+      appendChild(child: RailStubEl): RailStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      contains(): boolean {
+        return false;
+      }
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      querySelector(sel: string): RailStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new RailStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      querySelectorAll(sel: string): RailStubEl[] {
+        if (sel === '[data-rail-step="1"]') {
+          return this.railSteps;
+        }
+        return [];
+      }
+      closest(sel: string): RailStubEl | null {
+        if (sel === '[data-action]' && this.dataset.action) {
+          return this;
+        }
+        return null;
+      }
+      dispatchClick(target: RailStubEl): void {
+        for (const fn of this.listeners.get('click') ?? []) {
+          fn({ target } as unknown as Event);
+        }
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const container = new RailStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement: (tag: string) => new RailStubEl(tag),
+    };
+    g.Element = RailStubEl;
+    g.HTMLElement = RailStubEl;
+    try {
+      const selectedLog: ItemId[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+        onSelectItem: (id) => selectedLog.push(id),
+      });
+      const root = container.children[0]!;
+      const buildPathsEl = root.querySelector('[data-role="build-paths"]')!;
+      const detailEl = root.querySelector('[data-role="detail"]')!;
+
+      handle.update(readyVm);
+      const initialBuildRenders = buildPathsEl.innerHTMLSetCount;
+      const stepBtns = buildPathsEl.querySelectorAll('[data-rail-step="1"]');
+      expect(stepBtns).toHaveLength(4);
+      const step2 = stepBtns[1]!;
+      const step3 = stepBtns[2]!;
+      expect(step2.classList.contains('is-selected')).toBe(true);
+      expect(step2.attrs['aria-pressed']).toBe('true');
+      expect(step3.classList.contains('is-selected')).toBe(false);
+
+      // Clicking step #3 selects breaker_greatsword with ZERO buildPathsEl redraw
+      root.dispatchClick(step3);
+      expect(selectedLog).toEqual(['breaker_greatsword']);
+      expect(buildPathsEl.innerHTMLSetCount).toBe(initialBuildRenders);
+      expect(step2.classList.contains('is-selected')).toBe(false);
+      expect(step2.attrs['aria-pressed']).toBe('false');
+      expect(step3.classList.contains('is-selected')).toBe(true);
+      expect(step3.attrs['aria-pressed']).toBe('true');
+      expect(detailEl.innerHTML).toContain('破城重剑');
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
+
+  it('Slice P1-2: assigns non-double-counted bag-slot route-feed tags (#k✓ / 可合#k / →#k / 路线外), keeps 折抵 priority, and updates live on gold/path changes', () => {
+    // Windplume Path A: #1 strider_greaves, #2 gale_recurve (iron_blade + swift_bowstring), #3 breaker_greatsword (2x iron_blade), #4 night_stiletto (swift_bowstring + ember_fang)
+    // Bag has #1 completed + 4x iron_blade (1 feeds #2, 2 feed #3, 4th excess is off_route!) + 1x oak_buckler (off_route)
+    const bagVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 900, // enough for #2 gale_recurve (net 850g, in-place 6->6!)
+      inventory: [
+        'strider_greaves',
+        'iron_blade',
+        'iron_blade',
+        'iron_blade',
+        'iron_blade',
+        'oak_buckler',
+      ],
+      selectedItemId: 'night_stiletto', // consumes NONE of the 6 slots
+    });
+
+    expect(bagVm.inventorySlots[0]).toMatchObject({
+      routeRole: 'completed',
+      routeOrder: 1,
+      routeTargetItemId: 'strider_greaves',
+      routeTargetCanCraftNow: false,
+    });
+    expect(bagVm.inventorySlots[1]).toMatchObject({
+      routeRole: 'feeds_next',
+      routeOrder: 2,
+      routeTargetItemId: 'gale_recurve',
+      routeTargetCanCraftNow: true,
+    });
+    expect(bagVm.inventorySlots[2]).toMatchObject({
+      routeRole: 'feeds_future',
+      routeOrder: 3,
+      routeTargetItemId: 'breaker_greatsword',
+      routeTargetCanCraftNow: false,
+    });
+    expect(bagVm.inventorySlots[3]).toMatchObject({
+      routeRole: 'feeds_future',
+      routeOrder: 3,
+      routeTargetItemId: 'breaker_greatsword',
+      routeTargetCanCraftNow: false,
+    });
+    expect(bagVm.inventorySlots[4]).toMatchObject({
+      routeRole: 'off_route',
+      routeOrder: null,
+      routeTargetItemId: null,
+    });
+    expect(bagVm.inventorySlots[5]).toMatchObject({
+      routeRole: 'off_route',
+      routeOrder: null,
+      routeTargetItemId: null,
+    });
+
+    const invHtml = renderShopInventoryBarHtml(bagVm);
+    expect(invHtml).toContain('data-testid="inv-route-tag-0" aria-hidden="false"');
+    expect(invHtml).toContain('>#1✓</span>');
+    expect(invHtml).toContain('data-testid="inv-route-tag-1" aria-hidden="false"');
+    expect(invHtml).toContain('>可合#2</span>');
+    expect(invHtml).toContain('data-testid="inv-route-tag-2" aria-hidden="false"');
+    expect(invHtml).toContain('>→#3</span>');
+    expect(invHtml).toContain('data-testid="inv-route-tag-4" aria-hidden="false"');
+    expect(invHtml).toContain('>路线外</span>');
+    expect(invHtml).toContain('data-testid="inv-route-tag-5" aria-hidden="false"');
+
+    // When gold drops below 850g, slot 1 switches from 可合#2 to →#2
+    const shortBagVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 500,
+      inventory: ['strider_greaves', 'iron_blade', 'oak_buckler'],
+      selectedItemId: 'night_stiletto',
+    });
+    expect(shortBagVm.inventorySlots[1]).toMatchObject({
+      routeRole: 'feeds_next',
+      routeOrder: 2,
+      routeTargetCanCraftNow: false,
+    });
+    const shortInvHtml = renderShopInventoryBarHtml(shortBagVm);
+    expect(shortInvHtml).toContain('data-testid="inv-route-tag-1" aria-hidden="false"');
+    expect(shortInvHtml).toContain('>→#2</span>');
+    expect(shortInvHtml).not.toContain('可合#2');
+
+    // When selectedItemId consumes slot 1 (gale_recurve), 折抵 takes top priority (aria-hidden="false") and route tag is hidden (aria-hidden="true")
+    const consumedVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 900,
+      inventory: ['strider_greaves', 'iron_blade', 'oak_buckler'],
+      selectedItemId: 'gale_recurve',
+    });
+    expect(consumedVm.inventorySlots[1]?.isConsumedBySelected).toBe(true);
+    const consumedHtml = renderShopInventoryBarHtml(consumedVm);
+    const slot1Idx = consumedHtml.indexOf('data-testid="inv-slot-1"');
+    const slot1Start = consumedHtml.lastIndexOf('<div ', slot1Idx);
+    const slot1Slice = consumedHtml.slice(
+      slot1Start,
+      consumedHtml.indexOf('data-testid="inv-slot-2"'),
+    );
+    expect(slot1Slice).toContain('bl-shop-inv-slot--consumed');
+    expect(slot1Slice).toContain('class="bl-shop-inv-consumed-tag" aria-hidden="false">折抵</span>');
+    expect(slot1Slice).toContain('data-testid="inv-route-tag-1" aria-hidden="true"');
+
+    // No hero -> no active build path -> no inv-route-tag rendered
+    const noHeroVm = buildShopPanelViewModel({
+      heroId: null,
+      gold: 900,
+      inventory: ['iron_blade'],
+      selectedItemId: 'astral_scepter',
+    });
+    expect(noHeroVm.inventorySlots[0]?.routeRole).toBeUndefined();
+    expect(renderShopInventoryBarHtml(noHeroVm)).not.toContain('inv-route-tag-');
+
+    // Mounted inventoryContentKey updates live when gold increases or build path switches
+    class InvRouteStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: InvRouteStubEl[] = [];
+      private readonly roleEls = new Map<string, InvRouteStubEl>();
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: InvRouteStubEl): InvRouteStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      contains(): boolean {
+        return false;
+      }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      setAttribute(): void {}
+      querySelector(sel: string): InvRouteStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new InvRouteStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+    }
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const container = new InvRouteStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement: (tag: string) => new InvRouteStubEl(tag),
+    };
+    g.Element = InvRouteStubEl;
+    g.HTMLElement = InvRouteStubEl;
+    try {
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: () => {},
+        onSellItem: () => {},
+      });
+      const root = container.children[0]!;
+      const inventoryEl = root.querySelector('[data-role="inventory"]')!;
+
+      // 500g -> iron_blade shows →#2
+      handle.update(shortBagVm);
+      expect(inventoryEl.innerHTML).toContain('>→#2</span>');
+
+      // Gold rises to 900g -> inventoryContentKey invalidates and updates to 可合#2!
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'windplume',
+          gold: 900,
+          inventory: ['strider_greaves', 'iron_blade', 'oak_buckler'],
+          selectedItemId: 'night_stiletto',
+        }),
+      );
+      expect(inventoryEl.innerHTML).toContain('>可合#2</span>');
+
+      // Switching Tidebreaker Path A -> Path B updates oak_buckler from →#3 (ember_heart) to →#1 (beacon_horn)!
+      handle.update(
+        buildShopPanelViewModel({
+          heroId: 'tidebreaker',
+          gold: 500,
+          inventory: ['oak_buckler'],
+          selectedItemId: 'astral_scepter',
+          buildPathId: 'tidebreaker_push',
+        }),
+      );
+      expect(inventoryEl.innerHTML).toContain('>→#3</span>');
+
+      handle.setBuildPath('tidebreaker_fortress');
+      expect(inventoryEl.innerHTML).toContain('>→#1</span>');
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
+
+  it('Slice P1-3: renders anchored pyramid apex node, solid/dashed non-scaling SVG connectors, branch cost micro-tags, and non-dangling formula', () => {
+    // 1. 0/2 owned & low gold (100g): apex shows 总价 1150g, both branches dashed slate + hollow ring + 缺 300g, no buried center circle
+    const vm0 = buildShopPanelViewModel({
+      gold: 100,
+      inventory: [],
+      selectedItemId: 'gale_recurve',
+    });
+    const html0 = renderShopDetailHtml(vm0);
+    expect(html0).toContain('data-testid="recipe-tree-apex"');
+    expect(html0).not.toContain('bl-shop-tree-apex--ready');
+    expect(html0).toContain('总价 1150g');
+    expect(html0).toContain('vector-effect="non-scaling-stroke"');
+    expect(html0).toContain('stroke="#64748b"');
+    expect(html0).toContain('stroke-dasharray="4 4"');
+    expect(html0).not.toContain('cx="180" cy="34"');
+    expect(html0).toContain('+ 合成差价 550g');
+    expect(html0).toContain('data-testid="tree-branch-tag-0">缺 300g</span>');
+    expect(html0).toContain('data-testid="tree-branch-tag-1">缺 300g</span>');
+    expect(html0).toContain(
+      '<span class="bl-shop-formula-result-group"><span class="bl-shop-formula-op">=</span>',
+    );
+
+    // 2. 1/2 owned (iron_blade) & 400g: left branch solid emerald + halo + diamond (✓ -300g); right branch dashed amber + hollow ring (+300g); apex shows 实付 850g + 省300g
+    const vm1 = buildShopPanelViewModel({
+      gold: 400,
+      inventory: ['iron_blade'],
+      selectedItemId: 'gale_recurve',
+    });
+    const html1 = renderShopDetailHtml(vm1);
+    expect(html1).toContain('实付 850g');
+    expect(html1).toContain('省300g');
+    expect(html1).not.toContain('bl-shop-tree-apex--ready');
+    expect(html1).toContain('stroke="#4ade80" stroke-width="6.5" stroke-opacity="0.22"');
+    expect(html1).toContain('stroke="#4ade80" stroke-width="2.6"');
+    expect(html1).toContain('stroke="#e0a458" stroke-width="2" stroke-dasharray="5 3.5"');
+    expect(html1).toContain('data-testid="tree-branch-tag-0">✓ -300g</span>');
+    expect(html1).toContain('data-testid="tree-branch-tag-1">+300g</span>');
+
+    // 3. 2/2 owned & 600g: apex gains --ready & shows 部件齐·仅付 550g, both branch tags show ✓ -300g
+    const vm2 = buildShopPanelViewModel({
+      gold: 600,
+      inventory: ['iron_blade', 'swift_bowstring'],
+      selectedItemId: 'gale_recurve',
+    });
+    const html2 = renderShopDetailHtml(vm2);
+    expect(html2).toContain('bl-shop-tree-apex bl-shop-tree-apex--ready');
+    expect(html2).toContain('部件齐·仅付 550g');
+    expect(html2).toContain('data-testid="tree-branch-tag-0">✓ -300g</span>');
+    expect(html2).toContain('data-testid="tree-branch-tag-1">✓ -300g</span>');
+  });
+
+  it('Slice P1-4: surfaces basic-item primaryHook, 1-click quick-buy-upgrade-partner with safety guards, and dense class for >=4 upgrades', () => {
+    // 1. Every finished item reachable from basic items has a concise primaryHook; check exact examples
+    const seenHooks = new Map<ItemId, string>();
+    for (const basic of BASIC_ITEMS) {
+      const vm = buildShopPanelViewModel({
+        heroId: 'windplume',
+        gold: 500,
+        inventory: [],
+        selectedItemId: basic.id as ItemId,
+      });
+      for (const up of vm.buildsInto) {
+        expect(up.primaryHook.length).toBeGreaterThan(2);
+        seenHooks.set(up.itemId, up.primaryHook);
+      }
+    }
+    expect(seenHooks.size).toBe(FINISHED_ITEMS.length);
+    expect(seenHooks.get('gale_recurve')).toBe('攻速+38%·连矢');
+    expect(seenHooks.get('bastion_aegis')).toBe('双抗+48/45·镇岳');
+
+    // 2. Dense list class applied for oak_buckler (5 upgrades >= 4), omitted for iron_blade (3 upgrades < 4)
+    const bucklerVm = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 400,
+      inventory: ['oak_buckler'],
+      selectedItemId: 'oak_buckler',
+    });
+    expect(bucklerVm.buildsInto).toHaveLength(5);
+    const bucklerHtml = renderShopDetailHtml(bucklerVm);
+    expect(bucklerHtml).toContain('bl-shop-upgrades-list bl-shop-upgrades-list--dense');
+    expect(bucklerHtml).toContain('bl-shop-upgrade-chevron');
+
+    // 3. Holding iron_blade + 400g: cannot craft gale_recurve (850g) yet, but CAN quick-buy partner swift_bowstring (300g)!
+    const partnerReadyVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 400,
+      inventory: ['iron_blade'],
+      selectedItemId: 'iron_blade',
+    });
+    const galeUp = partnerReadyVm.buildsInto.find((u) => u.itemId === 'gale_recurve')!;
+    expect(galeUp.selfOwned).toBe(true);
+    expect(galeUp.partnerOwned).toBe(false);
+    expect(galeUp.canQuickCraft).toBe(false);
+    expect(galeUp.partnerCanQuickBuy).toBe(true);
+    const partnerHtml = renderShopDetailHtml(partnerReadyVm);
+    expect(partnerHtml).not.toContain('bl-shop-upgrades-list--dense');
+    expect(partnerHtml).toContain('data-testid="upgrade-hook-gale_recurve">攻速+38%·连矢</span>');
+    expect(partnerHtml).toContain(
+      'data-action="quick-buy-upgrade-partner" data-item-id="swift_bowstring" data-upgrade-id="gale_recurve" data-testid="upgrade-buy-partner-gale_recurve"',
+    );
+    expect(partnerHtml).toContain('>补搭档 300g</button>');
+    expect(partnerHtml).toContain('data-testid="upgrade-status-gale_recurve">差 450g</span>');
+    // Strictly zero nested <button> tags
+    for (const match of partnerHtml.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)) {
+      expect(match[1]).not.toContain('<button');
+    }
+
+    // 4. Guards: boot conflict blocks partnerCanQuickBuy (oak_buckler + strider_greaves -> beacon_horn partner wind_boots blocked)
+    const bootConflictPartnerVm = buildShopPanelViewModel({
+      heroId: 'ironwall',
+      gold: 400,
+      inventory: ['oak_buckler', 'strider_greaves'],
+      selectedItemId: 'oak_buckler',
+    });
+    const hornUp = bootConflictPartnerVm.buildsInto.find((u) => u.itemId === 'beacon_horn')!;
+    expect(hornUp.hasMobilityConflict).toBe(true);
+    expect(hornUp.partnerCanQuickBuy).toBe(false);
+    expect(renderShopDetailHtml(bootConflictPartnerVm)).not.toContain(
+      'data-testid="upgrade-buy-partner-beacon_horn"',
+    );
+
+    // Combat lock blocks partnerCanQuickBuy
+    const lockedPartnerVm = buildShopPanelViewModel({
+      heroId: 'windplume',
+      gold: 400,
+      inventory: ['iron_blade'],
+      selectedItemId: 'iron_blade',
+      shopAccessible: false,
+    });
+    expect(
+      lockedPartnerVm.buildsInto.find((u) => u.itemId === 'gale_recurve')?.partnerCanQuickBuy,
+    ).toBe(false);
+    expect(renderShopDetailHtml(lockedPartnerVm)).not.toContain(
+      'data-testid="upgrade-buy-partner-gale_recurve"',
+    );
+
+    // 5. Mounted handleClick dispatches quick-buy-upgrade-partner and respects shopAccessible guard
+    class PartnerStubEl {
+      tagName: string;
+      className = '';
+      innerHTML = '';
+      textContent = '';
+      scrollTop = 0;
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      children: PartnerStubEl[] = [];
+      listeners = new Map<string, ((ev: Event) => void)[]>();
+      private readonly roleEls = new Map<string, PartnerStubEl>();
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: PartnerStubEl): PartnerStubEl {
+        this.children.push(child);
+        return child;
+      }
+      remove(): void {}
+      contains(): boolean {
+        return false;
+      }
+      addEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Event) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      setAttribute(): void {}
+      querySelector(sel: string): PartnerStubEl | null {
+        const m = /^\[data-role="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const role = m[1]!;
+        let el = this.roleEls.get(role);
+        if (!el) {
+          el = new PartnerStubEl('div');
+          this.roleEls.set(role, el);
+        }
+        return el;
+      }
+      closest(sel: string): PartnerStubEl | null {
+        if (sel === '[data-action]' && this.dataset.action) {
+          return this;
+        }
+        return null;
+      }
+      dispatchClick(target: PartnerStubEl): void {
+        for (const fn of this.listeners.get('click') ?? []) {
+          fn({ target } as unknown as Event);
+        }
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevElement = g.Element;
+    const prevHtmlElement = g.HTMLElement;
+    const container = new PartnerStubEl('div');
+    g.document = {
+      activeElement: null,
+      createElement: (tag: string) => new PartnerStubEl(tag),
+    };
+    g.Element = PartnerStubEl;
+    g.HTMLElement = PartnerStubEl;
+    try {
+      const bought: ItemId[] = [];
+      const handle = mountShopPanel(container as unknown as HTMLElement, {
+        onBuyItem: (id) => bought.push(id),
+        onSellItem: () => {},
+      });
+      const root = container.children[0]!;
+
+      handle.update(partnerReadyVm);
+      const buyPartnerBtn = new PartnerStubEl('button');
+      buyPartnerBtn.dataset = {
+        action: 'quick-buy-upgrade-partner',
+        itemId: 'swift_bowstring',
+        upgradeId: 'gale_recurve',
+      };
+      root.dispatchClick(buyPartnerBtn);
+      expect(bought).toEqual(['swift_bowstring']);
+
+      // Unrelated partner or combat-locked shop is strictly blocked
+      bought.length = 0;
+      const bogusPartnerBtn = new PartnerStubEl('button');
+      bogusPartnerBtn.dataset = {
+        action: 'quick-buy-upgrade-partner',
+        itemId: 'star_shard',
+        upgradeId: 'gale_recurve',
+      };
+      root.dispatchClick(bogusPartnerBtn);
+      expect(bought).toEqual([]);
+
+      handle.update(lockedPartnerVm);
+      root.dispatchClick(buyPartnerBtn);
+      expect(bought).toEqual([]);
+
+      handle.destroy();
+    } finally {
+      if (prevDocument === undefined) delete g.document;
+      else g.document = prevDocument;
+      if (prevElement === undefined) delete g.Element;
+      else g.Element = prevElement;
+      if (prevHtmlElement === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlElement;
+    }
+  });
 });
