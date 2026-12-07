@@ -14,6 +14,9 @@ import {
 } from '../sim/contracts';
 import { SimWorld } from '../sim/core/world';
 import {
+  computeClampedCorridorGeom,
+} from './windplumeSandboxGeom';
+import {
   DUSKBELL_E_PULL_DISTANCE,
   DUSKBELL_E_RADIUS,
   DUSKBELL_Q_RANGE,
@@ -29,7 +32,6 @@ import {
   IRONWALL_Q_END_RADIUS,
   IRONWALL_Q_HALF_WIDTH,
   LANTERNKEEPER_E_HALF_WIDTH,
-  LANTERNKEEPER_E_RANGE,
   LANTERNKEEPER_Q_RADIUS,
   LANTERNKEEPER_Q_RANGE,
   LANTERNKEEPER_R_TOWER_RADIUS,
@@ -2832,7 +2834,6 @@ function drawLanternkeeperShapePreview(
   targetPosOverride?: Vec2,
 ): void {
   const worldTarget = targetPosOverride ?? screenToWorld(mouseScreen);
-  const angle = Math.atan2(aimDir.y, aimDir.x);
   ctx2d.save();
   switch (slot) {
     case 'Q': {
@@ -2938,19 +2939,25 @@ function drawLanternkeeperShapePreview(
         latestView.mapHeight,
       );
       const eDisabled = !ePrev.unlocked || ePrev.blockedByControl || !ePrev.canCast;
+      const eGeom = computeClampedCorridorGeom(ePrev.start, ePrev.end, aimDir);
+      const halfW = LANTERNKEEPER_E_HALF_WIDTH;
       ctx2d.save();
-      ctx2d.translate(hero.pos.x, hero.pos.y);
-      ctx2d.rotate(angle);
+      ctx2d.translate(eGeom.origin.x, eGeom.origin.y);
+      ctx2d.rotate(eGeom.angle);
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, halfW, Math.PI / 2, -Math.PI / 2, false);
+      ctx2d.arc(eGeom.length, 0, halfW, -Math.PI / 2, Math.PI / 2, false);
+      ctx2d.closePath();
       ctx2d.fillStyle = eDisabled
         ? `rgba(239, 68, 68, ${(0.07 * alphaScale).toFixed(3)})`
         : `rgba(255, 243, 176, ${(0.12 * alphaScale).toFixed(3)})`;
-      ctx2d.fillRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
+      ctx2d.fill();
       ctx2d.strokeStyle = eDisabled
         ? `rgba(248, 113, 113, ${(0.72 * alphaScale).toFixed(3)})`
         : `rgba(253, 186, 116, ${(0.9 * alphaScale).toFixed(3)})`;
       ctx2d.lineWidth = eDisabled ? 2 : 2.2;
       if (eDisabled) ctx2d.setLineDash([8, 6]);
-      ctx2d.strokeRect(0, -LANTERNKEEPER_E_HALF_WIDTH, LANTERNKEEPER_E_RANGE, LANTERNKEEPER_E_HALF_WIDTH * 2);
+      ctx2d.stroke();
       ctx2d.setLineDash([]);
       ctx2d.restore();
 
@@ -6456,7 +6463,7 @@ function drawUnit(u: UnitState): void {
     ctx2d.arc(0, 0, r * 0.12, 0, Math.PI * 2);
     ctx2d.fill();
 
-    // Shielded watchtower hexagonal barrier (Ironwall W 50% tower shield share!)
+    // Shielded watchtower hexagonal barrier (Ironwall W 40% tower shield share)
     if (u.shield > 0) {
       ctx2d.strokeStyle = COLOR_SHIELD_CYAN;
       ctx2d.lineWidth = 3.2;
